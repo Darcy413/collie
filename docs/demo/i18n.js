@@ -1539,6 +1539,9 @@
       "file.videoCantPlay": "这段视频暂时无法在浏览器直接播放（可点右上角下载原件）。",
       "file.videoOpenTip": "在文件抽屉打开视频 {name}",
       "file.videoDownloadTip": "下载视频 {name}",
+      "file.navBack": "返回上一个文件",
+      "file.navBackTo": "返回 {name}",
+      "file.invalidPath": "无效或越界的文件路径，无法打开。",
 
       "lb.title": "图片预览",
       "lb.image": "图片",
@@ -3188,6 +3191,9 @@
       "file.videoCantPlay": "This video can't be played directly in the browser (use Download above).",
       "file.videoOpenTip": "Open video {name} in file drawer",
       "file.videoDownloadTip": "Download video {name}",
+      "file.navBack": "Back to previous file",
+      "file.navBackTo": "Back to {name}",
+      "file.invalidPath": "Invalid or out-of-bounds file path.",
 
       "lb.title": "Image preview",
       "lb.image": "Image",
