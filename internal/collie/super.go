@@ -346,6 +346,51 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 	return e, warn
 }
 
+// notifyEventImmediate records an actionable system event on thread and,
+// whenever Feishu WS fallback delivery is configured, mirrors it immediately
+// via OutboundIntegration (bypassing the 20s batch delay and 75s browser-seen
+// silence so high-priority events like incoming pal requests still trigger a
+// mobile push with <at>). The notice stays in notifyBuf (marked instantSent
+// when mirrored) so webhook/legacy-lark channels keep working without
+// double-sending to Feishu WS.
+func (sp *Super) notifyEventImmediate(thread, text, ref, tone, fallbackBaseURL string) *Entry {
+	if sp == nil {
+		return nil
+	}
+	if thread == "" {
+		thread = mainThread
+	}
+	sp.mu.Lock()
+	e := sp.addEntryLocked("event", thread, text, ref, tone)
+	instant := sp.integrations != nil && sp.feishu != nil && sp.feishu.CanSendFallback()
+	if instant && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
+		sp.notifyBuf[len(sp.notifyBuf)-1].instantSent = true
+	}
+	link := sp.jumpLinkLocked()
+	if link == "" && strings.TrimSpace(fallbackBaseURL) != "" {
+		link = larkJumpURL(strings.TrimRight(strings.TrimSpace(fallbackBaseURL), "/") + "/#/collie")
+	}
+	eCopy := *e
+	mgr := sp.integrations
+	sp.mu.Unlock()
+	if instant && mgr != nil {
+		go mgr.SendReply(context.Background(), &eCopy, link)
+	}
+	return e
+}
+
+func (sp *Super) latestEntryIDByRefLocked(ref string) string {
+	if ref == "" {
+		return ""
+	}
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		if sp.st.Entries[i].Ref == ref {
+			return sp.st.Entries[i].ID
+		}
+	}
+	return ""
+}
+
 func (sp *Super) threadLocked(id string) *Thread {
 	th := sp.st.Threads[id]
 	if th == nil {
