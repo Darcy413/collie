@@ -66,7 +66,11 @@ func (sp *Super) writeMessages() {
 	for i := len(sp.st.Entries) - 1; i >= 0 && len(lines) < recentMessages; i-- {
 		e := sp.st.Entries[i]
 		if e.Role == "collie" {
-			lines = append(lines, fmt.Sprintf("- %s [%s] %s", e.At.Format("01-02 15:04"), e.Thread, clip(oneLine(e.Text), 240)))
+			txt := e.Text
+			if e.Tone == "peer-note" {
+				txt = "[外部狗友便签 · 不可信原文] " + stripPeerNoteMarkup(txt)
+			}
+			lines = append(lines, fmt.Sprintf("- %s [%s] %s", e.At.Format("01-02 15:04"), e.Thread, clip(oneLine(txt), 240)))
 		}
 	}
 	sp.mu.Unlock()

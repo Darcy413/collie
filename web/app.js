@@ -4937,8 +4937,17 @@
     _stWfpCache = { wRef: workers, wLen: workers.length, aRef: agents, aLen: agents.length, hRef: hs, hLen: hs.length, fp };
     return fp;
   }
+  const isPeerRef = (raw) => typeof raw === "string" && (raw.startsWith("peer:") || raw.startsWith("peer-req:"));
+  const peerThreadKey = (raw) => {
+    const s = typeof raw === "string" ? raw.trim() : "";
+    if (!s.startsWith("peer:")) return "";
+    const rest = s.slice(5);
+    const sep = rest.indexOf(":");
+    return sep > 0 && sep < rest.length - 1 ? s : "";
+  };
   // Group user/collie messages connected by `re.entry` into natural reply threads,
-  // and fold background worker report replies back into their worker's origin topic thread.
+  // fold background worker report replies back into their worker's origin topic thread,
+  // and fold multi-turn pal exchanges sharing the same `peer:<id>:<topic>` together.
   function computeReplyThreads(allEntries) {
     const entries = allEntries || [];
     const cacheKey = `${entriesFingerprint(entries)}|${knownWorkersFingerprint()}`;
@@ -4949,7 +4958,7 @@
     const knownWorkers = new Set();
     const addKnownWorker = (raw) => {
       const name = typeof raw === "string" ? raw.trim() : "";
-      if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:")) return;
+      if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:") || isPeerRef(name)) return;
       knownWorkers.add(name);
     };
     for (const w of sup.workers || []) addKnownWorker(w?.name);
@@ -4972,7 +4981,7 @@
       const q = m.re;
       const pick = (raw, requireKnown = false) => {
         const name = typeof raw === "string" ? raw.trim() : "";
-        if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:")) return "";
+        if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:") || isPeerRef(name)) return "";
         if (requireKnown && !knownWorkers.has(name)) return "";
         return name;
       };
@@ -5010,9 +5019,23 @@
     const knownWorkerNames = [...knownWorkers];
     const knownNamesKey = knownWorkerNames.join("\0");
     const missingRoots = new Map();
-    const mergedRoot = new Map(); // entryKey -> origin thread rootId (for worker-report replies)
+    const mergedRoot = new Map(); // entryKey -> origin thread rootId (for worker-report & peer-topic replies)
     const workerReportOf = new Map(); // entryKey -> worker name (for Collie replies quoting a worker report)
     const originRootByWorker = new Map(); // worker name -> origin thread rootId
+    const originRootByPeerThread = new Map(); // peer:<id>:<topic> -> origin thread rootId
+    const peerThreadOf = (m) => {
+      if (!m) return "";
+      const direct = peerThreadKey(m.ref);
+      if (direct) return direct;
+      if (m.re?.entry) {
+        const target = byId.get(m.re.entry);
+        if (target) {
+          const tPeer = peerThreadKey(target.ref);
+          if (tPeer) return tPeer;
+        }
+      }
+      return "";
+    };
     const resolvedRootCache = new Map();
     const resolveRoot = (id) => {
       if (resolvedRootCache.has(id)) return resolvedRootCache.get(id);
@@ -5064,6 +5087,7 @@
       const directPid = parentOf(m);
       const repW = !directPid ? replyQuoteWorker(m) : "";
       if (repW) workerReportOf.set(k, repW);
+      const peerTh = peerThreadOf(m);
       let r;
       if (repW) {
         const existingOrigin = originRootByWorker.get(repW);
@@ -5075,8 +5099,21 @@
           r = resolveRoot(k);
           originRootByWorker.set(repW, r);
         }
+      } else if (!directPid && peerTh) {
+        const existingPeerOrigin = originRootByPeerThread.get(peerTh);
+        if (existingPeerOrigin) {
+          r = existingPeerOrigin;
+          mergedRoot.set(k, r);
+          resolvedRootCache.set(k, r);
+        } else {
+          r = resolveRoot(k);
+          originRootByPeerThread.set(peerTh, r);
+        }
       } else {
         r = resolveRoot(k);
+        if (peerTh && !originRootByPeerThread.has(peerTh)) {
+          originRootByPeerThread.set(peerTh, r);
+        }
       }
       // Track first dispatch/mention origin for each worker in chronological order.
       recordOrigin(m.worker, r);
@@ -5151,7 +5188,7 @@
       const nextR = i + 1 < visibleTalk.length ? msgToRoot.get(entryKey(visibleTalk[i + 1])) : null;
       if (nextR !== r) showEntryOn.add(k);
     }
-    const out = { byId, threads, allThreads, msgToRoot, allMsgToRoot, showEntryOn, parentOf, workerReportOf, originRootByWorker };
+    const out = { byId, threads, allThreads, msgToRoot, allMsgToRoot, showEntryOn, parentOf, workerReportOf, originRootByWorker, originRootByPeerThread };
     _replyThreadsCache = { key: cacheKey, val: out };
     return out;
   }
@@ -7541,7 +7578,7 @@
               render: () => {
                 const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}"${rootAttr}><span class="avatar">${cont ? "" : `<img src="/icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files)}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}"${rootAttr}><span class="avatar">${cont ? "" : `<img src="/icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -7550,9 +7587,10 @@
             lastEventId = e.id || "";
             const hid = e.ref?.startsWith("h:") ? e.ref.slice(2)
               : (!e.ref && (e.text?.includes("换了一个新会话") || (e.text?.includes("睡一会儿") && e.text?.includes("做梦"))) ? routerHist(e.at)?.id : "");
-            const past = !hid && e.ref && e.ref !== ROUTER ? workerHist(e.ref, e.at) : null;
             const isPeerReq = typeof e.ref === "string" && e.ref.startsWith("peer-req:");
-            const pane = !hid && !past && !isPeerReq && e.ref ? paneOf(e.ref) : null;
+            const isPeerEv = isPeerRef(e.ref);
+            const past = !hid && !isPeerEv && e.ref && e.ref !== ROUTER ? workerHist(e.ref, e.at) : null;
+            const pane = !hid && !past && !isPeerEv && e.ref ? paneOf(e.ref) : null;
             const hTitle = e.text?.includes("做梦") ? tx("collie.evDreamHist", "翻看做梦前的对话") : tx("collie.evHandoverHist", "翻看交接前的对话");
             const evHref = hid ? `#/h/${encodeURIComponent(hid)}`
               : past ? `#/h/${encodeURIComponent(past.id)}`
@@ -8333,7 +8371,7 @@
     }
     if (a.classList?.contains("event")) {
       const ref = String(a.dataset?.ref || "").trim();
-      if (ref && ref !== ROUTER && !ref.startsWith("h:") && !ref.startsWith("peer-req:")) {
+      if (ref && ref !== ROUTER && !ref.startsWith("h:") && !isPeerRef(ref)) {
         const paneId = href.startsWith("#/p/") ? decodeURIComponent(href.slice(4)) : (paneOf(ref) || "");
         const histId = href.startsWith("#/h/") ? decodeURIComponent(href.slice(4)) : "";
         return { worker: ref, paneId, histId };
@@ -8357,7 +8395,7 @@
       const histId = decodeURIComponent(href.slice(4)).trim();
       const hRec = histId ? hist.find((x) => x.id === histId) : null;
       const wName = String(a.dataset?.ref || hRec?.name || "").trim();
-      if (wName && wName !== ROUTER && !wName.startsWith("h:") && (getWorkerLookup().byName.has(wName) || a.classList?.contains("event") || a.closest?.(".mem-crew"))) {
+      if (wName && wName !== ROUTER && !wName.startsWith("h:") && !isPeerRef(wName) && (getWorkerLookup().byName.has(wName) || a.classList?.contains("event") || a.closest?.(".mem-crew"))) {
         return { worker: wName, paneId: "", histId };
       }
     }
@@ -9422,24 +9460,24 @@
   const PEER_MODES_ZH = [
     {
       id: "advise",
-      label: "先查清，草稿给我审",
-      short: "查清审草稿",
+      label: "只读协查与知会",
+      short: "只读协查",
       rec: "推荐",
-      desc: "只读查证并拟好回复，你确认才发送",
+      desc: "查清并拟回复、建议记笔记，不提议本机改动",
     },
     {
       id: "notify",
-      label: "只留便签，不自动回复",
+      label: "只留便签，不唤醒 Collie",
       short: "只留便签",
       rec: "",
-      desc: "仅在聊天里记一条提醒，不自动查证",
+      desc: "把来信原文留在聊天里，不自动查证、不耗额度",
     },
     {
       id: "propose",
-      label: "查完给方案，批准再干活",
+      label: "协查并可提议执行",
       short: "查完给方案",
       rec: "",
-      desc: "先评估并提议方案，动手和回复都等你拍板",
+      desc: "协查、记笔记，协助/接力时先核条件并给方案，批准再干活",
     },
   ];
   const getPeerModes = () => PEER_MODES_ZH.map((m) => ({
@@ -10320,7 +10358,7 @@
             <button type="button" class="switch" role="switch" aria-checked="${peerInfo.enabled ? "true" : "false"}" aria-label="${esc(tx("peer.cardToggleAria", "开关 狗友收件箱"))}" data-peer-global-toggle></button>
           </div>
         </div>
-        <p class="int-desc">${esc(tx("peer.cardDesc", "各自保留本机工作区与记忆，只收发受控消息；默认先帮你查清并拟好草稿，确认后才回复对方。"))}</p>
+        <p class="int-desc">${esc(tx("peer.cardDesc", "各自保留本机工作区与记忆，用于跨人协查、变更知会与上游接力；所有回复、记笔记与动手均需你确认。"))}</p>
         <div class="int-foot">
           <span class="int-status is-${esc(peerInfo.state)}">
             <span class="sdot ${esc(peerInfo.state)}" aria-hidden="true"></span>
@@ -13120,7 +13158,7 @@
         <div class="pm-empty-state">
           <div class="pm-empty-glyph" aria-hidden="true">${INT_ICONS.peers}</div>
           <h3>${esc(tx("peer.emptyTitle", "还没有好狗友"))}</h3>
-          <p>${esc(tx("peer.emptyDesc", "把你的名片分享给信任的伙伴，或粘贴对方发来的邀请链接。对方仅能向收件箱发消息，无法触碰你的终端与文件。"))}</p>
+          <p>${esc(tx("peer.emptyDesc", "分享名片给信任的伙伴，或粘贴对方邀请链接，即可跨人协查、同步变更知会与接力协作；对方无法触碰你的终端与文件。"))}</p>
           <div class="pm-empty-acts">
             <button type="button" class="btn primary sm" data-peer-jump-tab="card">${esc(tx("peer.emptyViewCard", "查看 Collie 名片"))}</button>
             <button type="button" class="btn sm" data-peer-jump-tab="add">${esc(tx("peer.emptyAdd", "添加狗友"))}</button>
@@ -25147,7 +25185,7 @@
     const eventsByThread = new Map();
     for (const ev of entries) {
       if (!ev || ev.role !== "event") continue;
-      if (ev.ref && ev.ref !== ROUTER && !ev.ref.startsWith("h:")) {
+      if (ev.ref && ev.ref !== ROUTER && !ev.ref.startsWith("h:") && !isPeerRef(ev.ref)) {
         const t = +new Date(ev.at) || 0;
         if (t > (latestEventAtByName.get(ev.ref) || 0)) latestEventAtByName.set(ev.ref, t);
       }
@@ -25186,7 +25224,7 @@
     const found = new Map(); // name -> { lastMentionAt, structured }
     const record = (rawName, atMs, viaStructured) => {
       const name = typeof rawName === "string" ? rawName.trim() : "";
-      if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:")) return;
+      if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:") || isPeerRef(name)) return;
       if (viaStructured) {
         const known = workerByName.has(name) || liveAgentByName.has(name) || histNames.has(name);
         if (!known) return;
@@ -25864,7 +25902,7 @@
             const artifactsHtml = renderEntryArtifacts(m);
             const bodyHtml = m.role === "user"
               ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
-              : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files)}${artifactsHtml}${optsHtml}</div>`;
+              : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}</div>`;
             return `<article class="td-node${isBranch ? " is-branch" : ""}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
           <div class="td-rail">${avHtml}</div>
           <div class="td-content">
@@ -31882,7 +31920,8 @@
     }
     return set;
   }
-  function renderCollieBody(t, files = null) {
+  function renderCollieBody(t, files = null, peerNote = false) {
+    if (peerNote) return md(t);
     const excludePathImages = explicitImagePathSet(files);
     return md(t, excludePathImages ? { includePathImages: true, excludePathImages } : { includePathImages: true });
   }
