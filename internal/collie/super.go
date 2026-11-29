@@ -317,9 +317,12 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 		if ref := sp.findEntryLocked(re.Entry); ref != nil && ref.Channel == feishuKind {
 			reFromFeishu = true
 		}
-	} else if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
-		if trig := sp.findTriggerLocked(tid); trig != nil && trig.Source == "webhook:"+feishuKind {
-			reFromFeishu = true
+	}
+	if !reFromFeishu {
+		if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+			if trig := sp.findTriggerLocked(tid); trig != nil && (trig.Source == "webhook:"+feishuKind || (trig.Source == "chat" && trig.From == feishuKind)) {
+				reFromFeishu = true
+			}
 		}
 	}
 	e := sp.addEntryReplyLocked("collie", thread, text, "", "", re, opts, check, fs...)
