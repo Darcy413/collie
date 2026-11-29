@@ -29139,7 +29139,6 @@
   const FILE_LINE_RE = /(?<![A-Za-z0-9_/.~:\\-])((?:~\/|\/|\.\/)?(?:[\w.\-+@%~]+\/)+[\w.\-+@%~]+\.[A-Za-z][A-Za-z0-9]{0,9}(?:#L\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)?))(?![A-Za-z0-9_\/])/g;
   const REL_FILE_RE = /(^|[\s(（：，、；>;])((?:\.\.?\/)(?:[\w.\-+@%~\u4e00-\u9fff]+\/)*[\w.\-+@%~\u4e00-\u9fff]+\.[A-Za-z][A-Za-z0-9]{0,9}(?:#L\d+(?:-L?\d+)?|#[\w.\-]+|:\d+(?:[-:]\d+)?)?)(?![\w\/])/g;
   const KNOWN_INLINE_EXT_RE = /\.(?:md|markdown|mdx|html?|csv|tsv|txt|pdf|json|ya?ml|toml|xml|js|mjs|cjs|ts|tsx|jsx|go|py|rs|java|kt|c|cc|cpp|h|hpp|sh|bash|zsh|sql|css|scss|ini|env|rb|php|swift|dart|vue|svelte|diff|patch|log|png|jpe?g|webp|gif|svg|avif|mp4|mov|webm|m4v)$/i;
-  const SINGLE_FILE_EXT_RE = /\.(?:md|markdown|mdx|html?|csv|tsv|txt|pdf|png|jpe?g|webp|gif|svg)$/i;
   function parseFileLineRef(raw, basePath = "") {
     if (!raw || /[\s<>"'`*?;$&|()\\]/.test(raw)) return null;
     let src = raw;
@@ -29157,10 +29156,10 @@
     const base = src.slice(0, -lineSuffix.length);
     if (!base || base.startsWith("http:") || base.startsWith("https:")) return null;
     if (basePath) {
+      if (!base.includes("/")) return null;
       if (!/^(?:~\/|\/|\.\.?\/)?(?:[\w.\-+@%~\u4e00-\u9fff]+\/)*[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(base)) {
         return null;
       }
-      if (!base.includes("/") && !SINGLE_FILE_EXT_RE.test(base)) return null;
       const isAbs = base.startsWith("/") || base.startsWith("~/");
       const resolved = isAbs ? normalizeLocalPath(base, "") : normalizeLocalPath(base, basePath);
       if (!resolved) return null;
@@ -29208,6 +29207,7 @@
     const parsed = parseLocalLinkTarget(raw, { allowRelative: true });
     if (!parsed) return "";
     const p = parsed.path;
+    if (!p.includes("/")) return "";
     if (p.startsWith("~/") || p.startsWith("/")) {
       if (!/^(?:~\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)*|\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)+)[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(p)) {
         return "";
@@ -29222,16 +29222,10 @@
       const resolved = normalizeLocalPath(p, basePath);
       return resolved ? { path: resolved, rawPath: p } : "";
     }
-    if (p.includes("/")) {
-      if (!/^(?:[\w.\-+@%~\u4e00-\u9fff]+\/)+[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(p)) {
-        return "";
-      }
-      if (!KNOWN_INLINE_EXT_RE.test(p)) return "";
-      const resolved = normalizeLocalPath(p, basePath);
-      return resolved ? { path: resolved, rawPath: p } : "";
+    if (!/^(?:[\w.\-+@%~\u4e00-\u9fff]+\/)+[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(p)) {
+      return "";
     }
-    if (!/^[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(p)) return "";
-    if (!SINGLE_FILE_EXT_RE.test(p)) return "";
+    if (!KNOWN_INLINE_EXT_RE.test(p)) return "";
     const resolved = normalizeLocalPath(p, basePath);
     return resolved ? { path: resolved, rawPath: p } : "";
   }
