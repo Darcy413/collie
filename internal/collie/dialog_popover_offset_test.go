@@ -101,6 +101,14 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
   assert.ok(src.includes('sheet.addEventListener("cancel"'), name + " must guard Escape/cancel on #launch when a picker is open");
   assert.ok(src.includes('if (dirCtx && intModal.contains(dirCtx.input))'), name + " must guard #int-modal against open dir/pick popovers");
   assert.ok(src.includes('if (dirCtx && timerModal.contains(dirCtx.input))'), name + " must guard #timer-modal against open dir/pick popovers");
+  assert.ok(
+    src.includes("pickPop.scrollTop = selected ? Math.max(0, selected.offsetTop + selected.offsetHeight - pickPop.clientHeight) : 0;"),
+    name + " openPick must set pickPop.scrollTop directly instead of calling scrollIntoView on the selected option",
+  );
+  assert.ok(
+    !src.includes('$(".po.on", pickPop)?.scrollIntoView'),
+    name + " openPick must not call scrollIntoView on .po.on (could scroll parent dialog)",
+  );
 }
 
 // ─── 3. Runtime VM unit tests for syncOverlayLayer + positioning helpers ───
@@ -212,6 +220,59 @@ assert.equal(anchorVisibleInViewport(anchorEl, { top: 200, bottom: 232, width: 3
 assert.equal(anchorVisibleInViewport(anchorEl, { top: 80, bottom: 120, width: 300, height: 40 }), false);
 assert.equal(anchorVisibleInViewport(anchorEl, { top: 520, bottom: 552, width: 300, height: 32 }), false);
 assert.equal(anchorVisibleInViewport(anchorEl, { top: 200, bottom: 232, width: 0, height: 32 }), false);
+
+// 3f) openPick sets pickPop.scrollTop directly without invoking scrollIntoView
+const openPickSrc = extractFn("openPick");
+let scrollIntoViewCalls = 0;
+let focusedEl = null;
+const mockPickPop = {
+  innerHTML: "",
+  hidden: true,
+  scrollTop: 99,
+  clientHeight: 200,
+};
+let mockSelected = null;
+let mockFirst = null;
+const pickSandbox = {
+  pickOpen: null,
+  pickPop: mockPickPop,
+  document: { body },
+  closePick() {},
+  closeDirPick() {},
+  clearPickDesktopStyles() {},
+  positionPick() {},
+  trackOverlayDuringDialogAnim() {},
+  optIcon: () => "",
+  esc: (s) => String(s),
+  $: (sel) => (sel === ".po.on" ? mockSelected : sel === ".po" ? mockFirst : null),
+};
+vm.runInNewContext(openPickSrc + "\nthis.openPick = openPick;", pickSandbox);
+const makeSel = () => ({
+  dataset: {},
+  children: [{ tagName: "OPTION", selected: true, value: "a", textContent: "A", dataset: {}, disabled: false }],
+  _pick: { setAttribute() {} },
+  closest: () => null,
+});
+mockFirst = { offsetTop: 10, offsetHeight: 32, focus(opts) { focusedEl = { el: "first", opts }; }, scrollIntoView() { scrollIntoViewCalls++; } };
+// Selected below fold: scrollTop reveals selected without scrollIntoView
+mockSelected = { offsetTop: 260, offsetHeight: 36, focus(opts) { focusedEl = { el: "selected", opts }; }, scrollIntoView() { scrollIntoViewCalls++; } };
+pickSandbox.openPick(makeSel());
+assert.equal(mockPickPop.scrollTop, 96);
+assert.equal(scrollIntoViewCalls, 0);
+assert.equal(focusedEl.el, "selected");
+assert.equal(focusedEl.opts?.preventScroll, true);
+// Selected near top: scrollTop clamps to 0
+mockSelected = { offsetTop: 12, offsetHeight: 32, focus() {}, scrollIntoView() { scrollIntoViewCalls++; } };
+pickSandbox.openPick(makeSel());
+assert.equal(mockPickPop.scrollTop, 0);
+// No selected option: resets scrollTop to 0 and focuses first option
+mockSelected = null;
+mockPickPop.scrollTop = 120;
+pickSandbox.openPick(makeSel());
+assert.equal(mockPickPop.scrollTop, 0);
+assert.equal(scrollIntoViewCalls, 0);
+assert.equal(focusedEl.el, "first");
+assert.equal(focusedEl.opts?.preventScroll, true);
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")

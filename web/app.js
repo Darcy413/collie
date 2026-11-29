@@ -623,8 +623,10 @@
     sel._pick.setAttribute("aria-expanded", "true");
     positionPick();
     if (host.tagName === "DIALOG") trackOverlayDuringDialogAnim(host, positionPick);
-    ($(".po.on", pickPop) || $(".po", pickPop))?.focus({ preventScroll: true });
-    $(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
+    const selected = $(".po.on", pickPop);
+    (selected || $(".po", pickPop))?.focus({ preventScroll: true });
+    // Reveal the selected row without scrolling (and dismissing) the dialog.
+    pickPop.scrollTop = selected ? Math.max(0, selected.offsetTop + selected.offsetHeight - pickPop.clientHeight) : 0;
   }
   function closePick(refocus) {
     if (!pickOpen) return;
