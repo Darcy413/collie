@@ -6797,11 +6797,28 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .adv-url-row { display: flex; gap: 8px; align-items: center; }
 .adv-url-row input { flex: 1; min-width: 0; }
 .int-code-line {
-  display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 11px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 8px 7px 11px;
   border-radius: 8px; border: 1px solid var(--line); background: var(--bg-2);
   font: 12px/1.5 var(--mono); color: var(--fg-2); min-width: 0;
 }
-.int-code-line span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.int-code-line span { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.int-code-acts { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+.int-code-acts .btn { flex: none; white-space: nowrap; }
+.int-cli-guide-lead { margin: 0; font-size: 13px; color: var(--fg-2); line-height: 1.65; }
+.int-cli-guide-lead code {
+  font-family: var(--mono); font-size: 12px; padding: 1px 5px;
+  border-radius: 5px; background: var(--bg-2); border: 1px solid var(--line); color: var(--fg);
+}
+.int-cli-schema-fold { border-radius: 10px; }
+.int-cli-schema-fold > summary { padding: 10px 13px; font-size: 12.5px; }
+.int-cli-schema-body { border-top: 1px solid var(--line); padding: 10px 12px 12px; display: grid; gap: 8px; }
+.int-schema-pre {
+  margin: 0; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--bg-2); color: var(--fg);
+  font: 11.5px/1.55 var(--mono); overflow-x: auto; max-height: 240px;
+  white-space: pre; tab-size: 2;
+  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+}
 
 /* Centered light modal (<dialog class="sheet int-sheet">) */
 dialog.int-sheet {

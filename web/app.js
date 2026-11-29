@@ -2675,8 +2675,27 @@
     return { text: tx("side.autoSubDefault", "接入与定时"), err: false, title: "" };
   }
   let sideRenderedOnce = false;
-  function syncNavPendingBadge(allEntries = null) {
+  let _lastAppBadgeCount = -1;
+  function syncDocTitleAndBadge(pendingCount, blockedCount) {
+    const needYou = Math.max(0, (Number(pendingCount) || 0) + (Number(blockedCount) || 0));
+    const baseDocTitle = window.__collieDemo ? tx("demo.title", "Collie 演示") : tx("app.title", "Collie");
+    const wantDocTitle = needYou > 0 ? `(${needYou}) ${baseDocTitle}` : baseDocTitle;
+    if (view !== "file" && document.title !== wantDocTitle) document.title = wantDocTitle;
+    if (!window.__collieDemo && needYou !== _lastAppBadgeCount) {
+      _lastAppBadgeCount = needYou;
+      try {
+        if (needYou > 0 && typeof navigator.setAppBadge === "function") {
+          Promise.resolve(navigator.setAppBadge(needYou)).catch(() => {});
+        } else if (needYou === 0 && typeof navigator.clearAppBadge === "function") {
+          Promise.resolve(navigator.clearAppBadge()).catch(() => {});
+        }
+      } catch {}
+    }
+  }
+  function syncNavPendingBadge(allEntries = null, blockedCount = null) {
     const pend = activePending();
+    const bCount = blockedCount === null ? (state.agents || []).filter((a) => a.status === "blocked").length : blockedCount;
+    syncDocTitleAndBadge(pend.length, bCount);
     const unreadCount = pend.length === 0 && view !== "collie" ? computeUnreadInfo(allEntries || chatEntries()).count : 0;
     const np = $("#nav-pending");
     if (!np) return;
@@ -2803,9 +2822,6 @@
     for (const el of [$("#nav-devices"), $("#rail-devices")]) {
       if (el && el.title !== devTip) el.title = devTip;
     }
-    const baseDocTitle = window.__collieDemo ? tx("demo.title", "Collie 演示") : tx("app.title", "Collie");
-    const wantDocTitle = blocked.length ? `(${blocked.length}) ${baseDocTitle}` : baseDocTitle;
-    if (view !== "file" && document.title !== wantDocTitle) document.title = wantDocTitle;
 
     const r = sup.router || {};
     const active = sup.workers.filter((w) => !w.ended);
@@ -2825,7 +2841,7 @@
     }
     const dotCls = "dot " + collieDot(r.status);
     if ($("#nav-collie-dot").className !== dotCls) $("#nav-collie-dot").className = dotCls;
-    syncNavPendingBadge(allEntries);
+    syncNavPendingBadge(allEntries, blocked.length);
     const intErr = sup.integrations_summary?.error || 0;
     const nie = $("#nav-int-err");
     if (nie) {
@@ -10419,7 +10435,10 @@
             <p class="adv-block-hint">${esc(tx("int.advScriptHint", "给本地 CI、定时脚本或监控工具向 Collie 推送事件，带上密钥直接 POST JSON 即可。"))}</p>
             <div class="int-code-line">
               <span id="int-local-hook-url">${esc(hookURL)}</span>
-              <button type="button" class="btn ghost small" data-copy="${esc(hookURL)}">${esc(tx("common.copy", "复制"))}</button>
+              <div class="int-code-acts">
+                <button type="button" class="btn ghost small" data-copy="${esc(hookURL)}">${esc(tx("common.copy", "复制"))}</button>
+                <button type="button" class="btn ghost small" data-copy-hook-ai>${esc(tx("int.advScriptCopyAi", "复制 AI 提示词"))}</button>
+              </div>
             </div>
           </div>
           <div class="adv-block">
@@ -10768,9 +10787,119 @@
     return tx("gf.hintAdvisePr", "按当前模式：Collie 自动调研 {pr} 改动与评审意见并给拍板选项，严禁擅自评论或合并", { pr: termPR });
   }
 
+  const CLI_PROVIDER_SCHEMA_EXAMPLE = `{
+  "kind": "myforge",
+  "name": "My Git Forge",
+  "cli_label": "mycli",
+  "term_pr": "MR",
+  "probe": {
+    "cmd": ["mycli", "whoami", "--json"],
+    "user_path": "username",
+    "repos_path": "repos",
+    "repo_field": "path"
+  },
+  "sources": [
+    {
+      "id": "reviews",
+      "scope": "global",
+      "event_kind": "mr",
+      "tag": "Review",
+      "cmd": ["mycli", "mr", "list", "--reviewer", "@me", "--json"],
+      "items_path": "items",
+      "map": {
+        "id": "id",
+        "number": "iid",
+        "repo": "repo",
+        "title": "title",
+        "author": "author.username",
+        "url": "web_url",
+        "at": "updated_at"
+      }
+    }
+  ],
+  "comment_cmd": {
+    "cmd": ["mycli", "mr", "comment", "{{repo}}", "{{number}}"],
+    "stdin_body": true,
+    "id_path": "id",
+    "url_path": "url"
+  }
+}`;
+
+  function openCliGuideModal() {
+    if (!intModal) return;
+    intModal.removeAttribute("data-modal-kind");
+    const tabsEl = $("#int-modal-tabs");
+    if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
+    intModalKind = "cli-guide";
+    intModalDraft = { kind: "cli-guide", schemaOpen: false };
+    renderCliGuideIntModal();
+    if (!intModal.open) intModal.showModal();
+    $("#int-modal-body").scrollTop = 0;
+  }
+
+  function renderCliGuideIntModal() {
+    if (!intModal || !intModalDraft || intModalKind !== "cli-guide") return;
+    const d = intModalDraft;
+    const cliHintCard = getIntCliHintCard();
+    $("#int-modal-icon").innerHTML = INT_ICONS.gitforge;
+    $("#int-modal-title").textContent = cliHintCard.name;
+    $("#int-modal-sub").textContent = cliHintCard.subtitle;
+    $("#int-modal-state").innerHTML = `<span class="sdot unconfigured" aria-hidden="true"></span><span>${esc(tx("int.pluggable", "可插拔"))}</span>`;
+
+    $("#int-modal-body").innerHTML = `
+      <section class="int-sec">
+        <p class="int-cli-guide-lead">${tx("int.cliGuideLeadHtml", "在 <code>~/.collie/providers/&lt;kind&gt;.json</code> 放入声明式 JSON 插件，即可复用本机已登录的代码托管 CLI（零公网、零明文令牌）。无需手写配置，复制下方提示词发给本机 AI 自动探测字段、落盘并先在本地自测。")}</p>
+        <details class="adv-fold int-cli-schema-fold" id="cli-schema-fold"${d.schemaOpen ? " open" : ""}>
+          <summary><span class="adv-sum-title">${esc(tx("int.cliGuideSchemaSummary", "查看精简插件 Schema 骨架"))}</span></summary>
+          <div class="int-cli-schema-body">
+            <pre class="int-schema-pre" tabindex="0"><code>${esc(CLI_PROVIDER_SCHEMA_EXAMPLE)}</code></pre>
+            <p class="int-field-help">${esc(tx("int.cliGuideSchemaNote", "拉取方式支持声明式 sources[]，或自定义 poll_cmd / sample_cmd；comment_cmd 可选。"))}</p>
+          </div>
+        </details>
+      </section>
+    `;
+
+    $("#int-modal-foot").innerHTML = `
+      <span class="int-test-status" id="cli-guide-copy-status" role="status"></span>
+      <div class="int-sheet-foot-right">
+        <button type="button" class="btn" id="cli-guide-close">${esc(tx("common.close", "关闭"))}</button>
+        <button type="button" class="btn primary" id="cli-guide-copy-ai">${esc(tx("int.cliGuideCopyBtn", "复制给 AI 自动生成并自测"))}</button>
+      </div>
+    `;
+
+    $("#cli-schema-fold")?.addEventListener("toggle", (ev) => {
+      d.schemaOpen = !!ev.target.open;
+    });
+    $("#cli-guide-close")?.addEventListener("click", () => closeIntModal("cancel"));
+    let copyResetTimer = 0;
+    let lastStatusMsg = "";
+    $("#cli-guide-copy-ai")?.addEventListener("click", async () => {
+      const prompt = tx("int.cliGuidePrompt", "请帮我为 Collie 生成一个本机自定义代码托管 CLI 接入插件并先在本地自测。");
+      const ok = await copyText(prompt);
+      const stEl = $("#cli-guide-copy-status");
+      clearTimeout(copyResetTimer);
+      if (stEl) {
+        let msg = ok ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败");
+        if (msg === lastStatusMsg) msg += "\u00A0";
+        lastStatusMsg = msg;
+        stEl.className = "int-test-status " + (ok ? "ok" : "err");
+        stEl.textContent = "";
+        requestAnimationFrame(() => { if (stEl.isConnected) stEl.textContent = msg; });
+        copyResetTimer = setTimeout(() => {
+          if (!stEl.isConnected) return;
+          stEl.textContent = "";
+          stEl.className = "int-test-status";
+        }, 2000);
+      }
+      toast(ok ? tx("int.cliGuideCopiedToast", "已复制 AI 配置与自测提示词，可直接粘贴给本机 AI") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
+    });
+  }
+
   function renderIntModal(item) {
     if (!intModal || !intModalDraft) return;
-    if (intModalDraft.kind === "feishu") {
+    if (intModalDraft.kind === "cli-guide") {
+      renderCliGuideIntModal();
+    } else if (intModalDraft.kind === "feishu") {
       renderFeishuIntModal(item);
     } else {
       renderGitForgeIntModal(item);
@@ -15716,7 +15845,13 @@
       return;
     }
     if (t.hasAttribute("data-int-cli-hint")) {
-      toast(tx("int.cliHintToast", "将声明式插件 JSON 放入 ~/.collie/providers/ 并重启 Hub 即可自动出现在这里"));
+      openCliGuideModal();
+      return;
+    }
+    if (t.hasAttribute("data-copy-hook-ai")) {
+      const prompt = tx("int.advScriptPrompt", "帮我把本地脚本 / CI 事件接入 Collie Webhook（密钥通过环境变量 COLLIE_HOOK_KEY 注入）：POST {origin}/hooks/<source>?key=$COLLIE_HOOK_KEY", { origin: location.origin });
+      const ok = await copyText(prompt);
+      toast(ok ? tx("int.advScriptPromptCopied", "已复制 AI 接入提示词（密钥已用占位符保护）") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
       return;
     }
     if (t.dataset.peerOpen) {
@@ -17451,7 +17586,7 @@
 
         <div class="card pair-card">
           <div class="card-h">${esc(tx("dev.pairMachineTitle", "连接一台电脑"))}</div>
-          <p class="pair-hint">${esc(tx("dev.pairMachineIntro", "在那台电脑上装好 herdr、git 和 Go 1.25+，然后运行（从源码编译 Collie，并作为后台服务常驻）："))}</p>
+          <p class="pair-hint">${esc(tx("dev.pairMachineIntro", "在那台电脑（macOS / Linux / WSL2）上运行下面命令，自动下载预编译程序、补装 herdr 并注册后台服务常驻："))}</p>
           ${pm ? `<div class="code big"><span>${esc(installCmd)}</span><button class="icon-btn" data-copy="${esc(installCmd)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
                <p class="pair-hint">${esc(tx("dev.pairMachineInstalled", "已经装了 collie 的话："))}</p>
                <div class="code"><span>${esc(nodeCmd)}</span><button class="icon-btn" data-copy="${esc(nodeCmd)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>

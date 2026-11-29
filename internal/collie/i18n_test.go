@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/lihuanyu0w0/collie/web"
@@ -415,12 +417,21 @@ vm.runInNewContext(quotaSrc, ctx, { filename: "web/quota.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__i18nTest = { renderPrefs, openPeerModal, renderRouterPendingBars, setSup: (s) => { sup = normSup(s); }, setView: (v) => { view = v; } };\n})();"
+  "  globalThis.__i18nTest = { renderPrefs, openPeerModal, openCliGuideModal, renderRouterPendingBars, syncNavPendingBadge, setSup: (s) => { sup = normSup(s); }, setAgents: (a) => { state.agents = a; }, setView: (v) => { view = v; } };\n})();"
 );
+let badgeCalls = [];
+ctx.navigator.setAppBadge = async (n) => { badgeCalls.push(["set", n]); };
+ctx.navigator.clearAppBadge = async () => { badgeCalls.push(["clear"]); };
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__i18nTest;
 
 (async () => {
+  // P0-2 copy & guardrail contracts
+  assert.ok(!I.D.zh["dev.pairMachineIntro"].includes("Go 1.25+") && !I.D.zh["dev.pairMachineIntro"].includes("源码编译"), "zh dev.pairMachineIntro must not reference outdated Go source build");
+  assert.ok(!I.D.en["dev.pairMachineIntro"].includes("Go 1.25+") && !I.D.en["dev.pairMachineIntro"].includes("builds Collie"), "en dev.pairMachineIntro must not reference outdated Go source build");
+  assert.ok(I.D.zh["int.advScriptPrompt"].includes("<COLLIE_HOOK_KEY>") && I.D.en["int.advScriptPrompt"].includes("<COLLIE_HOOK_KEY>"), "webhook AI prompt must use placeholder hook key");
+  assert.ok(I.D.zh["int.cliGuidePrompt"].includes("~/.collie/providers/") && I.D.en["int.cliGuidePrompt"].includes("~/.collie/providers/"), "CLI guide AI prompt must reference ~/.collie/providers/");
+
   T.setView("prefs");
   T.renderPrefs();
   assert.ok(getEl("#prefs-body").innerHTML.includes("语言") && getEl("#prefs-body").innerHTML.includes("跟随系统"), "prefs renders Chinese language control");
@@ -448,6 +459,28 @@ const T = ctx.__i18nTest;
   assert.ok(getEl("#prefs-body").innerHTML.includes("语言"), "prefs repaints immediately back to Chinese");
   assert.equal(getEl("#int-modal-title").textContent, "Collie 的好狗友", "open peer modal repaints immediately back to Chinese");
 
+  // P0-2 CLI guide modal live language switch
+  T.openCliGuideModal();
+  assert.equal(getEl("#int-modal-title").textContent, "自定义代码托管 CLI");
+  assert.ok(getEl("#int-modal-foot").innerHTML.includes("复制给 AI 自动生成并自测"));
+  ctx.CollieI18n.setLang("en");
+  assert.equal(getEl("#int-modal-title").textContent, "Custom Git CLI");
+  assert.ok(getEl("#int-modal-foot").innerHTML.includes("Copy prompt for AI setup"));
+  ctx.CollieI18n.setLang("zh");
+
+  // P0-4 document.title includes activePending + blocked & progressive app badge
+  T.setView("collie");
+  T.setSup({ router: { alive: true }, pending: [{ id: "e1", summary: "Approve PR?" }, { id: "e2", summary: "Deploy?" }] });
+  T.setAgents([{ id: "a1", status: "blocked" }]);
+  T.syncNavPendingBadge();
+  assert.equal(ctx.document.title, "(3) Collie", "document.title must include activePending + blocked count");
+  assert.deepEqual(badgeCalls[badgeCalls.length - 1], ["set", 3], "navigator.setAppBadge must sync with needYou count");
+  T.setSup({ router: { alive: true }, pending: [] });
+  T.setAgents([]);
+  T.syncNavPendingBadge();
+  assert.equal(ctx.document.title, "Collie", "document.title resets when pending and blocked clear");
+  assert.deepEqual(badgeCalls[badgeCalls.length - 1], ["clear"], "navigator.clearAppBadge called when needYou returns to 0");
+
   console.log("OK: bilingual i18n, completeness (" + zhKeys.length + " keys), and naming convergence contracts passed");
 })().catch((err) => {
   console.error(err);
@@ -458,5 +491,71 @@ const T = ctx.__i18nTest;
 	cmd.Dir = filepath.Join("..", "..")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("bilingual i18n contracts failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestAIDistributionAndSecurityDocs(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..")
+	read := func(rel string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(raw)
+	}
+
+	llms := read("docs/llms.txt")
+	if regexp.MustCompile(`\bv0\.\d+\.\d+\b`).MatchString(llms) {
+		t.Fatalf("docs/llms.txt must not hardcode a release version")
+	}
+	for _, want := range []string{
+		"https://github.com/lihuanyu0w0/collie",
+		"https://lihuanyu0w0.github.io/collie/install.sh",
+		"checksums.txt",
+		"WSL2",
+		"`claude`", "`codex`", "`agy`", "`cursor`", "`doubao`", "`pi`", "`omp`",
+	} {
+		if !strings.Contains(llms, want) {
+			t.Errorf("docs/llms.txt missing %q", want)
+		}
+	}
+
+	sec := read("SECURITY.md")
+	if regexp.MustCompile(`\bv0\.\d+\.\d+\b`).MatchString(sec) {
+		t.Fatalf("SECURITY.md must not hardcode a release version")
+	}
+	for _, want := range []string{
+		"https://github.com/lihuanyu0w0/collie",
+		"https://lihuanyu0w0.github.io/collie/install.sh",
+		"checksums.txt",
+		".exe",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("SECURITY.md missing %q", want)
+		}
+	}
+
+	indexHTML := read("docs/index.html")
+	for _, want := range []string{
+		`href="llms.txt"`,
+		`id="tab-ai"`,
+		`id="panel-ai"`,
+		`SECURITY.md`,
+	} {
+		if !strings.Contains(indexHTML, want) {
+			t.Errorf("docs/index.html missing %q", want)
+		}
+	}
+
+	for _, rel := range []string{"README.md", "README.zh-CN.md"} {
+		body := read(rel)
+		if !strings.Contains(body, "<!-- AI Agent Install Protocol") {
+			t.Errorf("%s missing AI Agent Install Protocol comment", rel)
+		}
+		if !strings.Contains(body, "SECURITY.md") || !strings.Contains(body, "docs/llms.txt") {
+			t.Errorf("%s missing SECURITY.md or docs/llms.txt link", rel)
+		}
 	}
 }
