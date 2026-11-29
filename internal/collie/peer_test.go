@@ -1678,7 +1678,7 @@ func TestPeerV2GuardrailDifferentiationAndQuote(t *testing.T) {
 			t.Fatalf("%s guard shell too long (%d runes): %s", name, len([]rune(txt[:idx])), txt[:idx])
 		}
 	}
-	if !strings.Contains(askTxt, "类型：协查 · 模式：只读协查") || !strings.Contains(askTxt, "3 行结论 + 拟发回草稿") {
+	if !strings.Contains(askTxt, "类型：协查 · 模式：只读协查") || !strings.Contains(askTxt, "简洁结论 + 拟发回草稿") {
 		t.Fatalf("unexpected ask guard: %s", askTxt)
 	}
 	if !strings.Contains(fyiTxt, "类型：知会") || !strings.Contains(fyiTxt, "memory/notes/index.md") || !strings.Contains(fyiTxt, "不拟长回复草稿") {
