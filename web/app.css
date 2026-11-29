@@ -4444,6 +4444,97 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath:is(:hover, :focus-visible) > code.code-link::before {
   background-color: var(--code-link-cue-hover);
 }
+/* Single-line compact file path chips: prevent long absolute paths from wrapping across lines. */
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath.has-code-link {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+  vertical-align: -.2em;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link,
+.md-table th a.fpath > code.code-link,
+.md-table td a.fpath > code.code-link {
+  display: block;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  line-height: 1.38;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link:is(.is-compact-path, .is-fref),
+.md-table th a.fpath > code.code-link:is(.is-compact-path, .is-fref),
+.md-table td a.fpath > code.code-link:is(.is-compact-path, .is-fref) {
+  display: inline-flex;
+  align-items: center;
+  text-overflow: clip;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link:is(.is-compact-path, .is-fref)::before {
+  display: block;
+  flex: none;
+  inline-size: .92em;
+  block-size: 1em;
+  padding-left: 0;
+  margin-right: .3em;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link .fpath-dir {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link .fpath-sep {
+  flex: none;
+  margin-inline: .32em;
+  color: var(--fg-3);
+  opacity: .65;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link .fpath-name {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link:has(.fpath-dir) .fpath-name {
+  flex: 0 0 auto;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) code.code-link.is-fref .fref-path {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) code.code-link.is-fref.is-compact-path .fref-path {
+  display: inline-flex;
+  align-items: center;
+  text-overflow: clip;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) code.code-link.is-fref.is-compact-path:has(.fpath-dir) .fref-path {
+  flex: 0 0 auto;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) code.code-link.is-fref .fref-line {
+  flex: none;
+  white-space: nowrap;
+}
+.msg.user a.fpath > code.code-link .fpath-dir,
+.msg.user a.fpath > code.code-link .fpath-sep {
+  color: inherit;
+  opacity: .72;
+}
+@media (max-width: 760px) {
+  :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link .fpath-dir {
+    max-inline-size: 20ch;
+  }
+}
 /* Inline code URLs: neutral soft surface + restrained trailing external arrow bound via Word Joiner. */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.url > code.code-link {
   overflow-wrap: anywhere;
@@ -4520,6 +4611,9 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
   }
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a:not(.re, .btn, .td-worker):focus-visible {
     outline: 2px solid Highlight;
+  }
+  :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link .fpath-sep {
+    opacity: 1;
   }
 }
 .md-table:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 28%, transparent); outline-offset: 2px; border-radius: 6px; }

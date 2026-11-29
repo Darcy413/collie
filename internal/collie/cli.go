@@ -900,8 +900,8 @@ you keep the big picture and hand the work to workers.
   names, so the human can open them; the words of this file (router, worker, trigger,
   event) stay between you and the hub.
 - When a worker found something, put the findings themselves in the reply (the numbers,
-  the answer) and add the full path of any file with the details: the human can tap a
-  path to open it.
+  the answer) and attach detailed files with ` + "`--file PATH`" + ` (shown as clean tappable
+  file cards) instead of pasting long absolute paths inline in prose.
 - When a reply answers something other than the human's latest message (an earlier
   question, a worker's result, a timer), pass the event it answers:
   ` + "`{{BIN}} reply --re t123 \"…\"`" + `. The human sees one quoted line of it. When unsure, pass

@@ -19836,9 +19836,41 @@
     return HTML_EXT.test(rawPath)
       ? `class="fpath html-link${ext}" href="${esc(htmlFileURL(rawPath))}" data-path="${escapedPath}" title="${esc(tx("file.previewHtmlTip", "预览 HTML：{path}", { path: rawPath }))}"`
       : IMG_EXT.test(rawPath)
-      ? `class="fpath img-link${ext}" href="#" data-path="${escapedPath}" title="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: rawPath.split("/").pop() || rawPath }))}"`
+      ? `class="fpath img-link${ext}" href="#" data-path="${escapedPath}" title="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: rawPath }))}"`
       : `class="fpath${ext}" href="#" data-path="${escapedPath}" title="${titleText}"`;
   };
+  const GENERIC_PATH_FILE_RE = /^(?:(?:readme|changelog)(?:\.[a-z0-9-]+)?|summary|design|plan|skill|spec|prd|rfc|notes|todo|agents|claude|gemini|router|overview|architecture)\.(?:md|mdx|txt)$|^(?:index\.[a-z0-9]{1,8}|prototype\.html?|main\.(?:go|py|rs|ts|tsx|js|jsx|c|cc|cpp)|(?:lib|mod)\.rs|__init__\.py|package\.json|tsconfig\.json|go\.mod|cargo\.toml|pyproject\.toml|(?:config|settings)\.(?:json|ya?ml|toml))$/i;
+  function compactFilePathParts(rawPath) {
+    const p = String(rawPath || "").trim();
+    if (!p) return { compact: false, dir: "", name: p };
+    const isHome = p.startsWith("~/");
+    const isRoot = p.startsWith("/");
+    if (!isHome && !isRoot) return { compact: false, dir: "", name: p };
+    const body = isHome ? p.slice(2) : p.slice(1);
+    const segs = body.split("/").filter(Boolean);
+    if (segs.length < 2) return { compact: false, dir: "", name: p };
+    const dirCount = segs.length - 1;
+    if (dirCount < 3 && p.length <= 28) return { compact: false, dir: "", name: p };
+    const name = segs[segs.length - 1];
+    const parent = segs[segs.length - 2];
+    const showParent = !!parent && GENERIC_PATH_FILE_RE.test(name);
+    return { compact: true, dir: showParent ? parent : "", name };
+  }
+  function renderCompactPathInner(parts) {
+    if (!parts.dir) return `<span class="fpath-name">${esc(parts.name)}</span>`;
+    return `<span class="fpath-name">${esc(parts.name)}</span><span class="fpath-sep" aria-hidden="true">·</span><span class="fpath-dir">${esc(parts.dir)}</span>`;
+  }
+  function renderInlineFilePathLink(rawPath, escapedLabel, asCodeChip = false) {
+    const ep = esc(rawPath);
+    const parts = compactFilePathParts(rawPath);
+    if (parts.compact) {
+      return `<a ${fileLinkAttrs(rawPath, ep, ep, "has-code-link is-compact-path")}><code class="code-link is-compact-path">${renderCompactPathInner(parts)}</code></a>`;
+    }
+    if (asCodeChip) {
+      return `<a ${fileLinkAttrs(rawPath, ep, ep, "has-code-link")}><code class="code-link">${escapedLabel}</code></a>`;
+    }
+    return `<a ${fileLinkAttrs(rawPath, ep, ep)}>${escapedLabel}</a>`;
+  }
   // Strict RFC 4180 parser for CSV / TSV: handles quoted commas/tabs, escaped "" quotes,
   // and embedded CR/LF newlines inside quoted fields, with a row cap for huge files.
   function parseDelimitedTable(rawText, delimiter = ",", maxRows = CSV_MAX_PARSE_ROWS) {
@@ -20176,6 +20208,7 @@
     syncFileBar("fv", { isHtml, langLabel: isHtml ? "HTML" : vExt, wideHref: isHtml ? htmlFileURL(path, initMachine) : wideFileHash(path, initMachine) });
     $("#fv-name").textContent = cleanAttachName(path);
     $("#fv-path").textContent = path;
+    $("#fv-path").title = path;
     body.innerHTML = `<p class="fv-note muted">${esc(tx("common.reading", "读取中…"))}</p>`;
     showFilePane(opts);
     const tries = fileTries();
@@ -20188,6 +20221,7 @@
       if (!vf) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${esc(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"))}</p>`; return; }
       const where = (state.machines || []).length > 1 || vf.machine ? machineName(vf.machine) + " · " : "";
       $("#fv-path").textContent = where + vf.path + (vf.size ? " · " + fmtSize(vf.size) : "");
+      $("#fv-path").title = vf.path;
       const canDl = !vf.size || vf.size <= FILE_DL_MAX;
       fvCur = { reqPath: path, path: vf.path, machine: vf.machine || "", kind: "video", size: vf.size, rawText: "", truncated: false };
       syncFileBar("fv", { langLabel: vExt, downloadable: canDl, wideHref: wideFileHash(path, vf.machine || "") });
@@ -20218,6 +20252,7 @@
       if (!hf) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${esc(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"))}</p>`; return; }
       const where = (state.machines || []).length > 1 || hf.machine ? machineName(hf.machine) + " · " : "";
       $("#fv-path").textContent = where + hf.path + " · " + fmtSize(hf.size);
+      $("#fv-path").title = hf.path;
       const canDl = hf.size <= FILE_DL_MAX;
       fvCur = { reqPath: path, path: hf.path, machine: hf.machine || "", kind: "html", size: hf.size, rawText: hf.htmlText, truncated: false };
       syncFileBar("fv", { langLabel: "HTML", isHtml: true, copyable: true, copyTitle: tx("file.copyHtml", "复制 HTML 源码"), downloadable: canDl, wideHref: htmlFileURL(path, hf.machine || "") });
@@ -20240,6 +20275,7 @@
     if (!f) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${esc(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"))}</p>`; return; }
     const where = (state.machines || []).length > 1 || f.machine ? machineName(f.machine) + " · " : "";
     $("#fv-path").textContent = where + f.path + " · " + fmtSize(f.size);
+    $("#fv-path").title = f.path;
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size <= FILE_DL_MAX;
     const wHref = wideFileHash(path, f.machine || "");
@@ -22324,6 +22360,7 @@
       syncFileBar("fv", { langLabel: "HTML" });
       $("#fv-name").textContent = path.split("/").pop();
       $("#fv-path").textContent = path;
+      $("#fv-path").title = path;
       const body = $("#fv-body");
       body.classList.remove("is-code");
       body.innerHTML = `<iframe class="fv-html-sandbox" sandbox="${sb}"></iframe>`;
@@ -28667,7 +28704,12 @@
   function renderFileLinePill(ref) {
     const ep = esc(ref.path);
     const tip = tx("md.openFileLine", "打开文件 {path} 第 {line} 行", { path: ref.path, line: ref.line });
-    return `<a ${fileLinkAttrs(ref.path, ep, esc(tip), "has-code-link")} data-line="${esc(ref.line)}"><code class="code-link is-fref"><span class="fref-path">${ep}</span><span class="fref-line">${esc(ref.displayLine)}</span></code></a>`;
+    const parts = compactFilePathParts(ref.path);
+    if (!parts.compact) {
+      return `<a ${fileLinkAttrs(ref.path, ep, esc(tip), "has-code-link")} data-line="${esc(ref.line)}"><code class="code-link is-fref"><span class="fref-path">${ep}</span><span class="fref-line">${esc(ref.displayLine)}</span></code></a>`;
+    }
+    const dirTail = parts.dir ? `<span class="fpath-sep" aria-hidden="true">·</span><span class="fpath-dir">${esc(parts.dir)}</span>` : "";
+    return `<a ${fileLinkAttrs(ref.path, ep, esc(tip), "has-code-link is-compact-path")} data-line="${esc(ref.line)}"><code class="code-link is-fref is-compact-path"><span class="fref-path"><span class="fpath-name">${esc(parts.name)}</span></span><span class="fref-line">${esc(ref.displayLine)}</span>${dirTail}</code></a>`;
   }
   function parseInlineCodePath(raw) {
     if (!raw || raw.includes("://") || raw.includes("//") || /[\s<>"'`*?;$&|()\\]/.test(raw)) return "";
@@ -30542,8 +30584,7 @@
             } else {
               const cleanP = parseInlineCodePath(raw);
               if (cleanP) {
-                const ep = esc(cleanP);
-                scanned += keep(`<a ${fileLinkAttrs(cleanP, ep, tx("file.openThisFile", "打开这个文件"), "has-code-link")}><code class="code-link">${c}</code></a>`);
+                scanned += keep(renderInlineFilePathLink(cleanP, c, true));
               } else if (isPureHttpUrl(raw)) {
                 const eu = esc(raw);
                 scanned += keep(`<a class="url has-code-link" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}"><code class="code-link">${c}</code></a>`);
@@ -30651,7 +30692,7 @@
           p = unesc(p).replace(/:\d+(?:[-:]\d+)?$/, "");
           try { p = decodeURI(p); } catch {}
           const ep = esc(p);
-          if (!IMG_EXT.test(p)) return keep(`<a ${fileLinkAttrs(p, ep, ep)}>${alt || ep}</a>`);
+          if (!IMG_EXT.test(p)) return keep(alt ? `<a ${fileLinkAttrs(p, ep, ep)}>${alt}</a>` : renderInlineFilePathLink(p, ep, false));
           mdImgPaths.add(p);
           return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"><img alt="${alt}" decoding="async"${thumbImgAttrs(p, "md-img")}></button>`);
         })
@@ -30668,6 +30709,7 @@
           p = unesc(p).replace(/:\d+(?:[-:]\d+)?$/, "");
           try { p = decodeURI(p); } catch {}
           const ep = esc(p);
+          if (unesc(label).trim() === p) return keep(renderInlineFilePathLink(p, ep, false));
           return keep(`<a ${fileLinkAttrs(p, ep, ep)}>${applyInlineStyle(label)}</a>`);
         })
         .replace(URL_RE, (m) => {
@@ -30680,7 +30722,7 @@
         })
         .replace(FILE_RE, (_, pre, p) => {
           const rawP = unesc(p);
-          return `${pre}${keep(`<a ${fileLinkAttrs(rawP, p, tx("file.openThisFile", "打开这个文件"))}>${p}</a>`)}`;
+          return `${pre}${keep(renderInlineFilePathLink(rawP, p, false))}`;
         });
       r = applyInlineStyle(r);
       while (r.includes("\u0001")) r = r.replace(/\u0001(\d+)\u0001/g, (_, n) => stash[+n]);
@@ -31945,7 +31987,7 @@
         const fref = parseFileLineRef(unesc(m));
         return fref ? keep(renderFileLinePill(fref)) : m;
       })
-      .replace(FILE_RE, (_, pre, p) => `${pre}${keep(`<a ${fileLinkAttrs(unesc(p), p, tx("file.openThisFile", "打开这个文件"))}>${p}</a>`)}`);
+      .replace(FILE_RE, (_, pre, p) => `${pre}${keep(renderInlineFilePathLink(unesc(p), p, false))}`);
     while (out.includes("\u0001")) out = out.replace(/\u0001(\d+)\u0001/g, (_, n) => stash[+n]);
     return out;
   };
