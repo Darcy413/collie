@@ -960,20 +960,89 @@ func replace(list []string, from, to string) []string {
 	return out
 }
 
-// deliver submits all pending triggers for one session as a single prompt.
-func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
-	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
-	if len(list) > 20 {
-		list = list[:20]
+func (sp *Super) cliBin() string {
+	if sp != nil && strings.TrimSpace(sp.bin) != "" {
+		return sp.bin
+	}
+	return "collie"
+}
+
+func (sp *Super) isLocalMachine(machine string) bool {
+	m := strings.TrimSpace(machine)
+	if m == "" || m == "hub" {
+		return true
+	}
+	if sp != nil && sp.s != nil && sp.s.herdr != nil {
+		if mc, err := sp.s.herdr.machine(m); err == nil {
+			return mc.Local
+		}
+	}
+	return false
+}
+
+func (sp *Super) binForTarget(target string) string {
+	if sp == nil || target == "" || target == routerName {
+		return sp.cliBin()
 	}
 	sp.mu.Lock()
-	fresh := target == routerName && sp.routerFresh
-	words := sp.st.Settings.ReplyChars
+	var machine string
+	if sp.st != nil {
+		if w := sp.st.Workers[target]; w != nil {
+			machine = w.Machine
+		}
+	}
 	sp.mu.Unlock()
+	if machine != "" && sp.s != nil && sp.s.herdr != nil {
+		if m, err := sp.s.herdr.machine(machine); err == nil && !m.Local {
+			return orStr(strings.TrimSpace(m.Bin), "collie")
+		}
+	}
+	return sp.cliBin()
+}
 
+const (
+	defaultDeliverSpillRunes     = 700
+	workerBriefDeliverSpillRunes = 6000
+)
+
+func formatTriggerBody(target string, t *Trigger, bin string) string {
+	bin = orStr(strings.TrimSpace(bin), "collie")
+	text := strings.TrimSpace(t.Text)
+	limit := defaultDeliverSpillRunes
+	isWorkerSystem := target != routerName && t.Source == "system"
+	if isWorkerSystem {
+		limit = workerBriefDeliverSpillRunes
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	spillNote := fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
+	// For oversized worker initial briefs (>6000 runes), spill only the task body and
+	// preserve the trailing "How this works:" protocol so the worker never loses its
+	// report/BLOCKED instructions.
+	if isWorkerSystem {
+		if idx := strings.Index(text, "\n\nHow this works:\n"); idx > 0 {
+			head := []rune(text[:idx])
+			foot := text[idx:]
+			headLimit := limit - len([]rune(foot))
+			if headLimit < 400 {
+				headLimit = 400
+			}
+			if len(head) > headLimit {
+				return string(head[:headLimit]) + spillNote + foot
+			}
+			return text
+		}
+	}
+	return string(runes[:limit]) + spillNote
+}
+
+func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, words int, bin string, list []*Trigger) string {
+	bin = orStr(strings.TrimSpace(bin), "collie")
 	var b strings.Builder
 	if fresh {
-		b.WriteString(sp.sessionStart())
+		b.WriteString(sessionPreamble)
 		b.WriteString("\n")
 	}
 	if len(list) == 1 {
@@ -990,18 +1059,35 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			b.WriteString(" · candidate (act only if a rule or memory says so; otherwise stay silent)")
 		}
 		fmt.Fprintf(&b, " · %s\n", t.At.Format("15:04"))
-		text := strings.TrimSpace(t.Text)
-		if len([]rune(text)) > 700 { // Inline & Spill
-			text = string([]rune(text)[:700]) + fmt.Sprintf(" … [spilled; run `collie show %s`]", t.ID)
-		}
+		text := formatTriggerBody(target, t, bin)
 		b.WriteString(indent(text, "  "))
 		b.WriteString("\n")
 	}
 	if target == routerName {
-		fmt.Fprintf(&b, "\nReply with `collie reply`, usually ≤%d characters.", words)
+		fmt.Fprintf(&b, "\nUse `%s reply` only when the human needs a response (usually ≤%d chars for plain updates).", bin, words)
 	}
+	return b.String()
+}
 
-	err := sp.s.herdr.Prompt(ctx, target, b.String())
+// deliver submits all pending triggers for one session as a single prompt.
+func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
+	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
+	if len(list) > 20 {
+		list = list[:20]
+	}
+	sp.mu.Lock()
+	fresh := target == routerName && sp.routerFresh
+	words := sp.st.Settings.ReplyChars
+	sp.mu.Unlock()
+
+	preamble := ""
+	if fresh {
+		preamble = sp.sessionStart()
+	}
+	bin := sp.binForTarget(target)
+	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, list)
+
+	err := sp.s.herdr.Prompt(ctx, target, prompt)
 	var he *HerdrError
 	if err != nil && errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_not_ready") {
 		return
@@ -1132,7 +1218,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	defer sp.mu.Unlock()
 	if blocked {
 		sp.ingestLocked("worker", w.Thread, w.Name,
-			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `collie answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, summary, sp.choicesText(ctx, w.PaneID), w.Name), "", "", w.Name)
+			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, summary, sp.choicesText(ctx, w.PaneID), sp.cliBin(), w.Name), "", "", w.Name)
 		sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
 		return
 	}
@@ -1357,12 +1443,39 @@ func (sp *Super) writeRouterFiles() error {
 		return err
 	}
 	sp.mu.Lock()
-	words := sp.st.Settings.ReplyChars
-	wkind := sp.st.Settings.WorkerKind
-	wcwd := sp.s.tilde(sp.st.Settings.WorkerCwd)
+	st := sp.st.Settings
 	sp.mu.Unlock()
+	words := st.ReplyChars
+	wkind := st.WorkerKind
+	wcwd := sp.s.tilde(st.WorkerCwd)
+	bin := sp.cliBin()
+	permsMode := "bypass"
+	if st.AskPermissions {
+		permsMode = "ask-before-tool"
+	}
+	defaultsParts := []string{"kind " + wkind, "cwd " + wcwd}
+	if m := strings.TrimSpace(st.WorkerMachine); m != "" {
+		defaultsParts = append(defaultsParts, "machine "+m)
+	}
+	if m := strings.TrimSpace(st.WorkerModel); m != "" {
+		defaultsParts = append(defaultsParts, "model "+m)
+	}
+	if e := strings.TrimSpace(st.WorkerEffort); e != "" {
+		defaultsParts = append(defaultsParts, "effort "+e)
+	}
+	defaultsParts = append(defaultsParts, "permissions "+permsMode)
+	wdefaults := strings.Join(defaultsParts, ", ")
 	layout := "   " + strings.ReplaceAll(memoryLayout, "\n", "\n   ")
-	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", sp.bin, "{{WORDS}}", fmt.Sprint(words), "{{WKIND}}", wkind, "{{WCWD}}", wcwd, "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10)).Replace(routerDoc)
+	doc := strings.NewReplacer(
+		"{{LAYOUT}}", layout,
+		"{{BIN}}", bin,
+		"{{WORDS}}", fmt.Sprint(words),
+		"{{WKIND}}", wkind,
+		"{{WCWD}}", wcwd,
+		"{{WDEFAULTS}}", wdefaults,
+		"{{PERMS}}", permsMode,
+		"{{BUDGET}}", fmt.Sprint(upFrontBudget>>10),
+	).Replace(routerDoc)
 	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err
@@ -1779,7 +1892,7 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 			m.flag = true
 			sp.lastScreen[w.Name] = m
 			sp.Ingest("system", w.Thread, "watchdog",
-				fmt.Sprintf("watchdog: worker %s has shown no visible progress for %d min while 'working'. Inspect with `collie show %s`; send guidance, stop it, or tell the human.", w.Name, int(stall.Minutes()), w.Name), "", "", w.Name)
+				fmt.Sprintf("watchdog: worker %s has shown no visible progress for %d min while 'working'. Inspect with `%s show %s`; send guidance, stop it, or tell the human.", w.Name, int(stall.Minutes()), sp.cliBin(), w.Name), "", "", w.Name)
 		}
 	}
 	sp.watchRouter(ctx, live, stall)
@@ -2232,6 +2345,11 @@ func (sp *Super) quoteLocked(id string) *Quote {
 			body := strings.TrimSpace(t.Text)
 			if idx := strings.Index(body, "\n反馈内容：\n"); idx >= 0 {
 				body = strings.TrimSpace(body[idx+len("\n反馈内容：\n"):])
+			}
+			for _, cut := range []string{"\n\n[群聊最近上下文]", "\n\n[受控回群"} {
+				if idx := strings.Index(body, cut); idx >= 0 {
+					body = strings.TrimSpace(body[:idx])
+				}
 			}
 			return &Quote{Who: who, Text: clip(oneLine(body), 300)}
 		}
@@ -3125,7 +3243,11 @@ func (sp *Super) Show(id string) (string, bool) {
 		if w.Note != "" {
 			fmt.Fprintf(&b, "\nnote: %s\n", w.Note)
 		}
-		fmt.Fprintf(&b, "\nterminal: herdr agent read %s --source recent-unwrapped --lines 80\n", w.Name)
+		if sp.isLocalMachine(w.Machine) {
+			fmt.Fprintf(&b, "\nterminal: herdr agent read %s --source recent-unwrapped --lines 80\n", w.Name)
+		} else {
+			fmt.Fprintf(&b, "\nmachine: %s (remote worker; local `herdr agent read` only works on hub workers)\n", w.Machine)
+		}
 		return b.String(), true
 	}
 	return "", false
@@ -3135,17 +3257,19 @@ func (sp *Super) List() string {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var b strings.Builder
-	b.WriteString("machines (pass the name to `collie spawn -machine`):\n")
-	for _, m := range sp.s.herdr.Machines() {
-		state := "online"
-		if !m.Local && !m.Online {
-			state = "offline"
+	fmt.Fprintf(&b, "machines (pass the name to `%s spawn --machine`):\n", sp.cliBin())
+	if sp.s != nil && sp.s.herdr != nil {
+		for _, m := range sp.s.herdr.Machines() {
+			state := "online"
+			if !m.Local && !m.Online {
+				state = "offline"
+			}
+			id := m.ID
+			if m.Local {
+				id = "hub"
+			}
+			fmt.Fprintf(&b, "  %-14s %-8s %s  home=%s\n", id, state, m.Name, m.Home)
 		}
-		id := m.ID
-		if m.Local {
-			id = "hub"
-		}
-		fmt.Fprintf(&b, "  %-14s %-8s %s  home=%s\n", id, state, m.Name, m.Home)
 	}
 	b.WriteString("workers:\n")
 	names := make([]string, 0, len(sp.st.Workers))
@@ -3358,7 +3482,7 @@ func routerScreenError(screen string) string {
 	// Only look at what the agent printed after our prompt, never at the event text itself.
 	start := 0
 	for i, l := range lines {
-		if strings.Contains(l, "collie reply") || strings.Contains(l, "yourself.") || strings.Contains(l, routerRetryMark) {
+		if strings.Contains(l, "collie reply") || strings.Contains(l, " reply`") || strings.Contains(l, "only when the human needs a response") || strings.Contains(l, "yourself.") || strings.Contains(l, routerRetryMark) {
 			start = i + 1
 		}
 	}
