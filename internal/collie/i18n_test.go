@@ -290,6 +290,26 @@ assert.equal(I.localizeEventText("Alice 已通过你的好狗友申请，现在�
 assert.equal(I.localizeEventText("Alice 已解除好狗友连接", "en"), "Alice disconnected as a pal");
 assert.equal(I.localizeEventText("Alice 拒绝了你的好狗友申请", "en"), "Alice declined your pal request");
 assert.equal(I.localizeEventText("好狗友 Alice 触发频率限制，过去 1 分钟已折叠 3 条来信", "en"), "Pal Alice hit rate limit — folded 3 messages in the past minute");
+// v2 mode labels & full peer inbound/outbound/ack event localization (zh/en)
+assert.equal(I.D.zh["peer.mode.notify.label"], "只留便签，不唤醒 Collie");
+assert.equal(I.D.en["peer.mode.notify.label"], "Save as note only");
+assert.equal(I.D.zh["peer.mode.advise.label"], "只读协查与知会");
+assert.equal(I.D.en["peer.mode.advise.label"], "Read-only research & notes");
+assert.equal(I.D.zh["peer.mode.propose.label"], "协查并可提议执行");
+assert.equal(I.D.en["peer.mode.propose.label"], "Research & propose actions");
+assert.equal(I.localizeEventText("Alice发来协查（#orders）：check rows", "en"), "Alice sent an ask (#orders): check rows");
+assert.equal(I.localizeEventText("Alice发来协助（#orders）：rerun job", "en"), "Alice sent an assist request (#orders): rerun job");
+assert.equal(I.localizeEventText("Alice发来交接（#orders）：legacy handoff", "en"), "Alice sent an assist request (#orders): legacy handoff");
+assert.equal(I.localizeEventText("Alice发来知会（#api）：switch field", "en"), "Alice sent an FYI (#api): switch field");
+assert.equal(I.localizeEventText("Alice发来回信（#orders）：done", "en"), "Alice sent a reply (#orders): done");
+assert.equal(I.localizeEventText("Alice回执（#api）：已收到", "en"), "Alice sent an ack (#api): Received");
+assert.equal(I.localizeEventText("已发协查给Bob（#orders · 18ms）：check rows", "en"), "Sent ask to Bob (#orders · 18ms): check rows");
+assert.equal(I.localizeEventText("已发协助给Bob（#orders · 22ms）：rerun job", "en"), "Sent assist to Bob (#orders · 22ms): rerun job");
+assert.equal(I.localizeEventText("已发知会给Bob（#api · 9ms）：switch field", "en"), "Sent FYI to Bob (#api · 9ms): switch field");
+assert.equal(I.localizeEventText("已回信给Bob（#orders · 14ms）：done", "en"), "Replied to Bob (#orders · 14ms): done");
+assert.equal(I.localizeEventText("已发回执给Bob（#api · 6ms）：已收到", "en"), "Sent ack to Bob (#api · 6ms): Received");
+assert.equal(I.localizeEventText("已发给Bob（#orders · 15ms）：legacy", "en"), "Sent to Bob (#orders · 15ms): legacy");
+assert.equal(I.localizeEventText("已发回给Bob（#orders · 15ms）：legacy reply", "en"), "Replied to Bob (#orders · 15ms): legacy reply");
 
 // ─── 5. Live zero-reload switching in web/app.js + web/quota.js together ───
 function makeClassList() {

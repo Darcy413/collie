@@ -325,7 +325,14 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 			}
 		}
 	}
-	e := sp.addEntryReplyLocked("collie", thread, text, "", "", re, opts, check, fs...)
+	peerRef, suppressMention := sp.peerReplyMetaLocked(reID, re)
+	e := sp.addEntryReplyLocked("collie", thread, text, peerRef, "", re, opts, check, fs...)
+	if suppressMention {
+		e.suppressFeishuMention = true
+		if len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
+			sp.notifyBuf[len(sp.notifyBuf)-1].suppressMention = true
+		}
+	}
 	instant := sp.feishu != nil && sp.feishu.ShouldInstantSync(e, reFromFeishu)
 	if instant && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
 		sp.notifyBuf[len(sp.notifyBuf)-1].instantSent = true
@@ -434,6 +441,17 @@ func (sp *Super) IngestIntegration(source, thread, from, text, key, target, ref,
 // waking Router (status="done") and posts a concise summary to the user stream
 // and configured notification channels.
 func (sp *Super) IngestNotify(source, thread, from, text, key, ref, summary, tone string) *Trigger {
+	return sp.ingestNotify(source, thread, from, text, key, ref, summary, tone, true)
+}
+
+// IngestSilentNotify records a lightweight event in the inbox and user stream
+// without waking Router and without pushing to Feishu/webhook outboxes (e.g.
+// peer ack receipts).
+func (sp *Super) IngestSilentNotify(source, thread, from, text, key, ref, summary, tone string) *Trigger {
+	return sp.ingestNotify(source, thread, from, text, key, ref, summary, tone, false)
+}
+
+func (sp *Super) ingestNotify(source, thread, from, text, key, ref, summary, tone string, pushOutbox bool) *Trigger {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if key != "" {
@@ -464,7 +482,7 @@ func (sp *Super) IngestNotify(source, thread, from, text, key, ref, summary, ton
 	}
 	e := sp.addEntryLocked("event", mainThread, sum, ref, tone)
 	t.Entry = e.ID
-	if tone == "info" {
+	if pushOutbox && tone == "info" {
 		// addEntryLocked only auto-queues error/blocked events; notify-only
 		// summaries should still reach Feishu/webhook outbox when away.
 		sp.queueNotifyLocked("event", sum, tone, nil, false)
@@ -474,6 +492,93 @@ func (sp *Super) IngestNotify(source, thread, from, text, key, ref, summary, ton
 	}
 	sp.changed()
 	return t
+}
+
+// IngestPeerNote records a sanitized, visible notify-mode pal message directly
+// in the main conversation without waking Router (0 tokens), queuing only a
+// quiet plain-text summary for away Feishu/webhook batches (no <at> mention).
+func (sp *Super) IngestPeerNote(source, thread, from, triggerText, key, ref, noteMarkdown, notifySummary string) *Trigger {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if key != "" {
+		for i := len(sp.st.Triggers) - 1; i >= 0 && i > len(sp.st.Triggers)-400; i-- {
+			if sp.st.Triggers[i].Key == key {
+				return nil
+			}
+		}
+	}
+	if thread == "" {
+		thread = mainThread
+	}
+	now := time.Now()
+	t := &Trigger{
+		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Text: triggerText,
+		At: now, Action: "notify", Status: "done", Key: key, Ref: ref,
+	}
+	sp.st.Triggers = append(sp.st.Triggers, t)
+	th := sp.threadLocked(thread)
+	th.LastAt = now
+	th.Triggers = append(th.Triggers, t.ID)
+
+	e := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread,
+		Text: noteMarkdown, At: now, Ref: ref, Tone: "peer-note",
+	}
+	sp.st.Entries = append(sp.st.Entries, e)
+	t.Entry = e.ID
+
+	sum := strings.TrimSpace(notifySummary)
+	if sum == "" {
+		sum = clip(oneLine(stripPeerNoteMarkup(noteMarkdown)), 220)
+	}
+	sp.queueNotifyLocked("event", sum, "info", nil, false)
+	if n := len(sp.notifyBuf); n > 0 {
+		sp.notifyBuf[n-1].entryID = e.ID
+	}
+	sp.changed()
+	return t
+}
+
+func (sp *Super) peerReplyMetaLocked(reID string, re *Quote) (peerRef string, suppressMention bool) {
+	if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+		if trig := sp.findTriggerLocked(tid); trig != nil && strings.HasPrefix(trig.Source, "peer:") {
+			if strings.HasPrefix(trig.Thread, "peer:") {
+				peerRef = trig.Thread
+			}
+			if peerTriggerKind(trig) == "fyi" {
+				suppressMention = true
+			}
+			return peerRef, suppressMention
+		}
+	}
+	if re != nil && re.Entry != "" {
+		if refEntry := sp.findEntryLocked(re.Entry); refEntry != nil && strings.HasPrefix(refEntry.Ref, "peer:") {
+			peerRef = refEntry.Ref
+			for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
+				trig := sp.st.Triggers[i]
+				if trig.Entry == refEntry.ID && strings.HasPrefix(trig.Source, "peer:") {
+					if peerTriggerKind(trig) == "fyi" {
+						suppressMention = true
+					}
+					return peerRef, suppressMention
+				}
+			}
+			if refEntry.Role == "event" && strings.Contains(refEntry.Text, "发来知会（#") {
+				suppressMention = true
+			}
+		}
+	}
+	return peerRef, suppressMention
+}
+
+func (sp *Super) isPeerFYIEntry(entryID string) bool {
+	if sp == nil || strings.TrimSpace(entryID) == "" {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	_, suppress := sp.peerReplyMetaLocked("", &Quote{Entry: entryID})
+	return suppress
 }
 
 func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref string) *Trigger {
@@ -1880,12 +1985,13 @@ func (sp *Super) queueNotifyLocked(role, text, tone string, re *Quote, check boo
 // A notice is one thing to tell you: what Collie said (and what about), or
 // what needs you.
 type notice struct {
-	tone, text  string
-	re          *Quote
-	options     []string
-	check       bool
-	entryID     string
-	instantSent bool
+	tone, text      string
+	re              *Quote
+	options         []string
+	check           bool
+	entryID         string
+	instantSent     bool
+	suppressMention bool
 }
 
 func (n notice) needsYou() bool {
@@ -2188,7 +2294,7 @@ func (sp *Super) quoteLocked(id string) *Quote {
 		}
 		if e.Role == "event" {
 			who, worker, text := "事件", "", strings.TrimSpace(e.Text)
-			if e.Ref != "" && !strings.HasPrefix(e.Ref, "h:") {
+			if e.Ref != "" && !strings.HasPrefix(e.Ref, "h:") && !strings.HasPrefix(e.Ref, "peer:") && !strings.HasPrefix(e.Ref, "peer-req:") {
 				who = e.Ref
 				if e.Ref != routerName {
 					worker = e.Ref

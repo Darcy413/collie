@@ -813,7 +813,7 @@
       "peer.cardConfigAria": "配置 Collie 的好狗友",
       "peer.cardSub": "受控点对点收件箱 · 扫码加狗友",
       "peer.cardToggleAria": "开关 狗友收件箱",
-      "peer.cardDesc": "各自保留本机工作区与记忆，只收发受控消息；默认先帮你查清并拟好草稿，确认后才回复对方。",
+      "peer.cardDesc": "各自保留本机工作区与记忆，用于跨人协查、变更知会与上游接力；所有回复、记笔记与动手均需你确认。",
       "peer.overviewAria": "已配对狗友速览",
       "peer.overviewTitle": "已配对的狗友",
       "peer.overviewSub": "{n} 位 · 内网 / Tailscale 直连",
@@ -821,15 +821,15 @@
       "peer.myCard": "Collie 名片",
       "peer.modePopAria": "选择接待方式",
       "peer.actionPopAria": "狗友操作",
-      "peer.mode.advise.label": "先查清，草稿给我审",
-      "peer.mode.advise.short": "查清审草稿",
-      "peer.mode.advise.desc": "只读查证并拟好回复，你确认才发送",
-      "peer.mode.notify.label": "只留便签，不自动回复",
+      "peer.mode.advise.label": "只读协查与知会",
+      "peer.mode.advise.short": "只读协查",
+      "peer.mode.advise.desc": "查清并拟回复、建议记笔记，不提议本机改动",
+      "peer.mode.notify.label": "只留便签，不唤醒 Collie",
       "peer.mode.notify.short": "只留便签",
-      "peer.mode.notify.desc": "仅在聊天里记一条提醒，不自动查证",
-      "peer.mode.propose.label": "查完给方案，批准再干活",
+      "peer.mode.notify.desc": "把来信原文留在聊天里，不自动查证、不耗额度",
+      "peer.mode.propose.label": "协查并可提议执行",
       "peer.mode.propose.short": "查完给方案",
-      "peer.mode.propose.desc": "先评估并提议方案，动手和回复都等你拍板",
+      "peer.mode.propose.desc": "协查、记笔记，协助/接力时先核条件并给方案，批准再干活",
       "peer.sum.pendingState": "{n} 条待审批",
       "peer.sum.pendingHintWithActive": "{n} 位狗友直连 · 有新申请",
       "peer.sum.pendingHint": "有狗友申请待你通过",
@@ -922,7 +922,7 @@
       "peer.blocklistSummary": "已拉黑 ({n})",
       "peer.unblockBtn": "解除",
       "peer.emptyTitle": "还没有好狗友",
-      "peer.emptyDesc": "把你的名片分享给信任的伙伴，或粘贴对方发来的邀请链接。对方仅能向收件箱发消息，无法触碰你的终端与文件。",
+      "peer.emptyDesc": "分享名片给信任的伙伴，或粘贴对方邀请链接，即可跨人协查、同步变更知会与接力协作；对方无法触碰你的终端与文件。",
       "peer.emptyViewCard": "查看 Collie 名片",
       "peer.emptyAdd": "添加狗友",
       "peer.reqGroupAria": "待审批狗友申请",
@@ -2462,7 +2462,7 @@
       "peer.cardConfigAria": "Configure Collie's Pals",
       "peer.cardSub": "Scoped peer inbox · scan to add a pal",
       "peer.cardToggleAria": "Toggle Pals inbox",
-      "peer.cardDesc": "Each Collie keeps its own workspace and memory. Pals exchange scoped inbox messages only — Collie drafts replies for your approval by default.",
+      "peer.cardDesc": "Each Collie keeps its own workspace and memory for cross-person lookups, change FYIs, and handoffs — every reply, note update, or local action waits for your approval.",
       "peer.overviewAria": "Connected pals overview",
       "peer.overviewTitle": "Connected pals",
       "peer.overviewSub": "{n} connected · LAN / Tailscale direct",
@@ -2470,15 +2470,15 @@
       "peer.myCard": "Collie Card",
       "peer.modePopAria": "Choose handling mode",
       "peer.actionPopAria": "Pal actions",
-      "peer.mode.advise.label": "Research & draft for approval",
-      "peer.mode.advise.short": "Draft & review",
-      "peer.mode.advise.desc": "Read-only lookup and draft reply; sends only after your approval",
-      "peer.mode.notify.label": "Save note only, no auto-reply",
+      "peer.mode.advise.label": "Read-only research & notes",
+      "peer.mode.advise.short": "Read-only",
+      "peer.mode.advise.desc": "Investigate, draft replies & note updates; never proposes local changes",
+      "peer.mode.notify.label": "Save as note only",
       "peer.mode.notify.short": "Note only",
-      "peer.mode.notify.desc": "Post a reminder in chat without auto-investigating",
-      "peer.mode.propose.label": "Propose plan, act after approval",
-      "peer.mode.propose.short": "Plan first",
-      "peer.mode.propose.desc": "Assess and propose a plan; waits for your go-ahead before acting",
+      "peer.mode.notify.desc": "Drop the message in chat without waking Collie",
+      "peer.mode.propose.label": "Research & propose actions",
+      "peer.mode.propose.short": "Propose plan",
+      "peer.mode.propose.desc": "Also verifies handoffs and proposes a runnable plan; waits for your go-ahead",
       "peer.sum.pendingState": "{n} pending",
       "peer.sum.pendingHintWithActive": "{n} pals connected · new request",
       "peer.sum.pendingHint": "Pal request awaiting your approval",
@@ -2571,7 +2571,7 @@
       "peer.blocklistSummary": "Blocked ({n})",
       "peer.unblockBtn": "Unblock",
       "peer.emptyTitle": "No pals yet",
-      "peer.emptyDesc": "Share your card with someone you trust or paste their invite link. Pals can only send inbox messages — never touch your terminal or files.",
+      "peer.emptyDesc": "Share your card with someone you trust or paste their invite link for lookups, change FYIs, and handoffs — pals can never touch your terminal or files.",
       "peer.emptyViewCard": "View Collie Card",
       "peer.emptyAdd": "Add a pal",
       "peer.reqGroupAria": "Pending pal requests",
@@ -3457,6 +3457,27 @@
     }
     if ((m = raw.match(/^(?:好友边牧|好?狗友)\s*(.+?)\s*触发频率限制，过去 1 分钟已折叠 (\d+) 条来信$/))) {
       return `Pal ${m[1]} hit rate limit — folded ${m[2]} messages in the past minute`;
+    }
+    if ((m = raw.match(/^(.+?)发来(协查|协助|交接|知会|回信|回执)（#([^）]+)）：([\s\S]+)$/))) {
+      const kindEn = { "协查": "an ask", "协助": "an assist request", "交接": "an assist request", "知会": "an FYI", "回信": "a reply", "回执": "an ack" }[m[2]] || "a message";
+      return `${m[1]} sent ${kindEn} (#${m[3]}): ${m[4]}`;
+    }
+    if ((m = raw.match(/^(.+?)回执（#([^）]+)）：([\s\S]+)$/))) {
+      const sub = m[3] === "已收到" ? "Received" : m[3];
+      return `${m[1]} sent an ack (#${m[2]}): ${sub}`;
+    }
+    if ((m = raw.match(/^(已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*(.+?)（#([^）·]+?)\s*·\s*(\d+ms)）：([\s\S]+)$/))) {
+      const verb = {
+        "已发协查给": "Sent ask to",
+        "已发协助给": "Sent assist to",
+        "已发知会给": "Sent FYI to",
+        "已回信给": "Replied to",
+        "已发回给": "Replied to",
+        "已发回执给": "Sent ack to",
+        "已发给": "Sent to",
+      }[m[1]] || "Sent to";
+      const sub = (m[1] === "已发回执给" && m[5] === "已收到") ? "Received" : m[5];
+      return `${verb} ${m[2]} (#${m[3].trim()} · ${m[4]}): ${sub}`;
     }
     if ((m = raw.match(/^派出\s+([^\s（(]+)(?:[（(]([^）)]+)[）)])?$/))) {
       return m[2] ? `Dispatched ${m[1]} (${m[2]})` : `Dispatched ${m[1]}`;

@@ -3647,6 +3647,11 @@ func (f *FeishuAdapter) SendReply(ctx context.Context, e *Entry, link string) (O
 	if recvID == "" {
 		return OutboundReceipt{}, errors.New("no target Feishu chat_id or allow_open_id available")
 	}
+	if !e.suppressFeishuMention && f.sp != nil && e.Re != nil && e.Re.Entry != "" && f.sp.isPeerFYIEntry(e.Re.Entry) {
+		cp := *e
+		cp.suppressFeishuMention = true
+		e = &cp
+	}
 	card := buildFeishuEntryCardWithMention(e, link, "", mentionOpenID)
 	msgID, err := f.sendCard(ctx, client, recvType, recvID, replyMsgID, card)
 	if err != nil {
@@ -3968,10 +3973,16 @@ func entryNeedsFeishuMention(e *Entry, opts []string) bool {
 	if e == nil {
 		return false
 	}
+	if e.suppressFeishuMention && e.Tone != "blocked" && e.Tone != "error" {
+		return false
+	}
 	return len(opts) > 0 || e.Check || e.Tone == "blocked" || e.Tone == "error"
 }
 
 func noticeNeedsFeishuMention(n notice) bool {
+	if n.suppressMention && n.tone != "blocked" && n.tone != "error" {
+		return false
+	}
 	return len(cleanOptions(n.options)) > 0 || n.check || n.tone == "blocked" || n.tone == "error"
 }
 
