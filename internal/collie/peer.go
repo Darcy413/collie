@@ -37,8 +37,8 @@ const (
 	peerTokenPrefix        = "clp_"
 	peerInviteTTL          = 10 * time.Minute
 	peerPendingPairTTL     = 20 * time.Second
-	peerMaxBodyBytes       = 16 << 10 // 16 KB message body limit
-	peerMaxReqBytes        = 32 << 10 // 32 KB HTTP envelope limit
+	peerMaxBodyBytes       = 16 << 10  // 16 KB message body limit
+	peerMaxReqBytes        = 256 << 10 // 256 KB HTTP envelope limit (room for a <=64 KiB decoded avatar data URL)
 	peerClockSkewMax       = 10 * time.Minute
 	peerMaxHop             = 2
 	peerMaxQueuedPerPeer   = 10
@@ -82,7 +82,8 @@ type Peer struct {
 	ID           string   `json:"id"`
 	HubID        string   `json:"hub_id"`
 	Name         string   `json:"name"`
-	Note         string   `json:"note"` // local one-line remark for this pal (seeded from the peer's bio)
+	Note         string   `json:"note"`             // local one-line remark for this pal (seeded from the peer's bio)
+	Avatar       string   `json:"avatar,omitempty"` // peer-synced assistant bitmap data URL (sanitized; "" = default border collie)
 	Addrs        []string `json:"addrs"`
 	Mode         string   `json:"mode"`   // notify | advise | propose
 	Status       string   `json:"status"` // active | paused | revoked_by_peer
@@ -101,6 +102,7 @@ type PeerView struct {
 	HubID        string     `json:"hub_id"`
 	Name         string     `json:"name"`
 	Note         string     `json:"note"`
+	Avatar       string     `json:"avatar,omitempty"`
 	Addrs        []string   `json:"addrs"`
 	PrimaryAddr  string     `json:"primary_addr"`
 	Mode         string     `json:"mode"`
@@ -200,6 +202,7 @@ type peerPairAcceptReq struct {
 	HubID             string   `json:"hub_id"`
 	HubName           string   `json:"hub_name"`
 	Bio               string   `json:"bio,omitempty"`
+	Avatar            string   `json:"avatar,omitempty"` // sender's custom assistant avatar (whitelist-validated)
 	Addrs             []string `json:"addrs"`
 	OutboundTokenForA string   `json:"outbound_token_for_a"`
 	ProtocolVer       int      `json:"protocol_ver"`
@@ -212,6 +215,7 @@ type peerPairAcceptResp struct {
 	HubID             string   `json:"hub_id"`
 	HubName           string   `json:"hub_name"`
 	Bio               string   `json:"bio,omitempty"`
+	Avatar            string   `json:"avatar,omitempty"` // responder's custom assistant avatar
 	Addrs             []string `json:"addrs,omitempty"`
 	ChosenAddr        string   `json:"chosen_addr"`
 	OutboundTokenForB string   `json:"outbound_token_for_b,omitempty"`
@@ -223,6 +227,7 @@ type peerPairActivateReq struct {
 	HubID             string   `json:"hub_id"`
 	HubName           string   `json:"hub_name"`
 	Bio               string   `json:"bio,omitempty"`
+	Avatar            string   `json:"avatar,omitempty"` // approver's fresh assistant avatar
 	Addrs             []string `json:"addrs,omitempty"`
 	OutboundTokenForB string   `json:"outbound_token_for_b"`
 	ProtocolVer       int      `json:"protocol_ver"`
@@ -232,6 +237,7 @@ type peerPairActivateResp struct {
 	OK          bool     `json:"ok"`
 	HubID       string   `json:"hub_id"`
 	HubName     string   `json:"hub_name"`
+	Avatar      string   `json:"avatar,omitempty"` // activated peer's fresh assistant avatar
 	Addrs       []string `json:"addrs,omitempty"`
 	ProtocolVer int      `json:"protocol_ver"`
 	Error       string   `json:"error,omitempty"`
@@ -246,6 +252,7 @@ type PeerInboxPayload struct {
 	Subject   string `json:"subject,omitempty"`
 	Body      string `json:"body"`
 	SentAt    string `json:"sent_at"`
+	Avatar    string `json:"avatar,omitempty"` // sender's current assistant avatar snapshot
 }
 
 type PeerSendRequest struct {
@@ -278,6 +285,7 @@ type PeerPingResult struct {
 	LatencyMs     int64  `json:"latency_ms"`
 	RemoteName    string `json:"remote_name,omitempty"`
 	RemoteVersion string `json:"remote_version,omitempty"`
+	Avatar        string `json:"avatar,omitempty"`
 	ProtocolVer   int    `json:"protocol_ver,omitempty"`
 	Paused        bool   `json:"paused,omitempty"`
 	Error         string `json:"error,omitempty"`
@@ -1099,7 +1107,7 @@ func scanPeer(scan func(dest ...any) error) (*Peer, error) {
 	if err := scan(
 		&p.ID, &p.HubID, &p.Name, &addrsRaw, &p.Mode, &p.Status,
 		&p.InboundHash, &p.ProtocolVer, &p.LastOKAt, &p.LastActiveAt, &p.CreatedAt, &p.UpdatedAt,
-		&p.Note,
+		&p.Note, &p.Avatar,
 	); err != nil {
 		return nil, err
 	}
@@ -1107,6 +1115,9 @@ func scanPeer(scan func(dest ...any) error) (*Peer, error) {
 	if p.Addrs == nil {
 		p.Addrs = []string{}
 	}
+	// Defense-in-depth: every inbound avatar is sanitized before write, but a
+	// hand-edited/legacy row must never reach the UI as SVG or an external URL.
+	p.Avatar = SanitizePeerAvatar(p.Avatar)
 	if p.Mode == "" {
 		p.Mode = "advise"
 	}
@@ -1122,7 +1133,7 @@ func (pm *PeerManager) ListPeers() ([]*Peer, error) {
 	}
 	rows, err := pm.db.Query(`
 		SELECT id, hub_id, name, addrs, mode, status, inbound_hash, protocol_ver,
-		       last_ok_at, last_active_at, created_at, updated_at, note
+		       last_ok_at, last_active_at, created_at, updated_at, note, avatar
 		FROM peers ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -1149,7 +1160,7 @@ func (pm *PeerManager) GetPeer(id string) (*Peer, error) {
 	}
 	row := pm.db.QueryRow(`
 		SELECT id, hub_id, name, addrs, mode, status, inbound_hash, protocol_ver,
-		       last_ok_at, last_active_at, created_at, updated_at, note
+		       last_ok_at, last_active_at, created_at, updated_at, note, avatar
 		FROM peers WHERE id = ?`, id)
 	p, err := scanPeer(row.Scan)
 	if err == sql.ErrNoRows {
@@ -1168,7 +1179,7 @@ func (pm *PeerManager) GetPeerByHubID(hubID string) (*Peer, error) {
 	}
 	row := pm.db.QueryRow(`
 		SELECT id, hub_id, name, addrs, mode, status, inbound_hash, protocol_ver,
-		       last_ok_at, last_active_at, created_at, updated_at, note
+		       last_ok_at, last_active_at, created_at, updated_at, note, avatar
 		FROM peers WHERE hub_id = ?`, hubID)
 	p, err := scanPeer(row.Scan)
 	if err == sql.ErrNoRows {
@@ -1209,13 +1220,15 @@ func (pm *PeerManager) uniquePeerID(name, hubID string) string {
 
 func (pm *PeerManager) savePeer(p *Peer) error {
 	addrsJSON, _ := json.Marshal(sanitizePeerAddrs(p.Addrs, 6))
+	avatar := SanitizePeerAvatar(p.Avatar)
 	_, err := pm.db.Exec(`
-		INSERT INTO peers(id, hub_id, name, note, addrs, mode, status, inbound_hash, protocol_ver,
+		INSERT INTO peers(id, hub_id, name, note, avatar, addrs, mode, status, inbound_hash, protocol_ver,
 		                  last_ok_at, last_active_at, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(hub_id) DO UPDATE SET
 			name=excluded.name,
 			note=excluded.note,
+			avatar=excluded.avatar,
 			addrs=excluded.addrs,
 			mode=excluded.mode,
 			status=excluded.status,
@@ -1224,9 +1237,30 @@ func (pm *PeerManager) savePeer(p *Peer) error {
 			last_ok_at=excluded.last_ok_at,
 			last_active_at=excluded.last_active_at,
 			updated_at=excluded.updated_at`,
-		p.ID, p.HubID, p.Name, p.Note, string(addrsJSON), p.Mode, p.Status, p.InboundHash, p.ProtocolVer,
+		p.ID, p.HubID, p.Name, p.Note, avatar, string(addrsJSON), p.Mode, p.Status, p.InboundHash, p.ProtocolVer,
 		p.LastOKAt, p.LastActiveAt, p.CreatedAt, p.UpdatedAt)
 	return err
+}
+
+// SetPeerAvatar stores a peer-synced avatar snapshot (already sanitized by the
+// caller or re-sanitized here) and notifies UI subscribers when it changes.
+func (pm *PeerManager) SetPeerAvatar(id, avatar string) error {
+	if pm == nil || pm.db == nil {
+		return nil
+	}
+	canonical := SanitizePeerAvatar(avatar)
+	nowUnix := pm.now().Unix()
+	res, err := pm.db.Exec(
+		`UPDATE peers SET avatar=?, updated_at=? WHERE id=? AND avatar<>?`,
+		canonical, nowUnix, id, canonical,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		pm.notifyChanged()
+	}
+	return nil
 }
 
 func (pm *PeerManager) IsHubBlocked(hubID string) bool {
@@ -1302,6 +1336,7 @@ func peerToView(p *Peer, todayCount int) PeerView {
 		HubID:       p.HubID,
 		Name:        p.Name,
 		Note:        p.Note,
+		Avatar:      p.Avatar,
 		Addrs:       append([]string{}, p.Addrs...),
 		Mode:        p.Mode,
 		Status:      p.Status,
@@ -1487,7 +1522,7 @@ func (pm *PeerManager) Authenticate(tok string, scope peerAuthScope) peerAuthOut
 	}
 	row := pm.db.QueryRow(`
 		SELECT id, hub_id, name, addrs, mode, status, inbound_hash, protocol_ver,
-		       last_ok_at, last_active_at, created_at, updated_at, note
+		       last_ok_at, last_active_at, created_at, updated_at, note, avatar
 		FROM peers WHERE inbound_hash = ?`, gotHash)
 	p, err := scanPeer(row.Scan)
 	if err == nil && p != nil && subtle.ConstantTimeCompare([]byte(p.InboundHash), []byte(gotHash)) == 1 {
@@ -1625,6 +1660,7 @@ func (pm *PeerManager) AcceptPair(ctx context.Context, req peerPairAcceptReq, se
 	remoteHubID := strings.TrimSpace(req.HubID)
 	remoteName := strings.TrimSpace(req.HubName)
 	remoteBio := normalizePeerBio(req.Bio)
+	remoteAvatar := SanitizePeerAvatar(req.Avatar)
 	remoteAddrs := sanitizePeerAddrs(req.Addrs, 6)
 	outboundForA := strings.TrimSpace(req.OutboundTokenForA)
 
@@ -1640,6 +1676,7 @@ func (pm *PeerManager) AcceptPair(ctx context.Context, req peerPairAcceptReq, se
 
 	selfHubID, selfHubName, _ := pm.Identity()
 	selfHubBio := pm.HubBio()
+	selfAvatar := pm.localAssistantAvatar()
 	if remoteHubID == selfHubID {
 		return nil, http.StatusBadRequest, fmt.Errorf("不能添加自己的 Collie")
 	}
@@ -1770,12 +1807,19 @@ func (pm *PeerManager) AcceptPair(ctx context.Context, req peerPairAcceptReq, se
 		seedNote = remoteBio
 	}
 	seedNote = normalizePeerNote(seedNote)
+	// A fresh avatar snapshot wins; an omitted/empty field (older requester or
+	// default avatar) keeps the avatar already stored on a re-requested row.
+	seedAvatar := remoteAvatar
+	if seedAvatar == "" && existing != nil {
+		seedAvatar = existing.Avatar
+	}
 
 	p := &Peer{
 		ID:           peerID,
 		HubID:        remoteHubID,
 		Name:         remoteName,
 		Note:         seedNote,
+		Avatar:       seedAvatar,
 		Addrs:        orderedRemoteAddrs,
 		Mode:         inviteMode,
 		Status:       "pending_incoming",
@@ -1819,6 +1863,7 @@ func (pm *PeerManager) AcceptPair(ctx context.Context, req peerPairAcceptReq, se
 		HubID:             selfHubID,
 		HubName:           selfHubName,
 		Bio:               selfHubBio,
+		Avatar:            selfAvatar,
 		Addrs:             cleanSelfAddrs,
 		ChosenAddr:        chosenBAddr,
 		OutboundTokenForB: tokForB,
@@ -1875,6 +1920,7 @@ func (pm *PeerManager) PairWithInvite(ctx context.Context, rawInvite, nameOverri
 		HubID:             selfHubID,
 		HubName:           selfHubName,
 		Bio:               pm.HubBio(),
+		Avatar:            pm.localAssistantAvatar(),
 		Addrs:             cleanSelfAddrs,
 		OutboundTokenForA: tokBIn,
 		ProtocolVer:       peerProtocolVer,
@@ -1899,7 +1945,7 @@ func (pm *PeerManager) PairWithInvite(ctx context.Context, rawInvite, nameOverri
 			lastDialErr = err
 			continue
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, peerMaxReqBytes))
 		resp.Body.Close()
 		var parsed peerPairAcceptResp
 		_ = json.Unmarshal(raw, &parsed)
@@ -1978,12 +2024,19 @@ func (pm *PeerManager) PairWithInvite(ctx context.Context, rawInvite, nameOverri
 		seedNote = b
 	}
 	seedNote = normalizePeerNote(seedNote)
+	// Side A's avatar arrives in the accept response (live card); older
+	// accept responses omit it -> keep any avatar already on a re-paired row.
+	seedAvatar := SanitizePeerAvatar(acceptResp.Avatar)
+	if seedAvatar == "" && existing != nil {
+		seedAvatar = existing.Avatar
+	}
 
 	p := &Peer{
 		ID:           peerID,
 		HubID:        inv.HubID,
 		Name:         displayName,
 		Note:         seedNote,
+		Avatar:       seedAvatar,
 		Addrs:        mergedAddrs,
 		Mode:         m,
 		Status:       peerStatus,
@@ -2077,6 +2130,7 @@ func (pm *PeerManager) ApprovePeer(ctx context.Context, id, nameOverride, modeOv
 			HubID:             selfHubID,
 			HubName:           selfHubName,
 			Bio:               selfHubBio,
+			Avatar:            pm.localAssistantAvatar(),
 			Addrs:             cleanSelfAddrs,
 			OutboundTokenForB: tokForB,
 			ProtocolVer:       peerProtocolVer,
@@ -2100,7 +2154,7 @@ func (pm *PeerManager) ApprovePeer(ctx context.Context, id, nameOverride, modeOv
 				lastDialErr = err
 				continue
 			}
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, peerMaxReqBytes))
 			resp.Body.Close()
 			var parsed peerPairActivateResp
 			_ = json.Unmarshal(raw, &parsed)
@@ -2125,6 +2179,11 @@ func (pm *PeerManager) ApprovePeer(ctx context.Context, id, nameOverride, modeOv
 		p.Addrs = moveAddrFirst(sanitizePeerAddrs(append(p.Addrs, actResp.Addrs...), 6), chosenAddr)
 		if actResp.ProtocolVer > 0 {
 			p.ProtocolVer = actResp.ProtocolVer
+		}
+		// The activate response carries the activated peer's freshest avatar;
+		// an empty value from an older peer keeps the avatar from its accept.
+		if av := SanitizePeerAvatar(actResp.Avatar); av != "" {
+			p.Avatar = av
 		}
 	}
 
@@ -2179,6 +2238,10 @@ func (pm *PeerManager) ActivateOutgoingPeer(p *Peer, req peerPairActivateReq, se
 			p.Note = normalizePeerNote(b)
 		}
 	}
+	// The approver's avatar in this push is the authoritative fresh snapshot
+	// (an empty/absent value means the default mark, including older senders
+	// that never carry the field).
+	p.Avatar = SanitizePeerAvatar(req.Avatar)
 	p.Status = "active"
 	p.LastOKAt = nowUnix
 	p.LastActiveAt = nowUnix
@@ -2203,6 +2266,7 @@ func (pm *PeerManager) ActivateOutgoingPeer(p *Peer, req peerPairActivateReq, se
 		OK:          true,
 		HubID:       selfHubID,
 		HubName:     selfHubName,
+		Avatar:      pm.localAssistantAvatar(),
 		Addrs:       sanitizePeerAddrs(selfAddrs, 4),
 		ProtocolVer: peerProtocolVer,
 	}, http.StatusOK, nil
@@ -2300,7 +2364,7 @@ func probeRemotePing(ctx context.Context, addrs []string, bearerTok string, time
 			lastErr = err
 			continue
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, peerMaxReqBytes))
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			var pr struct {
@@ -2555,7 +2619,7 @@ func (pm *PeerManager) PingPeer(ctx context.Context, id string) (PeerPingResult,
 			lastErr = err.Error()
 			continue
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, peerMaxReqBytes))
 		resp.Body.Close()
 		lat := time.Since(start).Milliseconds()
 
@@ -2565,6 +2629,7 @@ func (pm *PeerManager) PingPeer(ctx context.Context, id string) (PeerPingResult,
 			Version     string `json:"version"`
 			ProtocolVer int    `json:"protocol_ver"`
 			Paused      bool   `json:"paused"`
+			Avatar      string `json:"avatar"`
 			Error       string `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &pr)
@@ -2577,7 +2642,11 @@ func (pm *PeerManager) PingPeer(ctx context.Context, id string) (PeerPingResult,
 			if remoteVer <= 0 {
 				remoteVer = 1
 			}
-			_, _ = pm.db.Exec(`UPDATE peers SET addrs=?, protocol_ver=?, last_ok_at=?, updated_at=? WHERE id=?`, string(addrsJSON), remoteVer, nowUnix, nowUnix, p.ID)
+			// Ping is a fresh identity snapshot: sanitize and store the avatar
+			// (empty clears to the default mark, including older peers).
+			remoteAvatar := SanitizePeerAvatar(pr.Avatar)
+			_, _ = pm.db.Exec(`UPDATE peers SET addrs=?, protocol_ver=?, avatar=?, last_ok_at=?, updated_at=? WHERE id=?`,
+				string(addrsJSON), remoteVer, remoteAvatar, nowUnix, nowUnix, p.ID)
 			pm.notifyChanged()
 			return PeerPingResult{
 				OK:            true,
@@ -2586,6 +2655,7 @@ func (pm *PeerManager) PingPeer(ctx context.Context, id string) (PeerPingResult,
 				LatencyMs:     lat,
 				RemoteName:    pr.HubName,
 				RemoteVersion: pr.Version,
+				Avatar:        remoteAvatar,
 				ProtocolVer:   remoteVer,
 				Paused:        pr.Paused,
 			}, http.StatusOK
@@ -2774,9 +2844,15 @@ func (pm *PeerManager) HandleInbound(p *Peer, msg PeerInboxPayload) (map[string]
 		return map[string]any{"ok": true, "msg_id": msg.MsgID, "thread": thread, "duplicate": true}, http.StatusOK
 	}
 
-	// Update peer activity timestamps.
+	// Update peer activity timestamps and the sender's avatar snapshot carried
+	// by every message. The avatar is strictly sanitized (whitelist + cap +
+	// magic sniff); an invalid/absent value collapses to "" (default mark) and
+	// never rejects the message itself.
 	nowUnix := now.Unix()
-	_, _ = pm.db.Exec(`UPDATE peers SET last_ok_at=?, last_active_at=?, updated_at=? WHERE id=?`, nowUnix, nowUnix, nowUnix, p.ID)
+	msgAvatar := SanitizePeerAvatar(msg.Avatar)
+	p.Avatar = msgAvatar
+	_, _ = pm.db.Exec(`UPDATE peers SET last_ok_at=?, last_active_at=?, updated_at=?, avatar=? WHERE id=?`,
+		nowUnix, nowUnix, nowUnix, msgAvatar, p.ID)
 
 	subject := msg.Subject
 	if subject == "" {
@@ -2985,6 +3061,9 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 		Subject:   subject,
 		Body:      bodyText,
 		SentAt:    now.Format(time.RFC3339),
+		// Server-attached current identity snapshot; never taken from the
+		// owner request body. Older receivers ignore the unknown field.
+		Avatar: pm.localAssistantAvatar(),
 	}
 	wireEnv := env
 	usedFallback := false

@@ -12882,3 +12882,89 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .side.is-plan-a .foot-status-lbl { font-size: 12px; }
   .side.is-plan-a .foot-dev-sep { margin: 0 2px; }
 }
+
+/* ── Custom assistant identity (#t17083) + Pals avatar sync (#t17085) ── */
+/* Cropped bitmap avatars are real pictures: they must never receive the
+   legacy monochrome border-collie dark-mode invert meant for /icon.svg. */
+img.av-bitmap { object-fit: cover; }
+:root:not([data-theme="light"]) .avatar img.av-bitmap,
+:root:not([data-theme="light"]) .td-av img.av-bitmap,
+:root:not([data-theme="light"]) .nav-ico img.av-bitmap,
+:root[data-theme="dark"] .avatar img.av-bitmap,
+:root[data-theme="dark"] .td-av img.av-bitmap,
+:root[data-theme="dark"] .nav-ico img.av-bitmap { filter: none; }
+
+/* Settings → 个性化 card */
+.id-card-sub { margin: 0; padding: 12px 16px 0; font-size: 12.5px; line-height: 1.6; color: var(--fg-3); }
+.id-card { display: flex; align-items: flex-start; gap: 22px; padding: 16px; flex-wrap: wrap; }
+.id-avatar-col { display: flex; flex-direction: column; align-items: center; gap: 8px; flex: none; width: 148px; }
+.id-av-preview {
+  width: 72px; height: 72px; border-radius: 20px; overflow: hidden;
+  border: 1px solid var(--line); background: var(--bg-3);
+  display: grid; place-items: center;
+}
+.id-av-preview img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.id-avatar-col .btn { width: 100%; }
+.id-name-col { flex: 1; min-width: 220px; }
+.id-name-label { display: block; font-size: 13px; font-weight: 600; color: var(--fg); margin-bottom: 6px; }
+.id-name-row { display: flex; align-items: center; gap: 10px; }
+.id-name-input {
+  flex: 1; min-width: 0; height: 36px; padding: 0 12px;
+  border-radius: 9px; border: 1px solid var(--line-2);
+  background: var(--bg-2); color: var(--fg); font-size: 14px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.id-name-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.id-char-cnt { flex: none; font-size: 11.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.id-char-cnt.is-over { color: var(--danger); font-weight: 600; }
+.id-name-hint, .id-avatar-hint { display: block; margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--fg-3); }
+.id-name-col .btn.primary { margin-top: 10px; }
+.id-field-err { min-height: 0; margin-top: 6px; font-size: 12px; line-height: 1.45; color: var(--danger); }
+.id-avatar-col .id-field-err { text-align: center; }
+.id-field-err:empty { display: none; }
+@media (max-width: 560px) {
+  .id-card { flex-direction: column; gap: 14px; }
+  .id-avatar-col { width: 100%; }
+  .id-avatar-col .btn { width: auto; min-width: 168px; }
+  .id-name-col { min-width: 0; width: 100%; }
+}
+
+/* Pals → Collie 名片: synced local avatar + restrained personalization entry */
+.pm-card-id { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.pm-card-av {
+  width: 46px; height: 46px; border-radius: 50%; overflow: hidden; flex: none;
+  border: 1px solid var(--pm-line); background: var(--pm-surface-2, var(--bg-3));
+  display: grid; place-items: center;
+}
+.pm-card-av img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.pm-card-customize {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  text-align: left; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--pm-line); background: transparent; color: var(--pm-fg);
+  cursor: pointer; font: inherit;
+  transition: background .15s ease, border-color .15s ease;
+}
+.pm-card-customize:hover { background: color-mix(in srgb, var(--pm-fg) 6%, transparent); border-color: color-mix(in srgb, var(--pm-fg) 20%, var(--pm-line)); }
+.pm-card-customize:active { transform: translateY(.5px); }
+.pm-card-customize-txt { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pm-card-customize-title { font-size: 13px; font-weight: 600; color: var(--pm-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-card-customize-sub { font-size: 11.5px; line-height: 1.35; color: var(--pm-fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-card-customize-chev { width: 15px; height: 15px; flex: none; color: var(--pm-fg-3); }
+/* The default border-collie mark keeps its dark invert inside the Pals surfaces;
+   synced bitmap avatars (`.av-bitmap`) are excluded by :not(). */
+:root:not([data-theme="light"]) .pm-card-av img:not(.av-bitmap),
+:root:not([data-theme="light"]) .pm-peer-av img:not(.av-bitmap),
+:root[data-theme="dark"] .pm-card-av img:not(.av-bitmap),
+:root[data-theme="dark"] .pm-peer-av img:not(.av-bitmap) { filter: invert(1); }
+
+/* Pals list / request rows: peer-synced avatar with default-mark fallback */
+.pm-peer-av {
+  width: 30px; height: 30px; border-radius: 50%; overflow: hidden; flex: none;
+  border: 1px solid var(--pm-line); background: var(--pm-surface-2, var(--bg-3));
+  display: block;
+}
+.pm-peer-av img { width: 100%; height: 100%; display: block; object-fit: cover; }
+@media (max-width: 640px) {
+  .pm-peer-av { width: 28px; height: 28px; }
+  .pm-card-av { width: 42px; height: 42px; }
+}

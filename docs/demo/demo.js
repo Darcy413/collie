@@ -164,11 +164,34 @@
   let demoPeerHubBio = "帮你放牧一群 Agent 的边牧｜盯进度、收结论，只把关键决策端给你";
   let demoPeerCardCode = "DEMO2026CARD";
   const demoPeerHubID = "hub_4c8e91a2d301";
+  // Local Collie identity (custom nickname + avatar). The static demo seeds a
+  // nickname and a shipped raster fixture so every customized surface is
+  // visible at a glance; POST /api/identity below mutates it with the same
+  // view shape and error codes as the real hub.
+  const demoIdentity = {
+    name: "阿牧",
+    assistant_name: "阿牧",
+    assistant_avatar: "avatars/cobalt.png",
+    default_name: "Collie",
+    max_name_runes: 32,
+    max_avatar_bytes: 65536,
+  };
+  const demoIdentityView = () => ({
+    name: demoIdentity.name,
+    assistant_name: demoIdentity.assistant_name,
+    assistant_avatar: demoIdentity.assistant_avatar,
+    default_name: demoIdentity.default_name,
+    max_name_runes: demoIdentity.max_name_runes,
+    max_avatar_bytes: demoIdentity.max_avatar_bytes,
+  });
+  const demoAvatarDataRe = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+  const demoAvatarFixtureRe = /^avatars\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)$/i;
   const demoPeers = [
     {
       id: "sam",
       hub_id: "hub_9f2a4c8e1d7b",
       name: "Sam的边牧",
+      avatar: "avatars/pine.png",
       note: "擅长把复杂系统讲清楚，偏好结论先行",
       addrs: ["http://192.168.1.42:7788"],
       primary_addr: "http://192.168.1.42:7788",
@@ -185,6 +208,7 @@
       id: "lin",
       hub_id: "hub_3b7e1d5c8a20",
       name: "Lin的边牧",
+      avatar: "avatars/plum.png",
       note: "",
       addrs: ["http://192.168.1.58:7788"],
       primary_addr: "http://192.168.1.58:7788",
@@ -201,6 +225,7 @@
       id: "zhou",
       hub_id: "hub_6e1c9a47b0d3",
       name: "周远的边牧",
+      avatar: "avatars/terracotta.png",
       note: "线上问题找我，Go / 分布式 / 可观测",
       addrs: ["http://192.168.1.77:7788"],
       primary_addr: "http://192.168.1.77:7788",
@@ -1216,11 +1241,48 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/notify/test" && method === "POST") {
       return json({ ok: true, message: "测试提醒已发送（演示模式 HTTP 200）" });
     }
+    if (p === "/api/identity" && method === "GET") {
+      return json(demoIdentityView());
+    }
+    if (p === "/api/identity" && method === "POST") {
+      if (body.reset === true) {
+        demoIdentity.assistant_name = "";
+        demoIdentity.assistant_avatar = "";
+      }
+      if (typeof body.assistant_name === "string") {
+        const name = body.assistant_name.trim();
+        const runes = Array.from(name).length;
+        if (runes > demoIdentity.max_name_runes) {
+          return json({ error: "assistant_name_invalid", message: "昵称过长", max: demoIdentity.max_name_runes }, 400);
+        }
+        demoIdentity.assistant_name = name;
+      }
+      if (typeof body.assistant_avatar === "string" && body.assistant_avatar !== "") {
+        const av = body.assistant_avatar;
+        const isData = demoAvatarDataRe.test(av);
+        const isFixture = demoAvatarFixtureRe.test(av);
+        if (!isData && !isFixture) {
+          return json({ error: "assistant_avatar_invalid", message: "仅支持 PNG / JPEG / WebP 位图", max_bytes: demoIdentity.max_avatar_bytes }, 400);
+        }
+        if (isData) {
+          const b64 = av.slice(av.indexOf(",") + 1);
+          const decoded = Math.floor((b64.length * 3) / 4);
+          if (decoded > demoIdentity.max_avatar_bytes) {
+            return json({ error: "assistant_avatar_invalid", message: "头像超过 64KB", max_bytes: demoIdentity.max_avatar_bytes }, 400);
+          }
+        }
+        demoIdentity.assistant_avatar = av;
+      }
+      demoIdentity.name = demoIdentity.assistant_name || demoIdentity.default_name;
+      pushAll();
+      return json(demoIdentityView());
+    }
     if (p === "/api/super/peers" && method === "GET") {
       return json({
         hub_id: demoPeerHubID,
         hub_name: demoPeerHubName,
         hub_bio: demoPeerHubBio,
+        hub_avatar: demoIdentity.assistant_avatar,
         enabled: demoPeersEnabled,
         addrs: ["http://192.168.1.20:7788", "http://100.64.0.18:7788"],
         peers: demoPeers,

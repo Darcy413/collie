@@ -188,6 +188,9 @@ func (s *Server) Routes() http.Handler {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
+	// Custom assistant nickname + avatar (#t17083, restrained edition).
+	api("GET /api/identity", s.getIdentity)
+	api("POST /api/identity", s.saveIdentity)
 	api("GET /api/events", s.streamState)
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return s.auth(s.routed(h)) })
 	s.superRoutes(mux)

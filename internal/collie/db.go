@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS peers (
     hub_id          TEXT NOT NULL UNIQUE,
     name            TEXT NOT NULL,
     note            TEXT NOT NULL DEFAULT '',
+    avatar          TEXT NOT NULL DEFAULT '',
     addrs           TEXT NOT NULL DEFAULT '[]',
     mode            TEXT NOT NULL DEFAULT 'advise',
     status          TEXT NOT NULL DEFAULT 'active',
@@ -139,6 +140,18 @@ func migrateDB(db *sql.DB) error {
 	}
 	if !hasPeerNote {
 		if _, err := db.Exec(`ALTER TABLE peers ADD COLUMN note TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	// #t17085: peer-synced custom assistant avatar (canonical bitmap data URL,
+	// whitelist-validated on every inbound path). Empty string means the built-in
+	// default border-collie mark; older rows/peers stay fully compatible.
+	hasPeerAvatar, err := tableHasColumn(db, "peers", "avatar")
+	if err != nil {
+		return err
+	}
+	if !hasPeerAvatar {
+		if _, err := db.Exec(`ALTER TABLE peers ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

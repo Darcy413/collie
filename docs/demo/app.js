@@ -38,6 +38,340 @@
     _mdCache.clear();
   }
   rebuildTimeFormatters();
+
+  // ───────────────────────────── custom assistant identity (#t17083 / #t17085)
+  // Restrained nickname + avatar for the local Collie. The server is the
+  // security boundary: only data: URLs with png/jpeg/webp MIME, strict
+  // base64 and a 64 KiB decoded cap (plus magic-byte sniffing) are accepted.
+  // The client pre-crops a center square to 128×128 and compresses to
+  // <=48 KiB so the stored payload and every Pals wire copy stay tiny.
+  const COLLIE_DEFAULT_ICON_HTML = '<img src="icon.svg" alt="">';
+  const IDENTITY_AVATAR_PX = 128;
+  const IDENTITY_AVATAR_MAX_BYTES = 48 * 1024;
+  const IDENTITY_AVATAR_DATA_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+  // The static GitHub Pages demo ships relative avatar fixtures; the real hub
+  // only ever stores canonical data URLs (backend ValidateAssistantAvatar).
+  const IDENTITY_DEMO_AVATAR_RE = /^avatars\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)$/i;
+  const identityProfile = {
+    name: "Collie", assistant_name: "", assistant_avatar: "",
+    default_name: "Collie", max_name_runes: 32, max_avatar_bytes: 65536,
+    loaded: false, rev: 0,
+  };
+  let identityLoadPromise = null;
+  const peerAvatarMap = new Map(); // peer id -> sanitized avatar src ("" = default)
+  let peerHubAvatarSrc = "";
+  // Compact change fingerprint so render signatures can invalidate when synced
+  // peer avatars arrive (full data URLs must never go into sig strings).
+  let peerAvatarVersion = 0;
+  let peerAvatarFingerprint = "";
+  function peerAvatarFingerprintOf() {
+    let h = 0x811c9dc5;
+    const mix = (s) => {
+      for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+    };
+    mix(peerHubAvatarSrc || "");
+    const ids = Array.from(peerAvatarMap.keys()).sort();
+    for (const id of ids) mix(id + ":" + (peerAvatarMap.get(id) || ""));
+    return (h >>> 0).toString(16);
+  }
+
+  function isSafeIdentityAvatar(src) {
+    const s = String(src || "");
+    return IDENTITY_AVATAR_DATA_RE.test(s) || IDENTITY_DEMO_AVATAR_RE.test(s);
+  }
+  function identityDisplayName() {
+    const custom = String(identityProfile.assistant_name || "").trim();
+    return custom || identityProfile.default_name || "Collie";
+  }
+  function collieAvatarSrc() {
+    return isSafeIdentityAvatar(identityProfile.assistant_avatar) ? identityProfile.assistant_avatar : "icon.svg";
+  }
+  function avatarIsBitmapSrc(src) {
+    return /^data:image\/(?:png|jpeg|webp);base64,/i.test(String(src || ""));
+  }
+  // Raster photo source: canonical data URL in the real hub, or a relative
+  // avatar fixture shipped by the static Pages demo. Both must opt out of the
+  // legacy monochrome icon invert in dark mode.
+  function avatarIsRasterSrc(src) {
+    return avatarIsBitmapSrc(src) || IDENTITY_DEMO_AVATAR_RE.test(String(src || ""));
+  }
+  // Decorative Collie avatar <img> for chat/rail surfaces. The default mark
+  // keeps the legacy literal markup (and its dark-mode invert treatment).
+  function collieAvatarImgHTML() {
+    const src = collieAvatarSrc();
+    if (src === "icon.svg") return COLLIE_DEFAULT_ICON_HTML;
+    return `<img src="${esc(src)}" alt=""${avatarIsRasterSrc(src) ? ' class="av-bitmap"' : ""}>`;
+  }
+  function identityPreviewImgHTML() {
+    const src = collieAvatarSrc();
+    if (src === "icon.svg") return COLLIE_DEFAULT_ICON_HTML;
+    return `<img src="${esc(src)}" alt="${esc(tx("identity.avatarPreviewAlt", "当前 Collie 头像预览"))}"${avatarIsRasterSrc(src) ? ' class="av-bitmap"' : ""}>`;
+  }
+  function peerAvatarSrcFor(p) {
+    const id = p && typeof p === "object" ? p.id : p;
+    const direct = p && typeof p === "object" ? String(p.avatar || "") : "";
+    const fromMap = id ? String(peerAvatarMap.get(id) || "") : "";
+    const a = direct || fromMap;
+    return isSafeIdentityAvatar(a) ? a : "";
+  }
+  // Peer (pal) avatar <img>; absent/invalid synced avatar falls back to the
+  // same default border-collie mark every Collie ships with.
+  function peerAvatarImgHTML(p, altName) {
+    const a = peerAvatarSrcFor(p);
+    if (!a) return COLLIE_DEFAULT_ICON_HTML;
+    const alt = altName
+      ? ` alt="${esc(tx("peer.rowAvatarAlt", "{name} 的头像", { name: altName }))}"`
+      : ' alt=""';
+    return `<img src="${esc(a)}"${alt}${avatarIsRasterSrc(a) ? ' class="av-bitmap"' : ""}>`;
+  }
+  // Wrapped avatar for Pals list rows (stable 30px circle layout).
+  function peerAvatarSpanHTML(p) {
+    return `<span class="pm-peer-av">${peerAvatarImgHTML(p, p && p.name)}</span>`;
+  }
+  // Chat-row avatar for a Collie-role entry. Inbound pal letters are stored as
+  // peer-note entries with ref "peer:<peerID>:<topic>"; those rows carry the
+  // *sender pal's* synced avatar (default mark when absent). Everything else
+  // (normal Collie replies, thinking-adjacent rows) uses the local identity.
+  function collieRowAvatarHTML(e) {
+    const ref = String(e && e.ref || "");
+    if (e && e.tone === "peer-note") {
+      const m = /^peer:([^:]+):/.exec(ref);
+      if (m) return peerAvatarImgHTML({ id: m[1], avatar: peerAvatarMap.get(m[1]) || "" });
+    }
+    return collieAvatarImgHTML();
+  }
+  function seedPeerAvatarData(pr) {
+    if (!pr || typeof pr !== "object") return false;
+    peerHubAvatarSrc = isSafeIdentityAvatar(pr.hub_avatar) ? pr.hub_avatar : "";
+    for (const p of Array.isArray(pr.peers) ? pr.peers : []) {
+      if (p && p.id) peerAvatarMap.set(p.id, isSafeIdentityAvatar(p.avatar) ? p.avatar : "");
+    }
+    const fp = peerAvatarFingerprintOf();
+    if (fp !== peerAvatarFingerprint) {
+      peerAvatarFingerprint = fp;
+      peerAvatarVersion++;
+      return true;
+    }
+    return false;
+  }
+  // Repaint surfaces that embed peer avatars after an async seed lands.
+  function repaintPeerAvatarSurfaces() {
+    try {
+      for (const sel of ["#super-thread", "#td-list"]) {
+        const el = $(sel);
+        if (el) { el._html = ""; el._sig = ""; }
+      }
+      try { renderSuper({ force: true }); } catch {}
+      try { renderThreadDrawer(); } catch {}
+      try {
+        if (intModal?.open && intModalKind === "peers") {
+          patchPeerCardAvatar();
+          patchPeerHeaderAndList();
+        }
+      } catch {}
+    } catch {}
+  }
+  async function loadPeerAvatarMap() {
+    try {
+      const pr = await api("/api/super/peers");
+      if (seedPeerAvatarData(pr)) repaintPeerAvatarSurfaces();
+      return pr;
+    } catch { return null; }
+  }
+  function applyIdentityView(v) {
+    if (!v || typeof v !== "object") return;
+    identityProfile.default_name = v.default_name || "Collie";
+    identityProfile.name = v.name || identityProfile.default_name;
+    identityProfile.assistant_name = typeof v.assistant_name === "string" ? v.assistant_name : "";
+    identityProfile.assistant_avatar = isSafeIdentityAvatar(v.assistant_avatar) ? v.assistant_avatar : "";
+    identityProfile.max_name_runes = Number(v.max_name_runes) > 0 ? Number(v.max_name_runes) : 32;
+    identityProfile.max_avatar_bytes = Number(v.max_avatar_bytes) > 0 ? Number(v.max_avatar_bytes) : 65536;
+    identityProfile.loaded = true;
+    identityProfile.rev++;
+  }
+  async function loadIdentity(force) {
+    if (identityLoadPromise && !force) return identityLoadPromise;
+    identityLoadPromise = (async () => {
+      try {
+        const v = await api("/api/identity");
+        applyIdentityView(v);
+        applyIdentityToChrome();
+      } catch {
+        // Old hub / offline / demo mock gap: built-in defaults keep the UI usable.
+        identityProfile.loaded = true;
+      } finally {
+        identityLoadPromise = null;
+      }
+    })();
+    return identityLoadPromise;
+  }
+  async function saveIdentityPatch(patch) {
+    const v = await api("/api/identity", { method: "POST", body: patch });
+    applyIdentityView(v);
+    applyIdentityToChrome();
+    loadPeerAvatarMap().catch(() => {});
+    return v;
+  }
+  function identityErrorText(err) {
+    const code = err?.identityKey || err?.message || "";
+    if (code === "assistant_name_invalid" || code === "identity.errNameInvalid") {
+      return tx("identity.errNameInvalid", "昵称包含不允许的字符");
+    }
+    if (code === "assistant_avatar_invalid" || code === "identity.errBadImage") {
+      return tx("identity.errBadImage", "仅支持 PNG / JPEG / WebP 图片，且文件内容必须与格式一致");
+    }
+    if (code === "identity.errImageTooBig") {
+      return tx("identity.errImageTooBig", "裁剪压缩后仍超过 48KB，请换一张画面更简单的图片");
+    }
+    if (code === "identity.errProcess") return tx("identity.errProcess", "图片处理失败，请换一张试试");
+    if (code === "identity.errNameTooLong") {
+      return tx("identity.errNameTooLong", "昵称最多 {max} 个字符", { max: identityProfile.max_name_runes });
+    }
+    return tx("identity.saveFailed", "保存失败，请稍后重试");
+  }
+  // Center-square crop → 128×128 → WebP/JPEG compression under 48 KiB.
+  // Throws an Error tagged with identityKey (an i18n key) on any failure.
+  async function processAvatarFile(file) {
+    const fail = (key) => { const e = new Error(key); e.identityKey = key; return e; };
+    if (!file || !/^image\//i.test(String(file.type || ""))) throw fail("identity.errBadImage");
+    let rawBuf;
+    try { rawBuf = await file.arrayBuffer(); } catch { throw fail("identity.errProcess"); }
+    if (!rawBuf || rawBuf.byteLength < 8) throw fail("identity.errBadImage");
+    const magic = sniffImageMime(rawBuf);
+    if (magic !== "image/png" && magic !== "image/jpeg" && magic !== "image/webp") {
+      throw fail("identity.errBadImage");
+    }
+    const sourceBlob = new Blob([rawBuf], { type: magic });
+    let source = null;
+    let sw = 0, sh = 0;
+    try {
+      if (typeof createImageBitmap === "function") {
+        source = await createImageBitmap(sourceBlob);
+        sw = source.width; sh = source.height;
+      } else if (typeof URL !== "undefined" && URL.createObjectURL && typeof Image === "function") {
+        const url = URL.createObjectURL(sourceBlob);
+        try {
+          source = await new Promise((resolve, reject) => {
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = () => reject(new Error("decode"));
+            im.src = url;
+          });
+          sw = im.naturalWidth || im.width;
+          sh = im.naturalHeight || im.height;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      } else {
+        throw new Error("no image decoder");
+      }
+    } catch {
+      throw fail("identity.errProcess");
+    }
+    if (!sw || !sh) { try { source?.close?.(); } catch {} throw fail("identity.errProcess"); }
+    const side = Math.min(sw, sh);
+    const sx = (sw - side) / 2;
+    const sy = (sh - side) / 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = IDENTITY_AVATAR_PX;
+    canvas.height = IDENTITY_AVATAR_PX;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) { try { source?.close?.(); } catch {} throw fail("identity.errProcess"); }
+    ctx.imageSmoothingEnabled = true;
+    try { ctx.imageSmoothingQuality = "high"; } catch {}
+    const drawCropped = (c, cctx, matte) => {
+      if (matte) {
+        cctx.fillStyle = "#ffffff";
+        cctx.fillRect(0, 0, IDENTITY_AVATAR_PX, IDENTITY_AVATAR_PX);
+      }
+      cctx.drawImage(source, sx, sy, side, side, 0, 0, IDENTITY_AVATAR_PX, IDENTITY_AVATAR_PX);
+    };
+    const toBlob = (c, mime, quality) => new Promise((resolve) => {
+      try { c.toBlob((b) => resolve(b), mime, quality); } catch { resolve(null); }
+    });
+    drawCropped(canvas, ctx, false);
+    let outBlob = null;
+    let outMime = "";
+    for (const q of [0.92, 0.85, 0.78, 0.7, 0.6, 0.5, 0.4]) {
+      const b = await toBlob(canvas, "image/webp", q);
+      if (b && b.size > 0 && b.size <= IDENTITY_AVATAR_MAX_BYTES) { outBlob = b; outMime = "image/webp"; break; }
+    }
+    if (!outBlob) {
+      // JPEG has no alpha: composite the crop over a white matte first.
+      const jc = document.createElement("canvas");
+      jc.width = IDENTITY_AVATAR_PX;
+      jc.height = IDENTITY_AVATAR_PX;
+      const jctx = jc.getContext("2d");
+      if (jctx) {
+        jctx.imageSmoothingEnabled = true;
+        try { jctx.imageSmoothingQuality = "high"; } catch {}
+        drawCropped(jc, jctx, true);
+        for (const q of [0.92, 0.85, 0.78, 0.7, 0.6, 0.5, 0.4]) {
+          const b = await toBlob(jc, "image/jpeg", q);
+          if (b && b.size > 0 && b.size <= IDENTITY_AVATAR_MAX_BYTES) { outBlob = b; outMime = "image/jpeg"; break; }
+        }
+      }
+    }
+    try { source?.close?.(); } catch {}
+    if (!outBlob) throw fail("identity.errImageTooBig");
+    const outBuf = await outBlob.arrayBuffer();
+    if (sniffImageMime(outBuf) !== outMime) throw fail("identity.errProcess");
+    const bytes = new Uint8Array(outBuf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return `data:${outMime};base64,${btoa(bin)}`;
+  }
+  function patchPeerCardAvatar() {
+    const box = $("#peer-card-av");
+    if (!box) return;
+    // The Collie 名片 is this Hub's own card, so its mark is the live local
+    // assistant identity: identityProfile is applied synchronously from every
+    // identity GET/POST (boot load, save, reset). Do NOT resolve it from the
+    // async peers caches (peerHubAvatarSrc / intModalDraft.data.hub_avatar):
+    // after a reset those can be cleared while a previously opened modal's
+    // draft still carries the old data URL, and the `||` chain would
+    // resurrect the stale custom avatar on reopen.
+    box.innerHTML = collieAvatarImgHTML();
+  }
+  // Repaint every surface that shows the Collie name/mark after an identity
+  // change. Signature-gated renderers get their caches invalidated first.
+  function applyIdentityToChrome() {
+    try {
+      const title = $(".plan-title");
+      if (title) title.textContent = identityDisplayName();
+    } catch {}
+    try {
+      const prev = $("#id-av-preview");
+      if (prev) prev.innerHTML = identityPreviewImgHTML();
+    } catch {}
+    try {
+      // The sidebar "和 Collie 对话" entry icon is the assistant's own mark
+      // (a chat-entry surface, unlike the excluded top product brand logo),
+      // so it follows the custom nickname/avatar like the chat rows do.
+      const navIco = $("#nav-collie .nav-ico");
+      if (navIco) navIco.innerHTML = collieAvatarImgHTML();
+    } catch {}
+    for (const sel of ["#super-thread", "#crew", "#td-list"]) {
+      const el = $(sel);
+      if (el) { el._html = ""; el._sig = ""; }
+    }
+    try { renderSide(); } catch {}
+    try { renderSuper({ force: true }); } catch {}
+    try { renderThreadDrawer(); } catch {}
+    try { if (typeof view !== "undefined" && view === "prefs") renderPrefs(); } catch {}
+    try {
+      if (intModal?.open && intModalKind === "peers") {
+        patchPeerCardAvatar();
+        patchPeerHeaderAndList();
+      }
+    } catch {}
+  }
+
   let _dayBoundsAt = 0, _todayStart = 0, _yestStart = 0, _tomorrowStart = 0, _dayStamp = "";
   function dayBounds() {
     const now = Date.now();
@@ -212,7 +546,15 @@
   });
   const collieStatus = (s) => (Object.prototype.hasOwnProperty.call(COLLIE_STATUS_ZH, s) ? tx("collie.st." + s, COLLIE_STATUS_ZH[s]) : tx("collie.st.idle", "空闲"));
   const collieDot = (s) => (s === "done" || s === "unknown" ? "idle" : s === "dreaming" ? "starting" : s || "asleep");
-  const glyph = (v) => v.name === ROUTER ? GLYPHS.collie : !v.is_agent ? GLYPHS.shell : (GLYPHS[v.kind] || (pluginById.has(v.kind) ? pluginGlyph(pluginById.get(v.kind)) : GLYPHS.agent));
+  // #t17083: the router row in the side list carries the same custom
+  // nickname avatar as the chat surfaces (GLYPHS.collie stays the default).
+  function collieGlyphHTML() {
+    const src = collieAvatarSrc();
+    if (src === "icon.svg") return GLYPHS.collie;
+    return `<img src="${esc(src)}" alt="" style="width:20px;height:20px" class="av-bitmap">`;
+  }
+  // #t17107: unknown agent kinds fall back to a unified local engine plugin glyph.
+  const glyph = (v) => v.name === ROUTER ? collieGlyphHTML() : !v.is_agent ? GLYPHS.shell : (GLYPHS[v.kind] || (pluginById.has(v.kind) ? pluginGlyph(pluginById.get(v.kind)) : GLYPHS.agent));
 
   // ───────────────────────────── api
   // A page left open keeps its old code after the hub is updated: when the
@@ -2053,7 +2395,7 @@
     if (!fresh.length || !pageInBackground() || !canBrowserNotify()) return;
     const latest = fresh[fresh.length - 1];
     try {
-      const n = new Notification("Collie", { body: collieNotifySummary(latest.text), icon: "/icon.svg", tag: "collie-reply" });
+      const n = new Notification("Collie", { body: collieNotifySummary(latest.text), icon: "icon.svg", tag: "collie-reply" });
       n.onclick = () => { try { focus(); } catch {} location.hash = "#/collie"; };
     } catch {}
   }
@@ -2066,7 +2408,7 @@
     try {
       const n = new Notification("Collie", {
         body: tx("notify.testBody", "浏览器通知工作正常，Collie 回复和 agent 状态变化会这样提醒你。"),
-        icon: "/icon.svg",
+        icon: "icon.svg",
         tag: "collie-test",
       });
       n.onclick = () => { try { focus(); } catch {} location.hash = "#/collie"; };
@@ -2096,7 +2438,7 @@
       toast(msg, kind);
       if (pageInBackground() && canBrowserNotify()) {
         try {
-          const n = new Notification("Collie", { body: msg, icon: "/icon.svg", tag: a.pane_id });
+          const n = new Notification("Collie", { body: msg, icon: "icon.svg", tag: a.pane_id });
           n.onclick = () => {
             try { focus(); } catch {}
             location.hash = (isCollieOwned(a) && a.name !== ROUTER)
@@ -4450,13 +4792,15 @@
       : doneNow
         ? tx("collie.head.handoverDone", "已交接 · 新会话已开启")
         : tx("collie.head.handoverBtn", "立即手动交接记忆");
+    const chpAvatarSrc = collieAvatarSrc();
+    const chpAvatarCls = `chp-logo${avatarIsRasterSrc(chpAvatarSrc) ? " av-bitmap" : ""}`;
 
     return `
       <div class="pop-head${longBadge ? " is-long-badge" : ""}">
         <div class="pop-id">
-          <img src="icon.svg" class="chp-logo" alt="">
+          <img src="${esc(chpAvatarSrc)}" class="${chpAvatarCls}" alt="">
           <div class="pop-id-text">
-            <div class="pop-id-name">Collie</div>
+            <div class="pop-id-name">${esc(identityDisplayName())}</div>
             ${engineSlotHtml}
           </div>
         </div>
@@ -7986,7 +8330,26 @@
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
-      if (av) av.innerHTML = item.cont ? "" : `<img src="icon.svg" alt="">`;
+      if (av) {
+        if (item.cont) {
+          av.innerHTML = "";
+        } else {
+          const entry = item.entryId ? chatEntries().find((en) => en && en.id === item.entryId) : null;
+          av.innerHTML = entry ? collieRowAvatarHTML(entry) : collieAvatarImgHTML();
+        }
+      }
+    } else {
+      // Avatar-only signature changes (#t17083 identity upload/restore bumps
+      // identityProfile.rev; #t17085 async Pals seed bumps peerAvatarVersion)
+      // keep msgSig/cont unchanged, so the sig-diff path lands here. Sync the
+      // avatar markup whenever it actually differs instead of stamping the new
+      // sig over a stale default mark.
+      const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
+      if (av && !item.cont) {
+        const entry = item.entryId ? chatEntries().find((en) => en && en.id === item.entryId) : null;
+        const wantAv = entry ? collieRowAvatarHTML(entry) : collieAvatarImgHTML();
+        if (av.innerHTML !== wantAv) av.innerHTML = wantAv;
+      }
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -8463,7 +8826,7 @@
   function resolveSuperBusy(r, allEntries, opts = {}) {
     if (hydratedFromCache && !liveSuperSynced) return null;
     const rawBusy = r.replied ? null : {
-      working: tx("collie.banner.working", "Collie 在想…"),
+      working: tx("collie.banner.workingName", "{name} 在想…", { name: identityDisplayName() }),
       starting: tx("collie.banner.starting", "Collie 正在醒来…"),
       blocked: tx("collie.banner.blocked", "Collie 在等你在电脑上确认"),
       dreaming: tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来"),
@@ -9636,7 +9999,7 @@
     st.hidden = !!busy;
     if (busy) {
       if (wk.className !== busyInfo.cls) wk.className = busyInfo.cls;
-      if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="icon.svg" alt=""></span><span class="wk-t">${esc(busy)}</span>`;
+      if (busy !== prevBusy) wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-t">${esc(busy)}</span>`;
       if (!wasWorking && view === "collie" && !document.hidden && !prefersReducedMotion()) {
         if (wk.dataset) wk.dataset.entering = "1";
         if (wk._enterTimer) clearTimeout(wk._enterTimer);
@@ -9772,8 +10135,8 @@
       } else if (isEmptyChat) {
         items.push({
           key: "__hello__",
-          sig: "hello|" + curLang(),
-          render: () => `<div class="hello"><img src="icon.svg" alt="">
+          sig: "hello|" + curLang() + "|av:" + identityProfile.rev,
+          render: () => `<div class="hello">${collieAvatarImgHTML()}
           <h3>${esc(tx("collie.welcomeTitle", "一个入口，管一群 agent"))}</h3>
           <p>${esc(tx("collie.welcomeDesc", "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。"))}</p>
           <div class="ideas">
@@ -9977,7 +10340,7 @@
             const artifactsHtml = renderEntryArtifacts(e, "");
             const claps = effectiveClaps(e.id, e);
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${curDayStamp}|${qSig}|${artifactsHtml}|${inPlaceHtml}|${e.text || ""}`;
-            const sig = `${msgSig}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}`;
+            const sig = `${msgSig}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
               const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps);
@@ -10001,7 +10364,7 @@
               render: () => {
                 const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}"${rootAttr}><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -14915,7 +15278,10 @@
     // they must likewise trigger a list/card re-patch when changed elsewhere.
     // name_auto drives the first-run name guidance; the marker flips once the
     // user saves a name and must re-patch the hint without a full re-render.
-    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.enabled !== false, pr.default_mode || "", pr.name_auto === true ? "1" : "0", pr.peers || [], pr.blocklist || []]);
+    // hub_avatar is this hub's custom assistant avatar snapshot; an identity
+    // save changes it and must re-patch the Collie card mark via the same
+    // signature-driven refresh.
+    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.hub_avatar || "", pr.enabled !== false, pr.default_mode || "", pr.name_auto === true ? "1" : "0", pr.peers || [], pr.blocklist || []]);
   }
 
   function preloadPeerQRImage(url) {
@@ -14947,6 +15313,9 @@
       peersPayload = pr;
       d.data = pr;
       d._dataSig = nextSig;
+      // Keep the global peer-avatar map (used by main-chat peer-note rows) in
+      // sync with every modal refresh; a changed fingerprint repaints surfaces.
+      if (seedPeerAvatarData(pr)) repaintPeerAvatarSurfaces();
       // Mirror the persisted default_mode (e.g. changed via `collie peer
       // config --mode` or another device). Never clobber an in-flight pick
       // whose settings POST has not settled yet.
@@ -16049,6 +16418,7 @@
           return `<article class="pm-req-card">
             <div class="pm-req-top">
               <div class="pm-peer-ident">
+                ${peerAvatarSpanHTML(p)}
                 <span class="pm-sdot attn" aria-hidden="true"></span>
                 <div class="pm-peer-name-col">
                   ${pendingNameCellHTML(p, d)}
@@ -16077,6 +16447,7 @@
         return `<div class="pm-friend-row">
           <div class="pm-friend-main is-single-act">
             <div class="pm-peer-ident">
+              ${peerAvatarSpanHTML(p)}
               <span class="pm-sdot wait" aria-hidden="true"></span>
               <div class="pm-peer-name-col">
                 ${peerNameCellHTML(p, d)}
@@ -16112,6 +16483,7 @@
       return `<div class="pm-friend-row${isPaused || isRevoked ? " is-paused" : ""}">
         <div class="pm-friend-main">
           <div class="pm-peer-ident">
+            ${peerAvatarSpanHTML(p)}
             <span class="pm-sdot ${dotCls}" aria-hidden="true"></span>
             <div class="pm-peer-name-col">
               ${peerNameCellHTML(p, d)}
@@ -16678,6 +17050,16 @@
             <section class="pm-card-hero" aria-label="${esc(tx("peer.cardHeroAria", "Collie 名片"))}">
               <div class="pm-qr-plate" id="peer-qr-plate" aria-label="${esc(tx("peer.qrPlateAria", "Collie 名片二维码"))}"></div>
               <div class="pm-card-info">
+                <div class="pm-card-id">
+                  <span class="pm-card-av" id="peer-card-av" role="img" aria-label="${esc(tx("peer.cardAvatarAria", "我的 Collie 头像"))}"></span>
+                  <button type="button" class="pm-card-customize" data-peer-goto-prefs>
+                    <span class="pm-card-customize-txt">
+                      <span class="pm-card-customize-title">${esc(tx("peer.cardCustomize", "个性化昵称与头像"))}</span>
+                      <span class="pm-card-customize-sub">${esc(tx("peer.cardCustomizeSub", "在偏好设置里修改，名片与聊天同步生效"))}</span>
+                    </span>
+                    <svg class="pm-card-customize-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                  </button>
+                </div>
                 <div class="pm-inline-name-row">
                   <button type="button" class="pm-inline-name-btn" id="peer-name-display-btn" title="${esc(tx("peer.editNameTitle", "点击修改名片昵称"))}">
                     <span class="pm-inline-name-text" id="peer-hub-name-text">${esc(data.hub_name || tx("peer.myCollie", "我的 Collie"))}</span>
@@ -16836,6 +17218,7 @@
     syncPeerModalTabs();
     patchPeerHeaderAndList();
     patchPeerQRCard();
+    patchPeerCardAvatar();
     patchPeerScanPanel();
     patchPeerNameGuidance();
   }
@@ -16884,6 +17267,13 @@
         switchPeerTab(target.dataset.peerTab);
         target.focus();
       });
+    });
+
+    // #t17085 quick entry: card avatar/name personalization lives in Settings.
+    $("#int-modal-body [data-peer-goto-prefs]")?.addEventListener("click", async () => {
+      try { await closeIntModal("cancel"); } catch {}
+      if (location.hash !== "#/prefs") location.hash = "#/prefs";
+      else route();
     });
 
     // Inline nickname editing (click -> input -> Enter / blur auto-save, Esc cancel)
@@ -21090,6 +21480,7 @@
     const sig = [
       curLang(), langPref, prefs.theme(), prefs.accent(), prefs.text(), mode, prefs.sendKey(), prefs.fold(), devOn ? 1 : 0,
       env.active ? 1 : 0, env.supported ? 1 : 0, env.warn ? 1 : 0, env.text, mac ? 1 : 0,
+      `id:${identityProfile.rev}:${identityProfile.loaded ? 1 : 0}`,
     ].join("|");
     if (body._prefsSig === sig && body._prefsRendered) {
       if (restore) restoreSimpleScroll(body, restore);
@@ -21112,7 +21503,36 @@
     const notifyCtl = env.active
       ? `<div class="pref-ctls"><button type="button" class="btn small ghost pref-test-btn" data-act="test-notify">${esc(tx("prefs.testBtn", "测试"))}</button>${sw("notify", true)}</div>`
       : sw("notify", false, !env.supported);
+    // #t17083 restrained personalization card: nickname + cropped avatar.
+    const idName = identityProfile.assistant_name || "";
+    const idMax = identityProfile.max_name_runes || 32;
+    const identityCardHtml = `<div class="card" id="prefs-identity-card">
+      <div class="card-h">${esc(tx("prefs.identity", "个性化"))}</div>
+      <p class="id-card-sub">${esc(tx("identity.cardSub", "昵称与头像会出现在主聊天、思考状态和好狗友名片里；留空即使用默认边牧"))}</p>
+      <div class="id-card">
+        <div class="id-avatar-col">
+          <div class="id-av-preview" id="id-av-preview">${identityPreviewImgHTML()}</div>
+          <input type="file" id="id-avatar-file" accept="image/png,image/jpeg,image/webp" hidden>
+          <button type="button" class="btn small" id="id-upload-btn" data-identity-act="upload">${esc(tx("identity.upload", "上传头像"))}</button>
+          <button type="button" class="btn small ghost" data-identity-act="restore">${esc(tx("identity.restoreDefault", "恢复默认边牧"))}</button>
+          <div class="id-field-err" id="id-avatar-err" role="alert"></div>
+        </div>
+        <div class="id-name-col">
+          <label class="id-name-label" for="id-name-input">${esc(tx("identity.nameLabel", "昵称"))}</label>
+          <div class="id-name-row">
+            <input type="text" id="id-name-input" class="id-name-input" maxlength="64" autocomplete="off"
+              placeholder="${esc(tx("identity.namePlaceholder", "Collie"))}" value="${esc(idName)}">
+            <span class="id-char-cnt" id="id-name-cnt">${runeCount(idName)}/${idMax}</span>
+          </div>
+          <small class="id-name-hint">${esc(tx("identity.nameHint", "留空使用默认名 Collie，最多 {max} 个字符", { max: idMax }))}</small>
+          <div class="id-field-err" id="id-name-err" role="alert"></div>
+          <button type="button" class="btn small primary" data-identity-act="save-name">${esc(tx("identity.saveName", "保存昵称"))}</button>
+          <small class="id-avatar-hint">${esc(tx("identity.avatarHint", "选择图片后自动居中裁剪为 128×128；仅接受 PNG / JPEG / WebP，服务端解码后不超过 64KB"))}</small>
+        </div>
+      </div>
+    </div>`;
     body.innerHTML = `<div class="prefs">
+      ${identityCardHtml}
       <div class="card"><div class="card-h">${esc(tx("prefs.appearance", "外观"))}</div>
         ${row(esc(tx("prefs.lang", "语言")), esc(tx("prefs.langSub", "自动时跟随系统语言，切换后立即生效")), langSeg(langPref))}
         ${row(esc(tx("prefs.theme", "主题")), esc(tx("prefs.themeSub", "跟随系统时，设备切到深色模式这里也跟着变")), seg("theme", prefs.theme(), [["system", `<span class="theme-swatch system"></span>${esc(tx("prefs.themeSystem", "跟随系统"))}`], ["light", `<span class="theme-swatch light"></span>${esc(tx("prefs.themeLight", "浅色"))}`], ["dark", `<span class="theme-swatch dark"></span>${esc(tx("prefs.themeDark", "深色"))}`]]))}
@@ -21179,6 +21599,92 @@
     }
     renderPrefs();
   });
+
+  // ── #t17083 identity card: nickname save / avatar crop-upload / reset ──
+  $("#prefs-body").addEventListener("click", async (e) => {
+    const actEl = e.target.closest?.("[data-identity-act]");
+    if (!actEl || !$("#prefs-identity-card")) return;
+    const act = actEl.dataset.identityAct;
+    const nameErr = $("#id-name-err");
+    const avErr = $("#id-avatar-err");
+    if (nameErr) nameErr.textContent = "";
+    if (avErr) avErr.textContent = "";
+    if (act === "upload") {
+      $("#id-avatar-file")?.click();
+      return;
+    }
+    if (act === "restore") {
+      actEl.disabled = true;
+      try {
+        await saveIdentityPatch({ reset: true });
+        toast(tx("identity.resetToast", "已恢复默认昵称与头像"));
+      } catch (err) {
+        if (avErr) avErr.textContent = identityErrorText(err);
+      } finally {
+        actEl.disabled = false;
+      }
+      return;
+    }
+    if (act === "save-name") {
+      const input = $("#id-name-input");
+      const name = (input?.value || "").trim();
+      const max = identityProfile.max_name_runes || 32;
+      if (runeCount(name) > max) {
+        if (nameErr) nameErr.textContent = tx("identity.errNameTooLong", "昵称最多 {max} 个字符", { max });
+        return;
+      }
+      actEl.disabled = true;
+      try {
+        await saveIdentityPatch({ assistant_name: name });
+        toast(tx("identity.nameSavedToast", "昵称已保存"));
+      } catch (err) {
+        if (nameErr) nameErr.textContent = identityErrorText(err);
+      } finally {
+        actEl.disabled = false;
+      }
+    }
+  });
+  $("#prefs-body").addEventListener("change", async (e) => {
+    const fi = e.target;
+    if (!fi || fi.id !== "id-avatar-file") return;
+    const file = fi.files && fi.files[0];
+    fi.value = ""; // allow re-selecting the same file
+    if (!file) return;
+    const avErr = $("#id-avatar-err");
+    if (avErr) avErr.textContent = "";
+    const btn = $("#id-upload-btn");
+    if (btn) { btn.disabled = true; btn.textContent = tx("identity.uploading", "处理中…"); }
+    try {
+      const dataUrl = await processAvatarFile(file);
+      const prev = $("#id-av-preview");
+      if (prev) {
+        prev.innerHTML = `<img src="${esc(dataUrl)}" alt="${esc(tx("identity.avatarPreviewAlt", "当前 Collie 头像预览"))}" class="av-bitmap">`;
+      }
+      await saveIdentityPatch({ assistant_avatar: dataUrl });
+      toast(tx("identity.avatarSavedToast", "头像已保存"));
+    } catch (err) {
+      if (avErr) avErr.textContent = identityErrorText(err);
+      const prev = $("#id-av-preview");
+      if (prev) prev.innerHTML = identityPreviewImgHTML();
+    } finally {
+      const b = $("#id-upload-btn");
+      if (b) { b.disabled = false; b.textContent = tx("identity.upload", "上传头像"); }
+    }
+  });
+  $("#prefs-body").addEventListener("input", (e) => {
+    const input = e.target;
+    if (!input || input.id !== "id-name-input") return;
+    const cnt = $("#id-name-cnt");
+    const n = runeCount(input.value);
+    const max = identityProfile.max_name_runes || 32;
+    if (cnt) {
+      cnt.textContent = `${n}/${max}`;
+      cnt.classList.toggle("is-over", n > max);
+    }
+    const nameErr = $("#id-name-err");
+    if (nameErr && n <= max) nameErr.textContent = "";
+  });
+
   $("#prefs-body").addEventListener("keydown", (e) => {
     const group = e.target.closest('.accent-pick[role="radiogroup"], .seg[data-pref="lang"][role="radiogroup"]');
     if (!group) return;
@@ -30918,6 +31424,7 @@
         const itemSig = [
           k, m.id || "", at ? sepTime(at) : "", msgSig,
           hasPendingOpts ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
+          `av:${identityProfile.rev}:${peerAvatarVersion}`,
         ].join("\x1f");
         const renderActs = () => m.id
           ? `<div class="td-node-acts">
@@ -30939,7 +31446,7 @@
           render: () => {
             const avHtml = m.role === "user"
               ? `<span class="td-av user" aria-hidden="true">${ICON_TD_USER}</span>`
-              : `<span class="td-av collie" aria-hidden="true"><img src="icon.svg" alt=""></span>`;
+              : `<span class="td-av collie" aria-hidden="true">${collieRowAvatarHTML(m)}</span>`;
             const tagHtml = isRoot
               ? `<span class="td-tag">${esc(tx("drawer.threadStartTag", "起点"))}</span>`
         : isBranch
@@ -38526,6 +39033,10 @@
     loadExternal();
     clearInterval(extTimer);
     loadHistory();
+    // Custom nickname/avatar (#t17083) and Pals-synced peer avatars (#t17085).
+    // Fire-and-forget: each loader repaints its surfaces when the view lands.
+    loadIdentity();
+    loadPeerAvatarMap();
     // The hub answers the list from its own copy, so this is cheap.
     let tick = 0;
     extTimer = setInterval(() => { loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
