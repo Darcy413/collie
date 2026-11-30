@@ -11855,10 +11855,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 }
 @media (prefers-reduced-motion: no-preference) {
   .onb-shell.is-entering { animation: onb-enter .42s var(--ease-out-expo) both; }
-  .idea-btn-arrow { transition: transform .18s var(--ease-out-expo); }
-  .idea-btn:hover .idea-btn-arrow { transform: translate3d(2px, 0, 0); }
   .engine-row-btn, .engine-row, .model-chip, .cli-copy-btn, .alt-btn,
-  .ready-status-btn, .cli-found-banner .btn {
+  .ready-status-btn, .cli-found-banner .btn, .onb-shell .idea-btn {
     transition: background .15s ease, border-color .15s ease, color .15s ease;
   }
   .radio-circle::after { transition: transform .18s var(--ease-out-expo); }
@@ -11956,50 +11954,50 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   stroke-linejoin: round;
 }
 
-/* Ready phase: three ultra-light one-click example fills (existing [data-idea] path). */
+/* Ready phase: three centered ultra-light outline capsules (existing [data-idea] path).
+   The container is a centered wrapping flex measure; pills keep a fixed 1px
+   border and constant padding so hover only repaints colors (zero reflow). */
 .ready-ideas {
-  margin-top: 18px;
+  margin: 24px auto 0;
+  max-width: 560px;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
 }
 .onb-shell .idea-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 11px 6px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 15px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
   background: transparent;
   color: var(--fg-2);
   font-family: inherit;
   font-size: 13px;
-  line-height: 1.45;
-  text-align: left;
+  font-weight: 450;
+  line-height: 1.4;
+  white-space: normal;
+  text-align: center;
   cursor: pointer;
 }
-.onb-shell .idea-btn:last-child { border-bottom-color: transparent; }
+.onb-shell .idea-btn > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
 .onb-shell .idea-btn:hover {
   background: var(--bg-2);
-  border-radius: 10px;
-  padding-inline: 11px;
+  border-color: var(--line-2);
   color: var(--fg);
 }
-.idea-btn-arrow {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  color: var(--fg-3);
-  opacity: .55;
+.onb-shell .idea-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: 2px;
 }
 
 .onb-loading-row {
@@ -12370,4 +12368,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .fail-actions .btn { flex: 1 1 auto; }
   .cli-row { gap: 8px; }
   .cli-copy-btn { padding: 0 8px; }
+  .ready-ideas { gap: 8px; }
+  .onb-shell .idea-btn { padding: 7px 13px; }
 }

@@ -8584,7 +8584,6 @@
     <circle cx="10" cy="31.6" r="1.9" fill="currentColor"/>
   </svg>`;
   const ONB_CHEV_SVG = `<svg class="onb-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>`;
-  const ONB_ARROW_SVG = `<svg class="idea-btn-arrow" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 8h9M8.75 4.25L12.5 8l-3.75 3.75"/></svg>`;
 
   const onb = {
     loadState: "",        // "" (not fetched) | "loading" | "ok" | "fail"
@@ -8848,7 +8847,6 @@
     const ideas = ONB_IDEAS.map((idea) => `
           <button type="button" class="idea-btn" data-idea="${esc(tx(idea.promptKey, idea.promptZh))}">
             <span>${esc(tx(idea.labelKey, idea.labelZh))}</span>
-            ${ONB_ARROW_SVG}
           </button>`).join("");
     return `<div class="onb-shell is-ready-shell${enterCls}" data-onb-phase="ready">
       <div class="onb-surface">

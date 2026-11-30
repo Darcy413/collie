@@ -86,6 +86,10 @@ func TestWebOnboardingStyleAContracts(t *testing.T) {
   // Idea buttons keep the existing [data-idea] delegation (no competing handler).
   assert.ok(appSrc.includes('class="idea-btn" data-idea="${esc(tx(idea.promptKey, idea.promptZh))}"'),
     "ready ideas must render data-idea prompts through the existing delegation");
+  // #t16826: the old full-width rows carried a trailing remote arrow SVG; the
+  // new centered capsules are label-only and the arrow constant must be gone.
+  assert.ok(!appSrc.includes("ONB_ARROW_SVG") && !appSrc.includes("idea-btn-arrow"),
+    "ready ideas must not render the legacy trailing arrow");
   // Activation gate: real collie view, past pre-auth cache boot, history-free.
   assert.ok(appSrc.includes('const onbHistoryFreeNow = onbHistoryFree(allEntries);'), "must compute history-free gate");
   assert.ok(appSrc.includes('const onbActiveNow = view === "collie" && !cachePreAuth && onbActive(onbHistoryFreeNow);'),
@@ -140,7 +144,8 @@ func TestWebOnboardingStyleAContracts(t *testing.T) {
     ".onb-mark-wrap.is-lg", ".onb-mark-wrap.is-muted", ".onb-head-center",
     ".onb-head-left", ".onb-title", ".onb-sub", ".onb-ready-sub",
     ".ready-status-btn", ".ready-engine-name", ".ready-switch-hint", ".onb-chev",
-    ".ready-ideas", ".onb-shell .idea-btn", ".idea-btn-arrow", ".onb-loading-row",
+    ".ready-ideas", ".onb-shell .idea-btn", ".onb-shell .idea-btn:hover",
+    ".onb-shell .idea-btn:focus-visible", ".onb-loading-row",
     ".btn-spin", "@keyframes onb-spin", "@keyframes onb-enter",
     ".engine-list", ".engine-row", ".engine-row.is-selected", ".engine-row-btn",
     ".radio-circle", ".engine-info", ".engine-name-line", ".engine-name",
@@ -175,6 +180,38 @@ func TestWebOnboardingStyleAContracts(t *testing.T) {
   const onbCss = cssSrc.slice(cssSrc.indexOf("#t16604 Style A"));
   assert.ok(onbCss.includes("var(--danger-soft)") && onbCss.includes("var(--ok-soft)")
     && onbCss.includes("color-mix(in srgb, var(--danger) 30%"), "fail/none surfaces must use theme tokens");
+
+  // #t16826 ready ideas: a centered wrapping flex measure of three ultra-light
+  // outline capsules, replacing the old full-width divider rows + trailing arrow.
+  const readyIdeasRule = onbCss.match(/\.ready-ideas\s*\{([^}]*)\}/);
+  assert.ok(readyIdeasRule, "must ship the .ready-ideas container rule");
+  for (const decl of [
+    "margin: 24px auto 0", "max-width: 560px", "display: flex",
+    "flex-wrap: wrap", "justify-content: center", "align-items: center", "gap: 9px",
+  ]) {
+    assert.ok(readyIdeasRule[1].includes(decl), ".ready-ideas must declare " + decl);
+  }
+  // Anchor on the rule body that actually carries the capsule skin (the shared
+  // motion selector list also mentions .onb-shell .idea-btn).
+  const ideaBtnRule = onbCss.match(/\.onb-shell \.idea-btn\s*\{([^}]*?border-radius:\s*999px;[^}]*)\}/);
+  assert.ok(ideaBtnRule, "must ship the .onb-shell .idea-btn capsule rule");
+  for (const decl of [
+    "display: inline-flex", "justify-content: center", "min-width: 0",
+    "max-width: 100%", "padding: 8px 15px", "border: 1px solid var(--line)",
+    "border-radius: 999px", "background: transparent", "font-size: 13px",
+    "text-align: center",
+  ]) {
+    assert.ok(ideaBtnRule[1].includes(decl), ".idea-btn capsule must declare " + decl);
+  }
+  assert.ok(onbCss.includes(".onb-shell .idea-btn:hover")
+    && onbCss.includes("background: var(--bg-2)")
+    && onbCss.includes("border-color: var(--line-2)"),
+    "capsule hover must repaint the faint wash and brighten the border via tokens");
+  assert.ok(!onbCss.includes("idea-btn-arrow"), "legacy .idea-btn-arrow rule must be removed");
+  assert.ok(!/\.onb-shell \.idea-btn\s*\{[^}]*border-bottom/.test(onbCss),
+    "capsules must not carry the old full-width divider border");
+  assert.match(cssSrc, /@media \(max-width: 640px\) \{[\s\S]*?\.ready-ideas \{ gap: 8px; \}[\s\S]*?\.onb-shell \.idea-btn \{ padding: 7px 13px; \}/,
+    "mobile media block must tighten the pill gap and padding");
 
   // ─── D. i18n: every onb key referenced from app.js is bilingual + parity ─
   const storage = new Map();
@@ -431,6 +468,7 @@ func TestWebOnboardingStyleAContracts(t *testing.T) {
     assert.ok(html.indexOf("data-onb-open-pop") >= 0, "ready pill must carry the pop-open hook");
     assert.ok(html.indexOf('aria-controls="collie-head-pop"') >= 0, "ready pill must aria-control the real pop");
     assert.equal((html.match(/class="idea-btn"/g) || []).length, 3, "must render exactly 3 idea buttons");
+    assert.ok(html.indexOf("idea-btn-arrow") < 0, "ready idea buttons must not render the trailing arrow");
     assert.ok(html.indexOf(READY_ONB ? "看一下工作区里最近改动最多的三个项目" : "") >= 0, "idea1 prompt");
     assert.ok(html.indexOf("每天早上 9 点帮我看一下各个任务的进展") >= 0, "idea2 prompt");
     assert.ok(html.indexOf("帮我把今天的待办按优先级理顺") >= 0, "idea3 prompt");
