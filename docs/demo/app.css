@@ -8407,6 +8407,106 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-compact-input::placeholder { color
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pm-fg) 10%, transparent);
 }
 
+/* ── v0.3.25 card bio + per-peer one-line note ───────────────────────────
+   The card bio is a quiet profile line directly under the card nickname;
+   the row note is a very faint single-line subtext under a pal's name.
+   Both display cells are themselves the inline-edit triggers and swap to
+   borderless inputs that inherit the modal's standard input metrics (the
+   same contract as .pm-rename-input above; no hardcoded mobile font-size
+   in the base rule — the shared int-sheet media blocks supply 16px). */
+.pm-bio-row { width: 100%; min-width: 0; }
+.pm-bio-display-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 100%; min-width: 0;
+  padding: 2px 6px 2px 0; margin: -2px 0;
+  border: 0; border-radius: 7px; background: transparent;
+  color: var(--pm-fg-2);
+  font-size: 12.5px; line-height: 1.45; text-align: left; cursor: pointer;
+  transition: background .13s ease, color .13s ease;
+}
+.pm-bio-display-btn:hover {
+  background: color-mix(in srgb, var(--pm-fg) 5%, transparent);
+  padding-left: 7px; margin-left: -7px; color: var(--pm-fg);
+}
+.pm-bio-display-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--pm-fg) 28%, transparent);
+  outline-offset: 1px;
+}
+.pm-bio-text {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pm-bio-text.is-empty { color: var(--pm-fg-3); }
+.pm-bio-pencil {
+  width: 12px; height: 12px; flex: none;
+  color: var(--pm-fg-3); opacity: 0;
+  transition: opacity .13s ease, color .13s ease;
+}
+.pm-bio-display-btn:hover .pm-bio-pencil,
+.pm-bio-display-btn:focus-visible .pm-bio-pencil { opacity: .75; color: var(--pm-fg-2); }
+@media (hover: none) {
+  .pm-bio-pencil { opacity: .4; }
+}
+.pm-bio-editor { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; }
+.pm-bio-editor[hidden], .pm-bio-display-btn[hidden] { display: none; }
+dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 9px;
+  border: 1px solid var(--pm-line-strong); border-radius: 7px;
+  background: var(--pm-surface); color: var(--pm-fg);
+  font-size: 14.5px; font-weight: 450; outline: none;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pm-fg) 7%, transparent);
+  transition: border-color .13s, box-shadow .13s;
+}
+dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
+  border-color: var(--pm-line-strong);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pm-fg) 10%, transparent);
+}
+
+.pm-peer-note {
+  display: flex; align-items: center; gap: 6px;
+  max-width: 100%; min-width: 0;
+  margin-top: 1px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--pm-fg-3);
+  font-size: 11.5px; line-height: 1.4; text-align: left; cursor: pointer;
+  transition: color .13s ease, background .13s ease;
+}
+.pm-peer-note:hover { color: var(--pm-fg-2); }
+.pm-peer-note:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--pm-fg) 26%, transparent);
+  outline-offset: 2px;
+}
+.pm-peer-note.is-empty { opacity: .9; }
+.pm-peer-note.is-empty:hover { opacity: 1; }
+.pm-note-text {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pm-note-pencil {
+  width: 12px; height: 12px; flex: none;
+  color: var(--pm-fg-3); opacity: 0;
+  transition: opacity .13s ease, color .13s ease;
+}
+.pm-peer-note:hover .pm-note-pencil,
+.pm-peer-note:focus-visible .pm-note-pencil { opacity: .7; color: var(--pm-fg-2); }
+@media (hover: none) {
+  .pm-note-pencil { opacity: .4; }
+}
+.pm-note-form { width: 100%; min-width: 0; margin-top: 1px; }
+.pm-note-input {
+  width: 100%; min-width: 0;
+  border: 1px solid var(--pm-line-strong);
+  border-radius: 8px;
+  background: var(--pm-surface);
+  color: var(--pm-fg);
+  font-weight: 450;
+  outline: none;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pm-fg) 7%, transparent);
+  transition: border-color .13s, box-shadow .13s;
+}
+.pm-note-input:focus {
+  border-color: var(--pm-line-strong);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pm-fg) 10%, transparent);
+}
+
 @media (max-width: 760px) {
   .peer-ov-row { gap: 8px; padding: 11px 14px; }
 }
@@ -8435,6 +8535,9 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-compact-input::placeholder { color
   .pm-pick { width: 100%; height: 36px; font-size: 13px; }
   dialog.int-sheet[data-modal-kind="peers"] .pm-compact-input { width: 100%; height: 36px; font-size: 14px; }
   dialog.int-sheet[data-modal-kind="peers"] .pm-inline-name-input { height: 34px; font-size: 15px; }
+  dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input { height: 34px; font-size: 15px; }
+  .pm-bio-row { display: flex; justify-content: center; }
+  .pm-bio-editor { width: 100%; }
   .pm-paste-box { padding: 8px 8px 8px 12px; gap: 8px; }
   dialog.int-sheet[data-modal-kind="peers"] .pm-paste-area { font-size: 16px; min-height: 56px; }
   .pm-paste-btn { min-height: 36px; padding: 0 12px; font-size: 13px; border-radius: 8px; }

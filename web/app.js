@@ -13333,7 +13333,9 @@
     // default_mode is part of the card's persisted settings: CLI / another
     // device may change it while this modal is open, so the signature must
     // cover it or refreshPeerModalData() would never re-sync genMode.
-    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.enabled !== false, pr.default_mode || "", pr.peers || [], pr.blocklist || []]);
+    // hub_bio and per-peer note are the v0.3.25 one-line bio/note fields;
+    // they must likewise trigger a list/card re-patch when changed elsewhere.
+    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.enabled !== false, pr.default_mode || "", pr.peers || [], pr.blocklist || []]);
   }
 
   function preloadPeerQRImage(url) {
@@ -13378,6 +13380,14 @@
         d.hubNameInput = pr.hub_name || "";
         const nameInput = $("#peer-hub-name");
         if (nameInput && nameInput.value !== d.hubNameInput) nameInput.value = d.hubNameInput;
+      }
+      // Mirror the persisted card bio (CLI `peer config --bio` / another
+      // device) without clobbering an open bio editor. The display text is
+      // also re-synced inside patchPeerQRCard() below on signature changes.
+      if (!d.editingHubBio) {
+        d.hubBioInput = pr.hub_bio || "";
+        const bioInput = $("#peer-bio-input");
+        if (bioInput && bioInput.value !== d.hubBioInput) bioInput.value = d.hubBioInput;
       }
       if (nextSig !== prevSig) {
         patchPeerHeaderAndList();
@@ -13479,6 +13489,11 @@
       hubNameInput: data?.hub_name || "",
       editingHubName: false,
       savingHubName: false,
+      // v0.3.25 one-line card bio (POST /api/super/peers/settings {bio}).
+      hubBioInput: data?.hub_bio || "",
+      editingHubBio: false,
+      savingHubBio: false,
+      bioBlurTimer: 0,
       invite: null,
       invitesByMode: {},
       inviteSeq: 0,
@@ -13506,6 +13521,22 @@
       renameDraft: "",
       renameBusyId: "",
       renameBlurTimer: 0,
+      // v0.3.25 per-peer one-line note on added rows: the faint subtext under
+      // the name is itself the inline-edit trigger; saves PATCH {note}.
+      noteEditingId: "",
+      noteDraft: "",
+      noteBusyId: "",
+      noteBlurTimer: 0,
+      // v0.3.25 pending-approval card: the requester name and the handshake-
+      // seeded note are edited inline and STAGED here; runPeerApprove submits
+      // both with the approve call (note always sent, "" = explicit clear).
+      pendingDraft: {}, // peerId -> { name, note }
+      pendingNameEditingId: "",
+      pendingNameDraft: "",
+      pendingNameBlurTimer: 0,
+      pendingNoteEditingId: "",
+      pendingNoteDraft: "",
+      pendingNoteBlurTimer: 0,
     };
     renderPeerModal();
     if (!intModal.open) intModal.showModal();
@@ -14112,6 +14143,24 @@
       if (inp && inp.value !== displayName) inp.value = displayName;
     }
 
+    // The card bio's source of truth is the peers payload (GET
+    // /api/super/peers, the same persisted kv the settings POST writes).
+    // The invite echo carries the same bio for the handshake but can be one
+    // refetch stale right after a save (ensurePeerInvite patches the card
+    // before the new invite lands). Prefer data and use nullish checks so an
+    // explicit "" (bio cleared) is respected instead of falling through to the
+    // stale invite's non-empty bio and reverting the just-saved display.
+    const displayBio = String(
+      data.hub_bio != null ? data.hub_bio
+        : (inv?.hub_bio != null ? inv.hub_bio : (d.hubBioInput || ""))
+    );
+    syncPeerBioDisplay(d.editingHubBio ? (d.hubBioInput || displayBio) : displayBio);
+    if (!d.editingHubBio) {
+      d.hubBioInput = displayBio;
+      const bioInp = $("#peer-bio-input");
+      if (bioInp && bioInp.value !== displayBio) bioInp.value = displayBio;
+    }
+
     const errEl = $("#peer-card-err");
     if (errEl) {
       errEl.hidden = !d.inviteErr;
@@ -14253,6 +14302,10 @@
   // Pencil glyph for the inline rename trigger (also reused by the action
   // popover item).
   const PEER_RENAME_PENCIL_SVG = `<svg class="pm-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  // Same quiet pencil glyph for the one-line note / bio cells; the CSS hides
+  // it until hover / focus / coarse pointers so faint subtext stays clean.
+  const PEER_NOTE_PENCIL_SVG = `<svg class="pm-note-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  const PEER_BIO_PENCIL_SVG = `<svg class="pm-bio-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 
   // Name cell for a known pal: the name itself is a quiet inline-rename
   // trigger by default (pencil appears on hover / focus / coarse pointers),
@@ -14269,6 +14322,71 @@
     return `<button type="button" class="pm-peer-name pm-rename-trigger" data-peer-rename="${pid}" title="${esc(tx("peer.renameNameTitle", "点击修改备注名"))}" aria-label="${esc(tx("peer.renameAria", "修改狗友备注名 {name}", { name: p.name }))}">
       <span class="pm-rename-text">${esc(p.name)}</span>${PEER_RENAME_PENCIL_SVG}
     </button>`;
+  }
+
+  // Faint one-line note subtext for an already-added pal row. When a note
+  // exists it is shown as a single ellipsized line; when empty the quiet
+  //「添加一句备注…」affordance is the trigger. Both swap to the same
+  // borderless inline editor as the name cell; saves PATCH {note} and an
+  // empty value clears the note.
+  function peerNoteCellHTML(p, d) {
+    const pid = esc(p.id);
+    if (d.noteEditingId === p.id) {
+      const draft = d.noteDraft != null ? d.noteDraft : (p.note || "");
+      return `<form class="pm-note-form" data-peer-note-form="${pid}">
+        <input type="text" class="pm-note-input" data-peer-note-input="${pid}" maxlength="120" autocomplete="off" spellcheck="false" aria-label="${esc(tx("peer.noteInputAria", "狗友一句话备注"))}" value="${esc(draft)}">
+      </form>`;
+    }
+    const note = String(p.note || "").trim();
+    return `<button type="button" class="pm-peer-note${note ? "" : " is-empty"}" data-peer-note="${pid}" title="${esc(tx("peer.noteEditTitle", "点击修改备注"))}" aria-label="${esc(tx("peer.noteAria", "修改狗友备注 {name}", { name: p.name }))}">
+      <span class="pm-note-text">${note ? esc(note) : esc(tx("peer.noteAdd", "添加一句备注…"))}</span>${PEER_NOTE_PENCIL_SVG}
+    </button>`;
+  }
+
+  // Staged edits for a pending incoming card. The stage is seeded lazily from
+  // the server row (name = requester card name, note = handshake-seeded bio)
+  // and survives list refreshes; runPeerApprove() submits both fields.
+  function pendingStage(p) {
+    const d = intModalDraft;
+    if (!d.pendingDraft[p.id]) d.pendingDraft[p.id] = { name: p.name || "", note: p.note || "" };
+    return d.pendingDraft[p.id];
+  }
+
+  function pendingNameCellHTML(p, d) {
+    const pid = esc(p.id);
+    if (d.pendingNameEditingId === p.id) {
+      const draft = d.pendingNameDraft != null ? d.pendingNameDraft : pendingStage(p).name;
+      return `<form class="pm-rename-form" data-peer-pending-name-form="${pid}">
+        <input type="text" class="pm-rename-input" data-peer-pending-name-input="${pid}" maxlength="40" autocomplete="off" spellcheck="false" aria-label="${esc(tx("peer.pendingNameInputAria", "申请人昵称"))}" value="${esc(draft)}">
+      </form>`;
+    }
+    const stage = d.pendingDraft[p.id] || { name: p.name || "" };
+    return `<button type="button" class="pm-peer-name pm-rename-trigger" data-peer-pending-rename="${pid}" title="${esc(tx("peer.pendingRenameTitle", "点击修改申请昵称"))}" aria-label="${esc(tx("peer.pendingRenameAria", "修改申请人昵称 {name}", { name: p.name }))}">
+      <span class="pm-rename-text">${esc(stage.name || p.name)}</span>${PEER_RENAME_PENCIL_SVG}
+    </button>`;
+  }
+
+  function pendingNoteCellHTML(p, d) {
+    const pid = esc(p.id);
+    if (d.pendingNoteEditingId === p.id) {
+      const draft = d.pendingNoteDraft != null ? d.pendingNoteDraft : pendingStage(p).note;
+      return `<form class="pm-note-form" data-peer-pending-note-form="${pid}">
+        <input type="text" class="pm-note-input" data-peer-pending-note-input="${pid}" maxlength="120" autocomplete="off" spellcheck="false" aria-label="${esc(tx("peer.noteInputAria", "狗友一句话备注"))}" value="${esc(draft)}">
+      </form>`;
+    }
+    const stage = d.pendingDraft[p.id] || { note: p.note || "" };
+    const note = String(stage.note || "").trim();
+    return `<button type="button" class="pm-peer-note${note ? "" : " is-empty"}" data-peer-pending-note="${pid}" title="${esc(tx("peer.noteEditTitle", "点击修改备注"))}" aria-label="${esc(tx("peer.noteAria", "修改狗友备注 {name}", { name: p.name }))}">
+      <span class="pm-note-text">${note ? esc(note) : esc(tx("peer.noteAdd", "添加一句备注…"))}</span>${PEER_NOTE_PENCIL_SVG}
+    </button>`;
+  }
+
+  function focusPeerEditorInput(sel) {
+    const inp = $("#peer-list-slot")?.querySelector?.(sel);
+    if (inp) {
+      inp.focus?.();
+      if (typeof inp.select === "function") inp.select();
+    }
   }
 
   function patchPeerHeaderAndList() {
@@ -14339,7 +14457,8 @@
               <div class="pm-peer-ident">
                 <span class="pm-sdot attn" aria-hidden="true"></span>
                 <div class="pm-peer-name-col">
-                  <div class="pm-peer-name">${esc(p.name)}</div>
+                  ${pendingNameCellHTML(p, d)}
+                  ${pendingNoteCellHTML(p, d)}
                   <div class="pm-peer-meta"><span>${esc(metaNote)}</span></div>
                 </div>
               </div>
@@ -14367,6 +14486,7 @@
               <span class="pm-sdot wait" aria-hidden="true"></span>
               <div class="pm-peer-name-col">
                 ${peerNameCellHTML(p, d)}
+                ${peerNoteCellHTML(p, d)}
                 <div class="pm-peer-meta"><span>${esc(tx("peer.outWaiting", "已发申请，等待对方通过"))}</span></div>
               </div>
             </div>
@@ -14401,6 +14521,7 @@
             <span class="pm-sdot ${dotCls}" aria-hidden="true"></span>
             <div class="pm-peer-name-col">
               ${peerNameCellHTML(p, d)}
+              ${peerNoteCellHTML(p, d)}
               <div class="pm-peer-meta tnum">
                 <span>${esc(statusText)}</span>
                 ${ping?.msg ? `<span class="${ping.busy ? "" : ping.ok ? "pm-ping-ok" : "pm-ping-err"}" role="status">· ${esc(ping.msg)}</span>` : ""}
@@ -14536,6 +14657,303 @@
     }
   }
 
+  // ── Inline one-line note for added pals (faint subtext cell) ──
+  function startPeerNote(pid) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    if (!p) return;
+    clearTimeout(d.noteBlurTimer);
+    d.noteBlurTimer = 0;
+    d.noteEditingId = pid;
+    d.noteDraft = p.note || "";
+    d.noteBusyId = "";
+    patchPeerHeaderAndList();
+    focusPeerEditorInput(`[data-peer-note-input="${pid}"]`);
+  }
+
+  async function commitPeerNote(pid, save) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    if (d.noteEditingId !== pid || d.noteBusyId === pid) return;
+    clearTimeout(d.noteBlurTimer);
+    d.noteBlurTimer = 0;
+    const slot = $("#peer-list-slot");
+    const inp = slot?.querySelector?.(`[data-peer-note-input="${pid}"]`);
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    const curNote = String(p?.note || "").trim();
+    const next = String(inp?.value != null ? inp.value : (d.noteDraft || "")).trim();
+
+    // Esc or unchanged: leave edit mode without a request. Unlike the name
+    // cell, an empty value is a legitimate save (clear the note).
+    if (!save || next === curNote) {
+      d.noteEditingId = "";
+      d.noteDraft = "";
+      patchPeerHeaderAndList();
+      const trig = slot?.querySelector?.(`[data-peer-note="${pid}"]`);
+      trig?.focus?.();
+      return;
+    }
+
+    d.noteBusyId = pid;
+    d.noteDraft = next;
+    if (inp) inp.disabled = true;
+    try {
+      const res = await api(`/api/super/peers/${encodeURIComponent(pid)}`, {
+        method: "PATCH",
+        body: { note: next },
+      });
+      const pr = await api("/api/super/peers");
+      peersPayload = pr;
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      d.data = pr;
+      d._dataSig = peerDataSig(pr);
+      if (d.noteEditingId === pid) {
+        d.noteEditingId = "";
+        d.noteDraft = "";
+      }
+      d.noteBusyId = "";
+      patchPeerHeaderAndList();
+      const name = res?.peer?.name || p?.name || "";
+      toast(next
+        ? tx("peer.noteSavedToast", "已更新「{name}」的备注", { name })
+        : tx("peer.noteClearedToast", "已清除「{name}」的备注", { name }));
+      if (view === "auto" && autoTab === "integrations") loadAuto();
+    } catch (err) {
+      if (intModalDraft !== d) return;
+      d.noteBusyId = "";
+      if (d.noteEditingId === pid) {
+        // Keep the editor mounted with the attempted value for retry / Esc.
+        d.noteDraft = next;
+        patchPeerHeaderAndList();
+        const again = $("#peer-list-slot")?.querySelector?.(`[data-peer-note-input="${pid}"]`);
+        if (again) {
+          again.focus?.();
+          if (typeof again.select === "function") again.select();
+        }
+      } else {
+        patchPeerHeaderAndList();
+      }
+      toast(err.message, "attn");
+    }
+  }
+
+  // ── Pending approval card: staged name + note, submitted on Approve ──
+  function startPendingNameEdit(pid) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    if (!p || p.status !== "pending_incoming") return;
+    const stage = pendingStage(p);
+    clearTimeout(d.pendingNameBlurTimer);
+    d.pendingNameBlurTimer = 0;
+    d.pendingNameEditingId = pid;
+    d.pendingNameDraft = stage.name;
+    patchPeerHeaderAndList();
+    focusPeerEditorInput(`[data-peer-pending-name-input="${pid}"]`);
+  }
+
+  function commitPendingNameEdit(pid, save) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    if (d.pendingNameEditingId !== pid) return;
+    clearTimeout(d.pendingNameBlurTimer);
+    d.pendingNameBlurTimer = 0;
+    const slot = $("#peer-list-slot");
+    const inp = slot?.querySelector?.(`[data-peer-pending-name-input="${pid}"]`);
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    const stage = p ? pendingStage(p) : (d.pendingDraft[pid] ||= { name: "", note: "" });
+    const next = String(inp?.value != null ? inp.value : (d.pendingNameDraft || "")).trim();
+    d.pendingNameEditingId = "";
+    d.pendingNameDraft = "";
+    if (save && next) {
+      stage.name = next;
+    } else if (save && !next) {
+      // Names are required: keep the seeded/staged name and nudge the user.
+      toast(tx("peer.renameEmptyToast", "备注名不能为空"), "attn");
+    }
+    patchPeerHeaderAndList();
+    const trig = slot?.querySelector?.(`[data-peer-pending-rename="${pid}"]`);
+    trig?.focus?.();
+  }
+
+  function startPendingNoteEdit(pid) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    if (!p || p.status !== "pending_incoming") return;
+    const stage = pendingStage(p);
+    clearTimeout(d.pendingNoteBlurTimer);
+    d.pendingNoteBlurTimer = 0;
+    d.pendingNoteEditingId = pid;
+    d.pendingNoteDraft = stage.note;
+    patchPeerHeaderAndList();
+    focusPeerEditorInput(`[data-peer-pending-note-input="${pid}"]`);
+  }
+
+  function commitPendingNoteEdit(pid, save) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    if (d.pendingNoteEditingId !== pid) return;
+    clearTimeout(d.pendingNoteBlurTimer);
+    d.pendingNoteBlurTimer = 0;
+    const slot = $("#peer-list-slot");
+    const inp = slot?.querySelector?.(`[data-peer-pending-note-input="${pid}"]`);
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    const stage = p ? pendingStage(p) : (d.pendingDraft[pid] ||= { name: "", note: "" });
+    const next = String(inp?.value != null ? inp.value : (d.pendingNoteDraft || "")).trim();
+    d.pendingNoteEditingId = "";
+    d.pendingNoteDraft = "";
+    // Enter/blur stages the value (empty = staged clear); Esc leaves the
+    // previous stage untouched.
+    if (save) stage.note = next;
+    patchPeerHeaderAndList();
+    const trig = slot?.querySelector?.(`[data-peer-pending-note="${pid}"]`);
+    trig?.focus?.();
+  }
+
+  // Read any still-mounted pending editors synchronously (the 80ms blur
+  // commit may not have fired when the Approve click lands), fold their
+  // values into the stage, and disarm the blur timers.
+  function collectPendingStage(pid) {
+    const d = intModalDraft;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    const stage = d.pendingDraft[pid] || { name: p?.name || "", note: p?.note || "" };
+    const slot = $("#peer-list-slot");
+    const nameInp = slot?.querySelector?.(`[data-peer-pending-name-input="${pid}"]`);
+    const noteInp = slot?.querySelector?.(`[data-peer-pending-note-input="${pid}"]`);
+    if (nameInp) {
+      const nv = String(nameInp.value ?? "").trim();
+      if (nv) stage.name = nv;
+    }
+    if (noteInp) stage.note = String(noteInp.value ?? "").trim();
+    d.pendingDraft[pid] = stage;
+    clearTimeout(d.pendingNameBlurTimer);
+    d.pendingNameBlurTimer = 0;
+    clearTimeout(d.pendingNoteBlurTimer);
+    d.pendingNoteBlurTimer = 0;
+    d.pendingNameEditingId = "";
+    d.pendingNameDraft = "";
+    d.pendingNoteEditingId = "";
+    d.pendingNoteDraft = "";
+    return stage;
+  }
+
+  // Approve a pending card, submitting the staged inline name/note together
+  // with the chosen reception mode. The note key is always present: the
+  // backend treats a JSON "" as an explicit clear of the handshake-seeded bio.
+  async function runPeerApprove(pid) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    if (!p || p.status !== "pending_incoming") return;
+    const stage = collectPendingStage(pid);
+    const mode = d.approveModes[pid] || "";
+    d.busyPeerId = pid;
+    patchPeerHeaderAndList();
+    try {
+      const body = { name: stage.name || p.name || "", note: stage.note || "" };
+      if (mode) body.mode = mode;
+      const res = await api(`/api/super/peers/${encodeURIComponent(pid)}/approve`, {
+        method: "POST",
+        body,
+      });
+      const pr = await api("/api/super/peers");
+      peersPayload = pr;
+      if (intModalDraft !== d) return;
+      d.data = pr;
+      d._dataSig = peerDataSig(pr);
+      delete d.approveModes[pid];
+      delete d.pendingDraft[pid];
+      d.pendingNameEditingId = "";
+      d.pendingNameDraft = "";
+      d.pendingNoteEditingId = "";
+      d.pendingNoteDraft = "";
+      d.busyPeerId = "";
+      patchPeerHeaderAndList();
+      toast(tx("peer.approvedToast", "已通过「{name}」的狗友申请", { name: res.peer?.name || stage.name || tx("peer.short", "狗友") }));
+      if (view === "auto" && autoTab === "integrations") loadAuto();
+    } catch (err) {
+      if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+      toast(err.message, "attn");
+    }
+  }
+
+  // ── One-line bio on the local Collie card (settings {bio}) ──
+  function syncPeerBioDisplay(bio) {
+    const textEl = $("#peer-bio-text");
+    if (!textEl) return;
+    const value = String(bio || "").trim();
+    textEl.textContent = value || tx("peer.bioPlaceholder", "一句话简介（可选，告诉狗友你擅长什么）");
+    textEl.classList.toggle("is-empty", !value);
+  }
+
+  function startPeerBioEdit() {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    clearTimeout(d.bioBlurTimer);
+    d.bioBlurTimer = 0;
+    d.editingHubBio = true;
+    const dispBtn = $("#peer-bio-display-btn");
+    const form = $("#peer-bio-editor-form");
+    const inp = $("#peer-bio-input");
+    if (dispBtn) dispBtn.hidden = true;
+    if (form) form.hidden = false;
+    if (inp) {
+      inp.value = d.data?.hub_bio || d.hubBioInput || "";
+      inp.focus?.();
+      if (typeof inp.select === "function") inp.select();
+    }
+  }
+
+  async function commitPeerBio(save) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    if (!d.editingHubBio || d.savingHubBio) return;
+    clearTimeout(d.bioBlurTimer);
+    d.bioBlurTimer = 0;
+    const form = $("#peer-bio-editor-form");
+    const dispBtn = $("#peer-bio-display-btn");
+    const inp = $("#peer-bio-input");
+    if (form) form.hidden = true;
+    if (dispBtn) dispBtn.hidden = false;
+    d.editingHubBio = false;
+    const curBio = String(d.data?.hub_bio || d.hubBioInput || "").trim();
+    const next = String(inp?.value != null ? inp.value : (d.hubBioInput || "")).trim();
+    if (!save || next === curBio) {
+      if (inp) inp.value = curBio;
+      syncPeerBioDisplay(curBio);
+      return;
+    }
+    d.savingHubBio = true;
+    d.hubBioInput = next;
+    syncPeerBioDisplay(next);
+    try {
+      await api("/api/super/peers/settings", { body: { bio: next } });
+      const pr = await api("/api/super/peers");
+      peersPayload = pr;
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      d.data = pr;
+      d._dataSig = peerDataSig(pr);
+      d.hubBioInput = pr.hub_bio || next;
+      // The invite payload encodes the bio as the other side's initial note;
+      // drop the cached invite so the QR/link regenerate with the new bio.
+      d.invitesByMode = {};
+      d.savingHubBio = false;
+      syncPeerBioDisplay(d.hubBioInput);
+      await ensurePeerInvite(false);
+      toast(next
+        ? tx("peer.bioUpdatedToast", "名片简介已更新，新的狗友申请会看到它")
+        : tx("peer.bioClearedToast", "已清除名片简介"));
+    } catch (err) {
+      if (intModalDraft !== d) return;
+      d.savingHubBio = false;
+      d.hubBioInput = curBio;
+      syncPeerBioDisplay(curBio);
+      toast(err.message, "attn");
+    }
+  }
+
   function switchPeerTab(next) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers") return;
@@ -14548,6 +14966,22 @@
     d.renameBlurTimer = 0;
     d.renamingPeerId = "";
     d.renameDraft = "";
+    // Same for the one-line note editor and the pending-card staged editors.
+    // d.pendingDraft (the staged values themselves) is kept so a tab round-trip
+    // does not lose edits; only the mounted-editor flags are cleared.
+    clearTimeout(d.noteBlurTimer);
+    d.noteBlurTimer = 0;
+    d.noteEditingId = "";
+    d.noteDraft = "";
+    d.noteBusyId = "";
+    clearTimeout(d.pendingNameBlurTimer);
+    d.pendingNameBlurTimer = 0;
+    d.pendingNameEditingId = "";
+    d.pendingNameDraft = "";
+    clearTimeout(d.pendingNoteBlurTimer);
+    d.pendingNoteBlurTimer = 0;
+    d.pendingNoteEditingId = "";
+    d.pendingNoteDraft = "";
     d.pairErr = "";
     syncPeerModalTabs();
     $("#int-modal-body").scrollTop = 0;
@@ -14611,6 +15045,17 @@
                   <form class="pm-inline-name-editor" id="peer-name-editor-form" hidden>
                     <input type="text" class="pm-inline-name-input" id="peer-hub-name" maxlength="40" aria-label="${esc(tx("peer.nameInputAria", "名片昵称"))}" placeholder="${esc(tx("peer.nameInputPlaceholder", "输入 Collie 昵称"))}" value="${esc(d.hubNameInput)}">
                     <button type="submit" class="icon-btn" id="peer-hub-name-save" aria-label="${esc(tx("peer.saveNameAria", "保存昵称"))}" title="${esc(tx("peer.saveNameTitle", "保存 (Enter)"))}">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
+                    </button>
+                  </form>
+                </div>
+                <div class="pm-bio-row">
+                  <button type="button" class="pm-bio-display-btn" id="peer-bio-display-btn" title="${esc(tx("peer.bioEditTitle", "点击修改一句话简介"))}" aria-label="${esc(tx("peer.bioEditTitle", "点击修改一句话简介"))}">
+                    <span class="pm-bio-text${data.hub_bio ? "" : " is-empty"}" id="peer-bio-text">${esc(data.hub_bio || tx("peer.bioPlaceholder", "一句话简介（可选，告诉狗友你擅长什么）"))}</span>${PEER_BIO_PENCIL_SVG}
+                  </button>
+                  <form class="pm-bio-editor" id="peer-bio-editor-form" hidden>
+                    <input type="text" class="pm-bio-input" id="peer-bio-input" maxlength="80" autocomplete="off" spellcheck="false" aria-label="${esc(tx("peer.bioInputAria", "一句话简介"))}" placeholder="${esc(tx("peer.bioPlaceholder", "一句话简介（可选，告诉狗友你擅长什么）"))}" value="${esc(d.hubBioInput)}">
+                    <button type="submit" class="icon-btn" id="peer-bio-save" aria-label="${esc(tx("peer.saveBioAria", "保存简介"))}" title="${esc(tx("peer.saveBioTitle", "保存 (Enter)"))}">
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
                     </button>
                   </form>
@@ -14855,6 +15300,38 @@
       nameBlurTimer = setTimeout(() => { commitNameEditor(true); }, 80);
     });
 
+    // One-line card bio: the same borderless inline-edit interaction as the
+    // card nickname, but an empty save is allowed (clears the bio) and the
+    // settings POST carries only {bio}.
+    const bioInput = $("#peer-bio-input");
+    const bioIme = trackIME(bioInput);
+    $("#peer-bio-display-btn")?.addEventListener("click", startPeerBioEdit);
+    $("#peer-bio-editor-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (isIMEComposing(ev, bioIme)) return;
+      commitPeerBio(true);
+    });
+    $("#peer-bio-save")?.addEventListener("mousedown", (ev) => {
+      // Prevent blur from firing before the submit button click.
+      ev.preventDefault();
+    });
+    bioInput?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commitPeerBio(false);
+        $("#peer-bio-display-btn")?.focus();
+        return;
+      }
+      if (ev.key === "Enter" && (isIMEComposing(ev, bioIme) || isPostCompositionSafariEnter(ev, bioIme))) {
+        ev.preventDefault();
+      }
+    });
+    bioInput?.addEventListener("blur", () => {
+      clearTimeout(d.bioBlurTimer);
+      d.bioBlurTimer = setTimeout(() => { commitPeerBio(true); }, 80);
+    });
+
     // Primary CTA: copy invite link
     $("#peer-copy-invite")?.addEventListener("click", async () => {
       if (!d.invite?.invite_code) return;
@@ -15093,6 +15570,97 @@
       });
     });
 
+    // One-line note subtext on added rows: click the faint line (or its
+    // pencil) to edit; Enter / blur saves via PATCH {note}, Esc cancels.
+    slot.querySelectorAll("[data-peer-note]").forEach((btn) => {
+      btn.addEventListener("click", () => startPeerNote(btn.dataset.peerNote));
+    });
+    slot.querySelectorAll("[data-peer-note-form]").forEach((form) => {
+      const pid = form.dataset.peerNoteForm;
+      const inp = form.querySelector("[data-peer-note-input]");
+      const ime = trackIME(inp);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (isIMEComposing(ev, ime)) return;
+        commitPeerNote(pid, true);
+      });
+      inp?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          commitPeerNote(pid, false);
+          return;
+        }
+        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
+          ev.preventDefault();
+        }
+      });
+      inp?.addEventListener("blur", () => {
+        clearTimeout(d.noteBlurTimer);
+        d.noteBlurTimer = setTimeout(() => { commitPeerNote(pid, true); }, 80);
+      });
+    });
+
+    // Pending approval cards: the requester name and the seeded note are
+    // inline-edited into staged drafts and submitted together with Approve.
+    slot.querySelectorAll("[data-peer-pending-rename]").forEach((btn) => {
+      btn.addEventListener("click", () => startPendingNameEdit(btn.dataset.peerPendingRename));
+    });
+    slot.querySelectorAll("[data-peer-pending-name-form]").forEach((form) => {
+      const pid = form.dataset.peerPendingNameForm;
+      const inp = form.querySelector("[data-peer-pending-name-input]");
+      const ime = trackIME(inp);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (isIMEComposing(ev, ime)) return;
+        commitPendingNameEdit(pid, true);
+      });
+      inp?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          commitPendingNameEdit(pid, false);
+          return;
+        }
+        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
+          ev.preventDefault();
+        }
+      });
+      inp?.addEventListener("blur", () => {
+        clearTimeout(d.pendingNameBlurTimer);
+        d.pendingNameBlurTimer = setTimeout(() => { commitPendingNameEdit(pid, true); }, 80);
+      });
+    });
+
+    slot.querySelectorAll("[data-peer-pending-note]").forEach((btn) => {
+      btn.addEventListener("click", () => startPendingNoteEdit(btn.dataset.peerPendingNote));
+    });
+    slot.querySelectorAll("[data-peer-pending-note-form]").forEach((form) => {
+      const pid = form.dataset.peerPendingNoteForm;
+      const inp = form.querySelector("[data-peer-pending-note-input]");
+      const ime = trackIME(inp);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (isIMEComposing(ev, ime)) return;
+        commitPendingNoteEdit(pid, true);
+      });
+      inp?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          commitPendingNoteEdit(pid, false);
+          return;
+        }
+        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
+          ev.preventDefault();
+        }
+      });
+      inp?.addEventListener("blur", () => {
+        clearTimeout(d.pendingNoteBlurTimer);
+        d.pendingNoteBlurTimer = setTimeout(() => { commitPendingNoteEdit(pid, true); }, 80);
+      });
+    });
+
     slot.querySelectorAll("[data-peer-hide-addr]").forEach((btn) => {
       btn.addEventListener("click", () => {
         delete d.showAddrIds[btn.dataset.peerHideAddr];
@@ -15101,31 +15669,7 @@
     });
 
     slot.querySelectorAll("[data-peer-approve]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const pid = btn.dataset.peerApprove;
-        const mode = d.approveModes[pid] || "";
-        d.busyPeerId = pid;
-        patchPeerHeaderAndList();
-        try {
-          const res = await api(`/api/super/peers/${encodeURIComponent(pid)}/approve`, {
-            method: "POST",
-            body: mode ? { mode } : {},
-          });
-          const pr = await api("/api/super/peers");
-          peersPayload = pr;
-          if (intModalDraft !== d) return;
-          d.data = pr;
-          d._dataSig = peerDataSig(pr);
-          delete d.approveModes[pid];
-          d.busyPeerId = "";
-          patchPeerHeaderAndList();
-          toast(tx("peer.approvedToast", "已通过「{name}」的狗友申请", { name: res.peer?.name || tx("peer.short", "狗友") }));
-          if (view === "auto" && autoTab === "integrations") loadAuto();
-        } catch (err) {
-          if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
-          toast(err.message, "attn");
-        }
-      });
+      btn.addEventListener("click", () => runPeerApprove(btn.dataset.peerApprove));
     });
 
     const runReject = async (pid, block) => {
