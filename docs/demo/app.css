@@ -1672,6 +1672,60 @@ html.is-idle .working-row .wk-t {
 #v-collie .mine > .pin-ind { margin: 0 4px 3px 0; }
 .pin-ind svg { width: 13px; height: 13px; stroke-width: 1.6; }
 .pin-ind .pin-body { fill: none; }
+.src-badge {
+  display: inline-flex; align-items: center; gap: 4.5px; max-width: min(100%, 300px); min-block-size: 22px;
+  padding: 2px 8px 2px 6.5px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-2);
+  color: var(--fg-2); font-size: 11.5px; font-weight: 500; line-height: 1.35; letter-spacing: -.005em;
+  text-decoration: none; vertical-align: middle; box-sizing: border-box; user-select: none; -webkit-user-select: none;
+}
+.src-badge.is-link { min-block-size: 24px; cursor: pointer; touch-action: manipulation; transition: background-color .14s ease, border-color .14s ease, color .14s ease, transform .12s var(--ease-out-expo); }
+.src-badge-ico { width: 12px; height: 12px; flex: none; color: var(--fg-3); transition: color .14s ease; }
+.src-badge-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.src-badge-ext, .co-ext) {
+  width: 11px; height: 11px; stroke-width: 1.65; flex: none; margin-left: -1px; color: var(--fg-3);
+  transition: color .14s ease, opacity .14s ease, transform .14s var(--ease-out-expo);
+}
+.src-badge-ext { opacity: .84; }
+a.src-badge.is-link:is(:hover, :focus-visible) { background: var(--bg-3); border-color: var(--line-2); color: var(--fg); text-decoration: none; }
+a.src-badge.is-link:hover :is(.src-badge-ico, .src-badge-ext) { color: var(--fg-2); opacity: 1; }
+:is(a.src-badge.is-link, .copy-open-btn, .td-copy-open):hover :is(.src-badge-ext, .co-ext) { transform: translate3d(1px, -1px, 0); }
+:is(a.src-badge.is-link, .copy-open-btn):active { transform: scale(.98); }
+a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(--fg) 42%, transparent); outline-offset: 2px; }
+#v-collie .mine > .src-badge { align-self: flex-end; max-width: min(82%, 300px); margin: 0 2px 5px; }
+#v-collie .msg.assistant > .src-badge { display: flex; width: fit-content; max-width: min(100%, 340px); margin: 0 0 6px; }
+.td-content > .src-badge { display: flex; width: fit-content; max-width: 100%; margin: 1px 0 6px; }
+.msg-acts .copy-open-btn {
+  display: inline-flex; gap: 3.5px; width: auto; height: 26px; padding: 0 7px 0 6px;
+  color: var(--fg-2); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap;
+  touch-action: manipulation; transition: background-color .14s ease, color .14s ease, transform .12s var(--ease-out-expo);
+}
+.msg-acts .copy-open-btn:hover .co-ext { color: var(--fg-2); }
+.msg-acts .copy-open-btn .co-ico { width: 13.5px; height: 13.5px; flex: none; }
+.td-copy-open { gap: 3px; color: var(--fg-2); font-weight: 500; white-space: nowrap; }
+.td-copy-open .co-ico { width: 12.5px; height: 12.5px; flex: none; }
+.td-copy-open .co-ext { width: 10.5px; height: 10.5px; }
+.td-copy-open:hover .co-ext { color: var(--fg); }
+@media (max-width: 760px) {
+  #v-collie .mine > .src-badge { max-width: min(86%, 260px); }
+  #v-collie .msg.assistant > .src-badge { max-width: 100%; }
+  .td-copy-open .co-lbl { display: none; }
+}
+@media (max-width: 480px) { .msg-acts .copy-open-btn { padding: 0 6px 0 5.5px; font-size: 11px; } }
+@media (pointer: coarse) {
+  a.src-badge.is-link { min-block-size: 28px; padding: 3px 10px 3px 8px; }
+  .msg-acts .copy-open-btn { height: 32px; padding: 0 8px 0 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.src-badge.is-link, .src-badge-ico, .src-badge-ext, .copy-open-btn, .co-ext) { transition: none; }
+  :is(a.src-badge.is-link, .copy-open-btn, .td-copy-open):is(:hover, :active),
+  :is(a.src-badge.is-link, .copy-open-btn, .td-copy-open):hover :is(.src-badge-ext, .co-ext) { transform: none; }
+}
+@media (forced-colors: active) {
+  .src-badge { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  a.src-badge.is-link { border-color: LinkText; color: LinkText; }
+  :is(.src-badge-ico, .src-badge-ext) { color: currentColor; opacity: 1; }
+  :is(.copy-open-btn, .td-copy-open) { border: 1px solid ButtonBorder; color: ButtonText; }
+}
 @media (hover: none) {
   .msg-acts, #v-collie .mine .msg-acts { display: none; margin-bottom: 0; }
   #v-collie .msg.show-time .msg-acts, #v-collie .mine .msg.show-time + .msg-acts,
@@ -1679,6 +1733,7 @@ html.is-idle .working-row .wk-t {
   #v-collie .say.has-claps .msg-acts { display: flex; opacity: 1; pointer-events: auto; margin-top: 2px; margin-bottom: 0; }
   #v-collie .say.has-claps .msg:not(.show-time) .msg-acts > :not(.clap-btn) { display: none; }
   #v-collie .say.has-claps .msg.show-time .msg-acts > :not(.clap-btn) { display: grid; opacity: 1; pointer-events: auto; }
+  #v-collie .say.has-claps .msg.show-time .msg-acts > .copy-open-btn { display: inline-flex; opacity: 1; pointer-events: auto; }
   #v-collie .say.has-claps .msg.show-time .msg-acts > .t { display: inline; opacity: 1; pointer-events: auto; }
 }
 /* Quiet inline reply-chain footer: only shown on messages in a >=2 reply chain */
@@ -2404,10 +2459,25 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   :root:not([data-theme="light"]) .ss-item.active { background: var(--bg-3); }
 }
 .ss-item:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 22%, transparent); outline-offset: -2px; }
-.ss-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 3px; font-size: 12px; }
-.ss-who { font-weight: 600; color: var(--fg-2); }
+.ss-top { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; font-size: 12px; min-width: 0; }
+.ss-who { flex: none; font-weight: 600; color: var(--fg-2); }
 .ss-who.user, .ss-item.active .ss-who { color: var(--fg); }
-.ss-when { flex: none; font-size: 11.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ss-src {
+  min-width: 0;
+  max-width: 52%;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg-3);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ss-when { margin-left: auto; flex: none; font-size: 11.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ss-snip {
   font-size: 13px; line-height: 1.52; color: var(--fg-2);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-clamp: 2;
@@ -11619,7 +11689,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 /* ─── Main Chat Micro-Motion (Scheme B Staggered Mist + User Lift + Decision Convergence) ─── */
 @media (prefers-reduced-motion: no-preference) {
   /* 1) Outgoing user bubble: 180ms soft lift from composer (final layout height, zero scrollbar jitter) */
-  #v-collie .mine[data-enter="user"] > :is(.re, .mine-media, .mine-videos, .att, .msg.user) {
+  #v-collie .mine[data-enter="user"] > :is(.src-badge, .re, .mine-media, .mine-videos, .att, .msg.user) {
     transform-origin: bottom right;
     animation: cm-user-in 180ms var(--ease-send) both;
   }
@@ -11652,7 +11722,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     .code-block, .md-code, .md-table, .md-table-card, .md-math-block,
     .rv-card, .md-metrics, .md-steps, .thumbs, .md-img-btn, .snap-card, .artifact-chips,
     .file-gallery-wrap, .file-gallery, .md-gallery, .att-video-wrap, .att-video-card, .msg-files,
-    .decision-wrap, .reply-opts, .reply-receipt, .msg-foot, .re, .pin-ind,
+    .decision-wrap, .reply-opts, .reply-receipt, .msg-foot, .re, .pin-ind, .src-badge,
     .md-callout, details.md-fold
   ) {
     animation-name: cm-crisp-in;

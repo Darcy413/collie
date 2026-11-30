@@ -5615,13 +5615,14 @@
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
   // prev/cur are plain descriptors: { role, key, at, re, hasDecisionCard,
-  // quoteVisible, hasThreadEntry }. Returns { join: boolean, reason: string }.
+  // quoteVisible, hasThreadEntry, hasSourceBadge }. Returns { join: boolean, reason: string }.
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
     if (prev.hasThreadEntry) return { join: false, reason: "thread-entry" };
     if (cur.hasDecisionCard) return { join: false, reason: "decision-card-current" };
     if (prev.hasDecisionCard) return { join: false, reason: "decision-card-prev" };
+    if (cur.hasSourceBadge) return { join: false, reason: "source-badge" };
     if (cur.quoteVisible) return { join: false, reason: "quote-bar" };
     const curTarget = collieQuoteTargetKey(cur.re);
     const prevTarget = collieQuoteTargetKey(prev.re);
@@ -5641,6 +5642,63 @@
     return { join: true, reason: "same-run" };
   }
   // @@MSG_GROUP_BOUNDARY_END@@
+  function cleanSourceBadgeLabel(raw) {
+    const s = String(raw ?? "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/[\u0000-\u001F\u007F]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!s) return "";
+    const chars = Array.from(s);
+    return chars.length > 80 ? chars.slice(0, 80).join("").trim() : s;
+  }
+  function parseSafeSourceUrl(rawUrl) {
+    const raw = String(rawUrl ?? "").trim();
+    if (!raw || raw.length > 2048 || /[\u0000-\u0020\u007F]/.test(raw)) return "";
+    if (!/^https?:\/\//i.test(raw)) return "";
+    let parsed;
+    try { parsed = new URL(raw); } catch { return ""; }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (!parsed.hostname || parsed.username || parsed.password) return "";
+    return parsed.href;
+  }
+  function srcExtIconHtml(cls) {
+    return `<svg class="${cls}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 10.5 11 5M6.5 5H11v4.5"/></svg>`;
+  }
+  function renderSourceBadgeHtml(e, extraCls = "") {
+    if (!e || typeof e !== "object") return "";
+    const label = cleanSourceBadgeLabel(e.source_label);
+    if (!label) return "";
+    const safeHref = parseSafeSourceUrl(e.source_url);
+    const cls = extraCls ? `src-badge ${extraCls}` : "src-badge";
+    const ico = `<svg class="src-badge-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><path d="M5.1 10.9a4.1 4.1 0 0 1 0-5.8M10.9 5.1a4.1 4.1 0 0 1 0 5.8"/></svg>`;
+    if (safeHref) {
+      return `<a class="${cls} is-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer"${e.source_handoff ? ` data-source-handoff="1"` : ""} title="${esc(tx("collie.sourceOpenTitle", "{label} — 打开原消息", { label }))}" aria-label="${esc(tx("collie.sourceOpenAria", "{label} · 打开原消息", { label }))}">${ico}<span class="src-badge-lbl">${esc(label)}</span>${srcExtIconHtml("src-badge-ext")}</a>`;
+    }
+    return `<span class="${cls}" title="${esc(label)}">${ico}<span class="src-badge-lbl">${esc(label)}</span></span>`;
+  }
+  function resolveEntrySourceTarget(e, entryById = null) {
+    if (!e || typeof e !== "object") return null;
+    const ownUrl = parseSafeSourceUrl(e.source_url);
+    if (ownUrl) return { url: ownUrl, label: cleanSourceBadgeLabel(e.source_label), handoff: !!e.source_handoff, inherited: false };
+    const re = e.re;
+    if (!re || typeof re !== "object") return null;
+    const pid = typeof re.entry === "string" ? re.entry : "";
+    const parent = pid ? (entryById?.get?.(pid) || (typeof chatEntries === "function" ? chatEntries().find((x) => x?.id === pid) : null)) : null;
+    const pUrl = parent ? parseSafeSourceUrl(parent.source_url) : "";
+    if (pUrl) return { url: pUrl, label: cleanSourceBadgeLabel(parent.source_label) || cleanSourceBadgeLabel(re.source_label), handoff: !!(parent.source_handoff || re.source_handoff), inherited: true };
+    const reUrl = parseSafeSourceUrl(re.source_url);
+    return reUrl ? { url: reUrl, label: cleanSourceBadgeLabel(re.source_label), handoff: !!re.source_handoff, inherited: true } : null;
+  }
+  function renderCopyOpenBtnHtml(entryId, target, variant = "main") {
+    const safeHref = entryId && target ? parseSafeSourceUrl(target.url) : "";
+    if (!safeHref) return "";
+    const lbl = tx("collie.copyAndOpen", "复制并跳转");
+    const title = target.label ? tx("collie.copyAndOpenTargetTitle", "复制回复正文并打开来源：{label}", { label: target.label }) : tx("collie.copyAndOpenTitle", "复制回复正文并打开来源链接");
+    const aria = target.label ? tx("collie.copyAndOpenTargetAria", "复制并跳转 · {label}", { label: target.label }) : lbl;
+    const copyIco = `<svg class="co-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
+    return `<button type="button" class="${variant === "drawer" ? "td-act td-copy-open" : "copy-open-btn"}" data-copy-open="${esc(entryId)}" data-source-url="${esc(safeHref)}"${target.handoff ? ` data-source-handoff="1"` : ""} title="${esc(title)}" aria-label="${esc(aria)}">${copyIco}<span class="co-lbl">${esc(lbl)}</span>${srcExtIconHtml("co-ext")}</button>`;
+  }
   const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
   const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked", "retrying"].includes(workerStatus(w));
   const META_PAREN_TOKEN_RE = /^(?:claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi|shell|hub|local|mac|macbook|devbox|linux|darwin|amd64|arm64|worker|agent|main|worktree|v?\d+(?:\.\d+)*|#t\d+|t\d+)$/i;
@@ -8404,9 +8462,11 @@
       listEl.innerHTML = hits.map((h, i) => {
         const who = h.role === "user" ? tx("common.you", "你") : "Collie";
         const at = +new Date(h.at) || 0;
+        const srcLbl = cleanSourceBadgeLabel(h.source_label);
+        const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
         const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
         return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${esc(h.id)}"${targetAttr}>
-          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
+          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`;
       }).join("");
@@ -8934,11 +8994,18 @@
     const oldPinnedBtn = !!oldFoot?.querySelector?.(".pin-btn.on");
     const oldFocusRoot = oldFoot?.querySelector?.(".focus-btn")?.dataset?.openThread || "";
     const wantFocusRoot = wantHasEntry ? "" : (item.rootId || "");
+    const oldCopyOpenBtn = oldFoot?.querySelector?.(".copy-open-btn");
+    const oldCopyOpenUrl = oldCopyOpenBtn?.dataset?.sourceUrl || "";
+    const oldCopyOpenHandoff = oldCopyOpenBtn?.dataset?.sourceHandoff === "1";
+    const wantCopyOpenUrl = item.copyOpenUrl || "";
+    const wantCopyOpenHandoff = !!item.copyOpenHandoff;
     const sameFootStructure = !layoutChanged && !!oldFoot
       && (!!curEntry === wantHasEntry)
       && (!wantHasEntry || (curEntry.dataset?.openThread === item.teRoot && curEntry.dataset?.focusMsg === item.key))
       && oldPinnedBtn === !!item.pinned
-      && oldFocusRoot === wantFocusRoot;
+      && oldFocusRoot === wantFocusRoot
+      && oldCopyOpenUrl === wantCopyOpenUrl
+      && oldCopyOpenHandoff === wantCopyOpenHandoff;
     if (sameFootStructure) {
       if (wantHasEntry && curCount) {
         const nextLbl = tx("collie.repliesCount", "{n} 条回复", { n: item.teCount });
@@ -10776,6 +10843,10 @@
             return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_CHK}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
           }).join("")}</div>`;
         };
+        const entryById = new Map();
+        for (let i = 0; i < allEntries.length; i++) {
+          if (allEntries[i]?.id) entryById.set(allEntries[i].id, allEntries[i]);
+        }
         let prevCollieInfo = null;
         for (let ei = 0; ei < allEntries.length; ei++) {
           const e = allEntries[ei];
@@ -10813,12 +10884,14 @@
           const qi = (e.role === "user" || e.role === "collie") ? analyzeQuote(e, ei) : null;
           const hasDecisionCard = e.role === "collie" &&
             ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
+          const hasSourceBadge = !!cleanSourceBadgeLabel(e.source_label);
           const curCollieInfo = e.role === "collie" ? {
             role: "collie",
             key: eKey,
             at,
             re: e.re || null,
             hasDecisionCard,
+            hasSourceBadge,
             quoteVisible: !!qi,
           } : null;
           const boundary = e.role === "collie"
@@ -10841,9 +10914,10 @@
 
           if (e.role === "user") {
             const qSig = qi ? qi.sig : "";
+            const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
-            const msgSig = `u:${curLang()}:${qSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
+            const msgSig = `u:${curLang()}:${qSig}|${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
             const sig = `u|${e.id || ""}|${at}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|${curDayStamp}|${msgSig}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
@@ -10865,6 +10939,7 @@
               renderFoot,
               render: () => {
                 const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
+                const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
                 const parts = parseUserParts(e.text);
                 const quoteHtml = renderQuoteHtml(qi, e);
@@ -10872,23 +10947,27 @@
                 const idTitleAttrs = `data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}`;
                 const quoteCls = quoteHtml ? " has-quote" : "";
                 if (mediaHtml && !parts.hasBubbleContent) {
-                  return `<div class="mine is-media-only${quoteCls}${pinned ? " is-pinned" : ""}"${rootAttr}>${pinBadge}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
+                  return `<div class="mine is-media-only${quoteCls}${pinned ? " is-pinned" : ""}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
                 }
-                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinned ? " is-pinned" : ""}"${rootAttr}>${pinBadge}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
+                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinned ? " is-pinned" : ""}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
             lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++;
           } else if (e.role === "collie") {
             const qSig = qi ? qi.sig : "";
+            const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
+            const copyOpenTarget = resolveEntrySourceTarget(e, entryById);
+            const copyOpenUrl = copyOpenTarget ? copyOpenTarget.url : "";
+            const copyOpenHandoff = !!(copyOpenTarget && copyOpenTarget.handoff);
             const optsHtml = hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds) : "";
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsHtml = renderEntryArtifacts(e, "");
             const claps = effectiveClaps(e.id, e);
-            const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${curDayStamp}|${qSig}|${artifactsHtml}|${inPlaceHtml}|${e.text || ""}`;
-            const sig = `${msgSig}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${curDayStamp}|${qSig}|${srcSig}|${artifactsHtml}|${inPlaceHtml}|${e.text || ""}`;
+            const sig = `${msgSig}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps);
+              const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, copyOpenTarget);
               return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
             };
             items.push({
@@ -10902,14 +10981,17 @@
               cont,
               pinned,
               claps,
+              copyOpenUrl,
+              copyOpenHandoff,
               rootId: eRoot,
               teRoot,
               teCount,
               renderFoot,
               render: () => {
                 const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
+                const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -26972,9 +27054,10 @@
   };
   const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${pinned}" title="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}" aria-label="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}">${ICON_PIN}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
-  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0) => e.id ? `<div class="msg-acts">
+  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null) => e.id ? `<div class="msg-acts">
       ${clapActBtn(e.id, claps)}
       <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
+      ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
       ${focusActBtn(e.id, focusRoot)}
       ${pinActBtn(e.id, pinned)}
@@ -27006,6 +27089,15 @@
         try { prevFocus.focus({ preventScroll: true }); } catch {}
       }
     }
+  }
+  function copyTextForGesture(t) {
+    const text = String(t ?? ""), syncOk = copyTextSync(text);
+    if (navigator.clipboard?.writeText && window.isSecureContext) {
+      let p;
+      try { p = Promise.resolve(navigator.clipboard.writeText(text)).then(() => true, () => false); } catch { p = Promise.resolve(false); }
+      return { syncOk, promise: p.then((ok) => ok || syncOk) };
+    }
+    return { syncOk, promise: Promise.resolve(syncOk) };
   }
   async function copyText(t) {
     if (navigator.clipboard?.writeText && window.isSecureContext) {
@@ -27175,6 +27267,28 @@
     }
     const pb = ev.target.closest(".pin-btn[data-pin]");
     if (pb) { ev.preventDefault(); togglePin(pb.dataset.pin); return; }
+    const coBtn = ev.target.closest("[data-copy-open]");
+    if (coBtn) {
+      ev.preventDefault();
+      const all = chatEntries(), entry = all.find((x) => x?.id === (coBtn.dataset.copyOpen || ""));
+      const byId = new Map();
+      for (const x of all) if (x?.id) byId.set(x.id, x);
+      const resolved = entry ? resolveEntrySourceTarget(entry, byId) : null;
+      const safeHref = resolved?.url || parseSafeSourceUrl(coBtn.dataset.sourceUrl);
+      if (!safeHref) return;
+      const plain = entry ? String(entry.text || "").trim() : "";
+      const copyRes = plain ? copyTextForGesture(plain) : { syncOk: false, promise: Promise.resolve(false) };
+      const openOpts = { handoff: resolved ? !!resolved.handoff : coBtn.dataset.sourceHandoff === "1", preferPopup: !isStandaloneMode(), preserveClipboard: true, fromButton: true };
+      openSafeExternalUrl(safeHref, openOpts);
+      if (openOpts.blocked) {
+        copyRes.promise.then((ok) => toast(ok ? tx("collie.copiedPopupBlocked", "已复制回复，浏览器拦截了外部窗口") : tx("common.extLinkBlocked", "未能打开外部链接，请右键选择在浏览器中打开"), "attn"));
+      } else if (copyRes.syncOk) {
+        toast(tx("collie.copiedAndOpened", "已复制并跳转"), "");
+      } else {
+        copyRes.promise.then((ok) => toast(ok ? tx("collie.copiedAndOpened", "已复制并跳转") : tx("collie.openedCopyFailed", "已打开来源，复制失败"), ok ? "" : "attn"));
+      }
+      return;
+    }
     const b = ev.target.closest("[data-copy]");
     if (!b) return;
     const e = chatEntries().find((x) => x.id === b.dataset.copy);
@@ -28795,29 +28909,93 @@
     if (!parsed.hostname) return null;
     return parsed;
   }
-  function openSafeExternalUrl(rawUrl) {
+  function isIOSWebKit() {
+    try {
+      const ua = navigator.userAgent || "";
+      return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
+    } catch { return false; }
+  }
+  function openViaGestureAnchor(href) {
+    const host = document.body || document.documentElement;
+    if (!host) return false;
+    const a = Object.assign(document.createElement("a"), { href, target: "_blank", rel: "noopener noreferrer" });
+    a.style.display = "none";
+    host.appendChild(a);
+    try { a.click(); return true; } catch { return false; } finally { a.remove(); }
+  }
+  var _pendingHandoff = null;
+  function closePendingHandoff(opts = {}) {
+    const cur = _pendingHandoff;
+    if (!cur) return;
+    _pendingHandoff = null;
+    clearTimeout(cur.t1);
+    clearTimeout(cur.t2);
+    try { window.removeEventListener("focus", cur.onRet); } catch {}
+    try { document.removeEventListener("visibilitychange", cur.onVis); } catch {}
+    try { window.removeEventListener("pagehide", cur.onEnd); } catch {}
+    if (cur.win) {
+      try { if (!cur.win.closed) { if (opts.close !== false) cur.win.close(); else cur.win.opener = null; } } catch {}
+    }
+  }
+  function trackHandoffWindow(win, opts = {}) {
+    if (!win) return;
+    closePendingHandoff({ close: true });
+    const t0 = Date.now();
+    const minMs = typeof opts.returnMinMs === "number" && Number.isFinite(opts.returnMinMs) ? Math.max(0, opts.returnMinMs) : 350;
+    const bgMs = typeof opts.bgReclaimMs === "number" && Number.isFinite(opts.bgReclaimMs) ? Math.max(400, opts.bgReclaimMs) : 4000;
+    const maxMs = typeof opts.maxLifeMs === "number" && Number.isFinite(opts.maxLifeMs) ? Math.max(bgMs + 1000, opts.maxLifeMs) : 60000;
+    const rec = {
+      win,
+      onRet() { if (_pendingHandoff === rec && Date.now() - t0 >= minMs && document.visibilityState !== "hidden") closePendingHandoff({ close: true }); },
+      onVis() { if (_pendingHandoff === rec && document.visibilityState === "visible" && Date.now() - t0 >= minMs) closePendingHandoff({ close: true }); },
+      onEnd() { closePendingHandoff({ close: true }); },
+      t1: setTimeout(() => {
+        if (_pendingHandoff !== rec) return;
+        try { if (win.closed) { closePendingHandoff({ close: false }); return; } } catch {}
+        if (document.hidden || !(typeof document.hasFocus === "function" && document.hasFocus())) closePendingHandoff({ close: true });
+      }, bgMs),
+      t2: setTimeout(() => { if (_pendingHandoff === rec) closePendingHandoff({ close: false }); }, maxMs),
+    };
+    _pendingHandoff = rec;
+    try { window.addEventListener("focus", rec.onRet); } catch {}
+    try { document.addEventListener("visibilitychange", rec.onVis); } catch {}
+    try { window.addEventListener("pagehide", rec.onEnd); } catch {}
+  }
+  function notifyExtLinkBlocked(href, opts) {
+    if (opts) opts.blocked = true;
+    if (!opts?.preserveClipboard) {
+      Promise.resolve(copyText(href)).then((ok) => toast(ok ? tx("common.extLinkBlockedCopied", "浏览器拦截了外部窗口，已复制链接") : tx("common.extLinkBlocked", "未能打开外部链接，请右键选择在浏览器中打开"), "attn"));
+    }
+    return true;
+  }
+  function openHandoffExternalUrl(rawUrl, opts = null) {
     const parsed = parseSafeExternalUrl(rawUrl);
     if (!parsed) return false;
-    if (isStandaloneMode()) {
-      let win = null;
-      try { win = window.open(parsed.href, "_blank"); } catch {}
-      if (win) {
-        try { win.opener = null; } catch {}
-        try { win.focus?.(); } catch {}
-        return true;
-      }
-      Promise.resolve(copyText(parsed.href)).then((ok) => {
-        toast(ok ? tx("common.extLinkBlockedCopied", "浏览器拦截了外部窗口，已复制链接") : tx("common.extLinkBlocked", "未能打开外部链接，请右键选择在浏览器中打开"), "attn");
-      });
-      return true;
-    }
+    if (isIOSWebKit()) return openViaGestureAnchor(parsed.href);
+    closePendingHandoff({ close: true });
     let win = null;
-    try { win = window.open(parsed.href, "_blank", "noopener,noreferrer"); } catch {}
+    const preferPopup = typeof opts?.preferPopup === "boolean" ? opts.preferPopup : !isStandaloneMode();
+    if (preferPopup) try { win = window.open(parsed.href, "_blank", "popup,width=460,height=320"); } catch {}
+    if (!win) try { win = window.open(parsed.href, "_blank"); } catch {}
+    if (!win) return notifyExtLinkBlocked(parsed.href, opts);
+    try { win.focus?.(); } catch {}
+    trackHandoffWindow(win, opts || {});
+    return true;
+  }
+  function openSafeExternalUrl(rawUrl, opts = null) {
+    const parsed = parseSafeExternalUrl(rawUrl);
+    if (!parsed) return false;
+    if (opts?.handoff) return openHandoffExternalUrl(parsed.href, opts);
+    const standalone = isStandaloneMode();
+    if (standalone && isIOSWebKit() && opts?.fromButton) return openViaGestureAnchor(parsed.href);
+    let win = null;
+    try { win = standalone ? window.open(parsed.href, "_blank") : window.open(parsed.href, "_blank", "noopener,noreferrer"); } catch {}
     if (win) {
       try { win.opener = null; } catch {}
       try { win.focus?.(); } catch {}
+      return true;
     }
-    return true;
+    return standalone ? notifyExtLinkBlocked(parsed.href, opts) : true;
   }
   // macOS Chrome PWA standalone windows can silently drop or bury plain
   // <a href="https://..." target="_blank" rel="noopener noreferrer"> clicks on
@@ -28840,6 +29018,17 @@
   document.addEventListener("click", (e) => {
     const a = e.target?.closest?.("a[href]");
     if (!a) return;
+    if (a.dataset?.sourceHandoff === "1") {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (window.getSelection?.()?.toString()) return;
+      const rawHref = (a.getAttribute?.("href") || "").trim();
+      const parsed = parseSafeExternalUrl(rawHref);
+      if (!parsed) return;
+      if (isIOSWebKit()) return;
+      e.preventDefault();
+      openHandoffExternalUrl(parsed.href, { preferPopup: !isStandaloneMode() });
+      return;
+    }
     openExternalLinkInStandalone(a, e);
   });
   // ───────────────────────────── Unified Three-in-One Right Drawer Shell (File / Thread / Dispatched Worker)
@@ -32387,7 +32576,8 @@
         const picked = m.id ? pickedReplyOpts.get(m.id) : null;
         const srvPick = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
-        return [k, m.id || "", m.role, m.text, m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
+        const coTarget = m.role === "collie" ? resolveEntrySourceTarget(m, info.byId) : null;
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -32439,8 +32629,10 @@
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
         const branchSig = isBranch && parent ? `${entryKey(parent)}|${parent.at || ""}|${threadWhoLabel(parent)}|${parent.text || ""}` : "";
         const rootQuoteSig = hasRootQuote ? `${m.re.who || ""}|${m.re.text}` : "";
+        const copyOpenTarget = m.role === "collie" ? resolveEntrySourceTarget(m, info.byId) : null;
+        const copyOpenSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}` : "";
         const msgSig = [
-          m.role, who, m.text || "", isRoot ? 1 : 0, isBranch ? 1 : 0,
+          m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
           branchSig, rootQuoteSig, filesSig,
         ].join("\x1f");
         const itemSig = [
@@ -32450,6 +32642,7 @@
         ].join("\x1f");
         const renderActs = () => m.id
           ? `<div class="td-node-acts">
+              ${copyOpenTarget ? renderCopyOpenBtnHtml(m.id, copyOpenTarget, "drawer") : ""}
               <button type="button" class="td-act" data-td-reply="${esc(m.id)}" title="${esc(tx("drawer.threadReplyTitle", "回复这条（新建分支）"))}" aria-label="${esc(tx("drawer.threadReplyAria", "回复这条"))}">${ICON_TD_REPLY}<span>${esc(tx("drawer.threadReplyBtn", "回复"))}</span></button>
           <button type="button" class="td-act" data-td-locate="${esc(m.id)}" title="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}" aria-label="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}">${ICON_TD_LOCATE}<span>${esc(tx("drawer.threadLocateBtn", "定位"))}</span></button>
             </div>`
@@ -32482,6 +32675,7 @@
               ? `<div class="re" title="${esc(m.re.text)}"><span class="re-who">${esc(m.re.who || "")}</span>${esc(plainLine(m.re.text))}</div>`
               : "";
             const artifactsHtml = renderEntryArtifacts(m);
+            const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const bodyHtml = m.role === "user"
               ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
               : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}</div>`;
@@ -32494,6 +32688,7 @@
               ${tagHtml}
               ${renderActs()}
             </div>
+            ${srcBadgeHtml}
             ${branchRefHtml}
             ${bodyHtml}
           </div>
@@ -32893,7 +33088,7 @@
         focusNodeInDrawer(jumpBtn.dataset.jumpDrawer);
         return;
       }
-      if (e.target.closest("a, button, input, textarea, select, label, form, .reply-inline, .decision-wrap, details, summary, .thumb, img, pre, code")) return;
+      if (e.target.closest("a, button, input, textarea, select, label, form, .src-badge, .reply-inline, .decision-wrap, details, summary, .thumb, img, pre, code")) return;
       if (window.getSelection?.()?.toString()) return;
       const node = e.target.closest(".td-node[data-entry-id]");
       const eid = node?.dataset.entryId || "";

@@ -339,12 +339,19 @@ func (sp *Super) Reply(thread, text, reID string, options []string, check ...boo
 
 // ReplyFiles posts Collie's message with optional attached deliverable file paths.
 func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check bool, files []string) (*Entry, string) {
+	return sp.ReplyWithSource(thread, text, reID, options, check, files, SourceMeta{})
+}
+
+// ReplyWithSource posts Collie's message with optional deliverable file paths
+// and optional external source badge metadata (source_label + http(s) source_url + source_handoff).
+func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, check bool, files []string, src SourceMeta) (*Entry, string) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
 	}
 	opts := cleanOptions(options)
 	fs := cleanFiles(files)
+	sm := cleanSourceMeta(src)
 	sp.mu.Lock()
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
@@ -363,6 +370,9 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 	}
 	peerRef, suppressMention := sp.peerReplyMetaLocked(reID, re)
 	e := sp.addEntryReplyLocked("collie", thread, text, peerRef, "", re, opts, check, fs...)
+	e.SourceLabel = sm.Label
+	e.SourceURL = sm.URL
+	e.SourceHandoff = sm.Handoff
 	if suppressMention {
 		e.suppressFeishuMention = true
 		if len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
@@ -2740,13 +2750,29 @@ func (sp *Super) quoteLocked(id string) *Quote {
 			return nil
 		}
 		if e.Role == "user" {
-			return &Quote{Entry: e.ID, Who: "你", Text: humanText(e.Text)}
+			sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
+			return &Quote{
+				Entry:         e.ID,
+				Who:           "你",
+				Text:          humanText(e.Text),
+				SourceLabel:   sm.Label,
+				SourceURL:     sm.URL,
+				SourceHandoff: sm.Handoff,
+			}
 		}
 		if !allowAny {
 			return nil
 		}
 		if e.Role == "collie" {
-			return &Quote{Entry: e.ID, Who: "Collie", Text: clip(e.Text, 600)}
+			sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
+			return &Quote{
+				Entry:         e.ID,
+				Who:           "Collie",
+				Text:          clip(e.Text, 600),
+				SourceLabel:   sm.Label,
+				SourceURL:     sm.URL,
+				SourceHandoff: sm.Handoff,
+			}
 		}
 		if e.Role == "event" {
 			who, worker, text := "事件", "", strings.TrimSpace(e.Text)
@@ -2831,15 +2857,41 @@ func (sp *Super) collieQuoteLocked(id string) *Quote {
 	}
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		if e := sp.st.Entries[i]; e.ID == id && e.Role == "collie" {
-			return &Quote{Entry: e.ID, Who: "Collie", Text: clip(e.Text, 600)}
+			sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
+			return &Quote{
+				Entry:         e.ID,
+				Who:           "Collie",
+				Text:          clip(e.Text, 600),
+				SourceLabel:   sm.Label,
+				SourceURL:     sm.URL,
+				SourceHandoff: sm.Handoff,
+			}
 		}
 	}
 	if sp.db != nil {
-		var raw string
+		var raw, colSourceLabel, colSourceURL string
+		var colSourceHandoff int
 		var e Entry
-		if sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, id).Scan(&raw) == nil &&
+		if sp.db.QueryRow(`SELECT data, source_label, source_url, source_handoff FROM entries WHERE id = ?`, id).Scan(&raw, &colSourceLabel, &colSourceURL, &colSourceHandoff) == nil &&
 			json.Unmarshal([]byte(raw), &e) == nil && e.Role == "collie" {
-			return &Quote{Entry: e.ID, Who: "Collie", Text: clip(e.Text, 600)}
+			if e.SourceLabel == "" {
+				e.SourceLabel = colSourceLabel
+			}
+			if e.SourceURL == "" {
+				e.SourceURL = colSourceURL
+			}
+			if !e.SourceHandoff && colSourceHandoff != 0 {
+				e.SourceHandoff = true
+			}
+			sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
+			return &Quote{
+				Entry:         e.ID,
+				Who:           "Collie",
+				Text:          clip(e.Text, 600),
+				SourceLabel:   sm.Label,
+				SourceURL:     sm.URL,
+				SourceHandoff: sm.Handoff,
+			}
 		}
 	}
 	return nil
@@ -2857,11 +2909,26 @@ func (sp *Super) sayQuoteLocked(id string) *Quote {
 	if e == nil {
 		return nil
 	}
+	sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
 	switch e.Role {
 	case "collie":
-		return &Quote{Entry: e.ID, Who: "Collie", Text: clip(e.Text, 600)}
+		return &Quote{
+			Entry:         e.ID,
+			Who:           "Collie",
+			Text:          clip(e.Text, 600),
+			SourceLabel:   sm.Label,
+			SourceURL:     sm.URL,
+			SourceHandoff: sm.Handoff,
+		}
 	case "user":
-		return &Quote{Entry: e.ID, Who: "你", Text: humanText(e.Text)}
+		return &Quote{
+			Entry:         e.ID,
+			Who:           "你",
+			Text:          humanText(e.Text),
+			SourceLabel:   sm.Label,
+			SourceURL:     sm.URL,
+			SourceHandoff: sm.Handoff,
+		}
 	default:
 		return nil
 	}
@@ -3066,15 +3133,26 @@ func (sp *Super) ClapEntry(entryID string, delta int, setVal *int) (int, bool, e
 		}
 	}
 	if target == nil && sp.db != nil {
-		var raw string
-		var colClaps int
-		if err := sp.db.QueryRow(`SELECT data, claps FROM entries WHERE id = ?`, id).Scan(&raw, &colClaps); err == nil {
+		var raw, colSourceLabel, colSourceURL string
+		var colClaps, colSourceHandoff int
+		if err := sp.db.QueryRow(`SELECT data, claps, source_label, source_url, source_handoff FROM entries WHERE id = ?`, id).Scan(&raw, &colClaps, &colSourceLabel, &colSourceURL, &colSourceHandoff); err == nil {
 			var e Entry
 			if json.Unmarshal([]byte(raw), &e) == nil {
 				if colClaps > 0 && e.Claps == 0 {
 					e.Claps = colClaps
 				}
 				e.Claps = clampClaps(e.Claps)
+				if e.SourceLabel == "" && colSourceLabel != "" {
+					e.SourceLabel = colSourceLabel
+				}
+				if e.SourceURL == "" && colSourceURL != "" {
+					e.SourceURL = colSourceURL
+				}
+				if !e.SourceHandoff && colSourceHandoff != 0 {
+					e.SourceHandoff = true
+				}
+				sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
+				e.SourceLabel, e.SourceURL, e.SourceHandoff = sm.Label, sm.URL, sm.Handoff
 				target = &e
 			}
 		}
@@ -3385,6 +3463,11 @@ func cleanSearchText(e *Entry, includeURLs bool) string {
 	if includeURLs && len(e.Options) > 0 {
 		parts = append(parts, strings.Join(e.Options, " / "))
 	}
+	if includeURLs {
+		if sl := cleanSourceLabel(e.SourceLabel); sl != "" {
+			parts = append(parts, sl)
+		}
+	}
 	out := oneLine(strings.Join(parts, " "))
 	if out == "" {
 		out = oneLine(e.Text)
@@ -3550,11 +3633,15 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 	}
 	res := make([]SearchHit, len(hits))
 	for i, h := range hits {
+		sm := cleanSourceMeta(SourceMeta{Label: h.e.SourceLabel, URL: h.e.SourceURL, Handoff: h.e.SourceHandoff})
 		hit := SearchHit{
-			ID:      h.e.ID,
-			Role:    h.e.Role,
-			At:      h.e.At,
-			Snippet: h.snippet,
+			ID:            h.e.ID,
+			Role:          h.e.Role,
+			At:            h.e.At,
+			Snippet:       h.snippet,
+			SourceLabel:   sm.Label,
+			SourceURL:     sm.URL,
+			SourceHandoff: sm.Handoff,
 		}
 		if h.e.InPlace && h.targetID != "" && h.targetID != h.e.ID {
 			hit.InPlace = true
