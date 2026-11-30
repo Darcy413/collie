@@ -27,6 +27,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/say", s.superSay)
 	api("POST /api/super/reply", s.superReply)
 	api("POST /api/super/dismiss", s.superDismiss)
+	api("POST /api/super/dismiss-all", s.superDismissAll)
 	api("POST /api/super/pin", s.superPin)
 	api("POST /api/chat/read", s.superMarkRead)
 	api("POST /api/chat/clap", s.superClap)
@@ -341,6 +342,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		Model       string `json:"model"`
 		Effort      string `json:"effort"`
 		Re          string `json:"re"`            // a message of Collie's this answers
+		ReplyTo     string `json:"reply_to"`      // optional alias for re
 		Pick        bool   `json:"pick"`          // true when tapping a --opt button: collapse card in-place without a user bubble
 		InPlace     bool   `json:"in_place"`      // true when replying to an earlier message while scrolled up: settle under target & thread without a main-bottom bubble
 		ClientMsgID string `json:"client_msg_id"` // optional client idempotency token
@@ -350,6 +352,10 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "empty message"})
 		}
 		return
+	}
+	reRef := strings.TrimSpace(body.Re)
+	if reRef == "" {
+		reRef = strings.TrimSpace(body.ReplyTo)
 	}
 	cid := strings.TrimSpace(body.ClientMsgID)
 	if len(cid) > 128 {
@@ -371,16 +377,17 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	beforePending := sp.pendingLocked(now)
-	re := sp.sayQuoteLocked(body.Re)
-	var pickTarget *Entry
+	re := sp.sayQuoteLocked(reRef)
+	var reTarget, pickTarget *Entry
 	if re != nil && re.Entry != "" {
-		if cand := sp.findEntryLocked(re.Entry); cand != nil && cand.Role == "collie" && len(cand.Options) > 0 {
-			pickTarget = cand
+		reTarget = sp.findEntryLocked(re.Entry)
+		if reTarget != nil && reTarget.Role == "collie" && len(reTarget.Options) > 0 {
+			pickTarget = reTarget
 		}
 	}
 	isSilentPick := body.Pick && pickTarget != nil
 	isInPlace := !isSilentPick && body.InPlace && re != nil && re.Entry != ""
-	var entryID string
+	var entryID, recededID string
 	text := body.Text
 	if isSilentPick {
 		pickedLabel := strings.TrimSpace(body.Text)
@@ -389,6 +396,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		sp.changed()
 		text = "[The human picked option \"" + clip(oneLine(pickedLabel), 300) + "\" in reply to your message \"" + clip(pickTarget.Text, 240) + "\"]\n" + pickedLabel
 	} else {
+		beforeIdx := len(sp.st.Entries)
 		e := sp.addEntryReLocked("user", mainThread, body.Text, "", "", re)
 		if cid != "" {
 			e.ClientMsgID = cid
@@ -397,9 +405,13 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 			e.InPlace = true
 		}
 		entryID = e.ID
-		if pickTarget != nil && pickTarget.Pick == nil {
-			pickTarget.Pick = &DecisionPick{State: "custom", Text: strings.TrimSpace(body.Text), At: now, InPlace: isInPlace}
-			sp.changed()
+		if reTarget != nil {
+			// #t17337 Rule 1: quoted text reply settles the referenced --opt or --check card.
+			sp.resolveQuotedPendingLocked(reTarget, mainThread, body.Text, now, isInPlace)
+		} else if re == nil {
+			// #t17337 Rule 2: unquoted reply gently recedes ONLY an immediately
+			// preceding --opt card sent within 5 minutes (keeping buttons clickable).
+			recededID = sp.recedeAdjacentOptionLocked(mainThread, beforeIdx, now)
 		}
 		if re != nil { // which message they mean: Collie need not guess
 			if re.Who == "你" {
@@ -488,7 +500,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 		resolvedIDs := map[string]bool{}
 		for _, p := range beforePending {
-			if !stillPending[p.ID] {
+			if !stillPending[p.ID] && p.ID != recededID {
 				resolvedIDs[p.ID] = true
 			}
 		}
@@ -564,6 +576,26 @@ func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sup.Dismiss(id)
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) superDismissAll(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Thread string   `json:"thread"`
+		IDs    []string `json:"ids"`
+	}
+	if r.Body != nil {
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, 400, map[string]any{"error": "invalid JSON body"})
+			return
+		}
+	}
+	dismissed := s.sup.DismissAll(body.Thread, body.IDs)
+	writeJSON(w, 200, map[string]any{
+		"ok":        true,
+		"dismissed": dismissed,
+		"count":     len(dismissed),
+	})
 }
 
 func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {

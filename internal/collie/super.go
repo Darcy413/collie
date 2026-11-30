@@ -3003,7 +3003,7 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 		sp.st.Dismissed = map[string]bool{}
 	}
 	changed := !sp.st.Dismissed[id]
-	if e := sp.findEntryLocked(id); e != nil && e.Role == "collie" && len(e.Options) > 0 && e.Pick == nil {
+	if e := sp.findEntryLocked(id); e != nil && e.Role == "collie" && len(e.Options) > 0 && (e.Pick == nil || e.Pick.State == PickStateReceded) {
 		e.Pick = &DecisionPick{State: "dismissed", At: time.Now()}
 		changed = true
 	}
@@ -3039,61 +3039,8 @@ func inReplyChain(startID, targetID string, parentOf map[string]string) bool {
 }
 
 // pendingLocked computes unanswered --opt and --check Collie messages in chat:main.
-// An item resolves ONLY on explicit action:
-//  1. the human tapped「已处理」or × (/api/super/dismiss),
-//  2. the human tapped one of its options or explicitly replied on its reply
-//     chain (re.entry points to e.id or an ancestor/descendant on the same chain).
-//
-// Plain unquoted new topics never auto-clear unanswered --opt or --check cards.
 func (sp *Super) pendingLocked(now time.Time) []PendingItem {
-	es := sp.st.Entries
-	parentOf := make(map[string]string, len(es))
-	for _, x := range es {
-		if x.ID != "" && x.Re != nil && x.Re.Entry != "" {
-			parentOf[x.ID] = x.Re.Entry
-		}
-	}
-	var out []PendingItem
-	for i, e := range es {
-		if e.Role != "collie" || (e.Thread != "" && e.Thread != mainThread) || (len(e.Options) == 0 && !e.Check) || e.ID == "" {
-			continue
-		}
-		if sp.st.Dismissed[e.ID] || e.Pick != nil {
-			continue
-		}
-		if !now.IsZero() && !e.At.IsZero() && now.Sub(e.At) > pendingMaxAge {
-			continue
-		}
-		opts := cleanOptions(e.Options)
-		if len(opts) == 0 && !e.Check {
-			continue
-		}
-		resolved := false
-		for j := i + 1; j < len(es); j++ {
-			next := es[j]
-			if next.Thread != "" && next.Thread != mainThread {
-				continue
-			}
-			if next.Role != "user" || next.Re == nil || next.Re.Entry == "" {
-				continue
-			}
-			reID := next.Re.Entry
-			if inReplyChain(reID, e.ID, parentOf) || inReplyChain(e.ID, reID, parentOf) {
-				resolved = true
-				break
-			}
-		}
-		if !resolved {
-			out = append(out, PendingItem{
-				ID:      e.ID,
-				At:      e.At,
-				Summary: pendingSummary(e.Text, opts),
-				Options: opts,
-				Check:   e.Check,
-			})
-		}
-	}
-	return out
+	return sp.pendingForThreadLocked(mainThread, now)
 }
 
 var (

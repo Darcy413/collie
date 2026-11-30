@@ -5891,7 +5891,11 @@
       const a = oBox.querySelector?.(sel), b = nBox.querySelector?.(sel);
       if (a && b) { a.title = b.title; const ar = b.getAttribute?.("aria-label"); if (ar != null) a.setAttribute?.("aria-label", ar); }
     }
-    if (wasOpen) return { layoutChanged: false };
+    if (wasOpen) {
+      oldOpts.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
+      oldOpts.querySelector?.(".reply-opts")?.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
+      return { layoutChanged: false };
+    }
     const draft = getInlineDraft(id), pill = inlinePillLayout(draft);
     oBox.style?.setProperty?.("--ri-w", pill.width + "px");
     oBox.classList?.toggle?.("is-multiline", pill.multi);
@@ -6001,7 +6005,10 @@
     if (!e || e.role !== "collie" || !e.id) return "";
     const optList = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
     if (optList.length) {
-      if (entryPendingNow(allEntries, idx, e.id, pendIds, true)) {
+      const isPending = entryPendingNow(allEntries, idx, e.id, pendIds, true);
+      const isReceded = !isPending && !dismissedLocal.has(e.id) && !pickedReplyOpts.has(e.id)
+        && (e.pick?.state === "receded" || optimisticallyReceded(e.id, allEntries));
+      if (isPending || isReceded) {
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
         const inlineOpen = openInlineDecisionId === e.id && (inDrawer || !narrow());
@@ -6009,7 +6016,8 @@
         const hasDraft = !inlineOpen && !isMobileTarget && savedDraft.trim().length > 0;
         const taId = (inDrawer ? "ri-td-" : "ri-") + e.id;
         const pill = inlinePillLayout(savedDraft);
-        return `<div class="decision-wrap" data-decision="${esc(e.id)}"><div class="reply-opts" data-entry="${esc(e.id)}">${optList.map((o) =>
+        const recCls = isReceded ? " is-receded" : "";
+        return `<div class="decision-wrap${recCls}${inlineOpen ? " is-inline-open" : ""}" data-decision="${esc(e.id)}"><div class="reply-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o) =>
           `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}" data-inline-box="${esc(e.id)}" style="--ri-w:${pill.width}px"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${savedDraft.trim() ? "" : " disabled"}>${ICON_SEND_UP}</button></div></form></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
@@ -6020,7 +6028,7 @@
         const isInPlaceCustom = isCustom && !!res.inPlace;
         const lbl = isSuperseded ? tx("collie.receiptSuperseded", "已被新选项顶替")
           : isDismissed ? tx("collie.receiptDismissed", "已划掉")
-          : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已回复") : tx("collie.receiptPicked", "已选：");
+          : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已文字回复") : tx("collie.receiptPicked", "已选：");
         const val = isSuperseded ? ""
           : isDismissed ? tx("collie.receiptDismissedVal", "暂不处理")
           : isInPlaceCustom ? plainLine(res.text || "") : isCustom ? "" : (res.text || "");
@@ -6054,11 +6062,18 @@
       // #t16866: the unclicked --check card is an ACTION, so it gets a hollow
       // box glyph plus an explicit「标为已处理 / Mark as done」label in a real
       // button. Once settled it collapses to a borderless, weakened plain
-      //「✓ 已处理 / Done」receipt — the two states must never look alike.
+      //「✓ 已处理 / Done」receipt (or「✓ 已文字回复 / Replied」when settled by
+      // a quoted text reply, #t17337) — the two states must never look alike.
       if (entryPendingNow(allEntries, idx, e.id, pendIds, false)) {
         return `<div class="reply-opts reply-check" data-entry="${esc(e.id)}"><button type="button" class="reply-ack" data-ack="${esc(e.id)}">${ICON_CHECK_BOX}<span class="reply-ack-label">${esc(tx("collie.markHandled", "标为已处理"))}</span></button></div>`;
       }
-      return `<div class="reply-opts reply-check is-done" data-entry="${esc(e.id)}"><span class="reply-ack-done">${ICON_ACK_DONE}<span>${esc(tx("collie.handledBtn", "已处理"))}</span></span></div>`;
+      const isReplied = e.pick?.state === "custom"
+        || (!dismissedLocal.has(e.id) && e.pick?.state !== "dismissed" && (
+          getEntryGraph(allEntries).replyByTarget.has(e.id)
+          || pendingSays.some((m) => m.re?.entry && inEntryReplyChain(m.re.entry, e.id, allEntries))
+        ));
+      const doneLbl = isReplied ? tx("collie.receiptReplied", "已文字回复") : tx("collie.handledBtn", "已处理");
+      return `<div class="reply-opts reply-check is-done${isReplied ? " is-replied" : ""}" data-entry="${esc(e.id)}"><span class="reply-ack-done">${ICON_ACK_DONE}<span>${esc(doneLbl)}</span></span></div>`;
     }
     return "";
   }
@@ -6563,13 +6578,13 @@
   }
   function entryHasConfirmMarker(e) {
     if (!e || e.role !== "collie") return false;
-    if (e.picked || e.resolved || e.dismissed) return false;
+    if (e.pick || e.picked || e.resolved || e.dismissed) return false;
     return entryConfirmOptions(e).length > 0 || !!e.check || !!e.pending;
   }
   function isThreadPending(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null) {
     const e = th?.latest;
     if (!e || e.role !== "collie") return false;
-    if (e.picked || e.resolved || e.dismissed) return false;
+    if (e.pick || e.picked || e.resolved || e.dismissed) return false;
     const id = e.id || "";
     if (id && dismissedLocal.has(id)) return false;
     if (id && optimisticallyResolved(e, allEntries)) return false;
@@ -7338,11 +7353,44 @@
     }, delayMs);
   }
 
+  const ADJACENT_RECEDE_MAX_MS = 5 * 60 * 1000;
+  function findAdjacentRecedeTarget(list, userMsgIdx) {
+    if (!Array.isArray(list) || userMsgIdx <= 0) return null;
+    const u = list[userMsgIdx];
+    if (!u || u.role !== "user" || u.re?.entry) return null;
+    for (let j = userMsgIdx - 1; j >= 0; j--) {
+      const prev = list[j];
+      if (!prev || prev.role === "event") continue;
+      if (prev.role !== "collie" || !prev.id) return null;
+      const hasOpts = Array.isArray(prev.options) && prev.options.some((o) => typeof o === "string" && o.trim());
+      if (!hasOpts) return null;
+      if (prev.pick && prev.pick.state) return null;
+      if (dismissedLocal.has(prev.id) || pickedReplyOpts.has(prev.id)) return null;
+      const prevAt = +new Date(prev.at) || 0;
+      const uAt = +new Date(u.at) || Date.now();
+      if (!prevAt) return null;
+      const age = Math.max(0, uAt - prevAt);
+      return age <= ADJACENT_RECEDE_MAX_MS ? prev : null;
+    }
+    return null;
+  }
+  function optimisticallyReceded(id, list = chatEntries()) {
+    if (!id || !pendingSays.length || !Array.isArray(list) || !list.length) return false;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (!m || !m._localId) continue;
+      if (m.role !== "user" || m.re?.entry) continue;
+      const hit = findAdjacentRecedeTarget(list, i);
+      if (hit && hit.id === id) return true;
+    }
+    return false;
+  }
   function optimisticallyResolved(p, list = chatEntries()) {
     const id = typeof p === "string" ? p : p?.id;
     if (!id) return false;
     if (dismissedLocal.has(id)) return true;
     if (!pendingSays.length) return false;
+    if (optimisticallyReceded(id, list)) return true;
     return pendingSays.some((m) => m.re?.entry && inEntryReplyChain(m.re.entry, id, list));
   }
   function activePending() {
@@ -7448,7 +7496,10 @@
           : P
             ? tx("collie.expandAllPending", "展开全部 {p} 条待处理消息", { p: P })
             : tx("collie.expandAllPin", "展开全部 {m} 条已钉住消息", { m: M });
-        bar.innerHTML = `${mainBtn}<button type="button" class="pending-more" data-toggle-pending aria-expanded="${pendingOpen}" aria-controls="pending-list" title="${esc(moreTitle)}" aria-label="${esc(moreAria)}"><span class="pending-count">${total}</span><svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg></button>`;
+        const dismissAllBtn = P >= 2
+          ? `<button type="button" class="pending-dismiss-all" data-dismiss-all title="${esc(tx("collie.dismissAllTitle", "略过全部 {n} 条待处理", { n: P }))}" aria-label="${esc(tx("collie.dismissAllAria", "全部略过（{n} 条待处理）", { n: P }))}">${esc(tx("collie.dismissAll", "全部略过"))}</button>`
+          : "";
+        bar.innerHTML = `${mainBtn}<button type="button" class="pending-more" data-toggle-pending aria-expanded="${pendingOpen}" aria-controls="pending-list" title="${esc(moreTitle)}" aria-label="${esc(moreAria)}"><span class="pending-count">${total}</span><svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg></button>${dismissAllBtn}`;
       }
     } else {
       bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", String(pendingOpen));
@@ -7512,6 +7563,46 @@
       renderSide();
       if (view === "collie") renderSuper();
       toast(err.message, "attn");
+    }
+  }
+  let dismissAllBusy = false;
+  async function dismissAllPending() {
+    if (dismissAllBusy) return;
+    const targets = activePending().map((p) => p.id).filter((id) => id && !dismissedLocal.has(id));
+    if (!targets.length) return;
+    dismissAllBusy = true;
+    const sc = view === "collie" ? viewScroller("collie") : null;
+    let keepSnap = null;
+    if (sc && !activeThreadRoot && !isCollieNearBottom(sc)) {
+      cancelCollieLayoutLock();
+      cancelInitialAnchor();
+      activeCollieRestore = null;
+      unreadAnchorApplied = true;
+      keepSnap = captureColliePos(sc);
+      if (keepSnap) keepSnap.atBottom = false;
+    }
+    const added = [];
+    for (const id of targets) {
+      dismissedLocal.add(id);
+      added.push(id);
+      if (replyTo?.entry === id) setReply(null);
+      if (openInlineDecisionId === id) {
+        openInlineDecisionId = null;
+        lastInlineFocusMeta = null;
+      }
+    }
+    pendingOpen = false;
+    renderSide();
+    if (view === "collie") renderSuper(keepSnap ? { restore: keepSnap } : undefined);
+    try {
+      await api("/api/super/dismiss-all", { body: { thread: "chat:main" } });
+    } catch (err) {
+      for (const id of added) dismissedLocal.delete(id);
+      renderSide();
+      if (view === "collie") renderSuper();
+      toast(err.message, "attn");
+    } finally {
+      dismissAllBusy = false;
     }
   }
 
@@ -11654,7 +11745,7 @@
     for (let i = (allEntries?.length || 0) - 1; i >= 0; i--) {
       const e = allEntries[i];
       if (!e) continue;
-      if (e.id === targetId && !replyToHadPick && e.pick) {
+      if (e.id === targetId && !replyToHadPick && e.pick && e.pick.state !== "receded") {
         setReply(null);
         return;
       }
@@ -12190,6 +12281,8 @@
   });
 
   $("#pending-wrap").addEventListener("click", (ev) => {
+    const disAll = ev.target.closest("[data-dismiss-all]");
+    if (disAll) { ev.preventDefault(); ev.stopPropagation(); dismissAllPending(); return; }
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); dismissPending(dis.dataset.dismiss); return; }
     const unpin = ev.target.closest("[data-unpin]");
@@ -12218,7 +12311,8 @@
     const re = ctx?.re || null;
     const isInPlace = !!(re?.entry && !ctx?.nearBot);
     const targetEntry = re?.entry ? chatEntries().find((x) => x.id === re.entry) : null;
-    const marksDecision = !!(targetEntry && targetEntry.role === "collie" && Array.isArray(targetEntry.options) && targetEntry.options.length && !targetEntry.pick && !pickedReplyOpts.has(targetEntry.id));
+    const canSettleOpt = !targetEntry?.pick || targetEntry.pick.state === "receded";
+    const marksDecision = !!(targetEntry && targetEntry.role === "collie" && Array.isArray(targetEntry.options) && targetEntry.options.length && canSettleOpt && !pickedReplyOpts.has(targetEntry.id));
     if (marksDecision) {
       pickedReplyOpts.set(targetEntry.id, { state: "custom", text: String(text || "").trim(), at: new Date().toISOString(), sending: true, inPlace: isInPlace });
     }

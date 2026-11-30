@@ -1230,18 +1230,19 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		beforePending = sp.pendingLocked(now)
 	}
 	re := sp.sayQuoteLocked(ev.ReEntryID)
-	var pickTarget *Entry
+	var reTarget, pickTarget *Entry
 	if re != nil && re.Entry != "" {
-		if cand := sp.findEntryLocked(re.Entry); cand != nil && cand.Role == "collie" && len(cand.Options) > 0 {
-			pickTarget = cand
+		reTarget = sp.findEntryLocked(re.Entry)
+		if reTarget != nil && reTarget.Role == "collie" && len(reTarget.Options) > 0 {
+			pickTarget = reTarget
 		}
 	}
 	isSilentPick := ev.Pick && pickTarget != nil
-	if isSilentPick && pickTarget.Pick != nil {
+	if isSilentPick && pickTarget.Pick != nil && pickTarget.Pick.State != PickStateReceded {
 		sp.mu.Unlock()
 		return nil
 	}
-	var entryID string
+	var entryID, recededID string
 	promptText := strings.TrimSpace(ev.Prompt)
 	if promptText == "" {
 		promptText = text
@@ -1252,12 +1253,17 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		sp.changed()
 		promptText = "[The human picked option \"" + clip(oneLine(text), 300) + "\" in reply to your message \"" + clip(pickTarget.Text, 240) + "\"]\n" + promptText
 	} else {
+		beforeIdx := len(sp.st.Entries)
 		e := sp.addEntryReLocked("user", thread, text, "", "", re)
 		e.Channel = src
 		entryID = e.ID
-		if pickTarget != nil && pickTarget.Pick == nil {
-			pickTarget.Pick = &DecisionPick{State: "custom", Text: text, At: now}
-			sp.changed()
+		if reTarget != nil {
+			// #t17337 Rule 1: quoted text reply settles the referenced --opt or --check card.
+			sp.resolveQuotedPendingLocked(reTarget, thread, text, now, false)
+		} else if re == nil {
+			// #t17337 Rule 2: unquoted reply gently recedes ONLY an immediately
+			// preceding --opt card sent within 5 minutes (keeping buttons clickable).
+			recededID = sp.recedeAdjacentOptionLocked(thread, beforeIdx, now)
 		}
 		if re != nil {
 			if re.Who == "你" {
@@ -1301,7 +1307,7 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		}
 		resolvedIDs := map[string]bool{}
 		for _, p := range beforePending {
-			if !stillPending[p.ID] {
+			if !stillPending[p.ID] && p.ID != recededID {
 				resolvedIDs[p.ID] = true
 			}
 		}

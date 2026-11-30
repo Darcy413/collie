@@ -711,8 +711,22 @@
       return q.id;
     }
     const isInPlace = !pick && !!inPlace && !!q;
-    if (q && q.role === "collie" && q.options?.length && !q.pick) {
-      q.pick = { state: "custom", text, at: new Date().toISOString(), ...(isInPlace ? { in_place: true } : {}) };
+    const nowIso = new Date().toISOString();
+    if (q && q.role === "collie" && ((q.options?.length && (!q.pick || q.pick.state === "receded")) || (q.check && !q.pick && !dismissed.has(q.id)))) {
+      q.pick = { state: "custom", text, at: nowIso, ...(isInPlace ? { in_place: true } : {}) };
+      dismissed.add(q.id);
+    } else if (!q) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const prev = entries[i];
+        if (!prev || prev.role === "event") continue;
+        if (prev.role === "collie" && prev.options?.length && !prev.pick && !dismissed.has(prev.id)) {
+          const prevAt = +new Date(prev.at) || 0;
+          if (prevAt && Math.max(0, Date.now() - prevAt) <= 5 * 60 * 1000) {
+            prev.pick = { state: "receded", at: nowIso };
+          }
+        }
+        break;
+      }
     }
     const mine = entry("user", text, {
       ...(q ? { re: { entry: q.id, who: q.role === "user" ? "你" : "Collie", text: q.text } } : {}),
@@ -1043,7 +1057,33 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json({ ok: true, entry_id: cand, claps: next, max: 50, changed });
     }
-    if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
+    if (p === "/api/super/dismiss") {
+      if (body.id) {
+        dismissed.add(body.id);
+        const ent = entries.find((e) => e.id === body.id) || earlierEntries.find((e) => e.id === body.id);
+        if (ent && ent.role === "collie" && ent.options?.length && (!ent.pick || ent.pick.state === "receded")) {
+          ent.pick = { state: "dismissed", at: new Date().toISOString() };
+        }
+      }
+      pushAll();
+      return json({ ok: true });
+    }
+    if (p === "/api/super/dismiss-all") {
+      const targets = Array.isArray(body.ids) && body.ids.length ? body.ids : computePending().map((x) => x.id);
+      const done = [];
+      const nowIso = new Date().toISOString();
+      for (const id of targets) {
+        if (!id || dismissed.has(id)) continue;
+        dismissed.add(id);
+        const ent = entries.find((e) => e.id === id) || earlierEntries.find((e) => e.id === id);
+        if (ent && ent.role === "collie" && ent.options?.length && (!ent.pick || ent.pick.state === "receded")) {
+          ent.pick = { state: "dismissed", at: nowIso };
+        }
+        done.push(id);
+      }
+      pushAll();
+      return json({ ok: true, dismissed: done, count: done.length });
+    }
     if (p === "/api/super/pin") {
       const idx = pinnedIds.indexOf(body.id);
       if (body.pinned && body.id && idx < 0) pinnedIds.push(body.id);
