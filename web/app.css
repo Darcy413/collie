@@ -5496,6 +5496,13 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 .pair-hint b { color: var(--fg); font-variant-numeric: tabular-nums; }
 .card > .pair-hint { padding: 12px 16px 4px; }
 .card > .pair-hint.muted { padding: 0 16px 12px; color: var(--fg-3); font-size: 12px; }
+/* Pair-code lifecycle flash: shown only while a rotated/regenerated code is
+   fresh on screen; :empty keeps the flex gap from shifting the card layout. */
+.pair-status { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ok); }
+.pair-status:empty { display: none; }
+.pair-status.is-flash { animation: pair-status-in .25s ease; }
+.pair-regen svg { flex: none; }
+@keyframes pair-status-in { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
 .hub-add { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
 .hub-add input[name=link] { flex: 3 1 260px; min-width: 0; }
 .hub-add input[name=name] { flex: 1 1 120px; min-width: 0; }

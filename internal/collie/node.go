@@ -34,10 +34,11 @@ import (
 //	"http"  — this computer's own pane API: chat transcripts, screens,
 //	          directories, launching agents
 type nodeConfig struct {
-	Hub   string `json:"hub"`
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Token string `json:"token"`
+	Hub     string `json:"hub"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Token   string `json:"token"`
+	UIToken string `json:"ui_token,omitempty"` // browser session token for the loopback local UI SSO
 }
 
 func nodeConfigPath() string { return filepath.Join(collieDir(), "node.json") }
@@ -111,7 +112,7 @@ func runNode(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	nodeUI = startLocalUI(ctx, *ui, cfg.Hub)
+	nodeUI = startLocalUI(ctx, *ui, cfg)
 	backoff := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()

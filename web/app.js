@@ -20426,6 +20426,62 @@
     return r;
   }
 
+  // Pair codes are one-time server state. The code shown on this page can be
+  // consumed while the tab sits open — by the `collie node --pair-only` step
+  // of the install command, or by a second browser pasting the link. Without a
+  // status check the stale code stays on screen (command, link, QR, copy)
+  // until the 10-minute client expiry, and the next person pastes a dead code
+  // into the login gate. Reconcile every poll and rotate automatically.
+  const pairFlash = { browser: "", machine: "" }; // transient inline status line
+  const pairFlashTimer = { browser: 0, machine: 0 };
+  const pairRecon = { browser: null, machine: null }; // in-flight dedupe
+
+  function pairFlashSet(kind, msg) {
+    pairFlash[kind] = msg || "";
+    if (pairFlashTimer[kind]) { clearTimeout(pairFlashTimer[kind]); pairFlashTimer[kind] = 0; }
+    if (msg) {
+      pairFlashTimer[kind] = setTimeout(() => {
+        pairFlash[kind] = "";
+        const el = document.querySelector(`[data-pair-status="${kind}"]`);
+        if (el) el.textContent = "";
+      }, 9000);
+    }
+  }
+
+  // Ask the server for the current lifecycle of the code we hold for `kind`.
+  // Used/expired/unknown → mint a fresh code and surface a flash line. Network
+  // or old-hub failures keep the current code (the existing expiry path still
+  // rotates it). Returns the pairing entry to render.
+  async function reconcilePairKind(kind) {
+    const cur = pairing[kind];
+    if (!cur || !cur.code) return cur;
+    if (pairRecon[kind]) return pairRecon[kind];
+    pairRecon[kind] = (async () => {
+      try {
+        const st = await api(`/api/pair/status?code=${encodeURIComponent(cur.code)}`);
+        if (pairing[kind]?.code !== cur.code) return pairing[kind]; // a manual rotate won the race
+        if (st.state === "active") return cur;
+        const reason = st.state === "expired"
+          ? tx("dev.pairAutoExpired", "配对码已过期，已自动生成新码")
+          : tx("dev.pairAutoUsed", "上一个配对码已被使用，已自动生成新码");
+        await newCode(kind);
+        pairFlashSet(kind, reason);
+        return pairing[kind];
+      } catch {
+        return cur;
+      } finally {
+        pairRecon[kind] = null;
+      }
+    })();
+    return pairRecon[kind];
+  }
+
+  // Manual 「换一个」: always mint a fresh code and tell the user inline.
+  async function rotatePairKind(kind) {
+    await newCode(kind);
+    pairFlashSet(kind, tx("dev.pairRegenDone", "已生成新的配对码"));
+  }
+
   const left = (p) => { const s = Math.max(0, Math.round((p.expires - Date.now()) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
   // A newer release: one restrained primary capsule when any online machine
@@ -20808,6 +20864,11 @@
     }
     const addrs = r.addresses || [];
     if (!addrs.includes(devAddr)) devAddr = addrs[0] || location.origin;
+    // Sync one-time code lifecycle with the server before deriving any command,
+    // link or QR: a code consumed by the node installer (or a second browser)
+    // is detected on this tick and replaced, so the render below only ever
+    // shows a code the server still accepts.
+    await Promise.all([reconcilePairKind("browser"), reconcilePairKind("machine")]);
     const fresh = (k) => pairing[k] && pairing[k].expires - Date.now() > 15000;
     if (!fresh("browser")) await newCode("browser").catch(() => {});
     const pb = pairing.browser;
@@ -20825,6 +20886,8 @@
       devAddr,
       pbCode: pb?.code || "",
       pmCode: pm?.code || "",
+      pbFlash: pairFlash.browser,
+      pmFlash: pairFlash.machine,
       hubs: hubs.map((h) => [h.key, h.name, h.url, !!remote.get(h.key)?.online]),
       upBusy: updateFlow.busy,
       upPhase: updateFlow.phase,
@@ -20852,6 +20915,8 @@
           <div class="qr-wrap">${pb ? `<img class="qr" alt="${esc(tx("dev.pairQrAlt", "配对二维码"))}" src="/api/qr?text=${encodeURIComponent(phoneURL)}">` : ""}</div>
           <p class="pair-hint">${tx("dev.pairPhoneHintHtml", '用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。<b data-pair-left="browser">{left}</b> 内有效，只能用一次。', { left: pb ? left(pb) : "" })}</p>
           <div class="code"><span>${esc(phoneURL)}</span><button class="icon-btn" data-copy="${esc(phoneURL)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+          <p class="pair-status${pairFlash.browser ? " is-flash" : ""}" data-pair-status="browser" role="status" aria-live="polite">${esc(pairFlash.browser)}</p>
+          <button type="button" class="btn ghost small pair-regen" data-pair-regen="browser"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>${esc(tx("dev.pairRegen", "换一个"))}</button>
           ${addrSel}
         </div>
 
@@ -20861,7 +20926,9 @@
           ${pm ? `<div class="code big"><span>${esc(installCmd)}</span><button class="icon-btn" data-copy="${esc(installCmd)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
                <p class="pair-hint">${esc(tx("dev.pairMachineInstalled", "已经装了 collie 的话："))}</p>
                <div class="code"><span>${esc(nodeCmd)}</span><button class="icon-btn" data-copy="${esc(nodeCmd)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
-               <p class="pair-hint">${tx("dev.pairMachineValidHtml", '<b data-pair-left="machine">{left}</b> 内有效，只能用一次。之后它会自动重连。', { left: left(pm) })}</p>`
+               <p class="pair-hint">${tx("dev.pairMachineValidHtml", '<b data-pair-left="machine">{left}</b> 内有效，只能用一次。之后它会自动重连。', { left: left(pm) })}</p>
+               <p class="pair-status${pairFlash.machine ? " is-flash" : ""}" data-pair-status="machine" role="status" aria-live="polite">${esc(pairFlash.machine)}</p>
+               <button type="button" class="btn ghost small pair-regen" data-pair-regen="machine"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>${esc(tx("dev.pairRegen", "换一个"))}</button>`
              : `<button class="btn primary small" id="new-node-code">${esc(tx("dev.pairMachineGenBtn", "生成连接命令"))}</button>`}
           <p class="pair-hint muted">${esc(tx("dev.pairMachineNetHint", "需要这台电脑能访问上面的地址（同一内网或 VPN）。"))}</p>
         </div>
@@ -20949,6 +21016,14 @@
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); toast(tx("common.copied", "已复制")); }
       else if (b.id === "new-node-code") { await newCode("machine"); loadDevices(); }
+      else if (b.dataset.pairRegen) {
+        const kind = b.dataset.pairRegen === "machine" ? "machine" : "browser";
+        b.disabled = true;
+        try {
+          await rotatePairKind(kind);
+          loadDevices();
+        } finally { b.disabled = false; }
+      }
       else if (b.dataset.update !== undefined) {
         if (updateFlow.busy) return;
         const id = b.dataset.update, name = b.dataset.name || (id || "hub");

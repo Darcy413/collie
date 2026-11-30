@@ -350,6 +350,44 @@ func (a *Auth) redeem(code, kind, name, osName string) (*Device, string, error) 
 	return d, token, nil
 }
 
+// PairCodeStatus is the lifecycle state of one displayed pairing code. The
+// devices page polls it so a code consumed by the install command (or by a
+// second browser) is detected immediately and replaced instead of staying on
+// screen and being pasted into the login gate.
+type PairCodeStatus struct {
+	Code    string    `json:"code"`
+	Kind    string    `json:"kind,omitempty"`
+	State   string    `json:"state"` // active | used | expired | unknown
+	Expires time.Time `json:"expires,omitempty"`
+}
+
+// pairCodeStatus reports the current state of a code without consuming it.
+// Codes are normalized exactly like redeem does (upper-case, trimmed).
+func (a *Auth) pairCodeStatus(code string) PairCodeStatus {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	out := PairCodeStatus{Code: code, State: "unknown"}
+	if code == "" {
+		return out
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p, ok := a.codes[code]
+	if !ok {
+		return out
+	}
+	out.Kind = p.kind
+	out.Expires = p.expires
+	switch {
+	case !p.usedAt.IsZero():
+		out.State = "used"
+	case a.nowTime().After(p.expires):
+		out.State = "expired"
+	default:
+		out.State = "active"
+	}
+	return out
+}
+
 var slugRe = regexp.MustCompile(`[^a-z0-9-]+`)
 
 func (a *Auth) uniqueID(kind, name string) string {
@@ -640,7 +678,9 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	mux.HandleFunc("POST /api/pair", s.pair)
 	mux.HandleFunc("GET /api/node/connect", s.nodeConnect)
+	mux.HandleFunc("POST /api/node/local-session", s.nodeLocalSession)
 	api("POST /api/pair/new", s.pairNew)
+	api("GET /api/pair/status", s.pairStatus)
 	api("GET /api/local-app", s.localApp)
 	api("GET /api/qr", s.qr)
 	api("GET /api/devices", s.listDevices)
@@ -683,6 +723,70 @@ func (s *Server) pairNew(w http.ResponseWriter, r *http.Request) {
 	}
 	code, exp := s.auths.newCode(body.Kind)
 	writeJSON(w, 200, map[string]any{"code": code, "expires": exp, "kind": body.Kind, "addresses": s.addresses(r)})
+}
+
+// pairStatus lets the authenticated devices page check whether the code it is
+// showing has already been consumed (e.g. by the node install command) or
+// expired, so it can rotate to a fresh code without a manual page reload.
+func (s *Server) pairStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	if code == "" || len(code) > 32 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad code"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.auths.pairCodeStatus(code))
+}
+
+// nodeLocalSession exchanges a paired node's machine identity for a browser
+// session token. The node's loopback UI proxy calls it server-to-server and
+// seeds the cookie of the browser the installer auto-opens at
+// 127.0.0.1:17788, so that page lands in the main UI instead of asking for a
+// second pairing code. The route is self-authenticating: only a live machine
+// device token is accepted (the machine-token allowlist in authed() stays
+// unchanged). The returned token is an ordinary browser device credential; the
+// node persists and reuses it, so one node install keeps one browser device.
+func (s *Server) nodeLocalSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	_, d := s.identity(r)
+	if d == nil || d.Kind != "machine" {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "node identity required"})
+		return
+	}
+	var body struct {
+		UIToken string `json:"ui_token"`
+	}
+	// Body is optional; a missing/garbage body simply mints a fresh session.
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
+	}
+	if t := strings.TrimSpace(body.UIToken); t != "" {
+		if _, bd := s.auths.who(t); bd != nil && bd.Kind == "browser" {
+			writeJSON(w, http.StatusOK, map[string]any{"token": t})
+			return
+		}
+	}
+	token := randomToken()
+	now := s.auths.nowTime()
+	name := d.Name + " · 本机界面"
+	if rn := []rune(name); len(rn) > 40 {
+		name = string(rn[:40])
+	}
+	dev := &Device{
+		ID:        s.auths.uniqueID("browser", "local-ui-"+d.ID),
+		Kind:      "browser",
+		Name:      name,
+		OS:        "node-local-ui",
+		Hash:      hashToken(token),
+		CreatedAt: now,
+		LastSeen:  now,
+	}
+	s.auths.mu.Lock()
+	s.auths.devices[dev.Hash] = dev
+	s.auths.dirty = true
+	s.auths.mu.Unlock()
+	go s.auths.save()
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "id": dev.ID})
 }
 
 func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
