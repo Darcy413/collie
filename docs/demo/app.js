@@ -1433,10 +1433,13 @@
       // Each hub has its own Collie; only this hub's is "Collie" here.
       ...(a.name === ROUTER ? { name: "Collie · " + h.name, topic: "Collie · " + h.name } : {}) });
     const ms = s.machines && s.machines.length ? s.machines : [{ id: "", name: h.name, local: true, online: s.ok !== false }];
+    // A machine's custom alias (set on that hub) wins over its reported
+    // hostname when composing the federated "hub · machine" label.
+    const dispOf = (m) => String(m?.alias || "").trim() || m?.name || "";
     return {
       agents: (s.agents || []).map(fix), shells: (s.shells || []).map(fix),
       machines: ms.map((m) => ({ ...m, hub: k, id: tagged(m.id, k), local: false,
-        name: m.local ? h.name : h.name + " · " + m.name,
+        name: m.local ? h.name : h.name + " · " + dispOf(m),
         online: online && (m.local ? s.ok !== false : m.online) })),
     };
   }
@@ -2850,7 +2853,16 @@
     return itemSpec(v, workerThreadMap, allEntries).html;
   }
 
-  const machineName = (id) => (state.machines || []).find((m) => m.id === (id || ""))?.name || id || tx("common.localMachine", "本机");
+  // Preferred human label for a machine: the user's custom alias first, then
+  // the raw reported hostname. Identity/routing always use m.id / m.name.
+  const machineDisplay = (m) => (String(m?.alias || "").trim()) || (m?.name || "") || "";
+  // Federated (other-hub) machines already carry the "hub · name" composition
+  // in m.name from tagState; local-hub machines prefer their additive alias.
+  const machineName = (id) => {
+    const m = (state.machines || []).find((x) => x.id === (id || ""));
+    if (!m) return id || tx("common.localMachine", "本机");
+    return m.hub ? (m.name || id) : (machineDisplay(m) || m.name || id);
+  };
   const isCollieOwned = (v) => v.name === ROUTER || isWorker(v.name);
 
   // "09:00", "明天 09:00", "11月24日 09:00".
@@ -10780,7 +10792,7 @@
     const d = ov.d;
     const ms = (state.machines || []).filter((m) => !m.hub);
     const defMachineObj = ms.find((m) => m.id === d.machine);
-    const defMachineName = defMachineObj ? defMachineObj.name : (d.machine || tx("common.localMachine", "本机"));
+    const defMachineName = defMachineObj ? machineDisplay(defMachineObj) : (d.machine || tx("common.localMachine", "本机"));
     const defKindLabel = KIND_LABEL[d.kind] || d.kind || "Claude";
     const defModelShort = d.model ? d.model.split("/").pop() : tx("common.defaultModel", "默认模型");
     const defParts = [ms.length > 1 ? defMachineName : "", defKindLabel, defModelShort].filter(Boolean);
@@ -10938,7 +10950,18 @@
     // computer at its default, not unset.
     const t = targetNow();
     const ms = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true }]).filter((m) => !m.hub && (m.local ? state.ok !== false : m.online || m.id === t.machine));
-    const sig = `${t.machine}|${t.kind}|${t.model ?? ""}|${t.effort ?? ""}|${targetDefault.machine}|${targetDefault.kind}|${targetDefault.model}|${targetDefault.effort}|${state.ok}|${ms.map((m) => `${m.id}:${m.name}:${m.online}:${(m.agents || []).join(",")}`).join(";")}`;
+    // Custom alias is the option label; keep the raw hostname as the
+    // secondary distinction (plus hub/OS and the default marker).
+    const mPickSub = (m) => {
+      const parts = [];
+      const alias = String(m.alias || "").trim();
+      const raw = String(m.name || "").trim();
+      if (alias && raw && raw !== alias) parts.push(raw);
+      parts.push(m.local ? "hub" : (m.os || ""));
+      if (m.id === targetDefault.machine) parts.push(tx("collie.defaultSuffixDot", " · 默认").replace(/^[ ·]+/, ""));
+      return parts.filter(Boolean).join(" · ");
+    };
+    const sig = `${t.machine}|${t.kind}|${t.model ?? ""}|${t.effort ?? ""}|${targetDefault.machine}|${targetDefault.kind}|${targetDefault.model}|${targetDefault.effort}|${state.ok}|${ms.map((m) => `${m.id}:${m.name}:${m.alias || ""}:${m.online}:${(m.agents || []).join(",")}`).join(";")}`;
     if (!fresh && sig === _renderTargetSig) {
       updateDispatchBar();
       return;
@@ -10947,7 +10970,7 @@
     const fill = (sel, html) => { if (sel._html !== html) { sel._html = html; sel.innerHTML = html; } };
     const mSel = $("#t-machine"), kSel = $("#t-kind");
     fill(mSel, ms.map((m) => `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"
-      data-sub="${m.local ? "hub" : m.os || ""}${m.id === targetDefault.machine ? esc(tx("collie.defaultSuffixDot", " · 默认")) : ""}" ${m.id === t.machine ? "selected" : ""}>${esc(m.name)}</option>`).join(""));
+      data-sub="${esc(mPickSub(m))}" ${m.id === t.machine ? "selected" : ""}>${esc(machineDisplay(m))}</option>`).join(""));
     const have = ms.find((m) => m.id === t.machine)?.agents;
     fill(kSel, [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["doubao", "Doubao"], ["cursor", "Cursor"], ["pi", "Pi"], ["omp", "Oh My Pi"]].map(([k, l]) => {
       const missing = Array.isArray(have) && !have.includes(k);
@@ -10959,7 +10982,7 @@
     syncPick(mSel); syncPick(kSel);
     mSel._pick?.classList.toggle("changed", t.machine !== targetDefault.machine);
     kSel._pick?.classList.toggle("changed", t.kind !== targetDefault.kind);
-    lastTargetEffState.machineName = ms.find((m) => m.id === t.machine)?.name || (t.machine || tx("common.localMachine", "本机"));
+    lastTargetEffState.machineName = machineDisplay(ms.find((m) => m.id === t.machine)) || (t.machine || tx("common.localMachine", "本机"));
     lastTargetEffState.manyMachines = ms.length > 1;
     updateDispatchBar();
     renderModelChips();
@@ -18975,7 +18998,7 @@
           ${modelPick("worker", s.worker_kind, s.worker_model, s.worker_effort)}
         </div>
         <div class="set-grid three">
-          ${many ? `<label>${esc(tx("set.machine", "电脑"))}<select name="worker_machine" data-title="${esc(tx("set.machineTitle", "派活默认在哪台电脑"))}">${localMs.map((m) => `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}" ${m.id === (s.worker_machine || "") ? "selected" : ""}>${esc(m.name)}${m.local ? esc(tx("common.hubSuffix", "（hub）")) : m.online ? "" : esc(tx("common.offlineSuffix", "（离线）"))}</option>`).join("")}</select></label>` : ""}
+          ${many ? `<label>${esc(tx("set.machine", "电脑"))}<select name="worker_machine" data-title="${esc(tx("set.machineTitle", "派活默认在哪台电脑"))}">${localMs.map((m) => { const alias = String(m.alias || "").trim(); const raw = String(m.name || "").trim(); const sub = alias && raw && raw !== alias ? raw : ""; const suffix = m.local ? tx("common.hubSuffix", "（hub）") : m.online ? "" : tx("common.offlineSuffix", "（离线）"); return `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${m.id === (s.worker_machine || "") ? "selected" : ""}>${esc(machineDisplay(m))}${esc(suffix)}</option>`; }).join("")}</select></label>` : ""}
           <label class="${many ? "span2" : "span3"}">${esc(tx("set.cwd", "目录"))}<input name="worker_cwd" class="mono" value="${esc(cwdDisp)}" placeholder="${esc(tx("set.cwdPh", "~ 或输入任意目录路径"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
         </div>
       </section>
@@ -20399,6 +20422,143 @@
   let devTimer;
   let devAddr = store.get("pairAddr", "");
   let pairing = { browser: null, machine: null }; // {code, expires}
+  let devPayload = null; // last /api/devices payload, for rename cell defaults
+
+  // Inline rename state for the Devices page: exactly one editor at a time.
+  // key = "<kind>:<id>" with kind "hub" (this hub's own computer, id ""),
+  // "machine" (a paired collie node) or "device" (browser/phone).
+  const devRename = { key: "", draft: "", busy: false, timer: 0 };
+  const DEV_RENAME_PENCIL_SVG = `<svg class="dev-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  const devRenameKey = (kind, id) => kind + ":" + (id || "");
+  function devRenameParseKey(key) {
+    const i = String(key).indexOf(":");
+    return { kind: key.slice(0, i), id: key.slice(i + 1) };
+  }
+  // Current {name (raw default), alias} for a rename row from the last payload.
+  function devRowInfo(kind, id) {
+    const r = devPayload;
+    if (!r) return { name: "", alias: "" };
+    if (kind === "hub") return { name: r.hub?.name || "", alias: r.hub?.alias || "" };
+    const d = (r.devices || []).find((x) => x.id === id);
+    return d ? { name: d.name || "", alias: d.alias || "" } : { name: "", alias: "" };
+  }
+  function devRowDisplay(kind, id) {
+    const info = devRowInfo(kind, id);
+    return String(info.alias || "").trim() || info.name || "";
+  }
+  // Name cell for a computer / browser row: the name itself is a quiet
+  // inline-rename trigger (pencil appears on hover / focus / coarse pointers),
+  // swapping to a borderless input while editing. Empty input clears the alias.
+  function devNameCellHTML(kind, id, name, alias) {
+    const key = devRenameKey(kind, id);
+    const raw = String(name || "");
+    const al = String(alias || "").trim();
+    const display = al || raw;
+    if (devRename.key === key) {
+      const draft = devRename.draft != null ? devRename.draft : display;
+      return `<form class="dev-rename-form" data-dev-rename-form="${esc(key)}">
+        <input type="text" class="dev-rename-input" data-dev-rename-input="${esc(key)}" maxlength="40" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+          aria-label="${esc(tx("dev.renameInputAria", "自定义显示名，留空恢复默认名"))}"
+          placeholder="${esc(tx("dev.renamePlaceholder", "留空使用默认名：{name}", { name: raw }))}"
+          value="${esc(draft)}">
+      </form>`;
+    }
+    const title = al
+      ? tx("dev.renameRawTitle", "自定义名 · 原始名称：{name}（点击修改）", { name: raw })
+      : tx("dev.renameNameTitle", "点击修改显示名");
+    return `<button type="button" class="dev-name${al ? " is-aliased" : ""}" data-dev-rename="${esc(key)}"
+      title="${esc(title)}" aria-label="${esc(tx("dev.renameAria", "修改显示名：{name}", { name: display }))}">
+      <span class="dev-name-text">${esc(display)}</span>${DEV_RENAME_PENCIL_SVG}
+    </button>`;
+  }
+  function devFocusRenameInput() {
+    const inp = $("#devices-body")?.querySelector?.(".dev-rename-input");
+    if (inp) { inp.focus?.(); if (typeof inp.select === "function") inp.select(); }
+    return inp;
+  }
+  function devFocusRenameTrigger(key) {
+    const btn = $("#devices-body")?.querySelector?.(`[data-dev-rename="${key}"]`);
+    btn?.focus?.();
+  }
+  // Open the inline editor for key, flushing an editor open on another row
+  // first so its 80ms blur commit cannot race the new editor's render.
+  async function startDevRename(key) {
+    clearTimeout(devRename.timer);
+    devRename.timer = 0;
+    if (devRename.key && devRename.key !== key) {
+      await commitDevRename(devRename.key, true);
+      if (devRename.key) return; // previous save failed and kept its editor
+    }
+    const { kind, id } = devRenameParseKey(key);
+    devRename.key = key;
+    devRename.draft = devRowDisplay(kind, id);
+    devRename.busy = false;
+    await loadDevices();
+    if (devRename.key === key) devFocusRenameInput();
+  }
+  function cancelDevRename(key) {
+    if (devRename.key !== key) return;
+    clearTimeout(devRename.timer);
+    devRename.timer = 0;
+    devRename.key = "";
+    devRename.draft = "";
+    devRename.busy = false;
+    loadDevices().then(() => devFocusRenameTrigger(key));
+  }
+  async function commitDevRename(key, save) {
+    if (!devRename.key || devRename.key !== key || devRename.busy) return;
+    clearTimeout(devRename.timer);
+    devRename.timer = 0;
+    const body = $("#devices-body");
+    const inp = body?.querySelector?.(".dev-rename-input");
+    if (inp && inp.dataset.devRenameInput !== key) return;
+    const { kind, id } = devRenameParseKey(key);
+    const info = devRowInfo(kind, id);
+    const hadAlias = !!String(info.alias || "").trim();
+    const next = String(inp?.value != null ? inp.value : (devRename.draft || "")).trim();
+
+    // Esc / explicit cancel: revert without a request.
+    if (!save) { cancelDevRename(key); return; }
+    // Empty input with no existing alias, or unchanged display: just close.
+    if (next === "" && !hadAlias) { cancelDevRename(key); return; }
+    if (next && next === (hadAlias ? String(info.alias).trim() : info.name)) {
+      cancelDevRename(key);
+      return;
+    }
+
+    devRename.busy = true;
+    devRename.draft = next;
+    if (inp) inp.disabled = true;
+    const url = kind === "device"
+      ? `/api/devices/${encodeURIComponent(id)}/rename`
+      : "/api/machine/rename";
+    const payload = kind === "device" ? { alias: next } : { id, alias: next };
+    try {
+      await api(url, { body: payload });
+      devRename.key = "";
+      devRename.draft = "";
+      devRename.busy = false;
+      toast(next === "" ? tx("dev.renameClearedToast", "已恢复默认名称") : tx("dev.renamedToast", "显示名已更新"));
+      // Push the new alias into the shared machine state so the new-task
+      // picker and sidebar labels sync without a full page reload.
+      try { setLocalState(await api("/api/state")); renderSide(); } catch {}
+      await loadDevices();
+    } catch (err) {
+      devRename.busy = false;
+      devRename.draft = next; // remember the attempted value for a later repaint
+      // The editor is still mounted (polls cache-hit while the key is open):
+      // re-enable it in place and keep the typed value for retry / Esc.
+      if (inp && inp.isConnected) {
+        inp.disabled = false;
+        inp.focus?.();
+        if (typeof inp.select === "function") inp.select();
+      } else {
+        await loadDevices();
+        if (devRename.key === key) devFocusRenameInput();
+      }
+      toast(err.message || tx("dev.renameFailed", "改名失败，请重试"), "attn");
+    }
+  }
 
   let devOpenRAF = 0;
   function openDevices(restore = null) {
@@ -20768,7 +20928,7 @@
       const m = targets[i];
       updateFlow.index = i + 1;
       updateFlow.currentId = m.id;
-      updateFlow.currentName = m.name;
+      updateFlow.currentName = machineDisplay(m);
       updateFlow.errors.delete(m.id);
       renderUpdateEntry();
       try {
@@ -20792,10 +20952,10 @@
         updateFlow.busy = false;
         updateFlow.phase = "failed";
         updateFlow.failedId = m.id;
-        updateFlow.failedMachine = m.name;
+        updateFlow.failedMachine = machineDisplay(m);
         updateFlow.error = msg;
         updateFlow.errors.set(m.id, msg);
-        toast(tx("upd.machineFailed", "更新 {name} 失败：{msg}", { name: m.name, msg }), "attn");
+        toast(tx("upd.machineFailed", "更新 {name} 失败：{msg}", { name: machineDisplay(m), msg }), "attn");
         renderUpdateEntry();
         checkUpdates();
         return;
@@ -20856,6 +21016,7 @@
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
     let r;
     try { r = await api("/api/devices"); } catch (err) { body.innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; return; }
+    devPayload = r;
     if (view !== "devices") return;
     if (r.latest && r.latest !== versionInfo.latest) {
       versionInfo.latest = r.latest;
@@ -20878,6 +21039,8 @@
     const installCmd = pm ? `curl -fsSL https://lihuanyu0w0.github.io/collie/install.sh | sh -s -- node --hub ${devAddr} --code ${pm.code}` : "";
     const machines = r.devices.filter((d) => d.kind === "machine");
     const browsers = r.devices.filter((d) => d.kind !== "machine");
+    const dispName = (d) => String(d?.alias || "").trim() || d?.name || "";
+    const hubDisplay = String(r.hub?.alias || "").trim() || r.hub?.name || "";
     const addrSel = addrs.length > 1 ? `<label class="addr-pick">${esc(tx("dev.addrLabel", "用这个地址"))}<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === devAddr ? "selected" : ""}>${esc(a)}</option>`).join("")}</select></label>` : "";
     const keepOpen = (pickOpen && pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
     if (keepOpen) return; // don't redraw under an open select or a half-typed form
@@ -20893,6 +21056,9 @@
       upPhase: updateFlow.phase,
       upCur: updateFlow.currentId,
       upErrs: [...updateFlow.errors.entries()],
+      // Only the editor identity is part of the paint signature; the typed
+      // draft lives in the input so polling never repaints mid-composition.
+      renameKey: devRename.key,
     });
     if (body._devSig === devSig && body._devRendered) {
       const bLeft = body.querySelector('[data-pair-left="browser"]');
@@ -20937,12 +21103,12 @@
       <div class="card"><div class="card-h">${esc(tx("dev.computersTitle", "电脑"))}</div><ul class="rows">
         <li class="row dev-row">
           <span class="dot ${r.hub.herdr ? "online" : "offline"}"></span>
-          <div><div class="meta"><b>${esc(r.hub.name)}</b><span class="tag">hub</span>${verTag(r.hub.version, r.latest, INSTALL + " hub")}${agentsTag(r.hub.agents)}${r.hub.herdr ? "" : `<span>${esc(tx("dev.hubNoHerdr", "没检测到 herdr，这台只当 hub 用"))}</span>`}</div><div class="text mono">${esc(tilde(r.hub.home))}</div>${updateRow(r.hub.version, r.latest, INSTALL + " hub", tx("dev.hubUpdateNote", "装 hub 时加过 --url 等参数的话照样带上"), "", r.hub.name)}</div>
+          <div><div class="meta">${devNameCellHTML("hub", "", r.hub.name, r.hub.alias)}<span class="tag">hub</span>${verTag(r.hub.version, r.latest, INSTALL + " hub")}${agentsTag(r.hub.agents)}${r.hub.herdr ? "" : `<span>${esc(tx("dev.hubNoHerdr", "没检测到 herdr，这台只当 hub 用"))}</span>`}</div><div class="text mono">${esc(tilde(r.hub.home))}</div>${updateRow(r.hub.version, r.latest, INSTALL + " hub", tx("dev.hubUpdateNote", "装 hub 时加过 --url 等参数的话照样带上"), "", hubDisplay)}</div>
           <span class="right">${r.hub.herdr ? esc(tx("common.online", "在线")) : ""}</span></li>
         ${machines.map((d) => `<li class="row dev-row">
           <span class="dot ${d.online ? "online" : "offline"}"></span>
-          <div><div class="meta"><b>${esc(d.name)}</b><span>${esc(d.os || "")}</span>${verTag(d.version, r.latest, INSTALL + " node")}${d.online ? agentsTag(d.agents) : ""}<span>${esc(d.online ? tx("common.online", "在线") : tx("dev.offlineLastSeen", "离线 · 上次 {time}", { time: when(d.last_seen) }))}</span></div><div class="text mono">${esc(d.home ? tilde(d.home) : "")}</div>${updateRow(d.version, r.latest, INSTALL + " node", "", d.id, d.name)}</div>
-          <button class="btn ghost small" data-del-dev="${esc(d.id)}" data-name="${esc(d.name)}">${esc(tx("common.remove", "移除"))}</button></li>`).join("")}
+          <div><div class="meta">${devNameCellHTML("machine", d.id, d.name, d.alias)}<span>${esc(d.os || "")}</span>${verTag(d.version, r.latest, INSTALL + " node")}${d.online ? agentsTag(d.agents) : ""}<span>${esc(d.online ? tx("common.online", "在线") : tx("dev.offlineLastSeen", "离线 · 上次 {time}", { time: when(d.last_seen) }))}</span></div><div class="text mono">${esc(d.home ? tilde(d.home) : "")}</div>${updateRow(d.version, r.latest, INSTALL + " node", "", d.id, dispName(d))}</div>
+          <button class="btn ghost small" data-del-dev="${esc(d.id)}" data-name="${esc(dispName(d))}">${esc(tx("common.remove", "移除"))}</button></li>`).join("")}
       </ul></div>
 
       <div class="card"><div class="card-h">${esc(tx("dev.otherHubsTitle", "其他 hub"))}</div>
@@ -20963,8 +21129,8 @@
       <div class="card"><div class="card-h">${esc(tx("dev.browsersTitle", "手机和浏览器"))}</div><ul class="rows">
         ${browsers.length ? browsers.map((d) => `<li class="row dev-row">
           <span class="dot unknown"></span>
-          <div><div class="meta"><b>${esc(d.name)}</b>${d.current ? `<span class="tag">${esc(tx("dev.currentTag", "当前"))}</span>` : ""}<span>${esc(tx("dev.recentSeen", "最近 {time}", { time: when(d.last_seen) }))}</span></div></div>
-          <button class="btn ghost small" data-del-dev="${esc(d.id)}" data-name="${esc(d.name)}">${esc(tx("common.remove", "移除"))}</button></li>`).join("")
+          <div><div class="meta">${devNameCellHTML("device", d.id, d.name, d.alias)}${d.current ? `<span class="tag">${esc(tx("dev.currentTag", "当前"))}</span>` : ""}<span>${esc(tx("dev.recentSeen", "最近 {time}", { time: when(d.last_seen) }))}</span></div></div>
+          <button class="btn ghost small" data-del-dev="${esc(d.id)}" data-name="${esc(dispName(d))}">${esc(tx("common.remove", "移除"))}</button></li>`).join("")
         : `<li class="empty-row">${esc(tx("dev.browsersEmpty", "还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。"))}</li>`}
       </ul></div>`;
     document.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
@@ -21015,6 +21181,7 @@
     if (!b) return;
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); toast(tx("common.copied", "已复制")); }
+      else if (b.dataset.devRename) { await startDevRename(b.dataset.devRename); }
       else if (b.id === "new-node-code") { await newCode("machine"); loadDevices(); }
       else if (b.dataset.pairRegen) {
         const kind = b.dataset.pairRegen === "machine" ? "machine" : "browser";
@@ -21075,11 +21242,60 @@
         await loadHubs(); loadExternal(); loadHistory(); loadDevices();
       }
       else if (b.dataset.delDev) {
+        // If this row's rename editor is open (the remove click blurred it and
+        // armed the 80ms commit), drop that pending edit: the device is going
+        // away and a late rename would 404 into a noisy error toast.
+        const rk = devRename.key ? devRenameParseKey(devRename.key) : null;
+        if (rk && rk.id === b.dataset.delDev) {
+          clearTimeout(devRename.timer);
+          devRename.timer = 0;
+          devRename.key = "";
+          devRename.draft = "";
+          devRename.busy = false;
+        }
         if (!confirm(tx("dev.rmDevConfirm", "移除「{name}」？它需要重新配对才能再连进来。", { name: b.dataset.name }))) return;
         await api(`/api/devices/${encodeURIComponent(b.dataset.delDev)}/delete`, { body: {} });
         loadDevices();
       }
     } catch (err) { toast(err.message, "attn"); }
+  });
+
+  // Inline device rename events are delegated on the stable #devices-body so
+  // the 5s poll's innerHTML repaints never leave stale per-input listeners.
+  // Enter/submit saves, Escape cancels, blur arms an 80ms delayed commit so a
+  // click on another row's trigger lands first and flushes deterministically
+  // (the blur race the peer rename once hit).
+  $("#devices-body").addEventListener("submit", async (e) => {
+    const form = e.target.closest?.("[data-dev-rename-form]");
+    if (!form) return;
+    e.preventDefault();
+    const key = form.dataset.devRenameForm;
+    const inp = form.querySelector(".dev-rename-input");
+    const ime = trackIME(inp);
+    if (isIMEComposing(e, ime)) return; // let the IME confirm the composition
+    await commitDevRename(key, true);
+  });
+  $("#devices-body").addEventListener("keydown", (e) => {
+    const inp = e.target?.closest?.(".dev-rename-input");
+    if (!inp) return;
+    const key = inp.dataset.devRenameInput;
+    const ime = trackIME(inp);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelDevRename(key);
+      return;
+    }
+    if (e.key === "Enter" && (isIMEComposing(e, ime) || isPostCompositionSafariEnter(e, ime))) {
+      e.preventDefault();
+    }
+  });
+  $("#devices-body").addEventListener("focusout", (e) => {
+    const inp = e.target?.closest?.(".dev-rename-input");
+    if (!inp) return;
+    const key = inp.dataset.devRenameInput;
+    clearTimeout(devRename.timer);
+    devRename.timer = setTimeout(() => { commitDevRename(key, true); }, 80);
   });
 
   // Clipboard API needs a secure context; plain-http LAN addresses fall back.
@@ -36602,8 +36818,16 @@
     const ms = (state.machines || []).filter((m) => m.local ? state.ok : m.online);
     $("#l-machine-field").hidden = ms.length < 2;
     if (!ms.some((m) => m.id === pickMachine)) pickMachine = ms[0]?.id || "";
-    $("#l-machines").innerHTML = ms.map((m) => `<button type="button" class="${m.id === pickMachine ? "on" : ""}" data-m="${esc(m.id)}">
-      <span class="dot online"></span>${esc(m.name)}${m.local ? "<small>hub</small>" : ""}</button>`).join("");
+    $("#l-machines").innerHTML = ms.map((m) => {
+      const alias = String(m.alias || "").trim();
+      const raw = String(m.name || "").trim();
+      const rawDiffers = alias && raw && raw !== alias;
+      // Secondary line: raw hostname when an alias is set, otherwise the
+      // "hub" marker for this hub's own machine.
+      const sub = rawDiffers ? raw : (m.local ? "hub" : "");
+      return `<button type="button" class="${m.id === pickMachine ? "on" : ""}" data-m="${esc(m.id)}" title="${esc(rawDiffers ? tx("dev.renameRawTitle", "自定义名 · 原始名称：{name}（点击修改）", { name: raw }) : machineDisplay(m))}">
+      <span class="dot online"></span>${esc(machineDisplay(m))}${sub ? `<small>${esc(sub)}</small>` : ""}</button>`;
+    }).join("");
     markKinds();
   }
   // Agents the chosen computer doesn't have can't be picked.

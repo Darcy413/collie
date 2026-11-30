@@ -844,6 +844,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
   const demoUploads = new Map();
   let demoUploadSeq = 0;
+  // Custom display names for the Devices page rename flow (key "" = the hub
+  // itself). Mutated by the rename mock routes and reflected in /api/devices
+  // and /api/state so the picker/sidebar sync exactly like the real hub.
+  const deviceAliases = { "": "", macbook: "", iphone: "", chrome: "" };
+  const demoNormalizeAlias = (raw) => String(raw || "").trim().slice(0, 40);
   const saveDemoUpload = (rawName, body) => {
     const clean = (rawName || "file.png").replace(/^.*[\\/]/, "") || "file.png";
     const blob = body instanceof Blob ? body : new Blob([body || ""]);
@@ -1590,12 +1595,26 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/devices") return json({
       devices: [
-        { id: "macbook", kind: "machine", name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.3.11", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
-        { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
-        { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
+        { id: "macbook", kind: "machine", name: "macbook", alias: deviceAliases.macbook || "", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.3.11", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
+        { id: "iphone", kind: "browser", name: "iPhone · Safari", alias: deviceAliases.iphone || "", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
+        { id: "chrome", kind: "browser", name: "Mac · Chrome", alias: deviceAliases.chrome || "", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],
-      hub: { name: "devbox", home: "/home/alex", herdr: true, version: "v0.3.11", agents: ["claude", "codex", "agy"] }, addresses: ["http://192.168.1.20:7788"], latest: "v0.3.11",
+      hub: { name: "devbox", alias: deviceAliases[""] || "", home: "/home/alex", herdr: true, version: "v0.3.11", agents: ["claude", "codex", "agy"] }, addresses: ["http://192.168.1.20:7788"], latest: "v0.3.11",
     });
+    if (p === "/api/machine/rename" && method === "POST") {
+      const id = String(body.id || "");
+      if (!Object.prototype.hasOwnProperty.call(deviceAliases, id)) return json({ error: "machine not found" }, 404);
+      deviceAliases[id] = demoNormalizeAlias(body.alias);
+      const m = machines.find((x) => x.id === id);
+      if (m) m.alias = deviceAliases[id] || undefined;
+      return json({ ok: true, id, alias: deviceAliases[id] });
+    }
+    if ((m = /^\/api\/devices\/([^/]+)\/rename$/.exec(p)) && method === "POST") {
+      const id = decodeURIComponent(m[1]);
+      if (!Object.prototype.hasOwnProperty.call(deviceAliases, id)) return json({ error: "not found" }, 404);
+      deviceAliases[id] = demoNormalizeAlias(body.alias);
+      return json({ ok: true, id, alias: deviceAliases[id] });
+    }
     if (p === "/api/pair/new") return json({ code: "DEMO2026", expires: new Date(Date.now() + 600000).toISOString(), kind: body.kind });
     if ((m = /^\/api\/panes\/([^/]+)\/ask$/.exec(p))) { const id = decodeURIComponent(m[1]); return json(approvals[id] && agents.find((a) => a.pane_id === id)?.status === "blocked" ? { asking: true, approval: approvals[id] } : { asking: false }); }
     if ((m = /^\/api\/panes\/([^/]+)\/(keys|text)$/.exec(p))) {

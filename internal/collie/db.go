@@ -746,6 +746,22 @@ func loadAgentNames(db *sql.DB, h *Herdr) {
 	})
 }
 
+// loadMachineAliases restores custom computer display names (see
+// Herdr.aliases) and keeps them saved in the kv table under machine_aliases.
+func loadMachineAliases(db *sql.DB, h *Herdr) {
+	m := map[string]string{}
+	var raw string
+	if db.QueryRow(`SELECT v FROM kv WHERE k='machine_aliases'`).Scan(&raw) == nil {
+		json.Unmarshal([]byte(raw), &m)
+	}
+	h.LoadMachineAliases(m, func(m map[string]string) {
+		b, _ := json.Marshal(m)
+		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('machine_aliases',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
+			log.Printf("save machine aliases: %v", err)
+		}
+	})
+}
+
 // ---------------------------------------------------------------- integrations storage
 
 type IntegrationRecord struct {

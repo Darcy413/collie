@@ -187,9 +187,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 // A Device is something allowed in: a phone or browser (cookie) or a computer
 // running `collie node` (bearer token, may also use the CLI).
 type Device struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"` // "browser" | "machine"
-	Name      string    `json:"name"`
+	ID   string `json:"id"`
+	Kind string `json:"kind"` // "browser" | "machine"
+	Name string `json:"name"`
+	// Alias is the human-chosen display name for a browser/phone device.
+	// Empty means the default UA/device-derived Name is shown. Computer
+	// aliases live in Herdr.aliases (keyed by the same stable id).
+	Alias     string    `json:"alias,omitempty"`
 	OS        string    `json:"os,omitempty"`
 	Hash      string    `json:"hash"`
 	CreatedAt time.Time `json:"created_at"`
@@ -428,6 +432,35 @@ func (a *Auth) remove(id string) *Device {
 			delete(a.devices, h)
 			a.dirty = true
 			return d
+		}
+	}
+	return nil
+}
+
+// get returns a copy of the paired device with the given stable id, or nil.
+func (a *Auth) get(id string) *Device {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, d := range a.devices {
+		if d.ID == id {
+			cp := *d
+			return &cp
+		}
+	}
+	return nil
+}
+
+// rename sets a paired browser/phone device's custom display alias. An empty
+// alias clears it back to the default name. The caller persists via save().
+func (a *Auth) rename(id, alias string) *Device {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, d := range a.devices {
+		if d.ID == id {
+			d.Alias = alias
+			a.dirty = true
+			cp := *d
+			return &cp
 		}
 	}
 	return nil
@@ -688,6 +721,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET /api/history", s.listHistory)
 	api("POST /api/history/{id}/delete", s.deleteHistory)
 	api("POST /api/devices/{id}/delete", s.deleteDevice)
+	api("POST /api/devices/{id}/rename", s.renameDevice)
+	api("POST /api/machine/rename", s.renameMachine)
 	api("GET /api/hubs", s.getHubs)
 	api("POST /api/hubs", s.setHubs)
 }
@@ -873,8 +908,13 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	for _, d := range s.auths.list() {
 		v := view{Device: d}
 		v.Hash = ""
-		if m, ok := machines[d.ID]; ok && d.Kind == "machine" {
-			v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
+		if d.Kind == "machine" {
+			// Computer aliases live in the fleet store keyed by the stable
+			// pairing id, so they render even while the node is offline.
+			v.Alias = s.herdr.MachineAlias(d.ID)
+			if m, ok := machines[d.ID]; ok {
+				v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
+			}
 		}
 		v.Current = me != nil && me.ID == d.ID
 		out = append(out, v)
@@ -882,8 +922,15 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	local := s.herdr.Machines()[0]
 	_, herdrErr := s.herdr.local.conn.call(r.Context(), "workspace.list", nil)
 	writeJSON(w, 200, map[string]any{
-		"devices":   out,
-		"hub":       map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "agents": localAgents(local.Home, true)},
+		"devices": out,
+		"hub": map[string]any{
+			"name":    local.Name,
+			"alias":   s.herdr.MachineAlias(""),
+			"home":    local.Home,
+			"herdr":   herdrErr == nil,
+			"version": version,
+			"agents":  localAgents(local.Home, true),
+		},
 		"addresses": s.addresses(r),
 		"latest":    latestVersion(true),
 	})
@@ -896,6 +943,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.Kind == "machine" {
+		s.herdr.SetMachineAlias(d.ID, "")
 		s.herdr.detach(d.ID, nil)
 	}
 	go s.auths.save()

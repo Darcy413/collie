@@ -5514,6 +5514,58 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 .dev-row .text.mono { font: 12px var(--mono); color: var(--fg-3); }
 /* a ghost button's padding would set its label in from the text above it */
 .dev-row > .btn.ghost { margin-right: -13px; }
+
+/* ── Device inline rename (computers + phones/browsers on #/devices) ─────
+   The row name is itself the quiet rename trigger, in the same taste as
+   the peer inline rename: identical typography to the old <b> name, with a
+   pencil that only appears on hover / keyboard focus / coarse pointers.
+   The editor swaps in place and rides the global input skin; 16px font on
+   narrow / coarse screens keeps iOS Safari from auto-zooming on focus. */
+.dev-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-2);
+  font: 500 12px/1.5 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.dev-name:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 28%, transparent);
+  outline-offset: 2px;
+}
+.dev-name-text { min-width: 0; overflow-wrap: anywhere; }
+.dev-name.is-aliased .dev-name-text { color: var(--fg); }
+.dev-rename-pencil {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--fg-3);
+  opacity: 0;
+  transition: opacity .13s ease, color .13s ease;
+}
+.dev-name:hover .dev-rename-pencil,
+.dev-name:focus-visible .dev-rename-pencil { opacity: .75; color: var(--fg-2); }
+@media (hover: none) {
+  .dev-rename-pencil { opacity: .45; }
+}
+.dev-rename-form {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 100%;
+  margin: -2px 0;
+}
+.dev-rename-input { font-weight: 500; height: 30px; }
+.dev-rename-input:disabled { opacity: .6; cursor: progress; }
+@media (max-width: 600px), (pointer: coarse) {
+  .dev-rename-input { font-size: 16px; height: 34px; }
+}
 @media (max-width: 760px) {
   .pair-grid { grid-template-columns: 1fr; }
   .thread { padding: 22px 16px 18px; --thread-gap: 22px; }
