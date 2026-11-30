@@ -19176,8 +19176,18 @@
 
   const WORKER_EVENT_WRAP_RE = /^\[collie\]\s+\d+\s+new\s+events?(?:\s*\([^)]*\))?\s*\n+/i;
   const WORKER_TRIGGER_HEAD_RE = /^#(t\d+)\s*·\s*([^\n]+)\n/;
+  // Light Worker follow-up batches (post fix-worker-brief-wrap): the wrap names
+  // follow-ups only and each section header carries just "#id · HH:MM".
+  const WORKER_FOLLOW_WRAP_RE = /^\[collie\]\s+(?:Follow-up for this task|\d+\s+follow-ups for this task\s*\([^)]*\))\s*\n+/i;
+  const WORKER_FOLLOW_HEAD_RE = /^#(t\d+)\s*·\s*(\d{1,2}:\d{2})\s*\n/;
+  const WORKER_FOLLOW_SECTION_RE = /\n*#(t\d+)\s*·\s*\d{1,2}:\d{2}\s*\n/g;
   const WORKER_BRIEF_HEAD_RE = /^You are worker "([^"]+)", managed by Collie \([^)]+\)\.\s*Your task:\s*\n*/i;
   const WORKER_BRIEF_FOOT_RE = /\n+How this works:\s*\n[\s\S]*Collie relays between you and the human[\s\S]*$/i;
+  // Task-first briefs (post fix-worker-brief-wrap): the task body leads and the
+  // stable "Local collaboration notes for worker … (thread …):" footer closes
+  // the prompt. Stripping that footer leaves the clean task for the bubble.
+  // In a mixed batch the footer is followed by another "#id · time" section.
+  const WORKER_BRIEF_FOOT_NEW_RE = /\n+Local collaboration notes for worker\s+"([^"]+)"\s*\(thread\s+[^)]+\)\s*:\s*\n[\s\S]*?(?=\n*#t\d+\s*·\s*\d{1,2}:\d{2}\s*\n|$)/i;
   const WORKER_SPILLED_TAIL_RE = /(?:\s*(?:…|\.\.\.)\s*)?\[spilled;\s*run\s+`?(?:[^\s`]*\/)?collie\s+show\s+([a-z0-9_-]+)`?\]\s*$/i;
   const WORKER_MD_SIGNAL_RE = /(?:^|\n)\s*(?:#{1,4}\s|[-*+]\s|\d+\.\s|>\s|```)|`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\//m;
 
@@ -19206,6 +19216,7 @@
     let body = String(raw || "").replace(/\r\n/g, "\n").trim();
     let isEventEnvelope = false;
     let isTaskBrief = false;
+    let isWorkerFollow = false;
     let triggerId = "";
     let time = "";
     let spilled = false;
@@ -19225,10 +19236,37 @@
       body = body.replace(/^  /gm, "").trim();
     }
 
+    // New light Worker follow-up batches: strip the "[collie] Follow-up …"
+    // wrap and the first "#id · HH:MM" section header; remaining section
+    // headers are removed after the brief-footer pass below.
+    if (WORKER_FOLLOW_WRAP_RE.test(body)) {
+      isWorkerFollow = true;
+      isEventEnvelope = true;
+      body = body.replace(WORKER_FOLLOW_WRAP_RE, "").trimStart();
+      const headM = WORKER_FOLLOW_HEAD_RE.exec(body);
+      if (headM) {
+        triggerId = headM[1] || "";
+        time = headM[2] || "";
+        body = body.slice(headM[0].length).trim();
+      }
+    }
+
     if (WORKER_BRIEF_HEAD_RE.test(body)) {
       isTaskBrief = true;
       body = body.replace(WORKER_BRIEF_HEAD_RE, "").trim();
       body = body.replace(WORKER_BRIEF_FOOT_RE, "").trim();
+    }
+
+    // New task-first brief: remove the trailing collaboration footer before the
+    // spill-tail detection so an oversized brief still restores fullTask.
+    const newFootM = WORKER_BRIEF_FOOT_NEW_RE.exec(body);
+    if (newFootM) {
+      isTaskBrief = true;
+      body = body.slice(0, newFootM.index).trim();
+    }
+
+    if (isWorkerFollow) {
+      body = body.replace(WORKER_FOLLOW_SECTION_RE, "\n\n").replace(/\n{3,}/g, "\n\n").trim();
     }
 
     const spillM = WORKER_SPILLED_TAIL_RE.exec(body);
