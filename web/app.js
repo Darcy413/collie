@@ -3003,7 +3003,7 @@
       const maybeSpilled = !firstPrevId || s.entries[0]?.id !== firstPrevId;
       if (maybeSpilled) {
         const sc = $("#super-thread")?.parentElement;
-        const keepSpilled = older.length > 0 || !!activeThreadRoot || (view === "collie"
+        const keepSpilled = older.length > 0 || olderBusy || !!activeJump || !!activeThreadRoot || (view === "collie"
           ? (vvTransitioning
               ? !collieStickBottom
               : !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX))
@@ -3684,6 +3684,7 @@
   let collieRestoreRAF = 0;
   let activeCollieRestore = null;
   let collieLayoutLock = null;
+  let activeJump = null;
   let scrollTrackRAF = 0;
 
   const markProgrammaticScroll = (ms = 90) => {
@@ -4287,6 +4288,7 @@
       clearScrollReadTimer();
       cancelCollieLayoutLock();
       cancelInitialAnchor();
+      cancelActiveJump();
       activeCollieRestore = null;
       pendingUnreadAnchorOnVisible = false;
       pendingOpen = false;
@@ -5522,7 +5524,7 @@
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
   const isHiddenSuperEntry = (e) => {
     if (!e) return true;
-    if (e.role === "user" && e.in_place) return true;
+    if (e.role === "user" && e.in_place && e.re?.entry) return true;
     if (e.ref === ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") return true;
     if (e.role === "event" && workerChatter(e)) return true;
     return false;
@@ -7172,19 +7174,42 @@
   const SMART_SCROLL_MAX_SMOOTH_PX = 1400;
   const SMART_SCROLL_VIEWPORT_MULT = 1.5;
 
-  function scrollToAsync(sc, top, behavior = "smooth") {
+  function scrollToAsync(sc, top, behavior = "smooth", opts = {}) {
     const res = typeof sc.scrollTo === "function" ? sc.scrollTo({ top, behavior }) : (sc.scrollTop = top, undefined);
-    if (res instanceof Promise) return res;
+    const keepProg = !!opts.keepProgrammatic;
+    if (res instanceof Promise) {
+      if (!keepProg && typeof opts.isCanceled !== "function") return res;
+      let onScroll = null;
+      if (keepProg && typeof sc.addEventListener === "function") {
+        onScroll = () => {
+          if (opts.isCanceled?.()) return;
+          markProgrammaticScroll(180);
+        };
+        sc.addEventListener("scroll", onScroll, { passive: true });
+      }
+      return res.finally(() => {
+        if (onScroll && typeof sc.removeEventListener === "function") {
+          sc.removeEventListener("scroll", onScroll);
+        }
+      });
+    }
     if (behavior !== "smooth" || Math.abs(sc.scrollTop - top) < 2) return Promise.resolve();
     return new Promise((resolve) => {
-      let tid;
+      let tid = 0, settled = false;
       const done = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(tid);
         sc.removeEventListener("scrollend", done);
         sc.removeEventListener("scroll", onScroll);
         resolve();
       };
-      const onScroll = () => { clearTimeout(tid); tid = setTimeout(done, 110); };
+      const onScroll = () => {
+        if (opts.isCanceled?.()) { done(); return; }
+        if (keepProg) markProgrammaticScroll(180);
+        clearTimeout(tid);
+        tid = setTimeout(done, 110);
+      };
       sc.addEventListener("scrollend", done, { once: true });
       sc.addEventListener("scroll", onScroll, { passive: true });
       tid = setTimeout(done, 120);
@@ -7203,6 +7228,7 @@
     if (delta < 2) return "noop";
     const reduceMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const markMs = opts.markMs ?? 260;
+    const scrollOpts = { isCanceled: opts.isCanceled, keepProgrammatic: opts.keepProgrammatic !== false };
     if (reduceMotion) {
       markProgrammaticScroll(markMs);
       if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want, behavior: "auto" });
@@ -7212,8 +7238,8 @@
     const nearLimit = Math.min(SMART_SCROLL_MAX_SMOOTH_PX, Math.max(400, (sc.clientHeight || 800) * SMART_SCROLL_VIEWPORT_MULT));
     if (delta <= nearLimit) {
       markProgrammaticScroll(markMs);
-      await scrollToAsync(sc, want, "smooth");
-      return "smooth";
+      await scrollToAsync(sc, want, "smooth", scrollOpts);
+      return opts.isCanceled?.() ? "canceled" : "smooth";
     }
     const glidePx = opts.glidePx ?? SMART_SCROLL_GLIDE_PX;
     const preTop = Math.max(0, Math.min(maxTop, want - Math.sign(diff) * glidePx));
@@ -7233,8 +7259,8 @@
       }
     }
     markProgrammaticScroll(markMs);
-    await scrollToAsync(sc, finalWant, "smooth");
-    return "teleport-glide";
+    await scrollToAsync(sc, finalWant, "smooth", scrollOpts);
+    return opts.isCanceled?.() ? "canceled" : "teleport-glide";
   }
   let _lastJumpUiKey = "", _prevJumpUnread = 0, _prevJumpShow = false, _jumpNudgeAlt = false;
   function setSuperJumpVisible(btn, show, sc) {
@@ -7827,7 +7853,7 @@
         }
       }
       olderMore = batch.length ? !!r.more : false;
-    } catch (e) { olderMore = false; toast(e.message, "attn"); }
+    } catch (e) { toast(e.message, "attn"); }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
     const hadRow = olderShowRow;
@@ -7843,7 +7869,7 @@
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
       : null;
     if (!bgFetch || added) {
-      renderSuper(finalSnap ? { restore: finalSnap, once: true } : undefined);
+      renderSuper(finalSnap ? { restore: finalSnap, once: true } : { noEnterAnim: true });
     }
     return added;
   }
@@ -7851,6 +7877,242 @@
     const eid = CSS.escape(id);
     return `#v-collie .msg[data-id="${eid}"], #v-collie .event[data-id="${eid}"]`;
   };
+  let flashClearTimer = 0;
+  function clearJumpFlashes() {
+    if (flashClearTimer) { clearTimeout(flashClearTimer); flashClearTimer = 0; }
+    if (typeof document?.querySelectorAll !== "function") return;
+    for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash")) {
+      el.classList.remove("flash");
+    }
+  }
+  function triggerJumpFlash(targetId, sourceId = "", opts = {}) {
+    if (!targetId) return;
+    const sel = entrySelector(targetId);
+    const hit = document.querySelector(sel);
+    if (!hit) return;
+    const sameAlready = hit.classList.contains("flash");
+    clearJumpFlashes();
+    flashEntry = { id: targetId, sourceId: sourceId || "", until: Date.now() + 1400 };
+    if (sameAlready) void hit.offsetWidth;
+    hit.classList.add("flash");
+    if (sourceId && sourceId !== targetId && typeof hit.querySelector === "function") {
+      const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
+        || hit.querySelector(".reply-receipt");
+      if (sub) sub.classList.add("flash");
+    }
+    if (opts?.focus) {
+      if (hit.tagName !== "A" && !hit.hasAttribute("tabindex")) hit.setAttribute("tabindex", "-1");
+      hit.focus({ preventScroll: true });
+    }
+    flashClearTimer = setTimeout(() => {
+      flashClearTimer = 0;
+      if (flashEntry.id === targetId && Date.now() >= flashEntry.until) {
+        clearJumpFlashes();
+      }
+    }, 1450);
+  }
+  function cancelActiveJump() {
+    const j = activeJump;
+    if (!j) return;
+    activeJump = null;
+    if (j.raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(j.raf);
+    if (j.timer) clearTimeout(j.timer);
+    if (j.quietTimer) clearTimeout(j.quietTimer);
+    if (j.ro) try { j.ro.disconnect(); } catch {}
+    if (j.vv && j.onVV) {
+      try {
+        j.vv.removeEventListener("resize", j.onVV);
+        j.vv.removeEventListener("scroll", j.onVV);
+      } catch {}
+    }
+    if (j.box && j.onMedia) {
+      try {
+        j.box.removeEventListener("load", j.onMedia, true);
+        j.box.removeEventListener("error", j.onMedia, true);
+      } catch {}
+    }
+    if (j.onWinResize) {
+      try { removeEventListener("resize", j.onWinResize); } catch {}
+    }
+  }
+  function abortJumpOnUserScroll() {
+    if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding) {
+      cancelActiveJump();
+      jumpSeq++;
+      programmaticScrollUntil = 0;
+    }
+  }
+  function measureJumpTargetTop(sc, el) {
+    const sr = sc.getBoundingClientRect();
+    const mr = el.getBoundingClientRect();
+    const ch = sc.clientHeight || sr.height || 0;
+    const maxTop = Math.max(0, sc.scrollHeight - ch);
+    const rawTop = sc.scrollTop + (mr.top - sr.top);
+    const topPad = 24;
+    // Keep short/medium hits unobstructed by the floating .super-jump pill (42px above composer).
+    const bottomReserve = ch >= 260 ? 48 : 16;
+    const availH = Math.max(40, ch - topPad - bottomReserve);
+    let topOffset;
+    if (mr.height >= availH) {
+      topOffset = topPad;
+    } else {
+      const centerOffset = (ch - mr.height) / 2;
+      const maxUnobstructedTop = ch - bottomReserve - mr.height;
+      topOffset = Math.max(topPad, Math.min(centerOffset, maxUnobstructedTop));
+    }
+    return Math.max(0, Math.min(maxTop, rawTop - topOffset));
+  }
+  function hasPendingJumpRichNear(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    let row = el.closest(".say, .mine") || el;
+    const pendingSel = ".rv-mermaid.is-pending, .rv-svg.is-pending, .md-math-pending, img.is-img-loading, .thumb:not(.broken) img:not([src])";
+    for (let steps = 0; steps < 9 && row; steps++) {
+      if (typeof row.querySelector === "function" && row.querySelector(pendingSel)) return true;
+      row = row.previousElementSibling;
+    }
+    return false;
+  }
+  function beginJumpSettle(sc, box, targetId, sourceId, seq, opts = {}) {
+    const expectKbDismiss = !!opts.expectKbDismiss;
+    const minQuietMs = expectKbDismiss ? 520 : 280;
+    const baseMaxMs = expectKbDismiss ? 1800 : 1600;
+    const sel = entrySelector(targetId);
+    const j = activeJump && activeJump.seq === seq ? activeJump : null;
+    if (!j || !sc || !box) return;
+    j.phase = "settling";
+    j.targetId = targetId;
+    j.sourceId = sourceId;
+    j.box = box;
+    j.lastSH = sc.scrollHeight;
+    j.lastCH = sc.clientHeight;
+    j.rearmedFlash = false;
+    const startAt = performance.now();
+    const hardCapAt = startAt + Math.max(baseMaxMs, 2200);
+
+    const finish = () => {
+      if (activeJump !== j) return;
+      if (seq === jumpSeq && view === "collie" && sc.isConnected) {
+        if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+        const hit = document.querySelector(sel);
+        if (hit) {
+          const want = measureJumpTargetTop(sc, hit);
+          const drift = Math.abs(want - sc.scrollTop);
+          if (drift > 2) {
+            markProgrammaticScroll(180);
+            sc.scrollTop = want;
+            if (drift > 32 && !j.rearmedFlash) {
+              j.rearmedFlash = true;
+              triggerJumpFlash(targetId, sourceId, { focus: false });
+            }
+          }
+        }
+        captureViewScroll("collie", null, navCur);
+        updateSuperJump();
+      }
+      cancelActiveJump();
+      if (seq === jumpSeq && view === "collie") syncCollieResizeBaseline();
+    };
+
+    const armQuiet = (delay = minQuietMs) => {
+      if (activeJump !== j) return;
+      if (j.quietTimer) clearTimeout(j.quietTimer);
+      j.quietTimer = setTimeout(() => {
+        j.quietTimer = 0;
+        if (activeJump !== j) return;
+        const now = performance.now();
+        const hit = document.querySelector(sel);
+        const stillBusy = vvTransitioning || (hit && hasPendingJumpRichNear(hit));
+        if (stillBusy && now < hardCapAt - 80) {
+          armQuiet(240);
+          return;
+        }
+        finish();
+      }, delay);
+    };
+
+    const runCheck = () => {
+      j.raf = 0;
+      if (activeJump !== j || seq !== jumpSeq || view !== "collie" || !sc.isConnected) {
+        cancelActiveJump();
+        return;
+      }
+      if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+      const hit = document.querySelector(sel);
+      if (!hit) return;
+      // Single batched read phase -> single write (zero forced synchronous reflow).
+      const sh = sc.scrollHeight;
+      const ch = sc.clientHeight;
+      const st = sc.scrollTop;
+      const want = measureJumpTargetTop(sc, hit);
+      const drift = Math.abs(want - st);
+      const geomChanged = sh !== j.lastSH || ch !== j.lastCH;
+      j.lastSH = sh;
+      j.lastCH = ch;
+      if (drift > 2) {
+        markProgrammaticScroll(200);
+        sc.scrollTop = want;
+        captureViewScroll("collie", null, navCur);
+        updateSuperJump();
+        if (drift > 32 && !j.rearmedFlash) {
+          j.rearmedFlash = true;
+          triggerJumpFlash(targetId, sourceId, { focus: false });
+        }
+        armQuiet(minQuietMs);
+        if (typeof requestAnimationFrame === "function" && performance.now() < hardCapAt) {
+          j.raf = requestAnimationFrame(runCheck);
+        }
+      } else if (geomChanged) {
+        captureViewScroll("collie", null, navCur);
+        updateSuperJump();
+        armQuiet(minQuietMs);
+      }
+    };
+
+    const scheduleRecheck = () => {
+      if (activeJump !== j || seq !== jumpSeq) return;
+      armQuiet(minQuietMs);
+      if (typeof requestAnimationFrame === "function") {
+        if (!j.raf) j.raf = requestAnimationFrame(runCheck);
+      } else {
+        runCheck();
+      }
+    };
+    j.scheduleRecheck = scheduleRecheck;
+
+    if (typeof ResizeObserver === "function") {
+      j.ro = new ResizeObserver(scheduleRecheck);
+      try { j.ro.observe(box); } catch {}
+      try { j.ro.observe(sc); } catch {}
+    }
+    const vv = window.visualViewport;
+    if (vv && typeof vv.addEventListener === "function") {
+      j.vv = vv;
+      j.onVV = scheduleRecheck;
+      vv.addEventListener("resize", j.onVV);
+      vv.addEventListener("scroll", j.onVV);
+    }
+    j.onWinResize = scheduleRecheck;
+    if (typeof addEventListener === "function") {
+      addEventListener("resize", j.onWinResize, { passive: true });
+    }
+    j.onMedia = (ev) => {
+      if (ev?.target?.tagName === "IMG") scheduleRecheck();
+    };
+    box.addEventListener?.("load", j.onMedia, true);
+    box.addEventListener?.("error", j.onMedia, true);
+
+    j.timer = setTimeout(finish, baseMaxMs + (hasPendingJumpRichNear(document.querySelector(sel)) ? 600 : 0));
+    armQuiet(minQuietMs);
+    if (typeof requestAnimationFrame === "function") {
+      j.raf = requestAnimationFrame(() => {
+        j.raf = 0;
+        runCheck();
+        if (activeJump === j && !j.raf) j.raf = requestAnimationFrame(runCheck);
+      });
+    } else {
+      runCheck();
+    }
+  }
   function resolveVisibleEntryId(id, allEntries = chatEntries()) {
     if (!id) return "";
     const byId = new Map();
@@ -7869,85 +8131,152 @@
     return id;
   }
   async function jumpToEntry(id, opts) {
-    id = resolveVisibleEntryId(id);
-    if (!id) return;
+    const rawId = id || "";
+    const sourceId = opts?.sourceId || rawId;
+    let targetId = resolveVisibleEntryId(opts?.targetId || rawId);
+    if (!targetId) return;
     const seq = ++jumpSeq;
+    cancelActiveJump();
     cancelCollieLayoutLock();
     cancelInitialAnchor();
+    clearKbFlip();
     activeCollieRestore = null;
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
+    setCollieBottomStick(false);
+    collieForceBottomUntil = 0;
     pendingOpen = false;
     renderPendingBar();
-    const sel = entrySelector(id);
-    let m = document.querySelector(sel);
+    if (activeWorkerKey && typeof closeWorkerDrawer === "function") {
+      closeWorkerDrawer({ immediate: true });
+    }
+    if (activeThreadRoot && innerWidth <= THREAD_DESKTOP_MIN && typeof closeThreadDrawer === "function") {
+      closeThreadDrawer({ dismissAll: true, immediate: true });
+    }
+    if (notesOpen && !isWideNotesViewport()) {
+      sidePaneOverlay = "";
+      syncNotebookVisibility();
+    }
+    activeJump = {
+      seq,
+      sourceId,
+      targetId,
+      phase: "loading",
+      raf: 0,
+      timer: 0,
+      quietTimer: 0,
+      ro: null,
+      vv: null,
+      onVV: null,
+      box: null,
+      onMedia: null,
+      onWinResize: null,
+      scheduleRecheck: null,
+    };
+
+    const resolveAndFind = () => {
+      const entries = chatEntries();
+      let nextId = resolveVisibleEntryId(targetId, entries);
+      if (nextId === targetId && sourceId && sourceId !== targetId) {
+        const fromSrc = resolveVisibleEntryId(sourceId, entries);
+        if (fromSrc && fromSrc !== sourceId) nextId = fromSrc;
+      }
+      if (nextId && nextId !== targetId) {
+        targetId = nextId;
+        if (activeJump?.seq === seq) activeJump.targetId = targetId;
+      }
+      const curSel = entrySelector(targetId);
+      return { el: document.querySelector(curSel), entries, sel: curSel };
+    };
+
+    let found = resolveAndFind();
+    let m = found.el;
+    let sel = found.sel;
     let guards = 0;
     while (!m && canLoadOlder() && guards++ < 40) {
       while (olderBusy) await new Promise((r) => setTimeout(r, 35));
       if (seq !== jumpSeq) return;
-      m = document.querySelector(sel);
+      found = resolveAndFind();
+      m = found.el;
+      sel = found.sel;
       if (m) break;
-      const ok = await loadOlder(false, id);
+      const loadedEnt = found.entries.find((x) => x?.id === targetId);
+      if (loadedEnt) {
+        // Already in chatEntries() yet absent from DOM (e.g. hidden chatter event without visible parent).
+        break;
+      }
+      const firstId = found.entries.find((x) => x?.id)?.id || "";
+      const firstN = entryIdNum(firstId);
+      const targetN = entryIdNum(targetId);
+      if (firstN > 0 && targetN > 0 && firstN <= targetN) {
+        // Already loaded past targetId; paging further back cannot produce it.
+        break;
+      }
+      const prevTargetId = targetId;
+      const ok = await loadOlder(false, targetId);
       if (seq !== jumpSeq) return;
-      m = document.querySelector(sel);
-      if (!ok) break;
+      found = resolveAndFind();
+      m = found.el;
+      sel = found.sel;
+      if (m) break;
+      const nextFirstId = found.entries.find((x) => x?.id)?.id || "";
+      if (!ok && targetId === prevTargetId) break;
+      if (nextFirstId === firstId && targetId === prevTargetId) break;
     }
-    if (!m) { toast(tx("collie.msgTooOld", "这条消息太早了，已经不在这里")); return; }
+    if (seq !== jumpSeq) return;
+    if (!m) {
+      cancelActiveJump();
+      toast(tx("collie.msgTooOld", "这条消息太早了，已经不在这里"));
+      return;
+    }
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
     setCollieBottomStick(false);
     collieForceBottomUntil = 0;
-    const sc = $("#super-thread").parentElement;
-    const measureTargetTop = (el) => {
-      const sr = sc.getBoundingClientRect(), mr = el.getBoundingClientRect();
-      return Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, sc.scrollTop + (mr.top - sr.top) - Math.max(24, (sc.clientHeight - mr.height) / 2)));
-    };
-    const want = measureTargetTop(m);
-    flashEntry = { id, until: Date.now() + 2200 };
+    const box = $("#super-thread");
+    const sc = box?.parentElement;
+    if (!sc) { cancelActiveJump(); return; }
+    if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+    if (activeJump?.seq === seq) activeJump.phase = "scrolling";
+    const want = measureJumpTargetTop(sc, m);
     await smartScrollCollie(sc, want, {
       isCanceled: () => seq !== jumpSeq,
       remeasureTarget: () => {
+        if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
         const cur = document.querySelector(sel);
-        return cur ? measureTargetTop(cur) : null;
+        return cur ? measureJumpTargetTop(sc, cur) : null;
       },
     });
     if (seq !== jumpSeq) return;
-    // Settle once if off-screen content-visibility sizing shifted the target after scrolling into view.
+    if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
     const settledHit = document.querySelector(sel);
     if (settledHit) {
-      const want2 = measureTargetTop(settledHit);
-      if (Math.abs(want2 - sc.scrollTop) > 48) {
-        markProgrammaticScroll();
+      const want2 = measureJumpTargetTop(sc, settledHit);
+      if (Math.abs(want2 - sc.scrollTop) > 2) {
+        markProgrammaticScroll(200);
         sc.scrollTop = want2;
       }
     }
     captureViewScroll("collie", null, navCur);
     updateSuperJump();
     if (seq !== jumpSeq) return;
-    flashEntry = { id, until: Date.now() + 1400 };
-    const hit = document.querySelector(sel);
-    if (hit) {
-      hit.classList.remove("flash");
-      void hit.offsetWidth;
-      hit.classList.add("flash");
-      if (opts?.focus) {
-        if (hit.tagName !== "A" && !hit.hasAttribute("tabindex")) hit.setAttribute("tabindex", "-1");
-        hit.focus({ preventScroll: true });
-      }
-    }
-    setTimeout(() => {
-      if (flashEntry.id === id && Date.now() >= flashEntry.until) {
-        document.querySelector(sel)?.classList.remove("flash");
-      }
-    }, 1450);
+    triggerJumpFlash(targetId, sourceId, opts);
+    beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
   }
   // Legacy quotes created before worker events stored quote.entry: locate the
   // worker's nearest preceding timeline event in main chat without leaving it.
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
     const seq = ++jumpSeq;
+    cancelActiveJump();
     cancelCollieLayoutLock();
     cancelInitialAnchor();
+    clearKbFlip();
     activeCollieRestore = null;
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
+    setCollieBottomStick(false);
+    collieForceBottomUntil = 0;
     pendingOpen = false;
     renderPendingBar();
+    activeJump = { seq, sourceId: "", targetId: "", phase: "loading" };
     const findTarget = () => {
       const all = chatEntries();
       const stop = beforeId ? all.findIndex((x) => x.id === beforeId) : all.length;
@@ -7974,7 +8303,11 @@
       if (!ok) break;
     }
     if (seq !== jumpSeq) return;
-    if (!id) { toast(tx("collie.recTooOld", "这条记录太早了，已经不在这里")); return; }
+    if (!id) {
+      cancelActiveJump();
+      toast(tx("collie.recTooOld", "这条记录太早了，已经不在这里"));
+      return;
+    }
     await jumpToEntry(id, opts);
   }
 
@@ -8071,7 +8404,8 @@
       listEl.innerHTML = hits.map((h, i) => {
         const who = h.role === "user" ? tx("common.you", "你") : "Collie";
         const at = +new Date(h.at) || 0;
-        return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${esc(h.id)}">
+        const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
+        return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${esc(h.id)}"${targetAttr}>
           <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`;
@@ -8105,6 +8439,7 @@
       }
     };
     let searchCloseTimer = 0;
+    let searchInputLastFocusedAt = 0;
     const cancelPendingSearchClose = () => {
       if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = 0; }
       wrap?.removeAttribute?.("data-closing");
@@ -8148,7 +8483,7 @@
       if (refocus && view === "collie") {
         if (!narrow()) $("#super-input")?.focus({ preventScroll: true });
         else btn.focus({ preventScroll: true });
-      } else if (narrow() && document.activeElement === input) {
+      } else if (document.activeElement === input) {
         input.blur();
       }
       if (alreadyHidden) {
@@ -8210,11 +8545,22 @@
       Promise.allSettled(anims.map((a) => a.finished)).then(finishClose);
     };
     closeSuperSearchFn = closeSuperSearch;
-    const selectSearchHit = (id) => {
+    const selectSearchHit = (hitOrId) => {
+      const hit = typeof hitOrId === "string" ? { id: hitOrId, targetId: "" } : (hitOrId || {});
+      const id = hit.id || "";
       if (!id) return;
+      const vv = window.visualViewport;
+      const recentlyFocused = document.activeElement === input || (searchInputLastFocusedAt > 0 && performance.now() - searchInputLastFocusedAt < 1200);
+      const vvShrunk = !!(vv && typeof innerHeight === "number" && innerHeight - vv.height > 80);
+      const kbActive = !!(vvShrunk || lastKI > 0 || lastKT > 0 || (lastBaseH > 0 && lastVHNum > 0 && lastBaseH - lastVHNum > 80));
+      const expectKbDismiss = !!(kbActive || (recentlyFocused && (narrow() || isTabletTouchLockEligible())));
       closeSuperSearch(false);
-      if (narrow()) input?.blur();
-      jumpToEntry(id);
+      if (document.activeElement === input) input?.blur();
+      jumpToEntry(id, {
+        sourceId: id,
+        targetId: hit.targetId || "",
+        expectKbDismiss,
+      });
     };
     btn?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -8247,8 +8593,12 @@
       searchTimer = setTimeout(() => runSuperSearch(raw), 180);
     });
     input?.addEventListener("focus", () => {
+      searchInputLastFocusedAt = performance.now();
       const q = input.value.trim();
       if (q && q === searchQuery && panel.hidden) showSearchPanel();
+    });
+    input?.addEventListener("blur", () => {
+      searchInputLastFocusedAt = performance.now();
     });
     const searchIme = trackIME(input);
     input?.addEventListener("keydown", (e) => {
@@ -8270,7 +8620,7 @@
         if (!q) return;
         if (q === searchQuery && searchHits.length) {
           const hit = searchHits[Math.max(0, searchIdx)];
-          if (hit?.id) selectSearchHit(hit.id);
+          if (hit?.id) selectSearchHit({ id: hit.id, targetId: hit.target_id || "" });
         } else {
           clearTimeout(searchTimer);
           runSuperSearch(q);
@@ -8290,7 +8640,7 @@
       const item = e.target.closest(".ss-item[data-hit-id]");
       if (item) {
         e.preventDefault();
-        selectSearchHit(item.dataset.hitId);
+        selectSearchHit({ id: item.dataset.hitId, targetId: item.dataset.targetId || "" });
       }
     });
     document.addEventListener("mousedown", (e) => {
@@ -9070,7 +9420,7 @@
   let collieForceBottomUntil = 0;
   const isDesktopThreadSideBySide = () => !!(activeThreadRoot && innerWidth > THREAD_DESKTOP_MIN && $("#app")?.classList?.contains("has-thread"));
   function snapCollieStickBottom(sc = viewScroller("collie")) {
-    if (view !== "collie" || !sc || collieInitialAnchor || activeCollieRestore || olderBusy) return;
+    if (view !== "collie" || !sc || collieInitialAnchor || activeCollieRestore || olderBusy || activeJump) return;
     if (isDesktopThreadSideBySide()) return;
     if (flashEntry.until > Date.now()) return;
     if (!collieStickBottom && performance.now() >= collieForceBottomUntil) return;
@@ -9079,7 +9429,7 @@
     if (typeof requestAnimationFrame === "function") {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
       superScrollRAF = requestAnimationFrame(() => {
-        if (view !== "collie" || collieInitialAnchor || activeCollieRestore || isDesktopThreadSideBySide()) return;
+        if (view !== "collie" || collieInitialAnchor || activeCollieRestore || activeJump || isDesktopThreadSideBySide()) return;
         if (!collieStickBottom && performance.now() >= collieForceBottomUntil) return;
         markProgrammaticScroll(120);
         sc.scrollTop = sc.scrollHeight;
@@ -10157,8 +10507,8 @@
       setCollieBottomStick(false);
       collieForceBottomUntil = 0;
     }
-    const jumping = flashEntry.until > Date.now();
-    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && view === "collie";
+    const jumping = !!activeJump || flashEntry.until > Date.now();
+    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJump && view === "collie";
     const needLiveAnchor = !atBottom && !holdRestore && !jumping && !olderBusy && !shouldApplyUnreadAnchor && collieInitialAnchor?.mode !== "unread" && collieInitialAnchor?.mode !== "unread-auto";
     let liveAnchor = null;
     let liveAnchorCaptured = false;
@@ -10662,6 +11012,11 @@
           const fid = CSS.escape(flashEntry.id);
           const fEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"]`);
           if (fEl && !fEl.classList.contains("flash")) fEl.classList.add("flash");
+          if (fEl && flashEntry.sourceId && flashEntry.sourceId !== flashEntry.id && typeof fEl.querySelector === "function") {
+            const sub = fEl.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(flashEntry.sourceId)}"]`)
+              || fEl.querySelector(".reply-receipt");
+            if (sub && !sub.classList.contains("flash")) sub.classList.add("flash");
+          }
         }
         if (activeThreadRoot) syncThreadDrawer();
         if (!domLayoutChanged && !busyChanged && !crewChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
@@ -10841,7 +11196,9 @@
       setCollieBottomStick(false);
       collieForceBottomUntil = 0;
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-      if (!jumping && !olderBusy && liveAnchor) {
+      if (activeJump?.phase === "settling") {
+        activeJump.scheduleRecheck?.();
+      } else if (!jumping && !olderBusy && liveAnchor) {
         applyCollieAnchor(scroller, { anchorId: liveAnchor.anchorId, anchorOffset: liveAnchor.anchorOffset, scrollTop: prevScrollTop });
       }
     }
@@ -10930,7 +11287,7 @@
       const heightGrew = !inWidthSession && h > collieResizeH;
       collieResizeW = w;
       collieResizeH = h;
-      if (collieInitialAnchor || collieLayoutLock || (activeCollieRestore && !activeCollieRestore.atBottom && now < activeCollieRestore.until)) return;
+      if (collieInitialAnchor || collieLayoutLock || activeJump || (activeCollieRestore && !activeCollieRestore.atBottom && now < activeCollieRestore.until)) return;
       if (widthChanged) {
         collieWidthResizeUntil = now + 280;
         collieResizeGraceUntil = Math.max(collieResizeGraceUntil, now + 120);
@@ -10940,7 +11297,7 @@
         markProgrammaticScroll(120);
       }
       const restoreNow = () => {
-        if (view !== "collie" || !sc || sc.clientHeight <= 0 || collieInitialAnchor || collieLayoutLock) return;
+        if (view !== "collie" || !sc || sc.clientHeight <= 0 || collieInitialAnchor || collieLayoutLock || activeJump) return;
         if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) return;
         const inlineFocus = getActiveInlineFocus();
         if (inlineFocus && !inlineFocus.inDrawer && inlineFocus.scroller === sc) {
@@ -11064,7 +11421,7 @@
     }, { passive: true });
     let superJumpScrollRAF = 0;
     const maybePrefetchOlder = () => {
-      if (view !== "collie" || olderBusy || !canLoadOlder() || !sc) return;
+      if (view !== "collie" || olderBusy || activeJump || !canLoadOlder() || !sc) return;
       if (performance.now() < programmaticScrollUntil) return;
       const maxRange = sc.scrollHeight - sc.clientHeight;
       if (maxRange <= 100) return;
@@ -11129,9 +11486,8 @@
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
-      if (performance.now() < programmaticScrollUntil || superJumpHiding) {
-        jumpSeq++;
-        programmaticScrollUntil = 0;
+      if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding) {
+        abortJumpOnUserScroll();
         if (e.deltaY < 0 && superJumpHiding) { superJumpHiding = false; updateSuperJump(); }
       }
     }, { passive: true });
@@ -11139,30 +11495,34 @@
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
-      if (performance.now() < programmaticScrollUntil) {
-        jumpSeq++;
-        programmaticScrollUntil = 0;
+      if (activeJump || performance.now() < programmaticScrollUntil) {
+        abortJumpOnUserScroll();
       }
     }, { passive: true });
     sc?.addEventListener("touchmove", () => {
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
-      if (superJumpHiding) { jumpSeq++; superJumpHiding = false; updateSuperJump(); }
+      if (activeJump || superJumpHiding) {
+        abortJumpOnUserScroll();
+        if (superJumpHiding) { superJumpHiding = false; updateSuperJump(); }
+      }
     }, { passive: true });
     sc?.addEventListener("pointerdown", () => {
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
+      if (activeJump) abortJumpOnUserScroll();
     }, { passive: true });
     const onScrollKey = (e) => {
-      if (!collieInitialAnchor && !activeCollieRestore) return;
+      if (!collieInitialAnchor && !activeCollieRestore && !activeJump) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
+      if (activeJump) abortJumpOnUserScroll();
     };
     sc?.addEventListener("keydown", onScrollKey);
     document.addEventListener("keydown", onScrollKey);
@@ -11252,6 +11612,7 @@
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
       const seq = ++jumpSeq;
+      cancelActiveJump();
       clearScrollReadTimer();
       pendingUnreadAnchorOnVisible = false;
       cancelCollieLayoutLock();
@@ -11962,6 +12323,7 @@
     if (scrollBottom) {
       pendingUnreadAnchorOnVisible = false;
       clearScrollReadTimer();
+      cancelActiveJump();
       cancelInitialAnchor();
       activeCollieRestore = null;
       unreadAnchorApplied = true;
@@ -39386,7 +39748,7 @@
     const vhShrank = !isInitial && deltaH < 0;
     const wantKbFlip = vhChanged && !isInitial && !widthChanged
       && isN && !prefersReducedMotion() && !document.hidden
-      && !vvTransitioning && Math.abs(deltaH) >= KB_FLIP_MIN_DELTA;
+      && !vvTransitioning && !activeJump && Math.abs(deltaH) >= KB_FLIP_MIN_DELTA;
 
     // 1) Read phase (strictly before any DOM/style writes — zero forced synchronous reflow).
     let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null;
@@ -39409,14 +39771,14 @@
       if (vhShrank) {
         for (const el of document.querySelectorAll(".viewer, #log, #td-body, #wd-thread, #wd-log")) {
           if (!el.offsetParent || (activeInline && activeInline.scroller === el)) continue;
-          if (el === colSc && !collieStickBottom) continue;
+          if (el === colSc && (!collieStickBottom || activeJump)) continue;
           const sh = el.scrollHeight, ch = el.clientHeight, st = el.scrollTop;
-          if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom)) {
+          if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom && !activeJump)) {
             pinTargets.push({ el, sh });
             pinInfo.set(el, { sh, ch, st });
           }
         }
-      } else if (widthChanged && colSc && colSc.offsetParent && collieStickBottom && !(activeInline && activeInline.scroller === colSc)) {
+      } else if (widthChanged && colSc && colSc.offsetParent && collieStickBottom && !activeJump && !(activeInline && activeInline.scroller === colSc)) {
         // Orientation change (e.g. iPad landscape -> portrait where viewport grows taller & narrower):
         // keep bottom-pinned chat glued to bottom even when vh did not shrink.
         pinTargets.push({ el: colSc, sh: colSc.scrollHeight });

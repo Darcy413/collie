@@ -152,10 +152,12 @@ const maxEntryClaps = 50
 
 // SearchHit is one matched user/collie message in a conversation search.
 type SearchHit struct {
-	ID      string    `json:"id"`
-	Role    string    `json:"role"`
-	At      time.Time `json:"at"`
-	Snippet string    `json:"snippet"`
+	ID       string    `json:"id"`
+	Role     string    `json:"role"`
+	At       time.Time `json:"at"`
+	Snippet  string    `json:"snippet"`
+	InPlace  bool      `json:"in_place,omitempty"`
+	TargetID string    `json:"target_id,omitempty"`
 }
 
 // SearchResult is the response payload of GET /api/super/search.

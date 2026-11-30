@@ -693,6 +693,9 @@ func threadHistory(db *sql.DB, thread string, before int64, limit int) []*Trigge
 // entryHistory reads a thread's chat from before entry number `before`,
 // newest first, straight from the DB (memory keeps only the recent ones).
 func entryHistory(db *sql.DB, thread string, before int64, limit int) []*Entry {
+	if db == nil {
+		return nil
+	}
 	var out []*Entry
 	loadEntryRows(db, `SELECT data, claps FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n < ? ORDER BY n DESC LIMIT ?`,
 		func(e *Entry) { out = append(out, e) }, thread, thread, before, limit)
@@ -702,6 +705,9 @@ func entryHistory(db *sql.DB, thread string, before int64, limit int) []*Entry {
 // entryHistoryUntil reads a thread's chat from before `before` down to `until`
 // (inclusive) plus up to `pad` older context entries, newest first, capped at maxRows.
 func entryHistoryUntil(db *sql.DB, thread string, before, until int64, pad, maxRows int) ([]*Entry, bool) {
+	if db == nil {
+		return nil, false
+	}
 	var out []*Entry
 	loadEntryRows(db, `SELECT data, claps FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n < ? AND n >= ? ORDER BY n DESC LIMIT ?`,
 		func(e *Entry) { out = append(out, e) }, thread, thread, before, until, maxRows+1)
@@ -722,6 +728,9 @@ func entryHistoryUntil(db *sql.DB, thread string, before, until int64, pad, maxR
 
 // threadEntries reads all stored entries of a thread from SQLite, newest first.
 func threadEntries(db *sql.DB, thread string) []*Entry {
+	if db == nil {
+		return nil
+	}
 	var out []*Entry
 	loadEntryRows(db, `SELECT data, claps FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) ORDER BY n DESC`,
 		func(e *Entry) { out = append(out, e) }, thread, thread)

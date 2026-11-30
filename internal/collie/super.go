@@ -3230,20 +3230,84 @@ const (
 )
 
 var (
-	searchCodeFenceRe   = regexp.MustCompile("(?s)```[^\\n`]*\\n?(.*?)(?:```|$)")
-	searchLinkKeepURLRe = regexp.MustCompile(`\[([^\]\n]+)\]\(([^)\n]+)\)`)
-	searchQuoteLeadRe   = regexp.MustCompile(`^\s*[#>*•]+\s+`)
-	searchBulletRe      = regexp.MustCompile(`^\s*-\s+`)
+	searchCodeFenceRe     = regexp.MustCompile("(?s)```[^\\n`]*\\n?(.*?)(?:```|$)")
+	searchLinkKeepURLRe   = regexp.MustCompile(`\[([^\]\n]+)\]\(([^)\n]+)\)`)
+	searchQuoteLeadRe     = regexp.MustCompile(`^\s*[#>*•]+\s+`)
+	searchBulletRe        = regexp.MustCompile(`^\s*-\s+`)
+	searchWorkerChatterRe = regexp.MustCompile(`\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$`)
 )
 
-func searchableEntry(e *Entry, thread string) bool {
-	if e == nil || e.ID == "" || (e.Role != "user" && e.Role != "collie") {
+func entryInThread(e *Entry, thread string) bool {
+	if e == nil || e.ID == "" {
 		return false
 	}
 	if thread == mainThread {
 		return e.Thread == "" || e.Thread == mainThread
 	}
 	return e.Thread == thread
+}
+
+func searchableEntry(e *Entry, thread string) bool {
+	if e == nil || e.ID == "" || (e.Role != "user" && e.Role != "collie") {
+		return false
+	}
+	return entryInThread(e, thread)
+}
+
+// isHiddenMainEntry mirrors the frontend's isHiddenSuperEntry so main-chat
+// search never returns an un-jumpable hidden target.
+func isHiddenMainEntry(e *Entry) bool {
+	if e == nil || e.ID == "" {
+		return true
+	}
+	if e.Role == "user" && e.InPlace && e.Re != nil && e.Re.Entry != "" {
+		return true
+	}
+	if e.Ref == routerName && e.Tone == "info" && e.Role != "user" && e.Role != "collie" {
+		return true
+	}
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName &&
+		(e.Tone == "done" || e.Tone == "info" || e.Tone == "blocked") &&
+		searchWorkerChatterRe.MatchString(e.Text) {
+		return true
+	}
+	return false
+}
+
+// resolveSearchTarget maps a matched entry to the visible DOM entry ID it
+// renders under in chat:main. Normal entries map to themselves; hidden in_place
+// user replies walk re.entry until reaching their visible parent bubble.
+func resolveSearchTarget(e *Entry, byID map[string]*Entry, thread string) (string, bool) {
+	if e == nil || e.ID == "" {
+		return "", false
+	}
+	if thread != mainThread {
+		return e.ID, true
+	}
+	if !isHiddenMainEntry(e) {
+		return e.ID, true
+	}
+	if e.Role != "user" || !e.InPlace || e.Re == nil || e.Re.Entry == "" {
+		return "", false
+	}
+	seen := map[string]bool{e.ID: true}
+	cur := e.Re.Entry
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		parent := byID[cur]
+		if parent == nil || !entryInThread(parent, thread) {
+			return "", false
+		}
+		if !isHiddenMainEntry(parent) {
+			return parent.ID, true
+		}
+		if parent.Role == "user" && parent.InPlace && parent.Re != nil && parent.Re.Entry != "" {
+			cur = parent.Re.Entry
+			continue
+		}
+		return "", false
+	}
+	return "", false
 }
 
 func toLowerRunes(s string) []rune {
@@ -3419,6 +3483,7 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 	sp.mu.Unlock()
 
 	seenID := make(map[string]bool, len(mem))
+	allByID := make(map[string]*Entry, len(mem))
 	var candidates []*Entry
 	for i := len(mem) - 1; i >= 0; i-- {
 		e := mem[i]
@@ -3426,8 +3491,11 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 			continue
 		}
 		seenID[e.ID] = true
-		if searchableEntry(e, thread) {
-			candidates = append(candidates, e)
+		if entryInThread(e, thread) {
+			allByID[e.ID] = e
+			if searchableEntry(e, thread) {
+				candidates = append(candidates, e)
+			}
 		}
 	}
 	if sp.db != nil {
@@ -3436,18 +3504,26 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 				continue
 			}
 			seenID[e.ID] = true
-			if searchableEntry(e, thread) {
-				candidates = append(candidates, e)
+			if entryInThread(e, thread) {
+				allByID[e.ID] = e
+				if searchableEntry(e, thread) {
+					candidates = append(candidates, e)
+				}
 			}
 		}
 	}
 
 	type hitPair struct {
-		e       *Entry
-		snippet string
+		e        *Entry
+		snippet  string
+		targetID string
 	}
 	var hits []hitPair
 	for _, e := range candidates {
+		targetID, okTarget := resolveSearchTarget(e, allByID, thread)
+		if !okTarget {
+			continue
+		}
 		clean := cleanSearchText(e, false)
 		snip, ok := matchTermsSnippet(clean, terms)
 		if !ok {
@@ -3457,7 +3533,7 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 			}
 		}
 		if ok {
-			hits = append(hits, hitPair{e: e, snippet: snip})
+			hits = append(hits, hitPair{e: e, snippet: snip, targetID: targetID})
 		}
 	}
 	sort.Slice(hits, func(i, j int) bool {
@@ -3474,12 +3550,17 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 	}
 	res := make([]SearchHit, len(hits))
 	for i, h := range hits {
-		res[i] = SearchHit{
+		hit := SearchHit{
 			ID:      h.e.ID,
 			Role:    h.e.Role,
 			At:      h.e.At,
 			Snippet: h.snippet,
 		}
+		if h.e.InPlace && h.targetID != "" && h.targetID != h.e.ID {
+			hit.InPlace = true
+			hit.TargetID = h.targetID
+		}
+		res[i] = hit
 	}
 	return SearchResult{
 		Query:   q,

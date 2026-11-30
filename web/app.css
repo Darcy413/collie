@@ -1780,15 +1780,34 @@ html.is-idle .working-row .wk-t {
   inset: -1px;
   border-radius: 8px;
 }
+#v-collie .inplace-receipt.flash,
+#v-collie .reply-receipt.flash {
+  position: relative;
+}
+#v-collie .inplace-receipt.flash::after,
+#v-collie .reply-receipt.flash::after {
+  content: "";
+  position: absolute;
+  inset: -2px -4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--attn) 16%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--attn) 54%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
 @media (prefers-reduced-motion: no-preference) {
   #v-collie .msg.flash::before,
-  #v-collie .event.flash::before {
+  #v-collie .event.flash::before,
+  #v-collie .inplace-receipt.flash::after,
+  #v-collie .reply-receipt.flash::after {
     animation: cm-flash-breath 1350ms ease-in-out forwards;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   #v-collie .msg.flash::before,
-  #v-collie .event.flash::before {
+  #v-collie .event.flash::before,
+  #v-collie .inplace-receipt.flash::after,
+  #v-collie .reply-receipt.flash::after {
     animation: cm-flash-reduced 650ms ease-out forwards;
   }
 }

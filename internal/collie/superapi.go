@@ -1388,7 +1388,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	var es []*Entry
 	var more bool
 	if until := idNum(r.URL.Query().Get("until")); until > 0 && until < before {
-		es, more = entryHistoryUntil(sp.db, mainThread, before, until, 24, 10000)
+		es, more = entryHistoryUntil(sp.db, mainThread, before, until, 36, 10000)
 	} else {
 		es = entryHistory(sp.db, mainThread, before, page+1)
 		more = len(es) > page
