@@ -12262,6 +12262,44 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   background: var(--ok-soft);
 }
 .cli-state-ok { font-size: 11.5px; color: var(--ok); white-space: nowrap; }
+/* #t16878: macOS desktop-app-but-no-CLI precision hint. Kept extremely light:
+   a small amber dot + one 11.5px line using the attn token pair (themes both
+   define --attn with a dark-mode variant), no background pill so the checklist
+   rhythm stays unchanged. */
+.cli-desktop-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--attn);
+}
+.cli-desktop-hint::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--attn);
+  vertical-align: 1px;
+}
+/* Graceful guidance panel for catalog rows without a one-line install command. */
+.cli-guide-btn[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--attn) 42%, var(--line));
+  color: var(--attn);
+  background: var(--attn-soft);
+}
+.cli-guide {
+  margin-top: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
 .cli-found-banner {
   margin-top: 12px;
   padding: 10px 12px;

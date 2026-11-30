@@ -8615,6 +8615,7 @@
     copiedCli: "",
     copiedDiag: false,
     diagOpen: false,
+    guideCli: "",        // cli id whose no-command guidance panel is expanded
     copyTimer: 0,
     diagTimer: 0,
     bound: false,
@@ -8741,7 +8742,8 @@
     const err = onbError();
     const errSig = err ? [err.code, err.kind || "", err.detail || "", err.at || "", err.retries || 0].join("~") : "";
     const cliSig = onbCliRows().map((c) =>
-      [c.id, c.installed ? 1 : 0, c.path || "", c.version || "", c.kind || "", c.router ? 1 : 0].join(":")).join(",");
+      [c.id, c.installed ? 1 : 0, c.path || "", c.version || "", c.kind || "", c.router ? 1 : 0,
+        c.desktop_installed ? 1 : 0, c.install_cmd ? 1 : 0].join(":")).join(",");
     const engSig = onbEngineRows().map((x) => `${x.kind}=${x.installed ? 1 : 0}/${x.label || ""}`).join(",");
     const modelSig = onbEngineRows().map((x) => {
       const info = onb.models[x.kind] || {};
@@ -8759,6 +8761,7 @@
       onb.copiedCli,
       onb.copiedDiag ? 1 : 0,
       onb.diagOpen ? 1 : 0,
+      onb.guideCli,
       onb.selectedKind,
       onb.selectedModel,
       onb.data ? [onb.data.current || "", onb.data.model || "", onb.data.scanned_at || ""].join("|") : "",
@@ -8947,6 +8950,9 @@
     const names = routerInstalled.map((c) => c.name).join(curLang() === "en" ? ", " : "、");
     const rows = clis.map((cli) => {
       const copied = onb.copiedCli === cli.id;
+      const desktopOnly = !cli.installed && !!cli.desktop_installed;
+      const hasCmd = !!cli.install_cmd;
+      const guideOpen = onb.guideCli === cli.id;
       let dotCls = "idle", statusTxt = tx("collie.onb.cliMissing", "未安装"), statusCls = "";
       if (cli.installed) {
         dotCls = "online";
@@ -8959,11 +8965,20 @@
       } else if (cli.installed) {
         // Detected bridge CLI (Cursor) that is not a RouterKind: static status only.
         right = `<span class="cli-state-ok">${esc(cli.version || tx("collie.onb.cliInstalled", "已安装"))}</span>`;
-      } else {
+      } else if (hasCmd) {
         right = `<button type="button" class="cli-copy-btn${copied ? " is-copied" : ""}" data-onb-copy-cli="${esc(cli.id)}">${copied ? esc(tx("collie.onb.copied", "✓ 已复制")) : esc(tx("collie.onb.copyInstall", "复制安装命令"))}</button>`;
+      } else {
+        // No verified one-line command for this row: expand a guidance panel
+        // with the official-site instruction instead of a dead copy button.
+        right = `<button type="button" class="cli-copy-btn cli-guide-btn" data-onb-guide-cli="${esc(cli.id)}" aria-expanded="${guideOpen ? "true" : "false"}" aria-controls="cli-guide-${esc(cli.id)}">${esc(tx("collie.onb.guideBtn", "查看安装指引"))}</button>`;
       }
+      const desktopHint = desktopOnly
+        ? `<span class="cli-desktop-hint">${esc(tx("collie.onb.desktopHint", "检测到已装桌面端，仍需安装 CLI"))}</span>` : "";
+      const guidePanel = (!cli.installed && !hasCmd && guideOpen)
+        ? `<div class="cli-guide" id="cli-guide-${esc(cli.id)}">${esc(tx("collie.onb.guideHint", "「{name}」暂无一键安装命令，请从其官方网站下载命令行版本并加入 PATH，安装完成后点下方「重新检测」。", { name: cli.name }))}</div>`
+        : "";
       return `
-        <div class="cli-row">
+        <div class="cli-row${desktopOnly ? " has-desktop-hint" : ""}">
           <div class="cli-left">
             <span class="dot sm ${dotCls}" aria-hidden="true"></span>
             <div class="cli-text">
@@ -8972,6 +8987,8 @@
                 <span class="cli-bin">${esc(cli.bin)}</span>
               </div>
               <span class="cli-status-txt ${statusCls}">${esc(statusTxt)}</span>
+              ${desktopHint}
+              ${guidePanel}
             </div>
           </div>
           ${right}
@@ -8987,7 +9004,7 @@
           <span class="onb-mark-wrap is-muted" aria-hidden="true">${ONB_MARK_SVG}</span>
           <div class="onb-head-copy">
             <h2 class="onb-title">${esc(found ? tx("collie.onb.foundTitle", "已找到可用 CLI 引擎") : tx("collie.onb.noneTitle", "未检测到可用的本机 CLI"))}</h2>
-            <p class="onb-sub">${esc(found ? tx("collie.onb.foundSub", "点右侧「直接启动」即可原地开聊，或点「去选引擎」挑选默认模型。") : tx("collie.onb.noneSub", "Collie 需要调用本机已安装的代理 CLI 来对话。装好任意一个并完成登录后，点下方重新检测即可。"))}</p>
+            <p class="onb-sub">${esc(found ? tx("collie.onb.foundSub", "点右侧「直接启动」即可原地开聊，或点「去选引擎」挑选默认模型。") : tx("collie.onb.noneSub", "Collie 通过命令行驱动 Agent：仅装桌面端 App（如 IDE 或桌面客户端）无法直接启动；请先安装任意一个 CLI，再点「重新检测」。"))}</p>
           </div>
         </div>
         <div class="cli-list" role="group" aria-label="${esc(tx("collie.onb.cliAria", "支持的本机 CLI 状态列表"))}">${rows}
@@ -9131,7 +9148,7 @@
     try {
       el = e.target && e.target.closest ? e.target.closest(
         "[data-onb-open-pop],[data-onb-select],[data-onb-model],[data-onb-launch],[data-onb-quick-launch],"
-        + "[data-onb-copy-cli],[data-onb-goto-pick],[data-onb-rescan],[data-onb-copy-diag],"
+        + "[data-onb-copy-cli],[data-onb-guide-cli],[data-onb-goto-pick],[data-onb-rescan],[data-onb-copy-diag],"
         + "[data-onb-switch-recover],[data-onb-retry]") : null;
     } catch { el = null; }
     if (!el || el.disabled) return;
@@ -9174,6 +9191,14 @@
       }
       if (el.hasAttribute("data-onb-retry")) { void onbRetryLaunch(); return; }
       if (el.hasAttribute("data-onb-rescan")) { void onbRescan(); return; }
+      if (el.hasAttribute("data-onb-guide-cli")) {
+        const id = el.getAttribute("data-onb-guide-cli") || "";
+        // Toggle the inline guidance panel for a row whose catalog entry has
+        // no one-line install command (graceful no-command rendering).
+        onb.guideCli = onb.guideCli === id ? "" : id;
+        try { renderSuper({ force: true }); } catch {}
+        return;
+      }
       if (el.hasAttribute("data-onb-copy-cli")) {
         const id = el.getAttribute("data-onb-copy-cli");
         const cli = onbCliById(id);

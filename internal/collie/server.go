@@ -55,6 +55,10 @@ type Server struct {
 	// POST /api/super/onboarding/detect (tests inject a deterministic value).
 	// Signature is (binName, resolvedPath) -> clipped version line.
 	onbVersionProbe func(bin, path string) string
+	// onbDesktopProbe overrides the read-only macOS desktop-app bundle probe
+	// used by the onboarding checklist (tests inject a deterministic result).
+	// Signature is (catalogID, serverHome) -> matching desktop bundle present.
+	onbDesktopProbe func(id, home string) bool
 }
 
 func (s *Server) markStarted(pane string) {
