@@ -11,16 +11,39 @@
     return VALID_PREFS.has(s) ? s : "auto";
   }
 
+  const ZH_LOCALE_RE = /^zh(?:[-_]|$)/i;
+
+  function isZhLocale(value) {
+    return ZH_LOCALE_RE.test(String(value ?? "").trim());
+  }
+
+  // Resolve the system language for "auto" mode.
+  // - Explicit argument (tests / external callers): deterministic contract —
+  //   a string is matched as one locale; an array is "zh" when ANY item matches.
+  // - No argument (real browser auto-detection): combine every available signal —
+  //   navigator.language, every entry of navigator.languages and
+  //   Intl.DateTimeFormat().resolvedOptions().locale. Any signal matching the
+  //   Chinese prefix wins, so a Chinese system with an English-first browser list
+  //   (e.g. ["en-US", "zh-CN"]) or a zh-Hans-CN Intl locale stays Chinese.
   function detectSystemLang(navLang) {
-    let raw = navLang;
-    if (raw === undefined) {
-      try {
-        raw = navigator.language || (Array.isArray(navigator.languages) ? navigator.languages[0] : "") || "";
-      } catch {
-        raw = "";
-      }
+    if (navLang !== undefined) {
+      if (Array.isArray(navLang)) return navLang.some(isZhLocale) ? "zh" : "en";
+      return isZhLocale(navLang) ? "zh" : "en";
     }
-    return /^zh(?:[-_]|$)/i.test(String(raw || "").trim()) ? "zh" : "en";
+    const signals = [];
+    try {
+      if (typeof navigator !== "undefined") {
+        if (navigator.language) signals.push(navigator.language);
+        if (Array.isArray(navigator.languages)) signals.push(...navigator.languages);
+      }
+    } catch {}
+    try {
+      if (typeof Intl !== "undefined" && Intl && typeof Intl.DateTimeFormat === "function") {
+        const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+        if (intlLocale) signals.push(intlLocale);
+      }
+    } catch {}
+    return signals.some(isZhLocale) ? "zh" : "en";
   }
 
   function readPref() {
