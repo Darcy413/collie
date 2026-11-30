@@ -14570,15 +14570,24 @@
   }
 
   // ── Inline note rename for added pals (name cell trigger + ⋯ menu) ──
-  function startPeerRename(pid) {
+  async function startPeerRename(pid) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
+    // Switching from the note cell: finalize its pending PATCH first so its
+    // 80ms blur commit cannot fire across the re-render and cascade-close the
+    // rename editor being opened. If the save failed and kept the note editor
+    // mounted, stay put for retry / Esc.
+    if (d.noteEditingId === pid) {
+      await commitPeerNote(pid, true);
+      if (d.noteEditingId === pid) return;
+    }
+    const cur = (d.data?.peers || []).find((x) => x.id === pid) || p;
     clearTimeout(d.renameBlurTimer);
     d.renameBlurTimer = 0;
     d.renamingPeerId = pid;
-    d.renameDraft = p.name || "";
+    d.renameDraft = cur.name || "";
     d.renameBusyId = "";
     patchPeerHeaderAndList();
     // The editor is parsed synchronously by innerHTML above; focus/select so
@@ -14658,15 +14667,24 @@
   }
 
   // ── Inline one-line note for added pals (faint subtext cell) ──
-  function startPeerNote(pid) {
+  async function startPeerNote(pid) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
+    // Switching from the name cell: finalize the pending rename PATCH first
+    // (the click just blurred the rename input and armed its 80ms commit) so
+    // the delayed commit cannot re-render over the note editor being opened.
+    // If the rename save failed and kept the name editor mounted, stay put.
+    if (d.renamingPeerId === pid) {
+      await commitPeerRename(pid, true);
+      if (d.renamingPeerId === pid) return;
+    }
+    const cur = (d.data?.peers || []).find((x) => x.id === pid) || p;
     clearTimeout(d.noteBlurTimer);
     d.noteBlurTimer = 0;
     d.noteEditingId = pid;
-    d.noteDraft = p.note || "";
+    d.noteDraft = cur.note || "";
     d.noteBusyId = "";
     patchPeerHeaderAndList();
     focusPeerEditorInput(`[data-peer-note-input="${pid}"]`);
@@ -14739,11 +14757,47 @@
   }
 
   // ── Pending approval card: staged name + note, submitted on Approve ──
+  // Fold any still-mounted pending name/note inputs into the staged draft and
+  // disarm their 80ms blur commits. Switching between the two cells must call
+  // this BEFORE the full-slot re-render: the click on the other cell blurs the
+  // open input and arms its delayed commit, while the re-render remounts the
+  // cell from its edit-start seed; the stale delayed commit would otherwise
+  // revert the typed value and its re-render would cascade-close the newly
+  // opened editor (real-browser acceptance regression on the fast click path).
+  function flushPendingStageInputs(pid) {
+    const d = intModalDraft;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    const stage = d.pendingDraft[pid] || { name: p?.name || "", note: p?.note || "" };
+    const slot = $("#peer-list-slot");
+    const nameInp = slot?.querySelector?.(`[data-peer-pending-name-input="${pid}"]`);
+    const noteInp = slot?.querySelector?.(`[data-peer-pending-note-input="${pid}"]`);
+    if (nameInp) {
+      const nv = String(nameInp.value ?? "").trim();
+      // Names are required: a blank mounted value keeps the seeded/staged name.
+      if (nv) stage.name = nv;
+    }
+    if (noteInp) stage.note = String(noteInp.value ?? "").trim();
+    d.pendingDraft[pid] = stage;
+    clearTimeout(d.pendingNameBlurTimer);
+    d.pendingNameBlurTimer = 0;
+    clearTimeout(d.pendingNoteBlurTimer);
+    d.pendingNoteBlurTimer = 0;
+    return stage;
+  }
+
   function startPendingNameEdit(pid) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p || p.status !== "pending_incoming") return;
+    // Switching from the note cell: flush its mounted value and close that
+    // cell so the re-render shows the staged note trigger instead of a
+    // remounted note editor seeded from its old draft with a pending timer.
+    if (d.pendingNoteEditingId === pid) {
+      flushPendingStageInputs(pid);
+      d.pendingNoteEditingId = "";
+      d.pendingNoteDraft = "";
+    }
     const stage = pendingStage(p);
     clearTimeout(d.pendingNameBlurTimer);
     d.pendingNameBlurTimer = 0;
@@ -14782,6 +14836,13 @@
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p || p.status !== "pending_incoming") return;
+    // Switching from the name cell: flush the mounted name into the stage and
+    // close the name cell before re-rendering (see flushPendingStageInputs).
+    if (d.pendingNameEditingId === pid) {
+      flushPendingStageInputs(pid);
+      d.pendingNameEditingId = "";
+      d.pendingNameDraft = "";
+    }
     const stage = pendingStage(p);
     clearTimeout(d.pendingNoteBlurTimer);
     d.pendingNoteBlurTimer = 0;
@@ -14817,21 +14878,7 @@
   // values into the stage, and disarm the blur timers.
   function collectPendingStage(pid) {
     const d = intModalDraft;
-    const p = (d.data?.peers || []).find((x) => x.id === pid);
-    const stage = d.pendingDraft[pid] || { name: p?.name || "", note: p?.note || "" };
-    const slot = $("#peer-list-slot");
-    const nameInp = slot?.querySelector?.(`[data-peer-pending-name-input="${pid}"]`);
-    const noteInp = slot?.querySelector?.(`[data-peer-pending-note-input="${pid}"]`);
-    if (nameInp) {
-      const nv = String(nameInp.value ?? "").trim();
-      if (nv) stage.name = nv;
-    }
-    if (noteInp) stage.note = String(noteInp.value ?? "").trim();
-    d.pendingDraft[pid] = stage;
-    clearTimeout(d.pendingNameBlurTimer);
-    d.pendingNameBlurTimer = 0;
-    clearTimeout(d.pendingNoteBlurTimer);
-    d.pendingNoteBlurTimer = 0;
+    const stage = flushPendingStageInputs(pid);
     d.pendingNameEditingId = "";
     d.pendingNameDraft = "";
     d.pendingNoteEditingId = "";

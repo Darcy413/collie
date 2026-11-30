@@ -11,9 +11,11 @@ import (
 // cards, the optional Collie card bio, and per-peer one-line notes on added
 // rows). It mirrors the v0.3.24 harness: the real web/app.js is booted in a
 // hand-rolled DOM/fetch VM with the new machine hooks exported, and scenarios
-// A-L exercise note save/clear/Esc/unchanged, bio save/clear-with-stale-
+// A-N exercise note save/clear/Esc/unchanged, bio save/clear-with-stale-
 // invite regression, staged pending rename+note approve payloads, the
-// collectPendingStage race read, Esc cancellation, and the blank-name guard.
+// collectPendingStage race read, Esc cancellation, the blank-name guard, and
+// the cross-cell editor-switch flush invariant (M: pending name -> note keeps
+// the typed name; N: added-row rename -> note awaits the rename PATCH first).
 // The same script also locks static markers in web/ and the regenerated
 // docs/demo/ bundle plus the bilingual i18n keys and CSS metric contract.
 // The script is self-contained and runs from the repository root via
@@ -63,6 +65,13 @@ const jsMarkers = [
   "function startPendingNoteEdit(pid)",
   "function commitPendingNoteEdit(pid, save)",
   "function collectPendingStage(pid)",
+  "function flushPendingStageInputs(pid)",
+  "if (d.pendingNoteEditingId === pid) {",
+  "if (d.pendingNameEditingId === pid) {",
+  "async function startPeerRename(pid)",
+  "async function startPeerNote(pid)",
+  "if (d.noteEditingId === pid) {",
+  "if (d.renamingPeerId === pid) {",
   "async function runPeerApprove(pid)",
   "function startPeerBioEdit()",
   "async function commitPeerBio(save)",
@@ -377,7 +386,7 @@ slot.querySelector = function (sel) {
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { openPeerModal, patchPeerHeaderAndList, patchPeerQRCard, startPeerNote, commitPeerNote, startPeerBioEdit, commitPeerBio, syncPeerBioDisplay, startPendingNameEdit, commitPendingNameEdit, startPendingNoteEdit, commitPendingNoteEdit, collectPendingStage, runPeerApprove, getDraft: () => intModalDraft };\n})();"
+  "  globalThis.__test = { openPeerModal, patchPeerHeaderAndList, patchPeerQRCard, startPeerNote, commitPeerNote, startPeerRename, commitPeerRename, startPeerBioEdit, commitPeerBio, syncPeerBioDisplay, startPendingNameEdit, commitPendingNameEdit, startPendingNoteEdit, commitPendingNoteEdit, collectPendingStage, flushPendingStageInputs, runPeerApprove, getDraft: () => intModalDraft };\n})();"
 );
 assert.ok(instrumented !== appSrc, "boot marker must be replaced");
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
@@ -390,6 +399,7 @@ const toastRecordsSince = (mark) => createdEls.slice(mark).filter((e) => e.datas
 const callsSince = (mark) => apiCalls.slice(mark);
 const findCall = (calls, url, method) => calls.find((c) => c.url === url && c.method === method);
 const noteInput = (pid) => slot.querySelector('[data-peer-note-input="' + pid + '"]');
+const renameInput = (pid) => slot.querySelector('[data-peer-rename-input="' + pid + '"]');
 const pendingNameInput = (pid) => slot.querySelector('[data-peer-pending-name-input="' + pid + '"]');
 const pendingNoteInput = (pid) => slot.querySelector('[data-peer-pending-note-input="' + pid + '"]');
 const bioTextEl = () => getEl("#peer-bio-text");
@@ -583,22 +593,18 @@ const bioInputEl = () => getEl("#peer-bio-input");
   assert.ok(slot.innerHTML.indexOf('data-peer-note="' + P_P1 + '"') >= 0, "approved peer renders as an added row with note cell");
   assert.ok(slot.innerHTML.indexOf("新的备注：值班中") >= 0, "approved row shows the staged note");
 
-  // ── Scenario J: the blur-race — editors still mounted at Approve click;
-  //    collectPendingStage reads the live inputs synchronously and folds them ──
+  // ── Scenario J: the blur-race — Approve clicked while the name editor is
+  //    still mounted (the 80ms blur commit has not fired); collectPendingStage
+  //    reads the live input synchronously and folds it into the stage ──
   T.startPendingNameEdit(P_P2);
   await tick(10);
-  T.startPendingNoteEdit(P_P2);
-  await tick(10);
-  assert.equal(T.getDraft().pendingNameEditingId, P_P2, "race: name editor still mounted");
-  assert.equal(T.getDraft().pendingNoteEditingId, P_P2, "race: note editor still mounted");
+  assert.equal(T.getDraft().pendingNameEditingId, P_P2, "race: name editor mounted");
   assert.ok(slot.innerHTML.indexOf('data-peer-pending-name-input="' + P_P2 + '"') >= 0, "race: name input in DOM");
-  assert.ok(slot.innerHTML.indexOf('data-peer-pending-note-input="' + P_P2 + '"') >= 0, "race: note input in DOM");
-  pendingNameInput(P_P2).value = "陈晨改名";
-  pendingNoteInput(P_P2).value = "  race 备注  ";
+  pendingNameInput(P_P2).value = "  陈晨改名  ";
   const stageJ = T.collectPendingStage(P_P2);
-  assert.deepEqual(stageJ, { name: "陈晨改名", note: "race 备注" }, "collect folds mounted inputs with trim");
-  assert.equal(T.getDraft().pendingNameEditingId, "", "collect disarms name editing flag");
-  assert.equal(T.getDraft().pendingNoteEditingId, "", "collect disarms note editing flag");
+  assert.deepEqual(stageJ, { name: "陈晨改名", note: "" }, "collect folds the mounted name with trim; seeded empty note stays");
+  assert.equal(T.getDraft().pendingNameEditingId, "", "collect clears the name editing flag");
+  assert.equal(T.getDraft().pendingNoteEditingId, "", "collect clears the note editing flag");
 
   const markJ = apiCalls.length;
   const toastMarkJ = createdEls.length;
@@ -607,7 +613,7 @@ const bioInputEl = () => getEl("#peer-bio-input");
   const callsJ = callsSince(markJ);
   const apprJ = findCall(callsJ, "/api/super/peers/" + P_P2 + "/approve", "POST");
   assert.ok(apprJ, "race approve issues POST");
-  assert.deepEqual(apprJ.body, { name: "陈晨改名", note: "race 备注" }, "race approve body uses synchronously collected input values");
+  assert.deepEqual(apprJ.body, { name: "陈晨改名", note: "" }, "race approve body uses the synchronously collected input value");
   const toastsJ = toastRecordsSince(toastMarkJ);
   assert.ok(toastsJ.some((t) => t.msg === "已通过「陈晨改名」的狗友申请"), "race approve toast: " + JSON.stringify(toastsJ));
 
@@ -644,6 +650,57 @@ const bioInputEl = () => getEl("#peer-bio-input");
   assert.equal(T.getDraft().pendingDraft[P_P4].name, "许知的边牧", "blank pending name keeps the seeded stage name");
   assert.equal(T.getDraft().pendingNameEditingId, "", "blank save exits the name editor");
   assert.ok(slot.innerHTML.indexOf('data-peer-pending-rename="' + P_P4 + '"') >= 0, "pending name trigger restored after blank save");
+
+  // ── Scenario M: cross-cell switch on a pending card must flush the outgoing
+  //    name editor synchronously. Real-browser acceptance found the fast click
+  //    path (edit name -> click the note line) reverted the name to the stale
+  //    edit-start seed and cascade-closed the note editor via the 80ms blur
+  //    timers + full-slot re-render. The switch now stages the mounted value,
+  //    closes the name cell, and the final Approve carries both edits. ──
+  const markM = apiCalls.length;
+  T.startPendingNameEdit(P_P4);
+  await tick(10);
+  pendingNameInput(P_P4).value = "切换保留的名字";
+  T.startPendingNoteEdit(P_P4);
+  assert.equal(T.getDraft().pendingDraft[P_P4].name, "切换保留的名字", "M: switching to the note cell flushes the mounted name into the stage");
+  assert.equal(T.getDraft().pendingNameEditingId, "", "M: the name cell closes on switch");
+  assert.equal(T.getDraft().pendingNoteEditingId, P_P4, "M: the note cell opens on switch");
+  assert.ok(slot.innerHTML.indexOf('data-peer-pending-rename="' + P_P4 + '"') >= 0, "M: name trigger rendered after switch");
+  assert.ok(slot.innerHTML.indexOf("切换保留的名字") >= 0, "M: re-render shows the switched staged name");
+  assert.ok(slot.innerHTML.indexOf('data-peer-pending-note-input="' + P_P4 + '"') >= 0, "M: note input mounted after switch");
+  pendingNoteInput(P_P4).value = "切换后写的备注";
+  await T.runPeerApprove(P_P4);
+  await tick(40);
+  const apprM = findCall(callsSince(markM), "/api/super/peers/" + P_P4 + "/approve", "POST");
+  assert.ok(apprM, "M: approve issues POST after the cross-switch");
+  assert.deepEqual(apprM.body, { name: "切换保留的名字", note: "切换后写的备注" }, "M: approve body carries both cross-switched edits");
+  assert.equal(mockPeers.find((x) => x.id === P_P4).status, "active", "M: P_P4 approved");
+
+  // ── Scenario N: added-row cross-switch (name editor -> note cell) finalizes
+  //    the rename PATCH before opening the note editor, so the delayed blur
+  //    commit cannot race the re-render. The reverse switch (note -> name) is
+  //    covered by the same await-commit guard in startPeerRename. ──
+  const markN = apiCalls.length;
+  await T.startPeerRename(P_E);
+  await tick(10);
+  assert.equal(T.getDraft().renamingPeerId, P_E, "N: row rename editor opens");
+  assert.ok(slot.innerHTML.indexOf('data-peer-rename-input="' + P_E + '"') >= 0, "N: row rename input mounted");
+  renameInput(P_E).value = "阿边改名";
+  await T.startPeerNote(P_E);
+  await tick(40);
+  assert.equal(T.getDraft().renamingPeerId, "", "N: rename session settled before note opens");
+  assert.equal(T.getDraft().noteEditingId, P_E, "N: note editor opens after the rename commit");
+  const patchNameN = findCall(callsSince(markN), "/api/super/peers/" + P_E, "PATCH");
+  assert.ok(patchNameN, "N: switching away from the name cell saves the rename via PATCH");
+  assert.deepEqual(patchNameN.body, { name: "阿边改名" }, "N: rename PATCH body carries the switched name");
+  noteInput(P_E).value = "改名后顺便写的备注";
+  await T.commitPeerNote(P_E, true);
+  await tick(30);
+  const patchNoteN = callsSince(markN).filter((c) => c.url === "/api/super/peers/" + P_E && c.method === "PATCH");
+  assert.equal(patchNoteN.length, 2, "N: exactly two PATCHes (rename then note)");
+  assert.deepEqual(patchNoteN[1].body, { note: "改名后顺便写的备注" }, "N: note PATCH body");
+  assert.ok(slot.innerHTML.indexOf("阿边改名") >= 0, "N: row shows the renamed name");
+  assert.ok(slot.innerHTML.indexOf("改名后顺便写的备注") >= 0, "N: row shows the new note");
 
   console.log("OK: v0.3.25 peer bio/note web contracts + VM state machines passed");
 })().catch((e) => { console.error("V0325_CONTRACT_FAIL", e && e.stack ? e.stack : e); process.exit(1); });
