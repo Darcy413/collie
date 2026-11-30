@@ -4746,16 +4746,21 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
   color: var(--code-link-cue-hover);
   transform: translateX(1.5px);
 }
-/* File path code links: hairline monochrome file/image glyph bound via Word Joiner so icon never orphans on wrap. */
+/* File path code links: hairline monochrome file/image glyph bound via Word Joiner and centered out-of-flow so icon never distorts flex baseline or orphans on wrap. */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link::before {
   content: "\2060";
   content: "\2060" / "";
-  display: inline;
-  padding-left: .94em;
-  margin-right: .28em;
+  position: absolute;
+  inset-inline-start: .4em;
+  inset-block: 0;
+  margin-block: auto;
+  display: block;
+  inline-size: .92em;
+  block-size: .92em;
+  pointer-events: none;
   background-color: var(--code-link-cue);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 1.75H4.25A1.25 1.25 0 0 0 3 3v10a1.25 1.25 0 0 0 1.25 1.25h7.5A1.25 1.25 0 0 0 13 13V5.25L9.5 1.75Z'/%3E%3Cpath d='M9.25 1.75V5.5H13'/%3E%3C/svg%3E") left 54% / .88em .88em no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 1.75H4.25A1.25 1.25 0 0 0 3 3v10a1.25 1.25 0 0 0 1.25 1.25h7.5A1.25 1.25 0 0 0 13 13V5.25L9.5 1.75Z'/%3E%3Cpath d='M9.25 1.75V5.5H13'/%3E%3C/svg%3E") left 54% / .88em .88em no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 1.75H4.25A1.25 1.25 0 0 0 3 3v10a1.25 1.25 0 0 0 1.25 1.25h7.5A1.25 1.25 0 0 0 13 13V5.25L9.5 1.75Z'/%3E%3Cpath d='M9.25 1.75V5.5H13'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 1.75H4.25A1.25 1.25 0 0 0 3 3v10a1.25 1.25 0 0 0 1.25 1.25h7.5A1.25 1.25 0 0 0 13 13V5.25L9.5 1.75Z'/%3E%3Cpath d='M9.25 1.75V5.5H13'/%3E%3C/svg%3E") center / contain no-repeat;
   transition: background-color .14s ease;
 }
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath.img-link > code.code-link::before {
@@ -4768,19 +4773,22 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
 /* Single-line compact file path chips: prevent long absolute paths from wrapping across lines. */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath.has-code-link {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   max-inline-size: 100%;
-  vertical-align: -.2em;
+  vertical-align: baseline;
 }
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link,
 .md-table th a.fpath > code.code-link,
 .md-table td a.fpath > code.code-link {
+  position: relative;
   display: block;
   max-inline-size: 100%;
   min-inline-size: 0;
-  line-height: 1.38;
+  padding-inline-start: 1.62em;
+  line-height: normal;
   white-space: nowrap;
   overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   overflow-wrap: normal;
   word-break: normal;
@@ -4789,24 +4797,15 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
 .md-table th a.fpath > code.code-link:is(.is-compact-path, .is-fref),
 .md-table td a.fpath > code.code-link:is(.is-compact-path, .is-fref) {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   text-overflow: clip;
-}
-:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link:is(.is-compact-path, .is-fref)::before {
-  display: block;
-  flex: none;
-  inline-size: .92em;
-  block-size: 1em;
-  padding-left: 0;
-  margin-right: .3em;
-  -webkit-mask-position: center;
-  mask-position: center;
 }
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link .fpath-dir {
   flex: 0 1 auto;
   min-inline-size: 0;
   max-inline-size: 30ch;
   overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-3);
@@ -4821,6 +4820,7 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
   flex: 0 1 auto;
   min-inline-size: 0;
   overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4831,12 +4831,13 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
   flex: 0 1 auto;
   min-inline-size: 0;
   overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) code.code-link.is-fref.is-compact-path .fref-path {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   text-overflow: clip;
 }
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) code.code-link.is-fref.is-compact-path:has(.fpath-dir) .fref-path {
@@ -11408,18 +11409,18 @@ li.md-step.is-done:not(:last-child)::before { background: var(--line-2); }
 /* 3) Inline Entity Pills (GitHub/GitLab PR/MR/Issue/Release + path/to/file.ext:line) */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.url.entity-pill {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: .32em;
   max-inline-size: 100%;
-  vertical-align: -.14em;
-  padding: .06em .42em .08em .34em;
+  vertical-align: baseline;
+  padding: .09em .42em .09em .36em;
   border: 0;
   border-radius: 5px;
   background: var(--code-link-bg);
   color: inherit;
   font-family: var(--mono);
-  font-size: .84em;
-  line-height: 1.38;
+  font-size: .86em;
+  line-height: normal;
   text-decoration: none;
   overflow-wrap: anywhere;
   transition: background-color .14s ease, color .14s ease;
@@ -11432,14 +11433,15 @@ li.md-step.is-done:not(:last-child)::before { background: var(--line-2); }
   background: var(--code-link-bg-active);
 }
 a.url.entity-pill .ep-ico {
-  inline-size: .96em;
-  block-size: .96em;
+  align-self: center;
+  inline-size: .92em;
+  block-size: .92em;
   flex: none;
   color: var(--code-link-cue);
   transition: color .14s ease;
 }
 a.url.entity-pill:is(:hover, :focus-visible) .ep-ico { color: var(--code-link-cue-hover); }
-a.url.entity-pill .ep-text { min-inline-size: 0; overflow-wrap: anywhere; }
+a.url.entity-pill .ep-text { align-self: baseline; min-inline-size: 0; overflow-wrap: anywhere; }
 a.url.entity-pill .ep-repo { color: var(--fg-2); }
 a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-numeric: tabular-nums; }
 .msg.user a.url.entity-pill .ep-repo { color: inherit; opacity: .78; }
