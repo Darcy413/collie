@@ -1709,6 +1709,11 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			if status == "idle" && s.herdr.idleButAsking(ctx, id) {
 				status = "blocked"
 			}
+			if s.sup != nil && (status == "idle" || status == "done" || status == "unknown") {
+				if ov, ok := s.sup.workerStatusOverrideForPane(id); ok {
+					status = ov.Status
+				}
+			}
 		} else if err != nil {
 			if _, e := s.herdr.Read(ctx, id, "visible", "text", 1); e != nil {
 				cancel()

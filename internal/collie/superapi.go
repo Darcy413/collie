@@ -169,6 +169,7 @@ func slimEndedWorkerView(cp *Worker) {
 	if cp.Ended || cp.Status == "gone" || cp.Status == "stopped" {
 		cp.Task = clipWorkerSummaryRunes(cp.Task, endedWorkerTaskMaxRunes)
 		cp.LastReport = clipWorkerSummaryRunes(cp.LastReport, endedWorkerLastReportMaxRunes)
+		cp.LastError = clipWorkerSummaryRunes(cp.LastError, endedWorkerLastReportMaxRunes)
 	}
 }
 
@@ -965,6 +966,13 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		body.Thread = wk.Thread
 	}
 	t := sp.ingestLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
+	sp.cancelWorkerRetryLocked(body.To)
+	if wk.Status == "retrying" || wk.Status == "error" {
+		wk.Status = "idle"
+		wk.LastError = ""
+		wk.RetryCount = 0
+		sp.changed()
+	}
 	sp.touchWorkerActivityLocked(body.To, time.Now(), true)
 	sp.mu.Unlock()
 	writeJSON(w, 202, map[string]any{"trigger": t.ID, "note": "queued; delivered when the worker is free"})
@@ -1086,6 +1094,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		sp.archiveWorkerSession(&wkCopy, subs, "stopped", now)
 	}
 	sp.mu.Lock()
+	sp.cancelWorkerRetryLocked(wk.Name)
 	wk.Ended, wk.Hibernating, wk.Status = true, false, "gone"
 	for _, th := range sp.st.Threads {
 		th.Subscribers = remove(th.Subscribers, wk.Name)

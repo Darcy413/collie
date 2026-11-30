@@ -524,7 +524,7 @@
     return req;
   }
   const STATUS_ZH = {
-    idle: "空闲", working: "工作中", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
+    idle: "空闲", working: "工作中", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", error: "出错", retrying: "重试中", unknown: "运行中", shell: "终端",
     asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败",
   };
   const STATUS_LABEL = new Proxy(STATUS_ZH, {
@@ -3027,9 +3027,30 @@
   };
   const paneOf = (name) => (name ? getAgentByName().get(name)?.pane_id : undefined);
   // A worker's status as the sidebar shows it (which knows when it waits on
-  // background work), else as Collie last saw it.
-  const workerStatus = (w) => (!w.ended && w.name && getAgentByName().get(w.name)?.status) || w.status;
-  const workerBusy = (w) => !w.ended && ["working", "starting", "waiting"].includes(workerStatus(w));
+  // background work), while never letting a raw "done"/"idle" herdr pane status
+  // mask an explicit "error" or "retrying" worker state.
+  const isErrorLikeStatus = (st) => st === "error" || st === "retrying";
+  const isSoftSettledStatus = (st) => !st || st === "idle" || st === "done" || st === "unknown";
+  function resolveEffectiveWorkerStatus(w, liveAgent) {
+    if (w?.ended) return (w.status === "failed" || w.status === "error") ? w.status : "gone";
+    const wSt = w?.status || "";
+    const aSt = liveAgent?.status || "";
+    if (isErrorLikeStatus(wSt) && isSoftSettledStatus(aSt)) return wSt;
+    return aSt || wSt || "unknown";
+  }
+  function effectiveAgentStatus(v) {
+    if (!v) return "";
+    if (!v.is_agent || v.name === ROUTER) return v.status || "";
+    const w = findWorkerForAgent(v);
+    if (w && !w.ended) return resolveEffectiveWorkerStatus(w, v);
+    return v.status || "";
+  }
+  function effectiveAgentLastError(v, supW = null) {
+    const w = supW || (v && v.is_agent && v.name !== ROUTER ? findWorkerForAgent(v) : null);
+    return String(v?.last_error || w?.last_error || "").trim();
+  }
+  const workerStatus = (w) => resolveEffectiveWorkerStatus(w, (!w?.ended && w?.name) ? getAgentByName().get(w.name) : null);
+  const workerBusy = (w) => !w.ended && ["working", "starting", "waiting", "retrying"].includes(workerStatus(w));
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
   // nothing, so until there's a title use the folder it works in.
@@ -3086,9 +3107,19 @@
     }
     const nameEl = a.querySelector(".name");
     if (nameEl) {
-      if (p.isCollieWorker) {
+      const stBadge = nameEl.querySelector(".item-st-badge");
+      if (!!stBadge !== !!p.hasStBadge) return false;
+      if (p.hasStBadge) {
         const nm = nameEl.querySelector(".nm");
         if (!nm) return false;
+        if (nm.textContent !== p.label) nm.textContent = p.label;
+        if (nm.title !== p.nmTitle) nm.title = p.nmTitle;
+        const wantBadgeCls = "item-st-badge is-" + p.status;
+        if (stBadge.className !== wantBadgeCls) stBadge.className = wantBadgeCls;
+        if (stBadge.textContent !== p.stBadgeText) stBadge.textContent = p.stBadgeText;
+      } else if (p.isCollieWorker) {
+        const nm = nameEl.querySelector(".nm");
+        if (!nm || !nameEl.querySelector(".by-collie")) return false;
         if (nm.textContent !== p.label) nm.textContent = p.label;
         if (nm.title !== p.nmTitle) nm.title = p.nmTitle;
       } else {
@@ -3098,16 +3129,17 @@
     }
     const subEl = a.querySelector(".sub");
     if (subEl) {
-      const wantSubCls = p.subHtml != null || p.sumText ? "sub item-sum" : "sub";
+      const wantSubCls = p.subCls || (p.subHtml != null || p.sumText ? "sub item-sum" : "sub");
       if (subEl.className !== wantSubCls) subEl.className = wantSubCls;
       if (p.subHtml != null) {
         if (subEl.innerHTML !== p.subHtml) subEl.innerHTML = p.subHtml;
       } else {
-        const wantSubText = p.sumText || p.sub;
+        const wantSubText = p.subText || p.sumText || p.sub;
         if (subEl.textContent !== wantSubText) subEl.textContent = wantSubText;
       }
-      if (p.sumFull) {
-        if (subEl.title !== p.sumFull) subEl.title = p.sumFull;
+      const wantSubTitle = p.subTitle || p.sumFull || "";
+      if (wantSubTitle) {
+        if (subEl.title !== wantSubTitle) subEl.title = wantSubTitle;
       } else if (subEl.hasAttribute?.("title")) {
         subEl.removeAttribute("title");
       }
@@ -3220,50 +3252,71 @@
     const hasAlias = !!(workerLbl && v.name && workerLbl !== v.name);
     const entries = isRealAgent ? (allEntries || chatEntries()) : null;
     const linked = isRealAgent ? ((workerThreadMap || computeWorkerThreadMap(null, entries)).get(v.name) || null) : null;
+    const effStatus = effectiveAgentStatus(v);
+    const lastErr = (effStatus === "error" || effStatus === "retrying") ? effectiveAgentLastError(v) : "";
+    const hasStBadge = effStatus === "error" || effStatus === "retrying";
+    const stBadgeText = hasStBadge ? (STATUS_LABEL[effStatus] || effStatus) : "";
     const sum = isRealAgent ? agentTaskSummary(v, findWorkerForAgent(v), linked, entries) : null;
     const sumText = sum && sum.short && sum.short !== label ? sum.short : "";
     const sumFull = sumText ? (sum.full || sumText) : "";
     const nameTip = hasAlias ? `${label} (${v.name})` : label;
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
-    const cardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
+    const baseCardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
+    const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : baseCardTitle;
     // Plan A (#t16992): unified 工作中 herd carries a restrained three-state
     // cue. Blocked rows get the amber micro-bar + 等你确认 cue and are pinned
     // by the list builder; finished rows split into 刚完工未读 (solid dot +
-    // halo + cue) and 已读完工 (muted glyph + hollow ring). Read state is a
-    // persisted per-pane completion signature (see herdStateOf/markHerdSeen).
+    // halo + cue) and 已读完工 (muted glyph + hollow ring). Explicit error /
+    // retrying states always override done/idle cues.
     const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
-    let dotCls = `dot ${v.status || ""}`;
-    let statusTitle = STATUS_LABEL[v.status] || v.status;
+    let dotCls = `dot ${effStatus || ""}`;
+    let statusTitle = lastErr ? `${STATUS_LABEL[effStatus] || effStatus}：${lastErr}` : (STATUS_LABEL[effStatus] || effStatus);
     let subHtml = null; // when set, the .sub line renders this rich inner HTML
-    if (herd === "blocked") {
+    let subCls = sumText ? "sub item-sum" : "sub";
+    let subText = sumText || sub;
+    let subTitle = sumFull || "";
+    if (effStatus === "error" || effStatus === "retrying") {
+      if (lastErr) {
+        subCls = effStatus === "error" ? "sub is-err-danger" : "sub is-err";
+        subText = lastErr;
+        subTitle = lastErr;
+      }
+    } else if (herd === "blocked") {
       statusTitle = tx("side.herdBlockedCue", "等你确认");
       const cue = esc(tx("side.herdBlockedCue", "等你确认"));
       const rest = esc((sumText || sub).replace(/^等待确认[：:]\s*/, ""));
       subHtml = `<span class="sub-attn">${cue}</span> · ${rest}`;
+      subCls = "sub item-sum";
     } else if (herd === "unread") {
       dotCls = "dot unread-done";
       statusTitle = tx("side.herdDoneUnreadTip", "刚完工未读");
       const cue = esc(tx("side.herdDoneUnreadCue", "刚完工"));
       subHtml = `<span class="sub-done-cue">${cue}</span> · ${esc(sumText || sub)}`;
+      subCls = "sub item-sum";
     } else if (herd === "read-done") {
       dotCls = "dot read-done";
       statusTitle = tx("side.herdReadDoneTip", "已完成 · 已读");
     }
     const line2Html = subHtml != null
-      ? `<div class="sub item-sum"${sumFull ? ` title="${esc(sumFull)}"` : ""}>${subHtml}</div>`
-      : sumText
-        ? `<div class="sub item-sum" title="${esc(sumFull)}">${esc(sumText)}</div>`
-        : `<div class="sub">${esc(sub)}</div>`;
-    const itemCls = `item${sumText ? " has-sum" : ""}${linked ? " has-th" : ""}${herdCls}`;
+      ? `<div class="${subCls}"${subTitle ? ` title="${esc(subTitle)}"` : ""}>${subHtml}</div>`
+      : subTitle
+        ? `<div class="${subCls}" title="${esc(subTitle)}">${esc(subText)}</div>`
+        : `<div class="${subCls}">${esc(subText)}</div>`;
+    const itemCls = `item${sumText || lastErr ? " has-sum" : ""}${linked ? " has-th" : ""}${herdCls}`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";
+    const nameInner = hasStBadge
+      ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="item-st-badge is-${esc(effStatus)}">${esc(stBadgeText)}</span>`
+      : isCollieWorker
+        ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="by-collie">${esc(tx("side.byCollie", "Collie 派出"))}</span>`
+        : esc(label);
     const card = `<a class="${itemCls}" href="${href}"${workerAttr}${paneAttr} title="${esc(cardTitle)}">
       <span class="glyph">${glyph(v)}</span>
-      <span class="body"><div class="name">${isCollieWorker ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="by-collie">${esc(tx("side.byCollie", "Collie 派出"))}</span>` : esc(label)}</div>${line2Html}</span>
-      <span class="${dotCls}" title="${esc(statusTitle)}"></span></a>`;
+      <span class="body"><div class="name">${nameInner}</div>${line2Html}</span>
+      <span class="${dotCls}" title="${esc(statusTitle)}" aria-hidden="true"></span></a>`;
     const thTip = linked ? (linked.title ? tx("side.openLinkedThread", "打开关联话题：{title}", { title: linked.title }) : tx("side.openLinkedThreadDefault", "打开关联话题抽屉")) : "";
     const thAria = linked ? (linked.title ? tx("side.openLinkedThreadAria", "打开 {label} 关联的话题抽屉：{title}", { label, title: linked.title }) : tx("side.openLinkedThreadAriaDefault", "打开 {label} 关联的话题抽屉", { label })) : "";
     const html = !linked
@@ -3277,8 +3330,9 @@
         itemCls, href, cardTitle,
         sideWorker: isCollieWorker ? v.name : "",
         paneId: v.pane_id || "",
-        isCollieWorker, label, nmTitle, sub, sumText, sumFull,
-        status: v.status || "", statusTitle,
+        isCollieWorker, hasStBadge, stBadgeText, label, nmTitle, sub, sumText, sumFull,
+        subCls, subText, subTitle,
+        status: effStatus || "", statusTitle,
         dotCls, subHtml,
         linked, thTip, thAria,
       },
@@ -3347,14 +3401,17 @@
     return "p:" + (v?.pane_id || v?.name || "");
   }
   function herdSigOf(v) {
-    return `${v?.status || ""}@${liveCreatedMs(v)}`;
+    return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
   }
   // "" for rows that never get a herd state (shells / router); otherwise one of
-  // blocked | running | unread | read-done.
+  // error | retrying | blocked | running | unread | read-done.
   function herdStateOf(v) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
-    if (v.status === "blocked") return "blocked";
-    if (v.status === "done") {
+    const st = effectiveAgentStatus(v);
+    if (st === "error") return "error";
+    if (st === "retrying") return "retrying";
+    if (st === "blocked") return "blocked";
+    if (st === "done") {
       return herdSeenMap()[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
     }
     return "running";
@@ -3499,7 +3556,7 @@
     sideRenderedOnce = true;
     const allEntries = chatEntries();
     const wtMap = computeWorkerThreadMap(null, allEntries);
-    const blocked = state.agents.filter((a) => a.status === "blocked").sort(compareLiveSession);
+    const blocked = state.agents.filter((a) => effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
     // Plan A: the separate #attention section is gone; blocked rows are pinned
     // to the top of #live-list inside renderSessions() (same stable order).
 
@@ -5545,7 +5602,7 @@
   }
   // @@MSG_GROUP_BOUNDARY_END@@
   const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
-  const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked"].includes(w.status);
+  const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked", "retrying"].includes(workerStatus(w));
   const META_PAREN_TOKEN_RE = /^(?:claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi|shell|hub|local|mac|macbook|devbox|linux|darwin|amd64|arm64|worker|agent|main|worktree|v?\d+(?:\.\d+)*|#t\d+|t\d+)$/i;
   function isMetaParen(inner) {
     const parts = String(inner || "").split(/[\s·•\/,|｜\-—–+]+/).filter(Boolean);
@@ -6747,6 +6804,7 @@
       h = fnvHashStr(h, w.name || "");
       h = fnvHashStr(h, w.label || "");
       h = fnvHashStr(h, w.status || "");
+      h = fnvHashStr(h, w.last_error || "");
       h = fnvHashStr(h, w.pane_id || "");
       h = fnvHashStr(h, w.thread || "");
       h = fnvHashStr(h, w.created_at || "");
@@ -6759,6 +6817,7 @@
       h = fnvHashStr(h, a.name || "");
       h = fnvHashStr(h, a.label || "");
       h = fnvHashStr(h, a.status || "");
+      h = fnvHashStr(h, a.last_error || "");
       h = fnvHashStr(h, a.pane_id || "");
       h = fnvHashStr(h, a.kind || "");
       h = fnvHashStr(h, a.topic || "");
@@ -6786,7 +6845,8 @@
     for (let i = 0; i < workers.length; i++) {
       const w = workers[i];
       if (!w) continue;
-      const flags = (workerBusy(w) ? 1 : 0) | (!w.ended && workerStatus(w) === "blocked" ? 2 : 0) | (w.ended ? 4 : 0);
+      const stW = workerStatus(w);
+      const flags = (workerBusy(w) ? 1 : 0) | (!w.ended && stW === "blocked" ? 2 : 0) | (w.ended ? 4 : 0) | (!w.ended && stW === "error" ? 8 : 0) | (!w.ended && stW === "retrying" ? 16 : 0);
       h = fnvHashStr(h, w.name || "");
       h = fnvHashStr(h, w.label || "");
       h = fnvHashStr(h, w.pane_id || "");
@@ -9004,18 +9064,21 @@
       const kindLbl = KIND_LABEL[w.kind] || w.kind;
       const status = workerStatus(w);
       const stLbl = STATUS_LABEL[status] || "";
+      const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(getAgentByName().get(w.name), w) : "";
       const metaTip = [w.name, kindLbl, stLbl].filter(Boolean).join(" · ");
       const goal = w.task ? extractGoalFromTask(w.task).goal : "";
-      const tip = goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip;
+      const tipBase = goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip;
+      const tip = lastErr ? `${metaTip} — ${lastErr}` : tipBase;
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : "";
       const sig = `${w.name}|${href}|${disp}|${kindLbl}|${status}|${tip}`;
       return { name: w.name, href, disp, kindLbl, status, tip, sig };
     });
     const crewSig = items.map((x) => x.sig).join("\n");
+    const chipCls = (st) => `chip${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
     if (!canPatchSuperDom(crew)) {
       const prevCrew = crew._html ?? crew.innerHTML;
       const crewHTML = items.map((x) =>
-        `<a class="chip${x.status === "blocked" ? " is-blocked" : ""}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`
+        `<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`
       ).join("");
       const crewWillChange = crewHTML !== prevCrew;
       if (crewWillChange && onBeforeMutate) onBeforeMutate();
@@ -9032,7 +9095,7 @@
       while (crew.firstChild) crew.removeChild(crew.firstChild);
       const frag = document.createDocumentFragment();
       for (const x of items) {
-        const el = parseSuperNode(`<a class="chip${x.status === "blocked" ? " is-blocked" : ""}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
+        const el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
         if (!el) continue;
         el._workerStatus = x.status;
         el._chipSig = x.sig;
@@ -9108,6 +9171,8 @@
           const kindEl = el.querySelector?.(".k");
           if (kindEl && kindEl.textContent !== x.kindLbl) kindEl.textContent = x.kindLbl;
           el.classList?.toggle("is-blocked", x.status === "blocked");
+          el.classList?.toggle("is-error", x.status === "error");
+          el.classList?.toggle("is-retrying", x.status === "retrying");
           if (x.status === "blocked" && prevStatus && prevStatus !== "blocked" && !document.hidden && !prefersReducedMotion()) {
             el.classList?.remove("ping-blocked");
             void el.offsetWidth;
@@ -9122,7 +9187,7 @@
           el._chipSig = x.sig;
         }
       } else {
-        el = parseSuperNode(`<a class="chip${x.status === "blocked" ? " is-blocked" : ""}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
+        el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
         if (!el) continue;
         el._workerStatus = x.status;
         el._chipSig = x.sig;
@@ -10477,10 +10542,13 @@
             const tag = evTagName === "a" ? `a href="${evHref}"${evTitle ? ` title="${evTitle}"` : ""}`
               : evTagName === "button" ? `button type="button" title="${evTitle}"` : "div";
             const w = e.tone === "spawn" ? (workerByNameMap.get(e.ref) || null) : null;
+            const wSt = w ? workerStatus(w) : "";
             const busyW = w && workerBusy(w);
-            const stuck = w && !w.ended && w.status === "blocked";
-            const tone = e.tone === "blocked" ? "blocked" : e.tone === "done" ? "done" : e.tone === "spawn" ? (busyW ? "running" : stuck ? "blocked" : "unknown") : e.tone === "error" ? "failed" : "unknown";
-            const wstate = w ? (w.ended ? tx("st.ended", "已结束") : busyW ? tx("collie.evStillRunning", "还在跑") : stuck ? tx("st.blocked", "等你确认") : "") : "";
+            const stuck = w && !w.ended && wSt === "blocked";
+            const erroredW = w && !w.ended && wSt === "error";
+            const retryingW = w && !w.ended && wSt === "retrying";
+            const tone = e.tone === "blocked" ? "blocked" : e.tone === "done" ? "done" : e.tone === "spawn" ? (retryingW ? "retrying" : busyW ? "running" : stuck ? "blocked" : erroredW ? "error" : "unknown") : e.tone === "error" ? "error" : "unknown";
+            const wstate = w ? (w.ended ? (w.status === "error" || w.status === "failed" ? tx("st.error", "出错") : tx("st.ended", "已结束")) : retryingW ? tx("st.retrying", "重试中") : busyW ? tx("collie.evStillRunning", "还在跑") : stuck ? tx("st.blocked", "等你确认") : erroredW ? tx("st.error", "出错") : "") : "";
             const whenStr = hhmm(at || e.at);
             const cls = `event${e.tone === "error" ? " error" : ""}${isPeerReq ? " is-peer-req" : ""}`;
             const evDisplayText = locEv(e.text);
@@ -18516,7 +18584,8 @@
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : `#/w/${encodeURIComponent(w.name)}`;
       const st = workerStatus(w);
       const disp = workerDisplayName(w);
-      const tip = [w.name, KIND_LABEL[w.kind] || w.kind, STATUS_LABEL[st] || st].filter(Boolean).join(" · ");
+      const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(getAgentByName().get(w.name), w) : "";
+      const tip = [w.name, KIND_LABEL[w.kind] || w.kind, STATUS_LABEL[st] || st, lastErr].filter(Boolean).join(" · ");
       return `<a href="${href}" data-open-worker="${esc(w.name)}"${pane ? ` data-pane-id="${esc(pane)}"` : ""}${past ? ` data-hist-id="${esc(past.id)}"` : ""} title="${esc(tip)}"><span class="dot ${esc(st)}"></span>${esc(disp)}</a>`;
     }).join("")}</span>`;
   }
@@ -21058,7 +21127,7 @@
   let extAll = store.get("extAll", false);
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const EXT_STATE = new Proxy(EXT_STATE_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("ext.st." + p, t[p]) : t[p]; } });
-  const LIVE_BUSY_STATUS = new Set(["working", "waiting", "starting"]);
+  const LIVE_BUSY_STATUS = new Set(["working", "waiting", "starting", "retrying"]);
   const LIVE_KEY_COLLATOR = typeof Intl !== "undefined" && Intl.Collator
     ? new Intl.Collator("en", { numeric: true })
     : null;
@@ -21123,11 +21192,11 @@
     // Plan A: blocked / needs-confirmation panes are pinned to the very top of
     // 工作中 (among themselves they keep compareLiveSession creation order);
     // every other row keeps the hard-won stable slot order below.
-    const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && a.status === "blocked").sort(compareLiveSession);
-    const panes = state.agents.filter((a) => a.name !== ROUTER && a.status !== "blocked");
+    const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
+    const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked");
     const live = [...panes, ...ext.filter(going)].sort(compareLiveSession);
     const blockedCount = blockedPanes.length;
-    const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.status)).length;
+    const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.pane_id ? effectiveAgentStatus(s) : s.status)).length;
     let liveCountText = !live.length
       ? ""
       : busy === live.length
@@ -21190,7 +21259,7 @@
     const railLiveEl = $("#rail-live");
     const railSepEl = $("#rail-live-sep");
     if (railLiveEl) {
-      const blockedAgents = state.agents.filter((a) => a.name !== ROUTER && a.status === "blocked");
+      const blockedAgents = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked");
       const railItems = [...blockedAgents, ...live].sort(compareLiveSession).slice(0, 10);
       if (railSepEl) railSepEl.hidden = railItems.length === 0;
       const monoOf = (str) => {
@@ -21202,10 +21271,11 @@
         if (s.pane_id) {
           const lbl = title(s);
           const isW = isCollieOwned(s) && s.name !== ROUTER;
-          const st = s.status || "idle";
+          const st = effectiveAgentStatus(s) || "idle";
           const stTxt = STATUS_LABEL[st] || st;
-          const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}`;
-          const cls = `sr-agent${st === "blocked" ? " is-blocked" : ""}`;
+          const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(s) : "";
+          const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${lastErr ? `：${lastErr}` : ""}`;
+          const cls = `sr-agent${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
           const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
           return { key: "rp:" + s.pane_id, sig: html, html };
         }
@@ -22717,8 +22787,11 @@
     $("#d-worker").hidden = !role;
     $("#d-worker").textContent = role;
     const st = $("#d-status");
-    st.className = "status " + v.status;
-    st.innerHTML = `<span class="dot ${esc(v.status)}"></span>${esc(STATUS_LABEL[v.status] || v.status)}`;
+    const stVal = effectiveAgentStatus(v);
+    const stErr = (stVal === "error" || stVal === "retrying") ? effectiveAgentLastError(v) : "";
+    st.className = "status " + stVal;
+    st.title = stErr;
+    st.innerHTML = `<span class="dot ${esc(stVal)}" aria-hidden="true"></span>${esc(STATUS_LABEL[stVal] || stVal)}`;
     // With more than one computer, say which one it runs on; its own home
     // folder shortens to ~ (big Linux boxes keep homes outside /home).
     const ms = state.machines || [];
@@ -30842,8 +30915,8 @@
   const THREAD_IGNORED_WORKERS = new Set(["", ROUTER, "you", "You", "你", "Collie", "collie", "定时", "Timer", "system", "router"]);
   function threadWorkerRank(status, ended) {
     if (ended || status === "gone" || status === "failed") return 4;
-    if (status === "blocked") return 0;
-    if (status === "working" || status === "starting") return 1;
+    if (status === "blocked" || status === "error") return 0;
+    if (status === "working" || status === "starting" || status === "retrying") return 1;
     if (status === "waiting") return 2;
     return 3;
   }
@@ -31040,8 +31113,9 @@
       const live = liveAgentByName.get(name) || null;
       const ended = w ? !!w.ended : !live;
       const status = ended
-        ? (w?.status === "failed" ? "failed" : "gone")
-        : (live?.status || w?.status || "unknown");
+        ? ((w?.status === "failed" || w?.status === "error") ? w.status : "gone")
+        : resolveEffectiveWorkerStatus(w, live);
+      const lastError = (status === "error" || status === "retrying") ? effectiveAgentLastError(live, w) : "";
       const pane = !ended ? (live?.pane_id || w?.pane_id || "") : "";
       const past = !pane ? (workerHist(name, w?.created_at || 0) || histByName.get(name)?.[0]?.h || null) : null;
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
@@ -31058,6 +31132,7 @@
         label: cleanLabel(w?.label || live?.label || ""),
         task: w?.task || "",
         status,
+        last_error: lastError,
         ended,
         kind,
         pane,
@@ -31136,7 +31211,7 @@
       tdHeadEl?.classList?.toggle("has-workers", false);
       return;
     }
-    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.ended ? 1 : 0, w.href, w.kind]));
+    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.last_error || "", w.ended ? 1 : 0, w.href, w.kind]));
     if (!force && sig === tdWorkersSig && !tdWorkersEl.hidden) {
       tdHeadEl?.classList?.toggle("has-workers", true);
       return;
@@ -31150,8 +31225,8 @@
       const kindLabel = KIND_LABEL[w.kind] || w.kind || "";
       const metaTip = [w.name, kindLabel, stLabel].filter(Boolean).join(" · ");
       const goal = w.task ? extractGoalFromTask(w.task).goal : "";
-      const tip = goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip;
-      const cls = `td-worker${w.ended ? " is-ended" : ""}${w.href ? "" : " is-static"}`;
+      const tip = w.last_error ? `${metaTip} — ${w.last_error}` : (goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip);
+      const cls = `td-worker${w.ended ? " is-ended" : ""}${w.href ? "" : " is-static"}${w.status === "error" ? " is-error" : w.status === "retrying" ? " is-retrying" : ""}`;
       const inner = `<span class="dot ${esc(w.status)}" aria-hidden="true"></span><span class="td-worker-name">${esc(disp)}</span>`;
       if (w.href) {
         const act = w.isHist ? tx("drawer.workerViewRecord", "查看记录") : tx("drawer.workerOpenTerm", "打开终端");
@@ -32870,7 +32945,7 @@
     if (!wdLiveEl) return;
     wdPendingLive = null;
     const cachedLive = id ? wdLiveCache.get(id) : null;
-    const liveStatus = liveAgent?.status || supW?.status || "";
+    const liveStatus = resolveEffectiveWorkerStatus(supW, liveAgent);
     if (liveStatus === "working") {
       // Reserve the exact 35px bottom execution strip on Frame 0 (including mobile offscreen
       // .is-sheet-prep with 0 forced reflows) so #wd-thread never jumps up when SSE live arrives.
@@ -32919,7 +32994,7 @@
     wdPendingLive = null;
     if (activeWorkerKey && wdPaneId && curWdMode() === "chat") drawWdLive(next);
   }
-  function handleWdLiveEnded(fallbackTitle = "") {
+  function handleWdLiveEnded(fallbackTitle = "", endedStatus = "") {
     if (!activeWorkerKey) return false;
     const endedPane = wdPaneId || wdLastLivePaneId;
     clearWdLive(endedPane);
@@ -32930,7 +33005,11 @@
     wdLastLiveTitle = "";
     wdLastLivePaneId = "";
     closeWorkerDrawer();
-    toast(tx("worker.doneToast", "{title} 已完成", { title: doneTitle }));
+    if (endedStatus === "error" || endedStatus === "failed") {
+      toast(tx("worker.errorToast", "{title} 已出错", { title: doneTitle }));
+    } else {
+      toast(tx("worker.doneToast", "{title} 已完成", { title: doneTitle }));
+    }
     return true;
   }
   function drawWdLive(l) {
@@ -33032,7 +33111,8 @@
     if (livePaneId && livePaneId !== wdPaneId) wdPaneId = livePaneId;
     if (past?.id) wdHistId = past.id;
     const kind = liveAgent?.kind || supW?.kind || past?.kind || "";
-    const status = liveAgent?.status || (supW?.ended ? (supW.status === "failed" ? "failed" : "gone") : supW?.status) || "gone";
+    const status = resolveEffectiveWorkerStatus(supW, liveAgent) || "gone";
+    const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(liveAgent, supW) : "";
     const isLive = !!liveAgent;
     const workerLbl = (liveAgent ? agentLabelOf(liveAgent) : "") || workerLabelOf(supW);
     const dispTitle = workerLbl || name || wdTaskTitle || (liveAgent ? title(liveAgent) : tx("worker.defaultTitle", "进行中任务"));
@@ -33044,7 +33124,7 @@
       clearWdLive(wdPaneId || wdLastLivePaneId);
       if (wdGoneEl) wdGoneEl.hidden = true;
       if (wdWasLive) {
-        handleWdLiveEnded(dispTitle);
+        handleWdLiveEnded(dispTitle, status);
         return;
       }
     }
@@ -33069,10 +33149,11 @@
     if (wdStatusEl) {
       const wantCls = "status " + status;
       if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
+      if (wdStatusEl.title !== lastErr) wdStatusEl.title = lastErr;
       const stLabel = isLive
         ? (STATUS_LABEL[status] || status)
-        : (status === "failed" ? tx("st.execFailed", "执行失败") : tx("st.ended", "已结束"));
-      setHTML(wdStatusEl, `<span class="dot ${esc(status)}"></span>${esc(stLabel)}`);
+        : (status === "failed" ? tx("st.execFailed", "执行失败") : status === "error" ? tx("st.error", "出错") : tx("st.ended", "已结束"));
+      setHTML(wdStatusEl, `<span class="dot ${esc(status)}" aria-hidden="true"></span>${esc(stLabel)}`);
     }
     const rawCwd = liveAgent?.cwd || supW?.cwd || past?.cwd || "";
     const mach = liveAgent?.machine ?? supW?.machine ?? past?.machine ?? "";
@@ -34168,8 +34249,10 @@
   let _mdCurWorkerCandidates = null;
   function workerLinkStatus(w, a) {
     if (w) {
-      if (w.ended) return "ended";
+      if (w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
       const st = workerStatus(w) || w.status || "";
+      if (st === "error") return "error";
+      if (st === "retrying") return "retrying";
       if (st === "blocked") return "blocked";
       if (st === "working" || st === "starting" || st === "running") return "working";
       if (st === "waiting") return "waiting";
@@ -34177,7 +34260,9 @@
       return "idle";
     }
     if (a) {
-      const st = a.status || "";
+      const st = effectiveAgentStatus(a) || "";
+      if (st === "error") return "error";
+      if (st === "retrying") return "retrying";
       if (st === "blocked") return "blocked";
       if (st === "working" || st === "starting" || st === "running") return "working";
       if (st === "waiting") return "waiting";

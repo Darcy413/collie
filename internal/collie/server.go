@@ -352,6 +352,7 @@ type AgentView struct {
 	Label          string     `json:"label,omitempty"`
 	Kind           string     `json:"kind"`
 	Status         string     `json:"status"`
+	LastError      string     `json:"last_error,omitempty"`
 	Cwd            string     `json:"cwd"`
 	Title          string     `json:"title"`
 	Topic          string     `json:"topic,omitempty"`   // the session's own title
@@ -410,9 +411,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
 	var workerLabelByPane, workerLabelByName map[string]string
 	var workerCreatedByPane, workerCreatedByName map[string]time.Time
+	var workerErrByPane, workerErrByName map[string]workerStatusOverlay
 	if s.sup != nil {
 		workerLabelByPane, workerLabelByName = s.sup.workerLabels()
 		workerCreatedByPane, workerCreatedByName = s.sup.workerCreatedAt()
+		workerErrByPane, workerErrByName = s.sup.workerStatusOverrides()
 	}
 	pollNow := time.Now()
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
@@ -469,6 +472,13 @@ func (s *Server) state(ctx context.Context) PaneState {
 		}
 		if v.IsAgent && s.waiting(p.ID, v.Status) {
 			v.Status = "waiting"
+		}
+		if v.IsAgent && v.Name != routerName && (v.Status == "idle" || v.Status == "done" || v.Status == "unknown") {
+			if ov, ok := workerErrByPane[p.ID]; ok {
+				v.Status, v.LastError = ov.Status, ov.LastError
+			} else if ov, ok := workerErrByName[v.Name]; ok {
+				v.Status, v.LastError = ov.Status, ov.LastError
+			}
 		}
 		if v.IsAgent {
 			st.Agents = append(st.Agents, v)
@@ -765,6 +775,7 @@ func (s *Server) promptAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.sup != nil {
 		s.sup.touchPaneActivity(target)
+		s.sup.noteWorkerPrompted(target)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

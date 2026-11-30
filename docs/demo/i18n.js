@@ -198,6 +198,8 @@
       "st.waiting": "在等后台任务",
       "st.blocked": "等你确认",
       "st.done": "已完成",
+      "st.error": "出错",
+      "st.retrying": "重试中",
       "st.unknown": "运行中",
       "st.shell": "终端",
       "st.asleep": "休眠中",
@@ -718,6 +720,7 @@
       "worker.collapseInputTitle": "收起输入框",
       "worker.taskFallback": "任务",
       "worker.doneToast": "{title} 已完成",
+      "worker.errorToast": "{title} 已出错",
       "worker.endedNoHist": "该任务已结束，暂无可读取的历史会话记录。",
       "worker.noMsgs": "这个任务会话没有消息记录。",
       "worker.histUnavailable": "暂时读不到历史记录",
@@ -2121,6 +2124,8 @@
       "st.waiting": "Waiting",
       "st.blocked": "Needs input",
       "st.done": "Done",
+      "st.error": "Error",
+      "st.retrying": "Retrying",
       "st.unknown": "Running",
       "st.shell": "Shell",
       "st.asleep": "Asleep",
@@ -2642,6 +2647,7 @@
       "worker.collapseInputTitle": "Hide composer",
       "worker.taskFallback": "Task",
       "worker.doneToast": "{title} finished",
+      "worker.errorToast": "{title} errored",
       "worker.endedNoHist": "This task ended with no readable transcript.",
       "worker.noMsgs": "No messages in this task session.",
       "worker.histUnavailable": "Transcript unavailable right now",
@@ -4061,6 +4067,12 @@
     }
     if ((m = raw.match(/^([^\s]+)\s+回报[：:]\s*([\s\S]+)$/))) {
       return `${m[1]} reported: ${m[2]}`;
+    }
+    if ((m = raw.match(/^([^\s]+)\s+出错了（已自动重试\s*(\d+)\s*次）[：:]\s*([\s\S]+)$/))) {
+      return `${m[1]} errored (after ${m[2]} auto-retries): ${m[3]}`;
+    }
+    if ((m = raw.match(/^([^\s]+)\s+出错了[：:]\s*([\s\S]+)$/))) {
+      return `${m[1]} errored: ${m[2]}`;
     }
     return raw.replace(/\[(?:好友边牧|好?狗友)来信\s*·/g, "[Pal mail ·");
   }

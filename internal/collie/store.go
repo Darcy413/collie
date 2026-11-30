@@ -54,8 +54,10 @@ type Worker struct {
 	// Run is the model and effort it was launched with, settings' defaults
 	// applied; "" is the agent's own default. Nil for workers from before.
 	Run        *[2]string `json:"run,omitempty"`
-	Status     string     `json:"status"` // starting | working | idle | done | blocked | unknown | gone | failed
+	Status     string     `json:"status"` // starting | working | idle | done | blocked | error | retrying | unknown | gone | failed
 	Note       string     `json:"note,omitempty"`
+	LastError  string     `json:"last_error,omitempty"`
+	RetryCount int        `json:"retry_count,omitempty"`
 	LastReport string     `json:"last_report,omitempty"`
 	ReportAt   time.Time  `json:"report_at,omitempty"`
 	Ended      bool       `json:"ended,omitempty"`
