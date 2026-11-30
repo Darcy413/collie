@@ -3692,6 +3692,7 @@
 
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
+    ensureDockedSidebarInteractive();
     const colEl = $("#v-collie");
     const wasCollieParked = !!colEl?.classList?.contains("is-parked");
     // Sync notebook steady state BEFORE revealing #v-collie so returning from another route
@@ -23238,7 +23239,12 @@
 
   const SIDE_RAIL_W = 54;
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
-  const isOverlaySidebarViewport = () => typeof innerWidth === "number" && innerWidth > 760 && innerWidth <= 1000;
+  const isOverlaySidebarViewport = () => {
+    if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
+      return matchMedia("(max-width: 1000px)").matches && !matchMedia("(max-width: 760px)").matches;
+    }
+    return typeof innerWidth === "number" && innerWidth > 760 && innerWidth <= 1000;
+  };
   const isDesktopDrawerViewport = () => {
     if (innerWidth <= THREAD_DESKTOP_MIN) return false;
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
@@ -24274,8 +24280,12 @@
       clearMobileSheetOpen(fileScrim);
       fileScrim.classList.remove("is-dragging");
       fileScrim.style.opacity = "";
-      if (mobileSwap) holdScrimImmediate(fileScrim);
-      fileScrim.hidden = false;
+      if (desktopMode) {
+        fileScrim.hidden = true;
+      } else {
+        if (mobileSwap) holdScrimImmediate(fileScrim);
+        fileScrim.hidden = false;
+      }
     }
     if (!desktopMode && !hadFile) {
       if (wasHidden && !mobileSwap && !opts.immediate) {
@@ -24356,11 +24366,13 @@
       fileScrim.style.opacity = "";
       if (overlayCloseAnim) promoteSheetWillChange(fileScrim, "opacity", 320);
       else clearSheetWillChange(fileScrim);
+      if (desktopMode) fileScrim.hidden = true;
     }
     appEl?.classList?.remove("has-file");
     if (!switching) syncAppDrawerClasses();
     syncFileWidenUI();
     if (!switching) syncDrawerBackButtons();
+    if (!switching) ensureDockedSidebarInteractive();
     pane?.setAttribute?.("aria-hidden", "true");
     if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim });
     let userScrolled = false;
@@ -24597,15 +24609,57 @@
     sideOverlayOpen = want;
     if (sf) {
       if (ov && !want && opts.restoreFocus && sf.contains?.(document.activeElement)) $("#side-expand-btn")?.focus?.({ preventScroll: true });
-      sf.inert = ov && !want;
+      const shouldInert = ov && !want;
+      sf.inert = shouldInert;
+      if (!shouldInert) sf.removeAttribute?.("inert");
       const setA = (k, v) => (v == null ? sf.removeAttribute?.(k) : sf.setAttribute?.(k, v));
-      setA("aria-hidden", ov && !want ? "true" : null);
+      setA("aria-hidden", shouldInert ? "true" : null);
       setA("role", ov && want ? "dialog" : null);
       setA("aria-modal", ov && want ? "true" : null);
       setA("aria-label", ov && want ? tx("side.primaryNav", "主导航") : null);
     }
     appEl.classList.toggle("side-overlay-open", want);
     if (ov) syncSideToggleAria(!want);
+  }
+  function isDockedSidebarStaleLocked(appEl) {
+    if (!appEl || isOverlaySidebarViewport()) return false;
+    const sf = $("#side-full") || $(".side .side-full");
+    const sideEl = $(".side");
+    return !!(
+      sideOverlayOpen
+      || appEl.classList.contains("side-overlay-open")
+      || sf?.inert
+      || sf?.hasAttribute?.("inert")
+      || sf?.getAttribute?.("aria-hidden") === "true"
+      || sf?.getAttribute?.("role") === "dialog"
+      || (!_sideGlideCleanup && (sideEl?.classList?.contains("is-side-closing") || appEl.classList.contains("is-side-opening")))
+    );
+  }
+  function syncDrawerScrimsForViewport() {
+    const appEl = $("#app");
+    if (!appEl) return;
+    const desktopMode = isDesktopDrawerViewport();
+    const pairs = [
+      [fileScrim, pane, "has-file"],
+      [$("#thread-scrim"), $("#thread-drawer"), "has-thread"],
+      [$("#worker-scrim"), $("#worker-drawer"), "has-worker"],
+    ];
+    for (const [sc, dr, cls] of pairs) {
+      if (!sc) continue;
+      const open = appEl.classList.contains(cls);
+      if (desktopMode) {
+        if (!sc.hidden) sc.hidden = true;
+      } else if (open) {
+        if (sc.hidden) sc.hidden = false;
+      } else if (!dr || dr.hidden) {
+        if (!sc.hidden) sc.hidden = true;
+      }
+    }
+  }
+  function ensureDockedSidebarInteractive() {
+    const appEl = $("#app");
+    if (!appEl || !isDockedSidebarStaleLocked(appEl)) return;
+    syncSideOverlayMode();
   }
   function syncSideOverlayMode() {
     const appEl = $("#app");
@@ -24617,9 +24671,16 @@
       finishSideGlide(true);
       setSideOverlayOpen(sideOverlayOpen, { immediate: true });
     } else {
-      if (sideOverlayOpen || appEl.classList.contains("side-overlay-open") || $("#side-full")?.inert) setSideOverlayOpen(false, { immediate: true });
+      if (isDockedSidebarStaleLocked(appEl)) {
+        setSideOverlayOpen(false, { immediate: true });
+        if (!_sideGlideCleanup) {
+          $(".side")?.classList?.remove("is-side-closing");
+          appEl.classList.remove("is-side-opening");
+        }
+      }
       syncSideToggleAria(sideCollapsed);
     }
+    syncDrawerScrimsForViewport();
     if (modeChanged && view === "collie") {
       syncCollieTopHeight();
       const crewEl = $("#crew");
@@ -24843,9 +24904,16 @@
     if (isOverlaySidebarViewport()) setSideOverlayOpen(!sideOverlayOpen);
     else setSideCollapsed(!sideCollapsed);
   }, true);
+  const sideOverlayMQLs = [];
   if (typeof matchMedia === "function") {
-    for (const q of ["(max-width: 1000px)", "(max-width: 760px)"]) {
-      try { matchMedia(q)?.addEventListener?.("change", syncSideOverlayMode); } catch {}
+    for (const q of ["(max-width: 1000px)", "(max-width: 760px)", "(min-width: 1181px)"]) {
+      try {
+        const mql = matchMedia(q);
+        if (!mql) continue;
+        sideOverlayMQLs.push(mql);
+        if (typeof mql.addEventListener === "function") mql.addEventListener("change", syncSideOverlayMode);
+        else if (typeof mql.addListener === "function") mql.addListener(syncSideOverlayMode);
+      } catch {}
     }
   }
   addEventListener("resize", syncSideOverlayMode);
@@ -26781,7 +26849,7 @@
     const appEl = $("#app");
     const hadThread = !!appEl.classList.contains("has-thread");
     const wasAnyDrawer = isAnyRightDrawerOpen();
-    const desktopMode = innerWidth > THREAD_DESKTOP_MIN;
+    const desktopMode = isDesktopDrawerViewport();
     const closingNotesOverlay = !isWideNotesViewport() && notesOpen;
     const prevOpenW = wasAnyDrawer ? (_drawerGlideState ? _drawerGlideState.targetW : _lastDrawerW) : 0;
     const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW) : 0;
@@ -26824,8 +26892,12 @@
       clearMobileSheetOpen(tdScrim);
       tdScrim.classList.remove("is-dragging");
       tdScrim.style.opacity = "";
-      if (mobileSwap) holdScrimImmediate(tdScrim);
-      tdScrim.hidden = false;
+      if (desktopMode) {
+        tdScrim.hidden = true;
+      } else {
+        if (mobileSwap) holdScrimImmediate(tdScrim);
+        tdScrim.hidden = false;
+      }
     }
     if (!desktopMode && !hadThread && !opts.immediate) {
       if (wasHidden && !mobileSwap) {
@@ -26918,7 +26990,7 @@
     const wasOpen = !!activeThreadRoot || !tdDrawer.hidden;
     const hadThread = appEl.classList.contains("has-thread");
     const switching = !!opts.switching;
-    const desktopMode = innerWidth > THREAD_DESKTOP_MIN;
+    const desktopMode = isDesktopDrawerViewport();
     const dismissAll = !!opts.dismissAll;
     if (!switching && !opts.immediate && !dismissAll && activeThreadRoot && isDrawerReturnStackEnabled() && drawerReturnStack.length > 0) {
       if (popDrawerReturnStack()) return;
@@ -26967,6 +27039,7 @@
       tdScrim.style.opacity = "";
       if (overlayCloseAnim) promoteSheetWillChange(tdScrim, "opacity", 320);
       else clearSheetWillChange(tdScrim);
+      if (desktopMode) tdScrim.hidden = true;
     }
     appEl.classList.remove("has-thread");
     appEl.classList.remove("thread-wide");
@@ -26974,6 +27047,7 @@
     $("#v-collie")?.classList?.remove("is-main-focused");
     syncThreadWideUI();
     if (!switching) syncDrawerBackButtons();
+    if (!switching) ensureDockedSidebarInteractive();
     if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim });
     tdDrawer.setAttribute("aria-hidden", "true");
     clearTimeout(tdHideTimer);
@@ -28718,8 +28792,12 @@
       clearMobileSheetOpen(wdScrim);
       wdScrim.classList.remove("is-dragging");
       wdScrim.style.opacity = "";
-      if (mobileSwap) holdScrimImmediate(wdScrim);
-      wdScrim.hidden = false;
+      if (desktopMode) {
+        wdScrim.hidden = true;
+      } else {
+        if (mobileSwap) holdScrimImmediate(wdScrim);
+        wdScrim.hidden = false;
+      }
     }
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
     const wasHidden = !!wdDrawer.hidden;
@@ -28852,11 +28930,13 @@
       wdScrim.style.opacity = "";
       if (overlayCloseAnim) promoteSheetWillChange(wdScrim, "opacity", 320);
       else clearSheetWillChange(wdScrim);
+      if (desktopMode) wdScrim.hidden = true;
     }
     appEl.classList.remove("has-worker");
     if (!switching) syncAppDrawerClasses();
     syncWorkerWidenUI();
     if (!switching) syncDrawerBackButtons();
+    if (!switching) ensureDockedSidebarInteractive();
     syncSideActive({ skipBadge: true });
     if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim });
     wdDrawer.setAttribute("aria-hidden", "true");
@@ -33639,6 +33719,7 @@
       }
     }, 130);
   }
+  let orientSettleUntil = 0, orientSyncRAF = 0, orientSyncTimer1 = 0, orientSyncTimer2 = 0;
   function setVH() {
     const v = window.visualViewport, isN = narrow();
     const appEl = $("#app");
@@ -33670,7 +33751,8 @@
     let nextSideLockH = "";
     if (!isN) {
       const maxCurH = Math.max(fh, appH, nextVHNum);
-      if (!lastBaseH || widthChanged || modeChg) {
+      const settlingOrient = orientSettleUntil > 0 && performance.now() < orientSettleUntil && !editable && !lastKI;
+      if (!lastBaseH || widthChanged || modeChg || settlingOrient) {
         nextBaseH = maxCurH;
       } else if (maxCurH >= lastBaseH) {
         nextBaseH = maxCurH;
@@ -33693,6 +33775,7 @@
     const vhChanged = nextVH !== lastVH, vtopChanged = nextVTop !== lastVTop;
     const kbChg = ki !== lastKI || kt !== lastKT;
     const baseChg = nextBaseH !== lastBaseH, lockChg = nextSideLockH !== lastSideLockH;
+    if (!isN) ensureDockedSidebarInteractive();
     if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !baseChg && !lockChg) return;
     const root = document.documentElement.style;
     const isInitial = !lastVH, prevVHNum = lastVHNum, deltaH = isInitial ? 0 : (visH - prevVHNum);
@@ -33844,16 +33927,39 @@
     if (!t?.matches?.("input, textarea, [contenteditable]")) return;
     if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip();
   }, true);
+  function scheduleOrientationReconcile() {
+    orientSettleUntil = performance.now() + 600;
+    syncSideOverlayMode();
+    scheduleSetVH();
+    if (view === "collie") reanchorCollieOnViewportChange(true);
+    if (orientSyncRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(orientSyncRAF);
+    if (orientSyncTimer1) clearTimeout(orientSyncTimer1);
+    if (orientSyncTimer2) clearTimeout(orientSyncTimer2);
+    const reconcile = () => {
+      syncSideOverlayMode();
+      scheduleSetVH();
+    };
+    if (typeof requestAnimationFrame === "function") {
+      orientSyncRAF = requestAnimationFrame(() => { orientSyncRAF = 0; reconcile(); });
+    }
+    orientSyncTimer1 = setTimeout(() => { orientSyncTimer1 = 0; reconcile(); }, 180);
+    orientSyncTimer2 = setTimeout(() => { orientSyncTimer2 = 0; reconcile(); }, 420);
+  }
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && (kbFlipEls.length || kbFlipPendingContent)) clearKbFlip();
+    if (document.hidden) {
+      if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+    } else {
+      syncSideOverlayMode();
+      scheduleSetVH();
+    }
   });
   window.visualViewport?.addEventListener("resize", scheduleSetVH);
   window.visualViewport?.addEventListener("scroll", scheduleSetVH);
   addEventListener("resize", scheduleSetVH);
-  addEventListener("orientationchange", () => {
-    scheduleSetVH();
+  addEventListener("orientationchange", scheduleOrientationReconcile);
+  addEventListener("pageshow", () => {
     syncSideOverlayMode();
-    if (view === "collie") reanchorCollieOnViewportChange(true);
+    scheduleSetVH();
   });
   setVH();
 
