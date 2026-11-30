@@ -22923,6 +22923,8 @@
   let screenQueuedFrame = null;
   let screenScrollRAF = 0;
   let screenBufLines = 0;
+  let screenSelecting = false;
+  let screenCursorOffBottom = false;
 
   // A plain shell has no conversation to show, so it opens on the screen.
   // With Developer Mode off (default), agent sessions stay strictly on clean conversation mode (#t12833).
@@ -23071,6 +23073,8 @@
     pendingScreen = null;
     screenFresh = true;
     screenBufLines = 0;
+    screenSelecting = false;
+    screenCursorOffBottom = false;
     size = { cols: 0, rows: 0 };
     hideJump();
     if (term) {
@@ -23080,13 +23084,237 @@
     }
   }
 
+  const TERM_LINK_RE = /https?:\/\/[^\s<>"'`\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi;
+  function termCursorBlink() {
+    return !(typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+  function stripTermAnsi(s) {
+    return String(s || "").replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, "");
+  }
+  function termCharWidth(cp) {
+    if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
+    if (
+      (cp >= 0x0300 && cp <= 0x036f) ||
+      (cp >= 0x200b && cp <= 0x200f) ||
+      (cp >= 0xfe00 && cp <= 0xfe0f) ||
+      (cp >= 0xe0100 && cp <= 0xe01ef)
+    ) return 0;
+    if (
+      cp >= 0x1100 && (
+        cp <= 0x115f || cp === 0x2329 || cp === 0x232a ||
+        (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+        (cp >= 0xac00 && cp <= 0xd7a3) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0xfe10 && cp <= 0xfe19) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) ||
+        (cp >= 0xff00 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) ||
+        (cp >= 0x1f300 && cp <= 0x1faff) ||
+        (cp >= 0x20000 && cp <= 0x3fffd)
+      )
+    ) return 2;
+    return 1;
+  }
+  function termDisplayWidth(line) {
+    const plain = stripTermAnsi(line);
+    let w = 0;
+    for (const ch of plain) w += termCharWidth(ch.codePointAt(0));
+    return w;
+  }
+  function screenCursorEndCol(line, cols) {
+    const maxCol = Math.max(1, cols || 120);
+    return Math.min(maxCol, Math.max(1, termDisplayWidth(line) + 1));
+  }
+  function resolveScreenCursor(lines, visRows, cols, cursor, alreadyAtLastLineEnd) {
+    const N = lines.length;
+    const vpStart = Math.max(0, N - visRows);
+    const lastVpRow = Math.max(1, N - vpStart);
+    const maxCol = Math.max(1, cols || 120);
+    if (cursor && typeof cursor === "object") {
+      if (cursor.visible === false) return { seq: "", offBottom: false };
+      if (Number.isFinite(cursor.row) && Number.isFinite(cursor.col)) {
+        const r = Math.max(1, Math.min(visRows, Math.trunc(cursor.row)));
+        const c = Math.max(1, Math.min(maxCol, Math.trunc(cursor.col)));
+        return { seq: `\x1b[${r};${c}H\x1b[?25h`, offBottom: r !== lastVpRow };
+      }
+    }
+    if (alreadyAtLastLineEnd) return { seq: "\x1b[?25h", offBottom: false };
+    const endCol = screenCursorEndCol(lines[N - 1] || "", maxCol);
+    return { seq: `\x1b[${lastVpRow};${endCol}H\x1b[?25h`, offBottom: false };
+  }
+  function isTermCopyShortcut(e) {
+    if (!e || e.altKey) return false;
+    const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
+    if (k !== "c") return false;
+    if (e.metaKey && !e.ctrlKey && !e.shiftKey) return true;
+    if (e.ctrlKey && !e.metaKey) return true;
+    return false;
+  }
+  function copyTermSelection(sel) {
+    const text = String(sel || "").replace(/\r\n/g, "\n");
+    if (!text) return false;
+    Promise.resolve(copyText(text)).then((ok) => {
+      if (ok) toast(tx("common.copied", "已复制"));
+    });
+    return true;
+  }
+  function trimTermUrlTail(raw) {
+    let url = raw;
+    while (url.length > 0) {
+      const last = url[url.length - 1];
+      if (/[.,;:!?'"`>»]/.test(last)) {
+        url = url.slice(0, -1);
+        continue;
+      }
+      if (last === ")" || last === "]" || last === "}") {
+        const open = last === ")" ? "(" : last === "]" ? "[" : "{";
+        let opens = 0, closes = 0;
+        for (let i = 0; i < url.length; i++) {
+          if (url[i] === open) opens++;
+          else if (url[i] === last) closes++;
+        }
+        if (closes > opens) {
+          url = url.slice(0, -1);
+          continue;
+        }
+      }
+      break;
+    }
+    return url;
+  }
+  function readTermBufferLine(line) {
+    if (!line) return { text: "", startCol: null, endCol: null };
+    if (typeof line.getCell === "function" && typeof line.length === "number") {
+      let text = "";
+      const startCol = [];
+      const endCol = [];
+      for (let col = 0; col < line.length; col++) {
+        const cell = line.getCell(col);
+        if (!cell) break;
+        const w = typeof cell.getWidth === "function" ? cell.getWidth() : 1;
+        if (w === 0) continue;
+        const ch = (typeof cell.getChars === "function" ? cell.getChars() : "") || " ";
+        for (let i = 0; i < ch.length; i++) {
+          startCol.push(col);
+          endCol.push(col + Math.max(1, w) - 1);
+        }
+        text += ch;
+      }
+      text = text.replace(/\s+$/, "");
+      return { text, startCol, endCol };
+    }
+    const text = typeof line.translateToString === "function" ? line.translateToString(true) : String(line || "");
+    return { text, startCol: null, endCol: null };
+  }
+  function extractTermLinks(t, bufferLineNumber) {
+    const buf = t?.buffer?.active;
+    const line = buf && typeof buf.getLine === "function" ? buf.getLine(bufferLineNumber - 1) : null;
+    if (!line) return undefined;
+    const { text, startCol, endCol } = readTermBufferLine(line);
+    if (!text || !/https?:\/\//i.test(text)) return undefined;
+    const links = [];
+    TERM_LINK_RE.lastIndex = 0;
+    let m;
+    while ((m = TERM_LINK_RE.exec(text)) !== null) {
+      const trimmed = trimTermUrlTail(m[0]);
+      if (!trimmed || !parseSafeExternalUrl(trimmed)) continue;
+      const startIdx = m.index;
+      const endIdx = startIdx + trimmed.length;
+      const sx = startCol ? (startCol[startIdx] + 1) : (termDisplayWidth(text.slice(0, startIdx)) + 1);
+      const ex = endCol ? (endCol[endIdx - 1] + 1) : termDisplayWidth(text.slice(0, endIdx));
+      if (sx < 1 || ex < sx) continue;
+      links.push({
+        range: { start: { x: sx, y: bufferLineNumber }, end: { x: ex, y: bufferLineNumber } },
+        text: trimmed,
+        decorations: { pointerCursor: true, underline: true },
+        activate(ev, url) {
+          if (ev && typeof ev.button === "number" && ev.button !== 0) return;
+          if (t.hasSelection?.()) return;
+          openSafeExternalUrl(url);
+        },
+      });
+    }
+    return links.length ? links : undefined;
+  }
+  function bindTermUX(t, el, { setSelecting, isSelecting, onClearSelection }) {
+    t.attachCustomKeyEventHandler?.((e) => {
+      const isCopy = isTermCopyShortcut(e);
+      const isCtrlShiftC = !!(e && e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && typeof e.key === "string" && e.key.toLowerCase() === "c");
+      if (isCopy && t.hasSelection?.()) {
+        if (e.type === "keydown") {
+          const sel = t.getSelection?.() || "";
+          if (sel) {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            copyTermSelection(sel);
+          }
+        }
+        return false;
+      }
+      if (isCtrlShiftC) return false;
+      return true;
+    });
+    t.registerLinkProvider?.({
+      provideLinks(bufferLineNumber, cb) {
+        cb(extractTermLinks(t, bufferLineNumber));
+      },
+    });
+    const startSel = (e) => {
+      if (e && typeof e.button === "number" && e.button !== 0) return;
+      setSelecting(true);
+    };
+    const endSel = () => {
+      if (!isSelecting()) return;
+      setSelecting(false);
+      const flush = () => {
+        if (!isSelecting() && !t.hasSelection?.()) onClearSelection();
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(flush);
+      else flush();
+    };
+    el?.addEventListener?.("mousedown", startSel, { passive: true });
+    addEventListener("mouseup", endSel, { passive: true });
+    addEventListener("blur", endSel, { passive: true });
+    t.onSelectionChange?.(() => {
+      if (!isSelecting() && !t.hasSelection?.()) onClearSelection();
+    });
+    matchMedia("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", () => {
+      t.options.cursorBlink = termCursorBlink();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || !isTermCopyShortcut(e)) return;
+    const ae = document.activeElement;
+    if (ae && (ae === term?.textarea || ae === wdTerm?.textarea)) return;
+    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable)) return;
+    const domSel = typeof window !== "undefined" ? window.getSelection?.() : null;
+    if (domSel && domSel.toString() && !domSel.anchorNode?.parentElement?.closest?.(".xterm")) return;
+    const activeTerm = (activeWorkerKey && curWdMode() === "screen" && wdTerm?.hasSelection?.())
+      ? wdTerm
+      : (view === "pane" && curMode() === "screen" && term?.hasSelection?.())
+        ? term
+        : null;
+    if (!activeTerm) return;
+    const sel = activeTerm.getSelection?.() || "";
+    if (!sel) return;
+    e.preventDefault();
+    copyTermSelection(sel);
+  });
+
   function ensureTerm() {
     if (term || !window.Terminal) return;
     const css = getComputedStyle(document.documentElement);
     const el = $("#screen");
     term = new Terminal({
       cols: 120, rows: desiredTermRows(el, 40), fontFamily: css.getPropertyValue("--mono"), fontSize: 13, lineHeight: 1.15,
-      cursorBlink: false, scrollback: TERM_SCROLLBACK, allowTransparency: true, theme: termTheme(),
+      cursorBlink: termCursorBlink(), scrollback: TERM_SCROLLBACK, allowTransparency: true, theme: termTheme(),
+      linkHandler: {
+        activate(ev, url) {
+          if (ev && typeof ev.button === "number" && ev.button !== 0) return;
+          if (term?.hasSelection?.()) return;
+          openSafeExternalUrl(url);
+        },
+      },
     });
     // Vertical wheel scrolls xterm's native scrollback buffer; horizontal wheel pans #screen;
     // never translate wheel into Up/Down arrow keys when buffer has no scrollback.
@@ -23119,12 +23347,16 @@
     // xterm's Viewport._handleScroll sets suppressScrollEvent=true on native wheel/scrollbar scroll,
     // so listen passively on .xterm-viewport as well (reads only pure-JS buffer.baseY/viewportY).
     el.querySelector(".xterm-viewport")?.addEventListener("scroll", handleScreenScrollChange, { passive: true });
-    term.onSelectionChange(() => {
-      if (!term.hasSelection() && pendingScreen && curMode() === "screen") {
-        const p = pendingScreen;
-        pendingScreen = null;
-        drawScreen(p);
-      }
+    bindTermUX(term, el, {
+      setSelecting: (v) => { screenSelecting = v; },
+      isSelecting: () => screenSelecting,
+      onClearSelection: () => {
+        if (pendingScreen && curMode() === "screen") {
+          const p = pendingScreen;
+          pendingScreen = null;
+          drawScreen(p);
+        }
+      },
     });
     // The terminal is the input: tap or click it and type. (A drag that
     // selected text, or scrolled the screen sideways, isn't a tap.)
@@ -23147,8 +23379,16 @@
     }
   }
   function termTheme() {
-    const fg = getComputedStyle(document.documentElement).getPropertyValue("--term-fg").trim();
-    return { background: "rgba(0,0,0,0)", foreground: fg, cursor: fg, selectionBackground: "rgba(127,127,127,.3)" };
+    const cs = getComputedStyle(document.documentElement);
+    const fg = cs.getPropertyValue("--term-fg").trim();
+    const bg = cs.getPropertyValue("--term-bg").trim();
+    return {
+      background: "rgba(0,0,0,0)",
+      foreground: fg,
+      cursor: fg,
+      ...(bg ? { cursorAccent: bg } : {}),
+      selectionBackground: "rgba(127,127,127,.3)",
+    };
   }
   // The pane keeps its own width (herdr can't resize it for us), so a phone
   // can't fit 120 columns legibly: there it shows the screen at a readable
@@ -23214,7 +23454,7 @@
     if (fsChanged) term.options.fontSize = fs;
     const wantRows = desiredTermRows(el, size.rows, fsChanged);
     const rowsChanged = term.rows !== wantRows;
-    if (rowsChanged && !screenWriting && prevScreenLines) {
+    if (rowsChanged && !screenWriting && !screenSelecting && !term.hasSelection?.() && prevScreenLines) {
       // Redraw against the new viewport height so buffer row addressing stays exact.
       const replay = { text: prevScreenLines.join("\n"), cols: size.cols, rows: size.rows };
       prevScreenLines = null;
@@ -23289,15 +23529,17 @@
 
   // Compute minimal ANSI stream delta between consecutive `pane.read(recent, ansi, 500)` frames
   // while keeping xterm sized to the visible viewport (`visRows`) with native scrollback.
-  // Invariant: after every write, xterm's cursor sits on the bottom-most logical line so
-  // subsequent scrolling output can be appended via `\r\n` without rewriting 500 DOM rows.
-  function computeScreenDelta(prevLines, lines, visRows) {
+  // Each emitted frame hides the cursor during mutation (`\x1b[?25l`) and explicitly restores
+  // cursor placement and visibility (`\x1b[?25h`) at frame end without flicker.
+  function computeScreenDelta(prevLines, lines, visRows, cols = 120, cursor = null, prevCursorOffBottom = false) {
     const N = lines.length;
     if (!prevLines || !prevLines.length) {
+      const cur = resolveScreenCursor(lines, visRows, cols, cursor, true);
       return {
         kind: "full",
-        out: "\x1b[?25l\x1b[?7l\x1b[0m" + lines.join("\r\n\x1b[0m"),
+        out: "\x1b[?25l\x1b[?7l\x1b[0m" + lines.join("\r\n\x1b[0m") + cur.seq,
         bufLines: Math.min(visRows + TERM_SCROLLBACK, N),
+        cursorOffBottom: cur.offBottom,
       };
     }
     const M = prevLines.length;
@@ -23307,22 +23549,33 @@
       for (let i = 0; i < N; i++) {
         if (prevLines[i] !== lines[i]) { firstDiff = i; break; }
       }
-      if (firstDiff === -1) return { kind: "noop", out: "", bufLines: screenBufLines };
+      if (firstDiff === -1) {
+        if (cursor && typeof cursor === "object") {
+          const cur = resolveScreenCursor(lines, visRows, cols, cursor, false);
+          if (cur.seq) {
+            return { kind: "patch", out: "\x1b[?25l\x1b[?7l" + cur.seq, bufLines: screenBufLines, cursorOffBottom: cur.offBottom };
+          }
+        }
+        return { kind: "noop", out: "", bufLines: screenBufLines, cursorOffBottom: prevCursorOffBottom };
+      }
       // 1b. In-place viewport-only update (e.g. TUI spinner / menu / status line).
       const vpStart = Math.max(0, N - visRows);
       if (firstDiff >= vpStart) {
         let patches = "";
+        let lastRowPatched = false;
         for (let i = firstDiff; i < N; i++) {
           if (prevLines[i] !== lines[i]) {
             const vpRow = (i - vpStart) + 1;
             patches += `\x1b[${vpRow};1H\x1b[0m\x1b[2K${lines[i]}`;
+            if (i === N - 1) lastRowPatched = true;
           }
         }
-        const lastVpRow = N - vpStart;
+        const cur = resolveScreenCursor(lines, visRows, cols, cursor, lastRowPatched);
         return {
           kind: "patch",
-          out: `\x1b[?25l\x1b[?7l${patches}\x1b[${lastVpRow};1H`,
+          out: `\x1b[?25l\x1b[?7l${patches}${cur.seq}`,
           bufLines: screenBufLines,
+          cursorOffBottom: cur.offBottom,
         };
       }
     }
@@ -23333,17 +23586,25 @@
         if (prevLines[i] !== lines[i]) { prefixOk = false; break; }
       }
       if (prefixOk) {
-        let out = "\x1b[?25l\x1b[?7l";
+        let body = "";
+        if (prevCursorOffBottom) {
+          body += `\x1b[${Math.min(M, visRows)};1H`;
+        }
         if (prevLines[M - 1] !== lines[M - 1]) {
-          out += `\r\x1b[0m\x1b[2K${lines[M - 1]}`;
+          body += `\r\x1b[0m\x1b[2K${lines[M - 1]}`;
         }
         if (N > M) {
-          out += "\r\n\x1b[0m" + lines.slice(M).join("\r\n\x1b[0m");
+          body += "\r\n\x1b[0m" + lines.slice(M).join("\r\n\x1b[0m");
         }
+        if (!body) {
+          return { kind: "noop", out: "", bufLines: screenBufLines, cursorOffBottom: prevCursorOffBottom };
+        }
+        const cur = resolveScreenCursor(lines, visRows, cols, cursor, true);
         return {
           kind: "append",
-          out,
+          out: "\x1b[?25l\x1b[?7l" + body + cur.seq,
           bufLines: Math.min(visRows + TERM_SCROLLBACK, screenBufLines + (N - M)),
+          cursorOffBottom: cur.offBottom,
         };
       }
     }
@@ -23362,22 +23623,27 @@
         }
         if (!match) continue;
         const lastSame = prevLines[M - 1] === lines[overlap - 1];
-        let out = "\x1b[?25l\x1b[?7l";
-        if (!lastSame) out += `\r\x1b[0m\x1b[2K${lines[overlap - 1]}`;
-        if (N > overlap) out += "\r\n\x1b[0m" + lines.slice(overlap).join("\r\n\x1b[0m");
-        if (out === "\x1b[?25l\x1b[?7l") return { kind: "noop", out: "", bufLines: screenBufLines };
+        let body = "";
+        if (prevCursorOffBottom) body += `\x1b[${Math.min(M, visRows)};1H`;
+        if (!lastSame) body += `\r\x1b[0m\x1b[2K${lines[overlap - 1]}`;
+        if (N > overlap) body += "\r\n\x1b[0m" + lines.slice(overlap).join("\r\n\x1b[0m");
+        if (!body) return { kind: "noop", out: "", bufLines: screenBufLines, cursorOffBottom: prevCursorOffBottom };
+        const cur = resolveScreenCursor(lines, visRows, cols, cursor, true);
         return {
           kind: "append",
-          out,
+          out: "\x1b[?25l\x1b[?7l" + body + cur.seq,
           bufLines: Math.min(visRows + TERM_SCROLLBACK, screenBufLines + (N - overlap)),
+          cursorOffBottom: cur.offBottom,
         };
       }
     }
     // 4. Fallback: full reset + write into scrollback buffer (still renders only `visRows` DOM rows).
+    const cur = resolveScreenCursor(lines, visRows, cols, cursor, true);
     return {
       kind: "full",
-      out: "\x1b[?25l\x1b[?7l\x1b[0m" + lines.join("\r\n\x1b[0m"),
+      out: "\x1b[?25l\x1b[?7l\x1b[0m" + lines.join("\r\n\x1b[0m") + cur.seq,
       bufLines: Math.min(visRows + TERM_SCROLLBACK, N),
+      cursorOffBottom: cur.offBottom,
     };
   }
 
@@ -23398,7 +23664,7 @@
       }
       return;
     }
-    if (!screenFresh && term.hasSelection?.()) {
+    if (!screenFresh && (screenSelecting || term.hasSelection?.())) {
       pendingScreen = f;
       return;
     }
@@ -23434,12 +23700,8 @@
     const visRows = desiredTermRows(el, paneRows, term.options.fontSize !== prevFs);
     const needResize = cols !== term.cols || visRows !== term.rows;
     const delta = (!prevScreenLines || needResize)
-      ? {
-          kind: "full",
-          out: "\x1b[?25l\x1b[?7l\x1b[0m" + lines.join("\r\n\x1b[0m"),
-          bufLines: Math.min(visRows + TERM_SCROLLBACK, lines.length),
-        }
-      : computeScreenDelta(prevScreenLines, lines, visRows);
+      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false)
+      : computeScreenDelta(prevScreenLines, lines, visRows, cols, f.cursor, screenCursorOffBottom);
 
     if (delta.kind === "full") {
       if (prevScreenLines || needResize) term.reset();
@@ -23449,6 +23711,7 @@
     prevScreenLines = lines;
     screenFresh = false;
     screenBufLines = delta.bufLines;
+    screenCursorOffBottom = !!delta.cursorOffBottom;
 
     const applyScroll = () => {
       const buf = term?.buffer?.active;
@@ -28093,6 +28356,39 @@
       }
     }
   });
+  function parseSafeExternalUrl(rawUrl) {
+    const raw = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(raw)) return null;
+    let parsed;
+    try { parsed = new URL(raw, location.href); } catch { return null; }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!parsed.hostname) return null;
+    return parsed;
+  }
+  function openSafeExternalUrl(rawUrl) {
+    const parsed = parseSafeExternalUrl(rawUrl);
+    if (!parsed) return false;
+    if (isStandaloneMode()) {
+      let win = null;
+      try { win = window.open(parsed.href, "_blank"); } catch {}
+      if (win) {
+        try { win.opener = null; } catch {}
+        try { win.focus?.(); } catch {}
+        return true;
+      }
+      Promise.resolve(copyText(parsed.href)).then((ok) => {
+        toast(ok ? tx("common.extLinkBlockedCopied", "浏览器拦截了外部窗口，已复制链接") : tx("common.extLinkBlocked", "未能打开外部链接，请右键选择在浏览器中打开"), "attn");
+      });
+      return true;
+    }
+    let win = null;
+    try { win = window.open(parsed.href, "_blank", "noopener,noreferrer"); } catch {}
+    if (win) {
+      try { win.opener = null; } catch {}
+      try { win.focus?.(); } catch {}
+    }
+    return true;
+  }
   // macOS Chrome PWA standalone windows can silently drop or bury plain
   // <a href="https://..." target="_blank" rel="noopener noreferrer"> clicks on
   // out-of-scope URLs (#t13280). Open explicitly via window.open within the
@@ -28104,24 +28400,12 @@
     if (a.hasAttribute?.("download") || a.getAttribute?.("aria-disabled") === "true") return false;
     if (a.id === "fv-wide" || a.id === "lb-open" || a.id === "lb-dl") return false;
     const rawHref = (a.getAttribute?.("href") || "").trim();
-    if (!/^https?:\/\//i.test(rawHref)) return false;
-    let parsed;
-    try { parsed = new URL(rawHref, location.href); } catch { return false; }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const parsed = parseSafeExternalUrl(rawHref);
+    if (!parsed) return false;
     if (parsed.origin === location.origin && a.getAttribute?.("target") !== "_blank") return false;
     if (window.getSelection?.()?.toString()) return false;
     ev.preventDefault();
-    let win = null;
-    try { win = window.open(parsed.href, "_blank"); } catch {}
-    if (win) {
-      try { win.opener = null; } catch {}
-      try { win.focus?.(); } catch {}
-      return true;
-    }
-    Promise.resolve(copyText(parsed.href)).then((ok) => {
-      toast(ok ? tx("common.extLinkBlockedCopied", "浏览器拦截了外部窗口，已复制链接") : tx("common.extLinkBlocked", "未能打开外部链接，请右键选择在浏览器中打开"), "attn");
-    });
-    return true;
+    return openSafeExternalUrl(parsed.href);
   }
   document.addEventListener("click", (e) => {
     const a = e.target?.closest?.("a[href]");
@@ -32385,6 +32669,8 @@
   let wdScreenQueuedFrame = null;
   let wdScreenScrollRAF = 0;
   let wdScreenBufLines = 0;
+  let wdScreenSelecting = false;
+  let wdScreenCursorOffBottom = false;
 
   const setWorkerW = (w) => {
     const px = Math.round(w);
@@ -32759,6 +33045,8 @@
     wdPendingScreen = null;
     wdScreenFresh = true;
     wdScreenBufLines = 0;
+    wdScreenSelecting = false;
+    wdScreenCursorOffBottom = false;
     wdSize = { cols: 0, rows: 0 };
     if (wdJumpBtn) wdJumpBtn.hidden = true;
     if (wdTerm) {
@@ -32809,7 +33097,7 @@
     const fs = computeWdTermFontSize(wdSize.cols);
     const { fsChanged, cellStale } = applyWdTermFontSize(fs);
     const wantRows = desiredWdTermRows(wdScreenEl, wdSize.rows, cellStale, fs);
-    if (wdTerm.rows !== wantRows && !wdScreenWriting && wdPrevScreenLines) {
+    if (wdTerm.rows !== wantRows && !wdScreenWriting && !wdScreenSelecting && !wdTerm.hasSelection?.() && wdPrevScreenLines) {
       const replay = { text: wdPrevScreenLines.join("\n"), cols: wdSize.cols, rows: wdSize.rows };
       wdPrevScreenLines = null;
       drawWdScreen(replay, was ? { atBottom: true } : { atBottom: false, termLine: wdTerm.buffer?.active?.viewportY || 0 });
@@ -32829,7 +33117,14 @@
     wdTerm = new Terminal({
       cols, rows: initRows,
       fontFamily: css.getPropertyValue("--mono"), fontSize: initFs, lineHeight: 1.15,
-      cursorBlink: false, scrollback: TERM_SCROLLBACK, allowTransparency: true, theme: termTheme(),
+      cursorBlink: termCursorBlink(), scrollback: TERM_SCROLLBACK, allowTransparency: true, theme: termTheme(),
+      linkHandler: {
+        activate(ev, url) {
+          if (ev && typeof ev.button === "number" && ev.button !== 0) return;
+          if (wdTerm?.hasSelection?.()) return;
+          openSafeExternalUrl(url);
+        },
+      },
     });
     wdTerm.attachCustomWheelEventHandler((e) => {
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return false;
@@ -32850,6 +33145,17 @@
         if (wdJumpBtn) wdJumpBtn.hidden = true;
         if (wdPendingScreen) { const p = wdPendingScreen; wdPendingScreen = null; drawWdScreen(p); }
       } else if (wdJumpBtn) wdJumpBtn.hidden = false;
+    });
+    bindTermUX(wdTerm, wdScreenEl, {
+      setSelecting: (v) => { wdScreenSelecting = v; },
+      isSelecting: () => wdScreenSelecting,
+      onClearSelection: () => {
+        if (wdPendingScreen && activeWorkerKey && curWdMode() === "screen") {
+          const p = wdPendingScreen;
+          wdPendingScreen = null;
+          drawWdScreen(p);
+        }
+      },
     });
     wdScreenEl.addEventListener("click", () => { if (!wdTerm.hasSelection()) wdTerm.focus(); });
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (wdTerm) wdTerm.options.theme = termTheme(); });
@@ -32902,7 +33208,7 @@
       }
       if (!wdTerm) return;
     }
-    if (!wdScreenFresh && wdTerm.hasSelection?.()) { wdPendingScreen = f; return; }
+    if (!wdScreenFresh && (wdScreenSelecting || wdTerm.hasSelection?.())) { wdPendingScreen = f; return; }
     if (wdScreenWriting && !restore) { wdScreenQueuedFrame = f; return; }
     const stick = restore ? !!restore.atBottom : (wdScreenFresh || wdScreenNearBottom());
     const raw = (f.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "");
@@ -32935,8 +33241,8 @@
     const savedBuf = screenBufLines;
     screenBufLines = wdScreenBufLines;
     const delta = (!wdPrevScreenLines || needResize)
-      ? { kind: "full", out: "\x1b[?25l\x1b[?7l\x1b[0m" + lines.join("\r\n\x1b[0m"), bufLines: Math.min(visRows + TERM_SCROLLBACK, lines.length) }
-      : computeScreenDelta(wdPrevScreenLines, lines, visRows);
+      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false)
+      : computeScreenDelta(wdPrevScreenLines, lines, visRows, cols, f.cursor, wdScreenCursorOffBottom);
     screenBufLines = savedBuf;
     if (delta.kind === "full") {
       if (wdPrevScreenLines || needResize) wdTerm.reset();
@@ -32945,6 +33251,7 @@
     wdPrevScreenLines = lines;
     wdScreenFresh = false;
     wdScreenBufLines = delta.bufLines;
+    wdScreenCursorOffBottom = !!delta.cursorOffBottom;
     const applyScroll = () => {
       const buf = wdTerm?.buffer?.active;
       if (stick) {
