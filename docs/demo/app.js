@@ -14698,7 +14698,9 @@
     // cover it or refreshPeerModalData() would never re-sync genMode.
     // hub_bio and per-peer note are the v0.3.25 one-line bio/note fields;
     // they must likewise trigger a list/card re-patch when changed elsewhere.
-    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.enabled !== false, pr.default_mode || "", pr.peers || [], pr.blocklist || []]);
+    // name_auto drives the first-run name guidance; the marker flips once the
+    // user saves a name and must re-patch the hint without a full re-render.
+    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.enabled !== false, pr.default_mode || "", pr.name_auto === true ? "1" : "0", pr.peers || [], pr.blocklist || []]);
   }
 
   function preloadPeerQRImage(url) {
@@ -14752,6 +14754,7 @@
         const bioInput = $("#peer-bio-input");
         if (bioInput && bioInput.value !== d.hubBioInput) bioInput.value = d.hubBioInput;
       }
+      patchPeerNameGuidance();
       if (nextSig !== prevSig) {
         patchPeerHeaderAndList();
         patchPeerQRCard();
@@ -14838,12 +14841,15 @@
     }
     intModal.setAttribute("data-modal-kind", "peers");
     intModalKind = "peers";
-    intModalDraft = {
+    const d = {
       kind: "peers",
       data,
       _dataSig: peerDataSig(data),
       _mounted: false,
       tab, // friends | card | add
+      // When opened from the first-run Pals enable toggle, auto-focus the
+      // card name editor so the user can set a recognizable name immediately.
+      focusNameOnce: !!opts.focusName,
       // Echo the hub's persisted default reception mode (CLI `peer config
       // --mode` / settings API). peerModeInfo normalizes unknown values to
       // the "advise" fallback, matching the backend default.
@@ -14901,12 +14907,22 @@
       pendingNoteDraft: "",
       pendingNoteBlurTimer: 0,
     };
+    intModalDraft = d;
     renderPeerModal();
     if (!intModal.open) intModal.showModal();
     $("#int-modal-body").scrollTop = 0;
     if (tab === "card") ensurePeerInvite(false);
     // Refresh live peers data in the background in case another device changed it.
     refreshPeerModalData();
+    if (d.focusNameOnce) {
+      // Wait for showModal's default focus settlement and the mounted card
+      // controls, then open the inline name editor via its canonical trigger.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (intModal?.open && intModalKind === "peers" && intModalDraft === d) {
+          $("#peer-name-display-btn")?.click();
+        }
+      }));
+    }
   }
 
   function isPeerSecureContext() {
@@ -16459,6 +16475,11 @@
                     </button>
                   </form>
                 </div>
+                <button type="button" class="pm-name-hint" id="peer-name-hint" hidden>
+                  <svg class="pm-name-hint-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2h5c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3Z"/></svg>
+                  <span class="pm-name-hint-txt">${esc(tx("peer.nameHint", "建议填一个好认的名字，方便狗友认出你"))}</span>
+                  <span class="pm-name-hint-cta">${esc(tx("peer.nameHintCta", "去填写"))}</span>
+                </button>
                 <div class="pm-bio-row">
                   <button type="button" class="pm-bio-display-btn" id="peer-bio-display-btn" title="${esc(tx("peer.bioEditTitle", "点击修改一句话简介"))}" aria-label="${esc(tx("peer.bioEditTitle", "点击修改一句话简介"))}">
                     <span class="pm-bio-text${data.hub_bio ? "" : " is-empty"}" id="peer-bio-text">${esc(data.hub_bio || tx("peer.bioPlaceholder", "一句话简介（可选，告诉狗友你擅长什么）"))}</span>${PEER_BIO_PENCIL_SVG}
@@ -16601,6 +16622,28 @@
     patchPeerHeaderAndList();
     patchPeerQRCard();
     patchPeerScanPanel();
+    patchPeerNameGuidance();
+  }
+
+  // patchPeerNameGuidance shows the lightweight first-run name hint whenever
+  // the card nickname is still the unconfirmed auto seed (name_auto). It only
+  // toggles classes/attributes — it never rewrites the input or the name.
+  function patchPeerNameGuidance() {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers") return;
+    const auto = d.data?.name_auto === true;
+    const hint = $("#peer-name-hint");
+    if (hint) hint.hidden = !auto;
+    document.querySelector(".pm-inline-name-row")?.classList.toggle("is-name-unconfirmed", auto);
+  }
+
+  // nudgePeerNameHint replays the amber attention animation on the hint.
+  function nudgePeerNameHint() {
+    const hint = $("#peer-name-hint");
+    if (!hint) return;
+    hint.classList.remove("is-nudge");
+    void hint.offsetWidth;
+    hint.classList.add("is-nudge");
   }
 
   function bindPeerModalStaticEvents() {
@@ -16654,7 +16697,15 @@
       form.hidden = true;
       if (dispBtn) dispBtn.hidden = false;
       d.editingHubName = false;
-      if (!save || !next || next === curName) {
+      // While the seed is unconfirmed, accepting the prefilled auto name
+      // unchanged (Enter / blur after opening the guidance editor) is an
+      // explicit confirmation and must persist the marker.
+      const nameUnconfirmed = d.data?.name_auto === true;
+      if (!save || !next) {
+        if (inp) inp.value = curName;
+        return;
+      }
+      if (next === curName && !nameUnconfirmed) {
         if (inp) inp.value = curName;
         return;
       }
@@ -16671,6 +16722,7 @@
         d.hubNameInput = pr.hub_name || next;
         d.invitesByMode = {};
         d.savingHubName = false;
+        patchPeerNameGuidance();
         await ensurePeerInvite(false);
         toast(tx("peer.nameUpdatedToast", "已更新名片昵称并刷新二维码"));
       } catch (err) {
@@ -16683,6 +16735,7 @@
     const nameInput = $("#peer-hub-name");
     const nameIme = trackIME(nameInput);
     $("#peer-name-display-btn")?.addEventListener("click", openNameEditor);
+    $("#peer-name-hint")?.addEventListener("click", openNameEditor);
     $("#peer-name-editor-form")?.addEventListener("submit", (ev) => {
       ev.preventDefault();
       if (isIMEComposing(ev, nameIme)) return;
@@ -16745,6 +16798,16 @@
     // Primary CTA: copy invite link
     $("#peer-copy-invite")?.addEventListener("click", async () => {
       if (!d.invite?.invite_code) return;
+      // First-run guidance: with the auto seed still unconfirmed, focus the
+      // name editor and nudge the hint instead of copying a card whose name
+      // the user has not recognized/confirmed. Non-blocking: the next click
+      // after saving proceeds to copy.
+      if (d.data?.name_auto === true) {
+        openNameEditor();
+        nudgePeerNameHint();
+        toast(tx("peer.nameGuideToast", "先填个好认的名字吧，狗友更容易认出你"));
+        return;
+      }
       const share = peerShareText(d.invite, d.data?.hub_name || tx("peer.myCollie", "我的 Collie"));
       const ok = await copyText(share);
       if (!ok) {
@@ -16775,6 +16838,14 @@
     });
     $("#peer-adv-copy-code")?.addEventListener("click", async () => {
       if (!d.invite?.invite_code) return;
+      // Same first-run guard as the primary copy CTA: an unconfirmed auto
+      // name should be recognized before the invite code is copied.
+      if (d.data?.name_auto === true) {
+        openNameEditor();
+        nudgePeerNameHint();
+        toast(tx("peer.nameGuideToast", "先填个好认的名字吧，狗友更容易认出你"));
+        return;
+      }
       const ok = await copyText(d.invite.invite_code);
       toast(ok ? tx("peer.copiedCode", "已复制邀请码") : tx("common.copyFailed", "复制失败"), ok ? undefined : "attn");
     });
@@ -19157,9 +19228,14 @@
       const next = t.getAttribute("aria-checked") !== "true";
       t.disabled = true;
       try {
-        await api("/api/super/peers/settings", { body: { enabled: next } });
+        const resp = await api("/api/super/peers/settings", { body: { enabled: next } });
         toast(next ? tx("peer.globalEnabledToast", "已开启狗友收件箱") : tx("peer.globalPausedToast", "已暂停接收全部狗友来信"));
         await loadAuto();
+        // First enable with an unconfirmed auto seed: open the Collie card
+        // tab and focus the name editor (inline guidance, never blocking).
+        if (next && resp?.name_auto === true) {
+          openPeerModal("card", { focusName: true, refresh: true });
+        }
       } catch (err) { toast(err.message, "attn"); t.disabled = false; }
       return;
     }

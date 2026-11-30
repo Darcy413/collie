@@ -8003,6 +8003,59 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-inline-name-input {
   margin: 0; font-size: 12px; color: var(--attn); line-height: 1.45;
 }
 
+/* First-run card name guidance: a quiet, non-blocking hint directly under the
+   nickname row. It is a single click target that opens the inline name editor;
+   the copy-invite interception replays the .is-nudge ring. */
+.pm-name-hint {
+  display: flex; align-items: center; gap: 7px;
+  width: 100%; min-width: 0;
+  margin: -2px 0 0; padding: 7px 10px;
+  border: 1px solid var(--attn-line);
+  border-radius: 9px;
+  background: var(--attn-soft);
+  color: var(--pm-fg-2);
+  font: inherit; font-size: 12px; line-height: 1.45; text-align: left;
+  cursor: pointer;
+  animation: pm-name-hint-in .28s ease both;
+  transition: border-color .15s, box-shadow .15s;
+}
+.pm-name-hint[hidden] { display: none; }
+.pm-name-hint:hover {
+  border-color: var(--attn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 12%, transparent);
+}
+.pm-name-hint:focus-visible {
+  outline: 2px solid var(--attn); outline-offset: 2px;
+}
+.pm-name-hint-ico { width: 14px; height: 14px; flex: none; color: var(--attn); }
+.pm-name-hint-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pm-name-hint-cta {
+  flex: none; font-size: 12px; font-weight: 600; color: var(--attn);
+  text-decoration: underline; text-underline-offset: 2px;
+}
+/* Subtle pencil emphasis while the seed is unconfirmed. */
+.pm-inline-name-row.is-name-unconfirmed .pm-inline-name-pencil {
+  color: var(--attn); opacity: .95;
+}
+.pm-name-hint.is-nudge { animation: pm-name-hint-nudge .55s ease; }
+@keyframes pm-name-hint-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes pm-name-hint-nudge {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--attn) 38%, transparent); }
+  60% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--attn) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--attn) 0%, transparent); }
+}
+@media (max-width: 560px) {
+  .pm-name-hint { padding: 6px 9px; font-size: 11.5px; gap: 6px; border-radius: 8px; }
+  .pm-name-hint-cta { font-size: 11.5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-name-hint,
+  .pm-name-hint.is-nudge { animation: none; }
+}
+
 /* Compact Setting Rows (Hairline Separated, Zero Nested Cards) */
 .pm-setting-row {
   display: flex; align-items: center; justify-content: space-between; gap: 14px;

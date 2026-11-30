@@ -305,21 +305,26 @@ type PeerManager struct {
 	db      *sql.DB
 	secrets *SecretStore
 
-	mu             sync.Mutex
-	hubID          string
-	hubName        string
-	hubBio         string
-	enabled        bool
-	cardSecret     string
-	cardMode       string
-	invites        map[string]*peerInviteRecord
-	pendingTokens  map[string]peerPendingToken // sha256(tok) -> pending handshake token
-	peerBuckets    map[string]*tokenBucket
-	globalBucket   *tokenBucket
-	peerRatePerMin float64
-	peerBurst      float64
-	foldWindow     time.Duration
-	nowFn          func() time.Time
+	mu      sync.Mutex
+	hubID   string
+	hubName string
+	// hubNameConfirmed is true once the user has explicitly saved a card
+	// nickname (or a legacy persisted peer_hub_name predates the marker).
+	// While false the current hubName is an auto-generated generic seed and
+	// the UI shows the first-run rename guidance.
+	hubNameConfirmed bool
+	hubBio           string
+	enabled          bool
+	cardSecret       string
+	cardMode         string
+	invites          map[string]*peerInviteRecord
+	pendingTokens    map[string]peerPendingToken // sha256(tok) -> pending handshake token
+	peerBuckets      map[string]*tokenBucket
+	globalBucket     *tokenBucket
+	peerRatePerMin   float64
+	peerBurst        float64
+	foldWindow       time.Duration
+	nowFn            func() time.Time
 }
 
 func newPeerManager(sp *Super, db *sql.DB, secrets *SecretStore) *PeerManager {
@@ -353,6 +358,7 @@ func (pm *PeerManager) initIdentity() {
 	if pm == nil || pm.db == nil {
 		pm.hubID = newHubID()
 		pm.hubName = defaultHubDisplayName()
+		pm.hubNameConfirmed = false
 		pm.hubBio = ""
 		pm.enabled = true
 		pm.cardSecret = newPeerInviteCodeSecret()
@@ -372,10 +378,26 @@ func (pm *PeerManager) initIdentity() {
 		}
 	}
 	var name string
-	if pm.db.QueryRow(`SELECT v FROM kv WHERE k='peer_hub_name'`).Scan(&name) == nil && strings.TrimSpace(name) != "" {
+	nameFound := pm.db.QueryRow(`SELECT v FROM kv WHERE k='peer_hub_name'`).Scan(&name) == nil && strings.TrimSpace(name) != ""
+	if nameFound {
 		pm.hubName = strings.TrimSpace(name)
 	} else {
 		pm.hubName = defaultHubDisplayName()
+	}
+	// The confirmation marker distinguishes a user-saved name from the
+	// auto-generated seed. Legacy databases have peer_hub_name but no marker:
+	// that key is only ever written by an explicit settings save (UI/CLI), so
+	// a pre-existing persisted name is treated as confirmed and never
+	// overwritten or re-flagged.
+	var confirmed string
+	markerFound := pm.db.QueryRow(`SELECT v FROM kv WHERE k='peer_hub_name_confirmed'`).Scan(&confirmed) == nil
+	switch {
+	case markerFound:
+		pm.hubNameConfirmed = confirmed == "1" || strings.EqualFold(strings.TrimSpace(confirmed), "true")
+	case nameFound:
+		pm.hubNameConfirmed = true
+	default:
+		pm.hubNameConfirmed = false
 	}
 	// The optional one-line bio is stored verbatim (normalized on write); an
 	// absent key simply means the card shows the placeholder.
@@ -687,6 +709,15 @@ func (pm *PeerManager) Identity() (hubID, hubName string, enabled bool) {
 	return pm.hubID, pm.hubName, pm.enabled
 }
 
+// NameAuto reports whether the current card nickname is still the
+// auto-generated seed and has never been explicitly confirmed by the user.
+// The owner UI uses it to show the lightweight first-run rename guidance.
+func (pm *PeerManager) NameAuto() bool {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	return !pm.hubNameConfirmed
+}
+
 // HubBio returns this hub's optional one-line business-card intro.
 func (pm *PeerManager) HubBio() string {
 	pm.mu.Lock()
@@ -744,6 +775,9 @@ func (pm *PeerManager) UpdateSettingsFull(enabled *bool, hubName *string, defaul
 		}
 		if n != "" {
 			pm.hubName = n
+			// Any explicit name save — including re-confirming the prefilled
+			// auto seed via the first-run guidance — marks the name confirmed.
+			pm.hubNameConfirmed = true
 		}
 	}
 	if normMode != "" {
@@ -773,6 +807,9 @@ func (pm *PeerManager) UpdateSettingsFull(enabled *bool, hubName *string, defaul
 		}
 		if hubName != nil && strings.TrimSpace(*hubName) != "" {
 			if _, err := pm.db.Exec(`INSERT INTO kv(k,v) VALUES('peer_hub_name',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, curName); err != nil {
+				return curName, curBio, curEnabled, curMode, err
+			}
+			if _, err := pm.db.Exec(`INSERT INTO kv(k,v) VALUES('peer_hub_name_confirmed','1') ON CONFLICT(k) DO UPDATE SET v='1'`); err != nil {
 				return curName, curBio, curEnabled, curMode, err
 			}
 		}
