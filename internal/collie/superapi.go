@@ -59,6 +59,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/handover", s.superHandover)
 	api("POST /api/super/router/restart", s.superRestartRouter)
+	api("GET /api/super/engines", s.superRouterEngines)
+	api("POST /api/super/router/engine", s.superSwitchRouterEngine)
 	api("GET /api/super/integrations", s.superIntegrations)
 	api("POST /api/super/integrations/{kind}", s.superSaveIntegration)
 	api("POST /api/super/integrations/{kind}/test", s.superTestIntegration)
@@ -1453,22 +1455,7 @@ func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superHandover(w http.ResponseWriter, r *http.Request) {
 	pct, err := s.sup.RequestHandover(r.Context())
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrHandoverInProgress), errors.Is(err, ErrHandoverRouterBusy):
-			code := "handover_in_progress"
-			if errors.Is(err, ErrHandoverRouterBusy) {
-				code = "router_busy"
-			}
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": code})
-		case errors.Is(err, ErrHandoverHubUpdating), errors.Is(err, ErrHandoverRouterDown):
-			code := "hub_updating"
-			if errors.Is(err, ErrHandoverRouterDown) {
-				code = "router_down"
-			}
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": code})
-		default:
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "handover_failed"})
-		}
+		writeHandoverError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "pct": pct})

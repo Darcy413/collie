@@ -48,6 +48,9 @@ type Server struct {
 	quotaOnce sync.Once
 	quota     *quotaManager
 	quotaDir  string // optional override for tests; defaults to sup.dir
+	// engineLookup overrides binary resolution for the header engine switcher
+	// (tests inject a deterministic map); nil uses findBin against Server.home.
+	engineLookup func(binName string) string
 }
 
 func (s *Server) markStarted(pane string) {

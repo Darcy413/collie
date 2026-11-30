@@ -3845,7 +3845,7 @@ func (sp *Super) setRouterRun(run [2]string) {
 }
 
 func (sp *Super) routerRunLocked() *[2]string {
-	if sp.routerRun == nil {
+	if sp.routerRun == nil && sp.db != nil {
 		var raw string
 		var run [2]string
 		if sp.db.QueryRow(`SELECT v FROM kv WHERE k='router_run'`).Scan(&raw) == nil && json.Unmarshal([]byte(raw), &run) == nil {

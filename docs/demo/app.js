@@ -3911,6 +3911,17 @@
   let chpOptimisticHandover = false, chpOptimisticTimer = 0;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpReposRaf = 0;
+  // Lightweight engine switcher: installed Router-capable engines from
+  // GET /api/super/engines, plus the transient cross-engine preview state.
+  let chpEngines = null, chpEnginesLoaded = false;
+  let chpEnginePreview = "";        // web kind currently previewed ("" = live engine)
+  let chpPreviewInfo = null;        // modelsFor() catalog of the preview kind
+  let chpPreviewKind = "";         // canonical kind the preview catalog belongs to
+  let chpPreviewModel = "";        // selected preview model id ("" = engine default)
+  let chpEngineSaving = false;
+  let chpEngineErr = "";
+
+  const CHP_ENGINE_SHORT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
   const chpPopEl = () => $("#collie-head-pop");
   const chpBtnEl = () => $("#collie-head-btn");
@@ -3942,6 +3953,34 @@
   const chpKindKey = (k) => (k === "antigravity" ? "agy" : (k || "claude"));
   function chpCurrentKind() {
     return chpKindKey((chpSettingsBase && chpSettingsBase.router_kind) || (sup.router && sup.router.kind) || "claude");
+  }
+  // Inverse of chpKindKey for the web-facing Settings.RouterKind vocabulary
+  // ("antigravity" is the web name; herdr canonical is "agy").
+  const chpWebKindOf = (k) => (k === "agy" ? "antigravity" : (k || "claude"));
+  function chpCurrentWebKind() {
+    const fromSettings = chpSettingsBase && chpSettingsBase.router_kind;
+    if (fromSettings) return chpWebKindOf(fromSettings);
+    return chpWebKindOf((sup.router && sup.router.kind) || "claude");
+  }
+  function chpEngineLabel(webKind) {
+    const e = (chpEngines || []).find((x) => x && x.kind === webKind);
+    return (e && e.label) || CHP_ENGINE_SHORT[webKind] || webKind;
+  }
+
+  // Installed Router-capable engines. Fail closed to an empty list so the
+  // slot keeps the exact static「引擎 · …」label if the endpoint is unavailable.
+  async function ensureChpEngines(force) {
+    if (chpEnginesLoaded && !force) return chpEngines;
+    try {
+      const data = await api("/api/super/engines");
+      chpEngines = Array.isArray(data && data.engines) ? data.engines : [];
+    } catch {
+      chpEngines = [];
+    }
+    chpEnginesLoaded = true;
+    chpPopSig = "";
+    if (chpOpen) renderCollieHeadPop();
+    return chpEngines;
   }
 
   // Single source of truth for the trigger's dot + human-readable status.
@@ -4053,7 +4092,30 @@
     const engine = AGENT_LABEL[kindKey] || AGENT_LABEL[r.kind] || KIND_LABEL[r.kind] || r.kind || "claude";
     const rotate = Number(r.rotate_at) || 0;
 
-    const info = chpModelsInfo || { models: [], default: "" };
+    // Estimate the badge's intrinsic outer width (locale-aware: CJK and
+    // full-width glyphs are ~1em, latin ~0.53em). The head row keeps the
+    // brand+engine cluster at its natural width (`.pop-id { flex:none }`);
+    // only the badge shrinks/ellipsizes. Flip to compact pill+badge metrics
+    // early enough that the common tight states (zh 正在整理记忆… / N 个任务
+    // 在跑, en tasks/thinking) fit the 336px desktop pop with no clipping;
+    // only the longest transient handover/done copy still ellipsizes.
+    const chpBadgeEstW = (s) => {
+      let w = 0;
+      for (const ch of String(s)) {
+        const c = ch.codePointAt(0);
+        if (ch === "…" || ch === "·") w += 11.5;
+        else if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0x3000 && c <= 0x303f) || (c >= 0xff00 && c <= 0xffef)) w += 11.5;
+        else if (ch === " ") w += 3.4;
+        else w += 6.1;
+      }
+      return w;
+    };
+    const badgeOuterEst = 14 + 6 + 5 + chpBadgeEstW(badgeText); // badge padding 7*2 + dot 6 + gap 5
+    const longBadge = badgeOuterEst > 90;
+
+    const preview = !!chpEnginePreview;
+    const curWeb = chpCurrentWebKind();
+    const info = preview ? (chpPreviewInfo || { models: [], default: "" }) : (chpModelsInfo || { models: [], default: "" });
     const catalog = Array.isArray(info.models) ? info.models : [];
     const settingsReady = chpSettingsLoaded && !!chpSettingsBase;
     const settingsModel = settingsReady && typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
@@ -4067,7 +4129,7 @@
       sub: defaultModelName(info)
         ? tx("collie.nowModelDefault", "现在是 {name} · 默认", { name: defaultModelName(info) })
         : tx("collie.agentOwnSettingDot", "agent 自己的设置 · 默认"),
-      checked: defaultChecked,
+      checked: preview ? chpPreviewModel === "" : defaultChecked,
     }];
     for (const m of catalog) {
       if (!m || !m.id) continue;
@@ -4076,14 +4138,30 @@
       if (m.note) subParts.push(m.note);
       if (m.label && m.label !== m.id) subParts.push(m.id);
       if (m.id === info.default) subParts.push(tx("common.default", "默认"));
-      rows.push({ id: m.id, name, sub: subParts.join(" · "), checked: m.id === checkedId });
+      rows.push({
+        id: m.id, name, sub: subParts.join(" · "),
+        checked: preview ? m.id === chpPreviewModel : m.id === checkedId,
+      });
     }
-    const extraId = settingsModel || runningModel;
-    if (extraId && !catalogIds.has(extraId)) {
-      rows.push({ id: extraId, name: String(extraId).split("/").pop(), sub: extraId, checked: extraId === checkedId });
+    if (!preview) {
+      const extraId = settingsModel || runningModel;
+      if (extraId && !catalogIds.has(extraId)) {
+        rows.push({ id: extraId, name: String(extraId).split("/").pop(), sub: extraId, checked: extraId === checkedId });
+      }
+    } else if (chpPreviewModel && !catalogIds.has(chpPreviewModel)) {
+      rows.push({ id: chpPreviewModel, name: String(chpPreviewModel).split("/").pop(), sub: chpPreviewModel, checked: true });
     }
     const modelRowsHtml = rows.map((row) => {
       const checked = !!row.checked;
+      if (preview) {
+        return `<button type="button" class="model-opt" role="radio" aria-checked="${checked ? "true" : "false"}" tabindex="${checked ? "0" : "-1"}" data-preview-model="${esc(row.id)}">
+          <span class="model-opt-txt">
+            <span class="model-opt-name">${esc(row.name)}</span>
+            ${row.sub ? `<span class="model-opt-sub">${esc(row.sub)}</span>` : ""}
+          </span>
+          <svg class="model-check" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>`;
+      }
       const saving = chpModelSaving === row.id;
       return `<button type="button" class="model-opt${saving ? " is-saving" : ""}" role="radio" aria-checked="${checked ? "true" : "false"}" tabindex="${checked ? "0" : "-1"}" data-pick-model="${esc(row.id)}">
         <span class="model-opt-txt">
@@ -4093,6 +4171,39 @@
         <svg class="model-check" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>`;
     }).join("");
+
+    // Engine slot: with 2+ installed Router-capable engines render the
+    // ultra-light segmented capsule in the exact same slot (no extra row
+    // height); with 0/1 (or while loading) keep the static「引擎 · …」label.
+    const engineList = Array.isArray(chpEngines) ? chpEngines : [];
+    let engineSlotHtml;
+    if (engineList.length > 1) {
+      const pillsHtml = engineList.map((e) => {
+        const k = e.kind;
+        const isCur = k === curWeb;
+        const isPrev = k === chpEnginePreview;
+        const cls = ["chp-eng-pill"];
+        if (isCur) cls.push("is-active");
+        if (isPrev) cls.push("is-preview");
+        const short = CHP_ENGINE_SHORT[k] || e.label || k;
+        const title = e.label || short;
+        return `<button type="button" class="${cls.join(" ")}" data-engine-pill="${esc(k)}" aria-pressed="${isCur ? "true" : "false"}" title="${esc(title)}">${esc(short)}</button>`;
+      }).join("");
+      engineSlotHtml = `<div class="pop-id-engine chp-engine-slot"><div class="chp-engines" role="group" aria-label="${esc(tx("collie.head.engineSwitchAria", "切换 Collie 引擎"))}">${pillsHtml}</div></div>`;
+    } else {
+      engineSlotHtml = `<div class="pop-id-engine">${esc(tx("collie.head.engine", "引擎 · {engine}", { engine }))}</div>`;
+    }
+
+    const confirmBarHtml = preview ? `
+        <div class="chp-eng-confirm" role="alertdialog" aria-labelledby="chp-eng-confirm-title">
+          <div class="chp-eng-confirm-title" id="chp-eng-confirm-title">${esc(tx("collie.head.enginePreviewTitle", "切换到 {engine}", { engine: chpEngineLabel(chpEnginePreview) }))}</div>
+          <div class="chp-eng-confirm-warn">${esc(tx("collie.head.engineSwitchConfirm", "切换引擎将交接并重启新会话（记忆自动保留）"))}</div>
+          ${chpEngineErr ? `<div class="chp-eng-confirm-err" role="alert">${esc(chpEngineErr)}</div>` : ""}
+          <div class="chp-eng-confirm-acts">
+            <button type="button" class="pop-btn chp-eng-confirm-cancel" data-engine-cancel${chpEngineSaving ? " disabled" : ""}>${esc(tx("collie.head.engineCancel", "取消"))}</button>
+            <button type="button" class="pop-btn chp-eng-confirm-primary" data-engine-confirm${chpEngineSaving ? " disabled" : ""}>${esc(chpEngineSaving ? tx("collie.head.engineSwitching", "正在切换…") : tx("collie.head.engineConfirm", "确认切换"))}</button>
+          </div>
+        </div>` : "";
 
     const modelHint = r.pending
       ? tx("collie.head.modelPending", "重启后生效")
@@ -4120,24 +4231,25 @@
         : tx("collie.head.handoverBtn", "立即手动交接记忆");
 
     return `
-      <div class="pop-head">
+      <div class="pop-head${longBadge ? " is-long-badge" : ""}">
         <div class="pop-id">
           <img src="icon.svg" class="chp-logo" alt="">
           <div class="pop-id-text">
             <div class="pop-id-name">Collie</div>
-            <div class="pop-id-engine">${esc(tx("collie.head.engine", "引擎 · {engine}", { engine }))}</div>
+            ${engineSlotHtml}
           </div>
         </div>
         <span class="pop-state-badge${warn ? " is-warn" : ""}">
-          <span class="dot sm ${esc(badgeDot)}" aria-hidden="true"></span>${esc(badgeText)}
+          <span class="dot sm ${esc(badgeDot)}" aria-hidden="true"></span><span class="pop-state-badge-txt">${esc(badgeText)}</span>
         </span>
       </div>
       <div class="pop-sec pop-sec-models">
         <div class="pop-sec-label">
-          <span>${esc(tx("collie.head.modelSection", "切换模型"))}</span>
-          <span class="pop-sec-hint">${esc(modelHint)}</span>
+          <span>${preview ? esc(tx("collie.head.enginePreviewSection", "预览 {engine} 的模型", { engine: chpEngineLabel(chpEnginePreview) })) : esc(tx("collie.head.modelSection", "切换模型"))}</span>
+          <span class="pop-sec-hint">${preview ? "" : esc(modelHint)}</span>
         </div>
-        <div class="model-list" role="radiogroup" aria-label="${esc(tx("collie.head.modelAria", "选择 Collie 模型"))}">
+        ${confirmBarHtml}
+        <div class="model-list" role="radiogroup" aria-label="${esc(preview ? tx("collie.head.enginePreviewAria", "预览目标引擎的模型") : tx("collie.head.modelAria", "选择 Collie 模型"))}">
           ${modelRowsHtml}
         </div>
       </div>
@@ -4181,6 +4293,12 @@
       chpSettingsLoaded ? 1 : 0, (chpSettingsBase && chpSettingsBase.router_model) || "",
       (chpModelsInfo && chpModelsInfo.default) || "",
       ((chpModelsInfo && chpModelsInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
+      chpEnginesLoaded ? 1 : 0,
+      (chpEngines || []).map((e) => e.kind + (e.installed ? "1" : "0")).join(","),
+      chpEnginePreview, chpPreviewKind, chpPreviewModel,
+      (chpPreviewInfo && chpPreviewInfo.default) || "",
+      ((chpPreviewInfo && chpPreviewInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
+      chpEngineSaving ? 1 : 0, chpEngineErr,
     ].join("|");
     if (sig === chpPopSig && pop.innerHTML) return;
     chpPopSig = sig;
@@ -4191,6 +4309,14 @@
     if (activeEl && activeEl.closest && pop.contains && pop.contains(activeEl)) {
       if (activeEl.dataset && activeEl.dataset.pickModel !== undefined) {
         activeSel = `[data-pick-model="${chpCssEsc(activeEl.dataset.pickModel)}"]`;
+      } else if (activeEl.dataset && activeEl.dataset.previewModel !== undefined) {
+        activeSel = `[data-preview-model="${chpCssEsc(activeEl.dataset.previewModel)}"]`;
+      } else if (activeEl.dataset && activeEl.dataset.enginePill !== undefined) {
+        activeSel = `[data-engine-pill="${chpCssEsc(activeEl.dataset.enginePill)}"]`;
+      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-confirm")) {
+        activeSel = "[data-engine-confirm]";
+      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-cancel")) {
+        activeSel = "[data-engine-cancel]";
       } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-handover-btn")) {
         activeSel = "[data-handover-btn]";
       }
@@ -4366,6 +4492,143 @@
     }
   }
 
+  // ── Lightweight engine switcher (#t16563) ──────────────────────────────
+  // Clicking a non-current engine only enters preview: the target catalog is
+  // loaded and an inline confirm bar carries the exact handover/restart
+  // warning. Nothing is persisted until the explicit confirm action.
+  function chpEngineErrText(code, err) {
+    switch (code) {
+      case "invalid_engine": return tx("collie.head.engineErrInvalid", "不支持的引擎");
+      case "engine_not_installed": return tx("collie.head.engineErrNotInstalled", "这台机器上没有安装该引擎");
+      case "confirm_required": return tx("collie.head.engineErrConfirm", "请先确认切换");
+      case "handover_in_progress": return tx("collie.head.handoverErrInProgress", "已经在交接中了");
+      case "router_busy": return tx("collie.head.handoverErrBusy", "Collie 还在回复，等这一轮结束再切换");
+      case "router_down": return tx("collie.head.handoverErrDown", "Collie 终端还没运行，切换后会直接开启新会话");
+      case "hub_updating": return tx("collie.head.handoverErrUpdating", "Hub 正在更新，稍后再试");
+      default: return tx("collie.head.engineSwitchFailed", "引擎切换失败，请稍后重试") + ((err && err.message) ? "：" + err.message : "");
+    }
+  }
+
+  async function chpSelectEnginePill(kind) {
+    if (chpEngineSaving || !kind) return;
+    const cur = chpCurrentWebKind();
+    if (kind === cur) { chpCancelEnginePreview(); return; }
+    if (chpEnginePreview === kind) return;
+    chpEnginePreview = kind;
+    chpPreviewInfo = null;
+    chpPreviewKind = "";
+    chpPreviewModel = "";
+    chpEngineErr = "";
+    chpPopSig = "";
+    renderCollieHeadPop();
+    const key = chpKindKey(kind);
+    try {
+      const info = await modelsFor(key, "");
+      // A newer pill/cancel action may have superseded this catalog load.
+      if (chpEnginePreview !== kind) return;
+      chpPreviewInfo = info || { models: [], default: "" };
+      chpPreviewKind = key;
+      chpPreviewModel = (info && info.default) || "";
+    } catch {
+      if (chpEnginePreview !== kind) return;
+      chpPreviewInfo = { models: [], efforts: [] };
+      chpPreviewKind = key;
+      chpPreviewModel = "";
+    }
+    chpPopSig = "";
+    renderCollieHeadPop();
+  }
+
+  function chpPickPreviewModel(id) {
+    if (chpEngineSaving || !chpEnginePreview) return;
+    chpPreviewModel = id || "";
+    chpEngineErr = "";
+    chpPopSig = "";
+    renderCollieHeadPop();
+  }
+
+  function chpCancelEnginePreview() {
+    if (chpEngineSaving) return;
+    chpEnginePreview = "";
+    chpPreviewInfo = null;
+    chpPreviewKind = "";
+    chpPreviewModel = "";
+    chpEngineErr = "";
+    chpPopSig = "";
+    renderCollieHeadPop();
+    const pop = chpPopEl();
+    const cur = chpCurrentWebKind();
+    const pill = pop && pop.querySelector ? pop.querySelector(`[data-engine-pill="${chpCssEsc(cur)}"]`) : null;
+    if (pill && typeof pill.focus === "function") {
+      try { pill.focus({ preventScroll: true }); } catch { try { pill.focus(); } catch {} }
+    }
+  }
+
+  async function chpConfirmEngineSwitch() {
+    if (chpEngineSaving || !chpEnginePreview) return;
+    const kind = chpEnginePreview;
+    const model = chpPreviewModel || "";
+    chpEngineSaving = true;
+    chpEngineErr = "";
+    chpPopSig = "";
+    renderCollieHeadPop();
+    try {
+      const res = await api("/api/super/router/engine", {
+        method: "POST",
+        body: { kind, model, effort: "", confirm: true },
+      });
+      if (res && res.settings && typeof res.settings === "object") {
+        chpSettingsBase = res.settings;
+        chpSettingsLoaded = true;
+      }
+      const switchedKind = (res && res.kind) || kind;
+      // Leave preview mode and drop the old catalog cache; the pop re-renders
+      // with the new engine's live model list.
+      chpEnginePreview = "";
+      chpPreviewInfo = null;
+      chpPreviewKind = "";
+      chpPreviewModel = "";
+      chpEngineErr = "";
+      chpEngineSaving = false;
+      chpModelsInfo = null;
+      chpModelsKind = "";
+      chpPopSig = "";
+      ensureChpEngines(true);
+      if (res && res.mode === "handover") {
+        // Same optimistic handover pattern as the manual CTA: the trigger dot
+        // stays in the working state until the snapshot carries r.handover.
+        chpOptimisticHandover = true;
+        if (chpOptimisticTimer) clearTimeout(chpOptimisticTimer);
+        chpOptimisticTimer = setTimeout(() => {
+          chpOptimisticHandover = false;
+          chpOptimisticTimer = 0;
+          chpSig = "";
+          chpPopSig = "";
+          renderCollieHead();
+        }, 15000);
+        if (typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
+      } else if (sup.router) {
+        sup.router.kind = chpKindKey(switchedKind);
+        sup.router.model = model;
+        sup.router.pending = !!sup.router.alive;
+      }
+      renderCollieHead();
+      renderCollieHeadPop();
+      ensureChpPopData(chpKindKey(switchedKind)).then(() => {
+        if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
+      }).catch(() => {});
+      toast(tx("collie.head.engineSwitched", "已切换到 {engine}，记忆自动保留，正在开启新会话", { engine: chpEngineLabel(switchedKind) }));
+      api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+    } catch (err) {
+      chpEngineSaving = false;
+      chpEngineErr = chpEngineErrText(err && err.code, err);
+      chpPopSig = "";
+      renderCollieHeadPop();
+      toast(chpEngineErr, "attn");
+      api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+    }
+  }
+
   function initCollieHeadPop() {
     if (chpInitBound) return;
     const btn = chpBtnEl(), pop = chpPopEl();
@@ -4382,6 +4645,9 @@
       requestAnimationFrame(chpFocusInsidePop);
       ensureChpPopData(chpCurrentKind()).then(() => {
         if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); chpFocusInsidePop(true); }
+      }).catch(() => {});
+      ensureChpEngines().then(() => {
+        if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
       }).catch(() => {});
       // Phones use the full-width pop (calc(100vw - 24px)); the anchor area's
       // inline alignment cannot guarantee symmetric 12px gutters there, so the
@@ -4471,11 +4737,20 @@
     }
 
     // Action delegation: the pop body is replaced wholesale on every signature
-    // change, so model/handover clicks are handled at document level.
+    // change, so model/engine/handover clicks are handled at document level.
     document.addEventListener("click", (e) => {
-      const pick = e.target && e.target.closest ? e.target.closest("[data-pick-model]") : null;
+      if (!e.target || !e.target.closest) return;
+      const pill = e.target.closest("[data-engine-pill]");
+      if (pill && pop.contains(pill)) { chpSelectEnginePill(pill.dataset.enginePill || ""); return; }
+      const previewModel = e.target.closest("[data-preview-model]");
+      if (previewModel && pop.contains(previewModel)) { chpPickPreviewModel(previewModel.dataset.previewModel || ""); return; }
+      const engCancel = e.target.closest("[data-engine-cancel]");
+      if (engCancel && pop.contains(engCancel) && !engCancel.disabled) { chpCancelEnginePreview(); return; }
+      const engConfirm = e.target.closest("[data-engine-confirm]");
+      if (engConfirm && pop.contains(engConfirm) && !engConfirm.disabled) { chpConfirmEngineSwitch(); return; }
+      const pick = e.target.closest("[data-pick-model]");
       if (pick && pop.contains(pick)) { chpPickModel(pick.dataset.pickModel || ""); return; }
-      const ho = e.target && e.target.closest ? e.target.closest("[data-handover-btn]") : null;
+      const ho = e.target.closest("[data-handover-btn]");
       if (ho && pop.contains(ho) && !ho.disabled) chpManualHandover();
     });
     // Opening the other top-right surfaces must dismiss the head pop first.

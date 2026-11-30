@@ -11210,7 +11210,10 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 /* ── Popover surface (native Top Layer; tokens shared with .pm-pop) ──── */
 .chp-pop {
   box-sizing: border-box;
-  width: min(296px, calc(100vw - 24px));
+  /* 336px fits the three-engine segmented slot (Claude/Codex/Antigravity)
+     beside the common status badges; phones keep calc(100vw - 24px) via the
+     max-width:430px media query below. */
+  width: min(336px, calc(100vw - 24px));
   max-height: min(460px, calc(100dvh - 32px));
   padding: 0;
   overflow-y: auto;
@@ -11319,13 +11322,21 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 64%;
   padding: 3px 7px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 500;
   color: var(--fg-2);
   background: var(--bg-2);
+  white-space: nowrap;
+}
+.chp-pop .pop-state-badge-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .chp-pop .pop-state-badge.is-warn { background: var(--attn-soft); color: var(--attn); }
@@ -11506,6 +11517,223 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 /* Phone: keep the pop within the viewport and give the action full width. */
 @media (max-width: 430px) {
   .chp-pop { width: calc(100vw - 24px); max-height: min(440px, calc(100dvh - 24px)); }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   #t16566 · Plan B thinking indicator: one strictly concentric thin ring.
+   The global .dot.working composite (thick inset "o" + a 2x-radius rotating
+   arc on a rounded square) could catch a frame where the arc reads as a
+   detached "(" glued to the "o" — the crooked "(o" screenshot. Header and
+   pop-badge scoped rules replace BOTH layers with a single co-radius track
+   ring plus an exactly overlaid rotating arc (same box, same border width,
+   same center). Global .dot.working stays untouched for sidebar/crew surfaces.
+   ═══════════════════════════════════════════════════════════════════════ */
+#collie-head-btn .dot.sm.working,
+#collie-head-btn .dot.sm.starting {
+  --chp-ring-size: 11px;
+  --chp-ring-bw: 1.5px;
+  flex: none;
+  width: var(--chp-ring-size);
+  height: var(--chp-ring-size);
+  background: transparent;
+  box-shadow: none;
+  border: var(--chp-ring-bw) solid var(--line-2);
+  border-radius: 50%;
+}
+#collie-head-btn .dot.sm.working::after,
+#collie-head-btn .dot.sm.starting::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  /* Center on the dot's center: the containing block is the padding box,
+     but symmetric borders make its center identical to the border-box
+     center, so the arc box exactly overlays the track ring at any border
+     width / pixel snapping. */
+  left: 50%;
+  top: 50%;
+  width: var(--chp-ring-size);
+  height: var(--chp-ring-size);
+  margin-left: calc(var(--chp-ring-size) / -2);
+  margin-top: calc(var(--chp-ring-size) / -2);
+  border-radius: 50%;
+  border: var(--chp-ring-bw) solid transparent;
+  border-top-color: var(--fg);
+  transform-origin: 50% 50%;
+  contain: none;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #collie-head-btn .dot.sm.working::after,
+  #collie-head-btn .dot.sm.starting::after {
+    animation: chp-head-ring-spin .85s linear infinite;
+  }
+}
+@keyframes chp-head-ring-spin { to { transform: rotate(360deg); } }
+
+/* Same concentric treatment for the status dot inside the pop badge. */
+.chp-pop .pop-state-badge .dot.sm.working,
+.chp-pop .pop-state-badge .dot.sm.starting {
+  --chp-ring-size: 9px;
+  --chp-ring-bw: 1.25px;
+  flex: none;
+  width: var(--chp-ring-size);
+  height: var(--chp-ring-size);
+  background: transparent;
+  box-shadow: none;
+  border: var(--chp-ring-bw) solid var(--line-2);
+  border-radius: 50%;
+}
+.chp-pop .pop-state-badge .dot.sm.working::after,
+.chp-pop .pop-state-badge .dot.sm.starting::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  /* Same center-anchored co-location as the header ring. */
+  left: 50%;
+  top: 50%;
+  width: var(--chp-ring-size);
+  height: var(--chp-ring-size);
+  margin-left: calc(var(--chp-ring-size) / -2);
+  margin-top: calc(var(--chp-ring-size) / -2);
+  border-radius: 50%;
+  border: var(--chp-ring-bw) solid transparent;
+  border-top-color: var(--fg);
+  transform-origin: 50% 50%;
+  contain: none;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chp-pop .pop-state-badge .dot.sm.working::after,
+  .chp-pop .pop-state-badge .dot.sm.starting::after {
+    animation: chp-head-ring-spin .85s linear infinite;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   #t16563 · Ultra-light engine switcher in the existing .pop-id-engine slot.
+   Segmented pills share the slot's single line (no extra row/height); the
+   active engine is the filled capsule, the preview target is amber-tinted.
+   ═══════════════════════════════════════════════════════════════════════ */
+/* The brand + engine cluster keeps its natural width on the head row;
+   under a long status badge the badge is the only flex item allowed to
+   shrink and ellipsize, so the three pills can never be compressed or
+   collide with the badge. */
+.chp-pop .pop-head .pop-id { flex: 0 0 auto; }
+.chp-pop .pop-id-engine.chp-engine-slot {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+.chp-engines {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.chp-eng-pill {
+  appearance: none;
+  -webkit-appearance: none;
+  /* Pills keep their natural label width: under a long status badge the
+     badge text is the sole element allowed to shrink/ellipsize. */
+  flex: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -.005em;
+  padding: 4px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease, border-color .12s ease;
+}
+.chp-eng-pill:hover { color: var(--fg-2); background: var(--bg-2); }
+.chp-eng-pill:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: 1px;
+}
+.chp-eng-pill.is-active {
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 650;
+}
+.chp-eng-pill.is-active:hover { background: var(--fg); color: var(--bg); }
+.chp-eng-pill.is-preview {
+  color: var(--attn);
+  background: var(--attn-soft);
+  border-color: var(--attn-line);
+}
+.chp-eng-pill.is-preview:hover { background: var(--attn-soft); color: var(--attn); }
+/* Long status badges (handover/done copy, esp. English) leave less room in
+   the head row: compact BOTH the badge and the pills so all three engines
+   stay on the slot line; the badge text still ellipsizes as a last guard. */
+.chp-pop .pop-head.is-long-badge { gap: 8px; }
+.chp-pop .pop-head.is-long-badge .pop-state-badge {
+  font-size: 11px;
+  padding: 2px 6px;
+  gap: 4px;
+}
+.chp-pop .pop-head.is-long-badge .chp-engines { gap: 1px; }
+.chp-pop .pop-head.is-long-badge .chp-eng-pill {
+  font-size: 10px;
+  padding: 3px 5px;
+}
+@media (max-width: 360px) {
+  .chp-eng-pill { font-size: 10px; padding: 3px 5px; }
+}
+
+/* Inline cross-engine confirm card: transient, inside the model section,
+   never part of the default pop height. */
+.chp-eng-confirm {
+  flex: none;
+  margin: 0 6px 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chp-eng-confirm-title {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--fg);
+}
+.chp-eng-confirm-warn {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fg-2);
+}
+.chp-eng-confirm-err {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--attn);
+}
+.chp-eng-confirm-acts { display: flex; align-items: center; gap: 8px; }
+.chp-eng-confirm-acts .pop-btn {
+  flex: 1 1 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+/* Prefix with .chp-pop to out-specify the base `.chp-pop .pop-btn` skin. */
+.chp-pop .chp-eng-confirm-primary {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+  font-weight: 600;
+}
+.chp-pop .chp-eng-confirm-primary:hover {
+  background: color-mix(in srgb, var(--fg) 88%, var(--bg));
+  border-color: var(--fg);
 }
 
 /* demo only */
