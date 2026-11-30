@@ -1447,7 +1447,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ns.EngineOverrides = ov
-		if canon, ok := kinds[ns.RouterKind]; !ok || isBridgeKind(canon) {
+		ns.RouterKind = strings.TrimSpace(ns.RouterKind)
+		if ns.RouterKind == "cursor-agent" {
+			ns.RouterKind = "cursor"
+		}
+		if canon, ok := kinds[ns.RouterKind]; !ok || !isRouterKind(canon) {
 			if p := s.localStandalonePlugin(ns.RouterKind); p != nil {
 				ns.RouterKind = p.ID
 			} else {

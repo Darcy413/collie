@@ -1949,14 +1949,16 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 			have = localAgents(sp.s.home, false)
 		}
 		hasOverride := false
-		if m.Local {
-			if ov, ok := sp.st.Settings.EngineOverrides[canon]; ok && strings.TrimSpace(ov.Command) != "" && resolvePluginCommand(ov.Command, sp.s.home) != "" {
-				hasOverride = true
-			} else if fp := sp.s.localBuiltinOverridePlugin(canon); fp != nil && resolvePluginCommand(fp.Command, sp.s.home) != "" {
+		if !isBridgeKind(canon) {
+			if m.Local {
+				if ov, ok := sp.st.Settings.EngineOverrides[canon]; ok && strings.TrimSpace(ov.Command) != "" && resolvePluginCommand(ov.Command, sp.s.home) != "" {
+					hasOverride = true
+				} else if fp := sp.s.localBuiltinOverridePlugin(canon); fp != nil && resolvePluginCommand(fp.Command, sp.s.home) != "" {
+					hasOverride = true
+				}
+			} else if ov, ok := sp.st.Settings.EngineOverrides[canon]; ok && strings.TrimSpace(ov.Command) != "" {
 				hasOverride = true
 			}
-		} else if ov, ok := sp.st.Settings.EngineOverrides[canon]; ok && strings.TrimSpace(ov.Command) != "" {
-			hasOverride = true
 		}
 		if !hasOverride && have != nil && !slices.Contains(have, canon) {
 			sp.mu.Unlock()
@@ -3881,7 +3883,7 @@ func routerScreenError(screen string) string {
 	// Only look at what the agent printed after our prompt, never at the event text itself.
 	start := 0
 	for i, l := range lines {
-		if strings.Contains(l, "collie reply") || strings.Contains(l, " reply`") || strings.Contains(l, "only when the human needs a response") || strings.Contains(l, "yourself.") || strings.Contains(l, routerRetryMark) {
+		if strings.Contains(l, "collie reply") || strings.Contains(l, " reply`") || strings.Contains(l, "only when the human needs a response") || strings.Contains(l, "yourself.") || strings.Contains(l, routerRetryMark) || strings.HasPrefix(strings.TrimSpace(l), "> [collie]") {
 			start = i + 1
 		}
 	}
@@ -4120,8 +4122,10 @@ func routerLaunchOf(st Settings) routerLaunchConfig {
 		}
 	}
 	ovCmd := ""
-	if ov, ok := st.EngineOverrides[k]; ok {
-		ovCmd = strings.TrimSpace(ov.Command)
+	if !isBridgeKind(k) {
+		if ov, ok := st.EngineOverrides[k]; ok {
+			ovCmd = strings.TrimSpace(ov.Command)
+		}
 	}
 	return routerLaunchConfig{
 		Kind:           k,

@@ -4524,7 +4524,7 @@
   // the pop head and overlays the model section (no nested popover).
   let chpEngineMenuOpen = false;
 
-  const CHP_ENGINE_SHORT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+  const CHP_ENGINE_SHORT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor" };
 
   const chpPopEl = () => $("#collie-head-pop");
   const chpBtnEl = () => $("#collie-head-btn");
@@ -4553,13 +4553,13 @@
         && CSS.supports("position-area: block-end");
     } catch { return false; }
   }
-  const chpKindKey = (k) => (k === "antigravity" ? "agy" : (k || "claude"));
+  const chpKindKey = (k) => (k === "antigravity" ? "agy" : k === "cursor-agent" ? "cursor" : (k || "claude"));
   function chpCurrentKind() {
     return chpKindKey((chpSettingsBase && chpSettingsBase.router_kind) || (sup.router && sup.router.kind) || "claude");
   }
   // Inverse of chpKindKey for the web-facing Settings.RouterKind vocabulary
   // ("antigravity" is the web name; herdr canonical is "agy").
-  const chpWebKindOf = (k) => (k === "agy" ? "antigravity" : (k || "claude"));
+  const chpWebKindOf = (k) => (k === "agy" ? "antigravity" : k === "cursor-agent" ? "cursor" : (k || "claude"));
   function chpCurrentWebKind() {
     const fromSettings = chpSettingsBase && chpSettingsBase.router_kind;
     if (fromSettings) return chpWebKindOf(fromSettings);
@@ -9349,7 +9349,8 @@
 
   function onbWebKind(k) {
     if (k === "agy") return "antigravity";
-    if (k === "claude" || k === "codex" || k === "antigravity") return k;
+    if (k === "cursor-agent") return "cursor";
+    if (k === "claude" || k === "codex" || k === "antigravity" || k === "cursor") return k;
     return "";
   }
   // Only real human/Collie turns count as history; system/wake/error events do not.
@@ -9688,7 +9689,7 @@
       if (cli.router && cli.installed) {
         right = `<button type="button" class="btn sm primary" data-onb-quick-launch="${esc(cli.kind)}"${onb.launching ? " disabled" : ""}>${esc(tx("collie.onb.quickLaunch", "直接启动"))}</button>`;
       } else if (cli.installed) {
-        // Detected bridge CLI (Cursor) that is not a RouterKind: static status only.
+        // Detected non-router CLI: static status only.
         right = `<span class="cli-state-ok">${esc(cli.version || tx("collie.onb.cliInstalled", "已安装"))}</span>`;
       } else if (hasCmd) {
         right = `<button type="button" class="cli-copy-btn${copied ? " is-copied" : ""}" data-onb-copy-cli="${esc(cli.id)}">${copied ? esc(tx("collie.onb.copied", "✓ 已复制")) : esc(tx("collie.onb.copyInstall", "复制安装命令"))}</button>`;
@@ -10324,7 +10325,7 @@
           sig: "hello|" + curLang() + "|av:" + identityProfile.rev,
           render: () => `<div class="hello">${collieAvatarImgHTML()}
           <h3>${esc(tx("collie.welcomeTitle", "一个入口，管一群 agent"))}</h3>
-          <p>${esc(tx("collie.welcomeDesc", "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。"))}</p>
+          <p>${esc(tx("collie.welcomeDesc", "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex、Antigravity 或 Cursor 在你的机器上并行去做，只在需要你决定或验收时出声。"))}</p>
           <div class="ideas">
             <button data-idea="${esc(tx("collie.idea1Text", "看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。"))}">${esc(tx("collie.idea1Label", "并行检查三个项目的测试"))}</button>
             <button data-idea="${esc(tx("collie.idea2Text", "每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。"))}">${esc(tx("collie.idea2Label", "每天 9 点汇报进展"))}</button>
@@ -11440,7 +11441,7 @@
     return AGY_EFFORT_RE.test(m) || /orchestrator/i.test(m);
   }
   function effortsFor(info, kind, model) {
-    if (kind === "cursor") return [];
+    if (kind === "cursor" || kind === "cursor-agent") return [];
     if ((kind === "agy" || kind === "antigravity") && model && agyRejectsEffort(model)) return [];
     if ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && model && PI_THINKING_SUFFIX_RE.test(model.trim())) return [];
     const m = (info?.models || []).find((x) => x.id === model);
@@ -11486,7 +11487,7 @@
       if (machine) q.set("machine", machine);
       modelInfo[key] = api("/api/models?" + q).catch(() => ({
         models: [],
-        efforts: kind === "agy" || kind === "antigravity" || kind === "cursor" ? []
+        efforts: kind === "agy" || kind === "antigravity" || kind === "cursor" || kind === "cursor-agent" ? []
           : kind === "pi" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
           : kind === "omp" || kind === "oh-my-pi" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
           : ["low", "medium", "high", "xhigh", "max"],
@@ -20190,16 +20191,17 @@
   ];
 
   function settingsRouterKindOptsHTML(v) {
-    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]];
-    const plugins = standalonePluginsFor("").filter((p) => p.installed || p.id === v);
-    const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`);
+    const cur = v === "cursor-agent" ? "cursor" : v;
+    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"], ["cursor", "Cursor", "cursor"]];
+    const plugins = standalonePluginsFor("").filter((p) => p.installed || p.id === cur);
+    const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${cur === k ? "selected" : ""}>${l}</option>`);
     for (const p of plugins) {
-      out.push(`<option value="${esc(p.id)}" data-glyph="${esc(pluginGlyphKey(p))}" ${v === p.id ? "selected" : ""}>${esc(p.label || p.id)}</option>`);
+      out.push(`<option value="${esc(p.id)}" data-glyph="${esc(pluginGlyphKey(p))}" ${cur === p.id ? "selected" : ""}>${esc(p.label || p.id)}</option>`);
     }
     return out.join("");
   }
   function settingsWorkerKindOptsHTML(v, machine = "") {
-    const cur = v === "oh-my-pi" ? "omp" : v;
+    const cur = v === "oh-my-pi" ? "omp" : v === "cursor-agent" ? "cursor" : v;
     const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
     const plugins = standalonePluginsFor(machine || "");
     const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${cur === k ? "selected" : ""}>${l}</option>`);
@@ -20282,7 +20284,7 @@
     const routerKindOpts = (v) => settingsRouterKindOptsHTML(v);
     const workerKindOpts = (v) => settingsWorkerKindOptsHTML(v, s.worker_machine || "");
     const modelPick = (who, kind, model, effort) => {
-      const hideEff = kind === "cursor" || ((kind === "antigravity" || kind === "agy") && agyRejectsEffort(model)) || ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && PI_THINKING_SUFFIX_RE.test((model || "").trim()));
+      const hideEff = kind === "cursor" || kind === "cursor-agent" || ((kind === "antigravity" || kind === "agy") && agyRejectsEffort(model)) || ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && PI_THINKING_SUFFIX_RE.test((model || "").trim()));
       const eff = hideEff ? "" : (effort || "");
       return `
           <label>${esc(tx("set.model", "模型"))}<select name="${who}_model" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || tx("common.default", "默认"))}</option></select></label>
