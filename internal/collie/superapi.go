@@ -1511,6 +1511,7 @@ func (s *Server) superIntegrations(w http.ResponseWriter, r *http.Request) {
 		"notify": map[string]any{
 			"notify_webhook": st.NotifyWebhook,
 			"notify_lark":    st.NotifyLark,
+			"always_notify":  st.AlwaysNotify,
 			"notify_level":   st.NotifyLevel,
 		},
 	})

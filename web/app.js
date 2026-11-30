@@ -12795,6 +12795,15 @@
               <button type="button" class="switch" role="switch" aria-checked="${notify.notify_lark ? "true" : "false"}" aria-label="${esc(tx("int.advLarkAria", "保留本机 lark-cli 兜底"))}" data-int-adv-lark></button>
             </div>
           </div>
+          <div class="adv-block">
+            <div class="int-toggle-row">
+              <div class="tl">
+                <b>${esc(tx("int.advAlwaysTitle", "始终推送"))}</b>
+                <small>${esc(tx("int.advAlwaysHint", "Web 在线时也推送"))}</small>
+              </div>
+              <button type="button" class="switch" role="switch" aria-checked="${notify.always_notify ? "true" : "false"}" aria-label="${esc(tx("int.advAlwaysAria", "始终推送"))}" data-int-adv-always></button>
+            </div>
+          </div>
         </div>
       </details>`;
   }
@@ -18860,12 +18869,13 @@
         enabled: !!form.stale_follow_enabled?.checked,
         at: form.stale_follow_at?.value || base.stale_follow?.at || "17:30",
       },
-      // notify_lark / notify_webhook now live only in Automation → Integrations
-      // → advanced section; the settings form no longer renders those controls.
-      // The settings POST replaces the whole Settings struct, so pass the
-      // persisted channel values through from base instead of reading form fields.
+      // notify_lark / notify_webhook / always_notify now live only in
+      // Automation → Integrations → advanced section; the settings form no
+      // longer renders those controls. The settings POST replaces the whole
+      // Settings struct, so pass the persisted values through from base.
       notify_lark: !!base.notify_lark,
       notify_webhook: String(base.notify_webhook || ""),
+      always_notify: !!base.always_notify,
       notify_level: form.notify_level.value,
       paused: form.paused.checked,
       ask_permissions: !form.bypass.checked,
@@ -19311,6 +19321,17 @@
         const cur = await api("/api/super/settings");
         await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
         toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
+        await loadAuto();
+      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      return;
+    }
+    if (t.hasAttribute("data-int-adv-always")) {
+      const next = t.getAttribute("aria-checked") !== "true";
+      t.disabled = true;
+      try {
+        const cur = await api("/api/super/settings");
+        await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
+        toast(next ? tx("int.advAlwaysOn", "已开启始终推送") : tx("int.advAlwaysOff", "已关闭始终推送"));
         await loadAuto();
       } catch (err) { toast(err.message, "attn"); t.disabled = false; }
       return;

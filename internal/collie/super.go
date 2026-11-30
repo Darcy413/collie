@@ -3355,7 +3355,8 @@ func (sp *Super) jumpLink() string {
 
 // sendNotifications paces outgoing notifications: messages are coalesced and
 // sent at most every 20 seconds, and not at all while you are looking at
-// Collie (you see them there).
+// Collie (you see them there) unless AlwaysNotify is on, in which case the
+// Web-active silence is skipped and every configured channel still pushes.
 func (sp *Super) sendNotifications() {
 	sp.mu.Lock()
 	if len(sp.notifyBuf) == 0 || time.Since(sp.notifyAt) < 20*time.Second {
@@ -3365,13 +3366,14 @@ func (sp *Super) sendNotifications() {
 	notices := sp.notifyBuf
 	text := noticesText(notices)
 	url, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
+	alwaysNotify := sp.st.Settings.AlwaysNotify
 	looking := time.Since(sp.seenAt) < 75*time.Second
 	link := sp.seenURL
 	feishuWS := sp.feishu
 	useFeishuWS := feishuWS != nil && feishuWS.CanSendFallback()
 	sp.notifyBuf, sp.notifyAt = nil, time.Now()
 	sp.mu.Unlock()
-	if looking {
+	if looking && !alwaysNotify {
 		return
 	}
 	if link != "" {
