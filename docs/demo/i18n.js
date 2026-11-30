@@ -341,7 +341,7 @@
       "collie.ctxTitleAuto": "用到 {pct}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话",
       "collie.ctxTitleOff": "自动换会话已关闭（自动化 → 设置）",
       "collie.head.online": "在线",
-      "collie.head.thinking": "思考中…",
+      "collie.head.thinking": "在想…",
       "collie.head.tasksRunning": "{n} 个任务在跑",
       "collie.head.paused": "已暂停",
       "collie.head.asleep": "休眠中",

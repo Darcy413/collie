@@ -448,7 +448,12 @@
   const setText = (el, txt) => {
     if (!el) return;
     const s = String(txt ?? "");
-    if (el.textContent !== s) el.textContent = s;
+    if (el._html) {
+      el._html = "";
+      el.textContent = s;
+    } else if (el.textContent !== s) {
+      el.textContent = s;
+    }
   };
 
   // ───────────────────────────── icons & labels
@@ -4397,6 +4402,7 @@
         $("#gone").hidden = true;
         const paneChanged = lastRenderedPaneId !== id;
         lastRenderedPaneId = id;
+        if (paneChanged) clearDetailModel(true);
         applyMode();
         renderHead();
         const m = curMode();
@@ -4463,13 +4469,22 @@
   });
   async function renderRouterModel(r) {
     const el = $("#router-model");
+    if (!el) return;
     const key = [r.kind, r.model, r.effort].join("|");
     if (el._key === key) return;
     el._key = key;
     let model = r.model;
     if (!model && r.kind) {
       if (cachePreAuth) { el._key = ""; return; }
-      model = (await modelsFor(r.kind === "antigravity" ? "agy" : r.kind, "")).default || "";
+      const kind = normModelKind(r.kind);
+      const cached = modelInfoResolved[kind + "@"];
+      if (cached) {
+        model = cached.default || "";
+      } else {
+        el.innerHTML = "";
+        el.title = "";
+        model = (await modelsFor(kind, "")).default || "";
+      }
     }
     if (el._key !== key) return;
     const parts = [];
@@ -4580,7 +4595,7 @@
     }
     const st = (r && r.status) || "idle";
     if (st === "working" || st === "waiting") {
-      return { dot: "working", human: tx("collie.head.thinking", "思考中…"), active: true, warn: false, pct, handover: false };
+      return { dot: "working", human: tx("collie.head.thinking", "在想…"), active: true, warn: false, pct, handover: false };
     }
     if (st === "starting" || st === "dreaming") {
       return { dot: collieDot(st), human: collieStatus(st), active: true, warn: false, pct, handover: false };
@@ -11437,6 +11452,30 @@
     if (!def) return "";
     const m = (info?.models || []).find((x) => x.id === def);
     return m?.label || def.split("/").pop();
+  }
+  function normModelKind(kind) {
+    const k = String(kind || "").trim();
+    if (k === "antigravity") return "agy";
+    if (k === "cursor-agent") return "cursor";
+    if (k === "oh-my-pi") return "omp";
+    return k;
+  }
+  function formatRunModelDisplay(run, kind, info = {}) {
+    let [model, effort] = run;
+    const own = !model;
+    if (own) model = info.default || "";
+    if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) {
+      effort = info.default_effort;
+    }
+    // The model list's own name ("Gemini 4 Neon (XHigh)"), its bracket read
+    // as the thinking level when the id carries one, as Antigravity's do.
+    let name = (info.models || []).find((m) => m.id === model)?.label || model.split("/").pop();
+    const b = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
+    if (b && EFFORT_LABEL[b[2].toLowerCase()]) { name = b[1]; effort ||= b[2].toLowerCase(); }
+    const modelMain = model ? name + (own ? tx("common.defaultParen", "（默认）") : "") : tx("common.defaultModel", "默认模型");
+    const modelEffort = effort ? tx("effort.prefix", "思考 {v}", { v: EFFORT_LABEL[effort] || effort }) : "";
+    const modelStr = modelEffort ? `${modelMain} · ${modelEffort}` : modelMain;
+    return { model, effort, own, modelMain, modelEffort, modelStr };
   }
   const modelInfo = {};
   const modelInfoResolved = {};
@@ -22823,32 +22862,48 @@
 
   // What model an agent was started with, recorded when Collie (the launcher
   // or a spawn) started it. Agents started by hand elsewhere show nothing.
+  function clearDetailModel(resetKey = false) {
+    const el = $("#d-model");
+    if (!el) return;
+    if (resetKey) el._key = "";
+    el.hidden = true;
+    el.textContent = "";
+    el.title = "";
+  }
+  function applyDetailModelDisplay(el, disp) {
+    el.textContent = disp.modelStr;
+    el.title = tx("detail.launchModelTitle", "启动时用的模型：{model}{effort}（之后在 agent 里换过的话这里不会变）", {
+      model: disp.model || tx("collie.agentOwnSettingShort", "agent 自己的设置"),
+      effort: disp.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: disp.effort }) : "",
+    });
+    el.hidden = false;
+  }
   async function renderWorkerModel(v) {
     const el = $("#d-model");
+    if (!el) return;
     const w = !v.run && isWorker(v.name) ? sup.workers.find((x) => x.name === v.name && !x.ended) : null;
     const run = v.run || w?.run;
-    const kind = v.run ? v.kind : w?.kind === "antigravity" ? "agy" : w?.kind;
+    const kind = normModelKind(v.run ? v.kind : w?.kind);
     const machine = v.run ? v.machine : w?.machine;
     const key = run ? [v.pane_id, kind, machine, ...run].join("|") : "";
     if (el._key === key) return;
     el._key = key;
-    if (!key) { el.hidden = true; el.textContent = ""; return; }
-    let [model, effort] = run;
-    const own = !model;
-    const info = hubOf(v.pane_id) ? {} : await modelsFor(kind, machine || "").catch(() => ({}));
-    if (own) model = info.default || "";
-    if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) effort = info.default_effort;
+    if (!key) { clearDetailModel(); return; }
+    const isPeer = !!hubOf(v.pane_id);
+    const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
+    if (cachedInfo) {
+      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, cachedInfo));
+      syncQuotaContext();
+      return;
+    }
+    if (run[0]) {
+      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, {}));
+    } else {
+      clearDetailModel();
+    }
+    const info = await modelsFor(kind, machine || "").catch(() => ({}));
     if (el._key !== key) return;
-    // The model list's own name ("Gemini 4 Neon (XHigh)"), its bracket read
-    // as the thinking level when the id carries one, as Antigravity's do.
-    let name = (info.models || []).find((m) => m.id === model)?.label || model.split("/").pop();
-    const b = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
-    if (b && EFFORT_LABEL[b[2].toLowerCase()]) { name = b[1]; effort ||= b[2].toLowerCase(); }
-    const parts = [model ? name + (own ? tx("common.defaultParen", "（默认）") : "") : tx("common.defaultModel", "默认模型")];
-    if (effort) parts.push(tx("effort.prefix", "思考 {v}", { v: EFFORT_LABEL[effort] || effort }));
-    el.textContent = parts.join(" · ");
-    el.title = tx("detail.launchModelTitle", "启动时用的模型：{model}{effort}（之后在 agent 里换过的话这里不会变）", { model: model || tx("collie.agentOwnSettingShort", "agent 自己的设置"), effort: effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort }) : "" });
-    el.hidden = false;
+    applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, info));
     syncQuotaContext();
   }
 
@@ -33083,41 +33138,61 @@
     if (wdPeekNoteEl && l.status === "blocked") setText(wdPeekNoteEl, tx("worker.peekBlocked", "等待你确认 · 请在上方审批"));
     if (wasHidden !== nextHidden || wasWorking || isBlockedAsk) stick(wdThreadEl, was);
   }
+  function clearWdModelDisplay(syncMenu = false) {
+    if (wdModelEl) {
+      wdModelEl._html = "";
+      wdModelEl._modelText = "";
+      wdModelEl.hidden = true;
+      wdModelEl.textContent = "";
+      wdModelEl.title = "";
+    }
+    wdMoreState.modelText = "";
+    if (syncMenu) syncWdMoreMenuInfo();
+  }
+  function resetWdModel(syncMenu = false) {
+    if (wdModelEl) wdModelEl._key = "";
+    clearWdModelDisplay(syncMenu);
+  }
+  function applyWdModelDisplay(disp) {
+    if (!wdModelEl) return;
+    if (disp.modelEffort) {
+      setHTML(wdModelEl, `<span class="wd-model-name">${esc(disp.modelMain)}</span><span class="wd-model-effort"> · ${esc(disp.modelEffort)}</span>`);
+    } else {
+      setText(wdModelEl, disp.modelMain);
+    }
+    wdModelEl._modelText = disp.modelStr;
+    wdModelEl.title = disp.modelStr;
+    wdModelEl.hidden = false;
+    wdMoreState.modelText = disp.modelStr;
+    syncWdMoreMenuInfo();
+  }
   async function renderWdModel(v, supW) {
     if (!wdModelEl) return;
     const run = v?.run || supW?.run;
-    const kind = v?.run ? v.kind : supW?.kind === "antigravity" ? "agy" : supW?.kind;
+    const kind = normModelKind(v?.run ? v.kind : supW?.kind);
     const machine = v?.run ? v.machine : supW?.machine;
     const key = run ? [v?.pane_id || supW?.name || "", kind, machine, ...run].join("|") : "";
     if (wdModelEl._key === key) return;
     wdModelEl._key = key;
     if (!key) {
-      wdModelEl.hidden = true;
-      wdModelEl.textContent = "";
-      wdMoreState.modelText = "";
-      syncWdMoreMenuInfo();
+      clearWdModelDisplay(true);
       return;
     }
-    let [model, effort] = run;
-    const own = !model;
-    const info = (v?.pane_id && hubOf(v.pane_id)) ? {} : await modelsFor(kind, machine || "").catch(() => ({}));
-    if (wdModelEl._key !== key) return;
-    if (own) model = info.default || "";
-    if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) effort = info.default_effort;
-    let name = (info.models || []).find((m) => m.id === model)?.label || model.split("/").pop();
-    const b = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
-    if (b && EFFORT_LABEL[b[2].toLowerCase()]) { name = b[1]; effort ||= b[2].toLowerCase(); }
-    const modelMain = model ? name + (own ? tx("common.defaultParen", "（默认）") : "") : tx("common.defaultModel", "默认模型");
-    const modelEffort = effort ? tx("effort.prefix", "思考 {v}", { v: EFFORT_LABEL[effort] || effort }) : "";
-    const modelStr = modelEffort ? `${modelMain} · ${modelEffort}` : modelMain;
-    if (modelEffort) {
-      setHTML(wdModelEl, `<span class="wd-model-name">${esc(modelMain)}</span><span class="wd-model-effort"> · ${esc(modelEffort)}</span>`);
-    } else {
-      wdModelEl.textContent = modelMain;
+    const isPeer = !!(v?.pane_id && hubOf(v.pane_id));
+    const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
+    if (cachedInfo) {
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo));
+      syncQuotaContext();
+      return;
     }
-    wdModelEl.hidden = false;
-    wdMoreState.modelText = modelStr;
-    syncWdMoreMenuInfo();
+    if (run[0]) {
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, {}));
+    } else {
+      clearWdModelDisplay(true);
+    }
+    const info = await modelsFor(kind, machine || "").catch(() => ({}));
+    if (!activeWorkerKey || wdModelEl._key !== key) return;
+    applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
     syncQuotaContext();
   }
   function syncWorkerDrawerMeta() {
@@ -33214,10 +33289,8 @@
     const cleanSummary = noteText && noteText.trim() !== dispTitle.trim() ? noteText : "";
     if (wdSummaryEl && wdSummaryTextEl) {
       if (wdSummaryEl.hidden !== !cleanSummary) wdSummaryEl.hidden = !cleanSummary;
-      if (cleanSummary) {
-        setText(wdSummaryTextEl, cleanSummary);
-        if (wdSummaryTextEl.title !== cleanSummary) wdSummaryTextEl.title = cleanSummary;
-      }
+      setText(wdSummaryTextEl, cleanSummary);
+      if (wdSummaryTextEl.title !== cleanSummary) wdSummaryTextEl.title = cleanSummary;
     }
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-summary", !!cleanSummary);
     wdMoreState.kindLabel = kl;
@@ -33226,9 +33299,9 @@
     wdMoreState.cwdText = cwdTxt;
     wdMoreState.rawCwd = rawCwd;
     wdMoreState.summaryText = cleanSummary;
-    if (wdModelEl && !wdModelEl.hidden && wdModelEl.textContent) {
-      wdMoreState.modelText = wdModelEl.textContent;
-    } else if (!liveAgent?.run && !supW?.run) {
+    if (wdModelEl && !wdModelEl.hidden && (wdModelEl._modelText || wdModelEl.textContent)) {
+      wdMoreState.modelText = wdModelEl._modelText || wdModelEl.textContent;
+    } else {
       wdMoreState.modelText = "";
     }
     syncWdMoreMenuInfo();
@@ -33768,6 +33841,7 @@
       disarmInterrupt("worker-more");
       closeWdMoreMenu();
       wdPeekMode = "";
+      resetWdModel();
     }
     activeWorkerKey = nextKey;
     wdWorkerName = worker;
@@ -33882,6 +33956,7 @@
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
     closeWdMoreMenu();
+    if (wdModelEl) wdModelEl._key = "";
     wdPeekMode = "";
     const ae = document.activeElement;
     if (ae && wdDrawer.contains?.(ae) && typeof ae.blur === "function") ae.blur();
@@ -33956,7 +34031,10 @@
     clearTimeout(wdHideTimer);
     const hideNow = () => {
       resetDrawerMotion(wdDrawer);
-      if (!activeWorkerKey) clearWdLive("", { keepCache: true });
+      if (!activeWorkerKey) {
+        clearWdLive("", { keepCache: true });
+        resetWdModel(true);
+      }
       if (wdGoneEl) wdGoneEl.hidden = true;
       wdDrawer.hidden = true;
       if ("inert" in wdDrawer) wdDrawer.inert = true;
