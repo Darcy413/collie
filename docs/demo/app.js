@@ -25157,6 +25157,13 @@
   let _lastDrawerW = 460;
 
   const SIDE_RAIL_W = 54;
+  // Wide-viewport threshold for the right floating notes card. Kept with the
+  // early layout constants (before the synchronous side-collapsed boot restore
+  // in the sidebar setup block): isWideNotesViewport is a hoisted function
+  // reachable from setSideCollapsed during initial IIFE evaluation, so a late
+  // const here would still be in the TDZ and white-screen the whole bundle
+  // (#t16694).
+  const NOTES_WIDE_MIN = 1360;
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
   const isOverlaySidebarViewport = () => {
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
@@ -26894,7 +26901,8 @@
   syncSideOverlayMode();
 
   // ───────────────────────────── Unified Minimalist Right Floating Side Card（「小本本」第一组内联斜杠切换：进行中 / 话题）
-  const NOTES_WIDE_MIN = 1360;
+  // NOTES_WIDE_MIN is declared up with the early layout constants so the
+  // hoisted isWideNotesViewport()/currentColW() boot path is TDZ-safe (#t16694).
   const NOTES_COMPACT_TASKS = 3;
   const NOTES_COMPACT_FILES = 2;
   const NOTES_COMPACT_TIMERS = 1;
@@ -26941,8 +26949,16 @@
   let _collieShiftRAF = 0;
   let _npModeAnimTimer = 0;
 
-  const isWideNotesViewport = () => innerWidth >= NOTES_WIDE_MIN;
-  const currentColW = () => Math.max(780, Math.min(880, 480 + innerWidth * (100 / 480)));
+  // Hoisted function declarations rather than late const arrows: the
+  // synchronous side-collapsed restore (if (sideCollapsed) setSideCollapsed(...)
+  // in the sidebar setup block) runs during the IIFE's initial evaluation,
+  // before this source position is reached. A const arrow would still be in
+  // the TDZ there and throw "Cannot access 'currentColW' before
+  // initialization", aborting app.js before boot() and leaving #app/#login
+  // hidden — the Mac PWA permanent white screen (#t16694). Their free
+  // variable NOTES_WIDE_MIN is initialized with the early layout constants.
+  function isWideNotesViewport() { return innerWidth >= NOTES_WIDE_MIN; }
+  function currentColW() { return Math.max(780, Math.min(880, 480 + innerWidth * (100 / 480))); }
   function computeCollieShiftPx(reservePx = 280) {
     if (reservePx <= 0) return 0;
     const sideW = currentSideW();
