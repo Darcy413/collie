@@ -1655,7 +1655,9 @@ func (pm *PeerManager) AcceptPair(ctx context.Context, req peerPairAcceptReq, se
 		}
 		pm.sp.notifyEventImmediate(
 			mainThread,
-			fmt.Sprintf("%s（%s）发来好狗友申请，点此审批", remoteName, chosenBAddr),
+			// 只展示狗友昵称/机器名；探测到的裸 IPv6 地址不得进入事件正文，
+			// 否则会原样透传到飞书审批卡片（见 sanitizeFeishuCardText 兜底）。
+			fmt.Sprintf("%s发来好狗友申请，点此审批", remoteName),
 			"peer-req:"+peerID,
 			"blocked",
 			fallbackBase,
@@ -2185,12 +2187,13 @@ func (pm *PeerManager) UpdatePeer(ctx context.Context, id string, name, mode, st
 	}
 	if name != nil {
 		n := strings.TrimSpace(*name)
-		if r := []rune(n); len(r) > 40 {
-			n = string(r[:40])
+		if n == "" {
+			return nil, false, http.StatusBadRequest, fmt.Errorf("备注名不能为空")
 		}
-		if n != "" {
-			p.Name = n
+		if r := []rune(n); len(r) > peerHubNameMaxRunes {
+			return nil, false, http.StatusBadRequest, fmt.Errorf("备注名最长 %d 个字符（当前 %d 个 rune）", peerHubNameMaxRunes, len(r))
 		}
+		p.Name = n
 	}
 	p.UpdatedAt = pm.now().Unix()
 	if err := pm.savePeer(p); err != nil {

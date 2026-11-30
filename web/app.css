@@ -3537,7 +3537,12 @@ body.dragging { cursor: col-resize; user-select: none; }
 }
 @supports (position-area: block-end) {
   .workerpane:not(.is-sheet-opening):not(.is-dragging):not(.is-closing) .wd-more-btn { anchor-name: --wd-more-anchor; }
-  .wd-more-pop[popover]:is(:popover-open, .\:popover-open) {
+  /* Keep anchor geometry active for the whole exit fade: the popover leaves
+     :popover-open immediately on close while the opacity transition still
+     paints it. Gating these declarations on :popover-open made the closing
+     menu collapse to the static origin (0,0) before the JS close-pin ran.
+     Mirrors the ungated .pm-pop anchor block. */
+  .wd-more-pop[popover] {
     position-anchor: --wd-more-anchor;
     inset: auto; margin: 6px 0 0;
     position-area: block-end span-inline-start;
@@ -8293,7 +8298,111 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-compact-input::placeholder { color
   border-radius: 8px; transition: background .14s ease;
 }
 .event.is-peer-req:hover { background: var(--bg-2); }
-.peer-req-bar { border-color: color-mix(in srgb, var(--attn) 30%, var(--line)); }
+/* Peer request top banner — deliberately light and neutral. The shared
+   .router-pending-bar skin is an amber alert strip (router restart); the
+   peer-approval bar is a quiet informational line: thinner height, a near
+   neutral 3% tint, one 1px separator, a calm neutral dot and an outline
+   button. Every colour is a theme token so light/dark and accent variants
+   adapt; only static properties change (no layout/animation/GPU work). */
+.peer-req-bar {
+  gap: 9px;
+  padding: 4px 16px;
+  background: color-mix(in srgb, var(--fg) 3%, var(--bg));
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--fg-2);
+}
+.peer-req-bar .dot.blocked {
+  width: 6px;
+  height: 6px;
+  background: var(--fg-3);
+  box-shadow: none;
+}
+.peer-req-bar .rp-text { color: var(--fg-2); }
+.peer-req-bar .rp-btn {
+  min-block-size: 24px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--fg);
+  font: 500 12px/1 var(--sans);
+}
+.peer-req-bar .rp-btn:hover:not(:disabled) {
+  background: var(--bg-2);
+  border-color: var(--fg-3);
+}
+.peer-req-bar .rp-btn:disabled { opacity: .55; cursor: progress; }
+@media (pointer: coarse) {
+  .peer-req-bar { padding-block: 5px; }
+  .peer-req-bar .rp-btn { min-block-size: 32px; padding: 0 13px; }
+}
+@media (max-width: 600px) {
+  .peer-req-bar { gap: 8px; padding: 5px 14px; font-size: 12px; }
+  .peer-req-bar .rp-btn { min-block-size: 28px; padding: 0 10px; }
+}
+
+/* Inline note rename inside the added-pal rows: the name itself is the
+   trigger (same typography as .pm-peer-name); the pencil only appears on
+   hover / keyboard focus / coarse pointers to keep the row noise-free. */
+.pm-rename-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.pm-rename-trigger:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--pm-fg) 30%, transparent);
+  outline-offset: 2px;
+}
+.pm-rename-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-rename-pencil {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--pm-fg-3);
+  opacity: 0;
+  transition: opacity .13s ease, color .13s ease;
+}
+.pm-rename-trigger:hover .pm-rename-pencil,
+.pm-rename-trigger:focus-visible .pm-rename-pencil { opacity: .75; color: var(--pm-fg-2); }
+@media (hover: none) {
+  .pm-rename-pencil { opacity: .45; }
+}
+.pm-rename-form { width: 100%; min-width: 0; }
+/* The inline note editor inherits the modal's standard input metrics
+   (34px / 13.5px desktop; 36px / 16px at <=760px or coarse pointers, which
+   also keeps iOS Safari from auto-zooming on focus). Only the peer-modal
+   token skin and the focus ring are layered here. */
+.pm-rename-input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--pm-line-strong);
+  border-radius: 8px;
+  background: var(--pm-surface);
+  color: var(--pm-fg);
+  font-weight: 550;
+  outline: none;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pm-fg) 7%, transparent);
+  transition: border-color .13s, box-shadow .13s;
+}
+.pm-rename-input:focus {
+  border-color: var(--pm-line-strong);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pm-fg) 10%, transparent);
+}
 
 @media (max-width: 760px) {
   .peer-ov-row { gap: 8px; padding: 11px 14px; }

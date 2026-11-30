@@ -10789,6 +10789,89 @@
   let peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
   const isPeerPopOpen = (pop) => !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open")));
   const anyPeerPopOpen = () => isPeerPopOpen($("#peer-mode-popover")) || isPeerPopOpen($("#peer-action-popover"));
+
+  // ─── Popover close-position freeze ────────────────────────────────────────
+  // Exit animations keep a popover painted for ~120-160ms after
+  // hidePopover(). Its position must stay frozen at the open spot for that
+  // whole window: tearing down the CSS-anchor name on the trigger (peer menus)
+  // or clearing inline fixed coordinates (worker "more" menu fallback) at
+  // close start makes anchor/inset resolution collapse to the static origin,
+  // so the fading menu flashes to the page corner (reported as the mode
+  // dropdown "flying to (0,0)" over the sidebar). The helper captures the last
+  // on-screen rect and pins explicit fixed insets until the fade ends, then
+  // restores the previous inline positioning state.
+  function releasePopoverClosePin(pop) {
+    const pin = pop?._closePin;
+    if (!pin) return;
+    pop._closePin = null;
+    clearTimeout(pin.timer);
+    try { pop.removeEventListener("transitionend", pin.onEnd); } catch {}
+    const s = pop.style;
+    for (const [key, value] of Object.entries(pin.prev)) {
+      try {
+        if (value === "") s.removeProperty(key);
+        else s.setProperty(key, value);
+      } catch {}
+    }
+  }
+  function pinPopoverForClose(pop) {
+    if (!pop?.style || pop._closePin) return;
+    let rect = null;
+    try { rect = pop.getBoundingClientRect(); } catch {}
+    if (!rect || (!rect.width && !rect.height)) return;
+    const s = pop.style;
+    const prev = {
+      position: s.getPropertyValue("position"),
+      left: s.getPropertyValue("left"),
+      top: s.getPropertyValue("top"),
+      right: s.getPropertyValue("right"),
+      bottom: s.getPropertyValue("bottom"),
+      margin: s.getPropertyValue("margin"),
+      width: s.getPropertyValue("width"),
+      "min-width": s.getPropertyValue("min-width"),
+      "max-width": s.getPropertyValue("max-width"),
+      "position-area": s.getPropertyValue("position-area"),
+      "position-anchor": s.getPropertyValue("position-anchor"),
+    };
+    s.setProperty("position", "fixed");
+    s.setProperty("left", `${Math.round(rect.left)}px`);
+    s.setProperty("top", `${Math.round(rect.top)}px`);
+    s.setProperty("right", "auto");
+    s.setProperty("bottom", "auto");
+    s.setProperty("margin", "0");
+    if (rect.width) {
+      s.setProperty("width", `${Math.round(rect.width)}px`);
+      s.setProperty("min-width", `${Math.round(rect.width)}px`);
+    }
+    // Neutralize CSS anchor positioning for the freeze. While position-area
+    // stays active, Chrome composes the anchor-derived alignment with the
+    // explicit top/left insets (the pinned box lands offset by the anchor
+    // position), so the captured rect would not be reproduced. `none`/`auto`
+    // are the valid initial keywords (position-area's initial is `none`).
+    // The top-layer popover's fixed containing block is the viewport even
+    // when DOM ancestors carry contain/transform, so viewport coords map 1:1.
+    s.setProperty("position-area", "none");
+    s.setProperty("position-anchor", "auto");
+    // Match the safety window to the actual (possibly slowed/tested) fade.
+    let maxDur = 160;
+    try {
+      for (const part of getComputedStyle(pop).transitionDuration.split(",")) {
+        const ms = parseFloat(part) * (part.includes("ms") ? 1 : 1000);
+        if (Number.isFinite(ms)) maxDur = Math.max(maxDur, ms);
+      }
+    } catch {}
+    const pin = { prev, timer: 0, onEnd: null };
+    pin.onEnd = (ev) => {
+      if (ev.target !== pop) return;
+      if (ev.propertyName === "opacity" || ev.propertyName === "display" || ev.propertyName === "overlay") {
+        releasePopoverClosePin(pop);
+      }
+    };
+    pop.addEventListener("transitionend", pin.onEnd);
+    pin.timer = setTimeout(() => releasePopoverClosePin(pop), Math.min(2600, maxDur + 180));
+    pop._closePin = pin;
+  }
+
   function clearPeerPopAnchor() {
     if (peerPopAnchorEl) {
       try { peerPopAnchorEl.style.removeProperty("anchor-name"); } catch {}
@@ -10800,12 +10883,42 @@
     for (const id of ["#peer-mode-popover", "#peer-action-popover"]) {
       const pop = $(id);
       if (isPeerPopOpen(pop)) {
+        // Pin while the menu is still fully anchored/painted; the modal-close
+        // path tears the anchor down right after hidePopover().
+        pinPopoverForClose(pop);
         try { pop.hidePopover(); } catch {}
       }
     }
     clearPeerPopAnchor();
     peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
   }
+  // Close-pin chokepoint for every anchored, fade-out popover in the app
+  // (the two peer menus and the worker-drawer "more" menu). Wrapping the
+  // native hidePopover() makes pinPopoverForClose() run SYNCHRONOUSLY before
+  // the close state changes, for every call site — including menu-item
+  // handlers that call hidePopover() and then synchronously re-render their
+  // row/card (rename/addr/revoke, mode picks with optimistic patches). Those
+  // re-renders destroy the CSS-anchor trigger in the same task; the popover
+  // `toggle` event (whose closed handler also pins) is dispatched async, so a
+  // pin taken there could capture the snapped (0,0) origin and the exit fade
+  // would ghost over the sidebar. The pin helper is idempotent via _closePin,
+  // so the toggle handler's own pin and the explicit pins stay no-ops. The
+  // native popovertarget default-action close (wd-more button) does not call
+  // this wrapper and is covered by the early pin in its click listener;
+  // native light-dismiss is covered by the toggle-handler pin because no
+  // anchor-destroying re-render runs in that path.
+  function guardPopoverClosePin(pop) {
+    if (!pop || pop.__closePinGuarded || typeof pop.hidePopover !== "function") return;
+    pop.__closePinGuarded = true;
+    const nativeHidePopover = pop.hidePopover;
+    pop.hidePopover = function guardedHidePopover(...args) {
+      try { pinPopoverForClose(pop); } catch {}
+      return nativeHidePopover.apply(pop, args);
+    };
+  }
+  guardPopoverClosePin($("#peer-mode-popover"));
+  guardPopoverClosePin($("#peer-action-popover"));
+  guardPopoverClosePin($("#wd-more-menu"));
   function stopPeerModalResources() {
     stopPeerCameraScan();
     hidePeerPopovers();
@@ -12706,6 +12819,12 @@
       busyPeerId: "",
       activeModeTarget: null, // { kind: "default" | "add" | "approve" | "peer", peerId?, triggerEl }
       activeActionPeerId: "",
+      // Inline note rename for an already-added pal: the name cell itself is
+      // the trigger; draft/busy state drives the per-row editor re-render.
+      renamingPeerId: "",
+      renameDraft: "",
+      renameBusyId: "",
+      renameBlurTimer: 0,
     };
     renderPeerModal();
     if (!intModal.open) intModal.showModal();
@@ -12934,6 +13053,9 @@
 
   function openPeerPopover(pop, triggerEl, { fromPointer = false } = {}) {
     if (!pop || !triggerEl) return;
+    // A rapid reopen may race the previous close-fade pin; hand positioning
+    // back to the normal anchor/fallback path.
+    releasePopoverClosePin(pop);
     // Close any other open peer popover first.
     for (const id of ["#peer-mode-popover", "#peer-action-popover"]) {
       const other = $(id);
@@ -12985,6 +13107,9 @@
       if (!pop) continue;
       pop.addEventListener("toggle", (ev) => {
         if (ev.newState !== "closed") return;
+        // Freeze the closing menu at its open spot BEFORE the anchor name is
+        // torn down below; otherwise the exit fade plays out at (0,0).
+        pinPopoverForClose(pop);
         const meta = peerPopOpenMeta;
         if (meta.pop !== pop) return;
         const trig = meta.trigger;
@@ -13157,6 +13282,10 @@
     const roleMenu = supportsFocusGroup() ? "" : ' role="menu"';
     const roleItem = supportsFocusGroup() ? "" : ' role="menuitem"';
     pop.innerHTML = `<div class="pm-pop-list" focusgroup="menu nomemory"${roleMenu}>
+      <button type="button" class="pm-pop-act"${roleItem} data-pm-act="rename">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>${esc(tx("peer.renameMenu", "修改备注名"))}</span>
+      </button>
       ${!isRevoked ? `<button type="button" class="pm-pop-act"${roleItem} data-pm-act="ping" ${pingBusy ? "disabled" : ""}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14 0M8.5 16.05a6 6 0 0 1 7 0"/><circle cx="12" cy="19.5" r=".8" fill="currentColor" stroke="none"/></svg>
         <span>${esc(pingBusy ? tx("peer.pingBusy", "探测中…") : tx("peer.pingBtn", "测试连通"))}</span>
@@ -13199,6 +13328,8 @@
               patchPeerHeaderAndList();
             }
           }
+        } else if (act === "rename") {
+          startPeerRename(p.id);
         } else if (act === "addr") {
           d.showAddrIds[p.id] = !d.showAddrIds[p.id];
           patchPeerHeaderAndList();
@@ -13438,6 +13569,27 @@
     }
   }
 
+  // Pencil glyph for the inline rename trigger (also reused by the action
+  // popover item).
+  const PEER_RENAME_PENCIL_SVG = `<svg class="pm-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+
+  // Name cell for a known pal: the name itself is a quiet inline-rename
+  // trigger by default (pencil appears on hover / focus / coarse pointers),
+  // and swaps to an inline input while renaming. Pending incoming cards keep
+  // the static requester name — naming happens through the Approve flow.
+  function peerNameCellHTML(p, d) {
+    const pid = esc(p.id);
+    if (d.renamingPeerId === p.id) {
+      const draft = d.renameDraft != null ? d.renameDraft : (p.name || "");
+      return `<form class="pm-rename-form" data-peer-rename-form="${pid}">
+        <input type="text" class="pm-rename-input" data-peer-rename-input="${pid}" maxlength="40" autocomplete="off" spellcheck="false" aria-label="${esc(tx("peer.renameInputAria", "狗友备注名"))}" value="${esc(draft)}">
+      </form>`;
+    }
+    return `<button type="button" class="pm-peer-name pm-rename-trigger" data-peer-rename="${pid}" title="${esc(tx("peer.renameNameTitle", "点击修改备注名"))}" aria-label="${esc(tx("peer.renameAria", "修改狗友备注名 {name}", { name: p.name }))}">
+      <span class="pm-rename-text">${esc(p.name)}</span>${PEER_RENAME_PENCIL_SVG}
+    </button>`;
+  }
+
   function patchPeerHeaderAndList() {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !intModal) return;
@@ -13533,7 +13685,7 @@
             <div class="pm-peer-ident">
               <span class="pm-sdot wait" aria-hidden="true"></span>
               <div class="pm-peer-name-col">
-                <div class="pm-peer-name">${esc(p.name)}</div>
+                ${peerNameCellHTML(p, d)}
                 <div class="pm-peer-meta"><span>${esc(tx("peer.outWaiting", "已发申请，等待对方通过"))}</span></div>
               </div>
             </div>
@@ -13567,7 +13719,7 @@
           <div class="pm-peer-ident">
             <span class="pm-sdot ${dotCls}" aria-hidden="true"></span>
             <div class="pm-peer-name-col">
-              <div class="pm-peer-name">${esc(p.name)}</div>
+              ${peerNameCellHTML(p, d)}
               <div class="pm-peer-meta tnum">
                 <span>${esc(statusText)}</span>
                 ${ping?.msg ? `<span class="${ping.busy ? "" : ping.ok ? "pm-ping-ok" : "pm-ping-err"}" role="status">· ${esc(ping.msg)}</span>` : ""}
@@ -13615,6 +13767,94 @@
     bindPeerListEvents(slot);
   }
 
+  // ── Inline note rename for added pals (name cell trigger + ⋯ menu) ──
+  function startPeerRename(pid) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    if (!p) return;
+    clearTimeout(d.renameBlurTimer);
+    d.renameBlurTimer = 0;
+    d.renamingPeerId = pid;
+    d.renameDraft = p.name || "";
+    d.renameBusyId = "";
+    patchPeerHeaderAndList();
+    // The editor is parsed synchronously by innerHTML above; focus/select so
+    // typing replaces the old note immediately.
+    const inp = $("#peer-list-slot")?.querySelector?.(`[data-peer-rename-input="${pid}"]`);
+    if (inp) {
+      inp.focus?.();
+      if (typeof inp.select === "function") inp.select();
+    }
+  }
+
+  async function commitPeerRename(pid, save) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    if (d.renamingPeerId !== pid || d.renameBusyId === pid) return;
+    clearTimeout(d.renameBlurTimer);
+    d.renameBlurTimer = 0;
+    const slot = $("#peer-list-slot");
+    const inp = slot?.querySelector?.(`[data-peer-rename-input="${pid}"]`);
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    const curName = String(p?.name || "").trim();
+    const next = String(inp?.value != null ? inp.value : (d.renameDraft || "")).trim();
+
+    // Esc, blur-cancel intent, empty or unchanged: leave edit mode without a
+    // request. Empty explicit save gets a gentle bilingual toast.
+    if (!save || !next || next === curName) {
+      const emptySave = save && !next;
+      d.renamingPeerId = "";
+      d.renameDraft = "";
+      patchPeerHeaderAndList();
+      if (emptySave) toast(tx("peer.renameEmptyToast", "备注名不能为空"), "attn");
+      const trig = $("#peer-list-slot")?.querySelector?.(`[data-peer-rename="${pid}"]`);
+      trig?.focus?.();
+      return;
+    }
+
+    d.renameBusyId = pid;
+    d.renameDraft = next;
+    if (inp) inp.disabled = true;
+    try {
+      const res = await api(`/api/super/peers/${encodeURIComponent(pid)}`, {
+        method: "PATCH",
+        body: { name: next },
+      });
+      const pr = await api("/api/super/peers");
+      peersPayload = pr;
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      d.data = pr;
+      d._dataSig = peerDataSig(pr);
+      // A newer rename session may have taken over the row while the request
+      // was in flight; only clear our own editor state in that case.
+      if (d.renamingPeerId === pid) {
+        d.renamingPeerId = "";
+        d.renameDraft = "";
+      }
+      d.renameBusyId = "";
+      patchPeerHeaderAndList();
+      toast(tx("peer.renamedToast", "已更新「{name}」的备注名", { name: res?.peer?.name || next }));
+      if (view === "auto" && autoTab === "integrations") loadAuto();
+    } catch (err) {
+      if (intModalDraft !== d) return;
+      d.renameBusyId = "";
+      if (d.renamingPeerId === pid) {
+        // Keep the editor mounted with the attempted value for retry / Esc.
+        d.renameDraft = next;
+        patchPeerHeaderAndList();
+        const again = $("#peer-list-slot")?.querySelector?.(`[data-peer-rename-input="${pid}"]`);
+        if (again) {
+          again.focus?.();
+          if (typeof again.select === "function") again.select();
+        }
+      } else {
+        patchPeerHeaderAndList();
+      }
+      toast(err.message, "attn");
+    }
+  }
+
   function switchPeerTab(next) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers") return;
@@ -13622,6 +13862,11 @@
     hidePeerPopovers();
     stopPeerCameraScan();
     d.tab = next;
+    // Leaving the friends list abandons any in-flight inline rename editor.
+    clearTimeout(d.renameBlurTimer);
+    d.renameBlurTimer = 0;
+    d.renamingPeerId = "";
+    d.renameDraft = "";
     d.pairErr = "";
     syncPeerModalTabs();
     $("#int-modal-body").scrollTop = 0;
@@ -14132,6 +14377,38 @@
       bindPeerPopoverTrigger(btn, "#peer-action-popover", () => {
         d.activeActionPeerId = btn.dataset.peerMore;
         populatePeerActionPopover(d.activeActionPeerId);
+      });
+    });
+
+    // Inline note rename: click the name (or the popover item) to edit;
+    // Enter / blur saves, Esc cancels, with the same IME guards as the card
+    // name editor so CJK composition is never committed mid-composition.
+    slot.querySelectorAll("[data-peer-rename]").forEach((btn) => {
+      btn.addEventListener("click", () => startPeerRename(btn.dataset.peerRename));
+    });
+    slot.querySelectorAll("[data-peer-rename-form]").forEach((form) => {
+      const pid = form.dataset.peerRenameForm;
+      const inp = form.querySelector("[data-peer-rename-input]");
+      const ime = trackIME(inp);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (isIMEComposing(ev, ime)) return;
+        commitPeerRename(pid, true);
+      });
+      inp?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          commitPeerRename(pid, false);
+          return;
+        }
+        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
+          ev.preventDefault();
+        }
+      });
+      inp?.addEventListener("blur", () => {
+        clearTimeout(d.renameBlurTimer);
+        d.renameBlurTimer = setTimeout(() => { commitPeerRename(pid, true); }, 80);
       });
     });
 
@@ -27694,6 +27971,10 @@
   }
   function clearWdMoreInlinePos() {
     if (!wdMoreMenu?.style) return;
+    // While the close-fade freeze pin owns the coordinates, do not wipe them:
+    // clearing left/top here would make the fading menu snap to its static
+    // origin (the same corner-jump bug as the peer mode menu).
+    if (wdMoreMenu._closePin) return;
     wdMoreMenu.style.top = "";
     wdMoreMenu.style.right = "";
     wdMoreMenu.style.left = "";
@@ -27723,8 +28004,11 @@
   function closeWdMoreMenu() {
     if (!wdMoreMenu) return;
     const wasOpen = isWdMoreOpen();
-    if (typeof wdMoreMenu.hidePopover === "function") {
-      if (wasOpen) {
+    if (wasOpen) {
+      // Freeze before hidePopover/coordinate cleanup so the exit fade stays
+      // in place (the toggle-closed handler also pins as a backstop).
+      pinPopoverForClose(wdMoreMenu);
+      if (typeof wdMoreMenu.hidePopover === "function") {
         try { wdMoreMenu.hidePopover(); } catch {}
       }
     }
@@ -29236,19 +29520,28 @@
     });
     if (wdMoreBtn && wdMoreMenu) {
       wdMoreBtn.addEventListener("click", () => {
+        // Freeze at the live anchored rect BEFORE the native popovertarget
+        // default action toggles the menu closed: the close state drops
+        // :popover-open (and, in older CSS, the anchor block) before the
+        // toggle-event handler runs, so a pin taken there could capture the
+        // snapped (0,0) origin. On an opening click the menu is still
+        // display:none and pinPopoverForClose self-skips.
+        pinPopoverForClose(wdMoreMenu);
         if (typeof wdMoreMenu.showPopover === "function") return;
         const willOpen = !wdMoreMenu.classList.contains("is-open");
         wdMoreMenu.classList.toggle("is-open", willOpen);
         wdMoreBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
-        if (willOpen) positionWdMoreMenuFallback();
-        else { clearWdMoreInlinePos(); disarmInterrupt("worker-more"); }
+        if (willOpen) { releasePopoverClosePin(wdMoreMenu); positionWdMoreMenuFallback(); }
+        else { pinPopoverForClose(wdMoreMenu); clearWdMoreInlinePos(); disarmInterrupt("worker-more"); }
       });
       wdMoreMenu.addEventListener("toggle", (ev) => {
         const isOpen = ev.newState === "open";
         wdMoreBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
         if (isOpen) {
+          releasePopoverClosePin(wdMoreMenu);
           positionWdMoreMenuFallback();
         } else {
+          pinPopoverForClose(wdMoreMenu);
           wdMoreClosedAt = performance.now();
           clearWdMoreInlinePos();
           disarmInterrupt("worker-more");

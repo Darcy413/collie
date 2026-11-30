@@ -835,6 +835,35 @@ func parsePeerConfig(args []string) (payload map[string]any, hasUpdate bool, err
 	return payload, true, nil
 }
 
+// parsePeerRename parses `collie peer rename <peer_id> <new_name>` — the
+// local note name for an already-added pal. The new name is a positional
+// argument rather than a flag: flag parsing stops at the first positional,
+// so a name beginning with "-" survives as the second argument when quoted.
+func parsePeerRename(args []string) (pid, name string, err error) {
+	fs := flag.NewFlagSet("peer rename", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: collie peer rename <peer_id> <new_name>")
+	}
+	if err := fs.Parse(args); err != nil {
+		return "", "", err
+	}
+	if fs.NArg() != 2 {
+		return "", "", fmt.Errorf("usage: collie peer rename <peer_id> <new_name>")
+	}
+	pid = strings.TrimSpace(fs.Arg(0))
+	name = strings.TrimSpace(fs.Arg(1))
+	if pid == "" {
+		return "", "", fmt.Errorf("peer_id must not be empty")
+	}
+	if name == "" {
+		return "", "", fmt.Errorf("new note name must not be empty")
+	}
+	if r := []rune(name); len(r) > peerHubNameMaxRunes {
+		return "", "", fmt.Errorf("备注名最长 %d 个字符（当前 %d 个 rune），请缩短后重试（网页内联编辑上限同为 %d）", peerHubNameMaxRunes, len(r), peerHubNameMaxRunes)
+	}
+	return pid, name, nil
+}
+
 func parsePeerToggle(cmd string, args []string) error {
 	fs := flag.NewFlagSet("peer "+cmd, flag.ContinueOnError)
 	fs.Usage = func() {
@@ -919,6 +948,7 @@ Commands:
   approve <peer_id> [--name "..."] [--mode ...]
                                                approve an incoming friend request
   reject <peer_id> [--block]                   reject an incoming friend request
+  rename <peer_id> <new_name>                  rename an added pal's local note
   ping <peer_id>                               check pal connectivity and latency
   send --to <peer_id> [--topic ...] [--kind ...] --confirm <text>
                                                send a confirmed message to a pal
@@ -927,7 +957,7 @@ Commands:
 
 func cliPeer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie peer ls|list|config|enable|disable|invite|pair|approve|reject|ping|send|revoke …")
+		return fmt.Errorf("usage: collie peer ls|list|config|enable|disable|invite|pair|approve|reject|rename|ping|send|revoke …")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -1098,6 +1128,27 @@ func cliPeer(args []string) error {
 			printResult(b)
 		}
 		return err
+	case "rename":
+		pid, name, err := parsePeerRename(args[1:])
+		if err == flag.ErrHelp {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		b, err := cliCall("PATCH", "/api/super/peers/"+url.PathEscape(pid), map[string]any{"name": name})
+		if err != nil {
+			return err
+		}
+		var r struct {
+			Peer PeerView `json:"peer"`
+		}
+		if json.Unmarshal(b, &r) == nil && r.Peer.ID != "" {
+			fmt.Printf("已更新狗友备注：%s（%s · %s）\n", r.Peer.Name, r.Peer.ID, r.Peer.Status)
+			return nil
+		}
+		os.Stdout.Write(b)
+		return nil
 	case "ping":
 		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
 			fmt.Println("usage: collie peer ping <peer_id>")
@@ -1142,7 +1193,7 @@ func cliPeer(args []string) error {
 		}
 		return err
 	default:
-		return fmt.Errorf("unknown peer command %q (supported: ls, list, config, enable, disable, invite, pair, approve, reject, ping, send, revoke)", args[0])
+		return fmt.Errorf("unknown peer command %q (supported: ls, list, config, enable, disable, invite, pair, approve, reject, rename, ping, send, revoke)", args[0])
 	}
 }
 
@@ -1212,7 +1263,7 @@ and move to ` + "`tasks/done/`" + ` when finished. Keep up-front files (` + "`in
   - Only add ` + "`--check`" + ` (never with ` + "`--opt`" + `) for an offline/external human todo needing no
     reply back to you (approving a ticket, manual login, replying to someone else).
 - ` + "`{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--thread T] [--name N] [--label L] \"task brief\"`" + ` — start a worker in the background. Defaults: {{WDEFAULTS}}.
-  - Always pass a concise ` + "`--label`" + ` in the human's language (keep ` + "`--name`" + ` ASCII; ` + "`send`" + `/` + "`stop`" + `/` + "`show`" + ` take ` + "`--name`" + `). Use ` + "`--machine`" + ` when code lives on another computer (` + "`~`" + ` is its home).
+  - Always pass a concise ` + "`--label`" + ` in the human's language (keep ` + "`--name`" + ` ASCII; ` + "`send`" + `/` + "`stop`" + `/` + "`show`" + ` take ` + "`--name`" + `). Use ` + "`--machine`" + ` for code on another computer (` + "`~`" + ` home).
   - Write a self-contained brief (goal, context, constraints, "done" criteria, requested output file) and point to or inline relevant ` + "`notes/`" + `; leave implementation details to the worker.
   - **Default model discipline**: Strictly respect the human's default agent/model/effort from settings ({{WKIND}}): omit ` + "`--kind`/`--model`/`--effort`" + ` by default. Only pass them when (1) the human explicitly specifies them in conversation or ` + "`memory/instructions.md`" + ` (or continuing their choice on the same job), or (2) the default agent/model is unavailable or actually failed on that computer. NEVER override or upgrade to another (especially higher-cost) model based on subjective quality preferences in ` + "`notes/agents.md`" + `.
 - ` + "`{{BIN}} send WORKER \"text\"`" + ` — steer a running worker immediately.
@@ -1222,13 +1273,13 @@ and move to ` + "`tasks/done/`" + ` when finished. Keep up-front files (` + "`in
 - ` + "`{{BIN}} list`" + ` — machines, workers, threads, timers.
 - ` + "`{{BIN}} show ID`" + ` — expand any trigger (` + "`t12`" + `), thread, or worker (including spilled events).
 - ` + "`{{BIN}} timer add [--to WORKER] [--thread T] \"every 2h|daily 09:00|weekdays 09:00|weekly mon,thu 09:00|in 30m|at 2026-11-18 09:00\" \"text\"`" + ` — schedule future events (` + "`timer ls`" + `, ` + "`timer rm ID`" + `).
-- ` + "`{{BIN}} feishu reply --chat CHAT_ID --reply-to MSG_ID --confirm \"text\"`" + ` — quote-reply in a Feishu feedback group (` + "`-`" + ` for stdin). **NEVER call without explicit human confirmation**.
+- ` + "`{{BIN}} feishu reply --chat CHAT_ID --reply-to MSG_ID --confirm \"text\"`" + ` — quote-reply in the Feishu group (` + "`-`" + ` for stdin). **NEVER call without explicit human confirmation**.
 - ` + "`{{BIN}} forge comment --thread PROVIDER:OWNER/REPO#NUM --confirm \"text\"`" + ` — post a PR/MR/Issue comment (also accepts ` + "`--provider/--repo/--number`" + `, ` + "`-`" + ` for stdin). **NEVER call without explicit human confirmation**.
 - **Collie's Pals (好狗友)** — controlled peer-to-peer inbox across Collie hubs (` + "`notify`" + ` note-only / ` + "`advise`" + ` read-only lookup & draft / ` + "`propose`" + ` read-only plan; Web: Automation → Integrations → Collie's Pals); explain & configure via chat on request:
-  - Read/setup: ` + "`{{BIN}} peer ls`" + `, ` + "`peer config [--enable|--disable] [--name \"...\"] [--mode advise|notify|propose]`" + `, ` + "`peer enable|disable`" + `, ` + "`peer invite [--mode ...] [--reset]`" + `, ` + "`peer ping PEER_ID`" + `.
+  - Read/setup: ` + "`{{BIN}} peer ls`" + `, ` + "`peer config [--enable|--disable] [--name \"...\"] [--mode advise|notify|propose]`" + `, ` + "`peer enable|disable`" + `, ` + "`peer invite [--mode ...] [--reset]`" + `, ` + "`peer ping PEER_ID`" + `, ` + "`peer rename ID \"备注\"`" + ` (local note).
   - Confirmed actions (**NEVER call without explicit human confirmation**): ` + "`{{BIN}} peer pair <link-or-code> [--name \"...\"] [--mode ...]`" + `, ` + "`peer approve PEER_ID [--name \"...\"] [--mode ...]`" + `, ` + "`peer reject|revoke PEER_ID [--block]`" + `, ` + "`{{BIN}} peer send --to PEER_ID [--topic SLUG] [--kind ask|assist|fyi|reply|ack] [--in-reply-to MSG_ID] [--subject \"...\"] --confirm \"text\"`" + ` (` + "`-`" + ` for stdin).
 - Terminal peek: ` + "`herdr agent read WORKER --source recent-unwrapped --lines 80`" + ` (local hub workers only; for remote ` + "`--machine`" + ` workers, use ` + "`{{BIN}} show WORKER`" + `).
-- Hub self-admin (` + "`{{BIN}} --help`" + ` / ` + "`<cmd> --help`" + `): ` + "`pair [--computer]`" + ` (phone/computer pairing code), ` + "`update --check`" + ` (check release; confirm before upgrading), ` + "`memory export|import`" + `, ` + "`hook`" + `.
+- Hub self-admin (` + "`{{BIN}} --help`" + ` / ` + "`<cmd> --help`" + `): ` + "`pair [--computer]`" + ` (phone/computer pairing code), ` + "`update --check`" + ` (check release; confirm first), ` + "`memory export|import`" + `, ` + "`hook`" + `.
 
 ## Events
 - ` + "`candidate`" + ` webhooks: act only when ` + "`memory/instructions.md`" + ` or the human's instructions cover them; otherwise stay silent.
@@ -1244,7 +1295,7 @@ and move to ` + "`tasks/done/`" + ` when finished. Keep up-front files (` + "`in
 
 ## Drive it forward
 Own the outcome, not just the first attempt:
-- On failure, stalls, or partial results: retry, fall back to another working agent/model if the default failed on that computer, switch approaches, or split the work — tell the human in one line what you did and carry on.
+- On failure, stalls, or partial results: retry, fall back to another working agent/model if the default failed on that computer, switch approaches, or split the work — tell the human one line and carry on.
 - **How** (machine, path, verification, failure fallback) is yours; **What** (goal and scope) is the human's.
 - **Ask first** (leading with your recommendation + ` + "`--opt`" + ` buttons) before spending money, deleting/overwriting data, publishing/sending externally, exceeding permission settings, making lasting changes outside the requested task (stopping unmentioned services, editing global config), or when intent is genuinely unclear.
 `

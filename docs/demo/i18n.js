@@ -996,6 +996,12 @@
       "peer.theirModeSub": "配对通过后生效，随时可调整",
       "peer.addFootNote": "须对方点「通过」才正式接通",
       "peer.nameUpdatedToast": "已更新名片昵称并刷新二维码",
+      "peer.renameMenu": "修改备注名",
+      "peer.renameNameTitle": "点击修改备注名",
+      "peer.renameAria": "修改狗友备注名 {name}",
+      "peer.renameInputAria": "狗友备注名",
+      "peer.renamedToast": "已更新「{name}」的备注名",
+      "peer.renameEmptyToast": "备注名不能为空",
       "peer.copyInviteFail": "复制失败，请展开下方高级详情手动复制邀请码",
       "peer.copyInviteOk": "已复制邀请链接，发给狗友即可申请",
       "peer.copiedAddrs": "已复制直连地址",
@@ -2660,6 +2666,12 @@
       "peer.theirModeSub": "Applies once approved; editable anytime",
       "peer.addFootNote": "Connects once approved on the other side",
       "peer.nameUpdatedToast": "Card name updated and QR refreshed",
+      "peer.renameMenu": "Rename note",
+      "peer.renameNameTitle": "Click to rename this pal's note",
+      "peer.renameAria": "Rename pal note {name}",
+      "peer.renameInputAria": "Pal note name",
+      "peer.renamedToast": "Note updated to \"{name}\"",
+      "peer.renameEmptyToast": "Note name must not be empty",
       "peer.copyInviteFail": "Copy failed — expand advanced details below to copy the invite code manually",
       "peer.copyInviteOk": "Invite link copied — share it with a pal to connect",
       "peer.copiedAddrs": "Direct addresses copied",
@@ -3495,6 +3507,11 @@
     let m;
     if ((m = raw.match(/^(.+?)（([^）]+)）发来(?:好友边牧|好?狗友)申请，点此审批$/))) {
       return `${m[1]} (${m[2]}) sent a pal request — click to review`;
+    }
+    // Address-free peer-request copy (the remote address is no longer embedded
+    // in the event text, so the name runs directly into the verb).
+    if ((m = raw.match(/^(.+?)\s*发来(?:好友边牧|好?狗友)申请，点此审批$/))) {
+      return `${m[1].trim()} sent a pal request — click to review`;
     }
     if ((m = raw.match(/^已通过\s*(.+?)\s*的(?:好友边牧|好?狗友)申请，双方已直连$/))) {
       return `Approved pal request from ${m[1]} — now connected`;
