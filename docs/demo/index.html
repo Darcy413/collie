@@ -1092,6 +1092,111 @@
 
 <div class="toasts" id="toasts" popover="manual" role="region" data-i18n-aria="common.notifRegion" aria-label="通知" aria-live="polite" aria-atomic="false"></div>
 
+<!-- #t16637 ultra-light boot watchdog: if /app.js never executes (hub restart
+     or a network switch mid-load), #app and #login stay hidden and this inline
+     fallback surfaces a bilingual reload prompt instead of a silent white page.
+     app.js cancels the timer on its very first statement. Zero dependencies. -->
+<style>
+  #boot-watchdog{position:fixed;inset:0;z-index:99999;display:none;align-items:center;justify-content:center;padding:24px;
+    background:#ffffff;color:#111111;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
+  #boot-watchdog.is-show{display:flex;}
+  #boot-watchdog .bw-card{max-width:360px;width:100%;text-align:center;}
+  #boot-watchdog .bw-mark{width:46px;height:46px;margin:0 auto 14px;border-radius:13px;border:1px solid #e9e9e6;
+    display:grid;place-items:center;color:#111111;background:#ffffff;}
+  #boot-watchdog .bw-mark svg{width:27px;height:27px;}
+  #boot-watchdog h1{margin:0 0 7px;font-size:16px;font-weight:600;letter-spacing:-.01em;line-height:1.4;}
+  #boot-watchdog p{margin:0 0 20px;font-size:13px;line-height:1.65;color:#555555;}
+  #boot-watchdog button{height:38px;padding:0 20px;border-radius:9px;border:1px solid #dcdcd8;
+    background:#111111;color:#ffffff;font-size:13.5px;font-weight:500;cursor:pointer;
+    font-family:inherit;transition:transform .12s ease,opacity .15s ease;}
+  #boot-watchdog button:hover{opacity:.9;}
+  #boot-watchdog button:active{transform:scale(.98);}
+  :root[data-theme="dark"] #boot-watchdog{background:#111113;color:#ededeb;}
+  :root[data-theme="dark"] #boot-watchdog .bw-mark{background:#18181b;border-color:#26262b;color:#ededeb;}
+  :root[data-theme="dark"] #boot-watchdog p{color:#a8a8a3;}
+  :root[data-theme="dark"] #boot-watchdog button{background:#dcdcd9;color:#111113;border-color:#dcdcd9;}
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) #boot-watchdog{background:#111113;color:#ededeb;}
+    :root:not([data-theme="light"]) #boot-watchdog .bw-mark{background:#18181b;border-color:#26262b;color:#ededeb;}
+    :root:not([data-theme="light"]) #boot-watchdog p{color:#a8a8a3;}
+    :root:not([data-theme="light"]) #boot-watchdog button{background:#dcdcd9;color:#111113;border-color:#dcdcd9;}
+  }
+</style>
+<script>
+(function () {
+  "use strict";
+  var TIMEOUT_MS = 3500;
+  var timer = 0, shown = false;
+
+  function watchdogLang() {
+    var ds = document.documentElement && document.documentElement.dataset;
+    var dl = ds && ds.lang ? String(ds.lang) : "";
+    if (dl === "zh" || dl.indexOf("zh") === 0) return "zh";
+    if (dl === "en" || dl.indexOf("en") === 0) return "en";
+    var n = navigator.language || (navigator.languages && navigator.languages[0]) || "";
+    return /^zh(?:[-_]|$)/i.test(n) ? "zh" : "en";
+  }
+
+  function buildWatchdog() {
+    var zh = watchdogLang() === "zh";
+    var box = document.createElement("div");
+    box.id = "boot-watchdog";
+    box.setAttribute("role", "alert");
+    box.innerHTML =
+      '<div class="bw-card">' +
+        '<div class="bw-mark" aria-hidden="true">' +
+          '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' +
+            '<path d="M9.5 31.5c6.5-1.4 12-3.2 17-6.2 2.6-3 5.2-5 8.4-5.9L38.4 10l6.4 10.4c4.6 3.2 7.2 8.4 7.4 14.6.2 3.6 1.4 6 2.8 8.2-1.6 1.4-2.4 3.4-2.4 5.8 0 2.2-.6 4-1.6 5.6"/>' +
+            '<path d="M38.4 10l-3.6 3.2"/>' +
+            '<path d="M9.5 31.5c1.2 2.6 4.6 4 10 4 3.4 0 6.4 1 8.8 3"/>' +
+            '<path d="M28.3 38.5c-.4 2.8.6 4.6 2.6 5.8-.8 2.2-.2 4.2 1.8 5.6-.2 1.8.4 3.2 1.6 4.4"/>' +
+            '<path d="M37 37c2 2.4 2.6 5.2 2 8.4M44 35c2.2 2.6 3 5.6 2.4 9"/>' +
+          '</svg>' +
+        '</div>' +
+        '<h1>' + (zh ? "页面资源加载失败" : "Failed to load Collie") + '</h1>' +
+        '<p>' + (zh
+          ? "Collie 的界面脚本未能加载，通常是 Hub 重启或网络切换瞬间中断。请重新加载页面。"
+          : "Collie’s interface script failed to load, usually because the hub restarted or the network changed. Please reload the page.") + '</p>' +
+        '<button type="button" id="boot-watchdog-reload">' + (zh ? "重新加载" : "Reload") + '</button>' +
+      '</div>';
+    document.body.appendChild(box);
+    var btn = box.querySelector("#boot-watchdog-reload");
+    if (btn) {
+      btn.addEventListener("click", function () {
+        try { location.reload(); } catch (e) { location.href = location.href; }
+      });
+    }
+    return box;
+  }
+
+  function rootVisible(id) {
+    var el = document.getElementById(id);
+    if (!el || el.hasAttribute("hidden")) return false;
+    try {
+      var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (cs && cs.display === "none") return false;
+    } catch (e) {}
+    return true;
+  }
+
+  function fireWatchdog() {
+    timer = 0;
+    if (shown) return;
+    // app.js boots and cancels this timer; reaching here means the bundle never
+    // ran. Re-check the roots in case a later inline path already un-hid them.
+    if (rootVisible("app") || rootVisible("login")) return;
+    shown = true;
+    var box = buildWatchdog();
+    box.classList.add("is-show");
+  }
+
+  window.__collieBootWatchdog = {
+    cancel: function () { if (timer) { clearTimeout(timer); timer = 0; } },
+    fire: fireWatchdog
+  };
+  timer = setTimeout(fireWatchdog, TIMEOUT_MS);
+})();
+</script>
 <script src="i18n.js"></script>
 <script src="cache.js"></script>
 <script src="quota.js"></script>

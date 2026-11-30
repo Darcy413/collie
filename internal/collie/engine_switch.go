@@ -150,6 +150,10 @@ func (s *Server) superSwitchRouterEngine(w http.ResponseWriter, r *http.Request)
 		sp.setRouterLaunch(prevLaunch)
 	}
 	sp.st.Settings = ns
+	// A confirmed engine choice is a recovery action: clear the Style A fail
+	// state immediately so the next SSE snapshot carries router.error:null
+	// while the new engine launches.
+	sp.routerErr = nil
 	respSettings := sp.st.Settings
 	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
 	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()

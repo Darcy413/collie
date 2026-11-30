@@ -61,6 +61,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	api("GET /api/super/engines", s.superRouterEngines)
 	api("POST /api/super/router/engine", s.superSwitchRouterEngine)
+	api("GET /api/super/onboarding", s.superOnboarding)
+	api("POST /api/super/onboarding/detect", s.superOnboardingDetect)
 	api("GET /api/super/integrations", s.superIntegrations)
 	api("POST /api/super/integrations/{kind}", s.superSaveIntegration)
 	api("POST /api/super/integrations/{kind}/test", s.superTestIntegration)
@@ -101,6 +103,10 @@ type routerView struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	Pending bool   `json:"pending,omitempty"`
+	// Error is the classified last router launch/turn failure for the Style A
+	// onboarding fail state; nil once the router is healthy or a switch/restart
+	// clears it.
+	Error *RouterErrorView `json:"error,omitempty"`
 }
 
 type superView struct {
@@ -190,6 +196,7 @@ func (s *Server) superState(ctx context.Context) superView {
 	st := sp.st.Settings
 	routerEff := effectiveEffort(st.RouterKind, st.RouterModel, st.RouterEffort)
 	v.Router.Model, v.Router.Effort = st.RouterModel, routerEff
+	v.Router.Error = sp.routerErr
 	if v.Router.Alive {
 		if run := sp.routerRunLocked(); run != nil {
 			v.Router.Model, v.Router.Effort = run[0], run[1]
@@ -1420,6 +1427,10 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			sp.setRouterLaunch(prevLaunch)
 		}
 		sp.st.Settings = ns
+		if ns.RouterKind != prev.RouterKind || ns.RouterModel != prev.RouterModel {
+			// A settings-driven engine/model change is also a recovery attempt.
+			sp.routerErr = nil
+		}
 	}
 	if body.Policies != nil {
 		valid := []Policy{}

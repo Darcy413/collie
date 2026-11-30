@@ -2,6 +2,12 @@
 (() => {
   "use strict";
 
+  // #t16637: the inline boot watchdog in index.html arms a 3.5s timer that
+  // surfaces a reload prompt when /app.js never executes (hub restart / network
+  // switch mid-load). The bundle running at all means the white-screen failure
+  // mode is over, so disarm it immediately — before any async boot work.
+  try { window.__collieBootWatchdog?.cancel?.(); } catch {}
+
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const store = {
@@ -8346,6 +8352,866 @@
     return true;
   }
 
+  // ─────────────────────────────────────────────────────────────────────────
+  // #t16604 Style A · centered frameless onboarding for the empty Collie chat.
+  // State machine: loading → ready | pick | none | fail. Aggregate data comes
+  // from the additive GET /api/super/onboarding; the fail phase also reads the
+  // live sup.router.error pushed through the super snapshot/SSE. Every mutation
+  // reuses the existing engine-switch / router-restart / onboarding-detect APIs.
+  // Code-suffixed i18n keys are reached through the literal maps below so the
+  // tx() key scanner in i18n_test.go only ever captures real dictionary keys.
+  // ─────────────────────────────────────────────────────────────────────────
+  const ONB_CODES = ["not_installed", "auth", "rate", "quota", "network", "launch_failed", "unknown"];
+  const ONB_BADGE = {
+    not_installed: { key: "collie.onb.failBadge.not_installed", zh: "引擎未安装" },
+    auth: { key: "collie.onb.failBadge.auth", zh: "凭据已过期" },
+    rate: { key: "collie.onb.failBadge.rate", zh: "额度暂受限" },
+    quota: { key: "collie.onb.failBadge.quota", zh: "额度不足" },
+    network: { key: "collie.onb.failBadge.network", zh: "网络连接异常" },
+    launch_failed: { key: "collie.onb.failBadge.launch_failed", zh: "启动失败" },
+    unknown: { key: "collie.onb.failBadge.unknown", zh: "启动遇到问题" },
+  };
+  const ONB_TITLE = {
+    not_installed: { key: "collie.onb.failTitle.not_installed", zh: "没有找到可用的引擎" },
+    auth: { key: "collie.onb.failTitle.auth", zh: "{engine} 登录态已过期" },
+    rate: { key: "collie.onb.failTitle.rate", zh: "{engine} 当前触发频率限制" },
+    quota: { key: "collie.onb.failTitle.quota", zh: "{engine} 额度已用完" },
+    network: { key: "collie.onb.failTitle.network", zh: "{engine} 连接网络失败" },
+    launch_failed: { key: "collie.onb.failTitle.launch_failed", zh: "{engine} 启动失败" },
+    unknown: { key: "collie.onb.failTitle.unknown", zh: "{engine} 暂时无法启动" },
+  };
+  const ONB_HUMAN = {
+    not_installed: { key: "collie.onb.failHuman.not_installed", zh: "没有在本机找到 {engine} 的可执行文件。请先安装该引擎并完成登录，或一键切换到其他已安装引擎。" },
+    auth: { key: "collie.onb.failHuman.auth", zh: "当前本机登录凭据已失效，暂时无法建立对话。你可以先一键切到其他已就绪引擎，或在终端重新登录后重试。" },
+    rate: { key: "collie.onb.failHuman.rate", zh: "上游接口返回了临时限流，预计几分钟后自动恢复。你可以先切到本机已就绪的其他引擎继续对话。" },
+    quota: { key: "collie.onb.failHuman.quota", zh: "{engine} 账户额度或余额已用完，暂时无法发起请求。请在对应账户补充额度后重试，或切换到其他已装引擎。" },
+    network: { key: "collie.onb.failHuman.network", zh: "{engine} 无法连接到网络服务，可能是网络、代理或 DNS 问题。检查网络后重试，或切换到其他已装引擎。" },
+    launch_failed: { key: "collie.onb.failHuman.launch_failed", zh: "{engine} 进程启动后未能就绪。可展开技术细节查看原始诊断，或重试启动、切换其他引擎。" },
+    unknown: { key: "collie.onb.failHuman.unknown", zh: "{engine} 启动时遇到未预期的问题。展开技术细节查看诊断，或重试启动、切换其他已装引擎。" },
+  };
+  const ONB_HINT = {
+    rate: { key: "collie.onb.hint.rate", zh: "等待几分钟后点击重试。" },
+    quota: { key: "collie.onb.hint.quota", zh: "在对应 CLI 账户中补充额度后重试。" },
+    network: { key: "collie.onb.hint.network", zh: "检查网络或代理设置后重试。" },
+    generic: { key: "collie.onb.hint.generic", zh: "查看上方诊断，或切换其他引擎。" },
+  };
+  // Recovery foot for the fail shell. The approved Style A prototype pins a
+  // real re-login command in the <code> chip for the credential case
+  // (`agy auth login` for Antigravity); other codes keep the short localized
+  // action sentence. Returns { cmd } for a neutral command chip or { text }.
+  function onbRetryHint(code, kind) {
+    if (code === "auth") {
+      const cmd = kind === "antigravity" ? "agy auth login"
+        : kind === "claude" ? "claude auth login"
+        : kind === "codex" ? "codex login"
+        : kind === "cursor" ? "cursor-agent login"
+        : "";
+      if (cmd) return { cmd };
+    }
+    if (code === "not_installed") {
+      const cli = onbCliRows().find((c) => onbWebKind(c.kind) === kind || c.id === kind);
+      if (cli && cli.install_cmd) return { cmd: String(cli.install_cmd) };
+    }
+    const hint = ONB_HINT[code] || ONB_HINT.generic;
+    return { text: tx(hint.key, hint.zh) };
+  }
+  const ONB_COMPOSER_PH = {
+    pick: { key: "collie.onb.composer.pick", zh: "选好引擎并启动后，即可在这里直接对话…" },
+    none: { key: "collie.onb.composer.none", zh: "安装并检测到任意一个本机 CLI 后即可开始输入…" },
+    fail: { key: "collie.onb.composer.fail", zh: "切换其他已装引擎或重试启动后，即可继续对话…" },
+  };
+  const ONB_IDEAS = [
+    { labelKey: "collie.onb.idea1Label", labelZh: "并行检查最近三个项目的测试状态", promptKey: "collie.onb.idea1Prompt", promptZh: "看一下工作区里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。" },
+    { labelKey: "collie.onb.idea2Label", labelZh: "每天早上 9 点帮我巡检任务进展", promptKey: "collie.onb.idea2Prompt", promptZh: "每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。" },
+    { labelKey: "collie.onb.idea3Label", labelZh: "把今天的待办拆出可并行的事项", promptKey: "collie.onb.idea3Prompt", promptZh: "帮我把今天的待办按优先级理顺，拆出可以并行交给 agent 做的部分。" },
+  ];
+  // Approved Style-A border-collie mark (prototype COLLIE_SVG), currentColor so
+  // it follows --fg in both themes.
+  const ONB_MARK_SVG = `<svg class="collie-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+    <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9.5 31.5c6.5-1.4 12-3.2 17-6.2 2.6-3 5.2-5 8.4-5.9L38.4 10l6.4 10.4c4.6 3.2 7.2 8.4 7.4 14.6.2 3.6 1.4 6 2.8 8.2-1.6 1.4-2.4 3.4-2.4 5.8 0 2.2-.6 4-1.6 5.6"/>
+      <path d="M38.4 10l-3.6 3.2"/>
+      <path d="M9.5 31.5c1.2 2.6 4.6 4 10 4 3.4 0 6.4 1 8.8 3"/>
+      <path d="M28.3 38.5c-.4 2.8.6 4.6 2.6 5.8-.8 2.2-.2 4.2 1.8 5.6-.2 1.8.4 3.2 1.6 4.4"/>
+      <path d="M37 37c2 2.4 2.6 5.2 2 8.4M44 35c2.2 2.6 3 5.6 2.4 9"/>
+    </g>
+    <circle cx="30.6" cy="26.2" r="1.6" fill="currentColor"/>
+    <circle cx="10" cy="31.6" r="1.9" fill="currentColor"/>
+  </svg>`;
+  const ONB_CHEV_SVG = `<svg class="onb-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>`;
+  const ONB_ARROW_SVG = `<svg class="idea-btn-arrow" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 8h9M8.75 4.25L12.5 8l-3.75 3.75"/></svg>`;
+
+  const onb = {
+    loadState: "",        // "" (not fetched) | "loading" | "ok" | "fail"
+    data: null,
+    fetchSeq: 0,
+    phaseOverride: "",    // "" | "pick" | "none" — explicit "view all" from fail
+    launching: false,
+    launchKind: "",
+    launchAction: "",     // "" | "launch" (pick/quick) | "alt" (fail alt row) | "retry"
+    launchTimer: 0,
+    launchErrSig: "",
+    selectedKind: "",
+    selectedModel: "",
+    models: {},           // webKind -> /api/models info
+    modelsLoaded: {},
+    scanning: false,
+    copiedCli: "",
+    copiedDiag: false,
+    diagOpen: false,
+    copyTimer: 0,
+    diagTimer: 0,
+    bound: false,
+    renderedPhase: "",
+  };
+
+  function onbWebKind(k) {
+    if (k === "agy") return "antigravity";
+    if (k === "claude" || k === "codex" || k === "antigravity") return k;
+    return "";
+  }
+  // Only real human/Collie turns count as history; system/wake/error events do not.
+  function onbHistoryFree(entries) {
+    return !entries || !entries.some((e) => e && (e.role === "user" || e.role === "collie"));
+  }
+  function onbActive(historyFree) {
+    return !!historyFree && onb.loadState !== "fail";
+  }
+  function onbError() {
+    return (sup.router && sup.router.error) || (onb.data && onb.data.error) || null;
+  }
+  function onbCliRows() { return Array.isArray(onb.data?.clis) ? onb.data.clis : []; }
+  function onbEngineRows() { return Array.isArray(onb.data?.engines) ? onb.data.engines : []; }
+  function onbCliById(id) { return onbCliRows().find((c) => c.id === id) || null; }
+  function onbEngineName(kind) {
+    const wk = onbWebKind(kind) || kind || "";
+    const eng = onbEngineRows().find((e) => e.kind === wk);
+    if (eng && eng.label) return eng.label;
+    const cli = onbCliRows().find((c) => c.kind === wk || c.id === wk);
+    if (cli && cli.name) return cli.name;
+    return CHP_ENGINE_SHORT[wk] || kind || "";
+  }
+  function onbModelInfo(kind) { return onb.models[kind] || { models: [], default: "" }; }
+  // Human-readable fallback for raw model ids when the catalog has not
+  // resolved (slow/failed /api/models probe, aborted fetch, or an older
+  // backend). Catalog labels such as "Gemini 4 Neon (Medium)" always win;
+  // this keeps the ready sentence readable instead of leaking a kebab id.
+  function onbHumanModelId(raw) {
+    const id = String(raw || "").split("/").pop().replace(/_/g, "-").trim();
+    if (!id) return "";
+    const EFFORT_WORDS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
+    const ACRONYM = { gpt: "GPT", xhigh: "XHigh" };
+    const tokens = id.split("-").filter(Boolean);
+    let effort = "";
+    if (tokens.length > 1 && EFFORT_WORDS.has(tokens[tokens.length - 1].toLowerCase())) {
+      effort = tokens.pop().toLowerCase();
+    }
+    const pretty = tokens.map((tok) => {
+      const low = tok.toLowerCase();
+      if (ACRONYM[low]) return ACRONYM[low];
+      if (/^\d+(\.\d+)*$/.test(tok)) return tok;
+      return tok.charAt(0).toUpperCase() + tok.slice(1);
+    }).join(" ");
+    if (!pretty) return id;
+    if (!effort) return pretty;
+    const effortLabel = ACRONYM[effort] || effort.charAt(0).toUpperCase() + effort.slice(1);
+    return `${pretty} (${effortLabel})`;
+  }
+  function onbModelLabel(kind, modelId) {
+    const info = onbModelInfo(kind);
+    const m = (info.models || []).find((x) => x.id === modelId);
+    if (m && m.label) return m.label;
+    if (modelId) return onbHumanModelId(modelId);
+    return defaultModelName(info) || tx("collie.onb.modelDefault", "默认模型");
+  }
+  function onbDefaultModelId(kind) {
+    const info = onbModelInfo(kind);
+    if (info.default) return info.default;
+    return (info.models || [])[0]?.id || "";
+  }
+  function onbDefaultModelLabel(kind) {
+    const info = onbModelInfo(kind);
+    return defaultModelName(info) || (info.models || [])[0]?.label || tx("collie.onb.modelDefault", "默认模型");
+  }
+  function onbPreferredModel(kind) {
+    if (onb.selectedKind === kind && onb.selectedModel) return onb.selectedModel;
+    const d = onb.data;
+    if (d && onbWebKind(d.current) === kind && d.model) return d.model;
+    return onbDefaultModelId(kind);
+  }
+  function onbReadyModel() {
+    const d = onb.data;
+    const kind = onbWebKind((sup.router && sup.router.kind) || d?.current || onb.selectedKind);
+    const modelId = (sup.router && sup.router.model) || d?.model || (kind ? onbDefaultModelId(kind) : "");
+    return { kind, modelId, label: modelId ? onbModelLabel(kind, modelId) : "" };
+  }
+  function onbPhase() {
+    if (onb.loadState !== "ok") return "loading";
+    if (onb.phaseOverride === "pick" || onb.phaseOverride === "none") return onb.phaseOverride;
+    const err = onbError();
+    if (err && ONB_BADGE[err.code]) return "fail";
+    const engines = onbEngineRows();
+    if (!engines.length) return "none";
+    const cur = onbWebKind(onb.data?.current);
+    const rk = onbWebKind(sup.router && sup.router.kind);
+    const r = sup.router || {};
+    if ((cur && engines.some((e) => e.kind === cur))
+      || (rk && engines.some((e) => e.kind === rk))
+      || r.alive || r.status === "starting" || r.status === "working") {
+      return "ready";
+    }
+    return "pick";
+  }
+  function onbDiagnosticText() {
+    const err = onbError();
+    const lines = ["Collie onboarding diagnostic", "time: " + new Date().toISOString()];
+    if (err) {
+      lines.push("code: " + err.code);
+      if (err.kind) lines.push("engine: " + err.kind);
+      if (err.at) lines.push("error_at: " + err.at);
+      if (err.retries) lines.push("retries: " + err.retries);
+      if (err.detail) lines.push("detail: " + err.detail);
+    }
+    const d = onb.data;
+    if (d) {
+      lines.push("current: " + (d.current || ""));
+      lines.push("model: " + (d.model || ""));
+      lines.push("clis: " + onbCliRows().map((c) =>
+        `${c.id}=${c.installed ? (c.path || "installed") : "missing"}${c.version ? "(" + c.version + ")" : ""}`).join(", "));
+    }
+    return lines.join("\n");
+  }
+  function onbItemSig() {
+    const err = onbError();
+    const errSig = err ? [err.code, err.kind || "", err.detail || "", err.at || "", err.retries || 0].join("~") : "";
+    const cliSig = onbCliRows().map((c) =>
+      [c.id, c.installed ? 1 : 0, c.path || "", c.version || "", c.kind || "", c.router ? 1 : 0].join(":")).join(",");
+    const engSig = onbEngineRows().map((x) => `${x.kind}=${x.installed ? 1 : 0}/${x.label || ""}`).join(",");
+    const modelSig = onbEngineRows().map((x) => {
+      const info = onb.models[x.kind] || {};
+      const ids = (info.models || []).map((m) => m.id + "|" + (m.label || "")).join(";");
+      return `${x.kind}=[${ids}]#def=${info.default || ""}`;
+    }).join(",");
+    return [
+      curLang(),
+      onbPhase(),
+      onb.loadState,
+      onb.phaseOverride,
+      onb.launching ? 1 : 0,
+      onb.launchKind,
+      onb.scanning ? 1 : 0,
+      onb.copiedCli,
+      onb.copiedDiag ? 1 : 0,
+      onb.diagOpen ? 1 : 0,
+      onb.selectedKind,
+      onb.selectedModel,
+      onb.data ? [onb.data.current || "", onb.data.model || "", onb.data.scanned_at || ""].join("|") : "",
+      cliSig,
+      engSig,
+      modelSig,
+      errSig,
+      (sup.router && sup.router.status) || "",
+      sup.router && sup.router.alive ? 1 : 0,
+    ].join("§");
+  }
+  function onbBodyPart() { return "onb:" + onbItemSig(); }
+
+  async function ensureOnbModels(kind) {
+    if (!kind) return onb.models[kind] || { models: [] };
+    if (onb.modelsLoaded[kind]) return onb.models[kind] || { models: [] };
+    try {
+      const info = await modelsFor(chpKindKey(kind), "");
+      onb.models[kind] = info || { models: [] };
+    } catch {
+      onb.models[kind] = { models: [] };
+    }
+    onb.modelsLoaded[kind] = true;
+    return onb.models[kind];
+  }
+
+  // force=true refreshes after a launch/rescan action; silent keeps the current
+  // phase painted (no full-screen loading flip) while data is revalidated.
+  async function loadOnboarding(force, silent) {
+    if (!force && onb.loadState !== "") return;
+    const seq = ++onb.fetchSeq;
+    if (!silent) onb.loadState = "loading";
+    try {
+      // Bounded single-retry aggregate fetch: a request wedged by a hub
+      // restart or a network switch must never leave the empty chat on the
+      // infinite "detecting engines" skeleton. Each attempt is capped at 8s;
+      // a hung first attempt pays the timeout before the immediate retry, and
+      // a fast failure retries once right away. Two failures fall through to
+      // the legacy hello via the catch below; the composer stays live.
+      let d = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (seq !== onb.fetchSeq) return;
+        try {
+          d = await api("/api/super/onboarding", { timeout: 8000 });
+          break;
+        } catch (err) {
+          if (attempt === 1) throw err;
+          d = null;
+        }
+      }
+      if (seq !== onb.fetchSeq) return;
+      if (!d || !Array.isArray(d.clis)) throw new Error("bad onboarding payload");
+      onb.data = d;
+      onb.loadState = "ok";
+      const kinds = onbEngineRows().map((e) => e.kind);
+      if (!onb.selectedKind || !kinds.includes(onb.selectedKind)) {
+        const cur = onbWebKind(d.current);
+        onb.selectedKind = cur && kinds.includes(cur) ? cur : (kinds[0] || "");
+      }
+      if (!onb.selectedModel) onb.selectedModel = "";
+      // Paint the data-driven phase NOW (ready/pick/none/fail shell with the
+      // real CLI checklist / engine rows / error reason) instead of blocking the
+      // first data render on every model-catalog fetch. Model chips and the
+      // ready model label refine in the follow-up force render below; a slow
+      // /api/models probe can never leave the guide on the loading skeleton.
+      try { renderSuper({ force: true }); } catch {}
+      await Promise.all(kinds.map((kind) => ensureOnbModels(kind)));
+      if (seq !== onb.fetchSeq) return;
+      try { renderSuper({ force: true }); } catch {}
+    } catch {
+      if (seq !== onb.fetchSeq) return;
+      if (!silent) {
+        // Old backend / mock / transient failure: fall back to the legacy hello
+        // rather than trapping the user on a broken guide.
+        onb.loadState = "fail";
+        try { renderSuper({ force: true }); } catch {}
+      }
+    }
+  }
+
+  function onbRenderLoading(enterCls) {
+    return `<div class="onb-shell${enterCls}" data-onb-phase="loading">
+      <div class="onb-surface">
+        <div class="onb-head-center">
+          <span class="onb-mark-wrap is-lg" aria-hidden="true">${ONB_MARK_SVG}</span>
+          <div class="onb-loading-row"><span class="btn-spin" aria-hidden="true"></span><span>${esc(tx("collie.onb.loading", "正在检测本机引擎…"))}</span></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function onbRenderReady(enterCls) {
+    const rm = onbReadyModel();
+    const sub = rm.label
+      ? tx("collie.onb.readySub", "当前使用 {model}。直接发一句话，它会理解上下文并在本机并行推进。", { model: rm.label })
+      : tx("collie.onb.readySubNoModel", "已检测到本机可用引擎。直接发一句话，它会理解上下文并在本机并行推进。");
+    const engName = onbEngineName(rm.kind || onb.selectedKind);
+    const ideas = ONB_IDEAS.map((idea) => `
+          <button type="button" class="idea-btn" data-idea="${esc(tx(idea.promptKey, idea.promptZh))}">
+            <span>${esc(tx(idea.labelKey, idea.labelZh))}</span>
+            ${ONB_ARROW_SVG}
+          </button>`).join("");
+    return `<div class="onb-shell is-ready-shell${enterCls}" data-onb-phase="ready">
+      <div class="onb-surface">
+        <div class="onb-head-center">
+          <span class="onb-mark-wrap is-lg" aria-hidden="true">${ONB_MARK_SVG}</span>
+          <button type="button" class="ready-status-btn" data-onb-open-pop aria-expanded="false" aria-controls="collie-head-pop" aria-label="${esc(tx("collie.onb.openPopAria", "打开引擎与模型切换"))}">
+            <span class="dot sm online" aria-hidden="true"></span>
+            <span>${esc(tx("collie.onb.readyPrefix", "Collie 已就绪"))} · <span class="ready-engine-name">${esc(engName)}</span></span>
+            <span class="ready-switch-hint"><span>${esc(tx("collie.onb.switchHint", "换引擎"))}</span>${ONB_CHEV_SVG}</span>
+          </button>
+          <p class="onb-sub onb-ready-sub">${esc(sub)}</p>
+        </div>
+        <div class="ready-ideas" role="group" aria-label="${esc(tx("collie.onb.ideasAria", "一键开聊示例"))}">${ideas}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function onbRenderPick(enterCls) {
+    const engines = onbEngineRows();
+    if (!onb.selectedKind || !engines.some((e) => e.kind === onb.selectedKind)) {
+      const cur = onbWebKind(onb.data?.current);
+      onb.selectedKind = cur && engines.some((e) => e.kind === cur) ? cur : (engines[0]?.kind || "");
+    }
+    const selKind = onb.selectedKind;
+    const rows = engines.map((eng) => {
+      const kind = eng.kind;
+      const selected = kind === selKind;
+      const info = onbModelInfo(kind);
+      const models = info.models || [];
+      const activeId = (onb.selectedModel && selected) ? onb.selectedModel : (info.default || models[0]?.id || "");
+      const cli = onbCliById(kind);
+      const defaultLabel = defaultModelName(info) || models[0]?.label || tx("collie.onb.modelDefault", "默认模型");
+      const chips = selected ? `<div class="engine-models-bar" role="group" aria-label="${esc(tx("collie.onb.modelAria", "{engine} 推荐模型", { engine: eng.label || onbEngineName(kind) }))}">
+            <span class="engine-models-label">${esc(tx("collie.onb.modelLabel", "模型"))}</span>
+            ${models.length ? models.map((m) => `
+            <button type="button" class="model-chip" data-onb-model="${esc(kind + ":" + m.id)}" aria-pressed="${(onb.selectedModel || activeId) === m.id}">${esc(m.label || m.id)}</button>`).join("")
+        : `<button type="button" class="model-chip" data-onb-model="${esc(kind + ":")}" aria-pressed="true">${esc(tx("collie.onb.modelDefault", "默认模型"))}</button>`}
+          </div>` : "";
+      return `
+        <div class="engine-row${selected ? " is-selected" : ""}">
+          <button type="button" class="engine-row-btn" role="radio" aria-checked="${selected ? "true" : "false"}" data-onb-select="${esc(kind)}"${onb.launching ? " disabled" : ""}>
+            <span class="engine-left">
+              <span class="radio-circle" aria-hidden="true"></span>
+              <span class="engine-info">
+                <span class="engine-name-line">
+                  <span class="engine-name">${esc(eng.label || onbEngineName(kind))}</span>
+                  <span class="engine-cmd">${esc(cli?.bin || chpKindKey(kind))}</span>
+                  ${cli?.recommended ? `<span class="engine-rec-pill">${esc(tx("collie.onb.recPill", "推荐"))}</span>` : ""}
+                </span>
+                <span class="engine-sub">${esc(tx("collie.onb.rowDefaultSub", "默认 · {model}", { model: defaultLabel }))}</span>
+              </span>
+            </span>
+            <span class="engine-state-tag"><span class="dot sm online" aria-hidden="true"></span>${esc(tx("collie.onb.engineReadyTag", "可用"))}</span>
+          </button>
+          ${chips}
+        </div>`;
+    }).join("");
+    return `<div class="onb-shell${enterCls}" data-onb-phase="pick">
+      <div class="onb-surface">
+        <div class="onb-head-left">
+          <span class="onb-mark-wrap" aria-hidden="true">${ONB_MARK_SVG}</span>
+          <div class="onb-head-copy">
+            <h2 class="onb-title">${esc(tx("collie.onb.pickTitle", "选一个本机引擎，马上开始"))}</h2>
+            <p class="onb-sub">${esc(tx("collie.onb.pickSub", "检测到 {n} 个本机可用引擎，直接复用现有登录凭据，不会改动原配置。", { n: engines.length }))}</p>
+          </div>
+        </div>
+        <div class="engine-list" role="radiogroup" aria-label="${esc(tx("collie.onb.pickAria", "选择本机 CLI 引擎"))}">${rows}
+        </div>
+        <div class="onb-foot">
+          <span class="onb-foot-note">${esc(tx("collie.onb.footNotePick", "随时可在左上角顶栏切换引擎与模型"))}</span>
+          <button type="button" class="btn primary" data-onb-launch${onb.launching || !selKind ? " disabled" : ""}>
+            ${onb.launching
+              ? `<span class="btn-spin" aria-hidden="true"></span><span>${esc(tx("collie.onb.launching", "正在启动 Collie，马上就能开始对话…"))}</span>`
+              : `<span>${esc(tx("collie.onb.launch", "用它启动 Collie"))}</span>`}
+          </button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function onbRenderNone(enterCls) {
+    const clis = onbCliRows();
+    const routerInstalled = clis.filter((c) => c.router && c.installed);
+    const found = routerInstalled.length > 0;
+    const names = routerInstalled.map((c) => c.name).join(curLang() === "en" ? ", " : "、");
+    const rows = clis.map((cli) => {
+      const copied = onb.copiedCli === cli.id;
+      let dotCls = "idle", statusTxt = tx("collie.onb.cliMissing", "未安装"), statusCls = "";
+      if (cli.installed) {
+        dotCls = "online";
+        statusCls = "is-ok";
+        statusTxt = cli.version || tx("collie.onb.cliInstalled", "已安装");
+      }
+      let right;
+      if (cli.router && cli.installed) {
+        right = `<button type="button" class="btn sm primary" data-onb-quick-launch="${esc(cli.kind)}"${onb.launching ? " disabled" : ""}>${esc(tx("collie.onb.quickLaunch", "直接启动"))}</button>`;
+      } else if (cli.installed) {
+        // Detected bridge CLI (Cursor) that is not a RouterKind: static status only.
+        right = `<span class="cli-state-ok">${esc(cli.version || tx("collie.onb.cliInstalled", "已安装"))}</span>`;
+      } else {
+        right = `<button type="button" class="cli-copy-btn${copied ? " is-copied" : ""}" data-onb-copy-cli="${esc(cli.id)}">${copied ? esc(tx("collie.onb.copied", "✓ 已复制")) : esc(tx("collie.onb.copyInstall", "复制安装命令"))}</button>`;
+      }
+      return `
+        <div class="cli-row">
+          <div class="cli-left">
+            <span class="dot sm ${dotCls}" aria-hidden="true"></span>
+            <div class="cli-text">
+              <div class="cli-name-row">
+                <span class="cli-name">${esc(cli.name)}</span>
+                <span class="cli-bin">${esc(cli.bin)}</span>
+              </div>
+              <span class="cli-status-txt ${statusCls}">${esc(statusTxt)}</span>
+            </div>
+          </div>
+          ${right}
+        </div>`;
+    }).join("");
+    const banner = found ? `<div class="cli-found-banner">
+          <span class="cli-found-msg"><span class="dot sm online" aria-hidden="true"></span>${esc(tx("collie.onb.foundBanner", "已检测到 {names}", { names }))}</span>
+          <button type="button" class="btn sm" data-onb-goto-pick>${esc(tx("collie.onb.gotoPick", "去选引擎"))}</button>
+        </div>` : "";
+    return `<div class="onb-shell${enterCls}" data-onb-phase="none">
+      <div class="onb-surface">
+        <div class="onb-head-left">
+          <span class="onb-mark-wrap is-muted" aria-hidden="true">${ONB_MARK_SVG}</span>
+          <div class="onb-head-copy">
+            <h2 class="onb-title">${esc(found ? tx("collie.onb.foundTitle", "已找到可用 CLI 引擎") : tx("collie.onb.noneTitle", "未检测到可用的本机 CLI"))}</h2>
+            <p class="onb-sub">${esc(found ? tx("collie.onb.foundSub", "点右侧「直接启动」即可原地开聊，或点「去选引擎」挑选默认模型。") : tx("collie.onb.noneSub", "Collie 需要调用本机已安装的代理 CLI 来对话。装好任意一个并完成登录后，点下方重新检测即可。"))}</p>
+          </div>
+        </div>
+        <div class="cli-list" role="group" aria-label="${esc(tx("collie.onb.cliAria", "支持的本机 CLI 状态列表"))}">${rows}
+        </div>
+        ${banner}
+        <div class="onb-foot">
+          <span class="onb-foot-note">${esc(tx("collie.onb.footNoteNone", "支持本机 PATH 中任意已安装的代理 CLI"))}</span>
+          <button type="button" class="btn primary" data-onb-rescan${onb.scanning ? " disabled" : ""}>
+            ${onb.scanning
+              ? `<span class="btn-spin" aria-hidden="true"></span><span>${esc(tx("collie.onb.rescanning", "正在扫描本机 CLI…"))}</span>`
+              : `<span>${esc(tx("collie.onb.rescan", "重新检测"))}</span>`}
+          </button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function onbRenderFail(enterCls) {
+    const err = onbError() || { code: "unknown" };
+    const code = ONB_BADGE[err.code] ? err.code : "unknown";
+    const errKind = onbWebKind(err.kind || onb.data?.current || onb.launchKind);
+    const engineName = errKind ? onbEngineName(errKind) : "";
+    const engineVar = { engine: engineName || "Collie" };
+    const badgeText = tx(ONB_BADGE[code].key, ONB_BADGE[code].zh);
+    const titleText = tx(ONB_TITLE[code].key, ONB_TITLE[code].zh, engineVar);
+    const humanText = tx(ONB_HUMAN[code].key, ONB_HUMAN[code].zh, engineVar);
+    const hint = onbRetryHint(code, errKind);
+    const hintChip = hint.cmd
+      ? `<code class="tech-cmd">${esc(hint.cmd)}</code>`
+      : `<code>${esc(hint.text || "")}</code>`;
+    const altEngines = onbEngineRows().filter((e) => onbWebKind(e.kind) !== errKind);
+    const altCtaIdle = esc(tx("collie.onb.altCta", "一键切换 →"));
+    const altCtaBusy = esc(tx("collie.onb.altSwitching", "切换中…"));
+    const altsHtml = altEngines.map((alt, i) => {
+      const altKind = onbWebKind(alt.kind);
+      // Only the row the user actually clicked shows its busy state; every
+      // other alt stays labeled and is disabled for the duration of the call.
+      const activeAlt = !!onb.launching && onb.launchAction === "alt" && onb.launchKind === altKind;
+      const cta = activeAlt
+        ? `<span class="btn-spin alt-cta-spin" aria-hidden="true"></span><span>${altCtaBusy}</span>`
+        : `<span>${altCtaIdle}</span>`;
+      return `
+          <button type="button" class="alt-btn${i === 0 ? " is-primary-alt" : ""}${activeAlt ? " is-alt-active" : ""}" data-onb-switch-recover="${esc(alt.kind)}"${onb.launching ? " disabled" : ""}>
+            <span class="alt-btn-left">
+              <span class="dot sm online" aria-hidden="true"></span>
+              <span class="alt-btn-txt">
+                <span class="alt-btn-name">${esc(alt.label || onbEngineName(alt.kind))}</span>
+                <span class="alt-btn-sub">${esc(tx("collie.onb.altReadySub", "{model} · 已就绪", { model: onbDefaultModelLabel(alt.kind) }))}</span>
+              </span>
+            </span>
+            <span class="alt-btn-cta">${cta}</span>
+          </button>`;
+    }).join("");
+    const retryLabel = !onb.launching
+      ? (errKind ? tx("collie.onb.retry", "重试启动 {engine}", { engine: engineName || "Collie" }) : tx("collie.onb.retryDefault", "重试启动"))
+      : onb.launchAction === "retry"
+        ? tx("collie.onb.launchRetry", "正在重试启动…")
+        : tx("collie.onb.launchStarting", "正在启动…");
+    return `<div class="onb-shell${enterCls}" data-onb-phase="fail" data-onb-code="${esc(code)}">
+      <div class="onb-surface">
+        <div class="err-pill"><span class="dot sm err" aria-hidden="true"></span><span>${esc(badgeText)}</span></div>
+        <div class="onb-head-left">
+          <span class="onb-mark-wrap is-muted" aria-hidden="true">${ONB_MARK_SVG}</span>
+          <div class="onb-head-copy">
+            <h2 class="onb-title">${esc(titleText)}</h2>
+            <p class="onb-sub">${esc(humanText)}</p>
+          </div>
+        </div>
+        <details class="tech-details"${onb.diagOpen ? " open" : ""}>
+          <summary>${esc(tx("collie.onb.techDetails", "查看技术细节"))}</summary>
+          <div class="tech-body">
+            <pre class="tech-pre">${esc(onbDiagnosticText())}</pre>
+            <div class="tech-foot">
+              <span class="tech-hint">${esc(tx("collie.onb.techHint", "建议处理："))}${hintChip}</span>
+              <button type="button" class="cli-copy-btn${onb.copiedDiag ? " is-copied" : ""}" data-onb-copy-diag>${onb.copiedDiag ? esc(tx("collie.onb.diagCopied", "✓ 已复制")) : esc(tx("collie.onb.copyDiag", "复制诊断"))}</button>
+            </div>
+          </div>
+        </details>
+        ${altEngines.length ? `<div class="alt-section">
+          <div class="alt-label">${esc(tx("collie.onb.altLabel", "本机还有其他已就绪引擎，可直接切换继续对话"))}</div>
+          <div class="alt-grid">${altsHtml}
+          </div>
+        </div>` : ""}
+        <div class="fail-actions">
+          <button type="button" class="btn primary" data-onb-retry${onb.launching ? " disabled" : ""}>
+            ${onb.launching ? `<span class="btn-spin" aria-hidden="true"></span>` : ""}<span>${esc(retryLabel)}</span>
+          </button>
+          <button type="button" class="btn ghost" data-onb-goto-pick${onb.launching ? " disabled" : ""}>${esc(tx("collie.onb.viewAll", "查看全部引擎"))}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderOnboardingItem() {
+    onbEnsureBound();
+    const phase = onbPhase();
+    // Replay the entrance only on first mount or a real phase change; feedback
+    // re-renders (copy timers, selection) must not re-animate the whole shell.
+    const enterCls = onb.renderedPhase !== phase ? " is-entering" : "";
+    onb.renderedPhase = phase;
+    if (phase === "ready") return onbRenderReady(enterCls);
+    if (phase === "pick") return onbRenderPick(enterCls);
+    if (phase === "none") return onbRenderNone(enterCls);
+    if (phase === "fail") return onbRenderFail(enterCls);
+    return onbRenderLoading(enterCls);
+  }
+
+  function onbOpenHeadPop() {
+    // Route through the canonical header trigger so the whole real popover
+    // subsystem (native popovertarget toggle, openPop content/focus/positioning)
+    // runs exactly as when the user clicks the top-bar button.
+    const btn = chpBtnEl();
+    try {
+      if (btn && typeof btn.click === "function") { btn.click(); return; }
+    } catch {}
+    const pop = chpPopEl();
+    try {
+      if (pop && typeof pop.showPopover === "function") pop.showPopover();
+    } catch {}
+  }
+
+  function onbEnsureBound() {
+    if (onb.bound) return;
+    const box = $("#super-thread");
+    if (!box || typeof box.addEventListener !== "function") return;
+    onb.bound = true;
+    box.addEventListener("click", (e) => { void onbThreadClick(e); });
+    // The <details> `toggle` event is non-bubbling in Chromium/Firefox, so a
+    // bubble-phase delegate on #super-thread never sees it. Capture phase on
+    // the persistent thread box still receives it and keeps onb.diagOpen in
+    // sync across the re-renders that rebuild the <details> (copy-diag,
+    // launch/alt switching), otherwise the panel collapses on every action.
+    box.addEventListener("toggle", (e) => {
+      const d = e.target && e.target.closest ? e.target.closest("details.tech-details") : null;
+      if (d) onb.diagOpen = !!d.open;
+    }, true);
+  }
+
+  async function onbThreadClick(e) {
+    let el = null;
+    try {
+      el = e.target && e.target.closest ? e.target.closest(
+        "[data-onb-open-pop],[data-onb-select],[data-onb-model],[data-onb-launch],[data-onb-quick-launch],"
+        + "[data-onb-copy-cli],[data-onb-goto-pick],[data-onb-rescan],[data-onb-copy-diag],"
+        + "[data-onb-switch-recover],[data-onb-retry]") : null;
+    } catch { el = null; }
+    if (!el || el.disabled) return;
+    try {
+      if (el.hasAttribute("data-onb-open-pop")) { onbOpenHeadPop(); return; }
+      if (el.hasAttribute("data-onb-select")) {
+        const kind = el.getAttribute("data-onb-select");
+        if (!kind || onb.launching) return;
+        onb.selectedKind = kind;
+        onb.selectedModel = "";
+        onb.phaseOverride = "";
+        void ensureOnbModels(kind).then(() => { try { renderSuper({ force: true }); } catch {} });
+        try { renderSuper({ force: true }); } catch {}
+        return;
+      }
+      if (el.hasAttribute("data-onb-model")) {
+        const raw = el.getAttribute("data-onb-model") || "";
+        const ci = raw.indexOf(":");
+        const kind = ci >= 0 ? raw.slice(0, ci) : raw;
+        const model = ci >= 0 ? raw.slice(ci + 1) : "";
+        if (!kind) return;
+        onb.selectedKind = kind;
+        onb.selectedModel = model;
+        try { renderSuper({ force: true }); } catch {}
+        return;
+      }
+      if (el.hasAttribute("data-onb-launch")) {
+        void onbLaunchEngine(onb.selectedKind, onbPreferredModel(onb.selectedKind), { switched: false });
+        return;
+      }
+      if (el.hasAttribute("data-onb-quick-launch")) {
+        const kind = el.getAttribute("data-onb-quick-launch");
+        void onbLaunchEngine(kind, onbPreferredModel(kind), { switched: false });
+        return;
+      }
+      if (el.hasAttribute("data-onb-switch-recover")) {
+        const kind = el.getAttribute("data-onb-switch-recover");
+        void onbLaunchEngine(kind, onbPreferredModel(kind), { switched: true });
+        return;
+      }
+      if (el.hasAttribute("data-onb-retry")) { void onbRetryLaunch(); return; }
+      if (el.hasAttribute("data-onb-rescan")) { void onbRescan(); return; }
+      if (el.hasAttribute("data-onb-copy-cli")) {
+        const id = el.getAttribute("data-onb-copy-cli");
+        const cli = onbCliById(id);
+        if (!cli || !cli.install_cmd) return;
+        const ok = await copyText(cli.install_cmd);
+        if (ok) {
+          onb.copiedCli = id;
+          toast(tx("collie.onb.toast.copyOk", "安装命令已复制"));
+          clearTimeout(onb.copyTimer);
+          onb.copyTimer = setTimeout(() => {
+            onb.copiedCli = "";
+            try { renderSuper({ force: true }); } catch {}
+          }, 1800);
+          try { renderSuper({ force: true }); } catch {}
+        } else {
+          toast(tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+        }
+        return;
+      }
+      if (el.hasAttribute("data-onb-copy-diag")) {
+        const ok = await copyText(onbDiagnosticText());
+        if (ok) {
+          onb.copiedDiag = true;
+          toast(tx("collie.onb.toast.diagOk", "诊断信息已复制"));
+          clearTimeout(onb.diagTimer);
+          onb.diagTimer = setTimeout(() => {
+            onb.copiedDiag = false;
+            try { renderSuper({ force: true }); } catch {}
+          }, 1800);
+          try { renderSuper({ force: true }); } catch {}
+        } else {
+          toast(tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+        }
+        return;
+      }
+      if (el.hasAttribute("data-onb-goto-pick")) {
+        // With zero installed router engines the checklist (none phase) is the
+        // useful destination; otherwise the engine picker.
+        onb.phaseOverride = onbEngineRows().length ? "pick" : "none";
+        try { renderSuper({ force: true }); } catch {}
+        return;
+      }
+    } catch (err) {
+      try { toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn"); } catch {}
+    }
+  }
+
+  function onbWatchLaunch(kind, errSig0) {
+    if (onb.launchTimer) { clearInterval(onb.launchTimer); onb.launchTimer = 0; }
+    const startedAt = Date.now();
+    onb.launchErrSig = errSig0 || "";
+    onb.launchTimer = setInterval(() => {
+      const err = onbError();
+      const sig = err ? [err.code, err.kind || "", err.at || ""].join("~") : "";
+      // Only a NEW error (different code/at from the pre-launch snapshot) settles
+      // into the fail phase; a stale error from the previous attempt is ignored.
+      if (err && sig !== onb.launchErrSig) { onbLaunchSettled(); return; }
+      const r = sup.router || {};
+      const rk = onbWebKind(r.kind);
+      const target = onbWebKind(kind);
+      if ((r.alive || r.status === "starting" || r.status === "working") && (!target || !rk || rk === target)) {
+        onbLaunchSettled();
+        return;
+      }
+      if (Date.now() - startedAt > 90000) onbLaunchSettled();
+    }, 1000);
+  }
+  function onbLaunchSettled() {
+    if (onb.launchTimer) { clearInterval(onb.launchTimer); onb.launchTimer = 0; }
+    onb.launching = false;
+    onb.launchAction = "";
+    try { renderSuper({ force: true }); } catch {}
+  }
+
+  async function onbLaunchEngine(kind, model, opts = {}) {
+    const wk = onbWebKind(kind);
+    if (onb.launching || !wk) return;
+    onb.launching = true;
+    onb.launchKind = wk;
+    onb.launchAction = opts.launchAction || (opts.switched ? "alt" : "launch");
+    onb.phaseOverride = "";
+    const err0 = onbError();
+    const errSig0 = err0 ? [err0.code, err0.kind || "", err0.at || ""].join("~") : "";
+    try { renderSuper({ force: true }); } catch {}
+    onbWatchLaunch(wk, errSig0);
+    const engineName = onbEngineName(wk);
+    toast(opts.switched
+      ? tx("collie.onb.toast.switched", "已切换到 {engine}，正在启动…", { engine: engineName })
+      : tx("collie.onb.toast.launchStarted", "正在用 {engine} 启动 Collie…", { engine: engineName }));
+    try {
+      await api("/api/super/router/engine", {
+        method: "POST",
+        body: { kind: wk, model: model || "", effort: "", confirm: true },
+      });
+    } catch (err) {
+      onbLaunchSettled();
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      return;
+    }
+    try { await loadOnboarding(true, true); } catch {}
+    try { const snap = await api("/api/super"); applyLiveSuper(snap); } catch {}
+    try { renderSuper({ force: true }); } catch {}
+  }
+
+  async function onbRetryLaunch() {
+    if (onb.launching) return;
+    const err = onbError();
+    const kind = onbWebKind(err?.kind || onb.data?.current || onb.launchKind || onb.selectedKind);
+    if (!kind) return;
+    onb.launching = true;
+    onb.launchKind = kind;
+    onb.launchAction = "retry";
+    onb.phaseOverride = "";
+    const errSig0 = err ? [err.code, err.kind || "", err.at || ""].join("~") : "";
+    try { renderSuper({ force: true }); } catch {}
+    onbWatchLaunch(kind, errSig0);
+    try {
+      await api("/api/super/router/restart", { method: "POST", body: {} });
+    } catch (err2) {
+      onbLaunchSettled();
+      toast(err2?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      return;
+    }
+    try { await loadOnboarding(true, true); } catch {}
+    try { const snap = await api("/api/super"); applyLiveSuper(snap); } catch {}
+    try { renderSuper({ force: true }); } catch {}
+  }
+
+  async function onbRescan() {
+    if (onb.scanning) return;
+    onb.scanning = true;
+    try { renderSuper({ force: true }); } catch {}
+    try {
+      const d = await api("/api/super/onboarding/detect", { method: "POST" });
+      if (d && Array.isArray(d.clis)) {
+        onb.data = d;
+        onb.loadState = "ok";
+        const kinds = (d.engines || []).map((e) => e.kind).filter(Boolean);
+        if (!onb.selectedKind || !kinds.includes(onb.selectedKind)) {
+          const cur = onbWebKind(d.current);
+          onb.selectedKind = cur && kinds.includes(cur) ? cur : (kinds[0] || "");
+        }
+        onb.selectedModel = "";
+        onb.modelsLoaded = {};
+        await Promise.all(kinds.map((kind) => ensureOnbModels(kind)));
+        const n = kinds.length;
+        toast(n
+          ? tx("collie.onb.toast.rescanDone", "检测完成：发现 {n} 个可用引擎", { n })
+          : tx("collie.onb.toast.rescanNone", "仍未检测到可用的本机 CLI"));
+      } else {
+        toast(tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      }
+    } catch (err) {
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+    } finally {
+      onb.scanning = false;
+      try { renderSuper({ force: true }); } catch {}
+    }
+  }
+
+  // Marker-owned composer gating: only this module ever sets/clears the
+  // data-onbgated markers, so bindComposer's private sending state and the
+  // normal placeholder are never fought over.
+  function applyOnbComposer(phase) {
+    const form = $("#super-composer");
+    const input = $("#super-input");
+    if (!form || !input) return;
+    const send = (typeof $(".send", form) === "object" && $(".send", form)) || (form.querySelector ? form.querySelector(".send") : null);
+    const gated = phase === "pick" || phase === "none" || phase === "fail";
+    if (gated) {
+      const ph = ONB_COMPOSER_PH[phase];
+      input.disabled = true;
+      if (input.dataset) input.dataset.onbGated = "1";
+      input.placeholder = tx(ph.key, ph.zh);
+      if (send) {
+        send.disabled = true;
+        if (send.dataset) send.dataset.onbGated = "1";
+      }
+      if (form.classList && form.classList.add) form.classList.add("is-onb-gated");
+    } else if (input.dataset && input.dataset.onbGated === "1") {
+      delete input.dataset.onbGated;
+      input.disabled = false;
+      input.placeholder = tx("collie.inputPlaceholder", "告诉 Collie 你要做什么…");
+      if (send) {
+        if (send.dataset) delete send.dataset.onbGated;
+        send.disabled = false;
+      }
+      if (form.classList && form.classList.remove) form.classList.remove("is-onb-gated");
+    } else if (form.classList && form.classList.remove) {
+      form.classList.remove("is-onb-gated");
+    }
+  }
+
   function renderSuper(opts) {
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
@@ -8452,6 +9318,15 @@
     }
 
     const isEmptyChat = !sup.entries.length && !pendingSays.length;
+    // #t16604 Style A onboarding gate: only the real Collie view after the
+    // pre-auth cache boot, and only when the conversation has no real
+    // user/Collie turns (system/wake/error events do not count). Every other
+    // render path (VM harnesses with view=null, pre-auth paint, active chats)
+    // keeps the exact legacy __hello__/thread rendering.
+    const onbHistoryFreeNow = onbHistoryFree(allEntries);
+    const onbActiveNow = view === "collie" && !cachePreAuth && onbActive(onbHistoryFreeNow);
+    if (onbActiveNow && onb.loadState === "") loadOnboarding();
+    applyOnbComposer(onbActiveNow ? onbPhase() : "inactive");
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
     const pendList = activePending();
     const pinList = activePinned();
@@ -8502,6 +9377,7 @@
       clapLocalFingerprint(),
       superThreadWorkerFingerprint(),
       superAsksGen,
+      onbActiveNow ? onbBodyPart() : "onb-off",
     ].join("|");
 
     lastSuperFastSig = computeSuperFastSig(allEntries);
@@ -8531,7 +9407,13 @@
       if (olderShowRow) {
         items.push({ key: "__earlier__", sig: "earlier|" + curLang(), render: () => `<div class="earlier-row">${esc(tx("common.loading", "加载中…"))}</div>` });
       }
-      if (isEmptyChat) {
+      if (onbActiveNow) {
+        items.push({
+          key: "__onboarding__",
+          sig: onbItemSig(),
+          render: renderOnboardingItem,
+        });
+      } else if (isEmptyChat) {
         items.push({
           key: "__hello__",
           sig: "hello|" + curLang(),

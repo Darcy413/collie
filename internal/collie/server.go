@@ -51,6 +51,10 @@ type Server struct {
 	// engineLookup overrides binary resolution for the header engine switcher
 	// (tests inject a deterministic map); nil uses findBin against Server.home.
 	engineLookup func(binName string) string
+	// onbVersionProbe overrides the best-effort `<bin> --version` probe used by
+	// POST /api/super/onboarding/detect (tests inject a deterministic value).
+	// Signature is (binName, resolvedPath) -> clipped version line.
+	onbVersionProbe func(bin, path string) string
 }
 
 func (s *Server) markStarted(pane string) {
