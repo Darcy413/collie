@@ -2077,6 +2077,20 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   font: 12.5px/1.6 var(--mono); color: var(--term-fg); white-space: pre-wrap; word-break: break-word;
 }
 .fallback-note { font-size: 12px; color: var(--fg-3); text-align: center; }
+.wd-startup-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 2px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  contain: layout style;
+}
+.wd-startup-note .dot { margin-left: 3px; }
+.wd-startup-note.is-solo { margin: auto; align-self: center; }
 
 .live { padding: 0 max(20px, calc((100% - var(--col)) / 2)) 14px; }
 .live-working { display: flex; gap: 10px; align-items: flex-start; color: var(--fg-3); font-size: 12px; }
@@ -5494,8 +5508,13 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   input:where(:not([type=checkbox], [type=radio])), .policy input[data-f=source], textarea, select { font-size: 16px; }
 }
 
-/* While a decision card is up, the raw terminal fallback would only repeat it. */
-#thread.asking > .termcard, #thread.asking > .fallback-note { display: none; }
+/* While a decision card is up, the raw terminal fallback and startup note stay hidden. */
+#thread.asking > .termcard,
+#thread.asking > .fallback-note,
+#thread.asking > .wd-startup-note,
+#wd-thread.asking > .termcard,
+#wd-thread.asking > .fallback-note,
+#wd-thread.asking > .wd-startup-note { display: none; }
 
 /* folded run of tool steps */
 .toolrun { contain: layout style; }

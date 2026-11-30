@@ -23407,6 +23407,15 @@
     th._redraw = () => alive() && drawThread(threadMsgs(th));
     if (!th._msgs) primeThread(th, "p:" + id);
     const showPane = (msgs) => { keepThread("p:" + id, msgs); drawThread(msgs); };
+    stream.addEventListener("meta", (e) => {
+      if (!alive()) return;
+      const meta = JSON.parse(e.data);
+      const v = find(id);
+      if (meta && meta.structured === false && v && v.is_agent && !th._msgs?.length) {
+        const w = getWorkerLookup().byPane.get(id);
+        renderStartupPlaceholder(th, w?.task || "");
+      }
+    });
     stream.addEventListener("patch", (e) => alive() && showPane(applyPatch(th, JSON.parse(e.data))));
     stream.addEventListener("messages", (e) => alive() && drawThread(JSON.parse(e.data))); // an older computer
     stream.addEventListener("log", (e) => alive() && drawFallback(JSON.parse(e.data).text));
@@ -23876,6 +23885,10 @@
       body = cleanSpilledMarkdownTail(body);
     }
 
+    if (opts?.forceTaskBrief && body) {
+      isTaskBrief = true;
+    }
+
     const isDispatched = isEventEnvelope || isTaskBrief || spilled || restoredFull;
     const useMarkdown = isDispatched || WORKER_MD_SIGNAL_RE.test(body);
     const lines = body ? body.split("\n").length : 0;
@@ -23886,9 +23899,9 @@
     return { body, isDispatched, isTaskBrief, triggerId, time, spilled, spilledId, restoredFull, useMarkdown, collapsible };
   }
 
-  function renderWorkerUserBubble(parts, el, idx, isFirstUser, fullTask) {
+  function renderWorkerUserBubble(parts, el, idx, isFirstUser, fullTask, opts = null) {
     const bodyRaw = parts.bodyRaw || "";
-    const env = parseWorkerPromptEnvelope(bodyRaw, { fullTask: isFirstUser ? fullTask : "" });
+    const env = parseWorkerPromptEnvelope(bodyRaw, { fullTask: isFirstUser ? fullTask : "", forceTaskBrief: !!opts?.forceTaskBrief });
     const useRich = env.useMarkdown || env.collapsible;
     if (!useRich) {
       return `<div class="msg user">${parts.textHtml}</div>`;
@@ -24065,6 +24078,20 @@
     if (msgs.length) el._fresh = false;
     const open = new Set($$("details.tool[open], details.toolrun[open]", el).map((d) => d.dataset.i));
     if (!msgs.length) {
+      if (el.id === "wd-thread") {
+        const ctx = resolveWorkerContext();
+        if (ctx.liveAgent) {
+          renderStartupPlaceholder(el, ctx.supW?.task || "");
+          return;
+        }
+      } else if (el.id === "thread" && current) {
+        const curAgent = find(current);
+        if (curAgent && curAgent.is_agent) {
+          const curW = getWorkerLookup().byPane.get(current);
+          renderStartupPlaceholder(el, curW?.task || "");
+          return;
+        }
+      }
       el.innerHTML = `<div class="thread-empty">${empty}</div>`;
       el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._lazyRuns = null;
       return;
@@ -24206,11 +24233,53 @@
     }
   }
 
+  function renderWorkerTaskBriefHtml(task, el) {
+    const raw = String(task || "").trim();
+    if (!raw) return "";
+    const parts = parseUserParts(raw);
+    const mediaHtml = renderUserAttachments(parts);
+    const bubbleHtml = renderWorkerUserBubble(parts, el, 0, true, raw, { forceTaskBrief: true });
+    if (mediaHtml && !parts.hasBubbleContent) {
+      return `<div class="msg user is-media-only">${mediaHtml}</div>`;
+    }
+    return mediaHtml ? `<div class="mine-group">${mediaHtml}${bubbleHtml}</div>` : bubbleHtml;
+  }
+
+  function renderStartupPlaceholder(el, task, noteText) {
+    if (!el) return;
+    const briefHtml = renderWorkerTaskBriefHtml(task, el);
+    const label = noteText || tx("worker.startingOutput", "正在启动，等待首条输出…");
+    const statusHtml = `<div class="wd-startup-note${briefHtml ? "" : " is-solo"}"><span class="dot starting" aria-hidden="true"></span><span>${esc(label)}</span></div>`;
+    const html = briefHtml + statusHtml;
+    const sig = "startup:" + html;
+    if (el._sig === sig) return;
+    const hadSkel = !!el.querySelector?.(".thread-skel");
+    const was = el._fresh || !el.childElementCount || nearBottom(el);
+    el._sig = sig;
+    el._rawMsgsSig = "";
+    el._tailRawSig = "";
+    el._tailCacheKey = "";
+    el._renderedCacheKey = "";
+    el._blocks = null;
+    el._last = null;
+    el._lazyRuns = null;
+    el.innerHTML = html;
+    if (hadSkel && el.id === "wd-thread") triggerWdContentReveal(el);
+    syncExpandedPrompts(el);
+    if (briefHtml) hydrateRichContent(el);
+    stick(el, was);
+  }
+
   function drawFallback(text) {
     const el = $("#thread");
-    const was = nearBottom(el) || !el.childElementCount;
     const v = find(current);
-    const note = v && v.is_agent ? esc(tx("detail.fallbackAgent", "{kind} 还没有可读取的会话记录，先显示终端输出", { kind: KIND_LABEL[v.kind] || v.kind })) : esc(tx("detail.fallbackShell", "普通终端，这里显示终端输出"));
+    if (v && v.is_agent) {
+      const w = getWorkerLookup().byPane.get(current);
+      renderStartupPlaceholder(el, w?.task || "");
+      return;
+    }
+    const was = nearBottom(el) || !el.childElementCount;
+    const note = esc(tx("detail.fallbackShell", "普通终端，这里显示终端输出"));
     el.innerHTML = `<div class="fallback-note">${note}</div><pre class="termcard">${esc(cleanLog(text))}</pre>`;
     stick(el, was);
   }
@@ -33380,19 +33449,34 @@
         }
         mountWdThread(msgs, emptyMsg, { cacheKey, rawSig: curRawSig, isAlive: alive, allowReveal: true });
       };
+      const showStartup = () => {
+        if (!alive() || wdThreadEl._msgs?.length) return;
+        clearSkel();
+        const task = resolveWorkerContext().supW?.task || "";
+        const paint = () => {
+          if (!alive() || wdThreadEl._msgs?.length) return;
+          renderStartupPlaceholder(wdThreadEl, task);
+        };
+        if (!isDesktopDrawerViewport() && isWdSlidePending()) {
+          scheduleAfterWdSlide(paint);
+        } else {
+          paint();
+        }
+      };
       wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly(); });
+      wdStream.addEventListener("meta", (e) => {
+        if (!alive()) return;
+        const meta = JSON.parse(e.data);
+        if (meta && meta.structured === false) showStartup();
+      });
       wdStream.addEventListener("patch", (e) => alive() && showPane(applyPatch(wdThreadEl, JSON.parse(e.data))));
       wdStream.addEventListener("messages", (e) => {
         if (!alive()) return;
         showPane(JSON.parse(e.data));
       });
-      wdStream.addEventListener("log", (e) => {
+      wdStream.addEventListener("log", () => {
         if (!alive()) return;
-        clearSkel();
-        const txt = JSON.parse(e.data).text || "";
-        const was = nearBottom(wdThreadEl) || !wdThreadEl.childElementCount;
-        wdThreadEl.innerHTML = `<div class="fallback-note">${esc(tx("worker.fallbackTerm", "暂无结构化对话记录，显示实时终端输出"))}</div><pre class="termcard">${esc(cleanLog(txt))}</pre>`;
-        stick(wdThreadEl, was);
+        showStartup();
       });
       wdStream.addEventListener("live", (e) => alive() && drawWdLive(JSON.parse(e.data)));
       wdStream.addEventListener("gone", () => {
