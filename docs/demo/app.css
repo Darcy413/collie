@@ -6492,6 +6492,75 @@ mark.mem-hl {
 .tm-rec-state.saving { color: var(--fg-2); }
 .tm-rec-state.saved { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 34%, var(--line-2)); }
 .tm-rec-state.error { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 42%, var(--line-2)); }
+/* Compact collapsible recommended row when custom timers already exist */
+.tm-rec.is-collapsible {
+  padding: 0; gap: 0; margin: 0 0 16px; overflow: clip;
+  background: color-mix(in srgb, var(--bg-2) 44%, var(--bg));
+}
+.tm-rec.is-collapsible:has(> .tm-rec-fold[open]) { background: var(--bg); }
+.tm-rec-fold { display: block; min-width: 0; }
+.tm-rec-summary {
+  list-style: none; display: flex; align-items: center; gap: 8px;
+  padding: 11px 16px; cursor: pointer; user-select: none; min-width: 0;
+  transition: background .14s ease;
+}
+.tm-rec-summary::-webkit-details-marker { display: none; }
+.tm-rec-summary:hover { background: var(--bg-2); }
+.tm-rec-summary:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 18%, transparent); }
+.tm-rec-summary::before {
+  content: ""; width: 13px; height: 13px; flex: none;
+  background-color: var(--fg-3);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  rotate: -90deg;
+}
+.tm-rec-fold[open] > .tm-rec-summary::before { rotate: 0deg; background-color: var(--fg-2); }
+.tm-rec-sum-main {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 0; flex: 1 1 auto; overflow: hidden;
+}
+.tm-rec-sum-title {
+  font-size: 13px; font-weight: 550; color: var(--fg-2);
+  white-space: nowrap; flex: none; transition: color .14s ease;
+}
+.tm-rec-fold[open] .tm-rec-sum-title { color: var(--fg); font-weight: 600; }
+.tm-rec-sum-dot { font-size: 12px; color: var(--fg-3); opacity: .65; flex: none; }
+.tm-rec-sum-meta {
+  font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tm-rec-sum-meta.is-active { color: var(--ok); font-weight: 500; }
+.tm-rec-sum-right {
+  display: inline-flex; align-items: center; gap: 8px;
+  flex: none; margin-left: auto; min-width: 0;
+}
+.tm-rec-sum-hint { font-size: 12px; color: var(--fg-3); white-space: nowrap; flex: none; }
+.tm-rec-fold[open] .tm-rec-hint-open,
+.tm-rec-fold:not([open]) .tm-rec-hint-close { display: none; }
+.tm-rec.is-collapsible .tm-rec-state { max-width: 148px; padding: 2px 8px; font-size: 11px; }
+.tm-rec-fold::details-content { interpolate-size: allow-keywords; overflow: clip; contain: layout; }
+.tm-rec-fold:not([open])::details-content { block-size: 0; opacity: 0; }
+.tm-rec-fold[open]::details-content { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .tm-rec-summary::before { transition: rotate .2s cubic-bezier(.22, 1, .36, 1), background-color .14s ease; }
+  .tm-rec-fold::details-content {
+    transition-property: block-size, opacity, content-visibility;
+    transition-duration: .22s;
+    transition-timing-function: cubic-bezier(.22, 1, .36, 1);
+    transition-behavior: allow-discrete;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tm-rec-summary,
+  .tm-rec-summary::before,
+  .tm-rec-sum-title,
+  .tm-rec-fold::details-content { transition: none; }
+}
+.tm-rec-body {
+  border-top: 1px solid var(--line); padding: 12px 18px 18px;
+  display: grid; gap: 12px; background: var(--bg);
+}
+.tm-rec-desc { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--fg-3); }
 .tm-custom-title {
   margin: 2px 2px 10px; font-size: 13px; font-weight: 600; color: var(--fg-2);
   letter-spacing: .01em;
@@ -6499,8 +6568,12 @@ mark.mem-hl {
 .set-routines-moved { margin-top: 2px; }
 @media (max-width: 760px) {
   .tm-rec { padding: 16px; }
+  .tm-rec.is-collapsible { padding: 0; }
+  .tm-rec-summary { padding: 12px 14px; gap: 7px; }
+  .tm-rec-body { padding: 12px 16px 16px; }
   .tm-rec-head-row { align-items: flex-start; }
   .tm-rec-state { max-width: 52%; }
+  .tm-rec.is-collapsible .tm-rec-state { max-width: 108px; }
   .tm-custom-title { margin: 0 2px 10px; }
 }
 

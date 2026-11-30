@@ -2209,6 +2209,7 @@
       const prevSum = JSON.stringify(sup.integrations_summary || null);
       const prevPeerSum = JSON.stringify(sup.peers_summary || null);
       const prevInboxKey = `${sup.queued}:${(sup.entries || []).length}:${sup.entries?.[sup.entries.length - 1]?.id || ""}`;
+      const prevTimersKey = `${sup.timers_count ?? ""}:${sup.follow?.next || ""}`;
       const wasCached = hydratedFromCache && !liveSuperSynced;
       applyLiveSuper(JSON.parse(e.data), { fromCacheReconcile: wasCached, allowNotify: !wasCached });
       const nextPeerSum = JSON.stringify(sup.peers_summary || null);
@@ -2225,6 +2226,13 @@
       if (view === "auto" && autoTab === "inbox") {
         const nextInboxKey = `${sup.queued}:${(sup.entries || []).length}:${sup.entries?.[sup.entries.length - 1]?.id || ""}`;
         if (nextInboxKey !== prevInboxKey) loadAuto();
+      }
+      if (view === "auto" && autoTab === "timers") {
+        const nextTimersKey = `${sup.timers_count ?? ""}:${sup.follow?.next || ""}`;
+        const autoBody = $("#auto-body");
+        if (nextTimersKey !== prevTimersKey && !$("#tm-modal")?.open && !(pickOpen && autoBody?.contains?.(pickOpen))) {
+          loadAuto();
+        }
       }
     });
     ev.addEventListener("state", (e) => {
@@ -13259,6 +13267,8 @@
           return;
         }
         const endedOpen = body._renderedTab === "timers" && !!body.querySelector("details[data-ended-timers][open]");
+        const liveRecFold = body._renderedTab === "timers" ? body.querySelector("#tm-rec-fold") : null;
+        if (liveRecFold) recommendedFoldOpen = !!liveRecFold.open;
         applyAutoBodyMode(body, "timers");
         body._timersSig = sig;
         body._renderedTab = "timers";
@@ -19466,8 +19476,10 @@
     const endedTotal = typeof opts.endedCount === "number" ? Math.max(opts.endedCount, endedList.length) : endedList.length;
     const endedLazy = endedTotal > 0 && endedList.length === 0;
     const endedHasMore = opts.endedHasMore || endedTotal > endedList.length;
-    return `${recommendedRoutinesHTML(opts.routines)}
-      <h4 class="tm-custom-title">${esc(tx("auto.timersCustomTitle", "自定义定时"))}</h4>
+    const hasCustomTimers = active.length > 0;
+    const recOpen = typeof opts.recommendedOpen === "boolean" ? opts.recommendedOpen : recommendedFoldOpen;
+    const recSection = recommendedRoutinesHTML(opts.routines, { collapsible: hasCustomTimers, open: recOpen });
+    const customSection = `<h4 class="tm-custom-title">${esc(tx("auto.timersCustomTitle", "自定义定时"))}</h4>
       <div class="tm-bar">
         <span class="tm-bar-stat">${esc(active.length ? tx("timer.activeStat", "启用中 · {n}", { n: active.length }) : tx("timer.barTitle", "定时任务"))}</span>
         <button type="button" class="btn primary small tm-new-btn" id="tm-open-btn" data-act="timer-open">
@@ -19475,9 +19487,12 @@
           <span>${esc(tx("timer.modalTitle", "新建定时"))}</span>
         </button>
       </div>
-      <div class="card"><ul class="rows">${active.length ? active.map(renderTimerRowHTML).join("") : `<li class="empty-row">${esc(endedTotal ? tx("timer.emptyActiveOnly", "没有启用中的定时") : tx("timer.emptyAll", "还没有定时，点右上角新建"))}</li>`}</ul></div>
-      ${endedTotal ? `<details class="mem-done" data-ended-timers${endedLazy ? ' data-ended-lazy="1"' : ""}><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(tx("timer.endedCount", "{n} 个", { n: endedTotal }))}</span></summary>
-      <div class="card"><ul class="rows tm-ended-list">${endedLazy ? `<li class="empty-row mem-lazy-hint">${esc(tx("timer.endedLazyHint", "展开后加载已结束定时…"))}</li>` : endedList.map(renderTimerRowHTML).join("")}</ul></div>${!endedLazy && endedHasMore ? `<div class="mem-more-row"><button type="button" class="btn small mem-more-btn" data-act="timers-ended-more">${esc(tx("timer.endedLoadMore", "加载更多（已显示 {shown} / {total} 个）", { shown: endedList.length, total: endedTotal }))}</button></div>` : ""}</details>` : ""}`;
+      <div class="card"><ul class="rows">${active.length ? active.map(renderTimerRowHTML).join("") : `<li class="empty-row">${esc(endedTotal ? tx("timer.emptyActiveOnly", "没有启用中的定时") : tx("timer.emptyAll", "还没有定时，点右上角新建"))}</li>`}</ul></div>`;
+    const endedSection = endedTotal ? `<details class="mem-done" data-ended-timers${endedLazy ? ' data-ended-lazy="1"' : ""}><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(tx("timer.endedCount", "{n} 个", { n: endedTotal }))}</span></summary>
+      <div class="card"><ul class="rows tm-ended-list">${endedLazy ? `<li class="empty-row mem-lazy-hint">${esc(tx("timer.endedLazyHint", "展开后加载已结束定时…"))}</li>` : endedList.map(renderTimerRowHTML).join("")}</ul></div>${!endedLazy && endedHasMore ? `<div class="mem-more-row"><button type="button" class="btn small mem-more-btn" data-act="timers-ended-more">${esc(tx("timer.endedLoadMore", "加载更多（已显示 {shown} / {total} 个）", { shown: endedList.length, total: endedTotal }))}</button></div>` : ""}</details>` : "";
+    return hasCustomTimers
+      ? `${customSection}\n      ${recSection}\n      ${endedSection}`
+      : `${recSection}\n      ${customSection}\n      ${endedSection}`;
   }
   async function loadMoreEndedTimers(detailsEl, { reset = false } = {}) {
     if (timersEndedLoading || !autoCache.timers) return;
@@ -19546,6 +19561,8 @@
     stale_follow: { enabled: false, at: "17:30" },
   };
   const RECOMMENDED_TIME_FALLBACK = { morning_brief_at: "09:00", weekly_review_at: "09:00", stale_follow_at: "17:30" };
+  const RECOMMENDED_ROUTINE_TOTAL = 3;
+  let recommendedFoldOpen = false;   // remembers user's session expand choice when custom timers exist
   let recommendedBase = null;        // last complete Settings struct from the server
   let recommendedDraft = null;       // latest routine values read from the live controls
   let recommendedSaveTimer = null;
@@ -19561,6 +19578,22 @@
       weekly_review: { ...RECOMMENDED_ROUTINE_DEFAULTS.weekly_review, ...(r.weekly_review || {}) },
       stale_follow: { ...RECOMMENDED_ROUTINE_DEFAULTS.stale_follow, ...(r.stale_follow || {}) },
     };
+  }
+  function recommendedEnabledCount(routines) {
+    const r = recommendedRoutinesFrom(routines);
+    return (r.morning_brief.enabled ? 1 : 0) + (r.weekly_review.enabled ? 1 : 0) + (r.stale_follow.enabled ? 1 : 0);
+  }
+  function recommendedMetaText(onCount) {
+    return onCount > 0
+      ? tx("auto.timersRecOnCount", "已开 {on}/{total}", { on: onCount, total: RECOMMENDED_ROUTINE_TOTAL })
+      : tx("auto.timersRecPresets", "{n} 个预设", { n: RECOMMENDED_ROUTINE_TOTAL });
+  }
+  function syncRecommendedSummaryMeta(root) {
+    const metaEl = root?.querySelector?.("#tm-rec-meta");
+    if (!metaEl) return;
+    const onCount = recommendedEnabledCount(recommendedReadDraft(root));
+    metaEl.textContent = recommendedMetaText(onCount);
+    metaEl.classList.toggle("is-active", onCount > 0);
   }
   function recommendedBaseSnapshot() {
     if (recommendedBase && typeof recommendedBase === "object") return recommendedBase;
@@ -19649,6 +19682,7 @@
         if (autoCache.settings) autoCache.settings.data = res;
         else autoCache.settings = { data: res };
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
+        syncRecommendedSummaryMeta(document.getElementById("tm-recommended"));
       }
       recommendedLastSig = sig;
       recommendedSetState("saved", tx("common.savedCheck", "✓ 已保存"));
@@ -19664,23 +19698,15 @@
       }
     }
   }
-  function recommendedRoutinesHTML(routines) {
+  function recommendedRoutinesHTML(routines, opts = {}) {
     const r = recommendedRoutinesFrom(routines);
     const mb = r.morning_brief, wr = r.weekly_review, sf = r.stale_follow;
     const dayOpts = ROUTINE_DAYS.map(([k, dk, l]) => `<option value="${k}"${wr.day === k ? " selected" : ""}>${esc(tx(dk, l))}</option>`).join("");
-    return `<section class="card set-sec tm-rec" id="tm-recommended" aria-labelledby="tm-rec-title">
-      <header class="tm-rec-head">
-        <div class="tm-rec-head-row">
-          <h4 id="tm-rec-title">${esc(tx("auto.timersRecTitle", "推荐定时"))}</h4>
-          <span class="tm-rec-state" id="tm-rec-state" role="status" aria-live="polite" hidden></span>
-        </div>
-        <p>${esc(tx("auto.timersRecDesc", "官方预设的三条节奏：到点自动汇总，没有值得说的事就静默跳过。"))}</p>
-      </header>
-      <div class="set-routines" aria-label="${esc(tx("set.routinesAria", "官方定时"))}">
+    const rowsHTML = `<div class="set-routines" aria-label="${esc(tx("set.routinesAria", "官方定时"))}">
         <div class="set-routine-row${mb.enabled ? " is-on" : ""}">
           <div class="set-routine-copy">
             <label class="set-routine-title" for="routine-morning-enabled">${esc(tx("set.morningTitle", "每日晨报"))}</label>
-            <small id="routine-morning-desc">${esc(tx("set.morningDesc", "仅在近 24h 有任务、待办或环境异常时推送，无事零打扰"))}</small>
+            <small id="routine-morning-desc">${esc(tx("set.morningDesc", "大主线进度 + 近 24h 完工、在跑、待拍板与今日节点，无事零打扰"))}</small>
           </div>
           <div class="set-routine-ctls">
             <input type="time" class="set-routine-time" name="morning_brief_at" value="${esc(mb.at)}" aria-label="${esc(tx("set.morningTimeAria", "每日晨报时间"))}" aria-describedby="routine-morning-desc">
@@ -19690,7 +19716,7 @@
         <div class="set-routine-row${wr.enabled ? " is-on" : ""}">
           <div class="set-routine-copy">
             <label class="set-routine-title" for="routine-weekly-enabled">${esc(tx("set.weeklyTitle", "每周复盘"))}</label>
-            <small id="routine-weekly-desc">${esc(tx("set.weeklyDesc", "仅在近 7 天有完工归档或任务挂起超 3 天时汇总"))}</small>
+            <small id="routine-weekly-desc">${esc(tx("set.weeklyDesc", "汇总本周主线跃迁、超一周搁置债与下周主攻；与晨报同点自动合并为一条"))}</small>
           </div>
           <div class="set-routine-ctls">
             <select class="set-routine-day" name="weekly_review_day" data-pick="compact" data-title="${esc(tx("set.weeklyDayTitle", "每周复盘日期"))}" aria-label="${esc(tx("set.weeklyDayAria", "每周复盘星期"))}">${dayOpts}</select>
@@ -19709,7 +19735,41 @@
             <input type="checkbox" switch class="set-switch" id="routine-stale-enabled" name="stale_follow_enabled" aria-describedby="routine-stale-desc"${sf.enabled ? " checked" : ""}>
           </div>
         </div>
-      </div>
+      </div>`;
+    if (opts.collapsible) {
+      const onCount = recommendedEnabledCount(r);
+      return `<section class="card set-sec tm-rec is-collapsible" id="tm-recommended" aria-labelledby="tm-rec-title">
+      <details class="tm-rec-fold" id="tm-rec-fold"${opts.open ? " open" : ""}>
+        <summary class="tm-rec-summary">
+          <span class="tm-rec-sum-main">
+            <span class="tm-rec-sum-title" id="tm-rec-title">${esc(tx("auto.timersRecTitle", "推荐定时"))}</span>
+            <span class="tm-rec-sum-dot" aria-hidden="true">·</span>
+            <span class="tm-rec-sum-meta${onCount > 0 ? " is-active" : ""}" id="tm-rec-meta">${esc(recommendedMetaText(onCount))}</span>
+          </span>
+          <span class="tm-rec-sum-right">
+            <span class="tm-rec-state" id="tm-rec-state" role="status" aria-live="polite" hidden></span>
+            <span class="tm-rec-sum-hint" aria-hidden="true">
+              <span class="tm-rec-hint-open">${esc(tx("auto.timersRecExpand", "展开"))}</span>
+              <span class="tm-rec-hint-close">${esc(tx("auto.timersRecCollapse", "收起"))}</span>
+            </span>
+          </span>
+        </summary>
+        <div class="tm-rec-body">
+          <p class="tm-rec-desc">${esc(tx("auto.timersRecDesc", "官方预设的三条节奏：到点自动汇总，没有值得说的事就静默跳过。"))}</p>
+          ${rowsHTML}
+        </div>
+      </details>
+    </section>`;
+    }
+    return `<section class="card set-sec tm-rec" id="tm-recommended" aria-labelledby="tm-rec-title">
+      <header class="tm-rec-head">
+        <div class="tm-rec-head-row">
+          <h4 id="tm-rec-title">${esc(tx("auto.timersRecTitle", "推荐定时"))}</h4>
+          <span class="tm-rec-state" id="tm-rec-state" role="status" aria-live="polite" hidden></span>
+        </div>
+        <p>${esc(tx("auto.timersRecDesc", "官方预设的三条节奏：到点自动汇总，没有值得说的事就静默跳过。"))}</p>
+      </header>
+      ${rowsHTML}
     </section>`;
   }
 
@@ -20371,7 +20431,12 @@
 
   $("#auto-body").addEventListener("toggle", (e) => {
     const d = e.target;
-    if (!d || d.tagName !== "DETAILS" || !d.open) return;
+    if (!d || d.tagName !== "DETAILS") return;
+    if (d.id === "tm-rec-fold") {
+      recommendedFoldOpen = !!d.open;
+      return;
+    }
+    if (!d.open) return;
     if (d.classList.contains("mem-done") && d.hasAttribute("data-done-lazy")) {
       loadMoreDoneMemory(d, { reset: true });
       return;
@@ -20415,6 +20480,7 @@
         e.target.closest(".set-routine-row")?.classList.toggle("is-on", e.target.checked);
       }
       recommendedDraft = recommendedReadDraft(recRoot);
+      syncRecommendedSummaryMeta(recRoot);
       scheduleRecommendedSave();
       return;
     }
