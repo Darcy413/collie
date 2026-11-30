@@ -725,6 +725,9 @@
       "auto.tab.inbox": "收件箱",
       "auto.tab.integrations": "接入",
       "auto.tab.settings": "设置",
+      "auto.timersRecTitle": "推荐定时",
+      "auto.timersRecDesc": "官方预设的三条节奏：到点自动汇总，没有值得说的事就静默跳过。",
+      "auto.timersCustomTitle": "自定义定时",
 
       // ── Memory
       "mem.searchAria": "搜索记忆",
@@ -1393,6 +1396,7 @@
       "set.staleTitle": "滞留事项轻提醒",
       "set.staleDesc": "工作日检查超 24h 待拍板或超 48h 未推进任务，无滞留静默跳过",
       "set.staleTimeAria": "滞留事项轻提醒时间",
+      "set.routinesMovedNoteHtml": "每日晨报、每周复盘、滞留事项轻提醒已统一到 <button type=\"button\" data-go-tab=\"timers\">自动化 → 定时</button> 的「推荐定时」分区。",
       "set.model": "模型",
       "set.routerTitle": "Collie 自己",
       "set.routerRestartTitle": "手动重启 Collie（保留记忆与排队消息）",
@@ -1409,7 +1413,7 @@
       "set.cwd": "目录",
       "set.cwdPh": "~ 或输入任意目录路径",
       "set.memSecTitle": "记忆与会话",
-      "set.memSecDesc": "对话超限时自动交接新会话，夜间自动整理记忆，按需开启官方定时。",
+      "set.memSecDesc": "对话超限时自动交接新会话，夜间自动整理记忆。",
       "set.rotateLabel": "上下文用到多少时换新会话",
       "set.rotateHelp": "窗口大小按 agent 自己的设置算",
       "set.dreamLabel": "每晚做梦",
@@ -2599,6 +2603,9 @@
       "auto.tab.inbox": "Inbox",
       "auto.tab.integrations": "Integrations",
       "auto.tab.settings": "Settings",
+      "auto.timersRecTitle": "Recommended",
+      "auto.timersRecDesc": "Three built-in rhythms that summarize on schedule and stay silent when nothing is worth reporting.",
+      "auto.timersCustomTitle": "Custom schedules",
 
       // ── Memory
       "mem.searchAria": "Search memory",
@@ -3267,6 +3274,7 @@
       "set.staleTitle": "Stale item nudge",
       "set.staleDesc": "Checks weekdays for >24h pending decisions or >48h idle tasks; silent if clear",
       "set.staleTimeAria": "Stale nudge time",
+      "set.routinesMovedNoteHtml": "Morning brief, weekly review, and the stale-item nudge now live in <button type=\"button\" data-go-tab=\"timers\">Automation → Timers</button> under “Recommended”.",
       "set.model": "Model",
       "set.routerTitle": "Collie itself",
       "set.routerRestartTitle": "Restart Collie manually (keeps memory & queued messages)",
@@ -3283,7 +3291,7 @@
       "set.cwd": "Directory",
       "set.cwdPh": "~ or any directory path",
       "set.memSecTitle": "Memory & sessions",
-      "set.memSecDesc": "Auto-rotates sessions near context limits, organizes memory nightly, and runs optional routines.",
+      "set.memSecDesc": "Auto-rotates sessions near context limits and organizes memory nightly.",
       "set.rotateLabel": "Rotate session at context %",
       "set.rotateHelp": "Window size follows the agent's own setting",
       "set.dreamLabel": "Nightly dream",

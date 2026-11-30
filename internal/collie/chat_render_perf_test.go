@@ -113,7 +113,7 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 		}
 	}
 
-	// Hard budget: cold-start first-screen gzipped transfer <= 580 KB.
+	// Hard budget: cold-start first-screen gzipped transfer <= 600 KB.
 	// The cap guards against eager vendor bundles (v0.3.18 merged baseline
 	// reached 500.4 KB vs ~2.1 MB in v0.3.11). It was raised from 530 KB
 	// with the Plan B immersive header (2026-11): the five measured assets
@@ -122,11 +122,16 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// 560 KB with the #t16604 Style A centered onboarding (four empty/not
 	// ready phases, ~90 bilingual keys with inline fallbacks, scoped CSS)
 	// and the #t16637 inline boot watchdog: the five assets measure
-	// 564 KB gzipped. The cap still rejects any accidental vendor/eager
-	// asset regression. It was raised again from 580 KB with the #t17167
-	// minimal "Always notify" switch (~580.1 KB gzipped), and to 600 KB
-	// with the #t17107 unified local engine plugin & command-override UI
-	// (~585 KB gzipped across the five assets).
+	// ~564 KB gzipped. The 580 KB cap was consumed to its edge by the
+	// #t16866–#t17087 UX batches; #t17167's minimal "Always notify" switch
+	// raised it to 582 KB (~580.1 KB measured). It was raised to 600 KB by
+	// #t17107's unified local engine plugin & command-override UI (~585 KB
+	// across the five assets) and stays at 600 KB with #t17152, which
+	// relocates the three official routine cards into Automation → Timers →
+	// Recommended (markup moves, not duplicates) and adds the partition
+	// header/state plus a small debounced full-settings saver. The fully
+	// merged tree measures ~589 KB gzipped; the cap still rejects any
+	// accidental vendor/eager asset regression.
 	const maxBudgetBytes = 600 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)

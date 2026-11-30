@@ -12558,7 +12558,13 @@
         }
         return;
       } else if (targetTab === "timers") {
-        const r = await api("/api/super/timers?ended_limit=0", { etagKey: "timers" });
+        // The Recommended partition renders the three official routines from the
+        // same Settings envelope the Settings tab uses; load it in parallel and
+        // never let its failure block the custom-timer list.
+        const [r, routines] = await Promise.all([
+          api("/api/super/timers?ended_limit=0", { etagKey: "timers" }),
+          loadRecommendedRoutines().catch(() => null),
+        ]);
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "timers") return;
         let cacheObj = autoCache.timers;
         if (r?._notModified) {
@@ -12577,6 +12583,7 @@
           };
           autoCache.timers = cacheObj;
         }
+        cacheObj.routines = routines || recommendedRoutinesFrom(recommendedBaseSnapshot());
         const sig = computeTimersSig(cacheObj);
         if (sig === body._timersSig && body._renderedTab === "timers" && body._tabRendered) {
           if (restore) restoreSimpleScroll(body, restore);
@@ -18762,7 +18769,9 @@
     const endedTotal = typeof opts.endedCount === "number" ? Math.max(opts.endedCount, endedList.length) : endedList.length;
     const endedLazy = endedTotal > 0 && endedList.length === 0;
     const endedHasMore = opts.endedHasMore || endedTotal > endedList.length;
-    return `<div class="tm-bar">
+    return `${recommendedRoutinesHTML(opts.routines)}
+      <h4 class="tm-custom-title">${esc(tx("auto.timersCustomTitle", "自定义定时"))}</h4>
+      <div class="tm-bar">
         <span class="tm-bar-stat">${esc(active.length ? tx("timer.activeStat", "启用中 · {n}", { n: active.length }) : tx("timer.barTitle", "定时任务"))}</span>
         <button type="button" class="btn primary small tm-new-btn" id="tm-open-btn" data-act="timer-open">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -18821,6 +18830,190 @@
         btn.textContent = tx("timer.endedLoadMore", "加载更多（已显示 {shown} / {total} 个）", { shown: (autoCache.timers.endedList || []).length, total: autoCache.timers.endedCount || 0 });
       }
     }
+  }
+
+  // ───────────────────────────── recommended official routines
+  // The three built-in rhythm presets (daily morning brief, weekly review,
+  // stale-item nudge) live in the Timers tab's "Recommended" partition. They
+  // keep persisting through the same /api/super/settings full-struct contract;
+  // this controller always builds the complete Settings payload from a fetched
+  // base so unrelated Settings fields are never wiped by a partial POST.
+  const RECOMMENDED_ROUTINE_NAMES = new Set([
+    "morning_brief_enabled", "morning_brief_at",
+    "weekly_review_enabled", "weekly_review_day", "weekly_review_at",
+    "stale_follow_enabled", "stale_follow_at",
+  ]);
+  const RECOMMENDED_ROUTINE_DEFAULTS = {
+    morning_brief: { enabled: false, at: "09:00" },
+    weekly_review: { enabled: false, day: "mon", at: "09:00" },
+    stale_follow: { enabled: false, at: "17:30" },
+  };
+  const RECOMMENDED_TIME_FALLBACK = { morning_brief_at: "09:00", weekly_review_at: "09:00", stale_follow_at: "17:30" };
+  let recommendedBase = null;        // last complete Settings struct from the server
+  let recommendedDraft = null;       // latest routine values read from the live controls
+  let recommendedSaveTimer = null;
+  let recommendedStateTimer = null;
+  let recommendedSaving = false;
+  let recommendedQueued = false;
+  let recommendedLastSig = "";
+
+  function recommendedRoutinesFrom(routines) {
+    const r = routines && typeof routines === "object" ? routines : {};
+    return {
+      morning_brief: { ...RECOMMENDED_ROUTINE_DEFAULTS.morning_brief, ...(r.morning_brief || {}) },
+      weekly_review: { ...RECOMMENDED_ROUTINE_DEFAULTS.weekly_review, ...(r.weekly_review || {}) },
+      stale_follow: { ...RECOMMENDED_ROUTINE_DEFAULTS.stale_follow, ...(r.stale_follow || {}) },
+    };
+  }
+  function recommendedBaseSnapshot() {
+    if (recommendedBase && typeof recommendedBase === "object") return recommendedBase;
+    const cached = autoCache.settings?.data?.settings;
+    if (cached && typeof cached === "object") return cached;
+    if (latestSettingsBase && typeof latestSettingsBase === "object") return latestSettingsBase;
+    return { ...RECOMMENDED_ROUTINE_DEFAULTS };
+  }
+  // Loads the Settings envelope alongside the timers list. Tolerates 304s,
+  // missing envelopes and fetch failures so the Timers tab always renders.
+  async function loadRecommendedRoutines() {
+    try {
+      const r = await api("/api/super/settings", { etagKey: "settings" });
+      const resp = r?._notModified ? autoCache.settings?.data : r;
+      const settings = resp?.settings;
+      if (settings && typeof settings === "object") {
+        recommendedBase = { ...(recommendedBase || {}), ...settings };
+        if (autoCache.settings) autoCache.settings.data = resp;
+        else autoCache.settings = { data: resp };
+        return recommendedRoutinesFrom(settings);
+      }
+    } catch (err) {
+      if (err?.aborted) throw err;
+    }
+    return recommendedRoutinesFrom(recommendedBaseSnapshot());
+  }
+  function recommendedReadDraft(root) {
+    const val = (name) => root?.querySelector?.(`[name="${name}"]`)?.value ?? "";
+    const checked = (name) => !!root?.querySelector?.(`[name="${name}"]`)?.checked;
+    return {
+      morning_brief: { enabled: checked("morning_brief_enabled"), at: val("morning_brief_at") || RECOMMENDED_ROUTINE_DEFAULTS.morning_brief.at },
+      weekly_review: {
+        enabled: checked("weekly_review_enabled"),
+        day: val("weekly_review_day") || RECOMMENDED_ROUTINE_DEFAULTS.weekly_review.day,
+        at: val("weekly_review_at") || RECOMMENDED_ROUTINE_DEFAULTS.weekly_review.at,
+      },
+      stale_follow: { enabled: checked("stale_follow_enabled"), at: val("stale_follow_at") || RECOMMENDED_ROUTINE_DEFAULTS.stale_follow.at },
+    };
+  }
+  function recommendedPayload() {
+    const base = recommendedBase && typeof recommendedBase === "object" ? recommendedBase : recommendedBaseSnapshot();
+    const root = document.getElementById("tm-recommended");
+    const draft = root && root.isConnected ? recommendedReadDraft(root) : (recommendedDraft || recommendedRoutinesFrom(base));
+    return { ...base, ...draft };
+  }
+  function recommendedSetState(mode, text) {
+    const el = document.getElementById("tm-rec-state");
+    if (!el) return;
+    clearTimeout(recommendedStateTimer);
+    if (!mode) {
+      el.className = "tm-rec-state";
+      el.textContent = "";
+      el.hidden = true;
+      return;
+    }
+    el.className = "tm-rec-state " + mode;
+    el.textContent = text;
+    el.hidden = false;
+    if (mode === "saved") {
+      recommendedStateTimer = setTimeout(() => {
+        if (el.classList.contains("saved")) {
+          el.className = "tm-rec-state";
+          el.textContent = "";
+          el.hidden = true;
+        }
+      }, 1800);
+    }
+  }
+  function scheduleRecommendedSave() {
+    clearTimeout(recommendedSaveTimer);
+    recommendedSaveTimer = setTimeout(flushRecommendedRoutines, 350);
+  }
+  async function flushRecommendedRoutines() {
+    clearTimeout(recommendedSaveTimer);
+    const payload = recommendedPayload();
+    const sig = JSON.stringify(payload);
+    if (sig === recommendedLastSig) return;
+    if (recommendedSaving) { recommendedQueued = true; return; }
+    recommendedSaving = true;
+    recommendedSetState("saving", tx("common.saving", "保存中…"));
+    try {
+      const res = await api("/api/super/settings", { body: { settings: payload } });
+      if (res?.settings) {
+        recommendedBase = { ...res.settings };
+        recommendedDraft = null;
+        if (autoCache.settings) autoCache.settings.data = res;
+        else autoCache.settings = { data: res };
+        if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
+      }
+      recommendedLastSig = sig;
+      recommendedSetState("saved", tx("common.savedCheck", "✓ 已保存"));
+    } catch (err) {
+      recommendedLastSig = "";
+      recommendedSetState("error", tx("set.saveErr", "保存失败：{msg}", { msg: err.message }));
+      toast(err.message, "attn");
+    } finally {
+      recommendedSaving = false;
+      if (recommendedQueued) {
+        recommendedQueued = false;
+        flushRecommendedRoutines();
+      }
+    }
+  }
+  function recommendedRoutinesHTML(routines) {
+    const r = recommendedRoutinesFrom(routines);
+    const mb = r.morning_brief, wr = r.weekly_review, sf = r.stale_follow;
+    const dayOpts = ROUTINE_DAYS.map(([k, dk, l]) => `<option value="${k}"${wr.day === k ? " selected" : ""}>${esc(tx(dk, l))}</option>`).join("");
+    return `<section class="card set-sec tm-rec" id="tm-recommended" aria-labelledby="tm-rec-title">
+      <header class="tm-rec-head">
+        <div class="tm-rec-head-row">
+          <h4 id="tm-rec-title">${esc(tx("auto.timersRecTitle", "推荐定时"))}</h4>
+          <span class="tm-rec-state" id="tm-rec-state" role="status" aria-live="polite" hidden></span>
+        </div>
+        <p>${esc(tx("auto.timersRecDesc", "官方预设的三条节奏：到点自动汇总，没有值得说的事就静默跳过。"))}</p>
+      </header>
+      <div class="set-routines" aria-label="${esc(tx("set.routinesAria", "官方定时"))}">
+        <div class="set-routine-row${mb.enabled ? " is-on" : ""}">
+          <div class="set-routine-copy">
+            <label class="set-routine-title" for="routine-morning-enabled">${esc(tx("set.morningTitle", "每日晨报"))}</label>
+            <small id="routine-morning-desc">${esc(tx("set.morningDesc", "仅在近 24h 有任务、待办或环境异常时推送，无事零打扰"))}</small>
+          </div>
+          <div class="set-routine-ctls">
+            <input type="time" class="set-routine-time" name="morning_brief_at" value="${esc(mb.at)}" aria-label="${esc(tx("set.morningTimeAria", "每日晨报时间"))}" aria-describedby="routine-morning-desc">
+            <input type="checkbox" switch class="set-switch" id="routine-morning-enabled" name="morning_brief_enabled" aria-describedby="routine-morning-desc"${mb.enabled ? " checked" : ""}>
+          </div>
+        </div>
+        <div class="set-routine-row${wr.enabled ? " is-on" : ""}">
+          <div class="set-routine-copy">
+            <label class="set-routine-title" for="routine-weekly-enabled">${esc(tx("set.weeklyTitle", "每周复盘"))}</label>
+            <small id="routine-weekly-desc">${esc(tx("set.weeklyDesc", "仅在近 7 天有完工归档或任务挂起超 3 天时汇总"))}</small>
+          </div>
+          <div class="set-routine-ctls">
+            <select class="set-routine-day" name="weekly_review_day" data-pick="compact" data-title="${esc(tx("set.weeklyDayTitle", "每周复盘日期"))}" aria-label="${esc(tx("set.weeklyDayAria", "每周复盘星期"))}">${dayOpts}</select>
+            <input type="time" class="set-routine-time" name="weekly_review_at" value="${esc(wr.at)}" aria-label="${esc(tx("set.weeklyTimeAria", "每周复盘时间"))}" aria-describedby="routine-weekly-desc">
+            <input type="checkbox" switch class="set-switch" id="routine-weekly-enabled" name="weekly_review_enabled" aria-describedby="routine-weekly-desc"${wr.enabled ? " checked" : ""}>
+          </div>
+        </div>
+        <div class="set-routine-row${sf.enabled ? " is-on" : ""}">
+          <div class="set-routine-copy">
+            <label class="set-routine-title" for="routine-stale-enabled">${esc(tx("set.staleTitle", "滞留事项轻提醒"))}</label>
+            <small id="routine-stale-desc">${esc(tx("set.staleDesc", "工作日检查超 24h 待拍板或超 48h 未推进任务，无滞留静默跳过"))}</small>
+          </div>
+          <div class="set-routine-ctls">
+            <span class="set-routine-cadence" aria-hidden="true">${esc(tx("timer.modeWeekdays", "工作日"))}</span>
+            <input type="time" class="set-routine-time" name="stale_follow_at" value="${esc(sf.at)}" aria-label="${esc(tx("set.staleTimeAria", "滞留事项轻提醒时间"))}" aria-describedby="routine-stale-desc">
+            <input type="checkbox" switch class="set-switch" id="routine-stale-enabled" name="stale_follow_enabled" aria-describedby="routine-stale-desc"${sf.enabled ? " checked" : ""}>
+          </div>
+        </div>
+      </div>
+    </section>`;
   }
 
   // ───────────────────────────── settings: grouped by what they are about
@@ -19077,17 +19270,21 @@
         stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
         rotate_pct: Number(form.rotate_pct.value),
         dream_at: form.dream_at.value,
+        // The three official routines now live in Automation → Timers →
+        // Recommended and are owned by flushRecommendedRoutines. The settings
+        // form no longer renders those controls; fall back to the persisted base
+        // so saving any unrelated Settings field never resets their state.
         morning_brief: {
-          enabled: !!form.morning_brief_enabled?.checked,
+          enabled: form.morning_brief_enabled ? !!form.morning_brief_enabled.checked : !!base.morning_brief?.enabled,
           at: form.morning_brief_at?.value || base.morning_brief?.at || "09:00",
         },
         weekly_review: {
-          enabled: !!form.weekly_review_enabled?.checked,
+          enabled: form.weekly_review_enabled ? !!form.weekly_review_enabled.checked : !!base.weekly_review?.enabled,
           day: form.weekly_review_day?.value || base.weekly_review?.day || "mon",
           at: form.weekly_review_at?.value || base.weekly_review?.at || "09:00",
         },
         stale_follow: {
-          enabled: !!form.stale_follow_enabled?.checked,
+          enabled: form.stale_follow_enabled ? !!form.stale_follow_enabled.checked : !!base.stale_follow?.enabled,
           at: form.stale_follow_at?.value || base.stale_follow?.at || "17:30",
         },
         // notify_lark / notify_webhook / always_notify now live only in
@@ -19196,29 +19393,11 @@
       saver.flush();
     });
 
-    // Selects and checkboxes save immediately on change.
-    for (const name of ["rotate_pct", "dream_at", "weekly_review_day", "notify_level", "bypass", "paused"]) {
+    // Selects and checkboxes save immediately on change. The official routine
+    // controls moved to Automation → Timers → Recommended and are bound by the
+    // delegated #auto-body change/focusout handlers + flushRecommendedRoutines.
+    for (const name of ["rotate_pct", "dream_at", "notify_level", "bypass", "paused"]) {
       form[name]?.addEventListener("change", () => saver.flush());
-    }
-    const nativeSwitch = typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
-    for (const name of ["morning_brief_enabled", "weekly_review_enabled", "stale_follow_enabled"]) {
-      const sw = form[name];
-      if (!sw) continue;
-      if (!nativeSwitch) sw.setAttribute("role", "switch");
-      sw.addEventListener("change", () => {
-        sw.closest(".set-routine-row")?.classList.toggle("is-on", sw.checked);
-        saver.flush();
-      });
-    }
-    for (const [name, fallback] of [["morning_brief_at", "09:00"], ["weekly_review_at", "09:00"], ["stale_follow_at", "17:30"]]) {
-      const el = form[name];
-      if (!el) continue;
-      const saveClock = () => {
-        if (!el.value) el.value = fallback;
-        saver.flush();
-      };
-      el.addEventListener("change", saveClock);
-      el.addEventListener("blur", saveClock);
     }
     // Text & number inputs auto-save after 500ms debounce or immediately on blur / IME-safe Enter.
     for (const name of ["router_args", "worker_cwd", "reply_chars", "stall_minutes"]) {
@@ -19313,49 +19492,6 @@
     ["mon", "timer.weekdayMon", "周一"], ["tue", "timer.weekdayTue", "周二"], ["wed", "timer.weekdayWed", "周三"],
     ["thu", "timer.weekdayThu", "周四"], ["fri", "timer.weekdayFri", "周五"], ["sat", "timer.weekdaySat", "周六"], ["sun", "timer.weekdaySun", "周日"],
   ];
-  function routinesSettingsHTML(s) {
-    const mb = s.morning_brief || {};
-    const wr = s.weekly_review || {};
-    const sf = s.stale_follow || {};
-    const mbOn = !!mb.enabled, mbAt = mb.at || "09:00";
-    const wrOn = !!wr.enabled, wrDay = wr.day || "mon", wrAt = wr.at || "09:00";
-    const sfOn = !!sf.enabled, sfAt = sf.at || "17:30";
-    const dayOpts = ROUTINE_DAYS.map(([k, dk, l]) => `<option value="${k}"${wrDay === k ? " selected" : ""}>${esc(tx(dk, l))}</option>`).join("");
-    return `<div class="set-routines" aria-label="${esc(tx("set.routinesAria", "官方定时"))}">
-          <div class="set-routine-row${mbOn ? " is-on" : ""}">
-            <div class="set-routine-copy">
-              <label class="set-routine-title" for="routine-morning-enabled">${esc(tx("set.morningTitle", "每日晨报"))}</label>
-              <small id="routine-morning-desc">${esc(tx("set.morningDesc", "仅在近 24h 有任务、待办或环境异常时推送，无事零打扰"))}</small>
-            </div>
-            <div class="set-routine-ctls">
-              <input type="time" class="set-routine-time" name="morning_brief_at" value="${esc(mbAt)}" aria-label="${esc(tx("set.morningTimeAria", "每日晨报时间"))}" aria-describedby="routine-morning-desc">
-              <input type="checkbox" switch class="set-switch" id="routine-morning-enabled" name="morning_brief_enabled" aria-describedby="routine-morning-desc"${mbOn ? " checked" : ""}>
-            </div>
-          </div>
-          <div class="set-routine-row${wrOn ? " is-on" : ""}">
-            <div class="set-routine-copy">
-              <label class="set-routine-title" for="routine-weekly-enabled">${esc(tx("set.weeklyTitle", "每周复盘"))}</label>
-              <small id="routine-weekly-desc">${esc(tx("set.weeklyDesc", "仅在近 7 天有完工归档或任务挂起超 3 天时汇总"))}</small>
-            </div>
-            <div class="set-routine-ctls">
-              <select class="set-routine-day" name="weekly_review_day" data-pick="compact" data-title="${esc(tx("set.weeklyDayTitle", "每周复盘日期"))}" aria-label="${esc(tx("set.weeklyDayAria", "每周复盘星期"))}">${dayOpts}</select>
-              <input type="time" class="set-routine-time" name="weekly_review_at" value="${esc(wrAt)}" aria-label="${esc(tx("set.weeklyTimeAria", "每周复盘时间"))}" aria-describedby="routine-weekly-desc">
-              <input type="checkbox" switch class="set-switch" id="routine-weekly-enabled" name="weekly_review_enabled" aria-describedby="routine-weekly-desc"${wrOn ? " checked" : ""}>
-            </div>
-          </div>
-          <div class="set-routine-row${sfOn ? " is-on" : ""}">
-            <div class="set-routine-copy">
-              <label class="set-routine-title" for="routine-stale-enabled">${esc(tx("set.staleTitle", "滞留事项轻提醒"))}</label>
-              <small id="routine-stale-desc">${esc(tx("set.staleDesc", "工作日检查超 24h 待拍板或超 48h 未推进任务，无滞留静默跳过"))}</small>
-            </div>
-            <div class="set-routine-ctls">
-              <span class="set-routine-cadence" aria-hidden="true">${esc(tx("timer.modeWeekdays", "工作日"))}</span>
-              <input type="time" class="set-routine-time" name="stale_follow_at" value="${esc(sfAt)}" aria-label="${esc(tx("set.staleTimeAria", "滞留事项轻提醒时间"))}" aria-describedby="routine-stale-desc">
-              <input type="checkbox" switch class="set-switch" id="routine-stale-enabled" name="stale_follow_enabled" aria-describedby="routine-stale-desc"${sfOn ? " checked" : ""}>
-            </div>
-          </div>
-        </div>`;
-  }
 
   function settingsRouterKindOptsHTML(v) {
     const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]];
@@ -19496,12 +19632,12 @@
       ${engineOverridesSectionHTML(s)}
 
       <section class="card set-sec">
-        <header><h4>${esc(tx("set.memSecTitle", "记忆与会话"))}</h4><p>${esc(tx("set.memSecDesc", "对话超限时自动交接新会话，夜间自动整理记忆，按需开启官方定时。"))}</p></header>
+        <header><h4>${esc(tx("set.memSecTitle", "记忆与会话"))}</h4><p>${esc(tx("set.memSecDesc", "对话超限时自动交接新会话，夜间自动整理记忆。"))}</p></header>
         <div class="set-grid">
           <label>${esc(tx("set.rotateLabel", "上下文用到多少时换新会话"))}<select name="rotate_pct" data-pick="compact" data-title="${esc(tx("set.rotateLabel", "上下文用到多少时换新会话"))}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? esc(tx("common.never", "从不")) : p + "%"}</option>`).join("")}</select><small>${esc(tx("set.rotateHelp", "窗口大小按 agent 自己的设置算"))}</small></label>
           <label>${esc(tx("set.dreamLabel", "每晚做梦"))}<select name="dream_at" data-pick="compact" data-title="${esc(tx("set.dreamLabel", "每晚做梦"))}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? esc(tx("common.off", "不做")) : t}</option>`).join("")}</select><small>${esc(tx("set.dreamHelp", "当天没有新对话就跳过"))}</small></label>
         </div>
-        ${routinesSettingsHTML(s)}
+        <p class="int-set-note set-routines-moved">${tx("set.routinesMovedNoteHtml", '每日晨报、每周复盘、滞留事项轻提醒已统一到 <button type="button" data-go-tab="timers">自动化 → 定时</button> 的「推荐定时」分区。')}</p>
         <div class="set-mem-io">
           <div class="set-mem-io-copy">
             <span class="set-mem-io-title">${esc(tx("set.memBackupTitle", "记忆备份与迁移"))}</span>
@@ -19575,6 +19711,15 @@
   });
 
   $("#auto-body").addEventListener("change", async (e) => {
+    const recRoot = e.target.closest?.("#tm-recommended");
+    if (recRoot && RECOMMENDED_ROUTINE_NAMES.has(e.target.name)) {
+      if (e.target.type === "checkbox" && e.target.classList.contains("set-switch")) {
+        e.target.closest(".set-routine-row")?.classList.toggle("is-on", e.target.checked);
+      }
+      recommendedDraft = recommendedReadDraft(recRoot);
+      scheduleRecommendedSave();
+      return;
+    }
     if (e.target.id === "inbox-thread-filter") {
       selectInboxThread(e.target.value);
       return;
@@ -19588,6 +19733,20 @@
         $("#auto-body")._inboxRendered = false;
         loadAuto();
       } catch (err) { toast(err.message, "attn"); }
+    }
+  });
+
+  // Empty time fields fall back to the routine's default clock and persist,
+  // mirroring the old Settings routine clock blur behavior.
+  $("#auto-body").addEventListener("focusout", (e) => {
+    const el = e.target;
+    if (!el || el.classList?.contains("set-routine-time") !== true) return;
+    const root = el.closest?.("#tm-recommended");
+    if (!root) return;
+    if (!el.value) {
+      el.value = RECOMMENDED_TIME_FALLBACK[el.name] || "09:00";
+      recommendedDraft = recommendedReadDraft(root);
+      scheduleRecommendedSave();
     }
   });
 
