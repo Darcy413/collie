@@ -10998,3 +10998,409 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 @keyframes cm-chk-draw {
   to { stroke-dashoffset: 0; }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   方案 B · 极致拟人沉浸顶栏 (Plan B immersive header)
+   Trigger keeps only Collie + living dot + human status (+ restrained amber
+   nudge at >=75%). Model catalog / context meter / manual handover live in
+   the native #collie-head-pop Popover. Every color is an existing token;
+   motion uses transform/opacity only (plus a paint-only SVG dash transition).
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* ── Trigger: the whole title area is the popover button ─────────────── */
+#collie-head-btn.hdr-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  anchor-name: --chp-anchor;
+  transition: background-color .14s ease, transform .08s ease;
+}
+#collie-head-btn.hdr-btn:hover { background: var(--bg-2); }
+#collie-head-btn.hdr-btn[aria-expanded="true"] { background: var(--bg-2); }
+#collie-head-btn.hdr-btn:active { transform: scale(.985); }
+#collie-head-btn.hdr-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: 1px;
+}
+#collie-head-btn .plan-title {
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: -.01em;
+  color: var(--fg);
+  white-space: nowrap;
+}
+#collie-head-btn .dot.sm { width: 7px; height: 7px; flex: none; }
+#collie-head-human {
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+  transition: color .14s ease;
+}
+#collie-head-human.is-active { color: var(--fg-2); }
+#collie-head-btn .hdr-chev {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--fg-3);
+  opacity: .55;
+  transition: transform .18s var(--ease-out-expo);
+}
+#collie-head-btn[aria-expanded="true"] .hdr-chev { transform: rotate(180deg); }
+
+/* ── Restrained amber near-handover nudge (micro ring + label + pct) ─── */
+.plan-b-nudge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  flex: none;
+  padding: 2px 6px 2px 5px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--attn);
+  font-variant-numeric: tabular-nums;
+  background: var(--attn-soft);
+  border: 1px solid var(--attn-line);
+}
+.plan-b-nudge .c-ring-svg { flex: none; transform: rotate(-90deg); }
+.plan-b-nudge .c-ring-track { fill: none; stroke: var(--line-2); stroke-width: 2; }
+.plan-b-nudge .c-ring-fill {
+  fill: none;
+  stroke: var(--attn);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset .3s var(--ease-out-expo);
+}
+.plan-b-nudge .nudge-pct { font-weight: 600; }
+
+/* True container-width adaptation: at 390px the nudge keeps ring + pct only. */
+@container collie-top (inline-size <= 430px) {
+  #collie-head-btn.hdr-btn { gap: 5.5px; padding: 5px 6px; margin-left: -6px; }
+  #collie-head-human { font-size: 12px; max-width: 96px; }
+  .plan-b-nudge { gap: 4px; padding: 2px 5px; }
+  .plan-b-nudge .nudge-txt { display: none; }
+}
+@media (max-width: 760px) {
+  #collie-head-human { max-width: 110px; }
+}
+@media (max-width: 360px) {
+  #collie-head-human { max-width: 70px; }
+}
+
+/* ── Popover surface (native Top Layer; tokens shared with .pm-pop) ──── */
+.chp-pop {
+  box-sizing: border-box;
+  width: min(296px, calc(100vw - 24px));
+  max-height: min(460px, calc(100dvh - 32px));
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--pin-list-line);
+  border-radius: 14px;
+  background: var(--pin-list-bg);
+  color: var(--fg);
+  box-shadow: var(--pin-list-shadow);
+  transform-origin: top left;
+}
+.chp-pop::backdrop { background: transparent; }
+.chp-pop[popover]:not(:popover-open):not(.chp-fallback-open) { display: none; }
+.chp-pop:is(:popover-open, .chp-fallback-open) {
+  /* Flex column so a long real catalog (28 rows) scrolls inside the model
+     list while the context meter and handover CTA stay pinned in view.
+     With few rows the box still shrinks to its content. */
+  display: flex;
+  flex-direction: column;
+}
+.chp-pop.chp-fallback-open { display: block; z-index: 90; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes chp-pop-in {
+    from { opacity: 0; transform: translateY(-4px) scale(.96); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .chp-pop:is(:popover-open, .chp-fallback-open) {
+    animation: chp-pop-in .18s var(--ease-out-expo) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chp-pop:is(:popover-open, .chp-fallback-open) { animation: none; }
+}
+
+/* CSS Anchor Positioning where supported; JS clamp mirrors it elsewhere.
+   The area keyword/gate mirror the approved Plan B prototype exactly:
+   block-end places the pop below the trigger (flipping above via
+   position-try-fallbacks when space is tight); span-inline-end resolves to
+   the pop's inline-start edge aligning with the trigger's inline-start. */
+@supports (position-area: block-end) {
+  .chp-pop[popover] {
+    position-anchor: --chp-anchor;
+    inset: auto;
+    margin: 8px 0 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+@supports not (position-area: block-end) {
+  .chp-pop[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 90;
+  }
+}
+.chp-pop.is-js-pos {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 90;
+  /* The JS clamp writes explicit left/top; anchor area geometry must not
+     keep resolving the box against --chp-anchor (which would override the
+     clamped coordinates, e.g. the full-width phone pop). */
+  position-area: none;
+  position-anchor: auto;
+}
+
+/* Amber status dot used by the pop badge (token-only, mirrors .dot.blocked). */
+.chp-pop .dot.warn {
+  background: var(--attn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent);
+}
+
+/* ── Pop head: brand + engine + live state badge ─────────────────────── */
+.chp-pop .pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.chp-pop .pop-id { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.chp-pop .chp-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex: none;
+  display: block;
+}
+.chp-pop .pop-id-text { min-width: 0; }
+.chp-pop .pop-id-name { font-size: 13px; font-weight: 600; color: var(--fg); line-height: 1.25; }
+.chp-pop .pop-id-engine {
+  font-size: 11.5px;
+  color: var(--fg-3);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chp-pop .pop-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-2);
+  background: var(--bg-2);
+  white-space: nowrap;
+}
+.chp-pop .pop-state-badge.is-warn { background: var(--attn-soft); color: var(--attn); }
+.chp-pop .pop-state-badge .dot.sm { width: 6px; height: 6px; }
+
+/* ── Sections + model radio list ─────────────────────────────────────── */
+.chp-pop .pop-sec { padding: 10px; }
+.chp-pop .pop-sec + .pop-sec { border-top: 1px solid var(--line); }
+/* The model section is the flexible middle of the pop column: it absorbs
+   the pop's max-height cap and its list scrolls internally, keeping the
+   context/handover section (pop-sec-ctx) visible without scrolling past
+   dozens of catalog rows. */
+.chp-pop .pop-sec-models {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chp-pop .pop-sec-ctx { flex: none; }
+.chp-pop .pop-sec-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 6px;
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: .01em;
+  color: var(--fg-3);
+}
+.chp-pop .pop-sec-hint { font-weight: 400; white-space: nowrap; }
+.chp-pop .model-list {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.chp-pop .model-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color .12s ease, transform .08s ease, opacity .12s ease;
+}
+.chp-pop .model-opt:hover,
+.chp-pop .model-opt:focus-visible,
+.chp-pop .model-opt[aria-checked="true"] { background: var(--bg-2); }
+.chp-pop .model-opt:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: -1px;
+}
+.chp-pop .model-opt:active { transform: scale(.985); }
+.chp-pop .model-opt.is-saving { opacity: .65; cursor: progress; }
+.chp-pop .model-opt-txt { display: flex; flex-direction: column; min-width: 0; }
+.chp-pop .model-opt-name {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chp-pop .model-opt-sub {
+  display: block;
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chp-pop .model-check {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--fg);
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+.chp-pop .model-opt[aria-checked="true"] .model-check { opacity: 1; }
+
+/* ── Context meter + handover action ────────────────────────────────── */
+.chp-pop .ctx-box { padding: 2px 6px 4px; }
+.chp-pop .ctx-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+.chp-pop .ctx-pct-big {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.chp-pop .ctx-pct-big.is-warn { color: var(--attn); }
+.chp-pop .ctx-tokens {
+  font-size: 11.5px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chp-pop .ctx-bar {
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.chp-pop .ctx-bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--fg);
+  transition: width .3s var(--ease-out-expo), background-color .2s ease;
+}
+.chp-pop .ctx-bar-fill.is-warn { background: var(--attn); }
+.chp-pop .ctx-desc {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+}
+.chp-pop .pop-actions { display: flex; align-items: center; gap: 8px; }
+.chp-pop .pop-btn {
+  flex: 1;
+  height: 32px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease, transform .08s ease, opacity .12s ease;
+}
+.chp-pop .pop-btn:hover { background: var(--bg-2); border-color: var(--fg-3); }
+.chp-pop .pop-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: 1px;
+}
+.chp-pop .pop-btn:active { transform: scale(.97); }
+.chp-pop .pop-btn:disabled { opacity: .55; cursor: default; }
+.chp-pop .pop-btn.is-warn-cta {
+  background: var(--attn-soft);
+  color: var(--attn);
+  border-color: var(--attn-line);
+}
+.chp-pop .pop-btn.is-warn-cta:hover {
+  border-color: var(--attn);
+  background: color-mix(in srgb, var(--attn) 15%, var(--attn-soft));
+}
+
+/* Phone: keep the pop within the viewport and give the action full width. */
+@media (max-width: 430px) {
+  .chp-pop { width: calc(100vw - 24px); max-height: min(440px, calc(100dvh - 24px)); }
+}

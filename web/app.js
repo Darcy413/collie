@@ -384,7 +384,10 @@
     }
     if (!res.ok) {
       const fallback = raw && !/^\s*</.test(raw) ? raw.trim().slice(0, 240) : "";
-      throw new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
+      const err = new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
+      err.status = res.status;
+      if (data && typeof data.code === "string") err.code = data.code;
+      throw err;
     }
     if (etagKey) {
       const et = res.headers?.get?.("ETag");
@@ -3892,6 +3895,598 @@
     el.title = tx("collie.modelTitle", "Collie 自己用的模型{model}{effort}（自动化 → 设置 → Collie 自己）", { model: model ? tx("collie.modelColon", "：{model}", { model }) : "", effort: r.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: r.effort }) : "" });
     syncQuotaContext();
   }
+
+  // ───────────────────────────── 方案 B：极致拟人沉浸顶栏 (Plan B header)
+  // The visible top bar keeps only "Collie" + a living dot + one human status
+  // line. Model catalog, context meter and manual memory handover live in a
+  // native Popover anchored to the title button. At >=75% context a restrained
+  // amber nudge appears on the trigger; everything else stays silent.
+  const CHP_NUDGE_PCT = 75;
+  const CHP_RING_C = 2 * Math.PI * 6;
+  const CHP_DONE_WINDOW_MS = 90000;
+  let chpSig = "", chpPopSig = "", chpOpen = false, chpInitBound = false;
+  let chpModelsInfo = null, chpModelsKind = "";
+  let chpSettingsBase = null, chpSettingsLoaded = false, chpSettingsLoading = false;
+  let chpBusy = false, chpModelSaving = null;
+  let chpOptimisticHandover = false, chpOptimisticTimer = 0;
+  let chpHandoverDoneAt = 0, chpPrevHandover = false;
+  let chpReposRaf = 0;
+
+  const chpPopEl = () => $("#collie-head-pop");
+  const chpBtnEl = () => $("#collie-head-btn");
+  const chpClampPct = (v) => { const n = Number(v) || 0; return Math.max(0, Math.min(100, Math.round(n))); };
+  function chpCompactTokens(n) {
+    n = Number(n) || 0;
+    if (n >= 1_000_000) { const v = n / 1_000_000; return (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + "M"; }
+    if (n >= 1000) return Math.round(n / 1000) + "k";
+    return String(n);
+  }
+  function chpCssEsc(v) {
+    try { if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(String(v)); } catch {}
+    return String(v).replace(/["\\]/g, "\\$&");
+  }
+  function chpPopShown(pop) {
+    if (!pop) return false;
+    if (pop.classList && pop.classList.contains("chp-fallback-open")) return true;
+    return isPopoverShown(pop);
+  }
+  function supportsChpNativeAnchor() {
+    // Mirrors the approved prototype gate: anchor positioning (position-area)
+    // alone is sufficient; the CSS block gates the anchor geometry and the
+    // JS fixed-clamp path remains the fallback for everything else.
+    try {
+      return typeof CSS !== "undefined" && !!CSS.supports
+        && CSS.supports("position-area: block-end");
+    } catch { return false; }
+  }
+  const chpKindKey = (k) => (k === "antigravity" ? "agy" : (k || "claude"));
+  function chpCurrentKind() {
+    return chpKindKey((chpSettingsBase && chpSettingsBase.router_kind) || (sup.router && sup.router.kind) || "claude");
+  }
+
+  // Single source of truth for the trigger's dot + human-readable status.
+  function chpHeadState(r) {
+    const pct = chpClampPct(r && r.context);
+    const handover = !!(r && r.handover) || chpOptimisticHandover;
+    if (handover) {
+      return { dot: "working", human: tx("collie.head.handoverBusy", "正在整理记忆…"), active: true, warn: false, pct, handover: true };
+    }
+    const st = (r && r.status) || "idle";
+    if (st === "working" || st === "waiting") {
+      return { dot: "working", human: tx("collie.head.thinking", "思考中…"), active: true, warn: false, pct, handover: false };
+    }
+    if (st === "starting" || st === "dreaming") {
+      return { dot: collieDot(st), human: collieStatus(st), active: true, warn: false, pct, handover: false };
+    }
+    if (st === "blocked") {
+      return { dot: "blocked", human: collieStatus("blocked"), active: false, warn: false, pct, handover: false };
+    }
+    if (st === "failed") {
+      return { dot: "failed", human: collieStatus("failed"), active: false, warn: false, pct, handover: false };
+    }
+    const n = (sup.workers || []).filter((w) => workerBusy(w)).length;
+    const alive = !!(r && r.alive);
+    const warn = alive && pct >= CHP_NUDGE_PCT;
+    if (n > 0) {
+      return { dot: "running", human: tx("collie.head.tasksRunning", "{n} 个任务在跑", { n }), active: true, warn, pct, handover: false };
+    }
+    if (sup.paused) {
+      return { dot: "idle", human: tx("collie.head.paused", "已暂停"), active: false, warn, pct, handover: false };
+    }
+    if (!alive) {
+      return { dot: "asleep", human: tx("collie.head.asleep", "休眠中"), active: false, warn: false, pct, handover: false };
+    }
+    return { dot: "online", human: tx("collie.head.online", "在线"), active: false, warn, pct, handover: false };
+  }
+
+  // Called from renderSuper on every snapshot/SSE-driven render. Signature-gated
+  // so the DOM writes below only happen when the visible state actually changes.
+  function renderCollieHead(r) {
+    const btn = chpBtnEl(), dot = $("#collie-head-dot"), human = $("#collie-head-human");
+    const nudge = $("#collie-head-nudge"), nudgePct = $("#collie-head-nudge-pct");
+    const ringFill = $("#collie-head-ring-fill"), ringSvg = $("#collie-head-ring");
+    if (!btn || !dot || !human) return;
+    r = r || (sup.router || {});
+    if (r.handover) {
+      chpOptimisticHandover = false;
+      chpPrevHandover = true;
+    } else if (chpPrevHandover) {
+      chpPrevHandover = false;
+      chpHandoverDoneAt = Date.now();
+    }
+    const st = chpHeadState(r);
+    const sig = [curLang(), st.dot, st.human, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
+    if (sig !== chpSig) {
+      chpSig = sig;
+      dot.className = "dot sm " + st.dot;
+      human.textContent = st.human;
+      human.classList.toggle("is-active", !!st.active);
+      if (nudge) nudge.hidden = !st.warn;
+      if (nudgePct) nudgePct.textContent = st.pct + "%";
+      if (ringFill) {
+        ringFill.style.setProperty("stroke-dasharray", CHP_RING_C.toFixed(2));
+        ringFill.style.setProperty("stroke-dashoffset", (CHP_RING_C * (1 - st.pct / 100)).toFixed(2));
+      }
+      if (ringSvg) ringSvg.classList.toggle("is-warn", !!st.warn);
+    }
+    btn.setAttribute("aria-expanded", chpOpen ? "true" : "false");
+    if (chpOpen) renderCollieHeadPop();
+  }
+
+  async function ensureChpPopData(kind) {
+    const key = chpKindKey(kind);
+    if (chpModelsKind !== key) {
+      chpModelsKind = key;
+      chpModelsInfo = null;
+      chpPopSig = "";
+    }
+    if (!chpModelsInfo) {
+      try { chpModelsInfo = await modelsFor(key, ""); }
+      catch { chpModelsInfo = { models: [], efforts: [] }; }
+    }
+    if (!chpSettingsLoaded && !chpSettingsLoading) {
+      chpSettingsLoading = true;
+      try {
+        const data = await api("/api/super/settings");
+        if (data && data.settings && typeof data.settings === "object") chpSettingsBase = data.settings;
+        chpSettingsLoaded = true;
+      } catch {
+        // Catalog + live router model still render; the picker falls back to r.model.
+      } finally {
+        chpSettingsLoading = false;
+      }
+    }
+  }
+
+  function chpPopHtml(r, ctx) {
+    const { pct, warn, doneNow, kindKey } = ctx;
+    const handoverActive = !!(r.handover || chpBusy || chpOptimisticHandover);
+    const headSt = chpHeadState(r);
+    const badgeDot = handoverActive ? "working" : warn ? "warn" : headSt.dot;
+    const badgeText = handoverActive
+      ? tx("collie.head.handoverBusy", "正在整理记忆…")
+      : doneNow
+        ? tx("collie.head.handoverDone", "已交接 · 新会话已开启")
+        : warn
+          ? tx("collie.head.nudge", "临近交接")
+          : headSt.human;
+    const engine = AGENT_LABEL[kindKey] || AGENT_LABEL[r.kind] || KIND_LABEL[r.kind] || r.kind || "claude";
+    const rotate = Number(r.rotate_at) || 0;
+
+    const info = chpModelsInfo || { models: [], default: "" };
+    const catalog = Array.isArray(info.models) ? info.models : [];
+    const settingsReady = chpSettingsLoaded && !!chpSettingsBase;
+    const settingsModel = settingsReady && typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
+    const runningModel = r.model || "";
+    const checkedId = settingsReady ? settingsModel : runningModel;
+    const defaultChecked = settingsReady ? !settingsModel : !runningModel;
+    const catalogIds = new Set(catalog.map((m) => m && m.id).filter(Boolean));
+    const rows = [{
+      id: "",
+      name: tx("collie.head.modelDefault", "默认模型"),
+      sub: defaultModelName(info)
+        ? tx("collie.nowModelDefault", "现在是 {name} · 默认", { name: defaultModelName(info) })
+        : tx("collie.agentOwnSettingDot", "agent 自己的设置 · 默认"),
+      checked: defaultChecked,
+    }];
+    for (const m of catalog) {
+      if (!m || !m.id) continue;
+      const name = m.label || m.id;
+      const subParts = [];
+      if (m.note) subParts.push(m.note);
+      if (m.label && m.label !== m.id) subParts.push(m.id);
+      if (m.id === info.default) subParts.push(tx("common.default", "默认"));
+      rows.push({ id: m.id, name, sub: subParts.join(" · "), checked: m.id === checkedId });
+    }
+    const extraId = settingsModel || runningModel;
+    if (extraId && !catalogIds.has(extraId)) {
+      rows.push({ id: extraId, name: String(extraId).split("/").pop(), sub: extraId, checked: extraId === checkedId });
+    }
+    const modelRowsHtml = rows.map((row) => {
+      const checked = !!row.checked;
+      const saving = chpModelSaving === row.id;
+      return `<button type="button" class="model-opt${saving ? " is-saving" : ""}" role="radio" aria-checked="${checked ? "true" : "false"}" tabindex="${checked ? "0" : "-1"}" data-pick-model="${esc(row.id)}">
+        <span class="model-opt-txt">
+          <span class="model-opt-name">${esc(row.name)}</span>
+          ${row.sub ? `<span class="model-opt-sub">${esc(row.sub)}</span>` : ""}
+        </span>
+        <svg class="model-check" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>`;
+    }).join("");
+
+    const modelHint = r.pending
+      ? tx("collie.head.modelPending", "重启后生效")
+      : tx("collie.head.modelInstant", "即时生效");
+    const rotateHint = rotate > 0
+      ? tx("collie.head.autoRotate", "自动交接 {pct}%", { pct: rotate })
+      : tx("collie.head.autoRotateOff", "自动交接已关");
+    let desc;
+    if (doneNow) {
+      desc = tx("collie.head.ctxDescDone", "记忆已整理写入笔记并开启新会话，当前上下文非常充裕。");
+    } else if (warn) {
+      desc = tx("collie.head.ctxDescWarn", "接近 {pct}% 自动交接阈值，可现在整理记忆并开启新会话。", { pct: rotate > 0 ? rotate : CHP_NUDGE_PCT });
+    } else if (rotate > 0) {
+      desc = tx("collie.head.ctxDescNormal", "用到 {pct}% 时自动整理记忆并切换新会话，平时无需刻意关注。", { pct: rotate });
+    } else {
+      desc = tx("collie.head.ctxDescOff", "自动交接已关闭；需要时可点下方按钮，立即整理记忆并开启新会话。");
+    }
+    const tokensHtml = (r.context_used > 0 && r.context_window > 0)
+      ? `<span class="ctx-tokens">${esc(tx("collie.head.tokens", "{used} / {window} tokens", { used: chpCompactTokens(r.context_used), window: chpCompactTokens(r.context_window) }))}</span>`
+      : "";
+    const handoverLabel = handoverActive
+      ? tx("collie.head.handoverBusy", "正在整理记忆…")
+      : doneNow
+        ? tx("collie.head.handoverDone", "已交接 · 新会话已开启")
+        : tx("collie.head.handoverBtn", "立即手动交接记忆");
+
+    return `
+      <div class="pop-head">
+        <div class="pop-id">
+          <img src="/icon.svg" class="chp-logo" alt="">
+          <div class="pop-id-text">
+            <div class="pop-id-name">Collie</div>
+            <div class="pop-id-engine">${esc(tx("collie.head.engine", "引擎 · {engine}", { engine }))}</div>
+          </div>
+        </div>
+        <span class="pop-state-badge${warn ? " is-warn" : ""}">
+          <span class="dot sm ${esc(badgeDot)}" aria-hidden="true"></span>${esc(badgeText)}
+        </span>
+      </div>
+      <div class="pop-sec pop-sec-models">
+        <div class="pop-sec-label">
+          <span>${esc(tx("collie.head.modelSection", "切换模型"))}</span>
+          <span class="pop-sec-hint">${esc(modelHint)}</span>
+        </div>
+        <div class="model-list" role="radiogroup" aria-label="${esc(tx("collie.head.modelAria", "选择 Collie 模型"))}">
+          ${modelRowsHtml}
+        </div>
+      </div>
+      <div class="pop-sec pop-sec-ctx">
+        <div class="pop-sec-label">
+          <span>${esc(tx("collie.head.ctxSection", "当前会话上下文"))}</span>
+          <span class="pop-sec-hint">${esc(rotateHint)}</span>
+        </div>
+        <div class="ctx-box">
+          <div class="ctx-row">
+            <span class="ctx-pct-big${warn ? " is-warn" : ""}">${pct}%</span>
+            ${tokensHtml}
+          </div>
+          <div class="ctx-bar" aria-hidden="true">
+            <div class="ctx-bar-fill${warn ? " is-warn" : ""}" style="width:${pct}%"></div>
+          </div>
+          <p class="ctx-desc">${esc(desc)}</p>
+          <div class="pop-actions">
+            <button type="button" class="pop-btn${warn && !handoverActive ? " is-warn-cta" : ""}" data-handover-btn${handoverActive ? " disabled" : ""}>
+              ${esc(handoverLabel)}
+            </button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderCollieHeadPop() {
+    const pop = chpPopEl();
+    if (!pop) return;
+    const r = sup.router || {};
+    const pct = chpClampPct(r.context);
+    const warn = !!r.alive && !r.handover && !chpOptimisticHandover && pct >= CHP_NUDGE_PCT;
+    const doneNow = !!(chpHandoverDoneAt && Date.now() - chpHandoverDoneAt < CHP_DONE_WINDOW_MS);
+    const kindKey = chpCurrentKind();
+    const sig = [
+      curLang(), kindKey,
+      r.model || "", r.pending ? 1 : 0, r.context || 0, r.context_used || 0, r.context_window || 0,
+      r.rotate_at || 0, r.handover ? 1 : 0, r.status || "", r.alive ? 1 : 0,
+      chpBusy ? 1 : 0, chpModelSaving === null ? "" : chpModelSaving,
+      chpOptimisticHandover ? 1 : 0, doneNow ? 1 : 0,
+      chpSettingsLoaded ? 1 : 0, (chpSettingsBase && chpSettingsBase.router_model) || "",
+      (chpModelsInfo && chpModelsInfo.default) || "",
+      ((chpModelsInfo && chpModelsInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
+    ].join("|");
+    if (sig === chpPopSig && pop.innerHTML) return;
+    chpPopSig = sig;
+
+    // Preserve keyboard focus and scroll position across signature-driven re-renders.
+    const activeEl = document.activeElement;
+    let activeSel = null;
+    if (activeEl && activeEl.closest && pop.contains && pop.contains(activeEl)) {
+      if (activeEl.dataset && activeEl.dataset.pickModel !== undefined) {
+        activeSel = `[data-pick-model="${chpCssEsc(activeEl.dataset.pickModel)}"]`;
+      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-handover-btn")) {
+        activeSel = "[data-handover-btn]";
+      }
+    }
+    const scrollTop = pop.scrollTop || 0;
+    pop.innerHTML = chpPopHtml(r, { pct, warn, doneNow, kindKey });
+    pop.scrollTop = scrollTop;
+    if (activeSel) {
+      const restored = pop.querySelector(activeSel);
+      if (restored && typeof restored.focus === "function" && !restored.disabled) {
+        try { restored.focus({ preventScroll: true }); } catch { try { restored.focus(); } catch {} }
+      }
+    }
+  }
+
+  // JS fixed-position clamp for engines without CSS Anchor Positioning (notably
+  // older Safari/WebKit) and as a clip-safety net on anchor-capable browsers.
+  function positionChpPopJS() {
+    const pop = chpPopEl(), btn = chpBtnEl();
+    if (!pop || !btn || !btn.getBoundingClientRect) return;
+    pop.classList.add("is-js-pos");
+    try { pop.style.setProperty("position", "fixed"); } catch {}
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 1024;
+    const vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 768;
+    const pw = Math.min(pop.offsetWidth || 296, vw - 24);
+    const ph = Math.min(pop.offsetHeight || 380, vh - 32);
+    let left = Math.round(rect.left);
+    if (left + pw > vw - 12) left = Math.round(vw - pw - 12);
+    if (left < 12) left = 12;
+    let top = Math.round(rect.bottom + 8);
+    if (top + ph > vh - 12 && rect.top - ph - 8 >= 12) {
+      top = Math.round(rect.top - ph - 8);
+      pop.style.setProperty("transform-origin", "bottom left");
+    } else {
+      pop.style.setProperty("transform-origin", "top left");
+    }
+    pop.style.setProperty("left", left + "px");
+    pop.style.setProperty("top", top + "px");
+  }
+  function queueChpReposition() {
+    if (chpReposRaf) return;
+    chpReposRaf = requestAnimationFrame(() => {
+      chpReposRaf = 0;
+      const pop = chpPopEl();
+      if (!chpOpen || !pop) return;
+      if (pop.classList.contains("chp-fallback-open") || !supportsChpNativeAnchor() || pop.classList.contains("is-js-pos")) {
+        positionChpPopJS();
+      }
+    });
+  }
+
+  function closeCollieHeadPop() {
+    chpOpen = false;
+    const btn = chpBtnEl(), pop = chpPopEl();
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    if (pop) {
+      pop.classList.remove("chp-fallback-open");
+      if (hasNativePopover && typeof pop.hidePopover === "function") {
+        try { if (isPopoverShown(pop)) pop.hidePopover(); } catch {}
+      } else {
+        pop.hidden = true;
+      }
+    }
+  }
+
+  // Move keyboard focus into the popover's selected radio (or the handover
+  // action) once it is painted. Re-renders preserve an existing in-pop focus.
+  // `force` is used by the open-time data-settled refresh: the first paint may
+  // have focused the snapshot-model row before the async settings arrived and
+  // changed which row is aria-checked, and renderCollieHeadPop's focus restore
+  // would otherwise pin focus to that stale row via the guard below.
+  function chpFocusInsidePop(force) {
+    const pop = chpPopEl();
+    if (!chpOpen || !pop || !pop.querySelector) return;
+    if (!force && document.activeElement && pop.contains && pop.contains(document.activeElement)) return;
+    const target = pop.querySelector('.model-opt[aria-checked="true"]') || pop.querySelector("[data-handover-btn]:not([disabled])");
+    if (target && typeof target.focus === "function") {
+      try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch {} }
+    }
+  }
+
+  async function chpPickModel(id) {
+    if (chpModelSaving !== null) return;
+    // Radio semantics: activating the already-checked row is a no-op (also
+    // covers the roving-arrow handler landing back on the current choice).
+    const currentChecked = chpSettingsLoaded && chpSettingsBase
+      ? (chpSettingsBase.router_model || "")
+      : ((sup.router && sup.router.model) || "");
+    if (id === currentChecked) return;
+    chpModelSaving = id;
+    chpPopSig = "";
+    renderCollieHeadPop();
+    try {
+      if (!chpSettingsBase) {
+        const data = await api("/api/super/settings");
+        if (data && data.settings && typeof data.settings === "object") chpSettingsBase = data.settings;
+        chpSettingsLoaded = true;
+      }
+      // Round-trip the full persisted Settings struct with only router_model
+      // changed — the same payload the settings form produces via its collect().
+      const payload = { ...(chpSettingsBase || {}), router_model: id };
+      const res = await api("/api/super/settings", { body: { settings: payload } });
+      if (res && res.settings && typeof res.settings === "object") chpSettingsBase = res.settings;
+      chpSettingsLoaded = true;
+      chpModelSaving = null;
+      if (sup.router) {
+        sup.router.model = id;
+        sup.router.pending = !!sup.router.alive;
+      }
+      chpPopSig = "";
+      renderCollieHead();
+      renderCollieHeadPop();
+      const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
+      const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || String(id).split("/").pop();
+      toast(tx("collie.head.modelSwitched", "已切换模型为 {name}", { name }));
+      api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+    } catch (err) {
+      chpModelSaving = null;
+      chpPopSig = "";
+      renderCollieHeadPop();
+      toast(tx("collie.head.modelSwitchFailed", "模型切换失败，请稍后重试") + "：" + ((err && err.message) || ""), "attn");
+    }
+  }
+
+  function chpHandoverErrText(code, err) {
+    switch (code) {
+      case "handover_in_progress": return tx("collie.head.handoverErrInProgress", "已经在交接中了");
+      case "router_busy": return tx("collie.head.handoverErrBusy", "Collie 还在回复，等这一轮结束再交接");
+      case "router_down": return tx("collie.head.handoverErrDown", "Collie 终端还没运行，发一条消息唤醒它");
+      case "hub_updating": return tx("collie.head.handoverErrUpdating", "Hub 正在更新，稍后再试");
+      default: return tx("collie.head.handoverErrFailed", "交接失败，请稍后重试") + ((err && err.message) ? "：" + err.message : "");
+    }
+  }
+
+  async function chpManualHandover() {
+    if (chpBusy || chpOptimisticHandover) return;
+    chpBusy = true;
+    chpOptimisticHandover = true;
+    if (chpOptimisticTimer) clearTimeout(chpOptimisticTimer);
+    // Safety net: never leave the trigger stuck in the busy state if the
+    // snapshot/SSE transition is missed (the real r.handover clears it sooner).
+    chpOptimisticTimer = setTimeout(() => {
+      chpOptimisticHandover = false;
+      chpOptimisticTimer = 0;
+      chpSig = "";
+      chpPopSig = "";
+      renderCollieHead();
+    }, 15000);
+    chpPopSig = "";
+    renderCollieHead();
+    renderCollieHeadPop();
+    try {
+      const res = await api("/api/super/handover", { method: "POST", body: {} });
+      if (chpOptimisticTimer) { clearTimeout(chpOptimisticTimer); chpOptimisticTimer = 0; }
+      // 202 means the flush *started*; stay optimistic until r.handover confirms
+      // (renderCollieHead clears the flag on the first snapshot carrying it).
+      if (res && typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
+      toast(tx("collie.head.handoverOk", "已开始交接：Collie 正在整理记忆，完成后自动开启新会话"));
+      api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+    } catch (err) {
+      if (chpOptimisticTimer) { clearTimeout(chpOptimisticTimer); chpOptimisticTimer = 0; }
+      chpOptimisticHandover = false;
+      chpPopSig = "";
+      renderCollieHead();
+      renderCollieHeadPop();
+      toast(chpHandoverErrText(err && err.code, err), "attn");
+      api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+    } finally {
+      chpBusy = false;
+      chpPopSig = "";
+      renderCollieHeadPop();
+    }
+  }
+
+  function initCollieHeadPop() {
+    if (chpInitBound) return;
+    const btn = chpBtnEl(), pop = chpPopEl();
+    if (!btn || !pop) return;
+    chpInitBound = true;
+
+    const openPop = () => {
+      chpOpen = true;
+      btn.setAttribute("aria-expanded", "true");
+      try { closeCollieMenus(); } catch {}
+      try { if (superSearchOpen && typeof closeSuperSearchFn === "function") closeSuperSearchFn(false); } catch {}
+      renderCollieHead();
+      renderCollieHeadPop();
+      requestAnimationFrame(chpFocusInsidePop);
+      ensureChpPopData(chpCurrentKind()).then(() => {
+        if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); chpFocusInsidePop(true); }
+      }).catch(() => {});
+      // Phones use the full-width pop (calc(100vw - 24px)); the anchor area's
+      // inline alignment cannot guarantee symmetric 12px gutters there, so the
+      // JS clamp owns placement from the first frame. Older engines without
+      // anchor positioning take the same path.
+      if (!supportsChpNativeAnchor() || window.innerWidth <= 430) {
+        requestAnimationFrame(() => { if (chpOpen) positionChpPopJS(); });
+      } else {
+        // Anchor positioning + position-try fallbacks normally keep it on-screen;
+        // re-check after the top-layer paint and JS-clamp only if clipped.
+        const clipClampIfNeeded = () => {
+          if (!chpOpen || !pop.getBoundingClientRect || pop.classList.contains("is-js-pos")) return;
+          const rc = pop.getBoundingClientRect();
+          if (rc.left < 8 || rc.right > window.innerWidth - 8 || rc.top < 8 || rc.bottom > window.innerHeight - 8) {
+            positionChpPopJS();
+          }
+        };
+        requestAnimationFrame(clipClampIfNeeded);
+        // The 180ms entrance animation starts at scale(.96) with a top-left
+        // origin, so the first painted rect is temporarily ~4% narrower and
+        // can hide a real right-edge clip. Re-check once it has settled.
+        setTimeout(clipClampIfNeeded, 260);
+      }
+    };
+
+    pop.addEventListener("beforetoggle", (e) => {
+      const opening = e && e.newState === "open";
+      if (opening) openPop();
+      else { chpOpen = false; btn.setAttribute("aria-expanded", "false"); }
+    });
+    pop.addEventListener("toggle", (e) => {
+      const open = !!(e && e.newState === "open");
+      chpOpen = open;
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!open) pop.classList.remove("chp-fallback-open");
+    });
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeCollieHeadPop();
+        try { btn.focus({ preventScroll: true }); } catch { try { btn.focus(); } catch {} }
+        return;
+      }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const rows = $$('[role="radio"]', pop);
+      if (!rows.length) return;
+      const idx = rows.indexOf(document.activeElement);
+      const next = idx < 0 ? 0 : (idx + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length;
+      e.preventDefault();
+      try { rows[next].focus({ preventScroll: true }); } catch { try { rows[next].focus(); } catch {} }
+      rows[next].click();
+    });
+
+    window.addEventListener("resize", queueChpReposition, { passive: true });
+    window.addEventListener("scroll", (e) => {
+      if (e.target && pop.contains && pop.contains(e.target)) return;
+      queueChpReposition();
+    }, { passive: true, capture: true });
+    window.addEventListener("collie:lang", () => {
+      chpSig = "";
+      chpPopSig = "";
+      renderCollieHead();
+      if (chpOpen) renderCollieHeadPop();
+    });
+
+    if (!hasNativePopover) {
+      // Progressive-enhancement path for engines without the Popover API.
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (chpPopShown(pop)) { closeCollieHeadPop(); return; }
+        pop.hidden = false;
+        pop.classList.add("chp-fallback-open");
+        openPop();
+      });
+      document.addEventListener("click", (e) => {
+        if (!chpOpen || !e.target || !e.target.closest) return;
+        if (e.target.closest("#collie-head-pop") || e.target.closest("#collie-head-btn")) return;
+        closeCollieHeadPop();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && chpOpen) {
+          closeCollieHeadPop();
+          try { btn.focus(); } catch {}
+        }
+      });
+    }
+
+    // Action delegation: the pop body is replaced wholesale on every signature
+    // change, so model/handover clicks are handled at document level.
+    document.addEventListener("click", (e) => {
+      const pick = e.target && e.target.closest ? e.target.closest("[data-pick-model]") : null;
+      if (pick && pop.contains(pick)) { chpPickModel(pick.dataset.pickModel || ""); return; }
+      const ho = e.target && e.target.closest ? e.target.closest("[data-handover-btn]") : null;
+      if (ho && pop.contains(ho) && !ho.disabled) chpManualHandover();
+    });
+    // Opening the other top-right surfaces must dismiss the head pop first.
+    document.addEventListener("click", (e) => {
+      if (e.target && e.target.closest && (e.target.closest("#collie-menu-btn") || e.target.closest("#super-search-btn"))) {
+        closeCollieHeadPop();
+      }
+    }, true);
+  }
+  initCollieHeadPop();
+
   // A worker's comings and goings: its spawn line shows where it stands, and
   // a dialog waiting on the human shows as a card below. Reports and errors stay.
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
@@ -6247,6 +6842,7 @@
   function closeAllColliePopovers() {
     closeCollieMenus();
     if (superSearchOpen) closeSuperSearchFn?.(false);
+    closeCollieHeadPop();
   }
   let searchQuery = "", searchHits = [], searchTotal = 0, searchHasMore = false, searchIdx = -1;
   {
@@ -7564,6 +8160,7 @@
     const cxTitle = r.rotate_at > 0 ? tx("collie.ctxTitleAuto", "用到 {pct}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话", { pct: r.rotate_at }) : tx("collie.ctxTitleOff", "自动换会话已关闭（自动化 → 设置）");
     if (cx.title !== cxTitle) cx.title = cxTitle;
     renderRouterModel(r);
+    renderCollieHead(r);
     renderRouterPendingBars();
     const pauseLabel = sup.paused ? tx("collie.menuResume", "恢复投递") : tx("collie.menuPause", "暂停投递");
     $$('[data-act="pause"]').forEach((b) => setText(b, pauseLabel));
