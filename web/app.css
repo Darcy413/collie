@@ -3260,13 +3260,29 @@ body.dragging { cursor: col-resize; user-select: none; }
   :root:not([data-theme="light"]) .sd-back { background: var(--bg-3); }
   :root:not([data-theme="light"]) .sd-back:hover { background: color-mix(in srgb, var(--fg) 12%, var(--bg-3)); color: var(--fg); }
 }
-@media (min-width: 1001px) {
-  .sd-back { display: none !important; }
-}
-@media (max-width: 1000px) {
-  .sd-back:not([hidden]) { display: inline-flex; }
-}
+/* The drawer ← return chrome is available at EVERY viewport. The right
+   drawer slot is mutually exclusive on desktop (1440) and iPad landscape
+   (1194) too: opening a markdown/code page replaces the Worker/话题/小本本
+   drawer, so the ← button must be visible and return to the exact origin.
+   The base rule above keeps display:none; [hidden] still wins with !important. */
+.sd-back:not([hidden]) { display: inline-flex; }
 .fv-head.has-back { gap: 8px; padding-left: 12px; }
+/* Wide desktop / iPad-landscape polish: a roomier labeled pill aligned to the
+   60px header. The <=760px block keeps the compact icon-only Worker variant,
+   and .sd-back.is-file-nav keeps its square icon-only treatment (higher
+   specificity) at every width. */
+@media (min-width: 1001px) {
+  .sd-back {
+    height: 32px; min-block-size: 32px;
+    padding: 0 11px 0 7px; margin-left: -2px;
+    max-width: 132px;
+    font-size: 13px;
+  }
+  .sd-back svg { width: 15px; height: 15px; }
+  .fv-head.has-back,
+  .td-head.has-back,
+  .wd-head.has-back { gap: 9px; padding-left: 14px; }
+}
 .sd-back.is-file-nav {
   width: 30px; min-inline-size: 30px; height: 30px; min-block-size: 30px;
   padding: 0; margin-left: 0; justify-content: center;

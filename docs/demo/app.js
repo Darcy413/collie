@@ -20896,10 +20896,10 @@
       if (prevEntry) {
         fileNavStack.push(prevEntry);
         if (fileNavStack.length > FILE_NAV_MAX) fileNavStack.shift();
-        if (isDrawerReturnStackEnabled()) pushDrawerHistoryDepth(totalDrawerReturnDepth());
+        if (isDrawerHistorySyncEnabled()) pushDrawerHistoryDepth(totalDrawerReturnDepth());
       }
     } else if (!opts.restoringFileNav) {
-      if (fileNavStack.length && isDrawerReturnStackEnabled() && !drawerReturnStack.length && currentDrawerHistoryDepth() > 0) {
+      if (fileNavStack.length && isDrawerHistorySyncEnabled() && !drawerReturnStack.length && currentDrawerHistoryDepth() > 0) {
         drawerHistoryGen++;
       }
       fileNavStack = [];
@@ -23848,12 +23848,26 @@
     }
   };
 
-  // ───────────────────────────── Mobile Lightweight Drawer Return Stack (returnTo)
+  // ───────────────────────────── Drawer Return Stack (returnTo), all viewports
   // Zero stacked multi-drawer DOM: only one drawer is rendered at a time;
   // parent origin is kept in a tiny acyclic in-memory stack ordered by drawer
   // rank (notes -> thread -> worker). A file preview opened from any drawer
   // captures that drawer as its returnTo origin, including the Worker drawer.
-  const DRAWER_RETURN_MAX_W = 1000;
+  //
+  // The in-memory stack and the drawer top-bar ← button are width-independent:
+  // the right drawer slot is mutually exclusive on every viewport (desktop
+  // 1440, iPad landscape 1194, portrait and phone), so opening a .md/code page
+  // always hands the slot to #file-viewer and ← must return to the exact origin
+  // with its scroll preserved. Only the browser history.pushState/popstate sync
+  // (physical back gesture) stays gated to narrow sheet viewports (<=1000px);
+  // on wide screens browser Back keeps driving hash routing exactly as before.
+  const DRAWER_HISTORY_MAX_W = 1000;
+  // The in-memory return stack and the drawer top-bar ← button are enabled
+  // unconditionally at every width (there is no width predicate for them):
+  // the right drawer slot is mutually exclusive on desktop 1440, iPad
+  // landscape 1194, portrait and phone alike. Only the browser history sync
+  // below stays gated to narrow sheet viewports.
+  const isDrawerHistorySyncEnabled = () => innerWidth <= DRAWER_HISTORY_MAX_W;
   const DRAWER_RETURN_LABELS = {
     notes: "小本本",
     thread: "话题",
@@ -23863,9 +23877,12 @@
   // entry of equal-or-higher rank, so the stack stays an acyclic chain such as
   // [worker], [notes, worker] or [notes, thread, worker].
   const DRAWER_KIND_RANK = { notes: 0, thread: 1, worker: 2 };
-  const isDrawerReturnStackEnabled = () => innerWidth <= DRAWER_RETURN_MAX_W;
   let drawerReturnStack = [];
   let drawerHistoryGen = 0;
+  // Tracks which width regime the synthetic drawer history lineage belongs to,
+  // so crossing the 1000px boundary (rotation / window resize) detaches the
+  // lineage without discarding the in-memory return stack.
+  let drawerHistorySyncActive = isDrawerHistorySyncEnabled();
   let _pendingDrawerUnwind = 0;
   let _pendingDrawerUnwindTimer = 0;
   let _notesReturnAnimTimer = 0;
@@ -23884,7 +23901,7 @@
     return drawerReturnStack.length ? drawerReturnStack[drawerReturnStack.length - 1] : null;
   }
   function captureNotesReturnTo() {
-    if (!isDrawerReturnStackEnabled() || !notesOpen) return null;
+    if (!notesOpen) return null;
     return {
       kind: "notes",
       tab: sidePaneActiveMode === "threads" ? "threads" : "notes",
@@ -23892,7 +23909,7 @@
     };
   }
   function captureThreadReturnTo() {
-    if (!isDrawerReturnStackEnabled() || !activeThreadRoot) return null;
+    if (!activeThreadRoot) return null;
     return {
       kind: "thread",
       entryId: activeThreadRoot,
@@ -23904,7 +23921,7 @@
   // scroll container is #wd-thread.thread (flex:1; overflow:auto), not the
   // #wd-viewer wrapper, so scroll position is read from wdThreadEl.
   function captureWorkerReturnTo() {
-    if (!isDrawerReturnStackEnabled() || !activeWorkerKey) return null;
+    if (!activeWorkerKey) return null;
     return {
       kind: "worker",
       key: activeWorkerKey,
@@ -23918,7 +23935,7 @@
     };
   }
   function totalDrawerReturnDepth() {
-    return drawerReturnStack.length + (isDrawerReturnStackEnabled() ? fileNavStack.length : 0);
+    return drawerReturnStack.length + (isDrawerHistorySyncEnabled() ? fileNavStack.length : 0);
   }
   function popFileNavStack(opts = {}) {
     if (!fileNavStack.length) return false;
@@ -23931,7 +23948,7 @@
       entry = fileNavStack.pop();
     }
     if (!entry) return false;
-    if (!fromHistory && isDrawerReturnStackEnabled()) {
+    if (!fromHistory && isDrawerHistorySyncEnabled()) {
       unwindDrawerHistoryTo(totalDrawerReturnDepth());
     }
     openFile(entry.reqPath || entry.path, {
@@ -23946,7 +23963,7 @@
     return true;
   }
   function syncDrawerBackButtons() {
-    const top = isDrawerReturnStackEnabled() ? peekDrawerReturn() : null;
+    const top = peekDrawerReturn();
     const meta = top ? drawerReturnMeta(top) : null;
     const activeKind = activeThreadRoot ? "thread"
       : activeWorkerKey ? "worker"
@@ -23997,6 +24014,10 @@
   }
   function pushDrawerHistoryDepth(depth) {
     if (depth <= 0 || typeof history?.pushState !== "function") return;
+    // Synthetic drawer history (and the physical back-gesture sync) is only
+    // used on narrow sheet viewports. Wide desktop/iPad-landscape keep browser
+    // Back bound to hash routing; the in-memory ← stack works without it.
+    if (!isDrawerHistorySyncEnabled()) return;
     if (!drawerHistoryGen || depth === 1) drawerHistoryGen++;
     try {
       const base = history.state && typeof history.state === "object" ? history.state : {};
@@ -24034,19 +24055,15 @@
     syncDrawerBackButtons();
   }
   function trimDrawerReturnToKind(keepKind) {
-    if (!isDrawerReturnStackEnabled()) {
-      clearDrawerReturnStack({ syncHistory: false });
-      return;
-    }
     const prevLen = drawerReturnStack.length;
     drawerReturnStack = drawerReturnStack.filter((e) => e.kind === keepKind);
-    if (drawerReturnStack.length < prevLen) {
+    if (drawerReturnStack.length < prevLen && isDrawerHistorySyncEnabled()) {
       unwindDrawerHistoryTo(drawerReturnStack.length);
     }
     syncDrawerBackButtons();
   }
   function pushDrawerReturn(entry) {
-    if (!entry || !isDrawerReturnStackEnabled()) return false;
+    if (!entry) return false;
     const rank = DRAWER_KIND_RANK[entry.kind];
     if (rank === undefined) return false;
     // Enforce an acyclic parent chain by rank: drop entries at the same rank
@@ -24060,10 +24077,6 @@
   }
   function applyDrawerReturnOnOpen(opts = {}) {
     if (opts.restoring) return;
-    if (!isDrawerReturnStackEnabled()) {
-      if (drawerReturnStack.length) clearDrawerReturnStack({ syncHistory: false });
-      return;
-    }
     if (opts.returnTo) {
       pushDrawerReturn(opts.returnTo);
     } else if (!opts.preserveReturnStack) {
@@ -24087,7 +24100,7 @@
     drawerEl.classList.remove("is-drill-in", "is-return-in");
   }
   function playMobileSheetSwap(drawerEl, dir) {
-    if (!drawerEl || !isDrawerReturnStackEnabled()) return;
+    if (!drawerEl || isDesktopDrawerViewport()) return;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) return;
     const cls = dir === "return" ? "is-return-in" : "is-drill-in";
@@ -24155,7 +24168,7 @@
     return false;
   }
   function popDrawerReturnStack(opts = {}) {
-    if (!isDrawerReturnStackEnabled() || !drawerReturnStack.length) return false;
+    if (!drawerReturnStack.length) return false;
     const fromHistory = !!opts.fromHistory;
     const targetDepth = typeof opts.targetDepth === "number"
       ? Math.max(0, Math.min(opts.targetDepth, drawerReturnStack.length - 1))
@@ -24168,11 +24181,11 @@
     if (appEl?.classList?.contains("has-file")) closeFilePane({ immediate: true, switching: true });
     if (activeThreadRoot) closeThreadDrawer({ immediate: true, rerender: false, switching: true });
     if (activeWorkerKey) closeWorkerDrawer({ immediate: true, switching: true });
-    if (!fromHistory) unwindDrawerHistoryTo(drawerReturnStack.length);
+    if (!fromHistory && isDrawerHistorySyncEnabled()) unwindDrawerHistoryTo(drawerReturnStack.length);
     while (entry) {
       if (restoreDrawerReturnEntry(entry)) return true;
       entry = drawerReturnStack.pop() || null;
-      if (!fromHistory && entry) unwindDrawerHistoryTo(drawerReturnStack.length);
+      if (!fromHistory && entry && isDrawerHistorySyncEnabled()) unwindDrawerHistoryTo(drawerReturnStack.length);
     }
     syncAppDrawerClasses();
     syncNotebookVisibility({ immediate: true });
@@ -24189,7 +24202,9 @@
       return view === "collie" && location.hash === "#/collie";
     }
     const totalDepth = totalDrawerReturnDepth();
-    if (!isDrawerReturnStackEnabled() || totalDepth <= 0) return false;
+    // Wide viewports never created synthetic drawer history entries, so let
+    // the popstate fall through to the normal hash router (desktop Back).
+    if (!isDrawerHistorySyncEnabled() || totalDepth <= 0) return false;
     if (view === "collie" && location.hash !== "#/collie") {
       fileNavStack = [];
       clearDrawerReturnStack({ syncHistory: false });
@@ -24404,7 +24419,7 @@
       if (pane?.style) pane.style.width = "";
       clearCollieShiftInline();
     }
-    const mobileSwap = !desktopMode && isDrawerReturnStackEnabled() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
+    const mobileSwap = !desktopMode && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
     const wasHidden = !!pane.hidden;
     if (wasHidden) pane.hidden = false;
@@ -24464,12 +24479,12 @@
     fvCur = null;
     fvLastReqPath = "";
     fvLastMachine = "";
-    if (!switching && !opts.immediate && !dismissAll && hadFile && isDrawerReturnStackEnabled() && drawerReturnStack.length > 0) {
+    if (!switching && !opts.immediate && !dismissAll && hadFile && drawerReturnStack.length > 0) {
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
       clearDrawerReturnStack({ syncHistory: dismissAll });
-    } else if (!switching && hadFileNav && isDrawerReturnStackEnabled()) {
+    } else if (!switching && hadFileNav && isDrawerHistorySyncEnabled()) {
       unwindDrawerHistoryTo(drawerReturnStack.length);
     }
     const ae = document.activeElement;
@@ -25801,11 +25816,16 @@
       syncNotebookVisibility({ immediate: true });
     }
     if (wChanged) {
-      if (!isDrawerReturnStackEnabled() && drawerReturnStack.length) {
-        clearDrawerReturnStack({ syncHistory: false });
-      } else {
-        syncDrawerBackButtons();
+      // The memory return stack and ← survive every width change (rotation /
+      // window resize) — the drawer slot is mutually exclusive at all widths.
+      // Only the synthetic history lineage is detached when crossing the
+      // narrow/desktop sync boundary, so wide browser Back stays on routing.
+      const histSyncNow = isDrawerHistorySyncEnabled();
+      if (histSyncNow !== drawerHistorySyncActive) {
+        drawerHistorySyncActive = histSyncNow;
+        if (!histSyncNow) drawerHistoryGen++;
       }
+      syncDrawerBackButtons();
     }
     const desktopMode = isDesktopDrawerViewport();
     if (!desktopMode) {
@@ -27011,7 +27031,7 @@
     }
     applyThreadWidth();
     const nextW = _lastThreadW || _lastDrawerW || 432;
-    const mobileSwap = !isDesktopDrawerViewport() && isDrawerReturnStackEnabled() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
+    const mobileSwap = !isDesktopDrawerViewport() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     clearTimeout(tdDrawer._fullRenderTimer);
     tdDrawer._fullRenderTimer = 0;
     if (tdDrawer._fullRenderRAF && typeof cancelAnimationFrame === "function") {
@@ -27126,7 +27146,7 @@
     const switching = !!opts.switching;
     const desktopMode = isDesktopDrawerViewport();
     const dismissAll = !!opts.dismissAll;
-    if (!switching && !opts.immediate && !dismissAll && activeThreadRoot && isDrawerReturnStackEnabled() && drawerReturnStack.length > 0) {
+    if (!switching && !opts.immediate && !dismissAll && activeThreadRoot && drawerReturnStack.length > 0) {
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
@@ -28959,7 +28979,7 @@
     }
     applyWorkerWidth();
     const nextW = _lastWorkerW || _lastDrawerW || 480;
-    const mobileSwap = !desktopMode && isDrawerReturnStackEnabled() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
+    const mobileSwap = !desktopMode && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     const handoffScrim = (wasAnyDrawer || closingNotesOverlay) && !desktopMode;
     if (wdScrim && !handoffScrim) {
       clearMobileSheetOpen(wdScrim);
@@ -29029,7 +29049,7 @@
     const switching = !!opts.switching;
     const desktopMode = isDesktopDrawerViewport();
     const dismissAll = !!opts.dismissAll;
-    if (!switching && !opts.immediate && !dismissAll && activeWorkerKey && isDrawerReturnStackEnabled() && drawerReturnStack.length > 0) {
+    if (!switching && !opts.immediate && !dismissAll && activeWorkerKey && drawerReturnStack.length > 0) {
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
@@ -29191,7 +29211,7 @@
     wdThreadBtn?.addEventListener("click", () => {
       const rootId = wdThreadBtn.dataset.wdThread || "";
       if (!rootId) return;
-      if (view === "collie" && isDrawerReturnStackEnabled()) {
+      if (view === "collie") {
         const top = peekDrawerReturn();
         if (top?.kind === "thread") {
           const info = computeReplyThreads(chatEntries());
