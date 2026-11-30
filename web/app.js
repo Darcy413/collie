@@ -6655,25 +6655,29 @@
       .replace(/\s+/g, " ")
       .trim();
   }
-  function firstCleanThreadLine(text) {
+  function cleanThreadLines(text) {
     const rawText = String(text || "");
     const cleaned = stripFencedBlocks(rawText, " ")
       .replace(/\[image:[^\]]+\]/g, " ")
       .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
+    const lines = [];
     for (const raw of cleaned.split("\n")) {
       const line = stripThreadMarkdownLine(raw);
-      if (line) return line;
+      if (line) lines.push(line);
     }
+    return lines;
+  }
+  function firstCleanThreadLine(text) {
+    const lines = cleanThreadLines(text);
+    if (lines.length) return lines[0];
+    const rawText = String(text || "");
     if (/\[image:[^\]]+\]/.test(rawText)) return tx("collie.imageMsg", "图片消息");
     if (/^[ \t]{0,3}(?:`{3,}|~{3,})/m.test(rawText)) return tx("collie.codeSnippet", "代码片段");
     return stripThreadMarkdownLine(plainLine(rawText));
   }
   function collapseThreadMarkdown(text) {
     const rawText = String(text || "");
-    const cleaned = stripFencedBlocks(rawText, " ")
-      .replace(/\[image:[^\]]+\]/g, " ")
-      .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
-    const lines = cleaned.split("\n").map(stripThreadMarkdownLine).filter(Boolean);
+    const lines = cleanThreadLines(rawText);
     if (lines.length) return lines.join(" ").replace(/\s+/g, " ").trim();
     if (/\[image:[^\]]+\]/.test(rawText)) return tx("collie.imageMsg", "图片消息");
     if (/^[ \t]{0,3}(?:`{3,}|~{3,})/m.test(rawText)) return tx("collie.codeSnippet", "代码片段");
@@ -6685,11 +6689,135 @@
     if (line) return line.length > 120 ? line.slice(0, 120) + "…" : line;
     return collieNotifySummary(t);
   }
+  // Visual width in centi-CJK units: full-width/CJK = 100, half-width/ASCII = 58.
+  // A budget of 2800 gives ~28 CJK characters or ~48 ASCII characters.
+  const THREAD_TITLE_MAX_UNITS = 2800;
+  const THREAD_TITLE_SHORT_CLAUSE_UNITS = 400; // <= 4 CJK chars (~6-7 ASCII chars)
+  const THREAD_FULLWIDTH_RE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/;
+  const THREAD_ACK_ZH_RE = /^(?:(?:已)?收到|收到了|收到啦|好(?:的|呀|啊|滴|嘞|哒|呢|吧)?|行(?:的|啊|吧)?|可以(?:的|呀|啊)?|明白(?:了|啦)?|了解(?:了)?|知道(?:了)?|懂了|清楚了|没问题|没毛病|妥(?:妥的)?|稳(?:的)?|确认|已确认|同意|赞同|嗯+|哦+|噢+|啊+|哈哈+|嘿嘿|太好了|太棒了|太赞了|赞|棒|谢谢|感谢|多谢|辛苦(?:了)?|麻烦(?:了)?|抱歉|不好意思|你好|您好|嗨|哈喽|早(?:安|上好)?|中午好|下午好|晚上好|大家好)$/;
+  const THREAD_ACK_EN_RE = /^(?:ok(?:ay|ey|k+)?|kk+|ack(?:ed)?|noted|got\s+it|gotcha|copy(?:\s+that)?|roger(?:\s+that)?|understood|sure(?:\s+thing)?|yes+|yep+|yeah+|yup+|alright|all\s+right|sounds\s+good|sgtm|lgtm|will\s+do|on\s+it|agreed|thanks(?:\s+a\s+lot)?|thank\s+you|many\s+thanks|thx|ty|cheers|hi(?:\s+there)?|hello(?:\s+there)?|hey(?:\s+there)?|yo|good\s+(?:morning|afternoon|evening)|morning|great|awesome|nice|cool|perfect|sweet|sorry|oops)$/i;
+  const THREAD_CONTRAST_START_RE = /^(?:但是|但|不过|只是|就是|除非|前提|but\b|however\b|though\b|although\b|except\b|unless\b)/i;
+  const THREAD_ACK_DELIM_RE = /(?:[！!。？?~～…，、：:；;—–]+|\.(?=\s|$|[\u2e80-\u9fff])|,(?=\s|$|[\u2e80-\u9fff])|\s+-\s+)/g;
+  const THREAD_ABBREV_RE = /(?:^|[\s(（])(?:e\.g|i\.e|vs|mr|mrs|ms|dr|etc|no|fig|vol|st|[a-z]|\d+)$/i;
+
+  function threadTitleCharUnits(ch) {
+    return THREAD_FULLWIDTH_RE.test(ch) ? 100 : 58;
+  }
+  function threadTitleVisualUnits(s) {
+    let u = 0;
+    for (const ch of String(s || "")) u += threadTitleCharUnits(ch);
+    return u;
+  }
+  function clipThreadTitle(s, maxUnits = THREAD_TITLE_MAX_UNITS) {
+    const str = String(s || "").trim();
+    if (!str) return "";
+    let u = 0;
+    let cutIdx = -1;
+    let idx = 0;
+    for (const ch of str) {
+      const cu = threadTitleCharUnits(ch);
+      if (u + cu > maxUnits) {
+        cutIdx = idx;
+        break;
+      }
+      u += cu;
+      idx += ch.length;
+    }
+    if (cutIdx < 0) return str;
+    let clipped = str.slice(0, cutIdx);
+    const nextCh = str.slice(cutIdx, cutIdx + 1);
+    if (/[A-Za-z0-9]/.test(nextCh) && /[A-Za-z0-9]$/.test(clipped)) {
+      const ws = clipped.lastIndexOf(" ");
+      if (ws > 0 && ws >= clipped.length - 12 && threadTitleVisualUnits(clipped.slice(0, ws)) >= 1200) {
+        clipped = clipped.slice(0, ws);
+      }
+    }
+    clipped = clipped.replace(/[\s,，、：:；;·•\-—–(（\[【「『]+$/, "").trim();
+    return (clipped || str.slice(0, cutIdx).trim()) + "…";
+  }
+  function isThreadAckPhrase(raw) {
+    const core = String(raw || "")
+      .replace(/^[\s"'“”‘’「」『』()（）\[\]【】~～!！?？。.,，、:：;；…—–\-👍👌🙏✨🎉✅🤝]+/, "")
+      .replace(/[\s"'“”‘’「」『』()（）\[\]【】~～!！?？。.,，、:：;；…—–\-👍👌🙏✨🎉✅🤝]+$/, "")
+      .trim();
+    if (!core) return false;
+    return THREAD_ACK_ZH_RE.test(core) || THREAD_ACK_EN_RE.test(core);
+  }
+  function stripLeadingThreadAck(line) {
+    let cur = String(line || "").trim();
+    for (let pass = 0; pass < 3; pass++) {
+      THREAD_ACK_DELIM_RE.lastIndex = 0;
+      const m = THREAD_ACK_DELIM_RE.exec(cur);
+      if (!m) break;
+      const head = cur.slice(0, m.index).trim();
+      const delim = m[0];
+      const rest = cur.slice(m.index + delim.length)
+        .replace(/^[\s👍👌🙏✨🎉✅🤝！!。？?~～…，、：:；;—–]+/, "")
+        .trim();
+      if (!rest) break;
+      if (!isThreadAckPhrase(head)) break;
+      const isSoftPause = /^[,，、:：;；—–\-\s]+$/.test(delim);
+      if (isSoftPause && THREAD_CONTRAST_START_RE.test(rest)) break;
+      cur = rest;
+    }
+    return cur;
+  }
+  function extractThreadTitleClause(text) {
+    const str = String(text || "").trim();
+    if (!str) return "";
+    const ends = [];
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "？" || ch === "?" || ch === "。" || ch === "！" || ch === "!" || ch === "\n") {
+        ends.push(i);
+      } else if (ch === ".") {
+        const next = str[i + 1] || "";
+        if (!next || /\s/.test(next)) {
+          const before = str.slice(0, i);
+          if (before && !THREAD_ABBREV_RE.test(before) && !/\.$/.test(before)) {
+            ends.push(i);
+          }
+        }
+      }
+    }
+    for (const endIdx of ends) {
+      const cand = str.slice(0, endIdx).trim();
+      if (!cand) continue;
+      if (threadTitleVisualUnits(cand) > THREAD_TITLE_SHORT_CLAUSE_UNITS) {
+        return cand;
+      }
+    }
+    return str.replace(/[？?。！!.]+$/, "").trim() || str;
+  }
+  function threadFullTitleText(text, fallbackSummary = "") {
+    const lines = cleanThreadLines(text);
+    if (!lines.length) return fallbackSummary;
+    let out = lines[0];
+    if (lines.length > 1 && (isThreadAckPhrase(stripLeadingThreadAck(out)) || threadTitleVisualUnits(out) <= THREAD_TITLE_SHORT_CLAUSE_UNITS)) {
+      const sep = /[！。？，、：；]$/.test(out) ? "" : " ";
+      out = `${out}${sep}${lines[1]}`;
+    }
+    return out.length > 120 ? out.slice(0, 120) + "…" : out;
+  }
   // Strip leading `ascii-worker-name（中文主题）...` or `` `ascii-worker-name`（中文主题）... ``
   // so thread titles foreground the human topic instead of raw worker IDs.
   const WORKER_TOPIC_PREFIX_RE = /^([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+|[a-z]+\d+[a-z0-9]*)\s*(?:（([^）\n]+)）|\(([^)\n]+)\))(.*)$/;
   function threadTitleFromText(text, fallback = tx("drawer.threadTitle", "话题线")) {
-    const clean = firstCleanThreadLine(text);
+    const lines = cleanThreadLines(text);
+    let clean = "";
+    if (lines.length) {
+      let lineIdx = 0;
+      while (lineIdx < lines.length - 1 && isThreadAckPhrase(stripLeadingThreadAck(lines[lineIdx]))) {
+        lineIdx++;
+      }
+      clean = stripLeadingThreadAck(lines[lineIdx]);
+      if (lineIdx + 1 < lines.length && threadTitleVisualUnits(clean) <= THREAD_TITLE_SHORT_CLAUSE_UNITS) {
+        const sep = /[！。？，、：；]$/.test(clean) ? "" : " ";
+        clean = `${clean}${sep}${lines[lineIdx + 1]}`;
+      }
+    } else {
+      clean = firstCleanThreadLine(text);
+    }
     if (!clean) return fallback;
     const m = clean.match(WORKER_TOPIC_PREFIX_RE);
     if (m) {
@@ -6705,11 +6833,11 @@
         const restTrim = leadingEnd ? "" : rawRest.replace(/^[\s:：\-—–·•,，、]+/, "");
         const restFirst = restTrim ? (restTrim.split(/[？?。！!\n]/)[0] || "").trim() : "";
         const combined = restFirst ? `${topic} · ${restFirst}` : topic;
-        return combined.length > 48 ? combined.slice(0, 48) + "…" : combined;
+        return clipThreadTitle(combined);
       }
     }
-    const first = clean.split(/[？?。！!\n]/)[0].trim() || clean;
-    return first.length > 48 ? first.slice(0, 48) + "…" : first;
+    const first = extractThreadTitleClause(clean) || clean;
+    return clipThreadTitle(first);
   }
   function threadPreviewFromEntry(e) {
     if (!e) return "";
@@ -7179,7 +7307,10 @@
       const latest = list[list.length - 1];
       const latestReply = latest && latest !== root ? latest : null;
       const replyCount = totalCount - 1;
+      const rootRaw = root ? threadEntryPlainText(root) : (missingRoot?.text ? String(missingRoot.text) : threadEntryPlainText(list[0]));
       const rootSummary = root ? threadCleanText(root) : (missingRoot?.text ? firstCleanThreadLine(missingRoot.text) || collieNotifySummary(missingRoot.text) : threadCleanText(list[0]));
+      const rootTitleSource = rootRaw || rootSummary;
+      const rootFullTitle = threadFullTitleText(rootTitleSource, rootSummary);
       const hasInPlace = list.some((x) => !!x?.in_place);
       const thObj = {
         rootId,
@@ -7191,8 +7322,8 @@
         totalCount,
         branchCount,
         hasInPlace,
-        title: threadTitleFromText(rootSummary),
-        fullTitle: rootSummary,
+        title: threadTitleFromText(rootTitleSource),
+        fullTitle: rootFullTitle,
         preview: latestReply ? threadPreviewFromEntry(latestReply) : "",
       };
       allThreads.set(rootId, thObj);
@@ -32664,9 +32795,12 @@
               : `<span class="td-av collie" aria-hidden="true">${collieRowAvatarHTML(m)}</span>`;
             const tagHtml = isRoot
               ? `<span class="td-tag">${esc(tx("drawer.threadStartTag", "起点"))}</span>`
-        : isBranch
-          ? `<span class="td-tag">${esc(tx("drawer.threadBranchTag", "分支"))}</span>`
+              : isBranch
+                ? `<span class="td-tag is-branch">${esc(tx("drawer.threadBranchTag", "分支"))}</span>`
                 : "";
+            const branchBreakHtml = isBranch
+              ? `<div class="td-branch-break" aria-hidden="true"><span class="td-branch-node"></span><span class="td-branch-rule"></span></div>`
+              : "";
             const branchRefHtml = isBranch && parent
               ? `<button type="button" class="td-branch-ref" data-jump-drawer="${esc(entryKey(parent))}" title="${esc(tx("drawer.threadBranchJumpTitle", "跳到分支来源消息"))}">` +
           `<span>${esc(tx("drawer.threadBranchRef", "↳ 回复 {at}{who}「{snip}」", { at: +new Date(parent.at) ? sepTime(+new Date(parent.at)) + " " : "", who: threadWhoLabel(parent), snip: threadSnippet(threadCleanText(parent), 24) }))}</span></button>`
@@ -32680,6 +32814,7 @@
               ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
               : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}</div>`;
             return `<article class="td-node${isBranch ? " is-branch" : ""}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
+          ${branchBreakHtml}
           <div class="td-rail">${avHtml}</div>
           <div class="td-content">
             <div class="td-node-top">

@@ -4150,7 +4150,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     contain-intrinsic-size: auto none auto 5.5rem;
   }
 }
-.td-node:hover { background: color-mix(in srgb, var(--bg-2) 65%, transparent); }
+.td-node:not(.is-branch):hover { background: color-mix(in oklab, var(--bg-2) 65%, transparent); }
 .td-node.is-focused::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit;
   background: color-mix(in srgb, var(--attn) 13%, transparent);
@@ -4164,7 +4164,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 @media (prefers-reduced-motion: reduce) {
   .td-node.is-focused::after { animation: none; opacity: .55; }
 }
-.td-rail { position: relative; display: flex; flex-direction: column; align-items: center; }
+.td-rail { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; }
 .td-av {
   position: relative; z-index: 1; width: 24px; height: 24px; border-radius: 7px;
   display: grid; place-items: center; flex: none; overflow: hidden; font-size: 11px; font-weight: 600;
@@ -4173,18 +4173,56 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-av.collie img { width: 18px; height: 18px; display: block; }
 .td-av.user { background: var(--human-bg); border: 1px solid var(--human-bg); color: var(--human-line); }
 .td-av.user svg { width: 21px; height: 21px; display: block; }
-.td-rail::after {
+/* Continuous vertical rail only connects consecutive messages in the same branch;
+   stops cleanly before any branch switch so sibling branches never look chained. */
+.td-node:not(:last-child):not(:has(+ .td-node.is-branch)) .td-rail::after {
   content: ""; position: absolute; top: 28px; bottom: -14px; left: 50%;
-  width: 1px; transform: translateX(-.5px); background: var(--line);
+  width: 0; border-left: 1px solid var(--line); transform: translateX(-.5px);
 }
-.td-node:last-child .td-rail::after { display: none; }
-.td-content { min-width: 0; }
+/* Restrained monochrome branch-switch divider kept strictly inside the node box
+   so content-visibility: auto paint containment never clips it. */
+.td-node.is-branch {
+  --td-break-h: 22px;
+  margin-top: 6px;
+  padding-top: calc(var(--td-break-h) + 10px);
+}
+.td-node.is-branch:first-child { margin-top: 0; }
+.td-node.is-branch::before {
+  content: ""; position: absolute; inset: var(--td-break-h) 0 0 0;
+  border-radius: inherit; background: transparent;
+  pointer-events: none; z-index: 0; transition: background .16s;
+}
+.td-node.is-branch:hover::before { background: color-mix(in oklab, var(--bg-2) 65%, transparent); }
+.td-node.is-branch.is-focused::after { top: var(--td-break-h); }
+.td-branch-break {
+  position: absolute; top: 0; left: 8px; right: 8px; height: calc(var(--td-break-h) + 6px);
+  display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 0 11px;
+  align-items: start; pointer-events: none; z-index: 1;
+}
+.td-branch-node {
+  position: relative; justify-self: center; margin-top: 6px;
+  width: 7px; height: 7px; border-radius: 999px;
+  border: 1.5px solid var(--fg-3); background: var(--bg);
+}
+.td-branch-node::after {
+  content: ""; position: absolute; top: calc(100% + 1.5px); left: 50%;
+  width: 0; height: 15px; transform: translateX(-.5px);
+  border-left: 1px solid var(--line-2);
+}
+.td-branch-rule {
+  align-self: start; margin-top: 9px; margin-inline-start: -12px; height: 0;
+  border-top: 1px dashed color-mix(in oklab, var(--line-2) 74%, var(--fg-3));
+}
+.td-content { position: relative; z-index: 1; min-width: 0; }
 .td-node-top { display: flex; align-items: center; gap: 6px; min-height: 24px; margin-bottom: 4px; }
 .td-who { font-size: 13px; font-weight: 600; color: var(--fg); }
 .td-when { font-size: 11.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
 .td-tag {
   font-size: 11px; color: var(--fg-3); padding: 1px 6px; border-radius: 5px;
   background: var(--bg-2); border: 1px solid var(--line); line-height: 1.45;
+}
+.td-tag.is-branch {
+  color: var(--fg-2); border-color: var(--line-2);
 }
 .td-node-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity .12s; }
 .td-node:hover .td-node-acts, .td-node:focus-within .td-node-acts { opacity: 1; }
@@ -4205,7 +4243,6 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 }
 .td-branch-ref:hover { color: var(--fg-2); border-left-color: var(--fg-3); background: var(--bg-3); }
 .td-branch-ref span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.td-node.is-branch .td-content { padding-left: 10px; border-left: 1.5px solid var(--line-2); }
 .td-text { font-size: calc(var(--msg-fs, 15px) - 1px); line-height: 1.66; color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
 .td-text.td-user-text { white-space: pre-wrap; }
 .td-text > :first-child { margin-top: 0; }
@@ -4521,6 +4558,13 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .wd-live.is-working { padding: 0 14px; }
   .wd-thread .msg.user.is-task-brief { max-width: min(92%, 620px); }
   .td-node { padding: 9px 6px 12px; margin: 0 -6px; }
+  .td-node:not(:last-child):not(:has(+ .td-node.is-branch)) .td-rail::after { bottom: -12px; }
+  .td-node.is-branch { --td-break-h: 20px; margin-top: 4px; padding-top: calc(var(--td-break-h) + 9px); }
+  .td-node.is-branch:first-child { margin-top: 0; }
+  .td-branch-break { left: 6px; right: 6px; height: calc(var(--td-break-h) + 5px); }
+  .td-branch-node { margin-top: 5px; }
+  .td-branch-node::after { height: 13px; }
+  .td-branch-rule { margin-top: 8px; }
   .td-node-acts { opacity: .75; }
   .td-act span { display: none; }
   .td-act { width: 28px; height: 28px; padding: 0; justify-content: center; }
