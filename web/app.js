@@ -3948,6 +3948,53 @@
   const ICON_TD_LOCATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>`;
   const ICON_TD_USER = `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.2 24.4c.4-6.8 5.2-11.2 14.4-11.4 7.2-.2 12.2 2.5 13.8 8.3"/><path d="M18.2 24.4c9.2-3.2 22.2-4.2 35-2.4"/><path d="M43.2 21.5c.2 2.4.8 4.2 3.6 7.4.6.7.1 1.7-.9 2l-2 .5c.2 2.8-.8 5.2-3.6 6.4-2.8 1.2-6.4 1-9.2-.3"/><path d="M20.2 24c-1.6 3.8-1.2 7.8 1.8 10.4"/><path d="M24.2 35.2c.2 2.4-.2 4.6-.8 6.4-5.4 2-9.2 5.8-10.9 11.9"/><path d="M23.4 41.6c4.2 3.6 10.2 3.8 15.2.6 4.6 2.1 8.5 5.6 10.9 11.3"/></g><circle cx="39.4" cy="27.2" r="1.45" fill="currentColor" stroke="none"/></svg>`;
   const entryKey = (e) => (e && (e.id || e._localId)) || "";
+  // @@MSG_GROUP_BOUNDARY_START@@
+  // Consecutive Collie rows stay merged (avatar rail quiet, cont rhythm) only
+  // while they are the same reply run: same reply anchor, no decision/check
+  // card on either side, no rendered quote bar on the later row, and inside
+  // the shared 10-minute window. Any other boundary is a new independent row
+  // (avatar restored, full thread rhythm). Pure descriptor logic; the Go UI
+  // contract test extracts this marked block and table-tests it in Node.
+  const COLLIE_CONT_MAX_GAP_MS = 10 * 60 * 1000;
+  function collieQuoteTargetKey(re) {
+    if (!re || typeof re !== "object") return "";
+    if (re.entry) return "entry:" + re.entry;
+    if (re.worker) return "worker:" + re.worker;
+    const who = String(re.who || "").trim();
+    const text = String(re.text || "").trim().slice(0, 80);
+    return who || text ? "quote:" + who + "|" + text : "";
+  }
+  function collieEntryHasDecisionCard(e) {
+    return !!e && e.role === "collie" &&
+      ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
+  }
+  // prev/cur are plain descriptors: { role, key, at, re, hasDecisionCard,
+  // quoteVisible, hasThreadEntry }. Returns { join: boolean, reason: string }.
+  function collieGroupBoundary(prev, cur) {
+    if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
+    if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
+    if (prev.hasThreadEntry) return { join: false, reason: "thread-entry" };
+    if (cur.hasDecisionCard) return { join: false, reason: "decision-card-current" };
+    if (prev.hasDecisionCard) return { join: false, reason: "decision-card-prev" };
+    if (cur.quoteVisible) return { join: false, reason: "quote-bar" };
+    const curTarget = collieQuoteTargetKey(cur.re);
+    const prevTarget = collieQuoteTargetKey(prev.re);
+    // A quote pointing at the immediately previous Collie row is the
+    // redundant self-quote analyzeQuote suppresses; it stays in the group.
+    const redundantSelfQuote = !!cur.re && !!cur.re.entry && cur.re.entry === prev.key;
+    if (!redundantSelfQuote) {
+      if (curTarget && prevTarget && curTarget !== prevTarget) {
+        return { join: false, reason: "reply-target" };
+      }
+      if (curTarget && !prevTarget) return { join: false, reason: "reply-target" };
+    }
+    const gap = (cur.at || 0) - (prev.at || 0);
+    if (cur.at && prev.at && gap > COLLIE_CONT_MAX_GAP_MS) {
+      return { join: false, reason: "time-gap" };
+    }
+    return { join: true, reason: "same-run" };
+  }
+  // @@MSG_GROUP_BOUNDARY_END@@
   const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
   const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked"].includes(w.status);
   const META_PAREN_TOKEN_RE = /^(?:claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi|shell|hub|local|mac|macbook|devbox|linux|darwin|amd64|arm64|worker|agent|main|worktree|v?\d+(?:\.\d+)*|#t\d+|t\d+)$/i;
@@ -7638,7 +7685,7 @@
             return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_CHK}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
           }).join("")}</div>`;
         };
-        let prevCollieRoot = "", prevCollieHasEntry = false;
+        let prevCollieInfo = null;
         for (let ei = 0; ei < allEntries.length; ei++) {
           const e = allEntries[ei];
           if (isHiddenSuperEntry(e)) continue;
@@ -7651,8 +7698,7 @@
               render: () => `<div class="unread-sep" id="unread-sep" data-first-unread="${esc(uId)}" role="separator" aria-label="${esc(tx("collie.unreadSep", "以下为未读消息"))}"><span>${esc(tx("collie.unreadSep", "以下为未读消息"))}</span></div>`,
             });
             prev = "";
-            prevCollieRoot = "";
-            prevCollieHasEntry = false;
+            prevCollieInfo = null;
           }
           const at = +new Date(e.at) || 0;
           const talk = e.role === "user" || e.role === "collie";
@@ -7665,8 +7711,7 @@
               render: () => `<div class="time-sep">${esc(tLabel)}</div>`,
             });
             prev = "";
-            prevCollieRoot = "";
-            prevCollieHasEntry = false;
+            prevCollieInfo = null;
           }
           if (at) lastAt = at;
           const pinned = !!(e.id && pinIds.has(e.id));
@@ -7674,20 +7719,36 @@
           const showEntry = !!(eKey && threadInfo.showEntryOn.has(eKey));
           const teRoot = showEntry ? (threadInfo.msgToRoot.get(eKey) || "") : "";
           const teCount = teRoot ? (threadInfo.threads.get(teRoot)?.replyCount || 0) : 0;
-          const hasNewQuote = e.role === "collie" && !!(e.re && (!e.re.entry || e.re.entry !== lastCollie));
-          const sameCollieTopic = !!(eRoot && prevCollieRoot && eRoot === prevCollieRoot);
-          const cont = e.role === "collie" && prev === "collie" && !prevCollieHasEntry && !(hasNewQuote && !sameCollieTopic);
+          const qi = (e.role === "user" || e.role === "collie") ? analyzeQuote(e, ei) : null;
+          const hasDecisionCard = e.role === "collie" &&
+            ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
+          const curCollieInfo = e.role === "collie" ? {
+            role: "collie",
+            key: eKey,
+            at,
+            re: e.re || null,
+            hasDecisionCard,
+            quoteVisible: !!qi,
+          } : null;
+          const boundary = e.role === "collie"
+            ? collieGroupBoundary(prevCollieInfo, curCollieInfo)
+            : { join: false, reason: "not-collie" };
+          const cont = e.role === "collie" && prev === "collie" && boundary.join;
           prev = e.role;
           if (e.role === "collie") {
-            prevCollieRoot = eRoot;
-            prevCollieHasEntry = !!(teRoot && teCount > 0);
+            prevCollieInfo = {
+              role: "collie",
+              key: eKey,
+              at,
+              re: e.re || null,
+              hasDecisionCard,
+              hasThreadEntry: !!(teRoot && teCount > 0),
+            };
           } else {
-            prevCollieRoot = "";
-            prevCollieHasEntry = false;
+            prevCollieInfo = null;
           }
 
           if (e.role === "user") {
-            const qi = analyzeQuote(e, ei);
             const qSig = qi ? qi.sig : "";
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
@@ -7727,10 +7788,8 @@
             });
             lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++;
           } else if (e.role === "collie") {
-            const qi = analyzeQuote(e, ei);
             const qSig = qi ? qi.sig : "";
-            const hasOptsField = (Array.isArray(e.options) && e.options.length > 0) || !!e.check;
-            const optsHtml = hasOptsField ? replyOptsMarkup(e, ei, allEntries, pendIds) : "";
+            const optsHtml = hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds) : "";
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsHtml = renderEntryArtifacts(e, "");
             const claps = effectiveClaps(e.id, e);

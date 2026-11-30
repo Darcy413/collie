@@ -1896,8 +1896,26 @@ html.is-idle .working-row .wk-t {
 .avatar { width: var(--say-av, 26px); height: var(--say-av, 26px); border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; background: var(--bg); margin-top: 2px; }
 .avatar img { display: block; width: 20px; height: 20px; }
 
-.thread > .say.cont { margin-top: calc(10px - var(--thread-gap)); }
+/* Same-run Collie supplements stay grouped (empty quiet avatar rail), but the
+   boundary is deliberately airier than an in-message paragraph (~1em) and gets
+   an extremely restrained hairline aligned to the message column. The margin
+   formula cancels the flex --thread-gap so the effective rhythm is 22px on
+   desktop (gap 28 + margin -6) and on phones (gap 22 + margin 0); the line
+   sits at the midpoint of that rhythm. Split boundaries drop .cont entirely
+   and keep the full 28/22px turn gap plus the restored avatar. The hairline
+   uses ::after because ::before is reserved for the in-active-thread cue. */
+.thread > .say.cont { margin-top: calc(22px - var(--thread-gap)); }
 .say.cont .avatar { border-color: transparent; background: none; }
+#v-collie .thread > .say.cont::after {
+  content: "";
+  position: absolute;
+  top: -11px;
+  left: calc(var(--say-av, 26px) + var(--say-gap, 12px));
+  right: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--line-2) 60%, var(--bg));
+  pointer-events: none;
+}
 
 /* system events in the super-agent conversation: one quiet row each,
    lined up with the messages (dot under the avatar column) */
