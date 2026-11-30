@@ -33464,9 +33464,26 @@
   // Images a Collie message points at (a screenshot a worker took) show
   // under it, so you need not open each one.
   const IMG_PATH = /(?:^|[\s(（`"'：:，、,;；>])((?:~|\/)[^\s`"'()（）<>，、,;；]*\.(?:png|jpe?g|gif|webp|svg))(?=$|[\s)）`"'，。、,;；!?！？])/gim;
+  // Segment-depth guard for automatic path extraction (#t16517/#t16518): a
+  // single-segment leading-slash token such as /icon.svg, /logo.png or
+  // /app.js is a root-relative WEB route (the embedded web app serves
+  // /icon.svg etc.), not a local disk file. A real absolute filesystem path
+  // has at least one directory segment (/tmp/a.png, /home/u/x.png,
+  // /data00/...); "~/name.ext" is home-relative and stays a local reference.
+  // Without this guard the auto gallery requested /api/file?path=/icon.svg,
+  // got 404 and left a broken "图片读不到" card under the message.
+  function isLocalDiskPathToken(p) {
+    const s = String(p || "").trim();
+    if (!s) return false;
+    if (s.charAt(0) === "~") return true;
+    if (s.charAt(0) === "/") return s.slice(1).includes("/");
+    return false;
+  }
   function extractImagePaths(t) {
     const clean = stripFencedBlocks(String(t || ""), " ").replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ");
-    return [...new Set([...clean.matchAll(IMG_PATH)].map((m) => m[1]))].slice(0, 24);
+    return [...new Set([...clean.matchAll(IMG_PATH)].map((m) => m[1]))]
+      .filter(isLocalDiskPathToken)
+      .slice(0, 24);
   }
   function imagesIn(t) {
     const ps = extractImagePaths(t);
