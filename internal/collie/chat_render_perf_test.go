@@ -124,12 +124,10 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// and the #t16637 inline boot watchdog: the five assets measure
 	// 564 KB gzipped. The cap still rejects any accidental vendor/eager
 	// asset regression. It was raised again from 580 KB with the #t17167
-	// minimal "Always notify" switch (one shared-style toggle row, its
-	// click/persist handler and autosave passthrough in app.js; the five
-	// bilingual keys live in i18n.js, which is not among these five assets):
-	// the five assets measure ~580.1 KB gzipped (the previous baseline was
-	// already within ~50 bytes of the 580 KB cap).
-	const maxBudgetBytes = 582 * 1024
+	// minimal "Always notify" switch (~580.1 KB gzipped), and to 600 KB
+	// with the #t17107 unified local engine plugin & command-override UI
+	// (~585 KB gzipped across the five assets).
+	const maxBudgetBytes = 600 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
 	}

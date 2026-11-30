@@ -127,10 +127,68 @@
     pi: '<svg viewBox="0 0 32 32"><path d="M7 10h18M12 10v13.5c0 1.4-.6 2.5-2 2.5M20 10v12.5c0 2 1 3.5 2.8 3.5.7 0 1.4-.2 2-.6"/></svg>',
     omp: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="11.5"/><path d="M10.5 12.5h11M13.5 12.5v7.5c0 1-.4 1.6-1.2 1.8M18.5 12.5v7c0 1.2.6 2 1.8 2"/></svg>',
     agent: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10"/><path d="M12 15h.01M20 15h.01M12 20c2.4 1.8 5.6 1.8 8 0"/></svg>',
+    plugin: '<svg viewBox="0 0 32 32"><path d="M12 6v6M20 6v6M8 12h16v3a8 8 0 0 1-16 0v-3zM16 23v4"/></svg>',
+    code: '<svg viewBox="0 0 32 32"><path d="M11 10l-6 6 6 6M21 10l6 6-6 6M18 7l-4 18"/></svg>',
+    spark: '<svg viewBox="0 0 32 32"><path d="M16 4l2.8 8.2L27 15l-8.2 2.8L16 26l-2.8-8.2L5 15l8.2-2.8z"/></svg>',
     shell: '<svg viewBox="0 0 32 32"><rect x="4" y="6" width="24" height="20" rx="3"/><path d="M9 13l4 3-4 3M15 20h7"/></svg>',
     collie: '<img src="icon.svg" alt="" style="width:20px;height:20px">',
   };
   const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity", doubao: "doubao", cursor: "cursor", pi: "pi", omp: "omp", "oh-my-pi": "omp" };
+  const pluginCatalogByMachine = new Map();
+  const pluginById = new Map();
+  const pluginInFlight = new Map();
+  function pluginGlyph(p) {
+    const ic = String(p?.icon || "").toLowerCase();
+    if (ic === "code") return GLYPHS.code;
+    if (ic === "terminal" || ic === "shell") return GLYPHS.shell;
+    if (ic === "spark") return GLYPHS.spark;
+    if (ic === "bot" || ic === "agent") return GLYPHS.agent;
+    return GLYPHS.plugin;
+  }
+  function pluginGlyphKey(p) {
+    const ic = String(p?.icon || "").toLowerCase();
+    if (ic === "code" || ic === "spark" || ic === "shell") return ic;
+    if (ic === "terminal") return "shell";
+    if (ic === "bot" || ic === "agent") return "agent";
+    return "plugin";
+  }
+  function standalonePluginsFor(machine = "") {
+    const rec = pluginCatalogByMachine.get(machine || "");
+    if (!rec || !Array.isArray(rec.plugins)) return [];
+    return rec.plugins.filter((p) => p && p.id && !p.builtin_override);
+  }
+  function builtinFileOverrideFor(canonKind, machine = "") {
+    const rec = pluginCatalogByMachine.get(machine || "");
+    if (!rec || !Array.isArray(rec.plugins)) return null;
+    return rec.plugins.find((p) => p && p.builtin_override && p.id === canonKind) || null;
+  }
+  function pluginLabelOf(kind) {
+    const p = pluginById.get(kind);
+    return (p && p.label) || KIND_LABEL[kind] || kind || "";
+  }
+  async function loadAgentPlugins(machine = "", force = false) {
+    const key = machine || "";
+    const cached = pluginCatalogByMachine.get(key);
+    if (!force && cached && Date.now() - cached.at < 30000) return cached;
+    if (!force && pluginInFlight.has(key)) return pluginInFlight.get(key);
+    const q = key ? "?" + new URLSearchParams({ machine: key }) : "";
+    const req = api("/api/agent-plugins" + q).then((data) => {
+      const rec = {
+        dir: (data && data.dir) || "~/.collie/agents",
+        plugins: Array.isArray(data?.plugins) ? data.plugins : [],
+        errors: Array.isArray(data?.errors) ? data.errors : [],
+        at: Date.now(),
+      };
+      pluginCatalogByMachine.set(key, rec);
+      for (const p of rec.plugins) {
+        if (p && p.id && !p.builtin_override) pluginById.set(p.id, p);
+      }
+      return rec;
+    }).catch(() => cached || { dir: "~/.collie/agents", plugins: [], errors: [], at: 0 })
+      .finally(() => { pluginInFlight.delete(key); });
+    pluginInFlight.set(key, req);
+    return req;
+  }
   const STATUS_ZH = {
     idle: "空闲", working: "工作中", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
     asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败",
@@ -154,7 +212,7 @@
   });
   const collieStatus = (s) => (Object.prototype.hasOwnProperty.call(COLLIE_STATUS_ZH, s) ? tx("collie.st." + s, COLLIE_STATUS_ZH[s]) : tx("collie.st.idle", "空闲"));
   const collieDot = (s) => (s === "done" || s === "unknown" ? "idle" : s === "dreaming" ? "starting" : s || "asleep");
-  const glyph = (v) => v.name === ROUTER ? GLYPHS.collie : !v.is_agent ? GLYPHS.shell : (GLYPHS[v.kind] || GLYPHS.agent);
+  const glyph = (v) => v.name === ROUTER ? GLYPHS.collie : !v.is_agent ? GLYPHS.shell : (GLYPHS[v.kind] || (pluginById.has(v.kind) ? pluginGlyph(pluginById.get(v.kind)) : GLYPHS.agent));
 
   // ───────────────────────────── api
   // A page left open keeps its old code after the hub is updated: when the
@@ -2633,7 +2691,12 @@
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
   // nothing, so until there's a title use the folder it works in.
-  const autoName = (n) => /^(claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi)-\d+$/.test(n || "");
+  const autoName = (n) => {
+    const s = n || "";
+    if (/^(claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi)-\d+$/.test(s)) return true;
+    const m = /^([a-z0-9][a-z0-9_-]*)-\d+$/.exec(s);
+    return !!(m && pluginById.has(m[1]));
+  };
   const base = (p) => (p || "").replace(/\/+$/, "").split("/").pop() || "~";
   const cleanLabel = (s) => (typeof s === "string" ? s.replace(/\s+/g, " ").trim() : "");
   const workerLabelOf = (w) => cleanLabel(w?.label);
@@ -4163,7 +4226,7 @@
         : warn
           ? tx("collie.head.nudge", "临近交接")
           : headSt.human;
-    const engine = AGENT_LABEL[kindKey] || AGENT_LABEL[r.kind] || KIND_LABEL[r.kind] || r.kind || "claude";
+    const engine = AGENT_LABEL[kindKey] || AGENT_LABEL[r.kind] || pluginById.get(r.kind)?.label || KIND_LABEL[r.kind] || r.kind || "claude";
     const rotate = Number(r.rotate_at) || 0;
 
     // Estimate the badge's intrinsic outer width (locale-aware: CJK and
@@ -10805,7 +10868,7 @@
     const ms = (state.machines || []).filter((m) => !m.hub);
     const defMachineObj = ms.find((m) => m.id === d.machine);
     const defMachineName = defMachineObj ? machineDisplay(defMachineObj) : (d.machine || tx("common.localMachine", "本机"));
-    const defKindLabel = KIND_LABEL[d.kind] || d.kind || "Claude";
+    const defKindLabel = pluginLabelOf(d.kind) || "Claude";
     const defModelShort = d.model ? d.model.split("/").pop() : tx("common.defaultModel", "默认模型");
     const defParts = [ms.length > 1 ? defMachineName : "", defKindLabel, defModelShort].filter(Boolean);
     const fallbackDesc = tx("collie.dispatchFallbackTip", "按记忆偏好优先，未命中时兜底：{parts}（点击可临时指定本次派活目标）", { parts: defParts.join(" · ") });
@@ -10817,7 +10880,7 @@
     } else if (ov.any) {
       const chosen = [];
       if (ov.machineChanged && lastTargetEffState.machineName) chosen.push(lastTargetEffState.machineName);
-      if (ov.kindChanged || ov.modelChanged || ov.effortChanged) chosen.push(KIND_LABEL[ov.t.kind] || ov.t.kind);
+      if (ov.kindChanged || ov.modelChanged || ov.effortChanged) chosen.push(pluginLabelOf(ov.t.kind));
       if (ov.modelChanged && lastTargetEffState.modelLabel) chosen.push(lastTargetEffState.modelLabel);
       if (ov.effortChanged && ov.eff) chosen.push(tx("effort.colonPrefix", "思考:{v}", { v: EFFORT_LABEL[ov.eff] || ov.eff }));
       if (lbl) lbl.textContent = tx("collie.dispatchChosen", "本次 · {parts}", { parts: chosen.filter(Boolean).join(" · ") || tx("collie.dispatchSpecified", "已指定") });
@@ -10962,6 +11025,16 @@
     // computer at its default, not unset.
     const t = targetNow();
     const ms = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true }]).filter((m) => !m.hub && (m.local ? state.ok !== false : m.online || m.id === t.machine));
+    // Kick off non-blocking plugin catalog load for the chosen machine if not yet cached.
+    if (!pluginCatalogByMachine.has(t.machine || "")) {
+      loadAgentPlugins(t.machine || "").then((rec) => {
+        if ((rec?.plugins || []).length && targetNow().machine === t.machine) {
+          _renderTargetSig = "";
+          renderTarget();
+        }
+      }).catch(() => {});
+    }
+    const targetPlugins = standalonePluginsFor(t.machine || "");
     // Custom alias is the option label; keep the raw hostname as the
     // secondary distinction (plus hub/OS and the default marker).
     const mPickSub = (m) => {
@@ -10973,7 +11046,8 @@
       if (m.id === targetDefault.machine) parts.push(tx("collie.defaultSuffixDot", " · 默认").replace(/^[ ·]+/, ""));
       return parts.filter(Boolean).join(" · ");
     };
-    const sig = `${t.machine}|${t.kind}|${t.model ?? ""}|${t.effort ?? ""}|${targetDefault.machine}|${targetDefault.kind}|${targetDefault.model}|${targetDefault.effort}|${state.ok}|${ms.map((m) => `${m.id}:${m.name}:${m.alias || ""}:${m.online}:${(m.agents || []).join(",")}`).join(";")}`;
+    const pSig = targetPlugins.map((p) => `${p.id}:${p.label}:${p.installed ? 1 : 0}`).join(",");
+    const sig = `${t.machine}|${t.kind}|${t.model ?? ""}|${t.effort ?? ""}|${targetDefault.machine}|${targetDefault.kind}|${targetDefault.model}|${targetDefault.effort}|${state.ok}|${pSig}|${ms.map((m) => `${m.id}:${m.name}:${m.alias || ""}:${m.online}:${(m.agents || []).join(",")}`).join(";")}`;
     if (!fresh && sig === _renderTargetSig) {
       updateDispatchBar();
       return;
@@ -10984,11 +11058,17 @@
     fill(mSel, ms.map((m) => `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"
       data-sub="${esc(mPickSub(m))}" ${m.id === t.machine ? "selected" : ""}>${esc(machineDisplay(m))}</option>`).join(""));
     const have = ms.find((m) => m.id === t.machine)?.agents;
-    fill(kSel, [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["doubao", "Doubao"], ["cursor", "Cursor"], ["pi", "Pi"], ["omp", "Oh My Pi"]].map(([k, l]) => {
+    const builtinOpts = [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["doubao", "Doubao"], ["cursor", "Cursor"], ["pi", "Pi"], ["omp", "Oh My Pi"]].map(([k, l]) => {
       const missing = Array.isArray(have) && !have.includes(k);
       const sub = [missing ? tx("collie.notInstalledHere", "这台电脑没装") : "", k === targetDefault.kind ? tx("common.default", "默认") : ""].filter(Boolean).join(" · ");
       return `<option value="${k}" data-glyph="${k}" data-short="${KIND_LABEL[k]}" ${sub ? `data-sub="${sub}"` : ""} ${missing && k !== t.kind ? "disabled" : ""} ${k === t.kind ? "selected" : ""}>${l}</option>`;
-    }).join(""));
+    });
+    const pluginOpts = targetPlugins.map((p) => {
+      const missing = !p.installed;
+      const sub = [missing ? tx("collie.notInstalledHere", "这台电脑没装") : String(p.protocol || "acp").toUpperCase(), p.id === targetDefault.kind ? tx("common.default", "默认") : ""].filter(Boolean).join(" · ");
+      return `<option value="${esc(p.id)}" data-glyph="${esc(pluginGlyphKey(p))}" data-short="${esc(p.label || p.id)}" ${sub ? `data-sub="${esc(sub)}"` : ""} ${missing && p.id !== t.kind ? "disabled" : ""} ${p.id === t.kind ? "selected" : ""}>${esc(p.label || p.id)}</option>`;
+    });
+    fill(kSel, builtinOpts.concat(pluginOpts).join(""));
     mSel.value = t.machine; kSel.value = t.kind;
     mSel.hidden = ms.length < 2;
     syncPick(mSel); syncPick(kSel);
@@ -12551,12 +12631,20 @@
           $("#int-adv-webhook").value = draftWebhook;
         }
       } else {
-        const r = await api("/api/super/settings", { etagKey: "settings" });
+        const [r] = await Promise.all([
+          api("/api/super/settings", { etagKey: "settings" }),
+          loadAgentPlugins("", true),
+        ]);
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
         const nextSet = r?._notModified ? autoCache.settings?.data : r;
         if (!nextSet) return;
+        const wm = nextSet.settings?.worker_machine || "";
+        if (wm) await loadAgentPlugins(wm, true);
+        if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
         autoCache.settings = { data: nextSet };
-        const sig = JSON.stringify(nextSet);
+        const pRec = pluginCatalogByMachine.get("") || { plugins: [], errors: [] };
+        const wRec = wm ? (pluginCatalogByMachine.get(wm) || { plugins: [] }) : pRec;
+        const sig = JSON.stringify({ s: nextSet, p: pRec.plugins, e: pRec.errors, wp: wRec.plugins });
         if (sig !== body._settingsSig || body._renderedTab !== "settings" || !body._tabRendered) {
           applyAutoBodyMode(body, "settings");
           body._settingsSig = sig;
@@ -18797,6 +18885,137 @@
       form._autoSave?.flush();
     };
   }
+  const ENGINE_OVERRIDE_ROWS = [
+    ["claude", "Claude Code", "claude"],
+    ["codex", "Codex", "codex"],
+    ["agy", "Antigravity", "agy"],
+  ];
+  const ENGINE_CMD_TOKEN_RE = /^[A-Za-z0-9._/~+@:-]{1,240}$/;
+  const ENGINE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+  function formatOverrideEnvLines(env) {
+    if (!env || typeof env !== "object") return "";
+    return Object.keys(env).sort().map((k) => `${k}=${env[k] ?? ""}`).join("\n");
+  }
+  function parseOverrideEnvLines(raw) {
+    const out = {};
+    const lines = String(raw || "").split(/\r?\n/);
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t || t.startsWith("#")) continue;
+      const idx = t.indexOf("=");
+      if (idx <= 0) return { env: null, error: tx("set.engineOverrideEnvErr", "环境变量请按每行 KEY=VALUE 填写") };
+      const k = t.slice(0, idx).trim();
+      const v = t.slice(idx + 1);
+      if (!ENGINE_ENV_KEY_RE.test(k)) {
+        return { env: null, error: tx("set.engineOverrideEnvKeyErr", "环境变量名不合法：{key}", { key: k }) };
+      }
+      out[k] = v;
+    }
+    return { env: Object.keys(out).length ? out : undefined, error: "" };
+  }
+  function validateOverrideCommandInput(raw) {
+    const cmd = String(raw || "").trim();
+    if (!cmd) return "";
+    if (!ENGINE_CMD_TOKEN_RE.test(cmd)) {
+      return tx("set.engineOverrideCmdErr", "命令需为单个可执行名或路径（不含空格或 shell 特殊符号），固定参数请填在下方参数栏");
+    }
+    return "";
+  }
+  function syncOverrideFieldError(el, errMsg) {
+    if (!el) return;
+    const errId = el.dataset?.error || "";
+    const errEl = errId ? document.getElementById(errId) : null;
+    const ids = (el.getAttribute("aria-describedby") || "").split(/\s+/).filter((id) => id && id !== errId);
+    if (errMsg) {
+      el.setAttribute("aria-invalid", "true");
+      if (errId) ids.push(errId);
+      if (errEl) { errEl.textContent = errMsg; errEl.hidden = false; }
+    } else {
+      el.setAttribute("aria-invalid", "false");
+      if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
+    }
+    if (ids.length) el.setAttribute("aria-describedby", ids.join(" "));
+    else el.removeAttribute("aria-describedby");
+  }
+  function readEngineOverridesFromForm(form, fallback) {
+    let hasAnyControl = false;
+    for (const [k] of ENGINE_OVERRIDE_ROWS) {
+      if (form && form["engine_override_cmd_" + k]) { hasAnyControl = true; break; }
+    }
+    if (!hasAnyControl) return { value: fallback, valid: true };
+    const out = {};
+    // Preserve overrides for non-UI built-in kinds (e.g. set via API) cleanly.
+    const uiKeys = new Set(ENGINE_OVERRIDE_ROWS.map(([k]) => k));
+    if (fallback && typeof fallback === "object") {
+      for (const [k, v] of Object.entries(fallback)) {
+        if (!uiKeys.has(k) && v && v.command) out[k] = v;
+      }
+    }
+    let valid = true;
+    for (const [k] of ENGINE_OVERRIDE_ROWS) {
+      const cmdEl = form["engine_override_cmd_" + k];
+      const argsEl = form["engine_override_args_" + k];
+      const envEl = form["engine_override_env_" + k];
+      const detEl = form["engine_override_detect_" + k];
+      const cmd = String(cmdEl?.value || "").trim();
+      const args = String(argsEl?.value || "").split(/\s+/).filter(Boolean);
+      const envParsed = parseOverrideEnvLines(envEl?.value || "");
+      const detectAs = String(detEl?.value || "").trim();
+      if (!cmd && !args.length && !envParsed.env && !envParsed.error) continue;
+      if (!cmd) {
+        valid = false;
+        continue;
+      }
+      if (validateOverrideCommandInput(cmd)) {
+        valid = false;
+        continue;
+      }
+      if (envParsed.error) {
+        valid = false;
+        continue;
+      }
+      const entry = { command: cmd };
+      if (args.length) entry.args = args;
+      if (envParsed.env) entry.env = envParsed.env;
+      if (detectAs) entry.detect_as = detectAs;
+      out[k] = entry;
+    }
+    return { value: Object.keys(out).length ? out : undefined, valid };
+  }
+  function localPluginsListHTML() {
+    const rec = pluginCatalogByMachine.get("") || { dir: "~/.collie/agents", plugins: [], errors: [] };
+    const plugins = Array.isArray(rec.plugins) ? rec.plugins : [];
+    const errs = Array.isArray(rec.errors) ? rec.errors : [];
+    const rowsHtml = plugins.length
+      ? `<ul class="eng-plugin-list">${plugins.map((p) => {
+        const proto = String(p.protocol || "acp").toUpperCase();
+        const roleTag = p.builtin_override ? tx("set.enginePluginOverrideTag", "命令覆盖") : proto;
+        const metaParts = [p.command];
+        if (p.default_model) metaParts.push(p.default_model);
+        if (p.source_file) metaParts.push(p.source_file);
+        const statusTitle = p.installed
+          ? tx("set.enginePluginReady", "已就绪：{bin}", { bin: p.resolved_bin || p.command })
+          : tx("set.enginePluginMissing", "未找到命令：{cmd}", { cmd: p.command });
+        return `<li class="eng-plugin-row${p.installed ? "" : " is-missing"}">
+          <span class="dot sm ${p.installed ? "online" : "offline"}" title="${esc(statusTitle)}" aria-hidden="true"></span>
+          <div class="eng-plugin-copy">
+            <div class="eng-plugin-head">
+              <span class="eng-plugin-name">${esc(p.label || p.id)}</span>
+              <code class="eng-plugin-id">${esc(p.id)}</code>
+              <span class="eng-plugin-tag">${esc(roleTag)}</span>
+            </div>
+            <small class="eng-plugin-meta mono">${esc(metaParts.filter(Boolean).join(" · "))}</small>
+          </div>
+          <span class="eng-plugin-state">${esc(p.installed ? tx("set.enginePluginStatusOk", "可用") : tx("set.enginePluginStatusMissing", "未找到命令"))}</span>
+        </li>`;
+      }).join("")}</ul>`
+      : `<p class="eng-plugin-empty">${tx("set.enginePluginEmptyHtml", "将 <code>*.json</code> 放入 <code>{dir}</code> 即可接入本地 ACP / TUI 引擎。", { dir: esc(rec.dir || "~/.collie/agents") })}</p>`;
+    const errHtml = errs.length
+      ? `<div class="eng-plugin-errs" role="alert">${errs.map((e) => `<div><code>${esc(e.file)}</code>：${esc(e.error)}</div>`).join("")}</div>`
+      : "";
+    return rowsHtml + errHtml;
+  }
+
   let latestSettingsBase = null;
   function createSettingsAutoSaver(form, initial) {
     let base = { ...(initial || {}) };
@@ -18841,49 +19060,56 @@
       const n = Number(raw);
       return Number.isFinite(n) && n >= minVal ? n : fallback;
     };
-    const collect = () => ({
-      ...base,
-      router_kind: form.router_kind.value,
-      router_args: form.router_args.value.split(/\s+/).filter(Boolean),
-      router_model: readModel(form.router_model, base.router_model),
-      router_effort: readEffort(form.router_effort, base.router_effort),
-      worker_kind: form.worker_kind.value,
-      worker_cwd: form.worker_cwd.value.trim() || "~",
-      worker_model: readModel(form.worker_model, base.worker_model),
-      worker_effort: readEffort(form.worker_effort, base.worker_effort),
-      worker_machine: form.worker_machine ? form.worker_machine.value : (base.worker_machine || ""),
-      reply_chars: readNum(form.reply_chars, base.reply_chars || 200, 40),
-      stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
-      rotate_pct: Number(form.rotate_pct.value),
-      dream_at: form.dream_at.value,
-      morning_brief: {
-        enabled: !!form.morning_brief_enabled?.checked,
-        at: form.morning_brief_at?.value || base.morning_brief?.at || "09:00",
-      },
-      weekly_review: {
-        enabled: !!form.weekly_review_enabled?.checked,
-        day: form.weekly_review_day?.value || base.weekly_review?.day || "mon",
-        at: form.weekly_review_at?.value || base.weekly_review?.at || "09:00",
-      },
-      stale_follow: {
-        enabled: !!form.stale_follow_enabled?.checked,
-        at: form.stale_follow_at?.value || base.stale_follow?.at || "17:30",
-      },
-      // notify_lark / notify_webhook / always_notify now live only in
-      // Automation → Integrations → advanced section; the settings form no
-      // longer renders those controls. The settings POST replaces the whole
-      // Settings struct, so pass the persisted values through from base.
-      notify_lark: !!base.notify_lark,
-      notify_webhook: String(base.notify_webhook || ""),
-      always_notify: !!base.always_notify,
-      notify_level: form.notify_level.value,
-      paused: form.paused.checked,
-      ask_permissions: !form.bypass.checked,
-    });
+    const collect = () => {
+      const ovRes = readEngineOverridesFromForm(form, base.engine_overrides);
+      const out = {
+        ...base,
+        router_kind: form.router_kind.value,
+        router_args: form.router_args.value.split(/\s+/).filter(Boolean),
+        router_model: readModel(form.router_model, base.router_model),
+        router_effort: readEffort(form.router_effort, base.router_effort),
+        worker_kind: form.worker_kind.value,
+        worker_cwd: form.worker_cwd.value.trim() || "~",
+        worker_model: readModel(form.worker_model, base.worker_model),
+        worker_effort: readEffort(form.worker_effort, base.worker_effort),
+        worker_machine: form.worker_machine ? form.worker_machine.value : (base.worker_machine || ""),
+        reply_chars: readNum(form.reply_chars, base.reply_chars || 200, 40),
+        stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
+        rotate_pct: Number(form.rotate_pct.value),
+        dream_at: form.dream_at.value,
+        morning_brief: {
+          enabled: !!form.morning_brief_enabled?.checked,
+          at: form.morning_brief_at?.value || base.morning_brief?.at || "09:00",
+        },
+        weekly_review: {
+          enabled: !!form.weekly_review_enabled?.checked,
+          day: form.weekly_review_day?.value || base.weekly_review?.day || "mon",
+          at: form.weekly_review_at?.value || base.weekly_review?.at || "09:00",
+        },
+        stale_follow: {
+          enabled: !!form.stale_follow_enabled?.checked,
+          at: form.stale_follow_at?.value || base.stale_follow?.at || "17:30",
+        },
+        // notify_lark / notify_webhook / always_notify now live only in
+        // Automation → Integrations → advanced section; the settings form no
+        // longer renders those controls. The settings POST replaces the whole
+        // Settings struct, so pass the persisted values through from base.
+        notify_lark: !!base.notify_lark,
+        notify_webhook: String(base.notify_webhook || ""),
+        always_notify: !!base.always_notify,
+        notify_level: form.notify_level.value,
+        paused: form.paused.checked,
+        ask_permissions: !form.bypass.checked,
+      };
+      if (ovRes.value) out.engine_overrides = ovRes.value;
+      else delete out.engine_overrides;
+      return out;
+    };
     let lastSent = JSON.stringify(collect());
 
     async function run() {
       if (!form.isConnected) return;
+      if (!readEngineOverridesFromForm(form, base.engine_overrides).valid) return;
       const payload = collect();
       const sig = JSON.stringify(payload);
       if (sig === lastSent) return;
@@ -18892,8 +19118,12 @@
       setStatus("saving", tx("common.saving", "保存中…"));
       try {
         const res = await api("/api/super/settings", { body: { settings: payload } });
-        if (res?.settings) base = { ...base, ...res.settings };
+        if (res?.settings) {
+          base = { ...base, ...res.settings };
+          if (!res.settings.engine_overrides) delete base.engine_overrides;
+        }
         lastSent = sig;
+        chpEnginesLoaded = false;
         renderTarget(true);
         setStatus("saved", tx("common.savedCheck", "✓ 已保存"));
         // Refresh router.pending immediately so the amber restart bar reflects changes right away.
@@ -18954,6 +19184,13 @@
         form.worker_cwd.value = "~";
       }
       prevWorkerMachine = nextMachine;
+      loadAgentPlugins(nextMachine).then(() => {
+        if (!form.isConnected || !form.worker_kind) return;
+        const curKind = form.worker_kind.value;
+        form.worker_kind.innerHTML = settingsWorkerKindOptsHTML(curKind, nextMachine);
+        if (![...form.worker_kind.options].some((o) => o.value === curKind)) form.worker_kind.value = "claude";
+        syncPick(form.worker_kind);
+      }).catch(() => {});
       fillModels(form, "worker");
       dirCtrl?.refresh();
       saver.flush();
@@ -19004,6 +19241,72 @@
       });
     }
     form.worker_cwd.addEventListener("change", () => saver.flush());
+
+    // Built-in engine command overrides: validate on blur, clear errors on input, auto-save when valid.
+    for (const [k] of ENGINE_OVERRIDE_ROWS) {
+      const cmdEl = form["engine_override_cmd_" + k];
+      const argsEl = form["engine_override_args_" + k];
+      const envEl = form["engine_override_env_" + k];
+      const detEl = form["engine_override_detect_" + k];
+      const validateRow = (announce) => {
+        const cmdVal = String(cmdEl?.value || "").trim();
+        const hasExtra = !!(String(argsEl?.value || "").trim() || String(envEl?.value || "").trim());
+        let cmdErr = validateOverrideCommandInput(cmdVal);
+        if (!cmdErr && !cmdVal && hasExtra) {
+          cmdErr = tx("set.engineOverrideCmdRequired", "配置参数或环境变量时请先填写启动命令");
+        }
+        const envErr = parseOverrideEnvLines(envEl?.value || "").error;
+        if (announce || !cmdErr) syncOverrideFieldError(cmdEl, cmdErr);
+        if (announce || !envErr) syncOverrideFieldError(envEl, envErr);
+        return !cmdErr && !envErr;
+      };
+      for (const el of [cmdEl, argsEl, envEl, detEl]) {
+        if (!el) continue;
+        el.addEventListener("input", () => {
+          if (validateRow(false)) saver.schedule(600);
+        });
+        el.addEventListener("blur", () => {
+          if (validateRow(true)) saver.flush();
+        });
+        if (el.tagName === "INPUT") {
+          const elIme = trackIME(el);
+          el.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              if (isIMEComposing(e, elIme)) return;
+              if (isPostCompositionSafariEnter(e, elIme)) { e.preventDefault(); return; }
+              e.preventDefault();
+              if (validateRow(true)) saver.flush();
+            }
+          });
+        }
+      }
+    }
+    form.querySelector('[data-act="plugins-reload"]')?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await loadAgentPlugins("", true);
+        chpEnginesLoaded = false;
+        const box = form.querySelector("#eng-plugins-box");
+        if (box) box.innerHTML = localPluginsListHTML();
+        if (form.router_kind) {
+          const cur = form.router_kind.value;
+          form.router_kind.innerHTML = settingsRouterKindOptsHTML(cur);
+          syncPick(form.router_kind);
+        }
+        if (form.worker_kind) {
+          const cur = form.worker_kind.value;
+          const wm = form.worker_machine?.value || "";
+          if (wm) await loadAgentPlugins(wm, true);
+          form.worker_kind.innerHTML = settingsWorkerKindOptsHTML(cur, wm);
+          syncPick(form.worker_kind);
+        }
+        renderTarget(true);
+        toast(tx("set.enginePluginReloaded", "已刷新本地引擎列表"));
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
 
   const ROUTINE_DAYS = [
@@ -19054,14 +19357,98 @@
         </div>`;
   }
 
+  function settingsRouterKindOptsHTML(v) {
+    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]];
+    const plugins = standalonePluginsFor("").filter((p) => p.installed || p.id === v);
+    const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`);
+    for (const p of plugins) {
+      out.push(`<option value="${esc(p.id)}" data-glyph="${esc(pluginGlyphKey(p))}" ${v === p.id ? "selected" : ""}>${esc(p.label || p.id)}</option>`);
+    }
+    return out.join("");
+  }
+  function settingsWorkerKindOptsHTML(v, machine = "") {
+    const cur = v === "oh-my-pi" ? "omp" : v;
+    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
+    const plugins = standalonePluginsFor(machine || "");
+    const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${cur === k ? "selected" : ""}>${l}</option>`);
+    for (const p of plugins) {
+      out.push(`<option value="${esc(p.id)}" data-glyph="${esc(pluginGlyphKey(p))}" ${cur === p.id ? "selected" : ""}>${esc(p.label || p.id)}</option>`);
+    }
+    if (cur && !builtins.some(([k]) => k === cur) && !plugins.some((p) => p.id === cur)) {
+      out.push(`<option value="${esc(cur)}" data-glyph="plugin" selected>${esc(pluginLabelOf(cur))}</option>`);
+    }
+    return out.join("");
+  }
+  function engineOverridesSectionHTML(s) {
+    const ovMap = (s && s.engine_overrides && typeof s.engine_overrides === "object") ? s.engine_overrides : {};
+    const rows = ENGINE_OVERRIDE_ROWS.map(([k, label, defaultCmd]) => {
+      const ov = ovMap[k] || {};
+      const fileOv = builtinFileOverrideFor(k, "");
+      const cmdVal = ov.command || "";
+      const argsVal = Array.isArray(ov.args) ? ov.args.join(" ") : "";
+      const envVal = formatOverrideEnvLines(ov.env);
+      const detVal = ov.detect_as || "";
+      const hasAdv = !!(argsVal || envVal || detVal);
+      const badge = cmdVal
+        ? `<span class="eng-ov-badge is-custom">${esc(tx("set.engineOverrideCustomTag", "已覆盖"))}</span>`
+        : (fileOv ? `<span class="eng-ov-badge">${esc(tx("set.engineOverrideFileTag", "文件：{file}", { file: fileOv.source_file || (k + ".json") }))}</span>` : "");
+      const ph = fileOv
+        ? tx("set.engineOverrideFilePh", "当前由文件覆盖：{cmd}（输入可在此接管）", { cmd: fileOv.command })
+        : tx("set.engineOverrideCmdPh", "留空使用默认命令 {cmd}，如 my-{cmd}-launcher", { cmd: defaultCmd });
+      return `<div class="eng-ov-row">
+        <div class="eng-ov-main">
+          <div class="eng-ov-label-row">
+            <label for="eng-ov-cmd-${k}">${esc(label)}</label>
+            ${badge}
+          </div>
+          <input id="eng-ov-cmd-${k}" name="engine_override_cmd_${k}" type="text" class="mono" value="${esc(cmdVal)}" placeholder="${esc(ph)}" aria-invalid="false" data-error="eng-ov-err-${k}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+          <small id="eng-ov-err-${k}" class="eng-ov-err" hidden></small>
+        </div>
+        <details class="set-adv eng-ov-adv"${hasAdv ? " open" : ""}>
+          <summary>${esc(tx("set.engineOverrideAdv", "参数与环境变量"))}</summary>
+          <div class="eng-ov-adv-grid">
+            <label for="eng-ov-args-${k}">${esc(tx("set.engineOverrideArgs", "固定参数"))}
+              <input id="eng-ov-args-${k}" name="engine_override_args_${k}" type="text" class="mono" value="${esc(argsVal)}" placeholder="${esc(tx("set.engineOverrideArgsPh", "例如 --profile team"))}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </label>
+            <label for="eng-ov-detect-${k}">${esc(tx("set.engineOverrideDetect", "识别提示 (HERDR_AGENT)"))}
+              <input id="eng-ov-detect-${k}" name="engine_override_detect_${k}" type="text" class="mono" value="${esc(detVal)}" placeholder="${esc(tx("set.engineOverrideDetectPh", "默认 {kind}，填 none 关闭", { kind: k }))}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </label>
+            <label class="eng-ov-env-field" for="eng-ov-env-${k}">${esc(tx("set.engineOverrideEnv", "环境变量（每行 KEY=VALUE）"))}
+              <textarea id="eng-ov-env-${k}" name="engine_override_env_${k}" rows="2" class="mono" placeholder="API_GATEWAY_URL=https://gateway.example.com" aria-invalid="false" data-error="eng-ov-env-err-${k}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">${esc(envVal)}</textarea>
+              <small id="eng-ov-env-err-${k}" class="eng-ov-err" hidden></small>
+            </label>
+          </div>
+        </details>
+      </div>`;
+    }).join("");
+    const rec = pluginCatalogByMachine.get("") || { dir: "~/.collie/agents" };
+    return `<section class="card set-sec" data-engine-plugins-sec>
+        <header>
+          <div class="set-head-row">
+            <h4>${esc(tx("set.enginesTitle", "本地引擎与命令覆盖"))}</h4>
+            <button type="button" class="btn small set-restart-btn" data-act="plugins-reload">${esc(tx("set.enginePluginReload", "刷新"))}</button>
+          </div>
+          <p>${esc(tx("set.enginesDesc", "为内置引擎指定自定义启动命令或包装脚本，并查看本机已加载的外部插件引擎。"))}</p>
+        </header>
+        <div class="eng-subsec">
+          <div class="eng-subsec-title">${esc(tx("set.engineOverridesTitle", "内置引擎命令覆盖"))}</div>
+          <div class="eng-ov-list">${rows}</div>
+        </div>
+        <div class="eng-subsec eng-subsec-plugins">
+          <div class="eng-subsec-head">
+            <span class="eng-subsec-title">${esc(tx("set.enginePluginsTitle", "已加载的本地插件"))}</span>
+            <code class="eng-dir-pill">${esc(rec.dir || "~/.collie/agents")}</code>
+          </div>
+          <div id="eng-plugins-box">${localPluginsListHTML()}</div>
+        </div>
+      </section>`;
+  }
+
   function settingsHTML(r) {
     const s = r.settings;
     latestSettingsBase = s;
-    const routerKindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
-    const workerKindOpts = (v) => {
-      const cur = v === "oh-my-pi" ? "omp" : v;
-      return [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${cur === k ? "selected" : ""}>${l}</option>`).join("");
-    };
+    const routerKindOpts = (v) => settingsRouterKindOptsHTML(v);
+    const workerKindOpts = (v) => settingsWorkerKindOptsHTML(v, s.worker_machine || "");
     const modelPick = (who, kind, model, effort) => {
       const hideEff = kind === "cursor" || ((kind === "antigravity" || kind === "agy") && agyRejectsEffort(model)) || ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && PI_THINKING_SUFFIX_RE.test((model || "").trim()));
       const eff = hideEff ? "" : (effort || "");
@@ -19105,6 +19492,8 @@
           <label class="${many ? "span2" : "span3"}">${esc(tx("set.cwd", "目录"))}<input name="worker_cwd" class="mono" value="${esc(cwdDisp)}" placeholder="${esc(tx("set.cwdPh", "~ 或输入任意目录路径"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
         </div>
       </section>
+
+      ${engineOverridesSectionHTML(s)}
 
       <section class="card set-sec">
         <header><h4>${esc(tx("set.memSecTitle", "记忆与会话"))}</h4><p>${esc(tx("set.memSecDesc", "对话超限时自动交接新会话，夜间自动整理记忆，按需开启官方定时。"))}</p></header>
@@ -19892,14 +20281,15 @@
     }
   }
   const RESUME = { claude: (s) => ["--resume", s], codex: (s) => ["resume", s], agy: (s) => ["--conversation", s], doubao: (s) => ["--resume", s], cursor: (s) => ["--resume", s], pi: (s) => ["--resume", s], omp: (s) => ["--resume", s] };
+  const resumeArgsFor = (kind, session) => (RESUME[kind] ? RESUME[kind](session) : ["--resume", session]);
   async function continueHist(hid) {
     const h = hist.find((x) => x.id === hid);
-    if (!h || !RESUME[h.kind]) return;
+    if (!h || !h.kind || !h.session) return;
     const b = $("#x-takeover");
     b.disabled = true; b.textContent = tx("ext.opening", "正在打开…");
     try {
       const r = await api("/api/agents", { body: {
-        kind: h.kind, cwd: h.cwd, machine: h.machine || "", name: "", label: histName(h).slice(0, 40), args: RESUME[h.kind](h.session),
+        kind: h.kind, cwd: h.cwd, machine: h.machine || "", name: "", label: histName(h).slice(0, 40), args: resumeArgsFor(h.kind, h.session),
       } });
       if (r.warning) toast(r.warning);
       await api(`/api/history/${encodeURIComponent(h.id)}/delete`, { body: {} }).catch(() => {});
@@ -36949,22 +37339,82 @@
     }).join("");
     markKinds();
   }
+  let launchPluginsSeq = 0;
+  let launchKindUserPicked = false;
+  function renderLaunchPluginCards() {
+    const kindsBox = $("#kinds");
+    if (!kindsBox) return;
+    const prevChecked = $("input[name=kind]:checked")?.value || "";
+    kindsBox.querySelectorAll(".plugin-kind-card").forEach((el) => el.remove());
+    const shellCard = kindsBox.querySelector('input[name="kind"][value="shell"]')?.closest(".kind-card");
+    const plugins = standalonePluginsFor(pickMachine);
+    for (const p of plugins) {
+      const lbl = document.createElement("label");
+      lbl.className = "kind-card plugin-kind-card";
+      lbl.dataset.pluginKind = p.id;
+      const proto = String(p.protocol || "acp").toUpperCase();
+      lbl.title = p.installed
+        ? `${p.label || p.id} · ${proto} (${p.command})`
+        : tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: p.label || p.id });
+      lbl.innerHTML = `<input type="radio" name="kind" value="${esc(p.id)}"${prevChecked === p.id ? " checked" : ""}>${pluginGlyph(p)}<b>${esc(p.label || p.id)}</b><small data-cmd="${esc(p.id)}">${esc(p.id)}</small>`;
+      if (shellCard) kindsBox.insertBefore(lbl, shellCard);
+      else kindsBox.appendChild(lbl);
+    }
+    markKinds();
+  }
+  async function refreshLaunchPlugins(machine) {
+    const seq = ++launchPluginsSeq;
+    await loadAgentPlugins(machine || "", true);
+    if (seq !== launchPluginsSeq || machine !== pickMachine) return;
+    renderLaunchPluginCards();
+    if (!launchKindUserPicked) {
+      const wanted = store.get("kind", "claude");
+      const radio = $$("input[name=kind]").find((r) => r.value === wanted);
+      if (radio && !radio.disabled) {
+        radio.checked = true;
+      }
+    }
+    markKinds();
+    suggestName();
+  }
   // Agents the chosen computer doesn't have can't be picked.
   function markKinds() {
     const have = (state.machines || []).find((m) => m.id === pickMachine)?.agents;
+    const plugins = standalonePluginsFor(pickMachine);
+    const pluginMap = new Map(plugins.map((p) => [p.id, p]));
+    const ovMap = (latestSettingsBase && latestSettingsBase.engine_overrides) || {};
     for (const r of $$("input[name=kind]")) {
       const k = r.value === "antigravity" ? "agy" : r.value;
       const card = r.closest(".kind-card"), small = card.querySelector("small");
       small.dataset.cmd ||= small.textContent;
-      const missing = Array.isArray(have) && k in AGENT_LABEL && !have.includes(k);
+      const plug = pluginMap.get(r.value);
+      if (plug) {
+        const missing = !plug.installed;
+        r.disabled = missing;
+        card.classList.toggle("missing", missing);
+        card.title = missing
+          ? tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: plug.label || plug.id })
+          : `${plug.label || plug.id} · ${String(plug.protocol || "acp").toUpperCase()} (${plug.command})`;
+        small.textContent = missing ? tx("launch.missingTag", "没装") : small.dataset.cmd;
+        continue;
+      }
+      const fileOv = builtinFileOverrideFor(k, pickMachine);
+      const settingsOv = ovMap[k] && ovMap[k].command ? ovMap[k] : null;
+      const hasOverrideInstalled = (fileOv && fileOv.installed) || !!settingsOv;
+      const missing = Array.isArray(have) && k in AGENT_LABEL && !have.includes(k) && !hasOverrideInstalled;
       r.disabled = missing;
       card.classList.toggle("missing", missing);
-      card.title = missing ? tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: AGENT_LABEL[k] }) : "";
-      small.textContent = missing ? tx("launch.missingTag", "没装") : small.dataset.cmd;
+      const overrideCmd = settingsOv?.command || (fileOv?.command || "");
+      const overrideCmdShort = overrideCmd ? (overrideCmd.split(/[\\/]/).filter(Boolean).pop() || overrideCmd) : "";
+      card.title = missing
+        ? tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: AGENT_LABEL[k] })
+        : (overrideCmd ? `${AGENT_LABEL[k] || k} (${overrideCmd})` : "");
+      small.textContent = missing ? tx("launch.missingTag", "没装") : (overrideCmdShort || small.dataset.cmd);
     }
-    if ($("input[name=kind]:checked")?.disabled) {
+    const curChecked = $("input[name=kind]:checked");
+    if (!curChecked || curChecked.disabled) {
       const first = $$("input[name=kind]").find((r) => !r.disabled);
-      if (first) { first.checked = true; first.dispatchEvent(new Event("change")); }
+      if (first) { first.checked = true; first.dispatchEvent(new Event("change", { bubbles: true })); }
     }
   }
   function resetDir() {
@@ -36978,21 +37428,27 @@
     pickMachine = b.dataset.m;
     store.set("machine", pickMachine);
     renderMachinePick();
+    renderLaunchPluginCards();
     resetDir();
     suggestName();
+    refreshLaunchPlugins(pickMachine);
   });
   function openLauncher() {
     nameTouched = false;
+    launchKindUserPicked = false;
     $("#launch-error").textContent = "";
     $("#l-prompt").value = "";
     pickMachine = store.get("machine", "");
     renderMachinePick();
+    renderLaunchPluginCards();
     const recent = store.get(recentKey(), []);
     cwdInput.value = recent[0] || "~";
-    const radio = $(`input[name=kind][value="${store.get("kind", "claude")}"]`);
+    const savedKind = store.get("kind", "claude");
+    const radio = $$("input[name=kind]").find((r) => r.value === savedKind);
     if (radio && !radio.disabled) radio.checked = true;
     markKinds();
     suggestName();
+    refreshLaunchPlugins(pickMachine);
     launchDirCtrl?.close();
     sheet.showModal();
     if (prefs.notify() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
@@ -37010,7 +37466,12 @@
   });
   sheet.addEventListener("close", () => { closePick(); launchDirCtrl?.close(); });
   $("#new-btn").addEventListener("click", openLauncher);
-  $$("input[name=kind]").forEach((r) => r.addEventListener("change", suggestName));
+  $("#kinds").addEventListener("change", (e) => {
+    if (e.target && e.target.matches && e.target.matches("input[name=kind]")) {
+      if (e.isTrusted) launchKindUserPicked = true;
+      suggestName();
+    }
+  });
   nameInput.addEventListener("input", () => { nameTouched = true; });
   $("#launch-form").addEventListener("submit", async (e) => {
     if (e.submitter?.value !== "go") return;
@@ -37648,6 +38109,12 @@
     let stateSettled = false;
     let liveSt = null;
     const superP = api("/api/super").catch(() => null);
+    loadAgentPlugins("").then((rec) => {
+      if ((rec?.plugins || []).length) {
+        renderSide();
+        renderTarget();
+      }
+    }).catch(() => {});
     const stateP = api("/api/state").then((v) => {
       stateSettled = true;
       liveSt = v || null;

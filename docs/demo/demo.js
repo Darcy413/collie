@@ -1452,6 +1452,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     });
     if (p === "/api/local-app") return json({ url: "" });
     if (p === "/api/models") { const k = q.get("kind") === "antigravity" ? "agy" : q.get("kind"); return json(models[k] || { models: [], efforts: [] }); }
+    if (p === "/api/agent-plugins") return json({ dir: "~/.collie/agents", plugins: [], errors: [] });
     if (p === "/api/quota") return json(demoQuota());
     if (p === "/api/quota/refresh" && method === "POST") {
       if (!demoQuotaLastManual || Date.now() - demoQuotaLastManual >= 30000) {

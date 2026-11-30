@@ -226,6 +226,7 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 	req.Header.Set("X-Collie-Version", version)
 	req.Header.Set("X-Collie-Relay-Update", "1")
 	req.Header.Set("X-Collie-Agents", agentsHeader(localAgents(home, true)))
+	req.Header.Set("X-Collie-Agent-Plugins", pluginAgentsHeader(DiscoverAgentPlugins(collieDir()).Plugins, home))
 	if nodeUI != "" {
 		req.Header.Set("X-Collie-UI", nodeUI)
 	}

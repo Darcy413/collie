@@ -755,7 +755,8 @@ func (sp *Super) liveAgentsWithStatus(ctx context.Context) (map[string]liveAgent
 			if a.Session != nil {
 				la.Session = sessionID(a.Session.Kind, a.Session.Value)
 			}
-			if la.Session == "" && (la.Kind == "codex" || la.Kind == "agy" || la.Kind == "antigravity" || isBridgeKind(la.Kind)) {
+			isBridgeOrPlugin := isBridgeKind(la.Kind) || (la.Kind != "" && la.Kind != "claude" && la.Kind != "codex" && la.Kind != "agy" && la.Kind != "antigravity")
+			if la.Session == "" && (la.Kind == "codex" || la.Kind == "agy" || la.Kind == "antigravity" || isBridgeOrPlugin) {
 				local, machine := split(a.PaneID)
 				if byMachine == nil {
 					byMachine = map[string]map[string]paneSession{}
@@ -771,7 +772,7 @@ func (sp *Super) liveAgentsWithStatus(ctx context.Context) (map[string]liveAgent
 					if p, _ := sp.s.findTranscript("codex", "", "", local, deref(a.Cwd)); p != "" {
 						la.Session = codexSessionID(p)
 					}
-				} else if machine == "" && isBridgeKind(la.Kind) {
+				} else if machine == "" && isBridgeOrPlugin {
 					if meta, ok := readACPPaneMeta(sp.s.bridgeTranscriptDir(la.Kind), local); ok {
 						la.Session = meta.SessionID
 					}
@@ -1539,7 +1540,11 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		sp.routerReadsFresh()
 		lctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, _, err := sp.s.startAgent(lctx, "", kinds[kind], routerName, sp.routerDir(), routerLabel, args)
+		rkind := kinds[kind]
+		if rkind == "" {
+			rkind = kind
+		}
+		_, _, err := sp.s.startAgent(lctx, "", rkind, routerName, sp.routerDir(), routerLabel, args)
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		var he *HerdrError
@@ -1772,18 +1777,67 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 	if kind == "" {
 		kind = sp.st.Settings.WorkerKind
 	}
-	if _, ok := kinds[kind]; !ok {
-		sp.mu.Unlock()
-		return nil, nil, fmt.Errorf("unknown kind %q (claude, codex, antigravity, doubao, cursor, pi, omp)", kind)
-	}
-	// Say so now, while the router can still pick another computer or kind.
-	have := m.Agents
-	if m.Local {
-		have = localAgents(sp.s.home, false)
-	}
-	if have != nil && !slices.Contains(have, kinds[kind]) {
-		sp.mu.Unlock()
-		return nil, nil, fmt.Errorf("%s has no %s installed (it has: %s); pick another computer or kind", m.Name, kind, strings.Join(append(have, "none")[:max(len(have), 1)], ", "))
+	canon, isBuiltin := kinds[kind]
+	var localPlugin *AgentPluginSpec
+	var remotePlugin *AgentPluginView
+	if !isBuiltin {
+		norm := strings.ToLower(strings.TrimSpace(kind))
+		if m.Local {
+			localPlugin = sp.s.localStandalonePlugin(norm)
+			if localPlugin == nil {
+				sp.mu.Unlock()
+				return nil, nil, fmt.Errorf("unknown kind %q (claude, codex, antigravity, doubao, cursor, pi, omp, or a local plugin id)", kind)
+			}
+			if resolvePluginCommand(localPlugin.Command, sp.s.home) == "" {
+				sp.mu.Unlock()
+				return nil, nil, fmt.Errorf("%s has no %s installed (command %q not found)", m.Name, localPlugin.Label, localPlugin.Command)
+			}
+			canon = localPlugin.ID
+			kind = localPlugin.ID
+		} else {
+			sp.mu.Unlock()
+			rlist, rerr := sp.s.remoteAgentPlugins(context.Background(), m.ID)
+			sp.mu.Lock()
+			if rerr == nil {
+				for i := range rlist {
+					if !rlist[i].BuiltinOverride && rlist[i].ID == norm {
+						cp := rlist[i]
+						remotePlugin = &cp
+						break
+					}
+				}
+			}
+			if remotePlugin == nil {
+				sp.mu.Unlock()
+				return nil, nil, fmt.Errorf("unknown kind %q on %s (claude, codex, antigravity, doubao, cursor, pi, omp, or a registered plugin id)", kind, m.Name)
+			}
+			if !remotePlugin.Installed {
+				sp.mu.Unlock()
+				return nil, nil, fmt.Errorf("%s has no %s installed (command %q not found)", m.Name, remotePlugin.Label, remotePlugin.Command)
+			}
+			canon = remotePlugin.ID
+			kind = remotePlugin.ID
+		}
+	} else {
+		// Say so now, while the router can still pick another computer or kind.
+		have := m.Agents
+		if m.Local {
+			have = localAgents(sp.s.home, false)
+		}
+		hasOverride := false
+		if m.Local {
+			if ov, ok := sp.st.Settings.EngineOverrides[canon]; ok && strings.TrimSpace(ov.Command) != "" && resolvePluginCommand(ov.Command, sp.s.home) != "" {
+				hasOverride = true
+			} else if fp := sp.s.localBuiltinOverridePlugin(canon); fp != nil && resolvePluginCommand(fp.Command, sp.s.home) != "" {
+				hasOverride = true
+			}
+		} else if ov, ok := sp.st.Settings.EngineOverrides[canon]; ok && strings.TrimSpace(ov.Command) != "" {
+			hasOverride = true
+		}
+		if !hasOverride && have != nil && !slices.Contains(have, canon) {
+			sp.mu.Unlock()
+			return nil, nil, fmt.Errorf("%s has no %s installed (it has: %s); pick another computer or kind", m.Name, kind, strings.Join(append(have, "none")[:max(len(have), 1)], ", "))
+		}
 	}
 	if cwd == "" && (m.ID == sp.st.Settings.WorkerMachine || (m.Local && sp.st.Settings.WorkerMachine == "")) {
 		cwd = sp.st.Settings.WorkerCwd
@@ -1841,12 +1895,16 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 	sp.addEntryLocked("event", thread, fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(firstLine(task), 120)), name, "spawn")
 	sp.mu.Unlock()
 	if resume != "" && sp.s != nil {
-		sp.s.forgetSession(kinds[kind], m.ID, resume)
+		sp.s.forgetSession(canon, m.ID, resume)
 	}
 
 	// The default model applies to the default kind of worker.
 	sp.mu.Lock()
-	if kinds[kind] == kinds[sp.st.Settings.WorkerKind] {
+	defWorkerCanon := kinds[sp.st.Settings.WorkerKind]
+	if defWorkerCanon == "" {
+		defWorkerCanon = sp.st.Settings.WorkerKind
+	}
+	if canon == defWorkerCanon {
 		if model == "" {
 			model = sp.st.Settings.WorkerModel
 		}
@@ -1854,11 +1912,40 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 			effort = sp.st.Settings.WorkerEffort
 		}
 	}
-	effort = effectiveEffort(kind, model, effort)
+	if localPlugin != nil {
+		if !localPlugin.supportsEffort() {
+			effort = ""
+		}
+	} else if remotePlugin != nil {
+		if len(remotePlugin.Efforts) == 0 {
+			effort = ""
+		}
+	} else {
+		effort = effectiveEffort(kind, model, effort)
+	}
 	w.Run = &[2]string{model, effort}
 	ask := sp.st.Settings.AskPermissions
 	sp.mu.Unlock()
-	wargs := withBypass(modelArgs(kind, model, effort), kind, ask)
+
+	var wargs []string
+	switch {
+	case localPlugin != nil:
+		wargs = withBypassPlugin(modelArgsForPlugin(localPlugin, model, effort), localPlugin, ask)
+	case remotePlugin != nil:
+		if remotePlugin.Protocol == "acp" {
+			if strings.TrimSpace(model) != "" {
+				wargs = append(wargs, "--model", strings.TrimSpace(model))
+			}
+			if strings.TrimSpace(effort) != "" {
+				wargs = append(wargs, "--effort", strings.TrimSpace(effort))
+			}
+			if !ask {
+				wargs = append(wargs, "-y")
+			}
+		}
+	default:
+		wargs = withBypass(modelArgs(kind, model, effort), kind, ask)
+	}
 
 	// started answers whoever is still waiting on the spawn (superSpawn waits
 	// a few seconds): a failure it hears it can say at once, as the spawn's
@@ -1881,13 +1968,27 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 		} else if !m.Local {
 			bin = "collie"
 		}
-		// codex's resume is a subcommand: it goes first, the flags after it.
-		args := append(resumeArgs(kinds[kind], resume), wargs...)
-		if kinds[kind] == "claude" {
-			// Reporting back is part of the job; don't make it a permission prompt.
-			args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
+		var pane, ws string
+		var err error
+		switch {
+		case remotePlugin != nil && remotePlugin.Protocol == "acp":
+			args := append(resumeArgs(canon, resume), wargs...)
+			pane, ws, err = sp.s.startBridgeAgent(ctx, m.ID, canon, name, dir, name, args)
+		case remotePlugin != nil && remotePlugin.Protocol == "tui":
+			pane, ws, err = sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, dir, name, resumeArgs(canon, resume), model, effort)
+		case localPlugin != nil && localPlugin.Protocol == "tui":
+			ov := applyTUIPluginEnv(localPlugin.toLaunchOverride(), localPlugin, model, effort, !ask)
+			args := append(resumeArgs(canon, resume), wargs...)
+			pane, ws, err = sp.s.startCustomCommandAgent(ctx, "", canon, ov, name, dir, name, args)
+		default:
+			// codex's resume is a subcommand: it goes first, the flags after it.
+			args := append(resumeArgs(canon, resume), wargs...)
+			if canon == "claude" {
+				// Reporting back is part of the job; don't make it a permission prompt.
+				args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
+			}
+			pane, ws, err = sp.s.startAgent(ctx, m.ID, canon, name, dir, name, args)
 		}
-		pane, ws, err := sp.s.startAgent(ctx, m.ID, kinds[kind], name, dir, name, args)
 		if pane != "" {
 			sp.s.herdr.RememberRun(pane, model, effort)
 		}
@@ -3880,6 +3981,12 @@ func collieAllow(bin string, extra ...string) []string {
 // routerArgsLocked: the extra launch flags plus the chosen model and effort.
 func (sp *Super) routerArgsLocked() []string {
 	st := sp.st.Settings
+	if sp.s != nil {
+		if p := sp.s.localStandalonePlugin(st.RouterKind); p != nil {
+			args := append(append([]string{}, st.RouterArgs...), modelArgsForPlugin(p, st.RouterModel, st.RouterEffort)...)
+			return withBypassPlugin(args, p, st.AskPermissions)
+		}
+	}
 	args := append(append([]string{}, st.RouterArgs...), modelArgs(st.RouterKind, st.RouterModel, st.RouterEffort)...)
 	return withBypass(args, st.RouterKind, st.AskPermissions)
 }
@@ -3910,6 +4017,7 @@ type routerLaunchConfig struct {
 	Effort         string   `json:"effort,omitempty"`
 	Args           []string `json:"args,omitempty"`
 	AskPermissions bool     `json:"ask_permissions,omitempty"`
+	OverrideCmd    string   `json:"override_cmd,omitempty"`
 }
 
 func routerLaunchOf(st Settings) routerLaunchConfig {
@@ -3923,17 +4031,22 @@ func routerLaunchOf(st Settings) routerLaunchConfig {
 			args = append(args, t)
 		}
 	}
+	ovCmd := ""
+	if ov, ok := st.EngineOverrides[k]; ok {
+		ovCmd = strings.TrimSpace(ov.Command)
+	}
 	return routerLaunchConfig{
 		Kind:           k,
 		Model:          strings.TrimSpace(st.RouterModel),
 		Effort:         effectiveEffort(st.RouterKind, st.RouterModel, st.RouterEffort),
 		Args:           args,
 		AskPermissions: st.AskPermissions,
+		OverrideCmd:    ovCmd,
 	}
 }
 
 func routerLaunchEqual(a, b routerLaunchConfig) bool {
-	if a.Kind != b.Kind || a.Model != b.Model || a.Effort != b.Effort || a.AskPermissions != b.AskPermissions {
+	if a.Kind != b.Kind || a.Model != b.Model || a.Effort != b.Effort || a.AskPermissions != b.AskPermissions || a.OverrideCmd != b.OverrideCmd {
 		return false
 	}
 	return slices.Equal(a.Args, b.Args)

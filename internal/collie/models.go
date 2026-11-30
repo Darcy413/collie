@@ -204,32 +204,45 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		q = "antigravity"
 	}
 	kind := kinds[q]
+	var plugin *AgentPluginSpec
 	if kind == "" {
-		writeJSON(w, 400, map[string]any{"error": "unknown agent kind"})
-		return
+		plugin = s.localStandalonePlugin(q)
+		if plugin == nil {
+			writeJSON(w, 400, map[string]any{"error": "unknown agent kind"})
+			return
+		}
+		kind = plugin.ID
+	}
+	cacheKey := kind
+	if plugin != nil {
+		cacheKey = "plugin:" + plugin.fingerprint()
 	}
 	modelCache.Lock()
-	mk := modelCache.m[kind]
+	mk := modelCache.m[cacheKey]
 	modelCache.Unlock()
 	if mk.info == nil || time.Since(mk.at) > 10*time.Minute || r.URL.Query().Get("refresh") != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		info := &ModelInfo{Kind: kind, Efforts: allEfforts}
-		switch kind {
-		case "claude":
-			s.claudeModels(info)
-		case "codex":
-			s.codexModels(ctx, info)
-		case "agy":
-			s.agyModels(ctx, info)
-		case "doubao":
-			s.doubaoModels(ctx, info)
-		case "cursor":
-			s.cursorModels(ctx, info)
-		case "pi":
-			s.piModels(ctx, info)
-		case "omp":
-			s.ompModels(ctx, info)
+		if plugin != nil {
+			s.pluginModels(ctx, info, plugin)
+		} else {
+			switch kind {
+			case "claude":
+				s.claudeModels(info)
+			case "codex":
+				s.codexModels(ctx, info)
+			case "agy":
+				s.agyModels(ctx, info)
+			case "doubao":
+				s.doubaoModels(ctx, info)
+			case "cursor":
+				s.cursorModels(ctx, info)
+			case "pi":
+				s.piModels(ctx, info)
+			case "omp":
+				s.ompModels(ctx, info)
+			}
 		}
 		if info.Models == nil {
 			info.Models = []ModelOpt{}
@@ -239,7 +252,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		}
 		mk = modelMark{at: time.Now(), info: info}
 		modelCache.Lock()
-		modelCache.m[kind] = mk
+		modelCache.m[cacheKey] = mk
 		modelCache.Unlock()
 	}
 	writeJSON(w, 200, mk.info)

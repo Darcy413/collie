@@ -191,6 +191,16 @@ type Policy struct {
 	Allow  []string `json:"allow,omitempty"`
 }
 
+// EngineLaunchOverride customizes the launch command, static args, environment,
+// and Herdr agent-detection hint for a built-in engine (e.g. a custom wrapper
+// script or local gateway launcher).
+type EngineLaunchOverride struct {
+	Command  string            `json:"command"`
+	Args     []string          `json:"args,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	DetectAs string            `json:"detect_as,omitempty"`
+}
+
 type Settings struct {
 	RouterKind string   `json:"router_kind"`
 	RouterArgs []string `json:"router_args,omitempty"`
@@ -202,7 +212,10 @@ type Settings struct {
 	WorkerKind    string `json:"worker_kind"`
 	WorkerCwd     string `json:"worker_cwd"`
 	WorkerMachine string `json:"worker_machine"`
-	NotifyWebhook string `json:"notify_webhook,omitempty"`
+	// Optional per-engine launch command overrides keyed by canonical kind
+	// (e.g. "claude", "codex", "agy"). Empty/omitted uses built-in defaults.
+	EngineOverrides map[string]EngineLaunchOverride `json:"engine_overrides,omitempty"`
+	NotifyWebhook   string                          `json:"notify_webhook,omitempty"`
 	// Also send them from the hub's lark-cli (its bot, to whoever is logged in).
 	NotifyLark bool `json:"notify_lark,omitempty"`
 	// AlwaysNotify keeps pushing through every configured channel even while the

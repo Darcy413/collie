@@ -45,7 +45,7 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		}
 		var body []byte
 		switch {
-		case r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", r.URL.Path == "/api/transcript", r.URL.Path == "/api/models", r.URL.Path == "/api/quota", r.URL.Path == "/api/quota/refresh", r.URL.Path == "/api/trust", r.URL.Path == "/api/update":
+		case r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", r.URL.Path == "/api/transcript", r.URL.Path == "/api/models", r.URL.Path == "/api/agent-plugins", r.URL.Path == "/api/quota", r.URL.Path == "/api/quota/refresh", r.URL.Path == "/api/trust", r.URL.Path == "/api/update":
 			machine = r.URL.Query().Get("machine")
 		case r.URL.Path == "/api/agents" && r.Method == "POST":
 			body, _ = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -897,11 +897,12 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	type view struct {
 		Device
-		Online  bool     `json:"online"`
-		Current bool     `json:"current"`
-		Home    string   `json:"home,omitempty"`
-		Version string   `json:"version,omitempty"`
-		Agents  []string `json:"agents"`
+		Online       bool     `json:"online"`
+		Current      bool     `json:"current"`
+		Home         string   `json:"home,omitempty"`
+		Version      string   `json:"version,omitempty"`
+		Agents       []string `json:"agents"`
+		PluginAgents []string `json:"plugin_agents,omitempty"`
 	}
 	_, me := s.identity(r)
 	out := []view{}
@@ -913,7 +914,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 			// pairing id, so they render even while the node is offline.
 			v.Alias = s.herdr.MachineAlias(d.ID)
 			if m, ok := machines[d.ID]; ok {
-				v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
+				v.Online, v.Home, v.Version, v.Agents, v.PluginAgents = m.Online, m.Home, m.Version, m.Agents, m.PluginAgents
 			}
 		}
 		v.Current = me != nil && me.ID == d.ID
@@ -924,12 +925,13 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"devices": out,
 		"hub": map[string]any{
-			"name":    local.Name,
-			"alias":   s.herdr.MachineAlias(""),
-			"home":    local.Home,
-			"herdr":   herdrErr == nil,
-			"version": version,
-			"agents":  localAgents(local.Home, true),
+			"name":          local.Name,
+			"alias":         s.herdr.MachineAlias(""),
+			"home":          local.Home,
+			"herdr":         herdrErr == nil,
+			"version":       version,
+			"agents":        localAgents(local.Home, true),
+			"plugin_agents": localPluginAgentIDs(s.collieDataDir(), local.Home),
 		},
 		"addresses": s.addresses(r),
 		"latest":    latestVersion(true),
@@ -989,7 +991,9 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	httpDial := streamDialer(open, "http")
 	m := &Machine{
 		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
-		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"), Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), Online: true, Since: time.Now(),
+		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"),
+		Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), PluginAgents: parsePluginAgentsHeader(r.Header.Get("X-Collie-Agent-Plugins")),
+		Online: true, Since: time.Now(),
 		relayUpdate: r.Header.Get("X-Collie-Relay-Update") == "1",
 		conn:        &herdrConn{dial: streamDialer(open, "herdr")},
 		client: &http.Client{Transport: &http.Transport{

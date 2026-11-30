@@ -25,12 +25,14 @@ type Machine struct {
 	// Version of collie it runs; "" for nodes from before v0.2.5.
 	Version string `json:"version,omitempty"`
 	// Agents it has installed (herdr kinds); nil when not known.
-	Agents []string  `json:"agents"`
-	Home   string    `json:"home,omitempty"`
-	Bin    string    `json:"-"`
-	Local  bool      `json:"local"`
-	Online bool      `json:"online"`
-	Since  time.Time `json:"since,omitempty"`
+	Agents []string `json:"agents"`
+	// PluginAgents are installed standalone local plugin IDs (~/.collie/agents/*.json).
+	PluginAgents []string  `json:"plugin_agents,omitempty"`
+	Home         string    `json:"home,omitempty"`
+	Bin          string    `json:"-"`
+	Local        bool      `json:"local"`
+	Online       bool      `json:"online"`
+	Since        time.Time `json:"since,omitempty"`
 
 	conn        *herdrConn
 	client      *http.Client // remote only: the node's own API, through the tunnel
@@ -341,6 +343,7 @@ func (h *Herdr) Machines() []Machine {
 	out := []Machine{*h.local}
 	out[0].Version = version
 	out[0].Agents = localAgents(h.local.Home, false)
+	out[0].PluginAgents = localPluginAgentIDs(localPluginDirForHome(h.local.Home), h.local.Home)
 	out[0].Alias = h.aliases[""]
 	var rs []Machine
 	for _, m := range h.remote {

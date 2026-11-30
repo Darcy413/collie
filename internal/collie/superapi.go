@@ -435,13 +435,21 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	} else if body.Kind == "oh-my-pi" {
 		body.Kind = "omp"
 	}
-	_, known := kinds[body.Kind]
-	if known && kinds[body.Kind] != kinds[st.WorkerKind] {
+	canonBodyKind, known := kinds[body.Kind]
+	if !known && pluginIDRe.MatchString(body.Kind) && !pluginReservedID[body.Kind] {
+		canonBodyKind = body.Kind
+		known = true
+	}
+	canonDefKind := kinds[st.WorkerKind]
+	if canonDefKind == "" {
+		canonDefKind = st.WorkerKind
+	}
+	if known && canonBodyKind != canonDefKind {
 		hint = append(hint, "--kind "+body.Kind)
 	}
 	// Model choices only differ from the defaults for the default kind.
 	defModel, defEffort := "", ""
-	if !known || kinds[body.Kind] == kinds[st.WorkerKind] {
+	if !known || canonBodyKind == canonDefKind {
 		defModel, defEffort = st.WorkerModel, st.WorkerEffort
 	}
 	effKind := body.Kind
@@ -1389,11 +1397,31 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Settings != nil {
 		prev := sp.st.Settings
 		ns := *body.Settings
-		if _, ok := kinds[ns.RouterKind]; !ok || isBridgeKind(kinds[ns.RouterKind]) {
-			ns.RouterKind = sp.st.Settings.RouterKind
+		ov, ovErr := normalizeAndValidateEngineOverrides(ns.EngineOverrides)
+		if ovErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": ovErr.Error(),
+				"code":  "invalid_engine_override",
+			})
+			return
+		}
+		ns.EngineOverrides = ov
+		if canon, ok := kinds[ns.RouterKind]; !ok || isBridgeKind(canon) {
+			if p := s.localStandalonePlugin(ns.RouterKind); p != nil {
+				ns.RouterKind = p.ID
+			} else {
+				ns.RouterKind = sp.st.Settings.RouterKind
+			}
 		}
 		if _, ok := kinds[ns.WorkerKind]; !ok {
-			ns.WorkerKind = sp.st.Settings.WorkerKind
+			wk := strings.ToLower(strings.TrimSpace(ns.WorkerKind))
+			if p := s.localStandalonePlugin(wk); p != nil {
+				ns.WorkerKind = p.ID
+			} else if ns.WorkerMachine != "" && pluginIDRe.MatchString(wk) && !pluginReservedID[wk] {
+				ns.WorkerKind = wk
+			} else {
+				ns.WorkerKind = sp.st.Settings.WorkerKind
+			}
 		}
 		if ns.NotifyLevel != "normal" {
 			ns.NotifyLevel = "quiet"
@@ -1468,6 +1496,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	respSettings := sp.st.Settings
 	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
+	respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
 	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
 	writeJSON(w, 200, map[string]any{"settings": respSettings, "policies": sp.st.Policies})
 }
