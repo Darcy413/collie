@@ -12476,7 +12476,10 @@
 
   function peerDataSig(pr) {
     if (!pr) return "";
-    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.enabled !== false, pr.peers || [], pr.blocklist || []]);
+    // default_mode is part of the card's persisted settings: CLI / another
+    // device may change it while this modal is open, so the signature must
+    // cover it or refreshPeerModalData() would never re-sync genMode.
+    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.enabled !== false, pr.default_mode || "", pr.peers || [], pr.blocklist || []]);
   }
 
   function preloadPeerQRImage(url) {
@@ -12508,6 +12511,15 @@
       peersPayload = pr;
       d.data = pr;
       d._dataSig = nextSig;
+      // Mirror the persisted default_mode (e.g. changed via `collie peer
+      // config --mode` or another device). Never clobber an in-flight pick
+      // whose settings POST has not settled yet.
+      if (!d.defaultModeSaving) {
+        const serverMode = peerModeInfo(pr?.default_mode).id;
+        if (serverMode && serverMode !== d.genMode) {
+          d.genMode = serverMode;
+        }
+      }
       if (!d.editingHubName) {
         d.hubNameInput = pr.hub_name || "";
         const nameInput = $("#peer-hub-name");
@@ -12520,8 +12532,10 @@
     } catch {}
   }
 
+  // Returns true when the card is available (cache hit or fresh fetch),
+  // false when the fetch failed or the modal/sequence was superseded.
   async function ensurePeerInvite(reset = false) {
-    if (!intModal?.open || intModalKind !== "peers" || !intModalDraft) return;
+    if (!intModal?.open || intModalKind !== "peers" || !intModalDraft) return false;
     const d = intModalDraft;
     const hubNameKey = d.data?.hub_name || d.hubNameInput || "";
     const cacheKey = `${hubNameKey}|${d.genMode}`;
@@ -12533,7 +12547,7 @@
         d.inviteLoading = false;
         d.inviteErr = "";
         patchPeerQRCard();
-        return;
+        return true;
       }
     }
     const seq = ++d.inviteSeq;
@@ -12541,12 +12555,19 @@
     d.inviteErr = "";
     patchPeerQRCard();
     try {
-      const inv = await api("/api/super/peers/invite", { body: { mode: d.genMode, reset: !!reset } });
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return;
+      // Do NOT send `mode` here on plain card open/refresh: the invite
+      // endpoint inherits the persisted peer_card_mode (written by
+      // POST /api/super/peers/settings or `collie peer config --mode`).
+      // Sending the draft's optimistic genMode (hardcoded "advise" before
+      // this fix) overwrote a CLI-selected propose/notify the moment the
+      // card page was opened. Explicit mode changes go through the settings
+      // endpoint first (see the default-mode popover handler).
+      const inv = await api("/api/super/peers/invite", { body: { reset: !!reset } });
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
       const qrTarget = peerInviteJoinURL(inv) || inv?.invite_code || "";
       const qrSrc = qrTarget ? `/api/qr?text=${encodeURIComponent(qrTarget)}` : "";
       if (qrSrc) await preloadPeerQRImage(qrSrc);
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return;
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
       if (reset) {
         d.invitesByMode = {};
         d.resetConfirm = false;
@@ -12557,11 +12578,13 @@
       d.inviteErr = "";
       patchPeerQRCard();
       if (reset) toast(tx("peer.resetToast", "已重置名片密钥，旧链接已失效"));
+      return true;
     } catch (err) {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return;
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
       d.inviteLoading = false;
       d.inviteErr = err.message;
       patchPeerQRCard();
+      return false;
     }
   }
 
@@ -12594,7 +12617,11 @@
       _dataSig: peerDataSig(data),
       _mounted: false,
       tab, // friends | card | add
-      genMode: "advise",
+      // Echo the hub's persisted default reception mode (CLI `peer config
+      // --mode` / settings API). peerModeInfo normalizes unknown values to
+      // the "advise" fallback, matching the backend default.
+      genMode: peerModeInfo(data?.default_mode).id,
+      defaultModeSaving: false,
       hubNameInput: data?.hub_name || "",
       editingHubName: false,
       savingHubName: false,
@@ -12979,11 +13006,51 @@
         if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
 
         if (tgt.kind === "default") {
-          if (d.genMode === next) return;
+          if (d.genMode === next || d.defaultModeSaving) return;
+          const prevMode = d.genMode || "advise";
+          d.defaultModeSaving = true;
+          // Optimistic echo so the label and popover selection move at once.
           d.genMode = next;
           patchPeerQRCard();
-          await ensurePeerInvite(false);
-          toast(tx("peer.defaultModeSaved", "默认接待方式已设为「{mode}」", { mode: peerModeInfo(next).short }));
+          try {
+            // Persist the default mode through the settings contract (same
+            // endpoint `collie peer config --mode` uses), then refresh the
+            // card. The invite call itself no longer carries a mode.
+            const res = await api("/api/super/peers/settings", { method: "POST", body: { default_mode: next } });
+            const savedMode = peerModeInfo(res?.default_mode || next).id;
+            d.genMode = savedMode;
+            if (d.data) d.data.default_mode = savedMode;
+            // The settings response omits the peer list; re-fetch the full
+            // payload so signature/list stay aligned with server truth.
+            const pr = await api("/api/super/peers").catch(() => null);
+            if (pr && intModal?.open && intModalKind === "peers" && intModalDraft === d) {
+              peersPayload = pr;
+              d.data = pr;
+              d.genMode = peerModeInfo(pr?.default_mode || savedMode).id;
+            }
+            d._dataSig = peerDataSig(d.data);
+            const cardOk = await ensurePeerInvite(false);
+            if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+            if (!cardOk) {
+              // The mode is persisted, but the card/QR refresh failed: say so
+              // explicitly instead of claiming the whole switch succeeded.
+              toast(tx("peer.defaultModeCardRefreshFailed", "默认模式已保存，但名片刷新失败，请点名片上的重试"), "attn");
+            } else {
+              toast(tx("peer.defaultModeSaved", "默认接待方式已设为「{mode}」", { mode: peerModeInfo(d.genMode).short }));
+            }
+          } catch (err) {
+            if (intModalDraft === d) {
+              // Persistence failed: roll the optimistic selection back and
+              // surface the real error — never show the success toast.
+              d.genMode = prevMode;
+              if (d.data) d.data.default_mode = prevMode;
+              d._dataSig = peerDataSig(d.data);
+              patchPeerQRCard();
+            }
+            toast(err?.message || tx("peer.defaultModeSaveFailed", "默认接待方式保存失败，请稍后重试"), "attn");
+          } finally {
+            d.defaultModeSaving = false;
+          }
         } else if (tgt.kind === "add") {
           d.pairMode = next;
           patchPeerScanPanel();
