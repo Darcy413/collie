@@ -297,6 +297,18 @@
       "side.liveMore": "展开其余 {n} 个",
       "side.liveEmpty": "没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。",
       "side.recentMore": "还有 {n} 个",
+      // ── Plan A sidebar refinement (#t16992)
+      "side.devNoun": "设备",
+      "side.devLocalOnline": "本机在线",
+      "side.devNOnline": "{n} 在线",
+      "side.devOffline": "离线",
+      "side.liveBlockedCount": "{n} 等你",
+      "side.recentExpandMore": "展开更多（{n}）",
+      "side.recentCollapseExtra": "收起多余历史",
+      "side.herdBlockedCue": "等你确认",
+      "side.herdDoneUnreadCue": "刚完工",
+      "side.herdDoneUnreadTip": "刚完工未读",
+      "side.herdReadDoneTip": "已完成 · 已读",
 
       // ── Collie main view
       "collie.notes": "小本本",
@@ -2178,6 +2190,18 @@
       "side.liveMore": "Show {n} more",
       "side.liveEmpty": "No running sessions. Click + above or ask Collie to dispatch one.",
       "side.recentMore": "{n} more",
+      // ── Plan A sidebar refinement (#t16992)
+      "side.devNoun": "Devices",
+      "side.devLocalOnline": "Local online",
+      "side.devNOnline": "{n} online",
+      "side.devOffline": "Offline",
+      "side.liveBlockedCount": "{n} need you",
+      "side.recentExpandMore": "Show {n} more",
+      "side.recentCollapseExtra": "Show less",
+      "side.herdBlockedCue": "Needs you",
+      "side.herdDoneUnreadCue": "Just finished",
+      "side.herdDoneUnreadTip": "Finished · unread",
+      "side.herdReadDoneTip": "Finished · read",
 
       // ── Collie main view
       "collie.notes": "Notes",

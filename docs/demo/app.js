@@ -2718,7 +2718,7 @@
     return v.topic || (v.name && !autoName(v.name) ? v.name : base(tilde(v.cwd))) || v.pane_id;
   }
 
-  // Keyed in-place list patcher for sidebar lists (#live-list, #attention, #shells, #recent-list, #rail-live):
+  // Keyed in-place list patcher for sidebar lists (#live-list, #shells, #recent-list, #rail-live):
   // reuses untouched rows and patches changed worker cards in-place so .active state and .dot.working spin phase never flicker.
   function patchSidebarItemInPlace(li, item) {
     if (!item?.patch || !li || typeof li.querySelector !== "function") return false;
@@ -2756,10 +2756,14 @@
     }
     const subEl = a.querySelector(".sub");
     if (subEl) {
-      const wantSubCls = p.sumText ? "sub item-sum" : "sub";
+      const wantSubCls = p.subHtml != null || p.sumText ? "sub item-sum" : "sub";
       if (subEl.className !== wantSubCls) subEl.className = wantSubCls;
-      const wantSubText = p.sumText || p.sub;
-      if (subEl.textContent !== wantSubText) subEl.textContent = wantSubText;
+      if (p.subHtml != null) {
+        if (subEl.innerHTML !== p.subHtml) subEl.innerHTML = p.subHtml;
+      } else {
+        const wantSubText = p.sumText || p.sub;
+        if (subEl.textContent !== wantSubText) subEl.textContent = wantSubText;
+      }
       if (p.sumFull) {
         if (subEl.title !== p.sumFull) subEl.title = p.sumFull;
       } else if (subEl.hasAttribute?.("title")) {
@@ -2768,7 +2772,7 @@
     }
     const dotEl = a.querySelector(".dot");
     if (dotEl) {
-      const wantDotCls = "dot " + p.status;
+      const wantDotCls = p.dotCls || ("dot " + p.status);
       if (dotEl.className !== wantDotCls) dotEl.className = wantDotCls;
       if (dotEl.title !== p.statusTitle) dotEl.title = p.statusTitle;
     }
@@ -2880,19 +2884,44 @@
     const nameTip = hasAlias ? `${label} (${v.name})` : label;
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
     const cardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
-    const line2Html = sumText
-      ? `<div class="sub item-sum" title="${esc(sumFull)}">${esc(sumText)}</div>`
-      : `<div class="sub">${esc(sub)}</div>`;
-    const itemCls = `item${sumText ? " has-sum" : ""}${linked ? " has-th" : ""}`;
+    // Plan A (#t16992): unified 工作中 herd carries a restrained three-state
+    // cue. Blocked rows get the amber micro-bar + 等你确认 cue and are pinned
+    // by the list builder; finished rows split into 刚完工未读 (solid dot +
+    // halo + cue) and 已读完工 (muted glyph + hollow ring). Read state is a
+    // persisted per-pane completion signature (see herdStateOf/markHerdSeen).
+    const herd = herdStateOf(v);
+    const herdCls = herd ? ` is-${herd}` : "";
+    let dotCls = `dot ${v.status || ""}`;
+    let statusTitle = STATUS_LABEL[v.status] || v.status;
+    let subHtml = null; // when set, the .sub line renders this rich inner HTML
+    if (herd === "blocked") {
+      statusTitle = tx("side.herdBlockedCue", "等你确认");
+      const cue = esc(tx("side.herdBlockedCue", "等你确认"));
+      const rest = esc((sumText || sub).replace(/^等待确认[：:]\s*/, ""));
+      subHtml = `<span class="sub-attn">${cue}</span> · ${rest}`;
+    } else if (herd === "unread") {
+      dotCls = "dot unread-done";
+      statusTitle = tx("side.herdDoneUnreadTip", "刚完工未读");
+      const cue = esc(tx("side.herdDoneUnreadCue", "刚完工"));
+      subHtml = `<span class="sub-done-cue">${cue}</span> · ${esc(sumText || sub)}`;
+    } else if (herd === "read-done") {
+      dotCls = "dot read-done";
+      statusTitle = tx("side.herdReadDoneTip", "已完成 · 已读");
+    }
+    const line2Html = subHtml != null
+      ? `<div class="sub item-sum"${sumFull ? ` title="${esc(sumFull)}"` : ""}>${subHtml}</div>`
+      : sumText
+        ? `<div class="sub item-sum" title="${esc(sumFull)}">${esc(sumText)}</div>`
+        : `<div class="sub">${esc(sub)}</div>`;
+    const itemCls = `item${sumText ? " has-sum" : ""}${linked ? " has-th" : ""}${herdCls}`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";
-    const statusTitle = STATUS_LABEL[v.status] || v.status;
     const card = `<a class="${itemCls}" href="${href}"${workerAttr}${paneAttr} title="${esc(cardTitle)}">
       <span class="glyph">${glyph(v)}</span>
       <span class="body"><div class="name">${isCollieWorker ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="by-collie">${esc(tx("side.byCollie", "Collie 派出"))}</span>` : esc(label)}</div>${line2Html}</span>
-      <span class="dot ${esc(v.status)}" title="${esc(statusTitle)}"></span></a>`;
+      <span class="${dotCls}" title="${esc(statusTitle)}"></span></a>`;
     const thTip = linked ? (linked.title ? tx("side.openLinkedThread", "打开关联话题：{title}", { title: linked.title }) : tx("side.openLinkedThreadDefault", "打开关联话题抽屉")) : "";
     const thAria = linked ? (linked.title ? tx("side.openLinkedThreadAria", "打开 {label} 关联的话题抽屉：{title}", { label, title: linked.title }) : tx("side.openLinkedThreadAriaDefault", "打开 {label} 关联的话题抽屉", { label })) : "";
     const html = !linked
@@ -2908,6 +2937,7 @@
         paneId: v.pane_id || "",
         isCollieWorker, label, nmTitle, sub, sumText, sumFull,
         status: v.status || "", statusTitle,
+        dotCls, subHtml,
         linked, thTip, thAria,
       },
     };
@@ -2958,6 +2988,52 @@
     if (parts.length) return { text: parts.join(" · "), err: false, title: "" };
     return { text: tx("side.autoSubDefault", "接入与定时"), err: false, title: "" };
   }
+
+  // ── Plan A (#t16992): unified 工作中 three-state herd + tightened Recent ──
+  // Recent collapses to the first N rows; the expand/collapse choice reuses the
+  // persisted `extAll` store key (localStorage collie.extAll).
+  const RECENT_PLAN_A_N = 3;
+  // Per-pane completion signatures for the 刚完工未读 → 已读完工 transition.
+  // Keyed `p:<pane_id>`; value `<status>@<createdMs>`. A status/creation change
+  // (a fresh episode on the same pane) re-arms the unread cue.
+  const HERD_SEEN_STORE_KEY = "planAHerdSeen";
+  function herdSeenMap() {
+    const m = store.get(HERD_SEEN_STORE_KEY, {});
+    return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+  }
+  function herdPaneKey(v) {
+    return "p:" + (v?.pane_id || v?.name || "");
+  }
+  function herdSigOf(v) {
+    return `${v?.status || ""}@${liveCreatedMs(v)}`;
+  }
+  // "" for rows that never get a herd state (shells / router); otherwise one of
+  // blocked | running | unread | read-done.
+  function herdStateOf(v) {
+    if (!v || !v.is_agent || v.name === ROUTER) return "";
+    if (v.status === "blocked") return "blocked";
+    if (v.status === "done") {
+      return herdSeenMap()[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
+    }
+    return "running";
+  }
+  function markHerdSeen(paneId, sig) {
+    if (!paneId) return;
+    const m = herdSeenMap();
+    const key = "p:" + paneId;
+    if (m[key] === sig) return;
+    m[key] = sig;
+    store.set(HERD_SEEN_STORE_KEY, m);
+  }
+  function markHerdSeenForPane(paneId) {
+    const av = (state.agents || []).find((a) => a.pane_id === paneId);
+    if (av) markHerdSeen(paneId, herdSigOf(av));
+  }
+  function markActiveHerdSeen() {
+    if (view !== "pane" || !current) return;
+    markHerdSeenForPane(current);
+  }
+
   let sideRenderedOnce = false;
   let _lastAppBadgeCount = -1;
   function syncDocTitleAndBadge(pendingCount, blockedCount) {
@@ -3008,7 +3084,7 @@
     if (railCollieDot) railCollieDot.hidden = !(pend.length > 0 || unreadCount > 0);
   }
   // O(1)-ish click-frame sidebar active sync: toggles only active classes + unread badge
-  // without rebuilding #live-list/#recent-list/#attention/#shells innerHTML on route changes.
+  // without rebuilding #live-list/#recent-list/#shells innerHTML on route changes.
   function syncSideActive(opts = {}) {
     const syncNavAct = (el, on) => {
       if (!el) return;
@@ -3082,8 +3158,8 @@
     const allEntries = chatEntries();
     const wtMap = computeWorkerThreadMap(null, allEntries);
     const blocked = state.agents.filter((a) => a.status === "blocked").sort(compareLiveSession);
-    $("#attention-group").hidden = blocked.length === 0;
-    patchKeyedList($("#attention"), blocked.map((a) => itemSpec(a, wtMap, allEntries)));
+    // Plan A: the separate #attention section is gone; blocked rows are pinned
+    // to the top of #live-list inside renderSessions() (same stable order).
 
     const machines = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: state.ok }]);
     const multi = machines.length > 1;
@@ -3095,14 +3171,24 @@
 
     const online = machines.filter((m) => m.local ? state.ok : m.online).length;
     setConnDotState(online > 0);
-    const devStatus = !online
+    // Rich long text stays in the tooltip; the visible footer label is the Plan A
+    // noun-led compact form 「设备 · 本机在线」 / 「设备 · N 在线」 (single inline
+    // line, zero height gain vs the old status-text span).
+    const devStatusLong = !online
       ? tx("side.herdrUnavailable", "herdr 不可用")
       : multi
         ? tx("side.machinesOnline", "{online}/{total} 台电脑在线", { online, total: machines.length })
         : (state.agents.length ? tx("side.localOnlineAgents", "本机在线 · {n} 个 agent", { n: state.agents.length }) : tx("side.localOnline", "本机在线"));
-    setText($("#herdr-status"), devStatus);
-    if (!state.ok && state.error && $("#herdr-status")) $("#herdr-status").title = state.error;
-    const devTip = !state.ok && state.error ? tx("side.devTip", "设备与连接 · {text}", { text: state.error }) : tx("side.devTip", "设备与连接 · {text}", { text: devStatus });
+    const devLabel = !online
+      ? tx("side.devOffline", "离线")
+      : multi
+        ? tx("side.devNOnline", "{n} 在线", { n: online })
+        : tx("side.devLocalOnline", "本机在线");
+    setText($("#herdr-dev-noun"), tx("side.devNoun", "设备"));
+    setText($("#herdr-dev-cnt"), devLabel);
+    const herdrStatusEl = $("#herdr-status");
+    if (herdrStatusEl && !state.ok && state.error) herdrStatusEl.title = state.error;
+    const devTip = !state.ok && state.error ? tx("side.devTip", "设备与连接 · {text}", { text: state.error }) : tx("side.devTip", "设备与连接 · {text}", { text: devStatusLong });
     for (const el of [$("#nav-devices"), $("#rail-devices")]) {
       if (el && el.title !== devTip) el.title = devTip;
     }
@@ -3787,6 +3873,9 @@
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
     view = next; current = next === "ext" ? null : id;
+    // Plan A: navigating to a pane is a view event — settle its herd cue so a
+    // finished row the user opens transitions 刚完工未读 → 已读完工.
+    if (next === "pane" && id) markHerdSeenForPane(id);
     liveRevealTarget = next === "pane" || (next === "ext" && !id.startsWith("h:")) ? id : null;
     const nextKey = routeKeyFor(next, id);
     const byIdx = wasExistingIdx ? scrollByIdx.get(navCur) : null;
@@ -20475,7 +20564,8 @@
   // and Collie's, and other apps' running sessions), then what you did lately
   // (other apps' resting conversations and ended herdr sessions, merged).
   // Which computer something is on is a detail on its row.
-  const RECENT_N = 8;
+  // Plan A: Recent default page size is RECENT_PLAN_A_N (3, defined near the
+  // herd helpers); LIVE_N keeps the 8-row 工作中 paging contract.
   const LIVE_N = 8;
   let liveAll = store.get("liveAll", false), liveRevealTarget = null;
   const liveGroup = $("#live-group");
@@ -20546,19 +20636,26 @@
     // background, nothing running) is listed under 最近 by its time, its dot
     // saying it is still open.
     const going = (e) => e.live && e.status !== "idle" && e.status !== "unknown";
+    // Plan A: blocked / needs-confirmation panes are pinned to the very top of
+    // 工作中 (among themselves they keep compareLiveSession creation order);
+    // every other row keeps the hard-won stable slot order below.
+    const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && a.status === "blocked").sort(compareLiveSession);
     const panes = state.agents.filter((a) => a.name !== ROUTER && a.status !== "blocked");
     const live = [...panes, ...ext.filter(going)].sort(compareLiveSession);
+    const blockedCount = blockedPanes.length;
     const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.status)).length;
-    setText(
-      $("#live-count"),
-      !live.length
-        ? ""
-        : busy === live.length
-          ? tx("side.liveAllRunning", "{n} 个在跑", { n: live.length })
-        : busy > 0
-          ? tx("side.liveBusyRatio", "{busy}/{total} 在跑", { busy, total: live.length })
-            : `${live.length}`,
-    );
+    let liveCountText = !live.length
+      ? ""
+      : busy === live.length
+        ? tx("side.liveAllRunning", "{n} 个在跑", { n: live.length })
+      : busy > 0
+        ? tx("side.liveBusyRatio", "{busy}/{total} 在跑", { busy, total: live.length })
+          : `${live.length}`;
+    if (blockedCount > 0) {
+      const blockedTxt = tx("side.liveBlockedCount", "{n} 等你", { n: blockedCount });
+      liveCountText = liveCountText ? `${liveCountText} · ${blockedTxt}` : blockedTxt;
+    }
+    setText($("#live-count"), liveCountText);
 
     // A deep link may resolve after the first poll: if the target session sits
     // past the initial 8 items (or the section was collapsed), expand once so
@@ -20584,9 +20681,13 @@
       const activeItem = live.find((s) => liveId(s) === activeLiveID);
       if (activeItem) liveShown = [...liveShown, activeItem];
     }
-    const liveItems = liveShown.map((s) => s.pane_id
+    const streamItems = liveShown.map((s) => s.pane_id
       ? itemSpec(s, wtMap, entries)
       : (() => { const h = extRow(s); return { key: "x:" + s.id, sig: h, html: h }; })());
+    // Blocked rows always render in full at the pinned top (they are never part
+    // of the 8-row stream paging), each carrying its Plan A amber cue.
+    const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries));
+    const liveItems = [...blockedItems, ...streamItems];
     const liveRest = Math.max(0, live.length - liveShown.length);
     if (live.length > LIVE_N) {
       const moreHtml = `<li><button type="button" class="more-row" data-act="live-more" aria-expanded="${liveAll}">${esc(liveAll ? tx("common.collapse", "收起") : tx("side.liveMore", "展开其余 {n} 个", { n: liveRest }))}</button></li>`;
@@ -20597,6 +20698,9 @@
       liveItems.push({ key: "__live_empty__", sig: emptyHtml, html: emptyHtml });
     }
     patchKeyedList($("#live-list"), liveItems);
+    // While the user is parked on a pane, its completion signature is viewed:
+    // a task that finishes in front of them settles straight into 已读完工.
+    markActiveHerdSeen();
 
     // Collapsed 54px Icon Rail: restrained vertical monogram + status dot strip for active agents (#t12760)
     const railLiveEl = $("#rail-live");
@@ -20639,13 +20743,21 @@
       ...ext.filter((e) => !going(e)).map((e) => ({ id: e.id, t: +new Date(e.updated || e.started) || 0, html: extRow(e) })),
       ...hist.filter((h) => !collieRan(h.name) && !(h.kind === "agy" && agyHistory.has(sessionKey(h)))).map((h) => ({ id: "h:" + h.id, t: +new Date(h.ended) || 0, html: histRow(h) })),
     ].sort((x, y) => y.t - x.t);
-    let shown = extAll ? recent : recent.slice(0, RECENT_N);
+    // Plan A: Recent defaults to 3 rows; the light 「展开更多（N）」 button
+    // expands to the full list and the choice persists via the extAll store
+    // key. Keyed in-place patching keeps .side-scroll untouched — no scroll
+    // jump or forced reflow.
+    let shown = extAll ? recent : recent.slice(0, RECENT_PLAN_A_N);
     const cur = view === "ext" && extCur && !shown.some((x) => x.id === extCur) && recent.find((x) => x.id === extCur);
     if (cur) shown = [...shown, cur];
     $("#recent-group").hidden = !recent.length;
     const recentSpecs = shown.map((x) => ({ key: "rc:" + x.id, sig: x.html, html: x.html }));
-    if (recent.length > RECENT_N) {
-      const moreHtml = `<li><button type="button" class="more-row" data-act="ext-more">${esc(extAll ? tx("common.collapse", "收起") : tx("side.recentMore", "还有 {n} 个", { n: recent.length - RECENT_N }))}</button></li>`;
+    const recentRest = Math.max(0, recent.length - RECENT_PLAN_A_N);
+    if (recent.length > RECENT_PLAN_A_N) {
+      const moreLabel = extAll
+        ? tx("side.recentCollapseExtra", "收起多余历史")
+        : tx("side.recentExpandMore", "展开更多（{n}）", { n: recentRest });
+      const moreHtml = `<li><button type="button" class="more-row" data-act="recent-expand" aria-expanded="${extAll}" title="${esc(moreLabel)}">${esc(moreLabel)}</button></li>`;
       recentSpecs.push({ key: "__recent_more__", sig: moreHtml, html: moreHtml });
     }
     patchKeyedList($("#recent-list"), recentSpecs);
@@ -20750,6 +20862,13 @@
     const item = ev.target.closest("a.item[data-side-worker]");
     if (!item) return;
     ev.preventDefault();
+    // Opening the worker drawer counts as viewing the pane: settle its herd cue.
+    if (item.dataset.paneId) {
+      markHerdSeenForPane(item.dataset.paneId);
+      // Re-render immediately so 刚完工未读 → 已读完工 settles on click instead
+      // of waiting for the next state/SSE render (#t16992 Plan A three-state).
+      renderSessions();
+    }
     openWorkerFromAnywhere({ worker: item.dataset.sideWorker, paneId: item.dataset.paneId || "" });
   };
   $("#live-list").addEventListener("click", (ev) => {
@@ -20763,7 +20882,6 @@
     }
     handleSideWorkerClick(ev);
   });
-  $("#attention")?.addEventListener("click", handleSideWorkerClick);
   $("#rail-live")?.addEventListener("click", (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
     const a = ev.target.closest("a.sr-agent[data-rail-pane]");
@@ -20772,13 +20890,16 @@
     const paneId = a.dataset.railPane || "";
     if (!worker && !paneId) return;
     ev.preventDefault();
+    // Opening from the collapsed rail also counts as viewing the pane, so the
+    // full-sidebar herd cue is settled in the persisted seen map (#t16992).
+    if (paneId) markHerdSeenForPane(paneId);
     openWorkerFromAnywhere({ worker, paneId });
   });
   $("#rail-new-btn")?.addEventListener("click", () => openLauncher());
   $("#rail-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#nav-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#recent-list").addEventListener("click", (ev) => {
-    if (!ev.target.closest("[data-act=ext-more]")) return;
+    if (!ev.target.closest("[data-act=recent-expand]")) return;
     ev.preventDefault();
     extAll = !extAll; store.set("extAll", extAll);
     renderExt();
@@ -38460,7 +38581,7 @@
       el._settingsSig = "";
       el._devSig = "";
     };
-    for (const sel of ["#super-thread", "#crew", "#attention", "#live-list", "#recent-list", "#shells", "#pending-bar", "#pending-list", "#collie-pending-bar", "#peer-req-bar", "#router-status", "#router-model", "#prefs-body", "#auto-body", "#devices-body", "#thread", "#wd-thread", "#x-thread", "#td-list", "#np-tasks-list", "#np-files-list", "#np-timers-list", "#collie-threads-list"]) {
+    for (const sel of ["#super-thread", "#crew", "#live-list", "#recent-list", "#shells", "#pending-bar", "#pending-list", "#collie-pending-bar", "#peer-req-bar", "#router-status", "#router-model", "#prefs-body", "#auto-body", "#devices-body", "#thread", "#wd-thread", "#x-thread", "#td-list", "#np-tasks-list", "#np-files-list", "#np-timers-list", "#collie-threads-list"]) {
       clearCache(sel);
     }
     $$("select").forEach((s) => { s._html = ""; });

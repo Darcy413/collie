@@ -12758,3 +12758,127 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .ready-ideas { gap: 8px; }
   .onb-shell .idea-btn { padding: 7px 13px; }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Plan A — restrained sidebar refinement (#t16992, 方案A 克制微调)
+   All rules are scoped to .side.is-plan-a so the old gene stays untouched.
+   Height budget: no rule below changes .side-foot padding-block or
+   a.foot-status min-block-size (32px desktop / 44px mobile); the footer
+   label stays a single inline line inside the existing 32/44px row.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* 1) Top hierarchy: 「和 Collie 对话」 stays C-position, weight strengthened */
+.side.is-plan-a .nav-collie .name { font-weight: 600; }
+
+/* 2) 自动化: same slot / same #nav-auto href, compact single-line slim entry */
+.side.is-plan-a .nav-auto-slim {
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 6px 10px;
+  min-height: 34px;
+  border-radius: 8px;
+  color: var(--fg-2);
+}
+.side.is-plan-a .nav-auto-slim .nav-ico-lite {
+  width: 26px; height: 20px;
+  display: grid; place-items: center;
+  color: var(--fg-3);
+  background: transparent; border: 0;
+  flex: none;
+}
+.side.is-plan-a .nav-auto-slim .nav-ico-lite svg { width: 15px; height: 15px; }
+.side.is-plan-a .nav-auto-slim .name { font-size: 13px; font-weight: 450; color: var(--fg-2); }
+.side.is-plan-a .nav-auto-slim:hover .name,
+.side.is-plan-a .nav-auto-slim.active .name { color: var(--fg); }
+.side.is-plan-a .nav-auto-right { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.side.is-plan-a .nav-auto-slim .auto-meta {
+  font-size: 11.5px; line-height: 1.2;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.side.is-plan-a .nav-auto-slim .auto-meta.is-err { color: var(--attn); }
+.side.is-plan-a .nav-auto-slim .nav-auto-pills { gap: 4px; }
+.side.is-plan-a .nav-auto-slim .nav-auto-pills .count-pill { padding: 3px 5px; font-size: 10.5px; min-width: 16px; }
+@media (max-width: 760px) {
+  .side.is-plan-a .nav-auto-slim { min-height: 40px; padding: 8px 10px; }
+}
+
+/* 3) Herd three-state clarity inside 工作中 (blocked pinned to top) */
+.side.is-plan-a .item.is-blocked {
+  position: relative;
+  background: var(--attn-soft);
+  border-radius: 10px;
+  padding-left: 12px;
+}
+.side.is-plan-a .item.is-blocked::before {
+  content: "";
+  position: absolute; left: 3px; top: 9px; bottom: 9px;
+  width: 2.5px; border-radius: 999px;
+  background: var(--attn);
+}
+.side.is-plan-a .item.is-blocked:hover {
+  background: color-mix(in oklab, var(--attn) 13%, var(--bg-2));
+}
+.side.is-plan-a .item.is-blocked.active {
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--attn-line);
+}
+.side.is-plan-a .sub-attn { color: var(--attn); font-weight: 500; }
+
+/* 刚完工未读: bold name + solid dot with faint halo + cue */
+.side.is-plan-a .item.is-unread .name,
+.side.is-plan-a .item.is-unread .name .nm { font-weight: 600; color: var(--fg); }
+.side.is-plan-a .item.is-unread .sub { color: var(--fg-2); }
+.side.is-plan-a .sub-done-cue { color: var(--fg); font-weight: 500; }
+.side.is-plan-a .dot.unread-done {
+  background: var(--fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+
+/* 已读完工: muted name, dimmed glyph, hollow ring dot */
+.side.is-plan-a .item.is-read-done .name,
+.side.is-plan-a .item.is-read-done .name .nm { color: var(--fg-2); font-weight: 450; }
+.side.is-plan-a .item.is-read-done .glyph { opacity: .68; }
+.side.is-plan-a .dot.read-done {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.4px var(--fg-3);
+  opacity: .72;
+}
+
+/* 4) 最近 density: default 3 rows reads tighter */
+.side.is-plan-a #recent-list .item { padding-block: 7px; }
+.side.is-plan-a #recent-list .name { font-size: 13px; color: var(--fg-2); }
+.side.is-plan-a #recent-list .sub { font-size: 11.5px; }
+.side.is-plan-a #recent-list .glyph svg { width: 15px; height: 15px; }
+@media (pointer: coarse) {
+  .side.is-plan-a #recent-list .item { min-height: 40px; }
+}
+@media (max-width: 760px) {
+  .side.is-plan-a #recent-list .item { padding-block: 9px; }
+}
+
+/* 5) Footer device entry: noun-led structured label, zero height gain */
+.side.is-plan-a .foot-status-lbl {
+  font-size: 12px; line-height: 1.2;
+  color: var(--fg-2);
+}
+.side.is-plan-a .foot-dev-noun { color: var(--fg); font-weight: 500; }
+.side.is-plan-a .foot-dev-sep { color: var(--fg-3); margin: 0 3px; }
+.side.is-plan-a .foot-dev-cnt { color: var(--fg-2); font-variant-numeric: tabular-nums; }
+
+/* Narrow overlay drawer (761–1000px, 276px): tighten rhythm so the EN
+   label 「Devices · Local online」 still fits on one line without ellipsis. */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .side.is-plan-a .side-foot { padding-left: 8px; padding-right: 8px; }
+  .side.is-plan-a .sf-row { gap: 4px; }
+  .side.is-plan-a .sf-acts { gap: 1px; }
+  .side.is-plan-a a.foot-status { gap: 5px; }
+  .side.is-plan-a .foot-status-lbl { font-size: 11.5px; }
+  .side.is-plan-a .foot-dev-sep { margin: 0 2px; }
+}
+@media (max-width: 760px) {
+  .side.is-plan-a a.foot-status { gap: 6px; }
+  .side.is-plan-a .foot-status-lbl { font-size: 12px; }
+  .side.is-plan-a .foot-dev-sep { margin: 0 2px; }
+}

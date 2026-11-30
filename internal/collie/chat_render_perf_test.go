@@ -133,9 +133,17 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// #t17134/#t17158 then add the shared loginAuthHintHTML hint plus the
 	// one-click "Signed in — Retry" pill (markup, scoped CSS and the global
 	// click branch in app.js/app.css; the bilingual copies live in i18n.js,
-	// which is not among these five assets) on top of that merged tree; the
-	// combined five-asset gzip measurement is emitted by the test log and
-	// stays under this 600 KB cap.
+	// which is not among these five assets) on top of that merged tree.
+	// #t17280 only rewrites the router doc prompt (ROUTER.md, not a
+	// first-screen asset). #t16992 Plan A (restrained sidebar refinement:
+	// pinned three-state herd rows with amber micro-bar/cues, Recent capped
+	// at 3 with expand/persist, noun-led structured device footer and
+	// scoped CSS; its 11 zh/en keys live in i18n.js) measured ~580.9 KB on
+	// its b897abd base; the rebased union with the #t17107–#t17280
+	// sidebar-adjacent batches measures ~595.3 KB gzipped / ~2468.5 KB raw
+	// across the five assets, so the existing 600 KB cap still holds (thin
+	// ~4.7 KB headroom). The cap still rejects any accidental
+	// vendor/eager asset regression.
 	const maxBudgetBytes = 600 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)

@@ -22,6 +22,10 @@
     agent({ pane_id: "w4:p1", workspace_id: "w4", name: "agy-1", kind: "agy", status: "waiting", cwd: "/home/alex/code/shop-api", topic: "整理数据库迁移脚本", created_at: ago(20), run: ["", ""] }),
     agent({ pane_id: "w5:p1", workspace_id: "w5", name: "fix-flaky-test", label: "查分页单测", kind: "codex", status: "working", cwd: "/home/alex/code/shop-api", created_at: ago(14), run: ["gpt-6.1-sol", "medium"] }),
     agent({ pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", name: "release-notes", label: "写v1.4日志", kind: "claude", status: "done", cwd: "/Users/alex/code/shop-web", created_at: ago(14), run: ["sonnet", "low"] }),
+    // Plan A (#t16992) enriched herd seed: one blocked/needs-confirmation row
+    // (pinned amber) and one fresh just-finished unread row (bold + halo dot).
+    agent({ pane_id: "w8:p1", workspace_id: "w8", name: "review-auth", label: "评审确认", kind: "codex", status: "blocked", cwd: "/home/alex/code/shop-api", topic: "确认分页游标排序的评审意见", created_at: ago(9), run: ["gpt-6.1-sol", "high"] }),
+    agent({ pane_id: "w9:p1@macbook", workspace_id: "w9@macbook", name: "ux-polish", label: "胶囊样式收尾", kind: "claude", status: "done", cwd: "/Users/alex/code/shop-web", topic: "移动端引导胶囊对齐", created_at: ago(3), run: ["sonnet", "medium"] }),
   ];
   const shells = [
     { pane_id: "w7:p1", workspace_id: "w7", workspace_label: "logs", name: "logs", kind: "", status: "shell", cwd: "/home/alex/code/shop-api", title: "", is_agent: false, machine: "" },
@@ -32,6 +36,8 @@
   const workers = [
     { name: "fix-flaky-test", label: "查分页单测", kind: "codex", cwd: "/home/alex/code/shop-api", task: "找出 TestOrdersPagination 偶发失败的原因并修好", thread: "chat:main", pane_id: "w5:p1", workspace_id: "w5", machine: "", created_by: "collie", created_at: ago(14), status: "working", run: ["gpt-6.1-sol", "medium"] },
     { name: "release-notes", label: "写v1.4日志", kind: "claude", cwd: "/Users/alex/code/shop-web", task: "根据 v1.3..main 的提交写 v1.4 发布说明", thread: "chat:main", pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", machine: "macbook", created_by: "collie", created_at: ago(14), status: "done", last_report: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", report_at: ago(6), run: ["sonnet", "low"] },
+    { name: "review-auth", label: "评审确认", kind: "codex", cwd: "/home/alex/code/shop-api", task: "处理 shop-api #58 评审：确认游标排序改动并回复评审意见", thread: "chat:main", pane_id: "w8:p1", workspace_id: "w8", machine: "", created_by: "collie", created_at: ago(9), status: "blocked", run: ["gpt-6.1-sol", "high"] },
+    { name: "ux-polish", label: "胶囊样式收尾", kind: "claude", cwd: "/Users/alex/code/shop-web", task: "把 onboarding 引导三短语改成极淡描边居中胶囊并跑齐明暗与多视口截图", thread: "chat:main", pane_id: "w9:p1@macbook", workspace_id: "w9@macbook", machine: "macbook", created_by: "collie", created_at: ago(3), status: "done", last_report: "胶囊三短语已改为极淡描边居中样式，明暗与 390/1440 截图全绿。", report_at: ago(1), run: ["sonnet", "medium"] },
   ];
   let seq = 100;
   const dismissed = new Set();
@@ -72,6 +78,16 @@
   entries[12].re = { entry: entries[9].id, who: "Collie", text: "fix-flaky-test 找到根因了：同一秒创建的订单只按 created_at 排序，顺序不稳定。" };
   entries[13].re = { entry: entries[4].id, who: "你", text: "另外首页首屏好像有点慢，有空看看。" };
   entries[14].re = { entry: entries[13].id, who: "Collie", text: "收到，首页首屏慢的事先记下了；等分页变更落完，我会先量手机端 LCP 和资源瀑布图，再拆具体优化项。" };
+  // Plan A (#t16992) herd beat: the newest unresolved item is the blocked
+  // review-auth confirmation (pinned amber row); ux-polish just finished and
+  // lands as the fresh 刚完工未读 row. Pushed after the index rewrites above so
+  // the curated re-link indices stay stable.
+  entries.push(
+    entry("event", "派出 review-auth（codex · devbox）", { tone: "spawn", ref: "review-auth", at: ago(0.6) }),
+    entry("collie", "shop-api #58 的游标排序评审需要你拍板：评审建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？", { at: ago(0.5), options: ["按建议改", "保持现状"] }),
+    entry("event", "派出 ux-polish（claude · macbook）", { tone: "spawn", ref: "ux-polish", at: ago(0.3) }),
+    entry("event", "ux-polish 回报：胶囊三短语已改为极淡描边居中样式，明暗与 390/1440 截图全绿。", { tone: "done", ref: "ux-polish", at: ago(0.15) }),
+  );
   const pinnedIds = [entries[1].id];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
@@ -399,6 +415,13 @@
   const history = [
     { id: "h1", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-3", session: "s3", ended: ago(60 * 20), topic: "升级 Go 到 1.25" },
     { id: "h2", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-4", session: "s4", ended: ago(60 * 30), topic: "图片懒加载", machine: "macbook" },
+    // Plan A (#t16992): enough 最近 rows to exercise the default-3 + expand toggle.
+    { id: "h3", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-5", session: "s5", ended: ago(60 * 50), topic: "订单导出 CSV 流式写入" },
+    { id: "h4", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-6", session: "s6", ended: ago(60 * 70), topic: "结算页骨架屏对齐", machine: "macbook" },
+    { id: "h5", kind: "agy", cwd: "/home/alex/code/shop-api", name: "agy-2", session: "s7", ended: ago(60 * 90), topic: "迁移脚本回滚演练" },
+    { id: "h6", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-7", session: "s8", ended: ago(60 * 120), topic: "优惠券兜底单测补全" },
+    { id: "h7", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-8", session: "s9", ended: ago(60 * 150), topic: "暗色模式对比度验收", machine: "macbook" },
+    { id: "h8", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-9", session: "s10", ended: ago(60 * 200), topic: "压测基线脚本固化" },
   ];
   const extChats = {
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
@@ -442,6 +465,9 @@
   const timers = [
     { id: "tm1", spec: "weekdays 09:00", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
     { id: "tm2", spec: "in 30m", text: "看一下 fix-flaky-test 跑完没有", target: "", enabled: true, next_run: later(16), owner: "collie" },
+    // Plan A (#t16992): four enabled timers so the slim auto meta can show 「2 接入 · 4 定时」-class counts.
+    { id: "tm3", spec: "every 2h", text: "巡检进行中分支的测试与阻塞项", target: "", enabled: true, next_run: later(95), owner: "collie" },
+    { id: "tm4", spec: "daily 18:30", text: "汇总当天完工的 Agent 任务", target: "", enabled: true, next_run: later(60 * 22), owner: "you" },
   ];
   const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
