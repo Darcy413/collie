@@ -2114,6 +2114,12 @@
   // ─── Main chat micro-motion helpers (compositor-only, reduced-motion aware) ───
   const SUPER_ANIM_MAX_KEYS = 800;
   const superAnimatedKeys = new Set();
+  // Decision receipts play their entrance/check animation at most once per pick
+  // lifecycle. The 440ms just-settled window keeps requesting
+  // data-just-settled="1" on every re-markup; this seen-set lets only the first
+  // generated receipt carry the attribute so SSE reconciliation cannot restart
+  // cm-receipt-in / cm-chk-draw (the double-play "jitter" on option click).
+  const receiptAnimSeen = new Set();
   const justSettledDecisions = new Set();
   const justSettledTimers = new Map();
   let _supportsDisplayTransition;
@@ -2172,6 +2178,19 @@
       }
     }, 440);
     justSettledTimers.set(id, tid);
+  }
+  // Mirrors markSuperAnimatedKey's bounded insertion-order eviction so a long
+  // session with hundreds of decisions cannot grow the seen-set without bound.
+  function markReceiptAnimSeen(k) {
+    if (!k) return;
+    if (receiptAnimSeen.size >= SUPER_ANIM_MAX_KEYS) {
+      let drop = 200;
+      for (const old of receiptAnimSeen) {
+        receiptAnimSeen.delete(old);
+        if (--drop <= 0) break;
+      }
+    }
+    receiptAnimSeen.add(k);
   }
   function rollCounterSlot(el, nextText, animate = false) {
     if (!el) return;
@@ -4274,7 +4293,54 @@
     }
     return !!focusInlineDecisionInput(snap.id, snap);
   }
+  // Receipt -> receipt reconciliation: reuse the same <details> node when the
+  // reconciled receipt is the same decision and the same picked option. A
+  // replaceChild here while cm-receipt-in / cm-chk-draw are still running would
+  // destroy the node and restart both animations (the double-play jitter).
+  // Only state classes and text spans are synced in place; the SVG check path,
+  // the data-just-settled hook and the <details open> state are preserved.
+  // Custom/dismissed/changed-choice receipts return null so the caller falls
+  // back to a full replace (A1 already prevents any animation replay there).
+  function patchReplyReceiptInPlace(oldR, newR) {
+    if (!oldR || !newR || oldR.nodeType !== 1 || newR.nodeType !== 1) return null;
+    if (!oldR.classList?.contains?.("reply-receipt") || !newR.classList?.contains?.("reply-receipt")) return null;
+    const id = oldR.dataset?.entry || "";
+    if (!id || id !== newR.dataset?.entry) return null;
+    const oldPicked = oldR.querySelector?.(".rr-orig-opt.is-picked");
+    const newPicked = newR.querySelector?.(".rr-orig-opt.is-picked");
+    if (!oldPicked || !newPicked) return null;
+    const pickedTextOf = (el) => String(el.textContent || "").replace(/^✓\s*/, "").trim();
+    const oldOptText = pickedTextOf(oldPicked);
+    const newOptText = pickedTextOf(newPicked);
+    if (!oldOptText || oldOptText !== newOptText) return null;
+    const oldVal = oldR.querySelector?.(".rr-val");
+    const newVal = newR.querySelector?.(".rr-val");
+    if (oldVal && newVal && (oldVal.textContent || "") !== (newVal.textContent || "")) return null;
+    // Sync the state classes driven by resolveDecisionInfo (sending / replied / dismissed).
+    for (const cls of ["is-sending", "is-replied", "is-dismissed"]) {
+      if (newR.classList.contains(cls)) oldR.classList.add(cls);
+      else oldR.classList.remove(cls);
+    }
+    // Sync summary text spans only; never rebuild the SVG <path> (its
+    // stroke-dash draw animation would restart) and never touch <details open>.
+    const syncSpan = (sel) => {
+      const a = oldR.querySelector?.(sel);
+      const b = newR.querySelector?.(sel);
+      if (a && b && a.textContent !== b.textContent) a.textContent = b.textContent;
+    };
+    syncSpan(".rr-lbl");
+    syncSpan(".rr-val");
+    syncSpan(".rr-time");
+    const oldNote = oldR.querySelector?.(".rr-custom-note");
+    const newNote = newR.querySelector?.(".rr-custom-note");
+    if (oldNote && newNote && oldNote.textContent !== newNote.textContent) oldNote.textContent = newNote.textContent;
+    return { layoutChanged: false };
+  }
   function patchDecisionWrapInPlace(oldOpts, newOpts) {
+    // A2: both sides are settled receipts -> targeted node reuse (see helper).
+    if (oldOpts?.classList?.contains?.("reply-receipt") && newOpts?.classList?.contains?.("reply-receipt")) {
+      return patchReplyReceiptInPlace(oldOpts, newOpts);
+    }
     const id = oldOpts?.dataset?.decision || "";
     if (!id || id !== newOpts?.dataset?.decision) return null;
     const oBtns = oldOpts.querySelectorAll?.(".reply-opt") || [];
@@ -4426,7 +4492,13 @@
         }).join("");
         const lblHtml = lbl ? `<span class="rr-lbl">${esc(lbl)}</span>` : "";
         const valHtml = val ? `<span class="rr-val">${esc(val)}</span>` : "";
-        const justSettled = !isDismissed && justSettledDecisions.has(e.id);
+        // Emit the settle hook exactly once per decision pick: the first markup
+        // (optimistic local receipt) starts the entrance/check animations; later
+        // reconciliations within the 440ms window must omit the attribute even
+        // though justSettledDecisions still holds the id.
+        const settleRequested = !isDismissed && justSettledDecisions.has(e.id);
+        const justSettled = settleRequested && !receiptAnimSeen.has(e.id);
+        if (justSettled) markReceiptAnimSeen(e.id);
         const noteHtml = isInPlaceCustom && res.text ? `<div class="rr-custom-note">${esc(res.text)}</div>` : "";
         return `<details class="reply-receipt${isDismissed ? " is-dismissed" : ""}${isCustom ? " is-replied" : ""}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${justSettled ? ' data-just-settled="1"' : ""}><summary>${ICON_RECEIPT_CHK}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
       }
@@ -9325,17 +9397,21 @@
           onRollback: () => {
             pickedReplyOpts.delete(id);
             justSettledDecisions.delete(id);
+            receiptAnimSeen.delete(id);
             setInlineDraft(id, prevDraft || text);
           },
         },
       );
+      // Let renderSuper / patchReplyReceiptInPlace drive is-sending from state;
+      // a manual classList mutation here would desync the _collieOptsHtml cache.
       const picked = pickedReplyOpts.get(id);
       if (picked) {
         picked.sending = false;
-        document.querySelectorAll(`.reply-receipt[data-entry="${CSS.escape(id)}"]`).forEach((el) => el.classList.remove("is-sending"));
       }
     } catch (err) {
       pickedReplyOpts.delete(id);
+      receiptAnimSeen.delete(id);
+      justSettledDecisions.delete(id);
       setInlineDraft(id, prevDraft || text);
       toast(err.message, "attn");
     } finally {
@@ -9489,17 +9565,25 @@
           scrollBottom: nearBot && !opts.inDrawer,
           commitRead: shouldCommitRead,
           restore: keepSnap,
-          onRollback: () => { pickedReplyOpts.delete(id); justSettledDecisions.delete(id); },
+          onRollback: () => {
+            pickedReplyOpts.delete(id);
+            justSettledDecisions.delete(id);
+            receiptAnimSeen.delete(id);
+          },
         },
       );
+      // State-only flip: the SSE reconciliation render (or the next renderSuper)
+      // syncs is-sending on the reused receipt via patchReplyReceiptInPlace.
+      // Manually stripping the class here mutated the DOM outside the keyed
+      // patch cache and could fight the in-place reconciliation.
       const picked = pickedReplyOpts.get(id);
       if (picked) {
         picked.sending = false;
-        document.querySelectorAll(`.reply-receipt[data-entry="${CSS.escape(id)}"]`).forEach((el) => el.classList.remove("is-sending"));
       }
     } catch (err) {
       pickedReplyOpts.delete(id);
       justSettledDecisions.delete(id);
+      receiptAnimSeen.delete(id);
       b.classList?.remove("is-chosen");
       grp.classList?.remove("is-settling");
       delete grp.dataset.busy;
@@ -9641,8 +9725,8 @@
       if (marksDecision) {
         const picked = pickedReplyOpts.get(targetEntry.id);
         if (picked) {
+          // renderSuper / receipt patch drives the is-sending class uniformly.
           picked.sending = false;
-          document.querySelectorAll(`.reply-receipt[data-entry="${CSS.escape(targetEntry.id)}"]`).forEach((el) => el.classList.remove("is-sending"));
         }
       }
     } catch (err) {

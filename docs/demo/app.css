@@ -1788,11 +1788,13 @@ html.is-idle .working-row .wk-t {
 .reply-opt {
   flex: 0 1 auto;
   display: inline-flex; align-items: center; justify-content: center;
-  min-block-size: 32px; min-inline-size: 32px; max-inline-size: 100%; height: auto;
+  /* Cap over-wide solid accent capsules for long labels (#t16418); min() keeps
+     the cap from exceeding the available row on narrow phone viewports. */
+  min-block-size: 32px; min-inline-size: 32px; max-inline-size: min(100%, 240px); height: auto;
   padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 16px;
   background: var(--bg); color: var(--fg-2); font-size: 13px; line-height: 1.4;
   white-space: normal; text-align: left; overflow: visible; text-overflow: clip;
-  overflow-wrap: break-word; word-break: normal;
+  overflow-wrap: break-word; word-break: normal; text-wrap: balance;
   transition: background .14s, border-color .14s, color .14s, transform .1s, opacity .14s;
 }
 .reply-opt:first-child {
@@ -1806,13 +1808,14 @@ html.is-idle .working-row .wk-t {
 @media (max-width: 760px) {
   .reply-opt {
     flex: 0 1 auto;
-    max-inline-size: 100%;
+    max-inline-size: min(100%, 240px);
     height: auto;
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
     overflow-wrap: break-word;
     word-break: normal;
+    text-wrap: balance;
     border-radius: 18px;
   }
 }
