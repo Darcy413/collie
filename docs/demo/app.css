@@ -1823,23 +1823,45 @@ html.is-idle .working-row .wk-t {
   .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 8px 15px; border-radius: 18px; font-size: 14px; line-height: 1.4; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-opt { transition: none; } }
-/* Quiet acknowledgement pill under a --check message that has no options. */
+/* Pending --check ACTION (#t16866): hollow box + explicit「标为已处理」label.
+   The old faint pill carried a completed-check glyph and the done copy, so
+   users read an unclicked card as already handled. Geometry (min-size/padding/
+   radius) is identical at rest and hover: only color/wash/transform move, so
+   hover/state changes never force reflow. */
 .reply-ack {
-  display: inline-flex; align-items: center; gap: 4px;
-  min-block-size: 27px; min-inline-size: 27px; padding: 3px 10px 3px 8px;
+  display: inline-flex; align-items: center; gap: 5px;
+  min-block-size: 30px; min-inline-size: 30px; padding: 5px 13px 5px 10px;
   border: 1px solid var(--line-2); border-radius: 999px;
-  background: transparent; color: var(--fg-3); font-size: 12px; line-height: 1.3;
+  background: var(--bg); color: var(--fg-2); font-size: 12.5px; font-weight: 550; line-height: 1.3;
+  cursor: pointer;
   transition: background .14s, border-color .14s, color .14s, transform .1s;
 }
-.reply-ack svg { width: 13px; height: 13px; stroke-width: 1.9; }
+.reply-ack svg { width: 14px; height: 14px; stroke-width: 1.8; flex: none; }
 .reply-ack:hover { background: var(--bg-2); border-color: var(--fg-3); color: var(--fg); }
-.reply-ack:active { transform: scale(.98); }
+.reply-ack:active { transform: scale(.97); }
 .reply-ack:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (pointer: coarse) {
-  .reply-ack { min-block-size: 36px; padding: 6px 13px 6px 11px; font-size: 13px; }
-  .reply-ack svg { width: 14px; height: 14px; }
+  .reply-ack { min-block-size: 40px; padding: 8px 16px 8px 12px; gap: 6px; font-size: 14px; }
+  .reply-ack svg { width: 16px; height: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-ack { transition: none; } }
+/* Settled --check receipt after the human marked it done: borderless plain
+   weakened text with a small check, visually receded so it can never be
+   mistaken for the pending action above. */
+.reply-ack-done {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 1px; border: 0; border-radius: 0; background: transparent;
+  color: var(--fg-3); font-size: 12px; font-weight: 400; line-height: 1.4;
+  animation: reply-ack-done-in .22s ease-out;
+}
+.reply-ack-done-ico { width: 13px; height: 13px; stroke-width: 2; flex: none; }
+@keyframes reply-ack-done-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reply-ack-done { animation: none; }
+}
 /* Quiet settled confirmation pill replacing .reply-opts after picking an option while reading above bottom. */
 .reply-opts.reply-picked { margin: -2px 0 6px; }
 .reply-picked-tag {
@@ -2721,6 +2743,33 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   background: color-mix(in oklab, var(--fg) 8%, transparent);
   color: var(--fg);
 }
+/* #t16866: one-click「标为已处理」control on pending bar/rows. Same quiet
+   geometry language as .pending-x (which stays for unpin), but the hollow
+   box glyph and a slightly stronger resting opacity make the dismiss action
+   discoverable without turning the bar into a row of loud buttons. */
+.pending-done {
+  flex: none; min-width: 28px; min-height: 28px; width: 28px; height: 28px;
+  display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 7px; background: transparent; color: var(--fg-3);
+  opacity: .62; cursor: pointer;
+  transition: opacity .15s ease, background-color .14s ease, color .14s ease, transform .12s ease;
+}
+.pending-done svg { width: 15px; height: 15px; stroke-width: 1.8; }
+.pending-bar:hover .pending-done,
+.pending-bar:focus-within .pending-done,
+.pending-item:hover .pending-done,
+.pending-item:focus-within .pending-done {
+  opacity: .9;
+  color: var(--fg-2);
+}
+.pending-bar .pending-done:hover,
+.pending-bar .pending-done:focus-visible,
+.pending-item .pending-done:hover,
+.pending-item .pending-done:focus-visible {
+  opacity: 1;
+  background: color-mix(in oklab, var(--fg) 8%, transparent);
+  color: var(--fg);
+}
 .pending-list {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25;
   max-height: min(184px, 36vh); overflow-y: auto; overscroll-behavior: contain;
@@ -2737,7 +2786,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .pending-list { animation: pending-up .14s ease-out; }
-  .pending-x:active, .pending-more:active { transform: scale(.93); }
+  .pending-x:active, .pending-more:active, .pending-done:active { transform: scale(.93); }
 }
 .pending-item {
   display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 3px;
@@ -2768,13 +2817,16 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .pending-main:focus-visible,
 .pending-more:focus-visible,
 .pending-jump:focus-visible,
-.pending-x:focus-visible {
+.pending-x:focus-visible,
+.pending-done:focus-visible {
   outline: 2px solid color-mix(in oklab, var(--fg) 42%, transparent);
   outline-offset: -2px;
 }
 @media (hover: none) and (pointer: coarse), (max-width: 760px) {
   .pending-x,
   .pending-item .pending-x { opacity: .84; color: var(--fg-2); }
+  .pending-done,
+  .pending-item .pending-done { opacity: .92; color: var(--fg-2); }
 }
 @media (forced-colors: active) {
   .pending-bar, .pending-list { border-color: ButtonBorder; }
@@ -2783,19 +2835,23 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   .pending-main:focus-visible,
   .pending-more:focus-visible,
   .pending-jump:focus-visible,
-  .pending-x:focus-visible { outline-color: Highlight; }
+  .pending-x:focus-visible,
+  .pending-done:focus-visible { outline-color: Highlight; }
 }
 @media (pointer: coarse), (max-width: 760px) {
   .pending-bar { min-height: 38px; border-radius: 10px; padding: 0 4px 0 0; }
   .pending-main { min-height: 36px; font-size: 13px; padding: 0 6px 0 12px; gap: 8px; }
   .pending-more { min-height: 32px; padding: 0 8px 0 9px; border-radius: 7px; font-size: 12.5px; }
   .pending-x { min-width: 32px; min-height: 32px; width: 32px; height: 32px; border-radius: 7px; }
+  .pending-done { min-width: 36px; min-height: 36px; width: 36px; height: 36px; border-radius: 8px; }
+  .pending-done svg { width: 17px; height: 17px; }
   .pending-list { max-height: min(204px, 38vh); }
   .pending-jump { padding: 9px 6px 9px 10px; font-size: 13px; }
   .pending-item .pending-x { min-width: 32px; min-height: 32px; width: 32px; height: 32px; border-radius: 7px; }
+  .pending-item .pending-done { min-width: 40px; min-height: 40px; width: 40px; height: 40px; border-radius: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pending-bar, .pending-main, .pending-sum, .pending-more, .pending-chev, .pending-x, .pending-item { transition: none; }
+  .pending-bar, .pending-main, .pending-sum, .pending-more, .pending-chev, .pending-x, .pending-done, .pending-item { transition: none; }
   .pending-list { animation: none; }
 }
 .cbox {

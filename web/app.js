@@ -5413,6 +5413,11 @@
   };
   const ICON_EDIT_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const ICON_RECEIPT_CHK = `<svg class="rr-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+  // #t16866: hollow rounded-square = actionable "mark as done" (never a filled
+  // check, which reads as already-handled); the solid check is reserved for the
+  // quiet settled receipt.
+  const ICON_CHECK_BOX = `<svg class="reply-ack-box" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="4.5"/></svg>`;
+  const ICON_ACK_DONE = `<svg class="reply-ack-done-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
   const ICON_SEND_UP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
   const ICON_CLOSE_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
   const ICON_SPLIT_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M13 4v16"/></svg>`;
@@ -5525,8 +5530,15 @@
       }
       return "";
     }
-    if (e.check && entryPendingNow(allEntries, idx, e.id, pendIds, false)) {
-      return `<div class="reply-opts reply-check" data-entry="${esc(e.id)}"><button type="button" class="reply-ack" data-ack="${esc(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${esc(tx("collie.handledBtn", "已处理"))}</button></div>`;
+    if (e.check) {
+      // #t16866: the unclicked --check card is an ACTION, so it gets a hollow
+      // box glyph plus an explicit「标为已处理 / Mark as done」label in a real
+      // button. Once settled it collapses to a borderless, weakened plain
+      //「✓ 已处理 / Done」receipt — the two states must never look alike.
+      if (entryPendingNow(allEntries, idx, e.id, pendIds, false)) {
+        return `<div class="reply-opts reply-check" data-entry="${esc(e.id)}"><button type="button" class="reply-ack" data-ack="${esc(e.id)}">${ICON_CHECK_BOX}<span class="reply-ack-label">${esc(tx("collie.markHandled", "标为已处理"))}</span></button></div>`;
+      }
+      return `<div class="reply-opts reply-check is-done" data-entry="${esc(e.id)}"><span class="reply-ack-done">${ICON_ACK_DONE}<span>${esc(tx("collie.handledBtn", "已处理"))}</span></span></div>`;
     }
     return "";
   }
@@ -6902,7 +6914,7 @@
       const mainBtn = `<button type="button" class="pending-main" data-goto-pending="${esc(activeItem.id)}" title="${esc(sum)}">${lead}<span class="pending-sum">${esc(sum)}</span></button>`;
       if (total === 1) {
         const xBtn = lastPend
-          ? `<button type="button" class="pending-x" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_X}</button>`
+          ? `<button type="button" class="pending-done" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>`
       : `<button type="button" class="pending-x" data-unpin="${esc(activeItem.id)}" title="${esc(tx("collie.unpin", "取消钉住"))}" aria-label="${esc(tx("collie.unpin", "取消钉住"))}">${ICON_X}</button>`;
         bar.innerHTML = `${mainBtn}${xBtn}`;
       } else {
@@ -6933,7 +6945,7 @@
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
           <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(p.summary)}">
             <span class="pending-dot" aria-hidden="true"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : ""}<span class="pending-sum">${esc(p.summary)}</span><span class="pending-time">${esc(sepTime(p.at))}</span>
-          </button><button type="button" class="pending-x" data-dismiss="${esc(p.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_X}</button>
+          </button><button type="button" class="pending-done" data-dismiss="${esc(p.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>
         </div>`);
         const pinRows = [...pinsOnly].reverse().map((p) => {
           const ps = pinDisplaySummary(p);

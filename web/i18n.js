@@ -2312,7 +2312,7 @@
       "collie.pin": "Pin",
       "collie.unpin": "Unpin",
       "collie.pending": "Pending",
-      "collie.markHandled": "Mark done",
+      "collie.markHandled": "Mark as done",
       "collie.handledBtn": "Done",
       "collie.viewAllPendingPin": "View all {p} pending and {m} pinned messages",
       "collie.viewAllPending": "View all {p} pending messages",
