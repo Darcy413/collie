@@ -11210,9 +11210,9 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 /* ── Popover surface (native Top Layer; tokens shared with .pm-pop) ──── */
 .chp-pop {
   box-sizing: border-box;
-  /* 336px fits the three-engine segmented slot (Claude/Codex/Antigravity)
-     beside the common status badges; phones keep calc(100vw - 24px) via the
-     max-width:430px media query below. */
+  /* 336px fits the head wordmark + lightweight engine trigger beside the
+     common status badges and the dropdown's ~168px vertical list; phones
+     keep calc(100vw - 24px) via the max-width:430px media query below. */
   width: min(336px, calc(100vw - 24px));
   max-height: min(460px, calc(100dvh - 32px));
   padding: 0;
@@ -11610,82 +11610,175 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   #t16563 · Ultra-light engine switcher in the existing .pop-id-engine slot.
-   Segmented pills share the slot's single line (no extra row/height); the
-   active engine is the filled capsule, the preview target is amber-tinted.
+   #t16729 · Minimal lightweight engine dropdown in the pop head.
+   The old horizontal solid-black pills are gone: a low-weight text trigger
+   sits directly under the "Collie" wordmark with its label's left edge
+   exactly aligned to the wordmark; clicking expands a clean vertical list
+   (any engine count stacks without wrapping; the panel scrolls for 10+)
+   with a single ✓ on the live engine. The list is an in-pop absolute
+   panel — no nested popover, no close-jump/clipping traps. Motion uses
+   opacity/transform only.
    ═══════════════════════════════════════════════════════════════════════ */
 /* The brand + engine cluster keeps its natural width on the head row;
    under a long status badge the badge is the only flex item allowed to
-   shrink and ellipsize, so the three pills can never be compressed or
-   collide with the badge. */
+   shrink and ellipsize. */
 .chp-pop .pop-head .pop-id { flex: 0 0 auto; }
-.chp-pop .pop-id-engine.chp-engine-slot {
+
+/* Dropdown wrapper: positioning context for the floating list; the base
+   .pop-id-engine ellipsis/clip must not clip the menu. */
+.chp-pop .pop-id-engine.chp-engine-dd {
+  position: relative;
   overflow: visible;
   text-overflow: clip;
-  white-space: nowrap;
+  white-space: normal;
 }
-.chp-engines {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-  vertical-align: middle;
-}
-.chp-eng-pill {
+
+/* Trigger: quiet secondary text + a hairline caret, no filled capsule.
+   The -4px left margin paired with 4px left padding keeps the label glyph
+   edge exactly on the .pop-id-name ("Collie") left edge while the faint
+   hover wash extends 4px to the left of the alignment line. */
+.chp-eng-trigger {
   appearance: none;
   -webkit-appearance: none;
-  /* Pills keep their natural label width: under a long status badge the
-     badge text is the sole element allowed to shrink/ellipsize. */
-  flex: none;
-  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: -4px;
+  padding: 2px 6px 2px 4px;
+  border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--fg-3);
   font: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
   letter-spacing: -.005em;
-  padding: 4px 6px;
-  border-radius: 999px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   cursor: pointer;
-  transition: background-color .12s ease, color .12s ease, border-color .12s ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .12s ease, color .12s ease;
 }
-.chp-eng-pill:hover { color: var(--fg-2); background: var(--bg-2); }
-.chp-eng-pill:focus-visible {
+.chp-eng-trigger:hover { color: var(--fg-2); background: var(--bg-2); }
+.chp-eng-trigger[aria-expanded="true"] { color: var(--fg-2); background: var(--bg-2); }
+.chp-eng-trigger:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
   outline-offset: 1px;
 }
-.chp-eng-pill.is-active {
-  background: var(--fg);
-  color: var(--bg);
-  font-weight: 650;
+.chp-eng-trigger-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.chp-eng-pill.is-active:hover { background: var(--fg); color: var(--bg); }
-.chp-eng-pill.is-preview {
-  color: var(--attn);
-  background: var(--attn-soft);
-  border-color: var(--attn-line);
+.chp-eng-caret {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  color: var(--fg-3);
+  opacity: .85;
+  transition: transform .16s var(--ease-out-expo);
 }
-.chp-eng-pill.is-preview:hover { background: var(--attn-soft); color: var(--attn); }
+.chp-eng-trigger[aria-expanded="true"] .chp-eng-caret { transform: rotate(180deg); }
+
+/* Expanded vertical engine list: compact floating panel inside the pop,
+   overlaying the model section. Width follows the longest label up to a
+   cap; with many engines the panel scrolls internally instead of crowding
+   the pop or wrapping rows. */
+.chp-eng-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -4px;
+  z-index: 6;
+  box-sizing: border-box;
+  min-width: 168px;
+  max-width: min(248px, calc(100vw - 56px));
+  max-height: min(224px, 42vh);
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--pin-list-line);
+  border-radius: 12px;
+  background: var(--pin-list-bg);
+  box-shadow: var(--pin-list-shadow);
+  transform-origin: top left;
+  animation: chp-eng-menu-in .14s var(--ease-out-expo) both;
+}
+@keyframes chp-eng-menu-in {
+  from { opacity: 0; transform: translateY(-3px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chp-eng-menu { animation: none; }
+  .chp-eng-caret { transition: none; }
+}
+
+/* Every engine is a full-width row on its own line: any count stacks with
+   no wrapping and no horizontal crowding; the check column is reserved so
+   names never shift when the live engine changes. */
+.chp-eng-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease;
+}
+.chp-eng-opt:hover,
+.chp-eng-opt:focus-visible { background: var(--bg-2); }
+.chp-eng-opt:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: -1px;
+}
+.chp-eng-opt-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chp-eng-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--fg);
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+.chp-eng-opt.is-current .chp-eng-check { opacity: 1; }
+.chp-eng-opt.is-current .chp-eng-opt-name { font-weight: 600; }
+/* The engine currently being previewed (inline confirm bar visible) gets a
+   quiet amber tint; the ✓ stays on the live engine until confirm succeeds. */
+.chp-eng-opt.is-preview { color: var(--attn); }
+.chp-eng-opt.is-preview .chp-eng-opt-name { color: var(--attn); }
+.chp-eng-opt.is-preview:hover,
+.chp-eng-opt.is-preview:focus-visible { background: var(--attn-soft); }
+
 /* Long status badges (handover/done copy, esp. English) leave less room in
-   the head row: compact BOTH the badge and the pills so all three engines
-   stay on the slot line; the badge text still ellipsizes as a last guard. */
+   the head row: compact the badge and trigger so the wordmark cluster stays
+   on one line; the badge text still ellipsizes as a last guard. */
 .chp-pop .pop-head.is-long-badge { gap: 8px; }
 .chp-pop .pop-head.is-long-badge .pop-state-badge {
   font-size: 11px;
   padding: 2px 6px;
   gap: 4px;
 }
-.chp-pop .pop-head.is-long-badge .chp-engines { gap: 1px; }
-.chp-pop .pop-head.is-long-badge .chp-eng-pill {
-  font-size: 10px;
-  padding: 3px 5px;
-}
+.chp-pop .pop-head.is-long-badge .chp-eng-trigger { font-size: 11px; }
 @media (max-width: 360px) {
-  .chp-eng-pill { font-size: 10px; padding: 3px 5px; }
+  .chp-eng-trigger { font-size: 11px; }
+  .chp-eng-menu { min-width: 156px; }
 }
 
 /* Inline cross-engine confirm card: transient, inside the model section,

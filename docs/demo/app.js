@@ -3926,6 +3926,10 @@
   let chpPreviewModel = "";        // selected preview model id ("" = engine default)
   let chpEngineSaving = false;
   let chpEngineErr = "";
+  // The minimal lightweight dropdown (replacing the old horizontal pills)
+  // has its own open state; the vertical list is rendered in-place inside
+  // the pop head and overlays the model section (no nested popover).
+  let chpEngineMenuOpen = false;
 
   const CHP_ENGINE_SHORT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
@@ -4083,6 +4087,58 @@
     }
   }
 
+  // @@ENGINE_DROPDOWN_START@@
+  // Pure renderer for the minimal engine dropdown in the pop head (#t16729,
+  // replacing the heavy horizontal black pills). With 0/1 installed engines
+  // it returns the static secondary label (no caret, no control); with 2+
+  // it returns a low-weight trigger whose label left edge is aligned with
+  // the "Collie" wordmark, plus an optional in-place vertical list with a
+  // single ✓ on the live engine. The list supports any engine count (rows
+  // stack and the panel scrolls); no nested popover is used. The Go contract
+  // test extracts this marked block and table-tests it in Node. In production
+  // `esc` is the shared HTML escaper; the Node harness stubs it.
+  function chpEngineDropdownHtml(st) {
+    const engines = Array.isArray(st.engines) ? st.engines : [];
+    const cur = st.cur || "";
+    const preview = st.preview || "";
+    const open = !!st.open;
+    const ariaLabel = st.ariaLabel || "Switch Collie engine";
+    if (engines.length <= 1) {
+      return `<div class="pop-id-engine chp-engine-static">${esc(st.staticText || "")}</div>`;
+    }
+    const curEng = engines.find((e) => e && e.kind === cur);
+    const triggerName = (st.triggerName)
+      || (curEng && (curEng.label || curEng.kind))
+      || cur;
+    const caretSvg = `<svg class="chp-eng-caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false"><path d="M2.6 4.6 6 8l3.4-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const checkSvg = `<svg class="chp-eng-check" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const optsHtml = engines.map((e) => {
+      if (!e || !e.kind) return "";
+      const k = e.kind;
+      const isCur = k === cur;
+      const isPrev = k === preview;
+      const name = e.label || k;
+      const cls = ["chp-eng-opt"];
+      if (isCur) cls.push("is-current");
+      if (isPrev) cls.push("is-preview");
+      return `<button type="button" class="${cls.join(" ")}" role="option" aria-selected="${isCur ? "true" : "false"}" tabindex="${isCur ? "0" : "-1"}" data-engine-opt="${esc(k)}">
+          <span class="chp-eng-opt-name">${esc(name)}</span>
+          ${checkSvg}
+        </button>`;
+    }).join("");
+    const menuHtml = open
+      ? `<div class="chp-eng-menu" id="chp-engine-menu" role="listbox" aria-label="${esc(ariaLabel)}">${optsHtml}</div>`
+      : "";
+    return `<div class="pop-id-engine chp-engine-dd" data-engine-dd>
+        <button type="button" class="chp-eng-trigger" data-engine-menu-toggle aria-haspopup="listbox" aria-expanded="${open ? "true" : "false"}" aria-controls="chp-engine-menu" aria-label="${esc(st.triggerAria || triggerName)}">
+          <span class="chp-eng-trigger-name">${esc(triggerName)}</span>
+          ${caretSvg}
+        </button>
+        ${menuHtml}
+      </div>`;
+  }
+  // @@ENGINE_DROPDOWN_END@@
+
   function chpPopHtml(r, ctx) {
     const { pct, warn, doneNow, kindKey } = ctx;
     const handoverActive = !!(r.handover || chpBusy || chpOptimisticHandover);
@@ -4178,27 +4234,22 @@
       </button>`;
     }).join("");
 
-    // Engine slot: with 2+ installed Router-capable engines render the
-    // ultra-light segmented capsule in the exact same slot (no extra row
-    // height); with 0/1 (or while loading) keep the static「引擎 · …」label.
+    // Engine slot (#t16729): 2+ installed Router-capable engines render the
+    // minimal lightweight dropdown — a low-weight trigger aligned with the
+    // Collie wordmark plus an in-place vertical list (✓ on the live engine);
+    // 0/1 engines (or while loading / API failure) keep the static secondary
+    //「引擎 · …」label with no caret and no interaction.
     const engineList = Array.isArray(chpEngines) ? chpEngines : [];
-    let engineSlotHtml;
-    if (engineList.length > 1) {
-      const pillsHtml = engineList.map((e) => {
-        const k = e.kind;
-        const isCur = k === curWeb;
-        const isPrev = k === chpEnginePreview;
-        const cls = ["chp-eng-pill"];
-        if (isCur) cls.push("is-active");
-        if (isPrev) cls.push("is-preview");
-        const short = CHP_ENGINE_SHORT[k] || e.label || k;
-        const title = e.label || short;
-        return `<button type="button" class="${cls.join(" ")}" data-engine-pill="${esc(k)}" aria-pressed="${isCur ? "true" : "false"}" title="${esc(title)}">${esc(short)}</button>`;
-      }).join("");
-      engineSlotHtml = `<div class="pop-id-engine chp-engine-slot"><div class="chp-engines" role="group" aria-label="${esc(tx("collie.head.engineSwitchAria", "切换 Collie 引擎"))}">${pillsHtml}</div></div>`;
-    } else {
-      engineSlotHtml = `<div class="pop-id-engine">${esc(tx("collie.head.engine", "引擎 · {engine}", { engine }))}</div>`;
-    }
+    const engineSlotHtml = chpEngineDropdownHtml({
+      engines: engineList,
+      cur: curWeb,
+      preview: chpEnginePreview,
+      open: chpEngineMenuOpen,
+      ariaLabel: tx("collie.head.engineSwitchAria", "切换 Collie 引擎"),
+      triggerName: chpEngineLabel(curWeb),
+      triggerAria: tx("collie.head.engineTriggerAria", "切换引擎（当前：{engine}）", { engine: chpEngineLabel(curWeb) }),
+      staticText: tx("collie.head.engine", "引擎 · {engine}", { engine }),
+    });
 
     const confirmBarHtml = preview ? `
         <div class="chp-eng-confirm" role="alertdialog" aria-labelledby="chp-eng-confirm-title">
@@ -4301,6 +4352,7 @@
       ((chpModelsInfo && chpModelsInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
       chpEnginesLoaded ? 1 : 0,
       (chpEngines || []).map((e) => e.kind + (e.installed ? "1" : "0")).join(","),
+      chpEngineMenuOpen ? 1 : 0,
       chpEnginePreview, chpPreviewKind, chpPreviewModel,
       (chpPreviewInfo && chpPreviewInfo.default) || "",
       ((chpPreviewInfo && chpPreviewInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
@@ -4317,8 +4369,10 @@
         activeSel = `[data-pick-model="${chpCssEsc(activeEl.dataset.pickModel)}"]`;
       } else if (activeEl.dataset && activeEl.dataset.previewModel !== undefined) {
         activeSel = `[data-preview-model="${chpCssEsc(activeEl.dataset.previewModel)}"]`;
-      } else if (activeEl.dataset && activeEl.dataset.enginePill !== undefined) {
-        activeSel = `[data-engine-pill="${chpCssEsc(activeEl.dataset.enginePill)}"]`;
+      } else if (activeEl.dataset && activeEl.dataset.engineMenuToggle !== undefined) {
+        activeSel = "[data-engine-menu-toggle]";
+      } else if (activeEl.dataset && activeEl.dataset.engineOpt !== undefined) {
+        activeSel = `[data-engine-opt="${chpCssEsc(activeEl.dataset.engineOpt)}"]`;
       } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-confirm")) {
         activeSel = "[data-engine-confirm]";
       } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-cancel")) {
@@ -4377,6 +4431,7 @@
 
   function closeCollieHeadPop() {
     chpOpen = false;
+    chpEngineMenuOpen = false;
     const btn = chpBtnEl(), pop = chpPopEl();
     if (btn) btn.setAttribute("aria-expanded", "false");
     if (pop) {
@@ -4515,7 +4570,76 @@
     }
   }
 
-  async function chpSelectEnginePill(kind) {
+  // ── Lightweight engine dropdown (#t16729) ─────────────────────────────
+  // The dropdown is a plain in-pop vertical list (no nested popover): the
+  // trigger toggles chpEngineMenuOpen; choosing a row closes the list and
+  // enters the same preview state as the old pills — target catalog loads and
+  // the inline confirm bar carries the exact handover/restart warning.
+  // Nothing is persisted until the explicit confirm action.
+  function chpSetEngineMenuOpen(open) {
+    const next = !!open;
+    if (chpEngineMenuOpen === next) return;
+    chpEngineMenuOpen = next;
+    chpPopSig = "";
+    if (chpOpen) renderCollieHeadPop();
+  }
+  function chpToggleEngineMenu() { chpSetEngineMenuOpen(!chpEngineMenuOpen); }
+
+  // Keyboard roving inside the engine list. Returns true when the key was
+  // handled so the pop's generic radio-arrow routing does not hijack it.
+  function chpEngineMenuKey(e) {
+    const pop = chpPopEl();
+    const dd = e.target && e.target.closest ? e.target.closest("[data-engine-dd]") : null;
+    if (!dd || !pop || !pop.contains(dd)) return false;
+    const trigger = dd.querySelector("[data-engine-menu-toggle]");
+    const opts = Array.from(dd.querySelectorAll("[data-engine-opt]"));
+    const onTrigger = !!(e.target.closest && e.target.closest("[data-engine-menu-toggle]"));
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      chpSetEngineMenuOpen(false);
+      if (trigger && typeof trigger.focus === "function") {
+        try { trigger.focus({ preventScroll: true }); } catch { try { trigger.focus(); } catch {} }
+      }
+      return true;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!chpEngineMenuOpen) {
+        chpSetEngineMenuOpen(true);
+        // The re-render rebuilds the list; focus the live row (or first)
+        // after the paint so roving starts on a real option.
+        requestAnimationFrame(() => {
+          const menu = chpPopEl() && chpPopEl().querySelector("[data-engine-dd]");
+          const rows = menu ? Array.from(menu.querySelectorAll("[data-engine-opt]")) : [];
+          const target = rows.find((r) => r.getAttribute("aria-selected") === "true") || rows[0];
+          if (target) target.focus({ preventScroll: true });
+        });
+        return true;
+      }
+      const idx = opts.indexOf(document.activeElement);
+      const next = idx < 0
+        ? (e.key === "ArrowDown" ? 0 : opts.length - 1)
+        : (idx + (e.key === "ArrowDown" ? 1 : opts.length - 1)) % opts.length;
+      if (opts[next]) opts[next].focus({ preventScroll: true });
+      return true;
+    }
+    if ((e.key === "Enter" || e.key === " ") && onTrigger) {
+      // Native button activation already toggles via the click delegation;
+      // prevent the page scroll for Space and let the click happen.
+      if (e.key === " ") e.preventDefault();
+      return false;
+    }
+    if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      const target = e.key === "Home" ? opts[0] : opts[opts.length - 1];
+      if (target) target.focus({ preventScroll: true });
+      return true;
+    }
+    return false;
+  }
+
+  async function chpChooseEngine(kind) {
     if (chpEngineSaving || !kind) return;
     const cur = chpCurrentWebKind();
     if (kind === cur) { chpCancelEnginePreview(); return; }
@@ -4530,7 +4654,7 @@
     const key = chpKindKey(kind);
     try {
       const info = await modelsFor(key, "");
-      // A newer pill/cancel action may have superseded this catalog load.
+      // A newer option/cancel action may have superseded this catalog load.
       if (chpEnginePreview !== kind) return;
       chpPreviewInfo = info || { models: [], default: "" };
       chpPreviewKind = key;
@@ -4563,10 +4687,9 @@
     chpPopSig = "";
     renderCollieHeadPop();
     const pop = chpPopEl();
-    const cur = chpCurrentWebKind();
-    const pill = pop && pop.querySelector ? pop.querySelector(`[data-engine-pill="${chpCssEsc(cur)}"]`) : null;
-    if (pill && typeof pill.focus === "function") {
-      try { pill.focus({ preventScroll: true }); } catch { try { pill.focus(); } catch {} }
+    const trigger = pop && pop.querySelector ? pop.querySelector("[data-engine-menu-toggle]") : null;
+    if (trigger && typeof trigger.focus === "function") {
+      try { trigger.focus({ preventScroll: true }); } catch { try { trigger.focus(); } catch {} }
     }
   }
 
@@ -4596,6 +4719,7 @@
       chpPreviewModel = "";
       chpEngineErr = "";
       chpEngineSaving = false;
+      chpEngineMenuOpen = false;
       chpModelsInfo = null;
       chpModelsKind = "";
       chpPopSig = "";
@@ -4688,9 +4812,15 @@
       const open = !!(e && e.newState === "open");
       chpOpen = open;
       btn.setAttribute("aria-expanded", open ? "true" : "false");
-      if (!open) pop.classList.remove("chp-fallback-open");
+      if (!open) {
+        pop.classList.remove("chp-fallback-open");
+        chpEngineMenuOpen = false;
+      }
     });
     pop.addEventListener("keydown", (e) => {
+      // The engine dropdown owns Escape/arrows/Home/End while focus is in
+      // its trigger/list so the generic radio roving never hijacks them.
+      if (chpEngineMenuKey(e)) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         closeCollieHeadPop();
@@ -4746,8 +4876,23 @@
     // change, so model/engine/handover clicks are handled at document level.
     document.addEventListener("click", (e) => {
       if (!e.target || !e.target.closest) return;
-      const pill = e.target.closest("[data-engine-pill]");
-      if (pill && pop.contains(pill)) { chpSelectEnginePill(pill.dataset.enginePill || ""); return; }
+      // Click outside the engine dropdown closes its list. Defer the
+      // re-render to a microtask so the same click can still activate a pop
+      // action underneath the overlay (that action's own render picks up
+      // the cleared open flag via the signature).
+      if (chpEngineMenuOpen && !e.target.closest("[data-engine-dd]")) {
+        chpEngineMenuOpen = false;
+        chpPopSig = "";
+        queueMicrotask(() => { if (chpOpen) renderCollieHeadPop(); });
+      }
+      const engToggle = e.target.closest("[data-engine-menu-toggle]");
+      if (engToggle && pop.contains(engToggle)) { chpToggleEngineMenu(); return; }
+      const engOpt = e.target.closest("[data-engine-opt]");
+      if (engOpt && pop.contains(engOpt)) {
+        chpSetEngineMenuOpen(false);
+        chpChooseEngine(engOpt.dataset.engineOpt || "");
+        return;
+      }
       const previewModel = e.target.closest("[data-preview-model]");
       if (previewModel && pop.contains(previewModel)) { chpPickPreviewModel(previewModel.dataset.previewModel || ""); return; }
       const engCancel = e.target.closest("[data-engine-cancel]");
