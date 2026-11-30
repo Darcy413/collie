@@ -23274,6 +23274,7 @@
       const opts = (m.options || []).map((o) => box && isAskOpen
         ? `<button type="button" class="btn small" data-act="ask-reply" data-text="${esc(o)}">${esc(o)}</button>`
         : `<span class="opt">${esc(o)}</span>`).join("");
+      const askLoginHint = loginAuthHintHTML([m.input || "", m.text || "", ...(m.options || [])].join("\n"));
       return `<div class="ask-card ${isAskOpen ? "open" : ""}">`
         + (m.input ? `<div class="recap">${esc(m.input)}</div>` : "")
         + `<div class="q"><span class="dot ${isAskOpen ? "blocked" : "unknown"}"></span>${esc(m.text)}</div>`
@@ -23282,6 +23283,7 @@
           : isAskOpen && !box ? (el.id === "x-thread" && /^cd-/.test(extCur || "")
             ? `<div class="where"><button type="button" class="btn small" data-act="ask-reveal">${esc(tx("ext.answerInClaude", "去 Claude 桌面版回答"))}</button><span>${esc(tx("ext.onlyDesktopDialog", "这个对话框只能在电脑上答"))}</span></div>`
     : (el.id === "thread" || el.id === "wd-thread") ? "" : `<div class="where">${esc(tx("ext.answerOnComputer", "在电脑上的会话里回答"))}</div>`) : "")
+        + askLoginHint
         + `</div>`;
     }
     if (m.kind === "user") {
@@ -23593,12 +23595,35 @@
     return { q: blocks[last].text, blocks: blocks.filter((_, k) => k !== last) };
   }
 
+  // #t17134: login/auth-shaped cards get a restrained bottom hint (signed-out
+  // engine or service missing proxy inheritance); ordinary approval cards never
+  // match. #t17158: the hint hosts a one-click retry via the existing
+  // POST /api/super/router/restart through the global [data-act] delegation,
+  // covering both #live and #super-thread to relaunch the stuck login process.
+  const LOGIN_AUTH_CARD_RE = /(not\s+(?:signed|logged)\s+in|signed\s*out|logged\s*out|please\s+(?:sign|log)\s*in|\bsign[-\s]?in(?:\b|$)|\blog[-\s]?in(?:\b|$)|login\s+required|login\s+method|select\s+login|choose\s+(?:a\s+)?login|oauth|unauthori[sz]ed|authentication\s+required|session\s+(?:has\s+)?expired|token\s+expired|invalid\s+(?:api[ -]?key|credentials?|token)|登录|登陆|未登录|请登录|重新登录|登录(?:已)?(?:过期|失效|超时)|选择登录|登录方式|扫码登录|授权登录|鉴权|身份认证|认证(?:失败|过期|失效))/i;
+  function loginAuthCardMatches(text) {
+    return !!text && LOGIN_AUTH_CARD_RE.test(String(text));
+  }
+  function loginAuthHintHTML(cardText) {
+    if (!loginAuthCardMatches(cardText)) return "";
+    // tx() returns the template with the {cmd} placeholder intact when no vars
+    // are passed; esc() leaves braces untouched, then we inject the one trusted
+    // command chip as markup.
+    const tpl = tx("collie.askLoginProxyHint", "未登录该引擎或后台未继承代理？可点左上角切换其他引擎，或在终端运行 {cmd}");
+    const sentence = esc(tpl).replace("{cmd}", '<code class="ask-login-cmd">collie service sync-env</code>');
+    const retryBtn = `<button type="button" class="ask-login-retry" data-act="login-retry"><svg class="ask-login-retry-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="ask-login-retry-label">${esc(tx("collie.askLoginRetry", "我已登录，重试"))}</span></button>`;
+    return `<div class="ask-login-hint" role="note"><svg class="ask-login-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="7.6" r="1.15" fill="currentColor"/></svg><span class="ask-login-text">${sentence}</span>${retryBtn}</div>`;
+  }
+
   // A calm decision sheet: the question as the title, the dialog's text
   // reflowed under it, the choices as a list.
   function askHTML(a, who) {
     const { q, blocks } = readDialog(a.question);
     const choices = a.choices || [];
     const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
+    const cardText = [a.question || "", a.screen || "",
+      ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n");
+    const loginHint = loginAuthHintHTML(cardText);
     return `<div class="ask">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(who)}</span><span>${esc(tx("collie.askNeedsConfirm", "需要你确认"))}</span><span class="spacer"></span>
       <button data-raw>${esc(showRaw ? tx("collie.askHideTerm", "收起终端") : tx("collie.askViewTerm", "查看终端"))}</button></div>
@@ -23608,6 +23633,7 @@
           <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
         <div class="ask-keys"><button data-k="esc">${esc(tx("collie.askEscCancel", "Esc 取消"))}</button></div>`
       : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">${esc(tx("collie.askConfirm", "确认 ↵"))}</button></div>`}
+      ${loginHint}
     </div>`;
   }
 
@@ -37411,6 +37437,36 @@
         } finally {
           btn.disabled = false;
         }
+      }
+      if (act === "login-retry") {
+        // #t17158 (root cause #t17154): reuse the existing router restart —
+        // RestartRouter closes the stuck login workspace and relaunches a fresh
+        // process that reads the latest on-disk token; global delegation covers
+        // both the live #live card and the historical #super-thread card.
+        if (btn.dataset.busy === "1") return;
+        btn.dataset.busy = "1";
+        btn.disabled = true;
+        const retryLabel = btn.querySelector(".ask-login-retry-label");
+        const retryIdleLabel = retryLabel ? retryLabel.textContent : "";
+        if (retryLabel) retryLabel.textContent = tx("collie.askLoginRetryBusy", "正在重启，重连中…");
+        try {
+          await api("/api/super/router/restart", { method: "POST", body: {} });
+          toast(tx("collie.askLoginRetryDone", "已触发重启：卡住的登录进程将被结束并重拉，新进程读取最新登录态"));
+          api("/api/super").then((d) => {
+            sup = normSup(d);
+            renderSide();
+            renderRouterPendingBars();
+            if (view === "collie") renderSuper();
+          }).catch(() => {});
+          const retryCard = btn.closest(".ask, .ask-card");
+          if (retryCard) retryCard.dataset.loginRetried = "1";
+        } catch (err) {
+          toast(err.message, "attn");
+          if (retryLabel) retryLabel.textContent = retryIdleLabel;
+          btn.dataset.busy = "";
+          btn.disabled = false;
+        }
+        return;
       }
       if (act === "logout") {
         await doLogout();

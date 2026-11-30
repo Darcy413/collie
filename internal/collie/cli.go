@@ -23,6 +23,7 @@ var cliCommands = map[string]func([]string) error{
 	"timer": cliTimer, "say": cliSay, "hook": cliHook, "pair": cliPair, "memory": cliMemory,
 	"feishu": cliFeishu, "forge": cliForge, "peer": cliPeer,
 	"update": cliUpdate, "upgrade": cliUpgrade,
+	"service": cliService,
 }
 
 func collieDir() string {

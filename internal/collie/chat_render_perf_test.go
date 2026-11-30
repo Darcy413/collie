@@ -129,9 +129,13 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// across the five assets) and stays at 600 KB with #t17152, which
 	// relocates the three official routine cards into Automation → Timers →
 	// Recommended (markup moves, not duplicates) and adds the partition
-	// header/state plus a small debounced full-settings saver. The fully
-	// merged tree measures ~589 KB gzipped; the cap still rejects any
-	// accidental vendor/eager asset regression.
+	// header/state plus a small debounced full-settings saver (~589 KB).
+	// #t17134/#t17158 then add the shared loginAuthHintHTML hint plus the
+	// one-click "Signed in — Retry" pill (markup, scoped CSS and the global
+	// click branch in app.js/app.css; the bilingual copies live in i18n.js,
+	// which is not among these five assets) on top of that merged tree; the
+	// combined five-asset gzip measurement is emitted by the test log and
+	// stays under this 600 KB cap.
 	const maxBudgetBytes = 600 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
