@@ -7245,6 +7245,12 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
 
 .int-set-note { margin: 0; font-size: 12.5px; color: var(--fg-3); line-height: 1.55; }
 .int-set-note button { border: 0; background: none; padding: 0; color: var(--fg); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.set-notify-channels { margin-top: 10px; }
+.int-toggle-row .adv-lark-managed { display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: 11.5px; color: var(--fg-2); line-height: 1.45; }
+.adv-lark-managed-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent); }
+@media (max-width: 560px) {
+  .int-toggle-row .adv-lark-managed { font-size: 11px; }
+}
 
 /* Feishu one-click onboarding card, QR light surface & collapsible manual fallback */
 .sr-only {

@@ -11902,7 +11902,6 @@
       body._tabRendered = true;
       body.innerHTML = settingsHTML(r);
       if (restore) restoreSimpleScroll(body, restore);
-      loadLarkStatus("#lark-who", "settings", false);
       return true;
     }
     return false;
@@ -12488,7 +12487,6 @@
         } else if (restore) {
           restoreSimpleScroll(body, restore);
         }
-        loadLarkStatus("#lark-who", "settings", false);
       }
     } catch (err) {
       if (err?.aborted) return;
@@ -12559,6 +12557,10 @@
     const hasCLIProvider = live.some((x) => x.extra?.provider_type === "cli");
     const notify = r?.notify || {};
     const hasWebhook = !!String(notify.notify_webhook || "").trim();
+    // Mirror the backend notification branch (super.go sendNotifications):
+    // once the Feishu bot long connection is ready it owns outbound pushes and
+    // the legacy lark-cli switch is only the disconnect fallback.
+    const feishuManaged = live.some((x) => x.kind === "feishu" && intEffectiveState(x) === "connected");
     const peerInfo = peerCardSummary(pr);
     const peerList = Array.isArray(pr?.peers) ? pr.peers : [];
     const okCount = live.filter((x) => intEffectiveState(x) === "connected").length + (hasWebhook ? 1 : 0) + (peerInfo.state === "connected" ? 1 : 0);
@@ -12708,6 +12710,7 @@
               <div class="tl">
                 <b>${esc(tx("int.advLarkTitle", "保留本机 lark-cli 单向提醒作为兜底"))}</b>
                 <small>${esc(tx("int.advLarkHint", "仅在未启用上方「飞书机器人」长连接时生效，启用长连接后会自动接管双向卡片推送。"))}<span id="int-adv-lark-who"></span></small>
+                ${feishuManaged ? `<small class="adv-lark-managed"><span class="adv-lark-managed-dot" aria-hidden="true"></span>${esc(tx("int.advLarkManagedNote", "已由飞书机器人推送，此处仅作断连兜底"))}</small>` : ""}
               </div>
               <button type="button" class="switch" role="switch" aria-checked="${notify.notify_lark ? "true" : "false"}" aria-label="${esc(tx("int.advLarkAria", "保留本机 lark-cli 兜底"))}" data-int-adv-lark></button>
             </div>
@@ -18706,8 +18709,12 @@
         enabled: !!form.stale_follow_enabled?.checked,
         at: form.stale_follow_at?.value || base.stale_follow?.at || "17:30",
       },
-      notify_webhook: form.notify_webhook.value.trim(),
-      notify_lark: form.notify_lark.checked,
+      // notify_lark / notify_webhook now live only in Automation → Integrations
+      // → advanced section; the settings form no longer renders those controls.
+      // The settings POST replaces the whole Settings struct, so pass the
+      // persisted channel values through from base instead of reading form fields.
+      notify_lark: !!base.notify_lark,
+      notify_webhook: String(base.notify_webhook || ""),
       notify_level: form.notify_level.value,
       paused: form.paused.checked,
       ask_permissions: !form.bypass.checked,
@@ -18792,7 +18799,7 @@
     });
 
     // Selects and checkboxes save immediately on change.
-    for (const name of ["rotate_pct", "dream_at", "weekly_review_day", "notify_level", "notify_lark", "bypass", "paused"]) {
+    for (const name of ["rotate_pct", "dream_at", "weekly_review_day", "notify_level", "bypass", "paused"]) {
       form[name]?.addEventListener("change", () => saver.flush());
     }
     const nativeSwitch = typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
@@ -18816,7 +18823,7 @@
       el.addEventListener("blur", saveClock);
     }
     // Text & number inputs auto-save after 500ms debounce or immediately on blur / IME-safe Enter.
-    for (const name of ["router_args", "worker_cwd", "notify_webhook", "reply_chars", "stall_minutes"]) {
+    for (const name of ["router_args", "worker_cwd", "reply_chars", "stall_minutes"]) {
       const el = form[name];
       if (!el) continue;
       el.addEventListener("input", () => saver.schedule(500));
@@ -18959,12 +18966,10 @@
 
       <section class="card set-sec">
         <header><h4>${esc(tx("set.notifyTitle", "通知"))}</h4></header>
-        <p class="int-set-note">${tx("set.notifyFeishuNoteHtml", '想在飞书里双向对话、直接点交互卡片按钮拍板？前往 <button type="button" data-go-tab="integrations">接入 → 飞书机器人</button> 一键配置。')}</p>
         <div class="set-grid">
-          <label class="check span3"><input type="checkbox" name="notify_lark" ${s.notify_lark ? "checked" : ""}> ${esc(tx("set.notifyLarkLabel", "用 hub 上的 lark-cli 发飞书消息给你"))}<small id="lark-who" class="muted">${esc(tx("set.notifyLarkChecking", "· 正在看 hub 上的 lark-cli…"))}</small></label>
-          <label>Webhook<input name="notify_webhook" value="${esc(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${esc(tx("set.notifyWebhookHelp", "飞书 / Lark 机器人或 Slack"))}</small></label>
           <label>${esc(tx("set.notifyWhenLabel", "什么时候推送"))}<select name="notify_level" data-pick="compact" data-title="${esc(tx("set.notifyWhenLabel", "什么时候推送"))}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${esc(tx("set.notifyQuietSub", "卡住、要你确认、出错"))}">${esc(tx("set.notifyQuiet", "只在需要你时"))}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${esc(tx("set.notifyNormalSub", "外加 Collie 的回复，比如做完事的汇报"))}">${esc(tx("set.notifyNormal", "也推送 Collie 的回复"))}</option></select><small>${esc(tx("set.notifyWhenHelp", "你正开着 Collie 的网页时不推"))}</small></label>
         </div>
+        <p class="int-set-note set-notify-channels">${tx("set.notifyChannelsNoteHtml", '飞书 / Webhook 推送渠道统一在 <button type="button" data-go-tab="integrations" data-go-adv="1">自动化 → 外部接入</button> 的「自定义通知与本地脚本（高级）」中管理。')}</p>
       </section>
 
       <section class="card set-sec">
@@ -19059,6 +19064,20 @@
       autoTab = normalizeAutoTab(t.dataset.goTab);
       store.set("autoTab", autoTab);
       openAuto();
+      // The Settings jump hint targets the advanced notification block: once the
+      // Integrations tab renders, expand the <details> and hydrate its status.
+      if (t.dataset.goAdv) {
+        const openAdvFold = (tries) => {
+          const d = $("#int-adv-fold");
+          if (d) {
+            d.open = true;
+            loadLarkStatus("#int-adv-lark-who", "integrations", false);
+          } else if (tries < 25) {
+            setTimeout(() => openAdvFold(tries + 1), 100);
+          }
+        };
+        setTimeout(() => openAdvFold(0), 0);
+      }
       return;
     }
     if (t.hasAttribute("data-int-cli-hint")) {
