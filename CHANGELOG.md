@@ -4,6 +4,33 @@ All notable changes to Collie are documented in this file. Each release includes
 
 ---
 
+## v0.3.26 (2026-12-01)
+
+### Highlights
+
+- **Cursor as Main Router Agent with ACP Context Usage & Handover (`internal/collie/{acp_bridge.go,agents.go,bridge_common.go,context.go,dream.go,engine_switch.go,handover.go,history.go,onboarding.go,super.go,superapi.go,context_test.go,cursor_bridge_test.go,engine_switch_test.go,engine_switch_contract_test.go,handover_api_test.go,onboarding_test.go,onboarding_contract_test.go}`, `web/{app.js,i18n.js}`, `README.md`, `README.zh-CN.md`, `docs/demo/`)**:
+  - Enabled Cursor (`cursor-agent acp`) as a built-in Collie main router agent alongside Claude Code, Codex, Antigravity, and standalone local plugins — selectable in Settings → Collie Agent, the top-bar engine switcher, and zero-CLI onboarding — while keeping `doubao`/`pi`/`omp` worker-only and preserving default auto-detection (thanks to `@patric-lynn` for contributing PR #9).
+  - Hardened three boundary integrations on top of the unified local engine plugin architecture: persisted ACP `usage_update` notifications and `session/prompt` usage payloads for accurate context metering and automatic/manual handover on Cursor and standalone ACP plugins without leaking Claude window settings; retained the `> [collie]` ACP turn-boundary anchor in `routerScreenError` so stale errors never bleed into clean turns; and skipped TUI `engine_overrides` lookup for built-in bridge kinds (`cursor`) so overrides never shadow `cursor-agent`.
+- **Reordered & Collapsible Recommended Timers + Upgraded Official Routine Prompts (`internal/collie/{briefing.go,briefing_test.go,memory_perf_test.go,recommended_timers_contract_test.go}`, `web/{app.js,app.css,i18n.js}`, `docs/demo/`)**:
+  - Reordered Automation → Timers when custom schedules exist so user-created schedules appear first while the built-in Recommended section moves below and collapses by default into a compact expandable summary (`{n} presets` / `{on}/{total} on`), with live SSE updates that preserve open modals and selects.
+  - Upgraded the three official routine prompt kernels (`morning_brief`, `weekly_review`, `stale_follow`): Morning Brief combines active long-term tracks, 24h completions, in-flight/pending items, and today's checkpoints; Weekly Review focuses on weekly track milestones, >7d stalled debt, and next-week priorities; when Weekly Review and Morning Brief share the exact same scheduled time slot (e.g., Monday 09:00), both gates evaluate together and merge into a single combined `morning_weekly` brief; and all routine prompts enforce an anti-duplicate `--opt` rule so open pending decision cards are reminded in plain text without spawning duplicate option buttons.
+- **Chinese Default Pals Card Names (`<name>的 Collie`) & Silent Startup Migration (`internal/collie/{peer_default_name.go,peer.go,default_hub_name_test.go,pal_default_name_chain_test.go,i18n_test.go,join_page_test.go}`, `scripts/demo/demo.js`, `docs/demo/`)**:
+  - Upgraded Chinese default Collie's Pals hub card names to `<name>的 Collie` for CJK/non-ASCII endings and `<name> 的 Collie` with automatic spacing after ASCII letters/digits (with neutral fallbacks `我的 Collie` and `好友的 Collie`).
+  - Added a silent, idempotent startup migration for existing unconfirmed (`!hubNameConfirmed`) legacy `<prefix>的边牧` card names while leaving manually renamed or confirmed card names untouched.
+
+### Client / API Changes
+
+- **Cursor Main Router Support (additive, backward compatible)**:
+  - `GET /api/super/engines`, `GET /api/super/onboarding`, and `POST /api/super/onboarding/detect` now expose `"cursor"` (`router: true`, `kind: "cursor"`, binary `cursor-agent`) as a router-capable built-in engine.
+  - `POST /api/super/router/engine` accepts `{"kind": "cursor", ...}`, and `POST /api/super/settings` accepts `router_kind: "cursor"` (normalizing `"cursor-agent"` to `"cursor"`, preserving parameterized models, and clearing unsupported `router_effort`).
+  - `GET /api/super` (`router.context_used`, `router.context_window`) and `POST /api/super/handover` now parse and surface ACP bridge transcript usage (`type: "usage"` log entries) for both built-in `cursor` and standalone local ACP plugin routers.
+- **Official Routines & Pals Default Name (additive / behavioral)**:
+  - When `morning_brief` and `weekly_review` fire together on the same scheduled time slot, the combined system trigger uses source/key `routine:morning_weekly` and records both routines complete for that date.
+  - Unconfirmed (`peer_hub_name_confirmed != "1"`) legacy `peer_hub_name` values ending with `的边牧` are silently migrated on startup to `<prefix>的 Collie` / `<prefix> 的 Collie` (`我的 Collie` fallback); `GET /api/super/peers` schema is unchanged.
+- **Breaking changes**: None.
+
+---
+
 ## v0.3.25 (2026-12-01)
 
 ### Highlights
