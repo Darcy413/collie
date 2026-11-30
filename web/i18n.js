@@ -497,6 +497,7 @@
       "drawer.workerOpenTerm": "打开终端",
       "drawer.returnNotes": "小本本",
       "drawer.returnThread": "话题",
+      "drawer.returnWorker": "任务",
       "drawer.returnTo": "返回{label}",
       "drawer.returnNotesAria": "返回小本本",
 
@@ -1521,6 +1522,7 @@
       "file.csvRegionAria": "{name} 表格预览",
       "file.notFoundOne": "在这台电脑上都没找到这个文件。",
       "file.notFoundMany": "在各台电脑上都没找到这个文件。",
+      "file.subdirAmbiguous": "多个子目录中都存在该相对路径，无法自动确定，请改用包含仓库目录的完整路径：{paths}",
       "file.notText": "这个文件不是文本{tooBig}，没法在这里预览{canDl}。",
       "file.tooBigClause": "，也太大了",
       "file.canDlClause": "（可点右上角下载原件）",
@@ -2159,6 +2161,7 @@
       "drawer.workerOpenTerm": "Open terminal",
       "drawer.returnNotes": "Notes",
       "drawer.returnThread": "Thread",
+      "drawer.returnWorker": "Worker",
       "drawer.returnTo": "Back to {label}",
       "drawer.returnNotesAria": "Back to Notes",
 
@@ -3183,6 +3186,7 @@
       "file.csvRegionAria": "{name} table preview",
       "file.notFoundOne": "File not found on this machine.",
       "file.notFoundMany": "File not found on any connected machine.",
+      "file.subdirAmbiguous": "This relative path exists in multiple subdirectories; use a path that includes the repository folder: {paths}",
       "file.notText": "This file isn't plain text{tooBig} and can't be previewed here{canDl}.",
       "file.tooBigClause": " and is too large",
       "file.canDlClause": " (download original above)",

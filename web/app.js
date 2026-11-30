@@ -20089,17 +20089,50 @@
   const CSV_MAX_PARSE_ROWS = 5000;
   const CSV_PAGE_SIZE = 100;
   const CSV_NUM_RE = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$/;
-  const htmlFileURL = (path, machine = "") => {
+  // Relative-path fallback context for clicks originating in a Worker/Thread
+  // drawer: the clicked spelling is repo-relative (e.g. web/app.js) and the
+  // drawer knows the workspace cwd (e.g. ~/agent-workspace). When the direct
+  // cwd/rel join misses, the backend scans exactly one level of non-hidden
+  // subdirectories for a unique hit and announces the real path via
+  // X-Collie-Resolved-Path; multiple hits come back as a 404 JSON body with
+  // a candidates list and must be surfaced instead of guessed.
+  function fileRelContextFromOpts(opts = {}) {
+    const cwd = String(opts.cwd || "").trim();
+    const rel = String(opts.rawRelPath || "").trim();
+    return cwd && rel ? { cwd, rel } : null;
+  }
+  function fileRelQuerySuffix(relCtx) {
+    if (!relCtx || !relCtx.cwd || !relCtx.rel) return "";
+    return "&cwd=" + encodeURIComponent(relCtx.cwd) + "&rel=" + encodeURIComponent(relCtx.rel);
+  }
+  function ambiguousSubdirError(body) {
+    const candidates = body && Array.isArray(body.candidates)
+      ? body.candidates.map((c) => String(c == null ? "" : c)).filter(Boolean)
+      : [];
+    if (candidates.length > 1) {
+      return Object.assign(
+        new Error(tx("file.subdirAmbiguous", "多个子目录中都存在该相对路径，无法自动确定，请改用包含仓库目录的完整路径：{paths}", { paths: candidates.join("、") })),
+        { candidates }
+      );
+    }
+    return null;
+  }
+  function resolvedPathFromHeaders(res) {
+    const v = res.headers.get("X-Collie-Resolved-Path");
+    if (!v) return "";
+    try { return decodeURIComponent(v); } catch { return v; }
+  }
+  const htmlFileURL = (path, machine = "", relQS = "") => {
     if (typeof window.__collieDemoHtmlUrl === "function") {
       const u = window.__collieDemoHtmlUrl(path);
       if (u) return u;
     }
-    return `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}&as=html`;
+    return `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}&as=html${relQS}`;
   };
-  const videoFileURL = (path, machine = "") => `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}&as=video`;
-  async function probeVideoFile(path, tries = fileTries()) {
+  const videoFileURL = (path, machine = "", relQS = "") => `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}&as=video${relQS}`;
+  async function probeVideoFile(path, tries = fileTries(), relQS = "") {
     for (const m of tries) {
-      const q = videoFileURL(path, m);
+      const q = videoFileURL(path, m, relQS);
       const r = routeReq(q);
       const res = await authFetch(r.url, {
         method: "HEAD",
@@ -20117,6 +20150,7 @@
         tooBig: false,
         size: +res.headers.get("X-File-Size") || +res.headers.get("Content-Length") || 0,
         path: decodeURIComponent(res.headers.get("X-File-Path") || path),
+        resolvedPath: resolvedPathFromHeaders(res),
         machine: m,
       };
     }
@@ -20288,19 +20322,26 @@
     });
     return { headers, rows, colCount, capped };
   }
-  async function fetchHtmlFile(path, tries = fileTries()) {
+  async function fetchHtmlFile(path, tries = fileTries(), relQS = "") {
     for (const m of tries) {
-      const q = `/api/file?path=${encodeURIComponent(path)}${m ? "&machine=" + encodeURIComponent(m) : ""}&as=html`;
+      const q = `/api/file?path=${encodeURIComponent(path)}${m ? "&machine=" + encodeURIComponent(m) : ""}&as=html${relQS}`;
       const r = routeReq(q);
       const res = await authFetch(r.url, { headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin" }, !!r.hub);
       if (res.status === 401 && !r.hub) { showLogin(); throw new Error("unauthorized"); }
-      if (res.status === 404) continue;
+      if (res.status === 404) {
+        let body = null;
+        try { body = await res.json(); } catch {}
+        const amb = ambiguousSubdirError(body);
+        if (amb) throw amb;
+        continue;
+      }
       if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpenHtml", "打不开这个 HTML 文件")); }
       const htmlText = await res.text();
       return {
         kind: "html",
         size: +res.headers.get("X-File-Size") || new Blob([htmlText]).size,
         path: decodeURIComponent(res.headers.get("X-File-Path") || path),
+        resolvedPath: resolvedPathFromHeaders(res),
         htmlText,
         machine: m,
       };
@@ -20508,15 +20549,23 @@
       return (id.startsWith("h:") ? hist.find((h) => h.id === id.slice(2)) : ext.find((x) => x.id === id))?.machine;
     }
   }
-  async function fetchFile(path, machine) {
-    const q = `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}${IMG_EXT.test(path) ? "&as=image" : ""}`;
+  async function fetchFile(path, machine, relQS = "") {
+    const q = `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}${IMG_EXT.test(path) ? "&as=image" : ""}${relQS}`;
     const r = routeReq(q);
     const res = await authFetch(r.url, { headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin" }, !!r.hub);
     if (res.status === 401 && !r.hub) { showLogin(); throw new Error("unauthorized"); }
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      let body = null;
+      try { body = await res.json(); } catch {}
+      const amb = ambiguousSubdirError(body);
+      if (amb) throw amb;
+      return null;
+    }
     if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpen", "打不开这个文件")); }
     return { kind: res.headers.get("X-File-Kind"), size: +res.headers.get("X-File-Size") || 0,
-      path: decodeURIComponent(res.headers.get("X-File-Path") || path), blob: await res.blob(), machine };
+      path: decodeURIComponent(res.headers.get("X-File-Path") || path),
+      resolvedPath: resolvedPathFromHeaders(res),
+      blob: await res.blob(), machine };
   }
   // Where the message came from first, then the hub, then every other computer.
   const fileTries = (preferMachine = null) => {
@@ -20524,32 +20573,32 @@
     const head = preferMachine !== null && preferMachine !== undefined ? [preferMachine] : [];
     return [...new Set([...head, fileContextMachine() ?? "", "", ...ms])];
   };
-  async function findFile(path, tries = fileTries()) {
-    for (const m of tries) { const f = await fetchFile(path, m); if (f) return f; }
+  async function findFile(path, tries = fileTries(), relQS = "") {
+    for (const m of tries) { const f = await fetchFile(path, m, relQS); if (f) return f; }
     return null;
   }
-  async function findFileCandidates(candidates, tries = fileTries()) {
+  async function findFileCandidates(candidates, tries = fileTries(), relQS = "") {
     for (const m of tries) {
       for (const p of candidates) {
-        const f = await fetchFile(p, m);
+        const f = await fetchFile(p, m, relQS);
         if (f) return { file: f, reqPath: p };
       }
     }
     return null;
   }
-  async function fetchHtmlFileCandidates(candidates, tries = fileTries()) {
+  async function fetchHtmlFileCandidates(candidates, tries = fileTries(), relQS = "") {
     for (const m of tries) {
       for (const p of candidates) {
-        const hf = await fetchHtmlFile(p, [m]);
+        const hf = await fetchHtmlFile(p, [m], relQS);
         if (hf) return { file: hf, reqPath: p };
       }
     }
     return null;
   }
-  async function probeVideoFileCandidates(candidates, tries = fileTries()) {
+  async function probeVideoFileCandidates(candidates, tries = fileTries(), relQS = "") {
     for (const m of tries) {
       for (const p of candidates) {
-        const vf = await probeVideoFile(p, [m]);
+        const vf = await probeVideoFile(p, [m], relQS);
         if (vf) return { file: vf, reqPath: p };
       }
     }
@@ -20792,6 +20841,9 @@
     const rawInput = String(path || "").trim();
     const candidates = opts.invalid ? [] : buildFileOpenCandidates(rawInput, opts);
     const primaryPath = candidates[0] || rawInput;
+    // cwd/rel context for the backend one-level subdir fallback (Worker
+    // drawer clicks under a multi-repo workspace root).
+    const relQS = fileRelQuerySuffix(fileRelContextFromOpts(opts));
     if (!opts.invalid && IMG_EXT.test(primaryPath)) { openLightbox([{ path: primaryPath }], 0); return; }
     const body = $("#fv-body");
     if (opts.fromFileNav && !opts.invalid && fvCur) {
@@ -20823,7 +20875,7 @@
     const isHtml = HTML_EXT.test(primaryPath);
     const isVideo = VIDEO_EXT.test(primaryPath);
     const vExt = isVideo ? (cleanAttachName(primaryPath).split(".").pop() || "mp4").toUpperCase() : "";
-    syncFileBar("fv", { isHtml, langLabel: isHtml ? "HTML" : vExt, wideHref: opts.invalid ? "" : (isHtml ? htmlFileURL(primaryPath, initMachine) : wideFileHash(primaryPath, initMachine)) });
+    syncFileBar("fv", { isHtml, langLabel: isHtml ? "HTML" : vExt, wideHref: opts.invalid ? "" : (isHtml ? htmlFileURL(primaryPath, initMachine, relQS) : wideFileHash(primaryPath, initMachine)) });
     $("#fv-name").textContent = cleanAttachName(primaryPath || rawInput);
     $("#fv-path").textContent = primaryPath || rawInput;
     $("#fv-path").title = primaryPath || rawInput;
@@ -20839,11 +20891,11 @@
     if (isVideo) {
       let hit = null;
       try {
-        hit = await probeVideoFileCandidates(candidates, tries);
+        hit = await probeVideoFileCandidates(candidates, tries, relQS);
       } catch (e) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(e.message, primaryPath, { allowNavBack: true }); return; }
       if (seq !== fileSeq) return;
       if (!hit) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"), primaryPath, { allowNavBack: true }); return; }
-      const vf = hit.file, usedPath = hit.reqPath;
+      const vf = hit.file, usedPath = vf.resolvedPath || vf.path || hit.reqPath;
       const where = (state.machines || []).length > 1 || vf.machine ? machineName(vf.machine) + " · " : "";
       $("#fv-path").textContent = where + vf.path + (vf.size ? " · " + fmtSize(vf.size) : "");
       $("#fv-path").title = vf.path;
@@ -20873,11 +20925,11 @@
     if (isHtml) {
       let hit = null;
       try {
-        hit = await fetchHtmlFileCandidates(candidates, tries);
+        hit = await fetchHtmlFileCandidates(candidates, tries, relQS);
       } catch (e) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(e.message, primaryPath, { allowNavBack: true }); return; }
       if (seq !== fileSeq) return;
       if (!hit) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"), primaryPath, { allowNavBack: true }); return; }
-      const hf = hit.file, usedPath = hit.reqPath;
+      const hf = hit.file, usedPath = hf.resolvedPath || hf.path || hit.reqPath;
       const where = (state.machines || []).length > 1 || hf.machine ? machineName(hf.machine) + " · " : "";
       $("#fv-path").textContent = where + hf.path + " · " + fmtSize(hf.size);
       $("#fv-path").title = hf.path;
@@ -20899,11 +20951,11 @@
     }
     let hit = null;
     try {
-      hit = await findFileCandidates(candidates, tries);
+      hit = await findFileCandidates(candidates, tries, relQS);
     } catch (e) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(e.message, primaryPath, { allowNavBack: true }); return; }
     if (seq !== fileSeq) return;
     if (!hit) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"), primaryPath, { allowNavBack: true }); return; }
-    const f = hit.file, usedPath = hit.reqPath;
+    const f = hit.file, usedPath = f.resolvedPath || f.path || hit.reqPath;
     const where = (state.machines || []).length > 1 || f.machine ? machineName(f.machine) + " · " : "";
     $("#fv-path").textContent = where + f.path + " · " + fmtSize(f.size);
     $("#fv-path").title = f.path;
@@ -23080,7 +23132,8 @@
       return ret ? { ...extra, returnTo: ret } : (Object.keys(extra).length ? extra : undefined);
     }
     if (el.closest?.("#worker-drawer")) {
-      return { ...extra, preserveReturnStack: true };
+      const ret = captureWorkerReturnTo();
+      return ret ? { ...extra, returnTo: ret } : { ...extra, preserveReturnStack: true };
     }
     return Object.keys(extra).length ? extra : undefined;
   }
@@ -23228,6 +23281,10 @@
   let wdFromThread = "";
   let wdTaskTitle = "";
   let wdTaskNote = "";
+  // Generation token for Worker drawer scroll restoration (scheduleWdScrollRestore).
+  // Bumped on every open/close so retry callbacks from a previous round-trip
+  // cannot overwrite the scroll position of a newer drawer state.
+  let wdScrollRestoreGen = 0;
   let wdMode = store.get("wdMode", "chat");
   let wdComposerOpen = false;
   let wdWasLive = false;
@@ -23755,12 +23812,19 @@
 
   // ───────────────────────────── Mobile Lightweight Drawer Return Stack (returnTo)
   // Zero stacked multi-drawer DOM: only one drawer is rendered at a time;
-  // parent origin is kept in a tiny acyclic in-memory stack (max depth 2: notes -> thread).
+  // parent origin is kept in a tiny acyclic in-memory stack ordered by drawer
+  // rank (notes -> thread -> worker). A file preview opened from any drawer
+  // captures that drawer as its returnTo origin, including the Worker drawer.
   const DRAWER_RETURN_MAX_W = 1000;
   const DRAWER_RETURN_LABELS = {
     notes: "小本本",
     thread: "话题",
+    worker: "任务",
   };
+  // Lower rank = outer/parent drawer. Pushing an entry drops every existing
+  // entry of equal-or-higher rank, so the stack stays an acyclic chain such as
+  // [worker], [notes, worker] or [notes, thread, worker].
+  const DRAWER_KIND_RANK = { notes: 0, thread: 1, worker: 2 };
   const isDrawerReturnStackEnabled = () => innerWidth <= DRAWER_RETURN_MAX_W;
   let drawerReturnStack = [];
   let drawerHistoryGen = 0;
@@ -23769,10 +23833,12 @@
   let _notesReturnAnimTimer = 0;
 
   function drawerReturnMeta(entry) {
-    const kind = entry?.kind === "thread" ? "thread" : "notes";
+    const kind = DRAWER_KIND_RANK[entry?.kind] !== undefined ? entry.kind : "notes";
     const label = kind === "thread"
       ? tx("drawer.returnThread", DRAWER_RETURN_LABELS.thread)
-      : tx("drawer.returnNotes", DRAWER_RETURN_LABELS.notes);
+      : kind === "worker"
+        ? tx("drawer.returnWorker", DRAWER_RETURN_LABELS.worker)
+        : tx("drawer.returnNotes", DRAWER_RETURN_LABELS.notes);
     const ariaLabel = tx("drawer.returnTo", "返回{label}", { label });
     return { kind, label, ariaLabel, title: ariaLabel };
   }
@@ -23794,6 +23860,23 @@
       entryId: activeThreadRoot,
       anchorId: activeThreadAnchor || activeThreadRoot,
       scrollTop: tdBodyEl ? Math.max(0, Math.round(tdBodyEl.scrollTop || 0)) : 0,
+    };
+  }
+  // Captures the currently open Worker drawer as a return origin. The Worker
+  // scroll container is #wd-thread.thread (flex:1; overflow:auto), not the
+  // #wd-viewer wrapper, so scroll position is read from wdThreadEl.
+  function captureWorkerReturnTo() {
+    if (!isDrawerReturnStackEnabled() || !activeWorkerKey) return null;
+    return {
+      kind: "worker",
+      key: activeWorkerKey,
+      worker: wdWorkerName || "",
+      paneId: wdPaneId || "",
+      histId: wdHistId || "",
+      fromThreadRoot: wdFromThread || "",
+      title: wdTaskTitle || "",
+      note: wdTaskNote || "",
+      scrollTop: wdThreadEl ? Math.max(0, Math.round(wdThreadEl.scrollTop || 0)) : 0,
     };
   }
   function totalDrawerReturnDepth() {
@@ -23926,14 +24009,14 @@
   }
   function pushDrawerReturn(entry) {
     if (!entry || !isDrawerReturnStackEnabled()) return false;
-    if (entry.kind !== "notes" && entry.kind !== "thread") return false;
-    // Enforce acyclic hierarchy (notes -> thread) with max depth 2.
-    if (entry.kind === "notes") {
-      drawerReturnStack = [entry];
-    } else {
-      const notesBase = drawerReturnStack.find((e) => e.kind === "notes");
-      drawerReturnStack = notesBase ? [notesBase, entry] : [entry];
-    }
+    const rank = DRAWER_KIND_RANK[entry.kind];
+    if (rank === undefined) return false;
+    // Enforce an acyclic parent chain by rank: drop entries at the same rank
+    // or deeper (e.g. re-entering a Worker from a Worker origin replaces the
+    // old Worker slot) and keep outer parents such as notes/thread.
+    drawerReturnStack = drawerReturnStack
+      .filter((e) => (DRAWER_KIND_RANK[e.kind] ?? -1) < rank)
+      .concat([entry]);
     pushDrawerHistoryDepth(drawerReturnStack.length);
     return true;
   }
@@ -24017,6 +24100,19 @@
         restoreScrollTop: Math.max(0, Number(entry.scrollTop) || 0),
       });
       return !!activeThreadRoot;
+    }
+    if (entry.kind === "worker") {
+      openWorkerDrawer({
+        worker: entry.worker || "",
+        paneId: entry.paneId || "",
+        histId: entry.histId || "",
+        fromThreadRoot: entry.fromThreadRoot || "",
+        title: entry.title || "",
+        note: entry.note || "",
+        restoring: true,
+        restoreScrollTop: Math.max(0, Number(entry.scrollTop) || 0),
+      });
+      return !!activeWorkerKey;
     }
     return false;
   }
@@ -28315,6 +28411,41 @@
     flushWdPendingLive();
     return false;
   }
+  // Clear any pending Worker scroll-restore attempt and drop the restore hook
+  // so a later drawThread falls back to its normal stick-to-bottom behavior.
+  function clearWdScrollRestore() {
+    wdScrollRestoreGen++;
+    if (wdThreadEl) wdThreadEl._restore = null;
+  }
+  // Restore the Worker transcript scroll position after a file round-trip
+  // (Worker -> file -> back). The transcript is remounted asynchronously
+  // (cached mount, history fetch or SSE messages) and drawThread would
+  // otherwise pin to the newest message. We arm the same `_restore` hook
+  // drawThread consumes via restoreSimpleScroll, apply the target immediately
+  // and on animation frames, and retry through the open/layout settle window.
+  // Every callback is guarded by a generation token and the active Worker key.
+  function scheduleWdScrollRestore(top) {
+    if (!wdThreadEl) return;
+    const target = Math.max(0, Math.round(Number(top) || 0));
+    const gen = ++wdScrollRestoreGen;
+    const apply = () => {
+      if (gen !== wdScrollRestoreGen || !activeWorkerKey) return;
+      markProgrammaticScroll(160);
+      wdThreadEl.scrollTop = target;
+    };
+    wdThreadEl._restore = { scrollTop: target, atBottom: false };
+    apply();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(apply);
+      requestAnimationFrame(() => requestAnimationFrame(apply));
+    }
+    for (const delay of [60, 220, 520]) {
+      setTimeout(() => {
+        if (gen !== wdScrollRestoreGen || !activeWorkerKey) return;
+        apply();
+      }, delay);
+    }
+  }
   function mountWdThread(msgs, emptyMsg, opts = {}) {
     if (!wdThreadEl) return;
     const { cacheKey = "", rawSig = "", isAlive = null, allowReveal = false } = opts;
@@ -28711,6 +28842,7 @@
   }
   function openWorkerDrawer(opts = {}) {
     if (!wdDrawer) return;
+    clearWdScrollRestore();
     const worker = String(opts.worker || "").trim();
     const paneHint = String(opts.paneId || "").trim();
     const histHint = String(opts.histId || "").trim();
@@ -28730,6 +28862,9 @@
       syncWorkerSendBtn();
       syncDrawerBackButtons();
       syncSideActive({ skipBadge: true });
+      if (typeof opts.restoreScrollTop === "number") {
+        scheduleWdScrollRestore(opts.restoreScrollTop);
+      }
       return;
     }
     const wasAnyDrawer = isAnyRightDrawerOpen();
@@ -28844,6 +28979,9 @@
     syncWorkerSendBtn();
     if (innerWidth > 760) syncSideActive({ skipBadge: true });
     openWorkerDrawerStream({ preserve: hadWorker && switchedTarget });
+    if (typeof opts.restoreScrollTop === "number") {
+      scheduleWdScrollRestore(opts.restoreScrollTop);
+    }
   }
   function closeWorkerDrawer(opts = {}) {
     if (!wdDrawer) return;
@@ -28906,6 +29044,7 @@
     }
     if (!overlayCloseAnim && wdGoneEl) wdGoneEl.hidden = true;
     closeWorkerDrawerStream();
+    clearWdScrollRestore();
     activeWorkerKey = null;
     wdPaneId = "";
     wdWorkerName = "";
