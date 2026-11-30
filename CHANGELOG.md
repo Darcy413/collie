@@ -4,6 +4,34 @@ All notable changes to Collie are documented in this file. Each release includes
 
 ---
 
+## v0.3.27 (2026-12-01)
+
+### Highlights
+
+- **Generic External Source Badge, One-Click "Copy & open ↗" Reply Action & Zero-Blank-Tab App Handoff (`internal/collie/{cli.go,db.go,integration.go,store.go,super.go,superapi.go,source_badge_test.go}`, `web/{app.js,app.css,cache.js,i18n.js}`, `docs/demo/`)**:
+  - Added optional external origin metadata (`source_label`, `source_url`, `source_handoff`) with idempotent SQLite `entries` column migrations, strict `http://`/`https://` allowlist validation (blocking `javascript:`, `data:`, embedded credentials, control characters, and relative or oversized URLs), 80-rune normalized label caps, and quote inheritance so replies remain jumpable even after history trims.
+  - Rendered restrained monochrome `.src-badge` origin capsules in main chat bubbles, the focus thread drawer, and search results while leaving plain messages untouched; added a compact one-click `Copy & open ↗` (`复制并跳转 ↗`) action on Collie replies with a direct or inherited `source_url`; and automatically reclaimed temporary browser/PWA app-handoff stub tabs on return (`source_handoff: true`) while preserving native Universal Link dispatch on iOS/iPadOS WebKit.
+- **Thread Drawer Title Prefix Skipping & Sibling Branch Rail Separation (`web/{app.js,app.css}`, `internal/collie/{reply_thread_test.go,term_drawer_anchor_perf_test.go}`, `docs/demo/`)**:
+  - Upgraded thread title extraction (`threadTitleFromText` / `threadFullTitleText`) to skip leading short Chinese and English acknowledgments/greetings (e.g., `收到`, `好的`, `明白`, `OK`, `Got it`, `Sure`, `Thanks`, including chained or multi-line prefixes) when substantive content follows, while preserving standalone acknowledgments, contrast conjunctions, non-delimited phrases, and worker-topic prefixes, and clipping long titles cleanly by visual width without splitting surrogate pairs.
+  - Separated sibling reply branches in the thread drawer by breaking the left vertical rail via CSS `:has(+ .td-node.is-branch)` (preserving keyed DOM reuse with zero forced reflow), adding a restrained monochrome branch-origin divider strictly inside the node border-box (safe under `content-visibility: auto`), and removing the double vertical border on branched content across light and dark themes.
+- **Mobile Keyboard Open/Close Jank Elimination (`web/{app.js,app.css}`, `internal/collie/{chat_render_perf_test.go,mobile_send_jank_test.go,mobile_worker_drawer_jank_test.go}`, `docs/demo/`)**:
+  - Eliminated full-document style recalculations and giant clip repaints during iOS/iPadOS/Android soft-keyboard transitions by registering non-inheriting `@property --vh` and mirroring `--vh` onto fixed overlay/composer consumers after FLIP settles, holding pre-shrink height on the viewport-sized scroller with a synchronized rAF `translate3d` glide instead of transforming `#super-thread`, disabling non-composited focus transitions on coarse-pointer composers, and guarding `ResizeObserver`/resize/SSE contention and active jump loops while keyboard animations run.
+- **Main-Chat Search Jump Accuracy, Cross-Page `in_place` Resolution & Keyboard Dismiss Convergence (`internal/collie/{db.go,store.go,super.go,superapi.go,search_test.go,search_jump_positioning_test.go}`, `web/{app.js,app.css}`, `docs/demo/`)**:
+  - Mapped hidden `in_place` user replies in `GET /api/super/search` to their visible parent bubbles (`in_place` / `target_id`), filtered un-jumpable orphan/hidden entries so every search hit maps 1:1 to a rendered DOM element, and increased `GET /api/super/earlier` context cushion to 36 entries with nil-DB guards.
+  - Added an `activeJump` lifecycle independent of `.flash` with multi-frame `rAF` + `ResizeObserver` + `visualViewport` convergence (within 2px across async Mermaid/image/math expansion and delayed mobile soft-keyboard dismissal), cross-page `in_place` target re-resolution without infinite paging or `olderMore` poisoning on transient errors, and synchronized `.flash` highlights on both target bubbles and matched `in_place` receipts.
+
+### Client / API Changes
+
+- **External Source Metadata (additive, backward compatible)**:
+  - `POST /api/super/say` and `POST /api/super/reply` accept optional JSON fields `source_label` (`string`, control characters stripped, whitespace normalized, max 80 runes), `source_url` (`string`, strict `http://` or `https://` allowlist up to 2048 bytes; invalid schemes/credentials/relative URLs are dropped), and `source_handoff` (`bool`, ignored unless a valid `source_url` is present).
+  - `GET /api/super`, `GET /api/super/events` (SSE), `GET /api/super/earlier`, `GET /api/super/thread`, and `GET /api/super/search` emit optional `omitempty` `source_label`, `source_url`, and `source_handoff` fields on entries, embedded quotes (`re`), and search hits; older clients safely ignore these fields and existing SQLite databases migrate idempotently on startup.
+  - `collie say` and `collie reply` accept optional `--source-label`, `--source-url`, and `--source-handoff` CLI flags (before or after positional arguments); Go `HumanEvent` adds matching optional `SourceLabel`, `SourceURL`, and `SourceHandoff` fields.
+- **Main-Chat Search Hit Resolution (additive, backward compatible)**:
+  - `GET /api/super/search` (`SearchHit`) adds optional `omitempty` `in_place` (`bool`) and `target_id` (`string`) fields when a match resolves a hidden `in_place` user reply to its visible parent bubble; `GET /api/super/earlier` raises its context cushion to 36 entries.
+- **Breaking changes**: None (all new fields, CLI flags, and SQLite column migrations are additive and backward compatible).
+
+---
+
 ## v0.3.26 (2026-12-01)
 
 ### Highlights
