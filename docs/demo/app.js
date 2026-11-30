@@ -1911,6 +1911,14 @@
   let deferredScrollMask = 0;
   let vvTransitioning = false;
   let deferredViewportMask = 0;
+  let kbFlipRAF = 0, kbFlipTimer = 0, kbFlipEls = [], kbFlipPrimary = null, kbFlipOnEnd = null;
+  let kbFlipDir = 0, kbFlipFocusedEl = null;
+  let kbFlipScroller = null, kbFlipScrollerStartY = 0, kbFlipScrollerTargetY = 0, kbFlipScrollerCurY = 0, kbFlipScrollerPinTop = -1, kbFlipScrollerMargin = false;
+  let kbFlipBars = [], kbFlipBarStartY = 0, kbFlipBarCurY = 0;
+  let rootVHSyncPending = false;
+  function isKbFlipActive() {
+    return !!(kbFlipEls.length || kbFlipScroller);
+  }
   let deferredSheetMask = 0;
   let sheetAnimCapTimer = 0;
   let liveUpdateMask = 0;
@@ -2026,7 +2034,7 @@
       }
       if (!mask) return;
     }
-    if (vvTransitioning && view === "collie" && !superComposing && !document.hidden && typeof requestAnimationFrame === "function") {
+    if ((vvTransitioning || isKbFlipActive()) && view === "collie" && !superComposing && !document.hidden && typeof requestAnimationFrame === "function") {
       const deferBits = LIVE_SUPER | (narrow() ? LIVE_SIDE : 0);
       const toDefer = mask & deferBits;
       if (toDefer) {
@@ -8181,7 +8189,7 @@
     const finish = () => {
       if (activeJump !== j) return;
       if (seq === jumpSeq && view === "collie" && sc.isConnected) {
-        if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+        if (isKbFlipActive()) clearKbFlip();
         const hit = document.querySelector(sel);
         if (hit) {
           const want = measureJumpTargetTop(sc, hit);
@@ -8225,7 +8233,7 @@
         cancelActiveJump();
         return;
       }
-      if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+      if (isKbFlipActive()) clearKbFlip();
       const hit = document.querySelector(sel);
       if (!hit) return;
       // Single batched read phase -> single write (zero forced synchronous reflow).
@@ -8423,19 +8431,19 @@
     const box = $("#super-thread");
     const sc = box?.parentElement;
     if (!sc) { cancelActiveJump(); return; }
-    if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+    if (isKbFlipActive()) clearKbFlip();
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
     const want = measureJumpTargetTop(sc, m);
     await smartScrollCollie(sc, want, {
       isCanceled: () => seq !== jumpSeq,
       remeasureTarget: () => {
-        if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+        if (isKbFlipActive()) clearKbFlip();
         const cur = document.querySelector(sel);
         return cur ? measureJumpTargetTop(sc, cur) : null;
       },
     });
     if (seq !== jumpSeq) return;
-    if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+    if (isKbFlipActive()) clearKbFlip();
     const settledHit = document.querySelector(sel);
     if (settledHit) {
       const want2 = measureJumpTargetTop(sc, settledHit);
@@ -11486,6 +11494,11 @@
       const w = cr ? Math.round(cr.width) : sc.clientWidth;
       const h = cr ? Math.round(cr.height) : sc.clientHeight;
       if (w <= 0 || h <= 0) return;
+      if (isKbFlipActive()) {
+        collieResizeW = w;
+        collieResizeH = h;
+        return;
+      }
       if (collieResizeW === 0 && collieResizeH === 0) {
         collieResizeW = w;
         collieResizeH = h;
@@ -11548,7 +11561,7 @@
         }
       }
       restoreNow();
-      if (typeof requestAnimationFrame === "function" && (inWidthSession || !heightGrew)) {
+      if (typeof requestAnimationFrame === "function" && (inWidthSession || (!heightGrew && !collieResizeWasBottom && !collieStickBottom))) {
         if (collieResizeRestoreRAF) cancelAnimationFrame(collieResizeRestoreRAF);
         collieResizeRestoreRAF = requestAnimationFrame(() => {
           collieResizeRestoreRAF = 0;
@@ -11696,6 +11709,7 @@
       }, { passive: true });
     }
     sc?.addEventListener("wheel", (e) => {
+      if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
@@ -11705,6 +11719,7 @@
       }
     }, { passive: true });
     sc?.addEventListener("touchstart", () => {
+      if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
@@ -12534,6 +12549,7 @@
       pendingSays.push(mine);
     }
     if (scrollBottom) {
+      if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       pendingUnreadAnchorOnVisible = false;
       clearScrollReadTimer();
       cancelActiveJump();
@@ -30929,7 +30945,12 @@
       } catch {}
     }
   }
-  addEventListener("resize", syncSideOverlayMode);
+  let lastSideOverlayResizeW = innerWidth;
+  addEventListener("resize", () => {
+    if (innerWidth === lastSideOverlayResizeW) return;
+    lastSideOverlayResizeW = innerWidth;
+    syncSideOverlayMode();
+  }, { passive: true });
   if (sideCollapsed) setSideCollapsed(true, { immediate: true, force: true, skipPersist: true });
   syncSideOverlayMode();
 
@@ -31714,7 +31735,7 @@
     }
     if (activeWorkerKey) {
       if (wChanged) applyWorkerWidth();
-      fitWdTerm();
+      if (curWdMode() === "screen") fitWdTerm();
     }
   }, { passive: true });
 
@@ -39766,20 +39787,36 @@
   // The app fills the visible area: its height shrinks above the keyboard, and
   // it follows the visible area when the browser scrolls the page for it.
   // Coalesce resize/scroll into one rAF, write non-inheriting height/--vtop on #app
-  // (deferring :root --vh until keyboard settle), and keep strict read-before-write
+  // (deferring :root --vh until keyboard/FLIP settle), and keep strict read-before-write
   // so keyboard animations never trigger full-tree recalcs or forced reflows.
   // When mobile Safari reports a single discrete jump (>=100px, open or dismiss),
-  // run a compositor-only GPU FLIP (translate3d) without ever transitioning height.
+  // run a compositor-only GPU FLIP (translate3d) on ONLY viewport-sized layers
+  // (composer bars + scroll container — never the multi-thousand-pixel #super-thread)
+  // without ever transitioning height or mutating scrollable overflow per frame.
   const KB_FLIP_MIN_DELTA = 100;
   const KB_FLIP_MAX_DELTA = 360;
   const KB_FLIP_MS = 240;
   const KB_FLIP_TRANSITION = `transform ${KB_FLIP_MS}ms cubic-bezier(0.32, 0.72, 0, 1)`;
+  // Exact cubic-bezier(0.32, 0.72, 0, 1) evaluator matching iOS keyboard sheet timing
+  // so synchronized rAF scroller+composer glides never trigger Blink InfiniteIntRect paints.
+  function easeKbFlip(x) {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let t = x;
+    for (let i = 0; i < 5; i++) {
+      const mt = 1 - t;
+      const cx = 3 * mt * mt * t * 0.32 + 3 * mt * t * t * 0 + t * t * t;
+      const dx = 3 * mt * mt * 0.32 + 6 * mt * t * (0 - 0.32) + 3 * t * t * (1 - 0);
+      if (Math.abs(dx) < 1e-6) break;
+      t = Math.min(1, Math.max(0, t - (cx - x) / dx));
+    }
+    const mt = 1 - t;
+    return 3 * mt * mt * t * 0.72 + 3 * mt * t * t * 1 + t * t * t;
+  }
   let lastVH = "", lastVHNum = 0, lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
   let lastNarrow = null, lastFH = 0, lastBaseH = 0, lastSideLockH = "", lastKI = -1, lastKT = -1;
   let rootVHSyncTimer = 0, vvLastHeightTickAt = 0, vvLastShrankAt = 0, vvSettleTimer = 0, vvCapTimer = 0;
-  let kbFlipRAF = 0, kbFlipTimer = 0, kbFlipEls = [], kbFlipPrimary = null, kbFlipOnEnd = null;
-  let kbFlipDir = 0, kbFlipFocusedEl = null, kbFlipPendingContent = null;
-  function clearKbFlip() {
+  function clearKbFlip(opts = {}) {
     if (kbFlipRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(kbFlipRAF);
     }
@@ -39792,23 +39829,82 @@
       kbFlipPrimary.removeEventListener?.("transitionend", kbFlipOnEnd);
       kbFlipPrimary.removeEventListener?.("transitioncancel", kbFlipOnEnd);
     }
+    const sc = kbFlipScroller;
+    const hadMargin = kbFlipScrollerMargin;
+    const pinTop = kbFlipScrollerPinTop;
+    const prevEls = kbFlipEls;
     kbFlipPrimary = null;
     kbFlipOnEnd = null;
-    kbFlipPendingContent = null;
     kbFlipDir = 0;
     kbFlipFocusedEl = null;
-    for (const el of kbFlipEls) {
+    kbFlipScroller = null;
+    kbFlipScrollerStartY = 0;
+    kbFlipScrollerTargetY = 0;
+    kbFlipScrollerCurY = 0;
+    kbFlipScrollerPinTop = -1;
+    kbFlipScrollerMargin = false;
+    kbFlipBars = [];
+    kbFlipBarStartY = 0;
+    kbFlipBarCurY = 0;
+    kbFlipEls = [];
+    for (const el of prevEls) {
       if (!el?.style) continue;
       el.style.transition = "";
       el.style.transform = "";
+      el.style.willChange = "";
     }
-    kbFlipEls = [];
+    if (sc?.style && hadMargin) {
+      sc.style.marginBottom = "";
+      if (!opts.deferPin && pinTop >= 0 && sc.isConnected) {
+        markProgrammaticScroll(140);
+        sc.scrollTop = pinTop;
+        if (view === "collie" && sc === viewScroller("collie")) syncCollieResizeBaseline();
+      }
+    }
     $("#app")?.classList?.remove("kb-flip-open");
+    if (opts.flushVH) {
+      if (rootVHSyncPending) syncRootVHNow(true);
+      if (deferredViewportMask && !vvTransitioning) {
+        const pending = deferredViewportMask;
+        deferredViewportMask = 0;
+        scheduleLiveUpdates(pending);
+      }
+    }
   }
-  function startKbFlipTransition() {
+  function startKbFlipTransition(rafNow) {
     kbFlipRAF = 0;
     if (!kbFlipEls.length) {
-      clearKbFlip();
+      clearKbFlip({ flushVH: true });
+      return;
+    }
+    // When a scrolling chat viewport participates, drive composer + scroller in a single
+    // synchronized rAF translate3d glide (NO CSS transform transition on the scroller) so
+    // Blink/WebKit never expands the scroll container's cull rect to InfiniteIntRect (O(1) paint).
+    if (kbFlipScroller) {
+      let t0 = 0;
+      const step = (now) => {
+        kbFlipRAF = 0;
+        if (!kbFlipEls.length) return;
+        const ts = typeof now === "number" && now > 0 ? now : performance.now();
+        if (!t0) t0 = ts - 16.67;
+        const p = Math.min(1, Math.max(0, (ts - t0) / KB_FLIP_MS));
+        if (p >= 1) {
+          clearKbFlip({ flushVH: true });
+          return;
+        }
+        const e = easeKbFlip(p);
+        kbFlipBarCurY = kbFlipBarStartY * (1 - e);
+        const barTr = `translate3d(0, ${kbFlipBarCurY.toFixed(2)}px, 0)`;
+        for (const el of kbFlipBars) {
+          if (el?.style && el.isConnected) el.style.transform = barTr;
+        }
+        if (kbFlipScroller?.style && kbFlipScroller.isConnected) {
+          kbFlipScrollerCurY = kbFlipScrollerStartY + (kbFlipScrollerTargetY - kbFlipScrollerStartY) * e;
+          kbFlipScroller.style.transform = `translate3d(0, ${kbFlipScrollerCurY.toFixed(2)}px, 0)`;
+        }
+        kbFlipRAF = requestAnimationFrame(step);
+      };
+      step(typeof rafNow === "number" && rafNow > 0 ? rafNow : performance.now());
       return;
     }
     for (const el of kbFlipEls) {
@@ -39821,20 +39917,19 @@
       kbFlipOnEnd = (ev) => {
         if (ev && ev.target !== kbFlipPrimary) return;
         if (ev && ev.propertyName && ev.propertyName !== "transform") return;
-        clearKbFlip();
+        clearKbFlip({ flushVH: true });
       };
       kbFlipPrimary.addEventListener?.("transitionend", kbFlipOnEnd);
       kbFlipPrimary.addEventListener?.("transitioncancel", kbFlipOnEnd);
     }
     if (kbFlipTimer) clearTimeout(kbFlipTimer);
-    kbFlipTimer = setTimeout(clearKbFlip, KB_FLIP_MS + 70);
+    kbFlipTimer = setTimeout(() => clearKbFlip({ flushVH: true }), KB_FLIP_MS + 70);
   }
   function readKbFlipPlan(deltaH, pinInfo) {
     const deltaPx = Math.min(Math.abs(deltaH), KB_FLIP_MAX_DELTA);
     const dir = deltaH > 0 ? 1 : -1;
     const bars = [];
     let scroller = null;
-    let contentEls = [];
     const pushVis = (arr, el) => {
       if (el && el.style && !el.hidden && el.offsetParent) arr.push(el);
     };
@@ -39842,7 +39937,6 @@
       if (tdDrawer?.classList?.contains("is-sheet-opening")) return null;
       pushVis(bars, $("#td-composer"));
       scroller = $("#td-body");
-      contentEls = [$("#td-list")].filter((e) => e?.style && !e.hidden);
     } else if (activeWorkerKey) {
       if (wdDrawer?.classList?.contains("is-sheet-opening")) return null;
       const wdComp = $("#wd-composer");
@@ -39851,20 +39945,26 @@
     } else if (view === "collie") {
       pushVis(bars, $("#super-composer"));
       scroller = $("#super-thread")?.parentElement || null;
-      contentEls = [$("#super-thread"), $("#super-working")].filter((e) => e?.style && !e.hidden);
     } else if (view === "ext") {
       pushVis(bars, $("#x-composer"));
       pushVis(bars, $("#v-ext")?.querySelector?.(".ext-bar"));
       scroller = $("#x-thread")?.parentElement || null;
-      contentEls = [$("#x-thread"), $("#x-working")].filter((e) => e?.style && !e.hidden);
     } else if (view === "pane") {
       pushVis(bars, $("#composer"));
       const keysEl = $("#keys");
       if (keysEl && curMode() === "screen") pushVis(bars, keysEl);
     }
     let contentShiftPx = 0;
-    if (scroller && scroller.offsetParent && contentEls.length) {
-      if (dir > 0) {
+    let pinScrollTop = -1;
+    let barStartY = dir > 0 ? -deltaPx : deltaPx;
+    const midOpenReversal = dir > 0 && kbFlipDir < 0 && kbFlipScrollerMargin && scroller && scroller === kbFlipScroller;
+    if (scroller && scroller.style && scroller.offsetParent) {
+      if (midOpenReversal) {
+        // Keyboard dismissed mid-open-FLIP before marginBottom/pinTop settled:
+        // scroller never shifted scrollTop, so smoothly reverse from its current visual Y.
+        contentShiftPx = Math.min(Math.abs(kbFlipScrollerCurY), deltaPx);
+        barStartY = Math.min(0, -deltaPx + kbFlipBarCurY);
+      } else if (dir > 0) {
         // Keyboard dismiss (viewport grew): compute exact scrollTop clamp delta without mutating scrollTop.
         const oldSH = scroller.scrollHeight;
         const oldCH = scroller.clientHeight;
@@ -39873,49 +39973,75 @@
         const clampedST = Math.min(oldST, newMaxST);
         contentShiftPx = Math.min(Math.max(0, oldST - clampedST), deltaPx);
       } else if (pinInfo.has(scroller)) {
-        // Keyboard open (viewport shrank) & bottom-pinned: applyPin will push scrollTop up.
+        // Keyboard open (viewport shrank) & bottom-pinned: hold pre-shrink height via negative
+        // marginBottom on the viewport-sized scroller, glide upward on GPU, then atomically commit scrollTop.
         const { sh: oldSH, ch: oldCH, st: oldST } = pinInfo.get(scroller);
+        let contentH = oldSH;
+        if (oldSH <= oldCH + 1) {
+          let childBottom = 0;
+          for (const ch of scroller.children || []) {
+            if (!ch || ch.hidden || !ch.offsetHeight) continue;
+            childBottom = Math.max(childBottom, (ch.offsetTop || 0) + ch.offsetHeight);
+          }
+          if (childBottom > 0) contentH = childBottom;
+        }
         const newCH = Math.max(0, oldCH - Math.abs(deltaH));
-        const newMaxST = Math.max(0, oldSH - newCH);
+        const newMaxST = Math.max(0, contentH - newCH);
         contentShiftPx = Math.min(Math.max(0, newMaxST - oldST), deltaPx);
+        pinScrollTop = newMaxST;
       }
     }
     if (contentShiftPx < 2) {
-      contentEls = [];
+      scroller = null;
       contentShiftPx = 0;
+      pinScrollTop = -1;
     }
-    if (!bars.length && !contentEls.length) return null;
-    return { dir, deltaPx, bars, contentEls, contentShiftPx };
+    if (!bars.length && !scroller) return null;
+    return { dir, deltaPx, barStartY, bars, scroller, contentShiftPx, pinScrollTop };
   }
   function beginKbFlip(plan) {
-    clearKbFlip();
+    clearKbFlip({ deferPin: true });
     if (!plan) return;
-    const { dir, deltaPx, bars, contentEls, contentShiftPx } = plan;
+    const { dir, deltaPx, barStartY, bars, scroller, contentShiftPx, pinScrollTop } = plan;
     kbFlipDir = dir;
     kbFlipFocusedEl = document.activeElement || null;
-    const startY = dir > 0 ? -deltaPx : deltaPx;
+    const startY = typeof barStartY === "number" ? barStartY : (dir > 0 ? -deltaPx : deltaPx);
+    kbFlipBarStartY = startY;
+    kbFlipBarCurY = startY;
+    kbFlipBars = bars.slice();
     if (dir < 0) $("#app")?.classList?.add("kb-flip-open");
     for (const el of bars) {
+      el.style.willChange = "transform";
       el.style.transition = "none";
       el.style.transform = `translate3d(0, ${startY}px, 0)`;
       kbFlipEls.push(el);
     }
-    if (dir > 0) {
-      for (const el of contentEls) {
-        el.style.transition = "none";
-        el.style.transform = `translate3d(0, ${-contentShiftPx}px, 0)`;
-        kbFlipEls.push(el);
-      }
-    } else if (contentEls.length && contentShiftPx >= 2) {
-      kbFlipPendingContent = { els: contentEls, shiftPx: contentShiftPx };
-    }
-    kbFlipTimer = setTimeout(clearKbFlip, KB_FLIP_MS + 140);
-    if (!kbFlipPendingContent) {
-      if (typeof requestAnimationFrame === "function") {
-        kbFlipRAF = requestAnimationFrame(startKbFlipTransition);
+    if (scroller && contentShiftPx >= 2) {
+      kbFlipScroller = scroller;
+      scroller.style.transition = "none";
+      if (dir > 0) {
+        kbFlipScrollerStartY = -contentShiftPx;
+        kbFlipScrollerTargetY = 0;
+        kbFlipScrollerCurY = -contentShiftPx;
+        scroller.style.transform = `translate3d(0, ${-contentShiftPx}px, 0)`;
+        kbFlipScrollerMargin = false;
+        kbFlipScrollerPinTop = -1;
       } else {
-        clearKbFlip();
+        kbFlipScrollerStartY = 0;
+        kbFlipScrollerTargetY = -contentShiftPx;
+        kbFlipScrollerCurY = 0;
+        scroller.style.marginBottom = `${-contentShiftPx}px`;
+        scroller.style.transform = "translate3d(0, 0px, 0)";
+        kbFlipScrollerMargin = true;
+        kbFlipScrollerPinTop = pinScrollTop;
       }
+      kbFlipEls.push(scroller);
+    }
+    kbFlipTimer = setTimeout(() => clearKbFlip({ flushVH: true }), KB_FLIP_MS + 110);
+    if (typeof requestAnimationFrame === "function") {
+      kbFlipRAF = requestAnimationFrame(startKbFlipTransition);
+    } else {
+      clearKbFlip({ flushVH: true });
     }
   }
   function hasViewportOverlayOpen() {
@@ -39964,14 +40090,60 @@
       }
     }
   }
-  const setRootVH = (v) => {
-    const r = document.documentElement?.style;
-    if (typeof r?.setProperty === "function" && r.getPropertyValue?.("--vh") !== v) r.setProperty("--vh", v);
+  const setVHProp = (el, v) => {
+    const st = el?.style;
+    if (typeof st?.setProperty === "function" && st.getPropertyValue?.("--vh") !== v) st.setProperty("--vh", v);
   };
-  function syncRootVHNow() {
+  // --vh is registered as non-inheriting (@property inherits: false) so writing it on :root
+  // never cascades style recalculation across thousands of chat message nodes; mirror directly
+  // onto the handful of fixed overlays/sheets/composer textareas that read var(--vh).
+  function syncVHConsumers(v) {
+    if (!v) return;
+    for (const sel of [
+      "#super-input", "#input", "#x-input",
+      "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane",
+      "#super-search-card", "#super-search-list",
+    ]) setVHProp($(sel), v);
+    setVHProp(pickPop, v);
+    setVHProp(dirPop, v);
+    const lb = $("#lightbox");
+    if (lb) {
+      setVHProp(lb, v);
+      setVHProp($(".lb-img", lb), v);
+      setVHProp($(".lb-svg", lb), v);
+    }
+    if (typeof document?.querySelectorAll === "function") {
+      for (const dlg of document.querySelectorAll("dialog")) setVHProp(dlg, v);
+    }
+    if ($("#file-view") && !$("#file-view").hidden) {
+      setVHProp($("#file-view")?.querySelector?.(".att-video-el"), v);
+    }
+    if (document.body?.classList?.contains("reading-file")) {
+      setVHProp($(".rv-video .att-video-el"), v);
+      setVHProp($(".rv-container.is-csv .csv-stage"), v);
+    }
+  }
+  const setRootVH = (v, opts = {}) => {
+    if (!opts.consumersOnly) setVHProp(document.documentElement, v);
+    syncVHConsumers(v);
+  };
+  function syncRootVHNow(force = false) {
     if (rootVHSyncTimer) { clearTimeout(rootVHSyncTimer); rootVHSyncTimer = 0; }
     if (!lastVH) return;
-    setRootVH((!narrow() && !hasWideRootVHOverlayOpen() && lastBaseH > 0) ? (lastBaseH + "px") : lastVH);
+    const isN = narrow();
+    if (!force && isN && isKbFlipActive() && !hasViewportOverlayOpen()) {
+      rootVHSyncPending = true;
+      return;
+    }
+    rootVHSyncPending = false;
+    // On mobile (<=760px), mutating document.documentElement.style triggers a full-document
+    // style recalculation across thousands of chat nodes even for non-inheriting @property rules;
+    // mirror --vh directly onto the fixed overlay/composer consumers instead (0 :root writes).
+    if (isN) {
+      setRootVH(lastVH, { consumersOnly: true });
+      return;
+    }
+    setRootVH((!hasWideRootVHOverlayOpen() && lastBaseH > 0) ? (lastBaseH + "px") : lastVH);
   }
   function ensureInlineVisibleAfterViewportSettle() {
     if (!openInlineDecisionId || !vvLastShrankAt || performance.now() - vvLastShrankAt > 1500) return;
@@ -39985,7 +40157,7 @@
     if (vvCapTimer) { clearTimeout(vvCapTimer); vvCapTimer = 0; }
     vvTransitioning = false;
     syncRootVHNow();
-    if (deferredViewportMask) {
+    if (deferredViewportMask && !isKbFlipActive()) {
       const pending = deferredViewportMask;
       deferredViewportMask = 0;
       scheduleLiveUpdates(pending);
@@ -40113,11 +40285,18 @@
         // keep bottom-pinned chat glued to bottom even when vh did not shrink.
         pinTargets.push({ el: colSc, sh: colSc.scrollHeight });
       }
-      if (wantKbFlip) kbFlipPlan = readKbFlipPlan(deltaH, pinInfo);
+      if (wantKbFlip) {
+        kbFlipPlan = readKbFlipPlan(deltaH, pinInfo);
+        if (kbFlipPlan && kbFlipPlan.dir < 0 && kbFlipPlan.scroller) {
+          for (let i = pinTargets.length - 1; i >= 0; i--) {
+            if (pinTargets[i].el === kbFlipPlan.scroller) pinTargets.splice(i, 1);
+          }
+        }
+      }
     }
 
     // 2) Write phase (style mutations only; zero post-write layout reads).
-    if (vhChanged || widthChanged || modeChg) clearKbFlip();
+    if (vhChanged || widthChanged || modeChg) clearKbFlip({ deferPin: true });
     lastNarrow = isN; lastVWNum = nextVWNum; lastFH = fh; lastBaseH = nextBaseH; lastSideLockH = nextSideLockH; lastKI = ki; lastKT = kt;
     if (vhChanged) {
       if (vhShrank && !widthChanged) vvLastShrankAt = performance.now();
@@ -40132,8 +40311,11 @@
       }
       if (vhChanged || modeChg) {
         if (appEl?.style) appEl.style.height = nextVH;
-        if (isInitial || hasViewportOverlayOpen()) root.setProperty("--vh", nextVH);
-        else {
+        if (isInitial || hasViewportOverlayOpen()) {
+          rootVHSyncPending = false;
+          setRootVH(nextVH, { consumersOnly: !isInitial && !widthChanged && !modeChg });
+        } else {
+          rootVHSyncPending = true;
           if (rootVHSyncTimer) clearTimeout(rootVHSyncTimer);
           rootVHSyncTimer = setTimeout(syncRootVHNow, 140);
         }
@@ -40153,6 +40335,7 @@
       const ov = hasWideRootVHOverlayOpen();
       if (isInitial || baseChg || modeChg || ov) {
         if (rootVHSyncTimer) { clearTimeout(rootVHSyncTimer); rootVHSyncTimer = 0; }
+        rootVHSyncPending = false;
         setRootVH(ov ? nextVH : (nextBaseH + "px"));
       }
       if (!isInitial && vhChanged) noteViewportHeightTick();
@@ -40185,21 +40368,6 @@
             ensureInlineCardVisible(activeInline.scroller, activeInline.entryId, { inDrawer: activeInline.inDrawer, instant: true });
           }
         }
-        if (kbFlipPendingContent) {
-          const { els, shiftPx } = kbFlipPendingContent;
-          kbFlipPendingContent = null;
-          for (const el of els) {
-            if (!el?.style || !el.isConnected) continue;
-            el.style.transition = "none";
-            el.style.transform = `translate3d(0, ${shiftPx}px, 0)`;
-            kbFlipEls.push(el);
-          }
-          if (typeof requestAnimationFrame === "function") {
-            kbFlipRAF = requestAnimationFrame(startKbFlipTransition);
-          } else {
-            clearKbFlip();
-          }
-        }
       };
       if (typeof requestAnimationFrame === "function") {
         if (setVHPinRAF) cancelAnimationFrame(setVHPinRAF);
@@ -40218,10 +40386,13 @@
     }
   }
   document.addEventListener("focusin", (e) => {
-    if (!kbFlipEls.length && !kbFlipPendingContent) return;
     const t = e.target;
     if (!t?.matches?.("input, textarea, [contenteditable]")) return;
-    if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip();
+    if (activeJump && t.id !== "super-search-input") {
+      cancelActiveJump();
+    }
+    if (!isKbFlipActive()) return;
+    if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip({ flushVH: true });
   }, true);
   function scheduleOrientationReconcile() {
     orientSettleUntil = performance.now() + 600;
@@ -40243,7 +40414,7 @@
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      if (kbFlipEls.length || kbFlipPendingContent) clearKbFlip();
+      if (isKbFlipActive()) clearKbFlip();
     } else {
       syncSideOverlayMode();
       scheduleSetVH();

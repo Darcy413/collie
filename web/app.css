@@ -27,6 +27,7 @@
 @property --kb-inset { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --kb-top { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --side-full-h { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
+@property --vh { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
 :root {
   --bg: #ffffff;
   --bg-2: #f7f7f6;
@@ -506,10 +507,15 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .notepane { padding-top: var(--kb-top, 0px); padding-bottom: var(--kb-inset, 0px); }
 }
 @media (max-width: 760px) {
-  /* Keep composer opaque & stacked above chat stream during GPU FLIP keyboard glide,
-     and temporarily relax vertical paint clipping while keyboard-open FLIP lifts from below. */
-  #v-collie .composer { background: var(--bg); z-index: 4; }
-  .app.kb-flip-open .main { overflow: visible; }
+  /* Keep composer & top bars opaque & stacked above chat scroller during GPU FLIP
+     keyboard glide, and clip only top/sides (leaving bottom open) while keyboard-open
+     FLIP lifts the viewport-sized scroller and composer from below. */
+  #v-collie .composer, #v-ext .composer, #v-ext .ext-bar { background: var(--bg); z-index: 4; }
+  #v-ext .d-head { position: relative; z-index: 6; }
+  #thread-drawer .td-handle, #thread-drawer .td-head, #thread-drawer .td-workers { position: relative; z-index: 4; background: var(--bg); }
+  #thread-drawer .td-foot { position: relative; z-index: 4; }
+  .app.kb-flip-open .main { overflow: visible; clip-path: inset(0 0 -100vh 0); }
+  .app.kb-flip-open .threadpane { clip-path: inset(0 0 -100vh 0 round 20px 20px 0 0); }
   .app.kb-flip-open #v-collie:not(.is-parked) { contain: layout style; }
 }
 .side {
@@ -13387,4 +13393,9 @@ img.av-bitmap { object-fit: cover; }
 @media (max-width: 640px) {
   .pm-peer-av { width: 28px; height: 28px; }
   .pm-card-av { width: 42px; height: 42px; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  /* Eliminate 150ms non-composited border-color/box-shadow focus/blur transition storms
+     on mobile composers while preserving instant crisp focus border feedback. */
+  .cbox, .td-cbox, .composer textarea, .td-ta { transition: none; }
 }
