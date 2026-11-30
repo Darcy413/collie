@@ -100,10 +100,13 @@ func cleanWorkerLabel(s string) string {
 
 // DecisionPick records how the human resolved a Collie --opt decision card.
 type DecisionPick struct {
-	State   string    `json:"state"`          // picked | custom | dismissed
+	State   string    `json:"state"`          // picked | custom | dismissed | superseded
 	Text    string    `json:"text,omitempty"` // picked option label or custom reply text
 	At      time.Time `json:"at"`
 	InPlace bool      `json:"in_place,omitempty"` // true when custom reply settled in-place without a main-bottom bubble
+	// By is the entry ID of the newer duplicate card that auto-superseded
+	// this one (State == superseded only), letting the receipt jump to it.
+	By string `json:"by,omitempty"`
 }
 
 // Entry is one line of the human-facing super-agent conversation.

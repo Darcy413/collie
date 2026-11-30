@@ -5514,31 +5514,43 @@
         const taId = (inDrawer ? "ri-td-" : "ri-") + e.id;
         const pill = inlinePillLayout(savedDraft);
         return `<div class="decision-wrap" data-decision="${esc(e.id)}"><div class="reply-opts" data-entry="${esc(e.id)}">${optList.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}">${esc(o)}</button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}" data-inline-box="${esc(e.id)}" style="--ri-w:${pill.width}px"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${savedDraft.trim() ? "" : " disabled"}>${ICON_SEND_UP}</button></div></form></div></div>`;
+          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}" data-inline-box="${esc(e.id)}" style="--ri-w:${pill.width}px"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${savedDraft.trim() ? "" : " disabled"}>${ICON_SEND_UP}</button></div></form></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
         const isDismissed = res.state === "dismissed";
+        const isSuperseded = res.state === "superseded";
         const isCustom = res.state === "custom";
         const isInPlaceCustom = isCustom && !!res.inPlace;
-        const lbl = isDismissed ? tx("collie.receiptDismissed", "已划掉") : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已回复") : tx("collie.receiptPicked", "已选：");
-    const val = isDismissed ? tx("collie.receiptDismissedVal", "暂不处理") : isInPlaceCustom ? plainLine(res.text || "") : isCustom ? "" : (res.text || "");
+        const lbl = isSuperseded ? tx("collie.receiptSuperseded", "已被新选项顶替")
+          : isDismissed ? tx("collie.receiptDismissed", "已划掉")
+          : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已回复") : tx("collie.receiptPicked", "已选：");
+        const val = isSuperseded ? ""
+          : isDismissed ? tx("collie.receiptDismissedVal", "暂不处理")
+          : isInPlaceCustom ? plainLine(res.text || "") : isCustom ? "" : (res.text || "");
         const atStr = res.at ? hhmm(res.at) : "";
         const origHtml = optList.map((o) => {
-          const hit = !isDismissed && !isCustom && o === res.text;
+          const hit = !isDismissed && !isSuperseded && !isCustom && o === res.text;
           return `<span class="rr-orig-opt${hit ? " is-picked" : ""}">${hit ? "✓ " : ""}${esc(o)}</span>`;
         }).join("");
         const lblHtml = lbl ? `<span class="rr-lbl">${esc(lbl)}</span>` : "";
         const valHtml = val ? `<span class="rr-val">${esc(val)}</span>` : "";
+        // #t17087: an auto-superseded card carries the ID of the newer live
+        // duplicate (backend chain-compresses By to the terminal card); the
+        // chip stays visible in the collapsed summary and jumps to it.
+        const gotoHtml = isSuperseded && e.pick && e.pick.by
+          ? `<button type="button" class="rr-goto-new" data-superseded-goto="${esc(e.pick.by)}">${esc(tx("collie.receiptGotoNew", "查看新提问"))}<span class="rr-goto-arrow" aria-hidden="true">→</span></button>`
+          : "";
         // Emit the settle hook exactly once per decision pick: the first markup
         // (optimistic local receipt) starts the entrance/check animations; later
         // reconciliations within the 440ms window must omit the attribute even
         // though justSettledDecisions still holds the id.
-        const settleRequested = !isDismissed && justSettledDecisions.has(e.id);
+        const settleRequested = !isDismissed && !isSuperseded && justSettledDecisions.has(e.id);
         const justSettled = settleRequested && !receiptAnimSeen.has(e.id);
         if (justSettled) markReceiptAnimSeen(e.id);
         const noteHtml = isInPlaceCustom && res.text ? `<div class="rr-custom-note">${esc(res.text)}</div>` : "";
-        return `<details class="reply-receipt${isDismissed ? " is-dismissed" : ""}${isCustom ? " is-replied" : ""}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${justSettled ? ' data-just-settled="1"' : ""}><summary>${ICON_RECEIPT_CHK}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
+        const stateClass = isSuperseded ? " is-superseded" : isDismissed ? " is-dismissed" : isCustom ? " is-replied" : "";
+        return `<details class="reply-receipt${stateClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${justSettled ? ' data-just-settled="1"' : ""}><summary>${ICON_RECEIPT_CHK}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
       }
       return "";
     }
@@ -11376,6 +11388,16 @@
     }
   }
   async function handleQuickOptionClick(ev, opts = {}) {
+    // #t17087: jump from a greyed "superseded" receipt to the newer live
+    // duplicate card. The chip lives inside <summary>, so preventDefault also
+    // stops the details toggle.
+    const gotoNew = ev.target.closest("[data-superseded-goto]");
+    if (gotoNew) {
+      ev.preventDefault();
+      const targetId = gotoNew.dataset.supersededGoto;
+      if (targetId) await jumpToEntry(targetId);
+      return true;
+    }
     const openFileBtn = ev.target.closest("[data-open-file]");
     if (openFileBtn) {
       ev.preventDefault();

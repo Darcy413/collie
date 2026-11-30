@@ -154,6 +154,22 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		sp.integrations.Register(newGitForgeAdapter(sp, sp.integrations, cliProv))
 	}
 	sp.peers = newPeerManager(sp, db, sec)
+	// #t17087: collapse duplicate open option groups already in the loaded
+	// state (stacks accumulated before this feature or cards written through
+	// direct entry paths) so the first snapshot after upgrade is clean.
+	sp.mu.Lock()
+	reconciledIDs := sp.reconcileDuplicateOptionsLocked(time.Now())
+	sp.mu.Unlock()
+	if len(reconciledIDs) > 0 {
+		sp.flush()
+		if sp.integrations != nil {
+			summary := "相同选项组已被更新的重复提问自动顶替"
+			for _, id := range reconciledIDs {
+				id := id
+				go sp.integrations.SyncResolved(context.Background(), id, summary, "")
+			}
+		}
+	}
 	return sp, nil
 }
 
@@ -343,11 +359,28 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 	if instant && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
 		sp.notifyBuf[len(sp.notifyBuf)-1].instantSent = true
 	}
+	// #t17087: a new option card that duplicates an open card in the same
+	// thread auto-supersedes the older one(s) before the snapshot is served.
+	supersededIDs := sp.supersedeDuplicatesOnWriteLocked(e)
 	link := sp.jumpLinkLocked()
 	eCopy := *e
 	sp.mu.Unlock()
 	if instant && sp.integrations != nil {
 		go sp.integrations.SendReply(context.Background(), &eCopy, link)
+	}
+	if len(supersededIDs) > 0 {
+		// Persist the supersession receipts promptly (the 2s flush loop is a
+		// backstop) and refresh already-sent external cards to resolved state.
+		if sp.db != nil {
+			sp.flush()
+		}
+		if sp.integrations != nil {
+			summary := "相同选项组已被更新的重复提问自动顶替"
+			for _, id := range supersededIDs {
+				id := id
+				go sp.integrations.SyncResolved(context.Background(), id, summary, "")
+			}
+		}
 	}
 	var warn string
 	if strings.TrimSpace(reID) != "" && re == nil {

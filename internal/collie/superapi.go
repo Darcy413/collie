@@ -409,6 +409,14 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// #t17087: answering one card of an exact-duplicate cluster closes the
+	// other recent copies too (both the click and the card-note paths set
+	// pickTarget.Pick above). The pending-diff below then syncs their
+	// external cards as resolved.
+	var sweptPeerIDs []string
+	if pickTarget != nil && len(pickTarget.Options) > 0 {
+		sweptPeerIDs = sp.supersedeExactPeersOnPickLocked(pickTarget, now)
+	}
 	st := sp.st.Settings
 	var hint []string
 	if m := s.machineByName(body.Machine); m != "" || body.Machine == "local" {
@@ -485,9 +493,18 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 				prefix = "已在网页端选择："
 			}
 			summary := prefix + clip(oneLine(body.Text), 40)
+			sweptSet := make(map[string]bool, len(sweptPeerIDs))
+			for _, id := range sweptPeerIDs {
+				sweptSet[id] = true
+			}
+			supersededSummary := "相同选项组已随该提问的回答自动顶替"
 			for rid := range resolvedIDs {
 				id := rid
-				go mgr.SyncResolved(context.Background(), id, summary, "")
+				cardSummary := summary
+				if sweptSet[id] {
+					cardSummary = supersededSummary
+				}
+				go mgr.SyncResolved(context.Background(), id, cardSummary, "")
 			}
 		}
 	}

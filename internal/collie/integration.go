@@ -1267,6 +1267,14 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 			}
 		}
 	}
+	// #t17087: answering one card of an exact-duplicate cluster from an
+	// external channel closes the other recent copies too; the pending diff
+	// below syncs their cards (the originating card is patched by the
+	// callback handler itself).
+	var sweptPeerIDs []string
+	if pickTarget != nil && len(pickTarget.Options) > 0 {
+		sweptPeerIDs = sp.supersedeExactPeersOnPickLocked(pickTarget, now)
+	}
 	// Source "chat" guarantees human-interrupt priority in Super.tick() (fromHuman).
 	sp.ingestLocked("chat", thread, from, promptText, "", "", entryID)
 	var afterPending []PendingItem
@@ -1308,11 +1316,21 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 				reSummary = "已选择：" + clip(oneLine(text), 40)
 			}
 			directSummary := directPrefix + clip(oneLine(text), 40)
+			sweptSet := make(map[string]bool, len(sweptPeerIDs))
+			for _, id := range sweptPeerIDs {
+				sweptSet[id] = true
+			}
+			supersededSummary := "相同选项组已随该提问的回答自动顶替"
 			for rid := range resolvedIDs {
 				id := rid
-				if id == ev.ReEntryID || (isSilentPick && id == entryID) {
+				switch {
+				case sweptSet[id]:
+					// A twin card auto-closed by the answer sweep: refresh every
+					// channel (including the originating one) with the real reason.
+					go s.mgr.SyncResolved(context.Background(), id, supersededSummary, "")
+				case id == ev.ReEntryID || (isSilentPick && id == entryID):
 					go s.mgr.SyncResolved(context.Background(), id, reSummary, src)
-				} else {
+				default:
 					go s.mgr.SyncResolved(context.Background(), id, directSummary, "")
 				}
 			}

@@ -1782,20 +1782,29 @@ html.is-idle .working-row .wk-t {
   0%, 30% { opacity: .8; }
   100% { opacity: 0; }
 }
-/* Quick-reply choices under a Collie question: first is the recommended pick. */
-.reply-opts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; }
+/* Quick-reply choices under a Collie question: first is the recommended pick.
+   #t17116/#t17114: the ROW wraps whole capsules via flex-wrap; every capsule is
+   exactly one line (white-space:nowrap) and a label longer than the row at
+   ultra-narrow widths ellipsizes inside its own span instead of wrapping into a
+   fat two-line pill or pushing the trailing 「补充一句」 button out of view.
+   align-items:center keeps all capsules on a wrapped line vertically centered and
+   the shared min-block-size/line-height give uniform pill heights. */
+.reply-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; }
 .thumbs + .reply-opts { margin-top: 8px; }
 .reply-opt {
   flex: 0 1 auto;
   display: inline-flex; align-items: center; justify-content: center;
-  /* Cap over-wide solid accent capsules for long labels (#t16418); min() keeps
-     the cap from exceeding the available row on narrow phone viewports. */
-  min-block-size: 32px; min-inline-size: 32px; max-inline-size: min(100%, 240px); height: auto;
+  /* The capsule may never exceed the row; overflow:hidden also makes the flex
+     item's automatic minimum size 0 so the inner label span can shrink. */
+  min-block-size: 32px; min-inline-size: 32px; max-inline-size: 100%; min-width: 0; height: auto;
   padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 16px;
-  background: var(--bg); color: var(--fg-2); font-size: 13px; line-height: 1.4;
-  white-space: normal; text-align: left; overflow: visible; text-overflow: clip;
-  overflow-wrap: break-word; word-break: normal; text-wrap: balance;
+  background: var(--bg); color: var(--fg-2); font-size: 13px; line-height: 1;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   transition: background .14s, border-color .14s, color .14s, transform .1s, opacity .14s;
+}
+.reply-opt-txt {
+  min-width: 0; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .reply-opt:first-child {
   background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 500;
@@ -1808,19 +1817,20 @@ html.is-idle .working-row .wk-t {
 @media (max-width: 760px) {
   .reply-opt {
     flex: 0 1 auto;
-    max-inline-size: min(100%, 240px);
+    max-inline-size: 100%;
+    min-width: 0;
     height: auto;
-    white-space: normal;
-    overflow: visible;
-    text-overflow: clip;
-    overflow-wrap: break-word;
-    word-break: normal;
-    text-wrap: balance;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     border-radius: 18px;
   }
 }
 @media (pointer: coarse) {
-  .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 8px 15px; border-radius: 18px; font-size: 14px; line-height: 1.4; }
+  .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 8px 15px; border-radius: 18px; font-size: 14px; line-height: 1; }
+  /* Match the option capsules' 44px touch height so every capsule in a row has
+     the same height and stays vertically centered (#t17116). */
+  .reply-more-btn { min-block-size: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-opt { transition: none; } }
 /* Pending --check ACTION (#t16866): hollow box + explicit「标为已处理」label.
@@ -9416,7 +9426,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
   .reply-more-btn { border-radius: 18px; }
 }
 @media (pointer: coarse) {
-  .reply-more-btn { min-block-size: 40px; padding: 0 13px; font-size: 13.5px; }
+  .reply-more-btn { min-block-size: 44px; padding: 0 13px; font-size: 13.5px; }
   .reply-inline { min-block-size: 44px; padding: 5px 6px 5px 14px; border-radius: 22px; }
   .reply-inline.is-multiline { border-radius: 16px; }
   .ri-ta { font-size: 16px; min-block-size: 32px; padding: 4px 0; }
@@ -9478,6 +9488,35 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
 .reply-receipt[open] > summary::before { rotate: 0deg; }
 .reply-receipt .rr-ico { width: 13px; height: 13px; flex: none; stroke: var(--ok); stroke-width: 2.2; fill: none; }
 .reply-receipt.is-dismissed .rr-ico { stroke: var(--fg-3); }
+/* #t17087: auto-superseded duplicate cards read as quiet, dead receipts with
+   a one-tap jump to the newer live prompt. */
+.reply-receipt.is-superseded .rr-ico { stroke: var(--fg-3); }
+.reply-receipt.is-superseded > summary {
+  border-style: dashed;
+  border-color: var(--line-2);
+  color: var(--fg-3);
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.reply-receipt.is-superseded > summary:hover { border-color: var(--fg-3); }
+.rr-goto-new {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 4px;
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--line-2); border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg-2);
+  font-size: 11.5px; line-height: 1.3; font-weight: 500;
+  cursor: pointer;
+  transition: border-color .14s ease, color .14s ease, background .14s ease;
+}
+.rr-goto-new .rr-goto-arrow { font-size: 12px; line-height: 1; }
+.rr-goto-new:hover { border-color: var(--fg-3); color: var(--fg); background: var(--bg-3); }
+.rr-goto-new:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 14%, transparent); }
+@media (max-width: 480px) {
+  .rr-goto-new { padding: 4px 9px; font-size: 11px; }
+}
 .reply-receipt .rr-lbl { color: var(--fg-3); flex: none; }
 .reply-receipt .rr-val { color: var(--fg); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reply-receipt .rr-time { color: var(--fg-3); font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
