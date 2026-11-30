@@ -1343,8 +1343,12 @@ and move to ` + "`tasks/done/`" + ` when finished. Keep up-front files (` + "`in
 - ` + "`{{BIN}} reply [--re ID] [--opt \"choice\"]... [--file PATH]... [--check] \"text\"`" + ` — message the human (` + "`--thread X`" + ` for another thread).
   - Plain updates, finished deliverables, reports, or FYIs: pass neither ` + "`--opt`" + ` nor ` + "`--check`" + `.
   - Need a decision, reply, or confirmation — including whenever you propose an actionable suggestion or next step: lead with your recommendation and attach 2–4 short ` + "`--opt`" + ` buttons (recommended first).
-  - Only add ` + "`--check`" + ` (never with ` + "`--opt`" + `) for an offline/external human todo needing no
-    reply back to you (approving a ticket, manual login, replying to someone else).
+  - ` + "`--check`" + ` (never with ` + "`--opt`" + `) only for a pure offline finish needing no
+    follow-up from you (replying to someone else, closing an external matter alone). If the
+    offline step still needs you to verify or push the next step (e.g. the human finishes a
+    CLI login so you re-test, or files an approval ticket so you continue), do not use
+    ` + "`--check`" + `: attach a short ` + "`--opt`" + ` button labeled "Done — check/continue"
+    (「已办好，继续」); one tap clears the todo and wakes you to take over.
 - ` + "`{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--thread T] [--name N] [--label L] \"task brief\"`" + ` — start a worker in the background. Defaults: {{WDEFAULTS}}.
   - Always pass a concise ` + "`--label`" + ` in the human's language (keep ` + "`--name`" + ` ASCII; ` + "`send`" + `/` + "`stop`" + `/` + "`show`" + ` take ` + "`--name`" + `). Use ` + "`--machine`" + ` for code on another computer (` + "`~`" + ` home).
   - Write a self-contained brief (goal, context, constraints, "done" criteria, requested output file) and point to or inline relevant ` + "`notes/`" + `; leave implementation details to the worker.

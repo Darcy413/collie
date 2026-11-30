@@ -352,11 +352,26 @@ func TestReplyCheckPersistencePendingAndFourResolutions(t *testing.T) {
 		t.Fatalf("explicit quote should resolve cDirect, got %v", got)
 	}
 
-	// Verify routerDoc explicitly steers plain updates/reports away from --check and
-	// narrows --check strictly to offline/external human todos.
-	if !strings.Contains(routerDoc, "Plain updates, finished deliverables, reports, or FYIs: pass neither `--opt` nor `--check`") ||
-		!strings.Contains(routerDoc, "Only add `--check` (never with `--opt`) for an offline/external human todo") {
-		t.Fatalf("routerDoc missing narrowed --check guidance")
+	// Verify routerDoc steers plain updates away from both flags, reserves --check for
+	// pure offline wrap-ups with no Collie follow-up, and routes follow-up-needed
+	// offline actions (login re-test, approval continuation) to a one-tap --opt button
+	// that clears the todo and wakes the router.
+	for _, want := range []string{
+		"Plain updates, finished deliverables, reports, or FYIs: pass neither `--opt` nor `--check`",
+		"`--check` (never with `--opt`) only for a pure offline finish needing no",
+		"follow-up from you (replying to someone else, closing an external matter alone)",
+		"still needs you to verify or push the next step",
+		`button labeled "Done — check/continue"`,
+		"(「已办好，继续」)",
+		"one tap clears the todo and wakes you to take over",
+	} {
+		if !strings.Contains(routerDoc, want) {
+			t.Fatalf("routerDoc missing --check/--opt follow-up guidance %q", want)
+		}
+	}
+	// The old wording wrongly grouped manual login under silent --check.
+	if strings.Contains(routerDoc, "approving a ticket, manual login") {
+		t.Fatalf("routerDoc must not present manual login as a --check-only example")
 	}
 
 	// Persistence across SQLite saveState/loadState and /api/super/earlier, plus 7-day cutoff.
