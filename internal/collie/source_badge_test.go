@@ -898,6 +898,8 @@ const helpersCode = [
   extractFn(appSrc, "srcExtIconHtml"),
   extractFn(appSrc, "renderSourceBadgeHtml"),
   extractFn(appSrc, "resolveEntrySourceTarget"),
+  extractFn(appSrc, "bodyHtmlHasWorkerChip"),
+  extractFn(appSrc, "resolveCopyOpenTarget"),
   extractFn(appSrc, "renderCopyOpenBtnHtml"),
   extractFn(appSrc, "markdownToChatPlainText"),
   extractFn(appSrc, "formatCopyOpenPlainText"),
@@ -909,7 +911,7 @@ const helpersCode = [
   extractFn(appSrc, "notifyExtLinkBlocked"),
   extractFn(appSrc, "openHandoffExternalUrl"),
   extractFn(appSrc, "openSafeExternalUrl"),
-  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, isNativeAppSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, renderCopyOpenBtnHtml, markdownToChatPlainText, formatCopyOpenPlainText, openNativeAppUrl, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
+  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, isNativeAppSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, bodyHtmlHasWorkerChip, resolveCopyOpenTarget, renderCopyOpenBtnHtml, markdownToChatPlainText, formatCopyOpenPlainText, openNativeAppUrl, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
 ].join("\n");
 
 const sandbox = { module: { exports: {} }, URL, Date, Math, Number, String, Array, Map, Set, Promise, Object, RegExp };
@@ -1130,10 +1132,30 @@ assert.ok(appSrc.includes("if (e) toast(await copyText(e.text) ? tx(\"common.cop
 // 4c) Persistent .has-copy-open visibility & CSS contract (desktop + touch + coexists with .has-claps).
 assert.ok(appSrc.includes('${copyOpenTarget ? " has-copy-open" : ""}'), "initial Collie render must attach has-copy-open class");
 assert.ok(appSrc.includes('${item.copyOpenUrl ? " has-copy-open" : ""}'), "in-place promotion must maintain has-copy-open class");
+assert.ok(appSrc.includes("const copyOpenTarget = resolveCopyOpenTarget(e, entryById);"), "main chat Collie render must gate copy-open through resolveCopyOpenTarget");
+assert.ok(appSrc.includes('const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;'), "thread drawer Collie render must gate copy-open through resolveCopyOpenTarget");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts"), "CSS must persistently show .msg-acts for has-copy-open");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts > .copy-open-btn"), "CSS must keep copy-open-btn visible while sibling actions stay hidden at rest");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg:not(.show-time) .msg-acts > .copy-open-btn"), "touch @media (hover: none) must keep copy-open-btn persistently visible");
 assert.ok(!/\.msg-acts\s*\{[^}]*transition:\s*opacity/.test(cssSrc), ".msg-acts itself must not animate opacity transition");
+
+// 4d) Hide copy-and-open button on intermediate progress replies whose rendered body includes a worker chip.
+const workerChipHtml = '<p>已派 <a class="worker-link has-code-link" href="#/p/p1" data-open-worker="fix-alpha" data-worker-status="working"><code class="code-link">fix-alpha</code></a> 去排查。</p>';
+const finalReplyHtml = '<p>排查完成：修复了 <code>web/app.js</code>，确认 <code>data-open-worker=&quot;fake&quot;</code> 文本不会误触发。</p>';
+assert.strictEqual(H.bodyHtmlHasWorkerChip(workerChipHtml), true, "rendered worker-link anchor with data-open-worker must be detected");
+assert.strictEqual(H.bodyHtmlHasWorkerChip(finalReplyHtml), false, "plain code and escaped prose must not be treated as a worker chip");
+assert.strictEqual(
+  H.resolveCopyOpenTarget({ id: "e14", role: "collie", re: { entry: "e1" } }, parentMap, workerChipHtml),
+  null,
+  "Collie progress reply with rendered worker chip must hide copy-open button (inherited source_url)",
+);
+assert.strictEqual(
+  H.resolveCopyOpenTarget({ id: "e15", role: "collie", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/15" }, parentMap, workerChipHtml),
+  null,
+  "Collie progress reply with rendered worker chip must hide copy-open button (own source_url)",
+);
+const finalTarget = H.resolveCopyOpenTarget({ id: "e16", role: "collie", re: { entry: "e1" } }, parentMap, finalReplyHtml);
+assert.ok(finalTarget && finalTarget.url === "https://chat.example.com/m/1" && finalTarget.handoff === true, "final deliverable reply without worker chip must keep copy-open button");
 
 // 5) Snapshot cache preserves valid http(s) + native app source metadata and drops unsafe URLs.
 const cacheCtx = { window: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { origin: "https://collie.example.com" }, TextEncoder, URL };
@@ -1180,5 +1202,143 @@ console.log("source-badge web contract ok");
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node web contract test failed: %v\n%s", err, out)
+	}
+}
+
+func TestWebCopyOpenHiddenOnWorkerChip(t *testing.T) {
+	t.Parallel()
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const appSrc = fs.readFileSync("web/app.js", "utf8");
+const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+assert.ok(demoAppSrc.includes("function bodyHtmlHasWorkerChip("), "docs/demo/app.js must be synced with bodyHtmlHasWorkerChip");
+assert.ok(demoAppSrc.includes("function resolveCopyOpenTarget("), "docs/demo/app.js must be synced with resolveCopyOpenTarget");
+
+const noop = () => {};
+const stubEl = () => ({
+  hidden: false, className: "", dataset: {}, style: { setProperty: noop },
+  classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
+  setAttribute: noop, getAttribute: () => "", addEventListener: noop, removeEventListener: noop,
+  querySelector: () => stubEl(), querySelectorAll: () => [], append: noop, after: noop,
+  closest: () => null, contains: () => false,
+  getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }),
+  focus: noop, scrollIntoView: noop, options: [], selectedOptions: [], children: [],
+});
+const doc = {
+  documentElement: stubEl(), body: stubEl(), hidden: false,
+  createElement: () => stubEl(), getElementById: () => stubEl(),
+  querySelector: () => stubEl(), querySelectorAll: () => [],
+  addEventListener: noop, hasFocus: () => false,
+};
+const ctx = {
+  console: { log: noop, info: noop, warn: noop, error: noop },
+  document: doc, window: null,
+  location: { hash: "", search: "", pathname: "/", origin: "http://127.0.0.1", hostname: "127.0.0.1" },
+  history: { state: {}, replaceState: noop, back: noop },
+  navigator: { userAgent: "NodeTest" },
+  localStorage: { getItem: () => null, setItem: noop },
+  matchMedia: () => ({ matches: false, addEventListener: noop }),
+  MutationObserver: class { observe() {} },
+  EventSource: class { addEventListener() {} close() {} },
+  CSS: { escape: (s) => String(s) },
+  URL, URLSearchParams, performance: { now: () => 0 },
+  requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout: noop,
+  setInterval: () => 0, clearInterval: noop,
+  addEventListener: noop, removeEventListener: noop, dispatchEvent: noop,
+  Event, HTMLDialogElement: { prototype: {} },
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  innerWidth: 1440, innerHeight: 900,
+  fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+};
+ctx.window = ctx;
+ctx.globalThis = ctx;
+
+const marker = "  boot();\n})();";
+assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
+const hook = "  window.__copyOpenWorkerTest = { renderCollieBody, resolveCopyOpenTarget, resolveEntrySourceTarget, setSup: (s) => { sup = s; }, setState: (s) => { state = s; } };\n})();";
+vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+const T = ctx.__copyOpenWorkerTest;
+
+const inbound = {
+  id: "e1",
+  role: "user",
+  source_label: "Bridge · #ops",
+  source_url: "https://chat.example.com/m/1",
+  source_handoff: true,
+  text: "帮我查一下这个线上问题",
+};
+const byId = new Map([["e1", inbound]]);
+T.setState({ agents: [], shells: [], machines: [] });
+T.setSup({
+  workers: [
+    { name: "fix-alpha", status: "working", pane_id: "w2:p1", ended: false },
+    { name: "done-beta", status: "done", pane_id: "", ended: true },
+  ],
+  entries: [inbound],
+});
+
+// 1) Progress reply referencing a working worker chip hides copy-and-open.
+const progressWorking = {
+  id: "e2",
+  role: "collie",
+  re: { entry: "e1" },
+  text: "已派 ` + "`fix-alpha`" + ` 排查，有进展第一时间回报。",
+};
+assert.ok(T.renderCollieBody(progressWorking.text).includes('data-open-worker="fix-alpha"'), "working worker must render as data-open-worker chip");
+assert.ok(T.resolveEntrySourceTarget(progressWorking, byId), "raw source target still resolves");
+assert.strictEqual(T.resolveCopyOpenTarget(progressWorking, byId), null, "progress reply with working worker chip must hide copy-open");
+
+// 2) Progress reply referencing an already-ended worker chip still hides copy-and-open.
+const progressEnded = {
+  id: "e2b",
+  role: "collie",
+  re: { entry: "e1" },
+  text: "刚刚 ` + "`done-beta`" + ` 跑完了初筛。",
+};
+assert.ok(T.renderCollieBody(progressEnded.text).includes('data-open-worker="done-beta"'), "ended worker still renders data-open-worker chip");
+assert.strictEqual(T.resolveCopyOpenTarget(progressEnded, byId), null, "progress reply with ended worker chip must keep copy-open hidden");
+
+// 3) Final deliverable reply without worker chips (even with regular inline code / escaped attribute text) keeps copy-and-open.
+const finalReply = {
+  id: "e3",
+  role: "collie",
+  re: { entry: "e1" },
+  text: "排查完毕：\n- 修复了 ` + "`web/app.js`" + ` 与 ` + "`not-a-worker`" + `\n- 字面文本 <a data-open-worker=\"fake\"> 不会误判。",
+};
+assert.ok(!T.renderCollieBody(finalReply.text).includes('data-open-worker="'), "final deliverable must not contain raw data-open-worker attribute");
+const finalTarget = T.resolveCopyOpenTarget(finalReply, byId);
+assert.ok(finalTarget && finalTarget.url === "https://chat.example.com/m/1" && finalTarget.handoff === true && finalTarget.inherited === true, "final deliverable linked via --re must show copy-open");
+
+// 4) Dynamic worker registration invalidates mdCache and hides copy-open on next resolve.
+const lateProgress = {
+  id: "e4",
+  role: "collie",
+  re: { entry: "e1" },
+  text: "已派 ` + "`late-worker`" + ` 跟进。",
+};
+assert.ok(T.resolveCopyOpenTarget(lateProgress, byId), "before late-worker exists it renders as plain code");
+T.setSup({
+  workers: [
+    { name: "fix-alpha", status: "working", pane_id: "w2:p1", ended: false },
+    { name: "done-beta", status: "done", pane_id: "", ended: true },
+    { name: "late-worker", status: "working", pane_id: "w5:p1", ended: false },
+  ],
+  entries: [inbound],
+});
+assert.strictEqual(T.resolveCopyOpenTarget(lateProgress, byId), null, "once late-worker appears in sup.workers, copy-open must hide automatically");
+console.log("copy-open worker-chip runtime ok");
+`
+	cmd := exec.Command(nodeBin, "-e", script)
+	cmd.Dir = filepath.Join("..", "..")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node copy-open worker-chip runtime test failed: %v\n%s", err, out)
 	}
 }

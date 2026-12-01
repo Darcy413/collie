@@ -5735,6 +5735,19 @@
     const reUrl = parseSafeSourceUrl(re.source_url);
     return reUrl ? { url: reUrl, label: cleanSourceBadgeLabel(re.source_label), handoff: !!re.source_handoff, inherited: true } : null;
   }
+  function bodyHtmlHasWorkerChip(html) {
+    return typeof html === "string" && /<a\b[^>]*\bdata-open-worker="/i.test(html);
+  }
+  function resolveCopyOpenTarget(e, entryById = null, renderedBodyHtml = null) {
+    const target = resolveEntrySourceTarget(e, entryById);
+    if (!target) return null;
+    let bodyHtml = typeof renderedBodyHtml === "string" ? renderedBodyHtml : "";
+    if (!bodyHtml && typeof renderCollieBody === "function") {
+      bodyHtml = renderCollieBody(e.text, e.files, e.tone === "peer-note");
+    }
+    if (bodyHtmlHasWorkerChip(bodyHtml)) return null;
+    return target;
+  }
   function renderCopyOpenBtnHtml(entryId, target, variant = "main") {
     const safeHref = entryId && target ? parseSafeSourceUrl(target.url) : "";
     if (!safeHref) return "";
@@ -11364,7 +11377,7 @@
           } else if (e.role === "collie") {
             const qSig = qi ? qi.sig : "";
             const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
-            const copyOpenTarget = resolveEntrySourceTarget(e, entryById);
+            const copyOpenTarget = resolveCopyOpenTarget(e, entryById);
             const copyOpenUrl = copyOpenTarget ? copyOpenTarget.url : "";
             const copyOpenHandoff = !!(copyOpenTarget && copyOpenTarget.handoff);
             const optsHtml = hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds) : "";
@@ -33201,7 +33214,7 @@
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
         const branchSig = isBranch && parent ? `${entryKey(parent)}|${parent.at || ""}|${threadWhoLabel(parent)}|${parent.text || ""}` : "";
         const rootQuoteSig = hasRootQuote ? `${m.re.who || ""}|${m.re.text}` : "";
-        const copyOpenTarget = m.role === "collie" ? resolveEntrySourceTarget(m, info.byId) : null;
+        const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const copyOpenSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}` : "";
         const msgSig = [
           m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
