@@ -22742,6 +22742,7 @@
     inlineEl.hidden = !recentFindOpen;
   }
   function openRecentFind() {
+    $("#recent-head")?.setAttribute?.("data-find-toggled", "1");
     recentFindOpen = true;
     syncRecentFindUI();
     const inp = $("#recent-find-input");
@@ -22750,14 +22751,10 @@
       inp.focus({ preventScroll: true });
       if (recentFindQuery) inp.select?.();
     }
-    const grp = $("#recent-group");
-    if (grp && (narrow() || matchMedia("(pointer: coarse)").matches)) {
-      const behavior = prefersReducedMotion() ? "auto" : "smooth";
-      try { grp.scrollIntoView?.({ block: "start", behavior }); } catch {}
-    }
     renderSessions();
   }
   function closeRecentFind(opts = {}) {
+    $("#recent-head")?.setAttribute?.("data-find-toggled", "1");
     recentFindOpen = false;
     recentFindQuery = "";
     const inp = $("#recent-find-input");

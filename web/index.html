@@ -121,7 +121,9 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
                 <span class="visually-hidden" data-i18n="side.recentFindAria">筛选最近任务</span>
               </label>
-              <input id="recent-find-input" class="recent-inline-input" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" data-i18n-placeholder="side.recentFindPh" placeholder="筛选任务，或输入「等我」…" aria-controls="recent-list">
+              <span class="recent-inline-field">
+                <input id="recent-find-input" class="recent-inline-input" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" data-i18n-placeholder="side.recentFindPh" placeholder="筛选任务" aria-controls="recent-list">
+              </span>
               <span class="recent-inline-cnt" id="recent-inline-cnt" aria-live="polite" hidden></span>
               <button type="button" class="recent-find-clear" id="recent-find-clear" data-i18n-aria="side.recentFindClose" data-i18n-title="side.recentFindClose" aria-label="清空并收起 (Esc)" title="清空并收起 (Esc)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>

@@ -40,13 +40,22 @@ func TestSidebarTaskSearchContract(t *testing.T) {
 			t.Errorf("task search static contract: %s missing %q", what, needle)
 		}
 	}
+	mustNotContain := func(haystack, needle, what string) {
+		t.Helper()
+		if strings.Contains(haystack, needle) {
+			t.Errorf("task search static contract: %s must not contain %q", what, needle)
+		}
+	}
 
 	// ── Static markup / CSS / i18n checks ──
 	mustContain(indexHTML, `class="recent-head"`, "recent heading wrapper")
 	mustContain(indexHTML, `id="recent-title"`, "recent heading title id")
 	mustContain(indexHTML, `id="recent-find-btn"`, "recent inline search trigger")
 	mustContain(indexHTML, `id="recent-inline" hidden`, "recent inline input container hidden by default")
+	mustContain(indexHTML, `class="recent-inline-field"`, "recent inline field wrapper for zero-shift mobile scaling")
 	mustContain(indexHTML, `id="recent-find-input"`, "recent inline search input")
+	mustContain(indexHTML, `placeholder="筛选任务"`, "clean jargon-free ZH placeholder")
+	mustNotContain(indexHTML, `或输入「等我」`, "placeholder must not expose status-prefix jargon")
 	mustContain(indexHTML, `id="recent-inline-cnt"`, "recent inline count badge")
 	mustContain(indexHTML, `id="recent-find-clear"`, "recent inline clear button")
 
@@ -57,12 +66,24 @@ func TestSidebarTaskSearchContract(t *testing.T) {
 	mustContain(appCSS, `.ss-state-txt`, "Plan A inline status text CSS")
 	mustContain(appCSS, `color-mix(in srgb, var(--accent) 10%, transparent)`, "light-mode faint accent highlight wash")
 	mustContain(appCSS, `color-mix(in srgb, var(--accent) 16%, transparent)`, "dark-mode faint accent highlight wash")
+	mustContain(appCSS, `@keyframes recent-inline-fade { from { opacity: 0; } to { opacity: 1; } }`, "opacity-only fade animation")
 	mustContain(appCSS, `.side.is-plan-a .recent-head`, "Plan B recent heading CSS")
-	mustContain(appCSS, `.side.is-plan-a .recent-find-btn`, "Plan B trigger CSS")
-	mustContain(appCSS, `.side.is-plan-a .recent-inline`, "Plan B hairline inline container CSS")
+	mustContain(appCSS, `height: 24px; margin: 0 0 5px;`, "locked 24px row height for 0px expand/collapse shift")
+	mustContain(appCSS, `.side.is-plan-a .recent-find-btn,`, "Plan B trigger and clear icon share identical spec")
+	mustContain(appCSS, `.side.is-plan-a .recent-find-clear:hover {`, "transparent hover without gray box")
+	mustContain(appCSS, `.side.is-plan-a .recent-inline::after`, "zero-height var(--line) hairline divider")
+	mustContain(appCSS, `height: 1px; background: var(--line);`, "faint existing divider color hairline")
 	mustContain(appCSS, `.side.is-plan-a .recent-inline-input`, "Plan B inline input CSS")
-	mustContain(appCSS, `font-size: 16px`, "mobile iOS Safari 16px anti-zoom guard")
+	mustContain(appCSS, `font-size: 11px; font-weight: 500; line-height: 24px;`, "desktop input matches heading font-size and baseline")
+	mustContain(appCSS, `font-size: 16px; height: 24px; line-height: 24px;`, "mobile iOS Safari 16px anti-zoom with locked 24px height")
+	mustContain(appCSS, `transform: scale(0.6875); transform-origin: left center;`, "mobile visual scale matches 11px heading without zoom")
+	mustNotContain(appCSS, `.recent-inline:focus-within`, "no heavy darkened bottom focus border")
 	mustContain(appJS, `if (document.activeElement?.id === "recent-find-input") return null;`, "keyboard FLIP guard for sidebar inline filter")
+
+	mustContain(i18nJS, `"side.recentFindPh": "筛选任务"`, "clean ZH placeholder in i18n")
+	mustContain(i18nJS, `"side.recentFindPh": "Filter tasks"`, "clean EN placeholder in i18n")
+	mustNotContain(i18nJS, `或输入「等我」`, "i18n ZH placeholder must not expose prefix jargon")
+	mustNotContain(i18nJS, `or type “blocked”`, "i18n EN placeholder must not expose prefix jargon")
 
 	keys := []string{
 		"side.recentFindAria", "side.recentFindPh", "side.recentFindClose",
@@ -321,10 +342,27 @@ function buildEnv() {
   assert.ok(!restRecentHtml.includes("cache-eviction-old"), "resting recent list excludes ended Collie workers");
   assert.ok(!restRecentHtml.includes("缓存配置对照清单"), "4th recent item collapsed at rest");
 
-  // ── 2. Plan B in-place filtering + ended Collie worker discovery + zero slug leak ──
+  // ── 2. Plan B in-place filtering: 0px row height / first-item shift + ended Collie discovery + zero slug leak ──
+  // Verify CSS geometry locks .recent-head and .recent-inline to identical 24px height with 0px border/padding delta
+  const cssSrc = fs.readFileSync("web/app.css", "utf8");
+  const headRule = cssSrc.match(/\.side\.is-plan-a \.recent-head\s*\{([^}]+)\}/)?.[1] || "";
+  const inlineRule = cssSrc.match(/\.side\.is-plan-a \.recent-inline\s*\{([^}]+)\}/)?.[1] || "";
+  const headH = Number(headRule.match(/(?:^|;)\s*height:\s*(\d+)px/)?.[1] || 0);
+  const inlineH = Number(inlineRule.match(/(?:^|;)\s*height:\s*(\d+)px/)?.[1] || 0);
+  assert.equal(headH, 24, ".recent-head must lock height to 24px");
+  assert.equal(inlineH, headH, ".recent-inline height must match .recent-head exactly (0px height jump)");
+  assert.ok(/\bborder:\s*0\b/.test(inlineRule) && /\bpadding:\s*0\b/.test(inlineRule), ".recent-inline adds 0px border/padding height");
+  // Track scrollIntoView calls and first-item HTML/position invariance on expand
+  let recentScrolled = 0;
+  getEl("#recent-group").scrollIntoView = () => { recentScrolled++; };
+  const sideScrollBefore = getEl(".side-scroll").scrollTop;
+  const firstRowBefore = getEl("#recent-list").innerHTML.match(/<li[\s\S]*?<\/li>/)?.[0] || "";
   getEl("#recent-find-btn").dispatch("click", { button: 0 });
   assert.equal(getEl("#recent-title").hidden, true, "recent title hidden when inline search opens");
   assert.equal(getEl("#recent-inline").hidden, false, "recent inline input shown when opened");
+  assert.equal(recentScrolled, 0, "opening inline search must not scroll-jump #recent-group");
+  assert.equal(getEl(".side-scroll").scrollTop, sideScrollBefore, "opening inline search must not shift .side-scroll");
+  assert.equal(getEl("#recent-list").innerHTML.match(/<li[\s\S]*?<\/li>/)?.[0] || "", firstRowBefore, "opening empty inline search keeps first list item unchanged");
   assert.equal(T.readKbFlipPlan(-260, null), null, "keyboard FLIP suppressed while recent-find-input is focused");
 
   // IME composing must NOT trigger premature filtering
