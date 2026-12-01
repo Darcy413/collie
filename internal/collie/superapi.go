@@ -1735,6 +1735,20 @@ func (s *Server) superHandover(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- integrations
 
+// hookBaseURL returns the hub's best non-loopback HTTP(S) base URL for
+// external webhook callers (CI, cron scripts, monitors). Reuses peerAddrs so
+// explicit -url / COLLIE_URL, non-loopback request hosts, and detected LAN
+// addresses follow the same sanitization and priority rules. Returns "" when
+// only loopback addresses exist so callers fall back to location.origin.
+func (s *Server) hookBaseURL(r *http.Request) string {
+	for _, a := range s.peerAddrs(r) {
+		if classifyPeerAddr(a) != peerAddrLoopback {
+			return a
+		}
+	}
+	return ""
+}
+
 func (s *Server) superIntegrations(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	var list []IntegrationView
@@ -1748,7 +1762,7 @@ func (s *Server) superIntegrations(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	st := sp.st.Settings
 	sp.mu.Unlock()
-	writeJSONETag(w, r, map[string]any{
+	resp := map[string]any{
 		"integrations": list,
 		"summary":      sum,
 		"hook_key":     s.hookKey(),
@@ -1758,7 +1772,11 @@ func (s *Server) superIntegrations(w http.ResponseWriter, r *http.Request) {
 			"always_notify":  st.AlwaysNotify,
 			"notify_level":   st.NotifyLevel,
 		},
-	})
+	}
+	if base := s.hookBaseURL(r); base != "" {
+		resp["hook_base_url"] = base
+	}
+	writeJSONETag(w, r, resp)
 }
 
 func (s *Server) superSaveIntegration(w http.ResponseWriter, r *http.Request) {

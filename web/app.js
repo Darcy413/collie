@@ -15302,6 +15302,29 @@
       ? tx("common.collapse", "收起")
       : tx("peer.overviewMore", "展开其余 {n} 位", { n: hiddenCount });
   }
+  function isLoopbackOrigin(raw) {
+    const s = String(raw || "").trim();
+    if (!s || s === "null") return false;
+    try {
+      const h = new URL(s).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      return h === "localhost" || h === "::1" || h === "0:0:0:0:0:0:0:1" || /^127\./.test(h);
+    } catch {
+      return false;
+    }
+  }
+  function resolveHookOrigin(r, curOrigin = location.origin) {
+    const base = String(curOrigin || "").trim().replace(/\/+$/, "");
+    const hub = String(r?.hook_base_url || "").trim().replace(/\/+$/, "");
+    if (hub && isLoopbackOrigin(base)) {
+      try {
+        const u = new URL(hub);
+        if ((u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password && !isLoopbackOrigin(u.origin)) {
+          return u.origin;
+        }
+      } catch {}
+    }
+    return base;
+  }
   function integrationsHTML(r, pr = peersPayload, plg = pluginsPayload) {
     const live = Array.isArray(r?.integrations) ? r.integrations : [];
     const pluginList = Array.isArray(plg?.plugins) ? plg.plugins : [];
@@ -15320,7 +15343,8 @@
     const okCount = builtinLive.filter((x) => intEffectiveState(x) === "connected").length + (hasWebhook ? 1 : 0) + (peerInfo.state === "connected" ? 1 : 0) + okPlugins;
     const errCount = builtinLive.filter((x) => intEffectiveState(x) === "error").length + errPlugins;
     const summaryText = errCount > 0 ? tx("int.summaryErr", "已连通 {ok} 项 · {err} 项需处理", { ok: okCount, err: errCount }) : tx("int.summaryOk", "已连通 {ok} 项 · 运行正常", { ok: okCount });
-    const hookURL = `${location.origin}/hooks/ci?key=${encodeURIComponent(r?.hook_key || "")}`;
+    const hookOrigin = resolveHookOrigin(r);
+    const hookURL = `${hookOrigin}/hooks/ci?key=${encodeURIComponent(r?.hook_key || "")}`;
     const advPill = hasWebhook
       ? `<span class="sdot connected" aria-hidden="true"></span><span style="color:var(--fg);font-weight:500">${esc(tx("int.advConfigured", "已配置推送"))}</span>`
       : notify.notify_lark
@@ -22930,7 +22954,8 @@
       return;
     }
     if (t.hasAttribute("data-copy-hook-ai")) {
-      const prompt = tx("int.advScriptPrompt", "帮我把本地脚本 / CI 事件接入 Collie Webhook（密钥通过环境变量 COLLIE_HOOK_KEY 注入）：POST {origin}/hooks/<source>?key=$COLLIE_HOOK_KEY", { origin: location.origin });
+      const hookOrigin = resolveHookOrigin(intPayload || autoCache.integrations?.intData);
+      const prompt = tx("int.advScriptPrompt", "帮我把本地脚本 / CI 事件接入 Collie Webhook（密钥通过环境变量 COLLIE_HOOK_KEY 注入）：POST {origin}/hooks/<source>?key=$COLLIE_HOOK_KEY", { origin: hookOrigin });
       const ok = await copyText(prompt);
       toast(ok ? tx("int.advScriptPromptCopied", "已复制 AI 接入提示词（密钥已用占位符保护）") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
       return;
