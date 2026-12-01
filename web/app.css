@@ -8518,6 +8518,34 @@ dialog.int-sheet [aria-invalid="true"] { border-color: var(--danger); }
 }
 .peer-ov-meta .mono { min-inline-size: 0; overflow-wrap: anywhere; }
 .peer-ov-mode { color: var(--fg-2); }
+.peer-ov-toggle {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  width: 100%; padding: 10px 16px;
+  border: 0; border-top: 1px solid var(--line);
+  background: transparent; color: var(--fg-2);
+  font-family: inherit; font-size: 12.5px; font-weight: 500; line-height: 1.4;
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease;
+}
+.peer-ov-toggle:hover { background: var(--bg-2); color: var(--fg); }
+.peer-ov-toggle:active { background: var(--bg-3); }
+.peer-ov-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: -2px;
+}
+.peer-ov-toggle-chev {
+  width: 14px; height: 14px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.75;
+  stroke-linecap: round; stroke-linejoin: round;
+  transition: transform .16s cubic-bezier(.32, .72, 0, 1);
+}
+.peer-ov-toggle[aria-expanded="true"] .peer-ov-toggle-chev { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .peer-ov-toggle, .peer-ov-toggle-chev { transition: none; }
+}
+@media (pointer: coarse) {
+  .peer-ov-toggle { min-height: 44px; }
+}
 
 .peer-tabs {
   flex: none;
@@ -9506,6 +9534,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
 
 @media (max-width: 760px) {
   .peer-ov-row { gap: 8px; padding: 11px 14px; }
+  .peer-ov-toggle { padding: 10px 14px; }
 }
 @media (max-width: 600px) {
   dialog.int-sheet[data-modal-kind="peers"] {

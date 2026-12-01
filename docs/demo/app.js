@@ -14027,6 +14027,8 @@
   let autoTimer;
   let intPayload = null;
   let peersPayload = null;
+  const PEER_OV_DEFAULT_MAX = 5;
+  let peerOvExpanded = false;
   let pluginsPayload = null;
   let intModalKind = null;
   let intModalDraft = null;
@@ -14947,6 +14949,48 @@
     return (p?.icon && INT_ICONS[p.icon]) || (p?.kind === "provider" ? INT_ICONS.gitforge : p?.kind === "bridge" ? INT_ICONS.cpu : INT_ICONS.plug);
   }
   function pluginSourceTypeLabel(t) { return tx("plg.srcType." + (t === "git_https" || t === "git_ssh" ? t : "local")); }
+  function peerOverviewState(peerList) {
+    const sorted = peerList.slice().sort((a, b) => (a.status === "pending_incoming" ? -1 : 0) - (b.status === "pending_incoming" ? -1 : 0));
+    let pendingCount = 0;
+    for (let i = 0; i < sorted.length; i++) {
+      if (sorted[i].status === "pending_incoming") pendingCount++;
+      else break;
+    }
+    const defaultLimit = Math.max(PEER_OV_DEFAULT_MAX, pendingCount);
+    const hiddenCount = Math.max(0, sorted.length - defaultLimit);
+    const canCollapse = hiddenCount > 0;
+    const expanded = canCollapse && peerOvExpanded;
+    const shown = expanded ? sorted : sorted.slice(0, defaultLimit);
+    return { sorted, pendingCount, defaultLimit, hiddenCount, canCollapse, expanded, shown };
+  }
+  function peerOverviewRowsHTML(peers, peerInfo) {
+    return peers.map((p) => {
+      const isIn = p.status === "pending_incoming";
+      const isOut = p.status === "pending_outgoing";
+      const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && peerInfo.enabled && !p.pull_online;
+      const outboxPending = Number(p.outbox_pending) || 0;
+      const stDot = isIn ? "paused" : isOut ? "connecting" : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? "disabled" : "connected") : "disabled") : p.status === "paused" ? "paused" : "disabled";
+      const stLbl = isIn ? tx("peer.row.pendingIn", "待你审批") : isOut ? tx("peer.row.pendingOut", "等待对方通过") : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? tx("peer.row.offline", "离线") : tx("int.st.connected", "已连通")) : tx("peer.row.globalPaused", "总开关已暂停")) : p.status === "paused" ? tx("int.st.disabled", "已暂停") : tx("peer.row.revoked", "对方已解绑");
+      return `<li class="peer-ov-row">
+            <div class="peer-ov-main">
+              <div class="peer-ov-name"><span class="sdot ${stDot}" aria-hidden="true"></span><span>${esc(p.name)}</span><span class="mono">@${esc(p.id)}</span></div>
+              <div class="peer-ov-meta">
+                <span class="peer-ov-mode">${esc(PEER_MODE_TEXT[p.mode] || p.mode)}</span>
+                <span>${esc(stLbl)}</span>
+                ${p.primary_addr ? `<span class="mono">${esc(p.primary_addr)}</span>` : ""}
+                ${!isIn && !isOut ? `<span>${esc(tx("peer.row.todayCount", "今日 {n} 条", { n: Number(p.today_count) || 0 }))}</span>` : ""}
+                ${!isIn && !isOut && outboxPending > 0 ? `<span>${esc(tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending }))}</span>` : ""}
+              </div>
+            </div>
+            <button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>
+          </li>`;
+    }).join("");
+  }
+  function peerOverviewToggleLabel(expanded, hiddenCount) {
+    return expanded
+      ? tx("common.collapse", "收起")
+      : tx("peer.overviewMore", "展开其余 {n} 位", { n: hiddenCount });
+  }
   function integrationsHTML(r, pr = peersPayload, plg = pluginsPayload) {
     const live = Array.isArray(r?.integrations) ? r.integrations : [];
     const pluginList = Array.isArray(plg?.plugins) ? plg.plugins : [];
@@ -14993,7 +15037,8 @@
         </div>
       </article>`;
 
-    const peerOverview = peerList.length ? `
+    const peerOv = peerList.length ? peerOverviewState(peerList) : null;
+    const peerOverview = peerOv ? `
       <section class="peer-ov-card" aria-label="${esc(tx("peer.overviewAria", "已配对狗友速览"))}">
         <div class="peer-ov-head">
           <div class="peer-ov-title">
@@ -15005,27 +15050,11 @@
             <button type="button" class="btn primary small" data-peer-open="card">${esc(tx("peer.myCard", "Collie 名片"))}</button>
           </div>
         </div>
-        <ul class="peer-ov-list">${peerList.slice().sort((a, b) => (a.status === "pending_incoming" ? -1 : 0) - (b.status === "pending_incoming" ? -1 : 0)).map((p) => {
-          const isIn = p.status === "pending_incoming";
-          const isOut = p.status === "pending_outgoing";
-          const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && peerInfo.enabled && !p.pull_online;
-          const outboxPending = Number(p.outbox_pending) || 0;
-          const stDot = isIn ? "paused" : isOut ? "connecting" : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? "disabled" : "connected") : "disabled") : p.status === "paused" ? "paused" : "disabled";
-          const stLbl = isIn ? tx("peer.row.pendingIn", "待你审批") : isOut ? tx("peer.row.pendingOut", "等待对方通过") : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? tx("peer.row.offline", "离线") : tx("int.st.connected", "已连通")) : tx("peer.row.globalPaused", "总开关已暂停")) : p.status === "paused" ? tx("int.st.disabled", "已暂停") : tx("peer.row.revoked", "对方已解绑");
-          return `<li class="peer-ov-row">
-            <div class="peer-ov-main">
-              <div class="peer-ov-name"><span class="sdot ${stDot}" aria-hidden="true"></span><span>${esc(p.name)}</span><span class="mono">@${esc(p.id)}</span></div>
-              <div class="peer-ov-meta">
-                <span class="peer-ov-mode">${esc(PEER_MODE_TEXT[p.mode] || p.mode)}</span>
-                <span>${esc(stLbl)}</span>
-                ${p.primary_addr ? `<span class="mono">${esc(p.primary_addr)}</span>` : ""}
-                ${!isIn && !isOut ? `<span>${esc(tx("peer.row.todayCount", "今日 {n} 条", { n: Number(p.today_count) || 0 }))}</span>` : ""}
-                ${!isIn && !isOut && outboxPending > 0 ? `<span>${esc(tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending }))}</span>` : ""}
-              </div>
-            </div>
-            <button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>
-          </li>`;
-        }).join("")}</ul>
+        <ul class="peer-ov-list" id="peer-ov-list">${peerOverviewRowsHTML(peerOv.shown, peerInfo)}</ul>${peerOv.canCollapse ? `
+        <button type="button" class="peer-ov-toggle" data-peer-ov-toggle aria-expanded="${peerOv.expanded ? "true" : "false"}" aria-controls="peer-ov-list">
+          <span class="peer-ov-toggle-txt">${esc(peerOverviewToggleLabel(peerOv.expanded, peerOv.hiddenCount))}</span>
+          <svg class="peer-ov-toggle-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+        </button>` : ""}
       </section>` : "";
 
     const cards = peerCard + builtinLive.map((item) => {
@@ -22593,6 +22622,23 @@
       const prompt = tx("int.advScriptPrompt", "帮我把本地脚本 / CI 事件接入 Collie Webhook（密钥通过环境变量 COLLIE_HOOK_KEY 注入）：POST {origin}/hooks/<source>?key=$COLLIE_HOOK_KEY", { origin: location.origin });
       const ok = await copyText(prompt);
       toast(ok ? tx("int.advScriptPromptCopied", "已复制 AI 接入提示词（密钥已用占位符保护）") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
+      return;
+    }
+    if (t.hasAttribute("data-peer-ov-toggle")) {
+      const pr = peersPayload || autoCache.integrations?.peersData;
+      const list = Array.isArray(pr?.peers) ? pr.peers : [];
+      peerOvExpanded = !peerOvExpanded;
+      const ov = peerOverviewState(list);
+      const card = t.closest(".peer-ov-card");
+      const ul = card?.querySelector(".peer-ov-list");
+      if (ul) ul.innerHTML = peerOverviewRowsHTML(ov.shown, peerCardSummary(pr));
+      if (!ov.canCollapse) {
+        t.remove();
+      } else {
+        t.setAttribute("aria-expanded", ov.expanded ? "true" : "false");
+        const lbl = t.querySelector(".peer-ov-toggle-txt");
+        if (lbl) lbl.textContent = peerOverviewToggleLabel(ov.expanded, ov.hiddenCount);
+      }
       return;
     }
     if (t.dataset.peerOpen) {
