@@ -5526,6 +5526,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   padding: 8px 16px; background: var(--attn-soft);
   border-bottom: 1px solid color-mix(in srgb, var(--attn) 22%, var(--line));
   font-size: 12.5px; line-height: 1.45; color: var(--fg);
+  transition: background .18s ease, border-color .18s ease;
 }
 .router-pending-bar[hidden] { display: none; }
 .router-pending-bar .dot { width: 7px; height: 7px; flex: none; }
@@ -5535,16 +5536,66 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   min-block-size: 26px; padding: 0 10px; border-radius: 7px;
   border: 1px solid color-mix(in srgb, var(--attn) 40%, var(--line-2));
   background: var(--bg); color: var(--attn); font: 500 12px/1 var(--sans);
-  cursor: pointer; white-space: nowrap; transition: background .14s, border-color .14s;
+  cursor: pointer; white-space: nowrap; transition: background .14s, border-color .14s, color .14s;
 }
 .router-pending-bar .rp-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--attn) 12%, var(--bg));
   border-color: color-mix(in srgb, var(--attn) 60%, var(--line-2));
 }
 .router-pending-bar .rp-btn:disabled { opacity: .55; cursor: progress; }
+.router-pending-bar.is-handover {
+  background: color-mix(in srgb, var(--fg) 3.5%, var(--bg));
+  border-bottom-color: var(--line);
+}
+.router-pending-bar.is-handover .rp-text { color: var(--fg-2); }
+.router-pending-bar.is-handover .rp-btn {
+  border-color: var(--line-2);
+  background: var(--bg);
+  color: var(--fg-2);
+  opacity: .85;
+  cursor: default;
+}
+.router-pending-bar.is-handover .dot.working {
+  --chp-ring-size: 10px;
+  --chp-ring-bw: 1.4px;
+  width: var(--chp-ring-size);
+  height: var(--chp-ring-size);
+  background: transparent;
+  box-shadow: none;
+  border: var(--chp-ring-bw) solid var(--line-2);
+  border-radius: 50%;
+}
+.router-pending-bar.is-handover .dot.working::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  left: 50%;
+  top: 50%;
+  width: var(--chp-ring-size);
+  height: var(--chp-ring-size);
+  margin-left: calc(var(--chp-ring-size) / -2);
+  margin-top: calc(var(--chp-ring-size) / -2);
+  border-radius: 50%;
+  border: var(--chp-ring-bw) solid transparent;
+  border-top-color: var(--fg);
+  transform-origin: 50% 50%;
+  contain: none;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .router-pending-bar.is-handover .dot.working::after {
+    animation: chp-head-ring-spin .85s linear infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .router-pending-bar { transition: none; }
+}
 .settings .router-pending-bar {
   border: 1px solid color-mix(in srgb, var(--attn) 26%, var(--line));
   border-radius: 12px; padding: 10px 14px;
+}
+.settings .router-pending-bar.is-handover {
+  border-color: var(--line);
 }
 .set-save-state {
   position: fixed; left: 50%; bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
@@ -5680,7 +5731,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 
 /* ─── toasts ─── */
 .toasts {
-  position: fixed; z-index: 65; inset: 78px 20px auto auto; margin: 0; padding: 0; border: 0;
+  position: fixed; z-index: 65; inset: var(--toast-top, 78px) 20px auto auto; margin: 0; padding: 0; border: 0;
   background: transparent; color: inherit; overflow: visible; pointer-events: none;
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
   width: max-content; max-width: min(380px, calc(100vw - 32px));
@@ -5693,13 +5744,13 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
       calc((var(--notes-w) + var(--notes-gap)) / 2),
       max(0px, calc(var(--toast-free) - 20px))
     );
-    inset: 72px auto auto calc(var(--side-w) + var(--toast-canvas) / 2 - var(--toast-shift));
+    inset: var(--toast-top, 72px) auto auto calc(var(--side-w) + var(--toast-canvas) / 2 - var(--toast-shift));
     transform: translateX(-50%);
     align-items: center;
   }
 }
 .toasts[popover] {
-  transition: opacity .16s ease, display .16s ease;
+  transition: opacity .16s ease, top .16s ease, display .16s ease;
   transition-behavior: allow-discrete;
 }
 .toasts[popover]:not(:popover-open) { display: none; opacity: 0; }
@@ -5727,7 +5778,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } }
 @media (max-width: 760px) {
   .toasts {
-    inset: calc(72px + env(safe-area-inset-top)) 12px auto 12px;
+    inset: max(var(--toast-top, 0px), calc(72px + env(safe-area-inset-top))) 12px auto 12px;
     width: auto; max-width: none; align-items: center;
   }
 }

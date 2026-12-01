@@ -1581,9 +1581,52 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"settings": respSettings, "policies": sp.st.Policies})
 }
 
+type restartRouterRequest struct {
+	Handover bool `json:"handover,omitempty"`
+}
+
 func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
-	s.sup.RestartRouter(r.Context())
-	writeJSON(w, 202, map[string]any{"ok": true})
+	var body restartRouterRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			return
+		}
+	}
+	ctx := r.Context()
+	if !body.Handover {
+		s.sup.RestartRouter(ctx)
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "mode": "restart"})
+		return
+	}
+	// Applying pending settings (e.g. same-engine model switch) prefers a
+	// memory handover first so finishHandover relaunches the new model without
+	// losing in-session context. Direct RestartRouter remains the fallback when
+	// no live router can accept a handover prompt (and remains the sole path
+	// when handover is omitted for fault-recovery/force restarts).
+	preflightErr := s.sup.handoverPreflight(ctx)
+	switch {
+	case errors.Is(preflightErr, ErrHandoverInProgress),
+		errors.Is(preflightErr, ErrHandoverRouterBusy),
+		errors.Is(preflightErr, ErrHandoverHubUpdating):
+		writeHandoverError(w, preflightErr)
+		return
+	case errors.Is(preflightErr, ErrHandoverRouterDown):
+		s.sup.RestartRouter(ctx)
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "mode": "restart"})
+		return
+	}
+	pct, err := s.sup.RequestHandover(ctx)
+	if err != nil {
+		if errors.Is(err, ErrHandoverRouterDown) {
+			s.sup.RestartRouter(ctx)
+			writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "mode": "restart"})
+			return
+		}
+		writeHandoverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "mode": "handover", "pct": pct})
 }
 
 // superHandover starts a human-requested memory handover immediately. The

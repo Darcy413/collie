@@ -128,6 +128,7 @@
     return out;
   }
   let routerRun = { kind: "claude", model: "sonnet", effort: "", args: "", ask_permissions: false };
+  let routerHandover = false;
   const routerSig = (s) => ({
     kind: s.router_kind === "antigravity" ? "agy" : (s.router_kind || "claude"),
     model: s.router_model || "",
@@ -140,7 +141,7 @@
     return cur.kind !== routerRun.kind || cur.model !== routerRun.model || cur.effort !== routerRun.effort || cur.args !== routerRun.args || cur.ask_permissions !== routerRun.ask_permissions;
   };
   const sup = () => ({
-    router: { alive: true, status: routerStatus, pane_id: "w1:p1", kind: routerRun.kind, context: 23, rotate_at: 70, model: routerRun.model, effort: routerRun.effort, pending: routerPending() },
+    router: { alive: true, status: routerStatus, pane_id: "w1:p1", kind: routerRun.kind, context: 23, rotate_at: 70, model: routerRun.model, effort: routerRun.effort, pending: routerPending(), handover: routerHandover },
     entries, pending: computePending(), pinned: computePinned(), ...(lastReadEntryId ? { last_read_entry_id: lastReadEntryId } : {}), workers, queued: 0, queued_router: 0, paused: !!settings.settings.paused, earlier: true,
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
     timers_count: timers.filter((t) => t.enabled).length,
@@ -1019,10 +1020,28 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json(settings);
     }
     if (p === "/api/super/router/restart" && method === "POST") {
+      if (body && body.handover) {
+        if (routerHandover) {
+          return json({ error: "a handover is already in progress", code: "handover_in_progress" }, 409);
+        }
+        if (routerStatus !== "idle" && routerStatus !== "done") {
+          return json({ error: "collie is still answering; wait for the turn to finish", code: "router_busy" }, 409);
+        }
+        routerHandover = true;
+        pushAll();
+        setTimeout(() => {
+          routerHandover = false;
+          routerRun = routerSig(settings.settings);
+          routerStatus = "idle";
+          pushAll();
+        }, 900);
+        return json({ ok: true, mode: "handover", pct: 23 }, 202);
+      }
+      routerHandover = false;
       routerRun = routerSig(settings.settings);
       routerStatus = "idle";
       pushAll();
-      return json({ ok: true });
+      return json({ ok: true, mode: "restart" }, 202);
     }
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/chat/read" && method === "POST") {

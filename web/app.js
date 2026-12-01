@@ -1618,6 +1618,53 @@
 
   let toastPriorFocus = null;
   const toastHost = $("#toasts");
+  const TOAST_BANNER_GAP = 12;
+  const TOAST_WIDE_NOTES_MIN = 1360;
+  function syncToastTopOffset(host = toastHost || $("#toasts")) {
+    if (!host || !host.style || typeof host.style.setProperty !== "function") return 0;
+    const openDlg = document.querySelector?.("dialog[open]");
+    if (openDlg && openDlg.open === true) {
+      host.style.removeProperty?.("--toast-top");
+      return 0;
+    }
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 1024;
+    const isMob = vw <= 760;
+    const isWideNotes = !isMob && !!document.body?.classList?.contains("collie-has-notes") && vw >= TOAST_WIDE_NOTES_MIN;
+    const base = isMob ? 72 : (isWideNotes ? 72 : 78);
+    let clearBottom = 0;
+    const trackRect = (el) => {
+      if (!el || el.hidden || typeof el.getBoundingClientRect !== "function") return;
+      const rc = el.getBoundingClientRect();
+      if (rc && rc.height > 0 && rc.bottom > clearBottom) clearBottom = Math.ceil(rc.bottom);
+    };
+    const vCollie = $("#v-collie");
+    const collieActive = !!vCollie && !vCollie.hidden && !vCollie.classList?.contains("is-parked");
+    if (collieActive) {
+      // Clear the entire Collie top chrome (header + restart bar + peer bar + crew).
+      trackRect($("#v-collie .collie-top"));
+      trackRect($("#collie-pending-bar"));
+      trackRect($("#peer-req-bar"));
+    }
+    const vAuto = $("#v-auto");
+    const autoActive = !!vAuto && !vAuto.hidden && !vAuto.classList?.contains("is-parked");
+    if (autoActive) {
+      const sBar = $("#settings-pending-bar");
+      if (sBar && !sBar.hidden && typeof sBar.getBoundingClientRect === "function") {
+        const rc = sBar.getBoundingClientRect();
+        const vh = window.innerHeight || 900;
+        if (rc && rc.height > 0 && rc.bottom > 0 && rc.top < vh * 0.5 && rc.bottom > clearBottom) {
+          clearBottom = Math.ceil(rc.bottom);
+        }
+      }
+    }
+    const minTop = clearBottom > 0 ? clearBottom + TOAST_BANNER_GAP : 0;
+    if (minTop > base) {
+      host.style.setProperty("--toast-top", minTop + "px");
+      return minTop;
+    }
+    host.style.removeProperty?.("--toast-top");
+    return 0;
+  }
   toastHost?.addEventListener("focusin", (e) => {
     if (e.relatedTarget && !toastHost.contains?.(e.relatedTarget)) toastPriorFocus = e.relatedTarget;
   });
@@ -1628,6 +1675,7 @@
     const dlgOpen = !!(openDlg && openDlg.open === true);
     const hasPopover = typeof host.showPopover === "function";
     if (count > 0) {
+      syncToastTopOffset(host);
       if (hasPopover) {
         if (document.body && host.parentNode && host.parentNode !== document.body) {
           try { document.body.appendChild(host); } catch {}
@@ -1659,6 +1707,7 @@
         try { document.body.appendChild(host); } catch {}
       }
     } else {
+      host.style?.removeProperty?.("--toast-top");
       if (typeof host.hidePopover === "function") {
         try { if (!host.matches || host.matches(":popover-open")) host.hidePopover(); } catch {}
       }
@@ -4453,6 +4502,7 @@
       }
     }
     syncQuotaContext();
+    if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
   }
   addEventListener("popstate", () => {
     if (handleDrawerPopState()) return;
@@ -4463,6 +4513,26 @@
 
   // ───────────────────────────── Collie (super-agent) view
   let superSig = "";
+  let chpOptimisticHandover = false, chpOptimisticTimer = 0;
+  let chpPendingModelName = "";
+  function chpStartOptimisticHandover() {
+    chpOptimisticHandover = true;
+    if (chpOptimisticTimer) clearTimeout(chpOptimisticTimer);
+    // Safety net: never leave the header or pending bar stuck in handover state
+    // if the snapshot/SSE transition is missed (the real r.handover clears it sooner).
+    chpOptimisticTimer = setTimeout(() => {
+      chpOptimisticHandover = false;
+      chpOptimisticTimer = 0;
+      chpSig = "";
+      chpPopSig = "";
+      renderCollieHead();
+      renderRouterPendingBars();
+    }, 15000);
+  }
+  function chpClearOptimisticHandover() {
+    if (chpOptimisticTimer) { clearTimeout(chpOptimisticTimer); chpOptimisticTimer = 0; }
+    chpOptimisticHandover = false;
+  }
   // Which model Collie itself runs with, next to its status.
   function isRouterBusy(r = sup.router) {
     if (!r) return false;
@@ -4471,12 +4541,32 @@
   function renderRouterPendingBars() {
     const r = sup.router || {};
     const show = !!(r.alive && r.pending);
+    if (!show) chpPendingModelName = "";
+    const handoverActive = !!(r.handover || chpOptimisticHandover);
     const busy = isRouterBusy(r);
-    const text = busy ? tx("collie.pendingRouterBusy", "Collie 启动设置已更新（当前正在忙碌，重启后生效）") : tx("collie.pendingRouterIdle", "Collie 启动设置已更新 · 重启后生效");
-    const html = show ? `<span class="dot blocked" aria-hidden="true"></span><span class="rp-text">${esc(text)}</span><button type="button" class="rp-btn" data-act="router-restart-apply">${esc(tx("collie.pendingRouterApply", "点此重启生效"))}</button>` : "";
+    let text = "";
+    if (show) {
+      if (handoverActive) {
+        text = tx("collie.pendingRouterHandover", "正在交接记忆，完成后自动重启应用新设置…");
+      } else if (chpPendingModelName) {
+        text = busy
+          ? tx("collie.pendingRouterModelBusy", "已切换模型为 {name}（当前正在忙碌，回复结束后可交接重启）", { name: chpPendingModelName })
+          : tx("collie.pendingRouterModelIdle", "已切换模型为 {name} · 交接记忆并重启后生效", { name: chpPendingModelName });
+      } else {
+        text = busy
+          ? tx("collie.pendingRouterBusy", "Collie 启动设置已更新（当前正在忙碌，回复结束后可交接重启）")
+          : tx("collie.pendingRouterIdle", "Collie 启动设置已更新 · 交接记忆并重启后生效");
+      }
+    }
+    const dotCls = handoverActive ? "working" : "blocked";
+    const btnHtml = handoverActive
+      ? `<button type="button" class="rp-btn" data-act="router-restart-apply" disabled aria-busy="true">${esc(tx("collie.handover", "正在交接记忆…"))}</button>`
+      : `<button type="button" class="rp-btn" data-act="router-restart-apply">${esc(tx("collie.pendingRouterApply", "交接并重启生效"))}</button>`;
+    const html = show ? `<span class="dot ${dotCls}" aria-hidden="true"></span><span class="rp-text">${esc(text)}</span>${btnHtml}` : "";
     for (const el of [$("#collie-pending-bar"), $("#settings-pending-bar")]) {
       if (!el) continue;
       el.hidden = !show;
+      el.classList?.toggle("is-handover", !!(show && handoverActive));
       if (el._html !== html) { el._html = html; el.innerHTML = html; }
     }
     const peerReqBar = $("#peer-req-bar");
@@ -4488,6 +4578,7 @@
       peerReqBar.hidden = pin <= 0;
       if (peerReqBar._html !== pHtml) { peerReqBar._html = pHtml; peerReqBar.innerHTML = pHtml; }
     }
+    if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
   }
   $("#peer-req-bar")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-peer-open]");
@@ -4534,7 +4625,6 @@
   let chpModelsLoading = false, chpModelsErr = false, chpModelsSeq = 0;
   let chpSettingsBase = null, chpSettingsLoaded = false, chpSettingsLoading = false;
   let chpBusy = false, chpModelSaving = null;
-  let chpOptimisticHandover = false, chpOptimisticTimer = 0;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpReposRaf = 0;
   // Lightweight engine switcher: installed Router-capable engines from
@@ -4658,7 +4748,7 @@
     if (!btn || !dot || !human) return;
     r = r || (sup.router || {});
     if (r.handover) {
-      chpOptimisticHandover = false;
+      chpClearOptimisticHandover();
       chpPrevHandover = true;
     } else if (chpPrevHandover) {
       chpPrevHandover = false;
@@ -5149,16 +5239,40 @@
       if (res && res.settings && typeof res.settings === "object") chpSettingsBase = res.settings;
       chpSettingsLoaded = true;
       chpModelSaving = null;
+      const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
+      const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || String(id).split("/").pop();
+      const prevRunningModel = (sup.router && typeof sup.router.model === "string") ? sup.router.model : "";
       if (sup.router) {
-        sup.router.model = id;
-        sup.router.pending = !!sup.router.alive;
+        if (sup.router.alive) {
+          if (id !== prevRunningModel) {
+            sup.router.pending = true;
+            chpPendingModelName = name;
+          } else {
+            chpPendingModelName = "";
+          }
+        } else {
+          sup.router.model = id;
+          sup.router.pending = false;
+          chpPendingModelName = "";
+        }
       }
       chpPopSig = "";
       renderCollieHead();
       renderCollieHeadPop();
-      const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
-      const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || String(id).split("/").pop();
-      toast(tx("collie.head.modelSwitched", "已切换模型为 {name}", { name }));
+      renderRouterPendingBars();
+      const switchedMsg = tx("collie.head.modelSwitched", "已切换模型为 {name}", { name });
+      const pendingBar = $("#collie-pending-bar");
+      const vCollie = $("#v-collie");
+      const pendingBarShown = !!(pendingBar && !pendingBar.hidden && vCollie && !vCollie.hidden);
+      if (pendingBarShown) {
+        // The top restart bar already surfaces the new model and handover CTA;
+        // skip stacking a redundant black toast over the header region.
+        if (typeof document.ariaNotify === "function") {
+          try { document.ariaNotify(switchedMsg, { priority: "normal" }); } catch {}
+        }
+      } else {
+        toast(switchedMsg);
+      }
       api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
     } catch (err) {
       chpModelSaving = null;
@@ -5178,37 +5292,36 @@
     }
   }
 
+  function pendingApplyHandoverErrText(code, err) {
+    switch (code) {
+      case "router_busy": return tx("collie.pendingApplyErrBusy", "Collie 正在回复这一轮，等回答结束再点即可交接重启");
+      case "handover_in_progress": return tx("collie.pendingApplyErrInProgress", "已经在交接记忆中，完成后会自动用新设置开启新会话");
+      case "hub_updating": return tx("collie.head.handoverErrUpdating", "Hub 正在更新，稍后再试");
+      default: return tx("collie.pendingApplyErrFailed", "交接重启失败，请稍后重试") + ((err && err.message) ? "：" + err.message : "");
+    }
+  }
+
   async function chpManualHandover() {
     if (chpBusy || chpOptimisticHandover) return;
     chpBusy = true;
-    chpOptimisticHandover = true;
-    if (chpOptimisticTimer) clearTimeout(chpOptimisticTimer);
-    // Safety net: never leave the trigger stuck in the busy state if the
-    // snapshot/SSE transition is missed (the real r.handover clears it sooner).
-    chpOptimisticTimer = setTimeout(() => {
-      chpOptimisticHandover = false;
-      chpOptimisticTimer = 0;
-      chpSig = "";
-      chpPopSig = "";
-      renderCollieHead();
-    }, 15000);
+    chpStartOptimisticHandover();
     chpPopSig = "";
     renderCollieHead();
     renderCollieHeadPop();
+    renderRouterPendingBars();
     try {
       const res = await api("/api/super/handover", { method: "POST", body: {} });
-      if (chpOptimisticTimer) { clearTimeout(chpOptimisticTimer); chpOptimisticTimer = 0; }
       // 202 means the flush *started*; stay optimistic until r.handover confirms
       // (renderCollieHead clears the flag on the first snapshot carrying it).
       if (res && typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
       toast(tx("collie.head.handoverOk", "已开始交接：Collie 正在整理记忆，完成后自动开启新会话"));
       api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
     } catch (err) {
-      if (chpOptimisticTimer) { clearTimeout(chpOptimisticTimer); chpOptimisticTimer = 0; }
-      chpOptimisticHandover = false;
+      chpClearOptimisticHandover();
       chpPopSig = "";
       renderCollieHead();
       renderCollieHeadPop();
+      renderRouterPendingBars();
       toast(chpHandoverErrText(err && err.code, err), "attn");
       api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
     } finally {
@@ -5410,15 +5523,7 @@
       if (res && res.mode === "handover") {
         // Same optimistic handover pattern as the manual CTA: the trigger dot
         // stays in the working state until the snapshot carries r.handover.
-        chpOptimisticHandover = true;
-        if (chpOptimisticTimer) clearTimeout(chpOptimisticTimer);
-        chpOptimisticTimer = setTimeout(() => {
-          chpOptimisticHandover = false;
-          chpOptimisticTimer = 0;
-          chpSig = "";
-          chpPopSig = "";
-          renderCollieHead();
-        }, 15000);
+        chpStartOptimisticHandover();
         if (typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
       } else if (sup.router) {
         sup.router.kind = chpKindKey(switchedKind);
@@ -5427,6 +5532,7 @@
       }
       renderCollieHead();
       renderCollieHeadPop();
+      renderRouterPendingBars();
       ensureChpPopData(chpKindKey(switchedKind)).then(() => {
         if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
       }).catch(() => {});
@@ -21293,6 +21399,7 @@
         }
         lastSent = sig;
         chpEnginesLoaded = false;
+        chpPendingModelName = "";
         renderTarget(true);
         setStatus("saved", tx("common.savedCheck", "✓ 已保存"));
         // Refresh router.pending immediately so the amber restart bar reflects changes right away.
@@ -32325,9 +32432,13 @@
       const crewH = crewEl && typeof crewEl.offsetHeight === "number" ? Math.round(crewEl.offsetHeight) : 0;
       if (crewH > 0 && h > crewH) h -= crewH;
     }
-    if (h === _lastCollieTopH) return;
+    if (h === _lastCollieTopH) {
+      if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+      return;
+    }
     _lastCollieTopH = h;
     notesPane.style.setProperty("--collie-top-h", h + "px");
+    if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
   }
   function syncSection1MorePills() {
     const isThreads = sidePaneActiveMode === "threads";
@@ -32573,6 +32684,7 @@
     const wantBodyNotes = keepSlot && wideNotes;
     if (document.body?.classList?.contains("collie-has-notes") !== wantBodyNotes) {
       document.body?.classList?.toggle("collie-has-notes", wantBodyNotes);
+      if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
     }
     const shiftMode = view === "collie" && !blockedByDrawer && keepSlot ? "notes" : "none";
     if (opts.deferShift) {
@@ -40736,19 +40848,32 @@
         toast(tx("collie.restarting", "Collie 正在重启"));
       }
       if (act === "router-restart-apply") {
-        if (isRouterBusy() && !confirm(tx("collie.restartBusyConfirm", "Collie 当前正在处理任务，现在重启会中断当前一轮，但记忆和排队中的消息不会丢。确定立即重启生效吗？"))) return;
+        if (btn.disabled || sup.router?.handover || chpOptimisticHandover) return;
         btn.disabled = true;
+        btn.setAttribute("aria-busy", "true");
+        let handedOver = false;
         try {
-          await api("/api/super/router/restart", { method: "POST", body: {} });
-          toast(tx("collie.restartingApply", "Collie 正在重启应用新设置"));
-          api("/api/super").then((d) => {
-            sup = normSup(d);
-            renderSide();
+          const res = await api("/api/super/router/restart", { method: "POST", body: { handover: true } });
+          if (res && res.mode === "handover") {
+            handedOver = true;
+            if (typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
+            chpStartOptimisticHandover();
+            chpSig = "";
+            chpPopSig = "";
+            renderCollieHead();
             renderRouterPendingBars();
-            if (view === "collie") renderSuper();
-          }).catch(() => {});
+          } else {
+            toast(tx("collie.restartingApply", "Collie 正在重启应用新设置"));
+          }
+          api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+        } catch (err) {
+          toast(pendingApplyHandoverErrText(err && err.code, err), "attn");
+          api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
         } finally {
-          btn.disabled = false;
+          if (!handedOver) {
+            btn.disabled = false;
+            btn.removeAttribute("aria-busy");
+          }
         }
       }
       if (act === "login-retry") {
