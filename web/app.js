@@ -6280,8 +6280,8 @@
     if (!rawText) return "";
     const plain = (markdownToChatPlainText(rawText) || rawText).trim();
     if (!plain) return "";
-    if (/—[ \t]*Collie$/.test(plain)) return plain;
-    return `${plain}\n\n— Collie`;
+    const body = plain.replace(/[ \t]*—[ \t]*Collie$/, "").trimEnd();
+    return body ? `${body}\n\n— Collie` : "— Collie";
   }
   const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
   const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked", "retrying"].includes(workerStatus(w));

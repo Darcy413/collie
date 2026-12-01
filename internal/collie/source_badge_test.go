@@ -1228,15 +1228,20 @@ assert.ok(cleanedChat.includes("维度 | 结果\n延迟 | 24ms"), "flattens mark
 assert.ok(cleanedChat.includes("# keep_code_verbatim\nval = a * b + foo_bar"), "preserves fenced code block body verbatim");
 assert.strictEqual(H.markdownToChatPlainText("这是 _italic_ 和 2*3*4 与 my_var_name"), "这是 italic 和 2*3*4 与 my_var_name");
 
-// Copy-and-open appends "\n\n— Collie" signature once (deduplicated if already present);
+// Copy-and-open normalizes any trailing "— Collie" signature (inline, single-newline,
+// or double-newline) to a standalone "\n\n— Collie" (or "— Collie" when body is empty);
 // regular [data-copy] remains raw Markdown (e.text) untouched.
 assert.strictEqual(H.formatCopyOpenPlainText(""), "");
 assert.strictEqual(H.formatCopyOpenPlainText("   "), "");
 assert.strictEqual(H.formatCopyOpenPlainText("**已处理完成**，详见 " + BT + "v2" + BT + "。"), "已处理完成，详见 v2。\n\n— Collie");
 assert.strictEqual(H.formatCopyOpenPlainText("已发给 Collie 处理"), "已发给 Collie 处理\n\n— Collie");
 assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。\n\n— Collie"), "好的，马上看。\n\n— Collie");
-assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。\n— Collie"), "好的，马上看。\n— Collie");
-assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。 — Collie  "), "好的，马上看。 — Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。\n— Collie"), "好的，马上看。\n\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。 — Collie  "), "好的，马上看。\n\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("确实是好事儿啊 — Collie"), "确实是好事儿啊\n\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("确实是好事儿啊—Collie"), "确实是好事儿啊\n\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("— Collie"), "— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("  —Collie  "), "— Collie");
 assert.ok(appSrc.includes("const plain = entry ? formatCopyOpenPlainText(entry.text) : \"\";"), "copy-open must format plain text with Collie signature via formatCopyOpenPlainText");
 assert.ok(appSrc.includes("if (e) toast(await copyText(e.text) ? tx(\"common.copied\""), "regular copy button must keep raw e.text untouched");
 
