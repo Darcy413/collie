@@ -362,9 +362,19 @@ type LocalPluginManager struct {
 	hasSummary  bool
 }
 
+func inferHomeForCollieDir(collieDir string) string {
+	if clean := filepath.Clean(strings.TrimSpace(collieDir)); clean != "" && filepath.Base(clean) == ".collie" {
+		if dir := filepath.Dir(clean); dir != "" && dir != "." {
+			return dir
+		}
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
 func newLocalPluginManager(collieDir, home string, secrets *SecretStore, integrations *IntegrationManager, onChange func()) *LocalPluginManager {
 	if home == "" {
-		home, _ = os.UserHomeDir()
+		home = inferHomeForCollieDir(collieDir)
 	}
 	return &LocalPluginManager{
 		collieDir:    collieDir,
@@ -401,21 +411,36 @@ func (m *LocalPluginManager) secretNamespace(id string) string {
 	return "plugin:" + id
 }
 
-func (m *LocalPluginManager) displayPath(p string) string {
+func displayPathInHome(home, p string) string {
 	if p == "" {
 		return ""
 	}
 	clean := filepath.Clean(p)
-	if m.home != "" {
-		h := filepath.Clean(m.home)
+	if home != "" {
+		h := filepath.Clean(home)
 		if clean == h {
 			return "~"
 		}
 		if strings.HasPrefix(clean, h+string(os.PathSeparator)) {
 			return "~" + clean[len(h):]
 		}
+		if hEval, err := filepath.EvalSymlinks(h); err == nil {
+			hEval = filepath.Clean(hEval)
+			if hEval != h {
+				if clean == hEval {
+					return "~"
+				}
+				if strings.HasPrefix(clean, hEval+string(os.PathSeparator)) {
+					return "~" + clean[len(hEval):]
+				}
+			}
+		}
 	}
 	return clean
+}
+
+func (m *LocalPluginManager) displayPath(p string) string {
+	return displayPathInHome(m.home, p)
 }
 
 func (m *LocalPluginManager) notifyChanged() {
@@ -813,6 +838,38 @@ func (m *LocalPluginManager) resolvePlaceholderPath(raw, pluginDir, configPath s
 	return filepath.Clean(s)
 }
 
+func canonicalPluginPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	clean := filepath.Clean(p)
+	if eval, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(eval)
+	}
+	if pEval, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+		return filepath.Clean(filepath.Join(pEval, filepath.Base(clean)))
+	}
+	return clean
+}
+
+func sameLocalPluginFile(a, b string) bool {
+	ca := canonicalPluginPath(a)
+	cb := canonicalPluginPath(b)
+	if ca == "" || cb == "" {
+		return false
+	}
+	if ca == cb {
+		return true
+	}
+	fiA, errA := os.Stat(ca)
+	fiB, errB := os.Stat(cb)
+	return errA == nil && errB == nil && os.SameFile(fiA, fiB)
+}
+
 func (m *LocalPluginManager) resolveConfigPath(it *discoveredLocalPlugin) (string, error) {
 	defaultPath := filepath.Join(it.resolvedDir, "config.json")
 	raw := strings.TrimSpace(it.manifest.ConfigFile)
@@ -823,6 +880,10 @@ func (m *LocalPluginManager) resolveConfigPath(it *discoveredLocalPlugin) (strin
 		return "", &localPluginBadRequestError{"config_file contains path traversal"}
 	}
 	resolved := m.resolvePlaceholderPath(raw, it.resolvedDir, defaultPath)
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(it.resolvedDir, resolved)
+	}
+	resolved = filepath.Clean(resolved)
 	if !isWithinDir(resolved, it.resolvedDir) && !isWithinDir(resolved, m.collieDir) && !isWithinDir(resolved, m.home) {
 		return "", &localPluginBadRequestError{"config_file must reside within plugin directory, ~/.collie, or home directory"}
 	}
@@ -1091,6 +1152,34 @@ func loadLocalPluginManifestFile(path, expectedID string) (LocalPluginManifest, 
 	return mf, permErr, nil
 }
 
+func (m *LocalPluginManager) managesProviderFile(it *discoveredLocalPlugin, candidatePath string) bool {
+	if it == nil || it.readOnly || it.manifest.Kind != "provider" || it.manifest.Provider != nil {
+		return false
+	}
+	if strings.TrimSpace(it.manifest.ProviderFile) == "" {
+		return false
+	}
+	resolved, err := m.resolveSubSpecPath(it.manifest.ProviderFile, it.resolvedDir)
+	if err != nil || resolved == "" {
+		return false
+	}
+	return sameLocalPluginFile(resolved, candidatePath)
+}
+
+func (m *LocalPluginManager) managesAgentFile(it *discoveredLocalPlugin, candidatePath string) bool {
+	if it == nil || it.readOnly || it.manifest.Kind != "bridge" || it.manifest.Agent != nil {
+		return false
+	}
+	if strings.TrimSpace(it.manifest.AgentFile) == "" {
+		return false
+	}
+	resolved, err := m.resolveSubSpecPath(it.manifest.AgentFile, it.resolvedDir)
+	if err != nil || resolved == "" {
+		return false
+	}
+	return sameLocalPluginFile(resolved, candidatePath)
+}
+
 func (m *LocalPluginManager) discover() ([]*discoveredLocalPlugin, []LocalPluginLoadError) {
 	var out []*discoveredLocalPlugin
 	var errs []LocalPluginLoadError
@@ -1155,7 +1244,9 @@ func (m *LocalPluginManager) discover() ([]*discoveredLocalPlugin, []LocalPlugin
 		id := cp.Name()
 		legacyDisp := m.displayPath(cp.sourcePath)
 		if existing := byID[id]; existing != nil {
-			existing.duplicateWarning = fmt.Sprintf("检测到旧目录存在同名配置 %s，当前以 ~/.collie/plugins/%s/ 为权威视图。", legacyDisp, id)
+			if !m.managesProviderFile(existing, cp.sourcePath) {
+				existing.duplicateWarning = fmt.Sprintf("检测到旧目录存在同名配置 %s，当前以 ~/.collie/plugins/%s/ 为权威视图。", legacyDisp, id)
+			}
 			continue
 		}
 		meta := cp.Meta()
@@ -1192,7 +1283,13 @@ func (m *LocalPluginManager) discover() ([]*discoveredLocalPlugin, []LocalPlugin
 		legacyPath := filepath.Join(m.collieDir, "agents", spec.SourceFile)
 		legacyDisp := m.displayPath(legacyPath)
 		if existing := byID[id]; existing != nil {
-			existing.duplicateWarning = fmt.Sprintf("检测到旧目录存在同名引擎 %s，当前以 ~/.collie/plugins/%s/ 为权威视图。", legacyDisp, id)
+			if !m.managesAgentFile(existing, legacyPath) {
+				authDisp := fmt.Sprintf("~/.collie/plugins/%s/", id)
+				if existing.readOnly && existing.legacySource != "" {
+					authDisp = existing.legacySource
+				}
+				existing.duplicateWarning = fmt.Sprintf("检测到旧目录存在同名引擎 %s，当前以 %s 为权威视图。", legacyDisp, authDisp)
+			}
 			continue
 		}
 		desc := strings.TrimSpace(spec.Description)
@@ -3158,7 +3255,11 @@ func (m *LocalPluginManager) loadAgentSpec(it *discoveredLocalPlugin) (*AgentPlu
 		if err != nil {
 			return nil, err
 		}
-		spec.SourceFile = filepath.Join("plugins", it.id, filepath.Base(p))
+		if rel, rerr := filepath.Rel(canonicalPluginPath(m.collieDir), canonicalPluginPath(p)); rerr == nil && rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			spec.SourceFile = filepath.ToSlash(rel)
+		} else {
+			spec.SourceFile = filepath.Join("plugins", it.id, filepath.Base(p))
+		}
 		return spec, nil
 	}
 	return nil, nil
@@ -3180,30 +3281,38 @@ func (m *LocalPluginManager) syncProviderRegistration(it *discoveredLocalPlugin)
 	m.integrations.Reload(it.id)
 }
 
-// discoverPluginCLIProviders scans <collieDir>/plugins/<id>/plugin.json for enabled
+// discoverPluginCLIProviders scans <collieDir>/plugins/<id>/plugin.json for
 // kind=="provider" plugins so DiscoverCLIProviders stays 100% compatible with both layouts.
-func discoverPluginCLIProviders(collieDir string) []*CLIProvider {
+func discoverPluginCLIProviders(collieDir string) ([]*CLIProvider, map[string]bool) {
 	if strings.TrimSpace(collieDir) == "" {
-		return nil
+		return nil, nil
 	}
-	home, _ := os.UserHomeDir()
-	mgr := newLocalPluginManager(collieDir, home, nil, nil, nil)
+	mgr := newLocalPluginManager(collieDir, inferHomeForCollieDir(collieDir), nil, nil, nil)
 	root := mgr.pluginsRoot()
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var out []*CLIProvider
+	disabled := map[string]bool{}
 	for _, ent := range entries {
 		name := ent.Name()
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
 		entryPath := filepath.Join(root, name)
-		resolved, err := filepath.EvalSymlinks(entryPath)
+		lfi, err := os.Lstat(entryPath)
 		if err != nil {
 			continue
+		}
+		resolved := entryPath
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			r, err := filepath.EvalSymlinks(entryPath)
+			if err != nil {
+				continue
+			}
+			resolved = r
 		}
 		fi, err := os.Stat(resolved)
 		if err != nil || !fi.IsDir() {
@@ -3215,6 +3324,7 @@ func discoverPluginCLIProviders(collieDir string) []*CLIProvider {
 		}
 		meta := readLocalPluginMeta(resolved)
 		if meta.Disabled {
+			disabled[mf.ID] = true
 			continue
 		}
 		it := &discoveredLocalPlugin{
@@ -3234,24 +3344,24 @@ func discoverPluginCLIProviders(collieDir string) []*CLIProvider {
 			out = append(out, cp)
 		}
 	}
-	return out
+	return out, disabled
 }
 
-// discoverPluginAgentSpecs scans <collieDir>/plugins/<id>/plugin.json for enabled
+// discoverPluginAgentSpecs scans <collieDir>/plugins/<id>/plugin.json for
 // kind=="bridge" plugins so DiscoverAgentPlugins supports both agents/*.json and plugins/<id>/.
-func discoverPluginAgentSpecs(collieDir string) ([]*AgentPluginSpec, []AgentPluginError) {
+func discoverPluginAgentSpecs(collieDir string) ([]*AgentPluginSpec, map[string]bool, []AgentPluginError) {
 	if strings.TrimSpace(collieDir) == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	home, _ := os.UserHomeDir()
-	mgr := newLocalPluginManager(collieDir, home, nil, nil, nil)
+	mgr := newLocalPluginManager(collieDir, inferHomeForCollieDir(collieDir), nil, nil, nil)
 	root := mgr.pluginsRoot()
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var out []*AgentPluginSpec
+	disabled := map[string]bool{}
 	var errs []AgentPluginError
 	for _, ent := range entries {
 		name := ent.Name()
@@ -3259,9 +3369,17 @@ func discoverPluginAgentSpecs(collieDir string) ([]*AgentPluginSpec, []AgentPlug
 			continue
 		}
 		entryPath := filepath.Join(root, name)
-		resolved, err := filepath.EvalSymlinks(entryPath)
+		lfi, err := os.Lstat(entryPath)
 		if err != nil {
 			continue
+		}
+		resolved := entryPath
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			r, err := filepath.EvalSymlinks(entryPath)
+			if err != nil {
+				continue
+			}
+			resolved = r
 		}
 		fi, err := os.Stat(resolved)
 		if err != nil || !fi.IsDir() {
@@ -3274,6 +3392,7 @@ func discoverPluginAgentSpecs(collieDir string) ([]*AgentPluginSpec, []AgentPlug
 		}
 		meta := readLocalPluginMeta(resolved)
 		if meta.Disabled {
+			disabled[mf.ID] = true
 			continue
 		}
 		it := &discoveredLocalPlugin{
@@ -3293,7 +3412,7 @@ func discoverPluginAgentSpecs(collieDir string) ([]*AgentPluginSpec, []AgentPlug
 			out = append(out, spec)
 		}
 	}
-	return out, errs
+	return out, disabled, errs
 }
 
 // pluginSecretEnvLookup returns secret env vars declared for a bridge plugin in secrets.json.
@@ -3305,8 +3424,7 @@ func pluginSecretEnvLookup(collieDir, pluginID string) map[string]string {
 	if err != nil || ss == nil {
 		return nil
 	}
-	home, _ := os.UserHomeDir()
-	mgr := newLocalPluginManager(collieDir, home, ss, nil, nil)
+	mgr := newLocalPluginManager(collieDir, inferHomeForCollieDir(collieDir), ss, nil, nil)
 	it, err := mgr.findByID(pluginID)
 	if err != nil || it.readOnly {
 		return nil
