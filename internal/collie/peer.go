@@ -675,6 +675,26 @@ func sanitizePeerURL(raw string) (string, bool) {
 	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
+	host := u.Hostname()
+	if host == "" || strings.Contains(host, "%") {
+		return "", false
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip := net.ParseIP(host)
+		if ip == nil || ip.To4() != nil || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return "", false
+		}
+		canonHost := "[" + ip.String() + "]"
+		if port := u.Port(); port != "" {
+			canonHost = net.JoinHostPort(ip.String(), port)
+		}
+		return u.Scheme + "://" + canonHost, true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return "", false
+		}
+	}
 	return u.Scheme + "://" + u.Host, true
 }
 
@@ -698,6 +718,79 @@ func sanitizePeerAddrs(raw []string, limit int) []string {
 	return out
 }
 
+type peerAddrClass int
+
+const (
+	peerAddrPrimary  peerAddrClass = iota // non-loopback hostname or IPv4
+	peerAddrIPv6                          // non-loopback routable IPv6 (global unicast or ULA)
+	peerAddrLoopback                      // localhost, 127.0.0.0/8, or ::1
+)
+
+func classifyPeerAddr(raw string) peerAddrClass {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return peerAddrPrimary
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return peerAddrLoopback
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return peerAddrPrimary
+	}
+	if ip.IsLoopback() {
+		return peerAddrLoopback
+	}
+	if ip.To4() == nil {
+		return peerAddrIPv6
+	}
+	return peerAddrPrimary
+}
+
+// selectPeerAddrs sanitizes, deduplicates, and caps candidate peer URLs to
+// limit while preserving dual-stack diversity: when both non-IPv6
+// (hostname/IPv4) and routable IPv6 addresses exist, neither family is starved
+// out by excess entries of the other family.
+func selectPeerAddrs(raw []string, limit int) []string {
+	if limit <= 0 {
+		limit = 4
+	}
+	clean := sanitizePeerAddrs(raw, 16)
+	if len(clean) <= limit || limit < 2 {
+		if len(clean) > limit {
+			return clean[:limit]
+		}
+		return clean
+	}
+	out := append([]string(nil), clean[:limit]...)
+	hasPrimary, hasV6 := false, false
+	for _, a := range out {
+		switch classifyPeerAddr(a) {
+		case peerAddrPrimary:
+			hasPrimary = true
+		case peerAddrIPv6:
+			hasV6 = true
+		}
+	}
+	if !hasV6 {
+		for _, a := range clean[limit:] {
+			if classifyPeerAddr(a) == peerAddrIPv6 {
+				out[limit-1] = a
+				break
+			}
+		}
+	} else if !hasPrimary {
+		for _, a := range clean[limit:] {
+			if classifyPeerAddr(a) == peerAddrPrimary {
+				out[limit-1] = a
+				break
+			}
+		}
+	}
+	return out
+}
+
 func newPeerHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 4 * time.Second
@@ -711,6 +804,17 @@ func newPeerHTTPClient(timeout time.Duration) *http.Client {
 	// Peer Hub links are direct LAN / Tailscale / loopback connections and must
 	// never be hijacked by outbound HTTP_PROXY environment variables.
 	tr.Proxy = nil
+	// Cap TCP dial time per candidate so a blackholed/firewalled IPv4 fails
+	// over promptly to IPv6 while preserving the full timeout for the HTTP
+	// response once connected (e.g. /pair/accept reverse probing).
+	dialTimeout := 2500 * time.Millisecond
+	if timeout < dialTimeout {
+		dialTimeout = timeout
+	}
+	tr.DialContext = (&net.Dialer{
+		Timeout:   dialTimeout,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: tr,
@@ -858,39 +962,71 @@ func (pm *PeerManager) notifyChanged() {
 // ---------------------------------------------------------------- invite encoding
 
 func compactPeerAddrsForV2(addrs []string) []string {
-	clean := sanitizePeerAddrs(addrs, 6)
+	clean := sanitizePeerAddrs(addrs, 16)
 	if len(clean) == 0 {
 		return nil
 	}
-	var primary, loopback, ipv6 []string
+	var nonLoop, loopback []string
+	var primaryCount, ipv6Count int
 	for _, a := range clean {
-		u, err := url.Parse(a)
-		if err != nil {
-			continue
-		}
-		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-		ip := net.ParseIP(host)
-		switch {
-		case ip != nil && ip.To4() == nil:
-			ipv6 = append(ipv6, a)
-		case host == "localhost" || (ip != nil && ip.IsLoopback()):
+		switch classifyPeerAddr(a) {
+		case peerAddrLoopback:
 			loopback = append(loopback, a)
+		case peerAddrIPv6:
+			nonLoop = append(nonLoop, a)
+			ipv6Count++
 		default:
-			primary = append(primary, a)
+			nonLoop = append(nonLoop, a)
+			primaryCount++
 		}
 	}
+
 	var chosen []string
-	switch {
-	case len(primary) > 0:
-		chosen = primary
-	case len(loopback) > 0:
+	if len(nonLoop) > 0 {
+		// Preserve caller order (e.g. explicit -url first) while keeping QR
+		// payloads compact and dual-stack reachable:
+		//   - Dual-stack (both primary and routable IPv6 present): keep up to 2
+		//     primary + at least 1 routable IPv6 (cap 3 total).
+		//   - Single-stack (only primary or only IPv6): keep up to 2 addresses.
+		if primaryCount > 0 && ipv6Count > 0 {
+			chosen = make([]string, 0, 3)
+			usedPrimary, usedV6 := 0, 0
+			maxV6 := 1
+			if primaryCount == 1 {
+				maxV6 = 2
+			}
+			for _, a := range nonLoop {
+				if len(chosen) >= 3 {
+					break
+				}
+				if classifyPeerAddr(a) == peerAddrIPv6 {
+					if usedPrimary == 0 && len(chosen) >= 2 {
+						continue
+					}
+					if usedV6 >= maxV6 {
+						continue
+					}
+					chosen = append(chosen, a)
+					usedV6++
+				} else {
+					if usedPrimary >= 2 {
+						continue
+					}
+					chosen = append(chosen, a)
+					usedPrimary++
+				}
+			}
+		} else if len(nonLoop) > 2 {
+			chosen = nonLoop[:2]
+		} else {
+			chosen = nonLoop
+		}
+	} else if len(loopback) > 2 {
+		chosen = loopback[:2]
+	} else {
 		chosen = loopback
-	default:
-		chosen = ipv6
 	}
-	if len(chosen) > 2 {
-		chosen = chosen[:2]
-	}
+
 	out := make([]string, 0, len(chosen))
 	for _, a := range chosen {
 		if strings.HasPrefix(a, "http://") {
@@ -910,11 +1046,15 @@ func expandPeerAddrsFromV2(raw []string) []string {
 			continue
 		}
 		if !strings.Contains(s, "://") {
-			s = "http://" + s
+			if ip := net.ParseIP(s); ip != nil && ip.To4() == nil {
+				s = "http://[" + s + "]"
+			} else {
+				s = "http://" + s
+			}
 		}
 		expanded = append(expanded, s)
 	}
-	return sanitizePeerAddrs(expanded, 6)
+	return selectPeerAddrs(expanded, 6)
 }
 
 func peerJoinURL(inviteCode string) string {
@@ -1092,7 +1232,7 @@ func decodePeerInvite(raw string, now time.Time) (*PeerInvitePayload, error) {
 		p.Code = strings.TrimSpace(p.Code)
 		p.HubID = strings.TrimSpace(p.HubID)
 		p.HubName = strings.TrimSpace(p.HubName)
-		p.Addrs = sanitizePeerAddrs(p.Addrs, 6)
+		p.Addrs = selectPeerAddrs(p.Addrs, 6)
 		if p.Kind == "" {
 			p.Kind = "card"
 		}
@@ -1229,7 +1369,7 @@ func (pm *PeerManager) uniquePeerID(name, hubID string) string {
 }
 
 func (pm *PeerManager) savePeer(p *Peer) error {
-	addrsJSON, _ := json.Marshal(sanitizePeerAddrs(p.Addrs, 6))
+	addrsJSON, _ := json.Marshal(selectPeerAddrs(p.Addrs, 6))
 	avatar := SanitizePeerAvatar(p.Avatar)
 	_, err := pm.db.Exec(`
 		INSERT INTO peers(id, hub_id, name, note, avatar, addrs, mode, status, inbound_hash, protocol_ver,
@@ -1600,7 +1740,7 @@ func (pm *PeerManager) CreateInviteWithReset(mode string, addrs []string, reset 
 		}
 		m = norm
 	}
-	cleanAddrs := sanitizePeerAddrs(addrs, 4)
+	cleanAddrs := selectPeerAddrs(addrs, 4)
 	if len(cleanAddrs) == 0 {
 		return PeerInviteResult{}, fmt.Errorf("当前 Hub 无可用直连地址，请使用 -url 指定或检查网络接口")
 	}
@@ -1671,7 +1811,7 @@ func (pm *PeerManager) AcceptPair(ctx context.Context, req peerPairAcceptReq, se
 	remoteName := strings.TrimSpace(req.HubName)
 	remoteBio := normalizePeerBio(req.Bio)
 	remoteAvatar := SanitizePeerAvatar(req.Avatar)
-	remoteAddrs := sanitizePeerAddrs(req.Addrs, 6)
+	remoteAddrs := selectPeerAddrs(req.Addrs, 6)
 	outboundForA := strings.TrimSpace(req.OutboundTokenForA)
 
 	if code == "" || remoteHubID == "" || len(remoteAddrs) == 0 || !isValidPeerTokenFormat(outboundForA) {
@@ -1849,7 +1989,7 @@ func (pm *PeerManager) AcceptPair(ctx context.Context, req peerPairAcceptReq, se
 		}
 	}
 	committed = true
-	cleanSelfAddrs := sanitizePeerAddrs(selfAddrs, 4)
+	cleanSelfAddrs := selectPeerAddrs(selfAddrs, 4)
 	if pm.sp != nil && !alreadyPending {
 		fallbackBase := ""
 		if len(cleanSelfAddrs) > 0 {
@@ -1915,7 +2055,7 @@ func (pm *PeerManager) PairWithInvite(ctx context.Context, rawInvite, nameOverri
 		}
 	}
 
-	cleanSelfAddrs := sanitizePeerAddrs(selfAddrs, 4)
+	cleanSelfAddrs := selectPeerAddrs(selfAddrs, 4)
 	if len(cleanSelfAddrs) == 0 {
 		return nil, http.StatusBadRequest, fmt.Errorf("本机 Hub 缺少可达地址，无法完成双向握手")
 	}
@@ -2001,7 +2141,7 @@ func (pm *PeerManager) PairWithInvite(ctx context.Context, rawInvite, nameOverri
 		displayName = string(r[:40])
 	}
 
-	mergedAddrs := moveAddrFirst(sanitizePeerAddrs(append(inv.Addrs, acceptResp.Addrs...), 6), chosenAAddr)
+	mergedAddrs := moveAddrFirst(selectPeerAddrs(append(inv.Addrs, acceptResp.Addrs...), 6), chosenAAddr)
 	nowUnix := pm.now().Unix()
 	peerID := pm.uniquePeerID(displayName, inv.HubID)
 	createdAt := nowUnix
@@ -2123,7 +2263,7 @@ func (pm *PeerManager) ApprovePeer(ctx context.Context, id, nameOverride, modeOv
 
 	selfHubID, selfHubName, _ := pm.Identity()
 	selfHubBio := pm.HubBio()
-	cleanSelfAddrs := sanitizePeerAddrs(selfAddrs, 4)
+	cleanSelfAddrs := selectPeerAddrs(selfAddrs, 4)
 	nowUnix := pm.now().Unix()
 
 	if p.InboundHash != "" {
@@ -2186,7 +2326,7 @@ func (pm *PeerManager) ApprovePeer(ctx context.Context, id, nameOverride, modeOv
 			return nil, http.StatusBadGateway, fmt.Errorf("无法联系对方完成激活（对方 Hub 当前不在线），请待对方在线后重试：%v", lastDialErr)
 		}
 		p.InboundHash = hashToken(tokForB)
-		p.Addrs = moveAddrFirst(sanitizePeerAddrs(append(p.Addrs, actResp.Addrs...), 6), chosenAddr)
+		p.Addrs = moveAddrFirst(selectPeerAddrs(append(p.Addrs, actResp.Addrs...), 6), chosenAddr)
 		if actResp.ProtocolVer > 0 {
 			p.ProtocolVer = actResp.ProtocolVer
 		}
@@ -2236,7 +2376,7 @@ func (pm *PeerManager) ActivateOutgoingPeer(p *Peer, req peerPairActivateReq, se
 
 	nowUnix := pm.now().Unix()
 	if len(req.Addrs) > 0 {
-		p.Addrs = sanitizePeerAddrs(append(p.Addrs, req.Addrs...), 6)
+		p.Addrs = selectPeerAddrs(append(p.Addrs, req.Addrs...), 6)
 	}
 	if req.ProtocolVer > 0 {
 		p.ProtocolVer = req.ProtocolVer
@@ -2277,7 +2417,7 @@ func (pm *PeerManager) ActivateOutgoingPeer(p *Peer, req peerPairActivateReq, se
 		HubID:       selfHubID,
 		HubName:     selfHubName,
 		Avatar:      pm.localAssistantAvatar(),
-		Addrs:       sanitizePeerAddrs(selfAddrs, 4),
+		Addrs:       selectPeerAddrs(selfAddrs, 4),
 		ProtocolVer: peerProtocolVer,
 	}, http.StatusOK, nil
 }

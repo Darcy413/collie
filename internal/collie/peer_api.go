@@ -131,7 +131,7 @@ func (s *Server) peerAddrs(r *http.Request) []string {
 			raw = append(raw, norm)
 		}
 	}
-	return sanitizePeerAddrs(raw, 4)
+	return selectPeerAddrs(raw, 4)
 }
 
 // ---------------------------------------------------------------- /api/peer/* handlers

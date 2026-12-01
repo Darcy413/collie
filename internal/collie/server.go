@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,9 +36,11 @@ type Server struct {
 	auths *Auth // hub only: paired devices and computers
 	node  bool  // serving the node API inside a tunnel (no auth, no super)
 
-	port       int      // hub only: listening port, for addresses
-	localAddr  string   // hub only: local host:port for CLI and loopback links
-	publicURLs []string // hub only: addresses given with -url, shown first
+	port       int               // hub only: listening port, for addresses
+	listenIP   net.IP            // hub only: bound socket IP (nil or :: = dual-stack wildcard; 0.0.0.0 = IPv4-only wildcard; specific IP = bound-only)
+	localAddr  string            // hub only: local host:port for CLI and loopback links
+	publicURLs []string          // hub only: addresses given with -url, shown first
+	lanIfaces  func() []lanIface // optional override for tests; nil uses systemLanIfaces
 
 	startMu   sync.Mutex
 	started   map[string]time.Time // pane → when Collie started an agent there

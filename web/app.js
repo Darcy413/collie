@@ -16829,7 +16829,7 @@
     // hub_avatar is this hub's custom assistant avatar snapshot; an identity
     // save changes it and must re-patch the Collie card mark via the same
     // signature-driven refresh.
-    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.hub_avatar || "", pr.enabled !== false, pr.default_mode || "", pr.name_auto === true ? "1" : "0", pr.peers || [], pr.blocklist || []]);
+    return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.hub_avatar || "", pr.enabled !== false, pr.default_mode || "", pr.name_auto === true ? "1" : "0", pr.addrs || [], pr.peers || [], pr.blocklist || []]);
   }
 
   function preloadPeerQRImage(url) {
