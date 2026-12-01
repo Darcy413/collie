@@ -1094,7 +1094,11 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		// herdr does not always know (Antigravity, or Codex without hook): ask the pane's machine.
 		local, m := split(wk.PaneID)
 		sess := s.titlesFor(m, r.Context())[local].Session
-		if sess == "" && m == "" && kinds[wk.Kind] == "codex" {
+		if sess == "" && m == "" && kinds[wk.Kind] == "claude" {
+			if p, _ := s.findTranscript("claude", "", "", local, wk.Cwd); p != "" {
+				sess = claudeSessionID(p)
+			}
+		} else if sess == "" && m == "" && kinds[wk.Kind] == "codex" {
 			if p, _ := s.findTranscript("codex", "", "", local, wk.Cwd); p != "" {
 				sess = codexSessionID(p)
 			}

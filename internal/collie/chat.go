@@ -1283,12 +1283,15 @@ func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, 
 	}
 	switch kind {
 	case "claude":
-		if value == "" {
+		root := s.claudeConfigDir()
+		if value != "" {
+			if m, _ := filepath.Glob(filepath.Join(root, "projects", "*", value+".jsonl")); len(m) > 0 {
+				return m[0], "claude"
+			}
 			return "", ""
 		}
-		root := envOr("CLAUDE_CONFIG_DIR", filepath.Join(s.home, ".claude"))
-		if m, _ := filepath.Glob(filepath.Join(root, "projects", "*", value+".jsonl")); len(m) > 0 {
-			return m[0], "claude"
+		if p := s.guessClaude(root, pane, cwd); p != "" {
+			return p, "claude"
 		}
 	case "codex":
 		root := envOr("CODEX_HOME", filepath.Join(s.home, ".codex"))

@@ -162,6 +162,12 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 		kind := deref(a.Agent)
 		var t string
 		switch kind {
+		case "claude":
+			if sess == "" {
+				if p, _ := s.findTranscript("claude", "", "", local, deref(a.Cwd)); p != "" {
+					sess = claudeSessionID(p)
+				}
+			}
 		case "codex":
 			if sess == "" {
 				if tt := codexTitlePart(a.TerminalTitle); cleanTitle(tt) != "" {

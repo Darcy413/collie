@@ -815,7 +815,26 @@ func (sp *Super) liveAgentsWithStatus(ctx context.Context) (map[string]liveAgent
 				la.Session = sessionID(a.Session.Kind, a.Session.Value)
 			}
 			isBridgeOrPlugin := isBridgeKind(la.Kind) || (la.Kind != "" && la.Kind != "claude" && la.Kind != "codex" && la.Kind != "agy" && la.Kind != "antigravity")
-			if la.Session == "" && (la.Kind == "codex" || la.Kind == "agy" || la.Kind == "antigravity" || isBridgeOrPlugin) {
+			if la.Session == "" && la.Kind == "claude" {
+				local, machine := split(a.PaneID)
+				if machine == "" {
+					if p, _ := sp.s.findTranscript("claude", "", "", local, deref(a.Cwd)); p != "" {
+						la.Session = claudeSessionID(p)
+					}
+				} else {
+					if byMachine == nil {
+						byMachine = map[string]map[string]paneSession{}
+					}
+					ts, ok := byMachine[machine]
+					if !ok {
+						ts = sp.s.titlesFor(machine, ctx)
+						byMachine[machine] = ts
+					}
+					if ps := ts[local]; ps.Session != "" {
+						la.Session = ps.Session
+					}
+				}
+			} else if la.Session == "" && (la.Kind == "codex" || la.Kind == "agy" || la.Kind == "antigravity" || isBridgeOrPlugin) {
 				local, machine := split(a.PaneID)
 				if byMachine == nil {
 					byMachine = map[string]map[string]paneSession{}
