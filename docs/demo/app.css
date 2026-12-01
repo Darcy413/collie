@@ -8739,6 +8739,9 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-inline-name-input {
 .pm-card-err {
   margin: 0; font-size: 12px; color: var(--attn); line-height: 1.45;
 }
+.pm-card-err.is-hint {
+  color: var(--pm-fg-2);
+}
 
 /* First-run card name guidance: a quiet, non-blocking hint directly under the
    nickname row. It is a single click target that opens the inline name editor;

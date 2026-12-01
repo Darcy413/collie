@@ -14978,8 +14978,10 @@
         <ul class="peer-ov-list">${peerList.slice().sort((a, b) => (a.status === "pending_incoming" ? -1 : 0) - (b.status === "pending_incoming" ? -1 : 0)).map((p) => {
           const isIn = p.status === "pending_incoming";
           const isOut = p.status === "pending_outgoing";
-          const stDot = isIn ? "paused" : isOut ? "connecting" : p.status === "active" ? (peerInfo.enabled ? "connected" : "disabled") : p.status === "paused" ? "paused" : "disabled";
-          const stLbl = isIn ? tx("peer.row.pendingIn", "待你审批") : isOut ? tx("peer.row.pendingOut", "等待对方通过") : p.status === "active" ? (peerInfo.enabled ? tx("int.st.connected", "已连通") : tx("peer.row.globalPaused", "总开关已暂停")) : p.status === "paused" ? tx("int.st.disabled", "已暂停") : tx("peer.row.revoked", "对方已解绑");
+          const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && peerInfo.enabled && !p.pull_online;
+          const outboxPending = Number(p.outbox_pending) || 0;
+          const stDot = isIn ? "paused" : isOut ? "connecting" : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? "disabled" : "connected") : "disabled") : p.status === "paused" ? "paused" : "disabled";
+          const stLbl = isIn ? tx("peer.row.pendingIn", "待你审批") : isOut ? tx("peer.row.pendingOut", "等待对方通过") : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? tx("peer.row.offline", "离线") : tx("int.st.connected", "已连通")) : tx("peer.row.globalPaused", "总开关已暂停")) : p.status === "paused" ? tx("int.st.disabled", "已暂停") : tx("peer.row.revoked", "对方已解绑");
           return `<li class="peer-ov-row">
             <div class="peer-ov-main">
               <div class="peer-ov-name"><span class="sdot ${stDot}" aria-hidden="true"></span><span>${esc(p.name)}</span><span class="mono">@${esc(p.id)}</span></div>
@@ -14988,6 +14990,7 @@
                 <span>${esc(stLbl)}</span>
                 ${p.primary_addr ? `<span class="mono">${esc(p.primary_addr)}</span>` : ""}
                 ${!isIn && !isOut ? `<span>${esc(tx("peer.row.todayCount", "今日 {n} 条", { n: Number(p.today_count) || 0 }))}</span>` : ""}
+                ${!isIn && !isOut && outboxPending > 0 ? `<span>${esc(tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending }))}</span>` : ""}
               </div>
             </div>
             <button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>
@@ -17731,10 +17734,15 @@
           try {
             const res = await api(`/api/super/peers/${encodeURIComponent(p.id)}/ping`, { method: "POST" });
             const latTxt = Number(res.latency_ms) > 0 ? `${res.latency_ms}ms` : "<1ms";
+            const okMsg = res.link_mode === "pull_server"
+              ? (Number(res.outbox_pending) > 0
+                  ? tx("peer.pingOnlinePending", "在线 · 暂存 {n} 条", { n: Number(res.outbox_pending) })
+                  : tx("peer.pingOnline", "在线"))
+              : tx("peer.pingOk", "已连通 · {lat}{paused}", { lat: latTxt, paused: res.paused ? tx("peer.pingRemotePaused", "（对方暂停）") : "" });
             d.pingState[p.id] = res.ok
-              ? { busy: false, ok: true, msg: tx("peer.pingOk", "已连通 · {lat}{paused}", { lat: latTxt, paused: res.paused ? tx("peer.pingRemotePaused", "（对方暂停）") : "" }) }
-        : { busy: false, ok: false, msg: res.error || tx("peer.pingFailed", "连接失败") };
-            if (res.ok) {
+              ? { busy: false, ok: true, msg: okMsg }
+              : { busy: false, ok: false, msg: res.error || tx("peer.pingFailed", "连接失败") };
+            if (res.ok || res.link_mode === "pull_server") {
               const pr = await api("/api/super/peers").catch(() => null);
               if (pr && intModalDraft === d) { peersPayload = pr; d.data = pr; d._dataSig = peerDataSig(pr); }
             }
@@ -17812,6 +17820,18 @@
     if (pAdd) pAdd.hidden = d.tab !== "add";
   }
 
+  function isPeerLoopbackAddr(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return true;
+    try {
+      const u = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s) ? s : `http://${s}`);
+      const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      return h === "localhost" || h === "::1" || h === "0:0:0:0:0:0:0:1" || /^127\./.test(h);
+    } catch {
+      return false;
+    }
+  }
+
   function patchPeerQRCard() {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !intModal) return;
@@ -17866,10 +17886,18 @@
       if (bioInp && bioInp.value !== displayBio) bioInp.value = displayBio;
     }
 
+    const addrsList = (inv?.addrs?.length ? inv.addrs : data.addrs) || [];
+    const hasCardAddrsLoaded = !!(inv || Array.isArray(data.addrs));
+    const loopbackOnlyHint = !d.inviteErr && !d.inviteLoading && hasCardAddrsLoaded && !addrsList.some((a) => !isPeerLoopbackAddr(a))
+      ? tx("peer.cardLoopbackHint", "当前设备暂无法被直接连入，请切到「添加狗友」扫码或粘贴对方名片")
+      : "";
+
     const errEl = $("#peer-card-err");
     if (errEl) {
-      errEl.hidden = !d.inviteErr;
-      setText(errEl, d.inviteErr || "");
+      const cardNotice = d.inviteErr || loopbackOnlyHint;
+      errEl.hidden = !cardNotice;
+      errEl.classList.toggle("is-hint", !d.inviteErr && !!loopbackOnlyHint);
+      setText(errEl, cardNotice);
     }
 
     const copyBtn = $("#peer-copy-invite");
@@ -17877,7 +17905,6 @@
 
     setText($("#peer-default-mode-label"), peerModeInfo(d.genMode).label);
 
-    const addrsList = (inv?.addrs?.length ? inv.addrs : data.addrs) || [];
     const addrsText = addrsList.length ? addrsList.map((a) => String(a).replace(/^https?:\/\//, "")).join(" · ") : "-";
     const addrsEl = $("#peer-adv-addrs");
     if (addrsEl) {
@@ -18207,14 +18234,19 @@
       const isPaused = p.status === "paused";
       const isRevoked = p.status === "revoked_by_peer";
       const globalOff = data.enabled === false;
-      const dotCls = isRevoked || (p.status === "active" && globalOff) ? "muted" : isPaused ? "attn" : "ok";
-      const statusText = isRevoked
+      const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && !globalOff && !p.pull_online;
+      const outboxPending = Number(p.outbox_pending) || 0;
+      const dotCls = isRevoked || (p.status === "active" && (globalOff || isPullOffline)) ? "muted" : isPaused ? "attn" : "ok";
+      const pendingSuffix = !isRevoked && outboxPending > 0
+        ? ` · ${tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending })}`
+        : "";
+      const statusText = (isRevoked
         ? tx("peer.revokedStatus", "对方已解除 / 拒绝")
           : isPaused
             ? tx("peer.pausedStatus", "已暂停接收")
             : globalOff
               ? tx("peer.row.globalPaused", "总开关已暂停")
-              : tx("peer.todayActive", "今日 {n} 条{ago}", { n: Number(p.today_count) || 0, ago: p.last_ok_at ? ` · ${ago(p.last_ok_at)}` : "" });
+              : tx("peer.todayActive", "今日 {n} 条{ago}", { n: Number(p.today_count) || 0, ago: p.last_ok_at ? ` · ${ago(p.last_ok_at)}` : "" })) + pendingSuffix;
       const ping = d.pingState[p.id];
       const showAddr = !!d.showAddrIds[p.id];
       const confirming = d.confirmRevokeId === p.id;

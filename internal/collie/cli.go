@@ -1125,7 +1125,14 @@ func cliPeer(args []string) error {
 			return nil
 		}
 		for _, p := range r.Peers {
-			line := fmt.Sprintf("%-16s %-18s %-16s %-8s %-28s today=%d", p.ID, p.Name, p.Status, p.Mode, p.PrimaryAddr, p.TodayCount)
+			addrCol := p.PrimaryAddr
+			if addrCol == "" {
+				addrCol = "-"
+			}
+			line := fmt.Sprintf("%-16s %-18s %-16s %-8s %-28s today=%d", p.ID, p.Name, p.Status, p.Mode, addrCol, p.TodayCount)
+			if p.OutboxPending > 0 {
+				line += fmt.Sprintf("  queued=%d", p.OutboxPending)
+			}
 			if p.Note != "" {
 				line += "  note: " + p.Note
 			}

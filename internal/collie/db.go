@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS peers (
     addrs           TEXT NOT NULL DEFAULT '[]',
     mode            TEXT NOT NULL DEFAULT 'advise',
     status          TEXT NOT NULL DEFAULT 'active',
+    link_mode       TEXT NOT NULL DEFAULT 'direct',
     inbound_hash    TEXT NOT NULL DEFAULT '',
     protocol_ver    INTEGER NOT NULL DEFAULT 1,
     last_ok_at      INTEGER NOT NULL DEFAULT 0,
@@ -82,6 +83,18 @@ CREATE TABLE IF NOT EXISTS peers (
     updated_at      INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS peers_inbound_hash ON peers(inbound_hash) WHERE inbound_hash != '';
+CREATE TABLE IF NOT EXISTS peer_outbox (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    id          TEXT NOT NULL UNIQUE,
+    peer_id     TEXT NOT NULL,
+    event_type  TEXT NOT NULL,
+    msg_id      TEXT NOT NULL DEFAULT '',
+    payload     TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS peer_outbox_peer_seq ON peer_outbox(peer_id, seq);
+CREATE INDEX IF NOT EXISTS peer_outbox_expires  ON peer_outbox(expires_at);
 CREATE TABLE IF NOT EXISTS peer_messages (
     msg_id          TEXT PRIMARY KEY,
     peer_id         TEXT NOT NULL,
@@ -200,6 +213,15 @@ func migrateDB(db *sql.DB) error {
 	}
 	if !hasPeerAvatar {
 		if _, err := db.Exec(`ALTER TABLE peers ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	hasPeerLinkMode, err := tableHasColumn(db, "peers", "link_mode")
+	if err != nil {
+		return err
+	}
+	if !hasPeerLinkMode {
+		if _, err := db.Exec(`ALTER TABLE peers ADD COLUMN link_mode TEXT NOT NULL DEFAULT 'direct'`); err != nil {
 			return err
 		}
 	}

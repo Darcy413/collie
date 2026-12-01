@@ -723,6 +723,9 @@ func (sp *Super) Run(ctx context.Context) {
 	if sp.integrations != nil {
 		sp.integrations.Start(ctx)
 	}
+	if sp.peers != nil {
+		sp.peers.Start(ctx)
+	}
 	tick := time.NewTicker(1500 * time.Millisecond)
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)
@@ -736,6 +739,9 @@ func (sp *Super) Run(ctx context.Context) {
 			}
 			if sp.integrations != nil {
 				sp.integrations.Stop(3 * time.Second)
+			}
+			if sp.peers != nil {
+				sp.peers.Stop(3 * time.Second)
 			}
 			sp.flush()
 			return

@@ -26,6 +26,7 @@ func (s *Server) peerRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/peer/inbox", s.peerAuth(s.peerInbox, peerAuthInbox))
 	mux.Handle("POST /api/peer/card", s.peerAuth(s.peerCard, peerAuthInbox))
 	mux.Handle("POST /api/peer/revoke", s.peerAuth(s.peerRevokeInbound, peerAuthRevoke))
+	mux.Handle("GET /api/peer/poll", s.peerAuth(s.peerPoll, peerAuthPoll))
 
 	// Owner management surface (standard s.auth).
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
