@@ -31158,13 +31158,15 @@
       if (mountedSvg) {
         const natW = parseFloat(mountedSvg.dataset?.rvNatW || "0");
         const minW = parseFloat(mountedSvg.dataset?.rvMinW || "0");
+        const maxW = parseFloat(mountedSvg.dataset?.rvMaxW || "0");
         mountedSvg.removeAttribute("height");
         mountedSvg.removeAttribute("width");
         if (mountedSvg.style) {
           if (natW > 0) {
-            mountedSvg.style.setProperty?.("--rv-vb-w", Math.ceil(natW) + "px");
+            const capW = Math.max(Math.ceil(maxW > 0 ? maxW : natW), Math.ceil(minW));
+            mountedSvg.style.setProperty?.("--rv-vb-w", capW + "px");
             mountedSvg.style.setProperty?.("--rv-min-w", (minW > 0 ? Math.ceil(minW) : 0) + "px");
-            mountedSvg.style.width = minW > 0 ? `clamp(${Math.ceil(minW)}px, 100%, ${Math.max(Math.ceil(natW), Math.ceil(minW))}px)` : "100%";
+            mountedSvg.style.width = minW > 0 ? `clamp(${Math.ceil(minW)}px, 100%, ${capW}px)` : `min(100%, ${capW}px)`;
             mountedSvg.style.maxWidth = "none";
           } else {
             mountedSvg.style.width = "100%";
@@ -39855,22 +39857,41 @@
   }
   function applyResponsiveSvgSizing(svgEl, kind = "svg") {
     if (!svgEl) return;
-    const { natW, minW } = computeResponsiveSvgMetrics(svgEl, kind);
+    const { natW, minW, vbH } = computeResponsiveSvgMetrics(svgEl, kind);
     svgEl.removeAttribute?.("height");
     svgEl.removeAttribute?.("width");
+    // Inline SVGs are pure vectors: let non-scrolling diagrams scale smoothly up to
+    // the reading column width while capping portrait SVGs to a comfortable max height.
+    const maxW = (kind === "svg" && natW > 0 && vbH > 0)
+      ? Math.max(minW, Math.ceil((560 * natW) / vbH))
+      : 0;
     if (svgEl.dataset) {
       if (natW > 0) svgEl.dataset.rvNatW = String(natW);
       else delete svgEl.dataset.rvNatW;
       if (minW > 0) svgEl.dataset.rvMinW = String(minW);
       else delete svgEl.dataset.rvMinW;
+      if (maxW > 0) svgEl.dataset.rvMaxW = String(maxW);
+      else delete svgEl.dataset.rvMaxW;
     }
     if (svgEl.style) {
       if (natW > 0) {
         svgEl.style.setProperty?.("--rv-vb-w", natW + "px");
         svgEl.style.setProperty?.("--rv-min-w", minW + "px");
-        svgEl.style.width = minW > 0 ? `clamp(${minW}px, 100%, ${natW}px)` : `min(100%, ${natW}px)`;
+        if (kind === "svg") {
+          if (maxW > 0) {
+            svgEl.style.setProperty?.("--rv-max-w", maxW + "px");
+            svgEl.style.width = minW > 0 ? `clamp(${minW}px, 100%, ${maxW}px)` : `min(100%, ${maxW}px)`;
+          } else {
+            svgEl.style.removeProperty?.("--rv-max-w");
+            svgEl.style.width = minW > 0 ? `max(${minW}px, 100%)` : "100%";
+          }
+        } else {
+          svgEl.style.removeProperty?.("--rv-max-w");
+          svgEl.style.width = minW > 0 ? `clamp(${minW}px, 100%, ${natW}px)` : `min(100%, ${natW}px)`;
+        }
         svgEl.style.maxWidth = "none";
       } else {
+        svgEl.style.removeProperty?.("--rv-max-w");
         svgEl.style.width = "100%";
         svgEl.style.maxWidth = "100%";
       }

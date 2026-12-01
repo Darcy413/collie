@@ -66,41 +66,43 @@ type Super struct {
 	routerNudged bool // the watchdog interrupted this turn once already
 	routerUsage  ctxUsage
 	// The model and effort the running router was launched with (unknown after a hub restart).
-	routerRun             *[2]string
-	routerLaunch          *routerLaunchConfig
-	handover              *handover            // set while the router writes its memory before a fresh session
-	dream                 *dreamRun            // set while Collie sleeps and a dream session tidies its memory
-	activeDreamPending    bool                 // persisted active_dream marker waiting for restart cleanup
-	dreamRetryAfter       time.Time            // backoff gate before retrying a deferred nightly dream
-	dreamNightlyRetries   int                  // deferred nightly dream attempts used today
-	dreamRetryDay         string               // local YYYY-MM-DD for dreamNightlyRetries
-	routerWorkingSince    time.Time            // when router was first seen continuously "working"
-	routerWorkingPane     string               // pane id tied to routerWorkingSince
-	routerIdleScreen      screenMark           // static idle-looking screen observed while router reports "working"
-	routerIdleCheckedAt   time.Time            // throttle pane.read checks during stale-working detection
-	routerStaleWorking    bool                 // router is verified idle despite herdr reporting "working"
-	routineDates          map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
-	hubUpdating           bool                 // set while Hub self-update has reserved an idle restart window
-	lastTrust             map[string]time.Time // pane → when its trust dialog was last answered
-	lastAnswer            map[string]time.Time // pane → when a dialog there was just answered
-	lastScreen            map[string]screenMark
-	transcriptsMu         sync.Mutex
-	transcripts           map[string]*transcript
-	noAgent               map[string]time.Time   // worker → since when its pane has had no agent in it
-	workerRetryWaits      []time.Duration        // optional test override for worker API error retry backoff
-	workerFastSettleDelay time.Duration          // optional test override for fast-settle detection delay
-	workerRetryGen        map[string]uint64      // worker → monotonic retry generation token
-	workerRetryTimers     map[string]*time.Timer // worker → active backoff retry timer
-	workerRetryInFlight   map[string]bool        // worker → retry prompt delivery in progress / just sent
-	workerRetrySentAt     map[string]time.Time   // worker → when the latest retry prompt was delivered
-	workerTurnAt          map[string]time.Time   // worker → when the current turn started
-	workerPromptAt        map[string]time.Time   // worker → when a prompt was delivered, awaiting work/settle
-	pinnedCache           map[string]*Entry      // older pinned entries resolved from SQLite
-	sayDedup              map[string]sayReceipt  // client_msg_id → recent /api/super/say receipt
-	notifyBuf             []notice
-	notifyAt              time.Time
-	seenAt                time.Time // when a page of Collie was last open in front of you
-	seenURL               string    // where that page was, for the link in a notification
+	routerRun               *[2]string
+	routerLaunch            *routerLaunchConfig
+	handover                *handover            // set while the router writes its memory before a fresh session
+	dream                   *dreamRun            // set while Collie sleeps and a dream session tidies its memory
+	activeDreamPending      bool                 // persisted active_dream marker waiting for restart cleanup
+	dreamRetryAfter         time.Time            // backoff gate before retrying a deferred nightly dream
+	dreamNightlyRetries     int                  // deferred nightly dream attempts used today
+	dreamRetryDay           string               // local YYYY-MM-DD for dreamNightlyRetries
+	routerWorkingSince      time.Time            // when router was first seen continuously "working"
+	routerWorkingPane       string               // pane id tied to routerWorkingSince
+	routerIdleScreen        screenMark           // static idle-looking screen observed while router reports "working"
+	routerIdleCheckedAt     time.Time            // throttle pane.read checks during stale-working detection
+	routerStaleWorking      bool                 // router is verified idle despite herdr reporting "working"
+	routineDates            map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
+	hubUpdating             bool                 // set while Hub self-update has reserved an idle restart window
+	lastTrust               map[string]time.Time // pane → when its trust dialog was last answered
+	lastAnswer              map[string]time.Time // pane → when a dialog there was just answered
+	lastScreen              map[string]screenMark
+	transcriptsMu           sync.Mutex
+	transcripts             map[string]*transcript
+	noAgent                 map[string]time.Time   // worker → since when its pane has had no agent in it
+	workerRetryWaits        []time.Duration        // optional test override for worker API error retry backoff
+	workerFastSettleDelay   time.Duration          // optional test override for fast-settle detection delay
+	workerBgRecheckInterval time.Duration          // optional test override for waiting-worker background recheck interval
+	workerRetryGen          map[string]uint64      // worker → monotonic retry generation token
+	workerRetryTimers       map[string]*time.Timer // worker → active backoff retry timer
+	workerRetryInFlight     map[string]bool        // worker → retry prompt delivery in progress / just sent
+	workerRetrySentAt       map[string]time.Time   // worker → when the latest retry prompt was delivered
+	workerTurnAt            map[string]time.Time   // worker → when the current turn started
+	workerPromptAt          map[string]time.Time   // worker → when a prompt was delivered, awaiting work/settle
+	workerBgCheckAt         map[string]time.Time   // worker → when its background-task footer was last checked while waiting
+	pinnedCache             map[string]*Entry      // older pinned entries resolved from SQLite
+	sayDedup                map[string]sayReceipt  // client_msg_id → recent /api/super/say receipt
+	notifyBuf               []notice
+	notifyAt                time.Time
+	seenAt                  time.Time // when a page of Collie was last open in front of you
+	seenURL                 string    // where that page was, for the link in a notification
 
 	secrets       *SecretStore
 	integrations  *IntegrationManager
@@ -931,6 +933,7 @@ func (sp *Super) tick(parent context.Context) {
 		settledStatus string
 		turnAt        time.Time
 		errorOnly     bool
+		fromWaiting   bool
 	}
 	var fin []finished
 	var dead []*Worker         // the agent never started, or quit, leaving a shell
@@ -996,6 +999,7 @@ func (sp *Super) tick(parent context.Context) {
 		if !alive {
 			if w.Status != "starting" && w.Status != "failed" {
 				sp.cancelWorkerRetryLocked(w.Name)
+				delete(sp.workerBgCheckAt, w.Name)
 				w.Ended, w.Status = true, "gone"
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 已退出", w.Name, "info")
@@ -1012,6 +1016,7 @@ func (sp *Super) tick(parent context.Context) {
 			if now.Sub(since) > 30*time.Second && now.Sub(w.CreatedAt) > 45*time.Second {
 				delete(sp.noAgent, w.Name)
 				sp.cancelWorkerRetryLocked(w.Name)
+				delete(sp.workerBgCheckAt, w.Name)
 				w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
 				if w.Session == "" {
 					w.StartupFailed = true
@@ -1100,6 +1105,43 @@ func (sp *Super) tick(parent context.Context) {
 							sp.failWorkerAPIErrorLocked(w, w.LastError, "", w.RetryCount)
 						}
 					}
+				}
+			}
+			continue
+		}
+		if prev == "waiting" {
+			w.PaneID = a.Pane
+			switch a.Status {
+			case "working":
+				delete(sp.workerBgCheckAt, w.Name)
+				w.Status = "working"
+				w.IdleSince = nil
+				sp.initWorkerRetryMapsLocked()
+				sp.workerTurnAt[w.Name] = now
+				delete(sp.workerPromptAt, w.Name)
+				sp.changed()
+			case "blocked":
+				delete(sp.workerBgCheckAt, w.Name)
+				w.Status = "blocked"
+				w.IdleSince = nil
+				sp.changed()
+				fin = append(fin, finished{w: w, blocked: true})
+			case "idle", "done":
+				turnAt := sp.workerTurnAt[w.Name]
+				if sp.workerReportedSinceLocked(w, turnAt, now) {
+					delete(sp.workerBgCheckAt, w.Name)
+					w.Status = a.Status
+					w.LastError = ""
+					w.RetryCount = 0
+					t := now
+					w.IdleSince = &t
+					sp.changed()
+				} else if lastCheck := sp.workerBgCheckAt[w.Name]; lastCheck.IsZero() || now.Sub(lastCheck) >= sp.bgRecheckInterval() {
+					// Background task/timer may have finished without starting a new turn.
+					// Re-check the footer via workerSettled so genuine completion is never missed.
+					sp.initWorkerRetryMapsLocked()
+					sp.workerBgCheckAt[w.Name] = now
+					fin = append(fin, finished{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt, fromWaiting: true})
 				}
 			}
 			continue
@@ -1219,7 +1261,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.reconcileHibernatingWorker(ctx, r.name, r.alive, now)
 	}
 	for _, f := range fin {
-		sp.workerSettled(ctx, f.w, f.blocked, f.settledStatus, f.turnAt, f.errorOnly)
+		sp.workerSettled(ctx, f.w, f.blocked, f.settledStatus, f.turnAt, f.errorOnly, f.fromWaiting)
 	}
 	for _, w := range dead {
 		sp.workerDead(ctx, w)
@@ -1235,8 +1277,26 @@ func (sp *Super) tick(parent context.Context) {
 
 	routerStale := sp.detectRouterStaleWorking(ctx, live, now)
 
-	// 4. Deliver batches to free sessions.
-	for target, list := range deliveries {
+	// 4. Deliver batches to free sessions (deliver human router messages first so
+	// slow remote worker RPCs never add latency ahead of chat:main replies).
+	targets := make([]string, 0, len(deliveries))
+	for target := range deliveries {
+		targets = append(targets, target)
+	}
+	routerHasHuman := len(fromHuman(deliveries[routerName])) > 0
+	sort.Slice(targets, func(i, j int) bool {
+		if routerHasHuman {
+			if targets[i] == routerName {
+				return true
+			}
+			if targets[j] == routerName {
+				return false
+			}
+		}
+		return targets[i] < targets[j]
+	})
+	for _, target := range targets {
+		list := deliveries[target]
 		if target == routerName && (!localOK || sp.handingOver() || sp.dreaming() || sp.isHubUpdating()) {
 			continue // events wait for local herdr recovery, fresh session, or hub restart
 		}
@@ -1298,9 +1358,80 @@ func (sp *Super) tick(parent context.Context) {
 func fromHuman(list []*Trigger) []*Trigger {
 	var out []*Trigger
 	for _, t := range list {
-		if t.Source == "chat" {
+		if t != nil && t.Source == "chat" {
 			out = append(out, t)
 		}
+	}
+	return out
+}
+
+const (
+	routerTriggerPrioHumanMain  = 0
+	routerTriggerPrioHumanOther = 1
+	routerTriggerPrioNormal     = 2
+	routerTriggerPrioLow        = 3
+
+	routerLowPrioDeferMaxAge = 3 * time.Minute
+	maxDeliverBatchSize      = 20
+)
+
+func isWorkerTurnFinishedTrigger(t *Trigger) bool {
+	if t == nil || t.Source != "worker" {
+		return false
+	}
+	if t.From != "" && strings.HasPrefix(t.Text, "worker "+t.From+" finished a turn.") {
+		return true
+	}
+	return strings.HasPrefix(t.Text, "worker ") && strings.Contains(firstLine(t.Text), " finished a turn.")
+}
+
+func routerTriggerPriority(t *Trigger) int {
+	if t == nil {
+		return routerTriggerPrioLow
+	}
+	if t.Source == "chat" {
+		if t.Thread == "" || t.Thread == mainThread {
+			return routerTriggerPrioHumanMain
+		}
+		return routerTriggerPrioHumanOther
+	}
+	if t.Action == "candidate" || t.Source == "timer" || isWorkerTurnFinishedTrigger(t) {
+		return routerTriggerPrioLow
+	}
+	return routerTriggerPrioNormal
+}
+
+// routerBatchForDelivery orders queued router triggers by priority (human chat:main
+// first, then other human chat, then urgent/actionable events such as worker reports,
+// BLOCKED, exits and system notices, and finally low-priority background pings) before
+// applying the batch size cap. When human chat is present, fresh low-priority pings
+// stay queued for the next turn so short human replies never wait behind noisy pings,
+// while aged pings (>= routerLowPrioDeferMaxAge) are promoted after human messages to
+// guarantee zero starvation.
+func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int) []*Trigger {
+	if len(list) == 0 {
+		return nil
+	}
+	hasHuman := len(fromHuman(list)) > 0
+	out := make([]*Trigger, 0, len(list))
+	for _, t := range list {
+		if t == nil {
+			continue
+		}
+		if hasHuman && routerTriggerPriority(t) == routerTriggerPrioLow && (t.At.IsZero() || now.Sub(t.At) < routerLowPrioDeferMaxAge) {
+			continue
+		}
+		out = append(out, t)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, pj := routerTriggerPriority(out[i]), routerTriggerPriority(out[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return out[i].At.Before(out[j].At)
+	})
+	if maxBatch > 0 && len(out) > maxBatch {
+		out = out[:maxBatch]
 	}
 	return out
 }
@@ -1501,11 +1632,19 @@ func formatWorkerDeliverPrompt(target, bin string, list []*Trigger) string {
 	return b.String()
 }
 
-// deliver submits all pending triggers for one session as a single prompt.
+// deliver submits pending triggers for one session as a single prompt.
 func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
-	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
-	if len(list) > 20 {
-		list = list[:20]
+	if target == routerName {
+		list = routerBatchForDelivery(list, time.Now(), maxDeliverBatchSize)
+	} else {
+		list = append([]*Trigger(nil), list...)
+		sort.SliceStable(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
+		if len(list) > maxDeliverBatchSize {
+			list = list[:maxDeliverBatchSize]
+		}
+	}
+	if len(list) == 0 {
+		return
 	}
 	sp.mu.Lock()
 	fresh := target == routerName && sp.routerFresh
@@ -1577,10 +1716,11 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		sp.touchWorkerActivityLocked(target, now, true)
 		sp.cancelWorkerRetryLocked(target)
 		sp.initWorkerRetryMapsLocked()
+		delete(sp.workerBgCheckAt, target)
 		sp.workerPromptAt[target] = now
 		sp.workerTurnAt[target] = now
 		if w := sp.st.Workers[target]; w != nil && !w.Ended {
-			if w.Status == "error" || w.Status == "retrying" {
+			if w.Status == "error" || w.Status == "retrying" || w.Status == "waiting" {
 				w.Status = "idle"
 			}
 			w.LastError = ""
@@ -1667,7 +1807,21 @@ func deathReason(screen string) string {
 	return loose
 }
 
-func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, settledStatus string, turnAt time.Time, errorOnly bool) {
+// workerHasBackgroundWork checks the worker's live terminal status footer for
+// running background tasks, shells, subagents, or timers. Fails open (false) on
+// read errors so genuine completions are never swallowed.
+func (sp *Super) workerHasBackgroundWork(ctx context.Context, w *Worker) bool {
+	if sp == nil || w == nil || w.PaneID == "" || sp.s == nil || sp.s.herdr == nil {
+		return false
+	}
+	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0)
+	if err != nil {
+		return false
+	}
+	return hasBackground(rr.Text)
+}
+
+func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, settledStatus string, turnAt time.Time, errorOnly, fromWaiting bool) {
 	// The human chose to bypass permissions in settings, so a worker's
 	// "trust this folder?" (the folder Collie started it in) isn't theirs to
 	// click. Anything else still goes to them.
@@ -1681,24 +1835,41 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		log.Printf("worker %s: trusted its folder %s", w.Name, w.Cwd)
 		return
 	}
+	if fromWaiting && !blocked && !errorOnly {
+		if sp.workerHasBackgroundWork(ctx, w) {
+			sp.mu.Lock()
+			if !w.Ended && w.Status == "waiting" {
+				sp.initWorkerRetryMapsLocked()
+				sp.workerBgCheckAt[w.Name] = time.Now()
+			}
+			sp.mu.Unlock()
+			return
+		}
+	}
 	summary := sp.lastAssistant(ctx, w)
 	if blocked {
 		choices := sp.choicesText(ctx, w.PaneID)
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
+		delete(sp.workerBgCheckAt, w.Name)
 		sp.ingestLocked("worker", w.Thread, w.Name,
 			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, summary, choices, sp.cliBin(), w.Name), "", "", w.Name)
 		sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
 		return
 	}
 	errInfo := sp.detectWorkerAPIError(ctx, w, summary)
+	hasBg := false
+	if !fromWaiting && errInfo.Message == "" && !errorOnly {
+		hasBg = sp.workerHasBackgroundWork(ctx, w)
+	}
 	now := time.Now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w.Ended {
+	if w.Ended || (fromWaiting && w.Status != "waiting") {
 		return
 	}
 	if sp.workerReportedSinceLocked(w, turnAt, now) {
+		delete(sp.workerBgCheckAt, w.Name)
 		if settledStatus == "" {
 			settledStatus = "done"
 		}
@@ -1711,6 +1882,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		return
 	}
 	if errInfo.Message != "" {
+		delete(sp.workerBgCheckAt, w.Name)
 		// Its agent stopped on a model API error (outage, rate limit, auth,
 		// quota, invalid model...): the turn ended, the work did not.
 		waits := sp.retryWaits()
@@ -1731,7 +1903,23 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	if errorOnly {
 		return
 	}
+	if hasBg {
+		sp.cancelWorkerRetryLocked(w.Name)
+		sp.initWorkerRetryMapsLocked()
+		w.RetryCount = 0
+		w.LastError = ""
+		w.Status = "waiting"
+		w.IdleSince = nil
+		sp.workerBgCheckAt[w.Name] = now
+		sp.changed()
+		log.Printf("worker %s: turn ended with background work active; suppressing mid-turn wake", w.Name)
+		if sp.s != nil {
+			sp.s.onWorkerSettledQuota(w.Kind)
+		}
+		return
+	}
 	sp.cancelWorkerRetryLocked(w.Name)
+	delete(sp.workerBgCheckAt, w.Name)
 	w.RetryCount = 0
 	w.LastError = ""
 	if settledStatus == "" {
@@ -2246,6 +2434,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	sp.cancelWorkerRetryLocked(name)
 	delete(sp.workerTurnAt, name)
 	delete(sp.workerPromptAt, name)
+	delete(sp.workerBgCheckAt, name)
 	sp.st.Workers[name] = w
 	if subscribe {
 		th := sp.threadLocked(thread)
@@ -2464,10 +2653,11 @@ func (sp *Super) Report(name, text string) error {
 	now := time.Now()
 	sp.cancelWorkerRetryLocked(name)
 	delete(sp.workerPromptAt, name)
+	delete(sp.workerBgCheckAt, name)
 	w.LastReport, w.ReportAt = text, now
 	w.LastError = ""
 	w.RetryCount = 0
-	if w.Status == "error" || w.Status == "retrying" {
+	if w.Status == "error" || w.Status == "retrying" || w.Status == "waiting" {
 		w.Status = "done"
 		t := now
 		w.IdleSince = &t

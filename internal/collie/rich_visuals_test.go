@@ -99,6 +99,8 @@ assert.ok(cssSrc.includes(".lb-svg") && cssSrc.includes(".rv-svg-stage.is-light-
 assert.ok(cssSrc.includes("--rv-html-max, 460px") && cssSrc.includes("--rv-html-max: 380px"), "CSS must clamp desktop/mobile HTML card heights");
 assert.ok(cssSrc.includes(".say { display: grid; grid-template-columns: var(--say-av, 26px) minmax(0, 1fr); gap: var(--say-gap, 12px); align-items: start; }") && cssSrc.includes("#v-collie {\n    --say-av: 22px;\n    --say-gap: 8px;\n  }"), "mobile main chat must keep Collie avatar inline beside first line on a compact 22px + 8px rail without stacking avatar above prose");
 assert.ok(cssSrc.includes(".rv-mermaid-stage svg,\n.rv-svg-stage svg {\n  display: block;\n  width: clamp(var(--rv-min-w, 0px), 100%, var(--rv-vb-w, 100%));\n  max-width: none;"), "Mermaid/SVG stages must enforce readable clamp() vector sizing without crushing wide diagrams");
+assert.ok(cssSrc.includes(".rv-svg-stage { contain: layout style; }") && cssSrc.includes(".rv-card.is-scrollable .rv-svg-stage { text-align: left; }") && !/^\.rv-svg-stage\s*\{[^}]*text-align:\s*left/m.test(cssSrc) && !cssSrc.includes(".rv-svg-stage svg,\n.rv-card.is-scrollable .rv-mermaid-stage svg"), "non-scrollable .rv-svg-stage must stay centered via margin:0 auto and only left-align when .is-scrollable");
+assert.ok(cssSrc.includes(".rv-svg-stage svg {\n  width: clamp(var(--rv-min-w, 0px), 100%, var(--rv-max-w, 100%));\n  max-height: min(68dvh, 560px);\n}") && demoCssSrc.includes(".rv-svg-stage svg {\n  width: clamp(var(--rv-min-w, 0px), 100%, var(--rv-max-w, 100%));\n  max-height: min(68dvh, 560px);\n}"), "inline SVG stages must scale fluidly beyond viewBox width with portrait height cap and stay synced in docs/demo/app.css");
 assert.ok(cssSrc.includes(".md-table-card, .md-math-block,\n    .rv-card,"), "entry blur animation must skip .md-table-card and .rv-card to keep crisp edges");
 // Root --collie-* semantic CSS variable aliases (15 tokens shared by inline SVG and html-card)
 for (const v of ["--collie-bg:", "--collie-surface:", "--collie-surface-2:", "--collie-ink:", "--collie-fg:", "--collie-fg-2:", "--collie-muted:", "--collie-line:", "--collie-line-2:", "--collie-accent:", "--collie-ok:", "--collie-attn:", "--collie-danger:", "--collie-font:", "--collie-mono:"]) {
@@ -1094,6 +1096,20 @@ async function testSvgSafeDirectRender() {
   assert.equal(okSvgCard.animBtn.hidden, true, "static SVG keeps motion pause button hidden");
   assert.equal(okSvgCard.card.dataset.rvAnimated, undefined, "static SVG omits data-rv-animated");
   assert.ok(okSvgCard.stage.querySelector("svg"), "sanitized svg element mounted directly via DOM node");
+
+  // Responsive vector sizing: landscape diagram expands past 560px viewBox for wide/iPad columns while portrait diagram caps height
+  const wideColSvgCard = makeSvgCardDom('<svg viewBox="0 0 560 280"><rect width="560" height="280" fill="none" stroke="currentColor"/><text x="20" y="40" font-size="14">Flow</text></svg>', "svg-wide-col");
+  R.renderSvgCard(wideColSvgCard.card);
+  const wideSvgEl = wideColSvgCard.stage.querySelector("svg");
+  assert.equal(wideSvgEl.dataset.rvNatW, "560", "records viewBox natural width");
+  assert.equal(wideSvgEl.dataset.rvMaxW, "1120", "landscape 560x280 SVG unlocks fluid width up to 1120px instead of locking at 560px");
+  assert.ok(String(wideSvgEl.style.width).includes("1120px") && !String(wideSvgEl.style.width).endsWith("560px)"), "inline width must not cap 560x280 SVG at 560px: " + wideSvgEl.style.width);
+
+  const tallSvgCard = makeSvgCardDom('<svg viewBox="0 0 320 640"><rect width="320" height="640" fill="none" stroke="currentColor"/></svg>', "svg-tall-cap");
+  R.renderSvgCard(tallSvgCard.card);
+  const tallSvgEl = tallSvgCard.stage.querySelector("svg");
+  assert.equal(tallSvgEl.dataset.rvMaxW, "280", "portrait 320x640 SVG caps width at 280px (<=560px tall)");
+  assert.equal(tallSvgEl.style.width, "min(100%, 280px)", "portrait SVG uses min(100%, 280px) so it centers cleanly without vertical sprawl");
   R.setRichCardMode(okSvgCard.card, "source");
   assert.equal(okSvgCard.stage.hidden, true);
   assert.equal(okSvgCard.pre.hidden, false);

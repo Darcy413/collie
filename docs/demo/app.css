@@ -11853,7 +11853,8 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
 .rv-card.is-painted-fit .rv-svg-stage {
   overflow-x: hidden;
 }
-.rv-svg-stage { text-align: left; contain: layout style; }
+.rv-svg-stage { contain: layout style; }
+.rv-card.is-scrollable .rv-svg-stage { text-align: left; }
 .rv-svg-stage svg :is(circle, ellipse, rect, polygon, path, g),
 .lb-svg svg :is(circle, ellipse, rect, polygon, path, g) {
   transform-box: fill-box;
@@ -11882,7 +11883,10 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   fill: initial; stroke: initial; stroke-width: initial;
   stroke-linecap: initial; stroke-linejoin: initial;
 }
-.rv-svg-stage svg,
+.rv-svg-stage svg {
+  width: clamp(var(--rv-min-w, 0px), 100%, var(--rv-max-w, 100%));
+  max-height: min(68dvh, 560px);
+}
 .rv-card.is-scrollable .rv-mermaid-stage svg,
 .rv-card.is-scrollable .rv-svg-stage svg {
   margin: 0;
