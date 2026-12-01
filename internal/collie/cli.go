@@ -1425,12 +1425,11 @@ workers; inspect files yourself only when needed to route.
     ` + "`Label | Value | +Delta`" + ` or ` + "`Label | Value`" + `) + step timeline (fenced ` + "`steps`" + `, each line
     ` + "`[x]`/`[~]`/`[!]`/`[ ] Title | Note`" + ` for done/active/error/todo), folding long details
     in ` + "`<details><summary>…</summary>…</details>`" + `.
-  - Risks, comparisons & visuals: use callouts (` + "`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`" + `)
-    for risks/highlights, Markdown tables for multi-dimensional comparisons, plus fenced
-    ` + "`mermaid`" + `, ` + "`svg`" + `, ` + "`html-card`" + ` (auto-themed with ` + "`--collie-*`" + ` CSS variables), KaTeX math,
-    and code blocks; ` + "`--file`" + ` renders inline image galleries, video cards, and file cards.
-  - Keep routine short replies plain text; delegate heavy visualizations or long HTML to a
-    worker via ` + "`--file`" + `.
+  - Risks & comparisons: use callouts (` + "`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`" + `),
+    Markdown tables, KaTeX math, and code blocks; keep routine short replies plain text.
+  - Visuals: for architecture, flows, states, root-cause traces, or trade-offs, prefer one
+    diagram over bullet walls—` + "`mermaid`" + ` (flow/sequence/state), ` + "`svg`" + ` (` + "`--collie-*`" + ` +
+    pure-CSS motion, no scripts) for custom/live diagrams, or ` + "`html-card`" + `; heavy charts/full reports via worker ` + "`--file`" + `.
 
 ## Memory
 Memory lives in ` + "`memory/`" + ` (persisted across session rotations; a nightly "dream"

@@ -30784,8 +30784,8 @@
       }
       return;
     }
-    // Touch/mobile tap on headerless table or code block toggles its floating micro-actions pill; tapping outside dismisses.
-    const floatHost = ev.target?.closest?.(".md-table-card, .md-code");
+    // Touch/mobile tap on headerless table toggles its floating micro-actions; tapping outside dismisses.
+    const floatHost = ev.target?.closest?.(".md-table-card");
     const isTouchLike = typeof matchMedia === "function" && (matchMedia("(hover: none)").matches || matchMedia("(pointer: coarse)").matches);
     if (floatHost && isTouchLike) {
       const sel = typeof window !== "undefined" && typeof window.getSelection === "function" ? String(window.getSelection() || "") : "";
@@ -31175,9 +31175,7 @@
       const svgRaw = item.svgHtml || (item.svgNode ? item.svgNode.outerHTML : "");
       lbCurMeta = { isSvg: true, width: 0, height: 0, size: svgRaw.length };
       updateLbMeta();
-      const svgFile = svgRaw.includes("xmlns=")
-        ? svgRaw
-        : svgRaw.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+      const svgFile = serializeSvgForExport(svgRaw);
       let blobUrl = "";
       try {
         blobUrl = URL.createObjectURL(new Blob([svgFile], { type: "image/svg+xml;charset=utf-8" }));
@@ -39003,6 +39001,8 @@
   const ICON_RV_EXPAND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/></svg>';
   const ICON_RV_DRAWER = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></svg>';
   const ICON_RV_NEWWIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M19 5l-9 9M17 13v4a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/></svg>';
+  const ICON_RV_PAUSE = '<svg class="ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="3.5" height="14" rx="1"/><rect x="14" y="5" width="3.5" height="14" rx="1"/></svg>';
+  const ICON_RV_PLAY = '<svg class="ico-play" viewBox="0 0 24 24" aria-hidden="true" hidden><polygon points="7,5 19,12 7,19" fill="currentColor" stroke="none"/></svg>';
   function richVisualHash(str) {
     const s = String(str || "");
     let h1 = 0x811c9dc5 >>> 0;
@@ -39170,7 +39170,8 @@
     }
     if (fenceTag === "svg" && raw.trim()) {
       const hash = richVisualHash("svg:" + raw);
-      return `<div class="rv-card rv-svg is-pending" data-rv-kind="svg" data-rv-hash="${hash}" data-rv-mode="diagram"><div class="rv-float-acts" role="toolbar" aria-label="${esc(tx("rv.svgOpsAria", "SVG 图表操作"))}"><button type="button" class="rv-ico" data-rv-toggle="source" aria-pressed="false" title="${esc(tx("rv.viewSource", "查看源码"))}" aria-label="${esc(tx("rv.svgSourceAria", "查看 SVG 源码"))}">${ICON_RV_CODE}</button><button type="button" class="rv-ico" data-rv-expand="svg" title="${esc(tx("rv.expandFull", "全屏放大"))}" aria-label="${esc(tx("rv.svgExpandAria", "全屏放大查看 SVG"))}" hidden>${ICON_RV_EXPAND}</button></div><div class="rv-stage rv-svg-stage" role="img" aria-label="${esc(tx("rv.svgChart", "SVG 图表"))}"><div class="rv-mermaid-skeleton" aria-hidden="true"><span>${esc(tx("rv.svgLoading", "渲染 SVG 中…"))}</span></div></div><pre class="rv-source" hidden><code data-lang="html">${highlightCode(raw, "html")}</code></pre></div>`;
+      const pauseLbl = esc(tx("rv.pauseMotion", "暂停动效"));
+      return `<div class="rv-card rv-svg is-pending" data-rv-kind="svg" data-rv-hash="${hash}" data-rv-mode="diagram"><div class="rv-float-acts" role="toolbar" aria-label="${esc(tx("rv.svgOpsAria", "SVG 图表操作"))}"><button type="button" class="rv-ico" data-rv-anim-toggle title="${pauseLbl}" aria-label="${pauseLbl}" hidden>${ICON_RV_PAUSE}${ICON_RV_PLAY}</button><button type="button" class="rv-ico" data-rv-toggle="source" aria-pressed="false" title="${esc(tx("rv.viewSource", "查看源码"))}" aria-label="${esc(tx("rv.svgSourceAria", "查看 SVG 源码"))}">${ICON_RV_CODE}</button><button type="button" class="rv-ico" data-rv-expand="svg" title="${esc(tx("rv.expandFull", "全屏放大"))}" aria-label="${esc(tx("rv.svgExpandAria", "全屏放大查看 SVG"))}" hidden>${ICON_RV_EXPAND}</button></div><div class="rv-stage rv-svg-stage" role="img" aria-label="${esc(tx("rv.svgChart", "SVG 图表"))}"><div class="rv-mermaid-skeleton" aria-hidden="true"><span>${esc(tx("rv.svgLoading", "渲染 SVG 中…"))}</span></div></div><pre class="rv-source" hidden><code data-lang="html">${highlightCode(raw, "html")}</code></pre></div>`;
     }
     const htmlCard = parseHtmlCardInfo(info);
     if (htmlCard && raw.trim()) {
@@ -39249,25 +39250,360 @@
   const MERMAID_CACHE_MAX = 200;
   const svgSanitizedCache = new Map();
   const SVG_CACHE_MAX = 200;
-  const SVG_BLOCKED_TAGS = new Set([
-    "script", "foreignobject", "iframe", "object", "embed", "applet",
-    "base", "meta", "link", "frame", "frameset", "handler", "listener",
-    "form", "input", "button", "textarea", "select", "audio", "video", "canvas",
-  ]);
-  const SVG_SMIL_TAGS = new Set(["animate", "set", "animatemotion", "animatetransform", "animatecolor"]);
-  const SVG_URL_ATTRS = new Set(["href", "xlink:href", "src", "action", "formaction", "poster"]);
-  const SVG_PAINT_URL_ATTRS = new Set(["fill", "stroke", "filter", "clip-path", "mask", "marker-start", "marker-mid", "marker-end", "cursor"]);
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const XLINK_NS = "http://www.w3.org/1999/xlink";
+  const svgSet = (s) => new Set(s.split(" "));
+  const SVG_ALLOWED_TAGS = svgSet(
+    "svg g defs symbol use title desc style path rect circle ellipse line polyline polygon " +
+    "text tspan lineargradient radialgradient stop clippath mask marker pattern " +
+    "filter fegaussianblur fedropshadow feoffset femerge femergenode fecolormatrix feblend fecomposite " +
+    "a animate animatetransform animatemotion"
+  );
+  const SVG_SMIL_TAGS = svgSet("animate animatetransform animatemotion");
+  const SVG_SMIL_SAFE_ATTRS = svgSet("opacity fill-opacity stroke-opacity stroke-dashoffset transform");
+  const SVG_HREF_TAGS = svgSet("a use lineargradient radialgradient pattern filter");
+  const SVG_PAINT_URL_ATTRS = svgSet("fill stroke filter clip-path mask marker-start marker-mid marker-end");
+  const SVG_ALLOWED_ATTRS = svgSet(
+    "id class style lang role tabindex focusable data-svg-scope xmlns xmlns:xlink version baseprofile xml:space " +
+    "aria-label aria-labelledby aria-describedby aria-hidden viewbox preserveaspectratio " +
+    "x y x1 y1 x2 y2 cx cy r rx ry width height d points pathlength dx dy rotate textlength lengthadjust " +
+    "fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin " +
+    "stroke-dasharray stroke-dashoffset stroke-miterlimit opacity color visibility display overflow " +
+    "paint-order vector-effect shape-rendering text-rendering color-interpolation color-interpolation-filters " +
+    "mix-blend-mode isolation font-family font-size font-weight font-style font-variant font-stretch " +
+    "letter-spacing word-spacing text-anchor dominant-baseline alignment-baseline baseline-shift " +
+    "text-decoration direction unicode-bidi writing-mode transform transform-origin transform-box " +
+    "clip-path clip-rule clippathunits mask maskunits maskcontentunits marker-start marker-mid marker-end " +
+    "markerwidth markerheight markerunits refx refy orient gradientunits gradienttransform spreadmethod " +
+    "fx fy fr offset stop-color stop-opacity patternunits patterncontentunits patterntransform " +
+    "filter filterunits primitiveunits in in2 result stddeviation edgemode flood-color flood-opacity " +
+    "mode operator k1 k2 k3 k4 values type slope intercept href xlink:href"
+  );
+  const SVG_SMIL_ONLY_ATTRS = svgSet(
+    "attributename attributetype from to by values dur begin end repeatcount repeatdur " +
+    "calcmode keytimes keysplines keypoints additive accumulate path restart min max"
+  );
+  const SVG_STYLE_PROPS = svgSet(
+    "fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin " +
+    "stroke-dasharray stroke-dashoffset stroke-miterlimit opacity color visibility display paint-order " +
+    "font font-family font-size font-weight font-style font-variant text-anchor dominant-baseline " +
+    "alignment-baseline letter-spacing word-spacing transform transform-box transform-origin translate " +
+    "scale rotate vector-effect clip-path clip-rule mask filter marker-start marker-mid marker-end " +
+    "rx ry stop-color stop-opacity mix-blend-mode animation animation-name animation-duration " +
+    "animation-timing-function animation-delay animation-iteration-count animation-direction " +
+    "animation-fill-mode animation-play-state transition transition-property transition-duration " +
+    "transition-timing-function transition-delay"
+  );
+  const SVG_KEYFRAME_PROPS = svgSet("opacity transform translate scale rotate stroke-dashoffset stroke-opacity fill-opacity clip-path");
+  const SVG_ANIM_KEYWORDS = svgSet(
+    "none normal reverse alternate alternate-reverse forwards backwards both running paused infinite " +
+    "linear ease ease-in ease-out ease-in-out step-start step-end inherit initial unset revert"
+  );
+  const SVG_SAFE_PSEUDOS = svgSet("hover focus focus-visible first-child last-child only-child first-of-type last-of-type");
+  const COLLIE_FONT_SANS = '-apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Hiragino Sans GB","Segoe UI",sans-serif';
+  const COLLIE_FONT_MONO = '"JetBrains Mono","SF Mono",ui-monospace,"MesloLGS NF","Symbols Nerd Font Mono",Menlo,Consolas,monospace';
+  const COLLIE_EXPORT_VARS = [
+    ["--collie-bg", "#ffffff", "#111113"],
+    ["--collie-surface", "#f7f7f6", "#151518"],
+    ["--collie-surface-2", "#efefed", "#1b1b1f"],
+    ["--collie-ink", "#111111", "#ededeb"],
+    ["--collie-fg", "#111111", "#ededeb"],
+    ["--collie-fg-2", "#55554f", "#a8a8a3"],
+    ["--collie-muted", "#8e8e88", "#858580"],
+    ["--collie-line", "#e9e9e6", "#26262b"],
+    ["--collie-line-2", "#dcdcd8", "#34343b"],
+    ["--collie-accent", "#111111", "#dcdcd9"],
+    ["--collie-ok", "#15803d", "#58c285"],
+    ["--collie-attn", "#b45309", "#dfa057"],
+    ["--collie-danger", "#b42318", "#e38c85"],
+    ["--collie-font", COLLIE_FONT_SANS, COLLIE_FONT_SANS],
+    ["--collie-mono", COLLIE_FONT_MONO, COLLIE_FONT_MONO],
+  ];
   function isUnsafeProtocol(raw) {
     const norm = String(raw || "").replace(/[\u0000-\u0020]+/g, "").toLowerCase();
     return /^(?:javascript|vbscript|data|file):/i.test(norm);
   }
-  function sanitizeSvgCssText(css) {
-    return String(css || "")
-      .replace(/@import\b[^;]*;?/gi, "")
-      .replace(/expression\s*\([^)]*\)/gi, "")
-      .replace(/(?:javascript|vbscript)\s*:/gi, "")
-      .replace(/(?:behavior|-moz-binding)\s*:[^;"]*;?/gi, "")
-      .replace(/url\s*\(\s*(['"]?)(?!#)[^)]*\1\s*\)/gi, "none");
+  function scopeSvgId(rawId, scopeId) {
+    const clean = String(rawId || "").trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_.:-]*$/.test(clean)) return "";
+    return clean.startsWith(scopeId + "_") ? clean : `${scopeId}_${clean}`;
+  }
+  function normalizeSvgCss(raw) {
+    let s = String(raw || "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n").replace(/\\\n/g, "");
+    const stripComments = (str) => str.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
+    const decodeEscapes = (str) => str
+      .replace(/\\([0-9a-fA-F]{1,6})[ \t\n\f]?/g, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return "";
+        try { return String.fromCodePoint(cp); } catch { return ""; }
+      })
+      .replace(/\\([^\n\f0-9a-fA-F])/g, "$1");
+    return stripComments(decodeEscapes(stripComments(s)));
+  }
+  function parseCssBlocks(css) {
+    const blocks = [];
+    const s = String(css || "");
+    const n = s.length;
+    let i = 0;
+    while (i < n) {
+      while (i < n && /[\s;]/.test(s[i])) i++;
+      if (i >= n) break;
+      const start = i;
+      let q = "";
+      while (i < n) {
+        const ch = s[i];
+        if (q) { if (ch === q) q = ""; i++; continue; }
+        if (ch === '"' || ch === "'") { q = ch; i++; continue; }
+        if (ch === "{" || ch === ";") break;
+        i++;
+      }
+      if (i >= n) break;
+      const prelude = s.slice(start, i).trim();
+      if (s[i] === ";") { i++; continue; }
+      i++; // consume '{'
+      const bodyStart = i;
+      let depth = 1;
+      q = "";
+      while (i < n && depth > 0) {
+        const ch = s[i];
+        if (q) { if (ch === q) q = ""; i++; continue; }
+        if (ch === '"' || ch === "'") { q = ch; i++; continue; }
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+        if (depth > 0) i++;
+      }
+      if (depth !== 0) break;
+      blocks.push({ prelude, body: s.slice(bodyStart, i) });
+      i++; // consume '}'
+    }
+    return blocks;
+  }
+  function splitCssTopLevel(str, sep) {
+    const parts = [];
+    let start = 0, depth = 0, q = "";
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (q) { if (ch === q) q = ""; continue; }
+      if (ch === '"' || ch === "'") { q = ch; continue; }
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      else if (ch === sep && depth === 0) {
+        parts.push(str.slice(start, i));
+        start = i + 1;
+      }
+    }
+    parts.push(str.slice(start));
+    return parts;
+  }
+  function sanitizeSvgUrlRefs(val, scopeId) {
+    const s = String(val || "");
+    if (!/\burl\s*\(/i.test(s)) return s;
+    let out = "", pos = 0;
+    const re = /\burl\s*\(/gi;
+    let m;
+    while ((m = re.exec(s))) {
+      out += s.slice(pos, m.index);
+      const openEnd = m.index + m[0].length;
+      const closeIdx = s.indexOf(")", openEnd);
+      if (closeIdx < 0) return null;
+      const inner = s.slice(openEnd, closeIdx).trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+      if (!inner.startsWith("#")) return null;
+      const scoped = scopeSvgId(inner.slice(1), scopeId);
+      if (!scoped) return null;
+      out += `url(#${scoped})`;
+      pos = closeIdx + 1;
+      re.lastIndex = pos;
+    }
+    out += s.slice(pos);
+    return out;
+  }
+  function sanitizeSvgAnimValue(prop, val, keyframeMap, state) {
+    const items = splitCssTopLevel(val, ",").map((x) => x.trim()).filter(Boolean);
+    if (!items.length) return null;
+    const outItems = [];
+    for (const item of items) {
+      if (prop === "animation-name") {
+        if (item.toLowerCase() === "none") { outItems.push("none"); continue; }
+        const mapped = keyframeMap.get(item);
+        if (!mapped) return null;
+        state.hasMotion = true;
+        outItems.push(mapped);
+        continue;
+      }
+      // Split animation shorthand preserving function calls like cubic-bezier(...)
+      const toks = item.match(/[A-Za-z_-][A-Za-z0-9_-]*\([^()]*\)|[^\s]+/g) || [];
+      if (!toks.length) return null;
+      const outToks = [];
+      for (const tok of toks) {
+        const low = tok.toLowerCase();
+        if (/^(?:cubic-bezier\(\s*[0-9.,\s+-]+\)|steps\(\s*\d+(?:\s*,\s*(?:jump-start|jump-end|jump-none|jump-both|start|end))?\s*\)|linear\(\s*[0-9.,%\s+-]+\))$/i.test(tok) || /^[+-]?(?:\d+\.?\d*|\.\d+)(?:m?s)?$/i.test(tok) || SVG_ANIM_KEYWORDS.has(low)) {
+          outToks.push(tok);
+        } else if (keyframeMap.has(tok)) {
+          state.hasMotion = true;
+          outToks.push(keyframeMap.get(tok));
+        } else {
+          return null;
+        }
+      }
+      outItems.push(outToks.join(" "));
+    }
+    return outItems.join(",");
+  }
+  function sanitizeSvgDeclarations(rawDecls, scopeId, keyframeMap, isKeyframe, state) {
+    const allowed = isKeyframe ? SVG_KEYFRAME_PROPS : SVG_STYLE_PROPS;
+    const out = [];
+    for (const part of splitCssTopLevel(String(rawDecls || ""), ";")) {
+      const idx = part.indexOf(":");
+      if (idx <= 0) continue;
+      const prop = part.slice(0, idx).trim().toLowerCase();
+      if (!allowed.has(prop)) continue;
+      let val = part.slice(idx + 1).trim().replace(/\s*!important\s*$/i, "").trim();
+      if (!val) continue;
+      if (/(?:https?|javascript|vbscript|data|file)\s*:|expression\s*\(|(?:behavior|-moz-binding)\b|(?:image-set|cross-fade|element)\s*\(|@import|[{};<>]/i.test(val)) continue;
+      const urlChecked = sanitizeSvgUrlRefs(val, scopeId);
+      if (urlChecked === null) continue;
+      val = urlChecked;
+      if (!isKeyframe && (prop === "animation" || prop === "animation-name")) {
+        const animChecked = sanitizeSvgAnimValue(prop, val, keyframeMap, state);
+        if (!animChecked) continue;
+        val = animChecked;
+      }
+      out.push(`${prop}:${val}`);
+    }
+    return out.join(";");
+  }
+  function sanitizeSvgSelectorList(rawPrelude, scopeId) {
+    const out = [];
+    for (const rawSel of String(rawPrelude || "").split(",")) {
+      let sel = rawSel.trim().replace(/\s+/g, " ");
+      if (!sel) continue;
+      if (/[\[\]{};@\\"'<>]|::/.test(sel)) continue;
+      if (!/^[A-Za-z0-9_\s.*#>:+~()-]+$/.test(sel)) continue;
+      if (/(?:^|[\s>+~])(?:html|body|head|script|style)(?=$|[\s>+~.:#])/i.test(sel)) continue;
+      let badPseudo = false;
+      for (const pm of sel.matchAll(/:([A-Za-z-]+)(\([^)]*\))?/g)) {
+        const pn = pm[1].toLowerCase();
+        if (SVG_SAFE_PSEUDOS.has(pn) && !pm[2]) continue;
+        if ((pn === "nth-child" || pn === "nth-of-type") && pm[2] && /^\(\s*(?:odd|even|[+-]?\d*n(?:\s*[+-]\s*\d+)?|[+-]?\d+)\s*\)$/i.test(pm[2])) continue;
+        badPseudo = true;
+        break;
+      }
+      if (badPseudo) continue;
+      sel = sel.replace(/#([A-Za-z_][A-Za-z0-9_.:-]*)/g, (_, id) => {
+        const scoped = scopeSvgId(id, scopeId);
+        return scoped ? `#${scoped}` : `#${id}`;
+      });
+      if (/^svg(?=$|[\s>+~.:#])/i.test(sel)) {
+        sel = `svg[data-svg-scope="${scopeId}"]` + sel.slice(3);
+      } else {
+        sel = `[data-svg-scope="${scopeId}"] ${sel}`;
+      }
+      out.push(sel);
+    }
+    return out.join(",");
+  }
+  function sanitizeSvgMediaQuery(prelude) {
+    const rest = prelude.replace(/^@media\s+/i, "").trim();
+    const clauses = rest.split(/\s+and\s+/i).map((c) => c.trim()).filter(Boolean);
+    if (!clauses.length || clauses.length > 2) return "";
+    const clean = [];
+    for (const c of clauses) {
+      const m = c.match(/^\(\s*(prefers-reduced-motion\s*:\s*(?:reduce|no-preference)|prefers-color-scheme\s*:\s*(?:dark|light))\s*\)$/i);
+      if (!m) return "";
+      clean.push(`(${m[1].toLowerCase().replace(/\s*:\s*/, ":")})`);
+    }
+    return `@media ${clean.join(" and ")}`;
+  }
+  function collectKeyframesFromCss(css, scopeId, keyframeMap, depth = 0) {
+    for (const { prelude, body } of parseCssBlocks(css)) {
+      const km = prelude.match(/^@(?:-(?:webkit)-)?keyframes\s+([A-Za-z_][A-Za-z0-9_-]*)$/i);
+      if (km) {
+        const name = km[1];
+        if (!SVG_ANIM_KEYWORDS.has(name.toLowerCase())) {
+          keyframeMap.set(name, `${scopeId}_${name}`);
+        }
+      } else if (depth < 1 && /^@media\b/i.test(prelude) && sanitizeSvgMediaQuery(prelude)) {
+        collectKeyframesFromCss(body, scopeId, keyframeMap, depth + 1);
+      }
+    }
+  }
+  function sanitizeSvgStyleSheet(rawCss, scopeId, keyframeMap, state, depth = 0) {
+    const css = depth === 0 ? normalizeSvgCss(rawCss) : rawCss;
+    const out = [];
+    for (const { prelude, body } of parseCssBlocks(css)) {
+      if (!prelude) continue;
+      if (prelude.startsWith("@")) {
+        const km = prelude.match(/^@(?:-(?:webkit)-)?keyframes\s+([A-Za-z_][A-Za-z0-9_-]*)$/i);
+        if (km) {
+          const scopedName = keyframeMap.get(km[1]);
+          if (!scopedName) continue;
+          const steps = [];
+          for (const step of parseCssBlocks(body)) {
+            const sel = step.prelude.trim().replace(/\s+/g, " ");
+            if (!/^(?:from|to|\d{1,3}(?:\.\d+)?%)(?:\s*,\s*(?:from|to|\d{1,3}(?:\.\d+)?%))*$/i.test(sel)) continue;
+            const decls = sanitizeSvgDeclarations(step.body, scopeId, keyframeMap, true, state);
+            if (decls) steps.push(`${sel}{${decls}}`);
+          }
+          if (steps.length) {
+            state.hasMotion = true;
+            out.push(`@keyframes ${scopedName}{${steps.join("")}}`);
+          }
+          continue;
+        }
+        if (depth < 1 && /^@media\b/i.test(prelude)) {
+          const mq = sanitizeSvgMediaQuery(prelude);
+          if (!mq) continue;
+          const inner = sanitizeSvgStyleSheet(body, scopeId, keyframeMap, state, depth + 1);
+          if (inner) out.push(`${mq}{${inner}}`);
+        }
+        continue;
+      }
+      const sel = sanitizeSvgSelectorList(prelude, scopeId);
+      if (!sel) continue;
+      const decls = sanitizeSvgDeclarations(body, scopeId, keyframeMap, false, state);
+      if (decls) out.push(`${sel}{${decls}}`);
+    }
+    return out.join("\n");
+  }
+  function sanitizeSvgCssText(css, scopeId = "s_inline") {
+    const norm = normalizeSvgCss(css);
+    const keyframeMap = new Map();
+    const state = { hasMotion: false };
+    if (norm.includes("{")) {
+      collectKeyframesFromCss(norm, scopeId, keyframeMap);
+      return sanitizeSvgStyleSheet(norm, scopeId, keyframeMap, state, 0);
+    }
+    return sanitizeSvgDeclarations(norm, scopeId, keyframeMap, false, state);
+  }
+  function serializeSvgForExport(svgRaw) {
+    let out = String(svgRaw || "");
+    if (!out.includes("xmlns=")) {
+      out = out.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    if (!/--collie-/i.test(out)) return out;
+    const isDark = currentVisualTheme() === "dark";
+    let cs = null;
+    try {
+      if (typeof getComputedStyle === "function" && document?.documentElement) {
+        cs = getComputedStyle(document.documentElement);
+      }
+    } catch {}
+    const decls = [];
+    for (const [k, lightDef, darkDef] of COLLIE_EXPORT_VARS) {
+      const live = cs?.getPropertyValue?.(k)?.trim() || "";
+      const val = (live || (isDark ? darkDef : lightDef)).replace(/"/g, "'");
+      decls.push(`${k}:${val}`);
+    }
+    const varsStyle = decls.join(";");
+    return out.replace(/<svg\b([^>]*)>/i, (m, attrs) => {
+      if (/\bstyle\s*=\s*"([^"]*)"/i.test(attrs)) {
+        return `<svg${attrs.replace(/\bstyle\s*=\s*"([^"]*)"/i, (_, existing) => `style="${varsStyle};${existing}"`)}>`;
+      }
+      if (/\bstyle\s*=\s*'([^']*)'/i.test(attrs)) {
+        return `<svg${attrs.replace(/\bstyle\s*=\s*'([^']*)'/i, (_, existing) => `style="${varsStyle};${existing.replace(/"/g, "'")}"`)}>`;
+      }
+      return `<svg${attrs} style="${varsStyle}">`;
+    });
   }
   function svgNeedsLightCanvas(svgEl) {
     const raw = svgEl?.outerHTML || "";
@@ -39306,77 +39642,149 @@
     if (doc.getElementsByTagNameNS?.("*", "parsererror")?.length) return null;
     const root = doc.documentElement;
     if ((root.localName || root.tagName || "").toLowerCase() !== "svg") return null;
+    if (root.namespaceURI !== undefined && root.namespaceURI !== SVG_NS) return null;
 
-    const cleanNode = (node) => {
-      const children = [...(node.childNodes || [])];
-      for (const ch of children) {
-        if (ch.nodeType === 8) { ch.remove?.(); continue; } // drop comments
+    const scopeId = "s_" + richVisualHash(src).slice(0, 8);
+    const keyframeMap = new Map();
+    const state = { hasMotion: false, hasSmil: false };
+    const isSvgNamespaceNode = (el) => {
+      if (el.namespaceURI !== undefined && el.namespaceURI !== SVG_NS) return false;
+      const xmlnsAttr = el.getAttribute?.("xmlns");
+      if (xmlnsAttr && xmlnsAttr.trim() !== SVG_NS) return false;
+      if (el.namespaceURI === undefined && String(el.tagName || "").includes(":")) return false;
+      return true;
+    };
+
+    // Pass 1: collect @keyframes names from allowed SVG <style> elements (never inside disallowed/foreign subtrees)
+    const collectStyles = (node) => {
+      for (const ch of [...(node.childNodes || [])]) {
         if (ch.nodeType !== 1) continue;
         const tag = (ch.localName || ch.tagName || "").toLowerCase();
-        if (SVG_BLOCKED_TAGS.has(tag)) {
+        if (!isSvgNamespaceNode(ch) || !SVG_ALLOWED_TAGS.has(tag)) continue;
+        if (tag === "style") {
+          collectKeyframesFromCss(normalizeSvgCss(ch.textContent || ""), scopeId, keyframeMap);
+        } else {
+          collectStyles(ch);
+        }
+      }
+    };
+    collectStyles(root);
+
+    const sanitizeAttrs = (el, tag, isRoot) => {
+      const isSmil = SVG_SMIL_TAGS.has(tag);
+      for (const attr of [...(el.attributes || [])]) {
+        const name = String(attr.name || "");
+        const low = name.toLowerCase();
+        const val = String(attr.value || "");
+        if (/^on/i.test(low)) { el.removeAttribute(name); continue; }
+        if (low === "xmlns") {
+          if (val.trim() !== SVG_NS) el.removeAttribute(name);
+          continue;
+        }
+        if (low === "xmlns:xlink") {
+          if (val.trim() !== XLINK_NS) el.removeAttribute(name);
+          continue;
+        }
+        if (low.startsWith("xmlns:")) { el.removeAttribute(name); continue; }
+        if (!SVG_ALLOWED_ATTRS.has(low) && !(isSmil && SVG_SMIL_ONLY_ATTRS.has(low))) {
+          el.removeAttribute(name);
+          continue;
+        }
+        if (low === "id") {
+          const scoped = scopeSvgId(val, scopeId);
+          if (scoped) el.setAttribute(name, scoped);
+          else el.removeAttribute(name);
+          continue;
+        }
+        if (low === "aria-labelledby" || low === "aria-describedby") {
+          const ids = val.trim().split(/\s+/).map((id) => scopeSvgId(id, scopeId)).filter(Boolean);
+          if (ids.length) el.setAttribute(name, ids.join(" "));
+          else el.removeAttribute(name);
+          continue;
+        }
+        if (low === "href" || low === "xlink:href") {
+          const trimmed = val.trim();
+          if (isRoot || !SVG_HREF_TAGS.has(tag) || isUnsafeProtocol(trimmed)) {
+            el.removeAttribute(name);
+            continue;
+          }
+          if (trimmed.startsWith("#")) {
+            const scoped = scopeSvgId(trimmed.slice(1), scopeId);
+            if (scoped) el.setAttribute(name, "#" + scoped);
+            else el.removeAttribute(name);
+            continue;
+          }
+          if (tag === "a" && /^https?:\/\//i.test(trimmed)) {
+            el.setAttribute("target", "_blank");
+            el.setAttribute("rel", "noopener noreferrer");
+            continue;
+          }
+          el.removeAttribute(name);
+          continue;
+        }
+        if (low === "style") {
+          const cleanedStyle = sanitizeSvgDeclarations(normalizeSvgCss(val), scopeId, keyframeMap, false, state);
+          if (cleanedStyle) el.setAttribute(name, cleanedStyle);
+          else el.removeAttribute(name);
+          continue;
+        }
+        if (SVG_PAINT_URL_ATTRS.has(low)) {
+          const normVal = normalizeSvgCss(val).trim();
+          if (isUnsafeProtocol(normVal) || /(?:https?|javascript|vbscript|data|file)\s*:/i.test(normVal)) {
+            el.removeAttribute(name);
+            continue;
+          }
+          const rewritten = sanitizeSvgUrlRefs(normVal, scopeId);
+          if (rewritten === null) el.removeAttribute(name);
+          else if (rewritten !== val) el.setAttribute(name, rewritten);
+          continue;
+        }
+        if (isUnsafeProtocol(val) || /(?:javascript|vbscript|data)\s*:/i.test(val.replace(/[\u0000-\u0020]+/g, ""))) {
+          el.removeAttribute(name);
+        }
+      }
+    };
+
+    const cleanNode = (node) => {
+      for (const ch of [...(node.childNodes || [])]) {
+        if (ch.nodeType === 8) { ch.remove?.(); continue; }
+        if (ch.nodeType !== 1) continue;
+        const tag = (ch.localName || ch.tagName || "").toLowerCase();
+        if (!isSvgNamespaceNode(ch) || !SVG_ALLOWED_TAGS.has(tag)) {
           ch.remove?.();
           continue;
         }
         if (SVG_SMIL_TAGS.has(tag)) {
-          const targetAttr = (ch.getAttribute?.("attributeName") || "").trim();
-          const vals = [ch.getAttribute?.("to"), ch.getAttribute?.("from"), ch.getAttribute?.("values"), ch.getAttribute?.("by")].join(" ");
-          if (/^(?:on|href$|xlink:href$|src$|action$|formaction$|style$)/i.test(targetAttr) || /(?:javascript|vbscript|data)\s*:/i.test(vals.replace(/[\u0000-\u0020]+/g, ""))) {
+          const targetAttr = (ch.getAttribute?.("attributeName") || "").trim().toLowerCase();
+          const triggers = [ch.getAttribute?.("begin"), ch.getAttribute?.("end")].join(" ");
+          const vals = [ch.getAttribute?.("to"), ch.getAttribute?.("from"), ch.getAttribute?.("values"), ch.getAttribute?.("by"), ch.getAttribute?.("path")].join(" ");
+          const attrOk = tag === "animatemotion"
+            ? (!targetAttr || SVG_SMIL_SAFE_ATTRS.has(targetAttr))
+            : SVG_SMIL_SAFE_ATTRS.has(targetAttr);
+          const triggerBad = /accesskey\s*\(|(?:javascript|vbscript|data|http|https|file)\s*:/i.test(triggers.replace(/[\u0000-\u0020]+/g, ""));
+          const valBad = /(?:javascript|vbscript|data|http|https|file)\s*:|url\s*\(/i.test(vals.replace(/[\u0000-\u0020]+/g, ""));
+          if (!attrOk || triggerBad || valBad) {
             ch.remove?.();
             continue;
           }
+          state.hasMotion = true;
+          state.hasSmil = true;
         }
-        for (const attr of [...(ch.attributes || [])]) {
-          const name = String(attr.name || "");
-          const low = name.toLowerCase();
-          const val = String(attr.value || "");
-          if (/^on/i.test(low) || low === "srcdoc" || low === "formaction" || low === "action") {
-            ch.removeAttribute(name);
-            continue;
-          }
-          if (SVG_URL_ATTRS.has(low) || low.endsWith(":href")) {
-            const trimmed = val.trim();
-            const safeFrag = trimmed.startsWith("#");
-            const safeHttp = tag === "a" && /^https?:\/\//i.test(trimmed);
-            if (isUnsafeProtocol(trimmed) || (!safeFrag && !safeHttp)) {
-              ch.removeAttribute(name);
-              continue;
-            }
-            if (tag === "a" && safeHttp) {
-              ch.setAttribute("target", "_blank");
-              ch.setAttribute("rel", "noopener noreferrer");
-            }
-          } else if (low === "style") {
-            const cleanedStyle = sanitizeSvgCssText(val).trim();
-            if (cleanedStyle) ch.setAttribute(name, cleanedStyle);
-            else ch.removeAttribute(name);
-          } else if (SVG_PAINT_URL_ATTRS.has(low)) {
-            if (/url\s*\(/i.test(val) && !/^\s*url\s*\(\s*['"]?#[A-Za-z0-9_.:-]+\s*['"]?\s*\)\s*$/i.test(val)) {
-              ch.removeAttribute(name);
-            }
-          }
-        }
+        sanitizeAttrs(ch, tag, false);
         if (tag === "style") {
-          ch.textContent = sanitizeSvgCssText(ch.textContent || "");
+          const cleanedCss = sanitizeSvgStyleSheet(ch.textContent || "", scopeId, keyframeMap, state, 0);
+          if (cleanedCss) ch.textContent = cleanedCss;
+          else ch.remove?.();
         } else {
           cleanNode(ch);
         }
       }
     };
-    // Sanitize root <svg> attributes first
-    for (const attr of [...(root.attributes || [])]) {
-      const name = String(attr.name || "");
-      const low = name.toLowerCase();
-      const val = String(attr.value || "");
-      if (/^on/i.test(low) || low === "srcdoc" || low === "formaction" || low === "action" || SVG_URL_ATTRS.has(low) || low.endsWith(":href")) {
-        root.removeAttribute(name);
-      } else if (low === "style") {
-        const cleanedStyle = sanitizeSvgCssText(val).trim();
-        if (cleanedStyle) root.setAttribute(name, cleanedStyle);
-        else root.removeAttribute(name);
-      }
-    }
+
+    sanitizeAttrs(root, "svg", true);
     cleanNode(root);
-    if (!root.getAttribute("xmlns")) root.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    root.setAttribute("xmlns", SVG_NS);
+    root.setAttribute("data-svg-scope", scopeId);
     if (!root.getAttribute("viewBox")) {
       const rw = parseFloat(root.getAttribute("width") || "");
       const rh = parseFloat(root.getAttribute("height") || "");
@@ -39385,7 +39793,7 @@
       }
     }
     root.removeAttribute("height");
-    return { node: root, lightCanvas: svgNeedsLightCanvas(root) };
+    return { node: root, lightCanvas: svgNeedsLightCanvas(root), animated: state.hasMotion, hasSmil: state.hasSmil, scopeId };
   }
   function extractSvgMinFontSize(svgEl) {
     if (!svgEl || typeof svgEl.querySelectorAll !== "function") return 0;
@@ -39549,6 +39957,67 @@
     }
     scheduleRichStageSync(card);
   }
+  const rvMotionObservers = typeof WeakMap === "function" ? new WeakMap() : null;
+  let rvDefaultMotionObserver = null;
+  let rvReducedMotionMQ = null;
+  try {
+    rvReducedMotionMQ = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  } catch {}
+  function syncSvgAnimState(card) {
+    if (!card || card.dataset?.rvAnimated !== "1") return;
+    const userPaused = !!card.classList?.contains("is-anim-paused");
+    const offscreen = !!card.classList?.contains("is-offscreen");
+    const reduced = prefersReducedMotion();
+    const btn = card.querySelector?.("[data-rv-anim-toggle]");
+    if (btn) {
+      const icoPause = btn.querySelector?.(".ico-pause");
+      const icoPlay = btn.querySelector?.(".ico-play");
+      if (icoPause) icoPause.hidden = userPaused;
+      if (icoPlay) icoPlay.hidden = !userPaused;
+      const lbl = userPaused ? tx("rv.playMotion", "播放动效") : tx("rv.pauseMotion", "暂停动效");
+      btn.title = lbl;
+      btn.setAttribute("aria-label", lbl);
+    }
+    const svg = card.querySelector?.(".rv-svg-stage svg");
+    if (svg) {
+      try {
+        if (userPaused || offscreen || reduced) svg.pauseAnimations?.();
+        else svg.unpauseAnimations?.();
+      } catch {}
+    }
+  }
+  function getSvgMotionObserver(card) {
+    if (typeof IntersectionObserver !== "function") return null;
+    const scroller = card?.closest?.(".viewer, #td-body, #fv-body, #rv-scroller, .mem-scroll, #v-memory") || null;
+    const onEntries = (entries, io) => {
+      for (const entry of entries) {
+        const el = entry.target;
+        if (el.isConnected === false) { io.unobserve(el); continue; }
+        el.classList?.toggle("is-offscreen", !entry.isIntersecting);
+        syncSvgAnimState(el);
+      }
+    };
+    if (scroller && rvMotionObservers) {
+      let obs = rvMotionObservers.get(scroller);
+      if (!obs) {
+        obs = new IntersectionObserver(onEntries, { root: scroller, rootMargin: "360px 0px" });
+        rvMotionObservers.set(scroller, obs);
+      }
+      return obs;
+    }
+    if (!rvDefaultMotionObserver) {
+      rvDefaultMotionObserver = new IntersectionObserver(onEntries, { rootMargin: "360px 0px" });
+    }
+    return rvDefaultMotionObserver;
+  }
+  function observeAnimatedSvg(card) {
+    if (!card || card.dataset?.rvAnimated !== "1" || card.dataset.rvMotionWatched === "1") return;
+    card.dataset.rvMotionWatched = "1";
+    const obs = getSvgMotionObserver(card);
+    if (obs) {
+      try { obs.observe(card); } catch {}
+    }
+  }
   function applySanitizedSvg(card, entry, hash) {
     const stage = card.querySelector?.(".rv-svg-stage");
     if (!stage || !entry?.node) return;
@@ -39561,8 +40030,13 @@
     stage.classList.toggle("is-light-canvas", !!entry.lightCanvas);
     card.dataset.rvRendered = `svg:${hash}`;
     card.dataset.rvLightCanvas = entry.lightCanvas ? "1" : "0";
+    const animated = !!entry.animated;
+    if (animated) card.dataset.rvAnimated = "1";
+    else delete card.dataset.rvAnimated;
     card.classList.remove("is-pending", "is-fallback");
     card.classList.add("is-ready");
+    const animBtn = card.querySelector?.("[data-rv-anim-toggle]");
+    if (animBtn) animBtn.hidden = !animated;
     const expandBtn = card.querySelector?.('[data-rv-expand="svg"]');
     if (expandBtn) expandBtn.hidden = false;
     const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
@@ -39571,6 +40045,10 @@
     stage.hidden = showSource;
     const srcEl = card.querySelector?.(".rv-source");
     if (srcEl) srcEl.hidden = !showSource;
+    if (animated) {
+      syncSvgAnimState(card);
+      observeAnimatedSvg(card);
+    }
     bindRichStageScroll(card, stage);
   }
   function fallbackSvgCard(card) {
@@ -39645,10 +40123,13 @@
   function mermaidConfig(isDark) {
     const sans = '-apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif';
     const bgCol = isDark ? "#111113" : "#ffffff";
-    const inkCol = isDark ? "#ececea" : "#18181b";
-    const edgeInk = isDark ? "#a1a1aa" : "#6b6b66";
-    const strokeCol = isDark ? "#28282f" : "#e2e2de";
-    const linkCol = isDark ? "#666670" : "#8e8e88";
+    const inkCol = isDark ? "#ededeb" : "#111111";
+    const edgeInk = isDark ? "#9e9e98" : "#63635d";
+    const nodeStroke = isDark ? "#363640" : "#cecec8";
+    const clusterStroke = isDark ? "#2c2c34" : "#dcdcd8";
+    const linkCol = isDark ? "#747480" : "#787872";
+    const arrowCol = isDark ? "#9c9ca8" : "#3f3f3a";
+    const actorLineCol = isDark ? "#2c2c34" : "#dcdcd6";
     return {
       startOnLoad: false,
       securityLevel: "strict",
@@ -39663,100 +40144,102 @@
         background: "#111113",
         fontFamily: sans,
         fontSize: "14px",
-        primaryColor: "#16161a",
-        primaryTextColor: "#ececea",
-        primaryBorderColor: "#28282f",
-        secondaryColor: "#1b1b20",
-        secondaryTextColor: "#ececea",
-        secondaryBorderColor: "#2f2f37",
-        tertiaryColor: "#141417",
-        tertiaryTextColor: "#ececea",
-        tertiaryBorderColor: "#24242a",
-        lineColor: "#666670",
-        textColor: "#ececea",
-        mainBkg: "#16161a",
-        nodeBorder: "#28282f",
-        clusterBkg: "#141417",
-        clusterBorder: "#24242a",
-        defaultLinkColor: "#666670",
-        titleColor: "#ececea",
+        primaryColor: "#1c1c21",
+        primaryTextColor: "#ededeb",
+        primaryBorderColor: "#363640",
+        secondaryColor: "#222228",
+        secondaryTextColor: "#ededeb",
+        secondaryBorderColor: "#40404c",
+        tertiaryColor: "#151518",
+        tertiaryTextColor: "#ededeb",
+        tertiaryBorderColor: "#2c2c34",
+        lineColor: "#747480",
+        textColor: "#ededeb",
+        mainBkg: "#1c1c21",
+        nodeBorder: "#363640",
+        clusterBkg: "#151518",
+        clusterBorder: "#2c2c34",
+        defaultLinkColor: "#747480",
+        titleColor: "#ededeb",
         edgeLabelBackground: "#111113",
-        actorBkg: "#16161a",
-        actorBorder: "#28282f",
-        actorTextColor: "#ececea",
-        actorLineColor: "#26262c",
-        signalColor: "#a1a1aa",
-        signalTextColor: "#ececea",
-        labelBoxBkgColor: "#141417",
-        labelBoxBorderColor: "#28282f",
-        labelTextColor: "#ececea",
-        loopTextColor: "#a1a1aa",
-        noteBkgColor: "#1a1a1f",
-        noteBorderColor: "#28282f",
-        noteTextColor: "#ececea",
-        activationBkgColor: "#212127",
-        activationBorderColor: "#4b4b54",
+        actorBkg: "#202026",
+        actorBorder: "#40404c",
+        actorTextColor: "#ededeb",
+        actorLineColor: "#2c2c34",
+        signalColor: "#9c9ca8",
+        signalTextColor: "#ededeb",
+        labelBoxBkgColor: "#151518",
+        labelBoxBorderColor: "#2c2c34",
+        labelTextColor: "#ededeb",
+        loopTextColor: "#9e9e98",
+        noteBkgColor: "#18181d",
+        noteBorderColor: "#32323b",
+        noteTextColor: "#ededeb",
+        activationBkgColor: "#26262f",
+        activationBorderColor: "#555562",
         sequenceNumberColor: "#111113",
         pie1: "#dcdcd9", pie2: "#a8a8a3", pie3: "#76767a", pie4: "#4d4d55", pie5: "#34343b", pie6: "#232329",
         pieStrokeColor: "#111113", pieStrokeWidth: "1px", pieOpacity: "0.95",
-        pieSectionTextColor: "#111113", pieTitleTextColor: "#ececea", pieLegendTextColor: "#c8c8c3",
-        cScale0: "#16161a", cScale1: "#1b1b20", cScale2: "#222228", cScale3: "#28282f",
-        cScaleLabel0: "#ececea", cScaleLabel1: "#ececea", cScaleLabel2: "#ececea", cScaleLabel3: "#ececea",
+        pieSectionTextColor: "#111113", pieTitleTextColor: "#ededeb", pieLegendTextColor: "#c8c8c3",
+        cScale0: "#1c1c21", cScale1: "#222228", cScale2: "#292932", cScale3: "#34343f",
+        cScaleLabel0: "#ededeb", cScaleLabel1: "#ededeb", cScaleLabel2: "#ededeb", cScaleLabel3: "#ededeb",
       } : {
         darkMode: false,
         background: "#ffffff",
         fontFamily: sans,
         fontSize: "14px",
-        primaryColor: "#fbfbfa",
-        primaryTextColor: "#18181b",
-        primaryBorderColor: "#e2e2de",
+        primaryColor: "#ffffff",
+        primaryTextColor: "#111111",
+        primaryBorderColor: "#cecec8",
         secondaryColor: "#f5f5f3",
-        secondaryTextColor: "#18181b",
-        secondaryBorderColor: "#e2e2de",
-        tertiaryColor: "#ffffff",
-        tertiaryTextColor: "#18181b",
-        tertiaryBorderColor: "#eaeae6",
-        lineColor: "#8e8e88",
-        textColor: "#18181b",
-        mainBkg: "#fbfbfa",
-        nodeBorder: "#e2e2de",
-        clusterBkg: "#fbfbfa",
-        clusterBorder: "#eaeae6",
-        defaultLinkColor: "#8e8e88",
-        titleColor: "#18181b",
+        secondaryTextColor: "#111111",
+        secondaryBorderColor: "#b8b8b0",
+        tertiaryColor: "#f7f7f6",
+        tertiaryTextColor: "#111111",
+        tertiaryBorderColor: "#dcdcd8",
+        lineColor: "#787872",
+        textColor: "#111111",
+        mainBkg: "#ffffff",
+        nodeBorder: "#cecec8",
+        clusterBkg: "#f7f7f6",
+        clusterBorder: "#dcdcd8",
+        defaultLinkColor: "#787872",
+        titleColor: "#111111",
         edgeLabelBackground: "#ffffff",
-        actorBkg: "#fbfbfa",
-        actorBorder: "#e2e2de",
-        actorTextColor: "#18181b",
-        actorLineColor: "#e6e6e2",
-        signalColor: "#52524c",
-        signalTextColor: "#18181b",
+        actorBkg: "#f4f4f2",
+        actorBorder: "#b8b8b0",
+        actorTextColor: "#111111",
+        actorLineColor: "#dcdcd6",
+        signalColor: "#3f3f3a",
+        signalTextColor: "#111111",
         labelBoxBkgColor: "#ffffff",
-        labelBoxBorderColor: "#eaeae6",
-        labelTextColor: "#18181b",
-        loopTextColor: "#6b6b66",
+        labelBoxBorderColor: "#dcdcd8",
+        labelTextColor: "#111111",
+        loopTextColor: "#63635d",
         noteBkgColor: "#f7f7f5",
-        noteBorderColor: "#e6e6e2",
-        noteTextColor: "#18181b",
-        activationBkgColor: "#f2f2ef",
-        activationBorderColor: "#b4b4ae",
+        noteBorderColor: "#dcdcd6",
+        noteTextColor: "#111111",
+        activationBkgColor: "#efefec",
+        activationBorderColor: "#a8a8a0",
         sequenceNumberColor: "#ffffff",
         pie1: "#27272a", pie2: "#52525b", pie3: "#8e8e88", pie4: "#bdbdb7", pie5: "#dcdcd8", pie6: "#efefed",
         pieStrokeColor: "#ffffff", pieStrokeWidth: "1px", pieOpacity: "0.95",
-        pieSectionTextColor: "#ffffff", pieTitleTextColor: "#18181b", pieLegendTextColor: "#3f3f46",
-        cScale0: "#fbfbfa", cScale1: "#f5f5f3", cScale2: "#ecece8", cScale3: "#e2e2de",
-        cScaleLabel0: "#18181b", cScaleLabel1: "#18181b", cScaleLabel2: "#18181b", cScaleLabel3: "#18181b",
+        pieSectionTextColor: "#ffffff", pieTitleTextColor: "#111111", pieLegendTextColor: "#3f3f46",
+        cScale0: "#ffffff", cScale1: "#f5f5f3", cScale2: "#ecece8", cScale3: "#dcdcd8",
+        cScaleLabel0: "#111111", cScaleLabel1: "#111111", cScaleLabel2: "#111111", cScaleLabel3: "#111111",
       },
       themeCSS: [
-        `svg { background: transparent !important; }`,
-        `.node rect, .node circle, .node ellipse, .node polygon, .node path, rect.actor, .cluster rect, .note { stroke: ${strokeCol} !important; stroke-width: 1px !important; }`,
-        `.node rect, rect.actor, .cluster rect, .note { rx: 8px; ry: 8px; }`,
-        `.flowchart-link, .edgePath path, .messageLine0, .messageLine1 { stroke: ${linkCol} !important; stroke-width: 1.2px !important; }`,
-        `.actor-line { stroke-width: 1px !important; }`,
-        `.nodeLabel, .label, .node text, .node tspan, text.actor > tspan { font-weight: 500 !important; font-size: 14px !important; fill: ${inkCol} !important; }`,
-        `.edgeLabel, .edgeLabel p, .edgeLabel text, .edgeLabel tspan, .messageText { font-weight: 400 !important; font-size: 12.5px !important; color: ${edgeInk} !important; fill: ${edgeInk} !important; }`,
-        `.edgeLabel rect, .labelBkg { fill: ${bgCol} !important; opacity: 1 !important; rx: 4px; ry: 4px; }`,
-        `.cluster-label .nodeLabel, .cluster-label text, .cluster-label tspan { font-weight: 500 !important; font-size: 12px !important; color: ${edgeInk} !important; fill: ${edgeInk} !important; }`,
+        `:where(svg) { background: transparent; }`,
+        `:where(.node rect, .node circle, .node ellipse, .node polygon, .node path, rect.actor, .note) { stroke: ${nodeStroke}; stroke-width: 1px; }`,
+        `:where(.node rect, rect.actor, .note) { rx: 8px; ry: 8px; }`,
+        `:where(.cluster rect) { stroke: ${clusterStroke}; stroke-width: 1px; stroke-dasharray: 4 3; rx: 10px; ry: 10px; }`,
+        `:where(.flowchart-link, .edgePath path, .messageLine0, .messageLine1) { stroke: ${linkCol}; stroke-width: 1.25px; }`,
+        `:where(.arrowheadPath, .marker) { fill: ${arrowCol}; stroke: ${arrowCol}; }`,
+        `:where(.actor-line) { stroke: ${actorLineCol}; stroke-width: 1px; stroke-dasharray: 3 3; }`,
+        `:where(.nodeLabel, .label, .node text, .node tspan, text.actor > tspan) { font-weight: 500; font-size: 14px; fill: ${inkCol}; }`,
+        `:where(.edgeLabel, .edgeLabel p, .edgeLabel text, .edgeLabel tspan, .messageText) { font-weight: 400; font-size: 12.5px; color: ${edgeInk}; fill: ${edgeInk}; }`,
+        `:where(.edgeLabel rect, .labelBkg) { fill: ${bgCol}; opacity: 1; rx: 4px; ry: 4px; }`,
+        `:where(.cluster-label .nodeLabel, .cluster-label text, .cluster-label tspan) { font-weight: 500; font-size: 12px; color: ${edgeInk}; fill: ${edgeInk}; }`,
       ].join("\n"),
       flowchart: { htmlLabels: false, curve: "basis", padding: 12, nodeSpacing: 24, rankSpacing: 36, useMaxWidth: false },
       sequence: { useMaxWidth: false, diagramMarginX: 12, diagramMarginY: 10, boxMargin: 10, actorMargin: 40, messageMargin: 32, mirrorActors: false },
@@ -39834,8 +40317,9 @@
         const w = parseFloat(rect.getAttribute?.("width") || "0");
         const h = parseFloat(rect.getAttribute?.("height") || "0");
         if ((!w || w >= 18) && (!h || h >= 18)) {
-          rect.setAttribute?.("rx", "8");
-          rect.setAttribute?.("ry", "8");
+          const r = rect.closest?.(".cluster") ? "10" : "8";
+          rect.setAttribute?.("rx", r);
+          rect.setAttribute?.("ry", r);
         }
       }
     }
@@ -39980,9 +40464,7 @@
     });
   }
   function collieThemeVarsCss() {
-    const fontSans = '-apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Hiragino Sans GB","Segoe UI",sans-serif';
-    const fontMono = '"JetBrains Mono","SF Mono",ui-monospace,"MesloLGS NF","Symbols Nerd Font Mono",Menlo,Consolas,monospace';
-    return `<style id="collie-theme-vars">:root,:root[data-theme="light"]{color-scheme:light;--collie-bg:#ffffff;--collie-surface:#f7f7f6;--collie-surface-2:#efefed;--collie-ink:#111111;--collie-fg:#111111;--collie-fg-2:#55554f;--collie-muted:#8e8e88;--collie-line:#e9e9e6;--collie-line-2:#dcdcd8;--collie-accent:#111111;--collie-ok:#15803d;--collie-attn:#b45309;--collie-danger:#b42318;--collie-font:${fontSans};--collie-mono:${fontMono}}:root[data-theme="dark"]{color-scheme:dark;--collie-bg:#111113;--collie-surface:#151518;--collie-surface-2:#1b1b1f;--collie-ink:#ededeb;--collie-fg:#ededeb;--collie-fg-2:#a8a8a3;--collie-muted:#858580;--collie-line:#26262b;--collie-line-2:#34343b;--collie-accent:#dcdcd9;--collie-ok:#58c285;--collie-attn:#dfa057;--collie-danger:#e38c85;--collie-font:${fontSans};--collie-mono:${fontMono}}:where(html){background:transparent}:where(body){background:transparent;color:var(--collie-ink);font-family:var(--collie-font);margin:0}</style>`;
+    return `<style id="collie-theme-vars">:root,:root[data-theme="light"]{color-scheme:light;--collie-bg:#ffffff;--collie-surface:#f7f7f6;--collie-surface-2:#efefed;--collie-ink:#111111;--collie-fg:#111111;--collie-fg-2:#55554f;--collie-muted:#8e8e88;--collie-line:#e9e9e6;--collie-line-2:#dcdcd8;--collie-accent:#111111;--collie-ok:#15803d;--collie-attn:#b45309;--collie-danger:#b42318;--collie-font:${COLLIE_FONT_SANS};--collie-mono:${COLLIE_FONT_MONO}}:root[data-theme="dark"]{color-scheme:dark;--collie-bg:#111113;--collie-surface:#151518;--collie-surface-2:#1b1b1f;--collie-ink:#ededeb;--collie-fg:#ededeb;--collie-fg-2:#a8a8a3;--collie-muted:#858580;--collie-line:#26262b;--collie-line-2:#34343b;--collie-accent:#dcdcd9;--collie-ok:#58c285;--collie-attn:#dfa057;--collie-danger:#e38c85;--collie-font:${COLLIE_FONT_SANS};--collie-mono:${COLLIE_FONT_MONO}}:where(html){background:transparent}:where(body){background:transparent;color:var(--collie-ink);font-family:var(--collie-font);margin:0}</style>`;
   }
   function buildSandboxedCardSrcdoc(rawHtml, { frameId, token, isFragment, isDark, measure = true }) {
     const src = String(rawHtml || "");
@@ -40241,7 +40723,10 @@
         if (svg) applyMermaidSvg(nc, svg, curTheme, hash, curLayout);
       } else if (kind === "svg") {
         const entry = svgSanitizedCache.get(hash);
-        if (entry) applySanitizedSvg(nc, entry, hash);
+        if (entry) {
+          if (oc.classList?.contains("is-anim-paused")) nc.classList.add("is-anim-paused");
+          applySanitizedSvg(nc, entry, hash);
+        }
       } else if (kind === "html-file" || kind === "html-code") {
         const oh = oc.querySelector?.("[data-rv-stage]")?.style?.height;
         const ns = nc.querySelector?.("[data-rv-stage]");
@@ -40383,11 +40868,26 @@
     addEventListener("collie:theme", onRichVisualThemeChange);
   }
   darkMQ?.addEventListener?.("change", onRichVisualThemeChange);
+  rvReducedMotionMQ?.addEventListener?.("change", () => {
+    for (const card of document.querySelectorAll?.('.rv-svg[data-rv-animated="1"]') || []) {
+      syncSvgAnimState(card);
+    }
+  });
   try {
     const rvMobileMQ = typeof matchMedia === "function" ? matchMedia("(max-width: 760px)") : null;
     rvMobileMQ?.addEventListener?.("change", onRichVisualViewportChange);
   } catch {}
   document.addEventListener?.("click", (ev) => {
+    const animBtn = ev.target?.closest?.("[data-rv-anim-toggle]");
+    if (animBtn) {
+      const card = animBtn.closest(".rv-svg");
+      if (card) {
+        ev.preventDefault();
+        card.classList.toggle("is-anim-paused");
+        syncSvgAnimState(card);
+      }
+      return;
+    }
     const toggleBtn = ev.target?.closest?.('[data-rv-toggle="source"]');
     if (toggleBtn) {
       const card = toggleBtn.closest(".rv-card");
@@ -40552,19 +41052,19 @@
       }
     }
     const diffStatHtml = isDiff && (addCount > 0 || delCount > 0)
-      ? `<span class="md-diff-stat" aria-label="${esc(tx("md.diffAria", "新增 {add} 行，删除 {del} 行", { add: addCount, del: delCount }))}">${addCount > 0 ? `<span class="add">+${addCount}</span>` : ""}${delCount > 0 ? `<span class="del">−${delCount}</span>` : ""}</span>`
+      ? `<span class="md-diff-stat" role="img" aria-label="${esc(tx("md.diffAria", "新增 {add} 行，删除 {del} 行", { add: addCount, del: delCount }))}">${addCount > 0 ? `<span class="add">+${addCount}</span>` : ""}${delCount > 0 ? `<span class="del">−${delCount}</span>` : ""}</span>`
       : "";
     const cornerTagInner = isDiff
       ? (diffStatHtml || `<span class="md-code-lang">Diff</span>`)
       : (langLabel ? `<span class="md-code-lang">${esc(langLabel)}</span>` : "");
-    const cornerTagHtml = cornerTagInner ? `<div class="md-code-tag" aria-hidden="true">${cornerTagInner}</div>` : "";
-    const floatActsHtml = `<div class="md-float-acts md-code-acts"><button type="button" class="mini-btn md-copy-btn" data-copy-code aria-label="${esc(tx("md.copyCodeAria", "复制代码"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("common.copy", "复制"))}</span></button></div>`;
+    const barTagHtml = cornerTagInner ? `${cornerTagInner}<span class="md-code-sep" aria-hidden="true"></span>` : "";
+    const codeBarHtml = `<div class="md-code-bar">${barTagHtml}<button type="button" class="mini-btn md-copy-btn" data-copy-code aria-label="${esc(tx("md.copyCodeAria", "复制代码"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("common.copy", "复制"))}</span></button></div>`;
     const foldBtnHtml = collapsible
       ? `<button type="button" class="md-code-fold-btn" data-code-fold aria-expanded="false">${ICON_MD_CHEV}<span data-fold-label>${esc(tx("md.expandCode", "展开剩余 {n} 行", { n: remain }))}</span></button>`
       : "";
-    return `<div class="md-code${isDiff ? " is-diff" : ""}${cornerTagHtml ? " has-tag" : ""}${collapsible ? " is-collapsed" : ""}" data-code-block${collapsible ? ` data-foldable="1" data-total-lines="${totalLines}" data-head-lines="${CODE_FOLD_HEAD}"` : ""}>` +
-      `${cornerTagHtml}${floatActsHtml}` +
-      `<div class="md-code-body"><pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${bodyCodeHtml}</code></pre></div>${foldBtnHtml}</div>`;
+    return `<div class="md-code${isDiff ? " is-diff" : ""}${cornerTagInner ? " has-tag" : ""}${collapsible ? " is-collapsed" : ""}" data-code-block${collapsible ? ` data-foldable="1" data-total-lines="${totalLines}" data-head-lines="${CODE_FOLD_HEAD}"` : ""}>` +
+      codeBarHtml +
+      `<div class="md-code-surface"><div class="md-code-body"><pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${bodyCodeHtml}</code></pre></div>${foldBtnHtml}</div></div>`;
   }
   function renderMdGallery(rawItems) {
     if (!rawItems?.length) return "";
