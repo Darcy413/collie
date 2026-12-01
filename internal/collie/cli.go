@@ -181,7 +181,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	fs.Var(&files, "file", "deliverable file path to attach as a preview chip (repeatable)")
 	check := fs.Bool("check", false, "mark as an external human todo (no --opt; silently checkable)")
 	sourceLabel := fs.String("source-label", "", "optional external origin badge label (e.g. \"Bridge · #ops\")")
-	sourceURL := fs.String("source-url", "", "optional http(s):// link to the original external message")
+	sourceURL := fs.String("source-url", "", "optional http(s):// or native app scheme:// link to the original external message")
 	sourceHandoff := fs.Bool("source-handoff", false, "hint that --source-url hands off to an external app so temporary browser stub tabs auto-close")
 	reordered := reorderKnownFlagsFirst(args,
 		map[string]bool{"thread": true, "re": true, "opt": true, "file": true, "source-label": true, "source-url": true},
@@ -241,10 +241,11 @@ func cliReply(args []string) error {
 func parseSay(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	fs := flag.NewFlagSet("say", flag.ContinueOnError)
 	sourceLabel := fs.String("source-label", "", "optional external origin badge label (e.g. \"Bridge · #ops\")")
-	sourceURL := fs.String("source-url", "", "optional http(s):// link to the original external message")
+	sourceURL := fs.String("source-url", "", "optional http(s):// or native app scheme:// link to the original external message")
 	sourceHandoff := fs.Bool("source-handoff", false, "hint that --source-url hands off to an external app so temporary browser stub tabs auto-close")
+	sourceContext := fs.String("source-context", "", "optional hidden external context prepended for the router without cluttering the chat bubble")
 	reordered := reorderKnownFlagsFirst(args,
-		map[string]bool{"source-label": true, "source-url": true},
+		map[string]bool{"source-label": true, "source-url": true, "source-context": true},
 		map[string]bool{"source-handoff": true, "h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
@@ -270,6 +271,9 @@ func parseSay(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	}
 	if *sourceHandoff {
 		body["source_handoff"] = true
+	}
+	if sc := cleanSourceContext(*sourceContext); sc != "" {
+		body["source_context"] = sc
 	}
 	return body, nil
 }

@@ -348,8 +348,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		InPlace       bool   `json:"in_place"`       // true when replying to an earlier message while scrolled up: settle under target & thread without a main-bottom bubble
 		ClientMsgID   string `json:"client_msg_id"`  // optional client idempotency token
 		SourceLabel   string `json:"source_label"`   // optional external origin badge label (e.g. "Bridge · #ops")
-		SourceURL     string `json:"source_url"`     // optional http(s):// link to the original external message
+		SourceURL     string `json:"source_url"`     // optional http(s):// or native app scheme:// link to the original external message
 		SourceHandoff bool   `json:"source_handoff"` // optional hint that source_url hands off to an external app so stub tabs auto-close
+		SourceContext string `json:"source_context"` // optional hidden external context delivered to Router before the message (never shown in UI bubble)
 	}
 	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
 		if strings.TrimSpace(body.Text) == "" {
@@ -370,6 +371,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
 	})
+	srcContext := cleanSourceContext(body.SourceContext)
 	now := time.Now()
 	sp := s.sup
 	sp.mu.Lock()
@@ -500,8 +502,13 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		text += "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
 	t := sp.ingestLocked("chat", mainThread, "you", text, "", "", entryID)
-	if t != nil && srcMeta.Label != "" {
-		t.SourceLabel = srcMeta.Label
+	if t != nil {
+		if srcMeta.Label != "" {
+			t.SourceLabel = srcMeta.Label
+		}
+		if srcContext != "" {
+			t.SourceContext = srcContext
+		}
 	}
 	sp.recordSayDedupLocked(cid, entryID, t.ID, now)
 	if cid != "" {

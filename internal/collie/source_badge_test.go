@@ -33,13 +33,16 @@ func TestCleanSourceMetaSecurity(t *testing.T) {
 		t.Fatalf("clipped label runes=%d valid=%v, want %d", utf8.RuneCountInString(clipped), utf8.ValidString(clipped), sourceLabelMaxRunes)
 	}
 
-	// Strict http(s):// allowlist.
+	// Strict http(s):// + safe native custom app scheme:// allowlist.
 	validURLs := []struct {
 		in, want string
 	}{
 		{"https://chat.example.com/channels/ops/messages/42?tab=thread#m9", "https://chat.example.com/channels/ops/messages/42?tab=thread#m9"},
 		{"HTTP://Bridge.Example.org:8080/thread/7", "http://Bridge.Example.org:8080/thread/7"},
 		{"  https://[::1]:8443/msg/1  ", "https://[::1]:8443/msg/1"},
+		{"myapp://client/chat/open?room=ops&msg=42", "myapp://client/chat/open?room=ops&msg=42"},
+		{"My-App.v2+beta://open_chat/item?user=a@b.com#top", "my-app.v2+beta://open_chat/item?user=a@b.com#top"},
+		{"chatapp:///open/room/42?tab=1", "chatapp:///open/room/42?tab=1"},
 	}
 	for _, tc := range validURLs {
 		if got := cleanSourceURL(tc.in); got != tc.want {
@@ -52,15 +55,43 @@ func TestCleanSourceMetaSecurity(t *testing.T) {
 		"   ",
 		"javascript:alert(1)",
 		"  JaVaScRiPt:alert(document.domain)",
+		"javascript://%0aalert(1)",
+		"JAVASCRIPT://comment/%0aalert(1)",
 		"java\nscript:alert(1)",
 		"java\tscript:alert(1)",
 		"data:text/html,<script>alert(1)</script>",
+		"data://text/html,<script>alert(1)</script>",
 		"vbscript:msgbox(1)",
+		"vbscript://msgbox(1)",
 		"file:///etc/passwd",
+		"file://localhost/etc/passwd",
 		"ftp://files.example.com/a",
+		"ws://example.com/socket",
+		"wss://example.com/socket",
 		"mailto:user@example.com",
 		"blob:https://example.com/abc",
-		"customapp://open?id=1",
+		"blob://https://example.com/abc",
+		"about:blank",
+		"about://blank",
+		"chrome://settings",
+		"chrome-extension://abcdef/popup.html",
+		"edge://settings",
+		"view-source:https://example.com",
+		"view-source://https://example.com",
+		"1bad://open?id=1",
+		"+bad://open?id=1",
+		"-bad://open?id=1",
+		"bad_scheme://open?id=1",
+		"myapp://",
+		"myapp:///",
+		"myapp://?id=1",
+		"myapp://:8080/no-host",
+		"myapp://user:pass@open/chat",
+		"myapp://@open/chat",
+		"myapp://host\\evil/path",
+		"myapp://open space",
+		"myapp://open\nline",
+		"myapp://open\x00nul",
 		"//evil.example.com/path",
 		"/relative/path",
 		"https://",
@@ -68,6 +99,7 @@ func TestCleanSourceMetaSecurity(t *testing.T) {
 		"https://user:pass@example.com/secret",
 		"https://example.com/space here",
 		"https://example.com/" + strings.Repeat("a", sourceURLMaxBytes+10),
+		"myapp://open/" + strings.Repeat("a", sourceURLMaxBytes+10),
 	}
 	for _, bad := range invalidURLs {
 		if got := cleanSourceURL(bad); got != "" {
@@ -83,6 +115,27 @@ func TestCleanSourceMetaSecurity(t *testing.T) {
 	smGood := cleanSourceMeta(SourceMeta{Label: "Bridge · #ops", URL: "https://chat.example.com/m/1", Handoff: true})
 	if smGood.Label != "Bridge · #ops" || smGood.URL != "https://chat.example.com/m/1" || !smGood.Handoff {
 		t.Fatalf("cleanSourceMeta valid = %+v", smGood)
+	}
+	smNative := cleanSourceMeta(SourceMeta{Label: "Bridge · #ops", URL: "MyApp://client/chat/open?id=7", Handoff: true})
+	if smNative.Label != "Bridge · #ops" || smNative.URL != "myapp://client/chat/open?id=7" || !smNative.Handoff {
+		t.Fatalf("cleanSourceMeta native = %+v", smNative)
+	}
+
+	// SourceContext normalization: CRLF -> LF, strip unsafe controls while keeping newlines/tabs, cap at 4000 runes.
+	if got := cleanSourceContext("   \r\n\t  "); got != "" {
+		t.Fatalf("cleanSourceContext blank = %q, want empty", got)
+	}
+	if got := cleanSourceContext("  Alice:\thello\r\nBob: world\x00\x1b  "); got != "Alice:\thello\nBob: world" {
+		t.Fatalf("cleanSourceContext normalized = %q", got)
+	}
+	exactCtx := strings.Repeat("前", sourceContextMaxRunes)
+	if got := cleanSourceContext(exactCtx); got != exactCtx {
+		t.Fatalf("cleanSourceContext exact cap altered length=%d", utf8.RuneCountInString(got))
+	}
+	overCtx := strings.Repeat("语境", sourceContextMaxRunes/2+50)
+	clippedCtx := cleanSourceContext(overCtx)
+	if !utf8.ValidString(clippedCtx) || utf8.RuneCountInString(clippedCtx) > sourceContextMaxRunes || !strings.HasSuffix(clippedCtx, "…") {
+		t.Fatalf("clipped context invalid: runes=%d valid=%v suffix=%q", utf8.RuneCountInString(clippedCtx), utf8.ValidString(clippedCtx), clippedCtx[max(0, len(clippedCtx)-6):])
 	}
 }
 
@@ -468,15 +521,17 @@ func TestEmitHumanSourceLabelInTriggerAndRouterDoc(t *testing.T) {
 		t.Fatalf("routerDoc missing concise positive external-chat drafting convention")
 	}
 
-	// 2) Integration EmitHuman propagates sanitized SourceLabel into Trigger + router prompt header.
+	// 2) Integration EmitHuman propagates sanitized SourceLabel + SourceContext into Trigger + router prompt
+	// without polluting the visible user bubble text.
 	mgr := newIntegrationManager(sp, sp.db, nil)
 	sink := &managerSink{mgr: mgr, kind: "bridge"}
 	if err := sink.EmitHuman(context.Background(), HumanEvent{
 		From:          "alice",
 		Text:          "Summarize the rollout status for the ops room.",
 		SourceLabel:   "  Chat\t·\n#ops-room  ",
-		SourceURL:     "https://chat.example.com/r/ops/1",
+		SourceURL:     "myapp://client/chat/open?room=ops&msg=1",
 		SourceHandoff: true,
+		SourceContext: "Bob: Canary p99 spiked to 180ms.\r\nCarol: Rollback build 41 completed.",
 	}); err != nil {
 		t.Fatalf("EmitHuman: %v", err)
 	}
@@ -485,43 +540,255 @@ func TestEmitHumanSourceLabelInTriggerAndRouterDoc(t *testing.T) {
 	if len(sp.st.Triggers) > 0 {
 		lastTrig = sp.st.Triggers[len(sp.st.Triggers)-1]
 	}
+	var lastEntry *Entry
+	if len(sp.st.Entries) > 0 {
+		lastEntry = sp.st.Entries[len(sp.st.Entries)-1]
+	}
 	sp.mu.Unlock()
-	if lastTrig == nil || lastTrig.SourceLabel != "Chat · #ops-room" {
-		t.Fatalf("EmitHuman trigger SourceLabel = %+v", lastTrig)
+	if lastEntry == nil || lastEntry.Text != "Summarize the rollout status for the ops room." ||
+		strings.Contains(lastEntry.Text, "Canary p99") ||
+		lastEntry.SourceURL != "myapp://client/chat/open?room=ops&msg=1" {
+		t.Fatalf("EmitHuman entry mismatch (context leaked or native URL lost): %+v", lastEntry)
+	}
+	if lastTrig == nil || lastTrig.SourceLabel != "Chat · #ops-room" ||
+		lastTrig.SourceContext != "Bob: Canary p99 spiked to 180ms.\nCarol: Rollback build 41 completed." {
+		t.Fatalf("EmitHuman trigger metadata mismatch = %+v", lastTrig)
 	}
 	prompt := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{lastTrig})
 	if !strings.Contains(prompt, " · from alice · via Chat · #ops-room · ") {
 		t.Fatalf("EmitHuman router prompt missing via label:\n%s", prompt)
+	}
+	ctxIdx := strings.Index(prompt, "[context]\n  Bob: Canary p99 spiked to 180ms.\n  Carol: Rollback build 41 completed.")
+	msgIdx := strings.Index(prompt, "Summarize the rollout status for the ops room.")
+	if ctxIdx < 0 || msgIdx < 0 || ctxIdx >= msgIdx {
+		t.Fatalf("EmitHuman router prompt must render [context] block before user message:\n%s", prompt)
+	}
+	shown, ok := sp.Show(lastTrig.ID)
+	if !ok || !strings.Contains(shown, "[context]\nBob: Canary p99 spiked to 180ms.\nCarol: Rollback build 41 completed.\n\nSummarize the rollout status for the ops room.") {
+		t.Fatalf("Show(%s) missing [context] block (ok=%v):\n%s", lastTrig.ID, ok, shown)
+	}
+}
+
+func TestSourceContextAndNativeSchemeAPI(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	st, err := loadState(db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	herdr := newHerdr(filepath.Join(dir, "missing-herdr.sock"), "devbox", dir)
+	herdr.local.conn.dial = func(context.Context) (net.Conn, error) { return nil, errors.New("offline") }
+	srv := &Server{
+		herdr: herdr,
+		token: "test-tok",
+		home:  dir,
+		web:   fstest.MapFS{},
+		auths: newAuth(db, "test-tok"),
+	}
+	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
+	srv.sup = sp
+	ts := httptest.NewServer(srv.Routes())
+	defer ts.Close()
+
+	call := func(method, path string, body any) (int, []byte) {
+		t.Helper()
+		var rd *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rd = bytes.NewReader(raw)
+		} else {
+			rd = bytes.NewReader(nil)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, rd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer test-tok")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.Bytes()
+	}
+
+	longContext := "Alice: " + strings.Repeat("前文讨论", 300) + "\nBob: 等你拍板是否灰度。"
+	code, raw := call("POST", "/api/super/say", map[string]any{
+		"text":           "帮我回一下可以先灰度 10%",
+		"source_label":   "Bridge · #release",
+		"source_url":     "MyApp://client/chat/open?room=release&msg=88",
+		"source_handoff": true,
+		"source_context": longContext,
+	})
+	if code != 200 {
+		t.Fatalf("say with source_context status=%d body=%s", code, raw)
+	}
+	var sayCtx struct {
+		Entry   string `json:"entry"`
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(raw, &sayCtx)
+
+	// Plain message without source_context keeps 100% identical backward-compatible behavior.
+	code, raw = call("POST", "/api/super/say", map[string]any{
+		"text": "普通提问不带上下文",
+	})
+	if code != 200 {
+		t.Fatalf("plain say status=%d body=%s", code, raw)
+	}
+	var sayPlain struct {
+		Entry   string `json:"entry"`
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(raw, &sayPlain)
+
+	// Reply quoting native-scheme user entry inherits normalized myapp:// source_url.
+	code, raw = call("POST", "/api/super/reply", map[string]any{
+		"text": "收到，先灰度 10%，观察半小时无异常再扩量。",
+		"re":   sayCtx.Entry,
+	})
+	if code != 200 {
+		t.Fatalf("reply status=%d body=%s", code, raw)
+	}
+
+	// GET /api/super snapshot must keep entry.Text clean (zero source_context leak) and preserve native scheme URL.
+	code, raw = call("GET", "/api/super", nil)
+	if code != 200 {
+		t.Fatalf("GET /api/super status=%d", code)
+	}
+	if strings.Contains(string(raw), "前文讨论") || strings.Contains(string(raw), "source_context") || strings.Contains(string(raw), "[context]") {
+		t.Fatalf("source_context leaked into UI snapshot payload: %s", raw)
+	}
+	var snap superView
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Entries) != 3 {
+		t.Fatalf("entries len=%d, want 3", len(snap.Entries))
+	}
+	if snap.Entries[0].Text != "帮我回一下可以先灰度 10%" ||
+		snap.Entries[0].SourceURL != "myapp://client/chat/open?room=release&msg=88" ||
+		!snap.Entries[0].SourceHandoff {
+		t.Fatalf("entry 0 mismatch: %+v", snap.Entries[0])
+	}
+	if snap.Entries[2].Re == nil || snap.Entries[2].Re.SourceURL != "myapp://client/chat/open?room=release&msg=88" {
+		t.Fatalf("reply quote did not inherit native app source_url: %+v", snap.Entries[2].Re)
+	}
+
+	// Verify Trigger delivery prompt renders [context] before the user message WITHOUT spilling/dropping the user message.
+	sp.mu.Lock()
+	trCtx := sp.st.trigger(sayCtx.Trigger)
+	trPlain := sp.st.trigger(sayPlain.Trigger)
+	sp.mu.Unlock()
+	if trCtx == nil || trCtx.SourceContext != longContext {
+		t.Fatalf("trigger missing source_context: %+v", trCtx)
+	}
+	promptCtx := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trCtx})
+	cPos := strings.Index(promptCtx, "[context]\n  Alice: ")
+	mPos := strings.Index(promptCtx, "Bob: 等你拍板是否灰度。\n  \n  帮我回一下可以先灰度 10%")
+	if cPos < 0 || mPos < 0 || cPos >= mPos {
+		t.Fatalf("formatDeliverPrompt must place [context] before complete user message:\n%s", promptCtx)
+	}
+	if strings.Contains(promptCtx, "[spilled;") {
+		t.Fatalf("short user message must NOT be spilled by long source_context:\n%s", promptCtx)
+	}
+	shownCtx, ok := sp.Show(sayCtx.Trigger)
+	if !ok || !strings.Contains(shownCtx, "[context]\n"+longContext+"\n\n帮我回一下可以先灰度 10%") {
+		t.Fatalf("Show(%s) missing [context] (ok=%v):\n%s", sayCtx.Trigger, ok, shownCtx)
+	}
+
+	// Oversized user message (>700 runes) paired with source_context still preserves [context] and spills only the long user body.
+	bigMsg := "正文开头：" + strings.Repeat("详细需求", 220) + "正文结尾"
+	code, raw = call("POST", "/api/super/say", map[string]any{
+		"text":           bigMsg,
+		"source_context": "Alice: background context line",
+	})
+	if code != 200 {
+		t.Fatalf("big say status=%d body=%s", code, raw)
+	}
+	var sayBig struct {
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(raw, &sayBig)
+	sp.mu.Lock()
+	trBig := sp.st.trigger(sayBig.Trigger)
+	sp.mu.Unlock()
+	promptBig := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trBig})
+	if !strings.Contains(promptBig, "[context]\n  Alice: background context line\n  \n  正文开头：") || !strings.Contains(promptBig, "[spilled; run `collie show "+sayBig.Trigger+"`]") {
+		t.Fatalf("oversized user message with context formatted unexpectedly:\n%s", promptBig)
+	}
+	shownBig, ok := sp.Show(sayBig.Trigger)
+	if !ok || !strings.Contains(shownBig, "[context]\nAlice: background context line\n\n"+bigMsg) {
+		t.Fatalf("Show(%s) missing full context+message (ok=%v)", sayBig.Trigger, ok)
+	}
+
+	// Backward compatibility: plain trigger has zero [context] block in prompt or Show.
+	promptPlain := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trPlain})
+	if strings.Contains(promptPlain, "[context]") {
+		t.Fatalf("plain trigger prompt unexpectedly contained [context]:\n%s", promptPlain)
+	}
+	shownPlain, ok := sp.Show(sayPlain.Trigger)
+	if !ok || strings.Contains(shownPlain, "[context]") {
+		t.Fatalf("plain trigger Show unexpectedly contained [context] (ok=%v):\n%s", ok, shownPlain)
+	}
+
+	// Persistence round-trip through SQLite preserves both Trigger.SourceContext and Entry native scheme URL.
+	sp.flush()
+	reloaded, err := loadState(db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.trigger(sayCtx.Trigger); got == nil || got.SourceContext != longContext {
+		t.Fatalf("reloaded trigger lost SourceContext: %+v", got)
+	}
+	if len(reloaded.Entries) != 4 || reloaded.Entries[0].SourceURL != "myapp://client/chat/open?room=release&msg=88" {
+		t.Fatalf("reloaded entry lost native SourceURL: %+v", reloaded.Entries)
 	}
 }
 
 func TestParseSayAndReplySourceFlags(t *testing.T) {
 	t.Parallel()
 
-	// Flags before and after positional message for `collie say`.
+	// Flags before and after positional message for `collie say` (including native scheme URL and --source-context).
 	sayBody, err := parseSay([]string{
 		"hello", "from", "bridge",
 		"--source-label", "Bridge · #ops",
-		"--source-url", "https://chat.example.com/c/1",
+		"--source-url", "myapp://client/chat/open?id=1",
 		"--source-handoff",
+		"--source-context", "Alice: deploy?\r\nBob: waiting",
 	}, nil, true)
 	if err != nil {
 		t.Fatalf("parseSay: %v", err)
 	}
 	if sayBody["text"] != "hello from bridge" ||
 		sayBody["source_label"] != "Bridge · #ops" ||
-		sayBody["source_url"] != "https://chat.example.com/c/1" ||
-		sayBody["source_handoff"] != true {
+		sayBody["source_url"] != "myapp://client/chat/open?id=1" ||
+		sayBody["source_handoff"] != true ||
+		sayBody["source_context"] != "Alice: deploy?\nBob: waiting" {
 		t.Fatalf("parseSay body = %#v", sayBody)
 	}
 
-	// Piped stdin for `collie say`.
+	// Piped stdin for `collie say` without --source-context omits source_context cleanly.
 	sayStdin, err := parseSay([]string{"--source-label", "Webhook · CI"}, strings.NewReader("build passed"), false)
 	if err != nil {
 		t.Fatalf("parseSay stdin: %v", err)
 	}
 	if sayStdin["text"] != "build passed" || sayStdin["source_label"] != "Webhook · CI" {
 		t.Fatalf("parseSay stdin body = %#v", sayStdin)
+	}
+	if _, exists := sayStdin["source_context"]; exists {
+		t.Fatalf("parseSay stdin unexpectedly set source_context: %#v", sayStdin)
 	}
 
 	// Flags before and after positional text for `collie reply`.
@@ -561,14 +828,18 @@ const cacheSrc = fs.readFileSync("web/cache.js", "utf8");
 // 1) Zero TDZ: core source-badge, markdown cleaner & handoff helpers must be hoisted function declarations.
 for (const fn of [
   "cleanSourceBadgeLabel",
+  "isBlockedSourceScheme",
   "parseSafeSourceUrl",
+  "isNativeAppSourceUrl",
   "renderSourceBadgeHtml",
   "resolveEntrySourceTarget",
   "renderCopyOpenBtnHtml",
   "markdownToChatPlainText",
+  "formatCopyOpenPlainText",
   "copyTextForGesture",
   "isIOSWebKit",
   "openViaGestureAnchor",
+  "openNativeAppUrl",
   "closePendingHandoff",
   "trackHandoffWindow",
   "openHandoffExternalUrl",
@@ -621,20 +892,24 @@ const helpersCode = [
   "function clearTimeout(rec) { if (rec) rec.cleared = true; }",
   "var _pendingHandoff = null;",
   extractFn(appSrc, "cleanSourceBadgeLabel"),
+  extractFn(appSrc, "isBlockedSourceScheme"),
   extractFn(appSrc, "parseSafeSourceUrl"),
+  extractFn(appSrc, "isNativeAppSourceUrl"),
   extractFn(appSrc, "srcExtIconHtml"),
   extractFn(appSrc, "renderSourceBadgeHtml"),
   extractFn(appSrc, "resolveEntrySourceTarget"),
   extractFn(appSrc, "renderCopyOpenBtnHtml"),
   extractFn(appSrc, "markdownToChatPlainText"),
+  extractFn(appSrc, "formatCopyOpenPlainText"),
   extractFn(appSrc, "parseSafeExternalUrl"),
   extractFn(appSrc, "openViaGestureAnchor"),
+  extractFn(appSrc, "openNativeAppUrl"),
   extractFn(appSrc, "closePendingHandoff"),
   extractFn(appSrc, "trackHandoffWindow"),
   extractFn(appSrc, "notifyExtLinkBlocked"),
   extractFn(appSrc, "openHandoffExternalUrl"),
   extractFn(appSrc, "openSafeExternalUrl"),
-  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, renderCopyOpenBtnHtml, markdownToChatPlainText, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
+  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, isNativeAppSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, renderCopyOpenBtnHtml, markdownToChatPlainText, formatCopyOpenPlainText, openNativeAppUrl, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
 ].join("\n");
 
 const sandbox = { module: { exports: {} }, URL, Date, Math, Number, String, Array, Map, Set, Promise, Object, RegExp };
@@ -651,6 +926,73 @@ assert.ok(linked.includes('data-source-handoff="1"'), "handoff badge carries dat
 const badJs = H.renderSourceBadgeHtml({ source_label: "Webhook · Test", source_url: "javascript:alert(1)", source_handoff: true });
 assert.ok(badJs.startsWith('<span class="src-badge"'), "javascript: URL must downgrade to non-link span");
 assert.ok(!badJs.includes("href=") && !badJs.includes("javascript:"), "no href or javascript: in rendered markup");
+
+// 2b) Native custom app scheme allowlist & dangerous scheme denylist parity.
+assert.strictEqual(H.parseSafeSourceUrl("myapp://client/chat/open?room=ops&msg=42"), "myapp://client/chat/open?room=ops&msg=42");
+assert.strictEqual(H.parseSafeSourceUrl("My-App.v2+beta://open_chat/item?user=a@b.com#top"), "my-app.v2+beta://open_chat/item?user=a@b.com#top");
+assert.strictEqual(H.parseSafeSourceUrl("chatapp:///open/room/42"), "chatapp:///open/room/42");
+assert.strictEqual(H.isNativeAppSourceUrl("myapp://client/chat/open?id=1"), true);
+assert.strictEqual(H.isNativeAppSourceUrl("https://chat.example.com/m/1"), false);
+for (const dangerous of [
+  "javascript:alert(1)",
+  "javascript://%0aalert(1)",
+  "data:text/html,<script>alert(1)</script>",
+  "data://text/html,hi",
+  "vbscript:msgbox(1)",
+  "vbscript://msgbox(1)",
+  "file:///etc/passwd",
+  "blob:https://example.com/1",
+  "blob://https://example.com/1",
+  "about:blank",
+  "about://blank",
+  "chrome://settings",
+  "chrome-extension://abc/page.html",
+  "edge://settings",
+  "view-source:https://example.com",
+  "view-source://https://example.com",
+  "ftp://files.example.com/a",
+  "1bad://open",
+  "bad_scheme://open",
+  "myapp://",
+  "myapp:///",
+  "myapp://user:pass@open/chat",
+  "myapp://@open/chat",
+  "myapp://host\\evil/path",
+  "myapp://open space",
+  "myapp://open\nline",
+  "myapp://open/" + "a".repeat(2050),
+]) {
+  assert.strictEqual(H.parseSafeSourceUrl(dangerous), "", "must reject unsafe URL: " + dangerous);
+  assert.strictEqual(H.openSafeExternalUrl(dangerous), false, "openSafeExternalUrl must reject unsafe URL: " + dangerous);
+}
+
+// Native app scheme badge always renders target="_self" + data-source-native="1" (never target="_blank") on every platform.
+for (const env of [
+  { standalone: false, ios: false },
+  { standalone: true, ios: false },
+  { standalone: false, ios: true },
+  { standalone: true, ios: true },
+]) {
+  H.setEnv(env);
+  for (const handoff of [false, true]) {
+    const nb = H.renderSourceBadgeHtml({ source_label: "Bridge · #ops", source_url: "myapp://client/chat/open?id=9", source_handoff: handoff });
+    assert.ok(nb.startsWith('<a class="src-badge is-link"'), "native scheme renders clickable badge");
+    assert.ok(nb.includes('href="myapp://client/chat/open?id=9"'), "native scheme href preserved");
+    assert.ok(nb.includes('target="_self" rel="noreferrer" data-source-native="1"'), "native badge must use target=_self and data-source-native=1");
+    assert.ok(!nb.includes('target="_blank"'), "native badge must never use target=_blank");
+
+    const beforeCount = H.openedCalls.length;
+    const ok = H.openSafeExternalUrl("myapp://client/chat/open?id=9", { handoff, preferPopup: true, fromButton: true });
+    assert.strictEqual(ok, true);
+    assert.strictEqual(H.openedCalls.length, beforeCount + 1);
+    const call = H.openedCalls.at(-1);
+    assert.strictEqual(call.anchorHref, "myapp://client/chat/open?id=9", "native scheme must dispatch via same-window anchor");
+    assert.strictEqual(call.target, "_self", "native scheme must never open _blank");
+    assert.strictEqual(call.rel, "noreferrer");
+    assert.strictEqual(call.features, undefined, "native scheme must never invoke window.open popup");
+  }
+}
+H.setEnv({ standalone: false, ios: false });
 
 // 3) Parent source_url inheritance for Collie replies.
 const parentMap = new Map([
@@ -773,8 +1115,16 @@ assert.ok(cleanedChat.includes("维度 | 结果\n延迟 | 24ms"), "flattens mark
 assert.ok(cleanedChat.includes("# keep_code_verbatim\nval = a * b + foo_bar"), "preserves fenced code block body verbatim");
 assert.strictEqual(H.markdownToChatPlainText("这是 _italic_ 和 2*3*4 与 my_var_name"), "这是 italic 和 2*3*4 与 my_var_name");
 
-// Regular [data-copy] must remain raw Markdown (e.text), while [data-copy-open] uses markdownToChatPlainText.
-assert.ok(appSrc.includes("const plain = rawText ? (markdownToChatPlainText(rawText) || rawText) : \"\";"), "copy-open must clean markdown via markdownToChatPlainText");
+// Copy-and-open appends "\n\n— Collie" signature once (deduplicated if already present);
+// regular [data-copy] remains raw Markdown (e.text) untouched.
+assert.strictEqual(H.formatCopyOpenPlainText(""), "");
+assert.strictEqual(H.formatCopyOpenPlainText("   "), "");
+assert.strictEqual(H.formatCopyOpenPlainText("**已处理完成**，详见 " + BT + "v2" + BT + "。"), "已处理完成，详见 v2。\n\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("已发给 Collie 处理"), "已发给 Collie 处理\n\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。\n\n— Collie"), "好的，马上看。\n\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。\n— Collie"), "好的，马上看。\n— Collie");
+assert.strictEqual(H.formatCopyOpenPlainText("好的，马上看。 — Collie  "), "好的，马上看。 — Collie");
+assert.ok(appSrc.includes("const plain = entry ? formatCopyOpenPlainText(entry.text) : \"\";"), "copy-open must format plain text with Collie signature via formatCopyOpenPlainText");
 assert.ok(appSrc.includes("if (e) toast(await copyText(e.text) ? tx(\"common.copied\""), "regular copy button must keep raw e.text untouched");
 
 // 4c) Persistent .has-copy-open visibility & CSS contract (desktop + touch + coexists with .has-claps).
@@ -785,8 +1135,8 @@ assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts > .copy-open-b
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg:not(.show-time) .msg-acts > .copy-open-btn"), "touch @media (hover: none) must keep copy-open-btn persistently visible");
 assert.ok(!/\.msg-acts\s*\{[^}]*transition:\s*opacity/.test(cssSrc), ".msg-acts itself must not animate opacity transition");
 
-// 5) Snapshot cache preserves valid source metadata and drops unsafe URLs.
-const cacheCtx = { window: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { origin: "https://collie.example.com" }, TextEncoder };
+// 5) Snapshot cache preserves valid http(s) + native app source metadata and drops unsafe URLs.
+const cacheCtx = { window: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { origin: "https://collie.example.com" }, TextEncoder, URL };
 vm.runInNewContext(cacheSrc, cacheCtx);
 const compacted = cacheCtx.window.__collieCache.compactPayload({
   entries: [
@@ -797,7 +1147,16 @@ const compacted = cacheCtx.window.__collieCache.compactPayload({
     },
     {
       id: "e2", role: "user", at: "2026-12-01T00:01:00Z", text: "bad",
-      source_label: "Webhook", source_url: "javascript:alert(1)", source_handoff: true,
+      source_label: "Webhook", source_url: "javascript://%0aalert(1)", source_handoff: true,
+    },
+    {
+      id: "e3", role: "user", at: "2026-12-01T00:02:00Z", text: "native",
+      source_label: "Bridge · #app", source_url: "MyApp://client/chat/open?id=7", source_handoff: true,
+      re: { entry: "e0b", who: "你", text: "prev2", source_label: "Bridge · #app", source_url: "myapp://client/chat/open?id=6" },
+    },
+    {
+      id: "e4", role: "user", at: "2026-12-01T00:03:00Z", text: "bad-chrome",
+      source_label: "Internal", source_url: "chrome://settings", source_handoff: true,
     },
   ],
 }, {});
@@ -809,6 +1168,11 @@ assert.strictEqual(compacted.sup.entries[0].re.source_handoff, true);
 assert.strictEqual(compacted.sup.entries[1].source_label, "Webhook");
 assert.strictEqual(compacted.sup.entries[1].source_url, undefined);
 assert.strictEqual(compacted.sup.entries[1].source_handoff, undefined);
+assert.strictEqual(compacted.sup.entries[2].source_url, "myapp://client/chat/open?id=7");
+assert.strictEqual(compacted.sup.entries[2].source_handoff, true);
+assert.strictEqual(compacted.sup.entries[2].re.source_url, "myapp://client/chat/open?id=6");
+assert.strictEqual(compacted.sup.entries[3].source_url, undefined);
+assert.strictEqual(compacted.sup.entries[3].source_handoff, undefined);
 console.log("source-badge web contract ok");
 `
 	cmd := exec.Command("node", "-e", script)

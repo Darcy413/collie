@@ -216,6 +216,7 @@ type HumanEvent struct {
 	SourceLabel   string
 	SourceURL     string
 	SourceHandoff bool
+	SourceContext string
 	OnEntry       func(entryID string) // optional: invoked with the exact created entry ID for non-pick user messages
 }
 
@@ -1251,6 +1252,7 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		promptText = text
 	}
 	sm := cleanSourceMeta(SourceMeta{Label: ev.SourceLabel, URL: ev.SourceURL, Handoff: ev.SourceHandoff})
+	srcContext := cleanSourceContext(ev.SourceContext)
 	if isSilentPick {
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: text, At: now}
 		entryID = pickTarget.ID
@@ -1287,8 +1289,13 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		sweptPeerIDs = sp.supersedeExactPeersOnPickLocked(pickTarget, now)
 	}
 	// Source "chat" guarantees human-interrupt priority in Super.tick() (fromHuman).
-	if t := sp.ingestLocked("chat", thread, from, promptText, "", "", entryID); t != nil && sm.Label != "" {
-		t.SourceLabel = sm.Label
+	if t := sp.ingestLocked("chat", thread, from, promptText, "", "", entryID); t != nil {
+		if sm.Label != "" {
+			t.SourceLabel = sm.Label
+		}
+		if srcContext != "" {
+			t.SourceContext = srcContext
+		}
 	}
 	var afterPending []PendingItem
 	if thread == mainThread {

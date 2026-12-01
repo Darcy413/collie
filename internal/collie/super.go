@@ -343,7 +343,7 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 }
 
 // ReplyWithSource posts Collie's message with optional deliverable file paths
-// and optional external source badge metadata (source_label + http(s) source_url + source_handoff).
+// and optional external source badge metadata (source_label + http(s):// or native app scheme:// source_url + source_handoff).
 func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, check bool, files []string, src SourceMeta) (*Entry, string) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
@@ -1285,29 +1285,38 @@ func formatTriggerBody(target string, t *Trigger, bin string) string {
 	if isWorkerSystem {
 		limit = workerBriefDeliverSpillRunes
 	}
+	body := text
 	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
-	}
-	spillNote := fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
-	// For oversized worker initial briefs (>6000 runes), spill only the task body and
-	// preserve the trailing collaboration footer so the worker never loses its
-	// report/BLOCKED instructions.
-	if isWorkerSystem {
-		if idx := strings.Index(text, workerBriefFooterMarker); idx > 0 {
-			head := []rune(text[:idx])
-			foot := text[idx:]
-			headLimit := limit - len([]rune(foot))
-			if headLimit < 400 {
-				headLimit = 400
+	if len(runes) > limit {
+		spillNote := fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
+		// For oversized worker initial briefs (>6000 runes), spill only the task body and
+		// preserve the trailing collaboration footer so the worker never loses its
+		// report/BLOCKED instructions.
+		if isWorkerSystem {
+			if idx := strings.Index(text, workerBriefFooterMarker); idx > 0 {
+				head := []rune(text[:idx])
+				foot := text[idx:]
+				headLimit := limit - len([]rune(foot))
+				if headLimit < 400 {
+					headLimit = 400
+				}
+				if len(head) > headLimit {
+					body = string(head[:headLimit]) + spillNote + foot
+				}
+			} else {
+				body = string(runes[:limit]) + spillNote
 			}
-			if len(head) > headLimit {
-				return string(head[:headLimit]) + spillNote + foot
-			}
-			return text
+		} else {
+			body = string(runes[:limit]) + spillNote
 		}
 	}
-	return string(runes[:limit]) + spillNote
+	if sc := cleanSourceContext(t.SourceContext); sc != "" {
+		if body == "" {
+			return "[context]\n" + sc
+		}
+		return "[context]\n" + sc + "\n\n" + body
+	}
+	return body
 }
 
 func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, words int, bin string, list []*Trigger) string {
@@ -3785,6 +3794,9 @@ func (sp *Super) Show(id string) (string, bool) {
 		}
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)
+		}
+		if sc := cleanSourceContext(t.SourceContext); sc != "" {
+			fmt.Fprintf(&b, "\n[context]\n%s\n", sc)
 		}
 		fmt.Fprintf(&b, "\n%s\n", t.Text)
 		return b.String(), true

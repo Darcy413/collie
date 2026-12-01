@@ -5660,15 +5660,38 @@
     const chars = Array.from(s);
     return chars.length > 80 ? chars.slice(0, 80).join("").trim() : s;
   }
+  function isBlockedSourceScheme(scheme) {
+    return /^(?:javascript|data|vbscript|file|blob|about|chrome|chrome-extension|chrome-search|chrome-untrusted|edge|view-source|moz-extension|safari-extension|safari-web-extension|devtools|filesystem|ftp|ftps|ws|wss|jar|wyciwyg|ms-msdt|search-ms|jscript|livescript)$/.test(scheme);
+  }
   function parseSafeSourceUrl(rawUrl) {
     const raw = String(rawUrl ?? "").trim();
-    if (!raw || raw.length > 2048 || /[\u0000-\u0020\u007F]/.test(raw)) return "";
-    if (!/^https?:\/\//i.test(raw)) return "";
+    if (!raw || raw.length > 2048 || /[\u0000-\u0020\u007F-\u009F\s]/.test(raw)) return "";
+    const sm = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+    if (!sm) return "";
+    const scheme = sm[1].toLowerCase();
+    if (isBlockedSourceScheme(scheme)) return "";
+    const after = raw.slice(sm[0].length);
+    if (!after) return "";
+    const authEnd = after.search(/[/?#]/);
+    const authority = authEnd >= 0 ? after.slice(0, authEnd) : after;
+    if (/[\\@]/.test(authority)) return "";
     let parsed;
     try { parsed = new URL(raw); } catch { return ""; }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
-    if (!parsed.hostname || parsed.username || parsed.password) return "";
-    return parsed.href;
+    if (parsed.protocol !== `${scheme}:` || parsed.username || parsed.password) return "";
+    if (scheme === "http" || scheme === "https") {
+      if (!parsed.hostname) return "";
+    } else {
+      if (parsed.host && !parsed.hostname) return "";
+      const pathTrimmed = String(parsed.pathname || "").replace(/^\/+/, "");
+      if (!parsed.hostname && !pathTrimmed) return "";
+    }
+    const href = parsed.href;
+    if (!href || href.length > 2048) return "";
+    return href;
+  }
+  function isNativeAppSourceUrl(rawUrl) {
+    const safe = parseSafeSourceUrl(rawUrl);
+    return !!safe && !/^https?:\/\//i.test(safe);
   }
   function srcExtIconHtml(cls) {
     return `<svg class="${cls}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 10.5 11 5M6.5 5H11v4.5"/></svg>`;
@@ -5681,9 +5704,12 @@
     const cls = extraCls ? `src-badge ${extraCls}` : "src-badge";
     const ico = `<svg class="src-badge-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><path d="M5.1 10.9a4.1 4.1 0 0 1 0-5.8M10.9 5.1a4.1 4.1 0 0 1 0 5.8"/></svg>`;
     if (safeHref) {
-      const linkAttrs = e.source_handoff && isIOSWebKit()
-        ? `rel="noreferrer" data-source-handoff="1"`
-        : `target="_blank" rel="noopener noreferrer"${e.source_handoff ? ` data-source-handoff="1"` : ""}`;
+      const isNative = isNativeAppSourceUrl(safeHref);
+      const linkAttrs = isNative
+        ? `target="_self" rel="noreferrer" data-source-native="1"${e.source_handoff ? ` data-source-handoff="1"` : ""}`
+        : (e.source_handoff && isIOSWebKit()
+          ? `rel="noreferrer" data-source-handoff="1"`
+          : `target="_blank" rel="noopener noreferrer"${e.source_handoff ? ` data-source-handoff="1"` : ""}`);
       return `<a class="${cls} is-link" href="${esc(safeHref)}" ${linkAttrs} title="${esc(tx("collie.sourceOpenTitle", "{label} — 打开原消息", { label }))}" aria-label="${esc(tx("collie.sourceOpenAria", "{label} · 打开原消息", { label }))}">${ico}<span class="src-badge-lbl">${esc(label)}</span>${srcExtIconHtml("src-badge-ext")}</a>`;
     }
     return `<span class="${cls}" title="${esc(label)}">${ico}<span class="src-badge-lbl">${esc(label)}</span></span>`;
@@ -5932,6 +5958,14 @@
       .join("\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
+  }
+  function formatCopyOpenPlainText(raw) {
+    const rawText = String(raw ?? "").trim();
+    if (!rawText) return "";
+    const plain = (markdownToChatPlainText(rawText) || rawText).trim();
+    if (!plain) return "";
+    if (/—[ \t]*Collie$/.test(plain)) return plain;
+    return `${plain}\n\n— Collie`;
   }
   const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
   const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked", "retrying"].includes(workerStatus(w));
@@ -27650,8 +27684,7 @@
       const resolved = entry ? resolveEntrySourceTarget(entry, byId) : null;
       const safeHref = resolved?.url || parseSafeSourceUrl(coBtn.dataset.sourceUrl);
       if (!safeHref) return;
-      const rawText = entry ? String(entry.text || "").trim() : "";
-      const plain = rawText ? (markdownToChatPlainText(rawText) || rawText) : "";
+      const plain = entry ? formatCopyOpenPlainText(entry.text) : "";
       const copyRes = plain ? copyTextForGesture(plain) : { syncOk: false, promise: Promise.resolve(false) };
       const openOpts = { handoff: resolved ? !!resolved.handoff : coBtn.dataset.sourceHandoff === "1", preferPopup: !isStandaloneMode(), preserveClipboard: true, fromButton: true };
       openSafeExternalUrl(safeHref, openOpts);
@@ -29349,7 +29382,17 @@
     }
     return true;
   }
+  function openNativeAppUrl(rawUrl) {
+    const safeHref = parseSafeSourceUrl(rawUrl);
+    if (!safeHref || /^https?:\/\//i.test(safeHref)) return false;
+    // Native custom app schemes (e.g. myapp://...) invoke the OS handler
+    // directly in-place via same-window trigger on every platform
+    // (iOS/iPadOS/macOS/desktop), never opening a _blank tab or popup stub.
+    if (openViaGestureAnchor(safeHref, { sameWindow: true })) return true;
+    try { window.location.href = safeHref; return true; } catch { return false; }
+  }
   function openHandoffExternalUrl(rawUrl, opts = null) {
+    if (isNativeAppSourceUrl(rawUrl)) return openNativeAppUrl(rawUrl);
     const parsed = parseSafeExternalUrl(rawUrl);
     if (!parsed) return false;
     // On iOS/iPadOS Safari & Standalone PWA, target="_blank" allocates a new
@@ -29368,6 +29411,7 @@
     return true;
   }
   function openSafeExternalUrl(rawUrl, opts = null) {
+    if (isNativeAppSourceUrl(rawUrl)) return openNativeAppUrl(rawUrl);
     const parsed = parseSafeExternalUrl(rawUrl);
     if (!parsed) return false;
     if (opts?.handoff) return openHandoffExternalUrl(parsed.href, opts);
@@ -29403,10 +29447,21 @@
   document.addEventListener("click", (e) => {
     const a = e.target?.closest?.("a[href]");
     if (!a) return;
+    const rawHref = (a.getAttribute?.("href") || "").trim();
+    if (a.dataset?.sourceNative === "1" || (a.classList?.contains?.("src-badge") && isNativeAppSourceUrl(rawHref))) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (window.getSelection?.()?.toString()) return;
+      const safeNative = parseSafeSourceUrl(rawHref);
+      if (!safeNative || /^https?:\/\//i.test(safeNative)) {
+        e.preventDefault();
+        return;
+      }
+      if (a.getAttribute?.("target") !== "_self") a.setAttribute?.("target", "_self");
+      return;
+    }
     if (a.dataset?.sourceHandoff === "1") {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       if (window.getSelection?.()?.toString()) return;
-      const rawHref = (a.getAttribute?.("href") || "").trim();
       const parsed = parseSafeExternalUrl(rawHref);
       if (!parsed) return;
       if (isIOSWebKit()) {
