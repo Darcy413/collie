@@ -106,6 +106,7 @@ type Super struct {
 	feishu        *FeishuAdapter
 	feishuOnboard *feishuOnboarder
 	peers         *PeerManager
+	plugins       *LocalPluginManager
 	gc            workerGCState
 }
 
@@ -177,6 +178,11 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		sp.integrations.Register(newGitForgeAdapter(sp, sp.integrations, cliProv))
 	}
 	sp.peers = newPeerManager(sp, db, sec)
+	sp.plugins = newLocalPluginManager(dir, s.home, sec, sp.integrations, func() {
+		sp.mu.Lock()
+		sp.changed()
+		sp.mu.Unlock()
+	})
 	// #t17087: collapse duplicate open option groups already in the loaded
 	// state (stacks accumulated before this feature or cards written through
 	// direct entry paths) so the first snapshot after upgrade is clean.

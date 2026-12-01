@@ -77,6 +77,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/integrations/feishu/reply", s.superFeishuReply)
 	api("POST /api/super/integrations/{kind}/comment", s.superForgeComment)
 	api("POST /api/super/notify/test", s.superTestNotify)
+	s.localPluginRoutes(mux)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 }
 
@@ -133,6 +134,8 @@ type superView struct {
 	IntegrationsSummary *IntegrationsSummary `json:"integrations_summary,omitempty"`
 	// PeersSummary: live counts of paired peer hubs for UI card & SSE updates.
 	PeersSummary *PeersSummary `json:"peers_summary,omitempty"`
+	// PluginsSummary: cached counts of local plugins for sidebar & UI badges.
+	PluginsSummary *LocalPluginsSummary `json:"plugins_summary,omitempty"`
 }
 
 type followView struct {
@@ -176,6 +179,11 @@ func slimEndedWorkerView(cp *Worker) {
 func (s *Server) superState(ctx context.Context) superView {
 	sp := s.sup
 	live, _ := sp.liveAgents(ctx)
+	var pluginsSum *LocalPluginsSummary
+	if sp.plugins != nil {
+		ps := sp.plugins.Summary()
+		pluginsSum = &ps
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused}
@@ -274,6 +282,9 @@ func (s *Server) superState(ctx context.Context) superView {
 	if sp.peers != nil {
 		psum := sp.peers.Summary()
 		v.PeersSummary = &psum
+	}
+	if pluginsSum != nil {
+		v.PluginsSummary = pluginsSum
 	}
 	hasQueuedChat := false
 	for _, t := range sp.st.Triggers {
