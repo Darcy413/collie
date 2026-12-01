@@ -4714,7 +4714,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 /* ─── standalone wide-screen file reader (#/file?path=...) ─── */
 body.reading-file .app { grid-template-columns: minmax(0, 1fr) !important; transition: none; }
 body.reading-file .side, body.reading-file .side-drawer, body.reading-file .drawer-scrim, body.reading-file .filepane, body.reading-file .threadpane, body.reading-file .workerpane, body.reading-file .thread-scrim { display: none !important; }
-body.reading-file .main { display: flex !important; content-visibility: visible !important; z-index: 2; }
+body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; display: flex !important; content-visibility: visible !important; z-index: 2; }
 .reader-view { background: var(--bg); }
 .rv-head {
   flex: none; border-bottom: 1px solid var(--line);
@@ -4760,11 +4760,7 @@ body.reading-file .main { display: flex !important; content-visibility: visible 
 .rv-md h3 { font-size: 17px; font-weight: 600; margin: 1.45em 0 .5em; letter-spacing: -.01em; }
 .rv-md h4 { font-size: 15.5px; font-weight: 600; margin: 1.25em 0 .45em; }
 .rv-md > :first-child { margin-top: 0; }
-.rv-md .md-table { margin: 18px 0; border: 1px solid var(--line); border-radius: 10px; padding: 2px 0 4px; background: var(--bg); }
-.rv-md .md-table th, .rv-md .md-table td { padding: 10px 16px 10px 0; }
-.rv-md .md-table td { max-width: 34em; }
-.rv-md .md-table th:first-child, .rv-md .md-table td:first-child { padding-left: 14px; min-width: 7em; }
-.rv-md .md-table th:last-child, .rv-md .md-table td:last-child { padding-right: 14px; }
+.rv-md .md-table-card { margin: 16px 0 22px; }
 .rv-img { text-align: center; padding: 8px 0; }
 .rv-img img { max-width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: var(--img-bg); cursor: zoom-in; }
 @media (max-width: 560px) {
@@ -4774,8 +4770,6 @@ body.reading-file .main { display: flex !important; content-visibility: visible 
   .rv-home-btn span { display: none; }
   .rv-container { padding: 18px 14px 48px; }
   .rv-container.is-code { padding: 12px 10px 44px; }
-  .rv-md .md-table th:first-child, .rv-md .md-table td:first-child { padding-left: 10px; }
-  .rv-md .md-table th:last-child, .rv-md .md-table td:last-child { padding-right: 10px; }
 }
 .thumbs { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin: 2px 0 8px; max-inline-size: 100%; }
 .msg .thumbs:not(:first-child) { margin: 8px 0 2px; }
@@ -7211,7 +7205,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .md-table th code, .md-table td code { white-space: normal; overflow-wrap: anywhere; word-break: break-word; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .md-table td a.fpath { overflow-wrap: anywhere; word-break: break-word; }
 @media (max-width: 760px) {
-  .md-table td, .rv-md .md-table td { max-width: min(22em, 72vw); }
+  .md-table td { max-width: min(22em, 72vw); }
 }
 
 /* "最近": where the running sessions end and the resting ones begin */
@@ -10911,15 +10905,15 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
 .md-table-card .md-table:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .md-table-card table {
   border-collapse: separate; border-spacing: 0;
-  table-layout: auto; width: max-content; min-width: 100%;
+  table-layout: auto; width: 100%; min-width: 100%;
   font-size: 13.5px; line-height: 1.55;
 }
 .md-table-card th,
 .md-table-card td {
   padding: 10px 14px; text-align: left; vertical-align: top;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
-  min-width: 5.5em; max-width: 24em;
-  overflow-wrap: break-word; word-break: normal;
+  min-width: 5.5em; max-width: 28em;
+  overflow-wrap: anywhere; word-break: normal;
 }
 .md-table-card th:first-child,
 .md-table-card td:first-child { padding-left: 0; }
@@ -10928,7 +10922,8 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
 .md-table-card thead th {
   font-size: 12.5px; font-weight: 600; color: var(--fg-2);
   background: transparent; border-bottom: 1px solid var(--line-2);
-  white-space: nowrap; padding-top: 6px; padding-bottom: 8px;
+  white-space: normal; overflow-wrap: anywhere; word-break: normal;
+  padding-top: 6px; padding-bottom: 8px;
 }
 .md-table-card tbody th { font-weight: 500; color: var(--fg); background: transparent; white-space: normal; }
 .md-table-card tbody tr:last-child th,
@@ -10939,9 +10934,23 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
 .md-table-card tbody th:first-child {
   white-space: normal;
 }
+.md-table-card:is([data-cols="2"], [data-cols="3"]) th:first-child {
+  min-width: 6.5em;
+}
 .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]) thead th:first-child,
 .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]) tbody th:first-child {
   max-width: 160px;
+}
+/* 7+ column wide data tables keep horizontal scroll + sticky first column even on wide desktop */
+.md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]):not([data-cols="6"]) table {
+  width: max-content; min-width: 100%;
+}
+.md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]):not([data-cols="6"]) th,
+.md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]):not([data-cols="6"]) td {
+  min-width: 6.5em; max-width: 22em;
+}
+.md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]):not([data-cols="6"]) thead th:not(:first-child) {
+  white-space: nowrap;
 }
 .md-table-vp.is-scrollable thead th:first-child,
 .md-table-vp.is-scrollable tbody th:first-child {
@@ -10966,10 +10975,14 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
 }
 @media (max-width: 760px) {
   .md-table-card { margin: 10px 0 14px; container-type: normal; }
+  .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]) table {
+    width: max-content; min-width: 100%;
+  }
   .md-table-card th, .md-table-card td { padding: 8px 10px; font-size: 13px; line-height: 1.5; min-width: 5.5em; max-width: 14.5em; }
   .md-table-card th:first-child, .md-table-card td:first-child { padding-left: 0; }
   .md-table-card th:last-child, .md-table-card td:last-child { padding-right: 0; }
   .md-table-card thead th { font-size: 12px; padding-top: 4px; padding-bottom: 7px; }
+  .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]) thead th:not(:first-child) { white-space: nowrap; }
   .md-table-card td.has-code { min-width: 7.5em; max-width: 12.5em; }
   .md-table-card th code, .md-table-card td code { font-size: 11.5px; line-height: 1.45; }
   .md-table-card thead th:first-child,
@@ -10986,7 +10999,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
   }
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th:first-child,
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td:first-child {
-    padding-left: 0; position: static; background: transparent; box-shadow: none;
+    min-width: 0; padding-left: 0; position: static; background: transparent; box-shadow: none;
   }
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th:last-child,
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td:last-child { padding-right: 0; }
@@ -11003,11 +11016,39 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
   .md-table-card[data-cols="3"].is-last-num thead th:nth-child(3) { width: 24%; }
 }
 @supports (container-type: inline-size) {
+  @container (max-width: 780px) {
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]) table {
+      width: max-content; min-width: 100%;
+    }
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]) th,
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]) td {
+      min-width: 6em; max-width: 20em;
+    }
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]) thead th:not(:first-child) {
+      white-space: nowrap;
+    }
+  }
+  @container (max-width: 640px) {
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]) table {
+      width: max-content; min-width: 100%;
+    }
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]) th,
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]) td {
+      min-width: 6em; max-width: 18em;
+    }
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]) thead th:not(:first-child) {
+      white-space: nowrap;
+    }
+  }
   @container (max-width: 520px) {
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]) table {
+      width: max-content; min-width: 100%;
+    }
     .md-table-card th, .md-table-card td { padding: 8px 10px; font-size: 13px; line-height: 1.5; min-width: 5.5em; max-width: 14.5em; }
     .md-table-card th:first-child, .md-table-card td:first-child { padding-left: 0; }
     .md-table-card th:last-child, .md-table-card td:last-child { padding-right: 0; }
     .md-table-card thead th { font-size: 12px; padding-top: 4px; padding-bottom: 7px; }
+    .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]) thead th:not(:first-child) { white-space: nowrap; }
     .md-table-card td.has-code { min-width: 7.5em; max-width: 12.5em; }
     .md-table-card th code, .md-table-card td code { font-size: 11.5px; line-height: 1.45; }
     .md-table-card thead th:first-child,
@@ -11023,7 +11064,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
     }
     .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th:first-child,
     .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td:first-child {
-      padding-left: 0; position: static; background: transparent; box-shadow: none;
+      min-width: 0; padding-left: 0; position: static; background: transparent; box-shadow: none;
     }
     .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th:last-child,
     .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td:last-child { padding-right: 0; }

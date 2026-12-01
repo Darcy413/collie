@@ -28986,8 +28986,26 @@
       copyHost?.classList?.remove("is-copy-done");
     }, 1500);
   }
-  function extractTableRows(table) {
+  function extractTableCellText(cell, brSep = " ") {
+    if (!cell) return "";
+    if (cell.querySelector?.("br") && cell.childNodes?.length) {
+      let raw = "";
+      const walk = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) { raw += node.nodeValue || ""; return; }
+        if (node.nodeType === 1) {
+          if ((node.tagName || "").toUpperCase() === "BR") { raw += brSep; return; }
+          for (const ch of node.childNodes || []) walk(ch);
+        }
+      };
+      for (const ch of cell.childNodes) walk(ch);
+      return raw.trim().replace(/[ \t]+/g, " ");
+    }
+    return (cell.textContent || "").trim().replace(/\s+/g, " ");
+  }
+  function extractTableRows(table, mode = "tsv") {
     if (!table) return { rows: [], aligns: [] };
+    const brSep = mode === "md" ? "<br>" : " ";
     const trs = [...(table.querySelectorAll?.("tr") || [])];
     const aligns = [];
     const rows = trs.map((tr, ri) => {
@@ -28997,7 +29015,7 @@
           const al = c.style?.textAlign || "";
           aligns[ci] = al === "center" ? ":---:" : al === "right" ? "---:" : "---";
         }
-        return (c.textContent || "").trim().replace(/\s+/g, " ");
+        return extractTableCellText(c, brSep);
       });
     });
     return { rows, aligns };
@@ -29283,7 +29301,7 @@
       const mode = copyTblBtn.dataset?.copyTable || "tsv";
       const card = copyTblBtn.closest?.("[data-table-card]");
       const table = card?.querySelector?.("table");
-      const { rows, aligns } = extractTableRows(table);
+      const { rows, aligns } = extractTableRows(table, mode);
       if (!rows.length) return;
       let payload = "";
       if (mode === "md") {
@@ -39003,6 +39021,7 @@
   const SUMMARY_LINE_RE = /^\s*&lt;summary&gt;([\s\S]*?)&lt;\/summary&gt;\s*$/i;
   const DETAILS_INLINE_RE = new RegExp(`^\\s*&lt;details(${DETAILS_OPEN_ATTR})\\s*&gt;\\s*(?:&lt;summary&gt;([\\s\\S]*?)&lt;\\/summary&gt;)?\\s*([\\s\\S]*?)&lt;\\/details&gt;\\s*$`, "i");
   const MD_KBD_RE = /&lt;kbd&gt;((?:(?!&lt;(?:\/?kbd\b|[a-z/!]))[^\n]){1,64})&lt;\/kbd&gt;/gi;
+  const MD_BR_RE = /&lt;br[ \t]*(?:\/[ \t]*)?&gt;/gi;
   const MD_MARK_RE = /(?<![A-Za-z0-9_=])==(?![=\s])([^\n]*?(?<![=\s]))==(?![A-Za-z0-9_=])/g;
   function mdRender(src, opts = null) {
     const blocks = [];
@@ -39010,6 +39029,7 @@
     const rawSrc = String(src || "");
     const basePath = opts && typeof opts.basePath === "string" ? opts.basePath.trim() : "";
     const applyInlineStyle = (t) => t
+      .replace(MD_BR_RE, "<br>")
       .replace(MD_MARK_RE, '<mark class="md-mark">$1</mark>')
       .replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>")
       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
@@ -39194,6 +39214,8 @@
           }
           return keep(`<a ${fileLinkAttrs(resolved, ep, ep)}${rawAttr}${lineAttr}>${applyInlineStyle(label)}</a>`);
         })
+        // Safe whitelist <br> / <br/> / <br /> (already HTML-escaped, zero attributes allowed)
+        .replace(MD_BR_RE, () => keep("<br>"))
         .replace(URL_RE, (m) => {
           const hit = linkifyUrlMatch(m);
           return hit ? keep(hit.anchor) + hit.suffix : m;
@@ -40478,11 +40500,12 @@
     return md(t, excludePathImages ? { includePathImages: true, excludePathImages } : { includePathImages: true });
   }
   // Markdown as one plain line, for quotes: no marks, list dashes or breaks.
-  const plainLine = (t) => (t || "").split("\n").map((l) => l.replace(/^\s*(?:[-*+]|\d+\.|#+|>)\s+/, "").replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "").replace(/<\/?(?:details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open))?)?|summary)>/gi, " ").replace(/^\[[ xX~*!]\]\s+/, "").trim()).filter(Boolean).join(" ")
+  const plainLine = (t) => (t || "").split("\n").map((l) => l.replace(/^\s*(?:[-*+]|\d+\.|#+|>)\s+/, "").replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "").replace(/<\/?(?:details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open))?)?|summary)>/gi, " ").replace(/(?<!\\)<br[ \t]*(?:\/[ \t]*)?>/gi, " ").replace(/^\[[ xX~*!]\]\s+/, "").trim()).filter(Boolean).join(" ")
     .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
     .replace(/<kbd>([^<\n]{1,64})<\/kbd>/gi, "$1")
     .replace(MD_MARK_RE, "$1")
-    .replace(/\*\*|__|~~|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+    .replace(/\*\*|__|~~|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[ \t]{2,}/g, " ");
   // A user message's attachments: images as thumbnails, other files by name
   // (not server paths).
   const linkUserFiles = (escaped) => {
