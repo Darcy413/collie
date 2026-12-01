@@ -13564,12 +13564,13 @@
       if (v && v.is_agent) {
         if (v.name === ROUTER) {
           const kind = normKind(sup.router?.kind || v.kind);
+          const machine = v.machine || "";
           let model = sup.router?.model || v.run?.[0] || "";
           if (!model) {
-            model = cachedDefaultModel(kind, v.machine || "");
-            if (!model) warmDefaultModel(kind, v.machine || "");
+            model = cachedDefaultModel(kind, machine);
+            if (!model) warmDefaultModel(kind, machine);
           }
-          return { kind, model, source: "router" };
+          return { kind, model, machine, source: "router" };
         }
         const w = !v.run && isWorker(v.name) ? (sup.workers || []).find((x) => x.name === v.name && !x.ended) : null;
         const run = v.run || w?.run;
@@ -13580,7 +13581,7 @@
           model = cachedDefaultModel(kind, machine);
           if (!model) warmDefaultModel(kind, machine);
         }
-        return { kind, model, source: "pane" };
+        return { kind, model, machine, source: "pane" };
       }
     }
 
@@ -13590,23 +13591,25 @@
         const h = (hist || []).find((x) => x.id === hid);
         if (h?.kind) {
           const kind = normKind(h.kind);
+          const machine = h.machine || "";
           let model = h.model || "";
           if (!model) {
-            model = cachedDefaultModel(kind, h.machine || "");
-            if (!model) warmDefaultModel(kind, h.machine || "");
+            model = cachedDefaultModel(kind, machine);
+            if (!model) warmDefaultModel(kind, machine);
           }
-          return { kind, model, source: "history" };
+          return { kind, model, machine, source: "history" };
         }
       } else {
         const e = (ext || []).find((x) => x.id === extCur);
         if (e?.kind) {
           const kind = normKind(e.kind);
+          const machine = e.machine || "";
           let model = e.model || "";
           if (!model) {
-            model = cachedDefaultModel(kind, e.machine || "");
-            if (!model) warmDefaultModel(kind, e.machine || "");
+            model = cachedDefaultModel(kind, machine);
+            if (!model) warmDefaultModel(kind, machine);
           }
-          return { kind, model, source: "external" };
+          return { kind, model, machine, source: "external" };
         }
       }
     }
@@ -13621,7 +13624,7 @@
           model = cachedDefaultModel(kind, machine);
           if (!model) warmDefaultModel(kind, machine);
         }
-        return { kind, model, source: "dispatch" };
+        return { kind, model, machine, source: "dispatch" };
       }
       if (activeWorkerKey) {
         const { supW, liveAgent } = resolveWorkerContext();
@@ -13634,7 +13637,7 @@
             model = cachedDefaultModel(kind, machine);
             if (!model) warmDefaultModel(kind, machine);
           }
-          return { kind, model, source: "worker" };
+          return { kind, model, machine, source: "worker" };
         }
       }
     }
@@ -13646,7 +13649,7 @@
       model = cachedDefaultModel(kind, "");
       if (!model) warmDefaultModel(kind, "");
     }
-    return { kind, model, source: "router" };
+    return { kind, model, machine: "", source: "router" };
   }
   function syncQuotaContext() {
     try { window.__collieQuota?.onContextChange?.(); } catch {}

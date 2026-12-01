@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -322,6 +323,8 @@ type cachedPluginProbe struct {
 	pid       int
 	uptimeSec int64
 	version   string
+	timedOut  bool
+	quota     *PluginQuotaPayload
 }
 
 type stagedPreviewItem struct {
@@ -1348,13 +1351,53 @@ func (m *LocalPluginManager) findByID(id string) (*discoveredLocalPlugin, error)
 
 // ---------------------------------------------------------------- Status probing & views
 
+// PluginQuotaWindow is one quota window optionally returned inside a local
+// plugin's `status_cmd` JSON `quota` block.
+type PluginQuotaWindow struct {
+	ID           string   `json:"id"`
+	Label        string   `json:"label,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Models       []string `json:"models,omitempty"`
+	RemainingPct *float64 `json:"remaining_pct,omitempty"`
+	ResetAt      string   `json:"reset_at,omitempty"`
+	ResetsAt     string   `json:"resets_at,omitempty"` // accepted alias for reset_at
+	Enforcing    bool     `json:"enforcing,omitempty"`
+	Over         bool     `json:"over,omitempty"`
+}
+
+// PluginQuotaPool groups related rolling/fixed windows optionally returned by a
+// local plugin's `status_cmd` JSON `quota` block.
+type PluginQuotaPool struct {
+	Group       string              `json:"group,omitempty"`
+	Models      []string            `json:"models,omitempty"`
+	CompactFull bool                `json:"compact_full,omitempty"`
+	Windows     []PluginQuotaWindow `json:"windows,omitempty"`
+}
+
+// PluginQuotaPayload is the optional generic `quota` object a local plugin's
+// `status_cmd` may include in its stdout JSON so Collie can surface subscription
+// or gateway quota limits uniformly in `/api/quota`.
+type PluginQuotaPayload struct {
+	Kind      string              `json:"kind,omitempty"`
+	Name      string              `json:"name,omitempty"`
+	Status    string              `json:"status,omitempty"` // "ok" | "degraded" | "optin" | "external" | "error"
+	Plan      string              `json:"plan,omitempty"`
+	Note      string              `json:"note,omitempty"`
+	LinkText  string              `json:"link_text,omitempty"`
+	LinkURL   string              `json:"link_url,omitempty"`
+	UpdatedAt string              `json:"updated_at,omitempty"`
+	Pools     []PluginQuotaPool   `json:"pools,omitempty"`
+	Windows   []PluginQuotaWindow `json:"windows,omitempty"` // shorthand default pool
+}
+
 type statusCmdJSON struct {
-	State     string `json:"state"`
-	Summary   string `json:"summary"`
-	PID       int    `json:"pid"`
-	UptimeSec int64  `json:"uptime_sec"`
-	Version   string `json:"version"`
-	Error     string `json:"error"`
+	State     string              `json:"state"`
+	Summary   string              `json:"summary"`
+	PID       int                 `json:"pid"`
+	UptimeSec int64               `json:"uptime_sec"`
+	Version   string              `json:"version"`
+	Error     string              `json:"error"`
+	Quota     *PluginQuotaPayload `json:"quota,omitempty"`
 }
 
 func firstRedactedLine(secrets *SecretStore, raw []byte, maxRunes int) string {
@@ -1561,6 +1604,8 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 			pid:       parsed.PID,
 			uptimeSec: parsed.UptimeSec,
 			version:   strings.TrimSpace(parsed.Version),
+			timedOut:  err != nil && (errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timed out")),
+			quota:     parsed.Quota,
 		}
 	}
 
@@ -3430,4 +3475,311 @@ func pluginSecretEnvLookup(collieDir, pluginID string) map[string]string {
 		return nil
 	}
 	return mgr.secretEnvForPlugin(pluginID, it.manifest.ConfigSchema)
+}
+
+type pluginQuotaProbeResult struct {
+	PluginID    string
+	Kind        string
+	Name        string
+	HasQuota    bool
+	Quota       AgentQuota
+	ProbeFailed bool
+	TimedOut    bool
+	ErrNote     string
+	Duration    time.Duration
+}
+
+func (m *LocalPluginManager) pluginDefaultQuotaIdentity(it *discoveredLocalPlugin) (kind, name string) {
+	kind = strings.ToLower(strings.TrimSpace(it.id))
+	name = strings.TrimSpace(it.manifest.Name)
+	if it.manifest.Kind == "bridge" {
+		if spec, err := m.loadAgentSpec(it); err == nil && spec != nil {
+			if spec.ID != "" {
+				kind = spec.ID
+			}
+			if strings.TrimSpace(spec.Label) != "" {
+				name = strings.TrimSpace(spec.Label)
+			}
+		}
+	}
+	if name == "" {
+		name = kind
+	}
+	return kind, name
+}
+
+func isSafePluginQuotaURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Scheme == "https" && u.Host != ""
+}
+
+func normalizePluginQuotaWindows(raw []PluginQuotaWindow, secrets *SecretStore) []QuotaWindow {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]QuotaWindow, 0, len(raw))
+	for i, w := range raw {
+		if w.RemainingPct == nil && !w.Over {
+			continue
+		}
+		pct := 0
+		if w.RemainingPct != nil {
+			if math.IsNaN(*w.RemainingPct) || math.IsInf(*w.RemainingPct, 0) {
+				if !w.Over {
+					continue
+				}
+			} else {
+				pct = clampPct(int(math.Round(*w.RemainingPct)))
+			}
+		}
+		model := strings.TrimSpace(w.Model)
+		models := cleanQuotaModels(w.Models)
+		id := strings.TrimSpace(w.ID)
+		label := strings.TrimSpace(redactPluginText(secrets, w.Label))
+		if id == "" {
+			id = orStr(model, orStr(label, fmt.Sprintf("window-%d", i+1)))
+		}
+		if label == "" {
+			label = id
+		}
+		label = clipWorkerSummaryRunes(label, 64)
+		resetRaw := strings.TrimSpace(w.ResetAt)
+		if resetRaw == "" {
+			resetRaw = strings.TrimSpace(w.ResetsAt)
+		}
+		out = append(out, QuotaWindow{
+			ID:           id,
+			Label:        label,
+			Model:        model,
+			Models:       models,
+			RemainingPct: pct,
+			ResetsAt:     normalizeResetISO(resetRaw),
+			Enforcing:    w.Enforcing,
+			Over:         w.Over,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// normalizePluginQuotaPayload converts an optional `quota` block from a local
+// plugin's `status_cmd` JSON output into a normalized, PII-redacted AgentQuota.
+func normalizePluginQuotaPayload(defaultKind, defaultName string, raw *PluginQuotaPayload, secrets *SecretStore, now time.Time) (AgentQuota, bool) {
+	if raw == nil {
+		return AgentQuota{}, false
+	}
+	kind := strings.ToLower(strings.TrimSpace(raw.Kind))
+	if kind != "" {
+		if canon, ok := kinds[kind]; ok {
+			kind = canon
+		} else if !pluginIDRe.MatchString(kind) || pluginReservedID[kind] {
+			kind = ""
+		}
+	}
+	if kind == "" {
+		kind = strings.ToLower(strings.TrimSpace(defaultKind))
+	}
+	if kind == "" {
+		return AgentQuota{}, false
+	}
+
+	name := strings.TrimSpace(redactPluginText(secrets, raw.Name))
+	if name == "" {
+		name = strings.TrimSpace(redactPluginText(secrets, defaultName))
+	}
+	if name == "" {
+		name = kind
+	}
+	name = clipWorkerSummaryRunes(name, 48)
+
+	plan := clipWorkerSummaryRunes(strings.TrimSpace(redactPluginText(secrets, raw.Plan)), 48)
+	note := clipWorkerSummaryRunes(strings.TrimSpace(redactPluginText(secrets, raw.Note)), 160)
+	linkText := clipWorkerSummaryRunes(strings.TrimSpace(redactPluginText(secrets, raw.LinkText)), 32)
+	linkURL := strings.TrimSpace(raw.LinkURL)
+	if linkURL != "" && !isSafePluginQuotaURL(linkURL) {
+		linkURL = ""
+		linkText = ""
+	}
+
+	updatedAt := now.UTC().Format(time.RFC3339)
+	if parsed := normalizeResetISO(raw.UpdatedAt); parsed != nil {
+		updatedAt = *parsed
+	}
+
+	var pools []QuotaPool
+	if topWins := normalizePluginQuotaWindows(raw.Windows, secrets); len(topWins) > 0 {
+		pools = append(pools, QuotaPool{
+			Group:   "",
+			Windows: topWins,
+		})
+	}
+	for _, p := range raw.Pools {
+		wins := normalizePluginQuotaWindows(p.Windows, secrets)
+		if len(wins) == 0 {
+			continue
+		}
+		group := clipWorkerSummaryRunes(strings.TrimSpace(redactPluginText(secrets, p.Group)), 64)
+		pools = append(pools, QuotaPool{
+			Group:       group,
+			Models:      cleanQuotaModels(p.Models),
+			CompactFull: p.CompactFull,
+			Windows:     wins,
+		})
+	}
+
+	status := strings.ToLower(strings.TrimSpace(raw.Status))
+	switch status {
+	case "ok", "degraded", "optin", "external", "error":
+	case "over", "exhausted", "limited", "rate_limited":
+		if len(pools) > 0 {
+			status = "ok"
+		} else {
+			status = "degraded"
+		}
+	case "":
+		switch {
+		case len(pools) > 0:
+			status = "ok"
+		case linkURL != "":
+			status = "external"
+		case note != "" || plan != "":
+			status = "degraded"
+		default:
+			return AgentQuota{}, false
+		}
+	default:
+		if len(pools) > 0 {
+			status = "ok"
+		} else {
+			status = "degraded"
+		}
+	}
+
+	return AgentQuota{
+		Kind:      kind,
+		Name:      name,
+		Plan:      plan,
+		Status:    status,
+		Source:    "plugin",
+		UpdatedAt: updatedAt,
+		Note:      note,
+		LinkText:  linkText,
+		LinkURL:   linkURL,
+		Pools:     pools,
+	}, true
+}
+
+// CollectPluginQuotas probes all enabled local plugins that declare `status_cmd`
+// and extracts any normalized `quota` payloads they report.
+func (m *LocalPluginManager) CollectPluginQuotas(ctx context.Context, forceRefresh bool, now time.Time) []pluginQuotaProbeResult {
+	if m == nil || strings.TrimSpace(m.collieDir) == "" {
+		return nil
+	}
+	items, _ := m.discover()
+	eligible := make([]*discoveredLocalPlugin, 0, len(items))
+	for _, it := range items {
+		if it.readOnly || it.meta.Disabled || it.permError != "" {
+			continue
+		}
+		statusCmd, _, _, _, _ := m.effectiveCommands(&it.manifest)
+		if len(statusCmd) == 0 {
+			continue
+		}
+		eligible = append(eligible, it)
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+
+	out := make([]pluginQuotaProbeResult, len(eligible))
+	sem := make(chan struct{}, localPluginProbeConcurrency)
+	var wg sync.WaitGroup
+	for i, it := range eligible {
+		wg.Add(1)
+		go func(idx int, item *discoveredLocalPlugin) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			start := time.Now()
+			defKind, defName := m.pluginDefaultQuotaIdentity(item)
+			probe := m.probeOne(ctx, item, forceRefresh)
+			res := pluginQuotaProbeResult{
+				PluginID: item.id,
+				Kind:     defKind,
+				Name:     defName,
+				TimedOut: probe.timedOut,
+				Duration: time.Since(start),
+			}
+			if probe.quota != nil {
+				if ag, ok := normalizePluginQuotaPayload(defKind, defName, probe.quota, m.secrets, now); ok {
+					res.HasQuota = true
+					res.Kind = ag.Kind
+					res.Name = ag.Name
+					res.Quota = ag
+					out[idx] = res
+					return
+				}
+			}
+			if probe.state == "error" {
+				res.ProbeFailed = true
+				res.ErrNote = probe.errMsg
+			}
+			out[idx] = res
+		}(i, it)
+	}
+	wg.Wait()
+	return out
+}
+
+// CollectPluginQuotaByKind probes a specific enabled plugin matching `kind`
+// (either its plugin ID or bridge agent ID) and returns its normalized quota.
+func (m *LocalPluginManager) CollectPluginQuotaByKind(ctx context.Context, kind string, forceRefresh bool, now time.Time) (pluginQuotaProbeResult, bool) {
+	if m == nil || strings.TrimSpace(m.collieDir) == "" {
+		return pluginQuotaProbeResult{}, false
+	}
+	target := strings.ToLower(strings.TrimSpace(kind))
+	if target == "" {
+		return pluginQuotaProbeResult{}, false
+	}
+	items, _ := m.discover()
+	for _, it := range items {
+		if it.readOnly || it.meta.Disabled || it.permError != "" {
+			continue
+		}
+		statusCmd, _, _, _, _ := m.effectiveCommands(&it.manifest)
+		if len(statusCmd) == 0 {
+			continue
+		}
+		defKind, defName := m.pluginDefaultQuotaIdentity(it)
+		if defKind != target && strings.ToLower(strings.TrimSpace(it.id)) != target {
+			continue
+		}
+		start := time.Now()
+		probe := m.probeOne(ctx, it, forceRefresh)
+		res := pluginQuotaProbeResult{
+			PluginID: it.id,
+			Kind:     defKind,
+			Name:     defName,
+			TimedOut: probe.timedOut,
+			Duration: time.Since(start),
+		}
+		if probe.quota != nil {
+			if ag, ok := normalizePluginQuotaPayload(defKind, defName, probe.quota, m.secrets, now); ok {
+				res.HasQuota = true
+				res.Kind = ag.Kind
+				res.Name = ag.Name
+				res.Quota = ag
+				return res, true
+			}
+		}
+		if probe.state == "error" {
+			res.ProbeFailed = true
+			res.ErrNote = probe.errMsg
+			return res, true
+		}
+		return res, false
+	}
+	return pluginQuotaProbeResult{}, false
 }
