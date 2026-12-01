@@ -8987,7 +8987,9 @@
     if (superSearchOpen) closeSuperSearchFn?.(false);
     closeCollieHeadPop();
   }
+  const SEARCH_TASK_COLLAPSED_N = 3;
   let searchQuery = "", searchHits = [], searchTotal = 0, searchHasMore = false, searchIdx = -1;
+  let searchTasks = [], searchTasksExpanded = false, searchFlat = [];
   {
     const btn = $("#super-search-btn"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
@@ -8995,24 +8997,13 @@
     const headEl = $("#super-search-head"), listEl = $("#super-search-list");
     const hintEl = $("#super-search-hint");
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
-    if (btn && matchMedia("(pointer: fine)").matches) {
-      btn.title = tx("collie.searchShortcut", "搜索对话 ({key})", { key: isMac ? "⌘K" : "Ctrl+K" });
-    }
-    const highlightSnippet = (snippet, q) => {
-      const text = String(snippet || "");
-      const terms = [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
-      if (!terms.length || !text) return esc(text);
-      const re = new RegExp("(" + terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")", "gi");
-      let out = "", pos = 0;
-      for (const m of text.matchAll(re)) {
-        if (m.index > pos) out += esc(text.slice(pos, m.index));
-        if (!m[0]) continue;
-        out += `<mark>${esc(m[0])}</mark>`;
-        pos = m.index + m[0].length;
+    const syncSearchBtnTitle = () => {
+      if (btn && matchMedia("(pointer: fine)").matches) {
+        btn.title = tx("collie.searchShortcut", "搜索对话 ({key})", { key: isMac ? "⌘K" : "Ctrl+K" });
       }
-      if (pos < text.length) out += esc(text.slice(pos));
-      return out;
     };
+    syncSearchBtnTitle();
+    const highlightSnippet = (snippet, q) => highlightTermsHTML(snippet, q);
     const syncSearchActive = (scrollInto = true) => {
       if (!listEl || !input) return;
       const items = $$(".ss-item", listEl);
@@ -9037,46 +9028,113 @@
       input.setAttribute("aria-expanded", "false");
       input.removeAttribute("aria-activedescendant");
     };
-    const renderSearchResults = (q, hits, total, hasMore) => {
+    const renderSearchResults = (q, hits, total, hasMore, opts = {}) => {
+      const prevQuery = searchQuery;
+      const queryChanged = q !== prevQuery;
+      const prevKey = !queryChanged && searchIdx >= 0 && searchFlat[searchIdx] ? searchFlat[searchIdx].key : "";
       searchQuery = q;
-      searchHits = hits;
-      searchTotal = total;
-      searchHasMore = hasMore;
+      searchHits = Array.isArray(hits) ? hits : [];
+      searchTotal = Number(total) || 0;
+      searchHasMore = !!hasMore;
+      if (queryChanged) searchTasksExpanded = false;
+      searchTasks = q ? searchTasksLocal(q) : [];
       if (headEl) headEl.hidden = true;
       if (!q) {
-        metaEl.hidden = true;
-        metaEl.textContent = "";
+        searchFlat = [];
+        if (metaEl) {
+          metaEl.hidden = true;
+          metaEl.textContent = "";
+        }
         if (hintEl) hintEl.textContent = tx("search.hintDefault", "多词用空格分隔");
-        listEl.innerHTML = "";
+        if (listEl) listEl.innerHTML = "";
         searchIdx = -1;
         window.__collieHideSearchPanel();
         return;
       }
-      metaEl.hidden = false;
-      metaEl.textContent = hasMore ? tx("search.countMore", "{shown}/{total} 条", { shown: hits.length, total }) : tx("search.countTotal", "{total} 条", { total });
-      if (!hits.length) {
+      const shownTasks = searchTasksExpanded ? searchTasks : searchTasks.slice(0, SEARCH_TASK_COLLAPSED_N);
+      const chatTotal = searchTotal || searchHits.length;
+      const totalCombined = searchTasks.length + chatTotal;
+      const shownCombined = shownTasks.length + searchHits.length;
+      if (!shownTasks.length && !searchHits.length) {
+        if (opts.pendingRemote) return;
+        searchFlat = [];
+        if (metaEl) {
+          metaEl.hidden = false;
+          metaEl.textContent = tx("search.countTotal", "{total} 条", { total: 0 });
+        }
         if (hintEl) hintEl.textContent = tx("search.hintEmpty", "换个关键词或减少筛选词试试");
-      listEl.innerHTML = `<div class="ss-empty">${esc(tx("search.empty", "没有找到包含「{q}」的对话", { q }))}</div>`;
+        if (listEl) listEl.innerHTML = `<div class="ss-empty">${esc(tx("search.empty", "没有找到包含「{q}」的对话或任务", { q }))}</div>`;
         searchIdx = -1;
         showSearchPanel();
-        input.removeAttribute("aria-activedescendant");
+        input?.removeAttribute("aria-activedescendant");
         return;
       }
-      if (hintEl) hintEl.textContent = hasMore ? tx("search.hintMore", "共 {total} 条命中，展示最近 {shown} 条", { total, shown: hits.length }) : tx("search.hintJump", "回车或点击直接定位到消息");
-      searchIdx = 0;
-      listEl.innerHTML = hits.map((h, i) => {
-        const who = h.role === "user" ? tx("common.you", "你") : "Collie";
-        const at = +new Date(h.at) || 0;
-        const srcLbl = cleanSourceBadgeLabel(h.source_label);
-        const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
-        const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
-        return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${esc(h.id)}"${targetAttr}>
+      if (metaEl) {
+        metaEl.hidden = false;
+        const partial = !opts.pendingRemote && (searchHasMore || shownTasks.length < searchTasks.length);
+        const shownCount = opts.pendingRemote ? shownTasks.length : shownCombined;
+        const totalCount = opts.pendingRemote ? searchTasks.length : totalCombined;
+        metaEl.textContent = partial
+          ? tx("search.countMore", "{shown}/{total} 条", { shown: shownCount, total: totalCount })
+          : tx("search.countTotal", "{total} 条", { total: totalCount });
+      }
+      if (hintEl) {
+        hintEl.textContent = searchHasMore
+          ? tx("search.hintMore", "共 {total} 条命中，展示最近 {shown} 条", { total: chatTotal, shown: searchHits.length })
+          : tx("search.hintJump", "回车或点击打开任务或定位消息");
+      }
+      searchFlat = [];
+      const parts = [];
+      let optIdx = 0;
+      if (shownTasks.length) {
+        const moreBtn = searchTasks.length > SEARCH_TASK_COLLAPSED_N
+          ? `<button type="button" class="ss-group-more" data-act="ss-tasks-toggle" aria-expanded="${searchTasksExpanded}">${esc(searchTasksExpanded ? tx("search.tasksCollapse", "收起") : tx("search.tasksExpandAll", "展开全部 {n} 个", { n: searchTasks.length }))}</button>`
+          : "";
+        parts.push(`<div class="ss-group-head" role="presentation"><span>${esc(tx("search.groupTasks", "任务"))}</span>${moreBtn}</div>`);
+        shownTasks.forEach((t, ti) => {
+          const idx = optIdx++;
+          searchFlat.push({ kind: "task", key: "t:" + t.key, task: t });
+          const whenStr = t.timeMs ? ago(t.timeMs) : "";
+          const snipHtml = t.briefSnippet ? `<div class="ss-snip">${highlightTermsHTML(t.briefSnippet, t.highlightQuery)}</div>` : "";
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-task-idx="${ti}">
+          <div class="ss-top"><span class="ss-dot ${esc(t.dotCls)}" aria-hidden="true"></span><span class="ss-who task">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</span><span class="ss-state-txt${t.isAttn ? " is-attn" : ""}">${esc(t.stateLabel)}</span><span class="ss-when"${t.timeMs ? ` title="${esc(fullTime(t.timeMs))}"` : ""}>${esc(whenStr)}</span></div>
+          ${snipHtml}
+        </button>`);
+        });
+      }
+      if (searchHits.length) {
+        if (shownTasks.length) {
+          parts.push(`<div class="ss-group-head has-sep" role="presentation"><span>${esc(tx("search.groupChats", "对话"))}</span></div>`);
+        }
+        searchHits.forEach((h) => {
+          const idx = optIdx++;
+          searchFlat.push({ kind: "hit", key: "h:" + (h.id || idx), hit: h });
+          const who = h.role === "user" ? tx("common.you", "你") : "Collie";
+          const at = +new Date(h.at) || 0;
+          const srcLbl = cleanSourceBadgeLabel(h.source_label);
+          const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
+          const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-hit-id="${esc(h.id)}"${targetAttr}>
           <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
-        </button>`;
-      }).join("");
+        </button>`);
+        });
+      }
+      if (prevKey) {
+        const preserved = searchFlat.findIndex((x) => x.key === prevKey);
+        searchIdx = preserved >= 0 ? preserved : 0;
+      } else {
+        searchIdx = 0;
+      }
+      if (listEl) listEl.innerHTML = parts.join("");
       showSearchPanel();
       syncSearchActive(false);
+    };
+    window.__collieRefreshSearchLang = () => {
+      syncSearchBtnTitle();
+      if (superSearchOpen && searchQuery) {
+        renderSearchResults(searchQuery, searchHits, searchTotal, searchHasMore);
+      }
     };
     const runSuperSearch = async (raw) => {
       const q = String(raw || "").trim();
@@ -9101,6 +9159,7 @@
         renderSearchResults(q, data.results || [], data.total || 0, !!data.has_more);
       } catch (err) {
         if (err?.name === "AbortError" || seq !== searchSeq) return;
+        if (input.value.trim() === q) renderSearchResults(q, [], 0, false);
       }
     };
     let searchCloseTimer = 0;
@@ -9126,8 +9185,12 @@
       const q = input.value.trim();
       if (clearBtn) clearBtn.hidden = !input.value.length;
       if (q) {
-        if (q === searchQuery && (searchHits.length || !panel.hidden)) showSearchPanel();
-        else runSuperSearch(q);
+        if (q === searchQuery && (searchFlat.length || !panel.hidden)) showSearchPanel();
+        else {
+          const localNow = searchTasksLocal(q);
+          if (localNow.length) renderSearchResults(q, [], 0, false, { pendingRemote: true });
+          runSuperSearch(q);
+        }
       } else {
         window.__collieHideSearchPanel();
       }
@@ -9210,6 +9273,29 @@
       Promise.allSettled(anims.map((a) => a.finished)).then(finishClose);
     };
     closeSuperSearchFn = closeSuperSearch;
+    const selectSearchTask = (task) => {
+      if (!task?.action) return;
+      closeSuperSearch(false);
+      if (document.activeElement === input) input?.blur();
+      const act = task.action;
+      if (act.kind === "worker") {
+        if (act.paneId) {
+          markHerdSeenForPane(act.paneId);
+          renderSessions();
+        }
+        openWorkerFromAnywhere({ worker: act.worker || "", paneId: act.paneId || "", histId: act.histId || "" });
+      } else if (act.kind === "pane" && act.paneId) {
+        markHerdSeenForPane(act.paneId);
+        renderSessions();
+        openWorkerFromAnywhere({ paneId: act.paneId });
+      } else if (act.kind === "ext" && act.extId) {
+        location.hash = "#/x/" + encodeURIComponent(act.extId);
+        route();
+      } else if (act.kind === "hist" && act.histId) {
+        location.hash = "#/h/" + encodeURIComponent(act.histId);
+        route();
+      }
+    };
     const selectSearchHit = (hitOrId) => {
       const hit = typeof hitOrId === "string" ? { id: hitOrId, targetId: "" } : (hitOrId || {});
       const id = hit.id || "";
@@ -9226,6 +9312,24 @@
         targetId: hit.targetId || "",
         expectKbDismiss,
       });
+    };
+    const searchIme = trackIME(input);
+    const scheduleSearchInput = () => {
+      const raw = input.value;
+      if (clearBtn) clearBtn.hidden = !raw.length;
+      clearTimeout(searchTimer);
+      const q = raw.trim();
+      if (!q) {
+        searchAbort?.abort();
+        searchSeq++;
+        renderSearchResults("", [], 0, false);
+        return;
+      }
+      const localHits = searchTasksLocal(q);
+      if (localHits.length) {
+        renderSearchResults(q, [], 0, false, { pendingRemote: true });
+      }
+      searchTimer = setTimeout(() => runSuperSearch(raw), 180);
     };
     btn?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -9246,16 +9350,11 @@
       if (e.target === wrap) closeSuperSearch(false);
     });
     input?.addEventListener("input", () => {
-      const raw = input.value;
-      clearBtn.hidden = !raw.length;
-      clearTimeout(searchTimer);
-      if (!raw.trim()) {
-        searchAbort?.abort();
-        searchSeq++;
-        renderSearchResults("", [], 0, false);
-        return;
-      }
-      searchTimer = setTimeout(() => runSuperSearch(raw), 180);
+      if (searchIme.composing) return;
+      scheduleSearchInput();
+    });
+    input?.addEventListener("compositionend", () => {
+      scheduleSearchInput();
     });
     input?.addEventListener("focus", () => {
       searchInputLastFocusedAt = performance.now();
@@ -9265,27 +9364,27 @@
     input?.addEventListener("blur", () => {
       searchInputLastFocusedAt = performance.now();
     });
-    const searchIme = trackIME(input);
     input?.addEventListener("keydown", (e) => {
       if (isIMEComposing(e, searchIme)) return;
       if (isPostCompositionSafariEnter(e, searchIme)) { e.preventDefault(); return; }
-      if (e.key === "ArrowDown" && searchHits.length) {
+      if (e.key === "ArrowDown" && searchFlat.length) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
-        searchIdx = (searchIdx + 1) % searchHits.length;
+        searchIdx = (searchIdx + 1) % searchFlat.length;
         syncSearchActive(true);
-      } else if (e.key === "ArrowUp" && searchHits.length) {
+      } else if (e.key === "ArrowUp" && searchFlat.length) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
-        searchIdx = (searchIdx - 1 + searchHits.length) % searchHits.length;
+        searchIdx = (searchIdx - 1 + searchFlat.length) % searchFlat.length;
         syncSearchActive(true);
       } else if (e.key === "Enter") {
         e.preventDefault();
         const q = input.value.trim();
         if (!q) return;
-        if (q === searchQuery && searchHits.length) {
-          const hit = searchHits[Math.max(0, searchIdx)];
-          if (hit?.id) selectSearchHit({ id: hit.id, targetId: hit.target_id || "" });
+        if (q === searchQuery && searchFlat.length) {
+          const active = searchFlat[Math.max(0, searchIdx)];
+          if (active?.kind === "task") selectSearchTask(active.task);
+          else if (active?.kind === "hit" && active.hit?.id) selectSearchHit({ id: active.hit.id, targetId: active.hit.target_id || "" });
         } else {
           clearTimeout(searchTimer);
           runSuperSearch(q);
@@ -9302,6 +9401,24 @@
       }
     });
     listEl?.addEventListener("click", (e) => {
+      const toggle = e.target.closest("[data-act=ss-tasks-toggle]");
+      if (toggle) {
+        e.preventDefault();
+        searchTasksExpanded = !searchTasksExpanded;
+        renderSearchResults(searchQuery, searchHits, searchTotal, searchHasMore);
+        input?.focus({ preventScroll: true });
+        return;
+      }
+      const taskItem = e.target.closest(".ss-item[data-task-idx]");
+      if (taskItem) {
+        const ti = Number(taskItem.dataset.taskIdx);
+        const shown = searchTasksExpanded ? searchTasks : searchTasks.slice(0, SEARCH_TASK_COLLAPSED_N);
+        if (Number.isInteger(ti) && shown[ti]) {
+          e.preventDefault();
+          selectSearchTask(shown[ti]);
+          return;
+        }
+      }
       const item = e.target.closest(".ss-item[data-hit-id]");
       if (item) {
         e.preventDefault();
@@ -22339,6 +22456,364 @@
   // Which computer something is on is a detail on its row.
   // Plan A: Recent default page size is RECENT_PLAN_A_N (3, defined near the
   // herd helpers); LIVE_N keeps the 8-row 工作中 paging contract.
+  function splitSearchTerms(q) {
+    return [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))];
+  }
+  function highlightTermsHTML(text, q) {
+    const raw = String(text || "");
+    const terms = splitSearchTerms(q).sort((a, b) => b.length - a.length);
+    if (!terms.length || !raw) return esc(raw);
+    const re = new RegExp("(" + terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")", "gi");
+    let out = "", pos = 0;
+    for (const m of raw.matchAll(re)) {
+      if (m.index > pos) out += esc(raw.slice(pos, m.index));
+      if (!m[0]) continue;
+      out += `<mark>${esc(m[0])}</mark>`;
+      pos = m.index + m[0].length;
+    }
+    if (pos < raw.length) out += esc(raw.slice(pos));
+    return out;
+  }
+  function snippetAroundTerms(text, q, maxLen = 78) {
+    const raw = String(text || "").replace(/\s+/g, " ").trim();
+    if (!raw) return "";
+    if (raw.length <= maxLen) return raw;
+    const terms = splitSearchTerms(q).map((t) => t.toLowerCase());
+    const low = raw.toLowerCase();
+    let hitPos = -1;
+    for (const t of terms) {
+      const idx = low.indexOf(t);
+      if (idx >= 0 && (hitPos < 0 || idx < hitPos)) hitPos = idx;
+    }
+    if (hitPos <= 16) return raw.slice(0, maxLen - 1).trimEnd() + "…";
+    const start = Math.max(0, hitPos - 18);
+    const end = Math.min(raw.length, start + maxLen - 2);
+    return (start > 0 ? "…" : "") + raw.slice(start, end).trim() + (end < raw.length ? "…" : "");
+  }
+  const TASK_STATUS_PREFIX_MAP = new Map([
+    ["等我", "blocked"], ["等我处理", "blocked"], ["待确认", "blocked"], ["blocked", "blocked"], ["status:blocked", "blocked"],
+    ["进行中", "active"], ["在跑", "active"], ["active", "active"], ["running", "active"], ["status:active", "active"],
+    ["已结束", "ended"], ["已完成", "ended"], ["ended", "ended"], ["done", "ended"], ["status:ended", "ended"],
+  ]);
+  function parseTaskStatusPrefix(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return { statusFilter: "", textQuery: "" };
+    const parts = trimmed.split(/\s+/);
+    const mapped = TASK_STATUS_PREFIX_MAP.get(parts[0].toLowerCase()) || "";
+    if (!mapped) return { statusFilter: "", textQuery: trimmed };
+    return { statusFilter: mapped, textQuery: parts.slice(1).join(" ").trim() };
+  }
+  function collectSearchableTasks(wtMap = null, allEntries = null) {
+    const entries = allEntries || chatEntries();
+    const agents = Array.isArray(state?.agents) ? state.agents : [];
+    const workers = Array.isArray(sup?.workers) ? sup.workers : [];
+    const extList = Array.isArray(ext) ? ext : [];
+    const histList = Array.isArray(hist) ? hist : [];
+    const many = (state?.machines || []).length > 1;
+    const goingFn = (e) => !!(e?.live && e.status !== "idle" && e.status !== "unknown");
+    const collieWorkerNames = getWorkerLookup().byName;
+    const collieRan = (name) => name === ROUTER || collieWorkerNames.has(name);
+    const sessionKey = (s) => JSON.stringify([s.hub || "", s.machine || "", s.session]);
+    const agyHistory = new Set(extList.filter((e) => e?.app === "Antigravity CLI").map(sessionKey));
+
+    const out = [];
+    const livePaneIds = new Set();
+    const liveWorkerNames = new Set();
+
+    for (const a of agents) {
+      if (!a || a.name === ROUTER) continue;
+      if (a.pane_id) livePaneIds.add(a.pane_id);
+      if (a.name) liveWorkerNames.add(a.name);
+      const w = findWorkerForAgent(a);
+      const isCollie = isCollieOwned(a) || !!(w && !w.ended);
+      const effStatus = effectiveAgentStatus(a);
+      const displayTitle = a.is_agent ? title(a) : (a.workspace_label || base(tilde(a.cwd)));
+      const linked = a.is_agent && wtMap ? (wtMap.get(a.name) || null) : null;
+      const sum = a.is_agent ? agentTaskSummary(a, w, linked, entries) : { short: "", full: "" };
+      const goal = w?.task ? extractGoalFromTask(w.task) : { goal: "", full: "" };
+      const rawBrief = sum.full || sum.short || goal.full || goal.goal || (w?.note ? firstCleanThreadLine(w.note) : "") || (a.topic && a.topic !== a.name ? a.topic : "") || "";
+      const subFallback = [KIND_LABEL[a.kind] || a.kind || "", many && a.machine ? machineName(a.machine) : "", a.cwd ? base(tilde(a.cwd)) : ""].filter(Boolean).join(" · ");
+      const briefText = rawBrief && rawBrief !== displayTitle ? rawBrief : "";
+      const rawSearchBrief = [rawBrief, w?.task || "", w?.note || "", w?.last_report || "", a.topic || "", subFallback].filter(Boolean).join(" ");
+      let stateBucket = "active";
+      let dotCls = "active";
+      let stateLabel = tx("search.taskStatusActive", "进行中");
+      let isAttn = false;
+      if (effStatus === "blocked") {
+        stateBucket = "blocked";
+        dotCls = "blocked";
+        stateLabel = tx("search.taskStatusBlocked", "等我处理");
+        isAttn = true;
+      } else if (effStatus === "error" || effStatus === "retrying") {
+        stateBucket = "active";
+        dotCls = "blocked";
+        stateLabel = STATUS_LABEL[effStatus] || tx("search.taskStatusActive", "进行中");
+        isAttn = true;
+      } else if (effStatus === "done" || effStatus === "gone" || w?.ended) {
+        stateBucket = "ended";
+        dotCls = "ended";
+        stateLabel = effStatus === "done" ? tx("st.done", "已完成") : tx("search.taskStatusEnded", "已结束");
+      }
+      const timeMs = parseCreatedMs(a.updated || w?.updated_at || w?.created_at || a.started || a.created_at);
+      out.push({
+        key: "p:" + (a.pane_id || a.name || ""),
+        source: "live-agent",
+        isRecentEligible: false,
+        displayTitle,
+        matchSlug: a.name || w?.name || "",
+        briefText: briefText || subFallback,
+        subText: briefText || subFallback,
+        rawSearchBrief,
+        stateBucket,
+        dotCls,
+        effStatus,
+        stateLabel,
+        isAttn,
+        timeMs,
+        kind: a.kind || "agent",
+        glyphHtml: glyph(a),
+        action: isCollie
+          ? { kind: "worker", worker: a.name || w?.name || "", paneId: a.pane_id || "", histId: "" }
+          : { kind: "pane", paneId: a.pane_id || "" },
+      });
+    }
+
+    const seenEndedWorker = new Set();
+    for (const w of workers) {
+      if (!w || !w.ended || w.name === ROUTER) continue;
+      if (w.pane_id && livePaneIds.has(w.pane_id)) continue;
+      if (w.name && liveWorkerNames.has(w.name)) continue;
+      const wKey = `${w.name || ""}|${w.created_at || w.ended_at || ""}`;
+      if (seenEndedWorker.has(wKey)) continue;
+      seenEndedWorker.add(wKey);
+      const h = workerHist(w.name, w.created_at || w.ended_at || 0);
+      const histId = h?.id || w.hist_id || "";
+      const displayTitle = workerLabelOf(w) || (h ? histName(h) : "") || w.name || "";
+      const goal = w.task ? extractGoalFromTask(w.task) : { goal: "", full: "" };
+      const briefText = goal.full || goal.goal || (w.note ? firstCleanThreadLine(w.note) : "") || (w.last_report ? firstCleanThreadLine(w.last_report) : "") || "";
+      const timeMs = parseCreatedMs(w.ended_at || h?.ended || w.updated_at || w.created_at);
+      const kind = w.kind || h?.kind || "agent";
+      const machine = w.machine || h?.machine || "";
+      const subFallback = [KIND_LABEL[kind] || kind, many && machine ? machineName(machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
+      const rawSearchBrief = [briefText, w.task || "", w.note || "", w.last_report || "", h?.title || "", subFallback].filter(Boolean).join(" ");
+      out.push({
+        key: "w:" + wKey,
+        source: "ended-worker",
+        isRecentEligible: true,
+        displayTitle,
+        matchSlug: w.name || "",
+        briefText: briefText || subFallback,
+        subText: briefText || subFallback,
+        rawSearchBrief,
+        stateBucket: "ended",
+        dotCls: "ended",
+        effStatus: "gone",
+        stateLabel: tx("search.taskStatusEnded", "已结束"),
+        isAttn: false,
+        timeMs,
+        kind,
+        glyphHtml: GLYPHS[kind] || GLYPHS.agent,
+        action: { kind: "worker", worker: w.name || "", paneId: "", histId },
+      });
+    }
+
+    for (const e of extList) {
+      if (!e || !e.id) continue;
+      const isGoing = goingFn(e);
+      const displayTitle = extName(e);
+      const timeMs = parseCreatedMs(e.updated || e.started);
+      const open = e.live && e.status === "idle";
+      const subText = [e.app || KIND_LABEL[e.kind] || e.kind, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : (timeMs ? ago(timeMs) : "")].filter(Boolean).join(" · ");
+      const rawSearchBrief = [e.app || "", e.cwd || "", e.kind || "", subText].filter(Boolean).join(" ");
+      const stateBucket = e.status === "blocked" ? "blocked" : isGoing ? "active" : "ended";
+      out.push({
+        key: "x:" + e.id,
+        source: "ext",
+        isRecentEligible: !isGoing,
+        displayTitle,
+        matchSlug: e.id || "",
+        briefText: subText,
+        subText,
+        rawSearchBrief,
+        stateBucket,
+        dotCls: stateBucket,
+        effStatus: e.live ? (e.status || "unknown") : "gone",
+        stateLabel: stateBucket === "blocked"
+          ? tx("search.taskStatusBlocked", "等我处理")
+          : stateBucket === "active"
+            ? tx("search.taskStatusActive", "进行中")
+            : tx("search.taskStatusEnded", "已结束"),
+        isAttn: stateBucket === "blocked",
+        timeMs,
+        kind: e.kind || "agent",
+        glyphHtml: GLYPHS[e.kind] || GLYPHS.agent,
+        liveExt: !!e.live,
+        extStatus: e.status || "unknown",
+        action: { kind: "ext", extId: e.id },
+      });
+    }
+
+    for (const h of histList) {
+      if (!h || !h.id) continue;
+      if (collieRan(h.name) || (h.kind === "agy" && agyHistory.has(sessionKey(h)))) continue;
+      const displayTitle = histName(h);
+      const timeMs = parseCreatedMs(h.ended);
+      const subText = [KIND_LABEL[h.kind] || h.kind, many && h.machine ? machineName(h.machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
+      const topic = cleanLabel(h.topic || "");
+      const briefText = topic || subText;
+      const rawSearchBrief = [topic, h.name || "", h.cwd || "", h.kind || "", subText].filter(Boolean).join(" ");
+      out.push({
+        key: "h:" + h.id,
+        source: "hist",
+        isRecentEligible: true,
+        displayTitle,
+        matchSlug: h.name || "",
+        briefText,
+        subText: topic ? `${topic} · ${subText}` : subText,
+        rawSearchBrief,
+        stateBucket: "ended",
+        dotCls: "ended",
+        effStatus: "gone",
+        stateLabel: tx("search.taskStatusEnded", "已结束"),
+        isAttn: false,
+        timeMs,
+        kind: h.kind || "agent",
+        glyphHtml: GLYPHS[h.kind] || GLYPHS.agent,
+        action: { kind: "hist", histId: h.id },
+      });
+    }
+
+    return out;
+  }
+  function scoreAndFilterTasks(pool, rawQuery, opts = {}) {
+    const { statusFilter, textQuery } = parseTaskStatusPrefix(rawQuery);
+    const terms = splitSearchTerms(textQuery).map((t) => t.toLowerCase());
+    if (!statusFilter && !terms.length) return [];
+    const recentOnly = !!opts.recentOnly && !statusFilter;
+    const matched = [];
+    for (const t of pool) {
+      if (recentOnly && !t.isRecentEligible) continue;
+      if (statusFilter && t.stateBucket !== statusFilter) continue;
+      const titleL = String(t.displayTitle || "").toLowerCase();
+      const slugL = String(t.matchSlug || "").toLowerCase();
+      const briefL = String(t.rawSearchBrief || "").toLowerCase();
+      let score = 0;
+      let ok = true;
+      for (const term of terms) {
+        const inTitle = titleL.includes(term);
+        const inSlug = !inTitle && slugL.includes(term);
+        const inBrief = briefL.includes(term);
+        if (!inTitle && !inSlug && !inBrief) {
+          ok = false;
+          break;
+        }
+        if (inTitle) score += titleL.startsWith(term) ? 130 : 120;
+        else if (inSlug) score += 90;
+        else if (inBrief) score += 30;
+      }
+      if (!ok) continue;
+      if (t.stateBucket === "blocked") score += 50;
+      else if (t.stateBucket === "active") score += 25;
+      matched.push({
+        ...t,
+        score,
+        highlightQuery: textQuery,
+        briefSnippet: snippetAroundTerms(t.briefText, textQuery, 78),
+      });
+    }
+    matched.sort((a, b) => (b.score - a.score) || ((b.timeMs || 0) - (a.timeMs || 0)));
+    return matched;
+  }
+  function searchTasksLocal(q) {
+    return scoreAndFilterTasks(collectSearchableTasks(), q, { recentOnly: false });
+  }
+  let recentFindOpen = false;
+  let recentFindQuery = "";
+  function syncRecentFindUI() {
+    const titleEl = $("#recent-title");
+    const findBtn = $("#recent-find-btn");
+    const inlineEl = $("#recent-inline");
+    if (!inlineEl) return;
+    if (titleEl) titleEl.hidden = recentFindOpen;
+    if (findBtn) {
+      findBtn.hidden = recentFindOpen;
+      findBtn.setAttribute("aria-expanded", String(recentFindOpen));
+    }
+    inlineEl.hidden = !recentFindOpen;
+  }
+  function openRecentFind() {
+    recentFindOpen = true;
+    syncRecentFindUI();
+    const inp = $("#recent-find-input");
+    if (inp) {
+      inp.value = recentFindQuery;
+      inp.focus({ preventScroll: true });
+      if (recentFindQuery) inp.select?.();
+    }
+    const grp = $("#recent-group");
+    if (grp && (narrow() || matchMedia("(pointer: coarse)").matches)) {
+      const behavior = prefersReducedMotion() ? "auto" : "smooth";
+      try { grp.scrollIntoView?.({ block: "start", behavior }); } catch {}
+    }
+    renderSessions();
+  }
+  function closeRecentFind(opts = {}) {
+    recentFindOpen = false;
+    recentFindQuery = "";
+    const inp = $("#recent-find-input");
+    if (inp) {
+      inp.value = "";
+      if (document.activeElement === inp) inp.blur();
+    }
+    const cntEl = $("#recent-inline-cnt");
+    if (cntEl) {
+      cntEl.hidden = true;
+      cntEl.textContent = "";
+    }
+    syncRecentFindUI();
+    renderSessions();
+    if (opts.refocusBtn) $("#recent-find-btn")?.focus({ preventScroll: true });
+  }
+  {
+    const findBtn = $("#recent-find-btn");
+    const findInput = $("#recent-find-input");
+    const findClear = $("#recent-find-clear");
+    findBtn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      openRecentFind();
+    });
+    findClear?.addEventListener("click", (e) => {
+      e.preventDefault();
+      closeRecentFind({ refocusBtn: false });
+    });
+    if (findInput) {
+      const recentFindIme = trackIME(findInput);
+      findInput.addEventListener("input", () => {
+        if (recentFindIme.composing) return;
+        recentFindQuery = findInput.value;
+        renderSessions();
+      });
+      findInput.addEventListener("compositionend", () => {
+        recentFindQuery = findInput.value;
+        renderSessions();
+      });
+      findInput.addEventListener("keydown", (e) => {
+        if (isIMEComposing(e, recentFindIme)) return;
+        if (isPostCompositionSafariEnter(e, recentFindIme)) { e.preventDefault(); return; }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeRecentFind({ refocusBtn: true });
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const first = $("#recent-list a.item");
+          if (first) first.click();
+        }
+      });
+    }
+  }
   const LIVE_N = 8;
   let liveAll = store.get("liveAll", false), liveRevealTarget = null;
   const liveGroup = $("#live-group");
@@ -22517,22 +22992,73 @@
       ...ext.filter((e) => !going(e)).map((e) => ({ id: e.id, t: +new Date(e.updated || e.started) || 0, html: extRow(e) })),
       ...hist.filter((h) => !collieRan(h.name) && !(h.kind === "agy" && agyHistory.has(sessionKey(h)))).map((h) => ({ id: "h:" + h.id, t: +new Date(h.ended) || 0, html: histRow(h) })),
     ].sort((x, y) => y.t - x.t);
-    // Plan A: Recent defaults to 3 rows; the light 「展开更多（N）」 button
-    // expands to the full list and the choice persists via the extAll store
-    // key. Keyed in-place patching keeps .side-scroll untouched — no scroll
-    // jump or forced reflow.
-    let shown = extAll ? recent : recent.slice(0, RECENT_PLAN_A_N);
-    const cur = view === "ext" && extCur && !shown.some((x) => x.id === extCur) && recent.find((x) => x.id === extCur);
-    if (cur) shown = [...shown, cur];
-    $("#recent-group").hidden = !recent.length;
-    const recentSpecs = shown.map((x) => ({ key: "rc:" + x.id, sig: x.html, html: x.html }));
-    const recentRest = Math.max(0, recent.length - RECENT_PLAN_A_N);
-    if (recent.length > RECENT_PLAN_A_N) {
-      const moreLabel = extAll
-        ? tx("side.recentCollapseExtra", "收起多余历史")
-        : tx("side.recentExpandMore", "展开更多（{n}）", { n: recentRest });
-      const moreHtml = `<li><button type="button" class="more-row" data-act="recent-expand" aria-expanded="${extAll}" title="${esc(moreLabel)}">${esc(moreLabel)}</button></li>`;
-      recentSpecs.push({ key: "__recent_more__", sig: moreHtml, html: moreHtml });
+    syncRecentFindUI();
+    const recentCntEl = $("#recent-inline-cnt");
+    const activeRecentQuery = recentFindOpen ? recentFindQuery.trim() : "";
+    let recentSpecs;
+    if (activeRecentQuery) {
+      const pool = collectSearchableTasks(wtMap, entries);
+      const matches = scoreAndFilterTasks(pool, activeRecentQuery, { recentOnly: true });
+      if (recentCntEl) {
+        recentCntEl.hidden = false;
+        recentCntEl.textContent = String(matches.length);
+      }
+      $("#recent-group").hidden = false;
+      if (!matches.length) {
+        const emptyHtml = `<li class="empty-hint">${esc(tx("side.recentFindEmpty", "没有匹配的任务"))}<button type="button" class="recent-empty-clear" data-act="recent-find-clear">${esc(tx("side.recentFindClear", "清空"))}</button></li>`;
+        recentSpecs = [{ key: "__recent_find_empty__", sig: emptyHtml, html: emptyHtml }];
+      } else {
+        recentSpecs = matches.map((t) => {
+          const isEnded = t.stateBucket === "ended" && !t.liveExt;
+          const itemCls = `item${isEnded ? " ended" : ""}${t.stateBucket === "blocked" ? " is-blocked" : ""}`;
+          let href = "#/collie";
+          let attrs = "";
+          if (t.action.kind === "worker") {
+            href = t.action.paneId
+              ? `#/p/${encodeURIComponent(t.action.paneId)}`
+              : (t.action.histId ? `#/h/${encodeURIComponent(t.action.histId)}` : "#/collie");
+            attrs = ` data-side-worker="${esc(t.action.worker)}"${t.action.paneId ? ` data-pane-id="${esc(t.action.paneId)}"` : ""}${t.action.histId ? ` data-hist-id="${esc(t.action.histId)}"` : ""}`;
+          } else if (t.action.kind === "pane") {
+            href = `#/p/${encodeURIComponent(t.action.paneId)}`;
+          } else if (t.action.kind === "ext") {
+            href = `#/x/${encodeURIComponent(t.action.extId)}`;
+          } else if (t.action.kind === "hist") {
+            href = `#/h/${encodeURIComponent(t.action.histId)}`;
+          }
+          const dotHtml = t.stateBucket === "blocked"
+            ? `<span class="dot blocked" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
+            : t.stateBucket === "active"
+              ? `<span class="dot ${esc(t.effStatus || "working")}" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
+              : (t.liveExt ? `<span class="dot ${esc(t.extStatus || "idle")}" title="${esc(EXT_STATE[t.extStatus] || tx("ext.st.running", "正在运行"))}" aria-hidden="true"></span>` : "");
+          const subRaw = t.briefSnippet || t.subText || "";
+          const html = `<li><a class="${itemCls}" href="${href}"${attrs} title="${esc(t.displayTitle)}">
+        <span class="glyph">${t.glyphHtml}</span>
+        <span class="body"><div class="name">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</div><div class="sub">${highlightTermsHTML(subRaw, t.highlightQuery)}</div></span>${dotHtml}</a></li>`;
+          return { key: "rf:" + t.key, sig: html, html };
+        });
+      }
+    } else {
+      if (recentCntEl) {
+        recentCntEl.hidden = true;
+        recentCntEl.textContent = "";
+      }
+      // Plan A: Recent defaults to 3 rows; the light 「展开更多（N）」 button
+      // expands to the full list and the choice persists via the extAll store
+      // key. Keyed in-place patching keeps .side-scroll untouched — no scroll
+      // jump or forced reflow.
+      let shown = extAll ? recent : recent.slice(0, RECENT_PLAN_A_N);
+      const cur = view === "ext" && extCur && !shown.some((x) => x.id === extCur) && recent.find((x) => x.id === extCur);
+      if (cur) shown = [...shown, cur];
+      $("#recent-group").hidden = !recentFindOpen && !recent.length;
+      recentSpecs = shown.map((x) => ({ key: "rc:" + x.id, sig: x.html, html: x.html }));
+      const recentRest = Math.max(0, recent.length - RECENT_PLAN_A_N);
+      if (recent.length > RECENT_PLAN_A_N) {
+        const moreLabel = extAll
+          ? tx("side.recentCollapseExtra", "收起多余历史")
+          : tx("side.recentExpandMore", "展开更多（{n}）", { n: recentRest });
+        const moreHtml = `<li><button type="button" class="more-row" data-act="recent-expand" aria-expanded="${extAll}" title="${esc(moreLabel)}">${esc(moreLabel)}</button></li>`;
+        recentSpecs.push({ key: "__recent_more__", sig: moreHtml, html: moreHtml });
+      }
     }
     patchKeyedList($("#recent-list"), recentSpecs);
     syncSideActive({ skipBadge: true });
@@ -22643,7 +23169,7 @@
       // of waiting for the next state/SSE render (#t16992 Plan A three-state).
       renderSessions();
     }
-    openWorkerFromAnywhere({ worker: item.dataset.sideWorker, paneId: item.dataset.paneId || "" });
+    openWorkerFromAnywhere({ worker: item.dataset.sideWorker, paneId: item.dataset.paneId || "", histId: item.dataset.histId || "" });
   };
   $("#live-list").addEventListener("click", (ev) => {
     if (ev.target.closest("[data-act=live-more]")) {
@@ -22673,10 +23199,18 @@
   $("#rail-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#nav-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#recent-list").addEventListener("click", (ev) => {
-    if (!ev.target.closest("[data-act=recent-expand]")) return;
-    ev.preventDefault();
-    extAll = !extAll; store.set("extAll", extAll);
-    renderExt();
+    if (ev.target.closest("[data-act=recent-expand]")) {
+      ev.preventDefault();
+      extAll = !extAll; store.set("extAll", extAll);
+      renderExt();
+      return;
+    }
+    if (ev.target.closest("[data-act=recent-find-clear]")) {
+      ev.preventDefault();
+      closeRecentFind({ refocusBtn: false });
+      return;
+    }
+    handleSideWorkerClick(ev);
   });
   async function openExt(id, restore = null) {
     closeExt();
@@ -40636,6 +41170,7 @@
     kbFlipTimer = setTimeout(() => clearKbFlip({ flushVH: true }), KB_FLIP_MS + 70);
   }
   function readKbFlipPlan(deltaH, pinInfo) {
+    if (document.activeElement?.id === "recent-find-input") return null;
     const deltaPx = Math.min(Math.abs(deltaH), KB_FLIP_MAX_DELTA);
     const dir = deltaH > 0 ? 1 : -1;
     const bars = [];
@@ -41462,9 +41997,7 @@
     if (timerModal?.open) {
       try { const tf = $("#tm-form"); if (tf) syncTimerForm(tf); } catch {}
     }
-    if (!$("#super-search")?.hidden) {
-      try { renderSearch(); } catch {}
-    }
+    try { window.__collieRefreshSearchLang?.(); } catch {}
   }
   window.CollieI18n?.onChange?.(() => refreshAllForLang());
   boot();
