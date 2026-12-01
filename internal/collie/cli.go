@@ -309,10 +309,11 @@ func parseSpawn(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	effort := fs.String("effort", "", "thinking effort: low | medium | high | xhigh | max ...")
 	sub := fs.Bool("subscribe", false, "route later events of --thread straight to this worker")
 	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory and conversation")
+	origin := fs.String("origin", "", "optional trigger or entry id (e.g. #t123 or e123) that originated this worker")
 	reordered := reorderKnownFlagsFirst(args,
 		map[string]bool{
 			"kind": true, "cwd": true, "thread": true, "name": true, "label": true,
-			"machine": true, "model": true, "effort": true, "resume": true,
+			"machine": true, "model": true, "effort": true, "resume": true, "origin": true,
 		},
 		map[string]bool{"subscribe": true, "h": true, "help": true},
 	)
@@ -340,6 +341,7 @@ func parseSpawn(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		"model":  *model,
 		"effort": *effort,
 		"resume": *resume,
+		"origin": *origin,
 	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "subscribe" {
@@ -1405,7 +1407,7 @@ and move to ` + "`tasks/done/`" + ` when finished. Keep up-front files (` + "`in
     CLI login so you re-test, or files an approval ticket so you continue), do not use
     ` + "`--check`" + `: attach a short ` + "`--opt`" + ` button labeled "Done — check/continue"
     (「已办好，继续」); one tap clears the todo and wakes you to take over.
-- ` + "`{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--thread T] [--name N] [--label L] \"task brief\"`" + ` — start a worker in the background. Defaults: {{WDEFAULTS}}.
+- ` + "`{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--thread T] [--name N] [--label L] [--origin ID] \"task brief\"`" + ` — start a worker in the background. Defaults: {{WDEFAULTS}}.
   - Always pass a concise ` + "`--label`" + ` in the human's language (keep ` + "`--name`" + ` ASCII; ` + "`send`" + `/` + "`stop`" + `/` + "`show`" + ` take ` + "`--name`" + `). Use ` + "`--machine`" + ` for code on another computer (` + "`~`" + ` home).
   - Write a self-contained brief (goal, context, constraints, "done" criteria, requested output file) and point to or inline relevant ` + "`notes/`" + `; leave implementation details to the worker.
   - **Default model discipline**: Strictly respect the human's default agent/model/effort from settings ({{WKIND}}): omit ` + "`--kind`/`--model`/`--effort`" + ` by default. Only pass them when (1) the human explicitly specifies them in conversation or ` + "`memory/instructions.md`" + ` (or continuing their choice on the same job), or (2) the default agent/model is unavailable or actually failed on that computer. NEVER override or upgrade to another (especially higher-cost) model based on subjective quality preferences in ` + "`notes/agents.md`" + `.

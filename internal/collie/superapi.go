@@ -897,6 +897,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		Effort    string  `json:"effort"`
 		Subscribe *bool   `json:"subscribe"`
 		Resume    string  `json:"resume"` // a stopped worker to carry on from
+		Origin    string  `json:"origin"` // optional originating trigger or entry id
 	}
 	if !decode(w, r, &body) {
 		return
@@ -955,7 +956,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	} else if body.Machine != nil {
 		machine = s.machineByName(*body.Machine)
 	}
-	wk, started, err := s.sup.Spawn(body.Kind, body.Cwd, body.Task, body.Thread, body.Name, body.Label, body.By, machine, body.Model, body.Effort, sub, session)
+	wk, started, err := s.sup.Spawn(body.Kind, body.Cwd, body.Task, body.Thread, body.Name, body.Label, body.By, machine, body.Model, body.Effort, sub, session, body.Origin)
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
@@ -976,6 +977,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
 	if wk.Label != "" {
 		res["label"] = wk.Label
+	}
+	if wk.OriginEntry != "" {
+		res["origin_entry"] = wk.OriginEntry
 	}
 	writeJSON(w, 202, res)
 }
