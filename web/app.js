@@ -4169,11 +4169,18 @@
         col.removeAttribute("aria-hidden");
       }
     } else {
+      const wasParked = col.classList.contains("is-parked");
       collieMounted = true;
-      if (!col.hidden && !col.classList.contains("is-parked")) return;
+      if ("inert" in col && col.inert) col.inert = false;
+      if (!col.hidden && !wasParked) return;
       col.hidden = false;
       col.classList.remove("is-parked");
       col.removeAttribute("aria-hidden");
+      if (wasParked && typeof isIOSWebKit === "function" && isIOSWebKit()) {
+        // Force WebKit to refresh hit-test & compositor layer geometry when returning to #/collie.
+        void col.offsetHeight;
+        reconcileMobileViewportAfterReturn();
+      }
     }
   }
   function computeSuperFastSig(allEntries = null) {
@@ -4328,6 +4335,7 @@
     // never flashes an un-shifted frame or replays the notebook open transition.
     if (next === "collie") syncNotebookVisibility({ immediate: true });
     setCollieParked(next !== "collie");
+    syncDrawerScrimsForViewport({ force: next === "collie" && !activeWorkerKey && !activeThreadRoot && !$("#app")?.classList?.contains("has-file") });
     $("#v-auto").hidden = next !== "auto";
     $("#v-devices").hidden = next !== "devices";
     $("#v-prefs").hidden = next !== "prefs";
@@ -14516,7 +14524,7 @@
     }
   }
   function pinPopoverForClose(pop) {
-    if (!pop?.style || pop._closePin) return;
+    if (!pop?.style || pop._closePin || pop._skipClosePin) return;
     let rect = null;
     try { rect = pop.getBoundingClientRect(); } catch {}
     if (!rect || (!rect.width && !rect.height)) return;
@@ -30523,6 +30531,7 @@
   }
   const resetDrawerMotion = (el, opts = {}) => {
     if (!el) return;
+    if (!opts.fromDragReset && typeof el._cancelSheetDrag === "function") el._cancelSheetDrag();
     clearTimeout(el._sdAnimTimer);
     el._sdAnimTimer = 0;
     clearMobileSheetOpen(el);
@@ -30587,6 +30596,8 @@
       syncNotebookVisibility({ immediate: true });
     }
     clearTimeout(paneTimer);
+    paneTimer = 0;
+    if (pane) pane._sdHideTimer = 0;
     resetDrawerMotion(pane);
     const baseW = unifiedDrawerW();
     if (desktopMode) {
@@ -30597,6 +30608,7 @@
     }
     const mobileSwap = !desktopMode && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
+    else if (!desktopMode && rootVHSyncPending) syncRootVHNow(true);
     const wasHidden = !!pane.hidden;
     if (wasHidden) pane.hidden = false;
     if ("inert" in pane) pane.inert = false;
@@ -30672,6 +30684,8 @@
     if (switching) finishDrawerGlide(true);
     fileSeq++;
     clearTimeout(paneTimer);
+    paneTimer = 0;
+    if (pane) pane._sdHideTimer = 0;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const desktopCloseAnim = !opts.immediate && !switching && !reduced && hadFile && desktopMode && pane && !pane.hidden;
     const overlayCloseAnim = !opts.immediate && !switching && !reduced && !desktopMode && wasOpen && pane && !pane.hidden;
@@ -30704,7 +30718,10 @@
     const onUserScroll = () => { if (!isProgrammaticScroll()) userScrolled = true; };
     if (sc && lockSnap) sc.addEventListener("scroll", onUserScroll, { passive: true });
     const hideNow = () => {
+      paneTimer = 0;
+      if (pane) pane._sdHideTimer = 0;
       if (sc) sc.removeEventListener("scroll", onUserScroll);
+      if (appEl?.classList?.contains("has-file")) return;
       resetDrawerMotion(pane);
       if (pane) {
         pane.hidden = true;
@@ -30712,7 +30729,7 @@
         if (pane.style) pane.style.width = "";
       }
       if (fileScrim) {
-        fileScrim.classList.remove("is-dragging");
+        fileScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
         clearSheetWillChange(fileScrim);
         fileScrim.style.opacity = "";
         fileScrim.hidden = true;
@@ -30721,6 +30738,8 @@
       if (desktopMode && !switching && view === "collie") {
         const useRestore = lockSnap && !userScrolled ? { restore: lockSnap, once: true } : undefined;
         renderSuper(useRestore);
+      } else if (!desktopMode && !switching) {
+        reconcileMobileViewportAfterReturn();
       }
     };
     let glided = false;
@@ -30730,9 +30749,14 @@
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
         ? computeCollieShiftPx(280) : 0;
       glided = runDesktopDrawerGlide({ kind: "close", drawerEl: pane, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
-      if (!glided) paneTimer = setTimeout(hideNow, 170);
+      if (!glided) { paneTimer = setTimeout(hideNow, 170); if (pane) pane._sdHideTimer = paneTimer; }
     } else {
       paneTimer = setTimeout(hideNow, innerWidth <= 760 ? 280 : 270);
+      if (pane) pane._sdHideTimer = paneTimer;
+    }
+    if (!desktopMode && !switching) {
+      if (isKbFlipActive()) clearKbFlip({ flushVH: true });
+      reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
@@ -30802,6 +30826,10 @@
   function bindDrawerSheetDrag(drawerEl, scrimEl, zones, isOpenFn, closeFn) {
     if (!drawerEl) return;
     let skipClickUntil = 0;
+    const cancelers = drawerEl._sheetDragCancelers || (drawerEl._sheetDragCancelers = []);
+    drawerEl._cancelSheetDrag = () => {
+      for (const fn of cancelers) fn();
+    };
     const handleBtn = zones[0];
     handleBtn?.addEventListener("click", () => {
       if (performance.now() < skipClickUntil) return;
@@ -30812,6 +30840,7 @@
       let startY = 0, startX = 0, startT = 0, lastY = 0, pid = null;
       let dragging = false, appliedDrag = false, pendingDy = 0, rafId = 0;
       let cachedH = 600, cachedFadeDist = 300, cachedThreshold = 120;
+      let winBound = false, lastMoveEv = null;
       const cancelFrame = () => {
         if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
         rafId = 0;
@@ -30846,9 +30875,51 @@
           flushFrame();
         }
       };
+      const onMove = (e) => {
+        if (e === lastMoveEv || pid !== e.pointerId) return;
+        lastMoveEv = e;
+        const dy = e.clientY - startY, dx = e.clientX - startX;
+        lastY = e.clientY;
+        if (!dragging) {
+          if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) { resetDrag(false); return; }
+          if (dy <= 8) return;
+          dragging = true;
+          try { zone.setPointerCapture(e.pointerId); } catch {}
+        }
+        pendingDy = Math.max(0, dy);
+        scheduleFrame();
+      };
+      const onWinUp = (e) => finish(e, false);
+      const onWinCancel = (e) => finish(e, true);
+      const onAbort = () => {
+        if (pid !== null || dragging || appliedDrag) resetDrag(false);
+      };
+      const onVisChange = () => {
+        if (document.hidden) onAbort();
+      };
+      const unbindWin = () => {
+        if (!winBound) return;
+        winBound = false;
+        window.removeEventListener?.("pointermove", onMove);
+        window.removeEventListener?.("pointerup", onWinUp);
+        window.removeEventListener?.("pointercancel", onWinCancel);
+        window.removeEventListener?.("blur", onAbort);
+        document.removeEventListener?.("visibilitychange", onVisChange);
+      };
+      const bindWin = () => {
+        if (winBound) return;
+        winBound = true;
+        window.addEventListener?.("pointermove", onMove);
+        window.addEventListener?.("pointerup", onWinUp);
+        window.addEventListener?.("pointercancel", onWinCancel);
+        window.addEventListener?.("blur", onAbort);
+        document.addEventListener?.("visibilitychange", onVisChange);
+      };
       const resetDrag = (keepWillChangeForSettle = false) => {
+        unbindWin();
         cancelFrame();
         pid = null;
+        lastMoveEv = null;
         dragging = false;
         const hadApplied = appliedDrag;
         appliedDrag = false;
@@ -30868,38 +30939,8 @@
           }
         }
       };
-      zone.addEventListener("pointerdown", (e) => {
-        if (innerWidth > 760 || !isOpenFn()) return;
-        if (e.pointerType === "mouse" && e.button !== 0) return;
-        if (e.target.closest("button:not(.sd-handle):not(.np-handle), a, [popover]")) return;
-        cancelFrame();
-        pid = e.pointerId;
-        startY = lastY = e.clientY;
-        startX = e.clientX;
-        startT = performance.now();
-        dragging = false;
-        appliedDrag = false;
-        pendingDy = 0;
-        // Cache layout height once on pointerdown: zero layout reads during pointermove or release.
-        cachedH = drawerEl.offsetHeight || 600;
-        cachedFadeDist = Math.max(240, cachedH * 0.5);
-        cachedThreshold = Math.min(120, cachedH * 0.22);
-      });
-      zone.addEventListener("pointermove", (e) => {
-        if (pid !== e.pointerId) return;
-        const dy = e.clientY - startY, dx = e.clientX - startX;
-        lastY = e.clientY;
-        if (!dragging) {
-          if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) { pid = null; return; }
-          if (dy <= 8) return;
-          dragging = true;
-          try { zone.setPointerCapture(e.pointerId); } catch {}
-        }
-        pendingDy = Math.max(0, dy);
-        scheduleFrame();
-      });
       const finish = (e, cancelled) => {
-        if (pid !== e.pointerId) return;
+        if (pid === null || (e && typeof e.pointerId === "number" && pid !== e.pointerId)) return;
         const wasDragging = dragging;
         const dy = Math.max(0, lastY - startY);
         const dt = Math.max(1, performance.now() - startT);
@@ -30911,8 +30952,39 @@
           if (shouldClose) closeFn();
         }
       };
+      cancelers.push(() => {
+        if (pid !== null || dragging || appliedDrag || drawerEl.classList?.contains("is-dragging")) {
+          resetDrag(false);
+        }
+      });
+      zone.addEventListener("pointerdown", (e) => {
+        if (innerWidth > 760 || !isOpenFn()) return;
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        if (e.target.closest("button:not(.sd-handle):not(.np-handle), a, [popover]")) return;
+        cancelFrame();
+        pid = e.pointerId;
+        lastMoveEv = null;
+        startY = lastY = e.clientY;
+        startX = e.clientX;
+        startT = performance.now();
+        dragging = false;
+        appliedDrag = false;
+        pendingDy = 0;
+        // Cache layout height once on pointerdown: zero layout reads during pointermove or release.
+        cachedH = drawerEl.offsetHeight || 600;
+        cachedFadeDist = Math.max(240, cachedH * 0.5);
+        cachedThreshold = Math.min(120, cachedH * 0.22);
+        bindWin();
+      });
+      zone.addEventListener("pointermove", onMove);
       zone.addEventListener("pointerup", (e) => finish(e, false));
       zone.addEventListener("pointercancel", (e) => finish(e, true));
+      zone.addEventListener("lostpointercapture", (e) => {
+        if (pid === null || (e && typeof e.pointerId === "number" && pid !== e.pointerId)) return;
+        // Capture dropped mid-drag (e.g. iOS Safari edge/home-bar gesture hijack without pointerup):
+        // never leave .is-dragging or an invisible opacity:0 scrim blocking #v-collie.
+        finish(e, false);
+      });
     }
   }
   bindDrawerSheetDrag(pane, fileScrim, [$("#fv-handle"), pane?.querySelector(".fv-head")], () => !!pane && !pane.hidden, () => closeFilePane());
@@ -30960,25 +31032,77 @@
       || (!_sideGlideCleanup && (sideEl?.classList?.contains("is-side-closing") || appEl.classList.contains("is-side-opening")))
     );
   }
-  function syncDrawerScrimsForViewport() {
+  function syncDrawerScrimsForViewport(opts = {}) {
     const appEl = $("#app");
     if (!appEl) return;
     const desktopMode = isDesktopDrawerViewport();
+    const forceHeal = !!opts.force;
     const pairs = [
-      [fileScrim, pane, "has-file"],
-      [$("#thread-scrim"), $("#thread-drawer"), "has-thread"],
-      [$("#worker-scrim"), $("#worker-drawer"), "has-worker"],
+      [fileScrim, pane, "has-file", false],
+      [$("#thread-scrim"), $("#thread-drawer"), "has-thread", !!activeThreadRoot],
+      [$("#worker-scrim"), $("#worker-drawer"), "has-worker", !!activeWorkerKey],
     ];
-    for (const [sc, dr, cls] of pairs) {
-      if (!sc) continue;
+    for (const [sc, dr, cls, isActive] of pairs) {
       const open = appEl.classList.contains(cls);
+      // Self-heal any orphaned closed drawer/scrim (e.g. if iOS WebKit suspended a close timer
+      // across app switch / bfcache resume or a drag gesture lost capture).
+      if (!open && !isActive && dr && (forceHeal || !dr._sdHideTimer)) {
+        if (dr._sdHideTimer) {
+          clearTimeout(dr._sdHideTimer);
+          dr._sdHideTimer = 0;
+        }
+        if (!dr.hidden || dr.classList?.contains("is-dragging") || dr.classList?.contains("is-sheet-opening") || dr.classList?.contains("is-sheet-prep") || dr.style?.transform) {
+          resetDrawerMotion(dr);
+          dr.hidden = true;
+          if ("inert" in dr) dr.inert = true;
+          dr.setAttribute?.("aria-hidden", "true");
+        }
+      }
+      if (!sc) continue;
       if (desktopMode) {
         if (!sc.hidden) sc.hidden = true;
+        sc.classList?.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
+        if (sc.style?.opacity) sc.style.opacity = "";
       } else if (open) {
         if (sc.hidden) sc.hidden = false;
-      } else if (!dr || dr.hidden) {
+      } else if (!dr || dr.hidden || forceHeal) {
+        clearMobileSheetOpen(sc);
+        clearSheetWillChange(sc);
+        sc.classList?.remove("is-dragging", "is-scrim-hold");
+        if (sc.style?.opacity) sc.style.opacity = "";
         if (!sc.hidden) sc.hidden = true;
       }
+    }
+    const colEl = $("#v-collie");
+    const npEl = $("#notes-pane");
+    const nsEl = $("#notes-scrim");
+    if (npEl && !colEl?.classList?.contains("has-notes") && npEl.classList?.contains("is-hidden")) {
+      if (npEl.classList?.contains("is-dragging") || npEl.style?.transform) {
+        npEl._cancelSheetDrag?.();
+        npEl.classList.remove("is-dragging");
+        npEl.style.transform = "";
+      }
+      if (nsEl && (nsEl.classList?.contains("is-dragging") || nsEl.style?.opacity)) {
+        nsEl.classList.remove("is-dragging");
+        nsEl.style.opacity = "";
+      }
+    }
+    const wdDr = $("#worker-drawer");
+    const wdPop = $("#wd-more-menu");
+    if (wdDr?.hidden && wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
+      try {
+        releasePopoverClosePin(wdPop);
+        wdPop._skipClosePin = true;
+        wdPop.hidePopover?.();
+      } catch {}
+      finally {
+        wdPop._skipClosePin = false;
+        wdPop.classList?.remove("is-open");
+      }
+    }
+    if (view === "collie" && colEl && !document.hidden) {
+      if ("inert" in colEl && colEl.inert) colEl.inert = false;
+      if (colEl.hidden || colEl.classList?.contains("is-parked")) setCollieParked(false);
     }
   }
   function ensureDockedSidebarInteractive() {
@@ -33220,6 +33344,8 @@
       syncNotebookVisibility({ immediate: true });
     }
     clearTimeout(tdHideTimer);
+    tdHideTimer = 0;
+    if (tdDrawer) tdDrawer._sdHideTimer = 0;
     resetDrawerMotion(tdDrawer);
     const switched = activeThreadRoot !== realRoot;
     if (tdDraftRoot && tdDraftRoot !== realRoot) tdComposer?._clearFiles?.();
@@ -33242,6 +33368,7 @@
     }
     tdDrawer._fullRenderRAF = 0;
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
+    else if (!desktopMode && rootVHSyncPending) syncRootVHNow(true);
     const wasHidden = !!tdDrawer.hidden;
     if (wasHidden) tdDrawer.hidden = false;
     if ("inert" in tdDrawer) tdDrawer.inert = false;
@@ -33408,17 +33535,23 @@
     if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim });
     tdDrawer.setAttribute("aria-hidden", "true");
     clearTimeout(tdHideTimer);
+    tdHideTimer = 0;
+    if (tdDrawer) tdDrawer._sdHideTimer = 0;
     const hideNow = () => {
+      tdHideTimer = 0;
+      if (tdDrawer) tdDrawer._sdHideTimer = 0;
+      if (activeThreadRoot || appEl.classList.contains("has-thread")) return;
       resetDrawerMotion(tdDrawer);
       if (tdWorkersEl) { tdWorkersEl.hidden = true; tdWorkersEl.innerHTML = ""; }
       tdDrawer.hidden = true;
       if ("inert" in tdDrawer) tdDrawer.inert = true;
       if (tdScrim) {
-        tdScrim.classList.remove("is-dragging");
+        tdScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
         clearSheetWillChange(tdScrim);
         tdScrim.style.opacity = "";
         tdScrim.hidden = true;
       }
+      if (!desktopMode && !switching) reconcileMobileViewportAfterReturn();
     };
     let glided = false;
     if (opts.immediate || switching || reduced) {
@@ -33427,9 +33560,14 @@
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
         ? computeCollieShiftPx(280) : 0;
       glided = runDesktopDrawerGlide({ kind: "close", drawerEl: tdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
-      if (!glided) tdHideTimer = setTimeout(hideNow, 170);
+      if (!glided) { tdHideTimer = setTimeout(hideNow, 170); if (tdDrawer) tdDrawer._sdHideTimer = tdHideTimer; }
     } else {
       tdHideTimer = setTimeout(hideNow, innerWidth <= 760 ? 280 : 270);
+      if (tdDrawer) tdDrawer._sdHideTimer = tdHideTimer;
+    }
+    if (!desktopMode && !switching) {
+      if (isKbFlipActive()) clearKbFlip({ flushVH: true });
+      reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
@@ -33929,15 +34067,25 @@
     wdMoreMenu.style.right = right + "px";
     wdMoreMenu.style.top = top + "px";
   }
-  function closeWdMoreMenu() {
+  function closeWdMoreMenu(opts = {}) {
     if (!wdMoreMenu) return;
+    const immediate = !!opts.immediate;
     const wasOpen = isWdMoreOpen();
+    if (immediate) releasePopoverClosePin(wdMoreMenu);
     if (wasOpen) {
-      // Freeze before hidePopover/coordinate cleanup so the exit fade stays
-      // in place (the toggle-closed handler also pins as a backstop).
-      pinPopoverForClose(wdMoreMenu);
+      if (immediate) {
+        wdMoreMenu._skipClosePin = true;
+      } else {
+        // Freeze before hidePopover/coordinate cleanup so the exit fade stays
+        // in place (the toggle-closed handler also pins as a backstop).
+        pinPopoverForClose(wdMoreMenu);
+      }
       if (typeof wdMoreMenu.hidePopover === "function") {
         try { wdMoreMenu.hidePopover(); } catch {}
+      }
+      if (immediate) {
+        wdMoreMenu._skipClosePin = false;
+        releasePopoverClosePin(wdMoreMenu);
       }
     }
     wdMoreMenu.classList?.remove("is-open");
@@ -35219,6 +35367,8 @@
       }
     }
     clearTimeout(wdHideTimer);
+    wdHideTimer = 0;
+    if (wdDrawer) wdDrawer._sdHideTimer = 0;
     if (!hadWorker) resetDrawerMotion(wdDrawer);
     if (switchedTarget) {
       disarmInterrupt("worker");
@@ -35266,6 +35416,7 @@
       }
     }
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
+    else if (!desktopMode && rootVHSyncPending) syncRootVHNow(true);
     const wasHidden = !!wdDrawer.hidden;
     if (wasHidden) wdDrawer.hidden = false;
     if ("inert" in wdDrawer) wdDrawer.inert = false;
@@ -35280,6 +35431,7 @@
     wdDrawer.setAttribute("aria-hidden", "false");
     appEl.classList.add("has-worker");
     if (wdScrim && handoffScrim) {
+      clearMobileSheetOpen(wdScrim);
       wdScrim.classList.remove("is-dragging");
       wdScrim.style.opacity = "";
       if (mobileSwap) holdScrimImmediate(wdScrim);
@@ -35339,7 +35491,7 @@
 
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
-    closeWdMoreMenu();
+    closeWdMoreMenu({ immediate: true });
     if (wdModelEl) wdModelEl._key = "";
     wdPeekMode = "";
     const ae = document.activeElement;
@@ -35413,7 +35565,12 @@
     wdDrawer.setAttribute("aria-hidden", "true");
     syncQuotaContext();
     clearTimeout(wdHideTimer);
+    wdHideTimer = 0;
+    if (wdDrawer) wdDrawer._sdHideTimer = 0;
     const hideNow = () => {
+      wdHideTimer = 0;
+      if (wdDrawer) wdDrawer._sdHideTimer = 0;
+      if (activeWorkerKey || appEl.classList.contains("has-worker")) return;
       resetDrawerMotion(wdDrawer);
       if (!activeWorkerKey) {
         clearWdLive("", { keepCache: true });
@@ -35423,11 +35580,12 @@
       wdDrawer.hidden = true;
       if ("inert" in wdDrawer) wdDrawer.inert = true;
       if (wdScrim) {
-        wdScrim.classList.remove("is-dragging");
+        wdScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
         clearSheetWillChange(wdScrim);
         wdScrim.style.opacity = "";
         wdScrim.hidden = true;
       }
+      if (!desktopMode && !switching) reconcileMobileViewportAfterReturn();
     };
     let glided = false;
     if (opts.immediate || switching || reduced) {
@@ -35436,9 +35594,14 @@
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
         ? computeCollieShiftPx(280) : 0;
       glided = runDesktopDrawerGlide({ kind: "close", drawerEl: wdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
-      if (!glided) wdHideTimer = setTimeout(hideNow, 170);
+      if (!glided) { wdHideTimer = setTimeout(hideNow, 170); if (wdDrawer) wdDrawer._sdHideTimer = wdHideTimer; }
     } else {
       wdHideTimer = setTimeout(hideNow, innerWidth <= 760 ? 280 : 270);
+      if (wdDrawer) wdDrawer._sdHideTimer = wdHideTimer;
+    }
+    if (!desktopMode && !switching) {
+      if (isKbFlipActive()) clearKbFlip({ flushVH: true });
+      reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
@@ -35534,7 +35697,8 @@
           releasePopoverClosePin(wdMoreMenu);
           positionWdMoreMenuFallback();
         } else {
-          pinPopoverForClose(wdMoreMenu);
+          if (wdDrawer.hidden || !activeWorkerKey) releasePopoverClosePin(wdMoreMenu);
+          else pinPopoverForClose(wdMoreMenu);
           wdMoreClosedAt = performance.now();
           clearWdMoreInlinePos();
           disarmInterrupt("worker-more");
@@ -35571,7 +35735,7 @@
         openWorkerDrawerStream();
       });
       wdMpPopout?.addEventListener("click", (e) => {
-        closeWdMoreMenu();
+        closeWdMoreMenu({ immediate: true });
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         closeWorkerDrawer({ immediate: true });
       });
@@ -40396,7 +40560,7 @@
   function syncVHConsumers(v) {
     if (!v) return;
     for (const sel of [
-      "#super-input", "#input", "#x-input",
+      "#super-input", "#input", "#x-input", "#wd-input",
       "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane",
       "#super-search-card", "#super-search-list",
     ]) setVHProp($(sel), v);
@@ -40681,6 +40845,13 @@
       setVH();
     }
   }
+  function reconcileMobileViewportAfterReturn() {
+    if (!narrow() || isEditableFocused()) return;
+    if ((window.scrollY || 0) > 0 || (window.scrollX || 0) > 0) {
+      try { window.scrollTo?.(0, 0); } catch {}
+    }
+    scheduleSetVH();
+  }
   document.addEventListener("focusin", (e) => {
     const t = e.target;
     if (!t?.matches?.("input, textarea, [contenteditable]")) return;
@@ -40713,6 +40884,8 @@
       if (isKbFlipActive()) clearKbFlip();
     } else {
       syncSideOverlayMode();
+      syncDrawerScrimsForViewport({ force: true });
+      reconcileMobileViewportAfterReturn();
       scheduleSetVH();
     }
   });
@@ -40722,6 +40895,8 @@
   addEventListener("orientationchange", scheduleOrientationReconcile);
   addEventListener("pageshow", () => {
     syncSideOverlayMode();
+    syncDrawerScrimsForViewport({ force: true });
+    reconcileMobileViewportAfterReturn();
     scheduleSetVH();
   });
   setVH();

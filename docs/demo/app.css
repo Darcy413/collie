@@ -980,6 +980,17 @@ html.is-idle .working-row .wk-t {
     pointer-events: none;
   }
 }
+@supports (-webkit-touch-callout: none) {
+  /* iOS Safari / WebKit PWA: avoid content-visibility: hidden skipped-subtree
+     hit-test desync when returning from full-screen worker (#/p, #/h) or
+     other views back to #/collie. */
+  #v-collie.is-parked {
+    content-visibility: visible;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 .collie-top {
   position: relative; z-index: 6; flex: none; background: var(--bg);
   padding-top: env(safe-area-inset-top);
@@ -4356,6 +4367,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     border-left: 1px solid var(--line);
     box-shadow: var(--shadow-lg);
     overscroll-behavior: contain;
+    pointer-events: none;
     transform: translate3d(100%, 0, 0);
     will-change: auto;
     transition: transform 260ms cubic-bezier(.22, 1, .36, 1);
@@ -4377,7 +4389,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   }
   .app.has-file .filepane,
   .app.has-thread .threadpane,
-  .app.has-worker .workerpane { transform: translate3d(0, 0, 0); }
+  .app.has-worker .workerpane { transform: translate3d(0, 0, 0); pointer-events: auto; }
   @starting-style {
     .app.has-file .filepane.is-sheet-opening:not(.is-sheet-prep),
     .app.has-thread .threadpane.is-sheet-opening:not(.is-sheet-prep),
@@ -4423,6 +4435,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: layout style;
     overscroll-behavior: contain;
+    pointer-events: none;
     transform: translate3d(0, 100%, 0);
     will-change: auto;
     transition: transform 260ms cubic-bezier(.32, .72, 0, 1);
@@ -4435,6 +4448,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: layout style;
     overscroll-behavior: contain;
+    pointer-events: none;
     transform: translate3d(0, 100%, 0);
     will-change: auto;
     transition: transform 260ms cubic-bezier(.32, .72, 0, 1);
@@ -4468,6 +4482,16 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
       transition: none;
     }
   }
+  @supports (-webkit-touch-callout: none) {
+    /* iOS Safari / WebKit PWA: tear down closed fixed overlay drawers via
+       display: none instead of retaining a z-index: 50 display: flex layer
+       under content-visibility: hidden, preventing WebKit ScrollingTree /
+       compositor ghost hit-test regions from swallowing #v-collie taps. */
+    .side-drawer[hidden] {
+      display: none;
+      content-visibility: visible;
+    }
+  }
   @supports (content-visibility: auto) {
     #td-list > .td-node:nth-last-child(n+6) {
       content-visibility: auto;
@@ -4492,7 +4516,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   :root[data-theme="dark"] .workerpane { box-shadow: 0 -2px 14px rgba(0, 0, 0, .36); }
   .app.has-file .filepane,
   .app.has-thread .threadpane,
-  .app.has-worker .workerpane { transform: translate3d(0, 0, 0); }
+  .app.has-worker .workerpane { transform: translate3d(0, 0, 0); pointer-events: auto; }
   @starting-style {
     .app.has-file .filepane.is-sheet-opening:not(.is-sheet-prep),
     .app.has-thread .threadpane.is-sheet-opening:not(.is-sheet-prep),
@@ -5686,6 +5710,13 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
     .main { display: none; }
     body.show-main .side { display: none; }
     body.show-main .main { display: flex; }
+  }
+  @supports (-webkit-touch-callout: none) {
+    /* iOS Safari / WebKit PWA: avoid content-visibility: hidden hit-test lock
+       when toggling between #/ sidebar and #/collie main view. */
+    .main { content-visibility: visible; visibility: hidden; pointer-events: none; }
+    body.show-main .side { content-visibility: visible; visibility: hidden; pointer-events: none; }
+    body.show-main .main { content-visibility: visible; visibility: visible; pointer-events: auto; }
   }
   .rv-head { background: var(--bg); }
   .rv-head, .set-save-state { backdrop-filter: none; -webkit-backdrop-filter: none; }
