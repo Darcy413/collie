@@ -6452,6 +6452,8 @@
       const migrated = (info.allMsgToRoot || info.msgToRoot)?.get(anchorId) || "";
       if (migrated && map?.has(migrated)) return map.get(migrated);
     }
+    const migratedRoot = (info.allMsgToRoot || info.msgToRoot)?.get(rootId) || "";
+    if (migratedRoot && map?.has(migratedRoot)) return map.get(migratedRoot);
     return null;
   }
   const _entryGraphCache = new WeakMap();
@@ -7505,15 +7507,28 @@
     for (let i = 0, n = s.length; i < n; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
     return h;
   }
+  function cleanTopicText(raw) {
+    if (typeof raw !== "string") return "";
+    let s = raw.replace(/[\r\n\t]+/g, " ").replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
+    s = s.replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    const chars = Array.from(s);
+    if (chars.length > 64) s = chars.slice(0, 64).join("").trim();
+    return s;
+  }
+  function normalizeTopicKey(raw) {
+    const s = cleanTopicText(raw);
+    return s ? s.toLowerCase() : "";
+  }
   function entriesFingerprint(entries) {
     const arr = entries || [];
     const n = arr.length;
     if (!n) return "0";
     const first = arr[0], last = arr[n - 1];
     const fk = entryKey(first), lk = entryKey(last);
-    const lt = last?.text || "", lre = last?.re?.entry || "";
+    const lt = last?.text || "", lre = last?.re?.entry || "", ltp = last?.topic || "", ftp = first?.topic || "";
     const cached = _entriesFpWeak.get(arr);
-    if (cached && cached.n === n && cached.fk === fk && cached.lk === lk && cached.lt === lt && cached.lre === lre) {
+    if (cached && cached.n === n && cached.fk === fk && cached.lk === lk && cached.lt === lt && cached.lre === lre && cached.ltp === ltp && cached.ftp === ftp) {
       return cached.fp;
     }
     let h = 2166136261;
@@ -7525,6 +7540,7 @@
       h = fnvHashStr(h, e.at || "");
       h = fnvHashStr(h, e.ref || "");
       h = fnvHashStr(h, e.tone || "");
+      if (e.topic) h = fnvHashStr(h, "\x1ftp:" + e.topic);
       if (e.re) {
         h = fnvHashStr(h, e.re.entry || "");
         h = fnvHashStr(h, e.re.worker || "");
@@ -7566,7 +7582,7 @@
       }
     }
     const fp = `${n}:${fk}:${lk}:${h >>> 0}`;
-    _entriesFpWeak.set(arr, { n, fk, lk, lt, lre, fp });
+    _entriesFpWeak.set(arr, { n, fk, lk, lt, lre, ltp, ftp, fp });
     return fp;
   }
   function workerNameRe(name) {
@@ -7604,7 +7620,16 @@
       return _kwFpCache.fp;
     }
     let h = 2166136261, n = 0;
-    for (let i = 0; i < workers.length; i++) { const nm = workers[i]?.name; if (nm) { h = fnvHashStr(h, nm); n++; } }
+    for (let i = 0; i < workers.length; i++) {
+      const w = workers[i];
+      const nm = w?.name;
+      if (nm) {
+        h = fnvHashStr(h, nm);
+        if (w.topic) h = fnvHashStr(h, "\x1ft:" + w.topic);
+        if (w.origin_entry) h = fnvHashStr(h, "\x1fo:" + w.origin_entry);
+        n++;
+      }
+    }
     for (let i = 0; i < agents.length; i++) { const nm = agents[i]?.name; if (nm) { h = fnvHashStr(h, nm); n++; } }
     for (let i = 0; i < hs.length; i++) { const nm = hs[i]?.name; if (nm) { h = fnvHashStr(h, nm); n++; } }
     const fp = `${n}:${h >>> 0}`;
@@ -7625,6 +7650,8 @@
       if (!w) continue;
       h = fnvHashStr(h, w.name || "");
       h = fnvHashStr(h, w.label || "");
+      h = fnvHashStr(h, w.topic || "");
+      h = fnvHashStr(h, w.origin_entry || "");
       h = fnvHashStr(h, w.status || "");
       h = fnvHashStr(h, w.last_error || "");
       h = fnvHashStr(h, w.pane_id || "");
@@ -7706,18 +7733,56 @@
       return _replyThreadsCache.val;
     }
     const byId = new Map();
+    const entryOrder = new Map();
     const knownWorkers = new Set();
     const addKnownWorker = (raw) => {
       const name = typeof raw === "string" ? raw.trim() : "";
       if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:") || isPeerRef(name)) return;
       knownWorkers.add(name);
     };
-    for (const w of sup.workers || []) addKnownWorker(w?.name);
+    const supWorkerByName = new Map();
+    for (const w of sup.workers || []) {
+      const name = typeof w?.name === "string" ? w.name.trim() : "";
+      addKnownWorker(name);
+      if (!name || name === ROUTER) continue;
+      const prev = supWorkerByName.get(name);
+      if (!prev) {
+        supWorkerByName.set(name, w);
+      } else {
+        const prevEnded = !!prev.ended, curEnded = !!w.ended;
+        if ((prevEnded && !curEnded) || (prevEnded === curEnded && (+new Date(w.created_at) || 0) >= (+new Date(prev.created_at) || 0))) {
+          supWorkerByName.set(name, w);
+        }
+      }
+    }
+    const workerTopicByName = new Map();
+    const workerOriginByName = new Map();
+    const workerTopicByOrigin = new Map(); // origin_entry -> { topic, ended, createdAt }
+    for (const [name, w] of supWorkerByName.entries()) {
+      const wt = cleanTopicText(w?.topic);
+      if (wt) workerTopicByName.set(name, wt);
+      const wo = typeof w?.origin_entry === "string" ? w.origin_entry.trim() : "";
+      if (wo) {
+        workerOriginByName.set(name, wo);
+        if (wt) {
+          const curEnded = !!w.ended;
+          const curAt = +new Date(w.created_at) || 0;
+          const prev = workerTopicByOrigin.get(wo);
+          if (!prev || (prev.ended && !curEnded) || (prev.ended === curEnded && curAt >= prev.createdAt)) {
+            workerTopicByOrigin.set(wo, { topic: wt, ended: curEnded, createdAt: curAt });
+          }
+        }
+      }
+    }
     for (const a of state.agents || []) addKnownWorker(a?.name);
     for (const h of hist || []) addKnownWorker(h?.name);
-    for (const e of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
       const k = entryKey(e);
-      if (k) byId.set(k, e);
+      if (k) {
+        byId.set(k, e);
+        entryOrder.set(k, i);
+      }
       if (!e) continue;
       if (e.role === "event") {
         addKnownWorker(e.ref);
@@ -7830,7 +7895,7 @@
         recordOrigin(act.name, rootId);
       }
     };
-    const groups = new Map();
+    const baseGroups = new Map();
     for (const m of entries) {
       if (!m || (m.role !== "user" && m.role !== "collie")) continue;
       const k = entryKey(m);
@@ -7841,7 +7906,15 @@
       const peerTh = peerThreadOf(m);
       let r;
       if (repW) {
-        const existingOrigin = originRootByWorker.get(repW);
+        let existingOrigin = originRootByWorker.get(repW);
+        if (!existingOrigin && workerOriginByName.has(repW)) {
+          const origId = workerOriginByName.get(repW);
+          const origEntry = origId ? byId.get(origId) : null;
+          if (origEntry && (origEntry.role === "user" || origEntry.role === "collie")) {
+            existingOrigin = resolveRoot(entryKey(origEntry));
+            originRootByWorker.set(repW, existingOrigin);
+          }
+        }
         if (existingOrigin) {
           r = existingOrigin;
           mergedRoot.set(k, r);
@@ -7883,15 +7956,129 @@
           }
         }
       }
-      if (!groups.has(r)) groups.set(r, []);
-      groups.get(r).push(m);
+      if (!baseGroups.has(r)) baseGroups.set(r, []);
+      baseGroups.get(r).push(m);
+    }
+    // Layer 2: Explicit topic priority + natural chain upgrade.
+    // Chains without any explicit topic stay 100% untouched (legacy fallback).
+    const explicitTopicOf = (m) => {
+      const direct = cleanTopicText(m?.topic);
+      if (direct) return direct;
+      const k = entryKey(m);
+      const repW = k ? workerReportOf.get(k) : "";
+      if (repW && workerTopicByName.has(repW)) return workerTopicByName.get(repW);
+      return "";
+    };
+    const finalGroups = []; // { rootId, list, topic, topicKey, missingRoot, hasDirectTopic }
+    const topicGroupByKey = new Map();
+    for (const [baseRootId, list] of baseGroups.entries()) {
+      let chainFirstTopic = "";
+      const directByKey = new Map();
+      const listKeySet = new Set();
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const k = entryKey(m);
+        if (k) listKeySet.add(k);
+        const rawDirect = cleanTopicText(m?.topic);
+        const tp = rawDirect || explicitTopicOf(m);
+        if (tp) {
+          directByKey.set(k, { tp, isDirect: !!rawDirect });
+          if (!chainFirstTopic) chainFirstTopic = tp;
+        }
+      }
+      if (!chainFirstTopic) {
+        let wt = workerTopicByOrigin.get(baseRootId)?.topic || "";
+        if (!wt) {
+          for (let i = 0; i < list.length; i++) {
+            const k = entryKey(list[i]);
+            if (k && workerTopicByOrigin.has(k)) {
+              wt = workerTopicByOrigin.get(k).topic;
+              break;
+            }
+          }
+        }
+        if (wt) chainFirstTopic = wt;
+      }
+      if (!chainFirstTopic) {
+        finalGroups.push({
+          rootId: baseRootId,
+          list,
+          topic: "",
+          topicKey: "",
+          missingRoot: missingRoots.get(baseRootId) || null,
+        });
+        continue;
+      }
+      const partsByTk = new Map();
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const k = entryKey(m);
+        let chosen = directByKey.get(k) || null;
+        if (!chosen) {
+          let cur = m;
+          const seen = new Set([k]);
+          while (cur) {
+            const pid = parentOf(cur);
+            if (!pid || !listKeySet.has(pid) || seen.has(pid)) break;
+            seen.add(pid);
+            const hit = directByKey.get(pid);
+            if (hit) {
+              chosen = hit;
+              break;
+            }
+            cur = byId.get(pid);
+          }
+        }
+        const tp = chosen ? chosen.tp : chainFirstTopic;
+        const isDirect = !!(chosen && chosen.isDirect);
+        const tk = normalizeTopicKey(tp);
+        let part = partsByTk.get(tk);
+        if (!part) {
+          part = { list: [], display: tp, isDirect };
+          partsByTk.set(tk, part);
+        } else if (isDirect) {
+          part.display = tp;
+          part.isDirect = true;
+        }
+        part.list.push(m);
+      }
+      for (const [tk, part] of partsByTk.entries()) {
+        const coversBaseRoot = part.list.length === list.length
+          || entryKey(part.list[0]) === baseRootId
+          || (missingRoots.has(baseRootId) && part.list[0] === list[0]);
+        const candRootId = coversBaseRoot ? baseRootId : entryKey(part.list[0]);
+        const candMissingRoot = coversBaseRoot ? (missingRoots.get(baseRootId) || null) : null;
+        let tg = topicGroupByKey.get(tk);
+        if (!tg) {
+          tg = {
+            rootId: candRootId,
+            list: part.list.slice(),
+            topic: part.display,
+            topicKey: tk,
+            missingRoot: candMissingRoot,
+            hasDirectTopic: part.isDirect,
+          };
+          topicGroupByKey.set(tk, tg);
+          finalGroups.push(tg);
+        } else {
+          for (let i = 0; i < part.list.length; i++) tg.list.push(part.list[i]);
+          if (part.isDirect || !tg.hasDirectTopic) {
+            tg.topic = part.display;
+            if (part.isDirect) tg.hasDirectTopic = true;
+          }
+          if (tg.list.length > 1) {
+            tg.list.sort((a, b) => (entryOrder.get(entryKey(a)) ?? 0) - (entryOrder.get(entryKey(b)) ?? 0));
+          }
+        }
+      }
     }
     const threads = new Map();
     const allThreads = new Map();
     const msgToRoot = new Map();
     const allMsgToRoot = new Map();
-    for (const [rootId, list] of groups.entries()) {
-      const missingRoot = missingRoots.get(rootId) || null;
+    for (let gi = 0; gi < finalGroups.length; gi++) {
+      const grp = finalGroups[gi];
+      const { rootId, list, topic, topicKey, missingRoot } = grp;
       const totalCount = missingRoot ? list.length + 1 : list.length;
       const root = byId.get(rootId) || null;
       let branchCount = 0;
@@ -7918,15 +8105,25 @@
         totalCount,
         branchCount,
         hasInPlace,
-        title: threadTitleFromText(rootTitleSource),
-        fullTitle: rootFullTitle,
+        topic,
+        topicKey,
+        title: topic || threadTitleFromText(rootTitleSource),
+        fullTitle: topic || rootFullTitle,
         preview: latestReply ? threadPreviewFromEntry(latestReply) : "",
       };
       allThreads.set(rootId, thObj);
       for (const x of list) allMsgToRoot.set(entryKey(x), rootId);
-      if (totalCount < 3 && !(totalCount >= 2 && hasInPlace)) continue;
+      if (totalCount < 3 && !(totalCount >= 2 && (hasInPlace || !!topic))) continue;
       threads.set(rootId, thObj);
       for (const x of list) msgToRoot.set(entryKey(x), rootId);
+    }
+    for (const [wName, rId] of originRootByWorker.entries()) {
+      const mapped = allMsgToRoot.get(rId);
+      if (mapped && mapped !== rId) originRootByWorker.set(wName, mapped);
+    }
+    for (const [pKey, rId] of originRootByPeerThread.entries()) {
+      const mapped = allMsgToRoot.get(rId);
+      if (mapped && mapped !== rId) originRootByPeerThread.set(pKey, mapped);
     }
     // Only show `↳ N 条回复 >` at the end of each contiguous run of a thread,
     // skipping hidden in-place replies so the visible target message always owns the entry pill.
@@ -11724,7 +11921,10 @@
       curThreadInfo = computeReplyThreads(allEntries);
       if (activeThreadRoot && !curThreadInfo.allThreads.has(activeThreadRoot) && activeThreadAnchor) {
         const migrated = curThreadInfo.allMsgToRoot.get(activeThreadAnchor);
-        if (migrated && curThreadInfo.allThreads.has(migrated)) activeThreadRoot = migrated;
+        if (migrated && curThreadInfo.allThreads.has(migrated)) {
+          if (tdDraftRoot === activeThreadRoot) tdDraftRoot = migrated;
+          activeThreadRoot = migrated;
+        }
       }
       renderCollieThreadsMenu(curThreadInfo, allEntries);
     } else {
@@ -34166,7 +34366,7 @@
         const activeWorkers = workers.filter(isWorkerActiveStatus);
         const pending = isThreadPending(th, entries, pendIds, idxByEntry);
         const inProgress = activeWorkers.length > 0 || pending;
-        if (th.totalCount < 3 && !inProgress) continue;
+        if (th.totalCount < 3 && !inProgress && !th.topic) continue;
         allRows.push({
           th,
           pending,
@@ -34400,6 +34600,8 @@
     // Deduplicate sup.workers by name: prefer active (!ended), then newest created_at.
     const workerByName = new Map();
     const workersByThread = new Map();
+    const workersByTopic = new Map();
+    const workersByOriginEntry = new Map();
     for (const w of sup.workers || []) {
       const name = typeof w?.name === "string" ? w.name.trim() : "";
       if (!name || name === ROUTER) continue;
@@ -34417,6 +34619,18 @@
       if (w.thread) {
         let list = workersByThread.get(w.thread);
         if (!list) { list = []; workersByThread.set(w.thread, list); }
+        list.push([name, w]);
+      }
+      const tk = normalizeTopicKey(w.topic);
+      if (tk) {
+        let list = workersByTopic.get(tk);
+        if (!list) { list = []; workersByTopic.set(tk, list); }
+        list.push([name, w]);
+      }
+      const orig = typeof w.origin_entry === "string" ? w.origin_entry.trim() : "";
+      if (orig) {
+        let list = workersByOriginEntry.get(orig);
+        if (!list) { list = []; workersByOriginEntry.set(orig, list); }
         list.push([name, w]);
       }
     }
@@ -34449,7 +34663,7 @@
     const workerNames = [...workerByName.keys()];
     const workerNamesKey = workerNames.join("\0");
     const ctx = {
-      entries, workerByName, workersByThread, liveAgentByName, histNames, histByName: histIdx.byName,
+      entries, workerByName, workersByThread, workersByTopic, workersByOriginEntry, liveAgentByName, histNames, histByName: histIdx.byName,
       latestEventAtByName, eventsByReEntry, eventsByThread, workerNames, workerNamesKey,
       threadWorkersWeak: new WeakMap(),
     };
@@ -34462,7 +34676,7 @@
     const cachedList = c.threadWorkersWeak.get(th);
     if (cachedList) return cachedList;
     const {
-      entries, workerByName, workersByThread, liveAgentByName, histNames, histByName,
+      entries, workerByName, workersByThread, workersByTopic, workersByOriginEntry, liveAgentByName, histNames, histByName,
       latestEventAtByName, eventsByReEntry, eventsByThread, workerNames, workerNamesKey,
     } = c;
     const byId = info?.byId || new Map(entries.map((e) => [entryKey(e), e]).filter(([k]) => !!k));
@@ -34535,9 +34749,28 @@
       record(ev.worker, at, true);
       record(ev.from, at, true);
     };
+    const thTopicKey = th.topicKey || normalizeTopicKey(th.topic);
+    if (thTopicKey) {
+      const topicWs = workersByTopic.get(thTopicKey);
+      if (topicWs) {
+        for (let i = 0; i < topicWs.length; i++) {
+          const [name, w] = topicWs[i];
+          record(name, +new Date(w.report_at || w.created_at) || 0, true);
+        }
+      }
+    }
     for (const nid of nodeIds) {
       const evs = eventsByReEntry.get(nid);
       if (evs) for (let i = 0; i < evs.length; i++) recordEv(evs[i]);
+      const ows = workersByOriginEntry.get(nid);
+      if (ows) {
+        for (let i = 0; i < ows.length; i++) {
+          const [name, w] = ows[i];
+          const wTk = normalizeTopicKey(w.topic);
+          if (wTk && thTopicKey && wTk !== thTopicKey) continue;
+          record(name, +new Date(w.report_at || w.created_at) || 0, true);
+        }
+      }
     }
     if (th.rootId) {
       const tevs = eventsByThread.get(th.rootId);
@@ -34623,6 +34856,9 @@
       const latestAt = +new Date(th.latest?.at || 0) || 0;
       const focusId = entryKey(th.latest) || th.rootId;
       for (const w of workers) {
+        const wRec = wCtx.workerByName.get(w.name);
+        const wTopicKey = normalizeTopicKey(wRec?.topic);
+        const topicMatch = !!(wTopicKey && (th.topicKey || normalizeTopicKey(th.topic)) === wTopicKey);
         const cand = {
           rootId: th.rootId,
           focusId,
@@ -34630,6 +34866,7 @@
           list: th.list,
           lastMentionAt: w.lastMentionAt || latestAt,
           structured: !!w.structured,
+          topicMatch,
           totalCount: th.totalCount,
           latestAt,
         };
@@ -34639,7 +34876,8 @@
           continue;
         }
         const better =
-          cand.lastMentionAt !== prev.lastMentionAt ? cand.lastMentionAt > prev.lastMentionAt
+          cand.topicMatch !== prev.topicMatch ? cand.topicMatch
+          : cand.lastMentionAt !== prev.lastMentionAt ? cand.lastMentionAt > prev.lastMentionAt
           : cand.structured !== prev.structured ? cand.structured
           : (cand.totalCount >= 3) !== (prev.totalCount >= 3) ? cand.totalCount >= 3
           : cand.latestAt > prev.latestAt;
@@ -34862,8 +35100,10 @@
     });
     stats.renders++;
     let nodeMap = box._tdNodes;
-    const switchedRoot = !!(box._tdRoot && box._tdRoot !== rootId);
-    const isInitial = switchedRoot || !nodeMap || !nodeMap.size || !box.firstElementChild || items.length === 0;
+    const prevRoot = box._tdRoot || "";
+    const switchedRoot = !!(prevRoot && prevRoot !== rootId);
+    const isSameAnchorUpgrade = switchedRoot && !!nodeMap && nodeMap.has(prevRoot) && items.some((it) => it.key === prevRoot);
+    const isInitial = (switchedRoot && !isSameAnchorUpgrade) || !nodeMap || !nodeMap.size || !box.firstElementChild || items.length === 0;
     box._tdRoot = rootId || "";
     if (isInitial) {
       nodeMap = new Map();
@@ -35029,7 +35269,10 @@
     const allEntries = opts.allEntries || chatEntries();
     const info = opts.info || computeReplyThreads(allEntries);
     const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
-    if (th && th.rootId !== activeThreadRoot) activeThreadRoot = th.rootId;
+    if (th && th.rootId !== activeThreadRoot) {
+      if (tdDraftRoot === activeThreadRoot) tdDraftRoot = th.rootId;
+      activeThreadRoot = th.rootId;
+    }
     if (!th) {
       closeThreadDrawer({ rerender: false });
       return;
@@ -35042,8 +35285,9 @@
 
     if (!opts.skipMeta) {
       if (tdTitleEl) {
-        tdTitleEl.textContent = th.title;
-        tdTitleEl.title = th.fullTitle || th.title;
+        if (tdTitleEl.textContent !== th.title) tdTitleEl.textContent = th.title;
+        const nextFull = th.fullTitle || th.title;
+        if (tdTitleEl.title !== nextFull) tdTitleEl.title = nextFull;
       }
       if (tdMetaEl) {
         const parts = th.missingRoot
@@ -35213,8 +35457,10 @@
       if (canPatchSuperDom(tdListEl)) {
         // Preserve reading scroll position if older messages were prepended while scrolled up.
         let prepAnchor = null, prepTop = 0;
+        const prevTdRoot = tdListEl._tdRoot || "";
+        const sameOrUpgradedRoot = prevTdRoot === th.rootId || (!!prevTdRoot && !!tdListEl._tdNodes?.has(prevTdRoot) && items.some((it) => it.key === prevTdRoot));
         if (!scrollBottom && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
-          && tdBodyEl && tdListEl._tdRoot === th.rootId && prevCount > 0 && renderedCount > prevCount) {
+          && tdBodyEl && sameOrUpgradedRoot && prevCount > 0 && renderedCount > prevCount) {
           const curFirst = tdListEl.querySelector?.(".td-node[data-td-id]");
           const firstKey = curFirst?.dataset?.tdId || "";
           const nextFirstNodeItem = items.find((it) => it.key !== "__td_older__");

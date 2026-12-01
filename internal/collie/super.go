@@ -366,6 +366,15 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 // external source badge metadata (source_label + http(s):// or native app scheme://
 // source_url + source_handoff), and optional noCopyOpen opt-out flag.
 func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, check bool, files []string, src SourceMeta, noCopyOpen ...bool) (*Entry, string) {
+	hideCopyOpen := len(noCopyOpen) > 0 && noCopyOpen[0]
+	return sp.ReplyWithTopic(thread, text, reID, options, check, files, src, hideCopyOpen, "")
+}
+
+// ReplyWithTopic posts Collie's message with optional source metadata,
+// noCopyOpen flag, and optional short topic title. When topic is non-empty,
+// it is persisted on the reply and auto-backbound to the originating untagged
+// message (from --re or the unique active trigger on thread).
+func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string) (*Entry, string) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -373,7 +382,7 @@ func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, ch
 	opts := cleanOptions(options)
 	fs := cleanFiles(files)
 	sm := cleanSourceMeta(src)
-	hideCopyOpen := len(noCopyOpen) > 0 && noCopyOpen[0]
+	tp := cleanTopic(topic)
 	sp.mu.Lock()
 	now := time.Now()
 	limit := sp.st.Settings.ReplyChars
@@ -402,8 +411,35 @@ func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, ch
 	e.SourceLabel = sm.Label
 	e.SourceURL = sm.URL
 	e.SourceHandoff = sm.Handoff
-	if hideCopyOpen {
+	if noCopyOpen {
 		e.NoCopyOpen = true
+	}
+	if tp != "" {
+		e.Topic = tp
+		var backbindID string
+		if re != nil && re.Entry != "" {
+			if ref := sp.findEntryLocked(re.Entry); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
+				backbindID = ref.ID
+			}
+		}
+		if backbindID == "" {
+			for _, oid := range originChain {
+				if ref := sp.findEntryLocked(oid); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
+					backbindID = ref.ID
+					break
+				}
+			}
+		}
+		if backbindID == "" && strings.TrimSpace(reID) == "" {
+			if originID, _ := sp.captureActiveOriginLocked(thread); originID != "" {
+				if ref := sp.findEntryLocked(originID); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
+					backbindID = ref.ID
+				}
+			}
+		}
+		if backbindID != "" {
+			sp.bindEntryTopicLocked(backbindID, tp)
+		}
 	}
 	if suppressMention {
 		e.suppressFeishuMention = true
@@ -2079,6 +2115,14 @@ func (sp *Super) resumeFrom(name string) (*Worker, error) {
 }
 
 func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model, effort string, subscribe bool, resume string, origin ...string) (*Worker, <-chan error, error) {
+	var explicitOrigin string
+	if len(origin) > 0 {
+		explicitOrigin = strings.TrimSpace(origin[0])
+	}
+	return sp.SpawnWithTopic(kind, cwd, task, thread, name, label, by, machine, model, effort, subscribe, resume, explicitOrigin, "")
+}
+
+func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machine, model, effort string, subscribe bool, resume, explicitOrigin, explicitTopic string) (*Worker, <-chan error, error) {
 	m, err := sp.s.herdr.machine(machine)
 	if err != nil {
 		return nil, nil, fmt.Errorf("machine %q is not connected", machine)
@@ -2188,16 +2232,17 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 		sp.mu.Unlock()
 		return nil, nil, fmt.Errorf("directory not found: %s", dir)
 	}
-	var explicitOrigin string
-	if len(origin) > 0 {
-		explicitOrigin = strings.TrimSpace(origin[0])
-	}
+	explicitOrigin = strings.TrimSpace(explicitOrigin)
 	var retiredKind, retiredMachine, retiredSession string
 	if prev := sp.st.Workers[name]; prev != nil && prev.Session != "" && prev.Session != resume {
 		retiredKind, retiredMachine, retiredSession = prev.Kind, prev.Machine, prev.Session
 	}
 	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
-	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Session: resume}
+	topic := sp.resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic)
+	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Topic: topic, Session: resume}
+	if topic != "" && originEntry != "" {
+		sp.bindEntryTopicLocked(originEntry, topic)
+	}
 	sp.cancelWorkerRetryLocked(name)
 	delete(sp.workerTurnAt, name)
 	delete(sp.workerPromptAt, name)
@@ -3111,6 +3156,89 @@ func (sp *Super) resolveSpawnOriginLocked(thread, name, by, resume, explicitOrig
 	default:
 		return prevOrigin
 	}
+}
+
+func (sp *Super) resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic string) string {
+	if tp := cleanTopic(explicitTopic); tp != "" {
+		return tp
+	}
+	if resume != "" {
+		if old := sp.st.Workers[name]; old != nil {
+			if tp := cleanTopic(old.Topic); tp != "" {
+				return tp
+			}
+		}
+		var best *Worker
+		for _, cand := range sp.st.Workers {
+			if cand == nil || cand.Session != resume || cleanTopic(cand.Topic) == "" {
+				continue
+			}
+			if best == nil || cand.CreatedAt.After(best.CreatedAt) || (cand.CreatedAt.Equal(best.CreatedAt) && cand.Name < best.Name) {
+				best = cand
+			}
+		}
+		if best != nil {
+			return cleanTopic(best.Topic)
+		}
+	}
+	if originEntry != "" {
+		if orig := sp.findEntryLocked(originEntry); orig != nil {
+			if tp := cleanTopic(orig.Topic); tp != "" {
+				return tp
+			}
+		}
+	}
+	return ""
+}
+
+// bindEntryTopicLocked attaches topic to an existing user/collie entry only
+// when it has no explicit topic yet. Uses copy-on-write on sp.st.Entries so
+// concurrent JSON marshaling of a previous superView stays race-free.
+func (sp *Super) bindEntryTopicLocked(eid, topic string) bool {
+	eid = strings.TrimSpace(eid)
+	topic = cleanTopic(topic)
+	if eid == "" || topic == "" {
+		return false
+	}
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if e == nil || e.ID != eid {
+			continue
+		}
+		if (e.Role != "user" && e.Role != "collie") || cleanTopic(e.Topic) != "" {
+			return false
+		}
+		cp := *e
+		cp.Topic = topic
+		sp.st.Entries[i] = &cp
+		if sp.pinnedCache != nil {
+			if _, ok := sp.pinnedCache[eid]; ok {
+				sp.pinnedCache[eid] = &cp
+			}
+		}
+		sp.dirty = true
+		return true
+	}
+	if sp.db != nil {
+		var raw string
+		var e Entry
+		if sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, eid).Scan(&raw) == nil &&
+			json.Unmarshal([]byte(raw), &e) == nil {
+			if (e.Role != "user" && e.Role != "collie") || cleanTopic(e.Topic) != "" {
+				return false
+			}
+			e.Topic = topic
+			_ = upsertEntryClaps(sp.db, &e)
+			if sp.pinnedCache != nil {
+				if _, ok := sp.pinnedCache[eid]; ok {
+					cp := e
+					sp.pinnedCache[eid] = &cp
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func (sp *Super) resolveExplicitOriginLocked(raw string) string {
@@ -4450,6 +4578,9 @@ func (sp *Super) Show(id string) (string, bool) {
 		fmt.Fprintf(&b, "worker %s (%s)\n", w.Name, w.Kind)
 		if w.Label != "" {
 			fmt.Fprintf(&b, "label: %s\n", w.Label)
+		}
+		if w.Topic != "" {
+			fmt.Fprintf(&b, "topic: %s\n", w.Topic)
 		}
 		if w.OriginEntry != "" {
 			fmt.Fprintf(&b, "origin: %s\n", w.OriginEntry)

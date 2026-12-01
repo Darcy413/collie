@@ -639,6 +639,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Text          string   `json:"text"`
 		Thread        string   `json:"thread"`
 		Re            string   `json:"re"`
+		Topic         string   `json:"topic"`
 		Options       []string `json:"options"`
 		Files         []string `json:"files"`
 		Check         bool     `json:"check"`
@@ -654,12 +655,15 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "empty reply"})
 		return
 	}
-	e, warn := s.sup.ReplyWithSource(body.Thread, body.Text, body.Re, body.Options, body.Check, body.Files, SourceMeta{
+	e, warn := s.sup.ReplyWithTopic(body.Thread, body.Text, body.Re, body.Options, body.Check, body.Files, SourceMeta{
 		Label:   body.SourceLabel,
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
-	}, body.NoCopyOpen)
+	}, body.NoCopyOpen, body.Topic)
 	res := map[string]any{"ok": true, "entry": e.ID}
+	if e.Topic != "" {
+		res["topic"] = e.Topic
+	}
 	if warn != "" {
 		res["warning"] = warn
 	}
@@ -966,11 +970,13 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		Subscribe *bool   `json:"subscribe"`
 		Resume    string  `json:"resume"` // a stopped worker to carry on from
 		Origin    string  `json:"origin"` // optional originating trigger or entry id
+		Topic     string  `json:"topic"`  // optional short topic title for thread grouping
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	body.Label = cleanWorkerLabel(body.Label)
+	body.Topic = cleanTopic(body.Topic)
 	session := ""
 	if body.Resume != "" {
 		old, err := s.sup.resumeFrom(body.Resume)
@@ -987,6 +993,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.Label == "" {
 			body.Label = old.Label
+		}
+		if body.Topic == "" {
+			body.Topic = cleanTopic(old.Topic)
 		}
 		if body.Model == "" && body.Effort == "" {
 			body.Model, body.Effort = old.Model, old.Effort
@@ -1024,7 +1033,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	} else if body.Machine != nil {
 		machine = s.machineByName(*body.Machine)
 	}
-	wk, started, err := s.sup.Spawn(body.Kind, body.Cwd, body.Task, body.Thread, body.Name, body.Label, body.By, machine, body.Model, body.Effort, sub, session, body.Origin)
+	wk, started, err := s.sup.SpawnWithTopic(body.Kind, body.Cwd, body.Task, body.Thread, body.Name, body.Label, body.By, machine, body.Model, body.Effort, sub, session, body.Origin, body.Topic)
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
@@ -1045,6 +1054,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
 	if wk.Label != "" {
 		res["label"] = wk.Label
+	}
+	if wk.Topic != "" {
+		res["topic"] = wk.Topic
 	}
 	if wk.OriginEntry != "" {
 		res["origin_entry"] = wk.OriginEntry
