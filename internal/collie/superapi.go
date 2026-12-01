@@ -1203,7 +1203,11 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Unlock()
 	if wkCopy.Session != "" {
 		sp.archiveWorkerSession(&wkCopy, subs, "stopped", now)
+		if wkCopy.Machine == "" {
+			s.excludeSession(wkCopy.Kind, wkCopy.Session)
+		}
 	}
+	sp.forgetWorkerTranscripts(wkCopy.Name)
 	sp.mu.Lock()
 	sp.cancelWorkerRetryLocked(wk.Name)
 	wk.Ended, wk.Hibernating, wk.Status = true, false, "gone"

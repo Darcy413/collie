@@ -84,6 +84,7 @@ type Super struct {
 	lastTrust             map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer            map[string]time.Time // pane → when a dialog there was just answered
 	lastScreen            map[string]screenMark
+	transcriptsMu         sync.Mutex
 	transcripts           map[string]*transcript
 	noAgent               map[string]time.Time   // worker → since when its pane has had no agent in it
 	workerRetryWaits      []time.Duration        // optional test override for worker API error retry backoff
@@ -805,6 +806,7 @@ func (sp *Super) liveAgentsWithStatus(ctx context.Context) (map[string]liveAgent
 	if err != nil {
 		return nil, answered, false
 	}
+	sp.s.recordLiveHerdrSessions(list)
 	m := map[string]liveAgent{}
 	var byMachine map[string]map[string]paneSession
 	for _, a := range list {
@@ -994,8 +996,10 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		delete(sp.noAgent, w.Name)
 		if a.Session != "" && a.Session != w.Session {
-			w.Session = a.Session
-			sp.dirty = true
+			if !sp.sessionOwnedByOtherWorkerLocked(wMachine, w.Kind, a.Session, w.Name) {
+				w.Session = a.Session
+				sp.dirty = true
+			}
 		}
 		prev := w.Status
 		if a.Status == "blocked" && now.Sub(sp.lastAnswer[a.Pane]) < 2*time.Second {
@@ -1709,11 +1713,29 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	}
 }
 
+func (sp *Super) forgetWorkerTranscripts(name string) {
+	if sp == nil || name == "" {
+		return
+	}
+	prefix := name + "|"
+	sp.transcriptsMu.Lock()
+	for k := range sp.transcripts {
+		if strings.HasPrefix(k, prefix) {
+			delete(sp.transcripts, k)
+		}
+	}
+	sp.transcriptsMu.Unlock()
+}
+
 func (sp *Super) lastAssistant(ctx context.Context, w *Worker) string {
 	if pane, machine := split(w.PaneID); machine != "" {
 		// Its transcript lives on that computer: ask its node.
 		if c, err := sp.s.herdr.Client(machine); err == nil {
-			req, _ := http.NewRequestWithContext(ctx, "GET", "http://node/api/panes/"+url.PathEscape(pane)+"/last", nil)
+			u := "http://node/api/panes/" + url.PathEscape(pane) + "/last"
+			if sess := strings.TrimSpace(w.Session); sess != "" {
+				u += "?session=" + url.QueryEscape(sess)
+			}
+			req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 			if resp, err := c.Do(req); err == nil {
 				var out struct {
 					Text string `json:"text"`
@@ -1729,15 +1751,35 @@ func (sp *Super) lastAssistant(ctx context.Context, w *Worker) string {
 		var info struct {
 			Agent agentDetail `json:"agent"`
 		}
-		if sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": w.Name}, &info) == nil {
+		target := w.PaneID
+		if target == "" {
+			target = w.Name
+		}
+		if sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": target}, &info) == nil {
+			if info.Agent.Session == nil && w.Session != "" {
+				info.Agent.Session = &struct {
+					Kind  string `json:"kind"`
+					Value string `json:"value"`
+				}{Kind: "id", Value: w.Session}
+			}
+			sp.transcriptsMu.Lock()
+			if sp.transcripts == nil {
+				sp.transcripts = map[string]*transcript{}
+			}
+			var msgText string
 			if tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts); tr != nil {
 				tr.update()
 				msgs := tr.view()
 				for i := len(msgs) - 1; i >= 0; i-- {
 					if msgs[i].Kind == "assistant" {
-						return clip(msgs[i].Text, 1200)
+						msgText = clip(msgs[i].Text, 1200)
+						break
 					}
 				}
+			}
+			sp.transcriptsMu.Unlock()
+			if msgText != "" {
+				return msgText
 			}
 		}
 		if res, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0); err == nil {
@@ -2150,6 +2192,10 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 	if len(origin) > 0 {
 		explicitOrigin = strings.TrimSpace(origin[0])
 	}
+	var retiredKind, retiredMachine, retiredSession string
+	if prev := sp.st.Workers[name]; prev != nil && prev.Session != "" && prev.Session != resume {
+		retiredKind, retiredMachine, retiredSession = prev.Kind, prev.Machine, prev.Session
+	}
 	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
 	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Session: resume}
 	sp.cancelWorkerRetryLocked(name)
@@ -2172,8 +2218,15 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 	}
 	sp.addEntryLocked("event", thread, fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(firstLine(task), 120)), name, "spawn")
 	sp.mu.Unlock()
+	sp.forgetWorkerTranscripts(name)
+	if retiredSession != "" && retiredMachine == "" && sp.s != nil {
+		sp.s.excludeSession(retiredKind, retiredSession)
+	}
 	if resume != "" && sp.s != nil {
 		sp.s.forgetSession(canon, m.ID, resume)
+		if m.Local {
+			sp.s.unexcludeSession(canon, resume)
+		}
 	}
 
 	// The default model applies to the default kind of worker.
@@ -2248,6 +2301,10 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 		}
 		var pane, ws string
 		var err error
+		initialPrompt := ""
+		if resume == "" {
+			initialPrompt = task
+		}
 		switch {
 		case remotePlugin != nil && remotePlugin.Protocol == "acp":
 			args := append(resumeArgs(canon, resume), wargs...)
@@ -2257,7 +2314,7 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 		case localPlugin != nil && localPlugin.Protocol == "tui":
 			ov := applyTUIPluginEnv(localPlugin.toLaunchOverride(), localPlugin, model, effort, !ask)
 			args := append(resumeArgs(canon, resume), wargs...)
-			pane, ws, err = sp.s.startCustomCommandAgent(ctx, "", canon, ov, name, dir, name, args)
+			pane, ws, err = sp.s.startCustomCommandAgentWithPrompt(ctx, "", canon, ov, name, dir, name, args, initialPrompt)
 		default:
 			// codex's resume is a subcommand: it goes first, the flags after it.
 			args := append(resumeArgs(canon, resume), wargs...)
@@ -2265,7 +2322,7 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 				// Reporting back is part of the job; don't make it a permission prompt.
 				args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
 			}
-			pane, ws, err = sp.s.startAgent(ctx, m.ID, canon, name, dir, name, args)
+			pane, ws, err = sp.s.startAgentWithPrompt(ctx, m.ID, canon, name, dir, name, args, initialPrompt)
 		}
 		if pane != "" {
 			sp.s.herdr.RememberRun(pane, model, effort)

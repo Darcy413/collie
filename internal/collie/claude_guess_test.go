@@ -215,10 +215,10 @@ func TestGuessClaudeTimeWindowSlugCollisionAndConfigDir(t *testing.T) {
 
 	// Slug collision: session belongs to cwdB, must not match cwdA.
 	writeClaudeSession(t, customCfg, slug, "99999999-9999-9999-9999-999999999999.jsonl", claudeMainLines("99999999-9999-9999-9999-999999999999", cwdB, now.Add(1*time.Second), "cwdB work"), now.Add(1*time.Second))
-	// Older active session (born 3m ago, still written now) must not match a brand-new pane.
+	// Older active sessions (even 4s before pane start and still written now)
+	// must NEVER be matched by a brand-new pane.
 	writeClaudeSession(t, customCfg, slug, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl", claudeMainLines("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", cwdA, now.Add(-3*time.Minute), "old active"), now)
-	// Within 10s pre-start clock-skew slack IS eligible.
-	slack := writeClaudeSession(t, customCfg, slug, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl", claudeMainLines("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", cwdA, now.Add(-4*time.Second), "fresh slack"), now)
+	writeClaudeSession(t, customCfg, slug, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl", claudeMainLines("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", cwdA, now.Add(-4*time.Second), "pre-start"), now)
 
 	t.Setenv("CLAUDE_CONFIG_DIR", customCfg)
 	s := &Server{
@@ -227,9 +227,13 @@ func TestGuessClaudeTimeWindowSlugCollisionAndConfigDir(t *testing.T) {
 			"w1:p1": now,
 		},
 	}
+	if gotPath, _ := s.findTranscript("claude", "", "", "w1:p1", cwdA); gotPath != "" {
+		t.Fatalf("findTranscript before fresh session landed = %q, want empty (must reject pre-start sessions)", gotPath)
+	}
+	fresh := writeClaudeSession(t, customCfg, slug, "b1b1b1b1-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl", claudeMainLines("b1b1b1b1-bbbb-bbbb-bbbb-bbbbbbbbbbbb", cwdA, now.Add(1*time.Second), "fresh session"), now.Add(1*time.Second))
 	gotPath, gotFmt := s.findTranscript("claude", "", "", "w1:p1", cwdA)
-	if gotPath != slack || gotFmt != "claude" {
-		t.Fatalf("findTranscript(custom CLAUDE_CONFIG_DIR) = (%q, %q), want (%q, \"claude\")", gotPath, gotFmt, slack)
+	if gotPath != fresh || gotFmt != "claude" {
+		t.Fatalf("findTranscript(custom CLAUDE_CONFIG_DIR) = (%q, %q), want (%q, \"claude\")", gotPath, gotFmt, fresh)
 	}
 
 	// Reusing w1:p1 via markStarted retires the old claim so neither w1:p1 nor another pane steals it.
@@ -238,7 +242,7 @@ func TestGuessClaudeTimeWindowSlugCollisionAndConfigDir(t *testing.T) {
 		t.Fatalf("reused pane got stale session %q, want empty", got)
 	}
 	s.startMu.Lock()
-	s.started["w9:p1"] = now.Add(-5 * time.Second)
+	s.started["w9:p1"] = now
 	s.startMu.Unlock()
 	if got := s.guessClaude(customCfg, "w9:p1", cwdA); got != "" {
 		t.Fatalf("another pane stole retired session %q", got)

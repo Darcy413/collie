@@ -1052,6 +1052,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		m.ui = u
 	}
 	s.herdr.attach(m)
+	go s.syncRemoteMachineSessions(m.ID)
 	log.Printf("node %s (%s) connected from %s", m.ID, m.Name, r.RemoteAddr)
 	<-sess.CloseChan()
 	s.herdr.detach(m.ID, m)

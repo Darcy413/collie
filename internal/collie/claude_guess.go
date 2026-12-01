@@ -104,11 +104,12 @@ func isClaudeTranscriptPath(p string) bool {
 }
 
 type claudeMeta struct {
-	cwd        string
-	born       time.Time
-	sidechain  bool
-	workerName string
-	isRouter   bool
+	cwd         string
+	born        time.Time
+	sidechain   bool
+	workerName  string
+	isRouter    bool
+	firstPrompt string
 }
 
 func parseRFC3339Any(s string) (time.Time, bool) {
@@ -125,12 +126,15 @@ func parseRFC3339Any(s string) (time.Time, bool) {
 }
 
 func extractClaudePromptIdentity(raw json.RawMessage, m *claudeMeta) {
-	if len(raw) == 0 || (m.workerName != "" && m.isRouter) {
+	if len(raw) == 0 || (m.workerName != "" && m.isRouter && m.firstPrompt != "") {
 		return
 	}
-	text := unwrapPastedContent(promptText(raw))
+	text := strings.TrimSpace(unwrapPastedContent(promptText(raw)))
 	if text == "" {
 		return
+	}
+	if m.firstPrompt == "" && !noise(text) {
+		m.firstPrompt = text
 	}
 	if m.workerName == "" {
 		if match := agyWorkerLineRe.FindStringSubmatch(text); match != nil {
@@ -241,10 +245,26 @@ func claudeTranscriptMeta(path string, fi os.FileInfo) claudeMeta {
 }
 
 func (s *Server) guessClaude(root, pane, cwd string) string {
+	if sess := s.boundSessionFor("claude", pane); sess != "" {
+		if root != "" {
+			if m, _ := filepath.Glob(filepath.Join(root, "projects", "*", sess+".jsonl")); len(m) > 0 {
+				claimTranscript(m[0], pane)
+				return m[0]
+			}
+		}
+		// Explicitly bound session (--session-id or --resume) not on disk yet:
+		// never fall through and steal an unrelated session.
+		return ""
+	}
 	pane, _ = split(pane)
 	if pane == "" {
 		return ""
 	}
+	since, known := s.startedAt(pane)
+	wantName := s.paneName(pane)
+	expectedPrompt := s.expectedPromptFor(pane, wantName)
+	excluded := s.collectExcludedSessions("claude", pane)
+
 	claimed.Lock()
 	defer claimed.Unlock()
 	for p, owner := range claimed.m {
@@ -255,18 +275,18 @@ func (s *Server) guessClaude(root, pane, cwd string) string {
 	if cwd == "" || root == "" {
 		return ""
 	}
-	since, known := s.startedAt(pane)
-	if !known {
-		since = time.Now().Add(-6 * time.Hour)
+	cutoff6h := time.Now().Add(-6 * time.Hour)
+	modFloor := cutoff6h
+	if known {
+		modFloor = since.Truncate(time.Second)
 	}
-	cutoff := since.Add(-10 * time.Second)
-	wantName := s.paneName(pane)
 
 	type cand struct {
-		path  string
-		born  time.Time
-		mod   time.Time
-		exact bool
+		path        string
+		born        time.Time
+		mod         time.Time
+		exact       bool
+		promptScore int
 	}
 	var cs []cand
 	considered := map[string]bool{}
@@ -276,14 +296,17 @@ func (s *Server) guessClaude(root, pane, cwd string) string {
 			return
 		}
 		considered[path] = true
-		if _, taken := claimed.m[path]; taken {
+		if isPathClaimedByOtherLocked(path, pane) {
 			return
 		}
 		if !isClaudeCandidateFile(filepath.Base(path)) {
 			return
 		}
+		if sid := claudeSessionID(path); sid != "" && excluded[sid] {
+			return
+		}
 		fi, err := os.Stat(path)
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.ModTime().Before(cutoff) {
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.ModTime().Before(modFloor) {
 			return
 		}
 		meta := claudeTranscriptMeta(path, fi)
@@ -297,7 +320,11 @@ func (s *Server) guessClaude(root, pane, cwd string) string {
 		} else if requireMetaCwd {
 			return
 		}
-		if meta.born.Before(cutoff) {
+		if known {
+			if bornBeforeStart(meta.born, since) {
+				return
+			}
+		} else if meta.born.Before(cutoff6h) {
 			return
 		}
 		if wantName != "" {
@@ -311,8 +338,18 @@ func (s *Server) guessClaude(root, pane, cwd string) string {
 				return
 			}
 		}
+		pm := 0
+		if expectedPrompt != "" {
+			if meta.firstPrompt == "" {
+				return
+			}
+			pm = promptMatch(expectedPrompt, meta.firstPrompt)
+			if pm < 0 {
+				return
+			}
+		}
 		exact := wantName != "" && (meta.workerName == wantName || (wantName == routerName && meta.isRouter))
-		cs = append(cs, cand{path: path, born: meta.born, mod: fi.ModTime(), exact: exact})
+		cs = append(cs, cand{path: path, born: meta.born, mod: fi.ModTime(), exact: exact, promptScore: pm})
 	}
 
 	// Fast path: check project directories derived directly from cwd (and its
@@ -344,24 +381,15 @@ func (s *Server) guessClaude(root, pane, cwd string) string {
 		return ""
 	}
 	sort.Slice(cs, func(i, j int) bool {
+		if cs[i].promptScore != cs[j].promptScore {
+			return cs[i].promptScore > cs[j].promptScore
+		}
 		if cs[i].exact != cs[j].exact {
 			return cs[i].exact
 		}
 		if known {
-			// Prefer sessions born at/after pane start (earliest first), then
-			// those inside the 10s pre-start clock-skew slack (closest first).
-			ai, aj := !cs[i].born.Before(since), !cs[j].born.Before(since)
-			if ai != aj {
-				return ai
-			}
-			if ai {
-				if !cs[i].born.Equal(cs[j].born) {
-					return cs[i].born.Before(cs[j].born)
-				}
-				return cs[i].mod.After(cs[j].mod)
-			}
 			if !cs[i].born.Equal(cs[j].born) {
-				return cs[i].born.After(cs[j].born)
+				return cs[i].born.Before(cs[j].born)
 			}
 			return cs[i].mod.After(cs[j].mod)
 		}
