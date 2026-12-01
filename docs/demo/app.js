@@ -751,6 +751,7 @@
         method,
         headers, body: r.body,
         credentials: r.hub ? "omit" : "same-origin",
+        ...(opts.keepalive ? { keepalive: true } : {}),
         signal,
       });
     } catch (err) {
@@ -6682,6 +6683,17 @@
     if (getEntryGraph(allEntries).replyByTarget.has(id)) return false;
     return true;
   }
+  function isPendingCheckOnlyEntry(entry, allEntries = null, pendIds = null) {
+    if (!entry || entry.role !== "collie" || !entry.id || !entry.check) return false;
+    if (Array.isArray(entry.options) && entry.options.some((o) => typeof o === "string" && o.trim())) return false;
+    if (entry.pick || sup.dismissed?.[entry.id]) return false;
+    const list = Array.isArray(allEntries) ? allEntries : chatEntries();
+    const idx = list.findIndex((x) => x?.id === entry.id);
+    if (idx >= 0) return entryPendingNow(list, idx, entry.id, pendIds);
+    if (dismissedLocal.has(entry.id) || pickedReplyOpts.has(entry.id)) return false;
+    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id);
+    return false;
+  }
   function resolveDecisionInfo(e, idx, allEntries) {
     if (!e || !e.id) return null;
     const localPick = pickedReplyOpts.get(e.id);
@@ -8437,7 +8449,7 @@
     }
     if (!opts.skipJump) updateSuperJump();
   }
-  async function dismissPending(id) {
+  async function dismissPending(id, opts = null) {
     if (!id || dismissedLocal.has(id)) return;
     const sc = view === "collie" ? viewScroller("collie") : null;
     let keepSnap = null;
@@ -8453,13 +8465,16 @@
     if (replyTo?.entry === id) setReply(null);
     renderSide();
     if (view === "collie") renderSuper(keepSnap ? { restore: keepSnap } : undefined);
+    else if (activeThreadRoot) syncThreadDrawer();
     try {
-      await api("/api/super/dismiss", { body: { id } });
+      if (opts?.keepalive) await api("/api/super/dismiss", { body: { id }, keepalive: true });
+      else await api("/api/super/dismiss", { body: { id } });
     } catch (err) {
       dismissedLocal.delete(id);
       renderSide();
       if (view === "collie") renderSuper();
-      toast(err.message, "attn");
+      else if (activeThreadRoot) syncThreadDrawer();
+      if (!opts?.silent) toast(err.message, "attn");
     }
   }
   let dismissAllBusy = false;
@@ -29541,7 +29556,7 @@
     if (coBtn) {
       ev.preventDefault();
       const entryId = coBtn.dataset.copyOpen || "";
-      const all = chatEntries(), entry = all.find((x) => x?.id === entryId);
+      const all = chatEntries(), entry = all.find((x) => x?.id === entryId) || findChatEntryById(entryId);
       const byId = new Map();
       for (const x of all) if (x?.id) byId.set(x.id, x);
       const resolved = entry ? resolveEntrySourceTarget(entry, byId) : null;
@@ -29551,10 +29566,14 @@
       const copyRes = plain ? copyTextForGesture(plain) : { syncOk: false, promise: Promise.resolve(false) };
       const openOpts = { handoff: resolved ? !!resolved.handoff : coBtn.dataset.sourceHandoff === "1", preferPopup: !isStandaloneMode(), preserveClipboard: true, fromButton: true };
       openSafeExternalUrl(safeHref, openOpts);
+      const shouldAutoCheck = isPendingCheckOnlyEntry(entry, all);
       const onCopyOpenDone = (ok) => {
         if (!ok || !entryId) return;
         markCopyOpenUsed(entryId);
         syncCopyOpenButtons(entryId, resolved || { url: safeHref, label: coBtn.dataset.sourceLabel || "", handoff: openOpts.handoff }, true);
+        if (shouldAutoCheck && isPendingCheckOnlyEntry(findChatEntryById(entryId) || entry)) {
+          void dismissPending(entryId, { silent: true, keepalive: true });
+        }
       };
       if (openOpts.blocked) {
         copyRes.promise.then((ok) => toast(ok ? tx("collie.copiedPopupBlocked", "已复制回复，浏览器拦截了外部窗口") : tx("common.extLinkBlocked", "未能打开外部链接，请右键选择在浏览器中打开"), "attn"));
@@ -34803,6 +34822,39 @@
     el._tdSig = item.sig;
     return true;
   }
+  function patchThreadDrawerCollieInPlace(el, it) {
+    if (!el || !it?.canPatchCollieInPlace) return false;
+    const textEl = el.querySelector?.(".td-text");
+    if (!textEl) return false;
+    if (it.optsHtml !== undefined && el._tdOptsHtml !== it.optsHtml) {
+      const oldOpts = textEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt")
+        || textEl.querySelector?.(".decision-wrap, .reply-opts, .reply-receipt");
+      if (it.optsHtml) {
+        const newOpts = parseSuperNode(it.optsHtml);
+        if (!newOpts) return false;
+        const patched = patchDecisionWrapInPlace(oldOpts, newOpts);
+        if (!patched) {
+          if (oldOpts && oldOpts.parentNode === textEl) textEl.replaceChild(newOpts, oldOpts);
+          else textEl.appendChild(newOpts);
+        }
+      } else if (oldOpts && oldOpts.parentNode === textEl) {
+        textEl.removeChild(oldOpts);
+      }
+      el._tdOptsHtml = it.optsHtml;
+    }
+    const coBtn = el.querySelector?.(".td-copy-open");
+    if (coBtn && it.copyOpenTarget) {
+      applyCopyOpenBtnState(coBtn, !!it.copyOpenUsed, it.copyOpenTarget);
+    }
+    const whenEl = el.querySelector?.(".td-when");
+    if (whenEl && it.at) {
+      const nextWhen = sepTime(it.at);
+      if (whenEl.textContent !== nextWhen) whenEl.textContent = nextWhen;
+    }
+    el._tdSig = it.sig;
+    el._tdKey = it.key;
+    return true;
+  }
   function patchThreadDrawerList(box, rootId, items) {
     const t0 = performance.now();
     const stats = box._tdPatchStats || (box._tdPatchStats = {
@@ -34833,6 +34885,7 @@
             el._tdKey = it.key;
             el._tdSig = it.sig;
             if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
+            if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
             nodeMap.set(it.key, el);
             frag.appendChild(el);
           }
@@ -34844,6 +34897,7 @@
             el._tdKey = it.key;
             el._tdSig = it.sig;
             if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
+            if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
             nodeMap.set(it.key, el);
             frag.appendChild(el);
           }
@@ -34855,6 +34909,7 @@
           el._tdKey = it.key;
           el._tdSig = it.sig;
           if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
+          if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
           nodeMap.set(it.key, el);
           frag.appendChild(el);
         }
@@ -34909,6 +34964,7 @@
         el._tdKey = it.key;
         el._tdSig = it.sig;
         if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
+        if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
         nodeMap.set(it.key, el);
         if (!pendingFrag) pendingFrag = document.createDocumentFragment();
         pendingFrag.appendChild(el);
@@ -34923,19 +34979,7 @@
         } else if (it.canPatchClapInPlace && el._tdMsgSig && el._tdMsgSig === it.msgSig && updateTdClapInPlace(el, it)) {
           updated++;
           reused++;
-        } else if (it.canPatchDecisionInPlace && el._tdMsgSig && el._tdMsgSig === it.msgSig && it.optsHtml && (() => {
-          const oldOpts = el.querySelector?.(".decision-wrap");
-          const newOpts = oldOpts ? parseSuperNode(it.optsHtml) : null;
-          if (!oldOpts || !newOpts || !patchDecisionWrapInPlace(oldOpts, newOpts)) return false;
-          const whenEl = el.querySelector?.(".td-when");
-          if (whenEl && it.at) {
-            const nextWhen = sepTime(it.at);
-            if (whenEl.textContent !== nextWhen) whenEl.textContent = nextWhen;
-          }
-          el._tdSig = it.sig;
-          el._tdKey = it.key;
-          return true;
-        })()) {
+        } else if (it.canPatchCollieInPlace && el._tdMsgSig && el._tdMsgSig === it.msgSig && patchThreadDrawerCollieInPlace(el, it)) {
           updated++;
           reused++;
         } else {
@@ -34944,6 +34988,7 @@
             fresh._tdKey = it.key;
             fresh._tdSig = it.sig;
             if (it.msgSig !== undefined) fresh._tdMsgSig = it.msgSig;
+            if (it.optsHtml !== undefined) fresh._tdOptsHtml = it.optsHtml;
             carryRichVisualState(el, fresh);
             const wasCursor = el === cursor;
             if (el.parentNode === box) box.replaceChild(fresh, el);
@@ -35091,15 +35136,17 @@
         const rootQuoteSig = hasRootQuote ? `${m.re.who || ""}|${m.re.text}` : "";
         const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(m.id));
-        const copyOpenSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}|${copyOpenUsed ? 1 : 0}` : "";
+        const copyOpenBaseSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}|${copyOpenTarget.label || ""}` : "";
+        const avatarSig = m.role === "collie" ? `av:${identityProfile.rev}:${peerAvatarVersion}` : "";
         const msgSig = [
-          m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
-          branchSig, rootQuoteSig, filesSig,
+          m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenBaseSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
+          branchSig, rootQuoteSig, filesSig, avatarSig,
         ].join("\x1f");
+        const optsHtml = entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, { inDrawer: true }) : "";
         const itemSig = [
           k, m.id || "", at ? sepTime(at) : "", msgSig,
           hasPendingOpts ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
-          `av:${identityProfile.rev}:${peerAvatarVersion}`,
+          copyOpenUsed ? 1 : 0, optsHtml,
         ].join("\x1f");
         const renderActs = () => m.id
           ? `<div class="td-node-acts">
@@ -35108,7 +35155,6 @@
           <button type="button" class="td-act" data-td-locate="${esc(m.id)}" title="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}" aria-label="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}">${ICON_TD_LOCATE}<span>${esc(tx("drawer.threadLocateBtn", "定位"))}</span></button>
             </div>`
           : "";
-        const optsHtml = entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, { inDrawer: true }) : "";
         items.push({
           key: k,
           sig: itemSig,
@@ -35116,8 +35162,10 @@
           entryId: m.id || "",
           at,
           optsHtml,
+          copyOpenTarget,
+          copyOpenUsed,
           canPromoteInPlace: m.role === "user",
-          canPatchDecisionInPlace: m.role === "collie" && hasPendingOpts && !pickedSig && !srvPickSig,
+          canPatchCollieInPlace: m.role === "collie",
           renderActs,
           render: () => {
             const avHtml = m.role === "user"

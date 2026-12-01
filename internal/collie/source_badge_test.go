@@ -2074,3 +2074,688 @@ console.log("web auto-source reply quote suppression & no-copy-open ok");
 		t.Fatalf("node web auto-source reply test failed: %v\n%s", err, out)
 	}
 }
+
+func TestSourceBadgeCopyOpenAutoCheckContract(t *testing.T) {
+	t.Parallel()
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
+const appSrc = fs.readFileSync("web/app.js", "utf8");
+const cssSrc = fs.readFileSync("web/app.css", "utf8");
+const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
+
+// ─── 1. Static parity, zero-TDZ & CSS layout contracts (web + docs/demo) ───
+for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+  for (const fn of ["isPendingCheckOnlyEntry", "patchThreadDrawerCollieInPlace"]) {
+    assert.match(src, new RegExp("\\bfunction\\s+" + fn + "\\s*\\("), name + ": " + fn + " must be a hoisted function declaration");
+    assert.ok(!new RegExp("\\bconst\\s+" + fn + "\\s*=").test(src), name + ": " + fn + " must not be a const arrow");
+  }
+  assert.ok(src.includes("void dismissPending(entryId, { silent: true, keepalive: true });"), name + ": copy-open must invoke silent keepalive dismissPending");
+  assert.ok(src.includes("...(opts.keepalive ? { keepalive: true } : {})"), name + ": api() must forward keepalive option");
+}
+for (const [name, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
+  assert.ok(css.includes("#v-collie .say.has-copy-open .msg-acts { margin-bottom: 0; }"), name + ": has-copy-open .msg-acts must not hang below .msg box");
+  assert.ok(css.includes("#v-collie .say.has-copy-open .reply-opts:not(.is-done) { margin-bottom: 10px; }"), name + ": coarse touch pointer must separate --check/--opt from copy-open ::after hitbox");
+  assert.ok(css.includes(".td-act.td-copy-open { width: auto; min-width: 34px; padding: 0 6px; }"), name + ": mobile thread drawer copy-open must not squish dual icons into 28px");
+}
+
+// ─── 2. Lightweight DOM + VM Harness ───
+const VOID_TAGS = new Set(["IMG", "INPUT", "BR", "HR", "META", "LINK", "PATH", "CIRCLE", "RECT", "ELLIPSE"]);
+const unescAttr = (s) => String(s || "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const escAttr = (s) => String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, ">");
+const camelToDataAttr = (prop) => "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+
+class TextNode {
+  constructor(text) { this.nodeType = 3; this.textContent = String(text ?? ""); this.parentNode = null; }
+  get outerHTML() { return this.textContent; }
+}
+
+let threadReplaceChildCalls = 0;
+let drawerReplaceChildCalls = 0;
+
+class DomNode {
+  constructor(tag = "DIV", id = "") {
+    this.nodeType = tag === "#fragment" ? 11 : 1;
+    this.tagName = String(tag).toUpperCase();
+    this.childNodes = [];
+    this.parentNode = null;
+    this._attrs = new Map();
+    this._listeners = new Map();
+    this._classes = new Set();
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.open = false;
+    this._value = "";
+    this.scrollTop = 0;
+    this.scrollHeight = 1200;
+    this.scrollLeft = 0;
+    this.clientWidth = 1000;
+    this.clientHeight = 680;
+    this.offsetWidth = 1000;
+    this.offsetHeight = 680;
+    this.offsetParent = {};
+    this._styleProps = new Map();
+    const self = this;
+    this.style = {
+      opacity: "", transform: "", transition: "", top: "", overflow: "", cssText: "",
+      setProperty(k, v) { self._styleProps.set(k, String(v)); },
+      getPropertyValue(k) { return self._styleProps.get(k) || ""; },
+      removeProperty(k) { self._styleProps.delete(k); },
+    };
+    this.classList = {
+      add: (...cs) => { for (const c of cs) if (c) self._classes.add(c); self._syncClassAttr(); },
+      remove: (...cs) => { for (const c of cs) self._classes.delete(c); self._syncClassAttr(); },
+      toggle: (c, f) => {
+        const on = f === undefined ? !self._classes.has(c) : !!f;
+        if (on) self._classes.add(c); else self._classes.delete(c);
+        self._syncClassAttr();
+        return on;
+      },
+      contains: (c) => self._classes.has(c),
+      toString: () => [...self._classes].join(" "),
+    };
+    this.dataset = new Proxy({}, {
+      get(_, prop) { return typeof prop === "string" ? self._attrs.get(camelToDataAttr(prop)) : undefined; },
+      set(_, prop, val) { self._attrs.set(camelToDataAttr(prop), String(val)); return true; },
+      deleteProperty(_, prop) { self._attrs.delete(camelToDataAttr(prop)); return true; },
+      has(_, prop) { return typeof prop === "string" && self._attrs.has(camelToDataAttr(prop)); },
+    });
+    if (id) this.setAttribute("id", id);
+    if (this.tagName === "TEMPLATE") this.content = new DomNode("#fragment");
+  }
+  get isConnected() {
+    let cur = this;
+    while (cur) { if (cur === rootEl || cur === bodyEl) return true; cur = cur.parentNode; }
+    return false;
+  }
+  get value() { return this._value; }
+  set value(v) { this._value = String(v ?? ""); }
+  _syncClassAttr() {
+    const s = [...this._classes].join(" ");
+    if (s) this._attrs.set("class", s); else this._attrs.delete("class");
+  }
+  get id() { return this._attrs.get("id") || ""; }
+  set id(v) { if (v) this._attrs.set("id", String(v)); else this._attrs.delete("id"); }
+  get className() { return this._attrs.get("class") || ""; }
+  set className(v) { this._classes = new Set(String(v || "").trim().split(/\s+/).filter(Boolean)); this._syncClassAttr(); }
+  get title() { return this._attrs.get("title") || ""; }
+  set title(v) { this._attrs.set("title", String(v)); }
+  get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+  get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+  get childElementCount() { return this.children.length; }
+  get firstChild() { return this.childNodes[0] || null; }
+  get firstElementChild() { return this.children[0] || null; }
+  get lastElementChild() { const cs = this.children; return cs[cs.length - 1] || null; }
+  get nextElementSibling() {
+    if (!this.parentNode) return null;
+    const cs = this.parentNode.childNodes;
+    const i = cs.indexOf(this);
+    for (let j = i + 1; j < cs.length; j++) if (cs[j].nodeType === 1) return cs[j];
+    return null;
+  }
+  contains(node) { let cur = node; while (cur) { if (cur === this) return true; cur = cur.parentNode; } return false; }
+  setAttribute(k, v) {
+    k = String(k); v = String(v);
+    if (k === "class") { this.className = v; return; }
+    if (k === "hidden") { this.hidden = true; this._attrs.set(k, v); return; }
+    if (k === "disabled") { this.disabled = true; this._attrs.set(k, v); return; }
+    this._attrs.set(k, v);
+  }
+  getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+  hasAttribute(k) { return this._attrs.has(k); }
+  removeAttribute(k) {
+    if (k === "class") this._classes.clear();
+    if (k === "hidden") this.hidden = false;
+    if (k === "disabled") this.disabled = false;
+    this._attrs.delete(k);
+  }
+  appendChild(node) {
+    if (node.nodeType === 11) { for (const ch of [...node.childNodes]) this.appendChild(ch); return node; }
+    if (node.parentNode) node.parentNode.removeChild(node);
+    node.parentNode = this;
+    this.childNodes.push(node);
+    return node;
+  }
+  append(...nodes) { for (const n of nodes) if (n != null) this.appendChild(typeof n === "string" ? new TextNode(n) : n); }
+  insertBefore(node, ref) {
+    if (!ref) return this.appendChild(node);
+    if (node.nodeType === 11) { for (const ch of [...node.childNodes]) this.insertBefore(ch, ref); return node; }
+    if (node.parentNode) node.parentNode.removeChild(node);
+    const idx = this.childNodes.indexOf(ref);
+    if (idx < 0) return this.appendChild(node);
+    node.parentNode = this;
+    this.childNodes.splice(idx, 0, node);
+    return node;
+  }
+  removeChild(node) {
+    const idx = this.childNodes.indexOf(node);
+    if (idx >= 0) { this.childNodes.splice(idx, 1); node.parentNode = null; }
+    return node;
+  }
+  replaceChild(fresh, old) {
+    if (this.id === "super-thread") threadReplaceChildCalls++;
+    if (this.id === "td-list") drawerReplaceChildCalls++;
+    const idx = this.childNodes.indexOf(old);
+    if (idx < 0) return old;
+    if (fresh.parentNode) fresh.parentNode.removeChild(fresh);
+    fresh.parentNode = this;
+    old.parentNode = null;
+    this.childNodes[idx] = fresh;
+    return old;
+  }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  get textContent() { return this.childNodes.map((c) => c.textContent).join(""); }
+  set textContent(v) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; if (v !== "" && v != null) this.appendChild(new TextNode(String(v))); }
+  get innerHTML() { return this.childNodes.map((c) => c.outerHTML).join(""); }
+  set innerHTML(html) {
+    const target = this.tagName === "TEMPLATE" ? this.content : this;
+    for (const c of target.childNodes) c.parentNode = null;
+    target.childNodes = [];
+    parseHtmlInto(target, String(html || ""));
+  }
+  get outerHTML() {
+    const tag = this.tagName.toLowerCase();
+    let attrs = "";
+    for (const [k, v] of this._attrs) attrs += " " + k + '="' + escAttr(v) + '"';
+    if (VOID_TAGS.has(this.tagName)) return "<" + tag + attrs + ">";
+    return "<" + tag + attrs + ">" + this.innerHTML + "</" + tag + ">";
+  }
+  addEventListener(type, fn) { if (!this._listeners.has(type)) this._listeners.set(type, []); this._listeners.get(type).push(fn); }
+  removeEventListener(type, fn) { const ls = this._listeners.get(type); if (!ls) return; const i = ls.indexOf(fn); if (i >= 0) ls.splice(i, 1); }
+  focus() { doc.activeElement = this; }
+  blur() { if (doc.activeElement === this) doc.activeElement = bodyEl; }
+  select() { lastSelectedTextarea = this; }
+  setSelectionRange() {}
+  click() { if (this.tagName === "A") openedUrls.push({ via: "anchor", href: this.href, target: this.target }); }
+  getAnimations() { return []; }
+  getBoundingClientRect() { return { top: 0, bottom: 40, left: 0, right: 800, width: 800, height: 40 }; }
+  matches(sel) { return String(sel).split(",").some((p) => matchSimple(this, p.trim())); }
+  closest(sel) { let cur = this; while (cur && cur.nodeType === 1) { if (cur.matches(sel)) return cur; cur = cur.parentElement; } return null; }
+  querySelectorAll(sel) {
+    const parts = String(sel).split(",").map((s) => s.trim()).filter(Boolean);
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.childNodes) {
+        if (ch.nodeType !== 1) continue;
+        if (parts.some((p) => matchComplex(ch, p, this))) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+function parseHtmlInto(parent, html) {
+  const stack = [parent];
+  const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^<>]*?)?)\s*(\/?)>|([^<]+)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const cur = stack[stack.length - 1];
+    if (m[5] !== undefined) cur.appendChild(new TextNode(m[5]));
+    else if (m[1]) {
+      const closeTag = m[1].toUpperCase();
+      for (let i = stack.length - 1; i > 0; i--) { if (stack[i].tagName === closeTag) { stack.length = i; break; } }
+    } else if (m[2]) {
+      const el = new DomNode(m[2]);
+      const attrStr = m[3] || "";
+      const are = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g;
+      let am;
+      while ((am = are.exec(attrStr))) el.setAttribute(am[1], unescAttr(am[2] ?? am[3] ?? am[4] ?? ""));
+      cur.appendChild(el);
+      if (!m[4] && !VOID_TAGS.has(el.tagName)) stack.push(el);
+    }
+  }
+}
+function matchSimple(el, sel) {
+  if (!sel) return false;
+  sel = sel.replace(/^:scope\s*/, "");
+  if (!sel || sel === "*") return true;
+  if (sel.includes(":not(")) {
+    const m = sel.match(/^(.*?):not\(([^)]+)\)(.*)$/);
+    if (m) return matchSimple(el, (m[1] + m[3]).trim() || "*") && !matchSimple(el, m[2].trim());
+  }
+  let rest = sel;
+  const tagM = rest.match(/^([a-zA-Z][a-zA-Z0-9-]*)/);
+  if (tagM) { if (el.tagName !== tagM[1].toUpperCase()) return false; rest = rest.slice(tagM[0].length); }
+  const idRe = /#([a-zA-Z0-9_-]+)/g;
+  let im;
+  while ((im = idRe.exec(rest))) if (el.id !== im[1]) return false;
+  rest = rest.replace(idRe, "");
+  const attrRe = /\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+  let am;
+  while ((am = attrRe.exec(rest))) {
+    const k = am[1], want = am[2] ?? am[3] ?? am[4];
+    if (!el._attrs.has(k)) return false;
+    if (want !== undefined && el._attrs.get(k) !== want) return false;
+  }
+  rest = rest.replace(attrRe, "");
+  const clsRe = /\.([a-zA-Z0-9_-]+)/g;
+  let cm;
+  while ((cm = clsRe.exec(rest))) if (!el._classes.has(cm[1])) return false;
+  return true;
+}
+function matchComplex(el, sel, root) {
+  const s = sel.trim();
+  if (s.startsWith(":scope >")) return el.parentNode === root && matchSimple(el, s.slice(8).trim());
+  const toks = s.split(/\s+/).filter(Boolean);
+  if (toks.length === 1) return matchSimple(el, toks[0]);
+  if (!matchSimple(el, toks[toks.length - 1])) return false;
+  let cur = el.parentElement;
+  for (let i = toks.length - 2; i >= 0; i--) {
+    if (toks[i] === ">") continue;
+    let ok = false;
+    while (cur) { if (matchSimple(cur, toks[i])) { ok = true; cur = cur.parentElement; break; } cur = cur.parentElement; }
+    if (!ok) return false;
+  }
+  return true;
+}
+
+const byId = new Map();
+const bySel = new Map();
+const rootEl = new DomNode("HTML");
+const bodyEl = new DomNode("BODY");
+rootEl.appendChild(bodyEl);
+const getEl = (sel) => {
+  const m = /^#([a-zA-Z0-9_-]+)$/.exec(sel);
+  if (m) {
+    const id = m[1];
+    if (!byId.has(id)) {
+      const tag = id.endsWith("-input") || id === "input" ? "TEXTAREA" : id.endsWith("-composer") || id === "composer" ? "FORM" : "DIV";
+      const n = new DomNode(tag, id);
+      byId.set(id, n);
+      bodyEl.appendChild(n);
+    }
+    return byId.get(id);
+  }
+  if (!bySel.has(sel)) bySel.set(sel, new DomNode("DIV"));
+  return bySel.get(sel);
+};
+
+const appEl = getEl("#app");
+const vCollie = getEl("#v-collie");
+const scroller = new DomNode("DIV");
+scroller.className = "viewer chatbg";
+const superThread = getEl("#super-thread");
+const superWorking = getEl("#super-working");
+const crewEl = getEl("#crew");
+const pendingWrap = getEl("#pending-wrap");
+const pendingBar = getEl("#pending-bar");
+const pendingList = getEl("#pending-list");
+pendingWrap.append(pendingList, pendingBar);
+const navPending = getEl("#nav-pending");
+const railDot = getEl("#rail-collie-dot");
+const toastEl = getEl("#toast");
+const tdDrawer = getEl("#thread-drawer");
+const tdBody = getEl("#td-body");
+const tdList = getEl("#td-list");
+tdBody.appendChild(tdList);
+tdDrawer.appendChild(tdBody);
+appEl.appendChild(vCollie);
+vCollie.append(crewEl, scroller, pendingWrap, tdDrawer);
+scroller.append(superThread, superWorking);
+
+const reDraft = getEl("#re-draft");
+reDraft.hidden = true;
+const reWho = new DomNode("SPAN"); reWho.className = "re-who";
+const reText = new DomNode("SPAN"); reText.className = "re-t";
+const reCancel = new DomNode("BUTTON");
+reDraft.append(reWho, reText, reCancel);
+
+for (const [formSel, inputSel] of [
+  ["#super-composer", "#super-input"],
+  ["#composer", "#input"],
+  ["#x-composer", "#x-input"],
+  ["#td-composer", "#td-input"],
+  ["#wd-composer", "#wd-input"],
+]) {
+  const f = getEl(formSel);
+  const ta = getEl(inputSel);
+  const sendBtn = new DomNode("BUTTON"); sendBtn.className = "send";
+  const filesDiv = new DomNode("DIV"); filesDiv.className = "files";
+  const attachBtn = new DomNode("BUTTON"); attachBtn.className = "attach";
+  const fileIn = new DomNode("INPUT"); fileIn.setAttribute("type", "file");
+  f.append(ta, sendBtn, filesDiv, attachBtn, fileIn);
+}
+for (const id of ["#super-search", "#collie-menu", "#file-view", "#thread-drawer", "#worker-drawer"]) {
+  getEl(id).hidden = true;
+}
+
+let lastSelectedTextarea = null;
+let execCopyResult = true;
+let clipboardWriteResult = true;
+let blockPopup = false;
+let failDismissApi = false;
+const copiedTexts = [];
+const openedUrls = [];
+const fetchCalls = [];
+const storage = new Map();
+
+const docListeners = new Map();
+const doc = {
+  documentElement: rootEl,
+  body: bodyEl,
+  hidden: false,
+  visibilityState: "visible",
+  title: "Collie",
+  activeElement: bodyEl,
+  hasFocus: () => true,
+  execCommand(cmd) {
+    if (cmd === "copy" && execCopyResult && lastSelectedTextarea) {
+      copiedTexts.push(lastSelectedTextarea.value);
+      return true;
+    }
+    return false;
+  },
+  createElement: (tag) => new DomNode(tag),
+  createDocumentFragment: () => new DomNode("#fragment"),
+  getElementById: (id) => getEl("#" + id),
+  querySelector: (sel) => {
+    if (sel === "dialog[open]") return null;
+    if (sel.startsWith("#") && !sel.includes(" ")) return getEl(sel);
+    const hit = rootEl.querySelector(sel);
+    return hit || getEl(sel);
+  },
+  querySelectorAll: (sel) => rootEl.querySelectorAll(sel),
+  addEventListener(type, fn) { if (!docListeners.has(type)) docListeners.set(type, []); docListeners.get(type).push(fn); },
+  removeEventListener() {},
+  dispatch(type, ev = {}) {
+    const e = {
+      type, target: ev.target || bodyEl, defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {}, composedPath: () => [ev.target || bodyEl], ...ev,
+    };
+    for (const fn of [...(docListeners.get(type) || [])]) fn(e);
+    return e;
+  },
+};
+
+const ctx = {
+  console, Math, Date, JSON, Set, Map, WeakMap, RegExp, Error, Promise, URL, URLSearchParams, Object, Array, Number, String, Boolean, Symbol,
+  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, queueMicrotask,
+  requestAnimationFrame: (fn) => { fn(Date.now()); return 1; },
+  cancelAnimationFrame() {},
+  document: doc,
+  location: { hash: "#/collie", origin: "http://127.0.0.1:7788", href: "http://127.0.0.1:7788/#/collie", pathname: "/", search: "" },
+  history: { state: null, pushState() {}, replaceState() {}, back() {} },
+  navigator: {
+    userAgent: "Mozilla/5.0", platform: "MacIntel", language: "zh-CN",
+    clipboard: {
+      writeText: async (txt) => {
+        if (!clipboardWriteResult) throw new Error("NotAllowedError");
+        if (!execCopyResult) copiedTexts.push(txt);
+      },
+    },
+  },
+  isSecureContext: true, innerWidth: 1440, innerHeight: 900,
+  visualViewport: { height: 900, offsetTop: 0, addEventListener() {} },
+  CSS: { escape: (s) => String(s), supports: () => true },
+  HTMLDialogElement: { prototype: {} },
+  Blob, Uint8Array, TextEncoder, TextDecoder, atob, btoa, AbortController,
+  crypto: { randomUUID: () => "copy-open-auto-check-uuid" },
+  performance: { now: () => 1000 },
+  Event: class Event { constructor(t) { this.type = t; } },
+  CustomEvent: class CustomEvent { constructor(t, d) { this.type = t; this.detail = d?.detail; } },
+  ResizeObserver: class { observe() {} disconnect() {} },
+  MutationObserver: class { observe() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} disconnect() {} },
+  Notification: class { static permission = "default"; static async requestPermission() { return "default"; } },
+  EventSource: class { addEventListener() {} close() {} },
+  localStorage: {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  getSelection: () => ({ toString: () => "" }),
+  open(url, target, features) {
+    if (blockPopup) return null;
+    const w = { url, target, features, closed: false, opener: {}, focus() {}, close() { this.closed = true; } };
+    openedUrls.push({ via: "window.open", url, target, features });
+    return w;
+  },
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() {},
+  fetch: async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    fetchCalls.push({ url, method: init.method || "GET", body, keepalive: !!init.keepalive });
+    if (url === "/api/super/dismiss" && failDismissApi) {
+      return { ok: false, status: 500, json: async () => ({ error: "boom" }), text: async () => '{"error":"boom"}' };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{"ok":true}' };
+  },
+};
+ctx.window = ctx;
+ctx.globalThis = ctx;
+
+const marker = "  boot();\n})();";
+assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
+const exposed = appSrc.replace(
+  marker,
+  "  globalThis.__test = { setSup: (s) => { sup = normSup(s); }, setState: (st) => { localState = st; state = mergedState(); }, setView: (v) => { view = v; }, renderSuper, renderSide, openThreadDrawer, closeThreadDrawer, activePending, isCopyOpenUsed, isPendingCheckOnlyEntry, hasDismissedLocal: (id) => dismissedLocal.has(id), clearLocal: () => { dismissedLocal.clear(); pickedReplyOpts.clear(); _copyOpenUsedList = null; _copyOpenUsedSet = null; storage.clear(); } };\n})();"
+);
+vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+vm.runInNewContext(exposed, ctx, { filename: "web/app.js" });
+const T = ctx.__test;
+
+const flushMicrotasks = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+
+(async () => {
+  const now = Date.now();
+  const iso = (d) => new Date(now + d).toISOString();
+  T.setState({ agents: [], shells: [], machines: [] });
+  T.setView("collie");
+
+  const entries = [
+    {
+      id: "e1", role: "user", thread: "chat:main", text: "请帮我起草回复发到群里", at: iso(-60000),
+      source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true,
+    },
+    {
+      id: "e2", role: "collie", thread: "chat:main", text: "**已排查完成**，服务恢复正常。", at: iso(-50000),
+      check: true,
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+    {
+      id: "e3", role: "collie", thread: "chat:main", text: "已完成旧待办草稿。", at: iso(-45000),
+      check: true,
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+    {
+      id: "e4", role: "collie", thread: "chat:main", text: "已文字回复过的待办草稿。", at: iso(-40000),
+      check: true, pick: { state: "custom", text: "已发", at: iso(-35000) },
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+    {
+      id: "e5", role: "collie", thread: "chat:main", text: "发哪个版本？", at: iso(-30000),
+      options: ["直接发出", "先等等"],
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+    {
+      id: "e6", role: "collie", thread: "chat:main", text: "同时带选项和 check 标记的决策卡", at: iso(-25000),
+      options: ["方案 A", "方案 B"], check: true,
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+    {
+      id: "e7", role: "collie", thread: "chat:main", text: "普通无待办草稿回复。", at: iso(-20000),
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+    {
+      id: "e8", role: "collie", thread: "chat:main", text: "抽屉内未完成待办草稿。", at: iso(-15000),
+      check: true,
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+    {
+      id: "e9", role: "collie", thread: "chat:main", text: "拦截/失败保护待办草稿。", at: iso(-10000),
+      check: true,
+      re: { entry: "e1", who: "你", text: "请帮我起草回复发到群里", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
+  ];
+  const pending = [
+    { id: "e2", at: entries[1].at, summary: "已排查完成", check: true },
+    { id: "e5", at: entries[4].at, summary: "发哪个版本？", options: ["直接发出", "先等等"] },
+    { id: "e6", at: entries[5].at, summary: "方案选择", options: ["方案 A", "方案 B"], check: true },
+    { id: "e8", at: entries[7].at, summary: "抽屉内未完成待办草稿", check: true },
+    { id: "e9", at: entries[8].at, summary: "拦截/失败保护待办草稿", check: true },
+  ];
+
+  T.setSup({ router: { alive: true, status: "idle" }, entries, pending, pinned: [], workers: [] });
+  T.renderSide();
+  T.renderSuper({ force: true });
+
+  // Verify predicate directly
+  assert.strictEqual(T.isPendingCheckOnlyEntry(entries[1]), true, "e2 pending pure --check");
+  assert.strictEqual(T.isPendingCheckOnlyEntry(entries[2]), false, "e3 server-settled --check");
+  assert.strictEqual(T.isPendingCheckOnlyEntry(entries[3]), false, "e4 quoted-replied --check");
+  assert.strictEqual(T.isPendingCheckOnlyEntry(entries[4]), false, "e5 --opt decision card");
+  assert.strictEqual(T.isPendingCheckOnlyEntry(entries[5]), false, "e6 --opt + check is still decision card");
+  assert.strictEqual(T.isPendingCheckOnlyEntry(entries[6]), false, "e7 plain reply without --check");
+
+  // ─── Scenario 1: Main chat pending --check + copy-open auto-dismisses in place ───
+  const msg2 = superThread.querySelector('.msg[data-id="e2"]');
+  const say2 = msg2.parentElement;
+  const acts2 = msg2.querySelector(".msg-acts");
+  const coBtn2 = msg2.querySelector('.copy-open-btn[data-copy-open="e2"]');
+  assert.ok(msg2.querySelector('.reply-ack[data-ack="e2"]'), "e2 starts with pending .reply-ack button");
+  assert.ok(coBtn2, "e2 has copy-open button");
+  assert.strictEqual(navPending.textContent, "5", "nav pending badge starts at 5");
+
+  threadReplaceChildCalls = 0;
+  doc.dispatch("click", { target: coBtn2 });
+  await flushMicrotasks();
+
+  assert.strictEqual(copiedTexts.length, 1, "e2 copied formatted plain text");
+  assert.strictEqual(copiedTexts[0], "已排查完成，服务恢复正常。\n\n— Collie", "copied text normalized cleanly");
+  assert.strictEqual(openedUrls.length, 1, "e2 opened external URL synchronously");
+  assert.strictEqual(T.isCopyOpenUsed("e2"), true, "e2 marked copy-open used");
+  assert.strictEqual(T.hasDismissedLocal("e2"), true, "e2 added to dismissedLocal");
+  const dismissCalls1 = fetchCalls.filter((c) => c.url === "/api/super/dismiss");
+  assert.strictEqual(dismissCalls1.length, 1, "exactly 1 /api/super/dismiss POST sent for e2");
+  assert.deepStrictEqual(dismissCalls1[0].body, { id: "e2" });
+  assert.strictEqual(dismissCalls1[0].keepalive, true, "auto-dismiss POST sets keepalive: true");
+  assert.strictEqual(navPending.textContent, "4", "nav pending badge decremented immediately");
+  assert.strictEqual(msg2.querySelector('.reply-ack[data-ack="e2"]'), null, "e2 pending button replaced");
+  assert.ok(msg2.querySelector(".reply-ack-done"), "e2 now renders settled receipt");
+  assert.strictEqual(threadReplaceChildCalls, 0, "main chat row must NOT rebuild on auto-dismiss");
+  assert.strictEqual(superThread.querySelector('.msg[data-id="e2"]'), msg2, "msg2 DOM node reused in place");
+  assert.strictEqual(msg2.parentElement, say2, "say2 DOM node reused in place");
+  assert.strictEqual(msg2.querySelector(".msg-acts"), acts2, ".msg-acts reused in place");
+  assert.strictEqual(msg2.querySelector('.copy-open-btn[data-copy-open="e2"]'), coBtn2, "copy-open button reused in place");
+  assert.strictEqual(coBtn2.classList.contains("is-copied"), true, "copy-open button shows is-copied");
+
+  // ─── Scenario 2: Re-clicking copy-open on now-settled e2 still copies & opens with ZERO duplicate dismiss ───
+  doc.dispatch("click", { target: coBtn2 });
+  await flushMicrotasks();
+  assert.strictEqual(copiedTexts.length, 2, "2nd click on e2 still copies");
+  assert.strictEqual(openedUrls.length, 2, "2nd click on e2 still opens URL");
+  assert.strictEqual(fetchCalls.filter((c) => c.url === "/api/super/dismiss").length, 1, "2nd click must NOT send duplicate dismiss");
+
+  // ─── Scenario 3: Already server-settled --check (e3, e4) -> copy & open, ZERO dismiss ───
+  for (const id of ["e3", "e4"]) {
+    const btn = superThread.querySelector('.copy-open-btn[data-copy-open="' + id + '"]');
+    assert.ok(btn, id + " copy-open button exists");
+    doc.dispatch("click", { target: btn });
+    await flushMicrotasks();
+  }
+  assert.strictEqual(copiedTexts.length, 4, "e3 and e4 both copied");
+  assert.strictEqual(openedUrls.length, 4, "e3 and e4 both opened");
+  assert.strictEqual(fetchCalls.filter((c) => c.url === "/api/super/dismiss").length, 1, "already-settled e3/e4 must NOT send dismiss");
+
+  // ─── Scenario 4: --opt decision cards (e5, e6) -> NEVER auto-dismiss ───
+  for (const id of ["e5", "e6"]) {
+    const msg = superThread.querySelector('.msg[data-id="' + id + '"]');
+    const btn = msg.querySelector('.copy-open-btn[data-copy-open="' + id + '"]');
+    assert.ok(btn && msg.querySelector(".reply-opt"), id + " renders both copy-open and --opt buttons");
+    doc.dispatch("click", { target: btn });
+    await flushMicrotasks();
+    assert.strictEqual(T.hasDismissedLocal(id), false, id + " --opt card must NOT be auto-dismissed");
+    assert.ok(msg.querySelector(".reply-opt"), id + " --opt buttons stay intact");
+  }
+  assert.strictEqual(fetchCalls.filter((c) => c.url === "/api/super/dismiss").length, 1, "--opt clicks must NOT send dismiss");
+  assert.strictEqual(navPending.textContent, "4", "pending count unchanged after clicking copy-open on --opt cards");
+
+  // ─── Scenario 5: Plain Collie reply without --check (e7) -> copy & open, ZERO dismiss ───
+  const coBtn7 = superThread.querySelector('.copy-open-btn[data-copy-open="e7"]');
+  assert.ok(coBtn7, "e7 copy-open button exists");
+  doc.dispatch("click", { target: coBtn7 });
+  await flushMicrotasks();
+  assert.strictEqual(fetchCalls.filter((c) => c.url === "/api/super/dismiss").length, 1, "plain reply without --check must NOT send dismiss");
+
+  // ─── Scenario 6: Thread drawer pending --check + .td-copy-open auto-dismisses WITHOUT rebuilding <article> ───
+  T.openThreadDrawer("e1", "e8", "e8");
+  await flushMicrotasks();
+  const tdNode8 = tdList.querySelector('.td-node[data-entry-id="e8"]');
+  const tdBtn8 = tdNode8?.querySelector('.td-copy-open[data-copy-open="e8"]');
+  assert.ok(tdNode8 && tdBtn8, "thread drawer renders e8 node with .td-copy-open");
+  assert.ok(tdNode8.querySelector('.reply-ack[data-ack="e8"]'), "drawer e8 starts with pending .reply-ack");
+
+  drawerReplaceChildCalls = 0;
+  threadReplaceChildCalls = 0;
+  doc.dispatch("click", { target: tdBtn8 });
+  await flushMicrotasks();
+
+  const dismissCallsAfterTd = fetchCalls.filter((c) => c.url === "/api/super/dismiss");
+  assert.strictEqual(dismissCallsAfterTd.length, 2, "drawer copy-open sent 1 /api/super/dismiss for e8");
+  assert.deepStrictEqual(dismissCallsAfterTd[1].body, { id: "e8" });
+  assert.strictEqual(dismissCallsAfterTd[1].keepalive, true, "drawer auto-dismiss keeps keepalive: true");
+  assert.strictEqual(navPending.textContent, "3", "nav pending badge decremented after drawer auto-dismiss");
+  assert.strictEqual(drawerReplaceChildCalls, 0, "thread drawer must patch Collie node in place without rebuilding <article>");
+  assert.strictEqual(threadReplaceChildCalls, 0, "main thread must also patch in place");
+  assert.strictEqual(tdList.querySelector('.td-node[data-entry-id="e8"]'), tdNode8, "drawer <article> DOM node reused");
+  assert.strictEqual(tdNode8.querySelector('.td-copy-open[data-copy-open="e8"]'), tdBtn8, "drawer .td-copy-open reused");
+  assert.strictEqual(tdBtn8.classList.contains("is-copied"), true, "drawer .td-copy-open flipped to is-copied");
+  assert.strictEqual(tdNode8.querySelector('.reply-ack[data-ack="e8"]'), null, "drawer e8 pending button removed");
+  assert.ok(tdNode8.querySelector(".reply-ack-done"), "drawer e8 settled receipt rendered");
+
+  // Re-click in drawer -> no duplicate dismiss
+  doc.dispatch("click", { target: tdBtn8 });
+  await flushMicrotasks();
+  assert.strictEqual(fetchCalls.filter((c) => c.url === "/api/super/dismiss").length, 2, "re-click in drawer must NOT send duplicate dismiss");
+  T.closeThreadDrawer({ rerender: false });
+
+  // ─── Scenario 7: Guardrails (popup blocked / silent network rollback without error toast) ───
+  const coBtn9 = superThread.querySelector('.copy-open-btn[data-copy-open="e9"]');
+  blockPopup = true;
+  doc.dispatch("click", { target: coBtn9 });
+  await flushMicrotasks();
+  assert.strictEqual(T.hasDismissedLocal("e9"), false, "blocked popup must NOT auto-dismiss e9");
+  assert.strictEqual(fetchCalls.filter((c) => c.url === "/api/super/dismiss").length, 2, "blocked popup sends 0 dismiss");
+  blockPopup = false;
+
+  // Network failure on silent dismiss -> rolls back pending state cleanly WITHOUT attn error toast
+  failDismissApi = true;
+  toastEl.textContent = "";
+  toastEl.className = "";
+  doc.dispatch("click", { target: coBtn9 });
+  await flushMicrotasks();
+  assert.strictEqual(fetchCalls.filter((c) => c.url === "/api/super/dismiss").length, 3, "attempted dismiss for e9");
+  assert.strictEqual(T.hasDismissedLocal("e9"), false, "failed silent dismiss rolled back dismissedLocal");
+  assert.ok(superThread.querySelector('.msg[data-id="e9"] .reply-ack[data-ack="e9"]'), "failed silent dismiss restored pending button");
+  assert.ok(!toastEl.classList.contains("attn"), "silent auto-dismiss failure must not interrupt user with an attn error toast");
+
+  console.log("copy-open auto-check contract ok");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+	cmd := exec.Command(nodeBin, "-e", script)
+	cmd.Dir = filepath.Join("..", "..")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node copy-open auto-check test failed: %v\n%s", err, out)
+	}
+}
