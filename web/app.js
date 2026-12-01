@@ -6041,14 +6041,15 @@
       applyCopyOpenBtnState(btn, used, target, flash);
     }
   }
-  function renderCopyOpenBtnHtml(entryId, target, variant = "main") {
+  function renderCopyOpenBtnHtml(entryId, target, variant = "main", opts = null) {
     const safeHref = entryId && target ? parseSafeSourceUrl(target.url) : "";
     if (!safeHref) return "";
     const used = typeof isCopyOpenUsed === "function" && isCopyOpenUsed(entryId);
     const meta = copyOpenBtnMeta(target, used);
     const copyIco = copyOpenIconHtml(used);
     const baseCls = variant === "drawer" ? "td-act td-copy-open" : "copy-open-btn";
-    const cls = used ? `${baseCls} is-copied` : baseCls;
+    const primaryCls = opts?.primary ? " is-check-primary" : "";
+    const cls = `${baseCls}${primaryCls}${used ? " is-copied" : ""}`;
     const labelAttr = meta.label ? ` data-source-label="${esc(meta.label)}"` : "";
     const usedAttr = used ? ` data-copy-open-used="1"` : "";
     return `<button type="button" class="${cls}" data-copy-open="${esc(entryId)}" data-source-url="${esc(safeHref)}"${target.handoff ? ` data-source-handoff="1"` : ""}${labelAttr}${usedAttr} title="${esc(meta.title)}" aria-label="${esc(meta.aria)}">${copyIco}<span class="co-lbl">${esc(meta.lbl)}</span>${srcExtIconHtml("co-ext")}</button>`;
@@ -6607,10 +6608,85 @@
     if (oldNote && newNote && oldNote.textContent !== newNote.textContent) oldNote.textContent = newNote.textContent;
     return { layoutChanged: false };
   }
+  function hideInlineAck(btn) {
+    if (!btn || btn.hidden || btn.hasAttribute?.("data-closing")) return;
+    const gen = (btn._closingGen = (btn._closingGen || 0) + 1);
+    btn.disabled = true;
+    btn.setAttribute?.("disabled", "");
+    if (canTransitionDisplay()) {
+      btn.hidden = true;
+      btn.setAttribute?.("hidden", "");
+    } else {
+      btn.setAttribute?.("data-closing", "");
+    }
+    const anims = typeof btn.getAnimations === "function" ? btn.getAnimations() : [];
+    const finish = () => {
+      if (btn._closingGen !== gen) return;
+      btn.removeAttribute?.("data-closing");
+      btn.hidden = true;
+      btn.setAttribute?.("hidden", "");
+      if (btn.parentNode) btn.parentNode.removeChild(btn);
+    };
+    if (!anims.length) {
+      finish();
+      return;
+    }
+    Promise.race([
+      Promise.allSettled(anims.map((a) => a.finished)),
+      new Promise((r) => setTimeout(r, 320)),
+    ]).then(finish);
+  }
+  function patchCopyOpenCheckRowInPlace(oldOpts, newOpts) {
+    if (!oldOpts?.classList?.contains?.("reply-check-co") || !newOpts?.classList?.contains?.("reply-check-co")) {
+      return null;
+    }
+    const id = oldOpts.dataset?.entry || "";
+    if (!id || id !== (newOpts.dataset?.entry || "")) return null;
+    const oldBtn = oldOpts.querySelector?.(".copy-open-btn");
+    const newBtn = newOpts.querySelector?.(".copy-open-btn");
+    if (!oldBtn || !newBtn || oldBtn.parentNode !== oldOpts) return null;
+    if ((oldBtn.dataset?.copyOpen || "") !== (newBtn.dataset?.copyOpen || "")
+      || (oldBtn.dataset?.sourceUrl || "") !== (newBtn.dataset?.sourceUrl || "")
+      || (oldBtn.dataset?.sourceHandoff === "1") !== (newBtn.dataset?.sourceHandoff === "1")
+      || (oldBtn.dataset?.sourceLabel || "") !== (newBtn.dataset?.sourceLabel || "")) {
+      return null;
+    }
+    const wantPending = !!newOpts.classList?.contains?.("is-pending");
+    oldOpts.classList?.toggle?.("is-pending", wantPending);
+    oldOpts.classList?.toggle?.("is-done", !wantPending);
+    oldBtn.classList?.toggle?.("is-check-primary", wantPending);
+    const wantUsed = newBtn.dataset?.copyOpenUsed === "1" || !!newBtn.classList?.contains?.("is-copied");
+    applyCopyOpenBtnState(oldBtn, wantUsed, { label: newBtn.dataset?.sourceLabel || "" }, false);
+
+    const oldAck = oldOpts.querySelector?.(".reply-ack-inline");
+    const newAck = newOpts.querySelector?.(".reply-ack-inline");
+    if (newAck) {
+      if (oldAck && oldAck.parentNode === oldOpts) {
+        oldAck._closingGen = (oldAck._closingGen || 0) + 1;
+        oldAck.removeAttribute?.("data-closing");
+        oldAck.hidden = false;
+        oldAck.removeAttribute?.("hidden");
+        oldAck.disabled = false;
+        oldAck.removeAttribute?.("disabled");
+        if (oldAck.textContent !== newAck.textContent) oldAck.textContent = newAck.textContent;
+      } else {
+        oldOpts.appendChild(newAck);
+      }
+    } else if (oldAck && oldAck.parentNode === oldOpts) {
+      if (typeof document !== "undefined" && document.activeElement === oldAck && oldAck.matches?.(":focus-visible")) {
+        try { oldBtn.focus?.({ preventScroll: true }); } catch {}
+      }
+      hideInlineAck(oldAck);
+    }
+    return { layoutChanged: false };
+  }
   function patchDecisionWrapInPlace(oldOpts, newOpts) {
     // A2: both sides are settled receipts -> targeted node reuse (see helper).
     if (oldOpts?.classList?.contains?.("reply-receipt") && newOpts?.classList?.contains?.("reply-receipt")) {
       return patchReplyReceiptInPlace(oldOpts, newOpts);
+    }
+    if (oldOpts?.classList?.contains?.("reply-check-co") && newOpts?.classList?.contains?.("reply-check-co")) {
+      return patchCopyOpenCheckRowInPlace(oldOpts, newOpts);
     }
     const id = oldOpts?.dataset?.decision || "";
     if (!id || id !== newOpts?.dataset?.decision) return null;
@@ -6685,9 +6761,13 @@
     if (getEntryGraph(allEntries).replyByTarget.has(id)) return false;
     return true;
   }
-  function isPendingCheckOnlyEntry(entry, allEntries = null, pendIds = null) {
+  function isPureCheckEntry(entry) {
     if (!entry || entry.role !== "collie" || !entry.id || !entry.check) return false;
     if (Array.isArray(entry.options) && entry.options.some((o) => typeof o === "string" && o.trim())) return false;
+    return true;
+  }
+  function isPendingCheckOnlyEntry(entry, allEntries = null, pendIds = null) {
+    if (!isPureCheckEntry(entry)) return false;
     if (entry.pick || sup.dismissed?.[entry.id]) return false;
     const list = Array.isArray(allEntries) ? allEntries : chatEntries();
     const idx = list.findIndex((x) => x?.id === entry.id);
@@ -6812,12 +6892,23 @@
       return "";
     }
     if (e.check) {
+      const isPending = entryPendingNow(allEntries, idx, e.id, pendIds, false);
+      const coTarget = opts?.copyOpenTarget || null;
+      if (coTarget) {
+        const coBtnHtml = renderCopyOpenBtnHtml(e.id, coTarget, "check", { primary: isPending });
+        if (coBtnHtml) {
+          const ackHtml = isPending
+            ? `<button type="button" class="reply-ack-inline" data-ack="${esc(e.id)}">${esc(tx("collie.markHandled", "标为已处理"))}</button>`
+            : "";
+          return `<div class="reply-opts reply-check-co${isPending ? " is-pending" : " is-done"}" data-entry="${esc(e.id)}">${coBtnHtml}${ackHtml}</div>`;
+        }
+      }
       // #t16866: the unclicked --check card is an ACTION, so it gets a hollow
       // box glyph plus an explicit「标为已处理 / Mark as done」label in a real
       // button. Once settled it collapses to a borderless, weakened plain
       //「✓ 已处理 / Done」receipt (or「✓ 已文字回复 / Replied」when settled by
       // a quoted text reply, #t17337) — the two states must never look alike.
-      if (entryPendingNow(allEntries, idx, e.id, pendIds, false)) {
+      if (isPending) {
         return `<div class="reply-opts reply-check" data-entry="${esc(e.id)}"><button type="button" class="reply-ack" data-ack="${esc(e.id)}">${ICON_CHECK_BOX}<span class="reply-ack-label">${esc(tx("collie.markHandled", "标为已处理"))}</span></button></div>`;
       }
       const isReplied = e.pick?.state === "custom"
@@ -10000,18 +10091,19 @@
     if (!copyBtn || copyBtn.parentNode !== actsEl || !clapBtn || clapBtn.parentNode !== actsEl || !pinBtn || pinBtn.parentNode !== actsEl) return false;
 
     const oldCopyOpenBtn = actsEl.querySelector?.(".copy-open-btn");
-    const wantCopyOpenUrl = item.copyOpenUrl || "";
-    const wantCopyOpenHandoff = !!item.copyOpenHandoff;
-    const wantCopyOpenLabel = item.copyOpenTarget?.label || "";
+    const wantCopyOpenTarget = item.hasCoCheck ? null : item.copyOpenTarget;
+    const wantCopyOpenUrl = item.hasCoCheck ? "" : (item.copyOpenUrl || "");
+    const wantCopyOpenHandoff = item.hasCoCheck ? false : !!item.copyOpenHandoff;
+    const wantCopyOpenLabel = wantCopyOpenTarget?.label || "";
     if (!wantCopyOpenUrl) {
       if (oldCopyOpenBtn && oldCopyOpenBtn.parentNode === actsEl) actsEl.removeChild(oldCopyOpenBtn);
     } else if (oldCopyOpenBtn && oldCopyOpenBtn.parentNode === actsEl
       && (oldCopyOpenBtn.dataset?.sourceUrl || "") === wantCopyOpenUrl
       && (oldCopyOpenBtn.dataset?.sourceHandoff === "1") === wantCopyOpenHandoff
       && (oldCopyOpenBtn.dataset?.sourceLabel || "") === wantCopyOpenLabel) {
-      applyCopyOpenBtnState(oldCopyOpenBtn, !!item.copyOpenUsed, item.copyOpenTarget || null);
+      applyCopyOpenBtnState(oldCopyOpenBtn, !!item.copyOpenUsed, wantCopyOpenTarget || null);
     } else {
-      const targetObj = item.copyOpenTarget || { url: wantCopyOpenUrl, handoff: wantCopyOpenHandoff, label: wantCopyOpenLabel };
+      const targetObj = wantCopyOpenTarget || { url: wantCopyOpenUrl, handoff: wantCopyOpenHandoff, label: wantCopyOpenLabel };
       const nextCopyOpenHtml = renderCopyOpenBtnHtml(item.entryId, targetObj, "main");
       const nextCopyOpenBtn = nextCopyOpenHtml ? parseSuperNode(nextCopyOpenHtml) : null;
       if (nextCopyOpenBtn) {
@@ -10203,7 +10295,8 @@
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevCont = !!el.classList?.contains("cont");
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
-    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}`;
+    const prevHasCoCheck = !!el.classList?.contains("has-co-check");
+    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -10230,7 +10323,7 @@
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
-    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl;
+    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
     const curPin = msgEl.querySelector?.(":scope > .pin-ind") || msgEl.querySelector?.(".pin-ind");
     if (item.pinned && !curPin) {
       const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
@@ -12201,15 +12294,17 @@
             const copyOpenUrl = copyOpenTarget ? copyOpenTarget.url : "";
             const copyOpenHandoff = !!(copyOpenTarget && copyOpenTarget.handoff);
             const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(e.id));
-            const optsHtml = hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds) : "";
+            const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(e));
+            const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
+            const optsHtml = hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsHtml = renderEntryArtifacts(e, "");
             const claps = effectiveClaps(e.id, e);
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsHtml}|${inPlaceHtml}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, copyOpenTarget);
+              const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget);
               return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
             };
             items.push({
@@ -12228,6 +12323,7 @@
               copyOpenUrl,
               copyOpenHandoff,
               copyOpenUsed,
+              hasCoCheck,
               rootId: eRoot,
               teRoot,
               teCount,
@@ -12236,7 +12332,7 @@
                 const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${copyOpenTarget ? " has-copy-open" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -13893,7 +13989,7 @@
       openFile(openFileBtn.dataset.openFile, ret ? { returnTo: ret } : undefined);
       return true;
     }
-    const ack = ev.target.closest(".reply-ack[data-ack]");
+    const ack = ev.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack]");
     if (ack) { ev.preventDefault(); dismissPending(ack.dataset.ack); return true; }
     const tog = ev.target.closest("[data-toggle-inline]");
     if (tog) {
@@ -35080,7 +35176,7 @@
       }
       el._tdOptsHtml = it.optsHtml;
     }
-    const coBtn = el.querySelector?.(".td-copy-open");
+    const coBtn = el.querySelector?.(".td-copy-open") || textEl.querySelector?.(".reply-check-co .copy-open-btn");
     if (coBtn && it.copyOpenTarget) {
       applyCopyOpenBtnState(coBtn, !!it.copyOpenUsed, it.copyOpenTarget);
     }
@@ -35326,7 +35422,8 @@
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
         const coTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const coUsed = !!(coTarget && isCopyOpenUsed(m.id));
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
+        const hasCoCheck = !!(coTarget && isPureCheckEntry(m));
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -35380,13 +35477,14 @@
         const rootQuoteSig = hasRootQuote ? `${m.re.who || ""}|${m.re.text}` : "";
         const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(m.id));
-        const copyOpenBaseSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}|${copyOpenTarget.label || ""}` : "";
+        const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(m));
+        const copyOpenBaseSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}|${copyOpenTarget.label || ""}|${hasCoCheck ? 1 : 0}` : "";
         const avatarSig = m.role === "collie" ? `av:${identityProfile.rev}:${peerAvatarVersion}` : "";
         const msgSig = [
           m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenBaseSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
           branchSig, rootQuoteSig, filesSig, avatarSig,
         ].join("\x1f");
-        const optsHtml = entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, { inDrawer: true }) : "";
+        const optsHtml = entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "";
         const itemSig = [
           k, m.id || "", at ? sepTime(at) : "", msgSig,
           hasPendingOpts ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
@@ -35394,7 +35492,7 @@
         ].join("\x1f");
         const renderActs = () => m.id
           ? `<div class="td-node-acts">
-              ${copyOpenTarget ? renderCopyOpenBtnHtml(m.id, copyOpenTarget, "drawer") : ""}
+              ${copyOpenTarget && !hasCoCheck ? renderCopyOpenBtnHtml(m.id, copyOpenTarget, "drawer") : ""}
               <button type="button" class="td-act" data-td-reply="${esc(m.id)}" title="${esc(tx("drawer.threadReplyTitle", "回复这条（新建分支）"))}" aria-label="${esc(tx("drawer.threadReplyAria", "回复这条"))}">${ICON_TD_REPLY}<span>${esc(tx("drawer.threadReplyBtn", "回复"))}</span></button>
           <button type="button" class="td-act" data-td-locate="${esc(m.id)}" title="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}" aria-label="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}">${ICON_TD_LOCATE}<span>${esc(tx("drawer.threadLocateBtn", "定位"))}</span></button>
             </div>`
@@ -35826,7 +35924,7 @@
       tdInput?.focus({ preventScroll: true });
     });
     tdListEl?.addEventListener("click", (e) => {
-      if (e.target.closest(".reply-ack[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file]")) {
+      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file]")) {
         handleQuickOptionClick(e, { scrollBottom: false, inDrawer: true });
         return;
       }
