@@ -11293,6 +11293,7 @@
         });
       } else {
         let prev = "", lastAt = 0;
+        let prevCollieInfo = null;
         let lastUser = "", sinceUser = 0, lastEvent = "", lastEventId = "", lastCollie = "", sinceCollie = 0;
         const threadInfo = curThreadInfo;
         const pendIds = new Set(pendList.map((p) => p.id));
@@ -11314,6 +11315,7 @@
           const q = e.re;
           if (!q) return null;
           if (q.entry && q.entry === lastUser && !sinceUser) return null;
+          if (e.role === "collie" && q.entry && q.entry === lastUser && prev === "collie" && prevCollieInfo?.re?.entry === q.entry) return null;
           if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
           if (q.entry && q.entry === lastEventId) return null;
           if (!q.entry && q.worker && q.worker === lastEvent) return null;
@@ -11381,7 +11383,6 @@
         for (let i = 0; i < allEntries.length; i++) {
           if (allEntries[i]?.id) entryById.set(allEntries[i].id, allEntries[i]);
         }
-        let prevCollieInfo = null;
         for (let ei = 0; ei < allEntries.length; ei++) {
           const e = allEntries[ei];
           if (isHiddenSuperEntry(e)) continue;
