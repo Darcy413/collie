@@ -1723,13 +1723,31 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   touch-action: manipulation; transition: background-color .14s ease, border-color .14s ease, color .14s ease, transform .12s var(--ease-out-expo);
 }
 #v-collie .msg-foot .msg-acts .copy-open-btn { margin-left: 0; }
-.msg-acts .copy-open-btn:is(:hover, :focus-visible) { background: var(--bg-2); border-color: var(--line-2); color: var(--fg); }
-.msg-acts .copy-open-btn:hover .co-ext { color: var(--fg-2); }
-.msg-acts .copy-open-btn .co-ico { width: 13px; height: 13px; flex: none; }
+.msg-acts .copy-open-btn.is-copied {
+  background: transparent;
+  border-color: color-mix(in oklab, var(--line) 46%, transparent);
+  color: color-mix(in oklab, var(--fg-3) 76%, transparent);
+  font-weight: 450;
+}
+.msg-acts .copy-open-btn.is-copied :is(.co-ico, .co-ext) { opacity: .72; }
+.msg-acts .copy-open-btn:is(:hover, :focus-visible),
+.msg-acts .copy-open-btn.is-copied:is(:hover, :focus-visible),
+.msg-acts .copy-open-btn.is-just-copied { background: var(--bg-2); border-color: var(--line-2); color: var(--fg); }
+.msg-acts .copy-open-btn:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
+.msg-acts .copy-open-btn.is-copied:is(:hover, :focus-visible) :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg-2); }
+.msg-acts .copy-open-btn.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
+.msg-acts .copy-open-btn .co-ico { width: 13px; height: 13px; flex: none; transition: color .14s ease, opacity .14s ease; }
 .td-copy-open { gap: 3px; color: var(--fg-2); font-weight: 500; white-space: nowrap; }
-.td-copy-open .co-ico { width: 12.5px; height: 12.5px; flex: none; }
+.td-copy-open .co-ico { width: 12.5px; height: 12.5px; flex: none; transition: color .14s ease, opacity .14s ease; }
 .td-copy-open .co-ext { width: 10.5px; height: 10.5px; }
-.td-copy-open:hover .co-ext { color: var(--fg); }
+.td-copy-open.is-copied { color: color-mix(in oklab, var(--fg-3) 78%, transparent); font-weight: 450; }
+.td-copy-open.is-copied :is(.co-ico, .co-ext) { opacity: .72; }
+.td-copy-open:is(:hover, :focus-visible),
+.td-copy-open.is-copied:is(:hover, :focus-visible),
+.td-copy-open.is-just-copied { color: var(--fg); }
+.td-copy-open:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
+.td-copy-open.is-copied:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
+.td-copy-open.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
 @media (max-width: 760px) {
   #v-collie .mine > .src-badge { max-width: min(86%, 260px); }
   #v-collie .msg.assistant > .src-badge { max-width: 100%; }
@@ -1742,7 +1760,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .msg-acts .copy-open-btn::after { content: ""; position: absolute; inset: -9px 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.src-badge.is-link, .src-badge-ico, .src-badge-ext, .copy-open-btn, .co-ext) { transition: none; }
+  :is(.src-badge.is-link, .src-badge-ico, .src-badge-ext, .copy-open-btn, .co-ico, .co-ext) { transition: none; }
   :is(a.src-badge.is-link, .copy-open-btn, .td-copy-open):is(:hover, :active),
   :is(a.src-badge.is-link, .copy-open-btn, .td-copy-open):hover :is(.src-badge-ext, .co-ext) { transform: none; }
 }
@@ -1750,7 +1768,8 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .src-badge { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   a.src-badge.is-link { border-color: LinkText; color: LinkText; }
   :is(.src-badge-ico, .src-badge-ext) { color: currentColor; opacity: 1; }
-  :is(.copy-open-btn, .td-copy-open) { border: 1px solid ButtonBorder; color: ButtonText; }
+  :is(.copy-open-btn, .td-copy-open, .copy-open-btn.is-copied, .td-copy-open.is-copied) { border: 1px solid ButtonBorder; color: ButtonText; }
+  :is(.copy-open-btn.is-copied, .td-copy-open.is-copied) :is(.co-ico, .co-ext) { opacity: 1; }
 }
 @media (hover: none) {
   .msg-acts, #v-collie .mine .msg-acts { display: none; margin-bottom: 0; }

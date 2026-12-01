@@ -5735,27 +5735,139 @@
     const reUrl = parseSafeSourceUrl(re.source_url);
     return reUrl ? { url: reUrl, label: cleanSourceBadgeLabel(re.source_label), handoff: !!re.source_handoff, inherited: true } : null;
   }
-  function bodyHtmlHasWorkerChip(html) {
-    return typeof html === "string" && /<a\b[^>]*\bdata-open-worker="/i.test(html);
+  function resolveCopyOpenTarget(e, entryById = null) {
+    if (!e || e.no_copy_open === true) return null;
+    return resolveEntrySourceTarget(e, entryById);
   }
-  function resolveCopyOpenTarget(e, entryById = null, renderedBodyHtml = null) {
-    const target = resolveEntrySourceTarget(e, entryById);
-    if (!target) return null;
-    let bodyHtml = typeof renderedBodyHtml === "string" ? renderedBodyHtml : "";
-    if (!bodyHtml && typeof renderCollieBody === "function") {
-      bodyHtml = renderCollieBody(e.text, e.files, e.tone === "peer-note");
+  var _copyOpenUsedList = null;
+  var _copyOpenUsedSet = null;
+  var _copyOpenFlashTimers = null;
+  function loadCopyOpenUsed() {
+    if (_copyOpenUsedSet) return _copyOpenUsedSet;
+    const list = [];
+    const seen = new Set();
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem("collie.copyOpenUsed") : null;
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) {
+        for (let i = parsed.length - 1; i >= 0; i--) {
+          const id = typeof parsed[i] === "string" ? parsed[i].trim() : "";
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          list.unshift(id);
+          if (list.length >= 200) break;
+        }
+      }
+    } catch {}
+    _copyOpenUsedList = list;
+    _copyOpenUsedSet = new Set(list);
+    return _copyOpenUsedSet;
+  }
+  function isCopyOpenUsed(entryId) {
+    const id = typeof entryId === "string" ? entryId.trim() : "";
+    if (!id) return false;
+    return loadCopyOpenUsed().has(id);
+  }
+  function markCopyOpenUsed(entryId) {
+    const id = typeof entryId === "string" ? entryId.trim() : "";
+    if (!id) return false;
+    loadCopyOpenUsed();
+    if (_copyOpenUsedSet.has(id)) {
+      const idx = _copyOpenUsedList.indexOf(id);
+      if (idx >= 0) _copyOpenUsedList.splice(idx, 1);
     }
-    if (bodyHtmlHasWorkerChip(bodyHtml)) return null;
-    return target;
+    _copyOpenUsedList.push(id);
+    if (_copyOpenUsedList.length > 200) {
+      const dropped = _copyOpenUsedList.splice(0, _copyOpenUsedList.length - 200);
+      for (const oldId of dropped) _copyOpenUsedSet.delete(oldId);
+    }
+    _copyOpenUsedSet.add(id);
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem("collie.copyOpenUsed", JSON.stringify(_copyOpenUsedList));
+      }
+    } catch {}
+    return true;
+  }
+  function copyOpenIconHtml(used) {
+    if (used) {
+      return `<svg class="co-ico co-ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
+    }
+    return `<svg class="co-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
+  }
+  function copyOpenBtnMeta(target, used) {
+    const label = target?.label ? cleanSourceBadgeLabel(target.label) : "";
+    if (used) {
+      const lbl = tx("collie.copyAndOpenDone", "已复制");
+      const title = label
+        ? tx("collie.copyAndOpenDoneTargetTitle", "已复制并跳转（点击可再次复制并打开来源：{label}）", { label })
+        : tx("collie.copyAndOpenDoneTitle", "已复制并跳转（点击可再次复制并打开来源链接）");
+      const aria = label ? tx("collie.copyAndOpenDoneTargetAria", "已复制 · {label}", { label }) : lbl;
+      return { lbl, title, aria, label };
+    }
+    const lbl = tx("collie.copyAndOpen", "复制并跳转");
+    const title = label
+      ? tx("collie.copyAndOpenTargetTitle", "复制回复正文并打开来源：{label}", { label })
+      : tx("collie.copyAndOpenTitle", "复制回复正文并打开来源链接");
+    const aria = label ? tx("collie.copyAndOpenTargetAria", "复制并跳转 · {label}", { label }) : lbl;
+    return { lbl, title, aria, label };
+  }
+  function applyCopyOpenBtnState(btn, used, target = null, flash = false) {
+    if (!btn) return;
+    const isUsed = !!used;
+    const label = target?.label || btn.dataset?.sourceLabel || "";
+    const meta = copyOpenBtnMeta({ label }, isUsed);
+    btn.classList?.toggle("is-copied", isUsed);
+    if (isUsed) btn.setAttribute?.("data-copy-open-used", "1");
+    else btn.removeAttribute?.("data-copy-open-used");
+    btn.setAttribute?.("title", meta.title);
+    btn.setAttribute?.("aria-label", meta.aria);
+    const lblEl = btn.querySelector?.(".co-lbl");
+    if (lblEl && lblEl.textContent !== meta.lbl) lblEl.textContent = meta.lbl;
+    const oldIco = btn.querySelector?.(".co-ico");
+    const wantCheck = isUsed;
+    const hasCheck = !!oldIco?.classList?.contains("co-ico-check");
+    if (oldIco && wantCheck !== hasCheck && typeof document !== "undefined" && document.createElement) {
+      const wrap = document.createElement("span");
+      wrap.innerHTML = copyOpenIconHtml(isUsed);
+      const nextIco = wrap.firstElementChild;
+      if (nextIco && oldIco.parentNode) oldIco.parentNode.replaceChild(nextIco, oldIco);
+    }
+    if (flash && btn.classList) {
+      if (!_copyOpenFlashTimers) _copyOpenFlashTimers = new WeakMap();
+      const prev = _copyOpenFlashTimers.get(btn);
+      if (prev) clearTimeout(prev);
+      btn.classList.remove("is-just-copied");
+      void btn.offsetWidth;
+      btn.classList.add("is-just-copied");
+      _copyOpenFlashTimers.set(btn, setTimeout(() => {
+        btn.classList.remove("is-just-copied");
+        _copyOpenFlashTimers?.delete(btn);
+      }, 1400));
+    }
+  }
+  function syncCopyOpenButtons(entryId, target = null, flash = false) {
+    const id = typeof entryId === "string" ? entryId.trim() : "";
+    if (!id || typeof document === "undefined" || !document.querySelectorAll) return;
+    const used = isCopyOpenUsed(id);
+    const sel = typeof CSS !== "undefined" && CSS.escape
+      ? `[data-copy-open="${CSS.escape(id)}"]`
+      : `[data-copy-open="${id.replace(/["\\]/g, "\\$&")}"]`;
+    for (const btn of document.querySelectorAll(sel)) {
+      applyCopyOpenBtnState(btn, used, target, flash);
+    }
   }
   function renderCopyOpenBtnHtml(entryId, target, variant = "main") {
     const safeHref = entryId && target ? parseSafeSourceUrl(target.url) : "";
     if (!safeHref) return "";
-    const lbl = tx("collie.copyAndOpen", "复制并跳转");
-    const title = target.label ? tx("collie.copyAndOpenTargetTitle", "复制回复正文并打开来源：{label}", { label: target.label }) : tx("collie.copyAndOpenTitle", "复制回复正文并打开来源链接");
-    const aria = target.label ? tx("collie.copyAndOpenTargetAria", "复制并跳转 · {label}", { label: target.label }) : lbl;
-    const copyIco = `<svg class="co-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
-    return `<button type="button" class="${variant === "drawer" ? "td-act td-copy-open" : "copy-open-btn"}" data-copy-open="${esc(entryId)}" data-source-url="${esc(safeHref)}"${target.handoff ? ` data-source-handoff="1"` : ""} title="${esc(title)}" aria-label="${esc(aria)}">${copyIco}<span class="co-lbl">${esc(lbl)}</span>${srcExtIconHtml("co-ext")}</button>`;
+    const used = typeof isCopyOpenUsed === "function" && isCopyOpenUsed(entryId);
+    const meta = copyOpenBtnMeta(target, used);
+    const copyIco = copyOpenIconHtml(used);
+    const baseCls = variant === "drawer" ? "td-act td-copy-open" : "copy-open-btn";
+    const cls = used ? `${baseCls} is-copied` : baseCls;
+    const labelAttr = meta.label ? ` data-source-label="${esc(meta.label)}"` : "";
+    const usedAttr = used ? ` data-copy-open-used="1"` : "";
+    return `<button type="button" class="${cls}" data-copy-open="${esc(entryId)}" data-source-url="${esc(safeHref)}"${target.handoff ? ` data-source-handoff="1"` : ""}${labelAttr}${usedAttr} title="${esc(meta.title)}" aria-label="${esc(meta.aria)}">${copyIco}<span class="co-lbl">${esc(meta.lbl)}</span>${srcExtIconHtml("co-ext")}</button>`;
   }
   // Convert Markdown reply text into clean plain text suitable for pasting
   // directly into external chat apps (copy-and-open channel only; regular copy
@@ -9434,6 +9546,7 @@
       }
       const clapBtn = oldFoot.querySelector?.(".clap-btn[data-clap]");
       if (clapBtn) applyClapBtnState(clapBtn, item.claps);
+      if (oldCopyOpenBtn) applyCopyOpenBtnState(oldCopyOpenBtn, !!item.copyOpenUsed);
     } else {
       const footHtml = item.renderFoot ? item.renderFoot() : "";
       if (footHtml) {
@@ -11380,12 +11493,13 @@
             const copyOpenTarget = resolveCopyOpenTarget(e, entryById);
             const copyOpenUrl = copyOpenTarget ? copyOpenTarget.url : "";
             const copyOpenHandoff = !!(copyOpenTarget && copyOpenTarget.handoff);
+            const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(e.id));
             const optsHtml = hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds) : "";
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsHtml = renderEntryArtifacts(e, "");
             const claps = effectiveClaps(e.id, e);
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${curDayStamp}|${qSig}|${srcSig}|${artifactsHtml}|${inPlaceHtml}|${e.text || ""}`;
-            const sig = `${msgSig}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const sig = `${msgSig}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
               const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, copyOpenTarget);
@@ -11404,6 +11518,7 @@
               claps,
               copyOpenUrl,
               copyOpenHandoff,
+              copyOpenUsed,
               rootId: eRoot,
               teRoot,
               teCount,
@@ -27699,7 +27814,8 @@
     const coBtn = ev.target.closest("[data-copy-open]");
     if (coBtn) {
       ev.preventDefault();
-      const all = chatEntries(), entry = all.find((x) => x?.id === (coBtn.dataset.copyOpen || ""));
+      const entryId = coBtn.dataset.copyOpen || "";
+      const all = chatEntries(), entry = all.find((x) => x?.id === entryId);
       const byId = new Map();
       for (const x of all) if (x?.id) byId.set(x.id, x);
       const resolved = entry ? resolveEntrySourceTarget(entry, byId) : null;
@@ -27709,12 +27825,21 @@
       const copyRes = plain ? copyTextForGesture(plain) : { syncOk: false, promise: Promise.resolve(false) };
       const openOpts = { handoff: resolved ? !!resolved.handoff : coBtn.dataset.sourceHandoff === "1", preferPopup: !isStandaloneMode(), preserveClipboard: true, fromButton: true };
       openSafeExternalUrl(safeHref, openOpts);
+      const onCopyOpenDone = (ok) => {
+        if (!ok || !entryId) return;
+        markCopyOpenUsed(entryId);
+        syncCopyOpenButtons(entryId, resolved || { url: safeHref, label: coBtn.dataset.sourceLabel || "", handoff: openOpts.handoff }, true);
+      };
       if (openOpts.blocked) {
         copyRes.promise.then((ok) => toast(ok ? tx("collie.copiedPopupBlocked", "已复制回复，浏览器拦截了外部窗口") : tx("common.extLinkBlocked", "未能打开外部链接，请右键选择在浏览器中打开"), "attn"));
       } else if (copyRes.syncOk) {
+        onCopyOpenDone(true);
         toast(tx("collie.copiedAndOpened", "已复制并跳转"), "");
       } else {
-        copyRes.promise.then((ok) => toast(ok ? tx("collie.copiedAndOpened", "已复制并跳转") : tx("collie.openedCopyFailed", "已打开来源，复制失败"), ok ? "" : "attn"));
+        copyRes.promise.then((ok) => {
+          onCopyOpenDone(ok);
+          toast(ok ? tx("collie.copiedAndOpened", "已复制并跳转") : tx("collie.openedCopyFailed", "已打开来源，复制失败"), ok ? "" : "attn");
+        });
       }
       return;
     }
@@ -33161,8 +33286,9 @@
         const picked = m.id ? pickedReplyOpts.get(m.id) : null;
         const srvPick = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
-        const coTarget = m.role === "collie" ? resolveEntrySourceTarget(m, info.byId) : null;
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
+        const coTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
+        const coUsed = !!(coTarget && isCopyOpenUsed(m.id));
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -33215,7 +33341,8 @@
         const branchSig = isBranch && parent ? `${entryKey(parent)}|${parent.at || ""}|${threadWhoLabel(parent)}|${parent.text || ""}` : "";
         const rootQuoteSig = hasRootQuote ? `${m.re.who || ""}|${m.re.text}` : "";
         const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
-        const copyOpenSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}` : "";
+        const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(m.id));
+        const copyOpenSig = copyOpenTarget ? `${copyOpenTarget.url}|${copyOpenTarget.handoff ? 1 : 0}|${copyOpenUsed ? 1 : 0}` : "";
         const msgSig = [
           m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
           branchSig, rootQuoteSig, filesSig,

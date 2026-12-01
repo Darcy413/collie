@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -833,6 +834,13 @@ for (const fn of [
   "isNativeAppSourceUrl",
   "renderSourceBadgeHtml",
   "resolveEntrySourceTarget",
+  "loadCopyOpenUsed",
+  "isCopyOpenUsed",
+  "markCopyOpenUsed",
+  "copyOpenIconHtml",
+  "copyOpenBtnMeta",
+  "applyCopyOpenBtnState",
+  "syncCopyOpenButtons",
   "renderCopyOpenBtnHtml",
   "markdownToChatPlainText",
   "formatCopyOpenPlainText",
@@ -891,6 +899,9 @@ const helpersCode = [
   "function setTimeout(fn, ms) { const rec = { fn, ms, cleared: false }; timers.push(rec); return rec; }",
   "function clearTimeout(rec) { if (rec) rec.cleared = true; }",
   "var _pendingHandoff = null;",
+  "var _copyOpenUsedList = null, _copyOpenUsedSet = null, _copyOpenFlashTimers = null;",
+  "const _lsMap = new Map(); let _lsThrow = false;",
+  "const localStorage = { getItem(k) { if (_lsThrow) throw new Error('SecurityError'); return _lsMap.has(k) ? _lsMap.get(k) : null; }, setItem(k, v) { if (_lsThrow) throw new Error('QuotaExceededError'); _lsMap.set(k, String(v)); } };",
   extractFn(appSrc, "cleanSourceBadgeLabel"),
   extractFn(appSrc, "isBlockedSourceScheme"),
   extractFn(appSrc, "parseSafeSourceUrl"),
@@ -898,8 +909,14 @@ const helpersCode = [
   extractFn(appSrc, "srcExtIconHtml"),
   extractFn(appSrc, "renderSourceBadgeHtml"),
   extractFn(appSrc, "resolveEntrySourceTarget"),
-  extractFn(appSrc, "bodyHtmlHasWorkerChip"),
   extractFn(appSrc, "resolveCopyOpenTarget"),
+  extractFn(appSrc, "loadCopyOpenUsed"),
+  extractFn(appSrc, "isCopyOpenUsed"),
+  extractFn(appSrc, "markCopyOpenUsed"),
+  extractFn(appSrc, "copyOpenIconHtml"),
+  extractFn(appSrc, "copyOpenBtnMeta"),
+  extractFn(appSrc, "applyCopyOpenBtnState"),
+  extractFn(appSrc, "syncCopyOpenButtons"),
   extractFn(appSrc, "renderCopyOpenBtnHtml"),
   extractFn(appSrc, "markdownToChatPlainText"),
   extractFn(appSrc, "formatCopyOpenPlainText"),
@@ -911,10 +928,10 @@ const helpersCode = [
   extractFn(appSrc, "notifyExtLinkBlocked"),
   extractFn(appSrc, "openHandoffExternalUrl"),
   extractFn(appSrc, "openSafeExternalUrl"),
-  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, isNativeAppSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, bodyHtmlHasWorkerChip, resolveCopyOpenTarget, renderCopyOpenBtnHtml, markdownToChatPlainText, formatCopyOpenPlainText, openNativeAppUrl, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
+  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, isNativeAppSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, resolveCopyOpenTarget, loadCopyOpenUsed, isCopyOpenUsed, markCopyOpenUsed, copyOpenIconHtml, copyOpenBtnMeta, applyCopyOpenBtnState, syncCopyOpenButtons, renderCopyOpenBtnHtml, markdownToChatPlainText, formatCopyOpenPlainText, openNativeAppUrl, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, lsMap: _lsMap, setLSThrow(v) { _lsThrow = !!v; }, resetCopyOpenUsed() { _copyOpenUsedList = null; _copyOpenUsedSet = null; _lsMap.clear(); }, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
 ].join("\n");
 
-const sandbox = { module: { exports: {} }, URL, Date, Math, Number, String, Array, Map, Set, Promise, Object, RegExp };
+const sandbox = { module: { exports: {} }, URL, Date, Math, Number, String, Array, Map, Set, WeakMap, Promise, Object, RegExp, JSON };
 vm.runInNewContext(helpersCode, sandbox);
 const H = sandbox.module.exports;
 
@@ -1018,6 +1035,100 @@ assert.strictEqual(H.resolveEntrySourceTarget({ id: "e13", role: "collie", re: {
 
 const btnHtml = H.renderCopyOpenBtnHtml("e11", tParent, "main");
 assert.ok(btnHtml.includes('data-copy-open="e11"') && btnHtml.includes('data-source-handoff="1"') && btnHtml.includes("复制并跳转"), "copy-open button markup");
+assert.ok(!btnHtml.includes("is-copied") && !btnHtml.includes("disabled"), "unclicked button has no is-copied or disabled");
+
+// 3b) Persistent clicked state in localStorage (200-item LRU cap, private-mode safe, repeat clicks always enabled).
+assert.strictEqual(H.isCopyOpenUsed("e11"), false);
+H.markCopyOpenUsed("e11");
+assert.strictEqual(H.isCopyOpenUsed("e11"), true);
+assert.deepStrictEqual(JSON.parse(H.lsMap.get("collie.copyOpenUsed")), ["e11"]);
+
+const usedMainHtml = H.renderCopyOpenBtnHtml("e11", tParent, "main");
+assert.ok(usedMainHtml.includes('class="copy-open-btn is-copied"'), "clicked main button gets is-copied class");
+assert.ok(usedMainHtml.includes('data-copy-open-used="1"') && usedMainHtml.includes("co-ico-check") && usedMainHtml.includes("已复制"), "clicked main button swaps icon and label");
+assert.ok(!usedMainHtml.includes("disabled"), "clicked button must stay enabled for repeat clicks");
+
+const usedDrawerHtml = H.renderCopyOpenBtnHtml("e11", tParent, "drawer");
+assert.ok(usedDrawerHtml.includes('class="td-act td-copy-open is-copied"'), "clicked drawer button gets is-copied class");
+assert.ok(usedDrawerHtml.includes("co-ico-check") && usedDrawerHtml.includes("已复制"), "clicked drawer button matches main chat state");
+
+// Reload from localStorage (clearing in-memory cache) preserves clicked state.
+H.resetCopyOpenUsed();
+H.lsMap.set("collie.copyOpenUsed", JSON.stringify(["e11", "e12", "e11"]));
+assert.strictEqual(H.isCopyOpenUsed("e11"), true, "persisted entry restored after reload");
+assert.strictEqual(H.isCopyOpenUsed("e12"), true);
+assert.strictEqual(H.isCopyOpenUsed("e99"), false);
+
+// 200-item LRU cap: evicts oldest entries while keeping most-recently clicked entries.
+H.resetCopyOpenUsed();
+for (let i = 1; i <= 205; i++) H.markCopyOpenUsed("id-" + i);
+const stored200 = JSON.parse(H.lsMap.get("collie.copyOpenUsed"));
+assert.strictEqual(stored200.length, 200, "localStorage list must cap at 200 entries");
+assert.strictEqual(H.isCopyOpenUsed("id-1"), false, "oldest entries beyond 200 must be evicted");
+assert.strictEqual(H.isCopyOpenUsed("id-5"), false);
+assert.strictEqual(H.isCopyOpenUsed("id-6"), true);
+assert.strictEqual(H.isCopyOpenUsed("id-205"), true);
+// Re-clicking an older retained ID promotes it to tail so the next eviction drops id-7 instead of id-6.
+H.markCopyOpenUsed("id-6");
+H.markCopyOpenUsed("id-206");
+assert.strictEqual(H.isCopyOpenUsed("id-6"), true, "re-clicked entry refreshed in LRU order");
+assert.strictEqual(H.isCopyOpenUsed("id-7"), false, "least-recently used entry evicted next");
+
+// Private browsing / storage quota errors must not throw and still track in memory.
+H.resetCopyOpenUsed();
+H.setLSThrow(true);
+assert.doesNotThrow(() => H.markCopyOpenUsed("priv-1"));
+assert.strictEqual(H.isCopyOpenUsed("priv-1"), true, "in-memory fallback keeps clicked state when localStorage throws");
+H.setLSThrow(false);
+H.resetCopyOpenUsed();
+
+// Repeat-click flash timer resets cleanly without stacking and updates attributes in place.
+const mkFakeBtn = () => {
+  const classes = new Set(["copy-open-btn"]);
+  const attrs = { "data-copy-open": "e11", "data-source-label": "Bridge · #ops" };
+  const lbl = { textContent: "复制并跳转" };
+  const ico = { classList: { contains: (c) => c === "co-ico" }, parentNode: { replaceChild(next) { btn._ico = next; } } };
+  const btn = {
+    dataset: { copyOpen: "e11", sourceLabel: "Bridge · #ops" },
+    offsetWidth: 42,
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      toggle(c, v) { if (v === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (v) classes.add(c); else classes.delete(c); },
+      contains(c) { return classes.has(c); },
+    },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    removeAttribute(k) { delete attrs[k]; },
+    querySelector(sel) { return sel === ".co-lbl" ? lbl : sel === ".co-ico" ? ico : null; },
+    _attrs: attrs,
+    _lbl: lbl,
+  };
+  return btn;
+};
+const fBtn = mkFakeBtn();
+const timerStart = H.timers.length;
+H.applyCopyOpenBtnState(fBtn, true, { label: "Bridge · #ops" }, true);
+assert.ok(fBtn.classList.contains("is-copied") && fBtn.classList.contains("is-just-copied"));
+assert.strictEqual(fBtn._lbl.textContent, "已复制");
+assert.strictEqual(fBtn._attrs["data-copy-open-used"], "1");
+assert.ok(fBtn._attrs["aria-label"].includes("已复制"), "aria-label must include visible label");
+const firstFlash = H.timers[timerStart];
+assert.ok(firstFlash && !firstFlash.cleared);
+H.applyCopyOpenBtnState(fBtn, true, { label: "Bridge · #ops" }, true);
+assert.strictEqual(firstFlash.cleared, true, "repeat click must clear prior flash timer instead of stacking");
+const secondFlash = H.timers[H.timers.length - 1];
+secondFlash.fn();
+assert.ok(fBtn.classList.contains("is-copied") && !fBtn.classList.contains("is-just-copied"), "after flash ends, persistent is-copied remains");
+
+// CSS & i18n & docs/demo sync contracts for clicked copy-open state.
+assert.ok(cssSrc.includes(".msg-acts .copy-open-btn.is-copied"), "CSS must style muted clicked main button");
+assert.ok(cssSrc.includes(".td-copy-open.is-copied"), "CSS must style muted clicked drawer button");
+assert.ok(cssSrc.includes(".msg-acts .copy-open-btn.is-copied:is(:hover, :focus-visible)"), "hover/focus must restore full contrast on clicked button");
+const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
+assert.ok(i18nSrc.includes('"collie.copyAndOpenDone": "已复制"') && i18nSrc.includes('"collie.copyAndOpenDone": "Copied"'), "i18n must include zh/en clicked labels");
+const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
+assert.ok(demoAppSrc.includes("function markCopyOpenUsed(") && demoCssSrc.includes(".copy-open-btn.is-copied"), "docs/demo must be synced with clicked copy-open state");
 
 // 4) Handoff auto-reclaim vs normal web link preservation.
 H.setEnv({ standalone: false, ios: false, hidden: true, vis: "hidden", focused: false });
@@ -1139,25 +1250,24 @@ assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts > .copy-open-b
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg:not(.show-time) .msg-acts > .copy-open-btn"), "touch @media (hover: none) must keep copy-open-btn persistently visible");
 assert.ok(!/\.msg-acts\s*\{[^}]*transition:\s*opacity/.test(cssSrc), ".msg-acts itself must not animate opacity transition");
 
-// 4d) Hide copy-and-open button on intermediate progress replies whose rendered body includes a worker chip.
-const workerChipHtml = '<p>已派 <a class="worker-link has-code-link" href="#/p/p1" data-open-worker="fix-alpha" data-worker-status="working"><code class="code-link">fix-alpha</code></a> 去排查。</p>';
-const finalReplyHtml = '<p>排查完成：修复了 <code>web/app.js</code>，确认 <code>data-open-worker=&quot;fake&quot;</code> 文本不会误触发。</p>';
-assert.strictEqual(H.bodyHtmlHasWorkerChip(workerChipHtml), true, "rendered worker-link anchor with data-open-worker must be detected");
-assert.strictEqual(H.bodyHtmlHasWorkerChip(finalReplyHtml), false, "plain code and escaped prose must not be treated as a worker chip");
+// 4d) Explicit opt-out: hide copy-and-open ONLY when entry.no_copy_open === true (no frontend body guessing).
+assert.ok(!appSrc.includes("bodyHtmlHasWorkerChip"), "frontend must not guess via bodyHtmlHasWorkerChip");
 assert.strictEqual(
-  H.resolveCopyOpenTarget({ id: "e14", role: "collie", re: { entry: "e1" } }, parentMap, workerChipHtml),
+  H.resolveCopyOpenTarget({ id: "e14", role: "collie", re: { entry: "e1" }, no_copy_open: true }, parentMap),
   null,
-  "Collie progress reply with rendered worker chip must hide copy-open button (inherited source_url)",
+  "Collie reply with no_copy_open=true must hide copy-open button (inherited source_url)",
 );
 assert.strictEqual(
-  H.resolveCopyOpenTarget({ id: "e15", role: "collie", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/15" }, parentMap, workerChipHtml),
+  H.resolveCopyOpenTarget({ id: "e15", role: "collie", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/15", no_copy_open: true }, parentMap),
   null,
-  "Collie progress reply with rendered worker chip must hide copy-open button (own source_url)",
+  "Collie reply with no_copy_open=true must hide copy-open button (own source_url)",
 );
-const finalTarget = H.resolveCopyOpenTarget({ id: "e16", role: "collie", re: { entry: "e1" } }, parentMap, finalReplyHtml);
-assert.ok(finalTarget && finalTarget.url === "https://chat.example.com/m/1" && finalTarget.handoff === true, "final deliverable reply without worker chip must keep copy-open button");
+const finalTarget = H.resolveCopyOpenTarget({ id: "e16", role: "collie", re: { entry: "e1" } }, parentMap);
+assert.ok(finalTarget && finalTarget.url === "https://chat.example.com/m/1" && finalTarget.handoff === true, "reply without no_copy_open must keep copy-open button");
+const falseFlagTarget = H.resolveCopyOpenTarget({ id: "e17", role: "collie", re: { entry: "e1" }, no_copy_open: false }, parentMap);
+assert.ok(falseFlagTarget && falseFlagTarget.url === "https://chat.example.com/m/1", "no_copy_open=false must keep copy-open button");
 
-// 5) Snapshot cache preserves valid http(s) + native app source metadata and drops unsafe URLs.
+// 5) Snapshot cache preserves valid http(s) + native app source metadata, no_copy_open, and drops unsafe URLs.
 const cacheCtx = { window: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { origin: "https://collie.example.com" }, TextEncoder, URL };
 vm.runInNewContext(cacheSrc, cacheCtx);
 const compacted = cacheCtx.window.__collieCache.compactPayload({
@@ -1180,6 +1290,11 @@ const compacted = cacheCtx.window.__collieCache.compactPayload({
       id: "e4", role: "user", at: "2026-12-01T00:03:00Z", text: "bad-chrome",
       source_label: "Internal", source_url: "chrome://settings", source_handoff: true,
     },
+    {
+      id: "e5", role: "collie", at: "2026-12-01T00:04:00Z", text: "收到，正在派人排查。",
+      no_copy_open: true,
+      re: { entry: "e1", who: "你", text: "hi", source_label: "Bridge · #ops", source_url: "https://chat.example.com/m/1", source_handoff: true },
+    },
   ],
 }, {});
 assert.strictEqual(compacted.sup.entries[0].source_label, "Bridge · #ops");
@@ -1195,6 +1310,8 @@ assert.strictEqual(compacted.sup.entries[2].source_handoff, true);
 assert.strictEqual(compacted.sup.entries[2].re.source_url, "myapp://client/chat/open?id=6");
 assert.strictEqual(compacted.sup.entries[3].source_url, undefined);
 assert.strictEqual(compacted.sup.entries[3].source_handoff, undefined);
+assert.strictEqual(compacted.sup.entries[4].no_copy_open, true, "snapshot cache must preserve no_copy_open=true");
+assert.strictEqual(compacted.sup.entries[0].no_copy_open, undefined, "snapshot cache must omit falsy no_copy_open");
 console.log("source-badge web contract ok");
 `
 	cmd := exec.Command("node", "-e", script)
@@ -1205,7 +1322,101 @@ console.log("source-badge web contract ok");
 	}
 }
 
-func TestWebCopyOpenHiddenOnWorkerChip(t *testing.T) {
+func TestReplyNoCopyOpenCLIApiDBAndRouterDoc(t *testing.T) {
+	t.Parallel()
+
+	// 1) CLI parseReply supports --no-copy-open (before or after text) and omits it by default.
+	plainBody, err := parseReply([]string{"--re", "t10", "已完成排查，结果如下。"}, nil, true)
+	if err != nil {
+		t.Fatalf("parseReply plain: %v", err)
+	}
+	if _, has := plainBody["no_copy_open"]; has {
+		t.Fatalf("plain reply should omit no_copy_open: %+v", plainBody)
+	}
+	flagBody, err := parseReply([]string{"--re", "t10", "收到，已派人排查。", "--no-copy-open"}, nil, true)
+	if err != nil {
+		t.Fatalf("parseReply --no-copy-open: %v", err)
+	}
+	if flagBody["no_copy_open"] != true || flagBody["re"] != "t10" || flagBody["text"] != "收到，已派人排查。" {
+		t.Fatalf("unexpected --no-copy-open body: %+v", flagBody)
+	}
+
+	// 2) HTTP POST /api/super/reply persists no_copy_open through SQLite flush + reload + GET /api/super.
+	sp, db, call := newPendingTestEnv(t)
+	sp.bin = "collie"
+	sayRec := call("POST", "/api/super/say", map[string]any{
+		"text":           "帮我看下日志",
+		"source_label":   "Bridge · #ops",
+		"source_url":     "https://chat.example.com/m/10",
+		"source_handoff": true,
+	})
+	if sayRec.Code != 200 {
+		t.Fatalf("say status = %d: %s", sayRec.Code, sayRec.Body.String())
+	}
+	var sayOut struct {
+		Entry string `json:"entry"`
+	}
+	if err := json.Unmarshal(sayRec.Body.Bytes(), &sayOut); err != nil {
+		t.Fatal(err)
+	}
+
+	recHide := call("POST", "/api/super/reply", map[string]any{
+		"text":         "收到，正在派 worker 排查。",
+		"re":           sayOut.Entry,
+		"no_copy_open": true,
+	})
+	if recHide.Code != 200 {
+		t.Fatalf("reply hide status = %d: %s", recHide.Code, recHide.Body.String())
+	}
+	recShow := call("POST", "/api/super/reply", map[string]any{
+		"text": "排查完成，worker 已确认原因如下。",
+		"re":   sayOut.Entry,
+	})
+	if recShow.Code != 200 {
+		t.Fatalf("reply show status = %d: %s", recShow.Code, recShow.Body.String())
+	}
+
+	snapRec := call("GET", "/api/super", nil)
+	if snapRec.Code != 200 {
+		t.Fatalf("GET /api/super = %d", snapRec.Code)
+	}
+	var snap superView
+	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Entries) != 3 {
+		t.Fatalf("entries len = %d, want 3", len(snap.Entries))
+	}
+	if !snap.Entries[1].NoCopyOpen {
+		t.Fatalf("expected Entries[1].NoCopyOpen = true, got %+v", snap.Entries[1])
+	}
+	if snap.Entries[2].NoCopyOpen {
+		t.Fatalf("expected Entries[2].NoCopyOpen = false, got %+v", snap.Entries[2])
+	}
+
+	sp.flush()
+	reloaded, err := loadState(db, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Entries) != 3 || !reloaded.Entries[1].NoCopyOpen || reloaded.Entries[2].NoCopyOpen {
+		t.Fatalf("reloaded entries lost no_copy_open fidelity: %+v", reloaded.Entries)
+	}
+
+	// 3) ROUTER.md documents --no-copy-open clearly.
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	docBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(docBytes), "--no-copy-open") {
+		t.Fatalf("ROUTER.md must document --no-copy-open:\n%s", string(docBytes))
+	}
+}
+
+func TestWebCopyOpenExplicitNoCopyOpenRuntime(t *testing.T) {
 	t.Parallel()
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
@@ -1218,8 +1429,9 @@ const vm = require("node:vm");
 
 const appSrc = fs.readFileSync("web/app.js", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
-assert.ok(demoAppSrc.includes("function bodyHtmlHasWorkerChip("), "docs/demo/app.js must be synced with bodyHtmlHasWorkerChip");
-assert.ok(demoAppSrc.includes("function resolveCopyOpenTarget("), "docs/demo/app.js must be synced with resolveCopyOpenTarget");
+assert.ok(!appSrc.includes("bodyHtmlHasWorkerChip"), "web/app.js must not contain bodyHtmlHasWorkerChip heuristic");
+assert.ok(!demoAppSrc.includes("bodyHtmlHasWorkerChip"), "docs/demo/app.js must be synced without bodyHtmlHasWorkerChip");
+assert.ok(demoAppSrc.includes("function resolveCopyOpenTarget(") && demoAppSrc.includes("e.no_copy_open === true"), "docs/demo/app.js must gate copy-open on explicit no_copy_open === true");
 
 const noop = () => {};
 const stubEl = () => ({
@@ -1262,9 +1474,9 @@ ctx.globalThis = ctx;
 
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
-const hook = "  window.__copyOpenWorkerTest = { renderCollieBody, resolveCopyOpenTarget, resolveEntrySourceTarget, setSup: (s) => { sup = s; }, setState: (s) => { state = s; } };\n})();";
+const hook = "  window.__copyOpenExplicitTest = { renderCollieBody, resolveCopyOpenTarget, resolveEntrySourceTarget, setSup: (s) => { sup = s; }, setState: (s) => { state = s; } };\n})();";
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
-const T = ctx.__copyOpenWorkerTest;
+const T = ctx.__copyOpenExplicitTest;
 
 const inbound = {
   id: "e1",
@@ -1284,61 +1496,37 @@ T.setSup({
   entries: [inbound],
 });
 
-// 1) Progress reply referencing a working worker chip hides copy-and-open.
-const progressWorking = {
+// 1) Explicit --no-copy-open progress receipt hides copy-and-open.
+const progressOptOut = {
   id: "e2",
   role: "collie",
   re: { entry: "e1" },
+  no_copy_open: true,
   text: "已派 ` + "`fix-alpha`" + ` 排查，有进展第一时间回报。",
 };
-assert.ok(T.renderCollieBody(progressWorking.text).includes('data-open-worker="fix-alpha"'), "working worker must render as data-open-worker chip");
-assert.ok(T.resolveEntrySourceTarget(progressWorking, byId), "raw source target still resolves");
-assert.strictEqual(T.resolveCopyOpenTarget(progressWorking, byId), null, "progress reply with working worker chip must hide copy-open");
+assert.ok(T.resolveEntrySourceTarget(progressOptOut, byId), "raw source target still resolves");
+assert.strictEqual(T.resolveCopyOpenTarget(progressOptOut, byId), null, "explicit no_copy_open=true must hide copy-open");
 
-// 2) Progress reply referencing an already-ended worker chip still hides copy-and-open.
-const progressEnded = {
-  id: "e2b",
-  role: "collie",
-  re: { entry: "e1" },
-  text: "刚刚 ` + "`done-beta`" + ` 跑完了初筛。",
-};
-assert.ok(T.renderCollieBody(progressEnded.text).includes('data-open-worker="done-beta"'), "ended worker still renders data-open-worker chip");
-assert.strictEqual(T.resolveCopyOpenTarget(progressEnded, byId), null, "progress reply with ended worker chip must keep copy-open hidden");
-
-// 3) Final deliverable reply without worker chips (even with regular inline code / escaped attribute text) keeps copy-and-open.
-const finalReply = {
+// 2) Final deliverable mentioning a worker name (renders a worker chip!) WITHOUT no_copy_open MUST keep copy-and-open.
+const finalMentioningWorker = {
   id: "e3",
   role: "collie",
   re: { entry: "e1" },
-  text: "排查完毕：\n- 修复了 ` + "`web/app.js`" + ` 与 ` + "`not-a-worker`" + `\n- 字面文本 <a data-open-worker=\"fake\"> 不会误判。",
+  text: "` + "`done-beta`" + ` 已跑完排查：根因是缓存未刷新，现已修复。",
 };
-assert.ok(!T.renderCollieBody(finalReply.text).includes('data-open-worker="'), "final deliverable must not contain raw data-open-worker attribute");
-const finalTarget = T.resolveCopyOpenTarget(finalReply, byId);
-assert.ok(finalTarget && finalTarget.url === "https://chat.example.com/m/1" && finalTarget.handoff === true && finalTarget.inherited === true, "final deliverable linked via --re must show copy-open");
+assert.ok(T.renderCollieBody(finalMentioningWorker.text).includes('data-open-worker="done-beta"'), "worker chip renders normally");
+const target = T.resolveCopyOpenTarget(finalMentioningWorker, byId);
+assert.ok(target && target.url === "https://chat.example.com/m/1" && target.handoff === true, "final deliverable mentioning a worker chip without no_copy_open must keep copy-open button");
 
-// 4) Dynamic worker registration invalidates mdCache and hides copy-open on next resolve.
-const lateProgress = {
-  id: "e4",
-  role: "collie",
-  re: { entry: "e1" },
-  text: "已派 ` + "`late-worker`" + ` 跟进。",
-};
-assert.ok(T.resolveCopyOpenTarget(lateProgress, byId), "before late-worker exists it renders as plain code");
-T.setSup({
-  workers: [
-    { name: "fix-alpha", status: "working", pane_id: "w2:p1", ended: false },
-    { name: "done-beta", status: "done", pane_id: "", ended: true },
-    { name: "late-worker", status: "working", pane_id: "w5:p1", ended: false },
-  ],
-  entries: [inbound],
-});
-assert.strictEqual(T.resolveCopyOpenTarget(lateProgress, byId), null, "once late-worker appears in sup.workers, copy-open must hide automatically");
-console.log("copy-open worker-chip runtime ok");
+// 3) Truthy non-boolean values must not hide copy-open (strict === true check).
+const nonStrict = { id: "e4", role: "collie", re: { entry: "e1" }, no_copy_open: 1, text: "ready" };
+assert.ok(T.resolveCopyOpenTarget(nonStrict, byId), "only strict no_copy_open === true hides copy-open");
+console.log("copy-open explicit no_copy_open runtime ok");
 `
 	cmd := exec.Command(nodeBin, "-e", script)
 	cmd.Dir = filepath.Join("..", "..")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("node copy-open worker-chip runtime test failed: %v\n%s", err, out)
+		t.Fatalf("node copy-open explicit runtime test failed: %v\n%s", err, out)
 	}
 }

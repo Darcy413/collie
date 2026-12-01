@@ -156,6 +156,9 @@ type Entry struct {
 	// Optional hint that SourceURL hands off to an external app (e.g. Universal Link
 	// or app launcher redirector) so temporary browser stub tabs auto-close on return.
 	SourceHandoff bool `json:"source_handoff,omitempty"`
+	// Explicit flag set via `collie reply --no-copy-open` (e.g. intermediate progress
+	// receipts to external chats) to hide the Copy & open button on this reply.
+	NoCopyOpen bool `json:"no_copy_open,omitempty"`
 	// suppressFeishuMention silences <at> push on Feishu cards for low-urgency
 	// replies (e.g. peer FYI change notices) while preserving interactive buttons.
 	suppressFeishuMention bool

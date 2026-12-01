@@ -577,6 +577,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		SourceLabel   string   `json:"source_label"`
 		SourceURL     string   `json:"source_url"`
 		SourceHandoff bool     `json:"source_handoff"`
+		NoCopyOpen    bool     `json:"no_copy_open"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -589,7 +590,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Label:   body.SourceLabel,
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
-	})
+	}, body.NoCopyOpen)
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {
 		res["warning"] = warn

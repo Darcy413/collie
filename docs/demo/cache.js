@@ -216,6 +216,7 @@
     if (e.from) out.from = String(e.from);
     if (e.in_place) out.in_place = true;
     if (e.check) out.check = true;
+    if (e.no_copy_open) out.no_copy_open = true;
     if (e.client_msg_id) out.client_msg_id = String(e.client_msg_id);
     if (typeof e.claps === "number" && e.claps > 0) out.claps = e.claps;
     if (typeof e.source_label === "string" && e.source_label.trim()) {

@@ -350,9 +350,10 @@ func (sp *Super) ReplyFiles(thread, text, reID string, options []string, check b
 	return sp.ReplyWithSource(thread, text, reID, options, check, files, SourceMeta{})
 }
 
-// ReplyWithSource posts Collie's message with optional deliverable file paths
-// and optional external source badge metadata (source_label + http(s):// or native app scheme:// source_url + source_handoff).
-func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, check bool, files []string, src SourceMeta) (*Entry, string) {
+// ReplyWithSource posts Collie's message with optional deliverable file paths,
+// external source badge metadata (source_label + http(s):// or native app scheme://
+// source_url + source_handoff), and optional noCopyOpen opt-out flag.
+func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, check bool, files []string, src SourceMeta, noCopyOpen ...bool) (*Entry, string) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -360,6 +361,7 @@ func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, ch
 	opts := cleanOptions(options)
 	fs := cleanFiles(files)
 	sm := cleanSourceMeta(src)
+	hideCopyOpen := len(noCopyOpen) > 0 && noCopyOpen[0]
 	sp.mu.Lock()
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
@@ -381,6 +383,9 @@ func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, ch
 	e.SourceLabel = sm.Label
 	e.SourceURL = sm.URL
 	e.SourceHandoff = sm.Handoff
+	if hideCopyOpen {
+		e.NoCopyOpen = true
+	}
 	if suppressMention {
 		e.suppressFeishuMention = true
 		if len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
