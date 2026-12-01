@@ -4531,6 +4531,7 @@
   const CHP_DONE_WINDOW_MS = 90000;
   let chpSig = "", chpPopSig = "", chpOpen = false, chpInitBound = false;
   let chpModelsInfo = null, chpModelsKind = "";
+  let chpModelsLoading = false, chpModelsErr = false, chpModelsSeq = 0;
   let chpSettingsBase = null, chpSettingsLoaded = false, chpSettingsLoading = false;
   let chpBusy = false, chpModelSaving = null;
   let chpOptimisticHandover = false, chpOptimisticTimer = 0;
@@ -4543,6 +4544,7 @@
   let chpPreviewInfo = null;        // modelsFor() catalog of the preview kind
   let chpPreviewKind = "";         // canonical kind the preview catalog belongs to
   let chpPreviewModel = "";        // selected preview model id ("" = engine default)
+  let chpPreviewLoading = false, chpPreviewErr = false, chpPreviewSeq = 0;
   let chpEngineSaving = false;
   let chpEngineErr = "";
   // The minimal lightweight dropdown (replacing the old horizontal pills)
@@ -4603,10 +4605,10 @@
     try {
       const data = await api("/api/super/engines");
       chpEngines = Array.isArray(data && data.engines) ? data.engines : [];
+      chpEnginesLoaded = true;
     } catch {
       chpEngines = [];
     }
-    chpEnginesLoaded = true;
     chpPopSig = "";
     if (chpOpen) renderCollieHeadPop();
     return chpEngines;
@@ -4681,18 +4683,18 @@
     if (chpOpen) renderCollieHeadPop();
   }
 
-  async function ensureChpPopData(kind) {
+  async function ensureChpPopData(kind, opts = {}) {
+    const force = !!opts?.refresh;
     const key = chpKindKey(kind);
     if (chpModelsKind !== key) {
       chpModelsKind = key;
       chpModelsInfo = null;
+      chpModelsErr = false;
       chpPopSig = "";
     }
-    if (!chpModelsInfo) {
-      try { chpModelsInfo = await modelsFor(key, ""); }
-      catch { chpModelsInfo = { models: [], efforts: [] }; }
-    }
-    if (!chpSettingsLoaded && !chpSettingsLoading) {
+    // Load persisted router settings in parallel with the model catalog so slow
+    // CLI probes (such as `agy models`) never stall reading router_kind/model.
+    const settingsTask = (!chpSettingsLoaded && !chpSettingsLoading) ? (async () => {
       chpSettingsLoading = true;
       try {
         const data = await api("/api/super/settings");
@@ -4703,6 +4705,35 @@
       } finally {
         chpSettingsLoading = false;
       }
+    })() : Promise.resolve();
+
+    const needModels = force || !hasModelCatalog(chpModelsInfo);
+    const modelsTask = needModels ? (async () => {
+      const seq = ++chpModelsSeq;
+      chpModelsLoading = true;
+      chpModelsErr = false;
+      if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
+      try {
+        const info = await modelsFor(key, "", { refresh: force });
+        if (seq !== chpModelsSeq || chpModelsKind !== key) return;
+        chpModelsInfo = info || { models: [], efforts: [] };
+        chpModelsErr = !hasModelCatalog(chpModelsInfo);
+      } catch {
+        if (seq !== chpModelsSeq || chpModelsKind !== key) return;
+        chpModelsInfo = { models: [], efforts: [] };
+        chpModelsErr = true;
+      } finally {
+        if (seq === chpModelsSeq) chpModelsLoading = false;
+      }
+    })() : Promise.resolve();
+
+    await Promise.all([settingsTask, modelsTask]);
+
+    // If settings revealed a different router_kind than the initial snapshot
+    // fallback, fetch the real engine's catalog before settling.
+    const resolvedKey = chpCurrentKind();
+    if (resolvedKey && resolvedKey !== chpModelsKind) {
+      await ensureChpPopData(resolvedKey, { refresh: force });
     }
   }
 
@@ -4908,6 +4939,14 @@
     const chpAvatarSrc = collieAvatarSrc();
     const chpAvatarCls = `chp-logo${avatarIsRasterSrc(chpAvatarSrc) ? " av-bitmap" : ""}`;
 
+    const modelsLoadingNow = preview ? chpPreviewLoading : chpModelsLoading;
+    const modelsEmptyAfterLoad = !modelsLoadingNow && catalog.length === 0 && (preview ? chpPreviewErr : chpModelsErr);
+    const modelStateHtml = modelsLoadingNow
+      ? `<div class="model-list-state" aria-busy="true">${esc(tx("collie.head.modelsLoading", "正在读取可选模型…"))}</div>`
+      : modelsEmptyAfterLoad
+        ? `<div class="model-list-state is-empty" role="status"><span>${esc(tx("collie.head.modelsEmpty", "未读到更多模型"))}</span><button type="button" class="model-retry-btn" data-models-retry>${esc(tx("common.retry", "重试"))}</button></div>`
+        : "";
+
     return `
       <div class="pop-head${longBadge ? " is-long-badge" : ""}">
         <div class="pop-id">
@@ -4930,6 +4969,7 @@
         <div class="model-list" role="radiogroup" aria-label="${esc(preview ? tx("collie.head.enginePreviewAria", "预览目标引擎的模型") : tx("collie.head.modelAria", "选择 Collie 模型"))}">
           ${modelRowsHtml}
         </div>
+        ${modelStateHtml}
       </div>
       <div class="pop-sec pop-sec-ctx">
         <div class="pop-sec-label">
@@ -4969,12 +5009,14 @@
       chpBusy ? 1 : 0, chpModelSaving === null ? "" : chpModelSaving,
       chpOptimisticHandover ? 1 : 0, doneNow ? 1 : 0,
       chpSettingsLoaded ? 1 : 0, (chpSettingsBase && chpSettingsBase.router_model) || "",
+      chpModelsLoading ? 1 : 0, chpModelsErr ? 1 : 0,
       (chpModelsInfo && chpModelsInfo.default) || "",
       ((chpModelsInfo && chpModelsInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
       chpEnginesLoaded ? 1 : 0,
       (chpEngines || []).map((e) => e.kind + (e.installed ? "1" : "0")).join(","),
       chpEngineMenuOpen ? 1 : 0,
       chpEnginePreview, chpPreviewKind, chpPreviewModel,
+      chpPreviewLoading ? 1 : 0, chpPreviewErr ? 1 : 0,
       (chpPreviewInfo && chpPreviewInfo.default) || "",
       ((chpPreviewInfo && chpPreviewInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
       chpEngineSaving ? 1 : 0, chpEngineErr,
@@ -4998,6 +5040,8 @@
         activeSel = "[data-engine-confirm]";
       } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-cancel")) {
         activeSel = "[data-engine-cancel]";
+      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-models-retry")) {
+        activeSel = "[data-models-retry]";
       } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-handover-btn")) {
         activeSel = "[data-handover-btn]";
       }
@@ -5260,31 +5304,41 @@
     return false;
   }
 
-  async function chpChooseEngine(kind) {
+  async function chpChooseEngine(kind, opts = {}) {
     if (chpEngineSaving || !kind) return;
+    const force = !!opts?.refresh;
     const cur = chpCurrentWebKind();
     if (kind === cur) { chpCancelEnginePreview(); return; }
-    if (chpEnginePreview === kind) return;
+    if (chpEnginePreview === kind && !force) return;
+    const seq = ++chpPreviewSeq;
     chpEnginePreview = kind;
     chpPreviewInfo = null;
     chpPreviewKind = "";
     chpPreviewModel = "";
+    chpPreviewLoading = true;
+    chpPreviewErr = false;
     chpEngineErr = "";
     chpPopSig = "";
     renderCollieHeadPop();
     const key = chpKindKey(kind);
     try {
-      const info = await modelsFor(key, "");
+      const info = await modelsFor(key, "", { refresh: force });
       // A newer option/cancel action may have superseded this catalog load.
       if (chpEnginePreview !== kind) return;
+      if (seq !== chpPreviewSeq) return;
       chpPreviewInfo = info || { models: [], default: "" };
       chpPreviewKind = key;
       chpPreviewModel = (info && info.default) || "";
+      chpPreviewErr = !hasModelCatalog(chpPreviewInfo);
     } catch {
       if (chpEnginePreview !== kind) return;
+      if (seq !== chpPreviewSeq) return;
       chpPreviewInfo = { models: [], efforts: [] };
       chpPreviewKind = key;
       chpPreviewModel = "";
+      chpPreviewErr = true;
+    } finally {
+      if (seq === chpPreviewSeq) chpPreviewLoading = false;
     }
     chpPopSig = "";
     renderCollieHeadPop();
@@ -5300,10 +5354,13 @@
 
   function chpCancelEnginePreview() {
     if (chpEngineSaving) return;
+    chpPreviewSeq++;
     chpEnginePreview = "";
     chpPreviewInfo = null;
     chpPreviewKind = "";
     chpPreviewModel = "";
+    chpPreviewLoading = false;
+    chpPreviewErr = false;
     chpEngineErr = "";
     chpPopSig = "";
     renderCollieHeadPop();
@@ -5334,15 +5391,20 @@
       const switchedKind = (res && res.kind) || kind;
       // Leave preview mode and drop the old catalog cache; the pop re-renders
       // with the new engine's live model list.
+      chpPreviewSeq++;
       chpEnginePreview = "";
       chpPreviewInfo = null;
       chpPreviewKind = "";
       chpPreviewModel = "";
+      chpPreviewLoading = false;
+      chpPreviewErr = false;
       chpEngineErr = "";
       chpEngineSaving = false;
       chpEngineMenuOpen = false;
       chpModelsInfo = null;
       chpModelsKind = "";
+      chpModelsLoading = false;
+      chpModelsErr = false;
       chpPopSig = "";
       ensureChpEngines(true);
       if (res && res.mode === "handover") {
@@ -5520,6 +5582,17 @@
       if (engCancel && pop.contains(engCancel) && !engCancel.disabled) { chpCancelEnginePreview(); return; }
       const engConfirm = e.target.closest("[data-engine-confirm]");
       if (engConfirm && pop.contains(engConfirm) && !engConfirm.disabled) { chpConfirmEngineSwitch(); return; }
+      const retryModels = e.target.closest("[data-models-retry]");
+      if (retryModels && pop.contains(retryModels)) {
+        if (chpEnginePreview) {
+          chpChooseEngine(chpEnginePreview, { refresh: true });
+        } else {
+          ensureChpPopData(chpCurrentKind(), { refresh: true }).then(() => {
+            if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); chpFocusInsidePop(true); }
+          }).catch(() => {});
+        }
+        return;
+      }
       const pick = e.target.closest("[data-pick-model]");
       if (pick && pop.contains(pick)) { chpPickModel(pick.dataset.pickModel || ""); return; }
       const ho = e.target.closest("[data-handover-btn]");
@@ -12473,23 +12546,59 @@
     const modelStr = modelEffort ? `${modelMain} · ${modelEffort}` : modelMain;
     return { model, effort, own, modelMain, modelEffort, modelStr };
   }
+  const MODEL_INFO_TTL_MS = 10 * 60 * 1000;
   const modelInfo = {};
   const modelInfoResolved = {};
-  async function modelsFor(kind, machine) {
-    const key = kind + "@" + (machine || "");
+  const modelInfoAt = {};
+  function emptyModelInfo(kind) {
+    const k = normModelKind(kind);
+    return {
+      models: [],
+      efforts: k === "agy" || k === "cursor" ? []
+        : k === "pi" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        : k === "omp" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
+        : ["low", "medium", "high", "xhigh", "max"],
+    };
+  }
+  function hasModelCatalog(info) {
+    return !!(info && Array.isArray(info.models) && info.models.length > 0);
+  }
+  async function modelsFor(kind, machine, opts = {}) {
+    const normKind = normModelKind(kind);
+    const key = normKind + "@" + (machine || "");
+    const force = !!opts?.refresh;
+    const stale = modelInfoAt[key] && (Date.now() - modelInfoAt[key] > MODEL_INFO_TTL_MS);
+    if (force || stale) {
+      delete modelInfo[key];
+      delete modelInfoAt[key];
+    }
     if (!modelInfo[key]) {
-      const q = new URLSearchParams({ kind });
+      const q = new URLSearchParams({ kind: normKind });
       if (machine) q.set("machine", machine);
-      modelInfo[key] = api("/api/models?" + q).catch(() => ({
-        models: [],
-        efforts: kind === "agy" || kind === "antigravity" || kind === "cursor" || kind === "cursor-agent" ? []
-          : kind === "pi" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-          : kind === "omp" || kind === "oh-my-pi" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
-          : ["low", "medium", "high", "xhigh", "max"],
-      })).then((info) => {
-        modelInfoResolved[key] = info;
-        return info;
+      if (force) q.set("refresh", "1");
+      let failed = false;
+      const req = api("/api/models?" + q).catch(() => {
+        failed = true;
+        return emptyModelInfo(normKind);
+      }).then((info) => {
+        const normalized = info && typeof info === "object" ? info : emptyModelInfo(normKind);
+        if (!failed && hasModelCatalog(normalized)) {
+          modelInfoResolved[key] = normalized;
+          modelInfoAt[key] = Date.now();
+        } else {
+          // Never permanently cache a transient fetch failure or empty catalog:
+          // clear the in-flight entry so subsequent opens can retry, while
+          // preserving any previously resolved non-empty catalog on network error.
+          if (modelInfo[key] === req) delete modelInfo[key];
+          if (!hasModelCatalog(modelInfoResolved[key])) {
+            delete modelInfoResolved[key];
+          } else if (failed) {
+            return modelInfoResolved[key];
+          }
+        }
+        return normalized;
       });
+      modelInfo[key] = req;
     }
     return modelInfo[key];
   }
@@ -20770,7 +20879,7 @@
     const machine = who === "worker" && form.worker_machine ? form.worker_machine.value : "";
     const seq = (modelSel._seq = (modelSel._seq || 0) + 1);
     const want = modelSel.dataset.value ?? modelSel.value;
-    const key = kindSel.value + "@" + (machine || "");
+    const key = normModelKind(kindSel.value) + "@" + (machine || "");
     const cachedInfo = modelInfoResolved[key];
     let info = cachedInfo;
     if (!info) {

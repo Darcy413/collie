@@ -12241,6 +12241,40 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   transition: opacity .12s ease;
 }
 .chp-pop .model-opt[aria-checked="true"] .model-check { opacity: 1; }
+.chp-pop .model-list-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 4px 8px 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fg-3);
+  flex: none;
+}
+.chp-pop .model-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg-2);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+.chp-pop .model-retry-btn:hover { background: var(--bg-2); border-color: var(--fg-3); color: var(--fg); }
+.chp-pop .model-retry-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
+  outline-offset: 2px;
+}
 
 /* ── Context meter + handover action ────────────────────────────────── */
 .chp-pop .ctx-box { padding: 2px 6px 4px; }
