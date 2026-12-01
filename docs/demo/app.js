@@ -5681,7 +5681,10 @@
     const cls = extraCls ? `src-badge ${extraCls}` : "src-badge";
     const ico = `<svg class="src-badge-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><path d="M5.1 10.9a4.1 4.1 0 0 1 0-5.8M10.9 5.1a4.1 4.1 0 0 1 0 5.8"/></svg>`;
     if (safeHref) {
-      return `<a class="${cls} is-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer"${e.source_handoff ? ` data-source-handoff="1"` : ""} title="${esc(tx("collie.sourceOpenTitle", "{label} — 打开原消息", { label }))}" aria-label="${esc(tx("collie.sourceOpenAria", "{label} · 打开原消息", { label }))}">${ico}<span class="src-badge-lbl">${esc(label)}</span>${srcExtIconHtml("src-badge-ext")}</a>`;
+      const linkAttrs = e.source_handoff && isIOSWebKit()
+        ? `rel="noreferrer" data-source-handoff="1"`
+        : `target="_blank" rel="noopener noreferrer"${e.source_handoff ? ` data-source-handoff="1"` : ""}`;
+      return `<a class="${cls} is-link" href="${esc(safeHref)}" ${linkAttrs} title="${esc(tx("collie.sourceOpenTitle", "{label} — 打开原消息", { label }))}" aria-label="${esc(tx("collie.sourceOpenAria", "{label} · 打开原消息", { label }))}">${ico}<span class="src-badge-lbl">${esc(label)}</span>${srcExtIconHtml("src-badge-ext")}</a>`;
     }
     return `<span class="${cls}" title="${esc(label)}">${ico}<span class="src-badge-lbl">${esc(label)}</span></span>`;
   }
@@ -5706,6 +5709,229 @@
     const aria = target.label ? tx("collie.copyAndOpenTargetAria", "复制并跳转 · {label}", { label: target.label }) : lbl;
     const copyIco = `<svg class="co-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
     return `<button type="button" class="${variant === "drawer" ? "td-act td-copy-open" : "copy-open-btn"}" data-copy-open="${esc(entryId)}" data-source-url="${esc(safeHref)}"${target.handoff ? ` data-source-handoff="1"` : ""} title="${esc(title)}" aria-label="${esc(aria)}">${copyIco}<span class="co-lbl">${esc(lbl)}</span>${srcExtIconHtml("co-ext")}</button>`;
+  }
+  // Convert Markdown reply text into clean plain text suitable for pasting
+  // directly into external chat apps (copy-and-open channel only; regular copy
+  // keeps raw Markdown intact). Hoisted function declaration for zero TDZ.
+  function markdownToChatPlainText(raw) {
+    const src = String(raw ?? "").replace(/\r\n?/g, "\n");
+    if (!src.trim()) return "";
+
+    function cleanInline(text, sharedSlots = null) {
+      let s = String(text || "");
+      const slots = sharedSlots || [];
+      const isRoot = !sharedSlots;
+      const hold = (val) => {
+        const id = slots.length;
+        slots.push(val);
+        return `\uE000${id}\uE001`;
+      };
+
+      // 1) Strip & protect inline code spans (`code` or ``code with ` tick``)
+      //    so underscores/asterisks inside code stay intact while backticks vanish.
+      s = s.replace(/(`+)([^\n`][\s\S]*?)\1/g, (_m, _ticks, inner) => {
+        let body = inner;
+        if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && /[^ ]/.test(body)) {
+          body = body.slice(1, -1);
+        }
+        return hold(body);
+      });
+
+      // 2) Convert Markdown images ![alt](url) and links [label](url) to
+      //    "label (url)" (deduplicating [url](url) -> url), handling balanced parens.
+      function replaceLinks(str) {
+        let out = "";
+        for (let i = 0; i < str.length; ) {
+          const isImg = str[i] === "!" && str[i + 1] === "[";
+          if (isImg || str[i] === "[") {
+            const labelStart = isImg ? i + 2 : i + 1;
+            let j = labelStart, brDepth = 1;
+            while (j < str.length && brDepth > 0) {
+              if (str[j] === "\\") { j += 2; continue; }
+              if (str[j] === "[") brDepth++;
+              else if (str[j] === "]") brDepth--;
+              if (brDepth > 0) j++;
+            }
+            if (brDepth === 0 && str[j + 1] === "(") {
+              const rawLabel = str.slice(labelStart, j);
+              let k = j + 2, pDepth = 1;
+              while (k < str.length && pDepth > 0) {
+                if (str[k] === "\\") { k += 2; continue; }
+                if (str[k] === "\n") break;
+                if (str[k] === "(") pDepth++;
+                else if (str[k] === ")") pDepth--;
+                if (pDepth > 0) k++;
+              }
+              if (pDepth === 0) {
+                const dest = str.slice(j + 2, k).trim();
+                const destMatch = dest.match(/^<([^>\n]+)>/) || dest.match(/^(\S+)/);
+                const url = destMatch ? destMatch[1] : dest;
+                if (url) {
+                  const rawLblTrim = rawLabel.trim();
+                  if (!rawLblTrim || rawLblTrim === url) {
+                    out += hold(url);
+                  } else {
+                    const cleanLbl = cleanInline(rawLabel, slots).trim();
+                    if (!cleanLbl || cleanLbl === url) out += hold(url);
+                    else out += `${cleanLbl} (${hold(url)})`;
+                  }
+                  i = k + 1;
+                  continue;
+                }
+              }
+            }
+          }
+          out += str[i++];
+        }
+        return out;
+      }
+      s = replaceLinks(s);
+
+      // 3) Unwrap Markdown autolinks (<https://...>) and protect bare URLs from emphasis rules.
+      s = s.replace(/<(https?:\/\/[^\s<>]+)>/g, (_m, u) => hold(u));
+      s = s.replace(/https?:\/\/[^\x00-\x20<>()\uE000\uE001\x7f-\uffff]+/g, (u) => hold(u));
+
+      // 4) Unescape backslash-escaped Markdown punctuation as literal characters.
+      s = s.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_m, ch) => hold(ch));
+
+      // 5) Strip light inline HTML (<br>, <details>, <summary>, <strong>, etc.)
+      //    without disturbing <placeholders> or comparisons like a < b.
+      s = s.replace(/<br\s*\/?>/gi, "\n");
+      s = s.replace(/<\/?(?:details|summary|strong|em|b|i|code|del|s)(?:\s[^>]*)?>/gi, "");
+
+      // 6) Strip bold / italic / strikethrough markers cleanly.
+      for (let pass = 0; pass < 3; pass++) {
+        const prev = s;
+        s = s.replace(/\*\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*\*/g, "$1");
+        s = s.replace(/(^|[^\w])___([^\s_](?:[^_\n]*?[^\s_])?)___(?=$|[^\w])/g, "$1$2");
+        s = s.replace(/\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/g, "$1");
+        s = s.replace(/(^|[^\w])__([^\s_](?:[^_\n]*?[^\s_])?)__(?=$|[^\w])/g, "$1$2");
+        s = s.replace(/~~([^\s~](?:[^~\n]*?[^\s~])?)~~/g, "$1");
+        if (s === prev) break;
+      }
+      // Remove stray unclosed ** adjacent to whitespace/punctuation/CJK while keeping 2**10 intact.
+      s = s.replace(/(^|[^A-Za-z0-9])\*\*(?=\S)/g, "$1");
+      s = s.replace(/(?<=\S)\*\*(?=$|[^A-Za-z0-9])/g, "");
+      // Single * italic: preserve spacing/math like "2 * 3" and "2*3*4".
+      for (let pass = 0; pass < 2; pass++) {
+        const prev = s;
+        s = s.replace(/(?<![\d*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\d*])/g, "$1");
+        if (s === prev) break;
+      }
+      // Single _ italic: strict non-word boundaries so snake_case_identifiers stay intact.
+      for (let pass = 0; pass < 2; pass++) {
+        const prev = s;
+        s = s.replace(/(^|[^\w])_([^\s_](?:[^_\n]*?[^\s_])?)_(?=$|[^\w])/g, "$1$2");
+        if (s === prev) break;
+      }
+
+      if (isRoot) {
+        for (let pass = 0; pass < 4 && s.includes("\uE000"); pass++) {
+          s = s.replace(/\uE000(\d+)\uE001/g, (_m, idx) => slots[Number(idx)] ?? "");
+        }
+      }
+      return s;
+    }
+
+    const lines = src.split("\n");
+    const out = [];
+    const isTableSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+    const parseTableRow = (line) => {
+      const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+      return trimmed.split(/(?<!\\)\|/).map((c) => cleanInline(c.replace(/\\\|/g, "|")).trim());
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+
+      // Fenced code blocks (``` or ~~~): strip fence lines, preserve inner lines verbatim.
+      const fm = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (fm && !(fm[1][0] === "`" && fm[2].includes("`"))) {
+        const fenceCh = fm[1][0];
+        const fenceLen = fm[1].length;
+        const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
+        let j = i + 1;
+        while (j < lines.length && !closeRe.test(lines[j])) {
+          out.push(lines[j].replace(/[ \t]+$/, ""));
+          j++;
+        }
+        i = j;
+        continue;
+      }
+
+      // Standalone horizontal rules / thematic breaks (---, ***, ___, - - -, ===).
+      if (/^\s*(?:[-*_](?:\s*[-*_]){2,}|={3,})\s*$/.test(line)) {
+        out.push("");
+        continue;
+      }
+
+      // Markdown tables (header + separator + body rows).
+      if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const headerCells = parseTableRow(line);
+        if (headerCells.some(Boolean)) out.push(headerCells.join(" | "));
+        i += 2;
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+          if (!isTableSep(lines[i])) {
+            const rowCells = parseTableRow(lines[i]);
+            if (rowCells.some(Boolean)) out.push(rowCells.join(" | "));
+          }
+          i++;
+        }
+        i--;
+        continue;
+      }
+
+      // Blockquotes and callout tags (> [!NOTE], > quote).
+      let work = line;
+      if (/^\s*>/.test(work)) {
+        work = work.replace(/^\s*(?:>[ \t]?)+/, "");
+        if (/^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.test(work)) continue;
+        work = work.replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "");
+      }
+
+      // Wrapper-only <details> / <summary> lines.
+      if (/^\s*<\/?(?:details|summary)(?:\s[^>]*)?>\s*$/i.test(work)) continue;
+      work = work.replace(/^\s*<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>\s*$/i, "$1");
+
+      // ATX headings (# Title ###) -> clean text.
+      const hm = work.match(/^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
+      if (hm) {
+        out.push(cleanInline(hm[1]).replace(/[ \t]+$/, ""));
+        continue;
+      }
+
+      // Task list items (- [x] / - [ ]) -> ✓ / • with preserved indent.
+      const tm = work.match(/^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/);
+      if (tm) {
+        const ind = tm[1].replace(/\t/g, "  ");
+        const mark = tm[2].toLowerCase() === "x" ? "✓ " : "• ";
+        out.push(ind + mark + cleanInline(tm[3]).replace(/[ \t]+$/, ""));
+        continue;
+      }
+
+      // Unordered list items (- / * / +) -> • with preserved indent.
+      const um = work.match(/^([ \t]*)[-*+][ \t]+(.*)$/);
+      if (um) {
+        const ind = um[1].replace(/\t/g, "  ");
+        out.push(ind + "• " + cleanInline(um[2]).replace(/[ \t]+$/, ""));
+        continue;
+      }
+
+      // Ordered list items (1. ...) -> preserve numbering, clean inline text.
+      const om = work.match(/^([ \t]*\d+[.)])[ \t]+(.*)$/);
+      if (om) {
+        const ind = om[1].replace(/\t/g, "  ");
+        out.push(ind + " " + cleanInline(om[2]).replace(/[ \t]+$/, ""));
+        continue;
+      }
+
+      out.push(cleanInline(work).replace(/[ \t]+$/, ""));
+    }
+
+    return out
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
   }
   const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
   const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked", "retrying"].includes(workerStatus(w));
@@ -9064,7 +9290,8 @@
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevCont = !!el.classList?.contains("cont");
-    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}`;
+    const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
+    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -9091,7 +9318,7 @@
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
-    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont;
+    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl;
     const curPin = msgEl.querySelector?.(":scope > .pin-ind") || msgEl.querySelector?.(".pin-ind");
     if (item.pinned && !curPin) {
       const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
@@ -11130,7 +11357,7 @@
                 const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${copyOpenTarget ? " has-copy-open" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -27202,9 +27429,9 @@
   const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${pinned}" title="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}" aria-label="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}">${ICON_PIN}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
   const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null) => e.id ? `<div class="msg-acts">
+      ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       ${clapActBtn(e.id, claps)}
       <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
-      ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
       ${focusActBtn(e.id, focusRoot)}
       ${pinActBtn(e.id, pinned)}
@@ -27423,7 +27650,8 @@
       const resolved = entry ? resolveEntrySourceTarget(entry, byId) : null;
       const safeHref = resolved?.url || parseSafeSourceUrl(coBtn.dataset.sourceUrl);
       if (!safeHref) return;
-      const plain = entry ? String(entry.text || "").trim() : "";
+      const rawText = entry ? String(entry.text || "").trim() : "";
+      const plain = rawText ? (markdownToChatPlainText(rawText) || rawText) : "";
       const copyRes = plain ? copyTextForGesture(plain) : { syncOk: false, promise: Promise.resolve(false) };
       const openOpts = { handoff: resolved ? !!resolved.handoff : coBtn.dataset.sourceHandoff === "1", preferPopup: !isStandaloneMode(), preserveClipboard: true, fromButton: true };
       openSafeExternalUrl(safeHref, openOpts);
@@ -29059,13 +29287,19 @@
   function isIOSWebKit() {
     try {
       const ua = navigator.userAgent || "";
-      return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
+      return /iPad|iPhone|iPod/.test(ua) || ((/Macintosh|MacIntel/i.test(ua) || navigator.platform === "MacIntel") && (navigator.maxTouchPoints || 0) > 1);
     } catch { return false; }
   }
-  function openViaGestureAnchor(href) {
+  function openViaGestureAnchor(href, opts = null) {
     const host = document.body || document.documentElement;
     if (!host) return false;
-    const a = Object.assign(document.createElement("a"), { href, target: "_blank", rel: "noopener noreferrer" });
+    const sameWindow = !!opts?.sameWindow;
+    const a = Object.assign(
+      document.createElement("a"),
+      sameWindow
+        ? { href, target: "_self", rel: "noreferrer" }
+        : { href, target: "_blank", rel: "noopener noreferrer" },
+    );
     a.style.display = "none";
     host.appendChild(a);
     try { a.click(); return true; } catch { return false; } finally { a.remove(); }
@@ -29118,7 +29352,11 @@
   function openHandoffExternalUrl(rawUrl, opts = null) {
     const parsed = parseSafeExternalUrl(rawUrl);
     if (!parsed) return false;
-    if (isIOSWebKit()) return openViaGestureAnchor(parsed.href);
+    // On iOS/iPadOS Safari & Standalone PWA, target="_blank" allocates a new
+    // blank tab or SFSafariViewController sheet before Universal Link handoff
+    // and leaves it stuck open on return. Same-window anchor dispatch triggers
+    // Universal Link interception in-flight while keeping Collie intact.
+    if (isIOSWebKit()) return openViaGestureAnchor(parsed.href, { sameWindow: true });
     closePendingHandoff({ close: true });
     let win = null;
     const preferPopup = typeof opts?.preferPopup === "boolean" ? opts.preferPopup : !isStandaloneMode();
@@ -29171,7 +29409,10 @@
       const rawHref = (a.getAttribute?.("href") || "").trim();
       const parsed = parseSafeExternalUrl(rawHref);
       if (!parsed) return;
-      if (isIOSWebKit()) return;
+      if (isIOSWebKit()) {
+        if (a.getAttribute?.("target") === "_blank") a.removeAttribute?.("target");
+        return;
+      }
       e.preventDefault();
       openHandoffExternalUrl(parsed.href, { preferPopup: !isStandaloneMode() });
       return;

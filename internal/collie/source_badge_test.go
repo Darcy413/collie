@@ -423,6 +423,76 @@ func TestSourceBadgeAPISSEHistorySearch(t *testing.T) {
 		!sr.Results[0].SourceHandoff {
 		t.Fatalf("search hit mismatch: %+v", sr)
 	}
+
+	// Verify router trigger surfaces source_label via `· via <label>` in formatDeliverPrompt and `via:` in Show,
+	// while plain messages without source_label omit `via`.
+	sp.mu.Lock()
+	var trigWithSrc, trigPlain *Trigger
+	for _, tr := range sp.st.Triggers {
+		if tr.Ref == say1.Entry {
+			trigWithSrc = tr
+		} else if tr.Ref == snap.Entries[2].ID {
+			trigPlain = tr
+		}
+	}
+	sp.mu.Unlock()
+	if trigWithSrc == nil || trigWithSrc.SourceLabel != "Bridge · #ops" {
+		t.Fatalf("expected trigger for say1 to carry SourceLabel, got %+v", trigWithSrc)
+	}
+	promptWithSrc := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trigWithSrc})
+	if !strings.Contains(promptWithSrc, " · from you · via Bridge · #ops · ") {
+		t.Fatalf("formatDeliverPrompt missing via source_label header:\n%s", promptWithSrc)
+	}
+	shown, ok := sp.Show(trigWithSrc.ID)
+	if !ok || !strings.Contains(shown, "via: Bridge · #ops\n") {
+		t.Fatalf("Show(%s) missing via line (ok=%v):\n%s", trigWithSrc.ID, ok, shown)
+	}
+	if trigPlain == nil || trigPlain.SourceLabel != "" {
+		t.Fatalf("plain trigger unexpectedly carried SourceLabel: %+v", trigPlain)
+	}
+	promptPlain := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trigPlain})
+	if strings.Contains(promptPlain, " · via ") {
+		t.Fatalf("plain trigger should omit via header:\n%s", promptPlain)
+	}
+}
+
+func TestEmitHumanSourceLabelInTriggerAndRouterDoc(t *testing.T) {
+	t.Parallel()
+	sp, _, _ := newPendingTestEnv(t)
+
+	// 1) Default ROUTER.md includes concise positive external-chat ready-to-paste convention.
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatalf("writeRouterFiles: %v", err)
+	}
+	if !strings.Contains(routerDoc, "When a message arrives from an external chat (`via …`) asking for text to send back there, reply directly with the ready-to-paste text itself.") {
+		t.Fatalf("routerDoc missing concise positive external-chat drafting convention")
+	}
+
+	// 2) Integration EmitHuman propagates sanitized SourceLabel into Trigger + router prompt header.
+	mgr := newIntegrationManager(sp, sp.db, nil)
+	sink := &managerSink{mgr: mgr, kind: "bridge"}
+	if err := sink.EmitHuman(context.Background(), HumanEvent{
+		From:          "alice",
+		Text:          "Summarize the rollout status for the ops room.",
+		SourceLabel:   "  Chat\t·\n#ops-room  ",
+		SourceURL:     "https://chat.example.com/r/ops/1",
+		SourceHandoff: true,
+	}); err != nil {
+		t.Fatalf("EmitHuman: %v", err)
+	}
+	sp.mu.Lock()
+	var lastTrig *Trigger
+	if len(sp.st.Triggers) > 0 {
+		lastTrig = sp.st.Triggers[len(sp.st.Triggers)-1]
+	}
+	sp.mu.Unlock()
+	if lastTrig == nil || lastTrig.SourceLabel != "Chat · #ops-room" {
+		t.Fatalf("EmitHuman trigger SourceLabel = %+v", lastTrig)
+	}
+	prompt := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{lastTrig})
+	if !strings.Contains(prompt, " · from alice · via Chat · #ops-room · ") {
+		t.Fatalf("EmitHuman router prompt missing via label:\n%s", prompt)
+	}
 }
 
 func TestParseSayAndReplySourceFlags(t *testing.T) {
@@ -485,15 +555,17 @@ const vm = require("vm");
 const assert = require("assert");
 
 const appSrc = fs.readFileSync("web/app.js", "utf8");
+const cssSrc = fs.readFileSync("web/app.css", "utf8");
 const cacheSrc = fs.readFileSync("web/cache.js", "utf8");
 
-// 1) Zero TDZ: core source-badge & handoff helpers must be hoisted function declarations.
+// 1) Zero TDZ: core source-badge, markdown cleaner & handoff helpers must be hoisted function declarations.
 for (const fn of [
   "cleanSourceBadgeLabel",
   "parseSafeSourceUrl",
   "renderSourceBadgeHtml",
   "resolveEntrySourceTarget",
   "renderCopyOpenBtnHtml",
+  "markdownToChatPlainText",
   "copyTextForGesture",
   "isIOSWebKit",
   "openViaGestureAnchor",
@@ -554,6 +626,7 @@ const helpersCode = [
   extractFn(appSrc, "renderSourceBadgeHtml"),
   extractFn(appSrc, "resolveEntrySourceTarget"),
   extractFn(appSrc, "renderCopyOpenBtnHtml"),
+  extractFn(appSrc, "markdownToChatPlainText"),
   extractFn(appSrc, "parseSafeExternalUrl"),
   extractFn(appSrc, "openViaGestureAnchor"),
   extractFn(appSrc, "closePendingHandoff"),
@@ -561,7 +634,7 @@ const helpersCode = [
   extractFn(appSrc, "notifyExtLinkBlocked"),
   extractFn(appSrc, "openHandoffExternalUrl"),
   extractFn(appSrc, "openSafeExternalUrl"),
-  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, renderCopyOpenBtnHtml, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
+  "module.exports = { cleanSourceBadgeLabel, parseSafeSourceUrl, renderSourceBadgeHtml, resolveEntrySourceTarget, renderCopyOpenBtnHtml, markdownToChatPlainText, openSafeExternalUrl, openHandoffExternalUrl, openedCalls, fakeListeners, timers, setEnv(o) { if ('standalone' in o) _isStandalone = o.standalone; if ('ios' in o) _isIOS = o.ios; if ('hidden' in o) _docHidden = o.hidden; if ('vis' in o) _docVis = o.vis; if ('focused' in o) _docFocused = o.focused; } };",
 ].join("\n");
 
 const sandbox = { module: { exports: {} }, URL, Date, Math, Number, String, Array, Map, Set, Promise, Object, RegExp };
@@ -629,13 +702,88 @@ assert.strictEqual(pwaWin.closed, false);
 for (const fn of [...H.fakeListeners.visibilitychange]) fn();
 assert.strictEqual(pwaWin.closed, true, "PWA return visibilitychange must immediately close handoff stub");
 
-// iOS Safari / iOS PWA uses native gesture anchor (no window.open SFSafariViewController trap).
+// iOS/iPadOS Safari & Standalone PWA: handoff Universal Link uses same-window anchor (target=_self, NO _blank)
+// to avoid spawning an orphaned blank tab or stuck SFSafariViewController sheet on return.
+for (const standalone of [false, true]) {
+  H.setEnv({ standalone, ios: true });
+  const beforeCount = H.openedCalls.length;
+  H.openSafeExternalUrl("https://chat.example.com/universal/3", { handoff: true });
+  assert.strictEqual(H.openedCalls.length, beforeCount + 1);
+  assert.strictEqual(H.openedCalls.at(-1).anchorHref, "https://chat.example.com/universal/3");
+  assert.strictEqual(H.openedCalls.at(-1).target, "_self", "iOS handoff must use same-window _self (standalone=" + standalone + ")");
+  assert.strictEqual(H.openedCalls.at(-1).rel, "noreferrer");
+}
+// iOS source badge with source_handoff omits target="_blank" while non-handoff keeps target="_blank".
 H.setEnv({ standalone: true, ios: true });
-const beforeCount = H.openedCalls.length;
-H.openSafeExternalUrl("https://chat.example.com/universal/3", { handoff: true });
-assert.strictEqual(H.openedCalls.length, beforeCount + 1);
-assert.strictEqual(H.openedCalls.at(-1).anchorHref, "https://chat.example.com/universal/3");
+const iosHandoffBadge = H.renderSourceBadgeHtml({ source_label: "Bridge · #ops", source_url: "https://chat.example.com/u/1", source_handoff: true });
+assert.ok(!iosHandoffBadge.includes('target="_blank"'), "iOS handoff badge must omit target=_blank");
+assert.ok(iosHandoffBadge.includes('rel="noreferrer"'), "iOS handoff badge keeps rel=noreferrer");
+const iosNormalBadge = H.renderSourceBadgeHtml({ source_label: "Docs · Guide", source_url: "https://docs.example.com/a", source_handoff: false });
+assert.ok(iosNormalBadge.includes('target="_blank" rel="noopener noreferrer"'), "iOS non-handoff badge keeps target=_blank");
+// Non-handoff web link from button in iOS standalone PWA still opens externally with _blank.
+H.openSafeExternalUrl("https://docs.example.com/normal", { handoff: false, fromButton: true });
+assert.strictEqual(H.openedCalls.at(-1).target, "_blank");
 assert.strictEqual(H.openedCalls.at(-1).rel, "noopener noreferrer");
+H.setEnv({ standalone: false, ios: false });
+
+// 4b) Copy-and-open Markdown-to-chat plain text cleaner (and regular copy stays raw Markdown).
+const BT = String.fromCharCode(96);
+const FENCE = BT + BT + BT;
+const sampleMd = [
+  "---",
+  "### **发布结论** ###",
+  "",
+  "",
+  "1. **模型与配置已锁定**：全面使用 **" + BT + "lite-v2" + BT + "（关闭思考）+ 1,800 字截断**。",
+  "  - 效果：盲测准确率 **100%**，误判率 *0%*，详见 [**评测文档** (" + BT + "v2" + BT + ")](https://docs.example.com/eval_report_(v2)).",
+  "  - 成本：仅为 " + BT + "pro-60b" + BT + " 的 **1/9——跑 5,500 万约 **3 万**（全量约 **6 万**），耗时 ~1.5 天。",
+  "  - [x] 已完成 " + BT + "dwd_catalog_df" + BT + " 验收，表达式 2**10 与 2 * 3 * 4 和 snake_case_key 保持原样。",
+  "  - [ ] 待确认 __发布时间__ 与 ~~旧方案~~，见 <https://status.example.com/run_42> 与 [https://status.example.com/run_42](https://status.example.com/run_42)。",
+  "",
+  "> [!NOTE]",
+  "> 引用说明：保留转义 \\*星号\\* 与下方代码块。",
+  "",
+  "| 维度 | 结果 |",
+  "| --- | :---: |",
+  "| **延迟** | " + BT + "24ms" + BT + " |",
+  "",
+  FENCE + "python",
+  "# keep_code_verbatim",
+  "val = a * b + foo_bar",
+  FENCE,
+  "---",
+].join("\n");
+const cleanedChat = H.markdownToChatPlainText(sampleMd);
+assert.ok(!cleanedChat.replace("2**10", "").includes("**"), "must strip all bold markers (including malformed nested **):\n" + cleanedChat);
+assert.ok(!cleanedChat.includes("__"), "must strip __ bold markers:\n" + cleanedChat);
+assert.ok(!cleanedChat.includes("~~"), "must strip ~~ strikethrough:\n" + cleanedChat);
+assert.ok(!cleanedChat.includes(BT), "must strip inline & fenced backticks:\n" + cleanedChat);
+assert.ok(!/^###/m.test(cleanedChat), "must strip heading # prefixes:\n" + cleanedChat);
+assert.ok(!/^---$/m.test(cleanedChat), "must strip horizontal rules:\n" + cleanedChat);
+assert.ok(!cleanedChat.includes("\n\n\n"), "must collapse excess blank lines:\n" + cleanedChat);
+assert.ok(!cleanedChat.includes("[!NOTE]"), "must strip callout tag:\n" + cleanedChat);
+assert.ok(cleanedChat.includes("发布结论"), "keeps heading text");
+assert.ok(cleanedChat.includes("1. 模型与配置已锁定：全面使用 lite-v2（关闭思考）+ 1,800 字截断。"), "strips nested code inside bold cleanly");
+assert.ok(cleanedChat.includes("  • 效果：盲测准确率 100%，误判率 0%，详见 评测文档 (v2) (https://docs.example.com/eval_report_(v2))."), "converts bullets & markdown links with balanced parens");
+assert.ok(cleanedChat.includes("  • 成本：仅为 pro-60b 的 1/9——跑 5,500 万约 3 万（全量约 6 万），耗时 ~1.5 天。"), "handles malformed nested bold cleanly");
+assert.ok(cleanedChat.includes("  ✓ 已完成 dwd_catalog_df 验收，表达式 2**10 与 2 * 3 * 4 和 snake_case_key 保持原样。"), "preserves snake_case and math expressions");
+assert.ok(cleanedChat.includes("  • 待确认 发布时间 与 旧方案，见 https://status.example.com/run_42 与 https://status.example.com/run_42。"), "preserves URL underscores and deduplicates [url](url)");
+assert.ok(cleanedChat.includes("引用说明：保留转义 *星号* 与下方代码块。"), "unescapes escaped asterisks without stripping them");
+assert.ok(cleanedChat.includes("维度 | 结果\n延迟 | 24ms"), "flattens markdown tables cleanly");
+assert.ok(cleanedChat.includes("# keep_code_verbatim\nval = a * b + foo_bar"), "preserves fenced code block body verbatim");
+assert.strictEqual(H.markdownToChatPlainText("这是 _italic_ 和 2*3*4 与 my_var_name"), "这是 italic 和 2*3*4 与 my_var_name");
+
+// Regular [data-copy] must remain raw Markdown (e.text), while [data-copy-open] uses markdownToChatPlainText.
+assert.ok(appSrc.includes("const plain = rawText ? (markdownToChatPlainText(rawText) || rawText) : \"\";"), "copy-open must clean markdown via markdownToChatPlainText");
+assert.ok(appSrc.includes("if (e) toast(await copyText(e.text) ? tx(\"common.copied\""), "regular copy button must keep raw e.text untouched");
+
+// 4c) Persistent .has-copy-open visibility & CSS contract (desktop + touch + coexists with .has-claps).
+assert.ok(appSrc.includes('${copyOpenTarget ? " has-copy-open" : ""}'), "initial Collie render must attach has-copy-open class");
+assert.ok(appSrc.includes('${item.copyOpenUrl ? " has-copy-open" : ""}'), "in-place promotion must maintain has-copy-open class");
+assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts"), "CSS must persistently show .msg-acts for has-copy-open");
+assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts > .copy-open-btn"), "CSS must keep copy-open-btn visible while sibling actions stay hidden at rest");
+assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg:not(.show-time) .msg-acts > .copy-open-btn"), "touch @media (hover: none) must keep copy-open-btn persistently visible");
+assert.ok(!/\.msg-acts\s*\{[^}]*transition:\s*opacity/.test(cssSrc), ".msg-acts itself must not animate opacity transition");
 
 // 5) Snapshot cache preserves valid source metadata and drops unsafe URLs.
 const cacheCtx = { window: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { origin: "https://collie.example.com" }, TextEncoder };

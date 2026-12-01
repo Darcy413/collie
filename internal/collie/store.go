@@ -17,18 +17,19 @@ import (
 // restarted at any time without losing what the system knows (state).
 
 type Trigger struct {
-	ID      string    `json:"id"`
-	Source  string    `json:"source"` // chat | timer | worker | webhook:<name> | system
-	Thread  string    `json:"thread"`
-	From    string    `json:"from,omitempty"`
-	Text    string    `json:"text"`
-	At      time.Time `json:"at"`
-	Action  string    `json:"action"` // respond | candidate | ignore (fast-path decision)
-	Status  string    `json:"status"` // queued | delivered | ignored
-	Targets []string  `json:"targets,omitempty"`
-	Key     string    `json:"key,omitempty"`   // idempotency key
-	Ref     string    `json:"ref,omitempty"`   // related object id (worker, timer…)
-	Entry   string    `json:"entry,omitempty"` // main-chat timeline entry created for this trigger, if any
+	ID          string    `json:"id"`
+	Source      string    `json:"source"` // chat | timer | worker | webhook:<name> | system
+	Thread      string    `json:"thread"`
+	From        string    `json:"from,omitempty"`
+	SourceLabel string    `json:"source_label,omitempty"` // optional external origin label (e.g. "Bridge · #ops")
+	Text        string    `json:"text"`
+	At          time.Time `json:"at"`
+	Action      string    `json:"action"` // respond | candidate | ignore (fast-path decision)
+	Status      string    `json:"status"` // queued | delivered | ignored
+	Targets     []string  `json:"targets,omitempty"`
+	Key         string    `json:"key,omitempty"`   // idempotency key
+	Ref         string    `json:"ref,omitempty"`   // related object id (worker, timer…)
+	Entry       string    `json:"entry,omitempty"` // main-chat timeline entry created for this trigger, if any
 }
 
 type Thread struct {

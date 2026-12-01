@@ -500,6 +500,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		text += "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
 	t := sp.ingestLocked("chat", mainThread, "you", text, "", "", entryID)
+	if t != nil && srcMeta.Label != "" {
+		t.SourceLabel = srcMeta.Label
+	}
 	sp.recordSayDedupLocked(cid, entryID, t.ID, now)
 	if cid != "" {
 		if rec, ok := sp.sayDedup[cid]; ok {

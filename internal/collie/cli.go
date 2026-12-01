@@ -1361,6 +1361,7 @@ file yourself only when it helps you route.
   absolute paths inline.
 - Pass ` + "`--re t123`" + ` when answering anything other than the human's latest message
   (an earlier question, worker result, timer); the UI hides redundant quotes.
+- When a message arrives from an external chat (` + "`via …`" + `) asking for text to send back there, reply directly with the ready-to-paste text itself.
 - Inbound messages may end with "附件：" and uploaded file paths on the chosen/default
   worker machine — pass those paths to the worker.
 - Chat natively renders rich blocks—use them naturally for status, metrics, progress,

@@ -1334,6 +1334,9 @@ func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, word
 		if t.From != "" {
 			fmt.Fprintf(&b, " · from %s", t.From)
 		}
+		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
+			fmt.Fprintf(&b, " · via %s", lbl)
+		}
 		if t.Action == "candidate" {
 			b.WriteString(" · candidate (act only if a rule or memory says so; otherwise stay silent)")
 		}
@@ -3777,6 +3780,9 @@ func (sp *Super) Show(id string) (string, bool) {
 	var b strings.Builder
 	if t := sp.st.trigger(id); t != nil {
 		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
+		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
+			fmt.Fprintf(&b, "via: %s\n", lbl)
+		}
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)
 		}

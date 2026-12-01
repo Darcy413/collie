@@ -1492,19 +1492,22 @@ html.is-idle .working-row .wk-t {
 }
 .clap-n:empty { display: none; }
 .clap-n .num-cur, .super-jump .sj-badge .num-cur { display: inline-block; }
-/* Persistently show clapped count on desktop while keeping sibling actions calm until hover/focus-visible */
-#v-collie .say.has-claps .msg-acts {
+/* Persistently show clapped count / copy-and-open on desktop while keeping sibling actions calm until hover/focus-visible */
+#v-collie .say.has-claps .msg-acts,
+#v-collie .say.has-copy-open .msg-acts {
   opacity: 1;
   pointer-events: auto;
 }
-#v-collie .say.has-claps .msg-acts > :not(.clap-btn) {
+#v-collie .say:is(.has-claps, .has-copy-open) .msg-acts > * {
   opacity: 0;
   pointer-events: none;
   transition: opacity .14s ease;
 }
-#v-collie .say.has-claps:hover .msg-acts > :not(.clap-btn),
-#v-collie .say.has-claps .msg.show-time .msg-acts > :not(.clap-btn),
-#v-collie .say.has-claps .msg-acts:has(:focus-visible) > :not(.clap-btn) {
+#v-collie .say.has-claps .msg-acts > .clap-btn,
+#v-collie .say.has-copy-open .msg-acts > .copy-open-btn,
+#v-collie .say:is(.has-claps, .has-copy-open):hover .msg-acts > *,
+#v-collie .say:is(.has-claps, .has-copy-open) .msg.show-time .msg-acts > *,
+#v-collie .say:is(.has-claps, .has-copy-open) .msg-acts:has(:focus-visible) > * {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1701,12 +1704,17 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .msg.assistant > .src-badge { display: flex; width: fit-content; max-width: min(100%, 340px); margin: 0 0 6px; }
 .td-content > .src-badge { display: flex; width: fit-content; max-width: 100%; margin: 1px 0 6px; }
 .msg-acts .copy-open-btn {
-  display: inline-flex; gap: 3.5px; width: auto; height: 26px; padding: 0 7px 0 6px;
-  color: var(--fg-2); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap;
-  touch-action: manipulation; transition: background-color .14s ease, color .14s ease, transform .12s var(--ease-out-expo);
+  position: relative; display: inline-flex; align-items: center; gap: 3.5px;
+  width: auto; height: 24px; min-block-size: 24px; padding: 0 7.5px 0 6.5px; margin: 0 2px 0 6px;
+  border: 1px solid color-mix(in oklab, var(--line) 82%, transparent); border-radius: 999px;
+  background: color-mix(in oklab, var(--bg-2) 55%, transparent); color: var(--fg-3);
+  font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap;
+  touch-action: manipulation; transition: background-color .14s ease, border-color .14s ease, color .14s ease, transform .12s var(--ease-out-expo);
 }
+#v-collie .msg-foot .msg-acts .copy-open-btn { margin-left: 0; }
+.msg-acts .copy-open-btn:is(:hover, :focus-visible) { background: var(--bg-2); border-color: var(--line-2); color: var(--fg); }
 .msg-acts .copy-open-btn:hover .co-ext { color: var(--fg-2); }
-.msg-acts .copy-open-btn .co-ico { width: 13.5px; height: 13.5px; flex: none; }
+.msg-acts .copy-open-btn .co-ico { width: 13px; height: 13px; flex: none; }
 .td-copy-open { gap: 3px; color: var(--fg-2); font-weight: 500; white-space: nowrap; }
 .td-copy-open .co-ico { width: 12.5px; height: 12.5px; flex: none; }
 .td-copy-open .co-ext { width: 10.5px; height: 10.5px; }
@@ -1716,10 +1724,11 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   #v-collie .msg.assistant > .src-badge { max-width: 100%; }
   .td-copy-open .co-lbl { display: none; }
 }
-@media (max-width: 480px) { .msg-acts .copy-open-btn { padding: 0 6px 0 5.5px; font-size: 11px; } }
+@media (max-width: 480px) { .msg-acts .copy-open-btn { padding: 0 7px 0 6px; font-size: 11px; } }
 @media (pointer: coarse) {
   a.src-badge.is-link { min-block-size: 28px; padding: 3px 10px 3px 8px; }
-  .msg-acts .copy-open-btn { height: 32px; padding: 0 8px 0 7px; }
+  .msg-acts .copy-open-btn { height: 26px; min-block-size: 26px; padding: 0 8.5px 0 7.5px; }
+  .msg-acts .copy-open-btn::after { content: ""; position: absolute; inset: -9px 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   :is(.src-badge.is-link, .src-badge-ico, .src-badge-ext, .copy-open-btn, .co-ext) { transition: none; }
@@ -1736,11 +1745,15 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .msg-acts, #v-collie .mine .msg-acts { display: none; margin-bottom: 0; }
   #v-collie .msg.show-time .msg-acts, #v-collie .mine .msg.show-time + .msg-acts,
   #v-collie .msg.show-time .msg-foot .msg-acts, #v-collie .mine .msg.show-time + .msg-foot .msg-acts { display: flex; opacity: 1; pointer-events: auto; }
-  #v-collie .say.has-claps .msg-acts { display: flex; opacity: 1; pointer-events: auto; margin-top: 2px; margin-bottom: 0; }
-  #v-collie .say.has-claps .msg:not(.show-time) .msg-acts > :not(.clap-btn) { display: none; }
-  #v-collie .say.has-claps .msg.show-time .msg-acts > :not(.clap-btn) { display: grid; opacity: 1; pointer-events: auto; }
-  #v-collie .say.has-claps .msg.show-time .msg-acts > .copy-open-btn { display: inline-flex; opacity: 1; pointer-events: auto; }
-  #v-collie .say.has-claps .msg.show-time .msg-acts > .t { display: inline; opacity: 1; pointer-events: auto; }
+  #v-collie .say.has-claps .msg-acts,
+  #v-collie .say.has-copy-open .msg-acts { display: flex; opacity: 1; pointer-events: auto; margin-top: 4px; margin-bottom: 0; }
+  #v-collie .say:is(.has-claps, .has-copy-open) .msg-foot .msg-acts { margin-top: 0; }
+  #v-collie .say:is(.has-claps, .has-copy-open) .msg:not(.show-time) .msg-acts > * { display: none; }
+  #v-collie .say.has-claps .msg:not(.show-time) .msg-acts > .clap-btn,
+  #v-collie .say.has-copy-open .msg:not(.show-time) .msg-acts > .copy-open-btn { display: inline-flex; opacity: 1; pointer-events: auto; }
+  #v-collie .say:is(.has-claps, .has-copy-open) .msg.show-time .msg-acts > * { display: grid; opacity: 1; pointer-events: auto; }
+  #v-collie .say:is(.has-claps, .has-copy-open) .msg.show-time .msg-acts > :is(.clap-btn, .copy-open-btn) { display: inline-flex; opacity: 1; pointer-events: auto; }
+  #v-collie .say:is(.has-claps, .has-copy-open) .msg.show-time .msg-acts > .t { display: inline; opacity: 1; pointer-events: auto; }
 }
 /* Quiet inline reply-chain footer: only shown on messages in a >=2 reply chain */
 #v-collie .say, #v-collie .mine { position: relative; }
