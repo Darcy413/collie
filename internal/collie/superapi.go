@@ -476,10 +476,10 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		if reTarget != nil {
 			// #t17337 Rule 1: quoted text reply settles the referenced --opt or --check card.
 			sp.resolveQuotedPendingLocked(reTarget, mainThread, body.Text, now, isInPlace)
-		} else if re == nil {
+		} else if re == nil && reRef == "" {
 			// #t17337 Rule 2: unquoted reply gently recedes ONLY an immediately
-			// preceding --opt card sent within 5 minutes (keeping buttons clickable).
-			recededID = sp.recedeAdjacentOptionLocked(mainThread, beforeIdx, now)
+			// preceding same-topic --opt card sent within 5 minutes (keeping buttons clickable).
+			recededID = sp.recedeAdjacentOptionLocked(mainThread, beforeIdx, e, now)
 		}
 		if re != nil { // which message they mean: Collie need not guess
 			if re.Who == "你" {

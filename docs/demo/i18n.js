@@ -537,6 +537,8 @@
       "collie.pin": "钉住",
       "collie.unpin": "取消钉住",
       "collie.pending": "待处理",
+      "collie.needsDecision": "待拍板",
+      "collie.todoCue": "待处理",
       "collie.markHandled": "标为已处理",
       "collie.handledBtn": "已处理",
       "collie.dismissAll": "全部略过",
@@ -677,6 +679,7 @@
       "notes.hasBranch": "含分支",
       "notes.agentBlocked": "Agent 等确认",
       "notes.pendingPrefix": "待处理，",
+      "notes.decisionPrefix": "待拍板，",
 
       "drawer.gripTitle": "拖动调整宽度",
       "drawer.widen": "拓宽抽屉",
@@ -2654,6 +2657,8 @@
       "collie.pin": "Pin",
       "collie.unpin": "Unpin",
       "collie.pending": "Pending",
+      "collie.needsDecision": "Needs decision",
+      "collie.todoCue": "To do",
       "collie.markHandled": "Mark as done",
       "collie.handledBtn": "Done",
       "collie.dismissAll": "Dismiss all",
@@ -2794,6 +2799,7 @@
       "notes.hasBranch": "branched",
       "notes.agentBlocked": "Agent needs input",
       "notes.pendingPrefix": "Pending, ",
+      "notes.decisionPrefix": "Needs decision, ",
 
       "drawer.gripTitle": "Drag to resize",
       "drawer.widen": "Widen drawer",

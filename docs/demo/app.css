@@ -3206,6 +3206,21 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 }
 .pending-label { flex: none; font-weight: 550; color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pending-sep { flex: none; color: var(--fg-3); margin: 0 -2px; }
+.pending-topic-group {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+}
+.pending-topic {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 550; color: var(--fg);
+}
+.pending-kind {
+  flex: none; white-space: nowrap;
+  font-size: 11.5px; font-weight: 500; color: var(--fg-2);
+  transition: color .14s ease;
+}
+.pending-kind.is-opt { color: var(--attn); }
+.pending-main:hover .pending-kind.is-check,
+.pending-item:hover .pending-kind.is-check { color: var(--fg); }
 .pending-sum {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: color-mix(in oklab, var(--fg) 42%, var(--fg-2));
@@ -3379,6 +3394,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 @media (forced-colors: active) {
   .pending-bar, .pending-list { border-color: ButtonBorder; }
   .pending-dot { background: Highlight; box-shadow: none; forced-color-adjust: none; }
+  .pending-kind.is-opt { color: Highlight; }
   .pending-pin-ico, .pending-both-pin { color: CanvasText; }
   .pending-main:focus-visible,
   .pending-more:focus-visible,
@@ -3399,7 +3415,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   .pending-item .pending-done { min-width: 40px; min-height: 40px; width: 40px; height: 40px; border-radius: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pending-bar, .pending-main, .pending-sum, .pending-more, .pending-chev, .pending-x, .pending-done, .pending-item { transition: none; }
+  .pending-bar, .pending-main, .pending-sum, .pending-kind, .pending-more, .pending-chev, .pending-x, .pending-done, .pending-item { transition: none; }
   .pending-list { animation: none; }
 }
 .cbox {
@@ -7816,20 +7832,44 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .th-pop-main {
   display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 7px; align-items: center;
 }
+.th-pop-main.has-cue {
+  grid-template-columns: 10px minmax(0, 1fr) auto; gap: 6px;
+}
 .th-pop-dot {
   width: 5px; height: 5px; border-radius: 50%; justify-self: center;
   background: var(--fg-2); opacity: .72;
   pointer-events: none;
 }
 .th-pop-dot.is-attn { background: var(--attn); opacity: .92; }
+.th-pop-item.is-pending-opt .th-pop-dot.is-attn {
+  width: 5.5px; height: 5.5px; opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--attn) 18%, transparent);
+}
+.th-pop-item.is-pending-check .th-pop-dot.is-attn { opacity: .82; }
 .th-pop-dot.is-idle { background: transparent; box-shadow: inset 0 0 0 1.25px var(--fg-3); opacity: .85; }
 .th-pop-title {
   min-width: 0;
   font-size: 12px; font-weight: 450; line-height: 1.42; color: var(--fg);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.th-pop-item.is-pending .th-pop-title { font-weight: 520; }
 .th-pop-item.is-inactive .th-pop-title { color: var(--fg-2); }
 .th-pop-item.active .th-pop-title { color: var(--fg); font-weight: 550; }
+.th-pop-cue {
+  flex: none; white-space: nowrap; pointer-events: none;
+  font-size: 10px; font-weight: 520; line-height: 1; letter-spacing: .01em;
+  padding: 2.5px 5px; border-radius: 4px;
+}
+.th-pop-cue.is-opt {
+  color: var(--attn);
+  background: color-mix(in oklab, var(--attn) 9%, transparent);
+  border: 1px solid color-mix(in oklab, var(--attn) 22%, transparent);
+}
+.th-pop-cue.is-check {
+  color: var(--fg-2);
+  background: color-mix(in oklab, var(--fg) 5.5%, transparent);
+  border: 1px solid var(--line);
+}
 .th-pop-preview {
   display: none;
   min-width: 0;
@@ -7882,6 +7922,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @media (forced-colors: active) {
   .th-pop-dot.is-attn, .th-head-dot, .np-tab-dot, .menu-update-dot { background: Highlight; opacity: 1; box-shadow: none; forced-color-adjust: none; }
+  .th-pop-cue { border-color: ButtonBorder; color: CanvasText; background: Canvas; }
+  .th-pop-cue.is-opt { border-color: Highlight; color: Highlight; }
   .np-slash-tab[aria-selected="true"] { text-decoration: underline; text-underline-offset: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -10167,6 +10209,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
   .notepane .th-pop-item { padding: 6px 8px; }
   .notepane .th-pop-main { align-items: start; }
   .notepane .th-pop-dot { margin-top: 7px; }
+  .notepane .th-pop-cue { margin-top: 2px; font-size: 10.5px; }
   .notepane .th-pop-title {
     font-size: 13px; line-height: 1.45;
     white-space: normal; overflow-wrap: anywhere;

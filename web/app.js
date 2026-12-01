@@ -6472,21 +6472,28 @@
     }
     const parentOf = new Map();
     const indexOf = new Map();
+    const byId = new Map();
     for (let i = 0; i < len; i++) {
       const x = entries[i];
       if (!x?.id) continue;
       indexOf.set(x.id, i);
+      byId.set(x.id, x);
       if (x.re?.entry) parentOf.set(x.id, x.re.entry);
     }
     const replyByTarget = new Map();
     for (let i = 0; i < len; i++) {
       const x = entries[i];
       if (!x || x.role !== "user") continue;
+      const xTopic = effectiveEntryTopic(x, entries, byId);
       let cur = x.re?.entry || "";
       for (let step = 0; step < 64 && cur; step++) {
         if (!replyByTarget.has(cur)) {
           const tIdx = indexOf.get(cur);
-          if (tIdx === undefined || tIdx < i) replyByTarget.set(cur, x);
+          if (tIdx === undefined || tIdx < i) {
+            if (step === 0 || tIdx === undefined || !topicsConflict(effectiveEntryTopic(entries[tIdx], entries, byId), xTopic)) {
+              replyByTarget.set(cur, x);
+            }
+          }
         }
         cur = parentOf.get(cur) || "";
       }
@@ -6914,7 +6921,7 @@
       const isReplied = e.pick?.state === "custom"
         || (!dismissedLocal.has(e.id) && e.pick?.state !== "dismissed" && (
           getEntryGraph(allEntries).replyByTarget.has(e.id)
-          || pendingSays.some((m) => m.re?.entry && inEntryReplyChain(m.re.entry, e.id, allEntries))
+          || pendingSays.some((m) => userReplyResolvesEntry(m, e, allEntries))
         ));
       const doneLbl = isReplied ? tx("collie.receiptReplied", "已文字回复") : tx("collie.handledBtn", "已处理");
       return `<div class="reply-opts reply-check is-done${isReplied ? " is-replied" : ""}" data-entry="${esc(e.id)}"><span class="reply-ack-done">${ICON_ACK_DONE}<span>${esc(doneLbl)}</span></span></div>`;
@@ -7553,35 +7560,108 @@
     if (e.pick || e.picked || e.resolved || e.dismissed) return false;
     return entryConfirmOptions(e).length > 0 || !!e.check || !!e.pending;
   }
-  function isThreadPending(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null) {
-    const e = th?.latest;
-    if (!e || e.role !== "collie") return false;
-    if (e.pick || e.picked || e.resolved || e.dismissed) return false;
-    const id = e.id || "";
-    if (id && dismissedLocal.has(id)) return false;
-    if (id && optimisticallyResolved(e, allEntries)) return false;
-    const pset = pendIds || new Set(activePending().map((p) => p.id));
-    if (sup.hasPending) {
-      if (id && pset.has(id)) return true;
-      const hasAlias = !e.options?.length && !e.check && (
-        (Array.isArray(e.opts) && entryConfirmOptions(e).length > 0) ||
-        (Array.isArray(e.buttons) && entryConfirmOptions(e).length > 0) ||
-        !!e.pending
-      );
-      if (!hasAlias) return false;
-    } else if (!entryHasConfirmMarker(e)) {
-      return false;
+  function topicsConflict(a, b) {
+    const ka = normalizeTopicKey(a), kb = normalizeTopicKey(b);
+    return !!(ka && kb && ka !== kb);
+  }
+  function effectiveEntryTopic(e, entries = chatEntries(), byId = null) {
+    if (!e) return "";
+    const direct = normalizeTopicKey(e.topic);
+    if (direct) return direct;
+    const workerTopic = (name) => {
+      const wn = typeof name === "string" ? name.trim() : "";
+      if (!wn) return "";
+      for (const w of sup.workers || []) {
+        if (w?.name === wn) {
+          const wt = normalizeTopicKey(w.topic);
+          if (wt) return wt;
+        }
+      }
+      return "";
+    };
+    if (e.re?.worker) {
+      const wt = workerTopic(e.re.worker);
+      if (wt) return wt;
     }
-    const idx = idxByEntry ? (idxByEntry.get(e) ?? -1) : allEntries.indexOf(e);
-    if (idx < 0) return entryHasConfirmMarker(e);
-    for (let j = idx + 1; j < allEntries.length; j++) {
-      const next = allEntries[j];
-      if (next.role === "user") {
-        const reId = next.re?.entry || "";
-        if (id && reId && inEntryReplyChain(reId, id, allEntries)) return false;
+    if (!e.re?.entry) return "";
+    let map = byId;
+    if (!map) {
+      map = new Map();
+      for (const x of entries || []) {
+        if (x?.id) map.set(x.id, x);
       }
     }
+    let cur = map.get(e.re.entry);
+    for (let step = 0; step < 64 && cur; step++) {
+      const ct = normalizeTopicKey(cur.topic);
+      if (ct) return ct;
+      if (cur.re?.worker) {
+        const wt = workerTopic(cur.re.worker);
+        if (wt) return wt;
+      }
+      cur = cur.re?.entry ? map.get(cur.re.entry) : null;
+    }
+    return "";
+  }
+  function userReplyResolvesEntry(userEntry, targetEntry, entries = chatEntries(), byId = null) {
+    if (!userEntry || userEntry.role !== "user" || !userEntry.re?.entry) return false;
+    const tid = typeof targetEntry === "string" ? targetEntry : (targetEntry?.id || "");
+    if (!tid) return false;
+    const reId = userEntry.re.entry;
+    if (reId === tid) return true;
+    if (!inEntryReplyChain(reId, tid, entries)) return false;
+    const tObj = typeof targetEntry === "object" && targetEntry
+      ? targetEntry
+      : (byId?.get(tid) || (entries || []).find((x) => x?.id === tid) || null);
+    const tTopic = effectiveEntryTopic(tObj, entries, byId);
+    const uTopic = effectiveEntryTopic(userEntry, entries, byId);
+    if (topicsConflict(tTopic, uTopic)) return false;
     return true;
+  }
+  function entryPendingKind(e, allEntries = chatEntries(), pendIds = null, idxByEntry = null, byId = null, pendById = null) {
+    if (!e || e.role !== "collie") return "";
+    if (e.pick || e.picked || e.resolved || e.dismissed) return "";
+    const id = e.id || "";
+    if (id && dismissedLocal.has(id)) return "";
+    if (id && optimisticallyResolved(e, allEntries)) return "";
+    const pset = pendIds || new Set(activePending().map((p) => p.id));
+    const pendItem = pendById ? pendById.get(id) : null;
+    const hasOpts = entryConfirmOptions(e).length > 0
+      || (Array.isArray(pendItem?.options) && pendItem.options.some((o) => typeof o === "string" && o.trim()));
+    if (sup.hasPending) {
+      if (id && pset.has(id)) return hasOpts ? "opt" : "check";
+      const hasAlias = !e.options?.length && !e.check && (
+        (Array.isArray(e.opts) && hasOpts) ||
+        (Array.isArray(e.buttons) && hasOpts) ||
+        !!e.pending
+      );
+      if (!hasAlias) return "";
+    } else if (!entryHasConfirmMarker(e)) {
+      return "";
+    }
+    const idx = idxByEntry ? (idxByEntry.get(e) ?? -1) : allEntries.indexOf(e);
+    if (idx < 0) return hasOpts ? "opt" : (entryHasConfirmMarker(e) ? "check" : "");
+    for (let j = idx + 1; j < allEntries.length; j++) {
+      const next = allEntries[j];
+      if (next.role === "user" && userReplyResolvesEntry(next, e, allEntries, byId)) return "";
+    }
+    return hasOpts ? "opt" : "check";
+  }
+  function threadPendingKind(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null, byId = null, pendById = null) {
+    if (!th) return "";
+    const list = Array.isArray(th.list) && th.list.length ? th.list : (th.latest ? [th.latest] : []);
+    if (!list.length) return "";
+    const pset = pendIds || new Set(activePending().map((p) => p.id));
+    let kind = "";
+    for (let i = list.length - 1; i >= 0; i--) {
+      const k = entryPendingKind(list[i], allEntries, pset, idxByEntry, byId, pendById);
+      if (k === "opt") return "opt";
+      if (k === "check") kind = "check";
+    }
+    return kind;
+  }
+  function isThreadPending(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null) {
+    return !!threadPendingKind(th, allEntries, pendIds, idxByEntry);
   }
   function threadSnippet(text, max = 24) {
     const clean = String(text || "").replace(/\s+/g, " ").trim();
@@ -8555,10 +8635,18 @@
     if (!Array.isArray(list) || userMsgIdx <= 0) return null;
     const u = list[userMsgIdx];
     if (!u || u.role !== "user" || u.re?.entry) return null;
+    const byId = new Map();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.id) byId.set(list[i].id, list[i]);
+    }
+    const uTopic = effectiveEntryTopic(u, list, byId);
     for (let j = userMsgIdx - 1; j >= 0; j--) {
       const prev = list[j];
       if (!prev || prev.role === "event") continue;
+      const prevTopic = effectiveEntryTopic(prev, list, byId);
+      if (uTopic && topicsConflict(prevTopic, uTopic)) continue;
       if (prev.role !== "collie" || !prev.id) return null;
+      if (prevTopic !== uTopic) return null;
       const hasOpts = Array.isArray(prev.options) && prev.options.some((o) => typeof o === "string" && o.trim());
       if (!hasOpts) return null;
       if (prev.pick && prev.pick.state) return null;
@@ -8588,7 +8676,7 @@
     if (dismissedLocal.has(id)) return true;
     if (!pendingSays.length) return false;
     if (optimisticallyReceded(id, list)) return true;
-    return pendingSays.some((m) => m.re?.entry && inEntryReplyChain(m.re.entry, id, list));
+    return pendingSays.some((m) => userReplyResolvesEntry(m, typeof p === "object" && p ? p : id, list));
   }
   function activePending() {
     const list = sup.pending || [];
@@ -8634,6 +8722,37 @@
       toast(err.message, "attn");
     }
   }
+  function pendingItemMeta(p, entries = chatEntries(), threadInfo = null, byId = null) {
+    if (!p) return { topic: "", kind: "check", actionLabel: tx("collie.todoCue", "待处理") };
+    const e = (p.id && byId?.get(p.id)) || (p.id && (entries || []).find((x) => x?.id === p.id)) || null;
+    let topic = cleanTopicText(e?.topic);
+    if (!topic && p.id && threadInfo) {
+      const rootId = threadInfo.allMsgToRoot?.get(p.id) || threadInfo.msgToRoot?.get(p.id) || "";
+      const th = rootId ? (threadInfo.allThreads?.get(rootId) || threadInfo.threads?.get(rootId) || null) : null;
+      topic = cleanTopicText(th?.topic);
+    }
+    if (!topic && e) {
+      const wName = typeof e.re?.worker === "string" ? e.re.worker.trim() : "";
+      if (wName) {
+        const w = (sup.workers || []).find((x) => x?.name === wName && cleanTopicText(x.topic));
+        if (w) topic = cleanTopicText(w.topic);
+      }
+      if (!topic && e.re?.entry && byId) {
+        let cur = byId.get(e.re.entry);
+        for (let step = 0; step < 64 && cur && !topic; step++) {
+          topic = cleanTopicText(cur.topic);
+          cur = cur.re?.entry ? byId.get(cur.re.entry) : null;
+        }
+      }
+    }
+    const hasOpts = (Array.isArray(p.options) && p.options.some((o) => typeof o === "string" && o.trim()))
+      || (e ? entryConfirmOptions(e).length > 0 : false);
+    const kind = hasOpts ? "opt" : "check";
+    const actionLabel = kind === "opt"
+      ? tx("collie.needsDecision", "待拍板")
+      : tx("collie.todoCue", "待处理");
+    return { topic, kind, actionLabel };
+  }
   function renderPendingBar(opts = {}) {
     const wrap = $("#pending-wrap"), bar = $("#pending-bar"), listEl = $("#pending-list");
     if (!wrap) return;
@@ -8670,17 +8789,31 @@
     const activeItem = lastPend || shownPin;
     const sum = lastPend ? lastPend.summary : pinDisplaySummary(shownPin);
     const activeBothPin = !!(lastPend && pinIds.has(lastPend.id));
-    const barSig = `${curLang()}:${total}:${P}:${M}:${activeItem?.id || ""}:${activeBothPin ? 1 : 0}:${sum}`;
+    const entries = P ? chatEntries() : [];
+    const byId = P ? new Map(entries.filter((x) => x?.id).map((x) => [x.id, x])) : null;
+    const threadInfo = P ? computeReplyThreads(entries) : null;
+    const activeMeta = lastPend ? pendingItemMeta(lastPend, entries, threadInfo, byId) : null;
+    const barSig = `${curLang()}:${total}:${P}:${M}:${activeItem?.id || ""}:${activeBothPin ? 1 : 0}:${activeMeta?.topic || ""}:${activeMeta?.kind || ""}:${sum}`;
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
-      const lead = P
-        ? `<span class="pending-dot" aria-hidden="true"></span>${activeBothPin ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : ""}<span class="pending-label">${esc(tx("collie.pending", "待处理"))}</span><span class="pending-sep" aria-hidden="true">·</span>`
-      : `<span class="pending-pin-ico" aria-hidden="true">${ICON_PIN}</span><span class="visually-hidden">${esc(tx("collie.pinnedColon", "已钉住："))}</span>`;
-      const mainBtn = `<button type="button" class="pending-main" data-goto-pending="${esc(activeItem.id)}" title="${esc(sum)}">${lead}<span class="pending-sum">${esc(sum)}</span></button>`;
+      let mainInner = "";
+      let mainTitle = sum;
+      if (P) {
+        const pinHtml = activeBothPin ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : "";
+        if (activeMeta?.topic) {
+          mainTitle = sum ? `${activeMeta.topic} · ${activeMeta.actionLabel} — ${sum}` : `${activeMeta.topic} · ${activeMeta.actionLabel}`;
+          mainInner = `<span class="pending-dot" aria-hidden="true"></span>${pinHtml}<span class="pending-topic">${esc(activeMeta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${activeMeta.kind}">${esc(activeMeta.actionLabel)}</span>`;
+        } else {
+          mainInner = `<span class="pending-dot" aria-hidden="true"></span>${pinHtml}<span class="pending-label">${esc(tx("collie.pending", "待处理"))}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
+        }
+      } else {
+        mainInner = `<span class="pending-pin-ico" aria-hidden="true">${ICON_PIN}</span><span class="visually-hidden">${esc(tx("collie.pinnedColon", "已钉住："))}</span><span class="pending-sum">${esc(sum)}</span>`;
+      }
+      const mainBtn = `<button type="button" class="pending-main" data-goto-pending="${esc(activeItem.id)}" title="${esc(mainTitle)}">${mainInner}</button>`;
       if (total === 1) {
         const xBtn = lastPend
           ? `<button type="button" class="pending-done" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>`
-      : `<button type="button" class="pending-x" data-unpin="${esc(activeItem.id)}" title="${esc(tx("collie.unpin", "取消钉住"))}" aria-label="${esc(tx("collie.unpin", "取消钉住"))}">${ICON_X}</button>`;
+          : `<button type="button" class="pending-x" data-unpin="${esc(activeItem.id)}" title="${esc(tx("collie.unpin", "取消钉住"))}" aria-label="${esc(tx("collie.unpin", "取消钉住"))}">${ICON_X}</button>`;
         bar.innerHTML = `${mainBtn}${xBtn}`;
       } else {
         const moreTitle = P && M
@@ -8702,19 +8835,29 @@
       bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", String(pendingOpen));
     }
     if (total >= 2 && pendingOpen) {
+      const pendMetaList = pend.map((p) => pendingItemMeta(p, entries, threadInfo, byId));
       const listSig = JSON.stringify([
         curLang(),
         P ? "" : (shownPin?.id || ""),
-        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id) ? 1 : 0]),
+        pend.map((p, i) => [p.id, p.summary, p.at, pinIds.has(p.id) ? 1 : 0, pendMetaList[i].topic, pendMetaList[i].kind]),
         pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
       ]);
       if (listSig !== pendingListSig) {
         pendingListSig = listSig;
-        const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
-          <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(p.summary)}">
-            <span class="pending-dot" aria-hidden="true"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : ""}<span class="pending-sum">${esc(p.summary)}</span><span class="pending-time">${esc(sepTime(p.at))}</span>
+        const pendRows = [...pend].map((p, i) => ({ p, meta: pendMetaList[i] })).reverse().map(({ p, meta }) => {
+          const pinHtml = pinIds.has(p.id) ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : "";
+          const rowTitle = meta.topic
+            ? (p.summary ? `${meta.topic} · ${meta.actionLabel} — ${p.summary}` : `${meta.topic} · ${meta.actionLabel}`)
+            : p.summary;
+          const bodyHtml = meta.topic
+            ? `<span class="pending-topic-group"><span class="pending-topic">${esc(meta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${meta.kind}">${esc(meta.actionLabel)}</span></span>`
+            : `<span class="pending-sum">${esc(p.summary)}</span>`;
+          return `<div class="pending-item">
+          <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(rowTitle)}">
+            <span class="pending-dot" aria-hidden="true"></span>${pinHtml}${bodyHtml}<span class="pending-time">${esc(sepTime(p.at))}</span>
           </button><button type="button" class="pending-done" data-dismiss="${esc(p.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>
-        </div>`);
+        </div>`;
+        });
         const pinRows = [...pinsOnly].reverse().map((p) => {
           const ps = pinDisplaySummary(p);
           const isCur = !P && shownPin && p.id === shownPin.id;
@@ -34478,26 +34621,38 @@
       activeRows = _thMenuRowsCache.activeRows;
     } else {
       const pendIds = new Set(pendList.map((p) => p.id));
+      const pendById = new Map(pendList.map((p) => [p.id, p]));
       const idxByEntry = new Map();
-      for (let i = 0; i < entries.length; i++) idxByEntry.set(entries[i], i);
+      const byId = new Map();
+      for (let i = 0; i < entries.length; i++) {
+        idxByEntry.set(entries[i], i);
+        if (entries[i]?.id) byId.set(entries[i].id, entries[i]);
+      }
       const wCtx = makeWorkerExtractCtx(entries);
       allRows = [];
       for (const th of (info?.allThreads || info?.threads)?.values() || []) {
         const workers = extractThreadWorkers(th, info, entries, wCtx);
         const activeWorkers = workers.filter(isWorkerActiveStatus);
-        const pending = isThreadPending(th, entries, pendIds, idxByEntry);
-        const inProgress = activeWorkers.length > 0 || pending;
+        const pendingKind = threadPendingKind(th, entries, pendIds, idxByEntry, byId, pendById);
+        const pending = !!pendingKind;
+        const hasActiveWorker = activeWorkers.length > 0;
+        const inProgress = hasActiveWorker || pending;
         if (th.totalCount < 3 && !inProgress && !th.topic) continue;
+        // 3-tier priority: 0 = unclosed pending (--opt / --check), 1 = running workers, 2 = settled/history.
+        const tier = pending ? 0 : (hasActiveWorker ? 1 : 2);
         allRows.push({
           th,
+          tier,
           pending,
+          pendingKind,
           activeWorkers,
-          hasActiveWorker: activeWorkers.length > 0,
+          hasActiveWorker,
           hasBlockedWorker: activeWorkers.some((w) => w.status === "blocked"),
           inProgress,
         });
       }
       allRows.sort((a, b) => {
+        if (a.tier !== b.tier) return a.tier - b.tier;
         const ta = +new Date(a.th.latest?.at || 0) || 0;
         const tb = +new Date(b.th.latest?.at || 0) || 0;
         if (tb !== ta) return tb - ta;
@@ -34513,8 +34668,9 @@
     if (notesBtn) notesBtn.classList.toggle("has-pending", pendingRowsCount > 0);
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));
-    const rowSigOf = ({ th, pending, activeWorkers, hasBlockedWorker, inProgress }) => [
+    const rowSigOf = ({ th, tier, pending, pendingKind, activeWorkers, hasBlockedWorker, inProgress }) => [
       th.rootId,
+      tier,
       th.replyCount,
       th.branchCount,
       th.latest?.id || "",
@@ -34522,12 +34678,14 @@
       th.title,
       th.preview || "",
       pending ? 1 : 0,
+      pendingKind || "",
       activeWorkers.length,
       hasBlockedWorker ? 1 : 0,
       inProgress ? 1 : 0,
     ];
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
+      curLang(),
       activeThreadRoot || "",
       allRows.length,
       activeRows.length,
@@ -34545,16 +34703,27 @@
       syncNotebookExpanded();
       return;
     }
-    const renderRow = ({ th, pending, activeWorkers, hasBlockedWorker, inProgress }, foldMeta) => {
+    const renderRow = ({ th, pending, pendingKind, activeWorkers, hasBlockedWorker, inProgress }, foldMeta) => {
       const isAct = activeThreadRoot === th.rootId;
       const lastAt = th.latest?.at ? sepTime(+new Date(th.latest.at)) : "";
       const metaParts = [th.replyCount > 0 ? tx("collie.repliesCount", "{n} 条回复", { n: th.replyCount }) : tx("collie.oneMsg", "1 条消息")];
-        if (th.branchCount > 0) metaParts.push(tx("notes.hasBranch", "含分支"));
-        if (activeWorkers.length > 0) {
-          metaParts.push(hasBlockedWorker ? tx("notes.agentBlocked", "Agent 等确认") : tx("side.liveAllRunning", "{n} 个在跑", { n: activeWorkers.length }));
+      if (th.branchCount > 0) metaParts.push(tx("notes.hasBranch", "含分支"));
+      if (activeWorkers.length > 0) {
+        metaParts.push(hasBlockedWorker ? tx("notes.agentBlocked", "Agent 等确认") : tx("side.liveAllRunning", "{n} 个在跑", { n: activeWorkers.length }));
       }
       const dotCls = pending ? "is-attn" : inProgress ? "" : "is-idle";
-      const dotHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${pending ? `<span class="visually-hidden">${esc(tx("notes.pendingPrefix", "待处理，"))}</span>` : ""}`;
+      const srPrefix = pendingKind === "opt"
+        ? tx("notes.decisionPrefix", "待拍板，")
+        : tx("notes.pendingPrefix", "待处理，");
+      const dotHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${pending ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
+      const cueLabel = pendingKind === "opt"
+        ? tx("collie.needsDecision", "待拍板")
+        : pendingKind === "check"
+          ? tx("collie.todoCue", "待处理")
+          : "";
+      const cueHtml = cueLabel
+        ? `<span class="th-pop-cue is-${pendingKind}" aria-hidden="true">${esc(cueLabel)}</span>`
+        : "";
       const previewHtml = th.preview
         ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>`
         : "";
@@ -34562,8 +34731,9 @@
       const metaHtml = foldMeta
         ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${metaInner}</div></div>`
         : metaInner;
-      return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pending ? " is-pending" : ""}${inProgress ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ' data-th-pending="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}>
-        <div class="th-pop-main">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div></div>
+      const pendCls = pending ? ` is-pending is-pending-${pendingKind}` : "";
+      return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${inProgress ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${inProgress ? ' data-th-active="1"' : ""}>
+        <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
         ${previewHtml}
         ${metaHtml}
       </button>`;

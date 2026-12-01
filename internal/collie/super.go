@@ -3217,6 +3217,9 @@ func (sp *Super) bindEntryTopicLocked(eid, topic string) bool {
 			}
 		}
 		sp.dirty = true
+		if cp.Role == "user" && cp.Re == nil {
+			sp.recedeAdjacentOptionForEntryLocked(cp.ID)
+		}
 		return true
 	}
 	if sp.db != nil {

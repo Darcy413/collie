@@ -126,6 +126,19 @@ func cleanTopic(s string) string {
 	return s
 }
 
+// normalizeTopicKey returns the canonical case-insensitive topic key used for
+// cross-topic boundaries and thread grouping, or "" when untagged.
+func normalizeTopicKey(s string) string {
+	return strings.ToLower(cleanTopic(s))
+}
+
+// topicsConflict reports whether two topic labels are both non-empty and refer
+// to different topics (case-insensitive after cleanTopic normalization).
+func topicsConflict(a, b string) bool {
+	ka, kb := normalizeTopicKey(a), normalizeTopicKey(b)
+	return ka != "" && kb != "" && ka != kb
+}
+
 // cleanWorkerLabel normalizes an optional short human-facing worker label:
 // collapses whitespace/newlines and bounds extreme inputs without trimming
 // normal short labels (4–6 CJK characters or a couple of English words).
