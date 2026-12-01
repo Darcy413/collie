@@ -3671,12 +3671,126 @@ func (f *FeishuAdapter) knownChatType(chatID string, cfg FeishuConfig) string {
 	return "p2p"
 }
 
+// isFeishuFallbackSafeP2P reports whether r is an explicit plain P2P chat
+// (never a group, topic/thread, or unknown chat type) eligible as an unanchored
+// fallback delivery target.
+func isFeishuFallbackSafeP2P(r feishuRoute) bool {
+	return r.chatID != "" && r.chatType == "p2p" && r.threadID == ""
+}
+
+// FeishuOriginInput carries optional Feishu source-anchor metadata passed by
+// external collectors (e.g. via POST /api/super/say).
+type FeishuOriginInput struct {
+	Channel   string `json:"channel"`
+	ChatID    string `json:"chat_id"`
+	ChatType  string `json:"chat_type"`
+	MessageID string `json:"message_id"`
+	RootID    string `json:"root_id"`
+	ThreadID  string `json:"thread_id"`
+	OpenID    string `json:"open_id"`
+}
+
+func normalizeFeishuChatType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "group", "topic_group", "group_chat":
+		return "group"
+	case "p2p", "private", "dm":
+		return "p2p"
+	default:
+		return ""
+	}
+}
+
+// normalizeFeishuOriginInput validates optional external Feishu origin anchor
+// metadata. Both chat_id and message_id are required so persisted anchors
+// always support message-level replies. When chat_type is omitted and unknown,
+// it defaults conservatively to "group" so unverified external chats can never
+// become unanchored fallback targets.
+func normalizeFeishuOriginInput(in FeishuOriginInput, fa *FeishuAdapter, at time.Time) (feishuRoute, bool) {
+	channel := strings.ToLower(strings.TrimSpace(in.Channel))
+	switch channel {
+	case "", feishuKind, "lark":
+	default:
+		return feishuRoute{}, false
+	}
+	chatID := strings.TrimSpace(in.ChatID)
+	messageID := strings.TrimSpace(in.MessageID)
+	if !feishuSafeIDRe.MatchString(chatID) || !feishuSafeIDRe.MatchString(messageID) {
+		return feishuRoute{}, false
+	}
+	if channel == "" && (!strings.HasPrefix(chatID, "oc_") || !strings.HasPrefix(messageID, "om_")) {
+		return feishuRoute{}, false
+	}
+	rootID := strings.TrimSpace(in.RootID)
+	if rootID != "" && !feishuSafeIDRe.MatchString(rootID) {
+		rootID = ""
+	}
+	threadID := strings.TrimSpace(in.ThreadID)
+	if threadID != "" && !feishuSafeIDRe.MatchString(threadID) {
+		threadID = ""
+	}
+	openID := sanitizeFeishuMentionOpenID(in.OpenID)
+	chatType := normalizeFeishuChatType(in.ChatType)
+	if chatType == "" {
+		if threadID != "" || rootID != "" {
+			chatType = "group"
+		} else if fa != nil {
+			chatType = fa.exactKnownChatType(chatID)
+		}
+	}
+	if chatType == "" {
+		chatType = "group"
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return feishuRoute{
+		at:        at,
+		chatID:    chatID,
+		chatType:  chatType,
+		messageID: messageID,
+		rootID:    rootID,
+		threadID:  threadID,
+		openID:    openID,
+	}, true
+}
+
+// exactKnownChatType returns the observed chat type ("p2p" or "group") only
+// when chatID has been explicitly seen before; unlike knownChatType it returns
+// "" when unknown so external callers never misclassify a group as P2P.
+func (f *FeishuAdapter) exactKnownChatType(chatID string) string {
+	if f == nil {
+		return ""
+	}
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return ""
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.isFeedbackChat(f.activeCfg, chatID) {
+		return "group"
+	}
+	if f.lastP2P.chatID == chatID {
+		return "p2p"
+	}
+	if f.lastInbound.chatID == chatID && (f.lastInbound.chatType == "p2p" || f.lastInbound.chatType == "group") {
+		return f.lastInbound.chatType
+	}
+	for _, r := range f.origins {
+		if r.chatID == chatID && (r.chatType == "p2p" || r.chatType == "group") {
+			return r.chatType
+		}
+	}
+	return ""
+}
+
 func (f *FeishuAdapter) recordInboundRoute(r feishuRoute) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.chatID != "" {
 		f.lastInbound = r
-		if r.chatType == "p2p" && r.threadID == "" {
+		if isFeishuFallbackSafeP2P(r) {
 			f.lastP2P = r
 		}
 	}
@@ -3904,7 +4018,7 @@ func (f *FeishuAdapter) rehydrateOrigins(appID string) {
 			if f.lastInbound.chatID == "" || !r.at.Before(f.lastInbound.at) {
 				f.lastInbound = r
 			}
-			if r.chatType == "p2p" && r.threadID == "" && (f.lastP2P.chatID == "" || !r.at.Before(f.lastP2P.at)) {
+			if isFeishuFallbackSafeP2P(r) && (f.lastP2P.chatID == "" || !r.at.Before(f.lastP2P.at)) {
 				f.lastP2P = r
 			}
 		}
@@ -3939,6 +4053,9 @@ func (f *FeishuAdapter) bindEntryOrigin(entryID string, r feishuRoute) {
 	f.mu.Unlock()
 
 	if db := f.db(); db != nil {
+		if appID == "" {
+			appID = f.savedAppID(db)
+		}
 		if err := saveFeishuOrigin(db, FeishuOriginRecord{
 			EntryID:   entryID,
 			AppID:     appID,
@@ -4116,7 +4233,7 @@ func (f *FeishuAdapter) ShouldInstantSync(e *Entry, reFromFeishu bool) bool {
 	last := f.lastInbound
 	f.mu.RUnlock()
 
-	if !last.at.IsZero() && last.chatType != "group" && last.threadID == "" && time.Since(last.at) <= feishuInstantSyncWindow {
+	if !last.at.IsZero() && isFeishuFallbackSafeP2P(last) && time.Since(last.at) <= feishuInstantSyncWindow {
 		return true
 	}
 	return false
@@ -4140,7 +4257,7 @@ func (f *FeishuAdapter) CanSendFallback() bool {
 	}
 	fc := parseFeishuConfig(rec.Config)
 	f.mu.RLock()
-	hasChat := (f.lastInbound.chatID != "" && f.lastInbound.chatType != "group" && f.lastInbound.threadID == "") || f.lastP2P.chatID != ""
+	hasChat := isFeishuFallbackSafeP2P(f.lastInbound) || isFeishuFallbackSafeP2P(f.lastP2P)
 	f.mu.RUnlock()
 	return len(fc.AllowOpenIDs) > 0 || hasChat
 }
@@ -4222,15 +4339,14 @@ func (f *FeishuAdapter) resolveDeliveryTarget(e *Entry, cfg FeishuConfig) feishu
 	// Never route fallback replies or unsolicited notices into a group chat or
 	// Feishu topic/thread: group and thread destinations are ONLY valid when
 	// explicitly replying to a tracked origin (including via worker OriginEntry).
-	allowLast := last.chatID != "" && last.chatType != "group" && last.threadID == ""
-	if allowLast {
+	if isFeishuFallbackSafeP2P(last) {
 		return feishuDeliveryTarget{
 			recvType:      "chat_id",
 			recvID:        last.chatID,
 			mentionOpenID: pickOpenID(last.openID),
 		}
 	}
-	if lastP2P.chatID != "" {
+	if isFeishuFallbackSafeP2P(lastP2P) {
 		return feishuDeliveryTarget{
 			recvType:      "chat_id",
 			recvID:        lastP2P.chatID,

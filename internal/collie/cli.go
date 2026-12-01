@@ -248,8 +248,20 @@ func parseSay(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	sourceURL := fs.String("source-url", "", "optional http(s):// or native app scheme:// link to the original external message")
 	sourceHandoff := fs.Bool("source-handoff", false, "hint that --source-url hands off to an external app so temporary browser stub tabs auto-close")
 	sourceContext := fs.String("source-context", "", "optional hidden external context prepended for the router without cluttering the chat bubble")
+	sourceChannel := fs.String("source-channel", "", "optional external channel identifier (e.g. \"feishu\")")
+	sourceChatID := fs.String("source-chat-id", "", "optional external chat/group ID for outbound topic anchoring")
+	sourceChatType := fs.String("source-chat-type", "", "optional external chat type (\"p2p\" | \"group\")")
+	sourceMessageID := fs.String("source-message-id", "", "optional external message ID to anchor replies to")
+	sourceRootID := fs.String("source-root-id", "", "optional external thread root message ID")
+	sourceThreadID := fs.String("source-thread-id", "", "optional external thread/topic ID")
+	sourceOpenID := fs.String("source-open-id", "", "optional sender open_id for outbound mention targeting")
 	reordered := reorderKnownFlagsFirst(args,
-		map[string]bool{"source-label": true, "source-url": true, "source-context": true},
+		map[string]bool{
+			"source-label": true, "source-url": true, "source-context": true,
+			"source-channel": true, "source-chat-id": true, "source-chat-type": true,
+			"source-message-id": true, "source-root-id": true, "source-thread-id": true,
+			"source-open-id": true,
+		},
 		map[string]bool{"source-handoff": true, "h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
@@ -278,6 +290,27 @@ func parseSay(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	}
 	if sc := cleanSourceContext(*sourceContext); sc != "" {
 		body["source_context"] = sc
+	}
+	if v := strings.TrimSpace(*sourceChannel); v != "" {
+		body["source_channel"] = v
+	}
+	if v := strings.TrimSpace(*sourceChatID); v != "" {
+		body["source_chat_id"] = v
+	}
+	if v := strings.TrimSpace(*sourceChatType); v != "" {
+		body["source_chat_type"] = v
+	}
+	if v := strings.TrimSpace(*sourceMessageID); v != "" {
+		body["source_message_id"] = v
+	}
+	if v := strings.TrimSpace(*sourceRootID); v != "" {
+		body["source_root_id"] = v
+	}
+	if v := strings.TrimSpace(*sourceThreadID); v != "" {
+		body["source_thread_id"] = v
+	}
+	if v := strings.TrimSpace(*sourceOpenID); v != "" {
+		body["source_open_id"] = v
 	}
 	return body, nil
 }

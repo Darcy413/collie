@@ -59,26 +59,7 @@ func spawnSyntheticWorker(sp *Super, name, thread, by, explicitOrigin, resume st
 	if thread == "" {
 		thread = mainThread
 	}
-	var prevOrigin string
-	if resume != "" {
-		if old := sp.st.Workers[name]; old != nil && strings.TrimSpace(old.OriginEntry) != "" {
-			prevOrigin = strings.TrimSpace(old.OriginEntry)
-		}
-	}
-	var originEntry string
-	switch {
-	case strings.TrimSpace(explicitOrigin) != "":
-		originEntry = sp.resolveExplicitOriginLocked(explicitOrigin)
-	case by == "" || by == routerName:
-		captured, nonChat := sp.captureActiveOriginLocked(thread)
-		if captured != "" {
-			originEntry = captured
-		} else if prevOrigin != "" && !nonChat {
-			originEntry = prevOrigin
-		}
-	default:
-		originEntry = prevOrigin
-	}
+	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
 	w := &Worker{
 		Name:        name,
 		Kind:        "claude",
@@ -877,5 +858,388 @@ func TestSuperSpawnOriginAutoCaptureExplicitAndResume(t *testing.T) {
 	})
 	if resResume["origin_entry"] != eA.ID {
 		t.Fatalf("resumed worker origin_entry = %v, want inherited %q", resResume["origin_entry"], eA.ID)
+	}
+
+	// 4) Router --resume during an ambiguous multi-topic batch ([tA, tB]) without
+	//    explicit --origin MUST preserve the worker's prior OriginEntry (eA) rather
+	//    than wiping it out when captureActiveOriginLocked returns ("", true).
+	sp.mu.Lock()
+	sp.st.Workers["real-a"].Ended = true
+	sp.st.Workers["real-a"].Session = "sess-real-a"
+	sp.routerTurnTriggers = []string{tA.ID, tB.ID}
+	sp.mu.Unlock()
+
+	resAmbigResume := callSpawn(map[string]any{
+		"resume": "real-a", "task": "continue A during mixed batch", "by": routerName,
+	})
+	if resAmbigResume["origin_entry"] != eA.ID {
+		t.Fatalf("ambiguous-batch resume without --origin wiped origin_entry = %v, want preserved %q", resAmbigResume["origin_entry"], eA.ID)
+	}
+	sp.mu.Lock()
+	if got := sp.st.Workers["real-a"].OriginEntry; got != eA.ID {
+		sp.mu.Unlock()
+		t.Fatalf("persisted worker OriginEntry after ambiguous resume = %q, want %q", got, eA.ID)
+	}
+	// Non-chat timer turn resume without --origin also preserves prevOrigin.
+	tTimer := sp.ingestLocked("timer", mainThread, "timer", "follow up on real-a", "", "", "tm-resume")
+	tTimer.Status = "delivered"
+	sp.routerTurnTriggers = []string{tTimer.ID}
+	sp.st.Workers["real-a"].Ended = true
+	sp.st.Workers["real-a"].Session = "sess-real-a"
+	sp.mu.Unlock()
+
+	resTimerResume := callSpawn(map[string]any{
+		"resume": "real-a", "task": "timer follow-up", "by": routerName,
+	})
+	if resTimerResume["origin_entry"] != eA.ID {
+		t.Fatalf("timer-turn resume without --origin = %v, want preserved %q", resTimerResume["origin_entry"], eA.ID)
+	}
+
+	// 5) Renamed resume during an ambiguous multi-topic batch preserves prevOrigin via session lookup.
+	sp.mu.Lock()
+	sp.routerTurnTriggers = []string{tA.ID, tB.ID}
+	sp.st.Workers["real-a"].Ended = true
+	sp.st.Workers["real-a"].Session = "sess-real-a"
+	sp.mu.Unlock()
+
+	resRenamedResume := callSpawn(map[string]any{
+		"resume": "real-a", "name": "real-a-v2", "task": "renamed resume in mixed batch", "by": routerName,
+	})
+	if resRenamedResume["origin_entry"] != eA.ID {
+		t.Fatalf("renamed ambiguous-batch resume origin_entry = %v, want preserved %q", resRenamedResume["origin_entry"], eA.ID)
+	}
+
+	// 6) Explicit --origin on --resume during a mixed batch updates OriginEntry to the new topic (eB).
+	sp.mu.Lock()
+	sp.routerTurnTriggers = []string{tA.ID, tB.ID}
+	sp.st.Workers["real-a-v2"].Ended = true
+	sp.st.Workers["real-a-v2"].Session = "sess-real-a-v2"
+	sp.mu.Unlock()
+
+	resExplicitResume := callSpawn(map[string]any{
+		"resume": "real-a-v2", "task": "re-anchor to B", "by": routerName, "origin": "#" + tB.ID,
+	})
+	if resExplicitResume["origin_entry"] != eB.ID {
+		t.Fatalf("explicit --origin resume origin_entry = %v, want updated %q", resExplicitResume["origin_entry"], eB.ID)
+	}
+	sp.mu.Lock()
+	if got := sp.st.Workers["real-a-v2"].OriginEntry; got != eB.ID {
+		sp.mu.Unlock()
+		t.Fatalf("persisted worker OriginEntry after explicit --origin resume = %q, want %q", got, eB.ID)
+	}
+
+	// 7) Unambiguous single-topic Router turn on --resume without --origin updates to the newly captured anchor (eA).
+	sp.routerTurnTriggers = []string{tA.ID}
+	sp.st.Workers["real-a-v2"].Ended = true
+	sp.st.Workers["real-a-v2"].Session = "sess-real-a-v2"
+	sp.mu.Unlock()
+
+	resCapturedResume := callSpawn(map[string]any{
+		"resume": "real-a-v2", "task": "back to single-topic A", "by": routerName,
+	})
+	if resCapturedResume["origin_entry"] != eA.ID {
+		t.Fatalf("unambiguous single-topic resume origin_entry = %v, want captured %q", resCapturedResume["origin_entry"], eA.ID)
+	}
+}
+
+func TestSuperSayFeishuOriginPersistenceRehydrateAndRouting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ff := newFakeFeishuServer(t)
+
+	newBoot := func() (*Server, *Super, *FeishuAdapter, *http.ServeMux) {
+		s := &Server{token: "tok-say-origin", home: dir}
+		sp, err := newSuper(s, dir)
+		if err != nil {
+			t.Fatalf("newSuper: %v", err)
+		}
+		s.sup = sp
+		sp.Seen("http://127.0.0.1:7788")
+
+		fa := sp.feishu
+		fa.baseURLOverride = ff.srv.URL
+		fa.httpClient = ff.srv.Client()
+
+		cfg := FeishuConfig{
+			Region:           "cn",
+			AppID:            "cli_say_origin_app",
+			AllowOpenIDs:     []string{"ou_allowed_owner"},
+			GroupMentionOnly: true,
+			InstantChatSync:  true,
+		}
+		cfgJSON, _ := json.Marshal(cfg)
+		_ = sp.secrets.Update(feishuKind, map[string]string{
+			"app_id":     "cli_say_origin_app",
+			"app_secret": "sec_valid_feishu_test",
+		})
+		rec := IntegrationRecord{Kind: feishuKind, Enabled: true, Config: cfgJSON}
+		_ = saveIntegration(sp.db, rec)
+		sp.integrations.mu.Lock()
+		sp.integrations.records[feishuKind] = rec
+		sp.integrations.mu.Unlock()
+
+		client := fa.newSDKClient("cli_say_origin_app", "sec_valid_feishu_test", "cn")
+		sink := &managerSink{mgr: sp.integrations, kind: feishuKind}
+		fa.mu.Lock()
+		fa.activeCfg = cfg
+		fa.activeSecret = "sec_valid_feishu_test"
+		fa.activeClient = client
+		fa.activeSink = sink
+		fa.botOpenID = "ou_bot_collie"
+		fa.botName = "Collie Test Bot"
+		fa.mu.Unlock()
+
+		mux := http.NewServeMux()
+		s.superRoutes(mux)
+		return s, sp, fa, mux
+	}
+
+	postSay := func(mux *http.ServeMux, payload map[string]any) (string, string) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/super/say", bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer tok-say-origin")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST /api/super/say status=%d body=%s", w.Code, w.Body.String())
+		}
+		var out struct {
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode say response: %v", err)
+		}
+		return out.Entry, out.Trigger
+	}
+
+	// Verify CLI flag parsing mirrors HTTP /api/super/say Feishu anchor fields.
+	cliBody, err := parseSay([]string{
+		"--source-channel", "feishu",
+		"--source-chat-id", "oc_cli_grp",
+		"--source-chat-type", "group",
+		"--source-message-id", "om_cli_msg1",
+		"--source-root-id", "om_cli_root1",
+		"--source-thread-id", "omt_cli_thr1",
+		"--source-open-id", "ou_allowed_owner",
+		"hello from cli collector",
+	}, nil, true)
+	if err != nil {
+		t.Fatalf("parseSay with source anchor flags: %v", err)
+	}
+	if cliBody["source_chat_id"] != "oc_cli_grp" || cliBody["source_message_id"] != "om_cli_msg1" ||
+		cliBody["source_root_id"] != "om_cli_root1" || cliBody["source_thread_id"] != "omt_cli_thr1" ||
+		cliBody["source_chat_type"] != "group" || cliBody["source_open_id"] != "ou_allowed_owner" {
+		t.Fatalf("parseSay body mismatch: %+v", cliBody)
+	}
+
+	// Boot 1: inject Feishu-originated messages via POST /api/super/say (both flat
+	// source_* fields and structured reply_target), plus non-Feishu / display-only
+	// messages that must NOT write feishu_origins.
+	_, sp1, fa1, mux1 := newBoot()
+
+	// 1) Flat source_* group topic message (explicit chat_type omitted -> defaults safely to "group").
+	eTopic, tTopic := postSay(mux1, map[string]any{
+		"text":              "请帮我排查这个群话题里的超时告警",
+		"source_label":      "Bridge · #ops",
+		"source_url":        "https://chat.example.com/c/oc_say_topic_grp/m/om_say_topic_1",
+		"source_chat_id":    "oc_say_topic_grp",
+		"source_message_id": "om_say_topic_1",
+		"source_root_id":    "om_say_topic_root",
+		"source_thread_id":  "omt_say_topic_1",
+		"source_open_id":    "ou_allowed_owner",
+	})
+
+	// 2) Structured reply_target group message (non-thread quote-reply group).
+	eGroup, _ := postSay(mux1, map[string]any{
+		"text": "普通群消息带 reply_target 锚点",
+		"reply_target": map[string]any{
+			"channel":    "feishu",
+			"chat_id":    "oc_say_plain_grp",
+			"chat_type":  "group",
+			"message_id": "om_say_plain_1",
+		},
+	})
+
+	// 3) Negative guards: display-only source_url, missing message_id, and non-feishu channel must NOT write feishu_origins.
+	eDisplayOnly, _ := postSay(mux1, map[string]any{
+		"text":         "仅带只读展示徽章，不应写飞书锚点",
+		"source_label": "Bridge · #readonly",
+		"source_url":   "https://chat.example.com/channels/ops/msg/999",
+	})
+	eMissingMsgID, _ := postSay(mux1, map[string]any{
+		"text":           "缺少 message_id，不应写飞书锚点",
+		"source_chat_id": "oc_say_incomplete",
+	})
+	eOtherChannel, _ := postSay(mux1, map[string]any{
+		"text":              "其他渠道消息，不应写飞书锚点",
+		"source_channel":    "slack",
+		"source_chat_id":    "oc_not_feishu",
+		"source_message_id": "om_not_feishu",
+	})
+
+	// Verify SQLite feishu_origins persistence immediately on Boot 1.
+	recTopic, err := getFeishuOrigin(sp1.db, eTopic, "cli_say_origin_app")
+	if err != nil || recTopic == nil {
+		t.Fatalf("feishu_origins missing %s: rec=%+v err=%v", eTopic, recTopic, err)
+	}
+	if recTopic.ChatID != "oc_say_topic_grp" || recTopic.ChatType != "group" ||
+		recTopic.MessageID != "om_say_topic_1" || recTopic.RootID != "om_say_topic_root" ||
+		recTopic.ThreadID != "omt_say_topic_1" || recTopic.OpenID != "ou_allowed_owner" {
+		t.Fatalf("unexpected persisted topic origin: %+v", recTopic)
+	}
+	recGroup, err := getFeishuOrigin(sp1.db, eGroup, "cli_say_origin_app")
+	if err != nil || recGroup == nil || recGroup.ChatID != "oc_say_plain_grp" || recGroup.ChatType != "group" || recGroup.MessageID != "om_say_plain_1" {
+		t.Fatalf("unexpected persisted group origin: rec=%+v err=%v", recGroup, err)
+	}
+	for label, eid := range map[string]string{
+		"display-only":  eDisplayOnly,
+		"missing-msgid": eMissingMsgID,
+		"other-channel": eOtherChannel,
+	} {
+		if r, err := getFeishuOrigin(sp1.db, eid, "cli_say_origin_app"); err != nil || r != nil {
+			t.Fatalf("%s entry %s unexpectedly persisted in feishu_origins: rec=%+v err=%v", label, eid, r, err)
+		}
+	}
+
+	// Group origins written via /api/super/say must NEVER pollute lastInbound / lastP2P
+	// or become an unanchored fallback destination.
+	fa1.mu.RLock()
+	lastIn1, lastP2P1 := fa1.lastInbound, fa1.lastP2P
+	fa1.mu.RUnlock()
+	if lastIn1.chatID != "" || lastP2P1.chatID != "" {
+		t.Fatalf("super/say group origins must not mutate lastInbound/lastP2P: lastInbound=%+v lastP2P=%+v", lastIn1, lastP2P1)
+	}
+	cfg := FeishuConfig{AppID: "cli_say_origin_app", AllowOpenIDs: []string{"ou_allowed_owner"}, InstantChatSync: true}
+	if rt, rid, rmsg := fa1.targetForEntry(nil, cfg); rt != "open_id" || rid != "ou_allowed_owner" || rmsg != "" {
+		t.Fatalf("unanchored fallback leaked to group on boot 1: (%q,%q,%q)", rt, rid, rmsg)
+	}
+
+	// Verify direct reply before restart routes precisely to the topic thread.
+	preReply, _ := sp1.Reply(mainThread, "收到，正在排查群话题里的超时告警。", eTopic, nil, false)
+	preTarget := fa1.resolveDeliveryTarget(preReply, cfg)
+	if preTarget.recvType != "chat_id" || preTarget.recvID != "oc_say_topic_grp" || preTarget.replyMsgID != "om_say_topic_1" || !preTarget.replyInThread {
+		t.Fatalf("pre-restart target = %+v, want topic group thread reply", preTarget)
+	}
+	ff.waitForCall(t, func(c fakeFeishuCall) bool {
+		return c.Method == http.MethodPost &&
+			c.Path == "/open-apis/im/v1/messages/om_say_topic_1/reply" &&
+			strings.Contains(extractCardContent(c.Body), "正在排查群话题里的超时告警")
+	})
+
+	// Spawn a worker during the injected topic trigger turn so we also verify
+	// worker report routing across restart.
+	sp1.mu.Lock()
+	if tr := sp1.findTriggerLocked(tTopic); tr != nil {
+		tr.Status = "delivered"
+	}
+	sp1.routerTurnTriggers = []string{tTopic}
+	sp1.mu.Unlock()
+	wk := spawnSyntheticWorker(sp1, "worker-say-topic", mainThread, routerName, "", "")
+	if wk.OriginEntry != eTopic {
+		t.Fatalf("worker OriginEntry = %q, want %q", wk.OriginEntry, eTopic)
+	}
+
+	sp1.flush()
+	if err := sp1.db.Close(); err != nil {
+		t.Fatalf("close boot 1 db: %v", err)
+	}
+
+	// Boot 2: reopen the same herd.db — rehydrateOrigins MUST load the /api/super/say
+	// Feishu origins while still strictly preventing group chats from becoming fallback targets.
+	_, sp2, fa2, _ := newBoot()
+	t.Cleanup(func() { sp2.db.Close() })
+
+	fa2.mu.RLock()
+	reTopic, hasTopic := fa2.origins[eTopic]
+	reGroup, hasGroup := fa2.origins[eGroup]
+	reLastP2P := fa2.lastP2P
+	fa2.mu.RUnlock()
+	if !hasTopic || reTopic.chatID != "oc_say_topic_grp" || reTopic.chatType != "group" ||
+		reTopic.messageID != "om_say_topic_1" || reTopic.rootID != "om_say_topic_root" || reTopic.threadID != "omt_say_topic_1" {
+		t.Fatalf("rehydrated topic origin mismatch: has=%v %+v", hasTopic, reTopic)
+	}
+	if !hasGroup || reGroup.chatID != "oc_say_plain_grp" || reGroup.chatType != "group" || reGroup.messageID != "om_say_plain_1" {
+		t.Fatalf("rehydrated plain group origin mismatch: has=%v %+v", hasGroup, reGroup)
+	}
+	if reLastP2P.chatID != "" {
+		t.Fatalf("group-only rehydrate must not populate lastP2P, got %+v", reLastP2P)
+	}
+
+	// Unanchored reply & async notice after restart MUST NOT leak to either group;
+	// they must fall back safely to AllowOpenIDs[0], and ShouldInstantSync must stay false.
+	unanchoredReply, _ := sp2.Reply(mainThread, "重启后的无锚点通知", "", nil, false)
+	if fa2.ShouldInstantSync(unanchoredReply, false) {
+		t.Fatal("ShouldInstantSync must be false for unanchored reply after group-only /api/super/say rehydrate")
+	}
+	if rt, rid, rmsg := fa2.targetForEntry(unanchoredReply, cfg); rt != "open_id" || rid != "ou_allowed_owner" || rmsg != "" {
+		t.Fatalf("post-restart unanchored reply leaked to group: (%q,%q,%q)", rt, rid, rmsg)
+	}
+	if rt, rid, rmsg := fa2.targetForEntry(nil, cfg); rt != "open_id" || rid != "ou_allowed_owner" || rmsg != "" {
+		t.Fatalf("post-restart async notice leaked to group: (%q,%q,%q)", rt, rid, rmsg)
+	}
+	// With empty AllowOpenIDs and only group origins in DB, CanSendFallback must be false.
+	fa2.mgr.mu.Lock()
+	noAllowCfg, _ := json.Marshal(FeishuConfig{Region: "cn", AppID: "cli_say_origin_app", InstantChatSync: true})
+	noAllowRec := fa2.mgr.records[feishuKind]
+	noAllowRec.Config = noAllowCfg
+	fa2.mgr.records[feishuKind] = noAllowRec
+	fa2.mgr.mu.Unlock()
+	if fa2.CanSendFallback() {
+		t.Fatal("CanSendFallback must be false when only group /api/super/say origins exist and AllowOpenIDs is empty")
+	}
+	// Restore AllowOpenIDs for outbound card verification below.
+	fa2.mgr.mu.Lock()
+	restoredCfg, _ := json.Marshal(cfg)
+	noAllowRec.Config = restoredCfg
+	fa2.mgr.records[feishuKind] = noAllowRec
+	fa2.mgr.mu.Unlock()
+
+	// Worker report after restart MUST trace via worker.OriginEntry -> eTopic -> rehydrated
+	// feishu_origins and reply directly in the originating group topic thread.
+	if err := sp2.Report("worker-say-topic", "超时根因已定位并修复"); err != nil {
+		t.Fatalf("Report(worker-say-topic): %v", err)
+	}
+	sp2.mu.Lock()
+	repTrig := sp2.st.Triggers[len(sp2.st.Triggers)-1]
+	sp2.mu.Unlock()
+	postWorkerReply, _ := sp2.Reply(mainThread, "重启后汇报：群话题里的超时告警已修复。", repTrig.ID, nil, false)
+	if !fa2.ShouldInstantSync(postWorkerReply, false) {
+		t.Fatal("ShouldInstantSync must be true for worker report tracing to rehydrated /api/super/say Feishu origin")
+	}
+	postTarget := fa2.resolveDeliveryTarget(postWorkerReply, cfg)
+	if postTarget.recvType != "chat_id" || postTarget.recvID != "oc_say_topic_grp" || postTarget.replyMsgID != "om_say_topic_1" || !postTarget.replyInThread {
+		t.Fatalf("post-restart worker reply target = %+v, want topic group thread reply", postTarget)
+	}
+	call := ff.waitForCall(t, func(c fakeFeishuCall) bool {
+		return c.Method == http.MethodPost &&
+			c.Path == "/open-apis/im/v1/messages/om_say_topic_1/reply" &&
+			strings.Contains(extractCardContent(c.Body), "群话题里的超时告警已修复")
+	})
+	var body struct {
+		ReplyInThread bool `json:"reply_in_thread"`
+	}
+	if err := json.Unmarshal([]byte(call.Body), &body); err != nil || !body.ReplyInThread {
+		t.Fatalf("post-restart /api/super/say topic reply must set reply_in_thread=true, got body=%s", call.Body)
+	}
+
+	// Direct reply to the plain (non-thread) group message after restart quotes om_say_plain_1 with reply_in_thread=false.
+	plainReply, _ := sp2.Reply(mainThread, "普通群消息的精准回复。", eGroup, nil, false)
+	plainTarget := fa2.resolveDeliveryTarget(plainReply, cfg)
+	if plainTarget.recvType != "chat_id" || plainTarget.recvID != "oc_say_plain_grp" || plainTarget.replyMsgID != "om_say_plain_1" || plainTarget.replyInThread {
+		t.Fatalf("post-restart plain group target = %+v, want chat_id/oc_say_plain_grp/om_say_plain_1 replyInThread=false", plainTarget)
+	}
+	callPlain := ff.waitForCall(t, func(c fakeFeishuCall) bool {
+		return c.Method == http.MethodPost &&
+			c.Path == "/open-apis/im/v1/messages/om_say_plain_1/reply" &&
+			strings.Contains(extractCardContent(c.Body), "普通群消息的精准回复")
+	})
+	var bodyPlain struct {
+		ReplyInThread bool `json:"reply_in_thread"`
+	}
+	if err := json.Unmarshal([]byte(callPlain.Body), &bodyPlain); err != nil || bodyPlain.ReplyInThread {
+		t.Fatalf("post-restart plain group reply should set reply_in_thread=false, got body=%s", callPlain.Body)
 	}
 }

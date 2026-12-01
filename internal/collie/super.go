@@ -2138,33 +2138,7 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 	if len(origin) > 0 {
 		explicitOrigin = strings.TrimSpace(origin[0])
 	}
-	var prevOrigin string
-	if resume != "" {
-		if old := sp.st.Workers[name]; old != nil && strings.TrimSpace(old.OriginEntry) != "" {
-			prevOrigin = strings.TrimSpace(old.OriginEntry)
-		} else {
-			for _, cand := range sp.st.Workers {
-				if cand != nil && cand.Session == resume && strings.TrimSpace(cand.OriginEntry) != "" {
-					prevOrigin = strings.TrimSpace(cand.OriginEntry)
-					break
-				}
-			}
-		}
-	}
-	var originEntry string
-	switch {
-	case explicitOrigin != "":
-		originEntry = sp.resolveExplicitOriginLocked(explicitOrigin)
-	case by == "" || by == routerName:
-		captured, nonChatActive := sp.captureActiveOriginLocked(thread)
-		if captured != "" {
-			originEntry = captured
-		} else if prevOrigin != "" && !nonChatActive {
-			originEntry = prevOrigin
-		}
-	default:
-		originEntry = prevOrigin
-	}
+	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
 	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Session: resume}
 	sp.cancelWorkerRetryLocked(name)
 	delete(sp.workerTurnAt, name)
@@ -3029,6 +3003,44 @@ func (sp *Super) entryOriginFromTriggerLocked(t *Trigger, depth int) string {
 		return ""
 	default:
 		return ""
+	}
+}
+
+func (sp *Super) resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin string) string {
+	explicitOrigin = strings.TrimSpace(explicitOrigin)
+	var prevOrigin string
+	if resume != "" {
+		if old := sp.st.Workers[name]; old != nil && strings.TrimSpace(old.OriginEntry) != "" {
+			prevOrigin = strings.TrimSpace(old.OriginEntry)
+		} else {
+			var best *Worker
+			for _, cand := range sp.st.Workers {
+				if cand == nil || cand.Session != resume || strings.TrimSpace(cand.OriginEntry) == "" {
+					continue
+				}
+				if best == nil || cand.CreatedAt.After(best.CreatedAt) || (cand.CreatedAt.Equal(best.CreatedAt) && cand.Name < best.Name) {
+					best = cand
+				}
+			}
+			if best != nil {
+				prevOrigin = strings.TrimSpace(best.OriginEntry)
+			}
+		}
+	}
+	switch {
+	case explicitOrigin != "":
+		return sp.resolveExplicitOriginLocked(explicitOrigin)
+	case by == "" || by == routerName:
+		if captured, _ := sp.captureActiveOriginLocked(thread); captured != "" {
+			return captured
+		}
+		// On resume without an explicit --origin, keep the worker's prior
+		// origin whenever auto-capture returns empty (e.g. a multi-topic
+		// router batch hitting the ambiguity guard or a non-chat turn) so
+		// existing topic ownership is never silently wiped out.
+		return prevOrigin
+	default:
+		return prevOrigin
 	}
 }
 

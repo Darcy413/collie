@@ -337,20 +337,28 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text          string `json:"text"`
-		Machine       string `json:"machine"` // where to dispatch this time, "" = the default
-		Kind          string `json:"kind"`
-		Model         string `json:"model"`
-		Effort        string `json:"effort"`
-		Re            string `json:"re"`             // a message of Collie's this answers
-		ReplyTo       string `json:"reply_to"`       // optional alias for re
-		Pick          bool   `json:"pick"`           // true when tapping a --opt button: collapse card in-place without a user bubble
-		InPlace       bool   `json:"in_place"`       // true when replying to an earlier message while scrolled up: settle under target & thread without a main-bottom bubble
-		ClientMsgID   string `json:"client_msg_id"`  // optional client idempotency token
-		SourceLabel   string `json:"source_label"`   // optional external origin badge label (e.g. "Bridge · #ops")
-		SourceURL     string `json:"source_url"`     // optional http(s):// or native app scheme:// link to the original external message
-		SourceHandoff bool   `json:"source_handoff"` // optional hint that source_url hands off to an external app so stub tabs auto-close
-		SourceContext string `json:"source_context"` // optional hidden external context delivered to Router before the message (never shown in UI bubble)
+		Text            string             `json:"text"`
+		Machine         string             `json:"machine"` // where to dispatch this time, "" = the default
+		Kind            string             `json:"kind"`
+		Model           string             `json:"model"`
+		Effort          string             `json:"effort"`
+		Re              string             `json:"re"`                // a message of Collie's this answers
+		ReplyTo         string             `json:"reply_to"`          // optional alias for re
+		Pick            bool               `json:"pick"`              // true when tapping a --opt button: collapse card in-place without a user bubble
+		InPlace         bool               `json:"in_place"`          // true when replying to an earlier message while scrolled up: settle under target & thread without a main-bottom bubble
+		ClientMsgID     string             `json:"client_msg_id"`     // optional client idempotency token
+		SourceLabel     string             `json:"source_label"`      // optional external origin badge label (e.g. "Bridge · #ops")
+		SourceURL       string             `json:"source_url"`        // optional http(s):// or native app scheme:// link to the original external message
+		SourceHandoff   bool               `json:"source_handoff"`    // optional hint that source_url hands off to an external app so stub tabs auto-close
+		SourceContext   string             `json:"source_context"`    // optional hidden external context delivered to Router before the message (never shown in UI bubble)
+		SourceChannel   string             `json:"source_channel"`    // optional external channel identifier (e.g. "feishu")
+		SourceChatID    string             `json:"source_chat_id"`    // optional external chat/group ID for outbound topic anchoring
+		SourceChatType  string             `json:"source_chat_type"`  // optional chat type ("p2p" | "group")
+		SourceMessageID string             `json:"source_message_id"` // optional external message ID to anchor replies to
+		SourceRootID    string             `json:"source_root_id"`    // optional external thread root message ID
+		SourceThreadID  string             `json:"source_thread_id"`  // optional external thread/topic ID
+		SourceOpenID    string             `json:"source_open_id"`    // optional sender open_id for outbound mention targeting
+		ReplyTarget     *FeishuOriginInput `json:"reply_target"`      // optional structured reply-target anchor (alias for source_* anchor fields)
 	}
 	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
 		if strings.TrimSpace(body.Text) == "" {
@@ -374,6 +382,32 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	srcContext := cleanSourceContext(body.SourceContext)
 	now := time.Now()
 	sp := s.sup
+	var originIn FeishuOriginInput
+	if body.ReplyTarget != nil {
+		originIn = *body.ReplyTarget
+	}
+	if v := strings.TrimSpace(body.SourceChannel); v != "" {
+		originIn.Channel = v
+	}
+	if v := strings.TrimSpace(body.SourceChatID); v != "" {
+		originIn.ChatID = v
+	}
+	if v := strings.TrimSpace(body.SourceChatType); v != "" {
+		originIn.ChatType = v
+	}
+	if v := strings.TrimSpace(body.SourceMessageID); v != "" {
+		originIn.MessageID = v
+	}
+	if v := strings.TrimSpace(body.SourceRootID); v != "" {
+		originIn.RootID = v
+	}
+	if v := strings.TrimSpace(body.SourceThreadID); v != "" {
+		originIn.ThreadID = v
+	}
+	if v := strings.TrimSpace(body.SourceOpenID); v != "" {
+		originIn.OpenID = v
+	}
+	feishuOrigin, hasFeishuOrigin := normalizeFeishuOriginInput(originIn, sp.feishu, now)
 	sp.mu.Lock()
 	if prev, ok := sp.lookupSayDedupLocked(cid, now); ok {
 		sp.mu.Unlock()
@@ -423,6 +457,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 		if srcMeta.Handoff {
 			e.SourceHandoff = true
+		}
+		if hasFeishuOrigin {
+			e.Channel = feishuKind
 		}
 		entryID = e.ID
 		if reTarget != nil {
@@ -520,7 +557,27 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	}
 	afterPending := sp.pendingLocked(now)
 	mgr := sp.integrations
+	feishu := sp.feishu
+	db := sp.db
 	sp.mu.Unlock()
+	if hasFeishuOrigin && entryID != "" {
+		if feishu != nil {
+			feishu.bindEntryOrigin(entryID, feishuOrigin)
+		} else if db != nil {
+			if err := saveFeishuOrigin(db, FeishuOriginRecord{
+				EntryID:   entryID,
+				ChatID:    feishuOrigin.chatID,
+				ChatType:  feishuOrigin.chatType,
+				MessageID: feishuOrigin.messageID,
+				RootID:    feishuOrigin.rootID,
+				ThreadID:  feishuOrigin.threadID,
+				OpenID:    feishuOrigin.openID,
+				CreatedAt: feishuOrigin.at.Unix(),
+			}); err != nil {
+				log.Printf("super say: save feishu origin (%s): %v", entryID, err)
+			}
+		}
+	}
 	if mgr != nil {
 		stillPending := make(map[string]bool, len(afterPending))
 		for _, p := range afterPending {
