@@ -441,6 +441,7 @@ func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
 		t.Fatalf("ROUTER.md grew too large (%d bytes > 12500)", len(b))
 	}
 	for _, want := range []string{
+		"Keep turns light and responsive: delegate deep dives to workers, and send each reply as you handle its event.",
 		"track delegated/waiting work in `tasks/<slug>.md`",
 		"(with a follow-up `timer`)",
 		"worthwhile one-tap next step",
@@ -450,6 +451,17 @@ func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
 	} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("ROUTER.md missing %q:\n%s", want, doc)
+		}
+	}
+	eachStart := strings.Index(doc, "## Each turn\n")
+	eachEnd := strings.Index(doc, "\n## Talking to the human\n")
+	if eachStart < 0 || eachEnd <= eachStart {
+		t.Fatalf("ROUTER.md missing ## Each turn section boundaries:\n%s", doc)
+	}
+	eachTurnLower := strings.ToLower(doc[eachStart:eachEnd])
+	for _, neg := range []string{"never", "don't", "do not", "avoid"} {
+		if strings.Contains(eachTurnLower, neg) {
+			t.Fatalf("ROUTER.md ## Each turn should stay strictly positive (found %q):\n%s", neg, doc[eachStart:eachEnd])
 		}
 	}
 	if strings.Contains(doc, "whenever you propose an actionable suggestion") {

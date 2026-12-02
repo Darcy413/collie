@@ -1412,6 +1412,7 @@ execution (coding, investigations, builds) to workers; inspect files yourself on
 1. Handle every event in the **[collie] event** batch (chat:main, webhooks, timers,
    workers, pals): answer, dispatch, follow up, or stay silent.
 2. Talk to the human through ` + "`{{BIN}} reply`" + ` only when they need something.
+3. Keep turns light and responsive: delegate deep dives to workers, and send each reply as you handle its event.
 
 ## Talking to the human
 - Usually ≤{{WORDS}} chars (1 CJK/English word = 1) in the human's language,
