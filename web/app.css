@@ -8733,6 +8733,17 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .int-act { flex: none; font-size: 12px; font-weight: 500; color: var(--fg-3); transition: color .14s; }
 .int-card:hover .int-act { color: var(--fg); }
 .int-card.is-error .int-act { color: var(--attn); }
+.int-foot-acts { display: inline-flex; align-items: center; gap: 4px; flex: none; min-width: 0; }
+.int-web-link {
+  position: relative; z-index: 2; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-block-size: 24px; padding: 0 7px; border-radius: 6px;
+  font-size: 12px; font-weight: 500; line-height: 1;
+  color: var(--fg-2); text-decoration: none; white-space: nowrap;
+  transition: background-color .14s ease, color .14s ease;
+}
+.int-web-link:hover { background: var(--bg-2); color: var(--fg); }
+.int-web-link:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .int-coming-pill {
   font-size: 11px; font-weight: 500; color: var(--fg-3);
   padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--bg);
@@ -9338,6 +9349,7 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
 .plg-load-errs ul { margin: 4px 0 0; padding-left: 16px; }
 .plg-load-errs li, .plg-meta-row dd, .plg-cmd-row code { overflow-wrap: anywhere; }
 .plg-ctrl-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plg-web-btn { text-decoration: none; }
 .plg-meta-list, .plg-inline-confirm, .plg-audit-card, .plg-cmd-audit { display: grid; border: 1px solid var(--line); background: var(--bg-2); }
 .plg-meta-list { gap: 8px; margin: 0; padding: 11px 12px; border-radius: 10px; }
 .plg-meta-row, .plg-cmd-row { display: grid; gap: 8px; align-items: baseline; }
@@ -18346,6 +18358,31 @@ dialog::backdrop {
   background: var(--auto-attn-soft-hover);
   color: var(--attn);
 }
+#v-auto .int-foot-acts {
+  gap: 4px;
+}
+#v-auto .int-web-link {
+  height: 24px;
+  min-block-size: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--auto-radius-sm);
+  background: var(--auto-tonal);
+  color: var(--fg-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+#v-auto .int-web-link:hover {
+  background: var(--auto-tonal-hover);
+  color: var(--fg);
+}
+#v-auto .int-web-link:active {
+  background: var(--auto-tonal-press);
+}
+#v-auto .int-card:not(.is-error):has(.int-web-link:hover) .int-act {
+  background: transparent;
+  color: var(--fg-2);
+}
 #v-auto .int-card .switch {
   width: 34px;
   height: 19px;
@@ -18741,8 +18778,10 @@ dialog::backdrop {
     font-size: 13px;
   }
   #v-auto .mem-ins-btn,
-  #v-auto .int-act {
+  #v-auto .int-act,
+  #v-auto .int-web-link {
     height: 28px;
+    min-block-size: 28px;
     padding: 0 9px;
   }
   #v-auto .pick {
@@ -18770,6 +18809,9 @@ dialog::backdrop {
     color: HighlightText;
     background: Highlight;
   }
+  #v-auto .int-web-link {
+    border: 1px solid LinkText;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .auto-seg-btn,
@@ -18781,7 +18823,8 @@ dialog::backdrop {
   #v-auto .mem-ins-btn,
   #v-auto .tm-del,
   #v-auto .int-card,
-  #v-auto .int-act {
+  #v-auto .int-act,
+  #v-auto .int-web-link {
     transition: none;
   }
 }

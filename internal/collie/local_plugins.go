@@ -43,6 +43,7 @@ const (
 	localPluginProbeConcurrency = 4
 	localPluginMaxCmdArgs       = 64
 	localPluginMaxCmdArgLen     = 1024
+	localPluginMaxWebURLLen     = 2048
 	localPluginMaxPackCount     = 32
 	localPluginMaxSchemaVersion = 2
 	localPluginBinProbeTimeout  = 3 * time.Second
@@ -172,6 +173,7 @@ type LocalPluginManifest struct {
 	Author           string                                  `json:"author,omitempty"`
 	License          string                                  `json:"license,omitempty"`
 	Repository       string                                  `json:"repository,omitempty"`
+	WebURL           string                                  `json:"web_url,omitempty"`
 	Keywords         []string                                `json:"keywords,omitempty"`
 	Requires         *LocalPluginRequires                    `json:"requires,omitempty"`
 	Permissions      *LocalPluginPermissions                 `json:"permissions,omitempty"`
@@ -238,6 +240,7 @@ type LocalPluginView struct {
 	Author           string                  `json:"author,omitempty"`
 	License          string                  `json:"license,omitempty"`
 	Repository       string                  `json:"repository,omitempty"`
+	WebURL           string                  `json:"web_url,omitempty"`
 	Keywords         []string                `json:"keywords,omitempty"`
 	Requires         *LocalPluginRequires    `json:"requires,omitempty"`
 	Permissions      *LocalPluginPermissions `json:"permissions,omitempty"`
@@ -320,7 +323,7 @@ type LocalPluginCompatCheck struct {
 
 // LocalPluginUpdateDiffChange describes one security-relevant change between old and new plugin.json.
 type LocalPluginUpdateDiffChange struct {
-	Category string   `json:"category"` // "command_added" | "command_changed" | "command_removed" | "permission_escalated" | "permission_changed"
+	Category string   `json:"category"` // "command_added" | "command_changed" | "command_removed" | "permission_escalated" | "permission_changed" | "web_url_added" | "web_url_changed" | "web_url_removed"
 	Field    string   `json:"field"`
 	Severity string   `json:"severity"` // "high" | "medium" | "info"
 	Summary  string   `json:"summary"`
@@ -380,6 +383,7 @@ type LocalPluginPreviewManifest struct {
 	Author           string                  `json:"author,omitempty"`
 	License          string                  `json:"license,omitempty"`
 	Repository       string                  `json:"repository,omitempty"`
+	WebURL           string                  `json:"web_url,omitempty"`
 	Requires         *LocalPluginRequires    `json:"requires,omitempty"`
 	Permissions      *LocalPluginPermissions `json:"permissions,omitempty"`
 	Compat           *LocalPluginCompatCheck `json:"compat,omitempty"`
@@ -451,6 +455,7 @@ type cachedPluginProbe struct {
 	pid       int
 	uptimeSec int64
 	version   string
+	webURL    string
 	timedOut  bool
 	quota     *PluginQuotaPayload
 }
@@ -726,6 +731,41 @@ func validatePluginBinName(field, raw string) (string, error) {
 	return b, nil
 }
 
+// validatePluginWebURL enforces a strict http:// or https:// scheme allowlist
+// with a non-empty host and no embedded credentials or control characters.
+func validatePluginWebURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > localPluginMaxWebURLLen {
+		return "", fmt.Errorf("web_url is too long (max %d bytes)", localPluginMaxWebURLLen)
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' {
+			return "", fmt.Errorf("invalid web_url %q (contains forbidden whitespace or control character)", s)
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("invalid web_url %q: %w", s, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("invalid web_url %q (only http:// and https:// URLs are allowed)", s)
+	}
+	if u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("invalid web_url %q (must include a valid host)", s)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("invalid web_url %q (embedded credentials are not allowed)", s)
+	}
+	if strings.Contains(u.Hostname(), ":") && !strings.HasPrefix(u.Host, "[") {
+		return "", fmt.Errorf("invalid web_url %q (invalid IPv6 host)", s)
+	}
+	return scheme + s[len(u.Scheme):], nil
+}
+
 func validateLocalPluginManifest(mf *LocalPluginManifest, expectedID string) error {
 	if mf.SchemaVersion < 0 || mf.SchemaVersion > localPluginMaxSchemaVersion {
 		return fmt.Errorf("unsupported schema_version %d (supported: 1, %d)", mf.SchemaVersion, localPluginMaxSchemaVersion)
@@ -789,6 +829,11 @@ func validateLocalPluginManifest(mf *LocalPluginManifest, expectedID string) err
 			return fmt.Errorf("invalid repository %q (only https://, ssh://, or git@ URLs are allowed)", mf.Repository)
 		}
 	}
+	cleanWebURL, err := validatePluginWebURL(mf.WebURL)
+	if err != nil {
+		return err
+	}
+	mf.WebURL = cleanWebURL
 	if len(mf.Keywords) > 0 {
 		if len(mf.Keywords) > 20 {
 			return errors.New("keywords has too many entries (max 20)")
@@ -1732,6 +1777,7 @@ type statusCmdJSON struct {
 	PID       int                 `json:"pid"`
 	UptimeSec int64               `json:"uptime_sec"`
 	Version   string              `json:"version"`
+	WebURL    string              `json:"web_url,omitempty"`
 	Error     string              `json:"error"`
 	Quota     *PluginQuotaPayload `json:"quota,omitempty"`
 }
@@ -1931,6 +1977,12 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 				summary = state
 			}
 		}
+		webURL := ""
+		if hasJSON && strings.TrimSpace(parsed.WebURL) != "" {
+			if clean, uerr := validatePluginWebURL(parsed.WebURL); uerr == nil {
+				webURL = clean
+			}
+		}
 		return cachedPluginProbe{
 			state:     state,
 			rawState:  rawState,
@@ -1940,6 +1992,7 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 			pid:       parsed.PID,
 			uptimeSec: parsed.UptimeSec,
 			version:   strings.TrimSpace(parsed.Version),
+			webURL:    webURL,
 			timedOut:  err != nil && (errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timed out")),
 			quota:     parsed.Quota,
 		}
@@ -2081,6 +2134,20 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 		cmds = nil
 	}
 
+	webURL := ""
+	if it.permError == "" {
+		if probe.webURL != "" {
+			if clean, err := validatePluginWebURL(probe.webURL); err == nil {
+				webURL = clean
+			}
+		}
+		if webURL == "" && it.manifest.WebURL != "" {
+			if clean, err := validatePluginWebURL(it.manifest.WebURL); err == nil {
+				webURL = clean
+			}
+		}
+	}
+
 	return LocalPluginView{
 		SchemaVersion:    it.manifest.SchemaVersion,
 		ID:               it.id,
@@ -2094,6 +2161,7 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 		Author:           it.manifest.Author,
 		License:          it.manifest.License,
 		Repository:       it.manifest.Repository,
+		WebURL:           webURL,
 		Keywords:         slices.Clone(it.manifest.Keywords),
 		Requires:         it.manifest.Requires,
 		Permissions:      it.manifest.Permissions,
@@ -3205,6 +3273,7 @@ func (m *LocalPluginManager) createPreview(ctx context.Context, source, ref, for
 			Author:           st.manifest.Author,
 			License:          st.manifest.License,
 			Repository:       st.manifest.Repository,
+			WebURL:           st.manifest.WebURL,
 			Requires:         st.manifest.Requires,
 			Permissions:      st.manifest.Permissions,
 			Compat:           &compat,
@@ -4613,6 +4682,40 @@ func (m *LocalPluginManager) computePluginManifestDiff(oldMF, newMF *LocalPlugin
 				Summary:  fmt.Sprintf("write_confirmation changed: %s -> %s", beforeWC, afterWC),
 				Before:   []string{beforeWC},
 				After:    []string{afterWC},
+			})
+		}
+	}
+
+	// 3. Compare web_url (external link target).
+	oldWebURL := strings.TrimSpace(oldMF.WebURL)
+	newWebURL := strings.TrimSpace(newMF.WebURL)
+	if oldWebURL != newWebURL {
+		diff.HasChanges = true
+		switch {
+		case oldWebURL == "":
+			diff.Changes = append(diff.Changes, LocalPluginUpdateDiffChange{
+				Category: "web_url_added",
+				Field:    "web_url",
+				Severity: "info",
+				Summary:  fmt.Sprintf("added web_url: %s", newWebURL),
+				After:    []string{newWebURL},
+			})
+		case newWebURL == "":
+			diff.Changes = append(diff.Changes, LocalPluginUpdateDiffChange{
+				Category: "web_url_removed",
+				Field:    "web_url",
+				Severity: "info",
+				Summary:  fmt.Sprintf("removed web_url: %s", oldWebURL),
+				Before:   []string{oldWebURL},
+			})
+		default:
+			diff.Changes = append(diff.Changes, LocalPluginUpdateDiffChange{
+				Category: "web_url_changed",
+				Field:    "web_url",
+				Severity: "medium",
+				Summary:  fmt.Sprintf("modified web_url: %s -> %s", oldWebURL, newWebURL),
+				Before:   []string{oldWebURL},
+				After:    []string{newWebURL},
 			})
 		}
 	}

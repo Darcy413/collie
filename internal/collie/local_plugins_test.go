@@ -878,3 +878,320 @@ func TestLocalPluginManagedLegacyFilesDuplicateWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalPluginWebURLValidation(t *testing.T) {
+	t.Parallel()
+
+	goodCases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080"},
+		{"http://localhost:3000/dashboard?tab=1#live", "http://localhost:3000/dashboard?tab=1#live"},
+		{"https://dashboard.example.com/app", "https://dashboard.example.com/app"},
+		{"HTTP://localhost:9000/ui", "http://localhost:9000/ui"},
+		{"HTTPS://Example.com/A%20B", "https://Example.com/A%20B"},
+		{"http://[::1]:8080/", "http://[::1]:8080/"},
+	}
+	for _, tc := range goodCases {
+		got, err := validatePluginWebURL(tc.in)
+		if err != nil {
+			t.Fatalf("validatePluginWebURL(%q) unexpected error: %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Fatalf("validatePluginWebURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	badCases := []string{
+		"javascript:alert(1)",
+		"  JavaScript:alert(document.cookie)",
+		"java\tscript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"vbscript:msgbox(1)",
+		"//evil.example.com/path",
+		"/relative/path",
+		"http:evil.example.com",
+		"http://",
+		"http://:8080",
+		"https://user:pass@example.com/",
+		"https://example.com/a\nb",
+		"https://example.com/a b",
+	}
+	for _, raw := range badCases {
+		if got, err := validatePluginWebURL(raw); err == nil {
+			t.Fatalf("validatePluginWebURL(%q) expected error, got %q", raw, got)
+		}
+	}
+
+	// Verify validateLocalPluginManifest accepts valid web_url and rejects malicious schemes.
+	base := LocalPluginManifest{
+		ID:          "web-url-demo",
+		Name:        "Web URL Demo",
+		Description: "Plugin with optional web_url.",
+		Kind:        "service",
+		Version:     "1.0.0",
+		WebURL:      "HTTPS://localhost:8443/panel",
+	}
+	if err := validateLocalPluginManifest(&base, "web-url-demo"); err != nil {
+		t.Fatalf("valid web_url manifest rejected: %v", err)
+	}
+	if base.WebURL != "https://localhost:8443/panel" {
+		t.Fatalf("normalized web_url = %q, want %q", base.WebURL, "https://localhost:8443/panel")
+	}
+
+	for _, bad := range []string{"javascript:alert(1)", "data:text/html,hi", "file:///tmp/x"} {
+		badMF := base
+		badMF.WebURL = bad
+		if err := validateLocalPluginManifest(&badMF, "web-url-demo"); err == nil {
+			t.Fatalf("manifest with web_url=%q must be rejected", bad)
+		}
+	}
+}
+
+func TestLocalPluginWebURLAPIAndDynamicOverride(t *testing.T) {
+	t.Parallel()
+	s, _, collieDir := newTestPluginServer(t)
+	h := s.Routes()
+
+	writeManifest := func(id, body string, mode os.FileMode) string {
+		t.Helper()
+		dir := filepath.Join(collieDir, "plugins", id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "plugin.json")
+		if err := os.WriteFile(p, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// 1) Static valid https web_url from plugin.json
+	writeManifest("static-https", `{
+		"id": "static-https",
+		"name": "Static HTTPS",
+		"description": "Plugin with static https web_url",
+		"kind": "service",
+		"version": "1.0.0",
+		"web_url": "https://dashboard.example.com/app"
+	}`, 0o644)
+
+	// 2) Dynamic override from status_cmd overrides manifest web_url
+	dynDir := writeManifest("dynamic-http", `{
+		"id": "dynamic-http",
+		"name": "Dynamic HTTP",
+		"description": "Plugin with dynamic web_url override",
+		"kind": "service",
+		"version": "1.0.0",
+		"web_url": "http://127.0.0.1:8000",
+		"status_cmd": ["${PLUGIN_DIR}/ctl.sh"]
+	}`, 0o644)
+	writeTestExecutable(t, filepath.Join(dynDir, "ctl.sh"),
+		"#!/bin/sh\nprintf '{\"state\":\"running\",\"summary\":\"listening :9123\",\"web_url\":\"http://127.0.0.1:9123/panel\"}\\n'\nexit 0\n")
+
+	// 3) Dynamic-only web_url (manifest has none)
+	dynOnlyDir := writeManifest("dynamic-only", `{
+		"id": "dynamic-only",
+		"name": "Dynamic Only",
+		"description": "Plugin with status_cmd web_url only",
+		"kind": "service",
+		"version": "1.0.0",
+		"status_cmd": ["${PLUGIN_DIR}/ctl.sh"]
+	}`, 0o644)
+	writeTestExecutable(t, filepath.Join(dynOnlyDir, "ctl.sh"),
+		"#!/bin/sh\nprintf '{\"state\":\"running\",\"web_url\":\"http://localhost:4567\"}\\n'\nexit 0\n")
+
+	// 4) Malicious status_cmd web_url without fallback must be dropped completely
+	evilDynDir := writeManifest("dynamic-evil", `{
+		"id": "dynamic-evil",
+		"name": "Dynamic Evil",
+		"description": "Plugin emitting javascript: web_url from status_cmd",
+		"kind": "service",
+		"version": "1.0.0",
+		"status_cmd": ["${PLUGIN_DIR}/ctl.sh"]
+	}`, 0o644)
+	writeTestExecutable(t, filepath.Join(evilDynDir, "ctl.sh"),
+		"#!/bin/sh\nprintf '{\"state\":\"running\",\"web_url\":\"javascript:alert(1)\"}\\n'\nexit 0\n")
+
+	// 5) Malicious status_cmd web_url with valid manifest fallback keeps validated manifest URL
+	evilFallbackDir := writeManifest("dynamic-evil-fb", `{
+		"id": "dynamic-evil-fb",
+		"name": "Dynamic Evil Fallback",
+		"description": "Plugin emitting data: web_url with valid static fallback",
+		"kind": "service",
+		"version": "1.0.0",
+		"web_url": "https://safe.example.com/ui",
+		"status_cmd": ["${PLUGIN_DIR}/ctl.sh"]
+	}`, 0o644)
+	writeTestExecutable(t, filepath.Join(evilFallbackDir, "ctl.sh"),
+		"#!/bin/sh\nprintf '{\"state\":\"running\",\"web_url\":\"data:text/html,<script>alert(1)</script>\"}\\n'\nexit 0\n")
+
+	// 6) Malicious manifest web_url fails validation and is rejected into load errors
+	writeManifest("manifest-evil", `{
+		"id": "manifest-evil",
+		"name": "Manifest Evil",
+		"description": "Plugin declaring javascript: in plugin.json",
+		"kind": "service",
+		"version": "1.0.0",
+		"web_url": "javascript:alert(1)"
+	}`, 0o644)
+
+	// 7) No web_url at all
+	writeManifest("plain-plugin", `{
+		"id": "plain-plugin",
+		"name": "Plain Plugin",
+		"description": "Plugin without web_url",
+		"kind": "service",
+		"version": "1.0.0"
+	}`, 0o644)
+
+	// 8) World-writable manifest suppresses web_url exposure
+	writeManifest("unsafe-perm-web", `{
+		"id": "unsafe-perm-web",
+		"name": "Unsafe Perm Web",
+		"description": "World-writable manifest should suppress web_url",
+		"kind": "service",
+		"version": "1.0.0",
+		"web_url": "https://untrusted.example.com"
+	}`, 0o666)
+
+	rec := doPluginReq(t, h, "GET", "/api/super/plugins?refresh=1", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/plugins status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var listResp LocalPluginsListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+
+	byID := map[string]LocalPluginView{}
+	for _, p := range listResp.Plugins {
+		byID[p.ID] = p
+	}
+
+	wantURLs := map[string]string{
+		"static-https":    "https://dashboard.example.com/app",
+		"dynamic-http":    "http://127.0.0.1:9123/panel",
+		"dynamic-only":    "http://localhost:4567",
+		"dynamic-evil":    "",
+		"dynamic-evil-fb": "https://safe.example.com/ui",
+		"plain-plugin":    "",
+		"unsafe-perm-web": "",
+	}
+	for id, want := range wantURLs {
+		p, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing plugin %q in response (plugins=%+v, errors=%+v)", id, listResp.Plugins, listResp.Errors)
+		}
+		if p.WebURL != want {
+			t.Fatalf("plugin %q WebURL = %q, want %q", id, p.WebURL, want)
+		}
+	}
+	if _, leaked := byID["manifest-evil"]; leaked {
+		t.Fatalf("manifest-evil with javascript: web_url must not load into plugins list")
+	}
+	foundEvilErr := false
+	for _, e := range listResp.Errors {
+		if e.ID == "manifest-evil" && strings.Contains(e.Error, "web_url") {
+			foundEvilErr = true
+			break
+		}
+	}
+	if !foundEvilErr {
+		t.Fatalf("expected load error for manifest-evil mentioning web_url, got %+v", listResp.Errors)
+	}
+
+	// Ensure omitempty keeps plain-plugin JSON free of "web_url"
+	rawPluginBytes, err := json.Marshal(byID["plain-plugin"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawPluginBytes), `"web_url"`) {
+		t.Fatalf("plain-plugin JSON must omit empty web_url, got %s", string(rawPluginBytes))
+	}
+
+	// Security Diff tracks web_url added / changed / removed
+	oldMF := LocalPluginManifest{ID: "diff-web", Name: "Diff Web", Description: "d", Kind: "service", Version: "1.0.0"}
+	addedMF := oldMF
+	addedMF.WebURL = "http://127.0.0.1:8080"
+	dAdd := s.sup.plugins.computePluginManifestDiff(&oldMF, &addedMF)
+	if !dAdd.HasChanges || len(dAdd.Changes) != 1 || dAdd.Changes[0].Field != "web_url" || dAdd.Changes[0].Category != "web_url_added" {
+		t.Fatalf("expected web_url_added diff, got %+v", dAdd)
+	}
+
+	changedMF := addedMF
+	changedMF.WebURL = "https://dashboard.example.com"
+	dChg := s.sup.plugins.computePluginManifestDiff(&addedMF, &changedMF)
+	if !dChg.HasChanges || len(dChg.Changes) != 1 || dChg.Changes[0].Field != "web_url" || dChg.Changes[0].Category != "web_url_changed" || dChg.Changes[0].Severity != "medium" {
+		t.Fatalf("expected medium web_url_changed diff, got %+v", dChg)
+	}
+
+	dRem := s.sup.plugins.computePluginManifestDiff(&changedMF, &oldMF)
+	if !dRem.HasChanges || len(dRem.Changes) != 1 || dRem.Changes[0].Field != "web_url" || dRem.Changes[0].Category != "web_url_removed" {
+		t.Fatalf("expected web_url_removed diff, got %+v", dRem)
+	}
+}
+
+func TestLocalPluginWebURLWebSyncContract(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..")
+	read := func(rel string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(b)
+	}
+
+	for _, p := range []string{"web/app.js", "docs/demo/app.js"} {
+		src := read(p)
+		for _, want := range []string{
+			`parseSafeExternalUrl(p.web_url)`,
+			`class="int-web-link"`,
+			`target="_blank" rel="noopener noreferrer"`,
+			`tx("plg.openWeb"`,
+			`tx("plg.openWebAria"`,
+		} {
+			if !strings.Contains(src, want) {
+				t.Errorf("%s missing %q", p, want)
+			}
+		}
+	}
+
+	for _, p := range []string{"web/app.css", "docs/demo/app.css"} {
+		src := read(p)
+		for _, want := range []string{
+			`.int-foot-acts`,
+			`.int-web-link`,
+			`#v-auto .int-web-link`,
+		} {
+			if !strings.Contains(src, want) {
+				t.Errorf("%s missing %q", p, want)
+			}
+		}
+	}
+
+	webI18n := read("web/i18n.js")
+	demoI18n := read("docs/demo/i18n.js")
+	if webI18n != demoI18n {
+		t.Errorf("docs/demo/i18n.js is out of sync with web/i18n.js")
+	}
+	for _, want := range []string{
+		`"plg.openWeb": "打开 ↗"`,
+		`"plg.openWeb": "Open ↗"`,
+		`"plg.openWebAria":`,
+	} {
+		if !strings.Contains(webI18n, want) {
+			t.Errorf("web/i18n.js missing %q", want)
+		}
+	}
+}
