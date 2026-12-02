@@ -2140,17 +2140,12 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 		return
 	}
 	log.Printf("worker %s: no agent in its pane %s; marked failed", w.Name, w.PaneID)
-	t := sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
+	if why != "" {
+		w.LastError = clip(strings.TrimSpace(why), 200)
+	}
+	sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 		"worker %s failed: %s isn't running in its pane (it never started, or it quit), so its task was not delivered. Last lines on its screen:\n%s\nFix the cause or tell the human; spawn a new worker to retry.",
 		w.Name, w.Kind, tail), "", "", w.Name)
-	msg := w.Name + " 的 " + w.Kind + " 没有跑起来（或已退出），任务没发出去"
-	if why != "" {
-		msg += "：" + why
-	}
-	e := sp.addEntryLocked("event", w.Thread, msg, w.Name, "error")
-	if t != nil {
-		t.Entry = e.ID
-	}
 	sp.changed()
 }
 
@@ -3322,18 +3317,17 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
 		if err != nil && !blocked {
 			w.Status, w.Ended, w.Note = "failed", true, err.Error()
+			w.LastError = clip(strings.TrimSpace(err.Error()), 200)
 			if w.Session == "" {
 				w.StartupFailed = true
 			}
 			now := time.Now()
 			w.IdleSince = &now
-			e := sp.addEntryLocked("event", thread, name+" 启动失败："+err.Error(), name, "error")
+			sp.changed()
 			sp.mu.Unlock()
 			if !tell(err) {
 				sp.mu.Lock()
-				if t := sp.ingestLocked("worker", thread, name, fmt.Sprintf("worker %s failed to start: %v", name, err), "", "", name); t != nil {
-					t.Entry = e.ID
-				}
+				sp.ingestLocked("worker", thread, name, fmt.Sprintf("worker %s failed to start: %v", name, err), "", "", name)
 				sp.mu.Unlock()
 			}
 			return
@@ -3749,9 +3743,11 @@ func (q *Quote) line() string {
 	return q.Who + "：" + clip(t, 60)
 }
 
-// workerChatterRe mirrors web/app.js CHATTER so quotes never target an event
-// row that the timeline intentionally hides.
+// workerChatterRe and workerErrorChatterRe mirror web/app.js CHATTER /
+// WORKER_ERR_CHATTER so quotes never target an event row that the main chat
+// timeline intentionally hides.
 var workerChatterRe = regexp.MustCompile(`\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$`)
+var workerErrorChatterRe = regexp.MustCompile(`\s(?:出错了(?:（已自动重试\s*\d+\s*次）)?[：:]|的\s+\S+\s+没有跑起来（或已退出），任务没发出去)`)
 
 func isVisibleTimelineEvent(e *Entry) bool {
 	if e == nil || e.ID == "" || e.Role != "event" {
@@ -3761,6 +3757,9 @@ func isVisibleTimelineEvent(e *Entry) bool {
 		return false
 	}
 	if e.Ref != "" && e.Ref != routerName && (e.Tone == "done" || e.Tone == "info" || e.Tone == "blocked") && workerChatterRe.MatchString(e.Text) {
+		return false
+	}
+	if e.Ref != "" && e.Ref != routerName && e.Tone == "error" && workerErrorChatterRe.MatchString(e.Text) {
 		return false
 	}
 	return true
@@ -3837,9 +3836,11 @@ func (sp *Super) workerTriggerEntryLocked(t *Trigger, name string) (string, *Ent
 	raw := strings.TrimSpace(t.Text)
 	reportBody, isReport := cutPrefixFold(raw, "report from "+name+":")
 	reportBody = strings.TrimSpace(reportBody)
-	isError := strings.HasPrefix(raw, "worker "+name+" stopped on an error") ||
-		strings.HasPrefix(raw, "worker "+name+" failed:") ||
-		strings.HasPrefix(raw, "worker "+name+" failed to start:")
+	// Worker API/process failures no longer emit visible error rows into
+	// chat:main, so only legacy start-failure triggers search for a dedicated
+	// Tone=="error" entry; other failure triggers fall through to anchor on the
+	// worker's latest visible timeline row at or before the trigger.
+	isStartFailure := strings.HasPrefix(raw, "worker "+name+" failed to start:")
 	sameThread := func(e *Entry) bool {
 		if t.Thread == "" || e.Thread == "" {
 			return true
@@ -3878,7 +3879,7 @@ func (sp *Super) workerTriggerEntryLocked(t *Trigger, name string) (string, *Ent
 		}
 	}
 
-	if isError {
+	if isStartFailure {
 		var best *Entry
 		var bestDiff time.Duration
 		for i := len(sp.st.Entries) - 1; i >= 0; i-- {
@@ -5589,6 +5590,10 @@ func isHiddenMainEntry(e *Entry) bool {
 		searchWorkerChatterRe.MatchString(e.Text) {
 		return true
 	}
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName &&
+		e.Tone == "error" && workerErrorChatterRe.MatchString(e.Text) {
+		return true
+	}
 	return false
 }
 
@@ -6304,7 +6309,7 @@ func (sp *Super) closeStaleRouterWorkspaces(ctx context.Context) {
 	}
 }
 
-const agentFatalErrPattern = `api error|please run /login|invalid api key|quota exceeded|daily limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit balance|unexpected status \d{3}`
+const agentFatalErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|please run /login|invalid api key|quota exceeded|daily limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit balance|unexpected status \d{3}`
 
 // agentFatalErrRe matches explicit API, auth, quota, and HTTP status failures
 // from an agent CLI regardless of line prefix.
@@ -6321,10 +6326,14 @@ var agentErrRe = regexp.MustCompile(`(?i)(` + agentFatalErrPattern + `|^[\W]*(�
 var agentWarnRe = regexp.MustCompile(`(?i)^[\W]*⚠(?:[\s:：\-—–·•|│\[\(【（]*(?:warn(?:ing)?\b|警告)|.*(?:is no longer available\.?\s+using\b|falling back to\b))`)
 
 // isAgentErrLine reports whether a single terminal line looks like a fatal
-// agent/API error rather than normal output or a non-fatal CLI warning.
+// agent/API error rather than normal output, tool JSON stdout, or a non-fatal
+// CLI warning.
 func isAgentErrLine(line string) bool {
 	l := strings.TrimSpace(line)
 	if l == "" {
+		return false
+	}
+	if looksLikeToolJSONLine(stripToolOutputPrefix(l)) {
 		return false
 	}
 	if agentFatalErrRe.MatchString(l) {

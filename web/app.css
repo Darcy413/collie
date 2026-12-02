@@ -1135,6 +1135,20 @@ html.is-idle .working-row .wk-t {
 .d-meta > * { white-space: nowrap; flex: none; }
 .d-meta > .mono { flex: 0 1 auto; min-width: 0; }
 .d-meta > .d-worker-id { flex: 0 1 auto; min-width: 0; max-inline-size: 220px; }
+/* Preserve status-dot outer halo/pulse rings (3px box-shadow / ::after) in
+   worker headers instead of slicing their left edge at the container boundary. */
+#detail .d-meta { overflow: visible; }
+@supports (overflow-clip-margin: 6px) {
+  #detail .d-meta { overflow: clip; overflow-clip-margin: 6px; }
+}
+#detail .d-meta > .status > .dot.error,
+#detail .d-meta > .status > .dot.blocked,
+#detail .d-meta > .status > .dot.running,
+#detail .d-meta > .status > .dot.waiting,
+#v-collie .d-meta > .status > .dot.error,
+#v-collie .d-meta > .status > .dot.blocked,
+#v-collie .d-meta > .status > .dot.running,
+#v-collie .d-meta > .status > .dot.waiting { margin-inline: 3px 2px; }
 @media (max-width: 760px) {
   #detail .d-meta { gap: 8px; }
   #detail .d-meta > .d-worker-id { max-inline-size: none; flex: 1 1 auto; }
@@ -4198,6 +4212,17 @@ body.dragging { cursor: col-resize; user-select: none; }
 .sd-meta > #wd-model {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
+/* Worker drawer header meta: keep truncating children (.wd-cwd, #wd-model)
+   clipped individually while allowing #wd-status's 3px dot halo/pulse ring to
+   render unclipped on all sides (fixes left-edge halo clipping). */
+.wd-meta { overflow: visible; }
+@supports (overflow-clip-margin: 6px) {
+  .wd-meta { overflow: clip; overflow-clip-margin: 6px; }
+}
+.wd-meta > #wd-status > .dot.error,
+.wd-meta > #wd-status > .dot.blocked,
+.wd-meta > #wd-status > .dot.running,
+.wd-meta > #wd-status > .dot.waiting { margin-inline: 3px 2px; }
 .wd-meta-kind { display: none; }
 .wd-meta > :empty { display: none; }
 .sd-head-acts, .fv-actions, .td-head-acts, .wd-head-acts {
@@ -6253,30 +6278,37 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 .dir-pop.sheet .dp-use { min-block-size: 38px; padding: 0 14px; font-size: 13.5px; }
 
 /* ─── Collie router pending restart bar & settings auto-save bar ─── */
+/* Restrained monochrome strip: pure main canvas background, 1px hairline
+   separator, single 6px dot cue, neutral charcoal copy, monochrome CTA button. */
 .router-pending-bar {
-  display: flex; align-items: center; gap: 10px; min-width: 0;
-  padding: 8px 16px; background: var(--attn-soft);
-  border-bottom: 1px solid color-mix(in srgb, var(--attn) 22%, var(--line));
-  font-size: 12.5px; line-height: 1.45; color: var(--fg);
+  display: flex; align-items: center; gap: 9px; min-width: 0;
+  padding: 7px 16px; background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px; line-height: 1.45; color: var(--fg-2);
   transition: background .18s ease, border-color .18s ease;
 }
 .router-pending-bar[hidden] { display: none; }
-.router-pending-bar .dot { width: 7px; height: 7px; flex: none; }
-.router-pending-bar .rp-text { flex: 1; min-width: 0; color: var(--fg); overflow-wrap: break-word; }
+.router-pending-bar .dot { width: 6px; height: 6px; flex: none; }
+.router-pending-bar .dot.blocked {
+  width: 6px; height: 6px;
+  background: var(--attn);
+  box-shadow: none;
+}
+.router-pending-bar .rp-text { flex: 1; min-width: 0; color: var(--fg-2); overflow-wrap: break-word; }
 .router-pending-bar .rp-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
-  min-block-size: 26px; padding: 0 10px; border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--attn) 40%, var(--line-2));
-  background: var(--bg); color: var(--attn); font: 500 12px/1 var(--sans);
+  min-block-size: 26px; padding: 0 11px; border-radius: 7px;
+  border: 1px solid var(--line-2);
+  background: var(--bg); color: var(--fg); font: 500 12px/1 var(--sans);
   cursor: pointer; white-space: nowrap; transition: background .14s, border-color .14s, color .14s;
 }
 .router-pending-bar .rp-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--attn) 12%, var(--bg));
-  border-color: color-mix(in srgb, var(--attn) 60%, var(--line-2));
+  background: var(--bg-2);
+  border-color: color-mix(in srgb, var(--fg) 24%, var(--line-2));
 }
 .router-pending-bar .rp-btn:disabled { opacity: .55; cursor: progress; }
 .router-pending-bar.is-handover {
-  background: color-mix(in srgb, var(--fg) 3.5%, var(--bg));
+  background: var(--bg);
   border-bottom-color: var(--line);
 }
 .router-pending-bar.is-handover .rp-text { color: var(--fg-2); }
@@ -6323,7 +6355,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   .router-pending-bar { transition: none; }
 }
 .settings .router-pending-bar {
-  border: 1px solid color-mix(in srgb, var(--attn) 26%, var(--line));
+  border: 1px solid var(--line);
   border-radius: 12px; padding: 10px 14px;
 }
 .settings .router-pending-bar.is-handover {
