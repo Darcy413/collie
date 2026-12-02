@@ -12661,7 +12661,7 @@
       }
     };
     const stats = box._colliePatchStats || (box._colliePatchStats = {
-      renders: 0, fullRebuilds: 0, lastAdded: 0, lastUpdated: 0, lastRemoved: 0, lastReused: 0, lastAnimated: 0, lastMs: 0,
+      renders: 0, fullRebuilds: 0, lastAdded: 0, lastUpdated: 0, lastRemoved: 0, lastReused: 0, lastAnimated: 0, lastEarlierAnimated: 0, lastMs: 0,
     });
     stats.renders++;
     let nodeMap = box._collieNodes;
@@ -12673,9 +12673,9 @@
       if (!items.length) {
         while (box.firstChild) box.removeChild(box.firstChild);
         stats.fullRebuilds++;
-        stats.lastAdded = stats.lastUpdated = stats.lastRemoved = stats.lastReused = stats.lastAnimated = 0;
+        stats.lastAdded = stats.lastUpdated = stats.lastRemoved = stats.lastReused = stats.lastAnimated = stats.lastEarlierAnimated = 0;
         stats.lastMs = performance.now() - t0;
-        return { mutated: true, added: 0, updated: 0, removed: 0, reused: 0, animated: 0, fullRebuild: true, layoutChanged: true };
+        return { mutated: true, added: 0, updated: 0, removed: 0, reused: 0, animated: 0, earlierAnimated: 0, fullRebuild: true, layoutChanged: true };
       }
       const frag = document.createDocumentFragment();
       if (items.length > 16) {
@@ -12735,12 +12735,12 @@
       box.appendChild(frag);
       stats.fullRebuilds++;
       stats.lastAdded = items.length;
-      stats.lastUpdated = stats.lastRemoved = stats.lastReused = stats.lastAnimated = 0;
+      stats.lastUpdated = stats.lastRemoved = stats.lastReused = stats.lastAnimated = stats.lastEarlierAnimated = 0;
       stats.lastMs = performance.now() - t0;
-      return { mutated: true, added: items.length, updated: 0, removed: 0, reused: 0, animated: 0, fullRebuild: true, layoutChanged: true };
+      return { mutated: true, added: items.length, updated: 0, removed: 0, reused: 0, animated: 0, earlierAnimated: 0, fullRebuild: true, layoutChanged: true };
     }
 
-    let added = 0, updated = 0, removed = 0, reused = 0, moved = 0, animated = 0, layoutChanged = false;
+    let added = 0, updated = 0, removed = 0, reused = 0, moved = 0, animated = 0, earlierAnimated = 0, layoutChanged = false;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) {
       const k = items[i].key;
@@ -12912,7 +12912,7 @@
       const revealSlice = prependCandidates.slice(-8);
       for (const el of revealSlice) {
         markNodeEarlierEntering(el);
-        animated++;
+        earlierAnimated++;
       }
     }
     stats.lastAdded = added;
@@ -12920,8 +12920,9 @@
     stats.lastRemoved = removed;
     stats.lastReused = reused;
     stats.lastAnimated = animated;
+    stats.lastEarlierAnimated = earlierAnimated;
     stats.lastMs = performance.now() - t0;
-    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, fullRebuild: false, layoutChanged };
+    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged };
   }
 
   // Anti-flicker state for the in-stream "Collie 在想…" row (#super-working):
