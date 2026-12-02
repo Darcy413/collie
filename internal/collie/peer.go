@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Peer Hub controlled inbox: zero-relay peer-to-peer messaging between private
@@ -668,6 +669,55 @@ func peerOutboundActionWord(kind string) string {
 	default:
 		return "已发给"
 	}
+}
+
+// joinPeerNameBeforeCN separates a peer display name from a following Chinese
+// verb/noun with a space when the name ends in an ASCII letter or digit (e.g.
+// "林晓的 Collie 回执", "Alice 发来协查"), keeping CJK endings compact.
+func joinPeerNameBeforeCN(name, suffix string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return suffix
+	}
+	if last, _ := utf8.DecodeLastRuneInString(name); isASCIIAlnum(last) {
+		return name + " " + suffix
+	}
+	return name + suffix
+}
+
+// joinCNBeforePeerName separates a Chinese outbound verb from a following peer
+// display name with a space when the name starts with an ASCII letter or digit
+// (e.g. "已发知会给 Alice"), keeping CJK starts compact ("已发知会给林晓的 Collie").
+func joinCNBeforePeerName(prefix, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return prefix
+	}
+	if first, _ := utf8.DecodeRuneInString(name); isASCIIAlnum(first) {
+		return prefix + " " + name
+	}
+	return prefix + name
+}
+
+func formatPeerInboundSummary(peerName, kind, subject string) string {
+	return fmt.Sprintf("%s：%s", joinPeerNameBeforeCN(peerName, "发来"+peerKindLabel(kind)), subject)
+}
+
+func formatPeerAckSummary(peerName, subject string) string {
+	return fmt.Sprintf("%s：%s", joinPeerNameBeforeCN(peerName, "回执"), orStr(subject, "已收到"))
+}
+
+func formatPeerOutboundReceipt(kind, peerName, subject string, queuedOffline bool) string {
+	actionWord := peerOutboundActionWord(kind)
+	receiptSub := subject
+	if strings.EqualFold(strings.TrimSpace(kind), "ack") {
+		receiptSub = orStr(receiptSub, "已收到")
+	}
+	head := joinCNBeforePeerName(actionWord, peerName)
+	if queuedOffline {
+		return fmt.Sprintf("%s（已暂存，待上线送达）：%s", head, receiptSub)
+	}
+	return fmt.Sprintf("%s：%s", head, receiptSub)
 }
 
 // degradePeerPayloadForV1 downgrades v2-only kinds ("assist", "fyi") to v1
@@ -3358,7 +3408,7 @@ func (pm *PeerManager) handleInboundWithOpts(p *Peer, msg PeerInboxPayload, opts
 	}
 	guardedText := buildPeerGuardTextWithBin(pm.sp.cliBin(), p, msg, thread)
 	dedupKey := "peer:" + p.ID + ":" + msg.MsgID
-	summary := fmt.Sprintf("%s发来%s（#%s）：%s", p.Name, peerKindLabel(msg.Kind), msg.TopicID, subject)
+	summary := formatPeerInboundSummary(p.Name, msg.Kind, subject)
 
 	var (
 		trigID   string
@@ -3370,7 +3420,7 @@ func (pm *PeerManager) handleInboundWithOpts(p *Peer, msg PeerInboxPayload, opts
 		switch {
 		case msg.Kind == "ack":
 			delivery = "ack"
-			ackSummary := fmt.Sprintf("%s回执（#%s）：%s", p.Name, msg.TopicID, orStr(subject, "已收到"))
+			ackSummary := formatPeerAckSummary(p.Name, subject)
 			t := pm.sp.IngestSilentNotify(source, thread, p.Name, guardedText, dedupKey, thread, ackSummary, "info")
 			if t != nil {
 				trigID = t.ID
@@ -3608,15 +3658,7 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 			if th.Title == "" && subject != "" {
 				th.Title = subject
 			}
-			actionWord := peerOutboundActionWord(kind)
-			receiptSub := subject
-			if kind == "ack" {
-				receiptSub = orStr(receiptSub, "已收到")
-			}
-			receipt := fmt.Sprintf("%s%s（#%s）：%s", actionWord, p.Name, topicID, receiptSub)
-			if !online {
-				receipt = fmt.Sprintf("%s%s（#%s · 已暂存，待上线送达）：%s", actionWord, p.Name, topicID, receiptSub)
-			}
+			receipt := formatPeerOutboundReceipt(kind, p.Name, subject, !online)
 			e := pm.sp.addEntryLocked("event", mainThread, receipt, thread, "done")
 			entryID = e.ID
 			pm.sp.mu.Unlock()
@@ -3706,12 +3748,7 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 				if th.Title == "" && subject != "" {
 					th.Title = subject
 				}
-				actionWord := peerOutboundActionWord(kind)
-				receiptSub := subject
-				if kind == "ack" {
-					receiptSub = orStr(receiptSub, "已收到")
-				}
-				receipt := fmt.Sprintf("%s%s（#%s · %dms）：%s", actionWord, p.Name, topicID, lat, receiptSub)
+				receipt := formatPeerOutboundReceipt(kind, p.Name, subject, false)
 				e := pm.sp.addEntryLocked("event", mainThread, receipt, thread, "done")
 				entryID = e.ID
 				pm.sp.mu.Unlock()
@@ -3856,9 +3893,9 @@ func buildPeerNotifyNote(p *Peer, kind, topicID, rawSubject, rawBody string) (en
 		cleanName = p.ID
 	}
 	safeName := escapePeerNoteMarkdown(cleanName)
-	safeTopic := escapePeerNoteMarkdown(oneLine(topicID))
 	kindLbl := peerKindLabel(kind)
-	header := fmt.Sprintf("**%s** 发来%s（#%s）· *仅留便签，未自动查证*", safeName, kindLbl, safeTopic)
+	_ = topicID // kept in signature and peer thread ref; omitted from human-facing copy
+	header := fmt.Sprintf("**%s** 发来%s · *仅留便签，未自动查证*", safeName, kindLbl)
 
 	plainSub := oneLine(sanitizePeerNotePlain(rawSubject))
 	plainBody := sanitizePeerNotePlain(rawBody)
@@ -3888,7 +3925,7 @@ func buildPeerNotifyNote(p *Peer, kind, topicID, rawSubject, rawBody string) (en
 		entryMarkdown = fmt.Sprintf("%s\n\n%s", header, quotePeerNoteLines(displayPlain))
 	}
 
-	feishuSummary = fmt.Sprintf("%s发来%s（#%s · 仅留便签）：%s", cleanName, kindLbl, topicID, clip(oneLine(displayPlain), 220))
+	feishuSummary = fmt.Sprintf("%s（仅留便签）：%s", joinPeerNameBeforeCN(cleanName, "发来"+kindLbl), clip(oneLine(displayPlain), 220))
 	return entryMarkdown, feishuSummary
 }
 

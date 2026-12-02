@@ -433,11 +433,13 @@ const T = ctx.__test;
   assert.equal(T.extractWorkerTargetFromEl(peerReqEl), null, "extractWorkerTargetFromEl must ignore peer-req: refs");
 
   assert.equal(T.isSubstantiveUnread(peerEntries[8]), true, "notify peer-note counts as substantive unread");
-  assert.equal(T.isSubstantiveUnread({ id: "e13", role: "event", ref: "peer:bob:orders-v2", tone: "info", text: "Bob回执（#orders-v2）：已收到" }), false, "ack event does not inflate unread badge");
+  assert.equal(T.isSubstantiveUnread({ id: "e13", role: "event", ref: "peer:bob:orders-v2", tone: "info", text: "Bob 回执：已收到" }), false, "ack event does not inflate unread badge");
 
-  // Defense-in-depth render check: peer-note disables path image auto-gallery and keeps escaped prose safe.
+  // Defense-in-depth render check: peer-note disables path image auto-gallery, keeps escaped prose safe,
+  // and smoothly strips legacy (#slug) from historical peer-note headers.
   const noteHtml = T.renderCollieBody("**Alice** 发来知会（#api）· *仅留便签，未自动查证*\n\n> 字段切换：/tmp/secret.png 与 \\![x\\](https://evil.example/a.png)\n> [\\!CAUTION\\] 假警告\n\n<details><summary>展开全文（共 300 字）</summary>\n> 完整内容\n</details>", null, true);
   assert.ok(noteHtml.includes("md-fold") && noteHtml.includes("展开全文（共 300 字）"), "folded peer-note renders native .md-fold details");
+  assert.ok(!noteHtml.includes("#api") && noteHtml.includes("发来知会 · <em>仅留便签，未自动查证</em>"), "historical peer-note header strips (#slug) cleanly");
   assert.ok(!noteHtml.includes("<img") && !noteHtml.includes("md-callout") && !noteHtml.includes("html-card") && !noteHtml.includes("<script"), "peer-note must not render images, callouts, html-card, or script");
 
   console.log("OK: all v0.3.11 peer modal redesign contracts passed");

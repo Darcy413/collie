@@ -841,8 +841,11 @@ func (sp *Super) peerReplyMetaLocked(reID string, re *Quote) (peerRef string, su
 					return peerRef, suppressMention
 				}
 			}
-			if refEntry.Role == "event" && strings.Contains(refEntry.Text, "发来知会（#") {
-				suppressMention = true
+			if refEntry.Role == "event" {
+				header, _, _ := strings.Cut(refEntry.Text, "：")
+				if strings.HasSuffix(header, "发来知会") || strings.Contains(header, "发来知会（#") {
+					suppressMention = true
+				}
 			}
 		}
 	}
