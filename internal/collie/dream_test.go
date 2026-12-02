@@ -184,6 +184,16 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 	if !strings.Contains(dreamPrompt, "exempt from rule 6") || !strings.Contains(dreamPrompt, "active timer") {
 		t.Fatalf("dreamPrompt missing active-timer deduplication rule")
 	}
+	for _, want := range []string{
+		"deduplicate instructions.md",
+		"already fully covered or internalized by ROUTER.md or an installed skill",
+		`Prune or merge "(inferred)" entries once internalized into ROUTER.md or a skill, moved into notes/, or no longer needed.`,
+		`"(inferred)" entries carry no permanent protection`,
+	} {
+		if !strings.Contains(dreamPrompt, want) {
+			t.Fatalf("dreamPrompt missing instructions dedup / inferred retirement clause %q:\n%s", want, dreamPrompt)
+		}
+	}
 
 	// Seed controllable up-front files (~5.5 KB) + large hub-written messages.md (~6 KB)
 	// + non-upfront notes/topic.md & tasks/done/old.md (~8 KB).
