@@ -4308,7 +4308,7 @@ func TestFeishuPeerFYISuppressesMentionWhileKeepingButtons(t *testing.T) {
 	}, fyiThread)
 	fyiTrig := sp.IngestIntegration("peer:wang", fyiThread, p.Name, fyiGuard, "peer:wang:pm_fyi_1", routerName, fyiThread, "respond")
 	sp.mu.Lock()
-	fyiEv := sp.addEntryLocked("event", mainThread, "小王的边牧发来知会（#checkout-api）：废弃 legacy_id 改 work_id", fyiThread, "info")
+	fyiEv := sp.addEntryLocked("event", mainThread, "小王的边牧发来知会：废弃 legacy_id 改 work_id", fyiThread, "info")
 	fyiTrig.Entry = fyiEv.ID
 	sp.mu.Unlock()
 
@@ -4339,7 +4339,7 @@ func TestFeishuPeerFYISuppressesMentionWhileKeepingButtons(t *testing.T) {
 	}, askThread)
 	askTrig := sp.IngestIntegration("peer:wang", askThread, p.Name, askGuard, "peer:wang:pm_ask_1", routerName, askThread, "respond")
 	sp.mu.Lock()
-	askEv := sp.addEntryLocked("event", mainThread, "小王的边牧发来协查（#orders-gap）：查昨日分区行数", askThread, "info")
+	askEv := sp.addEntryLocked("event", mainThread, "小王的边牧发来协查：查昨日分区行数", askThread, "info")
 	askTrig.Entry = askEv.ID
 	sp.mu.Unlock()
 

@@ -46075,7 +46075,13 @@
     return set;
   }
   function renderCollieBody(t, files = null, peerNote = false) {
-    if (peerNote) return md(t);
+    if (peerNote) {
+      const clean = String(t ?? "").replace(
+        /^(\*\*[^\n]+\*\*\s*发来(?:协查|协助|交接|知会|回信|回执))（#[^）\n]+）\s*·\s*(\*仅留便签)/,
+        "$1 · $2"
+      );
+      return md(clean);
+    }
     const excludePathImages = explicitImagePathSet(files);
     return md(t, excludePathImages ? { includePathImages: true, excludePathImages } : { includePathImages: true });
   }

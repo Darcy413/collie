@@ -4671,10 +4671,73 @@
     return SERVER_INT_EN[raw] || raw;
   }
 
+  const PEER_ASCII_END_RE = /[A-Za-z0-9]$/;
+  const PEER_ASCII_START_RE = /^[A-Za-z0-9]/;
+  function joinPeerNameBeforeCN(name, suffix) {
+    const n = String(name ?? "").trim();
+    if (!n) return suffix;
+    return PEER_ASCII_END_RE.test(n) ? `${n} ${suffix}` : `${n}${suffix}`;
+  }
+  function joinCNBeforePeerName(prefix, name) {
+    const n = String(name ?? "").trim();
+    if (!n) return prefix;
+    return PEER_ASCII_START_RE.test(n) ? `${prefix} ${n}` : `${prefix}${n}`;
+  }
+
   function localizeEventText(s, lang) {
     const raw = String(s ?? "");
     if (!raw) return raw;
-    if ((lang || curLang) === "zh") {
+    const isZh = (lang || curLang) === "zh";
+    let m;
+    // Inbound pal ask / assist / handoff / fyi / reply / ack.
+    // Supports both current slug-free copy and legacy persisted `（#slug）` / `（#slug · 仅留便签）`.
+    if ((m = raw.match(/^([^：\n]+?)\s*发来(协查|协助|交接|知会|回信|回执)\s*(?:（#[^）·]+?(?:\s*·\s*(仅留便签))?）|（(仅留便签)）)?：([\s\S]+)$/))) {
+      const name = m[1].trim();
+      const kind = m[2];
+      const noteOnly = !!(m[3] || m[4]);
+      const body = m[5];
+      if (isZh) {
+        const cleanName = name.replace(/好友边牧/g, "狗友");
+        return `${joinPeerNameBeforeCN(cleanName, `发来${kind}`)}${noteOnly ? "（仅留便签）" : ""}：${body}`;
+      }
+      const kindEn = { "协查": "an ask", "协助": "an assist request", "交接": "an assist request", "知会": "an FYI", "回信": "a reply", "回执": "an ack" }[kind] || "a message";
+      const sub = (kind === "回执" && body === "已收到") ? "Received" : body;
+      return `${name} sent ${kindEn}${noteOnly ? " (note only)" : ""}: ${sub}`;
+    }
+    // Inbound pal ack (`<name> 回执：...` and legacy `<name>回执（#slug）：...`).
+    if ((m = raw.match(/^([^：\n]+?)\s*回执\s*(?:（#[^）]+）)?：([\s\S]+)$/))) {
+      const name = m[1].trim();
+      const body = m[2];
+      if (isZh) {
+        const cleanName = name.replace(/好友边牧/g, "狗友");
+        return `${joinPeerNameBeforeCN(cleanName, "回执")}：${body}`;
+      }
+      const sub = body === "已收到" ? "Received" : body;
+      return `${name} sent an ack: ${sub}`;
+    }
+    // Outbound pal receipts (current slug/ms-free copy, offline queued status, and legacy `（#slug · Nms）` / `（#slug）`).
+    if ((m = raw.match(/^(已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*([^：\n]+?)\s*(?:（#[^）·]+?(?:\s*·\s*(?:\d+\s*ms|(已暂存，待上线送达)))?）|（(已暂存，待上线送达)）)?：([\s\S]+)$/))) {
+      const action = m[1];
+      const name = m[2].trim();
+      const queuedOffline = !!(m[3] || m[4]);
+      const body = m[5];
+      if (isZh) {
+        const cleanName = name.replace(/好友边牧/g, "狗友");
+        return `${joinCNBeforePeerName(action, cleanName)}${queuedOffline ? "（已暂存，待上线送达）" : ""}：${body}`;
+      }
+      const verb = {
+        "已发协查给": "Sent ask to",
+        "已发协助给": "Sent assist to",
+        "已发知会给": "Sent FYI to",
+        "已回信给": "Replied to",
+        "已发回给": "Replied to",
+        "已发回执给": "Sent ack to",
+        "已发给": "Sent to",
+      }[action] || "Sent to";
+      const sub = (action === "已发回执给" && body === "已收到") ? "Received" : body;
+      return `${verb} ${name}${queuedOffline ? " (queued until online)" : ""}: ${sub}`;
+    }
+    if (isZh) {
       return raw
         .replace(/\[好友边牧来信\s*·/g, "[狗友来信 ·")
         .replace(/发来好友边牧申请/g, "发来狗友申请")
@@ -4683,7 +4746,6 @@
         .replace(/解除好友边牧连接/g, "解除狗友连接")
         .replace(/好友边牧/g, "狗友");
     }
-    let m;
     if ((m = raw.match(/^(.+?)（([^）]+)）发来(?:好友边牧|好?狗友)申请，点此审批$/))) {
       return `${m[1]} (${m[2]}) sent a pal request — click to review`;
     }
@@ -4706,27 +4768,6 @@
     }
     if ((m = raw.match(/^(?:好友边牧|好?狗友)\s*(.+?)\s*触发频率限制，过去 1 分钟已折叠 (\d+) 条来信$/))) {
       return `Pal ${m[1]} hit rate limit — folded ${m[2]} messages in the past minute`;
-    }
-    if ((m = raw.match(/^(.+?)发来(协查|协助|交接|知会|回信|回执)（#([^）]+)）：([\s\S]+)$/))) {
-      const kindEn = { "协查": "an ask", "协助": "an assist request", "交接": "an assist request", "知会": "an FYI", "回信": "a reply", "回执": "an ack" }[m[2]] || "a message";
-      return `${m[1]} sent ${kindEn} (#${m[3]}): ${m[4]}`;
-    }
-    if ((m = raw.match(/^(.+?)回执（#([^）]+)）：([\s\S]+)$/))) {
-      const sub = m[3] === "已收到" ? "Received" : m[3];
-      return `${m[1]} sent an ack (#${m[2]}): ${sub}`;
-    }
-    if ((m = raw.match(/^(已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*(.+?)（#([^）·]+?)\s*·\s*(\d+ms)）：([\s\S]+)$/))) {
-      const verb = {
-        "已发协查给": "Sent ask to",
-        "已发协助给": "Sent assist to",
-        "已发知会给": "Sent FYI to",
-        "已回信给": "Replied to",
-        "已发回给": "Replied to",
-        "已发回执给": "Sent ack to",
-        "已发给": "Sent to",
-      }[m[1]] || "Sent to";
-      const sub = (m[1] === "已发回执给" && m[5] === "已收到") ? "Received" : m[5];
-      return `${verb} ${m[2]} (#${m[3].trim()} · ${m[4]}): ${sub}`;
     }
     if ((m = raw.match(/^派出\s+([^\s（(]+)(?:[（(]([^）)]+)[）)])?$/))) {
       return m[2] ? `Dispatched ${m[1]} (${m[2]})` : `Dispatched ${m[1]}`;
