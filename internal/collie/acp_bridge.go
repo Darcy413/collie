@@ -212,22 +212,31 @@ func (b *acpBridge) run(ctx context.Context) error {
 		return err
 	}
 
-	// 3) Report active agent first, then session metadata, to Herdr + local pane index
-	b.reportAgent("idle", "")
-	b.reportSession()
+	// 3) Persist local pane metadata, render the ready banner, and start the
+	//    stdin reader BEFORE advertising idle readiness to Herdr so an immediate
+	//    first prompt written after startBridgeAgent returns can never outrace
+	//    banner output, local transcript discovery, or the PTY input loop.
+	b.writePaneMeta()
 	b.printBanner()
 
-	// 4) Run prompt worker + stdin loop until exit
+	inputReady := make(chan struct{})
+	inputDone := make(chan struct{})
+	go func() {
+		defer close(inputDone)
+		b.inputLoop(ctx, cancel, inputReady)
+	}()
+	<-inputReady
+
+	// 4) Report active agent first, then session metadata, to Herdr.
+	//    Start promptLoop right after so the initial idle+session lifecycle
+	//    reports always precede the first working report, even on pre-buffered stdin.
+	b.reportAgent("idle", "")
+	b.reportSession()
+
 	promptDone := make(chan struct{})
 	go func() {
 		defer close(promptDone)
 		b.promptLoop(ctx)
-	}()
-
-	inputDone := make(chan struct{})
-	go func() {
-		defer close(inputDone)
-		b.inputLoop(ctx, cancel)
 	}()
 
 	select {
@@ -1261,13 +1270,16 @@ func (b *acpBridge) executePrompt(ctx context.Context, text string) {
 	b.reportAgent("idle", "")
 }
 
-func (b *acpBridge) inputLoop(ctx context.Context, cancel context.CancelFunc) {
+func (b *acpBridge) inputLoop(ctx context.Context, cancel context.CancelFunc, ready chan<- struct{}) {
 	evCh := make(chan bridgeInputEvent, 32)
-	go readBridgeInput(b.stdin, func() bool {
+	startBridgeInput(b.stdin, func() bool {
 		b.stateMu.Lock()
 		defer b.stateMu.Unlock()
 		return b.activePerm != nil
 	}, evCh)
+	if ready != nil {
+		close(ready)
+	}
 
 	for {
 		select {
