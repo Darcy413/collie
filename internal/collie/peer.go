@@ -2237,8 +2237,9 @@ func (pm *PeerManager) PairWithInvite(ctx context.Context, rawInvite, nameOverri
 				msg = fmt.Sprintf("对端返回 HTTP %d", resp.StatusCode)
 			}
 			// Logical errors (invalid code, expired, blocked, reverse-probe failed) must not retry other addrs.
+			// Never forward a remote peer's 401 verbatim to the local owner UI, which treats 401 as local session expiry.
 			status := resp.StatusCode
-			if status < 400 || status >= 600 {
+			if status < 400 || status >= 600 || status == http.StatusUnauthorized {
 				status = http.StatusBadGateway
 			}
 			if (status == http.StatusUnprocessableEntity || (status == http.StatusBadRequest && len(advertisedSelfAddrs) == 0)) && !strings.Contains(msg, "升级") {
@@ -3722,7 +3723,9 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 			}
 			return PeerSendResult{}, http.StatusForbidden, fmt.Errorf("%s 当前已暂停接收好友来信", p.Name)
 		case http.StatusUnauthorized:
-			return PeerSendResult{}, http.StatusUnauthorized, fmt.Errorf("%s 已撤销令牌或解除好友连接", p.Name)
+			// Map remote peer 401 to 502 so the local browser never mistakes a
+			// revoked peer link for local hub session expiration.
+			return PeerSendResult{}, http.StatusBadGateway, fmt.Errorf("%s 已撤销令牌或解除好友连接", p.Name)
 		case http.StatusTooManyRequests:
 			return PeerSendResult{}, http.StatusTooManyRequests, fmt.Errorf("%s 收件箱触发限流，请稍后再试", p.Name)
 		default:

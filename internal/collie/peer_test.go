@@ -1054,10 +1054,15 @@ func TestPeerPermanentCardResetAndLegacyCompat(t *testing.T) {
 		t.Fatalf("reset=true must rotate card secret: old=%s new=%s", card1.Code, card3.Code)
 	}
 
-	// Old card1 must now be rejected with 401.
+	// Old card1 must now be rejected by the remote peer, and our local hub must
+	// translate remote 401 to 502 Bad Gateway so the owner's browser never treats
+	// a remote peer auth error as a local session revocation.
 	resp, raw := hubB.doOwner("POST", "/api/super/peers/pair", map[string]any{"invite_code": card1.JoinURL})
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("reset card old link expected 401, got %d: %s", resp.StatusCode, raw)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("reset card old link expected 502 (mapped from remote 401), got %d: %s", resp.StatusCode, raw)
+	}
+	if !strings.Contains(string(raw), "名片密钥无效或已重置") {
+		t.Fatalf("reset card old link expected remote rejection detail, got: %s", raw)
 	}
 
 	// Legacy expired invite (exp in the past) must still be rejected by decodePeerInvite.

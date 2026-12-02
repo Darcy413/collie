@@ -187,7 +187,7 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const expose = [
   "  globalThis.__tlTest = {",
-  "    drawThread, groupThreadMsgs, ensureTlState, prefs, tlRenderCotProse, pluginCleanSummary,",
+  "    drawThread, groupThreadMsgs, ensureTlState, prefs, tlRenderCotProse, pluginCleanSummary, splitLiveTailMeta,",
   "    setWorkerLive: (working, tail) => {",
   "      activeWorkerKey = 'wk-1'; wdWorkerName = 'wk-1'; wdPaneId = 'w5:p1';",
   "      state = { ok: true, agents: [{ pane_id: 'w5:p1', name: 'wk-1', kind: 'agy', status: working ? 'working' : 'idle', is_agent: true }], shells: [], machines: [] };",
@@ -249,19 +249,37 @@ assert.ok(html1.includes('class="diff-lines"') && html1.includes('class="diff-ro
 assert.ok(html1.includes('data-copy-step="t2-edit"'), "Tool panel includes copy button");
 assert.ok(html1.includes('class="tl-node-live"') && html1.includes("running 142/200 iterations"), "Running step shows concentric breathing node & live whisper");
 
-// Verify lazy hydration of collapsed Turn 1 on capsule header click
-const lazyBodyEl = makeEl("lazy-body");
-lazyBodyEl.dataset.lazyTurn = "turn-1";
-const capHeadBtn = makeEl("cap-head", "BUTTON");
-capHeadBtn.dataset.toggleCapsule = "turn-1";
-const capEl = makeEl("cap-el", "DIV");
-capEl.classList.add("tl-capsule", "is-done");
-capEl.dataset.capsule = "turn-1";
-capEl.querySelector = (sel) => (sel.includes("data-lazy-turn") ? lazyBodyEl : sel.includes("tl-cap-head") ? capHeadBtn : null);
-capHeadBtn.closest = (sel) => (sel.includes("data-toggle-capsule") ? capHeadBtn : sel.includes("tl-capsule") ? capEl : null);
-wdThread.dispatch("click", { target: capHeadBtn });
-assert.ok(lazyBodyEl.innerHTML.includes("检查 buildPageKey 键拼接逻辑") && lazyBodyEl.innerHTML.includes("internal/cache/pager.go"), "expanding collapsed historical capsule lazy-hydrates its steps");
-assert.equal(lazyBodyEl.dataset.lazyTurn, undefined, "data-lazy-turn cleared after hydration");
+// Verify Plan A interleaving: interim assistant prose stays permanently visible
+// between two separate CoT capsules (turn-1 and turn-1:seg1), never swallowed!
+assert.ok(html1.includes("定位到 <code>buildPageKey</code> 缺少游标指纹，开始修改。"), "Plan A: interim assistant prose must remain permanently visible");
+assert.ok(html1.includes('class="tl-capsule is-done" data-capsule="turn-1:seg1"'), "Plan A: tools after interim prose open a second CoT capsule");
+
+// Verify lazy hydration of BOTH collapsed Turn 1 capsules on capsule header click
+const lazyBodyEl1 = makeEl("lazy-body-1");
+lazyBodyEl1.dataset.lazyTurn = "turn-1";
+const capHeadBtn1 = makeEl("cap-head-1", "BUTTON");
+capHeadBtn1.dataset.toggleCapsule = "turn-1";
+const capEl1 = makeEl("cap-el-1", "DIV");
+capEl1.classList.add("tl-capsule", "is-done");
+capEl1.dataset.capsule = "turn-1";
+capEl1.querySelector = (sel) => (sel.includes("data-lazy-turn") ? lazyBodyEl1 : sel.includes("tl-cap-head") ? capHeadBtn1 : null);
+capHeadBtn1.closest = (sel) => (sel.includes("data-toggle-capsule") ? capHeadBtn1 : sel.includes("tl-capsule") ? capEl1 : null);
+wdThread.dispatch("click", { target: capHeadBtn1 });
+assert.ok(lazyBodyEl1.innerHTML.includes("检查 buildPageKey 键拼接逻辑"), "expanding first Turn 1 capsule lazy-hydrates its thought/command steps");
+assert.equal(lazyBodyEl1.dataset.lazyTurn, undefined, "data-lazy-turn cleared after first capsule hydration");
+
+const lazyBodyEl2 = makeEl("lazy-body-2");
+lazyBodyEl2.dataset.lazyTurn = "turn-1:seg1";
+const capHeadBtn2 = makeEl("cap-head-2", "BUTTON");
+capHeadBtn2.dataset.toggleCapsule = "turn-1:seg1";
+const capEl2 = makeEl("cap-el-2", "DIV");
+capEl2.classList.add("tl-capsule", "is-done");
+capEl2.dataset.capsule = "turn-1:seg1";
+capEl2.querySelector = (sel) => (sel.includes("data-lazy-turn") ? lazyBodyEl2 : sel.includes("tl-cap-head") ? capHeadBtn2 : null);
+capHeadBtn2.closest = (sel) => (sel.includes("data-toggle-capsule") ? capHeadBtn2 : sel.includes("tl-capsule") ? capEl2 : null);
+wdThread.dispatch("click", { target: capHeadBtn2 });
+assert.ok(lazyBodyEl2.innerHTML.includes("internal/cache/pager.go"), "expanding second Turn 1 capsule lazy-hydrates post-prose edit/test steps");
+assert.equal(lazyBodyEl2.dataset.lazyTurn, undefined, "data-lazy-turn cleared after second capsule hydration");
 
 // Verify copy button copies unified diff payload
 const copyBtn = makeEl("copy-btn", "BUTTON");
@@ -301,7 +319,7 @@ const htmlPinned = wdThread.innerHTML;
 assert.ok(htmlPinned.includes('class="tl-capsule is-done is-expanded" data-capsule="turn-2"'), "userPinned turn-2 MUST stay open after completing");
 assert.ok(!htmlPinned.includes("已固定"), "silent userPinned must not render 已固定 badge");
 
-// ─── 4. Legacy Server Fallback (no turn_id / phase / category) ───
+// ─── 4. Legacy Server Fallback (no turn_id / phase / category, Plan A interleaving) ───
 wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;
 const legacyMsgs = [
   { kind: "user", text: "check tests" },
@@ -311,9 +329,9 @@ const legacyMsgs = [
 ];
 const legacyGroups = T.groupThreadMsgs(legacyMsgs, { isLiveWorking: false });
 assert.equal(legacyGroups.length, 1, "legacy messages group into 1 turn");
-assert.equal(legacyGroups[0].replies.length, 1, "only trailing assistant is L1 final reply");
-assert.equal(legacyGroups[0].segments[0].kind, "steps", "interim assistant + tool grouped into timeline steps");
-assert.equal(legacyGroups[0].segments[0].steps.length, 2, "interim assistant promoted to rail note alongside tool");
+assert.equal(legacyGroups[0].replies.length, 2, "Plan A keeps both stage update and final assistant prose in replies");
+assert.equal(legacyGroups[0].segments.map((s) => s.kind).join(","), "reply,steps,reply", "Plan A interleaves prose -> tool capsule -> prose without swallowing prose");
+assert.equal(legacyGroups[0].segments[1].steps.length, 1, "tool call stays in its own compact CoT segment");
 
 // ─── 5. English Locale Rendering Verification ───
 ctx.CollieI18n.setLang("en", { persist: false, notify: false });
@@ -352,6 +370,82 @@ const htmlCot = wdThread.innerHTML;
 assert.ok(!htmlCot.includes('class="tl-dur"'), "0ms and <50ms thoughts must cleanly hide duration instead of rendering 0s or 0.0s");
 assert.ok(htmlCot.includes('class="cot-trunc">思考过程较长，此处已截断展示</div>'), "truncated thought must display clear Chinese truncation notice inside .cot-box");
 assert.equal((htmlCot.match(/class="cot-trunc"/g) || []).length, 1, "non-truncated thought must not display truncation notice");
+
+// ─── 8. Mobile CoT v2 Stability & Plan A Interleaving (#t21125 / #t21133 / #t21199) ───
+// 8a) Zero flip-flop & no premature checkmark: while worker is working between tool calls
+// (all recorded steps finished, no final reply yet), trailing steps capsule MUST stay is-live!
+wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;
+T.setWorkerLive(true, "Osmosing... (1m 49s · ↓ 38.0k tokens · thinking)");
+const msgsBetweenTools = [
+  { kind: "user", turn_id: "turn-live", text: "检查全仓单测并汇报阶段进展" },
+  { kind: "thought", turn_id: "turn-live", step_id: "l-th1", summary: "先跑一次核心单测", duration_ms: 1400, text: "先跑核心包看现状。" },
+  { kind: "tool", turn_id: "turn-live", step_id: "l-cmd1", name: "Bash", category: "command", input: "go test ./internal/collie", output: "ok", status: "done", duration_ms: 1200 },
+];
+T.drawThread(msgsBetweenTools, wdThread);
+const htmlBetween = wdThread.innerHTML;
+assert.ok(htmlBetween.includes('data-turn-id="turn-live" data-turn-status="active"'), "worker live working must mark latest turn active even between tool calls");
+assert.ok(htmlBetween.includes('class="tl-capsule is-live" data-capsule="turn-live"'), "trailing steps capsule must stay is-live (no premature checkmark or flat explosion)");
+assert.ok(!htmlBetween.includes('class="tl-capsule is-done" data-capsule="turn-live"'), "must not flip to done while worker is still working");
+
+// 8b) Plan A interleaving: worker emits human-facing stage prose, then starts a new tool batch.
+// First capsule closes cleanly (is-done), stage prose stays permanently in .msg.assistant,
+// and the new tool opens a second active capsule (turn-live:seg1) below it!
+const msgsInterleaved = [
+  ...msgsBetweenTools,
+  { kind: "assistant", turn_id: "turn-live", phase: "interim", text: "核心单测已通过，接下来检查边界用例。" },
+  { kind: "tool", turn_id: "turn-live", step_id: "l-cmd2", name: "Bash", category: "command", input: "go test -race ./internal/collie", status: "running", started_at: Date.now() - 800 },
+];
+T.drawThread(msgsInterleaved, wdThread);
+const htmlInter = wdThread.innerHTML;
+assert.ok(htmlInter.includes('class="tl-capsule is-done" data-capsule="turn-live"'), "Plan A: pre-prose CoT segment collapses to is-done");
+assert.ok(htmlInter.includes("核心单测已通过，接下来检查边界用例。"), "Plan A: stage prose remains permanently visible in main thread");
+assert.ok(htmlInter.includes('class="tl-capsule is-live" data-capsule="turn-live:seg1"'), "Plan A: post-prose tool opens a fresh is-live CoT segment");
+
+// 8c) Expanded state survives streaming refreshes on the same active segment.
+const liveCap2 = makeEl("live-cap-2", "DIV");
+liveCap2.classList.add("tl-capsule", "is-live");
+liveCap2.dataset.capsule = "turn-live:seg1";
+const liveHead2 = makeEl("live-head-2", "BUTTON");
+liveHead2.dataset.toggleCapsule = "turn-live:seg1";
+liveCap2.querySelector = (sel) => (sel.includes("tl-cap-head") ? liveHead2 : null);
+liveHead2.closest = (sel) => (sel.includes("data-toggle-capsule") ? liveHead2 : sel.includes("tl-capsule") ? liveCap2 : null);
+wdThread.dispatch("click", { target: liveHead2 });
+const msgsInterleavedMore = [
+  ...msgsInterleaved,
+  { kind: "tool", turn_id: "turn-live", step_id: "l-read3", name: "read_file", category: "read", input: "internal/collie/super.go", output: "ok", status: "done", duration_ms: 120 },
+];
+T.drawThread(msgsInterleavedMore, wdThread);
+assert.ok(wdThread.innerHTML.includes('class="tl-capsule is-live is-expanded" data-capsule="turn-live:seg1"'), "user-expanded active capsule stays expanded across streaming refreshes");
+
+// 8d) Zero bare empty >_ rows in 3-row rolling micro-viewport, even for sparse tool steps.
+wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;
+T.setWorkerLive(true, "");
+const sparseMsgs = [
+  { kind: "user", turn_id: "turn-sparse", text: "sparse check" },
+  { kind: "tool", turn_id: "turn-sparse", step_id: "sp-1", name: "Bash", category: "command", input: "", output: "", status: "done" },
+  { kind: "tool", turn_id: "turn-sparse", step_id: "sp-2", name: "", category: "command", input: "   ", output: "", status: "running" },
+];
+T.drawThread(sparseMsgs, wdThread);
+const htmlSparse = wdThread.innerHTML;
+const tickRows = [...htmlSparse.matchAll(/<div class="tl-ticker-row[^"]*"[^>]*>([\s\S]*?)<\/div>/g)].map((m) => m[1]);
+assert.ok(tickRows.length >= 2, "sparse steps still render micro-viewport rows");
+for (const rowHtml of tickRows) {
+  const verbMatch = rowHtml.match(/<span class="tk-verb">([\s\S]*?)<\/span>/);
+  const targetMatch = rowHtml.match(/<span class="tk-target[^"]*">([\s\S]*?)<\/span>/);
+  const label = ((verbMatch && verbMatch[1]) || "").trim() + " " + ((targetMatch && targetMatch[1]) || "").trim();
+  assert.ok(label.trim().length > 0, "micro-viewport row must never render an empty bare >_ label: " + rowHtml);
+}
+
+// 8e) Unified footer splitting & concentric micro-ring + 220ms collapse CSS contracts.
+const split1 = T.splitLiveTailMeta("Osmosing... (1m 49s · ↓ 38.0k tokens · thinking)");
+assert.equal(split1.tail, "Osmosing...", "splitLiveTailMeta strips parenthetical counters+thinking");
+assert.equal(split1.meta, "1m 49s · ↓ 38.0k tokens", "splitLiveTailMeta preserves time and token counters");
+const split2 = T.splitLiveTailMeta("Reading (src/main.go)");
+assert.equal(split2.tail, "Reading (src/main.go)", "splitLiveTailMeta keeps non-counter filename parens");
+assert.equal(split2.meta, "", "splitLiveTailMeta emits empty meta for filename parens");
+
+assert.ok(cssSrc.includes("#worker-drawer .dot.working") && cssSrc.includes(".live-working .dot.working"), "CSS defines concentric micro-ring spinner for drawer header and live footer");
+assert.ok(cssSrc.includes(".tl-ticker-clip") && cssSrc.includes("220ms"), "CSS defines ~220ms GPU smooth collapse transition for CoT ticker");
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")

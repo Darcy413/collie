@@ -1203,6 +1203,9 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	sp.cancelWorkerRetryLocked(wk.Name)
 	delete(sp.noAgent, wk.Name)
 	delete(sp.workerBgCheckAt, wk.Name)
+	delete(sp.workerReadyAt, wk.Name)
+	delete(sp.workerSeenLive, wk.Name)
+	delete(sp.workerMissed, wk.Name)
 	if wkCopy.PaneID != "" {
 		sp.recordRecentlyClosedPaneLocked(wkCopy.PaneID, now)
 	}
@@ -2425,20 +2428,23 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no running worker " + body.Worker})
 		return
 	}
-	rr, err := s.herdr.Read(r.Context(), wk.PaneID, "detection", "text", 0)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	if !screenAsks(rr.Text) {
-		writeJSON(w, 409, map[string]any{"error": body.Worker + " isn't showing a dialog now"})
-		return
-	}
-	a := parseApproval(rr.Text)
 	label := "Esc"
+	var err error
 	if strings.EqualFold(strings.TrimSpace(body.Choice), "esc") {
+		// Always allow escaping non-standard submenus/banners (e.g. Codex hooks
+		// detail tables or startup overlays) even when screenAsks() is false.
 		err = s.herdr.Call(r.Context(), "pane.send_keys", map[string]any{"pane_id": wk.PaneID, "keys": []string{"esc"}}, nil)
 	} else {
+		rr, readErr := s.herdr.Read(r.Context(), wk.PaneID, "detection", "text", 0)
+		if readErr != nil {
+			fail(w, readErr)
+			return
+		}
+		if !screenAsks(rr.Text) {
+			writeJSON(w, 409, map[string]any{"error": body.Worker + " isn't showing a dialog now"})
+			return
+		}
+		a := parseApproval(rr.Text)
 		c, ok := pickChoice(a, body.Choice)
 		if !ok {
 			var list []string

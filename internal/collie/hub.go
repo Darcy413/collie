@@ -222,6 +222,7 @@ type Auth struct {
 	master string
 	now    func() time.Time
 
+	saveMu  sync.Mutex // serializes SQLite writes (lock order: saveMu before mu)
 	mu      sync.Mutex
 	devices map[string]*Device // by hash
 	codes   map[string]pairCode
@@ -270,11 +271,15 @@ func (a *Auth) who(token string) (master bool, d *Device) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	d = a.devices[hashToken(token)]
-	if d != nil && time.Since(d.LastSeen) > time.Minute {
+	if d == nil {
+		return false, nil
+	}
+	if time.Since(d.LastSeen) > time.Minute {
 		d.LastSeen = time.Now()
 		a.dirty = true
 	}
-	return false, d
+	cp := *d
+	return false, &cp
 }
 
 func (a *Auth) pruneCodesLocked(now time.Time) {
@@ -470,22 +475,39 @@ func (a *Auth) rename(id, alias string) *Device {
 }
 
 func (a *Auth) save() {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+
 	a.mu.Lock()
 	if !a.dirty {
 		a.mu.Unlock()
 		return
 	}
-	list := make([]*Device, 0, len(a.devices))
+	// Deep-copy Device values under a.mu so concurrent who()/rename() updates
+	// never race with json.Marshal, and hold saveMu across the DB write so an
+	// older snapshot can never overwrite a newer device list.
+	list := make([]Device, 0, len(a.devices))
 	for _, d := range a.devices {
-		list = append(list, d)
+		list = append(list, *d)
 	}
+	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
 	a.dirty = false
 	a.mu.Unlock()
 	if a.db == nil {
 		return
 	}
-	b, _ := json.Marshal(list)
+	b, err := json.Marshal(list)
+	if err != nil {
+		a.mu.Lock()
+		a.dirty = true
+		a.mu.Unlock()
+		log.Printf("marshal devices: %v", err)
+		return
+	}
 	if _, err := a.db.Exec(`INSERT INTO kv(k,v) VALUES('devices',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
+		a.mu.Lock()
+		a.dirty = true
+		a.mu.Unlock()
 		log.Printf("save devices: %v", err)
 	}
 }
@@ -839,7 +861,7 @@ func (s *Server) nodeLocalSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if t := strings.TrimSpace(body.UIToken); t != "" {
 		if _, bd := s.auths.who(t); bd != nil && bd.Kind == "browser" {
-			writeJSON(w, http.StatusOK, map[string]any{"token": t})
+			writeJSON(w, http.StatusOK, map[string]any{"token": t, "cookie_name": s.cookieName()})
 			return
 		}
 	}
@@ -862,8 +884,8 @@ func (s *Server) nodeLocalSession(w http.ResponseWriter, r *http.Request) {
 	s.auths.devices[dev.Hash] = dev
 	s.auths.dirty = true
 	s.auths.mu.Unlock()
-	go s.auths.save()
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "id": dev.ID})
+	s.auths.save()
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "id": dev.ID, "cookie_name": s.cookieName()})
 }
 
 func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
@@ -897,17 +919,17 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]any{"error": err.Error()})
 		return
 	}
-	go s.auths.save()
+	s.auths.save()
 	if d.Kind == "browser" && !body.WantToken {
-		setTokenCookie(w, r, token)
+		s.setTokenCookie(w, r, token)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "id": d.ID, "token": token})
 }
 
-func setTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
+func (s *Server) setTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
 	const maxAge = 365 * 24 * 3600
 	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: token, Path: "/", HttpOnly: true,
+		Name: s.cookieName(), Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: maxAge, Expires: time.Now().Add(maxAge * time.Second), Secure: r.TLS != nil,
 	})
 }
@@ -990,7 +1012,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.herdr.SetMachineAlias(d.ID, "")
 		s.herdr.detach(d.ID, nil)
 	}
-	go s.auths.save()
+	s.auths.save()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -1070,24 +1092,68 @@ type bufConn struct {
 
 func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// identity reports who made a request: the master token or a paired device.
-func (s *Server) identity(r *http.Request) (master bool, d *Device) {
-	var got string
-	if c, err := r.Cookie(cookieName); err == nil {
-		got = c.Value
-	} else if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-		got = strings.TrimPrefix(h, "Bearer ")
-	} else if t := r.URL.Query().Get("access_token"); t != "" && r.Method == http.MethodGet &&
+func (s *Server) whoToken(tok string) (bool, *Device) {
+	if tok == "" {
+		return false, nil
+	}
+	if s.auths == nil {
+		x, y := sha256.Sum256([]byte(tok)), sha256.Sum256([]byte(s.token))
+		return subtle.ConstantTimeCompare(x[:], y[:]) == 1, nil
+	}
+	return s.auths.who(tok)
+}
+
+// identityWithToken tries every credential carried on r in priority order:
+// 1) this hub's scoped cookie (collie_token_<hash>)
+// 2) legacy unscoped cookie (collie_token) for smooth upgrade
+// 3) Authorization: Bearer <token>
+// 4) SSE ?access_token=<token> (GET text/event-stream only)
+// An empty, stale, or foreign-hub cookie never masks a valid later candidate.
+func (s *Server) identityWithToken(r *http.Request) (master bool, d *Device, tok string, fromCookie bool) {
+	try := func(candidate string, isCookie bool) bool {
+		if candidate == "" {
+			return false
+		}
+		m, dev := s.whoToken(candidate)
+		if m || dev != nil {
+			master, d, tok, fromCookie = m, dev, candidate, isCookie
+			return true
+		}
+		return false
+	}
+	cn := s.cookieName()
+	for _, c := range r.Cookies() {
+		if c.Name == cn && try(c.Value, true) {
+			return
+		}
+	}
+	if cn != cookieName {
+		for _, c := range r.Cookies() {
+			if c.Name == cookieName && try(c.Value, true) {
+				return
+			}
+		}
+	}
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		if try(strings.TrimSpace(strings.TrimPrefix(h, "Bearer ")), false) {
+			return
+		}
+	}
+	if t := r.URL.Query().Get("access_token"); t != "" && r.Method == http.MethodGet &&
 		strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		// An EventSource can't set headers; another hub's page passes the
 		// token in the URL, for event streams only.
-		got = t
+		if try(t, false) {
+			return
+		}
 	}
-	if s.auths == nil {
-		x, y := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(s.token))
-		return got != "" && subtle.ConstantTimeCompare(x[:], y[:]) == 1, nil
-	}
-	return s.auths.who(got)
+	return false, nil, "", false
+}
+
+// identity reports who made a request: the master token or a paired device.
+func (s *Server) identity(r *http.Request) (master bool, d *Device) {
+	master, d, _, _ = s.identityWithToken(r)
+	return master, d
 }
 
 // pairURL is what a phone opens after scanning.

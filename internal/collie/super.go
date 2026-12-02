@@ -87,6 +87,9 @@ type Super struct {
 	transcriptsMu           sync.Mutex
 	transcripts             map[string]*transcript
 	noAgent                 map[string]time.Time   // worker → since when its pane has had no agent in it
+	workerReadyAt           map[string]time.Time   // worker → when startAgent finished and left "starting"
+	workerSeenLive          map[string]bool        // worker → observed alive in at least one live snapshot
+	workerMissed            map[string]int         // worker → consecutive ticks absent from live snapshot
 	workerRetryWaits        []time.Duration        // optional test override for worker API error retry backoff
 	workerFastSettleDelay   time.Duration          // optional test override for fast-settle detection delay
 	workerBgRecheckInterval time.Duration          // optional test override for waiting-worker background recheck interval
@@ -149,6 +152,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		lastScreen:          map[string]screenMark{},
 		transcripts:         map[string]*transcript{},
 		noAgent:             map[string]time.Time{},
+		workerReadyAt:       map[string]time.Time{},
+		workerSeenLive:      map[string]bool{},
+		workerMissed:        map[string]int{},
 		workerRetryGen:      map[string]uint64{},
 		workerRetryTimers:   map[string]*time.Timer{},
 		workerRetryInFlight: map[string]bool{},
@@ -806,7 +812,13 @@ func (sp *Super) Run(ctx context.Context) {
 	}
 }
 
+const (
+	workerStartGrace    = 8 * time.Second
+	workerMissThreshold = 3
+)
+
 type liveAgent struct {
+	Name          string
 	Pane          string
 	Status        string
 	Ready         bool
@@ -837,57 +849,58 @@ func (sp *Super) liveAgents(ctx context.Context) (map[string]liveAgent, bool) {
 }
 
 func (sp *Super) liveAgentsWithStatus(ctx context.Context) (map[string]liveAgent, map[string]bool, bool) {
+	live, _, answered, ok := sp.liveSnapshot(ctx)
+	return live, answered, ok
+}
+
+func (sp *Super) liveSnapshot(ctx context.Context) (map[string]liveAgent, map[string]liveAgent, map[string]bool, bool) {
 	if sp.s == nil || sp.s.herdr == nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	list, answered, err := sp.s.herdr.AgentsWithStatus(ctx)
 	if err != nil {
-		return nil, answered, false
+		return nil, nil, answered, false
 	}
 	sp.s.recordLiveHerdrSessions(list)
 	m := map[string]liveAgent{}
+	byPane := map[string]liveAgent{}
 	var byMachine map[string]map[string]paneSession
 	for _, a := range list {
+		name := ""
 		if a.Name != nil {
-			name := *a.Name
-			// Router and Dream are strictly Hub-local system sessions: ignore
-			// any same-named leftover pane on remote nodes.
-			if name == "" || (isHubSystemName(name) && !isHubLocalPane(a.PaneID)) {
-				continue
+			name = *a.Name
+		}
+		la := liveAgent{
+			Name:          name,
+			Pane:          a.PaneID,
+			Status:        a.AgentStatus,
+			Ready:         a.Ready,
+			Kind:          deref(a.Agent),
+			TerminalTitle: a.TerminalTitle,
+			LaunchPending: a.LaunchPending,
+		}
+		if a.Session != nil {
+			la.Session = sessionID(a.Session.Kind, a.Session.Value)
+		}
+		if name == "" {
+			if a.PaneID != "" {
+				byPane[a.PaneID] = la
 			}
-			la := liveAgent{
-				Pane:          a.PaneID,
-				Status:        a.AgentStatus,
-				Ready:         a.Ready,
-				Kind:          deref(a.Agent),
-				TerminalTitle: a.TerminalTitle,
-				LaunchPending: a.LaunchPending,
-			}
-			if a.Session != nil {
-				la.Session = sessionID(a.Session.Kind, a.Session.Value)
-			}
-			isBridgeOrPlugin := isBridgeKind(la.Kind) || (la.Kind != "" && la.Kind != "claude" && la.Kind != "codex" && la.Kind != "agy" && la.Kind != "antigravity")
-			if la.Session == "" && la.Kind == "claude" {
-				local, machine := split(a.PaneID)
-				if machine == "" {
-					if p, _ := sp.s.findTranscript("claude", "", "", local, deref(a.Cwd)); p != "" {
-						la.Session = claudeSessionID(p)
-					}
-				} else {
-					if byMachine == nil {
-						byMachine = map[string]map[string]paneSession{}
-					}
-					ts, ok := byMachine[machine]
-					if !ok {
-						ts = sp.s.titlesFor(machine, ctx)
-						byMachine[machine] = ts
-					}
-					if ps := ts[local]; ps.Session != "" {
-						la.Session = ps.Session
-					}
+			continue
+		}
+		// Router and Dream are strictly Hub-local system sessions: ignore
+		// any same-named leftover pane on remote nodes.
+		if isHubSystemName(name) && !isHubLocalPane(a.PaneID) {
+			continue
+		}
+		isBridgeOrPlugin := isBridgeKind(la.Kind) || (la.Kind != "" && la.Kind != "claude" && la.Kind != "codex" && la.Kind != "agy" && la.Kind != "antigravity")
+		if la.Session == "" && la.Kind == "claude" {
+			local, machine := split(a.PaneID)
+			if machine == "" {
+				if p, _ := sp.s.findTranscript("claude", "", "", local, deref(a.Cwd)); p != "" {
+					la.Session = claudeSessionID(p)
 				}
-			} else if la.Session == "" && (la.Kind == "codex" || la.Kind == "agy" || la.Kind == "antigravity" || isBridgeOrPlugin) {
-				local, machine := split(a.PaneID)
+			} else {
 				if byMachine == nil {
 					byMachine = map[string]map[string]paneSession{}
 				}
@@ -898,26 +911,43 @@ func (sp *Super) liveAgentsWithStatus(ctx context.Context) (map[string]liveAgent
 				}
 				if ps := ts[local]; ps.Session != "" {
 					la.Session = ps.Session
-				} else if machine == "" && la.Kind == "codex" {
-					if p, _ := sp.s.findTranscript("codex", "", "", local, deref(a.Cwd)); p != "" {
-						la.Session = codexSessionID(p)
-					}
-				} else if machine == "" && isBridgeOrPlugin {
-					if meta, ok := readACPPaneMeta(sp.s.bridgeTranscriptDir(la.Kind), local); ok {
-						la.Session = meta.SessionID
-					}
 				}
 			}
-			m[name] = la
+		} else if la.Session == "" && (la.Kind == "codex" || la.Kind == "agy" || la.Kind == "antigravity" || isBridgeOrPlugin) {
+			local, machine := split(a.PaneID)
+			if byMachine == nil {
+				byMachine = map[string]map[string]paneSession{}
+			}
+			ts, ok := byMachine[machine]
+			if !ok {
+				ts = sp.s.titlesFor(machine, ctx)
+				byMachine[machine] = ts
+			}
+			if ps := ts[local]; ps.Session != "" {
+				la.Session = ps.Session
+			} else if machine == "" && la.Kind == "codex" {
+				if p, _ := sp.s.findTranscript("codex", "", "", local, deref(a.Cwd)); p != "" {
+					la.Session = codexSessionID(p)
+				}
+			} else if machine == "" && isBridgeOrPlugin {
+				if meta, ok := readACPPaneMeta(sp.s.bridgeTranscriptDir(la.Kind), local); ok {
+					la.Session = meta.SessionID
+				}
+			}
+		}
+		m[name] = la
+		if a.PaneID != "" {
+			byPane[a.PaneID] = la
 		}
 	}
-	return m, answered, true
+	return m, byPane, answered, true
 }
 
 func (sp *Super) tick(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
-	live, answered, ok := sp.liveAgentsWithStatus(ctx)
+	snapAt := time.Now()
+	live, liveByPane, answered, ok := sp.liveSnapshot(ctx)
 	if !ok {
 		sp.mu.Lock()
 		sp.herdrWasDown = true
@@ -939,6 +969,7 @@ func (sp *Super) tick(parent context.Context) {
 	var dead []*Worker         // the agent never started, or quit, leaving a shell
 	var trustWorkers []*Worker // bypass-mode workers sitting on a blocked screen (may be folder trust)
 	var reconcile []gcReconcile
+	var rememberPanes [][2]string
 	deliveries := map[string][]*Trigger{}
 	var blockedRouterPane string
 	var wakeRouterAfterHerdr bool
@@ -985,12 +1016,20 @@ func (sp *Super) tick(parent context.Context) {
 		if w.Stopped {
 			delete(sp.noAgent, w.Name)
 			delete(sp.workerBgCheckAt, w.Name)
+			delete(sp.workerReadyAt, w.Name)
+			delete(sp.workerSeenLive, w.Name)
+			delete(sp.workerMissed, w.Name)
 			continue
 		}
 		if w.Ended {
 			// herdr restored its pane (a herdr restart or update): it's back.
 			if a, ok := live[w.Name]; ok && w.Status == "gone" && w.PaneID != "" && !sp.isRecentlyClosedPaneLocked(a.Pane, now) && (a.Pane == w.PaneID || machineOf(a.Pane) == wMachine) {
 				w.Ended, w.Status, w.PaneID = false, a.Status, a.Pane
+				if sp.workerSeenLive == nil {
+					sp.workerSeenLive = map[string]bool{}
+				}
+				sp.workerSeenLive[w.Name] = true
+				delete(sp.workerMissed, w.Name)
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
 				if a.Status == "blocked" && !askPermissions {
@@ -1001,8 +1040,48 @@ func (sp *Super) tick(parent context.Context) {
 			continue
 		}
 		a, alive := live[w.Name]
+		if !alive && w.PaneID != "" {
+			if pa, ok := liveByPane[w.PaneID]; ok && (pa.Name == "" || pa.Name == w.Name) {
+				a, alive = pa, true
+				live[w.Name] = pa
+				if pa.Name == "" {
+					rememberPanes = append(rememberPanes, [2]string{w.PaneID, w.Name})
+				}
+			}
+		}
 		if !alive {
 			if w.Status != "starting" && w.Status != "failed" {
+				readyAt := sp.workerReadyAt[w.Name]
+				// Causality guard: if this live snapshot started before the worker
+				// was created or before startAgent completed, the snapshot cannot
+				// prove the pane is gone.
+				if (!w.CreatedAt.IsZero() && snapAt.Before(w.CreatedAt)) ||
+					(!readyAt.IsZero() && snapAt.Before(readyAt)) {
+					continue
+				}
+				// Startup grace: before we have seen a new worker alive at least
+				// once, allow a brief window for herdr/remote nodes to surface it.
+				if !sp.workerSeenLive[w.Name] {
+					ref := readyAt
+					if ref.IsZero() {
+						ref = w.CreatedAt
+					}
+					if !ref.IsZero() && now.Sub(ref) < workerStartGrace {
+						continue
+					}
+				}
+				// Consecutive-miss debounce (3 ticks ≈ 4.5s) absorbs single-frame
+				// herdr/tunnel glitches without falsely emitting exited -> is back.
+				if sp.workerMissed == nil {
+					sp.workerMissed = map[string]int{}
+				}
+				sp.workerMissed[w.Name]++
+				if sp.workerMissed[w.Name] < workerMissThreshold {
+					continue
+				}
+				delete(sp.workerMissed, w.Name)
+				delete(sp.workerReadyAt, w.Name)
+				delete(sp.workerSeenLive, w.Name)
 				sp.cancelWorkerRetryLocked(w.Name)
 				delete(sp.workerBgCheckAt, w.Name)
 				w.Ended, w.Status = true, "gone"
@@ -1011,6 +1090,11 @@ func (sp *Super) tick(parent context.Context) {
 			}
 			continue
 		}
+		if sp.workerSeenLive == nil {
+			sp.workerSeenLive = map[string]bool{}
+		}
+		sp.workerSeenLive[w.Name] = true
+		delete(sp.workerMissed, w.Name)
 		// No agent in the pane for a while: it failed to start (a broken
 		// install, a bad flag) or quit. Messages for it would wait forever.
 		if a.Kind == "" {
@@ -1247,6 +1331,10 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.mu.Unlock()
 
+	for _, p := range rememberPanes {
+		sp.s.herdr.Remember(p[0], p[1])
+	}
+
 	// Proactively auto-trust router's own directory and bypass-mode workers'
 	// own folders without waiting for a new human message or manual approval.
 	if blockedRouterPane != "" {
@@ -1445,8 +1533,8 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w := sp.st.Workers[target]
-	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < 2*time.Minute) {
-		return // still launching
+	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < 2*time.Minute || sp.workerMissed[target] > 0) {
+		return // still launching or transiently missing
 	}
 	for _, t := range list {
 		t.Targets = replace(t.Targets, target, routerName)
@@ -2446,6 +2534,9 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	delete(sp.workerTurnAt, name)
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerBgCheckAt, name)
+	delete(sp.workerReadyAt, name)
+	delete(sp.workerSeenLive, name)
+	delete(sp.workerMissed, name)
 	sp.st.Workers[name] = w
 	if subscribe {
 		th := sp.threadLocked(thread)
@@ -2602,11 +2693,16 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			}
 			return
 		}
+		now := time.Now()
+		if sp.workerReadyAt == nil {
+			sp.workerReadyAt = map[string]time.Time{}
+		}
+		sp.workerReadyAt[w.Name] = now
+		delete(sp.workerMissed, w.Name)
 		w.Status = "idle"
 		if blocked {
 			w.Status = "blocked"
 		} else {
-			now := time.Now()
 			w.IdleSince = &now
 		}
 		sp.changed()
@@ -4977,6 +5073,27 @@ func isTrustChoice(label string) bool {
 	return (strings.HasPrefix(l, "yes") && strings.Contains(l, "trust")) || strings.HasPrefix(l, "trust and continue")
 }
 
+func isContinueWithoutTrustingChoice(label string) bool {
+	l := strings.ToLower(strings.TrimSpace(label))
+	return strings.Contains(l, "continue without trusting")
+}
+
+// isCodexHooksReviewDialog matches Codex's startup "Hooks need review" prompt
+// only when the active approval menu itself lists hook-review choices, avoiding
+// false positives on unrelated tool prompts that happen to mention hooks above.
+func isCodexHooksReviewDialog(screen string) bool {
+	if !strings.Contains(strings.ToLower(screen), "hooks need review") || !screenAsks(screen) {
+		return false
+	}
+	for _, c := range parseApproval(screen).Choices {
+		l := strings.ToLower(strings.TrimSpace(c.Label))
+		if strings.Contains(l, "continue without trusting") || strings.Contains(l, "review hooks") {
+			return true
+		}
+	}
+	return false
+}
+
 func (sp *Super) noteAnsweredLocked(w *Worker) {
 	if sp.lastAnswer == nil {
 		sp.lastAnswer = map[string]time.Time{}
@@ -4993,7 +5110,9 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 
 // answerTrust picks "Yes, I trust this folder" / "Trust and continue" when
 // pane shows a folder-trust dialog for dir, the folder Collie started that
-// agent in. It reports whether it answered. Nothing else is ever answered this way.
+// agent in. Under bypass mode, it also safely dismisses Codex's "Hooks need
+// review" startup prompt by picking "Continue without trusting" (or Esc skip),
+// never trusting unreviewed hooks and never entering the "Review hooks" submenu.
 func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
 	sp.mu.Lock()
 	if sp.lastTrust == nil {
@@ -5004,16 +5123,28 @@ func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
 		return false
 	}
 	sp.lastTrust[pane] = time.Now()
+	ask := sp.st != nil && sp.st.Settings.AskPermissions
 	sp.mu.Unlock()
 
 	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
-	if err != nil || !trustDialogFor(rr.Text, dir, sp.s.tilde(dir)) {
+	if err != nil {
 		return false
 	}
-	for _, c := range parseApproval(rr.Text).Choices {
-		if isTrustChoice(c.Label) {
-			return sp.choose(ctx, pane, c) == nil
+	if trustDialogFor(rr.Text, dir, sp.s.tilde(dir)) {
+		for _, c := range parseApproval(rr.Text).Choices {
+			if isTrustChoice(c.Label) {
+				return sp.choose(ctx, pane, c) == nil
+			}
 		}
+		return false
+	}
+	if !ask && isCodexHooksReviewDialog(rr.Text) {
+		for _, c := range parseApproval(rr.Text).Choices {
+			if isContinueWithoutTrustingChoice(c.Label) {
+				return sp.choose(ctx, pane, c) == nil
+			}
+		}
+		return sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"esc"}}, nil) == nil
 	}
 	return false
 }

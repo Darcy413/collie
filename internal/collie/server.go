@@ -232,8 +232,8 @@ func (s *Server) Routes() http.Handler {
 
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	api("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
-		if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
-			setTokenCookie(w, r, c.Value)
+		if _, _, tok, fromCookie := s.identityWithToken(r); fromCookie && tok != "" {
+			s.setTokenCookie(w, r, tok)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
@@ -298,6 +298,29 @@ func (s *Server) NodeRoutes() http.Handler {
 
 const cookieName = "collie_token"
 
+// cookieNameForToken derives a hub-instance-scoped cookie name so multiple
+// Collie hubs on different ports of the same host never overwrite each other's
+// RFC 6265 host-scoped cookie.
+func cookieNameForToken(master string) string {
+	master = strings.TrimSpace(master)
+	if master == "" {
+		return cookieName
+	}
+	sum := sha256.Sum256([]byte("collie-cookie:" + master))
+	return cookieName + "_" + hex.EncodeToString(sum[:4])
+}
+
+func (s *Server) cookieName() string {
+	if s == nil {
+		return cookieName
+	}
+	master := s.token
+	if master == "" && s.auths != nil {
+		master = s.auths.master
+	}
+	return cookieNameForToken(master)
+}
+
 // authed lets in the master token and paired phones/browsers everywhere, and
 // paired computers (their node and the CLI their agents run) only where the
 // CLI needs to go.
@@ -319,6 +342,7 @@ func (s *Server) authed(r *http.Request) bool {
 func (s *Server) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.authed(r) {
+			w.Header().Set("X-Collie-Auth", "required")
 			writeJSON(w, 401, map[string]any{"error": "unauthorized"})
 			return
 		}
@@ -380,15 +404,31 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]any{"error": "invalid token"})
 		return
 	}
-	setTokenCookie(w, r, tok)
+	s.setTokenCookie(w, r, tok)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: "", Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(0, 0), Secure: r.TLS != nil,
-	})
+	cn := s.cookieName()
+	clearCookie := func(name string) {
+		http.SetCookie(w, &http.Cookie{
+			Name: name, Value: "", Path: "/", HttpOnly: true,
+			SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(0, 0), Secure: r.TLS != nil,
+		})
+	}
+	clearCookie(cn)
+	// Clear the legacy unscoped cookie only when it belongs to this hub, so
+	// signing out never disturbs an older hub running on another port.
+	if cn != cookieName {
+		for _, c := range r.Cookies() {
+			if c.Name == cookieName && c.Value != "" {
+				if m, d := s.whoToken(c.Value); m || d != nil {
+					clearCookie(cookieName)
+					break
+				}
+			}
+		}
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

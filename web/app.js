@@ -674,34 +674,77 @@
     try { renderPendingBar({ skipJump: true }); } catch {}
   }
   let restoreInFlight = null;
-  async function restoreSession() {
-    if (window.__collieDemo) return false;
+  const isPageLoopback = () => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(String(location.hostname || "").toLowerCase());
+  function isLocalAuth401(res, data) {
+    if (!res || res.status !== 401) return false;
+    const hdr = res.headers?.get?.("X-Collie-Auth");
+    if (hdr) return hdr === "required";
+    // Back-compat with older hubs or unit-test mocks without X-Collie-Auth header.
+    const errStr = typeof data?.error === "string" ? data.error.trim().toLowerCase() : "";
+    return !errStr || errStr === "unauthorized";
+  }
+  async function restoreSessionState() {
+    if (window.__collieDemo) return "revoked";
     const tok = authBackup.get();
-    if (!tok) return false;
+    if (!tok && !isPageLoopback()) return "revoked";
     if (restoreInFlight) return restoreInFlight;
-    restoreInFlight = (async () => {
+    const p = (async () => {
+      const t = timeoutSignal(tok ? 10000 : 8000);
       try {
-        const res = await fetch("/api/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
-          body: JSON.stringify({ token: tok }),
-        });
-        if (res.ok) return true;
-        if (res.status === 401 && authBackup.get() === tok) authBackup.clear();
-        return false;
+        const res = tok
+          ? await fetch("/api/login", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "same-origin",
+              body: JSON.stringify({ token: tok }),
+              signal: t.signal,
+            })
+          : await fetch("/api/local-ui/restore", {
+              method: "POST",
+              credentials: "same-origin",
+              signal: t.signal,
+            });
+        if (res.ok) return "ok";
+        if (tok) {
+          if (res.status === 401) {
+            if (authBackup.get() === tok) authBackup.clear();
+            return "revoked";
+          }
+          // 502/503/504/500/429 etc.: transient outage — preserve authBackup.
+          return "transient";
+        }
+        if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 405) {
+          return "revoked";
+        }
+        return "transient";
       } catch {
-        return false;
+        // Network error / timeout / hub restart — preserve authBackup.
+        return "transient";
       } finally {
-        restoreInFlight = null;
+        t.clear();
+        if (restoreInFlight === p) restoreInFlight = null;
       }
     })();
-    return restoreInFlight;
+    restoreInFlight = p;
+    return p;
+  }
+  async function restoreSession() {
+    return (await restoreSessionState()) === "ok";
   }
   async function authFetch(url, init, isRemoteHub = false) {
     let res = await fetch(url, init);
-    if (!isRemoteHub && res.status === 401 && await restoreSession()) {
-      res = await fetch(url, init);
+    if (!isRemoteHub && res.status === 401) {
+      const st = await restoreSessionState();
+      if (st === "ok") {
+        res = await fetch(url, init);
+      } else if (st === "transient") {
+        setConnDotState(false);
+        scheduleSessionAutoRecover();
+        const err = new Error(tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+        err.transient = true;
+        err.status = 503;
+        throw err;
+      }
     }
     if (!isRemoteHub && (res.status === 401 || res.status === 403)) {
       clearSnapCache();
@@ -782,11 +825,28 @@
     }
     if (res.status === 401) {
       if (r.hub) throw new Error(tx("common.remoteHubUnauth", "{name} 不认这个浏览器了，在「设备」里重新添加它", { name: r.hub.name }));
-      if (!opts._retried && await restoreSession()) {
-        return api(path, { ...opts, _retried: true });
+      if (isLocalAuth401(res, data)) {
+        if (!opts._retried) {
+          const st = await restoreSessionState();
+          if (st === "ok") {
+            return api(path, { ...opts, _retried: true });
+          }
+          if (st === "transient") {
+            setConnDotState(false);
+            scheduleSessionAutoRecover();
+            const err = new Error(tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+            err.transient = true;
+            err.status = 503;
+            throw err;
+          }
+        }
+        clearSnapCache();
+        showLogin();
+        const err = new Error("unauthorized");
+        err.status = 401;
+        err.authRevoked = true;
+        throw err;
       }
-      clearSnapCache();
-      showLogin(); throw new Error("unauthorized");
     }
     if (res.status === 403 && !r.hub) {
       clearSnapCache();
@@ -1773,7 +1833,154 @@
 
   // ───────────────────────────── auth
   let liveEv = null;
+  let liveEvRetryTimer = 0;
+  let liveEvRetryAttempt = 0;
+  let sessionRecoverTimer = 0;
+  let sessionRecoverAttempt = 0;
+  let bootRetryTimer = 0;
+  let bootRetryAttempt = 0;
+  let bootOfflineEl = null;
+  let streamRetryTimer = 0;
+  let streamRetryAttempt = 0;
+  let wdStreamRetryTimer = 0;
+  let wdStreamRetryAttempt = 0;
   let loginPairFailed = false;
+  const esClosedState = () => (typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2);
+  const esOpenState = () => (typeof EventSource !== "undefined" && typeof EventSource.OPEN === "number" ? EventSource.OPEN : 1);
+  // True only when showLogin() has actually mounted the login screen (#login visible & #app hidden).
+  // Guards real browser auth transitions without misfiring in headless/VM harnesses that skip boot().
+  const isLoginVisible = () => Boolean($("#login") && !$("#login").hidden && (!$("#app") || $("#app").hidden));
+  function cancelSessionAutoRecover() {
+    if (sessionRecoverTimer) { clearTimeout(sessionRecoverTimer); sessionRecoverTimer = 0; }
+    sessionRecoverAttempt = 0;
+  }
+  function scheduleSessionAutoRecover() {
+    if (window.__collieDemo || isLoginVisible() || sessionRecoverTimer) return;
+    const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(sessionRecoverAttempt, 3)));
+    sessionRecoverAttempt++;
+    sessionRecoverTimer = setTimeout(async () => {
+      sessionRecoverTimer = 0;
+      if (isLoginVisible()) { sessionRecoverAttempt = 0; return; }
+      if (document.hidden) return; // visibilitychange will retry immediately on return
+      const st = await restoreSessionState();
+      if (isLoginVisible()) return;
+      if (st === "ok") {
+        cancelSessionAutoRecover();
+        setConnDotState(true);
+        if (offlineBootPending) {
+          offlineBootPending = false;
+          boot();
+          return;
+        }
+        if (booted && !cachePreAuth) {
+          connect();
+          silentRevalidateOnResume("auth-recover");
+          reconnectActiveAuxStreams(true);
+        }
+      } else if (st === "revoked") {
+        cancelSessionAutoRecover();
+        clearSnapCache();
+        showLogin();
+      } else {
+        scheduleSessionAutoRecover();
+      }
+    }, delay);
+  }
+  function cancelBootRetry() {
+    if (bootRetryTimer) { clearTimeout(bootRetryTimer); bootRetryTimer = 0; }
+    bootRetryAttempt = 0;
+  }
+  function hideBootOfflineOverlay() {
+    if (bootOfflineEl) {
+      bootOfflineEl.hidden = true;
+      try { bootOfflineEl.remove?.(); } catch {}
+      bootOfflineEl = null;
+    }
+  }
+  function showBootOfflineOverlay(detail = "") {
+    if (window.__collieDemo || isLoginVisible() || !$("#app")?.hidden) return;
+    if (typeof document.createElement !== "function" || !document.body) return;
+    let box = bootOfflineEl || document.getElementById?.("boot-offline");
+    if (!box) {
+      box = document.createElement("section");
+      box.id = "boot-offline";
+      box.className = "boot-offline";
+      box.setAttribute("role", "status");
+      box.setAttribute("aria-live", "polite");
+      box.innerHTML =
+        `<div class="boot-offline-card">`
+        + `<div class="boot-offline-mark" aria-hidden="true"><span class="tl-spin"></span></div>`
+        + `<h1 id="boot-offline-title"></h1>`
+        + `<p id="boot-offline-desc"></p>`
+        + `<div class="boot-offline-acts">`
+        + `<button type="button" class="btn primary" id="boot-offline-retry"></button>`
+        + `<button type="button" class="btn ghost" id="boot-offline-login"></button>`
+        + `</div></div>`;
+      if (typeof document.body.append === "function") document.body.append(box);
+      else if (typeof document.body.appendChild === "function") document.body.appendChild(box);
+      const retryBtn = box.querySelector?.("#boot-offline-retry");
+      retryBtn?.addEventListener?.("click", () => {
+        cancelBootRetry();
+        boot();
+      });
+      const loginBtn = box.querySelector?.("#boot-offline-login");
+      loginBtn?.addEventListener?.("click", () => {
+        cancelBootRetry();
+        hideBootOfflineOverlay();
+        showLogin();
+      });
+      bootOfflineEl = box;
+    }
+    const titleEl = box.querySelector?.("#boot-offline-title");
+    const descEl = box.querySelector?.("#boot-offline-desc");
+    const retryBtn = box.querySelector?.("#boot-offline-retry");
+    const loginBtn = box.querySelector?.("#boot-offline-login");
+    if (titleEl) titleEl.textContent = tx("boot.offlineTitle", "正在重新连接 Collie…");
+    if (descEl) descEl.textContent = detail || tx("boot.offlineDesc", "服务可能正在重启或网络瞬断，稍后将自动恢复，无需重新登录。");
+    if (retryBtn) retryBtn.textContent = tx("boot.retryNow", "立即重试");
+    if (loginBtn) loginBtn.textContent = tx("boot.toLogin", "切换到登录页");
+    box.hidden = false;
+  }
+  function scheduleBootRetry() {
+    if (window.__collieDemo || isLoginVisible() || bootRetryTimer) return;
+    const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(bootRetryAttempt, 3)));
+    bootRetryAttempt++;
+    bootRetryTimer = setTimeout(() => {
+      bootRetryTimer = 0;
+      if (isLoginVisible() || !offlineBootPending) return;
+      if (document.hidden) return;
+      boot();
+    }, delay);
+  }
+  function reconnectActiveAuxStreams(forceRecycle = false) {
+    if (isLoginVisible() || !booted || cachePreAuth) return;
+    try {
+      if (view === "pane" && current && $("#gone")?.hidden) {
+        const sClosed = !stream || stream.readyState === esClosedState();
+        if (sClosed || forceRecycle) {
+          closeStream();
+          openStream();
+        }
+      }
+    } catch {}
+    try {
+      if (activeWorkerKey && wdPaneId && !$("#worker-drawer")?.hidden) {
+        const wClosed = !wdStream || wdStream.readyState === esClosedState();
+        if (wClosed || forceRecycle) {
+          openWorkerDrawerStream({ preserve: true });
+        }
+      }
+    } catch {}
+  }
+  async function trySelfHealFromLogin() {
+    if (window.__collieDemo || !isLoginVisible()) return;
+    if ($("#login-token")?.value?.trim()) return;
+    if (!authBackup.get() && !isPageLoopback()) return;
+    const st = await restoreSessionState();
+    if (st === "ok" && isLoginVisible() && !$("#login-token")?.value?.trim()) {
+      boot();
+    }
+  }
   function isStandaloneMode() {
     try {
       if (window.navigator.standalone === true) return true;
@@ -1792,10 +1999,21 @@
   function showLogin(opts = {}) {
     if (opts.pairFailed) loginPairFailed = true;
     loginSeq++;
+    offlineBootPending = false;
+    cancelSessionAutoRecover();
+    cancelBootRetry();
+    hideBootOfflineOverlay();
     clearSnapCache();
     resetCachedHydration();
     liveSuperSynced = false;
-    if (liveEv) { liveEv.close(); liveEv = null; }
+    if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
+    liveEvRetryAttempt = 0;
+    if (liveEv) { try { liveEv.close(); } catch {} liveEv = null; }
+    try { closeStream(); } catch {}
+    try { closeWorkerDrawerStream(); } catch {}
+    try { clearInterval(extTimer); extTimer = 0; } catch {}
+    try { clearInterval(devTimer); devTimer = 0; } catch {}
+    try { clearInterval(autoTimer); autoTimer = 0; } catch {}
     $("#app").hidden = true;
     $("#login").hidden = false;
     syncLoginTip();
@@ -2223,7 +2441,7 @@
     }
   }
   async function silentRevalidateOnResume(reason = "visible") {
-    if (document.hidden || !$("#login").hidden) return;
+    if (document.hidden || isLoginVisible()) return;
     if (offlineBootPending) {
       offlineBootPending = false;
       boot();
@@ -2238,7 +2456,7 @@
       try {
         const reqGen = liveSuperGen;
         const [supRes, stRes] = await Promise.allSettled([api("/api/super"), api("/api/state")]);
-        if (!$("#login").hidden) return;
+        if (isLoginVisible()) return;
         const nextState = stRes.status === "fulfilled" && stRes.value ? stRes.value : null;
         if (supRes.status === "fulfilled" && supRes.value) {
           const incoming = supRes.value;
@@ -2263,6 +2481,11 @@
     return resumeRevalidateInFlight;
   }
   function connect() {
+    if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
+    if (liveEv) {
+      try { liveEv.close(); } catch {}
+      liveEv = null;
+    }
     const ev = new EventSource("/api/events");
     let lastSuperRaw = "", lastStateRaw = "";
     ev.addEventListener("super", (e) => {
@@ -2313,14 +2536,25 @@
     ev.addEventListener("quota", (e) => {
       try { window.__collieQuota?.onEvent?.(JSON.parse(e.data)); } catch {}
     });
-    ev.onopen = () => setConnDotState(true);
+    ev.onopen = () => {
+      liveEvRetryAttempt = 0;
+      setConnDotState(true);
+    };
     ev.onerror = async () => {
+      if (liveEv !== ev) return;
       setConnDotState(false);
       try { await api("/api/session"); } catch {}
-      if (!$("#login").hidden) return;
-      // A restart can answer with an error status, which closes the stream
-      // for good; open a new one or the page silently goes stale.
-      if (ev.readyState === EventSource.CLOSED && liveEv === ev) setTimeout(() => { if (liveEv === ev) connect(); }, 2000);
+      if (isLoginVisible() || liveEv !== ev) return;
+      // A restart or proxy 502 closes EventSource permanently; reconnect with
+      // capped exponential backoff and release the closed handle first.
+      if (ev.readyState === esClosedState() && liveEv === ev && !liveEvRetryTimer) {
+        const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(liveEvRetryAttempt, 3)));
+        liveEvRetryAttempt++;
+        liveEvRetryTimer = setTimeout(() => {
+          liveEvRetryTimer = 0;
+          if (liveEv === ev && !isLoginVisible() && !document.hidden) connect();
+        }, delay);
+      }
     };
     liveEv = ev;
   }
@@ -2337,42 +2571,69 @@
     }
     if (wdTh?._hasRunningStep && !$("#worker-drawer")?.hidden) syncTlLiveTicker(wdTh);
     if (mainTh?._hasRunningStep && view === "pane") syncTlLiveTicker(mainTh);
-    if ($("#login").hidden) {
-      const hiddenMs = lastHiddenAt ? (Date.now() - lastHiddenAt) : 0;
-      lastHiddenAt = 0;
-      if (offlineBootPending) {
-        silentRevalidateOnResume("offline-retry");
-        return;
-      }
-      if (!booted || cachePreAuth) return;
-      const evClosed = !liveEv || liveEv.readyState === EventSource.CLOSED;
-      const evStale = hiddenMs >= RESUME_SSE_RECYCLE_MS || liveEv?.readyState !== EventSource.OPEN;
-      if (evClosed) {
-        connect();
-      } else if (evStale) {
-        try { liveEv.close(); } catch {}
-        connect();
-      }
-      if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
-        silentRevalidateOnResume("visible");
-      }
+    if (isLoginVisible()) {
+      trySelfHealFromLogin();
+      return;
+    }
+    if (!$("#login")?.hidden) return;
+    const hiddenMs = lastHiddenAt ? (Date.now() - lastHiddenAt) : 0;
+    lastHiddenAt = 0;
+    if (offlineBootPending) {
+      cancelBootRetry();
+      silentRevalidateOnResume("offline-retry");
+      return;
+    }
+    if (!booted || cachePreAuth) return;
+    if (sessionRecoverTimer) {
+      cancelSessionAutoRecover();
+      scheduleSessionAutoRecover();
+    }
+    const evClosed = !liveEv || liveEv.readyState === esClosedState();
+    const evStale = hiddenMs >= RESUME_SSE_RECYCLE_MS || liveEv?.readyState !== esOpenState();
+    if (evClosed || evStale) {
+      connect();
+    }
+    reconnectActiveAuxStreams(hiddenMs >= RESUME_SSE_RECYCLE_MS);
+    if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
+      silentRevalidateOnResume("visible");
     }
   });
   addEventListener("pageshow", (ev) => {
-    if (ev?.persisted && booted && !cachePreAuth && $("#login").hidden) {
-      if (!liveEv || liveEv.readyState !== EventSource.OPEN) {
-        try { liveEv?.close?.(); } catch {}
+    if (!ev?.persisted) return;
+    if (isLoginVisible()) {
+      trySelfHealFromLogin();
+      return;
+    }
+    if (!$("#login")?.hidden) return;
+    if (offlineBootPending) {
+      cancelBootRetry();
+      boot();
+      return;
+    }
+    if (booted && !cachePreAuth) {
+      if (!liveEv || liveEv.readyState !== esOpenState()) {
         connect();
       }
+      reconnectActiveAuxStreams(true);
       silentRevalidateOnResume("pageshow");
     }
   });
   addEventListener("online", () => {
-    if ($("#login").hidden) {
-      if (booted && !cachePreAuth && (!liveEv || liveEv.readyState !== EventSource.OPEN)) {
-        try { liveEv?.close?.(); } catch {}
+    if (isLoginVisible()) {
+      trySelfHealFromLogin();
+      return;
+    }
+    if (!$("#login")?.hidden) return;
+    if (offlineBootPending) {
+      cancelBootRetry();
+      boot();
+      return;
+    }
+    if (booted && !cachePreAuth) {
+      if (!liveEv || liveEv.readyState !== esOpenState()) {
         connect();
       }
+      reconnectActiveAuxStreams(true);
       silentRevalidateOnResume("online");
     }
   });
@@ -2535,7 +2796,7 @@
 
   // Tell the hub a page of Collie is in front of you: it holds back
   // notifications while you can see them here.
-  const seen = () => { if (!document.hidden && document.hasFocus()) api("/api/super/seen", { body: { url: location.origin } }).catch(() => {}); };
+  const seen = () => { if (!document.hidden && document.hasFocus() && !isLoginVisible() && booted && !cachePreAuth) api("/api/super/seen", { body: { url: location.origin } }).catch(() => {}); };
   setInterval(seen, 30e3);
   document.addEventListener("visibilitychange", seen);
   addEventListener("focus", seen);
@@ -15019,7 +15280,7 @@
   function scheduleAutoWarmup() {
     if (autoCache.integrations || intWarmPromise) return;
     const run = () => {
-      if (!document.hidden && $("#login")?.hidden && !autoCache.integrations) {
+      if (!document.hidden && !isLoginVisible() && !autoCache.integrations) {
         warmAutoIntegrations();
       }
     };
@@ -15180,9 +15441,9 @@
     if (autoTab !== "integrations" && !autoCache.integrations) {
       scheduleAutoWarmup();
     }
-    if (autoTab === "inbox") autoTimer = setInterval(() => { if (!document.hidden) loadAuto(); }, 4000);
-    if (autoTab === "memory") autoTimer = setInterval(() => { if (!document.hidden && !memEditing) loadAuto(); }, 5000);
-    if (autoTab === "integrations") autoTimer = setInterval(() => { if (!document.hidden && !$("#int-modal")?.open) loadAuto(); }, 6000);
+    if (autoTab === "inbox") autoTimer = setInterval(() => { if (!document.hidden && !isLoginVisible()) loadAuto(); }, 4000);
+    if (autoTab === "memory") autoTimer = setInterval(() => { if (!document.hidden && !memEditing && !isLoginVisible()) loadAuto(); }, 5000);
+    if (autoTab === "integrations") autoTimer = setInterval(() => { if (!document.hidden && !$("#int-modal")?.open && !isLoginVisible()) loadAuto(); }, 6000);
   }
 
   function inboxTextId(id) {
@@ -26043,6 +26304,7 @@
 
   async function checkUpdates() {
     clearTimeout(versionRetryT);
+    if (isLoginVisible()) return;
     try {
       const r = await api("/api/version");
       versionInfo = {
@@ -26079,6 +26341,7 @@
   };
 
   async function loadDevices(restore = null) {
+    if (isLoginVisible()) return;
     const body = $("#devices-body");
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
     let r;
@@ -27054,11 +27317,34 @@
   $("#term-fit").addEventListener("click", () => { store.set("term-overview", !store.get("term-overview", false)); fitTerm(); });
   $("#term-kbd").addEventListener("click", () => term?.focus());
 
+  function attachPaneStreamRecovery(es, id, modeName) {
+    es.onopen = () => {
+      if (stream === es) streamRetryAttempt = 0;
+    };
+    es.onerror = async () => {
+      if (stream !== es || es.readyState !== esClosedState()) return;
+      try { await api("/api/session"); } catch {}
+      if (stream !== es || isLoginVisible() || view !== "pane" || current !== id || curMode() !== modeName) return;
+      if (streamRetryTimer) return;
+      const delay = Math.min(15000, 1500 * Math.pow(2, Math.min(streamRetryAttempt, 3)));
+      streamRetryAttempt++;
+      streamRetryTimer = setTimeout(() => {
+        streamRetryTimer = 0;
+        if (stream === es && !isLoginVisible() && !document.hidden && view === "pane" && current === id && curMode() === modeName) {
+          try { es.close(); } catch {}
+          stream = null;
+          openStream();
+        }
+      }, delay);
+    };
+  }
   function openStream(restore = null) {
     const id = current;
     applyMode();
     const m = curMode();
     if (m === "chat") return openChat(id, restore);
+    if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
+    if (stream) { try { stream.close(); } catch {} stream = null; }
     if (m === "screen") {
       ensureTerm();
       if (!term && !window.Terminal) {
@@ -27075,18 +27361,22 @@
       }
     }
     let pendingRestore = restore && !restore.atBottom ? restore : null;
-    stream = openES(paneURL(id, "stream") + "?mode=" + m);
-    stream.addEventListener("frame", (e) => {
-      if (id !== current) return;
+    const es = openES(paneURL(id, "stream") + "?mode=" + m);
+    stream = es;
+    attachPaneStreamRecovery(es, id, m);
+    es.addEventListener("frame", (e) => {
+      if (id !== current || stream !== es) return;
       const f = JSON.parse(e.data);
       if (m === "screen") drawScreen(f, pendingRestore);
       else drawLog(f.text, pendingRestore);
       pendingRestore = null;
     });
-    stream.addEventListener("gone", () => { clearDetailLive(); $("#gone").hidden = false; closeStream(); });
+    es.addEventListener("gone", () => { if (stream !== es) return; clearDetailLive(); $("#gone").hidden = false; closeStream(); });
   }
   function closeStream() {
     clearStartupFallback($("#thread"));
+    if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
+    streamRetryAttempt = 0;
     paneOpenSeq++;
     screenSeq++;
     screenWriting = false;
@@ -27380,9 +27670,13 @@
     th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
-    stream = openES(paneURL(id, "chat"));
-    const alive = () => id === current && curMode() === "chat";
-    stream.addEventListener("reset", () => alive() && resetChat());
+    if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
+    if (stream) { try { stream.close(); } catch {} stream = null; }
+    const es = openES(paneURL(id, "chat"));
+    stream = es;
+    attachPaneStreamRecovery(es, id, "chat");
+    const alive = () => id === current && curMode() === "chat" && stream === es;
+    es.addEventListener("reset", () => alive() && resetChat());
     const th = $("#thread");
     clearStartupFallback(th);
     resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c);
@@ -27391,7 +27685,7 @@
     if (!th._msgs) primeThread(th, "p:" + id);
     const showPane = (msgs) => { keepThread("p:" + id, msgs); drawThread(msgs); };
     let metaShell = false;
-    stream.addEventListener("meta", (e) => {
+    es.addEventListener("meta", (e) => {
       if (!alive()) return;
       const meta = JSON.parse(e.data);
       const v = find(id);
@@ -27422,11 +27716,11 @@
         }
       }
     });
-    stream.addEventListener("patch", (e) => alive() && showPane(applyPatch(th, JSON.parse(e.data))));
-    stream.addEventListener("messages", (e) => alive() && drawThread(JSON.parse(e.data))); // an older computer
-    stream.addEventListener("log", (e) => alive() && drawFallback(JSON.parse(e.data).text, { isAlive: alive, paneId: id, metaShell }));
-    stream.addEventListener("live", (e) => alive() && drawLive(JSON.parse(e.data)));
-    stream.addEventListener("gone", () => { clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
+    es.addEventListener("patch", (e) => alive() && showPane(applyPatch(th, JSON.parse(e.data))));
+    es.addEventListener("messages", (e) => alive() && drawThread(JSON.parse(e.data))); // an older computer
+    es.addEventListener("log", (e) => alive() && drawFallback(JSON.parse(e.data).text, { isAlive: alive, paneId: id, metaShell }));
+    es.addEventListener("live", (e) => alive() && drawLive(JSON.parse(e.data)));
+    es.addEventListener("gone", () => { if (!alive()) return; clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
   }
   // Threads on a .viewer.chatbg scroll the viewer around them.
   const scroller = (el) => el.closest(".viewer.chatbg") || el;
@@ -28036,10 +28330,14 @@
       if (det.classList?.contains?.("tl-step-det")) {
         const sid = det.dataset?.detStep;
         const tid = det.dataset?.stepTurn || "";
+        const capKey = det.closest?.(".tl-capsule[data-capsule]")?.dataset?.capsule || tid;
         if (!sid) return;
         if (det.open) {
           st.openStepIds.add(sid);
-          if (tid && st.activeTurnIds.has(tid)) st.pinnedTurnIds.add(tid);
+          if (capKey && (st.activeTurnIds.has(capKey) || (tid && st.activeTurnIds.has(tid)))) {
+            st.pinnedTurnIds.add(capKey);
+            if (tid) st.pinnedTurnIds.add(tid);
+          }
         } else {
           st.openStepIds.delete(sid);
         }
@@ -28119,7 +28417,7 @@
   function groupThreadMsgs(msgs, opts = null) {
     const turns = [];
     const seenTurnIds = new Map();
-    const isLiveWorking = !!opts?.isLiveWorking;
+    const isLiveWorking = !!(opts?.isLiveWorking ?? opts?.isWorking);
     let cur = null;
     let seenUser = false;
 
@@ -28168,22 +28466,18 @@
       turn.isLastTurn = isLast;
       const raw = turn.rawItems;
 
-      // Determine the last execution step (thought/tool) so any assistant prose
-      // emitted before further tool/thought work is cleanly folded as an interim
-      // rail note (client fallback when talking to older hubs without m.phase).
-      let lastExecIdx = -1;
-      for (let j = raw.length - 1; j >= 0; j--) {
-        const k = raw[j].msg.kind;
-        if (k === "tool" || k === "thought") {
-          lastExecIdx = j;
-          break;
-        }
-      }
-
+      // Plan A (Claude Code / Cursor timeline interleaving):
+      // Only consecutive thinking + tool calls collapse into a compact CoT segment.
+      // Human-facing assistant prose always stays in place as a prose reply and is
+      // never retroactively swallowed when subsequent tools arrive; follow-up tools
+      // open a new lightweight CoT segment below it.
       let curSteps = [];
+      let stepSegCount = 0;
       const flushSteps = () => {
         if (!curSteps.length) return;
-        turn.segments.push({ kind: "steps", steps: curSteps });
+        const segKey = stepSegCount === 0 ? turn.id : `${turn.id}:seg${stepSegCount}`;
+        stepSegCount++;
+        turn.segments.push({ kind: "steps", segKey, steps: curSteps, status: "done" });
         curSteps = [];
       };
 
@@ -28197,40 +28491,40 @@
           turn.asks.push(item);
           turn.segments.push({ kind: "ask", item });
         } else if (m.kind === "assistant" || m.kind === "compaction") {
-          const isInterim = m.kind === "assistant" && (
-            m.phase === "interim" ||
-            (m.phase !== "final" && j < lastExecIdx)
-          );
-          if (isInterim) {
-            curSteps.push({ msg: m, index: item.index, asNote: true });
-          } else {
-            flushSteps();
-            turn.replies.push(item);
-            turn.segments.push({ kind: "reply", item });
-          }
+          flushSteps();
+          turn.replies.push(item);
+          turn.segments.push({ kind: "reply", item });
         }
       }
       flushSteps();
 
-      // Decide active vs done status for the last turn.
-      let hasRunning = false;
-      let lastStepPending = false;
-      const allRawSteps = [];
-      for (const seg of turn.segments) {
-        if (seg.kind === "steps") {
-          for (const s of seg.steps) allRawSteps.push(s);
+      // Decide per-segment active vs done status. A steps segment followed by a
+      // prose reply or ask is already done; only a trailing steps segment in the
+      // last turn stays active while running, pending, or while the worker is live-working.
+      let anySegActive = false;
+      for (let si = 0; si < turn.segments.length; si++) {
+        const seg = turn.segments[si];
+        if (seg.kind !== "steps") continue;
+        const isTrailingSeg = isLast && si === turn.segments.length - 1;
+        let segRunning = false;
+        let segPending = false;
+        for (const s of seg.steps) {
+          if (s.msg.status === "running") segRunning = true;
+        }
+        if (seg.steps.length > 0) {
+          const lastS = seg.steps[seg.steps.length - 1].msg;
+          if (lastS.status === "running" || (lastS.kind === "tool" && !lastS.output && !lastS.error && !lastS.status)) {
+            segPending = true;
+          }
+        }
+        if (isTrailingSeg && (segRunning || isLiveWorking || segPending)) {
+          seg.status = "active";
+          anySegActive = true;
+        } else {
+          seg.status = "done";
         }
       }
-      for (const s of allRawSteps) {
-        if (s.msg.status === "running") hasRunning = true;
-      }
-      if (allRawSteps.length > 0 && turn.replies.length === 0) {
-        const lastS = allRawSteps[allRawSteps.length - 1].msg;
-        if (lastS.status === "running" || (lastS.kind === "tool" && !lastS.output && !lastS.error && !lastS.status)) {
-          lastStepPending = true;
-        }
-      }
-      if (isLast && (hasRunning || (isLiveWorking && turn.replies.length === 0) || (lastStepPending && turn.asks.length === 0))) {
+      if (isLast && (anySegActive || (isLiveWorking && turn.replies.length === 0))) {
         turn.status = "active";
       } else {
         turn.status = "done";
@@ -28803,36 +29097,44 @@
     return el._tlState;
   }
   function resolveThreadLiveContext(el) {
-    if (!el) return { isWorking: false, liveTail: "" };
+    if (!el) return { isWorking: false, isLiveWorking: false, liveTail: "" };
     if (el.id === "wd-thread") {
       const ctx = resolveWorkerContext();
       const activePane = ctx.liveAgent || (!ctx.past ? ctx.livePane : null);
-      if (!activePane) return { isWorking: false, liveTail: "" };
+      if (!activePane) return { isWorking: false, isLiveWorking: false, liveTail: "" };
       const st = resolveEffectiveWorkerStatus(ctx.supW, activePane);
-      const isWorking = st === "working" || st === "starting";
-      const liveTail = isWorking && wdLastLive?.status === "working" ? String(wdLastLive.tail || "") : "";
-      return { isWorking, liveTail };
+      const liveStreamWorking = wdLastLive?.status === "working";
+      const isWorking = st === "working" || st === "starting" || liveStreamWorking;
+      const liveTail = isWorking && liveStreamWorking ? String(wdLastLive.tail || "") : "";
+      return { isWorking, isLiveWorking: isWorking, liveTail };
     }
     if (el.id === "thread" && current) {
       const curAgent = find(current);
-      if (!curAgent) return { isWorking: false, liveTail: "" };
-      const isWorking = curAgent.status === "working" || curAgent.status === "starting";
-      return { isWorking, liveTail: "" };
+      if (!curAgent) return { isWorking: false, isLiveWorking: false, liveTail: "" };
+      const liveStreamWorking = lastLive?.status === "working";
+      const isWorking = curAgent.status === "working" || curAgent.status === "starting" || liveStreamWorking;
+      const liveTail = isWorking && liveStreamWorking ? String(lastLive.tail || "") : "";
+      return { isWorking, isLiveWorking: isWorking, liveTail };
     }
-    return { isWorking: false, liveTail: "" };
+    return { isWorking: false, isLiveWorking: false, liveTail: "" };
   }
   function syncTlTurnTransitions(turns, st) {
     const nextActive = new Set();
     for (const t of turns) {
-      if (t.status === "active") {
-        nextActive.add(t.id);
-      } else if (st.activeTurnIds.has(t.id)) {
-        // Active -> Done transition: keep open if the user manually inspected it.
-        if (st.pinnedTurnIds.has(t.id)) {
-          st.openTurnIds.add(t.id);
-          st.closedTurnIds.delete(t.id);
-        } else {
-          st.openTurnIds.delete(t.id);
+      if (t.status === "active") nextActive.add(t.id);
+      for (const seg of t.segments) {
+        if (seg.kind !== "steps") continue;
+        const key = seg.segKey || t.id;
+        if (seg.status === "active") {
+          nextActive.add(key);
+        } else if (st.activeTurnIds.has(key) || st.activeTurnIds.has(t.id)) {
+          // Active -> Done transition: keep open silently if the user manually inspected it.
+          if (st.pinnedTurnIds.has(key) || st.pinnedTurnIds.has(t.id)) {
+            st.openTurnIds.add(key);
+            st.closedTurnIds.delete(key);
+          } else {
+            st.openTurnIds.delete(key);
+          }
         }
       }
     }
@@ -28840,7 +29142,8 @@
   }
   function tlTurnDataSig(turn) {
     try {
-      const parts = [turn.id, turn.status, turn.user ? `${turn.user.index}:${turn.user.msg.text || ""}` : ""];
+      const segSig = (turn.segments || []).map((s) => `${s.kind}:${s.segKey || ""}:${s.status || ""}:${s.steps ? s.steps.length : 1}`).join(",");
+      const parts = [turn.id, turn.status, segSig, turn.user ? `${turn.user.index}:${turn.user.msg.text || ""}` : ""];
       for (const it of turn.rawItems) {
         const m = it.msg;
         parts.push(`${it.index}:${m.kind}:${m.phase || ""}:${m.status || ""}:${m.step_id || ""}:${m.name || ""}:${m.error ? 1 : 0}:${m.truncated ? 1 : 0}:${m.duration_ms || 0}:${(m.text || "").length}:${(m.output || "").length}:${(m.diff || "").length}`);
@@ -28985,14 +29288,22 @@
   function tlStackIconSvg() {
     return `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.2" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="11.8" r="1.2" fill="currentColor" stroke="none"/></svg>`;
   }
-  function buildTlStep(rawItem, turn, stepIdx, isLastInTurn, liveCtx, renderOpts) {
+  function buildTlStep(rawItem, turn, stepIdx, isLastInTurn, liveCtx, renderOpts, segActive = turn.status === "active") {
     const m = rawItem.msg;
     const stepId = m.step_id || `${turn.id}:s${stepIdx}:${m.kind}:${tlHash32((m.name || "") + "|" + (m.input || m.text || "").slice(0, 64))}`;
     if (rawItem.asNote) {
-      return { id: stepId, turnId: turn.id, kind: "note", text: String(m.text || "") };
+      const text = String(m.text || "");
+      return {
+        id: stepId,
+        turnId: turn.id,
+        kind: "note",
+        verb: tx("tl.verbNote", "说明"),
+        target: tlSummaryFromText(text),
+        text,
+      };
     }
     if (m.kind === "thought") {
-      const running = m.status === "running" && turn.status === "active";
+      const running = m.status === "running" && segActive;
       const summary = String(m.summary || "").trim() || tlSummaryFromText(m.text);
       const prose = String(m.text || "").trim();
       const startedAt = Number(m.started_at) || 0;
@@ -29020,7 +29331,7 @@
     const v = normalizeToolView(m);
     const category = m.category || tlInferCategory(v.name, v.isSubagent);
     const error = !!(v.error || m.status === "error");
-    const running = !error && turn.status === "active" && (m.status === "running" || (!v.output && !m.status && !m.diff && isLastInTurn));
+    const running = !error && segActive && (m.status === "running" || (!v.output && !m.status && !m.diff && isLastInTurn));
     const startedAt = Number(m.started_at) || 0;
     const durationMs = Number(m.duration_ms) || 0;
     if (running) {
@@ -29032,7 +29343,7 @@
     const verb = tlVerbLabel(category, v.name);
     const target = v.isSubagent
       ? [v.title, v.brief].filter(Boolean).join(" · ")
-      : String(m.summary || v.summary || "").trim();
+      : String(m.summary || v.summary || tlSummaryFromText(v.detail) || "").trim();
     let badge = null;
     if (error) {
       const isRace = /DATA RACE/i.test(v.output || "");
@@ -29069,6 +29380,7 @@
   }
   function tlStepIconSvg(step) {
     if (step.kind === "thought") return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2L9.5 6.5 13.8 8 9.5 9.5 8 13.8 6.5 9.5 2.2 8 6.5 6.5z"/></svg>`;
+    if (step.kind === "note") return `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/></svg>`;
     if (step.category === "read" || step.kind === "read-group") return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>`;
     if (step.category === "search" || step.category === "web") return `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5"/></svg>`;
     if (step.category === "edit") return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 2.8l2 2L6 12H4v-2z"/></svg>`;
@@ -29270,7 +29582,7 @@
       + `</div>${whisperHtml}</div>`
       + `</summary>${detailHtml}</details></div>`;
   }
-  function renderTurnTimelineSegment(turn, steps, segKey, tlState, foldEnabled) {
+  function renderTurnTimelineSegment(turn, steps, segKey, tlState, foldEnabled, segStatus = turn.status) {
     if (!steps.length) return "";
     const errCount = steps.filter((s) => s.error).length;
     const sumDurMs = steps.reduce((acc, s) => acc + (s.durationMs > 0 ? s.durationMs : 0), 0);
@@ -29279,12 +29591,12 @@
       ? `<span class="tl-done-warn">· ${esc(errCount === 1 ? tx("tl.errOne", "1 处异常") : tx("tl.errCount", "{n} 处异常", { n: errCount }))}</span>`
       : "";
 
-    if (turn.status === "done") {
+    if (segStatus === "done") {
       let isOpen = false;
       if (tlState.openTurnIds.has(segKey)) isOpen = true;
       else if (tlState.closedTurnIds.has(segKey)) isOpen = false;
       else if (!foldEnabled) isOpen = true;
-      else if (turn.replies.length === 0 && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
+      else if (turn.status === "done" && turn.replies.length === 0 && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
 
       const durStr = tlFormatDurMs(sumDurMs);
       let summaryText = "";
@@ -29316,7 +29628,7 @@
         + `</div>`;
     }
 
-    // Active turn: cardless live capsule with pure-GPU text shimmer + 3-row top-fade rolling micro-viewport
+    // Active segment: cardless live capsule with pure-GPU text shimmer + 3-row top-fade rolling micro-viewport
     const isExpanded = tlState.openTurnIds.has(segKey) || (!foldEnabled && !tlState.closedTurnIds.has(segKey));
     const latest = steps[steps.length - 1];
     const phasePhrase = tlPhasePhrase(latest);
@@ -29339,15 +29651,29 @@
       if (ds) durHtml = `<span class="tl-cap-dur">${esc(ds)}</span>`;
     }
 
-    const recent3 = steps.slice(-3);
-    const tickerRows = recent3.map((s, idx) => {
+    // Build readable micro-viewport rows: guarantee every row has a verb or summary
+    // (fallback to whisper/cmd/detail/rawName) and skip empty rows so bare icon rows never render.
+    const tickerCandidates = [];
+    for (const s of steps) {
+      const tkVerb = String(s.verb || "").trim();
+      let tkTarget = String(
+        s.target || s.whisper || s.cmd || (s.text ? tlSummaryFromText(s.text) : "") || (s.detail ? tlSummaryFromText(s.detail) : "") || ""
+      ).trim();
+      if (!tkTarget && s.rawName && s.rawName !== tkVerb) {
+        tkTarget = String(s.rawName).trim();
+      }
+      if (!tkVerb && !tkTarget) continue;
+      if (s.kind === "note" && !tkTarget) continue;
+      tickerCandidates.push({ s, tkVerb, tkTarget });
+    }
+    const recent3 = tickerCandidates.slice(-3);
+    const tickerRows = recent3.map(({ s, tkVerb, tkTarget }, idx) => {
       const age = recent3.length - 1 - idx;
       const enterCls = enteringNew && age === 0 ? " is-entering" : "";
-      const monoCls = s.kind === "thought" ? "" : " is-mono";
-      const tkTarget = s.target || s.whisper || s.cmd || "";
+      const monoCls = (s.kind === "thought" || s.kind === "note") ? "" : " is-mono";
       return `<div class="tl-ticker-row age-${age}${enterCls}" data-step-id="${esc(s.id)}">`
         + `<span class="tk-ico" aria-hidden="true">${tlStepIconSvg(s)}</span>`
-        + `<span class="tk-verb">${esc(s.verb)}</span>`
+        + (tkVerb ? `<span class="tk-verb">${esc(tkVerb)}</span>` : "")
         + (tkTarget ? `<span class="tk-target${monoCls}">${esc(tkTarget)}</span>` : "")
         + `</div>`;
     }).join("");
@@ -29421,8 +29747,10 @@
       const seg = turn.segments[si];
       if (seg.kind === "steps") {
         const isLastStepSeg = si === lastStepSegIdx;
+        const segStatus = seg.status || turn.status;
+        const segActive = segStatus === "active";
         const built = seg.steps.map((rawItem, idx) => {
-          const s = buildTlStep(rawItem, turn, stepSeq++, isLastStepSeg && idx === seg.steps.length - 1, liveCtx, renderOpts);
+          const s = buildTlStep(rawItem, turn, stepSeq++, isLastStepSeg && idx === seg.steps.length - 1, liveCtx, renderOpts, segActive);
           if (s.kind === "tool" && s.diffStat && (s.diffStat.added > 0 || s.diffStat.removed > 0)) {
             if (s.target) editedFiles.add(s.target);
             totalAdd += s.diffStat.added;
@@ -29430,9 +29758,9 @@
           }
           return s;
         });
-        const segKey = stepSegCount === 0 ? turn.id : `${turn.id}:seg${stepSegCount}`;
+        const segKey = seg.segKey || (stepSegCount === 0 ? turn.id : `${turn.id}:seg${stepSegCount}`);
         stepSegCount++;
-        partsHtml.push(renderTurnTimelineSegment(turn, built, segKey, tlState, foldEnabled));
+        partsHtml.push(renderTurnTimelineSegment(turn, built, segKey, tlState, foldEnabled, segStatus));
       } else if (seg.kind === "ask") {
         const askHtml = renderTurnAsk(seg.item.msg, msgs, seg.item.index, el);
         partsHtml.push(askHtml.replace(/^<div /, `<div data-seg-key="ask:${askSeq++}" `));
@@ -29718,6 +30046,29 @@
     renderPlainShellFallback(el, text);
   }
 
+  const LIVE_PAREN_RE = /\s*[(（]([^()（）]*)[)）]\s*$/;
+  const LIVE_KEY_RE = /\besc\b|ctrl\+|to (?:interrupt|cancel|expand)/i;
+  const LIVE_PHASE_WORD_RE = /^(?:thinking|reasoning|thought|compacting|waiting|streaming|working|running|planning|paused|retrying|evaluating)$/i;
+  function splitLiveTailMeta(tail = "", meta = "") {
+    const flatTail = String(tail || "").replace(/\s*\n+\s*/g, " · ").trim();
+    const flatMeta = String(meta || "").trim();
+    if (!flatTail || flatMeta) return { tail: flatTail, meta: flatMeta };
+    const m = LIVE_PAREN_RE.exec(flatTail);
+    if (!m) return { tail: flatTail, meta: "" };
+    const counters = [];
+    for (const rawPart of m[1].split(/[·•]/)) {
+      const p = rawPart.trim();
+      if (!p || LIVE_KEY_RE.test(p) || LIVE_PHASE_WORD_RE.test(p)) continue;
+      if (/\d/.test(p)) {
+        counters.push(p);
+      } else {
+        return { tail: flatTail, meta: "" };
+      }
+    }
+    if (!counters.length) return { tail: flatTail, meta: "" };
+    const head = flatTail.slice(0, m.index).trim();
+    return head ? { tail: head, meta: counters.join(" · ") } : { tail: flatTail, meta: "" };
+  }
   let lastLive = null;
   function drawLive(l) {
     lastLive = l;
@@ -29727,6 +30078,7 @@
     const wasHidden = !!box.hidden;
     th.classList.toggle("asking", l.status === "blocked" && !!l.approval);
     if (l.status === "working" && l.tail) {
+      const norm = splitLiveTailMeta(l.tail, l.meta);
       let row = box.querySelector?.(".live-working");
       if (!row) {
         const html = `<div class="live-working"><span class="dot working"></span><pre></pre><span class="meta"></span></div>`;
@@ -29736,8 +30088,8 @@
       }
       const pre = row?.querySelector?.("pre");
       const meta = row?.querySelector?.(".meta");
-      if (pre && pre.textContent !== l.tail) pre.textContent = l.tail;
-      if (meta && meta.textContent !== (l.meta || "")) meta.textContent = l.meta || "";
+      if (pre && pre.textContent !== norm.tail) pre.textContent = norm.tail;
+      if (meta && meta.textContent !== norm.meta) meta.textContent = norm.meta;
       box.hidden = false;
       if (wasHidden) stick(th, was);
       return;
@@ -38478,10 +38830,12 @@
       openWorkerDrawerStream();
     }
   }
-  function closeWorkerDrawerStream() {
+  function closeWorkerDrawerStream(opts = {}) {
     clearStartupFallback(wdThreadEl);
     clearTimeout(wdSkelTimer);
     wdSkelTimer = 0;
+    if (wdStreamRetryTimer) { clearTimeout(wdStreamRetryTimer); wdStreamRetryTimer = 0; }
+    if (!opts.keepRetryAttempt) wdStreamRetryAttempt = 0;
     wdScreenSeq++;
     wdScreenWriting = false;
     wdScreenQueuedFrame = null;
@@ -38492,6 +38846,25 @@
     wdStream?.close();
     wdStream = null;
     wdTerm?.blur?.();
+  }
+  function attachWdStreamRecovery(es, id, modeName) {
+    es.onopen = () => {
+      if (wdStream === es) wdStreamRetryAttempt = 0;
+    };
+    es.onerror = async () => {
+      if (wdStream !== es || es.readyState !== esClosedState()) return;
+      try { await api("/api/session"); } catch {}
+      if (wdStream !== es || isLoginVisible() || !activeWorkerKey || wdPaneId !== id || curWdMode() !== modeName) return;
+      if (wdStreamRetryTimer) return;
+      const delay = Math.min(15000, 1500 * Math.pow(2, Math.min(wdStreamRetryAttempt, 3)));
+      wdStreamRetryAttempt++;
+      wdStreamRetryTimer = setTimeout(() => {
+        wdStreamRetryTimer = 0;
+        if (wdStream === es && !isLoginVisible() && !document.hidden && activeWorkerKey && wdPaneId === id && curWdMode() === modeName) {
+          openWorkerDrawerStream({ preserve: true, _isRetry: true });
+        }
+      }, delay);
+    };
   }
   function cancelWdPrewarm() {
     if (wdPrewarmTimer) { clearTimeout(wdPrewarmTimer); wdPrewarmTimer = 0; }
@@ -38834,10 +39207,10 @@
     if (!wdLiveEl) return;
     // Single-line fixed-height status strip (35px): patch text in place without innerHTML churn
     // and keep the bar mounted across transient empty tail ticks so #wd-thread never pumps.
-    const flatTail = String(tail || "").replace(/\s*\n+\s*/g, " · ").trim();
-    if (flatTail) wdLiveEl._lastTail = flatTail;
-    const shownTail = flatTail || wdLiveEl._lastTail || tx("st.working", "工作中…");
-    const metaStr = String(meta || "");
+    const norm = splitLiveTailMeta(tail, meta);
+    if (norm.tail) wdLiveEl._lastTail = norm.tail;
+    const shownTail = norm.tail || wdLiveEl._lastTail || tx("st.working", "工作中…");
+    const metaStr = norm.meta;
     let row = wdLiveEl.querySelector?.(".live-working");
     if (!row) {
       const shell = `<div class="live-working"><span class="dot working"></span><pre></pre><span class="meta"></span></div>`;
@@ -38945,10 +39318,13 @@
     wdPendingLive = null;
     const wasHidden = !!wdLiveEl.hidden;
     const wasWorking = !!wdLiveEl.classList?.contains("is-working");
+    const prevLiveWorking = wdLiveEl._prevLiveStatus === "working";
+    const nextLiveWorking = l.status === "working";
+    wdLiveEl._prevLiveStatus = l.status || "";
     const isBlockedAsk = l.status === "blocked" && !!l.approval;
     wdThreadEl.classList.toggle("asking", isBlockedAsk);
 
-    if (l.status === "working") {
+    if (nextLiveWorking) {
       const was = (wasHidden || !wasWorking) ? nearBottom(wdThreadEl) : false;
       if (wdLiveEl._paneId !== wdPaneId) {
         wdLiveEl._lastTail = "";
@@ -38957,6 +39333,9 @@
       mountWdWorkingBar(l.tail, l.meta);
       syncTlLiveWhisper(wdThreadEl, l.tail);
       if (wasHidden || !wasWorking) stick(wdThreadEl, was);
+      if (!prevLiveWorking && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
+        queueMicrotask(() => { if (activeWorkerKey && wdPaneId && !isWdSlidePending()) wdThreadEl._redraw?.(); });
+      }
       return;
     }
 
@@ -38979,6 +39358,9 @@
     wdLiveEl.hidden = nextHidden;
     if (wdPeekNoteEl && l.status === "blocked") setText(wdPeekNoteEl, tx("worker.peekBlocked", "等待你确认 · 请在上方审批"));
     if (wasHidden !== nextHidden || wasWorking || isBlockedAsk) stick(wdThreadEl, was);
+    if (prevLiveWorking && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
+      queueMicrotask(() => { if (activeWorkerKey && wdPaneId && !isWdSlidePending()) wdThreadEl._redraw?.(); });
+    }
   }
   function clearWdModelDisplay(syncMenu = false) {
     if (wdModelEl) {
@@ -39415,7 +39797,7 @@
     }
   }
   function openWorkerDrawerStream(opts = {}) {
-    closeWorkerDrawerStream();
+    closeWorkerDrawerStream({ keepRetryAttempt: !!opts._isRetry });
     const preserve = !!opts.preserve;
     const { supW, livePaneId, livePane, liveAgent, past } = resolveWorkerContext();
     const activePane = liveAgent || (!past ? livePane : null);
@@ -39481,6 +39863,7 @@
         wdThreadEl._rawMsgsSig = curRawSig;
       };
       wdStream = openES(paneURL(id, "chat"));
+      attachWdStreamRecovery(wdStream, id, "chat");
       const clearSkel = () => { if (wdSkelTimer) { clearTimeout(wdSkelTimer); wdSkelTimer = 0; } };
       const showPane = (msgs) => {
         clearSkel();
@@ -39601,6 +39984,7 @@
       wdLogEl._lastText = "";
     }
     wdStream = openES(paneURL(id, "stream") + "?mode=" + m);
+    attachWdStreamRecovery(wdStream, id, m);
     wdStream.addEventListener("frame", (e) => {
       if (!activeWorkerKey || wdPaneId !== id) return;
       const f = JSON.parse(e.data);
@@ -44065,9 +44449,19 @@
       }
     }
     let res = await xhrUploadOnce(up.url, blob, { ...opts, hub: up.hub });
-    if (!up.hub && res.status === 401 && !opts.isAborted?.() && await restoreSession()) {
-      opts.onReset?.();
-      res = await xhrUploadOnce(up.url, blob, { ...opts, hub: up.hub });
+    if (!up.hub && res.status === 401 && !opts.isAborted?.()) {
+      const st = await restoreSessionState();
+      if (st === "ok") {
+        opts.onReset?.();
+        res = await xhrUploadOnce(up.url, blob, { ...opts, hub: up.hub });
+      } else if (st === "transient") {
+        setConnDotState(false);
+        scheduleSessionAutoRecover();
+        const err = new Error(tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+        err.transient = true;
+        err.status = 503;
+        throw err;
+      }
     }
     if (!up.hub && (res.status === 401 || res.status === 403)) {
       clearSnapCache();
@@ -46048,7 +46442,7 @@
   }
   addEventListener("hashchange", () => {
     const inv = capturePeerInviteFromURL();
-    if (inv && booted && $("#login")?.hidden) {
+    if (inv && booted && !isLoginVisible()) {
       pendingPeerInvite = "";
       openPeerModal("add", { sub: "scan", inviteRaw: inv, refresh: true });
     }
@@ -46099,14 +46493,20 @@
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
 
-    try { await api("/api/session"); } catch {
+    try { await api("/api/session"); } catch (err) {
       cachePreAuth = false;
-      if (paintedFromCache && $("#login").hidden) {
-        offlineBootPending = true;
-        setConnDotState(false);
+      if (isLoginVisible()) return; // genuine 401/403 already switched to #login
+      offlineBootPending = true;
+      setConnDotState(false);
+      if (!paintedFromCache) {
+        showBootOfflineOverlay(err?.message);
       }
+      scheduleBootRetry();
       return;
     }
+    cancelBootRetry();
+    cancelSessionAutoRecover();
+    hideBootOfflineOverlay();
     cachePreAuth = false;
     offlineBootPending = false;
     loginPairFailed = false;
@@ -46204,7 +46604,7 @@
     loadPeerAvatarMap();
     // The hub answers the list from its own copy, so this is cheap.
     let tick = 0;
-    extTimer = setInterval(() => { loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
+    extTimer = setInterval(() => { if (isLoginVisible()) return; loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
     offerLocalApp();
     if (pendingPeerInvite) {
       const rawInv = pendingPeerInvite;

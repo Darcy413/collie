@@ -1482,7 +1482,7 @@ never put them in ` + "`instructions.md`" + `); track delegated/waiting work in 
 - ` + "`stop`" + ` one-off workers once done; keep them while waiting on follow-ups. Long-idle workers may be auto-hibernated by the hub (their conversation is kept — resume anytime with ` + "`spawn --resume`" + `, not an error).
 - When agreed a how-to should become a skill, spawn a worker to write it there and trim the note to a pointer.
 - **` + "`BLOCKED:`" + ` report**: unblock it yourself when you can (` + "`send`" + ` info/approach or respawn); escalate to the human only for items under "Drive it forward".
-- **` + "`BLOCKED`" + ` dialog**: decide yourself via ` + "`answer`" + ` (and tell the human in one line) when routine or implied by their request — the model/option they named, continuing a task they gave, or (**only when permissions mode is ` + "`bypass`" + `, currently ` + "`{{PERMS}}`" + `**) trusting the worker's folder or Codex's "hooks need review" (` + "`~/.codex/hooks.json`" + `). Under ` + "`ask-before-tool`" + `, leave trust/approval dialogs to the human.
+- **` + "`BLOCKED`" + ` dialog**: decide via ` + "`answer`" + ` (tell the human in one line) when routine/implied — their named model/option, continuing their task, or (**only in ` + "`bypass`" + `, currently ` + "`{{PERMS}}`" + `**) worker folder trust or Codex hooks (pick ` + "`Continue without trusting`" + `/` + "`esc`" + `; NEVER ` + "`Review hooks`" + `). Under ` + "`ask-before-tool`" + `, leave trust/approval dialogs to the human.
 
 ## Drive it forward
 - On failure, stalls, or partial results: retry, fall back to another working agent/model if the default failed there, switch approaches, or split work — tell the human one line and carry on.

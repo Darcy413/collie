@@ -191,6 +191,10 @@
       "login.pairFailed": "配对失败",
       "login.badToken": "令牌不对",
       "login.logoutConfirm": "确定退出当前浏览器的登录状态吗？",
+      "boot.offlineTitle": "正在重新连接 Collie…",
+      "boot.offlineDesc": "服务可能正在重启或网络瞬断，稍后将自动恢复，无需重新登录。",
+      "boot.retryNow": "立即重试",
+      "boot.toLogin": "切换到登录页",
 
       // ── Status & effort labels
       "st.idle": "空闲",
@@ -2238,6 +2242,7 @@
       "tl.verbSubagent": "子代理",
       "tl.verbWeb": "检索",
       "tl.verbTool": "调用",
+      "tl.verbNote": "说明",
       "tl.thinking": "思考中…",
       "tl.working": "执行中…",
       "tl.doneThoughtAndSteps": "思考并执行 {n} 步",
@@ -2414,6 +2419,10 @@
       "login.pairFailed": "Pairing failed",
       "login.badToken": "Invalid token",
       "login.logoutConfirm": "Sign out of this browser?",
+      "boot.offlineTitle": "Reconnecting to Collie…",
+      "boot.offlineDesc": "The hub may be restarting or the connection dropped briefly. Retrying automatically without signing you out.",
+      "boot.retryNow": "Retry now",
+      "boot.toLogin": "Sign in instead",
 
       // ── Status & effort labels
       "st.idle": "Idle",
@@ -4462,6 +4471,7 @@
       "tl.verbSubagent": "Subagent",
       "tl.verbWeb": "Web",
       "tl.verbTool": "Tool",
+      "tl.verbNote": "Note",
       "tl.thinking": "Thinking…",
       "tl.working": "Working…",
       "tl.doneThoughtAndSteps": "Thought & ran {n} steps",

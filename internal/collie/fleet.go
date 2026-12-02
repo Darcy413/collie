@@ -571,7 +571,10 @@ func (h *Herdr) fanOutWithStatus(ctx context.Context, method string) (json.RawMe
 				raw = suffixIDs(raw, m.ID)
 			}
 			var body map[string][]json.RawMessage
-			json.Unmarshal(raw, &body)
+			if err := json.Unmarshal(raw, &body); err != nil {
+				ch <- res{id: m.ID, err: err}
+				return
+			}
 			ch <- res{id: m.ID, items: body[key]}
 		}(m)
 	}
