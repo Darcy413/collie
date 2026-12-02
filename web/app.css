@@ -16255,7 +16255,19 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 }
 .side.is-plan-a .nav-auto-slim .auto-meta:empty,
 .side.is-plan-a .nav-auto-slim .auto-meta[hidden] { display: none; }
-.side.is-plan-a .nav-auto-slim .auto-meta.is-err { color: var(--attn); }
+.side.is-plan-a .nav-auto-slim .auto-meta.is-err {
+  gap: 5px;
+  color: var(--attn);
+  font-weight: 500;
+}
+.side.is-plan-a .nav-auto-slim .auto-meta.is-err::before {
+  content: "";
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  flex: none;
+  background: currentColor;
+  contain: strict;
+}
 .side.is-plan-a .nav-auto-slim .auto-meta.is-queued {
   gap: 5px;
   color: color-mix(in oklab, var(--attn) 72%, var(--fg-2));
@@ -16280,6 +16292,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   50% { opacity: .34; transform: scale(.84); }
 }
 @media (forced-colors: active) {
+  .side.is-plan-a .nav-auto-slim .auto-meta.is-err::before,
   .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
     border: 2.5px solid CanvasText;
   }
@@ -16288,7 +16301,9 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
   animation-play-state: paused !important;
 }
 .side.is-plan-a .nav-auto-slim .nav-auto-pills { gap: 4px; }
+.side.is-plan-a .nav-auto-slim .nav-auto-pills[hidden],
 .side.is-plan-a .nav-auto-slim .nav-auto-pills:not(:has(> :not([hidden]))) { display: none; }
+.side.is-plan-a .nav-auto-slim #nav-int-err { display: none !important; }
 .side.is-plan-a .nav-auto-slim #nav-queue { display: none !important; }
 .side.is-plan-a .nav-auto-slim .nav-auto-pills .count-pill { padding: 3px 5px; font-size: 10.5px; min-width: 16px; }
 @media (max-width: 760px) {
