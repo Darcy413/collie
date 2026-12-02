@@ -340,3 +340,7 @@ scripts/demo.sh      构建在线体验（docs/demo/）：真实前端 + 模拟�
 ```
 
 </details>
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。
