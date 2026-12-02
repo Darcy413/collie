@@ -10274,10 +10274,10 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .pm-hist-bac
 dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo {
   width: 24px;
   height: 24px;
-  border-radius: 50%;
+  border-radius: 7px;
   overflow: hidden;
   border: 1px solid var(--pm-line);
-  background: var(--pm-surface-2);
+  background: var(--pm-surface);
   display: grid;
   place-items: center;
   flex: none;
@@ -10288,9 +10288,14 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo im
   object-fit: cover;
   display: block;
 }
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img:not(.av-bitmap) {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
 dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
 }
 dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-sub {
   display: block;
@@ -10368,132 +10373,249 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
 .pm-hist-stream {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
   min-width: 0;
 }
+/* Centered quiet timestamp/day label on pure whitespace (matches main chat .time-sep, zero horizontal rules) */
 .pm-hist-day {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 4px 0 0;
+  margin: 4px 0 -4px;
+  text-align: center;
   color: var(--pm-fg-3);
   font-size: 11px;
-  font-weight: 460;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   letter-spacing: .01em;
-}
-.pm-hist-day::before,
-.pm-hist-day::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--pm-line);
+  user-select: none;
+  -webkit-user-select: none;
 }
 .pm-hist-day:first-child { margin-top: 0; }
 
 .pm-hist-item {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  isolation: isolate;
   min-width: 0;
-  border-radius: 10px;
   outline: none;
-  transition: background-color 280ms ease, border-color 280ms ease;
 }
 .pm-hist-item.is-target {
   scroll-initial-target: nearest;
 }
-.pm-hist-item.is-in {
-  padding: 2px 2px 2px 12px;
-  border-left: 2px solid var(--pm-line-2);
-  border-radius: 0 8px 8px 0;
-  background: transparent;
-}
-.pm-hist-item.is-out {
-  margin-left: 22px;
-  padding: 10px 13px;
-  background: var(--pm-surface-2);
-  border: 1px solid var(--pm-line);
-}
-.pm-hist-item.is-ack.is-in {
-  padding-block: 1px;
-}
-.pm-hist-item.is-ack.is-out {
-  padding: 8px 12px;
-}
-.pm-hist-item.is-anchor {
-  border-color: var(--pm-line-strong);
-}
-.pm-hist-item.is-in.is-anchor {
-  border-left-color: var(--pm-fg-2);
-  padding-block: 7px;
-  padding-right: 10px;
-  background: color-mix(in srgb, var(--pm-fg) 3.5%, var(--pm-surface));
-}
-.pm-hist-item.is-out.is-anchor {
-  background: color-mix(in srgb, var(--pm-fg) 5.5%, var(--pm-surface-2));
-  border-color: var(--pm-line-strong);
-}
 .pm-hist-item:focus-visible {
   outline: 1.5px solid var(--pm-focus-ring);
-  outline-offset: 2px;
+  outline-offset: 4px;
+  border-radius: 10px;
 }
 
-.pm-hist-meta {
+/* Soft GPU-only paper glow when jumped from a main-chat gray bar (zero hard border) */
+.pm-hist-item::before {
+  content: "";
+  position: absolute;
+  inset: -7px -10px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--attn) 10%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+  transition: opacity 420ms ease;
+}
+.pm-hist-item.is-out::before {
+  inset: -5px -8px;
+  border-radius: 22px 22px 12px 22px;
+  background: color-mix(in srgb, var(--attn) 9%, transparent);
+}
+.pm-hist-item.is-ack::before {
+  inset: -4px -8px;
+  border-radius: 9px;
+}
+.pm-hist-item.is-anchor::before {
+  opacity: 1;
+}
+:root[data-theme="dark"] .pm-hist-item::before {
+  background: color-mix(in srgb, var(--attn) 12%, transparent);
+}
+:root[data-theme="dark"] .pm-hist-item.is-out::before {
+  background: color-mix(in srgb, var(--attn) 13%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .pm-hist-item::before {
+    background: color-mix(in srgb, var(--attn) 12%, transparent);
+  }
+  :root:not([data-theme="light"]) .pm-hist-item.is-out::before {
+    background: color-mix(in srgb, var(--attn) 13%, transparent);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pm-hist-item.is-anchor::before {
+    animation: pm-hist-glow-in 260ms var(--ease-out-expo, ease-out) both;
+  }
+}
+@keyframes pm-hist-glow-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Outbound ("Me"): right-aligned Collie native user bubble, zero outer border, quiet meta outside below */
+.pm-hist-item.is-out {
+  align-self: flex-end;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-  font-size: 11.5px;
-  line-height: 1.35;
-}
-.pm-hist-role {
-  color: var(--pm-fg-2);
-  font-weight: 500;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pm-hist-item.is-ack .pm-hist-role {
-  color: var(--pm-fg-3);
-  font-weight: 460;
-}
-.pm-hist-right {
-  display: inline-flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-end;
   gap: 5px;
-  flex: none;
-  color: var(--pm-fg-3);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  max-width: 82%;
 }
-.pm-hist-st { color: var(--pm-fg-3); }
-.pm-hist-st.is-queued { color: var(--pm-attn); }
-.pm-hist-st.is-warn { color: var(--pm-danger); }
-.pm-hist-sep { opacity: .5; }
+.pm-hist-bubble {
+  max-width: 100%;
+  min-width: 0;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 18px 18px 5px 18px;
+  background: var(--user-bubble-bg, var(--human-bg));
+  color: var(--user-bubble-fg, var(--human-line));
+  box-shadow: var(--user-bubble-shadow, none);
+}
+.pm-hist-bubble .pm-hist-lead {
+  color: inherit;
+  margin-bottom: 3px;
+}
+.pm-hist-bubble .pm-hist-body {
+  color: inherit;
+  line-height: 1.58;
+}
+.pm-hist-item.is-out .pm-hist-meta {
+  justify-content: flex-end;
+  padding-inline: 2px 4px;
+}
 
-.pm-hist-title {
-  font-size: 13px;
-  font-weight: 540;
-  line-height: 1.45;
+/* Inbound ("Pal"): left-aligned Collie avatar + completely frameless pure paper prose */
+.pm-hist-item.is-in {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.pm-hist-item.is-in.is-cont {
+  margin-top: -6px;
+}
+.pm-hist-av {
+  width: 24px;
+  height: 24px;
+  margin-top: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--pm-line);
+  background: var(--pm-surface);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex: none;
+}
+.pm-hist-item.is-in.is-cont .pm-hist-av {
+  border-color: transparent;
+  background: transparent;
+}
+.pm-hist-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pm-hist-av img:not(.av-bitmap) {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+:root[data-theme="dark"] .pm-hist-av img:not(.av-bitmap),
+:root[data-theme="dark"] dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img:not(.av-bitmap) {
+  filter: invert(1);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .pm-hist-av img:not(.av-bitmap),
+  :root:not([data-theme="light"]) dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img:not(.av-bitmap) {
+    filter: invert(1);
+  }
+}
+.pm-hist-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pm-hist-lead {
+  font-size: 13.5px;
+  font-weight: 560;
+  line-height: 1.5;
   color: var(--pm-fg);
   overflow-wrap: anywhere;
 }
 .pm-hist-body {
-  font-size: 13px;
-  line-height: 1.62;
+  font-size: 13.5px;
+  line-height: 1.66;
   color: var(--pm-fg);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
-.pm-hist-item.is-ack .pm-hist-body {
-  font-size: 12.5px;
+.pm-hist-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--pm-fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.pm-hist-st { color: var(--pm-fg-3); }
+.pm-hist-st.is-queued { color: var(--pm-attn); }
+.pm-hist-st.is-warn { color: var(--pm-danger); }
+.pm-hist-sep { opacity: .55; }
+
+/* Lightweight ack tier: matches Collie's quiet .event gray-bar rhythm */
+.pm-hist-item.is-ack {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  margin-top: -6px;
+  padding: 2px 0;
+  font-size: 12px;
   line-height: 1.5;
+  color: var(--pm-fg-3);
+}
+.pm-hist-ack-dot {
+  grid-column: 1;
+  justify-self: center;
+  align-self: start;
+  margin-top: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.35px var(--pm-fg-3);
+  opacity: .75;
+}
+.pm-hist-item.is-ack.is-ack-out .pm-hist-ack-dot {
+  background: var(--pm-fg-3);
+  box-shadow: none;
+  opacity: .6;
+}
+.pm-hist-ack-text {
+  min-width: 0;
   color: var(--pm-fg-2);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.pm-hist-ack-lbl {
+  color: var(--pm-fg-3);
+}
+.pm-hist-ack-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 11px;
+  color: var(--pm-fg-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .pm-hist-state {
@@ -10811,7 +10933,10 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .pm-panel-pad.is-card,
   .pm-panel-pad.is-add { padding: 16px 16px 16px; }
   .pm-hist-shell { padding: 10px 16px 16px; }
-  .pm-hist-item.is-out { margin-left: 12px; padding: 9px 11px; }
+  .pm-hist-stream { gap: 15px; }
+  .pm-hist-item.is-out { max-width: 86%; }
+  .pm-hist-bubble { padding: 8px 13px; }
+  .pm-hist-lead, .pm-hist-body { font-size: 13px; }
   .pm-hist-trigger { font-size: 12px; padding: 0 3px; }
 
   .pm-friend-row { padding: 8.5px 0; }

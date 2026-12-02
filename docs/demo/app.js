@@ -20470,25 +20470,20 @@
     const norm = (v) => v.replace(/\s+/g, " ").trim();
     const nt = norm(t).replace(/[…\.]{1,3}$/, "").trim();
     const nb = norm(b);
-    if (!nt || nb === norm(t) || nb.startsWith(nt)) return false;
-    return true;
+    if (!nt || nb === norm(t) || nb.startsWith(nt) || nb.includes(nt)) return false;
+    // Keep natural Collie conversational flow: when the body is already a full
+    // message, avoid stacking an email-like subject header above it; only show
+    // a concise context lead when the body itself is ultra-brief.
+    return nb.length < 20;
   }
 
-  function peerChatRoleLabel(direction, kind) {
-    const isOut = String(direction || "").toLowerCase() === "out";
+  function peerChatKindLabel(kind) {
     const k = String(kind || "").toLowerCase();
-    if (isOut) {
-      if (k === "assist" || k === "handoff") return tx("peer.historyOutAssist", "我发出 · 协助");
-      if (k === "fyi") return tx("peer.historyOutFyi", "我发出 · 知会");
-      if (k === "reply") return tx("peer.historyOutReply", "我发出 · 回信");
-      if (k === "ack") return tx("peer.historyOutAck", "我发出 · 回执");
-      return tx("peer.historyOutAsk", "我发出 · 协查");
-    }
-    if (k === "assist" || k === "handoff") return tx("peer.historyInAssist", "对方 · 协助");
-    if (k === "fyi") return tx("peer.historyInFyi", "对方 · 知会");
-    if (k === "reply") return tx("peer.historyInReply", "对方 · 回信");
-    if (k === "ack") return tx("peer.historyInAck", "对方回执");
-    return tx("peer.historyInAsk", "对方 · 协查");
+    if (k === "assist" || k === "handoff") return tx("peer.historyKindAssist", "协助");
+    if (k === "fyi") return tx("peer.historyKindFyi", "知会");
+    if (k === "reply") return tx("peer.historyKindReply", "回信");
+    if (k === "ack") return tx("peer.historyKindAck", "回执");
+    return tx("peer.historyKindAsk", "协查");
   }
 
   function peerChatStatusInfo(direction, status) {
@@ -20612,7 +20607,10 @@
     const msgs = d.historyMsgs;
     const anchorId = d.historyAnchorMsgId || "";
     const lastId = msgs[msgs.length - 1]?.msg_id || "";
+    const ackSep = curLang() === "en" ? ": " : "：";
+    const palAvHtml = peerAvatarImgHTML(peer || { id: d.historyPeerId }, "");
     let prevDay = "";
+    let prevKindGroup = ""; // "in" | "out" | "ack" | ""
     const itemsHTML = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
@@ -20621,6 +20619,7 @@
         const dk = localDayKey(ms);
         if (dk !== prevDay) {
           prevDay = dk;
+          prevKindGroup = "";
           itemsHTML.push(`<div class="pm-hist-day" role="separator"><span>${esc(daySepLabel(ms))}</span></div>`);
         }
       }
@@ -20629,22 +20628,47 @@
       const isAck = kind === "ack";
       const isAnchor = !!anchorId && m.msg_id === anchorId;
       const isTarget = anchorId ? isAnchor : (m.msg_id === lastId);
-      const roleLbl = peerChatRoleLabel(dir, kind);
+      const kindLbl = peerChatKindLabel(kind);
       const stInfo = peerChatStatusInfo(dir, m.status);
       const title = cleanPeerChatTitle(m.title || m.subject || "");
       let body = cleanPeerChatBody(m.body || "");
       if (!body) body = title || (isAck ? tx("peer.historyAckFallback", "已收到") : "");
-      const showTitle = peerChatShouldShowTitle(title, body);
+      const showTitle = !isAck && peerChatShouldShowTitle(title, body);
       const timeStr = hhmm(m.created_at);
       const fullStr = fullTime(m.created_at);
-      itemsHTML.push(`<article class="pm-hist-item is-${dir}${isAck ? " is-ack" : ""}${isAnchor ? " is-anchor" : ""}${isTarget ? " is-target" : ""}" data-msg-id="${esc(m.msg_id)}"${m.entry_id ? ` data-entry-id="${esc(m.entry_id)}"` : ""}${isAnchor ? ' tabindex="-1"' : ""}>
-        <div class="pm-hist-meta">
-          <span class="pm-hist-role">${esc(roleLbl)}</span>
-          <span class="pm-hist-right"${fullStr ? ` title="${esc(fullStr)}"` : ""}>${stInfo.text ? `<span class="pm-hist-st${stInfo.cls ? " " + stInfo.cls : ""}">${esc(stInfo.text)}</span><span class="pm-hist-sep" aria-hidden="true">·</span>` : ""}<time>${esc(timeStr)}</time></span>
-        </div>
-        ${showTitle ? `<div class="pm-hist-title">${esc(title)}</div>` : ""}
-        <div class="pm-hist-body">${esc(body)}</div>
-      </article>`);
+      const commonAttrs = `data-msg-id="${esc(m.msg_id)}"${m.entry_id ? ` data-entry-id="${esc(m.entry_id)}"` : ""}${isAnchor ? ' tabindex="-1"' : ""}`;
+
+      if (isAck) {
+        const ackPrefix = dir === "out"
+          ? tx("peer.historyAckOutPrefix", "已回执")
+          : tx("peer.historyAckInPrefix", "回执");
+        itemsHTML.push(`<article class="pm-hist-item is-ack${dir === "out" ? " is-ack-out" : " is-ack-in"}${isAnchor ? " is-anchor" : ""}${isTarget ? " is-target" : ""}" ${commonAttrs}>
+          <span class="pm-hist-ack-dot" aria-hidden="true"></span>
+          <div class="pm-hist-ack-text"><span class="pm-hist-ack-lbl">${esc(ackPrefix)}${esc(ackSep)}</span><span>${esc(body)}</span></div>
+          <span class="pm-hist-ack-right"${fullStr ? ` title="${esc(fullStr)}"` : ""}>${stInfo.text && dir === "out" && stInfo.cls ? `<span class="pm-hist-st ${stInfo.cls}">${esc(stInfo.text)}</span><span class="pm-hist-sep" aria-hidden="true">·</span>` : ""}<time>${esc(timeStr)}</time></span>
+        </article>`);
+        prevKindGroup = "ack";
+      } else if (dir === "out") {
+        itemsHTML.push(`<article class="pm-hist-item is-out${isAnchor ? " is-anchor" : ""}${isTarget ? " is-target" : ""}" ${commonAttrs}>
+          <div class="pm-hist-bubble">
+            ${showTitle ? `<div class="pm-hist-lead">${esc(title)}</div>` : ""}
+            <div class="pm-hist-body">${esc(body)}</div>
+          </div>
+          <div class="pm-hist-meta"${fullStr ? ` title="${esc(fullStr)}"` : ""}><span>${esc(kindLbl)}</span><span class="pm-hist-sep" aria-hidden="true">·</span><time>${esc(timeStr)}</time>${stInfo.text ? `<span class="pm-hist-sep" aria-hidden="true">·</span><span class="pm-hist-st${stInfo.cls ? " " + stInfo.cls : ""}">${esc(stInfo.text)}</span>` : ""}</div>
+        </article>`);
+        prevKindGroup = "out";
+      } else {
+        const cont = prevKindGroup === "in";
+        itemsHTML.push(`<article class="pm-hist-item is-in${cont ? " is-cont" : ""}${isAnchor ? " is-anchor" : ""}${isTarget ? " is-target" : ""}" ${commonAttrs}>
+          <span class="pm-hist-av" aria-hidden="true">${cont ? "" : palAvHtml}</span>
+          <div class="pm-hist-col">
+            ${showTitle ? `<div class="pm-hist-lead">${esc(title)}</div>` : ""}
+            <div class="pm-hist-body">${esc(body)}</div>
+            <div class="pm-hist-meta"${fullStr ? ` title="${esc(fullStr)}"` : ""}><span>${esc(kindLbl)}</span><span class="pm-hist-sep" aria-hidden="true">·</span><time>${esc(timeStr)}</time></div>
+          </div>
+        </article>`);
+        prevKindGroup = "in";
+      }
     }
 
     const moreHTML = d.historyHasMore ? `<div class="pm-hist-more-wrap">

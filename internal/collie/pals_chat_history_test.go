@@ -360,15 +360,21 @@ const cssMarkers = [
   'dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"]',
   '.pm-hist-trigger {',
   '.pm-hist-stream {',
-  '.pm-hist-item.is-in {',
-  '.pm-hist-item.is-out {',
-  '.pm-hist-item.is-target {\n  scroll-initial-target: nearest;\n}',
   '.pm-hist-day {',
+  '.pm-hist-bubble {',
+  'background: var(--user-bubble-bg, var(--human-bg));',
+  '.pm-hist-item.is-in {',
+  '.pm-hist-av {',
+  '.pm-hist-item.is-ack {',
+  '.pm-hist-item.is-target {\n  scroll-initial-target: nearest;\n}',
+  '.pm-hist-item::before {',
 ];
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   for (const m of cssMarkers) {
     assert.ok(src.includes(m), name + " missing CSS marker: " + m);
   }
+  assert.ok(!src.includes(".pm-hist-day::before"), name + " must not draw horizontal lines on centered date label");
+  assert.ok(!src.includes("border-left: 2px solid var(--pm-line-2)"), name + " inbound Collie messages must stay completely frameless without left quote bar");
 }
 const jsMarkers = [
   "function parsePeerRef(",
@@ -399,9 +405,13 @@ const i18nKeys = [
   "peer.historyCount",
   "peer.historyLoadMore",
   "peer.historyEmptyTitle",
-  "peer.historyOutAsk",
-  "peer.historyOutFyi",
-  "peer.historyInAck",
+  "peer.historyKindAsk",
+  "peer.historyKindAssist",
+  "peer.historyKindFyi",
+  "peer.historyKindReply",
+  "peer.historyKindAck",
+  "peer.historyAckInPrefix",
+  "peer.historyAckOutPrefix",
   "peer.historyStDelivered",
   "peer.historyStQueued",
 ];
@@ -613,7 +623,8 @@ const T = ctx.__test;
   assert.equal(T.cleanPeerChatTitle("依赖核对（#dep-audit · 12ms） peer:alice:dep-audit"), "依赖核对");
   assert.equal(T.cleanPeerChatBody(aliceMsgsDesc[2].body), "麻烦核对一下 v1.4 打包依赖。");
   assert.equal(T.peerChatShouldShowTitle("收到，看板已切", "收到，看板已切"), false);
-  assert.equal(T.peerChatShouldShowTitle("上线窗口知会", "今晚 23:00 执行索引切换，接口无变化。"), true);
+  assert.equal(T.peerChatShouldShowTitle("上线窗口知会", "今晚 23:00 执行索引切换，接口签名保持不变，老索引留三天。"), false, "full conversational body must not stack redundant email subject");
+  assert.equal(T.peerChatShouldShowTitle("上线窗口知会", "可以，没问题"), true, "ultra-brief reply retains distinct topic lead");
 
   // C) Open Pals modal -> list row has 往来 button & ⋯ menu has 查看往来
   await T.openPeerModal("friends", { refresh: true });
@@ -634,15 +645,16 @@ const T = ctx.__test;
 
   let histHtml = getEl("#peer-history-slot").innerHTML;
   assert.ok(histHtml.includes("加载更早的往来"), "has_more=true renders load-earlier button");
-  assert.ok(histHtml.includes("我发出 · 知会") && histHtml.includes("已送达"), "outbound fyi shows clean human role & status");
-  assert.ok(histHtml.includes("对方回执") && histHtml.includes("收到，看板已切"), "inbound ack shows clean human role");
+  assert.ok(histHtml.includes('class="pm-hist-bubble"') && histHtml.includes("知会") && histHtml.includes("已送达"), "outbound fyi uses Collie user bubble with quiet outside meta");
+  assert.ok(!histHtml.includes("我发出 ·") && !histHtml.includes("对方 ·"), "direction is expressed by Collie alignment, not redundant ticket prefixes");
+  assert.ok(histHtml.includes("is-ack-in") && histHtml.includes("回执：") && histHtml.includes("收到，看板已切"), "inbound ack uses lightweight gray-bar tier");
   assert.ok(histHtml.indexOf('data-msg-id="m2"') < histHtml.indexOf('data-msg-id="m3"'), "messages render in chronological ascending order");
   assert.ok(!histHtml.includes("peer:alice") && !histHtml.includes("#release-sync") && !histHtml.includes("14ms"), "zero internal IDs, #slug, or ms in rendered history");
 
   // E) Load earlier messages -> prepends cleaned legacy shell message without duplicates
   await T.loadMorePeerHistory();
   histHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(histHtml.includes("麻烦核对一下 v1.4 打包依赖。"), "legacy shell stripped to pure human body");
+  assert.ok(histHtml.includes('class="pm-hist-av"') && histHtml.includes("麻烦核对一下 v1.4 打包依赖。"), "inbound message renders with pal avatar + frameless clean body");
   assert.ok(!histHtml.includes("[狗友来信") && !histHtml.includes("硬约束") && !histHtml.includes("来信开始"), "guard shell must never leak");
   assert.ok(histHtml.indexOf('data-msg-id="m1"') < histHtml.indexOf('data-msg-id="m2"'), "older page prepended above newer messages");
   assert.ok(!histHtml.includes("加载更早的往来"), "has_more=false hides load-earlier button");
@@ -651,7 +663,7 @@ const T = ctx.__test;
   ctx.CollieI18n.setLang("en");
   T.renderPeerModal();
   const enHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(enHtml.includes("Sent · Note") && enHtml.includes("Delivered") && enHtml.includes("Pal ack"), "EN history labels render cleanly");
+  assert.ok(enHtml.includes("Note") && enHtml.includes("Delivered") && enHtml.includes("Ack: "), "EN history labels render cleanly");
   ctx.CollieI18n.setLang("zh");
 
   // G) Exit history restores friends tab & header cleanly
