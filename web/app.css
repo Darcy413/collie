@@ -805,6 +805,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app.side-overlay-open > .side .side-full { transform: translate3d(0, 0, 0); visibility: visible; pointer-events: auto; }
   .side-scrim { display: block; }
   .app.side-overlay-open > .side-scrim { opacity: 1; pointer-events: auto; }
+  .app.has-drawer > .side-scrim { opacity: 0 !important; transition: none !important; pointer-events: none !important; }
   @media (prefers-reduced-motion: no-preference) {
     .app > .side .side-full { transition: transform 240ms cubic-bezier(.22, 1, .36, 1), visibility 0ms linear 240ms; }
     .app.side-overlay-open > .side .side-full { transition: transform 240ms cubic-bezier(.22, 1, .36, 1), visibility 0ms; }
@@ -4684,6 +4685,7 @@ body.dragging { cursor: col-resize; user-select: none; }
 }
 @supports (position-area: block-end) {
   .workerpane:not(.is-sheet-opening):not(.is-dragging):not(.is-closing) .wd-more-btn { anchor-name: --wd-more-anchor; }
+  .workerpane.is-sheet-closing .wd-more-btn { anchor-name: none; }
   /* Keep anchor geometry active for the whole exit fade: the popover leaves
      :popover-open immediately on close while the opacity transition still
      paints it. Gating these declarations on :popover-open made the closing
@@ -4822,6 +4824,14 @@ body.dragging { cursor: col-resize; user-select: none; }
   from { transform: translate3d(0, 6px, 0); }
   to { transform: translate3d(0, 0, 0); }
 }
+@keyframes wd-switch-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes wd-switch-lift {
+  from { transform: translate3d(0, 4px, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
 @keyframes wd-skel-out {
   from { opacity: 1; }
   to { opacity: 0; }
@@ -4837,6 +4847,12 @@ body.dragging { cursor: col-resize; user-select: none; }
   #wd-thread.is-content-reveal > :nth-last-child(-n+6) {
     animation: wd-turn-lift 170ms cubic-bezier(.2, .8, .2, 1) both;
   }
+  #wd-thread.is-worker-swap {
+    animation: wd-switch-fade 140ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+  #wd-thread.is-worker-swap > :nth-last-child(-n+6) {
+    animation: wd-switch-lift 140ms cubic-bezier(.22, 1, .36, 1) both;
+  }
   #wd-thread.is-switching-load {
     opacity: .42;
     transition: opacity 110ms ease-out;
@@ -4850,7 +4866,8 @@ body.dragging { cursor: col-resize; user-select: none; }
       opacity: 0;
     }
   }
-  .side-drawer.is-sheet-opening .wd-thread > .thread-skel {
+  .side-drawer.is-sheet-opening .wd-thread > .thread-skel,
+  .side-drawer.is-sheet-closing .wd-thread > .thread-skel {
     transition: none;
   }
   .wd-skel-veil {
@@ -5404,12 +5421,16 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .app.has-file,
   .app.has-worker { grid-template-columns: var(--side-w) minmax(0, 1fr); }
   .app.has-thread { grid-template-columns: var(--side-w) minmax(0, 1fr); }
-  .drawer-scrim, .file-scrim, .thread-scrim, .worker-scrim { display: block; }
+  .drawer-scrim, .file-scrim, .thread-scrim, .worker-scrim {
+    display: block;
+    transition: opacity 220ms cubic-bezier(.32, .72, 0, 1);
+  }
   .app.has-file .file-scrim,
   .app.has-thread .thread-scrim,
   .app.has-worker .worker-scrim { opacity: 1; pointer-events: auto; }
   .drawer-scrim.is-scrim-prep { opacity: 0 !important; transition: none !important; animation: none !important; }
-  .drawer-scrim.is-scrim-opening:not(.is-scrim-prep) { transition: opacity 240ms ease; }
+  .drawer-scrim.is-scrim-opening:not(.is-scrim-prep) { transition: opacity 250ms cubic-bezier(.22, 1, .36, 1); }
+  .drawer-scrim.is-scrim-closing { pointer-events: none; transition: opacity 220ms cubic-bezier(.32, .72, 0, 1); }
   .side-drawer,
   .filepane,
   .threadpane,
@@ -5417,13 +5438,17 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     position: fixed; top: 0; right: 0; bottom: 0; left: auto; z-index: 48;
     width: min(460px, 92vw); max-width: 92vw; height: auto;
     border-left: 1px solid var(--line);
-    box-shadow: var(--shadow-lg);
+    box-shadow: -2px 0 12px rgba(0, 0, 0, .08);
     overscroll-behavior: contain;
     pointer-events: none;
     transform: translate3d(100%, 0, 0);
     will-change: auto;
-    transition: transform 260ms cubic-bezier(.22, 1, .36, 1);
+    transition: transform 250ms cubic-bezier(.32, .72, 0, 1);
   }
+  :root[data-theme="dark"] .side-drawer,
+  :root[data-theme="dark"] .filepane,
+  :root[data-theme="dark"] .threadpane,
+  :root[data-theme="dark"] .workerpane { box-shadow: -2px 0 14px rgba(0, 0, 0, .34); }
   .side-drawer.is-sheet-prep {
     transform: translate3d(100%, 0, 0) !important;
     transition: none !important;
@@ -5432,7 +5457,26 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   }
   .side-drawer.is-sheet-opening:not(.is-sheet-prep) {
     backface-visibility: hidden;
-    transition: transform 280ms cubic-bezier(.22, 1, .36, 1);
+    transition: transform 270ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .side-drawer.is-sheet-closing {
+    backface-visibility: hidden;
+    pointer-events: none;
+    transition: transform 250ms cubic-bezier(.32, .72, 0, 1);
+  }
+  :is(.app.has-worker, .app.has-thread, .app.has-file) #v-collie .dot,
+  :is(.app.has-worker, .app.has-thread, .app.has-file) #v-collie .dot::after,
+  :is(.app.has-worker, .app.has-thread, .app.has-file) #v-collie .working-row,
+  :is(.app.has-worker, .app.has-thread, .app.has-file) #v-collie .working-row .wk-t,
+  .side-drawer.is-sheet-opening .thread-skel .sk,
+  .side-drawer.is-sheet-opening .dot,
+  .side-drawer.is-sheet-opening .dot::after,
+  .side-drawer.is-sheet-opening .tl-node-live::after,
+  .side-drawer.is-sheet-closing .thread-skel .sk,
+  .side-drawer.is-sheet-closing .dot,
+  .side-drawer.is-sheet-closing .dot::after,
+  .side-drawer.is-sheet-closing .tl-node-live::after {
+    animation-play-state: paused !important;
   }
   .wd-head { padding-right: max(12px, env(safe-area-inset-right, 0px)); }
   .wd-peek-foot {
@@ -5445,10 +5489,16 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   @starting-style {
     .app.has-file .filepane.is-sheet-opening:not(.is-sheet-prep),
     .app.has-thread .threadpane.is-sheet-opening:not(.is-sheet-prep),
-    .app.has-worker .workerpane.is-sheet-opening:not(.is-sheet-prep) { transform: translate3d(100%, 0, 0); }
+    .app.has-worker .workerpane.is-sheet-opening:not(.is-sheet-prep),
+    .app.has-file .filepane:not(.is-sheet-prep):not(.is-drill-in):not(.is-return-in),
+    .app.has-thread .threadpane:not(.is-sheet-prep):not(.is-drill-in):not(.is-return-in),
+    .app.has-worker .workerpane:not(.is-sheet-prep):not(.is-drill-in):not(.is-return-in) { transform: translate3d(100%, 0, 0); }
     .app.has-file .file-scrim.is-scrim-opening:not(.is-scrim-prep),
     .app.has-thread .thread-scrim.is-scrim-opening:not(.is-scrim-prep),
-    .app.has-worker .worker-scrim.is-scrim-opening:not(.is-scrim-prep) { opacity: 0; }
+    .app.has-worker .worker-scrim.is-scrim-opening:not(.is-scrim-prep),
+    .app.has-file .file-scrim:not(.is-scrim-prep):not(.is-scrim-hold),
+    .app.has-thread .thread-scrim:not(.is-scrim-prep):not(.is-scrim-hold),
+    .app.has-worker .worker-scrim:not(.is-scrim-prep):not(.is-scrim-hold) { opacity: 0; }
   }
   .sd-grip, .fv-grip, .td-grip, .wd-grip,
   .sd-widen, .fv-widen, .wd-widen { display: none; }
@@ -5458,6 +5508,14 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .fv-ln { padding: 12px 9px 28px 10px; font-size: 12px; }
   .fv-code .fv-pre { padding: 12px 16px 28px 12px; font-size: 12px; }
   .fv-pre.fv-large { padding: 12px 16px 28px; font-size: 12px; }
+}
+@media (max-width: 1280px) and (prefers-color-scheme: dark),
+       (hover: none) and (prefers-color-scheme: dark),
+       (pointer: coarse) and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .side-drawer,
+  :root:not([data-theme="light"]) .filepane,
+  :root:not([data-theme="light"]) .threadpane,
+  :root:not([data-theme="light"]) .workerpane { box-shadow: -2px 0 14px rgba(0, 0, 0, .34); }
 }
 /* Landscape iPad & wide narrow-desktop overlay drawers: generous comfortable reading width */
 @media (min-width: 960px) and (max-width: 1280px),
@@ -5525,6 +5583,15 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .side-drawer.is-sheet-opening:not(.is-sheet-prep) {
     backface-visibility: hidden;
     transition: transform 340ms cubic-bezier(.32, .72, 0, 1);
+  }
+  .side-drawer.is-sheet-closing {
+    backface-visibility: hidden;
+    pointer-events: none;
+    transition: transform 260ms cubic-bezier(.32, .72, 0, 1);
+  }
+  .drawer-scrim.is-scrim-closing {
+    pointer-events: none;
+    transition: opacity 240ms cubic-bezier(.32, .72, 0, 1);
   }
   :is(.app.has-worker, .app.has-thread, .app.has-file) #v-collie .dot,
   :is(.app.has-worker, .app.has-thread, .app.has-file) #v-collie .dot::after,
@@ -5724,14 +5791,16 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .td-cbar .td-attach::after { content: ""; position: absolute; inset: -5px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .app, .side-drawer, .side-drawer.is-closing, .side-drawer.is-sheet-prep, .side-drawer.is-sheet-opening,
+  .app, .side-drawer, .side-drawer.is-closing, .side-drawer.is-sheet-prep, .side-drawer.is-sheet-opening, .side-drawer.is-sheet-closing,
   .side-drawer > .sd-inner,
   .filepane, .threadpane, .workerpane, .sd-inner, .td-inner,
   .sd-handle-pill, .fv-handle-pill, .td-handle-pill, .wd-handle-pill,
-  .drawer-scrim, .drawer-scrim.is-scrim-prep, .drawer-scrim.is-scrim-opening,
+  .drawer-scrim, .drawer-scrim.is-scrim-prep, .drawer-scrim.is-scrim-opening, .drawer-scrim.is-scrim-closing,
   .file-scrim, .thread-scrim, .worker-scrim,
   #wd-thread.is-content-reveal,
   #wd-thread.is-content-reveal > *,
+  #wd-thread.is-worker-swap,
+  #wd-thread.is-worker-swap > *,
   #wd-thread.is-switching-load,
   .wd-thread > .thread-skel,
   .wd-thread .thread-skel .sk,

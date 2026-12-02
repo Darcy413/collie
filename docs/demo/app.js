@@ -2317,7 +2317,7 @@
   function isAnyMobileSheetAnimating() {
     for (const id of ["#worker-drawer", "#thread-drawer", "#file-view"]) {
       const el = $(id);
-      if (el && (el.classList?.contains("is-sheet-opening") || el.classList?.contains("is-sheet-prep") || (el._slideSettleAt && el._slideSettleAt > performance.now() + 16))) {
+      if (el && (el.classList?.contains("is-sheet-opening") || el.classList?.contains("is-sheet-prep") || el.classList?.contains("is-sheet-closing") || (el._slideSettleAt && el._slideSettleAt > performance.now() + 16))) {
         return true;
       }
     }
@@ -34016,8 +34016,35 @@
     el._veilTimer = setTimeout(finish, 180);
   }
 
+  function clearWdSwitchFade(el) {
+    if (!el) return;
+    clearTimeout(el._swapTimer);
+    el._swapTimer = 0;
+    if (el._swapOnEnd) {
+      el.removeEventListener?.("animationend", el._swapOnEnd);
+      el._swapOnEnd = null;
+    }
+    el.classList?.remove?.("is-worker-swap");
+  }
+
+  function triggerWdSwitchFade(el) {
+    if (!el?.classList) return;
+    clearWdSwitchFade(el);
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) return;
+    el.classList.add("is-worker-swap");
+    const done = (ev) => {
+      if (ev && ev.target !== el) return;
+      clearWdSwitchFade(el);
+    };
+    el._swapOnEnd = done;
+    el.addEventListener?.("animationend", done);
+    el._swapTimer = setTimeout(done, 190);
+  }
+
   function triggerWdContentReveal(el, opts = null) {
     if (!el?.classList) return;
+    clearWdSwitchFade(el);
     clearTimeout(el._revealTimer);
     el._revealTimer = 0;
     if (el._revealOnEnd) {
@@ -41295,6 +41322,58 @@
     });
   }
 
+  function clearOverlaySheetClose(drawerEl, scrimEl = null) {
+    if (drawerEl) {
+      if (drawerEl._sdHideTimer) {
+        clearTimeout(drawerEl._sdHideTimer);
+        drawerEl._sdHideTimer = 0;
+      }
+      if (drawerEl._sdCloseOnEnd) {
+        drawerEl.removeEventListener?.("transitionend", drawerEl._sdCloseOnEnd);
+        drawerEl.removeEventListener?.("transitioncancel", drawerEl._sdCloseOnEnd);
+        drawerEl._sdCloseOnEnd = null;
+      }
+      const wasClosing = !!drawerEl.classList?.contains("is-sheet-closing");
+      drawerEl.classList?.remove("is-sheet-closing");
+      if (wasClosing && !isAnyMobileSheetAnimating()) {
+        flushDeferredSheetUpdates();
+        if (!isLayoutGliding()) flushPostGlideRichSync();
+      }
+    }
+    if (scrimEl) scrimEl.classList?.remove("is-scrim-closing");
+  }
+  function playOverlaySheetClose(drawerEl, scrimEl, onHide) {
+    if (!drawerEl) {
+      if (onHide) onHide();
+      return 0;
+    }
+    if (drawerEl._sdHideTimer) {
+      clearTimeout(drawerEl._sdHideTimer);
+      drawerEl._sdHideTimer = 0;
+    }
+    if (drawerEl._sdCloseOnEnd) {
+      drawerEl.removeEventListener?.("transitionend", drawerEl._sdCloseOnEnd);
+      drawerEl.removeEventListener?.("transitioncancel", drawerEl._sdCloseOnEnd);
+      drawerEl._sdCloseOnEnd = null;
+    }
+    drawerEl.classList?.add("is-sheet-closing");
+    if (scrimEl) scrimEl.classList?.add("is-scrim-closing");
+    let settled = false;
+    const done = (ev) => {
+      if (settled) return;
+      if (ev && ev.target !== drawerEl) return;
+      if (ev && ev.propertyName && ev.propertyName !== "transform") return;
+      settled = true;
+      clearOverlaySheetClose(drawerEl, scrimEl);
+      if (onHide) onHide();
+    };
+    drawerEl._sdCloseOnEnd = done;
+    drawerEl.addEventListener?.("transitionend", done);
+    drawerEl.addEventListener?.("transitioncancel", done);
+    const fallbackMs = 300;
+    drawerEl._sdHideTimer = setTimeout(done, fallbackMs);
+    return drawerEl._sdHideTimer;
+  }
   function clearMobileSheetOpen(el) {
     if (!el) return;
     if (el._sdPrepRAF1 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(el._sdPrepRAF1);
@@ -41319,10 +41398,12 @@
       if (!isLayoutGliding()) flushPostGlideRichSync();
     }
   }
-  function playMobileSheetOpen(drawerEl, scrimEl) {
+  function playMobileSheetOpen(drawerEl, scrimEl, opts = null) {
     if (!drawerEl) return;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const resume = !!opts?.resume;
     clearMobileSheetOpen(drawerEl);
+    clearOverlaySheetClose(drawerEl, scrimEl);
     if (scrimEl) clearMobileSheetOpen(scrimEl);
     if (reduced) {
       clearSheetWillChange(drawerEl);
@@ -41334,17 +41415,24 @@
       return;
     }
     const mobile = innerWidth <= 760;
-    const durMs = mobile ? 340 : 280;
-    const scrimDurMs = mobile ? 320 : 240;
-    // Two-phase GPU layer prime: Frame 0 paints offscreen at translate3d(0, 100%, 0)
-    // (waking content-visibility: hidden, mounting header + tail content, uploading the GPU layer),
-    // then rAF #2 removes .is-sheet-prep so CoreAnimation starts CSS transition at true t=0ms (0% jump).
-    drawerEl._slideSettleAt = performance.now() + durMs + 60;
+    const durMs = mobile ? 340 : 270;
+    const scrimDurMs = mobile ? 320 : 250;
+    // Two-phase GPU layer prime: Frame 0 paints offscreen at translate3d(100%, 0, 0) / translate3d(0, 100%, 0)
+    // (mounting header + tail content, pinning scroll, uploading the GPU layer), then rAF #2 removes
+    // .is-sheet-prep so CoreAnimation starts CSS transition at true t=0ms (0% jump).
+    // When reopening mid-close (resume: true), skip .is-sheet-prep so the drawer smoothly reverses
+    // from its current compositor offset instead of snapping back offscreen.
+    drawerEl._slideSettleAt = performance.now() + durMs + (resume ? 30 : 60);
     promoteSheetWillChange(drawerEl, "transform", 0);
-    drawerEl.classList?.add("is-sheet-opening", "is-sheet-prep");
+    if (resume) {
+      drawerEl.classList?.add("is-sheet-opening");
+    } else {
+      drawerEl.classList?.add("is-sheet-opening", "is-sheet-prep");
+    }
     if (scrimEl) {
       promoteSheetWillChange(scrimEl, "opacity", 0);
-      scrimEl.classList?.add("is-scrim-opening", "is-scrim-prep");
+      if (resume) scrimEl.classList?.add("is-scrim-opening");
+      else scrimEl.classList?.add("is-scrim-opening", "is-scrim-prep");
     }
     const doneDrawer = (ev) => {
       if (ev && ev.target !== drawerEl) return;
@@ -41378,13 +41466,38 @@
       scrimEl.addEventListener?.("animationcancel", doneScrim);
       scrimEl._sdOpenTimer = setTimeout(doneScrim, scrimDurMs + 130);
     }
+    if (resume) {
+      if (typeof requestAnimationFrame === "function") {
+        drawerEl._sdPrepRAF1 = requestAnimationFrame(() => {
+          drawerEl._sdPrepRAF1 = 0;
+          const prepFn = drawerEl._onPrepFrame;
+          drawerEl._onPrepFrame = null;
+          if (prepFn) prepFn();
+        });
+      } else {
+        const prepFn = drawerEl._onPrepFrame;
+        drawerEl._onPrepFrame = null;
+        if (prepFn) prepFn();
+      }
+      return;
+    }
+    let lateYielded = false;
     const releasePrep = () => {
       drawerEl._sdPrepRAF1 = 0;
       drawerEl._sdPrepRAF2 = 0;
       if (!drawerEl.classList?.contains("is-sheet-prep")) return;
       const latePrep = drawerEl._onPrepFrame;
       drawerEl._onPrepFrame = null;
-      if (latePrep) latePrep();
+      if (latePrep) {
+        latePrep();
+        // A fast local transcript landed between rAF #1 and rAF #2: give WebKit/Blink
+        // one clean offscreen paint with the newly mounted content before starting slide.
+        if (!lateYielded && typeof requestAnimationFrame === "function") {
+          lateYielded = true;
+          drawerEl._sdPrepRAF2 = requestAnimationFrame(releasePrep);
+          return;
+        }
+      }
       drawerEl._slideSettleAt = performance.now() + durMs + 30;
       drawerEl.classList.remove("is-sheet-prep");
       if (scrimEl) scrimEl.classList?.remove("is-scrim-prep");
@@ -41411,8 +41524,9 @@
     clearTimeout(el._sdAnimTimer);
     el._sdAnimTimer = 0;
     clearMobileSheetOpen(el);
+    clearOverlaySheetClose(el);
     clearMobileSheetSwap(el);
-    el.classList.remove("is-closing", "is-entering", "is-switching", "is-dragging");
+    el.classList.remove("is-closing", "is-sheet-closing", "is-entering", "is-switching", "is-dragging");
     el.style?.removeProperty?.("--drawer-close-w");
     el.style.transform = "";
     el.style.opacity = "";
@@ -41471,10 +41585,13 @@
       sidePaneOverlay = "";
       syncNotebookVisibility({ immediate: true });
     }
+    const closingSideOverlay = !desktopMode && sideOverlayOpen && isOverlaySidebarViewport();
+    if (closingSideOverlay) setSideOverlayOpen(false);
     clearTimeout(paneTimer);
     paneTimer = 0;
     if (pane) pane._sdHideTimer = 0;
-    resetDrawerMotion(pane);
+    const wasClosingOverlay = !desktopMode && !hadFile && !!pane && !pane.hidden;
+    resetDrawerMotion(pane, { keepWillChange: wasClosingOverlay });
     const baseW = unifiedDrawerW();
     if (desktopMode) {
       setFileW(baseW);
@@ -41491,18 +41608,20 @@
     pane.setAttribute("aria-hidden", "false");
     if (fileScrim) {
       clearMobileSheetOpen(fileScrim);
-      fileScrim.classList.remove("is-dragging");
+      fileScrim.classList.remove("is-dragging", "is-scrim-closing");
       fileScrim.style.opacity = "";
       if (desktopMode) {
         fileScrim.hidden = true;
       } else {
-        if (mobileSwap) holdScrimImmediate(fileScrim);
+        if (mobileSwap || closingSideOverlay) holdScrimImmediate(fileScrim);
         fileScrim.hidden = false;
       }
     }
     if (!desktopMode && !hadFile) {
       if (wasHidden && !mobileSwap && !opts.immediate) {
-        playMobileSheetOpen(pane, fileScrim);
+        playMobileSheetOpen(pane, closingSideOverlay ? null : fileScrim);
+      } else if (!wasHidden && !mobileSwap && !opts.immediate) {
+        playMobileSheetOpen(pane, closingSideOverlay ? null : fileScrim, { resume: true });
       } else {
         promoteSheetWillChange(pane, "transform", 340);
         if (fileScrim) promoteSheetWillChange(fileScrim, "opacity", 340);
@@ -41579,16 +41698,19 @@
       pane.classList.add("is-closing");
     } else if (overlayCloseAnim) {
       resetDrawerMotion(pane, { keepWillChange: true });
-      promoteSheetWillChange(pane, "transform", 320);
+      pane.classList.add("is-sheet-closing");
+      promoteSheetWillChange(pane, "transform", 0);
     } else {
       resetDrawerMotion(pane);
     }
     if (fileScrim) {
       clearMobileSheetOpen(fileScrim);
-      fileScrim.classList.remove("is-dragging");
+      fileScrim.classList.remove("is-dragging", "is-scrim-closing");
       fileScrim.style.opacity = "";
-      if (overlayCloseAnim) promoteSheetWillChange(fileScrim, "opacity", 320);
-      else clearSheetWillChange(fileScrim);
+      if (overlayCloseAnim) {
+        fileScrim.classList.add("is-scrim-closing");
+        promoteSheetWillChange(fileScrim, "opacity", 0);
+      } else clearSheetWillChange(fileScrim);
       if (desktopMode) fileScrim.hidden = true;
     }
     appEl?.classList?.remove("has-file");
@@ -41613,7 +41735,7 @@
         if (pane.style) pane.style.width = "";
       }
       if (fileScrim) {
-        fileScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
+        fileScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-closing", "is-scrim-hold");
         clearSheetWillChange(fileScrim);
         fileScrim.style.opacity = "";
         fileScrim.hidden = true;
@@ -41634,9 +41756,10 @@
         ? computeCollieShiftPx(280) : 0;
       glided = runDesktopDrawerGlide({ kind: "close", drawerEl: pane, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
       if (!glided) { paneTimer = setTimeout(hideNow, 170); if (pane) pane._sdHideTimer = paneTimer; }
+    } else if (overlayCloseAnim) {
+      paneTimer = playOverlaySheetClose(pane, fileScrim, hideNow);
     } else {
-      paneTimer = setTimeout(hideNow, innerWidth <= 760 ? 280 : 270);
-      if (pane) pane._sdHideTimer = paneTimer;
+      hideNow();
     }
     if (!desktopMode && !switching) {
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
@@ -41971,7 +42094,7 @@
           clearTimeout(dr._sdHideTimer);
           dr._sdHideTimer = 0;
         }
-        if (!dr.hidden || dr.classList?.contains("is-dragging") || dr.classList?.contains("is-sheet-opening") || dr.classList?.contains("is-sheet-prep") || dr.style?.transform) {
+        if (!dr.hidden || dr.classList?.contains("is-dragging") || dr.classList?.contains("is-sheet-opening") || dr.classList?.contains("is-sheet-prep") || dr.classList?.contains("is-sheet-closing") || dr.style?.transform) {
           resetDrawerMotion(dr);
           dr.hidden = true;
           if ("inert" in dr) dr.inert = true;
@@ -41981,14 +42104,14 @@
       if (!sc) continue;
       if (desktopMode) {
         if (!sc.hidden) sc.hidden = true;
-        sc.classList?.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
+        sc.classList?.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-closing", "is-scrim-hold");
         if (sc.style?.opacity) sc.style.opacity = "";
       } else if (open) {
         if (sc.hidden) sc.hidden = false;
       } else if (!dr || dr.hidden || forceHeal) {
         clearMobileSheetOpen(sc);
         clearSheetWillChange(sc);
-        sc.classList?.remove("is-dragging", "is-scrim-hold");
+        sc.classList?.remove("is-dragging", "is-scrim-closing", "is-scrim-hold");
         if (sc.style?.opacity) sc.style.opacity = "";
         if (!sc.hidden) sc.hidden = true;
       }
@@ -44560,10 +44683,13 @@
       sidePaneOverlay = "";
       syncNotebookVisibility({ immediate: true });
     }
+    const closingSideOverlay = !desktopMode && sideOverlayOpen && isOverlaySidebarViewport();
+    if (closingSideOverlay) setSideOverlayOpen(false);
     clearTimeout(tdHideTimer);
     tdHideTimer = 0;
     if (tdDrawer) tdDrawer._sdHideTimer = 0;
-    resetDrawerMotion(tdDrawer);
+    const wasClosingOverlay = !desktopMode && !hadThread && !!tdDrawer && !tdDrawer.hidden;
+    resetDrawerMotion(tdDrawer, { keepWillChange: wasClosingOverlay });
     const switched = activeThreadRoot !== realRoot;
     if (tdDraftRoot && tdDraftRoot !== realRoot) tdComposer?._clearFiles?.();
     tdDraftRoot = realRoot;
@@ -44591,18 +44717,20 @@
     if ("inert" in tdDrawer) tdDrawer.inert = false;
     if (tdScrim) {
       clearMobileSheetOpen(tdScrim);
-      tdScrim.classList.remove("is-dragging");
+      tdScrim.classList.remove("is-dragging", "is-scrim-closing");
       tdScrim.style.opacity = "";
       if (desktopMode) {
         tdScrim.hidden = true;
       } else {
-        if (mobileSwap) holdScrimImmediate(tdScrim);
+        if (mobileSwap || closingSideOverlay) holdScrimImmediate(tdScrim);
         tdScrim.hidden = false;
       }
     }
     if (!desktopMode && !hadThread && !opts.immediate) {
       if (wasHidden && !mobileSwap) {
-        playMobileSheetOpen(tdDrawer, tdScrim);
+        playMobileSheetOpen(tdDrawer, closingSideOverlay ? null : tdScrim);
+      } else if (!wasHidden && !mobileSwap) {
+        playMobileSheetOpen(tdDrawer, closingSideOverlay ? null : tdScrim, { resume: true });
       } else {
         promoteSheetWillChange(tdDrawer, "transform", 340);
         if (tdScrim) promoteSheetWillChange(tdScrim, "opacity", 340);
@@ -44741,16 +44869,19 @@
       tdDrawer.classList.add("is-closing");
     } else if (overlayCloseAnim) {
       resetDrawerMotion(tdDrawer, { keepWillChange: true });
-      promoteSheetWillChange(tdDrawer, "transform", 320);
+      tdDrawer.classList.add("is-sheet-closing");
+      promoteSheetWillChange(tdDrawer, "transform", 0);
     } else {
       resetDrawerMotion(tdDrawer);
     }
     if (tdScrim) {
       clearMobileSheetOpen(tdScrim);
-      tdScrim.classList.remove("is-dragging");
+      tdScrim.classList.remove("is-dragging", "is-scrim-closing");
       tdScrim.style.opacity = "";
-      if (overlayCloseAnim) promoteSheetWillChange(tdScrim, "opacity", 320);
-      else clearSheetWillChange(tdScrim);
+      if (overlayCloseAnim) {
+        tdScrim.classList.add("is-scrim-closing");
+        promoteSheetWillChange(tdScrim, "opacity", 0);
+      } else clearSheetWillChange(tdScrim);
       if (desktopMode) tdScrim.hidden = true;
     }
     appEl.classList.remove("has-thread");
@@ -44774,7 +44905,7 @@
       tdDrawer.hidden = true;
       if ("inert" in tdDrawer) tdDrawer.inert = true;
       if (tdScrim) {
-        tdScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
+        tdScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-closing", "is-scrim-hold");
         clearSheetWillChange(tdScrim);
         tdScrim.style.opacity = "";
         tdScrim.hidden = true;
@@ -44789,9 +44920,10 @@
         ? computeCollieShiftPx(280) : 0;
       glided = runDesktopDrawerGlide({ kind: "close", drawerEl: tdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
       if (!glided) { tdHideTimer = setTimeout(hideNow, 170); if (tdDrawer) tdDrawer._sdHideTimer = tdHideTimer; }
+    } else if (overlayCloseAnim) {
+      tdHideTimer = playOverlaySheetClose(tdDrawer, tdScrim, hideNow);
     } else {
-      tdHideTimer = setTimeout(hideNow, innerWidth <= 760 ? 280 : 270);
-      if (tdDrawer) tdDrawer._sdHideTimer = tdHideTimer;
+      hideNow();
     }
     if (!desktopMode && !switching) {
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
@@ -45733,8 +45865,9 @@
       wdThreadEl._revealOnEnd = null;
     }
     clearWdSkelVeil(wdThreadEl);
+    clearWdSwitchFade(wdThreadEl);
     wdThreadEl._awaitingLoad = false;
-    wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
+    wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load", "is-worker-swap");
     stopTlLiveTicker(wdThreadEl);
     clearTimeout(wdThreadEl._earlierLeaveTimer);
     wdThreadEl._earlierLeaveTimer = 0;
@@ -46488,12 +46621,24 @@
       }, delay);
     }
   }
+  function pinWdThreadBottomOnce(el) {
+    if (!el || el._trackedAtBottom === false || el._restore) return;
+    const sc = scroller(el);
+    if (!sc) return;
+    const sh = sc.scrollHeight;
+    const ch = sc.clientHeight;
+    if (ch > 0 && sh > ch && (sh - sc.scrollTop - ch) > 1) {
+      markProgrammaticScroll(120);
+      sc.scrollTop = sh;
+    }
+    el._trackedAtBottom = true;
+  }
   function armWdBottomPinWhenReady(alive) {
     if (!wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
     if (isWdSheetPrepping() && wdDrawer) {
       wdDrawer._onPrepFrame = () => {
         if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
-        armThreadBottomPin(wdThreadEl);
+        pinWdThreadBottomOnce(wdThreadEl);
       };
       scheduleAfterWdSlide(() => {
         if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
@@ -46510,7 +46655,7 @@
   }
   function mountWdThread(msgs, emptyMsg, opts = {}) {
     if (!wdThreadEl) return;
-    const { cacheKey = "", rawSig = "", isAlive = null, allowReveal = false } = opts;
+    const { cacheKey = "", rawSig = "", isAlive = null, allowReveal = false, switchFade = false } = opts;
     const mobile = !isDesktopDrawerViewport();
     const alive = () => !isAlive || isAlive();
     const paintNow = (tailOnlyPrepping) => {
@@ -46528,13 +46673,16 @@
         wdThreadEl._renderedCacheKey = cacheKey;
         wdThreadEl._rawMsgsSig = rawSig;
       }
+      if (!tailOnlyPrepping && switchFade && !allowReveal && !wdThreadEl.classList?.contains?.("is-content-reveal")) {
+        triggerWdSwitchFade(wdThreadEl);
+      }
       if (tailOnlyPrepping && wdDrawer) {
         wdDrawer._onPrepFrame = () => {
           if (!alive()) return;
           wdThreadEl._fillViewportTail?.();
           syncExpandedPrompts(wdThreadEl);
           if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) {
-            armThreadBottomPin(wdThreadEl);
+            pinWdThreadBottomOnce(wdThreadEl);
           }
         };
         scheduleAfterWdSlide(() => {
@@ -46613,6 +46761,7 @@
         ? `<div class="msg assistant">${md(rep)}</div>`
         : `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
       if (rep) hydrateRichContent(wdThreadEl);
+      if (preserve && !isWdSheetPrepping() && !isWdSlidePending()) triggerWdSwitchFade(wdThreadEl);
       if (!opts._afterHistRefresh && wdWorkerName && typeof loadHistory === "function") {
         loadHistory().then(() => {
           if (!alive()) return;
@@ -46655,7 +46804,7 @@
         const cachedRawSig = workerMsgsRawSig(cached, cachedEarlier, cachedPlan);
         bindHistoryMeta(cached, cachedEarlier, cachedPlan);
         if (isWdSheetPrepping() || !isWdSlidePending()) {
-          mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false });
+          mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false, switchFade: preserve && !isWdSheetPrepping() });
           wdThreadEl._fresh = true;
           const fetchedAt = wdHistoryFetchedAt.get(cacheKey) || 0;
           if (fetchedAt && (performance.now() - fetchedAt) < 3000) return;
@@ -46766,7 +46915,7 @@
           wdThreadEl._serverPlan = cachedPlan;
           const cachedRawSig = workerMsgsRawSig(cached, 0, cachedPlan);
           if (isWdSheetPrepping() || !isWdSlidePending()) {
-            mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false });
+            mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false, switchFade: preserve && !isWdSheetPrepping() });
             wdThreadEl._fresh = true;
           } else {
             wdThreadEl.innerHTML = SKELETON;
@@ -47084,11 +47233,19 @@
         ae.blur();
       }
     }
+    const closingSideOverlay = !desktopMode && sideOverlayOpen && isOverlaySidebarViewport();
+    if (closingSideOverlay) setSideOverlayOpen(false);
     clearTimeout(wdHideTimer);
     wdHideTimer = 0;
     if (wdDrawer) wdDrawer._sdHideTimer = 0;
-    if (!hadWorker) resetDrawerMotion(wdDrawer);
+    const wasClosingOverlay = !desktopMode && !hadWorker && !!wdDrawer && !wdDrawer.hidden;
+    if (!hadWorker) resetDrawerMotion(wdDrawer, { keepWillChange: wasClosingOverlay });
     if (switchedTarget) {
+      clearTimeout(wdDrawer._deferredDrawTimer);
+      wdDrawer._deferredDrawTimer = 0;
+      wdDrawer._onSlideSettled = null;
+      wdDrawer._onPrepFrame = null;
+      clearWdSwitchFade(wdThreadEl);
       disarmInterrupt("worker");
       disarmInterrupt("worker-more");
       closeWdMoreMenu();
@@ -47125,12 +47282,12 @@
     const handoffScrim = (wasAnyDrawer || closingNotesOverlay) && !desktopMode;
     if (wdScrim && !handoffScrim) {
       clearMobileSheetOpen(wdScrim);
-      wdScrim.classList.remove("is-dragging");
+      wdScrim.classList.remove("is-dragging", "is-scrim-closing");
       wdScrim.style.opacity = "";
       if (desktopMode) {
         wdScrim.hidden = true;
       } else {
-        if (mobileSwap) holdScrimImmediate(wdScrim);
+        if (mobileSwap || closingSideOverlay) holdScrimImmediate(wdScrim);
         wdScrim.hidden = false;
       }
     }
@@ -47144,8 +47301,11 @@
     if (wasHidden) wdDrawer.hidden = false;
     if ("inert" in wdDrawer) wdDrawer.inert = false;
     if (!desktopMode && !hadWorker) {
+      const openScrim = (handoffScrim || closingSideOverlay) ? null : wdScrim;
       if (wasHidden && !mobileSwap && !opts.immediate) {
-        playMobileSheetOpen(wdDrawer, handoffScrim ? null : wdScrim);
+        playMobileSheetOpen(wdDrawer, openScrim);
+      } else if (!wasHidden && !mobileSwap && !opts.immediate) {
+        playMobileSheetOpen(wdDrawer, openScrim, { resume: true });
       } else {
         promoteSheetWillChange(wdDrawer, "transform", 340);
         if (wdScrim) promoteSheetWillChange(wdScrim, "opacity", 340);
@@ -47253,8 +47413,9 @@
       wdThreadEl._tailCacheKey = "";
       wdThreadEl._tailRawSig = "";
       clearWdSkelVeil(wdThreadEl);
+      clearWdSwitchFade(wdThreadEl);
       wdThreadEl._awaitingLoad = false;
-      wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
+      wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load", "is-worker-swap");
     }
     if (wdLogEl) wdLogEl._lastText = "";
     wdSeq++;
@@ -47287,16 +47448,19 @@
       wdDrawer.classList.add("is-closing");
     } else if (overlayCloseAnim) {
       resetDrawerMotion(wdDrawer, { keepWillChange: true });
-      promoteSheetWillChange(wdDrawer, "transform", 320);
+      wdDrawer.classList.add("is-sheet-closing");
+      promoteSheetWillChange(wdDrawer, "transform", 0);
     } else {
       resetDrawerMotion(wdDrawer);
     }
     if (wdScrim) {
       clearMobileSheetOpen(wdScrim);
-      wdScrim.classList.remove("is-dragging");
+      wdScrim.classList.remove("is-dragging", "is-scrim-closing");
       wdScrim.style.opacity = "";
-      if (overlayCloseAnim) promoteSheetWillChange(wdScrim, "opacity", 320);
-      else clearSheetWillChange(wdScrim);
+      if (overlayCloseAnim) {
+        wdScrim.classList.add("is-scrim-closing");
+        promoteSheetWillChange(wdScrim, "opacity", 0);
+      } else clearSheetWillChange(wdScrim);
       if (desktopMode) wdScrim.hidden = true;
     }
     appEl.classList.remove("has-worker");
@@ -47326,7 +47490,7 @@
       wdDrawer.hidden = true;
       if ("inert" in wdDrawer) wdDrawer.inert = true;
       if (wdScrim) {
-        wdScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-hold");
+        wdScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-closing", "is-scrim-hold");
         clearSheetWillChange(wdScrim);
         wdScrim.style.opacity = "";
         wdScrim.hidden = true;
@@ -47341,9 +47505,10 @@
         ? computeCollieShiftPx(280) : 0;
       glided = runDesktopDrawerGlide({ kind: "close", drawerEl: wdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
       if (!glided) { wdHideTimer = setTimeout(hideNow, 170); if (wdDrawer) wdDrawer._sdHideTimer = wdHideTimer; }
+    } else if (overlayCloseAnim) {
+      wdHideTimer = playOverlaySheetClose(wdDrawer, wdScrim, hideNow);
     } else {
-      wdHideTimer = setTimeout(hideNow, innerWidth <= 760 ? 280 : 270);
-      if (wdDrawer) wdDrawer._sdHideTimer = wdHideTimer;
+      hideNow();
     }
     if (!desktopMode && !switching) {
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
@@ -47588,7 +47753,7 @@
       wdJumpBtn.hidden = wdLogEl.scrollHeight - wdLogEl.scrollTop - wdLogEl.clientHeight < 40;
     }, { passive: true });
     wdThreadEl?.addEventListener("scroll", () => {
-      if (!wdThreadEl || wdDrawer.hidden) return;
+      if (!wdThreadEl || wdDrawer.hidden || isWdSheetPrepping()) return;
       wdThreadEl._trackedAtBottom = (wdThreadEl.scrollHeight - wdThreadEl.scrollTop - wdThreadEl.clientHeight) < 80;
     }, { passive: true });
     let wdHoverPrefetchTimer = 0;
