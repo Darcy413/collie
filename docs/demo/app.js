@@ -27522,7 +27522,8 @@
     let m;
     while ((m = TERM_LINK_RE.exec(text)) !== null) {
       const trimmed = trimTermUrlTail(m[0]);
-      if (!trimmed || !parseSafeExternalUrl(trimmed)) continue;
+      const parsedUrl = trimmed ? parseSafeExternalUrl(trimmed) : null;
+      if (!parsedUrl || isNonUrlLocalHost(parsedUrl.hostname)) continue;
       const startIdx = m.index;
       const endIdx = startIdx + trimmed.length;
       const sx = startCol ? (startCol[startIdx] + 1) : (termDisplayWidth(text.slice(0, startIdx)) + 1);
@@ -31071,6 +31072,22 @@
   // A file path in a message: ~/… or /…, ending in a name with an extension.
   // It runs on escaped text, so it never meets a raw quote or tag.
   const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8})(?![\w\/])/g;
+  // Local system, daemon, socket, binary, key, and temp file extensions that
+  // frequently appear in shell commands (e.g. launchctl .../com.collie.node.plist)
+  // and must stay plain copyable text rather than clickable <a> links/chips.
+  const NON_LINK_LOCAL_EXT_RE = /\.(?:plist|service|socket|timer|target|mount|path|slice|scope|sock|pid|lock|lck|dylib|so|dll|exe|dmg|pkg|deb|rpm|app|bin|o|a|class|pyc|pyo|wasm|mobileconfig|provisionprofile|xcodeproj|xcworkspace|pbxproj|icns|ttf|otf|woff2?|eot|pem|key|crt|cer|der|p12|pfx|keystore|jks|sqlite|sqlite3|db|db-shm|db-wal|swp|swo|bak|tmp)$/i;
+  // Local file extensions that are NOT valid ICANN DNS TLDs; guards URL
+  // linkifiers from turning file-like hostnames (e.g. http://com.collie.node.plist)
+  // into external links while keeping valid TLDs (.pl, .dev, .io, .sh, .local, etc.).
+  const NON_URL_HOST_EXT_RE = /\.(?:plist|service|socket|timer|target|mount|slice|scope|sock|pid|lock|lck|dylib|dll|exe|dmg|pkg|deb|rpm|bin|pyc|pyo|wasm|mobileconfig|xcodeproj|xcworkspace|pbxproj|icns|ttf|otf|woff2?|eot|pem|crt|cer|der|p12|pfx|keystore|jks|sqlite|sqlite3|swp|swo|bak|tmp|jsonl|yaml|yml|toml|conf|cfg|ini|env|txt|pdf|docx?|xlsx?|pptx?|csv|tsv|xml|html?|css|scss|less|tsx|jsx|mjs|cjs|cpp|hpp|java|swift|kt|vue|svelte|diff|patch|log|png|jpe?g|gif|webp|svg|bmp|ico|mp4|webm|m4v|tar|gz|tgz|bz2|xz|7z|rar)$/i;
+  function isNonLinkLocalPath(rawPath) {
+    const p = String(rawPath || "").trim();
+    return !!p && NON_LINK_LOCAL_EXT_RE.test(p);
+  }
+  function isNonUrlLocalHost(hostname) {
+    const h = String(hostname || "").trim().replace(/\.+$/, "");
+    return !!h && NON_URL_HOST_EXT_RE.test(h);
+  }
 
   // ───────────────────────────── offline syntax highlighter
   // Pure local single-pass lexical scanner: zero external dependencies, O(N)
@@ -42085,6 +42102,12 @@
       } else break;
     }
     if (!/^https?:\/\/[^\/.\s]/.test(u)) return null;
+    try {
+      const parsed = new URL(u);
+      if (isNonUrlLocalHost(parsed.hostname)) return null;
+    } catch {
+      return null;
+    }
     const ent = parseGitEntityUrl(u);
     if (ent) {
       return {
@@ -42116,7 +42139,7 @@
     const lineRaw = lm[1] || lm[2];
     const lineSuffix = lm[0];
     const base = src.slice(0, -lineSuffix.length);
-    if (!base || base.startsWith("http:") || base.startsWith("https:")) return null;
+    if (!base || base.startsWith("http:") || base.startsWith("https:") || isNonLinkLocalPath(base)) return null;
     if (basePath) {
       if (!base.includes("/")) return null;
       if (!/^(?:~\/|\/|\.\.?\/)?(?:[\w.\-+@%~\u4e00-\u9fff]+\/)*[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(base)) {
@@ -42162,6 +42185,7 @@
       if (!/^(?:~\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)*|\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)+)[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(base)) {
         return "";
       }
+      if (isNonLinkLocalPath(base)) return "";
       const segs = (base.startsWith("~/") ? base.slice(2) : base.slice(1)).split("/");
       if (segs.some((seg) => !seg || seg === "." || /^\.{2,}$/.test(seg))) return "";
       return base;
@@ -42169,7 +42193,7 @@
     const parsed = parseLocalLinkTarget(raw, { allowRelative: true });
     if (!parsed) return "";
     const p = parsed.path;
-    if (!p.includes("/")) return "";
+    if (!p.includes("/") || isNonLinkLocalPath(p)) return "";
     if (p.startsWith("~/") || p.startsWith("/")) {
       if (!/^(?:~\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)*|\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)+)[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(p)) {
         return "";
@@ -42197,7 +42221,7 @@
       const u = new URL(raw);
       if (u.protocol !== "http:" && u.protocol !== "https:") return false;
       const h = u.hostname;
-      if (!h || h.startsWith(".") || h.endsWith(".")) return false;
+      if (!h || h.startsWith(".") || h.endsWith(".") || isNonUrlLocalHost(h)) return false;
       return h === "localhost" || h.includes(".") || h.startsWith("[") || Boolean(u.port);
     } catch {
       return false;
@@ -44738,8 +44762,9 @@
           const fref = parseFileLineRef(unesc(m), basePath);
           return fref ? keep(renderFileLinePill(fref)) : m;
         })
-        .replace(FILE_RE, (_, pre, p) => {
+        .replace(FILE_RE, (full, pre, p) => {
           const rawP = unesc(p);
+          if (isNonLinkLocalPath(rawP)) return full;
           return `${pre}${keep(renderInlineFilePathLink(rawP, p, false))}`;
         });
       if (basePath) {
@@ -46100,7 +46125,11 @@
         const fref = parseFileLineRef(unesc(m));
         return fref ? keep(renderFileLinePill(fref)) : m;
       })
-      .replace(FILE_RE, (_, pre, p) => `${pre}${keep(renderInlineFilePathLink(unesc(p), p, false))}`);
+      .replace(FILE_RE, (full, pre, p) => {
+        const rawP = unesc(p);
+        if (isNonLinkLocalPath(rawP)) return full;
+        return `${pre}${keep(renderInlineFilePathLink(rawP, p, false))}`;
+      });
     while (out.includes("\u0001")) out = out.replace(/\u0001(\d+)\u0001/g, (_, n) => stash[+n]);
     return out;
   };

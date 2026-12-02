@@ -90,6 +90,9 @@ type Worker struct {
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
 	Session string `json:"session,omitempty"`
+	// cwdFallbackNote holds an in-memory notice when spawn fell back to home (~)
+	// because the requested cwd did not exist and could not be created.
+	cwdFallbackNote string
 }
 
 const (
