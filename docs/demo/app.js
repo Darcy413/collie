@@ -4975,8 +4975,20 @@
   const consumeCollieProgrammaticScroll = (sc) => {
     if (!sc) return false;
     if (performance.now() < programmaticScrollUntil) {
-      if (collieProgScrollExpect && isMatchingCollieProgScroll(sc)) {
-        collieProgScrollExpect = null;
+      if (collieProgScrollExpect) {
+        if (isMatchingCollieProgScroll(sc)) {
+          collieProgScrollExpect = null;
+          return true;
+        }
+        const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
+        if (!activeJump && collieProgScrollExpect.atBottom && !isCollieNearBottom(sc)
+          && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX) {
+          // User scrolled significantly upward right after an instant bottom write
+          // (e.g. scrollbar drag or quick swipe within the 90ms guard window).
+          collieProgScrollExpect = null;
+          programmaticScrollUntil = 0;
+          return false;
+        }
       }
       return true;
     }
@@ -5227,6 +5239,69 @@
   }
   let syncCollieResizeBaseline = () => {};
   let reanchorCollieOnViewportChange = () => {};
+  let _inRenderSuper = false;
+  function preserveCollieChromeAnchor(mutateFn) {
+    if (_inRenderSuper) return mutateFn();
+    const sc = view === "collie" ? viewScroller("collie") : null;
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieInitialAnchor || activeJump) {
+      return mutateFn();
+    }
+    const snap = collieLayoutLock?.snap
+      || (collieStickBottom && isCollieNearBottom(sc)
+        ? { atBottom: true, scrollTop: sc.scrollTop }
+        : captureColliePos(sc, { pinScreen: true }));
+    const res = mutateFn();
+    if (snap) {
+      applyColliePos(sc, snap);
+      updateSuperJump(snap.atBottom ? { dist: 0 } : undefined);
+      syncCollieResizeBaseline();
+    }
+    return res;
+  }
+  function withCollieStreamScrollAnchor(targetEl, mutateFn, opts = {}) {
+    if (_inRenderSuper || opts.skipCollie) return mutateFn();
+    const box = $("#super-thread");
+    const inSuper = view === "collie" && box
+      && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
+    const sc = inSuper ? box.parentElement : null;
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding()) {
+      return mutateFn();
+    }
+    if (collieInitialAnchor) {
+      const r = mutateFn();
+      applyInitialAnchor();
+      return r;
+    }
+    if (activeJump) {
+      const r = mutateFn();
+      activeJump.scheduleRecheck?.();
+      return r;
+    }
+    if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
+      const r = mutateFn();
+      applyCollieAnchor(sc, activeCollieRestore);
+      return r;
+    }
+    const af = getActiveInlineFocus();
+    const nearBottom = isCollieNearBottom(sc);
+    const stick = !opts.skipStick && nearBottom && (collieStickBottom || performance.now() < collieForceBottomUntil)
+      && !isDesktopThreadSideBySide()
+      && !(af && !af.inDrawer)
+      && !(flashEntry.until > Date.now());
+    const anc = !stick ? captureCollieAnchor(sc) : null;
+    const r = mutateFn();
+    if (stick) {
+      markProgrammaticScroll(120);
+      sc.scrollTop = sc.scrollHeight;
+      noteCollieProgScrollPos(sc, true);
+      captureViewScroll("collie", null, navCur);
+      updateSuperJump({ dist: 0 });
+    } else if (anc) {
+      applyCollieAnchor(sc, anc);
+      updateSuperJump();
+    }
+    return r;
+  }
   function cancelCollieLayoutLock() {
     const lock = collieLayoutLock;
     if (!lock) return;
@@ -5804,7 +5879,7 @@
     if (!r) return false;
     return ["working", "starting", "dreaming", "blocked"].includes(r.status) || !!r.handover || !!r.dreaming;
   }
-  function renderRouterPendingBars() {
+  function renderRouterPendingBars(onBeforeCollieMutate) {
     const r = sup.router || {};
     const show = !!(r.alive && r.pending);
     if (!show) chpPendingModelName = "";
@@ -5828,23 +5903,45 @@
     const btnHtml = handoverActive
       ? `<button type="button" class="rp-btn" data-act="router-restart-apply" disabled aria-busy="true">${esc(tx("collie.handover", "正在交接记忆…"))}</button>`
       : `<button type="button" class="rp-btn" data-act="router-restart-apply">${esc(tx("collie.pendingRouterApply", "交接并重启生效"))}</button>`;
-    const html = show ? `<span class="dot ${dotCls}" aria-hidden="true"></span><span class="rp-text">${esc(text)}</span>${btnHtml}` : "";
-    for (const el of [$("#collie-pending-bar"), $("#settings-pending-bar")]) {
-      if (!el) continue;
-      el.hidden = !show;
-      el.classList?.toggle("is-handover", !!(show && handoverActive));
-      if (el._html !== html) { el._html = html; el.innerHTML = html; }
-    }
+    const html = show ? `<span class="dot ${dotCls}" aria-hidden="true"></span><span class="rp-text" title="${esc(text)}">${esc(text)}</span>${btnHtml}` : "";
+    const colBar = $("#collie-pending-bar");
+    const setBar = $("#settings-pending-bar");
     const peerReqBar = $("#peer-req-bar");
-    if (peerReqBar) {
-      const pin = Number(sup.peers_summary?.pending_incoming) || 0;
-      const pHtml = pin > 0
-        ? `<span class="dot blocked" aria-hidden="true"></span><span class="rp-text">${esc(tx("collie.peerReqBar", "收到 {n} 条狗友申请，通过后即可双向协作", { n: pin }))}</span><button type="button" class="rp-btn" data-peer-open="list">${esc(tx("common.review", "去审批"))}</button>`
-        : "";
-      peerReqBar.hidden = pin <= 0;
-      if (peerReqBar._html !== pHtml) { peerReqBar._html = pHtml; peerReqBar.innerHTML = pHtml; }
+    const pin = Number(sup.peers_summary?.pending_incoming) || 0;
+    const peerText = pin > 0 ? tx("collie.peerReqBar", "收到 {n} 条狗友申请，通过后即可双向协作", { n: pin }) : "";
+    const pHtml = pin > 0
+      ? `<span class="dot blocked" aria-hidden="true"></span><span class="rp-text" title="${esc(peerText)}">${esc(peerText)}</span><button type="button" class="rp-btn" data-peer-open="list">${esc(tx("common.review", "去审批"))}</button>`
+      : "";
+    const colBarChanged = !!(colBar && (colBar.hidden !== !show || colBar._html !== html));
+    const peerBarChanged = !!(peerReqBar && (peerReqBar.hidden !== (pin <= 0) || peerReqBar._html !== pHtml));
+    const collieChromeChanged = colBarChanged || peerBarChanged;
+    const applyCollieBars = () => {
+      if (colBar) {
+        colBar.hidden = !show;
+        colBar.classList?.toggle("is-handover", !!(show && handoverActive));
+        if (colBar._html !== html) { colBar._html = html; colBar.innerHTML = html; }
+      }
+      if (peerReqBar) {
+        peerReqBar.hidden = pin <= 0;
+        if (peerReqBar._html !== pHtml) { peerReqBar._html = pHtml; peerReqBar.innerHTML = pHtml; }
+      }
+    };
+    if (collieChromeChanged) {
+      if (typeof onBeforeCollieMutate === "function") {
+        onBeforeCollieMutate();
+        applyCollieBars();
+      } else {
+        preserveCollieChromeAnchor(applyCollieBars);
+        syncCollieTopHeight();
+      }
+    }
+    if (setBar) {
+      setBar.hidden = !show;
+      setBar.classList?.toggle("is-handover", !!(show && handoverActive));
+      if (setBar._html !== html) { setBar._html = html; setBar.innerHTML = html; }
     }
     if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+    return collieChromeChanged;
   }
   $("#peer-req-bar")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-peer-open]");
@@ -13328,11 +13425,13 @@
       const anims = el.getAnimations();
       const finishExit = () => {
         if (!el.hasAttribute?.("data-closing")) return;
-        if (el.parentNode === crew) crew.removeChild(el);
-        if (crew._crewNodes?.get(name) === el) crew._crewNodes.delete(name);
-        syncCrewCompact(crew);
-        crew._syncScrollFade?.();
-        syncCollieTopHeight();
+        preserveCollieChromeAnchor(() => {
+          if (el.parentNode === crew) crew.removeChild(el);
+          if (crew._crewNodes?.get(name) === el) crew._crewNodes.delete(name);
+          syncCrewCompact(crew);
+          crew._syncScrollFade?.();
+          syncCollieTopHeight();
+        });
       };
       if (!anims.length) {
         finishExit();
@@ -14502,7 +14601,7 @@
     }
     const jumping = !!activeJump || flashEntry.until > Date.now();
     const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJump && view === "collie";
-    const needLiveAnchor = !atBottom && !holdRestore && !jumping && !olderBusy && !shouldApplyUnreadAnchor && collieInitialAnchor?.mode !== "unread" && collieInitialAnchor?.mode !== "unread-auto";
+    const needLiveAnchor = !atBottom && !holdRestore && !jumping && !shouldApplyUnreadAnchor && collieInitialAnchor?.mode !== "unread" && collieInitialAnchor?.mode !== "unread-auto";
     let liveAnchor = null;
     let liveAnchorCaptured = false;
     const ensureLiveAnchor = () => {
@@ -14560,7 +14659,8 @@
     if (cx.title !== cxTitle) cx.title = cxTitle;
     renderRouterModel(r);
     renderCollieHead(r);
-    renderRouterPendingBars();
+    const topBarChanged = renderRouterPendingBars(ensureLiveAnchor);
+    if (topBarChanged) syncCollieTopHeight();
     const pauseLabel = sup.paused ? tx("collie.menuResume", "恢复投递") : tx("collie.menuPause", "暂停投递");
     $$('[data-act="pause"]').forEach((b) => setText(b, pauseLabel));
 
@@ -14661,11 +14761,13 @@
     }
 
     const progSeqBefore = programmaticScrollSeq;
+    const prevInRenderSuper = _inRenderSuper;
+    _inRenderSuper = true;
     try {
     if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
       renderPendingBar({ skipJump: true });
       syncActiveFileMarks(box, openFilePathNow);
-      if (!busyChanged && !crewChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
+      if (!busyChanged && !crewChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
         syncActiveThreadMarks(curThreadInfo, { skipMenu: true });
         if (activeThreadRoot) syncThreadDrawer();
         updateSuperJump();
@@ -15165,11 +15267,11 @@
           }
         }
         if (activeThreadRoot) syncThreadDrawer();
-        if (!domLayoutChanged && !busyChanged && !crewChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
+        if (!domLayoutChanged && !busyChanged && !crewChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
           updateSuperJump();
           return;
         }
-      } else if (!busyChanged && !crewChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
+      } else if (!busyChanged && !crewChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
         renderPendingBar({ skipJump: true });
         syncActiveFileMarks(box, openFilePathNow);
         syncActiveThreadMarks(curThreadInfo, { skipMenu: true });
@@ -15330,10 +15432,11 @@
       if (typeof requestAnimationFrame === "function") {
         if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
         superScrollRAF = requestAnimationFrame(() => {
+          superScrollRAF = 0;
           const sh = scroller.scrollHeight;
           const dist = sh - scroller.scrollTop - scroller.clientHeight;
           let finalDist = dist;
-          if (dist > 1 && (collieInitialAnchor?.mode === "bottom" || collieStickBottom || scroller.scrollTop === set)) {
+          if (dist > 1 && collieStickBottom && (collieInitialAnchor?.mode === "bottom" || performance.now() < collieForceBottomUntil || scroller.scrollTop === set)) {
             markProgrammaticScroll();
             scroller.scrollTop = sh;
             noteCollieProgScrollPos(scroller, true);
@@ -15354,12 +15457,17 @@
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
       if (activeJump?.phase === "settling") {
         activeJump.scheduleRecheck?.();
-      } else if (!jumping && !olderBusy && liveAnchor) {
-        applyCollieAnchor(scroller, { ...liveAnchor, scrollTop: prevScrollTop });
+      } else if (!jumping && liveAnchor) {
+        const anchorSnap = (crewChanged || topBarChanged)
+          ? { ...liveAnchor, pinScreen: true, scrollTop: prevScrollTop }
+          : { ...liveAnchor, scrollTop: prevScrollTop };
+        applyCollieAnchor(scroller, anchorSnap);
+        if (crewChanged || topBarChanged) syncCollieResizeBaseline();
       }
     }
     updateSuperJump();
     } finally {
+      _inRenderSuper = prevInRenderSuper;
       finishSuperTopics();
       if (programmaticScrollSeq !== progSeqBefore) {
         // Renew the default programmatic-scroll window after synchronous topic viewport
@@ -15394,26 +15502,42 @@
         const w = e.target.naturalWidth, h = e.target.naturalHeight;
         thumbDims.set(p, { w, h });
         invalidateMdCacheForImage(p);
-        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-          if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")
-            && !el.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)")) {
-            el.width = w;
-            el.height = h;
+        withCollieStreamScrollAnchor(box, () => {
+          for (const el of document.querySelectorAll(".thumb[data-img] img")) {
+            if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")
+              && !el.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)")) {
+              el.width = w;
+              el.height = h;
+            }
           }
-        }
+        });
       }
       const inFixedGrid = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)");
       if (collieInitialAnchor) applyInitialAnchor();
-      else if (!inFixedGrid) snapCollieStickBottom(sc);
+      else if (!inFixedGrid && sc && sc.clientHeight > 0) {
+        if (collieStickBottom || performance.now() < collieForceBottomUntil) {
+          snapCollieStickBottom(sc);
+        } else if (!collieScrolling && !activeJump && !collieLayoutLock && collieResizeAnchor) {
+          const ir = typeof e.target.getBoundingClientRect === "function" ? e.target.getBoundingClientRect() : null;
+          const sr = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect() : null;
+          if (ir && sr && ir.bottom <= sr.top + 4) {
+            applyCollieAnchor(sc, collieResizeAnchor);
+            updateSuperJump();
+          }
+        }
+      }
     }, true);
     box?.addEventListener("error", (e) => {
       if (e.target?.tagName === "IMG") {
         if (collieInitialAnchor) applyInitialAnchor();
-        else snapCollieStickBottom(sc);
+        else if (sc && sc.clientHeight > 0 && (collieStickBottom || performance.now() < collieForceBottomUntil)) {
+          snapCollieStickBottom(sc);
+        }
       }
     }, true);
     let collieResizeW = sc?.clientWidth || 0;
     let collieResizeH = sc?.clientHeight || 0;
+    let collieResizeTop = typeof sc?.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
     let collieResizeAnchor = null;
     let collieResizeGraceUntil = 0;
     let collieWidthResizeUntil = 0;
@@ -15447,6 +15571,7 @@
       if (collieResizeW === 0 && collieResizeH === 0) {
         collieResizeW = w;
         collieResizeH = h;
+        collieResizeTop = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
         if (!unreadAnchorApplied && view === "collie" && chatEntries().length > 0 && !activeThreadRoot && !activeJump) {
           renderSuper({ unreadAnchor: true });
           return;
@@ -15460,8 +15585,11 @@
       const now = performance.now();
       const inWidthSession = widthChanged || now < collieWidthResizeUntil;
       const heightGrew = !inWidthSession && h > collieResizeH;
+      const curTop = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : collieResizeTop;
+      const topShifted = Math.abs(curTop - collieResizeTop) > 0.5;
       collieResizeW = w;
       collieResizeH = h;
+      collieResizeTop = curTop;
       if (collieInitialAnchor || collieLayoutLock || activeJump || (activeCollieRestore && !activeCollieRestore.atBottom && now < activeCollieRestore.until)) return;
       if (widthChanged) {
         collieWidthResizeUntil = now + 280;
@@ -15493,8 +15621,8 @@
             noteCollieProgScrollPos(sc, true);
           }
           if (!$("#super-jump")?.hidden || dist > 1) updateSuperJump({ dist: dist > 1 ? 0 : dist });
-        } else if (inWidthSession && collieResizeAnchor) {
-          applyCollieAnchor(sc, collieResizeAnchor);
+        } else if ((inWidthSession || topShifted) && collieResizeAnchor) {
+          applyCollieAnchor(sc, topShifted ? { ...collieResizeAnchor, pinScreen: true } : collieResizeAnchor);
           updateSuperJump();
         } else {
           updateSuperJump();
@@ -15547,6 +15675,7 @@
       if (w > 0 && h > 0) {
         collieResizeW = w;
         collieResizeH = h;
+        if (typeof sc.getBoundingClientRect === "function") collieResizeTop = sc.getBoundingClientRect().top;
       }
       if (view === "collie" && h > 0) {
         if (isCollieNearBottom(sc) && collieStickBottom) {
@@ -15565,6 +15694,7 @@
     }
     sc?.addEventListener("wheel", (e) => {
       if (e.deltaY < 0) {
+        if (superScrollRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(superScrollRAF); superScrollRAF = 0; }
         collieForceBottomUntil = 0;
         collieStickBottom = false;
         collieResizeWasBottom = false;
@@ -15580,6 +15710,7 @@
     sc?.addEventListener("touchmove", (e) => {
       const y = e.touches?.[0]?.clientY || 0;
       if (touchStartY && y > touchStartY + 6) {
+        if (superScrollRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(superScrollRAF); superScrollRAF = 0; }
         collieForceBottomUntil = 0;
         collieStickBottom = false;
         collieResizeWasBottom = false;
@@ -42494,13 +42625,16 @@
     const gutter = scrollerGutterW(sc);
     const colW = currentColW();
     const lockSnap = canGlide && sc
-      ? (collieLayoutLock?.snap || captureColliePos(sc, !want ? { pinScreen: true } : null))
+      ? (collieLayoutLock?.snap || captureColliePos(sc, { pinScreen: true }))
       : null;
     // Compute pre/post notes shift mathematically from known sideW / SIDE_RAIL_W (zero offsetWidth reflow).
     const prevNotesShift = hasNotes ? computeCollieShiftPx(280, want ? sideW : SIDE_RAIL_W) : 0;
     const nextNotesShift = hasNotes ? computeCollieShiftPx(280, want ? SIDE_RAIL_W : sideW) : 0;
 
     if (!canGlide) {
+      const noGlideSnap = !opts.immediate && view === "collie" && sc && sc.clientHeight > 0
+        ? (collieLayoutLock?.snap || captureColliePos(sc, { pinScreen: true }))
+        : null;
       appEl.classList.toggle("side-collapsed", want);
       document.body?.classList?.toggle("side-collapsed", want);
       if (view === "collie") {
@@ -42508,6 +42642,10 @@
         if (want) {
           const crewEl = $("#crew");
           if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
+        }
+        if (noGlideSnap) {
+          applyColliePos(sc, noGlideSnap);
+          syncCollieResizeBaseline();
         }
       }
       if (pane && !pane.hidden && isDesktopDrawerViewport()) { setFileW(unifiedDrawerW()); syncFileWidenUI(); }
@@ -42667,6 +42805,7 @@
       _collieShiftCur = hasNotes ? nextNotesShift : 0;
       if (!planAExpand && view === "collie" && sc && lockSnap) {
         applyColliePos(sc, lockSnap);
+        syncCollieResizeBaseline();
       }
       // P0-B Stage 2 (deferred post-frame + idle, guarded by _sideGlideGen against rapid re-toggles).
       const runDeferredTail = () => {
@@ -42700,7 +42839,7 @@
       }
     };
     applyFrame(sideFrom, chatFrom, compFrom, 0);
-    if (planAExpand && sc && lockSnap) {
+    if ((planAExpand || stageCollieClose) && sc && lockSnap) {
       applyColliePos(sc, lockSnap);
     }
     let sync = true;
@@ -48315,23 +48454,22 @@
         if (freshHtml.includes("md-thumb")) mdCacheImgKeys.add(cacheKey);
         if (cands.size) mdCacheWorkerKeys.set(cacheKey, cands);
       }
-      const sc = view === "collie" ? $("#v-collie .scroller") : null;
-      const stickBottom = !!(sc && (sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 40));
       const docNodes = (typeof document !== "undefined" && typeof document.querySelectorAll === "function")
         ? document.querySelectorAll(".md-math-pending[data-tex]")
         : pending;
-      for (const el of [...docNodes]) {
-        if (el.isConnected === false) continue;
-        const tex = el.dataset?.tex || "";
-        if (!tex) continue;
-        const rendered = renderMath(tex, el.dataset?.display === "1", el.dataset?.inlineWrap === "1");
-        const parsed = parseSuperNode(rendered);
-        if (parsed && el.parentNode) {
-          if (typeof el.replaceWith === "function") el.replaceWith(parsed);
-          else el.parentNode.replaceChild(parsed, el);
+      withCollieStreamScrollAnchor($("#super-thread"), () => {
+        for (const el of [...docNodes]) {
+          if (el.isConnected === false) continue;
+          const tex = el.dataset?.tex || "";
+          if (!tex) continue;
+          const rendered = renderMath(tex, el.dataset?.display === "1", el.dataset?.inlineWrap === "1");
+          const parsed = parseSuperNode(rendered);
+          if (parsed && el.parentNode) {
+            if (typeof el.replaceWith === "function") el.replaceWith(parsed);
+            else el.parentNode.replaceChild(parsed, el);
+          }
         }
-      }
-      if (stickBottom && sc) sc.scrollTop = sc.scrollHeight;
+      });
       reconcileActiveThreadScrollPins();
     };
     const kNow = getK();
@@ -49905,47 +50043,51 @@
   function applySanitizedSvg(card, entry, hash, opts = {}) {
     const stage = card.querySelector?.(".rv-svg-stage");
     if (!stage || !entry?.node) return;
-    const imported = typeof document?.importNode === "function"
-      ? document.importNode(entry.node, true)
-      : entry.node.cloneNode(true);
-    applyResponsiveSvgSizing(imported, "svg");
-    if (typeof stage.replaceChildren === "function") stage.replaceChildren(imported);
-    else { stage.innerHTML = ""; stage.appendChild(imported); }
-    stage.classList.toggle("is-light-canvas", !!entry.lightCanvas);
-    card.dataset.rvRendered = `svg:${hash}`;
-    card.dataset.rvLightCanvas = entry.lightCanvas ? "1" : "0";
-    const animated = !!entry.animated;
-    if (animated) card.dataset.rvAnimated = "1";
-    else delete card.dataset.rvAnimated;
-    card.classList.remove("is-pending", "is-fallback");
-    card.classList.add("is-ready");
-    armRichDiagramReveal(card, stage, opts);
-    const animBtn = card.querySelector?.("[data-rv-anim-toggle]");
-    if (animBtn) animBtn.hidden = !animated;
-    const expandBtn = card.querySelector?.('[data-rv-expand="svg"]');
-    if (expandBtn) expandBtn.hidden = false;
-    const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
-    if (acts) acts.hidden = false;
-    const showSource = card.dataset.rvMode === "source";
-    stage.hidden = showSource;
-    const srcEl = card.querySelector?.(".rv-source");
-    if (srcEl) srcEl.hidden = !showSource;
-    if (animated) {
-      syncSvgAnimState(card);
-      observeAnimatedSvg(card);
-    }
-    bindRichStageScroll(card, stage);
+    withCollieStreamScrollAnchor(card, () => {
+      const imported = typeof document?.importNode === "function"
+        ? document.importNode(entry.node, true)
+        : entry.node.cloneNode(true);
+      applyResponsiveSvgSizing(imported, "svg");
+      if (typeof stage.replaceChildren === "function") stage.replaceChildren(imported);
+      else { stage.innerHTML = ""; stage.appendChild(imported); }
+      stage.classList.toggle("is-light-canvas", !!entry.lightCanvas);
+      card.dataset.rvRendered = `svg:${hash}`;
+      card.dataset.rvLightCanvas = entry.lightCanvas ? "1" : "0";
+      const animated = !!entry.animated;
+      if (animated) card.dataset.rvAnimated = "1";
+      else delete card.dataset.rvAnimated;
+      card.classList.remove("is-pending", "is-fallback");
+      card.classList.add("is-ready");
+      armRichDiagramReveal(card, stage, opts);
+      const animBtn = card.querySelector?.("[data-rv-anim-toggle]");
+      if (animBtn) animBtn.hidden = !animated;
+      const expandBtn = card.querySelector?.('[data-rv-expand="svg"]');
+      if (expandBtn) expandBtn.hidden = false;
+      const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
+      if (acts) acts.hidden = false;
+      const showSource = card.dataset.rvMode === "source";
+      stage.hidden = showSource;
+      const srcEl = card.querySelector?.(".rv-source");
+      if (srcEl) srcEl.hidden = !showSource;
+      if (animated) {
+        syncSvgAnimState(card);
+        observeAnimatedSvg(card);
+      }
+      bindRichStageScroll(card, stage);
+    });
   }
   function fallbackSvgCard(card) {
-    card.classList.remove("is-pending", "is-ready", "is-acts-open");
-    card.classList.add("is-fallback");
-    card.dataset.rvRendered = "fallback";
-    const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
-    if (acts) acts.hidden = true;
-    const stage = card.querySelector?.(".rv-svg-stage");
-    if (stage) stage.hidden = true;
-    const srcEl = card.querySelector?.(".rv-source");
-    if (srcEl) srcEl.hidden = false;
+    withCollieStreamScrollAnchor(card, () => {
+      card.classList.remove("is-pending", "is-ready", "is-acts-open");
+      card.classList.add("is-fallback");
+      card.dataset.rvRendered = "fallback";
+      const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
+      if (acts) acts.hidden = true;
+      const stage = card.querySelector?.(".rv-svg-stage");
+      if (stage) stage.hidden = true;
+      const srcEl = card.querySelector?.(".rv-source");
+      if (srcEl) srcEl.hidden = false;
+    });
   }
   function renderSvgCard(card) {
     if (!card || card.dataset?.rvKind !== "svg") return;
@@ -50194,47 +50336,62 @@
   function applyMermaidSvg(card, svg, themeKey, hash, layoutKey = mermaidLayoutKey(), opts = {}) {
     const stage = card.querySelector?.(".rv-mermaid-stage");
     if (!stage) return;
-    stage.innerHTML = svg;
-    const svgEl = stage.querySelector?.("svg");
-    if (svgEl) {
-      applyResponsiveSvgSizing(svgEl, "mermaid");
-      for (const rect of svgEl.querySelectorAll?.(".node rect, rect.actor, .cluster rect") || []) {
-        const w = parseFloat(rect.getAttribute?.("width") || "0");
-        const h = parseFloat(rect.getAttribute?.("height") || "0");
-        if ((!w || w >= 18) && (!h || h >= 18)) {
-          const r = rect.closest?.(".cluster") ? "10" : "8";
-          rect.setAttribute?.("rx", r);
-          rect.setAttribute?.("ry", r);
+    withCollieStreamScrollAnchor(card, () => {
+      stage.innerHTML = svg;
+      const svgEl = stage.querySelector?.("svg");
+      if (svgEl) {
+        applyResponsiveSvgSizing(svgEl, "mermaid");
+        for (const rect of svgEl.querySelectorAll?.(".node rect, rect.actor, .cluster rect") || []) {
+          const w = parseFloat(rect.getAttribute?.("width") || "0");
+          const h = parseFloat(rect.getAttribute?.("height") || "0");
+          if ((!w || w >= 18) && (!h || h >= 18)) {
+            const r = rect.closest?.(".cluster") ? "10" : "8";
+            rect.setAttribute?.("rx", r);
+            rect.setAttribute?.("ry", r);
+          }
         }
       }
-    }
-    stage.style.minHeight = "";
-    card.dataset.rvRendered = `${themeKey}:${layoutKey}:${hash}`;
-    card.dataset.rvTheme = themeKey;
-    card.dataset.rvLayout = layoutKey;
-    card.classList.remove("is-pending", "is-fallback");
-    card.classList.add("is-ready");
-    armRichDiagramReveal(card, stage, opts);
-    const expandBtn = card.querySelector?.('[data-rv-expand="mermaid"]');
-    if (expandBtn) expandBtn.hidden = false;
-    const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
-    if (acts) acts.hidden = false;
-    const showSource = card.dataset.rvMode === "source";
-    stage.hidden = showSource;
-    const srcEl = card.querySelector?.(".rv-source");
-    if (srcEl) srcEl.hidden = !showSource;
-    bindRichStageScroll(card, stage);
+      stage.style.minHeight = "";
+      card.dataset.rvRendered = `${themeKey}:${layoutKey}:${hash}`;
+      card.dataset.rvTheme = themeKey;
+      card.dataset.rvLayout = layoutKey;
+      card.classList.remove("is-pending", "is-fallback");
+      card.classList.add("is-ready");
+      armRichDiagramReveal(card, stage, opts);
+      const expandBtn = card.querySelector?.('[data-rv-expand="mermaid"]');
+      if (expandBtn) expandBtn.hidden = false;
+      const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
+      if (acts) acts.hidden = false;
+      const showSource = card.dataset.rvMode === "source";
+      stage.hidden = showSource;
+      const srcEl = card.querySelector?.(".rv-source");
+      if (srcEl) srcEl.hidden = !showSource;
+      if (!showSource) {
+        const hk = rvHeightKey(card);
+        const mh = Math.round(stage.offsetHeight || 0);
+        if (hk && mh > 40) {
+          if (rvHeightCache.size >= RV_HEIGHT_CACHE_MAX) {
+            const oldest = rvHeightCache.keys().next().value;
+            if (oldest !== undefined) rvHeightCache.delete(oldest);
+          }
+          rvHeightCache.set(hk, mh);
+        }
+      }
+      bindRichStageScroll(card, stage);
+    });
   }
   function fallbackMermaidCard(card) {
-    card.classList.remove("is-pending", "is-ready", "is-acts-open");
-    card.classList.add("is-fallback");
-    card.dataset.rvRendered = "fallback";
-    const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
-    if (acts) acts.hidden = true;
-    const stage = card.querySelector?.(".rv-mermaid-stage");
-    if (stage) { stage.hidden = true; stage.style.minHeight = ""; }
-    const srcEl = card.querySelector?.(".rv-source");
-    if (srcEl) srcEl.hidden = false;
+    withCollieStreamScrollAnchor(card, () => {
+      card.classList.remove("is-pending", "is-ready", "is-acts-open");
+      card.classList.add("is-fallback");
+      card.dataset.rvRendered = "fallback";
+      const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
+      if (acts) acts.hidden = true;
+      const stage = card.querySelector?.(".rv-mermaid-stage");
+      if (stage) { stage.hidden = true; stage.style.minHeight = ""; }
+      const srcEl = card.querySelector?.(".rv-source");
+      if (srcEl) srcEl.hidden = false;
+    });
   }
   function renderMermaidCard(card, opts = {}) {
     if (!card || card.dataset?.rvKind !== "mermaid") return;
@@ -50574,19 +50731,18 @@
   const _pendingHtmlCardHeights = new Map();
   function applyHtmlCardHeight(rec, clamped, opts = {}) {
     if (!rec?.iframe?.isConnected || !rec.stage) return;
-    const sc = !opts.skipStick && view === "collie" && rec.card?.closest?.("#super-thread") ? viewScroller("collie") : null;
-    const keepBottom = !!(sc && collieStickBottom && isCollieNearBottom(sc));
-    rec.lastH = clamped;
-    rec.stage.style.height = clamped + "px";
-    const hk = rvHeightKey(rec.card);
-    if (hk) {
-      if (rvHeightCache.size >= RV_HEIGHT_CACHE_MAX) {
-        const oldest = rvHeightCache.keys().next().value;
-        if (oldest !== undefined) rvHeightCache.delete(oldest);
+    withCollieStreamScrollAnchor(rec.card, () => {
+      rec.lastH = clamped;
+      rec.stage.style.height = clamped + "px";
+      const hk = rvHeightKey(rec.card);
+      if (hk) {
+        if (rvHeightCache.size >= RV_HEIGHT_CACHE_MAX) {
+          const oldest = rvHeightCache.keys().next().value;
+          if (oldest !== undefined) rvHeightCache.delete(oldest);
+        }
+        rvHeightCache.set(hk, clamped);
       }
-      rvHeightCache.set(hk, clamped);
-    }
-    if (keepBottom) snapCollieStickBottom(sc);
+    }, { skipStick: !!opts.skipStick });
   }
   function handleRichCardMessage(ev) {
     const data = ev?.data;
@@ -50774,6 +50930,10 @@
           card.dataset.rvWatched = "1";
           continue;
         }
+        const hk = rvHeightKey(card);
+        const prevH = hk ? rvHeightCache.get(hk) : 0;
+        const st = card.querySelector?.(".rv-mermaid-stage");
+        if (prevH && st && !st.style.minHeight) st.style.minHeight = prevH + "px";
       } else if (kind === "svg") {
         const cachedEntry = svgSanitizedCache.get(hash);
         if (cachedEntry && card.dataset.rvRendered !== `svg:${hash}`) {

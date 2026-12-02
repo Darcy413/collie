@@ -6692,6 +6692,8 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   box-shadow: none;
 }
 .router-pending-bar .rp-text { flex: 1; min-width: 0; color: var(--fg-2); overflow-wrap: break-word; }
+/* Keep #v-collie top pending/peer strips single-line so busy↔idle copy changes never resize .collie-top and jolt #super-thread. */
+#v-collie .router-pending-bar .rp-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .router-pending-bar .rp-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   min-block-size: 26px; padding: 0 11px; border-radius: 7px;
@@ -8326,8 +8328,11 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @media (prefers-reduced-motion: no-preference) {
   .working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
   .working-row.say.working { animation: none; }
-  .working-row.say[data-entering="1"],
-  .working-row.say.working[data-entering="1"] {
+  /* Animate inner avatar & label inside .working-row's bottom padding instead of translating
+     #super-working itself downward past .viewer.chatbg's scroll overflow box (which otherwise
+     inflates scrollHeight by +4px on Frame 0 and bounces every message downward frame-by-frame). */
+  .working-row.say[data-entering="1"] > .avatar,
+  .working-row.say[data-entering="1"] > .wk-t {
     animation: cm-wk-in 160ms var(--ease-out-expo) both;
   }
   .working-row.say.working .wk-t {
@@ -8345,6 +8350,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     -webkit-background-clip: text;
     background-clip: text;
     animation: cm-wk-shimmer 2100ms linear infinite;
+  }
+  .working-row.say.working[data-entering="1"] > .wk-t {
+    animation: cm-wk-in 160ms var(--ease-out-expo) both, cm-wk-shimmer 2100ms linear infinite;
   }
 }
 @media (prefers-reduced-motion: reduce) {
