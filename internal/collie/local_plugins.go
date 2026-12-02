@@ -241,6 +241,7 @@ type LocalPluginView struct {
 	License          string                  `json:"license,omitempty"`
 	Repository       string                  `json:"repository,omitempty"`
 	WebURL           string                  `json:"web_url,omitempty"`
+	WebProxyURL      string                  `json:"web_proxy_url,omitempty"`
 	Keywords         []string                `json:"keywords,omitempty"`
 	Requires         *LocalPluginRequires    `json:"requires,omitempty"`
 	Permissions      *LocalPluginPermissions `json:"permissions,omitempty"`
@@ -2138,19 +2139,8 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 		cmds = nil
 	}
 
-	webURL := ""
-	if it.permError == "" {
-		if probe.webURL != "" {
-			if clean, err := validatePluginWebURL(probe.webURL); err == nil {
-				webURL = clean
-			}
-		}
-		if webURL == "" && it.manifest.WebURL != "" {
-			if clean, err := validatePluginWebURL(it.manifest.WebURL); err == nil {
-				webURL = clean
-			}
-		}
-	}
+	webURL := m.effectiveWebURL(it, probe)
+	webProxyURL := pluginWebProxyURL(it.id, webURL)
 
 	return LocalPluginView{
 		SchemaVersion:    it.manifest.SchemaVersion,
@@ -2166,6 +2156,7 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 		License:          it.manifest.License,
 		Repository:       it.manifest.Repository,
 		WebURL:           webURL,
+		WebProxyURL:      webProxyURL,
 		Keywords:         slices.Clone(it.manifest.Keywords),
 		Requires:         it.manifest.Requires,
 		Permissions:      it.manifest.Permissions,
