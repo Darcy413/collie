@@ -16048,18 +16048,35 @@ img.av-bitmap { object-fit: cover; }
 
 /* Interim Commentary Node Text */
 .tl-note-text {
+  min-width: 0;
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--fg-2);
   overflow-wrap: anywhere;
 }
+.tl-note-text > :first-child { margin-top: 0; }
+.tl-note-text > :last-child { margin-bottom: 0; }
 .tl-note-text p { margin: 0 0 .45em; }
 .tl-note-text p:last-child { margin-bottom: 0; }
+.tl-note-text ul,
+.tl-note-text ol { margin: .35em 0 .45em; padding-left: 1.35em; }
+.tl-note-text strong { color: var(--fg); font-weight: 560; }
 .tl-note-text code {
   font: .86em var(--mono);
   background: var(--code-link-bg);
   padding: .06em .3em;
   border-radius: 4px;
+}
+.tl-note-text pre {
+  margin: .45em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 11.5px;
+}
+.tl-note-text table {
+  max-width: 100%;
+  display: block;
+  overflow-x: auto;
 }
 
 /* Layer 3: On-Demand CoT & Tool Inspection Panel */
@@ -16260,6 +16277,7 @@ img.av-bitmap { object-fit: cover; }
   }
 }
 @media (pointer: coarse) {
+  .tl-cap-head,
   .tl-done-sum,
   .tl-earlier-sum,
   .tl-step-sum {

@@ -32272,14 +32272,25 @@
         if (!cap || !st) return;
         const segKey = cap.dataset.capsule;
         if (!segKey) return;
+        const turnId = cap.closest?.(".turn[data-turn-id]")?.dataset?.turnId || "";
         const expanded = cap.classList.toggle("is-expanded");
         const headBtn = cap.querySelector?.(".tl-cap-head");
         if (headBtn) headBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+        const railShell = cap.querySelector?.(":scope > .tl-rail-shell") || cap.querySelector?.(".tl-rail-shell");
+        if (railShell) {
+          railShell.inert = !expanded;
+          if (expanded) railShell.removeAttribute?.("inert");
+          else railShell.setAttribute?.("inert", "");
+        }
         const isLive = cap.classList.contains("is-live");
+        const inActiveTurn = isLive || (!!turnId && st.activeTurnIds.has(turnId));
         if (expanded) {
           st.openTurnIds.add(segKey);
           st.closedTurnIds.delete(segKey);
-          if (isLive) st.pinnedTurnIds.add(segKey);
+          if (inActiveTurn) {
+            st.pinnedTurnIds.add(segKey);
+            if (turnId) st.pinnedTurnIds.add(turnId);
+          }
           const inner = cap.querySelector?.(".tl-rail-inner[data-lazy-turn]");
           const key = inner?.dataset?.lazyTurn;
           if (key && st.lazyTurns.has(key)) {
@@ -32288,11 +32299,20 @@
             delete inner.dataset.lazyTurn;
             const grouped = tlGroupConsecutiveSteps(lazySteps);
             inner.innerHTML = grouped.map((s) => renderTlStep(s, st)).join("");
+            if (inner.nodeType === 1) hydrateRichContent(inner);
           }
         } else {
           st.openTurnIds.delete(segKey);
           st.closedTurnIds.add(segKey);
           st.pinnedTurnIds.delete(segKey);
+          if (turnId) {
+            const prefix = turnId + ":";
+            let otherPinned = false;
+            for (const pk of st.pinnedTurnIds) {
+              if (pk !== turnId && pk.startsWith(prefix)) { otherPinned = true; break; }
+            }
+            if (!otherPinned) st.pinnedTurnIds.delete(turnId);
+          }
         }
         return;
       }
@@ -32481,6 +32501,49 @@
         turn.status = "active";
       } else {
         turn.status = "done";
+      }
+
+      // Once a turn is completed with a final reply (and no longer live-working),
+      // collapse all pre-reply thoughts, tool calls, and interim narrations into one
+      // unified chronological execution rail while leaving ask/compaction nodes untouched.
+      const hasFinalReply = turn.replies.length > 0;
+      const hasExplicitFinal = turn.replies.some((r) => r.msg?.phase === "final");
+      if (turn.status === "done" && hasFinalReply && (!isLast || !isLiveWorking || hasExplicitFinal)) {
+        let lastReplyIdx = -1;
+        for (let si = turn.segments.length - 1; si >= 0; si--) {
+          if (turn.segments[si].kind === "reply") { lastReplyIdx = si; break; }
+        }
+        if (lastReplyIdx > 0) {
+          const merged = [];
+          let buf = [];
+          let mergedStepSeq = 0;
+          const flushBuf = () => {
+            if (!buf.length) return;
+            const segKey = mergedStepSeq === 0 ? turn.id : `${turn.id}:seg${mergedStepSeq}`;
+            mergedStepSeq++;
+            merged.push({ kind: "steps", segKey, steps: buf, status: "done" });
+            buf = [];
+          };
+          for (let si = 0; si < turn.segments.length; si++) {
+            const seg = turn.segments[si];
+            if (si < lastReplyIdx && seg.kind === "steps") {
+              for (const stItem of seg.steps) buf.push(stItem);
+            } else if (si < lastReplyIdx && seg.kind === "interim") {
+              buf.push({ ...seg.item, asNote: true });
+            } else {
+              flushBuf();
+              if (seg.kind === "steps") {
+                const segKey = mergedStepSeq === 0 ? turn.id : `${turn.id}:seg${mergedStepSeq}`;
+                mergedStepSeq++;
+                merged.push({ ...seg, segKey });
+              } else {
+                merged.push(seg);
+              }
+            }
+          }
+          flushBuf();
+          turn.segments = merged;
+        }
       }
     }
 
@@ -32748,6 +32811,12 @@
         if (!keepRows.has(row)) row.remove();
       }
     }
+    const curRailShell = curCap.querySelector(":scope > .tl-rail-shell");
+    if (curRailShell) {
+      curRailShell.inert = !nextExpanded;
+      if (nextExpanded) curRailShell.removeAttribute?.("inert");
+      else curRailShell.setAttribute?.("inert", "");
+    }
     const curRail = curCap.querySelector(":scope > .tl-rail-shell .tl-rail-inner");
     const nextRail = nextCap.querySelector(":scope > .tl-rail-shell .tl-rail-inner");
     if (curRail && nextRail) patchTlRailInPlace(curRail, nextRail);
@@ -32810,7 +32879,7 @@
           const nextBody = nextChild.querySelector?.(".compact-sep-body");
           if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
           if (curOpen) curChild.open = true;
-        } else if (k.startsWith("rep:") && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
+        } else if ((k.startsWith("rep:") || k.startsWith("int:")) && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
           curChild.classList.toggle("is-interim", nextChild.classList.contains("is-interim"));
           if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
         } else if (curChild.className === nextChild.className) {
@@ -32911,6 +32980,7 @@
       if (activeWorkerKey) syncWdSummaryBar();
     }
     const liveCtx = resolveThreadLiveContext(el);
+    el._lastLiveWorking = !!liveCtx.isLiveWorking;
     const hasEarlier = earlierCursor(el) > 0;
     const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier });
     const hasProgress = hasTurnRealProgress(groups);
@@ -33773,21 +33843,29 @@
     return tx("tl.phaseWork", "正在推进");
   }
   function tlSemanticCounts(steps) {
-    let inspect = 0, edits = 0, cmds = 0, subagents = 0, thoughts = 0;
+    let inspect = 0, edits = 0, cmds = 0, subagents = 0, otherTools = 0, thoughts = 0, notes = 0;
     for (const s of steps) {
       if (s.kind === "thought") { thoughts++; continue; }
+      if (s.kind === "note") { notes++; continue; }
       if (s.kind !== "tool") continue;
       if (s.category === "read" || s.category === "search" || s.category === "web") inspect++;
       else if (s.category === "edit") edits++;
       else if (s.category === "command") cmds++;
       else if (s.category === "subagent") subagents++;
+      else otherTools++;
     }
     const parts = [];
     if (inspect > 0) parts.push(inspect === 1 ? tx("tl.countReadOne", "查阅 1 个文件") : tx("tl.countRead", "查阅 {n} 个文件", { n: inspect }));
     if (edits > 0) parts.push(edits === 1 ? tx("tl.countEditOne", "修改 1 处") : tx("tl.countEdit", "修改 {n} 处", { n: edits }));
     if (cmds > 0) parts.push(cmds === 1 ? tx("tl.countCmdOne", "运行 1 次命令") : tx("tl.countCmd", "运行 {n} 次命令", { n: cmds }));
-    if (subagents > 0) parts.push(tx("tl.countSubagent", "协同 {n} 个子任务", { n: subagents }));
-    if (!parts.length && thoughts > 0) return tx("tl.countThoughtFallback", "分析上下文");
+    if (subagents > 0) parts.push(subagents === 1 ? tx("tl.countSubagentOne", "协同 1 个子任务") : tx("tl.countSubagent", "协同 {n} 个子任务", { n: subagents }));
+    if (!parts.length && otherTools > 0) {
+      parts.push(otherTools === 1 ? tx("tl.countToolOne", "调用 1 次工具") : tx("tl.countTool", "调用 {n} 次工具", { n: otherTools }));
+    }
+    if (!parts.length) {
+      if (thoughts > 0) parts.push(tx("tl.countThoughtFallback", "分析上下文"));
+      if (notes > 0) parts.push(notes === 1 ? tx("tl.countNoteOne", "1 条过程说明") : tx("tl.countNote", "{n} 条过程说明", { n: notes }));
+    }
     const sep = curLang() === "en" ? ", " : "、";
     return parts.join(sep);
   }
@@ -33980,7 +34058,7 @@
       if (durStr && countsText) summaryText = tx("tl.doneSummaryWithDur", "已完成 · 思考 {dur} · {counts}", { dur: durStr, counts: countsText });
       else if (durStr) summaryText = tx("tl.doneSummaryDurOnly", "已完成 · 思考 {dur}", { dur: durStr });
       else if (countsText) summaryText = tx("tl.doneSummaryCountsOnly", "已完成 · {counts}", { counts: countsText });
-      else summaryText = `${tx("tl.donePrefix", "已完成")} · ${tx("tl.doneStepsOnly", "执行 {n} 步", { n: steps.length })}`;
+      else summaryText = `${tx("tl.donePrefix", "已完成")} · ${steps.length === 1 ? tx("tl.doneStepOne", "执行 1 步") : tx("tl.doneStepsOnly", "执行 {n} 步", { n: steps.length })}`;
 
       let railInnerHtml = "";
       let lazyAttr = "";
@@ -34001,7 +34079,7 @@
         + `<span class="tl-cap-right">${tlChevronSvg()}</span>`
         + `</button>`
         + `<div class="tl-ticker-shell" aria-hidden="true"><div class="tl-ticker-clip"><div class="tl-ticker-viewport"></div></div></div>`
-        + `<div class="tl-rail-shell"><div class="tl-rail-clip"><div class="tl-rail-inner tl-rail"${lazyAttr}>${railInnerHtml}</div></div></div>`
+        + `<div class="tl-rail-shell"${isOpen ? "" : " inert"}><div class="tl-rail-clip"><div class="tl-rail-inner tl-rail"${lazyAttr}>${railInnerHtml}</div></div></div>`
         + `</div>`;
     }
 
@@ -34069,7 +34147,7 @@
       + `<span class="tl-cap-right">${durHtml}${tlChevronSvg()}</span>`
       + `</button>`
       + `<div class="tl-ticker-shell"><div class="tl-ticker-clip"><div class="tl-ticker-viewport" data-toggle-capsule="${esc(segKey)}" title="${esc(tx("tl.expandRailTitle", "点击展开完整执行轨"))}">${tickerRows}</div></div></div>`
-      + `<div class="tl-rail-shell"><div class="tl-rail-clip"><div class="tl-rail-inner tl-rail">${railInnerHtml}</div></div></div>`
+      + `<div class="tl-rail-shell"${isExpanded ? "" : " inert"}><div class="tl-rail-clip"><div class="tl-rail-inner tl-rail">${railInnerHtml}</div></div></div>`
       + `</div>`;
   }
   function renderTurnAsk(m, msgs, idx, el) {
@@ -34120,6 +34198,7 @@
     let stepSeq = 0;
     let stepSegCount = 0;
     let askSeq = 0;
+    let interimSeq = 0;
     let replySeq = 0;
     let compactSeq = 0;
     let lastStepSegIdx = -1;
@@ -34168,7 +34247,8 @@
         );
       } else if (seg.kind === "interim" || seg.kind === "reply") {
         const isInterim = seg.kind === "interim";
-        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="rep:${replySeq++}">${md(seg.item.msg.text)}</div>`);
+        const segKey = isInterim ? `int:${interimSeq++}` : `rep:${replySeq++}`;
+        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="${segKey}">${md(seg.item.msg.text)}</div>`);
       }
     }
 
@@ -44027,7 +44107,7 @@
     wdThreadEl._keepEmptyEarlierSlot = false;
     wdThreadEl._animateEarlierPrepend = false;
     wdThreadEl._deferEarlierRowSync = false;
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
@@ -44556,7 +44636,7 @@
     if (wdSummaryTextEl.title !== (showTopSummary ? cleanSummary : "")) wdSummaryTextEl.title = showTopSummary ? cleanSummary : "";
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-summary", showTopSummary);
   }
-  function syncWorkerDrawerMeta() {
+  function syncWorkerDrawerMeta(opts = null) {
     if (!activeWorkerKey || !wdDrawer) return;
     const { supW, livePaneId, livePane, liveAgent, name, past } = resolveWorkerContext();
     if (livePaneId && livePaneId !== wdPaneId) wdPaneId = livePaneId;
@@ -44681,6 +44761,14 @@
     applyWdModeUI();
     syncWorkerComposerUI();
     syncQuotaContext();
+    if (!opts?.skipThreadRedraw && wdThreadEl && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function" && !isWdSlidePending()) {
+      const nextLiveWorking = !!resolveThreadLiveContext(wdThreadEl).isLiveWorking;
+      if (wdThreadEl._lastLiveWorking !== undefined && wdThreadEl._lastLiveWorking !== nextLiveWorking) {
+        const seq = wdSeq;
+        const sched = typeof queueMicrotask === "function" ? queueMicrotask : (fn) => Promise.resolve().then(fn);
+        sched(() => { if (activeWorkerKey && wdSeq === seq && !isWdSlidePending()) wdThreadEl._redraw?.(); });
+      }
+    }
   }
   function scheduleAfterWdSlide(fn) {
     clearTimeout(wdDrawer?._deferredDrawTimer);
@@ -45409,7 +45497,7 @@
     } else if (preStaged) {
       clearPreStagedDesktopDrawer(appEl, preStaged);
     }
-    syncWorkerDrawerMeta();
+    syncWorkerDrawerMeta({ skipThreadRedraw: true });
     syncWorkerSendBtn();
     if (innerWidth > 760) syncSideActive({ skipBadge: true });
     openWorkerDrawerStream({ preserve: hadWorker && switchedTarget });
@@ -52283,6 +52371,8 @@
       if (!el) return;
       el._html = "";
       el._sig = "";
+      el._dataSigAll = "";
+      el._turnDataSigs = null;
       el._prefsSig = "";
       el._memSig = "";
       el._timersSig = "";
@@ -52338,7 +52428,7 @@
     if (activeWorkerKey) {
       try {
         if (wdModelEl) wdModelEl._key = "";
-        syncWorkerDrawerMeta();
+        syncWorkerDrawerMeta({ skipThreadRedraw: true });
         if (wdThreadEl?._redraw) wdThreadEl._redraw();
       } catch {}
     }
