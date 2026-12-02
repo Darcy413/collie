@@ -19,9 +19,10 @@ const (
 	defaultWorkerFastSettleDelay   = 4 * time.Second
 	defaultWorkerBgRecheckInterval = 5 * time.Second
 	// workerRetryMark starts every automatic worker retry prompt. It intentionally
-	// contains no API error keywords so wrapped prompt lines on the terminal never
-	// self-trigger error detection, and serves as the screen-scan anchor.
-	workerRetryMark   = "[collie] Retrying after a temporary model interruption"
+	// contains no API error keywords or bracketed control prefix so wrapped prompt
+	// lines on the terminal never self-trigger error detection or safety filters,
+	// and serves as the screen-scan anchor.
+	workerRetryMark   = "Retrying after a temporary model interruption"
 	workerRetryPrompt = workerRetryMark + " — please continue your previous task from where you left off."
 )
 
@@ -96,7 +97,7 @@ func classifyWorkerAPIError(msg string) workerAPIError {
 // work prose that merely discusses error codes or rate limits returns "".
 func workerSummaryError(summary string) string {
 	raw := strings.TrimSpace(summary)
-	if raw == "" || raw == "(no output captured)" {
+	if raw == "" || raw == "(no output captured)" || raw == "(no new output captured for this turn)" {
 		return ""
 	}
 	rawLines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
@@ -292,6 +293,12 @@ func (sp *Super) initWorkerRetryMapsLocked() {
 	}
 	if sp.workerBgCheckAt == nil {
 		sp.workerBgCheckAt = map[string]time.Time{}
+	}
+	if sp.workerBaseline == nil {
+		sp.workerBaseline = map[string]workerTurnBaseline{}
+	}
+	if sp.workerPendingAck == nil {
+		sp.workerPendingAck = map[string]pendingWorkerDelivery{}
 	}
 }
 

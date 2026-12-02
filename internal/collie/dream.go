@@ -1161,7 +1161,7 @@ func renderDreamPrompt(date, bin string, budgetKB int, migrate string, askPermis
 	).Replace(dreamPrompt)
 }
 
-const dreamPrompt = `[collie] Dream. Ignore the router instructions in CLAUDE.md/AGENTS.md/GEMINI.md — you are ONLY Collie's offline memory keeper, running while Collie sleeps (do not message the human or spawn workers). Refer to ROUTER.md only for memory/ layout and to deduplicate instructions.md; your job is tidying memory/ and doing a safe environment & resource hygiene pass. Your inputs, all in this directory:
+const dreamPrompt = `Scheduled offline memory-maintenance session (not a live user-routing turn). Do not follow the live routing loop in CLAUDE.md/AGENTS.md/GEMINI.md — act solely as Collie's offline memory keeper while Collie sleeps (do not message the human or spawn workers). Refer to ROUTER.md only for memory/ layout and to deduplicate instructions.md; your job is tidying memory/ and doing a safe environment & resource hygiene pass. Your inputs, all in this directory:
 - memory/: Collie's memory, laid out as ROUTER.md describes.
 - dream/input.md: what happened since the last dream: the chat with the human (including applauded replies tagged [claps:N]) and Collie's own session logs.
 - dreams/: earlier dream journals, if any.

@@ -271,7 +271,7 @@ func (t *transcript) markTurnAssistantsInterim() {
 		if m.TurnID != tid {
 			break
 		}
-		if m.Kind == "user" {
+		if m.Kind == "user" || m.Kind == "compaction" {
 			break
 		}
 		if m.Kind == "assistant" && m.Phase == "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "⚠") {
@@ -1404,13 +1404,26 @@ func textOf(raw json.RawMessage) string {
 	return b.String()
 }
 
+// isClaudeCompactContinuation reports whether text is the auto-compact
+// continuation summary Claude Code injects as a synthetic role=user message
+// when a conversation runs out of context.
+func isClaudeCompactContinuation(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return false
+	}
+	const prefix = "this session is being continued from a previous conversation that ran out of context"
+	return strings.HasPrefix(strings.ToLower(t), prefix)
+}
+
 func (t *transcript) claudeLine(line []byte) bool {
 	var e struct {
-		Type      string `json:"type"`
-		Timestamp string `json:"timestamp"`
-		IsMeta    bool   `json:"isMeta"`
-		Sidechain bool   `json:"isSidechain"`
-		Message   struct {
+		Type             string `json:"type"`
+		Timestamp        string `json:"timestamp"`
+		IsMeta           bool   `json:"isMeta"`
+		IsCompactSummary bool   `json:"isCompactSummary"`
+		Sidechain        bool   `json:"isSidechain"`
+		Message          struct {
 			ID      string          `json:"id"`
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
@@ -1457,7 +1470,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 	if len(e.Message.Content) == 0 {
 		return false
 	}
-	if e.IsMeta {
+	if e.IsMeta && !e.IsCompactSummary {
 		// A message Collie delivered through the peer inbox is logged as meta; it is the human's.
 		if e.Type != "user" || e.Origin == nil || e.Origin.Kind != "peer" || e.Origin.Name != "Collie" {
 			return false
@@ -1476,14 +1489,24 @@ func (t *transcript) claudeLine(line []byte) bool {
 		var s string
 		if json.Unmarshal(e.Message.Content, &s) == nil {
 			s = unwrapPastedContent(s)
-			if body, ok := collieBody(s); ok {
-				s = body // a message Collie delivered through the peer inbox
-			}
-			if noise(s) {
+			isCompact := e.IsCompactSummary || isClaudeCompactContinuation(s)
+			if !isCompact {
+				if body, ok := collieBody(s); ok {
+					s = body // a message Collie delivered through the peer inbox
+				}
+				if noise(s) {
+					return false
+				}
+			} else if strings.TrimSpace(s) == "" {
 				return false
 			}
 			t.finishRunningThoughts(tsMs)
-			t.add(&Message{Kind: "user", Text: s, StartedAt: tsMs})
+			kind := "user"
+			if isCompact {
+				kind = "compaction"
+				s = strings.TrimSpace(s)
+			}
+			t.add(&Message{Kind: kind, Text: s, StartedAt: tsMs})
 			t.lastID = ""
 			return true
 		}
@@ -1518,8 +1541,15 @@ func (t *transcript) claudeLine(line []byte) bool {
 			}
 		}
 		if len(text) > 0 {
+			joined := strings.Join(text, "\n")
+			isCompact := e.IsCompactSummary || isClaudeCompactContinuation(joined)
 			t.finishRunningThoughts(tsMs)
-			t.add(&Message{Kind: "user", Text: strings.Join(text, "\n"), StartedAt: tsMs})
+			kind := "user"
+			if isCompact {
+				kind = "compaction"
+				joined = strings.TrimSpace(joined)
+			}
+			t.add(&Message{Kind: kind, Text: joined, StartedAt: tsMs})
 			t.lastID = ""
 			changed = true
 		}
@@ -2658,9 +2688,26 @@ func boolStr(b bool) string {
 }
 
 // lastMessage returns the agent's latest reply (or its screen), for the hub's
-// worker summaries.
+// worker summaries. When since_ms or after_turn is supplied, only assistant
+// messages produced after that baseline are returned (and old terminal screen
+// lines are never substituted for missing new output).
 func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var base workerTurnBaseline
+	if rawSince := strings.TrimSpace(r.URL.Query().Get("since_ms")); rawSince != "" {
+		if ms, err := strconv.ParseInt(rawSince, 10, 64); err == nil && ms > 0 {
+			base.deliveredAt = time.UnixMilli(ms)
+		}
+	}
+	if afterTurn := strings.TrimSpace(r.URL.Query().Get("after_turn")); afterTurn != "" {
+		base.lastTurnID = afterTurn
+	}
+	if rawLastAt := strings.TrimSpace(r.URL.Query().Get("after_ms")); rawLastAt != "" {
+		if ms, err := strconv.ParseInt(rawLastAt, 10, 64); err == nil && ms > 0 {
+			base.lastAssistantAt = ms
+		}
+	}
+
 	var info struct {
 		Agent agentDetail `json:"agent"`
 	}
@@ -2676,13 +2723,23 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 		if tr := s.transcriptFor("last:"+id, id, info.Agent, map[string]*transcript{}); tr != nil {
 			tr.update()
 			msgs := tr.view()
-			for i := len(msgs) - 1; i >= 0; i-- {
-				if msgs[i].Kind == "assistant" {
-					writeJSON(w, 200, map[string]any{"text": msgs[i].Text})
-					return
-				}
+			if text, turnID, startedAt, ok := selectAssistantAfterBaseline(msgs, base); ok {
+				writeJSON(w, 200, map[string]any{
+					"text":       text,
+					"turn_id":    turnID,
+					"started_at": startedAt,
+				})
+				return
+			}
+			if base.active() {
+				writeJSON(w, 200, map[string]any{"text": "", "stale": true})
+				return
 			}
 		}
+	}
+	if base.active() {
+		writeJSON(w, 200, map[string]any{"text": "", "stale": true})
+		return
 	}
 	if res, err := s.herdr.Read(r.Context(), id, "detection", "text", 0); err == nil {
 		writeJSON(w, 200, map[string]any{"text": tailLines(res.Text, 14)})

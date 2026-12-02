@@ -24,6 +24,8 @@ type Machine struct {
 	OS    string `json:"os,omitempty"`
 	// Version of collie it runs; "" for nodes from before v0.2.5.
 	Version string `json:"version,omitempty"`
+	// HerdrVersion is the node's installed herdr CLI version (e.g. "0.9.5").
+	HerdrVersion string `json:"herdr_version,omitempty"`
 	// Agents it has installed (herdr kinds); nil when not known.
 	Agents []string `json:"agents"`
 	// PluginAgents are installed standalone local plugin IDs (~/.collie/agents/*.json).
@@ -771,14 +773,25 @@ func streamDialer(open func() (net.Conn, error), kind string) func(ctx context.C
 	}
 }
 
-// Prompt submits text to an agent. herdr 0.8 refuses agent.prompt while it
-// still marks the agent launch_pending, which can stick for good; once herdr
-// reports the agent idle the terminal is ready, so paste into the pane and
-// press enter instead.
+// Prompt submits text to an agent via herdr's native agent.prompt RPC
+// (requires herdr 0.9+). It never force-pastes past agent_not_ready; it only
+// resolves name->pane on agent_not_found and surfaces working/blocked status
+// when launch is already settled so stale-working recovery can distinguish it.
 func (h *Herdr) Prompt(ctx context.Context, target, text string) error {
 	err := h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
 	var he *HerdrError
-	if err == nil || !errors.As(err, &he) || (he.Code != "agent_not_found" && he.Code != "agent_not_ready") {
+	if err == nil || !errors.As(err, &he) {
+		return err
+	}
+	if he.Code == "agent_not_found" && !strings.Contains(target, ":") {
+		if pane := h.paneOfName(ctx, target); pane != "" {
+			err = h.Call(ctx, "agent.prompt", map[string]any{"target": pane, "text": text}, nil)
+			if err == nil || !errors.As(err, &he) {
+				return err
+			}
+		}
+	}
+	if he.Code != "agent_not_ready" {
 		return err
 	}
 	pane := target
@@ -789,39 +802,48 @@ func (h *Herdr) Prompt(ctx context.Context, target, text string) error {
 	}
 	var info struct {
 		Agent struct {
-			Status string `json:"agent_status"`
+			Status        string `json:"agent_status"`
+			Ready         bool   `json:"interactive_ready"`
+			LaunchPending bool   `json:"launch_pending"`
 		} `json:"agent"`
 	}
 	if h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil {
 		return err
 	}
-	switch info.Agent.Status {
-	case "idle", "done":
-	case "working", "blocked":
+	if !info.Agent.LaunchPending && (info.Agent.Status == "working" || info.Agent.Status == "blocked") {
 		return &HerdrError{Code: "agent_blocked", Message: "agent is " + info.Agent.Status}
-	default:
-		return err // still starting: let the caller retry
 	}
-	// herdr 0.8 also says "idle" while a dialog (folder trust, a permission
-	// question) is up; pasting there would answer it. Look first.
-	if h.ScreenAsks(ctx, pane) {
-		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
-	}
-	return h.sendBracketedPrompt(ctx, pane, text)
+	return err
 }
 
 var promptPasteEnterDelay = 300 * time.Millisecond
+
+func promptPasteDelayForText(text string) time.Duration {
+	base := promptPasteEnterDelay
+	if base <= 0 {
+		return 0
+	}
+	n := len(text)
+	switch {
+	case n > 4000:
+		return base + (base*5)/3 // 300ms -> 800ms
+	case n > 1500:
+		return base + (base*5)/6 // 300ms -> 550ms
+	default:
+		return base
+	}
+}
 
 func (h *Herdr) sendBracketedPrompt(ctx context.Context, pane, text string) error {
 	// Bracketed paste keeps multi-line text in one message.
 	if e := h.Call(ctx, "pane.send_text", map[string]any{"pane_id": pane, "text": "\x1b[200~" + text + "\x1b[201~"}, nil); e != nil {
 		return e
 	}
-	if promptPasteEnterDelay > 0 {
+	if delay := promptPasteDelayForText(text); delay > 0 {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(promptPasteEnterDelay):
+		case <-time.After(delay):
 		}
 	}
 	return h.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"enter"}}, nil)

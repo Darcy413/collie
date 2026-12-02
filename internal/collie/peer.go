@@ -125,6 +125,7 @@ type PeersSummary struct {
 	Active          int  `json:"active"`
 	Online          int  `json:"online"`
 	Paused          int  `json:"paused"`
+	Revoked         int  `json:"revoked,omitempty"`
 	PendingIncoming int  `json:"pending_incoming,omitempty"`
 	PendingOutgoing int  `json:"pending_outgoing,omitempty"`
 	Enabled         bool `json:"enabled"`
@@ -297,6 +298,8 @@ type PeerPingResult struct {
 	LinkMode      string `json:"link_mode,omitempty"`
 	PullOnline    bool   `json:"pull_online,omitempty"`
 	OutboxPending int    `json:"outbox_pending,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Degraded      bool   `json:"degraded,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
 
@@ -1602,6 +1605,8 @@ func (pm *PeerManager) Summary() PeersSummary {
 			}
 		case "paused":
 			s.Paused++
+		case "revoked_by_peer":
+			s.Revoked++
 		case "pending_incoming":
 			s.PendingIncoming++
 		case "pending_outgoing":
@@ -2948,6 +2953,20 @@ func notifyRemoteRevoke(addrs []string, outTok, reason string) {
 	}
 }
 
+// ReloadAfterImport refreshes in-memory hub peer identity/card state and
+// reconciles pull pollers after peer pairing configuration is restored via
+// memory import.
+func (pm *PeerManager) ReloadAfterImport() {
+	if pm == nil {
+		return
+	}
+	pm.mu.Lock()
+	pm.initIdentity()
+	pm.mu.Unlock()
+	pm.reconcilePollers()
+	pm.notifyChanged()
+}
+
 func (pm *PeerManager) HandleRemoteRevoke(p *Peer, reason string) error {
 	if p == nil || pm == nil || pm.db == nil {
 		return nil
@@ -2969,7 +2988,9 @@ func (pm *PeerManager) HandleRemoteRevoke(p *Peer, reason string) error {
 	pm.reconcilePollers()
 	if pm.sp != nil {
 		msg := fmt.Sprintf("%s 已解除好狗友连接", p.Name)
-		if p.Status == "pending_outgoing" && (reason == "rejected" || reason == "blocked") {
+		if reason == "unauthorized" {
+			msg = fmt.Sprintf("%s 的好狗友令牌已失效，已自动降级为需重配", p.Name)
+		} else if p.Status == "pending_outgoing" && (reason == "rejected" || reason == "blocked") {
 			msg = fmt.Sprintf("%s 拒绝了你的好狗友申请", p.Name)
 		}
 		pm.sp.mu.Lock()
@@ -3120,7 +3141,17 @@ func (pm *PeerManager) PingPeer(ctx context.Context, id string) (PeerPingResult,
 			return PeerPingResult{OK: false, PeerID: p.ID, Addr: addr, LatencyMs: lat, Paused: true, LinkMode: linkMode, Error: msg}, http.StatusOK
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
-			return PeerPingResult{OK: false, PeerID: p.ID, Addr: addr, LatencyMs: lat, LinkMode: linkMode, Error: "对方已撤销令牌或解除好友"}, http.StatusOK
+			_ = pm.HandleRemoteRevoke(p, "unauthorized")
+			return PeerPingResult{
+				OK:        false,
+				PeerID:    p.ID,
+				Addr:      addr,
+				LatencyMs: lat,
+				LinkMode:  linkMode,
+				Status:    "revoked_by_peer",
+				Degraded:  true,
+				Error:     "令牌已失效（对方已撤销或解绑），已降级为需重配",
+			}, http.StatusOK
 		}
 		lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
@@ -3723,9 +3754,11 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 			}
 			return PeerSendResult{}, http.StatusForbidden, fmt.Errorf("%s 当前已暂停接收好友来信", p.Name)
 		case http.StatusUnauthorized:
-			// Map remote peer 401 to 502 so the local browser never mistakes a
-			// revoked peer link for local hub session expiration.
-			return PeerSendResult{}, http.StatusBadGateway, fmt.Errorf("%s 已撤销令牌或解除好友连接", p.Name)
+			// Degrade locally so expired links leave the active pool immediately,
+			// and map remote peer 401 to 502 so the local browser never mistakes
+			// a revoked peer link for local hub session expiration.
+			_ = pm.HandleRemoteRevoke(p, "unauthorized")
+			return PeerSendResult{}, http.StatusBadGateway, fmt.Errorf("%s 的令牌已失效（对方已撤销或解绑），已自动降级为需重配", p.Name)
 		case http.StatusTooManyRequests:
 			return PeerSendResult{}, http.StatusTooManyRequests, fmt.Errorf("%s 收件箱触发限流，请稍后再试", p.Name)
 		default:

@@ -965,6 +965,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		Current      bool     `json:"current"`
 		Home         string   `json:"home,omitempty"`
 		Version      string   `json:"version,omitempty"`
+		HerdrVersion string   `json:"herdr_version,omitempty"`
 		Agents       []string `json:"agents"`
 		PluginAgents []string `json:"plugin_agents,omitempty"`
 	}
@@ -978,7 +979,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 			// pairing id, so they render even while the node is offline.
 			v.Alias = s.herdr.MachineAlias(d.ID)
 			if m, ok := machines[d.ID]; ok {
-				v.Online, v.Home, v.Version, v.Agents, v.PluginAgents = m.Online, m.Home, m.Version, m.Agents, m.PluginAgents
+				v.Online, v.Home, v.Version, v.HerdrVersion, v.Agents, v.PluginAgents = m.Online, m.Home, m.Version, m.HerdrVersion, m.Agents, m.PluginAgents
 			}
 		}
 		v.Current = me != nil && me.ID == d.ID
@@ -989,13 +990,15 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"devices": out,
 		"hub": map[string]any{
-			"name":          local.Name,
-			"alias":         s.herdr.MachineAlias(""),
-			"home":          local.Home,
-			"herdr":         herdrErr == nil,
-			"version":       version,
-			"agents":        localAgents(local.Home, true),
-			"plugin_agents": localPluginAgentIDs(s.collieDataDir(), local.Home),
+			"name":              local.Name,
+			"alias":             s.herdr.MachineAlias(""),
+			"home":              local.Home,
+			"herdr":             herdrErr == nil,
+			"herdr_version":     localHerdrVersion(local.Home),
+			"min_herdr_version": minHerdrVersion,
+			"version":           version,
+			"agents":            localAgents(local.Home, true),
+			"plugin_agents":     localPluginAgentIDs(s.collieDataDir(), local.Home),
 		},
 		"addresses": s.addresses(r),
 		"latest":    latestVersion(true),
@@ -1056,7 +1059,8 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	m := &Machine{
 		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
 		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"),
-		Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), PluginAgents: parsePluginAgentsHeader(r.Header.Get("X-Collie-Agent-Plugins")),
+		HerdrVersion: parseHerdrVersion(r.Header.Get("X-Collie-Herdr-Version")),
+		Agents:       parseAgentsHeader(r.Header.Get("X-Collie-Agents")), PluginAgents: parsePluginAgentsHeader(r.Header.Get("X-Collie-Agent-Plugins")),
 		Online: true, Since: time.Now(),
 		relayUpdate: r.Header.Get("X-Collie-Relay-Update") == "1",
 		conn:        &herdrConn{dial: streamDialer(open, "herdr")},

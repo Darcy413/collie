@@ -868,9 +868,13 @@ var collieTranscriptMarkers = []string{
 	`You are worker "`,       // legacy role-override briefs still on disk
 	"[collie] 1 new event",   // Router single-event envelope
 	"new events (batched)",   // Router multi-event envelope ("[collie] N new events (batched)")
-	"[collie] Follow-up",     // Worker follow-up batch headers
+	"[collie] Follow-up",     // legacy Worker follow-up batch headers
+	"Follow-up (ref #t",      // clean Worker follow-up header
 	"[collie] Session start.",
+	"Scheduled offline memory-maintenance session", // Dream offline memory session
 }
+
+var collieFollowBatchRe = regexp.MustCompile(`(?m)^Follow-ups \(\d+\):\n\nRef #t\d+:`)
 
 var collieMarkCache = struct {
 	sync.Mutex
@@ -896,11 +900,15 @@ func collieTranscriptMarked(path string) bool {
 	}
 	headText, _ := io.ReadAll(io.LimitReader(f, 1<<20))
 	f.Close()
+	sHead := string(headText)
 	for _, marker := range collieTranscriptMarkers {
-		if strings.Contains(string(headText), marker) {
+		if strings.Contains(sHead, marker) {
 			marked = true
 			break
 		}
+	}
+	if !marked && collieFollowBatchRe.MatchString(sHead) {
+		marked = true
 	}
 	collieMarkCache.Lock()
 	if len(collieMarkCache.m) > 2000 {

@@ -1453,9 +1453,9 @@ never put them in ` + "`instructions.md`" + `); track delegated/waiting work in 
     still needs you to verify or push the next step (e.g. login, approval), do not use
     ` + "`--check`" + `: attach a short ` + "`--opt`" + ` button labeled "Done — check/continue"
     (「已办好，继续」); one tap clears the todo and wakes you to take over.
-- ` + "`{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--thread T] [--name N] [--label L] [--topic \"title\"] [--origin ID] \"task brief\"`" + ` — start a worker in the background. Defaults: {{WDEFAULTS}}.
-  - Always pass a concise ` + "`--label`" + ` in the human's language (keep ` + "`--name`" + ` ASCII; ` + "`send`" + `/` + "`stop`" + `/` + "`show`" + ` take ` + "`--name`" + `). Use ` + "`--machine`" + ` for code on another computer (` + "`~`" + ` home).
-  - Write a self-contained brief (goal, context, constraints, "done" criteria, output file) referencing ` + "`notes/`" + `; leave implementation details to the worker.
+- ` + "`{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--thread T] [--name N] [--label L] [--topic \"title\"] [--origin ID] \"task brief\"`" + ` — start a worker. Defaults: {{WDEFAULTS}}.
+  - Always pass a concise ` + "`--label`" + ` in the human's language (keep ` + "`--name`" + ` ASCII; ` + "`send`/`stop`/`show`" + ` take ` + "`--name`" + `). Use ` + "`--machine`" + ` for another computer (` + "`~`" + ` home).
+  - Write a self-contained brief (goal, context, constraints, "done", output file) referencing ` + "`notes/`" + `; leave implementation details to the worker, and never copy router channel tags (` + "`[群只读反馈…]`" + `/` + "`[狗友来信…]`" + `) into ` + "`spawn`/`send`" + `.
   - **Default model discipline**: Strictly respect the human's default agent/model/effort from settings ({{WKIND}}): omit ` + "`--kind`/`--model`/`--effort`" + ` by default. Only pass them when (1) the human explicitly specifies them in conversation or ` + "`memory/instructions.md`" + ` (or continuing their choice on the same job), or (2) the default agent/model is unavailable or actually failed on that computer. NEVER override or upgrade to another (especially higher-cost) model based on subjective quality preferences in ` + "`notes/agents.md`" + `.
 - ` + "`{{BIN}} send WORKER \"text\"`" + ` — steer a running worker immediately.
 - ` + "`{{BIN}} answer WORKER CHOICE`" + ` — answer a worker's BLOCKED dialog (choice number, label words, or ` + "`esc`" + `).

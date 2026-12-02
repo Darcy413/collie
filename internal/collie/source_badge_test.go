@@ -562,14 +562,14 @@ func TestEmitHumanSourceLabelInTriggerAndRouterDoc(t *testing.T) {
 	if !strings.Contains(prompt, " · from alice · via Chat · #ops-room · ") {
 		t.Fatalf("EmitHuman router prompt missing via label:\n%s", prompt)
 	}
-	ctxIdx := strings.Index(prompt, "[context]\n  Bob: Canary p99 spiked to 180ms.\n  Carol: Rollback build 41 completed.")
+	ctxIdx := strings.Index(prompt, "Quoted context:\n  Bob: Canary p99 spiked to 180ms.\n  Carol: Rollback build 41 completed.")
 	msgIdx := strings.Index(prompt, "Summarize the rollout status for the ops room.")
 	if ctxIdx < 0 || msgIdx < 0 || ctxIdx >= msgIdx {
-		t.Fatalf("EmitHuman router prompt must render [context] block before user message:\n%s", prompt)
+		t.Fatalf("EmitHuman router prompt must render Quoted context block before user message:\n%s", prompt)
 	}
 	shown, ok := sp.Show(lastTrig.ID)
-	if !ok || !strings.Contains(shown, "[context]\nBob: Canary p99 spiked to 180ms.\nCarol: Rollback build 41 completed.\n\nSummarize the rollout status for the ops room.") {
-		t.Fatalf("Show(%s) missing [context] block (ok=%v):\n%s", lastTrig.ID, ok, shown)
+	if !ok || !strings.Contains(shown, "Quoted context:\nBob: Canary p99 spiked to 180ms.\nCarol: Rollback build 41 completed.\n\nSummarize the rollout status for the ops room.") {
+		t.Fatalf("Show(%s) missing Quoted context block (ok=%v):\n%s", lastTrig.ID, ok, shown)
 	}
 }
 
@@ -671,7 +671,7 @@ func TestSourceContextAndNativeSchemeAPI(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("GET /api/super status=%d", code)
 	}
-	if strings.Contains(string(raw), "前文讨论") || strings.Contains(string(raw), "source_context") || strings.Contains(string(raw), "[context]") {
+	if strings.Contains(string(raw), "前文讨论") || strings.Contains(string(raw), "source_context") || strings.Contains(string(raw), "[context]") || strings.Contains(string(raw), "Quoted context:") {
 		t.Fatalf("source_context leaked into UI snapshot payload: %s", raw)
 	}
 	var snap superView
@@ -699,20 +699,20 @@ func TestSourceContextAndNativeSchemeAPI(t *testing.T) {
 		t.Fatalf("trigger missing source_context: %+v", trCtx)
 	}
 	promptCtx := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trCtx})
-	cPos := strings.Index(promptCtx, "[context]\n  Alice: ")
+	cPos := strings.Index(promptCtx, "Quoted context:\n  Alice: ")
 	mPos := strings.Index(promptCtx, "Bob: 等你拍板是否灰度。\n  \n  帮我回一下可以先灰度 10%")
 	if cPos < 0 || mPos < 0 || cPos >= mPos {
-		t.Fatalf("formatDeliverPrompt must place [context] before complete user message:\n%s", promptCtx)
+		t.Fatalf("formatDeliverPrompt must place Quoted context before complete user message:\n%s", promptCtx)
 	}
 	if strings.Contains(promptCtx, "[spilled;") {
 		t.Fatalf("short user message must NOT be spilled by long source_context:\n%s", promptCtx)
 	}
 	shownCtx, ok := sp.Show(sayCtx.Trigger)
-	if !ok || !strings.Contains(shownCtx, "[context]\n"+longContext+"\n\n帮我回一下可以先灰度 10%") {
-		t.Fatalf("Show(%s) missing [context] (ok=%v):\n%s", sayCtx.Trigger, ok, shownCtx)
+	if !ok || !strings.Contains(shownCtx, "Quoted context:\n"+longContext+"\n\n帮我回一下可以先灰度 10%") {
+		t.Fatalf("Show(%s) missing Quoted context (ok=%v):\n%s", sayCtx.Trigger, ok, shownCtx)
 	}
 
-	// Oversized user message (>700 runes) paired with source_context still preserves [context] and spills only the long user body.
+	// Oversized user message (>700 runes) paired with source_context still preserves Quoted context and spills only the long user body.
 	bigMsg := "正文开头：" + strings.Repeat("详细需求", 220) + "正文结尾"
 	code, raw = call("POST", "/api/super/say", map[string]any{
 		"text":           bigMsg,
@@ -729,22 +729,22 @@ func TestSourceContextAndNativeSchemeAPI(t *testing.T) {
 	trBig := sp.st.trigger(sayBig.Trigger)
 	sp.mu.Unlock()
 	promptBig := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trBig})
-	if !strings.Contains(promptBig, "[context]\n  Alice: background context line\n  \n  正文开头：") || !strings.Contains(promptBig, "[spilled; run `collie show "+sayBig.Trigger+"`]") {
+	if !strings.Contains(promptBig, "Quoted context:\n  Alice: background context line\n  \n  正文开头：") || !strings.Contains(promptBig, "[spilled; run `collie show "+sayBig.Trigger+"`]") {
 		t.Fatalf("oversized user message with context formatted unexpectedly:\n%s", promptBig)
 	}
 	shownBig, ok := sp.Show(sayBig.Trigger)
-	if !ok || !strings.Contains(shownBig, "[context]\nAlice: background context line\n\n"+bigMsg) {
+	if !ok || !strings.Contains(shownBig, "Quoted context:\nAlice: background context line\n\n"+bigMsg) {
 		t.Fatalf("Show(%s) missing full context+message (ok=%v)", sayBig.Trigger, ok)
 	}
 
-	// Backward compatibility: plain trigger has zero [context] block in prompt or Show.
+	// Backward compatibility: plain trigger has zero Quoted context block in prompt or Show.
 	promptPlain := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trPlain})
-	if strings.Contains(promptPlain, "[context]") {
-		t.Fatalf("plain trigger prompt unexpectedly contained [context]:\n%s", promptPlain)
+	if strings.Contains(promptPlain, "[context]") || strings.Contains(promptPlain, "Quoted context:") {
+		t.Fatalf("plain trigger prompt unexpectedly contained context label:\n%s", promptPlain)
 	}
 	shownPlain, ok := sp.Show(sayPlain.Trigger)
-	if !ok || strings.Contains(shownPlain, "[context]") {
-		t.Fatalf("plain trigger Show unexpectedly contained [context] (ok=%v):\n%s", ok, shownPlain)
+	if !ok || strings.Contains(shownPlain, "[context]") || strings.Contains(shownPlain, "Quoted context:") {
+		t.Fatalf("plain trigger Show unexpectedly contained context label (ok=%v):\n%s", ok, shownPlain)
 	}
 
 	// Persistence round-trip through SQLite preserves both Trigger.SourceContext and Entry native scheme URL.

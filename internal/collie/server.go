@@ -1204,15 +1204,26 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 	for poll := 0; ; poll++ {
 		var info struct {
 			Agent struct {
-				Agent  *string `json:"agent"`
-				Status string  `json:"agent_status"`
+				Agent         *string `json:"agent"`
+				Status        string  `json:"agent_status"`
+				Ready         bool    `json:"interactive_ready"`
+				LaunchPending bool    `json:"launch_pending"`
 			} `json:"agent"`
 		}
 		if callErr := s.herdr.Call(ctx, "agent.get", map[string]any{"target": paneID}, &info); callErr == nil &&
 			info.Agent.Agent != nil && *info.Agent.Agent != "" {
 			got := *info.Agent.Agent
 			if !expectDetect || got == detectKind || got == herdrKind {
-				return finish(info.Agent.Status == "blocked")
+				if info.Agent.Status == "blocked" {
+					return finish(true)
+				}
+				if got == "codex" || detectKind == "codex" {
+					if info.Agent.Ready || (info.Agent.Status == "idle" && !info.Agent.LaunchPending) {
+						return finish(false)
+					}
+				} else {
+					return finish(false)
+				}
 			}
 		}
 		if poll > 0 && poll%6 == 0 {
@@ -1603,4 +1614,4 @@ func (s *sseWriter) send(event string, data []byte) error {
 	return nil
 }
 
-func (s *sseWriter) comment() { fmt.Fprint(s.w, ": ping\n\n"); s.f.Flush() }
+func (s *sseWriter) comment() { fmt.Fprint(s.w, "event: ping\ndata: {}\n\n"); s.f.Flush() }

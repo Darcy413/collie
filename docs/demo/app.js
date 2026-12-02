@@ -1491,7 +1491,7 @@
     if (host.tagName === "DIALOG") trackOverlayDuringDialogAnim(host, positionDirPop);
     loadDirPop(input.value);
     if (narrow()) {
-      if (focusSheet) setTimeout(() => { dpSheetInput.focus(); dpSheetInput.setSelectionRange?.(dpSheetInput.value.length, dpSheetInput.value.length); }, 20);
+      if (focusSheet) setTimeout(() => { dpSheetInput.focus({ preventScroll: true }); dpSheetInput.setSelectionRange?.(dpSheetInput.value.length, dpSheetInput.value.length); }, 20);
       else input.blur?.();
     }
   }
@@ -2480,6 +2480,21 @@
     })();
     return resumeRevalidateInFlight;
   }
+  var lastSSEActivityAt = 0, lastFocusProbeAt = 0, sseWatchdogTimer = 0;
+  const SSE_ZOMBIE_MS = 35000;
+  const SSE_FOCUS_STALE_MS = 20000;
+  const SSE_FOCUS_THROTTLE_MS = 3000;
+  function ensureSSEWatchdog() {
+    if (sseWatchdogTimer) return;
+    sseWatchdogTimer = setInterval(() => {
+      if (document.hidden || !booted || cachePreAuth || isLoginVisible()) return;
+      if (!liveEv || liveEv.readyState === esClosedState() || (lastSSEActivityAt > 0 && Date.now() - lastSSEActivityAt > SSE_ZOMBIE_MS)) {
+        connect();
+        reconnectActiveAuxStreams(true);
+        silentRevalidateOnResume("watchdog");
+      }
+    }, 15000);
+  }
   function connect() {
     if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
     if (liveEv) {
@@ -2488,7 +2503,12 @@
     }
     const ev = new EventSource("/api/events");
     let lastSuperRaw = "", lastStateRaw = "";
+    const touchSSE = () => {
+      if (liveEv === ev) lastSSEActivityAt = Date.now();
+    };
+    ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
+      touchSSE();
       if (e.data === lastSuperRaw) return;
       lastSuperRaw = e.data;
       const prevSum = JSON.stringify(sup.integrations_summary || null);
@@ -2523,6 +2543,7 @@
       }
     });
     ev.addEventListener("state", (e) => {
+      touchSSE();
       if (e.data === lastStateRaw) return;
       lastStateRaw = e.data;
       localState = JSON.parse(e.data);
@@ -2534,10 +2555,12 @@
       scheduleLiveUpdates(LIVE_SIDE | LIVE_UPDATE_ENTRY | (view === "pane" ? LIVE_HEAD : 0) | (view === "collie" ? LIVE_SUPER : 0));
     });
     ev.addEventListener("quota", (e) => {
+      touchSSE();
       try { window.__collieQuota?.onEvent?.(JSON.parse(e.data)); } catch {}
     });
     ev.onopen = () => {
       liveEvRetryAttempt = 0;
+      lastSSEActivityAt = Date.now();
       setConnDotState(true);
     };
     ev.onerror = async () => {
@@ -2557,6 +2580,8 @@
       }
     };
     liveEv = ev;
+    lastSSEActivityAt = Date.now();
+    ensureSSEWatchdog();
   }
   document.addEventListener("visibilitychange", () => {
     syncAnimPowerState();
@@ -2589,11 +2614,12 @@
       scheduleSessionAutoRecover();
     }
     const evClosed = !liveEv || liveEv.readyState === esClosedState();
-    const evStale = hiddenMs >= RESUME_SSE_RECYCLE_MS || liveEv?.readyState !== esOpenState();
+    const quietMs = lastSSEActivityAt > 0 ? (Date.now() - lastSSEActivityAt) : 0;
+    const evStale = hiddenMs >= RESUME_SSE_RECYCLE_MS || quietMs >= SSE_FOCUS_STALE_MS || liveEv?.readyState !== esOpenState();
     if (evClosed || evStale) {
       connect();
     }
-    reconnectActiveAuxStreams(hiddenMs >= RESUME_SSE_RECYCLE_MS);
+    reconnectActiveAuxStreams(evClosed || evStale || hiddenMs >= RESUME_SSE_RECYCLE_MS);
     if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
       silentRevalidateOnResume("visible");
     }
@@ -2611,9 +2637,9 @@
       return;
     }
     if (booted && !cachePreAuth) {
-      if (!liveEv || liveEv.readyState !== esOpenState()) {
-        connect();
-      }
+      // Unconditionally recycle liveEv on bfcache restore: CriOS/WKWebView can
+      // report readyState === OPEN on a half-open dead TCP socket.
+      connect();
       reconnectActiveAuxStreams(true);
       silentRevalidateOnResume("pageshow");
     }
@@ -2630,11 +2656,23 @@
       return;
     }
     if (booted && !cachePreAuth) {
-      if (!liveEv || liveEv.readyState !== esOpenState()) {
-        connect();
-      }
+      // Unconditionally recycle liveEv on network transitions (Wi-Fi <-> cellular).
+      connect();
       reconnectActiveAuxStreams(true);
       silentRevalidateOnResume("online");
+    }
+  });
+  addEventListener("focus", () => {
+    if (document.hidden || !booted || cachePreAuth || isLoginVisible()) return;
+    const now = Date.now();
+    if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
+    lastFocusProbeAt = now;
+    const evDead = !liveEv || liveEv.readyState !== esOpenState();
+    const evQuiet = lastSSEActivityAt > 0 && (now - lastSSEActivityAt) > SSE_FOCUS_STALE_MS;
+    if (evDead || evQuiet) {
+      connect();
+      reconnectActiveAuxStreams(true);
+      silentRevalidateOnResume("focus");
     }
   });
   syncAnimPowerState();
@@ -4535,6 +4573,7 @@
   function route() {
     closePick();
     closeDirPick(false);
+    resetWideKeyboardInsetsOnRoute();
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
@@ -6157,9 +6196,12 @@
     const ico = `<svg class="src-badge-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><path d="M5.1 10.9a4.1 4.1 0 0 1 0-5.8M10.9 5.1a4.1 4.1 0 0 1 0 5.8"/></svg>`;
     if (safeHref) {
       const isNative = isNativeAppSourceUrl(safeHref);
+      const safariHandoff = typeof isIOSSafari === "function"
+        ? isIOSSafari()
+        : (isIOSWebKit() && !(typeof navigator !== "undefined" && /CriOS\/|FxiOS\/|EdgiOS\//i.test(String(navigator.userAgent || ""))));
       const linkAttrs = isNative
         ? `target="_self" rel="noreferrer" data-source-native="1"${e.source_handoff ? ` data-source-handoff="1"` : ""}`
-        : (e.source_handoff && isIOSWebKit()
+        : (e.source_handoff && safariHandoff
           ? `rel="noreferrer" data-source-handoff="1"`
           : `target="_blank" rel="noopener noreferrer"${e.source_handoff ? ` data-source-handoff="1"` : ""}`);
       return `<a class="${cls} is-link" href="${esc(safeHref)}" ${linkAttrs} title="${esc(tx("collie.sourceOpenTitle", "{label} — 打开原消息", { label }))}" aria-label="${esc(tx("collie.sourceOpenAria", "{label} · 打开原消息", { label }))}">${ico}<span class="src-badge-lbl">${esc(label)}</span>${srcExtIconHtml("src-badge-ext")}</a>`;
@@ -10878,15 +10920,27 @@
     const nextDotCls = `dot ${item.tone}`;
     if (dot.className !== nextDotCls) dot.className = nextDotCls;
     const ws = el.querySelector?.(".wstate");
+    const chev = el.querySelector?.(".ev-chev");
     if (item.wstate) {
       if (ws) {
         if (ws.textContent !== item.wstate) ws.textContent = item.wstate;
       } else {
         const wsEl = parseSuperNode(`<span class="wstate">${esc(item.wstate)}</span>`);
-        if (wsEl) el.appendChild(wsEl);
+        if (wsEl) {
+          if (chev && chev.parentNode === el) el.insertBefore(wsEl, chev);
+          else el.appendChild(wsEl);
+        }
       }
     } else if (ws && ws.parentNode === el) {
       el.removeChild(ws);
+    }
+    if (item.hasEvChev) {
+      if (!chev) {
+        const chevEl = parseSuperNode(`<span class="ev-chev" aria-hidden="true">›</span>`);
+        if (chevEl) el.appendChild(chevEl);
+      }
+    } else if (chev && chev.parentNode === el) {
+      el.removeChild(chev);
     }
     el._collieSig = item.sig;
     el._collieKey = item.key;
@@ -13026,17 +13080,26 @@
               : (!e.ref && (e.text?.includes("换了一个新会话") || (e.text?.includes("睡一会儿") && e.text?.includes("做梦"))) ? routerHist(e.at)?.id : "");
             const isPeerReq = typeof e.ref === "string" && e.ref.startsWith("peer-req:");
             const isPeerEv = isPeerRef(e.ref);
-            const past = !hid && !isPeerEv && e.ref && e.ref !== ROUTER ? workerHist(e.ref, e.at) : null;
-            const pane = !hid && !past && !isPeerEv && e.ref ? paneOf(e.ref) : null;
+            const isWorkerCandidate = !hid && !isPeerReq && !isPeerEv && !!e.ref && e.ref !== ROUTER && !String(e.ref).includes(":") && !String(e.ref).includes("/");
+            const isWorkerReportEv = isWorkerCandidate && (String(e.text || "").includes(" 回报：") || String(e.text || "").includes(" reported:"));
+            const past = isWorkerCandidate ? workerHist(e.ref, e.at) : null;
+            const pane = isWorkerCandidate && !past ? paneOf(e.ref) : null;
+            const fallbackPast = isWorkerCandidate && !past && !pane ? (getHistIndex().byName.get(e.ref)?.[0]?.h || null) : null;
+            const resolvedPast = past || fallbackPast;
+            const knownWorker = isWorkerCandidate ? (workerByNameMap.get(e.ref) || null) : null;
+            const canOpenWorker = !!(isWorkerCandidate && (pane || resolvedPast || knownWorker || isWorkerReportEv || e.tone === "spawn"));
             const hTitle = e.text?.includes("做梦") ? tx("collie.evDreamHist", "翻看做梦前的对话") : tx("collie.evHandoverHist", "翻看交接前的对话");
             const evHref = hid ? `#/h/${encodeURIComponent(hid)}`
-              : past ? `#/h/${encodeURIComponent(past.id)}`
-              : (!isPeerReq && pane) ? `#/p/${encodeURIComponent(pane)}` : "";
-            const evTitle = hid ? hTitle : past ? tx("collie.evFullRecord", "看它的完整记录") : isPeerReq ? tx("collie.evPeerReq", "点击打开狗友审批") : "";
+              : resolvedPast ? `#/h/${encodeURIComponent(resolvedPast.id)}`
+              : (!isPeerReq && pane) ? `#/p/${encodeURIComponent(pane)}`
+              : canOpenWorker ? `#/w/${encodeURIComponent(e.ref)}` : "";
+            const evTitle = hid ? hTitle
+              : (resolvedPast || canOpenWorker) ? tx("collie.evFullRecord", "看它的完整记录")
+              : isPeerReq ? tx("collie.evPeerReq", "点击打开狗友审批") : "";
             const evTagName = evHref ? "a" : isPeerReq ? "button" : "div";
             const tag = evTagName === "a" ? `a href="${evHref}"${evTitle ? ` title="${evTitle}"` : ""}`
               : evTagName === "button" ? `button type="button" title="${evTitle}"` : "div";
-            const w = e.tone === "spawn" ? (workerByNameMap.get(e.ref) || null) : null;
+            const w = e.tone === "spawn" ? knownWorker : null;
             const wSt = w ? workerStatus(w) : "";
             const busyW = w && workerBusy(w);
             const stuck = w && !w.ended && wSt === "blocked";
@@ -13106,10 +13169,11 @@
             } else {
               const tone = e.tone === "blocked" ? "blocked" : e.tone === "done" ? "done" : e.tone === "error" ? "error" : "unknown";
               const wstate = "";
-              const cls = `event${e.tone === "error" ? " error" : ""}${isPeerReq ? " is-peer-req" : ""}`;
+              const hasEvChev = evTagName === "a" && (canOpenWorker || isWorkerReportEv);
+              const cls = `event${e.tone === "error" ? " error" : ""}${isPeerReq ? " is-peer-req" : ""}${isWorkerReportEv ? " is-report" : ""}${hasEvChev ? " has-chev" : ""}`;
               const evDisplayText = locEv(e.text);
               const msgSig = `ev|${curLang()}|${e.id || ""}|${e.ref || ""}|${e.tone || ""}|${evTagName}|${whenStr}|${evDisplayText}`;
-              const sig = `${msgSig}|${evHref}|${evTitle}|${tone}|${wstate}`;
+              const sig = `${msgSig}|${evHref}|${evTitle}|${tone}|${wstate}|${hasEvChev ? 1 : 0}`;
               items.push({
                 key: eKey,
                 sig,
@@ -13121,10 +13185,11 @@
                 cls,
                 tone,
                 wstate,
+                hasEvChev,
                 render: () => {
                   const idAttr = e.id ? ` data-id="${esc(e.id)}"` : "";
                   const refAttr = e.ref ? ` data-ref="${esc(e.ref)}"` : "";
-                  return `<${tag} class="${cls}"${idAttr}${refAttr}><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span>${esc(evDisplayText)}</span>${wstate ? `<span class="wstate">${esc(wstate)}</span>` : ""}</${evTagName}>`;
+                  return `<${tag} class="${cls}"${idAttr}${refAttr}><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span class="ev-text">${esc(evDisplayText)}</span>${wstate ? `<span class="wstate">${esc(wstate)}</span>` : ""}${hasEvChev ? `<span class="ev-chev" aria-hidden="true">›</span>` : ""}</${evTagName}>`;
                 },
               });
             }
@@ -16016,33 +16081,38 @@
     const total = pr ? list.length : (sup.peers_summary?.total || 0);
     const active = pr ? list.filter((x) => x.status === "active").length : (sup.peers_summary?.active || 0);
     const paused = pr ? list.filter((x) => x.status === "paused").length : (sup.peers_summary?.paused || 0);
+    const revoked = pr ? list.filter((x) => x.status === "revoked_by_peer").length : (sup.peers_summary?.revoked || 0);
     const pendingIn = pr ? list.filter((x) => x.status === "pending_incoming").length : (sup.peers_summary?.pending_incoming || 0);
     const pendingOut = pr ? list.filter((x) => x.status === "pending_outgoing").length : (sup.peers_summary?.pending_outgoing || 0);
     if (pendingIn > 0) {
       return {
-        enabled, total, active, paused, pendingIn, pendingOut,
+        enabled, total, active, paused, revoked, pendingIn, pendingOut,
         state: "paused", stateLbl: tx("peer.sum.pendingState", "{n} 条待审批", { n: pendingIn }),
         hint: active > 0 ? tx("peer.sum.pendingHintWithActive", "{n} 位狗友直连 · 有新申请", { n: active }) : tx("peer.sum.pendingHint", "有狗友申请待你通过"),
         act: tx("common.reviewChev", "去审批 ›"),
       };
     }
     if (!enabled) {
-      return { enabled, total, active, paused, pendingIn, pendingOut, state: "disabled", stateLbl: tx("int.st.disabled", "已暂停"), hint: tx("peer.sum.pausedHint", "收件箱暂停接收"), act: tx("common.manage", "管理 ›") };
+      return { enabled, total, active, paused, revoked, pendingIn, pendingOut, state: "disabled", stateLbl: tx("int.st.disabled", "已暂停"), hint: tx("peer.sum.pausedHint", "收件箱暂停接收"), act: tx("common.manage", "管理 ›") };
     }
     if (total === 0) {
-      return { enabled, total, active, paused, pendingIn, pendingOut, state: "unconfigured", stateLbl: tx("peer.sum.unpairedState", "未配对"), hint: tx("peer.sum.unpairedHint", "分享名片链接或扫码加狗友"), act: tx("common.addChev", "去添加 ›") };
+      return { enabled, total, active, paused, revoked, pendingIn, pendingOut, state: "unconfigured", stateLbl: tx("peer.sum.unpairedState", "未配对"), hint: tx("peer.sum.unpairedHint", "分享名片链接或扫码加狗友"), act: tx("common.addChev", "去添加 ›") };
     }
     if (active === 0 && pendingOut > 0) {
-      return { enabled, total, active, paused, pendingIn, pendingOut, state: "connecting", stateLbl: tx("peer.sum.waitingState", "等待通过"), hint: tx("peer.sum.waitingHint", "{n} 条申请待对方通过", { n: pendingOut }), act: tx("common.viewChev", "查看 ›") };
+      return { enabled, total, active, paused, revoked, pendingIn, pendingOut, state: "connecting", stateLbl: tx("peer.sum.waitingState", "等待通过"), hint: tx("peer.sum.waitingHint", "{n} 条申请待对方通过", { n: pendingOut }), act: tx("common.viewChev", "查看 ›") };
     }
     if (active === 0) {
-      return { enabled, total, active, paused, pendingIn, pendingOut, state: "disabled", stateLbl: tx("int.st.disabled", "已暂停"), hint: tx("peer.sum.pausedPeersHint", "{n} 位狗友已暂停", { n: paused }), act: tx("common.manage", "管理 ›") };
+      if (paused === 0 && revoked > 0) {
+        return { enabled, total, active, paused, revoked, pendingIn, pendingOut, state: "paused", stateLbl: tx("peer.sum.revokedState", "需重配"), hint: tx("peer.sum.revokedHint", "{n} 位狗友令牌已失效，需重新配对", { n: revoked }), act: tx("common.manage", "管理 ›") };
+      }
+      return { enabled, total, active, paused, revoked, pendingIn, pendingOut, state: "disabled", stateLbl: tx("int.st.disabled", "已暂停"), hint: tx("peer.sum.pausedPeersHint", "{n} 位狗友已暂停", { n: paused }), act: tx("common.manage", "管理 ›") };
     }
     const extra = [];
     if (paused > 0) extra.push(tx("peer.sum.extraPaused", "{n} 位暂停", { n: paused }));
+    if (revoked > 0) extra.push(tx("peer.sum.extraRevoked", "{n} 位需重配", { n: revoked }));
     if (pendingOut > 0) extra.push(tx("peer.sum.extraOut", "{n} 条待通过", { n: pendingOut }));
     return {
-      enabled, total, active, paused, pendingIn, pendingOut, state: "connected", stateLbl: tx("int.st.connected", "已连通"),
+      enabled, total, active, paused, revoked, pendingIn, pendingOut, state: "connected", stateLbl: tx("int.st.connected", "已连通"),
       hint: extra.length ? tx("peer.sum.activeExtraHint", "{n} 位活跃 · {extra}", { n: active, extra: extra.join(" · ") }) : tx("peer.sum.activeHint", "{n} 位狗友直连", { n: active }),
       act: tx("common.manage", "管理 ›"),
     };
@@ -16088,10 +16158,11 @@
     return peers.map((p) => {
       const isIn = p.status === "pending_incoming";
       const isOut = p.status === "pending_outgoing";
+      const isRevoked = p.status === "revoked_by_peer";
       const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && peerInfo.enabled && !p.pull_online;
       const outboxPending = Number(p.outbox_pending) || 0;
-      const stDot = isIn ? "paused" : isOut ? "connecting" : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? "disabled" : "connected") : "disabled") : p.status === "paused" ? "paused" : "disabled";
-      const stLbl = isIn ? tx("peer.row.pendingIn", "待你审批") : isOut ? tx("peer.row.pendingOut", "等待对方通过") : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? tx("peer.row.offline", "离线") : tx("int.st.connected", "已连通")) : tx("peer.row.globalPaused", "总开关已暂停")) : p.status === "paused" ? tx("int.st.disabled", "已暂停") : tx("peer.row.revoked", "对方已解绑");
+      const stDot = isIn || isRevoked ? "paused" : isOut ? "connecting" : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? "disabled" : "connected") : "disabled") : p.status === "paused" ? "paused" : "disabled";
+      const stLbl = isIn ? tx("peer.row.pendingIn", "待你审批") : isOut ? tx("peer.row.pendingOut", "等待对方通过") : p.status === "active" ? (peerInfo.enabled ? (isPullOffline ? tx("peer.row.offline", "离线") : tx("int.st.connected", "已连通")) : tx("peer.row.globalPaused", "总开关已暂停")) : p.status === "paused" ? tx("int.st.disabled", "已暂停") : tx("peer.row.revoked", "已失效 · 需重配");
       return `<li class="peer-ov-row">
             <div class="peer-ov-main">
               <div class="peer-ov-name"><span class="sdot ${stDot}" aria-hidden="true"></span><span>${esc(p.name)}</span><span class="mono">@${esc(p.id)}</span></div>
@@ -16099,11 +16170,13 @@
                 <span class="peer-ov-mode">${esc(PEER_MODE_TEXT[p.mode] || p.mode)}</span>
                 <span>${esc(stLbl)}</span>
                 ${p.primary_addr ? `<span class="mono">${esc(p.primary_addr)}</span>` : ""}
-                ${!isIn && !isOut ? `<span>${esc(tx("peer.row.todayCount", "今日 {n} 条", { n: Number(p.today_count) || 0 }))}</span>` : ""}
-                ${!isIn && !isOut && outboxPending > 0 ? `<span>${esc(tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending }))}</span>` : ""}
+                ${!isIn && !isOut && !isRevoked ? `<span>${esc(tx("peer.row.todayCount", "今日 {n} 条", { n: Number(p.today_count) || 0 }))}</span>` : ""}
+                ${!isIn && !isOut && !isRevoked && outboxPending > 0 ? `<span>${esc(tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending }))}</span>` : ""}
               </div>
             </div>
-            <button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>
+            ${isRevoked
+              ? `<button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button>`
+              : `<button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>`}
           </li>`;
     }).join("");
   }
@@ -18794,6 +18867,56 @@
     }
   }
 
+  async function copyMyPeerInviteForRepair(peerName, btnEl, draft) {
+    const prevLabel = btnEl?.querySelector?.("span")?.textContent || btnEl?.textContent || "";
+    const setBtnLabel = (txt) => {
+      if (!btnEl?.isConnected) return;
+      const sp = btnEl.querySelector?.("span");
+      if (sp) setText(sp, txt);
+      else setText(btnEl, txt);
+    };
+    const data = draft?.data || peersPayload;
+    if (data?.name_auto === true) {
+      if (draft) {
+        if (typeof draft.switchTab === "function") draft.switchTab("card");
+        else openPeerModal("card", { focusName: true });
+      } else {
+        openPeerModal("card", { focusName: true });
+      }
+      toast(tx("peer.nameGuideToast", "先填个好认的名字吧，狗友更容易认出你"));
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      let inv = draft?.invite;
+      if (!inv?.invite_code) {
+        inv = await api("/api/super/peers/invite", { method: "POST", body: {} });
+        if (draft) draft.invite = inv;
+      }
+      if (!inv?.invite_code) {
+        toast(tx("peer.copyInviteFail", "复制失败，请打开名片页手动复制邀请码"), "attn");
+        return;
+      }
+      const share = peerShareText(inv, data?.hub_name || tx("peer.myCollie", "我的 Collie"));
+      const ok = await copyText(share);
+      if (!ok) {
+        toast(tx("peer.copyInviteFail", "复制失败，请展开下方高级详情手动复制邀请码"), "attn");
+        return;
+      }
+      toast(peerName
+        ? tx("peer.repairCopyOk", "已复制你的邀请链接，发给「{name}」即可重新配对", { name: peerName })
+        : tx("peer.copyInviteOk", "已复制邀请链接，发给狗友即可申请"));
+      setBtnLabel(tx("peer.copiedInviteBtn", "已复制链接"));
+      setTimeout(() => {
+        if (prevLabel) setBtnLabel(prevLabel);
+      }, 1800);
+    } catch (err) {
+      toast(err?.message || tx("common.copyFailed", "复制失败"), "attn");
+    } finally {
+      if (btnEl?.isConnected) btnEl.disabled = false;
+    }
+  }
+
   async function openPeerModal(initialTab = "auto", opts = {}) {
     if (!intModal) return;
     stopPeerModalResources();
@@ -19389,9 +19512,10 @@
             d.pingState[p.id] = res.ok
               ? { busy: false, ok: true, msg: okMsg }
               : { busy: false, ok: false, msg: res.error || tx("peer.pingFailed", "连接失败") };
-            if (res.ok || res.link_mode === "pull_server") {
+            if (res.ok || res.link_mode === "pull_server" || res.degraded || res.status === "revoked_by_peer") {
               const pr = await api("/api/super/peers").catch(() => null);
               if (pr && intModalDraft === d) { peersPayload = pr; d.data = pr; d._dataSig = peerDataSig(pr); }
+              if (view === "auto" && autoTab === "integrations") loadAuto();
             }
             if (intModalDraft === d) patchPeerHeaderAndList();
           } catch (err) {
@@ -19883,12 +20007,12 @@
       const globalOff = data.enabled === false;
       const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && !globalOff && !p.pull_online;
       const outboxPending = Number(p.outbox_pending) || 0;
-      const dotCls = isRevoked || (p.status === "active" && (globalOff || isPullOffline)) ? "muted" : isPaused ? "attn" : "ok";
+      const dotCls = isRevoked ? "attn" : (p.status === "active" && (globalOff || isPullOffline)) ? "muted" : isPaused ? "attn" : "ok";
       const pendingSuffix = !isRevoked && outboxPending > 0
         ? ` · ${tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending })}`
         : "";
       const statusText = (isRevoked
-        ? tx("peer.revokedStatus", "对方已解除 / 拒绝")
+        ? tx("peer.revokedStatus", "已失效 · 需重配")
           : isPaused
             ? tx("peer.pausedStatus", "已暂停接收")
             : globalOff
@@ -19916,11 +20040,14 @@
             </div>
           </div>
           <div class="pm-friend-controls">
-            ${!isRevoked ? `<button type="button" class="pm-pick is-quiet" aria-expanded="false" data-peer-mode-target="peer" data-peer-id="${esc(p.id)}" title="${esc(tx("peer.adjustModeTitle", "调整接待方式"))}" ${busy ? "disabled" : ""}>
+            ${isRevoked ? `<button type="button" class="btn sm pm-repair-btn" data-peer-copy-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" ${busy ? "disabled" : ""} title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">
+              <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</span>
+            </button>` : `<button type="button" class="pm-pick is-quiet" aria-expanded="false" data-peer-mode-target="peer" data-peer-id="${esc(p.id)}" title="${esc(tx("peer.adjustModeTitle", "调整接待方式"))}" ${busy ? "disabled" : ""}>
               <span class="pm-pick-txt pm-lbl-desktop">${esc(mInfo.short)}</span>
               <span class="pm-pick-txt pm-lbl-mobile">${esc(mInfo.label)}</span>
               <svg class="pm-pick-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-            </button>` : ""}
+            </button>`}
             <div class="pm-friend-ctrl-tail">
               ${!isRevoked ? `<button type="button" class="switch" role="switch" aria-checked="${!isPaused ? "true" : "false"}" aria-label="${esc((isPaused ? tx("peer.resumeRecv", "恢复接收") : tx("peer.pauseRecv", "暂停接收")) + " " + p.name)}" data-peer-pause="${esc(p.id)}" title="${esc(isPaused ? tx("peer.resumeRecvTitle", "点击恢复接收") : tx("peer.pauseRecvTitle", "点击暂停接收"))}" ${busy ? "disabled" : ""}></button>` : ""}
               <button type="button" class="icon-btn" aria-expanded="false" data-peer-more="${esc(p.id)}" aria-label="${esc(tx("peer.moreActsAria", "更多操作 {name}", { name: p.name }))}" title="${esc(tx("peer.moreActsTitle", "更多操作"))}" ${busy ? "disabled" : ""}>
@@ -21166,6 +21293,10 @@
         clearTimeout(d.pendingNoteBlurTimer);
         d.pendingNoteBlurTimer = setTimeout(() => { commitPendingNoteEdit(pid, true); }, 80);
       });
+    });
+
+    slot.querySelectorAll("[data-peer-copy-repair]").forEach((btn) => {
+      btn.addEventListener("click", () => copyMyPeerInviteForRepair(btn.dataset.peerName || "", btn, d));
     });
 
     slot.querySelectorAll("[data-peer-hide-addr]").forEach((btn) => {
@@ -23789,6 +23920,10 @@
       }
       return;
     }
+    if (t.dataset.peerOvRepair) {
+      copyMyPeerInviteForRepair(t.dataset.peerName || "", t, null);
+      return;
+    }
     if (t.dataset.peerOpen) {
       openPeerModal(t.dataset.peerOpen);
       return;
@@ -24242,10 +24377,13 @@
         await closeMemImportModal("ok");
         $("#auto-body")._memSig = "";
         const modeLbl = (data.mode || mode) === "replace" ? tx("mem.importModeReplace", "覆盖导入") : tx("mem.importModeMerge", "合并导入");
-      const n = Number(data.imported || 0);
-      const bak = data.backup ? tx("mem.importBackupSuffix", "（原记忆已备份为 {backup}）", { backup: data.backup }) : "";
-      toast(tx("mem.importSuccess", "已{mode} {n} 个记忆文件{backup}", { mode: modeLbl, n, backup: bak }));
-        if (view === "auto" && autoTab === "memory") loadAuto();
+        const n = Number(data.imported || 0);
+        const pn = Number(data.peers_imported || 0);
+        const peerSuffix = pn > 0 ? tx("mem.importPeersSuffix", "（含 {n} 位好狗友配对配置）", { n: pn }) : "";
+        const bak = data.backup ? tx("mem.importBackupSuffix", "（原记忆已备份为 {backup}）", { backup: data.backup }) : "";
+        toast(tx("mem.importSuccess", "已{mode} {n} 个记忆文件{backup}", { mode: modeLbl, n, backup: peerSuffix + bak }));
+        if (pn > 0) peersPayload = null;
+        if (view === "auto" && (autoTab === "memory" || autoTab === "integrations")) loadAuto();
       } catch (err) {
         setMemImportError(err.message || tx("mem.importNetErr", "网络异常，请稍后重试"));
       } finally {
@@ -24361,7 +24499,11 @@
   };
   async function loadHistory() {
     let nextHist;
-    try { nextHist = (await api("/api/history")).sessions || []; } catch { return; }
+    try {
+      const r = await api("/api/history");
+      if (!Array.isArray(r?.sessions)) return;
+      nextHist = r.sessions;
+    } catch { return; }
     nextHist = nextHist.concat(...await fromHubs("/api/history", "hist"));
     const sig = sessionListSig(nextHist);
     const now = Date.now();
@@ -26327,6 +26469,27 @@
   const agentsTag = (list) => !Array.isArray(list) ? ""
     : list.length ? `<span title="${esc(tx("dev.agentsInstalledTitle", "这台电脑上装了的 agent"))}">${list.map((k) => esc(AGENT_LABEL[k] || k)).join(" · ")}</span>`
       : `<span class="tag attn" title="${esc(tx("dev.noAgentsTitle", "找不到 claude、codex、agy、doubao、cursor-agent、pi、omp 命令：装一个，再重连这台电脑"))}">${esc(tx("dev.noAgentsTag", "没装 agent"))}</span>`;
+  const HERDR_MIN_VER = "0.9.0";
+  const HERDR_UPGRADE_CMD = "curl -fsSL https://herdr.dev/install.sh | sh";
+  const parseSemverParts = (v) => {
+    const m = String(v || "").trim().match(/^v?(\d+)\.(\d+)(?:\.(\d+))?/i);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null;
+  };
+  const isHerdrOld = (have, minVer = HERDR_MIN_VER) => {
+    const a = parseSemverParts(have);
+    const b = parseSemverParts(minVer || HERDR_MIN_VER);
+    if (!a || !b) return false;
+    for (let i = 0; i < 3; i++) {
+      if (a[i] !== b[i]) return a[i] < b[i];
+    }
+    return false;
+  };
+  const herdrVerTag = (have, minVer = HERDR_MIN_VER) => !have || !isHerdrOld(have, minVer) ? ""
+    : `<span class="tag attn" title="${esc(tx("dev.herdrOldTitle", "当前 herdr {have} 低于推荐基线 {min}+，请升级以避免 Codex 启动吞指令", { have, min: minVer }))}">herdr ${esc(have)} → ${esc(minVer)}+</span>`;
+  const herdrUpgradeRow = (have, minVer = HERDR_MIN_VER) => {
+    if (!have || !isHerdrOld(have, minVer)) return "";
+    return `<div class="update-cmd"><p class="pair-hint">${esc(tx("dev.herdrOldRow", "herdr {have} 偏旧（需 {min}+），在这台电脑上运行以升级：", { have, min: minVer }))}</p><div class="code"><span>${esc(HERDR_UPGRADE_CMD)}</span><button class="icon-btn" data-copy="${esc(HERDR_UPGRADE_CMD)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>`;
+  };
   const verTag = (have, latest, cmd) => !have ? "" : isOld(have, latest)
     ? `<span class="tag attn" title="${esc(tx("dev.updateCmdTitle", "更新：{cmd}", { cmd }))}">${esc(have)} → ${esc(latest)}</span>` : `<span>${esc(have)}</span>`;
   const updateRow = (have, latest, cmd, note, id, name) => {
@@ -26433,11 +26596,11 @@
       <div class="card"><div class="card-h">${esc(tx("dev.computersTitle", "电脑"))}</div><ul class="rows">
         <li class="row dev-row">
           <span class="dot ${r.hub.herdr ? "online" : "offline"}"></span>
-          <div><div class="meta">${devNameCellHTML("hub", "", r.hub.name, r.hub.alias)}<span class="tag">hub</span>${verTag(r.hub.version, r.latest, INSTALL + " hub")}${agentsTag(r.hub.agents)}${r.hub.herdr ? "" : `<span>${esc(tx("dev.hubNoHerdr", "没检测到 herdr，这台只当 hub 用"))}</span>`}</div><div class="text mono">${esc(tilde(r.hub.home))}</div>${updateRow(r.hub.version, r.latest, INSTALL + " hub", tx("dev.hubUpdateNote", "装 hub 时加过 --url 等参数的话照样带上"), "", hubDisplay)}</div>
+          <div><div class="meta">${devNameCellHTML("hub", "", r.hub.name, r.hub.alias)}<span class="tag">hub</span>${verTag(r.hub.version, r.latest, INSTALL + " hub")}${r.hub.herdr ? herdrVerTag(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}${agentsTag(r.hub.agents)}${r.hub.herdr ? "" : `<span>${esc(tx("dev.hubNoHerdr", "没检测到 herdr，这台只当 hub 用"))}</span>`}</div><div class="text mono">${esc(tilde(r.hub.home))}</div>${updateRow(r.hub.version, r.latest, INSTALL + " hub", tx("dev.hubUpdateNote", "装 hub 时加过 --url 等参数的话照样带上"), "", hubDisplay)}${r.hub.herdr ? herdrUpgradeRow(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}</div>
           <span class="right">${r.hub.herdr ? esc(tx("common.online", "在线")) : ""}</span></li>
         ${machines.map((d) => `<li class="row dev-row">
           <span class="dot ${d.online ? "online" : "offline"}"></span>
-          <div><div class="meta">${devNameCellHTML("machine", d.id, d.name, d.alias)}<span>${esc(d.os || "")}</span>${verTag(d.version, r.latest, INSTALL + " node")}${d.online ? agentsTag(d.agents) : ""}<span>${esc(d.online ? tx("common.online", "在线") : tx("dev.offlineLastSeen", "离线 · 上次 {time}", { time: when(d.last_seen) }))}</span></div><div class="text mono">${esc(d.home ? tilde(d.home) : "")}</div>${updateRow(d.version, r.latest, INSTALL + " node", "", d.id, dispName(d))}</div>
+          <div><div class="meta">${devNameCellHTML("machine", d.id, d.name, d.alias)}<span>${esc(d.os || "")}</span>${verTag(d.version, r.latest, INSTALL + " node")}${d.online ? herdrVerTag(d.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}${d.online ? agentsTag(d.agents) : ""}<span>${esc(d.online ? tx("common.online", "在线") : tx("dev.offlineLastSeen", "离线 · 上次 {time}", { time: when(d.last_seen) }))}</span></div><div class="text mono">${esc(d.home ? tilde(d.home) : "")}</div>${updateRow(d.version, r.latest, INSTALL + " node", "", d.id, dispName(d))}${d.online ? herdrUpgradeRow(d.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}</div>
           <button class="btn ghost small" data-del-dev="${esc(d.id)}" data-name="${esc(dispName(d))}">${esc(tx("common.remove", "移除"))}</button></li>`).join("")}
       </ul></div>
 
@@ -27667,7 +27830,7 @@
     stopTlLiveTicker(th);
     th.innerHTML = "";
     clearDetailLive();
-    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; showRaw = false;
+    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
@@ -28121,18 +28284,23 @@
 
   const WORKER_EVENT_WRAP_RE = /^\[collie\]\s+\d+\s+new\s+events?(?:\s*\([^)]*\))?\s*\n+/i;
   const WORKER_TRIGGER_HEAD_RE = /^#(t\d+)\s*·\s*([^\n]+)\n/;
-  // Light Worker follow-up batches (post fix-worker-brief-wrap): the wrap names
-  // follow-ups only and each section header carries just "#id · HH:MM".
+  // Light Worker follow-up batches: match both legacy "[collie] Follow-up …"
+  // headers already on disk and the bracket-free "Follow-up (ref #t123):" /
+  // "Follow-ups (N):" + "Ref #t123:" headers.
   const WORKER_FOLLOW_WRAP_RE = /^\[collie\]\s+(?:Follow-up for this task|\d+\s+follow-ups for this task\s*\([^)]*\))\s*\n+/i;
   const WORKER_FOLLOW_HEAD_RE = /^#(t\d+)\s*·\s*(\d{1,2}:\d{2})\s*\n/;
   const WORKER_FOLLOW_SECTION_RE = /\n*#(t\d+)\s*·\s*\d{1,2}:\d{2}\s*\n/g;
+  const WORKER_FOLLOW_WRAP_NEW_RE = /^Follow-up\s+\(ref\s+#(t\d+)\)\s*:\s*\n+/i;
+  const WORKER_FOLLOW_BATCH_NEW_RE = /^Follow-ups\s+\(\d+\)\s*:\s*\n+/i;
+  const WORKER_FOLLOW_REF_HEAD_RE = /^Ref\s+#(t\d+)\s*:\s*\n/i;
+  const WORKER_FOLLOW_REF_SEC_RE = /\n*Ref\s+#(t\d+)\s*:\s*\n/gi;
   const WORKER_BRIEF_HEAD_RE = /^You are worker "([^"]+)", managed by Collie \([^)]+\)\.\s*Your task:\s*\n*/i;
   const WORKER_BRIEF_FOOT_RE = /\n+How this works:\s*\n[\s\S]*Collie relays between you and the human[\s\S]*$/i;
   // Task-first briefs (post fix-worker-brief-wrap): the task body leads and the
   // stable "Local collaboration notes for worker … (thread …):" footer closes
   // the prompt. Stripping that footer leaves the clean task for the bubble.
-  // In a mixed batch the footer is followed by another "#id · time" section.
-  const WORKER_BRIEF_FOOT_NEW_RE = /\n+Local collaboration notes for worker\s+"([^"]+)"\s*\(thread\s+[^)]+\)\s*:\s*\n[\s\S]*?(?=\n*#t\d+\s*·\s*\d{1,2}:\d{2}\s*\n|$)/i;
+  // In a mixed batch the footer is followed by another "#id · time" or "Ref #id:" section.
+  const WORKER_BRIEF_FOOT_NEW_RE = /\n+Local collaboration notes for worker\s+"([^"]+)"\s*\(thread\s+[^)]+\)\s*:\s*\n[\s\S]*?(?=\n*(?:#t\d+\s*·\s*\d{1,2}:\d{2}|Ref\s+#t\d+:)\s*\n|$)/i;
   const WORKER_SPILLED_TAIL_RE = /(?:\s*(?:…|\.\.\.)\s*)?\[spilled;\s*run\s+`?(?:[^\s`]*\/)?collie\s+show\s+([a-z0-9_-]+)`?\]\s*$/i;
   const WORKER_MD_SIGNAL_RE = /(?:^|\n)\s*(?:#{1,4}\s|[-*+]\s|\d+\.\s|>\s|```)|`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\//m;
 
@@ -28181,9 +28349,8 @@
       body = body.replace(/^  /gm, "").trim();
     }
 
-    // New light Worker follow-up batches: strip the "[collie] Follow-up …"
-    // wrap and the first "#id · HH:MM" section header; remaining section
-    // headers are removed after the brief-footer pass below.
+    // Light Worker follow-up batches (legacy "[collie] Follow-up …" and new
+    // bracket-free "Follow-up (ref #t…):" / "Follow-ups (N):" formats).
     if (WORKER_FOLLOW_WRAP_RE.test(body)) {
       isWorkerFollow = true;
       isEventEnvelope = true;
@@ -28192,6 +28359,23 @@
       if (headM) {
         triggerId = headM[1] || "";
         time = headM[2] || "";
+        body = body.slice(headM[0].length).trim();
+      }
+    } else if (WORKER_FOLLOW_WRAP_NEW_RE.test(body)) {
+      isWorkerFollow = true;
+      isEventEnvelope = true;
+      const m = WORKER_FOLLOW_WRAP_NEW_RE.exec(body);
+      if (m) {
+        triggerId = m[1] || "";
+        body = body.slice(m[0].length).trim();
+      }
+    } else if (WORKER_FOLLOW_BATCH_NEW_RE.test(body)) {
+      isWorkerFollow = true;
+      isEventEnvelope = true;
+      body = body.replace(WORKER_FOLLOW_BATCH_NEW_RE, "").trimStart();
+      const headM = WORKER_FOLLOW_REF_HEAD_RE.exec(body);
+      if (headM) {
+        triggerId = headM[1] || "";
         body = body.slice(headM[0].length).trim();
       }
     }
@@ -28211,7 +28395,7 @@
     }
 
     if (isWorkerFollow) {
-      body = body.replace(WORKER_FOLLOW_SECTION_RE, "\n\n").replace(/\n{3,}/g, "\n\n").trim();
+      body = body.replace(WORKER_FOLLOW_SECTION_RE, "\n\n").replace(WORKER_FOLLOW_REF_SEC_RE, "\n\n").replace(/\n{3,}/g, "\n\n").trim();
     }
 
     const spillM = WORKER_SPILLED_TAIL_RE.exec(body);
@@ -28314,6 +28498,15 @@
       const det = ev.target;
       if (!det) return;
       if (!det.open) det.classList?.remove?.("is-restored-open");
+      if (det.classList?.contains?.("compact-sep")) {
+        const ck = det.dataset?.compactKey;
+        if (ck) {
+          if (!el._openCompactKeys) el._openCompactKeys = new Set();
+          if (det.open) el._openCompactKeys.add(ck);
+          else el._openCompactKeys.delete(ck);
+        }
+        return;
+      }
       if (det.open && det.classList?.contains?.("toolrun")) {
         const body = det.querySelector?.(".toolrun-body[data-lazy-run]");
         const k = body?.dataset?.lazyRun;
@@ -28414,6 +28607,15 @@
     }
     return (h >>> 0).toString(16);
   }
+  const CLAUDE_COMPACT_CONT_PREFIX = "this session is being continued from a previous conversation that ran out of context";
+  function isClaudeCompactContinuationText(text) {
+    const t = String(text || "").trim().toLowerCase();
+    return !!t && t.startsWith(CLAUDE_COMPACT_CONT_PREFIX);
+  }
+  function isCompactContinuationMsg(m) {
+    if (!m) return false;
+    return m.kind === "compaction" || (m.kind === "user" && isClaudeCompactContinuationText(m.text));
+  }
   function groupThreadMsgs(msgs, opts = null) {
     const turns = [];
     const seenTurnIds = new Map();
@@ -28447,6 +28649,11 @@
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
       if (!m) continue;
+      if (isCompactContinuationMsg(m)) {
+        if (!cur) startTurn(null, -1, false);
+        cur.rawItems.push({ msg: m.kind === "compaction" ? m : { ...m, kind: "compaction" }, index: i });
+        continue;
+      }
       if (m.kind === "user") {
         const isFirstUser = !seenUser;
         seenUser = true;
@@ -28490,7 +28697,10 @@
           flushSteps();
           turn.asks.push(item);
           turn.segments.push({ kind: "ask", item });
-        } else if (m.kind === "assistant" || m.kind === "compaction") {
+        } else if (m.kind === "compaction") {
+          flushSteps();
+          turn.segments.push({ kind: "compaction", item });
+        } else if (m.kind === "assistant") {
           flushSteps();
           turn.replies.push(item);
           turn.segments.push({ kind: "reply", item });
@@ -28799,6 +29009,15 @@
           }
         } else if (k.startsWith("cap:") && curChild.classList?.contains?.("tl-capsule") && nextChild.classList?.contains?.("tl-capsule")) {
           patchCapsuleInPlace(curChild, nextChild, animateNew);
+        } else if (k.startsWith("cmp:") && curChild.classList?.contains?.("compact-sep") && nextChild.classList?.contains?.("compact-sep")) {
+          const curOpen = !!curChild.open;
+          const curSum = curChild.querySelector?.("summary.compact-sep-sum");
+          const nextSum = nextChild.querySelector?.("summary.compact-sep-sum");
+          if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) curSum.innerHTML = nextSum.innerHTML;
+          const curBody = curChild.querySelector?.(".compact-sep-body");
+          const nextBody = nextChild.querySelector?.(".compact-sep-body");
+          if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
+          if (curOpen) curChild.open = true;
         } else if (curChild.className === nextChild.className) {
           if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
         } else {
@@ -29738,6 +29957,7 @@
     let stepSegCount = 0;
     let askSeq = 0;
     let replySeq = 0;
+    let compactSeq = 0;
     let lastStepSegIdx = -1;
     for (let si = 0; si < turn.segments.length; si++) {
       if (turn.segments[si].kind === "steps") lastStepSegIdx = si;
@@ -29764,6 +29984,24 @@
       } else if (seg.kind === "ask") {
         const askHtml = renderTurnAsk(seg.item.msg, msgs, seg.item.index, el);
         partsHtml.push(askHtml.replace(/^<div /, `<div data-seg-key="ask:${askSeq++}" `));
+      } else if (seg.kind === "compaction") {
+        const compactKey = `${turn.id}:cmp:${compactSeq++}`;
+        const isOpen = !!el?._openCompactKeys?.has?.(compactKey);
+        const label = tx("thread.compactContinuation", "上下文已自动压缩续接");
+        const action = tx("thread.compactViewSummary", "查看摘要");
+        partsHtml.push(
+          `<details class="compact-sep" data-seg-key="cmp:${esc(compactKey)}" data-compact-key="${esc(compactKey)}"${isOpen ? " open" : ""}>`
+          + `<summary class="compact-sep-sum">`
+          + `<span class="compact-sep-pill">`
+          + `<span class="compact-sep-label">${esc(label)}</span>`
+          + `<span class="compact-sep-dot" aria-hidden="true">·</span>`
+          + `<span class="compact-sep-act">${esc(action)}</span>`
+          + `<span class="compact-sep-chev" aria-hidden="true">›</span>`
+          + `</span>`
+          + `</summary>`
+          + `<div class="compact-sep-body">${md(seg.item.msg.text || "")}</div>`
+          + `</details>`
+        );
       } else if (seg.kind === "reply") {
         partsHtml.push(`<div class="msg assistant" data-seg-key="rep:${replySeq++}">${md(seg.item.msg.text)}</div>`);
       }
@@ -33815,6 +34053,17 @@
       return /iPad|iPhone|iPod/.test(ua) || ((/Macintosh|MacIntel/i.test(ua) || navigator.platform === "MacIntel") && (navigator.maxTouchPoints || 0) > 1);
     } catch { return false; }
   }
+  function isIOSCriOS() {
+    try {
+      return /CriOS\//i.test(typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "");
+    } catch { return false; }
+  }
+  function isIOSSafari() {
+    try {
+      const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
+      return isIOSWebKit() && !/CriOS\/|FxiOS\/|EdgiOS\//i.test(ua);
+    } catch { return isIOSWebKit(); }
+  }
   function openViaGestureAnchor(href, opts = null) {
     const host = document.body || document.documentElement;
     if (!host) return false;
@@ -33891,7 +34140,13 @@
     // blank tab or SFSafariViewController sheet before Universal Link handoff
     // and leaves it stuck open on return. Same-window anchor dispatch triggers
     // Universal Link interception in-flight while keeping Collie intact.
-    if (isIOSWebKit()) return openViaGestureAnchor(parsed.href, { sameWindow: true });
+    // On iOS Chrome (CriOS) / third-party iOS browsers, same-window HTTP(S)
+    // handoff can navigate away and destroy the active Collie tab when
+    // Universal Link interception falls back, so keep _blank there.
+    const safariHandoff = typeof isIOSSafari === "function"
+      ? isIOSSafari()
+      : (isIOSWebKit() && !(typeof navigator !== "undefined" && /CriOS\/|FxiOS\/|EdgiOS\//i.test(String(navigator.userAgent || ""))));
+    if (safariHandoff) return openViaGestureAnchor(parsed.href, { sameWindow: true });
     closePendingHandoff({ close: true });
     let win = null;
     const preferPopup = typeof opts?.preferPopup === "boolean" ? opts.preferPopup : !isStandaloneMode();
@@ -33956,7 +34211,7 @@
       if (window.getSelection?.()?.toString()) return;
       const parsed = parseSafeExternalUrl(rawHref);
       if (!parsed) return;
-      if (isIOSWebKit()) {
+      if (isIOSSafari()) {
         if (a.getAttribute?.("target") === "_blank") a.removeAttribute?.("target");
         return;
       }
@@ -35442,6 +35697,26 @@
           resetDrag(false);
         }
       });
+      let tStartX = 0, tStartY = 0, tTracking = false;
+      zone.addEventListener("touchstart", (e) => {
+        tTracking = false;
+        if (innerWidth > 760 || !isOpenFn() || !e.touches || e.touches.length !== 1) return;
+        if (e.target?.closest?.("button:not(.sd-handle):not(.np-handle), a, [popover]")) return;
+        tStartX = e.touches[0].clientX;
+        tStartY = e.touches[0].clientY;
+        tTracking = true;
+      }, { passive: true });
+      zone.addEventListener("touchmove", (e) => {
+        if (!tTracking || innerWidth > 760 || !isOpenFn() || !e.touches || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - tStartY;
+        const dx = e.touches[0].clientX - tStartX;
+        // Block CriOS native pull-to-refresh on the very first downward drag frame.
+        if (dy > 0 && Math.abs(dy) >= Math.abs(dx) && e.cancelable) {
+          e.preventDefault();
+        }
+      }, { passive: false });
+      zone.addEventListener("touchend", () => { tTracking = false; }, { passive: true });
+      zone.addEventListener("touchcancel", () => { tTracking = false; }, { passive: true });
       zone.addEventListener("pointerdown", (e) => {
         if (innerWidth > 760 || !isOpenFn()) return;
         if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -38917,7 +39192,7 @@
     wdThreadEl._awaitingLoad = false;
     wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     stopTlLiveTicker(wdThreadEl);
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
@@ -39701,6 +39976,16 @@
         ? `<div class="msg assistant">${md(rep)}</div>`
         : `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
       if (rep) hydrateRichContent(wdThreadEl);
+      if (!opts._afterHistRefresh && wdWorkerName && typeof loadHistory === "function") {
+        loadHistory().then(() => {
+          if (!alive()) return;
+          const nextCtx = resolveWorkerContext();
+          if (nextCtx.past) {
+            wdHistId = nextCtx.past.id || wdHistId;
+            loadWdHistory(nextCtx.past, nextCtx.supW || supW, { preserve: true, _afterHistRefresh: true });
+          }
+        }).catch(() => {});
+      }
       return;
     }
     const cacheKey = "h:" + past.id;
@@ -45767,7 +46052,9 @@
     return 3 * mt * mt * t * 0.72 + 3 * mt * t * t * 1 + t * t * t;
   }
   let lastVH = "", lastVHNum = 0, lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
-  let lastNarrow = null, lastFH = 0, lastBaseH = 0, lastSideLockH = "", lastKI = -1, lastKT = -1;
+  let lastNarrow = null, lastFH = 0, lastBaseH = 0, lastSideLockH = "";
+  var lastKI = -1, lastKT = -1, lastKbBottom = "", lastIsKbOpen = false;
+  var lastBlurAt = 0, kbBlurCheckTimer = 0, kbBlurResetTimer = 0, staleVVUntilNextFocus = false;
   let rootVHSyncTimer = 0, vvLastHeightTickAt = 0, vvLastShrankAt = 0, vvSettleTimer = 0, vvCapTimer = 0;
   function clearKbFlip(opts = {}) {
     if (kbFlipRAF && typeof cancelAnimationFrame === "function") {
@@ -46033,6 +46320,50 @@
       if (st.getPropertyValue?.("--kb-inset") !== kbInset) st.setProperty("--kb-inset", kbInset);
     }
   }
+  function resetWideKeyboardInsetsOnRoute() {
+    if (narrow()) return;
+    if (isEditableFocused()) {
+      const ae = document.activeElement;
+      const aeView = ae?.closest?.(".view");
+      if (aeView && (aeView.hidden || aeView.classList?.contains?.("is-parked"))) {
+        ae.blur?.();
+      } else {
+        return;
+      }
+    }
+    if ((lastKI > 0) || (lastKT > 0)) {
+      staleVVUntilNextFocus = true;
+      lastKI = 0;
+      lastKT = 0;
+      applyWideKeyboardInsets("0px", "0px");
+      const appEl = $("#app");
+      if (lastIsKbOpen) {
+        lastIsKbOpen = false;
+        appEl?.classList?.remove?.("is-kb-open");
+      }
+      if ((window.scrollY || 0) > 0) {
+        try { window.scrollTo?.(0, 0); } catch {}
+      }
+    }
+  }
+  function syncMobileOverlayInsets(vtop, kbBottom) {
+    for (const sel of ["#login", "#super-search", "#toasts"]) {
+      const st = $(sel)?.style;
+      if (typeof st?.setProperty === "function" && st.getPropertyValue?.("--vtop") !== vtop) {
+        st.setProperty("--vtop", vtop);
+      }
+    }
+    const kbTargets = [dirPop, pickPop, $("#quota-popover")];
+    if (typeof document?.querySelectorAll === "function") {
+      for (const dlg of document.querySelectorAll("dialog")) kbTargets.push(dlg);
+    }
+    for (const el of kbTargets) {
+      const st = el?.style;
+      if (typeof st?.setProperty === "function" && st.getPropertyValue?.("--kb-bottom") !== kbBottom) {
+        st.setProperty("--kb-bottom", kbBottom);
+      }
+    }
+  }
   function applyWideBaseHeight(h) {
     for (const sel of [".side", "#side-full"]) {
       const st = $(sel)?.style;
@@ -46056,7 +46387,8 @@
     for (const sel of [
       "#super-input", "#input", "#x-input", "#wd-input",
       "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane",
-      "#super-search-card", "#super-search-list",
+      "#super-search", "#super-search-card", "#super-search-list",
+      "#login", "#quota-popover", "#collie-head-pop",
     ]) setVHProp($(sel), v);
     setVHProp(pickPop, v);
     setVHProp(dirPop, v);
@@ -46168,11 +46500,23 @@
     const appH = !isN ? (rawAppH > 0 ? rawAppH : fh) : fh;
     const coarsePrimary = !isN && isCoarsePrimary();
     const tabletTouch = !isN && isTabletTouchLockEligible();
-    const editable = !isN && isEditableFocused();
+    const anyEditable = isEditableFocused();
+    const editable = !isN && anyEditable;
+    let effVHNum = nextVHNum;
+    let effVTopNum = nextVTopNum;
+    if (staleVVUntilNextFocus) {
+      const recovered = anyEditable || (isN ? (nextVHNum >= fh - 20) : (nextVHNum >= appH - 20));
+      if (recovered) {
+        staleVVUntilNextFocus = false;
+      } else {
+        effVHNum = isN ? fh : appH;
+        effVTopNum = 0;
+      }
+    }
     let nextBaseH = 0;
     let nextSideLockH = "";
     if (!isN) {
-      const maxCurH = Math.max(fh, appH, nextVHNum);
+      const maxCurH = Math.max(fh, appH, effVHNum);
       const settlingOrient = orientSettleUntil > 0 && performance.now() < orientSettleUntil && !editable && !lastKI;
       if (!lastBaseH || widthChanged || modeChg || settlingOrient) {
         nextBaseH = maxCurH;
@@ -46184,21 +46528,40 @@
           || (tabletTouch && (editable || drop >= 100 || lastKI > 0 || lastVHNum < lastBaseH));
         nextBaseH = keepLock ? lastBaseH : maxCurH;
       }
-      const kbActive = !zoomed && (Math.min(nextVHNum, appH) < nextBaseH || nextVTopNum > 0);
+      const kbActive = !zoomed && (Math.min(effVHNum, appH) < nextBaseH || effVTopNum > 0);
       const alwaysLockBase = coarsePrimary || (tabletTouch && typeof matchMedia === "function" && matchMedia("(hover: none)").matches);
       nextSideLockH = (alwaysLockBase || (tabletTouch && kbActive)) ? (nextBaseH + "px") : "";
     }
 
-    const visH = (!isN && !zoomed) ? Math.min(nextVHNum, appH) : nextVHNum;
+    let visH = (!isN && !zoomed) ? Math.min(effVHNum, appH) : effVHNum;
+    // Upper-bound clamp on wide keyboard insets: never let an anomalous
+    // visualViewport.height crush #v-collie / #v-auto below usable chrome.
+    if (!isN && !zoomed && appH >= 360) {
+      const minVisH = Math.min(200, Math.round(appH * 0.35));
+      if (visH < minVisH) visH = minVisH;
+    }
     const maxPan = !isN ? Math.max(0, appH - visH) : 0;
-    const kt = (!isN && !zoomed) ? Math.min(nextVTopNum, maxPan) : 0;
-    const ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
-    const nextVH = visH + "px", nextVTop = nextVTopNum + "px";
+    const kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
+    let ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
+    // Post-blur shrink guard (iOS 26 Safari/PWA P0-0): once focus has left all
+    // editable fields, refuse any further increase in --kb-inset caused by
+    // transient Liquid Glass accessory-bar teardown glitches.
+    if (!isN && !zoomed && !editable && lastBlurAt > 0 && lastKI > 0 && ki > lastKI) {
+      ki = lastKI;
+      visH = Math.max(visH, appH - kt - ki);
+    }
+    const kbBottomNum = (isN && !zoomed) ? Math.max(0, fh - visH - effVTopNum) : 0;
+    const nextKbBottom = kbBottomNum + "px";
+    const nextIsKbOpen = !zoomed && (isN ? (fh - visH > 100) : (ki > 40 || (nextBaseH > 0 && appH < nextBaseH - 80)));
+    const nextVH = visH + "px";
+    let nextVTop = effVTopNum + "px";
     const vhChanged = nextVH !== lastVH, vtopChanged = nextVTop !== lastVTop;
     const kbChg = ki !== lastKI || kt !== lastKT;
+    const kbBottomChg = nextKbBottom !== lastKbBottom;
+    const kbOpenChg = nextIsKbOpen !== lastIsKbOpen;
     const baseChg = nextBaseH !== lastBaseH, lockChg = nextSideLockH !== lastSideLockH;
     if (!isN) ensureDockedSidebarInteractive();
-    if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !baseChg && !lockChg) return;
+    if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !kbBottomChg && !kbOpenChg && !baseChg && !lockChg) return;
     const root = document.documentElement.style;
     const isInitial = !lastVH, prevVHNum = lastVHNum, deltaH = isInitial ? 0 : (visH - prevVHNum);
     const vhShrank = !isInitial && deltaH < 0;
@@ -46210,7 +46573,9 @@
     let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null;
     const pinTargets = [], pinInfo = new Map();
     const curScrollY = (!isN && !isInitial && !ki && !kt) ? (window.scrollY || 0) : 0;
+    const curNarrowScrollY = (isN && !isInitial && !anyEditable && visH >= fh - 40) ? (window.scrollY || 0) : 0;
     const curAppScrollTop = (!isN && appEl) ? (appEl.scrollTop || 0) : 0;
+    if (curNarrowScrollY > 0) nextVTop = "0px";
     const colSc = view === "collie" ? viewScroller("collie") : null;
     if ((vhChanged || widthChanged) && !isInitial) {
       if (vhShrank && !widthChanged) {
@@ -46252,11 +46617,16 @@
     // 2) Write phase (style mutations only; zero post-write layout reads).
     if (vhChanged || widthChanged || modeChg) clearKbFlip({ deferPin: true });
     lastNarrow = isN; lastVWNum = nextVWNum; lastFH = fh; lastBaseH = nextBaseH; lastSideLockH = nextSideLockH; lastKI = ki; lastKT = kt;
+    lastKbBottom = nextKbBottom;
+    if (kbOpenChg) {
+      lastIsKbOpen = nextIsKbOpen;
+      appEl?.classList?.toggle?.("is-kb-open", nextIsKbOpen);
+    }
     if (vhChanged) {
       if (vhShrank && !widthChanged) vvLastShrankAt = performance.now();
       lastVH = nextVH; lastVHNum = visH;
     }
-    if (vtopChanged) lastVTop = nextVTop;
+    if (vtopChanged || curNarrowScrollY > 0) lastVTop = nextVTop;
 
     if (isN) {
       if (modeChg) {
@@ -46275,15 +46645,22 @@
         }
         if (!isInitial && vhChanged) noteViewportHeightTick();
       }
-      if (vtopChanged || modeChg) {
+      if (vtopChanged || modeChg || curNarrowScrollY > 0) {
         if (appEl?.style) appEl.style.setProperty("--vtop", nextVTop);
         else root.setProperty("--vtop", nextVTop);
+      }
+      if (vtopChanged || kbBottomChg || modeChg || isInitial || curNarrowScrollY > 0) {
+        syncMobileOverlayInsets(nextVTop, nextKbBottom);
+      }
+      if (curNarrowScrollY > 0) {
+        try { window.scrollTo?.(0, 0); } catch {}
       }
     } else {
       if (appEl?.style) {
         if (appEl.style.height) appEl.style.height = "";
         if (appEl.style.getPropertyValue?.("--vtop")) appEl.style.removeProperty?.("--vtop");
       }
+      if (modeChg || kbBottomChg) syncMobileOverlayInsets("0px", "0px");
       if (lockChg || modeChg || isInitial) applyWideBaseHeight(nextSideLockH);
       if (kbChg || modeChg || isInitial) applyWideKeyboardInsets(kt + "px", ki + "px");
       const ov = hasWideRootVHOverlayOpen();
@@ -46346,15 +46723,118 @@
     }
     scheduleSetVH();
   }
+  function cancelKbBlurWatchdogs() {
+    if (kbBlurCheckTimer) { clearTimeout(kbBlurCheckTimer); kbBlurCheckTimer = 0; }
+    if (kbBlurResetTimer) { clearTimeout(kbBlurResetTimer); kbBlurResetTimer = 0; }
+  }
   document.addEventListener("focusin", (e) => {
     const t = e.target;
     if (!t?.matches?.("input, textarea, [contenteditable]")) return;
+    lastBlurAt = 0;
+    staleVVUntilNextFocus = false;
+    cancelKbBlurWatchdogs();
     if (activeJump && t.id !== "super-search-input") {
       cancelActiveJump();
     }
     if (!isKbFlipActive()) return;
     if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip({ flushVH: true });
   }, true);
+  document.addEventListener("focusout", (e) => {
+    const t = e.target;
+    if (!t?.matches?.("input, textarea, [contenteditable]")) return;
+    lastBlurAt = performance.now();
+    cancelKbBlurWatchdogs();
+    const runCheck = () => {
+      kbBlurCheckTimer = 0;
+      if (isEditableFocused()) return;
+      if (narrow()) reconcileMobileViewportAfterReturn();
+      else scheduleSetVH();
+    };
+    const runForceReset = () => {
+      kbBlurResetTimer = 0;
+      if (isEditableFocused()) return;
+      if (narrow()) {
+        const fhNow = Math.round((typeof innerHeight === "number" && innerHeight > 0) ? innerHeight : lastVHNum);
+        if (fhNow > 0 && lastVHNum > 0 && lastVHNum < fhNow - 40) {
+          staleVVUntilNextFocus = true;
+          const appEl = $("#app");
+          if (appEl?.style) {
+            appEl.style.height = fhNow + "px";
+            appEl.style.setProperty("--vtop", "0px");
+          }
+          lastVH = fhNow + "px";
+          lastVHNum = fhNow;
+          lastVTop = "0px";
+          lastKbBottom = "0px";
+          syncMobileOverlayInsets("0px", "0px");
+          syncVHConsumers(lastVH);
+          if (lastIsKbOpen) {
+            lastIsKbOpen = false;
+            appEl?.classList?.remove?.("is-kb-open");
+          }
+        }
+        reconcileMobileViewportAfterReturn();
+        return;
+      }
+      if (lastKI > 0 || lastKT > 0) {
+        staleVVUntilNextFocus = true;
+        lastKI = 0;
+        lastKT = 0;
+        applyWideKeyboardInsets("0px", "0px");
+        if (lastIsKbOpen) {
+          lastIsKbOpen = false;
+          $("#app")?.classList?.remove?.("is-kb-open");
+        }
+        if ((window.scrollY || 0) > 0) {
+          try { window.scrollTo?.(0, 0); } catch {}
+        }
+      }
+    };
+    kbBlurCheckTimer = setTimeout(runCheck, narrow() ? 120 : 160);
+    kbBlurResetTimer = setTimeout(runForceReset, 380);
+  }, true);
+  // CriOS-only document-level pull-to-refresh guard (P0-3): Chrome on iOS
+  // ignores CSS overscroll-behavior: none on WKWebView.scrollView, so downward
+  // drags on non-scrolling chrome or at scrollTop === 0 trigger page reload.
+  if (isIOSCriOS()) {
+    let criTouchX = 0, criTouchY = 0, criGuard = false, criScroller = null;
+    const findVerticalScroller = (node) => {
+      let cur = node;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur.scrollHeight > cur.clientHeight + 1) {
+          const ov = typeof getComputedStyle === "function" ? getComputedStyle(cur).overflowY : "";
+          if (ov === "auto" || ov === "scroll" || ov === "overlay") return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    document.addEventListener("touchstart", (e) => {
+      criGuard = false;
+      criScroller = null;
+      if (!e.touches || e.touches.length !== 1) return;
+      const t = e.target;
+      criTouchX = e.touches[0].clientX;
+      criTouchY = e.touches[0].clientY;
+      if (t?.closest?.(".collie-top, .d-head, .composer, .side-head")) {
+        criGuard = true;
+        return;
+      }
+      criScroller = findVerticalScroller(t);
+      if (criScroller && criScroller.scrollTop <= 0) criGuard = true;
+    }, { passive: true });
+    document.addEventListener("touchmove", (e) => {
+      if (!criGuard || !e.touches || e.touches.length !== 1) return;
+      if (criScroller && criScroller.scrollTop > 0) { criGuard = false; return; }
+      const dy = e.touches[0].clientY - criTouchY;
+      const dx = e.touches[0].clientX - criTouchX;
+      if (dy > 0 && Math.abs(dy) >= Math.abs(dx) && e.cancelable) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+    document.addEventListener("touchend", () => { criGuard = false; criScroller = null; }, { passive: true });
+    document.addEventListener("touchcancel", () => { criGuard = false; criScroller = null; }, { passive: true });
+  }
   function scheduleOrientationReconcile() {
     orientSettleUntil = performance.now() + 600;
     syncSideOverlayMode();

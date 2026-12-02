@@ -224,6 +224,9 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 	req.Header.Set("X-Collie-OS", runtime.GOOS+"/"+runtime.GOARCH)
 	req.Header.Set("X-Collie-Bin", bin)
 	req.Header.Set("X-Collie-Version", version)
+	if hv := localHerdrVersion(home); hv != "" {
+		req.Header.Set("X-Collie-Herdr-Version", hv)
+	}
 	req.Header.Set("X-Collie-Relay-Update", "1")
 	req.Header.Set("X-Collie-Agents", agentsHeader(localAgents(home, true)))
 	req.Header.Set("X-Collie-Agent-Plugins", pluginAgentsHeader(DiscoverAgentPlugins(collieDir()).Plugins, home))

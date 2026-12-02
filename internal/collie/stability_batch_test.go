@@ -94,6 +94,16 @@ func (m *stabilityMockHerdr) handle(method string, params map[string]any) (any, 
 			out = append(out, cp)
 		}
 		return map[string]any{"type": "agent_list", "agents": out}, nil
+	case "pane.list":
+		out := make([]map[string]any, 0, len(m.agents))
+		for _, a := range m.agents {
+			cp := map[string]any{}
+			for k, v := range a {
+				cp[k] = v
+			}
+			out = append(out, cp)
+		}
+		return map[string]any{"type": "pane_list", "panes": out}, nil
 	case "agent.get":
 		target, _ := params["target"].(string)
 		for _, a := range m.agents {
