@@ -2611,6 +2611,61 @@ a.event:hover .ev-chev { opacity: .9; color: var(--fg-2); transform: translate3d
 .wd-startup-note .dot { margin-left: 3px; }
 .wd-startup-note.is-solo { margin: auto; align-self: center; }
 
+/* CoT-aligned 1px vertical execution rail first node during worker startup */
+.wd-startup-note.is-startup-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  align-self: stretch;
+  padding: 0 0 24px;
+  min-width: 0;
+  color: var(--fg-2);
+  contain: layout style;
+}
+.wd-startup-note.is-startup-rail.is-solo {
+  margin: auto 0;
+  align-self: stretch;
+}
+.msg.user.is-task-fold + .wd-startup-note.is-startup-rail,
+.mine-group + .wd-startup-note.is-startup-rail {
+  margin-top: calc(11px - var(--thread-gap, 20px));
+}
+.msg.user.is-task-fold + .wd-startup-fallback,
+.mine-group + .wd-startup-fallback {
+  margin-top: calc(12px - var(--thread-gap, 20px));
+}
+.wd-startup-note.is-startup-rail .tl-step.is-startup-node {
+  position: relative;
+  min-width: 0;
+}
+.wd-startup-note.is-startup-rail .tl-step.is-startup-node::before {
+  content: "";
+  position: absolute;
+  left: var(--rail-x, 8.5px);
+  top: 16px;
+  height: 28px;
+  width: 1px;
+  background: linear-gradient(to bottom, var(--line-2) 0%, var(--line) 42%, transparent 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+.wd-startup-note.is-startup-rail .tl-step.is-startup-node .tl-step-row {
+  padding: 4px 0;
+}
+.wd-startup-note.is-startup-rail .tl-node-core {
+  background: color-mix(in srgb, var(--fg) 76%, transparent);
+}
+.wd-startup-note.is-startup-rail .tl-node-live::after {
+  border-color: color-mix(in srgb, var(--fg) 72%, transparent);
+}
+.wd-startup-note.is-startup-rail .wd-startup-label {
+  font-size: 12.5px;
+  font-weight: 480;
+  color: var(--fg-2);
+  white-space: normal;
+}
+
 .wd-startup-fallback {
   display: flex;
   flex-direction: column;
@@ -2694,6 +2749,12 @@ a.event:hover .ev-chev { opacity: .9; color: var(--fg-2); transform: translate3d
 }
 @media (prefers-reduced-motion: reduce) {
   .wd-startup-btn { transition: none; }
+}
+@media (max-width: 760px) {
+  .msg.user.is-task-fold + .wd-startup-note.is-startup-rail,
+  .mine-group + .wd-startup-note.is-startup-rail {
+    margin-top: calc(9px - var(--thread-gap, 16px));
+  }
 }
 @media (max-width: 760px), (pointer: coarse) {
   .wd-startup-fallback > .wd-startup-note.is-delayed {
@@ -6635,10 +6696,12 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 #thread.asking > .fallback-note,
 #thread.asking > .wd-startup-note,
 #thread.asking > .wd-startup-fallback,
+#thread.asking .turn > .wd-startup-note,
 #wd-thread.asking > .termcard,
 #wd-thread.asking > .fallback-note,
 #wd-thread.asking > .wd-startup-note,
-#wd-thread.asking > .wd-startup-fallback { display: none; }
+#wd-thread.asking > .wd-startup-fallback,
+#wd-thread.asking .turn > .wd-startup-note { display: none; }
 
 /* folded run of tool steps */
 .toolrun { contain: layout style; }
@@ -15887,6 +15950,10 @@ button.event.is-dispatch:hover .dl-chev {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-3);
+  transition: opacity 140ms ease;
+}
+.msg.user.is-task-fold.is-expanded > .wd-task-fold-head .wd-tf-preview {
+  opacity: .62;
 }
 .wd-tf-trunc {
   flex: none;
@@ -15918,22 +15985,79 @@ button.event.is-dispatch:hover .dl-chev {
   opacity: 1;
 }
 .wd-task-fold-clip {
+  position: relative;
   overflow: hidden;
   min-height: 0;
 }
 .wd-task-fold-body {
   margin: 0;
-  padding: 9px 12px 11px;
+  padding: 10px 13px 12px;
   border-top: 1px solid var(--line);
   border-left: 0;
   background: var(--bg);
-  font-size: 12.5px;
-  line-height: 1.62;
+  font-size: 13px;
+  line-height: 1.65;
   color: var(--fg-2);
   overflow-wrap: anywhere;
+  --user-bubble-fg: var(--fg-2);
+  --user-bubble-bg: var(--bg);
+  --link-ul: color-mix(in srgb, var(--fg) 30%, transparent);
+  --link-ul-hover: var(--fg);
+  --code-link-bg: var(--bg-2);
+  --code-link-bg-hover: var(--bg-3);
+  --code-link-cue: var(--fg-3);
+  --code-link-cue-hover: var(--fg);
+}
+.wd-task-fold-body h1,
+.wd-task-fold-body h2,
+.wd-task-fold-body h3,
+.wd-task-fold-body h4 {
+  color: var(--fg);
+}
+.wd-task-fold-body strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.wd-task-fold-body code {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.wd-task-fold-body pre {
+  background: var(--bg-2);
+  border-color: var(--line);
+  color: var(--fg);
+}
+.wd-task-fold-body li::marker {
+  color: var(--fg-3);
+}
+.wd-task-fold-body blockquote {
+  border-left-color: var(--line-2);
+  color: var(--fg-3);
 }
 .wd-task-fold-body > :first-child { margin-top: 0; }
 .wd-task-fold-body > :last-child { margin-bottom: 0; }
+.msg.user.is-task-fold.is-startup-open > .wd-task-fold-shell .wd-task-fold-body {
+  max-height: min(38vh, 320px);
+  padding-bottom: 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.msg.user.is-task-fold.is-startup-open > .wd-task-fold-shell > .wd-task-fold-clip::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent 0%, var(--bg) 92%);
+}
+@media (max-width: 760px) {
+  .msg.user.is-task-fold.is-startup-open > .wd-task-fold-shell .wd-task-fold-body {
+    max-height: min(34vh, 240px);
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .wd-task-fold-shell {
     transition: grid-template-rows 200ms var(--ease-out-expo), opacity 160ms ease;
