@@ -1860,11 +1860,10 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	policies := sp.st.Policies
 	sp.mu.Unlock()
 	if body.Settings != nil {
-		go func() { // ROUTER.md quotes some settings (reply length, where workers go)
-			if err := sp.writeRouterFiles(); err != nil {
-				log.Printf("router files: %v", err)
-			}
-		}()
+		// ROUTER.md quotes some settings (reply length, where workers go).
+		if err := sp.writeRouterFiles(); err != nil {
+			log.Printf("router files: %v", err)
+		}
 	}
 	if syncMgr != nil && len(resolvedSwitchIDs) > 0 {
 		for _, rid := range resolvedSwitchIDs {

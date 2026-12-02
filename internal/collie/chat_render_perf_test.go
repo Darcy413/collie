@@ -178,9 +178,14 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// minimalist topic unread dot + cleaned topic list summary, worker error
 	// card noise suppression, inline reply jitter + attachment flash fix, and
 	// desktop portrait worker drawer twitch/backfill/boot polish, ~756 KB
-	// gzipped across the five first-screen assets); it still rejects any
-	// accidental vendor/eager asset regression.
-	const maxBudgetBytes = 780 * 1024
+	// gzipped across the five first-screen assets), and to 820 KB after the
+	// v0.3.34 UI batch (Automation 5-tab v3 borderless layout, Router quota
+	// fallback picker & one-click recovery, Collie-native Pals chat history,
+	// Worker startup auto-expanded brief & 1px coaxial rail, and Worker earlier
+	// breathing loader & zero-jump prepend motion, ~783.3 KB gzipped across the
+	// five first-screen assets); it still rejects any accidental vendor/eager
+	// asset regression.
+	const maxBudgetBytes = 820 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
 	}

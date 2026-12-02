@@ -293,11 +293,10 @@ func (s *Server) superSwitchRouterEngine(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	go func() { // ROUTER.md quotes settings; rewrite for the new engine.
-		if err := sp.writeRouterFiles(); err != nil {
-			log.Printf("router files: %v", err)
-		}
-	}()
+	// ROUTER.md quotes settings; rewrite for the new engine.
+	if err := sp.writeRouterFiles(); err != nil {
+		log.Printf("router files: %v", err)
+	}
 
 	resp := map[string]any{
 		"ok":       true,
