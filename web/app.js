@@ -18338,6 +18338,12 @@
   function pluginIconSVG(p) {
     return (p?.icon && INT_ICONS[p.icon]) || (p?.kind === "provider" ? INT_ICONS.gitforge : p?.kind === "bridge" ? INT_ICONS.cpu : INT_ICONS.plug);
   }
+  function pluginCanOpenWeb(p) {
+    if (!p || !parseSafeExternalUrl(p.web_url)?.href) return false;
+    if (p.kind === "service" || p.capabilities?.start) return p.state === "connected";
+    if (!p.readonly && p.capabilities?.toggle) return p.enabled === true && p.state !== "disabled";
+    return p.state !== "disabled";
+  }
   function pluginSourceTypeLabel(t) { return tx("plg.srcType." + (t === "git_https" || t === "git_ssh" ? t : "local")); }
   function peerOverviewState(peerList) {
     const sorted = peerList.slice().sort((a, b) => (a.status === "pending_incoming" ? -1 : 0) - (b.status === "pending_incoming" ? -1 : 0));
@@ -18507,11 +18513,12 @@
       const stateLbl = pluginStateLabel(p);
       const sum = pluginCleanSummary(stateLbl, p.summary || p.legacy_source || "");
       const webHref = parseSafeExternalUrl(p.web_url)?.href || "";
+      const canOpenWeb = !!webHref && pluginCanOpenWeb(p);
       const rightCtrl = (p.readonly || !p.capabilities?.toggle)
         ? `<span class="int-coming-pill">${esc(tx("plg.readonlyPill"))}</span>`
         : `<div class="int-switch-wrap"><button type="button" class="switch" role="switch" aria-checked="${p.enabled ? "true" : "false"}" ${st === "connecting" ? "disabled" : ""} aria-label="${esc(tx(p.kind === "service" ? "plg.cardToggleServiceAria" : "plg.cardToggleAria", "", { name: p.name }))}" data-plugin-toggle="${esc(p.id)}"></button></div>`;
       const manageAct = `<span class="int-act" aria-hidden="true">${esc(tx(st === "error" ? "common.fixChev" : "common.manage"))}</span>`;
-      const footAct = webHref
+      const footAct = canOpenWeb
         ? `<span class="int-foot-acts"><a class="int-web-link" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>${manageAct}</span>`
         : manageAct;
       return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(stateLbl)}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span>${footAct}</div></article>`;
@@ -19581,7 +19588,7 @@
     }
     if (caps.check) btns.push(`<button type="button" class="btn small" data-plg-act="check" ${dis}>${esc(tx("plg.actCheck"))}</button>`);
     const webHref = parseSafeExternalUrl(p.web_url)?.href || "";
-    if (webHref) btns.push(`<a class="btn small plg-web-btn" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>`);
+    if (webHref && (!d.busy || d.busy === "check") && pluginCanOpenWeb(p)) btns.push(`<a class="btn small plg-web-btn" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>`);
     if (p.registered_forge && (intPayload?.integrations || []).some((x) => x.kind === p.id)) btns.push(`<button type="button" class="btn small" data-plg-open-forge>${esc(tx("plg.openForgeConfig"))}</button>`);
 
     const upd = d.upd ? `<div class="plg-update-box" role="status"><div>${esc(d.upd.has_update ? tx("plg.updateFound", "", { latest: d.upd.latest_version, cur: d.upd.current_version }) : tx("plg.updateUpToDate", "", { cur: d.upd.current_version }))}</div>${d.upd.has_update && d.upd.preview_token ? `<button type="button" class="btn primary plg-xs" id="plg-apply-upd" ${d.updApply ? "disabled" : ""}>${esc(tx(d.updApply ? "plg.updating" : "plg.applyUpdate"))}</button>` : ""}</div>` : "";
@@ -19611,14 +19618,16 @@
         d.busy = act; renderPluginModal();
         try {
           const res = await api(`/api/super/plugins/${idEnc}/action`, { body: { action: act } });
-          if (res?.plugin && pluginsPayload?.plugins) {
-            const i = pluginsPayload.plugins.findIndex((x) => x.id === p.id);
-            if (i >= 0) pluginsPayload.plugins[i] = res.plugin;
+          if (res?.plugin) {
             d.p = res.plugin;
+            if (pluginsPayload?.plugins) {
+              const i = pluginsPayload.plugins.findIndex((x) => x.id === p.id);
+              if (i >= 0) pluginsPayload.plugins[i] = res.plugin;
+            }
           }
           const tk = { start: s ? "plg.startedToast" : "plg.enabledToast", stop: s ? "plg.stoppedToast" : "plg.disabledToast", restart: "plg.restartedToast", check: "plg.checkedToast" }[act];
           toast(tk ? tx(tk, "", { name: p.name }) : tx("plg.done"));
-          await refreshPluginsData(false);
+          await refreshPluginsData(false).catch(() => { if (res?.plugin) repaintIntegrationsGrid(false); });
         } catch (err) { toast(err.message || tx("common.loadFailed"), "attn"); }
         finally { d.busy = ""; if (isPlgModal("plugin", d)) renderPluginModal(); }
       } else if (b.hasAttribute("data-plg-open-forge")) openIntModal(p.id);
