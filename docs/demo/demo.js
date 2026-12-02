@@ -1963,12 +1963,33 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const f = (memory.files || []).find((x) => x.name === reqPath);
       return f ? json({ file: f }) : json({ error: "not found" }, 404);
     }
+    const demoMemInline = (s) => String(s || "").replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))+\)/g, "$1").replace(/`|\*\*|__|~~/g, "").replace(/\s+/g, " ").trim();
+    const demoMemTitle = (t) => {
+      for (const raw of String(t || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")) {
+        const s = raw.trim();
+        if (!s) continue;
+        const m = /^#{1,2}[ \t]+(.+)$/.exec(s);
+        return m ? demoMemInline(m[1].replace(/\s+#+\s*$/, "")) : "";
+      }
+      return "";
+    };
+    const demoMemPreview = (t) => {
+      let stub = "";
+      for (const raw of String(t || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")) {
+        const s = raw.trim();
+        if (!s || /^#/.test(s) || /^[-*_]{3,}$/.test(s)) continue;
+        const line = demoMemInline(s.replace(/^[>*\-+\s]+/, "").replace(/^\d+[.)]\s+/, "").replace(/^\[[ xX]\]\s*/, ""));
+        if (!line) continue;
+        if (/[:：]$/.test(line) && Array.from(line).length <= 24) { if (!stub) stub = line; continue; }
+        return line;
+      }
+      return stub;
+    };
     if (p === "/api/super/memory/done") {
       const done = (memory.files || []).filter((x) => x.name.startsWith("tasks/done/")).sort((a, b) => new Date(b.mod) - new Date(a.mod));
       const off = Math.max(0, Number(q.get("offset")) || 0);
       const lim = Math.max(1, Math.min(200, Number(q.get("limit")) || 60));
-      const firstLine = (t) => String(t || "").split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^[>*\-\s]+/, "").replace(/`|\*\*/g, "").trim()).find(Boolean) || "";
-      const slice = done.slice(off, off + lim).map((f) => ({ name: f.name, text: "", preview: firstLine(f.text), summary_only: true, size: f.size, mod: f.mod }));
+      const slice = done.slice(off, off + lim).map((f) => ({ name: f.name, text: "", title: demoMemTitle(f.text), preview: demoMemPreview(f.text), summary_only: true, size: f.size, mod: f.mod }));
       return json({ files: slice, total: done.length, offset: off, limit: lim, has_more: off + lim < done.length });
     }
     if (p === "/api/super/memory/search") {
@@ -1994,14 +2015,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       if (q.get("summary") === "1") {
         const includeDone = q.get("include_done") !== "0";
-        const firstLine = (t) => String(t || "").split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^[>*\-\s]+/, "").replace(/`|\*\*/g, "").trim()).find(Boolean) || "";
         const isUpFront = (n) => n === "instructions.md" || n === "notes/index.md" || n === "messages.md" || /^tasks\/[^/]+\.md$/.test(n);
         const doneCount = (memory.files || []).filter((f) => f.name.startsWith("tasks/done/")).length;
         const files = (memory.files || []).filter((f) => includeDone || !f.name.startsWith("tasks/done/")).map((f) => (
-          isUpFront(f.name) || f.legacy ? f : { name: f.name, text: "", preview: firstLine(f.text), summary_only: true, size: f.size, mod: f.mod }
+          isUpFront(f.name) || f.legacy ? { ...f, title: demoMemTitle(f.text) } : { name: f.name, text: "", title: demoMemTitle(f.text), preview: demoMemPreview(f.text), summary_only: true, size: f.size, mod: f.mod }
         ));
         const dreams = (memory.dreams || []).map((d, i) => (
-          i === 0 ? d : { name: d.name, text: "", preview: firstLine(d.text), summary_only: true, size: d.size, mod: d.mod }
+          i === 0 ? d : { name: d.name, text: "", title: demoMemTitle(d.text), preview: demoMemPreview(d.text), summary_only: true, size: d.size, mod: d.mod }
         ));
         return json({ ...memory, files, dreams, done_count: doneCount, summary_mode: true });
       }

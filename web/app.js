@@ -25896,12 +25896,19 @@
     const res = await api(`/api/super/memory/file?path=${encodeURIComponent(reqPath)}`);
     const f = res?.file;
     if (!f) throw new Error(tx("mem.notFound", "未找到记忆文件"));
-    const entry = { text: f.text || "", size: f.size ?? existing?.size ?? 0, mod: f.mod || existing?.mod, preview: f.preview || existing?.preview || "" };
+    const entry = {
+      text: f.text || "",
+      size: f.size ?? existing?.size ?? 0,
+      mod: f.mod || existing?.mod,
+      title: f.title || existing?.title || memTitleFromText(f.text || ""),
+      preview: f.preview || existing?.preview || memFirstLine(f.text || "", ""),
+    };
     memFileCache.set(reqPath, entry);
     if (existing) {
       existing.text = entry.text;
       existing.size = entry.size;
       existing.mod = entry.mod;
+      existing.title = entry.title;
       existing.preview = entry.preview;
       existing.summary_only = false;
     }
@@ -25935,6 +25942,7 @@
     if (!path) return;
     const wantCrew = viewEl.dataset?.memCrew === "1";
     const wantEdit = viewEl.dataset?.memEdit === "1";
+    const stripH1 = viewEl.dataset?.memStripH1 === "1";
     if (viewEl.dataset.memLoading === "1") return;
     const cached = resolveCachedMemFile(path, kind);
     const hasBody = cached && !cached.summary_only && (typeof cached.text === "string") && (cached.text.length > 0 || cached.size === 0);
@@ -25953,7 +25961,7 @@
     delete viewEl.dataset.memLoading;
     if (!detailsEl.isConnected || !file) return;
     viewEl.removeAttribute("data-mem-lazy");
-    viewEl.innerHTML = md(file.text || "");
+    viewEl.innerHTML = md(stripH1 ? stripLeadingMemHeading(file.text || "") : (file.text || ""));
     hydrateRichContent(viewEl);
     if (wantEdit && !detailsEl.querySelector?.(".mem-tools")) {
       viewEl.insertAdjacentHTML?.("afterend", memToolsHTML(file, wantCrew));
@@ -26045,7 +26053,89 @@
     };
   }
 
-  const memFirstLine = (t, dflt) => String(t || "").split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^[>*\-\s]+/, "").replace(/`|\*\*/g, "").trim()).find(Boolean) || dflt;
+  function cleanMemInline(s) {
+    return String(s || "")
+      .replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))+\)/g, "$1")
+      .replace(/`|\*\*|__|~~/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function memTitleFromText(t) {
+    const lines = String(t || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+    for (const raw of lines) {
+      const s = raw.trim();
+      if (!s) continue;
+      const m = /^#{1,2}[ \t]+(.+)$/.exec(s);
+      if (!m) return "";
+      return cleanMemInline(m[1].replace(/\s+#+\s*$/, ""));
+    }
+    return "";
+  }
+
+  function memFirstLine(t, dflt = "") {
+    const lines = String(t || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    let stubFallback = "";
+    for (const raw of lines) {
+      const s = raw.trim();
+      if (/^(?:```|~~~)/.test(s)) { inFence = !inFence; continue; }
+      if (inFence || !s || /^#/.test(s) || /^[-*_]{3,}$/.test(s)) continue;
+      let line = s.replace(/^[>*\-+\s]+/, "").replace(/^\d+[.)]\s+/, "").replace(/^\[[ xX]\]\s*/, "");
+      line = cleanMemInline(line);
+      if (!line) continue;
+      if (/[:：]$/.test(line) && Array.from(line).length <= 24) {
+        if (!stubFallback) stubFallback = line;
+        continue;
+      }
+      return line;
+    }
+    return stubFallback || dflt;
+  }
+
+  const memNormKey = (s) => String(s || "").toLowerCase().replace(/\.md$/i, "").replace(/[\s\-_./:：()（）\[\]【】]+/g, "");
+
+  function isRedundantMemTitle(title, label, fileName) {
+    const t = String(title || "").trim();
+    if (!t) return true;
+    const low = t.toLowerCase();
+    if (/^(?:instructions from the human|what collie recently told the human\b)/.test(low)) return true;
+    const tKey = memNormKey(t);
+    if (!tKey) return true;
+    const stem = String(label || fileName || "").replace(/^.*\//, "").replace(/\.md$/i, "");
+    if (stem && tKey === memNormKey(stem)) return true;
+    return false;
+  }
+
+  function stripLeadingMemHeading(text) {
+    const norm = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    const lines = norm.split("\n");
+    let i = 0;
+    while (i < lines.length && !lines[i].trim()) i++;
+    if (i >= lines.length) return norm;
+    const first = lines[i].trim();
+    if (!/^#{1,2}[ \t]+.+$/.test(first)) return norm;
+    if (/\]\([^)]+\)/.test(first)) return norm;
+    let j = i + 1;
+    while (j < lines.length && !lines[j].trim()) j++;
+    const rest = lines.slice(j).join("\n");
+    return rest.trim() ? rest : norm;
+  }
+
+  function resolveMemoryCardTitle(fUse, label, o = {}) {
+    if (o.sub !== undefined) {
+      return { subText: String(o.sub), usedHeadingTitle: false };
+    }
+    const bodyPreview = (fUse.preview != null && fUse.preview !== "") ? fUse.preview : memFirstLine(fUse.text || "", "");
+    if (o.preferPreview) {
+      return { subText: bodyPreview, usedHeadingTitle: false };
+    }
+    const rawTitle = (fUse.title != null && fUse.title !== "") ? fUse.title : memTitleFromText(fUse.text || "");
+    if (rawTitle && !isRedundantMemTitle(rawTitle, label, fUse.name)) {
+      return { subText: rawTitle, usedHeadingTitle: true };
+    }
+    return { subText: bodyPreview, usedHeadingTitle: false };
+  }
 
   function renderMemoryCardHTML(f, o = {}, hit = null, terms = [], ctx = {}) {
     const searching = !!ctx.searching;
@@ -26053,23 +26143,26 @@
     const label = o.label || f.name;
     const resolved = memFileCache.get(f.name);
     const fUse = resolved ? { ...f, ...resolved, name: f.name, summary_only: false } : f;
-    const subText = o.sub ?? (fUse.preview != null && fUse.preview !== "" ? fUse.preview : memFirstLine(fUse.text || "", ""));
-    const snipHtml = searching && hit?.bodyHit ? buildMemorySnippet(fUse.text || "", terms) : "";
-    const subHtml = snipHtml ? snipHtml : esc(subText);
+    const { subText, usedHeadingTitle } = resolveMemoryCardTitle(fUse, label, o);
+    const titleMatches = !!(searching && subText && findTermRanges(subText, terms).length);
+    const snipHtml = searching && !titleMatches && hit?.bodyHit ? buildMemorySnippet(fUse.text || "", terms) : "";
+    const subHtml = snipHtml ? snipHtml : (searching ? highlightEscapedText(subText, terms) : esc(subText));
     const labelHtml = searching ? highlightEscapedText(label, terms) : esc(label);
     const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
+    const stripH1 = !o.customBody && usedHeadingTitle && !snipHtml;
+    const isLabelOnly = !subHtml;
     const isOpen = ctx.forceOpen !== undefined ? !!ctx.forceOpen : (searching ? true : !!o.open);
+    const foldCls = `mem-fold${isLabelOnly ? " is-label-only" : ""}`;
+    const summaryHtml = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-name" title="${esc(fUse.name)}">${labelHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span></span></summary>`;
     if (isOpen) {
-      const bodyHtml = o.customBody ? o.customBody(fUse) : md(fUse.text || "");
-      return `<details class="mem-fold" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}"><summary>
-          <span class="mem-name">${labelHtml}</span><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span></span></summary>
+      const bodyHtml = o.customBody ? o.customBody(fUse) : md(stripH1 ? stripLeadingMemHeading(fUse.text || "") : (fUse.text || ""));
+      return `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
         <div class="mem-body msg assistant" data-view>${bodyHtml}</div>
         ${edit ? memToolsHTML(fUse, !!o.crew) : ""}
       </details>`;
     }
-    return `<details class="mem-fold" data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}"><summary>
-        <span class="mem-name">${labelHtml}</span><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span></span></summary>
-      <div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-crew="${o.crew ? "1" : ""}" data-mem-edit="${edit ? "1" : ""}" data-mem-kind="file"></div>
+    return `<details class="${foldCls}" data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
+      <div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-crew="${o.crew ? "1" : ""}" data-mem-edit="${edit ? "1" : ""}" data-mem-strip-h1="${stripH1 ? "1" : ""}" data-mem-kind="file"></div>
     </details>`;
   }
 
@@ -26105,7 +26198,7 @@
       for (const f of list) {
         const lbl = labelOf ? labelOf(f) : f.name;
         const cached = memFileCache.get(f.name);
-        const text = cached ? cached.text : (f.text || f.preview || "");
+        const text = cached ? cached.text : (f.text || [f.title, f.preview].filter(Boolean).join("\n") || "");
         const hit = matchMemoryItem(lbl, f.name, text, terms);
         if (hit.matched) {
           matchedFiles++;
@@ -26185,15 +26278,17 @@
     const dreamSection = dreamItems.length ? `<h4 class="mem-h">${esc(tx("mem.dreamLogs", "做梦日志"))}<span class="muted">${esc(searching ? tx("mem.hitDreams", "命中 {n} 篇", { n: dreamItems.length }) : tx("mem.dreamLogsNote", "{n} 篇 · 夜间回顾与跨会话整理", { n: dreams.length }))}</span></h4>
       <div class="card">${dreamItems.map(({ d, title, hit }) => {
         const snipHtml = searching && hit?.bodyHit ? buildMemorySnippet(d.text || "", terms) : "";
-        const subHtml = snipHtml || esc(d.preview != null && d.preview !== "" ? d.preview : memFirstLine(d.text || "", d.name));
+        const subText = d.preview != null && d.preview !== "" ? d.preview : memFirstLine(d.text || "", d.name);
+        const subHtml = snipHtml || (searching ? highlightEscapedText(subText, terms) : esc(subText));
         const nameHtml = searching ? highlightEscapedText(title, terms) : esc(title);
         const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
         const openDream = searching && searchOpenRemaining > 0;
+        const dreamSummary = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="muted mem-name">${nameHtml}</span>${hitBadge ? `<span class="mem-meta-r">${hitBadge}</span>` : ""}</summary>`;
         if (openDream) {
           searchOpenRemaining--;
-          return `<details class="mem-fold" open data-mem-key="dream:${esc(d.name)}"><summary><span class="muted mem-name">${nameHtml}</span><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span>${hitBadge ? `<span class="mem-meta-r">${hitBadge}</span>` : ""}</summary><div class="mem-body msg assistant" data-view>${md(d.text || "")}</div></details>`;
+          return `<details class="mem-fold" open data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view>${md(d.text || "")}</div></details>`;
         }
-        return `<details class="mem-fold" data-mem-key="dream:${esc(d.name)}"><summary><span class="muted mem-name">${nameHtml}</span><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span>${hitBadge ? `<span class="mem-meta-r">${hitBadge}</span>` : ""}</summary><div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-kind="dream"></div></details>`;
+        return `<details class="mem-fold" data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-kind="dream"></div></details>`;
       }).join("")}</div>` : "";
 
     // Completed tasks (已结束) — progressive time buckets: near 7d by day, earlier this month by week, older by month
@@ -26210,7 +26305,7 @@
 
     const bodySections = [
       legacy.length ? group(tx("mem.legacyTitle", "旧版记忆"), tx("mem.legacyNote", "等下次做梦或换会话时拆进 memory/"), legacy, { card: { open: true } }) : "",
-      group(tx("mem.tasksTitle", "进行中的事"), tx("mem.tasksNote", "一件事一个文件，每次都读"), tasks, { card: { label: undefined, crew: true }, always: !searching, empty: tx("mem.tasksEmpty", "没有进行中的事") }),
+      group(tx("mem.tasksTitle", "进行中的事"), tx("mem.tasksNote", "一件事一个文件，每次都读"), tasks, { card: (f) => ({ label: f.name.replace(/^tasks\//, ""), crew: true }), always: !searching, empty: tx("mem.tasksEmpty", "没有进行中的事") }),
       group(tx("mem.insTitle", "你的约定"), tx("mem.insNote", "每次都读 · 长期要求和偏好"), ins, {
         card: {
           open: true,
@@ -26222,7 +26317,7 @@
         empty: tx("mem.insEmpty", "还没有"),
       }),
       group(tx("mem.notesTitle", "笔记"), tx("mem.notesNote", "只先读索引，其余需要时读"), notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) }),
-      group(tx("mem.msgsTitle", "最近说过的话"), tx("mem.msgsNote", "hub 自动记录最近 10 条，每次都读，避免重复"), msgs, { card: { edit: false, label: "messages.md" } }),
+      group(tx("mem.msgsTitle", "最近说过的话"), tx("mem.msgsNote", "hub 自动记录最近 10 条，每次都读，避免重复"), msgs, { card: { edit: false, label: "messages.md", preferPreview: true } }),
       dreamSection,
       doneSection,
     ].filter(Boolean).join("");
@@ -26384,12 +26479,12 @@
           };
           for (const f of memSearchRemote.files) {
             if (typeof f.text === "string" && !f.summary_only) {
-              memFileCache.set(f.name, { text: f.text, size: f.size, mod: f.mod, preview: f.preview || "" });
+              memFileCache.set(f.name, { text: f.text, size: f.size, mod: f.mod, title: f.title || memTitleFromText(f.text), preview: f.preview || memFirstLine(f.text, "") });
             }
           }
           for (const d of memSearchRemote.dreams) {
             if (typeof d.text === "string" && !d.summary_only) {
-              memFileCache.set("dreams/" + d.name, { text: d.text, size: d.size, mod: d.mod, preview: d.preview || "" });
+              memFileCache.set("dreams/" + d.name, { text: d.text, size: d.size, mod: d.mod, title: d.title || memTitleFromText(d.text), preview: d.preview || memFirstLine(d.text, "") });
             }
           }
           renderMemoryView(body, buildRemoteSearchMemoryView(memData, memSearchRemote));
@@ -28349,7 +28444,7 @@
         const path = f.closest("[data-path]").dataset.path;
         const text = f.text.value;
         await api("/api/super/memory", { body: { path, text } });
-        memFileCache.set(path, { text, size: new Blob([text]).size, mod: new Date().toISOString(), preview: memFirstLine(text, "") });
+        memFileCache.set(path, { text, size: new Blob([text]).size, mod: new Date().toISOString(), title: memTitleFromText(text), preview: memFirstLine(text, "") });
         memEditing = false;
         $("#auto-body")._memSig = "";
         toast(tx("common.saved", "已保存"));
