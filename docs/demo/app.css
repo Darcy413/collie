@@ -4134,9 +4134,13 @@ dialog.sheet:not(.int-sheet):not(.tm-sheet):not(.mem-io-sheet)[open] {
    otherwise make the form 2px too tall and add a second scrollbar). */
 dialog.sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
-.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; }
+dialog#launch {
+  height: min(600px, calc(var(--vh, 100dvh) - 48px));
+  max-height: min(600px, calc(var(--vh, 100dvh) - 48px));
+}
+.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; flex: none; }
 .sheet-head h3 { margin: 0; font-size: 17px; letter-spacing: -.01em; }
-.sheet-body { overflow: auto; flex: 1; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; flex: 1; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .sheet-note { margin: 0; padding: 0 20px 4px; font-size: 12px; line-height: 1.6; }
 .sheet .field { padding: 10px 20px; }
 /* ─── unified three-in-one right drawer (file preview / reply-thread / dispatched worker) ───
@@ -6825,6 +6829,11 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: style;
   }
+  dialog#launch {
+    height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+  }
+  .sheet-body { scrollbar-gutter: auto; }
   :root[data-theme="dark"] .sheet { box-shadow: 0 -2px 14px rgba(0, 0, 0, .36); }
   @media (prefers-reduced-motion: no-preference) {
     dialog.sheet:not(.int-sheet):not(.tm-sheet):not(.mem-io-sheet) {
@@ -7858,7 +7867,8 @@ mark.mem-hl {
 dialog.mem-io-sheet {
   margin: auto; padding: 0;
   width: min(460px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
-  max-height: calc(var(--vh) - 56px);
+  height: min(496px, calc(var(--vh, 100dvh) - 56px));
+  max-height: min(496px, calc(var(--vh, 100dvh) - 56px));
   border: 1px solid var(--line); border-radius: 18px;
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -7908,6 +7918,7 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 .mem-io-head h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
 .mem-io-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 16px 20px 18px; display: grid; gap: 14px; align-content: start;
   scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
 }
@@ -7969,7 +7980,9 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 }
 @media (max-width: 760px) {
   dialog.mem-io-sheet {
-    width: 100vw; max-width: 100vw; max-height: min(92dvh, calc(var(--vh) - 16px));
+    width: 100vw; max-width: 100vw;
+    height: min(512px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(512px, 84dvh, calc(var(--vh, 100dvh) - 20px));
     margin: auto 0 var(--kb-bottom, 0px); border-radius: 18px 18px 0 0; border-bottom: 0; border-left: 0; border-right: 0;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: style;
@@ -7987,7 +8000,7 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
     }
   }
   .mem-io-head { padding: 15px 14px 12px 16px; }
-  .mem-io-body { padding: 14px 16px 18px; }
+  .mem-io-body { padding: 14px 16px 18px; scrollbar-gutter: auto; }
   .mem-io-foot { padding: 12px 16px max(16px, env(safe-area-inset-bottom)); }
   .mem-io-foot .btn { min-height: 38px; padding: 0 14px; }
 }
@@ -8040,7 +8053,8 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 dialog.tm-sheet {
   margin: auto; padding: 0;
   width: min(520px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
-  max-height: calc(var(--vh) - 56px);
+  height: min(488px, calc(var(--vh, 100dvh) - 56px));
+  max-height: min(488px, calc(var(--vh, 100dvh) - 56px));
   border: 1px solid var(--line); border-radius: 18px;
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -8090,12 +8104,13 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .tm-sheet-head h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
 .tm-sheet-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 16px 20px 18px; display: grid; gap: 14px; align-content: start;
   scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
 }
 .tm-mfield { display: grid; gap: 7px; min-width: 0; }
 .tm-lab { font-size: 12px; font-weight: 600; color: var(--fg-2); line-height: 1.4; }
-.tm-when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.tm-when { display: flex; align-items: center; align-content: flex-start; gap: 8px; flex-wrap: wrap; min-width: 0; min-height: 112px; }
 .tm-when > [hidden] { display: none !important; }
 .tm-every { display: inline-flex; align-items: center; gap: 6px; }
 .tm-every input { field-sizing: content; width: auto; min-inline-size: 54px; max-inline-size: 88px; }
@@ -8118,7 +8133,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @media (max-width: 760px) {
   .tm-row { padding: 13px 14px; }
   dialog.tm-sheet {
-    width: 100vw; max-width: 100vw; max-height: min(92dvh, calc(var(--vh) - 16px));
+    width: 100vw; max-width: 100vw;
+    height: min(500px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(500px, 84dvh, calc(var(--vh, 100dvh) - 20px));
     margin: auto 0 var(--kb-bottom, 0px); border-radius: 18px 18px 0 0; border-bottom: 0; border-left: 0; border-right: 0;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: style;
@@ -8136,7 +8153,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     }
   }
   .tm-sheet-head { padding: 15px 14px 12px 16px; }
-  .tm-sheet-body { padding: 14px 16px 18px; }
+  .tm-sheet-body { padding: 14px 16px 18px; scrollbar-gutter: auto; }
+  .tm-when { min-height: 112px; }
   .tm-target .pick { max-width: 100%; height: 38px; font-size: 14px; }
   .tm-sheet-foot { padding: 12px 16px max(16px, env(safe-area-inset-bottom)); }
   .tm-sum { flex-basis: 100%; }
@@ -8970,7 +8988,8 @@ dialog.int-sheet {
   margin: auto; padding: 0;
   flex-direction: column;
   width: min(544px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
-  max-height: calc(var(--vh) - 44px);
+  height: min(600px, calc(var(--vh, 100dvh) - 44px));
+  max-height: min(600px, calc(var(--vh, 100dvh) - 44px));
   border: 1px solid var(--line); border-radius: 18px;
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -8980,6 +8999,11 @@ dialog.int-sheet {
   transition-duration: .18s;
   transition-timing-function: cubic-bezier(.22, 1, .36, 1);
   transition-behavior: allow-discrete;
+}
+dialog.int-sheet[data-modal-kind="plugin-install"],
+dialog.int-sheet[data-modal-kind="cli-guide"] {
+  height: min(500px, calc(var(--vh, 100dvh) - 44px));
+  max-height: min(500px, calc(var(--vh, 100dvh) - 44px));
 }
 @media (prefers-reduced-motion: no-preference) {
   dialog.int-sheet { transform: translate3d(0, 10px, 0) scale(.985); }
@@ -9053,12 +9077,18 @@ dialog.int-sheet .seg button {
 .int-sheet-sub { margin: 1px 0 0; font-size: 12px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .int-sheet-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 13px 18px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; align-content: start;
   scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
 }
 .int-sheet-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 54px;
   padding: 10px 18px; border-top: 1px solid var(--line); background: var(--bg); flex: none;
+}
+.int-modal-loading {
+  display: flex; align-items: center; gap: 8px;
+  padding: 14px 2px; font-size: 12.5px; color: var(--fg-3); line-height: 1.5;
 }
 .int-sheet-foot-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
@@ -9099,10 +9129,11 @@ dialog.int-sheet .seg button {
 
 /* GitForge probe box, repos, checks, 3-tier mode selector & live sample preview */
 .int-probe-box {
-  display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 9px;
+  display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-radius: 9px;
+  min-height: 54px;
   border: 1px solid var(--line); background: var(--bg-2); font-size: 12.5px; line-height: 1.5; color: var(--fg-2);
 }
-.int-probe-box .sdot { margin-top: 5px; }
+.int-probe-box .sdot { margin-top: 0; }
 .int-probe-box .int-probe-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .int-probe-box strong { color: var(--fg); font-weight: 600; }
 .int-repo-tags { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -9462,11 +9493,19 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
   .adv-inner { padding: 14px 16px 16px; }
   .adv-url-row { flex-direction: column; align-items: stretch; }
   dialog.int-sheet {
-    width: 100vw; max-width: 100vw; max-height: min(92dvh, calc(var(--vh) - 16px));
+    width: 100vw; max-width: 100vw;
+    height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
     margin: auto 0 var(--kb-bottom, 0px); border-radius: 18px 18px 0 0; border-bottom: 0; border-left: 0; border-right: 0;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: style;
   }
+  dialog.int-sheet[data-modal-kind="plugin-install"],
+  dialog.int-sheet[data-modal-kind="cli-guide"] {
+    height: min(520px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(520px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+  }
+  dialog.int-sheet:not([data-modal-kind="peers"]) .peer-tabs { padding: 0 16px; }
   :root[data-theme="dark"] dialog.int-sheet { box-shadow: 0 -2px 14px rgba(0, 0, 0, .36); }
   @media (prefers-reduced-motion: no-preference) {
     dialog.int-sheet {
@@ -9486,7 +9525,7 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
   dialog.int-sheet textarea { font-size: 16px; font-family: var(--sans); }
   dialog.int-sheet input::placeholder, dialog.int-sheet textarea::placeholder { font-size: 14px; font-family: var(--sans); }
   .int-sheet-head { padding: 12px 14px 10px 16px; }
-  .int-sheet-body { padding: 11px 16px 14px; gap: 10px; }
+  .int-sheet-body { padding: 11px 16px 14px; gap: 10px; scrollbar-gutter: auto; }
   .int-sec + .int-sec { padding-top: 10px; }
   .int-sheet-foot { padding: 10px 16px max(14px, env(safe-area-inset-bottom)); }
   .plg-meta-row, .plg-cmd-row { grid-template-columns: 76px minmax(0, 1fr); }
@@ -9529,7 +9568,7 @@ dialog.int-sheet [aria-invalid="true"] { border-color: var(--danger); }
 .plg-log-bar-left, .plg-log-bar-right { display: inline-flex; align-items: center; gap: 6px; }
 .plg-log-bar-left { font-size: 12px; color: var(--fg-3); }
 .plg-log-bar-left .plg-sel-in { width: auto; height: 28px; font-size: 12px; padding: 0 8px; }
-.plg-log-box { margin: 0; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--term-bg); color: var(--term-fg); font: 11.5px/1.6 var(--mono); max-height: 290px; overflow: auto; white-space: pre; tab-size: 2; }
+.plg-log-box { margin: 0; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--term-bg); color: var(--term-fg); font: 11.5px/1.6 var(--mono); min-height: 240px; max-height: 310px; overflow: auto; white-space: pre; tab-size: 2; }
 .plg-log-box.is-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plg-log-foot { font-size: 11.5px; color: var(--fg-3); }
 .plg-audit-card { border-radius: 12px; padding: 12px 13px; gap: 10px; }
@@ -9544,6 +9583,8 @@ dialog.int-sheet [aria-invalid="true"] { border-color: var(--danger); }
 .plg-trust-banner { padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--bg-2); font-size: 12px; color: var(--fg-2); line-height: 1.55; }
 .plg-trust-banner code { font: 11px var(--mono); background: var(--bg); padding: 1px 4px; border-radius: 4px; border: 1px solid var(--line); }
 .plg-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.plg-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; align-content: start; min-width: 0; }
+@media (max-width: 760px) { .plg-panel { gap: 10px; } }
 
 /* ─── Peer Hub controlled inbox card, QR business card & scanner ─── */
 .int-card.is-peer-featured { border-color: color-mix(in srgb, var(--fg) 18%, var(--line)); }
@@ -9609,6 +9650,9 @@ dialog.int-sheet [aria-invalid="true"] { border-color: var(--danger); }
   display: flex; align-items: center; gap: 22px; overflow-x: auto; scrollbar-width: none;
   padding: 0 22px;
   border-bottom: 1px solid var(--pm-line, var(--line)); background: transparent;
+}
+dialog.int-sheet:not([data-modal-kind="peers"]) .peer-tabs {
+  padding: 0 18px;
 }
 .peer-tabs::-webkit-scrollbar { display: none; }
 .pm-tab-ink {
@@ -9832,6 +9876,7 @@ dialog.int-sheet[data-modal-kind="peers"] .int-sheet-body {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
   scrollbar-color: var(--pm-line-2) transparent;
@@ -11531,6 +11576,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
     border-radius: 16px;
     box-shadow: var(--pm-shadow-modal);
   }
+  dialog.int-sheet[data-modal-kind="peers"] .int-sheet-body { scrollbar-gutter: auto; }
 }
 @media (max-width: 600px) {
   dialog.int-sheet[data-modal-kind="peers"] {
@@ -17566,6 +17612,8 @@ button.event.is-dispatch:hover .dl-chev {
 /* Mobile Connect Dialog (QR Pairing + Notification Channels, zero backdrop-filter) */
 .mobile-connect-sheet {
   width: min(420px, calc(100vw - 28px));
+  height: min(560px, calc(var(--vh, 100dvh) - 48px));
+  max-height: min(560px, calc(var(--vh, 100dvh) - 48px));
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -17579,8 +17627,11 @@ button.event.is-dispatch:hover .dl-chev {
 .mc-box {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .mc-head {
+  flex: none;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -17601,6 +17652,14 @@ button.event.is-dispatch:hover .dl-chev {
   color: var(--fg-3);
 }
 .mc-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -17654,10 +17713,31 @@ button.event.is-dispatch:hover .dl-chev {
 }
 .mc-qr { display: block; border-radius: 4px; }
 .mc-qr-placeholder {
-  padding: 20px 12px;
+  width: 166px;
+  height: 166px;
+  margin: 2px auto;
+  padding: 12px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px dashed var(--line-2);
+  background: var(--bg);
+  display: grid;
+  place-items: center;
   text-align: center;
   font-size: 12.5px;
   color: var(--fg-3);
+}
+.mc-code-placeholder {
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (max-width: 760px) {
+  .mobile-connect-sheet {
+    margin: auto;
+    height: min(560px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(560px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+  }
+  .mc-body { scrollbar-gutter: auto; }
 }
 .mc-code {
   display: flex;
