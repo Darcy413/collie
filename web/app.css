@@ -14497,6 +14497,10 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   border-radius: 8px;
   color: var(--fg-2);
 }
+.side.is-plan-a .nav-auto-slim:has(> .nav-auto-right[hidden]),
+.side.is-plan-a .nav-auto-slim:not(:has(> .nav-auto-right > .auto-meta:not([hidden]):not(:empty), > .nav-auto-right > .nav-auto-pills > :not([hidden]))) {
+  grid-template-columns: 26px minmax(0, 1fr);
+}
 .side.is-plan-a .nav-auto-slim .nav-ico-lite {
   width: 26px; height: 20px;
   display: grid; place-items: center;
@@ -14509,6 +14513,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 .side.is-plan-a .nav-auto-slim:hover .name,
 .side.is-plan-a .nav-auto-slim.active .name { color: var(--fg); }
 .side.is-plan-a .nav-auto-right { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.side.is-plan-a .nav-auto-right[hidden],
+.side.is-plan-a .nav-auto-right:not(:has(> .auto-meta:not([hidden]):not(:empty), > .nav-auto-pills > :not([hidden]))) { display: none; }
 .side.is-plan-a .nav-auto-slim .auto-meta {
   display: inline-flex;
   align-items: center;
@@ -14517,6 +14523,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.side.is-plan-a .nav-auto-slim .auto-meta:empty,
+.side.is-plan-a .nav-auto-slim .auto-meta[hidden] { display: none; }
 .side.is-plan-a .nav-auto-slim .auto-meta.is-err { color: var(--attn); }
 .side.is-plan-a .nav-auto-slim .auto-meta.is-queued {
   gap: 5px;

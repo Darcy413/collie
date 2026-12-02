@@ -525,18 +525,18 @@ assert.ok(!getEl("#app").classList.contains("has-file"), "closeFilePane must rem
 const closeLock = T.getCollieLayoutLock();
 assert.ok(closeLock && closeLock.snap && closeLock.snap.anchorId === "e42", "closeFilePane must preserve layout scroll lock so closing CSV/file preview does not drift main chat");
 
-// 2f) Sidebar 自动化 overview subtitle & clean integrations top row
+// 2f) Sidebar 自动化 overview subtitle (quiet by default, hover tooltip preserved) & clean integrations top row
 assert.deepEqual(
   T.formatAutoNavSub({ integrations_summary: { connected: 2, error: 0 }, peers_summary: { enabled: true, active: 1 }, timers_count: 3 }),
-  { text: "3 接入 · 3 定时", err: false, title: "" },
+  { text: "", err: false, title: "自动化 · 已连通 3 项 · 3 个定时" },
 );
-assert.equal(
-  T.formatAutoNavSub({ integrations_summary: { connected: 2, error: 1 }, timers_count: 2 }).text,
-  "1 接入异常 · 2 定时",
+assert.deepEqual(
+  T.formatAutoNavSub({ integrations_summary: { connected: 2, error: 1 }, timers_count: 2 }),
+  { text: "1 接入异常", err: true, title: "1 个外部接入异常，点开检查接入状态" },
 );
-assert.equal(
-  T.formatAutoNavSub({ integrations_summary: { connected: 0, error: 0 }, timers_count: 0 }).text,
-  "接入与定时",
+assert.deepEqual(
+  T.formatAutoNavSub({ integrations_summary: { connected: 0, error: 0 }, timers_count: 0 }),
+  { text: "", err: false, title: "自动化 · 管理记忆、定时与接入" },
 );
 const intHtml = T.integrationsHTML({ integrations: [], notify: {}, hook_key: "k" }, { enabled: true, peers: [] });
 assert.ok(!intHtml.includes("+ 添加好友边牧"), "integrations top status row must omit redundant + 添加好友边牧 button");
