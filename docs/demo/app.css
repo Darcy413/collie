@@ -16396,7 +16396,7 @@ dialog::backdrop {
   transform: none;
 }
 
-/* Compact Segmented Control (2-5 short options, zero grey trough, 1px hairline skeleton) */
+/* Compact Segmented Control (2-5 short options, Apple/Linear soft trough, zero hard borders) */
 .auto-seg {
   display: inline-flex;
   align-items: center;
@@ -16405,9 +16405,9 @@ dialog::backdrop {
   overflow-x: auto;
   scrollbar-width: none;
   padding: 2px;
-  border: 1px solid var(--auto-line, var(--line));
+  border: 0;
   border-radius: 8px;
-  background: var(--bg);
+  background: var(--auto-seg-bg, rgba(0, 0, 0, .042));
 }
 .auto-seg[hidden] { display: none !important; }
 .auto-seg::-webkit-scrollbar { display: none; }
@@ -16418,7 +16418,7 @@ dialog::backdrop {
   justify-content: center;
   height: 26px;
   padding: 0 10px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--fg-3);
@@ -16426,16 +16426,16 @@ dialog::backdrop {
   font-weight: 460;
   line-height: 1;
   white-space: nowrap;
-  transition: color .12s ease, border-color .12s ease, background-color .12s ease;
+  transition: color .14s ease, background-color .14s ease, box-shadow .14s ease;
 }
 .auto-seg-btn:hover:not(:disabled):not(.is-on) { color: var(--fg); }
 .auto-seg-btn.is-on,
 .auto-seg-btn[aria-checked="true"] {
-  background: var(--bg);
+  background: var(--auto-seg-on-bg, #ffffff);
   color: var(--fg);
-  border-color: var(--fg);
-  font-weight: 560;
-  box-shadow: 0 1px 1.5px rgba(0, 0, 0, .04);
+  border: 0;
+  font-weight: 550;
+  box-shadow: var(--auto-seg-on-shadow, 0 1px 2px rgba(0, 0, 0, .075), 0 0 0 .5px rgba(0, 0, 0, .035));
 }
 .auto-seg-btn:focus-visible {
   outline: 2px solid var(--accent);
@@ -16443,20 +16443,26 @@ dialog::backdrop {
 }
 .auto-seg-btn:disabled { opacity: .45; cursor: default; }
 
+:root[data-theme="dark"] .auto-seg {
+  background: var(--auto-seg-bg, rgba(255, 255, 255, .06));
+}
 :root[data-theme="dark"] .auto-seg-btn.is-on,
 :root[data-theme="dark"] .auto-seg-btn[aria-checked="true"] {
-  background: #1b1b21;
-  color: #f3f3f0;
-  border-color: color-mix(in srgb, var(--fg) 54%, transparent);
-  box-shadow: none;
+  background: var(--auto-seg-on-bg, rgba(255, 255, 255, .12));
+  color: #f5f5f3;
+  border: 0;
+  box-shadow: var(--auto-seg-on-shadow, 0 1px 2px rgba(0, 0, 0, .28));
 }
 @media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .auto-seg {
+    background: var(--auto-seg-bg, rgba(255, 255, 255, .06));
+  }
   :root:not([data-theme="light"]) .auto-seg-btn.is-on,
   :root:not([data-theme="light"]) .auto-seg-btn[aria-checked="true"] {
-    background: #1b1b21;
-    color: #f3f3f0;
-    border-color: color-mix(in srgb, var(--fg) 54%, transparent);
-    box-shadow: none;
+    background: var(--auto-seg-on-bg, rgba(255, 255, 255, .12));
+    color: #f5f5f3;
+    border: 0;
+    box-shadow: var(--auto-seg-on-shadow, 0 1px 2px rgba(0, 0, 0, .28));
   }
 }
 
@@ -16468,6 +16474,17 @@ dialog::backdrop {
   --auto-line-soft: #f1f1ed;
   --auto-line-ctl: #d4d4ce;
   --auto-line-ctl-hover: #9c9c94;
+  --auto-tonal: rgba(0, 0, 0, .045);
+  --auto-tonal-hover: rgba(0, 0, 0, .08);
+  --auto-tonal-press: rgba(0, 0, 0, .11);
+  --auto-ghost-hover: color-mix(in oklab, var(--fg) 5%, transparent);
+  --auto-seg-bg: rgba(0, 0, 0, .042);
+  --auto-seg-on-bg: #ffffff;
+  --auto-seg-on-shadow: 0 1px 2px rgba(0, 0, 0, .075), 0 0 0 .5px rgba(0, 0, 0, .035);
+  --auto-attn-soft: color-mix(in srgb, var(--attn) 10%, transparent);
+  --auto-attn-soft-hover: color-mix(in srgb, var(--attn) 16%, transparent);
+  --auto-radius-ctl: 8px;
+  --auto-radius-sm: 6px;
   background: var(--bg);
 }
 :root[data-theme="dark"] #v-auto {
@@ -16475,6 +16492,15 @@ dialog::backdrop {
   --auto-line-soft: #1e1e24;
   --auto-line-ctl: #373742;
   --auto-line-ctl-hover: #585868;
+  --auto-tonal: rgba(255, 255, 255, .068);
+  --auto-tonal-hover: rgba(255, 255, 255, .118);
+  --auto-tonal-press: rgba(255, 255, 255, .16);
+  --auto-ghost-hover: color-mix(in oklab, var(--fg) 6%, transparent);
+  --auto-seg-bg: rgba(255, 255, 255, .06);
+  --auto-seg-on-bg: rgba(255, 255, 255, .125);
+  --auto-seg-on-shadow: 0 1px 2px rgba(0, 0, 0, .28);
+  --auto-attn-soft: color-mix(in srgb, var(--attn) 15%, transparent);
+  --auto-attn-soft-hover: color-mix(in srgb, var(--attn) 23%, transparent);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) #v-auto {
@@ -16482,6 +16508,15 @@ dialog::backdrop {
     --auto-line-soft: #1e1e24;
     --auto-line-ctl: #373742;
     --auto-line-ctl-hover: #585868;
+    --auto-tonal: rgba(255, 255, 255, .068);
+    --auto-tonal-hover: rgba(255, 255, 255, .118);
+    --auto-tonal-press: rgba(255, 255, 255, .16);
+    --auto-ghost-hover: color-mix(in oklab, var(--fg) 6%, transparent);
+    --auto-seg-bg: rgba(255, 255, 255, .06);
+    --auto-seg-on-bg: rgba(255, 255, 255, .125);
+    --auto-seg-on-shadow: 0 1px 2px rgba(0, 0, 0, .28);
+    --auto-attn-soft: color-mix(in srgb, var(--attn) 15%, transparent);
+    --auto-attn-soft-hover: color-mix(in srgb, var(--attn) 23%, transparent);
   }
 }
 
@@ -16582,40 +16617,54 @@ dialog::backdrop {
   margin-inline: auto;
 }
 
-/* Pure-white 0-grey controls & content-sized refined selects inside #v-auto */
+/* Unified 3-Tier Borderless Button Grammar & Soft-Tonal Controls inside #v-auto
+   Tier 1 (.btn.primary): restrained solid primary CTA (at most 1 per page)
+   Tier 2 (.btn secondary): borderless soft tonal fill (now-dream, install, perms, restart, refresh, backup)
+   Tier 3 (.btn.ghost / inline actions): completely borderless text revealing subtle wash on hover */
+#v-auto .btn.primary {
+  border: 0;
+  border-radius: var(--auto-radius-ctl);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 520;
+  transition: opacity .14s ease, transform .1s ease;
+}
+#v-auto .btn.primary:hover {
+  border: 0;
+  background: var(--accent);
+  opacity: .88;
+}
 #v-auto .btn:not(.primary):not(.ghost):not(.danger-ghost) {
-  background: var(--bg);
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 7px;
+  border: 0;
+  border-radius: var(--auto-radius-ctl);
+  background: var(--auto-tonal);
   color: var(--fg);
+  font-weight: 500;
+  transition: background-color .14s ease, color .14s ease, transform .1s ease;
 }
 #v-auto .btn:not(.primary):not(.ghost):not(.danger-ghost):hover {
-  background: var(--bg);
-  border-color: var(--auto-line-ctl-hover);
+  border: 0;
+  background: var(--auto-tonal-hover);
+  color: var(--fg);
 }
-:root[data-theme="dark"] #v-auto .btn:not(.primary):not(.ghost):not(.danger-ghost):hover {
-  background: #17171b;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) #v-auto .btn:not(.primary):not(.ghost):not(.danger-ghost):hover {
-    background: #17171b;
-  }
+#v-auto .btn:not(.primary):not(.ghost):not(.danger-ghost):active {
+  background: var(--auto-tonal-press);
 }
 #v-auto .btn.small {
   height: 30px;
-  padding: 0 11px;
+  padding: 0 12px;
   font-size: 12.5px;
-  border-radius: 7px;
+  border-radius: var(--auto-radius-ctl);
 }
 #v-auto input:where(:not([type=checkbox], [type=radio])),
 #v-auto textarea {
   background: var(--bg);
-  border-color: var(--auto-line-ctl);
-  border-radius: 7px;
+  border-color: var(--auto-line);
+  border-radius: var(--auto-radius-ctl);
 }
 #v-auto input:where(:not([type=checkbox], [type=radio])):not(:disabled):hover,
 #v-auto textarea:not(:disabled):hover {
-  border-color: var(--auto-line-ctl-hover);
+  border-color: var(--auto-line-ctl);
 }
 #v-auto input:where(:not([type=checkbox], [type=radio])):focus,
 #v-auto textarea:focus {
@@ -16634,13 +16683,15 @@ dialog::backdrop {
   flex: 0 1 auto;
   justify-self: start;
   height: 30px;
-  padding: 0 8px 0 10px;
+  padding: 0 9px 0 11px;
   gap: 7px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 7px;
-  background: var(--bg);
+  border: 1px solid transparent;
+  border-radius: var(--auto-radius-ctl);
+  background: var(--auto-tonal);
   color: var(--fg);
   font-size: 12.5px;
+  font-weight: 480;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
 }
 #v-auto .pick .pv,
 #v-auto .set-sec .pick .pv,
@@ -16650,22 +16701,13 @@ dialog::backdrop {
 }
 #v-auto .pick:hover,
 #v-auto .set-sec .pick:hover {
-  border-color: var(--auto-line-ctl-hover);
-  background: var(--bg);
-}
-:root[data-theme="dark"] #v-auto .pick:hover,
-:root[data-theme="dark"] #v-auto .set-sec .pick:hover {
-  background: #17171b;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) #v-auto .pick:hover,
-  :root:not([data-theme="light"]) #v-auto .set-sec .pick:hover {
-    background: #17171b;
-  }
+  border-color: transparent;
+  background: var(--auto-tonal-hover);
 }
 #v-auto .pick:focus-visible,
 #v-auto .pick[aria-expanded="true"] {
-  border-color: var(--fg-2);
+  background: var(--bg);
+  border-color: var(--auto-line-ctl-hover);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 8%, transparent);
 }
 
@@ -16705,17 +16747,17 @@ dialog::backdrop {
   }
 }
 
-/* ── Tab 1: Memory (Paper-Flow + 1px Crisp Search & Controls, Zero Grey Washes) ── */
+/* ── Tab 1: Memory (Paper-Flow + Quiet Borderless Actions) ── */
 #v-auto .mem-search-wrap {
   height: 36px;
   padding: 0 10px 0 11px;
   margin-top: 0;
   margin-bottom: 14px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 8px;
+  border: 1px solid var(--auto-line);
+  border-radius: var(--auto-radius-ctl);
   background: var(--bg);
 }
-#v-auto .mem-search-wrap:hover { border-color: var(--auto-line-ctl-hover); }
+#v-auto .mem-search-wrap:hover { border-color: var(--auto-line-ctl); }
 #v-auto .mem-search-wrap:focus-within {
   border-color: var(--fg-2);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 8%, transparent);
@@ -16830,18 +16872,23 @@ dialog::backdrop {
 #v-auto #mem-content .mem-tools {
   padding: 2px 0 14px 18px;
 }
+#v-auto #mem-content .mem-tools .btn.small,
 #v-auto #mem-content .mem-tools .btn.ghost.small {
   height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg-2);
+  padding: 0 8px;
+  margin-right: -8px;
+  border: 0;
+  border-radius: var(--auto-radius-sm);
+  background: transparent;
+  color: var(--fg-3);
   font-size: 12px;
+  font-weight: 480;
+  transition: background-color .14s ease, color .14s ease;
 }
+#v-auto #mem-content .mem-tools .btn.small:hover,
 #v-auto #mem-content .mem-tools .btn.ghost.small:hover {
-  border-color: var(--auto-line-ctl-hover);
-  background: var(--bg);
+  border: 0;
+  background: var(--auto-ghost-hover);
   color: var(--fg);
 }
 #v-auto #mem-content .mem-edit {
@@ -16850,12 +16897,13 @@ dialog::backdrop {
 #v-auto #mem-content .mem-edit textarea {
   min-height: 220px;
   background: var(--bg);
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 8px;
+  border: 1px solid var(--auto-line);
+  border-radius: var(--auto-radius-ctl);
 }
 #v-auto .mem-hit-cnt {
-  background: var(--bg);
-  border: 1px solid var(--auto-line-ctl);
+  background: var(--auto-tonal);
+  border: 0;
+  border-radius: 5px;
 }
 #v-auto .mem-ins-group + .mem-ins-group {
   border-top: 1px solid var(--auto-line);
@@ -16876,29 +16924,59 @@ dialog::backdrop {
   background: transparent;
 }
 #v-auto .mem-ins-tag {
-  background: var(--bg);
-  border: 1px solid var(--auto-line-ctl);
+  background: var(--auto-tonal);
+  border: 0;
+  border-radius: 5px;
+  color: var(--fg-3);
 }
-#v-auto .mem-ins-item:not(.is-inferred) .mem-ins-acts { opacity: 1; }
+#v-auto .mem-ins-acts {
+  gap: 2px;
+  margin-right: -7px;
+}
+#v-auto .mem-ins-item .mem-ins-acts,
+#v-auto .mem-ins-item:not(.is-inferred) .mem-ins-acts,
+#v-auto .mem-ins-item.is-inferred .mem-ins-acts {
+  opacity: 0;
+  transition: opacity .14s ease;
+}
+#v-auto .mem-ins-item:hover .mem-ins-acts,
+#v-auto .mem-ins-item:focus-within .mem-ins-acts {
+  opacity: 1;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  #v-auto .mem-ins-item .mem-ins-acts,
+  #v-auto .mem-ins-item:not(.is-inferred) .mem-ins-acts,
+  #v-auto .mem-ins-item.is-inferred .mem-ins-acts {
+    opacity: 1;
+  }
+}
 #v-auto .mem-ins-btn,
 #v-auto .mem-ins-item:not(.is-inferred) .mem-ins-btn {
-  height: 25px;
-  padding: 0 9px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg-2);
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--auto-radius-sm);
+  background: transparent;
+  color: var(--fg-3);
   font-size: 12px;
+  font-weight: 480;
+  transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .mem-ins-btn:hover,
 #v-auto .mem-ins-item:not(.is-inferred) .mem-ins-btn:hover {
-  border-color: var(--auto-line-ctl-hover);
-  background: var(--bg);
+  border: 0;
+  background: var(--auto-ghost-hover);
   color: var(--fg);
 }
+#v-auto .mem-ins-btn.is-del:hover {
+  border: 0;
+  background: color-mix(in oklab, var(--danger) 7%, transparent);
+  color: var(--danger);
+}
 #v-auto .mem-ins-undo {
-  background: var(--bg);
-  border: 1px solid var(--auto-line-ctl);
+  background: var(--auto-tonal);
+  border: 0;
+  border-radius: var(--auto-radius-ctl);
 }
 #v-auto .mem-done {
   margin-top: 26px;
@@ -17000,19 +17078,36 @@ dialog::backdrop {
   background: transparent;
 }
 #v-auto .tm-row:last-child { border-bottom: 0; }
+#v-auto .tm-new-btn {
+  border-radius: var(--auto-radius-ctl);
+  height: 30px;
+  padding: 0 12px 0 10px;
+  font-size: 12.5px;
+  font-weight: 520;
+}
 #v-auto .tm-del {
-  margin: 0 0 0 auto;
+  margin: 0 -4px 0 auto;
   width: 28px;
   height: 28px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 6px;
-  background: var(--bg);
+  border: 0;
+  border-radius: var(--auto-radius-sm);
+  background: transparent;
   color: var(--fg-3);
+  opacity: .42;
+  transition: opacity .14s ease, background-color .14s ease, color .14s ease;
+}
+#v-auto .tm-row:hover .tm-del,
+#v-auto .tm-row:focus-within .tm-del {
+  opacity: 1;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  #v-auto .tm-del { opacity: .72; }
 }
 #v-auto .tm-del:hover {
-  border-color: color-mix(in srgb, var(--danger) 48%, var(--auto-line-ctl));
-  background: var(--bg);
+  border: 0;
+  background: color-mix(in oklab, var(--danger) 8%, transparent);
   color: var(--danger);
+  opacity: 1;
 }
 #v-auto .tm-rec {
   border: 1px solid var(--auto-line);
@@ -17059,21 +17154,24 @@ dialog::backdrop {
 #v-auto .inbox-routes-btn {
   height: 30px;
   padding: 0 11px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 7px;
-  background: var(--bg);
+  border: 0;
+  border-radius: var(--auto-radius-ctl);
+  background: var(--auto-tonal);
   color: var(--fg-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .inbox-routes-btn:hover,
 #v-auto .inbox-routes-btn.is-open {
-  background: var(--bg);
-  border-color: var(--auto-line-ctl-hover);
+  border: 0;
+  background: var(--auto-tonal-hover);
   color: var(--fg);
 }
 #v-auto .sub-pill {
-  background: var(--bg);
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 6px;
+  background: var(--auto-tonal);
+  border: 0;
+  border-radius: var(--auto-radius-sm);
 }
 #v-auto .sub-pill button:hover {
   background: transparent;
@@ -17106,26 +17204,33 @@ dialog::backdrop {
 }
 #v-auto .inbox-row:last-child { border-bottom: 0; }
 #v-auto .inbox-row .badge {
-  background: var(--bg);
-  border: 1px solid var(--auto-line);
-  border-radius: 6px;
-  padding: 3px 7px;
+  background: var(--auto-tonal);
+  border: 0;
+  border-radius: 5px;
+  padding: 2px 7px;
   color: var(--fg-3);
 }
 #v-auto .inbox-row .badge.queued {
-  border-color: var(--attn-line);
+  background: var(--auto-attn-soft);
   color: var(--attn);
 }
 #v-auto .inbox-row .badge.ignored {
-  border-style: dashed;
+  background: transparent;
   color: var(--fg-3);
+  opacity: .75;
 }
 #v-auto .inbox-row .inbox-text {
   font-size: 13.5px;
   line-height: 1.56;
 }
+#v-auto .inbox-toggle {
+  border-radius: var(--auto-radius-sm);
+  padding: 2px 6px;
+  margin-left: -6px;
+  transition: background-color .14s ease, color .14s ease;
+}
 #v-auto .inbox-toggle:hover {
-  background: transparent;
+  background: var(--auto-ghost-hover);
   color: var(--fg);
 }
 #v-auto .inbox-feed-foot {
@@ -17239,21 +17344,32 @@ dialog::backdrop {
   display: inline-flex;
   align-items: center;
   height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 6px;
-  background: var(--bg);
+  padding: 0 7px;
+  margin-right: -7px;
+  border: 0;
+  border-radius: var(--auto-radius-sm);
+  background: transparent;
   color: var(--fg-2);
   font-size: 12px;
   font-weight: 480;
-  transition: border-color .14s ease, color .14s ease;
+  transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .int-card:hover .int-act {
-  border-color: var(--auto-line-ctl-hover);
+  background: var(--auto-ghost-hover);
   color: var(--fg);
 }
+#v-auto #peer-int-card .int-status.is-paused ~ .int-act,
 #v-auto .int-card.is-error .int-act {
-  border-color: var(--attn-line);
+  padding: 0 8px;
+  margin-right: 0;
+  border: 0;
+  background: var(--auto-attn-soft);
+  color: var(--attn);
+  font-weight: 520;
+}
+#v-auto #peer-int-card:hover .int-status.is-paused ~ .int-act,
+#v-auto .int-card.is-error:hover .int-act {
+  background: var(--auto-attn-soft-hover);
   color: var(--attn);
 }
 #v-auto .int-card .switch {
@@ -17286,32 +17402,36 @@ dialog::backdrop {
 }
 #v-auto .peer-ov-row:last-child { border-bottom: 0; }
 #v-auto .peer-ov-row .btn.ghost.small {
-  height: 27px;
-  padding: 0 10px;
-  border: 1px solid var(--auto-line-ctl);
-  border-radius: 6px;
-  background: var(--bg);
+  height: 26px;
+  padding: 0 8px;
+  margin-right: -8px;
+  border: 0;
+  border-radius: var(--auto-radius-sm);
+  background: transparent;
   color: var(--fg-2);
   font-size: 12px;
+  font-weight: 480;
+  transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .peer-ov-row .btn.ghost.small:hover {
-  border-color: var(--auto-line-ctl-hover);
-  background: var(--bg);
+  border: 0;
+  background: var(--auto-ghost-hover);
   color: var(--fg);
 }
 #v-auto .peer-ov-row .btn.primary.small {
-  height: 27px;
+  height: 26px;
   padding: 0 10px;
-  border: 1px solid var(--attn-line);
-  border-radius: 6px;
-  background: var(--bg);
+  border: 0;
+  border-radius: var(--auto-radius-sm);
+  background: var(--auto-attn-soft);
   color: var(--attn);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 520;
+  transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .peer-ov-row .btn.primary.small:hover {
-  border-color: var(--attn);
-  background: var(--bg);
+  border: 0;
+  background: var(--auto-attn-soft-hover);
   color: var(--attn);
   opacity: 1;
 }
@@ -17646,6 +17766,12 @@ dialog::backdrop {
     padding: 0 11px;
     font-size: 13px;
   }
+  #v-auto .mem-ins-btn,
+  #v-auto .mem-ins-item:not(.is-inferred) .mem-ins-btn,
+  #v-auto .int-act {
+    height: 28px;
+    padding: 0 9px;
+  }
   #v-auto .pick,
   #v-auto .pick.compact,
   #v-auto .set-sec .pick,
@@ -17665,9 +17791,12 @@ dialog::backdrop {
   #v-auto #auto-tabs button[aria-selected="true"]::after {
     border-block-end-color: Highlight;
   }
+  .auto-seg {
+    outline: 1px solid CanvasText;
+  }
   .auto-seg-btn.is-on,
   .auto-seg-btn[aria-checked="true"] {
-    border-color: Highlight;
+    outline: 1px solid Highlight;
     color: HighlightText;
     background: Highlight;
   }
@@ -17678,6 +17807,9 @@ dialog::backdrop {
   #v-auto #auto-tabs button,
   #v-auto #mem-content .mem-fold > summary::before,
   #v-auto .mem-done > summary.mem-h::before,
+  #v-auto .mem-ins-acts,
+  #v-auto .mem-ins-btn,
+  #v-auto .tm-del,
   #v-auto .int-card,
   #v-auto .int-act {
     transition: none;

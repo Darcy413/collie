@@ -47,9 +47,14 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 		}
 		contains(html, `id="auto-tab-inbox-cnt"`, prefix+" inbox tab keeps unread counter span")
 
-		// 2. CSS: 792px centered axis, underline border indicator, pure-white 1px skeleton, selectors & mobile.
+		// 2. CSS: 792px centered axis, underline border indicator, pure-white 1px skeleton,
+		//    unified 3-tier borderless button grammar, soft-trough segmented controls & mobile.
 		for _, needle := range []string{
 			"--auto-col: 792px;",
+			"--auto-tonal:",
+			"--auto-seg-bg:",
+			"--auto-attn-soft:",
+			"--auto-ghost-hover:",
 			"#v-auto .auto-tabs-bar",
 			"#v-auto #auto-tabs {",
 			"max-width: var(--auto-col);",
@@ -60,11 +65,15 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 			".pick .pc.pc-ud {",
 			".auto-seg {",
 			".auto-seg-btn {",
+			"#v-auto .btn.primary {",
 			"#v-auto .set-sec .pick.compact {",
 			"width: auto;",
+			"#v-auto .mem-ins-btn.is-del:hover {",
+			"#v-auto .tm-new-btn {",
 			"#v-auto .set-box {",
 			"#v-auto .set-row {",
 			"#v-auto .int-grid.is-two {",
+			"#v-auto #peer-int-card .int-status.is-paused ~ .int-act",
 			"#v-auto .peer-ov-row .btn.primary.small {",
 			"#v-auto .mem-done > summary .muted::after",
 			"#v-auto .set-row.is-stack-mobile .set-row-copy {",
