@@ -15795,34 +15795,31 @@ button.event.is-dispatch:hover .dl-chev {
   transform: translate3d(2px, 0, 0);
 }
 
-/* Part A #2: Crisp Light-Bordered Dispatch Row (spawn + mid-session follow-up) */
+/* Part A #2: Unified Frameless Dispatch Row (spawn + mid-session follow-up) */
 .msg.user.is-task-fold {
   align-self: stretch;
   max-width: 100%;
   width: 100%;
-  margin: 0 0 2px;
+  margin: 0;
   padding: 0;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--bg);
+  border-radius: 0;
+  border: 0;
+  background: transparent;
   color: var(--fg-2);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .02);
-  overflow: hidden;
-  transition: border-color 140ms ease;
-}
-.msg.user.is-task-fold:hover,
-.msg.user.is-task-fold.is-expanded {
-  border-color: var(--line-2);
+  --user-bubble-fg: var(--fg-2);
+  box-shadow: none;
+  overflow: visible;
 }
 .wd-task-fold-head {
-  width: 100%;
+  width: auto;
   max-width: 100%;
-  display: flex;
+  min-block-size: 24px;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 10px 7px 9px;
+  padding: 4px 8px 4px 0;
   border: 0;
-  border-radius: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--fg-2);
   font: inherit;
@@ -15831,18 +15828,20 @@ button.event.is-dispatch:hover .dl-chev {
   text-align: left;
   cursor: pointer;
   min-width: 0;
+  user-select: none;
+  -webkit-user-select: none;
   transition: background-color 120ms ease, color 120ms ease;
 }
 .wd-task-fold-head:hover {
-  background: color-mix(in srgb, var(--fg) 2.5%, var(--bg));
+  background: color-mix(in srgb, var(--bg-2) 72%, transparent);
   color: var(--fg);
 }
 .wd-task-fold-head:focus-visible {
   outline: 1.5px solid color-mix(in srgb, var(--fg) 54%, transparent);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 .wd-dp-bar {
-  width: 8px;
+  width: var(--rail-col, 18px);
   height: 16px;
   display: inline-grid;
   place-items: center;
@@ -15851,7 +15850,7 @@ button.event.is-dispatch:hover .dl-chev {
 .wd-dp-bar::before {
   content: "";
   width: 2px;
-  height: 11px;
+  height: 12px;
   border-radius: 999px;
   background: var(--line-2);
   transition: background-color 120ms ease;
@@ -15882,11 +15881,14 @@ button.event.is-dispatch:hover .dl-chev {
 }
 .wd-tf-preview {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-3);
+}
+.wd-task-fold-head:hover .wd-tf-preview {
+  color: var(--fg-2);
 }
 .wd-tf-trunc {
   flex: none;
@@ -15897,16 +15899,19 @@ button.event.is-dispatch:hover .dl-chev {
   border: 1px solid var(--line);
 }
 .wd-task-fold-head .tl-chev {
-  margin-left: auto;
+  margin-left: 0;
   flex: none;
   color: var(--fg-3);
+  opacity: .72;
 }
 .wd-task-fold-head:hover .tl-chev {
   color: var(--fg-2);
+  opacity: 1;
 }
 .msg.user.is-task-fold.is-expanded > .wd-task-fold-head .tl-chev {
   transform: rotate(90deg);
   color: var(--fg-2);
+  opacity: 1;
 }
 .wd-task-fold-shell {
   display: grid;
@@ -15922,11 +15927,11 @@ button.event.is-dispatch:hover .dl-chev {
   min-height: 0;
 }
 .wd-task-fold-body {
-  margin: 0;
-  padding: 9px 12px 11px;
-  border-top: 1px solid var(--line);
-  border-left: 0;
-  background: var(--bg);
+  margin: 4px 0 4px calc(var(--rail-x, 8.5px) - 0.5px);
+  padding: 2px 4px 3px 16px;
+  border-top: 0;
+  border-left: 2px solid var(--line-2);
+  background: transparent;
   font-size: 12.5px;
   line-height: 1.62;
   color: var(--fg-2);
@@ -15937,6 +15942,14 @@ button.event.is-dispatch:hover .dl-chev {
 @media (prefers-reduced-motion: no-preference) {
   .wd-task-fold-shell {
     transition: grid-template-rows 200ms var(--ease-out-expo), opacity 160ms ease;
+  }
+}
+@media (forced-colors: active) {
+  .wd-task-fold-head:focus-visible {
+    outline-color: Highlight;
+  }
+  .wd-task-fold-head .tl-chev {
+    opacity: 1;
   }
 }
 
