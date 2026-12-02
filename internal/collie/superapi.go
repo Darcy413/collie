@@ -102,6 +102,10 @@ type routerView struct {
 	Replied bool `json:"replied,omitempty"`
 	// TurnKind distinguishes human-chat turns ("chat") from background worker/timer/system turns ("background").
 	TurnKind string `json:"turn_kind,omitempty"`
+	// Activity is an ephemeral semantic micro-status code ("memory", "progress",
+	// "reading", "dispatch", "replying") shown only while the router is actively
+	// thinking on a human chat turn. Never persisted to Entries or pushed to Feishu.
+	Activity string `json:"activity,omitempty"`
 	// The model and effort it runs with ("" = the agent's own default), and
 	// whether the settings have changed since it started.
 	Model   string `json:"model,omitempty"`
@@ -337,6 +341,9 @@ func (s *Server) superState(ctx context.Context) superView {
 		} else if !v.Router.Replied && (!sp.routerAskedAt.IsZero() || v.Router.Status == "starting") {
 			v.Router.TurnKind = "background"
 		}
+	}
+	if v.Router.Status == "working" && v.Router.TurnKind == "chat" && !v.Router.Replied && !v.Router.Dreaming && !v.Router.Handover {
+		v.Router.Activity = normalizeRouterActivity(sp.routerActivity)
 	}
 	return v
 }

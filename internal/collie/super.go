@@ -84,6 +84,9 @@ type Super struct {
 	routerIdleScreen           screenMark           // static idle-looking screen observed while router reports "working"
 	routerIdleCheckedAt        time.Time            // throttle pane.read checks during stale-working detection
 	routerStaleWorking         bool                 // router is verified idle despite herdr reporting "working"
+	routerActivity             string               // ephemeral semantic micro-status code while working on a chat turn
+	routerActivityChangedAt    time.Time            // when routerActivity last changed (2s hold/debounce)
+	routerActivityHold         time.Duration        // optional test override for routerActivityDebounce
 	routineDates               map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
 	hubUpdating                bool                 // set while Hub self-update has reserved an idle restart window
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
@@ -347,6 +350,13 @@ func newSuper(s *Server, dir string) (*Super, error) {
 
 func (sp *Super) changed() {
 	sp.dirty = true
+	sp.broadcastSSELocked()
+}
+
+// broadcastSSELocked wakes live /api/super/events SSE subscribers for ephemeral
+// UI-only state updates (such as router micro-status) without dirtying persisted
+// SQLite state or emitting chat/Feishu notifications.
+func (sp *Super) broadcastSSELocked() {
 	for ch := range sp.subs {
 		select {
 		case ch <- struct{}{}:
@@ -558,6 +568,9 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	}
 	peerRef, suppressMention := sp.peerReplyMetaLocked(reID, re)
 	e := sp.addEntryReplyLocked("collie", thread, text, peerRef, "", re, opts, check, fs...)
+	if normalizeThreadID(thread) == mainThread {
+		sp.clearRouterActivityLocked()
+	}
 	sp.routerErr = nil
 	sp.routerRetries = 0
 	sp.clearBlockedTriggersLocked()
@@ -1678,6 +1691,7 @@ func (sp *Super) tick(parent context.Context) {
 	if a, ok := live[routerName]; ok && (a.Status == "done" || a.Status == "idle" || routerStale) {
 		sp.routerSettled(ctx, a.Pane)
 	}
+	sp.refreshRouterActivity(ctx, live, routerStale, now)
 	sp.checkHandover(ctx, live, len(deliveries[routerName]) > 0)
 	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0, routerStale)
 	sp.checkRoutines(ctx, live, len(deliveries[routerName]) > 0)
@@ -2070,6 +2084,8 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			sp.routerAskedAt = now // a message mid-turn keeps the turn's start
 			sp.routerAskedChat = hasChat
 			sp.routerTurnTriggers = deliveredIDs
+			sp.routerActivity = ""
+			sp.routerActivityChangedAt = time.Time{}
 		} else {
 			if hasChat {
 				sp.routerAskedChat = true
@@ -2856,6 +2872,7 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerIdleScreen = screenMark{}
 	sp.routerIdleCheckedAt = time.Time{}
 	sp.routerStaleWorking = false
+	sp.clearRouterActivityLocked()
 	delete(sp.lastScreen, routerName)
 }
 
@@ -6716,6 +6733,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	}
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
+	sp.clearRouterActivityLocked()
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		e := sp.st.Entries[i]
 		if e.At.Before(asked) {
@@ -6971,4 +6989,288 @@ func (sp *Super) routerPendingLocked(liveKind string, st Settings) bool {
 		liveNorm = liveKind
 	}
 	return liveNorm != "" && want.Kind != "" && liveNorm != want.Kind
+}
+
+// ---------------------------------------------------------------- router micro-status (P1)
+
+const (
+	routerActivityDebounce = 2 * time.Second
+
+	routerActivityMemory   = "memory"
+	routerActivityProgress = "progress"
+	routerActivityReading  = "reading"
+	routerActivityDispatch = "dispatch"
+	routerActivityReplying = "replying"
+)
+
+var (
+	routerCollieCmdRe = regexp.MustCompile(`(?i)(?:^|[\s;&|("'` + "`" + `])(?:[^\s"'` + "`" + `;&|()]*/)?collie\s+([a-z0-9_-]+)(?:\s+([a-z0-9_-]+))?`)
+	routerHerdrCmdRe  = regexp.MustCompile(`(?i)(?:^|[\s;&|("'` + "`" + `])(?:[^\s"'` + "`" + `;&|()]*/)?herdr\s+(agent|pane)\b`)
+	routerMemoryRefRe = regexp.MustCompile(`(?i)(?:^|[\s"'=/~\\(])memory[/\\]|[/\\]memory(?:$|[\s"'/)])|(?:^|[\s"'=/~\\])memory\.md\b|(?:^|[\s"'=/~\\])instructions\.md\b`)
+)
+
+// normalizeRouterActivity enforces the strict semantic allowlist so raw paths,
+// worker names, command flags, or jargon can never leave the hub.
+func normalizeRouterActivity(act string) string {
+	switch act {
+	case routerActivityMemory,
+		routerActivityProgress,
+		routerActivityReading,
+		routerActivityDispatch,
+		routerActivityReplying:
+		return act
+	default:
+		return ""
+	}
+}
+
+func (sp *Super) routerActivityHoldDuration() time.Duration {
+	if sp != nil && sp.routerActivityHold > 0 {
+		return sp.routerActivityHold
+	}
+	return routerActivityDebounce
+}
+
+// clearRouterActivityLocked resets the ephemeral router micro-status immediately
+// (no debounce) whenever the router settles, replies, or leaves an active chat turn.
+func (sp *Super) clearRouterActivityLocked() bool {
+	changed := sp.routerActivity != ""
+	sp.routerActivity = ""
+	sp.routerActivityChangedAt = time.Time{}
+	if changed {
+		sp.broadcastSSELocked()
+	}
+	return changed
+}
+
+// applyRouterActivityLocked updates sp.routerActivity with a 2s minimum-hold
+// debounce so rapid tool bursts never flicker in the waiting indicator.
+func (sp *Super) applyRouterActivityLocked(raw string, now time.Time) bool {
+	next := normalizeRouterActivity(raw)
+	if next == sp.routerActivity {
+		return false
+	}
+	hold := sp.routerActivityHoldDuration()
+	if sp.routerActivity == "" {
+		if sp.routerActivityChangedAt.IsZero() || now.Sub(sp.routerActivityChangedAt) >= hold {
+			sp.routerActivity = next
+			sp.routerActivityChangedAt = now
+			sp.broadcastSSELocked()
+			return true
+		}
+		return false
+	}
+	if !sp.routerActivityChangedAt.IsZero() && now.Sub(sp.routerActivityChangedAt) < hold {
+		return false
+	}
+	sp.routerActivity = next
+	sp.routerActivityChangedAt = now
+	sp.broadcastSSELocked()
+	return true
+}
+
+func (sp *Super) routerHasRepliedLocked(asked time.Time) bool {
+	if asked.IsZero() {
+		return false
+	}
+	for i := len(sp.st.Entries) - 1; i >= 0 && !sp.st.Entries[i].At.Before(asked); i-- {
+		ent := sp.st.Entries[i]
+		if ent.Role == "collie" && len(ent.SwitchOptions) > 0 {
+			continue
+		}
+		if r := ent.Role; r == "collie" || r == "user" {
+			return r == "collie"
+		}
+	}
+	return false
+}
+
+func (sp *Super) hasQueuedRouterChatLocked() bool {
+	for _, t := range sp.st.Triggers {
+		if t.Status == "queued" && t.Source == "chat" && (len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshRouterActivity samples the router's live transcript only during an
+// active human chat turn and updates the ephemeral semantic micro-status.
+func (sp *Super) refreshRouterActivity(ctx context.Context, live map[string]liveAgent, routerStale bool, now time.Time) {
+	a, alive := live[routerName]
+	sp.mu.Lock()
+	activeChat := alive && a.Status == "working" && !routerStale &&
+		sp.dream == nil && sp.handover == nil &&
+		!sp.routerHasRepliedLocked(sp.routerAskedAt) &&
+		(sp.routerAskedChat || sp.hasQueuedRouterChatLocked())
+	if !activeChat {
+		sp.clearRouterActivityLocked()
+		sp.mu.Unlock()
+		return
+	}
+	askedAt := sp.routerAskedAt
+	dir := sp.routerDir()
+	srv := sp.s
+	sp.mu.Unlock()
+
+	raw := ""
+	if srv != nil {
+		raw = sp.probeRouterTranscriptActivity(srv, a, dir, askedAt)
+	}
+
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	stillActive := sp.dream == nil && sp.handover == nil &&
+		!sp.routerHasRepliedLocked(sp.routerAskedAt) &&
+		(sp.routerAskedChat || sp.hasQueuedRouterChatLocked())
+	if !stillActive {
+		sp.clearRouterActivityLocked()
+		return
+	}
+	sp.applyRouterActivityLocked(raw, now)
+}
+
+func (sp *Super) probeRouterTranscriptActivity(srv *Server, a liveAgent, routerDir string, askedAt time.Time) string {
+	kind := normalizeRouterLiveKind(a.Kind)
+	sess := a.Session
+	path, format := srv.findTranscript(kind, "id", sess, a.Pane, routerDir)
+	if path == "" && sess != "" {
+		path, format = srv.findTranscript(kind, "", "", a.Pane, routerDir)
+	}
+	if path == "" {
+		return ""
+	}
+	sp.transcriptsMu.Lock()
+	defer sp.transcriptsMu.Unlock()
+	if sp.transcripts == nil {
+		sp.transcripts = map[string]*transcript{}
+	}
+	ck := "router-act|" + path + "|" + format
+	tr := sp.transcripts[ck]
+	if tr == nil {
+		tr = newTranscript(path, format)
+		tr.openTail()
+		for k := range sp.transcripts {
+			if strings.HasPrefix(k, "router-act|") && k != ck {
+				delete(sp.transcripts, k)
+			}
+		}
+		sp.transcripts[ck] = tr
+	} else {
+		tr.update()
+	}
+	return classifyRouterActivity(tr.view(), askedAt)
+}
+
+// classifyRouterActivity inspects the current turn's transcript messages and
+// maps the router's latest tool/output into one of the five semantic codes
+// (or "" for the default thinking state).
+func classifyRouterActivity(msgs []*Message, since time.Time) string {
+	if len(msgs) == 0 {
+		return ""
+	}
+	var minStartMs int64
+	if !since.IsZero() {
+		minStartMs = since.Add(-5 * time.Second).UnixMilli()
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m == nil {
+			continue
+		}
+		if m.Kind == "user" || m.Kind == "compaction" {
+			break
+		}
+		if minStartMs > 0 && m.StartedAt > 0 && m.StartedAt < minStartMs {
+			break
+		}
+		switch m.Kind {
+		case "tool":
+			if isPlanToolName(m.Name) {
+				continue
+			}
+			return classifyRouterToolActivity(m)
+		case "assistant":
+			if m.Phase == "interim" {
+				continue
+			}
+			if strings.TrimSpace(m.Text) != "" {
+				return routerActivityReplying
+			}
+		case "thought":
+			return ""
+		}
+	}
+	return ""
+}
+
+func classifyRouterToolActivity(m *Message) string {
+	if m == nil {
+		return ""
+	}
+	name := strings.ToLower(strings.TrimSpace(m.Name))
+	cat := strings.ToLower(strings.TrimSpace(m.Category))
+	if cat == "" {
+		cat = toolCategory(m.Name, m.Subagent)
+	}
+	blob := strings.TrimSpace(m.Input + "\n" + m.Summary + "\n" + m.Detail)
+
+	if matches := routerCollieCmdRe.FindAllStringSubmatch(blob, -1); len(matches) > 0 {
+		best := ""
+		for _, sub := range matches {
+			cmd := strings.ToLower(sub[1])
+			arg := ""
+			if len(sub) > 2 {
+				arg = strings.ToLower(sub[2])
+			}
+			switch cmd {
+			case "reply":
+				return routerActivityReplying
+			case "feishu":
+				if arg == "reply" {
+					return routerActivityReplying
+				}
+				if best == "" {
+					best = routerActivityProgress
+				}
+			case "forge":
+				if arg == "comment" {
+					return routerActivityReplying
+				}
+				if best == "" {
+					best = routerActivityProgress
+				}
+			case "spawn", "send", "stop", "answer", "subscribe":
+				best = routerActivityDispatch
+			case "memory":
+				if best == "" {
+					best = routerActivityMemory
+				}
+			case "list", "show", "timer", "peer", "plugin", "hook", "status":
+				if best == "" {
+					best = routerActivityProgress
+				}
+			}
+		}
+		if best != "" {
+			return best
+		}
+	}
+	if routerHerdrCmdRe.MatchString(blob) {
+		return routerActivityProgress
+	}
+	if cat == "subagent" || name == "manage_task" || name == "manage_subagents" {
+		if name == "manage_task" || name == "manage_subagents" {
+			return routerActivityProgress
+		}
+		return routerActivityDispatch
+	}
+	if routerMemoryRefRe.MatchString(blob) {
+		return routerActivityMemory
+	}
+	switch cat {
+	case "read", "search", "web", "command":
+		return routerActivityReading
+	}
+	return ""
 }

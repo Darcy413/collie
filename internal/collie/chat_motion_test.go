@@ -25,16 +25,21 @@ const cssSrc = fs.readFileSync(path.join(root, "web", "app.css"), "utf8");
 const appSrc = fs.readFileSync(path.join(root, "web", "app.js"), "utf8");
 
 // ─── 1. Static CSS & JS Motion Contracts ───
-// 1a) Scheme B staggered mist parameters, 5-block cap, heavy-block blur exemption, and literal-time @supports guard
-assert.ok(cssSrc.includes("--cm-step: 34ms;"), "Scheme B stagger step must be 34ms");
-assert.ok(cssSrc.includes("animation: cm-mist-in 240ms var(--ease-out-expo) both;"), "Scheme B text block duration must be 240ms");
-assert.ok(cssSrc.includes("filter: blur(2.5px);"), "Scheme B soft mist blur must be capped at 2.5px");
-assert.ok(cssSrc.includes("transform: translate3d(0, 5px, 0);"), "Scheme B lift must be 5px");
-assert.ok(cssSrc.includes(":nth-child(n + 6)"), "Scheme B must hard-cap stagger at block 5");
+// 1a) Fluid Reveal v2: pure GPU compositor (opacity + translate3d), ZERO filter:blur, 180ms short beat,
+//     ul/ol > li first-8 sequential reveal, --opt/--check <=240ms delay cap, literal @supports sibling-index()
+assert.ok(!cssSrc.includes("cm-mist-in"), "legacy blur-based cm-mist-in must be replaced by pure compositor Fluid Reveal v2");
+assert.ok(!/@keyframes\s+cm-[a-z-]+\s*\{[^}]*filter\s*:\s*blur/i.test(cssSrc), "cm-* keyframes must never use filter: blur() off-screen overhead");
+assert.ok(cssSrc.includes("@keyframes cm-fluid-in") && cssSrc.includes("transform: translate3d(0, 6px, 0);"), "Fluid Reveal v2 text keyframe must use pure opacity + translate3d");
+assert.ok(cssSrc.includes("animation: cm-fluid-in 220ms var(--ease-out-expo) both;"), "Fluid Reveal v2 block duration must be 220ms");
+assert.ok(cssSrc.includes("animation: cm-crisp-in 180ms var(--ease-out-expo) both;"), "short replies must use 180ms crisp single-beat reveal");
+assert.ok(cssSrc.includes('#v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li'), "Fluid Reveal v2 must stagger ul/ol > li items");
+assert.ok(cssSrc.includes('> [data-cm-list="1"] > li:nth-child(n + 9)'), "Fluid Reveal v2 must cap list stagger after first 8 li items");
 assert.ok(cssSrc.includes("@supports (animation-delay: calc(sibling-index() * 0.1s))"), "sibling-index() must be gated with a literal time unit in @supports");
 assert.ok(!/@supports\s*\([^)]*sibling-index\(\)[^)]*var\(/.test(cssSrc), "@supports must never use var() with sibling-index()");
-assert.ok(cssSrc.includes(".md-table") && cssSrc.includes(".decision-wrap") && cssSrc.includes("animation-name: cm-crisp-in;"), "heavy/interactive blocks must skip blur");
-assert.ok(cssSrc.includes('#v-collie .say[data-enter="collie-short"]'), "single-sentence short replies must degrade to single-beat mist");
+assert.ok(cssSrc.includes(".md-table") && cssSrc.includes(".md-metrics") && cssSrc.includes(".md-steps") && cssSrc.includes(".md-callout") && cssSrc.includes(".decision-wrap") && cssSrc.includes("animation-name: cm-crisp-in;"), "rich media and interactive blocks must use crisp single-piece reveal");
+assert.ok(cssSrc.includes("animation-delay: min(var(--cm-delay, 180ms), 240ms);"), "--opt / --check interactive area delay must be hard-capped <=240ms");
+assert.ok(cssSrc.includes('#v-collie .say[data-enter="collie-short"]'), "short replies must degrade to single-beat reveal");
+assert.ok(cssSrc.includes(".working-row.say.working .wk-t.is-swap") && cssSrc.includes("@keyframes cm-wk-swap"), "micro-status text swap transition must exist");
 
 // 1b) Strict GPU compositor guardrails (no box-shadow flash animation, no height/max-height motion, no content-visibility: auto on #super-thread rows)
 assert.ok(!cssSrc.includes("@keyframes flash-collie"), "legacy box-shadow flash-collie keyframe must be replaced");
@@ -87,6 +92,9 @@ let mockReducedMotion = false;
 let mockDocHidden = false;
 let mockSupportsDisplay = false;
 let mockSupportsSibling = false;
+let mockScrollToCalls = [];
+let mockRectOverride = null;
+let mockLang = "zh";
 
 class DomNode {
   constructor(tag = "DIV", id = "") {
@@ -253,12 +261,14 @@ class DomNode {
     if (VOID_TAGS.has(this.tagName)) return "<" + tag + attrs + ">";
     return "<" + tag + attrs + ">" + this.innerHTML + "</" + tag + ">";
   }
-  addEventListener(type, fn) {
-    if (!this._listeners.has(type)) this._listeners.set(type, []);
-    this._listeners.get(type).push(fn);
+  addEventListener(type, fn, capture) {
+    const key = capture ? type + ":cap" : type;
+    if (!this._listeners.has(key)) this._listeners.set(key, []);
+    this._listeners.get(key).push(fn);
   }
-  removeEventListener(type, fn) {
-    const ls = this._listeners.get(type);
+  removeEventListener(type, fn, capture) {
+    const key = capture ? type + ":cap" : type;
+    const ls = this._listeners.get(key);
     if (!ls) return;
     const i = ls.indexOf(fn);
     if (i >= 0) ls.splice(i, 1);
@@ -269,14 +279,23 @@ class DomNode {
     ev.currentTarget = this;
     ev.preventDefault = ev.preventDefault || (() => { ev.defaultPrevented = true; });
     ev.stopPropagation = ev.stopPropagation || (() => {});
+    for (const fn of [...(this._listeners.get(type + ":cap") || [])]) fn(ev);
     for (const fn of [...(this._listeners.get(type) || [])]) fn(ev);
     return ev;
   }
   getAnimations(opts) { return mockAnimFactory(this, opts); }
   focus() { doc.activeElement = this; }
   blur() { if (doc.activeElement === this) doc.activeElement = null; }
-  scrollTo(opts) { if (opts && typeof opts.top === "number") this.scrollTop = opts.top; }
+  scrollTo(opts) {
+    mockScrollToCalls.push(opts);
+    if (opts && typeof opts.top === "number") this.scrollTop = opts.top;
+    return Promise.resolve();
+  }
   getBoundingClientRect() {
+    if (typeof mockRectOverride === "function") {
+      const custom = mockRectOverride(this);
+      if (custom) return custom;
+    }
     if (this.dataset?.id === "e306" || this.id === "unread-sep") {
       return { top: 2000 - scroller.scrollTop, bottom: 2040 - scroller.scrollTop, left: 0, right: 800, width: 800, height: 40 };
     }
@@ -480,8 +499,30 @@ const doc = {
 
 let saySeq = 200;
 let sayCalls = [];
+const i18nSrc = fs.readFileSync(path.join(root, "web", "i18n.js"), "utf8");
+const i18nWin = {
+  navigator: { language: "zh-CN", languages: ["zh-CN"] },
+  localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); }, removeItem(k) { this._m.delete(k); } },
+  document: { documentElement: { lang: "zh-CN", dataset: {}, setAttribute() {}, getAttribute() { return null; } }, title: "Collie", querySelectorAll: () => [], querySelector: () => null, getElementById: () => null },
+  addEventListener() {}, dispatchEvent() {}, console, Math, Date, JSON, Set, Map, RegExp, Object, Array, String, Number, Boolean, Error,
+};
+i18nWin.window = i18nWin;
+i18nWin.globalThis = i18nWin;
+vm.runInNewContext(i18nSrc, i18nWin);
+
 const ctx = vm.createContext({
   console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+  CollieI18n: {
+    getLang: () => mockLang,
+    locale: () => (mockLang === "en" ? "en-US" : "zh-CN"),
+    onChange: () => {},
+    t: (k, vars) => {
+      const tbl = i18nWin.CollieI18n.D[mockLang] || i18nWin.CollieI18n.D.zh;
+      let s = Object.prototype.hasOwnProperty.call(tbl, k) ? tbl[k] : "";
+      if (s && vars) s = s.replace(/\{(\w+)\}/g, (_, p) => (vars[p] ?? ""));
+      return s;
+    },
+  },
   performance: { now: () => Date.now() },
   Date, Math, JSON, Map, Set, WeakMap, Promise, RegExp, Array, Object, Number, String, Boolean, Error,
   URLSearchParams, Uint8Array, TextEncoder, atob, AbortController, Event,
@@ -551,6 +592,8 @@ const hook = [
   "    setDrawerOpen: (rootId) => { activeThreadRoot = rootId || ''; $('#app').classList.toggle('has-thread', !!rootId); },",
   "    setReadCursor: (id) => { readCursorId = id; serverReadCursorId = id; },",
   "    getAnimatedKeysSize: () => superAnimatedKeys.size,",
+  "    getStickBottom: () => collieStickBottom,",
+  "    isRevealScrollActive: () => collieRevealScrollActive,",
   "  };",
 ].join("\n");
 const marker = "  boot();\n})();";
@@ -583,36 +626,67 @@ const mkEntry = (n, role, text, extra = {}) => ({
   // Set scroller cleanly at bottom
   scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
 
-  // 2) Live bottom single short Collie reply -> data-enter="collie-short", cleaned immediately on animationend
+  // 2) Live bottom single short Collie reply (<=1 block & <=120 chars) -> data-enter="collie-short", cleaned immediately on animationend
   const e3 = mkEntry(3, "collie", "收到，已派人去查。");
   M.setSup({ router: { status: "idle", alive: true }, entries: [...baseEntries, e3], workers: [{ name: "w-lint", kind: "claude", status: "working" }], pending: [], pinned: [], earlier: true });
   M.renderSuper();
   assert.equal(superThread._colliePatchStats.lastAnimated, 1, "live single short Collie reply must animate once");
   const e3Row = superThread.querySelector('.msg[data-id="e3"]').closest(".say");
-  assert.equal(e3Row.dataset.enter, "collie-short", "single-block reply must degrade to collie-short");
+  assert.equal(e3Row.dataset.enter, "collie-short", "short single-block reply (<=120 chars) must use collie-short");
   const e3Block = e3Row.querySelector(".msg.assistant").firstElementChild;
-  e3Row.dispatch("animationend", { target: e3Block, animationName: "cm-mist-in" });
+  e3Row.dispatch("animationend", { target: e3Block, animationName: "cm-crisp-in" });
   assert.equal(e3Row.hasAttribute("data-enter"), false, "animationend must immediately strip data-enter to free compositor layer");
 
-  // 3) Live bottom multi-block Collie reply (6+ blocks) -> data-enter="collie", --sibling-index capped at 4, cleaned on animationend
+  // 2b) Single-paragraph >120 chars reply must NOT downgrade to collie-short, and tapping body fast-forwards immediately
+  const e3Long = mkEntry(31, "collie", "这是一段超过一百二十个字符的较长单段总结文本，用来验证单段落但字数超过短回复阈值时走 Fluid Reveal v2 流畅揭幕，同时验证用户在揭幕进行中轻触消息体即可一键快进收敛、立即剥离合成层标记而不会阻断任何交互行为，并且全程保持终态布局零回流零跳动体验。");
+  M.setSup({ router: { status: "idle", alive: true }, entries: [...baseEntries, e3, e3Long], workers: [{ name: "w-lint", kind: "claude", status: "working" }], pending: [], pinned: [], earlier: true });
+  M.renderSuper();
+  const e3LongRow = superThread.querySelector('.msg[data-id="e31"]').closest(".say");
+  assert.equal(e3LongRow.dataset.enter, "collie", "single paragraph >120 chars must use fluid data-enter=collie");
+  e3LongRow.dispatch("click", { target: e3LongRow.querySelector(".msg.assistant") });
+  assert.equal(e3LongRow.hasAttribute("data-enter"), false, "tapping revealing message body must immediately fast-forward and strip data-enter");
+
+  // 3) Live bottom multi-block + 10-item list + rich media + --opt -> Fluid Reveal v2 stagger, li cap at 8, --opt <=240ms, total <=1000ms
   const fence = String.fromCharCode(96).repeat(3);
-  const longMd = "第一段结论。\n\n第二段说明。\n\n- 要点一\n- 要点二\n\n" + fence + "js\nconst ok = true;\n" + fence + "\n\n第五段补充。\n\n第六段验证封顶。";
+  const tenItems = Array.from({ length: 10 }, (_, i) => "- 清单项 " + (i + 1)).join("\n");
+  const longMd = "第一段结论。\n\n第二段说明。\n\n" + tenItems + "\n\n" + fence + "js\nconst ok = true;\n" + fence + "\n\n第五段补充。\n\n第六段验证封顶。";
   const e4 = mkEntry(4, "collie", longMd, { options: ["按方案 B 开干", "先观望"] });
-  M.setSup({ router: { status: "idle", alive: true }, entries: [...baseEntries, e3, e4], workers: [{ name: "w-lint", kind: "claude", status: "working" }], pending: [{ id: "e4", options: e4.options }], pinned: [], earlier: true });
+  M.setSup({ router: { status: "idle", alive: true }, entries: [...baseEntries, e3, e3Long, e4], workers: [{ name: "w-lint", kind: "claude", status: "working" }], pending: [{ id: "e4", options: e4.options }], pinned: [], earlier: true });
   M.renderSuper();
   const e4Row = superThread.querySelector('.msg[data-id="e4"]').closest(".say");
-  assert.equal(e4Row.dataset.enter, "collie", "multi-block reply must use Scheme B data-enter=collie");
-  const e4Kids = e4Row.querySelector(".msg.assistant").children.filter((c) => !c.classList.contains("msg-acts"));
-  assert.ok(e4Kids.length >= 6, "long reply should have >=6 content blocks");
-  assert.equal(e4Kids[0].style.getPropertyValue("--sibling-index"), "0", "block 0 delay index = 0");
-  assert.equal(e4Kids[4].style.getPropertyValue("--sibling-index"), "4", "block 4 delay index = 4");
-  assert.equal(e4Kids[5].style.getPropertyValue("--sibling-index"), "4", "block 5+ delay index hard-capped at 4");
-  e4Row.dispatch("animationend", { target: e4Kids[4], animationName: "cm-mist-in" });
+  assert.equal(e4Row.dataset.enter, "collie", "multi-block/list reply must use Fluid Reveal v2 data-enter=collie");
+  const e4Msg = e4Row.querySelector(".msg.assistant");
+  const e4Ul = e4Msg.querySelector("ul");
+  assert.ok(e4Ul && e4Ul.getAttribute("data-cm-list") === "1", "ul must be expanded for sequential li reveal via data-cm-list=1");
+  const e4Lis = e4Ul.children.filter((c) => c.tagName === "LI");
+  assert.equal(e4Lis.length, 10, "list should contain 10 li items");
+  const parseMs = (el) => parseInt(el.style.getPropertyValue("--cm-delay") || "0", 10);
+  const d0 = parseMs(e4Msg.children[0]);
+  const d1 = parseMs(e4Msg.children[1]);
+  assert.equal(d0, 0, "first block delay must start at 0ms");
+  assert.ok(d1 >= 45 && d1 <= 65, "elastic step must be within 45-65ms, got " + d1);
+  assert.ok(parseMs(e4Lis[1]) > parseMs(e4Lis[0]), "list items 1..8 must stagger sequentially");
+  assert.ok(parseMs(e4Lis[7]) > parseMs(e4Lis[6]), "8th list item still staggers sequentially");
+  assert.equal(parseMs(e4Lis[8]), parseMs(e4Lis[7]), "9th list item must share 8th item delay (capped at 8)");
+  assert.equal(parseMs(e4Lis[9]), parseMs(e4Lis[7]), "10th list item must share 8th item delay (capped at 8)");
+  const allTimed = [
+    ...e4Msg.children.filter((c) => !c.classList.contains("msg-acts") && c !== e4Ul),
+    ...e4Lis,
+  ];
+  const maxUnitDelay = Math.max(...allTimed.map(parseMs));
+  assert.ok(maxUnitDelay <= 780, "max stagger delay must be hard-capped <=780ms (total <=1000ms), got " + maxUnitDelay);
+  const e4Opt = e4Msg.querySelector(".decision-wrap");
+  assert.ok(e4Opt, "decision-wrap present");
+  assert.ok(parseMs(e4Opt) <= 240, "--opt interactive delay must be hard-capped <=240ms, got " + parseMs(e4Opt));
+  const lastContentChild = e4Msg.children.filter((c) => !c.classList.contains("msg-acts") && !c.classList.contains("decision-wrap")).slice(-1)[0];
+  e4Row.dispatch("animationend", { target: lastContentChild, animationName: "cm-fluid-in" });
   assert.equal(e4Row.hasAttribute("data-enter"), false, "multi-block animationend must immediately strip data-enter");
-  assert.equal(e4Kids[0].style.getPropertyValue("--sibling-index"), "", "cleanup must remove inline --sibling-index");
+  assert.equal(e4Ul.hasAttribute("data-cm-list"), false, "cleanup must remove data-cm-list");
+  assert.equal(e4Lis[0].style.getPropertyValue("--cm-delay"), "", "cleanup must remove inline --cm-delay on li");
+  assert.equal(e4Msg.children[0].style.getPropertyValue("--sibling-index"), "", "cleanup must remove inline --sibling-index");
 
   // 4) In-place promote (pin/clap update on e4) -> ZERO replay
-  M.setSup({ router: { status: "idle", alive: true }, entries: [...baseEntries, e3, { ...e4, claps: 2 }], workers: [{ name: "w-lint", kind: "claude", status: "working" }], pending: [{ id: "e4", options: e4.options }], pinned: [{ id: "e4", role: "collie", summary: "s" }], earlier: true });
+  M.setSup({ router: { status: "idle", alive: true }, entries: [...baseEntries, e3, e3Long, { ...e4, claps: 2 }], workers: [{ name: "w-lint", kind: "claude", status: "working" }], pending: [{ id: "e4", options: e4.options }], pinned: [{ id: "e4", role: "collie", summary: "s" }], earlier: true });
   M.renderSuper();
   assert.equal(superThread._colliePatchStats.lastAnimated, 0, "promoteCollieNodeInPlace must never replay entry animation");
   assert.equal(e4Row.hasAttribute("data-enter"), false, "e4 must stay clean after in-place promote");
@@ -630,7 +704,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(superThread._colliePatchStats.lastAnimated, 0, "pre-SSE render after POST /api/super/say must NOT replay user bubble");
   assert.strictEqual(superThread.lastElementChild, optUserRow, "pre-SSE promotion must reuse exact optimistic DOM node");
   const realUserId = "e" + saySeq;
-  const afterSendEntries = [...baseEntries, e3, e4, { id: realUserId, role: "user", text: "继续推进下一步", at: new Date().toISOString(), client_msg_id: sayCalls[0].client_msg_id }];
+  const afterSendEntries = [...baseEntries, e3, e3Long, e4, { id: realUserId, role: "user", text: "继续推进下一步", at: new Date().toISOString(), client_msg_id: sayCalls[0].client_msg_id }];
   M.setSup({ router: { status: "idle", alive: true }, entries: afterSendEntries, workers: [{ name: "w-lint", kind: "claude", status: "working" }], pending: [{ id: "e4", options: e4.options }], pinned: [], earlier: true });
   M.renderSuper();
   assert.equal(superThread._colliePatchStats.lastAnimated, 0, "promoting optimistic user bubble must NOT replay");
@@ -765,6 +839,87 @@ const mkEntry = (n, role, text, extra = {}) => ({
   M.handleClapClick("e2", clapBtn);
   assert.equal(clapNum.textContent, "3", "reduced-motion clap updates count cleanly");
   assert.equal(clapNum.hasAttribute("data-prev"), false, "reduced-motion clap skips odometer roll");
+
+  // 16) Reduced-motion live Collie reply -> 0 enter animation armed
+  scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+  const e309 = mkEntry(309, "collie", "减动效模式下的单条回复。");
+  const entries16 = [...batchEntries, e304, e305, e306, e307, e308, e309];
+  M.setSup({ router: { status: "idle", alive: true }, entries: entries16, workers: [{ name: "w-lint", kind: "claude", status: "blocked" }], pending: [], pinned: [], earlier: true });
+  M.renderSuper();
+  assert.equal(superThread._colliePatchStats.lastAnimated, 0, "prefers-reduced-motion must skip enter animations");
+  assert.equal(superThread.querySelectorAll("[data-enter]").length, 0, "zero data-enter attributes under reduced motion");
+  mockReducedMotion = false;
+
+  // 17) Super-tall Collie reply while at bottom -> smoothly brings reply TOP into view (preserves opening conclusion),
+  //     releases bottom-stick so later ticks do not yank to scrollHeight, and hands over immediately on user wheel/touch
+  scroller.scrollHeight = 4000;
+  scroller.clientHeight = 700;
+  scroller.scrollTop = 3300; // at bottom (4000 - 3300 - 700 = 0)
+  mockScrollToCalls = [];
+  const tallMd = Array.from({ length: 12 }, (_, i) => "第 " + (i + 1) + " 段详细分析内容，用于验证超屏长回复智能滚到新消息顶部保住首段结论。").join("\n\n");
+  const e310 = mkEntry(310, "collie", tallMd);
+  const origAppend = superThread.appendChild.bind(superThread);
+  superThread.appendChild = (node) => {
+    const out = origAppend(node);
+    if (superThread.querySelector('.msg[data-id="e310"]')) scroller.scrollHeight = 5200;
+    return out;
+  };
+  mockRectOverride = (node) => {
+    if (node === scroller) return { top: 56, bottom: 756, left: 0, right: 900, width: 900, height: 700 };
+    if (node.classList?.contains("say") && node.querySelector?.('.msg[data-id="e310"]')) {
+      return { top: 56 + (3980 - scroller.scrollTop), bottom: 56 + (5180 - scroller.scrollTop), left: 0, right: 900, width: 900, height: 1200 };
+    }
+    return null;
+  };
+  const entries17 = [...entries16, e310];
+  M.setSup({ router: { status: "idle", alive: true }, entries: entries17, workers: [{ name: "w-lint", kind: "claude", status: "blocked" }], pending: [], pinned: [], earlier: true });
+  M.renderSuper();
+  superThread.appendChild = origAppend;
+  assert.ok(mockScrollToCalls.length >= 1, "super-tall reply must invoke smooth scrollTo");
+  const tallCall = mockScrollToCalls[mockScrollToCalls.length - 1];
+  assert.equal(tallCall.behavior, "smooth", "super-tall reply scroll must use smooth behavior");
+  assert.equal(tallCall.top, 3960, "super-tall reply must align msgTop - 20px (3960) instead of blasting to maxTop (4500)");
+  assert.equal(M.getStickBottom(), false, "super-tall reply must release bottom-stick so opening conclusion stays anchored");
+  // User wheel immediately cancels any active reveal scroll without fighting
+  scroller.dispatch("wheel", { deltaY: -40 });
+  assert.equal(M.isRevealScrollActive(), false, "wheel gesture must immediately take over control");
+  // Follow-up SSE tick while parked at tall reply top must NOT yank scrollTop to bottom (5200)
+  const parkedTop = scroller.scrollTop;
+  M.setSup({ router: { status: "idle", alive: true }, entries: entries17, workers: [{ name: "w-lint", kind: "claude", status: "blocked" }], pending: [], pinned: [], earlier: true });
+  M.renderSuper();
+  assert.equal(scroller.scrollTop, parkedTop, "subsequent SSE tick must not yank tall reply away from top");
+  mockRectOverride = null;
+
+  // 18) P1 Semantic micro-status row (#super-working): bilingual, Collie-subject copy, in-place .wk-t swap,
+  //     active only on chat turns, immediately cleared on reply/idle
+  const wkEl = getEl("#super-working");
+  mockLang = "zh";
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "memory" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.hidden, false, "active chat turn shows #super-working");
+  assert.equal(wkEl.textContent, "Collie 在翻记忆…", "Chinese memory micro-status must keep concise Collie subject copy");
+  assert.equal(wkEl.getAttribute("role"), "status", "#super-working must expose ARIA status role");
+  const avatarNodeBefore = wkEl.querySelector(".avatar");
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "progress" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.textContent, "Collie 在查进展…", "Chinese progress micro-status updates cleanly");
+  assert.strictEqual(wkEl.querySelector(".avatar"), avatarNodeBefore, "micro-status text swap must update .wk-t in place without recreating avatar DOM");
+  mockLang = "en";
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "replying" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.textContent, "Collie is drafting…", "English replying micro-status must keep crisp Collie subject copy");
+  mockLang = "zh";
+  // Background turn must stay completely silent even if activity field were set
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "background", activity: "memory" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.hidden, true, "background turn must never show #super-working micro-status");
+  // Idle hides immediately
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "dispatch" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.textContent, "Collie 在派活…", "dispatch micro-status renders cleanly");
+  M.setSup({ router: { status: "idle", alive: true }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.hidden, true, "idle router immediately hides #super-working");
 
   console.log("OK: all chat motion contracts & runtime tests passed");
   process.exit(0);
