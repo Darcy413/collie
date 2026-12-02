@@ -151,10 +151,12 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 		t.Fatalf("ROUTER.md budget text unexpected:\n%s", routerStr)
 	}
 	if !strings.Contains(routerStr, "create a timer + a notes/ workflow directly,") ||
+		!strings.Contains(routerStr, "one standing rule per short bullet") ||
+		!strings.Contains(routerStr, "never pack distinct active rules into a dense comma-separated paragraph") ||
 		!strings.Contains(routerStr, "worthwhile one-tap next step") ||
 		!strings.Contains(routerStr, "do low-risk in-scope steps yourself") ||
 		strings.Contains(routerStr, "whenever you propose an actionable suggestion") {
-		t.Fatalf("ROUTER.md missing timer-in-notes or disciplined --opt guidance:\n%s", routerStr)
+		t.Fatalf("ROUTER.md missing timer-in-notes, one-rule-per-bullet, or disciplined --opt guidance:\n%s", routerStr)
 	}
 	for _, want := range []string{
 		"Strictly respect the human's default agent/model/effort from settings",
@@ -188,6 +190,9 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 		"deduplicate instructions.md",
 		"already fully covered or internalized by ROUTER.md or an installed skill",
 		`Prune or merge "(inferred)" entries once internalized into ROUTER.md or a skill, moved into notes/, or no longer needed.`,
+		"keep one standing rule or redline per short bullet",
+		"prefer deleting outdated items",
+		"never pack distinct active rules into a dense comma-separated paragraph",
 		`"(inferred)" entries carry no permanent protection`,
 	} {
 		if !strings.Contains(dreamPrompt, want) {

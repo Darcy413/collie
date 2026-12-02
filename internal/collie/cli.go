@@ -1435,11 +1435,11 @@ session tidies it and logs to ` + "`dreams/`" + `):
 
 {{LAYOUT}}
 
-Update as you go: put standing instructions in ` + "`instructions.md`" + ` right away (for
-recurring schedules agreed in chat, create a timer + a notes/ workflow directly,
-never put them in ` + "`instructions.md`" + `); track delegated/waiting work in ` + "`tasks/<slug>.md`" + `
-(with a follow-up ` + "`timer`" + `) and move to ` + "`tasks/done/`" + ` when done. Keep up-front files (` + "`instructions.md`" + `,
-` + "`notes/index.md`" + `, open tasks; ` + "`messages.md`" + ` is hub-managed) under ~{{BUDGET}} KB total.
+Update as you go: update ` + "`instructions.md`" + ` right away — one standing rule per short bullet
+(prune stale items; never pack distinct active rules into a dense comma-separated paragraph;
+for recurring schedules, create a timer + a notes/ workflow directly, not here);
+track delegated/waiting work in ` + "`tasks/<slug>.md`" + ` (with a follow-up ` + "`timer`" + `) → ` + "`tasks/done/`" + `.
+Keep ` + "`instructions.md`" + `, ` + "`notes/index.md`" + `, open tasks under ~{{BUDGET}} KB.
 
 ## Tools (run in your shell)
 - ` + "`{{BIN}} reply [--re ID] [--topic \"title\"] [--opt \"choice\"]... [--file PATH]... [--check] [--no-copy-open] \"text\"`" + ` — message the human (` + "`--thread X`" + ` for another thread).
