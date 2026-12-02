@@ -15692,6 +15692,8 @@
   let inboxRoutesOpen = false;
   const inboxExpanded = new Set();
   let inboxLoadSeq = 0;
+  let inboxPeerNames = {};
+  let inboxPeersPromise = null;
   let autoTimer;
   let intPayload = null;
   let peersPayload = null;
@@ -15830,7 +15832,10 @@
         if (nextPeers) peersPayload = nextPeers;
         if (nextPlugins) pluginsPayload = nextPlugins;
         autoCache.integrations = { intData: nextInt, peersData: peersPayload, pluginsData: pluginsPayload };
+      } else if (nextPeers) {
+        peersPayload = nextPeers;
       }
+      if (nextPeers) refreshInboxIfStale();
       return autoCache.integrations;
     }).finally(() => {
       intWarmPromise = null;
@@ -16151,7 +16156,8 @@
       const ul = body.querySelector?.("#inbox-list");
       if (ul && typeof ul.insertAdjacentHTML === "function" && batch.length) {
         const beforeCount = ul.children ? ul.children.length : 0;
-        ul.insertAdjacentHTML("beforeend", batch.map(inboxRowHTML).join(""));
+        const fmtCtx = buildInboxThreadFormatCtx(autoCache.inbox.triggers, autoCache.inbox.threads);
+        ul.insertAdjacentHTML("beforeend", batch.map((t) => inboxRowHTML(t, fmtCtx)).join(""));
         const added = ul.children ? [...ul.children].slice(beforeCount) : [];
         if (added.length) syncInboxRows(added);
         else syncInboxOverflow(body);
@@ -16308,6 +16314,65 @@
     }).observe($("#auto-body"));
   }
 
+  function hasPeerInboxRef(triggers, threads) {
+    const ts = Array.isArray(triggers) ? triggers : [];
+    const ths = Array.isArray(threads) ? threads : [];
+    return ths.some((th) => isPeerThreadId(th?.id))
+      || ts.some((t) => isPeerThreadId(t?.thread) || isPeerThreadId(t?.source));
+  }
+  function inboxPeerNameSignature(triggers, threads) {
+    const ids = new Set();
+    for (const th of Array.isArray(threads) ? threads : []) {
+      const p = parsePeerThreadId(th?.id);
+      if (p?.peerId) ids.add(p.peerId);
+    }
+    for (const t of Array.isArray(triggers) ? triggers : []) {
+      const pt = parsePeerThreadId(t?.thread);
+      if (pt?.peerId) ids.add(pt.peerId);
+      const ps = parsePeerThreadId(t?.source);
+      if (ps?.peerId) ids.add(ps.peerId);
+    }
+    if (!ids.size) return "";
+    const parts = [];
+    for (const id of [...ids].sort()) {
+      parts.push(id + "=" + resolvePeerDisplayName(id, { triggers }));
+    }
+    return parts.join("|");
+  }
+  function refreshInboxIfStale() {
+    const body = $("#auto-body");
+    if (!body || view !== "auto" || autoTab !== "inbox" || !autoCache.inbox) return;
+    if (pickOpen && body.contains(pickOpen)) return;
+    const { triggers, threads } = autoCache.inbox;
+    const sig = computeInboxSig(triggers, threads);
+    if (sig === body._inboxSig && body._inboxRendered && body._renderedTab === "inbox") return;
+    if (hasSelectionInside(body)) return;
+    const anchor = body._inboxRendered ? captureInboxScrollAnchor(body) : null;
+    disconnectInboxObserver();
+    applyAutoBodyMode(body, "inbox");
+    body._inboxSig = sig;
+    body._inboxRendered = true;
+    body._renderedTab = "inbox";
+    body._tabRendered = true;
+    body.innerHTML = inboxHTML(triggers, threads);
+    syncInboxOverflow(body);
+    restoreInboxScrollAnchor(body, anchor);
+    setupInboxInfiniteScroll(body);
+  }
+  function ensureInboxPeersLoaded(triggers, threads) {
+    if (peersPayload || autoCache.integrations?.peersData || inboxPeersPromise) return;
+    if (!hasPeerInboxRef(triggers, threads)) return;
+    inboxPeersPromise = api("/api/super/peers", { etagKey: "peers" }).then((pr) => {
+      if (pr && !pr._notModified) {
+        peersPayload = pr;
+        if (autoCache.integrations) autoCache.integrations.peersData = pr;
+        refreshInboxIfStale();
+      }
+      return pr;
+    }).catch(() => null).finally(() => {
+      inboxPeersPromise = null;
+    });
+  }
   function computeInboxSig(triggers, threads) {
     const activeWorkers = (sup.workers || []).filter((w) => !w.ended).map((w) => w.name);
     return JSON.stringify({
@@ -16318,6 +16383,8 @@
       w: activeWorkers,
       tm: triggers.map((x) => when(x.at)),
       thm: threads.map((x) => when(x.last_at)),
+      lang: curLang(),
+      pn: inboxPeerNameSignature(triggers, threads),
     });
   }
   function computeMemoryWorkerSig() {
@@ -16362,8 +16429,12 @@
         } else {
           triggers = r.triggers || [];
           threads = r.threads || [];
-          autoCache.inbox = { triggers, threads };
+          if (r.peer_names && typeof r.peer_names === "object") {
+            inboxPeerNames = { ...r.peer_names };
+          }
+          autoCache.inbox = { triggers, threads, peerNames: inboxPeerNames };
         }
+        ensureInboxPeersLoaded(triggers, threads);
         const sameInbox = !!body._inboxRendered && (!body._renderedTab || body._renderedTab === "inbox");
         const sig = computeInboxSig(triggers, threads);
         if (sig === body._inboxSig && sameInbox) {
@@ -17194,6 +17265,7 @@
       intModal.removeAttribute("data-closing");
       intModalKind = null;
       intModalDraft = null;
+      refreshInboxIfStale();
     });
   }
 
@@ -23183,13 +23255,449 @@
     });
   }
 
-  function inboxRowHTML(t) {
+  const PROVIDER_DISPLAY_NAMES = {
+    github: "GitHub",
+    gitlab: "GitLab",
+    gitea: "Gitea",
+    forgejo: "Forgejo",
+    bitbucket: "Bitbucket",
+    codeberg: "Codeberg",
+    lark: "Lark",
+    slack: "Slack",
+    discord: "Discord",
+    telegram: "Telegram",
+    jira: "Jira",
+    linear: "Linear",
+    ci: "CI",
+    webhook: "Webhook",
+  };
+  const PROVIDER_I18N_ZH = {
+    feishu: ["src.feishu", "飞书"],
+    dingtalk: ["src.dingtalk", "钉钉"],
+    wecom: ["src.wecom", "企业微信"],
+  };
+  const PROVIDER_UPPER_TOKENS = new Set(["ci", "cd", "pr", "mr", "qa", "ops", "api", "id", "ui", "ux", "db", "ai", "ml", "sdk", "cli"]);
+  const FORGE_ITEM_RE = /^([a-z][a-z0-9_-]{0,31}):([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)([#!])(\d+)$/i;
+  const FORGE_REPO_RE = /^([a-z][a-z0-9_-]{0,31}):([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)$/i;
+  const OPAQUE_THREAD_TOKEN_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|(?:oc|om|omt|ou)_[a-z0-9]{8,})$/i;
+  const GENERIC_TOPIC_TOKENS = new Set(["default", "main", "general"]);
+
+  function clipLabel(s, max = 36) {
+    const str = String(s || "").replace(/\s+/g, " ").trim();
+    if (!str) return "";
+    const chars = Array.from(str);
+    return chars.length > max ? chars.slice(0, max - 1).join("").trimEnd() + "…" : str;
+  }
+  function isOpaqueThreadToken(s) {
+    const v = String(s || "").trim();
+    return !v || OPAQUE_THREAD_TOKEN_RE.test(v);
+  }
+  function isPeerThreadId(id) {
+    return /^peer:/i.test(String(id || "").trim());
+  }
+  function parsePeerThreadId(threadId) {
+    const raw = String(threadId || "").trim();
+    if (!/^peer:/i.test(raw)) return null;
+    const rest = raw.slice(5);
+    const colon = rest.indexOf(":");
+    const peerId = (colon >= 0 ? rest.slice(0, colon) : rest).trim();
+    const topicRaw = (colon >= 0 ? rest.slice(colon + 1) : "").trim();
+    return { peerId, topicRaw };
+  }
+  function humanizeProviderName(kind, opts = {}) {
+    const raw = String(kind || "").trim();
+    if (!raw) return "";
+    const k = raw.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(PROVIDER_I18N_ZH, k)) {
+      const [key, zh] = PROVIDER_I18N_ZH[k];
+      return tx(key, zh);
+    }
+    if (Object.prototype.hasOwnProperty.call(PROVIDER_DISPLAY_NAMES, k)) {
+      return PROVIDER_DISPLAY_NAMES[k];
+    }
+    const ints = opts.integrations || intPayload?.integrations || autoCache.integrations?.intData?.integrations;
+    if (Array.isArray(ints)) {
+      const hit = ints.find((item) => String(item?.kind || "").toLowerCase() === k);
+      if (hit?.name) return locInt(hit.name);
+    }
+    const words = raw.split(/[-_]+/).filter(Boolean);
+    if (!words.length) return raw;
+    return words.map((w) => {
+      const lw = w.toLowerCase();
+      if (PROVIDER_UPPER_TOKENS.has(lw)) return lw.toUpperCase();
+      return /^[a-z]/.test(w) ? w[0].toUpperCase() + w.slice(1) : w;
+    }).join(" ");
+  }
+  function humanizeThreadTopic(topicRaw, threadTitle = "") {
+    const cleanTitle = clipLabel(threadTitle, 32);
+    if (cleanTitle && !/^(?:peer|chat|webhook):/i.test(cleanTitle) && !isOpaqueThreadToken(cleanTitle)) {
+      return cleanTitle;
+    }
+    const raw = String(topicRaw || "").trim().replace(/^#+/, "");
+    if (!raw) return "";
+    if (GENERIC_TOPIC_TOKENS.has(raw.toLowerCase()) || isOpaqueThreadToken(raw)) return "";
+    const readable = raw.replace(/[:_-]+/g, " ").replace(/\s+/g, " ").trim();
+    return clipLabel(readable, 32);
+  }
+  function lookupPeerNameInList(list, pidLower) {
+    if (!Array.isArray(list)) return "";
+    for (const p of list) {
+      if (!p) continue;
+      if (String(p.id || "").trim().toLowerCase() === pidLower) {
+        const name = String(p.name || "").trim();
+        if (name) return name;
+      }
+    }
+    return "";
+  }
+  function lookupPeerNameInMap(mapObj, pid, pidLower) {
+    if (!mapObj) return "";
+    if (mapObj instanceof Map) {
+      const direct = mapObj.get(pid) || mapObj.get(pidLower);
+      if (direct && String(direct).trim()) return String(direct).trim();
+      for (const [k, v] of mapObj.entries()) {
+        if (String(k || "").trim().toLowerCase() === pidLower && String(v || "").trim()) {
+          return String(v).trim();
+        }
+      }
+      return "";
+    }
+    if (typeof mapObj === "object") {
+      if (typeof mapObj[pid] === "string" && mapObj[pid].trim()) return mapObj[pid].trim();
+      for (const [k, v] of Object.entries(mapObj)) {
+        if (k.trim().toLowerCase() === pidLower && typeof v === "string" && v.trim()) {
+          return v.trim();
+        }
+      }
+    }
+    return "";
+  }
+  function isUsablePeerFromName(fromVal) {
+    const f = String(fromVal || "").trim();
+    if (!f) return false;
+    const fl = f.toLowerCase();
+    if (fl === ROUTER || fl === "you" || fl.startsWith("peer:") || isOpaqueThreadToken(f)) return false;
+    return true;
+  }
+  function extractPeerNameFromTrigger(t, pidLower) {
+    if (!t || !isUsablePeerFromName(t.from)) return "";
+    const src = String(t.source || "").trim().toLowerCase();
+    if (src === "peer:" + pidLower) return String(t.from).trim();
+    if (src === "peer") {
+      const pt = parsePeerThreadId(t.thread);
+      if (pt && pt.peerId.toLowerCase() === pidLower) return String(t.from).trim();
+    }
+    return "";
+  }
+  function resolvePeerDisplayName(peerId, ctx = {}) {
+    const pid = String(peerId || "").trim();
+    if (!pid) return "";
+    const pidLower = pid.toLowerCase();
+    // 1. Explicit overrides passed by caller (e.g. tests or prebuilt context)
+    const fromCtxList = lookupPeerNameInList(ctx.peers, pidLower);
+    if (fromCtxList) return fromCtxList;
+    const fromCtxMap = lookupPeerNameInMap(ctx.peerNames, pid, pidLower);
+    if (fromCtxMap) return fromCtxMap;
+    // 2. Live loaded peers state (reflects in-session renames immediately)
+    const livePeers = peersPayload?.peers || autoCache.integrations?.peersData?.peers;
+    const fromLive = lookupPeerNameInList(livePeers, pidLower);
+    if (fromLive) return fromLive;
+    // 3. Server-returned peer_names map from /api/super/triggers
+    const fromInboxMap = lookupPeerNameInMap(inboxPeerNames, pid, pidLower)
+      || lookupPeerNameInMap(autoCache.inbox?.peerNames, pid, pidLower);
+    if (fromInboxMap) return fromInboxMap;
+    // 4. Optional name field directly on thread object
+    const thName = String(ctx.thread?.peer_name || ctx.thread?.peerName || ctx.thread?.source_name || "").trim();
+    if (thName && !isPeerThreadId(thName)) return thName;
+    // 5. Fallback from peer trigger `from` field
+    const fromPre = lookupPeerNameInMap(ctx.fallbackPeerNames, pid, pidLower);
+    if (fromPre) return fromPre;
+    if (ctx.trigger) {
+      const hit = extractPeerNameFromTrigger(ctx.trigger, pidLower);
+      if (hit) return hit;
+    }
+    const trigLists = [ctx.triggers, autoCache.inbox?.triggers];
+    for (const list of trigLists) {
+      if (!Array.isArray(list)) continue;
+      for (const tr of list) {
+        const hit = extractPeerNameFromTrigger(tr, pidLower);
+        if (hit) return hit;
+      }
+    }
+    return "";
+  }
+  function buildInboxThreadFormatCtx(triggers = [], threads = [], opts = {}) {
+    const ts = Array.isArray(triggers) ? triggers : [];
+    const ths = Array.isArray(threads) ? threads : [];
+    const threadById = new Map();
+    for (const th of ths) {
+      if (th && th.id) threadById.set(th.id, th);
+    }
+    const fallbackPeerNames = new Map();
+    for (const t of ts) {
+      const ps = parsePeerThreadId(t?.source);
+      const pid = ps?.peerId || (String(t?.source || "").trim().toLowerCase() === "peer" ? parsePeerThreadId(t?.thread)?.peerId : "");
+      if (!pid) continue;
+      const pidLower = pid.toLowerCase();
+      if (!fallbackPeerNames.has(pidLower) && isUsablePeerFromName(t?.from)) {
+        fallbackPeerNames.set(pidLower, String(t.from).trim());
+      }
+    }
+    const baseCtx = {
+      peers: opts.peers,
+      peerNames: opts.peerNames,
+      integrations: opts.integrations,
+      triggers: ts,
+      threads: ths,
+      threadById,
+      fallbackPeerNames,
+    };
+    // Count peer threads sharing the same display base name to disambiguate multi-topic pals.
+    const peerBaseCounts = new Map();
+    const peerItems = [];
+    const fallbackPal = tx("src.peer", "好狗友");
+    for (const th of ths) {
+      const parsed = parsePeerThreadId(th?.id);
+      if (!parsed) continue;
+      const peerName = resolvePeerDisplayName(parsed.peerId, { ...baseCtx, thread: th });
+      const baseName = peerName || fallbackPal;
+      peerBaseCounts.set(baseName, (peerBaseCounts.get(baseName) || 0) + 1);
+      const topic = humanizeThreadTopic(parsed.topicRaw, th?.title || "");
+      peerItems.push({ id: th.id, baseName, topic });
+    }
+    // If two threads for the same pal still collide (e.g. opaque/empty topics), assign quiet #1/#2 suffix.
+    const disambigByThreadId = new Map();
+    const prelimCounts = new Map();
+    const prelimById = new Map();
+    for (const it of peerItems) {
+      const multi = (peerBaseCounts.get(it.baseName) || 0) > 1;
+      const prelim = multi && it.topic ? `${it.baseName} · ${it.topic}` : it.baseName;
+      prelimById.set(it.id, prelim);
+      prelimCounts.set(prelim, (prelimCounts.get(prelim) || 0) + 1);
+    }
+    const prelimSeen = new Map();
+    for (const it of peerItems) {
+      const prelim = prelimById.get(it.id);
+      if ((prelimCounts.get(prelim) || 0) > 1) {
+        const idx = (prelimSeen.get(prelim) || 0) + 1;
+        prelimSeen.set(prelim, idx);
+        disambigByThreadId.set(it.id, `${prelim} #${idx}`);
+      }
+    }
+    return {
+      ...baseCtx,
+      peerBaseCounts,
+      disambigByThreadId,
+    };
+  }
+  function formatThreadSourceInfo(threadId, opts = {}) {
+    const raw = String(threadId || "").trim();
+    if (!raw || raw === "chat:main" || raw === "main") {
+      return { label: tx("inbox.srcMain", "主会话"), kind: "main", topic: "", peerId: "", peerName: "", topicInLabel: false };
+    }
+    const threadObj = opts.thread || opts.threadById?.get?.(raw) || null;
+    const threadTitle = opts.threadTitle ?? threadObj?.title ?? "";
+
+    // 1. Peer (Collie's Pals): peer:<peer_id> or peer:<peer_id>:<topic>
+    const peerParsed = parsePeerThreadId(raw);
+    if (peerParsed) {
+      const peerName = resolvePeerDisplayName(peerParsed.peerId, { ...opts, thread: threadObj });
+      const baseName = peerName || tx("src.peer", "好狗友");
+      const topic = humanizeThreadTopic(peerParsed.topicRaw, threadTitle);
+      let multiPeerTopic = !!opts.multiPeerTopic;
+      if (!multiPeerTopic && opts.peerBaseCounts instanceof Map) {
+        multiPeerTopic = (opts.peerBaseCounts.get(baseName) || 0) > 1;
+      } else if (!multiPeerTopic && Array.isArray(opts.threads)) {
+        let sameCount = 0;
+        const fallbackPal = tx("src.peer", "好狗友");
+        for (const th of opts.threads) {
+          const p = parsePeerThreadId(th?.id);
+          if (!p) continue;
+          const nm = resolvePeerDisplayName(p.peerId, { ...opts, thread: th }) || fallbackPal;
+          if (nm === baseName) sameCount++;
+        }
+        multiPeerTopic = sameCount > 1;
+      }
+      const disambig = opts.disambigByThreadId?.get?.(raw);
+      if (disambig) {
+        return { label: disambig, kind: "peer", topic, peerId: peerParsed.peerId, peerName, topicInLabel: !!topic };
+      }
+      const showTopic = opts.includeTopic === true || (opts.includeTopic !== false && multiPeerTopic && !!topic);
+      const label = showTopic && topic ? `${baseName} · ${topic}` : baseName;
+      return { label, kind: "peer", topic, peerId: peerParsed.peerId, peerName, topicInLabel: showTopic && !!topic };
+    }
+
+    // 2. Feishu / Lark threads
+    if (/^(?:feishu|lark):/i.test(raw)) {
+      const isLark = /^lark:/i.test(raw);
+      const provider = isLark ? "Lark" : tx("src.feishu", "飞书");
+      const rest = raw.slice(raw.indexOf(":") + 1).trim();
+      const lowerRest = rest.toLowerCase();
+      if (!rest || lowerRest === "events") {
+        return { label: tx("inbox.srcEvents", "{provider} 动态", { provider }), kind: isLark ? "lark" : "feishu", topic: "", peerId: "", peerName: "", topicInLabel: false };
+      }
+      const parts = rest.split(":").map((x) => x.trim()).filter(Boolean);
+      const isFeedback = parts.some((p) => /^(?:feedback|group[-_]?feedback)$/i.test(p));
+      if (isFeedback) {
+        const extra = parts.filter((p) => !/^(?:feedback|group[-_]?feedback|group)$/i.test(p) && !isOpaqueThreadToken(p));
+        const extraTopic = humanizeThreadTopic(extra.join(" "), threadTitle);
+        const fbLabel = isLark ? tx("inbox.srcLarkFeedback", "Lark 群反馈") : tx("inbox.srcFeishuFeedback", "飞书群反馈");
+        return { label: extraTopic ? `${fbLabel} · ${extraTopic}` : fbLabel, kind: isLark ? "lark" : "feishu", topic: extraTopic, peerId: "", peerName: "", topicInLabel: !!extraTopic };
+      }
+      const readableTitle = humanizeThreadTopic("", threadTitle);
+      if (readableTitle) {
+        return { label: `${provider} · ${readableTitle}`, kind: isLark ? "lark" : "feishu", topic: readableTitle, peerId: "", peerName: "", topicInLabel: true };
+      }
+      const nonOpaque = parts.filter((p) => !isOpaqueThreadToken(p));
+      const topic = nonOpaque.length ? humanizeThreadTopic(nonOpaque.join(" "), "") : "";
+      if (topic) {
+        return { label: `${provider} · ${topic}`, kind: isLark ? "lark" : "feishu", topic, peerId: "", peerName: "", topicInLabel: true };
+      }
+      const chatLbl = isLark ? tx("inbox.srcLarkChat", "Lark 会话") : tx("inbox.srcFeishuChat", "飞书会话");
+      return { label: chatLbl, kind: isLark ? "lark" : "feishu", topic: "", peerId: "", peerName: "", topicInLabel: false };
+    }
+
+    // 3. Group / Feedback threads
+    if (/^(?:feedback|group[-_]?feedback|group):/i.test(raw)) {
+      const colon = raw.indexOf(":");
+      const prefix = raw.slice(0, colon).toLowerCase();
+      const rest = raw.slice(colon + 1).trim();
+      const parts = rest.split(":").map((x) => x.trim()).filter(Boolean);
+      const isFeedback = prefix !== "group" || parts.some((p) => /^(?:feedback|group[-_]?feedback)$/i.test(p));
+      if (isFeedback) {
+        const extra = parts.filter((p) => !/^(?:feedback|group[-_]?feedback)$/i.test(p) && !isOpaqueThreadToken(p));
+        const topic = humanizeThreadTopic(extra.join(" "), threadTitle);
+        const base = tx("inbox.srcGroupFeedback", "群反馈");
+        return { label: topic ? `${base} · ${topic}` : base, kind: "group", topic, peerId: "", peerName: "", topicInLabel: !!topic };
+      }
+      const nonOpaque = parts.filter((p) => !isOpaqueThreadToken(p));
+      const topic = humanizeThreadTopic(nonOpaque.join(" "), threadTitle);
+      const label = topic ? tx("inbox.srcGroupNamed", "群聊 · {name}", { name: topic }) : tx("inbox.srcGroup", "群聊");
+      return { label, kind: "group", topic, peerId: "", peerName: "", topicInLabel: !!topic };
+    }
+
+    // 4. Other chat / timer / worker / webhook threads
+    if (/^chat:/i.test(raw)) {
+      const rest = raw.slice(5).trim();
+      const topic = humanizeThreadTopic(rest, threadTitle);
+      const base = tx("src.chat", "对话");
+      return { label: topic ? `${base} · ${topic}` : base, kind: "chat", topic, peerId: "", peerName: "", topicInLabel: !!topic };
+    }
+    if (/^timers?:/i.test(raw)) {
+      const rest = raw.slice(raw.indexOf(":") + 1).trim();
+      const topic = humanizeThreadTopic(rest, threadTitle);
+      const base = tx("src.timer", "定时");
+      return { label: topic ? `${base} · ${topic}` : base, kind: "timer", topic, peerId: "", peerName: "", topicInLabel: !!topic };
+    }
+    if (/^worker:/i.test(raw)) {
+      const rest = raw.slice(7).trim();
+      const base = tx("src.worker", "派出的 agent");
+      return { label: rest ? `${base} · ${rest}` : base, kind: "worker", topic: rest, peerId: "", peerName: "", topicInLabel: !!rest };
+    }
+    if (/^webhook:/i.test(raw)) {
+      const inner = raw.slice(8).trim();
+      if (!inner) return { label: tx("src.webhook", "Webhook"), kind: "webhook", topic: "", peerId: "", peerName: "", topicInLabel: false };
+      if (inner.includes(":")) return formatThreadSourceInfo(inner, opts);
+      if (inner.toLowerCase() === "events") {
+        return { label: tx("inbox.srcEvents", "{provider} 动态", { provider: tx("src.webhook", "Webhook") }), kind: "webhook", topic: "", peerId: "", peerName: "", topicInLabel: false };
+      }
+      const name = humanizeProviderName(inner, opts);
+      return { label: name === tx("src.webhook", "Webhook") ? name : `${tx("src.webhook", "Webhook")} · ${name}`, kind: "webhook", topic: name, peerId: "", peerName: "", topicInLabel: true };
+    }
+
+    // 5. Code hosting providers: github:owner/repo#12, gitlab:group/repo!18, custom-forge:org/repo#9
+    const itemMatch = FORGE_ITEM_RE.exec(raw);
+    if (itemMatch) {
+      const provider = humanizeProviderName(itemMatch[1], opts);
+      const repoSegs = itemMatch[2].split("/").filter(Boolean);
+      const repo = repoSegs[repoSegs.length - 1] || itemMatch[2];
+      const sep = itemMatch[3];
+      const num = itemMatch[4];
+      return { label: `${provider} · ${repo} ${sep}${num}`, kind: "forge", topic: `${repo} ${sep}${num}`, peerId: "", peerName: "", topicInLabel: true };
+    }
+    const repoMatch = FORGE_REPO_RE.exec(raw);
+    if (repoMatch) {
+      const provider = humanizeProviderName(repoMatch[1], opts);
+      const repoSegs = repoMatch[2].split("/").filter(Boolean);
+      const repo = repoSegs[repoSegs.length - 1] || repoMatch[2];
+      return { label: `${provider} · ${repo}`, kind: "forge", topic: repo, peerId: "", peerName: "", topicInLabel: true };
+    }
+
+    // 6. Generic <prefix>:<rest> (strip raw colon prefix cleanly)
+    const colonIdx = raw.indexOf(":");
+    if (colonIdx > 0 && colonIdx < raw.length - 1) {
+      const prefix = raw.slice(0, colonIdx).trim();
+      const rest = raw.slice(colonIdx + 1).trim();
+      const provider = humanizeProviderName(prefix, opts);
+      if (rest.toLowerCase() === "events") {
+        return { label: tx("inbox.srcEvents", "{provider} 动态", { provider }), kind: prefix.toLowerCase(), topic: "", peerId: "", peerName: "", topicInLabel: false };
+      }
+      if (rest.toLowerCase() === prefix.toLowerCase()) {
+        return { label: provider, kind: prefix.toLowerCase(), topic: "", peerId: "", peerName: "", topicInLabel: false };
+      }
+      const topic = humanizeThreadTopic(rest, threadTitle);
+      return { label: topic ? `${provider} · ${topic}` : provider, kind: prefix.toLowerCase(), topic, peerId: "", peerName: "", topicInLabel: !!topic };
+    }
+
+    const fallback = humanizeThreadTopic(raw, threadTitle) || raw;
+    return { label: fallback, kind: "other", topic: "", peerId: "", peerName: "", topicInLabel: false };
+  }
+  function formatThreadSourceLabel(threadId, opts = {}) {
+    return formatThreadSourceInfo(threadId, opts).label;
+  }
+  function formatEventSourceLabel(source, opts = {}) {
+    const raw = String(source || "").trim();
+    if (!raw) return "";
+    if (Object.prototype.hasOwnProperty.call(SOURCE_ZH, raw)) return SOURCE_LABEL[raw];
+    const lower = raw.toLowerCase();
+    if (lower === "peer" || lower.startsWith("peer:")) return tx("src.peer", "好狗友");
+    if (lower.startsWith("webhook:")) {
+      const inner = raw.slice(8).trim();
+      if (!inner) return tx("src.webhook", "Webhook");
+      const il = inner.toLowerCase();
+      if (il === "peer" || il.startsWith("peer:")) return tx("src.peer", "好狗友");
+      if (Object.prototype.hasOwnProperty.call(SOURCE_ZH, il)) return SOURCE_LABEL[il];
+      return humanizeProviderName(inner, opts);
+    }
+    if (raw.includes(":")) return formatThreadSourceLabel(raw, opts);
+    return humanizeProviderName(raw, opts);
+  }
+  function formatEventFromLabel(from, opts = {}) {
+    const raw = String(from || "").trim();
+    if (!raw) return "";
+    if (raw === ROUTER) return "Collie";
+    if (raw.toLowerCase() === "feishu") return tx("src.feishu", "飞书");
+    if (raw.toLowerCase() === "lark") return "Lark";
+    const peerParsed = parsePeerThreadId(raw);
+    if (peerParsed) return resolvePeerDisplayName(peerParsed.peerId, opts) || tx("src.peer", "好狗友");
+    if (isOpaqueThreadToken(raw)) return "";
+    return raw;
+  }
+
+  function inboxRowHTML(t, fmtCtx = null) {
     const id = String(t.id ?? "");
     const expanded = inboxExpanded.has(id);
     const textId = inboxTextId(id);
+    const ctx = fmtCtx || buildInboxThreadFormatCtx(autoCache.inbox?.triggers, autoCache.inbox?.threads);
+    const srcLabel = formatEventSourceLabel(t.source, ctx);
+    const threadInfo = formatThreadSourceInfo(t.thread, { ...ctx, trigger: t, thread: ctx.threadById?.get?.(t.thread) });
+    const threadLabel = threadInfo.label;
+    const srcLower = String(t.source || "").trim().toLowerCase();
+    const isPeerSrc = srcLower === "peer" || srcLower.startsWith("peer:");
+    const sameProviderAsThread = !!srcLabel && (
+      threadLabel === srcLabel
+      || threadLabel.startsWith(srcLabel + " · ")
+      || threadLabel.startsWith(srcLabel + " ")
+      || (srcLabel === tx("src.feishu", "飞书") && threadInfo.kind === "feishu")
+      || (srcLabel === "Lark" && threadInfo.kind === "lark")
+    );
+    const showSrc = !!srcLabel && !sameProviderAsThread;
+    const fromLabel = formatEventFromLabel(t.from, ctx);
+    const suppressRedundantPeerFrom = isPeerSrc && !!threadInfo.peerName;
+    const showFrom = !!fromLabel && !suppressRedundantPeerFrom && fromLabel !== srcLabel && fromLabel !== threadLabel;
     return `<li class="row inbox-row${expanded ? " is-expanded is-expandable" : ""}" data-inbox-id="${esc(id)}">
         <span class="badge ${esc(t.status === "queued" ? "queued" : t.status === "ignored" ? "ignored" : t.action === "candidate" ? "candidate" : "")}">${esc({ queued: tx("inbox.stQueued", "排队"), delivered: tx("inbox.stDelivered", "已投递"), ignored: tx("inbox.stIgnored", "已忽略") }[t.status] || t.status)}</span>
-        <div class="inbox-main"><div class="meta"><b>#${esc(id)}</b><span>${esc(SOURCE_LABEL[t.source] || t.source)}</span><span>${esc(t.thread)}</span>${t.from ? `<span>from ${esc(t.from === ROUTER ? "Collie" : t.from)}</span>` : ""}${t.targets?.length ? `<span>→ ${esc(t.targets.map((x) => x === ROUTER ? "Collie" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
+        <div class="inbox-main"><div class="meta"><b>#${esc(id)}</b>${showSrc ? `<span>${esc(srcLabel)}</span>` : ""}${threadLabel ? `<span>${esc(threadLabel)}</span>` : ""}${showFrom ? `<span>from ${esc(fromLabel)}</span>` : ""}${t.targets?.length ? `<span>→ ${esc(t.targets.map((x) => x === ROUTER ? "Collie" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
         <div class="text inbox-text" id="${esc(textId)}">${esc(t.text)}</div>
         <button type="button" class="inbox-toggle" data-inbox-toggle="${esc(id)}" aria-expanded="${expanded ? "true" : "false"}" aria-controls="${esc(textId)}" aria-label="${esc((expanded ? tx("common.collapse", "收起") : tx("common.expand", "展开")) + " #" + id)}"${expanded ? "" : " hidden"}><span class="inbox-toggle-lbl">${esc(expanded ? tx("common.collapse", "收起") : tx("common.expand", "展开"))}</span><svg class="inbox-toggle-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button></div>
         <span class="right">${when(t.at)}</span></li>`;
@@ -23203,12 +23711,15 @@
     if (!multiThread) inboxRoutesOpen = false;
     const shown = filteredInboxTriggers(ts);
     const activeWorkers = (sup.workers || []).filter((w) => !w.ended).map((w) => w.name);
+    const fmtCtx = buildInboxThreadFormatCtx(ts, ths);
+    const threadLabelOf = (th) => formatThreadSourceInfo(th.id, { ...fmtCtx, thread: th }).label;
+    const threadRouteOf = (th) => (th.subscribers?.length ? tx("inbox.subsLabel", "订阅：") + th.subscribers.join(", ") : "→ Collie");
     let threadBar = "";
     if (multiThread) {
       const selTh = inboxThread ? ths.find((th) => th.id === inboxThread) : null;
       const subsChips = (th) => {
         if (!th) return "";
-        if (th.id === "chat:main") return `<div class="inbox-subs"><span class="muted">${esc(tx("inbox.mainThread", "→ Collie（主会话）"))}</span></div>`;
+        if (th.id === "chat:main") return `<div class="inbox-subs"><span class="muted">→ Collie</span></div>`;
         const subs = th.subscribers || [];
         const pills = subs.length
           ? subs.map((w) => `<span class="sub-pill">${esc(w)}<button type="button" data-unsub-worker="${esc(w)}" data-unsub-thread="${esc(th.id)}" title="${esc(tx("inbox.unsubTitle", "取消订阅"))}" aria-label="${esc(tx("inbox.unsubAria", "取消 {worker} 订阅", { worker: w }))}">×</button></span>`).join("")
@@ -23225,13 +23736,13 @@
       const routesPanel = !selTh
         ? `<div class="inbox-routes-panel" id="inbox-routes-panel"${inboxRoutesOpen ? "" : " hidden"}><div class="card inbox-routes-card"><ul class="rows">${ths.map((th) => `<li class="row inbox-route-row">
           <span class="badge">${th.triggers?.length || 0}</span>
-          <div class="inbox-route-main"><div class="meta"><button type="button" class="inbox-route-id" data-inbox-pick-thread="${esc(th.id)}" title="${esc(tx("inbox.filterSourceTitle", "筛选该来源"))}">${esc(th.id)}</button>${th.id === "chat:main" ? `<span class="muted">${esc(tx("inbox.mainThread", "→ Collie（主会话）"))}</span>` : th.subscribers?.length ? `<span class="inbox-subs">${th.subscribers.map((w) => `<span class="sub-pill">${esc(w)}<button type="button" data-unsub-worker="${esc(w)}" data-unsub-thread="${esc(th.id)}" title="${esc(tx("inbox.unsubTitle", "取消订阅"))}" aria-label="${esc(tx("inbox.unsubAria", "取消 {worker} 订阅", { worker: w }))}">×</button></span>`).join("")}</span>` : `<span class="muted">→ Collie</span>`}</div></div>
+          <div class="inbox-route-main"><div class="meta"><button type="button" class="inbox-route-id" data-inbox-pick-thread="${esc(th.id)}" title="${esc(tx("inbox.filterSourceTitle", "筛选该来源"))}">${esc(threadLabelOf(th))}</button>${th.id === "chat:main" ? `<span class="muted">→ Collie</span>` : th.subscribers?.length ? `<span class="inbox-subs">${th.subscribers.map((w) => `<span class="sub-pill">${esc(w)}<button type="button" data-unsub-worker="${esc(w)}" data-unsub-thread="${esc(th.id)}" title="${esc(tx("inbox.unsubTitle", "取消订阅"))}" aria-label="${esc(tx("inbox.unsubAria", "取消 {worker} 订阅", { worker: w }))}">×</button></span>`).join("")}</span>` : `<span class="muted">→ Collie</span>`}</div></div>
           <span class="right">${when(th.last_at)}</span></li>`).join("")}</ul></div></div>`
         : "";
       threadBar = `<div class="inbox-bar">
         <label class="inbox-filter"><span class="inbox-filter-lbl">${esc(tx("inbox.filterLabel", "事件来源"))}</span><select id="inbox-thread-filter" data-pick="compact" data-title="${esc(tx("inbox.filterSelectTitle", "按事件来源筛选"))}">
           <option value="" ${!inboxThread ? "selected" : ""}>${esc(tx("inbox.filterAll", "全部来源（{n}）", { n: ths.length }))}</option>
-          ${ths.map((th) => `<option value="${esc(th.id)}" data-sub="${esc(tx("inbox.filterSub", "{route} · {n} 条", { route: th.subscribers?.length ? tx("inbox.subsLabel", "订阅：") + th.subscribers.join(", ") : th.id === "chat:main" ? tx("inbox.mainThread", "→ Collie（主会话）") : "→ Collie", n: th.triggers?.length || 0 }))}" ${inboxThread === th.id ? "selected" : ""}>${esc(th.id)}</option>`).join("")}
+          ${ths.map((th) => `<option value="${esc(th.id)}" data-sub="${esc(tx("inbox.filterSub", "{route} · {n} 条", { route: threadRouteOf(th), n: th.triggers?.length || 0 }))}" ${inboxThread === th.id ? "selected" : ""}>${esc(threadLabelOf(th))}</option>`).join("")}
         </select></label>
         ${selTh ? subsChips(selTh) : routesToggle}
       </div>${routesPanel}`;
@@ -23244,7 +23755,7 @@
         : `<div class="inbox-feed-foot is-done" id="inbox-feed-foot"><span class="inbox-feed-status">${esc(tx("inbox.allShown", "已显示全部 {n} 条", { n: shown.length }))}</span></div>`)
       : "";
     return `${threadBar}
-      <div class="card"><ul class="rows" id="inbox-list">${visible.length ? visible.map(inboxRowHTML).join("") : `<li class="empty-row">${esc(inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
+      <div class="card"><ul class="rows" id="inbox-list">${visible.length ? visible.map((t) => inboxRowHTML(t, fmtCtx)).join("") : `<li class="empty-row">${esc(inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
   }
 
   // ───────────────────────────── timers: picked, not typed
@@ -24484,7 +24995,8 @@
       if (!worker || !thread) return;
       try {
         await api("/api/super/subscribe", { body: { worker, thread, off: false } });
-        toast(tx("inbox.subbedToast", "已订阅 {worker} → {thread}", { worker, thread }));
+        const threadLabel = formatThreadSourceLabel(thread, buildInboxThreadFormatCtx(autoCache.inbox?.triggers, autoCache.inbox?.threads));
+        toast(tx("inbox.subbedToast", "已订阅 {worker} → {thread}", { worker, thread: threadLabel }));
         $("#auto-body")._inboxRendered = false;
         loadAuto();
       } catch (err) { toast(err.message, "attn"); }

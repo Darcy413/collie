@@ -1394,7 +1394,23 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	if len(ths) > 40 {
 		ths = ths[:40]
 	}
-	writeJSONETag(w, r, map[string]any{"triggers": out, "threads": ths})
+	resp := map[string]any{"triggers": out, "threads": ths}
+	if sp.peers != nil {
+		if peers, err := sp.peers.ListPeers(); err == nil && len(peers) > 0 {
+			names := make(map[string]string, len(peers))
+			for _, p := range peers {
+				if id := strings.TrimSpace(p.ID); id != "" {
+					if name := strings.TrimSpace(p.Name); name != "" {
+						names[id] = name
+					}
+				}
+			}
+			if len(names) > 0 {
+				resp["peer_names"] = names
+			}
+		}
+	}
+	writeJSONETag(w, r, resp)
 }
 
 // ---------------------------------------------------------------- timers
