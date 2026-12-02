@@ -3439,6 +3439,9 @@
     const wSt = w?.status || "";
     const aSt = liveAgent?.status || "";
     if (isErrorLikeStatus(wSt) && isSoftSettledStatus(aSt)) return wSt;
+    if (aSt === "shell" && !liveAgent?.is_agent && isBootingAgentWorker({ supW: w })) {
+      return wSt || "starting";
+    }
     return aSt || wSt || "unknown";
   }
   function effectiveAgentStatus(v) {
@@ -29396,7 +29399,7 @@
       stopTlLiveTicker(el);
       if (el.id === "wd-thread") {
         const ctx = resolveWorkerContext();
-        if (ctx.liveAgent && ctx.liveAgent.is_agent) {
+        if ((ctx.liveAgent && ctx.liveAgent.is_agent) || isBootingAgentWorker(ctx)) {
           renderStartupPlaceholder(el, ctx.supW?.task || "");
           return;
         }
@@ -39934,9 +39937,24 @@
     const { liveAgent, past } = resolveWorkerContextFor(target.worker, target.paneId, target.histId);
     if (!liveAgent && past?.id) prefetchWdHistory(past);
   }
+  const BOOTING_WORKER_GRACE_MS = 90000;
+  function isBootingAgentWorker(ctx = null) {
+    const c = ctx || resolveWorkerContext();
+    const w = c?.supW;
+    if (!w || w.ended) return false;
+    const kind = String(w.kind || "").trim().toLowerCase();
+    if (!kind || kind === "shell") return false;
+    const createdMs = parseCreatedMs(w.created_at);
+    if (!createdMs) return false;
+    const age = Date.now() - createdMs;
+    const limit = w.status === "starting" ? BOOTING_WORKER_GRACE_MS : 45000;
+    return age >= -60000 && age < limit;
+  }
   function isWdShell() {
     const v = wdPaneId ? find(wdPaneId) : null;
-    return !!v && !v.is_agent;
+    if (!v || v.is_agent) return false;
+    if (isBootingAgentWorker()) return false;
+    return true;
   }
   function supportsWdMoreAnchor() {
     return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area: block-end");
@@ -40710,18 +40728,29 @@
     if (past?.id) wdHistId = past.id;
     const activePane = liveAgent || (!past ? livePane : null);
     const kind = activePane?.kind || supW?.kind || past?.kind || "";
-    const status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
+    let status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
+    if (!liveAgent && (status === "shell" || status === "starting") && wdLastLive?.status && wdLastLive.status !== "shell") {
+      status = wdLastLive.status;
+    }
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
     const isLive = !!activePane;
     const workerLbl = (activePane ? agentLabelOf(activePane) : "") || workerLabelOf(supW);
     const dispTitle = workerLbl || name || wdTaskTitle || (activePane ? title(activePane) : tx("worker.defaultTitle", "进行中任务"));
     if (isLive) {
+      const becameLive = !wdWasLive;
       wdWasLive = true;
       wdLastLiveTitle = dispTitle;
       wdLastLivePaneId = activePane.pane_id || wdPaneId || "";
       if (!liveAgent && isWdShell() && wdViewerEl?.dataset?.mode === "chat" && !wdThreadEl?._msgs?.length) {
         applyWdModeUI();
         openWorkerDrawerStream();
+      } else if (liveAgent && wdViewerEl?.dataset?.mode === "screen" && curWdMode() === "chat") {
+        applyWdModeUI();
+        resetWdScreen();
+        openWorkerDrawerStream();
+      } else if (becameLive && !wdStream && livePaneId) {
+        applyWdModeUI();
+        openWorkerDrawerStream({ preserve: true });
       }
     } else {
       clearWdLive(wdPaneId || wdLastLivePaneId);
@@ -40975,6 +41004,10 @@
     if (!past) {
       resetWdChatStateOnly();
       clearWdLive(wdPaneId);
+      if (isBootingAgentWorker({ supW })) {
+        renderStartupPlaceholder(wdThreadEl, supW?.task || "");
+        return;
+      }
       const rep = supW?.last_report || supW?.task || "";
       wdThreadEl.innerHTML = rep
         ? `<div class="msg assistant">${md(rep)}</div>`
@@ -41174,7 +41207,13 @@
         if (!alive() || wdThreadEl._msgs?.length) return;
         clearSkel();
         const ctx = resolveWorkerContext();
-        const isStillAgent = !!(ctx.liveAgent && ctx.liveAgent.is_agent) && !wdMetaShell;
+        const booting = isBootingAgentWorker(ctx);
+        const liveIsAgent = !!(ctx.liveAgent && ctx.liveAgent.is_agent);
+        const supIsAgent = !!(ctx.supW && !ctx.supW.ended && ctx.supW.kind && ctx.supW.kind !== "shell");
+        // Never leak raw plain-shell terminal fallback for a live or booting structured agent
+        // worker when a remote/newly-started /chat SSE briefly emits meta{status:"shell",kind:""}
+        // before the remote node identifies the agent CLI process.
+        const isStillAgent = liveIsAgent || booting || (supIsAgent && !wdMetaShell);
         if (!isStillAgent) {
           const fallbackTxt = logText !== null ? logText : (wdThreadEl._startup?.lastLog || "");
           if (fallbackTxt || logText !== null) {
@@ -41190,7 +41229,7 @@
           paneId: id,
           scope: "wd",
           isAlive: alive,
-          liveAgent: ctx.liveAgent,
+          liveAgent: ctx.liveAgent || (booting ? { status: ctx.supW?.status || "starting", created_at: ctx.supW?.created_at } : null),
           supW: ctx.supW,
         };
         const paint = () => {
@@ -41232,7 +41271,14 @@
         const txt = JSON.parse(e.data).text || "";
         showStartup(txt);
       });
-      wdStream.addEventListener("live", (e) => alive() && drawWdLive(JSON.parse(e.data)));
+      wdStream.addEventListener("live", (e) => {
+        if (!alive()) return;
+        const lv = JSON.parse(e.data);
+        drawWdLive(lv);
+        if (lv && lv.status && lv.status !== "shell" && /\b(starting|shell)\b/.test(wdStatusEl?.className || "")) {
+          syncWorkerDrawerMeta();
+        }
+      });
       wdStream.addEventListener("gone", () => {
         clearSkel();
         clearWdLive(id);
@@ -41472,6 +41518,10 @@
     }
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
     else if (!desktopMode && rootVHSyncPending) syncRootVHNow(true);
+    // Apply target viewer mode (chat vs screen) BEFORE unhiding #worker-drawer so
+    // a previous terminal/screen mode can never flash for even 1 frame while opening.
+    applyWdModeUI();
+    if (curWdMode() === "chat") resetWdScreen();
     const wasHidden = !!wdDrawer.hidden;
     if (wasHidden) wdDrawer.hidden = false;
     if ("inert" in wdDrawer) wdDrawer.inert = false;
@@ -41633,6 +41683,8 @@
       if (!activeWorkerKey) {
         clearWdLive("", { keepCache: true });
         resetWdModel(true);
+        if (wdViewerEl) wdViewerEl.dataset.mode = "chat";
+        resetWdScreen();
       }
       if (wdGoneEl) wdGoneEl.hidden = true;
       wdDrawer.hidden = true;

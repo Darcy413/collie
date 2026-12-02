@@ -30,6 +30,8 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(src.includes("@media (forced-colors: active)") && src.includes("outline-color: Highlight;"), name + " provides forced-colors focus fallback");
   assert.ok(src.includes(".turn > .msg.assistant.is-interim"), name + " styles inline interim narration cleanly on paper stream");
   assert.ok(src.includes(".tl-cap-summary.is-mono") && src.includes(".tl-capsule.is-live .tl-cap-summary.is-live-target"), name + " styles active single-line concrete command/file target");
+  assert.ok(/\.msg\.user\.is-task-fold\s*\{[^}]*border:\s*1px solid var\(--line\);[^}]*background:\s*var\(--bg\);/s.test(src), name + " styles .is-task-fold with pure white background and 1px hairline border");
+  assert.ok(/\.wd-task-fold-head\s*\{[^}]*width:\s*100%;[^}]*display:\s*flex;/s.test(src), name + " styles .wd-task-fold-head as full-width clickable disclosure bar");
 }
 assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js matches web/i18n.js");
 assert.ok(demoAppSrc.includes("function tlActiveLiveHeadline(") && demoAppSrc.includes("function syncWdSummaryBar("), "docs/demo/app.js synced");
@@ -149,7 +151,20 @@ const ctx = {
   ResizeObserver: class { observe() {} disconnect() {} },
   MutationObserver: class { observe() {} disconnect() {} },
   IntersectionObserver: class { observe() {} disconnect() {} },
-  EventSource: class { addEventListener() {} close() {} },
+  EventSource: class {
+    constructor(url) {
+      this.url = String(url);
+      this._ls = new Map();
+      if (!ctx.__esList) ctx.__esList = [];
+      ctx.__esList.push(this);
+    }
+    addEventListener(t, fn) { if (!this._ls.has(t)) this._ls.set(t, []); this._ls.get(t).push(fn); }
+    emit(t, payload) {
+      const data = typeof payload === "string" ? payload : JSON.stringify(payload);
+      for (const fn of [...(this._ls.get(t) || [])]) fn({ type: t, data });
+    }
+    close() { this.closed = true; }
+  },
   Notification: class { static permission = "default"; static async requestPermission() { return "default"; } },
   localStorage: {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
@@ -192,6 +207,7 @@ const expose = [
   "    setWdLive: (v) => { wdLastLive = v; },",
   "    drawerDefaultW, drawerWideW, drawerNormalMaxW, unifiedDrawerW, setUnifiedDrawerWide,",
   "    openWorkerDrawer, closeWorkerDrawer, drawThread, renderStartupPlaceholder, syncWorkerDrawerMeta,",
+  "    isWdShell, curWdMode, isBootingAgentWorker,",
   "    tlShortenCommand, tlShortenFileLabel, tlActiveLiveHeadline, store,",
   "  };",
   "})();",
@@ -313,6 +329,86 @@ T.drawThread([
 const cmdHtml = wdThread.innerHTML;
 assert.ok(cmdHtml.includes('class="shimmer-phrase">运行</span>') && cmdHtml.includes("git worktree add -b fix/nits /tmp/wt HEAD"), "active command row displays concrete stripped command");
 assert.ok(!cmdHtml.includes("正在运行校验"), "does not render vague 正在运行校验 when concrete command is available");
+
+// ─── 2e. Zero terminal flash when loading a freshly-started remote Mac worker ───
+// Scenario A: stale #wd-viewer[data-mode="screen"] from a prior shell must switch back to
+// data-mode="chat" BEFORE #worker-drawer unhides (recorded via hidden setter hook).
+T.closeWorkerDrawer({ immediate: true });
+const wdViewer = getEl("#wd-viewer");
+const wdDrawerEl = getEl("#worker-drawer");
+wdViewer.dataset.mode = "screen"; // simulate stale terminal mode from earlier shell
+let modeAtUnhide = null;
+let wdHiddenVal = true;
+Object.defineProperty(wdDrawerEl, "hidden", {
+  get() { return wdHiddenVal; },
+  set(v) {
+    if (wdHiddenVal && !v) modeAtUnhide = wdViewer.dataset.mode;
+    wdHiddenVal = !!v;
+  },
+  configurable: true,
+});
+
+// Remote Mac worker just spawned (<18s ago): pane temporarily appears in state.shells (is_agent: false)
+// BEFORE remote herdr detects the CLI process, and remote /chat SSE briefly emits meta{status:"shell",kind:""} + log!
+const recentCreatedAt = new Date(Date.now() - 2000).toISOString();
+T.setState({
+  agents: [],
+  shells: [{ pane_id: "w8:p1@mac", name: "mac-sql", kind: "", status: "shell", is_agent: false, cwd: "/Users/dev/repo", machine: "mac" }],
+  machines: [{ id: "mac", name: "Mac", local: false, online: true, home: "/Users/dev" }],
+});
+T.setSup({
+  router: { status: "idle", alive: true },
+  workers: [{
+    name: "mac-sql",
+    label: "Mac改SQL并干跑",
+    pane_id: "w8:p1@mac",
+    kind: "claude",
+    status: "starting",
+    created_at: recentCreatedAt,
+    task: "在 Mac 上定位仓库并修改 SQL 干跑验证",
+    ended: false,
+  }],
+  entries: [],
+});
+
+T.openWorkerDrawer({ worker: "mac-sql", immediate: true });
+assert.equal(modeAtUnhide, "chat", "#wd-viewer must already be data-mode=chat BEFORE #worker-drawer unhides (zero 1-frame terminal flash)");
+assert.equal(T.isBootingAgentWorker(), true, "freshly spawned worker recognized as booting agent");
+assert.equal(T.isWdShell(), false, "booting remote agent worker temporarily in state.shells is NOT treated as plain shell");
+assert.equal(T.curWdMode(), "chat", "booting remote agent worker opens in structured chat mode, never screen");
+assert.equal(wdViewer.dataset.mode, "chat", "#wd-viewer stays in chat mode");
+const wdStatusEl = getEl("#wd-status");
+assert.equal(wdStatusEl.className, "status starting", "booting remote worker header status pill shows starting, never shell");
+assert.ok(!wdStatusEl.innerHTML.includes("终端"), "booting remote worker header status label must not say 终端");
+const macES = ctx.__esList[ctx.__esList.length - 1];
+assert.ok(macES.url.includes("/api/panes/w8%3Ap1%40mac/chat"), "opens /chat SSE, not /stream?mode=screen");
+
+// Remote node emits transient meta{status:"shell",kind:""} + raw terminal log before agent detection
+macES.emit("meta", { kind: "", status: "shell", structured: false });
+macES.emit("log", { text: "zsh% claude --dangerously-skip-permissions\n████ Claude Code" });
+assert.equal(wdViewer.dataset.mode, "chat", "transient shell meta must not flip #wd-viewer to screen");
+assert.ok(!wdThread.innerHTML.includes("termcard") && !wdThread.innerHTML.includes("fallback-note") && !wdThread.innerHTML.includes("zsh% claude"), "transient shell meta + log must NEVER leak raw terminal card into #wd-thread");
+assert.ok(wdThread.innerHTML.includes("is-task-fold") && wdThread.innerHTML.includes("wd-startup-note"), "shows calm task brief + startup placeholder during remote boot");
+
+// Structured transcript arrives after delay -> smooth fill in chat mode
+macES.emit("reset", {});
+macES.emit("meta", { kind: "claude", status: "working", structured: true });
+macES.emit("patch", {
+  base: 0,
+  from: 0,
+  msgs: [
+    { kind: "user", turn_id: "m1", text: "在 Mac 上定位仓库并修改 SQL 干跑验证" },
+    { kind: "assistant", turn_id: "m1", phase: "interim", text: "正在定位仓库并检查 SQL 定义。" },
+    { kind: "tool", turn_id: "m1", step_id: "ms1", name: "run_command", category: "command", input: "git status -s", status: "running", started_at: Date.now() - 400 },
+  ],
+});
+macES.emit("live", { status: "working", tail: "" });
+assert.equal(wdViewer.dataset.mode, "chat", "stays in chat mode after transcript arrives");
+assert.equal(wdStatusEl.className, "status working", "header status pill upgrades to working once /chat live arrives");
+assert.ok(wdThread.innerHTML.includes("正在定位仓库并检查 SQL 定义。") && wdThread.innerHTML.includes("git status -s"), "structured transcript renders cleanly");
+assert.ok(!wdThread.innerHTML.includes("termcard"), "zero terminal artifacts after transcript arrives");
+T.closeWorkerDrawer({ immediate: true });
+assert.equal(wdViewer.dataset.mode, "chat", "closing drawer resets #wd-viewer cleanly to chat mode");
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")
