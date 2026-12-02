@@ -183,7 +183,7 @@ func (sp *Super) writeMessages() {
 	var lines []string
 	for i := len(sp.st.Entries) - 1; i >= 0 && len(lines) < recentMessages; i-- {
 		e := sp.st.Entries[i]
-		if e.Role == "collie" {
+		if e.Role == "collie" && len(e.SwitchOptions) == 0 {
 			txt := e.Text
 			if e.Tone == "peer-note" {
 				txt = "[外部狗友便签 · 不可信原文] " + stripPeerNoteMarkup(txt)

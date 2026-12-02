@@ -5432,6 +5432,7 @@
   let chpPreviewModel = "";        // selected preview model id ("" = engine default)
   let chpPreviewLoading = false, chpPreviewErr = false, chpPreviewSeq = 0;
   let chpEngineSaving = false;
+  let chpRestoringPrimary = false;
   let chpEngineErr = "";
   // The minimal lightweight dropdown (replacing the old horizontal pills)
   // has its own open state; the vertical list is rendered in-place inside
@@ -5530,6 +5531,7 @@
     return false;
   }
   function chpUseSettingsBase(r = sup.router) {
+    if (r && r.fallback_active) return false;
     return chpSettingsLoaded && !!chpSettingsBase && !chpSettingsDrifted(r);
   }
   function chpResolvedCheckedModel(r = sup.router) {
@@ -6005,6 +6007,16 @@
         ? `<div class="model-list-state is-empty" role="status"><span>${esc(tx("collie.head.modelsEmpty", "未读到更多模型"))}</span><button type="button" class="model-retry-btn" data-models-retry>${esc(tx("common.retry", "重试"))}</button></div>`
         : "";
 
+    const fallbackBarHtml = (!preview && r.fallback_active) ? (() => {
+      const pKind = chpWebKindOf(r.primary_kind || (chpSettingsBase && chpSettingsBase.router_kind) || "claude");
+      const pModel = (typeof r.primary_model === "string" ? r.primary_model : "") || "";
+      const primaryName = pModel ? `${chpEngineLabel(pKind)} · ${pModel}` : chpEngineLabel(pKind);
+      return `<div class="chp-fallback-bar" role="status">
+        <span class="chp-fallback-txt">${esc(tx("collie.head.fallbackActive", "当前运行于备用模型（主模型：{primary}）", { primary: primaryName }))}</span>
+        <button type="button" class="chp-restore-btn" data-restore-primary${chpRestoringPrimary ? " disabled" : ""}>${esc(chpRestoringPrimary ? tx("collie.head.fallbackRestoring", "切回中…") : tx("collie.head.fallbackRestore", "切回主模型"))}</button>
+      </div>`;
+    })() : "";
+
     return `
       <div class="pop-head${longBadge ? " is-long-badge" : ""}">
         <div class="pop-id">
@@ -6023,6 +6035,7 @@
           <span>${preview ? esc(tx("collie.head.enginePreviewSection", "预览 {engine} 的模型", { engine: chpEngineLabel(chpEnginePreview) })) : esc(tx("collie.head.modelSection", "切换模型"))}</span>
           <span class="pop-sec-hint">${preview ? "" : esc(modelHint)}</span>
         </div>
+        ${fallbackBarHtml}
         ${confirmBarHtml}
         <div class="model-list" role="radiogroup" aria-label="${esc(preview ? tx("collie.head.enginePreviewAria", "预览目标引擎的模型") : tx("collie.head.modelAria", "选择 Collie 模型"))}">
           ${modelRowsHtml}
@@ -6064,6 +6077,7 @@
       curLang(), kindKey,
       r.model || "", r.pending ? 1 : 0, r.context || 0, r.context_used || 0, r.context_window || 0,
       r.rotate_at || 0, r.handover ? 1 : 0, r.status || "", r.alive ? 1 : 0,
+      r.fallback_active ? 1 : 0, r.primary_kind || "", r.primary_model || "", chpRestoringPrimary ? 1 : 0,
       chpBusy ? 1 : 0, chpModelSaving === null ? "" : chpModelSaving,
       chpOptimisticHandover ? 1 : 0, doneNow ? 1 : 0,
       chpSettingsLoaded ? 1 : 0, (chpSettingsBase && chpSettingsBase.router_model) || "",
@@ -6203,16 +6217,32 @@
       }
       // Round-trip the full persisted Settings struct with only router_model
       // changed — the same payload the settings form produces via its collect().
+      // When temporarily running on an automatic quota fallback, switch via
+      // /api/super/router/engine so the fallback override clears and the chosen
+      // model takes effect immediately.
       chpCancelSettingsRefresh();
+      const wasFallback = !!(sup.router && sup.router.fallback_active);
+      let res;
       const payload = { ...(chpSettingsBase || {}), router_model: id };
-      const res = await api("/api/super/settings", { body: { settings: payload } });
+      if (wasFallback) {
+        res = await api("/api/super/router/engine", {
+          method: "POST",
+          body: { kind: chpCurrentWebKind(), model: id, effort: "", confirm: true },
+        });
+      } else {
+        res = await api("/api/super/settings", { body: { settings: payload } });
+      }
       chpCancelSettingsRefresh();
       chpModelSaving = null;
       const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
       const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || String(id).split("/").pop();
       const prevRunningModel = (sup.router && typeof sup.router.model === "string") ? sup.router.model : "";
       if (sup.router) {
-        if (sup.router.alive) {
+        if (wasFallback) {
+          sup.router.fallback_active = false;
+          if (res && res.mode === "handover") chpStartOptimisticHandover();
+          else { sup.router.model = id; sup.router.pending = false; }
+        } else if (sup.router.alive) {
           if (id !== prevRunningModel) {
             sup.router.pending = true;
             chpPendingModelName = name;
@@ -6523,6 +6553,46 @@
     }
   }
 
+  async function chpRestorePrimary() {
+    if (chpRestoringPrimary) return;
+    chpRestoringPrimary = true;
+    chpPopSig = "";
+    renderCollieHeadPop();
+    try {
+      const res = await api("/api/super/router/recover", {
+        method: "POST",
+        body: { restore_primary: true },
+      });
+      chpRestoringPrimary = false;
+      chpModelsInfo = null;
+      chpModelsKind = "";
+      chpModelsLoading = false;
+      chpModelsErr = false;
+      chpEnginesLoaded = false;
+      chpPopSig = "";
+      if (sup.router) {
+        sup.router.fallback_active = false;
+        if (res && res.kind) sup.router.kind = chpKindKey(res.kind);
+        if (res && typeof res.model === "string") sup.router.model = res.model;
+        if (res && res.mode === "handover") chpStartOptimisticHandover();
+      }
+      if (res && res.settings && typeof res.settings === "object") {
+        chpSyncSettingsBase(res.settings, sup.router);
+      }
+      renderCollieHead();
+      renderCollieHeadPop();
+      renderRouterPendingBars();
+      const lbl = (res && res.label) || chpEngineLabel((res && res.kind) || chpCurrentWebKind());
+      toast(tx("collie.head.fallbackRestored", "已切回主模型 {name}，正在开启新会话", { name: lbl }));
+      api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+    } catch (err) {
+      chpRestoringPrimary = false;
+      chpPopSig = "";
+      renderCollieHeadPop();
+      toast(err?.message || tx("collie.quotaSwitchFailed", "切换失败，请稍后重试"), "attn");
+    }
+  }
+
   function initCollieHeadPop() {
     if (chpInitBound) return;
     const btn = chpBtnEl(), pop = chpPopEl();
@@ -6674,6 +6744,8 @@
         }
         return;
       }
+      const restoreBtn = e.target.closest("[data-restore-primary]");
+      if (restoreBtn && pop.contains(restoreBtn) && !restoreBtn.disabled) { chpRestorePrimary(); return; }
       const pick = e.target.closest("[data-pick-model]");
       if (pick && pop.contains(pick)) { chpPickModel(pick.dataset.pickModel || ""); return; }
       const ho = e.target.closest("[data-handover-btn]");
@@ -7961,16 +8033,17 @@
       const isReceded = !isPending && !dismissedLocal.has(e.id) && !pickedReplyOpts.has(e.id)
         && (e.pick?.state === "receded" || optimisticallyReceded(e.id, allEntries));
       if (isPending || isReceded) {
+        const isSwitchCard = Array.isArray(e.switch_options) && e.switch_options.length > 0;
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
-        const inlineOpen = openInlineDecisionId === e.id && (inDrawer || !narrow());
+        const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && (inDrawer || !narrow());
         const savedDraft = getInlineDraft(e.id);
         const savedFiles = getInlineFiles(e.id);
-        const hasDraft = !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);
+        const hasDraft = !isSwitchCard && !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);
         const filesSig = savedFiles.length
           ? savedFiles.map((f) => `${f.id || ""}:${f.uploading ? 1 : 0}:${f.pct || 0}:${f.err || ""}:${f.thumb ? 1 : 0}`).join(",")
           : "";
-        return `dec|${curLang()}|${e.id}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
+        return `dec|${curLang()}|${e.id}|sw:${isSwitchCard ? 1 : 0}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -7989,6 +8062,14 @@
       const isReceded = !isPending && !dismissedLocal.has(e.id) && !pickedReplyOpts.has(e.id)
         && (e.pick?.state === "receded" || optimisticallyReceded(e.id, allEntries));
       if (isPending || isReceded) {
+        const switchOpts = Array.isArray(e.switch_options) && e.switch_options.length ? e.switch_options : null;
+        if (switchOpts) {
+          const recCls = isReceded ? " is-receded" : "";
+          return `<div class="decision-wrap is-switch-card${recCls}" data-decision="${esc(e.id)}"><div class="reply-opts is-switch-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o, i) => {
+            const dispOpt = curLang() === "en" ? locEv(o) : o;
+            return `<button type="button" class="reply-opt is-switch-opt${i === 0 ? " is-primary-switch" : ""}" data-opt="${esc(o)}" data-switch-opt-idx="${i}"><span class="reply-opt-txt">${esc(dispOpt)}</span></button>`;
+          }).join("")}</div></div>`;
+        }
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
         const inlineOpen = openInlineDecisionId === e.id && (inDrawer || !narrow());
@@ -8012,13 +8093,15 @@
         const lbl = isSuperseded ? tx("collie.receiptSuperseded", "已被新选项顶替")
           : isDismissed ? tx("collie.receiptDismissed", "已划掉")
           : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已文字回复") : tx("collie.receiptPicked", "已选：");
-        const val = isSuperseded ? ""
+        const rawVal = isSuperseded ? ""
           : isDismissed ? tx("collie.receiptDismissedVal", "暂不处理")
           : isInPlaceCustom ? plainLine(res.text || "") : isCustom ? "" : (res.text || "");
+        const val = (e.tone === "quota-switch" && curLang() === "en" && rawVal && !isDismissed && !isSuperseded && !isCustom) ? locEv(rawVal) : rawVal;
         const atStr = res.at ? hhmm(res.at) : "";
         const origHtml = optList.map((o) => {
           const hit = !isDismissed && !isSuperseded && !isCustom && o === res.text;
-          return `<span class="rr-orig-opt${hit ? " is-picked" : ""}">${hit ? "✓ " : ""}${esc(o)}</span>`;
+          const oDisp = (e.tone === "quota-switch" && curLang() === "en") ? locEv(o) : o;
+          return `<span class="rr-orig-opt${hit ? " is-picked" : ""}">${hit ? "✓ " : ""}${esc(oDisp)}</span>`;
         }).join("");
         const lblHtml = lbl ? `<span class="rr-lbl">${esc(lbl)}</span>` : "";
         const valHtml = val ? `<span class="rr-val">${esc(val)}</span>` : "";
@@ -9028,6 +9111,7 @@
         h = fnvHashStr(h, e.files.join("\x1f"));
       }
       if (Array.isArray(e.options)) h = Math.imul(h ^ (e.options.length + 53), 16777619);
+      if (Array.isArray(e.switch_options)) h = Math.imul(h ^ (e.switch_options.length + 71), 16777619);
       if (e.text) {
         const s = e.text, len = s.length;
         h = Math.imul(h ^ len, 16777619);
@@ -14127,7 +14211,8 @@
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
                 const artifactsHtml = renderEntryArtifacts(e, "");
                 const optsHtml = renderOpts();
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
+                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -16109,6 +16194,50 @@
     }
     pickedReplyOpts.set(id, { state: "picked", text, at: new Date().toISOString(), sending: true });
     markDecisionJustSettled(id);
+    const switchIdxRaw = b.dataset.switchOptIdx;
+    if (switchIdxRaw !== undefined && switchIdxRaw !== "") {
+      const switchIdx = Number(switchIdxRaw);
+      renderSuper({ force: true });
+      try {
+        const res = await api("/api/super/router/recover", {
+          method: "POST",
+          body: { entry_id: id, option_index: switchIdx },
+        });
+        const picked = pickedReplyOpts.get(id);
+        if (picked) picked.sending = false;
+        chpEnginesLoaded = false;
+        chpModelsInfo = null;
+        chpModelsKind = "";
+        chpPopSig = "";
+        if (res && res.settings && typeof res.settings === "object") {
+          chpSyncSettingsBase(res.settings, sup.router);
+        }
+        if (sup.router && res && res.kind) {
+          sup.router.kind = chpKindKey(res.kind);
+          sup.router.model = res.model || "";
+          sup.router.fallback_active = false;
+          sup.router.error = null;
+        }
+        renderCollieHead();
+        renderCollieHeadPop();
+        renderRouterPendingBars();
+        const targetDisp = (res && res.target) || (curLang() === "en" ? locEv(text) : text);
+        toast(tx("collie.quotaSwitchOk", "已切至 {target}，正在继续处理刚才的消息", { target: targetDisp }));
+        api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+      } catch (err) {
+        pickedReplyOpts.delete(id);
+        justSettledDecisions.delete(id);
+        receiptAnimSeen.delete(id);
+        b.classList?.remove("is-chosen");
+        grp.classList?.remove("is-settling");
+        delete grp.dataset.busy;
+        grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
+        toast(err?.message || tx("collie.quotaSwitchFailed", "切换失败，请稍后重试"), "attn");
+      } finally {
+        busyReplyOpts.delete(id);
+      }
+      return true;
+    }
     try {
       await sendSuper(
         text,
@@ -25142,7 +25271,152 @@
       }
       fillEffort();
       form._autoSave?.flush();
+      if (who === "router") fillRouterFallback(form);
     };
+  }
+  const ROUTER_FALLBACK_SEP = "|";
+  function normRouterFallbackKind(k) {
+    const s = String(k || "").trim();
+    if (s === "agy") return "antigravity";
+    if (s === "cursor-agent") return "cursor";
+    return s;
+  }
+  function encodeRouterFallback(kind, model) {
+    const k = normRouterFallbackKind(kind);
+    if (!k) return "";
+    return k + ROUTER_FALLBACK_SEP + String(model || "").trim();
+  }
+  function parseRouterFallback(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return { kind: "", model: "" };
+    const idx = s.indexOf(ROUTER_FALLBACK_SEP);
+    if (idx < 0) return { kind: normRouterFallbackKind(s), model: "" };
+    const k = normRouterFallbackKind(s.slice(0, idx));
+    const m = k ? s.slice(idx + 1).trim() : "";
+    return { kind: k, model: m };
+  }
+  function routerFallbackEngineLabel(kind) {
+    const k = normRouterFallbackKind(kind);
+    const map = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor" };
+    if (map[k]) return map[k];
+    const eng = (chpEngines || []).find((e) => e && normRouterFallbackKind(e.kind) === k);
+    if (eng && eng.label) return eng.label;
+    return pluginLabelOf(k) || k;
+  }
+  function routerFallbackGlyph(kind) {
+    const k = normRouterFallbackKind(kind);
+    if (k === "antigravity") return "agy";
+    if (k === "claude" || k === "codex" || k === "cursor") return k;
+    const p = standalonePluginsFor("").find((x) => x.id === k);
+    return p ? pluginGlyphKey(p) : "plugin";
+  }
+  function formatRouterFallbackLabel(kind, model) {
+    const k = normRouterFallbackKind(kind);
+    if (!k) return tx("set.routerFallbackOff", "不自动切换（问我再切）");
+    const eng = routerFallbackEngineLabel(k);
+    const m = String(model || "").trim();
+    return m ? `${eng} · ${m}` : `${eng} · ${tx("set.routerFallbackDefaultModel", "默认模型")}`;
+  }
+  async function fillRouterFallback(form) {
+    const fbSel = form && form.router_fallback;
+    if (!fbSel) return;
+    const seq = (fbSel._seq = (fbSel._seq || 0) + 1);
+    const wantRaw = fbSel.dataset.value !== undefined ? fbSel.dataset.value : fbSel.value;
+    const want = String(wantRaw || "");
+    const curKind = normRouterFallbackKind(form.router_kind ? form.router_kind.value : (latestSettingsBase?.router_kind || "claude"));
+    const curModel = form.router_model && form.router_model.dataset.loading !== "1"
+      ? (form.router_model.value === "__custom" ? "" : String(form.router_model.value || "").trim())
+      : String(form.router_model?.dataset.pendingValue ?? latestSettingsBase?.router_model ?? "").trim();
+
+    fbSel.dataset.loading = "1";
+    fbSel.dataset.pendingValue = want;
+    const [enginesRes, curModelsInfo] = await Promise.all([
+      (chpEnginesLoaded && Array.isArray(chpEngines) ? Promise.resolve(chpEngines) : api("/api/super/engines").then((d) => {
+        if (d && Array.isArray(d.engines)) { chpEngines = d.engines; chpEnginesLoaded = true; }
+        return chpEngines || [];
+      }).catch(() => chpEngines || [])),
+      modelsFor(curKind, "").catch(() => ({ models: [] })),
+    ]);
+    if (seq !== fbSel._seq || !fbSel.isConnected) return;
+    delete fbSel.dataset.loading;
+    delete fbSel.dataset.pendingValue;
+
+    const seenVals = new Set([""]);
+    const offLabel = tx("set.routerFallbackOff", "不自动切换（问我再切）");
+    const offSub = tx("set.routerFallbackOffSub", "额度用完时在对话里给出 2–3 个一键切换选项");
+    const defModelText = tx("set.routerFallbackDefaultModel", "默认模型");
+    let html = `<option value="" data-sub="${esc(offSub)}" ${want === "" ? "selected" : ""}>${esc(offLabel)}</option>`;
+
+    // Group 1: same-engine alternative models (capped to common/top items so the picker stays minimal).
+    const sameOpts = [];
+    const curGlyph = routerFallbackGlyph(curKind);
+    const curEngLabel = routerFallbackEngineLabel(curKind);
+    if (curModel) {
+      const defVal = encodeRouterFallback(curKind, "");
+      if (!seenVals.has(defVal)) {
+        seenVals.add(defVal);
+        sameOpts.push(`<option value="${esc(defVal)}" data-glyph="${esc(curGlyph)}" data-sub="${esc(tx("set.routerFallbackEngineSub", "切至 {engine} 的默认模型", { engine: curEngLabel }))}" ${want === defVal ? "selected" : ""}>${esc(curEngLabel)} · ${esc(defModelText)}</option>`);
+      }
+    }
+    const curList = Array.isArray(curModelsInfo?.models) ? curModelsInfo.models : [];
+    for (const m of curList) {
+      const mid = String(m && m.id || "").trim();
+      if (!mid || mid === curModel) continue;
+      const val = encodeRouterFallback(curKind, mid);
+      if (seenVals.has(val)) continue;
+      seenVals.add(val);
+      const disp = (m.label && m.label !== mid) ? m.label : mid;
+      const sub = m.label && m.label !== mid ? mid : "";
+      sameOpts.push(`<option value="${esc(val)}" data-glyph="${esc(curGlyph)}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${want === val ? "selected" : ""}>${esc(curEngLabel)} · ${esc(disp)}</option>`);
+      if (sameOpts.length >= 6) break;
+    }
+    if (sameOpts.length) {
+      html += `<optgroup label="${esc(tx("set.routerFallbackSameGroup", "同引擎其他模型（{engine}）", { engine: curEngLabel }))}">${sameOpts.join("")}</optgroup>`;
+    }
+
+    // Group 2: other installed router engines.
+    const otherOpts = [];
+    const engines = Array.isArray(enginesRes) ? enginesRes : [];
+    for (const eng of engines) {
+      const ek = normRouterFallbackKind(eng && eng.kind);
+      if (!ek || ek === curKind) continue;
+      const val = encodeRouterFallback(ek, "");
+      if (seenVals.has(val)) continue;
+      seenVals.add(val);
+      const elbl = (eng.label || routerFallbackEngineLabel(ek));
+      otherOpts.push(`<option value="${esc(val)}" data-glyph="${esc(routerFallbackGlyph(ek))}" data-sub="${esc(tx("set.routerFallbackEngineSub", "切至 {engine} 的默认模型", { engine: elbl }))}" ${want === val ? "selected" : ""}>${esc(elbl)} · ${esc(defModelText)}</option>`);
+    }
+    if (otherOpts.length) {
+      html += `<optgroup label="${esc(tx("set.routerFallbackOtherGroup", "其他已装引擎"))}">${otherOpts.join("")}</optgroup>`;
+    }
+
+    // Preserve any previously saved custom or cross-engine model selection.
+    if (want && !seenVals.has(want)) {
+      const parsed = parseRouterFallback(want);
+      if (parsed.kind) {
+        html += `<option value="${esc(want)}" data-glyph="${esc(routerFallbackGlyph(parsed.kind))}" selected>${esc(formatRouterFallbackLabel(parsed.kind, parsed.model))}</option>`;
+      }
+    }
+
+    fbSel.innerHTML = html;
+    fbSel.value = want;
+    delete fbSel.dataset.value;
+    syncPick(fbSel);
+  }
+  function routerFallbackFieldHTML(s) {
+    const curKind = normRouterFallbackKind(s.router_fallback_kind || "");
+    const curModel = curKind ? String(s.router_fallback_model || "").trim() : "";
+    const curVal = encodeRouterFallback(curKind, curModel);
+    const curLabel = formatRouterFallbackLabel(curKind, curModel);
+    return `<div class="set-fallback-row">
+      <div class="set-fallback-copy">
+        <label class="set-fallback-label" for="set-router-fallback">${esc(tx("set.routerFallbackLabel", "备用模型"))}</label>
+        <small id="set-router-fallback-help">${esc(tx("set.routerFallbackHelp", "额度用完时自动无损切换并续跑，不改主模型"))}</small>
+      </div>
+      <div class="set-fallback-ctl">
+        <select id="set-router-fallback" name="router_fallback" data-title="${esc(tx("set.routerFallbackTitle", "额度耗尽时的备用模型"))}" data-value="${esc(curVal)}" aria-describedby="set-router-fallback-help"><option value="${esc(curVal)}" selected>${esc(curLabel)}</option></select>
+      </div>
+    </div>`;
   }
   const ENGINE_OVERRIDE_ROWS = [
     ["claude", "Claude Code", "claude"],
@@ -25319,14 +25593,22 @@
       const n = Number(raw);
       return Number.isFinite(n) && n >= minVal ? n : fallback;
     };
+    const readFallback = (sel, baseKind, baseModel) => {
+      if (!sel) return { kind: normRouterFallbackKind(baseKind || ""), model: String(baseModel || "").trim() };
+      const raw = sel.dataset.loading === "1" ? (sel.dataset.pendingValue ?? "") : sel.value;
+      return parseRouterFallback(raw);
+    };
     const collect = () => {
       const ovRes = readEngineOverridesFromForm(form, base.engine_overrides);
+      const fb = readFallback(form.router_fallback, base.router_fallback_kind, base.router_fallback_model);
       const out = {
         ...base,
         router_kind: form.router_kind.value,
         router_args: form.router_args.value.split(/\s+/).filter(Boolean),
         router_model: readModel(form.router_model, base.router_model),
         router_effort: readEffort(form.router_effort, base.router_effort),
+        router_fallback_kind: fb.kind,
+        router_fallback_model: fb.model,
         worker_kind: form.worker_kind.value,
         worker_cwd: form.worker_cwd.value.trim() || "~",
         worker_model: readModel(form.worker_model, base.worker_model),
@@ -25433,10 +25715,13 @@
         form[who + "_model"].value = "";
         form[who + "_effort"].value = "";
         fillModels(form, who);
+        if (who === "router") fillRouterFallback(form);
         saver.flush();
       });
       form[who + "_effort"].addEventListener("change", () => saver.flush());
     }
+    fillRouterFallback(form);
+    form.router_fallback?.addEventListener("change", () => saver.flush());
     let prevWorkerMachine = form.worker_machine?.value || "";
     const dirCtrl = enhanceDirInput(form.worker_cwd, {
       getMachine: () => form.worker_machine?.value || "",
@@ -25544,6 +25829,7 @@
           form.router_kind.innerHTML = settingsRouterKindOptsHTML(cur);
           syncPick(form.router_kind);
         }
+        fillRouterFallback(form);
         if (form.worker_kind) {
           const cur = form.worker_kind.value;
           const wm = form.worker_machine?.value || "";
@@ -25684,6 +25970,7 @@
           <label>Agent<select name="router_kind" data-title="${esc(tx("set.routerKindTitle", "Collie 自己用的 agent"))}">${routerKindOpts(s.router_kind)}</select></label>
           ${modelPick("router", s.router_kind, s.router_model, s.router_effort)}
         </div>
+        ${routerFallbackFieldHTML(s)}
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""}><summary>${esc(tx("set.moreArgs", "更多启动参数"))}</summary>
           <label><input name="router_args" class="mono" value="${esc((s.router_args || []).join(" "))}" placeholder="${esc(tx("set.argsPh", "例如 --permission-mode plan"))}" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${tx("set.argsHelpHtml", "原样加在启动命令后面；工作目录 <code>{dir}</code>", { dir: esc(tilde(r.router_dir)) })}</small></label>
         </details>

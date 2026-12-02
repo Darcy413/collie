@@ -62,9 +62,14 @@ type Super struct {
 	// onboarding fail state. Cleared on successful launch, recovery, restart
 	// and engine switch. Guarded by mu; the pointed-to view is immutable once
 	// published (replace the pointer, never mutate).
-	routerErr    *RouterErrorView
-	routerNudged bool // the watchdog interrupted this turn once already
-	routerUsage  ctxUsage
+	routerErr             *RouterErrorView
+	routerFallback        *routerFallbackState
+	routerFallbackLoaded  bool
+	routerBlockedTriggers []string
+	routerBlockedLoaded   bool
+	quotaModelProbe       func(ctx context.Context, canonKind string) *ModelInfo
+	routerNudged          bool // the watchdog interrupted this turn once already
+	routerUsage           ctxUsage
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun                  *[2]string
 	routerLaunch               *routerLaunchConfig
@@ -552,6 +557,9 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	}
 	peerRef, suppressMention := sp.peerReplyMetaLocked(reID, re)
 	e := sp.addEntryReplyLocked("collie", thread, text, peerRef, "", re, opts, check, fs...)
+	sp.routerErr = nil
+	sp.routerRetries = 0
+	sp.clearBlockedTriggersLocked()
 	e.feishuOriginChain = originChain
 	e.SourceLabel = sm.Label
 	e.SourceURL = sm.URL
@@ -2711,10 +2719,11 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		return
 	}
 	sp.routerLaunching, sp.routerLaunchAt = true, time.Now()
-	kind := sp.st.Settings.RouterKind
+	eff := sp.effectiveRouterSettingsLocked()
+	kind := eff.RouterKind
 	args := sp.routerArgsLocked()
-	sp.setRouterRun([2]string{sp.st.Settings.RouterModel, effectiveEffort(kind, sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort)})
-	sp.setRouterLaunch(routerLaunchOf(sp.st.Settings))
+	sp.setRouterRun([2]string{eff.RouterModel, effectiveEffort(kind, eff.RouterModel, eff.RouterEffort)})
+	sp.setRouterLaunch(routerLaunchOf(eff))
 	sp.changed()
 	sp.mu.Unlock()
 
@@ -6309,7 +6318,7 @@ func (sp *Super) closeStaleRouterWorkspaces(ctx context.Context) {
 	}
 }
 
-const agentFatalErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|please run /login|invalid api key|quota exceeded|daily limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit balance|unexpected status \d{3}`
+const agentFatalErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|please run /login|invalid api key|quota\s+(?:reached|exceeded|exhausted|limit)|exceeded\s+your(?:\s+\w+){0,2}\s+quota|\binsufficient[_\s-]+quota\b|usage\s+limit|spending\s+limit|billing\s+limit|(?:daily|weekly|monthly|5[\s-]*hour)\s+limit|limit\s+reached|hit\s+your(?:\s+\w+){0,2}\s+limit|reached\s+your(?:\s+\w+){0,2}\s+limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit\s+balance|insufficient\s+(?:balance|credits?)|out\s+of\s+credits?|unexpected status \d{3}|额度已?(?:用完|耗尽|满|不足|达到上限)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足`
 
 // agentFatalErrRe matches explicit API, auth, quota, and HTTP status failures
 // from an agent CLI regardless of line prefix.
@@ -6419,9 +6428,10 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		if e.At.Before(asked) {
 			break
 		}
-		if e.Role == "collie" {
+		if e.Role == "collie" && len(e.SwitchOptions) == 0 {
 			sp.routerRetries = 0
 			sp.routerErr = nil // a real reply means the router recovered
+			sp.clearBlockedTriggersLocked()
 			sp.mu.Unlock()
 			return
 		}
@@ -6433,9 +6443,17 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 	if msg := routerScreenError(rr.Text); msg != "" {
+		// Deterministic quota / usage-limit / credit exhaustion never recovers
+		// from short backoff retries: skip all 3 retries immediately and either
+		// auto-switch to the configured fallback or present one-click switch
+		// options synced across Web UI and Feishu.
+		if exhausted, reset := classifyRouterQuotaError(msg); exhausted {
+			sp.handleRouterQuotaExhausted(ctx, pane, msg, reset)
+			return
+		}
 		sp.mu.Lock()
-		// Most of these pass (a region check, a busy API, a dropped
-		// connection): try again before calling it an error.
+		// Transient network / 5xx / overload / short rate-limit jitter: try
+		// again before calling it an error.
 		if n := sp.routerRetries; n < len(routerRetryWait) {
 			sp.routerRetries++
 			wait := routerRetryWait[n]
@@ -6453,13 +6471,14 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			}
 		}
 		sp.addEntryLocked("event", mainThread, text, routerName, "error")
-		sp.routerErr = classifyRouterError(sp.st.Settings.RouterKind, text, len(routerRetryWait))
+		sp.routerErr = classifyRouterError(sp.effectiveRouterSettingsLocked().RouterKind, text, len(routerRetryWait))
 		sp.mu.Unlock()
 		return
 	}
 	sp.mu.Lock()
 	sp.routerRetries = 0 // a quiet turn, no error: it is working again
 	sp.routerErr = nil
+	sp.clearBlockedTriggersLocked()
 	sp.mu.Unlock()
 }
 
@@ -6547,7 +6566,7 @@ func collieAllow(bin string, extra ...string) []string {
 
 // routerArgsLocked: the extra launch flags plus the chosen model and effort.
 func (sp *Super) routerArgsLocked() []string {
-	st := sp.st.Settings
+	st := sp.effectiveRouterSettingsLocked()
 	if sp.s != nil {
 		if p := sp.s.localStandalonePlugin(st.RouterKind); p != nil {
 			args := append(append([]string{}, st.RouterArgs...), modelArgsForPlugin(p, st.RouterModel, st.RouterEffort)...)
