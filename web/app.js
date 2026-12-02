@@ -4808,7 +4808,7 @@
     }
     const anchorId = pick?.dataset.id || "";
     if (!anchorId || !pr) return null;
-    return { anchorId, anchorOffset: pr.top - sr.top };
+    return { anchorId, anchorOffset: pr.top - sr.top, screenTop: pr.top };
   }
   function applyCollieAnchor(sc, snap) {
     if (!sc || !snap) return false;
@@ -4877,7 +4877,7 @@
       ...(opts?.pinScreen ? { pinScreen: true, screenTop: mr.top } : null),
     };
   }
-  function captureColliePos(sc = viewScroller("collie")) {
+  function captureColliePos(sc = viewScroller("collie"), opts = null) {
     if (!sc || sc.clientHeight <= 0) return null;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
     const atBottom = dist <= AT_BOTTOM_PX;
@@ -4888,6 +4888,7 @@
       fromBottom: sc.scrollHeight - sc.scrollTop,
       anchorId: anc?.anchorId || "",
       anchorOffset: anc?.anchorOffset || 0,
+      ...(opts?.pinScreen && typeof anc?.screenTop === "number" ? { pinScreen: true, screenTop: anc.screenTop } : null),
     };
   }
   function applyColliePos(sc, snap) {
@@ -38682,39 +38683,39 @@
       appEl?.classList?.contains("has-worker")
     );
   };
-  const drawerAvail = () => {
-    const sideW = currentSideW();
+  const drawerAvail = (overrideSideW) => {
+    const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
     return Math.max(480, innerWidth - sideW);
   };
   // Single unified desktop width policy shared by #file-view, #thread-drawer, and #worker-drawer (#t12811, #t12820):
   // default matches CSS --drawer-default-w: clamp(440px, 34vw, 540px); widened state targets ~54% viewport width
   // (comfortable 52-56% desktop reading split) while keeping a usable left main-chat column centered in column 2.
-  const drawerDefaultW = () => {
-    const avail = drawerAvail();
+  const drawerDefaultW = (overrideSideW) => {
+    const avail = drawerAvail(overrideSideW);
     const std = Math.round(Math.min(540, Math.max(440, innerWidth * 0.34)));
     return Math.max(360, Math.min(std, avail - 340));
   };
-  const drawerWideW = () => {
-    const avail = drawerAvail();
+  const drawerWideW = (overrideSideW) => {
+    const avail = drawerAvail(overrideSideW);
     const minMain = innerWidth >= 1400 ? 340 : 320;
     const target = Math.round(innerWidth * 0.54);
     const maxSafe = Math.max(480, avail - minMain);
     return Math.min(Math.max(540, target), maxSafe);
   };
-  const drawerMaxW = () => Math.max(420, drawerAvail() - 340);
-  const drawerNormalMaxW = () => Math.max(
-    drawerDefaultW(),
-    Math.min(drawerMaxW(), drawerWideW() - 160),
+  const drawerMaxW = (overrideSideW) => Math.max(420, drawerAvail(overrideSideW) - 340);
+  const drawerNormalMaxW = (overrideSideW) => Math.max(
+    drawerDefaultW(overrideSideW),
+    Math.min(drawerMaxW(overrideSideW), drawerWideW(overrideSideW) - 160),
   );
   const drawerDragMaxW = () => {
     const avail = drawerAvail();
     return Math.max(drawerMaxW(), drawerWideW(), Math.min(Math.round(avail * 0.78), avail - 200));
   };
   const drawerGripWideCut = () => Math.max(drawerDefaultW() + 60, drawerWideW() - 48);
-  const unifiedDrawerW = () => (
+  const unifiedDrawerW = (overrideSideW) => (
     drawerWide
-      ? drawerWideW()
-      : Math.max(360, Math.min(store.get("drawerW", 0) || drawerDefaultW(), drawerNormalMaxW()))
+      ? drawerWideW(overrideSideW)
+      : Math.max(360, Math.min(store.get("drawerW", 0) || drawerDefaultW(overrideSideW), drawerNormalMaxW(overrideSideW)))
   );
   const setUnifiedDrawerWide = (next, opts = null) => {
     drawerWide = !!next;
@@ -40411,12 +40412,17 @@
     const layoutW = (typeof measuredAppW === "number" && measuredAppW >= 320 && Math.abs(measuredAppW - innerWidth) <= 64)
       ? measuredAppW
       : innerWidth;
-    const drawerW = (isAnyRightDrawerOpen() && isDesktopDrawerViewport()) ? (_lastDrawerW || drawerDefaultW()) : 0;
+    const rightDrawerOpen = isAnyRightDrawerOpen() && isDesktopDrawerViewport();
+    const fromDrawerW = rightDrawerOpen ? (_lastDrawerW || drawerDefaultW(want ? sideW : SIDE_RAIL_W)) : 0;
+    const toDrawerW = rightDrawerOpen ? (want ? fromDrawerW : unifiedDrawerW(sideW)) : 0;
+    const drawerW = fromDrawerW;
     const hasNotes = view === "collie" && !drawerW && isWideNotesViewport() && !!col?.classList?.contains("has-notes");
     const sc = view === "collie" ? viewScroller("collie") : null;
     const gutter = scrollerGutterW(sc);
     const colW = currentColW();
-    const lockSnap = canGlide && sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const lockSnap = canGlide && sc
+      ? (collieLayoutLock?.snap || captureColliePos(sc, !want ? { pinScreen: true } : null))
+      : null;
     // Compute pre/post notes shift mathematically from known sideW / SIDE_RAIL_W (zero offsetWidth reflow).
     const prevNotesShift = hasNotes ? computeCollieShiftPx(280, want ? sideW : SIDE_RAIL_W) : 0;
     const nextNotesShift = hasNotes ? computeCollieShiftPx(280, want ? SIDE_RAIL_W : sideW) : 0;
@@ -40439,21 +40445,22 @@
     }
 
     const stageCollieClose = want && view === "collie" && !!sc?.style;
+    const planAExpand = !want && view === "collie" && !!sc?.style;
     const threadEls = view === "collie"
-      ? (stageCollieClose ? [sc] : [$("#super-thread"), $("#super-working")].filter((e) => e?.style))
+      ? ((stageCollieClose || planAExpand) ? [sc] : [$("#super-thread"), $("#super-working")].filter((e) => e?.style))
       : [];
     const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
     const activeViewEl = $(".view:not([hidden]):not(.is-parked)") || col;
     const headPushEls = [
       activeViewEl?.querySelector?.(".d-head .d-title"),
-      view === "collie" ? $("#crew") : null,
+      want && view === "collie" ? $("#crew") : null,
     ].filter((e) => e?.style);
     const sideFullEl = sideEl.querySelector?.(".side-full");
     const sideRailEl = sideEl.querySelector?.(".side-rail");
     if (_collieShiftRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
-      if (stageCollieClose) {
+      if (stageCollieClose || planAExpand) {
         for (const el of [$("#super-thread"), $("#super-working")]) {
           if (el?.style) el.style.transform = "";
         }
@@ -40461,8 +40468,10 @@
     }
 
     // P0-A invariant: write ALL staging state (--side-anim-w + is-side-closing/is-side-opening)
-    // BEFORE toggling steady-state `side-collapsed` with ZERO layout reads in between so Frame 0
-    // keeps --side-w pinned at its starting track width with zero forced synchronous layout.
+    // BEFORE toggling steady-state `side-collapsed` with ZERO layout reads in between.
+    // On expand (Plan A, #t22686), --side-w and #crew settle to final expanded layout on Frame 0
+    // (along with any right-drawer width clamp) so the entire 240ms glide is pure GPU translate3d
+    // to 0 with zero T=240ms text rewrap, height shift, or end jolt.
     let isOpening = false;
     sideEl.style.setProperty("--side-anim-w", sideW + "px");
     if (want) {
@@ -40477,6 +40486,11 @@
     }
     appEl.classList.toggle("side-collapsed", want);
     document.body?.classList?.toggle("side-collapsed", want);
+    if (!want && rightDrawerOpen && Math.abs(toDrawerW - fromDrawerW) >= 1) {
+      if (pane && !pane.hidden) setFileW(toDrawerW);
+      if (activeThreadRoot) setThreadW(toDrawerW);
+      if (activeWorkerKey) setWorkerW(toDrawerW);
+    }
 
     const deltaW = Math.max(0, sideW - SIDE_RAIL_W);
     let sideFrom = 0, sideTo = 0, chatFrom = 0, chatTo = 0, compFrom = 0, compTo = 0;
@@ -40504,23 +40518,29 @@
         compTo = nextNotesShift;
       }
     } else {
-      // Expanding left sidebar (54px rail -> sideW): stage Column 1 at 54px, zero Frame-0 reflow (#t12980, #t12984)
+      // Expanding left sidebar (54px rail -> sideW, Plan A, #t22686): Column 1 already holds final
+      // --side-w and #crew is hidden on Frame 0, so .viewer.chatbg + #super-composer + .d-title
+      // glide purely on GPU from collapsed visual coordinates straight into 0 (exact S1 steady state).
       sideFrom = -deltaW;
       sideTo = 0;
-      const fromMainW = Math.max(320, layoutW - SIDE_RAIL_W - drawerW);
-      const toMainW = Math.max(320, layoutW - sideW - drawerW);
-      const fromM = threadMetrics(fromMainW, colW, gutter);
-      const toM = threadMetrics(toMainW, colW, gutter);
-      const fromC = composerMetrics(fromMainW, colW);
-      const toC = composerMetrics(toMainW, colW);
-      chatFrom = prevNotesShift;
-      chatTo = (sideW + toM.padLeft + nextNotesShift) - (SIDE_RAIL_W + fromM.padLeft);
-      compFrom = prevNotesShift;
-      compTo = (sideW + toC.padLeft + nextNotesShift) - (SIDE_RAIL_W + fromC.padLeft);
+      const fromMainW = Math.max(320, layoutW - SIDE_RAIL_W - fromDrawerW);
+      const toMainW = Math.max(320, layoutW - sideW - toDrawerW);
+      const fromCenter = SIDE_RAIL_W + fromMainW / 2 + prevNotesShift;
+      const toCenter = sideW + toMainW / 2 + nextNotesShift;
+      const expandDelta = fromCenter - toCenter;
+      chatFrom = planAExpand ? expandDelta : (nextNotesShift + expandDelta);
+      chatTo = planAExpand ? 0 : nextNotesShift;
+      compFrom = planAExpand ? expandDelta : (nextNotesShift + expandDelta);
+      compTo = planAExpand ? 0 : nextNotesShift;
     }
 
     const dur = 240;
     let t0 = 0;
+    const formatNotesCompTr = (dx) => {
+      if (Math.abs(dx) < 0.005) return "translate3d(var(--notes-shift, 0px), 0, 0)";
+      const sign = dx >= 0 ? "+" : "-";
+      return `translate3d(calc(var(--notes-shift, 0px) ${sign} ${Math.abs(dx).toFixed(2)}px), 0, 0)`;
+    };
     const applyFrame = (sx, cx, cpx, prog) => {
       const counterX = (-sx).toFixed(2);
       sideEl.style.transform = `translate3d(${sx.toFixed(2)}px, 0, 0)`;
@@ -40534,7 +40554,7 @@
         const railOp = want ? Math.min(1, 0.38 + prog * 1.35) : Math.max(0, 1 - prog * 2.2);
         sideRailEl.style.opacity = railOp.toFixed(3);
       }
-      const headOffset = stageCollieClose ? sx : Math.max(0, deltaW + sx);
+      const headOffset = (stageCollieClose || !want) ? sx : Math.max(0, deltaW + sx);
       if (headPushEls.length) {
         const htr = `translate3d(${headOffset.toFixed(2)}px, 0, 0)`;
         for (const el of headPushEls) el.style.transform = htr;
@@ -40543,7 +40563,11 @@
         const ctr = `translate3d(${cx.toFixed(2)}px, 0, 0)`;
         for (const el of threadEls) el.style.transform = ctr;
       }
-      if (compEl) compEl.style.transform = `translate3d(${cpx.toFixed(2)}px, 0, 0)`;
+      if (compEl) {
+        compEl.style.transform = (planAExpand && hasNotes)
+          ? formatNotesCompTr(cpx)
+          : `translate3d(${cpx.toFixed(2)}px, 0, 0)`;
+      }
     };
     const deferIdle = (fn) => {
       if (typeof requestIdleCallback === "function") {
@@ -40568,7 +40592,7 @@
       for (const el of threadEls) el.style.transform = "";
       if (compEl) compEl.style.transform = "";
       _collieShiftCur = hasNotes ? nextNotesShift : 0;
-      if (view === "collie" && sc && lockSnap) {
+      if (!planAExpand && view === "collie" && sc && lockSnap) {
         applyColliePos(sc, lockSnap);
       }
       // P0-B Stage 2 (deferred post-frame + idle, guarded by _sideGlideGen against rapid re-toggles).
@@ -40603,6 +40627,9 @@
       }
     };
     applyFrame(sideFrom, chatFrom, compFrom, 0);
+    if (planAExpand && sc && lockSnap) {
+      applyColliePos(sc, lockSnap);
+    }
     let sync = true;
     const step = (now) => {
       if (sync) { finishSideGlide(true); return; }

@@ -712,15 +712,16 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-full { display: none; }
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-rail { display: flex; }
   /* Flat same-plane 240ms GPU glide with counter-translated anchored rail so icons NEVER disappear mid-glide (#t12980, #t12984, #t12988).
-     Both expand (.app.is-side-opening) and main-chat collapse (.app.is-side-closing) stage --side-w across the glide so .viewer.chatbg and #super-thread
-     incur zero Frame-0 reflow, zero WebKit scroll-layer desync, and zero end bounce (#t20924). */
-  .app.is-side-opening { --side-w: 54px; }
+     Expand (.app.is-side-opening) settles target --side-w on Frame 0 (Plan A, #t22686) while
+     overflow: visible on .main lets GPU-translated .viewer.chatbg, #super-composer, and .d-title
+     glide cleanly to 0 with zero T=240ms rewrap or jump. Collapse (.app.is-side-closing) keeps
+     staging --side-w across the glide for zero Frame-0 reflow and zero end bounce (#t20924). */
   .app.side-collapsed.is-side-closing,
   .app.is-side-closing { --side-w: var(--side-anim-w, 300px); }
   .app.is-side-closing > .main { overflow: visible; }
-  /* Keep #crew chips visible at full opacity across both collapse and expand glides (#t21041). */
-  .app.is-side-closing #v-collie #crew .chip,
-  .app.is-side-opening #v-collie #crew .chip {
+  .app.is-side-opening > .main { overflow: visible; }
+  /* Keep #crew chips visible at full opacity across collapse glide (#t21041). */
+  .app.is-side-closing #v-collie #crew .chip {
     opacity: 1;
     translate: 0 0;
     scale: 1;
@@ -776,10 +777,10 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .side-full { display: flex !important; }
   .brand-toggle .bt-ico { display: none; }
 }
-/* Desktop (> 1000px) expanded sidebar hides duplicate top #crew strip (#t12693),
-   while keeping it visible throughout the expand glide (#t21041). */
+/* Desktop (> 1000px) expanded sidebar hides duplicate top #crew strip from Frame 0 (#t12693, #t22686)
+   so expanding the sidebar never jumps vertically when the 240ms glide finishes. */
 @media (min-width: 1001px) {
-  .app:not(.side-collapsed):not(.is-side-opening) #v-collie #crew { display: none; }
+  .app:not(.side-collapsed) #v-collie #crew { display: none; }
 }
 @media (min-width: 761px) and (max-width: 1000px) {
   .app, .app.side-collapsed, .app.is-side-opening {
