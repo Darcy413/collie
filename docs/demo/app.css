@@ -2476,13 +2476,15 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .event.has-chev { grid-template-columns: var(--say-av, 26px) auto minmax(0, 1fr) auto; }
 .event > .dot { justify-self: center; }
 a.event, button.event { cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-a.event:hover { background: var(--bg-2); color: var(--fg); }
+a.event:hover, button.event:hover { background: var(--bg-2); color: var(--fg); }
+button.event:focus { outline: none; }
+button.event:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 1px; }
 .event .ev-text, .event span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .event .ev-chev {
   flex: none; color: var(--fg-3); opacity: .52; font-size: 14px; line-height: 1; padding-inline: 2px 0;
   transition: transform 140ms var(--ease-out-expo, ease), opacity 140ms ease, color 140ms ease;
 }
-a.event:hover .ev-chev { opacity: .9; color: var(--fg-2); transform: translate3d(2px, 0, 0); }
+a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible .ev-chev { opacity: .9; color: var(--fg-2); transform: translate3d(2px, 0, 0); }
 .event.error {
   align-items: start; border-radius: 12px; padding: 8px;
   color: var(--attn); border-color: color-mix(in srgb, var(--attn) 30%, var(--line)); background: color-mix(in srgb, var(--attn) 6%, var(--bg));
@@ -10220,11 +10222,332 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-compact-input::placeholder { color
 .pm-add-foot-note { font-size: 11.5px; color: var(--pm-fg-3); }
 
 /* Chat stream & pending bar peer hooks */
-.event.is-peer-req {
+.event.is-peer-req,
+.event.is-peer-chat {
   cursor: pointer; border: 0; background: transparent; text-align: left; font: inherit;
-  border-radius: 8px; transition: background .14s ease;
+  border-radius: 8px;
 }
-.event.is-peer-req:hover { background: var(--bg-2); }
+.event.is-peer-chat .ev-chev { opacity: 0; }
+.event.is-peer-chat:hover .ev-chev,
+.event.is-peer-chat:focus-visible .ev-chev { opacity: .72; color: var(--fg-2); }
+@media (hover: none) {
+  .event.is-peer-chat .ev-chev { opacity: .42; }
+}
+@media (prefers-reduced-motion: reduce) {
+  a.event:hover .ev-chev,
+  button.event:hover .ev-chev,
+  button.event:focus-visible .ev-chev { transform: none; }
+}
+
+/* ─── Pals Correspondence History View (Paper-Flow Drill-Down inside Pals Modal) ─── */
+.pm-hist-back {
+  display: none;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-head {
+  padding: 13px 22px 12px;
+  border-bottom: 1px solid var(--pm-line);
+  gap: 8px;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .pm-hist-back:not([hidden]) {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: -7px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pm-fg-2);
+  flex: none;
+  cursor: pointer;
+  transition: color .14s ease, background-color .14s ease;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .pm-hist-back:hover {
+  color: var(--pm-fg);
+  background: var(--pm-surface-hover);
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .pm-hist-back svg {
+  width: 16px;
+  height: 16px;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1px solid var(--pm-line);
+  background: var(--pm-surface-2);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo svg {
+  width: 14px;
+  height: 14px;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-sub {
+  display: block;
+  margin: 1px 0 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--pm-fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-sub:empty {
+  display: none;
+}
+
+/* Quiet frameless trigger on paired pal rows & overview */
+.pm-hist-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 28px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pm-fg-2);
+  font-size: 12.5px;
+  font-weight: 430;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  transition: color .14s ease;
+}
+.pm-hist-trigger:hover { color: var(--pm-fg); }
+.pm-hist-trigger:focus { outline: none; }
+.pm-hist-trigger:focus-visible { outline: 1.5px solid var(--pm-focus-ring); outline-offset: 2px; }
+.pm-hist-trigger:disabled { opacity: .45; pointer-events: none; }
+
+.pm-panel.is-history {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.pm-hist-shell {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 22px 20px;
+  min-width: 0;
+}
+.pm-hist-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 0 0 12px;
+}
+.pm-hist-more {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 460;
+  color: var(--pm-fg-3);
+  cursor: pointer;
+  transition: color .14s ease, background-color .14s ease;
+}
+.pm-hist-more:hover:not(:disabled) {
+  color: var(--pm-fg);
+  background: var(--pm-surface-hover);
+}
+.pm-hist-more:disabled { opacity: .55; cursor: default; }
+.pm-hist-more:focus { outline: none; }
+.pm-hist-more:focus-visible { outline: 1.5px solid var(--pm-focus-ring); outline-offset: 2px; }
+
+.pm-hist-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.pm-hist-day {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 0;
+  color: var(--pm-fg-3);
+  font-size: 11px;
+  font-weight: 460;
+  letter-spacing: .01em;
+}
+.pm-hist-day::before,
+.pm-hist-day::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--pm-line);
+}
+.pm-hist-day:first-child { margin-top: 0; }
+
+.pm-hist-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  border-radius: 10px;
+  outline: none;
+  transition: background-color 280ms ease, border-color 280ms ease;
+}
+.pm-hist-item.is-target {
+  scroll-initial-target: nearest;
+}
+.pm-hist-item.is-in {
+  padding: 2px 2px 2px 12px;
+  border-left: 2px solid var(--pm-line-2);
+  border-radius: 0 8px 8px 0;
+  background: transparent;
+}
+.pm-hist-item.is-out {
+  margin-left: 22px;
+  padding: 10px 13px;
+  background: var(--pm-surface-2);
+  border: 1px solid var(--pm-line);
+}
+.pm-hist-item.is-ack.is-in {
+  padding-block: 1px;
+}
+.pm-hist-item.is-ack.is-out {
+  padding: 8px 12px;
+}
+.pm-hist-item.is-anchor {
+  border-color: var(--pm-line-strong);
+}
+.pm-hist-item.is-in.is-anchor {
+  border-left-color: var(--pm-fg-2);
+  padding-block: 7px;
+  padding-right: 10px;
+  background: color-mix(in srgb, var(--pm-fg) 3.5%, var(--pm-surface));
+}
+.pm-hist-item.is-out.is-anchor {
+  background: color-mix(in srgb, var(--pm-fg) 5.5%, var(--pm-surface-2));
+  border-color: var(--pm-line-strong);
+}
+.pm-hist-item:focus-visible {
+  outline: 1.5px solid var(--pm-focus-ring);
+  outline-offset: 2px;
+}
+
+.pm-hist-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.pm-hist-role {
+  color: var(--pm-fg-2);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-hist-item.is-ack .pm-hist-role {
+  color: var(--pm-fg-3);
+  font-weight: 460;
+}
+.pm-hist-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--pm-fg-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pm-hist-st { color: var(--pm-fg-3); }
+.pm-hist-st.is-queued { color: var(--pm-attn); }
+.pm-hist-st.is-warn { color: var(--pm-danger); }
+.pm-hist-sep { opacity: .5; }
+
+.pm-hist-title {
+  font-size: 13px;
+  font-weight: 540;
+  line-height: 1.45;
+  color: var(--pm-fg);
+  overflow-wrap: anywhere;
+}
+.pm-hist-body {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--pm-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.pm-hist-item.is-ack .pm-hist-body {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--pm-fg-2);
+}
+
+.pm-hist-state {
+  flex: 1 1 auto;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 36px 12px 28px;
+  color: var(--pm-fg-3);
+}
+.pm-hist-state-ico {
+  width: 24px;
+  height: 24px;
+  color: var(--pm-fg-3);
+  opacity: .55;
+  margin-bottom: 2px;
+}
+.pm-hist-state h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 540;
+  letter-spacing: -.01em;
+  color: var(--pm-fg);
+}
+.pm-hist-state p {
+  margin: 0;
+  max-width: 30ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--pm-fg-3);
+  text-wrap: balance;
+}
+.pm-hist-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 0;
+}
+.pm-hist-skel-row {
+  height: 54px;
+  border-radius: 10px;
+  background: var(--pm-surface-2);
+  opacity: .75;
+}
+.pm-hist-skel-row.is-short { width: 72%; }
+.pm-hist-skel-row.is-out { margin-left: 22px; }
+.peer-ov-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
 /* Peer request top banner — deliberately light and neutral. The shared
    .router-pending-bar skin is an amber alert strip (router restart); the
    peer-approval bar is a quiet informational line: thinner height, a near
@@ -10482,10 +10805,14 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
     border: 1px solid var(--pm-line-2);
   }
   dialog.int-sheet[data-modal-kind="peers"] .int-sheet-head { padding: 14px 16px 6px; }
+  dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-head { padding: 12px 16px 10px; }
   dialog.int-sheet[data-modal-kind="peers"] .peer-tabs { padding: 0 16px; gap: 18px; }
   .pm-panel-pad { padding: 6px 16px 12px; }
   .pm-panel-pad.is-card,
   .pm-panel-pad.is-add { padding: 16px 16px 16px; }
+  .pm-hist-shell { padding: 10px 16px 16px; }
+  .pm-hist-item.is-out { margin-left: 12px; padding: 9px 11px; }
+  .pm-hist-trigger { font-size: 12px; padding: 0 3px; }
 
   .pm-friend-row { padding: 8.5px 0; }
   .pm-friend-main { gap: 8px; }
@@ -10524,8 +10851,11 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 @media (pointer: coarse) {
   dialog.int-sheet[data-modal-kind="peers"] .pm-pick,
+  dialog.int-sheet[data-modal-kind="peers"] .pm-hist-trigger,
+  dialog.int-sheet[data-modal-kind="peers"] .pm-hist-back,
   dialog.int-sheet[data-modal-kind="peers"] .pm-more-btn,
   dialog.int-sheet[data-modal-kind="peers"] #int-modal-close { min-height: 36px; }
+  dialog.int-sheet[data-modal-kind="peers"] .pm-hist-back,
   dialog.int-sheet[data-modal-kind="peers"] .pm-more-btn,
   dialog.int-sheet[data-modal-kind="peers"] #int-modal-close { min-width: 32px; }
   dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-rename-input,

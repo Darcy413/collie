@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS peer_messages (
     direction       TEXT NOT NULL,
     kind            TEXT NOT NULL,
     subject         TEXT NOT NULL DEFAULT '',
+    body            TEXT NOT NULL DEFAULT '',
     in_reply_to     TEXT NOT NULL DEFAULT '',
     trigger_id      TEXT NOT NULL DEFAULT '',
     entry_id        TEXT NOT NULL DEFAULT '',
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS peer_messages (
 );
 CREATE INDEX IF NOT EXISTS peer_messages_thread ON peer_messages(thread, created_at);
 CREATE INDEX IF NOT EXISTS peer_messages_peer   ON peer_messages(peer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS peer_messages_entry  ON peer_messages(peer_id, entry_id) WHERE entry_id != '';
 CREATE TABLE IF NOT EXISTS peer_blocklist (
     hub_id          TEXT PRIMARY KEY,
     name            TEXT NOT NULL DEFAULT '',
@@ -224,6 +226,18 @@ func migrateDB(db *sql.DB) error {
 		if _, err := db.Exec(`ALTER TABLE peers ADD COLUMN link_mode TEXT NOT NULL DEFAULT 'direct'`); err != nil {
 			return err
 		}
+	}
+	hasPeerMsgBody, err := tableHasColumn(db, "peer_messages", "body")
+	if err != nil {
+		return err
+	}
+	if !hasPeerMsgBody {
+		if _, err := db.Exec(`ALTER TABLE peer_messages ADD COLUMN body TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS peer_messages_entry ON peer_messages(peer_id, entry_id) WHERE entry_id != ''`); err != nil {
+		return err
 	}
 	return nil
 }
