@@ -1999,6 +1999,13 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 	}
 
 	// Fallbacks when status_cmd is omitted.
+	if it.meta.Disabled {
+		sum := "已停用"
+		if it.manifest.Kind == "service" {
+			sum = "已停止"
+		}
+		return cachedPluginProbe{state: "disabled", rawState: "stopped", enabled: false, summary: sum}
+	}
 	switch it.manifest.Kind {
 	case "provider":
 		if m.integrations != nil {
@@ -2018,25 +2025,22 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 		}
 		if cp, err := m.loadProviderSpec(it); err == nil && cp != nil && len(cp.spec.Probe.Cmd) > 0 {
 			if resolvePluginCommand(cp.spec.Probe.Cmd[0], m.home) != "" {
-				return cachedPluginProbe{state: "connected", rawState: "ready", enabled: !it.meta.Disabled, summary: "CLI 就绪 · " + cp.spec.Probe.Cmd[0]}
+				return cachedPluginProbe{state: "connected", rawState: "ready", enabled: true, summary: "CLI 就绪 · " + cp.spec.Probe.Cmd[0]}
 			}
-			return cachedPluginProbe{state: "error", rawState: "error", enabled: !it.meta.Disabled, summary: "未找到 " + cp.spec.Probe.Cmd[0], errMsg: "未找到 CLI 可执行文件 " + cp.spec.Probe.Cmd[0]}
+			return cachedPluginProbe{state: "error", rawState: "error", enabled: true, summary: "未找到 " + cp.spec.Probe.Cmd[0], errMsg: "未找到 CLI 可执行文件 " + cp.spec.Probe.Cmd[0]}
 		}
-		return cachedPluginProbe{state: "connected", rawState: "ready", enabled: !it.meta.Disabled, summary: "已就绪"}
+		return cachedPluginProbe{state: "connected", rawState: "ready", enabled: true, summary: "已就绪"}
 
 	case "bridge":
 		if spec, err := m.loadAgentSpec(it); err == nil && spec != nil {
 			if resolvePluginCommand(spec.Command, m.home) != "" {
-				return cachedPluginProbe{state: "connected", rawState: "ready", enabled: !it.meta.Disabled, summary: fmt.Sprintf("%s · %s", strings.ToUpper(spec.Protocol), spec.Command)}
+				return cachedPluginProbe{state: "connected", rawState: "ready", enabled: true, summary: fmt.Sprintf("%s · %s", strings.ToUpper(spec.Protocol), spec.Command)}
 			}
-			return cachedPluginProbe{state: "error", rawState: "error", enabled: !it.meta.Disabled, summary: "未找到 " + spec.Command, errMsg: "无法定位可执行文件 " + spec.Command}
+			return cachedPluginProbe{state: "error", rawState: "error", enabled: true, summary: "未找到 " + spec.Command, errMsg: "无法定位可执行文件 " + spec.Command}
 		}
-		return cachedPluginProbe{state: "connected", rawState: "ready", enabled: !it.meta.Disabled, summary: "桥接已就绪"}
+		return cachedPluginProbe{state: "connected", rawState: "ready", enabled: true, summary: "桥接已就绪"}
 
 	default:
-		if it.meta.Disabled {
-			return cachedPluginProbe{state: "disabled", rawState: "stopped", enabled: false, summary: "已停止"}
-		}
 		return cachedPluginProbe{state: "unconfigured", rawState: "stopped", enabled: false, summary: "已安装 · 未声明 status_cmd"}
 	}
 }
