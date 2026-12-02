@@ -32607,7 +32607,7 @@
       const ch = sc.clientHeight;
       const st = sc.scrollTop;
       if (ch <= 0) return false;
-      const resolved = resolvePrependAnchor(el, sc, pin.anchors);
+      const resolved = resolvePrependAnchor(el, sc, pin.anchors, pin);
       if (Math.abs(st - pin.lastWrittenST) > 4) {
         if (resolved && typeof resolved.node.getBoundingClientRect === "function" && typeof sc.getBoundingClientRect === "function") {
           const curRelTop = resolved.node.getBoundingClientRect().top - sc.getBoundingClientRect().top;
@@ -32694,6 +32694,8 @@
       baseST: typeof opts?.baseST === "number" ? opts.baseST : 0,
       allowSHFallback: !!opts?.allowSHFallback,
       commitTurnCount: typeof opts?.commitTurnCount === "number" ? opts.commitTurnCount : 0,
+      mutatedNodes: opts?.mutatedNodes || null,
+      mutatedTurnIds: opts?.mutatedTurnIds || null,
     };
     el._scrollPin = pin;
     sc._activePinEl = el;
@@ -32978,6 +32980,18 @@
     }
     return null;
   }
+  function findNodeByStepAnchor(el, stepId, groupId) {
+    if (!el || (!stepId && !groupId) || typeof el.querySelector !== "function") return null;
+    const escAttr = (v) => String(v).replace(/["\\]/g, "\\$&");
+    const sel = stepId
+      ? `.tl-capsule.is-expanded .tl-step[data-step-id="${escAttr(stepId)}"]`
+      : `.tl-capsule.is-expanded .tl-step[data-group-id="${escAttr(groupId)}"]`;
+    try {
+      return el.querySelector(sel) || null;
+    } catch {
+      return null;
+    }
+  }
   function capturePrependAnchors(el, scEl) {
     const out = [];
     if (!el || !scEl) return out;
@@ -32985,7 +32999,8 @@
     if (!turnNodes.length) return out;
     const hasRect = typeof scEl.getBoundingClientRect === "function";
     const scTop = hasRect ? scEl.getBoundingClientRect().top : 0;
-    const innerOut = [];
+    const primaryOut = [];
+    const expCapOut = [];
     const turnOut = [];
     for (let i = 0; i < turnNodes.length; i++) {
       const node = turnNodes[i];
@@ -32994,23 +33009,45 @@
       if (turnOut.length === 0 && r.bottom <= scTop + 0.5 && i < turnNodes.length - 1) continue;
       const turnId = node.dataset?.turnId || "";
       turnOut.push({ node, turnId, anchorKey: "", isTurn: true, top: r.top, relTop: r.top - scTop });
-      if (innerOut.length < 4 && node.children && node.children.length) {
+      if (primaryOut.length < 6 && node.children && node.children.length) {
         const kids = node.children;
         for (let j = 0; j < kids.length; j++) {
           const ch = kids[j];
           const ak = ch?.dataset?.anchorKey || "";
           if (!ak || typeof ch.getBoundingClientRect !== "function") continue;
           const cr = ch.getBoundingClientRect();
-          if (innerOut.length === 0 && cr.bottom <= scTop + 0.5 && j < kids.length - 1) continue;
+          if (primaryOut.length === 0 && expCapOut.length === 0 && cr.bottom <= scTop + 0.5 && j < kids.length - 1) continue;
           const isExpCap = !!(ch.classList?.contains?.("tl-capsule") && ch.classList?.contains?.("is-expanded"));
-          innerOut.push({ node: ch, turnId, anchorKey: ak, isTurn: false, isExpCap, top: cr.top, relTop: cr.top - scTop });
-          if (innerOut.length >= 4) break;
+          if (isExpCap) {
+            // Capture the first visible steps inside an expanded capsule so prepending
+            // older steps into the same capsule anchors to the reader's step with 0px drift.
+            const railKids = ch.querySelector?.(".tl-rail-inner")?.children;
+            if (railKids && railKids.length) {
+              let capturedSteps = 0;
+              for (let si = 0; si < railKids.length && capturedSteps < 4 && primaryOut.length < 6; si++) {
+                const stEl = railKids[si];
+                const stepId = stEl?.dataset?.stepId || "";
+                const groupId = stEl?.dataset?.groupId || "";
+                if ((!stepId && !groupId) || typeof stEl.getBoundingClientRect !== "function") continue;
+                const sr = stEl.getBoundingClientRect();
+                if (capturedSteps === 0 && sr.bottom <= scTop + 0.5 && si < railKids.length - 1) continue;
+                primaryOut.push({ node: stEl, turnId, anchorKey: "", stepId, groupId, isStep: true, isTurn: false, isExpCap: false, top: sr.top, relTop: sr.top - scTop });
+                capturedSteps++;
+              }
+            }
+            if (expCapOut.length < 3) {
+              expCapOut.push({ node: ch, turnId, anchorKey: ak, isStep: false, isTurn: false, isExpCap: true, top: cr.top, relTop: cr.top - scTop });
+            }
+          } else {
+            primaryOut.push({ node: ch, turnId, anchorKey: ak, isStep: false, isTurn: false, isExpCap: false, top: cr.top, relTop: cr.top - scTop });
+          }
+          if (primaryOut.length >= 6) break;
         }
       }
       if (turnOut.length >= 4) break;
     }
-    for (const a of innerOut) if (!a.isExpCap) out.push(a);
-    for (const a of innerOut) if (a.isExpCap) out.push(a);
+    for (const a of primaryOut) out.push(a);
+    for (const a of expCapOut) out.push(a);
     for (const a of turnOut) out.push(a);
     if (!out.length && typeof turnNodes[0].getBoundingClientRect === "function") {
       const r0 = turnNodes[0].getBoundingClientRect();
@@ -33018,24 +33055,59 @@
     }
     return out;
   }
-  function resolvePrependAnchor(el, scEl, anchors) {
+  function resolvePrependAnchor(el, scEl, anchors, opts = null) {
     if (!el || !scEl || !anchors || !anchors.length) return null;
+    const mutNodes = opts?.mutatedNodes || el._mutatedPrependNodes || null;
+    const mutTurnIds = opts?.mutatedTurnIds || el._mutatedPrependTurnIds || null;
+    const isStepVisible = (n) => {
+      if (!n || !n.isConnected) return false;
+      const cap = n.closest?.(".tl-capsule");
+      return !cap || !!cap.classList?.contains?.("is-expanded");
+    };
     for (const a of anchors) {
-      if (!a.isTurn && a.node && a.node.isConnected) return { node: a.node, anchor: a };
-    }
-    for (const a of anchors) {
-      if (!a.isTurn && a.anchorKey) {
-        const found = findNodeByAnchorKey(el, a.anchorKey);
-        if (found && found.isConnected) { a.node = found; return { node: found, anchor: a }; }
+      if (a.isTurn) continue;
+      if (a.isStep) {
+        if (a.node && isStepVisible(a.node)) {
+          const sidOk = !a.stepId || a.node.dataset?.stepId === a.stepId;
+          const gidOk = !a.groupId || a.node.dataset?.groupId === a.groupId;
+          if (sidOk && gidOk) return { node: a.node, anchor: a };
+        }
+        continue;
+      }
+      if (a.node && a.node.isConnected && (!mutNodes || !mutNodes.has(a.node))) {
+        if (!a.anchorKey || a.node.dataset?.anchorKey === a.anchorKey) {
+          return { node: a.node, anchor: a };
+        }
       }
     }
     for (const a of anchors) {
-      if (a.isTurn && a.node && a.node.isConnected) return { node: a.node, anchor: a };
+      if (a.isTurn) continue;
+      if (a.isStep && (a.stepId || a.groupId)) {
+        const found = findNodeByStepAnchor(el, a.stepId, a.groupId);
+        if (found && isStepVisible(found)) { a.node = found; return { node: found, anchor: a }; }
+        continue;
+      }
+      if (a.anchorKey) {
+        const found = findNodeByAnchorKey(el, a.anchorKey);
+        if (found && found.isConnected && (!mutNodes || !mutNodes.has(found))) {
+          a.node = found;
+          return { node: found, anchor: a };
+        }
+      }
     }
     for (const a of anchors) {
-      if (a.isTurn && a.turnId) {
-        const found = findNodeByTurnId(el, a.turnId);
-        if (found && found.isConnected) { a.node = found; return { node: found, anchor: a }; }
+      if (!a.isTurn) continue;
+      if (mutNodes && a.node && mutNodes.has(a.node)) continue;
+      if (mutTurnIds && a.turnId && mutTurnIds.has(a.turnId)) continue;
+      if (a.node && a.node.isConnected) return { node: a.node, anchor: a };
+    }
+    for (const a of anchors) {
+      if (!a.isTurn || !a.turnId) continue;
+      if (mutTurnIds && mutTurnIds.has(a.turnId)) continue;
+      const found = findNodeByTurnId(el, a.turnId);
+      if (found && found.isConnected && (!mutNodes || !mutNodes.has(found))) {
+        a.node = found;
+        return { node: found, anchor: a };
       }
     }
     return null;
@@ -33055,6 +33127,8 @@
     el._loadingEarlier = false; el._earlierFailed = false; el._earlierLeaving = false;
     el._keepEmptyEarlierSlot = false; el._animateEarlierPrepend = false; el._deferEarlierRowSync = false;
     el._pendingReconnectAnchor = null;
+    el._mutatedPrependNodes = null;
+    el._mutatedPrependTurnIds = null;
     clearTimeout(el._earlierLeaveTimer); el._earlierLeaveTimer = 0;
     clearTimeout(el._autoLoadEarlierTimer); el._autoLoadEarlierTimer = 0;
     cancelThreadScrollPin(el);
@@ -33163,6 +33237,10 @@
     const prevOA = s?.style ? s.style.overflowAnchor : "";
     if (s?.style) s.style.overflowAnchor = "none";
 
+    const mutatedNodes = new Set();
+    const mutatedTurnIds = new Set();
+    el._mutatedPrependNodes = mutatedNodes;
+    el._mutatedPrependTurnIds = mutatedTurnIds;
     el._animateEarlierPrepend = true;
     el._skipAutoStick = true;
     el._deferEarlierRowSync = true;
@@ -33172,6 +33250,8 @@
       el._animateEarlierPrepend = false;
       el._skipAutoStick = false;
       el._deferEarlierRowSync = false;
+      el._mutatedPrependNodes = null;
+      el._mutatedPrependTurnIds = null;
     }
 
     const nextRowState = desiredEarlierRowState(el);
@@ -33194,7 +33274,8 @@
 
     if (s) {
       markProgrammaticScroll(120);
-      const resolved = resolvePrependAnchor(el, s, anchors);
+      const pinMutOpts = (mutatedNodes.size || mutatedTurnIds.size) ? { mutatedNodes, mutatedTurnIds } : null;
+      const resolved = resolvePrependAnchor(el, s, anchors, pinMutOpts);
       let compensatedByAnchor = false;
       let compensated = false;
       let measuredDelta = 0;
@@ -33255,6 +33336,8 @@
         baseST: s.scrollTop,
         allowSHFallback: !compensatedByAnchor,
         commitTurnCount: getThreadTurnNodes(el).length,
+        mutatedNodes: pinMutOpts?.mutatedNodes || null,
+        mutatedTurnIds: pinMutOpts?.mutatedTurnIds || null,
       });
     }
   }
@@ -33614,6 +33697,21 @@
   const WORKER_BRIEF_FOOT_NEW_RE = /\n+Local collaboration notes for worker\s+"([^"]+)"\s*\(thread\s+[^)]+\)\s*:\s*\n[\s\S]*?(?=\n*(?:#t\d+\s*·\s*\d{1,2}:\d{2}|Ref\s+#t\d+:)\s*\n|$)/i;
   const WORKER_SPILLED_TAIL_RE = /(?:\s*(?:…|\.\.\.)\s*)?\[spilled;\s*run\s+`?(?:[^\s`]*\/)?collie\s+show\s+([a-z0-9_-]+)`?\]\s*$/i;
   const WORKER_MD_SIGNAL_RE = /(?:^|\n)\s*(?:#{1,4}\s|[-*+]\s|\d+\.\s|>\s|```)|`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\//m;
+
+  function isExplicitTaskBriefText(raw) {
+    let body = String(raw || "").replace(/\r\n/g, "\n").trim();
+    if (!body) return false;
+    if (WORKER_FOLLOW_WRAP_RE.test(body) || WORKER_FOLLOW_WRAP_NEW_RE.test(body) || WORKER_FOLLOW_BATCH_NEW_RE.test(body)) {
+      return false;
+    }
+    if (WORKER_EVENT_WRAP_RE.test(body)) {
+      body = body.replace(WORKER_EVENT_WRAP_RE, "").trimStart();
+      const headM = WORKER_TRIGGER_HEAD_RE.exec(body);
+      if (headM) body = body.slice(headM[0].length);
+      body = body.replace(/^  /gm, "").trim();
+    }
+    return WORKER_BRIEF_HEAD_RE.test(body) || WORKER_BRIEF_FOOT_NEW_RE.test(body);
+  }
 
   function cleanSpilledMarkdownTail(src) {
     let s = String(src || "").replace(/(?:\s*(?:…|\.\.\.))+$/, "").trimEnd();
@@ -34128,7 +34226,7 @@
         continue;
       }
       if (m.kind === "user") {
-        const isFirstUser = !seenUser && !hasEarlier;
+        const isFirstUser = !seenUser && (!hasEarlier || isExplicitTaskBriefText(m.text));
         seenUser = true;
         startTurn(m, i, isFirstUser);
         continue;
@@ -34616,8 +34714,14 @@
       if (!curChild && k) {
         const byK = curByKey.get(k);
         const byKAnchor = byK?.dataset?.anchorKey || "";
-        if (byK && !kept.has(byK) && (!byKAnchor || !nextAnchors.has(byKAnchor) || (ak && byKAnchor === ak))) {
+        const allowReuseByKey = !el?._animateEarlierPrepend
+          || !ak || !byKAnchor || byKAnchor === ak
+          || (k.startsWith("cap:") && byK?.classList?.contains?.("tl-capsule"));
+        if (byK && !kept.has(byK) && allowReuseByKey && (!byKAnchor || !nextAnchors.has(byKAnchor) || (ak && byKAnchor === ak))) {
           curChild = byK;
+          if (el?._animateEarlierPrepend && ak && byKAnchor && byKAnchor !== ak) {
+            el._mutatedPrependNodes?.add?.(byK);
+          }
         }
       }
       if (curChild) {
@@ -34654,6 +34758,15 @@
             kept.add(nextChild);
           }
         } else if (k.startsWith("cap:") && curChild.classList?.contains?.("tl-capsule") && nextChild.classList?.contains?.("tl-capsule")) {
+          if (el?._animateEarlierPrepend && curChild.classList.contains("is-expanded")) {
+            const curFirstStep = curChild.querySelector?.(".tl-rail-inner")?.firstElementChild;
+            const nextFirstStep = nextChild.querySelector?.(".tl-rail-inner")?.firstElementChild;
+            const curFK = curFirstStep?.dataset?.stepId || curFirstStep?.dataset?.groupId || "";
+            const nextFK = nextFirstStep?.dataset?.stepId || nextFirstStep?.dataset?.groupId || "";
+            if (curFK !== nextFK) {
+              el._mutatedPrependNodes?.add?.(curChild);
+            }
+          }
           patchCapsuleInPlace(curChild, nextChild, animateNew);
         } else if (k.startsWith("cmp:") && curChild.classList?.contains?.("compact-sep") && nextChild.classList?.contains?.("compact-sep")) {
           const curOpen = !!curChild.open;
@@ -34751,14 +34864,18 @@
       ? (wdCtx.liveAgent?.machine || wdCtx.livePane?.machine || wdCtx.supW?.machine || wdCtx.past?.machine || "")
       : (curPaneObj?.machine || "");
     const workerHome = (state.machines || []).find((m) => m.id === workerMach)?.home || "";
+    const hasEarlier = earlierCursor(el) > 0;
     if (el.id === "wd-thread") {
       syncWorkerTodoUI(extractWorkerTodos(msgs, el._serverPlan || null));
       const firstUserMsg = msgs.find((x) => x && x.kind === "user" && !isCompactContinuationMsg(x));
       if (firstUserMsg) {
         const fp = parseUserParts(firstUserMsg.text);
         const fEnv = parseWorkerPromptEnvelope(fp.bodyRaw || "", { fullTask });
-        el._hasTaskBriefFold = !!(fEnv.body || fp.textHtml);
-        el._taskBriefPreview = extractCleanIntent(fEnv.body || fp.bodyRaw || "") || firstCleanThreadLine(fEnv.body || fp.bodyRaw || "") || "";
+        const isTrueInitialBrief = !hasEarlier || fEnv.isTaskBrief;
+        el._hasTaskBriefFold = !!(isTrueInitialBrief && (fEnv.body || fp.textHtml));
+        el._taskBriefPreview = isTrueInitialBrief
+          ? (extractCleanIntent(fEnv.body || fp.bodyRaw || "") || firstCleanThreadLine(fEnv.body || fp.bodyRaw || "") || "")
+          : "";
       } else {
         el._hasTaskBriefFold = false;
         el._taskBriefPreview = "";
@@ -34767,7 +34884,6 @@
     }
     const liveCtx = resolveThreadLiveContext(el);
     el._lastLiveWorking = !!liveCtx.isLiveWorking;
-    const hasEarlier = earlierCursor(el) > 0;
     const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier });
     const hasProgress = hasTurnRealProgress(groups);
     if (hasProgress || hasEarlier) el._hadRealProgress = true;
@@ -34778,6 +34894,9 @@
     el._startupBriefAutoExpanded = !!(canAutoExpandBrief && groups[0]?.user?.isFirstUser);
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
+    // Preserve capsule open/closed/pinned state when loadEarlier shifts a prefix turn's ID
+    // (e.g. openTail() "turn-0" -> real byte-offset "turn-128") or renumbers segments.
+    migrateTlStateOnPrepend(groups, tlState);
     // Apply userPinned promotion when an active turn completes (active -> done).
     syncTlTurnTransitions(groups, tlState);
     const lazyRuns = new Map();
@@ -34985,6 +35104,7 @@
       (old.length === 0 || turnNodes[old.length - 1] === el._last)
     );
     const canPatchInPlace = !!(
+      !el._animateEarlierPrepend &&
       domMatchesOld &&
       turnIds.length >= oldIds.length &&
       oldIds.every((id, idx) => turnIds[idx] === id)
@@ -35050,6 +35170,13 @@
           didPrependPatch = true;
           const refNode = turnNodes[oldPrefixLen] || null;
           if (oldPrefixLen === 1 && turnNodes[0]) {
+            if (el._animateEarlierPrepend) {
+              el._mutatedPrependNodes?.add?.(turnNodes[0]);
+              if (oldIds?.[0]) el._mutatedPrependTurnIds?.add?.(oldIds[0]);
+              if (turnNodes[0].dataset?.turnId) el._mutatedPrependTurnIds?.add?.(turnNodes[0].dataset.turnId);
+              const mergedTurnId = turnIds[newPrefixLen - 1];
+              if (mergedTurnId) el._mutatedPrependTurnIds?.add?.(mergedTurnId);
+            }
             turnNodes[0].remove?.();
           }
           for (const node of newPrefixNodes) {
@@ -35095,6 +35222,10 @@
           canReuseSingle = curAnchors.size > 0 && nextKids.some((ch) => ch.dataset?.anchorKey && curAnchors.has(ch.dataset.anchorKey));
         }
         if (canReuseSingle) {
+          el._mutatedPrependNodes?.add?.(curTurn);
+          if (oldIds?.[0]) el._mutatedPrependTurnIds?.add?.(oldIds[0]);
+          if (curTurn.dataset?.turnId) el._mutatedPrependTurnIds?.add?.(curTurn.dataset.turnId);
+          if (lastNext?.dataset?.turnId) el._mutatedPrependTurnIds?.add?.(lastNext.dataset.turnId);
           const prefixNodes = blocks.length > 1 ? parseHtmlNodes(blocks.slice(0, blocks.length - 1).join("")) : null;
           if (curTurn.dataset && lastNext.dataset) curTurn.dataset.turnId = lastNext.dataset.turnId || "";
           if (patchTurnInPlace(curTurn, lastNext, false, el)) {
@@ -35111,6 +35242,15 @@
       }
     }
     if (!canPatchInPlace && !didPrependPatch) {
+      if (el._animateEarlierPrepend && oldKeys?.length && turnNodes[0]) {
+        const oldFirstIdxInNew = turnContentKeys.length - oldKeys.length;
+        if (oldFirstIdxInNew < 0 || oldKeys[0] !== turnContentKeys[oldFirstIdxInNew]) {
+          el._mutatedPrependNodes?.add?.(turnNodes[0]);
+          if (oldIds?.[0]) el._mutatedPrependTurnIds?.add?.(oldIds[0]);
+          if (turnNodes[0].dataset?.turnId) el._mutatedPrependTurnIds?.add?.(turnNodes[0].dataset.turnId);
+          if (oldFirstIdxInNew >= 0 && turnIds[oldFirstIdxInNew]) el._mutatedPrependTurnIds?.add?.(turnIds[oldFirstIdxInNew]);
+        }
+      }
       if (old && turnNodes.length === old.length && (old.length === 0 || turnNodes[old.length - 1] === el._last)) {
         let k = 0;
         while (k < old.length && k < blocks.length && old[k] === blocks[k]) k++;
@@ -35203,9 +35343,87 @@
         lazyTurns: new Map(),
         lazyEarlier: new Map(),
         prevStepCounts: new Map(),
+        capStepFingerprints: new Map(),
       };
     }
+    if (!el._tlState.capStepFingerprints) el._tlState.capStepFingerprints = new Map();
     return el._tlState;
+  }
+  function tlRawStepSig(item) {
+    const m = item?.msg;
+    if (!m) return "";
+    if (m.step_id) return "sid:" + m.step_id;
+    return `${m.kind || ""}|${m.started_at || 0}|${m.name || ""}|${String(m.text || m.input || "").slice(0, 48)}`;
+  }
+  function migrateTlStateOnPrepend(turns, st) {
+    if (!st || !Array.isArray(turns)) return;
+    const prevFp = st.capStepFingerprints;
+    if (prevFp && prevFp.size > 0) {
+      const curKeys = new Set();
+      for (const t of turns) {
+        if (t?.id) curKeys.add(t.id);
+        for (const seg of t?.segments || []) {
+          if (seg?.kind === "steps") curKeys.add(seg.segKey || t.id);
+        }
+      }
+      const missingKeys = [];
+      for (const k of prevFp.keys()) {
+        if (curKeys.has(k)) continue;
+        if (st.openTurnIds.has(k) || st.closedTurnIds.has(k) || st.pinnedTurnIds.has(k) || st.activeTurnIds.has(k)) {
+          missingKeys.push(k);
+        }
+      }
+      if (missingKeys.length) {
+        const stepOwner = new Map();
+        for (const t of turns) {
+          for (const seg of t?.segments || []) {
+            if (seg?.kind !== "steps" || !Array.isArray(seg.steps)) continue;
+            const segKey = seg.segKey || t.id;
+            const target = { segKey, turnId: t.id };
+            for (const item of seg.steps) {
+              const sSig = tlRawStepSig(item);
+              if (sSig && !stepOwner.has(sSig)) stepOwner.set(sSig, target);
+            }
+          }
+        }
+        const moveSetKey = (set, from, to) => {
+          if (set && from && to && from !== to && set.has(from)) {
+            set.delete(from);
+            set.add(to);
+          }
+        };
+        for (const oldKey of missingKeys) {
+          const fp = prevFp.get(oldKey);
+          const match = (fp?.last && stepOwner.get(fp.last)) || (fp?.first && stepOwner.get(fp.first)) || null;
+          if (!match) continue;
+          moveSetKey(st.openTurnIds, oldKey, match.segKey);
+          moveSetKey(st.closedTurnIds, oldKey, match.segKey);
+          moveSetKey(st.pinnedTurnIds, oldKey, match.segKey);
+          moveSetKey(st.activeTurnIds, oldKey, match.segKey);
+          if (fp?.turnId && match.turnId && fp.turnId !== match.turnId) {
+            moveSetKey(st.pinnedTurnIds, fp.turnId, match.turnId);
+            moveSetKey(st.activeTurnIds, fp.turnId, match.turnId);
+          }
+          if (st.prevStepCounts?.has?.(oldKey) && !st.prevStepCounts.has(match.segKey)) {
+            st.prevStepCounts.set(match.segKey, st.prevStepCounts.get(oldKey));
+            st.prevStepCounts.delete(oldKey);
+          }
+        }
+      }
+    }
+    const nextFp = new Map();
+    for (const t of turns) {
+      for (const seg of t?.segments || []) {
+        if (seg?.kind !== "steps" || !Array.isArray(seg.steps) || !seg.steps.length) continue;
+        const segKey = seg.segKey || t.id;
+        nextFp.set(segKey, {
+          turnId: t.id,
+          first: tlRawStepSig(seg.steps[0]),
+          last: tlRawStepSig(seg.steps[seg.steps.length - 1]),
+        });
+      }
+    }
+    st.capStepFingerprints = nextFp;
   }
   function resolveThreadLiveContext(el) {
     if (!el) return { isWorking: false, isLiveWorking: false, liveTail: "" };
@@ -46723,8 +46941,10 @@
     const rawSupTask = String(supW?.task || "").trim();
     const cleanSupIntent = rawSupTask ? (extractCleanIntent(rawSupTask) || firstCleanThreadLine(rawSupTask) || rawSupTask) : "";
     const briefSource = wdThreadEl?._taskBriefPreview || cleanSupIntent || rawSupTask || "";
-    const transcriptLoadingInChat = !!(inChat && !wdThreadEl?._sig && (wdThreadEl?._awaitingLoad || liveAgent || past || isBootingAgentWorker({ supW })));
-    const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || rawSupTask || transcriptLoadingInChat));
+    const hasEarlierInChat = !!(inChat && earlierCursor(wdThreadEl) > 0);
+    const hasRenderedChat = !!(wdThreadEl?._sig || (wdThreadEl?._msgs?.length && !wdThreadEl?._awaitingLoad));
+    const transcriptLoadingInChat = !!(inChat && !hasRenderedChat && (wdThreadEl?._awaitingLoad || liveAgent || past || isBootingAgentWorker({ supW })));
+    const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || rawSupTask || transcriptLoadingInChat || hasEarlierInChat));
     const hasDistinctNotebookTitle = !!(wdTaskTitle && wdTaskTitle !== name && !isSameBriefText(cleanSummary, briefSource));
     const showTopSummary = !!cleanSummary && (!hasTaskBriefFold || hasDistinctNotebookTitle);
     if (wdSummaryEl.hidden !== !showTopSummary) wdSummaryEl.hidden = !showTopSummary;
@@ -47144,7 +47364,7 @@
       wdThreadEl._redraw = () => {
         if (alive()) {
           const allMsgs = threadMsgs(wdThreadEl);
-          const curRawSig = workerMsgsRawSig(allMsgs, wdThreadEl._liveEarlier || 0, wdThreadEl._serverPlan || null);
+          const curRawSig = workerMsgsRawSig(allMsgs, earlierCursor(wdThreadEl), wdThreadEl._serverPlan || null);
           drawThread(allMsgs, wdThreadEl, tx("worker.noMsgs", "这个任务会话没有消息记录。"), { rawSig: curRawSig });
           wdThreadEl._renderedCacheKey = cacheKey;
           wdThreadEl._rawMsgsSig = curRawSig;
@@ -47296,7 +47516,7 @@
       wdThreadEl._redraw = () => {
         if (!alive()) return;
         const allMsgs = threadMsgs(wdThreadEl);
-        const curRawSig = workerMsgsRawSig(allMsgs, wdThreadEl._liveEarlier || 0, wdThreadEl._serverPlan || null);
+        const curRawSig = workerMsgsRawSig(allMsgs, earlierCursor(wdThreadEl), wdThreadEl._serverPlan || null);
         drawThread(allMsgs, wdThreadEl, emptyMsg, { rawSig: curRawSig });
         wdThreadEl._renderedCacheKey = cacheKey;
         wdThreadEl._rawMsgsSig = curRawSig;
@@ -47319,7 +47539,7 @@
         }
         keepThread(cacheKey, msgs);
         keepThreadPlan(cacheKey, wdThreadEl._serverPlan || null);
-        const curRawSig = workerMsgsRawSig(msgs, wdThreadEl._liveEarlier || 0, wdThreadEl._serverPlan || null);
+        const curRawSig = workerMsgsRawSig(msgs, earlierCursor(wdThreadEl), wdThreadEl._serverPlan || null);
         if (wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._rawMsgsSig && wdThreadEl._rawMsgsSig === curRawSig && wdThreadEl._sig) {
           wdThreadEl._pendingReconnectAnchor = null;
           syncWorkerTodoUI(extractWorkerTodos(msgs, wdThreadEl._serverPlan || null));
