@@ -1539,6 +1539,18 @@ console.log("copy-open explicit no_copy_open runtime ok");
 	}
 }
 
+func deliverRouterTurnForTest(sp *Super, trigIDs ...string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, id := range trigIDs {
+		if tr := sp.findTriggerLocked(id); tr != nil {
+			tr.Status = "delivered"
+			tr.Targets = nil
+		}
+	}
+	sp.routerTurnTriggers = append([]string(nil), trigIDs...)
+}
+
 func TestReplyAutoAttachExternalSource(t *testing.T) {
 	t.Parallel()
 
@@ -1556,11 +1568,13 @@ func TestReplyAutoAttachExternalSource(t *testing.T) {
 		t.Fatalf("say1 status=%d: %s", say1Rec.Code, say1Rec.Body.String())
 	}
 	var say1 struct {
-		Entry string `json:"entry"`
+		Entry   string `json:"entry"`
+		Trigger string `json:"trigger"`
 	}
 	if err := json.Unmarshal(say1Rec.Body.Bytes(), &say1); err != nil {
 		t.Fatal(err)
 	}
+	deliverRouterTurnForTest(sp, say1.Trigger)
 
 	// Simulate an intervening timeline event (e.g. worker spawn) between user msg and reply.
 	sp.mu.Lock()
@@ -1662,9 +1676,11 @@ func TestReplyAutoAttachExternalSource(t *testing.T) {
 		"source_handoff": true,
 	})
 	var extOut struct {
-		Entry string `json:"entry"`
+		Entry   string `json:"entry"`
+		Trigger string `json:"trigger"`
 	}
 	_ = json.Unmarshal(extRec.Body.Bytes(), &extOut)
+	deliverRouterTurnForTest(sp2, extOut.Trigger)
 
 	// Explicit --re pointing to earlier plain user entry keeps that target (no external URL).
 	rePlain, _ := sp2.ReplyWithSource(mainThread, "Answering your earlier web question.", plainOut.Entry, nil, false, nil, SourceMeta{})
@@ -1688,34 +1704,44 @@ func TestReplyAutoAttachExternalSource(t *testing.T) {
 		t.Fatalf("explicit unknown --re should not auto-attach: re=%+v warn=%q", reBogus.Re, warn)
 	}
 
-	// Unquoted reply after native-scheme extOut (with worker spawned after extOut) auto-attaches normalized myapp:// URL.
+	// Unquoted reply after native-scheme extOut (with queued worker report spawned after extOut) auto-attaches normalized myapp:// URL.
 	reNative, _ := sp2.ReplyWithSource(mainThread, "Ready to paste back to release chat.", "", nil, false, nil, SourceMeta{})
 	if reNative.Re == nil || reNative.Re.Entry != extOut.Entry || reNative.Re.SourceURL != "myapp://client/chat/open?room=release&msg=7" || !reNative.Re.SourceHandoff {
 		t.Fatalf("expected auto-attached native app source_url, got %+v", reNative.Re)
 	}
 
 	// 3) Latest human message non-external (newer plain message after older external message,
-	//    or unsafe stripped URL, or in-place reply) MUST NOT auto-attach.
+	//    or unsafe stripped URL, or in-place reply) MUST NOT auto-attach even when delivered.
 	sp3, _, call3 := newPendingTestEnv(t)
 	_ = call3("POST", "/api/super/say", map[string]any{
 		"text":         "Older external message",
 		"source_label": "Bridge · #ops",
 		"source_url":   "https://chat.example.com/m/old",
 	})
-	_ = call3("POST", "/api/super/say", map[string]any{
+	plainNewRec := call3("POST", "/api/super/say", map[string]any{
 		"text": "Newer direct web message without source_url",
 	})
+	var plainNewOut struct {
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(plainNewRec.Body.Bytes(), &plainNewOut)
+	deliverRouterTurnForTest(sp3, plainNewOut.Trigger)
 	afterPlain, _ := sp3.ReplyWithSource(mainThread, "Direct web answer.", "", nil, false, nil, SourceMeta{})
 	if afterPlain.Re != nil {
 		t.Fatalf("must not skip newer plain user message to attach older external source: %+v", afterPlain.Re)
 	}
 
 	// Unsafe source_url stripped on ingest -> must not auto-attach.
-	_ = call3("POST", "/api/super/say", map[string]any{
+	unsafeRec := call3("POST", "/api/super/say", map[string]any{
 		"text":         "Unsafe external link",
 		"source_label": "Webhook · Bad",
 		"source_url":   "javascript:alert(1)",
 	})
+	var unsafeOut struct {
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(unsafeRec.Body.Bytes(), &unsafeOut)
+	deliverRouterTurnForTest(sp3, unsafeOut.Trigger)
 	afterUnsafe, _ := sp3.ReplyWithSource(mainThread, "Answer after unsafe link.", "", nil, false, nil, SourceMeta{})
 	if afterUnsafe.Re != nil {
 		t.Fatalf("must not auto-attach stripped unsafe source_url: %+v", afterUnsafe.Re)
@@ -1727,7 +1753,9 @@ func TestReplyAutoAttachExternalSource(t *testing.T) {
 	inPlaceUser.InPlace = true
 	inPlaceUser.SourceLabel = "Bridge · #ops"
 	inPlaceUser.SourceURL = "https://chat.example.com/m/inplace"
+	inPlaceTrig := sp3.ingestLocked("chat", mainThread, "you", inPlaceUser.Text, "", "", inPlaceUser.ID)
 	sp3.mu.Unlock()
+	deliverRouterTurnForTest(sp3, inPlaceTrig.ID)
 	afterInPlace, _ := sp3.ReplyWithSource(mainThread, "Answer after in-place entry.", "", nil, false, nil, SourceMeta{})
 	if afterInPlace.Re != nil {
 		t.Fatalf("must not auto-attach in_place user entry: %+v", afterInPlace.Re)
@@ -1737,7 +1765,7 @@ func TestReplyAutoAttachExternalSource(t *testing.T) {
 func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 	t.Parallel()
 
-	newExternalEnv := func(t *testing.T) (*Super, string) {
+	newExternalEnv := func(t *testing.T) (*Super, string, string) {
 		t.Helper()
 		sp, _, call := newPendingTestEnv(t)
 		rec := call("POST", "/api/super/say", map[string]any{
@@ -1750,16 +1778,18 @@ func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 			t.Fatalf("say status=%d: %s", rec.Code, rec.Body.String())
 		}
 		var out struct {
-			Entry string `json:"entry"`
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		return sp, out.Entry
+		deliverRouterTurnForTest(sp, out.Trigger)
+		return sp, out.Entry, out.Trigger
 	}
 
 	// 1) Stale external message beyond autoSourceReMaxAge must NOT auto-attach.
-	spStale, extID := newExternalEnv(t)
+	spStale, extID, _ := newExternalEnv(t)
 	spStale.mu.Lock()
 	spStale.findEntryLocked(extID).At = time.Now().Add(-(autoSourceReMaxAge + 5*time.Minute))
 	spStale.mu.Unlock()
@@ -1770,7 +1800,7 @@ func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 	// 2) Delivered router timer trigger after external message blocks auto-attach,
 	//    while queued (undelivered) timer, worker-targeted timer, and silent
 	//    ROUTER.md reload triggers do NOT falsely block it.
-	spTimer, extID := newExternalEnv(t)
+	spTimer, extID, _ := newExternalEnv(t)
 	spTimer.mu.Lock()
 	spTimer.st.Timers = append(spTimer.st.Timers, &Timer{ID: "tm-worker", Target: "bg-w", Thread: mainThread})
 	workerTmTrig := spTimer.ingestLocked("timer", mainThread, "tm-worker", "ping worker", "", "bg-w", "tm-worker")
@@ -1803,7 +1833,7 @@ func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 		{"webhook", "webhook:github", mainThread, "octocat"},
 		{"peer", "peer:pal1", "peer:pal1:sync", "pal1"},
 	} {
-		spC, _ := newExternalEnv(t)
+		spC, _, _ := newExternalEnv(t)
 		spC.mu.Lock()
 		tr := spC.ingestLocked(tc.source, tc.thread, tc.from, "non-human event", "", "", tc.from)
 		tr.Status = "delivered"
@@ -1815,27 +1845,30 @@ func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 	}
 
 	// 4) Delivered worker trigger: pre-existing worker blocks; worker spawned AFTER
-	//    the external message still allows auto-attach.
-	spWorker, extID := newExternalEnv(t)
+	//    the external message and completing within the same external turn still allows
+	//    auto-attach, while a worker-only turn (without the external chat trigger) blocks.
+	spWorker, extID, extTrig := newExternalEnv(t)
 	spWorker.mu.Lock()
 	extAt := spWorker.findEntryLocked(extID).At
-	spWorker.st.Workers["after-w"] = &Worker{Name: "after-w", Thread: mainThread, CreatedAt: extAt.Add(time.Second)}
+	spWorker.st.Workers["after-w"] = &Worker{Name: "after-w", Thread: mainThread, CreatedBy: routerName, OriginEntry: extID, CreatedAt: extAt.Add(time.Second)}
 	afterTr := spWorker.ingestLocked("worker", mainThread, "after-w", "report from after-w:\ndone", "", "", "after-w")
-	afterTr.Status = "delivered"
-	afterTr.Targets = nil
 	spWorker.mu.Unlock()
+	deliverRouterTurnForTest(spWorker, extTrig, afterTr.ID)
 	if e, _ := spWorker.ReplyWithSource(mainThread, "Draft ready from after-w.", "", nil, false, nil, SourceMeta{}); e.Re == nil || e.Re.Entry != extID {
-		t.Fatalf("worker spawned after external message should allow auto-attach, got %+v", e.Re)
+		t.Fatalf("worker spawned for external message in same turn should allow auto-attach, got %+v", e.Re)
+	}
+	deliverRouterTurnForTest(spWorker, afterTr.ID)
+	if e, _ := spWorker.ReplyWithSource(mainThread, "Later worker-only turn without --re.", "", nil, false, nil, SourceMeta{}); e.Re != nil {
+		t.Fatalf("worker-only routerTurnTriggers without external chat trigger must not auto-attach: %+v", e.Re)
 	}
 
-	spOldWorker, extID := newExternalEnv(t)
+	spOldWorker, extID, extTrig := newExternalEnv(t)
 	spOldWorker.mu.Lock()
 	oldExtAt := spOldWorker.findEntryLocked(extID).At
 	spOldWorker.st.Workers["old-w"] = &Worker{Name: "old-w", Thread: mainThread, CreatedAt: oldExtAt.Add(-10 * time.Minute)}
 	oldTr := spOldWorker.ingestLocked("worker", mainThread, "old-w", "report from old-w:\ndone", "", "", "old-w")
-	oldTr.Status = "delivered"
-	oldTr.Targets = nil
 	spOldWorker.mu.Unlock()
+	deliverRouterTurnForTest(spOldWorker, extTrig, oldTr.ID)
 	if e, _ := spOldWorker.ReplyWithSource(mainThread, "Unrelated old-w finished.", "", nil, false, nil, SourceMeta{}); e.Re != nil {
 		t.Fatalf("pre-existing worker report must block auto-attach: %+v", e.Re)
 	}
@@ -1850,9 +1883,11 @@ func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 		"source_url":   "https://chat.example.com/m/601",
 	})
 	var sayExtOut struct {
-		Entry string `json:"entry"`
+		Entry   string `json:"entry"`
+		Trigger string `json:"trigger"`
 	}
 	_ = json.Unmarshal(sayExt.Body.Bytes(), &sayExtOut)
+	deliverRouterTurnForTest(spPick, sayExtOut.Trigger)
 
 	// Clarifying --opt card replying to sayExt -> picking an option on it keeps auto-attach.
 	clarifyCard, _ := spPick.ReplyWithSource(mainThread, "Should the reply be concise or detailed?", "", []string{"Concise", "Detailed"}, false, nil, SourceMeta{})
@@ -1867,6 +1902,11 @@ func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 	if pickClarify.Code != 200 {
 		t.Fatalf("pickClarify status=%d: %s", pickClarify.Code, pickClarify.Body.String())
 	}
+	var pickClarifyOut struct {
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(pickClarify.Body.Bytes(), &pickClarifyOut)
+	deliverRouterTurnForTest(spPick, pickClarifyOut.Trigger)
 	afterClarify, _ := spPick.ReplyWithSource(mainThread, "Concise final answer ready to paste.", "", nil, false, nil, SourceMeta{})
 	if afterClarify.Re == nil || afterClarify.Re.Entry != sayExtOut.Entry {
 		t.Fatalf("reply after picking clarifying option on ext chain should auto-attach, got %+v", afterClarify.Re)
@@ -1881,10 +1921,348 @@ func TestReplyAutoAttachExternalSourceGuardrails(t *testing.T) {
 	if pickUnrelated.Code != 200 {
 		t.Fatalf("pickUnrelated status=%d: %s", pickUnrelated.Code, pickUnrelated.Body.String())
 	}
+	var pickUnrelatedOut struct {
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(pickUnrelated.Body.Bytes(), &pickUnrelatedOut)
+	deliverRouterTurnForTest(spPick, pickUnrelatedOut.Trigger)
 	afterUnrelated, _ := spPick.ReplyWithSource(mainThread, "Approved earlier unrelated task.", "", nil, false, nil, SourceMeta{})
 	if afterUnrelated.Re != nil {
 		t.Fatalf("silent pick on unrelated earlier card must block auto-attach: %+v", afterUnrelated.Re)
 	}
+}
+
+func TestReplyAutoAttachExternalSourceRaceAndTopicGuards(t *testing.T) {
+	t.Parallel()
+
+	// 1) Real-world race: Worker completion turn is in flight (`routerTurnTriggers` holds
+	//    only the worker report trigger), and seconds before `collie reply --topic "..."`
+	//    runs without `--re`, a new external Feishu group message arrives (queued / not
+	//    yet delivered to the active router turn).
+	//    Must NOT attach the Feishu message as `re`, must NOT leak its source_url, and
+	//    must NOT pollute the Feishu message's Topic.
+	t.Run("worker report turn never steals concurrently queued external message or pollutes its topic", func(t *testing.T) {
+		t.Parallel()
+		sp, _, call := newPendingTestEnv(t)
+
+		// Establish an earlier Web UI topic and a worker belonging to it.
+		webSay := call("POST", "/api/super/say", map[string]any{"text": "帮我跑完发版前的全量回归检查"})
+		if webSay.Code != 200 {
+			t.Fatalf("webSay status=%d: %s", webSay.Code, webSay.Body.String())
+		}
+		var webOut struct {
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
+		}
+		_ = json.Unmarshal(webSay.Body.Bytes(), &webOut)
+		deliverRouterTurnForTest(sp, webOut.Trigger)
+		_, _ = sp.ReplyWithTopic(mainThread, "收到，已派 wk-release 跑全量回归。", webOut.Entry, nil, false, nil, SourceMeta{}, false, "版本发版回归")
+
+		sp.mu.Lock()
+		sp.st.Workers["wk-release"] = &Worker{
+			Name:        "wk-release",
+			Thread:      mainThread,
+			Kind:        "claude",
+			CreatedBy:   routerName,
+			CreatedAt:   time.Now().Add(-10 * time.Minute),
+			OriginEntry: webOut.Entry,
+			Topic:       "版本发版回归",
+		}
+		sp.mu.Unlock()
+
+		// Worker reports completion and Router begins its report turn.
+		if err := sp.Report("wk-release", "全部 42 个测试包全绿，可以继续合入。"); err != nil {
+			t.Fatalf("Report(wk-release): %v", err)
+		}
+		sp.mu.Lock()
+		reportTrig := sp.st.Triggers[len(sp.st.Triggers)-1]
+		sp.mu.Unlock()
+		deliverRouterTurnForTest(sp, reportTrig.ID)
+
+		// Concurrent external Feishu group message arrives into chat:main BEFORE reply executes,
+		// still queued (NOT delivered into routerTurnTriggers).
+		feishuSay := call("POST", "/api/super/say", map[string]any{
+			"text":              "@Collie 顺便帮我看下这个群里的文档权限报错",
+			"source_label":      "Feishu · #ops-alerts",
+			"source_url":        "https://chat.example.com/c/oc_ops_alerts/m/om_race_1",
+			"source_handoff":    true,
+			"source_channel":    "feishu",
+			"source_chat_id":    "oc_ops_alerts",
+			"source_message_id": "om_race_1",
+		})
+		if feishuSay.Code != 200 {
+			t.Fatalf("feishuSay status=%d: %s", feishuSay.Code, feishuSay.Body.String())
+		}
+		var feishuOut struct {
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
+		}
+		_ = json.Unmarshal(feishuSay.Body.Bytes(), &feishuOut)
+
+		// Router finishes reporting the worker result with --topic and omitted --re.
+		rep, _ := sp.ReplyWithTopic(mainThread, "wk-release 回归全绿，可以合入。", "", nil, false, nil, SourceMeta{}, false, "版本发版回归")
+		if rep.Re != nil {
+			t.Fatalf("worker report unexpectedly stole queued external message as Re: %+v", rep.Re)
+		}
+		if rep.SourceURL != "" {
+			t.Fatalf("worker report unexpectedly carried SourceURL %q", rep.SourceURL)
+		}
+		if rep.Topic != "版本发版回归" {
+			t.Fatalf("worker report Topic = %q, want 版本发版回归", rep.Topic)
+		}
+		for _, oid := range rep.feishuOriginChain {
+			if oid == feishuOut.Entry {
+				t.Fatalf("worker report feishuOriginChain leaked queued Feishu entry %s: %v", feishuOut.Entry, rep.feishuOriginChain)
+			}
+		}
+
+		sp.mu.Lock()
+		feishuEnt := sp.findEntryLocked(feishuOut.Entry)
+		sp.mu.Unlock()
+		if feishuEnt == nil {
+			t.Fatalf("missing Feishu entry %s", feishuOut.Entry)
+		}
+		if feishuEnt.Topic != "" {
+			t.Fatalf("queued Feishu entry Topic was polluted with %q, want empty", feishuEnt.Topic)
+		}
+
+		// Also verify cold/empty routerTurnTriggers (e.g. post-restart before delivery)
+		// never steals the queued Feishu message or pollutes its Topic either.
+		sp.mu.Lock()
+		sp.routerTurnTriggers = nil
+		sp.mu.Unlock()
+		coldRep, _ := sp.ReplyWithTopic(mainThread, "补记一条版本回归结论。", "", nil, false, nil, SourceMeta{}, false, "版本发版回归")
+		if coldRep.Re != nil || coldRep.SourceURL != "" {
+			t.Fatalf("cold-turn reply stole queued external message: re=%+v url=%q", coldRep.Re, coldRep.SourceURL)
+		}
+		sp.mu.Lock()
+		feishuAfterCold := sp.findEntryLocked(feishuOut.Entry)
+		sp.mu.Unlock()
+		if feishuAfterCold.Topic != "" {
+			t.Fatalf("cold-turn reply polluted queued Feishu entry Topic = %q, want empty", feishuAfterCold.Topic)
+		}
+	})
+
+	// 2) Same-batch mixed turn: worker report arrived BEFORE the new Feishu message, and
+	//    BOTH triggers are batched into routerTurnTriggers together (`[reportTrig, feishuTrig]`).
+	//    Unquoted reply reporting the worker's existing topic (or even without --topic)
+	//    must NOT attach the Feishu message or backbind the worker's topic onto it.
+	t.Run("mixed batch with worker report and new external message never cross-binds", func(t *testing.T) {
+		t.Parallel()
+		sp, _, call := newPendingTestEnv(t)
+
+		sp.mu.Lock()
+		oldEnt := sp.addEntryLocked("collie", mainThread, "已派 wk-audit 核对对账表。", "", "")
+		oldEnt.Topic = "数据对账巡检"
+		sp.st.Workers["wk-audit"] = &Worker{
+			Name:      "wk-audit",
+			Thread:    mainThread,
+			Kind:      "claude",
+			CreatedBy: routerName,
+			CreatedAt: time.Now().Add(-15 * time.Minute),
+			Topic:     "数据对账巡检",
+		}
+		sp.mu.Unlock()
+
+		if err := sp.Report("wk-audit", "对账完成，零差异。"); err != nil {
+			t.Fatalf("Report(wk-audit): %v", err)
+		}
+		sp.mu.Lock()
+		reportTrig := sp.st.Triggers[len(sp.st.Triggers)-1]
+		sp.mu.Unlock()
+
+		feishuSay := call("POST", "/api/super/say", map[string]any{
+			"text":           "请问下周例会改到几点？",
+			"source_label":   "Feishu · #team-sync",
+			"source_url":     "https://chat.example.com/c/oc_team_sync/m/om_batch_2",
+			"source_handoff": true,
+		})
+		if feishuSay.Code != 200 {
+			t.Fatalf("feishuSay status=%d: %s", feishuSay.Code, feishuSay.Body.String())
+		}
+		var feishuOut struct {
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
+		}
+		_ = json.Unmarshal(feishuSay.Body.Bytes(), &feishuOut)
+
+		// Both triggers delivered in the same router batch (worker trigger precedes chat trigger!).
+		deliverRouterTurnForTest(sp, reportTrig.ID, feishuOut.Trigger)
+
+		repTopic, _ := sp.ReplyWithTopic(mainThread, "wk-audit 对账完成，零差异。", "", nil, false, nil, SourceMeta{}, false, "数据对账巡检")
+		if repTopic.Re != nil || repTopic.SourceURL != "" {
+			t.Fatalf("mixed-batch worker topic reply cross-bound external message: re=%+v url=%q", repTopic.Re, repTopic.SourceURL)
+		}
+		if repTopic.Topic != "数据对账巡检" {
+			t.Fatalf("repTopic.Topic = %q, want 数据对账巡检", repTopic.Topic)
+		}
+
+		repUntagged, _ := sp.ReplyWithTopic(mainThread, "另一条无话题回复。", "", nil, false, nil, SourceMeta{}, false, "")
+		if repUntagged.Re != nil || repUntagged.SourceURL != "" {
+			t.Fatalf("mixed-batch unquoted reply without --topic cross-bound external message: re=%+v", repUntagged.Re)
+		}
+
+		sp.mu.Lock()
+		feishuEnt := sp.findEntryLocked(feishuOut.Entry)
+		sp.mu.Unlock()
+		if feishuEnt.Topic != "" {
+			t.Fatalf("mixed-batch reply polluted Feishu entry Topic = %q, want empty", feishuEnt.Topic)
+		}
+	})
+
+	// 3) Single delivered external message turn:
+	//    - Explicit --topic targeting an unrelated existing topic blocks auto-attach & backbind.
+	//    - Omitted --re with no --topic or a new --topic STILL auto-attaches & keeps Copy & open.
+	//    - Follow-up from the SAME external source reusing that topic STILL auto-attaches.
+	//    - Explicit --re still works deterministically even when targeting an existing topic.
+	t.Run("single external turn blocks unrelated existing topic while preserving normal auto-attach", func(t *testing.T) {
+		t.Parallel()
+		sp, _, call := newPendingTestEnv(t)
+
+		// Seed an unrelated existing Web UI topic.
+		sp.mu.Lock()
+		webOld := sp.addEntryLocked("collie", mainThread, "架构评审纪要已整理完毕。", "", "")
+		webOld.Topic = "架构评审"
+		sp.mu.Unlock()
+
+		// Deliver a single Feishu group message into the active router turn.
+		feishu1 := call("POST", "/api/super/say", map[string]any{
+			"text":           "帮忙查一下支付网关超时日志",
+			"source_label":   "Feishu · #payments",
+			"source_url":     "https://chat.example.com/c/oc_payments/m/om_pay_1",
+			"source_handoff": true,
+		})
+		if feishu1.Code != 200 {
+			t.Fatalf("feishu1 status=%d: %s", feishu1.Code, feishu1.Body.String())
+		}
+		var f1 struct {
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
+		}
+		_ = json.Unmarshal(feishu1.Body.Bytes(), &f1)
+		deliverRouterTurnForTest(sp, f1.Trigger)
+
+		// A) Unquoted reply targeting unrelated existing topic "架构评审" must NOT bind f1 or pollute f1.Topic.
+		unrelatedRep, _ := sp.ReplyWithTopic(mainThread, "架构评审这边顺手补一条结论。", "", nil, false, nil, SourceMeta{}, false, "架构评审")
+		if unrelatedRep.Re != nil || unrelatedRep.SourceURL != "" {
+			t.Fatalf("reply to unrelated existing topic must not auto-attach f1: re=%+v url=%q", unrelatedRep.Re, unrelatedRep.SourceURL)
+		}
+		sp.mu.Lock()
+		f1AfterUnrelated := sp.findEntryLocked(f1.Entry)
+		sp.mu.Unlock()
+		if f1AfterUnrelated.Topic != "" {
+			t.Fatalf("unrelated existing topic reply polluted f1.Topic = %q, want empty", f1AfterUnrelated.Topic)
+		}
+
+		// B) Unquoted reply with NO --topic in this single external turn auto-attaches f1 (Copy & open preserved).
+		plainRep, _ := sp.ReplyWithTopic(mainThread, "收到，先帮你看支付网关日志。", "", nil, false, nil, SourceMeta{}, true, "")
+		if plainRep.Re == nil || plainRep.Re.Entry != f1.Entry || plainRep.Re.SourceURL != "https://chat.example.com/c/oc_payments/m/om_pay_1" || !plainRep.Re.SourceHandoff {
+			t.Fatalf("single external turn unquoted reply lost auto-attach: %+v", plainRep.Re)
+		}
+
+		// C) Unquoted reply with a BRAND-NEW --topic auto-attaches f1 and backbinds f1.Topic.
+		newTopicRep, _ := sp.ReplyWithTopic(mainThread, "查到了，是上游连接池打满导致超时。", "", nil, false, nil, SourceMeta{}, false, "支付网关超时排查")
+		if newTopicRep.Re == nil || newTopicRep.Re.Entry != f1.Entry || newTopicRep.Re.SourceURL != "https://chat.example.com/c/oc_payments/m/om_pay_1" || !newTopicRep.Re.SourceHandoff {
+			t.Fatalf("single external turn new-topic reply lost auto-attach: %+v", newTopicRep.Re)
+		}
+		sp.mu.Lock()
+		f1Tagged := sp.findEntryLocked(f1.Entry)
+		sp.mu.Unlock()
+		if f1Tagged.Topic != "支付网关超时排查" {
+			t.Fatalf("f1.Topic = %q, want 支付网关超时排查", f1Tagged.Topic)
+		}
+
+		// D) Follow-up message from the SAME external source (#payments), unquoted reply reusing
+		//    the same topic ("支付网关超时排查") still auto-attaches and backbinds.
+		feishu2 := call("POST", "/api/super/say", map[string]any{
+			"text":           "扩容后延迟恢复了吗？",
+			"source_label":   "Feishu · #payments",
+			"source_url":     "https://chat.example.com/c/oc_payments/m/om_pay_2",
+			"source_handoff": true,
+		})
+		var f2 struct {
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
+		}
+		_ = json.Unmarshal(feishu2.Body.Bytes(), &f2)
+		deliverRouterTurnForTest(sp, f2.Trigger)
+
+		followRep, _ := sp.ReplyWithTopic(mainThread, "已恢复正常，p99 回到 40ms。", "", nil, false, nil, SourceMeta{}, false, "支付网关超时排查")
+		if followRep.Re == nil || followRep.Re.Entry != f2.Entry || followRep.Re.SourceURL != "https://chat.example.com/c/oc_payments/m/om_pay_2" {
+			t.Fatalf("same-source follow-up reusing topic lost auto-attach: %+v", followRep.Re)
+		}
+		sp.mu.Lock()
+		f2Tagged := sp.findEntryLocked(f2.Entry)
+		sp.mu.Unlock()
+		if f2Tagged.Topic != "支付网关超时排查" {
+			t.Fatalf("f2.Topic = %q, want 支付网关超时排查", f2Tagged.Topic)
+		}
+
+		// E) Once f2 is tagged "支付网关超时排查", an unquoted reply with a DIFFERENT topic must not attach f2.
+		diffTopicRep, _ := sp.ReplyWithTopic(mainThread, "另外同步一下发布窗口。", "", nil, false, nil, SourceMeta{}, false, "发布窗口同步")
+		if diffTopicRep.Re != nil {
+			t.Fatalf("different topic reply should not auto-attach already-tagged f2: %+v", diffTopicRep.Re)
+		}
+
+		// F) Explicit --re still binds deterministically even when reusing an existing Web UI topic.
+		feishu3 := call("POST", "/api/super/say", map[string]any{
+			"text":           "架构评审的结论我也在群里问一句",
+			"source_label":   "Feishu · #other-group",
+			"source_url":     "https://chat.example.com/c/oc_other/m/om_other_3",
+			"source_handoff": true,
+		})
+		var f3 struct {
+			Entry   string `json:"entry"`
+			Trigger string `json:"trigger"`
+		}
+		_ = json.Unmarshal(feishu3.Body.Bytes(), &f3)
+		deliverRouterTurnForTest(sp, f3.Trigger)
+
+		explicitRep, _ := sp.ReplyWithTopic(mainThread, "架构评审结论已同步。", f3.Trigger, nil, false, nil, SourceMeta{}, false, "架构评审")
+		if explicitRep.Re == nil || explicitRep.Re.Entry != f3.Entry || explicitRep.Re.SourceURL != "https://chat.example.com/c/oc_other/m/om_other_3" {
+			t.Fatalf("explicit --re should always bind deterministically: %+v", explicitRep.Re)
+		}
+	})
+
+	// 4) Non-human-only turns (timer / routine system) never auto-attach an earlier external message.
+	t.Run("timer and routine turns never auto-attach external message", func(t *testing.T) {
+		t.Parallel()
+		sp, _, call := newPendingTestEnv(t)
+
+		feishuSay := call("POST", "/api/super/say", map[string]any{
+			"text":         "早安，顺便看下这个群消息",
+			"source_label": "Feishu · #general",
+			"source_url":   "https://chat.example.com/c/oc_general/m/om_gen_1",
+		})
+		var fOut struct {
+			Entry string `json:"entry"`
+		}
+		_ = json.Unmarshal(feishuSay.Body.Bytes(), &fOut)
+
+		sp.mu.Lock()
+		timerTrig := sp.ingestLocked("timer", mainThread, "tm-daily", "daily digest", "", "", "tm-daily")
+		routineTrig := sp.ingestLocked("system", mainThread, "routine:morning", "morning brief", "", "", "")
+		sp.mu.Unlock()
+
+		deliverRouterTurnForTest(sp, timerTrig.ID)
+		timerRep, _ := sp.ReplyWithTopic(mainThread, "定时巡检摘要：一切正常。", "", nil, false, nil, SourceMeta{}, false, "每日巡检")
+		if timerRep.Re != nil {
+			t.Fatalf("timer-only turn unexpectedly auto-attached Re: %+v", timerRep.Re)
+		}
+
+		deliverRouterTurnForTest(sp, routineTrig.ID)
+		routineRep, _ := sp.ReplyWithTopic(mainThread, "早报：今日待办已汇总。", "", nil, false, nil, SourceMeta{}, false, "早报")
+		if routineRep.Re != nil {
+			t.Fatalf("routine-only turn unexpectedly auto-attached Re: %+v", routineRep.Re)
+		}
+
+		sp.mu.Lock()
+		fEnt := sp.findEntryLocked(fOut.Entry)
+		sp.mu.Unlock()
+		if fEnt.Topic != "" {
+			t.Fatalf("timer/routine turns polluted external entry Topic = %q, want empty", fEnt.Topic)
+		}
+	})
 }
 
 func TestWebAutoSourceReplyQuoteSuppressionAndNoCopyOpen(t *testing.T) {
