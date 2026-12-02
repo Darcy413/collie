@@ -3757,39 +3757,40 @@
     const intSum = s?.integrations_summary || {};
     const peerSum = s?.peers_summary || null;
     const plugSum = s?.plugins_summary || null;
-    const intErr = (Number(intSum.error) || 0) + (Number(plugSum?.error) || 0);
+    const intErr = Math.max(0, Number(intSum.error) || 0) + Math.max(0, Number(plugSum?.error) || 0);
     const queuedCount = Math.max(0, Number(s?.queued) || 0);
-    const peerPendingIn = Number(peerSum?.pending_incoming) || 0;
+    const peerPendingIn = Math.max(0, Number(peerSum?.pending_incoming) || 0);
     const peerConnected = peerSum && peerSum.enabled !== false && (Number(peerSum.active) || 0) > 0 ? 1 : 0;
-    const okCount = (Number(intSum.connected) || 0) + peerConnected + (Number(plugSum?.running) || 0);
+    const okCount = Math.max(0, Number(intSum.connected) || 0) + peerConnected + Math.max(0, Number(plugSum?.running) || 0);
     const timersCount = typeof s?.timers_count === "number"
       ? Math.max(0, s.timers_count)
       : (s?.follow?.next ? 1 : 0);
     if (intErr > 0) {
-      const text = timersCount > 0 ? tx("side.autoErrTimers", "{err} 接入异常 · {timers} 定时", { err: intErr, timers: timersCount }) : tx("side.autoErrOnly", "{err} 接入异常", { err: intErr });
+      const text = tx("side.autoErrOnly", "{err} 接入异常", { err: intErr });
       const title = queuedCount > 0
         ? tx("side.autoErrQueuedTip", "{err} 个外部接入异常 · {n} 条消息排队中，点开检查", { err: intErr, n: queuedCount })
         : tx("side.autoErrTip", "{err} 个外部接入异常，点开检查接入状态", { err: intErr });
       return { text, err: true, title };
     }
     const peerText = peerPendingIn > 0
-      ? (timersCount > 0 ? tx("side.autoPeerReqTimers", "{n} 条狗友申请 · {timers} 定时", { n: peerPendingIn, timers: timersCount }) : tx("side.autoPeerReqOnly", "{n} 条狗友申请", { n: peerPendingIn }))
+      ? tx("side.autoPeerReqOnly", "{n} 条狗友申请", { n: peerPendingIn })
       : "";
-    const parts = [];
-    if (okCount > 0) parts.push(tx("side.autoIntCount", "{n} 接入", { n: okCount }));
-    if (timersCount > 0) parts.push(tx("side.autoTimerCount", "{n} 定时", { n: timersCount }));
-    const baseText = peerText || parts.join(" · ");
+    const tipParts = [];
+    if (okCount > 0) tipParts.push(tx("side.autoTipConnected", "已连通 {n} 项", { n: okCount }));
+    if (timersCount > 0) tipParts.push(tx("side.autoTipTimers", "{n} 个定时", { n: timersCount }));
+    const summaryTip = tipParts.join(" · ");
     if (queuedCount > 0) {
-      const title = baseText
-        ? tx("side.autoQueuedTipSub", "自动化 · {n} 条消息排队中 · {sub}", { n: queuedCount, sub: baseText })
+      const queuedSub = peerText || summaryTip;
+      const title = queuedSub
+        ? tx("side.autoQueuedTipSub", "自动化 · {n} 条消息排队中 · {sub}", { n: queuedCount, sub: queuedSub })
         : tx("side.autoQueuedTip", "自动化 · {n} 条消息排队中", { n: queuedCount });
       return { text: tx("side.autoQueued", "排队 {n}", { n: queuedCount }), err: false, queued: true, title };
     }
     if (peerPendingIn > 0) {
       return { text: peerText, err: false, title: tx("side.autoPeerReqTip", "收到 {n} 条狗友申请，点击去审批", { n: peerPendingIn }) };
     }
-    if (parts.length) return { text: baseText, err: false, title: "" };
-    return { text: tx("side.autoSubDefault", "接入与定时"), err: false, title: "" };
+    const idleDetail = summaryTip || tx("side.autoTipIdle", "管理记忆、定时与接入");
+    return { text: "", err: false, title: tx("side.autoTip", "自动化 · {text}", { text: idleDetail }) };
   }
 
   // ── Plan A (#t16992): unified 工作中 three-state herd + tightened Recent ──
@@ -4003,23 +4004,28 @@
     const active = sup.workers.filter((w) => !w.ended);
     const running = active.filter(workerBusy).length;
     setText($("#nav-collie-sub"), collieStatus(r.status) + (running ? tx("side.runningTasks", " · {n} 个任务在跑", { n: running }) : active.length ? tx("side.dispatchedTasks", " · 派出 {n} 个", { n: active.length }) : ""));
+    const intErr = Math.max(0, Number(sup.integrations_summary?.error) || 0) + Math.max(0, Number(sup.plugins_summary?.error) || 0);
     const autoSub = formatAutoNavSub(sup);
     const autoSubEl = $("#nav-auto-sub");
+    const hasAutoSub = !!autoSub.text;
     if (autoSubEl) {
       setText(autoSubEl, autoSub.text);
-      if (autoSubEl.title !== autoSub.title) autoSubEl.title = autoSub.title;
+      autoSubEl.hidden = !hasAutoSub;
+      const subTitle = hasAutoSub ? autoSub.title : "";
+      if (autoSubEl.title !== subTitle) autoSubEl.title = subTitle;
       autoSubEl.classList.toggle("is-err", !!autoSub.err);
       autoSubEl.classList.toggle("is-queued", !!autoSub.queued);
       autoSubEl.classList.remove("follow");
     }
-    const autoTip = autoSub.title || tx("side.autoTip", "自动化 · {text}", { text: autoSub.text });
+    const autoRightEl = autoSubEl?.closest?.(".nav-auto-right") || $(".nav-auto-right");
+    if (autoRightEl) autoRightEl.hidden = !hasAutoSub && intErr === 0;
+    const autoTip = autoSub.title || tx("side.autoTitle", "自动化 · 接入与定时");
     for (const el of [$("#nav-auto"), $("#rail-auto")]) {
       if (el && el.title !== autoTip) el.title = autoTip;
     }
     const dotCls = "dot " + collieDot(r.status);
     if ($("#nav-collie-dot").className !== dotCls) $("#nav-collie-dot").className = dotCls;
     syncNavPendingBadge(allEntries, blocked.length);
-    const intErr = (sup.integrations_summary?.error || 0) + (sup.plugins_summary?.error || 0);
     const nie = $("#nav-int-err");
     if (nie) {
       nie.hidden = intErr === 0;
