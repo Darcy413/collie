@@ -1362,13 +1362,36 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const delta = typeof body.delta === "number" ? Math.trunc(body.delta) : 1;
         next = Math.max(0, Math.min(50, cur + delta));
       }
-      const changed = next !== cur;
+      const nextDownvoted = next > 0 ? false : !!hit.downvoted;
+      const changed = next !== cur || nextDownvoted !== !!hit.downvoted;
       if (changed) {
         if (next > 0) hit.claps = next;
         else delete hit.claps;
+        if (nextDownvoted) hit.downvoted = true;
+        else delete hit.downvoted;
         pushAll();
       }
       return json({ ok: true, entry_id: cand, claps: next, max: 50, changed });
+    }
+    if (p === "/api/chat/downvote" && method === "POST") {
+      const cand = String(body.entry_id || body.id || "").trim();
+      if (!/^e[0-9]+$/.test(cand)) return json({ error: "invalid entry_id" }, 400);
+      const hit = entries.find((e) => e.id === cand) || earlierEntries.find((e) => e.id === cand);
+      if (!hit) return json({ error: "找不到这条消息" }, 404);
+      if (hit.role !== "collie") return json({ error: "只能给 Collie 的回复点踩" }, 400);
+      const cur = !!hit.downvoted;
+      const curClaps = Math.max(0, Math.min(50, Math.floor(Number(hit.claps) || 0)));
+      const next = typeof body.downvoted === "boolean" ? body.downvoted : !cur;
+      const nextClaps = next ? 0 : curClaps;
+      const changed = next !== cur || nextClaps !== curClaps;
+      if (changed) {
+        if (next) hit.downvoted = true;
+        else delete hit.downvoted;
+        if (nextClaps > 0) hit.claps = nextClaps;
+        else delete hit.claps;
+        pushAll();
+      }
+      return json({ ok: true, entry_id: cand, downvoted: next, claps: nextClaps, changed });
     }
     if (p === "/api/super/dismiss") {
       if (body.id) {

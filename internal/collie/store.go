@@ -223,6 +223,9 @@ type Entry struct {
 	// Claps records lightweight user applause on a Collie reply (0..maxEntryClaps);
 	// purely a zero-token UI/memory signal that never wakes the router or creates triggers.
 	Claps int `json:"claps,omitempty"`
+	// Downvoted records lightweight negative feedback on a Collie reply;
+	// purely a zero-token UI/memory signal that never wakes the router or creates triggers.
+	Downvoted bool `json:"downvoted,omitempty"`
 	// Optional external origin badge shown on messages pushed by external
 	// sidecars, plugins, bridges, or webhooks (e.g. "Bridge · #ops").
 	SourceLabel string `json:"source_label,omitempty"`

@@ -31,6 +31,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/pin", s.superPin)
 	api("POST /api/chat/read", s.superMarkRead)
 	api("POST /api/chat/clap", s.superClap)
+	api("POST /api/chat/downvote", s.superDownvote)
 	api("POST /api/super/spawn", s.superSpawn)
 	api("POST /api/super/send", s.superSend)
 	api("POST /api/super/report", s.superReport)
@@ -876,6 +877,43 @@ func (s *Server) superClap(w http.ResponseWriter, r *http.Request) {
 		"claps":    claps,
 		"max":      maxEntryClaps,
 		"changed":  changed,
+	})
+}
+
+func (s *Server) superDownvote(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		EntryID   string `json:"entry_id"`
+		ID        string `json:"id"`
+		Downvoted *bool  `json:"downvoted"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := strings.TrimSpace(body.EntryID)
+	if id == "" {
+		id = strings.TrimSpace(body.ID)
+	}
+	if id == "" || !isValidEntryID(id) {
+		writeJSON(w, 400, map[string]any{"error": "invalid entry_id"})
+		return
+	}
+	downvoted, claps, changed, err := s.sup.DownvoteEntry(id, body.Downvoted)
+	if err != nil {
+		code := 500
+		if errors.Is(err, errEntryNotFound) {
+			code = 404
+		} else if errors.Is(err, errNotDownvotable) || strings.Contains(err.Error(), "invalid") {
+			code = 400
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":        true,
+		"entry_id":  id,
+		"downvoted": downvoted,
+		"claps":     claps,
+		"changed":   changed,
 	})
 }
 

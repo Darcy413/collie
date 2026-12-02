@@ -3263,6 +3263,7 @@
       const res = await api("/api/chat/clap", { body: payload });
       const srvClaps = clampClaps(res?.claps);
       updateOlderEntryClaps(id, srvClaps);
+      if (srvClaps > 0) updateOlderEntryDownvoted(id, false);
       if (clapPending.get(id) === st) {
         if (!st.reset && st.pendingDelta === 0) {
           st.display = srvClaps;
@@ -3313,6 +3314,20 @@
       playClapFx(btn, bSt.count || 1, true);
       return;
     }
+    if (effectiveDownvoted(id)) {
+      hideDownvoteNotePrompt(id, { immediate: true });
+      const dSt = downvotePending.get(id);
+      if (dSt) {
+        dSt.display = false;
+        dSt.desired = false;
+        dSt.dirty = false;
+        dSt.ackVal = false;
+        dSt.ackUntil = Date.now() + 2500;
+      } else {
+        downvotePending.set(id, { display: false, desired: false, dirty: false, inflight: false, ackVal: false, ackUntil: Date.now() + 2500, prevClaps: null });
+      }
+      applyDownvoteDomInPlace(id, false, { immediate: true });
+    }
     bSt.count++;
     const next = clampClaps(cur + 1);
     let st = clapPending.get(id);
@@ -3353,6 +3368,310 @@
     toast(tx("clap.cleared", "已取消点赞"), "");
     flushClap(id, false);
     return true;
+  }
+  // Lightweight monochrome SVG downvote toggle + ephemeral "Add note" link (zero-token, silent sync).
+  const DOWNVOTE_NOTE_TTL_MS = 5500;
+  const DOWNVOTE_NOTE_RESUME_MS = 1800;
+  const DOWNVOTE_NOTE_CLOSE_MS = 220;
+  const downvotePending = new Map(); // id -> { display, desired, dirty, inflight, ackVal, ackUntil, prevClaps }
+  const downvoteNotePrompt = new Map(); // id -> { timer, hovered, focused }
+  function downvoteTitle(on) {
+    return on ? tx("downvote.activeTitle", "取消点踩") : tx("downvote.title", "点踩");
+  }
+  function downvoteAriaLabel() {
+    return tx("downvote.aria", "给这条回复点踩");
+  }
+  function serverDownvotedOf(id, entry = null) {
+    if (entry && typeof entry.downvoted === "boolean") return entry.downvoted;
+    if (!id) return false;
+    const hit = chatEntries().find((x) => x?.id === id);
+    return !!hit?.downvoted;
+  }
+  function effectiveDownvoted(id, entry = null) {
+    if (!id) return false;
+    const st = downvotePending.get(id);
+    if (st) return !!st.display;
+    return serverDownvotedOf(id, entry);
+  }
+  function isDownvoteNoteActive(id) {
+    return !!(id && downvoteNotePrompt.has(id));
+  }
+  function downvoteLocalFingerprint() {
+    if (!downvotePending.size && !downvoteNotePrompt.size) return "";
+    const parts = [];
+    for (const [id, st] of downvotePending) parts.push(`${id}:${st.display ? 1 : 0}`);
+    for (const id of downvoteNotePrompt.keys()) parts.push(`n:${id}`);
+    parts.sort();
+    return parts.join(",");
+  }
+  function reconcileDownvoteLocal(entries) {
+    if (!downvotePending.size) return;
+    const byId = new Map();
+    for (const e of entries || []) {
+      if (e?.id) byId.set(e.id, !!e.downvoted);
+    }
+    const now = Date.now();
+    for (const [id, st] of downvotePending) {
+      if (st.inflight || st.dirty) continue;
+      if (byId.has(id) && byId.get(id) === !!st.display) {
+        downvotePending.delete(id);
+      } else if (st.ackUntil && now > st.ackUntil) {
+        downvotePending.delete(id);
+      }
+    }
+  }
+  function updateOlderEntryDownvoted(id, downvoted) {
+    if (!older.length) return;
+    const idx = older.findIndex((x) => x?.id === id);
+    if (idx < 0) return;
+    const next = older.slice();
+    next[idx] = { ...older[idx], downvoted: !!downvoted };
+    older = next;
+    _chatEntriesCache = null;
+  }
+  function setDownvoteNoteVisibility(noteBtn, show, opts = null) {
+    if (!noteBtn) return;
+    const lbl = tx("downvote.addNote", "补一句");
+    const tip = tx("downvote.addNoteTitle", "引用这条回复补充说明");
+    if (noteBtn.textContent !== lbl) noteBtn.textContent = lbl;
+    if (noteBtn.getAttribute?.("title") !== tip) noteBtn.setAttribute?.("title", tip);
+    if (show) {
+      if (noteBtn._dvCloseTimer) { clearTimeout(noteBtn._dvCloseTimer); noteBtn._dvCloseTimer = 0; }
+      noteBtn.removeAttribute?.("data-closing");
+      noteBtn.hidden = false;
+      return;
+    }
+    if (opts?.immediate) {
+      if (noteBtn._dvCloseTimer) { clearTimeout(noteBtn._dvCloseTimer); noteBtn._dvCloseTimer = 0; }
+      noteBtn.removeAttribute?.("data-closing");
+      noteBtn.hidden = true;
+      return;
+    }
+    if (opts?.animate) {
+      if (noteBtn.hidden) return;
+      if (canTransitionDisplay()) {
+        noteBtn.removeAttribute?.("data-closing");
+        noteBtn.hidden = true;
+      } else {
+        noteBtn.setAttribute?.("data-closing", "");
+        if (noteBtn._dvCloseTimer) clearTimeout(noteBtn._dvCloseTimer);
+        noteBtn._dvCloseTimer = setTimeout(() => {
+          noteBtn._dvCloseTimer = 0;
+          if (noteBtn.hasAttribute?.("data-closing")) {
+            noteBtn.removeAttribute?.("data-closing");
+            noteBtn.hidden = true;
+          }
+        }, prefersReducedMotion() ? 100 : DOWNVOTE_NOTE_CLOSE_MS);
+      }
+      return;
+    }
+    if (!noteBtn.hasAttribute?.("data-closing")) {
+      noteBtn.hidden = true;
+    }
+  }
+  function applyDownvoteBtnState(btn, on, noteActive = false, noteEl = null, opts = null) {
+    if (!btn) return;
+    const active = !!on;
+    btn.classList?.toggle?.("on", active);
+    if (btn.dataset) btn.dataset.downvoted = active ? "1" : "0";
+    const pressed = String(active);
+    if (btn.getAttribute?.("aria-pressed") !== pressed) btn.setAttribute?.("aria-pressed", pressed);
+    const t = downvoteTitle(active);
+    if (btn.getAttribute?.("title") !== t) btn.setAttribute?.("title", t);
+    const a = downvoteAriaLabel();
+    if (btn.getAttribute?.("aria-label") !== a) btn.setAttribute?.("aria-label", a);
+    const sayEl = btn.closest?.(".say");
+    if (sayEl) sayEl.classList?.toggle?.("has-downvote", active);
+    const noteBtn = noteEl || btn.parentNode?.querySelector?.(".dv-note-btn[data-dv-note]") || null;
+    if (noteBtn) setDownvoteNoteVisibility(noteBtn, active && !!noteActive, opts);
+  }
+  function applyDownvoteDomInPlace(id, on, opts = null) {
+    if (!id || typeof document?.querySelectorAll !== "function") return;
+    const noteActive = opts && typeof opts.noteActive === "boolean" ? opts.noteActive : isDownvoteNoteActive(id);
+    const escId = CSS.escape(id);
+    const seenNotes = new Set();
+    for (const btn of document.querySelectorAll(`.downvote-btn[data-downvote="${escId}"]`)) {
+      const nb = btn.parentNode?.querySelector?.(".dv-note-btn[data-dv-note]") || null;
+      if (nb) seenNotes.add(nb);
+      applyDownvoteBtnState(btn, on, noteActive, nb, opts);
+    }
+    for (const nb of document.querySelectorAll(`.dv-note-btn[data-dv-note="${escId}"]`)) {
+      if (!seenNotes.has(nb)) setDownvoteNoteVisibility(nb, !!on && !!noteActive, opts);
+    }
+  }
+  function playDownvoteFx(btn) {
+    if (!btn || !btn.classList || prefersReducedMotion()) return;
+    btn._dvPopAlt = !btn._dvPopAlt;
+    btn.classList.remove("dv-pop-a", "dv-pop-b");
+    btn.classList.add(btn._dvPopAlt ? "dv-pop-a" : "dv-pop-b");
+    clearTimeout(btn._dvPopTimer);
+    btn._dvPopTimer = setTimeout(() => {
+      btn.classList.remove("dv-pop-a", "dv-pop-b");
+    }, 260);
+  }
+  function scheduleDownvoteNoteHide(id, st, delayMs = DOWNVOTE_NOTE_TTL_MS) {
+    if (!st) return;
+    if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+    st.timer = setTimeout(() => {
+      st.timer = 0;
+      if (downvoteNotePrompt.get(id) !== st) return;
+      if (st.hovered || st.focused) return;
+      downvoteNotePrompt.delete(id);
+      applyDownvoteDomInPlace(id, effectiveDownvoted(id), { noteActive: false, animate: true });
+    }, delayMs);
+  }
+  function showDownvoteNotePrompt(id) {
+    if (!id) return;
+    for (const [otherId] of [...downvoteNotePrompt.entries()]) {
+      if (otherId !== id) hideDownvoteNotePrompt(otherId, { immediate: true });
+    }
+    const prev = downvoteNotePrompt.get(id);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const st = { timer: 0, hovered: false, focused: false };
+    downvoteNotePrompt.set(id, st);
+    scheduleDownvoteNoteHide(id, st, DOWNVOTE_NOTE_TTL_MS);
+  }
+  function hideDownvoteNotePrompt(id, opts = null) {
+    if (!id) return;
+    const st = downvoteNotePrompt.get(id);
+    if (st) {
+      if (st.timer) clearTimeout(st.timer);
+      downvoteNotePrompt.delete(id);
+    }
+    applyDownvoteDomInPlace(id, effectiveDownvoted(id), {
+      noteActive: false,
+      immediate: opts?.immediate !== false,
+      animate: opts?.immediate === false,
+    });
+  }
+  function setDownvoteNoteHold(id, kind, on) {
+    const st = id ? downvoteNotePrompt.get(id) : null;
+    if (!st) return;
+    if (kind === "hover") st.hovered = !!on;
+    else if (kind === "focus") st.focused = !!on;
+    if (st.hovered || st.focused) {
+      if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+    } else if (!st.timer) {
+      scheduleDownvoteNoteHide(id, st, DOWNVOTE_NOTE_RESUME_MS);
+    }
+  }
+  async function flushDownvote(id, keepalive = false) {
+    const st = downvotePending.get(id);
+    if (!st || !st.dirty) return;
+    if (st.inflight && !keepalive) return;
+    const desired = !!st.desired;
+    st.dirty = false;
+    const payload = { entry_id: id, downvoted: desired };
+    if (keepalive && typeof fetch === "function") {
+      try {
+        fetch("/api/chat/downvote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify(payload),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {}
+      return;
+    }
+    st.inflight = true;
+    try {
+      const res = await api("/api/chat/downvote", { body: payload });
+      const srvDownvoted = typeof res?.downvoted === "boolean" ? res.downvoted : desired;
+      const srvClaps = typeof res?.claps === "number" ? clampClaps(res.claps) : null;
+      updateOlderEntryDownvoted(id, srvDownvoted);
+      if (srvClaps !== null) updateOlderEntryClaps(id, srvClaps);
+      if (downvotePending.get(id) === st) {
+        if (!st.dirty) {
+          st.display = srvDownvoted;
+          st.ackVal = srvDownvoted;
+          st.ackUntil = Date.now() + 2500;
+          st.prevClaps = null;
+          applyDownvoteDomInPlace(id, srvDownvoted);
+          if (srvClaps !== null) applyClapDomInPlace(id, srvClaps);
+        }
+      }
+    } catch (err) {
+      if (downvotePending.get(id) === st) {
+        const restoreClaps = st.prevClaps;
+        downvotePending.delete(id);
+        hideDownvoteNotePrompt(id, { immediate: true });
+        applyDownvoteDomInPlace(id, serverDownvotedOf(id), { noteActive: false, immediate: true });
+        if (typeof restoreClaps === "number" && restoreClaps > 0) {
+          clapPending.delete(id);
+          applyClapDomInPlace(id, serverClapsOf(id));
+        }
+      }
+      toast(err?.message || tx("downvote.saveFailed", "点踩保存失败"), "attn");
+    } finally {
+      if (downvotePending.get(id) === st) {
+        st.inflight = false;
+        if (st.dirty) flushDownvote(id, false);
+      }
+    }
+  }
+  function flushAllPendingDownvotes(keepalive = false) {
+    for (const [id, st] of [...downvotePending.entries()]) {
+      if (st.dirty) flushDownvote(id, keepalive);
+    }
+  }
+  function handleDownvoteClick(id, btn) {
+    if (!id) return;
+    const next = !effectiveDownvoted(id);
+    let prevClaps = null;
+    if (next) {
+      const curClaps = effectiveClaps(id);
+      if (curClaps > 0) {
+        prevClaps = curClaps;
+        const bSt = clapBurst.get(id);
+        if (bSt) { clearTimeout(bSt.timer); clapBurst.delete(id); }
+        if (typeof document?.querySelectorAll === "function") {
+          for (const fl of document.querySelectorAll(`.clap-btn[data-clap="${CSS.escape(id)}"] .clap-float`)) {
+            fl.remove?.();
+          }
+        }
+        const cSt = clapPending.get(id);
+        if (cSt?.timer) { clearTimeout(cSt.timer); cSt.timer = 0; }
+        clapPending.set(id, { display: 0, pendingDelta: 0, reset: false, timer: 0, inflight: false, ackClaps: 0, ackUntil: Date.now() + 2500 });
+        applyClapDomInPlace(id, 0);
+      }
+      showDownvoteNotePrompt(id);
+    } else {
+      const existing = downvoteNotePrompt.get(id);
+      if (existing) {
+        if (existing.timer) clearTimeout(existing.timer);
+        downvoteNotePrompt.delete(id);
+      }
+    }
+    let st = downvotePending.get(id);
+    if (!st) {
+      st = { display: next, desired: next, dirty: true, inflight: false, ackVal: false, ackUntil: 0, prevClaps };
+      downvotePending.set(id, st);
+    } else {
+      st.display = next;
+      st.desired = next;
+      st.dirty = true;
+      st.ackUntil = 0;
+      if (prevClaps !== null) st.prevClaps = prevClaps;
+    }
+    applyDownvoteDomInPlace(id, next, { noteActive: next && isDownvoteNoteActive(id), immediate: !next });
+    playDownvoteFx(btn);
+    flushDownvote(id, false);
+  }
+  function handleDownvoteNoteClick(id) {
+    if (!id) return;
+    hideDownvoteNotePrompt(id, { immediate: true });
+    const e = findChatEntryById(id);
+    if (!e) return;
+    if (replyTo?.mode === "supplement" && replyTo.entry !== e.id) {
+      const inp = $("#super-input");
+      if (inp) {
+        setInlineDraft(replyTo.entry, inp.value);
+        inp.value = "";
+        grow(inp);
+      }
+    }
+    setReply(e, { mode: "quote" });
   }
   const AT_BOTTOM_PX = 36;
   const CHAT_READ_KEY = "chatReadEntryId";
@@ -3959,6 +4278,7 @@
       if (s.pinned.some((p) => p?.id === id) === loc.pinned) pinnedLocal.delete(id);
     }
     reconcileClapLocal(s.entries);
+    reconcileDownvoteLocal(s.entries);
     return s;
   }
   let _agentByNameCache = { ref: null, len: -1, map: new Map() };
@@ -5197,6 +5517,7 @@
       pend.map((p) => p.id).join(","),
       pins.map((p) => p.id).join(","),
       clapLocalFingerprint(),
+      downvoteLocalFingerprint(),
       readCursorId || "",
       sessionUnreadMarkerId || "",
       olderShowRow ? 1 : 0,
@@ -9252,6 +9573,7 @@
       if (e.in_place) h = Math.imul(h ^ 47, 16777619);
       if (e.picked || e.resolved || e.dismissed) h = Math.imul(h ^ 43, 16777619);
       if (e.claps) h = Math.imul(h ^ (((Number(e.claps) || 0) * 2654435761) >>> 0), 16777619);
+      if (e.downvoted) h = Math.imul(h ^ 61, 16777619);
       if (e.pick) {
         h = fnvHashStr(h, e.pick.state || "");
         h = fnvHashStr(h, e.pick.text || "");
@@ -11794,9 +12116,11 @@
     const reBtn = actsEl.querySelector?.(".re-btn[data-re]");
     const copyBtn = actsEl.querySelector?.("[data-copy]");
     const clapBtn = actsEl.querySelector?.(".clap-btn[data-clap]");
+    const downvoteBtn = actsEl.querySelector?.(".downvote-btn[data-downvote]");
+    const dvNoteBtn = actsEl.querySelector?.(".dv-note-btn[data-dv-note]");
     const pinBtn = actsEl.querySelector?.(".pin-btn[data-pin]");
     if (!reBtn || reBtn.parentNode !== actsEl || reBtn.dataset?.re !== item.entryId) return false;
-    if (!copyBtn || copyBtn.parentNode !== actsEl || !clapBtn || clapBtn.parentNode !== actsEl || !pinBtn || pinBtn.parentNode !== actsEl) return false;
+    if (!copyBtn || copyBtn.parentNode !== actsEl || !clapBtn || clapBtn.parentNode !== actsEl || !downvoteBtn || downvoteBtn.parentNode !== actsEl || !dvNoteBtn || dvNoteBtn.parentNode !== actsEl || !pinBtn || pinBtn.parentNode !== actsEl) return false;
 
     const oldCopyOpenBtn = actsEl.querySelector?.(".copy-open-btn");
     const wantCopyOpenTarget = item.hasCoCheck ? null : item.copyOpenTarget;
@@ -11823,6 +12147,7 @@
     }
 
     applyClapBtnState(clapBtn, item.claps);
+    applyDownvoteBtnState(downvoteBtn, !!item.downvoted, !!item.dvNote, dvNoteBtn);
 
     const copyLbl = tx("common.copy", "复制");
     if (copyBtn.getAttribute?.("title") !== copyLbl) {
@@ -12085,7 +12410,7 @@
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
+    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -14084,6 +14409,7 @@
       inlineDraftDotsFingerprint(),
       pinList.map((p) => p.id).join(","),
       clapLocalFingerprint(),
+      downvoteLocalFingerprint(),
       superThreadWorkerFingerprint(),
       superAsksGen,
       onbActiveNow ? onbBodyPart() : "onb-off",
@@ -14359,11 +14685,13 @@
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsSig = entryArtifactsSig(e);
             const claps = effectiveClaps(e.id, e);
+            const downvoted = effectiveDownvoted(e.id, e);
+            const dvNote = downvoted && isDownvoteNoteActive(e.id);
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget);
+              const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget, downvoted, dvNote);
               return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
             };
             items.push({
@@ -14380,6 +14708,8 @@
               cont,
               pinned,
               claps,
+              downvoted,
+              dvNote,
               copyOpenTarget,
               copyOpenUrl,
               copyOpenHandoff,
@@ -14396,7 +14726,7 @@
                 const artifactsHtml = renderEntryArtifacts(e, "");
                 const optsHtml = renderOpts();
                 const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -15229,6 +15559,7 @@
         if (pendingReadDeferCursor) cancelPendingChatRead();
         else flushPendingChatRead(true);
         flushAllPendingClaps(true);
+        flushAllPendingDownvotes(true);
       } else if (view === "collie" && pendingUnreadAnchorOnVisible) {
         pendingUnreadAnchorOnVisible = false;
         cancelInitialAnchor();
@@ -15242,7 +15573,7 @@
         }
       }
     });
-    addEventListener("pagehide", () => { flushSnapCacheWrite(); flushPendingChatRead(true); flushAllPendingClaps(true); });
+    addEventListener("pagehide", () => { flushSnapCacheWrite(); flushPendingChatRead(true); flushAllPendingClaps(true); flushAllPendingDownvotes(true); });
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
       const seq = ++jumpSeq;
@@ -37181,16 +37512,26 @@
   const ICON_CLAP = `<svg class="clap-ico" viewBox="0 0 24 24" aria-hidden="true"><path class="clap-body" d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/><path class="clap-seam" d="M7 10v12"/></svg>`;
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
+  const ICON_DOWNVOTE = `<svg class="dv-ico" viewBox="0 0 24 24" aria-hidden="true"><path class="dv-body" d="M15 18.12 14 14h5.83a2 2 0 0 0 1.92-2.56l-2.33-8A2 2 0 0 0 17.5 2H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.76a2 2 0 0 1 1.79 1.11L12 22a3.13 3.13 0 0 0 3-3.88Z"/><path class="dv-seam" d="M7 14V2"/></svg>`;
   const clapActBtn = (id, claps = 0, extraCls = "") => {
     const n = clampClaps(claps);
     const cls = `${extraCls ? extraCls + " " : ""}clap-btn${n > 0 ? " on" : ""}`;
     return `<button type="button" class="${cls}" data-clap="${esc(id)}" data-claps="${n}" title="${esc(clapTitle(n))}" aria-label="${esc(clapAriaLabel(n))}"><span class="clap-ico-wrap" aria-hidden="true">${ICON_CLAP}</span><span class="clap-n">${n > 0 ? n : ""}</span></button>`;
   };
+  function downvoteActBtn(id, downvoted = false) {
+    const on = !!downvoted;
+    return `<button type="button" class="downvote-btn${on ? " on" : ""}" data-downvote="${esc(id)}" data-downvoted="${on ? "1" : "0"}" aria-pressed="${on}" title="${esc(downvoteTitle(on))}" aria-label="${esc(downvoteAriaLabel())}">${ICON_DOWNVOTE}</button>`;
+  }
+  function downvoteNoteBtn(id, show = false) {
+    return `<button type="button" class="dv-note-btn" data-dv-note="${esc(id)}" title="${esc(tx("downvote.addNoteTitle", "引用这条回复补充说明"))}"${show ? "" : " hidden"}>${esc(tx("downvote.addNote", "补一句"))}</button>`;
+  }
   const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${pinned}" title="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}" aria-label="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}">${ICON_PIN}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
-  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null) => e.id ? `<div class="msg-acts">
+  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false) => e.id ? `<div class="msg-acts">
       ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       ${clapActBtn(e.id, claps)}
+      ${downvoteActBtn(e.id, downvoted)}
+      ${downvoteNoteBtn(e.id, downvoted && dvNote)}
       <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
       <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
       ${focusActBtn(e.id, focusRoot)}
@@ -37386,6 +37727,28 @@
     ev.preventDefault();
     handleClapReset(id);
   });
+  document.addEventListener("pointerover", (ev) => {
+    const nb = ev.target?.closest?.(".dv-note-btn[data-dv-note]");
+    if (!nb || nb.hidden) return;
+    if (ev.relatedTarget && nb.contains?.(ev.relatedTarget)) return;
+    setDownvoteNoteHold(nb.dataset?.dvNote || "", "hover", true);
+  });
+  document.addEventListener("pointerout", (ev) => {
+    const nb = ev.target?.closest?.(".dv-note-btn[data-dv-note]");
+    if (!nb) return;
+    if (ev.relatedTarget && nb.contains?.(ev.relatedTarget)) return;
+    setDownvoteNoteHold(nb.dataset?.dvNote || "", "hover", false);
+  });
+  document.addEventListener("focusin", (ev) => {
+    const nb = ev.target?.closest?.(".dv-note-btn[data-dv-note]");
+    if (!nb || nb.hidden) return;
+    setDownvoteNoteHold(nb.dataset?.dvNote || "", "focus", true);
+  });
+  document.addEventListener("focusout", (ev) => {
+    const nb = ev.target?.closest?.(".dv-note-btn[data-dv-note]");
+    if (!nb) return;
+    setDownvoteNoteHold(nb.dataset?.dvNote || "", "focus", false);
+  });
   document.addEventListener("click", async (ev) => {
     const cb = ev.target.closest(".clap-btn[data-clap]");
     if (cb) {
@@ -37397,6 +37760,19 @@
         return;
       }
       handleClapClick(id, cb);
+      return;
+    }
+    const dvb = ev.target.closest(".downvote-btn[data-downvote]");
+    if (dvb) {
+      ev.preventDefault();
+      handleDownvoteClick(dvb.dataset.downvote || "", dvb);
+      return;
+    }
+    const dvn = ev.target.closest(".dv-note-btn[data-dv-note]");
+    if (dvn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      handleDownvoteNoteClick(dvn.dataset.dvNote || "");
       return;
     }
     const pb = ev.target.closest(".pin-btn[data-pin]");
