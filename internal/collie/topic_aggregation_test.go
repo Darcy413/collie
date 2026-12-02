@@ -456,6 +456,7 @@ func TestRouterDocTopicAggregationGuidance(t *testing.T) {
 	}
 	doc := string(rb)
 	for _, want := range []string{
+		"Always pass `--re t123` when answering a human message (UI hides redundant quotes automatically).",
 		"when a worker event carries `[topic: X]`, pass `--topic \"X\"` verbatim",
 		"24h `Active topics` list",
 		"pivots to a brand-new standalone task",
