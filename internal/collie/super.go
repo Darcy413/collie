@@ -406,6 +406,7 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 		sp.queueNotifyLocked(role, text, tone, re, check, opts...)
 		if n := len(sp.notifyBuf); n > 0 {
 			sp.notifyBuf[n-1].entryID = e.ID
+			sp.notifyBuf[n-1].topic = sp.effectiveEntryTopicDisplayLocked(e)
 		}
 	}
 	sp.changed()
@@ -592,6 +593,22 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 			sp.bindEntryTopicLocked(backbindID, tp)
 		}
 	}
+	effectiveTopic := tp
+	if effectiveTopic == "" {
+		effectiveTopic = sp.effectiveEntryTopicDisplayLocked(e)
+	}
+	if effectiveTopic == "" {
+		if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+			if trig := sp.findTriggerLocked(tid); trig != nil {
+				if ttp := cleanTopic(trig.Topic); ttp != "" {
+					effectiveTopic = ttp
+				}
+			}
+		}
+	}
+	if effectiveTopic != "" && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
+		sp.notifyBuf[len(sp.notifyBuf)-1].topic = effectiveTopic
+	}
 	if suppressMention {
 		e.suppressFeishuMention = true
 		if len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
@@ -607,6 +624,9 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	supersededIDs := sp.supersedeDuplicatesOnWriteLocked(e)
 	link := sp.jumpLinkLocked()
 	eCopy := *e
+	if cleanTopic(eCopy.Topic) == "" && effectiveTopic != "" {
+		eCopy.Topic = effectiveTopic
+	}
 	dir := sp.dir
 	sp.mu.Unlock()
 	if tp != "" && dir != "" {
@@ -664,6 +684,9 @@ func (sp *Super) notifyEventImmediate(thread, text, ref, tone, fallbackBaseURL s
 		link = larkJumpURL(strings.TrimRight(strings.TrimSpace(fallbackBaseURL), "/") + "/#/collie")
 	}
 	eCopy := *e
+	if cleanTopic(eCopy.Topic) == "" {
+		eCopy.Topic = sp.effectiveEntryTopicDisplayLocked(e)
+	}
 	mgr := sp.integrations
 	sp.mu.Unlock()
 	if instant && mgr != nil {
@@ -774,6 +797,7 @@ func (sp *Super) ingestNotify(source, thread, from, text, key, ref, summary, ton
 		sp.queueNotifyLocked("event", sum, tone, nil, false)
 		if n := len(sp.notifyBuf); n > 0 {
 			sp.notifyBuf[n-1].entryID = e.ID
+			sp.notifyBuf[n-1].topic = sp.effectiveEntryTopicDisplayLocked(e)
 		}
 	}
 	sp.changed()
@@ -3841,6 +3865,7 @@ func (sp *Super) queueNotifyLocked(role, text, tone string, re *Quote, check boo
 // what needs you.
 type notice struct {
 	tone, text      string
+	topic           string
 	re              *Quote
 	options         []string
 	check           bool
@@ -4333,6 +4358,108 @@ func (sp *Super) workerTopicLocked(name string) string {
 		return cleanTopic(orig.Topic)
 	}
 	return ""
+}
+
+// effectiveEntryTopicDisplayLocked resolves e's display topic title (preserving
+// original casing after cleanTopic) by checking e.Topic first, then its quoted
+// or referenced worker's topic (and OriginEntry), then walking its Re.Entry and
+// pre-resolved origin chain (cycle-safe, bounded depth). Returns "" when untagged.
+func (sp *Super) effectiveEntryTopicDisplayLocked(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	if tp := cleanTopic(e.Topic); tp != "" {
+		return tp
+	}
+	if sp == nil || sp.st == nil {
+		return ""
+	}
+	seenEntries := map[string]bool{}
+	if e.ID != "" {
+		seenEntries[e.ID] = true
+	}
+	seenWorkers := map[string]bool{}
+
+	var walkEntry func(cur *Entry, depth int) string
+	walkWorker := func(name string, depth int) string {
+		name = strings.TrimSpace(name)
+		if name == "" || depth > 64 || seenWorkers[name] {
+			return ""
+		}
+		seenWorkers[name] = true
+		w := sp.st.Workers[name]
+		if w == nil {
+			return ""
+		}
+		if tp := cleanTopic(w.Topic); tp != "" {
+			return tp
+		}
+		if origID := strings.TrimSpace(w.OriginEntry); origID != "" && !seenEntries[origID] {
+			seenEntries[origID] = true
+			if orig := sp.findEntryLocked(origID); orig != nil {
+				return walkEntry(orig, depth+1)
+			}
+		}
+		return ""
+	}
+	walkEntry = func(cur *Entry, depth int) string {
+		if cur == nil || depth > 64 {
+			return ""
+		}
+		if tp := cleanTopic(cur.Topic); tp != "" {
+			return tp
+		}
+		if cur.Re != nil && cur.Re.Worker != "" {
+			if tp := walkWorker(cur.Re.Worker, depth+1); tp != "" {
+				return tp
+			}
+		}
+		if cur.Role == "event" && cur.Ref != "" && cur.Ref != routerName &&
+			!strings.HasPrefix(cur.Ref, "h:") &&
+			!strings.HasPrefix(cur.Ref, "peer:") &&
+			!strings.HasPrefix(cur.Ref, "peer-req:") {
+			if tp := walkWorker(cur.Ref, depth+1); tp != "" {
+				return tp
+			}
+		}
+		if cur.Re != nil && cur.Re.Entry != "" && !seenEntries[cur.Re.Entry] {
+			seenEntries[cur.Re.Entry] = true
+			if parent := sp.findEntryLocked(cur.Re.Entry); parent != nil {
+				if tp := walkEntry(parent, depth+1); tp != "" {
+					return tp
+				}
+			}
+		}
+		for _, oid := range cur.feishuOriginChain {
+			oid = strings.TrimSpace(oid)
+			if oid == "" || seenEntries[oid] {
+				continue
+			}
+			seenEntries[oid] = true
+			if orig := sp.findEntryLocked(oid); orig != nil {
+				if tp := walkEntry(orig, depth+1); tp != "" {
+					return tp
+				}
+			}
+		}
+		return ""
+	}
+	return walkEntry(e, 0)
+}
+
+func (sp *Super) effectiveEntryTopicDisplay(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	if tp := cleanTopic(e.Topic); tp != "" {
+		return tp
+	}
+	if sp == nil {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.effectiveEntryTopicDisplayLocked(e)
 }
 
 func (sp *Super) workerEventTopicLocked(source, from, ref string) string {
@@ -6086,6 +6213,13 @@ func (sp *Super) sendNotifications() {
 		return
 	}
 	notices := sp.notifyBuf
+	for i := range notices {
+		if cleanTopic(notices[i].topic) == "" && notices[i].entryID != "" {
+			if e := sp.findEntryLocked(notices[i].entryID); e != nil {
+				notices[i].topic = sp.effectiveEntryTopicDisplayLocked(e)
+			}
+		}
+	}
 	text := noticesText(notices)
 	url, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
 	alwaysNotify := sp.st.Settings.AlwaysNotify

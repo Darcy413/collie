@@ -3695,6 +3695,9 @@ func (f *FeishuAdapter) handleCardAction(ctx context.Context, event *larkcallbac
 			p := *entry.Pick
 			entryCopy.Pick = &p
 		}
+		if cleanTopic(entryCopy.Topic) == "" {
+			entryCopy.Topic = f.sp.effectiveEntryTopicDisplayLocked(entry)
+		}
 	}
 	alreadyDismissed := f.sp.st.Dismissed[entryID] || (entry != nil && entry.Pick != nil && entry.Pick.State != PickStateReceded)
 	f.sp.mu.Unlock()
@@ -4623,6 +4626,13 @@ func (f *FeishuAdapter) SendReply(ctx context.Context, e *Entry, link string) (O
 		cp.suppressFeishuMention = true
 		e = &cp
 	}
+	if cleanTopic(e.Topic) == "" && f.sp != nil {
+		if tp := f.sp.effectiveEntryTopicDisplay(e); tp != "" {
+			cp := *e
+			cp.Topic = tp
+			e = &cp
+		}
+	}
 	card := buildFeishuEntryCardWithMention(e, link, "", target.mentionOpenID)
 	msgID, err := f.sendCardWithThread(ctx, client, target.recvType, target.recvID, target.replyMsgID, target.replyInThread, card)
 	if err != nil {
@@ -4658,6 +4668,12 @@ func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link strin
 		var cp Entry
 		if e != nil {
 			cp = *e
+			if cleanTopic(cp.Topic) == "" {
+				cp.Topic = f.sp.effectiveEntryTopicDisplayLocked(e)
+			}
+			if cleanTopic(cp.Topic) == "" {
+				cp.Topic = cleanTopic(ns[0].topic)
+			}
 		}
 		f.sp.mu.Unlock()
 		if e != nil {
@@ -4676,6 +4692,28 @@ func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link strin
 				f.mgr.recordActivity(feishuKind)
 			}
 			return nil
+		}
+	}
+	if f.sp != nil {
+		needsLookup := false
+		for _, n := range ns {
+			if cleanTopic(n.topic) == "" && n.entryID != "" {
+				needsLookup = true
+				break
+			}
+		}
+		if needsLookup {
+			enriched := append([]notice(nil), ns...)
+			f.sp.mu.Lock()
+			for i := range enriched {
+				if cleanTopic(enriched[i].topic) == "" && enriched[i].entryID != "" {
+					if e := f.sp.findEntryLocked(enriched[i].entryID); e != nil {
+						enriched[i].topic = f.sp.effectiveEntryTopicDisplayLocked(e)
+					}
+				}
+			}
+			f.sp.mu.Unlock()
+			ns = enriched
 		}
 	}
 	raw := buildFeishuNoticesCard(ns, link, mentionOpenID)
@@ -4717,6 +4755,9 @@ func (f *FeishuAdapter) SyncResolved(ctx context.Context, receipt OutboundReceip
 			f.sp.mu.Lock()
 			if e := f.sp.findEntryLocked(rec.EntryID); e != nil {
 				cp := *e
+				if cleanTopic(cp.Topic) == "" {
+					cp.Topic = f.sp.effectiveEntryTopicDisplayLocked(e)
+				}
 				entry = &cp
 			}
 			f.sp.mu.Unlock()
@@ -5119,11 +5160,8 @@ func buildFeishuEntryCardWithMention(e *Entry, link, resolvedSummary, mentionOpe
 			"update_multi": true,
 			"summary":      map[string]string{"content": clip(summary, 60)},
 		},
-		"header": map[string]any{
-			"title":    map[string]string{"tag": "plain_text", "content": title},
-			"template": color,
-		},
-		"body": map[string]any{"elements": els},
+		"header": buildFeishuCardHeader(title, color, e.Topic),
+		"body":   map[string]any{"elements": els},
 	}
 }
 
