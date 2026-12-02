@@ -13037,9 +13037,11 @@
         : phoneURL
           ? `<div class="mc-qr-box"><img class="mc-qr" width="144" height="144" alt="${esc(tx("dev.pairQrAlt", "配对二维码"))}" src="/api/qr?text=${encodeURIComponent(phoneURL)}"></div>`
           : "";
-      const linkRow = phoneURL
-        ? `<div class="code mc-code"><span>${esc(phoneURL)}</span><button type="button" class="icon-btn" data-mc-copy="${esc(phoneURL)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>`
-        : "";
+      const linkRow = loading
+        ? `<div class="code mc-code mc-code-placeholder" aria-hidden="true"><span>&nbsp;</span><button type="button" class="icon-btn" tabindex="-1" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/></svg></button></div>`
+        : phoneURL
+          ? `<div class="code mc-code"><span>${esc(phoneURL)}</span><button type="button" class="icon-btn" data-mc-copy="${esc(phoneURL)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>`
+          : "";
       body.innerHTML = `
         <section class="mc-sec">
           <div class="mc-sec-head">
@@ -13061,6 +13063,7 @@
         </section>`;
     };
     renderBody("", true);
+    body.scrollTop = 0;
     if (!dlg.open) dlg.showModal();
     try {
       const r = await api("/api/devices").catch(() => null);
@@ -18485,12 +18488,46 @@
 
   const intModal = $("#int-modal");
   let intModalCloseTabsTimer = 0;
+  let plgPanelAnim = null;
+  let plgTabResizeObserver = null;
+  let plgTabInkRAF = 0;
+  function stopPluginModalResources() {
+    if (plgPanelAnim) {
+      try { plgPanelAnim.cancel(); } catch {}
+      plgPanelAnim = null;
+    }
+    if (plgTabResizeObserver) {
+      try { plgTabResizeObserver.disconnect(); } catch {}
+      plgTabResizeObserver = null;
+    }
+    if (plgTabInkRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(plgTabInkRAF);
+      plgTabInkRAF = 0;
+    }
+  }
+  function resetIntModalChrome() {
+    clearTimeout(intModalCloseTabsTimer);
+    intModalCloseTabsTimer = 0;
+    stopPluginModalResources();
+    const tabsEl = $("#int-modal-tabs");
+    if (tabsEl) {
+      tabsEl.onclick = null;
+      tabsEl.onkeydown = null;
+      tabsEl.classList?.remove("has-ink", "is-ink-anim");
+    }
+    const bodyEl = $("#int-modal-body");
+    if (bodyEl) {
+      bodyEl.onclick = null;
+      bodyEl.onchange = null;
+    }
+  }
   async function closeIntModal(reason = "cancel") {
     if (!intModal?.open || intModal.hasAttribute("data-closing")) return;
     clearInterval(intPairTimer);
     intPairTimer = null;
     stopOnboardTimers();
     stopPeerModalResources();
+    stopPluginModalResources();
     if (pickOpen && intModal.contains(pickOpen)) closePick();
     if (dirCtx && intModal.contains(dirCtx.input)) closeDirPick(false);
     if (!supportsTopLayerExit()) {
@@ -18545,17 +18582,26 @@
       intPairTimer = null;
       stopOnboardTimers();
       stopPeerModalResources();
+      stopPluginModalResources();
       if (pickOpen && intModal.contains(pickOpen)) closePick();
       if (dirCtx && intModal.contains(dirCtx.input)) closeDirPick(false);
       const clearTabs = () => {
         intModalCloseTabsTimer = 0;
         if (intModal.open) return;
         clearPeerHistoryChrome();
+        intModal.removeAttribute("data-modal-kind");
         const tabsEl = $("#int-modal-tabs");
         if (tabsEl) {
           tabsEl.hidden = true;
+          tabsEl.onclick = null;
+          tabsEl.onkeydown = null;
           tabsEl.classList?.remove("has-ink", "is-ink-anim");
           tabsEl.innerHTML = "";
+        }
+        const bodyEl = $("#int-modal-body");
+        if (bodyEl) {
+          bodyEl.onclick = null;
+          bodyEl.onchange = null;
         }
       };
       clearTimeout(intModalCloseTabsTimer);
@@ -18617,9 +18663,8 @@
   function openIntModal(kind) {
     const item = (intPayload?.integrations || []).find((x) => x.kind === kind);
     if (!item || !intModal) return;
-    clearTimeout(intModalCloseTabsTimer);
-    intModalCloseTabsTimer = 0;
-    intModal.removeAttribute("data-modal-kind");
+    resetIntModalChrome();
+    intModal.setAttribute("data-modal-kind", kind === "feishu" ? "feishu" : "gitforge");
     clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
@@ -18675,6 +18720,8 @@
     const termPR = extra.term_pr || (kind === "github" ? "PR" : "MR");
     const defaultEvents = termPR === "MR" ? { mr: true, mention: true, ci: true } : { pr: true, issue: true, ci: true };
     const evs = cfg.events && Object.keys(cfg.events).length ? { ...defaultEvents, ...cfg.events } : defaultEvents;
+    const authMode = cfg.auth_mode || (extra.supports_gh ? "gh" : "cli");
+    const shouldAutoProbe = authMode !== "pat";
     intModalDraft = {
       kind,
       engine: "gitforge",
@@ -18684,13 +18731,13 @@
       secret_set: !!item.secret_set,
       health: item.health || { state: "unconfigured" },
       extra,
-      auth_mode: cfg.auth_mode || (extra.supports_gh ? "gh" : "cli"),
+      auth_mode: authMode,
       pat: "",
       watch_mentions: cfg.watch_mentions !== false,
       repos: Array.isArray(cfg.repos) ? [...cfg.repos] : [],
       events: evs,
       handle_mode: cfg.handle_mode || "advise",
-      probeState: null,
+      probeState: shouldAutoProbe ? "probing" : null,
       probe: null,
       testState: null,
       testMsg: "",
@@ -18700,7 +18747,7 @@
     renderIntModal(item);
     if (!intModal.open) intModal.showModal();
     $("#int-modal-body").scrollTop = 0;
-    if (intModalDraft.auth_mode !== "pat") runForgeProbe(item);
+    if (shouldAutoProbe) runForgeProbe(item, { skipInitialRender: true });
   }
 
   function startPairPoll() {
@@ -18734,11 +18781,11 @@
     }, 2000);
   }
 
-  async function runForgeProbe(item) {
+  async function runForgeProbe(item, { skipInitialRender = false } = {}) {
     if (!intModalDraft || intModalKind !== item.kind) return;
     const d = intModalDraft;
     d.probeState = "probing";
-    renderIntModal(item);
+    if (!skipInitialRender) renderIntModal(item);
     try {
       const body = {
         config: { auth_mode: d.auth_mode, watch_mentions: d.watch_mentions, repos: d.repos, events: d.events, handle_mode: d.handle_mode },
@@ -18813,7 +18860,8 @@
 
   function openCliGuideModal() {
     if (!intModal) return;
-    intModal.removeAttribute("data-modal-kind");
+    resetIntModalChrome();
+    intModal.setAttribute("data-modal-kind", "cli-guide");
     clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
@@ -18930,14 +18978,98 @@
     }
   }
 
+  const PLG_TAB_ORDER = ["overview", "config", "logs"];
+  function syncPluginTabInk({ animate = false } = {}) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "plugin" || !intModal || !intModal.open) return;
+    const tabsEl = $("#int-modal-tabs");
+    const inkEl = $("#plg-tab-ink");
+    const activeBtn = $(`#plg-tab-${d.tab}`);
+    if (!tabsEl || tabsEl.hidden || !inkEl || !activeBtn) return;
+    const x = activeBtn.offsetLeft || 0;
+    const w = activeBtn.offsetWidth || 0;
+    if (!w) return;
+    d._tabInkSyncedSeq = d._tabInkReqSeq || 0;
+    if (!animate || prefersPeerReducedMotion()) {
+      tabsEl.classList?.remove("is-ink-anim");
+      inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
+      tabsEl.classList?.add("has-ink");
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (tabsEl.classList?.contains("has-ink")) {
+          tabsEl.classList.add("is-ink-anim");
+        }
+      }));
+      return;
+    }
+    tabsEl.classList?.add("has-ink", "is-ink-anim");
+    inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
+  }
+  function schedulePluginTabInk({ animate = false, preferObserver = false } = {}) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "plugin" || !intModal || !intModal.open) return;
+    const req = (d._tabInkReqSeq = (d._tabInkReqSeq || 0) + 1);
+    if (plgTabInkRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(plgTabInkRAF);
+      plgTabInkRAF = 0;
+    }
+    const commit = () => {
+      plgTabInkRAF = 0;
+      if (!intModal?.open || intModalKind !== "plugin" || intModalDraft !== d) return;
+      if (d._tabInkSyncedSeq === req) return;
+      syncPluginTabInk({ animate });
+    };
+    if (typeof requestAnimationFrame !== "function") {
+      commit();
+      return;
+    }
+    if (preferObserver) {
+      plgTabInkRAF = requestAnimationFrame(() => {
+        plgTabInkRAF = 0;
+        if (!intModal?.open || intModalKind !== "plugin" || intModalDraft !== d) return;
+        if (d._tabInkSyncedSeq === req) return;
+        syncPluginTabInk({ animate });
+      });
+      return;
+    }
+    plgTabInkRAF = requestAnimationFrame(commit);
+  }
+  function switchPluginTab(next, { focusTab = false } = {}) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "plugin" || !next || d.tab === next) return;
+    const prevIdx = PLG_TAB_ORDER.indexOf(d.tab);
+    const nextIdx = PLG_TAB_ORDER.indexOf(next);
+    const dir = nextIdx >= prevIdx ? 1 : -1;
+    if (plgPanelAnim) {
+      try { plgPanelAnim.cancel(); } catch {}
+      plgPanelAnim = null;
+    }
+    d.tab = next;
+    const bodyEl = $("#int-modal-body");
+    if (bodyEl) bodyEl.scrollTop = 0;
+    if (next === "config" && !d.cfgDone && !d.cfgLoad) {
+      loadPluginConfig(d, { tabSwitched: true, dir });
+    } else if (next === "logs" && !d.logDone && !d.logLoad) {
+      loadPluginLogs(d, false, { tabSwitched: true, dir });
+    } else {
+      renderPluginModal({ tabSwitched: true, dir });
+    }
+    syncPluginTabInk({ animate: true });
+    if (focusTab) {
+      try { $(`#plg-tab-${next}`)?.focus?.({ preventScroll: true }); } catch {}
+    }
+  }
   function openPluginModal(id, tab = "overview") {
     const p = findLocalPlugin(id);
     if (!p || !intModal) return;
-    intModal.removeAttribute("data-modal-kind");
+    resetIntModalChrome();
+    intModal.setAttribute("data-modal-kind", "plugin");
     clearPeerHistoryChrome();
     intModalKind = "plugin";
     intModalDraft = {
       id: p.id, p, tab,
+      _tabsSig: "",
+      cfgLoad: tab === "config",
+      logLoad: tab === "logs",
       schema: Array.isArray(p.config_schema) ? p.config_schema : [],
       val: {}, secSet: {}, sec: {}, clr: new Set(), rev: new Set(), ferr: {},
       cfgPath: p.config_path || "", lines: [], src: p.log_source || "", limit: 120, wrap: true, keep: true,
@@ -18945,13 +19077,15 @@
     renderPluginModal();
     if (!intModal.open) intModal.showModal();
     $("#int-modal-body").scrollTop = 0;
-    if (tab === "config") loadPluginConfig(intModalDraft);
-    if (tab === "logs") loadPluginLogs(intModalDraft);
+    schedulePluginTabInk({ animate: false, preferObserver: true });
+    if (tab === "config") loadPluginConfig(intModalDraft, { skipInitialRender: true });
+    if (tab === "logs") loadPluginLogs(intModalDraft, false, { skipInitialRender: true });
   }
 
-  async function loadPluginConfig(d) {
-    if (!d || d.cfgLoad) return;
-    d.cfgLoad = true; d.cfgErr = ""; renderPluginModal();
+  async function loadPluginConfig(d, { skipInitialRender = false, tabSwitched = false, dir = 1 } = {}) {
+    if (!d || (d.cfgLoad && !skipInitialRender)) return;
+    d.cfgLoad = true; d.cfgErr = "";
+    if (!skipInitialRender) renderPluginModal({ tabSwitched, dir });
     try {
       const r = await api(`/api/super/plugins/${encodeURIComponent(d.id)}/config`);
       if (!isPlgModal("plugin", d)) return;
@@ -18964,10 +19098,10 @@
     finally { d.cfgLoad = false; if (isPlgModal("plugin", d)) renderPluginModal(); }
   }
 
-  async function loadPluginLogs(d, silent = false) {
-    if (!d || d.logLoad) return;
+  async function loadPluginLogs(d, silent = false, { skipInitialRender = false, tabSwitched = false, dir = 1 } = {}) {
+    if (!d || (d.logLoad && !skipInitialRender)) return;
     d.logLoad = true; d.logErr = "";
-    if (!silent) renderPluginModal();
+    if (!silent && !skipInitialRender) renderPluginModal({ tabSwitched, dir });
     try {
       const r = await api(`/api/super/plugins/${encodeURIComponent(d.id)}/logs?lines=${encodeURIComponent(d.limit)}`);
       if (!isPlgModal("plugin", d)) return;
@@ -18995,7 +19129,7 @@
     return f.required && !String(raw ?? "").trim() ? tx("plg.cfgRequiredErr", "", v) : "";
   }
 
-  function renderPluginModal() {
+  function renderPluginModal({ tabSwitched = false, dir = 1 } = {}) {
     if (!intModal || !intModalDraft || intModalKind !== "plugin") return;
     const d = intModalDraft, p = findLocalPlugin(d.id) || d.p;
     if (!p) return;
@@ -19015,24 +19149,69 @@
       tabsEl.hidden = tabs.length <= 1;
       tabsEl.setAttribute("role", "tablist");
       tabsEl.setAttribute("aria-label", tx("plg.tabsAria"));
-      tabsEl.innerHTML = tabs.map(([id, k]) => `<button type="button" role="tab" aria-selected="${d.tab === id ? "true" : "false"}" data-plg-tab="${id}">${esc(tx(k))}</button>`).join("");
-      tabsEl.onclick = (ev) => {
-        const next = ev.target.closest("[data-plg-tab]")?.dataset.plgTab;
-        if (!next || d.tab === next) return;
-        if (d.historyPeerId) {
-      d.historyPeerId = "";
-      d.historyPeer = null;
-      d.historyFallbackName = "";
-      syncPeerHistoryHeader();
+      const tabSig = `${curLang()}|${tabs.map(([id]) => id).join(",")}`;
+      if (d._tabsSig !== tabSig) {
+        d._tabsSig = tabSig;
+        tabsEl.classList?.remove("has-ink", "is-ink-anim");
+        tabsEl.innerHTML = tabs.map(([id, k]) => `<button type="button" role="tab" id="plg-tab-${id}" tabindex="${d.tab === id ? "0" : "-1"}" aria-selected="${d.tab === id ? "true" : "false"}" data-plg-tab="${id}">${esc(tx(k))}</button>`).join("")
+          + `<span class="pm-tab-ink" id="plg-tab-ink" aria-hidden="true"></span>`;
+        if (plgTabResizeObserver) {
+          try { plgTabResizeObserver.disconnect(); } catch {}
+          plgTabResizeObserver = null;
+        }
+        if (typeof ResizeObserver === "function" && tabs.length > 1) {
+          plgTabResizeObserver = new ResizeObserver(() => syncPluginTabInk({ animate: false }));
+          try { plgTabResizeObserver.observe(tabsEl); } catch {}
+        }
+        tabsEl.onclick = (ev) => {
+          const next = ev.target.closest("[data-plg-tab]")?.dataset.plgTab;
+          if (!next || d.tab === next) return;
+          switchPluginTab(next);
+        };
+        tabsEl.onkeydown = (ev) => {
+          const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+          if (!keys.includes(ev.key) || tabs.length <= 1) return;
+          const ids = tabs.map(([id]) => id);
+          const idx = Math.max(0, ids.indexOf(d.tab));
+          let nextIdx = idx;
+          if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + ids.length) % ids.length;
+          else if (ev.key === "ArrowRight") nextIdx = (idx + 1) % ids.length;
+          else if (ev.key === "Home") nextIdx = 0;
+          else if (ev.key === "End") nextIdx = ids.length - 1;
+          ev.preventDefault();
+          switchPluginTab(ids[nextIdx], { focusTab: true });
+        };
+      } else {
+        for (const [id] of tabs) {
+          const btn = $(`#plg-tab-${id}`);
+          if (!btn) continue;
+          const on = d.tab === id;
+          btn.setAttribute("aria-selected", on ? "true" : "false");
+          btn.tabIndex = on ? 0 : -1;
+        }
+      }
     }
-    d.tab = next; renderPluginModal(); $("#int-modal-body").scrollTop = 0;
-        if (next === "config" && !d.cfgDone) loadPluginConfig(d);
-        if (next === "logs" && !d.logDone) loadPluginLogs(d);
-      };
-    }
+    const body = $("#int-modal-body");
+    const keepScroll = !tabSwitched && intModal.open ? body.scrollTop : 0;
     if (d.tab === "overview") renderPluginOverviewTab(d, p);
     else if (d.tab === "config") renderPluginConfigTab(d, p);
     else renderPluginLogsTab(d, p);
+    body.scrollTop = keepScroll;
+    const panelEl = body?.querySelector?.(".plg-panel");
+    if (tabSwitched && panelEl && !prefersPeerReducedMotion() && typeof panelEl.animate === "function") {
+      if (plgPanelAnim) {
+        try { plgPanelAnim.cancel(); } catch {}
+      }
+      plgPanelAnim = panelEl.animate(
+        [
+          { opacity: 0, transform: `translate3d(${dir * 4}px, 0, 0)` },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        { duration: 145, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+      );
+      plgPanelAnim.onfinish = () => { plgPanelAnim = null; };
+      plgPanelAnim.oncancel = () => { plgPanelAnim = null; };
+    }
   }
 
   function renderPluginOverviewTab(d, p) {
@@ -19065,7 +19244,7 @@
     ].map(([k, v, m]) => `<div class="plg-meta-row"><dt>${esc(tx(k))}</dt><dd${m ? ' class="mono"' : ""}>${v}</dd></div>`).join("");
 
     const body = $("#int-modal-body"), idEnc = encodeURIComponent(p.id);
-    body.innerHTML = `${plgAlert(p.state === "error" ? (p.error || p.summary) : "", tx("plg.errBanner"))}${plgAlert(p.duplicate_warning, tx("plg.dupBanner"), "status")}<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secControl"))}</h3><div class="plg-ctrl-row">${btns.join("")}</div>${p.summary ? `<p class="int-field-help">${esc(tx("plg.curSummary", "", { summary: p.summary }))}</p>` : ""}</section><section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secInfo"))}</h3><dl class="plg-meta-list">${meta}</dl></section>${maint}`;
+    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-overview">${plgAlert(p.state === "error" ? (p.error || p.summary) : "", tx("plg.errBanner"))}${plgAlert(p.duplicate_warning, tx("plg.dupBanner"), "status")}<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secControl"))}</h3><div class="plg-ctrl-row">${btns.join("")}</div>${p.summary ? `<p class="int-field-help">${esc(tx("plg.curSummary", "", { summary: p.summary }))}</p>` : ""}</section><section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secInfo"))}</h3><dl class="plg-meta-list">${meta}</dl></section>${maint}</div>`;
     $("#int-modal-foot").innerHTML = `<span class="int-field-help mono">${esc(p.id)}</span><div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-done-btn">${esc(tx("plg.done"))}</button></div>`;
     $("#plg-done-btn").onclick = () => closeIntModal("cancel");
     body.onchange = (ev) => { if (ev.target.id === "plg-keep-cfg") d.keep = !!ev.target.checked; };
@@ -19121,7 +19300,7 @@
     const body = $("#int-modal-body"), noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
     body.onclick = null; body.onchange = null;
     if (d.cfgLoad && !d.cfgDone) {
-      body.innerHTML = `<p class="int-field-help">${esc(tx("plg.cfgLoading"))}</p>`;
+      body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-config"><div class="int-modal-loading" role="status"><span class="int-spinner" aria-hidden="true"></span><span>${esc(tx("plg.cfgLoading"))}</span></div></div>`;
       $("#int-modal-foot").innerHTML = `<div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-cfg-cancel">${esc(tx("common.close"))}</button></div>`;
       $("#plg-cfg-cancel").onclick = () => closeIntModal("cancel");
       return;
@@ -19153,7 +19332,7 @@
       return wrap("", `<input class="mono" id="${esc(fid)}" name="${esc(f.key)}" type="text" value="${esc(d.val[f.key] ?? "")}" data-plg-val="${esc(f.key)}" ${noAuto} ${a11y}>`);
     }).join("");
 
-    body.innerHTML = `${plgAlert(d.cfgErr)}<form class="plg-form" id="plg-config-form" novalidate><section class="int-sec">${fields || `<p class="int-field-help">${esc(tx("plg.cfgEmpty"))}</p>`}</section>${schema.length ? `<section class="int-sec"><p class="int-field-help">${tx("plg.cfgFooterNoteHtml", "", { path: esc(d.cfgPath || p.config_path || "config.json") })}</p></section>` : ""}</form>`;
+    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-config">${plgAlert(d.cfgErr)}<form class="plg-form" id="plg-config-form" novalidate><section class="int-sec">${fields || `<p class="int-field-help">${esc(tx("plg.cfgEmpty"))}</p>`}</section>${schema.length ? `<section class="int-sec"><p class="int-field-help">${tx("plg.cfgFooterNoteHtml", "", { path: esc(d.cfgPath || p.config_path || "config.json") })}</p></section>` : ""}</form></div>`;
     const willRestart = p.kind === "service" && p.state === "connected" && p.capabilities?.restart;
     $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-cfg-cancel">${esc(tx("common.cancel"))}</button><div class="int-sheet-foot-right">${schema.length ? `<button type="submit" form="plg-config-form" class="btn primary small" id="plg-cfg-save" ${d.saving ? "disabled" : ""}>${esc(tx(d.saving ? "common.saving" : (willRestart ? "plg.cfgSaveRestart" : "plg.cfgSave")))}</button>` : ""}</div>`;
     $("#plg-cfg-cancel").onclick = () => closeIntModal("cancel");
@@ -19165,7 +19344,7 @@
       if (!Array.isArray(d.val[k])) d.val[k] = [];
       if (!d.val[k].includes(v)) d.val[k].push(v);
       delete d.ferr[k]; renderPluginModal();
-      $(`[data-plg-chip-in="${CSS.escape(k)}"]`, intModal)?.focus();
+      try { $(`[data-plg-chip-in="${CSS.escape(k)}"]`, intModal)?.focus?.({ preventScroll: true }); } catch {}
     };
     form.onclick = (ev) => {
       const b = ev.target.closest("[data-plg-bool],[data-plg-chip-add],[data-plg-chip-rm],[data-plg-secret-eye],[data-plg-secret-clear]");
@@ -19189,7 +19368,7 @@
         if (had !== Boolean(inp.value)) {
           const pos = inp.selectionStart; renderPluginModal();
           const ni = $(`[data-plg-secret="${CSS.escape(k)}"]`, intModal);
-          if (ni) { ni.focus(); try { ni.setSelectionRange(pos, pos); } catch {} }
+          if (ni) { try { ni.focus({ preventScroll: true }); ni.setSelectionRange(pos, pos); } catch {} }
         }
       }
     };
@@ -19232,7 +19411,7 @@
 
   function renderPluginLogsTab(d, p) {
     const body = $("#int-modal-body"), content = d.logLoad && !d.logDone ? tx("plg.logsLoading") : (d.lines.length ? d.lines.join("\n") : tx("plg.logsEmpty"));
-    body.innerHTML = `${plgAlert(d.logErr)}<div class="plg-log-bar"><div class="plg-log-bar-left"><span>${esc(tx("plg.logsRecent"))}</span><select class="plg-sel-in" id="plg-log-limit" aria-label="${esc(tx("plg.logsLinesAria"))}">${[50, 120, 300].map((n) => `<option value="${n}" ${d.limit === n ? "selected" : ""}>${esc(tx("plg.logsLinesOpt", "", { n }))}</option>`).join("")}</select></div><div class="plg-log-bar-right"><button type="button" class="btn plg-xs${d.wrap ? " is-on" : ""}" id="plg-log-wrap" aria-pressed="${d.wrap ? "true" : "false"}">${esc(tx("plg.logsWrap"))}</button><button type="button" class="btn plg-xs" id="plg-log-copy">${esc(tx("common.copy"))}</button><button type="button" class="btn plg-xs" id="plg-log-refresh" ${d.logLoad ? "disabled" : ""}>${esc(tx("plg.logsRefresh"))}</button></div></div><pre class="plg-log-box${d.wrap ? " is-wrap" : ""}" id="plg-log-pre">${esc(content)}</pre><div class="plg-log-foot"><span class="mono" style="overflow-wrap:anywhere">${esc(d.src || p.log_source || "stdout")}</span><span>${esc(tx(d.trunc ? "plg.logsTruncated" : "plg.logsRedacted"))}</span></div>`;
+    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-logs">${plgAlert(d.logErr)}<div class="plg-log-bar"><div class="plg-log-bar-left"><span>${esc(tx("plg.logsRecent"))}</span><select class="plg-sel-in" id="plg-log-limit" aria-label="${esc(tx("plg.logsLinesAria"))}">${[50, 120, 300].map((n) => `<option value="${n}" ${d.limit === n ? "selected" : ""}>${esc(tx("plg.logsLinesOpt", "", { n }))}</option>`).join("")}</select></div><div class="plg-log-bar-right"><button type="button" class="btn plg-xs${d.wrap ? " is-on" : ""}" id="plg-log-wrap" aria-pressed="${d.wrap ? "true" : "false"}">${esc(tx("plg.logsWrap"))}</button><button type="button" class="btn plg-xs" id="plg-log-copy">${esc(tx("common.copy"))}</button><button type="button" class="btn plg-xs" id="plg-log-refresh" ${d.logLoad ? "disabled" : ""}>${esc(tx("plg.logsRefresh"))}</button></div></div><pre class="plg-log-box${d.wrap ? " is-wrap" : ""}" id="plg-log-pre">${esc(content)}</pre><div class="plg-log-foot"><span class="mono" style="overflow-wrap:anywhere">${esc(d.src || p.log_source || "stdout")}</span><span>${esc(tx(d.trunc ? "plg.logsTruncated" : "plg.logsRedacted"))}</span></div></div>`;
     $("#int-modal-foot").innerHTML = `<span class="int-field-help tnum">${esc(tx("plg.logsCount", "", { n: d.lines.length }))}</span><div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-log-close">${esc(tx("common.close"))}</button></div>`;
     $("#plg-log-close").onclick = () => closeIntModal("cancel");
     body.onchange = (ev) => { if (ev.target.id === "plg-log-limit") { d.limit = Number(ev.target.value) || 120; loadPluginLogs(d); } };
@@ -19246,7 +19425,8 @@
 
   function openPluginInstallModal() {
     if (!intModal) return;
-    intModal.removeAttribute("data-modal-kind");
+    resetIntModalChrome();
+    intModal.setAttribute("data-modal-kind", "plugin-install");
     clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
@@ -19255,12 +19435,13 @@
     renderPluginInstallModal();
     if (!intModal.open) intModal.showModal();
     $("#int-modal-body").scrollTop = 0;
-    $("#plg-inst-source")?.focus();
+    try { $("#plg-inst-source")?.focus?.({ preventScroll: true }); } catch {}
   }
 
   function renderPluginInstallModal(focusHeading = false) {
     if (!intModal || !intModalDraft || intModalKind !== "plugin-install") return;
     const d = intModalDraft, body = $("#int-modal-body"), noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
+    const keepScroll = !focusHeading && intModal.open ? body.scrollTop : 0;
     body.onclick = null; body.onchange = null;
     $("#int-modal-icon").innerHTML = INT_ICONS.download;
     $("#int-modal-state").innerHTML = "";
@@ -19310,7 +19491,7 @@
       const n = d.sel.size;
       const lbl = d.ibusy ? tx("plg.instInstalling") : (multi ? tx("plg.instConfirmBtnN", "", { n }) : tx("plg.instConfirmBtn"));
       $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-inst-back" ${d.ibusy ? "disabled" : ""}>${esc(tx("plg.instBackBtn"))}</button><div class="int-sheet-foot-right"><button type="button" class="btn primary small" id="plg-inst-confirm" ${!n || d.ibusy ? "disabled" : ""}>${esc(lbl)}</button></div>`;
-      $("#plg-inst-back").onclick = () => { d.step = 1; d.perr = ""; renderPluginInstallModal(true); };
+      $("#plg-inst-back").onclick = () => { d.step = 1; d.perr = ""; renderPluginInstallModal(true); body.scrollTop = 0; };
       body.onchange = (ev) => { const id = ev.target.dataset.plgInstPick; if (id) { ev.target.checked ? d.sel.add(id) : d.sel.delete(id); renderPluginInstallModal(); } };
       $("#plg-inst-confirm").onclick = async () => {
         if (d.ibusy || !d.sel.size || !pv.preview_token) return;
@@ -19327,7 +19508,8 @@
         }
       };
     }
-    if (focusHeading) $("#int-modal-title")?.focus();
+    body.scrollTop = keepScroll;
+    if (focusHeading) { try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {} }
   }
 
   function renderIntModal(item) {
@@ -19467,6 +19649,8 @@
 
   function renderFeishuIntModal(item) {
     const d = intModalDraft;
+    const bodyEl = $("#int-modal-body");
+    const keepScroll = intModal.open && bodyEl ? bodyEl.scrollTop : 0;
     const isConfigured = !!(d.configured || d.secret_set || item?.configured || item?.secret_set);
     const st = intEffectiveState({ configured: !!d.app_id && (d.secret_set || !!d.app_secret), enabled: d.enabled, health: d.health });
     const ob = d.onboard;
@@ -19842,6 +20026,8 @@
       `;
     }
 
+    if (bodyEl && keepScroll > 0) bodyEl.scrollTop = keepScroll;
+
     const renderFeishuFoot = () => {
       const showSave = isConfigured || d.manualOpen || !!d.app_id.trim() || !!d.app_secret.trim();
       $("#int-modal-foot").innerHTML = `
@@ -19998,7 +20184,7 @@
     $("#fs-ob-persona-toggle")?.addEventListener("click", () => {
       d.onboardPersonaOpen = !d.onboardPersonaOpen;
       renderIntModal(item);
-      if (d.onboardPersonaOpen) $("#fs-ob-name")?.focus();
+      if (d.onboardPersonaOpen) { try { $("#fs-ob-name")?.focus?.({ preventScroll: true }); } catch {} }
     });
     intModal.querySelectorAll('input[name="fs_ob_avatar"]').forEach((inp) => {
       inp.addEventListener("change", () => {
@@ -20215,6 +20401,8 @@
 
   function renderGitForgeIntModal(item) {
     const d = intModalDraft;
+    const bodyEl = $("#int-modal-body");
+    const keepScroll = intModal.open && bodyEl ? bodyEl.scrollTop : 0;
     const extra = d.extra || {};
     const isGitHub = !!(extra.supports_gh && extra.supports_pat);
     const isConfigured = !!(d.configured || d.secret_set || item?.configured || item?.secret_set);
@@ -20386,6 +20574,7 @@
         </div>
       </section>
     `;
+    if (bodyEl && keepScroll > 0) bodyEl.scrollTop = keepScroll;
 
     $("#int-modal-foot").innerHTML = `
       ${isConfigured ? `<button type="button" class="btn ghost small" id="gf-reset-btn" ${d.saving ? "disabled" : ""}>${esc(tx("fs.resetConfig", "清空配置"))}</button>` : ""}
@@ -20428,7 +20617,7 @@
       if (!v || !v.includes("/")) { toast(tx("gf.repoBadFmt", "请按 org/repo 格式输入"), "attn"); inp.focus(); return; }
       if (!d.repos.includes(v)) d.repos.push(v);
       renderIntModal(item);
-      $("#gf-repo-input")?.focus();
+      try { $("#gf-repo-input")?.focus?.({ preventScroll: true }); } catch {}
     };
     $("#gf-add-repo")?.addEventListener("click", addRepo);
     const gfRepoInput = $("#gf-repo-input");
@@ -21363,8 +21552,7 @@
 
   async function openPeerModal(initialTab = "auto", opts = {}) {
     if (!intModal) return;
-    clearTimeout(intModalCloseTabsTimer);
-    intModalCloseTabsTimer = 0;
+    resetIntModalChrome();
     stopPeerModalResources();
     const directHistoryPeerId = String(opts.historyPeerId || "").trim();
     let data = peersPayload;
@@ -25787,6 +25975,8 @@
     syncTimerForm(timerForm);
     timerModal.removeAttribute("data-closing");
     if (!timerModal.open) timerModal.showModal();
+    const tmBody = timerModal.querySelector(".tm-sheet-body");
+    if (tmBody) tmBody.scrollTop = 0;
   }
   if (timerModal && timerForm) {
     $("#tm-modal-close")?.addEventListener("click", () => closeTimerModal("cancel"));
@@ -27614,6 +27804,8 @@
     syncMemImportModeUI();
     memImportModal.removeAttribute("data-closing");
     if (!memImportModal.open) memImportModal.showModal();
+    const memBody = memImportModal.querySelector(".mem-io-body");
+    if (memBody) memBody.scrollTop = 0;
   }
   if (memImportFile) {
     memImportFile.addEventListener("change", () => {
@@ -50850,10 +51042,16 @@
     if (noteEl) noteEl.hidden = isShell;
   }
   function setLaunchMode(nextMode) {
-    launchMode = nextMode === "shell" ? "shell" : "agent";
+    const target = nextMode === "shell" ? "shell" : "agent";
+    const changed = launchMode !== target;
+    launchMode = target;
     syncLaunchModeTabs();
     markKinds();
     suggestName();
+    if (changed) {
+      const lb = sheet?.querySelector?.(".sheet-body");
+      if (lb) lb.scrollTop = 0;
+    }
   }
   launchModeSeg?.addEventListener("click", (e) => {
     const b = e.target?.closest?.("[data-launch-mode]");
@@ -51078,6 +51276,8 @@
     refreshLaunchPlugins(pickMachine);
     launchDirCtrl?.close();
     sheet.showModal();
+    const lb = sheet?.querySelector?.(".sheet-body");
+    if (lb) lb.scrollTop = 0;
     if (prefs.notify() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
   }
   sheet.addEventListener("cancel", (e) => {
