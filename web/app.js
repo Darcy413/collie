@@ -13,6 +13,7 @@
   const store = {
     get(k, d) { try { const v = localStorage.getItem("collie." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
+    del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
   };
   const narrow = () => matchMedia("(max-width: 760px)").matches;
   const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
@@ -28986,10 +28987,9 @@
       turn.isLastTurn = isLast;
       const raw = turn.rawItems;
 
-      // Process noise reduction: keep a turn's thoughts, tools, and intermediate
-      // progress narrations unified inside a single 1px vertical execution rail;
-      // only the final deliverable assistant reply promotes to primary L1 prose.
-      // Interactive asks and compaction markers still flush steps so they remain visible.
+      // Keep thoughts and tool calls folded into collapsible execution rails while letting
+      // human-facing progress narrations (assistant messages between tool steps) flow directly
+      // on the paper stream so active workers stay readable instead of mostly blank.
       let curSteps = [];
       let stepSegCount = 0;
       const flushSteps = () => {
@@ -29024,10 +29024,11 @@
           flushSteps();
           turn.segments.push({ kind: "compaction", item });
         } else if (m.kind === "assistant") {
+          if (!String(m.text || "").trim()) continue;
+          flushSteps();
           if (isInterimAssistant(j)) {
-            curSteps.push({ ...item, asNote: true });
+            turn.segments.push({ kind: "interim", item });
           } else {
-            flushSteps();
             turn.replies.push(item);
             turn.segments.push({ kind: "reply", item });
           }
@@ -29235,7 +29236,14 @@
           const curSum = curMain.querySelector(".tl-cap-summary");
           const nextSum = nextMain.querySelector(".tl-cap-summary");
           if (nextSum && curSum) {
+            if (curSum.className !== nextSum.className) curSum.className = nextSum.className;
             if (curSum.textContent !== nextSum.textContent) curSum.textContent = nextSum.textContent;
+            const nextTitle = nextSum.getAttribute?.("title") || "";
+            const curTitle = curSum.getAttribute?.("title") || "";
+            if (curTitle !== nextTitle) {
+              if (nextTitle) curSum.setAttribute("title", nextTitle);
+              else curSum.removeAttribute?.("title");
+            }
           } else if (nextSum && !curSum) {
             curMain.appendChild(nextSum);
           } else if (!nextSum && curSum) {
@@ -29345,6 +29353,9 @@
           const nextBody = nextChild.querySelector?.(".compact-sep-body");
           if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
           if (curOpen) curChild.open = true;
+        } else if (k.startsWith("rep:") && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
+          curChild.classList.toggle("is-interim", nextChild.classList.contains("is-interim"));
+          if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
         } else if (curChild.className === nextChild.className) {
           if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
         } else {
@@ -29425,7 +29436,20 @@
       ? (wdCtx.liveAgent?.machine || wdCtx.livePane?.machine || wdCtx.supW?.machine || wdCtx.past?.machine || "")
       : (curPaneObj?.machine || "");
     const workerHome = (state.machines || []).find((m) => m.id === workerMach)?.home || "";
-    if (el.id === "wd-thread") syncWorkerTodoUI(extractWorkerTodos(msgs));
+    if (el.id === "wd-thread") {
+      syncWorkerTodoUI(extractWorkerTodos(msgs));
+      const firstUserMsg = msgs.find((x) => x && x.kind === "user" && !isCompactContinuationMsg(x));
+      if (firstUserMsg) {
+        const fp = parseUserParts(firstUserMsg.text);
+        const fEnv = parseWorkerPromptEnvelope(fp.bodyRaw || "", { fullTask });
+        el._hasTaskBriefFold = !!(fEnv.body || fp.textHtml);
+        el._taskBriefPreview = extractCleanIntent(fEnv.body || fp.bodyRaw || "") || firstCleanThreadLine(fEnv.body || fp.bodyRaw || "") || "";
+      } else {
+        el._hasTaskBriefFold = false;
+        el._taskBriefPreview = "";
+      }
+      if (activeWorkerKey) syncWdSummaryBar();
+    }
     const liveCtx = resolveThreadLiveContext(el);
     const groups = groupThreadMsgs(msgs, liveCtx);
     const tlState = ensureTlState(el);
@@ -29884,6 +29908,130 @@
     }
     return out.replace(/(?:^|\s)((?:~\/|\/)[^\s"'`]+)/g, (full, p) => full.slice(0, full.length - p.length) + trimAbs(p));
   }
+  function tlShortenCommand(raw, cwd, home) {
+    let out = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!out) return "";
+    const norm = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const cwdN = norm(cwd);
+    const homeN = norm(home);
+    const cwdVariants = [];
+    const addVariant = (v) => {
+      if (v && v !== "/" && !cwdVariants.includes(v)) cwdVariants.push(v);
+    };
+    if (cwdN) {
+      addVariant(cwdN);
+      const dataHomeM = cwdN.match(/^\/data\d+(\/home\/.+)$/);
+      if (dataHomeM) addVariant(dataHomeM[1]);
+      if (homeN && cwdN.startsWith(homeN + "/")) addVariant("~/" + cwdN.slice(homeN.length + 1));
+      if (cwdN.startsWith("~/") && homeN) addVariant(homeN + "/" + cwdN.slice(2));
+    }
+    const escRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const v of cwdVariants) {
+      const reV = escRe(v);
+      out = out.replace(new RegExp(`^cd\\s+["']?${reV}["']?\\s*(?:&&|;)\\s*`), "");
+      out = out.replace(new RegExp(`\\bgit\\s+-C\\s+["']?${reV}["']?\\s+`), "git ");
+      out = out.split(v + "/").join("");
+    }
+    if (homeN && homeN !== "/") {
+      out = out.split(homeN + "/").join("~/");
+      const dataHomeH = homeN.match(/^\/data\d+(\/home\/[^/]+)$/);
+      if (dataHomeH) out = out.split(dataHomeH[1] + "/").join("~/");
+    }
+    out = out.replace(/(^|[\s"'=])(\/(?:Users|home|data\d+|var|opt|mnt|Volumes)\/[^\s"'`|;&]+)/g, (full, pre, p) => {
+      const parts = p.split("/").filter(Boolean);
+      if (parts.length <= 2) return full;
+      return pre + parts.slice(-2).join("/");
+    });
+    return out.replace(/\s+/g, " ").trim();
+  }
+  function tlShortenFileLabel(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const m = s.match(/^([^\s:]+)(:\d+(?:-\d+)?(?::\d+)?)?(.*)$/);
+    if (!m) return s;
+    const pathPart = m[1].replace(/\\/g, "/").replace(/\/+$/, "");
+    const parts = pathPart.split("/").filter(Boolean);
+    if (!parts.length) return s;
+    const base = parts[parts.length - 1];
+    const generic = /^(?:index|main|mod|init|lib|types|utils|config|readme|skill|agents|claude|package|makefile)(?:\.[^.]+)?$/i.test(base);
+    const shortName = generic && parts.length >= 2 ? parts.slice(-2).join("/") : base;
+    return shortName + (m[2] || "") + (m[3] || "");
+  }
+  function tlIsPlanToolName(name) {
+    const nm = String(name || "").trim().toLowerCase();
+    return nm === "update_steps" || nm === "todowrite" || nm === "todo_write" || nm === "update_plan";
+  }
+  function tlActiveLiveHeadline(steps) {
+    if (!Array.isArray(steps) || !steps.length) return null;
+    let pick = null;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].running && !tlIsPlanToolName(steps[i].rawName)) { pick = steps[i]; break; }
+    }
+    if (!pick) {
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].running) { pick = steps[i]; break; }
+      }
+    }
+    if (!pick) {
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (!tlIsPlanToolName(steps[i].rawName) && (steps[i].target || steps[i].cmd || steps[i].whisper)) {
+          pick = steps[i];
+          break;
+        }
+      }
+    }
+    if (!pick) pick = steps[steps.length - 1];
+    const compact = (str, max = 96) => {
+      const c = String(str || "").replace(/\s+/g, " ").trim();
+      return c.length > max ? c.slice(0, max - 1) + "…" : c;
+    };
+    if (pick.kind === "thought") {
+      const sum = compact(pick.target || pick.whisper || "", 80);
+      if (!sum) return null;
+      return { verb: tx("tl.liveThought", "思考"), target: sum, fullTitle: pick.target || sum, mono: false };
+    }
+    if (pick.kind === "tool") {
+      if (tlIsPlanToolName(pick.rawName)) {
+        const sum = compact(pick.target || pick.cmd || "", 72);
+        return sum ? { verb: tx("tl.livePlan", "更新计划"), target: sum, fullTitle: pick.fullTarget || sum, mono: false } : null;
+      }
+      if (pick.category === "command") {
+        const cmd = compact(pick.target || pick.cmd || pick.whisper || "", 96);
+        if (!cmd) return null;
+        return { verb: tx("tl.liveRun", "运行"), target: cmd, fullTitle: pick.fullTarget || pick.cmd || cmd, mono: true };
+      }
+      if (pick.category === "read") {
+        const lbl = compact(tlShortenFileLabel(pick.target || pick.cmd || ""), 72);
+        if (!lbl) return null;
+        return { verb: tx("tl.liveRead", "读取"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true };
+      }
+      if (pick.category === "edit") {
+        const lbl = compact(tlShortenFileLabel(pick.target || pick.cmd || ""), 72);
+        if (!lbl) return null;
+        return { verb: tx("tl.liveEdit", "修改"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true };
+      }
+      if (pick.category === "search") {
+        const q = compact(pick.target || pick.cmd || "", 72);
+        if (!q) return null;
+        return { verb: tx("tl.liveSearch", "搜索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: true };
+      }
+      if (pick.category === "web") {
+        const q = compact(pick.target || pick.cmd || "", 72);
+        if (!q) return null;
+        return { verb: tx("tl.liveWeb", "检索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false };
+      }
+      if (pick.category === "subagent") {
+        const q = compact(pick.target || pick.cmd || "", 72);
+        if (!q) return null;
+        return { verb: tx("tl.liveSubagent", "协同"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false };
+      }
+      const other = compact(pick.target || pick.cmd || pick.rawName || "", 72);
+      if (other) {
+        return { verb: pick.verb || tx("tl.liveTool", "调用"), target: other, fullTitle: pick.fullTarget || other, mono: true };
+      }
+    }
+    return null;
+  }
   function buildTlStep(rawItem, turn, stepIdx, isLastInTurn, liveCtx, renderOpts, segActive = turn.status === "active") {
     const m = rawItem.msg;
     const stepId = m.step_id || `${turn.id}:s${stepIdx}:${m.kind}:${tlHash32((m.name || "") + "|" + (m.input || m.text || "").slice(0, 64))}`;
@@ -29942,7 +30090,9 @@
       : String(m.summary || v.summary || tlSummaryFromText(v.detail) || "").trim();
     const target = (category === "read" || category === "edit" || category === "search")
       ? tlShortenPath(rawTarget, renderOpts?.cwd, renderOpts?.home)
-      : rawTarget;
+      : category === "command"
+        ? tlShortenCommand(rawTarget, renderOpts?.cwd, renderOpts?.home)
+        : rawTarget;
     let badge = null;
     if (error) {
       const isRace = /DATA RACE/i.test(v.output || "");
@@ -30192,11 +30342,12 @@
       : "";
 
     if (segStatus === "done") {
+      const hasAnyProse = turn.replies.length > 0 || (turn.segments || []).some((s) => s.kind === "interim");
       let isOpen = false;
       if (tlState.openTurnIds.has(segKey)) isOpen = true;
       else if (tlState.closedTurnIds.has(segKey)) isOpen = false;
       else if (!foldEnabled) isOpen = true;
-      else if (turn.status === "done" && turn.replies.length === 0 && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
+      else if (turn.status === "done" && !hasAnyProse && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
 
       const durStr = tlFormatDurMs(sumDurMs);
       let summaryText = "";
@@ -30228,10 +30379,14 @@
         + `</div>`;
     }
 
-    // Active segment: cardless live capsule with pure-GPU text shimmer + 3-row top-fade rolling micro-viewport
+    // Active segment: cardless live capsule showing the concrete latest command/file on a single row
     const isExpanded = tlState.openTurnIds.has(segKey) || (!foldEnabled && !tlState.closedTurnIds.has(segKey));
     const latest = steps[steps.length - 1];
-    const phasePhrase = tlPhasePhrase(latest);
+    const liveHead = tlActiveLiveHeadline(steps);
+    const phasePhrase = liveHead ? liveHead.verb : tlPhasePhrase(latest);
+    const liveSummaryHtml = liveHead
+      ? `<span class="tl-cap-summary is-live-target${liveHead.mono ? " is-mono" : ""}"${liveHead.fullTitle ? ` title="${esc(liveHead.fullTitle)}"` : ""}>${esc(liveHead.target)}</span>`
+      : (countsText ? `<span class="tl-cap-summary">· ${esc(countsText)}</span>` : "");
     const prevCount = tlState.prevStepCounts?.get?.(segKey) || 0;
     const enteringNew = prevCount > 0 && steps.length > prevCount;
     tlState.prevStepCounts?.set?.(segKey, steps.length);
@@ -30284,7 +30439,7 @@
     return `<div class="tl-capsule is-live${isExpanded ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}">`
       + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isExpanded ? "true" : "false"}">`
       + `<span class="tl-cap-ico" aria-hidden="true"><span class="tl-spin"></span></span>`
-      + `<span class="tl-cap-main"><span class="shimmer-phrase">${esc(phasePhrase)}</span>${countsText ? `<span class="tl-cap-summary">· ${esc(countsText)}</span>` : ""}${warnHtml}</span>`
+      + `<span class="tl-cap-main"><span class="shimmer-phrase">${esc(phasePhrase)}</span>${liveSummaryHtml}${warnHtml}</span>`
       + `<span class="tl-cap-right">${durHtml}${tlChevronSvg()}</span>`
       + `</button>`
       + `<div class="tl-ticker-shell"><div class="tl-ticker-clip"><div class="tl-ticker-viewport" data-toggle-capsule="${esc(segKey)}" title="${esc(tx("tl.expandRailTitle", "点击展开完整执行轨"))}">${tickerRows}</div></div></div>`
@@ -30383,8 +30538,9 @@
           + `<div class="compact-sep-body">${md(seg.item.msg.text || "")}</div>`
           + `</details>`
         );
-      } else if (seg.kind === "reply") {
-        partsHtml.push(`<div class="msg assistant" data-seg-key="rep:${replySeq++}">${md(seg.item.msg.text)}</div>`);
+      } else if (seg.kind === "interim" || seg.kind === "reply") {
+        const isInterim = seg.kind === "interim";
+        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="rep:${replySeq++}">${md(seg.item.msg.text)}</div>`);
       }
     }
 
@@ -30575,6 +30731,12 @@
   function renderStartupPlaceholder(el, task, noteText) {
     if (!el) return;
     const briefHtml = renderWorkerTaskBriefHtml(task, el);
+    if (el.id === "wd-thread") {
+      const rawTask = String(task || "").trim();
+      el._hasTaskBriefFold = !!(briefHtml && rawTask);
+      el._taskBriefPreview = rawTask ? (extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "") : "";
+      if (activeWorkerKey) syncWdSummaryBar();
+    }
     const st = el._startup;
     const isDelayed = !!st?.delayed;
     let html = "";
@@ -34880,7 +35042,8 @@
     return Math.max(480, innerWidth - sideW);
   };
   // Single unified desktop width policy shared by #file-view, #thread-drawer, and #worker-drawer (#t12811, #t12820):
-  // default matches CSS --drawer-default-w: clamp(440px, 34vw, 540px); widened state is unified 50/50 split.
+  // default matches CSS --drawer-default-w: clamp(440px, 34vw, 540px); widened state targets ~54% viewport width
+  // (comfortable 52-56% desktop reading split) while keeping a usable left main-chat column centered in column 2.
   const drawerDefaultW = () => {
     const avail = drawerAvail();
     const std = Math.round(Math.min(540, Math.max(440, innerWidth * 0.34)));
@@ -34888,23 +35051,35 @@
   };
   const drawerWideW = () => {
     const avail = drawerAvail();
-    return Math.min(Math.max(480, Math.round(avail * 0.5)), Math.max(360, avail - 320));
+    const minMain = innerWidth >= 1400 ? 340 : 320;
+    const target = Math.round(innerWidth * 0.54);
+    const maxSafe = Math.max(480, avail - minMain);
+    return Math.min(Math.max(540, target), maxSafe);
   };
   const drawerMaxW = () => Math.max(420, drawerAvail() - 340);
+  const drawerNormalMaxW = () => Math.max(
+    drawerDefaultW(),
+    Math.min(drawerMaxW(), drawerWideW() - 160),
+  );
   const drawerDragMaxW = () => {
     const avail = drawerAvail();
     return Math.max(drawerMaxW(), drawerWideW(), Math.min(Math.round(avail * 0.78), avail - 200));
   };
+  const drawerGripWideCut = () => Math.max(drawerDefaultW() + 60, drawerWideW() - 48);
   const unifiedDrawerW = () => (
     drawerWide
       ? drawerWideW()
-      : Math.max(360, Math.min(store.get("drawerW", 0) || drawerDefaultW(), drawerMaxW()))
+      : Math.max(360, Math.min(store.get("drawerW", 0) || drawerDefaultW(), drawerNormalMaxW()))
   );
-  const setUnifiedDrawerWide = (next) => {
+  const setUnifiedDrawerWide = (next, opts = null) => {
     drawerWide = !!next;
     fileWide = drawerWide;
     threadWide = drawerWide;
     workerWide = drawerWide;
+    if (!drawerWide && opts?.fromToggle) {
+      const saved = Number(store.get("drawerW", 0)) || 0;
+      if (saved > drawerDefaultW() + 60) store.del("drawerW");
+    }
     store.set("drawerWide", drawerWide);
     store.set("threadWide", drawerWide);
   };
@@ -36099,13 +36274,14 @@
     if (e.target.closest("[data-fv-close]")) closeFilePane();
   });
   fileScrim?.addEventListener("click", () => closeFilePane({ dismissAll: true }));
-  fvWidenBtn?.addEventListener("click", () => {
+  fvWidenBtn?.addEventListener("click", (e) => {
     if (!isDesktopDrawerViewport() || pane?.hidden) return;
+    if (e?.detail > 0 && typeof fvWidenBtn.blur === "function") fvWidenBtn.blur();
     finishDrawerGlide(true);
     const prevW = _lastFileW || _lastDrawerW || drawerDefaultW();
     const sc = view === "collie" ? viewScroller("collie") : null;
     const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
-    setUnifiedDrawerWide(!drawerWide);
+    setUnifiedDrawerWide(!drawerWide, { fromToggle: true });
     const nextW = unifiedDrawerW();
     setFileW(nextW);
     syncFileWidenUI();
@@ -36129,12 +36305,14 @@
     const sc = view === "collie" ? viewScroller("collie") : null;
     const dragSnap = sc ? captureColliePos(sc) : null;
     const max = fileMax();
+    const startX = e.clientX;
+    let moved = false;
     const move = (ev) => {
-      setUnifiedDrawerWide(false);
+      if (!moved && Math.abs(ev.clientX - startX) < 2) return;
+      moved = true;
       const nextW = Math.max(360, Math.min(Math.round(innerWidth - ev.clientX), max));
       if (nextW === _lastFileW) return;
       setFileW(nextW);
-      syncFileWidenUI();
       if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
     };
     const up = () => {
@@ -36142,7 +36320,16 @@
       grip.removeEventListener("pointerup", up);
       grip.removeEventListener("pointercancel", up);
       document.body.classList.remove("dragging");
-      store.set("drawerW", _lastFileW || drawerDefaultW());
+      if (moved) {
+        const finalW = _lastFileW || drawerDefaultW();
+        if (finalW >= drawerGripWideCut()) {
+          setUnifiedDrawerWide(true);
+        } else {
+          setUnifiedDrawerWide(false);
+          store.set("drawerW", finalW);
+        }
+        syncFileWidenUI();
+      }
       if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
     };
     grip.addEventListener("pointermove", move);
@@ -37912,7 +38099,7 @@
     const prevW = _lastThreadW || _lastDrawerW || drawerDefaultW();
     const sc = view === "collie" ? viewScroller("collie") : null;
     const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
-    setUnifiedDrawerWide(wide);
+    setUnifiedDrawerWide(wide, { fromToggle: opts.fromToggle !== false });
     applyThreadWidth();
     const nextW = _lastThreadW || _lastDrawerW || drawerDefaultW();
     if (!opts.immediate && activeThreadRoot && isDesktopDrawerViewport()) {
@@ -39137,9 +39324,10 @@
   if (tdDrawer) {
     const tdHandleBtn = $("#td-handle");
     const tdHeadEl = tdDrawer.querySelector(".td-head");
-    tdWidenBtn?.addEventListener("click", () => {
+    tdWidenBtn?.addEventListener("click", (e) => {
       if (!isDesktopDrawerViewport() || !activeThreadRoot) return;
-      setThreadWide(!threadWide);
+      if (e?.detail > 0 && typeof tdWidenBtn.blur === "function") tdWidenBtn.blur();
+      setThreadWide(!threadWide, { fromToggle: true });
     });
     $("#v-collie")?.addEventListener("pointerdown", () => {
       if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
@@ -39314,7 +39502,11 @@
       const sc = view === "collie" ? viewScroller("collie") : null;
       const dragSnap = sc ? captureColliePos(sc) : null;
       const max = threadDragMax();
+      const startX = e.clientX;
+      let moved = false;
       const move = (ev) => {
+        if (!moved && Math.abs(ev.clientX - startX) < 2) return;
+        moved = true;
         const nextW = Math.max(360, Math.min(Math.round(innerWidth - ev.clientX), max));
         setThreadW(nextW);
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
@@ -39324,15 +39516,16 @@
         grip.removeEventListener("pointerup", up);
         grip.removeEventListener("pointercancel", up);
         document.body.classList.remove("dragging");
-        const finalW = _lastThreadW || parseInt(getComputedStyle(tdDrawer).getPropertyValue("--thread-w")) || drawerDefaultW();
-        const wideCut = Math.min(threadMax() + 40, Math.max(460, threadWideW() - 24));
-        if (finalW > wideCut) {
-          setUnifiedDrawerWide(true);
-        } else {
-          setUnifiedDrawerWide(false);
-          store.set("drawerW", finalW);
+        if (moved) {
+          const finalW = _lastThreadW || parseInt(getComputedStyle(tdDrawer).getPropertyValue("--thread-w")) || drawerDefaultW();
+          if (finalW >= drawerGripWideCut()) {
+            setUnifiedDrawerWide(true);
+          } else {
+            setUnifiedDrawerWide(false);
+            store.set("drawerW", finalW);
+          }
+          syncThreadWideUI();
         }
-        syncThreadWideUI();
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
       };
       grip.addEventListener("pointermove", move);
@@ -39877,6 +40070,7 @@
     if (!isLive) disarmInterrupt("worker-more");
     if (wdBarEl) wdBarEl.hidden = !showDevTabs;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-bar", !!showDevTabs);
+    syncWdSummaryBar();
   }
   function syncDevModeUI() {
     if (!prefs.devMode()) detailPeekMode = "";
@@ -39980,7 +40174,7 @@
     wdThreadEl._awaitingLoad = false;
     wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     stopTlLiveTicker(wdThreadEl);
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
@@ -40481,6 +40675,34 @@
     applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
     syncQuotaContext();
   }
+  function isSameBriefText(a, b) {
+    const norm = (s) => String(s || "")
+      .replace(/\s+/g, "")
+      .replace(/[`*_~>#"“”'‘’()（）[\]【】.,，。:：;；!?！？—\-·…]/g, "")
+      .toLowerCase();
+    const na = norm(a);
+    const nb = norm(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const minLen = Math.min(na.length, nb.length);
+    if (minLen >= 10 && (na.startsWith(nb.slice(0, Math.min(18, minLen))) || nb.startsWith(na.slice(0, Math.min(18, minLen))))) return true;
+    if (minLen >= 12 && (na.includes(nb.slice(0, 24)) || nb.includes(na.slice(0, 24)))) return true;
+    return false;
+  }
+  function syncWdSummaryBar() {
+    if (!wdSummaryEl || !wdSummaryTextEl || !activeWorkerKey) return;
+    const { supW, name } = resolveWorkerContext();
+    const cleanSummary = wdMoreState.summaryText || "";
+    const inChat = curWdMode() === "chat";
+    const briefSource = wdThreadEl?._taskBriefPreview || supW?.task || "";
+    const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || String(supW?.task || "").trim()));
+    const hasDistinctNotebookTitle = !!(wdTaskTitle && wdTaskTitle !== name && !isSameBriefText(cleanSummary, briefSource));
+    const showTopSummary = !!cleanSummary && (!hasTaskBriefFold || hasDistinctNotebookTitle);
+    if (wdSummaryEl.hidden !== !showTopSummary) wdSummaryEl.hidden = !showTopSummary;
+    setText(wdSummaryTextEl, showTopSummary ? cleanSummary : "");
+    if (wdSummaryTextEl.title !== (showTopSummary ? cleanSummary : "")) wdSummaryTextEl.title = showTopSummary ? cleanSummary : "";
+    wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-summary", showTopSummary);
+  }
   function syncWorkerDrawerMeta() {
     if (!activeWorkerKey || !wdDrawer) return;
     const { supW, livePaneId, livePane, liveAgent, name, past } = resolveWorkerContext();
@@ -40578,18 +40800,13 @@
       ? (wdTaskNote && !wdTaskTitle.includes(wdTaskNote) ? `${wdTaskTitle} · ${wdTaskNote}` : wdTaskTitle)
       : (sum.full || sum.short || supW?.task || supW?.last_report || wdTaskNote || "");
     const cleanSummary = noteText && noteText.trim() !== dispTitle.trim() ? noteText : "";
-    if (wdSummaryEl && wdSummaryTextEl) {
-      if (wdSummaryEl.hidden !== !cleanSummary) wdSummaryEl.hidden = !cleanSummary;
-      setText(wdSummaryTextEl, cleanSummary);
-      if (wdSummaryTextEl.title !== cleanSummary) wdSummaryTextEl.title = cleanSummary;
-    }
-    wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-summary", !!cleanSummary);
     wdMoreState.kindLabel = kl;
     wdMoreState.workerName = name;
     wdMoreState.dispTitle = dispTitle;
     wdMoreState.cwdText = cwdTxt;
     wdMoreState.rawCwd = rawCwd;
     wdMoreState.summaryText = cleanSummary;
+    syncWdSummaryBar();
     if (wdModelEl && !wdModelEl.hidden && (wdModelEl._modelText || wdModelEl.textContent)) {
       wdMoreState.modelText = wdModelEl._modelText || wdModelEl.textContent;
     } else {
@@ -41453,13 +41670,14 @@
     wdCloseBtn?.addEventListener("click", () => closeWorkerDrawer());
     wdScrim?.addEventListener("click", () => closeWorkerDrawer({ dismissAll: true }));
     bindDrawerSheetDrag(wdDrawer, wdScrim, [$("#wd-handle"), wdDrawer.querySelector(".wd-head")], () => !!activeWorkerKey, () => closeWorkerDrawer());
-    wdWidenBtn?.addEventListener("click", () => {
+    wdWidenBtn?.addEventListener("click", (e) => {
       if (!isDesktopDrawerViewport() || !activeWorkerKey) return;
+      if (e?.detail > 0 && typeof wdWidenBtn.blur === "function") wdWidenBtn.blur();
       finishDrawerGlide(true);
       const prevW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
       const sc = view === "collie" ? viewScroller("collie") : null;
       const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
-      setUnifiedDrawerWide(!drawerWide);
+      setUnifiedDrawerWide(!drawerWide, { fromToggle: true });
       applyWorkerWidth();
       const nextW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
       if (nextW > prevW + 1) runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
@@ -41738,12 +41956,14 @@
       const sc = view === "collie" ? viewScroller("collie") : null;
       const dragSnap = sc ? captureColliePos(sc) : null;
       const max = workerMax();
+      const startX = e.clientX;
+      let moved = false;
       const move = (ev) => {
-        setUnifiedDrawerWide(false);
+        if (!moved && Math.abs(ev.clientX - startX) < 2) return;
+        moved = true;
         const nextW = Math.max(360, Math.min(Math.round(innerWidth - ev.clientX), max));
         if (nextW === _lastWorkerW) return;
         setWorkerW(nextW);
-        syncWorkerWidenUI();
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
       };
       const up = () => {
@@ -41751,7 +41971,16 @@
         grip.removeEventListener("pointerup", up);
         grip.removeEventListener("pointercancel", up);
         document.body.classList.remove("dragging");
-        store.set("drawerW", _lastWorkerW || drawerDefaultW());
+        if (moved) {
+          const finalW = _lastWorkerW || drawerDefaultW();
+          if (finalW >= drawerGripWideCut()) {
+            setUnifiedDrawerWide(true);
+          } else {
+            setUnifiedDrawerWide(false);
+            store.set("drawerW", finalW);
+          }
+          syncWorkerWidenUI();
+        }
         if (curWdMode() === "screen") requestAnimationFrame(() => fitWdTerm());
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
       };
