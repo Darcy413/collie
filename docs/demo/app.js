@@ -16774,6 +16774,11 @@
     if (!pop?.style || pop._closePin || pop._skipClosePin) return;
     let rect = null;
     try { rect = pop.getBoundingClientRect(); } catch {}
+    const lastRect = pop._lastOpenRect;
+    const looksSnappedToOrigin = rect && rect.left <= 1 && rect.top <= 1 && lastRect && (lastRect.left > 8 || lastRect.top > 8);
+    if (!rect || (!rect.width && !rect.height) || looksSnappedToOrigin) {
+      rect = lastRect || rect;
+    }
     if (!rect || (!rect.width && !rect.height)) return;
     const s = pop.style;
     const prev = {
@@ -16819,8 +16824,14 @@
     const pin = { prev, timer: 0, onEnd: null };
     pin.onEnd = (ev) => {
       if (ev.target !== pop) return;
-      if (ev.propertyName === "opacity" || ev.propertyName === "display" || ev.propertyName === "overlay") {
+      if (ev.propertyName === "display" || ev.propertyName === "overlay") {
         releasePopoverClosePin(pop);
+      } else if (ev.propertyName === "opacity") {
+        // Wait one frame after opacity reaches 0 so discrete display:none has
+        // committed before clearing fixed insets (prevents any (0,0) ghost frame).
+        requestAnimationFrame(() => {
+          if (pop._closePin === pin && !isPeerPopOpen(pop)) releasePopoverClosePin(pop);
+        });
       }
     };
     pop.addEventListener("transitionend", pin.onEnd);
@@ -16835,10 +16846,28 @@
       peerPopAnchorEl = null;
     }
   }
-  function hidePeerPopovers() {
+  function hidePeerPopovers({ instant = false } = {}) {
     for (const id of ["#peer-mode-popover", "#peer-action-popover"]) {
       const pop = $(id);
-      if (isPeerPopOpen(pop)) {
+      if (!pop) continue;
+      if (instant) {
+        // Tab switches and modal teardown hide/unmount the anchor trigger in the
+        // same frame; suppress any in-flight or new exit fade immediately so a
+        // closing menu can never paint a ghost frame over the sidebar or new tab.
+        pop.classList?.add("is-instant-hide");
+        if (isPeerPopOpen(pop)) {
+          pop._skipClosePin = true;
+          try { pop.hidePopover(); } catch {}
+          pop._skipClosePin = false;
+        }
+        try {
+          if (typeof pop.getAnimations === "function") {
+            pop.getAnimations().forEach((a) => { try { a.cancel(); } catch {} });
+          }
+        } catch {}
+        releasePopoverClosePin(pop);
+        pop._lastOpenRect = null;
+      } else if (isPeerPopOpen(pop)) {
         // Pin while the menu is still fully anchored/painted; the modal-close
         // path tears the anchor down right after hidePopover().
         pinPopoverForClose(pop);
@@ -16861,28 +16890,38 @@
   // so the toggle handler's own pin and the explicit pins stay no-ops. The
   // native popovertarget default-action close (wd-more button) does not call
   // this wrapper and is covered by the early pin in its click listener;
-  // native light-dismiss is covered by the toggle-handler pin because no
-  // anchor-destroying re-render runs in that path.
+  // native light-dismiss is covered by the beforetoggle + toggle pins.
   function guardPopoverClosePin(pop) {
     if (!pop || pop.__closePinGuarded || typeof pop.hidePopover !== "function") return;
     pop.__closePinGuarded = true;
     const nativeHidePopover = pop.hidePopover;
     pop.hidePopover = function guardedHidePopover(...args) {
       try { pinPopoverForClose(pop); } catch {}
-      return nativeHidePopover.apply(pop, args);
+      return nativeHidePopover.apply(this, args);
     };
   }
   guardPopoverClosePin($("#peer-mode-popover"));
   guardPopoverClosePin($("#peer-action-popover"));
   guardPopoverClosePin($("#wd-more-menu"));
+  let peerPanelAnim = null;
+  let peerTabResizeObserver = null;
   function stopPeerModalResources() {
     stopPeerCameraScan();
-    hidePeerPopovers();
+    hidePeerPopovers({ instant: true });
+    if (peerPanelAnim) {
+      try { peerPanelAnim.cancel(); } catch {}
+      peerPanelAnim = null;
+    }
+    if (peerTabResizeObserver) {
+      try { peerTabResizeObserver.disconnect(); } catch {}
+      peerTabResizeObserver = null;
+    }
     clearTimeout(peerCopyBtnTimer);
     peerCopyBtnTimer = 0;
   }
 
   const intModal = $("#int-modal");
+  let intModalCloseTabsTimer = 0;
   async function closeIntModal(reason = "cancel") {
     if (!intModal?.open || intModal.hasAttribute("data-closing")) return;
     clearInterval(intPairTimer);
@@ -16944,8 +16983,24 @@
       stopPeerModalResources();
       if (pickOpen && intModal.contains(pickOpen)) closePick();
       if (dirCtx && intModal.contains(dirCtx.input)) closeDirPick(false);
-      const tabsEl = $("#int-modal-tabs");
-      if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
+      const clearTabs = () => {
+        intModalCloseTabsTimer = 0;
+        if (intModal.open) return;
+        const tabsEl = $("#int-modal-tabs");
+        if (tabsEl) {
+          tabsEl.hidden = true;
+          tabsEl.classList?.remove("has-ink", "is-ink-anim");
+          tabsEl.innerHTML = "";
+        }
+      };
+      clearTimeout(intModalCloseTabsTimer);
+      if (supportsTopLayerExit()) {
+        // Keep tabs mounted during the 180ms top-layer exit fade so closing
+        // the modal doesn't snap its header layout mid-transition.
+        intModalCloseTabsTimer = setTimeout(clearTabs, 220);
+      } else {
+        clearTabs();
+      }
       intModal.returnValue = "";
       intModal.removeAttribute("data-closing");
       intModalKind = null;
@@ -16996,6 +17051,8 @@
   function openIntModal(kind) {
     const item = (intPayload?.integrations || []).find((x) => x.kind === kind);
     if (!item || !intModal) return;
+    clearTimeout(intModalCloseTabsTimer);
+    intModalCloseTabsTimer = 0;
     intModal.removeAttribute("data-modal-kind");
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
@@ -19226,6 +19283,8 @@
 
   async function openPeerModal(initialTab = "auto", opts = {}) {
     if (!intModal) return;
+    clearTimeout(intModalCloseTabsTimer);
+    intModalCloseTabsTimer = 0;
     stopPeerModalResources();
     let data = peersPayload;
     if (!data || opts.refresh) {
@@ -19315,8 +19374,20 @@
     };
     intModalDraft = d;
     renderPeerModal();
-    if (!intModal.open) intModal.showModal();
+    const wasOpen = !!intModal.open;
+    if (!wasOpen) intModal.showModal();
     $("#int-modal-body").scrollTop = 0;
+    syncPeerTabInk({ animate: false });
+    requestAnimationFrame(() => {
+      if (intModal?.open && intModalKind === "peers" && intModalDraft === d) {
+        syncPeerTabInk({ animate: false });
+      }
+    });
+    // Move initial focus silently onto the dialog heading (tabindex="-1", outline:none)
+    // so neither the close icon nor top tabs receive a stray focus box on open.
+    if (!wasOpen && !d.focusNameOnce) {
+      try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {}
+    }
     if (tab === "card") ensurePeerInvite(false);
     // Refresh live peers data in the background in case another device changed it.
     refreshPeerModalData();
@@ -19550,6 +19621,8 @@
 
   function openPeerPopover(pop, triggerEl, { fromPointer = false } = {}) {
     if (!pop || !triggerEl) return;
+    // Clear any prior instant-hide flag and hand positioning back to the normal path.
+    pop.classList?.remove("is-instant-hide");
     // A rapid reopen may race the previous close-fade pin; hand positioning
     // back to the normal anchor/fallback path.
     releasePopoverClosePin(pop);
@@ -19589,6 +19662,18 @@
       positionPeerPopoverFallback(pop, triggerEl, matchWidth, alignStart);
     }
 
+    const captureOpenRect = () => {
+      if (!isPeerPopOpen(pop)) return;
+      try {
+        const r = pop.getBoundingClientRect();
+        if (r && r.width > 0 && r.height > 0 && (r.left > 1 || r.top > 1)) {
+          pop._lastOpenRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+        }
+      } catch {}
+    };
+    captureOpenRect();
+    requestAnimationFrame(captureOpenRect);
+
     if (!fromPointer) {
       const first = pop.querySelector(".pm-pop-item.is-selected, button:not(:disabled)");
       first?.focus({ preventScroll: true });
@@ -19602,11 +19687,19 @@
     for (const id of ["#peer-mode-popover", "#peer-action-popover"]) {
       const pop = $(id);
       if (!pop) continue;
+      // beforetoggle fires synchronously while :popover-open and the CSS anchor
+      // are still live (even on native light-dismiss clicks), so pinning here
+      // captures the true open spot before the exit fade begins.
+      pop.addEventListener("beforetoggle", (ev) => {
+        if (ev.newState === "closed" && !pop._skipClosePin) {
+          pinPopoverForClose(pop);
+        }
+      });
       pop.addEventListener("toggle", (ev) => {
         if (ev.newState !== "closed") return;
         // Freeze the closing menu at its open spot BEFORE the anchor name is
         // torn down below; otherwise the exit fade plays out at (0,0).
-        pinPopoverForClose(pop);
+        if (!pop._skipClosePin) pinPopoverForClose(pop);
         const meta = peerPopOpenMeta;
         if (meta.pop !== pop) return;
         const trig = meta.trigger;
@@ -19768,6 +19861,29 @@
     });
   }
 
+  async function togglePeerPause(pid, pause) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const nextStatus = pause ? "paused" : "active";
+    d.busyPeerId = pid;
+    patchPeerHeaderAndList();
+    try {
+      await api(`/api/super/peers/${encodeURIComponent(pid)}`, { method: "PATCH", body: { status: nextStatus } });
+      const pr = await api("/api/super/peers");
+      peersPayload = pr;
+      if (intModalDraft !== d) return;
+      d.data = pr;
+      d._dataSig = peerDataSig(pr);
+      d.busyPeerId = "";
+      patchPeerHeaderAndList();
+      toast(nextStatus === "paused" ? tx("peer.pausedPeerToast", "已暂停接收该狗友来信") : tx("peer.resumedPeerToast", "已恢复接收该狗友来信"));
+      if (view === "auto" && autoTab === "integrations") loadAuto();
+    } catch (err) {
+      if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+      toast(err.message, "attn");
+    }
+  }
+
   function populatePeerActionPopover(peerId) {
     const d = intModalDraft;
     const pop = $("#peer-action-popover");
@@ -19775,10 +19891,15 @@
     if (!d || !pop || !p) return;
     const showAddr = !!d.showAddrIds[p.id];
     const pingBusy = !!d.pingState[p.id]?.busy;
+    const isPaused = p.status === "paused";
     const isRevoked = p.status === "revoked_by_peer";
     const roleMenu = supportsFocusGroup() ? "" : ' role="menu"';
     const roleItem = supportsFocusGroup() ? "" : ' role="menuitem"';
     pop.innerHTML = `<div class="pm-pop-list" focusgroup="menu nomemory"${roleMenu}>
+      <button type="button" class="pm-pop-act"${roleItem} data-pm-act="note">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
+        <span>${esc(tx("peer.noteMenu", "修改备注"))}</span>
+      </button>
       <button type="button" class="pm-pop-act"${roleItem} data-pm-act="rename">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
         <span>${esc(tx("peer.renameMenu", "修改备注名"))}</span>
@@ -19792,6 +19913,12 @@
         <span>${esc(showAddr ? tx("peer.hideAddr", "隐藏连接详情") : tx("peer.showAddr", "查看连接详情"))}</span>
       </button>
       <hr class="pm-pop-div">
+      ${!isRevoked ? `<button type="button" class="pm-pop-act"${roleItem} data-pm-act="toggle-pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true">${isPaused
+          ? '<polygon points="6 4 20 12 6 20 6 4"/>'
+          : '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'}</svg>
+        <span>${esc(isPaused ? tx("peer.resumeRecv", "恢复接收") : tx("peer.pauseMenu", "停用接收"))}</span>
+      </button>` : ""}
       <button type="button" class="pm-pop-act is-danger"${roleItem} data-pm-act="revoke">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/></svg>
         <span>${esc(tx("peer.removeBlock", "移除 / 拉黑"))}</span>
@@ -19831,11 +19958,15 @@
               patchPeerHeaderAndList();
             }
           }
+        } else if (act === "note") {
+          startPeerNote(p.id);
         } else if (act === "rename") {
           startPeerRename(p.id);
         } else if (act === "addr") {
           d.showAddrIds[p.id] = !d.showAddrIds[p.id];
           patchPeerHeaderAndList();
+        } else if (act === "toggle-pause") {
+          togglePeerPause(p.id, !isPaused);
         } else if (act === "revoke") {
           d.confirmRevokeId = d.confirmRevokeId === p.id ? "" : p.id;
           patchPeerHeaderAndList();
@@ -19873,6 +20004,35 @@
       onBeforeOpen();
       openPeerPopover(pop, triggerEl, { fromPointer: false });
     });
+  }
+
+  const PEER_TAB_ORDER = ["friends", "card", "add"];
+  function prefersPeerReducedMotion() {
+    try { return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches; } catch { return false; }
+  }
+  function syncPeerTabInk({ animate = false } = {}) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || !intModal) return;
+    const tabsEl = $("#int-modal-tabs");
+    const inkEl = $("#peer-tab-ink");
+    const activeBtn = $(`#peer-tab-${d.tab}`);
+    if (!tabsEl || !inkEl || !activeBtn) return;
+    const x = activeBtn.offsetLeft || 0;
+    const w = activeBtn.offsetWidth || 0;
+    if (!w) return;
+    if (!animate || prefersPeerReducedMotion()) {
+      tabsEl.classList?.remove("is-ink-anim");
+      inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
+      tabsEl.classList?.add("has-ink");
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (tabsEl.classList?.contains("has-ink")) {
+          tabsEl.classList.add("is-ink-anim");
+        }
+      }));
+      return;
+    }
+    tabsEl.classList?.add("has-ink", "is-ink-anim");
+    inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
   }
 
   function syncPeerModalTabs() {
@@ -19924,7 +20084,7 @@
         plate.classList.toggle("is-pulse", !!d.inviteLoading);
         let imgEl = $("#peer-qr-img", plate);
         if (!imgEl) {
-          plate.innerHTML = `<img id="peer-qr-img" width="126" height="126" alt="${esc(tx("peer.qrImgAlt", "Collie 名片二维码"))}" src="${qrSrc}">`;
+          plate.innerHTML = `<img id="peer-qr-img" width="108" height="108" alt="${esc(tx("peer.qrImgAlt", "Collie 名片二维码"))}" src="${qrSrc}">`;
         } else if (imgEl.getAttribute("src") !== qrSrc) {
           imgEl.setAttribute("src", qrSrc);
         }
@@ -20075,7 +20235,7 @@
               <div class="pm-parsed-sub">${esc(tx("peer.parsedSub", "点下方按钮即可向对方发送狗友申请"))}</div>
             </div>
           </div>
-          <button type="button" class="btn ghost xs" id="peer-clear-parsed-btn">${esc(tx("peer.parsedChange", "更换 / 扫码"))}</button>`;
+          <button type="button" class="pm-text-act" id="peer-clear-parsed-btn">${esc(tx("peer.parsedChange", "更换 / 扫码"))}</button>`;
         $("#peer-clear-parsed-btn", parsedSlot)?.addEventListener("click", () => {
           d.pasteRaw = "";
           d.pairName = "";
@@ -20212,14 +20372,22 @@
     // Tab badge rules: show restrained amber badge when incoming > 0; hide total count at 0 or when pending badge is visible.
     const countEl = $("#peer-tab-friends-cnt");
     const badgeEl = $("#peer-tab-pending-badge");
+    let badgeWidthChanged = false;
     if (countEl) {
-      setText(countEl, String(peers.length));
-      countEl.hidden = peers.length === 0 || incoming.length > 0;
+      const nextTxt = String(peers.length);
+      const nextHidden = peers.length === 0 || incoming.length > 0;
+      if (countEl.textContent !== nextTxt || countEl.hidden !== nextHidden) badgeWidthChanged = true;
+      setText(countEl, nextTxt);
+      countEl.hidden = nextHidden;
     }
     if (badgeEl) {
-      setText(badgeEl, String(incoming.length));
-      badgeEl.hidden = incoming.length === 0;
+      const nextTxt = String(incoming.length);
+      const nextHidden = incoming.length === 0;
+      if (badgeEl.textContent !== nextTxt || badgeEl.hidden !== nextHidden) badgeWidthChanged = true;
+      setText(badgeEl, nextTxt);
+      badgeEl.hidden = nextHidden;
     }
+    if (badgeWidthChanged && d.tab === "friends") syncPeerTabInk({ animate: false });
 
     const slot = $("#peer-list-slot");
     if (!slot) return;
@@ -20230,8 +20398,8 @@
         <div class="pm-adv-box">
           ${blocklist.map((b) => `
             <div class="pm-adv-row">
-              <span style="font-size:12.5px;color:var(--pm-fg-2)">${esc(b.name || b.hub_id)} <span class="mono" style="font-size:11px;color:var(--pm-fg-3)">${esc(b.hub_id)}</span></span>
-              <button type="button" class="btn ghost xs" data-peer-unblock="${esc(b.hub_id)}">${esc(tx("peer.unblockBtn", "解除"))}</button>
+              <span style="font-size:12px;color:var(--pm-fg-2)">${esc(b.name || b.hub_id)} <span class="mono" style="font-size:11px;color:var(--pm-fg-3)">${esc(b.hub_id)}</span></span>
+              <button type="button" class="pm-text-act" data-peer-unblock="${esc(b.hub_id)}">${esc(tx("peer.unblockBtn", "解除"))}</button>
             </div>`).join("")}
         </div>
       </details>` : "";
@@ -20239,12 +20407,11 @@
     if (!peers.length) {
       slot.innerHTML = `
         <div class="pm-empty-state">
-          <div class="pm-empty-glyph" aria-hidden="true">${INT_ICONS.peers}</div>
           <h3>${esc(tx("peer.emptyTitle", "还没有好狗友"))}</h3>
           <p>${esc(tx("peer.emptyDesc", "分享名片给信任的伙伴，或粘贴对方邀请链接，即可跨人协查、同步变更知会与接力协作；对方无法触碰你的终端与文件。"))}</p>
           <div class="pm-empty-acts">
-            <button type="button" class="btn primary sm" data-peer-jump-tab="card">${esc(tx("peer.emptyViewCard", "查看 Collie 名片"))}</button>
-            <button type="button" class="btn sm" data-peer-jump-tab="add">${esc(tx("peer.emptyAdd", "添加狗友"))}</button>
+            <button type="button" class="btn primary" data-peer-jump-tab="card">${esc(tx("peer.emptyViewCard", "查看 Collie 名片"))}</button>
+            <button type="button" class="pm-text-act" data-peer-jump-tab="add">${esc(tx("peer.emptyAdd", "添加狗友"))}</button>
           </div>
         </div>
         ${blocklistHTML}`;
@@ -20265,24 +20432,20 @@
           return `<article class="pm-req-card">
             <div class="pm-req-top">
               <div class="pm-peer-ident">
-                ${peerAvatarSpanHTML(p)}
                 <span class="pm-sdot attn" aria-hidden="true"></span>
-                <div class="pm-peer-name-col">
-                  ${pendingNameCellHTML(p, d)}
-                  ${pendingNoteCellHTML(p, d)}
-                  <div class="pm-peer-meta"><span>${esc(metaNote)}</span></div>
-                </div>
+                <div class="pm-line1">${pendingNameCellHTML(p, d)}${pendingNoteCellHTML(p, d)}</div>
+                <div class="pm-peer-meta"><span>${esc(metaNote)}</span></div>
               </div>
-              <button type="button" class="pm-pick" aria-expanded="false" data-peer-mode-target="approve" data-peer-id="${esc(p.id)}" ${busy ? "disabled" : ""}>
+              <button type="button" class="pm-pick" aria-haspopup="menu" aria-expanded="false" data-peer-mode-target="approve" data-peer-id="${esc(p.id)}" ${busy ? "disabled" : ""}>
                 <span class="pm-pick-txt">${esc(peerModeInfo(selMode).label)}</span>
                 <svg class="pm-pick-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
             </div>
             <div class="pm-req-acts">
               <button type="button" class="btn primary sm" data-peer-approve="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(busy ? tx("peer.processing", "处理中…") : tx("peer.approve", "通过"))}</button>
-              <button type="button" class="btn sm" data-peer-reject="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.reject", "拒绝"))}</button>
+              <button type="button" class="pm-text-act" data-peer-reject="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.reject", "拒绝"))}</button>
               <span class="spacer"></span>
-              <button type="button" class="btn ghost xs pm-danger" data-peer-reject-block="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.rejectBlock", "拒绝并拉黑"))}</button>
+              <button type="button" class="pm-text-act is-danger" data-peer-reject-block="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.rejectBlock", "拒绝并拉黑"))}</button>
             </div>
           </article>`;
         }).join("")}
@@ -20291,19 +20454,15 @@
     const rowsHTML = [...paired, ...outgoing].map((p) => {
       const busy = d.busyPeerId === p.id;
       if (p.status === "pending_outgoing") {
-        return `<div class="pm-friend-row">
+        return `<div class="pm-friend-row is-waiting">
           <div class="pm-friend-main is-single-act">
             <div class="pm-peer-ident">
-              ${peerAvatarSpanHTML(p)}
               <span class="pm-sdot wait" aria-hidden="true"></span>
-              <div class="pm-peer-name-col">
-                ${peerNameCellHTML(p, d)}
-                ${peerNoteCellHTML(p, d)}
-                <div class="pm-peer-meta"><span>${esc(tx("peer.outWaiting", "已发申请，等待对方通过"))}</span></div>
-              </div>
+              <div class="pm-line1">${peerNameCellHTML(p, d)}${peerNoteCellHTML(p, d)}</div>
+              <div class="pm-peer-meta"><span>${esc(tx("peer.outWaiting", "已发申请，等待对方通过"))}</span></div>
             </div>
             <div class="pm-friend-controls">
-              <button type="button" class="btn ghost xs" data-peer-cancel="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.withdraw", "撤回"))}</button>
+              <button type="button" class="pm-paused-tag" data-peer-cancel="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.withdraw", "撤回"))}</button>
             </div>
           </div>
         </div>`;
@@ -20314,7 +20473,7 @@
       const globalOff = data.enabled === false;
       const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && !globalOff && !p.pull_online;
       const outboxPending = Number(p.outbox_pending) || 0;
-      const dotCls = isRevoked ? "attn" : (p.status === "active" && (globalOff || isPullOffline)) ? "muted" : isPaused ? "attn" : "ok";
+      const dotCls = isRevoked ? "attn" : isPaused ? "paused" : (p.status === "active" && (globalOff || isPullOffline)) ? "muted" : "ok";
       const pendingSuffix = !isRevoked && outboxPending > 0
         ? ` · ${tx("peer.outboxPending", "暂存 {n} 条", { n: outboxPending })}`
         : "";
@@ -20335,44 +20494,36 @@
       return `<div class="pm-friend-row${isPaused || isRevoked ? " is-paused" : ""}">
         <div class="pm-friend-main">
           <div class="pm-peer-ident">
-            ${peerAvatarSpanHTML(p)}
             <span class="pm-sdot ${dotCls}" aria-hidden="true"></span>
-            <div class="pm-peer-name-col">
-              ${peerNameCellHTML(p, d)}
-              ${peerNoteCellHTML(p, d)}
-              <div class="pm-peer-meta tnum">
-                <span>${esc(statusText)}</span>
-                ${ping?.msg ? `<span class="${ping.busy ? "" : ping.ok ? "pm-ping-ok" : "pm-ping-err"}" role="status">· ${esc(ping.msg)}</span>` : ""}
-              </div>
+            <div class="pm-line1">${peerNameCellHTML(p, d)}${peerNoteCellHTML(p, d)}</div>
+            <div class="pm-peer-meta tnum">
+              <span>${esc(statusText)}</span>
+              ${ping?.msg ? `<span class="${ping.busy ? "pm-ping-busy" : ping.ok ? "pm-ping-ok" : "pm-ping-err"}" role="status">· ${esc(ping.msg)}</span>` : ""}
             </div>
           </div>
           <div class="pm-friend-controls">
-            ${isRevoked ? `<button type="button" class="btn sm pm-repair-btn" data-peer-copy-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" ${busy ? "disabled" : ""} title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">
+            ${isRevoked ? `<button type="button" class="pm-repair-btn" data-peer-copy-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" ${busy ? "disabled" : ""} title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">
               <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span>${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</span>
-            </button>` : `<button type="button" class="pm-pick is-quiet" aria-expanded="false" data-peer-mode-target="peer" data-peer-id="${esc(p.id)}" title="${esc(tx("peer.adjustModeTitle", "调整接待方式"))}" ${busy ? "disabled" : ""}>
-              <span class="pm-pick-txt pm-lbl-desktop">${esc(mInfo.short)}</span>
-              <span class="pm-pick-txt pm-lbl-mobile">${esc(mInfo.label)}</span>
+            </button>` : isPaused ? `<button type="button" class="pm-paused-tag" data-peer-pause="${esc(p.id)}" aria-checked="false" title="${esc(tx("peer.resumeRecvTitle", "点击恢复接收"))}" ${busy ? "disabled" : ""}>${esc(tx("peer.pausedTag", "已停用"))}</button>` : `<button type="button" class="pm-pick is-quiet" aria-haspopup="menu" aria-expanded="false" data-peer-mode-target="peer" data-peer-id="${esc(p.id)}" title="${esc(tx("peer.adjustModeTitle", "调整接待方式"))}" ${busy ? "disabled" : ""}>
+              <span class="pm-pick-txt">${esc(mInfo.short)}</span>
               <svg class="pm-pick-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>`}
-            <div class="pm-friend-ctrl-tail">
-              ${!isRevoked ? `<button type="button" class="switch" role="switch" aria-checked="${!isPaused ? "true" : "false"}" aria-label="${esc((isPaused ? tx("peer.resumeRecv", "恢复接收") : tx("peer.pauseRecv", "暂停接收")) + " " + p.name)}" data-peer-pause="${esc(p.id)}" title="${esc(isPaused ? tx("peer.resumeRecvTitle", "点击恢复接收") : tx("peer.pauseRecvTitle", "点击暂停接收"))}" ${busy ? "disabled" : ""}></button>` : ""}
-              <button type="button" class="icon-btn" aria-expanded="false" data-peer-more="${esc(p.id)}" aria-label="${esc(tx("peer.moreActsAria", "更多操作 {name}", { name: p.name }))}" title="${esc(tx("peer.moreActsTitle", "更多操作"))}" ${busy ? "disabled" : ""}>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>
-              </button>
-            </div>
+            <button type="button" class="pm-more-btn" aria-haspopup="menu" aria-expanded="false" data-peer-more="${esc(p.id)}" aria-label="${esc(tx("peer.moreActsAria", "更多操作 {name}", { name: p.name }))}" title="${esc(tx("peer.moreActsTitle", "更多操作"))}" ${busy ? "disabled" : ""}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.25" fill="currentColor" stroke="none"/></svg>
+            </button>
           </div>
         </div>
         ${showAddr ? `<div class="pm-addr-drawer">
           <span>${esc(addrSummary || "-")}</span>
-          <button type="button" class="btn ghost xs" data-peer-hide-addr="${esc(p.id)}">${esc(tx("common.collapse", "收起"))}</button>
+          <button type="button" class="pm-text-act" data-peer-hide-addr="${esc(p.id)}">${esc(tx("common.collapse", "收起"))}</button>
         </div>` : ""}
         ${confirming ? `<div class="pm-inline-confirm" role="alert">
           <span>${tx("peer.revokeConfirm", "断开与 <strong>{name}</strong> 的连接？", { name: esc(p.name) })}</span>
             <div class="pm-inline-confirm-btns">
-              <button type="button" class="btn ghost xs" data-peer-cancel-revoke>${esc(tx("common.cancel", "取消"))}</button>
-              <button type="button" class="btn pm-danger xs" data-peer-do-revoke="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.revokeOnly", "仅移除"))}</button>
-              <button type="button" class="btn pm-danger xs" data-peer-do-block="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.revokeAndBlock", "移除并拉黑"))}</button>
+              <button type="button" class="pm-text-act" data-peer-cancel-revoke>${esc(tx("common.cancel", "取消"))}</button>
+              <button type="button" class="pm-text-act is-danger" data-peer-do-revoke="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.revokeOnly", "仅移除"))}</button>
+              <button type="button" class="pm-text-act is-danger" data-peer-do-block="${esc(p.id)}" ${busy ? "disabled" : ""}>${esc(tx("peer.revokeAndBlock", "移除并拉黑"))}</button>
             </div>
         </div>` : ""}
       </div>`;
@@ -20826,8 +20977,17 @@
     const d = intModalDraft;
     if (!d || intModalKind !== "peers") return;
     if (next !== "friends" && next !== "card" && next !== "add") return;
-    hidePeerPopovers();
+    const prev = d.tab;
+    const prevIdx = PEER_TAB_ORDER.indexOf(prev);
+    const nextIdx = PEER_TAB_ORDER.indexOf(next);
+    const dir = nextIdx >= prevIdx ? 1 : -1;
+    const didChange = prev !== next;
+    hidePeerPopovers({ instant: true });
     stopPeerCameraScan();
+    if (peerPanelAnim) {
+      try { peerPanelAnim.cancel(); } catch {}
+      peerPanelAnim = null;
+    }
     d.tab = next;
     // Leaving the friends list abandons any in-flight inline rename editor.
     clearTimeout(d.renameBlurTimer);
@@ -20856,6 +21016,23 @@
     if (next === "friends") patchPeerHeaderAndList();
     else if (next === "card") { patchPeerQRCard(); ensurePeerInvite(false); }
     else if (next === "add") patchPeerScanPanel();
+    syncPeerTabInk({ animate: didChange });
+
+    const activePanel = $(`#peer-panel-${next}`);
+    if (didChange && activePanel && !prefersPeerReducedMotion() && typeof activePanel.animate === "function") {
+      peerPanelAnim = activePanel.animate(
+        [
+          { opacity: 0, transform: `translate3d(${dir * 4}px, 0, 0)` },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        {
+          duration: 155,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        }
+      );
+      peerPanelAnim.onfinish = () => { peerPanelAnim = null; };
+      peerPanelAnim.oncancel = () => { peerPanelAnim = null; };
+    }
   }
 
   function renderPeerModal() {
@@ -20879,21 +21056,32 @@
       const tabsEl = $("#int-modal-tabs");
       if (tabsEl) {
         tabsEl.hidden = false;
+        tabsEl.classList?.remove("has-ink", "is-ink-anim");
         tabsEl.setAttribute("role", "tablist");
         tabsEl.setAttribute("focusgroup", "tablist nomemory");
         tabsEl.setAttribute("aria-label", tx("peer.tabsAria", "Collie 的好狗友视图"));
         tabsEl.innerHTML = `
-          <button type="button" role="tab" id="peer-tab-friends" data-peer-tab="friends" aria-selected="${d.tab === "friends"}" ${d.tab === "friends" ? "focusgroupstart" : ""}>
+          <button type="button" role="tab" id="peer-tab-friends" data-peer-tab="friends" aria-controls="peer-panel-friends" aria-selected="${d.tab === "friends"}" ${d.tab === "friends" ? "focusgroupstart" : ""}>
             <span>${esc(tx("peer.tabFriends", "狗友"))}</span>
             <span class="pm-tab-count" id="peer-tab-friends-cnt" ${peers.length === 0 || pendingInCnt > 0 ? "hidden" : ""}>${peers.length}</span>
             <span class="pm-tab-pending-pill" id="peer-tab-pending-badge" title="${esc(tx("peer.tabPendingTitle", "待审批申请"))}" ${pendingInCnt ? "" : "hidden"}>${pendingInCnt || ""}</span>
           </button>
-          <button type="button" role="tab" id="peer-tab-card" data-peer-tab="card" aria-selected="${d.tab === "card"}" ${d.tab === "card" ? "focusgroupstart" : ""}>
+          <button type="button" role="tab" id="peer-tab-card" data-peer-tab="card" aria-controls="peer-panel-card" aria-selected="${d.tab === "card"}" ${d.tab === "card" ? "focusgroupstart" : ""}>
             <span>${esc(tx("peer.tabCard", "Collie 名片"))}</span>
           </button>
-          <button type="button" role="tab" id="peer-tab-add" data-peer-tab="add" aria-selected="${d.tab === "add"}" ${d.tab === "add" ? "focusgroupstart" : ""}>
+          <button type="button" role="tab" id="peer-tab-add" data-peer-tab="add" aria-controls="peer-panel-add" aria-selected="${d.tab === "add"}" ${d.tab === "add" ? "focusgroupstart" : ""}>
             <span>${esc(tx("peer.tabAdd", "添加狗友"))}</span>
-          </button>`;
+          </button>
+          <span class="pm-tab-ink" id="peer-tab-ink" aria-hidden="true"></span>`;
+        if (peerTabResizeObserver) {
+          try { peerTabResizeObserver.disconnect(); } catch {}
+          peerTabResizeObserver = null;
+        }
+        if (typeof ResizeObserver === "function") {
+          peerTabResizeObserver = new ResizeObserver(() => syncPeerTabInk({ animate: false }));
+          try { peerTabResizeObserver.observe(tabsEl); } catch {}
+        }
+        try { document.fonts?.ready?.then(() => syncPeerTabInk({ animate: false })).catch(() => {}); } catch {}
       }
 
       $("#int-modal-body").innerHTML = `
@@ -20901,20 +21089,10 @@
           <div class="pm-panel-pad" id="peer-list-slot"></div>
         </div>
         <div class="pm-panel" id="peer-panel-card" role="tabpanel" aria-labelledby="peer-tab-card" ${d.tab === "card" ? "" : "hidden"}>
-          <div class="pm-panel-pad">
+          <div class="pm-panel-pad is-card">
             <section class="pm-card-hero" aria-label="${esc(tx("peer.cardHeroAria", "Collie 名片"))}">
               <div class="pm-qr-plate" id="peer-qr-plate" aria-label="${esc(tx("peer.qrPlateAria", "Collie 名片二维码"))}"></div>
               <div class="pm-card-info">
-                <div class="pm-card-id">
-                  <span class="pm-card-av" id="peer-card-av" role="img" aria-label="${esc(tx("peer.cardAvatarAria", "我的 Collie 头像"))}"></span>
-                  <button type="button" class="pm-card-customize" data-peer-goto-prefs>
-                    <span class="pm-card-customize-txt">
-                      <span class="pm-card-customize-title">${esc(tx("peer.cardCustomize", "个性化昵称与头像"))}</span>
-                      <span class="pm-card-customize-sub">${esc(tx("peer.cardCustomizeSub", "在偏好设置里修改，名片与聊天同步生效"))}</span>
-                    </span>
-                    <svg class="pm-card-customize-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
-                  </button>
-                </div>
                 <div class="pm-inline-name-row">
                   <button type="button" class="pm-inline-name-btn" id="peer-name-display-btn" title="${esc(tx("peer.editNameTitle", "点击修改名片昵称"))}">
                     <span class="pm-inline-name-text" id="peer-hub-name-text">${esc(data.hub_name || tx("peer.myCollie", "我的 Collie"))}</span>
@@ -20950,6 +21128,10 @@
                     <svg id="peer-copy-invite-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                     <span id="peer-copy-invite-lbl">${esc(tx("peer.copyInviteBtn", "复制邀请链接"))}</span>
                   </button>
+                  <button type="button" class="pm-link-quiet" data-peer-goto-prefs>
+                    <span>${esc(tx("peer.prefsLink", "个性设置"))}</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                  </button>
                 </div>
               </div>
             </section>
@@ -20959,7 +21141,7 @@
                 <div class="pm-setting-label">${esc(tx("peer.defaultModeLabel", "新狗友默认接待"))}</div>
                 <div class="pm-setting-sub">${esc(tx("peer.defaultModeSub", "狗友来信时的默认处理方式"))}</div>
               </div>
-              <button type="button" class="pm-pick" id="peer-default-mode-btn" aria-expanded="false" data-peer-mode-target="default">
+              <button type="button" class="pm-pick" id="peer-default-mode-btn" aria-haspopup="menu" aria-expanded="false" data-peer-mode-target="default">
                 <span class="pm-pick-txt" id="peer-default-mode-label">${esc(peerModeInfo(d.genMode).label)}</span>
                 <svg class="pm-pick-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
@@ -20972,14 +21154,14 @@
                   <span class="pm-adv-k">${esc(tx("peer.advAddrs", "直连地址"))}</span>
                   <div class="pm-adv-v">
                     <span class="pm-adv-code" id="peer-adv-addrs">-</span>
-                    <button type="button" class="btn ghost xs" id="peer-adv-copy-addrs">${esc(tx("common.copy", "复制"))}</button>
+                    <button type="button" class="pm-text-act" id="peer-adv-copy-addrs">${esc(tx("common.copy", "复制"))}</button>
                   </div>
                 </div>
                 <div class="pm-adv-row">
                   <span class="pm-adv-k">${esc(tx("peer.advCode", "邀请码"))}</span>
                   <div class="pm-adv-v">
                     <span class="pm-adv-code" id="peer-adv-code">-</span>
-                    <button type="button" class="btn ghost xs" id="peer-adv-copy-code">${esc(tx("common.copy", "复制"))}</button>
+                    <button type="button" class="pm-text-act" id="peer-adv-copy-code">${esc(tx("common.copy", "复制"))}</button>
                   </div>
                 </div>
                 <div class="pm-adv-row">
@@ -20991,14 +21173,14 @@
                 <div class="pm-adv-row">
                   <span class="pm-adv-k">${esc(tx("peer.advSecret", "名片密钥"))}</span>
                   <div class="pm-adv-v">
-                    <button type="button" class="btn xs" id="peer-reset-ask">${esc(tx("peer.resetBtn", "重置名片"))}</button>
+                    <button type="button" class="pm-text-act" id="peer-reset-ask">${esc(tx("peer.resetBtn", "重置名片"))}</button>
                   </div>
                 </div>
                 <div class="pm-reset-confirm" id="peer-reset-confirm" hidden>
                   <span>${esc(tx("peer.resetWarn", "旧二维码与链接将立即失效，不影响已配对狗友。"))}</span>
                   <div class="pm-inline-confirm-btns">
-                    <button type="button" class="btn ghost xs" id="peer-reset-cancel">${esc(tx("common.cancel", "取消"))}</button>
-                    <button type="button" class="btn pm-danger xs" id="peer-reset-do">${esc(tx("peer.resetConfirmBtn", "确认重置"))}</button>
+                    <button type="button" class="pm-text-act" id="peer-reset-cancel">${esc(tx("common.cancel", "取消"))}</button>
+                    <button type="button" class="pm-text-act is-danger" id="peer-reset-do">${esc(tx("peer.resetConfirmBtn", "确认重置"))}</button>
                   </div>
                 </div>
               </div>
@@ -21006,7 +21188,7 @@
           </div>
         </div>
         <div class="pm-panel" id="peer-panel-add" role="tabpanel" aria-labelledby="peer-tab-add" ${d.tab === "add" ? "" : "hidden"}>
-          <div class="pm-panel-pad">
+          <div class="pm-panel-pad is-add">
             <div class="pm-add-block">
               <div id="peer-add-input-wrap">
                 <div class="pm-field-head">
@@ -21029,7 +21211,6 @@
                 <div class="pm-paste-box">
                   <textarea id="peer-paste-input" class="pm-paste-area" rows="2" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${esc(tx("peer.addPlaceholder", "粘贴狗友分享的邀请链接、整段文案或邀请码"))}">${esc(d.pasteRaw)}</textarea>
                   <button type="button" class="pm-paste-btn" id="peer-paste-btn" title="${esc(tx("peer.pasteTitle", "从剪贴板粘贴邀请码"))}">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg>
                     <span>${esc(tx("peer.pasteBtn", "粘贴"))}</span>
                   </button>
                 </div>
@@ -21051,7 +21232,7 @@
                     <div class="pm-setting-label">${esc(tx("peer.theirModeLabel", "对它的接待方式"))}</div>
                     <div class="pm-setting-sub">${esc(tx("peer.theirModeSub", "配对通过后生效，随时可调整"))}</div>
                   </div>
-                  <button type="button" class="pm-pick" id="peer-add-mode-btn" aria-expanded="false" data-peer-mode-target="add">
+                  <button type="button" class="pm-pick" id="peer-add-mode-btn" aria-haspopup="menu" aria-expanded="false" data-peer-mode-target="add">
                     <span class="pm-pick-txt" id="peer-add-mode-label">${esc(peerModeInfo(d.pairMode).label)}</span>
                     <svg class="pm-pick-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
                   </button>
@@ -21076,6 +21257,7 @@
     patchPeerCardAvatar();
     patchPeerScanPanel();
     patchPeerNameGuidance();
+    syncPeerTabInk({ animate: false });
   }
 
   // patchPeerNameGuidance shows the lightweight first-run name hint whenever
@@ -21667,27 +21849,10 @@
     });
 
     slot.querySelectorAll("[data-peer-pause]").forEach((sw) => {
-      sw.addEventListener("click", async () => {
+      sw.addEventListener("click", () => {
         const pid = sw.dataset.peerPause;
         const curActive = sw.getAttribute("aria-checked") === "true";
-        const nextStatus = curActive ? "paused" : "active";
-        d.busyPeerId = pid;
-        patchPeerHeaderAndList();
-        try {
-          await api(`/api/super/peers/${encodeURIComponent(pid)}`, { method: "PATCH", body: { status: nextStatus } });
-          const pr = await api("/api/super/peers");
-          peersPayload = pr;
-          if (intModalDraft !== d) return;
-          d.data = pr;
-          d._dataSig = peerDataSig(pr);
-          d.busyPeerId = "";
-          patchPeerHeaderAndList();
-          toast(nextStatus === "paused" ? tx("peer.pausedPeerToast", "已暂停接收该狗友来信") : tx("peer.resumedPeerToast", "已恢复接收该狗友来信"));
-          if (view === "auto" && autoTab === "integrations") loadAuto();
-        } catch (err) {
-          if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
-          toast(err.message, "attn");
-        }
+        togglePeerPause(pid, curActive);
       });
     });
 
