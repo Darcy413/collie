@@ -7661,12 +7661,12 @@
       // 4) Unescape backslash-escaped Markdown punctuation as literal characters.
       s = s.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_m, ch) => hold(ch));
 
-      // 5) Strip light inline HTML (<br>, <details>, <summary>, <strong>, etc.)
+      // 5) Strip light inline HTML (<br>, <details>, <summary>, <strong>, <mark>, <kbd>, etc.)
       //    without disturbing <placeholders> or comparisons like a < b.
       s = s.replace(/<br\s*\/?>/gi, "\n");
-      s = s.replace(/<\/?(?:details|summary|strong|em|b|i|code|del|s)(?:\s[^>]*)?>/gi, "");
+      s = s.replace(/<\/?(?:details|summary|strong|em|b|i|code|del|s|mark|kbd)(?:\s[^>]*)?>/gi, "");
 
-      // 6) Strip bold / italic / strikethrough markers cleanly.
+      // 6) Strip bold / italic / strikethrough / highlight markers cleanly.
       for (let pass = 0; pass < 3; pass++) {
         const prev = s;
         s = s.replace(/\*\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*\*/g, "$1");
@@ -7674,6 +7674,7 @@
         s = s.replace(/\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/g, "$1");
         s = s.replace(/(^|[^\w])__([^\s_](?:[^_\n]*?[^\s_])?)__(?=$|[^\w])/g, "$1$2");
         s = s.replace(/~~([^\s~](?:[^~\n]*?[^\s~])?)~~/g, "$1");
+        s = s.replace(/(?<![A-Za-z0-9_=])==(?![=\s])([^\n]*?(?<![=\s]))==(?![A-Za-z0-9_=])/g, "$1");
         if (s === prev) break;
       }
       // Remove stray unclosed ** adjacent to whitespace/punctuation/CJK while keeping 2**10 intact.
@@ -7705,22 +7706,230 @@
     const isTableSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
     const parseTableRow = (line) => {
       const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-      return trimmed.split(/(?<!\\)\|/).map((c) => cleanInline(c.replace(/\\\|/g, "|")).trim());
+      return trimmed
+        .split(/(?<!\\)\|/)
+        .map((c) => cleanInline(c.replace(/\\\|/g, "|")).replace(/[ \t]*\n[ \t]*/g, "\n").trim());
+    };
+    const textWidth = (str) => {
+      let w = 0;
+      for (const ch of String(str || "")) {
+        const cp = ch.codePointAt(0);
+        w += (cp >= 0x1100 && (
+          cp <= 0x115f || cp === 0x2329 || cp === 0x232a ||
+          (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+          (cp >= 0xac00 && cp <= 0xd7a3) ||
+          (cp >= 0xf900 && cp <= 0xfaff) ||
+          (cp >= 0xfe10 && cp <= 0xfe6f) ||
+          (cp >= 0xff00 && cp <= 0xff60) ||
+          (cp >= 0xffe0 && cp <= 0xffe6) ||
+          (cp >= 0x20000 && cp <= 0x3fffd)
+        )) ? 2 : 1;
+      }
+      return w;
+    };
+    const indentRest = (val, pad) => String(val || "").replace(/\n/g, `\n${pad}`);
+    const hasSentencePunct = (str) => {
+      const noUrl = String(str || "").replace(/https?:\/\/\S+/g, "");
+      return /[。！？；，]/.test(noUrl) ||
+        /(?:,|;|[!?])(?:\s|$)/.test(noUrl) ||
+        /(?<![0-9.])\.(?:\s+|$)/.test(noUrl);
+    };
+    const isContrastHeaderPair = (a, b) => {
+      const x = String(a || "").trim();
+      const y = String(b || "").trim();
+      if (!x || !y) return false;
+      const leftRe = /^(?:改动?前|优化前|修改前|现状|原方案|旧方案|旧版|之前|优点|优势|正面|before|old|pros)(?:[\s（(].*)?$/i;
+      const rightRe = /^(?:改动?后|优化后|修改后|目标|新方案|新版|之后|缺点|劣势|不足|风险|反面|after|new|cons)(?:[\s（(].*)?$/i;
+      return leftRe.test(x) && rightRe.test(y);
+    };
+    const cleanLabelKey = (s) => String(s || "").replace(/[:：]+$/, "").trim();
+    const formatMetricsFence = (bodyLines) => {
+      const formatted = [];
+      for (const rawLine of bodyLines) {
+        const t = String(rawLine || "").trim().replace(/^[-*•]\s+/, "");
+        if (!t) continue;
+        if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(t)) continue;
+        let label = "", value = "", delta = "";
+        if (t.includes("|")) {
+          const parts = t.replace(/^\|/, "").replace(/\|$/, "")
+            .split(/(?<!\\)\|/)
+            .map((s) => cleanInline(s.replace(/\\\|/g, "|")).replace(/[ \t]*\n[ \t]*/g, " ").trim());
+          if (parts.length < 2) continue;
+          label = cleanLabelKey(parts[0]);
+          value = parts[1];
+          delta = parts.slice(2).filter(Boolean).join(" · ");
+        } else {
+          const cm = t.match(/^([^:：]+?)\s*[:：]\s*(.+)$/);
+          if (!cm) continue;
+          label = cleanLabelKey(cleanInline(cm[1]).replace(/[ \t]*\n[ \t]*/g, " "));
+          value = cleanInline(cm[2]).replace(/[ \t]*\n[ \t]*/g, " ").trim();
+        }
+        if (!label || !value) continue;
+        formatted.push(delta ? `• ${label}：${value}（${delta}）` : `• ${label}：${value}`);
+      }
+      return formatted.length ? formatted : null;
+    };
+    const formatStepsFence = (bodyLines) => {
+      const formatted = [];
+      for (const rawLine of bodyLines) {
+        const t = String(rawLine || "").trim();
+        if (!t) continue;
+        const sm = t.match(/^(?:(?:[-*•]|\d+[.)])\s+)?\[([xX~*! ])\]\s+(.+)$/);
+        if (!sm) continue;
+        const sig = sm[1];
+        const mark = (sig === "x" || sig === "X") ? "✓" : sig === "!" ? "!" : "•";
+        const parts = sm[2].trim()
+          .split(/(?<!\\)\|/)
+          .map((s) => cleanInline(s.replace(/\\\|/g, "|")).replace(/[ \t]*\n[ \t]*/g, " ").trim());
+        const title = parts[0] || "";
+        const note = parts.slice(1).filter(Boolean).join(" · ");
+        if (!title) continue;
+        formatted.push(note ? `${mark} ${cleanLabelKey(title) || title}：${note}` : `${mark} ${title}`);
+      }
+      return formatted.length ? formatted : null;
+    };
+    const formatTableBlock = (headerCells, bodyRows) => {
+      let colCount = headerCells.length;
+      for (const row of bodyRows) {
+        if (row.length > colCount) colCount = row.length;
+      }
+      while (colCount > 0 && !headerCells[colCount - 1] && bodyRows.every((r) => !r[colCount - 1])) {
+        colCount--;
+      }
+      const headers = headerCells.slice(0, colCount).map(cleanLabelKey);
+      const rows = bodyRows.filter((r) => r.slice(0, colCount).some(Boolean));
+      const res = [];
+      if (!rows.length) {
+        const nonEmptyHead = headers.filter(Boolean);
+        if (nonEmptyHead.length) res.push(nonEmptyHead.join(" · "));
+        return res;
+      }
+      if (colCount <= 1) {
+        for (const r of rows) {
+          const val = r[0] || "";
+          if (val) res.push(`• ${indentRest(val, "  ")}`);
+        }
+        return res;
+      }
+      if (colCount === 2) {
+        const h0 = headers[0] || "";
+        const h1 = headers[1] || "";
+        const hasTwoHeaders = Boolean(h0 && h1);
+        const useLabeledTwoCol = hasTwoHeaders && (
+          isContrastHeaderPair(h0, h1) ||
+          rows.some((r) => {
+            const c0 = r[0] || "";
+            const c1 = r[1] || "";
+            const w0 = textWidth(c0);
+            const w1 = textWidth(c1);
+            return c0.includes("\n") || c1.includes("\n") ||
+              hasSentencePunct(c0) || hasSentencePunct(c1) ||
+              /(?:：|:\s)/.test(cleanLabelKey(c0).replace(/https?:\/\/\S+/g, "")) ||
+              w0 > 20 || w1 > 28 || (w0 + w1) > 38;
+          })
+        );
+        for (const r of rows) {
+          const c0 = r[0] || "";
+          const c1 = r[1] || "";
+          if (useLabeledTwoCol) {
+            if (c0 && c1) {
+              res.push(`• ${h0}：${indentRest(c0, "  ")}`);
+              res.push(`  ${h1}：${indentRest(c1, "    ")}`);
+            } else if (c0) {
+              res.push(`• ${h0}：${indentRest(c0, "  ")}`);
+            } else if (c1) {
+              res.push(`• ${h1}：${indentRest(c1, "  ")}`);
+            }
+          } else {
+            const c0Meaningful = Boolean(c0) && !/^[-—–]+$/.test(c0);
+            if (c0Meaningful && c1) {
+              if (c0.includes("\n") || c1.includes("\n")) {
+                res.push(`• ${indentRest(c0, "  ")}`);
+                res.push(`  ${h1 ? `${h1}：` : ""}${indentRest(c1, h1 ? "    " : "  ")}`);
+              } else {
+                res.push(`• ${cleanLabelKey(c0) || c0}：${c1}`);
+              }
+            } else if (c0Meaningful) {
+              res.push(`• ${indentRest(c0, "  ")}`);
+            } else if (c1) {
+              res.push(h1 ? `• ${h1}：${indentRest(c1, "  ")}` : `• ${indentRest(c1, "  ")}`);
+            }
+          }
+        }
+        return res;
+      }
+      // 3+ column tables: primary first column with labeled remaining non-empty columns.
+      for (const r of rows) {
+        const primary = r[0] || "";
+        const details = [];
+        for (let k = 1; k < colCount; k++) {
+          const val = r[k] || "";
+          if (!val) continue;
+          const hdr = headers[k] || "";
+          details.push({ hdr, val });
+        }
+        if (!details.length) {
+          if (primary) res.push(`• ${indentRest(primary, "  ")}`);
+          continue;
+        }
+        const detailPairs = details.map((d) => (d.hdr ? `${d.hdr}：${d.val}` : d.val));
+        const inlineLine = primary
+          ? `• ${primary}（${detailPairs.join("；")}）`
+          : `• ${detailPairs.join("；")}`;
+        const isLongRow =
+          primary.includes("\n") ||
+          hasSentencePunct(primary) ||
+          details.some((d) => d.val.includes("\n") || hasSentencePunct(d.val) || textWidth(d.val) > 24) ||
+          textWidth(inlineLine) > 58;
+        if (!isLongRow) {
+          res.push(inlineLine);
+        } else if (primary) {
+          res.push(`• ${indentRest(primary, "  ")}`);
+          for (const d of details) {
+            res.push(d.hdr ? `  ${d.hdr}：${indentRest(d.val, "    ")}` : `  ${indentRest(d.val, "  ")}`);
+          }
+        } else {
+          for (let di = 0; di < details.length; di++) {
+            const d = details[di];
+            const prefix = di === 0 ? "• " : "  ";
+            const contPad = d.hdr ? (di === 0 ? "  " : "    ") : "  ";
+            res.push(d.hdr ? `${prefix}${d.hdr}：${indentRest(d.val, contPad)}` : `${prefix}${indentRest(d.val, contPad)}`);
+          }
+        }
+      }
+      return res;
     };
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
-      // Fenced code blocks (``` or ~~~): strip fence lines, preserve inner lines verbatim.
-      const fm = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-      if (fm && !(fm[1][0] === "`" && fm[2].includes("`"))) {
-        const fenceCh = fm[1][0];
-        const fenceLen = fm[1].length;
+      // Fenced code blocks (backticks or tildes): format metrics/steps cleanly; preserve normal code verbatim.
+      const fm = line.match(/^( {0,3})(\x60{3,}|~{3,})(.*)$/);
+      if (fm && !(fm[2][0] === "\x60" && fm[3].includes("\x60"))) {
+        const fenceIndent = fm[1].length;
+        const fenceCh = fm[2][0];
+        const fenceLen = fm[2].length;
+        const fenceTag = String(fm[3] || "").trim().split(/[\s:{}]/)[0].toLowerCase().replace(/^language-/, "");
         const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
+        const bodyLines = [];
         let j = i + 1;
         while (j < lines.length && !closeRe.test(lines[j])) {
-          out.push(lines[j].replace(/[ \t]+$/, ""));
+          let cl = lines[j];
+          if (fenceIndent > 0) {
+            let strip = 0;
+            while (strip < fenceIndent && strip < cl.length && cl[strip] === " ") strip++;
+            cl = cl.slice(strip);
+          }
+          bodyLines.push(cl);
           j++;
+        }
+        let special = null;
+        if (fenceTag === "metrics") special = formatMetricsFence(bodyLines);
+        else if (fenceTag === "steps") special = formatStepsFence(bodyLines);
+        if (special) {
+          for (const fl of special) out.push(fl);
+        } else {
+          for (const bl of bodyLines) out.push(bl.replace(/[ \t]+$/, ""));
         }
         i = j;
         continue;
@@ -7735,15 +7944,16 @@
       // Markdown tables (header + separator + body rows).
       if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const headerCells = parseTableRow(line);
-        if (headerCells.some(Boolean)) out.push(headerCells.join(" | "));
+        const bodyRows = [];
         i += 2;
         while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
           if (!isTableSep(lines[i])) {
             const rowCells = parseTableRow(lines[i]);
-            if (rowCells.some(Boolean)) out.push(rowCells.join(" | "));
+            if (rowCells.some(Boolean)) bodyRows.push(rowCells);
           }
           i++;
         }
+        for (const tl of formatTableBlock(headerCells, bodyRows)) out.push(tl);
         i--;
         continue;
       }
