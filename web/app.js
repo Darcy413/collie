@@ -4891,7 +4891,7 @@
       autoSubEl.classList.remove("follow");
     }
     const autoRightEl = autoSubEl?.closest?.(".nav-auto-right") || $(".nav-auto-right");
-    if (autoRightEl) autoRightEl.hidden = !hasAutoSub && intErr === 0;
+    if (autoRightEl) autoRightEl.hidden = !hasAutoSub;
     const autoTip = autoSub.title || tx("side.autoTitle", "自动化 · 接入与定时");
     for (const el of [$("#nav-auto"), $("#rail-auto")]) {
       if (el && el.title !== autoTip) el.title = autoTip;
@@ -4899,12 +4899,12 @@
     const dotCls = "dot " + collieDot(r.status);
     if ($("#nav-collie-dot").className !== dotCls) $("#nav-collie-dot").className = dotCls;
     syncNavPendingBadge(allEntries, blocked.length);
+    // Keep #nav-int-err hidden: error count lives once in #nav-auto-sub to avoid duplicate digits (#t23443).
     const nie = $("#nav-int-err");
     if (nie) {
-      nie.hidden = intErr === 0;
-      setText(nie, intErr || "");
-      const errTitle = intErr ? tx("side.autoErrShort", "{err} 个外部接入异常", { err: intErr }) : "";
-      if (nie.title !== errTitle) nie.title = errTitle;
+      nie.hidden = true;
+      setText(nie, "");
+      if (nie.title) nie.title = "";
     }
     const hasAutoDot = intErr > 0 || (sup.queued || 0) > 0;
     const navAutoDot = $("#nav-auto-dot");
@@ -4927,6 +4927,8 @@
       navQueue.hidden = true;
       setText(navQueue, "");
     }
+    const navAutoPills = nie?.closest?.(".nav-auto-pills") || navQueue?.closest?.(".nav-auto-pills") || $(".nav-auto-pills");
+    if (navAutoPills) navAutoPills.hidden = true;
     const tabInboxCnt = $("#auto-tab-inbox-cnt");
     if (tabInboxCnt) {
       const q = Number(sup.queued) || 0;
