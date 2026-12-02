@@ -34370,7 +34370,7 @@
     node.addEventListener?.("animationend", done);
     node._earlierEnterTimer = setTimeout(done, 240);
   }
-  function patchTlRailInPlace(curInner, nextInner) {
+  function patchTlRailInPlace(curInner, nextInner, dirtyNodes = null) {
     if (!curInner || !nextInner) return false;
     if (nextInner.dataset?.lazyTurn) {
       curInner.dataset.lazyTurn = nextInner.dataset.lazyTurn;
@@ -34379,7 +34379,10 @@
     }
     if (curInner.dataset?.lazyTurn) delete curInner.dataset.lazyTurn;
     if (!curInner.children || !nextInner.children || typeof curInner.insertBefore !== "function") {
-      if (curInner.innerHTML !== nextInner.innerHTML) curInner.innerHTML = nextInner.innerHTML;
+      if (curInner.innerHTML !== nextInner.innerHTML) {
+        curInner.innerHTML = nextInner.innerHTML;
+        dirtyNodes?.push(curInner);
+      }
       return true;
     }
     const keyOf = (n) => n?.dataset?.stepId || n?.dataset?.groupId || "";
@@ -34412,15 +34415,20 @@
             if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) curSum.innerHTML = nextSum.innerHTML;
             const curBody = curDet.querySelector?.(".tl-detail");
             const nextBody = nextDet.querySelector?.(".tl-detail");
-            if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
+            if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) {
+              curBody.innerHTML = nextBody.innerHTML;
+              dirtyNodes?.push(curBody);
+            }
             if (curOpen) curDet.open = true;
           } else if (curEl.innerHTML !== nextEl.innerHTML) {
             curEl.innerHTML = nextEl.innerHTML;
+            dirtyNodes?.push(curEl);
           }
         }
       } else {
         curInner.insertBefore(nextEl, cursor || null);
         keepSet.add(nextEl);
+        dirtyNodes?.push(nextEl);
       }
     }
     for (const ch of Array.from(curInner.children)) {
@@ -34428,7 +34436,7 @@
     }
     return true;
   }
-  function patchCapsuleInPlace(curCap, nextCap, animateNew) {
+  function patchCapsuleInPlace(curCap, nextCap, animateNew, dirtyNodes = null) {
     if (!curCap || !nextCap || typeof curCap.querySelector !== "function") return false;
     if (curCap.dataset && nextCap.dataset) {
       if (nextCap.dataset.capsule !== undefined) curCap.dataset.capsule = nextCap.dataset.capsule;
@@ -34550,12 +34558,93 @@
       const nextLazy = nextRail.getAttribute?.("data-lazy-turn");
       if (nextLazy) curRail.setAttribute?.("data-lazy-turn", nextLazy);
       else curRail.removeAttribute?.("data-lazy-turn");
-      patchTlRailInPlace(curRail, nextRail);
+      patchTlRailInPlace(curRail, nextRail, dirtyNodes);
     }
     return true;
   }
-  function patchTurnInPlace(curTurn, nextTurn, animateNew, el = null) {
+  function stampAssistantRawBlocks(node) {
+    if (!node || !node.classList?.contains?.("assistant")) return;
+    if (typeof node.innerHTML === "string") node._rawInnerHtml = node.innerHTML;
+    if (!node.children) return;
+    for (const ch of Array.from(node.children)) {
+      if (typeof ch.outerHTML === "string" && ch.outerHTML !== "") {
+        ch._rawOuterHtml = ch.outerHTML;
+      }
+    }
+  }
+  function patchAssistantContentInPlace(curEl, nextEl, dirtyNodes = null) {
+    if (!curEl || !nextEl) return false;
+    const nextRaw = nextEl.innerHTML;
+    if (curEl._rawInnerHtml !== undefined && curEl._rawInnerHtml === nextRaw) {
+      return true;
+    }
+    const curKids = curEl.children ? Array.from(curEl.children) : null;
+    const nextKids = nextEl.children ? Array.from(nextEl.children) : null;
+    const hasOnlyElemChildren = (node, kids) => {
+      if (!kids) return false;
+      if (!node.childNodes) return true;
+      for (const n of node.childNodes) {
+        if (n.nodeType !== 1) return false;
+      }
+      return true;
+    };
+    const canBlockPatch = !!(
+      curKids && nextKids &&
+      curKids.length > 0 && nextKids.length > 0 &&
+      typeof curEl.appendChild === "function" &&
+      hasOnlyElemChildren(curEl, curKids) &&
+      hasOnlyElemChildren(nextEl, nextKids) &&
+      curKids.every((c) => typeof c.outerHTML === "string" && (c._rawOuterHtml !== undefined || c.outerHTML !== "")) &&
+      nextKids.every((c) => typeof c.outerHTML === "string" && c.outerHTML !== "")
+    );
+    if (!canBlockPatch) {
+      if (curEl.innerHTML !== nextRaw) {
+        curEl.innerHTML = nextRaw;
+        curEl._rawInnerHtml = nextRaw;
+        if (curEl.children) {
+          for (const ch of Array.from(curEl.children)) {
+            if (typeof ch.outerHTML === "string" && ch.outerHTML !== "") ch._rawOuterHtml = ch.outerHTML;
+          }
+        }
+        dirtyNodes?.push(curEl);
+      }
+      return true;
+    }
+    // Preserve completed leading blocks (paragraphs, code blocks, tables, KaTeX,
+    // Mermaid cards, images) untouched so high-frequency streaming only mutates
+    // and hydrates the trailing growing block(s).
+    let prefix = 0;
+    const minLen = Math.min(curKids.length, nextKids.length);
+    while (prefix < minLen) {
+      const curRaw = curKids[prefix]._rawOuterHtml !== undefined
+        ? curKids[prefix]._rawOuterHtml
+        : curKids[prefix].outerHTML;
+      const nextBlockRaw = nextKids[prefix].outerHTML;
+      if (curRaw !== nextBlockRaw) break;
+      if (curKids[prefix]._rawOuterHtml === undefined) {
+        curKids[prefix]._rawOuterHtml = nextBlockRaw;
+      }
+      prefix++;
+    }
+    if (prefix === curKids.length && prefix === nextKids.length) {
+      curEl._rawInnerHtml = nextRaw;
+      return true;
+    }
+    for (let i = curKids.length - 1; i >= prefix; i--) {
+      curKids[i].remove?.();
+    }
+    for (let i = prefix; i < nextKids.length; i++) {
+      const nb = nextKids[i];
+      nb._rawOuterHtml = nb.outerHTML;
+      curEl.appendChild(nb);
+      dirtyNodes?.push(nb);
+    }
+    curEl._rawInnerHtml = nextRaw;
+    return true;
+  }
+  function patchTurnInPlace(curTurn, nextTurn, animateNew, el = null, patchDirty = null) {
     if (!curTurn || !nextTurn || !curTurn.children || !nextTurn.children || typeof curTurn.insertBefore !== "function") return false;
+    const dirtyNodes = patchDirty?.nodes || null;
     curTurn.dataset.turnStatus = nextTurn.dataset.turnStatus || "";
     const curByKey = new Map();
     const curByAnchor = new Map();
@@ -34621,9 +34710,11 @@
             curChild.replaceWith(nextChild);
             kept.delete(curChild);
             kept.add(nextChild);
+            dirtyNodes?.push(nextChild);
+            if (patchDirty) patchDirty.promptChanged = true;
           }
         } else if (k.startsWith("cap:") && curChild.classList?.contains?.("tl-capsule") && nextChild.classList?.contains?.("tl-capsule")) {
-          patchCapsuleInPlace(curChild, nextChild, animateNew);
+          patchCapsuleInPlace(curChild, nextChild, animateNew, dirtyNodes);
         } else if (k.startsWith("cmp:") && curChild.classList?.contains?.("compact-sep") && nextChild.classList?.contains?.("compact-sep")) {
           const curOpen = !!curChild.open;
           const curSum = curChild.querySelector?.("summary.compact-sep-sum");
@@ -34631,21 +34722,32 @@
           if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) curSum.innerHTML = nextSum.innerHTML;
           const curBody = curChild.querySelector?.(".compact-sep-body");
           const nextBody = nextChild.querySelector?.(".compact-sep-body");
-          if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
+          if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) {
+            curBody.innerHTML = nextBody.innerHTML;
+            dirtyNodes?.push(curBody);
+          }
           if (curOpen) curChild.open = true;
         } else if ((k.startsWith("rep:") || k.startsWith("int:")) && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
           curChild.classList.toggle("is-interim", nextChild.classList.contains("is-interim"));
-          if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
+          patchAssistantContentInPlace(curChild, nextChild, dirtyNodes);
         } else if (curChild.className === nextChild.className) {
-          if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
+          if (curChild.innerHTML !== nextChild.innerHTML) {
+            curChild.innerHTML = nextChild.innerHTML;
+            dirtyNodes?.push(curChild);
+          }
         } else {
           curChild.replaceWith(nextChild);
           kept.delete(curChild);
           kept.add(nextChild);
+          if (nextChild.classList?.contains?.("assistant")) stampAssistantRawBlocks(nextChild);
+          dirtyNodes?.push(nextChild);
         }
       } else {
         curTurn.insertBefore(nextChild, cursor || null);
         kept.add(nextChild);
+        if (nextChild.classList?.contains?.("assistant")) stampAssistantRawBlocks(nextChild);
+        dirtyNodes?.push(nextChild);
+        if (k === "u" && patchDirty) patchDirty.promptChanged = true;
         if (animateNew) markNodeEntering(nextChild);
       }
     }
@@ -34958,31 +35060,45 @@
     );
     let didIncrementalAppend = false;
     let didPrependPatch = false;
+    let hydrateTargets = null; // null => full container hydrateRichContent(el)
+    let promptsDirty = true;
     if (canPatchInPlace && typeof document.createElement === "function") {
       // Patch only turns whose underlying message/status data actually changed,
       // reconciling inside each turn by segment/capsule/step key so existing nodes
       // never flash or replay motion, and live->done CoT collapse glides smoothly (#t21066).
+      hydrateTargets = [];
+      promptsDirty = false;
+      const patchDirty = { nodes: hydrateTargets, promptChanged: false };
       for (let j = 0; j < old.length; j++) {
         if (oldDataSigs[j] === turnDataSigs[j]) continue;
         const nextNodes = parseHtmlNodes(blocks[j]);
         const nextNode = nextNodes?.[0];
         if (nextNode && turnNodes[j]) {
           didIncrementalAppend = true;
-          if (!patchTurnInPlace(turnNodes[j], nextNode, true, el)) {
+          if (!patchTurnInPlace(turnNodes[j], nextNode, true, el, patchDirty)) {
             turnNodes[j].replaceWith(nextNode);
+            for (const a of nextNode.querySelectorAll?.(".msg.assistant") || []) stampAssistantRawBlocks(a);
+            hydrateTargets.push(nextNode);
+            promptsDirty = true;
           }
         }
       }
+      if (patchDirty.promptChanged) promptsDirty = true;
       if (blocks.length > old.length) {
         didIncrementalAppend = true;
         const appended = parseHtmlNodes(blocks.slice(old.length).join(""));
         if (appended && appended.length && typeof el.appendChild === "function") {
           for (const node of appended) {
+            for (const a of node.querySelectorAll?.(".msg.assistant") || []) stampAssistantRawBlocks(a);
             el.appendChild(node);
+            hydrateTargets.push(node);
             markNodeEntering(node);
           }
+          promptsDirty = true;
         } else {
           el.insertAdjacentHTML("beforeend", blocks.slice(old.length).join(""));
+          hydrateTargets = null;
+          promptsDirty = true;
         }
       }
       if (!el._deferEarlierRowSync) syncEarlierRow(el, desiredEarlierRowState(el));
@@ -35095,6 +35211,10 @@
       if (wasStartupBriefOpen && !awaitingFirstProgress && el._taskBriefManualState == null) {
         scheduleStartupBriefAutoCollapse(el);
       }
+      const lastTurn = el.lastElementChild;
+      if (lastTurn?.classList?.contains?.("turn")) {
+        for (const a of lastTurn.querySelectorAll?.(".msg.assistant") || []) stampAssistantRawBlocks(a);
+      }
     }
     el._blocks = blocks;
     el._turnIds = turnIds;
@@ -35104,8 +35224,14 @@
     const reconnectAnchor = el._pendingReconnectAnchor;
     el._pendingReconnectAnchor = null;
     if (skipSyncScroll) return;
-    syncExpandedPrompts(el);
-    hydrateRichContent(el);
+    if (promptsDirty) syncExpandedPrompts(el);
+    if (hydrateTargets === null) {
+      hydrateRichContent(el);
+    } else if (hydrateTargets.length) {
+      hydrateRichNodes(el, hydrateTargets);
+    } else {
+      reconcileThreadScrollPinFor(el);
+    }
     if (!el._skipAutoStick) {
       if (rest && !rest.atBottom) {
         restoreSimpleScroll(scroller(el), rest);
@@ -38904,6 +39030,9 @@
       return;
     }
     if (root.childElementCount === 0) return;
+    if (root.classList?.contains?.("thumb")) {
+      for (const img of root.querySelectorAll?.("img") || []) observeThumbImg(img);
+    }
     for (const img of root.querySelectorAll?.(".thumb img") || []) {
       observeThumbImg(img);
     }
@@ -39299,7 +39428,9 @@
   }
   function hydrateTables(root) {
     if (!root || typeof root.querySelectorAll !== "function") return;
-    const cards = [...root.querySelectorAll("[data-table-card]")];
+    const cards = [];
+    if (root.hasAttribute?.("data-table-card") || root.dataset?.tableCard !== undefined) cards.push(root);
+    for (const c of root.querySelectorAll("[data-table-card]")) cards.push(c);
     if (!cards.length) return;
     const toSync = [];
     for (const card of cards) {
@@ -39397,8 +39528,12 @@
   }
   function hydrateCodeBlocks(root) {
     if (!root || typeof root.querySelectorAll !== "function") return;
+    const blocks = [];
+    if (root.hasAttribute?.("data-code-block") || root.dataset?.codeBlock !== undefined) blocks.push(root);
+    for (const b of root.querySelectorAll("[data-code-block]")) blocks.push(b);
+    if (!blocks.length) return;
     const toSync = [];
-    for (const block of root.querySelectorAll("[data-code-block]")) {
+    for (const block of blocks) {
       const wrapped = isWrappedCodeBlock(block);
       const pre = block.querySelector?.(".md-code-body pre");
       if (wrapped) {
@@ -39428,7 +39563,10 @@
   }
   function hydrateDetails(root) {
     if (!root || typeof root.querySelectorAll !== "function") return;
-    for (const det of root.querySelectorAll("details.md-fold")) {
+    const dets = [];
+    if (root.tagName === "DETAILS" && root.classList?.contains?.("md-fold")) dets.push(root);
+    for (const d of root.querySelectorAll("details.md-fold")) dets.push(d);
+    for (const det of dets) {
       if (det._richHydrated) continue;
       det._richHydrated = true;
       const k = getRichBlockKey(det, "details", "details.md-fold");
@@ -39437,7 +39575,7 @@
       }
     }
   }
-  function hydrateRichContent(root) {
+  function hydrateRichContent(root, opts = null) {
     if (!root || root.nodeType !== 1) return;
     observeThumbs(root);
     observeVideos(root);
@@ -39446,7 +39584,16 @@
     hydrateTables(root);
     hydratePendingMath(root);
     observeRichVisuals(root);
-    reconcileThreadScrollPinFor(root);
+    if (!opts?.skipScrollPin) reconcileThreadScrollPinFor(root);
+  }
+  function hydrateRichNodes(container, nodes) {
+    const seen = new Set();
+    for (const node of nodes) {
+      if (!node || node.nodeType !== 1 || node.isConnected === false || seen.has(node)) continue;
+      seen.add(node);
+      hydrateRichContent(node, { skipScrollPin: true });
+    }
+    reconcileThreadScrollPinFor(container);
   }
   function closeRichFloatActs(except = null) {
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
@@ -48292,8 +48439,12 @@
   function hydratePendingMath(root) {
     const scope = root || (typeof document !== "undefined" ? document : null);
     if (!scope || typeof scope.querySelectorAll !== "function") return;
-    const pending = scope.querySelectorAll(".md-math-pending[data-tex]");
-    if (!pending || !pending.length) return;
+    const pending = [];
+    if (scope.classList?.contains?.("md-math-pending") && (scope.dataset?.tex || scope.getAttribute?.("data-tex"))) {
+      pending.push(scope);
+    }
+    for (const p of scope.querySelectorAll(".md-math-pending[data-tex]") || []) pending.push(p);
+    if (!pending.length) return;
     const getK = () => (typeof katex !== "undefined" ? katex : (typeof globalThis !== "undefined" ? globalThis.katex : null));
     const applyAll = () => {
       const k = getK();

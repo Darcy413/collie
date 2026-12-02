@@ -129,6 +129,9 @@ func clipThought(s string, n int) (string, bool) {
 // update reads any complete lines appended since the last call. It reports
 // whether the conversation changed.
 func (t *transcript) update() bool {
+	if fi, err := os.Stat(t.path); err != nil || fi.Size() == t.offset {
+		return false
+	}
 	f, err := os.Open(t.path)
 	if err != nil {
 		return false
@@ -2697,6 +2700,11 @@ func splitCounters(l string) (string, string) {
 
 // ---------------------------------------------------------------- streaming
 
+const (
+	streamChatSlowInterval = 700 * time.Millisecond
+	streamChatFastInterval = 100 * time.Millisecond
+)
+
 // streamChat wraps an agent terminal as a conversation: structured messages
 // from the agent's own transcript, plus a live card with what the terminal is
 // showing right now (progress, or the question it is blocked on).
@@ -2712,115 +2720,163 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		lastLive, lastLog string
 		lastMeta          string
 		lastKind          string
+		kind, status      = "", "shell"
 		beat              = time.Now()
+		nextPoll          time.Time
 		ms                msgSync
+		timer             *time.Timer
 	)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	send := func(ev string, v any) bool {
 		b, _ := json.Marshal(v)
 		beat = time.Now()
 		return sse.send(ev, b) == nil
 	}
+	flushTranscript := func() bool {
+		if tr == nil {
+			return true
+		}
+		if lastLog == "" {
+			tr.openTail()
+			ms = msgSync{}
+		}
+		if tr.update() || lastLog == "" {
+			lastLog = "-"
+			if p := ms.patch(tr); p != nil && !send("patch", p) {
+				return false
+			}
+		}
+		return true
+	}
 	for {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		var info struct {
-			Agent agentDetail `json:"agent"`
-		}
-		err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info)
-		kind, status := "", "shell"
-		if err == nil && info.Agent.Agent != nil {
-			kind, status = *info.Agent.Agent, info.Agent.Status
-			lastKind = kind
-			// herdr says "idle" while a startup dialog is up (Codex's hooks
-			// review, a folder trust); the header already shows it as needing
-			// you, and the card with its choices belongs here too.
-			if status == "idle" && s.herdr.idleButAsking(ctx, id) {
-				status = "blocked"
-			}
-			if s.sup != nil && (status == "idle" || status == "done" || status == "unknown") {
-				if ov, ok := s.sup.workerStatusOverrideForPane(id); ok {
-					status = ov.Status
-				}
-			}
-		} else if err != nil {
-			if _, e := s.herdr.Read(ctx, id, "visible", "text", 1); e != nil {
-				cancel()
-				send("gone", map[string]any{"error": e.Error()})
+		fullPoll := nextPoll.IsZero() || !time.Now().Before(nextPoll)
+		if !fullPoll && status == "working" && tr != nil {
+			if !flushTranscript() {
 				return
 			}
-			// Transient agent.get RPC failure while the pane is still alive:
-			// keep the previously detected agent kind instead of falsely
-			// downgrading meta to status:"shell" and flashing a terminal view.
-			if lastKind != "" {
-				kind, status = lastKind, "working"
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			var info struct {
+				Agent agentDetail `json:"agent"`
 			}
-		}
+			err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info)
+			kind, status = "", "shell"
+			if err == nil && info.Agent.Agent != nil {
+				kind, status = *info.Agent.Agent, info.Agent.Status
+				lastKind = kind
+				// herdr says "idle" while a startup dialog is up (Codex's hooks
+				// review, a folder trust); the header already shows it as needing
+				// you, and the card with its choices belongs here too.
+				if status == "idle" && s.herdr.idleButAsking(ctx, id) {
+					status = "blocked"
+				}
+				if s.sup != nil && (status == "idle" || status == "done" || status == "unknown") {
+					if ov, ok := s.sup.workerStatusOverrideForPane(id); ok {
+						status = ov.Status
+					}
+				}
+			} else if err != nil {
+				if _, e := s.herdr.Read(ctx, id, "visible", "text", 1); e != nil {
+					cancel()
+					send("gone", map[string]any{"error": e.Error()})
+					return
+				}
+				// Transient agent.get RPC failure while the pane is still alive:
+				// keep the previously detected agent kind instead of falsely
+				// downgrading meta to status:"shell" and flashing a terminal view.
+				if lastKind != "" {
+					kind, status = lastKind, "working"
+				}
+			}
 
-		if err == nil && kind != "" {
-			if next := s.transcriptFor(id, id, info.Agent, cache); next != tr && next != nil {
-				tr, lastLog = next, ""
-				if !send("reset", map[string]any{}) {
+			if err == nil && kind != "" {
+				if next := s.transcriptFor(id, id, info.Agent, cache); next != tr && next != nil {
+					tr, lastLog = next, ""
+					if !send("reset", map[string]any{}) {
+						cancel()
+						return
+					}
+				}
+			}
+			meta := kind + "|" + status + "|" + boolStr(tr != nil)
+			if meta != lastMeta {
+				lastMeta = meta
+				if !send("meta", map[string]any{"kind": kind, "status": status, "structured": tr != nil}) {
 					cancel()
 					return
 				}
 			}
-		}
-		meta := kind + "|" + status + "|" + boolStr(tr != nil)
-		if meta != lastMeta {
-			lastMeta = meta
-			if !send("meta", map[string]any{"kind": kind, "status": status, "structured": tr != nil}) {
-				cancel()
-				return
-			}
-		}
-		if tr != nil {
-			if lastLog == "" {
-				tr.openTail()
-				ms = msgSync{}
-			}
-			if tr.update() || lastLog == "" {
-				lastLog = "-"
-				if p := ms.patch(tr); p != nil && !send("patch", p) {
+			if tr != nil {
+				if !flushTranscript() {
+					cancel()
+					return
+				}
+			} else if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog {
+				// No transcript (plain shell, unknown agent): fall back to the terminal log.
+				lastLog = res.Text
+				if !send("log", map[string]any{"text": res.Text}) {
 					cancel()
 					return
 				}
 			}
-		} else if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog {
-			// No transcript (plain shell, unknown agent): fall back to the terminal log.
-			lastLog = res.Text
-			if !send("log", map[string]any{"text": res.Text}) {
-				cancel()
-				return
-			}
-		}
 
-		// Live card: progress while working, the question while blocked.
-		live := map[string]any{"status": status}
-		if status == "working" || status == "blocked" {
-			if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
-				if status == "blocked" {
-					live["approval"] = parseApproval(res.Text)
-				} else {
-					live["tail"], live["meta"] = activityLine(res.Text)
+			// Live card: progress while working, the question while blocked.
+			live := map[string]any{"status": status}
+			if status == "working" || status == "blocked" {
+				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
+					if status == "blocked" {
+						live["approval"] = parseApproval(res.Text)
+					} else {
+						live["tail"], live["meta"] = activityLine(res.Text)
+					}
 				}
 			}
-		}
-		cancel()
-		if b, _ := json.Marshal(live); string(b) != lastLive {
-			lastLive = string(b)
-			if sse.send("live", b) != nil {
-				return
+			cancel()
+			if b, _ := json.Marshal(live); string(b) != lastLive {
+				lastLive = string(b)
+				if sse.send("live", b) != nil {
+					return
+				}
+				beat = time.Now()
 			}
-			beat = time.Now()
+			nextPoll = time.Now().Add(streamChatSlowInterval)
 		}
 
 		if time.Since(beat) > 15*time.Second {
 			sse.comment()
 			beat = time.Now()
 		}
+		wait := time.Until(nextPoll)
+		if status == "working" && tr != nil && wait > streamChatFastInterval+10*time.Millisecond {
+			wait = streamChatFastInterval
+		}
+		if wait <= 0 {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+				continue
+			}
+		}
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(wait)
+		}
 		select {
 		case <-r.Context().Done():
 			return
-		case <-time.After(700 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 }
