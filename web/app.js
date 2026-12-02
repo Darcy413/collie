@@ -2419,6 +2419,7 @@
     const beforeScroll = fromCacheReconcile && view === "collie" ? viewScroller("collie") : null;
     const wasAtBottom = beforeScroll ? isCollieNearBottom(beforeScroll) : true;
     sup = normSup(rawSup, { skipSpill: prevHydrated });
+    chpHandleLiveRouter(sup.router);
     liveSuperGen++;
     liveSuperSynced = true;
     hydratedFromCache = false;
@@ -4948,6 +4949,9 @@
   let chpModelsInfo = null, chpModelsKind = "";
   let chpModelsLoading = false, chpModelsErr = false, chpModelsSeq = 0;
   let chpSettingsBase = null, chpSettingsLoaded = false, chpSettingsLoading = false;
+  let chpSettingsStale = false, chpSettingsDirty = false, chpSettingsSeq = 0, chpSettingsInflight = null;
+  let chpSettingsRouterModel = null, chpSettingsRouterKind = null, chpSettingsRouterPending = null;
+  let chpSettingsHandledKey = "";
   let chpBusy = false, chpModelSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpReposRaf = 0;
@@ -4996,16 +5000,90 @@
     } catch { return false; }
   }
   const chpKindKey = (k) => (k === "antigravity" ? "agy" : k === "cursor-agent" ? "cursor" : (k || "claude"));
+  const chpRouterKindKey = (k) => (k ? chpKindKey(k) : "");
+  const chpHasRouterSnap = (r) => !!(r && (r.kind || r.model || r.status || r.alive || r.pending));
+  const chpRouterSyncKey = (r) => {
+    r = r || {};
+    return [chpRouterKindKey(r.kind || ""), typeof r.model === "string" ? r.model : "", r.pending ? 1 : 0].join("|");
+  };
+  function chpCancelSettingsRefresh() {
+    chpSettingsSeq++;
+    chpSettingsLoading = false;
+    chpSettingsInflight = null;
+  }
+  function chpSyncSettingsBase(settings, router = sup.router) {
+    if (!settings || typeof settings !== "object") return;
+    chpSettingsBase = { ...settings };
+    chpSettingsLoaded = true;
+    chpSettingsLoading = false;
+    chpSettingsInflight = null;
+    chpSettingsStale = false;
+    chpSettingsDirty = false;
+    chpSettingsHandledKey = "";
+    const r = router || {};
+    if (chpHasRouterSnap(r)) {
+      chpSettingsRouterModel = typeof r.model === "string" ? r.model : "";
+      chpSettingsRouterKind = chpRouterKindKey(r.kind || "");
+      chpSettingsRouterPending = !!r.pending;
+    } else {
+      chpSettingsRouterModel = null;
+      chpSettingsRouterKind = null;
+      chpSettingsRouterPending = null;
+    }
+  }
+  function chpInvalidateSettingsCache(opts = {}) {
+    chpCancelSettingsRefresh();
+    chpSettingsDirty = true;
+    if (opts.stale) chpSettingsStale = true;
+    if (opts.engines) chpEnginesLoaded = false;
+  }
+  function chpSettingsDrifted(r = sup.router) {
+    if (!chpSettingsLoaded || !chpSettingsBase) return false;
+    if (chpSettingsStale) return true;
+    r = r || {};
+    const settingsModel = typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
+    const settingsKind = chpRouterKindKey(chpSettingsBase.router_kind || "");
+    const runningModel = typeof r.model === "string" ? r.model : "";
+    const runningKind = chpRouterKindKey(r.kind || "");
+    const pending = !!r.pending;
+    // Live router moved away from the state observed when chpSettingsBase was
+    // synced and still disagrees with cached settings.
+    if (chpSettingsRouterModel !== null && runningModel !== chpSettingsRouterModel && runningModel !== settingsModel) {
+      return true;
+    }
+    if (chpSettingsRouterKind && runningKind && runningKind !== chpSettingsRouterKind && runningKind !== settingsKind) {
+      return true;
+    }
+    // A previously pending change cleared externally while cached settings
+    // still disagree with the running model.
+    if (chpSettingsRouterPending === true && !pending && runningModel !== settingsModel) {
+      return true;
+    }
+    return false;
+  }
+  function chpUseSettingsBase(r = sup.router) {
+    return chpSettingsLoaded && !!chpSettingsBase && !chpSettingsDrifted(r);
+  }
+  function chpResolvedCheckedModel(r = sup.router) {
+    r = r || {};
+    if (chpUseSettingsBase(r)) {
+      return typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
+    }
+    return typeof r.model === "string" ? r.model : "";
+  }
   function chpCurrentKind() {
-    return chpKindKey((chpSettingsBase && chpSettingsBase.router_kind) || (sup.router && sup.router.kind) || "claude");
+    const r = sup.router || {};
+    const raw = (chpUseSettingsBase(r) && chpSettingsBase.router_kind) || r.kind || (chpSettingsBase && chpSettingsBase.router_kind) || "claude";
+    return chpKindKey(raw);
   }
   // Inverse of chpKindKey for the web-facing Settings.RouterKind vocabulary
   // ("antigravity" is the web name; herdr canonical is "agy").
   const chpWebKindOf = (k) => (k === "agy" ? "antigravity" : k === "cursor-agent" ? "cursor" : (k || "claude"));
   function chpCurrentWebKind() {
-    const fromSettings = chpSettingsBase && chpSettingsBase.router_kind;
+    const r = sup.router || {};
+    const fromSettings = chpUseSettingsBase(r) && chpSettingsBase.router_kind;
     if (fromSettings) return chpWebKindOf(fromSettings);
-    return chpWebKindOf((sup.router && sup.router.kind) || "claude");
+    return chpWebKindOf(r.kind || (chpSettingsBase && chpSettingsBase.router_kind) || "claude");
   }
   function chpEngineLabel(webKind) {
     const e = (chpEngines || []).find((x) => x && x.kind === webKind);
@@ -5071,6 +5149,7 @@
     const ringFill = $("#collie-head-ring-fill"), ringSvg = $("#collie-head-ring");
     if (!btn || !dot || !human) return;
     r = r || (sup.router || {});
+    chpHandleLiveRouter(r);
     if (r.handover) {
       chpClearOptimisticHandover();
       chpPrevHandover = true;
@@ -5097,8 +5176,114 @@
     if (chpOpen) renderCollieHeadPop();
   }
 
+  function refreshChpSettings(opts = {}) {
+    const force = !!opts?.force;
+    if (chpSettingsLoading && chpSettingsInflight && !force) return chpSettingsInflight;
+    const seq = ++chpSettingsSeq;
+    const routerSnap = sup.router ? { ...sup.router } : {};
+    chpSettingsLoading = true;
+    const task = (async () => {
+      try {
+        const data = await api("/api/super/settings");
+        if (seq !== chpSettingsSeq) return chpSettingsBase;
+        if (data && data.settings && typeof data.settings === "object") {
+          chpSyncSettingsBase(data.settings, routerSnap);
+        }
+      } catch {
+        // Catalog + live router model still render; the picker falls back to r.model
+        // whenever settings have not loaded yet or have drifted from the live router.
+      } finally {
+        if (seq === chpSettingsSeq) {
+          chpSettingsLoading = false;
+          chpSettingsInflight = null;
+        }
+      }
+      return chpSettingsBase;
+    })();
+    chpSettingsInflight = task;
+    return task;
+  }
+
+  function chpHandleLiveRouter(r = sup.router) {
+    if (!chpSettingsLoaded || !chpSettingsBase) return;
+    r = r || {};
+    if (!chpHasRouterSnap(r)) return;
+    const settingsModel = typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
+    const settingsKind = chpRouterKindKey(chpSettingsBase.router_kind || "");
+    const runningModel = typeof r.model === "string" ? r.model : "";
+    const runningKind = chpRouterKindKey(r.kind || "");
+    const pending = !!r.pending;
+
+    // Seed baseline if settings were loaded before the first live router snapshot.
+    if (chpSettingsRouterModel === null) {
+      chpSettingsRouterModel = runningModel;
+      chpSettingsRouterKind = runningKind;
+      chpSettingsRouterPending = pending;
+      return;
+    }
+
+    const modelChanged = runningModel !== chpSettingsRouterModel;
+    const kindChanged = !!chpSettingsRouterKind && !!runningKind && runningKind !== chpSettingsRouterKind;
+    const pendingChanged = chpSettingsRouterPending !== null && pending !== chpSettingsRouterPending;
+    if (!modelChanged && !kindChanged && !pendingChanged) return;
+
+    const modelMatches = runningModel === settingsModel;
+    const kindMatches = !runningKind || !settingsKind || runningKind === settingsKind;
+
+    // Live router converged onto the settings we already hold (e.g. a pending
+    // model or engine switch finished restarting). Advance baseline cleanly.
+    if (modelMatches && kindMatches && !pending) {
+      chpSettingsRouterModel = runningModel;
+      if (runningKind) chpSettingsRouterKind = runningKind;
+      chpSettingsRouterPending = false;
+      chpSettingsStale = false;
+      chpSettingsHandledKey = "";
+      return;
+    }
+
+    const liveKey = chpRouterSyncKey(r);
+    if (chpSettingsHandledKey === liveKey) return;
+
+    const drifted = (modelChanged && !modelMatches)
+      || (kindChanged && !kindMatches)
+      || (chpSettingsRouterPending === true && !pending && !modelMatches);
+    const pendingFlippedOn = chpSettingsRouterPending === false && pending;
+
+    if (!drifted && !pendingFlippedOn) {
+      chpSettingsRouterModel = runningModel;
+      if (runningKind) chpSettingsRouterKind = runningKind;
+      chpSettingsRouterPending = pending;
+      return;
+    }
+
+    chpSettingsHandledKey = liveKey;
+    if (!drifted && pendingFlippedOn) {
+      chpSettingsRouterPending = true;
+    }
+
+    const wasStale = chpSettingsStale;
+    chpInvalidateSettingsCache({ stale: drifted, engines: kindChanged && !kindMatches });
+    if (drifted && !wasStale) chpPopSig = "";
+
+    // When the popover is already open, silently re-fetch settings (and catalog
+    // if the engine changed) so the visible checkmark reconciles immediately.
+    if (chpOpen && chpModelSaving === null && !chpEngineSaving) {
+      if (kindChanged && !kindMatches) {
+        ensureChpPopData(runningKind, { refreshSettings: true }).then(() => {
+          if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
+        }).catch(() => {});
+        ensureChpEngines(true).catch(() => {});
+      } else {
+        refreshChpSettings({ force: true }).then(() => {
+          if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
+        }).catch(() => {});
+      }
+    }
+  }
+
   async function ensureChpPopData(kind, opts = {}) {
     const force = !!opts?.refresh;
+    const refreshSettings = opts?.refreshSettings !== false;
     const key = chpKindKey(kind);
     if (chpModelsKind !== key) {
       chpModelsKind = key;
@@ -5106,20 +5291,11 @@
       chpModelsErr = false;
       chpPopSig = "";
     }
-    // Load persisted router settings in parallel with the model catalog so slow
-    // CLI probes (such as `agy models`) never stall reading router_kind/model.
-    const settingsTask = (!chpSettingsLoaded && !chpSettingsLoading) ? (async () => {
-      chpSettingsLoading = true;
-      try {
-        const data = await api("/api/super/settings");
-        if (data && data.settings && typeof data.settings === "object") chpSettingsBase = data.settings;
-        chpSettingsLoaded = true;
-      } catch {
-        // Catalog + live router model still render; the picker falls back to r.model.
-      } finally {
-        chpSettingsLoading = false;
-      }
-    })() : Promise.resolve();
+    // Load or silently refresh persisted router settings in parallel with the
+    // model catalog so slow CLI probes (such as `agy models`) never stall
+    // reading router_kind/model and external changes are reconciled on reopen.
+    const needSettings = refreshSettings || !chpSettingsLoaded || chpSettingsDirty || chpSettingsDrifted();
+    const settingsTask = needSettings ? refreshChpSettings({ force }) : Promise.resolve();
 
     const needModels = force || !hasModelCatalog(chpModelsInfo);
     const modelsTask = needModels ? (async () => {
@@ -5147,7 +5323,7 @@
     // fallback, fetch the real engine's catalog before settling.
     const resolvedKey = chpCurrentKind();
     if (resolvedKey && resolvedKey !== chpModelsKind) {
-      await ensureChpPopData(resolvedKey, { refresh: force });
+      await ensureChpPopData(resolvedKey, { refresh: force, refreshSettings: false });
     }
   }
 
@@ -5243,11 +5419,11 @@
     const curWeb = chpCurrentWebKind();
     const info = preview ? (chpPreviewInfo || { models: [], default: "" }) : (chpModelsInfo || { models: [], default: "" });
     const catalog = Array.isArray(info.models) ? info.models : [];
-    const settingsReady = chpSettingsLoaded && !!chpSettingsBase;
-    const settingsModel = settingsReady && typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
+    const useSettings = chpUseSettingsBase(r);
+    const settingsModel = useSettings && typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
     const runningModel = r.model || "";
-    const checkedId = settingsReady ? settingsModel : runningModel;
-    const defaultChecked = settingsReady ? !settingsModel : !runningModel;
+    const checkedId = useSettings ? settingsModel : runningModel;
+    const defaultChecked = useSettings ? !settingsModel : !runningModel;
     const catalogIds = new Set(catalog.map((m) => m && m.id).filter(Boolean));
     const rows = [{
       id: "",
@@ -5270,7 +5446,7 @@
       });
     }
     if (!preview) {
-      const extraId = settingsModel || runningModel;
+      const extraId = checkedId || runningModel;
       if (extraId && !catalogIds.has(extraId)) {
         rows.push({ id: extraId, name: String(extraId).split("/").pop(), sub: extraId, checked: extraId === checkedId });
       }
@@ -5423,6 +5599,7 @@
       chpBusy ? 1 : 0, chpModelSaving === null ? "" : chpModelSaving,
       chpOptimisticHandover ? 1 : 0, doneNow ? 1 : 0,
       chpSettingsLoaded ? 1 : 0, (chpSettingsBase && chpSettingsBase.router_model) || "",
+      chpUseSettingsBase(r) ? 1 : 0, chpResolvedCheckedModel(r),
       chpModelsLoading ? 1 : 0, chpModelsErr ? 1 : 0,
       (chpModelsInfo && chpModelsInfo.default) || "",
       ((chpModelsInfo && chpModelsInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
@@ -5543,25 +5720,25 @@
     if (chpModelSaving !== null) return;
     // Radio semantics: activating the already-checked row is a no-op (also
     // covers the roving-arrow handler landing back on the current choice).
-    const currentChecked = chpSettingsLoaded && chpSettingsBase
-      ? (chpSettingsBase.router_model || "")
-      : ((sup.router && sup.router.model) || "");
+    const currentChecked = chpResolvedCheckedModel(sup.router);
     if (id === currentChecked) return;
     chpModelSaving = id;
     chpPopSig = "";
     renderCollieHeadPop();
     try {
-      if (!chpSettingsBase) {
+      if (!chpSettingsBase || chpSettingsDirty || chpSettingsDrifted(sup.router)) {
+        chpCancelSettingsRefresh();
         const data = await api("/api/super/settings");
-        if (data && data.settings && typeof data.settings === "object") chpSettingsBase = data.settings;
-        chpSettingsLoaded = true;
+        if (data && data.settings && typeof data.settings === "object") {
+          chpSyncSettingsBase(data.settings, sup.router);
+        }
       }
       // Round-trip the full persisted Settings struct with only router_model
       // changed — the same payload the settings form produces via its collect().
+      chpCancelSettingsRefresh();
       const payload = { ...(chpSettingsBase || {}), router_model: id };
       const res = await api("/api/super/settings", { body: { settings: payload } });
-      if (res && res.settings && typeof res.settings === "object") chpSettingsBase = res.settings;
-      chpSettingsLoaded = true;
+      chpCancelSettingsRefresh();
       chpModelSaving = null;
       const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
       const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || String(id).split("/").pop();
@@ -5579,6 +5756,11 @@
           sup.router.pending = false;
           chpPendingModelName = "";
         }
+      }
+      if (res && res.settings && typeof res.settings === "object") {
+        chpSyncSettingsBase(res.settings, sup.router);
+      } else {
+        chpSyncSettingsBase(payload, sup.router);
       }
       chpPopSig = "";
       renderCollieHead();
@@ -5817,14 +5999,12 @@
     chpPopSig = "";
     renderCollieHeadPop();
     try {
+      chpCancelSettingsRefresh();
       const res = await api("/api/super/router/engine", {
         method: "POST",
         body: { kind, model, effort: "", confirm: true },
       });
-      if (res && res.settings && typeof res.settings === "object") {
-        chpSettingsBase = res.settings;
-        chpSettingsLoaded = true;
-      }
+      chpCancelSettingsRefresh();
       const switchedKind = (res && res.kind) || kind;
       // Leave preview mode and drop the old catalog cache; the pop re-renders
       // with the new engine's live model list.
@@ -5854,10 +6034,13 @@
         sup.router.model = model;
         sup.router.pending = !!sup.router.alive;
       }
+      if (res && res.settings && typeof res.settings === "object") {
+        chpSyncSettingsBase(res.settings, sup.router);
+      }
       renderCollieHead();
       renderCollieHeadPop();
       renderRouterPendingBars();
-      ensureChpPopData(chpKindKey(switchedKind)).then(() => {
+      ensureChpPopData(chpKindKey(switchedKind), { refreshSettings: false }).then(() => {
         if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
       }).catch(() => {});
       toast(tx("collie.head.engineSwitched", "已切换到 {engine}，记忆自动保留，正在开启新会话", { engine: chpEngineLabel(switchedKind) }));
@@ -23872,6 +24055,9 @@
         if (res?.settings) {
           base = { ...base, ...res.settings };
           if (!res.settings.engine_overrides) delete base.engine_overrides;
+          chpCancelSettingsRefresh();
+          chpSyncSettingsBase(res.settings, sup.router);
+          chpPopSig = "";
         }
         lastSent = sig;
         chpEnginesLoaded = false;
@@ -23881,6 +24067,7 @@
         // Refresh router.pending immediately so the amber restart bar reflects changes right away.
         api("/api/super").then((d) => {
           sup = normSup(d);
+          chpHandleLiveRouter(sup.router);
           renderSide();
           renderRouterPendingBars();
           if (view === "collie") renderSuper();
