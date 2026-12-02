@@ -708,8 +708,14 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app.side-collapsed { --side-w: 54px; }
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-full { display: none; }
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-rail { display: flex; }
-  /* Flat same-plane 240ms GPU glide with counter-translated anchored rail so icons NEVER disappear mid-glide (#t12980, #t12984, #t12988) */
+  /* Flat same-plane 240ms GPU glide with counter-translated anchored rail so icons NEVER disappear mid-glide (#t12980, #t12984, #t12988).
+     Both expand (.app.is-side-opening) and main-chat collapse (.app.is-side-closing) stage --side-w across the glide so .viewer.chatbg and #super-thread
+     incur zero Frame-0 reflow, zero WebKit scroll-layer desync, and zero end bounce (#t20924). */
   .app.is-side-opening { --side-w: 54px; }
+  .app.side-collapsed.is-side-closing,
+  .app.is-side-closing { --side-w: var(--side-anim-w, 300px); }
+  .app.is-side-closing > .main { overflow: visible; }
+  .app.is-side-closing #v-collie #crew { display: none; }
   .app.is-side-opening > .side,
   .side.is-side-closing {
     display: flex !important;
@@ -3716,10 +3722,11 @@ dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
 .sheet-note { margin: 0; padding: 0 20px 4px; font-size: 12px; line-height: 1.6; }
 .sheet .field { padding: 10px 20px; }
 /* ─── unified three-in-one right drawer (file preview / reply-thread / dispatched worker) ───
-   Desktop (>= 1181px): docked in column 3 with zero grid-template-columns animation (1 single
-   layout pass so left main stream always yields & optically centers with 0px bubble clipping);
-   tablet (761-1180px): right slide-over sheet; mobile (<= 760px): bottom sheet with grabber. */
-@media (min-width: 1181px) {
+   Wide fine-pointer desktop (>= 1281px, hover: hover, pointer: fine): docked in column 3 with zero
+   grid-template-columns animation (1 single layout pass so left main stream yields & optically centers);
+   tablet / iPad (all 761-1280px plus touch tablets including 11" 1194x834 & 13" 1366x1024): pure-GPU
+   right slide-over sheet with zero main-chat reflow; mobile (<= 760px): bottom sheet with grabber. */
+@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
   .app { grid-template-columns: var(--side-w) minmax(0, 1fr) 0px; }
   .drawer-scrim, .file-scrim, .thread-scrim, .worker-scrim { display: none !important; pointer-events: none !important; }
   .app.has-drawer,
@@ -4440,7 +4447,7 @@ body.dragging { cursor: col-resize; user-select: none; }
 }
 
 /* Desktop side-by-side wide padding rhythm & main-stream focus recession */
-@media (min-width: 1181px) {
+@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
   .app.drawer-wide .head-text-btn,
   .app.has-thread.thread-wide .head-text-btn { padding: 0 7px; gap: 3.5px; }
   .app.drawer-wide .sd-head,
@@ -4724,8 +4731,9 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-cbar .send svg { width: 16px; height: 16px; stroke-width: 1.9; }
 .td-hint { flex: 1; min-width: 0; font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Tablet & narrow desktop (<= 1180px): unified right-side slide-over sheet */
-@media (max-width: 1180px) {
+/* Tablet, iPad (including 11" 1194x834 & 13" 1366x1024 touch), & narrow desktop (<= 1280px):
+   unified pure-GPU right-side slide-over sheet with zero main-chat reflow (#t20918) */
+@media (max-width: 1280px), (hover: none), (pointer: coarse) {
   .app.has-drawer,
   .app.has-file,
   .app.has-worker { grid-template-columns: var(--side-w) minmax(0, 1fr); }
@@ -4784,6 +4792,17 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .fv-ln { padding: 12px 9px 28px 10px; font-size: 12px; }
   .fv-code .fv-pre { padding: 12px 16px 28px 12px; font-size: 12px; }
   .fv-pre.fv-large { padding: 12px 16px 28px; font-size: 12px; }
+}
+/* Landscape iPad & wide narrow-desktop overlay drawers: generous comfortable reading width */
+@media (min-width: 960px) and (max-width: 1280px),
+       (min-width: 960px) and (hover: none),
+       (min-width: 960px) and (pointer: coarse) {
+  .side-drawer,
+  .filepane,
+  .threadpane,
+  .workerpane {
+    width: min(620px, 72vw);
+  }
 }
 
 /* Mobile (<= 760px): unified rounded bottom sheet with drag-to-dismiss handle */
@@ -7960,7 +7979,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .th-pop-meta > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .th-pop-meta > span:last-child { flex: none; white-space: nowrap; }
-@media (min-width: 1181px) and (max-width: 1240px) {
+@media (min-width: 1281px) and (max-width: 1340px) and (hover: hover) and (pointer: fine) {
   .app.has-thread .head-text-btn { padding: 0 7px; gap: 3.5px; }
 }
 @media (max-width: 900px) {
@@ -10176,9 +10195,14 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-bio-input:focus {
 }
 .notepane.is-expanded .np-timer-freq { opacity: 1; }
 
-/* Desktop (> 1180px): promote chat containers so GPU rAF glide works smoothly for both
-   the topic drawer (> 1180px) and floating side card (>= 1360px) without PrePaint stalls. */
-@media (min-width: 1181px) {
+/* Docked-sidebar viewports (> 1000px, desktop + iPad landscape): promote chat containers so
+   GPU rAF glides work smoothly for sidebar collapse/expand, docked drawers, and wide notes
+   without WebKit/Blink PrePaint or scroll-layer desync. */
+@media (min-width: 1001px) {
+  #v-collie .viewer.chatbg {
+    will-change: scroll-position, transform;
+    transform: translate3d(0, 0, 0);
+  }
   #v-collie .thread,
   #v-collie .working-row,
   #v-collie .composer {
@@ -11947,10 +11971,22 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   background: color-mix(in srgb, var(--bg-2) 90%, transparent);
   box-shadow: 0 2px 10px rgba(0, 0, 0, .34);
 }
+:root[data-theme="dark"] .rv-svg[data-rv-light-canvas="1"] > .rv-scroll-cue {
+  color: #52525b;
+  background: rgba(244, 244, 242, .94);
+  border-color: rgba(0, 0, 0, .14);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .rv-scroll-cue {
     background: color-mix(in srgb, var(--bg-2) 90%, transparent);
     box-shadow: 0 2px 10px rgba(0, 0, 0, .34);
+  }
+  :root:not([data-theme="light"]) .rv-svg[data-rv-light-canvas="1"] > .rv-scroll-cue {
+    color: #52525b;
+    background: rgba(244, 244, 242, .94);
+    border-color: rgba(0, 0, 0, .14);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
   }
 }
 .rv-mermaid.can-scroll-r:not([data-rv-mode="source"]) > .rv-scroll-cue,
@@ -11959,8 +11995,8 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   transform: translate3d(0, -50%, 0);
 }
 @supports (animation-timeline: scroll(self inline)) and (mask-composite: subtract) and (mask-clip: no-clip) {
-  .rv-card:not(.is-painted-fit) .rv-mermaid-stage,
-  .rv-card:not(.is-painted-fit) .rv-svg-stage {
+  .rv-card:not(.is-painted-fit):not([data-rv-light-canvas="1"]) .rv-mermaid-stage,
+  .rv-card:not(.is-painted-fit):not([data-rv-light-canvas="1"]) .rv-svg-stage:not(.is-light-canvas) {
     --rv-fade-size: 36px;
     mask:
       linear-gradient(#000, #000) no-clip subtract,
@@ -11970,10 +12006,10 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
     animation-timeline: scroll(self inline);
     animation-range: 0 var(--rv-fade-size), calc(100% - var(--rv-fade-size)) 100%;
   }
-  .rv-mermaid::before,
-  .rv-mermaid::after,
-  .rv-svg::before,
-  .rv-svg::after {
+  .rv-mermaid:not([data-rv-light-canvas="1"])::before,
+  .rv-mermaid:not([data-rv-light-canvas="1"])::after,
+  .rv-svg:not([data-rv-light-canvas="1"])::before,
+  .rv-svg:not([data-rv-light-canvas="1"])::after {
     background: none;
   }
 }

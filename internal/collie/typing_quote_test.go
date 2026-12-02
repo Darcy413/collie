@@ -152,9 +152,9 @@ const widenPos = htmlSrc.indexOf('id="td-widen"');
 const closePos = htmlSrc.indexOf('id="td-close"');
 assert.ok(locatePos > 0 && widenPos > locatePos && closePos > widenPos, "#td-widen sits immediately left of #td-close");
 // #td-widen is the desktop side-by-side widen toggle. It must be hidden in
-// the iPad-overlay-and-narrower regime (<=1180px), the same threshold the
-// runtime widen cases below use (1024 exits wide mode; 1220/1440 keep it).
-assert.ok(/@media\s*\(max-width:\s*1180px\)[\s\S]*?\.td-widen\s*\{\s*display:\s*none;\s*\}/.test(cssSrc), ".td-widen hidden at <=1180px");
+// the iPad-overlay-and-narrower regime (<=1280px or touch), the same threshold the
+// runtime widen cases below use (1194/1024 exit wide mode; 1300/1440 keep it).
+assert.ok(/@media\s*\(max-width:\s*1280px\),\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)[\s\S]*?\.td-widen\s*\{\s*display:\s*none;\s*\}/.test(cssSrc), ".td-widen hidden at <=1280px or touch");
 assert.ok(cssSrc.includes("#super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }"), "main chat rows isolate layout and style containment");
 assert.ok(!/#super-thread\s*>\s*\.say:nth-last-child[\s\S]*?content-visibility:\s*auto/.test(cssSrc), "main chat rows must NOT use content-visibility: auto above the viewport");
 assert.ok(/\.viewer\.chatbg\s*\{[^}]*overscroll-behavior-y:\s*contain/.test(cssSrc), "main chat scroller contains vertical overscroll");
@@ -983,16 +983,19 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(appEl.classList.contains("thread-wide"), true);
   assert.equal(storage.get("collie.threadWide"), "true", "wide preference persisted in localStorage");
 
-  // Narrow desktop (>1180px) keeps comfortable 480px lower bound while leaving >= 200px main strip; <=1180px enters iPad overlay.
-  ctx.innerWidth = 1220;
+  // Narrow desktop (>1280px) keeps comfortable >=480px lower bound while leaving >= 200px main strip; <=1280px enters iPad overlay.
+  ctx.innerWidth = 1300;
   getEl(".side").offsetWidth = 268;
   for (const fn of (winListeners.get("resize") || [])) fn();
   const narrowWideW = parseInt(tdDrawerEl.style.getPropertyValue("--thread-w"), 10);
-  assert.equal(narrowWideW, 480, "narrow desktop (>1180px) keeps 480px lower bound (got " + narrowWideW + ")");
-  assert.ok(1220 - 268 - narrowWideW >= 200, "narrow desktop leaves >= 200px main strip");
+  assert.ok(narrowWideW >= 480, "narrow desktop (>1280px) keeps >=480px lower bound (got " + narrowWideW + ")");
+  assert.ok(1300 - 268 - narrowWideW >= 200, "narrow desktop leaves >= 200px main strip");
+  ctx.innerWidth = 1194;
+  for (const fn of (winListeners.get("resize") || [])) fn();
+  assert.equal(appEl.classList.contains("thread-wide"), false, "iPad 1194px (<=1280px) exits desktop side-by-side wide mode");
   ctx.innerWidth = 1024;
   for (const fn of (winListeners.get("resize") || [])) fn();
-  assert.equal(appEl.classList.contains("thread-wide"), false, "iPad <=1180px exits desktop side-by-side wide mode");
+  assert.equal(appEl.classList.contains("thread-wide"), false, "iPad <=1280px exits desktop side-by-side wide mode");
   ctx.innerWidth = 1440;
   getEl(".side").offsetWidth = 260;
   for (const fn of (winListeners.get("resize") || [])) fn();

@@ -697,11 +697,11 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   assert.equal(keyCalls().length, 1, "second click within 3s sends ctrl+c on active pane");
   assert.ok(keyCalls()[0].url.includes("/api/panes/p-w2/keys") && keyCalls()[0].body.includes('"ctrl+c"'));
 
-  // 2m) Tablet HTML drawer coordinate stability (#t13467):
+  // 2m) Desktop/Tablet HTML drawer coordinate stability (#t13467, #t20918):
   //     - Separate composerMetrics (no scrollbar gutter) vs threadMetrics (with gutter) eliminates 4-6px composer end-jump
-  //     - Wide tablet (>=1181px, e.g. iPad Pro 11" 1194x834) applies frame-0 has-drawer-col-cap for 0px overlap & 0px end-jump
-  //     - Tablet overlay (<=1180px, e.g. 820x1180 / 1024x768 / 1180x820) leaves zero inline width/transform on main chat & drawer
-  //     - Rotating across 1180px while open finishes glide and clears inline drawer width & chat transforms
+  //     - Tight wide desktop (>=1281px fine pointer, e.g. 1300x834) applies frame-0 has-drawer-col-cap for 0px overlap & 0px end-jump
+  //     - iPad / narrow overlay (<=1280px, e.g. 1194x834 / 1180x820 / 820x1180) leaves zero inline width/transform on main chat & drawer
+  //     - Resizing across 1280px while open finishes glide and clears inline drawer width & chat transforms
   T.setView("collie");
   const compClosed = T.composerMetrics(895, 780);
   const compOpen = T.composerMetrics(455, 780);
@@ -710,20 +710,20 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   assert.equal(compOpen.effCompW, 431);
   assert.equal(compOpen.padLeft, 12);
 
-  // iPad Pro 11" landscape (1194x834, 299px sidebar, 440px HTML drawer -> 455px main)
-  ctx.innerWidth = 1194;
+  // Tight fine-pointer desktop (1300x834, 300px sidebar, 442px HTML drawer -> 558px main)
+  ctx.innerWidth = 1300;
   ctx.innerHeight = 834;
-  getEl(".side").offsetWidth = 299;
+  getEl(".side").offsetWidth = 300;
   const colEl = getEl("#v-collie");
   const thEl = getEl("#super-thread");
   const compEl = getEl("#super-composer");
-  thEl.parentElement.offsetWidth = 895;
-  thEl.parentElement.clientWidth = 875;
+  thEl.parentElement.offsetWidth = 1000;
+  thEl.parentElement.clientWidth = 980;
   T.showFilePane();
-  assert.equal(getEl("#app").classList.contains("is-drawer-opening"), true, "wide tablet >=1181px starts staged glide");
-  assert.equal(colEl.classList.contains("has-drawer-col-cap"), true, "tight wide tablet caps column width on frame 0 so content never slides under incoming HTML drawer");
-  assert.equal(colEl.style.getPropertyValue("--drawer-col-cap"), "395px");
-  assert.equal(colEl.style.getPropertyValue("--drawer-comp-w"), "431px");
+  assert.equal(getEl("#app").classList.contains("is-drawer-opening"), true, "wide desktop >=1281px starts staged glide");
+  assert.equal(colEl.classList.contains("has-drawer-col-cap"), true, "tight wide desktop caps column width on frame 0 so content never slides under incoming HTML drawer");
+  assert.equal(colEl.style.getPropertyValue("--drawer-col-cap"), "498px");
+  assert.equal(colEl.style.getPropertyValue("--drawer-comp-w"), "534px");
   assert.notEqual(thEl.style.transform, compEl.style.transform, "thread (guttered) and composer (gutter-free) must apply distinct exact translate3d offsets");
   stepRaf(16);
   stepRaf(260);
@@ -731,25 +731,25 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   assert.equal(thEl.style.transform, "", "frame N clears thread inline transform");
   assert.equal(compEl.style.transform, "", "frame N clears composer inline transform");
 
-  // Rotate while open from 1194x834 -> 820x1180 (crosses 1180px into tablet overlay)
-  ctx.innerWidth = 820;
-  ctx.innerHeight = 1180;
-  getEl(".side").offsetWidth = 268;
+  // Resize while open from 1300x834 -> 1194x834 (crosses 1280px into iPad/tablet overlay)
+  ctx.innerWidth = 1194;
+  ctx.innerHeight = 834;
+  getEl(".side").offsetWidth = 299;
   ctx.dispatchEvent({ type: "resize" });
-  assert.equal(getEl("#file-view").style.width, "", "rotating across 1180px clears desktop inline width on #file-view");
+  assert.equal(getEl("#file-view").style.width, "", "resizing across 1280px clears desktop inline width on #file-view");
   assert.equal(thEl.style.transform, "");
   assert.equal(compEl.style.transform, "");
   T.closeFilePane({ immediate: true });
 
-  // Open HTML drawer directly on tablet overlay (1180x820): zero inline transforms, zero inline width, zero desktop glide
-  ctx.innerWidth = 1180;
-  ctx.innerHeight = 820;
-  getEl(".side").offsetWidth = 297;
+  // Open HTML drawer directly on iPad 11" landscape (1194x834): zero inline transforms, zero inline width, zero desktop glide
+  ctx.innerWidth = 1194;
+  ctx.innerHeight = 834;
+  getEl(".side").offsetWidth = 299;
   T.showFilePane();
   assert.equal(getEl("#app").classList.contains("has-file"), true);
-  assert.equal(getEl("#app").classList.contains("is-drawer-opening"), false, "tablet <=1180px must stay pure overlay without desktop glide");
+  assert.equal(getEl("#app").classList.contains("is-drawer-opening"), false, "iPad 1194x834 must stay pure overlay without desktop glide");
   assert.equal(colEl.classList.contains("has-drawer-col-cap"), false);
-  assert.equal(getEl("#file-view").style.width, "", "tablet <=1180px must not stamp desktop width onto #file-view");
+  assert.equal(getEl("#file-view").style.width, "", "iPad 1194x834 must not stamp desktop width onto #file-view");
   assert.equal(thEl.style.transform, "");
   assert.equal(compEl.style.transform, "");
   T.closeFilePane({ immediate: true });
