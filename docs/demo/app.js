@@ -1014,12 +1014,98 @@
   let pickOpen = null;
   const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${GLYPHS[o.dataset.glyph] || ""}</span>`
     : o.dataset.dot ? `<span class="pi"><span class="dot ${esc(o.dataset.dot)}"></span></span>` : "";
+  function pickShouldUseSeg(sel) {
+    const maxSeg = Number(sel?.dataset?.segMax) || 0;
+    if (maxSeg < 2 || sel?.dataset?.loading === "1") return false;
+    const opts = Array.from(sel.options || []);
+    if (opts.length < 2 || opts.length > maxSeg) return false;
+    if (opts.some((o) => o.value === "__custom")) return false;
+    return true;
+  }
+  function ensureAutoSeg(sel, b) {
+    if (sel._seg) return sel._seg;
+    const seg = document.createElement("div");
+    seg.className = "auto-seg";
+    seg.setAttribute("role", "radiogroup");
+    const lbl = sel.dataset?.title || sel.title || sel.getAttribute?.("aria-label") || "";
+    if (lbl) seg.setAttribute("aria-label", lbl);
+    seg.addEventListener("click", (e) => {
+      const btn = e.target?.closest?.(".auto-seg-btn");
+      if (!btn || btn.disabled || sel.disabled) return;
+      const v = btn.dataset.v ?? "";
+      if (sel.value === v) return;
+      sel.value = v;
+      syncPick(sel);
+      sel.dispatchEvent(new Event("input", { bubbles: true }));
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    seg.addEventListener("keydown", (e) => {
+      const btns = [...(seg.querySelectorAll?.(".auto-seg-btn:not([disabled])") || [])];
+      if (!btns.length) return;
+      const cur = btns.indexOf(document.activeElement);
+      let next = -1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (cur + 1 + btns.length) % btns.length;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (cur - 1 + btns.length) % btns.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = btns.length - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      const target = btns[next];
+      target.focus?.({ preventScroll: true });
+      const v = target.dataset.v ?? "";
+      if (sel.value !== v) {
+        sel.value = v;
+        syncPick(sel);
+        sel.dispatchEvent(new Event("input", { bubbles: true }));
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    sel._seg = seg;
+    if (typeof b.after === "function") b.after(seg);
+    return seg;
+  }
   function syncPick(sel) {
     const b = sel._pick;
     if (!b) return;
-    const o = sel.selectedOptions[0];
-    b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${esc(o.dataset.short || o.textContent)}</span>` : "";
+    const o = sel.selectedOptions?.[0];
+    b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${esc(o.dataset?.short || o.textContent)}</span>` : "";
     b.disabled = sel.disabled;
+    const useSeg = pickShouldUseSeg(sel);
+    if (useSeg) {
+      if (pickOpen === sel) closePick();
+      b.hidden = true;
+      const seg = ensureAutoSeg(sel, b);
+      seg.hidden = !!sel.hidden;
+      const opts = Array.from(sel.options || []);
+      const curVal = sel.value;
+      const optSig = opts.map((opt) => `${opt.value}\x1f${opt.dataset?.short || opt.textContent}\x1f${opt.disabled ? 1 : 0}`).join("\x1e");
+      if (seg._optSig !== optSig) {
+        seg._optSig = optSig;
+        const hasMatch = opts.some((opt) => opt.value === curVal);
+        seg.innerHTML = opts.map((opt, idx) => {
+          const on = opt.value === curVal;
+          const dis = !!(sel.disabled || opt.disabled);
+          const text = opt.dataset?.short || opt.textContent;
+          return `<button type="button" class="auto-seg-btn${on ? " is-on" : ""}" role="radio" data-v="${esc(opt.value)}" aria-checked="${on ? "true" : "false"}" tabindex="${on || (!hasMatch && idx === 0) ? "0" : "-1"}"${dis ? " disabled" : ""}>${esc(text)}</button>`;
+        }).join("");
+      } else {
+        let anyChecked = false;
+        const btns = [...(seg.querySelectorAll?.(".auto-seg-btn") || [])];
+        for (let i = 0; i < btns.length; i++) {
+          const btn = btns[i];
+          const opt = opts[i];
+          const on = (btn.dataset.v ?? "") === curVal;
+          if (on) anyChecked = true;
+          btn.classList.toggle("is-on", on);
+          btn.setAttribute("aria-checked", on ? "true" : "false");
+          btn.tabIndex = on ? 0 : -1;
+          btn.disabled = !!(sel.disabled || opt?.disabled);
+        }
+        if (!anyChecked && btns[0]) btns[0].tabIndex = 0;
+      }
+      return;
+    }
+    if (sel._seg) sel._seg.hidden = true;
     b.hidden = sel.hidden;
   }
   function enhance(sel) {
@@ -1030,13 +1116,21 @@
     if (sel.title) b.title = sel.title;
     b.setAttribute("aria-haspopup", "listbox");
     b.setAttribute("aria-expanded", "false");
-    b.innerHTML = `<span class="pv"></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>`;
+    b.innerHTML = sel.dataset.pick === "chip"
+      ? `<span class="pv"></span><svg class="pc" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg>`
+      : `<span class="pv"></span><svg class="pc pc-ud" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 6.25L8 3.5l2.75 2.75M5.25 9.75L8 12.5l2.75-2.75"/></svg>`;
     sel._pick = b;
     sel.classList.add("picked");
     sel.tabIndex = -1;
     sel.setAttribute("aria-hidden", "true");
     sel.after(b);
-    sel.addEventListener("focus", () => b.focus({ preventScroll: true }));
+    sel.addEventListener("focus", () => {
+      if (sel._seg && !sel._seg.hidden) {
+        (sel._seg.querySelector?.('.auto-seg-btn[aria-checked="true"]') || sel._seg.querySelector?.(".auto-seg-btn"))?.focus?.({ preventScroll: true });
+      } else {
+        b.focus({ preventScroll: true });
+      }
+    });
     b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); pickOpen === sel ? closePick() : openPick(sel); });
     b.addEventListener("keydown", (e) => {
       if ((e.key === "ArrowDown" || e.key === "ArrowUp") && pickOpen !== sel) { e.preventDefault(); openPick(sel); }
@@ -4046,6 +4140,12 @@
     if (navQueue) {
       navQueue.hidden = true;
       setText(navQueue, "");
+    }
+    const tabInboxCnt = $("#auto-tab-inbox-cnt");
+    if (tabInboxCnt) {
+      const q = Number(sup.queued) || 0;
+      tabInboxCnt.hidden = q <= 0;
+      setText(tabInboxCnt, q > 0 ? String(q) : "");
     }
     syncSideActive({ skipBadge: true });
   }
@@ -11859,7 +11959,7 @@
     } else if (dest === "integrations") {
       autoTab = "integrations";
       store.set("autoTab", autoTab);
-      for (const t of $$("#auto-tabs button")) t.classList.toggle("on", t.dataset.tab === autoTab);
+      syncAutoTabsUI(autoTab);
       if (view === "auto") loadAuto();
       else location.hash = "#/auto";
     }
@@ -15579,15 +15679,48 @@
     subtitle: tx("int.customCliSub", "可插拔本机 CLI 适配器 · 零公网门槛"),
     description: tx("int.customCliDesc", "在 ~/.collie/providers/ 放入声明式 JSON 插件，即可免公网追踪任意自建或企业 Git 平台的 MR 评审、评论 @我 与流水线失败。"),
   });
-  $("#auto-tabs").addEventListener("click", (e) => {
-    const t = e.target.closest("button")?.dataset.tab;
-    if (!t) return;
-    if (view === "auto") captureViewScroll("auto", null, navCur);
-    autoTab = normalizeAutoTab(t); store.set("autoTab", autoTab);
-    const saved = scrollByRoute.get("auto:" + autoTab) || null;
-    if (!saved) { markProgrammaticScroll(); $("#auto-body").scrollTop = 0; }
-    openAuto(saved);
-  });
+  function syncAutoTabsUI(activeTab) {
+    const btns = $$("#auto-tabs button");
+    for (const b of btns) {
+      const on = b.dataset.tab === activeTab;
+      b.classList.toggle("on", on);
+      b.setAttribute?.("aria-selected", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    }
+  }
+  const autoTabsEl = $("#auto-tabs");
+  if (autoTabsEl) {
+    autoTabsEl.setAttribute?.("role", "tablist");
+    autoTabsEl.setAttribute?.("aria-label", tx("auto.title", "自动化"));
+    syncAutoTabsUI(autoTab);
+    autoTabsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      const t = btn?.dataset.tab;
+      if (!t) return;
+      if (view === "auto") captureViewScroll("auto", null, navCur);
+      autoTab = normalizeAutoTab(t); store.set("autoTab", autoTab);
+      btn.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      const saved = scrollByRoute.get("auto:" + autoTab) || null;
+      if (!saved) { markProgrammaticScroll(); $("#auto-body").scrollTop = 0; }
+      openAuto(saved);
+    });
+    autoTabsEl.addEventListener("keydown", (e) => {
+      const btns = $$("#auto-tabs button");
+      if (!btns.length) return;
+      const cur = btns.indexOf(document.activeElement);
+      if (cur < 0) return;
+      let next = -1;
+      if (e.key === "ArrowRight") next = (cur + 1) % btns.length;
+      else if (e.key === "ArrowLeft") next = (cur - 1 + btns.length) % btns.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = btns.length - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      btns[next].focus?.({ preventScroll: true });
+      btns[next].scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      btns[next].click?.();
+    });
+  }
 
   // Clicking 自动化 while integrations or local plugins have errors jumps straight to 接入.
   const jumpAutoIntegrationsOnErr = () => {
@@ -15771,7 +15904,7 @@
     }
     const body = $("#auto-body");
     const sameTabCached = body._renderedTab === autoTab && !!body._tabRendered;
-    $$("#auto-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === autoTab));
+    syncAutoTabsUI(autoTab);
     clearInterval(autoTimer);
     if (autoOpenRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(autoOpenRAF);
@@ -16621,7 +16754,7 @@
     const loadErrHTML = pluginErrors.length ? `<div class="int-modal-alert plg-load-errs" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.loadErrTitle"))}</strong><ul>${pluginErrors.map((e) => `<li><code class="mono">${esc(e.path || e.id || "")}</code> — ${esc(e.error || "")}</li>`).join("")}</ul></div></div>` : "";
 
     return `<div class="int-intro-row">
-        <span class="int-summary-stat">${esc(summaryText)}</span>
+        <span class="int-summary-stat"><span class="sdot ${errCount > 0 ? "error" : "connected"}" aria-hidden="true"></span><span>${esc(summaryText)}</span></span>
         <div class="int-intro-acts">
           <button type="button" class="btn small" id="btn-open-plugin-install" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installBtn"))}</button>
         </div>
@@ -16636,7 +16769,7 @@
         <span class="int-sec-path">~/.collie/plugins/</span>
       </div>
       ${loadErrHTML}
-      <section class="int-grid" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>
+      <section class="int-grid is-two" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>
       <details class="adv-fold" id="int-adv-fold">
         <summary>
           <span class="adv-sum-title">${esc(tx("int.advTitle", "自定义通知与本地脚本（高级）"))}</span>
@@ -23409,7 +23542,7 @@
   // Fills a model picker and its effort picker from what that agent offers.
   async function fillModels(form, who) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
-    const effField = effSel.closest("label");
+    const effField = effSel.closest(".set-row") || effSel.closest("label");
     const machine = who === "worker" && form.worker_machine ? form.worker_machine.value : "";
     const seq = (modelSel._seq = (modelSel._seq || 0) + 1);
     const want = modelSel.dataset.value ?? modelSel.value;
@@ -23918,18 +24051,20 @@
       const hasAdv = !!(argsVal || envVal || detVal);
       const badge = cmdVal
         ? `<span class="eng-ov-badge is-custom">${esc(tx("set.engineOverrideCustomTag", "已覆盖"))}</span>`
-        : (fileOv ? `<span class="eng-ov-badge">${esc(tx("set.engineOverrideFileTag", "文件：{file}", { file: fileOv.source_file || (k + ".json") }))}</span>` : "");
+        : (fileOv ? `<span class="eng-ov-badge">${esc(tx("set.engineOverrideFileTag", "文件：{file}", { file: fileOv.source_file || (k + ".json") }))}</span>` : `<span class="eng-ov-badge">${esc(tx("common.default", "默认"))}</span>`);
       const ph = fileOv
         ? tx("set.engineOverrideFilePh", "当前由文件覆盖：{cmd}（输入可在此接管）", { cmd: fileOv.command })
-        : tx("set.engineOverrideCmdPh", "留空使用默认命令 {cmd}，如 my-{cmd}-launcher", { cmd: defaultCmd });
+        : defaultCmd;
       return `<div class="eng-ov-row">
         <div class="eng-ov-main">
           <div class="eng-ov-label-row">
             <label for="eng-ov-cmd-${k}">${esc(label)}</label>
             ${badge}
           </div>
-          <input id="eng-ov-cmd-${k}" name="engine_override_cmd_${k}" type="text" class="mono" value="${esc(cmdVal)}" placeholder="${esc(ph)}" aria-invalid="false" data-error="eng-ov-err-${k}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
-          <small id="eng-ov-err-${k}" class="eng-ov-err" hidden></small>
+          <div class="eng-ov-input-wrap">
+            <input id="eng-ov-cmd-${k}" name="engine_override_cmd_${k}" type="text" class="mono" value="${esc(cmdVal)}" placeholder="${esc(ph)}" aria-invalid="false" data-error="eng-ov-err-${k}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+            <small id="eng-ov-err-${k}" class="eng-ov-err" hidden></small>
+          </div>
         </div>
         <details class="set-adv eng-ov-adv"${hasAdv ? " open" : ""}>
           <summary>${esc(tx("set.engineOverrideAdv", "参数与环境变量"))}</summary>
@@ -23957,18 +24092,25 @@
           </div>
           <p>${esc(tx("set.enginesDesc", "为内置引擎指定自定义启动命令或包装脚本，并查看本机已加载的外部插件引擎。"))}</p>
         </header>
-        <div class="eng-subsec">
-          <div class="eng-subsec-title">${esc(tx("set.engineOverridesTitle", "内置引擎命令覆盖"))}</div>
-          <div class="eng-ov-list">${rows}</div>
-        </div>
-        <div class="eng-subsec eng-subsec-plugins">
-          <div class="eng-subsec-head">
-            <span class="eng-subsec-title">${esc(tx("set.enginePluginsTitle", "已加载的本地插件"))}</span>
-            <code class="eng-dir-pill">${esc(rec.dir || "~/.collie/agents")}</code>
+        <div class="set-box">
+          <div class="eng-subsec">
+            <div class="eng-ov-list">${rows}</div>
           </div>
-          <div id="eng-plugins-box">${localPluginsListHTML()}</div>
+          <div class="eng-subsec eng-subsec-plugins">
+            <div class="eng-subsec-head">
+              <span class="eng-subsec-title">${esc(tx("set.enginePluginsTitle", "已加载的本地插件"))}</span>
+              <code class="eng-dir-pill">${esc(rec.dir || "~/.collie/agents")}</code>
+            </div>
+            <div id="eng-plugins-box">${localPluginsListHTML()}</div>
+          </div>
         </div>
       </section>`;
+  }
+
+  function splitColonLabel(raw) {
+    const s = String(raw || "");
+    const m = s.match(/^([^：:]+)[：:]\s*([\s\S]+)$/);
+    return m ? { title: m[1].trim(), hint: m[2].trim() } : { title: s.trim(), hint: "" };
   }
 
   function settingsHTML(r) {
@@ -23980,12 +24122,20 @@
       const hideEff = kind === "cursor" || kind === "cursor-agent" || ((kind === "antigravity" || kind === "agy") && agyRejectsEffort(model)) || ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && PI_THINKING_SUFFIX_RE.test((model || "").trim()));
       const eff = hideEff ? "" : (effort || "");
       return `
-          <label>${esc(tx("set.model", "模型"))}<select name="${who}_model" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || tx("common.default", "默认"))}</option></select></label>
-          <label${hideEff ? " hidden" : ""}>${esc(tx("effort.title", "思考强度"))}<select name="${who}_effort" data-pick="compact" data-title="${esc(tx("effort.title", "思考强度"))}" data-value="${esc(eff)}"${hideEff ? " hidden disabled" : ""}><option value="${esc(eff)}" selected>${esc(EFFORT_LABEL[eff] || eff || tx("common.default", "默认"))}</option></select></label>`;
+          <div class="set-row">
+            <div class="set-row-copy"><label class="set-row-label" for="set-${who}-model">${esc(tx("set.model", "模型"))}</label></div>
+            <div class="set-row-ctl"><select id="set-${who}-model" name="${who}_model" data-pick="compact" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || tx("common.default", "默认"))}</option></select></div>
+          </div>
+          <div class="set-row is-stack-mobile" data-eff-row${hideEff ? " hidden" : ""}>
+            <div class="set-row-copy"><label class="set-row-label" for="set-${who}-effort">${esc(tx("effort.title", "思考强度"))}</label></div>
+            <div class="set-row-ctl"><select id="set-${who}-effort" name="${who}_effort" data-pick="compact" data-seg-max="5" data-title="${esc(tx("effort.title", "思考强度"))}" data-value="${esc(eff)}"${hideEff ? " hidden disabled" : ""}><option value="${esc(eff)}" selected>${esc(EFFORT_LABEL[eff] || eff || tx("common.default", "默认"))}</option></select></div>
+          </div>`;
     };
     const localMs = (state.machines || []).filter((m) => !m.hub);
     const many = localMs.length > 1;
     const cwdDisp = tildeForMachine(s.worker_cwd, s.worker_machine || "");
+    const bypassCopy = splitColonLabel(tx("set.bypassLabel", "跳过权限确认：自动执行命令与改文件（重启 Collie、新派 agent 生效）"));
+    const pausedCopy = splitColonLabel(tx("set.pausedLabel", "暂停投递：事件照收，先不交给 agent"));
     setTimeout(() => bindSettings($("#settings-form")));
     return `<form class="settings" id="settings-form">
       <div class="router-pending-bar" id="settings-pending-bar" hidden></div>
@@ -23999,24 +24149,36 @@
           </div>
           <p>${esc(tx("set.routerDesc", "负责理解、分派与回复，选轻量快速的模型即可。"))}</p>
         </header>
-        <div class="set-grid three">
-          <label>Agent<select name="router_kind" data-title="${esc(tx("set.routerKindTitle", "Collie 自己用的 agent"))}">${routerKindOpts(s.router_kind)}</select></label>
+        <div class="set-box">
+          <div class="set-row is-stack-mobile">
+            <div class="set-row-copy"><label class="set-row-label" for="set-router-kind">Agent</label></div>
+            <div class="set-row-ctl"><select id="set-router-kind" name="router_kind" data-pick="compact" data-seg-max="4" data-title="${esc(tx("set.routerKindTitle", "Collie 自己用的 agent"))}">${routerKindOpts(s.router_kind)}</select></div>
+          </div>
           ${modelPick("router", s.router_kind, s.router_model, s.router_effort)}
+          <details class="set-adv set-subfold" ${(s.router_args || []).length ? "open" : ""}><summary>${esc(tx("set.moreArgs", "更多启动参数"))}</summary>
+            <div class="set-subfold-body">
+              <label><input name="router_args" class="mono" value="${esc((s.router_args || []).join(" "))}" placeholder="${esc(tx("set.argsPh", "例如 --permission-mode plan"))}" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${tx("set.argsHelpHtml", "原样加在启动命令后面；工作目录 <code>{dir}</code>", { dir: esc(tilde(r.router_dir)) })}</small></label>
+            </div>
+          </details>
         </div>
-        <details class="set-adv" ${(s.router_args || []).length ? "open" : ""}><summary>${esc(tx("set.moreArgs", "更多启动参数"))}</summary>
-          <label><input name="router_args" class="mono" value="${esc((s.router_args || []).join(" "))}" placeholder="${esc(tx("set.argsPh", "例如 --permission-mode plan"))}" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${tx("set.argsHelpHtml", "原样加在启动命令后面；工作目录 <code>{dir}</code>", { dir: esc(tilde(r.router_dir)) })}</small></label>
-        </details>
       </section>
 
       <section class="card set-sec">
         <header><h4>${esc(tx("set.workerTitle", "派活默认"))}</h4><p>${esc(tx("set.workerDesc", "默认兜底配置；想按任务分模型（如写文档用某模型），对话里告诉 Collie 一次即会长期记住。"))}</p></header>
-        <div class="set-grid three">
-          <label>Agent<select name="worker_kind" data-title="${esc(tx("set.workerKindTitle", "派活默认用"))}">${workerKindOpts(s.worker_kind)}</select></label>
+        <div class="set-box">
+          <div class="set-row">
+            <div class="set-row-copy"><label class="set-row-label" for="set-worker-kind">Agent</label></div>
+            <div class="set-row-ctl"><select id="set-worker-kind" name="worker_kind" data-pick="compact" data-seg-max="4" data-title="${esc(tx("set.workerKindTitle", "派活默认用"))}">${workerKindOpts(s.worker_kind)}</select></div>
+          </div>
           ${modelPick("worker", s.worker_kind, s.worker_model, s.worker_effort)}
-        </div>
-        <div class="set-grid three">
-          ${many ? `<label>${esc(tx("set.machine", "电脑"))}<select name="worker_machine" data-title="${esc(tx("set.machineTitle", "派活默认在哪台电脑"))}">${localMs.map((m) => { const alias = String(m.alias || "").trim(); const raw = String(m.name || "").trim(); const sub = alias && raw && raw !== alias ? raw : ""; const suffix = m.local ? tx("common.hubSuffix", "（hub）") : m.online ? "" : tx("common.offlineSuffix", "（离线）"); return `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${m.id === (s.worker_machine || "") ? "selected" : ""}>${esc(machineDisplay(m))}${esc(suffix)}</option>`; }).join("")}</select></label>` : ""}
-          <label class="${many ? "span2" : "span3"}">${esc(tx("set.cwd", "目录"))}<input name="worker_cwd" class="mono" value="${esc(cwdDisp)}" placeholder="${esc(tx("set.cwdPh", "~ 或输入任意目录路径"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+          ${many ? `<div class="set-row">
+            <div class="set-row-copy"><label class="set-row-label" for="set-worker-machine">${esc(tx("set.machine", "电脑"))}</label></div>
+            <div class="set-row-ctl"><select id="set-worker-machine" name="worker_machine" data-pick="compact" data-title="${esc(tx("set.machineTitle", "派活默认在哪台电脑"))}">${localMs.map((m) => { const alias = String(m.alias || "").trim(); const raw = String(m.name || "").trim(); const sub = alias && raw && raw !== alias ? raw : ""; const suffix = m.local ? tx("common.hubSuffix", "（hub）") : m.online ? "" : tx("common.offlineSuffix", "（离线）"); return `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${m.id === (s.worker_machine || "") ? "selected" : ""}>${esc(machineDisplay(m))}${esc(suffix)}</option>`; }).join("")}</select></div>
+          </div>` : ""}
+          <div class="set-row is-stack-mobile">
+            <div class="set-row-copy"><label class="set-row-label" for="set-worker-cwd">${esc(tx("set.cwd", "目录"))}</label></div>
+            <div class="set-row-ctl"><input id="set-worker-cwd" name="worker_cwd" class="mono" value="${esc(cwdDisp)}" placeholder="${esc(tx("set.cwdPh", "~ 或输入任意目录路径"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></div>
+          </div>
         </div>
       </section>
 
@@ -24024,41 +24186,83 @@
 
       <section class="card set-sec">
         <header><h4>${esc(tx("set.memSecTitle", "记忆与会话"))}</h4><p>${esc(tx("set.memSecDesc", "对话超限时自动交接新会话，夜间自动整理记忆。"))}</p></header>
-        <div class="set-grid">
-          <label>${esc(tx("set.rotateLabel", "上下文用到多少时换新会话"))}<select name="rotate_pct" data-pick="compact" data-title="${esc(tx("set.rotateLabel", "上下文用到多少时换新会话"))}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? esc(tx("common.never", "从不")) : p + "%"}</option>`).join("")}</select><small>${esc(tx("set.rotateHelp", "窗口大小按 agent 自己的设置算"))}</small></label>
-          <label>${esc(tx("set.dreamLabel", "每晚做梦"))}<select name="dream_at" data-pick="compact" data-title="${esc(tx("set.dreamLabel", "每晚做梦"))}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? esc(tx("common.off", "不做")) : t}</option>`).join("")}</select><small>${esc(tx("set.dreamHelp", "当天没有新对话就跳过"))}</small></label>
+        <div class="set-box">
+          <div class="set-row is-stack-mobile">
+            <div class="set-row-copy">
+              <label class="set-row-label" for="set-rotate-pct">${esc(tx("set.rotateLabel", "上下文用到多少时换新会话"))}</label>
+              <small>${esc(tx("set.rotateHelp", "窗口大小按 agent 自己的设置算"))}</small>
+            </div>
+            <div class="set-row-ctl"><select id="set-rotate-pct" name="rotate_pct" data-pick="compact" data-seg-max="5" data-title="${esc(tx("set.rotateLabel", "上下文用到多少时换新会话"))}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? esc(tx("common.never", "从不")) : p + "%"}</option>`).join("")}</select></div>
+          </div>
+          <div class="set-row is-stack-mobile">
+            <div class="set-row-copy">
+              <label class="set-row-label" for="set-dream-at">${esc(tx("set.dreamLabel", "每晚做梦"))}</label>
+              <small>${esc(tx("set.dreamHelp", "当天没有新对话就跳过"))}</small>
+            </div>
+            <div class="set-row-ctl"><select id="set-dream-at" name="dream_at" data-pick="compact" data-seg-max="4" data-title="${esc(tx("set.dreamLabel", "每晚做梦"))}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? esc(tx("common.off", "不做")) : t}</option>`).join("")}</select></div>
+          </div>
+          <div class="set-row set-mem-io">
+            <div class="set-row-copy set-mem-io-copy">
+              <span class="set-row-label set-mem-io-title">${esc(tx("set.memBackupTitle", "记忆备份与迁移"))}</span>
+              <small>${tx("set.memBackupDescHtml", "打包下载全部 <code>.md</code> 记忆，或从 <code>.zip</code> 备份恢复；导入前会自动备份当前记忆。")}</small>
+            </div>
+            <div class="set-row-ctl set-mem-io-acts">
+              <button type="button" class="btn small" data-act="mem-export">${esc(tx("set.memExport", "导出记忆"))}</button>
+              <button type="button" class="btn small" data-act="mem-import">${esc(tx("set.memImport", "导入记忆"))}</button>
+            </div>
+          </div>
         </div>
         <p class="int-set-note set-routines-moved">${tx("set.routinesMovedNoteHtml", '每日晨报、每周复盘、滞留事项轻提醒已统一到 <button type="button" data-go-tab="timers">自动化 → 定时</button> 的「推荐定时」分区。')}</p>
-        <div class="set-mem-io">
-          <div class="set-mem-io-copy">
-            <span class="set-mem-io-title">${esc(tx("set.memBackupTitle", "记忆备份与迁移"))}</span>
-            <small>${tx("set.memBackupDescHtml", "打包下载全部 <code>.md</code> 记忆，或从 <code>.zip</code> 备份恢复；导入前会自动备份当前记忆。")}</small>
-          </div>
-          <div class="set-mem-io-acts">
-            <button type="button" class="btn small" data-act="mem-export">${esc(tx("set.memExport", "导出记忆"))}</button>
-            <button type="button" class="btn small" data-act="mem-import">${esc(tx("set.memImport", "导入记忆"))}</button>
-          </div>
-        </div>
       </section>
 
       <section class="card set-sec">
         <header><h4>${esc(tx("set.notifyTitle", "通知"))}</h4></header>
-        <div class="set-grid">
-          <label>${esc(tx("set.notifyWhenLabel", "什么时候推送"))}<select name="notify_level" data-pick="compact" data-title="${esc(tx("set.notifyWhenLabel", "什么时候推送"))}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${esc(tx("set.notifyQuietSub", "卡住、要你确认、出错"))}">${esc(tx("set.notifyQuiet", "只在需要你时"))}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${esc(tx("set.notifyNormalSub", "外加 Collie 的回复，比如做完事的汇报"))}">${esc(tx("set.notifyNormal", "也推送 Collie 的回复"))}</option></select><small>${esc(tx("set.notifyWhenHelp", "你正开着 Collie 的网页时不推"))}</small></label>
+        <div class="set-box">
+          <div class="set-row is-stack-mobile">
+            <div class="set-row-copy">
+              <label class="set-row-label" for="set-notify-level">${esc(tx("set.notifyWhenLabel", "什么时候推送"))}</label>
+              <small>${esc(tx("set.notifyWhenHelp", "你正开着 Collie 的网页时不推"))}</small>
+            </div>
+            <div class="set-row-ctl"><select id="set-notify-level" name="notify_level" data-pick="compact" data-seg-max="4" data-title="${esc(tx("set.notifyWhenLabel", "什么时候推送"))}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${esc(tx("set.notifyQuietSub", "卡住、要你确认、出错"))}">${esc(tx("set.notifyQuiet", "只在需要你时"))}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${esc(tx("set.notifyNormalSub", "外加 Collie 的回复，比如做完事的汇报"))}">${esc(tx("set.notifyNormal", "也推送 Collie 的回复"))}</option></select></div>
+          </div>
         </div>
         <p class="int-set-note set-notify-channels">${tx("set.notifyChannelsNoteHtml", '飞书 / Webhook 推送渠道统一在 <button type="button" data-go-tab="integrations" data-go-adv="1">自动化 → 外部接入</button> 的「自定义通知与本地脚本（高级）」中管理。')}</p>
       </section>
 
       <section class="card set-sec">
         <header><h4>${esc(tx("set.otherTitle", "其他"))}</h4></header>
-        <div class="set-grid">
-          <label>${esc(tx("set.replyChars", "聊天回复长度"))}<input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"><small>${esc(tx("set.replyCharsHelp", "平时每条回复的大致字数，要求详述时会自动写长"))}</small></label>
-          <label>${esc(tx("set.stallMins", "多久没进展算卡住"))}<input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"><small>${esc(tx("set.stallMinsHelp", "分钟；0 表示不检查"))}</small></label>
+        <div class="set-box">
+          <div class="set-row">
+            <div class="set-row-copy">
+              <label class="set-row-label" for="set-reply-chars">${esc(tx("set.replyChars", "聊天回复长度"))}</label>
+              <small>${esc(tx("set.replyCharsHelp", "平时每条回复的大致字数，要求详述时会自动写长"))}</small>
+            </div>
+            <div class="set-row-ctl"><input id="set-reply-chars" name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"></div>
+          </div>
+          <div class="set-row">
+            <div class="set-row-copy">
+              <label class="set-row-label" for="set-stall-minutes">${esc(tx("set.stallMins", "多久没进展算卡住"))}</label>
+              <small>${esc(tx("set.stallMinsHelp", "分钟；0 表示不检查"))}</small>
+            </div>
+            <div class="set-row-ctl"><input id="set-stall-minutes" name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"></div>
+          </div>
+          <div class="set-row">
+            <div class="set-row-copy">
+              <label class="set-row-label" for="set-bypass">${esc(bypassCopy.title)}</label>
+              ${bypassCopy.hint ? `<small>${esc(bypassCopy.hint)}</small>` : ""}
+            </div>
+            <div class="set-row-ctl"><input id="set-bypass" type="checkbox" switch class="set-switch" name="bypass" ${s.ask_permissions ? "" : "checked"}></div>
+          </div>
+          <div class="set-row">
+            <div class="set-row-copy">
+              <label class="set-row-label" for="set-paused">${esc(pausedCopy.title)}</label>
+              ${pausedCopy.hint ? `<small>${esc(pausedCopy.hint)}</small>` : ""}
+            </div>
+            <div class="set-row-ctl"><input id="set-paused" type="checkbox" switch class="set-switch" name="paused" ${s.paused ? "checked" : ""}></div>
+          </div>
         </div>
-        <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}> ${esc(tx("set.bypassLabel", "跳过权限确认：自动执行命令与改文件（重启 Collie、新派 agent 生效）"))}</label>
-        <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> ${esc(tx("set.pausedLabel", "暂停投递：事件照收，先不交给 agent"))}</label>
       </section>
-      <p class="panel-intro">${tx("set.localPrefsHintHtml", '本机界面语言、主题与外观在 <a href="#/prefs">偏好设置</a>。')}</p>
+      <p class="panel-intro set-prefs-note">${tx("set.localPrefsHintHtml", '本机界面语言、主题与外观在 <a href="#/prefs">偏好设置</a>。')}</p>
     </form>`;
   }
 
