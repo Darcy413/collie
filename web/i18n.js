@@ -2252,6 +2252,7 @@
       "tl.changedFiles": "变更 {n} 个文件",
       "tl.changedOneFile": "变更 1 个文件",
       "tl.emptyOutput": "无输出",
+      "tl.cotTruncated": "思考过程较长，此处已截断展示",
     },
 
     en: {
@@ -4417,6 +4418,7 @@
       "tl.changedFiles": "{n} files changed",
       "tl.changedOneFile": "1 file changed",
       "tl.emptyOutput": "No output",
+      "tl.cotTruncated": "Reasoning truncated for brevity",
     },
   };
 

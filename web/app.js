@@ -1621,7 +1621,6 @@
   let toastPriorFocus = null;
   const toastHost = $("#toasts");
   const TOAST_BANNER_GAP = 12;
-  const TOAST_WIDE_NOTES_MIN = 1360;
   function syncToastTopOffset(host = toastHost || $("#toasts")) {
     if (!host || !host.style || typeof host.style.setProperty !== "function") return 0;
     const openDlg = document.querySelector?.("dialog[open]");
@@ -1629,10 +1628,7 @@
       host.style.removeProperty?.("--toast-top");
       return 0;
     }
-    const vw = window.innerWidth || document.documentElement?.clientWidth || 1024;
-    const isMob = vw <= 760;
-    const isWideNotes = !isMob && !!document.body?.classList?.contains("collie-has-notes") && vw >= TOAST_WIDE_NOTES_MIN;
-    const base = isMob ? 72 : (isWideNotes ? 72 : 78);
+    const base = 72;
     let clearBottom = 0;
     const trackRect = (el) => {
       if (!el || el.hidden || typeof el.getBoundingClientRect !== "function") return;
@@ -28060,7 +28056,7 @@
       const parts = [turn.id, turn.status, turn.user ? `${turn.user.index}:${turn.user.msg.text || ""}` : ""];
       for (const it of turn.rawItems) {
         const m = it.msg;
-        parts.push(`${it.index}:${m.kind}:${m.phase || ""}:${m.status || ""}:${m.step_id || ""}:${m.name || ""}:${m.error ? 1 : 0}:${m.duration_ms || 0}:${(m.text || "").length}:${(m.output || "").length}:${(m.diff || "").length}`);
+        parts.push(`${it.index}:${m.kind}:${m.phase || ""}:${m.status || ""}:${m.step_id || ""}:${m.name || ""}:${m.error ? 1 : 0}:${m.truncated ? 1 : 0}:${m.duration_ms || 0}:${(m.text || "").length}:${(m.output || "").length}:${(m.diff || "").length}`);
       }
       return parts.join("|");
     } catch {
@@ -28090,7 +28086,7 @@
   }
   function tlFormatDurMs(ms) {
     const n = Number(ms);
-    if (!Number.isFinite(n) || n <= 0) return "";
+    if (!Number.isFinite(n) || n < 50) return "";
     const sec = n / 1000;
     if (sec < 10) return sec.toFixed(1) + "s";
     const rounded = Math.round(sec);
@@ -28227,6 +28223,7 @@
         verb: running && !summary ? tx("tl.thinking", "思考中…") : tx("tl.verbThought", "思考"),
         target: summary,
         prose,
+        truncated: !!m.truncated,
         startedAt,
         durationMs,
         whisper: running && isLastInTurn ? String(liveCtx?.liveTail || "").replace(/\s*\n+\s*/g, " · ").trim() : "",
@@ -28321,7 +28318,8 @@
       const elapsed = Math.max(100, Date.now() - step.startedAt);
       durHtml = `<span class="tl-dur" data-dur-for="${esc(step.id)}" data-started-at="${step.startedAt}">${esc(tlFormatRunningMs(elapsed))}</span>`;
     } else if (step.durationMs > 0) {
-      durHtml = `<span class="tl-dur">${esc(tlFormatDurMs(step.durationMs))}</span>`;
+      const formattedDur = tlFormatDurMs(step.durationMs);
+      if (formattedDur) durHtml = `<span class="tl-dur">${esc(formattedDur)}</span>`;
     }
 
     const whisperHtml = isRunning
@@ -28343,7 +28341,10 @@
     const isOpen = tlState.openStepIds.has(step.id);
     let detailHtml = "";
     if (isThought) {
-      detailHtml = `<div class="tl-detail"><div class="cot-box">${tlRenderCotProse(step.prose)}</div></div>`;
+      const truncHtml = step.truncated
+        ? `<div class="cot-trunc">${esc(tx("tl.cotTruncated", "思考过程较长，此处已截断展示"))}</div>`
+        : "";
+      detailHtml = `<div class="tl-detail"><div class="cot-box">${tlRenderCotProse(step.prose)}${truncHtml}</div></div>`;
     } else {
       const copyPayload = step.diff || step.output || step.detail || step.subagent?.prompt || step.cmd || "";
       if (copyPayload) tlState.copyPayloads.set(step.id, copyPayload);
@@ -40091,12 +40092,12 @@
     }
     if (fenceTag === "mermaid" && raw.trim()) {
       const hash = richVisualHash("mermaid:" + raw);
-      return `<div class="rv-card rv-mermaid is-pending" data-rv-kind="mermaid" data-rv-hash="${hash}" data-rv-mode="diagram"><div class="rv-float-acts" role="toolbar" aria-label="${esc(tx("rv.mermaidOpsAria", "Mermaid 图表操作"))}"><button type="button" class="rv-ico" data-rv-toggle="source" aria-pressed="false" title="${esc(tx("rv.viewSource", "查看源码"))}" aria-label="${esc(tx("rv.mermaidSourceAria", "查看 Mermaid 源码"))}">${ICON_RV_CODE}</button><button type="button" class="rv-ico" data-rv-expand="mermaid" title="${esc(tx("rv.expandFull", "全屏放大"))}" aria-label="${esc(tx("rv.mermaidExpandAria", "全屏放大查看图表"))}" hidden>${ICON_RV_EXPAND}</button></div><div class="rv-stage rv-mermaid-stage" role="img" aria-label="${esc(tx("rv.mermaidChart", "Mermaid 图表"))}"><div class="rv-mermaid-skeleton" aria-hidden="true"><span>${esc(tx("rv.mermaidLoading", "渲染图表中…"))}</span></div></div><pre class="rv-source" hidden><code data-lang="mermaid">${esc(raw)}</code></pre></div>`;
+      return `<div class="rv-card rv-mermaid is-pending" data-rv-kind="mermaid" data-rv-hash="${hash}" data-rv-mode="diagram"><div class="rv-float-acts" role="toolbar" aria-label="${esc(tx("rv.mermaidOpsAria", "Mermaid 图表操作"))}"><button type="button" class="rv-ico" data-rv-toggle="source" aria-pressed="false" title="${esc(tx("rv.viewSource", "查看源码"))}" aria-label="${esc(tx("rv.mermaidSourceAria", "查看 Mermaid 源码"))}">${ICON_RV_CODE}</button><button type="button" class="rv-ico" data-rv-expand="mermaid" title="${esc(tx("rv.expandFull", "全屏放大"))}" aria-label="${esc(tx("rv.mermaidExpandAria", "全屏放大查看图表"))}" hidden>${ICON_RV_EXPAND}</button></div><div class="rv-stage rv-mermaid-stage" role="img" aria-label="${esc(tx("rv.mermaidChart", "Mermaid 图表"))}"><div class="rv-mermaid-skeleton" aria-hidden="true"><span>${esc(tx("rv.mermaidLoading", "渲染图表中…"))}</span></div></div><span class="rv-scroll-cue" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></span><pre class="rv-source" hidden><code data-lang="mermaid">${esc(raw)}</code></pre></div>`;
     }
     if (fenceTag === "svg" && raw.trim()) {
       const hash = richVisualHash("svg:" + raw);
       const pauseLbl = esc(tx("rv.pauseMotion", "暂停动效"));
-      return `<div class="rv-card rv-svg is-pending" data-rv-kind="svg" data-rv-hash="${hash}" data-rv-mode="diagram"><div class="rv-float-acts" role="toolbar" aria-label="${esc(tx("rv.svgOpsAria", "SVG 图表操作"))}"><button type="button" class="rv-ico" data-rv-anim-toggle title="${pauseLbl}" aria-label="${pauseLbl}" hidden>${ICON_RV_PAUSE}${ICON_RV_PLAY}</button><button type="button" class="rv-ico" data-rv-toggle="source" aria-pressed="false" title="${esc(tx("rv.viewSource", "查看源码"))}" aria-label="${esc(tx("rv.svgSourceAria", "查看 SVG 源码"))}">${ICON_RV_CODE}</button><button type="button" class="rv-ico" data-rv-expand="svg" title="${esc(tx("rv.expandFull", "全屏放大"))}" aria-label="${esc(tx("rv.svgExpandAria", "全屏放大查看 SVG"))}" hidden>${ICON_RV_EXPAND}</button></div><div class="rv-stage rv-svg-stage" role="img" aria-label="${esc(tx("rv.svgChart", "SVG 图表"))}"><div class="rv-mermaid-skeleton" aria-hidden="true"><span>${esc(tx("rv.svgLoading", "渲染 SVG 中…"))}</span></div></div><pre class="rv-source" hidden><code data-lang="html">${highlightCode(raw, "html")}</code></pre></div>`;
+      return `<div class="rv-card rv-svg is-pending" data-rv-kind="svg" data-rv-hash="${hash}" data-rv-mode="diagram"><div class="rv-float-acts" role="toolbar" aria-label="${esc(tx("rv.svgOpsAria", "SVG 图表操作"))}"><button type="button" class="rv-ico" data-rv-anim-toggle title="${pauseLbl}" aria-label="${pauseLbl}" hidden>${ICON_RV_PAUSE}${ICON_RV_PLAY}</button><button type="button" class="rv-ico" data-rv-toggle="source" aria-pressed="false" title="${esc(tx("rv.viewSource", "查看源码"))}" aria-label="${esc(tx("rv.svgSourceAria", "查看 SVG 源码"))}">${ICON_RV_CODE}</button><button type="button" class="rv-ico" data-rv-expand="svg" title="${esc(tx("rv.expandFull", "全屏放大"))}" aria-label="${esc(tx("rv.svgExpandAria", "全屏放大查看 SVG"))}" hidden>${ICON_RV_EXPAND}</button></div><div class="rv-stage rv-svg-stage" role="img" aria-label="${esc(tx("rv.svgChart", "SVG 图表"))}"><div class="rv-mermaid-skeleton" aria-hidden="true"><span>${esc(tx("rv.svgLoading", "渲染 SVG 中…"))}</span></div></div><span class="rv-scroll-cue" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></span><pre class="rv-source" hidden><code data-lang="html">${highlightCode(raw, "html")}</code></pre></div>`;
     }
     const htmlCard = parseHtmlCardInfo(info);
     if (htmlCard && raw.trim()) {

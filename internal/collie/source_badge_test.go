@@ -521,6 +521,9 @@ func TestEmitHumanSourceLabelInTriggerAndRouterDoc(t *testing.T) {
 	if !strings.Contains(routerDoc, "When a message arrives from an external chat (`via …`) asking for text to send back there, reply directly with the ready-to-paste text itself.") {
 		t.Fatalf("routerDoc missing concise positive external-chat drafting convention")
 	}
+	if !strings.Contains(routerDoc, "Add `--check` for standalone paste-back drafts") {
+		t.Fatalf("routerDoc missing standalone ready-to-paste --check convention")
+	}
 
 	// 2) Integration EmitHuman propagates sanitized SourceLabel + SourceContext into Trigger + router prompt
 	// without polluting the visible user bubble text.

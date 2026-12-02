@@ -44,7 +44,7 @@ for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI
     "tl.verbThought", "tl.verbRead", "tl.verbSearch", "tl.verbEdit", "tl.verbExec",
     "tl.verbSubagent", "tl.verbWeb", "tl.thinking", "tl.doneThoughtAndSteps",
     "tl.doneStepsOnly", "tl.doneThoughtOnly", "tl.earlierSteps", "tl.errCount",
-    "tl.badgePass", "tl.badgeErr", "tl.changedFiles", "tl.changedOneFile",
+    "tl.badgePass", "tl.badgeErr", "tl.changedFiles", "tl.changedOneFile", "tl.cotTruncated",
   ]) {
     assert.ok(D.zh[key], name + " missing zh key " + key);
     assert.ok(D.en[key], name + " missing en key " + key);
@@ -330,6 +330,21 @@ assert.equal(T.pluginCleanSummary("运行中", "运行中 · polling"), "polling
 assert.equal(T.pluginCleanSummary("已连通", "已连通"), "", "strips identical status-only summary");
 assert.equal(T.pluginCleanSummary("Connected", "Connected · v1.2"), "v1.2", "strips duplicated EN prefix");
 assert.equal(T.pluginCleanSummary("Connected", "ConnectedUser"), "ConnectedUser", "keeps non-delimited word starting with label");
+
+// ─── 7. Claude CoT Truncated Notice & Honest Hidden Zero/Sub-50ms Duration ───
+ctx.CollieI18n.setLang("zh", { persist: false, notify: false });
+wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;
+T.setWorkerLive(true, "");
+const claudeCotMsgs = [
+  { kind: "user", turn_id: "turn-c1", text: "检查长思考块展示" },
+  { kind: "thought", turn_id: "turn-c1", step_id: "c1-th-zero", summary: "单时间戳无耗时思考", duration_ms: 0, text: "完整思考内容", truncated: false },
+  { kind: "thought", turn_id: "turn-c1", step_id: "c1-th-tiny", summary: "极短噪声耗时思考", duration_ms: 24, text: "很长的推理过程 …", truncated: true },
+];
+T.drawThread(claudeCotMsgs, wdThread);
+const htmlCot = wdThread.innerHTML;
+assert.ok(!htmlCot.includes('class="tl-dur"'), "0ms and <50ms thoughts must cleanly hide duration instead of rendering 0s or 0.0s");
+assert.ok(htmlCot.includes('class="cot-trunc">思考过程较长，此处已截断展示</div>'), "truncated thought must display clear Chinese truncation notice inside .cot-box");
+assert.equal((htmlCot.match(/class="cot-trunc"/g) || []).length, 1, "non-truncated thought must not display truncation notice");
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")

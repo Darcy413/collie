@@ -57,6 +57,7 @@ type Message struct {
 	DiffStat   *DiffStat     `json:"diff_stat,omitempty"`   // {added, removed}
 	StartedAt  int64         `json:"started_at,omitempty"`  // Unix ms
 	DurationMs int64         `json:"duration_ms,omitempty"` // elapsed ms
+	Truncated  bool          `json:"truncated,omitempty"`   // thought body clipped at maxThought
 	at         int64         // where in the log its line starts
 }
 
@@ -82,7 +83,7 @@ const (
 	maxOutput   = 1600
 	maxInput    = 400
 	maxDetail   = 2400
-	maxThought  = 4000
+	maxThought  = 8000
 	maxDiff     = 4000
 )
 
@@ -110,6 +111,17 @@ func clipRaw(s string, n int) string {
 
 func clip(s string, n int) string {
 	return clipRaw(strings.TrimSpace(s), n)
+}
+
+func clipThoughtRaw(s string, n int) (string, bool) {
+	if len(s) <= n {
+		return s, false
+	}
+	return clipRaw(s, n), true
+}
+
+func clipThought(s string, n int) (string, bool) {
+	return clipThoughtRaw(strings.TrimSpace(s), n)
 }
 
 // update reads any complete lines appended since the last call. It reports
@@ -756,6 +768,183 @@ func firstMeaningfulLine(s string) string {
 	return ""
 }
 
+func hasExecDirectivePrefix(s string) bool {
+	s = strings.TrimSpace(s)
+	low := strings.ToLower(s)
+	return strings.HasPrefix(low, "// @exec") ||
+		strings.HasPrefix(low, "//@exec") ||
+		strings.HasPrefix(low, "/* @exec") ||
+		strings.HasPrefix(low, "/*@exec") ||
+		strings.HasPrefix(low, "# @exec") ||
+		strings.HasPrefix(low, "#@exec")
+}
+
+// firstCodeIntentLine skips leading execution control directives (e.g.
+// `// @exec: {"yield_time_ms": ...}`, `/* @exec ... */`, `# @exec: ...`) and
+// comment headers to extract the first concrete intent line from a code snippet.
+func firstCodeIntentLine(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	inBlock := false
+	for _, raw := range strings.Split(s, "\n") {
+		l := strings.TrimSpace(raw)
+		if l == "" {
+			continue
+		}
+		if inBlock {
+			if idx := strings.Index(l, "*/"); idx >= 0 {
+				inBlock = false
+				l = strings.TrimSpace(l[idx+2:])
+				if l == "" {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		if strings.HasPrefix(l, "/*") {
+			if idx := strings.Index(l, "*/"); idx >= 0 {
+				l = strings.TrimSpace(l[idx+2:])
+				if l == "" {
+					continue
+				}
+			} else {
+				inBlock = true
+				continue
+			}
+		}
+		low := strings.ToLower(l)
+		if strings.HasPrefix(low, "//") || strings.HasPrefix(low, "# @") || strings.HasPrefix(low, "#@") {
+			continue
+		}
+		return oneLine(l)
+	}
+	return ""
+}
+
+func stripCodeKeyPrefix(s string) (body string, hadPrefix bool) {
+	trimmed := strings.TrimSpace(s)
+	low := strings.ToLower(trimmed)
+	for _, p := range []string{"code:", "script:"} {
+		if strings.HasPrefix(low, p) {
+			return strings.TrimSpace(trimmed[len(p):]), true
+		}
+	}
+	return trimmed, false
+}
+
+// isCodeModeBoilerplate detects Code Mode tool inputs wrapped in execution
+// directives (`// @exec: ...`) or JS/TS orchestration scaffolding (`code: const ...`).
+func isCodeModeBoilerplate(inp string) bool {
+	trimmed := strings.TrimSpace(inp)
+	if trimmed == "" {
+		return false
+	}
+	if hasExecDirectivePrefix(trimmed) {
+		return true
+	}
+	body, hadCodePrefix := stripCodeKeyPrefix(trimmed)
+	if body == "" {
+		return hadCodePrefix
+	}
+	if hasExecDirectivePrefix(body) {
+		return true
+	}
+	low := strings.ToLower(body)
+	for _, p := range []string{"const ", "let ", "var ", "async ", "await ", "import ", "function "} {
+		if strings.HasPrefix(low, p) {
+			return true
+		}
+	}
+	if hadCodePrefix && (strings.HasPrefix(low, "//") || strings.HasPrefix(low, "/*")) {
+		return true
+	}
+	return false
+}
+
+// semanticACPTitleTarget extracts a clean target phrase from a descriptive ACP
+// tool title (e.g. "Read: SKILL.md (+2)" -> "SKILL.md (+2)"), returning "" for
+// generic/placeholder titles that add no target detail beyond the step verb.
+func semanticACPTitleTarget(title, category string) string {
+	t := strings.TrimSpace(title)
+	if t == "" || t == doubaoPlaceholderTool {
+		return ""
+	}
+	low := strings.ToLower(t)
+	switch low {
+	case "tool", "code", "exec", "execute", "command", "bash", "shell",
+		"read", "read_file", "edit", "edit_file", "write", "write_file",
+		"search", "grep", "glob", "fetch", "web":
+		return ""
+	}
+	// Strip redundant verb prefix already conveyed by the timeline step category.
+	if idx := strings.Index(t, ":"); idx > 0 && idx < 16 {
+		prefix := strings.ToLower(strings.TrimSpace(t[:idx]))
+		rest := strings.TrimSpace(t[idx+1:])
+		if rest != "" {
+			strip := false
+			switch category {
+			case "read":
+				strip = prefix == "read" || prefix == "view" || prefix == "cat"
+			case "search":
+				strip = prefix == "search" || prefix == "grep" || prefix == "glob" || prefix == "find"
+			case "edit":
+				strip = prefix == "edit" || prefix == "write" || prefix == "patch" || prefix == "delete" || prefix == "move"
+			case "command":
+				strip = prefix == "bash" || prefix == "shell" || prefix == "run" || prefix == "exec" || prefix == "execute" || prefix == "command"
+			case "web":
+				strip = prefix == "web" || prefix == "fetch" || prefix == "websearch" || prefix == "webfetch"
+			}
+			if strip {
+				return rest
+			}
+		}
+	}
+	return t
+}
+
+func acpToolSummary(title, category, input string, locs []string) (summary, detail string) {
+	var paths []string
+	for _, p := range locs {
+		if p = strings.TrimSpace(p); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	inp := strings.TrimSpace(input)
+	if inp == "" {
+		if len(paths) > 0 {
+			return clip(strings.Join(paths, ", "), maxInput), ""
+		}
+		if sem := semanticACPTitleTarget(title, category); sem != "" {
+			return clip(sem, maxInput), ""
+		}
+		return "", ""
+	}
+	if isCodeModeBoilerplate(inp) {
+		body, _ := stripCodeKeyPrefix(inp)
+		intent := firstCodeIntentLine(body)
+		if sem := semanticACPTitleTarget(title, category); sem != "" {
+			if intent != "" && intent != sem {
+				detail = clip(body, maxDetail)
+			}
+			return clip(sem, maxInput), detail
+		}
+		if len(paths) > 0 {
+			if intent != "" {
+				detail = clip(body, maxDetail)
+			}
+			return clip(strings.Join(paths, ", "), maxInput), detail
+		}
+		if intent != "" {
+			if intent != body {
+				detail = clip(body, maxDetail)
+			}
+			return clip(intent, maxInput), detail
+		}
+		return "", ""
+	}
+	return clip(inp, maxInput), ""
+}
+
 func joinNonEmpty(sep string, parts ...string) string {
 	var out []string
 	for _, p := range parts {
@@ -953,7 +1142,14 @@ func buildToolMessage(name string, raw json.RawMessage) *Message {
 		}
 	}
 	if m == nil {
-		msg.Input = clip(plain, maxInput)
+		cleanPlain := plain
+		if hasExecDirectivePrefix(plain) {
+			cleanPlain = firstCodeIntentLine(plain)
+			if cleanPlain != plain && plain != "" {
+				msg.Detail = clip(plain, maxDetail)
+			}
+		}
+		msg.Input = clip(cleanPlain, maxInput)
 		msg.Summary = msg.Input
 		msg.Category = toolCategory(name, nil)
 		return msg
@@ -1132,11 +1328,22 @@ func buildToolMessage(name string, raw json.RawMessage) *Message {
 	})
 	var parts []string
 	for _, k := range keys {
-		val := shortRef(firstMeaningfulLine(scalarString(m[k])))
+		rawVal := scalarString(m[k])
+		isCodeKey := strings.EqualFold(k, "code") || strings.EqualFold(k, "script")
+		var val string
+		if isCodeKey || hasExecDirectivePrefix(rawVal) {
+			val = firstCodeIntentLine(rawVal)
+		} else {
+			val = shortRef(firstMeaningfulLine(rawVal))
+		}
 		if val == "" {
 			continue
 		}
-		parts = append(parts, k+": "+clip(val, 60))
+		if len(keys) == 1 && isCodeKey {
+			parts = append(parts, clip(val, 80))
+		} else {
+			parts = append(parts, k+": "+clip(val, 60))
+		}
 		if len(parts) >= 3 {
 			break
 		}
@@ -1336,23 +1543,28 @@ func (t *transcript) claudeLine(line []byte) bool {
 					continue
 				}
 				if n := len(t.msgs); n > 0 && e.Message.ID != "" && t.lastID == e.Message.ID && t.msgs[n-1].Kind == "thought" {
-					t.msgs[n-1].Text = clip(t.msgs[n-1].Text+"\n\n"+th, maxThought)
-					t.msgs[n-1].Summary = thoughtSummary(t.msgs[n-1].Text)
-					if tsMs > 0 && t.msgs[n-1].StartedAt > 0 && tsMs >= t.msgs[n-1].StartedAt {
-						t.msgs[n-1].DurationMs = tsMs - t.msgs[n-1].StartedAt
+					prev := t.msgs[n-1]
+					if !prev.Truncated {
+						prev.Text, prev.Truncated = clipThought(prev.Text+"\n\n"+th, maxThought)
+						prev.Summary = thoughtSummary(prev.Text)
+					}
+					if tsMs > 0 && prev.StartedAt > 0 && tsMs > prev.StartedAt {
+						prev.DurationMs = tsMs - prev.StartedAt
 					}
 				} else {
 					sid := ""
 					if e.Message.ID != "" {
 						sid = fmt.Sprintf("thought:%s:%d", e.Message.ID, bi)
 					}
+					body, truncated := clipThought(th, maxThought)
 					t.add(&Message{
 						Kind:      "thought",
-						Text:      clip(th, maxThought),
-						Summary:   thoughtSummary(th),
+						Text:      body,
+						Summary:   thoughtSummary(body),
 						StepID:    sid,
 						Status:    "done",
 						StartedAt: tsMs,
+						Truncated: truncated,
 					})
 				}
 				changed = true
@@ -1438,13 +1650,14 @@ func (t *transcript) codexLine(line []byte) bool {
 		if len(parts) == 0 {
 			return false
 		}
-		body := strings.Join(parts, "\n\n")
+		body, truncated := clipThought(strings.Join(parts, "\n\n"), maxThought)
 		t.add(&Message{
 			Kind:      "thought",
-			Text:      clip(body, maxThought),
+			Text:      body,
 			Summary:   thoughtSummary(body),
 			Status:    "done",
 			StartedAt: tsMs,
+			Truncated: truncated,
 		})
 		return true
 	case "message":
@@ -1548,12 +1761,14 @@ func (t *transcript) agyLine(line []byte) bool {
 		changed := false
 		th := strings.TrimSpace(orStr(e.Thinking, e.Thought))
 		if th != "" {
+			body, truncated := clipThought(th, maxThought)
 			t.add(&Message{
 				Kind:      "thought",
-				Text:      clip(th, maxThought),
-				Summary:   thoughtSummary(th),
+				Text:      body,
+				Summary:   thoughtSummary(body),
 				Status:    "done",
 				StartedAt: tsMs,
+				Truncated: truncated,
 			})
 			changed = true
 		}
@@ -1690,8 +1905,8 @@ func (t *transcript) acpLine(line []byte) bool {
 		thKey := "th:" + e.ID
 		if len(t.msgs) > 0 && t.lastID == thKey && t.msgs[len(t.msgs)-1].Kind == "thought" {
 			prev := t.msgs[len(t.msgs)-1]
-			if len(prev.Text) < maxThought {
-				prev.Text = clipRaw(prev.Text+e.Text, maxThought)
+			if !prev.Truncated {
+				prev.Text, prev.Truncated = clipThoughtRaw(prev.Text+e.Text, maxThought)
 				prev.Summary = thoughtSummary(prev.Text)
 			}
 			if e.TS > 0 && prev.StartedAt > 0 && e.TS >= prev.StartedAt {
@@ -1713,7 +1928,7 @@ func (t *transcript) acpLine(line []byte) bool {
 		if e.ID != "" {
 			sid = fmt.Sprintf("thought:%s:%d", e.ID, t.lineAt)
 		}
-		body := clipRaw(strings.TrimLeft(e.Text, "\r\n"), maxThought)
+		body, truncated := clipThoughtRaw(strings.TrimLeft(e.Text, "\r\n"), maxThought)
 		t.add(&Message{
 			Kind:      "thought",
 			Text:      body,
@@ -1721,6 +1936,7 @@ func (t *transcript) acpLine(line []byte) bool {
 			StepID:    sid,
 			Status:    status,
 			StartedAt: e.TS,
+			Truncated: truncated,
 		})
 		t.lastID = thKey
 		return true
@@ -1766,18 +1982,28 @@ func (t *transcript) acpLine(line []byte) bool {
 		if cat := orStr(acpKindCategory(e.Kind), toolCategory(m.Name, m.Subagent)); cat != "" {
 			m.Category = cat
 		}
-		if inp := strings.TrimSpace(e.Input); inp != "" {
-			m.Input = clip(inp, maxInput)
-			m.Summary = m.Input
-		} else if len(e.Locations) > 0 {
-			var paths []string
-			for _, p := range e.Locations {
-				if p = strings.TrimSpace(p); p != "" {
-					paths = append(paths, p)
+		if strings.TrimSpace(e.Input) != "" || len(e.Locations) > 0 {
+			sum, det := acpToolSummary(m.Name, m.Category, e.Input, e.Locations)
+			if sum != "" {
+				m.Input = sum
+				m.Summary = sum
+			} else if isCodeModeBoilerplate(e.Input) && m.Summary == "" {
+				m.Input = ""
+				m.Summary = ""
+			}
+			if det != "" && m.Detail == "" {
+				m.Detail = det
+			}
+		} else if m.Summary == "" {
+			if sem := semanticACPTitleTarget(m.Name, m.Category); sem != "" {
+				m.Summary = clip(sem, maxInput)
+				if m.Input == "" {
+					m.Input = m.Summary
 				}
 			}
-			if len(paths) > 0 {
-				m.Input = clip(strings.Join(paths, ", "), maxInput)
+		} else if isCodeModeBoilerplate(m.Summary) {
+			if sem := semanticACPTitleTarget(m.Name, m.Category); sem != "" {
+				m.Input = clip(sem, maxInput)
 				m.Summary = m.Input
 			}
 		}

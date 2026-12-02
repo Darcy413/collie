@@ -706,7 +706,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app > .main { grid-column: 2; grid-row: 1; }
   /* Collapsed desktop sidebar keeps a calm 54px icon rail on the same plane (#t12760, #t12772) */
   .app.side-collapsed { --side-w: 54px; }
-  body.side-collapsed .toasts { --side-w: 54px; }
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-full { display: none; }
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-rail { display: flex; }
   /* Flat same-plane 240ms GPU glide with counter-translated anchored rail so icons NEVER disappear mid-glide (#t12980, #t12984, #t12988) */
@@ -770,7 +769,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
     --side-w: 54px;
     --side-overlay-w: clamp(276px, calc(108px + 16vw), 300px);
   }
-  body .toasts { --side-w: 54px; }
   .app > .side { grid-column: 1; grid-row: 1; position: relative; z-index: auto; overflow: visible; box-shadow: none; }
   .app > .main { grid-column: 2; grid-row: 1; }
   .app:not(.side-collapsed) #v-collie #crew { display: flex; }
@@ -6070,23 +6068,11 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 
 /* ─── toasts ─── */
 .toasts {
-  position: fixed; z-index: 65; inset: var(--toast-top, 78px) 20px auto auto; margin: 0; padding: 0; border: 0;
+  position: fixed; z-index: 65; inset: var(--toast-top, 72px) auto auto 50%;
+  transform: translateX(-50%); margin: 0; padding: 0; border: 0;
   background: transparent; color: inherit; overflow: visible; pointer-events: none;
-  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
   width: max-content; max-width: min(380px, calc(100vw - 32px));
-}
-@media (min-width: 1360px) {
-  body.collie-has-notes .toasts {
-    --toast-canvas: calc(100vw - var(--side-w));
-    --toast-free: calc((var(--toast-canvas) - var(--col)) / 2);
-    --toast-shift: min(
-      calc((var(--notes-w) + var(--notes-gap)) / 2),
-      max(0px, calc(var(--toast-free) - 20px))
-    );
-    inset: var(--toast-top, 72px) auto auto calc(var(--side-w) + var(--toast-canvas) / 2 - var(--toast-shift));
-    transform: translateX(-50%);
-    align-items: center;
-  }
 }
 .toasts[popover] {
   transition: opacity .16s ease, top .16s ease, display .16s ease;
@@ -6118,6 +6104,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 @media (max-width: 760px) {
   .toasts {
     inset: max(var(--toast-top, 0px), calc(72px + env(safe-area-inset-top))) 12px auto 12px;
+    transform: none;
     width: auto; max-width: none; align-items: center;
   }
 }
@@ -11882,23 +11869,43 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
 .rv-ico svg[hidden] { display: none; }
 
 /* Mermaid & SVG diagram stages: seamless editorial integration & silent fallback */
+@property --rv-fade-l {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --rv-fade-r {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes rv-reveal-fade-l {
+  to { --rv-fade-l: var(--rv-fade-size); }
+}
+@keyframes rv-hide-fade-r {
+  from { --rv-fade-r: var(--rv-fade-size); }
+}
 .rv-mermaid::before,
 .rv-mermaid::after,
 .rv-svg::before,
 .rv-svg::after {
-  content: ""; position: absolute; top: 28px; bottom: 0; width: 18px;
-  pointer-events: none; z-index: 2; opacity: 0; border-radius: 10px;
+  content: ""; position: absolute; top: 28px; bottom: 0; width: 32px;
+  pointer-events: none; z-index: 2; opacity: 0;
   transition: opacity .16s ease;
 }
 .rv-mermaid::before,
 .rv-svg::before {
   left: 0;
-  background: linear-gradient(to right, var(--bg) 15%, transparent);
+  background: linear-gradient(to right, var(--rv-edge-bg, var(--bg)) 20%, color-mix(in srgb, var(--rv-edge-bg, var(--bg)) 68%, transparent) 56%, transparent);
 }
 .rv-mermaid::after,
 .rv-svg::after {
   right: 0;
-  background: linear-gradient(to left, var(--bg) 15%, transparent);
+  background: linear-gradient(to left, var(--rv-edge-bg, var(--bg)) 22%, color-mix(in srgb, var(--rv-edge-bg, var(--bg)) 68%, transparent) 58%, transparent);
+}
+:root[data-theme="dark"] .rv-svg[data-rv-light-canvas="1"] { --rv-edge-bg: #f4f4f2; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rv-svg[data-rv-light-canvas="1"] { --rv-edge-bg: #f4f4f2; }
 }
 .rv-mermaid.can-scroll-l::before,
 .rv-svg.can-scroll-l::before { opacity: 1; }
@@ -11908,6 +11915,96 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
 .rv-mermaid[data-rv-mode="source"]::after,
 .rv-svg[data-rv-mode="source"]::before,
 .rv-svg[data-rv-mode="source"]::after { opacity: 0; }
+.rv-scroll-cue {
+  position: absolute;
+  right: 4px;
+  top: calc(50% + 14px);
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  pointer-events: none;
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
+  opacity: 0;
+  transform: translate3d(4px, -50%, 0);
+  transition: opacity .18s ease, transform .18s ease;
+}
+.rv-scroll-cue svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+:root[data-theme="dark"] .rv-scroll-cue {
+  background: color-mix(in srgb, var(--bg-2) 90%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .34);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rv-scroll-cue {
+    background: color-mix(in srgb, var(--bg-2) 90%, transparent);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .34);
+  }
+}
+.rv-mermaid.can-scroll-r:not([data-rv-mode="source"]) > .rv-scroll-cue,
+.rv-svg.can-scroll-r:not([data-rv-mode="source"]) > .rv-scroll-cue {
+  opacity: 1;
+  transform: translate3d(0, -50%, 0);
+}
+@supports (animation-timeline: scroll(self inline)) and (mask-composite: subtract) and (mask-clip: no-clip) {
+  .rv-card:not(.is-painted-fit) .rv-mermaid-stage,
+  .rv-card:not(.is-painted-fit) .rv-svg-stage {
+    --rv-fade-size: 36px;
+    mask:
+      linear-gradient(#000, #000) no-clip subtract,
+      linear-gradient(to right, #000, transparent) 0 0 / var(--rv-fade-l) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, #000) 100% 0 / var(--rv-fade-r) 100% no-repeat no-clip;
+    animation: rv-reveal-fade-l linear both, rv-hide-fade-r linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--rv-fade-size), calc(100% - var(--rv-fade-size)) 100%;
+  }
+  .rv-mermaid::before,
+  .rv-mermaid::after,
+  .rv-svg::before,
+  .rv-svg::after {
+    background: none;
+  }
+}
+@media (max-width: 760px) {
+  .rv-mermaid::before,
+  .rv-mermaid::after,
+  .rv-svg::before,
+  .rv-svg::after {
+    top: 32px;
+    width: 40px;
+  }
+  .rv-scroll-cue {
+    top: calc(50% + 16px);
+  }
+  .rv-card:not(.is-painted-fit) .rv-mermaid-stage,
+  .rv-card:not(.is-painted-fit) .rv-svg-stage {
+    --rv-fade-size: 40px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rv-mermaid::before,
+  .rv-mermaid::after,
+  .rv-svg::before,
+  .rv-svg::after,
+  .rv-scroll-cue {
+    transition: none;
+  }
+  .rv-scroll-cue {
+    transform: translate3d(0, -50%, 0);
+  }
+}
 .rv-mermaid-stage, .rv-svg-stage {
   display: block;
   text-align: center;
@@ -14761,6 +14858,12 @@ img.av-bitmap { object-fit: cover; }
   background: var(--code-link-bg);
   padding: .06em .28em;
   border-radius: 4px;
+}
+.cot-trunc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fg-3);
+  padding-top: 2px;
 }
 
 /* Tool Inspection Panel: crisp 1px same-plane card */
