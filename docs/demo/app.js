@@ -30988,10 +30988,15 @@
     if (box) { box.hidden = true; box.innerHTML = ""; box._html = ""; }
     $("#thread")?.classList?.remove("asking");
   }
-  function resetChat() {
+  function resetChat(opts = null) {
     const th = $("#thread");
     clearStartupFallback(th);
     stopTlLiveTicker(th);
+    if (!opts?.preserveBriefPref) {
+      cancelBriefAutoCollapse(th);
+      th._taskBriefManualState = null;
+      th._startupBriefAutoExpanded = false;
+    }
     th.innerHTML = "";
     clearDetailLive();
     th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
@@ -31003,7 +31008,7 @@
     stream = es;
     attachPaneStreamRecovery(es, id, "chat");
     const alive = () => id === current && curMode() === "chat" && stream === es;
-    es.addEventListener("reset", () => alive() && resetChat());
+    es.addEventListener("reset", () => alive() && resetChat({ preserveBriefPref: true }));
     const th = $("#thread");
     clearStartupFallback(th);
     resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c);
@@ -31208,13 +31213,25 @@
       const msg = foldHead.closest?.(".msg.user.is-task-fold");
       const threadEl = foldHead.closest?.(".thread");
       if (!msg) return;
+      if (threadEl) cancelBriefAutoCollapse(threadEl);
       const expanded = msg.classList.toggle("is-expanded");
+      if (expanded) {
+        msg.classList.remove("is-startup-open");
+      } else {
+        clearStartupCapAfterCollapse(threadEl, msg);
+      }
       foldHead.setAttribute("aria-expanded", expanded ? "true" : "false");
       const key = msg.dataset?.promptKey;
-      if (threadEl && key) {
-        if (!threadEl._expandedPromptKeys) threadEl._expandedPromptKeys = new Set();
-        if (expanded) threadEl._expandedPromptKeys.add(key);
-        else threadEl._expandedPromptKeys.delete(key);
+      if (threadEl) {
+        if (msg.dataset?.initialTask === "1") {
+          threadEl._taskBriefManualState = expanded ? "expanded" : "collapsed";
+          threadEl._startupBriefAutoExpanded = false;
+        }
+        if (key) {
+          if (!threadEl._expandedPromptKeys) threadEl._expandedPromptKeys = new Set();
+          if (expanded) threadEl._expandedPromptKeys.add(key);
+          else threadEl._expandedPromptKeys.delete(key);
+        }
       }
       return;
     }
@@ -31615,11 +31632,18 @@
         ? tx("worker.taskBgExpandAria", "展开或收起初始任务背景")
         : tx("worker.followupExpandAria", "展开或收起追发指令");
       const preview = extractCleanIntent(env.body || bodyRaw) || firstCleanThreadLine(env.body || bodyRaw) || kickerLabel;
-      const expanded = !!el?._expandedPromptKeys?.has?.(promptKey);
+      const manualBrief = isInitialTask ? (el?._taskBriefManualState || null) : null;
+      const hasManualKey = !!el?._expandedPromptKeys?.has?.(promptKey);
+      const autoStartupOpen = !!(isInitialTask && opts?.startupAutoExpand && manualBrief == null && !hasManualKey);
+      const expanded = manualBrief === "expanded"
+        ? true
+        : manualBrief === "collapsed"
+          ? false
+          : (hasManualKey || autoStartupOpen);
       const timeHtml = (!isInitialTask && env.time)
         ? `<span class="wd-tf-sep" aria-hidden="true">·</span><span class="wd-tf-time">${esc(env.time)}</span>`
         : "";
-      return `<div class="msg user is-md is-task-fold${isDispatchedFollowup ? " is-followup" : ""}${expanded ? " is-expanded" : ""}" data-prompt-key="${esc(promptKey)}">`
+      return `<div class="msg user is-md is-task-fold${isDispatchedFollowup ? " is-followup" : ""}${expanded ? " is-expanded" : ""}${autoStartupOpen ? " is-startup-open" : ""}" data-prompt-key="${esc(promptKey)}"${isInitialTask ? ' data-initial-task="1"' : ""}>`
         + `<button type="button" class="wd-task-fold-head" aria-expanded="${expanded ? "true" : "false"}" aria-controls="${esc(bodyId)}" aria-label="${esc(expandAria)}">`
         + `<span class="wd-dp-bar" aria-hidden="true"></span>`
         + `<span class="wd-tf-kicker">${esc(kickerLabel)}</span>`
@@ -31646,14 +31670,101 @@
     return `<div class="${cls.join(" ")}" data-prompt-key="${esc(promptKey)}"><div class="wd-prompt-body" id="${esc(bodyId)}">${renderedHtml}</div><button type="button" class="wd-prompt-toggle" aria-expanded="false" aria-controls="${esc(bodyId)}"><span class="wd-pt-more">${esc(tx("worker.promptExpand", "展开完整指令"))}</span><span class="wd-pt-less">${esc(tx("worker.promptCollapse", "收起指令"))}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button></div>`;
   }
 
+  function cancelBriefAutoCollapse(el) {
+    if (!el) return;
+    if (el._briefCollapseRaf1 && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(el._briefCollapseRaf1);
+    }
+    if (el._briefCollapseRaf2 && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(el._briefCollapseRaf2);
+    }
+    clearTimeout(el._briefCapTimer);
+    el._briefCollapseRaf1 = 0;
+    el._briefCollapseRaf2 = 0;
+    el._briefCapTimer = 0;
+  }
+
+  function clearStartupCapAfterCollapse(el, foldEl) {
+    if (!foldEl?.classList?.contains?.("is-startup-open")) return;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      foldEl.classList.remove("is-startup-open");
+      return;
+    }
+    if (el) clearTimeout(el._briefCapTimer);
+    const timer = setTimeout(() => {
+      if (el) el._briefCapTimer = 0;
+      if (!foldEl.classList.contains("is-expanded")) {
+        foldEl.classList.remove("is-startup-open");
+      }
+    }, 240);
+    if (el) el._briefCapTimer = timer;
+  }
+
+  function scheduleStartupBriefAutoCollapse(el) {
+    if (!el || el._taskBriefManualState != null) return;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || typeof requestAnimationFrame !== "function") return;
+    const foldEl = el.querySelector?.('.msg.user.is-task-fold[data-initial-task="1"]');
+    if (!foldEl || !foldEl.classList?.contains?.("is-task-fold") || foldEl.classList.contains("is-expanded")) return;
+    const headBtn = foldEl.querySelector?.(".wd-task-fold-head");
+    cancelBriefAutoCollapse(el);
+    foldEl.classList.add("is-expanded", "is-startup-open");
+    if (headBtn) headBtn.setAttribute("aria-expanded", "true");
+    el._briefCollapseRaf1 = requestAnimationFrame(() => {
+      el._briefCollapseRaf1 = 0;
+      if (el._taskBriefManualState != null || !foldEl.isConnected) return;
+      el._briefCollapseRaf2 = requestAnimationFrame(() => {
+        el._briefCollapseRaf2 = 0;
+        if (el._taskBriefManualState != null || !foldEl.isConnected) return;
+        foldEl.classList.remove("is-expanded");
+        if (headBtn) headBtn.setAttribute("aria-expanded", "false");
+        clearStartupCapAfterCollapse(el, foldEl);
+      });
+    });
+  }
+
+  function hasTurnRealProgress(groups) {
+    if (!Array.isArray(groups) || !groups.length) return false;
+    if (groups.length > 1) return true;
+    const g0 = groups[0];
+    if (!g0) return false;
+    return (Array.isArray(g0.segments) && g0.segments.length > 0) || !g0.user?.isFirstUser;
+  }
+
+  function renderStartupRailHtml(label, opts = null) {
+    const soloCls = opts?.solo ? " is-solo" : "";
+    const segAttr = opts?.segKey ? ` data-seg-key="${esc(opts.segKey)}"` : "";
+    return `<div class="wd-startup-note${soloCls} tl-rail is-startup-rail"${segAttr}>`
+      + `<div class="tl-step is-static is-running is-startup-node">`
+      + `<div class="tl-step-row">`
+      + `<span class="tl-node" aria-hidden="true"><span class="tl-node-live"><span class="tl-node-core"></span></span></span>`
+      + `<div class="tl-main"><div class="tl-line"><span class="tl-verb wd-startup-label">${esc(label)}</span></div></div>`
+      + `</div></div></div>`;
+  }
+
   function syncExpandedPrompts(el) {
-    const keys = el?._expandedPromptKeys;
-    if (!keys || !keys.size || typeof el.querySelectorAll !== "function") return;
+    if (!el || typeof el.querySelectorAll !== "function") return;
+    const keys = el._expandedPromptKeys;
+    const manualBrief = el._taskBriefManualState || null;
+    if (!keys?.size && !manualBrief) return;
     for (const node of el.querySelectorAll(".msg.user.is-collapsible[data-prompt-key], .msg.user.is-task-fold[data-prompt-key]")) {
-      const k = node.dataset?.promptKey;
-      if (!k || !keys.has(k)) continue;
-      node.classList.add("is-expanded");
+      const isInit = node.dataset?.initialTask === "1";
       const btn = node.querySelector?.(".wd-prompt-toggle, .wd-task-fold-head");
+      if (isInit && manualBrief === "collapsed") {
+        node.classList.remove("is-expanded", "is-startup-open");
+        if (btn) btn.setAttribute("aria-expanded", "false");
+        continue;
+      }
+      if (isInit && manualBrief === "expanded") {
+        node.classList.add("is-expanded");
+        node.classList.remove("is-startup-open");
+        if (btn) btn.setAttribute("aria-expanded", "true");
+        continue;
+      }
+      const k = node.dataset?.promptKey;
+      if (!k || !keys?.has?.(k)) continue;
+      node.classList.add("is-expanded");
       if (btn) btn.setAttribute("aria-expanded", "true");
     }
   }
@@ -32170,7 +32281,7 @@
     if (curRail && nextRail) patchTlRailInPlace(curRail, nextRail);
     return true;
   }
-  function patchTurnInPlace(curTurn, nextTurn, animateNew) {
+  function patchTurnInPlace(curTurn, nextTurn, animateNew, el = null) {
     if (!curTurn || !nextTurn || !curTurn.children || !nextTurn.children || typeof curTurn.insertBefore !== "function") return false;
     curTurn.dataset.turnStatus = nextTurn.dataset.turnStatus || "";
     const curByKey = new Map();
@@ -32189,10 +32300,27 @@
         if (curChild !== cursor) curTurn.insertBefore(curChild, cursor || null);
         else cursor = cursor.nextElementSibling;
         if (k === "u") {
-          // Keep user bubble / folded task brief untouched unless prompt key actually changed.
+          // Keep user bubble / folded task brief untouched unless prompt key actually changed,
+          // except smoothly auto-collapsing the startup-open task brief when first progress arrives.
           const curPk = curChild.dataset?.promptKey || curChild.querySelector?.("[data-prompt-key]")?.dataset?.promptKey || "";
           const nextPk = nextChild.dataset?.promptKey || nextChild.querySelector?.("[data-prompt-key]")?.dataset?.promptKey || "";
-          if (curPk && curPk === nextPk) continue;
+          if (curPk && curPk === nextPk) {
+            const curFold = curChild.classList?.contains?.("is-task-fold") ? curChild : curChild.querySelector?.(".msg.user.is-task-fold");
+            const nextFold = nextChild.classList?.contains?.("is-task-fold") ? nextChild : nextChild.querySelector?.(".msg.user.is-task-fold");
+            if (curFold && nextFold) {
+              const curExp = curFold.classList.contains("is-expanded");
+              const nextExp = nextFold.classList.contains("is-expanded");
+              if (curExp && !nextExp) {
+                curFold.classList.remove("is-expanded");
+                curFold.querySelector?.(".wd-task-fold-head")?.setAttribute?.("aria-expanded", "false");
+                clearStartupCapAfterCollapse(el, curFold);
+              } else if (!curExp && nextExp && nextFold.classList.contains("is-startup-open")) {
+                curFold.classList.add("is-expanded", "is-startup-open");
+                curFold.querySelector?.(".wd-task-fold-head")?.setAttribute?.("aria-expanded", "true");
+              }
+            }
+            continue;
+          }
           if (curChild.outerHTML !== nextChild.outerHTML) {
             curChild.replaceWith(nextChild);
             kept.delete(curChild);
@@ -32240,9 +32368,10 @@
     el._backfilling = false;
     el._startBackfill = null;
     const hadSkel = !!(drawOpts?.revealFromSkel && el.querySelector?.(".thread-skel"));
-    const hadStartup = !!(drawOpts?.revealFromSkel && el.id === "wd-thread" && !hadSkel && (el.querySelector?.(".wd-startup-note") || el.querySelector?.(".wd-startup-fallback")));
+    const hadStartup = !!(drawOpts?.revealFromSkel && el.id === "wd-thread" && !hadSkel && !el._blocks && (el.querySelector?.(".wd-startup-note") || el.querySelector?.(".wd-startup-fallback")));
     const hadColdWait = !!(drawOpts?.revealFromSkel && el.id === "wd-thread" && (el._awaitingLoad || el.classList?.contains?.("is-switching-load")));
     const shouldReveal = hadSkel || hadStartup || hadColdWait;
+    const wasStartupBriefOpen = !!el._startupBriefAutoExpanded;
     const skipSyncScroll = !!drawOpts?.skipSyncScroll;
     const rest = el._restore;
     // Just opened: start at the latest message, unless restoring a scroll position.
@@ -32265,6 +32394,8 @@
         }
       }
       clearStartupFallback(el);
+      cancelBriefAutoCollapse(el);
+      el._startupBriefAutoExpanded = false;
       el.innerHTML = `<div class="thread-empty">${empty}</div>`;
       el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._lazyRuns = null; el._startupTermMounted = false; el._hasRunningStep = false;
       if (el.id === "wd-thread") {
@@ -32308,6 +32439,11 @@
     }
     const liveCtx = resolveThreadLiveContext(el);
     const groups = groupThreadMsgs(msgs, liveCtx);
+    const hasProgress = hasTurnRealProgress(groups);
+    const awaitingFirstProgress = !hasProgress && !!(
+      groups[0] && (groups[0].status === "active" || (el.id === "wd-thread" && isBootingAgentWorker(wdCtx)))
+    );
+    el._startupBriefAutoExpanded = !!(awaitingFirstProgress && el._taskBriefManualState == null && groups[0]?.user?.isFirstUser);
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
     // Apply userPinned promotion when an active turn completes (active -> done).
@@ -32316,7 +32452,7 @@
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
 
-    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, hasRunningStep: false, hasTimedRunningStep: false };
+    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, hasRunningStep: false, hasTimedRunningStep: false };
     const wantTailGroups = typeof drawOpts?.tailGroups === "number" && drawOpts.tailGroups > 0 ? drawOpts.tailGroups : 0;
     const useTailWindow = !!(wantTailGroups && !wasBackfilling && !el._sig && groups.length > wantTailGroups && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
     const useProgressive = useTailWindow || !!(drawOpts?.progressive && !wasChunking && groups.length > 60 && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
@@ -32457,7 +32593,7 @@
 
     const blocks = groups.map((g) => renderTurnBlock(g, msgs, el, renderOpts));
     const turnIds = groups.map((g) => g.id);
-    const turnDataSigs = groups.map((g) => tlTurnDataSig(g));
+    const turnDataSigs = groups.map((g) => tlTurnDataSig(g) + (awaitingFirstProgress && g.isLastTurn ? "|boot" : ""));
     if (el._loadingEarlier) {
       blocks.unshift(`<div class="earlier-row">${esc(tx("common.loading", "加载中…"))}</div>`);
       turnIds.unshift("__earlier__");
@@ -32499,7 +32635,7 @@
         const nextNode = tpl.content?.firstElementChild;
         if (nextNode && el.children[j]) {
           didIncrementalAppend = true;
-          if (!patchTurnInPlace(el.children[j], nextNode, true)) {
+          if (!patchTurnInPlace(el.children[j], nextNode, true, el)) {
             el.children[j].replaceWith(nextNode);
           }
         }
@@ -32525,6 +32661,9 @@
       el.insertAdjacentHTML("beforeend", blocks.slice(k).join(""));
     } else {
       el.innerHTML = sig;
+      if (wasStartupBriefOpen && !awaitingFirstProgress && el._taskBriefManualState == null) {
+        scheduleStartupBriefAutoCollapse(el);
+      }
     }
     el._blocks = blocks;
     el._turnIds = turnIds;
@@ -33367,7 +33506,9 @@
       const m = turn.user.msg;
       const parts = parseUserParts(m.text);
       const mediaHtml = renderUserAttachments(parts);
-      const bubbleHtml = renderWorkerUserBubble(parts, el, turn.user.index, turn.user.isFirstUser, fullTask);
+      const bubbleHtml = renderWorkerUserBubble(parts, el, turn.user.index, turn.user.isFirstUser, fullTask, {
+        startupAutoExpand: !!(renderOpts.awaitingFirstProgress && turn.user.isFirstUser),
+      });
       if (mediaHtml && !parts.hasBubbleContent) {
         partsHtml.push(`<div class="msg user is-media-only" data-seg-key="u">${mediaHtml}</div>`);
       } else if (mediaHtml) {
@@ -33435,6 +33576,10 @@
       }
     }
 
+    if (renderOpts.awaitingFirstProgress && turn.isLastTurn && turn.segments.length === 0) {
+      partsHtml.push(renderStartupRailHtml(tx("worker.startingOutput", "正在启动，等待首条输出…"), { solo: false, segKey: "startup-rail" }));
+    }
+
     if (turn.status === "done" && turn.replies.length > 0 && editedFiles.size > 0 && (totalAdd > 0 || totalDel > 0)) {
       const filesLabel = editedFiles.size === 1
         ? tx("tl.changedOneFile", "变更 1 个文件")
@@ -33489,12 +33634,15 @@
     }
   }
 
-  function renderWorkerTaskBriefHtml(task, el) {
+  function renderWorkerTaskBriefHtml(task, el, opts = null) {
     const raw = String(task || "").trim();
     if (!raw) return "";
     const parts = parseUserParts(raw);
     const mediaHtml = renderUserAttachments(parts);
-    const bubbleHtml = renderWorkerUserBubble(parts, el, 0, true, raw, { forceTaskBrief: true });
+    const bubbleHtml = renderWorkerUserBubble(parts, el, 0, true, raw, {
+      forceTaskBrief: true,
+      startupAutoExpand: !!opts?.startupAutoExpand,
+    });
     if (mediaHtml && !parts.hasBubbleContent) {
       return `<div class="msg user is-media-only">${mediaHtml}</div>`;
     }
@@ -33621,9 +33769,10 @@
 
   function renderStartupPlaceholder(el, task, noteText) {
     if (!el) return;
-    const briefHtml = renderWorkerTaskBriefHtml(task, el);
+    const rawTask = String(task || "").trim();
+    const briefHtml = renderWorkerTaskBriefHtml(task, el, { startupAutoExpand: true });
+    const kickerSig = tx("worker.taskBgLabel", "任务背景");
     if (el.id === "wd-thread") {
-      const rawTask = String(task || "").trim();
       el._hasTaskBriefFold = !!(briefHtml && rawTask);
       el._taskBriefPreview = rawTask ? (extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "") : "";
       if (activeWorkerKey) syncWdSummaryBar();
@@ -33636,9 +33785,9 @@
     let cleanedLog = "";
     if (!isDelayed) {
       const label = noteText || tx("worker.startingOutput", "正在启动，等待首条输出…");
-      const statusHtml = `<div class="wd-startup-note${briefHtml ? "" : " is-solo"}"><span class="dot starting" aria-hidden="true"></span><span>${esc(label)}</span></div>`;
+      const statusHtml = renderStartupRailHtml(label, { solo: !briefHtml });
       html = briefHtml + statusHtml;
-      sig = "startup:" + html;
+      sig = `startup:${rawTask}|${kickerSig}|${label}`;
     } else {
       cleanedLog = st.lastLog ? cleanLog(st.lastLog) : "";
       hasTerm = cleanedLog.trim().length > 0;
@@ -33659,8 +33808,9 @@
         + termHtml
         + `</div>`;
       html = briefHtml + boxHtml;
-      sig = `startup-delayed:${briefHtml}|${delayedLabel}|${btnLabel}|${hasTerm ? "1" : "0"}`;
+      sig = `startup-delayed:${rawTask}|${kickerSig}|${delayedLabel}|${btnLabel}|${hasTerm ? "1" : "0"}`;
     }
+    el._startupBriefAutoExpanded = !!(briefHtml && el._taskBriefManualState == null && briefHtml.includes("is-startup-open"));
     if (el._sig === sig) {
       if (isDelayed && hasTerm && el._startupTermMounted) {
         const pre = el.querySelector?.(".wd-startup-term");
@@ -43224,10 +43374,15 @@
     };
     wdPrewarmTimer = setTimeout(step, 24);
   }
-  function resetWdChatStateOnly() {
+  function resetWdChatStateOnly(opts = null) {
     if (!wdThreadEl) return;
     clearStartupFallback(wdThreadEl);
     cancelWdPrewarm();
+    if (!opts?.preserveBriefPref) {
+      cancelBriefAutoCollapse(wdThreadEl);
+      wdThreadEl._taskBriefManualState = null;
+      wdThreadEl._startupBriefAutoExpanded = false;
+    }
     clearTimeout(wdThreadEl._chunkTimer);
     wdThreadEl._chunkTimer = 0;
     wdThreadEl._chunking = false;
@@ -44192,7 +44347,7 @@
       const alive = () => seq === wdSeq && !!activeWorkerKey && wdPaneId === id && curWdMode() === "chat";
       const emptyMsg = tx("worker.waitingOutput", "等待任务输出…");
       if (!sameRendered) {
-        resetWdChatStateOnly();
+        resetWdChatStateOnly(opts._isRetry ? { preserveBriefPref: true } : null);
       } else {
         clearWdSkelVeil(wdThreadEl);
         wdThreadEl._awaitingLoad = false;
@@ -44299,7 +44454,7 @@
           paint();
         }
       };
-      wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly(); });
+      wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly({ preserveBriefPref: true }); });
       wdStream.addEventListener("meta", (e) => {
         if (!alive()) return;
         const meta = JSON.parse(e.data);
