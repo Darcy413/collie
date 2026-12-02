@@ -295,6 +295,9 @@ func (r *pluginCLIRunner) cmdInfo(args []string) error {
 	if found.Repository != "" {
 		fmt.Fprintf(r.out, "Repository:   %s\n", found.Repository)
 	}
+	if found.WebURL != "" {
+		fmt.Fprintf(r.out, "Web URL:      %s\n", found.WebURL)
+	}
 	if len(found.Keywords) > 0 {
 		fmt.Fprintf(r.out, "Keywords:     %s\n", strings.Join(found.Keywords, ", "))
 	}
@@ -512,6 +515,9 @@ func (r *pluginCLIRunner) cmdAdd(args []string) error {
 			fmt.Fprintf(r.out, "Upgrade: %s -> %s (target: %s)\n", orStr(p.ExistingVersion, "unknown"), p.Version, p.TargetDir)
 		} else {
 			fmt.Fprintf(r.out, "Target:  %s\n", p.TargetDir)
+		}
+		if p.WebURL != "" {
+			fmt.Fprintf(r.out, "Web URL: %s\n", p.WebURL)
 		}
 		if p.ManifestSHA256 != "" {
 			sha := p.ManifestSHA256
