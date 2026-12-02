@@ -82,10 +82,14 @@
   // review-auth confirmation (pinned amber row); ux-polish just finished and
   // lands as the fresh 刚完工未读 row. Pushed after the index rewrites above so
   // the curated re-link indices stay stable.
+  const demoPeerOutEv = entry("event", "已发知会给 Sam 的 Collie：订单分页复合索引已排在今晚 23:00 上线窗口", { tone: "done", ref: "peer:sam:orders-index-window", at: ago(0.22) });
+  const demoPeerAckEv = entry("event", "Sam 的 Collie 回执：收到，今晚发布前我会同步切到新索引监控看板", { tone: "info", ref: "peer:sam:orders-index-window", at: ago(0.18) });
   entries.push(
     entry("event", "派出 review-auth（codex · devbox）", { tone: "spawn", ref: "review-auth", at: ago(0.6) }),
     entry("collie", "shop-api #58 的游标排序评审需要你拍板：评审建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？", { at: ago(0.5), options: ["按建议改", "保持现状"] }),
     entry("event", "派出 ux-polish（claude · macbook）", { tone: "spawn", ref: "ux-polish", at: ago(0.3) }),
+    demoPeerOutEv,
+    demoPeerAckEv,
     entry("event", "ux-polish 回报：胶囊三短语已改为极淡描边居中样式，明暗与 390/1440 截图全绿。", { tone: "done", ref: "ux-polish", at: ago(0.15) }),
   );
   const pinnedIds = [entries[1].id];
@@ -247,6 +251,101 @@
     },
   ];
   const demoPeerBlocklist = [];
+  // Newest-first correspondence records per demo pal (mirrors GET /api/super/peers/{id}/messages).
+  const demoPeerMessages = {
+    sam: [
+      {
+        msg_id: "pm_sam_05",
+        peer_id: "sam",
+        topic_id: "orders-index-window",
+        thread: "peer:sam:orders-index-window",
+        direction: "in",
+        kind: "ack",
+        subject: "收到，今晚发布前我会同步切到新索引监控看板",
+        title: "收到，今晚发布前我会同步切到新索引监控看板",
+        body: "收到，今晚发布前我会同步切到新索引监控看板",
+        in_reply_to: "pm_sam_04",
+        entry_id: demoPeerAckEv.id,
+        status: "received",
+        hop: 1,
+        created_at: demoPeerAckEv.at,
+      },
+      {
+        msg_id: "pm_sam_04",
+        peer_id: "sam",
+        topic_id: "orders-index-window",
+        thread: "peer:sam:orders-index-window",
+        direction: "out",
+        kind: "fyi",
+        subject: "订单分页复合索引已排在今晚 23:00 上线窗口",
+        title: "订单分页复合索引已排在今晚 23:00 上线窗口",
+        body: "shop-api 的 orders 复合索引 (created_at, id) 已排在今晚 23:00 用 CONCURRENTLY 建索引，旧单列索引保留 3 天观察慢查询，上线期间接口签名无变化。",
+        entry_id: demoPeerOutEv.id,
+        status: "delivered",
+        hop: 0,
+        created_at: demoPeerOutEv.at,
+      },
+      {
+        msg_id: "pm_sam_03",
+        peer_id: "sam",
+        topic_id: "orders-pagination-check",
+        thread: "peer:sam:orders-pagination-check",
+        direction: "in",
+        kind: "reply",
+        subject: "查了下游结算服务，确实依赖稳定翻页顺序",
+        title: "查了下游结算服务，确实依赖稳定翻页顺序",
+        body: "刚核对完下游结算批处理：确实只认 cursor 不做二次去重，加上 id DESC 第二排序键后可以完全消掉跨页重复拉取。压测通过后知会我一声就行。",
+        in_reply_to: "pm_sam_02",
+        status: "received",
+        hop: 1,
+        created_at: ago(58),
+      },
+      {
+        msg_id: "pm_sam_02",
+        peer_id: "sam",
+        topic_id: "orders-pagination-check",
+        thread: "peer:sam:orders-pagination-check",
+        direction: "out",
+        kind: "ask",
+        subject: "确认下游是否依赖 /api/orders 同一秒排序稳定",
+        title: "确认下游是否依赖 /api/orders 同一秒排序稳定",
+        body: "我们准备给 /api/orders 补上 id DESC 作为第二排序键，麻烦帮忙看下结算服务那边有没有硬编码单列 cursor 假设？",
+        status: "delivered",
+        hop: 0,
+        created_at: ago(72),
+      },
+      {
+        msg_id: "pm_sam_01",
+        peer_id: "sam",
+        topic_id: "v1-4-upgrade-doc",
+        thread: "peer:sam:v1-4-upgrade-doc",
+        direction: "in",
+        kind: "fyi",
+        subject: "v1.4 升级说明里已补充 Node 22 要求",
+        title: "v1.4 升级说明里已补充 Node 22 要求",
+        body: "我这边已把 Node 22 最低版本和环境变量变更同步进团队升级文档第 2 节，发版前不需要再额外补一份说明。",
+        status: "received",
+        hop: 0,
+        created_at: ago(60 * 26),
+      },
+    ],
+    lin: [
+      {
+        msg_id: "pm_lin_01",
+        peer_id: "lin",
+        topic_id: "homepage-lcp",
+        thread: "peer:lin:homepage-lcp",
+        direction: "in",
+        kind: "fyi",
+        subject: "移动端首页首屏图片已切懒加载",
+        title: "移动端首页首屏图片已切懒加载",
+        body: "首屏下方卡片已经全部加上懒加载，今天下午的灰度里 LCP 下降了约 280ms，等今晚发完再汇总一份对比。",
+        status: "received",
+        hop: 0,
+        created_at: ago(32),
+      },
+    ],
+  };
   const demoFeishu = {
     kind: "feishu",
     name: "飞书机器人",
@@ -1732,6 +1831,40 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (block && rm) demoPeerBlocklist.push({ hub_id: rm.hub_id, name: rm.name, blocked_at: new Date().toISOString() });
       pushAll();
       return json({ ok: true, blocked: block });
+    }
+    const peerMsgsM = /^\/api\/super\/peers\/([^/]+)\/messages$/.exec(p);
+    if (peerMsgsM && method === "GET") {
+      const pid = decodeURIComponent(peerMsgsM[1]);
+      const target = demoPeers.find((x) => x.id === pid) || null;
+      const all = Array.isArray(demoPeerMessages[pid]) ? demoPeerMessages[pid] : [];
+      const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 50));
+      const before = String(q.get("before") || "").trim();
+      const entryId = String(q.get("entry_id") || "").trim();
+      const topicId = String(q.get("topic_id") || "").trim();
+      let start = 0;
+      if (before) {
+        const bi = all.findIndex((m) => m.msg_id === before);
+        start = bi >= 0 ? bi + 1 : all.length;
+      }
+      const slice = all.slice(start, start + limit);
+      const hasMore = start + limit < all.length;
+      let anchorMsgId = "";
+      if (entryId) {
+        const hit = all.find((m) => m.entry_id === entryId);
+        if (hit) anchorMsgId = hit.msg_id;
+      }
+      if (!anchorMsgId && topicId) {
+        const hit = all.find((m) => m.topic_id === topicId);
+        if (hit) anchorMsgId = hit.msg_id;
+      }
+      return json({
+        peer: target || undefined,
+        messages: slice,
+        total: all.length,
+        has_more: hasMore,
+        next_before: hasMore && slice.length ? slice[slice.length - 1].msg_id : "",
+        anchor_msg_id: anchorMsgId,
+      });
     }
     const peerPingM = /^\/api\/super\/peers\/([^/]+)\/ping$/.exec(p);
     if (peerPingM && method === "POST") {
