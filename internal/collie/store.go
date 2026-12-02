@@ -44,19 +44,20 @@ type Thread struct {
 }
 
 type Worker struct {
-	Name        string    `json:"name"`
-	Label       string    `json:"label,omitempty"`
-	Kind        string    `json:"kind"`
-	Machine     string    `json:"machine,omitempty"` // "" = the hub's own machine
-	Cwd         string    `json:"cwd"`
-	Task        string    `json:"task"`
-	Thread      string    `json:"thread"`
-	PaneID      string    `json:"pane_id,omitempty"`
-	WorkspaceID string    `json:"workspace_id,omitempty"`
-	CreatedBy   string    `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	Model       string    `json:"model,omitempty"`  // asked for when spawned (empty: the default)
-	Effort      string    `json:"effort,omitempty"` // likewise
+	Name             string    `json:"name"`
+	Label            string    `json:"label,omitempty"`
+	Kind             string    `json:"kind"`
+	Machine          string    `json:"machine,omitempty"` // "" = the hub's own machine
+	Cwd              string    `json:"cwd"`
+	Task             string    `json:"task"`
+	Thread           string    `json:"thread"`
+	PaneID           string    `json:"pane_id,omitempty"`
+	WorkspaceID      string    `json:"workspace_id,omitempty"`
+	WorkspaceHistory []string  `json:"workspace_history,omitempty"`
+	CreatedBy        string    `json:"created_by"`
+	CreatedAt        time.Time `json:"created_at"`
+	Model            string    `json:"model,omitempty"`  // asked for when spawned (empty: the default)
+	Effort           string    `json:"effort,omitempty"` // likewise
 	// Run is the model and effort it was launched with, settings' defaults
 	// applied; "" is the agent's own default. Nil for workers from before.
 	Run        *[2]string `json:"run,omitempty"`

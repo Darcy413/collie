@@ -1124,9 +1124,14 @@ func (sp *Super) tick(parent context.Context) {
 		ack pendingWorkerDelivery
 		a   liveAgent
 	}
+	type noAgentCheck struct {
+		w     *Worker
+		a     liveAgent
+		since time.Time
+	}
 	var fin []finished
-	var dead []*Worker         // the agent never started, or quit, leaving a shell
-	var trustWorkers []*Worker // bypass-mode workers sitting on a blocked screen (may be folder trust)
+	var noAgentChecks []noAgentCheck // candidate no-agent timeouts awaiting liveness cross-check
+	var trustWorkers []*Worker       // bypass-mode workers sitting on a blocked screen (may be folder trust)
 	var reconcile []gcReconcile
 	var pendingAcks []ackCheck
 	var rememberPanes [][2]string
@@ -1266,35 +1271,16 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		sp.workerSeenLive[w.Name] = true
 		delete(sp.workerMissed, w.Name)
-		// No agent in the pane for a while: it failed to start (a broken
-		// install, a bad flag) or quit. Messages for it would wait forever.
+		// No agent in the pane for a while: cross-check liveness outside the
+		// lock before marking failed, so a transient herdr detector drop never
+		// kills or misreports a still-running worker.
 		if a.Kind == "" {
 			since, seen := sp.noAgent[w.Name]
 			if !seen {
 				sp.noAgent[w.Name], since = now, now
 			}
 			if now.Sub(since) > 30*time.Second && now.Sub(w.CreatedAt) > 45*time.Second {
-				delete(sp.noAgent, w.Name)
-				sp.cancelWorkerRetryLocked(w.Name)
-				delete(sp.workerBgCheckAt, w.Name)
-				delete(sp.workerBaseline, w.Name)
-				delete(sp.workerPendingAck, w.Name)
-				sp.clearWorkerBlockedLocked(w.Name)
-				w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
-				if w.Session == "" {
-					w.StartupFailed = true
-				}
-				if w.IdleSince == nil {
-					t := now
-					w.IdleSince = &t
-				}
-				for _, t := range sp.st.Triggers {
-					if t.Status == "queued" && len(t.Targets) == 1 && t.Targets[0] == w.Name {
-						t.Status = "ignored"
-					}
-				}
-				dead = append(dead, w)
-				sp.changed()
+				noAgentChecks = append(noAgentChecks, noAgentCheck{w: w, a: a, since: since})
 			}
 			continue
 		}
@@ -1586,8 +1572,8 @@ func (sp *Super) tick(parent context.Context) {
 	for _, ck := range pendingAcks {
 		sp.verifyWorkerPendingAck(ctx, ck.w, ck.ack, ck.a)
 	}
-	for _, w := range dead {
-		sp.workerDead(ctx, w)
+	for _, nc := range noAgentChecks {
+		sp.handleNoAgentTimeout(ctx, nc.w, nc.a, nc.since, now)
 	}
 
 	if paused {
@@ -1654,7 +1640,7 @@ func (sp *Super) tick(parent context.Context) {
 		// questions arrive now rather than after the current step. Collie's
 		// other events (reports, timers) batch up while it works; the human's
 		// own messages don't wait.
-		if a.Status == "blocked" || a.LaunchPending || (!a.Ready && (a.Status == "unknown" || a.Kind == "codex")) {
+		if a.Kind == "" || a.Status == "blocked" || a.LaunchPending || (!a.Ready && (a.Status == "unknown" || a.Kind == "codex")) {
 			continue
 		}
 		if a.Status == "working" && target == routerName && !routerStale {
@@ -2118,6 +2104,70 @@ func remove(list []string, v string) []string {
 
 func indent(s, p string) string {
 	return p + strings.ReplaceAll(s, "\n", "\n"+p)
+}
+
+// handleNoAgentTimeout cross-checks pane/screen/transcript liveness before
+// transitioning a worker to failed when herdr reports agent=null past grace.
+func (sp *Super) handleNoAgentTimeout(ctx context.Context, w *Worker, a liveAgent, since, now time.Time) {
+	if sp == nil || w == nil {
+		return
+	}
+	sp.mu.Lock()
+	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended {
+		sp.mu.Unlock()
+		return
+	}
+	paneID := firstNonEmpty(a.Pane, w.PaneID)
+	kind := w.Kind
+	sess := firstNonEmpty(w.Session, a.Session)
+	cwd := w.Cwd
+	sp.mu.Unlock()
+
+	if sp.s != nil {
+		if alive, why := sp.s.checkPaneLiveness(ctx, paneID, kind, sess, cwd, a.TerminalTitle, since); alive {
+			sp.mu.Lock()
+			if cur := sp.st.Workers[w.Name]; cur == w && !w.Stopped && !w.Ended {
+				if sp.noAgent == nil {
+					sp.noAgent = map[string]time.Time{}
+				}
+				sp.noAgent[w.Name] = time.Now()
+				if w.PaneID == "" && paneID != "" {
+					w.PaneID = paneID
+				}
+				log.Printf("worker %s: herdr reports no agent in %s, but liveness cross-check passed (%s); keeping alive", w.Name, paneID, why)
+			}
+			sp.mu.Unlock()
+			return
+		}
+	}
+
+	sp.mu.Lock()
+	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended {
+		sp.mu.Unlock()
+		return
+	}
+	delete(sp.noAgent, w.Name)
+	sp.cancelWorkerRetryLocked(w.Name)
+	delete(sp.workerBgCheckAt, w.Name)
+	delete(sp.workerBaseline, w.Name)
+	delete(sp.workerPendingAck, w.Name)
+	sp.clearWorkerBlockedLocked(w.Name)
+	w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
+	if w.Session == "" {
+		w.StartupFailed = true
+	}
+	if w.IdleSince == nil {
+		t := now
+		w.IdleSince = &t
+	}
+	for _, t := range sp.st.Triggers {
+		if t.Status == "queued" && len(t.Targets) == 1 && t.Targets[0] == w.Name {
+			t.Status = "ignored"
+		}
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	sp.workerDead(ctx, w)
 }
 
 // workerSettled turns a worker reaching done/blocked into a router trigger,
@@ -3142,12 +3192,18 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	}
 	explicitOrigin = strings.TrimSpace(explicitOrigin)
 	var retiredKind, retiredMachine, retiredSession string
-	if prev := sp.st.Workers[name]; prev != nil && prev.Session != "" && prev.Session != resume {
-		retiredKind, retiredMachine, retiredSession = prev.Kind, prev.Machine, prev.Session
+	var prevPane, prevWS, prevSess string
+	var prevHist []string
+	if prev := sp.st.Workers[name]; prev != nil {
+		if prev.Session != "" && prev.Session != resume {
+			retiredKind, retiredMachine, retiredSession = prev.Kind, prev.Machine, prev.Session
+		}
+		prevPane, prevWS, prevSess = prev.PaneID, prev.WorkspaceID, prev.Session
+		prevHist = appendUniqueWorkspace(prev.WorkspaceHistory, prev.WorkspaceID)
 	}
 	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
 	topic := sp.resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic)
-	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Topic: topic, Session: resume, cwdFallbackNote: cwdFallbackNote}
+	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, WorkspaceHistory: prevHist, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Topic: topic, Session: resume, cwdFallbackNote: cwdFallbackNote}
 	if topic != "" && originEntry != "" {
 		sp.bindEntryTopicLocked(originEntry, topic)
 	}
@@ -3265,22 +3321,32 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			bin = "collie"
 		}
 		var pane, ws string
+		var rebound bool
 		var err error
 		initialPrompt := ""
 		if resume == "" {
 			initialPrompt = task
 		}
-		launchIn := func(launchDir string) (string, string, error) {
+		anchor := startAgentAnchor{
+			paneID:    prevPane,
+			wsID:      prevWS,
+			sessionID: firstNonEmpty(resume, prevSess),
+			resume:    resume != "",
+		}
+		launchIn := func(launchDir string) (string, string, bool, error) {
 			switch {
 			case remotePlugin != nil && remotePlugin.Protocol == "acp":
 				args := append(resumeArgs(canon, resume), wargs...)
-				return sp.s.startBridgeAgent(ctx, m.ID, canon, name, launchDir, name, args)
+				p, wsID, e := sp.s.startBridgeAgent(ctx, m.ID, canon, name, launchDir, name, args)
+				return p, wsID, false, e
 			case remotePlugin != nil && remotePlugin.Protocol == "tui":
-				return sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, resumeArgs(canon, resume), model, effort)
+				p, wsID, e := sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, resumeArgs(canon, resume), model, effort)
+				return p, wsID, false, e
 			case localPlugin != nil && localPlugin.Protocol == "tui":
 				ov := applyTUIPluginEnv(localPlugin.toLaunchOverride(), localPlugin, model, effort, !ask)
 				args := append(resumeArgs(canon, resume), wargs...)
-				return sp.s.startCustomCommandAgentWithPrompt(ctx, "", canon, ov, name, launchDir, name, args, initialPrompt)
+				p, wsID, e := sp.s.startCustomCommandAgentWithPrompt(ctx, "", canon, ov, name, launchDir, name, args, initialPrompt)
+				return p, wsID, false, e
 			default:
 				// codex's resume is a subcommand: it goes first, the flags after it.
 				args := append(resumeArgs(canon, resume), wargs...)
@@ -3288,14 +3354,19 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 					// Reporting back is part of the job; don't make it a permission prompt.
 					args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
 				}
-				return sp.s.startAgentWithPrompt(ctx, m.ID, canon, name, launchDir, name, args, initialPrompt)
+				return sp.s.startAgentWithAnchor(ctx, m.ID, canon, name, launchDir, name, args, initialPrompt, anchor)
 			}
 		}
-		pane, ws, err = launchIn(dir)
+		pane, ws, rebound, err = launchIn(dir)
 		if err != nil && !m.Local && isMissingDirErr(err) && m.Home != "" && dir != m.Home {
+			if ws != "" && ws != prevWS && sp.s != nil && sp.s.herdr != nil {
+				closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
+				closeCancel()
+			}
 			origDir := dir
 			dir = m.Home
-			pane, ws, err = launchIn(dir)
+			pane, ws, rebound, err = launchIn(dir)
 			var retryHE *HerdrError
 			if err == nil || (errors.As(err, &retryHE) && retryHE.Code == "agent_not_ready") {
 				fbNote := fmt.Sprintf("目录 %s 在 %s 上不存在，已自动回退到家目录 %s", origDir, m.Name, dir)
@@ -3309,22 +3380,44 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				sp.mu.Unlock()
 			}
 		}
-		if pane != "" {
+		var he *HerdrError
+		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
+		if pane != "" && (err == nil || blocked) {
 			sp.s.herdr.RememberRun(pane, model, effort)
+		}
+		closedFailedWS := false
+		if err != nil && !blocked && ws != "" && ws != prevWS && sp.s != nil && sp.s.herdr != nil {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cerr := sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
+			closeCancel()
+			if cerr == nil || isHerdrNotFoundErr(cerr) {
+				closedFailedWS = true
+			} else {
+				log.Printf("spawn %s: cleanup failed workspace %s: %v", name, ws, cerr)
+			}
 		}
 		sp.mu.Lock()
 		if cur := sp.st.Workers[name]; cur != w || w.Stopped {
+			stopped := w.Stopped
 			sp.mu.Unlock()
-			if ws != "" && sp.s != nil && sp.s.herdr != nil {
+			if ws != "" && !closedFailedWS && (!rebound || stopped) && sp.s != nil && sp.s.herdr != nil {
 				sp.s.herdr.Call(context.Background(), "workspace.close", map[string]any{"workspace_id": ws}, nil)
 			}
 			tell(errors.New("worker stopped"))
 			return
 		}
-		w.PaneID, w.WorkspaceID = pane, ws
-		var he *HerdrError
-		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
 		if err != nil && !blocked {
+			// Preserve the prior pane/workspace anchor when a spawn/resume fails
+			// so a follow-up stop or resume never loses track of the original pane.
+			if prevPane != "" || prevWS != "" {
+				w.PaneID, w.WorkspaceID = prevPane, prevWS
+				if ws != "" && !closedFailedWS {
+					w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+				}
+			} else if !closedFailedWS {
+				w.PaneID, w.WorkspaceID = pane, ws
+				w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+			}
 			w.Status, w.Ended, w.Note = "failed", true, err.Error()
 			w.LastError = clip(strings.TrimSpace(err.Error()), 200)
 			if w.Session == "" {
@@ -3341,7 +3434,21 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			}
 			return
 		}
+		w.PaneID, w.WorkspaceID = pane, ws
+		w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+		if rebound {
+			if w.Session == "" && prevSess != "" {
+				w.Session = prevSess
+			}
+			log.Printf("spawn %s: re-bound existing live pane %s (ws %s) on agent_name_taken", name, pane, ws)
+		}
 		now := time.Now()
+		if rebound {
+			if sp.noAgent == nil {
+				sp.noAgent = map[string]time.Time{}
+			}
+			sp.noAgent[w.Name] = now
+		}
 		if sp.workerReadyAt == nil {
 			sp.workerReadyAt = map[string]time.Time{}
 		}

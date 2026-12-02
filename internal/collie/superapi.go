@@ -1116,6 +1116,18 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	select {
 	case err := <-started:
 		if err != nil {
+			var he *HerdrError
+			if errors.As(err, &he) && he.Code == "agent_name_taken" {
+				res := map[string]any{
+					"error": "worker " + wk.Name + " failed to start: " + err.Error(),
+					"code":  he.Code,
+				}
+				if cands := parseNameTakenCandidates(he.Message, machine); len(cands) > 0 {
+					res["candidates"] = cands
+				}
+				writeJSON(w, 409, res)
+				return
+			}
 			writeJSON(w, 502, map[string]any{"error": "worker " + wk.Name + " failed to start: " + err.Error()})
 			return
 		}
@@ -1254,6 +1266,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	prevStatus := wk.Status
 	createdAt := wk.CreatedAt
 	wkCopy := *wk
+	wkCopy.WorkspaceHistory = append([]string(nil), wk.WorkspaceHistory...)
 	subs := sp.workerSubscribersLocked(wk.Name)
 	// Mark stopped and record the closing pane immediately BEFORE any sleep or
 	// herdr RPC so a concurrent tick() / workerDead() / workerSettled() cannot
@@ -1325,23 +1338,40 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 			log.Printf("stop %s: interrupt its codex turn: %v", wkCopy.Name, err)
 		}
 	}
-	wsID := wkCopy.WorkspaceID
-	if wsID == "" && s.herdr != nil && (wkCopy.PaneID != "" || !prevStopped) {
+	closeWS := appendUniqueWorkspace(wkCopy.WorkspaceHistory, wkCopy.WorkspaceID)
+	closedPanes := appendUniqueWorkspace(nil, wkCopy.PaneID)
+	if s.herdr != nil {
+		wsOwner := map[string]string{}
 		if agents, _, err := s.herdr.AgentsWithStatus(r.Context()); err == nil {
 			for _, a := range agents {
+				if a.WorkspaceID != "" && a.Name != nil && *a.Name != "" {
+					wsOwner[a.WorkspaceID] = *a.Name
+				}
 				if (wkCopy.PaneID != "" && a.PaneID == wkCopy.PaneID) || (a.Name != nil && *a.Name == wkCopy.Name) {
-					if a.WorkspaceID != "" {
-						wsID = a.WorkspaceID
-						break
-					}
+					closeWS = appendUniqueWorkspace(closeWS, a.WorkspaceID)
+					closedPanes = appendUniqueWorkspace(closedPanes, a.PaneID)
 				}
 			}
 		}
+		for _, cand := range parseNameTakenCandidates(wkCopy.Note, wkCopy.Machine) {
+			if cand.WorkspaceID == "" {
+				continue
+			}
+			if owner := wsOwner[cand.WorkspaceID]; owner != "" && owner != wkCopy.Name {
+				continue
+			}
+			closeWS = appendUniqueWorkspace(closeWS, cand.WorkspaceID)
+			closedPanes = appendUniqueWorkspace(closedPanes, cand.PaneID)
+		}
 	}
-	if wsID != "" && s.herdr != nil {
-		s.herdr.Call(r.Context(), "workspace.close", map[string]any{"workspace_id": wsID}, nil)
-	}
+	var failedCloseWS []string
 	if s.herdr != nil {
+		for _, wsID := range closeWS {
+			if err := s.herdr.Call(r.Context(), "workspace.close", map[string]any{"workspace_id": wsID}, nil); err != nil && !isHerdrNotFoundErr(err) {
+				log.Printf("stop %s: workspace.close %s: %v", wkCopy.Name, wsID, err)
+				failedCloseWS = append(failedCloseWS, wsID)
+			}
+		}
 		s.herdr.ForgetName(wkCopy.Name)
 	}
 	closeAt := time.Now()
@@ -1357,8 +1387,8 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		sp.cancelWorkerRetryLocked(cur.Name)
 		delete(sp.noAgent, cur.Name)
 		delete(sp.workerBgCheckAt, cur.Name)
-		if wkCopy.PaneID != "" {
-			sp.recordRecentlyClosedPaneLocked(wkCopy.PaneID, closeAt)
+		for _, pid := range closedPanes {
+			sp.recordRecentlyClosedPaneLocked(pid, closeAt)
 		}
 		cur.Stopped = true
 		cur.Ended = true
@@ -1368,6 +1398,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		cur.Status = "gone"
 		cur.PaneID = ""
 		cur.WorkspaceID = ""
+		cur.WorkspaceHistory = failedCloseWS
 		for _, th := range sp.st.Threads {
 			if th != nil {
 				th.Subscribers = remove(th.Subscribers, cur.Name)
