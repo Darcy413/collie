@@ -303,21 +303,21 @@
             </div>
           </header>
           <div class="np-body" id="np-body">
-            <section class="np-sec np-sec-primary" id="np-sec-tasks" aria-labelledby="np-tab-notes">
+            <section class="np-sec np-sec-primary" id="np-sec-tasks" aria-labelledby="np-tab-threads">
               <div class="np-sec-head">
-                <div class="np-slash-tabs" id="np-tabs" role="tablist" data-i18n-aria="notes.tabsAria" aria-label="进行中与话题切换">
-                  <button type="button" class="np-slash-tab on" id="np-tab-notes" role="tab" aria-selected="true" tabindex="0" data-np-tab="notes" data-i18n="notes.tabActive">进行中</button>
+                <div class="np-slash-tabs" id="np-tabs" role="tablist" data-i18n-aria="notes.tabsAria" aria-label="话题与进行中切换">
+                  <button type="button" class="np-slash-tab on" id="np-tab-threads" role="tab" aria-selected="true" tabindex="0" data-np-tab="threads"><span data-i18n="notes.tabThreads">话题</span><span class="np-tab-dot" id="collie-threads-dot" aria-hidden="true" hidden></span></button>
                   <span class="np-slash-sep" aria-hidden="true">/</span>
-                  <button type="button" class="np-slash-tab" id="np-tab-threads" role="tab" aria-selected="false" tabindex="-1" data-np-tab="threads"><span data-i18n="notes.tabThreads">话题</span><span class="np-tab-dot" id="collie-threads-dot" aria-hidden="true" hidden></span></button>
+                  <button type="button" class="np-slash-tab" id="np-tab-notes" role="tab" aria-selected="false" tabindex="-1" data-np-tab="notes" data-i18n="notes.tabActive">进行中</button>
                 </div>
                 <button type="button" class="np-more-pill" id="np-tasks-more" data-np-expand hidden></button>
                 <button type="button" class="np-more-pill" id="np-threads-more" data-np-expand hidden></button>
               </div>
-              <div class="np-sec-panel" id="np-panel-tasks" role="tabpanel" aria-labelledby="np-tab-notes">
-                <ul class="np-list" id="np-tasks-list"></ul>
-              </div>
-              <div class="np-sec-panel" id="np-panel-threads" role="tabpanel" aria-labelledby="np-tab-threads" hidden>
+              <div class="np-sec-panel" id="np-panel-threads" role="tabpanel" aria-labelledby="np-tab-threads">
                 <div class="np-th-list th-pop-list" id="collie-threads-list" role="list"></div>
+              </div>
+              <div class="np-sec-panel" id="np-panel-tasks" role="tabpanel" aria-labelledby="np-tab-notes" hidden>
+                <ul class="np-list" id="np-tasks-list"></ul>
               </div>
             </section>
             <section class="np-sec" id="np-sec-files" aria-labelledby="np-h-files">
@@ -785,31 +785,46 @@
         <button type="button" data-t="2">2</button>
         <button type="button" data-t="3">3</button>
       </div>
-      <div class="wd-peek-foot" id="wd-peek-foot" hidden>
-        <span class="wd-peek-note" id="wd-peek-note" data-i18n="worker.peekMonitoring">由 Collie 持续盯控</span>
-        <button type="button" class="wd-pill-btn wd-interject-btn" id="wd-interject-btn" data-i18n="worker.interject">直接插话</button>
-      </div>
-      <form class="td-foot wd-foot" id="wd-composer" hidden>
-        <div class="td-cbox wd-cbox">
-          <div class="files td-files wd-files" hidden></div>
-          <label for="wd-input" class="visually-hidden" data-i18n="worker.inputAria">给这个任务 Agent 发消息</label>
-          <textarea class="td-ta wd-ta" id="wd-input" rows="1" data-i18n-placeholder="worker.inputPlaceholder" placeholder="直接给这个 Agent 插话…" enterkeyhint="send"></textarea>
-          <div class="td-cbar wd-cbar">
-            <button type="button" class="icon-btn attach td-attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-label="添加图片或文件">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-            </button>
-            <button type="button" class="icon-btn wd-kbd-toggle" id="wd-kbd-toggle" data-i18n-title="worker.kbdTitle" data-i18n-aria="worker.kbdTitle" title="快捷按键" aria-label="快捷按键" aria-pressed="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
-            </button>
-            <span class="td-hint" id="wd-hint">Enter 发送 · 直达该任务会话</span>
-            <button type="button" class="wd-collapse-btn" id="wd-composer-collapse" data-i18n="common.collapse" data-i18n-title="worker.collapseInputTitle" title="收起输入框">收起</button>
-            <button class="send" id="wd-send" type="submit" data-i18n-title="common.sendEnter" data-i18n-aria="common.send" title="发送 (Enter)" aria-label="发送" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-            </button>
-          </div>
+      <div class="wd-dock-wrap" id="wd-dock-wrap">
+        <div class="wd-todo-sheet" id="wd-todo-sheet" role="region" data-i18n-aria="worker.todoAria" aria-label="执行计划" aria-hidden="true">
+          <ol class="wd-todo-list" id="wd-todo-list"></ol>
         </div>
-        <input type="file" multiple class="file-picker-input" tabindex="-1" data-i18n-aria="common.attach" aria-label="添加图片或文件">
-      </form>
+        <div class="wd-peek-foot" id="wd-peek-foot" hidden>
+          <button type="button" class="wd-todo-trigger" id="wd-todo-trigger" aria-expanded="false" aria-controls="wd-todo-sheet" hidden>
+            <svg class="wd-progress-ring" viewBox="0 0 18 18" aria-hidden="true">
+              <circle class="track" cx="9" cy="9" r="6.8"></circle>
+              <circle class="arc" id="wd-todo-ring-arc" cx="9" cy="9" r="6.8" stroke-dasharray="42.73" stroke-dashoffset="42.73"></circle>
+            </svg>
+            <span class="wd-todo-count" id="wd-todo-count"></span>
+            <span class="wd-todo-sep" aria-hidden="true">·</span>
+            <span class="wd-todo-cur" id="wd-todo-cur"></span>
+            <svg class="wd-todo-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 10 8 6.25 11.75 10"/></svg>
+          </button>
+          <span class="wd-peek-note" id="wd-peek-note" data-i18n="worker.peekMonitoring">由 Collie 持续盯控</span>
+          <button type="button" class="wd-pill-btn wd-interject-btn" id="wd-interject-btn" data-i18n="worker.interject">直接插话</button>
+        </div>
+        <form class="td-foot wd-foot" id="wd-composer" hidden>
+          <div class="td-cbox wd-cbox">
+            <div class="files td-files wd-files" hidden></div>
+            <label for="wd-input" class="visually-hidden" data-i18n="worker.inputAria">给这个任务 Agent 发消息</label>
+            <textarea class="td-ta wd-ta" id="wd-input" rows="1" data-i18n-placeholder="worker.inputPlaceholder" placeholder="直接给这个 Agent 插话…" enterkeyhint="send"></textarea>
+            <div class="td-cbar wd-cbar">
+              <button type="button" class="icon-btn attach td-attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-label="添加图片或文件">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <button type="button" class="icon-btn wd-kbd-toggle" id="wd-kbd-toggle" data-i18n-title="worker.kbdTitle" data-i18n-aria="worker.kbdTitle" title="快捷按键" aria-label="快捷按键" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
+              </button>
+              <span class="td-hint" id="wd-hint">Enter 发送 · 直达该任务会话</span>
+              <button type="button" class="wd-collapse-btn" id="wd-composer-collapse" data-i18n="common.collapse" data-i18n-title="worker.collapseInputTitle" title="收起输入框">收起</button>
+              <button class="send" id="wd-send" type="submit" data-i18n-title="common.sendEnter" data-i18n-aria="common.send" title="发送 (Enter)" aria-label="发送" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </button>
+            </div>
+          </div>
+          <input type="file" multiple class="file-picker-input" tabindex="-1" data-i18n-aria="common.attach" aria-label="添加图片或文件">
+        </form>
+      </div>
     </div>
   </aside>
 </div>
@@ -850,8 +865,12 @@
       <button class="icon-btn" value="cancel" formnovalidate data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
+      <div class="launch-seg" id="launch-mode-seg" role="tablist" data-i18n-aria="launch.modeAria" aria-label="新建类型切换">
+        <button type="button" class="launch-seg-btn" id="launch-tab-agent" role="tab" aria-selected="true" tabindex="0" data-launch-mode="agent" data-i18n="launch.tabAgent">独立 Agent</button>
+        <button type="button" class="launch-seg-btn" id="launch-tab-shell" role="tab" aria-selected="false" tabindex="-1" data-launch-mode="shell" data-i18n="launch.tabShell">终端</button>
+      </div>
       <p class="sheet-note muted" id="launch-note" data-i18n="launch.note">想让 Collie 拆解并派活？直接在「和 Collie 对话」里说就行。这里是手动启动一个独立的 agent，或开一个终端。</p>
-      <div class="field">
+      <div class="field agent-only" id="l-kinds-field">
         <label data-i18n="launch.type">类型</label>
         <div class="kinds" id="kinds">
           <label class="kind-card"><input type="radio" name="kind" value="claude" checked>
@@ -868,9 +887,8 @@
             <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 10h18M12 10v13.5c0 1.4-.6 2.5-2 2.5M20 10v12.5c0 2 1 3.5 2.8 3.5.7 0 1.4-.2 2-.6"/></svg><b>Pi</b><small>pi</small></label>
           <label class="kind-card"><input type="radio" name="kind" value="omp">
             <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11.5"/><path d="M10.5 12.5h11M13.5 12.5v7.5c0 1-.4 1.6-1.2 1.8M18.5 12.5v7c0 1.2.6 2 1.8 2"/></svg><b>Oh My Pi</b><small>omp</small></label>
-          <label class="kind-card"><input type="radio" name="kind" value="shell">
-            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="6" width="24" height="20" rx="3"/><path d="M9 13l4 3-4 3M15 20h7"/></svg><b data-i18n="launch.shell">终端</b><small>shell</small></label>
         </div>
+        <p class="muted launch-kinds-empty" id="launch-kinds-empty" hidden data-i18n="launch.noInstalled">这台电脑暂未检测到已安装的独立 Agent。</p>
       </div>
       <div class="field" id="l-machine-field" hidden>
         <label data-i18n="launch.machine">在哪台电脑上</label>

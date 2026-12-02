@@ -448,6 +448,7 @@ type AgentView struct {
 	Topic          string     `json:"topic,omitempty"`   // the session's own title
 	Session        string     `json:"session,omitempty"` // id to resume it by
 	IsAgent        bool       `json:"is_agent"`
+	AskSilenced    bool       `json:"ask_silenced,omitempty"`
 	Machine        string     `json:"machine"`
 	CreatedAt      *time.Time `json:"created_at,omitempty"`
 	Run            *[2]string `json:"run,omitempty"` // model, effort Collie started it with
@@ -502,12 +503,14 @@ func (s *Server) state(ctx context.Context) PaneState {
 	var workerLabelByPane, workerLabelByName map[string]string
 	var workerCreatedByPane, workerCreatedByName map[string]time.Time
 	var workerErrByPane, workerErrByName map[string]workerStatusOverlay
+	var silencedByPane, silencedByName map[string]bool
+	pollNow := time.Now()
 	if s.sup != nil {
 		workerLabelByPane, workerLabelByName = s.sup.workerLabels()
 		workerCreatedByPane, workerCreatedByName = s.sup.workerCreatedAt()
 		workerErrByPane, workerErrByName = s.sup.workerStatusOverrides()
+		silencedByPane, silencedByName = s.sup.workerBlockedSilencedSet(pollNow)
 	}
-	pollNow := time.Now()
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
 	for _, m := range machines {
 		if !m.Local && m.Online {
@@ -568,6 +571,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 				v.Status, v.LastError = ov.Status, ov.LastError
 			} else if ov, ok := workerErrByName[v.Name]; ok {
 				v.Status, v.LastError = ov.Status, ov.LastError
+			}
+		}
+		if v.IsAgent && v.Name != routerName && v.Status == "blocked" {
+			if silencedByPane[p.ID] || silencedByName[v.Name] {
+				v.AskSilenced = true
 			}
 		}
 		if v.IsAgent {

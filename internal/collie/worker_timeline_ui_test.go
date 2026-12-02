@@ -238,23 +238,23 @@ assert.ok(html1.includes("变更 1 个文件") && html1.includes("+2") && html1.
 assert.ok(!/<summary[\s\S]*?<h[1-6]\b/i.test(html1), "no headings inside <summary>");
 assert.ok(!/<details[^>]*\sname=/.test(html1), "no exclusive accordion name= attribute");
 
-// Turn 2 assertions: cardless live capsule, GPU shimmer phrase, 3-row top-fade micro-viewport, no "已固定" badge, CoT hairline, Unified Diff table
+// Turn 2 assertions: cardless live capsule (collapsed by default to single row), GPU shimmer phrase, no "已固定" badge, CoT hairline, Unified Diff table
 assert.ok(html1.includes('data-turn-id="turn-2" data-turn-status="active"'), "turn-2 rendered as active");
 assert.ok(html1.includes('class="tl-capsule is-live" data-capsule="turn-2"'), "active turn-2 uses cardless .tl-capsule.is-live");
 assert.ok(html1.includes('class="shimmer-phrase"'), "active turn renders GPU text shimmer phrase");
-assert.ok(html1.includes('class="tl-ticker-viewport"') && (html1.match(/class="tl-ticker-row /g) || []).length === 3, "active turn renders 3-row rolling micro-viewport");
+assert.ok(html1.includes('class="tl-ticker-viewport"') && (html1.match(/class="tl-ticker-row /g) || []).length === 3, "active turn keeps micro-viewport markup (visually collapsed to single row via CSS)");
 assert.ok(!html1.includes("已固定"), "must never render redundant 已固定 badge");
 assert.ok(html1.includes('data-det-step="t2-th2"') && html1.includes('class="cot-box"') && html1.includes("<code>evictItem</code>"), "CoT step renders hairline box with inline code");
 assert.ok(html1.includes('class="diff-lines"') && html1.includes('class="diff-row is-hunk"') && html1.includes('class="diff-row is-add"') && html1.includes('class="diff-row is-del"'), "Edit tool renders Unified Diff with line numbers");
 assert.ok(html1.includes('data-copy-step="t2-edit"'), "Tool panel includes copy button");
 assert.ok(html1.includes('class="tl-node-live"') && html1.includes("running 142/200 iterations"), "Running step shows concentric breathing node & live whisper");
 
-// Verify Plan A interleaving: interim assistant prose stays permanently visible
-// between two separate CoT capsules (turn-1 and turn-1:seg1), never swallowed!
-assert.ok(html1.includes("定位到 <code>buildPageKey</code> 缺少游标指纹，开始修改。"), "Plan A: interim assistant prose must remain permanently visible");
-assert.ok(html1.includes('class="tl-capsule is-done" data-capsule="turn-1:seg1"'), "Plan A: tools after interim prose open a second CoT capsule");
+// Verify unified single-rail process folding: interim assistant narration folds into Turn 1's single capsule
+// (not splitting into :seg1), while the final deliverable remains prominently visible in L1 prose!
+assert.ok(!html1.includes('data-capsule="turn-1:seg1"'), "interim narration folds into single turn-1 capsule without splitting");
+assert.ok(!html1.includes("定位到 <code>buildPageKey</code> 缺少游标指纹，开始修改。"), "collapsed turn-1 keeps interim narration folded lazily inside the rail");
 
-// Verify lazy hydration of BOTH collapsed Turn 1 capsules on capsule header click
+// Verify lazy hydration of collapsed Turn 1 capsule restores thoughts, interim narration note, and edit/test steps in one 1px rail
 const lazyBodyEl1 = makeEl("lazy-body-1");
 lazyBodyEl1.dataset.lazyTurn = "turn-1";
 const capHeadBtn1 = makeEl("cap-head-1", "BUTTON");
@@ -265,21 +265,10 @@ capEl1.dataset.capsule = "turn-1";
 capEl1.querySelector = (sel) => (sel.includes("data-lazy-turn") ? lazyBodyEl1 : sel.includes("tl-cap-head") ? capHeadBtn1 : null);
 capHeadBtn1.closest = (sel) => (sel.includes("data-toggle-capsule") ? capHeadBtn1 : sel.includes("tl-capsule") ? capEl1 : null);
 wdThread.dispatch("click", { target: capHeadBtn1 });
-assert.ok(lazyBodyEl1.innerHTML.includes("检查 buildPageKey 键拼接逻辑"), "expanding first Turn 1 capsule lazy-hydrates its thought/command steps");
-assert.equal(lazyBodyEl1.dataset.lazyTurn, undefined, "data-lazy-turn cleared after first capsule hydration");
-
-const lazyBodyEl2 = makeEl("lazy-body-2");
-lazyBodyEl2.dataset.lazyTurn = "turn-1:seg1";
-const capHeadBtn2 = makeEl("cap-head-2", "BUTTON");
-capHeadBtn2.dataset.toggleCapsule = "turn-1:seg1";
-const capEl2 = makeEl("cap-el-2", "DIV");
-capEl2.classList.add("tl-capsule", "is-done");
-capEl2.dataset.capsule = "turn-1:seg1";
-capEl2.querySelector = (sel) => (sel.includes("data-lazy-turn") ? lazyBodyEl2 : sel.includes("tl-cap-head") ? capHeadBtn2 : null);
-capHeadBtn2.closest = (sel) => (sel.includes("data-toggle-capsule") ? capHeadBtn2 : sel.includes("tl-capsule") ? capEl2 : null);
-wdThread.dispatch("click", { target: capHeadBtn2 });
-assert.ok(lazyBodyEl2.innerHTML.includes("internal/cache/pager.go"), "expanding second Turn 1 capsule lazy-hydrates post-prose edit/test steps");
-assert.equal(lazyBodyEl2.dataset.lazyTurn, undefined, "data-lazy-turn cleared after second capsule hydration");
+assert.ok(lazyBodyEl1.innerHTML.includes("检查 buildPageKey 键拼接逻辑"), "expanding Turn 1 capsule lazy-hydrates thought steps");
+assert.ok(lazyBodyEl1.innerHTML.includes('class="tl-step is-static is-note"') && lazyBodyEl1.innerHTML.includes("定位到 <code>buildPageKey</code> 缺少游标指纹，开始修改。"), "expanding Turn 1 capsule reveals folded interim narration note inside the 1px rail");
+assert.ok(lazyBodyEl1.innerHTML.includes("internal/cache/pager.go"), "expanding Turn 1 capsule lazy-hydrates post-note edit/test steps in the same rail");
+assert.equal(lazyBodyEl1.dataset.lazyTurn, undefined, "data-lazy-turn cleared after capsule hydration");
 
 // Verify copy button copies unified diff payload
 const copyBtn = makeEl("copy-btn", "BUTTON");
@@ -319,7 +308,7 @@ const htmlPinned = wdThread.innerHTML;
 assert.ok(htmlPinned.includes('class="tl-capsule is-done is-expanded" data-capsule="turn-2"'), "userPinned turn-2 MUST stay open after completing");
 assert.ok(!htmlPinned.includes("已固定"), "silent userPinned must not render 已固定 badge");
 
-// ─── 4. Legacy Server Fallback (no turn_id / phase / category, Plan A interleaving) ───
+// ─── 4. Legacy Server Fallback (no turn_id / phase / category, unified single-rail folding) ───
 wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;
 const legacyMsgs = [
   { kind: "user", text: "check tests" },
@@ -329,9 +318,10 @@ const legacyMsgs = [
 ];
 const legacyGroups = T.groupThreadMsgs(legacyMsgs, { isLiveWorking: false });
 assert.equal(legacyGroups.length, 1, "legacy messages group into 1 turn");
-assert.equal(legacyGroups[0].replies.length, 2, "Plan A keeps both stage update and final assistant prose in replies");
-assert.equal(legacyGroups[0].segments.map((s) => s.kind).join(","), "reply,steps,reply", "Plan A interleaves prose -> tool capsule -> prose without swallowing prose");
-assert.equal(legacyGroups[0].segments[1].steps.length, 1, "tool call stays in its own compact CoT segment");
+assert.equal(legacyGroups[0].replies.length, 1, "only final deliverable stays in L1 replies");
+assert.equal(legacyGroups[0].segments.map((s) => s.kind).join(","), "steps,reply", "interim assistant narration folds into unified steps segment before final reply");
+assert.equal(legacyGroups[0].segments[0].steps.length, 2, "interim note + tool call share one unified rail segment");
+assert.equal(legacyGroups[0].segments[0].steps[0].asNote, true, "interim assistant narration marked asNote");
 
 // ─── 5. English Locale Rendering Verification ───
 ctx.CollieI18n.setLang("en", { persist: false, notify: false });
@@ -387,9 +377,8 @@ assert.ok(htmlBetween.includes('data-turn-id="turn-live" data-turn-status="activ
 assert.ok(htmlBetween.includes('class="tl-capsule is-live" data-capsule="turn-live"'), "trailing steps capsule must stay is-live (no premature checkmark or flat explosion)");
 assert.ok(!htmlBetween.includes('class="tl-capsule is-done" data-capsule="turn-live"'), "must not flip to done while worker is still working");
 
-// 8b) Plan A interleaving: worker emits human-facing stage prose, then starts a new tool batch.
-// First capsule closes cleanly (is-done), stage prose stays permanently in .msg.assistant,
-// and the new tool opens a second active capsule (turn-live:seg1) below it!
+// 8b) Unified single-rail folding: worker emits interim narration then continues with another tool.
+// Everything stays unified inside the single active turn capsule (turn-live) with zero extra split capsules!
 const msgsInterleaved = [
   ...msgsBetweenTools,
   { kind: "assistant", turn_id: "turn-live", phase: "interim", text: "核心单测已通过，接下来检查边界用例。" },
@@ -397,16 +386,16 @@ const msgsInterleaved = [
 ];
 T.drawThread(msgsInterleaved, wdThread);
 const htmlInter = wdThread.innerHTML;
-assert.ok(htmlInter.includes('class="tl-capsule is-done" data-capsule="turn-live"'), "Plan A: pre-prose CoT segment collapses to is-done");
-assert.ok(htmlInter.includes("核心单测已通过，接下来检查边界用例。"), "Plan A: stage prose remains permanently visible in main thread");
-assert.ok(htmlInter.includes('class="tl-capsule is-live" data-capsule="turn-live:seg1"'), "Plan A: post-prose tool opens a fresh is-live CoT segment");
+assert.ok(htmlInter.includes('class="tl-capsule is-live" data-capsule="turn-live"'), "active turn keeps single unified is-live capsule");
+assert.ok(!htmlInter.includes('data-capsule="turn-live:seg1"'), "interim narration does not fracture active turn into :seg1");
+assert.ok(htmlInter.includes('class="tl-step is-static is-note"') && htmlInter.includes("核心单测已通过，接下来检查边界用例。"), "interim narration renders as quiet note inside the unified rail");
 
 // 8c) Expanded state survives streaming refreshes on the same active segment.
 const liveCap2 = makeEl("live-cap-2", "DIV");
 liveCap2.classList.add("tl-capsule", "is-live");
-liveCap2.dataset.capsule = "turn-live:seg1";
+liveCap2.dataset.capsule = "turn-live";
 const liveHead2 = makeEl("live-head-2", "BUTTON");
-liveHead2.dataset.toggleCapsule = "turn-live:seg1";
+liveHead2.dataset.toggleCapsule = "turn-live";
 liveCap2.querySelector = (sel) => (sel.includes("tl-cap-head") ? liveHead2 : null);
 liveHead2.closest = (sel) => (sel.includes("data-toggle-capsule") ? liveHead2 : sel.includes("tl-capsule") ? liveCap2 : null);
 wdThread.dispatch("click", { target: liveHead2 });
@@ -415,7 +404,7 @@ const msgsInterleavedMore = [
   { kind: "tool", turn_id: "turn-live", step_id: "l-read3", name: "read_file", category: "read", input: "internal/collie/super.go", output: "ok", status: "done", duration_ms: 120 },
 ];
 T.drawThread(msgsInterleavedMore, wdThread);
-assert.ok(wdThread.innerHTML.includes('class="tl-capsule is-live is-expanded" data-capsule="turn-live:seg1"'), "user-expanded active capsule stays expanded across streaming refreshes");
+assert.ok(wdThread.innerHTML.includes('class="tl-capsule is-live is-expanded" data-capsule="turn-live"'), "user-expanded active capsule stays expanded across streaming refreshes");
 
 // 8d) Zero bare empty >_ rows in 3-row rolling micro-viewport, even for sparse tool steps.
 wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;

@@ -410,6 +410,20 @@
     const d = new Date(ms);
     return tx("common.monthDayTime", "{m}月{d}日 {hm}", { m: d.getMonth() + 1, d: d.getDate(), hm });
   };
+  // Local YYYY-MM-DD key & minimal cross-day divider label (今天 / 昨天 / M月D日).
+  const localDayKey = (ms) => {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const daySepLabel = (t) => {
+    const ms = typeof t === "number" ? t : +new Date(t);
+    if (!Number.isFinite(ms)) return "";
+    dayBounds();
+    if (ms >= _todayStart && ms < _tomorrowStart) return tx("mem.bucketToday", "今天");
+    if (ms >= _yestStart && ms < _todayStart) return tx("mem.bucketYesterday", "昨天");
+    const d = new Date(ms);
+    return tx("collie.daySepMonthDay", "{m}月{d}日", { m: d.getMonth() + 1, d: d.getDate() });
+  };
   const fullTime = (t) => {
     const ms = typeof t === "number" ? t : +new Date(t);
     if (!Number.isFinite(ms)) return "";
@@ -2164,6 +2178,10 @@
   }
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
   let prevStatus = new Map();
+  let prevAskVisible = new Map();
+  function isAgentAskVisible(a) {
+    return !!(a && a.status === "blocked" && !a.ask_silenced);
+  }
   let view = null;     // "collie" | "auto" | "pane" | null
   let current = null;  // pane id when view === "pane"
 
@@ -2805,14 +2823,16 @@
   function notifyTransitions(next) {
     for (const a of next.agents) {
       const before = prevStatus.get(a.pane_id);
-      if (before && before !== a.status) {
-        if (a.status === "blocked") ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, "attn");
-        else if (before === "working" && (a.status === "done" || a.status === "idle") && !isWorker(a.name) && a.name !== ROUTER) {
-          ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a);
-        }
+      const askNow = isAgentAskVisible(a);
+      const askBefore = !!prevAskVisible.get(a.pane_id);
+      if (askNow && ((before && before !== a.status) || (!askBefore && before === "blocked"))) {
+        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, "attn");
+      } else if (before && before !== a.status && before === "working" && (a.status === "done" || a.status === "idle") && !isWorker(a.name) && a.name !== ROUTER) {
+        ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a);
       }
     }
     prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.status]));
+    prevAskVisible = new Map(next.agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
   }
 
   function ping(msg, a, kind) {
@@ -3839,7 +3859,7 @@
   }
   function syncNavPendingBadge(allEntries = null, blockedCount = null) {
     const pend = activePending();
-    const bCount = blockedCount === null ? (state.agents || []).filter((a) => a.status === "blocked").length : blockedCount;
+    const bCount = blockedCount === null ? (state.agents || []).filter(isAgentAskVisible).length : blockedCount;
     syncDocTitleAndBadge(pend.length, bCount);
     const unreadCount = pend.length === 0 && view !== "collie" ? computeUnreadInfo(allEntries || chatEntries()).count : 0;
     const np = $("#nav-pending");
@@ -7096,25 +7116,64 @@
     oBtn.querySelector?.(".draft-dot")?.remove?.();
     const ph = nInp.getAttribute?.("placeholder");
     if (ph != null) oInp.setAttribute?.("placeholder", ph);
-    for (const sel of ["[data-inline-cancel]", "[data-inline-send]"]) {
+    for (const sel of ["[data-inline-cancel]", "[data-inline-send]", "[data-inline-attach]"]) {
       const a = oBox.querySelector?.(sel), b = nBox.querySelector?.(sel);
       if (a && b) { a.title = b.title; const ar = b.getAttribute?.("aria-label"); if (ar != null) a.setAttribute?.("aria-label", ar); }
     }
     if (wasOpen) {
       oldOpts.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
       oldOpts.querySelector?.(".reply-opts")?.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
+      syncInlineFilesDom(id, oBox);
       return { layoutChanged: false };
     }
     const draft = getInlineDraft(id), pill = inlinePillLayout(draft);
+    const hasFiles = getInlineFiles(id).length > 0;
     oBox.style?.setProperty?.("--ri-w", pill.width + "px");
     oBox.classList?.toggle?.("is-multiline", pill.multi);
+    oBox.classList?.toggle?.("has-files", hasFiles);
     if (oInp.value !== draft) oInp.value = draft;
     if (oInp.parentElement?.dataset) oInp.parentElement.dataset.replicatedValue = draft;
     const sb = oBox.querySelector?.("[data-inline-send]");
-    if (sb) sb.disabled = !draft.trim();
+    if (sb) sb.disabled = !draft.trim() && !hasFiles;
+    syncInlineFilesDom(id, oBox);
     oBox.hidden = false;
     oBox.removeAttribute?.("hidden");
     return { layoutChanged: true };
+  }
+  const inlineDecisionFiles = new Map();
+  const getInlineFiles = (id) => (id ? (inlineDecisionFiles.get(id) || []) : []);
+  function renderInlineFilesHtml(id) {
+    const files = getInlineFiles(id);
+    if (!files.length) return "";
+    return files.map((f, i) => {
+      const thumb = f.isImage && f.thumb
+        ? `<img src="${esc(f.thumb)}" alt="">`
+        : `<span class="ri-file-name">${esc(shortFileName(f.name))}</span>`;
+      const st = f.err ? ` title="${esc(f.err)}"` : f.uploading ? ` title="${esc(tx("up.uploading", "上传中…"))}"` : "";
+      const nameHtml = f.isImage && f.thumb
+        ? (f.uploading ? `<span class="ri-file-name">${esc(f.pct ? f.pct + "%" : "…")}</span>` : f.err ? `<span class="ri-file-name">${esc(f.errTag || tx("up.failTag", "失败"))}</span>` : "")
+        : "";
+      return `<span class="ri-file-chip${f.err ? " err" : f.uploading ? " up" : ""}"${st}>${thumb}${nameHtml}<button type="button" class="ri-file-rm" data-inline-file-rm="${i}" data-inline-file-entry="${esc(id)}" aria-label="${esc(tx("common.remove", "移除"))}">×</button></span>`;
+    }).join("");
+  }
+  function syncInlineFilesDom(id, boxEl = null) {
+    if (!id) return;
+    const files = getInlineFiles(id);
+    const boxes = boxEl
+      ? [boxEl]
+      : [...document.querySelectorAll?.(`form.reply-inline[data-inline-box="${CSS.escape(id)}"]`) || []];
+    for (const box of boxes) {
+      const strip = box.querySelector?.(".ri-files");
+      if (strip) {
+        const html = renderInlineFilesHtml(id);
+        if (strip.innerHTML !== html) strip.innerHTML = html;
+        strip.hidden = !files.length;
+      }
+      box.classList?.toggle?.("has-files", files.length > 0);
+      const inp = box.querySelector?.("[data-inline-input]");
+      const btn = box.querySelector?.("[data-inline-send]");
+      if (btn) btn.disabled = !String(inp?.value || "").trim() && !files.length;
+    }
   }
   const getInlineDraft = (id) => (id ? (inlineDecisionDrafts.get(id) || "") : "");
   const setInlineDraft = (id, val) => {
@@ -7237,12 +7296,15 @@
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
         const inlineOpen = openInlineDecisionId === e.id && (inDrawer || !narrow());
         const savedDraft = getInlineDraft(e.id);
-        const hasDraft = !inlineOpen && !isMobileTarget && savedDraft.trim().length > 0;
+        const savedFiles = getInlineFiles(e.id);
+        const hasDraft = !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);
         const taId = (inDrawer ? "ri-td-" : "ri-") + e.id;
         const pill = inlinePillLayout(savedDraft);
         const recCls = isReceded ? " is-receded" : "";
+        const filesHtml = renderInlineFilesHtml(e.id);
+        const canSend = !!(savedDraft.trim() || savedFiles.length);
         return `<div class="decision-wrap${recCls}${inlineOpen ? " is-inline-open" : ""}" data-decision="${esc(e.id)}"><div class="reply-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}" data-inline-box="${esc(e.id)}" style="--ri-w:${pill.width}px"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${savedDraft.trim() ? "" : " disabled"}>${ICON_SEND_UP}</button></div></form></div></div>`;
+          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}" style="--ri-w:${pill.width}px"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -8262,7 +8324,7 @@
       h = fnvHashStr(h, a.name || "");
       h = fnvHashStr(h, a.label || "");
       h = fnvHashStr(h, a.pane_id || "");
-      h = Math.imul(h ^ (a.status === "blocked" ? 3 : 1), 16777619);
+      h = Math.imul(h ^ (a.status === "blocked" ? (a.ask_silenced ? 5 : 3) : 1), 16777619);
     }
     const lastH = hs.length ? (hs[0]?.id || hs[hs.length - 1]?.id || "") : "";
     h = fnvHashStr(h, lastH);
@@ -11214,7 +11276,9 @@
       flushFrag();
       if (el._collieSig !== it.sig) {
         let promoted = null;
-        if (it.canPromoteInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
+        if (it.key === "__needs__") {
+          promoted = patchNeedsBoxInPlace(el, it);
+        } else if (it.canPromoteInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteUserNodeInPlace(el, it);
         } else if (it.canPromoteCollieInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteCollieNodeInPlace(el, it);
@@ -12730,7 +12794,7 @@
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
     const pendList = activePending();
     const pinList = activePinned();
-    const needs = state.agents.filter((a) => a.status === "blocked");
+    const needs = state.agents.filter(isAgentAskVisible);
     if (!cachePreAuth) {
       for (const a of needs) {
         const got = superAsks.get(a.pane_id);
@@ -12919,6 +12983,7 @@
         for (let i = 0; i < allEntries.length; i++) {
           if (allEntries[i]?.id) entryById.set(allEntries[i].id, allEntries[i]);
         }
+        const seenDayKeys = new Set();
         for (let ei = 0; ei < allEntries.length; ei++) {
           const e = allEntries[ei];
           if (isHiddenSuperEntry(e)) continue;
@@ -12935,8 +13000,20 @@
           }
           const at = +new Date(e.at) || 0;
           const talk = e.role === "user" || e.role === "collie";
-          const newDay = at && lastAt && Math.floor((at - new Date(at).getTimezoneOffset() * 60000) / 86400000) !== Math.floor((lastAt - new Date(lastAt).getTimezoneOffset() * 60000) / 86400000);
-          if (at && (newDay || (talk && (!lastAt || at - lastAt > 10 * 60e3)))) {
+          const curDayKey = at ? localDayKey(at) : "";
+          const newDay = !!(at && lastAt && curDayKey !== localDayKey(lastAt));
+          if (newDay) {
+            const dLabel = daySepLabel(at);
+            const dKey = seenDayKeys.has(curDayKey) ? `__day:${curDayKey}:${eKey}` : `__day:${curDayKey}`;
+            seenDayKeys.add(curDayKey);
+            items.push({
+              key: dKey,
+              sig: `day:${curLang()}:${dLabel}`,
+              render: () => `<div class="day-sep" data-day="${esc(curDayKey)}" role="separator" aria-label="${esc(dLabel)}"><span>${esc(dLabel)}</span></div>`,
+            });
+            prev = "";
+            prevCollieInfo = null;
+          } else if (at && talk && (!lastAt || at - lastAt > 10 * 60e3)) {
             const tLabel = sepTime(at);
             items.push({
               key: "__tsep:" + eKey,
@@ -13934,6 +14011,10 @@
 
   // The dialogs agents are stuck on, read from their screens (pane → {at, a}).
   const superAsks = new Map();
+  function superAskVisibleSig(a) {
+    if (!a) return "";
+    return JSON.stringify({ q: a.question || "", c: a.choices || [] });
+  }
   async function loadSuperAsk(pane, force) {
     const prev = superAsks.get(pane);
     if ((prev?.loading || prev?.sending) && !force) return;
@@ -13941,12 +14022,12 @@
     let a = null;
     try { const r = await api(paneURL(pane, "ask")); a = r.asking ? r.approval : null; } catch { a = prev?.a || null; }
     if (superAsks.get(pane)?.sending && !force) return;
-    const changedAsk = JSON.stringify(a) !== JSON.stringify(prev?.a ?? null);
+    const changedAsk = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null);
     superAsks.set(pane, { at: Date.now(), a });
     if (changedAsk) superAsksGen++;
     if ((force || changedAsk) && view === "collie") renderSuper(force ? { force: true } : undefined);
   }
-  setInterval(() => { if (view === "collie" && state.agents.some((x) => x.status === "blocked")) renderSuper(); }, 4000);
+  setInterval(() => { if (view === "collie" && state.agents.some(isAgentAskVisible)) renderSuper(); }, 4000);
   function superAskHTML(a, agent) {
     const { q, blocks } = readDialog(a.question);
     const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
@@ -14772,9 +14853,35 @@
 
   const busyReplyOpts = new Set();
   async function submitInlineDecision(id, rawText, opts = {}) {
-    const text = String(rawText || "").trim();
-    if (!id || !text || busyReplyOpts.has(id)) return;
+    const rawTrim = String(rawText || "").trim();
+    const curFiles = getInlineFiles(id);
+    if (!id || (!rawTrim && !curFiles.length) || busyReplyOpts.has(id)) return;
+    if (curFiles.some((f) => f.err)) {
+      toast(fileErrHint(curFiles), "attn");
+      return;
+    }
+    if (!rawTrim && curFiles.some((f) => f.uploading || (!f.path && !f.err))) {
+      toast(tx("up.waitUploading", "附件还在上传中，请稍候完成再发送"), "attn");
+      return;
+    }
     busyReplyOpts.add(id);
+    const takenFiles = curFiles.slice();
+    inlineDecisionFiles.delete(id);
+    let text = rawTrim;
+    if (takenFiles.length) {
+      try {
+        text = takenFiles.every((f) => f.path && !f.uploading && !f.err)
+          ? formatWithFiles(takenFiles, rawTrim)
+          : await withFiles(takenFiles, rawTrim);
+        seedUploadedThumbs(takenFiles);
+      } catch (err) {
+        inlineDecisionFiles.set(id, takenFiles);
+        syncInlineFilesDom(id);
+        busyReplyOpts.delete(id);
+        toast(err.message, "attn");
+        return;
+      }
+    }
     const prevDraft = getInlineDraft(id);
     inlineDecisionDrafts.delete(id);
     if (openInlineDecisionId === id) openInlineDecisionId = null;
@@ -14811,10 +14918,12 @@
             pickedReplyOpts.delete(id);
             justSettledDecisions.delete(id);
             receiptAnimSeen.delete(id);
-            setInlineDraft(id, prevDraft || text);
+            setInlineDraft(id, prevDraft || rawTrim);
+            if (takenFiles.length) inlineDecisionFiles.set(id, takenFiles);
           },
         },
       );
+      takenFiles.forEach((f) => { if (f.thumb) { try { URL.revokeObjectURL(f.thumb); } catch {} f.thumb = ""; } f.blob = null; });
       // Let renderSuper / patchReplyReceiptInPlace drive is-sending from state;
       // a manual classList mutation here would desync the _collieOptsHtml cache.
       const picked = pickedReplyOpts.get(id);
@@ -14825,7 +14934,11 @@
       pickedReplyOpts.delete(id);
       receiptAnimSeen.delete(id);
       justSettledDecisions.delete(id);
-      setInlineDraft(id, prevDraft || text);
+      setInlineDraft(id, prevDraft || rawTrim);
+      if (takenFiles.length) {
+        inlineDecisionFiles.set(id, takenFiles);
+        syncInlineFilesDom(id);
+      }
       toast(err.message, "attn");
     } finally {
       busyReplyOpts.delete(id);
@@ -14933,13 +15046,39 @@
       closeInlineDecision(cancel.dataset.inlineCancel, { inDrawer: !!opts.inDrawer, restoreFocus: true });
       return true;
     }
+    const rmFileBtn = ev.target.closest("[data-inline-file-rm]");
+    if (rmFileBtn) {
+      ev.preventDefault();
+      const entryId = rmFileBtn.dataset.inlineFileEntry || rmFileBtn.closest?.("[data-inline-box]")?.dataset?.inlineBox || "";
+      const idx = +rmFileBtn.dataset.inlineFileRm;
+      const list = getInlineFiles(entryId);
+      if (entryId && idx >= 0 && idx < list.length) {
+        const [f] = list.splice(idx, 1);
+        if (f) {
+          f.removed = true;
+          try { f.abort?.abort(); } catch {}
+          if (f.thumb) { try { URL.revokeObjectURL(f.thumb); } catch {} f.thumb = ""; }
+          f.blob = null;
+        }
+        if (!list.length) inlineDecisionFiles.delete(entryId);
+        syncInlineFilesDom(entryId);
+      }
+      return true;
+    }
+    const attachBtn = ev.target.closest("[data-inline-attach]");
+    if (attachBtn) {
+      ev.preventDefault();
+      const entryId = attachBtn.dataset.inlineAttach;
+      if (entryId) openInlineFilePicker(entryId);
+      return true;
+    }
     const sendBtn = ev.target.closest("[data-inline-send]");
     if (sendBtn) {
       ev.preventDefault();
       const id = sendBtn.dataset.inlineSend;
       const box = sendBtn.closest("[data-inline-box]");
       const inp = box?.querySelector?.("[data-inline-input]");
-      if (inp?.value?.trim()) await submitInlineDecision(id, inp.value, opts);
+      if (inp?.value?.trim() || getInlineFiles(id).length) await submitInlineDecision(id, inp?.value || "", opts);
       return true;
     }
     const b = ev.target.closest(".reply-opt[data-opt]");
@@ -15018,13 +15157,180 @@
     return true;
   }
   $("#super-thread").addEventListener("click", (ev) => { handleQuickOptionClick(ev); });
+  let inlineFilePickerEl = null;
+  let inlineFilePickerTargetId = "";
+  function openInlineFilePicker(entryId) {
+    if (!entryId || typeof document.createElement !== "function") return;
+    inlineFilePickerTargetId = entryId;
+    if (!inlineFilePickerEl) {
+      inlineFilePickerEl = document.createElement("input");
+      inlineFilePickerEl.type = "file";
+      inlineFilePickerEl.multiple = true;
+      inlineFilePickerEl.className = "file-picker-input";
+      inlineFilePickerEl.tabIndex = -1;
+      inlineFilePickerEl.addEventListener("change", () => {
+        const tid = inlineFilePickerTargetId;
+        const picked = [...(inlineFilePickerEl.files || [])];
+        inlineFilePickerEl.value = "";
+        if (tid && picked.length) addInlineFileEntries(tid, picked.map((file) => ({ candidates: [{ file }] })), "pick");
+      });
+      document.body?.appendChild?.(inlineFilePickerEl);
+    }
+    try { inlineFilePickerEl.value = ""; } catch {}
+    if (typeof inlineFilePickerEl.showPicker === "function") {
+      try { inlineFilePickerEl.showPicker(); return; } catch {}
+    }
+    inlineFilePickerEl.click?.();
+  }
+  function addInlineFileEntries(entryId, entries, source = "paste") {
+    if (!entryId || !entries?.length) return;
+    let list = inlineDecisionFiles.get(entryId);
+    if (!list) { list = []; inlineDecisionFiles.set(entryId, list); }
+    let pasteClipReadUsed = false;
+    let offlineFallbackNotified = false;
+    for (const entry of entries) {
+      const cands = entry.candidates || [];
+      if (!cands.length) continue;
+      const attempts = cands.map((c) => startReadCandidate(c, source));
+      const primary = cands.find((c) => c.file && !isSyntheticClipImg(c.file))?.file || cands[0].file || cands[0].prebuilt;
+      const primaryMime = guessMime(primary) || String(primary?._itemType || "").toLowerCase();
+      const f = {
+        id: "fi" + (++fileChipSeq),
+        name: primary?.name || (isImageFile(primary) || primaryMime.startsWith("image/") ? tx("up.pastedImgPng", "粘贴的图片.png") : tx("up.file", "文件")),
+        size: primary?.size || 0,
+        isImage: isImageFile(primary) || primaryMime.startsWith("image/"),
+        thumb: "", thumbFailed: false, blob: null, mime: primaryMime, machine: "", path: "",
+        err: "", errTag: "", retryable: false, uploading: true, phase: "preparing",
+        progress: 0, pct: 0, determinate: false, removed: false, abort: null,
+      };
+      f.done = (async () => {
+        const results = await Promise.all(attempts);
+        if (f.removed) return;
+        const goodFile = results.filter((r) => r.ok && !r.fromHtml);
+        let winner = goodFile.find((r) => !r.synthetic && r.sniffed)
+          || goodFile.find((r) => r.sniffed)
+          || goodFile.find((r) => !r.synthetic && !isUnpreviewableImage(r.type))
+          || goodFile[0];
+        const tooBig = !winner && results.some((r) => r.reason === "too-large");
+        if (!winner && !tooBig && source === "paste" && f.isImage && !pasteClipReadUsed) {
+          pasteClipReadUsed = true;
+          winner = await readClipboardBitmapFallback(f.name);
+          if (f.removed) return;
+        }
+        if (!winner && !tooBig) winner = results.find((r) => r.ok && r.fromHtml) || null;
+        if (!winner) {
+          const info = tooBig
+            ? { msg: tx("up.tooBig", "文件太大了（最多 25 MB）"), tag: tx("up.tooBigTag", "过大") }
+            : readFailInfo(source, f.isImage);
+          f.err = info.msg; f.errTag = info.tag; f.uploading = false;
+          toast(`${shortFileName(f.name)}：${f.err}`, "attn");
+          syncInlineFilesDom(entryId);
+          return;
+        }
+        f.blob = winner.blob; f.size = winner.size; f.mime = winner.type;
+        f.isImage = (winner.type || "").startsWith("image/") || f.isImage;
+        if (winner.synthetic && results.length > 1) f.name = swapExtForMime(f.name, winner.type);
+        else if (winner.name) f.name = winner.name;
+        if (f.isImage && !f.thumbFailed && !isUnpreviewableImage(f.mime)) {
+          try { f.thumb = URL.createObjectURL(f.blob); } catch { f.thumb = ""; }
+        }
+        syncInlineFilesDom(entryId);
+        let m = targetNow().machine || "";
+        let fellBackFrom = "";
+        if (m && !isMachineOnline(m)) {
+          fellBackFrom = m;
+          m = "";
+        }
+        const doUp = async (targetMach) => {
+          f.machine = targetMach || "";
+          const up = routeReq(`/api/uploads?name=${encodeURIComponent(f.name)}${targetMach ? "&machine=" + encodeURIComponent(targetMach) : ""}`);
+          return {
+            up,
+            res: await authUpload(up, f.blob, {
+              setAbort: (h) => { f.abort = h; },
+              isAborted: () => !!f.removed,
+              onProgress: (ev) => {
+                if (f.removed) return;
+                const total = ev?.lengthComputable && ev.total > 0 ? Number(ev.total) : f.size;
+                if (total > 0) { f.pct = Math.min(99, Math.max(0, Math.round((Number(ev?.loaded) || 0) * 100 / total))); syncInlineFilesDom(entryId); }
+              },
+            }),
+          };
+        };
+        try {
+          let { up, res } = await doUp(m);
+          if (f.removed) return;
+          if (m && !res.ok && isOfflineMachineUploadResp(res)) {
+            fellBackFrom = m;
+            m = "";
+            ({ up, res } = await doUp(""));
+            if (f.removed) return;
+          }
+          const d = res.data || {};
+          if (!res.ok) {
+            const info = friendlyUploadError(null, res.status, d.error || res.statusText, up.hub, d);
+            f.err = info.msg; f.errTag = info.tag;
+            toast(`${shortFileName(f.name)}：${f.err}`, "attn");
+          } else {
+            f.path = d.path; f.pct = 100; f.phase = "done";
+            if (f.isImage && f.path && f.blob && !thumbs.get(f.path)) {
+              try { thumbs.set(f.path, URL.createObjectURL(f.blob)); } catch {}
+            }
+            if (fellBackFrom && !offlineFallbackNotified) {
+              offlineFallbackNotified = true;
+              toast(tx("up.offlineFallbackHub", "{machine} 当前离线，附件已暂存到 Hub 本机", { machine: machineOfflineLabel(fellBackFrom) }));
+            }
+          }
+        } catch (err) {
+          if (!f.removed && !err?.aborted) {
+            const info = friendlyUploadError(err, 0, "", false);
+            f.err = info.msg; f.errTag = info.tag;
+            toast(`${shortFileName(f.name)}：${f.err}`, "attn");
+          }
+        } finally {
+          f.abort = null; f.uploading = false;
+          if (!f.removed) syncInlineFilesDom(entryId);
+        }
+      })();
+      list.push(f);
+    }
+    syncInlineFilesDom(entryId);
+  }
+  document.addEventListener("paste", (ev) => {
+    const inp = ev.target?.closest?.("[data-inline-input]");
+    if (!inp) return;
+    const id = inp.dataset.inlineInput;
+    if (!id) return;
+    const dt = ev.clipboardData;
+    const rawFiles = collectTransferFiles(dt);
+    const html = dt?.getData?.("text/html") || "";
+    const plain = dt?.getData?.("text/plain") || "";
+    const htmlImgs = extractHtmlDataImages(html);
+    if (rawFiles.length) {
+      ev.preventDefault();
+      addInlineFileEntries(id, buildTransferEntries(rawFiles, htmlImgs, "paste"), "paste");
+      return;
+    }
+    if (!plain.trim() && htmlImgs.length) {
+      ev.preventDefault();
+      addInlineFileEntries(id, buildTransferEntries([], htmlImgs, "paste"), "paste");
+      return;
+    }
+    if (!plain.trim() && /<img\b[^>]*\bsrc\s*=/i.test(html)) {
+      ev.preventDefault();
+      readClipboardBitmapFallback(tx("up.pastedImgPng", "粘贴的图片.png")).then((rec) => {
+        if (rec?.ok) addInlineFileEntries(id, [{ candidates: [{ prebuilt: rec }] }], "paste");
+        else toast(tx("up.pasteStaleToast", "剪贴板里的图片已失效或受限，请重新复制或直接拖入/选择文件"), "attn");
+      });
+    }
+  });
   document.addEventListener("submit", (ev) => {
     const form = ev.target?.closest?.("form.reply-inline[data-inline-box]");
     if (!form) return;
     ev.preventDefault();
     const id = form.dataset.inlineBox;
     const inp = form.querySelector?.("[data-inline-input]");
-    if (inp?.value?.trim()) submitInlineDecision(id, inp.value, { inDrawer: !!form.closest?.("#thread-drawer") });
+    if (inp?.value?.trim() || getInlineFiles(id).length) submitInlineDecision(id, inp?.value || "", { inDrawer: !!form.closest?.("#thread-drawer") });
   });
   document.addEventListener("input", (ev) => {
     const inp = ev.target?.closest?.("[data-inline-input]");
@@ -15047,7 +15353,7 @@
       }
     }
     const btn = box?.querySelector?.("[data-inline-send]");
-    if (btn) btn.disabled = !String(inp.value || "").trim();
+    if (btn) btn.disabled = !String(inp.value || "").trim() && !getInlineFiles(id).length;
   });
   document.addEventListener("focusin", (ev) => {
     const t = ev.target;
@@ -15089,7 +15395,7 @@
       if (prefs.sendKey() === "mod" ? mod : !mod) {
         ev.preventDefault();
         if (ev.repeat) return;
-        if (String(inp.value || "").trim()) {
+        if (String(inp.value || "").trim() || getInlineFiles(id).length) {
           const form = inp.closest?.("form.reply-inline");
           if (form?.requestSubmit) form.requestSubmit();
           else submitInlineDecision(id, inp.value, { inDrawer: !!inp.closest?.("#thread-drawer") });
@@ -15160,6 +15466,7 @@
       throw err;
     }
   }, () => targetNow().machine, {
+    fallbackToHubOnOffline: true,
     beforeSend: () => {
       const re = replyTo;
       const sc = view === "collie" ? viewScroller("collie") : null;
@@ -28439,14 +28746,27 @@
     const env = parseWorkerPromptEnvelope(bodyRaw, { fullTask: isFirstUser ? fullTask : "", forceTaskBrief: !!opts?.forceTaskBrief });
     const promptKey = `${idx}:${bodyRaw.length}:${bodyRaw.slice(0, 32)}`;
     const bodyId = `wd-pb-${el.id || "th"}-${idx}`;
-    const shouldFoldFirstTask = !!(isFirstUser && (el?.id === "wd-thread" || env.isTaskBrief || opts?.forceTaskBrief) && (env.body || parts.textHtml));
-    if (shouldFoldFirstTask) {
+    const isInitialTask = !!(isFirstUser && (el?.id === "wd-thread" || env.isTaskBrief || opts?.forceTaskBrief));
+    const isDispatchedFollowup = !!(!isFirstUser && env.isDispatched);
+    const shouldFoldDispatch = !!((isInitialTask || isDispatchedFollowup) && (env.body || parts.textHtml));
+    if (shouldFoldDispatch) {
       const renderedHtml = env.body ? (env.useMarkdown || WORKER_MD_SIGNAL_RE.test(env.body) ? md(env.body) : linkUserFiles(esc(env.body))) : parts.textHtml;
-      const preview = extractCleanIntent(env.body || bodyRaw) || firstCleanThreadLine(env.body || bodyRaw) || tx("worker.promptLabel", "任务指令");
+      const kickerLabel = isInitialTask
+        ? tx("worker.taskBgLabel", "任务背景")
+        : tx("worker.followupLabel", "追发指令");
+      const expandAria = isInitialTask
+        ? tx("worker.taskBgExpandAria", "展开或收起初始任务背景")
+        : tx("worker.followupExpandAria", "展开或收起追发指令");
+      const preview = extractCleanIntent(env.body || bodyRaw) || firstCleanThreadLine(env.body || bodyRaw) || kickerLabel;
       const expanded = !!el?._expandedPromptKeys?.has?.(promptKey);
-      return `<div class="msg user is-md is-task-fold${expanded ? " is-expanded" : ""}" data-prompt-key="${esc(promptKey)}">`
-        + `<button type="button" class="wd-task-fold-head" aria-expanded="${expanded ? "true" : "false"}" aria-controls="${esc(bodyId)}" aria-label="${esc(tx("worker.taskBgExpandAria", "展开或收起初始任务背景"))}">`
-        + `<span class="wd-tf-kicker">${esc(tx("worker.taskBgLabel", "任务背景"))}</span>`
+      const timeHtml = (!isInitialTask && env.time)
+        ? `<span class="wd-tf-sep" aria-hidden="true">·</span><span class="wd-tf-time">${esc(env.time)}</span>`
+        : "";
+      return `<div class="msg user is-md is-task-fold${isDispatchedFollowup ? " is-followup" : ""}${expanded ? " is-expanded" : ""}" data-prompt-key="${esc(promptKey)}">`
+        + `<button type="button" class="wd-task-fold-head" aria-expanded="${expanded ? "true" : "false"}" aria-controls="${esc(bodyId)}" aria-label="${esc(expandAria)}">`
+        + `<span class="wd-dp-bar" aria-hidden="true"></span>`
+        + `<span class="wd-tf-kicker">${esc(kickerLabel)}</span>`
+        + timeHtml
         + `<span class="wd-tf-sep" aria-hidden="true">·</span>`
         + `<span class="wd-tf-preview">${esc(preview)}</span>`
         + (env.spilled && !env.restoredFull ? `<span class="wd-tf-trunc">${esc(tx("worker.promptTruncated", "仅显示前段"))}</span>` : "")
@@ -28462,18 +28782,11 @@
     const renderedHtml = env.body ? (env.useMarkdown ? md(env.body) : linkUserFiles(esc(env.body))) : parts.textHtml;
     const cls = ["msg", "user"];
     if (env.useMarkdown) cls.push("is-md");
-    if (env.isTaskBrief || env.isDispatched) cls.push("is-task-brief");
     if (env.collapsible) cls.push("is-collapsible");
-    const kickerHtml = (env.isTaskBrief || env.isDispatched)
-      ? `<div class="wd-prompt-kicker"><span>${esc(env.isTaskBrief ? tx("worker.promptLabel", "任务指令") : tx("worker.promptEventLabel", "派发事件"))}</span>`
-        + (env.time ? `<span class="wd-prompt-time">${esc(env.time)}</span>` : "")
-        + (env.spilled && !env.restoredFull ? `<span class="wd-prompt-trunc">${esc(tx("worker.promptTruncated", "仅显示前段"))}</span>` : "")
-        + `</div>`
-      : "";
     if (!env.collapsible) {
-      return `<div class="${cls.join(" ")}">${kickerHtml}${renderedHtml}</div>`;
+      return `<div class="${cls.join(" ")}">${renderedHtml}</div>`;
     }
-    return `<div class="${cls.join(" ")}" data-prompt-key="${esc(promptKey)}">${kickerHtml}<div class="wd-prompt-body" id="${esc(bodyId)}">${renderedHtml}</div><button type="button" class="wd-prompt-toggle" aria-expanded="false" aria-controls="${esc(bodyId)}"><span class="wd-pt-more">${esc(tx("worker.promptExpand", "展开完整指令"))}</span><span class="wd-pt-less">${esc(tx("worker.promptCollapse", "收起指令"))}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button></div>`;
+    return `<div class="${cls.join(" ")}" data-prompt-key="${esc(promptKey)}"><div class="wd-prompt-body" id="${esc(bodyId)}">${renderedHtml}</div><button type="button" class="wd-prompt-toggle" aria-expanded="false" aria-controls="${esc(bodyId)}"><span class="wd-pt-more">${esc(tx("worker.promptExpand", "展开完整指令"))}</span><span class="wd-pt-less">${esc(tx("worker.promptCollapse", "收起指令"))}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button></div>`;
   }
 
   function syncExpandedPrompts(el) {
@@ -28673,11 +28986,10 @@
       turn.isLastTurn = isLast;
       const raw = turn.rawItems;
 
-      // Plan A (Claude Code / Cursor timeline interleaving):
-      // Only consecutive thinking + tool calls collapse into a compact CoT segment.
-      // Human-facing assistant prose always stays in place as a prose reply and is
-      // never retroactively swallowed when subsequent tools arrive; follow-up tools
-      // open a new lightweight CoT segment below it.
+      // Process noise reduction: keep a turn's thoughts, tools, and intermediate
+      // progress narrations unified inside a single 1px vertical execution rail;
+      // only the final deliverable assistant reply promotes to primary L1 prose.
+      // Interactive asks and compaction markers still flush steps so they remain visible.
       let curSteps = [];
       let stepSegCount = 0;
       const flushSteps = () => {
@@ -28686,6 +28998,17 @@
         stepSegCount++;
         turn.segments.push({ kind: "steps", segKey, steps: curSteps, status: "done" });
         curSteps = [];
+      };
+      const isInterimAssistant = (idx) => {
+        const m = raw[idx]?.msg;
+        if (!m || m.kind !== "assistant") return false;
+        if (m.phase === "interim") return true;
+        for (let k = idx + 1; k < raw.length; k++) {
+          const nk = raw[k]?.msg?.kind;
+          if (nk === "ask" || nk === "compaction") return false;
+          if (nk === "thought" || nk === "tool" || nk === "assistant") return true;
+        }
+        return false;
       };
 
       for (let j = 0; j < raw.length; j++) {
@@ -28701,9 +29024,13 @@
           flushSteps();
           turn.segments.push({ kind: "compaction", item });
         } else if (m.kind === "assistant") {
-          flushSteps();
-          turn.replies.push(item);
-          turn.segments.push({ kind: "reply", item });
+          if (isInterimAssistant(j)) {
+            curSteps.push({ ...item, asNote: true });
+          } else {
+            flushSteps();
+            turn.replies.push(item);
+            turn.segments.push({ kind: "reply", item });
+          }
         }
       }
       flushSteps();
@@ -29086,9 +29413,19 @@
     }
     clearStartupFallback(el);
     el._startupTermMounted = false;
-    const fullTask = el.id === "wd-thread"
-      ? (resolveWorkerContext().supW?.task || "")
+    const wdCtx = el.id === "wd-thread" ? resolveWorkerContext() : null;
+    const curPaneObj = el.id === "thread" && current ? find(current) : null;
+    const fullTask = wdCtx
+      ? (wdCtx.supW?.task || "")
       : (el.id === "thread" && current ? (getWorkerLookup().byPane.get(current)?.task || "") : "");
+    const workerCwd = wdCtx
+      ? (wdCtx.liveAgent?.cwd || wdCtx.livePane?.cwd || wdCtx.supW?.cwd || wdCtx.past?.cwd || "")
+      : (curPaneObj?.cwd || (current ? getWorkerLookup().byPane.get(current)?.cwd : "") || "");
+    const workerMach = wdCtx
+      ? (wdCtx.liveAgent?.machine || wdCtx.livePane?.machine || wdCtx.supW?.machine || wdCtx.past?.machine || "")
+      : (curPaneObj?.machine || "");
+    const workerHome = (state.machines || []).find((m) => m.id === workerMach)?.home || "";
+    if (el.id === "wd-thread") syncWorkerTodoUI(extractWorkerTodos(msgs));
     const liveCtx = resolveThreadLiveContext(el);
     const groups = groupThreadMsgs(msgs, liveCtx);
     const tlState = ensureTlState(el);
@@ -29099,7 +29436,7 @@
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
 
-    const renderOpts = { fullTask, tlState, foldEnabled, liveCtx, hasRunningStep: false, hasTimedRunningStep: false };
+    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, hasRunningStep: false, hasTimedRunningStep: false };
     const wantTailGroups = typeof drawOpts?.tailGroups === "number" && drawOpts.tailGroups > 0 ? drawOpts.tailGroups : 0;
     const useTailWindow = !!(wantTailGroups && !wasBackfilling && !el._sig && groups.length > wantTailGroups && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
     const useProgressive = useTailWindow || !!(drawOpts?.progressive && !wasChunking && groups.length > 60 && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
@@ -29507,6 +29844,46 @@
   function tlStackIconSvg() {
     return `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.2" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="11.8" r="1.2" fill="currentColor" stroke="none"/></svg>`;
   }
+  function tlShortenPath(raw, cwd, home) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const norm = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const cwdN = norm(cwd);
+    const homeN = norm(home);
+    const prefixes = [];
+    if (cwdN) {
+      prefixes.push(cwdN + "/");
+      if (homeN && cwdN.startsWith(homeN + "/")) {
+        prefixes.push("~/" + cwdN.slice(homeN.length + 1) + "/");
+      }
+      if (cwdN.startsWith("~/") && homeN) {
+        prefixes.push(homeN + "/" + cwdN.slice(2) + "/");
+      }
+    }
+    let out = s;
+    for (const pre of prefixes) {
+      if (!pre || pre === "/") continue;
+      if (out.startsWith(pre)) {
+        out = out.slice(pre.length);
+        break;
+      }
+      if (out.includes(pre)) {
+        out = out.split(pre).join("");
+        break;
+      }
+    }
+    const trimAbs = (token) => {
+      const m = token.match(/^((?:~\/|\/)[^:\s]+)(:\d+(?:-\d+)?(?::\d+)?)?$/);
+      if (!m) return token;
+      const parts = m[1].replace(/^~\//, "").split("/").filter(Boolean);
+      if (parts.length <= 2) return token;
+      return parts.slice(-2).join("/") + (m[2] || "");
+    };
+    if (/^(?:~\/|\/)[^\s]+$/.test(out)) {
+      return trimAbs(out);
+    }
+    return out.replace(/(?:^|\s)((?:~\/|\/)[^\s"'`]+)/g, (full, p) => full.slice(0, full.length - p.length) + trimAbs(p));
+  }
   function buildTlStep(rawItem, turn, stepIdx, isLastInTurn, liveCtx, renderOpts, segActive = turn.status === "active") {
     const m = rawItem.msg;
     const stepId = m.step_id || `${turn.id}:s${stepIdx}:${m.kind}:${tlHash32((m.name || "") + "|" + (m.input || m.text || "").slice(0, 64))}`;
@@ -29560,9 +29937,12 @@
     const diff = String(m.diff || "").trim();
     const diffStat = tlParseDiffStat(m, category);
     const verb = tlVerbLabel(category, v.name);
-    const target = v.isSubagent
+    const rawTarget = v.isSubagent
       ? [v.title, v.brief].filter(Boolean).join(" · ")
       : String(m.summary || v.summary || tlSummaryFromText(v.detail) || "").trim();
+    const target = (category === "read" || category === "edit" || category === "search")
+      ? tlShortenPath(rawTarget, renderOpts?.cwd, renderOpts?.home)
+      : rawTarget;
     let badge = null;
     if (error) {
       const isRace = /DATA RACE/i.test(v.output || "");
@@ -29581,8 +29961,9 @@
       category,
       verb,
       target,
+      fullTarget: rawTarget,
       rawName: v.name || m.name || "",
-      cmd: v.isSubagent ? v.title : (v.summary || target),
+      cmd: v.isSubagent ? v.title : (v.summary || rawTarget),
       detail: v.detail,
       output: v.output,
       diff,
@@ -29750,7 +30131,7 @@
         + `<span class="tl-node" aria-hidden="true">${nodeHtml}</span>`
         + `<div class="tl-main"><div class="tl-line">`
         + `<span class="tl-verb">${esc(step.verb)}</span>`
-        + (step.target ? `<span class="${targetCls}">${esc(step.target)}</span>` : "")
+        + (step.target ? `<span class="${targetCls}"${step.fullTarget && step.fullTarget !== step.target ? ` title="${esc(step.fullTarget)}"` : ""}>${esc(step.target)}</span>` : "")
         + badgeHtml + durHtml
         + `</div>${whisperHtml}</div>`
         + `</div></div>`;
@@ -29796,7 +30177,7 @@
       + `<span class="tl-node" aria-hidden="true">${nodeHtml}</span>`
       + `<div class="tl-main"><div class="tl-line">`
       + `<span class="tl-verb">${esc(step.verb)}</span>`
-      + (step.target ? `<span class="${targetCls}">${esc(step.target)}</span>` : "")
+      + (step.target ? `<span class="${targetCls}"${step.fullTarget && step.fullTarget !== step.target ? ` title="${esc(step.fullTarget)}"` : ""}>${esc(step.target)}</span>` : "")
       + badgeHtml + durHtml + tlChevronSvg()
       + `</div>${whisperHtml}</div>`
       + `</summary>${detailHtml}</details></div>`;
@@ -29819,10 +30200,10 @@
 
       const durStr = tlFormatDurMs(sumDurMs);
       let summaryText = "";
-      if (durStr && countsText) summaryText = tx("tl.doneSummaryWithDur", "思考 {dur} · {counts}", { dur: durStr, counts: countsText });
-      else if (durStr) summaryText = tx("tl.doneSummaryDurOnly", "思考 {dur}", { dur: durStr });
-      else if (countsText) summaryText = tx("tl.doneSummaryCountsOnly", "思考 · {counts}", { counts: countsText });
-      else summaryText = tx("tl.doneStepsOnly", "执行 {n} 步", { n: steps.length });
+      if (durStr && countsText) summaryText = tx("tl.doneSummaryWithDur", "已完成 · 思考 {dur} · {counts}", { dur: durStr, counts: countsText });
+      else if (durStr) summaryText = tx("tl.doneSummaryDurOnly", "已完成 · 思考 {dur}", { dur: durStr });
+      else if (countsText) summaryText = tx("tl.doneSummaryCountsOnly", "已完成 · {counts}", { counts: countsText });
+      else summaryText = `${tx("tl.donePrefix", "已完成")} · ${tx("tl.doneStepsOnly", "执行 {n} 步", { n: steps.length })}`;
 
       let railInnerHtml = "";
       let lazyAttr = "";
@@ -30337,14 +30718,221 @@
       const v = find(current);
       html = askHTML(l.approval, v ? title(v) : "agent");
     }
-    if (html !== box._html) {
-      box._html = html;
-      box.innerHTML = html;
+    const htmlChanged = html !== box._html;
+    if (htmlChanged) {
+      mountOrPatchAskBox(box, html);
     }
     const nextHidden = !html;
-    const changed = nextHidden !== wasHidden || !!html;
+    const changed = nextHidden !== wasHidden || (htmlChanged && !!html && wasHidden);
     box.hidden = nextHidden;
     if (changed) stick(th, was);
+  }
+
+  let _askPatchTpl = null;
+  function parseAskFragment(html) {
+    if (!html || typeof document?.createElement !== "function") return null;
+    if (!_askPatchTpl) _askPatchTpl = document.createElement("template");
+    if (!_askPatchTpl || !("content" in _askPatchTpl) || !_askPatchTpl.content) return null;
+    _askPatchTpl.innerHTML = html;
+    return _askPatchTpl.content.firstElementChild || null;
+  }
+  function patchAskCardInPlace(curAsk, nextAsk) {
+    if (!curAsk || !nextAsk) return false;
+    const nextPane = nextAsk.getAttribute?.("data-pane");
+    if (nextPane != null) curAsk.setAttribute("data-pane", nextPane);
+    const curHead = curAsk.querySelector?.(".ask-head");
+    const nextHead = nextAsk.querySelector?.(".ask-head");
+    if (curHead && nextHead) {
+      const cw = curHead.querySelector?.(".who"), nw = nextHead.querySelector?.(".who");
+      if (cw && nw && cw.textContent !== nw.textContent) cw.textContent = nw.textContent;
+      const cr = curHead.querySelector?.("button[data-raw]"), nr = nextHead.querySelector?.("button[data-raw]");
+      if (cr && nr && cr.textContent !== nr.textContent) cr.textContent = nr.textContent;
+      const ca = curHead.querySelector?.("a[href]"), na = nextHead.querySelector?.("a[href]");
+      if (ca && na) {
+        const nh = na.getAttribute("href") || "";
+        if (ca.getAttribute("href") !== nh) ca.setAttribute("href", nh);
+        if (ca.textContent !== na.textContent) ca.textContent = na.textContent;
+      }
+    }
+    const curQBox = curAsk.querySelector?.(".ask-q");
+    const nextQBox = nextAsk.querySelector?.(".ask-q");
+    if (curQBox && nextQBox) {
+      const cq = curQBox.querySelector?.(".q"), nq = nextQBox.querySelector?.(".q");
+      if (cq && nq && cq.textContent !== nq.textContent) cq.textContent = nq.textContent;
+      const curCtx = curQBox.querySelector?.(".ctx"), nextCtx = nextQBox.querySelector?.(".ctx");
+      if (curCtx && nextCtx) {
+        const cKids = curCtx.children || [];
+        const nKids = nextCtx.children || [];
+        let sameShape = cKids.length === nKids.length;
+        for (let i = 0; sameShape && i < cKids.length; i++) {
+          if (cKids[i].tagName !== nKids[i].tagName || cKids[i].className !== nKids[i].className) sameShape = false;
+        }
+        if (sameShape) {
+          for (let i = 0; i < cKids.length; i++) {
+            if (cKids[i].textContent !== nKids[i].textContent) cKids[i].textContent = nKids[i].textContent;
+          }
+        } else {
+          curCtx.innerHTML = nextCtx.innerHTML;
+        }
+      } else if (!curCtx && nextCtx) {
+        curQBox.appendChild(nextCtx.cloneNode(true));
+      } else if (curCtx && !nextCtx) {
+        curCtx.remove();
+      }
+    }
+    const curRaw = curAsk.querySelector?.(".ask-raw");
+    const nextRaw = nextAsk.querySelector?.(".ask-raw");
+    if (curRaw && nextRaw) {
+      const prevTop = curRaw.scrollTop;
+      if (curRaw.textContent !== nextRaw.textContent) {
+        curRaw.textContent = nextRaw.textContent;
+        curRaw.scrollTop = prevTop;
+      }
+    } else if (!curRaw && nextRaw) {
+      const cloned = nextRaw.cloneNode(true);
+      if (curQBox && curQBox.parentNode === curAsk) curAsk.insertBefore(cloned, curQBox.nextSibling);
+      else curAsk.appendChild(cloned);
+    } else if (curRaw && !nextRaw) {
+      curRaw.remove();
+    }
+    const curChoices = curAsk.querySelector?.(".choices");
+    const nextChoices = nextAsk.querySelector?.(".choices");
+    const curKeys = curAsk.querySelector?.(".ask-keys");
+    if (curChoices && nextChoices) {
+      const cBtns = [...(curChoices.children || [])];
+      const nBtns = [...(nextChoices.children || [])];
+      const common = Math.min(cBtns.length, nBtns.length);
+      for (let i = 0; i < common; i++) {
+        const cb = cBtns[i], nb = nBtns[i];
+        cb.classList?.toggle("current", !!nb.classList?.contains("current"));
+        const dc = nb.getAttribute?.("data-choice");
+        if (dc != null && cb.getAttribute?.("data-choice") !== dc) cb.setAttribute("data-choice", dc);
+        const cn = cb.querySelector?.(".n"), nn = nb.querySelector?.(".n");
+        if (cn && nn && cn.textContent !== nn.textContent) cn.textContent = nn.textContent;
+        const cl = cb.querySelector?.(".l"), nl = nb.querySelector?.(".l");
+        if (cl && nl) {
+          const cd = cl.querySelector?.(".d"), nd = nl.querySelector?.(".d");
+          if (!!cd === !!nd && cl.firstChild?.nodeType === 3 && nl.firstChild?.nodeType === 3) {
+            if (cl.firstChild.nodeValue !== nl.firstChild.nodeValue) cl.firstChild.nodeValue = nl.firstChild.nodeValue;
+            if (cd && nd && cd.textContent !== nd.textContent) cd.textContent = nd.textContent;
+          } else if (cl.innerHTML !== nl.innerHTML) {
+            cl.innerHTML = nl.innerHTML;
+          }
+        }
+      }
+      for (let i = common; i < nBtns.length; i++) curChoices.appendChild(nBtns[i].cloneNode(true));
+      for (let i = cBtns.length - 1; i >= nBtns.length; i--) cBtns[i].remove();
+    } else if (!curChoices && nextChoices) {
+      const cloned = nextChoices.cloneNode(true);
+      if (curKeys && curKeys.parentNode === curAsk) curAsk.insertBefore(cloned, curKeys);
+      else curAsk.appendChild(cloned);
+    } else if (curChoices && !nextChoices) {
+      curChoices.remove();
+    }
+    const nextKeys = nextAsk.querySelector?.(".ask-keys");
+    if (curKeys && nextKeys) {
+      if (curKeys.innerHTML !== nextKeys.innerHTML) curKeys.innerHTML = nextKeys.innerHTML;
+    } else if (!curKeys && nextKeys) {
+      curAsk.appendChild(nextKeys.cloneNode(true));
+    } else if (curKeys && !nextKeys) {
+      curKeys.remove();
+    }
+    const curHint = curAsk.querySelector?.(".ask-login-hint");
+    const nextHint = nextAsk.querySelector?.(".ask-login-hint");
+    if (curHint && nextHint) {
+      if (curHint.textContent !== nextHint.textContent) curHint.innerHTML = nextHint.innerHTML;
+    } else if (!curHint && nextHint) {
+      curAsk.appendChild(nextHint.cloneNode(true));
+    } else if (curHint && !nextHint) {
+      curHint.remove();
+    }
+    return true;
+  }
+  function mountOrPatchAskBox(box, html) {
+    if (!box) return;
+    if (!html) {
+      if (box._html !== "" || box.innerHTML !== "") {
+        box._html = "";
+        box.innerHTML = "";
+      }
+      return;
+    }
+    if (html === box._html) return;
+    const curAsk = box.firstElementChild?.classList?.contains?.("ask") ? box.firstElementChild : null;
+    if (curAsk) {
+      if (box._html === "" && curAsk.dataset?.busy) {
+        delete curAsk.dataset.busy;
+        curAsk.style.opacity = "";
+      }
+      const freshAsk = parseAskFragment(html);
+      if (freshAsk?.classList?.contains?.("ask") && patchAskCardInPlace(curAsk, freshAsk)) {
+        box._html = html;
+        return;
+      }
+    }
+    box._html = html;
+    box.innerHTML = html;
+  }
+  function patchNeedsBoxInPlace(curNeeds, it) {
+    if (!curNeeds?.classList?.contains?.("needs")) return null;
+    const freshNeeds = parseSuperNode(it.render());
+    if (!freshNeeds?.classList?.contains?.("needs")) return null;
+    const keyOf = (node) => {
+      if (!node) return "";
+      if (node.classList?.contains("ask")) {
+        const p = node.getAttribute?.("data-pane") || "";
+        return p ? "ask:" + p : "";
+      }
+      if (node.classList?.contains("need")) {
+        const h = node.getAttribute?.("href") || "";
+        return h ? "need:" + h : "";
+      }
+      return "";
+    };
+    const existingByKey = new Map();
+    const curKids = [...(curNeeds.children || [])];
+    for (const c of curKids) {
+      const k = keyOf(c);
+      if (k && !existingByKey.has(k)) existingByKey.set(k, c);
+    }
+    const nextKids = [...(freshNeeds.children || [])];
+    const used = new Set();
+    let structureChanged = false;
+    let cursor = curNeeds.firstElementChild;
+    for (let i = 0; i < nextKids.length; i++) {
+      const nk = nextKids[i];
+      const key = keyOf(nk);
+      const ex = key ? existingByKey.get(key) : null;
+      if (ex && !used.has(ex)) {
+        used.add(ex);
+        if (key.startsWith("ask:")) {
+          patchAskCardInPlace(ex, nk);
+        } else {
+          const cn = ex.querySelector?.(".name"), nn = nk.querySelector?.(".name");
+          if (cn && nn && cn.textContent !== nn.textContent) cn.textContent = nn.textContent;
+          const cs = ex.querySelector?.(".sub"), ns = nk.querySelector?.(".sub");
+          if (cs && ns && cs.textContent !== ns.textContent) cs.textContent = ns.textContent;
+        }
+        if (ex === cursor) {
+          cursor = cursor.nextElementSibling;
+        } else {
+          curNeeds.insertBefore(ex, cursor);
+          structureChanged = true;
+        }
+      } else {
+        curNeeds.insertBefore(nk, cursor);
+        used.add(nk);
+        structureChanged = true;
+      }
+    }
+    for (const c of curKids) {
+      if (!used.has(c) && c.parentNode === curNeeds) {
+        curNeeds.removeChild(c);
+        structureChanged = true;
+      }
+    }
+    curNeeds._collieSig = it.sig;
+    return { layoutChanged: structureChanged };
   }
 
   // Terminal dialogs arrive hard-wrapped at the terminal's width. Rebuild the
@@ -35751,7 +36339,7 @@
 
   // ───────────────────────────── Desktop & iPad landscape docked sidebar + tablet portrait (761-1000px) GPU overlay
   let sideCollapsed = !!store.get("sideCollapsed", false);
-  let sideOverlayOpen = false, lastSideOverlayMode = null, _sideGlideRAF = 0, _sideGlideFallbackTimer = 0, _sideGlideCleanup = null;
+  let sideOverlayOpen = false, lastSideOverlayMode = null, _sideGlideRAF = 0, _sideGlideFallbackTimer = 0, _sideGlideCleanup = null, _sideGlideGen = 0;
   function syncSideToggleAria(collapsed) {
     for (const tb of [$("#side-toggle-btn"), $("#side-collapse-btn"), $("#side-expand-btn")]) {
       if (!tb) continue;
@@ -35932,6 +36520,7 @@
 
     finishSideGlide(true);
     finishDrawerGlide(true);
+    const glideGen = ++_sideGlideGen;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const canGlide = !opts.immediate && !reduced && innerWidth > 1000 && !isOverlaySidebarViewport() && typeof requestAnimationFrame === "function" && !!sideEl;
     const measuredSideW = want ? sideEl?.getBoundingClientRect?.().width : 0;
@@ -35948,12 +36537,13 @@
     const gutter = scrollerGutterW(sc);
     const colW = currentColW();
     const lockSnap = canGlide && sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
-    const prevNotesShift = hasNotes ? computeCollieShiftPx(280) : 0;
+    // Compute pre/post notes shift mathematically from known sideW / SIDE_RAIL_W (zero offsetWidth reflow).
+    const prevNotesShift = hasNotes ? computeCollieShiftPx(280, want ? sideW : SIDE_RAIL_W) : 0;
+    const nextNotesShift = hasNotes ? computeCollieShiftPx(280, want ? SIDE_RAIL_W : sideW) : 0;
 
-    appEl.classList.toggle("side-collapsed", want);
-    document.body?.classList?.toggle("side-collapsed", want);
-    const nextNotesShift = hasNotes ? computeCollieShiftPx(280) : 0;
     if (!canGlide) {
+      appEl.classList.toggle("side-collapsed", want);
+      document.body?.classList?.toggle("side-collapsed", want);
       if (view === "collie") {
         syncCollieTopHeight();
         if (want) {
@@ -35978,10 +36568,6 @@
       activeViewEl?.querySelector?.(".d-head .d-title"),
       view === "collie" ? $("#crew") : null,
     ].filter((e) => e?.style);
-    if (stageCollieClose) {
-      const crewEl = $("#crew");
-      if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
-    }
     const sideFullEl = sideEl.querySelector?.(".side-full");
     const sideRailEl = sideEl.querySelector?.(".side-rail");
     if (_collieShiftRAF && typeof cancelAnimationFrame === "function") {
@@ -35994,20 +36580,30 @@
       }
     }
 
-    const deltaW = Math.max(0, sideW - SIDE_RAIL_W);
-    let sideFrom = 0, sideTo = 0, chatFrom = 0, chatTo = 0, compFrom = 0, compTo = 0;
+    // P0-A invariant: write ALL staging state (--side-anim-w + is-side-closing/is-side-opening)
+    // BEFORE toggling steady-state `side-collapsed` with ZERO layout reads in between so Frame 0
+    // keeps --side-w pinned at its starting track width with zero forced synchronous layout.
     let isOpening = false;
     sideEl.style.setProperty("--side-anim-w", sideW + "px");
     if (want) {
-      // Collapsing left sidebar (sideW -> 54px rail): flat same-plane glide with anchored counter-translated rail (#t12980, #t12984, #t12988).
-      // On #v-collie, stage --side-w at sideW (.app.is-side-closing) and translate .viewer.chatbg + #super-composer from 0 -> target delta
-      // so Frame 0 has zero layout reflow, zero WebKit scroll-layer desync, and monotonic glide with zero end bounce (#t20924).
       sideEl.classList.add("is-side-closing");
       if (stageCollieClose) {
         appEl.style.setProperty("--side-anim-w", sideW + "px");
         appEl.classList.add("is-side-closing");
-        if (sc && lockSnap) applyColliePos(sc, lockSnap);
       }
+    } else {
+      isOpening = true;
+      appEl.classList.add("is-side-opening");
+    }
+    appEl.classList.toggle("side-collapsed", want);
+    document.body?.classList?.toggle("side-collapsed", want);
+
+    const deltaW = Math.max(0, sideW - SIDE_RAIL_W);
+    let sideFrom = 0, sideTo = 0, chatFrom = 0, chatTo = 0, compFrom = 0, compTo = 0;
+    if (want) {
+      // Collapsing left sidebar (sideW -> 54px rail): flat same-plane glide with anchored counter-translated rail (#t12980, #t12984, #t12988).
+      // On #v-collie, stage --side-w at sideW (.app.is-side-closing) and translate .viewer.chatbg + #super-composer from 0 -> target delta
+      // so Frame 0 has zero layout reflow, zero WebKit scroll-layer desync, and monotonic glide with zero end bounce (#t20924).
       sideFrom = 0;
       sideTo = -deltaW;
       const fromMainW = Math.max(320, layoutW - sideW - drawerW);
@@ -36029,8 +36625,6 @@
       }
     } else {
       // Expanding left sidebar (54px rail -> sideW): stage Column 1 at 54px, zero Frame-0 reflow (#t12980, #t12984)
-      isOpening = true;
-      appEl.classList.add("is-side-opening");
       sideFrom = -deltaW;
       sideTo = 0;
       const fromMainW = Math.max(320, layoutW - SIDE_RAIL_W - drawerW);
@@ -36071,7 +36665,15 @@
       }
       if (compEl) compEl.style.transform = `translate3d(${cpx.toFixed(2)}px, 0, 0)`;
     };
+    const deferIdle = (fn) => {
+      if (typeof requestIdleCallback === "function") {
+        requestIdleCallback(fn, { timeout: 240 });
+      } else {
+        setTimeout(fn, 0);
+      }
+    };
     _sideGlideCleanup = () => {
+      // P0-B Stage 1 (sync in final rAF): geometry handoff ONLY — zero extra layout reads or rich DOM flushes.
       sideEl.classList.remove("is-side-closing");
       sideEl.style.transform = "";
       sideEl.style.removeProperty("--side-anim-w");
@@ -36086,21 +36688,39 @@
       for (const el of threadEls) el.style.transform = "";
       if (compEl) compEl.style.transform = "";
       _collieShiftCur = hasNotes ? nextNotesShift : 0;
-      if (view === "collie") {
-        syncCollieTopHeight();
-        if (want) {
-          const crewEl = $("#crew");
-          if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
-        }
-        flushPostGlideRichSync();
-        if (sc && lockSnap) { applyColliePos(sc, lockSnap); updateSuperJump(); }
-        syncCollieResizeBaseline();
-      } else {
-        flushPostGlideRichSync();
+      if (view === "collie" && sc && lockSnap) {
+        applyColliePos(sc, lockSnap);
       }
-      if (pane && !pane.hidden && isDesktopDrawerViewport()) { setFileW(unifiedDrawerW()); syncFileWidenUI(); }
-      if (activeThreadRoot) applyThreadWidth();
-      if (activeWorkerKey) { applyWorkerWidth(); if (curWdMode() === "screen") fitWdTerm(); }
+      // P0-B Stage 2 (deferred post-frame + idle, guarded by _sideGlideGen against rapid re-toggles).
+      const runDeferredTail = () => {
+        if (_sideGlideGen !== glideGen || _sideGlideCleanup) return;
+        if (view === "collie") {
+          syncCollieTopHeight();
+          if (want) {
+            const crewEl = $("#crew");
+            if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
+          }
+          flushPostGlideRichSync();
+          if (sc) updateSuperJump();
+          syncCollieResizeBaseline();
+        } else {
+          flushPostGlideRichSync();
+        }
+        if (pane && !pane.hidden && isDesktopDrawerViewport()) { setFileW(unifiedDrawerW()); syncFileWidenUI(); }
+        if (activeThreadRoot) applyThreadWidth();
+        if (activeWorkerKey) { applyWorkerWidth(); if (curWdMode() === "screen") fitWdTerm(); }
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (_sideGlideGen !== glideGen || _sideGlideCleanup) return;
+          requestAnimationFrame(() => {
+            if (_sideGlideGen !== glideGen || _sideGlideCleanup) return;
+            deferIdle(runDeferredTail);
+          });
+        });
+      } else {
+        deferIdle(runDeferredTail);
+      }
     };
     applyFrame(sideFrom, chatFrom, compFrom, 0);
     let sync = true;
@@ -36200,10 +36820,10 @@
   let sidePanePref = (() => {
     const saved = normalizeSidePanePref(store.get("sidePane", ""));
     if (saved) return saved;
-    return store.get("notesClosed", false) ? "none" : "notes";
+    return store.get("notesClosed", false) ? "none" : "threads";
   })();
   let sidePaneOverlay = ""; // "" | "notes" | "threads" on < 1360px
-  let sidePaneActiveMode = sidePanePref === "threads" ? "threads" : "notes";
+  let sidePaneActiveMode = sidePanePref === "notes" ? "notes" : "threads";
   let notebookData = null;
   let notebookFetching = false;
   let notebookRefreshTimer = 0;
@@ -36237,9 +36857,9 @@
     return true;
   }
   function currentColW() { return Math.max(780, Math.min(880, 480 + innerWidth * (100 / 480))); }
-  function computeCollieShiftPx(reservePx = 280) {
+  function computeCollieShiftPx(reservePx = 280, overrideSideW) {
     if (reservePx <= 0) return 0;
-    const sideW = currentSideW();
+    const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
     const canvas = Math.max(0, innerWidth - sideW);
     const free = (canvas - currentColW()) / 2;
     return -Math.min(reservePx / 2, Math.max(0, free - 20));
@@ -36688,8 +37308,8 @@
     }
     if (wantOpen) {
       if (wideNotes && !col.hidden && !col.classList.contains("is-parked") && _lastCollieTopH <= 0) syncCollieTopHeight();
-      if (!isThreads) renderNotebook();
-      else renderCollieThreadsMenu();
+      renderNotebook();
+      if (isThreads) renderCollieThreadsMenu();
       // Smooth 130ms restrained fade-in ONLY on the first-group panel when switching 进行中 <-> 话题.
       // 下方的「今日产物」与「下一条定时」保持原位纹丝不动。
       if (opts.animateModeSwap && modeChanged && !wasHidden && !immediate) {
@@ -36842,8 +37462,8 @@
   npTabsEl?.addEventListener("keydown", (ev) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) return;
     ev.preventDefault();
-    const nextTab = ev.key === "Home" ? "notes"
-      : ev.key === "End" ? "threads"
+    const nextTab = ev.key === "Home" ? "threads"
+      : ev.key === "End" ? "notes"
       : sidePaneActiveMode === "threads" ? "notes" : "threads";
     switchNotebookTab(nextTab);
     (nextTab === "threads" ? npTabThreadsBtn : npTabNotesBtn)?.focus?.();
@@ -38650,6 +39270,7 @@
         await sendSuper(text, ctx.targetRe, false, undefined, { scrollBottom: false, commitRead });
         if (tdBodyEl) requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
       }, () => targetNow().machine, {
+        fallbackToHubOnOffline: true,
         sendBtn: tdSendBtn,
         grow: growThreadInput,
         trim: true,
@@ -38775,6 +39396,13 @@
   const wdGoneEl = $("#wd-gone");
   const wdKeysEl = $("#wd-keys");
   const wdKbdToggleBtn = $("#wd-kbd-toggle");
+  const wdDockWrapEl = $("#wd-dock-wrap");
+  const wdTodoSheetEl = $("#wd-todo-sheet");
+  const wdTodoListEl = $("#wd-todo-list");
+  const wdTodoTriggerEl = $("#wd-todo-trigger");
+  const wdTodoCountEl = $("#wd-todo-count");
+  const wdTodoCurEl = $("#wd-todo-cur");
+  const wdTodoRingArcEl = $("#wd-todo-ring-arc");
   const wdPeekFootEl = $("#wd-peek-foot");
   const wdPeekNoteEl = $("#wd-peek-note");
   const wdInterjectBtn = $("#wd-interject-btn");
@@ -38783,6 +39411,11 @@
   const wdSendBtn = $("#wd-send");
   const wdHintEl = $("#wd-hint");
   const wdCollapseBtn = $("#wd-composer-collapse");
+  const WD_TODO_RING_CIRC = 2 * Math.PI * 6.8;
+  let wdTodosState = null;
+  let wdTodoListSig = "";
+  let wdWorkingNoteTail = "";
+  let wdWorkingNoteActive = false;
 
   let wdStream = null;
   let wdHideTimer = 0;
@@ -38840,9 +39473,172 @@
     setWorkerW(unifiedDrawerW());
     syncWorkerWidenUI();
   }
+  function formatLocalizedStepText(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    return s.replace(/\b(\d+)\s*\/\s*(\d+)\s*steps?\b/gi, (_, d, tot) =>
+      tx("worker.todoSteps", "{done}/{total} 步", { done: d, total: tot }),
+    );
+  }
+  function extractWorkerTodos(msgs) {
+    if (!Array.isArray(msgs) || !msgs.length) return null;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (!m || m.kind !== "tool") continue;
+      const nm = String(m.name || "").trim().toLowerCase();
+      if (nm !== "update_steps" && nm !== "todowrite" && nm !== "todo_write" && nm !== "update_plan") continue;
+      const items = [];
+      const detail = String(m.detail || "").trim();
+      if (detail) {
+        for (const rawLine of detail.split("\n")) {
+          const ln = rawLine.trim();
+          const mm = ln.match(/^\[(x|>| |-|!)\]\s+(.+)$/i);
+          if (!mm) continue;
+          const mark = mm[1].toLowerCase();
+          const status = mark === "x" ? "done"
+            : mark === ">" ? "active"
+            : mark === "-" ? "skipped"
+            : mark === "!" ? "failed"
+            : "pending";
+          items.push({ title: mm[2].trim(), status });
+        }
+      }
+      if (!items.length) {
+        const rawJson = String(m.detail || m.input || "").trim();
+        if (rawJson.startsWith("{") || rawJson.startsWith("[")) {
+          try {
+            const parsed = JSON.parse(rawJson);
+            const arr = Array.isArray(parsed) ? parsed : (parsed?.steps || parsed?.todos || parsed?.plan);
+            if (Array.isArray(arr)) {
+              for (const s of arr) {
+                if (!s || typeof s !== "object") continue;
+                const st = String(s.status || "").toLowerCase();
+                const title = String(s.title || s.content || s.step || s.activeForm || "").trim();
+                if (!title) continue;
+                const status = (st === "done" || st === "completed") ? "done"
+                  : (st === "in_progress" || st === "running" || st === "active") ? "active"
+                  : (st === "skipped" || st === "cancelled" || st === "canceled") ? "skipped"
+                  : (st === "failed" || st === "error") ? "failed"
+                  : "pending";
+                items.push({ title, status });
+              }
+            }
+          } catch {}
+        }
+      }
+      if (items.length) {
+        const done = items.filter((it) => it.status === "done").length;
+        const activeIdx = items.findIndex((it) => it.status === "active");
+        const total = items.length;
+        const displayStep = activeIdx >= 0 ? activeIdx + 1 : done;
+        const activeTitle = activeIdx >= 0
+          ? items[activeIdx].title
+          : (done >= total ? tx("worker.todoAllDone", "全部步骤已完成") : (items[0]?.title || ""));
+        return { items, done, total, displayStep, activeTitle };
+      }
+    }
+    return null;
+  }
+  function setWdTodoOpen(open) {
+    const want = !!(open && wdTodosState?.items?.length && !wdComposerOpen);
+    wdDockWrapEl?.classList?.toggle?.("is-todo-open", want);
+    wdTodoTriggerEl?.setAttribute?.("aria-expanded", want ? "true" : "false");
+    wdTodoSheetEl?.setAttribute?.("aria-hidden", want ? "false" : "true");
+  }
+  function renderWdPeekNote() {
+    if (!wdPeekNoteEl) return;
+    const hasTodos = !!(wdTodosState?.items?.length);
+    wdPeekNoteEl.hidden = hasTodos;
+    if (wdTodoTriggerEl) wdTodoTriggerEl.hidden = !hasTodos;
+    if (hasTodos) return;
+    const isLive = !!wdPaneId && !!find(wdPaneId);
+    const liveAgent = isLive ? find(wdPaneId) : null;
+    if (!isLive) {
+      wdWorkingNoteActive = false;
+      wdWorkingNoteTail = "";
+      if (wdPeekNoteEl._mode !== "plain") {
+        wdPeekNoteEl._mode = "plain";
+        wdPeekNoteEl.textContent = tx("worker.peekEnded", "任务已结束 · 只读记录");
+      } else {
+        setText(wdPeekNoteEl, tx("worker.peekEnded", "任务已结束 · 只读记录"));
+      }
+      return;
+    }
+    if (liveAgent?.status === "blocked") {
+      wdWorkingNoteActive = false;
+      const msg = tx("worker.peekBlocked", "等待你确认 · 请在上方审批");
+      if (wdPeekNoteEl._mode !== "plain") {
+        wdPeekNoteEl._mode = "plain";
+        wdPeekNoteEl.textContent = msg;
+      } else {
+        setText(wdPeekNoteEl, msg);
+      }
+      return;
+    }
+    if (wdWorkingNoteActive) {
+      const label = formatLocalizedStepText(wdWorkingNoteTail) || tx("st.working", "工作中…");
+      let txtEl = wdPeekNoteEl.querySelector?.(".wd-peek-note-txt");
+      if (wdPeekNoteEl._mode !== "working" || !txtEl) {
+        wdPeekNoteEl._mode = "working";
+        wdPeekNoteEl.innerHTML = `<span class="tl-spin" aria-hidden="true"></span><span class="wd-peek-note-txt"></span>`;
+        txtEl = wdPeekNoteEl.querySelector?.(".wd-peek-note-txt");
+      }
+      if (txtEl) {
+        if (txtEl.textContent !== label) txtEl.textContent = label;
+      } else if (wdPeekNoteEl.textContent !== label) {
+        wdPeekNoteEl.textContent = label;
+      }
+      return;
+    }
+    const idleMsg = tx("worker.peekMonitoring", "由 Collie 持续盯控");
+    if (wdPeekNoteEl._mode !== "plain") {
+      wdPeekNoteEl._mode = "plain";
+      wdPeekNoteEl.textContent = idleMsg;
+    } else {
+      setText(wdPeekNoteEl, idleMsg);
+    }
+  }
+  function syncWorkerTodoUI(todos) {
+    wdTodosState = todos && todos.items?.length ? todos : null;
+    if (!wdTodosState) {
+      setWdTodoOpen(false);
+      wdTodoListSig = "";
+      if (wdTodoListEl && wdTodoListEl.innerHTML) wdTodoListEl.innerHTML = "";
+      renderWdPeekNote();
+      return;
+    }
+    const { items, total, displayStep, activeTitle } = wdTodosState;
+    const countLabel = tx("worker.todoSteps", "{done}/{total} 步", { done: displayStep, total });
+    if (wdTodoCountEl) setText(wdTodoCountEl, countLabel);
+    if (wdTodoCurEl) setText(wdTodoCurEl, activeTitle);
+    if (wdTodoRingArcEl?.style) {
+      const frac = Math.max(0.08, Math.min(1, displayStep / Math.max(1, total)));
+      wdTodoRingArcEl.style.strokeDasharray = WD_TODO_RING_CIRC.toFixed(2);
+      wdTodoRingArcEl.style.strokeDashoffset = (WD_TODO_RING_CIRC * (1 - frac)).toFixed(2);
+    }
+    const sig = items.map((it) => `${it.status}:${it.title}`).join("\n");
+    if (wdTodoListEl && sig !== wdTodoListSig) {
+      wdTodoListSig = sig;
+      wdTodoListEl.innerHTML = items.map((it) => {
+        let ico = `<span class="wd-todo-dot" aria-hidden="true"></span>`;
+        if (it.status === "done") {
+          ico = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4 6.6 11.4 12.6 4.8" stroke-width="1.7"/></svg>`;
+        } else if (it.status === "active") {
+          ico = `<span class="tl-spin" aria-hidden="true"></span>`;
+        } else if (it.status === "failed") {
+          ico = `<span aria-hidden="true">!</span>`;
+        } else if (it.status === "skipped") {
+          ico = `<span aria-hidden="true">–</span>`;
+        }
+        return `<li class="wd-todo-item is-${esc(it.status)}"><span class="wd-todo-ico">${ico}</span><span>${esc(it.title)}</span></li>`;
+      }).join("");
+    }
+    renderWdPeekNote();
+  }
   function syncWorkerComposerUI() {
     const isLive = !!wdPaneId && !!find(wdPaneId);
     const showComposer = isLive && wdComposerOpen;
+    if (showComposer) setWdTodoOpen(false);
     if (wdComposerEl) wdComposerEl.hidden = !showComposer;
     if (wdPeekFootEl) wdPeekFootEl.hidden = showComposer;
     if (wdInterjectBtn) wdInterjectBtn.hidden = !isLive;
@@ -38851,15 +39647,7 @@
       wdKbdToggleBtn?.classList.remove("on");
       wdKbdToggleBtn?.setAttribute("aria-pressed", "false");
     }
-    if (wdPeekNoteEl) {
-      const liveAgent = isLive ? find(wdPaneId) : null;
-      const note = !isLive
-        ? tx("worker.peekEnded", "任务已结束 · 只读记录")
-        : liveAgent?.status === "blocked"
-          ? tx("worker.peekBlocked", "等待你确认 · 请在上方审批")
-          : tx("worker.peekMonitoring", "由 Collie 持续盯控");
-      setText(wdPeekNoteEl, note);
-    }
+    renderWdPeekNote();
     if (wdHintEl) {
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
       const keyLabel = prefs.sendKey() === "mod" ? (isMac ? "⌘Enter" : "Ctrl+Enter") : "Enter";
@@ -39476,29 +40264,30 @@
       wdLiveEl._lastTail = "";
       wdLiveEl._paneId = "";
     }
+    wdWorkingNoteActive = false;
+    wdWorkingNoteTail = "";
+    renderWdPeekNote();
     wdThreadEl?.classList?.remove("asking");
   }
   function mountWdWorkingBar(tail = "", meta = "") {
     if (!wdLiveEl) return;
-    // Single-line fixed-height status strip (35px): patch text in place without innerHTML churn
-    // and keep the bar mounted across transient empty tail ticks so #wd-thread never pumps.
+    // Unified single-row bottom dock (zero double chin): keep #wd-live hidden while
+    // working and patch live status text in-place inside #wd-peek-note (zero reflows).
     const norm = splitLiveTailMeta(tail, meta);
     if (norm.tail) wdLiveEl._lastTail = norm.tail;
     const shownTail = norm.tail || wdLiveEl._lastTail || tx("st.working", "工作中…");
     const metaStr = norm.meta;
-    let row = wdLiveEl.querySelector?.(".live-working");
-    if (!row) {
-      const shell = `<div class="live-working"><span class="dot working"></span><pre></pre><span class="meta"></span></div>`;
-      wdLiveEl._html = shell;
-      wdLiveEl.innerHTML = shell;
-      row = wdLiveEl.querySelector?.(".live-working");
+    wdWorkingNoteActive = true;
+    wdWorkingNoteTail = metaStr ? `${shownTail} · ${metaStr}` : shownTail;
+    if (!wdLiveEl.hidden || wdLiveEl.classList?.contains?.("is-working")) {
+      wdLiveEl.classList?.remove("is-working");
+      wdLiveEl.hidden = true;
+      if (wdLiveEl._html) {
+        wdLiveEl._html = "";
+        wdLiveEl.innerHTML = "";
+      }
     }
-    const pre = row?.querySelector?.("pre");
-    const metaEl = row?.querySelector?.(".meta");
-    if (pre && pre.textContent !== shownTail) pre.textContent = shownTail;
-    if (metaEl && metaEl.textContent !== metaStr) metaEl.textContent = metaStr;
-    wdLiveEl.classList?.add("is-working");
-    wdLiveEl.hidden = false;
+    renderWdPeekNote();
   }
   function primeWdLiveForOpen(id, liveAgent, supW) {
     if (!wdLiveEl) return;
@@ -39506,8 +40295,6 @@
     const cachedLive = id ? wdLiveCache.get(id) : null;
     const liveStatus = resolveEffectiveWorkerStatus(supW, liveAgent);
     if (liveStatus === "working") {
-      // Reserve the exact 35px bottom execution strip on Frame 0 (including mobile offscreen
-      // .is-sheet-prep with 0 forced reflows) so #wd-thread never jumps up when SSE live arrives.
       const cachedWorking = cachedLive && cachedLive.status === "working" ? cachedLive : null;
       wdThreadEl?.classList?.remove("asking");
       if (wdLiveEl._paneId !== id) {
@@ -39523,15 +40310,15 @@
         wdLiveEl.classList?.remove("is-working");
         wdLiveEl._lastTail = "";
         wdLiveEl._paneId = id;
+        wdWorkingNoteActive = false;
+        wdWorkingNoteTail = "";
         const savedRaw = showRaw;
         showRaw = wdShowRaw;
         const html = askHTML(cachedLive.approval, liveAgent ? title(liveAgent) : (wdWorkerName || "agent"));
         showRaw = savedRaw;
-        if (html !== wdLiveEl._html) {
-          wdLiveEl._html = html;
-          wdLiveEl.innerHTML = html;
-        }
+        mountOrPatchAskBox(wdLiveEl, html);
         wdLiveEl.hidden = !html;
+        renderWdPeekNote();
       } else {
         drawWdLive(cachedLive);
       }
@@ -39546,6 +40333,9 @@
     wdLiveEl._html = "";
     wdLiveEl._lastTail = "";
     wdLiveEl._paneId = "";
+    wdWorkingNoteActive = false;
+    wdWorkingNoteTail = "";
+    renderWdPeekNote();
   }
   function flushWdPendingLive() {
     if (!wdPendingLive) return;
@@ -39600,14 +40390,12 @@
     wdThreadEl.classList.toggle("asking", isBlockedAsk);
 
     if (nextLiveWorking) {
-      const was = (wasHidden || !wasWorking) ? nearBottom(wdThreadEl) : false;
       if (wdLiveEl._paneId !== wdPaneId) {
         wdLiveEl._lastTail = "";
         wdLiveEl._paneId = wdPaneId;
       }
       mountWdWorkingBar(l.tail, l.meta);
       syncTlLiveWhisper(wdThreadEl, l.tail);
-      if (wasHidden || !wasWorking) stick(wdThreadEl, was);
       if (!prevLiveWorking && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
         queueMicrotask(() => { if (activeWorkerKey && wdPaneId && !isWdSlidePending()) wdThreadEl._redraw?.(); });
       }
@@ -39617,6 +40405,8 @@
     const was = nearBottom(wdThreadEl);
     wdLiveEl.classList?.remove("is-working");
     wdLiveEl._lastTail = "";
+    wdWorkingNoteActive = false;
+    wdWorkingNoteTail = "";
     let html = "";
     if (isBlockedAsk) {
       const v = wdPaneId ? find(wdPaneId) : null;
@@ -39625,14 +40415,11 @@
       html = askHTML(l.approval, v ? title(v) : (wdWorkerName || "agent"));
       showRaw = savedRaw;
     }
-    if (html !== wdLiveEl._html) {
-      wdLiveEl._html = html;
-      wdLiveEl.innerHTML = html;
-    }
+    mountOrPatchAskBox(wdLiveEl, html);
     const nextHidden = !html;
     wdLiveEl.hidden = nextHidden;
-    if (wdPeekNoteEl && l.status === "blocked") setText(wdPeekNoteEl, tx("worker.peekBlocked", "等待你确认 · 请在上方审批"));
-    if (wasHidden !== nextHidden || wasWorking || isBlockedAsk) stick(wdThreadEl, was);
+    renderWdPeekNote();
+    if (wasHidden !== nextHidden || wasWorking) stick(wdThreadEl, was);
     if (prevLiveWorking && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
       queueMicrotask(() => { if (activeWorkerKey && wdPaneId && !isWdSlidePending()) wdThreadEl._redraw?.(); });
     }
@@ -40442,6 +41229,7 @@
     if (wantMode) wdMode = wantMode;
     // Default read-only peek mode: never keep bottom composer permanently open on open/switch (#t12601).
     wdComposerOpen = false;
+    syncWorkerTodoUI(null);
     wdComposerEl?._clearFiles?.();
     if (wdInputEl) wdInputEl.value = "";
     wdSummaryEl?.classList?.remove("is-expanded");
@@ -40590,8 +41378,8 @@
     wdTaskTitle = "";
     wdTaskNote = "";
     wdComposerOpen = false;
+    syncWorkerTodoUI(null);
     if (desktopCloseAnim) {
-      resetDrawerMotion(wdDrawer);
       wdDrawer.style.setProperty("--drawer-close-w", closingW + "px");
       wdDrawer.classList.add("is-closing");
     } else if (overlayCloseAnim) {
@@ -40804,8 +41592,36 @@
         }, { replaceText: true, labelEl: wdMpInterruptLabel });
       });
     }
+    wdTodoTriggerEl?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const isOpen = !!wdDockWrapEl?.classList?.contains?.("is-todo-open");
+      setWdTodoOpen(!isOpen);
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!wdDockWrapEl?.classList?.contains?.("is-todo-open")) return;
+      if (e.target?.closest?.("#wd-todo-sheet, #wd-todo-trigger")) return;
+      setWdTodoOpen(false);
+    }, true);
+    wdDrawer?.addEventListener("paste", (e) => {
+      if (!activeWorkerKey || !wdPaneId || wdDrawer.hidden || wdComposerOpen) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      const dt = e.clipboardData;
+      const rawFiles = collectTransferFiles(dt);
+      const html = dt?.getData?.("text/html") || "";
+      const plain = dt?.getData?.("text/plain") || "";
+      const htmlImgs = extractHtmlDataImages(html);
+      const hasImgPaste = rawFiles.length > 0 || (!plain.trim() && (htmlImgs.length > 0 || /<img\b[^>]*\bsrc\s*=/i.test(html)));
+      if (!hasImgPaste) return;
+      wdComposerOpen = true;
+      syncWorkerComposerUI();
+      syncWorkerSendBtn();
+      wdInputEl?.focus?.({ preventScroll: true });
+      wdComposerEl?._handlePaste?.(e);
+    });
     wdInterjectBtn?.addEventListener("click", () => {
       if (!wdPaneId) return;
+      setWdTodoOpen(false);
       const wasAtBottom = wdThreadEl && nearBottom(wdThreadEl);
       wdComposerOpen = true;
       syncWorkerComposerUI();
@@ -40954,6 +41770,12 @@
       }
       if (performance.now() - wdMoreClosedAt < 80) return;
       e.preventDefault();
+      if (wdDockWrapEl?.classList?.contains?.("is-todo-open")) {
+        const returnFocus = wdTodoSheetEl?.contains?.(document.activeElement);
+        setWdTodoOpen(false);
+        if (returnFocus) wdTodoTriggerEl?.focus?.({ preventScroll: true });
+        return;
+      }
       if (wdComposerOpen && document.activeElement === wdInputEl && !String(wdInputEl?.value || "").trim()) {
         wdComposerOpen = false;
         syncWorkerComposerUI();
@@ -44589,7 +45411,28 @@
         tag: tx("up.readFailTag", "读取失败"),
     };
   }
-  function friendlyUploadError(err, status, serverErr, hub) {
+  function isMachineOnline(id) {
+    const mid = String(id || "").trim();
+    if (!mid) return true;
+    const ms = state.machines || [];
+    if (!ms.length) return true;
+    const m = ms.find((x) => x.id === mid);
+    if (!m) return false;
+    return m.local ? !!state.ok : !!m.online;
+  }
+  function machineOfflineLabel(id) {
+    const mid = String(id || "").trim();
+    const m = (state.machines || []).find((x) => x.id === mid);
+    return (m ? machineDisplay(m) : mid) || mid;
+  }
+  function isOfflineMachineUploadResp(res) {
+    if (!res || res.status !== 503) return false;
+    const d = res.data || {};
+    if (d.code === "machine_offline") return true;
+    const err = String(d.error || "");
+    return /未连上\s*Hub|这台电脑现在不在线|machine.*not connected|node offline/i.test(err);
+  }
+  function friendlyUploadError(err, status, serverErr, hub, serverData = null) {
     const raw = String(serverErr || err?.message || "").trim();
     const hasCJK = /[\u4e00-\u9fff]/.test(raw);
     if (status === 413) return { msg: tx("up.tooBig", "文件太大了（最多 25 MB）"), tag: tx("up.tooBigTag", "过大"), retryable: false };
@@ -44599,6 +45442,16 @@
         tag: tx("up.failTag", "失败"),
         retryable: false,
       };
+    }
+    if (status === 503 && (serverData?.code === "machine_offline" || /未连上\s*Hub|这台电脑现在不在线/i.test(raw))) {
+      const mName = machineOfflineLabel(serverData?.machine || "");
+      if (mName) {
+        return {
+          msg: tx("up.machineOffline", "所选执行机器 {machine} 未连上 Hub（可切换机器或检查该机 collie node）", { machine: mName }),
+          tag: tx("up.failTag", "失败"),
+          retryable: true,
+        };
+      }
     }
     if (hasCJK) return { msg: raw, tag: tx("up.failTag", "失败"), retryable: true };
     if (status === 408 || status === 504) return { msg: tx("up.timeout", "上传超时，请点重试"), tag: tx("up.timeoutTag", "超时"), retryable: true };
@@ -44848,6 +45701,13 @@
       }
       draw();
     };
+    let lastOfflineFallbackToastAt = 0;
+    const notifyOfflineFallback = (offlineId) => {
+      const now = Date.now();
+      if (now - lastOfflineFallbackToastAt < 1800) return;
+      lastOfflineFallbackToastAt = now;
+      toast(tx("up.offlineFallbackHub", "{machine} 当前离线，附件已暂存到 Hub 本机", { machine: machineOfflineLabel(offlineId) }));
+    };
     const uploadEntry = async (f) => {
       if (f.removed || !f.blob) return;
       f.uploading = true;
@@ -44860,15 +45720,20 @@
       f.errTag = "";
       f.retryable = false;
       draw();
-      const m = machine();
-      f.machine = m || "";
-      const up = routeReq(`/api/uploads?name=${encodeURIComponent(f.name)}${m ? "&machine=" + encodeURIComponent(m) : ""}`);
+      let m = machine() || "";
+      let fellBackFrom = "";
+      if (opts.fallbackToHubOnOffline && m && !isMachineOnline(m)) {
+        fellBackFrom = m;
+        m = "";
+      }
       let activeAbort = null;
       const setAbort = (handle) => {
         activeAbort = handle;
         f.abort = handle;
       };
-      try {
+      const sendTo = async (targetMach) => {
+        f.machine = targetMach || "";
+        const up = routeReq(`/api/uploads?name=${encodeURIComponent(f.name)}${targetMach ? "&machine=" + encodeURIComponent(targetMach) : ""}`);
         const res = await authUpload(up, f.blob, {
           setAbort,
           isAborted: () => !!f.removed,
@@ -44913,9 +45778,19 @@
             patchProgress(f);
           },
         });
+        return { up, res };
+      };
+      try {
+        let { up, res } = await sendTo(m);
         if (f.removed) return;
+        if (opts.fallbackToHubOnOffline && m && !res.ok && isOfflineMachineUploadResp(res)) {
+          fellBackFrom = m;
+          m = "";
+          ({ up, res } = await sendTo(""));
+          if (f.removed) return;
+        }
         if (res.status === 401 && !up.hub) {
-          const info = friendlyUploadError(null, 401, res.data?.error || res.statusText, up.hub);
+          const info = friendlyUploadError(null, 401, res.data?.error || res.statusText, up.hub, res.data);
           f.err = info.msg;
           f.errTag = info.tag;
           f.retryable = false;
@@ -44925,7 +45800,7 @@
         }
         const d = res.data || {};
         if (!res.ok) {
-          const info = friendlyUploadError(null, res.status, d.error || res.statusText, up.hub);
+          const info = friendlyUploadError(null, res.status, d.error || res.statusText, up.hub, d);
           if (!f.removed) {
             f.err = info.msg;
             f.errTag = info.tag;
@@ -44946,10 +45821,11 @@
               thumbs.set(f.path, URL.createObjectURL(f.blob));
             } catch {}
           }
+          if (fellBackFrom) notifyOfflineFallback(fellBackFrom);
         }
       } catch (err) {
         if (f.removed || err?.aborted) return;
-        const info = friendlyUploadError(err, 0, "", up.hub);
+        const info = friendlyUploadError(err, 0, "", false);
         f.err = info.msg;
         f.errTag = info.tag;
         f.retryable = info.retryable && !!f.blob;
@@ -45091,8 +45967,7 @@
       }
       draw();
     });
-    const ta = opts.input || $("textarea", form);
-    ta?.addEventListener("paste", (e) => {
+    const handlePaste = (e) => {
       const dt = e.clipboardData;
       const rawFiles = collectTransferFiles(dt);
       const html = dt?.getData?.("text/html") || "";
@@ -45115,7 +45990,10 @@
           else toast(tx("up.pasteStaleToast", "剪贴板里的图片已失效或受限，请重新复制或直接拖入/选择文件"), "attn");
         });
       }
-    });
+    };
+    form._handlePaste = handlePaste;
+    const ta = opts.input || $("textarea", form);
+    ta?.addEventListener("paste", handlePaste);
     form.addEventListener("dragover", (e) => { if (hasDragFiles(e.dataTransfer)) { e.preventDefault(); form.classList.add("drop"); } });
     form.addEventListener("dragleave", (e) => { if (!e.relatedTarget || !form.contains?.(e.relatedTarget)) form.classList.remove("drop"); });
     form.addEventListener("drop", (e) => {
@@ -45362,6 +46240,7 @@
     if (machine) {
       bindFiles(form, machine, {
         input,
+        fallbackToHubOnOffline: !!opts.fallbackToHubOnOffline,
         onChange: (files) => {
           syncBtn();
           opts.onFilesChange?.(files);
@@ -45451,7 +46330,7 @@
       syncBtn();
       const files = form._takeFiles ? form._takeFiles() : [];
       ime.composing = false;
-      if (input.id === "super-input" || input.id === "td-input") resetCompositionGuard();
+      if (input.id === "super-input" || input.id === "td-input" || input.id === "wd-input") resetCompositionGuard();
       input.value = "";
       growFn(input);
       try {
@@ -45651,21 +46530,69 @@
   const sheet = $("#launch");
   const cwdInput = $("#l-cwd");
   const nameInput = $("#l-name");
+  const launchModeSeg = $("#launch-mode-seg");
+  const launchTabAgent = $("#launch-tab-agent");
+  const launchTabShell = $("#launch-tab-shell");
   let nameTouched = false;
+  let launchMode = "agent";
+
+  function syncLaunchModeTabs() {
+    const isShell = launchMode === "shell";
+    if (launchTabAgent) {
+      launchTabAgent.setAttribute("aria-selected", isShell ? "false" : "true");
+      launchTabAgent.tabIndex = isShell ? -1 : 0;
+    }
+    if (launchTabShell) {
+      launchTabShell.setAttribute("aria-selected", isShell ? "true" : "false");
+      launchTabShell.tabIndex = isShell ? 0 : -1;
+    }
+    const noteEl = $("#launch-note");
+    if (noteEl) noteEl.hidden = isShell;
+  }
+  function setLaunchMode(nextMode) {
+    launchMode = nextMode === "shell" ? "shell" : "agent";
+    syncLaunchModeTabs();
+    markKinds();
+    suggestName();
+  }
+  launchModeSeg?.addEventListener("click", (e) => {
+    const b = e.target?.closest?.("[data-launch-mode]");
+    if (!b) return;
+    setLaunchMode(b.dataset.launchMode);
+  });
+  launchModeSeg?.addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    let next = launchMode;
+    if (e.key === "Home") next = "agent";
+    else if (e.key === "End") next = "shell";
+    else next = launchMode === "agent" ? "shell" : "agent";
+    setLaunchMode(next);
+    (next === "shell" ? launchTabShell : launchTabAgent)?.focus?.();
+  });
 
   function suggestName() {
     if (!nameTouched) nameInput.value = "";
     // A terminal needs only a computer and a folder.
-    const shell = $("input[name=kind]:checked")?.value === "shell";
+    const shell = launchMode === "shell";
     $$("#launch .agent-only").forEach((f) => f.hidden = shell);
-    $("#launch-go").textContent = shell ? tx("common.open", "打开") : tx("common.start", "启动");
-    if (!shell) fillLaunchModels();
+    const noteEl = $("#launch-note");
+    if (noteEl) noteEl.hidden = shell;
+    const goBtn = $("#launch-go");
+    const selectedAgent = $("input[name=kind]:checked");
+    const hasValidAgent = !!(selectedAgent && !selectedAgent.disabled && !selectedAgent.closest?.(".kind-card")?.hidden);
+    if (goBtn) {
+      goBtn.textContent = shell ? tx("common.open", "打开") : tx("common.start", "启动");
+      goBtn.disabled = !shell && !hasValidAgent;
+    }
+    if (!shell && hasValidAgent) fillLaunchModels();
   }
   // Model and effort for a new agent: "" leaves it to the agent's own settings
   // on that computer (what it would run if started by hand).
   let launchSeq = 0;
   async function fillLaunchModels() {
     const seq = ++launchSeq, kind = $("input[name=kind]:checked")?.value;
+    if (!kind) return;
     const mSel = $("#l-model");
     const keep = { model: mSel.value, effort: $("#l-effort").value, key: mSel._key };
     const info = await modelsFor(kind, pickMachine);
@@ -45696,7 +46623,9 @@
     syncPick(eSel);
   }
   $("#l-model").addEventListener("change", async () => {
-    fillLaunchEfforts(await modelsFor($("input[name=kind]:checked").value, pickMachine), $("#l-effort").value);
+    const kind = $("input[name=kind]:checked")?.value || "";
+    if (!kind) return;
+    fillLaunchEfforts(await modelsFor(kind, pickMachine), $("#l-effort").value);
   });
   let pickMachine = "";
   const recentKey = () => dirRecentKey(pickMachine);
@@ -45724,7 +46653,6 @@
     if (!kindsBox) return;
     const prevChecked = $("input[name=kind]:checked")?.value || "";
     kindsBox.querySelectorAll(".plugin-kind-card").forEach((el) => el.remove());
-    const shellCard = kindsBox.querySelector('input[name="kind"][value="shell"]')?.closest(".kind-card");
     const plugins = standalonePluginsFor(pickMachine);
     for (const p of plugins) {
       const lbl = document.createElement("label");
@@ -45735,8 +46663,7 @@
         ? `${p.label || p.id} · ${proto} (${p.command})`
         : tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: p.label || p.id });
       lbl.innerHTML = `<input type="radio" name="kind" value="${esc(p.id)}"${prevChecked === p.id ? " checked" : ""}>${pluginGlyph(p)}<b>${esc(p.label || p.id)}</b><small data-cmd="${esc(p.id)}">${esc(p.id)}</small>`;
-      if (shellCard) kindsBox.insertBefore(lbl, shellCard);
-      else kindsBox.appendChild(lbl);
+      kindsBox.appendChild(lbl);
     }
     markKinds();
   }
@@ -45745,35 +46672,38 @@
     await loadAgentPlugins(machine || "", true);
     if (seq !== launchPluginsSeq || machine !== pickMachine) return;
     renderLaunchPluginCards();
-    if (!launchKindUserPicked) {
+    if (!launchKindUserPicked && launchMode !== "shell") {
       const wanted = store.get("kind", "claude");
-      const radio = $$("input[name=kind]").find((r) => r.value === wanted);
-      if (radio && !radio.disabled) {
-        radio.checked = true;
-      }
+      const radio = $$("input[name=kind]").find((r) => r.value === wanted && !r.disabled && !r.closest?.(".kind-card")?.hidden);
+      if (radio) radio.checked = true;
     }
     markKinds();
     suggestName();
   }
-  // Agents the chosen computer doesn't have can't be picked.
+  // Hide agents not installed on the selected computer so only usable options appear.
   function markKinds() {
     const have = (state.machines || []).find((m) => m.id === pickMachine)?.agents;
     const plugins = standalonePluginsFor(pickMachine);
     const pluginMap = new Map(plugins.map((p) => [p.id, p]));
     const ovMap = (latestSettingsBase && latestSettingsBase.engine_overrides) || {};
+    let installedCount = 0;
     for (const r of $$("input[name=kind]")) {
       const k = r.value === "antigravity" ? "agy" : r.value;
-      const card = r.closest(".kind-card"), small = card.querySelector("small");
-      small.dataset.cmd ||= small.textContent;
+      const card = r.closest(".kind-card"), small = card?.querySelector?.("small");
+      if (small) small.dataset.cmd ||= small.textContent;
       const plug = pluginMap.get(r.value);
       if (plug) {
         const missing = !plug.installed;
         r.disabled = missing;
-        card.classList.toggle("missing", missing);
-        card.title = missing
-          ? tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: plug.label || plug.id })
-          : `${plug.label || plug.id} · ${String(plug.protocol || "acp").toUpperCase()} (${plug.command})`;
-        small.textContent = missing ? tx("launch.missingTag", "没装") : small.dataset.cmd;
+        if (card) {
+          card.hidden = missing;
+          card.classList.toggle("missing", missing);
+          card.title = missing
+            ? tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: plug.label || plug.id })
+            : `${plug.label || plug.id} · ${String(plug.protocol || "acp").toUpperCase()} (${plug.command})`;
+        }
+        if (small) small.textContent = missing ? tx("launch.missingTag", "没装") : small.dataset.cmd;
+        if (!missing) installedCount++;
         continue;
       }
       const fileOv = builtinFileOverrideFor(k, pickMachine);
@@ -45781,18 +46711,30 @@
       const hasOverrideInstalled = (fileOv && fileOv.installed) || !!settingsOv;
       const missing = Array.isArray(have) && k in AGENT_LABEL && !have.includes(k) && !hasOverrideInstalled;
       r.disabled = missing;
-      card.classList.toggle("missing", missing);
+      if (card) {
+        card.hidden = missing;
+        card.classList.toggle("missing", missing);
+      }
       const overrideCmd = settingsOv?.command || (fileOv?.command || "");
       const overrideCmdShort = overrideCmd ? (overrideCmd.split(/[\\/]/).filter(Boolean).pop() || overrideCmd) : "";
-      card.title = missing
-        ? tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: AGENT_LABEL[k] })
-        : (overrideCmd ? `${AGENT_LABEL[k] || k} (${overrideCmd})` : "");
-      small.textContent = missing ? tx("launch.missingTag", "没装") : (overrideCmdShort || small.dataset.cmd);
+      if (card) {
+        card.title = missing
+          ? tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: AGENT_LABEL[k] })
+          : (overrideCmd ? `${AGENT_LABEL[k] || k} (${overrideCmd})` : "");
+      }
+      if (small) small.textContent = missing ? tx("launch.missingTag", "没装") : (overrideCmdShort || small.dataset.cmd);
+      if (!missing) installedCount++;
     }
+    const emptyEl = $("#launch-kinds-empty");
+    if (emptyEl) emptyEl.hidden = installedCount > 0;
     const curChecked = $("input[name=kind]:checked");
-    if (!curChecked || curChecked.disabled) {
-      const first = $$("input[name=kind]").find((r) => !r.disabled);
-      if (first) { first.checked = true; first.dispatchEvent(new Event("change", { bubbles: true })); }
+    if (!curChecked || curChecked.disabled || curChecked.closest?.(".kind-card")?.hidden) {
+      if (curChecked) curChecked.checked = false;
+      const first = $$("input[name=kind]").find((r) => !r.disabled && !r.closest?.(".kind-card")?.hidden);
+      if (first) {
+        first.checked = true;
+        if (launchMode !== "shell") first.dispatchEvent(new Event("change", { bubbles: true }));
+      }
     }
   }
   function resetDir() {
@@ -45813,8 +46755,9 @@
   });
   function openLauncher(opts = {}) {
     const mode = opts && typeof opts === "object" ? opts.mode : "";
+    launchMode = mode === "shell" ? "shell" : "agent";
     nameTouched = false;
-    launchKindUserPicked = false;
+    launchKindUserPicked = launchMode === "shell";
     $("#launch-error").textContent = "";
     $("#l-prompt").value = "";
     pickMachine = store.get("machine", "");
@@ -45823,27 +46766,13 @@
     const recent = store.get(recentKey(), []);
     cwdInput.value = recent[0] || "~";
     const radios = $$("input[name=kind]");
-    if (mode === "shell") {
-      const shellRadio = radios.find((r) => r.value === "shell");
-      if (shellRadio && !shellRadio.disabled) {
-        shellRadio.checked = true;
-        launchKindUserPicked = true;
-      }
-    } else if (mode === "agent") {
-      const savedKind = store.get("kind", "claude");
-      const prefer = savedKind && savedKind !== "shell"
-        ? radios.find((r) => r.value === savedKind && !r.disabled)
-        : null;
-      const pick = prefer || radios.find((r) => r.value !== "shell" && !r.disabled);
-      if (pick) {
-        pick.checked = true;
-        if (savedKind === "shell") launchKindUserPicked = true;
-      }
-    } else {
-      const savedKind = store.get("kind", "claude");
-      const radio = radios.find((r) => r.value === savedKind);
-      if (radio && !radio.disabled) radio.checked = true;
-    }
+    const savedKind = store.get("kind", "claude");
+    const prefer = savedKind && savedKind !== "shell"
+      ? radios.find((r) => r.value === savedKind && !r.disabled && !r.closest?.(".kind-card")?.hidden)
+      : null;
+    const pick = prefer || radios.find((r) => !r.disabled && !r.closest?.(".kind-card")?.hidden);
+    if (pick) pick.checked = true;
+    syncLaunchModeTabs();
     markKinds();
     suggestName();
     refreshLaunchPlugins(pickMachine);
@@ -46002,8 +46931,10 @@
     if (e.submitter?.value !== "go") return;
     e.preventDefault();
     launchDirCtrl?.close();
-    const kind = $("input[name=kind]:checked").value;
-    const shell = kind === "shell";
+    const shell = launchMode === "shell";
+    const checkedRadio = $("input[name=kind]:checked");
+    const kind = shell ? "shell" : (checkedRadio && !checkedRadio.disabled ? checkedRadio.value : "");
+    if (!kind) return;
     const body = shell ? { kind, cwd: cwdInput.value.trim(), machine: pickMachine }
       : { kind, name: nameInput.value.trim(), cwd: cwdInput.value.trim(), prompt: $("#l-prompt").value, machine: pickMachine,
           model: $("#l-model").value, effort: $("#l-effort").disabled ? "" : $("#l-effort").value };
@@ -46012,7 +46943,7 @@
     $("#launch-error").textContent = "";
     try {
       const r = await api("/api/agents", { body });
-      store.set("kind", body.kind);
+      if (!shell) store.set("kind", body.kind);
       recordRecentDir(pickMachine, body.cwd);
       sheet.close();
       if (r.warning) toast(r.warning, "attn");

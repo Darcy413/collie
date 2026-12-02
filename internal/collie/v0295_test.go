@@ -405,7 +405,7 @@ T.renderCollieThreadsMenu();
 assert.equal(getEl("#open-notes-dot").hidden, false, "top-bar 小本本 button shows subtle pending dot when pending > 0");
 assert.equal(getEl("#collie-threads-dot").hidden, false, "in-card 话题 tab shows pending dot when pending > 0");
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false);
-assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "notes");
+assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads");
 assert.equal(T.getNotesExpanded(), false);
 
 // Expand via blank click, collapse via Escape
@@ -416,26 +416,26 @@ doc.dispatch("keydown", { key: "Escape" });
 assert.equal(T.getNotesExpanded(), false, "Escape collapses expanded floating notebook back to compact");
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "Escape from expanded stays open in compact state");
 
-// Switch section 1 in-place to 话题 -> persists "threads" while keeping #np-body (files & timers) visible; click 小本本 -> closes & persists "none"; reopen -> restores tab; switch back -> persists "notes"
-getEl("#np-tab-threads").dispatch("click");
+// Switch section 1 in-place to 进行中 -> persists "notes" while keeping #np-body (files & timers) visible; click 小本本 -> closes & persists "none"; reopen -> restores tab; switch back -> persists "threads"
+getEl("#np-tab-notes").dispatch("click");
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false);
-assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads");
-assert.equal(getEl("#np-panel-threads").hidden, false);
-assert.equal(getEl("#np-panel-tasks").hidden, true);
-assert.equal(getEl("#np-body").hidden, false, "switching section 1 to 话题 must leave #np-body visible");
-assert.equal(JSON.parse(storage.get("collie.sidePane")), "threads", "switching to threads persists collie.sidePane = threads");
+assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "notes");
+assert.equal(getEl("#np-panel-tasks").hidden, false);
+assert.equal(getEl("#np-panel-threads").hidden, true);
+assert.equal(getEl("#np-body").hidden, false, "switching section 1 to 进行中 must leave #np-body visible");
+assert.equal(JSON.parse(storage.get("collie.sidePane")), "notes", "switching to notes persists collie.sidePane = notes");
 getEl("#open-notes-btn").dispatch("click");
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true);
 assert.equal(getEl("#notes-pane").inert, true);
 assert.equal(JSON.parse(storage.get("collie.sidePane")), "none", "closing side card persists collie.sidePane = none");
 getEl("#open-notes-btn").dispatch("click");
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false);
-assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads", "reopening restores last active tab");
-getEl("#np-tab-notes").dispatch("click");
-assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "notes");
-assert.equal(getEl("#np-panel-tasks").hidden, false);
-assert.equal(getEl("#np-panel-threads").hidden, true);
-assert.equal(JSON.parse(storage.get("collie.sidePane")), "notes", "switching back to 进行中 persists collie.sidePane = notes");
+assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "notes", "reopening restores last active tab");
+getEl("#np-tab-threads").dispatch("click");
+assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads");
+assert.equal(getEl("#np-panel-threads").hidden, false);
+assert.equal(getEl("#np-panel-tasks").hidden, true);
+assert.equal(JSON.parse(storage.get("collie.sidePane")), "threads", "switching back to 话题 persists collie.sidePane = threads");
 
 // Close & reopen notebook via card close × button
 getEl("#np-close").dispatch("click");

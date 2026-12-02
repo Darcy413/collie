@@ -779,13 +779,15 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
     entries: [],
   });
 
-  // Case 1: Watching live worker -> agent finishes via state update -> clears #wd-live & cache, hides #wd-gone, auto-closes drawer, shows toast
+  // Case 1: Watching live worker -> working keeps #wd-live hidden (zero double chin, live tail routes to #wd-peek-note) while blocked approval mounts #wd-live; ending clears #wd-live & cache, hides #wd-gone, auto-closes drawer, shows toast
   clearToasts();
   T.openWorkerDrawer({ worker: "fix-alpha", immediate: true });
   T.drawWdLive({ status: "working", tail: "running tests...", meta: "2s" });
-  assert.equal(getEl("#wd-live").hidden, false, "live worker shows #wd-live spinner while active");
-  assert.equal(T.wdLiveCache.has("p-w1"), true, "wdLiveCache caches active spinner while live");
+  assert.equal(getEl("#wd-live").hidden, true, "working worker keeps #wd-live hidden (zero double chin)");
+  assert.equal(T.wdLiveCache.has("p-w1"), true, "wdLiveCache caches active tail while live");
   assert.equal(getEl("#wd-gone").hidden, true, "#wd-gone stays hidden while live");
+  T.drawWdLive({ status: "blocked", approval: { question: "Allow bash?", choices: [{ label: "Yes" }] } });
+  assert.equal(getEl("#wd-live").hidden, false, "blocked worker opens #wd-live approval card");
 
   T.setState({
     agents: [
@@ -816,11 +818,13 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   T.syncWorkerDrawerMeta();
   assert.equal(getEl("#toasts").children.length, toastCountAfterClose, "subsequent meta sync must not duplicate completion toast");
 
-  // Case 2: Watching live worker -> SSE "gone" fires before state removes agent -> clears spinner, closes drawer, shows toast
+  // Case 2: Watching live worker -> SSE "gone" fires before state removes agent -> clears approval & cache, closes drawer, shows toast
   clearToasts();
   esInstances.length = 0;
   T.openWorkerDrawer({ worker: "fix-beta", immediate: true });
   T.drawWdLive({ status: "working", tail: "compiling...", meta: "4s" });
+  assert.equal(getEl("#wd-live").hidden, true, "working keeps #wd-live hidden (zero double chin)");
+  T.drawWdLive({ status: "blocked", approval: { question: "Confirm?", choices: [{ label: "OK" }] } });
   assert.equal(getEl("#wd-live").hidden, false);
   const betaEs = esInstances[esInstances.length - 1];
   assert.ok(betaEs, "live worker opens EventSource stream");

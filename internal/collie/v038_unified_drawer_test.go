@@ -298,23 +298,26 @@ T.setNotebookData({
 T.syncNotebookVisibility({ immediate: true });
 const filesBefore = getEl("#np-files-list").innerHTML;
 const timersBefore = getEl("#np-timers-list").innerHTML;
-assert.equal(getEl("#np-tasks-more").hidden, false, "进行中 shows +1 pill when > 3 tasks");
-assert.equal(getEl("#np-threads-more").hidden, true, "话题 +N pill stays hidden in 进行中 mode");
-T.switchNotebookTab("threads");
-assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads");
-assert.equal(getEl("#np-panel-tasks").hidden, true);
+assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads", "defaults to 话题 tab");
 assert.equal(getEl("#np-panel-threads").hidden, false);
+assert.equal(getEl("#np-panel-tasks").hidden, true);
+assert.equal(getEl("#np-tasks-more").hidden, true, "进行中 +N pill stays hidden in default 话题 mode");
 assert.equal(getEl("#np-body").hidden, false, "#np-body stays visible so 今日产物 & 下一条定时 never disappear");
 assert.equal(getEl("#np-date").hidden, false, "minimalist header date stays visible in 话题 mode");
-assert.equal(getEl("#np-tasks-more").hidden, true, "进行中 +N pill hides when switched to 话题");
-assert.equal(getEl("#np-panel-threads").classList.contains("is-mode-entering"), true, "switching section-1 plays restrained compositor enter");
-assert.equal(getEl("#np-files-list").innerHTML, filesBefore, "今日产物 DOM stays completely untouched");
-assert.equal(getEl("#np-timers-list").innerHTML, timersBefore, "下一条定时 DOM stays completely untouched");
-// ArrowLeft keyboard nav on #np-tabs switches back to 进行中
-getEl("#np-tabs").dispatch("keydown", { key: "ArrowLeft" });
+T.switchNotebookTab("notes");
 assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "notes");
 assert.equal(getEl("#np-panel-tasks").hidden, false);
 assert.equal(getEl("#np-panel-threads").hidden, true);
+assert.equal(getEl("#np-tasks-more").hidden, false, "进行中 shows +1 pill when > 3 tasks");
+assert.equal(getEl("#np-threads-more").hidden, true, "话题 +N pill stays hidden in 进行中 mode");
+assert.equal(getEl("#np-panel-tasks").classList.contains("is-mode-entering"), true, "switching section-1 plays restrained compositor enter");
+assert.equal(getEl("#np-files-list").innerHTML, filesBefore, "今日产物 DOM stays completely untouched");
+assert.equal(getEl("#np-timers-list").innerHTML, timersBefore, "下一条定时 DOM stays completely untouched");
+// ArrowLeft keyboard nav on #np-tabs switches back to 话题
+getEl("#np-tabs").dispatch("keydown", { key: "ArrowLeft" });
+assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads");
+assert.equal(getEl("#np-panel-threads").hidden, false);
+assert.equal(getEl("#np-panel-tasks").hidden, true);
 
 // 2d) Centered command search backdrop mousedown & Escape close
 getEl("#super-search-btn").dispatch("click");

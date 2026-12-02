@@ -84,7 +84,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 		if isUpdate {
 			log.Printf("remote-update failed (machine=%s dur=%s): node offline", machine, time.Since(start).Round(time.Millisecond))
 		}
-		writeJSON(w, 503, map[string]any{"error": "这台电脑现在不在线（" + machine + "）"})
+		writeJSON(w, 503, map[string]any{
+			"error":   "所选执行机器 " + machine + " 未连上 Hub（可切换机器或检查该机 `collie node`）",
+			"code":    "machine_offline",
+			"machine": machine,
+		})
 		return
 	}
 	if isUpdate && selfUpdateForwardTimeout > 0 {

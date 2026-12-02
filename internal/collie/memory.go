@@ -57,7 +57,14 @@ const recentMessages = 10
 
 // writeMessages records Collie's recent replies to the human.
 func (sp *Super) writeMessages() {
+	sp.msgWriteMu.Lock()
+	defer sp.msgWriteMu.Unlock()
 	sp.mu.Lock()
+	if sp.dir == "" {
+		sp.mu.Unlock()
+		return
+	}
+	memDir := sp.memDir()
 	var lines []string
 	for i := len(sp.st.Entries) - 1; i >= 0 && len(lines) < recentMessages; i-- {
 		e := sp.st.Entries[i]
@@ -78,7 +85,30 @@ func (sp *Super) writeMessages() {
 		lines[i], lines[j] = lines[j], lines[i]
 	}
 	body := "# What Collie recently told the human (written by the hub, oldest first)\n\n" + strings.Join(lines, "\n") + "\n"
-	os.WriteFile(filepath.Join(sp.memDir(), "messages.md"), []byte(body), 0o600)
+	if err := os.MkdirAll(memDir, 0o700); err != nil {
+		return
+	}
+	dst := filepath.Join(memDir, "messages.md")
+	tmp, err := os.CreateTemp(memDir, "messages-*.tmp")
+	if err != nil {
+		_ = os.WriteFile(dst, []byte(body), 0o600)
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write([]byte(body)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	_ = tmp.Chmod(0o600)
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		_ = os.WriteFile(dst, []byte(body), 0o600)
+	}
 }
 
 // openTasks lists memory/tasks/*.md (not done/).

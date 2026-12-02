@@ -347,6 +347,8 @@ func toolCategory(name string, sub *SubagentCall) string {
 		return "command"
 	case "search_web", "websearch", "webfetch", "read_url_content", "fetch":
 		return "web"
+	case "update_steps", "todowrite", "todo_write", "update_plan":
+		return ""
 	}
 	if strings.Contains(low, "read") || strings.Contains(low, "view_file") {
 		return "read"
@@ -1079,7 +1081,7 @@ func subagentOf(name string, m map[string]any) (*SubagentCall, string) {
 }
 
 func formatStepsSummary(m map[string]any) (string, string) {
-	rawSteps, ok := lookupArg(m, "steps")
+	rawSteps, ok := lookupArg(m, "steps", "todos", "plan")
 	if !ok {
 		return "", ""
 	}
@@ -1095,19 +1097,19 @@ func formatStepsSummary(m map[string]any) (string, string) {
 		if !ok {
 			continue
 		}
-		title := argString(step, "title")
+		title := argString(step, "title", "content", "step", "activeForm")
 		st := strings.ToLower(argString(step, "status"))
 		mark := "[ ]"
 		switch st {
 		case "done", "completed":
 			done++
 			mark = "[x]"
-		case "in_progress", "running":
+		case "in_progress", "running", "active":
 			mark = "[>]"
 			if active == "" {
-				active = title
+				active = argString(step, "activeForm", "title", "content", "step")
 			}
-		case "skipped":
+		case "skipped", "cancelled", "canceled":
 			mark = "[-]"
 		case "failed", "error":
 			mark = "[!]"
@@ -1232,7 +1234,7 @@ func buildToolMessage(name string, raw json.RawMessage) *Message {
 		msg.Input = clip(joinNonEmpty(" · ", when, prompt), maxInput)
 		msg.Detail = formatToolDetail(m)
 		return msg
-	case "update_steps":
+	case "update_steps", "todowrite", "todo_write", "update_plan":
 		if sum, det := formatStepsSummary(m); sum != "" {
 			msg.Input = sum
 			msg.Detail = det

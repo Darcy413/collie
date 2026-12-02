@@ -66,50 +66,54 @@ type Super struct {
 	routerNudged bool // the watchdog interrupted this turn once already
 	routerUsage  ctxUsage
 	// The model and effort the running router was launched with (unknown after a hub restart).
-	routerRun               *[2]string
-	routerLaunch            *routerLaunchConfig
-	handover                *handover            // set while the router writes its memory before a fresh session
-	dream                   *dreamRun            // set while Collie sleeps and a dream session tidies its memory
-	activeDreamPending      bool                 // persisted active_dream marker waiting for restart cleanup
-	dreamRetryAfter         time.Time            // backoff gate before retrying a deferred nightly dream
-	dreamNightlyRetries     int                  // deferred nightly dream attempts used today
-	dreamRetryDay           string               // local YYYY-MM-DD for dreamNightlyRetries
-	routerWorkingSince      time.Time            // when router was first seen continuously "working"
-	routerWorkingPane       string               // pane id tied to routerWorkingSince
-	routerIdleScreen        screenMark           // static idle-looking screen observed while router reports "working"
-	routerIdleCheckedAt     time.Time            // throttle pane.read checks during stale-working detection
-	routerStaleWorking      bool                 // router is verified idle despite herdr reporting "working"
-	routineDates            map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
-	hubUpdating             bool                 // set while Hub self-update has reserved an idle restart window
-	lastTrust               map[string]time.Time // pane → when its trust dialog was last answered
-	lastAnswer              map[string]time.Time // pane → when a dialog there was just answered
-	lastScreen              map[string]screenMark
-	transcriptsMu           sync.Mutex
-	transcripts             map[string]*transcript
-	noAgent                 map[string]time.Time             // worker → since when its pane has had no agent in it
-	workerReadyAt           map[string]time.Time             // worker → when startAgent finished and left "starting"
-	workerSeenLive          map[string]bool                  // worker → observed alive in at least one live snapshot
-	workerMissed            map[string]int                   // worker → consecutive ticks absent from live snapshot
-	workerRetryWaits        []time.Duration                  // optional test override for worker API error retry backoff
-	workerFastSettleDelay   time.Duration                    // optional test override for fast-settle detection delay
-	workerBgRecheckInterval time.Duration                    // optional test override for waiting-worker background recheck interval
-	workerAckDelay          time.Duration                    // optional test override for post-delivery consumption check delay
-	workerFlushGrace        time.Duration                    // optional test override for transcript flush grace re-check
-	workerRetryGen          map[string]uint64                // worker → monotonic retry generation token
-	workerRetryTimers       map[string]*time.Timer           // worker → active backoff retry timer
-	workerRetryInFlight     map[string]bool                  // worker → retry prompt delivery in progress / just sent
-	workerRetrySentAt       map[string]time.Time             // worker → when the latest retry prompt was delivered
-	workerTurnAt            map[string]time.Time             // worker → when the current turn started
-	workerPromptAt          map[string]time.Time             // worker → when a prompt was delivered, awaiting work/settle
-	workerBgCheckAt         map[string]time.Time             // worker → when its background-task footer was last checked while waiting
-	workerBaseline          map[string]workerTurnBaseline    // worker → watermark before current turn (blocks stale resume replay)
-	workerPendingAck        map[string]pendingWorkerDelivery // worker → post-delivery consumption verification state
-	pinnedCache             map[string]*Entry                // older pinned entries resolved from SQLite
-	sayDedup                map[string]sayReceipt            // client_msg_id → recent /api/super/say receipt
-	notifyBuf               []notice
-	notifyAt                time.Time
-	seenAt                  time.Time // when a page of Collie was last open in front of you
-	seenURL                 string    // where that page was, for the link in a notification
+	routerRun                  *[2]string
+	routerLaunch               *routerLaunchConfig
+	handover                   *handover            // set while the router writes its memory before a fresh session
+	dream                      *dreamRun            // set while Collie sleeps and a dream session tidies its memory
+	activeDreamPending         bool                 // persisted active_dream marker waiting for restart cleanup
+	dreamRetryAfter            time.Time            // backoff gate before retrying a deferred nightly dream
+	dreamNightlyRetries        int                  // deferred nightly dream attempts used today
+	dreamRetryDay              string               // local YYYY-MM-DD for dreamNightlyRetries
+	routerWorkingSince         time.Time            // when router was first seen continuously "working"
+	routerWorkingPane          string               // pane id tied to routerWorkingSince
+	routerIdleScreen           screenMark           // static idle-looking screen observed while router reports "working"
+	routerIdleCheckedAt        time.Time            // throttle pane.read checks during stale-working detection
+	routerStaleWorking         bool                 // router is verified idle despite herdr reporting "working"
+	routineDates               map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
+	hubUpdating                bool                 // set while Hub self-update has reserved an idle restart window
+	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
+	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
+	lastScreen                 map[string]screenMark
+	transcriptsMu              sync.Mutex
+	transcripts                map[string]*transcript
+	msgWriteMu                 sync.Mutex
+	noAgent                    map[string]time.Time             // worker → since when its pane has had no agent in it
+	workerReadyAt              map[string]time.Time             // worker → when startAgent finished and left "starting"
+	workerSeenLive             map[string]bool                  // worker → observed alive in at least one live snapshot
+	workerMissed               map[string]int                   // worker → consecutive ticks absent from live snapshot
+	workerRetryWaits           []time.Duration                  // optional test override for worker API error retry backoff
+	workerFastSettleDelay      time.Duration                    // optional test override for fast-settle detection delay
+	workerBgRecheckInterval    time.Duration                    // optional test override for waiting-worker background recheck interval
+	workerAckDelay             time.Duration                    // optional test override for post-delivery consumption check delay
+	workerFlushGrace           time.Duration                    // optional test override for transcript flush grace re-check
+	bypassBlockedGraceOverride time.Duration                    // optional test override for bypass-mode worker blocked silence window
+	workerBlockedAt            map[string]time.Time             // worker → when current blocked dialog was first seen
+	workerBlockedSurfaced      map[string]bool                  // worker → whether current blocked dialog has surfaced to the human
+	workerRetryGen             map[string]uint64                // worker → monotonic retry generation token
+	workerRetryTimers          map[string]*time.Timer           // worker → active backoff retry timer
+	workerRetryInFlight        map[string]bool                  // worker → retry prompt delivery in progress / just sent
+	workerRetrySentAt          map[string]time.Time             // worker → when the latest retry prompt was delivered
+	workerTurnAt               map[string]time.Time             // worker → when the current turn started
+	workerPromptAt             map[string]time.Time             // worker → when a prompt was delivered, awaiting work/settle
+	workerBgCheckAt            map[string]time.Time             // worker → when its background-task footer was last checked while waiting
+	workerBaseline             map[string]workerTurnBaseline    // worker → watermark before current turn (blocks stale resume replay)
+	workerPendingAck           map[string]pendingWorkerDelivery // worker → post-delivery consumption verification state
+	pinnedCache                map[string]*Entry                // older pinned entries resolved from SQLite
+	sayDedup                   map[string]sayReceipt            // client_msg_id → recent /api/super/say receipt
+	notifyBuf                  []notice
+	notifyAt                   time.Time
+	seenAt                     time.Time // when a page of Collie was last open in front of you
+	seenURL                    string    // where that page was, for the link in a notification
 
 	secrets       *SecretStore
 	integrations  *IntegrationManager
@@ -160,9 +164,79 @@ type pendingWorkerDelivery struct {
 }
 
 const (
-	defaultWorkerAckDelay   = 5 * time.Second
-	defaultWorkerFlushGrace = 350 * time.Millisecond
+	defaultWorkerAckDelay     = 5 * time.Second
+	defaultWorkerFlushGrace   = 350 * time.Millisecond
+	defaultBypassBlockedGrace = 28 * time.Second
 )
+
+func (sp *Super) bypassBlockedGrace() time.Duration {
+	if sp != nil && sp.bypassBlockedGraceOverride > 0 {
+		return sp.bypassBlockedGraceOverride
+	}
+	return defaultBypassBlockedGrace
+}
+
+func (sp *Super) clearWorkerBlockedLocked(name string) {
+	delete(sp.workerBlockedAt, name)
+	delete(sp.workerBlockedSurfaced, name)
+}
+
+// markWorkerBlockedLocked records a worker's active blocked dialog timestamp
+// and returns true once when it should surface to the human (immediately when
+// AskPermissions is enabled, or after bypassBlockedGrace in bypass mode).
+func (sp *Super) markWorkerBlockedLocked(name string, now time.Time, askPermissions bool) bool {
+	if sp.workerBlockedAt == nil {
+		sp.workerBlockedAt = map[string]time.Time{}
+	}
+	if sp.workerBlockedSurfaced == nil {
+		sp.workerBlockedSurfaced = map[string]bool{}
+	}
+	if sp.workerBlockedAt[name].IsZero() {
+		sp.workerBlockedAt[name] = now
+	}
+	if sp.workerBlockedSurfaced[name] {
+		return false
+	}
+	if askPermissions || now.Sub(sp.workerBlockedAt[name]) >= sp.bypassBlockedGrace() {
+		sp.workerBlockedSurfaced[name] = true
+		return true
+	}
+	return false
+}
+
+// workerBlockedSilencedSet returns managed workers whose blocked dialog is
+// currently inside the bypass-mode grace window (Collie router is handling
+// routine prompts silently first). Router itself and standalone non-worker
+// agents are never included.
+func (sp *Super) workerBlockedSilencedSet(now time.Time) (map[string]bool, map[string]bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil || sp.st.Settings.AskPermissions {
+		return nil, nil
+	}
+	grace := sp.bypassBlockedGrace()
+	var byPane, byName map[string]bool
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Stopped || w.Ended || w.Name == "" || w.Name == routerName {
+			continue
+		}
+		if sp.workerBlockedSurfaced[w.Name] {
+			continue
+		}
+		if at := sp.workerBlockedAt[w.Name]; !at.IsZero() && now.Sub(at) >= grace {
+			continue
+		}
+		if byPane == nil {
+			byPane = map[string]bool{}
+			byName = map[string]bool{}
+		}
+		if w.PaneID != "" {
+			byPane[w.PaneID] = true
+		}
+		byName[w.Name] = true
+	}
+	return byPane, byName
+}
 
 func (sp *Super) ackDelay() time.Duration {
 	if sp != nil && sp.workerAckDelay > 0 {
@@ -517,7 +591,11 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	supersededIDs := sp.supersedeDuplicatesOnWriteLocked(e)
 	link := sp.jumpLinkLocked()
 	eCopy := *e
+	dir := sp.dir
 	sp.mu.Unlock()
+	if tp != "" && dir != "" {
+		sp.writeMessages()
+	}
 	if instant && sp.integrations != nil {
 		go sp.integrations.SendReply(context.Background(), &eCopy, link)
 	}
@@ -1078,6 +1156,7 @@ func (sp *Super) tick(parent context.Context) {
 			delete(sp.workerReadyAt, w.Name)
 			delete(sp.workerSeenLive, w.Name)
 			delete(sp.workerMissed, w.Name)
+			sp.clearWorkerBlockedLocked(w.Name)
 			continue
 		}
 		if w.Ended {
@@ -1091,8 +1170,15 @@ func (sp *Super) tick(parent context.Context) {
 				delete(sp.workerMissed, w.Name)
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
-				if a.Status == "blocked" && !askPermissions {
-					trustWorkers = append(trustWorkers, w)
+				if a.Status == "blocked" {
+					if !askPermissions {
+						trustWorkers = append(trustWorkers, w)
+					}
+					if sp.markWorkerBlockedLocked(w.Name, now, askPermissions) {
+						sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
+					}
+				} else {
+					sp.clearWorkerBlockedLocked(w.Name)
 				}
 				sp.changed()
 			}
@@ -1145,6 +1231,7 @@ func (sp *Super) tick(parent context.Context) {
 				delete(sp.workerBgCheckAt, w.Name)
 				delete(sp.workerBaseline, w.Name)
 				delete(sp.workerPendingAck, w.Name)
+				sp.clearWorkerBlockedLocked(w.Name)
 				w.Ended, w.Status = true, "gone"
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 已退出", w.Name, "info")
@@ -1169,6 +1256,7 @@ func (sp *Super) tick(parent context.Context) {
 				delete(sp.workerBgCheckAt, w.Name)
 				delete(sp.workerBaseline, w.Name)
 				delete(sp.workerPendingAck, w.Name)
+				sp.clearWorkerBlockedLocked(w.Name)
 				w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
 				if w.Session == "" {
 					w.StartupFailed = true
@@ -1228,6 +1316,12 @@ func (sp *Super) tick(parent context.Context) {
 				sp.cancelWorkerRetryLocked(w.Name)
 				w.Status = "blocked"
 				w.IdleSince = nil
+				if sp.workerBlockedAt == nil {
+					sp.workerBlockedAt = map[string]time.Time{}
+				}
+				if sp.workerBlockedAt[w.Name].IsZero() {
+					sp.workerBlockedAt[w.Name] = now
+				}
 				sp.changed()
 				fin = append(fin, finished{w: w, blocked: true})
 			default:
@@ -1278,6 +1372,12 @@ func (sp *Super) tick(parent context.Context) {
 				delete(sp.workerBgCheckAt, w.Name)
 				w.Status = "blocked"
 				w.IdleSince = nil
+				if sp.workerBlockedAt == nil {
+					sp.workerBlockedAt = map[string]time.Time{}
+				}
+				if sp.workerBlockedAt[w.Name].IsZero() {
+					sp.workerBlockedAt[w.Name] = now
+				}
 				sp.changed()
 				fin = append(fin, finished{w: w, blocked: true})
 			case "idle", "done":
@@ -1331,6 +1431,9 @@ func (sp *Super) tick(parent context.Context) {
 				continue
 			}
 			w.Status = a.Status
+			if a.Status != "blocked" {
+				sp.clearWorkerBlockedLocked(w.Name)
+			}
 			if a.Status == "working" {
 				sp.initWorkerRetryMapsLocked()
 				sp.workerTurnAt[w.Name] = now
@@ -1343,12 +1446,21 @@ func (sp *Super) tick(parent context.Context) {
 			} else {
 				w.IdleSince = nil
 			}
-			sp.changed()
 			if a.Status == "blocked" {
 				delete(sp.workerPendingAck, w.Name)
+				if sp.workerBlockedAt == nil {
+					sp.workerBlockedAt = map[string]time.Time{}
+				}
+				if sp.workerBlockedAt[w.Name].IsZero() {
+					sp.workerBlockedAt[w.Name] = now
+				}
 				fin = append(fin, finished{w: w, blocked: true})
 			}
+			sp.changed()
 		} else {
+			if a.Status != "blocked" {
+				sp.clearWorkerBlockedLocked(w.Name)
+			}
 			if (a.Status == "idle" || a.Status == "done") && w.IdleSince == nil {
 				t := now
 				w.IdleSince = &t
@@ -1357,12 +1469,18 @@ func (sp *Super) tick(parent context.Context) {
 				w.IdleSince = nil
 				sp.dirty = true
 			}
-			if a.Status == "blocked" && !askPermissions {
-				// A worker that started or recovered directly in "blocked" (e.g.
-				// agent_not_ready on folder trust or herdr pane restore) did not
-				// transition status; still check folder trust proactively.
-				w.PaneID = a.Pane
-				trustWorkers = append(trustWorkers, w)
+			if a.Status == "blocked" {
+				if !askPermissions {
+					// A worker that started or recovered directly in "blocked" (e.g.
+					// agent_not_ready on folder trust or herdr pane restore) did not
+					// transition status; still check folder trust proactively.
+					w.PaneID = a.Pane
+					trustWorkers = append(trustWorkers, w)
+				}
+				if sp.markWorkerBlockedLocked(w.Name, now, askPermissions) {
+					sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
+					sp.changed()
+				}
 			}
 			if a.Status == "idle" || a.Status == "done" {
 				if asked := sp.workerPromptAt[w.Name]; !asked.IsZero() && now.Sub(asked) >= sp.fastSettleDelay() {
@@ -2078,9 +2196,17 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		}
 		delete(sp.workerBgCheckAt, w.Name)
 		delete(sp.workerPendingAck, w.Name)
+		askNow := sp.st.Settings.AskPermissions
+		surfaceNow := sp.markWorkerBlockedLocked(w.Name, time.Now(), askNow)
+		note := "the human also sees it as a card in chat"
+		if !askNow && !surfaceNow {
+			note = fmt.Sprintf("bypass mode: routed to you silently first — handle routine prompts via `%s answer %s <choice>` so the human is not interrupted; if unresolved after %ds it will surface as a card", sp.cliBin(), w.Name, int(sp.bypassBlockedGrace().Seconds()))
+		}
 		sp.ingestLocked("worker", w.Thread, w.Name,
-			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, summary, choices, sp.cliBin(), w.Name), "", "", w.Name)
-		sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
+			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (%s). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, note, summary, choices, sp.cliBin(), w.Name), "", "", w.Name)
+		if surfaceNow {
+			sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
+		}
 		return
 	}
 	errInfo := sp.detectWorkerAPIError(ctx, w, summary)
@@ -4116,6 +4242,7 @@ func (sp *Super) captureActiveOriginLocked(thread string) (string, bool) {
 		foundOnThread := false
 		var uniqueOrigin string
 		ambiguous := false
+		hasUnattributed := false
 		for _, tid := range sp.routerTurnTriggers {
 			t := sp.findTriggerLocked(tid)
 			if !sameThread(t) {
@@ -4124,6 +4251,10 @@ func (sp *Super) captureActiveOriginLocked(thread string) (string, bool) {
 			foundOnThread = true
 			eid := sp.entryOriginFromTriggerLocked(t, 0)
 			if eid == "" {
+				// A timer/system/unattributed trigger shares this Router batch
+				// with human messages: never guess that replies/spawns belong
+				// solely to the human message's origin.
+				hasUnattributed = true
 				continue
 			}
 			if uniqueOrigin == "" {
@@ -4134,7 +4265,7 @@ func (sp *Super) captureActiveOriginLocked(thread string) (string, bool) {
 			}
 		}
 		if foundOnThread {
-			if !ambiguous && uniqueOrigin != "" {
+			if !ambiguous && !hasUnattributed && uniqueOrigin != "" {
 				return uniqueOrigin, false
 			}
 			return "", true
@@ -4147,6 +4278,7 @@ func (sp *Super) captureActiveOriginLocked(thread string) (string, bool) {
 	var latestDelivered *Trigger
 	var uniqueQueued string
 	queuedAmbiguous := false
+	queuedHasUnattributed := false
 	hasQueued := false
 	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
 		t := sp.st.Triggers[i]
@@ -4165,6 +4297,8 @@ func (sp *Super) captureActiveOriginLocked(thread string) (string, bool) {
 				} else if uniqueQueued != eid {
 					queuedAmbiguous = true
 				}
+			} else {
+				queuedHasUnattributed = true
 			}
 		}
 	}
@@ -4175,7 +4309,7 @@ func (sp *Super) captureActiveOriginLocked(thread string) (string, bool) {
 		return "", true
 	}
 	if hasQueued {
-		if !queuedAmbiguous && uniqueQueued != "" {
+		if !queuedAmbiguous && !queuedHasUnattributed && uniqueQueued != "" {
 			return uniqueQueued, false
 		}
 		return "", true
@@ -5552,6 +5686,7 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 		if w.Status == "blocked" {
 			w.Status = "idle"
 		}
+		sp.clearWorkerBlockedLocked(w.Name)
 	}
 }
 
