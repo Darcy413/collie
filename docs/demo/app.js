@@ -32401,6 +32401,10 @@
       cancelBriefAutoCollapse(th);
       th._taskBriefManualState = null;
       th._startupBriefAutoExpanded = false;
+      th._hadRealProgress = false;
+    } else if (th._hadRealProgress) {
+      cancelBriefAutoCollapse(th);
+      th._startupBriefAutoExpanded = false;
     }
     th.innerHTML = "";
     clearDetailLive();
@@ -33859,6 +33863,37 @@
     return (Array.isArray(g0.segments) && g0.segments.length > 0) || !g0.user?.isFirstUser;
   }
 
+  function shouldAutoExpandStartupBrief(el, ctx = null) {
+    if (!el || el._taskBriefManualState != null) return false;
+    if (el._hadRealProgress) return false;
+    const c = ctx || (el.id === "wd-thread" ? resolveWorkerContext() : null);
+    if (c) {
+      const w = c.supW;
+      const pane = c.liveAgent || (!c.past ? c.livePane : null);
+      if (w?.ended || w?.last_report || c.past) return false;
+      const st = resolveEffectiveWorkerStatus(w, pane);
+      if (st === "done" || st === "idle" || st === "gone" || st === "error" || st === "failed") return false;
+      // Mature live workers (non-starting, past the 45s initial boot window) hitting transient
+      // structured:false or empty patches during cold open / reconnect must keep their task brief
+      // calmly collapsed instead of popping it open over the drawer.
+      if (st !== "starting") {
+        const createdMs = parseCreatedMs(w?.created_at || pane?.created_at || pane?.started);
+        if (createdMs > 0 && (Date.now() - createdMs) >= 45000) return false;
+      }
+    } else if (el.id === "thread" && current) {
+      const curAgent = find(current);
+      const curW = getWorkerLookup().byPane.get(current);
+      if (curW?.ended || curW?.last_report) return false;
+      const st = resolveEffectiveWorkerStatus(curW, curAgent);
+      if (st === "done" || st === "idle" || st === "gone" || st === "error" || st === "failed") return false;
+      if (st !== "starting") {
+        const createdMs = parseCreatedMs(curW?.created_at || curAgent?.created_at || curAgent?.started);
+        if (createdMs > 0 && (Date.now() - createdMs) >= 45000) return false;
+      }
+    }
+    return true;
+  }
+
   function renderStartupRailHtml(label, opts = null) {
     const soloCls = opts?.solo ? " is-solo" : "";
     const segAttr = opts?.segKey ? ` data-seg-key="${esc(opts.segKey)}"` : "";
@@ -34605,14 +34640,10 @@
             if (curFold && nextFold) {
               const curExp = curFold.classList.contains("is-expanded");
               const nextExp = nextFold.classList.contains("is-expanded");
-              if (curExp && !nextExp) {
+              if (curExp && !nextExp && el?._taskBriefManualState !== "expanded") {
                 curFold.classList.remove("is-expanded");
                 curFold.querySelector?.(".wd-task-fold-head")?.setAttribute?.("aria-expanded", "false");
                 clearStartupCapAfterCollapse(el, curFold);
-              } else if (!curExp && nextExp && nextFold.classList.contains("is-startup-open")) {
-                curFold.classList.add("is-expanded", "is-startup-open");
-                syncStartupBriefVH(curFold);
-                curFold.querySelector?.(".wd-task-fold-head")?.setAttribute?.("aria-expanded", "true");
               }
             }
             continue;
@@ -34739,10 +34770,12 @@
     const hasEarlier = earlierCursor(el) > 0;
     const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier });
     const hasProgress = hasTurnRealProgress(groups);
-    const awaitingFirstProgress = !hasEarlier && !hasProgress && !!(
+    if (hasProgress || hasEarlier) el._hadRealProgress = true;
+    const awaitingFirstProgress = !hasEarlier && !hasProgress && !el._hadRealProgress && !!(
       groups[0] && (groups[0].status === "active" || (el.id === "wd-thread" && isBootingAgentWorker(wdCtx)))
     );
-    el._startupBriefAutoExpanded = !!(awaitingFirstProgress && el._taskBriefManualState == null && groups[0]?.user?.isFirstUser);
+    const canAutoExpandBrief = !!(awaitingFirstProgress && shouldAutoExpandStartupBrief(el, wdCtx));
+    el._startupBriefAutoExpanded = !!(canAutoExpandBrief && groups[0]?.user?.isFirstUser);
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
     // Apply userPinned promotion when an active turn completes (active -> done).
@@ -34751,7 +34784,7 @@
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
 
-    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, hasRunningStep: false, hasTimedRunningStep: false };
+    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, canAutoExpandBrief, hasRunningStep: false, hasTimedRunningStep: false };
     const wantTailGroups = typeof drawOpts?.tailGroups === "number" && drawOpts.tailGroups > 0 ? drawOpts.tailGroups : 0;
     const useTailWindow = !!(wantTailGroups && !wasBackfilling && !el._sig && !el._animateEarlierPrepend && groups.length > wantTailGroups && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
     const useProgressive = useTailWindow || !!(drawOpts?.progressive && !wasChunking && !el._animateEarlierPrepend && groups.length > 60 && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
@@ -35092,7 +35125,14 @@
         const earlierHtml = earlierState !== "none" ? earlierRowHTML(earlierState) : "";
         el.innerHTML = earlierHtml + sig;
       }
-      if (wasStartupBriefOpen && !awaitingFirstProgress && el._taskBriefManualState == null) {
+      const isEarlyFirstStep = !hasEarlier
+        && groups.length === 1
+        && !!groups[0]?.user?.isFirstUser
+        && groups[0].replies.length === 0
+        && groups[0].segments.length === 1
+        && groups[0].segments[0].kind === "steps"
+        && groups[0].segments[0].steps.length <= 3;
+      if (wasStartupBriefOpen && !awaitingFirstProgress && !skipSyncScroll && isEarlyFirstStep && el._taskBriefManualState == null) {
         scheduleStartupBriefAutoCollapse(el);
       }
     }
@@ -36009,7 +36049,7 @@
       const parts = parseUserParts(m.text);
       const mediaHtml = renderUserAttachments(parts);
       const bubbleHtml = renderWorkerUserBubble(parts, el, turn.user.index, turn.user.isFirstUser, fullTask, {
-        startupAutoExpand: !!(renderOpts.awaitingFirstProgress && turn.user.isFirstUser),
+        startupAutoExpand: !!(renderOpts.canAutoExpandBrief && turn.user.isFirstUser),
       });
       const uAnchor = allocAnchorKey("u", `${m.turn_id || ""}|${m.started_at || 0}|${(m.text || "").length}|${String(m.text || "").slice(0, 96)}`);
       if (mediaHtml && !parts.hasBubbleContent) {
@@ -36169,9 +36209,24 @@
   const STARTUP_FALLBACK_MS = 18000;
   const STARTUP_FALLBACK_WARM_MS = 3000;
 
+  function isMatureLiveWorker(ctx = null) {
+    const c = ctx || resolveWorkerContext();
+    const w = c?.supW;
+    const pane = c?.liveAgent || (!c?.past ? c?.livePane : null);
+    if (!pane || w?.ended) return false;
+    const st = resolveEffectiveWorkerStatus(w, pane);
+    if (st === "starting") return false;
+    const createdMs = parseCreatedMs(w?.created_at || pane?.created_at || pane?.started);
+    return !!(createdMs > 0 && (Date.now() - createdMs) >= 45000);
+  }
+
   function clearStartupFallback(el) {
     if (!el) return;
     if (el._startup?.timer) clearTimeout(el._startup.timer);
+    if (el._matureStartupGraceTimer) {
+      clearTimeout(el._matureStartupGraceTimer);
+      el._matureStartupGraceTimer = 0;
+    }
     el._startup = null;
     el._startupTermMounted = false;
   }
@@ -36284,10 +36339,11 @@
     if ((hadSkel || hadColdWait) && el.id === "wd-thread") triggerWdContentReveal(el, { fromSkel: hadSkel });
   }
 
-  function renderStartupPlaceholder(el, task, noteText) {
+  function renderStartupPlaceholder(el, task, noteText, opts = null) {
     if (!el) return;
     const rawTask = String(task || "").trim();
-    const briefHtml = renderWorkerTaskBriefHtml(task, el, { startupAutoExpand: true });
+    const autoExpand = opts?.startupAutoExpand !== undefined ? !!opts.startupAutoExpand : shouldAutoExpandStartupBrief(el);
+    const briefHtml = renderWorkerTaskBriefHtml(task, el, { startupAutoExpand: autoExpand });
     const kickerSig = tx("worker.taskBgLabel", "任务背景");
     if (el.id === "wd-thread") {
       el._hasTaskBriefFold = !!(briefHtml && rawTask);
@@ -46111,6 +46167,10 @@
       cancelBriefAutoCollapse(wdThreadEl);
       wdThreadEl._taskBriefManualState = null;
       wdThreadEl._startupBriefAutoExpanded = false;
+      wdThreadEl._hadRealProgress = false;
+    } else if (wdThreadEl._hadRealProgress) {
+      cancelBriefAutoCollapse(wdThreadEl);
+      wdThreadEl._startupBriefAutoExpanded = false;
     }
     clearTimeout(wdThreadEl._chunkTimer);
     wdThreadEl._chunkTimer = 0;
@@ -46657,11 +46717,14 @@
   }
   function syncWdSummaryBar() {
     if (!wdSummaryEl || !wdSummaryTextEl || !activeWorkerKey) return;
-    const { supW, name } = resolveWorkerContext();
+    const { supW, name, liveAgent, past } = resolveWorkerContext();
     const cleanSummary = wdMoreState.summaryText || "";
     const inChat = curWdMode() === "chat";
-    const briefSource = wdThreadEl?._taskBriefPreview || supW?.task || "";
-    const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || String(supW?.task || "").trim()));
+    const rawSupTask = String(supW?.task || "").trim();
+    const cleanSupIntent = rawSupTask ? (extractCleanIntent(rawSupTask) || firstCleanThreadLine(rawSupTask) || rawSupTask) : "";
+    const briefSource = wdThreadEl?._taskBriefPreview || cleanSupIntent || rawSupTask || "";
+    const transcriptLoadingInChat = !!(inChat && !wdThreadEl?._sig && (wdThreadEl?._awaitingLoad || liveAgent || past || isBootingAgentWorker({ supW })));
+    const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || rawSupTask || transcriptLoadingInChat));
     const hasDistinctNotebookTitle = !!(wdTaskTitle && wdTaskTitle !== name && !isSameBriefText(cleanSummary, briefSource));
     const showTopSummary = !!cleanSummary && (!hasTaskBriefFold || hasDistinctNotebookTitle);
     if (wdSummaryEl.hidden !== !showTopSummary) wdSummaryEl.hidden = !showTopSummary;
@@ -46894,16 +46957,11 @@
   }
   function armWdBottomPinWhenReady(alive) {
     if (!wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
-    if (isWdSheetPrepping() && wdDrawer) {
+    if ((isWdSheetPrepping() || (!isDesktopDrawerViewport() && isWdSlidePending())) && wdDrawer) {
       wdDrawer._onPrepFrame = () => {
         if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
         pinWdThreadBottomOnce(wdThreadEl);
       };
-      scheduleAfterWdSlide(() => {
-        if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
-        armThreadBottomPin(wdThreadEl);
-      });
-    } else if (!isDesktopDrawerViewport() && isWdSlidePending()) {
       scheduleAfterWdSlide(() => {
         if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
         armThreadBottomPin(wdThreadEl);
@@ -46955,6 +47013,12 @@
       }
     };
     if (mobile && isWdSheetPrepping()) {
+      // Never replace Frame-0 skeleton with a transient empty startup placeholder during offscreen prep;
+      // defer empty-array mounts until the sheet settles so mature workers wait cleanly for real messages.
+      if ((!msgs || !msgs.length) && wdThreadEl.querySelector?.(".thread-skel")) {
+        scheduleAfterWdSlide(() => paintNow(false));
+        return;
+      }
       paintNow(true);
       return;
     }
@@ -47015,12 +47079,46 @@
         renderStartupPlaceholder(wdThreadEl, supW?.task || "");
         return;
       }
-      const rep = supW?.last_report || supW?.task || "";
-      wdThreadEl.innerHTML = rep
-        ? `<div class="msg assistant">${md(rep)}</div>`
-        : `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
-      if (rep) hydrateRichContent(wdThreadEl);
-      if (preserve && !isWdSheetPrepping() && !isWdSlidePending()) triggerWdSwitchFade(wdThreadEl);
+      const rep = String(supW?.last_report || "").trim();
+      const rawTask = String(supW?.task || "").trim();
+      if (!rep && !opts._afterHistRefresh && wdWorkerName && typeof loadHistory === "function") {
+        // Avoid splashing raw supW.task ("### 任务目标 ...") as an assistant message while
+        // /api/history is still catching up after a refresh; hold calm cold-load framing first.
+        prepareWdColdLoad(preserve, alive);
+        loadHistory().then(() => {
+          if (!alive()) return;
+          const nextCtx = resolveWorkerContext();
+          if (nextCtx.past) {
+            wdHistId = nextCtx.past.id || wdHistId;
+            loadWdHistory(nextCtx.past, nextCtx.supW || supW, { preserve: false, _afterHistRefresh: true });
+          } else {
+            loadWdHistory(null, nextCtx.supW || supW, { preserve: false, _afterHistRefresh: true });
+          }
+        }).catch(() => {
+          if (!alive()) return;
+          loadWdHistory(null, supW, { preserve: false, _afterHistRefresh: true });
+        });
+        return;
+      }
+      const hadSkel = !!wdThreadEl.querySelector?.(".thread-skel");
+      const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
+      wdThreadEl._awaitingLoad = false;
+      wdThreadEl.classList?.remove?.("is-switching-load");
+      if (rep) {
+        wdThreadEl.innerHTML = `<div class="msg assistant">${md(rep)}</div>`;
+        hydrateRichContent(wdThreadEl);
+      } else if (rawTask) {
+        const briefHtml = renderWorkerTaskBriefHtml(rawTask, wdThreadEl, { startupAutoExpand: false });
+        wdThreadEl._hasTaskBriefFold = !!briefHtml;
+        wdThreadEl._taskBriefPreview = extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "";
+        wdThreadEl.innerHTML = briefHtml + `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
+        if (briefHtml) hydrateRichContent(wdThreadEl);
+      } else {
+        wdThreadEl.innerHTML = `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
+      }
+      if (activeWorkerKey) syncWdSummaryBar();
+      if (hadCold && !isWdSheetPrepping() && !isWdSlidePending()) triggerWdContentReveal(wdThreadEl, { fromSkel: hadSkel });
+      else if (preserve && !isWdSheetPrepping() && !isWdSlidePending()) triggerWdSwitchFade(wdThreadEl);
       if (!opts._afterHistRefresh && wdWorkerName && typeof loadHistory === "function") {
         loadHistory().then(() => {
           if (!alive()) return;
@@ -47082,6 +47180,7 @@
       wdThreadEl._serverPlan = wdThreadEl._serverPlan || threadPlanCache.get(cacheKey) || null;
       syncWorkerTodoUI(extractWorkerTodos(threadMsgs(wdThreadEl), wdThreadEl._serverPlan || null));
       clearWdLive(wdPaneId);
+      if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) wdThreadEl._fresh = true;
       armWdBottomPinWhenReady(alive);
     }
     try {
@@ -47109,6 +47208,7 @@
         syncWorkerTodoUI(extractWorkerTodos(allMsgs, wdThreadEl._serverPlan || null));
         scheduleAfterWdSlide(() => {
           if (!alive()) return;
+          hydrateRichContent(wdThreadEl);
           wdThreadEl._startBackfill?.();
           if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) armThreadBottomPin(wdThreadEl);
         });
@@ -47170,6 +47270,9 @@
       primeWdLiveForOpen(id, activePane, supW);
       if (!sameRendered) {
         if (cached) {
+          if (Array.isArray(cached) && (cached.length > 1 || (cached.length === 1 && cached[0]?.kind !== "user"))) {
+            wdThreadEl._hadRealProgress = true;
+          }
           const cachedPlan = threadPlanCache.get(cacheKey) || null;
           wdThreadEl._serverPlan = cachedPlan;
           const cachedRawSig = workerMsgsRawSig(cached, 0, cachedPlan);
@@ -47185,6 +47288,7 @@
           prepareWdColdLoad(preserve, alive);
         }
       } else if (!isBgReconnect) {
+        if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) wdThreadEl._fresh = true;
         armWdBottomPinWhenReady(alive);
       } else if (!isWdSlidePending() && wasLiveHidden && wdLiveEl && !wdLiveEl.hidden && wdThreadEl._trackedAtBottom !== false) {
         stick(wdThreadEl, true);
@@ -47201,7 +47305,18 @@
       attachWdStreamRecovery(wdStream, id, "chat");
       const clearSkel = () => { if (wdSkelTimer) { clearTimeout(wdSkelTimer); wdSkelTimer = 0; } };
       const showPane = (msgs) => {
+        if (!msgs || !msgs.length) {
+          const ctx = resolveWorkerContext();
+          if (isMatureLiveWorker(ctx) && !wdThreadEl._msgs?.length && (wdThreadEl._awaitingLoad || wdThreadEl._hadRealProgress || wdThreadEl.querySelector?.(".thread-skel"))) {
+            showStartup();
+            return;
+          }
+        }
         clearSkel();
+        if (wdThreadEl._matureStartupGraceTimer) {
+          clearTimeout(wdThreadEl._matureStartupGraceTimer);
+          wdThreadEl._matureStartupGraceTimer = 0;
+        }
         keepThread(cacheKey, msgs);
         keepThreadPlan(cacheKey, wdThreadEl._serverPlan || null);
         const curRawSig = workerMsgsRawSig(msgs, wdThreadEl._liveEarlier || 0, wdThreadEl._serverPlan || null);
@@ -47217,6 +47332,7 @@
           syncWorkerTodoUI(extractWorkerTodos(msgs, wdThreadEl._serverPlan || null));
           scheduleAfterWdSlide(() => {
             if (!alive()) return;
+            hydrateRichContent(wdThreadEl);
             wdThreadEl._startBackfill?.();
             if (!isBgReconnect && wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) {
               armThreadBottomPin(wdThreadEl);
@@ -47229,7 +47345,6 @@
       let wdMetaShell = false;
       const showStartup = (logText = null) => {
         if (!alive() || wdThreadEl._msgs?.length) return;
-        clearSkel();
         const ctx = resolveWorkerContext();
         const booting = isBootingAgentWorker(ctx);
         const liveIsAgent = !!(ctx.liveAgent && ctx.liveAgent.is_agent);
@@ -47239,6 +47354,7 @@
         // before the remote node identifies the agent CLI process.
         const isStillAgent = liveIsAgent || booting || (supIsAgent && !wdMetaShell);
         if (!isStillAgent) {
+          clearSkel();
           const fallbackTxt = logText !== null ? logText : (wdThreadEl._startup?.lastLog || "");
           if (fallbackTxt || logText !== null) {
             renderPlainShellFallback(wdThreadEl, fallbackTxt);
@@ -47258,6 +47374,7 @@
         };
         const paint = () => {
           if (!alive() || wdThreadEl._msgs?.length) return;
+          clearSkel();
           if (logText !== null) {
             recordStartupLog(wdThreadEl, logText, stOpts);
           } else {
@@ -47265,6 +47382,38 @@
             renderStartupPlaceholder(wdThreadEl, task);
           }
         };
+        if (isMatureLiveWorker(ctx)) {
+          if (wdThreadEl._matureStartupGraceTimer) {
+            if (logText !== null && wdThreadEl._startup) {
+              wdThreadEl._startup.lastLog = String(logText || "");
+              wdThreadEl._startup.hasLog = cleanLog(wdThreadEl._startup.lastLog).trim().length > 0;
+            }
+            return;
+          }
+          if (!wdThreadEl._startup && (wdThreadEl._awaitingLoad || wdThreadEl._hadRealProgress || wdThreadEl.querySelector?.(".thread-skel"))) {
+            const st = scheduleStartupFallback(wdThreadEl, stOpts);
+            if (logText !== null && st) {
+              st.lastLog = String(logText || "");
+              st.hasLog = cleanLog(st.lastLog).trim().length > 0;
+            }
+            wdThreadEl._matureStartupGraceTimer = setTimeout(() => {
+              wdThreadEl._matureStartupGraceTimer = 0;
+              if (!alive() || wdThreadEl._msgs?.length) return;
+              const paintGrace = () => {
+                if (!alive() || wdThreadEl._msgs?.length) return;
+                clearSkel();
+                renderStartupPlaceholder(wdThreadEl, task);
+              };
+              if (!isDesktopDrawerViewport() && isWdSlidePending()) {
+                scheduleAfterWdSlide(paintGrace);
+              } else {
+                paintGrace();
+              }
+            }, 950);
+            return;
+          }
+        }
+        clearSkel();
         if (!isDesktopDrawerViewport() && isWdSlidePending()) {
           scheduleAfterWdSlide(paint);
         } else {
@@ -47519,6 +47668,12 @@
     wdTaskTitle = opts.title || "";
     wdTaskNote = opts.note || "";
     const initCtx = resolveWorkerContext();
+    const nextTargetCacheKey = initCtx.livePaneId ? ("p:" + initCtx.livePaneId) : (initCtx.past?.id ? ("h:" + initCtx.past.id) : "");
+    const willReuseRendered = !!(wdThreadEl && nextTargetCacheKey && wdThreadEl._renderedCacheKey === nextTargetCacheKey && wdThreadEl._sig);
+    if (wdThreadEl && !willReuseRendered) {
+      wdThreadEl._hasTaskBriefFold = false;
+      wdThreadEl._taskBriefPreview = "";
+    }
     wdWasLive = !!(initCtx.liveAgent || (!initCtx.past ? initCtx.livePane : null));
     wdLastLivePaneId = initCtx.livePaneId || wdPaneId || "";
     wdLastLiveTitle = "";
