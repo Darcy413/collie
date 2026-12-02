@@ -145,6 +145,74 @@ func (sp *Super) sessionStart() string {
 	} else if n := sp.upFrontSize(); n > upFrontBudget*2 {
 		fmt.Fprintf(&b, "The up-front files (instructions, notes/index.md, open tasks) are %d KB, a lot for every session: once these events are handled, bring them to ~%d KB (detail into notes/, finished work into tasks/done/).\n", n/1024, upFrontBudget/1024)
 	}
+	if palsBlock := sp.activePalsStartContext(); palsBlock != "" {
+		b.WriteString(palsBlock)
+	}
+	return b.String()
+}
+
+const (
+	sessionStartMaxPals      = 12
+	sessionStartPalNameRunes = 32
+	sessionStartPalNoteRunes = 80
+)
+
+func collapseAndClipRunes(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return ""
+	}
+	return clipWorkerSummaryRunes(s, maxRunes)
+}
+
+// activePalsStartContext builds a compact, secret-free active pals roster for
+// the router's session-start preamble (id + name + truncated note only, zero
+// addresses/tokens). Returns "" when peer inbox is disabled or no active pals
+// exist so ROUTER.md stays churn-free and zero bytes are injected when unused.
+func (sp *Super) activePalsStartContext() string {
+	if sp == nil || sp.peers == nil {
+		return ""
+	}
+	_, _, enabled := sp.peers.Identity()
+	if !enabled {
+		return ""
+	}
+	list, err := sp.peers.ListPeers()
+	if err != nil || len(list) == 0 {
+		return ""
+	}
+	var active []*Peer
+	for _, p := range list {
+		if p != nil && p.Status == "active" {
+			active = append(active, p)
+		}
+	}
+	if len(active) == 0 {
+		return ""
+	}
+	sort.Slice(active, func(i, j int) bool { return active[i].ID < active[j].ID })
+	var b strings.Builder
+	b.WriteString("Active pals (id | name | note):\n")
+	shown := len(active)
+	if shown > sessionStartMaxPals {
+		shown = sessionStartMaxPals
+	}
+	for i := 0; i < shown; i++ {
+		p := active[i]
+		name := collapseAndClipRunes(p.Name, sessionStartPalNameRunes)
+		if name == "" {
+			name = p.ID
+		}
+		note := collapseAndClipRunes(p.Note, sessionStartPalNoteRunes)
+		if note != "" {
+			fmt.Fprintf(&b, "- %s | %s | %s\n", p.ID, name, note)
+		} else {
+			fmt.Fprintf(&b, "- %s | %s\n", p.ID, name)
+		}
+	}
+	if extra := len(active) - shown; extra > 0 {
+		fmt.Fprintf(&b, "- ... (+%d more; run `%s peer ls`)\n", extra, sp.cliBin())
+	}
 	return b.String()
 }
 

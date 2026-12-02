@@ -560,8 +560,57 @@ func (s *Server) listExternal(w http.ResponseWriter, r *http.Request) {
 		}(m)
 	}
 	wg.Wait()
+	all = s.filterCollieOwnedExternal(all)
 	sortSessions(all)
 	writeJSON(w, 200, map[string]any{"sessions": all})
+}
+
+// filterCollieOwnedExternal strips external disk sessions that belong to
+// Collie's own router or dispatched workers (matched by machine+session across
+// both active/historical workers and ended history), preventing stopped workers
+// from leaking into the sidebar's "Recent" list.
+func (s *Server) filterCollieOwnedExternal(list []*External) []*External {
+	if len(list) == 0 || s == nil {
+		return list
+	}
+	type sessKey struct{ machine, session string }
+	owned := map[sessKey]bool{}
+	workerNames := map[string]bool{}
+	if s.sup != nil {
+		s.sup.mu.Lock()
+		for name, w := range s.sup.st.Workers {
+			workerNames[name] = true
+			if w != nil && w.Session != "" {
+				owned[sessKey{w.Machine, w.Session}] = true
+			}
+		}
+		s.sup.mu.Unlock()
+	}
+	history.Lock()
+	s.loadHistory()
+	for _, h := range history.list {
+		if h == nil || h.Session == "" {
+			continue
+		}
+		if h.Name == routerName || h.CreatedBy != "" || workerNames[h.Name] {
+			owned[sessKey{h.Machine, h.Session}] = true
+		}
+	}
+	history.Unlock()
+	kept := make([]*External, 0, len(list))
+	for _, e := range list {
+		if e == nil {
+			continue
+		}
+		if e.Session != "" && owned[sessKey{e.Machine, e.Session}] {
+			continue
+		}
+		if collieSession(e.Title) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
 }
 
 // remoteExternal is the hub's last copy of each computer's session list.

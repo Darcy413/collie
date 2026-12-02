@@ -2461,7 +2461,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	if resume != "" {
 		verb = "续上"
 	}
-	sp.addEntryLocked("event", thread, fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(firstLine(task), 120)), name, "spawn")
+	sp.addEntryLocked("event", thread, fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(cleanIntentSummary(task), 120)), name, "spawn")
 	sp.mu.Unlock()
 	sp.forgetWorkerTranscripts(name)
 	if retiredSession != "" && retiredMachine == "" && sp.s != nil {
@@ -2640,6 +2640,82 @@ func firstLine(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+var (
+	intentFenceRe     = regexp.MustCompile("(?s)```.*?```")
+	intentImgRe       = regexp.MustCompile(`\[image:[^\]]+\]|!\[[^\]\n]*\]\([^)\n]+\)`)
+	intentMdLinkRe    = regexp.MustCompile(`\[([^\]\n]+)\]\([^)\n]+\)`)
+	intentLeadMdRe    = regexp.MustCompile(`^\s*(?:[#>*•\-]+|\d+[.)])\s+`)
+	intentHeadingRe   = regexp.MustCompile(`^\s*(?:#{1,6}\s+.*|\*\*[^*]{1,28}\*\*\s*[:：]?|【[^】]{1,18}】|\[[^\]]{1,18}\])$`)
+	intentGoalOnlyRe  = regexp.MustCompile(`(?i)^(?:任务目标|核心目标|目标|任务说明|目的|需求|工作目标|Goal|Objective|Task)\s*[:：]?\s*$`)
+	intentSecOnlyRe   = regexp.MustCompile(`(?i)^(?:背景|上下文|约束|注意|安全红线|交付物|要求|前置条件|验收标准|Context|Background|Constraints|Requirements|Deliverables)\s*[:：]?\s*$`)
+	intentInlineGoalR = regexp.MustCompile(`(?i)^(?:任务目标|核心目标|目标|任务说明|目的|Goal|Objective)\s*[:：]\s*(.+)$`)
+)
+
+// cleanIntentSummary extracts the first meaningful human-readable intent line
+// from a worker task brief, skipping Markdown heading shells like "### 目标"
+// and bare section headers while promoting the line immediately following a
+// goal heading.
+func cleanIntentSummary(task string) string {
+	raw := strings.TrimSpace(task)
+	if raw == "" {
+		return ""
+	}
+	if idx := strings.Index(raw, workerBriefFooterHeading); idx >= 0 {
+		raw = strings.TrimSpace(raw[:idx])
+	}
+	raw = intentFenceRe.ReplaceAllString(raw, " ")
+	raw = intentImgRe.ReplaceAllString(raw, " ")
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return firstLine(task)
+	}
+	stripLine := func(line string) string {
+		s := intentLeadMdRe.ReplaceAllString(line, "")
+		s = intentMdLinkRe.ReplaceAllString(s, "$1")
+		s = strings.NewReplacer("**", "", "__", "", "~~", "", "`", "").Replace(s)
+		return strings.Join(strings.Fields(s), " ")
+	}
+	var goalCands, bodyCands []string
+	expectGoalNext := false
+	for _, rawLine := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			continue
+		}
+		plain := stripLine(trimmed)
+		if plain == "" {
+			continue
+		}
+		if m := intentInlineGoalR.FindStringSubmatch(plain); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
+			goalCands = append(goalCands, strings.TrimSpace(m[1]))
+			expectGoalNext = false
+			continue
+		}
+		isMdHeading := strings.HasPrefix(trimmed, "#") && intentLeadMdRe.MatchString(trimmed)
+		if intentGoalOnlyRe.MatchString(plain) {
+			expectGoalNext = true
+			continue
+		}
+		if intentSecOnlyRe.MatchString(plain) || (isMdHeading && len([]rune(plain)) <= 16) || intentHeadingRe.MatchString(trimmed) {
+			expectGoalNext = false
+			continue
+		}
+		if expectGoalNext {
+			goalCands = append(goalCands, plain)
+			expectGoalNext = false
+		} else {
+			bodyCands = append(bodyCands, plain)
+		}
+	}
+	if len(goalCands) > 0 {
+		return goalCands[0]
+	}
+	if len(bodyCands) > 0 {
+		return bodyCands[0]
+	}
+	return firstLine(task)
 }
 
 // workerBrief builds the first task prompt handed to a freshly spawned

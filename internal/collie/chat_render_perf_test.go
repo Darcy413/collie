@@ -164,8 +164,12 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// ~660.7 KB total) landed, and to 700 KB after the Worker drawer 3-layer
 	// conversation flow + vertical execution timeline + CoT & Unified Diff
 	// inspection UI landed (~685.9 KB gzipped across the five first-screen
-	// assets); it still rejects any accidental vendor/eager asset regression.
-	const maxBudgetBytes = 700 * 1024
+	// assets), and to 720 KB after Worker CoT v2 cardless micro-viewport +
+	// in-place keyed stream reconciliation (#t20976/#t21066), Main Chat Natural
+	// Adoption (#t21010), and iPad drawer/scrim unification (#t21025/#t21041)
+	// landed (~706 KB gzipped across the five first-screen assets); it still
+	// rejects any accidental vendor/eager asset regression.
+	const maxBudgetBytes = 720 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
 	}

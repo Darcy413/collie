@@ -136,6 +136,10 @@ type superView struct {
 	PeersSummary *PeersSummary `json:"peers_summary,omitempty"`
 	// PluginsSummary: cached counts of local plugins for sidebar & UI badges.
 	PluginsSummary *LocalPluginsSummary `json:"plugins_summary,omitempty"`
+	// PairedBrowsers: count of paired phone/browser devices (used to suppress desktop-only mobile connect nudges).
+	PairedBrowsers int `json:"paired_browsers,omitempty"`
+	// NotifyConfigured: true when a legacy webhook or Lark notification channel is configured.
+	NotifyConfigured bool `json:"notify_configured,omitempty"`
 }
 
 type followView struct {
@@ -285,6 +289,16 @@ func (s *Server) superState(ctx context.Context) superView {
 	}
 	if pluginsSum != nil {
 		v.PluginsSummary = pluginsSum
+	}
+	if st.NotifyLark || strings.TrimSpace(st.NotifyWebhook) != "" {
+		v.NotifyConfigured = true
+	}
+	if s.auths != nil {
+		for _, d := range s.auths.list() {
+			if d.Kind != "machine" {
+				v.PairedBrowsers++
+			}
+		}
 	}
 	hasQueuedChat := false
 	for _, t := range sp.st.Triggers {

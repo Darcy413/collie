@@ -225,10 +225,12 @@ const msgsTurn1And2Active = [
 T.drawThread(msgsTurn1And2Active, wdThread);
 const html1 = wdThread.innerHTML;
 
-// Turn 1 assertions: collapsed single-line summary, amber error count, lazy body, L1 conclusion & file diff footer
+// Turn 1 assertions: cardless collapsed single-line summary, amber error count, lazy body, L1 conclusion & file diff footer, folded first task brief
 assert.ok(html1.includes('data-turn-id="turn-1" data-turn-status="done"'), "turn-1 rendered as done");
-assert.ok(html1.includes('data-turn-det="turn-1">') && !html1.includes('data-turn-det="turn-1" open'), "historical turn-1 defaults collapsed");
-assert.ok(html1.includes("思考并执行 5 步"), "historical turn-1 shows combined thought+steps summary");
+assert.ok(html1.includes('class="msg user is-md is-task-fold"'), "first task brief defaults collapsed (.is-task-fold)");
+assert.ok(html1.includes('class="tl-capsule is-done" data-capsule="turn-1"'), "historical turn-1 defaults collapsed as cardless .tl-capsule.is-done");
+assert.ok(html1.includes('aria-expanded="false"'), "collapsed turn-1 button declares aria-expanded=false");
+assert.ok(html1.includes("思考") && html1.includes("读") && html1.includes("改"), "historical turn-1 shows semantic counts summary");
 assert.ok(html1.includes("1 处异常"), "historical turn-1 surfaces amber error count");
 assert.ok(html1.includes('data-lazy-turn="turn-1"'), "collapsed historical turn-1 uses lazy hydration");
 assert.ok(html1.includes("已修复分页游标缓存键冲突，单测全部通过。"), "L1 conclusion prose visible");
@@ -236,25 +238,29 @@ assert.ok(html1.includes("变更 1 个文件") && html1.includes("+2") && html1.
 assert.ok(!/<summary[\s\S]*?<h[1-6]\b/i.test(html1), "no headings inside <summary>");
 assert.ok(!/<details[^>]*\sname=/.test(html1), "no exclusive accordion name= attribute");
 
-// Turn 2 assertions: active turn, earlier 2 steps folded, tail 3 visible, breathing ring, CoT hairline, Unified Diff table
+// Turn 2 assertions: cardless live capsule, GPU shimmer phrase, 3-row top-fade micro-viewport, no "已固定" badge, CoT hairline, Unified Diff table
 assert.ok(html1.includes('data-turn-id="turn-2" data-turn-status="active"'), "turn-2 rendered as active");
-assert.ok(html1.includes('data-earlier-turn="turn-2"') && html1.includes("已执行前 2 步"), "active turn folds earlier 2 steps");
-assert.ok(html1.includes('data-lazy-earlier="turn-2"'), "collapsed earlier steps use lazy hydration");
+assert.ok(html1.includes('class="tl-capsule is-live" data-capsule="turn-2"'), "active turn-2 uses cardless .tl-capsule.is-live");
+assert.ok(html1.includes('class="shimmer-phrase"'), "active turn renders GPU text shimmer phrase");
+assert.ok(html1.includes('class="tl-ticker-viewport"') && (html1.match(/class="tl-ticker-row /g) || []).length === 3, "active turn renders 3-row rolling micro-viewport");
+assert.ok(!html1.includes("已固定"), "must never render redundant 已固定 badge");
 assert.ok(html1.includes('data-det-step="t2-th2"') && html1.includes('class="cot-box"') && html1.includes("<code>evictItem</code>"), "CoT step renders hairline box with inline code");
 assert.ok(html1.includes('class="diff-lines"') && html1.includes('class="diff-row is-hunk"') && html1.includes('class="diff-row is-add"') && html1.includes('class="diff-row is-del"'), "Edit tool renders Unified Diff with line numbers");
 assert.ok(html1.includes('data-copy-step="t2-edit"'), "Tool panel includes copy button");
 assert.ok(html1.includes('class="tl-node-live"') && html1.includes("running 142/200 iterations"), "Running step shows concentric breathing node & live whisper");
 
-// Verify lazy hydration of collapsed Turn 1 on toggle event
+// Verify lazy hydration of collapsed Turn 1 on capsule header click
 const lazyBodyEl = makeEl("lazy-body");
 lazyBodyEl.dataset.lazyTurn = "turn-1";
-const doneDetEl = makeEl("done-det", "DETAILS");
-doneDetEl.open = true;
-doneDetEl.classList.add("tl-done-group");
-doneDetEl.dataset.turnDet = "turn-1";
-doneDetEl.querySelector = (sel) => (sel.includes("data-lazy-turn") ? lazyBodyEl : null);
-wdThread.dispatch("toggle", { target: doneDetEl });
-assert.ok(lazyBodyEl.innerHTML.includes("检查 buildPageKey 键拼接逻辑") && lazyBodyEl.innerHTML.includes("internal/cache/pager.go"), "expanding collapsed historical turn lazy-hydrates its steps");
+const capHeadBtn = makeEl("cap-head", "BUTTON");
+capHeadBtn.dataset.toggleCapsule = "turn-1";
+const capEl = makeEl("cap-el", "DIV");
+capEl.classList.add("tl-capsule", "is-done");
+capEl.dataset.capsule = "turn-1";
+capEl.querySelector = (sel) => (sel.includes("data-lazy-turn") ? lazyBodyEl : sel.includes("tl-cap-head") ? capHeadBtn : null);
+capHeadBtn.closest = (sel) => (sel.includes("data-toggle-capsule") ? capHeadBtn : sel.includes("tl-capsule") ? capEl : null);
+wdThread.dispatch("click", { target: capHeadBtn });
+assert.ok(lazyBodyEl.innerHTML.includes("检查 buildPageKey 键拼接逻辑") && lazyBodyEl.innerHTML.includes("internal/cache/pager.go"), "expanding collapsed historical capsule lazy-hydrates its steps");
 assert.equal(lazyBodyEl.dataset.lazyTurn, undefined, "data-lazy-turn cleared after hydration");
 
 // Verify copy button copies unified diff payload
@@ -264,7 +270,7 @@ copyBtn.closest = (sel) => (sel === "[data-copy-step]" ? copyBtn : null);
 wdThread.dispatch("click", { target: copyBtn });
 assert.ok(copiedTexts.length === 1 && copiedTexts[0].includes("evicted := detach()"), "clicking copy button copies step diff payload");
 
-// ─── 3. userPinned Lifecycle Tests ───
+// ─── 3. userPinned Lifecycle Tests (silent pin without badge) ───
 // 3a) Unpinned active turn auto-collapses when completing (active -> done)
 T.setWorkerLive(false, "");
 const msgsTurn2Completed = msgsTurn1And2Active.map((m) =>
@@ -274,10 +280,10 @@ const msgsTurn2Completed = msgsTurn1And2Active.map((m) =>
 T.drawThread(msgsTurn2Completed, wdThread);
 const htmlAutoCollapse = wdThread.innerHTML;
 assert.ok(htmlAutoCollapse.includes('data-turn-id="turn-2" data-turn-status="done"'), "turn-2 transitioned to done");
-assert.ok(htmlAutoCollapse.includes('data-turn-det="turn-2">') && !htmlAutoCollapse.includes('data-turn-det="turn-2" open'), "unpinned turn-2 auto-collapses on completion");
+assert.ok(htmlAutoCollapse.includes('class="tl-capsule is-done" data-capsule="turn-2"') && !htmlAutoCollapse.includes('class="tl-capsule is-done is-expanded" data-capsule="turn-2"'), "unpinned turn-2 auto-collapses on completion");
 assert.ok(htmlAutoCollapse.includes("200 轮 -race 压测全部通过。"), "final conclusion remains visible in L1");
 
-// 3b) Pinned active turn (user expanded a step while active) MUST stay open on completion!
+// 3b) Pinned active turn (user expanded a step while active) MUST stay open silently on completion!
 wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;
 T.setWorkerLive(true, "running");
 T.drawThread(msgsTurn1And2Active, wdThread);
@@ -292,7 +298,8 @@ assert.equal(wdThread._tlState.pinnedTurnIds.has("turn-2"), true, "expanding a s
 T.setWorkerLive(false, "");
 T.drawThread(msgsTurn2Completed, wdThread);
 const htmlPinned = wdThread.innerHTML;
-assert.ok(htmlPinned.includes('data-turn-det="turn-2" open'), "userPinned turn-2 MUST stay open after completing");
+assert.ok(htmlPinned.includes('class="tl-capsule is-done is-expanded" data-capsule="turn-2"'), "userPinned turn-2 MUST stay open after completing");
+assert.ok(!htmlPinned.includes("已固定"), "silent userPinned must not render 已固定 badge");
 
 // ─── 4. Legacy Server Fallback (no turn_id / phase / category) ───
 wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThread._blocks = null;
@@ -314,9 +321,9 @@ wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThrea
 T.setWorkerLive(true, "running 142/200 iterations");
 T.drawThread(msgsTurn1And2Active, wdThread);
 const htmlEn = wdThread.innerHTML;
-assert.ok(htmlEn.includes("Thought &amp; ran 5 steps"), "en locale renders completed turn summary");
+assert.ok(htmlEn.includes("Thought") && htmlEn.includes("read") && htmlEn.includes("edit"), "en locale renders semantic completed turn summary");
 assert.ok(htmlEn.includes("1 error") && !htmlEn.includes("1 errors"), "en locale renders singular error count");
-assert.ok(htmlEn.includes("2 earlier steps"), "en locale renders active turn earlier fold");
+assert.ok(htmlEn.includes("Running command"), "en locale renders active shimmer phase phrase");
 assert.ok(htmlEn.includes("1 file changed"), "en locale renders changed file footer");
 
 // ─── 6. CoT Inline Bold Rendering & Local Plugin Status Prefix Dedup ───
