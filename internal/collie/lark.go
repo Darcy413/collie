@@ -150,7 +150,7 @@ func larkSend(ns []notice, link string) error {
 
 const (
 	collieHomepageURL       = "https://lihuanyu0w0.github.io/collie/"
-	larkFooterMarkdown      = "<font color='grey'>Collie · 在手机上养边牧，放牧一群 Agent · </font>[官网主页](" + collieHomepageURL + ")"
+	larkFooterMarkdown      = "<font color='grey'>Collie · 你的个人 Super Agent · </font>[官网主页](" + collieHomepageURL + ")"
 	feishuCardTopicMaxRunes = 36
 )
 

@@ -472,6 +472,10 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
 // 2) CSS minimalist / GPU / a11y / WebKit + Firefox fallback contracts.
 assert.ok(cssSrc.includes("#v-collie .say.has-downvote .msg-acts"), "downvoted state must remain persistently visible");
 assert.ok(cssSrc.includes("#v-collie .say.has-downvote .msg-acts > .downvote-btn"), "downvote button stays visible while siblings stay calm");
+assert.ok(cssSrc.includes("@media (hover: hover)"), "desktop hover-capable media query required for resting clap slot collapse");
+assert.ok(cssSrc.includes("#v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn"), "desktop resting downvoted message must collapse un-clapped clap slot");
+assert.ok(cssSrc.includes("#v-collie .say.has-downvote:not(.has-claps):hover .msg-acts > .clap-btn"), "desktop hover must restore clap button smoothly");
+assert.ok(cssSrc.includes("margin-inline-end: -2px;"), "collapsed clap slot must cancel flex gap so downvote aligns flush with body text");
 assert.ok(cssSrc.includes("#v-collie .say.has-downvote .msg:not(.show-time) .msg-acts > .downvote-btn"), "touch @media (hover: none) keeps downvoted button visible");
 assert.ok(cssSrc.includes(".msg-acts button.dv-note-btn"), "ephemeral Add note button CSS missing");
 assert.ok(cssSrc.includes("transition-behavior: allow-discrete;"), "allow-discrete must be declared separately after transition");
