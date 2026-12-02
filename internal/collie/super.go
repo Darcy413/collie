@@ -867,8 +867,12 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 	if len(pol.Allow) > 0 && !contains(pol.Allow, from) {
 		action = "ignore"
 	}
+	topic := ""
+	if target == "" {
+		topic = sp.workerEventTopicLocked(source, from, ref)
+	}
 	t := &Trigger{
-		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Text: text,
+		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Topic: topic, Text: text,
 		At: time.Now(), Action: action, Status: "queued", Key: key, Ref: ref,
 	}
 	if action == "ignore" {
@@ -1884,6 +1888,9 @@ func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, word
 		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
 			fmt.Fprintf(&b, " · via %s", lbl)
 		}
+		if tp := cleanTopic(t.Topic); tp != "" {
+			fmt.Fprintf(&b, " · [topic: %s]", tp)
+		}
 		if t.Action == "candidate" {
 			b.WriteString(" · candidate (act only if a rule or memory says so; otherwise stay silent)")
 		}
@@ -1946,6 +1953,22 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sp.mu.Lock()
 	fresh := target == routerName && sp.routerFresh
 	words := sp.st.Settings.ReplyChars
+	promptList := list
+	if target == routerName {
+		promptList = make([]*Trigger, len(list))
+		for i, t := range list {
+			if t == nil {
+				continue
+			}
+			cp := *t
+			if cleanTopic(cp.Topic) == "" {
+				if tp := sp.workerEventTopicLocked(cp.Source, cp.From, cp.Ref); tp != "" {
+					cp.Topic = tp
+				}
+			}
+			promptList[i] = &cp
+		}
+	}
 	var targetWorker *Worker
 	var prevBase workerTurnBaseline
 	if target != routerName {
@@ -1973,7 +1996,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		preamble = sp.sessionStart()
 	}
 	bin := sp.binForTarget(target)
-	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, list)
+	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, promptList)
 
 	err := sp.s.herdr.Prompt(ctx, target, prompt)
 	var he *HerdrError
@@ -3109,7 +3132,11 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		verb = "续上"
 	}
 	sp.addEntryLocked("event", thread, fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(cleanIntentSummary(task), 120)), name, "spawn")
+	spDir := sp.dir
 	sp.mu.Unlock()
+	if topic != "" && spDir != "" {
+		sp.writeMessages()
+	}
 	sp.forgetWorkerTranscripts(name)
 	if retiredSession != "" && retiredMachine == "" && sp.s != nil {
 		sp.s.excludeSession(retiredKind, retiredSession)
@@ -4109,6 +4136,38 @@ func (sp *Super) resolveSpawnOriginLocked(thread, name, by, resume, explicitOrig
 		return prevOrigin
 	default:
 		return prevOrigin
+	}
+}
+
+func (sp *Super) workerTopicLocked(name string) string {
+	if sp == nil || sp.st == nil || name == "" {
+		return ""
+	}
+	w := sp.st.Workers[name]
+	if w == nil {
+		return ""
+	}
+	if tp := cleanTopic(w.Topic); tp != "" {
+		return tp
+	}
+	if orig := sp.findEntryLocked(w.OriginEntry); orig != nil {
+		return cleanTopic(orig.Topic)
+	}
+	return ""
+}
+
+func (sp *Super) workerEventTopicLocked(source, from, ref string) string {
+	switch {
+	case source == "worker":
+		name := strings.TrimSpace(ref)
+		if name == "" {
+			name = strings.TrimSpace(from)
+		}
+		return sp.workerTopicLocked(name)
+	case source == "system" && from == "watchdog":
+		return sp.workerTopicLocked(strings.TrimSpace(ref))
+	default:
+		return ""
 	}
 }
 
@@ -5523,6 +5582,13 @@ func (sp *Super) Show(id string) (string, bool) {
 		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
 		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
 			fmt.Fprintf(&b, "via: %s\n", lbl)
+		}
+		tp := cleanTopic(t.Topic)
+		if tp == "" {
+			tp = sp.workerEventTopicLocked(t.Source, t.From, t.Ref)
+		}
+		if tp != "" {
+			fmt.Fprintf(&b, "topic: %s\n", tp)
 		}
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)

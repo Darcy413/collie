@@ -24,6 +24,7 @@ type Trigger struct {
 	From          string    `json:"from,omitempty"`
 	SourceLabel   string    `json:"source_label,omitempty"`   // optional external origin label (e.g. "Bridge · #ops")
 	SourceContext string    `json:"source_context,omitempty"` // optional hidden external context delivered to Router before the message
+	Topic         string    `json:"topic,omitempty"`          // optional topic title (e.g. propagated from worker on worker events)
 	Text          string    `json:"text"`
 	At            time.Time `json:"at"`
 	Action        string    `json:"action"` // respond | candidate | ignore (fast-path decision)
