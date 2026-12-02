@@ -178,6 +178,15 @@ type DecisionPick struct {
 	By string `json:"by,omitempty"`
 }
 
+// RouterSwitchOption describes one clickable one-click router recovery target
+// attached to a quota-exhausted prompt entry (synced across Web UI & Feishu).
+type RouterSwitchOption struct {
+	Label  string `json:"label"`
+	Kind   string `json:"kind"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
+
 // Entry is one line of the human-facing super-agent conversation.
 type Entry struct {
 	ID     string    `json:"id"`
@@ -186,12 +195,15 @@ type Entry struct {
 	Text   string    `json:"text"`
 	At     time.Time `json:"at"`
 	Ref    string    `json:"ref,omitempty"`
-	Tone   string    `json:"tone,omitempty"` // event flavour: spawn | done | blocked | info | error
+	Tone   string    `json:"tone,omitempty"` // event flavour: spawn | done | blocked | info | error | quota-switch
 	// What a reply is about, when Collie said (collie reply --re): copied at
 	// the time, so it still reads right after the original is trimmed away.
 	Re *Quote `json:"re,omitempty"`
 	// Quick-reply choices Collie offered with its question; tapped to answer.
 	Options []string `json:"options,omitempty"`
+	// Optional structured one-click router switch targets paired 1:1 with Options
+	// on quota-exhausted recovery cards.
+	SwitchOptions []RouterSwitchOption `json:"switch_options,omitempty"`
 	// Resolved receipt for a Collie --opt decision card (pure click, custom note, or dismissed).
 	Pick *DecisionPick `json:"pick,omitempty"`
 	// InPlace marks a targeted user reply sent while scrolled above the bottom:
@@ -498,13 +510,17 @@ type Settings struct {
 	RouterKind string   `json:"router_kind"`
 	RouterArgs []string `json:"router_args,omitempty"`
 	// Model and thinking effort, "" for the agent's own default.
-	RouterModel   string `json:"router_model,omitempty"`
-	RouterEffort  string `json:"router_effort,omitempty"`
-	WorkerModel   string `json:"worker_model,omitempty"`
-	WorkerEffort  string `json:"worker_effort,omitempty"`
-	WorkerKind    string `json:"worker_kind"`
-	WorkerCwd     string `json:"worker_cwd"`
-	WorkerMachine string `json:"worker_machine"`
+	RouterModel  string `json:"router_model,omitempty"`
+	RouterEffort string `json:"router_effort,omitempty"`
+	// Optional automatic fallback engine & model when the router hits
+	// deterministic quota exhaustion. Both empty disables auto-switching.
+	RouterFallbackKind  string `json:"router_fallback_kind,omitempty"`
+	RouterFallbackModel string `json:"router_fallback_model,omitempty"`
+	WorkerModel         string `json:"worker_model,omitempty"`
+	WorkerEffort        string `json:"worker_effort,omitempty"`
+	WorkerKind          string `json:"worker_kind"`
+	WorkerCwd           string `json:"worker_cwd"`
+	WorkerMachine       string `json:"worker_machine"`
 	// Optional per-engine launch command overrides keyed by canonical kind
 	// (e.g. "claude", "codex", "agy"). Empty/omitted uses built-in defaults.
 	EngineOverrides map[string]EngineLaunchOverride `json:"engine_overrides,omitempty"`

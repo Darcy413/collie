@@ -18130,3 +18130,136 @@ dialog::backdrop {
     transition: none;
   }
 }
+
+/* Router quota fallback setting row, topbar fallback strip & one-click switch cards */
+.set-fallback-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  min-width: 0;
+}
+.set-fallback-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.set-sec .set-fallback-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-2);
+  line-height: 1.4;
+}
+.set-fallback-copy small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-3);
+  line-height: 1.45;
+}
+.set-fallback-ctl {
+  flex: 0 1 260px;
+  min-width: 0;
+  width: 240px;
+  max-width: 100%;
+}
+.set-fallback-ctl .pick {
+  background: var(--bg);
+}
+#v-auto .set-box .set-fallback-row {
+  padding: 11px 18px;
+  border-radius: 0;
+  background: transparent;
+}
+#v-auto .set-box .set-fallback-ctl {
+  flex: 0 1 auto;
+  width: auto;
+}
+#v-auto .set-box .set-fallback-ctl .pick {
+  background: var(--auto-tonal);
+}
+#v-auto .set-box .set-fallback-ctl .pick:hover {
+  background: var(--auto-tonal-hover);
+}
+#v-auto .set-box .set-fallback-ctl .pick:focus-visible,
+#v-auto .set-box .set-fallback-ctl .pick[aria-expanded="true"] {
+  background: var(--bg);
+}
+@media (max-width: 760px) {
+  .set-fallback-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .set-fallback-copy { flex: none; }
+  .set-fallback-ctl {
+    flex: none;
+    width: 100%;
+  }
+  #v-auto .set-box .set-fallback-row {
+    padding: 12px 14px;
+  }
+  #v-auto .set-box .set-fallback-ctl {
+    width: 100%;
+  }
+}
+@media (pointer: coarse) {
+  .set-fallback-ctl .pick { min-block-size: 40px; }
+  #v-auto .set-box .set-fallback-ctl .pick { min-block-size: 36px; }
+}
+.chp-fallback-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border-radius: 9px;
+  background: var(--bg-2);
+  font-size: 12px;
+  color: var(--fg-2);
+  min-width: 0;
+}
+.chp-fallback-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chp-restore-btn {
+  flex: none;
+  -webkit-appearance: none;
+  appearance: none;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--fg);
+  font: 500 11.5px/1.2 var(--sans);
+  min-block-size: 26px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background .14s, border-color .14s, opacity .14s;
+}
+.chp-restore-btn:hover:not(:disabled) {
+  background: var(--bg-3);
+  border-color: var(--fg-3);
+}
+.chp-restore-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.chp-restore-btn:disabled {
+  opacity: .5;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .chp-restore-btn { min-block-size: 34px; padding: 6px 12px; font-size: 12.5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chp-restore-btn { transition: none; }
+}

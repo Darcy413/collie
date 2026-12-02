@@ -407,6 +407,12 @@
       "collie.head.engineConfirm": "确认切换",
       "collie.head.engineSwitching": "正在切换…",
       "collie.head.engineSwitched": "已切换到 {engine}，记忆自动保留，正在开启新会话",
+      "collie.head.fallbackActive": "当前运行于备用模型（主模型：{primary}）",
+      "collie.head.fallbackRestore": "切回主模型",
+      "collie.head.fallbackRestoring": "切回中…",
+      "collie.head.fallbackRestored": "已切回主模型 {name}，正在开启新会话",
+      "collie.quotaSwitchOk": "已切至 {target}，正在继续处理刚才的消息",
+      "collie.quotaSwitchFailed": "切换失败，请稍后重试",
       "collie.head.engineSwitchFailed": "引擎切换失败，请稍后重试",
       "collie.head.engineErrInvalid": "不支持的引擎",
       "collie.head.engineErrNotInstalled": "这台机器上没有安装该引擎",
@@ -1658,6 +1664,15 @@
       "set.routerRestartTitle": "手动重启 Collie（保留记忆与排队消息）",
       "set.routerDesc": "负责理解、分派与回复，选轻量快速的模型即可。",
       "set.routerKindTitle": "Collie 自己用的 agent",
+      "set.routerFallbackLabel": "备用模型",
+      "set.routerFallbackTitle": "额度耗尽时的备用模型",
+      "set.routerFallbackOff": "不自动切换（问我再切）",
+      "set.routerFallbackOffSub": "额度用完时在对话里给出 2–3 个一键切换选项",
+      "set.routerFallbackHelp": "额度用完时自动无损切换并续跑，不改主模型",
+      "set.routerFallbackSameGroup": "同引擎其他模型（{engine}）",
+      "set.routerFallbackOtherGroup": "其他已装引擎",
+      "set.routerFallbackDefaultModel": "默认模型",
+      "set.routerFallbackEngineSub": "切至 {engine} 的默认模型",
       "set.moreArgs": "更多启动参数",
       "set.argsPh": "例如 --permission-mode plan",
       "set.argsHelpHtml": "原样加在启动命令后面；工作目录 <code>{dir}</code>",
@@ -2692,6 +2707,12 @@
       "collie.head.engineConfirm": "Confirm switch",
       "collie.head.engineSwitching": "Switching…",
       "collie.head.engineSwitched": "Switched to {engine}; memory is preserved and a new session is starting",
+      "collie.head.fallbackActive": "Running on fallback (primary: {primary})",
+      "collie.head.fallbackRestore": "Back to primary",
+      "collie.head.fallbackRestoring": "Switching…",
+      "collie.head.fallbackRestored": "Switched back to primary {name}; starting a fresh session",
+      "collie.quotaSwitchOk": "Switched to {target} — resuming your message",
+      "collie.quotaSwitchFailed": "Switch failed — please try again",
       "collie.head.engineSwitchFailed": "Engine switch failed; please try again",
       "collie.head.engineErrInvalid": "Unsupported engine",
       "collie.head.engineErrNotInstalled": "That engine is not installed on this machine",
@@ -3944,6 +3965,15 @@
       "set.routerRestartTitle": "Restart Collie manually (keeps memory & queued messages)",
       "set.routerDesc": "Handles understanding, dispatch, and replies — a fast lightweight model works best.",
       "set.routerKindTitle": "Agent powering Collie",
+      "set.routerFallbackLabel": "Fallback model",
+      "set.routerFallbackTitle": "Fallback model on quota exhaustion",
+      "set.routerFallbackOff": "Don't auto-switch (ask first)",
+      "set.routerFallbackOffSub": "Offer 2–3 one-click switch options in chat when quota runs out",
+      "set.routerFallbackHelp": "Auto-switches seamlessly when quota runs out without changing your primary model",
+      "set.routerFallbackSameGroup": "Other models on {engine}",
+      "set.routerFallbackOtherGroup": "Other installed engines",
+      "set.routerFallbackDefaultModel": "Default model",
+      "set.routerFallbackEngineSub": "Switch to {engine}'s default model",
       "set.moreArgs": "Extra launch flags",
       "set.argsPh": "e.g. --permission-mode plan",
       "set.argsHelpHtml": "Appended verbatim to the launch command; working dir <code>{dir}</code>",
@@ -4840,6 +4870,26 @@
     }
     if ((m = raw.match(/^([^\s]+)\s+回报[：:]\s*([\s\S]+)$/))) {
       return `${m[1]} reported: ${m[2]}`;
+    }
+    if ((m = raw.match(/^原模型（([^）]+)）额度已满(?:（预计\s*([^）]+?)\s*(后)?重置）)?，已自动切至备用\s+(.+?)\s+并继续处理刚才的消息（原主模型偏好未改，随时可在顶栏切回）$/))) {
+      const resetNote = m[2] ? (m[3] ? ` (resets in ${m[2]})` : ` (resets ${m[2]})`) : "";
+      return `Primary model (${m[1]}) hit quota${resetNote}; auto-switched to fallback ${m[4]} and resumed your message (primary preference kept — switch back anytime from the header)`;
+    }
+    if ((m = raw.match(/^备用模型（([^）]+)）额度也已满(?:（预计\s*([^）]+?)\s*(后)?重置）)?，已停止自动切换。点下方按钮换一个模型并继续处理刚才的消息：$/))) {
+      const resetNote = m[2] ? (m[3] ? ` (resets in ${m[2]})` : ` (resets ${m[2]})`) : "";
+      return `Fallback model (${m[1]}) also hit quota${resetNote}; auto-switch paused. Pick another model below to resume your message:`;
+    }
+    if ((m = raw.match(/^当前模型（([^）]+)）额度已满(?:（预计\s*([^）]+?)\s*(后)?重置）)?，已跳过重试以免空等。点下方按钮直接切换并继续处理刚才的消息：$/))) {
+      const resetNote = m[2] ? (m[3] ? ` (resets in ${m[2]})` : ` (resets ${m[2]})`) : "";
+      return `Current model (${m[1]}) hit quota${resetNote}; skipped retries. Pick a model below to switch and resume your message:`;
+    }
+    if ((m = raw.match(/^(原模型|当前模型|备用模型)（([^）]+)）额度(?:也)?已满(?:（预计\s*([^）]+?)\s*(后)?重置）)?，(.+)$/))) {
+      const who = m[1] === "备用模型" ? "Fallback model" : "Current model";
+      const resetNote = m[3] ? (m[4] ? ` (resets in ${m[3]})` : ` (resets ${m[3]})`) : "";
+      return `${who} (${m[2]}) hit quota${resetNote}; no other local model was detected — wait for reset or configure another engine in Automation → Settings.`;
+    }
+    if ((m = raw.match(/^切到\s+(.+)$/))) {
+      return `Switch to ${m[1].replace(/默认模型$/, "default model")}`;
     }
     if ((m = raw.match(/^([^\s]+)\s+出错了（已自动重试\s*(\d+)\s*次）[：:]\s*([\s\S]+)$/))) {
       return `${m[1]} errored (after ${m[2]} auto-retries): ${m[3]}`;

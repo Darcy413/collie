@@ -639,7 +639,7 @@
     bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
     settings: {
-      router_kind: "claude", router_model: "sonnet", worker_model: "", worker_effort: "", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false,
+      router_kind: "claude", router_model: "sonnet", router_fallback_kind: "", router_fallback_model: "", worker_model: "", worker_effort: "", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false,
       morning_brief: { enabled: false, at: "09:00" },
       weekly_review: { enabled: false, day: "mon", at: "09:00" },
       stale_follow: { enabled: false, at: "17:30" },
@@ -1194,6 +1194,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         pushAll();
       }
       return json(settings);
+    }
+    if (p === "/api/super/router/recover" && method === "POST") {
+      if (body && body.restore_primary) {
+        routerHandover = false;
+        routerStatus = "idle";
+        pushAll();
+        return json({ ok: true, mode: "restart", kind: settings.settings.router_kind, model: settings.settings.router_model || "", label: settings.settings.router_kind, settings: settings.settings }, 202);
+      }
+      const ent = entries.find((e) => e.id === body.entry_id);
+      const idx = Number(body.option_index);
+      const opt = ent && Array.isArray(ent.switch_options) ? ent.switch_options[idx] : null;
+      if (!ent || !opt) return json({ error: "quota switch options not found", code: "recover_failed" }, 400);
+      settings.settings.router_kind = opt.kind || settings.settings.router_kind;
+      settings.settings.router_model = opt.model || "";
+      ent.pick = { state: "picked", text: opt.label, at: new Date().toISOString() };
+      routerRun = routerSig(settings.settings);
+      routerStatus = "idle";
+      pushAll();
+      return json({ ok: true, mode: "restart", kind: opt.kind, model: opt.model || "", label: opt.label, target: opt.label, requeued: 1, settings: settings.settings }, 202);
     }
     if (p === "/api/super/router/restart" && method === "POST") {
       if (body && body.handover) {

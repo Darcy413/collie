@@ -3571,6 +3571,31 @@ func (f *FeishuAdapter) handleCardAction(ctx context.Context, event *larkcallbac
 	switch action {
 	case "pick_opt":
 		optIdx, ok := valueInt(val, "opt_idx")
+		if len(entryCopy.SwitchOptions) > 0 {
+			if !ok || optIdx < 0 || optIdx >= len(entryCopy.SwitchOptions) {
+				return &larkcallback.CardActionTriggerResponse{
+					Toast: &larkcallback.Toast{Type: "warning", Content: "切换选项索引无效"},
+				}, nil
+			}
+			opt, _, err := f.sp.ApplyQuotaSwitchRecovery(ctx, entryID, optIdx)
+			if err != nil {
+				return &larkcallback.CardActionTriggerResponse{
+					Toast: &larkcallback.Toast{Type: "warning", Content: clip(err.Error(), 60)},
+				}, nil
+			}
+			if route.chatID != "" {
+				f.bindEntryOrigin(entryID, route)
+			}
+			if entryCopy.Thread == "" || entryCopy.Thread == mainThread {
+				_, _, _ = f.sp.MarkChatRead(entryID)
+			}
+			summary := "已切换：" + opt.Label + "（正在继续处理刚才的消息）"
+			card := buildFeishuEntryCard(&entryCopy, f.jumpLink(), summary)
+			return &larkcallback.CardActionTriggerResponse{
+				Toast: &larkcallback.Toast{Type: "success", Content: clip("已切换："+opt.Label, 50)},
+				Card:  &larkcallback.Card{Type: "raw", Data: card},
+			}, nil
+		}
 		opts := cleanOptions(entryCopy.Options)
 		if !ok || optIdx < 0 || optIdx >= len(opts) {
 			return &larkcallback.CardActionTriggerResponse{

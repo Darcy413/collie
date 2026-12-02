@@ -62,6 +62,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	api("GET /api/super/engines", s.superRouterEngines)
 	api("POST /api/super/router/engine", s.superSwitchRouterEngine)
+	api("POST /api/super/router/recover", s.superRecoverRouter)
 	api("GET /api/super/onboarding", s.superOnboarding)
 	api("POST /api/super/onboarding/detect", s.superOnboardingDetect)
 	api("GET /api/super/integrations", s.superIntegrations)
@@ -109,6 +110,13 @@ type routerView struct {
 	// onboarding fail state; nil once the router is healthy or a switch/restart
 	// clears it.
 	Error *RouterErrorView `json:"error,omitempty"`
+	// FallbackActive is true while the router is temporarily running on the
+	// configured fallback after deterministic quota exhaustion; PrimaryKind and
+	// PrimaryModel retain the user's original preference so the header can offer
+	// a one-click return once quota resets.
+	FallbackActive bool   `json:"fallback_active,omitempty"`
+	PrimaryKind    string `json:"primary_kind,omitempty"`
+	PrimaryModel   string `json:"primary_model,omitempty"`
 }
 
 type superView struct {
@@ -190,12 +198,18 @@ func (s *Server) superState(ctx context.Context) superView {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused}
+	st := sp.st.Settings
+	eff := sp.effectiveRouterSettingsLocked()
+	v := superView{Router: routerView{Kind: eff.RouterKind, Status: "asleep"}, Paused: st.Paused}
 	if a, ok := live[routerName]; ok {
 		v.Router = routerView{Alive: true, Status: a.Status, PaneID: a.Pane, Kind: a.Kind}
 		if asked := sp.routerAskedAt; a.Status == "working" && !asked.IsZero() {
 			for i := len(sp.st.Entries) - 1; i >= 0 && !sp.st.Entries[i].At.Before(asked); i-- {
-				if r := sp.st.Entries[i].Role; r == "collie" || r == "user" {
+				ent := sp.st.Entries[i]
+				if ent.Role == "collie" && len(ent.SwitchOptions) > 0 {
+					continue
+				}
+				if r := ent.Role; r == "collie" || r == "user" {
 					v.Router.Replied = r == "collie" // unless the human has said more since
 					break
 				}
@@ -207,17 +221,21 @@ func (s *Server) superState(ctx context.Context) superView {
 	v.Router.Context, v.Router.RotateAt, v.Router.Handover = sp.routerUsage.Pct(), sp.rotateAtLocked(), sp.handover != nil
 	v.Router.ContextUsed, v.Router.ContextWindow = sp.routerUsage.Used, sp.routerUsage.Window
 	v.Router.Dreaming = sp.dream != nil
-	st := sp.st.Settings
-	routerEff := effectiveEffort(st.RouterKind, st.RouterModel, st.RouterEffort)
-	v.Router.Model, v.Router.Effort = st.RouterModel, routerEff
+	routerEff := effectiveEffort(eff.RouterKind, eff.RouterModel, eff.RouterEffort)
+	v.Router.Model, v.Router.Effort = eff.RouterModel, routerEff
 	v.Router.Error = sp.routerErr
+	if fb := sp.routerFallbackLocked(); fb != nil && fb.Active {
+		v.Router.FallbackActive = true
+		v.Router.PrimaryKind = normalizeRouterWebKind(sp.st.Settings.RouterKind)
+		v.Router.PrimaryModel = sp.st.Settings.RouterModel
+	}
 	if v.Router.Alive {
 		if run := sp.routerRunLocked(); run != nil {
 			v.Router.Model, v.Router.Effort = run[0], run[1]
 		} else if launch := sp.routerLaunchLocked(); launch != nil {
 			v.Router.Model, v.Router.Effort = launch.Model, launch.Effort
 		}
-		v.Router.Pending = sp.routerPendingLocked(v.Router.Kind, st)
+		v.Router.Pending = sp.routerPendingLocked(v.Router.Kind, eff)
 	}
 	if sp.dream != nil {
 		v.Router.Status = "dreaming"
@@ -456,6 +474,42 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	isSilentPick := body.Pick && pickTarget != nil
+	if isSilentPick && len(pickTarget.SwitchOptions) > 0 {
+		pickedLabel := strings.TrimSpace(body.Text)
+		optIdx := -1
+		for i, o := range pickTarget.SwitchOptions {
+			if o.Label == pickedLabel {
+				optIdx = i
+				break
+			}
+		}
+		if optIdx < 0 {
+			for i, o := range pickTarget.Options {
+				if o == pickedLabel && i < len(pickTarget.SwitchOptions) {
+					optIdx = i
+					break
+				}
+			}
+		}
+		if optIdx >= 0 {
+			targetEntryID := pickTarget.ID
+			sp.mu.Unlock()
+			opt, requeued, err := sp.ApplyQuotaSwitchRecovery(r.Context(), targetEntryID, optIdx)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"entry":    targetEntryID,
+				"picked":   true,
+				"switched": true,
+				"kind":     opt.Kind,
+				"model":    opt.Model,
+				"requeued": requeued,
+			})
+			return
+		}
+	}
 	isInPlace := !isSilentPick && body.InPlace && re != nil && re.Entry != ""
 	var entryID, recededID string
 	text := body.Text
@@ -1667,20 +1721,25 @@ func (s *Server) superLark(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Settings *Settings `json:"settings"`
-		Policies []Policy  `json:"policies"`
+		Settings      *Settings `json:"settings"`
+		Policies      []Policy  `json:"policies"`
+		ClearFallback bool      `json:"clear_fallback,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	sp := s.sup
+	var resolvedSwitchIDs []string
+	var resolvedSwitchSummary string
+	var syncMgr *IntegrationManager
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	if body.Settings != nil {
 		prev := sp.st.Settings
+		effPrev := sp.effectiveRouterSettingsLocked()
 		ns := *body.Settings
 		ov, ovErr := normalizeAndValidateEngineOverrides(ns.EngineOverrides)
 		if ovErr != nil {
+			sp.mu.Unlock()
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"error": ovErr.Error(),
 				"code":  "invalid_engine_override",
@@ -1688,15 +1747,22 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ns.EngineOverrides = ov
-		ns.RouterKind = strings.TrimSpace(ns.RouterKind)
-		if ns.RouterKind == "cursor-agent" {
-			ns.RouterKind = "cursor"
-		}
+		ns.RouterKind = normalizeRouterWebKind(ns.RouterKind)
 		if canon, ok := kinds[ns.RouterKind]; !ok || !isRouterKind(canon) {
 			if p := s.localStandalonePlugin(ns.RouterKind); p != nil {
 				ns.RouterKind = p.ID
 			} else {
 				ns.RouterKind = sp.st.Settings.RouterKind
+			}
+		}
+		ns.RouterFallbackKind = normalizeRouterWebKind(ns.RouterFallbackKind)
+		if ns.RouterFallbackKind != "" {
+			if canon, ok := kinds[ns.RouterFallbackKind]; !ok || !isRouterKind(canon) {
+				if p := s.localStandalonePlugin(ns.RouterFallbackKind); p != nil {
+					ns.RouterFallbackKind = p.ID
+				} else {
+					ns.RouterFallbackKind = ""
+				}
 			}
 		}
 		if _, ok := kinds[ns.WorkerKind]; !ok {
@@ -1712,10 +1778,13 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if ns.NotifyLevel != "normal" {
 			ns.NotifyLevel = "quiet"
 		}
-		for _, p := range []*string{&ns.RouterModel, &ns.RouterEffort, &ns.WorkerModel, &ns.WorkerEffort} {
+		for _, p := range []*string{&ns.RouterModel, &ns.RouterEffort, &ns.RouterFallbackModel, &ns.WorkerModel, &ns.WorkerEffort} {
 			if *p = strings.TrimSpace(*p); !modelNameRe.MatchString(*p) {
 				*p = ""
 			}
+		}
+		if ns.RouterFallbackKind == "" {
+			ns.RouterFallbackModel = ""
 		}
 		ns.RouterEffort = effectiveEffort(ns.RouterKind, ns.RouterModel, ns.RouterEffort)
 		ns.WorkerEffort = effectiveEffort(ns.WorkerKind, ns.WorkerModel, ns.WorkerEffort)
@@ -1747,21 +1816,32 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		} else if ns.WorkerCwd == "" {
 			ns.WorkerCwd = "~"
 		}
+		routerPrimaryChanged := ns.RouterKind != prev.RouterKind || ns.RouterModel != prev.RouterModel || ns.RouterEffort != prev.RouterEffort
+		if routerPrimaryChanged || body.ClearFallback {
+			sp.clearRouterFallbackLocked()
+			sp.routerErr = nil
+			sp.routerRetries = 0
+			resolvedSwitchSummary = "已切至 " + sp.formatRouterTargetLabel(ns.RouterKind, ns.RouterModel)
+			resolvedSwitchIDs = sp.resolveOpenSwitchCardsLocked(resolvedSwitchSummary, time.Now())
+			syncMgr = sp.integrations
+		}
 		// If a pre-upgrade router is already running without a saved router_launch
 		// snapshot, remember the settings it was running with so changes to
 		// router_args or ask_permissions also surface router.pending accurately.
-		if sp.routerLaunchLocked() == nil && !routerLaunchEqual(routerLaunchOf(prev), routerLaunchOf(ns)) {
-			prevLaunch := routerLaunchOf(prev)
+		effNext := ns
+		if fb := sp.routerFallbackLocked(); fb != nil && fb.Active && strings.TrimSpace(fb.ToKind) != "" {
+			effNext.RouterKind = fb.ToKind
+			effNext.RouterModel = fb.ToModel
+			effNext.RouterEffort = effectiveEffort(fb.ToKind, fb.ToModel, "")
+		}
+		if sp.routerLaunchLocked() == nil && !routerLaunchEqual(routerLaunchOf(effPrev), routerLaunchOf(effNext)) {
+			prevLaunch := routerLaunchOf(effPrev)
 			if run := sp.routerRunLocked(); run != nil {
 				prevLaunch.Model, prevLaunch.Effort = run[0], run[1]
 			}
 			sp.setRouterLaunch(prevLaunch)
 		}
 		sp.st.Settings = ns
-		if ns.RouterKind != prev.RouterKind || ns.RouterModel != prev.RouterModel {
-			// A settings-driven engine/model change is also a recovery attempt.
-			sp.routerErr = nil
-		}
 	}
 	if body.Policies != nil {
 		valid := []Policy{}
@@ -1773,6 +1853,12 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		sp.st.Policies = valid
 	}
 	sp.changed()
+	respSettings := sp.st.Settings
+	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
+	respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
+	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
+	policies := sp.st.Policies
+	sp.mu.Unlock()
 	if body.Settings != nil {
 		go func() { // ROUTER.md quotes some settings (reply length, where workers go)
 			if err := sp.writeRouterFiles(); err != nil {
@@ -1780,11 +1866,84 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+	if syncMgr != nil && len(resolvedSwitchIDs) > 0 {
+		for _, rid := range resolvedSwitchIDs {
+			rid := rid
+			go syncMgr.SyncResolved(context.Background(), rid, resolvedSwitchSummary, "")
+		}
+	}
+	writeJSON(w, 200, map[string]any{"settings": respSettings, "policies": policies})
+}
+
+type recoverRouterRequest struct {
+	EntryID        string `json:"entry_id,omitempty"`
+	OptionIndex    *int   `json:"option_index,omitempty"`
+	RestorePrimary bool   `json:"restore_primary,omitempty"`
+}
+
+// superRecoverRouter handles one-click router recovery from a quota-switch card
+// (entry_id + option_index) as well as restoring the user's primary model from
+// an active temporary fallback override (restore_primary: true).
+func (s *Server) superRecoverRouter(w http.ResponseWriter, r *http.Request) {
+	var body recoverRouterRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	sp := s.sup
+	ctx := r.Context()
+	if body.RestorePrimary {
+		kind, model, mode, err := sp.RestorePrimaryRouter(ctx)
+		if err != nil {
+			if errors.Is(err, ErrHandoverInProgress) || errors.Is(err, ErrHandoverRouterBusy) ||
+				errors.Is(err, ErrHandoverHubUpdating) || errors.Is(err, ErrHandoverRouterDown) {
+				writeHandoverError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "restore_failed"})
+			return
+		}
+		sp.mu.Lock()
+		respSettings := sp.st.Settings
+		respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
+		respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
+		respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":       true,
+			"mode":     mode,
+			"kind":     kind,
+			"model":    model,
+			"label":    sp.formatRouterTargetLabel(kind, model),
+			"settings": respSettings,
+		})
+		return
+	}
+	if strings.TrimSpace(body.EntryID) == "" || body.OptionIndex == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "entry_id and option_index are required", "code": "invalid_request"})
+		return
+	}
+	opt, requeued, err := sp.ApplyQuotaSwitchRecovery(ctx, body.EntryID, *body.OptionIndex)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "recover_failed"})
+		return
+	}
+	sp.mu.Lock()
 	respSettings := sp.st.Settings
 	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
 	respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
 	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
-	writeJSON(w, 200, map[string]any{"settings": respSettings, "policies": sp.st.Policies})
+	sp.mu.Unlock()
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":       true,
+		"mode":     "restart",
+		"kind":     opt.Kind,
+		"model":    opt.Model,
+		"effort":   opt.Effort,
+		"label":    opt.Label,
+		"target":   sp.formatRouterTargetLabel(opt.Kind, opt.Model),
+		"requeued": requeued,
+		"settings": respSettings,
+	})
 }
 
 type restartRouterRequest struct {
