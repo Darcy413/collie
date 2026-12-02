@@ -366,7 +366,9 @@ const cssMarkers = [
   '.pm-turn.has-next.is-to-wait::before {',
   '.pm-mini-av.is-me {',
   '.pm-mini-av.is-pal {',
-  '.pm-breathe-node::after {',
+  '.pm-mini-av img {',
+  '.pm-turn-title {',
+  '.pm-wait-node {',
   '.pm-tl-fold::details-content {',
   '.pm-fyi-card {',
   '.pm-readonly-foot {',
@@ -378,6 +380,9 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   }
   assert.ok(!src.includes(".pm-day-eyebrow::before"), name + " must not draw horizontal lines on date eyebrow");
   assert.ok(!src.includes(".pm-topic-jump"), name + " must not include removed jump-to-main-chat button styles");
+  assert.ok(!src.includes(".pm-turn-delta"), name + " must not include removed SLA delta styles");
+  assert.ok(!src.includes(".pm-breathe-node"), name + " must not include removed amber breathing pulse lamp styles");
+  assert.ok(!src.includes("pm-amber-breathe"), name + " must not include removed amber breathing keyframes");
 }
 const jsMarkers = [
   "function parsePeerRef(",
@@ -387,6 +392,7 @@ const jsMarkers = [
   "function loadMorePeerHistory(",
   "function cleanPeerChatBody(",
   "function groupPeerHistoryTopics(",
+  "function peerHistoryTurnSubTitle(",
   "function renderPeerTimelineThreadHTML(",
   "function renderPeerTimelineFyiHTML(",
   'id="peer-panel-history"',
@@ -401,6 +407,8 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
   }
   assert.ok(!src.includes("在主会话查看"), name + " must not render removed '在主会话查看' link");
   assert.ok(!src.includes("data-jump-topic"), name + " must not wire removed topic jump button");
+  assert.ok(!src.includes("pm-turn-delta"), name + " must not render removed SLA delta badges");
+  assert.ok(!src.includes("pm-breathe-node"), name + " must not render removed amber breathing lamp");
 }
 assert.ok(demoMockSrc.includes('/messages$/'), "docs/demo/demo.js must mock GET /api/super/peers/{id}/messages");
 
@@ -538,6 +546,7 @@ for (const [formSel, inputSel] of [["#super-composer", "#super-input"], ["#compo
 
 const nowMs = Date.now();
 const isoAgo = (mins) => new Date(nowMs - mins * 60000).toISOString();
+const aliceAvatarDataURL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const mockPeers = {
   hub_id: "hub_self",
   hub_name: "Bob 的 Collie",
@@ -545,7 +554,7 @@ const mockPeers = {
   default_mode: "advise",
   addrs: ["http://127.0.0.1:7799"],
   peers: [
-    { id: "alice", hub_id: "hub_alice", name: "Alice 的 Collie", note: "工程搭档", status: "active", mode: "advise", today_count: 3 },
+    { id: "alice", hub_id: "hub_alice", name: "Alice 的 Collie", avatar: aliceAvatarDataURL, note: "工程搭档", status: "active", mode: "advise", today_count: 3 },
     { id: "sam", hub_id: "hub_sam", name: "Sam 的 Collie", note: "", status: "active", mode: "notify", today_count: 0 },
   ],
   blocklist: [],
@@ -639,7 +648,7 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { openPeerModal, openPeerHistoryModal, enterPeerHistory, exitPeerHistory, loadMorePeerHistory, populatePeerActionPopover, parsePeerRef, extractPeerNameFromEventText, cleanPeerChatBody, cleanPeerChatTitle, peerChatShouldShowTitle, groupPeerHistoryTopics, renderPeerModal };\n})();"
+  "  globalThis.__test = { openPeerModal, openPeerHistoryModal, enterPeerHistory, exitPeerHistory, loadMorePeerHistory, populatePeerActionPopover, parsePeerRef, extractPeerNameFromEventText, cleanPeerChatBody, cleanPeerChatTitle, peerChatShouldShowTitle, peerHistoryTurnSubTitle, renderPeerTimelineTurnHTML, renderPeerTimelineFyiHTML, groupPeerHistoryTopics, renderPeerModal };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__test;
@@ -693,8 +702,23 @@ const T = ctx.__test;
   let histHtml = getEl("#peer-history-slot").innerHTML;
   assert.ok(histHtml.includes("加载更早的往来"), "has_more=true renders load-earlier button");
   assert.ok(histHtml.includes('class="pm-hist-timeline"'), "renders topic timeline root");
-  assert.ok(histHtml.includes("pm-mini-av is-me") && histHtml.includes("pm-mini-av is-pal"), "distinguishes sender via inverted monochrome Collie avatars");
-  assert.ok(histHtml.includes("pm-breathe-node") && histHtml.includes("is-to-wait") && histHtml.includes("等待回复 · 12m") && histHtml.includes("等待对方回信"), "waiting outbound ask shows amber breathing tail & dashed rail");
+  assert.ok(histHtml.includes("pm-mini-av is-me") && histHtml.includes("pm-mini-av is-pal"), "distinguishes sender via timeline mini avatars");
+  assert.ok(histHtml.includes('<span class="pm-mini-av is-pal" aria-hidden="true"><img src="' + aliceAvatarDataURL + '" alt="" class="av-bitmap"></span>'), "pal FYI node renders synced custom avatar via peerAvatarImgHTML");
+  // Fallback check: pal without custom avatar gracefully falls back to default Collie icon
+  const fallbackTurnHtml = T.renderPeerTimelineTurnHTML(
+    { msgId: "m_fb", dir: "in", kind: "reply", isAck: false, title: "灰度观察完成", body: "近 30 分钟错误率为 0，可以收工。", ts: nowMs - 60000, createdAt: isoAgo(1), status: "received" },
+    "Sam 的 Collie",
+    { topicTitle: "发版回归", isFirstTurn: false }
+  );
+  assert.ok(fallbackTurnHtml.includes('<span class="pm-mini-av is-pal"><img src="/icon.svg" alt=""></span>'), "pal without custom avatar falls back gracefully to default Collie icon");
+  assert.ok(fallbackTurnHtml.includes('<div class="pm-turn-title">灰度观察完成</div>'), "subsequent turn with distinct title renders lightweight subtitle above body");
+  assert.equal(T.peerHistoryTurnSubTitle({ title: "Re: 发版回归", body: "一切正常", isAck: false }, "发版回归", false), "", "Re: prefix matching topic title is deduped");
+  assert.equal(T.peerHistoryTurnSubTitle({ title: "复现了", body: "复现了，BSD sed 要求 -i 传空后缀。", isAck: false }, "依赖核对", false), "", "turn title matching body lead is deduped");
+  assert.equal(T.peerHistoryTurnSubTitle({ title: "依赖核对", body: "麻烦核对依赖", isAck: false }, "依赖核对", true), "", "first turn suppresses redundant topic title");
+
+  assert.ok(histHtml.includes("pm-wait-node") && histHtml.includes("is-to-wait") && histHtml.includes("等待回复 · 12m") && histHtml.includes("等待对方回信"), "waiting outbound ask shows calm static wait node, dashed rail, and clear waiting text");
+  assert.ok(!histHtml.includes("pm-breathe-node") && !histHtml.includes("pm-breathe-core"), "must not render pulsing amber breathing lamp");
+  assert.ok(!histHtml.includes("pm-turn-delta"), "must not render green SLA response-time delta badges");
   // Non-duplicate waiting duration: 12m appears in header once, never repeated in wait tail
   const waitTailIdx = histHtml.indexOf("is-wait-tail");
   const waitTailSlice = histHtml.slice(waitTailIdx, waitTailIdx + 420);
@@ -714,6 +738,11 @@ const T = ctx.__test;
   assert.ok(getEl("#int-modal-sub").textContent.includes("4 个话题"), "once all messages are loaded, header sub shows topic count");
   histHtml = getEl("#peer-history-slot").innerHTML;
   assert.ok(histHtml.includes('<details class="pm-tl-fold"') && histHtml.includes("展开更早 2 条往来"), "4-turn topic defaults to folding earlier 2 turns in native <details>");
+  assert.ok(histHtml.includes('<span class="pm-mini-av is-pal"><img src="' + aliceAvatarDataURL + '" alt="" class="av-bitmap"></span>'), "pal thread turns render synced custom avatar via peerAvatarImgHTML");
+  assert.ok(histHtml.includes('<div class="pm-turn-title">已跑通</div>'), "subsequent turn m_long_3 preserves distinct title above body instead of swallowing it");
+  assert.ok(!histHtml.includes('<div class="pm-turn-title">复现了</div>'), "subsequent turn m_long_2 dedupes title already opening the body");
+  assert.ok(!histHtml.includes('<div class="pm-turn-title">依赖核对</div>'), "first turn m_long_1 does not duplicate topic heading");
+  assert.ok(!histHtml.includes("pm-turn-delta") && !histHtml.includes("+13m") && !histHtml.includes("+2m"), "reply turns must not render green SLA delta badges");
   assert.ok(histHtml.includes("麻烦核对一下 v1.4 打包依赖。"), "guard shell body is cleanly extracted");
   assert.ok(!histHtml.includes("[狗友来信") && !histHtml.includes("硬约束") && !histHtml.includes("来信开始"), "guard shell must never leak");
   assert.ok(histHtml.includes("4 条 · 已闭环"), "4-turn closed topic shows resolved count");

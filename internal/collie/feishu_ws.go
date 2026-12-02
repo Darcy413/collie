@@ -3187,7 +3187,9 @@ func isFeishuCardDowngradePlaceholder(s string) bool {
 
 func isLarkFooterLine(s string) bool {
 	s = strings.TrimSpace(s)
-	return s == larkFooterMarkdown || (strings.Contains(s, collieHomepageURL) && strings.Contains(s, "放牧一群 Agent"))
+	return s == larkFooterMarkdown ||
+		(strings.Contains(s, collieHomepageURL) &&
+			(strings.Contains(s, "你的个人 Super Agent") || strings.Contains(s, "放牧一群 Agent")))
 }
 
 // parseFeishuInteractiveContent extracts readable text and image keys from

@@ -1051,7 +1051,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 html.is-bg .dot,
 html.is-bg .dot::after,
 html.is-bg .tl-node-live::after,
-html.is-bg .pm-breathe-node::after,
 html.is-bg .working-row,
 html.is-bg .working-row .wk-t,
 html.is-bg .sdot.connecting,
@@ -1777,6 +1776,36 @@ html.is-idle .working-row .wk-t {
 #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn) {
   opacity: 1;
   pointer-events: auto;
+}
+/* On hover-capable desktop, fold the un-clapped clap slot at rest so a downvoted
+   message's thumb aligns flush with body text and clapped state (no 26px ghost gap). */
+@media (hover: hover) {
+  #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn {
+    width: 0;
+    min-width: 0;
+    padding-inline: 0;
+    margin-inline-end: -2px;
+    overflow: clip;
+  }
+  #v-collie .say.has-downvote:not(.has-claps):hover .msg-acts > .clap-btn,
+  #v-collie .say.has-downvote:not(.has-claps) .msg.show-time .msg-acts > .clap-btn,
+  #v-collie .say.has-downvote:not(.has-claps) .msg-acts:has(:focus-visible) > .clap-btn {
+    width: 26px;
+    min-width: 26px;
+    padding-inline: 5px;
+    margin-inline-end: 0;
+    overflow: visible;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn {
+    transition:
+      opacity .14s ease,
+      width .16s var(--ease-out-expo, ease),
+      min-width .16s var(--ease-out-expo, ease),
+      padding-inline .16s var(--ease-out-expo, ease),
+      margin-inline-end .16s var(--ease-out-expo, ease);
+  }
 }
 /* When pure --check + copy-open merges into the inline .reply-check-co row,
    .msg-acts has no copy-open button so it returns to quiet hover-reveal behavior. */
@@ -4142,8 +4171,8 @@ dialog.sheet:not(.int-sheet):not(.tm-sheet):not(.mem-io-sheet)[open] {
 dialog.sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
 dialog#launch {
-  height: min(600px, calc(var(--vh, 100dvh) - 48px));
-  max-height: min(600px, calc(var(--vh, 100dvh) - 48px));
+  height: min(520px, calc(var(--vh, 100dvh) - 48px));
+  max-height: min(520px, calc(var(--vh, 100dvh) - 48px));
 }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; flex: none; }
 .sheet-head h3 { margin: 0; font-size: 17px; letter-spacing: -.01em; }
@@ -6863,8 +6892,8 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
     contain: style;
   }
   dialog#launch {
-    height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
-    max-height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    height: min(520px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(520px, 84dvh, calc(var(--vh, 100dvh) - 20px));
   }
   .sheet-body { scrollbar-gutter: auto; }
   :root[data-theme="dark"] .sheet { box-shadow: 0 -2px 14px rgba(0, 0, 0, .36); }
@@ -7900,8 +7929,8 @@ mark.mem-hl {
 dialog.mem-io-sheet {
   margin: auto; padding: 0;
   width: min(460px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
-  height: min(496px, calc(var(--vh, 100dvh) - 56px));
-  max-height: min(496px, calc(var(--vh, 100dvh) - 56px));
+  height: min(440px, calc(var(--vh, 100dvh) - 56px));
+  max-height: min(440px, calc(var(--vh, 100dvh) - 56px));
   border: 1px solid var(--line); border-radius: 18px;
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -8014,8 +8043,8 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 @media (max-width: 760px) {
   dialog.mem-io-sheet {
     width: 100vw; max-width: 100vw;
-    height: min(512px, 84dvh, calc(var(--vh, 100dvh) - 20px));
-    max-height: min(512px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    height: min(456px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(456px, 84dvh, calc(var(--vh, 100dvh) - 20px));
     margin: auto 0 var(--kb-bottom, 0px); border-radius: 18px 18px 0 0; border-bottom: 0; border-left: 0; border-right: 0;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: style;
@@ -8086,8 +8115,8 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 dialog.tm-sheet {
   margin: auto; padding: 0;
   width: min(520px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
-  height: min(488px, calc(var(--vh, 100dvh) - 56px));
-  max-height: min(488px, calc(var(--vh, 100dvh) - 56px));
+  height: min(440px, calc(var(--vh, 100dvh) - 56px));
+  max-height: min(440px, calc(var(--vh, 100dvh) - 56px));
   border: 1px solid var(--line); border-radius: 18px;
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -8143,7 +8172,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .tm-mfield { display: grid; gap: 7px; min-width: 0; }
 .tm-lab { font-size: 12px; font-weight: 600; color: var(--fg-2); line-height: 1.4; }
-.tm-when { display: flex; align-items: center; align-content: flex-start; gap: 8px; flex-wrap: wrap; min-width: 0; min-height: 112px; }
+.tm-when { display: flex; align-items: center; align-content: flex-start; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .tm-when > [hidden] { display: none !important; }
 .tm-every { display: inline-flex; align-items: center; gap: 6px; }
 .tm-every input { field-sizing: content; width: auto; min-inline-size: 54px; max-inline-size: 88px; }
@@ -8167,8 +8196,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .tm-row { padding: 13px 14px; }
   dialog.tm-sheet {
     width: 100vw; max-width: 100vw;
-    height: min(500px, 84dvh, calc(var(--vh, 100dvh) - 20px));
-    max-height: min(500px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    height: min(456px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(456px, 84dvh, calc(var(--vh, 100dvh) - 20px));
     margin: auto 0 var(--kb-bottom, 0px); border-radius: 18px 18px 0 0; border-bottom: 0; border-left: 0; border-right: 0;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: style;
@@ -8187,7 +8216,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   }
   .tm-sheet-head { padding: 15px 14px 12px 16px; }
   .tm-sheet-body { padding: 14px 16px 18px; scrollbar-gutter: auto; }
-  .tm-when { min-height: 112px; }
   .tm-target .pick { max-width: 100%; height: 38px; font-size: 14px; }
   .tm-sheet-foot { padding: 12px 16px max(16px, env(safe-area-inset-bottom)); }
   .tm-sum { flex-basis: 100%; }
@@ -9056,8 +9084,8 @@ dialog.int-sheet {
   margin: auto; padding: 0;
   flex-direction: column;
   width: min(544px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
-  height: min(600px, calc(var(--vh, 100dvh) - 44px));
-  max-height: min(600px, calc(var(--vh, 100dvh) - 44px));
+  height: min(560px, calc(var(--vh, 100dvh) - 44px));
+  max-height: min(560px, calc(var(--vh, 100dvh) - 44px));
   border: 1px solid var(--line); border-radius: 18px;
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -9070,8 +9098,8 @@ dialog.int-sheet {
 }
 dialog.int-sheet[data-modal-kind="plugin-install"],
 dialog.int-sheet[data-modal-kind="cli-guide"] {
-  height: min(500px, calc(var(--vh, 100dvh) - 44px));
-  max-height: min(500px, calc(var(--vh, 100dvh) - 44px));
+  height: min(440px, calc(var(--vh, 100dvh) - 44px));
+  max-height: min(440px, calc(var(--vh, 100dvh) - 44px));
 }
 @media (prefers-reduced-motion: no-preference) {
   dialog.int-sheet { transform: translate3d(0, 10px, 0) scale(.985); }
@@ -9562,16 +9590,16 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
   .adv-url-row { flex-direction: column; align-items: stretch; }
   dialog.int-sheet {
     width: 100vw; max-width: 100vw;
-    height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
-    max-height: min(620px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    height: min(580px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(580px, 84dvh, calc(var(--vh, 100dvh) - 20px));
     margin: auto 0 var(--kb-bottom, 0px); border-radius: 18px 18px 0 0; border-bottom: 0; border-left: 0; border-right: 0;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
     contain: style;
   }
   dialog.int-sheet[data-modal-kind="plugin-install"],
   dialog.int-sheet[data-modal-kind="cli-guide"] {
-    height: min(520px, 84dvh, calc(var(--vh, 100dvh) - 20px));
-    max-height: min(520px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    height: min(456px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(456px, 84dvh, calc(var(--vh, 100dvh) - 20px));
   }
   dialog.int-sheet:not([data-modal-kind="peers"]) .peer-tabs { padding: 0 16px; }
   :root[data-theme="dark"] dialog.int-sheet { box-shadow: 0 -2px 14px rgba(0, 0, 0, .36); }
@@ -10971,7 +10999,7 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
 }
 .pm-turn.has-next.is-to-wait::before {
   background: transparent;
-  border-left: 1px dashed var(--pm-attn-line);
+  border-left: 1px dashed var(--pm-line-2);
 }
 .pm-turn.is-ack.has-next::before {
   top: 17px;
@@ -11010,6 +11038,21 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   height: 15px;
   display: block;
 }
+.pm-mini-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pm-mini-av img:not(.av-bitmap) {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+.pm-mini-av:has(img.av-bitmap) {
+  background: var(--pm-surface);
+  border-color: var(--pm-line);
+}
 
 /* Turn prose column */
 .pm-turn-col {
@@ -11034,13 +11077,17 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   color: var(--pm-fg-2);
 }
 .pm-turn-sep { opacity: .5; }
-.pm-turn-delta {
-  color: var(--pm-ok);
-  font-weight: 480;
-}
 .pm-turn-st { color: var(--pm-fg-3); }
 .pm-turn-st.is-queued { color: var(--pm-attn); }
 .pm-turn-st.is-warn { color: var(--pm-danger); }
+.pm-turn-title {
+  margin: 1px 0 0;
+  font-size: 12.5px;
+  font-weight: 540;
+  line-height: 1.4;
+  color: var(--pm-fg);
+  overflow-wrap: anywhere;
+}
 .pm-turn-body {
   margin: 0;
   font-size: 13px;
@@ -11101,7 +11148,7 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   white-space: nowrap;
 }
 
-/* Waiting-for-reply breathing tail node (pure GPU transform+opacity) */
+/* Calm static waiting-for-reply tail along the 1px rail (zero pulsing lamp) */
 .pm-turn.is-wait-tail {
   align-items: center;
   padding-top: 1px;
@@ -11110,37 +11157,13 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   padding-top: 0;
   height: 18px;
 }
-.pm-breathe-node {
-  position: relative;
-  width: 14px;
-  height: 14px;
+.pm-wait-node {
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--pm-surface);
-  display: grid;
-  place-items: center;
-}
-.pm-breathe-core {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--pm-attn);
-  position: relative;
-  z-index: 2;
-}
-.pm-breathe-node::after {
-  content: "";
-  position: absolute;
-  inset: 1px;
-  border-radius: 50%;
-  border: 1.4px solid var(--pm-attn);
-  opacity: .34;
-  pointer-events: none;
-  contain: strict;
-}
-@keyframes pm-amber-breathe {
-  0% { transform: scale(.78); opacity: .58; }
-  72% { transform: scale(1.7); opacity: 0; }
-  100% { transform: scale(1.7); opacity: 0; }
+  border: 1.5px solid var(--pm-fg-3);
+  box-shadow: 0 0 0 2.5px var(--pm-surface);
 }
 .pm-wait-line {
   display: flex;
@@ -11150,7 +11173,7 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   min-width: 0;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--pm-attn);
+  color: var(--pm-fg-2);
   font-variant-numeric: tabular-nums;
 }
 .pm-wait-sub {
@@ -11238,9 +11261,6 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   block-size: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .pm-breathe-node::after {
-    animation: pm-amber-breathe 2.2s var(--ease-out-expo, ease-out) infinite;
-  }
   .pm-fold-node::before {
     transition: rotate .16s var(--ease-out-expo, ease-out);
   }
@@ -11339,11 +11359,13 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   stroke-linejoin: round;
   opacity: .85;
 }
-:root[data-theme="dark"] dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img:not(.av-bitmap) {
+:root[data-theme="dark"] dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img:not(.av-bitmap),
+:root[data-theme="dark"] .pm-mini-av.is-pal img:not(.av-bitmap) {
   filter: invert(1);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img:not(.av-bitmap) {
+  :root:not([data-theme="light"]) dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-logo img:not(.av-bitmap),
+  :root:not([data-theme="light"]) .pm-mini-av.is-pal img:not(.av-bitmap) {
     filter: invert(1);
   }
 }
@@ -17979,8 +18001,8 @@ button.event.is-dispatch:hover .dl-chev {
 /* Mobile Connect Dialog (QR Pairing + Notification Channels, zero backdrop-filter) */
 .mobile-connect-sheet {
   width: min(420px, calc(100vw - 28px));
-  height: min(560px, calc(var(--vh, 100dvh) - 48px));
-  max-height: min(560px, calc(var(--vh, 100dvh) - 48px));
+  height: min(540px, calc(var(--vh, 100dvh) - 48px));
+  max-height: min(540px, calc(var(--vh, 100dvh) - 48px));
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -18101,8 +18123,8 @@ button.event.is-dispatch:hover .dl-chev {
 @media (max-width: 760px) {
   .mobile-connect-sheet {
     margin: auto;
-    height: min(560px, 84dvh, calc(var(--vh, 100dvh) - 20px));
-    max-height: min(560px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    height: min(540px, 84dvh, calc(var(--vh, 100dvh) - 20px));
+    max-height: min(540px, 84dvh, calc(var(--vh, 100dvh) - 20px));
   }
   .mc-body { scrollbar-gutter: auto; }
 }

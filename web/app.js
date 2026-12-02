@@ -171,6 +171,7 @@
         if (intModal?.open && intModalKind === "peers") {
           patchPeerCardAvatar();
           patchPeerHeaderAndList();
+          if (intModalDraft?.historyPeerId) renderPeerHistory({ scrollMode: "none" });
         }
       } catch {}
     } catch {}
@@ -21524,6 +21525,41 @@
     return tx("peer.historyUntitled", "未命名话题");
   }
 
+  function peerHistoryNormCompare(raw) {
+    return String(raw || "")
+      .replace(/^(?:(?:re|fwd|回复|转发)\s*[:：]\s*)+/i, "")
+      .replace(/[…\.。！？!?]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function peerHistoryTurnSubTitle(turn, topicTitle, isFirstTurn = false) {
+    if (isFirstTurn || !turn || turn.isAck) return "";
+    const rawTitle = String(turn.title || "").trim();
+    if (!rawTitle) return "";
+    const nt = peerHistoryNormCompare(rawTitle);
+    if (!nt) return "";
+    const nTopic = peerHistoryNormCompare(topicTitle);
+    if (nTopic && (nt === nTopic || nTopic.startsWith(nt) || nt.startsWith(nTopic))) {
+      return "";
+    }
+    const body = String(turn.body || "").trim();
+    if (body) {
+      const firstLine = body.split(/\n/)[0].trim();
+      const firstSentence = firstLine.split(/[。！？!?]/)[0].trim() || firstLine;
+      const nFirst = peerHistoryNormCompare(firstSentence);
+      const nLine = peerHistoryNormCompare(firstLine);
+      if (
+        (nFirst && (nFirst === nt || nFirst.startsWith(nt) || nt.startsWith(nFirst) || nFirst.includes(nt))) ||
+        (nLine && (nLine === nt || nLine.startsWith(nt)))
+      ) {
+        return "";
+      }
+    }
+    return peerHistoryClampTitle(rawTitle, 44);
+  }
+
   function peerHistoryCompactDur(ms, allowSec = false) {
     if (!Number.isFinite(ms) || ms < 0) return "";
     const sec = Math.floor(ms / 1000);
@@ -21585,7 +21621,6 @@
           body,
           ts,
           createdAt: m.created_at,
-          delta: "",
         };
       })
       .sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
@@ -21668,18 +21703,6 @@
       const id = explicitSlug || first.msgId;
       const title = peerHistoryDeriveTitle(turns);
 
-      for (let i = 1; i < turns.length; i++) {
-        const cur = turns[i];
-        const prev = turns[i - 1];
-        if (!cur.isAck && cur.kind === "reply" && cur.dir !== prev.dir) {
-          const dm = cur.ts - prev.ts;
-          if (dm >= 10000 && dm < 24 * 3600e3) {
-            const dStr = peerHistoryCompactDur(dm, true);
-            if (dStr) cur.delta = `+${dStr}`;
-          }
-        }
-      }
-
       const isSingleFyi = turns.length === 1 && first.kind === "fyi";
       let state = isSingleFyi ? "fyi" : "done";
       let stateClass = "is-ok";
@@ -21760,7 +21783,15 @@
   }
 
   function renderPeerTimelineTurnHTML(turn, palName, opts = {}) {
-    const { hasNext = false, toWait = false, anchorId = "", topicDayKey = "" } = opts;
+    const {
+      hasNext = false,
+      toWait = false,
+      anchorId = "",
+      topicDayKey = "",
+      topicTitle = "",
+      isFirstTurn = false,
+      palAvHtml = "",
+    } = opts;
     const isAnchor = !!anchorId && turn.msgId === anchorId;
     const timeStr = peerHistoryTurnTimeLabel(turn.ts, topicDayKey);
     const fullStr = fullTime(turn.createdAt);
@@ -21786,17 +21817,18 @@
     const isMe = turn.dir === "out";
     const who = isMe ? tx("peer.myCollie", "我的 Collie") : palName;
     const avClass = isMe ? "is-me" : "is-pal";
+    const avInner = isMe
+      ? (isSafeIdentityAvatar(identityProfile.assistant_avatar) ? collieAvatarImgHTML() : PEER_COLLIE_MARK_SVG)
+      : (palAvHtml || peerAvatarImgHTML(null, ""));
     const kindLbl = peerChatKindLabel(turn.kind);
-    const deltaHTML = turn.delta
-      ? `<span class="pm-turn-sep" aria-hidden="true">·</span><span class="pm-turn-delta">${esc(turn.delta)}</span>`
-      : "";
     const stHTML = isMe && stInfo.text && stInfo.cls
       ? `<span class="pm-turn-sep" aria-hidden="true">·</span><span class="pm-turn-st ${stInfo.cls}">${esc(stInfo.text)}</span>`
       : "";
+    const subTitle = peerHistoryTurnSubTitle(turn, topicTitle, isFirstTurn);
 
     return `<div class="pm-turn${hasNext ? " has-next" : ""}${toWait ? " is-to-wait" : ""}${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
       <div class="pm-turn-rail" aria-hidden="true">
-        <span class="pm-mini-av ${avClass}">${PEER_COLLIE_MARK_SVG}</span>
+        <span class="pm-mini-av ${avClass}">${avInner}</span>
       </div>
       <div class="pm-turn-col">
         <div class="pm-turn-meta"${fullStr ? ` title="${esc(fullStr)}"` : ""}>
@@ -21804,16 +21836,16 @@
           <span class="pm-turn-sep" aria-hidden="true">·</span>
           <span>${esc(kindLbl)}</span>
           ${timeStr ? `<span class="pm-turn-sep" aria-hidden="true">·</span><time>${esc(timeStr)}</time>` : ""}
-          ${deltaHTML}
           ${stHTML}
         </div>
+        ${subTitle ? `<div class="pm-turn-title">${esc(subTitle)}</div>` : ""}
         <p class="pm-turn-body">${esc(turn.body)}</p>
       </div>
     </div>`;
   }
 
   function renderPeerTimelineThreadHTML(topic, palName, opts = {}) {
-    const { anchorId = "", openTopicIds = null } = opts;
+    const { anchorId = "", openTopicIds = null, palAvHtml = "" } = opts;
     const isWaiting = topic.state === "waiting";
     const turns = topic.turns || [];
 
@@ -21830,7 +21862,14 @@
         : tx("peer.historyFoldExpand", "展开更早 {n} 条往来", { n: earlier.length });
       const collapseLbl = tx("peer.historyFoldCollapse", "收起更早 {n} 条往来", { n: earlier.length });
       const earlierHTML = earlier
-        .map((t) => renderPeerTimelineTurnHTML(t, palName, { hasNext: true, anchorId, topicDayKey: topic.dayKey }))
+        .map((t, idx) => renderPeerTimelineTurnHTML(t, palName, {
+          hasNext: true,
+          anchorId,
+          topicDayKey: topic.dayKey,
+          topicTitle: topic.title,
+          isFirstTurn: idx === 0,
+          palAvHtml,
+        }))
         .join("");
       const recentHTML = recent
         .map((t, idx) => {
@@ -21840,6 +21879,9 @@
             toWait: isLast && isWaiting,
             anchorId,
             topicDayKey: topic.dayKey,
+            topicTitle: topic.title,
+            isFirstTurn: false,
+            palAvHtml,
           });
         })
         .join("");
@@ -21864,6 +21906,9 @@
             toWait: isLast && isWaiting,
             anchorId,
             topicDayKey: topic.dayKey,
+            topicTitle: topic.title,
+            isFirstTurn: idx === 0,
+            palAvHtml,
           });
         })
         .join("");
@@ -21872,7 +21917,7 @@
     const waitTailHTML = isWaiting
       ? `<div class="pm-turn is-wait-tail">
           <div class="pm-turn-rail" aria-hidden="true">
-            <span class="pm-breathe-node"><span class="pm-breathe-core"></span></span>
+            <span class="pm-wait-node"></span>
           </div>
           <div class="pm-wait-line">
             <span>${esc(tx("peer.historyWaitingTail", "等待对方回信"))}</span>
@@ -21897,11 +21942,14 @@
   }
 
   function renderPeerTimelineFyiHTML(topic, palName, opts = {}) {
-    const { anchorId = "" } = opts;
+    const { anchorId = "", palAvHtml = "" } = opts;
     const t = topic.turns[0];
     if (!t) return "";
     const isMe = t.dir === "out";
     const avClass = isMe ? "is-me" : "is-pal";
+    const avInner = isMe
+      ? (isSafeIdentityAvatar(identityProfile.assistant_avatar) ? collieAvatarImgHTML() : PEER_COLLIE_MARK_SVG)
+      : (palAvHtml || peerAvatarImgHTML(null, ""));
     const isAnchor = !!anchorId && t.msgId === anchorId;
     const timeStr = peerHistoryTurnTimeLabel(t.ts, topic.dayKey);
     const fullStr = fullTime(t.createdAt);
@@ -21919,7 +21967,7 @@
 
     return `<article class="pm-fyi-block" data-topic-id="${esc(topic.id)}">
       <div class="pm-fyi-card${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
-        <span class="pm-mini-av ${avClass}" aria-hidden="true">${PEER_COLLIE_MARK_SVG}</span>
+        <span class="pm-mini-av ${avClass}" aria-hidden="true">${avInner}</span>
         <div class="pm-fyi-main">
           <div class="pm-fyi-top"${fullStr ? ` title="${esc(fullStr)}"` : ""}>
             <span class="pm-fyi-tag">${esc(tx("peer.historyKindFyi", "知会"))}</span>
@@ -22064,13 +22112,14 @@
     });
 
     const anchorId = d.historyAnchorMsgId || "";
+    const palAvHtml = peerAvatarImgHTML(peer || { id: d.historyPeerId }, "");
     const daysHTML = grouped.days
       .map((g) => {
         const itemsHTML = g.items
           .map((item) => (
             item.type === "fyi"
-              ? renderPeerTimelineFyiHTML(item, displayName, { anchorId })
-              : renderPeerTimelineThreadHTML(item, displayName, { anchorId, openTopicIds })
+              ? renderPeerTimelineFyiHTML(item, displayName, { anchorId, palAvHtml })
+              : renderPeerTimelineThreadHTML(item, displayName, { anchorId, openTopicIds, palAvHtml })
           ))
           .join("");
         return `<div class="pm-day-group">

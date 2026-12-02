@@ -29,17 +29,17 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 
 // ─── 1. Static CSS contracts (web + docs/demo) ───
 const cssMarkers = [
-  "dialog#launch {\n  height: min(600px, calc(var(--vh, 100dvh) - 48px));",
-  "dialog.mem-io-sheet {\n  margin: auto; padding: 0;\n  width: min(460px, calc(100vw - 32px)); max-width: calc(100vw - 32px);\n  height: min(496px, calc(var(--vh, 100dvh) - 56px));",
-  "dialog.tm-sheet {\n  margin: auto; padding: 0;\n  width: min(520px, calc(100vw - 32px)); max-width: calc(100vw - 32px);\n  height: min(488px, calc(var(--vh, 100dvh) - 56px));",
-  ".tm-when { display: flex; align-items: center; align-content: flex-start; gap: 8px; flex-wrap: wrap; min-width: 0; min-height: 112px; }",
-  "dialog.int-sheet {\n  margin: auto; padding: 0;\n  flex-direction: column;\n  width: min(544px, calc(100vw - 32px)); max-width: calc(100vw - 32px);\n  height: min(600px, calc(var(--vh, 100dvh) - 44px));",
-  'dialog.int-sheet[data-modal-kind="plugin-install"],\ndialog.int-sheet[data-modal-kind="cli-guide"] {\n  height: min(500px, calc(var(--vh, 100dvh) - 44px));',
+  "dialog#launch {\n  height: min(520px, calc(var(--vh, 100dvh) - 48px));",
+  "dialog.mem-io-sheet {\n  margin: auto; padding: 0;\n  width: min(460px, calc(100vw - 32px)); max-width: calc(100vw - 32px);\n  height: min(440px, calc(var(--vh, 100dvh) - 56px));",
+  "dialog.tm-sheet {\n  margin: auto; padding: 0;\n  width: min(520px, calc(100vw - 32px)); max-width: calc(100vw - 32px);\n  height: min(440px, calc(var(--vh, 100dvh) - 56px));",
+  ".tm-when { display: flex; align-items: center; align-content: flex-start; gap: 8px; flex-wrap: wrap; min-width: 0; }",
+  "dialog.int-sheet {\n  margin: auto; padding: 0;\n  flex-direction: column;\n  width: min(544px, calc(100vw - 32px)); max-width: calc(100vw - 32px);\n  height: min(560px, calc(var(--vh, 100dvh) - 44px));",
+  'dialog.int-sheet[data-modal-kind="plugin-install"],\ndialog.int-sheet[data-modal-kind="cli-guide"] {\n  height: min(440px, calc(var(--vh, 100dvh) - 44px));',
   ".int-sheet-body {\n  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;\n  scrollbar-gutter: stable;",
   ".int-sheet-foot {\n  display: flex; align-items: center; justify-content: space-between; gap: 10px;\n  min-height: 54px;",
   ".int-probe-box {\n  display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-radius: 9px;\n  min-height: 54px;",
   ".plg-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; align-content: start; min-width: 0; }",
-  ".mobile-connect-sheet {\n  width: min(420px, calc(100vw - 28px));\n  height: min(560px, calc(var(--vh, 100dvh) - 48px));",
+  ".mobile-connect-sheet {\n  width: min(420px, calc(100vw - 28px));\n  height: min(540px, calc(var(--vh, 100dvh) - 48px));",
   ".mc-qr-placeholder {\n  width: 166px;\n  height: 166px;",
   ".mc-code-placeholder {\n  visibility: hidden;",
 ];
@@ -47,6 +47,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   for (const m of cssMarkers) {
     assert.ok(src.includes(m), name + " missing steady-modal CSS marker: " + m);
   }
+  assert.doesNotMatch(src, /\.tm-when\s*\{[^}]*min-height:\s*112px/, name + ": .tm-when must not force 112px empty vertical gap");
   // WebKit red line: none of the modal dialogs may introduce contain: layout
   for (const sel of [".sheet", "dialog#launch", "dialog.int-sheet", "dialog.tm-sheet", "dialog.mem-io-sheet", ".mobile-connect-sheet"]) {
     const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
