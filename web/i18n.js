@@ -692,6 +692,9 @@
       "notes.agentBlocked": "Agent 等确认",
       "notes.pendingPrefix": "待处理，",
       "notes.decisionPrefix": "待拍板，",
+      "notes.unreadPrefix": "未读，",
+      "notes.btnPendingAria": "{label}（有待处理话题）",
+      "notes.btnUnreadAria": "{label}（有未读话题）",
 
       "drawer.gripTitle": "拖动调整宽度",
       "drawer.widen": "拓宽抽屉",
@@ -2966,6 +2969,9 @@
       "notes.agentBlocked": "Agent needs input",
       "notes.pendingPrefix": "Pending, ",
       "notes.decisionPrefix": "Needs decision, ",
+      "notes.unreadPrefix": "Unread, ",
+      "notes.btnPendingAria": "{label} (pending threads)",
+      "notes.btnUnreadAria": "{label} (unread threads)",
 
       "drawer.gripTitle": "Drag to resize",
       "drawer.widen": "Widen drawer",
