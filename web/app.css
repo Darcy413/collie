@@ -7700,14 +7700,15 @@ mark.mem-hl {
   .mem-dream-sum { padding: 11px 14px 12px; }
   .mem-dream-toggle { height: 28px; padding: 0 10px; font-size: 12px; }
   .mem-load { padding: 11px 14px 12px; }
-  .mem-fold > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: baseline; padding: 11px 14px; }
-  .mem-name { max-width: none; }
+  .mem-fold > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; align-items: start; padding: 11px 14px; }
+  .mem-name { grid-column: 1 / -1; grid-row: 2; max-width: none; }
   .mem-meta-r, .mem-size { grid-column: 2; grid-row: 1; }
   .mem-fold > summary .mem-sub {
-    grid-column: 1 / -1; grid-row: 2; white-space: normal; font-size: 12.5px; line-height: 1.45;
+    grid-column: 1; grid-row: 1; white-space: normal; font-size: 13px; line-height: 1.45;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
   }
   .mem-fold > summary .mem-sub:empty { display: none; }
+  .mem-fold.is-label-only > summary .mem-name { grid-column: 1; grid-row: 1; }
   .mem-body { padding: 12px 14px 14px; }
   .mem-tools { padding: 0 14px 12px; }
   .msg.assistant .mem-ins-item,
@@ -18641,13 +18642,13 @@ dialog::backdrop {
   border: 0;
   border-radius: 0;
   background: transparent;
-  margin-bottom: 24px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--auto-line);
+  margin-bottom: 18px;
+  padding-bottom: 0;
+  border-bottom: 0;
   overflow: visible;
 }
 #v-auto .mem-dream {
-  padding: 2px 0 8px;
+  padding: 2px 0 6px;
   font-size: 12.5px;
   color: var(--fg-2);
 }
@@ -18663,37 +18664,52 @@ dialog::backdrop {
   box-shadow: none;
 }
 #v-auto .mem-dream-sum {
-  border-top: 1px solid var(--auto-line-soft);
-  margin-top: 6px;
+  border-top: 0;
+  margin-top: 2px;
+  padding: 0;
   background: transparent;
 }
 #v-auto .mem-dream-row {
-  padding: 8px 0;
+  padding: 7px 6px;
+  margin-inline: -6px;
+  width: calc(100% + 12px);
+  border-radius: 8px;
+  transition: background-color .12s ease, color .12s ease;
 }
 #v-auto .mem-dream-row:hover {
-  background: transparent;
+  background: var(--auto-ghost-hover);
   color: var(--fg);
 }
 #v-auto .mem-dream-full {
-  margin: 4px 0 6px;
+  margin: 4px 0 8px;
   padding: 10px 14px;
-  border: 1px solid var(--auto-line);
-  border-left: 2.5px solid var(--fg-3);
-  border-radius: 8px;
-  background: var(--bg);
+  border: 0;
+  border-left: 2px solid var(--auto-line-ctl);
+  border-radius: 0;
+  background: transparent;
   font-size: 12.5px;
   line-height: 1.62;
   color: var(--fg-2);
 }
 
 #mem-content > .mem-h {
-  margin: 28px 0 0;
-  padding: 0 0 9px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: 26px 0 0;
+  padding: 0 0 8px;
   border-bottom: 1px solid var(--auto-line);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--fg);
   letter-spacing: -.01em;
+}
+#mem-content > .mem-h .muted {
+  margin-left: 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-3);
 }
 #mem-content > .mem-h:first-child { margin-top: 0; }
 #mem-content > .card:not(.mem-status-card):not(.mem-empty) {
@@ -18710,17 +18726,32 @@ dialog::backdrop {
 #mem-content .mem-fold:last-child { border-bottom: 0; }
 #mem-content .mem-fold[open] { border-bottom-color: var(--auto-line); }
 #mem-content .mem-fold > summary {
-  padding: 11px 0;
-  gap: 9px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 6px;
+  margin-inline: -6px;
+  border-radius: 8px;
   background: transparent;
+  transition: background-color .12s ease;
+}
+@media (hover: hover) {
+  #mem-content .mem-fold > summary:hover {
+    background: var(--auto-ghost-hover);
+  }
+}
+#mem-content .mem-fold > summary:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 14%, transparent);
 }
 #mem-content .mem-fold > summary::before {
   content: "";
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
+  margin-top: 5px;
   flex: none;
   background-color: var(--fg-3);
-  opacity: .72;
+  opacity: .68;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E") center / contain no-repeat;
   transform: rotate(0deg);
@@ -18735,16 +18766,72 @@ dialog::backdrop {
   opacity: 1;
   background-color: var(--fg);
 }
+#mem-content .mem-fold > summary .mem-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#mem-content .mem-fold[open] > summary .mem-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#mem-content .mem-fold > summary .mem-name {
+  flex: 0 1 auto;
+  max-width: 34%;
+  min-width: 0;
+  padding-top: 1px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#mem-content .mem-fold > summary .mem-meta-r {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 1px;
+  line-height: 1.45;
+}
+#mem-content .mem-fold > summary .mem-size {
+  color: var(--fg-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  min-width: 44px;
+  text-align: right;
+}
+#mem-content .mem-fold.is-label-only > summary .mem-sub {
+  display: none;
+}
+#mem-content .mem-fold.is-label-only > summary .mem-name {
+  flex: 1 1 auto;
+  max-width: none;
+  padding-top: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
 #mem-content .mem-fold > .mem-body {
   border-top: 0;
-  padding: 4px 0 10px 18px;
+  padding: 2px 0 10px 20px;
   font-size: 13.5px;
   line-height: 1.66;
 }
+#mem-content .mem-fold > .mem-body > :first-child { margin-top: 0; }
+#mem-content .mem-fold > .mem-body > :last-child { margin-bottom: 0; }
 #mem-content .mem-tools {
-  padding: 2px 0 14px 18px;
+  padding: 2px 0 12px 20px;
 }
-#mem-content .mem-tools .btn.small {
+#v-auto #mem-content .mem-tools .btn.small {
   height: 26px;
   padding: 0 8px;
   margin-right: -8px;
@@ -18756,13 +18843,13 @@ dialog::backdrop {
   font-weight: 400;
   transition: background-color .14s ease, color .14s ease;
 }
-#mem-content .mem-tools .btn.small:hover {
+#v-auto #mem-content .mem-tools .btn.small:hover {
   border: 0;
   background: var(--auto-ghost-hover);
   color: var(--fg);
 }
 #mem-content .mem-edit {
-  padding: 6px 0 16px 18px;
+  padding: 6px 0 16px 20px;
 }
 #mem-content .mem-edit textarea {
   min-height: 220px;
@@ -18775,20 +18862,22 @@ dialog::backdrop {
   border: 0;
   border-radius: 5px;
 }
+#v-auto .mem-ins-group { gap: 4px; }
 #v-auto .mem-ins-group + .mem-ins-group {
-  border-top: 1px solid var(--auto-line);
+  padding-top: 12px;
+  border-top: 1px solid var(--auto-line-soft);
 }
-#v-auto .mem-ins-list { gap: 0; }
+#v-auto .mem-ins-list { gap: 1px; }
 #v-auto .mem-ins-item {
-  padding: 10px 0;
+  padding: 5px 6px;
+  margin-inline: -6px;
   border: 0;
-  border-bottom: 1px solid var(--auto-line-soft);
-  border-radius: 0;
+  border-bottom: 0;
+  border-radius: 7px;
   background: transparent;
 }
-#v-auto .mem-ins-item:last-child { border-bottom: 0; }
 #v-auto .mem-ins-item:hover {
-  background: transparent;
+  background: var(--auto-ghost-hover);
 }
 #v-auto .mem-ins-tag {
   background: var(--auto-tonal);
@@ -18886,21 +18975,27 @@ dialog::backdrop {
   margin-bottom: 10px;
   color: var(--fg);
 }
+#v-auto .mem-done-buckets {
+  gap: 6px;
+}
 #v-auto .mem-done-bucket {
-  border: 1px solid var(--auto-line);
-  border-radius: 10px;
-  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
 #v-auto .mem-done-bucket > summary {
-  background: var(--bg);
+  padding: 8px 0;
+  background: transparent;
+  color: var(--fg-2);
 }
 #v-auto .mem-done-bucket > summary:hover {
-  background: var(--bg);
+  background: transparent;
   color: var(--fg);
 }
 #v-auto .mem-done-blist {
   border-top: 1px solid var(--auto-line-soft);
-  padding: 0 14px;
+  padding: 0 0 4px 16px;
 }
 #v-auto .mem-empty {
   border: 1px solid var(--auto-line);
@@ -19581,10 +19676,97 @@ dialog::backdrop {
   #auto-body.is-integrations {
     padding: 14px var(--auto-gutter) 48px;
   }
+  #v-auto .mem-dream-sum { padding: 0; }
+  #v-auto .mem-dream-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 8px;
+    align-items: baseline;
+    width: 100%;
+    margin-inline: 0;
+    padding: 7px 0;
+    border-radius: 0;
+  }
+  #v-auto .mem-dream-sum-title {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #v-auto .mem-dream-chev { grid-column: 2; grid-row: 1; justify-self: end; }
+  #v-auto .mem-dream-one { grid-column: 1 / -1; grid-row: 2; }
+  #mem-content .mem-fold > summary {
+    display: grid;
+    grid-template-columns: 12px minmax(0, 1fr) auto;
+    column-gap: 8px;
+    row-gap: 3px;
+    align-items: start;
+    padding: 11px 0;
+    margin-inline: 0;
+    border-radius: 0;
+  }
+  #mem-content .mem-fold > summary::before {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 5px;
+  }
+  #mem-content .mem-fold > summary .mem-sub {
+    grid-column: 2;
+    grid-row: 1;
+    white-space: normal;
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1.45;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  #mem-content .mem-fold[open] > summary .mem-sub {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+  }
+  #mem-content .mem-fold > summary .mem-meta-r {
+    grid-column: 3;
+    grid-row: 1;
+    padding-top: 1.5px;
+    justify-self: end;
+  }
+  #mem-content .mem-fold > summary .mem-size {
+    min-width: 0;
+    font-size: 11.5px;
+  }
+  #mem-content .mem-fold > summary .mem-name {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    max-width: none;
+    padding-top: 0;
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--fg-3);
+  }
+  #mem-content .mem-fold.is-label-only > summary .mem-name {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1.45;
+    color: var(--fg);
+  }
   #mem-content .mem-fold > .mem-body,
   #mem-content .mem-tools,
   #mem-content .mem-edit {
     padding-left: 0;
+  }
+  #v-auto .mem-ins-item {
+    margin-inline: 0;
+    padding: 6px 0;
+  }
+  #v-auto .mem-done-blist {
+    padding-left: 8px;
   }
   #v-auto .int-grid,
   #v-auto .int-grid.is-two {
