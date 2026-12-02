@@ -13850,7 +13850,7 @@
     } else {
       const items = [];
       if (olderShowRow) {
-        items.push({ key: "__earlier__", sig: "earlier|" + curLang(), render: () => `<div class="earlier-row">${esc(tx("common.loading", "加载中…"))}</div>` });
+        items.push({ key: "__earlier__", sig: "earlier|" + curLang(), render: () => earlierRowHTML("loading") });
       }
       if (onbActiveNow) {
         items.push({
@@ -29820,7 +29820,7 @@
     stopTlLiveTicker(th);
     th.innerHTML = "";
     clearDetailLive();
-    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
+    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
@@ -29933,33 +29933,264 @@
   // A thread's messages: the older ones loaded on request, then the live view.
   const threadMsgs = (el) => (el._older || []).concat(el._msgs || []);
   const earlierCursor = (el) => (el._older ? el._olderEarlier : el._liveEarlier) || 0;
+  function earlierRowHTML(state = "loading") {
+    const cls = state === "idle" ? " is-idle" : state === "leaving" ? " is-leaving" : " is-loading";
+    const aria = state === "loading" ? ' aria-busy="true"' : ' aria-hidden="true"';
+    return `<div class="earlier-row${cls}" role="status" aria-live="polite"${aria}><span class="earlier-dot" aria-hidden="true"><span class="earlier-dot-core"></span></span><span class="earlier-label">${esc(tx("common.loading", "加载中…"))}</span></div>`;
+  }
+  function findEarlierRow(el) {
+    const first = el?.firstElementChild;
+    if (first && first.classList?.contains?.("earlier-row")) return first;
+    return el?.querySelector?.(":scope > .earlier-row") || null;
+  }
+  function getThreadTurnNodes(el) {
+    const kids = el?.children;
+    if (!kids || !kids.length) return [];
+    const out = [];
+    for (let i = 0; i < kids.length; i++) {
+      if (!kids[i].classList?.contains?.("earlier-row")) out.push(kids[i]);
+    }
+    return out;
+  }
+  function parseHtmlNodes(html) {
+    if (!html || typeof document?.createElement !== "function") return null;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    if (!tpl.content || !tpl.content.children) return null;
+    const list = Array.from(tpl.content.children);
+    return list.length ? list : null;
+  }
+  function desiredEarlierRowState(el) {
+    if (!el) return "none";
+    if (el._loadingEarlier) return "loading";
+    if (el._earlierLeaving) return "leaving";
+    if (el._earlierURL && earlierCursor(el) > 0) return "idle";
+    if (el._keepEmptyEarlierSlot) {
+      const s = scroller(el);
+      if (!s || s.scrollTop <= 80) return "leaving";
+      el._keepEmptyEarlierSlot = false;
+    }
+    return "none";
+  }
+  function applyEarlierRowState(row, state) {
+    if (!row) return;
+    row.classList?.toggle?.("is-loading", state === "loading");
+    row.classList?.toggle?.("is-idle", state === "idle");
+    row.classList?.toggle?.("is-leaving", state === "leaving");
+    if (state === "loading") {
+      row.setAttribute?.("aria-busy", "true");
+      row.removeAttribute?.("aria-hidden");
+    } else {
+      row.removeAttribute?.("aria-busy");
+      row.setAttribute?.("aria-hidden", "true");
+    }
+    const lbl = row.querySelector?.(".earlier-label");
+    const text = tx("common.loading", "加载中…");
+    if (lbl && lbl.textContent !== text) lbl.textContent = text;
+  }
+  function syncEarlierRow(el, state = desiredEarlierRowState(el)) {
+    if (!el) return null;
+    const existing = findEarlierRow(el);
+    if (state === "none") {
+      if (existing) existing.remove?.();
+      return null;
+    }
+    if (existing) {
+      if (existing !== el.firstElementChild && typeof el.insertBefore === "function") {
+        el.insertBefore(existing, el.firstElementChild);
+      }
+      applyEarlierRowState(existing, state);
+      return existing;
+    }
+    const nodes = parseHtmlNodes(earlierRowHTML(state));
+    if (nodes && nodes[0] && typeof el.insertBefore === "function") {
+      el.insertBefore(nodes[0], el.firstElementChild || null);
+      return nodes[0];
+    }
+    if (typeof el.insertAdjacentHTML === "function") {
+      el.insertAdjacentHTML("afterbegin", earlierRowHTML(state));
+      return findEarlierRow(el);
+    }
+    return null;
+  }
+  function capturePrependAnchors(el, scEl) {
+    const out = [];
+    if (!el || !scEl) return out;
+    const turnNodes = getThreadTurnNodes(el);
+    if (!turnNodes.length) return out;
+    const hasRect = typeof scEl.getBoundingClientRect === "function";
+    const scTop = hasRect ? scEl.getBoundingClientRect().top : 0;
+    for (let i = 0; i < turnNodes.length; i++) {
+      const node = turnNodes[i];
+      if (typeof node.getBoundingClientRect !== "function") continue;
+      const r = node.getBoundingClientRect();
+      if (out.length === 0 && r.bottom <= scTop + 0.5 && i < turnNodes.length - 1) continue;
+      out.push({ node, top: r.top });
+      if (out.length >= 4) break;
+    }
+    if (!out.length && typeof turnNodes[0].getBoundingClientRect === "function") {
+      out.push({ node: turnNodes[0], top: turnNodes[0].getBoundingClientRect().top });
+    }
+    return out;
+  }
   function resetEarlier(el, url) {
+    if (!el) return;
+    el._earlierGen = (el._earlierGen || 0) + 1;
     el._older = null; el._olderEarlier = 0; el._liveEarlier = 0; el._earlierURL = url;
+    el._loadingEarlier = false; el._earlierFailed = false; el._earlierLeaving = false;
+    el._keepEmptyEarlierSlot = false; el._animateEarlierPrepend = false; el._deferEarlierRowSync = false;
+    clearTimeout(el._earlierLeaveTimer); el._earlierLeaveTimer = 0;
     el._loadMore = url && (() => { el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); });
   }
 
   // Scrolled to the top of a conversation: fetch the page before the oldest
-  // message shown, keeping the reader's place.
+  // message shown, keeping the reader's place with 0px anchor drift.
   async function loadEarlier(el) {
-    if (el._loadingEarlier || !el._earlierURL) return;
+    if (!el || el._loadingEarlier || !el._earlierURL) return;
     const cursor = earlierCursor(el);
     if (!cursor) return;
+    const gen = el._earlierGen || 0;
     el._loadingEarlier = true;
-    el._redraw?.();
+    el._earlierLeaving = false;
+    el._keepEmptyEarlierSlot = false;
+    clearTimeout(el._earlierLeaveTimer);
+    el._earlierLeaveTimer = 0;
+
+    // Activate the top breathing indicator in place without rebuilding existing turns.
+    const scStart = scroller(el);
+    const hadRowBefore = !!findEarlierRow(el);
+    const startSH = scStart ? scStart.scrollHeight : 0;
+    const startST = scStart ? scStart.scrollTop : 0;
+    const startOA = scStart?.style ? scStart.style.overflowAnchor : "";
+    if (!hadRowBefore && scStart?.style) scStart.style.overflowAnchor = "none";
+    const rowNode = syncEarlierRow(el, "loading");
+    if (!hadRowBefore && scStart) {
+      const dh = scStart.scrollHeight - startSH;
+      if (dh > 0.5 && startST > 0) {
+        markProgrammaticScroll(80);
+        scStart.scrollTop = startST + dh;
+      }
+      if (scStart.style) scStart.style.overflowAnchor = startOA;
+    }
+    if (!rowNode && !el.childElementCount) {
+      el._redraw?.();
+    }
+
+    let addedCount = 0;
     try {
       const r = await api(el._earlierURL(cursor));
+      if ((el._earlierGen || 0) !== gen) return;
       if (el._earlierURL && earlierCursor(el) === cursor) {
-        el._older = (r.messages || []).concat(el._older || []);
-        el._olderEarlier = r.earlier || 0;
+        const incoming = Array.isArray(r?.messages) ? r.messages : [];
+        addedCount = incoming.length;
+        if (addedCount) {
+          el._older = incoming.concat(el._older || []);
+        } else if (!el._older) {
+          el._older = [];
+        }
+        el._olderEarlier = r?.earlier || 0;
       }
     } catch (err) {
+      if ((el._earlierGen || 0) !== gen) return;
       el._earlierFailed = true; // scrolling up tries again; nothing loops on its own
       toast(err.message, "attn");
     }
+    if ((el._earlierGen || 0) !== gen) return;
     el._loadingEarlier = false;
-    const s = scroller(el), fromBottom = s.scrollHeight - s.scrollTop;
-    el._redraw?.();
-    s.scrollTop = s.scrollHeight - fromBottom;
+
+    const s = scroller(el);
+    if (addedCount === 0) {
+      // Smoothly fade the top indicator out in place without collapsing top height
+      // so the reader's view never snaps upward at the start of history or on error.
+      el._earlierLeaving = true;
+      const hasMoreAfter = !!(el._earlierURL && earlierCursor(el) > 0);
+      if (!hasMoreAfter) el._keepEmptyEarlierSlot = true;
+      syncEarlierRow(el, "leaving");
+      el._earlierLeaveTimer = setTimeout(() => {
+        el._earlierLeaveTimer = 0;
+        if ((el._earlierGen || 0) !== gen || el._loadingEarlier) return;
+        el._earlierLeaving = false;
+        if (hasMoreAfter) {
+          syncEarlierRow(el, "idle");
+        } else if (s && s.scrollTop > 80) {
+          el._keepEmptyEarlierSlot = false;
+          syncEarlierRow(el, "none");
+        }
+      }, 220);
+      return;
+    }
+
+    if (s?._stickRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(s._stickRAF);
+      s._stickRAF = 0;
+    }
+    el._restore = null;
+    const prevST = s ? s.scrollTop : 0;
+    const prevSH = s ? s.scrollHeight : 0;
+    const fromBottom = prevSH - prevST;
+    const anchors = capturePrependAnchors(el, s);
+    const prevOA = s?.style ? s.style.overflowAnchor : "";
+    if (s?.style) s.style.overflowAnchor = "none";
+
+    el._animateEarlierPrepend = true;
+    el._skipAutoStick = true;
+    el._deferEarlierRowSync = true;
+    try {
+      el._redraw?.();
+    } finally {
+      el._animateEarlierPrepend = false;
+      el._skipAutoStick = false;
+      el._deferEarlierRowSync = false;
+    }
+
+    const nextRowState = desiredEarlierRowState(el);
+    if (nextRowState === "none") {
+      const existingRow = findEarlierRow(el);
+      if (existingRow) {
+        const liveAnchorPre = anchors.find((a) => a.node && a.node.isConnected);
+        let addedH = s ? (s.scrollHeight - prevSH) : 0;
+        if (liveAnchorPre && typeof liveAnchorPre.node.getBoundingClientRect === "function") {
+          const d = liveAnchorPre.node.getBoundingClientRect().top - liveAnchorPre.top;
+          if (Math.abs(d) > 0.5) addedH = d;
+        }
+        const rowFootprint = (existingRow.offsetHeight || 28) + 6;
+        if (prevST + addedH < rowFootprint) {
+          el._earlierLeaving = true;
+          el._keepEmptyEarlierSlot = true;
+          syncEarlierRow(el, "leaving");
+          el._earlierLeaveTimer = setTimeout(() => {
+            el._earlierLeaveTimer = 0;
+            if ((el._earlierGen || 0) !== gen || el._loadingEarlier) return;
+            el._earlierLeaving = false;
+          }, 220);
+        } else {
+          syncEarlierRow(el, "none");
+        }
+      }
+    } else {
+      syncEarlierRow(el, nextRowState);
+    }
+
+    if (s) {
+      markProgrammaticScroll(120);
+      const liveAnchor = anchors.find((a) => a.node && a.node.isConnected);
+      let compensated = false;
+      if (liveAnchor && typeof liveAnchor.node.getBoundingClientRect === "function") {
+        const nextTop = liveAnchor.node.getBoundingClientRect().top;
+        const delta = nextTop - liveAnchor.top;
+        if (Math.abs(delta) > 0.5) {
+          s.scrollTop = Math.max(0, prevST + delta);
+          compensated = true;
+        }
+      }
+      if (!compensated) {
+        const nextSH = s.scrollHeight;
+        if (Math.abs(nextSH - prevSH) > 0.5) {
+          s.scrollTop = Math.max(0, nextSH - fromBottom);
+        }
+      }
+      if (s.style) s.style.overflowAnchor = prevOA;
+    }
   }
   // Any conversation scrolled to its top brings in the page before: each
   // thread says how (_loadMore), this one listener notices.
@@ -29981,7 +30212,7 @@
   const threadCache = new Map();
   const SKELETON = `<div class="thread-skel" aria-label="Loading">${["user", "a", "a short", "tools", "user short", "a", "a short"].map((c) => `<div class="sk ${c}"></div>`).join("")}</div>`;
   function primeThread(el, key) {
-    el._sig = ""; el._blocks = null; el._fresh = true;
+    el._sig = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._fresh = true;
     const got = key && threadCache.get(key);
     if (got) { drawThread(got, el); el._fresh = true; } else el.innerHTML = SKELETON;
   }
@@ -30616,6 +30847,7 @@
     const turns = [];
     const seenTurnIds = new Map();
     const isLiveWorking = !!(opts?.isLiveWorking ?? opts?.isWorking);
+    const hasEarlier = !!opts?.hasEarlier;
     let cur = null;
     let seenUser = false;
 
@@ -30651,7 +30883,7 @@
         continue;
       }
       if (m.kind === "user") {
-        const isFirstUser = !seenUser;
+        const isFirstUser = !seenUser && !hasEarlier;
         seenUser = true;
         startTurn(m, i, isFirstUser);
         continue;
@@ -30833,6 +31065,30 @@
     };
     node.addEventListener?.("animationend", done, { once: true });
     node._enterTimer = setTimeout(done, 260);
+  }
+  function markNodeEarlierEntering(node) {
+    if (!node?.classList) return;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) return;
+    node.classList.add("is-earlier-entering");
+    clearTimeout(node._earlierEnterTimer);
+    if (node._earlierEnterOnEnd) {
+      node.removeEventListener?.("animationend", node._earlierEnterOnEnd);
+      node._earlierEnterOnEnd = null;
+    }
+    const done = (ev) => {
+      if (ev && ev.target !== node) return;
+      clearTimeout(node._earlierEnterTimer);
+      node._earlierEnterTimer = 0;
+      if (node._earlierEnterOnEnd) {
+        node.removeEventListener?.("animationend", node._earlierEnterOnEnd);
+        node._earlierEnterOnEnd = null;
+      }
+      node.classList?.remove?.("is-earlier-entering");
+    };
+    node._earlierEnterOnEnd = done;
+    node.addEventListener?.("animationend", done);
+    node._earlierEnterTimer = setTimeout(done, 240);
   }
   function patchTlRailInPlace(curInner, nextInner) {
     if (!curInner || !nextInner) return false;
@@ -31092,7 +31348,7 @@
       }
       clearStartupFallback(el);
       el.innerHTML = `<div class="thread-empty">${empty}</div>`;
-      el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._lazyRuns = null; el._startupTermMounted = false; el._hasRunningStep = false;
+      el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._lazyRuns = null; el._startupTermMounted = false; el._hasRunningStep = false;
       if (el.id === "wd-thread") {
         el._awaitingLoad = false;
         el.classList?.remove?.("is-switching-load");
@@ -31133,7 +31389,7 @@
       if (activeWorkerKey) syncWdSummaryBar();
     }
     const liveCtx = resolveThreadLiveContext(el);
-    const groups = groupThreadMsgs(msgs, liveCtx);
+    const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier: earlierCursor(el) > 0 });
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
     // Apply userPinned promotion when an active turn completes (active -> done).
@@ -31144,13 +31400,14 @@
 
     const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, hasRunningStep: false, hasTimedRunningStep: false };
     const wantTailGroups = typeof drawOpts?.tailGroups === "number" && drawOpts.tailGroups > 0 ? drawOpts.tailGroups : 0;
-    const useTailWindow = !!(wantTailGroups && !wasBackfilling && !el._sig && groups.length > wantTailGroups && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
-    const useProgressive = useTailWindow || !!(drawOpts?.progressive && !wasChunking && groups.length > 60 && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
+    const useTailWindow = !!(wantTailGroups && !wasBackfilling && !el._sig && !el._animateEarlierPrepend && groups.length > wantTailGroups && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
+    const useProgressive = useTailWindow || !!(drawOpts?.progressive && !wasChunking && !el._animateEarlierPrepend && groups.length > 60 && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
     if (useProgressive) {
       el._chunking = true;
       const blocks = new Array(groups.length);
       const turnIds = groups.map((g) => g.id);
       const turnDataSigs = new Array(groups.length);
+      const turnContentKeys = groups.map((g) => tlTurnContentKey(g));
       const tailCount = Math.min(groups.length, useTailWindow ? wantTailGroups : 12);
       const tailStart = Math.max(0, groups.length - tailCount);
       for (let gi = tailStart; gi < groups.length; gi++) {
@@ -31170,18 +31427,31 @@
         el._backfilling = false;
         el._startBackfill = null;
         el._fillViewportTail = null;
-        if (el._loadingEarlier) {
-          const rowHtml = `<div class="earlier-row">${esc(tx("common.loading", "加载中…"))}</div>`;
-          blocks.unshift(rowHtml);
-          turnIds.unshift("__earlier__");
-          turnDataSigs.unshift("__earlier__");
-          el.insertAdjacentHTML("afterbegin", rowHtml);
-        }
         el._sig = blocks.join("");
+        el._dataSigAll = turnDataSigs.join("\u001f");
         el._blocks = blocks;
         el._turnIds = turnIds;
         el._turnDataSigs = turnDataSigs;
+        el._turnContentKeys = turnContentKeys;
         el._last = el.lastElementChild;
+        const nextEarlierState = desiredEarlierRowState(el);
+        if (nextEarlierState !== "none") {
+          const scEl = scroller(el);
+          const hadRow = !!findEarlierRow(el);
+          const prevSH = scEl ? scEl.scrollHeight : 0;
+          const prevST = scEl ? scEl.scrollTop : 0;
+          const prevOA = scEl?.style ? scEl.style.overflowAnchor : "";
+          if (!hadRow && scEl?.style) scEl.style.overflowAnchor = "none";
+          syncEarlierRow(el, nextEarlierState);
+          if (!hadRow && scEl) {
+            const dh = scEl.scrollHeight - prevSH;
+            if (dh > 0.5 && (prevST > 0 || nextEarlierState === "idle")) {
+              markProgrammaticScroll(80);
+              scEl.scrollTop = prevST + dh;
+            }
+            if (scEl.style) scEl.style.overflowAnchor = prevOA;
+          }
+        }
         if (drawOpts?.cacheKey) el._renderedCacheKey = drawOpts.cacheKey;
         if (drawOpts?.rawSig) el._rawMsgsSig = drawOpts.rawSig;
         syncExpandedPrompts(el);
@@ -31245,9 +31515,23 @@
         const atBottom = !scEl || (scEl.scrollHeight - scEl.scrollTop - scEl.clientHeight <= 80);
         const prevSH = scEl ? scEl.scrollHeight : 0;
         const prevST = scEl ? scEl.scrollTop : 0;
+        const nearTop = !atBottom && scEl && prevST <= Math.max(160, (scEl.clientHeight || 0) * 0.5);
         const prevOA = scEl?.style ? scEl.style.overflowAnchor : "";
         if (scEl?.style) scEl.style.overflowAnchor = "none";
-        el.insertAdjacentHTML("afterbegin", chunkHtml);
+        let prependedNodes = null;
+        if (nearTop) {
+          prependedNodes = parseHtmlNodes(chunkHtml);
+          if (prependedNodes && typeof el.insertBefore === "function") {
+            const firstRow = findEarlierRow(el);
+            const ref = firstRow ? firstRow.nextElementSibling : el.firstElementChild;
+            for (const n of prependedNodes) el.insertBefore(n, ref || null);
+          } else {
+            prependedNodes = null;
+            el.insertAdjacentHTML("afterbegin", chunkHtml);
+          }
+        } else {
+          el.insertAdjacentHTML("afterbegin", chunkHtml);
+        }
         if (scEl) {
           markProgrammaticScroll(80);
           if (atBottom) {
@@ -31257,6 +31541,9 @@
             if (Math.abs(dh) > 0.5) scEl.scrollTop = prevST + dh;
           }
           if (scEl.style) scEl.style.overflowAnchor = prevOA;
+        }
+        if (prependedNodes) {
+          for (const n of prependedNodes) markNodeEarlierEntering(n);
         }
         curStart = nextStart;
         if (curStart > 0) {
@@ -31284,58 +31571,60 @@
     const blocks = groups.map((g) => renderTurnBlock(g, msgs, el, renderOpts));
     const turnIds = groups.map((g) => g.id);
     const turnDataSigs = groups.map((g) => tlTurnDataSig(g));
-    if (el._loadingEarlier) {
-      blocks.unshift(`<div class="earlier-row">${esc(tx("common.loading", "加载中…"))}</div>`);
-      turnIds.unshift("__earlier__");
-      turnDataSigs.unshift("__earlier__");
-    }
+    const turnContentKeys = groups.map((g) => tlTurnContentKey(g));
     const sig = blocks.join("");
     const dataSigAll = turnDataSigs.join("\u001f");
     el._hasRunningStep = renderOpts.hasRunningStep;
     if (renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
     else stopTlLiveTicker(el);
-    if (sig === el._sig || (el._dataSigAll && dataSigAll === el._dataSigAll && el._turnIds?.length === turnIds.length)) {
+    if ((sig === el._sig || (el._dataSigAll && dataSigAll === el._dataSigAll && el._turnIds?.length === turnIds.length))
+        && !el._animateEarlierPrepend) {
       el._sig = sig;
       el._blocks = blocks;
+      el._turnContentKeys = turnContentKeys;
+      if (!el._deferEarlierRowSync) syncEarlierRow(el, desiredEarlierRowState(el));
       return;
     }
     const old = el._blocks;
     const oldIds = el._turnIds;
     const oldDataSigs = el._turnDataSigs;
+    const oldKeys = el._turnContentKeys;
     el._sig = sig;
     el._dataSigAll = dataSigAll;
     if (drawOpts?.rawSig) { el._rawMsgsSig = drawOpts.rawSig; el._tailRawSig = drawOpts.rawSig; }
     if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
-    const canPatchInPlace = !!(
+    const turnNodes = getThreadTurnNodes(el);
+    const domMatchesOld = !!(
       old && oldIds && oldDataSigs &&
-      el.children.length === old.length &&
-      el.lastElementChild === el._last &&
+      turnNodes.length === old.length &&
+      (old.length === 0 || turnNodes[old.length - 1] === el._last)
+    );
+    const canPatchInPlace = !!(
+      domMatchesOld &&
       turnIds.length >= oldIds.length &&
       oldIds.every((id, idx) => turnIds[idx] === id)
     );
     let didIncrementalAppend = false;
+    let didPrependPatch = false;
     if (canPatchInPlace && typeof document.createElement === "function") {
       // Patch only turns whose underlying message/status data actually changed,
       // reconciling inside each turn by segment/capsule/step key so existing nodes
       // never flash or replay motion, and live->done CoT collapse glides smoothly (#t21066).
       for (let j = 0; j < old.length; j++) {
         if (oldDataSigs[j] === turnDataSigs[j]) continue;
-        const tpl = document.createElement("template");
-        tpl.innerHTML = blocks[j];
-        const nextNode = tpl.content?.firstElementChild;
-        if (nextNode && el.children[j]) {
+        const nextNodes = parseHtmlNodes(blocks[j]);
+        const nextNode = nextNodes?.[0];
+        if (nextNode && turnNodes[j]) {
           didIncrementalAppend = true;
-          if (!patchTurnInPlace(el.children[j], nextNode, true)) {
-            el.children[j].replaceWith(nextNode);
+          if (!patchTurnInPlace(turnNodes[j], nextNode, true)) {
+            turnNodes[j].replaceWith(nextNode);
           }
         }
       }
       if (blocks.length > old.length) {
         didIncrementalAppend = true;
-        const tpl = document.createElement("template");
-        tpl.innerHTML = blocks.slice(old.length).join("");
-        const appended = tpl.content ? Array.from(tpl.content.children || []) : [];
-        if (appended.length && typeof el.appendChild === "function") {
+        const appended = parseHtmlNodes(blocks.slice(old.length).join(""));
+        if (appended && appended.length && typeof el.appendChild === "function") {
           for (const node of appended) {
             el.appendChild(node);
             markNodeEntering(node);
@@ -31344,26 +31633,102 @@
           el.insertAdjacentHTML("beforeend", blocks.slice(old.length).join(""));
         }
       }
-    } else if (old && el.children.length === old.length && el.lastElementChild === el._last) {
-      let k = 0;
-      while (k < old.length && k < blocks.length && old[k] === blocks[k]) k++;
-      while (el.children.length > k) el.lastElementChild.remove();
-      el.insertAdjacentHTML("beforeend", blocks.slice(k).join(""));
-    } else {
-      el.innerHTML = sig;
+      if (!el._deferEarlierRowSync) syncEarlierRow(el, desiredEarlierRowState(el));
+    } else if (domMatchesOld && oldKeys && old.length > 0 && blocks.length >= old.length && typeof el.insertBefore === "function") {
+      // Suffix-preserving prepend reconciliation: keep existing turn DOM nodes alive
+      // (zero replay on existing turns, exact anchor stability) and softly animate only
+      // the newly prepended historical turns.
+      let suffixMatched = 0;
+      let oi = oldKeys.length - 1;
+      let ni = turnContentKeys.length - 1;
+      while (oi >= 0 && ni >= 0 && oldKeys[oi] === turnContentKeys[ni]) {
+        suffixMatched++;
+        oi--;
+        ni--;
+      }
+      let tailPatched = false;
+      if (suffixMatched === 0 && el._animateEarlierPrepend && oldKeys.length >= 2 && turnContentKeys.length > oldKeys.length) {
+        oi = oldKeys.length - 2;
+        ni = turnContentKeys.length - 2;
+        while (oi >= 0 && ni >= 0 && oldKeys[oi] === turnContentKeys[ni]) {
+          suffixMatched++;
+          oi--;
+          ni--;
+        }
+        if (suffixMatched > 0) tailPatched = true;
+      }
+      const oldPrefixLen = oldKeys.length - suffixMatched - (tailPatched ? 1 : 0);
+      const newPrefixLen = turnContentKeys.length - suffixMatched - (tailPatched ? 1 : 0);
+      if (suffixMatched > 0 && newPrefixLen > oldPrefixLen && oldPrefixLen <= 1) {
+        const newPrefixNodes = parseHtmlNodes(blocks.slice(0, newPrefixLen).join(""));
+        if (newPrefixNodes && newPrefixNodes.length) {
+          didPrependPatch = true;
+          const refNode = turnNodes[oldPrefixLen] || null;
+          if (oldPrefixLen === 1 && turnNodes[0]) {
+            turnNodes[0].remove?.();
+          }
+          for (const node of newPrefixNodes) {
+            el.insertBefore(node, refNode);
+          }
+          for (let s = 0; s < suffixMatched; s++) {
+            const oldIdx = oldPrefixLen + s;
+            const newIdx = newPrefixLen + s;
+            const curNode = turnNodes[oldIdx];
+            if (!curNode || old[oldIdx] === blocks[newIdx]) continue;
+            const nextNode = parseHtmlNodes(blocks[newIdx])?.[0];
+            if (nextNode) {
+              if (curNode.dataset && nextNode.dataset) curNode.dataset.turnId = nextNode.dataset.turnId || "";
+              if (!patchTurnInPlace(curNode, nextNode, false)) {
+                curNode.replaceWith(nextNode);
+              }
+            }
+          }
+          if (tailPatched) {
+            const lastCur = turnNodes[oldKeys.length - 1];
+            const lastNext = parseHtmlNodes(blocks[blocks.length - 1])?.[0];
+            if (lastCur && lastNext) {
+              if (lastCur.dataset && lastNext.dataset) lastCur.dataset.turnId = lastNext.dataset.turnId || "";
+              if (!patchTurnInPlace(lastCur, lastNext, false)) lastCur.replaceWith(lastNext);
+            }
+          }
+          if (!el._deferEarlierRowSync) syncEarlierRow(el, desiredEarlierRowState(el));
+          if (el._animateEarlierPrepend) {
+            for (const node of newPrefixNodes) markNodeEarlierEntering(node);
+          }
+        }
+      }
+    }
+    if (!canPatchInPlace && !didPrependPatch) {
+      if (old && turnNodes.length === old.length && (old.length === 0 || turnNodes[old.length - 1] === el._last)) {
+        let k = 0;
+        while (k < old.length && k < blocks.length && old[k] === blocks[k]) k++;
+        for (let i = turnNodes.length - 1; i >= k; i--) turnNodes[i].remove?.();
+        el.insertAdjacentHTML("beforeend", blocks.slice(k).join(""));
+        if (!el._deferEarlierRowSync) syncEarlierRow(el, desiredEarlierRowState(el));
+      } else {
+        const curRow = findEarlierRow(el);
+        const earlierState = el._deferEarlierRowSync
+          ? (curRow ? (curRow.classList?.contains?.("is-loading") ? "loading" : curRow.classList?.contains?.("is-leaving") ? "leaving" : "idle") : desiredEarlierRowState(el))
+          : desiredEarlierRowState(el);
+        const earlierHtml = earlierState !== "none" ? earlierRowHTML(earlierState) : "";
+        el.innerHTML = earlierHtml + sig;
+      }
     }
     el._blocks = blocks;
     el._turnIds = turnIds;
     el._turnDataSigs = turnDataSigs;
+    el._turnContentKeys = turnContentKeys;
     el._last = el.lastElementChild;
     if (skipSyncScroll) return;
     syncExpandedPrompts(el);
     hydrateRichContent(el);
-    if (rest && !rest.atBottom) {
-      restoreSimpleScroll(scroller(el), rest);
-      if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
-    } else {
-      stick(el, was, { smooth: didIncrementalAppend && !shouldReveal });
+    if (!el._skipAutoStick) {
+      if (rest && !rest.atBottom) {
+        restoreSimpleScroll(scroller(el), rest);
+        if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
+      } else {
+        stick(el, was, { smooth: didIncrementalAppend && !shouldReveal });
+      }
     }
     if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
     // Too short to scroll, with more before it: there is no top to scroll
@@ -31436,6 +31801,19 @@
       }
     }
     st.activeTurnIds = nextActive;
+  }
+  function tlTurnContentKey(turn) {
+    if (!turn) return "";
+    const u = turn.user?.msg;
+    const uKey = u ? `u:${u.turn_id || ""}:${(u.text || "").length}:${String(u.text || "").slice(0, 64)}` : "";
+    const raw = turn.rawItems || [];
+    let rKey = "";
+    for (let i = 0; i < raw.length; i++) {
+      const m = raw[i]?.msg;
+      if (!m) continue;
+      rKey += `|${m.kind}:${m.turn_id || ""}:${m.step_id || ""}:${m.name || ""}:${(m.text || "").length}:${String(m.text || "").slice(0, 32)}:${(m.output || "").length}`;
+    }
+    return `${uKey}#${raw.length}#${tlHash32(rKey)}`;
   }
   function tlTurnDataSig(turn) {
     try {
@@ -42069,7 +42447,14 @@
     wdThreadEl._awaitingLoad = false;
     wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     stopTlLiveTicker(wdThreadEl);
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    clearTimeout(wdThreadEl._earlierLeaveTimer);
+    wdThreadEl._earlierLeaveTimer = 0;
+    wdThreadEl._loadingEarlier = false;
+    wdThreadEl._earlierLeaving = false;
+    wdThreadEl._keepEmptyEarlierSlot = false;
+    wdThreadEl._animateEarlierPrepend = false;
+    wdThreadEl._deferEarlierRowSync = false;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
