@@ -533,7 +533,7 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
 	if re == nil && strings.TrimSpace(reID) == "" && sm.URL == "" && normalizeThreadID(thread) == mainThread {
-		re = sp.autoExternalSourceQuoteLocked(now)
+		re = sp.autoExternalSourceQuoteLocked(now, tp)
 	}
 	originChain := sp.originEntryChainLocked(re, reID)
 	reFromFeishu := false
@@ -576,10 +576,8 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 			}
 		}
 		if backbindID == "" && strings.TrimSpace(reID) == "" {
-			if originID, _ := sp.captureActiveOriginLocked(thread); originID != "" {
-				if ref := sp.findEntryLocked(originID); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
-					backbindID = ref.ID
-				}
+			if originID := sp.captureDeliveredReplyOriginLocked(thread, tp); originID != "" {
+				backbindID = originID
 			}
 		}
 		if backbindID != "" {
@@ -877,8 +875,12 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 	if len(pol.Allow) > 0 && !contains(pol.Allow, from) {
 		action = "ignore"
 	}
+	topic := ""
+	if target == "" {
+		topic = sp.workerEventTopicLocked(source, from, ref)
+	}
 	t := &Trigger{
-		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Text: text,
+		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Topic: topic, Text: text,
 		At: time.Now(), Action: action, Status: "queued", Key: key, Ref: ref,
 	}
 	if action == "ignore" {
@@ -1894,6 +1896,9 @@ func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, word
 		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
 			fmt.Fprintf(&b, " · via %s", lbl)
 		}
+		if tp := cleanTopic(t.Topic); tp != "" {
+			fmt.Fprintf(&b, " · [topic: %s]", tp)
+		}
 		if t.Action == "candidate" {
 			b.WriteString(" · candidate (act only if a rule or memory says so; otherwise stay silent)")
 		}
@@ -1956,6 +1961,22 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sp.mu.Lock()
 	fresh := target == routerName && sp.routerFresh
 	words := sp.st.Settings.ReplyChars
+	promptList := list
+	if target == routerName {
+		promptList = make([]*Trigger, len(list))
+		for i, t := range list {
+			if t == nil {
+				continue
+			}
+			cp := *t
+			if cleanTopic(cp.Topic) == "" {
+				if tp := sp.workerEventTopicLocked(cp.Source, cp.From, cp.Ref); tp != "" {
+					cp.Topic = tp
+				}
+			}
+			promptList[i] = &cp
+		}
+	}
 	var targetWorker *Worker
 	var prevBase workerTurnBaseline
 	if target != routerName {
@@ -1983,7 +2004,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		preamble = sp.sessionStart()
 	}
 	bin := sp.binForTarget(target)
-	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, list)
+	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, promptList)
 
 	err := sp.s.herdr.Prompt(ctx, target, prompt)
 	var he *HerdrError
@@ -2746,6 +2767,7 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
+	sp.routerTurnTriggers = nil
 	sp.routerNudged = false
 	sp.routerRetries = 0
 	sp.routerWorkingSince = time.Time{}
@@ -3149,7 +3171,11 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		log.Printf("spawn: %s: %s", name, cwdFallbackNote)
 		sp.addEntryLocked("event", thread, name+"："+cwdFallbackNote, name, "info")
 	}
+	spDir := sp.dir
 	sp.mu.Unlock()
+	if topic != "" && spDir != "" {
+		sp.writeMessages()
+	}
 	sp.forgetWorkerTranscripts(name)
 	if retiredSession != "" && retiredMachine == "" && sp.s != nil {
 		sp.s.excludeSession(retiredKind, retiredSession)
@@ -4172,6 +4198,38 @@ func (sp *Super) resolveSpawnOriginLocked(thread, name, by, resume, explicitOrig
 	}
 }
 
+func (sp *Super) workerTopicLocked(name string) string {
+	if sp == nil || sp.st == nil || name == "" {
+		return ""
+	}
+	w := sp.st.Workers[name]
+	if w == nil {
+		return ""
+	}
+	if tp := cleanTopic(w.Topic); tp != "" {
+		return tp
+	}
+	if orig := sp.findEntryLocked(w.OriginEntry); orig != nil {
+		return cleanTopic(orig.Topic)
+	}
+	return ""
+}
+
+func (sp *Super) workerEventTopicLocked(source, from, ref string) string {
+	switch {
+	case source == "worker":
+		name := strings.TrimSpace(ref)
+		if name == "" {
+			name = strings.TrimSpace(from)
+		}
+		return sp.workerTopicLocked(name)
+	case source == "system" && from == "watchdog":
+		return sp.workerTopicLocked(strings.TrimSpace(ref))
+	default:
+		return ""
+	}
+}
+
 func (sp *Super) resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic string) string {
 	if tp := cleanTopic(explicitTopic); tp != "" {
 		return tp
@@ -4482,11 +4540,276 @@ func (sp *Super) originEntryChain(e *Entry) []string {
 	return sp.originEntryChainLocked(e.Re, "")
 }
 
+func (sp *Super) isLinkedToEntryLocked(entryID, targetID string) bool {
+	if entryID == "" || targetID == "" {
+		return false
+	}
+	if entryID == targetID {
+		return true
+	}
+	cur := entryID
+	for steps := 0; steps < 8 && cur != ""; steps++ {
+		ent := sp.findEntryLocked(cur)
+		if ent == nil || ent.Re == nil || ent.Re.Entry == "" {
+			return false
+		}
+		if ent.Re.Entry == targetID {
+			return true
+		}
+		cur = ent.Re.Entry
+	}
+	return false
+}
+
+func isExternalEntry(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	return cleanSourceURL(e.SourceURL) != "" || strings.TrimSpace(e.Channel) != "" || cleanSourceLabel(e.SourceLabel) != ""
+}
+
+// topicConflictsWithExternalEntryLocked reports whether an explicit reply
+// --topic conflicts with attaching or backbinding an external human message
+// target when --re was omitted:
+//   - Always conflicts when target (or a quoted ancestor of target) already
+//     carries a different topic.
+//   - Allows a brand-new topic title that does not exist on other entries or
+//     workers, or a topic already linked to target.
+//   - When tp already exists elsewhere (e.g. an ongoing Web UI / worker /
+//     other-group topic), conflicts unless an existing entry/origin in topic tp
+//     shares target's external source (same Feishu chat/thread or external
+//     source label/URL).
+func (sp *Super) topicConflictsWithExternalEntryLocked(tp string, target *Entry) bool {
+	tpKey := normalizeTopicKey(tp)
+	if tpKey == "" || target == nil {
+		return false
+	}
+	if targetKey := normalizeTopicKey(target.Topic); targetKey != "" {
+		return targetKey != tpKey
+	}
+	if target.Re != nil && target.Re.Entry != "" {
+		cur := target.Re.Entry
+		for steps := 0; steps < 8 && cur != ""; steps++ {
+			anc := sp.findEntryLocked(cur)
+			if anc == nil {
+				break
+			}
+			if ancKey := normalizeTopicKey(anc.Topic); ancKey != "" {
+				return ancKey != tpKey
+			}
+			if anc.Re == nil {
+				break
+			}
+			cur = anc.Re.Entry
+		}
+	}
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if e == nil || e.ID == target.ID {
+			continue
+		}
+		if normalizeTopicKey(e.Topic) == tpKey && sp.isLinkedToEntryLocked(e.ID, target.ID) {
+			return false
+		}
+	}
+
+	targetLabel := cleanSourceLabel(target.SourceLabel)
+	targetURL := cleanSourceURL(target.SourceURL)
+	targetChannel := strings.TrimSpace(target.Channel)
+	var targetFeishuRoute feishuRoute
+	hasTargetFeishuRoute := false
+	if targetChannel == feishuKind && sp.feishu != nil {
+		targetFeishuRoute, hasTargetFeishuRoute = sp.feishu.lookupFirstOrigin([]string{target.ID}, "")
+	}
+
+	sharesExternalSource := func(e *Entry) bool {
+		if e == nil {
+			return false
+		}
+		eLabel := cleanSourceLabel(e.SourceLabel)
+		eURL := cleanSourceURL(e.SourceURL)
+		if eLabel == "" && e.Re != nil {
+			eLabel = cleanSourceLabel(e.Re.SourceLabel)
+		}
+		if eURL == "" && e.Re != nil {
+			eURL = cleanSourceURL(e.Re.SourceURL)
+		}
+		eChannel := strings.TrimSpace(e.Channel)
+		if eChannel == "" && e.Re != nil && e.Re.Entry != "" {
+			if ref := sp.findEntryLocked(e.Re.Entry); ref != nil {
+				eChannel = strings.TrimSpace(ref.Channel)
+			}
+		}
+		if targetChannel != "" && eChannel != "" && targetChannel != eChannel {
+			return false
+		}
+		if hasTargetFeishuRoute && sp.feishu != nil {
+			var cands []string
+			if e.ID != "" {
+				cands = append(cands, e.ID)
+			}
+			if e.Re != nil && e.Re.Entry != "" {
+				cands = append(cands, e.Re.Entry)
+			}
+			if er, ok := sp.feishu.lookupFirstOrigin(cands, ""); ok {
+				if er.chatID != targetFeishuRoute.chatID {
+					return false
+				}
+				if targetFeishuRoute.threadID != "" && er.threadID != "" && er.threadID != targetFeishuRoute.threadID {
+					return false
+				}
+				return true
+			}
+		}
+		if targetLabel != "" && eLabel != "" {
+			if targetChannel != "" && eChannel == "" && eURL == "" {
+				return false
+			}
+			return strings.EqualFold(targetLabel, eLabel)
+		}
+		if targetURL != "" && eURL != "" {
+			return targetURL == eURL
+		}
+		return false
+	}
+
+	existsElsewhere := false
+	matchedSource := false
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if e == nil || e.ID == target.ID || sp.isLinkedToEntryLocked(e.ID, target.ID) {
+			continue
+		}
+		if normalizeTopicKey(e.Topic) != tpKey {
+			continue
+		}
+		existsElsewhere = true
+		if sharesExternalSource(e) {
+			matchedSource = true
+			break
+		}
+	}
+	if !matchedSource {
+		for _, w := range sp.st.Workers {
+			if w == nil {
+				continue
+			}
+			if w.OriginEntry != "" && sp.isLinkedToEntryLocked(w.OriginEntry, target.ID) {
+				continue
+			}
+			if normalizeTopicKey(w.Topic) != tpKey {
+				continue
+			}
+			existsElsewhere = true
+			if w.OriginEntry != "" {
+				if orig := sp.findEntryLocked(w.OriginEntry); orig != nil && sharesExternalSource(orig) {
+					matchedSource = true
+					break
+				}
+			}
+		}
+	}
+	if !existsElsewhere && sp.db != nil && len(sp.st.Entries) >= 600 {
+		for _, activeTp := range sp.recentActiveTopicsLocked(time.Now()) {
+			if normalizeTopicKey(activeTp) == tpKey {
+				existsElsewhere = true
+				break
+			}
+		}
+	}
+	return existsElsewhere && !matchedSource
+}
+
+// captureDeliveredReplyOriginLocked resolves the unambiguous origin entry of
+// the Router's active/latest delivered turn on thread for unquoted --topic
+// backbinding. Unlike captureActiveOriginLocked (which keeps a cold-start
+// queued fallback for direct Spawn), replies NEVER backbind to queued /
+// undelivered triggers, NEVER guess across mixed batches, and refuse to
+// cross-tag an external entry with an unrelated existing topic.
+func (sp *Super) captureDeliveredReplyOriginLocked(thread, replyTopic string) string {
+	if len(sp.routerTurnTriggers) == 0 {
+		return ""
+	}
+	wantThread := normalizeThreadID(thread)
+	tp := cleanTopic(replyTopic)
+	var uniqueOrigin string
+	for _, tid := range sp.routerTurnTriggers {
+		t := sp.findTriggerLocked(tid)
+		if t == nil || t.Status == "ignored" {
+			continue
+		}
+		if t.Source == "router" {
+			continue
+		}
+		if len(t.Targets) > 0 && !contains(t.Targets, routerName) {
+			continue
+		}
+		if t.Source == "system" && !strings.HasPrefix(t.From, "routine:") && t.From != "watchdog" {
+			continue
+		}
+		if normalizeThreadID(t.Thread) != wantThread {
+			return ""
+		}
+		if tp != "" && (t.Source == "worker" || (t.Source == "system" && t.From == "watchdog")) {
+			wTopic := cleanTopic(t.Topic)
+			if wTopic == "" {
+				wTopic = sp.workerEventTopicLocked(t.Source, t.From, t.Ref)
+			}
+			if topicsConflict(wTopic, tp) {
+				return ""
+			}
+		}
+		eid := sp.entryOriginFromTriggerLocked(t, 0)
+		if eid == "" {
+			return ""
+		}
+		if uniqueOrigin == "" {
+			uniqueOrigin = eid
+		} else if uniqueOrigin != eid {
+			return ""
+		}
+	}
+	if uniqueOrigin == "" {
+		return ""
+	}
+	ref := sp.findEntryLocked(uniqueOrigin)
+	if ref == nil || (ref.Role != "user" && ref.Role != "collie") {
+		return ""
+	}
+	if tp != "" {
+		if topicsConflict(ref.Topic, tp) {
+			return ""
+		}
+		if ref.Re != nil && ref.Re.Entry != "" {
+			cur := ref.Re.Entry
+			for steps := 0; steps < 8 && cur != ""; steps++ {
+				anc := sp.findEntryLocked(cur)
+				if anc == nil {
+					break
+				}
+				if cleanTopic(anc.Topic) != "" {
+					if topicsConflict(anc.Topic, tp) {
+						return ""
+					}
+					break
+				}
+				if anc.Re == nil {
+					break
+				}
+				cur = anc.Re.Entry
+			}
+		}
+		if isExternalEntry(ref) && sp.topicConflictsWithExternalEntryLocked(tp, ref) {
+			return ""
+		}
+	}
+	return ref.ID
+}
+
 // autoExternalSourceQuoteLocked implements a conservative fallback for unquoted
-// Collie replies (`collie reply` without --re) in chat:main. Because ROUTER.md
-// instructs the router to omit --re when answering the human's latest message,
-// an unquoted reply to an external inbound message carrying a valid source_url
-// would otherwise lack re and lose the Copy & open button.
+// Collie replies (`collie reply` without --re) in chat:main. When the router
+// omits --re while answering an external inbound message carrying a valid
+// source_url, this inherits its quote so the UI Copy & open button resolves.
 //
 // Guardrails against false attachment:
 //   - Only inspects chat:main (caller guarantees empty reID and own src.URL).
@@ -4494,11 +4817,19 @@ func (sp *Super) originEntryChain(e *Entry) []string {
 //     that entry is in-place or lacks a valid source_url, returns nil (never
 //     skips past a newer non-external human message to an older external one).
 //   - Enforces autoSourceReMaxAge so stale external messages are never linked.
-//   - Rejects if the human silently picked an unrelated option card after the
-//     external message, or if a conflicting non-human trigger (router timer,
-//     webhook, peer, routine briefing, or pre-existing worker report) was
-//     delivered to the router after the external message.
-func (sp *Super) autoExternalSourceQuoteLocked(now time.Time) *Quote {
+//   - Hard prerequisite 1: latestUser's chat trigger (or a silent option pick
+//     trigger linked to latestUser) MUST actually be delivered into the current
+//     sp.routerTurnTriggers batch; freshly queued / undelivered external
+//     messages are never stolen by an in-flight earlier turn.
+//   - Hard prerequisite 2: rejects when sp.routerTurnTriggers contains only
+//     non-human triggers or any conflicting trigger in the same batch (timer,
+//     routine, webhook, peer, unrelated chat, or unrelated worker/watchdog),
+//     when an unrelated silent option pick or delivered trigger supersedes
+//     latestUser, or when replyTopic points to an unrelated existing topic.
+func (sp *Super) autoExternalSourceQuoteLocked(now time.Time, replyTopic string) *Quote {
+	if len(sp.routerTurnTriggers) == 0 {
+		return nil
+	}
 	var latestUser *Entry
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		e := sp.st.Entries[i]
@@ -4526,24 +4857,7 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time) *Quote {
 	}
 
 	isLinkedToLatestUser := func(entryID string) bool {
-		if entryID == "" {
-			return false
-		}
-		if entryID == latestUser.ID {
-			return true
-		}
-		cur := entryID
-		for steps := 0; steps < 8 && cur != ""; steps++ {
-			ent := sp.findEntryLocked(cur)
-			if ent == nil || ent.Re == nil || ent.Re.Entry == "" {
-				return false
-			}
-			if ent.Re.Entry == latestUser.ID {
-				return true
-			}
-			cur = ent.Re.Entry
-		}
-		return false
+		return sp.isLinkedToEntryLocked(entryID, latestUser.ID)
 	}
 
 	// Guard against a silent --opt pick on an unrelated earlier card after latestUser.
@@ -4562,15 +4876,34 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time) *Quote {
 		}
 	}
 
-	// Guard against conflicting router triggers arriving after latestUser.
+	// Locate latestUser's chat trigger in sp.st.Triggers.
 	uTrigIdx := -1
+	var uTrig *Trigger
 	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
 		t := sp.st.Triggers[i]
-		if t != nil && t.Source == "chat" && t.Ref == latestUser.ID {
+		if t == nil || t.Source != "chat" {
+			continue
+		}
+		ref := strings.TrimSpace(t.Ref)
+		if ref == "" {
+			ref = strings.TrimSpace(t.Entry)
+		}
+		if ref == latestUser.ID {
 			uTrigIdx = i
+			uTrig = t
 			break
 		}
 	}
+
+	findTriggerIdx := func(tid string) (*Trigger, int) {
+		for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
+			if t := sp.st.Triggers[i]; t != nil && t.ID == tid {
+				return t, i
+			}
+		}
+		return sp.findTriggerLocked(tid), -1
+	}
+
 	isWorkerTimer := func(timerID string) bool {
 		if timerID == "" {
 			return false
@@ -4582,6 +4915,107 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time) *Quote {
 		}
 		return false
 	}
+
+	isWorkerTriggerRelated := func(t *Trigger, trigIdx int) bool {
+		if t == nil {
+			return false
+		}
+		name := strings.TrimSpace(t.Ref)
+		if name == "" && t.Source == "worker" {
+			name = strings.TrimSpace(t.From)
+		}
+		w := sp.st.Workers[name]
+		if w == nil || w.CreatedAt.IsZero() || (!latestUser.At.IsZero() && w.CreatedAt.Before(latestUser.At)) {
+			return false
+		}
+		// A worker spawned for latestUser cannot emit a trigger before latestUser's trigger.
+		if uTrigIdx >= 0 && trigIdx >= 0 && trigIdx <= uTrigIdx {
+			return false
+		}
+		if uTrig != nil && (uTrigIdx < 0 || trigIdx < 0) {
+			if idNum(t.ID) > 0 && idNum(uTrig.ID) > 0 && idNum(t.ID) <= idNum(uTrig.ID) {
+				return false
+			}
+		}
+		if w.OriginEntry != "" {
+			if !isLinkedToLatestUser(w.OriginEntry) {
+				return false
+			}
+		} else {
+			if w.CreatedBy != "" && w.CreatedBy != routerName {
+				return false
+			}
+			if wtp := cleanTopic(w.Topic); wtp != "" {
+				if cleanTopic(latestUser.Topic) == "" || topicsConflict(wtp, latestUser.Topic) {
+					return false
+				}
+			}
+		}
+		if wtp := cleanTopic(w.Topic); wtp != "" {
+			if topicsConflict(wtp, latestUser.Topic) || topicsConflict(wtp, replyTopic) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Hard prerequisite 1 + batch conflict guard: latestUser's chat trigger (or
+	// a silent pick trigger linked to latestUser) must actually be delivered in
+	// sp.routerTurnTriggers, and the same delivered turn batch must not contain
+	// any conflicting trigger (regardless of whether it arrived before or after
+	// latestUser).
+	deliveredLatestUserChat := false
+	for _, tid := range sp.routerTurnTriggers {
+		t, trigIdx := findTriggerIdx(tid)
+		if t == nil || t.Status == "ignored" {
+			continue
+		}
+		if t.Source == "router" {
+			continue
+		}
+		if len(t.Targets) > 0 && !contains(t.Targets, routerName) {
+			continue
+		}
+		switch {
+		case t.Source == "chat":
+			if normalizeThreadID(t.Thread) != mainThread {
+				return nil
+			}
+			ref := strings.TrimSpace(t.Ref)
+			if ref == "" {
+				ref = strings.TrimSpace(t.Entry)
+			}
+			if isLinkedToLatestUser(ref) {
+				deliveredLatestUserChat = true
+			} else {
+				return nil
+			}
+		case t.Source == "system":
+			if strings.HasPrefix(t.From, "routine:") {
+				return nil
+			}
+			if t.From == "watchdog" && !isWorkerTriggerRelated(t, trigIdx) {
+				return nil
+			}
+		case t.Source == "timer":
+			if !isWorkerTimer(t.Ref) {
+				return nil
+			}
+		case strings.HasPrefix(t.Source, "webhook:") || strings.HasPrefix(t.Source, "peer:"):
+			return nil
+		case t.Source == "worker":
+			if !isWorkerTriggerRelated(t, trigIdx) {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	if !deliveredLatestUserChat {
+		return nil
+	}
+
+	// Guard against conflicting router triggers arriving after latestUser.
 	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
 		if uTrigIdx >= 0 && i <= uTrigIdx {
 			break
@@ -4606,13 +5040,20 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time) *Quote {
 		case t.Source == "chat":
 			// A newer chat trigger (even while still queued, e.g. a silent pick)
 			// for an unrelated entry supersedes latestUser.
-			if !isLinkedToLatestUser(t.Ref) {
+			ref := strings.TrimSpace(t.Ref)
+			if ref == "" {
+				ref = strings.TrimSpace(t.Entry)
+			}
+			if !isLinkedToLatestUser(ref) {
 				return nil
 			}
 		case t.Source == "system":
-			// Ignore silent ROUTER.md reload, worker spawn briefs, and worker watchdog;
-			// block delivered scheduled routine briefings (morning/weekly/stale-follow).
+			// Ignore silent ROUTER.md reload and worker spawn briefs; block
+			// delivered scheduled routine briefings and unrelated watchdog alerts.
 			if strings.HasPrefix(t.From, "routine:") && t.Status == "delivered" {
+				return nil
+			}
+			if t.From == "watchdog" && t.Status == "delivered" && !isWorkerTriggerRelated(t, i) {
 				return nil
 			}
 		case t.Source == "timer":
@@ -4624,17 +5065,16 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time) *Quote {
 				return nil
 			}
 		case t.Source == "worker":
-			if t.Status == "delivered" {
-				name := strings.TrimSpace(t.Ref)
-				if name == "" {
-					name = strings.TrimSpace(t.From)
-				}
-				w := sp.st.Workers[name]
-				if w == nil || w.CreatedAt.IsZero() || (!latestUser.At.IsZero() && w.CreatedAt.Before(latestUser.At)) {
-					return nil
-				}
+			if t.Status == "delivered" && !isWorkerTriggerRelated(t, i) {
+				return nil
 			}
 		}
+	}
+
+	// Hard prerequisite 2 (topic guard): refuse to attach an external message
+	// when the reply explicitly targets an unrelated existing topic.
+	if tp := cleanTopic(replyTopic); tp != "" && sp.topicConflictsWithExternalEntryLocked(tp, latestUser) {
+		return nil
 	}
 
 	return &Quote{
@@ -5583,6 +6023,13 @@ func (sp *Super) Show(id string) (string, bool) {
 		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
 		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
 			fmt.Fprintf(&b, "via: %s\n", lbl)
+		}
+		tp := cleanTopic(t.Topic)
+		if tp == "" {
+			tp = sp.workerEventTopicLocked(t.Source, t.From, t.Ref)
+		}
+		if tp != "" {
+			fmt.Fprintf(&b, "topic: %s\n", tp)
 		}
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)

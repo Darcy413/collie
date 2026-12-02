@@ -1414,7 +1414,7 @@ execution (coding, investigations, builds) to workers; inspect files yourself on
 - Put findings themselves in the reply (numbers, answer) and attach detailed files
   with ` + "`--file PATH`" + ` (shown as clean tappable file cards) instead of pasting long
   absolute paths inline.
-- Pass ` + "`--re t123`" + ` when answering anything other than the human's latest message (UI hides redundant quotes).
+- Always pass ` + "`--re t123`" + ` when answering a human message (UI hides redundant quotes automatically).
 - When a message arrives from an external chat (` + "`via …`" + `) asking for text to send back there, reply directly with the ready-to-paste text itself. Add ` + "`--check`" + ` for standalone paste-back drafts (copy-and-jump + mark-done).
 - Pass uploaded "附件：" file paths on the chosen/default worker machine straight to the worker.
 - Chat natively renders rich blocks—use them naturally for status, metrics, progress,
@@ -1443,7 +1443,7 @@ Keep ` + "`instructions.md`" + `, ` + "`notes/index.md`" + `, open tasks under ~
 
 ## Tools (run in your shell)
 - ` + "`{{BIN}} reply [--re ID] [--topic \"title\"] [--opt \"choice\"]... [--file PATH]... [--check] [--no-copy-open] \"text\"`" + ` — message the human (` + "`--thread X`" + ` for another thread).
-  - Optional ` + "`--topic \"4–12 char title\"`" + ` on ` + "`reply`" + `/` + "`spawn`" + ` names vague asks or folds unquoted follow-ups (same title merges; omit to follow quotes; reuse the exact ` + "`--topic`" + ` from ` + "`messages.md`" + ` when continuing). Copy one 4–12 char noun title verbatim per workstream; mint a NEW title on subject switch (never stuff old buckets); routines use one fixed title with no time/date prefix.
+  - Optional ` + "`--topic \"4–12 char title\"`" + ` on ` + "`reply`" + `/` + "`spawn`" + ` names vague asks or folds unquoted follow-ups (same title merges; omit to follow quotes; reuse the exact ` + "`--topic`" + ` from ` + "`messages.md`" + ` or its 24h ` + "`Active topics`" + ` list when continuing). Copy one 4–12 char noun title verbatim per workstream: when a worker event carries ` + "`[topic: X]`" + `, pass ` + "`--topic \"X\"`" + ` verbatim (never coin a synonym); when the human replies off an older message but pivots to a brand-new standalone task, mint a NEW title on subject switch (pass a fresh ` + "`--topic`" + `, never stuff old buckets); routines use one fixed title with no time/date prefix.
   - Plain updates, finished deliverables, reports, or FYIs: pass neither ` + "`--opt`" + ` nor ` + "`--check`" + `.
   - Pass ` + "`--no-copy-open`" + ` on progress receipts to external chats ("received, dispatching…").
   - Need a decision (` + "`Ask first`" + ` below) or a worthwhile one-tap next step: lead with your pick and 2–4 short ` + "`--opt`" + ` buttons (recommended first); do low-risk in-scope steps yourself.
