@@ -30,8 +30,8 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(src.includes("@media (forced-colors: active)") && src.includes("outline-color: Highlight;"), name + " provides forced-colors focus fallback");
   assert.ok(src.includes(".turn > .msg.assistant.is-interim"), name + " styles inline interim narration cleanly on paper stream");
   assert.ok(src.includes(".tl-cap-summary.is-mono") && src.includes(".tl-capsule.is-live .tl-cap-summary.is-live-target"), name + " styles active single-line concrete command/file target");
-  assert.ok(/\.msg\.user\.is-task-fold\s*\{[^}]*border:\s*1px solid var\(--line\);[^}]*background:\s*var\(--bg\);/s.test(src), name + " styles .is-task-fold with pure white background and 1px hairline border");
-  assert.ok(/\.wd-task-fold-head\s*\{[^}]*width:\s*100%;[^}]*display:\s*flex;/s.test(src), name + " styles .wd-task-fold-head as full-width clickable disclosure bar");
+  assert.ok(/\.msg\.user\.is-task-fold\s*\{[^}]*border-radius:\s*0;[^}]*border:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s.test(src), name + " keeps .is-task-fold frameless with zero card border/fill/shadow");
+  assert.ok(/\.wd-task-fold-body\s*\{[^}]*margin:\s*4px 0 4px var\(--rail-x,\s*8\.5px\);[^}]*border-top:\s*0;[^}]*border-left:\s*1px solid var\(--line\);[^}]*background:\s*transparent;/s.test(src), name + " aligns frameless .wd-task-fold-body left 1px hairline directly onto the execution rail");
 }
 assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js matches web/i18n.js");
 assert.ok(demoAppSrc.includes("function tlActiveLiveHeadline(") && demoAppSrc.includes("function syncWdSummaryBar("), "docs/demo/app.js synced");
