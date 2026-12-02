@@ -21,7 +21,7 @@ var cliCommands = map[string]func([]string) error{
 	"reply": cliReply, "spawn": cliSpawn, "send": cliSend, "report": cliReport,
 	"subscribe": cliSubscribe, "stop": cliStop, "answer": cliAnswer, "show": cliShow, "list": cliList,
 	"timer": cliTimer, "say": cliSay, "hook": cliHook, "pair": cliPair, "memory": cliMemory,
-	"feishu": cliFeishu, "forge": cliForge, "peer": cliPeer,
+	"feishu": cliFeishu, "forge": cliForge, "peer": cliPeer, "plugin": cliPlugin,
 	"update": cliUpdate, "upgrade": cliUpgrade,
 	"service": cliService,
 }
@@ -42,6 +42,10 @@ func runCLI(cmd string, args []string) {
 }
 
 func cliCall(method, path string, body any) ([]byte, error) {
+	return cliCallWithTimeout(method, path, body, 30*time.Second)
+}
+
+func cliCallWithTimeout(method, path string, body any, timeout time.Duration) ([]byte, error) {
 	base, tok, err := cliTarget()
 	if err != nil {
 		return nil, err
@@ -57,7 +61,10 @@ func cliCall(method, path string, body any) ([]byte, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("collie server unreachable: %w", err)
 	}
