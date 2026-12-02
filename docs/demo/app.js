@@ -13285,9 +13285,9 @@
   function extractWorkerTargetFromEl(a) {
     if (!a || a.id === "wd-popout" || a.closest?.("#worker-drawer")) return null;
     const href = a.getAttribute?.("href") || "";
-    const directWorker = String(a.dataset?.openWorker || a.dataset?.worker || a.dataset?.tdWorker || a.dataset?.npWorker || "").trim();
+    const directWorker = String(a.dataset?.openWorker || a.dataset?.sideWorker || a.dataset?.railWorker || a.dataset?.worker || a.dataset?.tdWorker || a.dataset?.npWorker || "").trim();
     if (directWorker && directWorker !== ROUTER) {
-      const paneId = String(a.dataset?.paneId || "").trim()
+      const paneId = String(a.dataset?.paneId || a.dataset?.railPane || "").trim()
         || (href.startsWith("#/p/") ? decodeURIComponent(href.slice(4)).trim() : "")
         || paneOf(directWorker) || "";
       const histId = String(a.dataset?.histId || "").trim()
@@ -27677,7 +27677,43 @@
     return turns;
   }
 
-  function triggerWdContentReveal(el) {
+  function clearWdSkelVeil(el) {
+    if (!el) return;
+    clearTimeout(el._veilTimer);
+    el._veilTimer = 0;
+    const veil = el._skelVeil;
+    el._skelVeil = null;
+    if (veil) {
+      if (el._veilOnEnd) veil.removeEventListener?.("animationend", el._veilOnEnd);
+      veil.remove?.();
+      if (veil.parentElement?.removeChild) {
+        try { veil.parentElement.removeChild(veil); } catch {}
+      }
+    }
+    el._veilOnEnd = null;
+  }
+
+  function spawnWdSkelVeil(el) {
+    if (!el || el.id !== "wd-thread" || typeof document.createElement !== "function") return;
+    const host = el.parentElement || $("#wd-chat");
+    if (!host || typeof host.appendChild !== "function") return;
+    clearWdSkelVeil(el);
+    const veil = document.createElement("div");
+    veil.className = "wd-skel-veil";
+    veil.setAttribute("aria-hidden", "true");
+    veil.innerHTML = SKELETON;
+    el._skelVeil = veil;
+    host.appendChild(veil);
+    const finish = (ev) => {
+      if (ev && ev.target !== veil) return;
+      if (el._skelVeil === veil) clearWdSkelVeil(el);
+    };
+    el._veilOnEnd = finish;
+    veil.addEventListener?.("animationend", finish);
+    el._veilTimer = setTimeout(finish, 180);
+  }
+
+  function triggerWdContentReveal(el, opts = null) {
     if (!el?.classList) return;
     clearTimeout(el._revealTimer);
     el._revealTimer = 0;
@@ -27685,9 +27721,12 @@
       el.removeEventListener?.("animationend", el._revealOnEnd);
       el._revealOnEnd = null;
     }
+    clearWdSkelVeil(el);
+    el.classList.remove("is-switching-load");
     el.classList.remove("is-content-reveal");
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) return;
+    if (opts?.fromSkel) spawnWdSkelVeil(el);
     el.classList.add("is-content-reveal");
     const done = (ev) => {
       if (ev && ev.target !== el) return;
@@ -27701,7 +27740,7 @@
     };
     el._revealOnEnd = done;
     el.addEventListener?.("animationend", done);
-    el._revealTimer = setTimeout(done, 210);
+    el._revealTimer = setTimeout(done, 230);
   }
 
   function drawThread(msgs, el = $("#thread"), empty = tx("detail.emptyThread", "还没有对话。发一条消息开始吧。"), drawOpts = null) {
@@ -27713,6 +27752,9 @@
     el._backfilling = false;
     el._startBackfill = null;
     const hadSkel = !!(drawOpts?.revealFromSkel && el.querySelector?.(".thread-skel"));
+    const hadStartup = !!(drawOpts?.revealFromSkel && el.id === "wd-thread" && !hadSkel && (el.querySelector?.(".wd-startup-note") || el.querySelector?.(".wd-startup-fallback")));
+    const hadColdWait = !!(drawOpts?.revealFromSkel && el.id === "wd-thread" && (el._awaitingLoad || el.classList?.contains?.("is-switching-load")));
+    const shouldReveal = hadSkel || hadStartup || hadColdWait;
     const skipSyncScroll = !!drawOpts?.skipSyncScroll;
     const rest = el._restore;
     // Just opened: start at the latest message, unless restoring a scroll position.
@@ -27737,7 +27779,16 @@
       clearStartupFallback(el);
       el.innerHTML = `<div class="thread-empty">${empty}</div>`;
       el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._lazyRuns = null; el._startupTermMounted = false; el._hasRunningStep = false;
+      if (el.id === "wd-thread") {
+        el._awaitingLoad = false;
+        el.classList?.remove?.("is-switching-load");
+        if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
+      }
       return;
+    }
+    if (el.id === "wd-thread") {
+      el._awaitingLoad = false;
+      el.classList?.remove?.("is-switching-load");
     }
     clearStartupFallback(el);
     el._startupTermMounted = false;
@@ -27773,7 +27824,6 @@
       el._hasRunningStep = renderOpts.hasRunningStep;
       if (renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
       else stopTlLiveTicker(el);
-      if (hadSkel) triggerWdContentReveal(el);
       if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
       if (drawOpts?.rawSig) el._tailRawSig = drawOpts.rawSig;
       if (!skipSyncScroll) {
@@ -27781,6 +27831,7 @@
         hydrateRichContent(el);
         stick(el, true);
       }
+      if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
       let curStart = tailStart;
       let backfillStarted = false;
       const finishAll = () => {
@@ -27853,7 +27904,7 @@
       if (!drawOpts?.deferBackfill) {
         backfillStarted = true;
         el._backfilling = true;
-        el._chunkTimer = setTimeout(prependNext, 32);
+        el._chunkTimer = setTimeout(prependNext, shouldReveal ? 200 : 32);
       }
       return;
     }
@@ -27913,7 +27964,6 @@
     } else {
       el.innerHTML = sig;
     }
-    if (hadSkel) triggerWdContentReveal(el);
     el._blocks = blocks;
     el._turnIds = turnIds;
     el._turnDataSigs = turnDataSigs;
@@ -27927,6 +27977,7 @@
     } else {
       stick(el, was);
     }
+    if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
     // Too short to scroll, with more before it: there is no top to scroll
     // to, so bring the earlier page in now.
     if (el._earlierURL && !el._loadingEarlier && !el._earlierFailed && earlierCursor(el) > 0) {
@@ -28621,7 +28672,13 @@
   function renderPlainShellFallback(el, text) {
     if (!el) return;
     clearStartupFallback(el);
-    const was = nearBottom(el) || !el.childElementCount;
+    const hadSkel = !!el.querySelector?.(".thread-skel");
+    const hadColdWait = el.id === "wd-thread" && (!!el._awaitingLoad || !!el.classList?.contains?.("is-switching-load"));
+    const was = el._fresh || nearBottom(el) || !el.childElementCount;
+    if (el.id === "wd-thread") {
+      el._awaitingLoad = false;
+      el.classList?.remove?.("is-switching-load");
+    }
     const note = esc(tx("detail.fallbackShell", "普通终端，这里显示终端输出"));
     el._sig = "";
     el._rawMsgsSig = "";
@@ -28633,6 +28690,7 @@
     el._lazyRuns = null;
     el.innerHTML = `<div class="fallback-note">${note}</div><pre class="termcard">${esc(cleanLog(text || ""))}</pre>`;
     stick(el, was);
+    if ((hadSkel || hadColdWait) && el.id === "wd-thread") triggerWdContentReveal(el, { fromSkel: hadSkel });
   }
 
   function renderStartupPlaceholder(el, task, noteText) {
@@ -28683,7 +28741,12 @@
       return;
     }
     const hadSkel = !!el.querySelector?.(".thread-skel");
+    const hadColdWait = el.id === "wd-thread" && (!!el._awaitingLoad || !!el.classList?.contains?.("is-switching-load"));
     const was = el._fresh || !el.childElementCount || nearBottom(el);
+    if (el.id === "wd-thread") {
+      el._awaitingLoad = false;
+      el.classList?.remove?.("is-switching-load");
+    }
     el._sig = sig;
     el._rawMsgsSig = "";
     el._tailRawSig = "";
@@ -28694,7 +28757,6 @@
     el._lazyRuns = null;
     el._startupTermMounted = isDelayed && hasTerm;
     el.innerHTML = html;
-    if (hadSkel && el.id === "wd-thread") triggerWdContentReveal(el);
     syncExpandedPrompts(el);
     if (briefHtml) hydrateRichContent(el);
     if (isDelayed && hasTerm) {
@@ -28702,6 +28764,7 @@
       if (pre) pre.scrollTop = pre.scrollHeight;
     }
     stick(el, was);
+    if ((hadSkel || hadColdWait) && el.id === "wd-thread") triggerWdContentReveal(el, { fromSkel: hadSkel });
   }
 
   function drawFallback(text, opts = null) {
@@ -37264,9 +37327,10 @@
       step();
     }).catch(() => {});
   }
+  const WD_PREFETCH_SEL = 'a[data-open-worker], a.item[data-side-worker], a.sr-agent[data-rail-worker], a.chip[data-worker], a.td-worker[data-td-worker], button.np-item[data-np-worker], a.event[href], a.need[href], .ask-head a[href], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]';
   function prefetchWdFromTarget(targetEl) {
     if (!targetEl?.closest) return;
-    const link = targetEl.closest('a[data-open-worker], a.chip[data-worker], a.td-worker[data-td-worker], button.np-item[data-np-worker], a.event[href], a.need[href], .ask-head a[href], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]');
+    const link = targetEl.closest(WD_PREFETCH_SEL);
     if (!link) return;
     const target = extractWorkerTargetFromEl(link);
     if (!target) return;
@@ -37487,7 +37551,9 @@
       wdThreadEl.removeEventListener?.("animationend", wdThreadEl._revealOnEnd);
       wdThreadEl._revealOnEnd = null;
     }
-    wdThreadEl.classList?.remove("is-content-reveal");
+    clearWdSkelVeil(wdThreadEl);
+    wdThreadEl._awaitingLoad = false;
+    wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     stopTlLiveTicker(wdThreadEl);
     wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null;
     wdThreadEl._renderedCacheKey = "";
@@ -38213,6 +38279,37 @@
     }
     paintNow(false);
   }
+  function prepareWdColdLoad(preserve, alive) {
+    if (!wdThreadEl) return;
+    clearWdSkelVeil(wdThreadEl);
+    if (preserve && wdThreadEl.childElementCount > 0) {
+      wdThreadEl._awaitingLoad = true;
+      wdThreadEl.classList?.add?.("is-switching-load");
+      wdSkelTimer = setTimeout(() => {
+        wdSkelTimer = 0;
+        if (alive() && !wdThreadEl._msgs) {
+          wdThreadEl.classList?.remove?.("is-switching-load");
+          wdThreadEl.innerHTML = SKELETON;
+        }
+      }, 140);
+      return;
+    }
+    wdThreadEl._awaitingLoad = true;
+    wdThreadEl.classList?.remove?.("is-switching-load");
+    if (isDesktopDrawerViewport()) {
+      // Clear stale previous worker DOM immediately without flashing a skeleton on fast (<90ms) loads.
+      if (wdThreadEl.innerHTML) wdThreadEl.innerHTML = "";
+      wdSkelTimer = setTimeout(() => {
+        wdSkelTimer = 0;
+        if (alive() && !wdThreadEl._msgs) {
+          wdThreadEl.innerHTML = SKELETON;
+        }
+      }, 90);
+    } else {
+      // Mobile/tablet overlay keeps Frame-0 skeleton so the sheet slides in structurally framed.
+      wdThreadEl.innerHTML = SKELETON;
+    }
+  }
   async function loadWdHistory(past, supW, opts = {}) {
     if (!wdThreadEl) return;
     const seq = ++wdSeq;
@@ -38272,15 +38369,13 @@
           mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: true });
           wdThreadEl._fresh = true;
         }
-      } else if (preserve && wdThreadEl.childElementCount > 0) {
-        wdSkelTimer = setTimeout(() => {
-          wdSkelTimer = 0;
-          if (alive() && !wdThreadEl._msgs) wdThreadEl.innerHTML = SKELETON;
-        }, 140);
       } else {
-        wdThreadEl.innerHTML = SKELETON;
+        prepareWdColdLoad(preserve, alive);
       }
     } else {
+      clearWdSkelVeil(wdThreadEl);
+      wdThreadEl._awaitingLoad = false;
+      wdThreadEl.classList?.remove?.("is-switching-load");
       clearWdLive(wdPaneId);
       if (isWdSheetPrepping() && wdDrawer) {
         wdDrawer._onPrepFrame = () => {
@@ -38318,11 +38413,16 @@
       clearTimeout(wdSkelTimer);
       wdSkelTimer = 0;
       if (sameRendered) return;
+      const hadSkel = !!wdThreadEl.querySelector?.(".thread-skel");
+      const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
+      wdThreadEl._awaitingLoad = false;
+      wdThreadEl.classList?.remove?.("is-switching-load");
       const rep = supW?.last_report || "";
       wdThreadEl.innerHTML = rep
         ? `<div class="msg assistant">${md(rep)}</div>`
         : `<div class="thread-empty">${esc(err.message || tx("worker.histUnavailable", "暂时读不到历史记录"))}</div>`;
       if (rep) hydrateRichContent(wdThreadEl);
+      if (hadCold) triggerWdContentReveal(wdThreadEl, { fromSkel: hadSkel });
     }
   }
   function openWorkerDrawerStream(opts = {}) {
@@ -38348,6 +38448,10 @@
       const emptyMsg = tx("worker.waitingOutput", "等待任务输出…");
       if (!sameRendered) {
         resetWdChatStateOnly();
+      } else {
+        clearWdSkelVeil(wdThreadEl);
+        wdThreadEl._awaitingLoad = false;
+        wdThreadEl.classList?.remove?.("is-switching-load");
       }
       resetEarlier(wdThreadEl, (c) => paneURL(id, "earlier") + "?before=" + c);
       wdThreadEl.classList.remove("asking");
@@ -38365,15 +38469,8 @@
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: true });
             wdThreadEl._fresh = true;
           }
-        } else if (preserve && wdThreadEl.childElementCount > 0) {
-          wdSkelTimer = setTimeout(() => {
-            wdSkelTimer = 0;
-            if (alive() && !wdThreadEl._msgs) {
-              wdThreadEl.innerHTML = SKELETON;
-            }
-          }, 140);
         } else {
-          wdThreadEl.innerHTML = SKELETON;
+          prepareWdColdLoad(preserve, alive);
         }
       } else if (isWdSheetPrepping() && wdDrawer) {
         wdDrawer._onPrepFrame = () => {
@@ -38806,7 +38903,9 @@
       wdThreadEl._startBackfill = null;
       wdThreadEl._tailCacheKey = "";
       wdThreadEl._tailRawSig = "";
-      wdThreadEl.classList?.remove("is-content-reveal");
+      clearWdSkelVeil(wdThreadEl);
+      wdThreadEl._awaitingLoad = false;
+      wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     }
     if (wdLogEl) wdLogEl._lastText = "";
     wdSeq++;
@@ -39105,9 +39204,34 @@
       if (!wdThreadEl || wdDrawer.hidden) return;
       wdThreadEl._trackedAtBottom = (wdThreadEl.scrollHeight - wdThreadEl.scrollTop - wdThreadEl.clientHeight) < 80;
     }, { passive: true });
+    let wdHoverPrefetchTimer = 0;
+    let wdHoverPrefetchEl = null;
     document.addEventListener("pointerdown", (e) => {
-      if (view !== "collie" || (e.pointerType !== "touch" && e.button !== 0)) return;
+      if ((view !== "collie" && !e.target?.closest?.(".side")) || (e.pointerType !== "touch" && e.button !== 0)) return;
+      if (wdHoverPrefetchTimer) { clearTimeout(wdHoverPrefetchTimer); wdHoverPrefetchTimer = 0; wdHoverPrefetchEl = null; }
       prefetchWdFromTarget(e.target);
+    }, { passive: true });
+    document.addEventListener("pointerover", (e) => {
+      if (e.pointerType !== "mouse") return;
+      if (view !== "collie" && !e.target?.closest?.(".side")) return;
+      const link = e.target?.closest?.(WD_PREFETCH_SEL);
+      if (!link || link === wdHoverPrefetchEl) return;
+      if (wdHoverPrefetchTimer) clearTimeout(wdHoverPrefetchTimer);
+      wdHoverPrefetchEl = link;
+      wdHoverPrefetchTimer = setTimeout(() => {
+        wdHoverPrefetchTimer = 0;
+        const el = wdHoverPrefetchEl;
+        wdHoverPrefetchEl = null;
+        if (el && el.isConnected !== false) prefetchWdFromTarget(el);
+      }, 70);
+    }, { passive: true });
+    document.addEventListener("pointerout", (e) => {
+      if (!wdHoverPrefetchEl) return;
+      if (e.target?.closest?.(WD_PREFETCH_SEL) === wdHoverPrefetchEl && !wdHoverPrefetchEl.contains?.(e.relatedTarget)) {
+        clearTimeout(wdHoverPrefetchTimer);
+        wdHoverPrefetchTimer = 0;
+        wdHoverPrefetchEl = null;
+      }
     }, { passive: true });
     wdJumpBtn?.addEventListener("click", () => {
       if (curWdMode() === "screen") {
