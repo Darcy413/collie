@@ -21197,6 +21197,8 @@
 
   const PEER_CHAT_LEGACY_SLUG_RE = /\s*[（(]\s*#[a-z0-9][a-z0-9_-]{0,63}(?:\s*·\s*\d+\s*ms)?\s*[）)]/gi;
   const PEER_CHAT_INTERNAL_REF_RE = /\bpeer:[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?/g;
+  const PEER_COLLIE_MARK_SVG = `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 31.5c6.5-1.4 12-3.2 17-6.2 2.6-3 5.2-5 8.4-5.9L38.4 10l6.4 10.4c4.6 3.2 7.2 8.4 7.4 14.6.2 3.6 1.4 6 2.8 8.2-1.6 1.4-2.4 3.4-2.4 5.8 0 2.2-.6 4-1.6 5.6"/><path d="M38.4 10l-3.6 3.2"/><path d="M9.5 31.5c1.2 2.6 4.6 4 10 4 3.4 0 6.4 1 8.8 3"/><path d="M28.3 38.5c-.4 2.8.6 4.6 2.6 5.8-.8 2.2-.2 4.2 1.8 5.6-.2 1.8.4 3.2 1.6 4.4"/><path d="M37 37c2 2.4 2.6 5.2 2 8.4M44 35c2.2 2.6 3 5.6 2.4 9"/></g><circle cx="30.6" cy="26.2" r="2.0" fill="currentColor"/><circle cx="10" cy="31.6" r="2.3" fill="currentColor"/></svg>`;
+  const PEER_SHIELD_QUIET_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/></svg>`;
 
   function cleanPeerChatTitle(raw) {
     let s = String(raw ?? "").replace(/\s+/g, " ").trim();
@@ -21270,6 +21272,436 @@
     return { text: "", cls: "" };
   }
 
+  function peerHistoryClampTitle(raw, maxLen = 44) {
+    const s = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    const chars = Array.from(s);
+    if (chars.length <= maxLen) return s;
+    return chars.slice(0, Math.max(1, maxLen - 1)).join("").trimEnd() + "…";
+  }
+
+  function peerHistoryDeriveTitle(turns) {
+    for (const t of turns) {
+      if (t.title) return peerHistoryClampTitle(t.title, 44);
+    }
+    const firstBody = String(turns[0]?.body || "").trim();
+    if (firstBody) {
+      const firstLine = firstBody.split(/\n/)[0].trim();
+      const firstClause = firstLine.split(/[。！？!?]/)[0].trim() || firstLine;
+      return peerHistoryClampTitle(firstClause, 26);
+    }
+    return tx("peer.historyUntitled", "未命名话题");
+  }
+
+  function peerHistoryCompactDur(ms, allowSec = false) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return allowSec && sec >= 10 ? `${sec}s` : "";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h`;
+    return `${Math.floor(hr / 24)}d`;
+  }
+
+  function peerHistoryProseDur(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return tx("peer.historyDurLessMin", "不到 1 分钟");
+    const min = Math.floor(sec / 60);
+    if (min < 60) return tx("peer.historyDurMin", "{n} 分钟", { n: min });
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return tx("peer.historyDurHour", "{n} 小时", { n: hr });
+    return tx("peer.historyDurDay", "{n} 天", { n: Math.floor(hr / 24) });
+  }
+
+  function peerHistoryTurnTimeLabel(ms, topicDayKey) {
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    if (topicDayKey && localDayKey(ms) !== topicDayKey) return sepTime(ms);
+    return hhmm(ms);
+  }
+
+  function peerHistoryNeedsReplyKind(kind) {
+    return kind === "ask" || kind === "assist" || kind === "handoff";
+  }
+
+  function groupPeerHistoryTopics(rawMsgs, opts = {}) {
+    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+    const items = (Array.isArray(rawMsgs) ? rawMsgs : [])
+      .filter((m) => m && typeof m === "object")
+      .map((m, idx) => {
+        const dir = String(m.direction || "").toLowerCase() === "out" ? "out" : "in";
+        const kind = String(m.kind || "ask").toLowerCase();
+        const isAck = kind === "ack";
+        const tsRaw = +new Date(m.created_at);
+        const ts = Number.isFinite(tsRaw) ? tsRaw : 0;
+        const title = cleanPeerChatTitle(m.title || m.subject || "");
+        let body = cleanPeerChatBody(m.body || "");
+        if (!body) body = title || (isAck ? tx("peer.historyAckFallback", "已收到") : "");
+        const explicitTopic = String(m.topic_id || "").trim() || (parsePeerRef(m.thread || "")?.topicId || "");
+        return {
+          raw: m,
+          idx,
+          msgId: String(m.msg_id || `m_${idx}`),
+          entryId: String(m.entry_id || ""),
+          inReplyTo: String(m.in_reply_to || "").trim(),
+          explicitTopic,
+          dir,
+          kind,
+          isAck,
+          status: String(m.status || "").toLowerCase(),
+          title,
+          body,
+          ts,
+          createdAt: m.created_at,
+          delta: "",
+        };
+      })
+      .sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
+
+    const n = items.length;
+    if (!n) return { topics: [], days: [] };
+
+    // Disjoint-set union groups messages by explicit topic_id / thread topic,
+    // in_reply_to chains, and natural conversational proximity for legacy untagged rows.
+    const parent = Array.from({ length: n }, (_, i) => i);
+    function find(x) {
+      let r = x;
+      while (parent[r] !== r) r = parent[r];
+      let c = x;
+      while (parent[c] !== r) {
+        const next = parent[c];
+        parent[c] = r;
+        c = next;
+      }
+      return r;
+    }
+    function unite(a, b) {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+    }
+
+    const byMsgId = new Map();
+    const byTopic = new Map();
+    const linkedByReply = new Set();
+    for (let i = 0; i < n; i++) {
+      const it = items[i];
+      if (it.msgId && !byMsgId.has(it.msgId)) byMsgId.set(it.msgId, i);
+      if (it.explicitTopic) {
+        if (byTopic.has(it.explicitTopic)) unite(byTopic.get(it.explicitTopic), i);
+        else byTopic.set(it.explicitTopic, i);
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const ref = items[i].inReplyTo;
+      if (ref && byMsgId.has(ref)) {
+        unite(byMsgId.get(ref), i);
+        linkedByReply.add(i);
+      }
+    }
+    // Natural fallback for legacy/untagged messages lacking both topic_id and in_reply_to.
+    let lastUntaggedIdx = -1;
+    for (let i = 0; i < n; i++) {
+      const it = items[i];
+      if (it.explicitTopic || linkedByReply.has(i)) continue;
+      if (lastUntaggedIdx >= 0) {
+        const prev = items[lastUntaggedIdx];
+        const gap = it.ts - prev.ts;
+        const isFollowup = (it.kind === "reply" || it.kind === "ack") && gap >= 0 && gap <= 4 * 3600e3;
+        const isShortPair = it.kind !== "fyi" && prev.kind !== "fyi" && it.dir !== prev.dir && gap >= 0 && gap <= 30 * 60e3 && localDayKey(it.ts) === localDayKey(prev.ts);
+        if (isFollowup || isShortPair) {
+          unite(lastUntaggedIdx, i);
+        }
+      }
+      if (it.kind !== "fyi") lastUntaggedIdx = i;
+    }
+
+    const groupsMap = new Map();
+    for (let i = 0; i < n; i++) {
+      const root = find(i);
+      if (!groupsMap.has(root)) groupsMap.set(root, []);
+      groupsMap.get(root).push(items[i]);
+    }
+
+    const topics = [];
+    for (const turns of groupsMap.values()) {
+      turns.sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
+      const first = turns[0];
+      const last = turns[turns.length - 1];
+      const firstTs = first.ts;
+      const lastTs = last.ts;
+      const dayKey = lastTs > 0 ? localDayKey(lastTs) : "";
+      const dayLabel = lastTs > 0 ? daySepLabel(lastTs) : "";
+      const explicitSlug = turns.find((t) => t.explicitTopic)?.explicitTopic || "";
+      const id = explicitSlug || first.msgId;
+      const title = peerHistoryDeriveTitle(turns);
+
+      for (let i = 1; i < turns.length; i++) {
+        const cur = turns[i];
+        const prev = turns[i - 1];
+        if (!cur.isAck && cur.kind === "reply" && cur.dir !== prev.dir) {
+          const dm = cur.ts - prev.ts;
+          if (dm >= 10000 && dm < 24 * 3600e3) {
+            const dStr = peerHistoryCompactDur(dm, true);
+            if (dStr) cur.delta = `+${dStr}`;
+          }
+        }
+      }
+
+      const isSingleFyi = turns.length === 1 && first.kind === "fyi";
+      let state = isSingleFyi ? "fyi" : "done";
+      let stateClass = "is-ok";
+      let stateText = "";
+      let waitSub = "";
+
+      if (!isSingleFyi) {
+        if (last.dir === "out" && peerHistoryNeedsReplyKind(last.kind) && last.status !== "failed" && last.status !== "expired") {
+          state = "waiting";
+          stateClass = "is-wait";
+          const durStr = peerHistoryCompactDur(nowMs - lastTs, false);
+          stateText = durStr
+            ? tx("peer.historyWaitingDur", "等待回复 · {dur}", { dur: durStr })
+            : tx("peer.historyWaiting", "等待回复");
+          waitSub = peerChatStatusInfo("out", last.status).text;
+        } else if (last.dir === "out" && (last.status === "failed" || last.status === "expired")) {
+          state = "warn";
+          stateClass = "is-warn";
+          stateText = peerChatStatusInfo("out", last.status).text;
+        } else if (last.dir === "in" && peerHistoryNeedsReplyKind(last.kind)) {
+          state = "in-open";
+          stateClass = "is-muted";
+          stateText = tx("peer.historyInOpen", "待我方回复");
+        } else {
+          state = "done";
+          const firstResp = turns.find((t, idx) => idx > 0 && t.dir !== first.dir);
+          const turnaroundMs = firstResp ? (firstResp.ts - firstTs) : -1;
+          if (turns.length >= 4) {
+            stateClass = "is-ok";
+            stateText = tx("peer.historyResolvedCount", "{n} 条 · 已闭环", { n: turns.length });
+          } else if (firstResp && turnaroundMs >= 0 && turnaroundMs < 24 * 3600e3) {
+            stateClass = "is-ok";
+            const durProse = peerHistoryProseDur(turnaroundMs);
+            stateText = last.isAck
+              ? tx("peer.historyRepliedArchived", "{dur}回齐 · 已归档", { dur: durProse })
+              : tx("peer.historyRepliedIn", "{dur}回齐", { dur: durProse });
+          } else if (last.isAck) {
+            stateClass = "is-ok";
+            stateText = tx("peer.historyArchived", "已归档");
+          } else if (turns.length >= 2 && firstResp) {
+            stateClass = "is-ok";
+            stateText = tx("peer.historyResolved", "已闭环");
+          } else {
+            stateClass = "is-muted";
+            stateText = tx("peer.historyTurnCount", "{n} 条", { n: turns.length });
+          }
+        }
+      }
+
+      topics.push({
+        type: isSingleFyi ? "fyi" : "thread",
+        id,
+        title,
+        state,
+        stateClass,
+        stateText,
+        waitSub,
+        defaultFoldEarlier: !isSingleFyi && turns.length >= 4,
+        turns,
+        firstTs,
+        lastTs,
+        dayKey,
+        dayLabel,
+      });
+    }
+
+    topics.sort((a, b) => (b.lastTs - a.lastTs) || (b.firstTs - a.firstTs));
+    const days = [];
+    for (const tp of topics) {
+      let bucket = days[days.length - 1];
+      if (!bucket || bucket.dayKey !== tp.dayKey) {
+        bucket = { dayKey: tp.dayKey, dayLabel: tp.dayLabel, items: [] };
+        days.push(bucket);
+      }
+      bucket.items.push(tp);
+    }
+    return { topics, days };
+  }
+
+  function renderPeerTimelineTurnHTML(turn, palName, opts = {}) {
+    const { hasNext = false, toWait = false, anchorId = "", topicDayKey = "" } = opts;
+    const isAnchor = !!anchorId && turn.msgId === anchorId;
+    const timeStr = peerHistoryTurnTimeLabel(turn.ts, topicDayKey);
+    const fullStr = fullTime(turn.createdAt);
+    const stInfo = peerChatStatusInfo(turn.dir, turn.status);
+    const commonAttrs = `data-msg-id="${esc(turn.msgId)}"${turn.entryId ? ` data-entry-id="${esc(turn.entryId)}"` : ""}${isAnchor ? ' tabindex="-1"' : ""}`;
+
+    if (turn.isAck) {
+      const ackLabel = turn.dir === "out"
+        ? tx("peer.historyAckOutPrefix", "已回执")
+        : tx("peer.historyAckInPrefix", "回执");
+      const warnSt = turn.dir === "out" && stInfo.text && stInfo.cls
+        ? `<span class="pm-turn-st ${stInfo.cls}">${esc(stInfo.text)}</span><span class="pm-turn-sep" aria-hidden="true">·</span>`
+        : "";
+      return `<div class="pm-turn is-ack${turn.dir === "out" ? " is-ack-out" : " is-ack-in"}${hasNext ? " has-next" : ""}${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
+        <div class="pm-turn-rail" aria-hidden="true"><span class="pm-ack-node"></span></div>
+        <div class="pm-ack-row">
+          <span class="pm-ack-copy"><strong>${esc(ackLabel)}</strong> · ${esc(turn.body)}</span>
+          <span class="pm-ack-time"${fullStr ? ` title="${esc(fullStr)}"` : ""}>${warnSt}<time>${esc(timeStr)}</time></span>
+        </div>
+      </div>`;
+    }
+
+    const isMe = turn.dir === "out";
+    const who = isMe ? tx("peer.myCollie", "我的 Collie") : palName;
+    const avClass = isMe ? "is-me" : "is-pal";
+    const kindLbl = peerChatKindLabel(turn.kind);
+    const deltaHTML = turn.delta
+      ? `<span class="pm-turn-sep" aria-hidden="true">·</span><span class="pm-turn-delta">${esc(turn.delta)}</span>`
+      : "";
+    const stHTML = isMe && stInfo.text && stInfo.cls
+      ? `<span class="pm-turn-sep" aria-hidden="true">·</span><span class="pm-turn-st ${stInfo.cls}">${esc(stInfo.text)}</span>`
+      : "";
+
+    return `<div class="pm-turn${hasNext ? " has-next" : ""}${toWait ? " is-to-wait" : ""}${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
+      <div class="pm-turn-rail" aria-hidden="true">
+        <span class="pm-mini-av ${avClass}">${PEER_COLLIE_MARK_SVG}</span>
+      </div>
+      <div class="pm-turn-col">
+        <div class="pm-turn-meta"${fullStr ? ` title="${esc(fullStr)}"` : ""}>
+          <span class="pm-turn-who">${esc(who)}</span>
+          <span class="pm-turn-sep" aria-hidden="true">·</span>
+          <span>${esc(kindLbl)}</span>
+          ${timeStr ? `<span class="pm-turn-sep" aria-hidden="true">·</span><time>${esc(timeStr)}</time>` : ""}
+          ${deltaHTML}
+          ${stHTML}
+        </div>
+        <p class="pm-turn-body">${esc(turn.body)}</p>
+      </div>
+    </div>`;
+  }
+
+  function renderPeerTimelineThreadHTML(topic, palName, opts = {}) {
+    const { anchorId = "", openTopicIds = null } = opts;
+    const isWaiting = topic.state === "waiting";
+    const turns = topic.turns || [];
+
+    let railHTML = "";
+    if (topic.defaultFoldEarlier && turns.length >= 4) {
+      const earlier = turns.slice(0, turns.length - 2);
+      const recent = turns.slice(turns.length - 2);
+      const openByAnchor = !!anchorId && earlier.some((t) => t.msgId === anchorId);
+      const openByUser = !!(openTopicIds && openTopicIds.has(topic.id));
+      const isOpen = openByAnchor || openByUser;
+      const startTime = peerHistoryTurnTimeLabel(earlier[0]?.ts, topic.dayKey);
+      const expandLbl = startTime
+        ? tx("peer.historyFoldExpandAt", "展开更早 {n} 条往来 · {at} 发起", { n: earlier.length, at: startTime })
+        : tx("peer.historyFoldExpand", "展开更早 {n} 条往来", { n: earlier.length });
+      const collapseLbl = tx("peer.historyFoldCollapse", "收起更早 {n} 条往来", { n: earlier.length });
+      const earlierHTML = earlier
+        .map((t) => renderPeerTimelineTurnHTML(t, palName, { hasNext: true, anchorId, topicDayKey: topic.dayKey }))
+        .join("");
+      const recentHTML = recent
+        .map((t, idx) => {
+          const isLast = idx === recent.length - 1;
+          return renderPeerTimelineTurnHTML(t, palName, {
+            hasNext: !isLast || isWaiting,
+            toWait: isLast && isWaiting,
+            anchorId,
+            topicDayKey: topic.dayKey,
+          });
+        })
+        .join("");
+
+      railHTML = `<details class="pm-tl-fold" data-fold-topic="${esc(topic.id)}"${isOpen ? " open" : ""}>
+        <summary>
+          <span class="pm-fold-node" aria-hidden="true"></span>
+          <span>
+            <span class="lbl-closed">${esc(expandLbl)}</span>
+            <span class="lbl-open">${esc(collapseLbl)}</span>
+          </span>
+        </summary>
+        <div class="pm-tl-fold-body">${earlierHTML}</div>
+      </details>
+      ${recentHTML}`;
+    } else {
+      railHTML = turns
+        .map((t, idx) => {
+          const isLast = idx === turns.length - 1;
+          return renderPeerTimelineTurnHTML(t, palName, {
+            hasNext: !isLast || isWaiting,
+            toWait: isLast && isWaiting,
+            anchorId,
+            topicDayKey: topic.dayKey,
+          });
+        })
+        .join("");
+    }
+
+    const waitTailHTML = isWaiting
+      ? `<div class="pm-turn is-wait-tail">
+          <div class="pm-turn-rail" aria-hidden="true">
+            <span class="pm-breathe-node"><span class="pm-breathe-core"></span></span>
+          </div>
+          <div class="pm-wait-line">
+            <span>${esc(tx("peer.historyWaitingTail", "等待对方回信"))}</span>
+            ${topic.waitSub ? `<span class="pm-wait-sub">· ${esc(topic.waitSub)}</span>` : ""}
+          </div>
+        </div>`
+      : "";
+
+    return `<article class="pm-topic-block" data-topic-id="${esc(topic.id)}">
+      <div class="pm-topic-head">
+        <h3 class="pm-topic-title">${esc(topic.title)}</h3>
+        <span class="pm-topic-st ${topic.stateClass}">
+          <span class="pm-st-dot" aria-hidden="true"></span>
+          <span>${esc(topic.stateText)}</span>
+        </span>
+      </div>
+      <div class="pm-rail-list">
+        ${railHTML}
+        ${waitTailHTML}
+      </div>
+    </article>`;
+  }
+
+  function renderPeerTimelineFyiHTML(topic, palName, opts = {}) {
+    const { anchorId = "" } = opts;
+    const t = topic.turns[0];
+    if (!t) return "";
+    const isMe = t.dir === "out";
+    const avClass = isMe ? "is-me" : "is-pal";
+    const isAnchor = !!anchorId && t.msgId === anchorId;
+    const timeStr = peerHistoryTurnTimeLabel(t.ts, topic.dayKey);
+    const fullStr = fullTime(t.createdAt);
+    const stInfo = peerChatStatusInfo(t.dir, t.status);
+    const normT = t.title.replace(/\s+/g, " ").trim();
+    const normB = t.body.replace(/\s+/g, " ").trim();
+    const hasDistinctTitle = !!normT && normT !== normB && !normB.startsWith(normT);
+    const headline = hasDistinctTitle
+      ? peerHistoryClampTitle(t.title, 44)
+      : (isMe ? tx("peer.myCollie", "我的 Collie") : palName);
+    const stHTML = isMe && stInfo.text && stInfo.cls
+      ? `<span class="pm-turn-st ${stInfo.cls}">${esc(stInfo.text)}</span>`
+      : "";
+    const commonAttrs = `data-msg-id="${esc(t.msgId)}"${t.entryId ? ` data-entry-id="${esc(t.entryId)}"` : ""}${isAnchor ? ' tabindex="-1"' : ""}`;
+
+    return `<article class="pm-fyi-block" data-topic-id="${esc(topic.id)}">
+      <div class="pm-fyi-card${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
+        <span class="pm-mini-av ${avClass}" aria-hidden="true">${PEER_COLLIE_MARK_SVG}</span>
+        <div class="pm-fyi-main">
+          <div class="pm-fyi-top"${fullStr ? ` title="${esc(fullStr)}"` : ""}>
+            <span class="pm-fyi-tag">${esc(tx("peer.historyKindFyi", "知会"))}</span>
+            <span class="pm-fyi-title">${esc(headline)}</span>
+            ${timeStr ? `<time class="pm-fyi-time">${esc(timeStr)}</time>` : ""}
+            ${stHTML}
+          </div>
+          <p class="pm-fyi-text">${esc(t.body)}</p>
+        </div>
+      </div>
+    </article>`;
+  }
+
   function scrollPeerHistoryToEl(container, el) {
     if (!container || !el) return;
     try {
@@ -21332,7 +21764,13 @@
       } else if (peer?.mode) {
         parts.push(peerModeInfo(peer.mode).short);
       }
-      if (d.historyTotal > 0) {
+      if (!d.historyHasMore && d.historyTopicCount > 0) {
+        parts.push(
+          d.historyTopicCount === 1
+            ? tx("peer.historyTopicCountOne", "1 个话题")
+            : tx("peer.historyTopicCount", "{n} 个话题", { n: d.historyTopicCount })
+        );
+      } else if (d.historyTotal > 0) {
         parts.push(tx("peer.historyCount", "{n} 条往来", { n: d.historyTotal }));
       }
       subEl.textContent = parts.join(" · ");
@@ -21342,13 +21780,14 @@
   function renderPeerHistory({ scrollMode = "none" } = {}) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !d.historyPeerId) return;
-    syncPeerHistoryHeader();
     const slot = $("#peer-history-slot");
     if (!slot) return;
     const peer = resolveHistoryPeerObj(d);
     const displayName = (peer?.name || d.historyFallbackName || tx("peer.short", "狗友")).trim();
 
     if (d.historyLoading && !d.historyMsgs.length) {
+      d.historyTopicCount = 0;
+      syncPeerHistoryHeader();
       slot.innerHTML = `<div class="pm-hist-skeleton" role="status" aria-label="${esc(tx("peer.historyLoading", "正在加载往来记录…"))}">
         <div class="pm-hist-skel-row is-short"></div>
         <div class="pm-hist-skel-row is-out"></div>
@@ -21357,6 +21796,8 @@
       return;
     }
     if (d.historyErr && !d.historyMsgs.length) {
+      d.historyTopicCount = 0;
+      syncPeerHistoryHeader();
       slot.innerHTML = `<div class="pm-hist-state" role="alert">
         <h3>${esc(tx("peer.historyLoadErr", "暂时无法加载往来记录"))}</h3>
         <p>${esc(d.historyErr)}</p>
@@ -21371,6 +21812,8 @@
       return;
     }
     if (!d.historyMsgs.length) {
+      d.historyTopicCount = 0;
+      syncPeerHistoryHeader();
       slot.innerHTML = `<div class="pm-hist-state">
         <svg class="pm-hist-state-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <h3>${esc(tx("peer.historyEmptyTitle", "还没有往来记录"))}</h3>
@@ -21379,78 +21822,43 @@
       return;
     }
 
-    const msgs = d.historyMsgs;
-    const anchorId = d.historyAnchorMsgId || "";
-    const lastId = msgs[msgs.length - 1]?.msg_id || "";
-    const ackSep = curLang() === "en" ? ": " : "：";
-    const palAvHtml = peerAvatarImgHTML(peer || { id: d.historyPeerId }, "");
-    let prevDay = "";
-    let prevKindGroup = ""; // "in" | "out" | "ack" | ""
-    const itemsHTML = [];
-    for (let i = 0; i < msgs.length; i++) {
-      const m = msgs[i];
-      const ms = +new Date(m.created_at);
-      if (Number.isFinite(ms)) {
-        const dk = localDayKey(ms);
-        if (dk !== prevDay) {
-          prevDay = dk;
-          prevKindGroup = "";
-          itemsHTML.push(`<div class="pm-hist-day" role="separator"><span>${esc(daySepLabel(ms))}</span></div>`);
-        }
-      }
-      const dir = String(m.direction || "").toLowerCase() === "out" ? "out" : "in";
-      const kind = String(m.kind || "ask").toLowerCase();
-      const isAck = kind === "ack";
-      const isAnchor = !!anchorId && m.msg_id === anchorId;
-      const isTarget = anchorId ? isAnchor : (m.msg_id === lastId);
-      const kindLbl = peerChatKindLabel(kind);
-      const stInfo = peerChatStatusInfo(dir, m.status);
-      const title = cleanPeerChatTitle(m.title || m.subject || "");
-      let body = cleanPeerChatBody(m.body || "");
-      if (!body) body = title || (isAck ? tx("peer.historyAckFallback", "已收到") : "");
-      const showTitle = !isAck && peerChatShouldShowTitle(title, body);
-      const timeStr = hhmm(m.created_at);
-      const fullStr = fullTime(m.created_at);
-      const commonAttrs = `data-msg-id="${esc(m.msg_id)}"${m.entry_id ? ` data-entry-id="${esc(m.entry_id)}"` : ""}${isAnchor ? ' tabindex="-1"' : ""}`;
+    const grouped = groupPeerHistoryTopics(d.historyMsgs);
+    d.historyTopicCount = grouped.topics.length;
+    syncPeerHistoryHeader();
 
-      if (isAck) {
-        const ackPrefix = dir === "out"
-          ? tx("peer.historyAckOutPrefix", "已回执")
-          : tx("peer.historyAckInPrefix", "回执");
-        itemsHTML.push(`<article class="pm-hist-item is-ack${dir === "out" ? " is-ack-out" : " is-ack-in"}${isAnchor ? " is-anchor" : ""}${isTarget ? " is-target" : ""}" ${commonAttrs}>
-          <span class="pm-hist-ack-dot" aria-hidden="true"></span>
-          <div class="pm-hist-ack-text"><span class="pm-hist-ack-lbl">${esc(ackPrefix)}${esc(ackSep)}</span><span>${esc(body)}</span></div>
-          <span class="pm-hist-ack-right"${fullStr ? ` title="${esc(fullStr)}"` : ""}>${stInfo.text && dir === "out" && stInfo.cls ? `<span class="pm-hist-st ${stInfo.cls}">${esc(stInfo.text)}</span><span class="pm-hist-sep" aria-hidden="true">·</span>` : ""}<time>${esc(timeStr)}</time></span>
-        </article>`);
-        prevKindGroup = "ack";
-      } else if (dir === "out") {
-        itemsHTML.push(`<article class="pm-hist-item is-out${isAnchor ? " is-anchor" : ""}${isTarget ? " is-target" : ""}" ${commonAttrs}>
-          <div class="pm-hist-bubble">
-            ${showTitle ? `<div class="pm-hist-lead">${esc(title)}</div>` : ""}
-            <div class="pm-hist-body">${esc(body)}</div>
-          </div>
-          <div class="pm-hist-meta"${fullStr ? ` title="${esc(fullStr)}"` : ""}><span>${esc(kindLbl)}</span><span class="pm-hist-sep" aria-hidden="true">·</span><time>${esc(timeStr)}</time>${stInfo.text ? `<span class="pm-hist-sep" aria-hidden="true">·</span><span class="pm-hist-st${stInfo.cls ? " " + stInfo.cls : ""}">${esc(stInfo.text)}</span>` : ""}</div>
-        </article>`);
-        prevKindGroup = "out";
-      } else {
-        const cont = prevKindGroup === "in";
-        itemsHTML.push(`<article class="pm-hist-item is-in${cont ? " is-cont" : ""}${isAnchor ? " is-anchor" : ""}${isTarget ? " is-target" : ""}" ${commonAttrs}>
-          <span class="pm-hist-av" aria-hidden="true">${cont ? "" : palAvHtml}</span>
-          <div class="pm-hist-col">
-            ${showTitle ? `<div class="pm-hist-lead">${esc(title)}</div>` : ""}
-            <div class="pm-hist-body">${esc(body)}</div>
-            <div class="pm-hist-meta"${fullStr ? ` title="${esc(fullStr)}"` : ""}><span>${esc(kindLbl)}</span><span class="pm-hist-sep" aria-hidden="true">·</span><time>${esc(timeStr)}</time></div>
-          </div>
-        </article>`);
-        prevKindGroup = "in";
-      }
-    }
+    const openTopicIds = new Set();
+    slot.querySelectorAll?.("details.pm-tl-fold[open]")?.forEach?.((el) => {
+      const tid = el.getAttribute?.("data-fold-topic") || el.dataset?.foldTopic || "";
+      if (tid) openTopicIds.add(tid);
+    });
+
+    const anchorId = d.historyAnchorMsgId || "";
+    const daysHTML = grouped.days
+      .map((g) => {
+        const itemsHTML = g.items
+          .map((item) => (
+            item.type === "fyi"
+              ? renderPeerTimelineFyiHTML(item, displayName, { anchorId })
+              : renderPeerTimelineThreadHTML(item, displayName, { anchorId, openTopicIds })
+          ))
+          .join("");
+        return `<div class="pm-day-group">
+          ${g.dayLabel ? `<div class="pm-day-eyebrow">${esc(g.dayLabel)}</div>` : ""}
+          <div class="pm-topic-list">${itemsHTML}</div>
+        </div>`;
+      })
+      .join("");
 
     const moreHTML = d.historyHasMore ? `<div class="pm-hist-more-wrap">
       <button type="button" class="pm-hist-more" id="peer-hist-more" ${d.historyLoadingMore ? "disabled" : ""}>${esc(d.historyLoadingMore ? tx("peer.historyLoadingMore", "正在加载更早记录…") : tx("peer.historyLoadMore", "加载更早的往来"))}</button>
     </div>` : "";
 
-    slot.innerHTML = `${moreHTML}<div class="pm-hist-stream" role="log" aria-label="${esc(tx("peer.historyListAria", "与 {name} 的往来记录", { name: displayName }))}">${itemsHTML.join("")}</div>`;
+    const footHTML = `<footer class="pm-readonly-foot">
+      ${PEER_SHIELD_QUIET_SVG}
+      <span>${esc(tx("peer.historyReadonlyFoot", "往来记录只读归档 · 如需跟进，请在主会话直接交代 Collie"))}</span>
+    </footer>`;
+
+    slot.innerHTML = `<div class="pm-hist-timeline" role="log" aria-label="${esc(tx("peer.historyListAria", "与 {name} 的往来记录", { name: displayName }))}">${daysHTML}${moreHTML}</div>${footHTML}`;
     slot.querySelector("#peer-hist-more")?.addEventListener("click", () => loadMorePeerHistory());
 
     if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
@@ -21478,7 +21886,7 @@
         }
       }
       markProgrammaticScroll();
-      bodyEl.scrollTop = bodyEl.scrollHeight || 0;
+      bodyEl.scrollTop = 0;
     };
     if (typeof requestAnimationFrame === "function") {
       peerHistoryScrollRAF = requestAnimationFrame(() => {
@@ -21528,7 +21936,7 @@
       }
       d.historyAnchorMsgId = anchor;
       d.historyLoading = false;
-      renderPeerHistory({ scrollMode: anchor ? "anchor" : "bottom" });
+      renderPeerHistory({ scrollMode: anchor ? "anchor" : "top" });
     } catch (err) {
       if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
       d.historyLoading = false;
@@ -21543,7 +21951,6 @@
     const peerId = d.historyPeerId;
     const seq = d.historySeq;
     const bodyEl = $("#int-modal-body");
-    const prevScrollHeight = bodyEl?.scrollHeight || 0;
     const prevScrollTop = bodyEl?.scrollTop || 0;
     d.historyLoadingMore = true;
     const moreBtn = $("#peer-hist-more");
@@ -21566,8 +21973,8 @@
       d.historyLoadingMore = false;
       renderPeerHistory({ scrollMode: "none" });
       if (bodyEl) {
-        const delta = (bodyEl.scrollHeight || 0) - prevScrollHeight;
-        bodyEl.scrollTop = Math.max(0, prevScrollTop + delta);
+        markProgrammaticScroll();
+        bodyEl.scrollTop = Math.max(0, prevScrollTop);
       }
     } catch (err) {
       if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
@@ -21608,6 +22015,7 @@
     d.historyFallbackName = opts.fallbackName || extractPeerNameFromEventText(opts.fallbackText || "");
     d.historyMsgs = [];
     d.historyTotal = 0;
+    d.historyTopicCount = 0;
     d.historyHasMore = false;
     d.historyNextBefore = "";
     d.historyErr = "";
@@ -21658,6 +22066,7 @@
     d.historyPeer = null;
     d.historyFallbackName = "";
     d.historyMsgs = [];
+    d.historyTopicCount = 0;
     d.historyHasMore = false;
     d.historyNextBefore = "";
     d.historyLoading = false;
@@ -21741,6 +22150,7 @@
       historyFallbackName: directHistoryPeerId ? (opts.fallbackName || extractPeerNameFromEventText(opts.fallbackText || "")) : "",
       historyMsgs: [],
       historyTotal: 0,
+      historyTopicCount: 0,
       historyHasMore: false,
       historyNextBefore: "",
       historyLoading: !!directHistoryPeerId,
