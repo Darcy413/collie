@@ -7981,12 +7981,148 @@
     const first = extractThreadTitleClause(clean) || clean;
     return clipThreadTitle(first);
   }
-  function threadPreviewFromEntry(e) {
+  const PREVIEW_TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{2,}:?\s*\|\s*$/;
+  const PREVIEW_HR_RE = /^\s*(?:[-*_]\s*){3,}$/;
+  const PREVIEW_URL_RE = /\b(?:https?|ftp|file|hdfs|s3|gs):\/\/[^\s<>()（）\[\]【】「」『』"'，。！？、；：]+/gi;
+  const PREVIEW_LONG_PATH_RE = /(?<![A-Za-z0-9_])(?:(?:~\/|\/|\.\.?\/)(?:[^\s/\\<>()（）\[\]【】「」『』"'，。！？、；：]+[/\\]){2,}[^\s<>()（）\[\]【】「」『』"'，。！？、；：]*|[A-Za-z]:\\(?:[^\s/\\<>()（）\[\]【】「」『』"'，。！？、；：]+\\){2,}[^\s<>()（）\[\]【】「」『』"'，。！？、；：]*|(?:[A-Za-z0-9_.-]+\/){3,}[A-Za-z0-9_.-]+(?::\d+(?:-\d+)?)?)/g;
+  const PREVIEW_HAS_WORD_RE = /[\p{L}\p{N}]/u;
+
+  function stripMarkdownTableLines(text) {
+    const rawLines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    const drop = new Array(rawLines.length).fill(false);
+    for (let i = 0; i < rawLines.length; i++) {
+      if (PREVIEW_TABLE_SEP_RE.test(rawLines[i])) {
+        drop[i] = true;
+        if (i > 0 && rawLines[i - 1].includes("|")) drop[i - 1] = true;
+        let j = i + 1;
+        while (j < rawLines.length && rawLines[j].trim() && rawLines[j].includes("|")) {
+          drop[j] = true;
+          j++;
+        }
+        i = j - 1;
+      } else if (/^\s*\|.*\|\s*$/.test(rawLines[i])) {
+        drop[i] = true;
+      }
+    }
+    const out = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      if (!drop[i]) out.push(rawLines[i]);
+    }
+    return out.join("\n");
+  }
+  function shortenPreviewLongPath(match) {
+    const segs = String(match || "").replace(/[/\\]+$/, "").split(/[/\\]+/).filter(Boolean);
+    const rawBase = segs.length ? segs[segs.length - 1] : "";
+    const base = rawBase.replace(/(?::\d+(?:-\d+)?|[#?]\S*)$/, "");
+    if (!base || base === "." || base === ".." || base.length > 36) return "";
+    return base;
+  }
+  function cleanThreadPreviewLine(raw) {
+    let s = String(raw || "").trim();
+    if (!s || PREVIEW_HR_RE.test(s)) return "";
+    let prev = "";
+    for (let pass = 0; pass < 4 && s !== prev; pass++) {
+      prev = s;
+      s = s
+        .replace(/^(?:>\s*)+/, "")
+        .replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "")
+        .replace(/^#{1,6}(?:\s+|$)/, "")
+        .replace(/^(?:[-*+•]\s+|\d+[.)]\s+)/, "")
+        .replace(/^\[[ xX~*!]\]\s+/, "")
+        .trim();
+    }
+    if (!s || PREVIEW_HR_RE.test(s)) return "";
+    s = s
+      .replace(/<\/?(?:details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open))?)?|summary|br\s*\/?)>/gi, " ")
+      .replace(/<\/?(?:kbd|code|b|strong|i|em|span|del|s|mark|u|small|sub|sup)\b[^>]*>/gi, "")
+      .replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ")
+      .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
+      .replace(/\[image:[^\]]+\]/g, " ")
+      .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
+      .replace(/(\*\*|__|~~)/g, "")
+      .replace(/`+/g, "")
+      .replace(/(^|[\s（(【\[「『])\*([^\s*][^*]*?[^\s*]|[^\s*])\*(?=$|[\s，。！？、：；.,!?)）】\]」』])/g, "$1$2")
+      .replace(/(^|[\s（(【\[「『])_([^\s_][^_]*?[^\s_]|[^\s_])_(?=$|[\s，。！？、：；.,!?)）】\]」』])/g, "$1$2");
+    const withoutRefs = s.replace(PREVIEW_URL_RE, " ").replace(PREVIEW_LONG_PATH_RE, " ");
+    if (!PREVIEW_HAS_WORD_RE.test(withoutRefs)) return "";
+    s = s
+      .replace(PREVIEW_URL_RE, " ")
+      .replace(PREVIEW_LONG_PATH_RE, (m) => shortenPreviewLongPath(m))
+      .replace(/[（(]\s*[，,、；;：:\s]*[）)]/g, "")
+      .replace(/[（(]\s*[，,、；;：:]+\s*/g, (m) => m[0])
+      .replace(/\s*[，,、；;：:]+\s*([）)])/g, "$1")
+      .replace(/\[\s*\]/g, "")
+      .replace(/【\s*】/g, "")
+      .replace(/\s+([，。！？、：；.,!?;:])/g, "$1")
+      .replace(/([（(【\[「『])\s+/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    return PREVIEW_HAS_WORD_RE.test(s) ? s : "";
+  }
+  function cleanThreadPreviewText(rawText) {
+    const raw = String(rawText || "");
+    const stripped = stripMarkdownTableLines(stripFencedBlocks(raw, "\n"));
+    const lines = [];
+    for (const line of stripped.split("\n")) {
+      const cleaned = cleanThreadPreviewLine(line);
+      if (cleaned) lines.push(cleaned);
+    }
+    if (lines.length) {
+      return lines.join(" ").replace(/([，。！？、：；])\s+/g, "$1").replace(/\s+/g, " ").trim();
+    }
+    if (/\[image:[^\]]+\]/.test(raw)) return tx("collie.imageMsg", "图片消息");
+    return "";
+  }
+  function normalizeThreadCompareText(s) {
+    return String(s || "").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+  }
+  function threadBigramDice(a, b) {
+    if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+    const counts = new Map();
+    for (let i = 0; i < a.length - 1; i++) {
+      const g = a.slice(i, i + 2);
+      counts.set(g, (counts.get(g) || 0) + 1);
+    }
+    let overlap = 0;
+    for (let i = 0; i < b.length - 1; i++) {
+      const g = b.slice(i, i + 2);
+      const c = counts.get(g) || 0;
+      if (c > 0) {
+        overlap++;
+        counts.set(g, c - 1);
+      }
+    }
+    return (2 * overlap) / (a.length - 1 + b.length - 1);
+  }
+  function isThreadPreviewRedundant(body, title, fullTitle) {
+    const normBody = normalizeThreadCompareText(body);
+    if (!normBody) return true;
+    const normNoAck = normalizeThreadCompareText(stripLeadingThreadAck(body));
+    const bodyVariants = normNoAck && normNoAck !== normBody ? [normBody, normNoAck] : [normBody];
+    const titleCandidates = [];
+    for (const t of [title, fullTitle]) {
+      const nt = normalizeThreadCompareText(t);
+      if (nt && !titleCandidates.includes(nt)) titleCandidates.push(nt);
+    }
+    for (const nt of titleCandidates) {
+      for (const nb of bodyVariants) {
+        if (nb === nt) return true;
+        if (nt.includes(nb) && (nb.length >= nt.length * 0.6 || nt.length - nb.length <= 4)) return true;
+        if (nb.includes(nt) && (nb.length - nt.length <= 4 && nt.length / nb.length >= 0.72)) return true;
+        if (Math.min(nb.length, nt.length) >= 6 && threadBigramDice(nb, nt) >= 0.85) return true;
+      }
+    }
+    return false;
+  }
+  function threadPreviewFromEntry(e, opts = null) {
     if (!e) return "";
+    const body = cleanThreadPreviewText(threadEntryPlainText(e));
+    if (!body) return "";
+    if (opts && (opts.title || opts.fullTitle) && isThreadPreviewRedundant(body, opts.title, opts.fullTitle)) {
+      return "";
+    }
     const who = threadWhoLabel(e);
-    const body = collapseThreadMarkdown(threadEntryPlainText(e));
-    const text = body || (e.role === "user" ? tx("collie.attachMsg", "附件消息") : tx("collie.newReply", "新回复"));
-    const clipped = text.length > 90 ? text.slice(0, 90) + "…" : text;
+    const clipped = body.length > 120 ? body.slice(0, 120) + "…" : body;
     return `${who}：${clipped}`;
   }
   function entryConfirmOptions(e) {
@@ -8345,7 +8481,7 @@
   // and fold multi-turn pal exchanges sharing the same `peer:<id>:<topic>` together.
   function computeReplyThreads(allEntries) {
     const entries = allEntries || [];
-    const cacheKey = `${entriesFingerprint(entries)}|${knownWorkersFingerprint()}`;
+    const cacheKey = `${curLang()}|${entriesFingerprint(entries)}|${knownWorkersFingerprint()}`;
     if (_replyThreadsCache.val && _replyThreadsCache.key === cacheKey) {
       return _replyThreadsCache.val;
     }
@@ -8712,6 +8848,9 @@
       const rootTitleSource = rootRaw || rootSummary;
       const rootFullTitle = threadFullTitleText(rootTitleSource, rootSummary);
       const hasInPlace = list.some((x) => !!x?.in_place);
+      const title = topic || threadTitleFromText(rootTitleSource);
+      const fullTitle = topic || rootFullTitle;
+      const previewSource = latestReply || (topic ? latest : null);
       const thObj = {
         rootId,
         root,
@@ -8724,9 +8863,9 @@
         hasInPlace,
         topic,
         topicKey,
-        title: topic || threadTitleFromText(rootTitleSource),
-        fullTitle: topic || rootFullTitle,
-        preview: latestReply ? threadPreviewFromEntry(latestReply) : "",
+        title,
+        fullTitle,
+        preview: previewSource ? threadPreviewFromEntry(previewSource, { title, fullTitle }) : "",
       };
       allThreads.set(rootId, thObj);
       for (const x of list) allMsgToRoot.set(entryKey(x), rootId);
@@ -37777,11 +37916,11 @@
     const renderRow = ({ th, pending, pendingKind, activeWorkers, hasBlockedWorker, inProgress }, foldMeta) => {
       const isAct = activeThreadRoot === th.rootId;
       const lastAt = th.latest?.at ? sepTime(+new Date(th.latest.at)) : "";
-      const metaParts = [th.replyCount > 0 ? tx("collie.repliesCount", "{n} 条回复", { n: th.replyCount }) : tx("collie.oneMsg", "1 条消息")];
-      if (th.branchCount > 0) metaParts.push(tx("notes.hasBranch", "含分支"));
+      const metaParts = [];
       if (activeWorkers.length > 0) {
         metaParts.push(hasBlockedWorker ? tx("notes.agentBlocked", "Agent 等确认") : tx("side.liveAllRunning", "{n} 个在跑", { n: activeWorkers.length }));
       }
+      if (th.replyCount > 0) metaParts.push(tx("collie.repliesCount", "{n} 条回复", { n: th.replyCount }));
       const dotCls = pending ? "is-attn" : inProgress ? "" : "is-idle";
       const srPrefix = pendingKind === "opt"
         ? tx("notes.decisionPrefix", "待拍板，")
@@ -37798,10 +37937,13 @@
       const previewHtml = th.preview
         ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>`
         : "";
-      const metaInner = `<div class="th-pop-meta"><span>${esc(metaParts.join(" · "))}</span><span>${esc(lastAt)}</span></div>`;
-      const metaHtml = foldMeta
-        ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${metaInner}</div></div>`
-        : metaInner;
+      const metaText = metaParts.join(" · ");
+      const metaInner = (metaText || lastAt)
+        ? `<div class="th-pop-meta${metaText ? "" : " is-time-only"}">${metaText ? `<span class="th-pop-meta-info">${esc(metaText)}</span>` : ""}${lastAt ? `<span class="th-pop-meta-time">${esc(lastAt)}</span>` : ""}</div>`
+        : "";
+      const metaHtml = metaInner
+        ? (foldMeta ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${metaInner}</div></div>` : metaInner)
+        : "";
       const pendCls = pending ? ` is-pending is-pending-${pendingKind}` : "";
       return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${inProgress ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${inProgress ? ' data-th-active="1"' : ""}>
         <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
