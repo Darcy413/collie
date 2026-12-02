@@ -43,39 +43,23 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   const interjectMatch = src.match(/\.wd-interject-btn\s*\{([^}]*)\}/);
   assert.ok(interjectMatch && interjectMatch[1].includes("border: 0;") && interjectMatch[1].includes("background: transparent;"), name + " .wd-interject-btn must remove stiff white-box border");
 
-  // 1b) Header noise reduction: hide stacked .wd-kind and .wd-role pills globally, keep dot separators
-  assert.ok(src.includes(".wd-head .wd-kind,\n.wd-head .wd-role { display: none !important; }"), name + " must hide redundant gray header pills globally");
-  assert.ok(src.includes(".wd-meta > #wd-model .wd-model-effort { display: none; }"), name + " must keep subtitle model compact without effort clutter");
-  assert.ok(src.includes(".wd-meta > .wd-cwd:not([hidden]):not(:empty)::before"), name + " must separate leaf cwd with quiet dot");
+  // 1b) Header metadata restored cleanly (desktop keeps #wd-kind, #wd-role, .wd-model-effort; mobile restores .wd-meta-kind and hides .wd-cwd)
+  assert.ok(!/^\.wd-meta > #wd-model \.wd-model-effort/m.test(src), name + " desktop header must keep .wd-model-effort visible");
+  assert.ok(src.includes(".wd-head .wd-meta > .wd-cwd { display: none !important; }"), name + " mobile <=760px must hide .wd-cwd so #wd-model is not crowded");
+  assert.ok(src.includes(".wd-head .wd-meta > .wd-meta-kind:not([hidden])"), name + " mobile <=760px must restore inline .wd-meta-kind engine label");
 
-  // 1c) Inline 1px vertical step rail + auto-lightened all-done fold, zero :has() / height transitions
-  assert.ok(src.includes(".wd-plan-inline") && src.includes(".wd-step-rail") && src.includes(".wd-plan-fold"), name + " must declare inline step rail and auto-lightened all-done disclosure styles");
-  assert.ok(!/\.wd-plan-[^{]*\{[^}]*transition:[^;]*(?:max-height|height|block-size)/i.test(src), name + " must never animate layout height on inline plan");
-  assert.ok(!/\.wd-step-[^{]*:has\(/.test(src), name + " must not use :has() on inline step rail selectors");
+  // 1c) Inline step rail completely removed (single authoritative bottom #wd-todo-trigger + #wd-todo-sheet)
+  assert.ok(!src.includes(".wd-plan-inline") && !src.includes(".wd-plan-fold"), name + " must remove inline step rail CSS in favor of single bottom todo dock");
 }
 
-for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
-  const sbox = { window: {}, globalThis: {}, localStorage: { getItem: () => null, setItem() {} } };
-  vm.runInNewContext(src, sbox, { filename: name });
-  const D = sbox.globalThis.CollieI18n.D;
-  for (const key of [
-    "tl.donePriorSteps", "tl.doneChangedFiles", "tl.doneChangedOneFile",
-    "worker.inlinePlanTitle", "worker.inlinePlanAllDone", "worker.inlinePlanAllDoneOne",
-  ]) {
-    assert.ok(D.zh[key], name + " missing zh key " + key);
-    assert.ok(D.en[key], name + " missing en key " + key);
-  }
-}
 assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay synced");
-for (const sym of [
-  "function tlFormatCompactDurMs(",
-  "function isWdLastTurnShortBody(",
-  "function computeWdInlinePlanState(",
-  "function renderWdInlinePlanHtml(",
-  "function wdCompactCwdLabel(",
-]) {
+for (const sym of ["function tlFormatCompactDurMs(", "function wdCompactCwdLabel("]) {
   assert.ok(appSrc.includes(sym), "web/app.js must declare hoisted " + sym);
   assert.ok(demoAppSrc.includes(sym), "docs/demo/app.js must stay synced with " + sym);
+}
+for (const removed of ["wdInlinePlanShown", "computeWdInlinePlanState", "renderWdInlinePlanHtml", "isWdLastTurnShortBody"]) {
+  assert.ok(!appSrc.includes(removed), "web/app.js must remove inline step rail symbol " + removed);
+  assert.ok(!demoAppSrc.includes(removed), "docs/demo/app.js must remove inline step rail symbol " + removed);
 }
 
 // ─── 2. Runtime VM Harness ───
@@ -226,26 +210,33 @@ function resetWd() {
   wd.innerHTML = "";
 }
 
-// ─── 3. Header Noise Reduction: Hidden Pills + Leaf CWD + Full Path Tooltip ───
+// ─── 3. Restored Header Metadata: Visible #wd-kind/#wd-role + Distinguishable CWD + Full Path Tooltip ───
 T.setWorkerEnv({ status: "waiting", cwd: "/home/dev/agent-workspace/open-release/collie-cli" });
 T.syncWorkerDrawerMeta({ skipThreadRedraw: true });
-assert.equal(getEl("#wd-kind").hidden, true, "#wd-kind gray badge stays hidden");
-assert.equal(getEl("#wd-role").hidden, true, "#wd-role gray badge stays hidden");
-assert.equal(getEl("#wd-cwd").textContent, "collie-cli", "#wd-cwd displays compact leaf directory name");
+assert.equal(getEl("#wd-kind").hidden, false, "#wd-kind engine label is restored");
+assert.equal(getEl("#wd-kind").textContent, "antigravity");
+assert.equal(getEl("#wd-role").hidden, false, "#wd-role worker role label is restored");
+assert.equal(getEl("#wd-meta-kind").hidden, false, "#wd-meta-kind mobile engine label stays populated");
+assert.equal(getEl("#wd-cwd").textContent, "~/…/open-release/collie-cli", "#wd-cwd displays distinguishable parent/leaf path");
 assert.equal(getEl("#wd-cwd").title, "/home/dev/agent-workspace/open-release/collie-cli", "#wd-cwd title preserves full path tooltip");
 
-// Multi-machine compact cwd keeps machine prefix + leaf dir
+// Multi-machine distinguishable cwd keeps machine prefix + relative parent/leaf
 assert.deepEqual(
   { ...T.wdCompactCwdLabel("/Users/alex/code/shop-web", "~/code/shop-web", "mac", [{ id: "", name: "hub" }, { id: "mac", name: "mac" }]) },
-  { label: "mac · shop-web", fullTitle: "mac · /Users/alex/code/shop-web" },
+  { label: "mac · ~/code/shop-web", fullTitle: "mac · /Users/alex/code/shop-web" },
+);
+assert.deepEqual(
+  { ...T.wdCompactCwdLabel("/var/data/builds/team/collie-cli", "/var/data/builds/team/collie-cli", "", [{ id: "", name: "hub" }]) },
+  { label: "/…/team/collie-cli", fullTitle: "/var/data/builds/team/collie-cli" },
 );
 
-// Compact done duration helper: 35m 46s -> 35m, 0ms -> ""
-assert.equal(T.tlFormatCompactDurMs((35 * 60 + 46) * 1000), "35m");
+// Compact duration helper preserves seconds for >= 60s (e.g. 1m 59s, 35m 46s)
+assert.equal(T.tlFormatCompactDurMs(119 * 1000), "1m 59s");
+assert.equal(T.tlFormatCompactDurMs((35 * 60 + 46) * 1000), "35m 46s");
 assert.equal(T.tlFormatCompactDurMs(4200), "4.2s");
 assert.equal(T.tlFormatCompactDurMs(30), "");
 
-// ─── 4. Waiting State + Short Body: Inline 1px Step Rail, Zero Monitoring Noise, Bottom Bar Dedup ───
+// ─── 4. Single Authoritative Bottom Todo Dock + Restored CoT Summary + Frameless Interject Flow ───
 resetWd();
 const waitingMsgs = [
   { kind: "user", turn_id: "t1", text: "构建发布包并跑通双端冒烟" },
@@ -265,22 +256,16 @@ const waitingMsgs = [
 T.drawThread(waitingMsgs, wd);
 const htmlWait = wd.innerHTML;
 
-// Quiet collapsed prior-turn summary: "已完成前置步骤 · 35m · 变更 2 文件", zero IDE count spam, zero .turn-foot-meta
-assert.ok(htmlWait.includes("已完成前置步骤 · 35m · 变更 2 文件"), "collapsed done capsule renders quiet single paper line: " + htmlWait);
-assert.ok(!htmlWait.includes("查阅 ") && !htmlWait.includes("修改 ") && !htmlWait.includes("运行 "), "no verbose IDE count string in collapsed summary");
-assert.ok(!htmlWait.includes('class="turn-foot-meta"'), "no standalone diff stat row");
+// Restored rich CoT collapsed summary + diff footer
+assert.ok(htmlWait.includes("已完成 · 思考 35m 46s · 修改 2 处"), "collapsed done capsule preserves rich CoT thought duration and tool counts: " + htmlWait);
+assert.ok(!htmlWait.includes("已完成前置步骤"), "collapsed done capsule must not erase CoT/tool summary into generic prior-steps copy");
+assert.ok(htmlWait.includes('class="turn-foot-meta"') && htmlWait.includes("变更 2 个文件"), "changed file diff stat footer stays visible");
 
-// Unfolded 1px vertical step rail below short reply, zero monitoring noise
-assert.ok(htmlWait.includes('class="wd-plan-inline"') && htmlWait.includes('class="wd-step-rail is-waiting"'), "waiting state with short reply unfolds 1px vertical step rail");
-assert.ok(htmlWait.includes("执行步骤") && htmlWait.includes("3 / 6"), "step rail header displays step ratio");
-assert.ok(htmlWait.includes('class="wd-step-item is-active" aria-current="step"') && htmlWait.includes('class="tl-node-live"'), "active step shows breathing dot and aria-current=step");
-assert.ok(htmlWait.includes("等待云端构建流水线完成") && htmlWait.includes("汇总验收报告并回传主会话"), "real step titles rendered");
-assert.ok(!htmlWait.includes("下次巡检") && !htmlWait.includes("已等待") && !htmlWait.includes("00:18") && !htmlWait.includes("#build-"), "strictly zero monitoring noise (no per-step duration, countdown, or task ID)");
-
-// Bottom bar dedup + preserved on-demand interject flow
-assert.equal(getEl("#wd-todo-trigger").hidden, true, "bottom #wd-todo-trigger hides when inline step rail is shown");
-assert.equal(getEl("#wd-peek-note").hidden, false, "calm #wd-peek-note stays visible when inline step rail is shown");
-assert.equal(getEl("#wd-peek-note").textContent, "由 Collie 持续盯控");
+// Zero inline step rail in stream -> single clickable #wd-todo-trigger in bottom dock
+assert.ok(!htmlWait.includes('class="wd-plan-inline"') && !htmlWait.includes('class="wd-plan-fold"'), "no duplicate inline step rail in message stream");
+assert.equal(getEl("#wd-todo-trigger").hidden, false, "bottom #wd-todo-trigger is always the single authoritative todo entry");
+assert.equal(getEl("#wd-todo-count").textContent, "3/6 步");
+assert.equal(getEl("#wd-peek-note").hidden, true, "#wd-peek-note yields cleanly to #wd-todo-trigger");
 assert.equal(getEl("#wd-peek-foot").hidden, false, "peek footer stays visible by default");
 assert.equal(getEl("#wd-composer").hidden, true, "composer is NEVER permanently visible");
 
@@ -292,49 +277,12 @@ getEl("#wd-composer-collapse").dispatch("click");
 assert.equal(getEl("#wd-composer").hidden, true, "clicking collapse hides #wd-composer");
 assert.equal(getEl("#wd-peek-foot").hidden, false, "peek footer returns cleanly");
 
-// ─── 5. Long Reply Suppresses Inline Step Rail -> Bottom Dock Shows #wd-todo-trigger On Demand ───
-resetWd();
-const longReplyMsgs = waitingMsgs.slice(0, -1).concat([
-  { kind: "assistant", turn_id: "t1", text: "详细构建报告：\n\n" + "这是一段很长的验收详情说明，涵盖了所有平台产物校验、依赖审计与性能基线对比结果。".repeat(18) },
-]);
-T.drawThread(longReplyMsgs, wd);
-assert.ok(!wd.innerHTML.includes('class="wd-plan-inline"'), "long reply suppresses inline step rail");
-assert.equal(getEl("#wd-todo-trigger").hidden, false, "bottom #wd-todo-trigger shows on demand when step rail is not inline");
-assert.equal(getEl("#wd-peek-note").hidden, true, "#wd-peek-note yields to on-demand #wd-todo-trigger");
-
-// ─── 6. All Steps Completed -> Auto-Lightens Into Collapsed <details class="wd-plan-fold"> + EN Bilingual Parity ───
-resetWd();
-T.setWorkerEnv({ status: "done", cwd: "/home/dev/agent-workspace/open-release/collie-cli" });
-const allDoneMsgs = [
-  { kind: "user", turn_id: "t1", text: "构建发布包并跑通双端冒烟" },
-  { kind: "tool", turn_id: "t1", step_id: "s4", name: "update_steps", input: "6/6", detail: [
-    "[x] 校验版本标签与多平台构建配置",
-    "[x] 编译 Linux / macOS 发行包并生成校验和",
-    "[x] 等待云端构建流水线完成",
-    "[x] 拉取双端产物并执行冒烟测试",
-    "[x] 比对离线包体积与首屏性能基线",
-    "[x] 汇总验收报告并回传主会话",
-  ].join("\n") },
-  { kind: "assistant", turn_id: "t1", text: "v2.4.0 跨平台发布包已全部验收通过。" },
-];
-T.drawThread(allDoneMsgs, wd);
-assert.ok(!wd.innerHTML.includes('class="wd-plan-inline"'), "all-done worker automatically recedes expanded inline step rail");
-assert.ok(wd.innerHTML.includes('<details class="wd-plan-fold"') && wd.innerHTML.includes("已完成全部 6 个步骤"), "all-done worker renders auto-lightened collapsed disclosure");
-assert.ok(!wd.innerHTML.includes("总耗时"), "all-done disclosure has zero fabricated total duration noise");
-assert.equal(getEl("#wd-todo-trigger").hidden, true, "bottom dock stays clean without redundant 6/6 trigger");
-
-// English locale check for both inline waiting rail and all-done fold
+// English locale check for restored CoT collapsed summary
 ctx.CollieI18n.setLang("en", { persist: false, notify: false });
 resetWd();
 T.setWorkerEnv({ status: "waiting", cwd: "/home/dev/agent-workspace/open-release/collie-cli" });
 T.drawThread(waitingMsgs, wd);
-assert.ok(wd.innerHTML.includes("Completed prior steps · 35m · 2 files changed"), "EN collapsed summary matches quiet paper format");
-assert.ok(wd.innerHTML.includes(">Steps</span>") && wd.innerHTML.includes(">3 / 6</span>"), "EN inline step rail uses localized Steps header");
-
-resetWd();
-T.setWorkerEnv({ status: "done", cwd: "/home/dev/agent-workspace/open-release/collie-cli" });
-T.drawThread(allDoneMsgs, wd);
-assert.ok(wd.innerHTML.includes("Completed all 6 steps"), "EN all-done fold uses localized label");
+assert.ok(wd.innerHTML.includes("Done · Thought 35m 46s · 2 edits"), "EN collapsed summary preserves rich CoT thought duration and tool counts: " + wd.innerHTML);
 
 console.log("ALL_WORKER_DRAWER_PAPER_POLISH_TESTS_OK");
 `

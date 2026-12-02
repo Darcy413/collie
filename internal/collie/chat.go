@@ -2,6 +2,7 @@ package collie
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,19 +64,20 @@ type Message struct {
 
 // transcript incrementally parses an agent's JSONL session log.
 type transcript struct {
-	path    string
-	format  string // claude | codex | agy | acp
-	offset  int64
-	msgs    []*Message
-	tools   map[string]*Message
-	pending []*Message // agy: tool calls waiting for their output, in order
-	lastID  string
-	turnID  string // current turn_id (immutable byte-offset key of the turn's user line)
-	dropped int    // messages trimmed off the front, so positions stay stable
-	partial bool   // offset may be mid-line: skip to the next line first
-	began   int64  // where reading started (0: the top of the log)
-	lineAt  int64  // where the line being parsed starts
-	limit   int64  // stop reading here (0: at the end)
+	path     string
+	format   string // claude | codex | agy | acp
+	offset   int64
+	msgs     []*Message
+	tools    map[string]*Message
+	pending  []*Message // agy: tool calls waiting for their output, in order
+	lastID   string
+	turnID   string   // current turn_id (immutable byte-offset key of the turn's user line)
+	lastPlan *Message // latest update_steps / TodoWrite / update_plan tool call across the full log
+	dropped  int      // messages trimmed off the front, so positions stay stable
+	partial  bool     // offset may be mid-line: skip to the next line first
+	began    int64    // where reading started (0: the top of the log)
+	lineAt   int64    // where the line being parsed starts
+	limit    int64    // stop reading here (0: at the end)
 }
 
 const (
@@ -184,9 +186,122 @@ func (t *transcript) openTail() {
 		t.offset, t.partial = fi.Size()-win, true
 		t.update()
 		if len(t.msgs) >= maxMessages/2 {
+			if t.lastPlan == nil && t.began > 0 {
+				t.lastPlan = findLatestPlanBefore(t.path, t.format, t.began)
+			}
 			return
 		}
 	}
+}
+
+func isPlanToolName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "update_steps", "todowrite", "todo_write", "update_plan":
+		return true
+	}
+	return false
+}
+
+func isPlanMessage(m *Message) bool {
+	if m == nil || m.Kind != "tool" || !isPlanToolName(m.Name) {
+		return false
+	}
+	return strings.TrimSpace(m.Detail) != "" || strings.TrimSpace(m.Input) != ""
+}
+
+func chunkHasPlanMarker(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	low := bytes.ToLower(b)
+	return bytes.Contains(low, []byte("update_steps")) ||
+		bytes.Contains(low, []byte("todowrite")) ||
+		bytes.Contains(low, []byte("todo_write")) ||
+		bytes.Contains(low, []byte("update_plan"))
+}
+
+// findLatestPlanBefore scans backwards from `before` for the most recent
+// structured plan/todo tool call when openTail's initial byte window started
+// past the last update_steps / TodoWrite / update_plan entry.
+func findLatestPlanBefore(path, format string, before int64) *Message {
+	if before <= 0 || path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	const (
+		defaultChunk = 512 << 10
+		maxLineChunk = 16 << 20
+		maxBackScan  = 64 << 20
+	)
+	minStart := int64(0)
+	if before > maxBackScan {
+		minStart = before - maxBackScan
+	}
+	isACP := format == "doubao" || format == "cursor" || format == "pi" || format == "omp" || format == "acp"
+	end := before
+	chunkSize := int64(defaultChunk)
+	for end > minStart {
+		start := end - chunkSize
+		if start < minStart {
+			start = minStart
+		}
+		buf := make([]byte, end-start)
+		n, rerr := f.ReadAt(buf, start)
+		if n <= 0 && rerr != nil {
+			break
+		}
+		buf = buf[:n]
+		var aligned []byte
+		var nextEnd int64
+		if start > 0 {
+			nl := bytes.IndexByte(buf, '\n')
+			if nl < 0 {
+				if start == minStart || chunkSize >= maxLineChunk {
+					break
+				}
+				chunkSize *= 2
+				continue
+			}
+			aligned = buf[nl+1:]
+			nextEnd = start + int64(nl) + 1
+		} else {
+			aligned = buf
+			nextEnd = 0
+		}
+		chunkSize = defaultChunk
+		if chunkHasPlanMarker(aligned) {
+			lines := bytes.Split(aligned, []byte{'\n'})
+			if isACP {
+				tmp := &transcript{format: format, tools: map[string]*Message{}}
+				for _, ln := range lines {
+					if len(ln) > 0 {
+						tmp.line(ln)
+					}
+				}
+				if tmp.lastPlan != nil {
+					return tmp.lastPlan
+				}
+			} else {
+				for i := len(lines) - 1; i >= 0; i-- {
+					ln := lines[i]
+					if len(ln) == 0 || !chunkHasPlanMarker(ln) {
+						continue
+					}
+					tmp := &transcript{format: format, tools: map[string]*Message{}}
+					tmp.line(ln)
+					if tmp.lastPlan != nil {
+						return tmp.lastPlan
+					}
+				}
+			}
+		}
+		end = nextEnd
+	}
+	return nil
 }
 
 // msgSync sends a transcript to one viewer as patches: the first carries the
@@ -194,7 +309,8 @@ func (t *transcript) openTail() {
 // (a tool call gets its output, a new message lands), so a long conversation
 // is not sent again on every line.
 type msgSync struct {
-	sent map[int]string // position → the message as last sent
+	sent     map[int]string // position → the message as last sent
+	sentPlan string         // JSON of lastPlan as last sent
 }
 
 type msgPatch struct {
@@ -202,6 +318,7 @@ type msgPatch struct {
 	From    int        `json:"from"` // position of msgs[0]
 	Msgs    []*Message `json:"msgs"`
 	Earlier int64      `json:"earlier,omitempty"` // cursor for older messages (see earlier)
+	Plan    *Message   `json:"plan,omitempty"`    // latest plan tool message even when older than the tail view
 }
 
 // patch: what changed since the last call, or nil.
@@ -213,8 +330,15 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 		b, _ := json.Marshal(msg)
 		enc[i] = string(b)
 	}
+	var planEnc string
+	if t.lastPlan != nil {
+		b, _ := json.Marshal(t.lastPlan)
+		planEnc = string(b)
+	}
+	initial := m.sent == nil
+	planChanged := planEnc != m.sentPlan
 	from := base + len(view)
-	if m.sent == nil {
+	if initial {
 		from = base
 	} else {
 		for i, s := range enc {
@@ -223,7 +347,7 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 				break
 			}
 		}
-		if from == base+len(view) && len(m.sent) == len(view) {
+		if from == base+len(view) && len(m.sent) == len(view) && !planChanged {
 			if _, ok := m.sent[base]; ok {
 				return nil
 			}
@@ -233,7 +357,12 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 	for i, s := range enc {
 		m.sent[base+i] = s
 	}
-	return &msgPatch{Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: t.earlierCursor()}
+	m.sentPlan = planEnc
+	p := &msgPatch{Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: t.earlierCursor()}
+	if t.lastPlan != nil && (initial || planChanged || from == base) {
+		p.Plan = t.lastPlan
+	}
+	return p
 }
 
 func (t *transcript) curTurnID() string {
@@ -256,6 +385,9 @@ func (t *transcript) add(m *Message) {
 	}
 	if m.Kind == "tool" && m.Summary == "" && m.Input != "" {
 		m.Summary = m.Input
+	}
+	if isPlanMessage(m) {
+		t.lastPlan = m
 	}
 	t.msgs = append(t.msgs, m)
 }
@@ -2065,6 +2197,9 @@ func (t *transcript) acpLine(line []byte) bool {
 			} else if e.TS >= m.StartedAt {
 				m.DurationMs = e.TS - m.StartedAt
 			}
+		}
+		if isPlanMessage(m) {
+			t.lastPlan = m
 		}
 		return true
 	case "error":

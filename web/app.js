@@ -32570,12 +32570,26 @@
       if (!preservedOlder) {
         el._older = null; // a fresh view: what was loaded before may not join it
         el._olderEarlier = 0;
+        el._serverPlan = null;
       }
     }
     list = list.slice(0, p.from - base).concat(p.msgs);
     if (p.base > base) {
-      if (el._older) el._older = el._older.concat(list.slice(0, p.base - base));
+      const dropped = list.slice(0, p.base - base);
+      if (el._older) el._older = el._older.concat(dropped);
+      else if (p.plan === undefined) {
+        for (let i = dropped.length - 1; i >= 0; i--) {
+          const dm = dropped[i];
+          if (dm && dm.kind === "tool" && tlIsPlanToolName(dm.name) && (dm.detail || dm.input)) {
+            el._serverPlan = dm;
+            break;
+          }
+        }
+      }
       list = list.slice(p.base - base); base = p.base;
+    }
+    if (p.plan !== undefined) {
+      el._serverPlan = p.plan || null;
     }
     el._msgs = list; el._base = base; el._liveEarlier = p.earlier || 0;
     return threadMsgs(el);
@@ -32984,6 +32998,15 @@
   // stream updates it; a thread never opened shows a skeleton of a
   // conversation, so nothing jumps when the messages land.
   const threadCache = new Map();
+  const threadPlanCache = new Map();
+  function keepThreadPlan(key, plan) {
+    if (!key) return;
+    threadPlanCache.delete(key);
+    if (plan) {
+      threadPlanCache.set(key, plan);
+      while (threadPlanCache.size > 24) threadPlanCache.delete(threadPlanCache.keys().next().value);
+    }
+  }
   const SKELETON = `<div class="thread-skel" aria-label="Loading">${["user", "a", "a short", "tools", "user short", "a", "a short"].map((c) => `<div class="sk ${c}"></div>`).join("")}</div>`;
   function primeThread(el, key) {
     el._sig = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._fresh = true;
@@ -33605,8 +33628,8 @@
     }
   }
 
-  function workerMsgsRawSig(msgs, earlier = 0) {
-    try { return `${earlier}|${JSON.stringify(msgs || [])}`; } catch { return ""; }
+  function workerMsgsRawSig(msgs, earlier = 0, plan = null) {
+    try { return `${earlier}|${plan ? JSON.stringify(plan) : ""}|${JSON.stringify(msgs || [])}`; } catch { return ""; }
   }
   function bindLazyToolRuns(el) {
     if (!el || el._lazyRunBound || typeof el.addEventListener !== "function") return;
@@ -34306,15 +34329,6 @@
           const nextBody = nextChild.querySelector?.(".compact-sep-body");
           if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
           if (curOpen) curChild.open = true;
-        } else if (k === "plan" && curChild.classList?.contains?.("wd-plan-fold") && nextChild.classList?.contains?.("wd-plan-fold")) {
-          const curOpen = !!curChild.open;
-          const curSum = curChild.querySelector?.("summary.wd-plan-fold-sum");
-          const nextSum = nextChild.querySelector?.("summary.wd-plan-fold-sum");
-          if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) curSum.innerHTML = nextSum.innerHTML;
-          const curBody = curChild.querySelector?.(".wd-plan-fold-body");
-          const nextBody = nextChild.querySelector?.(".wd-plan-fold-body");
-          if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
-          if (curOpen) curChild.open = true;
         } else if ((k.startsWith("rep:") || k.startsWith("int:")) && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
           curChild.classList.toggle("is-interim", nextChild.classList.contains("is-interim"));
           if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
@@ -34402,8 +34416,8 @@
       ? (wdCtx.liveAgent?.machine || wdCtx.livePane?.machine || wdCtx.supW?.machine || wdCtx.past?.machine || "")
       : (curPaneObj?.machine || "");
     const workerHome = (state.machines || []).find((m) => m.id === workerMach)?.home || "";
-    const wdTodos = el.id === "wd-thread" ? extractWorkerTodos(msgs) : null;
     if (el.id === "wd-thread") {
+      syncWorkerTodoUI(extractWorkerTodos(msgs, el._serverPlan || null));
       const firstUserMsg = msgs.find((x) => x && x.kind === "user" && !isCompactContinuationMsg(x));
       if (firstUserMsg) {
         const fp = parseUserParts(firstUserMsg.text);
@@ -34420,15 +34434,6 @@
     el._lastLiveWorking = !!liveCtx.isLiveWorking;
     const hasEarlier = earlierCursor(el) > 0;
     const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier });
-    let inlinePlan = null;
-    let inlinePlanHtml = "";
-    if (el.id === "wd-thread") {
-      const wdActivePane = wdCtx ? (wdCtx.liveAgent || (!wdCtx.past ? wdCtx.livePane : null)) : null;
-      el._lastWorkerStatus = wdCtx ? (resolveEffectiveWorkerStatus(wdCtx.supW, wdActivePane) || "") : "";
-      inlinePlan = computeWdInlinePlanState(wdTodos, groups, wdCtx, liveCtx);
-      inlinePlanHtml = renderWdInlinePlanHtml(wdTodos, inlinePlan);
-      syncWorkerTodoUI(wdTodos, { inlineShown: inlinePlan.mode !== "none" });
-    }
     const hasProgress = hasTurnRealProgress(groups);
     const awaitingFirstProgress = !hasEarlier && !hasProgress && !!(
       groups[0] && (groups[0].status === "active" || (el.id === "wd-thread" && isBootingAgentWorker(wdCtx)))
@@ -34442,8 +34447,7 @@
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
 
-    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, inlinePlanHtml, hasRunningStep: false, hasTimedRunningStep: false };
-    const planSigSuffix = inlinePlan?.sig ? `|plan:${inlinePlan.sig}` : "";
+    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, hasRunningStep: false, hasTimedRunningStep: false };
     const wantTailGroups = typeof drawOpts?.tailGroups === "number" && drawOpts.tailGroups > 0 ? drawOpts.tailGroups : 0;
     const useTailWindow = !!(wantTailGroups && !wasBackfilling && !el._sig && !el._animateEarlierPrepend && groups.length > wantTailGroups && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
     const useProgressive = useTailWindow || !!(drawOpts?.progressive && !wasChunking && !el._animateEarlierPrepend && groups.length > 60 && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
@@ -34457,7 +34461,7 @@
       const tailStart = Math.max(0, groups.length - tailCount);
       for (let gi = tailStart; gi < groups.length; gi++) {
         blocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
-        turnDataSigs[gi] = tlTurnDataSig(groups[gi]) + (groups[gi].isLastTurn ? planSigSuffix : "");
+        turnDataSigs[gi] = tlTurnDataSig(groups[gi]);
       }
       el.innerHTML = blocks.slice(tailStart).join("");
       el._hasRunningStep = renderOpts.hasRunningStep;
@@ -34614,7 +34618,7 @@
 
     const blocks = groups.map((g) => renderTurnBlock(g, msgs, el, renderOpts));
     const turnIds = groups.map((g) => g.id);
-    const turnDataSigs = groups.map((g) => tlTurnDataSig(g) + (awaitingFirstProgress && g.isLastTurn ? "|boot" : "") + (g.isLastTurn ? planSigSuffix : ""));
+    const turnDataSigs = groups.map((g) => tlTurnDataSig(g) + (awaitingFirstProgress && g.isLastTurn ? "|boot" : ""));
     const turnContentKeys = groups.map((g) => tlTurnContentKey(g));
     const sig = blocks.join("");
     const dataSigAll = turnDataSigs.join("\u001f");
@@ -34969,7 +34973,8 @@
     const rounded = Math.round(sec);
     if (rounded < 60) return rounded + "s";
     const m = Math.floor(rounded / 60);
-    return `${m}m`;
+    const s = rounded % 60;
+    return `${m}m ${s < 10 ? "0" : ""}${s}s`;
   }
   function tlFormatRunningMs(ms) {
     const sec = Math.max(0.1, Number(ms) / 1000);
@@ -35563,25 +35568,12 @@
       else if (!foldEnabled) isOpen = true;
       else if (turn.status === "done" && !hasAnyProse && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
 
-      const durStr = tlFormatCompactDurMs(sumDurMs);
-      const segEdited = new Set();
-      for (const s of steps) {
-        if (s.kind === "tool" && !s.error && (s.category === "edit" || (s.diffStat && (s.diffStat.added > 0 || s.diffStat.removed > 0)))) {
-          const fk = String(s.fullTarget || s.target || s.id || "").trim();
-          if (fk) segEdited.add(fk);
-        }
-      }
-      const editedN = segEdited.size;
-      const summaryParts = [tx("tl.donePriorSteps", "已完成前置步骤")];
-      if (durStr) summaryParts.push(durStr);
-      if (editedN > 0) {
-        summaryParts.push(
-          editedN === 1
-            ? tx("tl.doneChangedOneFile", "变更 1 文件")
-            : tx("tl.doneChangedFiles", "变更 {n} 文件", { n: editedN }),
-        );
-      }
-      const summaryText = summaryParts.join(" · ");
+      const durStr = tlFormatDurMs(sumDurMs);
+      let summaryText = "";
+      if (durStr && countsText) summaryText = tx("tl.doneSummaryWithDur", "已完成 · 思考 {dur} · {counts}", { dur: durStr, counts: countsText });
+      else if (durStr) summaryText = tx("tl.doneSummaryDurOnly", "已完成 · 思考 {dur}", { dur: durStr });
+      else if (countsText) summaryText = tx("tl.doneSummaryCountsOnly", "已完成 · {counts}", { counts: countsText });
+      else summaryText = `${tx("tl.donePrefix", "已完成")} · ${steps.length === 1 ? tx("tl.doneStepOne", "执行 1 步") : tx("tl.doneStepsOnly", "执行 {n} 步", { n: steps.length })}`;
 
       let railInnerHtml = "";
       let lazyAttr = "";
@@ -35725,6 +35717,9 @@
       }
     }
 
+    // Track per-turn edited file diff summary for the L1 conclusion footer.
+    const editedFiles = new Set();
+    let totalAdd = 0, totalDel = 0;
     let stepSeq = 0;
     let stepSegCount = 0;
     let askSeq = 0;
@@ -35742,7 +35737,15 @@
         const isLastStepSeg = si === lastStepSegIdx;
         const segStatus = seg.status || turn.status;
         const segActive = segStatus === "active";
-        const built = seg.steps.map((rawItem, idx) => buildTlStep(rawItem, turn, stepSeq++, isLastStepSeg && idx === seg.steps.length - 1, liveCtx, renderOpts, segActive));
+        const built = seg.steps.map((rawItem, idx) => {
+          const s = buildTlStep(rawItem, turn, stepSeq++, isLastStepSeg && idx === seg.steps.length - 1, liveCtx, renderOpts, segActive);
+          if (s.kind === "tool" && s.diffStat && (s.diffStat.added > 0 || s.diffStat.removed > 0)) {
+            if (s.target) editedFiles.add(s.target);
+            totalAdd += s.diffStat.added;
+            totalDel += s.diffStat.removed;
+          }
+          return s;
+        });
         const segKey = seg.segKey || (stepSegCount === 0 ? turn.id : `${turn.id}:seg${stepSegCount}`);
         stepSegCount++;
         const rawRef = segActive ? seg.steps[0]?.msg : seg.steps[seg.steps.length - 1]?.msg;
@@ -35790,8 +35793,14 @@
       partsHtml.push(renderStartupRailHtml(tx("worker.startingOutput", "正在启动，等待首条输出…"), { solo: false, segKey: "startup-rail" }));
     }
 
-    if (turn.isLastTurn && renderOpts.inlinePlanHtml) {
-      partsHtml.push(renderOpts.inlinePlanHtml);
+    if (turn.status === "done" && turn.replies.length > 0 && editedFiles.size > 0 && (totalAdd > 0 || totalDel > 0)) {
+      const filesLabel = editedFiles.size === 1
+        ? tx("tl.changedOneFile", "变更 1 个文件")
+        : tx("tl.changedFiles", "变更 {n} 个文件", { n: editedFiles.size });
+      const diffParts = [];
+      if (totalAdd > 0) diffParts.push(`<span class="diff-add">+${totalAdd}</span>`);
+      if (totalDel > 0) diffParts.push(`<span class="diff-del">-${totalDel}</span>`);
+      partsHtml.push(`<div class="turn-foot-meta" data-seg-key="foot"><span>${esc(filesLabel)}</span><span aria-hidden="true">·</span><span class="diff-stat">${diffParts.join("")}</span></div>`);
     }
 
     return `<div class="turn" data-turn-id="${esc(turn.id)}" data-turn-status="${esc(turn.status)}">${partsHtml.join("")}</div>`;
@@ -45079,7 +45088,6 @@
   const wdCollapseBtn = $("#wd-composer-collapse");
   const WD_TODO_RING_CIRC = 2 * Math.PI * 6.8;
   let wdTodosState = null;
-  let wdInlinePlanShown = false;
   let wdTodoListSig = "";
   let wdWorkingNoteTail = "";
   let wdWorkingNoteActive = false;
@@ -45155,188 +45163,107 @@
       tx("worker.todoSteps", "{done}/{total} 步", { done: d, total: tot }),
     );
   }
-  function extractWorkerTodos(msgs) {
-    if (!Array.isArray(msgs) || !msgs.length) return null;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (!m || m.kind !== "tool") continue;
-      const nm = String(m.name || "").trim().toLowerCase();
-      if (nm !== "update_steps" && nm !== "todowrite" && nm !== "todo_write" && nm !== "update_plan") continue;
-      const items = [];
-      const detail = String(m.detail || "").trim();
-      if (detail) {
-        for (const rawLine of detail.split("\n")) {
-          const ln = rawLine.trim();
-          const mm = ln.match(/^\[(x|>| |-|!)\]\s+(.+)$/i);
-          if (!mm) continue;
-          const mark = mm[1].toLowerCase();
-          const status = mark === "x" ? "done"
-            : mark === ">" ? "active"
-            : mark === "-" ? "skipped"
-            : mark === "!" ? "failed"
-            : "pending";
-          items.push({ title: mm[2].trim(), status });
-        }
+  function parseWorkerTodoMsg(m) {
+    if (!m || m.kind !== "tool") return null;
+    const nm = String(m.name || "").trim().toLowerCase();
+    if (nm !== "update_steps" && nm !== "todowrite" && nm !== "todo_write" && nm !== "update_plan") return null;
+    const items = [];
+    const detail = String(m.detail || "").trim();
+    if (detail) {
+      for (const rawLine of detail.split("\n")) {
+        const ln = rawLine.trim();
+        const mm = ln.match(/^\[(x|>| |-|!)\]\s+(.+)$/i);
+        if (!mm) continue;
+        const mark = mm[1].toLowerCase();
+        const status = mark === "x" ? "done"
+          : mark === ">" ? "active"
+          : mark === "-" ? "skipped"
+          : mark === "!" ? "failed"
+          : "pending";
+        items.push({ title: mm[2].trim(), status });
       }
-      if (!items.length) {
-        const rawJson = String(m.detail || m.input || "").trim();
-        if (rawJson.startsWith("{") || rawJson.startsWith("[")) {
-          try {
-            const parsed = JSON.parse(rawJson);
-            const arr = Array.isArray(parsed) ? parsed : (parsed?.steps || parsed?.todos || parsed?.plan);
-            if (Array.isArray(arr)) {
-              for (const s of arr) {
-                if (!s || typeof s !== "object") continue;
-                const st = String(s.status || "").toLowerCase();
-                const title = String(s.title || s.content || s.step || s.activeForm || "").trim();
-                if (!title) continue;
-                const status = (st === "done" || st === "completed") ? "done"
-                  : (st === "in_progress" || st === "running" || st === "active") ? "active"
-                  : (st === "skipped" || st === "cancelled" || st === "canceled") ? "skipped"
-                  : (st === "failed" || st === "error") ? "failed"
-                  : "pending";
-                items.push({ title, status });
-              }
+    }
+    if (!items.length) {
+      const rawJson = String(m.detail || m.input || "").trim();
+      if (rawJson.startsWith("{") || rawJson.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(rawJson);
+          const arr = Array.isArray(parsed) ? parsed : (parsed?.steps || parsed?.todos || parsed?.plan);
+          if (Array.isArray(arr)) {
+            for (const s of arr) {
+              if (!s || typeof s !== "object") continue;
+              const st = String(s.status || "").toLowerCase();
+              const title = String(s.title || s.content || s.step || s.activeForm || "").trim();
+              if (!title) continue;
+              const status = (st === "done" || st === "completed") ? "done"
+                : (st === "in_progress" || st === "running" || st === "active") ? "active"
+                : (st === "skipped" || st === "cancelled" || st === "canceled") ? "skipped"
+                : (st === "failed" || st === "error") ? "failed"
+                : "pending";
+              items.push({ title, status });
             }
-          } catch {}
-        }
-      }
-      if (items.length) {
-        const done = items.filter((it) => it.status === "done").length;
-        const activeIdx = items.findIndex((it) => it.status === "active");
-        const total = items.length;
-        const displayStep = activeIdx >= 0 ? activeIdx + 1 : done;
-        const activeTitle = activeIdx >= 0
-          ? items[activeIdx].title
-          : (done >= total ? tx("worker.todoAllDone", "全部步骤已完成") : (items[0]?.title || ""));
-        return { items, done, total, displayStep, activeTitle };
+          }
+        } catch {}
       }
     }
-    return null;
+    if (!items.length) return null;
+    const done = items.filter((it) => it.status === "done").length;
+    const activeIdx = items.findIndex((it) => it.status === "active");
+    const total = items.length;
+    const displayStep = activeIdx >= 0 ? activeIdx + 1 : done;
+    const activeTitle = activeIdx >= 0
+      ? items[activeIdx].title
+      : (done >= total ? tx("worker.todoAllDone", "全部步骤已完成") : (items[0]?.title || ""));
+    return { items, done, total, displayStep, activeTitle };
   }
-  function isWdLastTurnShortBody(groups) {
-    if (!Array.isArray(groups) || !groups.length) return true;
-    const last = groups[groups.length - 1];
-    const segs = last?.segments || [];
-    const texts = [];
-    for (const seg of segs) {
-      if ((seg.kind === "reply" || seg.kind === "interim") && seg.item?.msg?.text) {
-        const t = String(seg.item.msg.text).trim();
-        if (t) texts.push(t);
+  function extractWorkerTodos(msgs, fallbackPlan = null) {
+    if (Array.isArray(msgs) && msgs.length) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const parsed = parseWorkerTodoMsg(msgs[i]);
+        if (parsed) return parsed;
       }
     }
-    const joined = texts.join("\n");
-    if (!joined) return true;
-    if (/```|^\|.+\|/m.test(joined)) return false;
-    const lines = joined.split(/\n+/).filter((l) => l.trim()).length;
-    return joined.length <= 480 && lines <= 8;
-  }
-  function computeWdInlinePlanState(todos, groups, wdCtx, liveCtx) {
-    if (!todos || !Array.isArray(todos.items) || !todos.items.length) {
-      return { mode: "none", tone: "working", sig: "" };
-    }
-    const items = todos.items;
-    const allDone = items.every((it) => it.status === "done" || it.status === "skipped");
-    const activePane = wdCtx ? (wdCtx.liveAgent || (!wdCtx.past ? wdCtx.livePane : null)) : null;
-    const isLive = !!activePane && !wdCtx?.supW?.ended;
-    const effStatus = wdCtx ? (resolveEffectiveWorkerStatus(wdCtx.supW, activePane) || "") : "";
-    const isDoneStatus = effStatus === "done" || effStatus === "gone" || !isLive;
-    const isInProgressStatus = isLive && (
-      !!liveCtx?.isLiveWorking
-      || effStatus === "working"
-      || effStatus === "starting"
-      || effStatus === "waiting"
-      || effStatus === "retrying"
-      || effStatus === "blocked"
-      || (effStatus === "idle" && !allDone)
-      || (effStatus === "unknown" && !allDone)
-    );
-    const itemSig = items.map((it) => `${it.status}:${it.title}`).join("\n");
-    if (allDone) {
-      return { mode: "done-fold", tone: "done", sig: `done-fold|${itemSig}` };
-    }
-    if (!isDoneStatus && isInProgressStatus && isWdLastTurnShortBody(groups)) {
-      const tone = (effStatus === "waiting" || effStatus === "blocked" || effStatus === "retrying") ? "waiting" : "working";
-      return { mode: "expanded", tone, sig: `expanded|${tone}|${itemSig}` };
-    }
-    return { mode: "none", tone: "working", sig: "" };
-  }
-  function renderWdInlinePlanHtml(todos, planState) {
-    if (!todos || !todos.items?.length || !planState || planState.mode === "none") return "";
-    const items = todos.items;
-    const total = todos.total || items.length;
-    const checkSvg = `<svg class="wd-step-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>`;
-    const renderRows = (allDoneMode) => items.map((it) => {
-      const st = it.status || "pending";
-      let nodeHtml = `<span class="wd-step-hollow" aria-hidden="true"></span>`;
-      if (st === "done") {
-        nodeHtml = checkSvg;
-      } else if (st === "active" && !allDoneMode) {
-        nodeHtml = `<span class="tl-node-live" aria-hidden="true"><span class="tl-node-core"></span></span>`;
-      } else if (st === "failed") {
-        nodeHtml = `<span class="wd-step-mark" aria-hidden="true">!</span>`;
-      } else if (st === "skipped") {
-        nodeHtml = `<span class="wd-step-mark" aria-hidden="true">–</span>`;
-      }
-      const curAttr = st === "active" && !allDoneMode ? ' aria-current="step"' : "";
-      return `<li class="wd-step-item is-${esc(st)}"${curAttr}>`
-        + `<span class="wd-step-node" aria-hidden="true">${nodeHtml}</span>`
-        + `<span class="wd-step-text">${esc(it.title)}</span>`
-        + `</li>`;
-    }).join("");
-    if (planState.mode === "done-fold") {
-      const lbl = total === 1
-        ? tx("worker.inlinePlanAllDoneOne", "已完成 1 个步骤")
-        : tx("worker.inlinePlanAllDone", "已完成全部 {n} 个步骤", { n: total });
-      return `<details class="wd-plan-fold" data-seg-key="plan" data-anchor-key="plan">`
-        + `<summary class="wd-plan-fold-sum">`
-        + `<span class="wd-plan-fold-ico" aria-hidden="true">${checkSvg}</span>`
-        + `<span class="wd-plan-fold-lbl">${esc(lbl)}</span>`
-        + tlChevronSvg()
-        + `</summary>`
-        + `<div class="wd-plan-fold-body"><ol class="wd-step-rail is-all-done">${renderRows(true)}</ol></div>`
-        + `</details>`;
-    }
-    const toneCls = planState.tone === "waiting" ? " is-waiting" : "";
-    const titleLbl = tx("worker.inlinePlanTitle", "执行步骤");
-    const stepNum = `${todos.displayStep} / ${total}`;
-    return `<section class="wd-plan-inline" data-seg-key="plan" data-anchor-key="plan" aria-label="${esc(tx("worker.todoAria", "执行计划"))}">`
-      + `<div class="wd-plan-head"><span class="wd-plan-title">${esc(titleLbl)}</span><span class="wd-plan-count">${esc(stepNum)}</span></div>`
-      + `<ol class="wd-step-rail${toneCls}">${renderRows(false)}</ol>`
-      + `</section>`;
+    return fallbackPlan ? parseWorkerTodoMsg(fallbackPlan) : null;
   }
   function wdCompactCwdLabel(rawCwd, shortCwd, mach, machines) {
     const raw = String(rawCwd || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
-    const shortS = String(shortCwd || "").trim().replace(/\/+$/, "");
+    const shortS = String(shortCwd || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
     const machPrefix = (Array.isArray(machines) && machines.length > 1 && mach) ? machineName(mach) : "";
-    let leaf = "";
-    if (!raw && !shortS) {
-      leaf = "";
-    } else if (shortS === "~" || raw === "~" || raw === "/") {
-      leaf = shortS || raw;
+    const src = shortS || raw;
+    let disp = "";
+    if (!src) {
+      disp = "";
+    } else if (src === "~" || src === "/") {
+      disp = src;
+    } else if (src.startsWith("~/")) {
+      const parts = src.slice(2).split("/").filter(Boolean);
+      disp = parts.length > 2 ? `~/…/${parts.slice(-2).join("/")}` : `~/${parts.join("/")}`;
+    } else if (src.startsWith("/")) {
+      const parts = src.slice(1).split("/").filter(Boolean);
+      disp = parts.length > 2 ? `/…/${parts.slice(-2).join("/")}` : `/${parts.join("/")}`;
     } else {
-      const parts = (raw || shortS).split("/").filter(Boolean);
-      leaf = parts.length ? parts[parts.length - 1] : (shortS || raw);
+      const parts = src.split("/").filter(Boolean);
+      disp = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : parts.join("/");
     }
-    const label = machPrefix ? (leaf ? `${machPrefix} · ${leaf}` : machPrefix) : leaf;
+    const label = machPrefix ? (disp ? `${machPrefix} · ${disp}` : machPrefix) : disp;
     const fullPath = raw || shortS;
     const fullTitle = machPrefix ? (fullPath ? `${machPrefix} · ${fullPath}` : machPrefix) : fullPath;
     return { label, fullTitle };
   }
   function setWdTodoOpen(open) {
-    const want = !!(open && wdTodosState?.items?.length && !wdComposerOpen && !wdInlinePlanShown);
+    const want = !!(open && wdTodosState?.items?.length && !wdComposerOpen);
     wdDockWrapEl?.classList?.toggle?.("is-todo-open", want);
     wdTodoTriggerEl?.setAttribute?.("aria-expanded", want ? "true" : "false");
     wdTodoSheetEl?.setAttribute?.("aria-hidden", want ? "false" : "true");
+    if (wdTodoSheetEl) wdTodoSheetEl.inert = !want;
   }
   function renderWdPeekNote() {
     if (!wdPeekNoteEl) return;
     const hasTodos = !!(wdTodosState?.items?.length);
-    const showBottomTodo = hasTodos && !wdInlinePlanShown;
-    if (!showBottomTodo) setWdTodoOpen(false);
-    wdPeekNoteEl.hidden = showBottomTodo;
-    if (wdTodoTriggerEl) wdTodoTriggerEl.hidden = !showBottomTodo;
-    if (showBottomTodo) return;
+    if (!hasTodos) setWdTodoOpen(false);
+    wdPeekNoteEl.hidden = hasTodos;
+    if (wdTodoTriggerEl) wdTodoTriggerEl.hidden = !hasTodos;
+    if (hasTodos) return;
     const isLive = !!wdPaneId && !!find(wdPaneId);
     const liveAgent = isLive ? find(wdPaneId) : null;
     if (!isLive) {
@@ -45384,9 +45311,8 @@
       setText(wdPeekNoteEl, idleMsg);
     }
   }
-  function syncWorkerTodoUI(todos, opts = null) {
+  function syncWorkerTodoUI(todos) {
     wdTodosState = todos && todos.items?.length ? todos : null;
-    wdInlinePlanShown = !!(wdTodosState && opts?.inlineShown);
     if (!wdTodosState) {
       setWdTodoOpen(false);
       wdTodoListSig = "";
@@ -45474,12 +45400,14 @@
     const promise = api("/api/transcript?" + q).then((r) => {
       const nextMsgs = r?.messages || [];
       const nextEarlier = r?.earlier || 0;
+      const nextPlan = r?.plan || null;
       keepThread(cacheKey, nextMsgs);
+      keepThreadPlan(cacheKey, nextPlan);
       wdHistoryEarlier.set(cacheKey, nextEarlier);
       wdHistoryFetchedAt.set(cacheKey, performance.now());
       while (wdHistoryEarlier.size > 24) wdHistoryEarlier.delete(wdHistoryEarlier.keys().next().value);
       while (wdHistoryFetchedAt.size > 24) wdHistoryFetchedAt.delete(wdHistoryFetchedAt.keys().next().value);
-      return { messages: nextMsgs, earlier: nextEarlier, q };
+      return { messages: nextMsgs, earlier: nextEarlier, plan: nextPlan, q };
     }).finally(() => {
       if (wdHistoryInflight.get(cacheKey)?.promise === promise) wdHistoryInflight.delete(cacheKey);
     });
@@ -45802,7 +45730,7 @@
     wdThreadEl._keepEmptyEarlierSlot = false;
     wdThreadEl._animateEarlierPrepend = false;
     wdThreadEl._deferEarlierRowSync = false;
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
@@ -46376,12 +46304,18 @@
       if (wdTitleEl.title !== fullTip) wdTitleEl.title = fullTip;
     }
     const kl = kind ? (KIND_LABEL[kind] || kind) : "";
-    if (wdKindEl && !wdKindEl.hidden) wdKindEl.hidden = true;
+    if (wdKindEl) {
+      setText(wdKindEl, kl);
+      if (wdKindEl.hidden !== !kl) wdKindEl.hidden = !kl;
+    }
     if (wdMetaKindEl) {
       setText(wdMetaKindEl, kl);
       if (wdMetaKindEl.hidden !== !kl) wdMetaKindEl.hidden = !kl;
     }
-    if (wdRoleEl && !wdRoleEl.hidden) wdRoleEl.hidden = true;
+    if (wdRoleEl) {
+      const showRole = !!(isWorker(name) || supW);
+      if (wdRoleEl.hidden !== !showRole) wdRoleEl.hidden = !showRole;
+    }
     if (wdStatusEl) {
       const wantCls = "status " + status;
       if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
@@ -46454,9 +46388,7 @@
     syncQuotaContext();
     if (!opts?.skipThreadRedraw && wdThreadEl && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function" && !isWdSlidePending()) {
       const nextLiveWorking = !!resolveThreadLiveContext(wdThreadEl).isLiveWorking;
-      const workingFlipped = wdThreadEl._lastLiveWorking !== undefined && wdThreadEl._lastLiveWorking !== nextLiveWorking;
-      const statusFlippedWithTodos = !!(wdTodosState?.items?.length && wdThreadEl._lastWorkerStatus !== undefined && wdThreadEl._lastWorkerStatus !== status);
-      if (workingFlipped || statusFlippedWithTodos) {
+      if (wdThreadEl._lastLiveWorking !== undefined && wdThreadEl._lastLiveWorking !== nextLiveWorking) {
         const seq = wdSeq;
         const sched = typeof queueMicrotask === "function" ? queueMicrotask : (fn) => Promise.resolve().then(fn);
         sched(() => { if (activeWorkerKey && wdSeq === seq && !isWdSlidePending()) wdThreadEl._redraw?.(); });
@@ -46680,14 +46612,15 @@
     const sameRendered = wdThreadEl._renderedCacheKey === cacheKey && !!wdThreadEl._sig;
     const q = new URLSearchParams({ kind: past.kind, session: past.session, cwd: past.cwd });
     if (past.machine) q.set("machine", past.machine);
-    const bindHistoryMeta = (msgs, earlier) => {
+    const bindHistoryMeta = (msgs, earlier, plan = null) => {
       resetEarlier(wdThreadEl, (c) => `/api/transcript?${q}&before=${c}`, cacheKey);
       wdThreadEl._msgs = msgs;
       wdThreadEl._liveEarlier = earlier || 0;
+      wdThreadEl._serverPlan = plan || null;
       wdThreadEl._redraw = () => {
         if (alive()) {
           const allMsgs = threadMsgs(wdThreadEl);
-          const curRawSig = workerMsgsRawSig(allMsgs, wdThreadEl._liveEarlier || 0);
+          const curRawSig = workerMsgsRawSig(allMsgs, wdThreadEl._liveEarlier || 0, wdThreadEl._serverPlan || null);
           drawThread(allMsgs, wdThreadEl, tx("worker.noMsgs", "这个任务会话没有消息记录。"), { rawSig: curRawSig });
           wdThreadEl._renderedCacheKey = cacheKey;
           wdThreadEl._rawMsgsSig = curRawSig;
@@ -46700,8 +46633,9 @@
       clearWdLive(wdPaneId);
       if (cached) {
         const cachedEarlier = wdHistoryEarlier.get(cacheKey) || 0;
-        const cachedRawSig = workerMsgsRawSig(cached, cachedEarlier);
-        bindHistoryMeta(cached, cachedEarlier);
+        const cachedPlan = threadPlanCache.get(cacheKey) || null;
+        const cachedRawSig = workerMsgsRawSig(cached, cachedEarlier, cachedPlan);
+        bindHistoryMeta(cached, cachedEarlier, cachedPlan);
         if (isWdSheetPrepping() || !isWdSlidePending()) {
           mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false });
           wdThreadEl._fresh = true;
@@ -46719,6 +46653,8 @@
       clearWdSkelVeil(wdThreadEl);
       wdThreadEl._awaitingLoad = false;
       wdThreadEl.classList?.remove?.("is-switching-load");
+      wdThreadEl._serverPlan = wdThreadEl._serverPlan || threadPlanCache.get(cacheKey) || null;
+      syncWorkerTodoUI(extractWorkerTodos(threadMsgs(wdThreadEl), wdThreadEl._serverPlan || null));
       clearWdLive(wdPaneId);
       armWdBottomPinWhenReady(alive);
     }
@@ -46729,12 +46665,14 @@
       wdSkelTimer = 0;
       const nextMsgs = r.messages || [];
       const nextEarlier = r.earlier || 0;
-      bindHistoryMeta(nextMsgs, nextEarlier);
+      const nextPlan = r.plan || null;
+      bindHistoryMeta(nextMsgs, nextEarlier, nextPlan);
       const allMsgs = threadMsgs(wdThreadEl);
-      const nextRawSig = workerMsgsRawSig(allMsgs, nextEarlier);
+      const nextRawSig = workerMsgsRawSig(allMsgs, nextEarlier, nextPlan);
       // Warm reopen fast-path: identical transcript skips re-parsing markdown and forced scrollHeight reads completely.
       if (wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._rawMsgsSig && wdThreadEl._rawMsgsSig === nextRawSig && wdThreadEl._sig) {
         wdThreadEl._pendingReconnectAnchor = null;
+        syncWorkerTodoUI(extractWorkerTodos(allMsgs, wdThreadEl._serverPlan || null));
         if (!wdThreadEl._scrollPin && wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore && !isWdSlidePending()) {
           armThreadBottomPin(wdThreadEl);
         }
@@ -46742,6 +46680,7 @@
       }
       // Frame-0 tail already mounted with the exact same transcript: keep tail untouched and finish backfill after slide.
       if (wdThreadEl._tailCacheKey === cacheKey && wdThreadEl._tailRawSig && wdThreadEl._tailRawSig === nextRawSig && wdThreadEl._startBackfill) {
+        syncWorkerTodoUI(extractWorkerTodos(allMsgs, wdThreadEl._serverPlan || null));
         scheduleAfterWdSlide(() => {
           if (!alive()) return;
           wdThreadEl._startBackfill?.();
@@ -46795,6 +46734,8 @@
         clearWdSkelVeil(wdThreadEl);
         wdThreadEl._awaitingLoad = false;
         wdThreadEl.classList?.remove?.("is-switching-load");
+        wdThreadEl._serverPlan = wdThreadEl._serverPlan || threadPlanCache.get(cacheKey) || null;
+        syncWorkerTodoUI(extractWorkerTodos(threadMsgs(wdThreadEl), wdThreadEl._serverPlan || null));
       }
       resetEarlier(wdThreadEl, (c) => paneURL(id, "earlier") + "?before=" + c, cacheKey);
       wdThreadEl.classList.remove("asking");
@@ -46803,7 +46744,9 @@
       primeWdLiveForOpen(id, activePane, supW);
       if (!sameRendered) {
         if (cached) {
-          const cachedRawSig = workerMsgsRawSig(cached, 0);
+          const cachedPlan = threadPlanCache.get(cacheKey) || null;
+          wdThreadEl._serverPlan = cachedPlan;
+          const cachedRawSig = workerMsgsRawSig(cached, 0, cachedPlan);
           if (isWdSheetPrepping() || !isWdSlidePending()) {
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false });
             wdThreadEl._fresh = true;
@@ -46823,7 +46766,7 @@
       wdThreadEl._redraw = () => {
         if (!alive()) return;
         const allMsgs = threadMsgs(wdThreadEl);
-        const curRawSig = workerMsgsRawSig(allMsgs, wdThreadEl._liveEarlier || 0);
+        const curRawSig = workerMsgsRawSig(allMsgs, wdThreadEl._liveEarlier || 0, wdThreadEl._serverPlan || null);
         drawThread(allMsgs, wdThreadEl, emptyMsg, { rawSig: curRawSig });
         wdThreadEl._renderedCacheKey = cacheKey;
         wdThreadEl._rawMsgsSig = curRawSig;
@@ -46834,15 +46777,18 @@
       const showPane = (msgs) => {
         clearSkel();
         keepThread(cacheKey, msgs);
-        const curRawSig = workerMsgsRawSig(msgs, wdThreadEl._liveEarlier || 0);
+        keepThreadPlan(cacheKey, wdThreadEl._serverPlan || null);
+        const curRawSig = workerMsgsRawSig(msgs, wdThreadEl._liveEarlier || 0, wdThreadEl._serverPlan || null);
         if (wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._rawMsgsSig && wdThreadEl._rawMsgsSig === curRawSig && wdThreadEl._sig) {
           wdThreadEl._pendingReconnectAnchor = null;
+          syncWorkerTodoUI(extractWorkerTodos(msgs, wdThreadEl._serverPlan || null));
           if (!isBgReconnect && !wdThreadEl._scrollPin && wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore && !isWdSlidePending()) {
             armThreadBottomPin(wdThreadEl);
           }
           return;
         }
         if (wdThreadEl._tailCacheKey === cacheKey && wdThreadEl._tailRawSig && wdThreadEl._tailRawSig === curRawSig && wdThreadEl._startBackfill) {
+          syncWorkerTodoUI(extractWorkerTodos(msgs, wdThreadEl._serverPlan || null));
           scheduleAfterWdSlide(() => {
             if (!alive()) return;
             wdThreadEl._startBackfill?.();
@@ -47290,7 +47236,6 @@
       wdThreadEl._tailRawSig = "";
       clearWdSkelVeil(wdThreadEl);
       wdThreadEl._awaitingLoad = false;
-      wdThreadEl._lastWorkerStatus = undefined;
       wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     }
     if (wdLogEl) wdLogEl._lastText = "";
@@ -47548,7 +47493,8 @@
     });
     document.addEventListener("pointerdown", (e) => {
       if (!wdDockWrapEl?.classList?.contains?.("is-todo-open")) return;
-      if (e.target?.closest?.("#wd-todo-sheet, #wd-todo-trigger")) return;
+      const tgt = e.target?.nodeType === 1 ? e.target : e.target?.parentElement;
+      if (tgt?.closest?.("#wd-todo-sheet, #wd-todo-trigger")) return;
       setWdTodoOpen(false);
     }, true);
     wdDrawer?.addEventListener("paste", (e) => {
