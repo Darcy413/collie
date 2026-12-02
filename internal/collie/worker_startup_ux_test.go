@@ -30,7 +30,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(/\.msg\.user\.is-task-fold\s*\{[^}]*border-radius:\s*0;[^}]*border:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s.test(src), name + " must keep .msg.user.is-task-fold completely frameless (no card box)");
   assert.ok(/\.wd-task-fold-body\s*\{[^}]*margin:\s*4px 0 4px var\(--rail-x,\s*8\.5px\);[^}]*border-top:\s*0;[^}]*border-left:\s*1px solid var\(--line\);[^}]*background:\s*transparent;/s.test(src), name + " must keep .wd-task-fold-body transparent with 1px rail-aligned left hairline and zero inner horizontal divider");
   assert.ok(src.includes(".msg.user.is-task-fold.is-startup-open > .wd-task-fold-shell .wd-task-fold-body"), name + " must cap long auto-expanded startup task brief height");
-  assert.ok(src.includes("max-height: min(38vh, 320px)") && src.includes("max-height: min(34vh, 240px)"), name + " must cap startup task brief on desktop and mobile");
+  assert.ok(src.includes("max-height: min(calc(var(--vh, 100dvh) * 0.38), 320px)") && src.includes("max-height: min(calc(var(--vh, 100dvh) * 0.34), 240px)"), name + " must cap startup task brief dynamically with --vh on desktop and mobile");
   assert.ok(src.includes("#wd-thread.asking .turn > .wd-startup-note"), name + " must hide in-turn startup rail during .asking confirmation");
 }
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {

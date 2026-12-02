@@ -16963,7 +16963,10 @@
       autoTab = normalizeAutoTab(t); store.set("autoTab", autoTab);
       btn.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       const saved = scrollByRoute.get("auto:" + autoTab) || null;
-      if (!saved) { markProgrammaticScroll(); $("#auto-body").scrollTop = 0; }
+      if ((!saved || !(saved.scrollTop > 0)) && $("#auto-body").scrollTop) {
+        markProgrammaticScroll();
+        $("#auto-body").scrollTop = 0;
+      }
       openAuto(saved);
     });
     autoTabsEl.addEventListener("keydown", (e) => {
@@ -17090,6 +17093,38 @@
     if (!fresh) larkCache.promise = p;
   }
 
+  let autoScrollRAF = 0;
+  function cancelAutoScrollRestore() {
+    if (autoScrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(autoScrollRAF);
+      autoScrollRAF = 0;
+    }
+  }
+  function prepAutoScrollBeforeRender(body, restore) {
+    cancelAutoScrollRestore();
+    if (!body) return;
+    if ((!restore || !(restore.scrollTop > 0)) && body.scrollTop) {
+      markProgrammaticScroll();
+      body.scrollTop = 0;
+    }
+  }
+  function restoreAutoScroll(body, restore) {
+    if (!body || !restore || !(restore.scrollTop > 0)) return;
+    cancelAutoScrollRestore();
+    const targetTop = restore.scrollTop;
+    const apply = () => {
+      autoScrollRAF = 0;
+      if (view !== "auto" || !body.isConnected) return;
+      markProgrammaticScroll();
+      body.scrollTop = targetTop;
+    };
+    if (typeof requestAnimationFrame === "function") {
+      autoScrollRAF = requestAnimationFrame(apply);
+    } else {
+      apply();
+    }
+  }
+
   function renderAutoTabFromCache(body, tab, restore = null) {
     if (!body) return false;
     if (tab === "memory" && autoCache.memory) {
@@ -17100,7 +17135,7 @@
       body._renderedTab = "memory";
       body._tabRendered = true;
       renderMemoryView(body, r, { preserveOpen: false });
-      if (restore) restoreSimpleScroll(body, restore);
+      restoreAutoScroll(body, restore);
       return true;
     }
     if (tab === "timers" && autoCache.timers) {
@@ -17110,7 +17145,7 @@
       body._renderedTab = "timers";
       body._tabRendered = true;
       body.innerHTML = timersHTML(c.timers, c);
-      if (restore) restoreSimpleScroll(body, restore);
+      restoreAutoScroll(body, restore);
       return true;
     }
     if (tab === "inbox" && autoCache.inbox) {
@@ -17121,8 +17156,8 @@
       body._renderedTab = "inbox";
       body._tabRendered = true;
       body.innerHTML = inboxHTML(c.triggers, c.threads);
-      syncInboxOverflow(body);
-      if (restore) restoreSimpleScroll(body, restore);
+      scheduleInboxOverflowSync(body);
+      restoreAutoScroll(body, restore);
       setupInboxInfiniteScroll(body);
       return true;
     }
@@ -17136,7 +17171,7 @@
       body._renderedTab = "integrations";
       body._tabRendered = true;
       body.innerHTML = integrationsHTML(c.intData, peersPayload, pluginsPayload);
-      if (restore) restoreSimpleScroll(body, restore);
+      restoreAutoScroll(body, restore);
       return true;
     }
     if (tab === "settings" && autoCache.settings) {
@@ -17146,7 +17181,7 @@
       body._renderedTab = "settings";
       body._tabRendered = true;
       body.innerHTML = settingsHTML(r);
-      if (restore) restoreSimpleScroll(body, restore);
+      restoreAutoScroll(body, restore);
       return true;
     }
     return false;
@@ -17169,6 +17204,7 @@
     }
     const body = $("#auto-body");
     const sameTabCached = body._renderedTab === autoTab && !!body._tabRendered;
+    prepAutoScrollBeforeRender(body, restore);
     syncAutoTabsUI(autoTab);
     clearInterval(autoTimer);
     if (autoOpenRAF && typeof cancelAnimationFrame === "function") {
@@ -17177,7 +17213,7 @@
     }
     if (sameTabCached) {
       applyAutoBodyMode(body, autoTab);
-      if (restore) restoreSimpleScroll(body, restore);
+      restoreAutoScroll(body, restore);
       if (autoTab === "inbox") setupInboxInfiniteScroll(body);
       if (typeof requestAnimationFrame === "function") {
         autoOpenRAF = requestAnimationFrame(() => {
@@ -17307,6 +17343,26 @@
     if (!root) return;
     syncInboxRows([...root.querySelectorAll(".inbox-row")]);
   }
+  let inboxOverflowRAF = 0;
+  function cancelInboxOverflowSync() {
+    if (inboxOverflowRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(inboxOverflowRAF);
+      inboxOverflowRAF = 0;
+    }
+  }
+  function scheduleInboxOverflowSync(root = $("#auto-body")) {
+    if (!root) return;
+    cancelInboxOverflowSync();
+    const run = () => {
+      inboxOverflowRAF = 0;
+      if (view === "auto" && autoTab === "inbox") syncInboxOverflow(root);
+    };
+    if (typeof requestAnimationFrame === "function") {
+      inboxOverflowRAF = requestAnimationFrame(run);
+    } else {
+      run();
+    }
+  }
   function filteredInboxTriggers(ts) {
     const list = Array.isArray(ts) ? ts : [];
     return inboxThread ? list.filter((t) => t.thread === inboxThread) : list;
@@ -17314,6 +17370,7 @@
   function disconnectInboxObserver() {
     inboxObserverGen++;
     inboxLoadingMore = false;
+    cancelInboxOverflowSync();
     if (inboxLoadMoreRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(inboxLoadMoreRAF);
       inboxLoadMoreRAF = 0;
@@ -17447,14 +17504,16 @@
     disconnectInboxObserver();
     body._inboxRendered = false;
     if (autoCache.inbox) {
+      if (body.scrollTop) {
+        markProgrammaticScroll();
+        body.scrollTop = 0;
+      }
       body._inboxSig = computeInboxSig(autoCache.inbox.triggers, autoCache.inbox.threads);
       body._inboxRendered = true;
       body._renderedTab = "inbox";
       body._tabRendered = true;
       body.innerHTML = inboxHTML(autoCache.inbox.triggers, autoCache.inbox.threads);
-      syncInboxOverflow(body);
-      markProgrammaticScroll();
-      body.scrollTop = 0;
+      scheduleInboxOverflowSync(body);
       setupInboxInfiniteScroll(body);
     } else {
       loadAuto();
@@ -17559,7 +17618,7 @@
     body._renderedTab = "inbox";
     body._tabRendered = true;
     body.innerHTML = inboxHTML(triggers, threads);
-    syncInboxOverflow(body);
+    scheduleInboxOverflowSync(body);
     restoreInboxScrollAnchor(body, anchor);
     setupInboxInfiniteScroll(body);
   }
@@ -17611,9 +17670,14 @@
     const body = $("#auto-body");
     const targetTab = autoTab;
     const seq = ++autoLoadSeq;
-    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
-    const applyAfter = () => {
-      if (restore) restoreSimpleScroll(body, restore);
+    const captureKeepTop = (sameTab) => {
+      if (restore || !sameTab) return null;
+      const st = body.scrollTop;
+      if (st <= 0 || body.clientHeight <= 0) return null;
+      return { scrollTop: st, atBottom: body.scrollHeight - st - body.clientHeight <= AT_BOTTOM_PX };
+    };
+    const applyAfter = (keepTop) => {
+      if (restore) restoreAutoScroll(body, restore);
       else if (keepTop && !keepTop.atBottom) { markProgrammaticScroll(); body.scrollTop = keepTop.scrollTop; }
     };
     try {
@@ -17642,7 +17706,7 @@
         const sameInbox = !!body._inboxRendered && (!body._renderedTab || body._renderedTab === "inbox");
         const sig = computeInboxSig(triggers, threads);
         if (sig === body._inboxSig && sameInbox) {
-          if (restore) restoreSimpleScroll(body, restore);
+          restoreAutoScroll(body, restore);
           return;
         }
         // Preserve active user text selection during background refreshes.
@@ -17660,8 +17724,8 @@
         body._renderedTab = "inbox";
         body._tabRendered = true;
         body.innerHTML = inboxHTML(triggers, threads);
-        syncInboxOverflow(body);
-        if (restore) restoreSimpleScroll(body, restore);
+        scheduleInboxOverflowSync(body);
+        if (restore) restoreAutoScroll(body, restore);
         else restoreInboxScrollAnchor(body, anchor);
         setupInboxInfiniteScroll(body);
         if (focusToggleId) {
@@ -17692,6 +17756,7 @@
         memData = nextData;
         if (sig !== body._memSig || body._renderedTab !== "memory" || !body.querySelector("#mem-content")) {
           const first = !body._memSig || body._renderedTab !== "memory";
+          const keepTop = captureKeepTop(!first && !!body._tabRendered);
           applyAutoBodyMode(body, "memory");
           body._memSig = sig;
           body._renderedTab = "memory";
@@ -17703,9 +17768,9 @@
             const doneFold = body.querySelector?.("details.mem-done[open]");
             if (doneFold) loadMoreDoneMemory(doneFold, { reset: true });
           }
-          applyAfter();
+          applyAfter(keepTop);
         } else if (restore) {
-          restoreSimpleScroll(body, restore);
+          restoreAutoScroll(body, restore);
         }
         return;
       } else if (targetTab === "timers") {
@@ -17737,9 +17802,11 @@
         cacheObj.routines = routines || recommendedRoutinesFrom(recommendedBaseSnapshot());
         const sig = computeTimersSig(cacheObj);
         if (sig === body._timersSig && body._renderedTab === "timers" && body._tabRendered) {
-          if (restore) restoreSimpleScroll(body, restore);
+          restoreAutoScroll(body, restore);
           return;
         }
+        const sameTimers = body._renderedTab === "timers" && !!body._tabRendered;
+        const keepTop = captureKeepTop(sameTimers);
         const endedOpen = body._renderedTab === "timers" && !!body.querySelector("details[data-ended-timers][open]");
         const liveRecFold = body._renderedTab === "timers" ? body.querySelector("#tm-rec-fold") : null;
         if (liveRecFold) recommendedFoldOpen = !!liveRecFold.open;
@@ -17752,7 +17819,7 @@
           const d = body.querySelector("details[data-ended-timers]");
           if (d) d.open = true;
         }
-        applyAfter();
+        applyAfter(keepTop);
       } else if (targetTab === "integrations") {
         const [r, pr, plg] = intWarmPromise
           ? await intWarmPromise.then((c) => [c?.intData || API_NOT_MODIFIED, c?.peersData || API_NOT_MODIFIED, c?.pluginsData || API_NOT_MODIFIED])
@@ -17776,6 +17843,7 @@
         const sig = JSON.stringify({ r: nextInt, p: peersPayload, g: pluginsPayload });
         if (!focusedWebhook) {
           if (sig !== body._intSig || body._renderedTab !== "integrations" || !body._tabRendered) {
+            const keepTop = captureKeepTop(body._renderedTab === "integrations" && !!body._tabRendered);
             applyAutoBodyMode(body, "integrations");
             body._intSig = sig;
             body._renderedTab = "integrations";
@@ -17786,9 +17854,9 @@
               if (d) d.open = true;
               loadLarkStatus("#int-adv-lark-who", "integrations", false);
             }
-            applyAfter();
+            applyAfter(keepTop);
           } else if (restore) {
-            restoreSimpleScroll(body, restore);
+            restoreAutoScroll(body, restore);
           }
         } else if (draftWebhook !== null && $("#int-adv-webhook")) {
           $("#int-adv-webhook").value = draftWebhook;
@@ -17809,14 +17877,15 @@
         const wRec = wm ? (pluginCatalogByMachine.get(wm) || { plugins: [] }) : pRec;
         const sig = JSON.stringify({ s: nextSet, p: pRec.plugins, e: pRec.errors, wp: wRec.plugins });
         if (sig !== body._settingsSig || body._renderedTab !== "settings" || !body._tabRendered) {
+          const keepTop = captureKeepTop(body._renderedTab === "settings" && !!body._tabRendered);
           applyAutoBodyMode(body, "settings");
           body._settingsSig = sig;
           body._renderedTab = "settings";
           body._tabRendered = true;
           body.innerHTML = settingsHTML(nextSet);
-          applyAfter();
+          applyAfter(keepTop);
         } else if (restore) {
-          restoreSimpleScroll(body, restore);
+          restoreAutoScroll(body, restore);
         }
       }
     } catch (err) {
@@ -18317,22 +18386,26 @@
       const pop = $(id);
       if (!pop) continue;
       if (instant) {
-        // Tab switches and modal teardown hide/unmount the anchor trigger in the
-        // same frame; suppress any in-flight or new exit fade immediately so a
-        // closing menu can never paint a ghost frame over the sidebar or new tab.
-        pop.classList?.add("is-instant-hide");
-        if (isPeerPopOpen(pop)) {
-          pop._skipClosePin = true;
-          try { pop.hidePopover(); } catch {}
-          pop._skipClosePin = false;
-        }
-        try {
-          if (typeof pop.getAnimations === "function") {
-            pop.getAnimations().forEach((a) => { try { a.cancel(); } catch {} });
+        const wasOpen = isPeerPopOpen(pop);
+        const hadPin = !!pop._closePin || !!pop._lastOpenRect;
+        if (wasOpen || hadPin) {
+          // Tab switches and modal teardown hide/unmount the anchor trigger in the
+          // same frame; suppress any in-flight or new exit fade immediately so a
+          // closing menu can never paint a ghost frame over the sidebar or new tab.
+          pop.classList?.add("is-instant-hide");
+          if (wasOpen) {
+            pop._skipClosePin = true;
+            try { pop.hidePopover(); } catch {}
+            pop._skipClosePin = false;
           }
-        } catch {}
-        releasePopoverClosePin(pop);
-        pop._lastOpenRect = null;
+          try {
+            if (typeof pop.getAnimations === "function") {
+              pop.getAnimations().forEach((a) => { try { a.cancel(); } catch {} });
+            }
+          } catch {}
+          releasePopoverClosePin(pop);
+          pop._lastOpenRect = null;
+        }
       } else if (isPeerPopOpen(pop)) {
         // Pin while the menu is still fully anchored/painted; the modal-close
         // path tears the anchor down right after hidePopover().
@@ -18372,6 +18445,8 @@
   let peerPanelAnim = null;
   let peerTabResizeObserver = null;
   let peerHistoryHighlightTimer = 0;
+  let peerHistoryScrollRAF = 0;
+  let peerTabInkRAF = 0;
   function clearPeerHistoryChrome() {
     intModal?.removeAttribute?.("data-peer-view");
     const backBtn = $("#peer-hist-back");
@@ -18392,6 +18467,14 @@
     peerCopyBtnTimer = 0;
     clearTimeout(peerHistoryHighlightTimer);
     peerHistoryHighlightTimer = 0;
+    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerHistoryScrollRAF);
+      peerHistoryScrollRAF = 0;
+    }
+    if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerTabInkRAF);
+      peerTabInkRAF = 0;
+    }
   }
 
   const intModal = $("#int-modal");
@@ -20856,11 +20939,13 @@
       if (cr && er && cr.height > 0 && er.height > 0) {
         const nextTop = container.scrollTop + (er.top - cr.top) - Math.max(12, (container.clientHeight - er.height) / 2);
         const maxTop = Math.max(0, (container.scrollHeight || 0) - (container.clientHeight || 0));
+        markProgrammaticScroll();
         container.scrollTop = Math.max(0, Math.min(nextTop, maxTop));
         return;
       }
     } catch {}
     if (typeof el.scrollIntoView === "function") {
+      markProgrammaticScroll();
       try { el.scrollIntoView({ behavior: "instant", block: "center" }); } catch { try { el.scrollIntoView(); } catch {} }
     }
   }
@@ -21029,6 +21114,10 @@
     slot.innerHTML = `${moreHTML}<div class="pm-hist-stream" role="log" aria-label="${esc(tx("peer.historyListAria", "与 {name} 的往来记录", { name: displayName }))}">${itemsHTML.join("")}</div>`;
     slot.querySelector("#peer-hist-more")?.addEventListener("click", () => loadMorePeerHistory());
 
+    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerHistoryScrollRAF);
+      peerHistoryScrollRAF = 0;
+    }
     const bodyEl = $("#int-modal-body");
     if (!bodyEl || scrollMode === "none") return;
 
@@ -21049,10 +21138,17 @@
           return;
         }
       }
+      markProgrammaticScroll();
       bodyEl.scrollTop = bodyEl.scrollHeight || 0;
     };
-    applyScroll();
-    requestAnimationFrame(applyScroll);
+    if (typeof requestAnimationFrame === "function") {
+      peerHistoryScrollRAF = requestAnimationFrame(() => {
+        peerHistoryScrollRAF = 0;
+        applyScroll();
+      });
+    } else {
+      applyScroll();
+    }
   }
 
   async function loadPeerHistory(peerId, opts = {}) {
@@ -21145,6 +21241,19 @@
   function enterPeerHistory(peerId, opts = {}) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !peerId) return;
+    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerHistoryScrollRAF);
+      peerHistoryScrollRAF = 0;
+    }
+    if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerTabInkRAF);
+      peerTabInkRAF = 0;
+    }
+    const bodyEl = $("#int-modal-body");
+    if (bodyEl && bodyEl.scrollTop) {
+      markProgrammaticScroll();
+      bodyEl.scrollTop = 0;
+    }
     hidePeerPopovers({ instant: true });
     stopPeerCameraScan();
     clearTimeout(peerHistoryHighlightTimer);
@@ -21168,7 +21277,6 @@
     d.historyAnchorTopicId = opts.topicId || "";
     syncPeerModalTabs();
     syncPeerHistoryHeader();
-    $("#int-modal-body").scrollTop = 0;
     const histPanel = $("#peer-panel-history");
     if (histPanel && !prefersPeerReducedMotion() && typeof histPanel.animate === "function") {
       peerPanelAnim = histPanel.animate(
@@ -21187,6 +21295,19 @@
   function exitPeerHistory() {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !d.historyPeerId) return;
+    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerHistoryScrollRAF);
+      peerHistoryScrollRAF = 0;
+    }
+    if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerTabInkRAF);
+      peerTabInkRAF = 0;
+    }
+    const bodyEl = $("#int-modal-body");
+    if (bodyEl && bodyEl.scrollTop) {
+      markProgrammaticScroll();
+      bodyEl.scrollTop = 0;
+    }
     clearTimeout(peerHistoryHighlightTimer);
     peerHistoryHighlightTimer = 0;
     if (peerPanelAnim) {
@@ -21210,13 +21331,7 @@
     syncPeerHistoryHeader();
     syncPeerModalTabs();
     patchPeerHeaderAndList();
-    $("#int-modal-body").scrollTop = 0;
-    syncPeerTabInk({ animate: false });
-    requestAnimationFrame(() => {
-      if (intModal?.open && intModalKind === "peers" && intModalDraft === d && !d.historyPeerId) {
-        syncPeerTabInk({ animate: false });
-      }
-    });
+    schedulePeerTabInk({ animate: false, preferObserver: true });
     const friendsPanel = $("#peer-panel-friends");
     if (friendsPanel && !prefersPeerReducedMotion() && typeof friendsPanel.animate === "function") {
       peerPanelAnim = friendsPanel.animate(
@@ -21264,6 +21379,14 @@
     if (pasteRaw) {
       const parsed = parsePeerInviteClient(pasteRaw, data?.hub_id);
       if (parsed?.ok && parsed.payload?.hub_name) pairName = parsed.payload.hub_name;
+    }
+    const wasOpen = !!intModal.open;
+    if (wasOpen) {
+      const bodyEl = $("#int-modal-body");
+      if (bodyEl && bodyEl.scrollTop) {
+        markProgrammaticScroll();
+        bodyEl.scrollTop = 0;
+      }
     }
     intModal.setAttribute("data-modal-kind", "peers");
     intModalKind = "peers";
@@ -21350,16 +21473,9 @@
     };
     intModalDraft = d;
     renderPeerModal();
-    const wasOpen = !!intModal.open;
     if (!wasOpen) intModal.showModal();
-    $("#int-modal-body").scrollTop = 0;
     if (!directHistoryPeerId) {
-      syncPeerTabInk({ animate: false });
-      requestAnimationFrame(() => {
-        if (intModal?.open && intModalKind === "peers" && intModalDraft === d && !d.historyPeerId) {
-          syncPeerTabInk({ animate: false });
-        }
-      });
+      schedulePeerTabInk({ animate: false, preferObserver: true });
     }
     // Move initial focus silently onto the dialog heading (tabindex="-1", outline:none)
     // so neither the close icon nor top tabs receive a stray focus box on open.
@@ -22002,14 +22118,15 @@
   }
   function syncPeerTabInk({ animate = false } = {}) {
     const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
+    if (!d || intModalKind !== "peers" || !intModal || !intModal.open || d.historyPeerId) return;
     const tabsEl = $("#int-modal-tabs");
     const inkEl = $("#peer-tab-ink");
     const activeBtn = $(`#peer-tab-${d.tab}`);
-    if (!tabsEl || !inkEl || !activeBtn) return;
+    if (!tabsEl || tabsEl.hidden || !inkEl || !activeBtn) return;
     const x = activeBtn.offsetLeft || 0;
     const w = activeBtn.offsetWidth || 0;
     if (!w) return;
+    d._tabInkSyncedSeq = d._tabInkReqSeq || 0;
     if (!animate || prefersPeerReducedMotion()) {
       tabsEl.classList?.remove("is-ink-anim");
       inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
@@ -22023,6 +22140,37 @@
     }
     tabsEl.classList?.add("has-ink", "is-ink-anim");
     inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
+  }
+  function schedulePeerTabInk({ animate = false, preferObserver = false } = {}) {
+    const d = intModalDraft;
+    if (!d || intModalKind !== "peers" || !intModal || !intModal.open || d.historyPeerId) return;
+    const req = (d._tabInkReqSeq = (d._tabInkReqSeq || 0) + 1);
+    if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(peerTabInkRAF);
+      peerTabInkRAF = 0;
+    }
+    const commit = () => {
+      peerTabInkRAF = 0;
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historyPeerId) return;
+      if (d._tabInkSyncedSeq === req) return;
+      syncPeerTabInk({ animate });
+    };
+    if (typeof requestAnimationFrame !== "function") {
+      commit();
+      return;
+    }
+    if (preferObserver) {
+      // ResizeObserver fires after layout and before paint on the current frame with
+      // zero forced layout; fall back on the next frame only if box size did not change.
+      peerTabInkRAF = requestAnimationFrame(() => {
+        peerTabInkRAF = 0;
+        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historyPeerId) return;
+        if (d._tabInkSyncedSeq === req) return;
+        peerTabInkRAF = requestAnimationFrame(commit);
+      });
+    } else {
+      peerTabInkRAF = requestAnimationFrame(commit);
+    }
   }
 
   function syncPeerModalTabs() {
@@ -22382,7 +22530,9 @@
       setText(badgeEl, nextTxt);
       badgeEl.hidden = nextHidden;
     }
-    if (badgeWidthChanged && d.tab === "friends") syncPeerTabInk({ animate: false });
+    if (badgeWidthChanged && d.tab === "friends" && !d.historyPeerId) {
+      schedulePeerTabInk({ animate: false, preferObserver: true });
+    }
 
     const slot = $("#peer-list-slot");
     if (!slot) return;
@@ -23083,7 +23233,20 @@
           peerTabResizeObserver = new ResizeObserver(() => syncPeerTabInk({ animate: false }));
           try { peerTabResizeObserver.observe(tabsEl); } catch {}
         }
-        try { document.fonts?.ready?.then(() => syncPeerTabInk({ animate: false })).catch(() => {}); } catch {}
+        if (!d.historyPeerId && document.fonts?.ready) {
+          const bindFontsReady = () => {
+            if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historyPeerId) return;
+            try {
+              document.fonts.ready.then(() => {
+                if (intModal?.open && intModalKind === "peers" && intModalDraft === d && !d.historyPeerId) {
+                  syncPeerTabInk({ animate: false });
+                }
+              }).catch(() => {});
+            } catch {}
+          };
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(bindFontsReady);
+          else bindFontsReady();
+        }
       }
 
       $("#int-modal-body").innerHTML = `
@@ -23266,7 +23429,7 @@
     if (d.historyPeerId) {
       renderPeerHistory({ scrollMode: "none" });
     } else {
-      syncPeerTabInk({ animate: false });
+      schedulePeerTabInk({ animate: false, preferObserver: true });
     }
   }
 
@@ -25508,7 +25671,7 @@
         : `<div class="inbox-feed-foot is-done" id="inbox-feed-foot"><span class="inbox-feed-status">${esc(tx("inbox.allShown", "已显示全部 {n} 条", { n: shown.length }))}</span></div>`)
       : "";
     return `${threadBar}
-      <div class="card"><ul class="rows" id="inbox-list">${visible.length ? visible.map((t) => inboxRowHTML(t, fmtCtx)).join("") : `<li class="empty-row">${esc(inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
+      <div class="card inbox-list-card"><ul class="rows" id="inbox-list">${visible.length ? visible.map((t) => inboxRowHTML(t, fmtCtx)).join("") : `<li class="empty-row">${esc(inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
   }
 
   // ───────────────────────────── timers: picked, not typed
@@ -31306,7 +31469,17 @@
     el._restore = null;
     const prevST = s ? s.scrollTop : 0;
     const prevSH = s ? s.scrollHeight : 0;
-    const fromBottom = prevSH - prevST;
+    const prevTurnCount = getThreadTurnNodes(el).length;
+    const prevRow = findEarlierRow(el);
+    let prevRowFootprint = 0;
+    if (prevRow) {
+      prevRowFootprint = (prevRow.offsetHeight || 28) + 6;
+      const nextSib = prevRow.nextElementSibling;
+      if (nextSib && typeof prevRow.getBoundingClientRect === "function" && typeof nextSib.getBoundingClientRect === "function") {
+        const span = nextSib.getBoundingClientRect().top - prevRow.getBoundingClientRect().top;
+        if (span > 0) prevRowFootprint = span;
+      }
+    }
     const anchors = capturePrependAnchors(el, s);
     const prevOA = s?.style ? s.style.overflowAnchor : "";
     if (s?.style) s.style.overflowAnchor = "none";
@@ -31323,27 +31496,17 @@
     }
 
     const nextRowState = desiredEarlierRowState(el);
+    let deferRowCheckToRead = false;
     if (nextRowState === "none") {
       const existingRow = findEarlierRow(el);
       if (existingRow) {
-        const liveAnchorPre = anchors.find((a) => a.node && a.node.isConnected);
-        let addedH = s ? (s.scrollHeight - prevSH) : 0;
-        if (liveAnchorPre && typeof liveAnchorPre.node.getBoundingClientRect === "function") {
-          const d = liveAnchorPre.node.getBoundingClientRect().top - liveAnchorPre.top;
-          if (Math.abs(d) > 0.5) addedH = d;
-        }
-        const rowFootprint = (existingRow.offsetHeight || 28) + 6;
-        if (prevST + addedH < rowFootprint) {
-          el._earlierLeaving = true;
-          el._keepEmptyEarlierSlot = true;
-          syncEarlierRow(el, "leaving");
-          el._earlierLeaveTimer = setTimeout(() => {
-            el._earlierLeaveTimer = 0;
-            if ((el._earlierGen || 0) !== gen || el._loadingEarlier) return;
-            el._earlierLeaving = false;
-          }, 220);
-        } else {
+        const addedTurns = getThreadTurnNodes(el).length - prevTurnCount;
+        if (addedTurns >= 1) {
+          // Removing the top slot during the DOM write phase before the single
+          // anchor measurement combines prepended height and row removal into one layout.
           syncEarlierRow(el, "none");
+        } else {
+          deferRowCheckToRead = true;
         }
       }
     } else {
@@ -31354,18 +31517,50 @@
       markProgrammaticScroll(120);
       const liveAnchor = anchors.find((a) => a.node && a.node.isConnected);
       let compensated = false;
+      let measuredDelta = 0;
       if (liveAnchor && typeof liveAnchor.node.getBoundingClientRect === "function") {
         const nextTop = liveAnchor.node.getBoundingClientRect().top;
-        const delta = nextTop - liveAnchor.top;
-        if (Math.abs(delta) > 0.5) {
-          s.scrollTop = Math.max(0, prevST + delta);
+        measuredDelta = nextTop - liveAnchor.top;
+        if (deferRowCheckToRead) {
+          if (prevST + measuredDelta < prevRowFootprint) {
+            el._earlierLeaving = true;
+            el._keepEmptyEarlierSlot = true;
+            syncEarlierRow(el, "leaving");
+            el._earlierLeaveTimer = setTimeout(() => {
+              el._earlierLeaveTimer = 0;
+              if ((el._earlierGen || 0) !== gen || el._loadingEarlier) return;
+              el._earlierLeaving = false;
+            }, 220);
+          } else {
+            measuredDelta -= prevRowFootprint;
+            syncEarlierRow(el, "none");
+          }
+        }
+        if (Math.abs(measuredDelta) > 0.5) {
+          s.scrollTop = Math.max(0, prevST + measuredDelta);
           compensated = true;
         }
       }
       if (!compensated) {
         const nextSH = s.scrollHeight;
-        if (Math.abs(nextSH - prevSH) > 0.5) {
-          s.scrollTop = Math.max(0, nextSH - fromBottom);
+        let shDelta = nextSH - prevSH;
+        if (deferRowCheckToRead) {
+          if (prevST + shDelta < prevRowFootprint) {
+            el._earlierLeaving = true;
+            el._keepEmptyEarlierSlot = true;
+            syncEarlierRow(el, "leaving");
+            el._earlierLeaveTimer = setTimeout(() => {
+              el._earlierLeaveTimer = 0;
+              if ((el._earlierGen || 0) !== gen || el._loadingEarlier) return;
+              el._earlierLeaving = false;
+            }, 220);
+          } else {
+            shDelta -= prevRowFootprint;
+            syncEarlierRow(el, "none");
+          }
+        }
+        if (Math.abs(shDelta) > 0.5) {
+          s.scrollTop = Math.max(0, prevST + shDelta);
         }
       }
       if (s.style) s.style.overflowAnchor = prevOA;
@@ -31380,9 +31575,12 @@
     if (!(s instanceof Element)) return;
     const superBox = $("#super-thread");
     if (superBox && superBox.parentElement === s) return;
+    const el = s._loadMore
+      ? s
+      : (s.querySelector?.(".thread") ? [...s.querySelectorAll(".thread")].find((t) => t._loadMore && (t.parentElement === s || scroller(t) === s)) : null);
+    if (!el) return;
     if (s.scrollTop >= 40 || s.scrollHeight <= s.clientHeight + 100) return;
-    const el = s._loadMore ? s : [...s.querySelectorAll(".thread")].find((t) => t._loadMore && (t.parentElement === s || scroller(t) === s));
-    el?._loadMore();
+    el._loadMore();
   }, { capture: true, passive: true });
 
   // Opening a thread: what was on screen last time shows at once and the live
@@ -31941,6 +32139,7 @@
     const headBtn = foldEl.querySelector?.(".wd-task-fold-head");
     cancelBriefAutoCollapse(el);
     foldEl.classList.add("is-expanded", "is-startup-open");
+    syncStartupBriefVH(foldEl);
     if (headBtn) headBtn.setAttribute("aria-expanded", "true");
     el._briefCollapseRaf1 = requestAnimationFrame(() => {
       el._briefCollapseRaf1 = 0;
@@ -31974,8 +32173,17 @@
       + `</div></div></div>`;
   }
 
+  function syncStartupBriefVH(root, v = lastVH) {
+    if (!root || !v) return;
+    const briefBody = root.classList?.contains?.("is-startup-open")
+      ? root.querySelector?.(":scope > .wd-task-fold-shell .wd-task-fold-body")
+      : root.querySelector?.(".msg.user.is-task-fold.is-startup-open > .wd-task-fold-shell .wd-task-fold-body");
+    if (briefBody) setVHProp(briefBody, v);
+  }
+
   function syncExpandedPrompts(el) {
     if (!el || typeof el.querySelectorAll !== "function") return;
+    syncStartupBriefVH(el);
     const keys = el._expandedPromptKeys;
     const manualBrief = el._taskBriefManualState || null;
     if (!keys?.size && !manualBrief) return;
@@ -32572,6 +32780,7 @@
                 clearStartupCapAfterCollapse(el, curFold);
               } else if (!curExp && nextExp && nextFold.classList.contains("is-startup-open")) {
                 curFold.classList.add("is-expanded", "is-startup-open");
+                syncStartupBriefVH(curFold);
                 curFold.querySelector?.(".wd-task-fold-head")?.setAttribute?.("aria-expanded", "true");
               }
             }
@@ -51304,6 +51513,12 @@
     if ($("#file-view") && !$("#file-view").hidden) {
       setVHProp($("#file-view")?.querySelector?.(".att-video-el"), v);
     }
+    if ($("#worker-drawer") && !$("#worker-drawer").hidden) {
+      syncStartupBriefVH($("#wd-thread"), lastVH || v);
+    }
+    if (view === "pane") {
+      syncStartupBriefVH($("#thread"), lastVH || v);
+    }
     if (document.body?.classList?.contains("reading-file")) {
       setVHProp($(".rv-video .att-video-el"), v);
       setVHProp($(".rv-container.is-csv .csv-stage"), v);
@@ -51568,6 +51783,10 @@
         if (rootVHSyncTimer) { clearTimeout(rootVHSyncTimer); rootVHSyncTimer = 0; }
         rootVHSyncPending = false;
         setRootVH(ov ? nextVH : (nextBaseH + "px"));
+      }
+      if (vhChanged) {
+        if (activeWorkerKey) syncStartupBriefVH($("#wd-thread"), nextVH);
+        if (view === "pane") syncStartupBriefVH($("#thread"), nextVH);
       }
       if (!isInitial && vhChanged) noteViewportHeightTick();
       if (curAppScrollTop > 0 && appEl) appEl.scrollTop = 0;

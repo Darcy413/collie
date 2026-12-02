@@ -16591,7 +16591,8 @@ button.event.is-dispatch:hover .dl-chev {
 .wd-task-fold-body > :first-child { margin-top: 0; }
 .wd-task-fold-body > :last-child { margin-bottom: 0; }
 .msg.user.is-task-fold.is-startup-open > .wd-task-fold-shell .wd-task-fold-body {
-  max-height: min(38vh, 320px);
+  --vh: 100dvh;
+  max-height: min(calc(var(--vh, 100dvh) * 0.38), 320px);
   padding-bottom: 22px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -16609,7 +16610,7 @@ button.event.is-dispatch:hover .dl-chev {
 }
 @media (max-width: 760px) {
   .msg.user.is-task-fold.is-startup-open > .wd-task-fold-shell .wd-task-fold-body {
-    max-height: min(34vh, 240px);
+    max-height: min(calc(var(--vh, 100dvh) * 0.34), 240px);
   }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -17418,7 +17419,7 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-3);
   font-size: 12.5px;
-  font-weight: 460;
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
   transition: color .14s ease, background-color .14s ease, box-shadow .14s ease;
@@ -17429,7 +17430,7 @@ dialog::backdrop {
   background: var(--auto-seg-on-bg, #ffffff);
   color: var(--fg);
   border: 0;
-  font-weight: 550;
+  font-weight: 500;
   box-shadow: var(--auto-seg-on-shadow, 0 1px 2px rgba(0, 0, 0, .075), 0 0 0 .5px rgba(0, 0, 0, .035));
 }
 .auto-seg-btn:focus-visible {
@@ -17553,8 +17554,8 @@ dialog::backdrop {
   scroll-snap-type: inline proximity;
   scrollbar-width: none;
 }
-#v-auto #auto-tabs::-webkit-scrollbar { display: none; }
-#v-auto #auto-tabs button {
+#auto-tabs::-webkit-scrollbar { display: none; }
+#auto-tabs button {
   position: relative;
   flex: none;
   scroll-snap-align: start;
@@ -17570,21 +17571,21 @@ dialog::backdrop {
   white-space: nowrap;
   transition: color .12s ease;
 }
-#v-auto #auto-tabs button:hover { color: var(--fg); }
-#v-auto #auto-tabs button.on,
-#v-auto #auto-tabs button[aria-selected="true"] {
+#auto-tabs button:hover { color: var(--fg); }
+#auto-tabs button.on,
+#auto-tabs button[aria-selected="true"] {
   background: transparent;
   color: var(--fg);
   font-weight: 500;
 }
-#v-auto #auto-tabs button.on::after,
-#v-auto #auto-tabs button[aria-selected="true"]::after {
+#auto-tabs button.on::after,
+#auto-tabs button[aria-selected="true"]::after {
   content: "";
   position: absolute;
   inset: auto 0 0;
   border-block-end: 2px solid var(--fg);
 }
-#v-auto #auto-tabs button:focus-visible {
+#auto-tabs button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
   border-radius: 3px;
@@ -17593,18 +17594,18 @@ dialog::backdrop {
   margin-left: 5px;
   color: var(--attn);
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .auto-tab-cnt[hidden] { display: none !important; }
 
-#v-auto #auto-body,
-#v-auto #auto-body.is-integrations {
+#auto-body,
+#auto-body.is-integrations {
   padding: 22px var(--auto-gutter) 72px;
   background: var(--bg);
 }
 @media (max-width: 1179px) {
-  #v-auto #auto-body { scrollbar-gutter: auto; }
+  #auto-body { scrollbar-gutter: auto; }
 }
 #v-auto #auto-body > * {
   width: 100%;
@@ -17621,7 +17622,7 @@ dialog::backdrop {
   border-radius: var(--auto-radius-ctl);
   background: var(--accent);
   color: var(--on-accent);
-  font-weight: 520;
+  font-weight: 500;
   transition: opacity .14s ease, transform .1s ease;
 }
 #v-auto .btn.primary:hover {
@@ -17668,8 +17669,6 @@ dialog::backdrop {
 }
 
 #v-auto .pick,
-#v-auto .pick.compact,
-#v-auto .set-sec .pick,
 #v-auto .set-sec .pick.compact {
   display: inline-flex;
   width: auto;
@@ -17685,17 +17684,14 @@ dialog::backdrop {
   background: var(--auto-tonal);
   color: var(--fg);
   font-size: 12.5px;
-  font-weight: 480;
+  font-weight: 500;
   transition: background-color .14s ease, border-color .14s ease, color .14s ease;
 }
-#v-auto .pick .pv,
-#v-auto .set-sec .pick .pv,
-#v-auto .set-sec .pick.compact .pv {
+#v-auto .pick .pv {
   flex: 0 1 auto;
   min-width: 0;
 }
-#v-auto .pick:hover,
-#v-auto .set-sec .pick:hover {
+#v-auto .pick:hover {
   border-color: transparent;
   background: var(--auto-tonal-hover);
 }
@@ -17760,7 +17756,7 @@ dialog::backdrop {
 #v-auto .mem-search-wrap .mem-search-input { font-size: 13px; }
 #v-auto .mem-search-clear:hover { background: transparent; color: var(--fg); }
 
-#v-auto .mem-status-card {
+.mem-status-card {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -17809,7 +17805,7 @@ dialog::backdrop {
   color: var(--fg-2);
 }
 
-#v-auto #mem-content > .mem-h {
+#mem-content > .mem-h {
   margin: 28px 0 0;
   padding: 0 0 9px;
   border-bottom: 1px solid var(--auto-line);
@@ -17818,26 +17814,26 @@ dialog::backdrop {
   color: var(--fg);
   letter-spacing: -.01em;
 }
-#v-auto #mem-content > .mem-h:first-child { margin-top: 0; }
-#v-auto #mem-content > .card:not(.mem-status-card):not(.mem-empty) {
+#mem-content > .mem-h:first-child { margin-top: 0; }
+#mem-content > .card:not(.mem-status-card):not(.mem-empty) {
   border: 0;
   border-radius: 0;
   background: transparent;
   margin-bottom: 0;
   overflow: visible;
 }
-#v-auto #mem-content .mem-fold {
+#mem-content .mem-fold {
   border-bottom: 1px solid var(--auto-line-soft);
 }
-#v-auto #mem-content .mem-fold + .mem-fold { border-top: 0; }
-#v-auto #mem-content .mem-fold:last-child { border-bottom: 0; }
-#v-auto #mem-content .mem-fold[open] { border-bottom-color: var(--auto-line); }
-#v-auto #mem-content .mem-fold > summary {
+#mem-content .mem-fold + .mem-fold { border-top: 0; }
+#mem-content .mem-fold:last-child { border-bottom: 0; }
+#mem-content .mem-fold[open] { border-bottom-color: var(--auto-line); }
+#mem-content .mem-fold > summary {
   padding: 11px 0;
   gap: 9px;
   background: transparent;
 }
-#v-auto #mem-content .mem-fold > summary::before {
+#mem-content .mem-fold > summary::before {
   content: "";
   width: 9px;
   height: 9px;
@@ -17849,26 +17845,25 @@ dialog::backdrop {
   transform: rotate(0deg);
   transition: transform .16s ease, opacity .12s ease, background-color .12s ease;
 }
-#v-auto #mem-content .mem-fold[open] > summary::before {
+#mem-content .mem-fold[open] > summary::before {
   transform: rotate(90deg);
   opacity: 1;
   background-color: var(--fg);
 }
-#v-auto #mem-content .mem-fold > summary:hover::before {
+#mem-content .mem-fold > summary:hover::before {
   opacity: 1;
   background-color: var(--fg);
 }
-#v-auto #mem-content .mem-fold > .mem-body {
+#mem-content .mem-fold > .mem-body {
   border-top: 0;
   padding: 4px 0 10px 18px;
   font-size: 13.5px;
   line-height: 1.66;
 }
-#v-auto #mem-content .mem-tools {
+#mem-content .mem-tools {
   padding: 2px 0 14px 18px;
 }
-#v-auto #mem-content .mem-tools .btn.small,
-#v-auto #mem-content .mem-tools .btn.ghost.small {
+#mem-content .mem-tools .btn.small {
   height: 26px;
   padding: 0 8px;
   margin-right: -8px;
@@ -17877,19 +17872,18 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-3);
   font-size: 12px;
-  font-weight: 480;
+  font-weight: 400;
   transition: background-color .14s ease, color .14s ease;
 }
-#v-auto #mem-content .mem-tools .btn.small:hover,
-#v-auto #mem-content .mem-tools .btn.ghost.small:hover {
+#mem-content .mem-tools .btn.small:hover {
   border: 0;
   background: var(--auto-ghost-hover);
   color: var(--fg);
 }
-#v-auto #mem-content .mem-edit {
+#mem-content .mem-edit {
   padding: 6px 0 16px 18px;
 }
-#v-auto #mem-content .mem-edit textarea {
+#mem-content .mem-edit textarea {
   min-height: 220px;
   background: var(--bg);
   border: 1px solid var(--auto-line);
@@ -17904,9 +17898,7 @@ dialog::backdrop {
   border-top: 1px solid var(--auto-line);
 }
 #v-auto .mem-ins-list { gap: 0; }
-#v-auto .mem-ins-item,
-#v-auto .mem-ins-item.is-inferred,
-#v-auto .mem-ins-item.is-match {
+#v-auto .mem-ins-item {
   padding: 10px 0;
   border: 0;
   border-bottom: 1px solid var(--auto-line-soft);
@@ -17914,8 +17906,7 @@ dialog::backdrop {
   background: transparent;
 }
 #v-auto .mem-ins-item:last-child { border-bottom: 0; }
-#v-auto .mem-ins-item:hover,
-#v-auto .mem-ins-item.is-inferred:hover {
+#v-auto .mem-ins-item:hover {
   background: transparent;
 }
 #v-auto .mem-ins-tag {
@@ -17927,10 +17918,6 @@ dialog::backdrop {
 #v-auto .mem-ins-acts {
   gap: 2px;
   margin-right: -7px;
-}
-#v-auto .mem-ins-item .mem-ins-acts,
-#v-auto .mem-ins-item:not(.is-inferred) .mem-ins-acts,
-#v-auto .mem-ins-item.is-inferred .mem-ins-acts {
   opacity: 0;
   transition: opacity .14s ease;
 }
@@ -17939,14 +17926,11 @@ dialog::backdrop {
   opacity: 1;
 }
 @media (pointer: coarse), (max-width: 760px) {
-  #v-auto .mem-ins-item .mem-ins-acts,
-  #v-auto .mem-ins-item:not(.is-inferred) .mem-ins-acts,
-  #v-auto .mem-ins-item.is-inferred .mem-ins-acts {
+  #v-auto .mem-ins-acts {
     opacity: 1;
   }
 }
-#v-auto .mem-ins-btn,
-#v-auto .mem-ins-item:not(.is-inferred) .mem-ins-btn {
+#v-auto .mem-ins-btn {
   height: 24px;
   padding: 0 7px;
   border: 0;
@@ -17954,11 +17938,10 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-3);
   font-size: 12px;
-  font-weight: 480;
+  font-weight: 400;
   transition: background-color .14s ease, color .14s ease;
 }
-#v-auto .mem-ins-btn:hover,
-#v-auto .mem-ins-item:not(.is-inferred) .mem-ins-btn:hover {
+#v-auto .mem-ins-btn:hover {
   border: 0;
   background: var(--auto-ghost-hover);
   color: var(--fg);
@@ -18078,7 +18061,7 @@ dialog::backdrop {
   height: 30px;
   padding: 0 12px 0 10px;
   font-size: 12.5px;
-  font-weight: 520;
+  font-weight: 500;
 }
 #v-auto .tm-del {
   margin: 0 -4px 0 auto;
@@ -18185,7 +18168,7 @@ dialog::backdrop {
   padding: 10px 16px;
   border-bottom: 1px solid var(--auto-line-soft);
 }
-#v-auto .card:has(> #inbox-list) {
+#v-auto .inbox-list-card {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -18281,10 +18264,6 @@ dialog::backdrop {
   box-shadow: none;
   background: var(--bg);
 }
-#v-auto .int-card.is-coming,
-#v-auto .int-card.is-empty-install {
-  background: var(--bg);
-}
 #v-auto .int-card.is-empty-install {
   border-style: dashed;
   border-color: var(--auto-line-ctl);
@@ -18308,7 +18287,7 @@ dialog::backdrop {
 }
 #v-auto .int-title {
   font-size: 13.5px;
-  font-weight: 580;
+  font-weight: 600;
 }
 #v-auto .int-sub {
   margin-top: 2px;
@@ -18322,7 +18301,7 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-3);
   font-size: 11.5px;
-  font-weight: 460;
+  font-weight: 400;
 }
 #v-auto .int-desc {
   margin: 0 0 12px;
@@ -18346,7 +18325,7 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-2);
   font-size: 12px;
-  font-weight: 480;
+  font-weight: 400;
   transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .int-card:hover .int-act {
@@ -18360,7 +18339,7 @@ dialog::backdrop {
   border: 0;
   background: var(--auto-attn-soft);
   color: var(--attn);
-  font-weight: 520;
+  font-weight: 500;
 }
 #v-auto #peer-int-card:hover .int-status.is-paused ~ .int-act,
 #v-auto .int-card.is-error:hover .int-act {
@@ -18405,7 +18384,7 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-2);
   font-size: 12px;
-  font-weight: 480;
+  font-weight: 400;
   transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .peer-ov-row .btn.ghost.small:hover {
@@ -18421,7 +18400,7 @@ dialog::backdrop {
   background: var(--auto-attn-soft);
   color: var(--attn);
   font-size: 12px;
-  font-weight: 520;
+  font-weight: 500;
   transition: background-color .14s ease, color .14s ease;
 }
 #v-auto .peer-ov-row .btn.primary.small:hover {
@@ -18501,15 +18480,15 @@ dialog::backdrop {
 }
 #v-auto .set-row:last-child { border-bottom: 0; }
 #v-auto .set-row[hidden] { display: none !important; }
-#v-auto .set-row-copy {
+.set-row-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
   flex: 1 1 200px;
 }
-#v-auto .set-row-copy label.set-row-label,
-#v-auto .set-row-label {
+.set-row-copy label.set-row-label,
+.set-row-label {
   display: block;
   font-size: 13px;
   font-weight: 500;
@@ -18517,13 +18496,13 @@ dialog::backdrop {
   line-height: 1.4;
   cursor: pointer;
 }
-#v-auto .set-row-copy small {
+.set-row-copy small {
   font-size: 12px;
   font-weight: 400;
   color: var(--fg-3);
   line-height: 1.45;
 }
-#v-auto .set-row-ctl {
+.set-row-ctl {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
@@ -18532,7 +18511,7 @@ dialog::backdrop {
   min-width: 0;
   max-width: 68%;
 }
-#v-auto .set-row-ctl .dir-field {
+.set-row-ctl .dir-field {
   width: min(280px, 100%);
 }
 #v-auto .set-row-ctl input[type="number"] {
@@ -18547,23 +18526,23 @@ dialog::backdrop {
   height: 30px;
   font-size: 12.5px;
 }
-#v-auto .set-subfold {
+.set-subfold {
   border-top: 1px solid var(--auto-line-soft);
 }
-#v-auto .set-subfold > summary {
+.set-subfold > summary {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 11px 18px;
   font-size: 12.5px;
-  font-weight: 480;
+  font-weight: 500;
   color: var(--fg-2);
 }
-#v-auto .set-subfold > summary:hover { color: var(--fg); }
-#v-auto .set-subfold-body {
+.set-subfold > summary:hover { color: var(--fg); }
+.set-subfold-body {
   padding: 0 18px 14px 30px;
 }
-#v-auto .set-subfold-body label {
+.set-subfold-body label {
   display: grid;
   gap: 6px;
 }
@@ -18608,13 +18587,13 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-3);
   font-size: 11.5px;
-  font-weight: 450;
+  font-weight: 400;
 }
 #v-auto .eng-ov-badge.is-custom {
   color: var(--fg-2);
-  font-weight: 540;
+  font-weight: 500;
 }
-#v-auto .eng-ov-input-wrap {
+.eng-ov-input-wrap {
   flex: 0 1 260px;
   min-width: 0;
   display: grid;
@@ -18624,11 +18603,11 @@ dialog::backdrop {
   height: 30px;
   font-size: 12px;
 }
-#v-auto .eng-ov-adv > summary {
+.eng-ov-adv > summary {
   font-size: 12px;
   color: var(--fg-3);
 }
-#v-auto .eng-ov-adv > summary:hover { color: var(--fg); }
+.eng-ov-adv > summary:hover { color: var(--fg); }
 #v-auto .eng-subsec-plugins {
   padding-top: 0;
   border-top: 1px solid var(--auto-line);
@@ -18639,7 +18618,7 @@ dialog::backdrop {
 }
 #v-auto .eng-subsec-title {
   font-size: 11.5px;
-  font-weight: 520;
+  font-weight: 500;
   color: var(--fg-3);
 }
 #v-auto .eng-dir-pill {
@@ -18665,7 +18644,7 @@ dialog::backdrop {
   background: transparent;
   color: var(--fg-3);
   font-size: 11.5px;
-  font-weight: 460;
+  font-weight: 400;
 }
 #v-auto .eng-plugin-empty {
   padding: 12px 18px;
@@ -18679,7 +18658,7 @@ dialog::backdrop {
   padding: 0 2px;
   font-size: 12px;
 }
-#v-auto .set-prefs-note {
+.set-prefs-note {
   margin: 0;
   padding: 12px 2px 0;
   border-top: 1px solid var(--auto-line-soft);
@@ -18691,14 +18670,14 @@ dialog::backdrop {
   #v-auto { --auto-gutter: 16px; }
   #v-auto .d-head { min-height: 44px; padding: 8px var(--auto-gutter); }
   #v-auto .d-head .d-title { max-width: none; margin-inline: 0; }
-  #v-auto #auto-tabs { gap: 20px; }
-  #v-auto #auto-body,
-  #v-auto #auto-body.is-integrations {
+  #auto-tabs { gap: 20px; }
+  #auto-body,
+  #auto-body.is-integrations {
     padding: 14px var(--auto-gutter) 48px;
   }
-  #v-auto #mem-content .mem-fold > .mem-body,
-  #v-auto #mem-content .mem-tools,
-  #v-auto #mem-content .mem-edit {
+  #mem-content .mem-fold > .mem-body,
+  #mem-content .mem-tools,
+  #mem-content .mem-edit {
     padding-left: 0;
   }
   #v-auto .int-grid,
@@ -18709,10 +18688,10 @@ dialog::backdrop {
     padding: 12px 14px;
     gap: 8px 12px;
   }
-  #v-auto .set-row-copy {
+  .set-row-copy {
     flex: 1 1 96px;
   }
-  #v-auto .set-row-ctl {
+  .set-row-ctl {
     max-width: 74%;
   }
   #v-auto .set-mem-io {
@@ -18740,15 +18719,15 @@ dialog::backdrop {
     justify-content: flex-start;
   }
   #v-auto .set-row.is-stack-mobile .dir-field { width: 100%; }
-  #v-auto .set-subfold > summary { padding: 11px 14px; }
-  #v-auto .set-subfold-body { padding: 0 14px 14px; }
+  .set-subfold > summary { padding: 11px 14px; }
+  .set-subfold-body { padding: 0 14px 14px; }
   #v-auto .eng-ov-row { padding: 12px 14px; }
   #v-auto .eng-ov-main {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
   }
-  #v-auto .eng-ov-input-wrap {
+  .eng-ov-input-wrap {
     flex: 1 1 auto;
     width: 100%;
   }
@@ -18762,15 +18741,11 @@ dialog::backdrop {
     font-size: 13px;
   }
   #v-auto .mem-ins-btn,
-  #v-auto .mem-ins-item:not(.is-inferred) .mem-ins-btn,
   #v-auto .int-act {
     height: 28px;
     padding: 0 9px;
   }
-  #v-auto .pick,
-  #v-auto .pick.compact,
-  #v-auto .set-sec .pick,
-  #v-auto .set-sec .pick.compact {
+  #v-auto .pick {
     height: 36px;
     padding: 0 10px 0 12px;
     font-size: 13.5px;
@@ -18782,8 +18757,8 @@ dialog::backdrop {
   }
 }
 @media (forced-colors: active) {
-  #v-auto #auto-tabs button.on::after,
-  #v-auto #auto-tabs button[aria-selected="true"]::after {
+  #auto-tabs button.on::after,
+  #auto-tabs button[aria-selected="true"]::after {
     border-block-end-color: Highlight;
   }
   .auto-seg {
@@ -18799,8 +18774,8 @@ dialog::backdrop {
 @media (prefers-reduced-motion: reduce) {
   .auto-seg-btn,
   .pick .pc.pc-ud,
-  #v-auto #auto-tabs button,
-  #v-auto #mem-content .mem-fold > summary::before,
+  #auto-tabs button,
+  #mem-content .mem-fold > summary::before,
   #v-auto .mem-done > summary.mem-h::before,
   #v-auto .mem-ins-acts,
   #v-auto .mem-ins-btn,
