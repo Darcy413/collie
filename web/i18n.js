@@ -645,6 +645,14 @@
       "clap.saveFailed": "点赞保存失败",
       "clap.cleared": "已取消点赞",
 
+      // ── Downvote
+      "downvote.title": "点踩",
+      "downvote.activeTitle": "取消点踩",
+      "downvote.aria": "给这条回复点踩",
+      "downvote.addNote": "补一句",
+      "downvote.addNoteTitle": "引用这条回复补充说明",
+      "downvote.saveFailed": "点踩保存失败",
+
       // ── Search palette
       "search.aria": "搜索对话或任务",
       "search.placeholder": "搜索对话或任务（多词用空格分隔）…",
@@ -2980,6 +2988,14 @@
       "clap.cap": "Max {n}",
       "clap.saveFailed": "Couldn't save clap",
       "clap.cleared": "Claps cleared",
+
+      // ── Downvote
+      "downvote.title": "Downvote",
+      "downvote.activeTitle": "Remove downvote",
+      "downvote.aria": "Downvote this reply",
+      "downvote.addNote": "Add note",
+      "downvote.addNoteTitle": "Quote this reply to add a note",
+      "downvote.saveFailed": "Couldn't save downvote",
 
       // ── Search palette
       "search.aria": "Search chats or tasks",

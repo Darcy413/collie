@@ -4542,18 +4542,15 @@ func (sp *Super) bindEntryTopicLocked(eid, topic string) bool {
 		return true
 	}
 	if sp.db != nil {
-		var raw string
-		var e Entry
-		if sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, eid).Scan(&raw) == nil &&
-			json.Unmarshal([]byte(raw), &e) == nil {
+		if e := loadEntryByID(sp.db, eid); e != nil {
 			if (e.Role != "user" && e.Role != "collie") || cleanTopic(e.Topic) != "" {
 				return false
 			}
 			e.Topic = topic
-			_ = upsertEntryClaps(sp.db, &e)
+			_ = upsertEntryClaps(sp.db, e)
 			if sp.pinnedCache != nil {
 				if _, ok := sp.pinnedCache[eid]; ok {
-					cp := e
+					cp := *e
 					sp.pinnedCache[eid] = &cp
 				}
 			}
@@ -5593,12 +5590,14 @@ func (sp *Super) MarkChatRead(entryID string) (string, bool, error) {
 }
 
 var (
-	errEntryNotFound = errors.New("找不到这条消息")
-	errNotClappable  = errors.New("只能给 Collie 的回复点赞")
+	errEntryNotFound  = errors.New("找不到这条消息")
+	errNotClappable   = errors.New("只能给 Collie 的回复点赞")
+	errNotDownvotable = errors.New("只能给 Collie 的回复点踩")
 )
 
 // ClapEntry increments or sets lightweight applause on a Collie reply and persists
 // it directly to SQLite without waking the router, creating triggers, or consuming tokens.
+// Clapping (> 0) silently clears any active downvote on the same reply.
 func (sp *Super) ClapEntry(entryID string, delta int, setVal *int) (int, bool, error) {
 	id := strings.TrimSpace(entryID)
 	if !isValidEntryID(id) {
@@ -5617,29 +5616,7 @@ func (sp *Super) ClapEntry(entryID string, delta int, setVal *int) (int, bool, e
 		}
 	}
 	if target == nil && sp.db != nil {
-		var raw, colSourceLabel, colSourceURL string
-		var colClaps, colSourceHandoff int
-		if err := sp.db.QueryRow(`SELECT data, claps, source_label, source_url, source_handoff FROM entries WHERE id = ?`, id).Scan(&raw, &colClaps, &colSourceLabel, &colSourceURL, &colSourceHandoff); err == nil {
-			var e Entry
-			if json.Unmarshal([]byte(raw), &e) == nil {
-				if colClaps > 0 && e.Claps == 0 {
-					e.Claps = colClaps
-				}
-				e.Claps = clampClaps(e.Claps)
-				if e.SourceLabel == "" && colSourceLabel != "" {
-					e.SourceLabel = colSourceLabel
-				}
-				if e.SourceURL == "" && colSourceURL != "" {
-					e.SourceURL = colSourceURL
-				}
-				if !e.SourceHandoff && colSourceHandoff != 0 {
-					e.SourceHandoff = true
-				}
-				sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
-				e.SourceLabel, e.SourceURL, e.SourceHandoff = sm.Label, sm.URL, sm.Handoff
-				target = &e
-			}
-		}
+		target = loadEntryByID(sp.db, id)
 	}
 	if target == nil {
 		return 0, false, errEntryNotFound
@@ -5654,12 +5631,17 @@ func (sp *Super) ClapEntry(entryID string, delta int, setVal *int) (int, bool, e
 	} else {
 		next = clampClaps(cur + delta)
 	}
-	if next == cur {
+	nextDownvoted := target.Downvoted
+	if next > 0 && nextDownvoted {
+		nextDownvoted = false
+	}
+	if next == cur && nextDownvoted == target.Downvoted {
 		return cur, false, nil
 	}
 	// Copy-on-write so any concurrent JSON marshaling of a previous superView snapshot stays race-free.
 	cp := *target
 	cp.Claps = next
+	cp.Downvoted = nextDownvoted
 	if sp.db != nil {
 		if err := upsertEntryClaps(sp.db, &cp); err != nil {
 			return cur, false, err
@@ -5682,6 +5664,76 @@ func (sp *Super) ClapEntry(entryID string, delta int, setVal *int) (int, bool, e
 		}
 	}
 	return next, true, nil
+}
+
+// DownvoteEntry toggles or sets lightweight negative feedback on a Collie reply
+// and persists it directly to SQLite without waking the router, creating triggers,
+// or consuming tokens. Setting downvoted=true silently clears claps on the same reply.
+func (sp *Super) DownvoteEntry(entryID string, setVal *bool) (bool, int, bool, error) {
+	id := strings.TrimSpace(entryID)
+	if !isValidEntryID(id) {
+		return false, 0, false, errors.New("invalid entry_id")
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+
+	memIdx := -1
+	var target *Entry
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		if sp.st.Entries[i].ID == id {
+			memIdx = i
+			target = sp.st.Entries[i]
+			break
+		}
+	}
+	if target == nil && sp.db != nil {
+		target = loadEntryByID(sp.db, id)
+	}
+	if target == nil {
+		return false, 0, false, errEntryNotFound
+	}
+	if target.Role != "collie" || (target.Thread != "" && target.Thread != mainThread) {
+		return false, 0, false, errNotDownvotable
+	}
+	cur := target.Downvoted
+	curClaps := clampClaps(target.Claps)
+	next := !cur
+	if setVal != nil {
+		next = *setVal
+	}
+	nextClaps := curClaps
+	if next && nextClaps > 0 {
+		nextClaps = 0
+	}
+	if next == cur && nextClaps == curClaps {
+		return cur, curClaps, false, nil
+	}
+	// Copy-on-write so any concurrent JSON marshaling of a previous superView snapshot stays race-free.
+	cp := *target
+	cp.Downvoted = next
+	cp.Claps = nextClaps
+	if sp.db != nil {
+		if err := upsertEntryClaps(sp.db, &cp); err != nil {
+			return cur, curClaps, false, err
+		}
+	} else {
+		sp.dirty = true
+	}
+	if memIdx >= 0 {
+		sp.st.Entries[memIdx] = &cp
+	}
+	if sp.pinnedCache != nil {
+		if _, ok := sp.pinnedCache[id]; ok {
+			sp.pinnedCache[id] = &cp
+		}
+	}
+	for ch := range sp.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	return next, nextClaps, true, nil
 }
 
 // Dismiss marks one pending message as acknowledged/ignored by the human and persists it.
