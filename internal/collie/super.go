@@ -380,6 +380,16 @@ func (sp *Super) addEntryLocked(role, thread, text, ref, tone string) *Entry {
 	return sp.addEntryReplyLocked(role, thread, text, ref, tone, nil, nil, false)
 }
 
+// addSilentEntryLocked records an Entry in the local timeline without queuing
+// any external push notifications (Lark/Feishu/webhook). Used by offline
+// background maintenance such as nightly dreaming so it never wakes the human.
+func (sp *Super) addSilentEntryLocked(role, thread, text, ref, tone string) *Entry {
+	e := &Entry{ID: sp.st.nextID("e"), Role: role, Thread: thread, Text: text, At: time.Now(), Ref: ref, Tone: tone}
+	sp.st.Entries = append(sp.st.Entries, e)
+	sp.changed()
+	return e
+}
+
 func (sp *Super) addEntryReLocked(role, thread, text, ref, tone string, re *Quote) *Entry {
 	return sp.addEntryReplyLocked(role, thread, text, ref, tone, re, nil, false)
 }
@@ -3071,9 +3081,35 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		return nil, nil, fmt.Errorf("worker %s already exists", name)
 	}
 	dir := expandIn(m.Home, cwd)
-	if m.Local && !isDir(dir) {
+	var cwdFallbackNote string
+	if m.Local {
+		resolved, created, fbNote, derr := ensureWorkerDirLocal(dir, m.Home)
+		if derr != nil {
+			sp.mu.Unlock()
+			return nil, nil, derr
+		}
+		if created {
+			log.Printf("spawn: created missing worker cwd %s for %s", resolved, name)
+		}
+		dir = resolved
+		cwdFallbackNote = fbNote
+	} else {
 		sp.mu.Unlock()
-		return nil, nil, fmt.Errorf("directory not found: %s", dir)
+		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		resolved, created, fbNote, handled := sp.s.ensureRemoteDir(rctx, m.ID, dir)
+		rcancel()
+		sp.mu.Lock()
+		if w := sp.st.Workers[name]; w != nil && !w.Ended {
+			sp.mu.Unlock()
+			return nil, nil, fmt.Errorf("worker %s already exists", name)
+		}
+		if handled {
+			if created {
+				log.Printf("spawn: created missing worker cwd %s on %s for %s", resolved, m.Name, name)
+			}
+			dir = resolved
+			cwdFallbackNote = fbNote
+		}
 	}
 	explicitOrigin = strings.TrimSpace(explicitOrigin)
 	var retiredKind, retiredMachine, retiredSession string
@@ -3082,7 +3118,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	}
 	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
 	topic := sp.resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic)
-	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Topic: topic, Session: resume}
+	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", OriginEntry: originEntry, Topic: topic, Session: resume, cwdFallbackNote: cwdFallbackNote}
 	if topic != "" && originEntry != "" {
 		sp.bindEntryTopicLocked(originEntry, topic)
 	}
@@ -3109,6 +3145,10 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		verb = "续上"
 	}
 	sp.addEntryLocked("event", thread, fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(cleanIntentSummary(task), 120)), name, "spawn")
+	if cwdFallbackNote != "" {
+		log.Printf("spawn: %s: %s", name, cwdFallbackNote)
+		sp.addEntryLocked("event", thread, name+"："+cwdFallbackNote, name, "info")
+	}
 	sp.mu.Unlock()
 	sp.forgetWorkerTranscripts(name)
 	if retiredSession != "" && retiredMachine == "" && sp.s != nil {
@@ -3197,24 +3237,44 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		if resume == "" {
 			initialPrompt = task
 		}
-		switch {
-		case remotePlugin != nil && remotePlugin.Protocol == "acp":
-			args := append(resumeArgs(canon, resume), wargs...)
-			pane, ws, err = sp.s.startBridgeAgent(ctx, m.ID, canon, name, dir, name, args)
-		case remotePlugin != nil && remotePlugin.Protocol == "tui":
-			pane, ws, err = sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, dir, name, resumeArgs(canon, resume), model, effort)
-		case localPlugin != nil && localPlugin.Protocol == "tui":
-			ov := applyTUIPluginEnv(localPlugin.toLaunchOverride(), localPlugin, model, effort, !ask)
-			args := append(resumeArgs(canon, resume), wargs...)
-			pane, ws, err = sp.s.startCustomCommandAgentWithPrompt(ctx, "", canon, ov, name, dir, name, args, initialPrompt)
-		default:
-			// codex's resume is a subcommand: it goes first, the flags after it.
-			args := append(resumeArgs(canon, resume), wargs...)
-			if canon == "claude" {
-				// Reporting back is part of the job; don't make it a permission prompt.
-				args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
+		launchIn := func(launchDir string) (string, string, error) {
+			switch {
+			case remotePlugin != nil && remotePlugin.Protocol == "acp":
+				args := append(resumeArgs(canon, resume), wargs...)
+				return sp.s.startBridgeAgent(ctx, m.ID, canon, name, launchDir, name, args)
+			case remotePlugin != nil && remotePlugin.Protocol == "tui":
+				return sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, resumeArgs(canon, resume), model, effort)
+			case localPlugin != nil && localPlugin.Protocol == "tui":
+				ov := applyTUIPluginEnv(localPlugin.toLaunchOverride(), localPlugin, model, effort, !ask)
+				args := append(resumeArgs(canon, resume), wargs...)
+				return sp.s.startCustomCommandAgentWithPrompt(ctx, "", canon, ov, name, launchDir, name, args, initialPrompt)
+			default:
+				// codex's resume is a subcommand: it goes first, the flags after it.
+				args := append(resumeArgs(canon, resume), wargs...)
+				if canon == "claude" {
+					// Reporting back is part of the job; don't make it a permission prompt.
+					args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
+				}
+				return sp.s.startAgentWithPrompt(ctx, m.ID, canon, name, launchDir, name, args, initialPrompt)
 			}
-			pane, ws, err = sp.s.startAgentWithPrompt(ctx, m.ID, canon, name, dir, name, args, initialPrompt)
+		}
+		pane, ws, err = launchIn(dir)
+		if err != nil && !m.Local && isMissingDirErr(err) && m.Home != "" && dir != m.Home {
+			origDir := dir
+			dir = m.Home
+			pane, ws, err = launchIn(dir)
+			var retryHE *HerdrError
+			if err == nil || (errors.As(err, &retryHE) && retryHE.Code == "agent_not_ready") {
+				fbNote := fmt.Sprintf("目录 %s 在 %s 上不存在，已自动回退到家目录 %s", origDir, m.Name, dir)
+				log.Printf("spawn: %s: %s", name, fbNote)
+				sp.mu.Lock()
+				if cur := sp.st.Workers[name]; cur == w {
+					w.Cwd = dir
+					w.cwdFallbackNote = fbNote
+				}
+				sp.addEntryLocked("event", thread, name+"："+fbNote, name, "info")
+				sp.mu.Unlock()
+			}
 		}
 		if pane != "" {
 			sp.s.herdr.RememberRun(pane, model, effort)

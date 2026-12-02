@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
@@ -291,6 +292,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return h })
 	mux.HandleFunc("POST /api/update/relay", s.relayUpdate)
 	mux.HandleFunc("POST /api/node/pane-context", s.handleNodePaneContext)
+	mux.HandleFunc("POST /api/node/ensure-dir", s.handleNodeEnsureDir)
 	return mux
 }
 
@@ -1386,6 +1388,110 @@ func (s *Server) tilde(p string) string {
 }
 
 func isDir(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() }
+
+// ensureWorkerDirLocal guarantees that a worker's target cwd exists locally by
+// running mkdir -p when missing. If creation fails (e.g. permission denied,
+// read-only root, or an existing regular file at that path), it falls back to
+// home (~) with a clear explanation instead of failing the spawn.
+func ensureWorkerDirLocal(dir, home string) (resolved string, created bool, fallbackNote string, err error) {
+	dir = strings.TrimSpace(dir)
+	home = strings.TrimSpace(home)
+	if strings.ContainsRune(dir, 0) {
+		return "", false, "", fmt.Errorf("invalid directory path")
+	}
+	if dir == "" {
+		dir = home
+	}
+	if dir == "" {
+		return "", false, "", errors.New("directory path is empty")
+	}
+	if isDir(dir) {
+		return dir, false, "", nil
+	}
+	mkErr := os.MkdirAll(dir, 0o755)
+	if mkErr == nil && isDir(dir) {
+		return dir, true, "", nil
+	}
+	if mkErr == nil {
+		mkErr = errors.New("path is not a directory")
+	}
+	if home != "" && dir != home && isDir(home) {
+		note := fmt.Sprintf("目录 %s 不存在且无法自动创建（%v），已回退到家目录 %s", dir, mkErr, home)
+		return home, false, note, nil
+	}
+	return "", false, "", fmt.Errorf("directory %s does not exist and could not be created: %w", dir, mkErr)
+}
+
+func isMissingDirErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "directory not found") ||
+		strings.Contains(low, "does not exist") ||
+		strings.Contains(low, "no such file or directory") ||
+		strings.Contains(low, "not a directory") ||
+		strings.Contains(low, "invalid cwd") ||
+		strings.Contains(low, "enoent")
+}
+
+func (s *Server) handleNodeEnsureDir(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	dir := s.expand(body.Path)
+	resolved, created, fallbackNote, err := ensureWorkerDirLocal(dir, s.home)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"cwd":           resolved,
+		"created":       created,
+		"fallback":      fallbackNote != "",
+		"fallback_note": fallbackNote,
+	})
+}
+
+func (s *Server) ensureRemoteDir(ctx context.Context, machine, dir string) (resolved string, created bool, fallbackNote string, handled bool) {
+	if s == nil || s.herdr == nil || machine == "" {
+		return dir, false, "", false
+	}
+	client, err := s.herdr.Client(machine)
+	if err != nil || client == nil {
+		return dir, false, "", false
+	}
+	payload, err := json.Marshal(map[string]string{"path": dir})
+	if err != nil {
+		return dir, false, "", false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://node/api/node/ensure-dir", bytes.NewReader(payload))
+	if err != nil {
+		return dir, false, "", false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return dir, false, "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return dir, false, "", false
+	}
+	var out struct {
+		Cwd          string `json:"cwd"`
+		Created      bool   `json:"created"`
+		Fallback     bool   `json:"fallback"`
+		FallbackNote string `json:"fallback_note"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil || strings.TrimSpace(out.Cwd) == "" {
+		return dir, false, "", false
+	}
+	return out.Cwd, out.Created, out.FallbackNote, true
+}
 
 func init() {
 	_ = mime.AddExtensionType(".woff2", "font/woff2")

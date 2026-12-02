@@ -669,6 +669,10 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "empty reply"})
 		return
 	}
+	if s.sup.dreaming() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "dream session is offline and silent; write findings to dreams/ instead of messaging the human"})
+		return
+	}
 	e, warn := s.sup.ReplyWithTopic(body.Thread, body.Text, body.Re, body.Options, body.Check, body.Files, SourceMeta{
 		Label:   body.SourceLabel,
 		URL:     body.SourceURL,
@@ -1064,8 +1068,14 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		status = "started"
 	case <-time.After(8 * time.Second):
 	}
-	res := map[string]any{"worker": wk.Name, "kind": wk.Kind, "status": status, "thread": wk.Thread,
+	s.sup.mu.Lock()
+	wkCwd, cwdFallback := wk.Cwd, wk.cwdFallbackNote
+	s.sup.mu.Unlock()
+	res := map[string]any{"worker": wk.Name, "kind": wk.Kind, "status": status, "thread": wk.Thread, "cwd": wkCwd,
 		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
+	if cwdFallback != "" {
+		res["cwd_fallback"] = cwdFallback
+	}
 	if wk.Label != "" {
 		res["label"] = wk.Label
 	}
