@@ -3928,7 +3928,10 @@ dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
     grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-w, var(--drawer-default-w, 460px));
   }
   /* Flat same-plane desktop 240ms GPU slide-in / widen / narrow (#t12760, #t12980): zero drop-shadow, low z-index */
-  .app.has-drawer.is-drawer-opening {
+  .app.has-drawer.is-drawer-opening,
+  .app.has-file.is-drawer-opening,
+  .app.has-thread.is-drawer-opening,
+  .app.has-worker.is-drawer-opening {
     grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-stage-w, 0px);
   }
   .app.has-drawer.is-drawer-opening .side-drawer:not([hidden]):not(.is-closing),
@@ -4830,8 +4833,8 @@ body.dragging { cursor: col-resize; user-select: none; }
 
 /* Desktop side-by-side wide padding rhythm & main-stream focus recession */
 @media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
-  .app.drawer-wide .head-text-btn,
-  .app.has-thread.thread-wide .head-text-btn { padding: 0 7px; gap: 3.5px; }
+  .app.drawer-wide .head-text-btn:not(.notes-head-btn),
+  .app.has-thread.thread-wide .head-text-btn:not(.notes-head-btn) { padding: 0 7px; gap: 3.5px; }
   .app.drawer-wide .sd-head,
   .app.has-thread.thread-wide .td-head { padding-left: 22px; padding-right: 16px; }
   .app.has-thread.thread-wide .td-body { padding: 18px 26px 28px; }
@@ -8384,7 +8387,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .th-pop-meta > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .th-pop-meta > span:last-child { flex: none; white-space: nowrap; }
 @media (min-width: 1281px) and (max-width: 1340px) and (hover: hover) and (pointer: fine) {
-  .app.has-thread .head-text-btn { padding: 0 7px; gap: 3.5px; }
+  .app.has-thread .head-text-btn:not(.notes-head-btn) { padding: 0 7px; gap: 3.5px; }
 }
 @media (max-width: 900px) {
   #v-collie .d-head { gap: 8px; }
@@ -8407,7 +8410,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   }
 }
 @container collie-top (inline-size < 340px) {
-  .head-text-btn.notes-head-btn { padding: 0 6px; gap: 3.5px; font-size: 12px; }
+  .app:not(.has-drawer) .head-text-btn.notes-head-btn { padding: 0 6px; gap: 3.5px; font-size: 12px; }
 }
 @media (max-width: 760px) and (pointer: coarse) {
   #v-collie .d-head-acts .icon-btn,

@@ -1694,10 +1694,18 @@
 
 
   let toastPriorFocus = null;
+  let _toastTopOffsetDeferred = false;
+  let _isGlideActive = () => false;
   const toastHost = $("#toasts");
   const TOAST_BANNER_GAP = 12;
   function syncToastTopOffset(host = toastHost || $("#toasts")) {
     if (!host || !host.style || typeof host.style.setProperty !== "function") return 0;
+    const appEl = $("#app");
+    if (_isGlideActive() || appEl?.classList?.contains?.("is-drawer-opening") || appEl?.classList?.contains?.("is-drawer-narrowing")) {
+      _toastTopOffsetDeferred = true;
+      return 0;
+    }
+    _toastTopOffsetDeferred = false;
     const openDlg = document.querySelector?.("dialog[open]");
     if (openDlg && openDlg.open === true) {
       host.style.removeProperty?.("--toast-top");
@@ -4323,8 +4331,10 @@
     const dur = opts.duration || 460;
     const lock = { snap, raf: 0, timer: 0, ro: null, app: null, onEnd: null, until: performance.now() + dur };
     collieLayoutLock = lock;
-    applyColliePos(sc, snap);
-    updateSuperJump();
+    if (!opts.skipInitialApply) {
+      applyColliePos(sc, snap);
+      updateSuperJump();
+    }
     const finish = () => {
       if (collieLayoutLock !== lock) return;
       cancelCollieLayoutLock();
@@ -4338,7 +4348,18 @@
       if (typeof requestAnimationFrame === "function") {
         let sync = true;
         lock.raf = requestAnimationFrame(() => {
+          lock.raf = 0;
+          if (collieLayoutLock !== lock) return;
           if (sync) { finish(); return; }
+          if (_isGlideActive()) {
+            // Keep collieLayoutLock armed for the full glide duration; _drawerGlideCleanup
+            // releases it atomically once the final grid track settles.
+            if (view === "collie") {
+              applyColliePos(sc, snap);
+              updateSuperJump();
+            }
+            return;
+          }
           finish();
         });
         sync = false;
@@ -13636,7 +13657,7 @@
         markProgrammaticScroll(120);
       }
       const restoreNow = () => {
-        if (view !== "collie" || !sc || sc.clientHeight <= 0 || collieInitialAnchor || collieLayoutLock || activeJump) return;
+        if (isLayoutGliding() || view !== "collie" || !sc || sc.clientHeight <= 0 || collieInitialAnchor || collieLayoutLock || activeJump) return;
         if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) return;
         const inlineFocus = getActiveInlineFocus();
         if (inlineFocus && !inlineFocus.inDrawer && inlineFocus.scroller === sc) {
@@ -29484,18 +29505,13 @@
       else stopTlLiveTicker(el);
       if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
       if (drawOpts?.rawSig) el._tailRawSig = drawOpts.rawSig;
-      if (!skipSyncScroll) {
-        syncExpandedPrompts(el);
-        hydrateRichContent(el);
-        stick(el, true);
-      }
-      if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
       let curStart = tailStart;
       let backfillStarted = false;
       const finishAll = () => {
         el._chunking = false;
         el._backfilling = false;
         el._startBackfill = null;
+        el._fillViewportTail = null;
         if (el._loadingEarlier) {
           const rowHtml = `<div class="earlier-row">${esc(tx("common.loading", "加载中…"))}</div>`;
           blocks.unshift(rowHtml);
@@ -29517,9 +29533,49 @@
           if (s.scrollHeight <= s.clientHeight + 100) setTimeout(() => loadEarlier(el));
         }
       };
+      const fillViewportTail = () => {
+        if (curStart <= 0 || !el._chunking) return false;
+        if (drawOpts?.isAlive && !drawOpts.isAlive()) {
+          el._chunking = false;
+          el._backfilling = false;
+          el._startBackfill = null;
+          el._fillViewportTail = null;
+          return false;
+        }
+        const scEl = scroller(el);
+        if (!scEl || scEl.clientHeight <= 0) return false;
+        let prepended = false;
+        let guard = 0;
+        while (curStart > 0 && scEl.scrollHeight <= scEl.clientHeight + 24 && guard++ < 8) {
+          const nextStart = Math.max(0, curStart - 10);
+          for (let gi = nextStart; gi < curStart; gi++) {
+            blocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
+            turnDataSigs[gi] = tlTurnDataSig(groups[gi]);
+          }
+          el.insertAdjacentHTML("afterbegin", blocks.slice(nextStart, curStart).join(""));
+          curStart = nextStart;
+          prepended = true;
+        }
+        if (curStart <= 0) {
+          finishAll();
+          return true;
+        }
+        return prepended;
+      };
+      el._fillViewportTail = fillViewportTail;
+      if (!skipSyncScroll) {
+        fillViewportTail();
+        if (el._chunking) {
+          syncExpandedPrompts(el);
+          hydrateRichContent(el);
+        }
+        stick(el, true);
+      }
+      if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
+      if (!el._chunking) return;
       const prependNext = () => {
         el._chunkTimer = 0;
-        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; return; }
+        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; el._fillViewportTail = null; return; }
         el._backfilling = true;
         const nextStart = Math.max(0, curStart - 10);
         for (let gi = nextStart; gi < curStart; gi++) {
@@ -29554,7 +29610,7 @@
       const startBackfill = () => {
         if (backfillStarted || !el._chunking) return;
         backfillStarted = true;
-        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; return; }
+        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; el._fillViewportTail = null; return; }
         el._backfilling = true;
         el._chunkTimer = setTimeout(prependNext, 16);
       };
@@ -35109,6 +35165,7 @@
   let _drawerGlideCleanup = null;
   let _drawerGlideState = null;
   const isLayoutGliding = () => !!(_drawerGlideState || _sideGlideCleanup);
+  _isGlideActive = isLayoutGliding;
   const scrollerGutterW = (sc) => (sc ? Math.max(0, (sc.offsetWidth || 0) - (sc.clientWidth || 0)) : 0);
   function threadMetrics(mainW, colW, gutter = 0) {
     const innerW = Math.max(240, mainW - gutter);
@@ -35159,6 +35216,10 @@
       _pendingHtmlCardHeights.clear();
       for (const [rec, h] of entries) applyHtmlCardHeight(rec, h, { skipStick: true });
     }
+    if (_toastTopOffsetDeferred) {
+      _toastTopOffsetDeferred = false;
+      if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+    }
   }
   function finishDrawerGlide(snapToEnd = true) {
     if (_drawerGlideRAF && typeof cancelAnimationFrame === "function") {
@@ -35196,6 +35257,33 @@
     }
     const cur = _collieShiftCur || 0;
     return { thread: cur, comp: cur };
+  }
+  function canRunDesktopDrawerGlide(appEl = $("#app")) {
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return !reduced && isDesktopDrawerViewport() && typeof requestAnimationFrame === "function" && !!appEl;
+  }
+  function preStageDesktopDrawer(appEl, kind, fromW = 0, toW = 0) {
+    if (!canRunDesktopDrawerGlide(appEl)) return "";
+    if (kind === "open") {
+      appEl.style.setProperty("--drawer-stage-w", "0px");
+      appEl.classList.add("is-drawer-opening");
+      return "is-drawer-opening";
+    }
+    if (kind === "widen" && Math.max(0, toW - fromW) >= 1) {
+      appEl.style.setProperty("--drawer-stage-w", Math.round(fromW) + "px");
+      appEl.classList.add("is-drawer-opening");
+      return "is-drawer-opening";
+    }
+    if (kind === "narrow" && Math.max(0, fromW - toW) >= 1) {
+      appEl.classList.add("is-drawer-narrowing");
+      return "is-drawer-narrowing";
+    }
+    return "";
+  }
+  function clearPreStagedDesktopDrawer(appEl, stageCls) {
+    if (!appEl || !stageCls) return;
+    appEl.classList.remove(stageCls);
+    if (stageCls === "is-drawer-opening") appEl.style.removeProperty("--drawer-stage-w");
   }
   // Unified 60 FPS lockstep GPU glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467).
   // Separate gutter-aware threadMetrics vs gutter-free composerMetrics + frame-0 column cap on tight viewports
@@ -35440,7 +35528,7 @@
       }
       if (drawerEl?.style && moveDrawer) {
         drawerEl.style.transform = `translate3d(${dx.toFixed(2)}px, 0, 0)`;
-        if (fadeDrawer || kind === "open") drawerEl.style.opacity = op.toFixed(3);
+        if (fadeDrawer) drawerEl.style.opacity = op.toFixed(3);
       }
     };
     _drawerGlideCleanup = (snap) => {
@@ -35454,7 +35542,7 @@
       if (drawerEl?.style) {
         drawerEl.style.transform = "";
         if (stageCls) drawerEl.style.width = "";
-        if (fadeDrawer || kind === "open") drawerEl.style.opacity = "";
+        if (fadeDrawer) drawerEl.style.opacity = "";
       }
       for (const el of threadEls) el.style.transform = "";
       if (compEl) compEl.style.transform = "";
@@ -35463,7 +35551,11 @@
       flushPostGlideRichSync();
       if (view === "collie" && sc && lockSnap) {
         applyColliePos(sc, lockSnap);
+        captureViewScroll("collie", null, navCur);
         updateSuperJump();
+      }
+      if (collieLayoutLock && (!lockSnap || collieLayoutLock.snap === lockSnap)) {
+        cancelCollieLayoutLock();
       }
       syncCollieResizeBaseline();
       if (activeWorkerKey && curWdMode() === "screen") fitWdTerm();
@@ -35482,7 +35574,7 @@
       const cx = chatFrom + (chatTo - chatFrom) * e;
       const cpx = compFrom + (compTo - compFrom) * e;
       const dx = drawerFrom + (drawerTo - drawerFrom) * e;
-      const op = fadeDrawer ? Math.max(0.08, 1 - 0.85 * e) : (kind === "open" ? Math.min(1, 0.9 + 0.1 * e) : 1);
+      const op = fadeDrawer ? Math.max(0.08, 1 - 0.85 * e) : 1;
       if (p >= 1) {
         finishDrawerGlide(true);
         return;
@@ -36138,6 +36230,13 @@
         if (fileScrim) promoteSheetWillChange(fileScrim, "opacity", 340);
       }
     }
+    let preStaged = "";
+    const fileStageKind = (!hadFile && desktopMode && !opts.immediate)
+      ? (!wasAnyDrawer ? "open" : (baseW > prevOpenW + 1 ? "widen" : (baseW < prevOpenW - 1 ? "narrow" : "")))
+      : "";
+    if (fileStageKind) {
+      preStaged = preStageDesktopDrawer(appEl, fileStageKind, wasAnyDrawer ? prevOpenW : 0, baseW);
+    }
     appEl?.classList?.add("has-file");
     syncFileWidenUI();
     syncDrawerBackButtons();
@@ -36157,8 +36256,9 @@
         playDrawerTransition(pane, true);
       }
     }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
   }
   function closeFilePane(opts = {}) {
@@ -36265,7 +36365,7 @@
       reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
   }
   pane?.addEventListener("click", (e) => {
@@ -36284,13 +36384,17 @@
     const prevW = _lastFileW || _lastDrawerW || drawerDefaultW();
     const sc = view === "collie" ? viewScroller("collie") : null;
     const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const appEl = $("#app");
     setUnifiedDrawerWide(!drawerWide, { fromToggle: true });
     const nextW = unifiedDrawerW();
+    const stageKind = nextW > prevW + 1 ? "widen" : (nextW < prevW - 1 ? "narrow" : "");
+    const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, nextW) : "";
     setFileW(nextW);
     syncFileWidenUI();
-    if (nextW > prevW + 1) runDesktopDrawerGlide({ kind: "widen", drawerEl: pane, fromW: prevW, toW: nextW, lockSnap });
-    else if (nextW < prevW - 1) runDesktopDrawerGlide({ kind: "narrow", drawerEl: pane, fromW: prevW, toW: nextW, lockSnap });
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+    let glided = false;
+    if (stageKind) glided = runDesktopDrawerGlide({ kind: stageKind, drawerEl: pane, fromW: prevW, toW: nextW, lockSnap });
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || pane?.hidden) return;
@@ -38102,14 +38206,22 @@
     const prevW = _lastThreadW || _lastDrawerW || drawerDefaultW();
     const sc = view === "collie" ? viewScroller("collie") : null;
     const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const appEl = $("#app");
     setUnifiedDrawerWide(wide, { fromToggle: opts.fromToggle !== false });
+    const targetW = isDesktopDrawerViewport() ? unifiedDrawerW() : prevW;
+    const stageKind = (!opts.immediate && activeThreadRoot && isDesktopDrawerViewport())
+      ? (targetW > prevW + 1 ? "widen" : (targetW < prevW - 1 ? "narrow" : ""))
+      : "";
+    const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, targetW) : "";
     applyThreadWidth();
     const nextW = _lastThreadW || _lastDrawerW || drawerDefaultW();
+    let glided = false;
     if (!opts.immediate && activeThreadRoot && isDesktopDrawerViewport()) {
-      if (nextW > prevW + 1) runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
-      else if (nextW < prevW - 1) runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
     }
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
@@ -39128,6 +39240,13 @@
         if (tdScrim) promoteSheetWillChange(tdScrim, "opacity", 340);
       }
     }
+    let preStaged = "";
+    const threadStageKind = (!hadThread && !opts.immediate && desktopMode)
+      ? (!wasAnyDrawer ? "open" : (nextW > prevOpenW + 1 ? "widen" : (nextW < prevOpenW - 1 ? "narrow" : "")))
+      : "";
+    if (threadStageKind) {
+      preStaged = preStageDesktopDrawer(appEl, threadStageKind, wasAnyDrawer ? prevOpenW : 0, nextW);
+    }
     tdDrawer.setAttribute("aria-hidden", "false");
     $("#v-collie")?.classList?.remove("is-main-focused");
     appEl.classList.add("has-thread");
@@ -39149,6 +39268,7 @@
         playDrawerTransition(tdDrawer, true);
       }
     }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (desktopMode) {
       // Quietly hide the main-stream thinking row and clear left focus while side-by-side drawer takes focus.
       const wk = $("#super-working"), st = $("#router-status");
@@ -39166,7 +39286,7 @@
       for (const n of $$("#super-thread .in-active-thread")) n.classList.remove("in-active-thread");
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     const hasRestore = typeof opts.restoreScrollTop === "number";
     const alreadyWarm = tdListEl?._tdRoot === realRoot && (tdListEl?.childElementCount || 0) >= resolved.list.length;
@@ -39307,7 +39427,7 @@
       reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
       if (desktopMode || $("#super-thread")?.querySelector?.(".in-active-thread")) {
@@ -39625,6 +39745,14 @@
   const wdHistoryEarlier = new Map();
   const wdHistoryFetchedAt = new Map();
   const WD_MOBILE_TAIL_GROUPS = 8;
+  // Scale initial overlay tail group count with viewport height so tall desktop
+  // portrait monitors (e.g. 900x1600, 1080x1920, 1200x1920) fill the drawer on
+  // first paint instead of top-aligning a short tail and teleporting on backfill.
+  function wdMobileTailGroups() {
+    const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 0;
+    if (vh <= 960) return WD_MOBILE_TAIL_GROUPS;
+    return Math.min(32, Math.max(WD_MOBILE_TAIL_GROUPS, Math.ceil((vh / 700) * WD_MOBILE_TAIL_GROUPS)));
+  }
   let wdShowRaw = false;
   let wdPeekMode = "";
   let wdMoreClosedAt = 0;
@@ -39906,8 +40034,9 @@
       const msgs = res?.messages;
       if (!msgs || !msgs.length) return;
       // Pre-compile tail assistant markdown in tiny <=3ms slices so click-open hits 100% mdCache.
+      const tailCap = wdMobileTailGroups();
       const todo = [];
-      for (let i = msgs.length - 1; i >= 0 && todo.length < WD_MOBILE_TAIL_GROUPS; i--) {
+      for (let i = msgs.length - 1; i >= 0 && todo.length < tailCap; i--) {
         const m = msgs[i];
         if (m && m.kind !== "user" && m.kind !== "tool" && m.kind !== "ask" && m.kind !== "compaction" && m.text) {
           const rawKey = String(m.text);
@@ -40182,6 +40311,7 @@
     wdThreadEl._chunkTimer = 0;
     wdThreadEl._chunking = false;
     wdThreadEl._startBackfill = null;
+    wdThreadEl._fillViewportTail = null;
     clearTimeout(wdThreadEl._revealTimer);
     wdThreadEl._revealTimer = 0;
     if (wdThreadEl._revealOnEnd) {
@@ -40922,7 +41052,7 @@
     const paintNow = (tailOnlyPrepping) => {
       if (!alive()) return;
       drawThread(msgs, wdThreadEl, emptyMsg, {
-        tailGroups: mobile ? WD_MOBILE_TAIL_GROUPS : 0,
+        tailGroups: mobile ? wdMobileTailGroups() : 0,
         deferBackfill: tailOnlyPrepping,
         skipSyncScroll: tailOnlyPrepping,
         revealFromSkel: !tailOnlyPrepping && allowReveal,
@@ -40937,6 +41067,7 @@
       if (tailOnlyPrepping && wdDrawer) {
         wdDrawer._onPrepFrame = () => {
           if (!alive()) return;
+          wdThreadEl._fillViewportTail?.();
           syncExpandedPrompts(wdThreadEl);
           stick(wdThreadEl, true);
         };
@@ -41533,6 +41664,13 @@
         if (wdScrim) promoteSheetWillChange(wdScrim, "opacity", 340);
       }
     }
+    let preStaged = "";
+    const workerStageKind = (!hadWorker && desktopMode)
+      ? (!wasAnyDrawer ? "open" : (nextW > prevOpenW + 1 ? "widen" : (nextW < prevOpenW - 1 ? "narrow" : "")))
+      : "";
+    if (workerStageKind) {
+      preStaged = preStageDesktopDrawer(appEl, workerStageKind, wasAnyDrawer ? prevOpenW : 0, nextW);
+    }
     wdDrawer.setAttribute("aria-hidden", "false");
     appEl.classList.add("has-worker");
     if (wdScrim && handoffScrim) {
@@ -41559,9 +41697,12 @@
         else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap });
         playDrawerTransition(wdDrawer, true);
       }
+      if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
       if (desktopMode && lockSnap && view === "collie") {
-        beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+        beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
       }
+    } else if (preStaged) {
+      clearPreStagedDesktopDrawer(appEl, preStaged);
     }
     syncWorkerDrawerMeta();
     syncWorkerSendBtn();
@@ -41614,6 +41755,7 @@
       wdThreadEl._chunking = false;
       wdThreadEl._backfilling = false;
       wdThreadEl._startBackfill = null;
+      wdThreadEl._fillViewportTail = null;
       wdThreadEl._tailCacheKey = "";
       wdThreadEl._tailRawSig = "";
       clearWdSkelVeil(wdThreadEl);
@@ -41714,7 +41856,7 @@
       reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
   }
 
@@ -41729,13 +41871,19 @@
       const prevW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
       const sc = view === "collie" ? viewScroller("collie") : null;
       const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+      const appEl = $("#app");
       setUnifiedDrawerWide(!drawerWide, { fromToggle: true });
+      const targetW = unifiedDrawerW();
+      const stageKind = targetW > prevW + 1 ? "widen" : (targetW < prevW - 1 ? "narrow" : "");
+      const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, targetW) : "";
       applyWorkerWidth();
       const nextW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
-      if (nextW > prevW + 1) runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
-      else if (nextW < prevW - 1) runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      let glided = false;
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
       if (curWdMode() === "screen" && !isLayoutGliding()) requestAnimationFrame(() => fitWdTerm());
-      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     });
     wdPopoutBtn?.addEventListener("click", (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
