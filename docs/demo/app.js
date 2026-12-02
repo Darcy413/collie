@@ -2086,7 +2086,7 @@
       if (activeWorkerKey && wdPaneId && !$("#worker-drawer")?.hidden) {
         const wClosed = !wdStream || wdStream.readyState === esClosedState();
         if (wClosed || forceRecycle) {
-          openWorkerDrawerStream({ preserve: true });
+          openWorkerDrawerStream({ preserve: true, _isReconnect: true });
         }
       }
     } catch {}
@@ -31170,6 +31170,11 @@
     }
     th.innerHTML = "";
     clearDetailLive();
+    cancelThreadScrollPin(th);
+    clearTimeout(th._autoLoadEarlierTimer);
+    th._autoLoadEarlierTimer = 0;
+    th._earlierIdentity = "";
+    th._pendingReconnectAnchor = null;
     th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
@@ -31182,7 +31187,7 @@
     es.addEventListener("reset", () => alive() && resetChat({ preserveBriefPref: true }));
     const th = $("#thread");
     clearStartupFallback(th);
-    resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c);
+    resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c, "p:" + id);
     th._restore = restore && !restore.atBottom ? restore : null;
     th._redraw = () => alive() && drawThread(threadMsgs(th));
     if (!th._msgs) primeThread(th, "p:" + id);
@@ -31228,6 +31233,317 @@
   // Threads on a .viewer.chatbg scroll the viewer around them.
   const scroller = (el) => el.closest(".viewer.chatbg") || el;
   const nearBottom = (el) => { const s = scroller(el); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
+
+  // Bounded scroll reconciler shared by both history-prepend anchoring ("anchor")
+  // and worker open/switch/follow bottom pinning ("bottom"). Re-aligns across
+  // rAF×2 + bounded delays (120/240/360/600/1000ms) and after drawThread /
+  // hydrateRichContent / media loads, and yields control immediately on any
+  // real user scroll or input gesture (Safari/WebKit + 390px compatible).
+  const THREAD_PIN_DELAYS = [120, 240, 360, 600, 1000];
+  const THREAD_PIN_SMOOTH_DELAYS = [260, 420, 700, 1000];
+  const activeThreadScrollPins = new Set();
+
+  function bindThreadScrollPinAbort(sc) {
+    if (!sc || sc._pinAbortBound || typeof sc.addEventListener !== "function") return;
+    sc._pinAbortBound = true;
+    const abortByGesture = (ev) => {
+      const el = sc._activePinEl;
+      if (el && el._scrollPin) {
+        cancelThreadScrollPin(el, { userAction: true });
+      }
+      if (el && typeof el._onUserScrollAbort === "function") {
+        el._onUserScrollAbort(ev);
+      } else if (typeof sc._onUserScrollAbort === "function") {
+        sc._onUserScrollAbort(ev);
+      }
+    };
+    sc.addEventListener("wheel", abortByGesture, { passive: true });
+    sc.addEventListener("touchstart", abortByGesture, { passive: true });
+    sc.addEventListener("touchmove", abortByGesture, { passive: true });
+    sc.addEventListener("pointerdown", abortByGesture, { passive: true });
+    sc.addEventListener("keydown", (ev) => {
+      const k = ev?.key;
+      if (k === "ArrowUp" || k === "ArrowDown" || k === "PageUp" || k === "PageDown" || k === "Home" || k === "End" || k === " ") {
+        abortByGesture(ev);
+      }
+    }, { passive: true });
+    sc.addEventListener("scroll", () => {
+      const el = sc._activePinEl;
+      const pin = el?._scrollPin;
+      if (!pin || pin.sc !== sc || pin.applying) return;
+      const st = sc.scrollTop;
+      const sh = sc.scrollHeight;
+      const ch = sc.clientHeight;
+      if (pin.mode === "bottom") {
+        if (pin.smoothUntil && performance.now() < pin.smoothUntil) return;
+        const distBottom = sh - st - ch;
+        if (pin.hasWritten && st < pin.lastWrittenST - 4 && distBottom > 8) {
+          cancelThreadScrollPin(el, { userAction: true });
+          if (el.id === "wd-thread") el._trackedAtBottom = false;
+          return;
+        }
+        if (pin.hasWritten && st > pin.lastWrittenST + 4) {
+          pin.lastWrittenST = Math.min(st, Math.max(0, sh - ch));
+        }
+        return;
+      }
+      if (pin.mode === "anchor") {
+        if (Math.abs(st - pin.lastWrittenST) <= 4) return;
+        // Distinguish real user scrolling from native browser overflow-anchor shift:
+        // if the resolved anchor still sits at its target viewport relTop, browser anchored it.
+        const resolved = resolvePrependAnchor(el, sc, pin.anchors);
+        if (resolved && typeof resolved.node.getBoundingClientRect === "function" && typeof sc.getBoundingClientRect === "function") {
+          const curRelTop = resolved.node.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+          if (Math.abs(curRelTop - resolved.anchor.relTop) <= 4) {
+            pin.lastWrittenST = st;
+            pin.baseSH = sh;
+            pin.baseST = st;
+            return;
+          }
+        }
+        cancelThreadScrollPin(el, { userAction: true });
+      }
+    }, { passive: true });
+    sc.addEventListener("load", () => {
+      const el = sc._activePinEl;
+      if (el && el._scrollPin) reconcileThreadScrollPin(el);
+    }, { capture: true, passive: true });
+  }
+
+  function cancelThreadScrollPin(el) {
+    if (!el) return;
+    el._scrollPinGen = (el._scrollPinGen || 0) + 1;
+    const pin = el._scrollPin;
+    el._scrollPin = null;
+    activeThreadScrollPins.delete(el);
+    if (!pin) return;
+    if (pin.raf1 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(pin.raf1);
+    if (pin.raf2 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(pin.raf2);
+    if (pin.timer) clearTimeout(pin.timer);
+    pin.raf1 = 0;
+    pin.raf2 = 0;
+    pin.timer = 0;
+    if (pin.sc && pin.sc._activePinEl === el) pin.sc._activePinEl = null;
+  }
+
+  function reconcileThreadScrollPin(el) {
+    const pin = el?._scrollPin;
+    if (!pin) return false;
+    const sc = pin.sc;
+    if (!sc || el.isConnected === false || sc.isConnected === false) {
+      cancelThreadScrollPin(el);
+      return false;
+    }
+    if (pin.mode === "bottom") {
+      if (el.id === "wd-thread" && (el._trackedAtBottom === false || el._restore)) {
+        cancelThreadScrollPin(el);
+        return false;
+      }
+      if (pin.smoothUntil && performance.now() < pin.smoothUntil) return false;
+      const sh = sc.scrollHeight;
+      const ch = sc.clientHeight;
+      const st = sc.scrollTop;
+      if (ch <= 0 || sh <= ch) return false;
+      const distBottom = sh - st - ch;
+      if (pin.hasWritten && st < pin.lastWrittenST - 4 && distBottom > 8) {
+        cancelThreadScrollPin(el);
+        if (el.id === "wd-thread") el._trackedAtBottom = false;
+        return false;
+      }
+      if (distBottom > 1) {
+        pin.applying = true;
+        markProgrammaticScroll(120);
+        try {
+          sc.scrollTop = sh;
+        } finally {
+          pin.applying = false;
+        }
+      }
+      pin.lastWrittenST = Math.min(sc.scrollTop, Math.max(0, sc.scrollHeight - sc.clientHeight));
+      pin.hasWritten = true;
+      if (el.id === "wd-thread") el._trackedAtBottom = true;
+      return true;
+    }
+    if (pin.mode === "anchor") {
+      const sh = sc.scrollHeight;
+      const ch = sc.clientHeight;
+      const st = sc.scrollTop;
+      if (ch <= 0) return false;
+      const resolved = resolvePrependAnchor(el, sc, pin.anchors);
+      if (Math.abs(st - pin.lastWrittenST) > 4) {
+        if (resolved && typeof resolved.node.getBoundingClientRect === "function" && typeof sc.getBoundingClientRect === "function") {
+          const curRelTop = resolved.node.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+          if (Math.abs(curRelTop - resolved.anchor.relTop) <= 4) {
+            pin.lastWrittenST = st;
+            pin.baseSH = sh;
+            pin.baseST = st;
+            return true;
+          }
+        }
+        cancelThreadScrollPin(el);
+        return false;
+      }
+      if (resolved && typeof resolved.node.getBoundingClientRect === "function" && typeof sc.getBoundingClientRect === "function") {
+        const curRelTop = resolved.node.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+        const delta = curRelTop - resolved.anchor.relTop;
+        if (Math.abs(delta) > 0.5) {
+          const prevOA = sc.style ? sc.style.overflowAnchor : "";
+          if (sc.style) sc.style.overflowAnchor = "none";
+          pin.applying = true;
+          markProgrammaticScroll(120);
+          try {
+            sc.scrollTop = Math.max(0, st + delta);
+          } finally {
+            pin.applying = false;
+            if (sc.style) sc.style.overflowAnchor = prevOA;
+          }
+        }
+        pin.lastWrittenST = sc.scrollTop;
+        pin.baseSH = sc.scrollHeight;
+        pin.baseST = sc.scrollTop;
+        return true;
+      }
+      if (pin.allowSHFallback && getThreadTurnNodes(el).length === pin.commitTurnCount) {
+        const shDelta = sh - pin.baseSH;
+        if (Math.abs(shDelta) > 0.5) {
+          const prevOA = sc.style ? sc.style.overflowAnchor : "";
+          if (sc.style) sc.style.overflowAnchor = "none";
+          pin.applying = true;
+          markProgrammaticScroll(120);
+          try {
+            sc.scrollTop = Math.max(0, pin.baseST + shDelta);
+          } finally {
+            pin.applying = false;
+            if (sc.style) sc.style.overflowAnchor = prevOA;
+          }
+          pin.lastWrittenST = sc.scrollTop;
+          pin.baseSH = sc.scrollHeight;
+          pin.baseST = sc.scrollTop;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function armThreadScrollPin(el, mode, opts = null) {
+    if (!el) return;
+    const sc = scroller(el);
+    if (!sc) return;
+    if (sc._stickRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(sc._stickRAF);
+      sc._stickRAF = 0;
+    }
+    cancelThreadScrollPin(el);
+    bindThreadScrollPinAbort(sc);
+    const gen = (el._scrollPinGen || 0) + 1;
+    el._scrollPinGen = gen;
+    const delays = opts?.delays || THREAD_PIN_DELAYS;
+    const pin = {
+      mode,
+      gen,
+      el,
+      sc,
+      raf1: 0,
+      raf2: 0,
+      timer: 0,
+      applying: false,
+      smoothUntil: opts?.smoothUntil || 0,
+      hasWritten: mode === "anchor" ? true : !!opts?.hasWritten,
+      lastWrittenST: typeof opts?.lastWrittenST === "number" ? opts.lastWrittenST : (sc.scrollTop || 0),
+      anchors: opts?.anchors || null,
+      baseSH: typeof opts?.baseSH === "number" ? opts.baseSH : 0,
+      baseST: typeof opts?.baseST === "number" ? opts.baseST : 0,
+      allowSHFallback: !!opts?.allowSHFallback,
+      commitTurnCount: typeof opts?.commitTurnCount === "number" ? opts.commitTurnCount : 0,
+    };
+    el._scrollPin = pin;
+    sc._activePinEl = el;
+    activeThreadScrollPins.add(el);
+
+    if (mode === "bottom" && !opts?.deferImmediate && !opts?.skipInitialWrite) {
+      reconcileThreadScrollPin(el);
+    }
+
+    const stillActive = () => el._scrollPin === pin && el._scrollPinGen === gen;
+    if (typeof requestAnimationFrame === "function" && !pin.smoothUntil) {
+      pin.raf1 = requestAnimationFrame(() => {
+        pin.raf1 = 0;
+        if (!stillActive()) return;
+        reconcileThreadScrollPin(el);
+        if (!stillActive()) return;
+        pin.raf2 = requestAnimationFrame(() => {
+          pin.raf2 = 0;
+          if (!stillActive()) return;
+          reconcileThreadScrollPin(el);
+        });
+      });
+    }
+    let idx = 0;
+    let prevAt = 0;
+    const scheduleNext = () => {
+      if (!stillActive()) return;
+      if (idx >= delays.length) {
+        cancelThreadScrollPin(el);
+        return;
+      }
+      const nextAt = delays[idx++];
+      const wait = Math.max(0, nextAt - prevAt);
+      prevAt = nextAt;
+      pin.timer = setTimeout(() => {
+        pin.timer = 0;
+        if (!stillActive()) return;
+        reconcileThreadScrollPin(el);
+        if (!stillActive()) return;
+        if (idx >= delays.length) {
+          cancelThreadScrollPin(el);
+        } else {
+          scheduleNext();
+        }
+      }, wait);
+    };
+    scheduleNext();
+  }
+
+  function armThreadBottomPin(el, opts = null) {
+    armThreadScrollPin(el, "bottom", opts);
+  }
+  function armThreadAnchorPin(el, opts = null) {
+    armThreadScrollPin(el, "anchor", opts);
+  }
+  function reconcileActiveThreadScrollPins() {
+    if (!activeThreadScrollPins.size) return;
+    for (const el of [...activeThreadScrollPins]) reconcileThreadScrollPin(el);
+  }
+  function reconcileThreadScrollPinFor(root) {
+    if (!activeThreadScrollPins.size || !root) return;
+    if (root._scrollPin) {
+      reconcileThreadScrollPin(root);
+      return;
+    }
+    const th = typeof root.closest === "function" ? root.closest(".thread") : null;
+    if (th && th._scrollPin) {
+      reconcileThreadScrollPin(th);
+      return;
+    }
+    for (const el of [...activeThreadScrollPins]) {
+      if (el === root || (typeof root.contains === "function" && root.contains(el)) || (typeof el.contains === "function" && el.contains(root))) {
+        reconcileThreadScrollPin(el);
+      }
+    }
+  }
+  function scheduleAutoLoadEarlier(el) {
+    if (!el || el._autoLoadEarlierTimer || !el._earlierURL || el._loadingEarlier || el._earlierFailed || earlierCursor(el) <= 0) return;
+    const s = scroller(el);
+    if (!s || s.scrollHeight > s.clientHeight + 100) return;
+    const gen = el._earlierGen || 0;
+    el._autoLoadEarlierTimer = setTimeout(() => {
+      el._autoLoadEarlierTimer = 0;
+      if ((el._earlierGen || 0) !== gen) return;
+      if (!el._loadingEarlier && !el._earlierFailed && earlierCursor(el) > 0) loadEarlier(el);
+    });
+  }
+
   const stick = (el, was, opts = null) => {
     if (!was) return;
     const s = scroller(el);
@@ -31242,26 +31558,34 @@
       markProgrammaticScroll(240);
       try {
         s.scrollTo({ top: s.scrollHeight, behavior: "smooth" });
+        armThreadBottomPin(el, {
+          smoothUntil: performance.now() + 240,
+          skipInitialWrite: true,
+          delays: THREAD_PIN_SMOOTH_DELAYS,
+        });
         return;
       } catch {}
     }
-    markProgrammaticScroll(120);
-    s.scrollTop = s.scrollHeight;
-    const pinnedST = s.scrollTop;
-    if (typeof requestAnimationFrame === "function") {
-      s._stickRAF = requestAnimationFrame(() => {
-        s._stickRAF = 0;
-        if (!s.isConnected) return;
-        // Never yank the user back down if they already started scrolling up during the frame.
-        if (Math.abs(s.scrollTop - pinnedST) > 4) return;
-        const sh = s.scrollHeight;
-        if (sh - s.scrollTop - s.clientHeight > 1) {
-          markProgrammaticScroll(80);
-          s.scrollTop = sh;
-        }
-      });
-    }
+    armThreadBottomPin(el);
   };
+
+  function samePatchMsg(a, b) {
+    if (!a || !b) return false;
+    if (a.kind !== b.kind) return false;
+    if (a.turn_id && b.turn_id && a.turn_id !== b.turn_id) return false;
+    if (a.step_id && b.step_id && a.step_id !== b.step_id) return false;
+    if (a.started_at && b.started_at && a.started_at !== b.started_at) return false;
+    if ((a.name || "") !== (b.name || "")) return false;
+    const at = String(a.text || "");
+    const bt = String(b.text || "");
+    const nt = Math.min(at.length, bt.length, 64);
+    if (nt > 0 && at.slice(0, nt) !== bt.slice(0, nt)) return false;
+    const ai = String(a.input || "");
+    const bi = String(b.input || "");
+    const ni = Math.min(ai.length, bi.length, 64);
+    if (ni > 0 && ai.slice(0, ni) !== bi.slice(0, ni)) return false;
+    return true;
+  }
 
   // A stream sends {base, from, msgs}: the first (and every reconnect) has
   // from === base and carries the whole view; later ones replace the
@@ -31269,8 +31593,27 @@
   function applyPatch(el, p) {
     let list = el._msgs, base = el._base;
     if (!list || p.from === p.base || p.from < base || p.from > base + list.length) {
+      let preservedOlder = false;
+      if (list && list.length > 0 && el._older && p.from === p.base && typeof base === "number" && p.base >= base) {
+        const shift = p.base - base;
+        if (shift < list.length && Array.isArray(p.msgs) && p.msgs.length > 0 && samePatchMsg(list[shift], p.msgs[0])) {
+          if (shift > 0) el._older = el._older.concat(list.slice(0, shift));
+          preservedOlder = true;
+          const sc = scroller(el);
+          if (sc && !nearBottom(el) && sc.clientHeight > 0) {
+            el._pendingReconnectAnchor = {
+              anchors: capturePrependAnchors(el, sc),
+              prevST: sc.scrollTop,
+              prevSH: sc.scrollHeight,
+            };
+          }
+        }
+      }
       list = []; base = p.from;
-      el._older = null; // a fresh view: what was loaded before may not join it
+      if (!preservedOlder) {
+        el._older = null; // a fresh view: what was loaded before may not join it
+        el._olderEarlier = 0;
+      }
     }
     list = list.slice(0, p.from - base).concat(p.msgs);
     if (p.base > base) {
@@ -31363,6 +31706,26 @@
     }
     return null;
   }
+  function findNodeByAnchorKey(el, key) {
+    if (!el || !key) return null;
+    const turns = getThreadTurnNodes(el);
+    for (let i = 0; i < turns.length; i++) {
+      const kids = turns[i]?.children;
+      if (!kids || !kids.length) continue;
+      for (let j = 0; j < kids.length; j++) {
+        if (kids[j]?.dataset?.anchorKey === key) return kids[j];
+      }
+    }
+    return null;
+  }
+  function findNodeByTurnId(el, turnId) {
+    if (!el || !turnId) return null;
+    const turns = getThreadTurnNodes(el);
+    for (let i = 0; i < turns.length; i++) {
+      if (turns[i]?.dataset?.turnId === turnId) return turns[i];
+    }
+    return null;
+  }
   function capturePrependAnchors(el, scEl) {
     const out = [];
     if (!el || !scEl) return out;
@@ -31370,26 +31733,79 @@
     if (!turnNodes.length) return out;
     const hasRect = typeof scEl.getBoundingClientRect === "function";
     const scTop = hasRect ? scEl.getBoundingClientRect().top : 0;
+    const innerOut = [];
+    const turnOut = [];
     for (let i = 0; i < turnNodes.length; i++) {
       const node = turnNodes[i];
       if (typeof node.getBoundingClientRect !== "function") continue;
       const r = node.getBoundingClientRect();
-      if (out.length === 0 && r.bottom <= scTop + 0.5 && i < turnNodes.length - 1) continue;
-      out.push({ node, top: r.top });
-      if (out.length >= 4) break;
+      if (turnOut.length === 0 && r.bottom <= scTop + 0.5 && i < turnNodes.length - 1) continue;
+      const turnId = node.dataset?.turnId || "";
+      turnOut.push({ node, turnId, anchorKey: "", isTurn: true, top: r.top, relTop: r.top - scTop });
+      if (innerOut.length < 4 && node.children && node.children.length) {
+        const kids = node.children;
+        for (let j = 0; j < kids.length; j++) {
+          const ch = kids[j];
+          const ak = ch?.dataset?.anchorKey || "";
+          if (!ak || typeof ch.getBoundingClientRect !== "function") continue;
+          const cr = ch.getBoundingClientRect();
+          if (innerOut.length === 0 && cr.bottom <= scTop + 0.5 && j < kids.length - 1) continue;
+          const isExpCap = !!(ch.classList?.contains?.("tl-capsule") && ch.classList?.contains?.("is-expanded"));
+          innerOut.push({ node: ch, turnId, anchorKey: ak, isTurn: false, isExpCap, top: cr.top, relTop: cr.top - scTop });
+          if (innerOut.length >= 4) break;
+        }
+      }
+      if (turnOut.length >= 4) break;
     }
+    for (const a of innerOut) if (!a.isExpCap) out.push(a);
+    for (const a of innerOut) if (a.isExpCap) out.push(a);
+    for (const a of turnOut) out.push(a);
     if (!out.length && typeof turnNodes[0].getBoundingClientRect === "function") {
-      out.push({ node: turnNodes[0], top: turnNodes[0].getBoundingClientRect().top });
+      const r0 = turnNodes[0].getBoundingClientRect();
+      out.push({ node: turnNodes[0], turnId: turnNodes[0].dataset?.turnId || "", anchorKey: "", isTurn: true, top: r0.top, relTop: r0.top - scTop });
     }
     return out;
   }
-  function resetEarlier(el, url) {
+  function resolvePrependAnchor(el, scEl, anchors) {
+    if (!el || !scEl || !anchors || !anchors.length) return null;
+    for (const a of anchors) {
+      if (!a.isTurn && a.node && a.node.isConnected) return { node: a.node, anchor: a };
+    }
+    for (const a of anchors) {
+      if (!a.isTurn && a.anchorKey) {
+        const found = findNodeByAnchorKey(el, a.anchorKey);
+        if (found && found.isConnected) { a.node = found; return { node: found, anchor: a }; }
+      }
+    }
+    for (const a of anchors) {
+      if (a.isTurn && a.node && a.node.isConnected) return { node: a.node, anchor: a };
+    }
+    for (const a of anchors) {
+      if (a.isTurn && a.turnId) {
+        const found = findNodeByTurnId(el, a.turnId);
+        if (found && found.isConnected) { a.node = found; return { node: found, anchor: a }; }
+      }
+    }
+    return null;
+  }
+  function resetEarlier(el, url, identityKey = null) {
     if (!el) return;
+    const sameIdentity = !!(identityKey && el._earlierIdentity && el._earlierIdentity === identityKey && url);
+    if (sameIdentity) {
+      el._earlierURL = url;
+      el._earlierFailed = false;
+      el._loadMore = () => { el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); };
+      return;
+    }
     el._earlierGen = (el._earlierGen || 0) + 1;
+    el._earlierIdentity = identityKey || "";
     el._older = null; el._olderEarlier = 0; el._liveEarlier = 0; el._earlierURL = url;
     el._loadingEarlier = false; el._earlierFailed = false; el._earlierLeaving = false;
     el._keepEmptyEarlierSlot = false; el._animateEarlierPrepend = false; el._deferEarlierRowSync = false;
+    el._pendingReconnectAnchor = null;
     clearTimeout(el._earlierLeaveTimer); el._earlierLeaveTimer = 0;
+    clearTimeout(el._autoLoadEarlierTimer); el._autoLoadEarlierTimer = 0;
+    cancelThreadScrollPin(el);
     el._loadMore = url && (() => { el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); });
   }
 
@@ -31405,6 +31821,8 @@
     el._keepEmptyEarlierSlot = false;
     clearTimeout(el._earlierLeaveTimer);
     el._earlierLeaveTimer = 0;
+    clearTimeout(el._autoLoadEarlierTimer);
+    el._autoLoadEarlierTimer = 0;
 
     // Activate the top breathing indicator in place without rebuilding existing turns.
     const scStart = scroller(el);
@@ -31416,7 +31834,7 @@
     const rowNode = syncEarlierRow(el, "loading");
     if (!hadRowBefore && scStart) {
       const dh = scStart.scrollHeight - startSH;
-      if (dh > 0.5 && startST > 0) {
+      if (dh > 0.5) {
         markProgrammaticScroll(80);
         scStart.scrollTop = startST + dh;
       }
@@ -31474,6 +31892,7 @@
       cancelAnimationFrame(s._stickRAF);
       s._stickRAF = 0;
     }
+    cancelThreadScrollPin(el);
     el._restore = null;
     const prevST = s ? s.scrollTop : 0;
     const prevSH = s ? s.scrollHeight : 0;
@@ -31523,12 +31942,14 @@
 
     if (s) {
       markProgrammaticScroll(120);
-      const liveAnchor = anchors.find((a) => a.node && a.node.isConnected);
+      const resolved = resolvePrependAnchor(el, s, anchors);
+      let compensatedByAnchor = false;
       let compensated = false;
       let measuredDelta = 0;
-      if (liveAnchor && typeof liveAnchor.node.getBoundingClientRect === "function") {
-        const nextTop = liveAnchor.node.getBoundingClientRect().top;
-        measuredDelta = nextTop - liveAnchor.top;
+      if (resolved && typeof resolved.node.getBoundingClientRect === "function") {
+        const scTopNow = typeof s.getBoundingClientRect === "function" ? s.getBoundingClientRect().top : 0;
+        const nextRelTop = resolved.node.getBoundingClientRect().top - scTopNow;
+        measuredDelta = nextRelTop - resolved.anchor.relTop;
         if (deferRowCheckToRead) {
           if (prevST + measuredDelta < prevRowFootprint) {
             el._earlierLeaving = true;
@@ -31544,12 +31965,13 @@
             syncEarlierRow(el, "none");
           }
         }
+        compensatedByAnchor = true;
         if (Math.abs(measuredDelta) > 0.5) {
           s.scrollTop = Math.max(0, prevST + measuredDelta);
           compensated = true;
         }
       }
-      if (!compensated) {
+      if (!compensated && !compensatedByAnchor) {
         const nextSH = s.scrollHeight;
         let shDelta = nextSH - prevSH;
         if (deferRowCheckToRead) {
@@ -31572,6 +31994,16 @@
         }
       }
       if (s.style) s.style.overflowAnchor = prevOA;
+      // Arm bounded anchor re-alignment for late layout shifts (rich content,
+      // code blocks, images, fold transitions, SSE redraws); cancels immediately on user scroll.
+      armThreadAnchorPin(el, {
+        anchors,
+        lastWrittenST: s.scrollTop,
+        baseSH: s.scrollHeight,
+        baseST: s.scrollTop,
+        allowSHFallback: !compensatedByAnchor,
+        commitTurnCount: getThreadTurnNodes(el).length,
+      });
     }
   }
   // Any conversation scrolled to its top brings in the page before: each
@@ -32714,6 +33146,11 @@
   }
   function patchCapsuleInPlace(curCap, nextCap, animateNew) {
     if (!curCap || !nextCap || typeof curCap.querySelector !== "function") return false;
+    if (curCap.dataset && nextCap.dataset) {
+      if (nextCap.dataset.capsule !== undefined) curCap.dataset.capsule = nextCap.dataset.capsule;
+      if (nextCap.dataset.segKey !== undefined) curCap.dataset.segKey = nextCap.dataset.segKey;
+      if (nextCap.dataset.anchorKey !== undefined) curCap.dataset.anchorKey = nextCap.dataset.anchorKey;
+    }
     const wasLive = curCap.classList.contains("is-live");
     const nextLive = nextCap.classList.contains("is-live");
     const nextExpanded = nextCap.classList.contains("is-expanded");
@@ -32723,6 +33160,9 @@
     const curHead = curCap.querySelector(":scope > .tl-cap-head");
     const nextHead = nextCap.querySelector(":scope > .tl-cap-head");
     if (curHead && nextHead) {
+      if (curHead.dataset && nextHead.dataset && nextHead.dataset.toggleCapsule !== undefined) {
+        curHead.dataset.toggleCapsule = nextHead.dataset.toggleCapsule;
+      }
       curHead.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
       const curIco = curHead.querySelector(".tl-cap-ico");
       const nextIco = nextHead.querySelector(".tl-cap-ico");
@@ -32780,6 +33220,9 @@
     // and keep the last live rows inside .tl-ticker-clip while is-live -> is-done collapses smoothly.
     const curVp = curCap.querySelector(":scope > .tl-ticker-shell .tl-ticker-viewport");
     const nextVp = nextCap.querySelector(":scope > .tl-ticker-shell .tl-ticker-viewport");
+    if (curVp && nextVp && curVp.dataset && nextVp.dataset && nextVp.dataset.toggleCapsule !== undefined) {
+      curVp.dataset.toggleCapsule = nextVp.dataset.toggleCapsule;
+    }
     if (curVp && nextVp && nextLive) {
       const existingRows = new Map();
       for (const row of Array.from(curVp.children)) {
@@ -32819,27 +33262,54 @@
     }
     const curRail = curCap.querySelector(":scope > .tl-rail-shell .tl-rail-inner");
     const nextRail = nextCap.querySelector(":scope > .tl-rail-shell .tl-rail-inner");
-    if (curRail && nextRail) patchTlRailInPlace(curRail, nextRail);
+    if (curRail && nextRail) {
+      const nextLazy = nextRail.getAttribute?.("data-lazy-turn");
+      if (nextLazy) curRail.setAttribute?.("data-lazy-turn", nextLazy);
+      else curRail.removeAttribute?.("data-lazy-turn");
+      patchTlRailInPlace(curRail, nextRail);
+    }
     return true;
   }
   function patchTurnInPlace(curTurn, nextTurn, animateNew, el = null) {
     if (!curTurn || !nextTurn || !curTurn.children || !nextTurn.children || typeof curTurn.insertBefore !== "function") return false;
     curTurn.dataset.turnStatus = nextTurn.dataset.turnStatus || "";
     const curByKey = new Map();
+    const curByAnchor = new Map();
     for (const ch of Array.from(curTurn.children)) {
       const k = ch.dataset?.segKey || "";
-      if (k) curByKey.set(k, ch);
+      if (k && !curByKey.has(k)) curByKey.set(k, ch);
+      const ak = ch.dataset?.anchorKey || "";
+      if (ak && !curByAnchor.has(ak)) curByAnchor.set(ak, ch);
     }
     const nextChildren = Array.from(nextTurn.children);
+    const nextAnchors = new Set();
+    for (const nc of nextChildren) {
+      const nak = nc.dataset?.anchorKey || "";
+      if (nak) nextAnchors.add(nak);
+    }
     const kept = new Set();
     let cursor = curTurn.firstElementChild;
     for (const nextChild of nextChildren) {
       const k = nextChild.dataset?.segKey || "";
-      const curChild = k ? curByKey.get(k) : null;
+      const ak = nextChild.dataset?.anchorKey || "";
+      let curChild = ak ? curByAnchor.get(ak) : null;
+      if (curChild && kept.has(curChild)) curChild = null;
+      if (!curChild && k) {
+        const byK = curByKey.get(k);
+        const byKAnchor = byK?.dataset?.anchorKey || "";
+        if (byK && !kept.has(byK) && (!byKAnchor || !nextAnchors.has(byKAnchor) || (ak && byKAnchor === ak))) {
+          curChild = byK;
+        }
+      }
       if (curChild) {
         kept.add(curChild);
         if (curChild !== cursor) curTurn.insertBefore(curChild, cursor || null);
         else cursor = cursor.nextElementSibling;
+        if (curChild.dataset && nextChild.dataset) {
+          if (k) curChild.dataset.segKey = k;
+          if (ak) curChild.dataset.anchorKey = ak;
+          if (nextChild.dataset.compactKey !== undefined) curChild.dataset.compactKey = nextChild.dataset.compactKey;
+        }
         if (k === "u") {
           // Keep user bubble / folded task brief untouched unless prompt key actually changed,
           // except smoothly auto-collapsing the startup-open task brief when first progress arrives.
@@ -33054,10 +33524,7 @@
         if (drawOpts?.rawSig) el._rawMsgsSig = drawOpts.rawSig;
         syncExpandedPrompts(el);
         hydrateRichContent(el);
-        if (el._earlierURL && !el._loadingEarlier && !el._earlierFailed && earlierCursor(el) > 0) {
-          const s = scroller(el);
-          if (s.scrollHeight <= s.clientHeight + 100) setTimeout(() => loadEarlier(el));
-        }
+        scheduleAutoLoadEarlier(el);
       };
       const fillViewportTail = () => {
         if (curStart <= 0 || !el._chunking) return false;
@@ -33094,8 +33561,9 @@
         if (el._chunking) {
           syncExpandedPrompts(el);
           hydrateRichContent(el);
+        } else {
+          stick(el, true);
         }
-        stick(el, true);
       }
       if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
       if (!el._chunking) return;
@@ -33163,6 +33631,7 @@
         el._backfilling = true;
         el._chunkTimer = setTimeout(prependNext, shouldReveal ? 200 : 32);
       }
+      if (!skipSyncScroll) stick(el, true);
       return;
     }
 
@@ -33294,6 +33763,33 @@
             for (const node of newPrefixNodes) markNodeEarlierEntering(node);
           }
         }
+      } else if (el._animateEarlierPrepend && oldKeys.length === 1 && turnNodes[0]) {
+        // Single coarse turn prepend: keep turnNodes[0] and its surviving inner
+        // [data-anchor-key] blocks alive in place instead of tearing down innerHTML.
+        const lastNext = parseHtmlNodes(blocks[blocks.length - 1])?.[0];
+        const curTurn = turnNodes[0];
+        const curKids = curTurn.children ? Array.from(curTurn.children) : [];
+        const nextKids = lastNext?.children ? Array.from(lastNext.children) : [];
+        let canReuseSingle = !!(lastNext && curKids.length && nextKids.length);
+        if (canReuseSingle && blocks.length > 1) {
+          const curAnchors = new Set();
+          for (const ch of curKids) if (ch.dataset?.anchorKey) curAnchors.add(ch.dataset.anchorKey);
+          canReuseSingle = curAnchors.size > 0 && nextKids.some((ch) => ch.dataset?.anchorKey && curAnchors.has(ch.dataset.anchorKey));
+        }
+        if (canReuseSingle) {
+          const prefixNodes = blocks.length > 1 ? parseHtmlNodes(blocks.slice(0, blocks.length - 1).join("")) : null;
+          if (curTurn.dataset && lastNext.dataset) curTurn.dataset.turnId = lastNext.dataset.turnId || "";
+          if (patchTurnInPlace(curTurn, lastNext, false, el)) {
+            didPrependPatch = true;
+            if (prefixNodes && prefixNodes.length) {
+              for (const node of prefixNodes) {
+                el.insertBefore(node, curTurn);
+                markNodeEarlierEntering(node);
+              }
+            }
+            if (!el._deferEarlierRowSync) syncEarlierRow(el, desiredEarlierRowState(el));
+          }
+        }
       }
     }
     if (!canPatchInPlace && !didPrependPatch) {
@@ -33320,6 +33816,8 @@
     el._turnDataSigs = turnDataSigs;
     el._turnContentKeys = turnContentKeys;
     el._last = el.lastElementChild;
+    const reconnectAnchor = el._pendingReconnectAnchor;
+    el._pendingReconnectAnchor = null;
     if (skipSyncScroll) return;
     syncExpandedPrompts(el);
     hydrateRichContent(el);
@@ -33327,17 +33825,42 @@
       if (rest && !rest.atBottom) {
         restoreSimpleScroll(scroller(el), rest);
         if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
-      } else {
+      } else if (was) {
         stick(el, was, { smooth: didIncrementalAppend && !shouldReveal });
+      } else if (reconnectAnchor && reconnectAnchor.anchors?.length) {
+        const s = scroller(el);
+        if (s) {
+          const resolved = resolvePrependAnchor(el, s, reconnectAnchor.anchors);
+          let compensatedByAnchor = false;
+          if (resolved && typeof resolved.node.getBoundingClientRect === "function" && typeof s.getBoundingClientRect === "function") {
+            const nextRelTop = resolved.node.getBoundingClientRect().top - s.getBoundingClientRect().top;
+            const delta = nextRelTop - resolved.anchor.relTop;
+            compensatedByAnchor = true;
+            if (Math.abs(delta) > 0.5) {
+              const prevOA = s.style ? s.style.overflowAnchor : "";
+              if (s.style) s.style.overflowAnchor = "none";
+              markProgrammaticScroll(120);
+              s.scrollTop = Math.max(0, reconnectAnchor.prevST + delta);
+              if (s.style) s.style.overflowAnchor = prevOA;
+            }
+          }
+          armThreadAnchorPin(el, {
+            anchors: reconnectAnchor.anchors,
+            lastWrittenST: s.scrollTop,
+            baseSH: s.scrollHeight,
+            baseST: s.scrollTop,
+            allowSHFallback: !compensatedByAnchor,
+            commitTurnCount: getThreadTurnNodes(el).length,
+          });
+        }
+      } else if (el._scrollPin?.mode === "anchor") {
+        reconcileThreadScrollPin(el);
       }
     }
     if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
     // Too short to scroll, with more before it: there is no top to scroll
-    // to, so bring the earlier page in now.
-    if (el._earlierURL && !el._loadingEarlier && !el._earlierFailed && earlierCursor(el) > 0) {
-      const s = scroller(el);
-      if (s.scrollHeight <= s.clientHeight + 100) setTimeout(() => loadEarlier(el));
-    }
+    // to, so bring the earlier page in now (coalesced per generation).
+    scheduleAutoLoadEarlier(el);
   }
 
   // ───────────────────────────── worker timeline & CoT renderers
@@ -34036,7 +34559,7 @@
       + `</div>${whisperHtml}</div>`
       + `</summary>${detailHtml}</details></div>`;
   }
-  function renderTurnTimelineSegment(turn, steps, segKey, tlState, foldEnabled, segStatus = turn.status) {
+  function renderTurnTimelineSegment(turn, steps, segKey, tlState, foldEnabled, segStatus = turn.status, anchorKey = "") {
     if (!steps.length) return "";
     const errCount = steps.filter((s) => s.error).length;
     const sumDurMs = steps.reduce((acc, s) => acc + (s.durationMs > 0 ? s.durationMs : 0), 0);
@@ -34072,7 +34595,8 @@
       }
       tlState.prevStepCounts?.delete?.(segKey);
 
-      return `<div class="tl-capsule is-done${isOpen ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}">`
+      const anchorAttr = anchorKey ? ` data-anchor-key="${esc(anchorKey)}"` : "";
+      return `<div class="tl-capsule is-done${isOpen ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}"${anchorAttr}>`
         + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isOpen ? "true" : "false"}">`
         + `<span class="tl-cap-ico" aria-hidden="true">${tlDoneCheckSvg()}</span>`
         + `<span class="tl-cap-main"><span class="tl-cap-summary">${esc(summaryText)}</span>${warnHtml}</span>`
@@ -34140,7 +34664,8 @@
     const grouped = tlGroupConsecutiveSteps(steps);
     const railInnerHtml = grouped.map((s) => renderTlStep(s, tlState)).join("");
 
-    return `<div class="tl-capsule is-live${isExpanded ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}">`
+    const anchorAttr = anchorKey ? ` data-anchor-key="${esc(anchorKey)}"` : "";
+    return `<div class="tl-capsule is-live${isExpanded ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}"${anchorAttr}>`
       + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isExpanded ? "true" : "false"}">`
       + `<span class="tl-cap-ico" aria-hidden="true"><span class="tl-spin"></span></span>`
       + `<span class="tl-cap-main"><span class="shimmer-phrase">${esc(phasePhrase)}</span>${liveSummaryHtml}${warnHtml}</span>`
@@ -34175,6 +34700,13 @@
   function renderTurnBlock(turn, msgs, el, renderOpts) {
     const { fullTask, tlState, foldEnabled, liveCtx } = renderOpts;
     const partsHtml = [];
+    const seenAnchors = new Map();
+    const allocAnchorKey = (prefix, seed) => {
+      const base = `${prefix}:${tlHash32(seed)}`;
+      const cnt = seenAnchors.get(base) || 0;
+      seenAnchors.set(base, cnt + 1);
+      return cnt === 0 ? base : `${base}-${cnt}`;
+    };
 
     if (turn.user) {
       const m = turn.user.msg;
@@ -34183,12 +34715,13 @@
       const bubbleHtml = renderWorkerUserBubble(parts, el, turn.user.index, turn.user.isFirstUser, fullTask, {
         startupAutoExpand: !!(renderOpts.awaitingFirstProgress && turn.user.isFirstUser),
       });
+      const uAnchor = allocAnchorKey("u", `${m.turn_id || ""}|${m.started_at || 0}|${(m.text || "").length}|${String(m.text || "").slice(0, 96)}`);
       if (mediaHtml && !parts.hasBubbleContent) {
-        partsHtml.push(`<div class="msg user is-media-only" data-seg-key="u">${mediaHtml}</div>`);
+        partsHtml.push(`<div class="msg user is-media-only" data-seg-key="u" data-anchor-key="${esc(uAnchor)}">${mediaHtml}</div>`);
       } else if (mediaHtml) {
-        partsHtml.push(`<div class="mine-group" data-seg-key="u">${mediaHtml}${bubbleHtml}</div>`);
+        partsHtml.push(`<div class="mine-group" data-seg-key="u" data-anchor-key="${esc(uAnchor)}">${mediaHtml}${bubbleHtml}</div>`);
       } else {
-        partsHtml.push(bubbleHtml.replace(/^<div /, '<div data-seg-key="u" '));
+        partsHtml.push(bubbleHtml.replace(/^<div /, `<div data-seg-key="u" data-anchor-key="${esc(uAnchor)}" `));
       }
     }
 
@@ -34223,17 +34756,27 @@
         });
         const segKey = seg.segKey || (stepSegCount === 0 ? turn.id : `${turn.id}:seg${stepSegCount}`);
         stepSegCount++;
-        partsHtml.push(renderTurnTimelineSegment(turn, built, segKey, tlState, foldEnabled, segStatus));
+        const rawRef = segActive ? seg.steps[0]?.msg : seg.steps[seg.steps.length - 1]?.msg;
+        const refStep = segActive ? built[0] : built[built.length - 1];
+        const capSeed = refStep
+          ? `${rawRef?.step_id || ""}|${refStep.kind || ""}|${refStep.startedAt || Number(rawRef?.started_at) || 0}|${refStep.rawName || rawRef?.name || ""}|${String(refStep.target || refStep.text || rawRef?.text || "").slice(0, 64)}`
+          : segKey;
+        const capAnchor = allocAnchorKey("cap", capSeed);
+        partsHtml.push(renderTurnTimelineSegment(turn, built, segKey, tlState, foldEnabled, segStatus, capAnchor));
       } else if (seg.kind === "ask") {
-        const askHtml = renderTurnAsk(seg.item.msg, msgs, seg.item.index, el);
-        partsHtml.push(askHtml.replace(/^<div /, `<div data-seg-key="ask:${askSeq++}" `));
+        const am = seg.item.msg;
+        const askAnchor = allocAnchorKey("ask", `${am.started_at || 0}|${am.name || ""}|${(am.text || "").length}|${String(am.text || "").slice(0, 96)}`);
+        const askHtml = renderTurnAsk(am, msgs, seg.item.index, el);
+        partsHtml.push(askHtml.replace(/^<div /, `<div data-seg-key="ask:${askSeq++}" data-anchor-key="${esc(askAnchor)}" `));
       } else if (seg.kind === "compaction") {
+        const cm = seg.item.msg;
         const compactKey = `${turn.id}:cmp:${compactSeq++}`;
+        const cmpAnchor = allocAnchorKey("cmp", `${cm.started_at || 0}|${(cm.text || "").length}|${String(cm.text || "").slice(0, 96)}`);
         const isOpen = !!el?._openCompactKeys?.has?.(compactKey);
         const label = tx("thread.compactContinuation", "上下文已自动压缩续接");
         const action = tx("thread.compactViewSummary", "查看摘要");
         partsHtml.push(
-          `<details class="compact-sep" data-seg-key="cmp:${esc(compactKey)}" data-compact-key="${esc(compactKey)}"${isOpen ? " open" : ""}>`
+          `<details class="compact-sep" data-seg-key="cmp:${esc(compactKey)}" data-anchor-key="${esc(cmpAnchor)}" data-compact-key="${esc(compactKey)}"${isOpen ? " open" : ""}>`
           + `<summary class="compact-sep-sum">`
           + `<span class="compact-sep-pill">`
           + `<span class="compact-sep-label">${esc(label)}</span>`
@@ -34242,13 +34785,15 @@
           + `<span class="compact-sep-chev" aria-hidden="true">›</span>`
           + `</span>`
           + `</summary>`
-          + `<div class="compact-sep-body">${md(seg.item.msg.text || "")}</div>`
+          + `<div class="compact-sep-body">${md(cm.text || "")}</div>`
           + `</details>`
         );
       } else if (seg.kind === "interim" || seg.kind === "reply") {
         const isInterim = seg.kind === "interim";
+        const rm = seg.item.msg;
         const segKey = isInterim ? `int:${interimSeq++}` : `rep:${replySeq++}`;
-        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="${segKey}">${md(seg.item.msg.text)}</div>`);
+        const repAnchor = allocAnchorKey("rep", `${rm.started_at || 0}|${(rm.text || "").length}|${String(rm.text || "").slice(0, 128)}`);
+        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="${segKey}" data-anchor-key="${esc(repAnchor)}">${md(rm.text)}</div>`);
       }
     }
 
@@ -37365,6 +37910,7 @@
       m.vp.classList?.toggle("can-scroll-l", m.canL);
       m.vp.classList?.toggle("can-scroll-r", m.canR);
     }
+    reconcileActiveThreadScrollPins();
   }
   function syncTableCard(card) {
     if (card) syncTablesBatch([card]);
@@ -37462,6 +38008,7 @@
       m.block.classList?.toggle("can-scroll-l", m.canL);
       m.block.classList?.toggle("can-scroll-r", m.canR);
     }
+    reconcileActiveThreadScrollPins();
   }
   function syncCodeBlockScroll(block) {
     if (block) syncCodeBlocksBatch([block]);
@@ -37558,6 +38105,7 @@
     hydrateTables(root);
     hydratePendingMath(root);
     observeRichVisuals(root);
+    reconcileThreadScrollPinFor(root);
   }
   function closeRichFloatActs(except = null) {
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
@@ -38722,6 +39270,7 @@
   // Bumped on every open/close so retry callbacks from a previous round-trip
   // cannot overwrite the scroll position of a newer drawer state.
   let wdScrollRestoreGen = 0;
+  let wdScrollRestoreActive = false;
   let wdMode = store.get("wdMode", "chat");
   let wdComposerOpen = false;
   let wdWasLive = false;
@@ -44102,6 +44651,11 @@
     stopTlLiveTicker(wdThreadEl);
     clearTimeout(wdThreadEl._earlierLeaveTimer);
     wdThreadEl._earlierLeaveTimer = 0;
+    clearTimeout(wdThreadEl._autoLoadEarlierTimer);
+    wdThreadEl._autoLoadEarlierTimer = 0;
+    cancelThreadScrollPin(wdThreadEl);
+    wdThreadEl._earlierIdentity = "";
+    wdThreadEl._pendingReconnectAnchor = null;
     wdThreadEl._loadingEarlier = false;
     wdThreadEl._earlierLeaving = false;
     wdThreadEl._keepEmptyEarlierSlot = false;
@@ -44806,6 +45360,7 @@
   // so a later drawThread falls back to its normal stick-to-bottom behavior.
   function clearWdScrollRestore() {
     wdScrollRestoreGen++;
+    wdScrollRestoreActive = false;
     if (wdThreadEl) wdThreadEl._restore = null;
   }
   // Restore the Worker transcript scroll position after a file round-trip
@@ -44817,8 +45372,14 @@
   // Every callback is guarded by a generation token and the active Worker key.
   function scheduleWdScrollRestore(top) {
     if (!wdThreadEl) return;
+    cancelThreadScrollPin(wdThreadEl);
+    bindThreadScrollPinAbort(wdThreadEl);
+    wdThreadEl._onUserScrollAbort = () => {
+      if (wdScrollRestoreActive) clearWdScrollRestore();
+    };
     const target = Math.max(0, Math.round(Number(top) || 0));
     const gen = ++wdScrollRestoreGen;
+    wdScrollRestoreActive = true;
     const apply = () => {
       if (gen !== wdScrollRestoreGen || !activeWorkerKey) return;
       markProgrammaticScroll(160);
@@ -44834,7 +45395,28 @@
       setTimeout(() => {
         if (gen !== wdScrollRestoreGen || !activeWorkerKey) return;
         apply();
+        if (delay === 520 && gen === wdScrollRestoreGen) wdScrollRestoreActive = false;
       }, delay);
+    }
+  }
+  function armWdBottomPinWhenReady(alive) {
+    if (!wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
+    if (isWdSheetPrepping() && wdDrawer) {
+      wdDrawer._onPrepFrame = () => {
+        if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
+        armThreadBottomPin(wdThreadEl);
+      };
+      scheduleAfterWdSlide(() => {
+        if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
+        armThreadBottomPin(wdThreadEl);
+      });
+    } else if (!isDesktopDrawerViewport() && isWdSlidePending()) {
+      scheduleAfterWdSlide(() => {
+        if (!alive() || !wdThreadEl || wdThreadEl._trackedAtBottom === false || wdThreadEl._restore) return;
+        armThreadBottomPin(wdThreadEl);
+      });
+    } else {
+      armThreadBottomPin(wdThreadEl);
     }
   }
   function mountWdThread(msgs, emptyMsg, opts = {}) {
@@ -44862,12 +45444,17 @@
           if (!alive()) return;
           wdThreadEl._fillViewportTail?.();
           syncExpandedPrompts(wdThreadEl);
-          stick(wdThreadEl, true);
+          if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) {
+            armThreadBottomPin(wdThreadEl);
+          }
         };
         scheduleAfterWdSlide(() => {
           if (!alive()) return;
           hydrateRichContent(wdThreadEl);
           wdThreadEl._startBackfill?.();
+          if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) {
+            armThreadBottomPin(wdThreadEl);
+          }
         });
       }
     };
@@ -44955,7 +45542,7 @@
     const q = new URLSearchParams({ kind: past.kind, session: past.session, cwd: past.cwd });
     if (past.machine) q.set("machine", past.machine);
     const bindHistoryMeta = (msgs, earlier) => {
-      resetEarlier(wdThreadEl, (c) => `/api/transcript?${q}&before=${c}`);
+      resetEarlier(wdThreadEl, (c) => `/api/transcript?${q}&before=${c}`, cacheKey);
       wdThreadEl._msgs = msgs;
       wdThreadEl._liveEarlier = earlier || 0;
       wdThreadEl._redraw = () => {
@@ -44994,15 +45581,7 @@
       wdThreadEl._awaitingLoad = false;
       wdThreadEl.classList?.remove?.("is-switching-load");
       clearWdLive(wdPaneId);
-      if (isWdSheetPrepping() && wdDrawer) {
-        wdDrawer._onPrepFrame = () => {
-          if (!alive() || !wdThreadEl) return;
-          if (wdThreadEl._trackedAtBottom !== false && wdThreadEl.scrollTop === 0 && wdThreadEl.scrollHeight > wdThreadEl.clientHeight) {
-            markProgrammaticScroll(80);
-            wdThreadEl.scrollTop = wdThreadEl.scrollHeight;
-          }
-        };
-      }
+      armWdBottomPinWhenReady(alive);
     }
     try {
       const r = await fetchWdTranscript(past);
@@ -45011,20 +45590,27 @@
       wdSkelTimer = 0;
       const nextMsgs = r.messages || [];
       const nextEarlier = r.earlier || 0;
-      const nextRawSig = workerMsgsRawSig(nextMsgs, nextEarlier);
       bindHistoryMeta(nextMsgs, nextEarlier);
+      const allMsgs = threadMsgs(wdThreadEl);
+      const nextRawSig = workerMsgsRawSig(allMsgs, nextEarlier);
       // Warm reopen fast-path: identical transcript skips re-parsing markdown and forced scrollHeight reads completely.
       if (wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._rawMsgsSig && wdThreadEl._rawMsgsSig === nextRawSig && wdThreadEl._sig) {
+        wdThreadEl._pendingReconnectAnchor = null;
+        if (!wdThreadEl._scrollPin && wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore && !isWdSlidePending()) {
+          armThreadBottomPin(wdThreadEl);
+        }
         return;
       }
       // Frame-0 tail already mounted with the exact same transcript: keep tail untouched and finish backfill after slide.
       if (wdThreadEl._tailCacheKey === cacheKey && wdThreadEl._tailRawSig && wdThreadEl._tailRawSig === nextRawSig && wdThreadEl._startBackfill) {
         scheduleAfterWdSlide(() => {
-          if (alive()) wdThreadEl._startBackfill?.();
+          if (!alive()) return;
+          wdThreadEl._startBackfill?.();
+          if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) armThreadBottomPin(wdThreadEl);
         });
         return;
       }
-      mountWdThread(threadMsgs(wdThreadEl), emptyMsg, { cacheKey, rawSig: nextRawSig, isAlive: alive, allowReveal: true });
+      mountWdThread(allMsgs, emptyMsg, { cacheKey, rawSig: nextRawSig, isAlive: alive, allowReveal: true });
     } catch (err) {
       if (!alive()) return;
       clearTimeout(wdSkelTimer);
@@ -45061,6 +45647,7 @@
       const cacheKey = "p:" + id;
       const cached = threadCache.get(cacheKey);
       const sameRendered = wdThreadEl._renderedCacheKey === cacheKey && !!wdThreadEl._sig;
+      const isBgReconnect = !!(opts._isRetry || opts._isReconnect);
       const alive = () => seq === wdSeq && !!activeWorkerKey && wdPaneId === id && curWdMode() === "chat";
       const emptyMsg = tx("worker.waitingOutput", "等待任务输出…");
       if (!sameRendered) {
@@ -45070,7 +45657,7 @@
         wdThreadEl._awaitingLoad = false;
         wdThreadEl.classList?.remove?.("is-switching-load");
       }
-      resetEarlier(wdThreadEl, (c) => paneURL(id, "earlier") + "?before=" + c);
+      resetEarlier(wdThreadEl, (c) => paneURL(id, "earlier") + "?before=" + c, cacheKey);
       wdThreadEl.classList.remove("asking");
       // Reserve #wd-live height BEFORE mounting/sticking #wd-thread so initial layout matches final height.
       const wasLiveHidden = !!wdLiveEl?.hidden;
@@ -45089,14 +45676,8 @@
         } else {
           prepareWdColdLoad(preserve, alive);
         }
-      } else if (isWdSheetPrepping() && wdDrawer) {
-        wdDrawer._onPrepFrame = () => {
-          if (!alive() || !wdThreadEl) return;
-          if (wdThreadEl._trackedAtBottom !== false && (wdThreadEl.scrollHeight - wdThreadEl.scrollTop - wdThreadEl.clientHeight) > 1) {
-            markProgrammaticScroll(80);
-            wdThreadEl.scrollTop = wdThreadEl.scrollHeight;
-          }
-        };
+      } else if (!isBgReconnect) {
+        armWdBottomPinWhenReady(alive);
       } else if (!isWdSlidePending() && wasLiveHidden && wdLiveEl && !wdLiveEl.hidden && wdThreadEl._trackedAtBottom !== false) {
         stick(wdThreadEl, true);
       }
@@ -45116,11 +45697,19 @@
         keepThread(cacheKey, msgs);
         const curRawSig = workerMsgsRawSig(msgs, wdThreadEl._liveEarlier || 0);
         if (wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._rawMsgsSig && wdThreadEl._rawMsgsSig === curRawSig && wdThreadEl._sig) {
+          wdThreadEl._pendingReconnectAnchor = null;
+          if (!isBgReconnect && !wdThreadEl._scrollPin && wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore && !isWdSlidePending()) {
+            armThreadBottomPin(wdThreadEl);
+          }
           return;
         }
         if (wdThreadEl._tailCacheKey === cacheKey && wdThreadEl._tailRawSig && wdThreadEl._tailRawSig === curRawSig && wdThreadEl._startBackfill) {
           scheduleAfterWdSlide(() => {
-            if (alive()) wdThreadEl._startBackfill?.();
+            if (!alive()) return;
+            wdThreadEl._startBackfill?.();
+            if (!isBgReconnect && wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) {
+              armThreadBottomPin(wdThreadEl);
+            }
           });
           return;
         }
@@ -45366,6 +45955,8 @@
       syncSideActive({ skipBadge: true });
       if (typeof opts.restoreScrollTop === "number") {
         scheduleWdScrollRestore(opts.restoreScrollTop);
+      } else if (curWdMode() === "chat" && wdThreadEl && wdThreadEl._trackedAtBottom !== false) {
+        armThreadBottomPin(wdThreadEl);
       }
       return;
     }
@@ -45500,6 +46091,9 @@
     syncWorkerDrawerMeta({ skipThreadRedraw: true });
     syncWorkerSendBtn();
     if (innerWidth > 760) syncSideActive({ skipBadge: true });
+    if (typeof opts.restoreScrollTop !== "number" && wdThreadEl) {
+      wdThreadEl._trackedAtBottom = true;
+    }
     openWorkerDrawerStream({ preserve: hadWorker && switchedTarget });
     if (typeof opts.restoreScrollTop === "number") {
       scheduleWdScrollRestore(opts.restoreScrollTop);
@@ -45544,6 +46138,10 @@
     clearTimeout(wdThreadEl?._chunkTimer);
     if (wdThreadEl) {
       stopTlLiveTicker(wdThreadEl);
+      cancelThreadScrollPin(wdThreadEl);
+      clearTimeout(wdThreadEl._autoLoadEarlierTimer);
+      wdThreadEl._autoLoadEarlierTimer = 0;
+      wdThreadEl._pendingReconnectAnchor = null;
       wdThreadEl._chunkTimer = 0;
       wdThreadEl._chunking = false;
       wdThreadEl._backfilling = false;
@@ -46206,6 +46804,7 @@
         }
       }
       if (stickBottom && sc) sc.scrollTop = sc.scrollHeight;
+      reconcileActiveThreadScrollPins();
     };
     const kNow = getK();
     if (kNow && typeof kNow.renderToString === "function") {
