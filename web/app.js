@@ -13,6 +13,7 @@
   const store = {
     get(k, d) { try { const v = localStorage.getItem("collie." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
+    del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
   };
   const narrow = () => matchMedia("(max-width: 760px)").matches;
   const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
@@ -1693,10 +1694,18 @@
 
 
   let toastPriorFocus = null;
+  let _toastTopOffsetDeferred = false;
+  let _isGlideActive = () => false;
   const toastHost = $("#toasts");
   const TOAST_BANNER_GAP = 12;
   function syncToastTopOffset(host = toastHost || $("#toasts")) {
     if (!host || !host.style || typeof host.style.setProperty !== "function") return 0;
+    const appEl = $("#app");
+    if (_isGlideActive() || appEl?.classList?.contains?.("is-drawer-opening") || appEl?.classList?.contains?.("is-drawer-narrowing")) {
+      _toastTopOffsetDeferred = true;
+      return 0;
+    }
+    _toastTopOffsetDeferred = false;
     const openDlg = document.querySelector?.("dialog[open]");
     if (openDlg && openDlg.open === true) {
       host.style.removeProperty?.("--toast-top");
@@ -3798,6 +3807,9 @@
     const wSt = w?.status || "";
     const aSt = liveAgent?.status || "";
     if (isErrorLikeStatus(wSt) && isSoftSettledStatus(aSt)) return wSt;
+    if (aSt === "shell" && !liveAgent?.is_agent && isBootingAgentWorker({ supW: w })) {
+      return wSt || "starting";
+    }
     return aSt || wSt || "unknown";
   }
   function effectiveAgentStatus(v) {
@@ -4689,8 +4701,10 @@
     const dur = opts.duration || 460;
     const lock = { snap, raf: 0, timer: 0, ro: null, app: null, onEnd: null, until: performance.now() + dur };
     collieLayoutLock = lock;
-    applyColliePos(sc, snap);
-    updateSuperJump();
+    if (!opts.skipInitialApply) {
+      applyColliePos(sc, snap);
+      updateSuperJump();
+    }
     const finish = () => {
       if (collieLayoutLock !== lock) return;
       cancelCollieLayoutLock();
@@ -4704,7 +4718,18 @@
       if (typeof requestAnimationFrame === "function") {
         let sync = true;
         lock.raf = requestAnimationFrame(() => {
+          lock.raf = 0;
+          if (collieLayoutLock !== lock) return;
           if (sync) { finish(); return; }
+          if (_isGlideActive()) {
+            // Keep collieLayoutLock armed for the full glide duration; _drawerGlideCleanup
+            // releases it atomically once the final grid track settles.
+            if (view === "collie") {
+              applyColliePos(sc, snap);
+              updateSuperJump();
+            }
+            return;
+          }
           finish();
         });
         sync = false;
@@ -14522,7 +14547,7 @@
         markProgrammaticScroll(120);
       }
       const restoreNow = () => {
-        if (view !== "collie" || !sc || sc.clientHeight <= 0 || collieInitialAnchor || collieLayoutLock || activeJump) return;
+        if (isLayoutGliding() || view !== "collie" || !sc || sc.clientHeight <= 0 || collieInitialAnchor || collieLayoutLock || activeJump) return;
         if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) return;
         const inlineFocus = getActiveInlineFocus();
         if (inlineFocus && !inlineFocus.inDrawer && inlineFocus.scroller === sc) {
@@ -30571,10 +30596,9 @@
       turn.isLastTurn = isLast;
       const raw = turn.rawItems;
 
-      // Process noise reduction: keep a turn's thoughts, tools, and intermediate
-      // progress narrations unified inside a single 1px vertical execution rail;
-      // only the final deliverable assistant reply promotes to primary L1 prose.
-      // Interactive asks and compaction markers still flush steps so they remain visible.
+      // Keep thoughts and tool calls folded into collapsible execution rails while letting
+      // human-facing progress narrations (assistant messages between tool steps) flow directly
+      // on the paper stream so active workers stay readable instead of mostly blank.
       let curSteps = [];
       let stepSegCount = 0;
       const flushSteps = () => {
@@ -30609,10 +30633,11 @@
           flushSteps();
           turn.segments.push({ kind: "compaction", item });
         } else if (m.kind === "assistant") {
+          if (!String(m.text || "").trim()) continue;
+          flushSteps();
           if (isInterimAssistant(j)) {
-            curSteps.push({ ...item, asNote: true });
+            turn.segments.push({ kind: "interim", item });
           } else {
-            flushSteps();
             turn.replies.push(item);
             turn.segments.push({ kind: "reply", item });
           }
@@ -30820,7 +30845,14 @@
           const curSum = curMain.querySelector(".tl-cap-summary");
           const nextSum = nextMain.querySelector(".tl-cap-summary");
           if (nextSum && curSum) {
+            if (curSum.className !== nextSum.className) curSum.className = nextSum.className;
             if (curSum.textContent !== nextSum.textContent) curSum.textContent = nextSum.textContent;
+            const nextTitle = nextSum.getAttribute?.("title") || "";
+            const curTitle = curSum.getAttribute?.("title") || "";
+            if (curTitle !== nextTitle) {
+              if (nextTitle) curSum.setAttribute("title", nextTitle);
+              else curSum.removeAttribute?.("title");
+            }
           } else if (nextSum && !curSum) {
             curMain.appendChild(nextSum);
           } else if (!nextSum && curSum) {
@@ -30930,6 +30962,9 @@
           const nextBody = nextChild.querySelector?.(".compact-sep-body");
           if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
           if (curOpen) curChild.open = true;
+        } else if (k.startsWith("rep:") && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
+          curChild.classList.toggle("is-interim", nextChild.classList.contains("is-interim"));
+          if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
         } else if (curChild.className === nextChild.className) {
           if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
         } else {
@@ -30970,7 +31005,7 @@
       stopTlLiveTicker(el);
       if (el.id === "wd-thread") {
         const ctx = resolveWorkerContext();
-        if (ctx.liveAgent && ctx.liveAgent.is_agent) {
+        if ((ctx.liveAgent && ctx.liveAgent.is_agent) || isBootingAgentWorker(ctx)) {
           renderStartupPlaceholder(el, ctx.supW?.task || "");
           return;
         }
@@ -31010,7 +31045,20 @@
       ? (wdCtx.liveAgent?.machine || wdCtx.livePane?.machine || wdCtx.supW?.machine || wdCtx.past?.machine || "")
       : (curPaneObj?.machine || "");
     const workerHome = (state.machines || []).find((m) => m.id === workerMach)?.home || "";
-    if (el.id === "wd-thread") syncWorkerTodoUI(extractWorkerTodos(msgs));
+    if (el.id === "wd-thread") {
+      syncWorkerTodoUI(extractWorkerTodos(msgs));
+      const firstUserMsg = msgs.find((x) => x && x.kind === "user" && !isCompactContinuationMsg(x));
+      if (firstUserMsg) {
+        const fp = parseUserParts(firstUserMsg.text);
+        const fEnv = parseWorkerPromptEnvelope(fp.bodyRaw || "", { fullTask });
+        el._hasTaskBriefFold = !!(fEnv.body || fp.textHtml);
+        el._taskBriefPreview = extractCleanIntent(fEnv.body || fp.bodyRaw || "") || firstCleanThreadLine(fEnv.body || fp.bodyRaw || "") || "";
+      } else {
+        el._hasTaskBriefFold = false;
+        el._taskBriefPreview = "";
+      }
+      if (activeWorkerKey) syncWdSummaryBar();
+    }
     const liveCtx = resolveThreadLiveContext(el);
     const groups = groupThreadMsgs(msgs, liveCtx);
     const tlState = ensureTlState(el);
@@ -31042,18 +31090,13 @@
       else stopTlLiveTicker(el);
       if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
       if (drawOpts?.rawSig) el._tailRawSig = drawOpts.rawSig;
-      if (!skipSyncScroll) {
-        syncExpandedPrompts(el);
-        hydrateRichContent(el);
-        stick(el, true);
-      }
-      if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
       let curStart = tailStart;
       let backfillStarted = false;
       const finishAll = () => {
         el._chunking = false;
         el._backfilling = false;
         el._startBackfill = null;
+        el._fillViewportTail = null;
         if (el._loadingEarlier) {
           const rowHtml = `<div class="earlier-row">${esc(tx("common.loading", "加载中…"))}</div>`;
           blocks.unshift(rowHtml);
@@ -31075,9 +31118,49 @@
           if (s.scrollHeight <= s.clientHeight + 100) setTimeout(() => loadEarlier(el));
         }
       };
+      const fillViewportTail = () => {
+        if (curStart <= 0 || !el._chunking) return false;
+        if (drawOpts?.isAlive && !drawOpts.isAlive()) {
+          el._chunking = false;
+          el._backfilling = false;
+          el._startBackfill = null;
+          el._fillViewportTail = null;
+          return false;
+        }
+        const scEl = scroller(el);
+        if (!scEl || scEl.clientHeight <= 0) return false;
+        let prepended = false;
+        let guard = 0;
+        while (curStart > 0 && scEl.scrollHeight <= scEl.clientHeight + 24 && guard++ < 8) {
+          const nextStart = Math.max(0, curStart - 10);
+          for (let gi = nextStart; gi < curStart; gi++) {
+            blocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
+            turnDataSigs[gi] = tlTurnDataSig(groups[gi]);
+          }
+          el.insertAdjacentHTML("afterbegin", blocks.slice(nextStart, curStart).join(""));
+          curStart = nextStart;
+          prepended = true;
+        }
+        if (curStart <= 0) {
+          finishAll();
+          return true;
+        }
+        return prepended;
+      };
+      el._fillViewportTail = fillViewportTail;
+      if (!skipSyncScroll) {
+        fillViewportTail();
+        if (el._chunking) {
+          syncExpandedPrompts(el);
+          hydrateRichContent(el);
+        }
+        stick(el, true);
+      }
+      if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel });
+      if (!el._chunking) return;
       const prependNext = () => {
         el._chunkTimer = 0;
-        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; return; }
+        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; el._fillViewportTail = null; return; }
         el._backfilling = true;
         const nextStart = Math.max(0, curStart - 10);
         for (let gi = nextStart; gi < curStart; gi++) {
@@ -31112,7 +31195,7 @@
       const startBackfill = () => {
         if (backfillStarted || !el._chunking) return;
         backfillStarted = true;
-        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; return; }
+        if (drawOpts?.isAlive && !drawOpts.isAlive()) { el._chunking = false; el._backfilling = false; el._startBackfill = null; el._fillViewportTail = null; return; }
         el._backfilling = true;
         el._chunkTimer = setTimeout(prependNext, 16);
       };
@@ -31469,6 +31552,130 @@
     }
     return out.replace(/(?:^|\s)((?:~\/|\/)[^\s"'`]+)/g, (full, p) => full.slice(0, full.length - p.length) + trimAbs(p));
   }
+  function tlShortenCommand(raw, cwd, home) {
+    let out = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!out) return "";
+    const norm = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const cwdN = norm(cwd);
+    const homeN = norm(home);
+    const cwdVariants = [];
+    const addVariant = (v) => {
+      if (v && v !== "/" && !cwdVariants.includes(v)) cwdVariants.push(v);
+    };
+    if (cwdN) {
+      addVariant(cwdN);
+      const dataHomeM = cwdN.match(/^\/data\d+(\/home\/.+)$/);
+      if (dataHomeM) addVariant(dataHomeM[1]);
+      if (homeN && cwdN.startsWith(homeN + "/")) addVariant("~/" + cwdN.slice(homeN.length + 1));
+      if (cwdN.startsWith("~/") && homeN) addVariant(homeN + "/" + cwdN.slice(2));
+    }
+    const escRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const v of cwdVariants) {
+      const reV = escRe(v);
+      out = out.replace(new RegExp(`^cd\\s+["']?${reV}["']?\\s*(?:&&|;)\\s*`), "");
+      out = out.replace(new RegExp(`\\bgit\\s+-C\\s+["']?${reV}["']?\\s+`), "git ");
+      out = out.split(v + "/").join("");
+    }
+    if (homeN && homeN !== "/") {
+      out = out.split(homeN + "/").join("~/");
+      const dataHomeH = homeN.match(/^\/data\d+(\/home\/[^/]+)$/);
+      if (dataHomeH) out = out.split(dataHomeH[1] + "/").join("~/");
+    }
+    out = out.replace(/(^|[\s"'=])(\/(?:Users|home|data\d+|var|opt|mnt|Volumes)\/[^\s"'`|;&]+)/g, (full, pre, p) => {
+      const parts = p.split("/").filter(Boolean);
+      if (parts.length <= 2) return full;
+      return pre + parts.slice(-2).join("/");
+    });
+    return out.replace(/\s+/g, " ").trim();
+  }
+  function tlShortenFileLabel(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const m = s.match(/^([^\s:]+)(:\d+(?:-\d+)?(?::\d+)?)?(.*)$/);
+    if (!m) return s;
+    const pathPart = m[1].replace(/\\/g, "/").replace(/\/+$/, "");
+    const parts = pathPart.split("/").filter(Boolean);
+    if (!parts.length) return s;
+    const base = parts[parts.length - 1];
+    const generic = /^(?:index|main|mod|init|lib|types|utils|config|readme|skill|agents|claude|package|makefile)(?:\.[^.]+)?$/i.test(base);
+    const shortName = generic && parts.length >= 2 ? parts.slice(-2).join("/") : base;
+    return shortName + (m[2] || "") + (m[3] || "");
+  }
+  function tlIsPlanToolName(name) {
+    const nm = String(name || "").trim().toLowerCase();
+    return nm === "update_steps" || nm === "todowrite" || nm === "todo_write" || nm === "update_plan";
+  }
+  function tlActiveLiveHeadline(steps) {
+    if (!Array.isArray(steps) || !steps.length) return null;
+    let pick = null;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].running && !tlIsPlanToolName(steps[i].rawName)) { pick = steps[i]; break; }
+    }
+    if (!pick) {
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].running) { pick = steps[i]; break; }
+      }
+    }
+    if (!pick) {
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (!tlIsPlanToolName(steps[i].rawName) && (steps[i].target || steps[i].cmd || steps[i].whisper)) {
+          pick = steps[i];
+          break;
+        }
+      }
+    }
+    if (!pick) pick = steps[steps.length - 1];
+    const compact = (str, max = 96) => {
+      const c = String(str || "").replace(/\s+/g, " ").trim();
+      return c.length > max ? c.slice(0, max - 1) + "…" : c;
+    };
+    if (pick.kind === "thought") {
+      const sum = compact(pick.target || pick.whisper || "", 80);
+      if (!sum) return null;
+      return { verb: tx("tl.liveThought", "思考"), target: sum, fullTitle: pick.target || sum, mono: false };
+    }
+    if (pick.kind === "tool") {
+      if (tlIsPlanToolName(pick.rawName)) {
+        const sum = compact(pick.target || pick.cmd || "", 72);
+        return sum ? { verb: tx("tl.livePlan", "更新计划"), target: sum, fullTitle: pick.fullTarget || sum, mono: false } : null;
+      }
+      if (pick.category === "command") {
+        const cmd = compact(pick.target || pick.cmd || pick.whisper || "", 96);
+        if (!cmd) return null;
+        return { verb: tx("tl.liveRun", "运行"), target: cmd, fullTitle: pick.fullTarget || pick.cmd || cmd, mono: true };
+      }
+      if (pick.category === "read") {
+        const lbl = compact(tlShortenFileLabel(pick.target || pick.cmd || ""), 72);
+        if (!lbl) return null;
+        return { verb: tx("tl.liveRead", "读取"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true };
+      }
+      if (pick.category === "edit") {
+        const lbl = compact(tlShortenFileLabel(pick.target || pick.cmd || ""), 72);
+        if (!lbl) return null;
+        return { verb: tx("tl.liveEdit", "修改"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true };
+      }
+      if (pick.category === "search") {
+        const q = compact(pick.target || pick.cmd || "", 72);
+        if (!q) return null;
+        return { verb: tx("tl.liveSearch", "搜索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: true };
+      }
+      if (pick.category === "web") {
+        const q = compact(pick.target || pick.cmd || "", 72);
+        if (!q) return null;
+        return { verb: tx("tl.liveWeb", "检索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false };
+      }
+      if (pick.category === "subagent") {
+        const q = compact(pick.target || pick.cmd || "", 72);
+        if (!q) return null;
+        return { verb: tx("tl.liveSubagent", "协同"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false };
+      }
+      const other = compact(pick.target || pick.cmd || pick.rawName || "", 72);
+      if (other) {
+        return { verb: pick.verb || tx("tl.liveTool", "调用"), target: other, fullTitle: pick.fullTarget || other, mono: true };
+      }
+    }
+    return null;
+  }
   function buildTlStep(rawItem, turn, stepIdx, isLastInTurn, liveCtx, renderOpts, segActive = turn.status === "active") {
     const m = rawItem.msg;
     const stepId = m.step_id || `${turn.id}:s${stepIdx}:${m.kind}:${tlHash32((m.name || "") + "|" + (m.input || m.text || "").slice(0, 64))}`;
@@ -31527,7 +31734,9 @@
       : String(m.summary || v.summary || tlSummaryFromText(v.detail) || "").trim();
     const target = (category === "read" || category === "edit" || category === "search")
       ? tlShortenPath(rawTarget, renderOpts?.cwd, renderOpts?.home)
-      : rawTarget;
+      : category === "command"
+        ? tlShortenCommand(rawTarget, renderOpts?.cwd, renderOpts?.home)
+        : rawTarget;
     let badge = null;
     if (error) {
       const isRace = /DATA RACE/i.test(v.output || "");
@@ -31777,11 +31986,12 @@
       : "";
 
     if (segStatus === "done") {
+      const hasAnyProse = turn.replies.length > 0 || (turn.segments || []).some((s) => s.kind === "interim");
       let isOpen = false;
       if (tlState.openTurnIds.has(segKey)) isOpen = true;
       else if (tlState.closedTurnIds.has(segKey)) isOpen = false;
       else if (!foldEnabled) isOpen = true;
-      else if (turn.status === "done" && turn.replies.length === 0 && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
+      else if (turn.status === "done" && !hasAnyProse && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
 
       const durStr = tlFormatDurMs(sumDurMs);
       let summaryText = "";
@@ -31813,10 +32023,14 @@
         + `</div>`;
     }
 
-    // Active segment: cardless live capsule with pure-GPU text shimmer + 3-row top-fade rolling micro-viewport
+    // Active segment: cardless live capsule showing the concrete latest command/file on a single row
     const isExpanded = tlState.openTurnIds.has(segKey) || (!foldEnabled && !tlState.closedTurnIds.has(segKey));
     const latest = steps[steps.length - 1];
-    const phasePhrase = tlPhasePhrase(latest);
+    const liveHead = tlActiveLiveHeadline(steps);
+    const phasePhrase = liveHead ? liveHead.verb : tlPhasePhrase(latest);
+    const liveSummaryHtml = liveHead
+      ? `<span class="tl-cap-summary is-live-target${liveHead.mono ? " is-mono" : ""}"${liveHead.fullTitle ? ` title="${esc(liveHead.fullTitle)}"` : ""}>${esc(liveHead.target)}</span>`
+      : (countsText ? `<span class="tl-cap-summary">· ${esc(countsText)}</span>` : "");
     const prevCount = tlState.prevStepCounts?.get?.(segKey) || 0;
     const enteringNew = prevCount > 0 && steps.length > prevCount;
     tlState.prevStepCounts?.set?.(segKey, steps.length);
@@ -31869,7 +32083,7 @@
     return `<div class="tl-capsule is-live${isExpanded ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}">`
       + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isExpanded ? "true" : "false"}">`
       + `<span class="tl-cap-ico" aria-hidden="true"><span class="tl-spin"></span></span>`
-      + `<span class="tl-cap-main"><span class="shimmer-phrase">${esc(phasePhrase)}</span>${countsText ? `<span class="tl-cap-summary">· ${esc(countsText)}</span>` : ""}${warnHtml}</span>`
+      + `<span class="tl-cap-main"><span class="shimmer-phrase">${esc(phasePhrase)}</span>${liveSummaryHtml}${warnHtml}</span>`
       + `<span class="tl-cap-right">${durHtml}${tlChevronSvg()}</span>`
       + `</button>`
       + `<div class="tl-ticker-shell"><div class="tl-ticker-clip"><div class="tl-ticker-viewport" data-toggle-capsule="${esc(segKey)}" title="${esc(tx("tl.expandRailTitle", "点击展开完整执行轨"))}">${tickerRows}</div></div></div>`
@@ -31968,8 +32182,9 @@
           + `<div class="compact-sep-body">${md(seg.item.msg.text || "")}</div>`
           + `</details>`
         );
-      } else if (seg.kind === "reply") {
-        partsHtml.push(`<div class="msg assistant" data-seg-key="rep:${replySeq++}">${md(seg.item.msg.text)}</div>`);
+      } else if (seg.kind === "interim" || seg.kind === "reply") {
+        const isInterim = seg.kind === "interim";
+        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="rep:${replySeq++}">${md(seg.item.msg.text)}</div>`);
       }
     }
 
@@ -32160,6 +32375,12 @@
   function renderStartupPlaceholder(el, task, noteText) {
     if (!el) return;
     const briefHtml = renderWorkerTaskBriefHtml(task, el);
+    if (el.id === "wd-thread") {
+      const rawTask = String(task || "").trim();
+      el._hasTaskBriefFold = !!(briefHtml && rawTask);
+      el._taskBriefPreview = rawTask ? (extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "") : "";
+      if (activeWorkerKey) syncWdSummaryBar();
+    }
     const st = el._startup;
     const isDelayed = !!st?.delayed;
     let html = "";
@@ -36481,7 +36702,8 @@
     return Math.max(480, innerWidth - sideW);
   };
   // Single unified desktop width policy shared by #file-view, #thread-drawer, and #worker-drawer (#t12811, #t12820):
-  // default matches CSS --drawer-default-w: clamp(440px, 34vw, 540px); widened state is unified 50/50 split.
+  // default matches CSS --drawer-default-w: clamp(440px, 34vw, 540px); widened state targets ~54% viewport width
+  // (comfortable 52-56% desktop reading split) while keeping a usable left main-chat column centered in column 2.
   const drawerDefaultW = () => {
     const avail = drawerAvail();
     const std = Math.round(Math.min(540, Math.max(440, innerWidth * 0.34)));
@@ -36489,23 +36711,35 @@
   };
   const drawerWideW = () => {
     const avail = drawerAvail();
-    return Math.min(Math.max(480, Math.round(avail * 0.5)), Math.max(360, avail - 320));
+    const minMain = innerWidth >= 1400 ? 340 : 320;
+    const target = Math.round(innerWidth * 0.54);
+    const maxSafe = Math.max(480, avail - minMain);
+    return Math.min(Math.max(540, target), maxSafe);
   };
   const drawerMaxW = () => Math.max(420, drawerAvail() - 340);
+  const drawerNormalMaxW = () => Math.max(
+    drawerDefaultW(),
+    Math.min(drawerMaxW(), drawerWideW() - 160),
+  );
   const drawerDragMaxW = () => {
     const avail = drawerAvail();
     return Math.max(drawerMaxW(), drawerWideW(), Math.min(Math.round(avail * 0.78), avail - 200));
   };
+  const drawerGripWideCut = () => Math.max(drawerDefaultW() + 60, drawerWideW() - 48);
   const unifiedDrawerW = () => (
     drawerWide
       ? drawerWideW()
-      : Math.max(360, Math.min(store.get("drawerW", 0) || drawerDefaultW(), drawerMaxW()))
+      : Math.max(360, Math.min(store.get("drawerW", 0) || drawerDefaultW(), drawerNormalMaxW()))
   );
-  const setUnifiedDrawerWide = (next) => {
+  const setUnifiedDrawerWide = (next, opts = null) => {
     drawerWide = !!next;
     fileWide = drawerWide;
     threadWide = drawerWide;
     workerWide = drawerWide;
+    if (!drawerWide && opts?.fromToggle) {
+      const saved = Number(store.get("drawerW", 0)) || 0;
+      if (saved > drawerDefaultW() + 60) store.del("drawerW");
+    }
     store.set("drawerWide", drawerWide);
     store.set("threadWide", drawerWide);
   };
@@ -36532,6 +36766,7 @@
   let _drawerGlideCleanup = null;
   let _drawerGlideState = null;
   const isLayoutGliding = () => !!(_drawerGlideState || _sideGlideCleanup);
+  _isGlideActive = isLayoutGliding;
   const scrollerGutterW = (sc) => (sc ? Math.max(0, (sc.offsetWidth || 0) - (sc.clientWidth || 0)) : 0);
   function threadMetrics(mainW, colW, gutter = 0) {
     const innerW = Math.max(240, mainW - gutter);
@@ -36582,6 +36817,10 @@
       _pendingHtmlCardHeights.clear();
       for (const [rec, h] of entries) applyHtmlCardHeight(rec, h, { skipStick: true });
     }
+    if (_toastTopOffsetDeferred) {
+      _toastTopOffsetDeferred = false;
+      if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+    }
   }
   function finishDrawerGlide(snapToEnd = true) {
     if (_drawerGlideRAF && typeof cancelAnimationFrame === "function") {
@@ -36619,6 +36858,33 @@
     }
     const cur = _collieShiftCur || 0;
     return { thread: cur, comp: cur };
+  }
+  function canRunDesktopDrawerGlide(appEl = $("#app")) {
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return !reduced && isDesktopDrawerViewport() && typeof requestAnimationFrame === "function" && !!appEl;
+  }
+  function preStageDesktopDrawer(appEl, kind, fromW = 0, toW = 0) {
+    if (!canRunDesktopDrawerGlide(appEl)) return "";
+    if (kind === "open") {
+      appEl.style.setProperty("--drawer-stage-w", "0px");
+      appEl.classList.add("is-drawer-opening");
+      return "is-drawer-opening";
+    }
+    if (kind === "widen" && Math.max(0, toW - fromW) >= 1) {
+      appEl.style.setProperty("--drawer-stage-w", Math.round(fromW) + "px");
+      appEl.classList.add("is-drawer-opening");
+      return "is-drawer-opening";
+    }
+    if (kind === "narrow" && Math.max(0, fromW - toW) >= 1) {
+      appEl.classList.add("is-drawer-narrowing");
+      return "is-drawer-narrowing";
+    }
+    return "";
+  }
+  function clearPreStagedDesktopDrawer(appEl, stageCls) {
+    if (!appEl || !stageCls) return;
+    appEl.classList.remove(stageCls);
+    if (stageCls === "is-drawer-opening") appEl.style.removeProperty("--drawer-stage-w");
   }
   // Unified 60 FPS lockstep GPU glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467).
   // Separate gutter-aware threadMetrics vs gutter-free composerMetrics + frame-0 column cap on tight viewports
@@ -36863,7 +37129,7 @@
       }
       if (drawerEl?.style && moveDrawer) {
         drawerEl.style.transform = `translate3d(${dx.toFixed(2)}px, 0, 0)`;
-        if (fadeDrawer || kind === "open") drawerEl.style.opacity = op.toFixed(3);
+        if (fadeDrawer) drawerEl.style.opacity = op.toFixed(3);
       }
     };
     _drawerGlideCleanup = (snap) => {
@@ -36877,7 +37143,7 @@
       if (drawerEl?.style) {
         drawerEl.style.transform = "";
         if (stageCls) drawerEl.style.width = "";
-        if (fadeDrawer || kind === "open") drawerEl.style.opacity = "";
+        if (fadeDrawer) drawerEl.style.opacity = "";
       }
       for (const el of threadEls) el.style.transform = "";
       if (compEl) compEl.style.transform = "";
@@ -36886,7 +37152,11 @@
       flushPostGlideRichSync();
       if (view === "collie" && sc && lockSnap) {
         applyColliePos(sc, lockSnap);
+        captureViewScroll("collie", null, navCur);
         updateSuperJump();
+      }
+      if (collieLayoutLock && (!lockSnap || collieLayoutLock.snap === lockSnap)) {
+        cancelCollieLayoutLock();
       }
       syncCollieResizeBaseline();
       if (activeWorkerKey && curWdMode() === "screen") fitWdTerm();
@@ -36905,7 +37175,7 @@
       const cx = chatFrom + (chatTo - chatFrom) * e;
       const cpx = compFrom + (compTo - compFrom) * e;
       const dx = drawerFrom + (drawerTo - drawerFrom) * e;
-      const op = fadeDrawer ? Math.max(0.08, 1 - 0.85 * e) : (kind === "open" ? Math.min(1, 0.9 + 0.1 * e) : 1);
+      const op = fadeDrawer ? Math.max(0.08, 1 - 0.85 * e) : 1;
       if (p >= 1) {
         finishDrawerGlide(true);
         return;
@@ -37561,6 +37831,13 @@
         if (fileScrim) promoteSheetWillChange(fileScrim, "opacity", 340);
       }
     }
+    let preStaged = "";
+    const fileStageKind = (!hadFile && desktopMode && !opts.immediate)
+      ? (!wasAnyDrawer ? "open" : (baseW > prevOpenW + 1 ? "widen" : (baseW < prevOpenW - 1 ? "narrow" : "")))
+      : "";
+    if (fileStageKind) {
+      preStaged = preStageDesktopDrawer(appEl, fileStageKind, wasAnyDrawer ? prevOpenW : 0, baseW);
+    }
     appEl?.classList?.add("has-file");
     syncFileWidenUI();
     syncDrawerBackButtons();
@@ -37580,8 +37857,9 @@
         playDrawerTransition(pane, true);
       }
     }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
   }
   function closeFilePane(opts = {}) {
@@ -37688,7 +37966,7 @@
       reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
   }
   pane?.addEventListener("click", (e) => {
@@ -37700,19 +37978,24 @@
     if (e.target.closest("[data-fv-close]")) closeFilePane();
   });
   fileScrim?.addEventListener("click", () => closeFilePane({ dismissAll: true }));
-  fvWidenBtn?.addEventListener("click", () => {
+  fvWidenBtn?.addEventListener("click", (e) => {
     if (!isDesktopDrawerViewport() || pane?.hidden) return;
+    if (e?.detail > 0 && typeof fvWidenBtn.blur === "function") fvWidenBtn.blur();
     finishDrawerGlide(true);
     const prevW = _lastFileW || _lastDrawerW || drawerDefaultW();
     const sc = view === "collie" ? viewScroller("collie") : null;
     const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
-    setUnifiedDrawerWide(!drawerWide);
+    const appEl = $("#app");
+    setUnifiedDrawerWide(!drawerWide, { fromToggle: true });
     const nextW = unifiedDrawerW();
+    const stageKind = nextW > prevW + 1 ? "widen" : (nextW < prevW - 1 ? "narrow" : "");
+    const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, nextW) : "";
     setFileW(nextW);
     syncFileWidenUI();
-    if (nextW > prevW + 1) runDesktopDrawerGlide({ kind: "widen", drawerEl: pane, fromW: prevW, toW: nextW, lockSnap });
-    else if (nextW < prevW - 1) runDesktopDrawerGlide({ kind: "narrow", drawerEl: pane, fromW: prevW, toW: nextW, lockSnap });
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+    let glided = false;
+    if (stageKind) glided = runDesktopDrawerGlide({ kind: stageKind, drawerEl: pane, fromW: prevW, toW: nextW, lockSnap });
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || pane?.hidden) return;
@@ -37730,12 +38013,14 @@
     const sc = view === "collie" ? viewScroller("collie") : null;
     const dragSnap = sc ? captureColliePos(sc) : null;
     const max = fileMax();
+    const startX = e.clientX;
+    let moved = false;
     const move = (ev) => {
-      setUnifiedDrawerWide(false);
+      if (!moved && Math.abs(ev.clientX - startX) < 2) return;
+      moved = true;
       const nextW = Math.max(360, Math.min(Math.round(innerWidth - ev.clientX), max));
       if (nextW === _lastFileW) return;
       setFileW(nextW);
-      syncFileWidenUI();
       if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
     };
     const up = () => {
@@ -37743,7 +38028,16 @@
       grip.removeEventListener("pointerup", up);
       grip.removeEventListener("pointercancel", up);
       document.body.classList.remove("dragging");
-      store.set("drawerW", _lastFileW || drawerDefaultW());
+      if (moved) {
+        const finalW = _lastFileW || drawerDefaultW();
+        if (finalW >= drawerGripWideCut()) {
+          setUnifiedDrawerWide(true);
+        } else {
+          setUnifiedDrawerWide(false);
+          store.set("drawerW", finalW);
+        }
+        syncFileWidenUI();
+      }
       if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
     };
     grip.addEventListener("pointermove", move);
@@ -39549,14 +39843,22 @@
     const prevW = _lastThreadW || _lastDrawerW || drawerDefaultW();
     const sc = view === "collie" ? viewScroller("collie") : null;
     const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
-    setUnifiedDrawerWide(wide);
+    const appEl = $("#app");
+    setUnifiedDrawerWide(wide, { fromToggle: opts.fromToggle !== false });
+    const targetW = isDesktopDrawerViewport() ? unifiedDrawerW() : prevW;
+    const stageKind = (!opts.immediate && activeThreadRoot && isDesktopDrawerViewport())
+      ? (targetW > prevW + 1 ? "widen" : (targetW < prevW - 1 ? "narrow" : ""))
+      : "";
+    const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, targetW) : "";
     applyThreadWidth();
     const nextW = _lastThreadW || _lastDrawerW || drawerDefaultW();
+    let glided = false;
     if (!opts.immediate && activeThreadRoot && isDesktopDrawerViewport()) {
-      if (nextW > prevW + 1) runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
-      else if (nextW < prevW - 1) runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
     }
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
@@ -40603,6 +40905,13 @@
         if (tdScrim) promoteSheetWillChange(tdScrim, "opacity", 340);
       }
     }
+    let preStaged = "";
+    const threadStageKind = (!hadThread && !opts.immediate && desktopMode)
+      ? (!wasAnyDrawer ? "open" : (nextW > prevOpenW + 1 ? "widen" : (nextW < prevOpenW - 1 ? "narrow" : "")))
+      : "";
+    if (threadStageKind) {
+      preStaged = preStageDesktopDrawer(appEl, threadStageKind, wasAnyDrawer ? prevOpenW : 0, nextW);
+    }
     tdDrawer.setAttribute("aria-hidden", "false");
     $("#v-collie")?.classList?.remove("is-main-focused");
     appEl.classList.add("has-thread");
@@ -40624,6 +40933,7 @@
         playDrawerTransition(tdDrawer, true);
       }
     }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (desktopMode) {
       // Quietly hide the main-stream thinking row and clear left focus while side-by-side drawer takes focus.
       const wk = $("#super-working"), st = $("#router-status");
@@ -40644,7 +40954,7 @@
       if (clearedTopicUnread) renderCollieThreadsMenu(info, allEntries);
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     const hasRestore = typeof opts.restoreScrollTop === "number";
     const alreadyWarm = tdListEl?._tdRoot === realRoot && (tdListEl?.childElementCount || 0) >= resolved.list.length;
@@ -40785,7 +41095,7 @@
       reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
       if (desktopMode || $("#super-thread")?.querySelector?.(".in-active-thread")) {
@@ -40805,9 +41115,10 @@
   if (tdDrawer) {
     const tdHandleBtn = $("#td-handle");
     const tdHeadEl = tdDrawer.querySelector(".td-head");
-    tdWidenBtn?.addEventListener("click", () => {
+    tdWidenBtn?.addEventListener("click", (e) => {
       if (!isDesktopDrawerViewport() || !activeThreadRoot) return;
-      setThreadWide(!threadWide);
+      if (e?.detail > 0 && typeof tdWidenBtn.blur === "function") tdWidenBtn.blur();
+      setThreadWide(!threadWide, { fromToggle: true });
     });
     $("#v-collie")?.addEventListener("pointerdown", () => {
       if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
@@ -40988,7 +41299,11 @@
       const sc = view === "collie" ? viewScroller("collie") : null;
       const dragSnap = sc ? captureColliePos(sc) : null;
       const max = threadDragMax();
+      const startX = e.clientX;
+      let moved = false;
       const move = (ev) => {
+        if (!moved && Math.abs(ev.clientX - startX) < 2) return;
+        moved = true;
         const nextW = Math.max(360, Math.min(Math.round(innerWidth - ev.clientX), max));
         setThreadW(nextW);
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
@@ -40998,15 +41313,16 @@
         grip.removeEventListener("pointerup", up);
         grip.removeEventListener("pointercancel", up);
         document.body.classList.remove("dragging");
-        const finalW = _lastThreadW || parseInt(getComputedStyle(tdDrawer).getPropertyValue("--thread-w")) || drawerDefaultW();
-        const wideCut = Math.min(threadMax() + 40, Math.max(460, threadWideW() - 24));
-        if (finalW > wideCut) {
-          setUnifiedDrawerWide(true);
-        } else {
-          setUnifiedDrawerWide(false);
-          store.set("drawerW", finalW);
+        if (moved) {
+          const finalW = _lastThreadW || parseInt(getComputedStyle(tdDrawer).getPropertyValue("--thread-w")) || drawerDefaultW();
+          if (finalW >= drawerGripWideCut()) {
+            setUnifiedDrawerWide(true);
+          } else {
+            setUnifiedDrawerWide(false);
+            store.set("drawerW", finalW);
+          }
+          syncThreadWideUI();
         }
-        syncThreadWideUI();
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
       };
       grip.addEventListener("pointermove", move);
@@ -41103,6 +41419,14 @@
   const wdHistoryEarlier = new Map();
   const wdHistoryFetchedAt = new Map();
   const WD_MOBILE_TAIL_GROUPS = 8;
+  // Scale initial overlay tail group count with viewport height so tall desktop
+  // portrait monitors (e.g. 900x1600, 1080x1920, 1200x1920) fill the drawer on
+  // first paint instead of top-aligning a short tail and teleporting on backfill.
+  function wdMobileTailGroups() {
+    const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 0;
+    if (vh <= 960) return WD_MOBILE_TAIL_GROUPS;
+    return Math.min(32, Math.max(WD_MOBILE_TAIL_GROUPS, Math.ceil((vh / 700) * WD_MOBILE_TAIL_GROUPS)));
+  }
   let wdShowRaw = false;
   let wdPeekMode = "";
   let wdMoreClosedAt = 0;
@@ -41384,8 +41708,9 @@
       const msgs = res?.messages;
       if (!msgs || !msgs.length) return;
       // Pre-compile tail assistant markdown in tiny <=3ms slices so click-open hits 100% mdCache.
+      const tailCap = wdMobileTailGroups();
       const todo = [];
-      for (let i = msgs.length - 1; i >= 0 && todo.length < WD_MOBILE_TAIL_GROUPS; i--) {
+      for (let i = msgs.length - 1; i >= 0 && todo.length < tailCap; i--) {
         const m = msgs[i];
         if (m && m.kind !== "user" && m.kind !== "tool" && m.kind !== "ask" && m.kind !== "compaction" && m.text) {
           const rawKey = String(m.text);
@@ -41415,9 +41740,24 @@
     const { liveAgent, past } = resolveWorkerContextFor(target.worker, target.paneId, target.histId);
     if (!liveAgent && past?.id) prefetchWdHistory(past);
   }
+  const BOOTING_WORKER_GRACE_MS = 90000;
+  function isBootingAgentWorker(ctx = null) {
+    const c = ctx || resolveWorkerContext();
+    const w = c?.supW;
+    if (!w || w.ended) return false;
+    const kind = String(w.kind || "").trim().toLowerCase();
+    if (!kind || kind === "shell") return false;
+    const createdMs = parseCreatedMs(w.created_at);
+    if (!createdMs) return false;
+    const age = Date.now() - createdMs;
+    const limit = w.status === "starting" ? BOOTING_WORKER_GRACE_MS : 45000;
+    return age >= -60000 && age < limit;
+  }
   function isWdShell() {
     const v = wdPaneId ? find(wdPaneId) : null;
-    return !!v && !v.is_agent;
+    if (!v || v.is_agent) return false;
+    if (isBootingAgentWorker()) return false;
+    return true;
   }
   function supportsWdMoreAnchor() {
     return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area: block-end");
@@ -41551,6 +41891,7 @@
     if (!isLive) disarmInterrupt("worker-more");
     if (wdBarEl) wdBarEl.hidden = !showDevTabs;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-bar", !!showDevTabs);
+    syncWdSummaryBar();
   }
   function syncDevModeUI() {
     if (!prefs.devMode()) detailPeekMode = "";
@@ -41644,6 +41985,7 @@
     wdThreadEl._chunkTimer = 0;
     wdThreadEl._chunking = false;
     wdThreadEl._startBackfill = null;
+    wdThreadEl._fillViewportTail = null;
     clearTimeout(wdThreadEl._revealTimer);
     wdThreadEl._revealTimer = 0;
     if (wdThreadEl._revealOnEnd) {
@@ -41654,7 +41996,7 @@
     wdThreadEl._awaitingLoad = false;
     wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     stopTlLiveTicker(wdThreadEl);
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
@@ -42155,6 +42497,34 @@
     applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
     syncQuotaContext();
   }
+  function isSameBriefText(a, b) {
+    const norm = (s) => String(s || "")
+      .replace(/\s+/g, "")
+      .replace(/[`*_~>#"“”'‘’()（）[\]【】.,，。:：;；!?！？—\-·…]/g, "")
+      .toLowerCase();
+    const na = norm(a);
+    const nb = norm(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const minLen = Math.min(na.length, nb.length);
+    if (minLen >= 10 && (na.startsWith(nb.slice(0, Math.min(18, minLen))) || nb.startsWith(na.slice(0, Math.min(18, minLen))))) return true;
+    if (minLen >= 12 && (na.includes(nb.slice(0, 24)) || nb.includes(na.slice(0, 24)))) return true;
+    return false;
+  }
+  function syncWdSummaryBar() {
+    if (!wdSummaryEl || !wdSummaryTextEl || !activeWorkerKey) return;
+    const { supW, name } = resolveWorkerContext();
+    const cleanSummary = wdMoreState.summaryText || "";
+    const inChat = curWdMode() === "chat";
+    const briefSource = wdThreadEl?._taskBriefPreview || supW?.task || "";
+    const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || String(supW?.task || "").trim()));
+    const hasDistinctNotebookTitle = !!(wdTaskTitle && wdTaskTitle !== name && !isSameBriefText(cleanSummary, briefSource));
+    const showTopSummary = !!cleanSummary && (!hasTaskBriefFold || hasDistinctNotebookTitle);
+    if (wdSummaryEl.hidden !== !showTopSummary) wdSummaryEl.hidden = !showTopSummary;
+    setText(wdSummaryTextEl, showTopSummary ? cleanSummary : "");
+    if (wdSummaryTextEl.title !== (showTopSummary ? cleanSummary : "")) wdSummaryTextEl.title = showTopSummary ? cleanSummary : "";
+    wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-summary", showTopSummary);
+  }
   function syncWorkerDrawerMeta() {
     if (!activeWorkerKey || !wdDrawer) return;
     const { supW, livePaneId, livePane, liveAgent, name, past } = resolveWorkerContext();
@@ -42162,18 +42532,29 @@
     if (past?.id) wdHistId = past.id;
     const activePane = liveAgent || (!past ? livePane : null);
     const kind = activePane?.kind || supW?.kind || past?.kind || "";
-    const status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
+    let status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
+    if (!liveAgent && (status === "shell" || status === "starting") && wdLastLive?.status && wdLastLive.status !== "shell") {
+      status = wdLastLive.status;
+    }
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
     const isLive = !!activePane;
     const workerLbl = (activePane ? agentLabelOf(activePane) : "") || workerLabelOf(supW);
     const dispTitle = workerLbl || name || wdTaskTitle || (activePane ? title(activePane) : tx("worker.defaultTitle", "进行中任务"));
     if (isLive) {
+      const becameLive = !wdWasLive;
       wdWasLive = true;
       wdLastLiveTitle = dispTitle;
       wdLastLivePaneId = activePane.pane_id || wdPaneId || "";
       if (!liveAgent && isWdShell() && wdViewerEl?.dataset?.mode === "chat" && !wdThreadEl?._msgs?.length) {
         applyWdModeUI();
         openWorkerDrawerStream();
+      } else if (liveAgent && wdViewerEl?.dataset?.mode === "screen" && curWdMode() === "chat") {
+        applyWdModeUI();
+        resetWdScreen();
+        openWorkerDrawerStream();
+      } else if (becameLive && !wdStream && livePaneId) {
+        applyWdModeUI();
+        openWorkerDrawerStream({ preserve: true });
       }
     } else {
       clearWdLive(wdPaneId || wdLastLivePaneId);
@@ -42252,18 +42633,13 @@
       ? (wdTaskNote && !wdTaskTitle.includes(wdTaskNote) ? `${wdTaskTitle} · ${wdTaskNote}` : wdTaskTitle)
       : (sum.full || sum.short || supW?.task || supW?.last_report || wdTaskNote || "");
     const cleanSummary = noteText && noteText.trim() !== dispTitle.trim() ? noteText : "";
-    if (wdSummaryEl && wdSummaryTextEl) {
-      if (wdSummaryEl.hidden !== !cleanSummary) wdSummaryEl.hidden = !cleanSummary;
-      setText(wdSummaryTextEl, cleanSummary);
-      if (wdSummaryTextEl.title !== cleanSummary) wdSummaryTextEl.title = cleanSummary;
-    }
-    wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-summary", !!cleanSummary);
     wdMoreState.kindLabel = kl;
     wdMoreState.workerName = name;
     wdMoreState.dispTitle = dispTitle;
     wdMoreState.cwdText = cwdTxt;
     wdMoreState.rawCwd = rawCwd;
     wdMoreState.summaryText = cleanSummary;
+    syncWdSummaryBar();
     if (wdModelEl && !wdModelEl.hidden && (wdModelEl._modelText || wdModelEl.textContent)) {
       wdMoreState.modelText = wdModelEl._modelText || wdModelEl.textContent;
     } else {
@@ -42350,7 +42726,7 @@
     const paintNow = (tailOnlyPrepping) => {
       if (!alive()) return;
       drawThread(msgs, wdThreadEl, emptyMsg, {
-        tailGroups: mobile ? WD_MOBILE_TAIL_GROUPS : 0,
+        tailGroups: mobile ? wdMobileTailGroups() : 0,
         deferBackfill: tailOnlyPrepping,
         skipSyncScroll: tailOnlyPrepping,
         revealFromSkel: !tailOnlyPrepping && allowReveal,
@@ -42365,6 +42741,7 @@
       if (tailOnlyPrepping && wdDrawer) {
         wdDrawer._onPrepFrame = () => {
           if (!alive()) return;
+          wdThreadEl._fillViewportTail?.();
           syncExpandedPrompts(wdThreadEl);
           stick(wdThreadEl, true);
         };
@@ -42432,6 +42809,10 @@
     if (!past) {
       resetWdChatStateOnly();
       clearWdLive(wdPaneId);
+      if (isBootingAgentWorker({ supW })) {
+        renderStartupPlaceholder(wdThreadEl, supW?.task || "");
+        return;
+      }
       const rep = supW?.last_report || supW?.task || "";
       wdThreadEl.innerHTML = rep
         ? `<div class="msg assistant">${md(rep)}</div>`
@@ -42631,7 +43012,13 @@
         if (!alive() || wdThreadEl._msgs?.length) return;
         clearSkel();
         const ctx = resolveWorkerContext();
-        const isStillAgent = !!(ctx.liveAgent && ctx.liveAgent.is_agent) && !wdMetaShell;
+        const booting = isBootingAgentWorker(ctx);
+        const liveIsAgent = !!(ctx.liveAgent && ctx.liveAgent.is_agent);
+        const supIsAgent = !!(ctx.supW && !ctx.supW.ended && ctx.supW.kind && ctx.supW.kind !== "shell");
+        // Never leak raw plain-shell terminal fallback for a live or booting structured agent
+        // worker when a remote/newly-started /chat SSE briefly emits meta{status:"shell",kind:""}
+        // before the remote node identifies the agent CLI process.
+        const isStillAgent = liveIsAgent || booting || (supIsAgent && !wdMetaShell);
         if (!isStillAgent) {
           const fallbackTxt = logText !== null ? logText : (wdThreadEl._startup?.lastLog || "");
           if (fallbackTxt || logText !== null) {
@@ -42647,7 +43034,7 @@
           paneId: id,
           scope: "wd",
           isAlive: alive,
-          liveAgent: ctx.liveAgent,
+          liveAgent: ctx.liveAgent || (booting ? { status: ctx.supW?.status || "starting", created_at: ctx.supW?.created_at } : null),
           supW: ctx.supW,
         };
         const paint = () => {
@@ -42689,7 +43076,14 @@
         const txt = JSON.parse(e.data).text || "";
         showStartup(txt);
       });
-      wdStream.addEventListener("live", (e) => alive() && drawWdLive(JSON.parse(e.data)));
+      wdStream.addEventListener("live", (e) => {
+        if (!alive()) return;
+        const lv = JSON.parse(e.data);
+        drawWdLive(lv);
+        if (lv && lv.status && lv.status !== "shell" && /\b(starting|shell)\b/.test(wdStatusEl?.className || "")) {
+          syncWorkerDrawerMeta();
+        }
+      });
       wdStream.addEventListener("gone", () => {
         clearSkel();
         clearWdLive(id);
@@ -42929,6 +43323,10 @@
     }
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
     else if (!desktopMode && rootVHSyncPending) syncRootVHNow(true);
+    // Apply target viewer mode (chat vs screen) BEFORE unhiding #worker-drawer so
+    // a previous terminal/screen mode can never flash for even 1 frame while opening.
+    applyWdModeUI();
+    if (curWdMode() === "chat") resetWdScreen();
     const wasHidden = !!wdDrawer.hidden;
     if (wasHidden) wdDrawer.hidden = false;
     if ("inert" in wdDrawer) wdDrawer.inert = false;
@@ -42939,6 +43337,13 @@
         promoteSheetWillChange(wdDrawer, "transform", 340);
         if (wdScrim) promoteSheetWillChange(wdScrim, "opacity", 340);
       }
+    }
+    let preStaged = "";
+    const workerStageKind = (!hadWorker && desktopMode)
+      ? (!wasAnyDrawer ? "open" : (nextW > prevOpenW + 1 ? "widen" : (nextW < prevOpenW - 1 ? "narrow" : "")))
+      : "";
+    if (workerStageKind) {
+      preStaged = preStageDesktopDrawer(appEl, workerStageKind, wasAnyDrawer ? prevOpenW : 0, nextW);
     }
     wdDrawer.setAttribute("aria-hidden", "false");
     appEl.classList.add("has-worker");
@@ -42966,9 +43371,12 @@
         else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap });
         playDrawerTransition(wdDrawer, true);
       }
+      if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
       if (desktopMode && lockSnap && view === "collie") {
-        beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+        beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
       }
+    } else if (preStaged) {
+      clearPreStagedDesktopDrawer(appEl, preStaged);
     }
     syncWorkerDrawerMeta();
     syncWorkerSendBtn();
@@ -43021,6 +43429,7 @@
       wdThreadEl._chunking = false;
       wdThreadEl._backfilling = false;
       wdThreadEl._startBackfill = null;
+      wdThreadEl._fillViewportTail = null;
       wdThreadEl._tailCacheKey = "";
       wdThreadEl._tailRawSig = "";
       clearWdSkelVeil(wdThreadEl);
@@ -43090,6 +43499,8 @@
       if (!activeWorkerKey) {
         clearWdLive("", { keepCache: true });
         resetWdModel(true);
+        if (wdViewerEl) wdViewerEl.dataset.mode = "chat";
+        resetWdScreen();
       }
       if (wdGoneEl) wdGoneEl.hidden = true;
       wdDrawer.hidden = true;
@@ -43119,7 +43530,7 @@
       reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
   }
 
@@ -43127,19 +43538,26 @@
     wdCloseBtn?.addEventListener("click", () => closeWorkerDrawer());
     wdScrim?.addEventListener("click", () => closeWorkerDrawer({ dismissAll: true }));
     bindDrawerSheetDrag(wdDrawer, wdScrim, [$("#wd-handle"), wdDrawer.querySelector(".wd-head")], () => !!activeWorkerKey, () => closeWorkerDrawer());
-    wdWidenBtn?.addEventListener("click", () => {
+    wdWidenBtn?.addEventListener("click", (e) => {
       if (!isDesktopDrawerViewport() || !activeWorkerKey) return;
+      if (e?.detail > 0 && typeof wdWidenBtn.blur === "function") wdWidenBtn.blur();
       finishDrawerGlide(true);
       const prevW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
       const sc = view === "collie" ? viewScroller("collie") : null;
       const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
-      setUnifiedDrawerWide(!drawerWide);
+      const appEl = $("#app");
+      setUnifiedDrawerWide(!drawerWide, { fromToggle: true });
+      const targetW = unifiedDrawerW();
+      const stageKind = targetW > prevW + 1 ? "widen" : (targetW < prevW - 1 ? "narrow" : "");
+      const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, targetW) : "";
       applyWorkerWidth();
       const nextW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
-      if (nextW > prevW + 1) runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
-      else if (nextW < prevW - 1) runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      let glided = false;
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
       if (curWdMode() === "screen" && !isLayoutGliding()) requestAnimationFrame(() => fitWdTerm());
-      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     });
     wdPopoutBtn?.addEventListener("click", (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -43412,12 +43830,14 @@
       const sc = view === "collie" ? viewScroller("collie") : null;
       const dragSnap = sc ? captureColliePos(sc) : null;
       const max = workerMax();
+      const startX = e.clientX;
+      let moved = false;
       const move = (ev) => {
-        setUnifiedDrawerWide(false);
+        if (!moved && Math.abs(ev.clientX - startX) < 2) return;
+        moved = true;
         const nextW = Math.max(360, Math.min(Math.round(innerWidth - ev.clientX), max));
         if (nextW === _lastWorkerW) return;
         setWorkerW(nextW);
-        syncWorkerWidenUI();
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
       };
       const up = () => {
@@ -43425,7 +43845,16 @@
         grip.removeEventListener("pointerup", up);
         grip.removeEventListener("pointercancel", up);
         document.body.classList.remove("dragging");
-        store.set("drawerW", _lastWorkerW || drawerDefaultW());
+        if (moved) {
+          const finalW = _lastWorkerW || drawerDefaultW();
+          if (finalW >= drawerGripWideCut()) {
+            setUnifiedDrawerWide(true);
+          } else {
+            setUnifiedDrawerWide(false);
+            store.set("drawerW", finalW);
+          }
+          syncWorkerWidenUI();
+        }
         if (curWdMode() === "screen") requestAnimationFrame(() => fitWdTerm());
         if (dragSnap && sc && view === "collie") applyColliePos(sc, dragSnap);
       };

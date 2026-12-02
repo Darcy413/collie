@@ -2576,6 +2576,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		tr                *transcript
 		lastLive, lastLog string
 		lastMeta          string
+		lastKind          string
 		beat              = time.Now()
 		ms                msgSync
 	)
@@ -2593,6 +2594,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		kind, status := "", "shell"
 		if err == nil && info.Agent.Agent != nil {
 			kind, status = *info.Agent.Agent, info.Agent.Status
+			lastKind = kind
 			// herdr says "idle" while a startup dialog is up (Codex's hooks
 			// review, a folder trust); the header already shows it as needing
 			// you, and the card with its choices belongs here too.
@@ -2609,6 +2611,12 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				send("gone", map[string]any{"error": e.Error()})
 				return
+			}
+			// Transient agent.get RPC failure while the pane is still alive:
+			// keep the previously detected agent kind instead of falsely
+			// downgrading meta to status:"shell" and flashing a terminal view.
+			if lastKind != "" {
+				kind, status = lastKind, "working"
 			}
 		}
 

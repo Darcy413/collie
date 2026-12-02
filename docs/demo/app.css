@@ -3943,7 +3943,10 @@ dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
     grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-w, var(--drawer-default-w, 460px));
   }
   /* Flat same-plane desktop 240ms GPU slide-in / widen / narrow (#t12760, #t12980): zero drop-shadow, low z-index */
-  .app.has-drawer.is-drawer-opening {
+  .app.has-drawer.is-drawer-opening,
+  .app.has-file.is-drawer-opening,
+  .app.has-thread.is-drawer-opening,
+  .app.has-worker.is-drawer-opening {
     grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-stage-w, 0px);
   }
   .app.has-drawer.is-drawer-opening .side-drawer:not([hidden]):not(.is-closing),
@@ -4232,6 +4235,34 @@ body.dragging { cursor: col-resize; user-select: none; }
 .sd-act-btn, .fv-act-btn {
   min-inline-size: 30px; min-block-size: 30px; width: 30px; height: 30px;
   text-decoration: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.sd-act-btn:focus:not(:focus-visible),
+.fv-act-btn:focus:not(:focus-visible),
+.td-head-acts .icon-btn:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+.sd-act-btn:focus-visible,
+.fv-act-btn:focus-visible,
+.td-head-acts .icon-btn:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--fg) 54%, transparent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+@media (forced-colors: active) {
+  .sd-act-btn:focus-visible,
+  .fv-act-btn:focus-visible,
+  .td-head-acts .icon-btn:focus-visible {
+    outline-color: Highlight;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sd-act-btn:active,
+  .fv-act-btn:active,
+  .td-head-acts .icon-btn:active {
+    transform: scale(.96);
+  }
 }
 .sd-act-btn svg, .fv-act-btn svg, .td-head-acts .icon-btn svg {
   width: 16px; height: 16px; stroke-width: 1.7;
@@ -4828,8 +4859,8 @@ body.dragging { cursor: col-resize; user-select: none; }
 
 /* Desktop side-by-side wide padding rhythm & main-stream focus recession */
 @media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
-  .app.drawer-wide .head-text-btn,
-  .app.has-thread.thread-wide .head-text-btn { padding: 0 7px; gap: 3.5px; }
+  .app.drawer-wide .head-text-btn:not(.notes-head-btn),
+  .app.has-thread.thread-wide .head-text-btn:not(.notes-head-btn) { padding: 0 7px; gap: 3.5px; }
   .app.drawer-wide .sd-head,
   .app.has-thread.thread-wide .td-head { padding-left: 22px; padding-right: 16px; }
   .app.has-thread.thread-wide .td-body { padding: 18px 26px 28px; }
@@ -8402,7 +8433,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .th-pop-meta-info { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .th-pop-meta-time { margin-inline-start: auto; flex: none; white-space: nowrap; }
 @media (min-width: 1281px) and (max-width: 1340px) and (hover: hover) and (pointer: fine) {
-  .app.has-thread .head-text-btn { padding: 0 7px; gap: 3.5px; }
+  .app.has-thread .head-text-btn:not(.notes-head-btn) { padding: 0 7px; gap: 3.5px; }
 }
 @media (max-width: 900px) {
   #v-collie .d-head { gap: 8px; }
@@ -8425,7 +8456,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   }
 }
 @container collie-top (inline-size < 340px) {
-  .head-text-btn.notes-head-btn { padding: 0 6px; gap: 3.5px; font-size: 12px; }
+  .app:not(.has-drawer) .head-text-btn.notes-head-btn { padding: 0 6px; gap: 3.5px; font-size: 12px; }
 }
 @media (max-width: 760px) and (pointer: coarse) {
   #v-collie .d-head-acts .icon-btn,
@@ -15082,6 +15113,17 @@ img.av-bitmap { object-fit: cover; }
   line-height: 1.72;
   color: var(--fg);
 }
+.turn > .msg.assistant.is-interim {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--fg);
+}
+.turn > .msg.assistant.is-interim p {
+  margin: 0 0 .55em;
+}
+.turn > .msg.assistant.is-interim > :last-child {
+  margin-bottom: 0;
+}
 .turn > .msg.user,
 .turn > .mine-group {
   align-self: flex-end;
@@ -15753,29 +15795,34 @@ button.event.is-dispatch:hover .dl-chev {
   transform: translate3d(2px, 0, 0);
 }
 
-/* Part A #2: Unified Frameless Dispatch Row (spawn + mid-session follow-up) */
+/* Part A #2: Crisp Light-Bordered Dispatch Row (spawn + mid-session follow-up) */
 .msg.user.is-task-fold {
   align-self: stretch;
   max-width: 100%;
   width: 100%;
-  margin: 0;
+  margin: 0 0 2px;
   padding: 0;
-  border-radius: 0;
-  border: 0;
-  background: transparent;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
   color: var(--fg-2);
-  box-shadow: none;
-  overflow: visible;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .02);
+  overflow: hidden;
+  transition: border-color 140ms ease;
+}
+.msg.user.is-task-fold:hover,
+.msg.user.is-task-fold.is-expanded {
+  border-color: var(--line-2);
 }
 .wd-task-fold-head {
-  width: auto;
+  width: 100%;
   max-width: 100%;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px 4px 0;
+  padding: 7px 10px 7px 9px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 0;
   background: transparent;
   color: var(--fg-2);
   font: inherit;
@@ -15787,15 +15834,15 @@ button.event.is-dispatch:hover .dl-chev {
   transition: background-color 120ms ease, color 120ms ease;
 }
 .wd-task-fold-head:hover {
-  background: var(--bg-2);
+  background: color-mix(in srgb, var(--fg) 2.5%, var(--bg));
   color: var(--fg);
 }
 .wd-task-fold-head:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--fg) 30%, transparent);
-  outline-offset: 1px;
+  outline: 1.5px solid color-mix(in srgb, var(--fg) 54%, transparent);
+  outline-offset: -2px;
 }
 .wd-dp-bar {
-  width: var(--rail-col, 18px);
+  width: 8px;
   height: 16px;
   display: inline-grid;
   place-items: center;
@@ -15804,7 +15851,7 @@ button.event.is-dispatch:hover .dl-chev {
 .wd-dp-bar::before {
   content: "";
   width: 2px;
-  height: 12px;
+  height: 11px;
   border-radius: 999px;
   background: var(--line-2);
   transition: background-color 120ms ease;
@@ -15835,7 +15882,7 @@ button.event.is-dispatch:hover .dl-chev {
 }
 .wd-tf-preview {
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -15850,8 +15897,12 @@ button.event.is-dispatch:hover .dl-chev {
   border: 1px solid var(--line);
 }
 .wd-task-fold-head .tl-chev {
-  margin-left: 0;
+  margin-left: auto;
   flex: none;
+  color: var(--fg-3);
+}
+.wd-task-fold-head:hover .tl-chev {
+  color: var(--fg-2);
 }
 .msg.user.is-task-fold.is-expanded > .wd-task-fold-head .tl-chev {
   transform: rotate(90deg);
@@ -15871,11 +15922,11 @@ button.event.is-dispatch:hover .dl-chev {
   min-height: 0;
 }
 .wd-task-fold-body {
-  margin: 4px 0 4px calc(var(--rail-x, 8.5px) - 0.5px);
-  padding: 2px 4px 3px 16px;
-  border-top: 0;
-  border-left: 2px solid var(--line-2);
-  background: transparent;
+  margin: 0;
+  padding: 9px 12px 11px;
+  border-top: 1px solid var(--line);
+  border-left: 0;
+  background: var(--bg);
   font-size: 12.5px;
   line-height: 1.62;
   color: var(--fg-2);
@@ -16017,12 +16068,20 @@ button.event.is-dispatch:hover .dl-chev {
   }
 }
 .tl-cap-summary {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--fg-3);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
+}
+.tl-capsule.is-live .tl-cap-summary.is-live-target {
+  color: var(--fg-2);
+}
+.tl-cap-summary.is-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
 }
 .tl-capsule.is-done .tl-cap-summary {
   color: var(--fg-3);
