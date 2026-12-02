@@ -93,7 +93,19 @@ func (m *stabilityMockHerdr) handle(method string, params map[string]any) (any, 
 			}
 			out = append(out, cp)
 		}
-		return map[string]any{"agents": out}, nil
+		return map[string]any{"type": "agent_list", "agents": out}, nil
+	case "agent.get":
+		target, _ := params["target"].(string)
+		for _, a := range m.agents {
+			if pid, _ := a["pane_id"].(string); pid == target {
+				cp := map[string]any{}
+				for k, v := range a {
+					cp[k] = v
+				}
+				return map[string]any{"type": "agent", "agent": cp}, nil
+			}
+		}
+		return nil, &HerdrError{Code: "agent_not_found", Message: "not found"}
 	case "pane.read":
 		pid, _ := params["pane_id"].(string)
 		return map[string]any{"read": map[string]any{"text": m.screens[pid], "revision": 1}}, nil
@@ -358,6 +370,48 @@ func TestSuperTickSpawnCausalityDebounceAndPaneIDRescue(t *testing.T) {
 		}
 		if answered[""] {
 			t.Fatalf("corrupt JSON response must NOT mark local machine answered=true: %+v", answered)
+		}
+	})
+
+	t.Run("fleet fanOutWithStatus and agent.get accept typed herdr envelopes", func(t *testing.T) {
+		t.Parallel()
+		askScreen := strings.Join([]string{
+			"Do you trust the files in this folder?",
+			"❯ 1. Yes, I trust this folder",
+			"  2. No, exit",
+			"Enter to confirm · Esc to cancel",
+		}, "\n")
+		mock := &stabilityMockHerdr{
+			agents: []map[string]any{
+				{"name": routerName, "pane_id": "w1:p1", "agent": "agy", "agent_status": "done", "interactive_ready": true},
+				{"pane_id": "w2:p1", "agent": "claude", "agent_status": "idle"},
+			},
+			screens: map[string]string{"w2:p1": askScreen},
+		}
+		srv, _ := newStabilitySuperEnv(t, mock)
+		srv.herdr.Remember("w2:p1", "wk-typed")
+
+		list, answered, err := srv.herdr.AgentsWithStatus(ctx)
+		if err != nil || !answered[""] {
+			t.Fatalf("AgentsWithStatus with typed envelope failed: err=%v answered=%+v", err, answered)
+		}
+		if len(list) != 2 {
+			t.Fatalf("expected 2 agents, got %d: %+v", len(list), list)
+		}
+		view := srv.superState(ctx)
+		if !view.Router.Alive || view.Router.Status != "done" {
+			t.Fatalf("router should be alive/done under typed herdr envelope, got %+v", view.Router)
+		}
+
+		var got struct {
+			Type  string `json:"type"`
+			Agent Agent  `json:"agent"`
+		}
+		if err := srv.herdr.Call(ctx, "agent.get", map[string]any{"target": "w2:p1"}, &got); err != nil {
+			t.Fatalf("agent.get with typed envelope failed: %v", err)
+		}
+		if got.Type != "agent" || deref(got.Agent.Name) != "wk-typed" || got.Agent.AgentStatus != "blocked" {
+			t.Fatalf("agent.get rewrite broke under typed envelope: type=%q name=%q status=%q", got.Type, deref(got.Agent.Name), got.Agent.AgentStatus)
 		}
 	})
 }

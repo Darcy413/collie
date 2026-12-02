@@ -499,14 +499,20 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 	}
 	if method == "agent.get" || method == "pane.get" {
 		key := map[string]string{"agent.get": "agent", "pane.get": "pane"}[method]
-		var body map[string]map[string]any
-		if json.Unmarshal(raw, &body) == nil && body[key] != nil {
-			changed := h.fixStatus(ctx, body[key])
-			if pane, _ := body[key]["pane_id"].(string); body[key]["name"] == nil && h.namedFor(pane) != "" {
-				body[key]["name"], changed = h.namedFor(pane), true
-			}
-			if changed {
-				raw, _ = json.Marshal(body)
+		var body map[string]json.RawMessage
+		if json.Unmarshal(raw, &body) == nil && len(body[key]) > 0 {
+			var item map[string]any
+			if json.Unmarshal(body[key], &item) == nil && item != nil {
+				changed := h.fixStatus(ctx, item)
+				if pane, _ := item["pane_id"].(string); item["name"] == nil && h.namedFor(pane) != "" {
+					item["name"], changed = h.namedFor(pane), true
+				}
+				if changed {
+					if b, err := json.Marshal(item); err == nil {
+						body[key] = b
+						raw, _ = json.Marshal(body)
+					}
+				}
 			}
 		}
 	}
@@ -570,12 +576,23 @@ func (h *Herdr) fanOutWithStatus(ctx context.Context, method string) (json.RawMe
 			if m.ID != "" {
 				raw = suffixIDs(raw, m.ID)
 			}
-			var body map[string][]json.RawMessage
+			var body map[string]json.RawMessage
 			if err := json.Unmarshal(raw, &body); err != nil {
 				ch <- res{id: m.ID, err: err}
 				return
 			}
-			ch <- res{id: m.ID, items: body[key]}
+			if body == nil {
+				ch <- res{id: m.ID, err: errors.New("herdr list result is null")}
+				return
+			}
+			var items []json.RawMessage
+			if rawItems, ok := body[key]; ok && len(rawItems) > 0 {
+				if err := json.Unmarshal(rawItems, &items); err != nil {
+					ch <- res{id: m.ID, err: err}
+					return
+				}
+			}
+			ch <- res{id: m.ID, items: items}
 		}(m)
 	}
 	merged := []json.RawMessage{}
