@@ -35,6 +35,7 @@ for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI
   vm.runInNewContext(src, sbox, { filename: name });
   const D = sbox.globalThis.CollieI18n.D;
   for (const key of [
+    "tl.donePriorSteps", "tl.doneChangedFiles", "tl.doneChangedOneFile",
     "tl.doneStepOne", "tl.countSubagentOne", "tl.countToolOne", "tl.countTool",
     "tl.countNoteOne", "tl.countNote", "tl.doneSummaryWithDur", "tl.doneSummaryCountsOnly",
   ]) {
@@ -273,7 +274,9 @@ assert.ok(htmlDone.includes('class="tl-capsule is-done" data-capsule="t-run"'), 
 assert.ok(htmlDone.includes('<div class="tl-rail-shell" inert>'), "collapsed rail shell carries inert to prevent hidden tab focus");
 assert.ok(!htmlDone.includes('class="msg assistant is-interim"'), "no interim narration left exposed outside capsule after completion");
 assert.ok(htmlDone.includes("全部优化已完成，测试全绿。"), "clean final reply stays visible directly below");
-assert.ok(htmlDone.includes("已完成") && htmlDone.includes("查阅 1 个文件") && htmlDone.includes("修改 1 处") && htmlDone.includes("运行 1 次命令"), "unified summary aggregates counts across all pre-reply steps");
+assert.ok(htmlDone.includes("已完成前置步骤 · 3.3s · 变更 1 文件"), "unified done summary uses quiet single-line paper copy (no IDE count spam): " + htmlDone);
+assert.ok(!htmlDone.includes("查阅 1 个文件") && !htmlDone.includes("修改 1 处") && !htmlDone.includes("运行 1 次命令"), "collapsed done summary drops verbose IDE count string");
+assert.ok(!htmlDone.includes('class="turn-foot-meta"'), "standalone diff stat footer row is removed");
 
 // ─── 4. Click Expand / Collapse & Chronological Order + SSE Anti-Bounce ───
 const click1 = clickCapsule("t-run", { turnId: "t-run" });
@@ -316,7 +319,7 @@ wd._msgs = withTurn2;
 wd._redraw = () => T.drawThread(wd._msgs, wd);
 T.refreshAllForLang();
 const htmlEnAfterSwitch = wd.innerHTML;
-assert.ok(htmlEnAfterSwitch.includes("Done ·") && htmlEnAfterSwitch.includes("read 1 file"), "language switch updates collapsed/expanded capsule summaries to English");
+assert.ok(htmlEnAfterSwitch.includes("Completed prior steps · 3.3s · 1 file changed"), "language switch updates collapsed/expanded capsule summaries to English: " + htmlEnAfterSwitch);
 assert.ok(htmlEnAfterSwitch.includes('class="tl-capsule is-done is-expanded" data-capsule="t-run"'), "language switch preserves manually expanded state of t-run");
 ctx.CollieI18n.setLang("zh", { persist: false, notify: false });
 
@@ -400,15 +403,15 @@ const pureChunk = htmlEdge.slice(htmlEdge.indexOf('data-turn-id="t-pure"'), html
 assert.ok(!pureChunk.includes("tl-capsule"), "pure reply turn with no thought/tool/interim must not render empty fold row");
 assert.ok(pureChunk.includes("你好，有什么可以帮你？"), "pure reply renders cleanly");
 
-// Turn B: interim-only -> 1 capsule with "1 条过程说明"
+// Turn B: interim-only (no duration, no file changes) -> 1 quiet capsule without duration/file noise
 const noteChunk = htmlEdge.slice(htmlEdge.indexOf('data-turn-id="t-note-only"'), htmlEdge.indexOf('data-turn-id="t-other-tool"'));
 assert.equal((noteChunk.match(/class="tl-capsule /g) || []).length, 1, "interim-only turn folds into 1 capsule");
-assert.ok(noteChunk.includes("已完成 · 1 条过程说明"), "interim-only turn shows natural Chinese progress note summary: " + noteChunk);
+assert.ok(noteChunk.includes('>已完成前置步骤</span>'), "interim-only turn omits empty duration/changes: " + noteChunk);
 assert.ok(!noteChunk.includes('class="msg assistant is-interim"'), "interim-only note is folded inside capsule");
 
-// Turn C: other tool -> "调用 1 次工具"
+// Turn C: other tool (no duration, no file changes) -> quiet single-line summary
 const otherChunk = htmlEdge.slice(htmlEdge.indexOf('data-turn-id="t-other-tool"'), htmlEdge.indexOf('data-turn-id="t-ask"'));
-assert.ok(otherChunk.includes("已完成 · 调用 1 次工具"), "other-category tool shows natural Chinese tool count");
+assert.ok(otherChunk.includes('>已完成前置步骤</span>'), "other-category untimed tool omits empty duration/changes");
 
 // Turn D: ask preserved in exact chronological position between pre-ask and post-ask capsules
 const askChunk = htmlEdge.slice(htmlEdge.indexOf('data-turn-id="t-ask"'), htmlEdge.indexOf('data-turn-id="t-cmp"'));
@@ -443,12 +446,12 @@ const postCompactNoReply = [
 const pcGroups = T.groupThreadMsgs(postCompactNoReply, { isLiveWorking: false });
 assert.equal(pcGroups[0].segments.map((s) => s.kind).join(","), "reply,compaction,steps,interim", "post-compaction interim without subsequent reply must remain visible");
 
-// English locale check for note-only and other-tool summaries
+// English locale check for quiet paper done summaries
 ctx.CollieI18n.setLang("en", { persist: false, notify: false });
 resetThread();
 T.drawThread(edgeMsgs, wd);
-assert.ok(wd.innerHTML.includes("Done · 1 progress note"), "EN locale renders singular progress note summary");
-assert.ok(wd.innerHTML.includes("Done · 1 tool call"), "EN locale renders singular tool call summary");
+assert.ok(wd.innerHTML.includes('>Completed prior steps</span>'), "EN locale renders quiet prior-steps summary without empty duration/files");
+assert.ok(wd.innerHTML.includes('>Completed prior steps · 1.2s</span>'), "EN locale includes compact duration when present");
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")
