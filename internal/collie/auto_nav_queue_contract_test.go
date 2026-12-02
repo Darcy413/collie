@@ -13,7 +13,7 @@ import (
 //   - static HTML/CSS/i18n/demo anchors (DOM id compatibility for #nav-queue,
 //     retired pill box, empty/hidden #nav-auto-sub and .nav-auto-right collapse
 //     so normal state stays cleanly blank with zero phantom spacing, tabular-nums
-//     + compositor-only breathing dot with reduced-motion opt-in & background
+//   - compositor-only breathing dot with reduced-motion opt-in & background
 //     pause, desktop 34px / mobile 40px zero height drift);
 //   - Node VM runtime state transitions across all four states: normal quiet
 //     blank + hover tooltip (configured / integrations-only / timers-only /

@@ -3626,14 +3626,27 @@
     if (hasRightDrawer && (!desktopDrawer || !allowSideDrawer)) return true;
     return false;
   }
-  function isEntryVisibleInMainViewport(entryId, box, sr) {
-    if (!entryId || !box || !sr) return false;
+  function resolveSuperEntryNode(box, entryId) {
+    if (!box || !entryId) return null;
+    const row = box._collieNodes?.get?.(entryId);
+    if (row && row.parentNode === box) {
+      if (row.dataset?.id === entryId) return row;
+      const ch = row.children;
+      if (ch) {
+        for (let i = 0; i < ch.length; i++) {
+          if (ch[i]?.dataset?.id === entryId) return ch[i];
+        }
+      }
+      const inner = row.querySelector?.(".msg[data-id], .event[data-id]");
+      if (inner && inner.dataset?.id === entryId) return inner;
+    }
+    const eid = CSS.escape(entryId);
+    return box.querySelector(`.msg[data-id="${eid}"], .event[data-id="${eid}"]`);
+  }
+  function rectVisibleInViewport(mr, sr) {
+    if (!mr || !sr) return false;
     const sh = typeof sr.height === "number" ? sr.height : (sr.bottom - sr.top);
     if (sh <= 0) return false;
-    const eid = CSS.escape(entryId);
-    const el = box.querySelector(`.msg[data-id="${eid}"], .event[data-id="${eid}"]`);
-    if (!el || typeof el.getBoundingClientRect !== "function") return false;
-    const mr = el.getBoundingClientRect();
     const mh = typeof mr.height === "number" ? mr.height : (mr.bottom - mr.top);
     if (mh <= 0) return false;
     const visTop = Math.max(mr.top, sr.top);
@@ -3641,6 +3654,14 @@
     const visH = visBot - visTop;
     const minVis = Math.max(8, Math.min(mh * 0.55, sh * 0.45));
     return visH >= minVis;
+  }
+  function isEntryVisibleInMainViewport(entryId, box, sr) {
+    if (!entryId || !box || !sr) return false;
+    const sh = typeof sr.height === "number" ? sr.height : (sr.bottom - sr.top);
+    if (sh <= 0) return false;
+    const el = resolveSuperEntryNode(box, entryId);
+    if (!el || typeof el.getBoundingClientRect !== "function") return false;
+    return rectVisibleInViewport(el.getBoundingClientRect(), sr);
   }
   function syncTopicReadFromMainViewport(opts = {}) {
     const entries = opts.entries || chatEntries();
@@ -3694,14 +3715,66 @@
       return changed;
     }
     const sr = sc.getBoundingClientRect();
-    let remainingUnread = 0;
+    const sh = typeof sr.height === "number" ? sr.height : (sr.bottom - sr.top);
+    const entryPos = new Map();
+    for (let i = 0; i < entries.length; i++) {
+      const id = entries[i]?.id;
+      if (id) entryPos.set(id, i);
+    }
+    const checkItems = [];
     for (let i = 0; i < unreadItems.length; i++) {
-      const { th, cand } = unreadItems[i];
-      if (activeThreadRoot && th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden) {
-        if (markTopicRead(th, cand, { entries, threadInfo: info, skipRender: true })) changed = true;
+      const item = unreadItems[i];
+      if (activeThreadRoot && item.th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden) {
+        if (markTopicRead(item.th, item.cand, { entries, threadInfo: info, skipRender: true })) changed = true;
         continue;
       }
-      const vis = isEntryVisibleInMainViewport(cand.id, box, sr);
+      checkItems.push({ ...item, pos: entryPos.has(item.cand.id) ? entryPos.get(item.cand.id) : -1 });
+    }
+    const visibleIds = new Set();
+    if (sh > 0 && checkItems.length) {
+      const ordered = [];
+      const unordered = [];
+      for (let i = 0; i < checkItems.length; i++) {
+        const it = checkItems[i];
+        const el = resolveSuperEntryNode(box, it.cand.id);
+        if (!el || typeof el.getBoundingClientRect !== "function") continue;
+        if (it.pos >= 0) ordered.push({ id: it.cand.id, pos: it.pos, el });
+        else unordered.push({ id: it.cand.id, el });
+      }
+      if (ordered.length > 1) ordered.sort((a, b) => a.pos - b.pos);
+      if (ordered.length) {
+        // Unread candidates sit in chronological DOM order in #super-thread; binary-search
+        // the viewport window so off-screen content-visibility:auto entries avoid layout reads.
+        const rects = new Array(ordered.length);
+        const rectAt = (idx) => rects[idx] || (rects[idx] = ordered[idx].el.getBoundingClientRect());
+        let lo = 0, hi = ordered.length - 1, firstIdx = ordered.length;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const mr = rectAt(mid);
+          if (mr && mr.bottom > sr.top) {
+            firstIdx = mid;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        for (let i = firstIdx; i < ordered.length; i++) {
+          const mr = rectAt(i);
+          if (!mr) continue;
+          if (mr.top >= sr.bottom) break;
+          if (rectVisibleInViewport(mr, sr)) visibleIds.add(ordered[i].id);
+        }
+      }
+      for (let i = 0; i < unordered.length; i++) {
+        if (rectVisibleInViewport(unordered[i].el.getBoundingClientRect(), sr)) {
+          visibleIds.add(unordered[i].id);
+        }
+      }
+    }
+    let remainingUnread = 0;
+    for (let i = 0; i < checkItems.length; i++) {
+      const { th, cand } = checkItems[i];
+      const vis = visibleIds.has(cand.id);
       if (vis) {
         if (fromUserScroll) {
           if (markTopicRead(th, cand, { entries, threadInfo: info, skipRender: true })) changed = true;

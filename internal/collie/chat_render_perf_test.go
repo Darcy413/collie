@@ -172,9 +172,15 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// execution-plan overlay + interjection/inline image paste, cross-day
 	// hairlines, dual-state launch modal, default Topics tab, P0-A/P0-B sidebar
 	// jank root fix, keyed ask-card in-place patching, and offline upload Hub
-	// fallback, ~729 KB gzipped); it still rejects any accidental vendor/eager
-	// asset regression.
-	const maxBudgetBytes = 740 * 1024
+	// fallback, ~729 KB gzipped), and to 780 KB after the v0.3.33 UI polish
+	// batch (slim Pals modal + steady GPU tab motion, custom.css hook, model
+	// picker sync, quiet sidebar automation nav, humanized inbox source labels,
+	// minimalist topic unread dot + cleaned topic list summary, worker error
+	// card noise suppression, inline reply jitter + attachment flash fix, and
+	// desktop portrait worker drawer twitch/backfill/boot polish, ~756 KB
+	// gzipped across the five first-screen assets); it still rejects any
+	// accidental vendor/eager asset regression.
+	const maxBudgetBytes = 780 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
 	}

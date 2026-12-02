@@ -156,7 +156,7 @@ func TestAgentErrRe(t *testing.T) {
 
 		// Tool JSON / third-party API error stdout -> false
 		`  └ {"status":"error","data":null,"error":{"message":"Remote API error: missing cluster or queue name"}}`: false,
-		`{"status":"error","code":401,"error":"401 Unauthorized"}`:                                                false,
+		`{"status":"error","code":401,"error":"401 Unauthorized"}`:                                                 false,
 
 		// Normal agent reasoning / task text -> false
 		"○ Thought for 8.0s (The backup has failed twice, so I'm considering a different route)":        false,
