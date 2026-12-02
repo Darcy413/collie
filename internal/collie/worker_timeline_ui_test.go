@@ -31,6 +31,8 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(!/\.tl-[^{]*:has\(/.test(src) && !/\.turn[^{]*:has\(/.test(src), name + " must not use :has() on timeline selectors");
   assert.ok(!/\.tl-[^{]*\{[^}]*transition:[^;]*(?:max-height|height|block-size)/i.test(src), name + " must never animate height/max-height/block-size on .tl-* disclosures");
   assert.ok(!/#wd-thread[^{]*\{[^}]*content-visibility:\s*auto/.test(src), name + " must never apply content-visibility: auto to #wd-thread");
+  assert.ok(/\.cot-box\s*\{[^}]*max-height:\s*360px;[^}]*overflow-y:\s*auto;/s.test(src), name + " .cot-box must cap height at 360px with internal scroll");
+  assert.ok(src.includes(".cot-prose strong"), name + " .cot-prose strong must style inline bold CoT headings");
 }
 
 // Verify full bilingual tl.* keys in web/i18n.js & docs/demo/i18n.js
@@ -185,7 +187,7 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const expose = [
   "  globalThis.__tlTest = {",
-  "    drawThread, groupThreadMsgs, ensureTlState, prefs,",
+  "    drawThread, groupThreadMsgs, ensureTlState, prefs, tlRenderCotProse, pluginCleanSummary,",
   "    setWorkerLive: (working, tail) => {",
   "      activeWorkerKey = 'wk-1'; wdWorkerName = 'wk-1'; wdPaneId = 'w5:p1';",
   "      state = { ok: true, agents: [{ pane_id: 'w5:p1', name: 'wk-1', kind: 'agy', status: working ? 'working' : 'idle', is_agent: true }], shells: [], machines: [] };",
@@ -316,6 +318,18 @@ assert.ok(htmlEn.includes("Thought &amp; ran 5 steps"), "en locale renders compl
 assert.ok(htmlEn.includes("1 error") && !htmlEn.includes("1 errors"), "en locale renders singular error count");
 assert.ok(htmlEn.includes("2 earlier steps"), "en locale renders active turn earlier fold");
 assert.ok(htmlEn.includes("1 file changed"), "en locale renders changed file footer");
+
+// ─── 6. CoT Inline Bold Rendering & Local Plugin Status Prefix Dedup ───
+const cotHtml = T.tlRenderCotProse("**Checking cache**: inspect \x60**literal**\x60 and **verify** <tag>.");
+assert.ok(cotHtml.includes("<strong>Checking cache</strong>"), "CoT renders inline **bold** as <strong>");
+assert.ok(cotHtml.includes("<code>**literal**</code>"), "CoT preserves ** inside inline code");
+assert.ok(cotHtml.includes("<strong>verify</strong>") && cotHtml.includes("&lt;tag&gt;"), "CoT escapes HTML while rendering bold");
+
+assert.equal(T.pluginCleanSummary("已连通", "已连通 · @alice"), "@alice", "strips duplicated ZH connected prefix");
+assert.equal(T.pluginCleanSummary("运行中", "运行中 · polling"), "polling", "strips duplicated ZH running prefix");
+assert.equal(T.pluginCleanSummary("已连通", "已连通"), "", "strips identical status-only summary");
+assert.equal(T.pluginCleanSummary("Connected", "Connected · v1.2"), "v1.2", "strips duplicated EN prefix");
+assert.equal(T.pluginCleanSummary("Connected", "ConnectedUser"), "ConnectedUser", "keeps non-delimited word starting with label");
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")

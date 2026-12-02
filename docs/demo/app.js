@@ -15408,6 +15408,20 @@
     const k = p?.kind === "provider" || p?.kind === "bridge" ? p.kind : "service", st = p?.state || "unconfigured";
     return st === "connected" ? tx(`plg.st.${k}.ok`) : (st === "connecting" || st === "error" || st === "unconfigured" ? tx("plg.st." + st) : tx(`plg.st.${k}.stop`));
   }
+  function pluginCleanSummary(label, rawSummary) {
+    let s = String(rawSummary || "").trim();
+    const lbl = String(label || "").trim();
+    if (!s || !lbl) return s;
+    const lowS = s.toLowerCase(), lowL = lbl.toLowerCase();
+    if (lowS === lowL) return "";
+    if (lowS.startsWith(lowL)) {
+      const rest = s.slice(lbl.length);
+      if (/^\s*(?:[·•:：\-–—|,/]|\s)/.test(rest)) {
+        s = rest.replace(/^\s*(?:[·•:：\-–—|,/]\s*)+/, "").trim();
+      }
+    }
+    return s;
+  }
   function pluginIconSVG(p) {
     return (p?.icon && INT_ICONS[p.icon]) || (p?.kind === "provider" ? INT_ICONS.gitforge : p?.kind === "bridge" ? INT_ICONS.cpu : INT_ICONS.plug);
   }
@@ -15571,11 +15585,13 @@
     }).join("");
 
     const pluginCards = pluginList.length ? pluginList.map((p) => {
-      const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version), sum = p.summary || p.legacy_source || "";
+      const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version);
+      const stateLbl = pluginStateLabel(p);
+      const sum = pluginCleanSummary(stateLbl, p.summary || p.legacy_source || "");
       const rightCtrl = (p.readonly || !p.capabilities?.toggle)
         ? `<span class="int-coming-pill">${esc(tx("plg.readonlyPill"))}</span>`
         : `<div class="int-switch-wrap"><button type="button" class="switch" role="switch" aria-checked="${p.enabled ? "true" : "false"}" ${st === "connecting" ? "disabled" : ""} aria-label="${esc(tx(p.kind === "service" ? "plg.cardToggleServiceAria" : "plg.cardToggleAria", "", { name: p.name }))}" data-plugin-toggle="${esc(p.id)}"></button></div>`;
-      return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(pluginStateLabel(p))}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span><span class="int-act" aria-hidden="true">${esc(tx(st === "error" ? "common.fixChev" : "common.manage"))}</span></div></article>`;
+      return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(stateLbl)}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span><span class="int-act" aria-hidden="true">${esc(tx(st === "error" ? "common.fixChev" : "common.manage"))}</span></div></article>`;
     }).join("") : `<article class="int-card is-empty-install"><div><h3 class="int-title" style="margin-bottom:4px">${esc(tx("plg.emptyTitle"))}</h3><p class="int-desc" style="margin:0">${esc(tx("plg.emptyDesc"))}</p></div><button type="button" class="btn small" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installFirstBtn"))}</button></article>`;
 
     const loadErrHTML = pluginErrors.length ? `<div class="int-modal-alert plg-load-errs" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.loadErrTitle"))}</strong><ul>${pluginErrors.map((e) => `<li><code class="mono">${esc(e.path || e.id || "")}</code> — ${esc(e.error || "")}</li>`).join("")}</ul></div></div>` : "";
@@ -28163,7 +28179,15 @@
   function tlRenderCotProse(text) {
     const clean = String(text || "").replace(/\r\n/g, "\n").trim();
     if (!clean) return "";
-    const fmtInline = (para) => esc(para).replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    const fmtInline = (para) => {
+      const codeTokens = [];
+      let s = esc(para).replace(/`([^`\n]+)`/g, (_, c) => {
+        const idx = codeTokens.push(`<code>${c}</code>`) - 1;
+        return `\u0000C${idx}\u0000`;
+      });
+      s = s.replace(/\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/g, "<strong>$1</strong>");
+      return s.replace(/\u0000C(\d+)\u0000/g, (_, idx) => codeTokens[+idx] || "");
+    };
     return clean.split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p class="cot-prose">${fmtInline(p.trim())}</p>`).join("");
   }
   function tlChevronSvg() {

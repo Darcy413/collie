@@ -14732,11 +14732,17 @@ img.av-bitmap { object-fit: cover; }
 /* CoT Reasoning Body: editorial 1.5px left hairline, zero heavy card box */
 .cot-box {
   border-left: 1.5px solid var(--line-2);
-  padding: 2px 0 3px 12px;
+  padding: 2px 6px 3px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+  -webkit-overflow-scrolling: touch;
 }
 .cot-prose {
   margin: 0;
@@ -14745,6 +14751,10 @@ img.av-bitmap { object-fit: cover; }
   color: var(--fg-2);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+.cot-prose strong {
+  font-weight: 600;
+  color: var(--fg);
 }
 .cot-prose code {
   font: .88em var(--mono);
@@ -14895,6 +14905,9 @@ img.av-bitmap { object-fit: cover; }
   }
   .tl-detail {
     margin: 4px 0 10px calc(var(--rail-col) + 2px);
+  }
+  .cot-box {
+    max-height: 300px;
   }
   .diff-row {
     grid-template-columns: 28px 13px minmax(0, 1fr);

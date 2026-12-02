@@ -4618,11 +4618,18 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 	res := make([]SearchHit, len(hits))
 	for i, h := range hits {
 		sm := cleanSourceMeta(SourceMeta{Label: h.e.SourceLabel, URL: h.e.SourceURL, Handoff: h.e.SourceHandoff})
+		topic := strings.TrimSpace(h.e.Topic)
+		if topic == "" && h.targetID != "" && h.targetID != h.e.ID {
+			if parent, ok := allByID[h.targetID]; ok {
+				topic = strings.TrimSpace(parent.Topic)
+			}
+		}
 		hit := SearchHit{
 			ID:            h.e.ID,
 			Role:          h.e.Role,
 			At:            h.e.At,
 			Snippet:       h.snippet,
+			Topic:         topic,
 			SourceLabel:   sm.Label,
 			SourceURL:     sm.URL,
 			SourceHandoff: sm.Handoff,

@@ -1709,9 +1709,9 @@ func (t *transcript) acpLine(line []byte) bool {
 		if e.Type == "thought" {
 			status = "done"
 		}
-		sid := ""
+		sid := fmt.Sprintf("thought:%d", t.lineAt)
 		if e.ID != "" {
-			sid = "thought:" + e.ID
+			sid = fmt.Sprintf("thought:%s:%d", e.ID, t.lineAt)
 		}
 		body := clipRaw(strings.TrimLeft(e.Text, "\r\n"), maxThought)
 		t.add(&Message{
