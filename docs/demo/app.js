@@ -4602,7 +4602,10 @@
       if (el) {
         const sr = sc.getBoundingClientRect();
         const mr = el.getBoundingClientRect();
-        const delta = (mr.top - sr.top) - snap.anchorOffset;
+        const wantTop = (snap.pinScreen && typeof snap.screenTop === "number")
+          ? snap.screenTop
+          : (sr.top + snap.anchorOffset);
+        const delta = mr.top - wantTop;
         if (Math.abs(delta) > 0.5) {
           markProgrammaticScroll(120);
           sc.scrollTop += delta;
@@ -4623,7 +4626,7 @@
     if (!sc || sc.clientHeight <= 0) return true;
     return (sc.scrollHeight - sc.scrollTop - sc.clientHeight) <= AT_BOTTOM_PX;
   }
-  function captureEntryAnchor(sc, entryId) {
+  function captureEntryAnchor(sc, entryId, opts = null) {
     if (!sc || !entryId || sc.clientHeight <= 0) return null;
     const box = $("#super-thread");
     if (!box) return null;
@@ -4638,6 +4641,7 @@
       scrollTop: sc.scrollTop,
       anchorId: entryId,
       anchorOffset: mr.top - sr.top,
+      ...(opts?.pinScreen ? { pinScreen: true, screenTop: mr.top } : null),
     };
   }
   function captureColliePos(sc = viewScroller("collie")) {
@@ -7503,6 +7507,8 @@
     const e = hr ? Math.max(0, Math.min(max, opts.selectionEnd)) : max;
     try { hr && opts.selectionDirection ? inp.setSelectionRange?.(s, e, opts.selectionDirection) : inp.setSelectionRange?.(s, e); }
     catch { try { inp.setSelectionRange?.(s, e); } catch {} }
+    const box = inp.closest?.("[data-inline-box]");
+    if (box && typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) box._riLastH = inp.offsetHeight;
     lastInlineFocusMeta = { id, inDrawer, at: performance.now() };
     return inp;
   }
@@ -7665,25 +7671,33 @@
     if (!oBtn || !nBtn || !oBox || !nBox || !oInp || !nInp || oBox.dataset?.inlineBox !== nBox.dataset?.inlineBox || nBox.hidden) return null;
     const wasOpen = !oBox.hidden;
     if (oBtn.className !== nBtn.className) oBtn.className = nBtn.className;
-    oBtn.hidden = !!nBtn.hidden;
-    nBtn.hidden ? oBtn.setAttribute?.("hidden", "") : oBtn.removeAttribute?.("hidden");
-    oBtn.setAttribute?.("aria-expanded", nBtn.getAttribute?.("aria-expanded") || "true");
+    const wantHidden = !!nBtn.hidden;
+    if (oBtn.hidden !== wantHidden) {
+      oBtn.hidden = wantHidden;
+      wantHidden ? oBtn.setAttribute?.("hidden", "") : oBtn.removeAttribute?.("hidden");
+    }
+    const wantExp = nBtn.getAttribute?.("aria-expanded") || "true";
+    if (oBtn.getAttribute?.("aria-expanded") !== wantExp) oBtn.setAttribute?.("aria-expanded", wantExp);
     oBtn.querySelector?.(".draft-dot")?.remove?.();
     const ph = nInp.getAttribute?.("placeholder");
-    if (ph != null) oInp.setAttribute?.("placeholder", ph);
+    if (ph != null && oInp.getAttribute?.("placeholder") !== ph) oInp.setAttribute?.("placeholder", ph);
     for (const sel of ["[data-inline-cancel]", "[data-inline-send]", "[data-inline-attach]"]) {
       const a = oBox.querySelector?.(sel), b = nBox.querySelector?.(sel);
-      if (a && b) { a.title = b.title; const ar = b.getAttribute?.("aria-label"); if (ar != null) a.setAttribute?.("aria-label", ar); }
+      if (a && b) {
+        if (a.title !== b.title) a.title = b.title;
+        const ar = b.getAttribute?.("aria-label");
+        if (ar != null && a.getAttribute?.("aria-label") !== ar) a.setAttribute?.("aria-label", ar);
+      }
     }
+    oldOpts.classList?.toggle?.("is-inline-open", !!newOpts.classList?.contains?.("is-inline-open"));
+    oldOpts.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
+    oldOpts.querySelector?.(".reply-opts")?.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
     if (wasOpen) {
-      oldOpts.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
-      oldOpts.querySelector?.(".reply-opts")?.classList?.toggle?.("is-receded", !!newOpts.classList?.contains?.("is-receded"));
       syncInlineFilesDom(id, oBox);
       return { layoutChanged: false };
     }
     const draft = getInlineDraft(id), pill = inlinePillLayout(draft);
     const hasFiles = getInlineFiles(id).length > 0;
-    oBox.style?.setProperty?.("--ri-w", pill.width + "px");
     oBox.classList?.toggle?.("is-multiline", pill.multi);
     oBox.classList?.toggle?.("has-files", hasFiles);
     if (oInp.value !== draft) oInp.value = draft;
@@ -7691,6 +7705,7 @@
     const sb = oBox.querySelector?.("[data-inline-send]");
     if (sb) sb.disabled = !draft.trim() && !hasFiles;
     syncInlineFilesDom(id, oBox);
+    oBox._riLastH = 0;
     oBox.hidden = false;
     oBox.removeAttribute?.("hidden");
     return { layoutChanged: true };
@@ -7826,6 +7841,7 @@
     }
     return { state: "dismissed", text: "", at: "", sending: false, inPlace: false };
   }
+  const INLINE_PILL_FIXED_W = 340;
   function inlinePillLayout(text) {
     const raw = String(text || "");
     const lines = raw.split("\n");
@@ -7835,9 +7851,37 @@
       for (const ch of ln) u += ch.charCodeAt(0) > 0x7f ? 1 : 0.58;
       if (u > maxUnits) maxUnits = u;
     }
-    const width = Math.min(340, Math.max(220, Math.ceil(maxUnits * 13 + 84)));
-    const multi = lines.length > 1 || (width >= 340 && maxUnits * 13 > 260);
-    return { width, multi };
+    // Keep width fixed while typing to prevent flex-wrap row teleports and mid-transition wrap/unwrap jitter.
+    const multi = lines.length > 1 || maxUnits * 13 > 230;
+    return { width: INLINE_PILL_FIXED_W, multi };
+  }
+  function replyOptsSig(e, idx, allEntries, pendIds = null, opts = null) {
+    if (!e || e.role !== "collie" || !e.id) return "";
+    const optList = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
+    if (optList.length) {
+      const isPending = entryPendingNow(allEntries, idx, e.id, pendIds, true);
+      const isReceded = !isPending && !dismissedLocal.has(e.id) && !pickedReplyOpts.has(e.id)
+        && (e.pick?.state === "receded" || optimisticallyReceded(e.id, allEntries));
+      if (isPending || isReceded) {
+        const inDrawer = !!opts?.inDrawer;
+        const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
+        const inlineOpen = openInlineDecisionId === e.id && (inDrawer || !narrow());
+        const savedDraft = getInlineDraft(e.id);
+        const savedFiles = getInlineFiles(e.id);
+        const hasDraft = !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);
+        const filesSig = savedFiles.length
+          ? savedFiles.map((f) => `${f.id || ""}:${f.uploading ? 1 : 0}:${f.pct || 0}:${f.err || ""}:${f.thumb ? 1 : 0}`).join(",")
+          : "";
+        return `dec|${curLang()}|${e.id}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
+      }
+      const res = resolveDecisionInfo(e, idx, allEntries);
+      if (res) {
+        const atStr = res.at ? hhmm(res.at) : "";
+        return `rec|${curLang()}|${e.id}|${res.state}|${res.text || ""}|${atStr}|${res.sending ? 1 : 0}|${res.inPlace ? 1 : 0}|${e.pick?.by || ""}|${optList.join("\x1e")}`;
+      }
+      return "";
+    }
+    return replyOptsMarkup(e, idx, allEntries, pendIds, opts);
   }
   function replyOptsMarkup(e, idx, allEntries, pendIds = null, opts = null) {
     if (!e || e.role !== "collie" || !e.id) return "";
@@ -7859,7 +7903,7 @@
         const filesHtml = renderInlineFilesHtml(e.id);
         const canSend = !!(savedDraft.trim() || savedFiles.length);
         return `<div class="decision-wrap${recCls}${inlineOpen ? " is-inline-open" : ""}" data-decision="${esc(e.id)}"><div class="reply-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}" style="--ri-w:${pill.width}px"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form></div></div>`;
+          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -8264,6 +8308,15 @@
       }
     }
   }
+  // Structural, hydration-invariant signature for entry artifacts: excludes mutable
+  // blob URLs, decoded natural dimensions, and loading classes so SSE refreshes
+  // never trigger full Collie message DOM teardown after images/HTML cards hydrate.
+  function entryArtifactsSig(e) {
+    const items = extractEntryArtifacts(e);
+    if (!items.length) return "";
+    const hasExplicit = Array.isArray(e.files) && e.files.length > 0 ? 1 : 0;
+    return `${curLang()}|${hasExplicit}|${items.map((it) => `${it.path}\x1f${it.explicit ? 1 : 0}\x1f${failedFileGalleryImgs.has(it.path) ? 1 : 0}\x1f${failedMediaVideos.has(it.path) ? 1 : 0}`).join("\x1e")}`;
+  }
   function renderEntryArtifacts(e, openPathOverride) {
     const items = extractEntryArtifacts(e);
     if (!items.length) return "";
@@ -8305,8 +8358,9 @@
         const fallbackHtml = failedImgs.length
           ? `<div class="msg-files file-gallery-fallbacks">${failedImgs.map(renderChip).join("")}</div>`
           : "";
+        const galSig = `${activeImgs.map((it) => it.path).join("\x1f")}|${failedImgs.map((it) => it.path).join("\x1f")}`;
         galleryHtml = activeImgs.length > 0
-          ? `<div class="file-gallery-wrap" data-file-gallery-wrap>${renderFileImageGallery(activeImgs)}${fallbackHtml}</div>`
+          ? `<div class="file-gallery-wrap" data-file-gallery-wrap data-gallery-sig="${esc(galSig)}">${renderFileImageGallery(activeImgs)}${fallbackHtml}</div>`
           : fallbackHtml;
       }
       const videoHtml = inlineVideoItems.length > 0
@@ -11306,10 +11360,11 @@
     _superPatchTpl.innerHTML = html;
     return _superPatchTpl.content.firstElementChild;
   }
-  function promoteUserNodeInPlace(el, item) {
+  function promoteUserNodeInPlace(el, item, onBeforeMutate) {
     const msgEl = el.querySelector?.(".msg.user");
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
+    if (prevPinned !== !!item.pinned && typeof onBeforeMutate === "function") onBeforeMutate();
     const hasMedia = el.classList?.contains("has-media");
     const hasQuote = el.classList?.contains("has-quote");
     const isMediaOnly = el.classList?.contains("is-media-only");
@@ -11556,19 +11611,93 @@
 
     carryRichVisualState(msgEl, freshMsg);
 
-    while (msgEl.firstChild && msgEl.firstChild !== oldFoot) {
-      const ch = msgEl.firstChild;
-      msgEl.removeChild(ch);
-      if (msgEl.firstChild === ch) break;
+    // Preserve live file image galleries, mounted HTML iframe cards, and open inline
+    // reply boxes in place without detaching them (detaching an <iframe> reloads it;
+    // detaching an open <textarea> drops focus/IME composition and replays animations).
+    const liveAnchorKey = (node, isLive) => {
+      if (!node || node.nodeType !== 1) return "";
+      if (node.hasAttribute?.("data-file-gallery-wrap") && node.dataset?.gallerySig) {
+        return "gal:" + node.dataset.gallerySig;
+      }
+      if (node.classList?.contains?.("rv-html-card") && node.dataset?.rvHash) {
+        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash) return "";
+        return "html:" + node.dataset.rvHash;
+      }
+      if (node.classList?.contains?.("decision-wrap") && node.dataset?.decision) {
+        if (isLive && node.querySelector?.("[data-inline-box]")?.hidden !== false) return "";
+        return "dec:" + node.dataset.decision;
+      }
+      return "";
+    };
+    const oldChildren = [];
+    for (let ch = msgEl.firstChild; ch && ch !== oldFoot; ch = ch.nextSibling) oldChildren.push(ch);
+    const freshChildren = [];
+    for (let ch = freshMsg.firstChild; ch && ch !== freshFoot; ch = ch.nextSibling) freshChildren.push(ch);
+    const liveBuckets = new Map();
+    for (let i = 0; i < oldChildren.length; i++) {
+      const k = liveAnchorKey(oldChildren[i], true);
+      if (!k) continue;
+      if (!liveBuckets.has(k)) liveBuckets.set(k, []);
+      liveBuckets.get(k).push(i);
     }
-    const frag = document.createDocumentFragment();
-    while (freshMsg.firstChild && freshMsg.firstChild !== freshFoot) {
-      const ch = freshMsg.firstChild;
-      freshMsg.removeChild(ch);
-      if (freshMsg.firstChild === ch) break;
-      frag.appendChild(ch);
+    const pairs = [];
+    let lastOldIdx = -1;
+    if (liveBuckets.size > 0) {
+      for (let fi = 0; fi < freshChildren.length; fi++) {
+        const k = liveAnchorKey(freshChildren[fi], false);
+        const q = k ? liveBuckets.get(k) : null;
+        if (!q || !q.length) continue;
+        let hitIdx = -1;
+        while (q.length) {
+          const cand = q.shift();
+          if (cand > lastOldIdx) { hitIdx = cand; break; }
+        }
+        if (hitIdx >= 0) {
+          pairs.push({ oldIdx: hitIdx, freshIdx: fi, key: k });
+          lastOldIdx = hitIdx;
+        }
+      }
     }
-    if (frag.firstChild) msgEl.insertBefore(frag, oldFoot);
+    if (pairs.length > 0) {
+      let oi = 0, fi = 0;
+      for (let pi = 0; pi <= pairs.length; pi++) {
+        const endOld = pi < pairs.length ? pairs[pi].oldIdx : oldChildren.length;
+        const endFresh = pi < pairs.length ? pairs[pi].freshIdx : freshChildren.length;
+        const refNode = pi < pairs.length ? oldChildren[endOld] : oldFoot;
+        for (; oi < endOld; oi++) {
+          const rm = oldChildren[oi];
+          if (rm.parentNode === msgEl) msgEl.removeChild(rm);
+        }
+        if (fi < endFresh) {
+          const frag = document.createDocumentFragment();
+          for (; fi < endFresh; fi++) frag.appendChild(freshChildren[fi]);
+          if (frag.firstChild) msgEl.insertBefore(frag, refNode);
+        }
+        if (pi < pairs.length) {
+          const keptOld = oldChildren[endOld];
+          const matchFresh = freshChildren[endFresh];
+          if (pairs[pi].key.startsWith("dec:")) {
+            patchDecisionWrapInPlace(keptOld, matchFresh);
+          }
+          oi = endOld + 1;
+          fi = endFresh + 1;
+        }
+      }
+    } else {
+      while (msgEl.firstChild && msgEl.firstChild !== oldFoot) {
+        const ch = msgEl.firstChild;
+        msgEl.removeChild(ch);
+        if (msgEl.firstChild === ch) break;
+      }
+      const frag = document.createDocumentFragment();
+      while (freshMsg.firstChild && freshMsg.firstChild !== freshFoot) {
+        const ch = freshMsg.firstChild;
+        freshMsg.removeChild(ch);
+        if (freshMsg.firstChild === ch) break;
+        frag.appendChild(ch);
+      }
+      if (frag.firstChild) msgEl.insertBefore(frag, oldFoot);
+    }
 
     patchCollieFootInPlace(msgEl, oldFoot, item);
 
@@ -11576,16 +11705,23 @@
     el._collieSig = item.sig;
     if (item.msgSig !== undefined) el._collieMsgSig = item.msgSig;
     if (item.optsHtml !== undefined) el._collieOptsHtml = item.optsHtml;
+    if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
+    if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
     return { layoutChanged: true };
   }
-  function promoteCollieNodeInPlace(el, item) {
+  function promoteCollieNodeInPlace(el, item, onBeforeMutate) {
     const msgEl = el.querySelector?.(".msg.assistant");
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevCont = !!el.classList?.contains("cont");
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
+    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont
+      || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
+      || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
+      || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
+    if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
@@ -11624,11 +11760,15 @@
       layoutChanged = true;
     }
     const oldFoot = findCollieFootEl(msgEl);
-    if (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml) {
+    const optsChanged = item.optsSig !== undefined
+      ? el._collieOptsSig !== item.optsSig
+      : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml);
+    if (optsChanged) {
+      const nextOptsHtml = typeof item.renderOpts === "function" ? item.renderOpts() : item.optsHtml;
       const oldOpts = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt");
       const beforeEl = msgEl.querySelector?.(":scope > .inplace-receipts") || oldFoot;
-      if (item.optsHtml) {
-        const newOpts = parseSuperNode(item.optsHtml);
+      if (nextOptsHtml) {
+        const newOpts = parseSuperNode(nextOptsHtml);
         if (newOpts) {
           const patched = patchDecisionWrapInPlace(oldOpts, newOpts);
           if (patched) {
@@ -11644,7 +11784,24 @@
         msgEl.removeChild(oldOpts);
         layoutChanged = true;
       }
-      el._collieOptsHtml = item.optsHtml;
+      if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
+      if (nextOptsHtml !== undefined) el._collieOptsHtml = nextOptsHtml;
+    }
+    if (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml) {
+      const oldInPlace = msgEl.querySelector?.(":scope > .inplace-receipts");
+      if (item.inPlaceHtml) {
+        const newInPlace = parseSuperNode(item.inPlaceHtml);
+        if (newInPlace) {
+          if (oldInPlace && oldInPlace.parentNode === msgEl) msgEl.replaceChild(newInPlace, oldInPlace);
+          else if (oldFoot && oldFoot.parentNode === msgEl) msgEl.insertBefore(newInPlace, oldFoot);
+          else msgEl.appendChild(newInPlace);
+        }
+        layoutChanged = true;
+      } else if (oldInPlace && oldInPlace.parentNode === msgEl) {
+        msgEl.removeChild(oldInPlace);
+        layoutChanged = true;
+      }
+      el._collieInPlaceHtml = item.inPlaceHtml;
     }
     const footRes = patchCollieFootInPlace(msgEl, oldFoot, item);
     if (footRes.layoutChanged) layoutChanged = true;
@@ -11837,6 +11994,8 @@
             el._collieSig = it.sig;
             if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
+            if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+            if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) el._collieEntryId = it.entryId;
             markSuperAnimatedKey(it.key);
             if (it.entryId) markSuperAnimatedKey(it.entryId);
@@ -11852,6 +12011,8 @@
             el._collieSig = it.sig;
             if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
+            if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+            if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) el._collieEntryId = it.entryId;
             markSuperAnimatedKey(it.key);
             if (it.entryId) markSuperAnimatedKey(it.entryId);
@@ -11867,6 +12028,8 @@
           el._collieSig = it.sig;
           if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
           if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
+          if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+          if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
           if (it.entryId !== undefined) el._collieEntryId = it.entryId;
           markSuperAnimatedKey(it.key);
           if (it.entryId) markSuperAnimatedKey(it.entryId);
@@ -11930,6 +12093,8 @@
         el._collieSig = it.sig;
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
+        if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+        if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         nodeMap.set(it.key, el);
         frag.appendChild(el);
@@ -11978,11 +12143,12 @@
       if (el._collieSig !== it.sig) {
         let promoted = null;
         if (it.key === "__needs__") {
+          noteLayoutMutate();
           promoted = patchNeedsBoxInPlace(el, it);
         } else if (it.canPromoteInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
-          promoted = promoteUserNodeInPlace(el, it);
+          promoted = promoteUserNodeInPlace(el, it, noteLayoutMutate);
         } else if (it.canPromoteCollieInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
-          promoted = promoteCollieNodeInPlace(el, it);
+          promoted = promoteCollieNodeInPlace(el, it, noteLayoutMutate);
         } else if (it.canPromoteEventInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteEventInPlace(el, it);
         } else if (it.canPromoteCollieInPlace) {
@@ -12003,6 +12169,8 @@
             fresh._collieSig = it.sig;
             if (it.msgSig !== undefined) fresh._collieMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) fresh._collieOptsHtml = it.optsHtml;
+            if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
+            if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);
             const wasCursor = el === cursor;
@@ -12144,6 +12312,8 @@
   function snapCollieStickBottom(sc = viewScroller("collie")) {
     if (view !== "collie" || !sc || collieInitialAnchor || activeCollieRestore || olderBusy || activeJump) return;
     if (isDesktopThreadSideBySide()) return;
+    const af = getActiveInlineFocus();
+    if (af && !af.inDrawer) return;
     if (flashEntry.until > Date.now()) return;
     if (!collieStickBottom && performance.now() >= collieForceBottomUntil) return;
     markProgrammaticScroll(140);
@@ -13416,7 +13586,8 @@
     const ensureLiveAnchor = () => {
       if (!needLiveAnchor || liveAnchorCaptured) return liveAnchor;
       liveAnchorCaptured = true;
-      liveAnchor = captureCollieAnchor(scroller);
+      liveAnchor = (activeInlineMain?.entryId ? captureEntryAnchor(scroller, activeInlineMain.entryId, { pinScreen: true }) : null)
+        || captureCollieAnchor(scroller);
       return liveAnchor;
     };
     const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
@@ -13817,12 +13988,13 @@
             const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(e.id));
             const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(e));
             const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
-            const optsHtml = hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
+            const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, pendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
+            const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds, hasCoCheck ? { copyOpenTarget } : null) : "");
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
-            const artifactsHtml = renderEntryArtifacts(e, "");
+            const artifactsSig = entryArtifactsSig(e);
             const claps = effectiveClaps(e.id, e);
-            const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsHtml}|${inPlaceHtml}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
               const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget);
@@ -13833,7 +14005,9 @@
               role: "collie",
               sig,
               msgSig,
-              optsHtml,
+              optsSig,
+              renderOpts,
+              inPlaceHtml,
               canPromoteCollieInPlace: true,
               entryId: e.id || "",
               at,
@@ -13853,6 +14027,8 @@
                 const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
+                const artifactsHtml = renderEntryArtifacts(e, "");
+                const optsHtml = renderOpts();
                 return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(e.text, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
@@ -14238,7 +14414,7 @@
       if (activeJump?.phase === "settling") {
         activeJump.scheduleRecheck?.();
       } else if (!jumping && !olderBusy && liveAnchor) {
-        applyCollieAnchor(scroller, { anchorId: liveAnchor.anchorId, anchorOffset: liveAnchor.anchorOffset, scrollTop: prevScrollTop });
+        applyCollieAnchor(scroller, { ...liveAnchor, scrollTop: prevScrollTop });
       }
     }
     updateSuperJump();
@@ -14273,14 +14449,16 @@
         thumbDims.set(p, { w, h });
         invalidateMdCacheForImage(p);
         for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-          if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")) {
+          if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")
+            && !el.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)")) {
             el.width = w;
             el.height = h;
           }
         }
       }
+      const inFixedGrid = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)");
       if (collieInitialAnchor) applyInitialAnchor();
-      else snapCollieStickBottom(sc);
+      else if (!inFixedGrid) snapCollieStickBottom(sc);
     }, true);
     box?.addEventListener("error", (e) => {
       if (e.target?.tagName === "IMG") {
@@ -16059,14 +16237,20 @@
     }
     const box = inp.closest("[data-inline-box]");
     if (box) {
+      const prevH = typeof box._riLastH === "number" ? box._riLastH : 0;
+      const curH = (typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) ? inp.offsetHeight : (inp.scrollHeight || 0);
       const pill = inlinePillLayout(inp.value);
-      box.style?.setProperty?.("--ri-w", pill.width + "px");
-      const isMulti = pill.multi || (pill.width >= 340 && inp.scrollHeight > 30);
-      box.classList?.toggle?.("is-multiline", isMulti);
-      if (isMulti) {
+      const canSoftWrap = inp.value.length > 10 || (typeof inp.clientWidth === "number" && inp.clientWidth > 0 && inp.clientWidth < 180);
+      const isMulti = pill.multi || (canSoftWrap && curH > 34);
+      if (box.classList?.contains?.("is-multiline") !== isMulti) {
+        box.classList?.toggle?.("is-multiline", isMulti);
+      }
+      if (curH > 0) box._riLastH = curH;
+      const grew = (prevH > 0 && curH > prevH + 1) || (prevH === 0 && isMulti);
+      if (isMulti && grew) {
         const inDrawer = !!box.closest?.("#thread-drawer");
         const sc = inDrawer ? $("#td-body") : (view === "collie" ? viewScroller("collie") : null);
-        if (sc) ensureInlineCardVisible(sc, id, { inDrawer });
+        if (sc) ensureInlineCardVisible(sc, id, { inDrawer, instant: true });
       }
     }
     const btn = box?.querySelector?.("[data-inline-send]");
@@ -16077,6 +16261,8 @@
     if (isInlineInputEl(t)) {
       trackIME(t);
       bindCompositionGuard(t);
+      const box = t.closest?.("[data-inline-box]");
+      if (box && !box._riLastH && typeof t.offsetHeight === "number" && t.offsetHeight > 0) box._riLastH = t.offsetHeight;
       lastInlineFocusMeta = { id: t.dataset.inlineInput, inDrawer: !!t.closest?.("#thread-drawer"), at: performance.now() };
     } else if (lastInlineFocusMeta && !isVoidInlineFocus(t, viewScroller("collie")) && t !== $("#td-body")) {
       lastInlineFocusMeta = null;
@@ -34517,7 +34703,7 @@
     if (typeof IntersectionObserver === "function") {
       const target = btn?.classList?.contains("thumb") ? btn : img;
       if (observedThumbImgs.has(target)) return;
-      const scrollRoot = target.closest?.(".scroller, #td-body, #fv-body, #rv-scroller, .wd-body") || null;
+      const scrollRoot = target.closest?.(".viewer, .scroller, #td-body, #fv-body, #rv-scroller, .wd-body") || null;
       const io = getThumbObserver(scrollRoot);
       if (io) {
         observedThumbImgs.add(target);
@@ -39763,8 +39949,7 @@
       if (tdInput.style.height) tdInput.style.height = "";
       return;
     }
-    tdInput.style.height = "auto";
-    tdInput.style.height = Math.min(tdInput.scrollHeight, 160) + "px";
+    applyNoCollapseTextareaHeight(tdInput, 160);
   }
   function updateThreadTargetBanner(th, byId) {
     if (!tdTargetText || !tdTargetReset) return;
@@ -39877,11 +40062,15 @@
     if (!el || !it?.canPatchCollieInPlace) return false;
     const textEl = el.querySelector?.(".td-text");
     if (!textEl) return false;
-    if (it.optsHtml !== undefined && el._tdOptsHtml !== it.optsHtml) {
+    const optsChanged = it.optsSig !== undefined
+      ? el._tdOptsSig !== it.optsSig
+      : (it.optsHtml !== undefined && el._tdOptsHtml !== it.optsHtml);
+    if (optsChanged) {
+      const nextOptsHtml = typeof it.renderOpts === "function" ? it.renderOpts() : it.optsHtml;
       const oldOpts = textEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt")
         || textEl.querySelector?.(".decision-wrap, .reply-opts, .reply-receipt");
-      if (it.optsHtml) {
-        const newOpts = parseSuperNode(it.optsHtml);
+      if (nextOptsHtml) {
+        const newOpts = parseSuperNode(nextOptsHtml);
         if (!newOpts) return false;
         const patched = patchDecisionWrapInPlace(oldOpts, newOpts);
         if (!patched) {
@@ -39891,7 +40080,8 @@
       } else if (oldOpts && oldOpts.parentNode === textEl) {
         textEl.removeChild(oldOpts);
       }
-      el._tdOptsHtml = it.optsHtml;
+      if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
+      if (nextOptsHtml !== undefined) el._tdOptsHtml = nextOptsHtml;
     }
     const coBtn = el.querySelector?.(".td-copy-open") || textEl.querySelector?.(".reply-check-co .copy-open-btn");
     if (coBtn && it.copyOpenTarget) {
@@ -39939,6 +40129,7 @@
             el._tdSig = it.sig;
             if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
+            if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
             nodeMap.set(it.key, el);
             frag.appendChild(el);
           }
@@ -39951,6 +40142,7 @@
             el._tdSig = it.sig;
             if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
+            if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
             nodeMap.set(it.key, el);
             frag.appendChild(el);
           }
@@ -39963,6 +40155,7 @@
           el._tdSig = it.sig;
           if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
           if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
+          if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
           nodeMap.set(it.key, el);
           frag.appendChild(el);
         }
@@ -40018,6 +40211,7 @@
         el._tdSig = it.sig;
         if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
+        if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
         nodeMap.set(it.key, el);
         if (!pendingFrag) pendingFrag = document.createDocumentFragment();
         pendingFrag.appendChild(el);
@@ -40042,6 +40236,7 @@
             fresh._tdSig = it.sig;
             if (it.msgSig !== undefined) fresh._tdMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) fresh._tdOptsHtml = it.optsHtml;
+            if (it.optsSig !== undefined) fresh._tdOptsSig = it.optsSig;
             carryRichVisualState(el, fresh);
             const wasCursor = el === cursor;
             if (el.parentNode === box) box.replaceChild(fresh, el);
@@ -40093,7 +40288,11 @@
     const prevCount = tdLastCount;
     const sliceStart = Math.max(0, Math.min(th.list.length, Number(opts.sliceStart) || 0));
     const renderedCount = th.list.length - sliceStart;
-    const scrollBottom = !!opts.scrollBottom || tdForceScroll || (prevCount > 0 && renderedCount > prevCount && !opts.preserveAnchor && (tdBodyEl ? (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 20) : true));
+    const activeInlineDrawer = (() => {
+      const f = getActiveInlineFocus();
+      return f && f.inDrawer ? f : null;
+    })();
+    const scrollBottom = !!opts.scrollBottom || tdForceScroll || (!activeInlineDrawer && prevCount > 0 && renderedCount > prevCount && !opts.preserveAnchor && (tdBodyEl ? (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 20) : true));
     tdForceScroll = false;
 
     if (!opts.skipMeta) {
@@ -40201,11 +40400,12 @@
           m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenBaseSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
           branchSig, rootQuoteSig, filesSig, avatarSig,
         ].join("\x1f");
-        const optsHtml = entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "";
+        const optsSig = entryIdx >= 0 ? replyOptsSig(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "";
+        const renderOpts = () => (entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "");
         const itemSig = [
           k, m.id || "", at ? sepTime(at) : "", msgSig,
           hasPendingOpts ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
-          copyOpenUsed ? 1 : 0, optsHtml,
+          copyOpenUsed ? 1 : 0, optsSig,
         ].join("\x1f");
         const renderActs = () => m.id
           ? `<div class="td-node-acts">
@@ -40220,7 +40420,8 @@
           msgSig,
           entryId: m.id || "",
           at,
-          optsHtml,
+          optsSig,
+          renderOpts,
           copyOpenTarget,
           copyOpenUsed,
           canPromoteInPlace: m.role === "user",
@@ -40247,6 +40448,7 @@
               : "";
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
+            const optsHtml = m.role === "collie" ? renderOpts() : "";
             const bodyHtml = m.role === "user"
               ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
               : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}</div>`;
@@ -40274,7 +40476,14 @@
         let prepAnchor = null, prepTop = 0;
         const prevTdRoot = tdListEl._tdRoot || "";
         const sameOrUpgradedRoot = prevTdRoot === th.rootId || (!!prevTdRoot && !!tdListEl._tdNodes?.has(prevTdRoot) && items.some((it) => it.key === prevTdRoot));
-        if (!scrollBottom && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
+        if (activeInlineDrawer?.entryId && tdBodyEl && sameOrUpgradedRoot) {
+          const inlineNode = tdListEl.querySelector?.(`.td-node[data-entry-id="${CSS.escape(activeInlineDrawer.entryId)}"]`);
+          if (inlineNode && typeof inlineNode.getBoundingClientRect === "function") {
+            prepAnchor = inlineNode;
+            prepTop = inlineNode.getBoundingClientRect().top;
+          }
+        }
+        if (!prepAnchor && !scrollBottom && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
           && tdBodyEl && sameOrUpgradedRoot && prevCount > 0 && renderedCount > prevCount) {
           const curFirst = tdListEl.querySelector?.(".td-node[data-td-id]");
           const firstKey = curFirst?.dataset?.tdId || "";
@@ -46514,6 +46723,67 @@
   });
   $("#keys").addEventListener("mousedown", (e) => e.preventDefault());
 
+  let _taMeasureMirror = null;
+  function applyNoCollapseTextareaHeight(el, maxH) {
+    if (!el) return;
+    if (typeof document?.createElement === "function" && typeof getComputedStyle === "function" && el.offsetWidth > 0 && typeof document.body?.appendChild === "function") {
+      if (!_taMeasureMirror || !_taMeasureMirror.isConnected) {
+        _taMeasureMirror = document.createElement("textarea");
+        _taMeasureMirror.setAttribute("aria-hidden", "true");
+        _taMeasureMirror.tabIndex = -1;
+        _taMeasureMirror.readOnly = true;
+        Object.assign(_taMeasureMirror.style, {
+          position: "fixed",
+          top: "-9999px",
+          left: "-9999px",
+          visibility: "hidden",
+          pointerEvents: "none",
+          overflow: "hidden",
+          height: "0px",
+          minHeight: "0px",
+          maxHeight: "none",
+          resize: "none",
+          contain: "layout style",
+        });
+        document.body.appendChild(_taMeasureMirror);
+      }
+      const cs = getComputedStyle(el);
+      const ms = _taMeasureMirror.style;
+      ms.boxSizing = cs.boxSizing;
+      ms.width = el.offsetWidth + "px";
+      ms.fontFamily = cs.fontFamily;
+      ms.fontSize = cs.fontSize;
+      ms.fontWeight = cs.fontWeight;
+      ms.fontStyle = cs.fontStyle;
+      ms.letterSpacing = cs.letterSpacing;
+      ms.paddingTop = cs.paddingTop;
+      ms.paddingRight = cs.paddingRight;
+      ms.paddingBottom = cs.paddingBottom;
+      ms.paddingLeft = cs.paddingLeft;
+      ms.borderTopWidth = cs.borderTopWidth;
+      ms.borderRightWidth = cs.borderRightWidth;
+      ms.borderBottomWidth = cs.borderBottomWidth;
+      ms.borderLeftWidth = cs.borderLeftWidth;
+      ms.borderStyle = cs.borderStyle;
+      ms.lineHeight = cs.lineHeight;
+      ms.textIndent = cs.textIndent;
+      ms.wordBreak = cs.wordBreak;
+      ms.overflowWrap = cs.overflowWrap;
+      ms.whiteSpace = cs.whiteSpace;
+      _taMeasureMirror.value = el.value;
+      const borderExtra = cs.boxSizing === "border-box"
+        ? (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+        : 0;
+      const minH = parseFloat(cs.minHeight) || 0;
+      const measured = Math.ceil(_taMeasureMirror.scrollHeight + borderExtra);
+      const target = Math.max(minH, Math.min(measured, maxH));
+      const next = target + "px";
+      if (el.style.height !== next) el.style.height = next;
+      return;
+    }
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, maxH) + "px";
+  }
   function grow(el) {
     if (!el) return;
     if (el.closest?.(".cbox") && typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content")) {
@@ -46524,8 +46794,7 @@
       if (el.style.height) el.style.height = "";
       return;
     }
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, innerHeight * 0.4) + "px";
+    applyNoCollapseTextareaHeight(el, innerHeight * 0.4);
   }
   // Files go to the machine where the agent runs, then their paths ride
   // along in the message (agents read images and files by path).

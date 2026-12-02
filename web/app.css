@@ -2194,7 +2194,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
    fat two-line pill or pushing the trailing 「补充一句」 button out of view.
    align-items:center keeps all capsules on a wrapped line vertically centered and
    the shared min-block-size/line-height give uniform pill heights. */
-.reply-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; }
+.reply-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; overflow: visible; }
 .thumbs + .reply-opts { margin-top: 8px; }
 .reply-opt {
   flex: 0 1 auto;
@@ -2202,13 +2202,14 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   /* The capsule may never exceed the row; overflow:hidden also makes the flex
      item's automatic minimum size 0 so the inner label span can shrink. */
   min-block-size: 32px; min-inline-size: 32px; max-inline-size: 100%; min-width: 0; height: auto;
-  padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 16px;
+  margin: 0; padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 999px;
+  -webkit-appearance: none; appearance: none;
   background: var(--bg); color: var(--fg-2); font-size: 13px; line-height: 1;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   transition: background .14s, border-color .14s, color .14s, transform .1s, opacity .14s;
 }
 .reply-opt-txt {
-  min-width: 0; max-width: 100%;
+  display: block; min-width: 0; max-width: 100%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .reply-opt:first-child {
@@ -2228,11 +2229,11 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    border-radius: 18px;
+    border-radius: 999px;
   }
 }
 @media (pointer: coarse) {
-  .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 8px 15px; border-radius: 18px; font-size: 14px; line-height: 1; }
+  .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 8px 15px; border-radius: 999px; font-size: 14px; line-height: 1; }
   /* Match the option capsules' 44px touch height so every capsule in a row has
      the same height and stays vertically centered (#t17116). */
   .reply-more-btn { min-block-size: 44px; }
@@ -11100,7 +11101,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 
 /* ─── v0.2.92: Decision Card Micro-Upgrade (inline 「补充一句」 + collapsible <details> receipt) ─── */
-.decision-wrap { margin: 2px 0 6px; display: grid; gap: 7px; min-width: 0; max-width: 100%; }
+.decision-wrap { margin: 2px 0 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; max-width: 100%; overflow: visible; }
 .decision-wrap > .reply-opts { margin: 0; }
 /* #t17337 Rule 2: an immediately-preceding --opt card receded by an unquoted
    direct reply leaves the pending bar/badge and softens in-stream while keeping
@@ -11139,7 +11140,8 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .reply-more-btn {
   display: inline-flex; align-items: center; gap: 5px;
   min-block-size: 32px; padding: 0 11px;
-  border: 1px dashed var(--line-2); border-radius: 16px;
+  border: 1px dashed var(--line-2); border-radius: 999px;
+  -webkit-appearance: none; appearance: none; margin: 0;
   background: transparent; color: var(--fg-3);
   font-size: 12.5px; line-height: 1; white-space: nowrap;
   transition: background .14s, border-color .14s, color .14s;
@@ -11154,17 +11156,30 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   width: 5px; height: 5px; border-radius: 50%; background: var(--attn); flex: none;
 }
 .reply-more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.decision-wrap.is-inline-open > .reply-opts,
+.reply-opts:has(> .reply-inline:not([hidden])) {
+  align-items: flex-start;
+}
+.viewer.chatbg:has(.reply-inline:not([hidden])),
+#td-body:has(.reply-inline:not([hidden])) {
+  overflow-anchor: none;
+}
 .reply-inline {
+  --ri-fs: 13px;
+  --ri-lh: 1.45;
+  --ri-min-h: 24px;
+  --ri-pad: 2px 0 3px;
   display: inline-flex; flex-direction: column; align-items: stretch; gap: 4px;
   flex: 0 1 auto;
-  width: min(var(--ri-w, 220px), 100%);
+  width: min(340px, 100%);
   min-width: min(220px, 100%);
   max-width: min(340px, 100%);
   min-block-size: 32px;
   padding: 3px 4px 3px 12px;
   border: 1px solid var(--line); border-radius: 16px;
   background: var(--bg-2);
-  transition: width .16s ease, border-radius .15s ease, border-color .15s ease, background .15s ease;
+  overflow-anchor: none;
+  transition: border-radius .15s ease, border-color .15s ease, background .15s ease;
 }
 .reply-inline.is-multiline,
 .reply-inline.has-files { border-radius: 14px; }
@@ -11203,22 +11218,16 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .reply-inline-attach svg { width: 13px; height: 13px; stroke-width: 1.9; }
 .reply-inline-attach:hover { background: var(--bg-3); color: var(--fg); }
 .reply-inline-attach:focus-visible { outline: 2px solid var(--fg-3); outline-offset: 1px; }
-@media (prefers-reduced-motion: no-preference) {
-  .reply-inline { animation: reply-inline-in .14s ease-out; }
-}
-@keyframes reply-inline-in {
-  from { opacity: .65; transform: scaleX(.92); transform-origin: left center; }
-  to { opacity: 1; transform: none; }
-}
 .ri-ta-wrap { flex: 1 1 auto; min-width: 0; display: block; }
 .ri-ta {
   display: block; width: 100%;
   field-sizing: content; height: auto;
-  min-block-size: 24px; max-block-size: 120px;
-  padding: 2px 0 3px; border: 0; border-radius: 0;
+  min-block-size: var(--ri-min-h, 24px); max-block-size: 120px;
+  padding: var(--ri-pad, 2px 0 3px); border: 0; border-radius: 0;
   background: transparent; resize: none; outline: none; box-shadow: none;
-  font: 13px/1.45 var(--sans); color: var(--fg);
-  overflow-wrap: break-word;
+  font: var(--ri-fs, 13px)/var(--ri-lh, 1.45) var(--sans); color: var(--fg);
+  overflow-x: hidden; overflow-y: auto;
+  overflow-wrap: break-word; word-break: normal;
 }
 .ri-ta:hover, .ri-ta:focus, .ri-ta:focus-visible { border: 0; box-shadow: none; outline: none; }
 .ri-ta::placeholder { color: var(--fg-3); }
@@ -11226,13 +11235,15 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .ri-ta-wrap { display: grid; }
   .ri-ta-wrap::after, .ri-ta-wrap > .ri-ta {
     grid-area: 1 / 1 / 2 / 2;
-    font: 13px/1.45 var(--sans);
-    padding: 2px 0 3px;
-    min-block-size: 24px; max-block-size: 120px;
+    font: var(--ri-fs, 13px)/var(--ri-lh, 1.45) var(--sans);
+    padding: var(--ri-pad, 2px 0 3px);
+    min-block-size: var(--ri-min-h, 24px); max-block-size: 120px;
+    min-width: 0;
+    overflow-wrap: break-word; word-break: normal;
   }
   .ri-ta-wrap::after {
     content: attr(data-replicated-value) " ";
-    white-space: pre-wrap; word-break: break-word; visibility: hidden;
+    white-space: pre-wrap; overflow: hidden; visibility: hidden; pointer-events: none;
   }
 }
 .ri-acts {
@@ -11271,7 +11282,10 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 @media (pointer: coarse) {
   .reply-more-btn { min-block-size: 44px; padding: 0 13px; font-size: 13.5px; }
-  .reply-inline { min-block-size: 44px; padding: 5px 6px 5px 14px; border-radius: 22px; }
+  .reply-inline {
+    --ri-fs: 16px; --ri-min-h: 32px; --ri-pad: 4px 0;
+    min-block-size: 44px; padding: 5px 6px 5px 14px; border-radius: 22px;
+  }
   .reply-inline.is-multiline { border-radius: 16px; }
   .ri-ta { font-size: 16px; min-block-size: 32px; padding: 4px 0; }
   .ri-acts { gap: 6px; }
@@ -11908,18 +11922,23 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .md-gallery .gal-tile:active { transform: scale(.99); }
 .md-gallery .gal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .md-gallery.is-1 .gal-tile { inline-size: fit-content; max-inline-size: 100%; max-block-size: 300px; }
-.md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken) { inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; }
+.md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
+.md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; }
 .md-gallery.is-2 .gal-tile { aspect-ratio: 4 / 3; }
 .md-gallery.is-3 .gal-tile { aspect-ratio: 1 / 1; }
 .md-gallery.is-4 .gal-tile { aspect-ratio: 16 / 10; }
 .md-gallery.is-many .gal-tile { aspect-ratio: 4 / 3; }
-.md-gallery:not(.is-1) .gal-tile:has(img:not([src])):not(.broken) { inline-size: 100%; block-size: auto; }
+.md-gallery:not(.is-1) .gal-tile:has(img:not([src])):not(.broken) { inline-size: 100%; block-size: auto; animation: none; }
+.md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
+.md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { animation: none; }
 .md-gallery .gal-tile img {
   display: block; inline-size: 100%; block-size: 100%;
   max-inline-size: 100%; max-block-size: none; object-fit: cover;
 }
+.md-gallery:not(.is-1) .gal-tile img { position: absolute; inset: 0; }
 .md-gallery .gal-tile img:not([src]) { display: none; }
 .md-gallery.is-1 .gal-tile img {
+  position: static;
   inline-size: auto; block-size: auto; max-inline-size: 100%; max-block-size: 300px; object-fit: contain;
 }
 .gal-cap {
@@ -11988,17 +12007,21 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   max-inline-size: 100%;
   max-block-size: var(--fg-single-max-h);
 }
-.file-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken) {
+.file-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
+.file-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) {
   inline-size: min(320px, 100%);
   block-size: auto;
   aspect-ratio: 16 / 10;
+  animation: none;
 }
 .file-gallery:not(.is-1) .gal-tile {
   aspect-ratio: 4 / 3;
+  min-block-size: 0;
 }
 .file-gallery:not(.is-1) .gal-tile:has(img:not([src])):not(.broken) {
   inline-size: 100%;
   block-size: auto;
+  animation: none;
 }
 .file-gallery .gal-tile img {
   display: block;
@@ -12014,8 +12037,13 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   opacity: 1;
   transition: opacity .14s ease-out;
 }
+.file-gallery:not(.is-1) .gal-tile img {
+  position: absolute;
+  inset: 0;
+}
 .file-gallery .gal-tile img:not([src]) { display: none; }
 .file-gallery.is-1 .gal-tile img {
+  position: static;
   inline-size: auto;
   block-size: auto;
   max-inline-size: 100%;
@@ -13335,7 +13363,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     transition: opacity 110ms ease-out, transform 110ms ease-out;
   }
   .reply-inline:not([hidden]) {
-    animation: cm-inline-open 160ms var(--ease-out-expo) both;
+    animation: cm-inline-open 120ms ease-out both;
   }
   .reply-receipt[data-just-settled="1"] > summary {
     animation: cm-receipt-in 180ms var(--ease-out-expo) both;
@@ -13376,8 +13404,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   100% { transform: scale(1); opacity: .9; }
 }
 @keyframes cm-inline-open {
-  from { opacity: 0; transform: translate3d(0, -4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cm-receipt-in {
   from { opacity: 0; transform: translate3d(0, 3px, 0) scale(.985); }
