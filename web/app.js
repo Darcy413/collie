@@ -34305,6 +34305,15 @@
           const nextBody = nextChild.querySelector?.(".compact-sep-body");
           if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
           if (curOpen) curChild.open = true;
+        } else if (k === "plan" && curChild.classList?.contains?.("wd-plan-fold") && nextChild.classList?.contains?.("wd-plan-fold")) {
+          const curOpen = !!curChild.open;
+          const curSum = curChild.querySelector?.("summary.wd-plan-fold-sum");
+          const nextSum = nextChild.querySelector?.("summary.wd-plan-fold-sum");
+          if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) curSum.innerHTML = nextSum.innerHTML;
+          const curBody = curChild.querySelector?.(".wd-plan-fold-body");
+          const nextBody = nextChild.querySelector?.(".wd-plan-fold-body");
+          if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) curBody.innerHTML = nextBody.innerHTML;
+          if (curOpen) curChild.open = true;
         } else if ((k.startsWith("rep:") || k.startsWith("int:")) && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
           curChild.classList.toggle("is-interim", nextChild.classList.contains("is-interim"));
           if (curChild.innerHTML !== nextChild.innerHTML) curChild.innerHTML = nextChild.innerHTML;
@@ -34348,6 +34357,7 @@
     if (!msgs.length) {
       stopTlLiveTicker(el);
       if (el.id === "wd-thread") {
+        syncWorkerTodoUI(null);
         const ctx = resolveWorkerContext();
         if ((ctx.liveAgent && ctx.liveAgent.is_agent) || isBootingAgentWorker(ctx)) {
           renderStartupPlaceholder(el, ctx.supW?.task || "");
@@ -34391,8 +34401,8 @@
       ? (wdCtx.liveAgent?.machine || wdCtx.livePane?.machine || wdCtx.supW?.machine || wdCtx.past?.machine || "")
       : (curPaneObj?.machine || "");
     const workerHome = (state.machines || []).find((m) => m.id === workerMach)?.home || "";
+    const wdTodos = el.id === "wd-thread" ? extractWorkerTodos(msgs) : null;
     if (el.id === "wd-thread") {
-      syncWorkerTodoUI(extractWorkerTodos(msgs));
       const firstUserMsg = msgs.find((x) => x && x.kind === "user" && !isCompactContinuationMsg(x));
       if (firstUserMsg) {
         const fp = parseUserParts(firstUserMsg.text);
@@ -34409,6 +34419,15 @@
     el._lastLiveWorking = !!liveCtx.isLiveWorking;
     const hasEarlier = earlierCursor(el) > 0;
     const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier });
+    let inlinePlan = null;
+    let inlinePlanHtml = "";
+    if (el.id === "wd-thread") {
+      const wdActivePane = wdCtx ? (wdCtx.liveAgent || (!wdCtx.past ? wdCtx.livePane : null)) : null;
+      el._lastWorkerStatus = wdCtx ? (resolveEffectiveWorkerStatus(wdCtx.supW, wdActivePane) || "") : "";
+      inlinePlan = computeWdInlinePlanState(wdTodos, groups, wdCtx, liveCtx);
+      inlinePlanHtml = renderWdInlinePlanHtml(wdTodos, inlinePlan);
+      syncWorkerTodoUI(wdTodos, { inlineShown: inlinePlan.mode !== "none" });
+    }
     const hasProgress = hasTurnRealProgress(groups);
     const awaitingFirstProgress = !hasEarlier && !hasProgress && !!(
       groups[0] && (groups[0].status === "active" || (el.id === "wd-thread" && isBootingAgentWorker(wdCtx)))
@@ -34422,7 +34441,8 @@
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
 
-    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, hasRunningStep: false, hasTimedRunningStep: false };
+    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, inlinePlanHtml, hasRunningStep: false, hasTimedRunningStep: false };
+    const planSigSuffix = inlinePlan?.sig ? `|plan:${inlinePlan.sig}` : "";
     const wantTailGroups = typeof drawOpts?.tailGroups === "number" && drawOpts.tailGroups > 0 ? drawOpts.tailGroups : 0;
     const useTailWindow = !!(wantTailGroups && !wasBackfilling && !el._sig && !el._animateEarlierPrepend && groups.length > wantTailGroups && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
     const useProgressive = useTailWindow || !!(drawOpts?.progressive && !wasChunking && !el._animateEarlierPrepend && groups.length > 60 && (!rest || rest.atBottom) && typeof el.insertAdjacentHTML === "function");
@@ -34436,7 +34456,7 @@
       const tailStart = Math.max(0, groups.length - tailCount);
       for (let gi = tailStart; gi < groups.length; gi++) {
         blocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
-        turnDataSigs[gi] = tlTurnDataSig(groups[gi]);
+        turnDataSigs[gi] = tlTurnDataSig(groups[gi]) + (groups[gi].isLastTurn ? planSigSuffix : "");
       }
       el.innerHTML = blocks.slice(tailStart).join("");
       el._hasRunningStep = renderOpts.hasRunningStep;
@@ -34593,7 +34613,7 @@
 
     const blocks = groups.map((g) => renderTurnBlock(g, msgs, el, renderOpts));
     const turnIds = groups.map((g) => g.id);
-    const turnDataSigs = groups.map((g) => tlTurnDataSig(g) + (awaitingFirstProgress && g.isLastTurn ? "|boot" : ""));
+    const turnDataSigs = groups.map((g) => tlTurnDataSig(g) + (awaitingFirstProgress && g.isLastTurn ? "|boot" : "") + (g.isLastTurn ? planSigSuffix : ""));
     const turnContentKeys = groups.map((g) => tlTurnContentKey(g));
     const sig = blocks.join("");
     const dataSigAll = turnDataSigs.join("\u001f");
@@ -34939,6 +34959,16 @@
     const m = Math.floor(rounded / 60);
     const s = rounded % 60;
     return `${m}m ${s < 10 ? "0" : ""}${s}s`;
+  }
+  function tlFormatCompactDurMs(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 50) return "";
+    const sec = n / 1000;
+    if (sec < 10) return sec.toFixed(1) + "s";
+    const rounded = Math.round(sec);
+    if (rounded < 60) return rounded + "s";
+    const m = Math.floor(rounded / 60);
+    return `${m}m`;
   }
   function tlFormatRunningMs(ms) {
     const sec = Math.max(0.1, Number(ms) / 1000);
@@ -35532,12 +35562,25 @@
       else if (!foldEnabled) isOpen = true;
       else if (turn.status === "done" && !hasAnyProse && turn.asks.length === 0 && turn.isLastTurn) isOpen = true;
 
-      const durStr = tlFormatDurMs(sumDurMs);
-      let summaryText = "";
-      if (durStr && countsText) summaryText = tx("tl.doneSummaryWithDur", "已完成 · 思考 {dur} · {counts}", { dur: durStr, counts: countsText });
-      else if (durStr) summaryText = tx("tl.doneSummaryDurOnly", "已完成 · 思考 {dur}", { dur: durStr });
-      else if (countsText) summaryText = tx("tl.doneSummaryCountsOnly", "已完成 · {counts}", { counts: countsText });
-      else summaryText = `${tx("tl.donePrefix", "已完成")} · ${steps.length === 1 ? tx("tl.doneStepOne", "执行 1 步") : tx("tl.doneStepsOnly", "执行 {n} 步", { n: steps.length })}`;
+      const durStr = tlFormatCompactDurMs(sumDurMs);
+      const segEdited = new Set();
+      for (const s of steps) {
+        if (s.kind === "tool" && !s.error && (s.category === "edit" || (s.diffStat && (s.diffStat.added > 0 || s.diffStat.removed > 0)))) {
+          const fk = String(s.fullTarget || s.target || s.id || "").trim();
+          if (fk) segEdited.add(fk);
+        }
+      }
+      const editedN = segEdited.size;
+      const summaryParts = [tx("tl.donePriorSteps", "已完成前置步骤")];
+      if (durStr) summaryParts.push(durStr);
+      if (editedN > 0) {
+        summaryParts.push(
+          editedN === 1
+            ? tx("tl.doneChangedOneFile", "变更 1 文件")
+            : tx("tl.doneChangedFiles", "变更 {n} 文件", { n: editedN }),
+        );
+      }
+      const summaryText = summaryParts.join(" · ");
 
       let railInnerHtml = "";
       let lazyAttr = "";
@@ -35681,9 +35724,6 @@
       }
     }
 
-    // Track per-turn edited file diff summary for the L1 conclusion footer.
-    const editedFiles = new Set();
-    let totalAdd = 0, totalDel = 0;
     let stepSeq = 0;
     let stepSegCount = 0;
     let askSeq = 0;
@@ -35701,15 +35741,7 @@
         const isLastStepSeg = si === lastStepSegIdx;
         const segStatus = seg.status || turn.status;
         const segActive = segStatus === "active";
-        const built = seg.steps.map((rawItem, idx) => {
-          const s = buildTlStep(rawItem, turn, stepSeq++, isLastStepSeg && idx === seg.steps.length - 1, liveCtx, renderOpts, segActive);
-          if (s.kind === "tool" && s.diffStat && (s.diffStat.added > 0 || s.diffStat.removed > 0)) {
-            if (s.target) editedFiles.add(s.target);
-            totalAdd += s.diffStat.added;
-            totalDel += s.diffStat.removed;
-          }
-          return s;
-        });
+        const built = seg.steps.map((rawItem, idx) => buildTlStep(rawItem, turn, stepSeq++, isLastStepSeg && idx === seg.steps.length - 1, liveCtx, renderOpts, segActive));
         const segKey = seg.segKey || (stepSegCount === 0 ? turn.id : `${turn.id}:seg${stepSegCount}`);
         stepSegCount++;
         const rawRef = segActive ? seg.steps[0]?.msg : seg.steps[seg.steps.length - 1]?.msg;
@@ -35757,14 +35789,8 @@
       partsHtml.push(renderStartupRailHtml(tx("worker.startingOutput", "正在启动，等待首条输出…"), { solo: false, segKey: "startup-rail" }));
     }
 
-    if (turn.status === "done" && turn.replies.length > 0 && editedFiles.size > 0 && (totalAdd > 0 || totalDel > 0)) {
-      const filesLabel = editedFiles.size === 1
-        ? tx("tl.changedOneFile", "变更 1 个文件")
-        : tx("tl.changedFiles", "变更 {n} 个文件", { n: editedFiles.size });
-      const diffParts = [];
-      if (totalAdd > 0) diffParts.push(`<span class="diff-add">+${totalAdd}</span>`);
-      if (totalDel > 0) diffParts.push(`<span class="diff-del">-${totalDel}</span>`);
-      partsHtml.push(`<div class="turn-foot-meta" data-seg-key="foot"><span>${esc(filesLabel)}</span><span aria-hidden="true">·</span><span class="diff-stat">${diffParts.join("")}</span></div>`);
+    if (turn.isLastTurn && renderOpts.inlinePlanHtml) {
+      partsHtml.push(renderOpts.inlinePlanHtml);
     }
 
     return `<div class="turn" data-turn-id="${esc(turn.id)}" data-turn-status="${esc(turn.status)}">${partsHtml.join("")}</div>`;
@@ -45052,6 +45078,7 @@
   const wdCollapseBtn = $("#wd-composer-collapse");
   const WD_TODO_RING_CIRC = 2 * Math.PI * 6.8;
   let wdTodosState = null;
+  let wdInlinePlanShown = false;
   let wdTodoListSig = "";
   let wdWorkingNoteTail = "";
   let wdWorkingNoteActive = false;
@@ -45186,8 +45213,117 @@
     }
     return null;
   }
+  function isWdLastTurnShortBody(groups) {
+    if (!Array.isArray(groups) || !groups.length) return true;
+    const last = groups[groups.length - 1];
+    const segs = last?.segments || [];
+    const texts = [];
+    for (const seg of segs) {
+      if ((seg.kind === "reply" || seg.kind === "interim") && seg.item?.msg?.text) {
+        const t = String(seg.item.msg.text).trim();
+        if (t) texts.push(t);
+      }
+    }
+    const joined = texts.join("\n");
+    if (!joined) return true;
+    if (/```|^\|.+\|/m.test(joined)) return false;
+    const lines = joined.split(/\n+/).filter((l) => l.trim()).length;
+    return joined.length <= 480 && lines <= 8;
+  }
+  function computeWdInlinePlanState(todos, groups, wdCtx, liveCtx) {
+    if (!todos || !Array.isArray(todos.items) || !todos.items.length) {
+      return { mode: "none", tone: "working", sig: "" };
+    }
+    const items = todos.items;
+    const allDone = items.every((it) => it.status === "done" || it.status === "skipped");
+    const activePane = wdCtx ? (wdCtx.liveAgent || (!wdCtx.past ? wdCtx.livePane : null)) : null;
+    const isLive = !!activePane && !wdCtx?.supW?.ended;
+    const effStatus = wdCtx ? (resolveEffectiveWorkerStatus(wdCtx.supW, activePane) || "") : "";
+    const isDoneStatus = effStatus === "done" || effStatus === "gone" || !isLive;
+    const isInProgressStatus = isLive && (
+      !!liveCtx?.isLiveWorking
+      || effStatus === "working"
+      || effStatus === "starting"
+      || effStatus === "waiting"
+      || effStatus === "retrying"
+      || effStatus === "blocked"
+      || (effStatus === "idle" && !allDone)
+      || (effStatus === "unknown" && !allDone)
+    );
+    const itemSig = items.map((it) => `${it.status}:${it.title}`).join("\n");
+    if (allDone) {
+      return { mode: "done-fold", tone: "done", sig: `done-fold|${itemSig}` };
+    }
+    if (!isDoneStatus && isInProgressStatus && isWdLastTurnShortBody(groups)) {
+      const tone = (effStatus === "waiting" || effStatus === "blocked" || effStatus === "retrying") ? "waiting" : "working";
+      return { mode: "expanded", tone, sig: `expanded|${tone}|${itemSig}` };
+    }
+    return { mode: "none", tone: "working", sig: "" };
+  }
+  function renderWdInlinePlanHtml(todos, planState) {
+    if (!todos || !todos.items?.length || !planState || planState.mode === "none") return "";
+    const items = todos.items;
+    const total = todos.total || items.length;
+    const checkSvg = `<svg class="wd-step-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>`;
+    const renderRows = (allDoneMode) => items.map((it) => {
+      const st = it.status || "pending";
+      let nodeHtml = `<span class="wd-step-hollow" aria-hidden="true"></span>`;
+      if (st === "done") {
+        nodeHtml = checkSvg;
+      } else if (st === "active" && !allDoneMode) {
+        nodeHtml = `<span class="tl-node-live" aria-hidden="true"><span class="tl-node-core"></span></span>`;
+      } else if (st === "failed") {
+        nodeHtml = `<span class="wd-step-mark" aria-hidden="true">!</span>`;
+      } else if (st === "skipped") {
+        nodeHtml = `<span class="wd-step-mark" aria-hidden="true">–</span>`;
+      }
+      const curAttr = st === "active" && !allDoneMode ? ' aria-current="step"' : "";
+      return `<li class="wd-step-item is-${esc(st)}"${curAttr}>`
+        + `<span class="wd-step-node" aria-hidden="true">${nodeHtml}</span>`
+        + `<span class="wd-step-text">${esc(it.title)}</span>`
+        + `</li>`;
+    }).join("");
+    if (planState.mode === "done-fold") {
+      const lbl = total === 1
+        ? tx("worker.inlinePlanAllDoneOne", "已完成 1 个步骤")
+        : tx("worker.inlinePlanAllDone", "已完成全部 {n} 个步骤", { n: total });
+      return `<details class="wd-plan-fold" data-seg-key="plan" data-anchor-key="plan">`
+        + `<summary class="wd-plan-fold-sum">`
+        + `<span class="wd-plan-fold-ico" aria-hidden="true">${checkSvg}</span>`
+        + `<span class="wd-plan-fold-lbl">${esc(lbl)}</span>`
+        + tlChevronSvg()
+        + `</summary>`
+        + `<div class="wd-plan-fold-body"><ol class="wd-step-rail is-all-done">${renderRows(true)}</ol></div>`
+        + `</details>`;
+    }
+    const toneCls = planState.tone === "waiting" ? " is-waiting" : "";
+    const titleLbl = tx("worker.inlinePlanTitle", "执行步骤");
+    const stepNum = `${todos.displayStep} / ${total}`;
+    return `<section class="wd-plan-inline" data-seg-key="plan" data-anchor-key="plan" aria-label="${esc(tx("worker.todoAria", "执行计划"))}">`
+      + `<div class="wd-plan-head"><span class="wd-plan-title">${esc(titleLbl)}</span><span class="wd-plan-count">${esc(stepNum)}</span></div>`
+      + `<ol class="wd-step-rail${toneCls}">${renderRows(false)}</ol>`
+      + `</section>`;
+  }
+  function wdCompactCwdLabel(rawCwd, shortCwd, mach, machines) {
+    const raw = String(rawCwd || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const shortS = String(shortCwd || "").trim().replace(/\/+$/, "");
+    const machPrefix = (Array.isArray(machines) && machines.length > 1 && mach) ? machineName(mach) : "";
+    let leaf = "";
+    if (!raw && !shortS) {
+      leaf = "";
+    } else if (shortS === "~" || raw === "~" || raw === "/") {
+      leaf = shortS || raw;
+    } else {
+      const parts = (raw || shortS).split("/").filter(Boolean);
+      leaf = parts.length ? parts[parts.length - 1] : (shortS || raw);
+    }
+    const label = machPrefix ? (leaf ? `${machPrefix} · ${leaf}` : machPrefix) : leaf;
+    const fullPath = raw || shortS;
+    const fullTitle = machPrefix ? (fullPath ? `${machPrefix} · ${fullPath}` : machPrefix) : fullPath;
+    return { label, fullTitle };
+  }
   function setWdTodoOpen(open) {
-    const want = !!(open && wdTodosState?.items?.length && !wdComposerOpen);
+    const want = !!(open && wdTodosState?.items?.length && !wdComposerOpen && !wdInlinePlanShown);
     wdDockWrapEl?.classList?.toggle?.("is-todo-open", want);
     wdTodoTriggerEl?.setAttribute?.("aria-expanded", want ? "true" : "false");
     wdTodoSheetEl?.setAttribute?.("aria-hidden", want ? "false" : "true");
@@ -45195,9 +45331,11 @@
   function renderWdPeekNote() {
     if (!wdPeekNoteEl) return;
     const hasTodos = !!(wdTodosState?.items?.length);
-    wdPeekNoteEl.hidden = hasTodos;
-    if (wdTodoTriggerEl) wdTodoTriggerEl.hidden = !hasTodos;
-    if (hasTodos) return;
+    const showBottomTodo = hasTodos && !wdInlinePlanShown;
+    if (!showBottomTodo) setWdTodoOpen(false);
+    wdPeekNoteEl.hidden = showBottomTodo;
+    if (wdTodoTriggerEl) wdTodoTriggerEl.hidden = !showBottomTodo;
+    if (showBottomTodo) return;
     const isLive = !!wdPaneId && !!find(wdPaneId);
     const liveAgent = isLive ? find(wdPaneId) : null;
     if (!isLive) {
@@ -45245,8 +45383,9 @@
       setText(wdPeekNoteEl, idleMsg);
     }
   }
-  function syncWorkerTodoUI(todos) {
+  function syncWorkerTodoUI(todos, opts = null) {
     wdTodosState = todos && todos.items?.length ? todos : null;
+    wdInlinePlanShown = !!(wdTodosState && opts?.inlineShown);
     if (!wdTodosState) {
       setWdTodoOpen(false);
       wdTodoListSig = "";
@@ -46236,18 +46375,12 @@
       if (wdTitleEl.title !== fullTip) wdTitleEl.title = fullTip;
     }
     const kl = kind ? (KIND_LABEL[kind] || kind) : "";
-    if (wdKindEl) {
-      setText(wdKindEl, kl);
-      if (wdKindEl.hidden !== !kl) wdKindEl.hidden = !kl;
-    }
+    if (wdKindEl && !wdKindEl.hidden) wdKindEl.hidden = true;
     if (wdMetaKindEl) {
       setText(wdMetaKindEl, kl);
       if (wdMetaKindEl.hidden !== !kl) wdMetaKindEl.hidden = !kl;
     }
-    if (wdRoleEl) {
-      const showRole = !!(isWorker(name) || supW);
-      if (wdRoleEl.hidden !== !showRole) wdRoleEl.hidden = !showRole;
-    }
+    if (wdRoleEl && !wdRoleEl.hidden) wdRoleEl.hidden = true;
     if (wdStatusEl) {
       const wantCls = "status " + status;
       if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
@@ -46263,9 +46396,11 @@
     const home = ms.find((m) => m.id === mach)?.home;
     const shortCwd = rawCwd ? (home && rawCwd.startsWith(home) ? "~" + rawCwd.slice(home.length) : tilde(rawCwd)) : "";
     const cwdTxt = (ms.length > 1 && mach ? machineName(mach) + (shortCwd ? " · " : "") : "") + shortCwd;
+    const cwdDisp = wdCompactCwdLabel(rawCwd, shortCwd, mach, ms);
     if (wdCwdEl) {
-      setText(wdCwdEl, cwdTxt);
-      if (wdCwdEl.title !== cwdTxt) wdCwdEl.title = cwdTxt;
+      setText(wdCwdEl, cwdDisp.label);
+      if (wdCwdEl.title !== cwdDisp.fullTitle) wdCwdEl.title = cwdDisp.fullTitle;
+      if (wdCwdEl.hidden !== !cwdDisp.label) wdCwdEl.hidden = !cwdDisp.label;
     }
     renderWdModel(liveAgent, supW);
     const popHref = isLive
@@ -46318,7 +46453,9 @@
     syncQuotaContext();
     if (!opts?.skipThreadRedraw && wdThreadEl && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function" && !isWdSlidePending()) {
       const nextLiveWorking = !!resolveThreadLiveContext(wdThreadEl).isLiveWorking;
-      if (wdThreadEl._lastLiveWorking !== undefined && wdThreadEl._lastLiveWorking !== nextLiveWorking) {
+      const workingFlipped = wdThreadEl._lastLiveWorking !== undefined && wdThreadEl._lastLiveWorking !== nextLiveWorking;
+      const statusFlippedWithTodos = !!(wdTodosState?.items?.length && wdThreadEl._lastWorkerStatus !== undefined && wdThreadEl._lastWorkerStatus !== status);
+      if (workingFlipped || statusFlippedWithTodos) {
         const seq = wdSeq;
         const sched = typeof queueMicrotask === "function" ? queueMicrotask : (fn) => Promise.resolve().then(fn);
         sched(() => { if (activeWorkerKey && wdSeq === seq && !isWdSlidePending()) wdThreadEl._redraw?.(); });
@@ -47152,6 +47289,7 @@
       wdThreadEl._tailRawSig = "";
       clearWdSkelVeil(wdThreadEl);
       wdThreadEl._awaitingLoad = false;
+      wdThreadEl._lastWorkerStatus = undefined;
       wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load");
     }
     if (wdLogEl) wdLogEl._lastText = "";

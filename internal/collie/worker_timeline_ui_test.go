@@ -42,7 +42,8 @@ for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI
   const D = sbox.globalThis.CollieI18n.D;
   for (const key of [
     "tl.verbThought", "tl.verbRead", "tl.verbSearch", "tl.verbEdit", "tl.verbExec",
-    "tl.verbSubagent", "tl.verbWeb", "tl.thinking", "tl.doneThoughtAndSteps",
+    "tl.verbSubagent", "tl.verbWeb", "tl.thinking", "tl.donePriorSteps",
+    "tl.doneChangedFiles", "tl.doneChangedOneFile", "tl.doneThoughtAndSteps",
     "tl.doneStepsOnly", "tl.doneThoughtOnly", "tl.earlierSteps", "tl.errCount",
     "tl.badgePass", "tl.badgeErr", "tl.changedFiles", "tl.changedOneFile", "tl.cotTruncated",
   ]) {
@@ -230,11 +231,11 @@ assert.ok(html1.includes('data-turn-id="turn-1" data-turn-status="done"'), "turn
 assert.ok(html1.includes('class="msg user is-md is-task-fold"'), "first task brief defaults collapsed (.is-task-fold)");
 assert.ok(html1.includes('class="tl-capsule is-done" data-capsule="turn-1"'), "historical turn-1 defaults collapsed as cardless .tl-capsule.is-done");
 assert.ok(html1.includes('aria-expanded="false"'), "collapsed turn-1 button declares aria-expanded=false");
-assert.ok(html1.includes("思考") && html1.includes("读") && html1.includes("改"), "historical turn-1 shows semantic counts summary");
+assert.ok(html1.includes("已完成前置步骤 · 8.0s · 变更 1 文件"), "historical turn-1 shows quiet single-line paper summary: " + html1);
 assert.ok(html1.includes("1 处异常"), "historical turn-1 surfaces amber error count");
 assert.ok(html1.includes('data-lazy-turn="turn-1"'), "collapsed historical turn-1 uses lazy hydration");
 assert.ok(html1.includes("已修复分页游标缓存键冲突，单测全部通过。"), "L1 conclusion prose visible");
-assert.ok(html1.includes("变更 1 个文件") && html1.includes("+2") && html1.includes("-1"), "L1 footer meta shows changed file diff stat");
+assert.ok(!html1.includes('class="turn-foot-meta"'), "standalone diff stat footer row is removed (changed file count folds into quiet summary row)");
 assert.ok(!/<summary[\s\S]*?<h[1-6]\b/i.test(html1), "no headings inside <summary>");
 assert.ok(!/<details[^>]*\sname=/.test(html1), "no exclusive accordion name= attribute");
 
@@ -344,10 +345,10 @@ wdThread._tlState = null; wdThread._sig = ""; wdThread._dataSigAll = ""; wdThrea
 T.setWorkerLive(true, "running 142/200 iterations");
 T.drawThread(msgsTurn1And2Active, wdThread);
 const htmlEn = wdThread.innerHTML;
-assert.ok(htmlEn.includes("Thought") && htmlEn.includes("read") && htmlEn.includes("edit"), "en locale renders semantic completed turn summary");
+assert.ok(htmlEn.includes("Completed prior steps · 8.0s · 1 file changed"), "en locale renders quiet completed turn summary: " + htmlEn);
 assert.ok(htmlEn.includes("1 error") && !htmlEn.includes("1 errors"), "en locale renders singular error count");
 assert.ok(htmlEn.includes('class="shimmer-phrase">Running</span>') && htmlEn.includes("go test -race -count=200 ./internal/cache"), "en locale renders concrete active running command in live headline");
-assert.ok(htmlEn.includes("1 file changed"), "en locale renders changed file footer");
+assert.ok(!htmlEn.includes('class="turn-foot-meta"'), "en locale omits standalone diff stat footer");
 
 // ─── 6. CoT Inline Bold Rendering & Local Plugin Status Prefix Dedup ───
 const cotHtml = T.tlRenderCotProse("**Checking cache**: inspect \x60**literal**\x60 and **verify** <tag>.");
