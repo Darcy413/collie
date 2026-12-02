@@ -340,3 +340,7 @@ scripts/demo.sh      Builds docs/demo/ from the real frontend + mock data
 ```
 
 </details>
+
+## License
+
+Released under the [MIT License](LICENSE).
