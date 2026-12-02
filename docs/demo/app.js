@@ -18339,6 +18339,15 @@
     return (p?.icon && INT_ICONS[p.icon]) || (p?.kind === "provider" ? INT_ICONS.gitforge : p?.kind === "bridge" ? INT_ICONS.cpu : INT_ICONS.plug);
   }
   function pluginSourceTypeLabel(t) { return tx("plg.srcType." + (t === "git_https" || t === "git_ssh" ? t : "local")); }
+  function parseSafePluginProxyUrl(rawUrl) {
+    const raw = String(rawUrl || "").trim();
+    if (!/^\/plugins\/[a-z0-9][a-z0-9_-]{0,31}\/$/.test(raw)) return "";
+    return raw;
+  }
+  function pluginOpenWebHref(p) {
+    if (!p) return "";
+    return parseSafePluginProxyUrl(p.web_proxy_url) || parseSafeExternalUrl(p.web_url)?.href || "";
+  }
   function peerOverviewState(peerList) {
     const sorted = peerList.slice().sort((a, b) => (a.status === "pending_incoming" ? -1 : 0) - (b.status === "pending_incoming" ? -1 : 0));
     let pendingCount = 0;
@@ -18506,7 +18515,7 @@
       const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version);
       const stateLbl = pluginStateLabel(p);
       const sum = pluginCleanSummary(stateLbl, p.summary || p.legacy_source || "");
-      const webHref = parseSafeExternalUrl(p.web_url)?.href || "";
+      const webHref = pluginOpenWebHref(p);
       const rightCtrl = (p.readonly || !p.capabilities?.toggle)
         ? `<span class="int-coming-pill">${esc(tx("plg.readonlyPill"))}</span>`
         : `<div class="int-switch-wrap"><button type="button" class="switch" role="switch" aria-checked="${p.enabled ? "true" : "false"}" ${st === "connecting" ? "disabled" : ""} aria-label="${esc(tx(p.kind === "service" ? "plg.cardToggleServiceAria" : "plg.cardToggleAria", "", { name: p.name }))}" data-plugin-toggle="${esc(p.id)}"></button></div>`;
@@ -19580,7 +19589,7 @@
       if (caps.restart) btns.push(`<button type="button" class="btn small" data-plg-act="restart" ${dis}>${esc(tx("plg.actRestart"))}</button>`);
     }
     if (caps.check) btns.push(`<button type="button" class="btn small" data-plg-act="check" ${dis}>${esc(tx("plg.actCheck"))}</button>`);
-    const webHref = parseSafeExternalUrl(p.web_url)?.href || "";
+    const webHref = pluginOpenWebHref(p);
     if (webHref) btns.push(`<a class="btn small plg-web-btn" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>`);
     if (p.registered_forge && (intPayload?.integrations || []).some((x) => x.kind === p.id)) btns.push(`<button type="button" class="btn small" data-plg-open-forge>${esc(tx("plg.openForgeConfig"))}</button>`);
 

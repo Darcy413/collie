@@ -23,6 +23,12 @@ func (s *Server) localPluginRoutes(mux *http.ServeMux) {
 	api("GET /api/super/plugins/{id}/logs", s.superPluginLogs)
 	api("POST /api/super/plugins/{id}/update", s.superPluginUpdate)
 	api("DELETE /api/super/plugins/{id}", s.superPluginDelete)
+
+	// Authenticated Hub reverse proxy for local loopback plugin web UIs.
+	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		mux.Handle(m+" /plugins/{id}", s.pluginAuth(http.HandlerFunc(s.pluginProxyRedirect)))
+		mux.Handle(m+" /plugins/{id}/", s.pluginAuth(http.HandlerFunc(s.pluginProxy)))
+	}
 }
 
 func (s *Server) writeLocalPluginError(w http.ResponseWriter, err error) {
