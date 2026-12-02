@@ -6038,9 +6038,15 @@
   initCollieHeadPop();
 
   // A worker's comings and goings: its spawn line shows where it stands, and
-  // a dialog waiting on the human shows as a card below. Reports and errors stay.
+  // a dialog waiting on the human shows as a card below. Worker process errors
+  // route to Collie (Router) and live in the worker drawer / inbox instead of
+  // injecting raw error cards into chat:main; only Collie/system errors stay.
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
-  const workerChatter = (e) => e.ref && e.ref !== ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
+  const WORKER_ERR_CHATTER = /\s(?:出错了(?:（已自动重试\s*\d+\s*次）)?[：:]|的\s+\S+\s+没有跑起来（或已退出），任务没发出去)/;
+  const workerChatter = (e) => e.ref && e.ref !== ROUTER && (
+    ((e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text)) ||
+    (e.tone === "error" && WORKER_ERR_CHATTER.test(e.text))
+  );
   const isHiddenSuperEntry = (e) => {
     if (!e) return true;
     if (e.role === "user" && e.in_place && e.re?.entry) return true;
