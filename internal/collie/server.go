@@ -224,6 +224,7 @@ var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", s.static())
+	mux.HandleFunc("GET /custom.css", s.customCSS)
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		mux.Handle(m+" /api/", s.auth(http.NotFoundHandler()))
 	}
