@@ -12496,6 +12496,7 @@
     if (freshFoot && freshFoot.nextElementSibling) return null;
 
     if (typeof onBeforeMutate === "function") onBeforeMutate();
+    if (typeof el._finishEnter === "function") el._finishEnter();
 
     if (el.className !== fresh.className) el.className = fresh.className;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
@@ -12771,23 +12772,68 @@
     el._collieKey = item.key;
     return { layoutChanged: false };
   }
+  const CM_SHORT_MAX_CHARS = 120;
+  const CM_LIST_MAX_STAGGER = 8;
+  const CM_UNIT_DUR_MS = 220;
+  const CM_MAX_DELAY_MS = 780;
+  const CM_OPT_MAX_DELAY_MS = 240;
+
+  function isExpandableRevealList(el) {
+    if (!el || (el.tagName !== "UL" && el.tagName !== "OL")) return false;
+    if (el.classList?.contains("md-steps") || el.classList?.contains("md-metrics")) return false;
+    let liCount = 0;
+    for (const ch of (el.children || [])) {
+      if (ch.tagName === "LI") liCount++;
+    }
+    return liCount > 0;
+  }
+  function isInteractiveRevealBlock(el) {
+    return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt"));
+  }
+  function isFooterRevealBlock(el) {
+    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts"));
+  }
+  function isChromeRevealBlock(el) {
+    return !!(el?.classList?.contains("pin-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
+  }
+  function stripSuperEnterStyles(rowEl) {
+    rowEl.removeAttribute?.("data-enter");
+    const msgEl = rowEl.querySelector?.(".msg.assistant");
+    if (msgEl?.children) {
+      for (const ch of msgEl.children) {
+        ch.style?.removeProperty?.("--sibling-index");
+        ch.style?.removeProperty?.("--cm-delay");
+        if (ch.hasAttribute?.("data-cm-list")) {
+          ch.removeAttribute("data-cm-list");
+          for (const li of (ch.children || [])) {
+            li.style?.removeProperty?.("--cm-delay");
+          }
+        }
+      }
+    }
+  }
   function clearSuperEnterMarks(box) {
     if (!box || typeof box.querySelectorAll !== "function") return;
     for (const el of box.querySelectorAll("[data-enter]")) {
+      if (typeof el._finishEnter === "function") {
+        el._finishEnter();
+        continue;
+      }
       if (el._enterTimer) { clearTimeout(el._enterTimer); el._enterTimer = 0; }
       if (el._enterOnEnd && typeof el.removeEventListener === "function") {
         el.removeEventListener("animationend", el._enterOnEnd);
         el._enterOnEnd = null;
       }
-      el.removeAttribute?.("data-enter");
-      const msgEl = el.querySelector?.(".msg.assistant");
-      if (msgEl?.children) {
-        for (const ch of msgEl.children) ch.style?.removeProperty?.("--sibling-index");
+      if (el._enterOnTap && typeof el.removeEventListener === "function") {
+        el.removeEventListener("click", el._enterOnTap, true);
+        el._enterOnTap = null;
       }
+      stripSuperEnterStyles(el);
     }
   }
   function armSuperRowEnter(rowEl, role) {
-    if (!rowEl || !rowEl.dataset) return false;
+    if (!rowEl || !rowEl.dataset || prefersReducedMotion()) return false;
+    if (typeof rowEl._finishEnter === "function") rowEl._finishEnter();
     let mode = "";
     let fallbackMs = 260;
     let lastTarget = null;
@@ -12798,26 +12844,95 @@
     } else if (role === "collie") {
       const msgEl = rowEl.querySelector?.(".msg.assistant");
       const contentChildren = [];
+      const seqUnits = [];
+      const expandedLists = [];
+      const optBlocks = [];
+      const footBlocks = [];
+      let bodyTextLen = 0;
+      let hasMultiLi = false;
       if (msgEl?.children) {
         for (const ch of msgEl.children) {
           if (ch.classList?.contains("msg-acts")) continue;
           contentChildren.push(ch);
+          if (isInteractiveRevealBlock(ch)) {
+            optBlocks.push(ch);
+            continue;
+          }
+          if (isFooterRevealBlock(ch)) {
+            footBlocks.push(ch);
+            continue;
+          }
+          if (!isChromeRevealBlock(ch)) {
+            bodyTextLen += String(ch.textContent || "").trim().length;
+          }
+          if (isExpandableRevealList(ch)) {
+            const lis = [...(ch.children || [])].filter((n) => n.tagName === "LI");
+            if (lis.length >= 2) hasMultiLi = true;
+            if (lis.length > 0) {
+              expandedLists.push(ch);
+              const capped = lis.slice(0, CM_LIST_MAX_STAGGER);
+              const overflow = lis.slice(CM_LIST_MAX_STAGGER);
+              for (let j = 0; j < capped.length; j++) {
+                seqUnits.push({
+                  el: capped[j],
+                  isTopLevel: false,
+                  overflowLis: j === capped.length - 1 ? overflow : null,
+                });
+              }
+              continue;
+            }
+          }
+          seqUnits.push({ el: ch, isTopLevel: true, overflowLis: null });
         }
       }
-      const isShort = contentChildren.length <= 1;
+      const isShort = contentChildren.length <= 1 && !hasMultiLi && bodyTextLen <= CM_SHORT_MAX_CHARS;
       mode = isShort ? "collie-short" : "collie";
-      fallbackMs = isShort ? 280 : 450;
-      if (!isShort && !supportsSiblingIndex() && msgEl?.children) {
-        let idx = 0;
-        for (const ch of msgEl.children) {
-          if (ch.classList?.contains("msg-acts")) continue;
-          ch.style?.setProperty?.("--sibling-index", String(Math.min(idx, 4)));
-          idx++;
+      if (isShort) {
+        fallbackMs = 260;
+        lastTarget = contentChildren[0] || msgEl || rowEl;
+      } else {
+        const slotCount = Math.max(1, seqUnits.length);
+        const stepMs = slotCount <= 4 ? 65
+          : slotCount <= 7 ? 58
+          : slotCount <= 11 ? 52
+          : 45;
+        let maxDelayMs = 0;
+        const needSiblingIdx = !supportsSiblingIndex();
+        let topIdx = 0;
+        for (let i = 0; i < seqUnits.length; i++) {
+          const u = seqUnits[i];
+          const delayMs = Math.min(i * stepMs, CM_MAX_DELAY_MS);
+          u.el.style?.setProperty?.("--cm-delay", `${delayMs}ms`);
+          if (needSiblingIdx && u.isTopLevel) {
+            u.el.style?.setProperty?.("--sibling-index", String(Math.min(topIdx, 15)));
+          }
+          if (u.isTopLevel) topIdx++;
+          if (u.overflowLis && u.overflowLis.length) {
+            for (const ov of u.overflowLis) ov.style?.setProperty?.("--cm-delay", `${delayMs}ms`);
+          }
+          if (delayMs >= maxDelayMs) {
+            maxDelayMs = delayMs;
+            lastTarget = u.el;
+          }
         }
+        for (const listEl of expandedLists) {
+          listEl.setAttribute?.("data-cm-list", "1");
+        }
+        for (const optEl of optBlocks) {
+          const optDelay = Math.min(seqUnits.length * stepMs, CM_OPT_MAX_DELAY_MS);
+          optEl.style?.setProperty?.("--cm-delay", `${optDelay}ms`);
+          if (!lastTarget || optDelay > maxDelayMs) {
+            maxDelayMs = Math.max(maxDelayMs, optDelay);
+            lastTarget = optEl;
+          }
+        }
+        for (const footEl of footBlocks) {
+          const fDelay = Math.min(maxDelayMs, CM_OPT_MAX_DELAY_MS);
+          footEl.style?.setProperty?.("--cm-delay", `${fDelay}ms`);
+        }
+        if (!lastTarget) lastTarget = contentChildren[contentChildren.length - 1] || msgEl || rowEl;
+        fallbackMs = Math.min(1150, maxDelayMs + CM_UNIT_DUR_MS + 110);
       }
-      lastTarget = isShort
-        ? (contentChildren[0] || msgEl || rowEl)
-        : (contentChildren[Math.min(contentChildren.length - 1, 4)] || msgEl || rowEl);
     } else {
       return false;
     }
@@ -12831,14 +12946,14 @@
         rowEl.removeEventListener("animationend", rowEl._enterOnEnd);
         rowEl._enterOnEnd = null;
       }
-      rowEl.removeAttribute?.("data-enter");
-      if (role === "collie") {
-        const msgEl = rowEl.querySelector?.(".msg.assistant");
-        if (msgEl?.children) {
-          for (const ch of msgEl.children) ch.style?.removeProperty?.("--sibling-index");
-        }
+      if (rowEl._enterOnTap && typeof rowEl.removeEventListener === "function") {
+        rowEl.removeEventListener("click", rowEl._enterOnTap, true);
+        rowEl._enterOnTap = null;
       }
+      rowEl._finishEnter = null;
+      stripSuperEnterStyles(rowEl);
     };
+    rowEl._finishEnter = cleanup;
     if (typeof rowEl.addEventListener === "function") {
       const onEnd = (ev) => {
         if (!ev?.animationName || !String(ev.animationName).startsWith("cm-")) return;
@@ -12856,6 +12971,13 @@
       };
       rowEl._enterOnEnd = onEnd;
       rowEl.addEventListener("animationend", onEnd);
+      if (role === "collie") {
+        // Tap/click anywhere on the revealing message body to fast-forward & settle immediately
+        // without blocking interactive clicks (--opt, links, buttons).
+        const onTap = () => { cleanup(); };
+        rowEl._enterOnTap = onTap;
+        rowEl.addEventListener("click", onTap, true);
+      }
     }
     if (rowEl._enterTimer) clearTimeout(rowEl._enterTimer);
     rowEl._enterTimer = setTimeout(cleanup, fallbackMs);
@@ -13112,9 +13234,13 @@
       cursor = next;
       removed++;
     }
-    if (opts.allowEnterAnim && tailCandidates.length > 0 && tailCandidates.length <= 2) {
+    let tailCollieEl = null;
+    if (tailCandidates.length > 0 && tailCandidates.length <= 2) {
       for (const cand of tailCandidates) {
-        if (!cand.alreadyAnimated && armSuperRowEnter(cand.el, cand.it.role)) {
+        if (!cand.alreadyAnimated && cand.it.role === "collie" && !tailCollieEl) {
+          tailCollieEl = cand.el;
+        }
+        if (opts.allowEnterAnim && !cand.alreadyAnimated && armSuperRowEnter(cand.el, cand.it.role)) {
           animated++;
         }
       }
@@ -13133,7 +13259,7 @@
     stats.lastAnimated = animated;
     stats.lastEarlierAnimated = earlierAnimated;
     stats.lastMs = performance.now() - t0;
-    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged };
+    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl };
   }
 
   // Anti-flicker state for the in-stream "Collie 在想…" row (#super-working):
@@ -13168,10 +13294,24 @@
     }
     return "";
   }
+  const ROUTER_ACT_COPY = {
+    memory: { key: "collie.banner.act.memory", zh: "{name} 在翻记忆…" },
+    progress: { key: "collie.banner.act.progress", zh: "{name} 在查进展…" },
+    reading: { key: "collie.banner.act.reading", zh: "{name} 在看资料…" },
+    dispatch: { key: "collie.banner.act.dispatch", zh: "{name} 在派活…" },
+    replying: { key: "collie.banner.act.replying", zh: "{name} 在写回复…" },
+  };
+  function resolveSuperWorkingText(r) {
+    const act = r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity
+      ? ROUTER_ACT_COPY[r.activity]
+      : null;
+    if (act) return tx(act.key, act.zh, { name: identityDisplayName() });
+    return tx("collie.banner.workingName", "{name} 在想…", { name: identityDisplayName() });
+  }
   function resolveSuperBusy(r, allEntries, opts = {}) {
     if (hydratedFromCache && !liveSuperSynced) return null;
     const rawBusy = r.replied ? null : {
-      working: tx("collie.banner.workingName", "{name} 在想…", { name: identityDisplayName() }),
+      working: resolveSuperWorkingText(r),
       starting: tx("collie.banner.starting", "Collie 正在醒来…"),
       blocked: tx("collie.banner.blocked", "Collie 在等你在电脑上确认"),
       dreaming: tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来"),
@@ -13225,6 +13365,14 @@
     collieResizeWasBottom = !!on;
   };
   let collieForceBottomUntil = 0;
+  let collieRevealScrollSeq = 0;
+  let collieRevealScrollActive = false;
+  function cancelCollieRevealScroll() {
+    if (!collieRevealScrollActive) return;
+    collieRevealScrollActive = false;
+    collieRevealScrollSeq++;
+    programmaticScrollUntil = 0;
+  }
   const isDesktopThreadSideBySide = () => !!(activeThreadRoot && isDesktopDrawerViewport() && $("#app")?.classList?.contains("has-thread"));
   function snapCollieStickBottom(sc = viewScroller("collie")) {
     if (view !== "collie" || !sc || collieInitialAnchor || activeCollieRestore || olderBusy || activeJump) return;
@@ -14538,7 +14686,29 @@
     st.hidden = !!busy;
     if (busy) {
       if (wk.className !== busyInfo.cls) wk.className = busyInfo.cls;
-      if (busy !== prevBusy) wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-t">${esc(busy)}</span>`;
+      if (wk.getAttribute?.("role") !== "status") {
+        wk.setAttribute?.("role", "status");
+        wk.setAttribute?.("aria-live", "polite");
+        wk.setAttribute?.("aria-atomic", "true");
+      }
+      if (busy !== prevBusy) {
+        const curTextEl = wasWorking ? wk.querySelector?.(".wk-t") : null;
+        if (curTextEl) {
+          curTextEl.textContent = busy;
+          if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
+            curTextEl.classList?.remove("is-swap");
+            if (wk._swapRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(wk._swapRAF);
+            if (typeof requestAnimationFrame === "function") {
+              wk._swapRAF = requestAnimationFrame(() => {
+                wk._swapRAF = 0;
+                curTextEl.classList?.add("is-swap");
+              });
+            }
+          }
+        } else {
+          wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-t">${esc(busy)}</span>`;
+        }
+      }
       if (!wasWorking && view === "collie" && !document.hidden && !prefersReducedMotion()) {
         if (wk.dataset) wk.dataset.entering = "1";
         if (wk._enterTimer) clearTimeout(wk._enterTimer);
@@ -14549,6 +14719,7 @@
       }
     } else {
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
+      if (wk._swapRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(wk._swapRAF); wk._swapRAF = 0; }
       if (wk.dataset) delete wk.dataset.entering;
     }
     wk.hidden = !busy;
@@ -14661,6 +14832,7 @@
     }
 
     const progSeqBefore = programmaticScrollSeq;
+    let newTailCollieEl = null;
     try {
     if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
       renderPendingBar({ skipJump: true });
@@ -15134,6 +15306,7 @@
         const res = patchSuperThread(box, items, { onBeforeLayoutMutate: ensureLiveAnchor, allowEnterAnim, earlierPrepend });
         domMutated = res.mutated;
         domLayoutChanged = res.layoutChanged;
+        if (res.tailCollieEl) newTailCollieEl = res.tailCollieEl;
         if (domMutated) superDomGen++;
       } else {
         const html = items.map((it) => it.render()).join("");
@@ -15316,9 +15489,66 @@
         return;
       }
       if (forceBottom) {
+        cancelCollieRevealScroll();
         pendingUnreadAnchorOnVisible = false;
         clearScrollReadTimer();
       }
+      // Smart tall-reply scroll: when a live Collie reply lands while at the bottom and
+      // overflows the viewport, smoothly bring the top of the new reply into view so the
+      // opening conclusion stays visible instead of pushing it off-screen via scrollHeight.
+      if (!forceBottom && !document.hidden && newTailCollieEl && scroller.clientHeight > 0
+        && typeof newTailCollieEl.getBoundingClientRect === "function"
+        && typeof scroller.getBoundingClientRect === "function") {
+        const ch = scroller.clientHeight;
+        const sh = scroller.scrollHeight;
+        const curTop = scroller.scrollTop;
+        const sr = scroller.getBoundingClientRect();
+        const er = newTailCollieEl.getBoundingClientRect();
+        const topPad = 20;
+        const maxTop = Math.max(0, sh - ch);
+        const msgTop = curTop + (er.top - sr.top);
+        const wantTop = Math.max(0, Math.min(maxTop, Math.round(msgTop - topPad)));
+        const spanToBottom = sh - msgTop;
+        const overflowsViewport = er.height > 0 && msgTop >= curTop - 4 && (
+          er.height > ch - topPad - 16 ||
+          (maxTop - wantTop > 24 && spanToBottom > ch - topPad + 16)
+        );
+        if (overflowsViewport && maxTop > wantTop + 16) {
+          cancelCollieRevealScroll();
+          cancelInitialAnchor();
+          setCollieBottomStick(false);
+          collieForceBottomUntil = 0;
+          activeCollieRestore = null;
+          if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
+          const seq = ++collieRevealScrollSeq;
+          collieRevealScrollActive = true;
+          const finishSmartScroll = () => {
+            if (seq !== collieRevealScrollSeq) return;
+            collieRevealScrollActive = false;
+            if (view === "collie") {
+              captureViewScroll("collie", null, navCur);
+              updateSuperJump();
+            }
+          };
+          if (prefersReducedMotion()) {
+            markProgrammaticScroll(180);
+            if (typeof scroller.scrollTo === "function") scroller.scrollTo({ top: wantTop, behavior: "auto" });
+            else scroller.scrollTop = wantTop;
+            collieProgScrollExpect = { top: wantTop, atBottom: false };
+            finishSmartScroll();
+          } else {
+            markProgrammaticScroll(380);
+            collieProgScrollExpect = { top: wantTop, atBottom: false };
+            smartScrollCollie(scroller, wantTop, {
+              isCanceled: () => seq !== collieRevealScrollSeq || view !== "collie",
+              markMs: 360,
+            }).then(finishSmartScroll);
+          }
+          updateSuperJump();
+          return;
+        }
+      }
+      cancelCollieRevealScroll();
       setCollieBottomStick(true);
       activeCollieRestore = null;
       // Finish all composer/jump DOM updates before the single scroll-to-bottom commit.
@@ -15671,6 +15901,7 @@
       }, { passive: true });
     }
     sc?.addEventListener("wheel", (e) => {
+      cancelCollieRevealScroll();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       collieProgScrollExpect = null;
       if (hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
@@ -15683,6 +15914,7 @@
       }
     }, { passive: true });
     sc?.addEventListener("touchstart", () => {
+      cancelCollieRevealScroll();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       collieProgScrollExpect = null;
       cancelCollieLayoutLock();
@@ -15693,6 +15925,7 @@
       }
     }, { passive: true });
     sc?.addEventListener("touchmove", () => {
+      cancelCollieRevealScroll();
       collieProgScrollExpect = null;
       if (hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
       cancelCollieLayoutLock();
@@ -15704,6 +15937,7 @@
       }
     }, { passive: true });
     sc?.addEventListener("pointerdown", () => {
+      cancelCollieRevealScroll();
       collieProgScrollExpect = null;
       cancelCollieLayoutLock();
       cancelInitialAnchor();
@@ -15711,10 +15945,11 @@
       if (activeJump) abortJumpOnUserScroll();
     }, { passive: true });
     const onScrollKey = (e) => {
-      if (!collieInitialAnchor && !activeCollieRestore && !activeJump && !(hydratedFromCache && !liveSuperSynced)) return;
+      if (!collieRevealScrollActive && !collieInitialAnchor && !activeCollieRestore && !activeJump && !(hydratedFromCache && !liveSuperSynced)) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+      cancelCollieRevealScroll();
       collieProgScrollExpect = null;
       if (hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
       cancelCollieLayoutLock();
@@ -15815,6 +16050,7 @@
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
       const seq = ++jumpSeq;
+      cancelCollieRevealScroll();
       cancelActiveJump();
       clearScrollReadTimer();
       pendingUnreadAnchorOnVisible = false;

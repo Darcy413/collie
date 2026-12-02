@@ -8346,6 +8346,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     background-clip: text;
     animation: cm-wk-shimmer 2100ms linear infinite;
   }
+  .working-row.say.working .wk-t.is-swap {
+    animation: cm-wk-shimmer 2100ms linear infinite, cm-wk-swap 180ms var(--ease-out-expo) both;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .working-row.say.working .wk-t { opacity: .72; }
@@ -8355,6 +8358,10 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @keyframes cm-wk-in {
   from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes cm-wk-swap {
+  from { opacity: .45; transform: translate3d(0, 2px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes cm-wk-shimmer {
@@ -14759,7 +14766,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) mark.md-mark { background-color: Mark; color: MarkText; }
 }
 
-/* ─── Main Chat Micro-Motion (Scheme B Staggered Mist + User Lift + Decision Convergence) ─── */
+/* ─── Main Chat Micro-Motion (Fluid Reveal v2: Pure GPU Compositor Stagger + User Lift + Decision Convergence) ─── */
 @media (prefers-reduced-motion: no-preference) {
   /* 1) Outgoing user bubble: 180ms soft lift from composer (final layout height, zero scrollbar jitter) */
   #v-collie .mine[data-enter="user"] > :is(.src-badge, .re, .mine-media, .mine-videos, .att, .msg.user) {
@@ -14767,29 +14774,34 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     animation: cm-user-in 180ms var(--ease-send) both;
   }
 
-  /* 2) Collie reply emerge (Scheme B: paragraph-level staggered 2.5px mist + 5px lift, capped at 5 blocks) */
+  /* 2) Collie reply Fluid Reveal v2 (final DOM once, pure opacity + translate3d, zero filter:blur) */
   #v-collie .say[data-enter]:not(.cont) .avatar {
     animation: cm-crisp-in 180ms var(--ease-out-expo) both;
   }
+  /* Short reply (<=1 block & <=120 chars): 180ms crisp single beat */
   #v-collie .say[data-enter="collie-short"] .msg.assistant > :not(.msg-acts) {
-    animation: cm-mist-in 220ms var(--ease-out-expo) both;
+    animation: cm-crisp-in 180ms var(--ease-out-expo) both;
   }
-  #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts) {
-    --cm-step: 34ms;
-    animation: cm-mist-in 240ms var(--ease-out-expo) both;
-    animation-delay: calc(var(--sibling-index, 0) * var(--cm-step));
+  /* Multi-block / list reply: sequential reveal across paragraphs + first 8 ul/ol > li items,
+     elastic 45-65ms step via --cm-delay, hard-capped inside 1000ms total window */
+  #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts):not([data-cm-list="1"]),
+  #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li {
+    --cm-step: 52ms;
+    animation: cm-fluid-in 220ms var(--ease-out-expo) both;
+    animation-delay: var(--cm-delay, calc(var(--sibling-index, 0) * var(--cm-step)));
   }
   /* Gate sibling-index() in @supports with a literal time unit (never var() in @supports) */
   @supports (animation-delay: calc(sibling-index() * 0.1s)) {
-    #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts) {
-      animation-delay: calc((sibling-index() - 1) * var(--cm-step));
+    #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts):not([data-cm-list="1"]) {
+      animation-delay: var(--cm-delay, calc((sibling-index() - 1) * var(--cm-step)));
     }
   }
-  /* Hard cap stagger at block 5 so long replies always settle cleanly without trailing lag */
-  #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts):nth-child(n + 6) {
-    animation-delay: calc(4 * var(--cm-step));
+  /* Hard cap fallback when JS --cm-delay is absent so long replies and 9th+ list items never trail */
+  #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts):not([data-cm-list="1"]):nth-child(n + 16),
+  #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li:nth-child(n + 9) {
+    animation-delay: var(--cm-delay, 780ms);
   }
-  /* Heavy/sharp/interactive blocks skip filter: blur() to guard 60 FPS and crisp edges */
+  /* Rich media (tables/code/KPI/steps/Callout/Mermaid/SVG/HTML cards) & interactive blocks: crisp 4px lift */
   #v-collie .say[data-enter^="collie"] .msg.assistant > :is(
     pre, table, figure, img, svg,
     .code-block, .md-code, .md-table, .md-table-card, .md-math-block,
@@ -14800,8 +14812,10 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   ) {
     animation-name: cm-crisp-in;
   }
+  /* --opt / --check interactive zones stay locked in final layout, always clickable, delay hard-capped <=240ms */
   #v-collie .say[data-enter="collie"] .msg.assistant > :is(.decision-wrap, .reply-opts) {
-    animation-duration: 220ms;
+    animation-duration: 180ms;
+    animation-delay: min(var(--cm-delay, 180ms), 240ms);
   }
 
   /* 3) Quick-decision convergence (--opt press -> unselected fade-shrink -> receipt emerge + checkmark draw) */
@@ -14831,11 +14845,9 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #v-collie .mine[data-enter="user"] > :is(.re, .mine-media, .mine-videos, .att, .msg.user) {
-    animation: cm-fade-in 90ms ease-out both;
-  }
+  #v-collie .mine[data-enter="user"] > :is(.re, .mine-media, .mine-videos, .att, .msg.user),
   #v-collie .say[data-enter] .msg.assistant {
-    animation: cm-fade-in 100ms ease-out both;
+    animation: none;
   }
 }
 @keyframes cm-fade-in {
@@ -14846,9 +14858,9 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   from { opacity: 0; transform: translate3d(0, 10px, 0) scale(.975); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
-@keyframes cm-mist-in {
-  from { opacity: 0; filter: blur(2.5px); transform: translate3d(0, 5px, 0); }
-  to { opacity: 1; filter: blur(0); transform: translate3d(0, 0, 0); }
+@keyframes cm-fluid-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes cm-crisp-in {
   from { opacity: 0; transform: translate3d(0, 4px, 0); }
