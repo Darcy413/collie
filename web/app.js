@@ -643,6 +643,7 @@
   let liveSuperGen = 0;
   let loginSeq = 0;
   let userScrolledSinceCacheHydrate = false;
+  let collieUserGestureSinceHydrate = false;
   let cachedUnreadFirstId = "";
   let offlineBootPending = false;
   let lastHiddenAt = 0;
@@ -672,6 +673,7 @@
     hydratedFromCache = false;
     cachePreAuth = false;
     userScrolledSinceCacheHydrate = false;
+    collieUserGestureSinceHydrate = false;
     cachedUnreadFirstId = "";
     sup = { router: { status: "asleep" }, entries: [], workers: [], pending: [], pinned: [], queued: 0 };
     localState = { ok: false, agents: [], shells: [] };
@@ -2275,14 +2277,22 @@
       scheduleLiveUpdates(pending);
     }
   }
-  function noteCollieUserScroll(sc) {
-    if (view !== "collie" || !sc || performance.now() < programmaticScrollUntil) return;
-    if (hydratedFromCache && !liveSuperSynced) userScrolledSinceCacheHydrate = true;
+  function noteCollieUserScroll(sc, opts = null) {
+    if (view !== "collie" || !sc) return false;
+    if (!opts?.checkedProg && consumeCollieProgrammaticScroll(sc)) return false;
+    const nearB = isCollieNearBottom(sc);
+    if (hydratedFromCache && !liveSuperSynced) {
+      if (!nearB || collieUserGestureSinceHydrate) {
+        userScrolledSinceCacheHydrate = true;
+      } else {
+        return false;
+      }
+    }
     activeCollieRestore = null;
     cancelInitialAnchor();
-    if (isCollieNearBottom(sc)) {
+    if (nearB) {
       if (collieScrolling) endCollieUserScroll(false);
-      return;
+      return true;
     }
     collieScrolling = true;
     if (collieScrollEndTimer) clearTimeout(collieScrollEndTimer);
@@ -2290,6 +2300,7 @@
       collieScrollEndTimer = 0;
       endCollieUserScroll(false);
     }, 150);
+    return true;
   }
   function flushLiveUpdates() {
     liveUpdateRAF = 0;
@@ -2446,11 +2457,13 @@
       renderRouterPendingBars();
       if (view === "collie") {
         const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
-        const hasFreshUnreads = unreadNow.count > 0
-          && !userScrolledSinceCacheHydrate
-          && wasAtBottom
-          && (!cachedUnreadFirstId || unreadNow.firstUnreadId !== cachedUnreadFirstId);
-        if (hasFreshUnreads) {
+        const shouldReanchorUnread = !userScrolledSinceCacheHydrate && (
+          (unreadNow.count > 0 && (wasAtBottom || unreadNow.firstUnreadId !== cachedUnreadFirstId))
+          || (unreadNow.count === 0 && !!cachedUnreadFirstId && !wasAtBottom)
+        );
+        if (shouldReanchorUnread) {
+          cancelInitialAnchor();
+          activeCollieRestore = null;
           unreadAnchorApplied = false;
           sessionUnreadMarkerId = "";
           renderSuper({ unreadAnchor: true, noEnterAnim: true });
@@ -2458,12 +2471,13 @@
           renderSuper({ noEnterAnim: true });
         }
         const sc = viewScroller("collie");
-        if (!hasFreshUnreads && sc && isCollieNearBottom(sc)) {
+        if (!shouldReanchorUnread && sc && isCollieNearBottom(sc)) {
           maybeScheduleReadAtBottom();
         }
       }
       cachedUnreadFirstId = "";
       userScrolledSinceCacheHydrate = false;
+      collieUserGestureSinceHydrate = false;
     } else {
       scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (view === "collie" ? LIVE_SUPER : 0));
     }
@@ -4512,6 +4526,8 @@
   const scrollByRoute = new Map();
   const threadByIdx = new Map();
   let programmaticScrollUntil = 0;
+  let programmaticScrollSeq = 0;
+  let collieProgScrollExpect = null; // { top, atBottom } for delayed browser scroll events after scroller.scrollTop writes
   let collieRestoreRAF = 0;
   let activeCollieRestore = null;
   let collieLayoutLock = null;
@@ -4519,7 +4535,36 @@
   let scrollTrackRAF = 0;
 
   const markProgrammaticScroll = (ms = 90) => {
+    programmaticScrollSeq++;
     programmaticScrollUntil = Math.max(programmaticScrollUntil, performance.now() + ms);
+  };
+  const noteCollieProgScrollPos = (sc, atBottom = false) => {
+    if (!sc) return;
+    collieProgScrollExpect = {
+      top: typeof sc.scrollTop === "number" ? sc.scrollTop : 0,
+      atBottom: !!atBottom,
+    };
+  };
+  const isMatchingCollieProgScroll = (sc) => {
+    if (!sc || !collieProgScrollExpect) return false;
+    const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
+    return Math.abs(curTop - collieProgScrollExpect.top) <= 4
+      || (collieProgScrollExpect.atBottom && isCollieNearBottom(sc));
+  };
+  const consumeCollieProgrammaticScroll = (sc) => {
+    if (!sc) return false;
+    if (performance.now() < programmaticScrollUntil) {
+      if (collieProgScrollExpect && isMatchingCollieProgScroll(sc)) {
+        collieProgScrollExpect = null;
+      }
+      return true;
+    }
+    if (collieProgScrollExpect && isMatchingCollieProgScroll(sc)) {
+      collieProgScrollExpect = null;
+      return true;
+    }
+    collieProgScrollExpect = null;
+    return false;
   };
   function routeKeyFor(v, id) {
     if (v === "collie") return "collie";
@@ -4677,6 +4722,7 @@
         if (Math.abs(delta) > 0.5) {
           markProgrammaticScroll(120);
           sc.scrollTop += delta;
+          noteCollieProgScrollPos(sc, false);
         }
         return true;
       }
@@ -4694,6 +4740,7 @@
         if (Math.abs(delta) > 0.5) {
           markProgrammaticScroll(120);
           sc.scrollTop += delta;
+          noteCollieProgScrollPos(sc, false);
         }
         return true;
       }
@@ -4704,6 +4751,7 @@
     if (Math.abs(sc.scrollTop - fallback) > 0.5) {
       markProgrammaticScroll(120);
       sc.scrollTop = fallback;
+      noteCollieProgScrollPos(sc, false);
     }
     return false;
   }
@@ -4749,6 +4797,7 @@
       if (Math.abs(sc.scrollTop - target) > 0.5) {
         markProgrammaticScroll(120);
         sc.scrollTop = sc.scrollHeight;
+        noteCollieProgScrollPos(sc, true);
       }
       return true;
     }
@@ -5146,6 +5195,7 @@
       cancelInitialAnchor();
       cancelActiveJump();
       activeCollieRestore = null;
+      collieProgScrollExpect = null;
       pendingUnreadAnchorOnVisible = false;
       pendingOpen = false;
       if (superSearchOpen) closeSuperSearchFn?.(false);
@@ -9853,6 +9903,7 @@
   }
   function maybeScheduleReadAtBottom(opts = {}) {
     if (view !== "collie" || document.hidden || collieLayoutLock) return;
+    if ((!unreadAnchorApplied && computeUnreadInfo().count > 0) || collieInitialAnchor?.mode === "unread") return;
     const latestId = latestPersistedEntryId();
     if (!latestId) return;
     if (entryIdNum(latestId) <= entryIdNum(readCursorId) && entryIdNum(latestId) <= entryIdNum(serverReadCursorId)) return;
@@ -11356,11 +11407,13 @@
       activeCollieRestore = null;
       markProgrammaticScroll(120);
       scroller.scrollTop = scroller.scrollHeight;
+      noteCollieProgScrollPos(scroller, true);
       return { fitsAtBottom: true, wantTop: maxTop };
     }
     markProgrammaticScroll(240);
     setCollieBottomStick(false);
     scroller.scrollTop = wantTop;
+    noteCollieProgScrollPos(scroller, false);
     return { fitsAtBottom: false, wantTop };
   }
   function applyInitialAnchor(fromResize = false) {
@@ -11380,6 +11433,7 @@
     if (collieInitialAnchor.mode === "bottom") {
       markProgrammaticScroll(120);
       sc.scrollTop = sh;
+      noteCollieProgScrollPos(sc, true);
       const snap = { routeKey: "collie", atBottom: true, scrollTop: sc.scrollTop, anchorId: "", anchorOffset: 0, readCursorId: readCursorId || "", wasUnreadAnchor: false };
       if (typeof navCur === "number") scrollByIdx.set(navCur, snap);
       scrollByRoute.set("collie", snap);
@@ -12416,6 +12470,7 @@
     if (!collieStickBottom && performance.now() >= collieForceBottomUntil) return;
     markProgrammaticScroll(140);
     sc.scrollTop = sc.scrollHeight;
+    noteCollieProgScrollPos(sc, true);
     if (typeof requestAnimationFrame === "function") {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
       superScrollRAF = requestAnimationFrame(() => {
@@ -12423,6 +12478,7 @@
         if (!collieStickBottom && performance.now() >= collieForceBottomUntil) return;
         markProgrammaticScroll(120);
         sc.scrollTop = sc.scrollHeight;
+        noteCollieProgScrollPos(sc, true);
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
         maybeScheduleReadAtBottom();
@@ -13835,6 +13891,7 @@
       scheduleNotebookRefresh(nbSig);
     }
 
+    const progSeqBefore = programmaticScrollSeq;
     try {
     if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
       renderPendingBar({ skipJump: true });
@@ -14348,7 +14405,11 @@
         if (activeThreadRoot) syncThreadDrawer();
       }
     }
-    if (shouldApplyUnreadAnchor && scroller.clientHeight > 0) {
+    if (shouldApplyUnreadAnchor) {
+      if (scroller.clientHeight <= 0) {
+        updateSuperJump();
+        return;
+      }
       clearScrollReadTimer();
       const hasEntries = chatEntries().length > 0;
       if (hasEntries) unreadAnchorApplied = true;
@@ -14411,6 +14472,7 @@
       beginInitialAnchor("bottom");
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
+      noteCollieProgScrollPos(scroller, true);
       const set = scroller.scrollTop;
       if (typeof requestAnimationFrame === "function") {
         if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
@@ -14418,6 +14480,7 @@
           if (collieInitialAnchor?.mode === "bottom" || scroller.scrollTop === set) {
             markProgrammaticScroll();
             scroller.scrollTop = scroller.scrollHeight;
+            noteCollieProgScrollPos(scroller, true);
           }
           captureViewScroll("collie", null, navCur);
           updateSuperJump();
@@ -14484,6 +14547,7 @@
       updateSuperJump({ dist: 0 });
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
+      noteCollieProgScrollPos(scroller, true);
       const set = scroller.scrollTop;
       if (typeof requestAnimationFrame === "function") {
         if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
@@ -14494,6 +14558,7 @@
           if (dist > 1 && (collieInitialAnchor?.mode === "bottom" || collieStickBottom || scroller.scrollTop === set)) {
             markProgrammaticScroll();
             scroller.scrollTop = sh;
+            noteCollieProgScrollPos(scroller, true);
             finalDist = 0;
           }
           captureViewScroll("collie", null, navCur);
@@ -14518,6 +14583,11 @@
     updateSuperJump();
     } finally {
       finishSuperTopics();
+      if (programmaticScrollSeq !== progSeqBefore) {
+        // Renew the default programmatic-scroll window after synchronous topic viewport
+        // scans and menu DOM updates so finishSuperTopics() never starves the queued scroll event.
+        markProgrammaticScroll();
+      }
     }
   }
   function syncCrewCompact(crew) {
@@ -14599,6 +14669,10 @@
       if (collieResizeW === 0 && collieResizeH === 0) {
         collieResizeW = w;
         collieResizeH = h;
+        if (!unreadAnchorApplied && view === "collie" && chatEntries().length > 0 && !activeThreadRoot && !activeJump) {
+          renderSuper({ unreadAnchor: true });
+          return;
+        }
         collieResizeWasBottom = isCollieNearBottom(sc) && collieStickBottom;
         if (!collieResizeWasBottom) collieResizeAnchor = captureCollieAnchor(sc);
         return;
@@ -14638,6 +14712,7 @@
             markProgrammaticScroll(48);
             collieResizeGraceUntil = Math.max(collieResizeGraceUntil, performance.now() + 48);
             sc.scrollTop = sh;
+            noteCollieProgScrollPos(sc, true);
           }
           if (!$("#super-jump")?.hidden || dist > 1) updateSuperJump({ dist: dist > 1 ? 0 : dist });
         } else if (inWidthSession && collieResizeAnchor) {
@@ -14743,6 +14818,7 @@
       }
     }, { passive: true });
     let superJumpScrollRAF = 0;
+    let superJumpScrollSawUser = false;
     const maybePrefetchOlder = () => {
       if (view !== "collie" || olderBusy || activeJump || !canLoadOlder() || !sc) return;
       if (performance.now() < programmaticScrollUntil) return;
@@ -14755,9 +14831,12 @@
       if (sc.scrollTop < prefetchPx) loadOlder();
     };
     sc?.addEventListener("scroll", () => {
-      noteCollieUserScroll(sc);
+      const isProg = consumeCollieProgrammaticScroll(sc);
+      if (!isProg && noteCollieUserScroll(sc, { checkedProg: true })) {
+        superJumpScrollSawUser = true;
+      }
       const now = performance.now();
-      if (now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil
+      if (!isProg && now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil
         && sc.clientWidth === collieResizeW && sc.clientHeight === collieResizeH) {
         const nearB = isCollieNearBottom(sc);
         collieStickBottom = nearB;
@@ -14778,9 +14857,11 @@
       if (superJumpScrollRAF) return;
       if (now < collieResizeGraceUntil && collieStickBottom && $("#super-jump")?.hidden) return;
       const run = () => {
+        const sawUser = superJumpScrollSawUser;
+        superJumpScrollSawUser = false;
         superJumpScrollRAF = 0;
         updateSuperJump();
-        if (performance.now() >= programmaticScrollUntil) {
+        if (sawUser && performance.now() >= programmaticScrollUntil) {
           if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
           maybeScheduleReadAtBottom();
           scheduleScrollReadCheck(260);
@@ -14808,6 +14889,8 @@
     }
     sc?.addEventListener("wheel", (e) => {
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
+      collieProgScrollExpect = null;
+      if (hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
@@ -14818,6 +14901,7 @@
     }, { passive: true });
     sc?.addEventListener("touchstart", () => {
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
+      collieProgScrollExpect = null;
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
@@ -14826,6 +14910,8 @@
       }
     }, { passive: true });
     sc?.addEventListener("touchmove", () => {
+      collieProgScrollExpect = null;
+      if (hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
@@ -14835,16 +14921,19 @@
       }
     }, { passive: true });
     sc?.addEventListener("pointerdown", () => {
+      collieProgScrollExpect = null;
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
       if (activeJump) abortJumpOnUserScroll();
     }, { passive: true });
     const onScrollKey = (e) => {
-      if (!collieInitialAnchor && !activeCollieRestore && !activeJump) return;
+      if (!collieInitialAnchor && !activeCollieRestore && !activeJump && !(hydratedFromCache && !liveSuperSynced)) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+      collieProgScrollExpect = null;
+      if (hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
       cancelCollieLayoutLock();
       cancelInitialAnchor();
       activeCollieRestore = null;
@@ -50128,9 +50217,10 @@
         cachePreAuth = true;
         hydratedFromCache = true;
         userScrolledSinceCacheHydrate = false;
+        collieUserGestureSinceHydrate = false;
         sup = normSup(snap.sup, { skipSpill: true });
-        cachedUnreadFirstId = computeUnreadInfo(sup.entries, readCursorId).firstUnreadId || "";
         if (snap.state) setLocalState(snap.state);
+        cachedUnreadFirstId = computeUnreadInfo(sup.entries, readCursorId).firstUnreadId || "";
         syncCollieNotifyWatermark(sup.entries, false);
         $("#login").hidden = true;
         $("#app").hidden = false;
