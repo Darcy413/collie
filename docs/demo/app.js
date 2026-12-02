@@ -10831,7 +10831,7 @@
 
   // Older chat, loaded a page at a time when you ask: the hub only sends the
   // latest 200 lines. olderMore: whether there is more before that.
-  let older = [], olderMore = null, olderBusy = false, olderShowRow = false, olderRowTimer = 0, superScrollRAF = 0;
+  let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0, superScrollRAF = 0;
   let _chatEntriesCache = null;
   let _lastRenderedSuperEntries = null;
   function findChatEntryById(id) {
@@ -10926,12 +10926,23 @@
   }
   // More before what is shown? Until asked, guess from a full page.
   const canLoadOlder = () => olderMore ?? !!sup.earlier;
+  function showOlderRowIfAtTop(keepPos = true) {
+    if (!olderBusy || olderShowRow || olderBgFetch) return;
+    const scroller = $("#super-thread")?.parentElement || null;
+    if (scroller && scroller.scrollTop > 80) return;
+    olderShowRow = true;
+    const snap = keepPos && scroller
+      ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
+      : null;
+    renderSuper(snap ? { restore: snap, once: true } : undefined);
+  }
   async function loadOlder(keepPos = true, untilId = "") {
     const first = chatEntries().find((e) => e.id);
     if (olderBusy || !first) return false;
     const scroller = $("#super-thread")?.parentElement || null;
     const bgFetch = !!(keepPos && untilId);
     olderBusy = true;
+    olderBgFetch = bgFetch;
     olderShowRow = false;
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
@@ -10939,17 +10950,10 @@
       // Only show the top "加载中…" row if a slow fetch is still pending when
       // the user is actually at the top edge; silent prefetching above the
       // viewport avoids an unnecessary mid-scroll DOM shift and scrollTop write.
-      const showEarlierRowNow = () => {
+      olderRowTimer = setTimeout(() => {
         olderRowTimer = 0;
-        if (!olderBusy || olderShowRow || bgFetch) return;
-        if (scroller && scroller.scrollTop > 80) return;
-        olderShowRow = true;
-        const snap = keepPos && scroller
-          ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
-          : null;
-        renderSuper(snap ? { restore: snap, once: true } : undefined);
-      };
-      olderRowTimer = setTimeout(showEarlierRowNow, !scroller || scroller.scrollTop <= 40 ? 120 : 180);
+        showOlderRowIfAtTop(keepPos);
+      }, !scroller || scroller.scrollTop <= 40 ? 90 : 160);
     }
     let added = false;
     try {
@@ -10972,6 +10976,7 @@
     const hadRow = olderShowRow;
     olderShowRow = false;
     olderBusy = false;
+    olderBgFetch = false;
     if (!added && !hadRow) {
       return false;
     }
@@ -10982,7 +10987,8 @@
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
       : null;
     if (!bgFetch || added) {
-      renderSuper(finalSnap ? { restore: finalSnap, once: true } : { noEnterAnim: true });
+      const earlierPrepend = added && !bgFetch;
+      renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
     }
     return added;
   }
@@ -12770,6 +12776,7 @@
     let cursor = box.firstElementChild;
     let pendingNew = null;
     const tailCandidates = [];
+    const prependCandidates = [];
     const flushFrag = () => {
       if (!pendingNew || !pendingNew.length) return;
       noteLayoutMutate();
@@ -12790,6 +12797,9 @@
         if (isTailAppend && (it.role === "user" || it.role === "collie")) {
           const alreadyAnimated = superAnimatedKeys.has(it.key) || !!(it.entryId && superAnimatedKeys.has(it.entryId));
           tailCandidates.push({ el, it, alreadyAnimated });
+        } else if (!isTailAppend && opts.earlierPrepend && it.key !== "__earlier__"
+          && (it.role === "user" || it.role === "collie" || it.role === "event" || el.classList?.contains?.("day-sep"))) {
+          prependCandidates.push(el);
         }
         markSuperAnimatedKey(it.key);
         if (it.entryId) markSuperAnimatedKey(it.entryId);
@@ -12896,6 +12906,13 @@
         if (!cand.alreadyAnimated && armSuperRowEnter(cand.el, cand.it.role)) {
           animated++;
         }
+      }
+    }
+    if (opts.earlierPrepend && prependCandidates.length > 0 && !prefersReducedMotion()) {
+      const revealSlice = prependCandidates.slice(-8);
+      for (const el of revealSlice) {
+        markNodeEarlierEntering(el);
+        animated++;
       }
     }
     stats.lastAdded = added;
@@ -14901,7 +14918,8 @@
           && !shouldApplyUnreadAnchor && !drawerFreezeMain && collieVisible && atBottom
           && !(collieInitialAnchor?.mode === "unread")
           && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom);
-        const res = patchSuperThread(box, items, { onBeforeLayoutMutate: ensureLiveAnchor, allowEnterAnim });
+        const earlierPrepend = !force && !!opts?.earlierPrepend && collieVisible && !drawerFreezeMain;
+        const res = patchSuperThread(box, items, { onBeforeLayoutMutate: ensureLiveAnchor, allowEnterAnim, earlierPrepend });
         domMutated = res.mutated;
         domLayoutChanged = res.layoutChanged;
         if (domMutated) superDomGen++;
@@ -15368,8 +15386,13 @@
     let superJumpScrollRAF = 0;
     let superJumpScrollSawUser = false;
     const maybePrefetchOlder = () => {
-      if (view !== "collie" || olderBusy || activeJump || !canLoadOlder() || !sc) return;
+      if (view !== "collie" || activeJump || !sc) return;
       if (performance.now() < programmaticScrollUntil) return;
+      if (olderBusy) {
+        if (!olderShowRow && !olderBgFetch && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
+        return;
+      }
+      if (!canLoadOlder()) return;
       const maxRange = sc.scrollHeight - sc.clientHeight;
       if (maxRange <= 100) return;
       const prefetchPx = Math.min(
@@ -49224,7 +49247,135 @@
       try { obs.observe(card); } catch {}
     }
   }
-  function applySanitizedSvg(card, entry, hash) {
+  let rvIOSeen = false;
+  const rvRevealObservers = typeof WeakMap === "function" ? new WeakMap() : null;
+  let rvDefaultRevealObserver = null;
+  const rvRevealCallbacks = typeof WeakMap === "function" ? new WeakMap() : null;
+  function getRichRevealObserver(card) {
+    if (typeof IntersectionObserver !== "function" || !rvRevealCallbacks) return null;
+    const scroller = card?.closest?.(".viewer, #td-body, #fv-body, #rv-scroller, .mem-scroll, #v-memory") || null;
+    const onEntries = (entries, io) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        io.unobserve(entry.target);
+        const fn = rvRevealCallbacks.get(entry.target);
+        if (fn) {
+          rvRevealCallbacks.delete(entry.target);
+          fn();
+        }
+      }
+    };
+    if (scroller && rvRevealObservers) {
+      let obs = rvRevealObservers.get(scroller);
+      if (!obs) {
+        obs = new IntersectionObserver(onEntries, { root: scroller, rootMargin: "0px", threshold: 0 });
+        rvRevealObservers.set(scroller, obs);
+      }
+      return obs;
+    }
+    if (!rvDefaultRevealObserver) {
+      rvDefaultRevealObserver = new IntersectionObserver(onEntries, { rootMargin: "0px", threshold: 0 });
+    }
+    return rvDefaultRevealObserver;
+  }
+  function scheduleRichReveal(card, onReveal) {
+    if (!card || !card.isConnected || typeof onReveal !== "function") return;
+    if (card.dataset?.rvRevealed === "1" || prefersReducedMotion() || !rvIOSeen || !rvRevealCallbacks || typeof IntersectionObserver !== "function") {
+      onReveal();
+      return;
+    }
+    rvRevealCallbacks.set(card, onReveal);
+    const obs = getRichRevealObserver(card);
+    if (obs) {
+      try { obs.observe(card); return; } catch {}
+    }
+    rvRevealCallbacks.delete(card);
+    onReveal();
+  }
+  function fadeOutAndRemoveEl(el, fallbackMs = 240) {
+    if (!el || !el.isConnected) return;
+    if (el.dataset?.rvFading === "1") return;
+    if (el.dataset) el.dataset.rvFading = "1";
+    if (prefersReducedMotion()) {
+      el.remove?.();
+      return;
+    }
+    el.classList?.add?.("is-fading");
+    let removed = false;
+    let onEnd = null;
+    const finish = () => {
+      if (removed) return;
+      removed = true;
+      clearTimeout(el._fadeTimer);
+      el._fadeTimer = 0;
+      if (onEnd) {
+        el.removeEventListener?.("transitionend", onEnd);
+        onEnd = null;
+      }
+      el.remove?.();
+    };
+    if (typeof el.addEventListener === "function") {
+      onEnd = (ev) => {
+        if (ev && ev.target !== el) return;
+        finish();
+      };
+      el.addEventListener("transitionend", onEnd);
+    }
+    el._fadeTimer = setTimeout(finish, fallbackMs);
+    if (typeof requestAnimationFrame === "function" && typeof el.getAnimations === "function") {
+      requestAnimationFrame(() => {
+        if (removed || !el.isConnected) return;
+        try {
+          const anims = el.getAnimations();
+          if (!anims || anims.length === 0) finish();
+        } catch {}
+      });
+    }
+  }
+  function armRichDiagramReveal(card, stage, opts = {}) {
+    if (!card || !stage) return;
+    const skip = !!(opts.noReveal || card.dataset?.rvRevealed === "1" || prefersReducedMotion());
+    if (skip) {
+      card.dataset.rvRevealed = "1";
+      card.classList.remove("is-rv-pre-reveal", "is-rv-revealing");
+      return;
+    }
+    const runReveal = () => {
+      if (!card.isConnected) return;
+      card.dataset.rvRevealed = "1";
+      card.classList.remove("is-rv-pre-reveal");
+      if (prefersReducedMotion()) return;
+      card.classList.add("is-rv-revealing");
+      const svgEl = stage.querySelector?.("svg");
+      let done = false;
+      const clean = (ev) => {
+        if (ev && svgEl && ev.target !== svgEl) return;
+        if (done) return;
+        done = true;
+        clearTimeout(card._rvRevealTimer);
+        card._rvRevealTimer = 0;
+        if (svgEl && card._rvRevealOnEnd) {
+          svgEl.removeEventListener?.("animationend", card._rvRevealOnEnd);
+          card._rvRevealOnEnd = null;
+        }
+        card.classList.remove("is-rv-revealing");
+      };
+      if (svgEl && card._rvRevealOnEnd) {
+        svgEl.removeEventListener?.("animationend", card._rvRevealOnEnd);
+      }
+      card._rvRevealOnEnd = clean;
+      svgEl?.addEventListener?.("animationend", clean);
+      clearTimeout(card._rvRevealTimer);
+      card._rvRevealTimer = setTimeout(clean, 280);
+    };
+    if (rvIOSeen && rvRevealCallbacks && typeof IntersectionObserver === "function") {
+      card.classList.add("is-rv-pre-reveal");
+      scheduleRichReveal(card, runReveal);
+    } else {
+      runReveal();
+    }
+  }
+  function applySanitizedSvg(card, entry, hash, opts = {}) {
     const stage = card.querySelector?.(".rv-svg-stage");
     if (!stage || !entry?.node) return;
     const imported = typeof document?.importNode === "function"
@@ -49241,6 +49392,7 @@
     else delete card.dataset.rvAnimated;
     card.classList.remove("is-pending", "is-fallback");
     card.classList.add("is-ready");
+    armRichDiagramReveal(card, stage, opts);
     const animBtn = card.querySelector?.("[data-rv-anim-toggle]");
     if (animBtn) animBtn.hidden = !animated;
     const expandBtn = card.querySelector?.('[data-rv-expand="svg"]');
@@ -49512,7 +49664,7 @@
     }
     return 0;
   }
-  function applyMermaidSvg(card, svg, themeKey, hash, layoutKey = mermaidLayoutKey()) {
+  function applyMermaidSvg(card, svg, themeKey, hash, layoutKey = mermaidLayoutKey(), opts = {}) {
     const stage = card.querySelector?.(".rv-mermaid-stage");
     if (!stage) return;
     stage.innerHTML = svg;
@@ -49535,6 +49687,7 @@
     card.dataset.rvLayout = layoutKey;
     card.classList.remove("is-pending", "is-fallback");
     card.classList.add("is-ready");
+    armRichDiagramReveal(card, stage, opts);
     const expandBtn = card.querySelector?.('[data-rv-expand="mermaid"]');
     if (expandBtn) expandBtn.hidden = false;
     const acts = card.querySelector?.(".rv-float-acts, .rv-bar");
@@ -49566,7 +49719,7 @@
     if (!opts.force && card.dataset.rvRendered === "fallback") return;
     const cachedSvg = mermaidSvgCache.get(cacheKey);
     if (cachedSvg) {
-      applyMermaidSvg(card, cachedSvg, themeKey, hash, layoutKey);
+      applyMermaidSvg(card, cachedSvg, themeKey, hash, layoutKey, opts);
       return;
     }
     if (card.dataset.rvRendering === cacheKey) return;
@@ -49585,7 +49738,7 @@
       const curKey = `${curTheme}:${curLayout}:${hash}`;
       const hitNow = mermaidSvgCache.get(curKey);
       if (hitNow) {
-        applyMermaidSvg(card, hitNow, curTheme, hash, curLayout);
+        applyMermaidSvg(card, hitNow, curTheme, hash, curLayout, opts);
         return;
       }
       let m;
@@ -49655,7 +49808,7 @@
           if (oldest !== undefined) mermaidSvgCache.delete(oldest);
         }
         mermaidSvgCache.set(curKey, svg);
-        if (card.isConnected) applyMermaidSvg(card, svg, curTheme, hash, curLayout);
+        if (card.isConnected) applyMermaidSvg(card, svg, curTheme, hash, curLayout, opts);
       } catch {
         if (card.isConnected) fallbackMermaidCard(card);
       } finally {
@@ -49737,7 +49890,11 @@
   }
   function pruneDisconnectedHtmlFrames() {
     for (const [id, rec] of htmlCardFrames) {
-      if (!rec?.iframe?.isConnected) htmlCardFrames.delete(id);
+      if (!rec?.iframe?.isConnected) {
+        clearTimeout(rec?.revealFallbackTimer);
+        clearTimeout(rec?.heightRevealTimer);
+        htmlCardFrames.delete(id);
+      }
     }
   }
   async function mountHtmlCard(card) {
@@ -49789,26 +49946,85 @@
     const token = rvRandToken();
     const curTheme = currentVisualTheme();
     const iframe = document.createElement("iframe");
-    iframe.className = "rv-html-frame";
+    iframe.className = "rv-html-frame is-loading";
     iframe.setAttribute("sandbox", HTML_SANDBOX_ATTR);
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.setAttribute("allow", "focus-without-user-activation 'none'");
-    iframe.setAttribute("loading", "lazy");
     iframe.setAttribute("title", title);
     if (iframe.style) iframe.style.colorScheme = curTheme;
     const pinnedOrigin = typeof Origin === "function" ? new Origin() : null;
-    htmlCardFrames.set(frameId, {
+    const existingSk = stage.querySelector?.(".rv-html-skeleton") || null;
+    for (const ch of [...(stage.children || [])]) {
+      if (ch !== existingSk) ch.remove?.();
+    }
+    stage.appendChild(iframe);
+
+    let frameArmed = prefersReducedMotion() || typeof requestAnimationFrame !== "function";
+    let pendingReveal = false;
+    let revealScheduled = false;
+    let revealed = false;
+
+    const finishReveal = () => {
+      if (revealed) return;
+      if (!card.isConnected || !iframe.isConnected) return;
+      revealed = true;
+      clearTimeout(rec.revealFallbackTimer);
+      rec.revealFallbackTimer = 0;
+      clearTimeout(rec.heightRevealTimer);
+      rec.heightRevealTimer = 0;
+      rec.revealed = true;
+      card.dataset.rvRevealed = "1";
+      card.classList.remove("is-pending", "is-error");
+      card.classList.add("is-ready");
+      iframe.classList.remove("is-loading");
+      iframe.classList.add("is-loaded");
+      const sk = stage.querySelector?.(".rv-html-skeleton");
+      if (sk) fadeOutAndRemoveEl(sk, 220);
+    };
+    const triggerReveal = () => {
+      if (revealed || revealScheduled) return;
+      revealScheduled = true;
+      clearTimeout(rec.revealFallbackTimer);
+      rec.revealFallbackTimer = 0;
+      clearTimeout(rec.heightRevealTimer);
+      rec.heightRevealTimer = 0;
+      if (!frameArmed) {
+        pendingReveal = true;
+        return;
+      }
+      scheduleRichReveal(card, finishReveal);
+    };
+    const rec = {
       iframe, card, stage, hash, token,
       pinnedOrigin, originPinned: false,
       updates: 0, lastH: prevH || 0,
-    });
-    stage.innerHTML = "";
-    stage.appendChild(iframe);
+      revealed: false,
+      triggerReveal,
+      heightRevealTimer: 0,
+      revealFallbackTimer: 0,
+    };
+    htmlCardFrames.set(frameId, rec);
+    if (!frameArmed) {
+      requestAnimationFrame(() => {
+        frameArmed = true;
+        if (pendingReveal && !revealed && card.isConnected) {
+          pendingReveal = false;
+          requestAnimationFrame(() => {
+            if (!revealed && card.isConnected) scheduleRichReveal(card, finishReveal);
+          });
+        }
+      });
+    }
     iframe.addEventListener?.("load", () => {
       const liveTheme = currentVisualTheme();
       if (iframe.style) iframe.style.colorScheme = liveTheme;
       try { iframe.contentWindow?.postMessage({ type: "collie-theme", theme: liveTheme }, "*"); } catch {}
+      triggerReveal();
     });
+    rec.revealFallbackTimer = setTimeout(() => {
+      rec.revealFallbackTimer = 0;
+      triggerReveal();
+    }, 2400);
     iframe.srcdoc = buildSandboxedCardSrcdoc(rawHtml, {
       frameId, token,
       isFragment: kind === "html-code",
@@ -49816,8 +50032,6 @@
     });
     card.dataset.rvMountedHash = hash;
     delete card.dataset.rvMounting;
-    card.classList.remove("is-pending", "is-error");
-    card.classList.add("is-ready");
   }
   function isCoarseRvPointer() {
     try {
@@ -49888,6 +50102,12 @@
     }
     const rawH = Number(data.height);
     if (!Number.isFinite(rawH) || rawH <= 0) return;
+    if (!rec.revealed && !rec.heightRevealTimer && typeof rec.triggerReveal === "function") {
+      rec.heightRevealTimer = setTimeout(() => {
+        rec.heightRevealTimer = 0;
+        rec.triggerReveal();
+      }, 220);
+    }
     if (rec.updates >= 24) return;
     const maxH = rvHeightMax(rec.card);
     const clamped = Math.round(Math.max(64, Math.min(maxH, rawH + 2)));
@@ -49924,14 +50144,17 @@
       if (oc.dataset?.rvMode === "source") {
         setRichCardMode(nc, "source");
       }
+      if (oc.dataset?.rvRevealed === "1") {
+        nc.dataset.rvRevealed = "1";
+      }
       if (kind === "mermaid") {
         const svg = mermaidSvgCache.get(`${curTheme}:${curLayout}:${hash}`);
-        if (svg) applyMermaidSvg(nc, svg, curTheme, hash, curLayout);
+        if (svg) applyMermaidSvg(nc, svg, curTheme, hash, curLayout, { noReveal: true });
       } else if (kind === "svg") {
         const entry = svgSanitizedCache.get(hash);
         if (entry) {
           if (oc.classList?.contains("is-anim-paused")) nc.classList.add("is-anim-paused");
-          applySanitizedSvg(nc, entry, hash);
+          applySanitizedSvg(nc, entry, hash, { noReveal: true });
         }
       } else if (kind === "html-file" || kind === "html-code") {
         const oh = oc.querySelector?.("[data-rv-stage]")?.style?.height;
@@ -49981,6 +50204,7 @@
       let obs = rvRootObservers.get(scroller);
       if (!obs) {
         obs = new IntersectionObserver((entries, io) => {
+          rvIOSeen = true;
           for (const entry of entries) {
             if (!entry.isIntersecting) continue;
             io.unobserve(entry.target);
@@ -49993,6 +50217,7 @@
     }
     if (!rvDefaultObserver) {
       rvDefaultObserver = new IntersectionObserver((entries, io) => {
+        rvIOSeen = true;
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           io.unobserve(entry.target);
@@ -50047,7 +50272,7 @@
     if (nextTheme === rvLastTheme) return;
     rvLastTheme = nextTheme;
     for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
-      if (card.dataset?.rvTheme !== nextTheme) renderMermaidCard(card, { force: true });
+      if (card.dataset?.rvTheme !== nextTheme) renderMermaidCard(card, { force: true, noReveal: true });
     }
     pruneDisconnectedHtmlFrames();
     for (const rec of htmlCardFrames.values()) {
@@ -50066,7 +50291,7 @@
   function onRichVisualViewportChange() {
     const nextLayout = mermaidLayoutKey();
     for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
-      if (card.dataset?.rvLayout !== nextLayout) renderMermaidCard(card, { force: true });
+      if (card.dataset?.rvLayout !== nextLayout) renderMermaidCard(card, { force: true, noReveal: true });
     }
   }
   if (typeof addEventListener === "function") {
