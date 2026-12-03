@@ -1045,7 +1045,7 @@
     fvAnchorPulseTimer = setTimeout(() => {
       fvAnchorPulseTimer = 0;
       target.classList?.remove("is-anchor-pulse");
-    }, 1450);
+    }, 2500);
   }
   function applyFileAnchor(bodyEl, seqId, rawText, anchor) {
     const rootEl = bodyEl?.querySelector?.("#fv-code-src") || bodyEl;

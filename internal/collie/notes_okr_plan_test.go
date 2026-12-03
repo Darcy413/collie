@@ -290,7 +290,19 @@ assert.ok(cssSrc.includes(".np-plan-mark.is-ready .mark-ring") && cssSrc.include
 assert.ok(cssSrc.includes("max-height: min(62vh, 520px)") && cssSrc.includes("max-height: min(78vh, 720px)"), "compact keeps 62vh/520px while expanded relaxes max-height to 78vh/720px");
 const expNotepaneRule = (cssSrc.match(/\.notepane\.is-expanded\s*\{[^}]*\}/) || [""])[0];
 assert.ok(expNotepaneRule.includes("width: var(--notes-w);") && expNotepaneRule.includes("max-height: min(78vh, 720px);"), ".notepane.is-expanded keeps original 248px width and relaxes max-height");
-assert.ok(cssSrc.includes(".fv-md .is-anchor-pulse::before") && cssSrc.includes("@keyframes fv-anchor-pulse"), "file preview defines restrained light/dark adaptive anchor pulse");
+assert.ok(
+  cssSrc.includes(".fv-md .is-anchor-pulse")
+    && cssSrc.includes("isolation: isolate;")
+    && cssSrc.includes(".fv-md .is-anchor-pulse::after")
+    && cssSrc.includes("@keyframes fv-anchor-pulse")
+    && cssSrc.includes("2200ms cubic-bezier(.22, 1, .36, 1) 180ms both"),
+  "file preview defines unmistakable delayed light/dark adaptive anchor pulse on ::after (collision-free with li::before)"
+);
+assert.ok(
+  cssSrc.includes("max-height 220ms cubic-bezier(.32, .72, 0, 1)")
+    && cssSrc.includes("max-height 280ms cubic-bezier(.22, 1, .36, 1)"),
+  "floating notebook card smoothly transitions max-height in sync with .np-fold"
+);
 
 async function runSuite(label, appSrc) {
   function makeClassList() {

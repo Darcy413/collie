@@ -125,6 +125,7 @@
   transition: background-color 120ms ease;
 }
 .tl-step-sum::-webkit-details-marker { display: none; }
+.tl-step-sum > * { pointer-events: none; }
 @media (hover: hover) {
   .tl-step-sum:hover { background: var(--bg-2); }
 }
@@ -379,7 +380,6 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
   -webkit-overflow-scrolling: touch;
 }
 .cot-prose {
@@ -782,6 +782,7 @@ button.event.is-dispatch:hover .dl-chev {
   -webkit-user-select: none;
   transition: color 120ms ease;
 }
+.tl-cap-head > * { pointer-events: none; }
 .wd-task-fold-head:hover,
 .wd-task-fold-head:active {
   background: transparent;
@@ -1006,6 +1007,7 @@ button.event.is-dispatch:hover .dl-chev {
   -webkit-user-select: none;
   transition: color 120ms ease;
 }
+.tl-cap-head > * { pointer-events: none; }
 .tl-capsule.is-live.is-expanded > .tl-cap-head::before {
   content: "";
   position: absolute;
@@ -1548,7 +1550,6 @@ button.event.is-dispatch:hover .dl-chev {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
   display: flex;
   flex-direction: column;
   gap: 14px;

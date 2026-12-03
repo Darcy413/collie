@@ -161,6 +161,22 @@
     const inv = 1 - u;
     return 1 - inv * inv * inv;
   }
+  // Smooth tactile ease-out curve for desktop drawer widen/narrow: cubic-bezier(0.28, 0.80, 0.28, 1)
+  // avoids the front-loaded 50%-in-2-frames snap of easeOutSilk so expansion glides visibly to the eye.
+  function easeOutDrawerResize(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const cx = 3 * 0.28, bx = 3 * (0.28 - 0.28) - cx, ax = 1 - cx - bx;
+    const cy = 3 * 0.80, by = 3 * (1 - 0.80) - cy, ay = 1 - cy - by;
+    let u = t;
+    for (let i = 0; i < 6; i++) {
+      const x = ((ax * u + bx) * u + cx) * u - t;
+      const dx = (3 * ax * u + 2 * bx) * u + cx;
+      if (Math.abs(x) < 1e-6 || Math.abs(dx) < 1e-6) break;
+      u = Math.min(1, Math.max(0, u - x / dx));
+    }
+    return Math.min(1, Math.max(0, ((ay * u + by) * u + cy) * u));
+  }
   // Exact cubic-bezier(0.32, 0.72, 0, 1) solver matching iPad/mobile .side-drawer.is-sheet-closing
   // so desktop drawer close glides out visibly from Frame 1 instead of teleporting off-screen.
   function easeOutSheetClose(t) {
@@ -316,15 +332,11 @@
       return "is-drawer-opening";
     }
     if (kind === "widen" && Math.max(0, toW - fromW) >= 1) {
-      appEl.style.setProperty("--drawer-stage-max-w", Math.round(toW) + "px");
-      appEl.style.setProperty("--drawer-body-w", Math.round(fromW) + "px");
       appEl.style.setProperty("--drawer-widen-delta", Math.round(toW - fromW) + "px");
       appEl.classList.add("is-drawer-widening");
       return "is-drawer-widening";
     }
     if (kind === "narrow" && Math.max(0, fromW - toW) >= 1) {
-      appEl.style.setProperty("--drawer-stage-max-w", Math.round(fromW) + "px");
-      appEl.style.setProperty("--drawer-body-w", Math.round(toW) + "px");
       appEl.classList.add("is-drawer-narrowing");
       return "is-drawer-narrowing";
     }
@@ -335,16 +347,14 @@
     appEl.classList.remove(stageCls);
     if (stageCls === "is-drawer-opening") appEl.style.removeProperty("--drawer-stage-w");
     else if (stageCls === "is-drawer-widening" || stageCls === "is-drawer-narrowing") {
-      appEl.style.removeProperty("--drawer-stage-max-w");
-      appEl.style.removeProperty("--drawer-body-w");
       appEl.style.removeProperty("--drawer-widen-delta");
     }
   }
-  // Unified 60 FPS lockstep GPU glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467, #t24315, #t24338).
-  // Widen/narrow locks the drawer right edge to the viewport right (0 translateX, 0 right-edge clipping):
-  // clip-path reveals/masks ONLY the moving left edge while .sd-grip draws the 1px divider, left chrome tracks clipL,
-  // right chrome stays naturally stationary, inner body glides optically centered at min(fromW, toW) with zero premature widen reflow,
-  // and left main conversation (.viewer.chatbg + visible .mine bubbles + top actions + composer) glides in exact 1:1 lockstep.
+  // Unified 60 FPS lockstep glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467, #t24315, #t24338, #t24695).
+  // Widen/narrow locks the outer fixed drawer to the viewport right edge (0 translateX, 0 right-edge clipping)
+  // and glides its real width smoothly from fromW -> toW isolated from .app/.main (zero 40k-node main-chat reflow,
+  // zero end-of-animation content snap), while left main conversation (.viewer.chatbg + visible .mine bubbles +
+  // top actions + composer) glides purely on GPU transform in exact 1:1 lockstep.
   function runDesktopDrawerGlide(cfg = {}) {
     const { kind, drawerEl, fromW = 0, toW = 0, startOffset = 0, targetShift = 0, lockSnap: passedSnap = null, resizeSnap = null, onDone = null } = cfg;
     const appEl = $("#app");
@@ -368,8 +378,6 @@
     if (isResizeGlide) {
       const deltaW = kind === "widen" ? Math.max(0, toW - fromW) : Math.max(0, fromW - toW);
       if (deltaW < 1) { if (onDone) onDone(); return false; }
-      const maxW = Math.max(fromW, toW);
-      const minW = Math.min(fromW, toW);
       const sc = view === "collie" ? viewScroller("collie") : null;
       const sideW = typeof resizeSnap?.sideW === "number" ? resizeSnap.sideW : currentSideW();
       const gutter = typeof resizeSnap?.gutter === "number" ? resizeSnap.gutter : scrollerGutterW(sc);
@@ -378,8 +386,6 @@
       const drawerScroller = resizeSnap?.drawerScroller || null;
       const drawerAtBottom = !!resizeSnap?.drawerAtBottom;
       const stageCls = kind === "widen" ? "is-drawer-widening" : "is-drawer-narrowing";
-      appEl.style.setProperty("--drawer-stage-max-w", Math.round(maxW) + "px");
-      appEl.style.setProperty("--drawer-body-w", Math.round(minW) + "px");
       if (kind === "widen") {
         appEl.style.setProperty("--drawer-widen-delta", Math.round(deltaW) + "px");
       } else {
@@ -403,8 +409,6 @@
       const threadWidthChanged = Math.abs(mineDeltaFrom) >= 1;
       const compFrom = (fromMainW - toMainW) / 2;
       const headFrom = fromMainW - toMainW;
-      const clipFrom = kind === "widen" ? deltaW : 0;
-      const clipTo = kind === "widen" ? 0 : deltaW;
       const resizeThreadEl = view === "collie" && sc?.style ? sc : null;
       const resizeProseEl = threadWidthChanged && view === "collie" && $("#super-thread")?.style ? $("#super-thread") : null;
       const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
@@ -413,30 +417,12 @@
       const compToW = toC.effCompW;
       const compNeedsScale = !!compEl && Math.abs(compFromW - compToW) >= 0.5 && compToW > 0;
       if (compNeedsScale) compEl.style.transformOrigin = "50% 50%";
-      const drawerGripEl = drawerEl?.querySelector?.(".sd-grip") || null;
-      const drawerBodyEl = drawerEl === wdDrawer ? $("#wd-viewer")
-        : (drawerEl === tdDrawer ? $("#td-body") : (drawerEl === pane ? $("#fv-body") : null));
-      const leftCandidates = drawerEl === wdDrawer
-        ? [$("#wd-return"), drawerEl?.querySelector?.(".sd-title-wrap"), $("#wd-summary"), $("#wd-bar"), $("#wd-todo-trigger"), $("#wd-peek-note")]
-        : (drawerEl === tdDrawer
-          ? [$("#td-return"), drawerEl?.querySelector?.(".sd-title-wrap"), $("#td-workers")]
-          : [$("#fv-return"), drawerEl?.querySelector?.(".sd-title-wrap")]);
-      const drawerLeftEls = leftCandidates.filter((el) => el?.style && !el.hidden);
-      let drawerCbox = null;
-      const footCandidate = drawerEl === wdDrawer ? $("#wd-composer") : (drawerEl === tdDrawer ? $("#td-composer") : null);
-      if (footCandidate && !footCandidate.hidden) {
-        const cb = footCandidate.querySelector?.(".td-cbox");
-        if (cb?.style) drawerCbox = cb;
-      }
-      const cboxMaxW = Math.max(120, maxW - 28);
-      const dBoxNeedsScale = !!drawerCbox && deltaW >= 0.5 && cboxMaxW > 0;
-      if (dBoxNeedsScale) drawerCbox.style.transformOrigin = "100% 50%";
 
-      const dur = 240;
+      const dur = 300;
       let t0 = 0;
       const state = {
-        kind, drawerEl, fromW, toW,
-        curChatX: chatFrom, curCompX: compFrom, curClipL: clipFrom,
+        kind, drawerEl, fromW, toW, curW: fromW,
+        curChatX: chatFrom, curCompX: compFrom,
         targetW: toW, basePadLeft, baseCompPadLeft,
       };
       _drawerGlideState = state;
@@ -444,30 +430,19 @@
         const inv = 1 - e;
         const cx = chatFrom * inv;
         const cpx = compFrom * inv;
-        const clipL = clipFrom + (clipTo - clipFrom) * e;
-        const curW = maxW - clipL;
-        const bodyX = -((curW - minW) / 2);
+        const curW = fromW + (toW - fromW) * e;
         const hx = headFrom * inv;
+        state.curW = curW;
         state.curChatX = cx;
         state.curCompX = cpx;
-        state.curClipL = clipL;
         if (drawerEl?.style) {
           drawerEl.style.transform = "";
-          drawerEl.style.clipPath = `inset(0px 0px 0px ${clipL.toFixed(2)}px)`;
+          drawerEl.style.clipPath = "";
+          drawerEl.style.width = curW.toFixed(2) + "px";
         }
-        const clipTr = `translate3d(${clipL.toFixed(2)}px, 0, 0)`;
-        if (drawerGripEl?.style) drawerGripEl.style.transform = clipTr;
-        for (const el of drawerLeftEls) el.style.transform = clipTr;
-        if (drawerBodyEl?.style) {
-          drawerBodyEl.style.transform = `translate3d(${bodyX.toFixed(2)}px, 0, 0)`;
-          if (kind === "narrow") {
-            const bop = Math.min(1, 0.94 + 0.06 * Math.min(1, e * 1.45));
-            drawerBodyEl.style.opacity = bop.toFixed(3);
-          }
-        }
-        if (dBoxNeedsScale) {
-          const dsx = Math.max(120, curW - 28) / cboxMaxW;
-          drawerCbox.style.transform = `scaleX(${dsx.toFixed(4)})`;
+        if (drawerAtBottom && drawerScroller) {
+          markProgrammaticScroll(80);
+          drawerScroller.scrollTop = drawerScroller.scrollHeight;
         }
         if (headActsEl?.style) {
           headActsEl.style.transform = `translate3d(${hx.toFixed(2)}px, 0, 0)`;
@@ -495,23 +470,11 @@
       };
       _drawerGlideCleanup = (snap) => {
         appEl.classList.remove(stageCls);
-        appEl.style.removeProperty("--drawer-stage-max-w");
-        appEl.style.removeProperty("--drawer-body-w");
         appEl.style.removeProperty("--drawer-widen-delta");
         if (drawerEl?.style) {
           drawerEl.style.clipPath = "";
           drawerEl.style.transform = "";
           drawerEl.style.width = "";
-        }
-        if (drawerGripEl?.style) drawerGripEl.style.transform = "";
-        for (const el of drawerLeftEls) el.style.transform = "";
-        if (drawerBodyEl?.style) {
-          drawerBodyEl.style.transform = "";
-          drawerBodyEl.style.opacity = "";
-        }
-        if (drawerCbox) {
-          drawerCbox.style.transform = "";
-          drawerCbox.style.transformOrigin = "";
         }
         if (headActsEl?.style) headActsEl.style.transform = "";
         if (resizeThreadEl) resizeThreadEl.style.transform = "";
@@ -521,19 +484,9 @@
           compEl.style.transform = "";
           compEl.style.transformOrigin = "";
         }
-        if (snap && kind === "widen") {
-          if (drawerAtBottom && drawerScroller) {
-            markProgrammaticScroll(80);
-            drawerScroller.scrollTop = drawerScroller.scrollHeight;
-          }
-          if (drawerEl) {
-            clearDrawerWidenSettle(drawerEl);
-            drawerEl.classList?.add?.("is-widen-settle");
-            drawerEl._widenSettleTimer = setTimeout(() => {
-              drawerEl._widenSettleTimer = 0;
-              drawerEl.classList?.remove?.("is-widen-settle");
-            }, 140);
-          }
+        if (snap && drawerAtBottom && drawerScroller) {
+          markProgrammaticScroll(80);
+          drawerScroller.scrollTop = drawerScroller.scrollHeight;
         }
         _collieShiftCur = 0;
         if (snap && onDone) onDone();
@@ -553,17 +506,13 @@
       if (threadWidthChanged && view === "collie" && sc && lockSnap) {
         applyColliePos(sc, lockSnap);
       }
-      if (kind === "narrow" && drawerAtBottom && drawerScroller) {
-        markProgrammaticScroll(80);
-        drawerScroller.scrollTop = drawerScroller.scrollHeight;
-      }
       let sync = true;
       const step = (now) => {
         if (sync) { finishDrawerGlide(true); return; }
-        if (!t0) t0 = now - 16.67;
+        if (!t0) t0 = now - 12;
         const p = Math.min(1, Math.max(0, (now - t0) / dur));
         if (p >= 1) { finishDrawerGlide(true); return; }
-        applyResizeFrame(easeOutSilk(p));
+        applyResizeFrame(easeOutDrawerResize(p));
         _drawerGlideRAF = requestAnimationFrame(step);
       };
       _drawerGlideRAF = requestAnimationFrame(step);
@@ -1724,8 +1673,9 @@
   fvWidenBtn?.addEventListener("click", (e) => {
     if (!isDesktopDrawerViewport() || pane?.hidden) return;
     if (e?.detail > 0 && typeof fvWidenBtn.blur === "function") fvWidenBtn.blur();
+    const midW = (_drawerGlideState?.drawerEl === pane && _drawerGlideState?.curW > 0) ? _drawerGlideState.curW : 0;
     finishDrawerGlide(true);
-    const prevW = _lastFileW || _lastDrawerW || drawerDefaultW();
+    const prevW = midW || _lastFileW || _lastDrawerW || drawerDefaultW();
     const resizeSnap = captureDrawerResizeSnapshot(pane);
     const lockSnap = resizeSnap.lockSnap;
     const appEl = $("#app");
@@ -1738,7 +1688,7 @@
     let glided = false;
     if (stageKind) glided = runDesktopDrawerGlide({ kind: stageKind, drawerEl: pane, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || pane?.hidden) return;

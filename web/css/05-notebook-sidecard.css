@@ -56,7 +56,7 @@
   scrollbar-color: transparent transparent;
   opacity: 1; transform: translateY(0);
 }
-.np-body:hover { scrollbar-color: var(--line-2) transparent; }
+.np-body:hover { scrollbar-color: var(--scroll-thumb) transparent; }
 .notepane.is-hidden .np-body { opacity: 0; transform: translateY(-2px); }
 @media (prefers-reduced-motion: no-preference) {
   /* Restrained 130ms compositor enter ONLY for the first-group panel when switching 进行中 <-> 话题 */
@@ -96,6 +96,32 @@
     transition:
       opacity 200ms cubic-bezier(.22, 1, .36, 1) 85ms,
       transform 220ms cubic-bezier(.22, 1, .36, 1) 85ms;
+  }
+}
+@media (min-width: 1360px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .notepane:not(.is-hidden) {
+    transition:
+      opacity 220ms cubic-bezier(.22, 1, .36, 1) 40ms,
+      transform 240ms cubic-bezier(.22, 1, .36, 1) 30ms,
+      max-height 220ms cubic-bezier(.32, .72, 0, 1),
+      border-color 180ms ease,
+      visibility 0ms;
+  }
+  .notepane.is-expanded:not(.is-hidden) {
+    transition:
+      opacity 220ms cubic-bezier(.22, 1, .36, 1) 40ms,
+      transform 240ms cubic-bezier(.22, 1, .36, 1) 30ms,
+      max-height 280ms cubic-bezier(.22, 1, .36, 1),
+      border-color 180ms ease,
+      visibility 0ms;
+  }
+  .notepane.is-handoff-in:not(.is-hidden) {
+    transition:
+      opacity 220ms cubic-bezier(.22, 1, .36, 1) 75ms,
+      transform 240ms cubic-bezier(.22, 1, .36, 1) 75ms,
+      max-height 220ms cubic-bezier(.32, .72, 0, 1),
+      border-color 180ms ease,
+      visibility 0ms;
   }
 }
 @keyframes np-mode-enter {

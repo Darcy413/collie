@@ -1047,7 +1047,8 @@
     th._autoLoadEarlierTimer = 0;
     th._earlierIdentity = "";
     th._pendingReconnectAnchor = null;
-    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
+    const keepTl = opts?.preserveTlState ? th._tlState : null;
+    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = keepTl; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
@@ -1056,7 +1057,7 @@
     stream = es;
     attachPaneStreamRecovery(es, id, "chat");
     const alive = () => id === current && curMode() === "chat" && stream === es;
-    es.addEventListener("reset", () => alive() && resetChat({ preserveBriefPref: true }));
+    es.addEventListener("reset", () => alive() && resetChat({ preserveBriefPref: true, preserveTlState: true }));
     const th = $("#thread");
     clearStartupFallback(th);
     resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c, "p:" + id);
@@ -2858,7 +2859,7 @@
     return det.querySelector?.(".tl-det-shell") || null;
   }
   function syncStepDetOpenState(el, det, isOpen) {
-    const st = el?._tlState;
+    const st = el ? ensureTlState(el) : null;
     if (!st || !det) return;
     const sid = det.dataset?.detStep;
     const tid = det.dataset?.stepTurn || "";
@@ -2907,8 +2908,7 @@
         body.innerHTML = rec.items.map((t, idx) => renderToolItem(t, rec.start + idx, emptyOpen)).join("");
         return;
       }
-      const st = el._tlState;
-      if (!st) return;
+      const st = ensureTlState(el);
       if (det.classList?.contains?.("tl-step-det")) {
         const sid = det.dataset?.detStep;
         if (!sid) return;
@@ -3017,8 +3017,8 @@
       const capToggle = ev.target?.closest?.("[data-toggle-capsule]");
       if (capToggle) {
         const cap = capToggle.closest?.(".tl-capsule[data-capsule]");
-        const st = el._tlState;
-        if (!cap || !st) return;
+        if (!cap) return;
+        const st = ensureTlState(el);
         const segKey = cap.dataset.capsule;
         if (!segKey) return;
         const turnId = cap.closest?.(".turn[data-turn-id]")?.dataset?.turnId || "";
@@ -3069,8 +3069,8 @@
       const grpToggle = ev.target?.closest?.("[data-toggle-read-group]");
       if (grpToggle) {
         const stepEl = grpToggle.closest?.(".tl-step[data-group-id]");
-        const st = el._tlState;
-        if (!stepEl || !st) return;
+        if (!stepEl) return;
+        const st = ensureTlState(el);
         const gid = stepEl.dataset.groupId;
         if (!gid) return;
         const open = stepEl.classList.toggle("is-group-open");
@@ -3728,7 +3728,54 @@
           if (curDet && nextDet) {
             const curSum = curDet.querySelector?.("summary.tl-step-sum");
             const nextSum = nextDet.querySelector?.("summary.tl-step-sum");
-            if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) curSum.innerHTML = nextSum.innerHTML;
+            if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) {
+              const curLine = curSum.querySelector?.(".tl-line");
+              const nextLine = nextSum.querySelector?.(".tl-line");
+              const curVerb = curLine?.querySelector?.(".tl-verb");
+              const nextVerb = nextLine?.querySelector?.(".tl-verb");
+              const curTarget = curLine?.querySelector?.(".tl-target");
+              const nextTarget = nextLine?.querySelector?.(".tl-target");
+              const curNode = curSum.querySelector?.(".tl-node");
+              const nextNode = nextSum.querySelector?.(".tl-node");
+              const curBadge = curLine?.querySelector?.(".tl-badge");
+              const nextBadge = nextLine?.querySelector?.(".tl-badge");
+              const sameStepHeader = !!(
+                curLine && nextLine &&
+                curNode && nextNode && curNode.innerHTML === nextNode.innerHTML &&
+                curVerb && nextVerb && curVerb.textContent === nextVerb.textContent &&
+                !!curTarget === !!nextTarget && (!curTarget || curTarget.textContent === nextTarget.textContent) &&
+                !!curBadge === !!nextBadge && (!curBadge || curBadge.outerHTML === nextBadge.outerHTML)
+              );
+              if (sameStepHeader) {
+                const curDur = curLine.querySelector?.(".tl-dur");
+                const nextDur = nextLine.querySelector?.(".tl-dur");
+                const curChev = curLine.querySelector?.(".tl-chev");
+                if (curDur && nextDur) {
+                  const nStarted = nextDur.dataset?.startedAt || "";
+                  if (!curDur.dataset?.startedAt || curDur.dataset.startedAt !== nStarted) {
+                    if (nStarted) curDur.dataset.startedAt = nStarted;
+                    else delete curDur.dataset.startedAt;
+                    if (curDur.textContent !== nextDur.textContent) curDur.textContent = nextDur.textContent;
+                  }
+                } else if (nextDur && !curDur) {
+                  curLine.insertBefore(nextDur, curChev || null);
+                } else if (!nextDur && curDur) {
+                  curDur.remove();
+                }
+                const curWh = curSum.querySelector?.(".tl-whisper");
+                const nextWh = nextSum.querySelector?.(".tl-whisper");
+                if (curWh && nextWh) {
+                  if (curWh.textContent !== nextWh.textContent) curWh.textContent = nextWh.textContent;
+                  curWh.hidden = !!nextWh.hidden;
+                } else if (nextWh && !curWh) {
+                  curSum.querySelector?.(".tl-main")?.appendChild?.(nextWh);
+                } else if (!nextWh && curWh) {
+                  curWh.remove();
+                }
+              } else {
+                curSum.innerHTML = nextSum.innerHTML;
+              }
+            }
             const curBody = curDet.querySelector?.(".tl-detail");
             const nextBody = nextDet.querySelector?.(".tl-detail");
             if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) {
@@ -3782,6 +3829,9 @@
         curHead.dataset.toggleCapsule = nextHead.dataset.toggleCapsule;
       }
       curHead.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+      const nextHeadTitle = nextHead.getAttribute?.("title") || "";
+      if (nextHeadTitle) curHead.setAttribute("title", nextHeadTitle);
+      else curHead.removeAttribute?.("title");
       const curIco = curHead.querySelector(".tl-cap-ico");
       const nextIco = nextHead.querySelector(".tl-cap-ico");
       if (curIco && nextIco && curIco.innerHTML !== nextIco.innerHTML) curIco.innerHTML = nextIco.innerHTML;
@@ -3827,8 +3877,20 @@
       if (curRight && nextRight) {
         const curDur = curRight.querySelector(".tl-cap-dur");
         const nextDur = nextRight.querySelector(".tl-cap-dur");
-        if (nextDur && curDur && curDur.dataset.startedAt && curDur.dataset.startedAt === nextDur.dataset.startedAt) {
-          // Timer is already ticking smoothly on curDur; avoid overwriting text on every poll.
+        const curChev = curRight.querySelector(".tl-chev");
+        if (nextDur && curDur) {
+          const nStarted = nextDur.dataset?.startedAt || "";
+          if (curDur.dataset?.startedAt && curDur.dataset.startedAt === nStarted) {
+            // Timer is already ticking smoothly on curDur; avoid overwriting text on every poll.
+          } else {
+            if (nStarted) curDur.dataset.startedAt = nStarted;
+            else delete curDur.dataset.startedAt;
+            if (curDur.textContent !== nextDur.textContent) curDur.textContent = nextDur.textContent;
+          }
+        } else if (nextDur && !curDur && curChev) {
+          curRight.insertBefore(nextDur, curChev);
+        } else if (!nextDur && curDur && curChev) {
+          curDur.remove();
         } else if (curRight.innerHTML !== nextRight.innerHTML) {
           curRight.innerHTML = nextRight.innerHTML;
         }

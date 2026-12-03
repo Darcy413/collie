@@ -36,6 +36,7 @@
   --img-skel: rgba(17, 17, 17, .07);
   --line: #e9e9e6;
   --line-2: #dcdcd8;
+  --scroll-thumb: rgba(17, 17, 17, .16);
   --fg: #111111;
   --fg-2: #55554f;
   --fg-3: #8e8e88;
@@ -157,6 +158,7 @@
     --img-skel: rgba(255, 255, 255, .06);
     --line: #26262b;
     --line-2: #34343b;
+    --scroll-thumb: rgba(255, 255, 255, .18);
     --fg: #ededeb;
     --fg-2: #a8a8a3;
     --fg-3: #858580;
@@ -248,6 +250,7 @@
   --img-skel: rgba(255, 255, 255, .06);
   --line: #26262b;
   --line-2: #34343b;
+  --scroll-thumb: rgba(255, 255, 255, .18);
   --fg: #ededeb;
   --fg-2: #a8a8a3;
   --fg-3: #858580;
@@ -3265,7 +3268,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .ss-head { display: none; }
 .ss-list {
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  padding: 6px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  padding: 6px; scrollbar-width: thin;
 }
 .ss-item {
   display: block; width: 100%; padding: 9px 12px; border: 0; border-radius: 10px;
@@ -4233,7 +4236,7 @@ dialog#launch {
 }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; flex: none; }
 .sheet-head h3 { margin: 0; font-size: 17px; letter-spacing: -.01em; }
-.sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; flex: 1; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; flex: 1; min-height: 0; scrollbar-width: thin; }
 .sheet-note { margin: 0; padding: 0 20px 4px; font-size: 12px; line-height: 1.6; }
 .sheet .field { padding: 10px 20px; }
 /* ─── unified three-in-one right drawer (file preview / reply-thread / dispatched worker) ───
@@ -4261,7 +4264,8 @@ dialog#launch {
   .app.has-drawer.is-drawer-narrowing > .main {
     overflow: visible;
   }
-  .app.has-drawer.is-drawer-widening #v-collie .viewer.chatbg {
+  .app.has-drawer.is-drawer-widening #v-collie .viewer.chatbg,
+  .app.has-drawer.is-drawer-widening #v-collie .collie-top {
     box-sizing: border-box;
     width: calc(100% + var(--drawer-widen-delta, 0px));
     padding-right: var(--drawer-widen-delta, 0px);
@@ -4280,9 +4284,9 @@ dialog#launch {
     backface-visibility: hidden;
     will-change: transform;
   }
-  /* Right-pinned pure-GPU resize glide: outer drawer stays welded to viewport right (0 translateX,
-     0 right-edge overflow/clip); clip-path reveals/masks ONLY the moving left edge while .sd-grip
-     draws the moving 1px hairline and inner body glides optically centered at min(fromW, toW). */
+  /* Right-pinned smooth resize glide: outer drawer stays welded to viewport right (0 translateX,
+     0 right-edge overflow/clip) while its fixed overlay width glides smoothly from fromW -> toW
+     isolated from .app/.main (zero 40k-node main-chat reflow, zero end-of-animation body snap). */
   .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing),
   .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) {
     position: fixed;
@@ -4291,30 +4295,17 @@ dialog#launch {
     bottom: 0;
     left: auto;
     z-index: 4;
-    width: var(--drawer-stage-max-w, var(--drawer-w, var(--drawer-default-w, 460px)));
     height: 100%;
-    border-left: 0;
+    border-left: 1px solid var(--line);
     box-shadow: none;
     transform: translate3d(0, 0, 0);
     backface-visibility: hidden;
-    will-change: clip-path;
-  }
-  .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing) > .sd-grip,
-  .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) > .sd-grip {
-    left: 0;
-    width: 1px;
-    background: var(--line);
-    pointer-events: none;
-    z-index: 9;
-    will-change: transform;
   }
   .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing) > .sd-inner > :is(.wd-viewer, .td-body, .fv-body),
-  .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) > .sd-inner > :is(.wd-viewer, .td-body, .fv-body) {
-    align-self: flex-end;
-    width: var(--drawer-body-w, var(--drawer-w, var(--drawer-default-w, 460px)));
-    max-width: var(--drawer-body-w, var(--drawer-w, var(--drawer-default-w, 460px)));
+  .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) > .sd-inner > :is(.wd-viewer, .td-body, .fv-body),
+  .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing) .wd-thread,
+  .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) .wd-thread {
     scrollbar-color: transparent transparent;
-    will-change: transform;
   }
   .app.has-drawer.is-drawer-widening .side-drawer :is(.sd-top, .sd-head, .wd-peek-foot),
   .app.has-drawer.is-drawer-narrowing .side-drawer :is(.sd-top, .sd-head, .wd-peek-foot) {
@@ -4326,9 +4317,10 @@ dialog#launch {
     z-index: 2;
     background: var(--bg);
   }
-  .app.has-drawer.is-drawer-widening .side-drawer :is(.sd-back, .sd-title-wrap, .wd-summary, .wd-bar, .td-workers, .wd-todo-trigger, .wd-peek-note),
-  .app.has-drawer.is-drawer-narrowing .side-drawer :is(.sd-back, .sd-title-wrap, .wd-summary, .wd-bar, .td-workers, .wd-todo-trigger, .wd-peek-note) {
-    will-change: transform;
+  @media (prefers-reduced-motion: no-preference) {
+    .app.has-drawer:is(.is-drawer-widening, .is-drawer-narrowing) .side-drawer :is(.sd-head, .td-body, .td-workers, .td-foot, .wd-foot, .wd-summary, .wd-bar, .wd-thread, .wd-live, .fv-body) {
+      transition: padding 300ms cubic-bezier(.28, .80, .28, 1);
+    }
   }
   .app.has-drawer.is-drawer-widening .side-drawer .thread-skel .sk,
   .app.has-drawer.is-drawer-widening .side-drawer .dot,
@@ -4731,43 +4723,62 @@ body.dragging { cursor: col-resize; user-select: none; }
 @media (pointer: coarse) {
   .sd-act-btn, .fv-act-btn, .fv-copy-btn { min-inline-size: 34px; min-block-size: 34px; width: 34px; height: 34px; }
 }
-.fv-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 20px 28px; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.fv-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 20px 28px; overscroll-behavior-y: contain; scrollbar-width: thin; }
 .fv-body.is-code { padding: 0; background: var(--code-bg); }
 .fv-body.is-html { padding: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
 .fv-body.is-csv { padding: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
 .fv-md { max-width: none; width: 100%; min-width: 0; background: none; padding: 0; }
 .fv-md img { max-width: 100%; height: auto; }
 .fv-md :is(h1, h2, h3, h4, li) { scroll-margin-block: 28px; }
-.fv-md .is-anchor-pulse { position: relative; z-index: 0; }
-.fv-md .is-anchor-pulse::before {
+/* Use ::after + isolation: isolate so list markers rendered on ::before (.msg.assistant ul/ol > li::before)
+   never override or collide with the anchor highlight, and delay 180ms so the pulse illuminates cleanly
+   after the 240ms drawer slide-in settles. */
+.fv-md .is-anchor-pulse { position: relative; isolation: isolate; }
+.fv-md .is-anchor-pulse::after {
   content: "";
   position: absolute;
-  inset: -4px -8px;
+  inset: -4px -10px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--attn) 13%, transparent);
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--attn) 60%, transparent);
+  background: color-mix(in srgb, var(--attn) 22%, transparent);
+  box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--attn) 88%, transparent);
   opacity: 0;
   pointer-events: none;
   z-index: -1;
 }
+:root[data-theme="dark"] .fv-md .is-anchor-pulse::after {
+  background: color-mix(in srgb, var(--attn) 24%, transparent);
+  box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--attn) 92%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .fv-md .is-anchor-pulse::after {
+    background: color-mix(in srgb, var(--attn) 24%, transparent);
+    box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--attn) 92%, transparent);
+  }
+}
+@media (forced-colors: active) {
+  .fv-md .is-anchor-pulse::after {
+    outline: 2px solid Highlight;
+    outline-offset: -1px;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
-  .fv-md .is-anchor-pulse::before {
-    animation: fv-anchor-pulse 1400ms ease-out forwards;
+  .fv-md .is-anchor-pulse::after {
+    animation: fv-anchor-pulse 2200ms cubic-bezier(.22, 1, .36, 1) 180ms both;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fv-md .is-anchor-pulse::before {
-    animation: fv-anchor-pulse-reduced 650ms ease-out forwards;
+  .fv-md .is-anchor-pulse::after {
+    animation: fv-anchor-pulse-reduced 1500ms ease-out 120ms both;
   }
 }
 @keyframes fv-anchor-pulse {
   0%   { opacity: 0; }
-  14%  { opacity: 1; }
-  45%  { opacity: .68; }
+  11%  { opacity: 1; }
+  56%  { opacity: .92; }
   100% { opacity: 0; }
 }
 @keyframes fv-anchor-pulse-reduced {
-  0%, 30% { opacity: .75; }
+  0%, 55% { opacity: .9; }
   100%    { opacity: 0; }
 }
 .fv-pre { margin: 14px 0 0; font: 12.5px/1.6 var(--mono); tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--code-fg); }
@@ -5382,7 +5393,7 @@ body.dragging { cursor: col-resize; user-select: none; }
   .app.drawer-wide .head-text-btn:not(.notes-head-btn),
   .app.has-thread.thread-wide .head-text-btn:not(.notes-head-btn) { padding: 0 7px; gap: 3.5px; }
   .app.drawer-wide .sd-head,
-  .app.has-thread.thread-wide .td-head { padding-left: 22px; padding-right: 16px; }
+  .app.has-thread.thread-wide .td-head { padding-left: 22px; padding-right: 12px; }
   .app.has-thread.thread-wide .td-body { padding: 18px 26px 28px; }
   .app.has-thread.thread-wide .td-workers { padding-left: 22px; padding-right: 18px; }
   .app.has-thread.thread-wide .td-foot,
@@ -5393,16 +5404,6 @@ body.dragging { cursor: col-resize; user-select: none; }
   .app.has-worker.drawer-wide .wd-skel-veil { padding: 32px max(28px, calc((100% - var(--wd-col, 680px)) / 2)) 32px; }
   .app.has-worker.drawer-wide .wd-live { padding-inline: max(28px, calc((100% - var(--wd-col, 680px)) / 2)); }
   .app.has-file.drawer-wide .fv-body:not(.is-code):not(.is-html):not(.is-csv) { padding: 14px 26px 28px; }
-  /* Hold pre-widen padding during .is-drawer-widening so Frame 0 has zero premature text reflow while the body stays at --drawer-body-w. */
-  .app.drawer-wide.is-drawer-widening .sd-head,
-  .app.has-thread.thread-wide.is-drawer-widening .td-head { padding-left: 18px; padding-right: 12px; }
-  .app.has-thread.thread-wide.is-drawer-widening .td-body { padding: 16px 18px 24px; }
-  .app.has-thread.thread-wide.is-drawer-widening .td-foot,
-  .app.has-worker.drawer-wide.is-drawer-widening .wd-foot { padding: 10px 14px 12px; }
-  .app.has-worker.drawer-wide.is-drawer-widening .wd-summary { padding: 0 18px 10px; }
-  .app.has-worker.drawer-wide.is-drawer-widening .wd-thread { padding: 28px max(20px, calc((100% - var(--wd-col)) / 2)) 28px; }
-  .app.has-worker.drawer-wide.is-drawer-widening .wd-live { padding-inline: max(20px, calc((100% - var(--wd-col)) / 2)); }
-  .app.has-file.drawer-wide.is-drawer-widening .fv-body:not(.is-code):not(.is-html):not(.is-csv) { padding: 12px 20px 28px; }
   .app.has-thread.thread-wide .td-text .thumb { --thumb-max-w: 320px; --thumb-max-h: 220px; }
   .app.has-thread.thread-wide .td-text.td-user-text .thumbs > .thumb:only-child { --thumb-max-w: 460px; --thumb-max-h: 300px; }
   /* Side-by-side focus drawer: gently recede the left main stream and suppress mirrored motion/pulses;
@@ -5648,7 +5649,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-files {
   padding: 7px 10px 0; gap: 5px;
   max-height: 112px; overflow-y: auto; overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .td-files[hidden] { display: none; }
 .td-files .file {
@@ -7146,7 +7147,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 .inbox-routes-card { margin-bottom: 0; }
 .inbox-routes-card .rows {
   max-height: min(320px, 46vh); overflow: auto; overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .inbox-route-row { align-items: center; padding: 9px 14px; }
 .inbox-route-row .badge { min-width: 28px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -7697,7 +7698,7 @@ select.picked { display: none !important; }
   position: fixed; inset: auto; z-index: 70; margin: 0;
   width: auto; height: auto; max-width: min(360px, calc(100vw - 16px)); max-height: min(380px, calc(var(--vh) - 24px)); overflow: auto;
   padding: 5px; background: var(--bg); color: var(--fg); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow-lg);
-  box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  box-sizing: border-box; scrollbar-width: thin;
   animation: pick-in .12s ease-out;
 }
 @keyframes pick-in { from { opacity: 0; transform: translate3d(0, -3px, 0); } }
@@ -8508,7 +8509,7 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 16px 20px 18px; display: grid; gap: 14px; align-content: start;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .mem-io-file {
   display: flex; align-items: center; gap: 10px; min-width: 0;
@@ -8694,7 +8695,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 16px 20px 18px; display: grid; gap: 14px; align-content: start;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .tm-mfield { display: grid; gap: 7px; min-width: 0; }
 .tm-lab { font-size: 12px; font-weight: 600; color: var(--fg-2); line-height: 1.4; }
@@ -9106,10 +9107,32 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .list .empty-hint { list-style: none; padding: 4px 0; }
 
-/* scrollbars: thin and quiet; the sidebar's shows only while you're on it */
-* { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.side-scroll { scrollbar-color: transparent transparent; transition: scrollbar-color .2s; }
-.side-scroll:hover, .side-scroll:focus-within { scrollbar-color: var(--line-2) transparent; }
+/* scrollbars: silent at rest (transparent); reveal whisper-thin thumb only while actively scrolling
+   or hovering compact panels so macOS Chrome/Safari never paint permanent heavy gray bars. */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.side-scroll, .viewer.chatbg, .fv-body, .td-body, .wd-thread, .np-body {
+  transition: scrollbar-color .22s ease;
+}
+.is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
+.side-scroll { scrollbar-color: transparent transparent; }
+.side-scroll:hover, .side-scroll.is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
+:is(.fv-body, .td-body, .wd-thread, .sheet-body, .dp-body, .np-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):is(:hover, .is-scrolling) {
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+@media (prefers-contrast: more) {
+  :root { --scroll-thumb: var(--fg-2); }
+}
+@supports not (scrollbar-color: auto) {
+  * { scrollbar-width: auto; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+  .is-scrolling::-webkit-scrollbar-thumb,
+  :is(.side-scroll, .fv-body, .td-body, .wd-thread, .sheet-body, .dp-body, .np-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):hover::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+  }
+}
 /* Centered columns keep their scrollbar slot on both sides so unfolding a
    section neither shifts them nor nudges them off the composer below. */
 .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: stable both-edges; }
@@ -9706,7 +9729,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   border: 1px solid var(--line); background: var(--bg-2); color: var(--fg);
   font: 11.5px/1.55 var(--mono); overflow-x: auto; max-height: 240px;
   white-space: pre; tab-size: 2;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 
 /* Centered light modal (<dialog class="sheet int-sheet">) */
@@ -9805,7 +9828,7 @@ dialog.int-sheet .seg button {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 13px 18px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; align-content: start;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .int-sheet-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -10605,7 +10628,6 @@ dialog.int-sheet[data-modal-kind="peers"] .int-sheet-body {
   scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
-  scrollbar-color: var(--pm-line-2) transparent;
 }
 
 /* Scoped controls inside slim editorial peer modal */
@@ -12425,7 +12447,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   scrollbar-color: transparent transparent;
   opacity: 1; transform: translateY(0);
 }
-.np-body:hover { scrollbar-color: var(--line-2) transparent; }
+.np-body:hover { scrollbar-color: var(--scroll-thumb) transparent; }
 .notepane.is-hidden .np-body { opacity: 0; transform: translateY(-2px); }
 @media (prefers-reduced-motion: no-preference) {
   /* Restrained 130ms compositor enter ONLY for the first-group panel when switching 进行中 <-> 话题 */
@@ -12465,6 +12487,32 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
     transition:
       opacity 200ms cubic-bezier(.22, 1, .36, 1) 85ms,
       transform 220ms cubic-bezier(.22, 1, .36, 1) 85ms;
+  }
+}
+@media (min-width: 1360px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .notepane:not(.is-hidden) {
+    transition:
+      opacity 220ms cubic-bezier(.22, 1, .36, 1) 40ms,
+      transform 240ms cubic-bezier(.22, 1, .36, 1) 30ms,
+      max-height 220ms cubic-bezier(.32, .72, 0, 1),
+      border-color 180ms ease,
+      visibility 0ms;
+  }
+  .notepane.is-expanded:not(.is-hidden) {
+    transition:
+      opacity 220ms cubic-bezier(.22, 1, .36, 1) 40ms,
+      transform 240ms cubic-bezier(.22, 1, .36, 1) 30ms,
+      max-height 280ms cubic-bezier(.22, 1, .36, 1),
+      border-color 180ms ease,
+      visibility 0ms;
+  }
+  .notepane.is-handoff-in:not(.is-hidden) {
+    transition:
+      opacity 220ms cubic-bezier(.22, 1, .36, 1) 75ms,
+      transform 240ms cubic-bezier(.22, 1, .36, 1) 75ms,
+      max-height 220ms cubic-bezier(.32, .72, 0, 1),
+      border-color 180ms ease,
+      visibility 0ms;
   }
 }
 @keyframes np-mode-enter {
@@ -13629,7 +13677,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .csv-wrap {
   flex: 1; min-height: 0; overflow: auto; max-inline-size: 100%;
   overscroll-behavior: contain; outline: none;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .csv-wrap:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 18%, transparent); }
 .csv-table {
@@ -17380,6 +17428,7 @@ img.av-bitmap { object-fit: cover; }
   transition: background-color 120ms ease;
 }
 .tl-step-sum::-webkit-details-marker { display: none; }
+.tl-step-sum > * { pointer-events: none; }
 @media (hover: hover) {
   .tl-step-sum:hover { background: var(--bg-2); }
 }
@@ -17634,7 +17683,6 @@ img.av-bitmap { object-fit: cover; }
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
   -webkit-overflow-scrolling: touch;
 }
 .cot-prose {
@@ -18037,6 +18085,7 @@ button.event.is-dispatch:hover .dl-chev {
   -webkit-user-select: none;
   transition: color 120ms ease;
 }
+.tl-cap-head > * { pointer-events: none; }
 .wd-task-fold-head:hover,
 .wd-task-fold-head:active {
   background: transparent;
@@ -18261,6 +18310,7 @@ button.event.is-dispatch:hover .dl-chev {
   -webkit-user-select: none;
   transition: color 120ms ease;
 }
+.tl-cap-head > * { pointer-events: none; }
 .tl-capsule.is-live.is-expanded > .tl-cap-head::before {
   content: "";
   position: absolute;
@@ -18803,7 +18853,6 @@ button.event.is-dispatch:hover .dl-chev {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
   display: flex;
   flex-direction: column;
   gap: 14px;

@@ -33270,7 +33270,8 @@
     th._autoLoadEarlierTimer = 0;
     th._earlierIdentity = "";
     th._pendingReconnectAnchor = null;
-    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = null; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
+    const keepTl = opts?.preserveTlState ? th._tlState : null;
+    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = keepTl; th._hasRunningStep = false; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
@@ -33279,7 +33280,7 @@
     stream = es;
     attachPaneStreamRecovery(es, id, "chat");
     const alive = () => id === current && curMode() === "chat" && stream === es;
-    es.addEventListener("reset", () => alive() && resetChat({ preserveBriefPref: true }));
+    es.addEventListener("reset", () => alive() && resetChat({ preserveBriefPref: true, preserveTlState: true }));
     const th = $("#thread");
     clearStartupFallback(th);
     resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c, "p:" + id);
@@ -35081,7 +35082,7 @@
     return det.querySelector?.(".tl-det-shell") || null;
   }
   function syncStepDetOpenState(el, det, isOpen) {
-    const st = el?._tlState;
+    const st = el ? ensureTlState(el) : null;
     if (!st || !det) return;
     const sid = det.dataset?.detStep;
     const tid = det.dataset?.stepTurn || "";
@@ -35130,8 +35131,7 @@
         body.innerHTML = rec.items.map((t, idx) => renderToolItem(t, rec.start + idx, emptyOpen)).join("");
         return;
       }
-      const st = el._tlState;
-      if (!st) return;
+      const st = ensureTlState(el);
       if (det.classList?.contains?.("tl-step-det")) {
         const sid = det.dataset?.detStep;
         if (!sid) return;
@@ -35240,8 +35240,8 @@
       const capToggle = ev.target?.closest?.("[data-toggle-capsule]");
       if (capToggle) {
         const cap = capToggle.closest?.(".tl-capsule[data-capsule]");
-        const st = el._tlState;
-        if (!cap || !st) return;
+        if (!cap) return;
+        const st = ensureTlState(el);
         const segKey = cap.dataset.capsule;
         if (!segKey) return;
         const turnId = cap.closest?.(".turn[data-turn-id]")?.dataset?.turnId || "";
@@ -35292,8 +35292,8 @@
       const grpToggle = ev.target?.closest?.("[data-toggle-read-group]");
       if (grpToggle) {
         const stepEl = grpToggle.closest?.(".tl-step[data-group-id]");
-        const st = el._tlState;
-        if (!stepEl || !st) return;
+        if (!stepEl) return;
+        const st = ensureTlState(el);
         const gid = stepEl.dataset.groupId;
         if (!gid) return;
         const open = stepEl.classList.toggle("is-group-open");
@@ -35951,7 +35951,54 @@
           if (curDet && nextDet) {
             const curSum = curDet.querySelector?.("summary.tl-step-sum");
             const nextSum = nextDet.querySelector?.("summary.tl-step-sum");
-            if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) curSum.innerHTML = nextSum.innerHTML;
+            if (curSum && nextSum && curSum.innerHTML !== nextSum.innerHTML) {
+              const curLine = curSum.querySelector?.(".tl-line");
+              const nextLine = nextSum.querySelector?.(".tl-line");
+              const curVerb = curLine?.querySelector?.(".tl-verb");
+              const nextVerb = nextLine?.querySelector?.(".tl-verb");
+              const curTarget = curLine?.querySelector?.(".tl-target");
+              const nextTarget = nextLine?.querySelector?.(".tl-target");
+              const curNode = curSum.querySelector?.(".tl-node");
+              const nextNode = nextSum.querySelector?.(".tl-node");
+              const curBadge = curLine?.querySelector?.(".tl-badge");
+              const nextBadge = nextLine?.querySelector?.(".tl-badge");
+              const sameStepHeader = !!(
+                curLine && nextLine &&
+                curNode && nextNode && curNode.innerHTML === nextNode.innerHTML &&
+                curVerb && nextVerb && curVerb.textContent === nextVerb.textContent &&
+                !!curTarget === !!nextTarget && (!curTarget || curTarget.textContent === nextTarget.textContent) &&
+                !!curBadge === !!nextBadge && (!curBadge || curBadge.outerHTML === nextBadge.outerHTML)
+              );
+              if (sameStepHeader) {
+                const curDur = curLine.querySelector?.(".tl-dur");
+                const nextDur = nextLine.querySelector?.(".tl-dur");
+                const curChev = curLine.querySelector?.(".tl-chev");
+                if (curDur && nextDur) {
+                  const nStarted = nextDur.dataset?.startedAt || "";
+                  if (!curDur.dataset?.startedAt || curDur.dataset.startedAt !== nStarted) {
+                    if (nStarted) curDur.dataset.startedAt = nStarted;
+                    else delete curDur.dataset.startedAt;
+                    if (curDur.textContent !== nextDur.textContent) curDur.textContent = nextDur.textContent;
+                  }
+                } else if (nextDur && !curDur) {
+                  curLine.insertBefore(nextDur, curChev || null);
+                } else if (!nextDur && curDur) {
+                  curDur.remove();
+                }
+                const curWh = curSum.querySelector?.(".tl-whisper");
+                const nextWh = nextSum.querySelector?.(".tl-whisper");
+                if (curWh && nextWh) {
+                  if (curWh.textContent !== nextWh.textContent) curWh.textContent = nextWh.textContent;
+                  curWh.hidden = !!nextWh.hidden;
+                } else if (nextWh && !curWh) {
+                  curSum.querySelector?.(".tl-main")?.appendChild?.(nextWh);
+                } else if (!nextWh && curWh) {
+                  curWh.remove();
+                }
+              } else {
+                curSum.innerHTML = nextSum.innerHTML;
+              }
+            }
             const curBody = curDet.querySelector?.(".tl-detail");
             const nextBody = nextDet.querySelector?.(".tl-detail");
             if (curBody && nextBody && curBody.innerHTML !== nextBody.innerHTML) {
@@ -36005,6 +36052,9 @@
         curHead.dataset.toggleCapsule = nextHead.dataset.toggleCapsule;
       }
       curHead.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+      const nextHeadTitle = nextHead.getAttribute?.("title") || "";
+      if (nextHeadTitle) curHead.setAttribute("title", nextHeadTitle);
+      else curHead.removeAttribute?.("title");
       const curIco = curHead.querySelector(".tl-cap-ico");
       const nextIco = nextHead.querySelector(".tl-cap-ico");
       if (curIco && nextIco && curIco.innerHTML !== nextIco.innerHTML) curIco.innerHTML = nextIco.innerHTML;
@@ -36050,8 +36100,20 @@
       if (curRight && nextRight) {
         const curDur = curRight.querySelector(".tl-cap-dur");
         const nextDur = nextRight.querySelector(".tl-cap-dur");
-        if (nextDur && curDur && curDur.dataset.startedAt && curDur.dataset.startedAt === nextDur.dataset.startedAt) {
-          // Timer is already ticking smoothly on curDur; avoid overwriting text on every poll.
+        const curChev = curRight.querySelector(".tl-chev");
+        if (nextDur && curDur) {
+          const nStarted = nextDur.dataset?.startedAt || "";
+          if (curDur.dataset?.startedAt && curDur.dataset.startedAt === nStarted) {
+            // Timer is already ticking smoothly on curDur; avoid overwriting text on every poll.
+          } else {
+            if (nStarted) curDur.dataset.startedAt = nStarted;
+            else delete curDur.dataset.startedAt;
+            if (curDur.textContent !== nextDur.textContent) curDur.textContent = nextDur.textContent;
+          }
+        } else if (nextDur && !curDur && curChev) {
+          curRight.insertBefore(nextDur, curChev);
+        } else if (!nextDur && curDur && curChev) {
+          curDur.remove();
         } else if (curRight.innerHTML !== nextRight.innerHTML) {
           curRight.innerHTML = nextRight.innerHTML;
         }
@@ -37108,9 +37170,9 @@
         const key = seg.segKey || t.id;
         if (seg.status === "active") {
           nextActive.add(key);
-        } else if (st.activeTurnIds.has(key) || st.activeTurnIds.has(t.id)) {
+        } else if (st.activeTurnIds.has(key) || (t.status === "done" && key === t.id && st.activeTurnIds.has(t.id))) {
           // Active -> Done transition: keep open silently if the user manually inspected it.
-          if (st.pinnedTurnIds.has(key) || st.pinnedTurnIds.has(t.id)) {
+          if (st.pinnedTurnIds.has(key) || (t.status === "done" && key === t.id && st.pinnedTurnIds.has(t.id))) {
             st.openTurnIds.add(key);
             st.closedTurnIds.delete(key);
           } else {
@@ -37802,7 +37864,7 @@
 
       const anchorAttr = anchorKey ? ` data-anchor-key="${esc(anchorKey)}"` : "";
       return `<div class="tl-capsule is-done${isOpen ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}"${anchorAttr}>`
-        + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isOpen ? "true" : "false"}">`
+        + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isOpen ? "true" : "false"}" title="${esc(summaryText)}">`
         + `<span class="tl-cap-ico" aria-hidden="true">${tlDoneCheckSvg()}</span>`
         + `<span class="tl-cap-main"><span class="tl-cap-summary" title="${esc(summaryText)}">${esc(summaryText)}</span>${warnHtml}</span>`
         + `<span class="tl-cap-right">${tlChevronSvg()}</span>`
@@ -37883,9 +37945,10 @@
     const grouped = tlGroupConsecutiveSteps(steps);
     const railInnerHtml = grouped.map((s) => renderTlStep(s, tlState)).join("");
 
+    const headTitle = liveHead?.fullTitle || liveHead?.target || phasePhrase;
     const anchorAttr = anchorKey ? ` data-anchor-key="${esc(anchorKey)}"` : "";
     return `<div class="tl-capsule is-live${segWaiting ? " is-waiting" : ""}${isExpanded ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}"${anchorAttr}>`
-      + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isExpanded ? "true" : "false"}">`
+      + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isExpanded ? "true" : "false"}"${headTitle ? ` title="${esc(headTitle)}"` : ""}>`
       + `<span class="tl-cap-ico" aria-hidden="true"><span class="tl-spin"></span></span>`
       + `<span class="tl-cap-main"><span class="shimmer-phrase">${esc(phasePhrase)}</span>${liveSummaryHtml}${warnHtml}</span>`
       + `<span class="tl-cap-right">${durHtml}${tlChevronSvg()}</span>`
@@ -39796,7 +39859,7 @@
     fvAnchorPulseTimer = setTimeout(() => {
       fvAnchorPulseTimer = 0;
       target.classList?.remove("is-anchor-pulse");
-    }, 1450);
+    }, 2500);
   }
   function applyFileAnchor(bodyEl, seqId, rawText, anchor) {
     const rootEl = bodyEl?.querySelector?.("#fv-code-src") || bodyEl;
@@ -42937,6 +43000,22 @@
     const inv = 1 - u;
     return 1 - inv * inv * inv;
   }
+  // Smooth tactile ease-out curve for desktop drawer widen/narrow: cubic-bezier(0.28, 0.80, 0.28, 1)
+  // avoids the front-loaded 50%-in-2-frames snap of easeOutSilk so expansion glides visibly to the eye.
+  function easeOutDrawerResize(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const cx = 3 * 0.28, bx = 3 * (0.28 - 0.28) - cx, ax = 1 - cx - bx;
+    const cy = 3 * 0.80, by = 3 * (1 - 0.80) - cy, ay = 1 - cy - by;
+    let u = t;
+    for (let i = 0; i < 6; i++) {
+      const x = ((ax * u + bx) * u + cx) * u - t;
+      const dx = (3 * ax * u + 2 * bx) * u + cx;
+      if (Math.abs(x) < 1e-6 || Math.abs(dx) < 1e-6) break;
+      u = Math.min(1, Math.max(0, u - x / dx));
+    }
+    return Math.min(1, Math.max(0, ((ay * u + by) * u + cy) * u));
+  }
   // Exact cubic-bezier(0.32, 0.72, 0, 1) solver matching iPad/mobile .side-drawer.is-sheet-closing
   // so desktop drawer close glides out visibly from Frame 1 instead of teleporting off-screen.
   function easeOutSheetClose(t) {
@@ -43092,15 +43171,11 @@
       return "is-drawer-opening";
     }
     if (kind === "widen" && Math.max(0, toW - fromW) >= 1) {
-      appEl.style.setProperty("--drawer-stage-max-w", Math.round(toW) + "px");
-      appEl.style.setProperty("--drawer-body-w", Math.round(fromW) + "px");
       appEl.style.setProperty("--drawer-widen-delta", Math.round(toW - fromW) + "px");
       appEl.classList.add("is-drawer-widening");
       return "is-drawer-widening";
     }
     if (kind === "narrow" && Math.max(0, fromW - toW) >= 1) {
-      appEl.style.setProperty("--drawer-stage-max-w", Math.round(fromW) + "px");
-      appEl.style.setProperty("--drawer-body-w", Math.round(toW) + "px");
       appEl.classList.add("is-drawer-narrowing");
       return "is-drawer-narrowing";
     }
@@ -43111,16 +43186,14 @@
     appEl.classList.remove(stageCls);
     if (stageCls === "is-drawer-opening") appEl.style.removeProperty("--drawer-stage-w");
     else if (stageCls === "is-drawer-widening" || stageCls === "is-drawer-narrowing") {
-      appEl.style.removeProperty("--drawer-stage-max-w");
-      appEl.style.removeProperty("--drawer-body-w");
       appEl.style.removeProperty("--drawer-widen-delta");
     }
   }
-  // Unified 60 FPS lockstep GPU glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467, #t24315, #t24338).
-  // Widen/narrow locks the drawer right edge to the viewport right (0 translateX, 0 right-edge clipping):
-  // clip-path reveals/masks ONLY the moving left edge while .sd-grip draws the 1px divider, left chrome tracks clipL,
-  // right chrome stays naturally stationary, inner body glides optically centered at min(fromW, toW) with zero premature widen reflow,
-  // and left main conversation (.viewer.chatbg + visible .mine bubbles + top actions + composer) glides in exact 1:1 lockstep.
+  // Unified 60 FPS lockstep glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467, #t24315, #t24338, #t24695).
+  // Widen/narrow locks the outer fixed drawer to the viewport right edge (0 translateX, 0 right-edge clipping)
+  // and glides its real width smoothly from fromW -> toW isolated from .app/.main (zero 40k-node main-chat reflow,
+  // zero end-of-animation content snap), while left main conversation (.viewer.chatbg + visible .mine bubbles +
+  // top actions + composer) glides purely on GPU transform in exact 1:1 lockstep.
   function runDesktopDrawerGlide(cfg = {}) {
     const { kind, drawerEl, fromW = 0, toW = 0, startOffset = 0, targetShift = 0, lockSnap: passedSnap = null, resizeSnap = null, onDone = null } = cfg;
     const appEl = $("#app");
@@ -43144,8 +43217,6 @@
     if (isResizeGlide) {
       const deltaW = kind === "widen" ? Math.max(0, toW - fromW) : Math.max(0, fromW - toW);
       if (deltaW < 1) { if (onDone) onDone(); return false; }
-      const maxW = Math.max(fromW, toW);
-      const minW = Math.min(fromW, toW);
       const sc = view === "collie" ? viewScroller("collie") : null;
       const sideW = typeof resizeSnap?.sideW === "number" ? resizeSnap.sideW : currentSideW();
       const gutter = typeof resizeSnap?.gutter === "number" ? resizeSnap.gutter : scrollerGutterW(sc);
@@ -43154,8 +43225,6 @@
       const drawerScroller = resizeSnap?.drawerScroller || null;
       const drawerAtBottom = !!resizeSnap?.drawerAtBottom;
       const stageCls = kind === "widen" ? "is-drawer-widening" : "is-drawer-narrowing";
-      appEl.style.setProperty("--drawer-stage-max-w", Math.round(maxW) + "px");
-      appEl.style.setProperty("--drawer-body-w", Math.round(minW) + "px");
       if (kind === "widen") {
         appEl.style.setProperty("--drawer-widen-delta", Math.round(deltaW) + "px");
       } else {
@@ -43179,8 +43248,6 @@
       const threadWidthChanged = Math.abs(mineDeltaFrom) >= 1;
       const compFrom = (fromMainW - toMainW) / 2;
       const headFrom = fromMainW - toMainW;
-      const clipFrom = kind === "widen" ? deltaW : 0;
-      const clipTo = kind === "widen" ? 0 : deltaW;
       const resizeThreadEl = view === "collie" && sc?.style ? sc : null;
       const resizeProseEl = threadWidthChanged && view === "collie" && $("#super-thread")?.style ? $("#super-thread") : null;
       const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
@@ -43189,30 +43256,12 @@
       const compToW = toC.effCompW;
       const compNeedsScale = !!compEl && Math.abs(compFromW - compToW) >= 0.5 && compToW > 0;
       if (compNeedsScale) compEl.style.transformOrigin = "50% 50%";
-      const drawerGripEl = drawerEl?.querySelector?.(".sd-grip") || null;
-      const drawerBodyEl = drawerEl === wdDrawer ? $("#wd-viewer")
-        : (drawerEl === tdDrawer ? $("#td-body") : (drawerEl === pane ? $("#fv-body") : null));
-      const leftCandidates = drawerEl === wdDrawer
-        ? [$("#wd-return"), drawerEl?.querySelector?.(".sd-title-wrap"), $("#wd-summary"), $("#wd-bar"), $("#wd-todo-trigger"), $("#wd-peek-note")]
-        : (drawerEl === tdDrawer
-          ? [$("#td-return"), drawerEl?.querySelector?.(".sd-title-wrap"), $("#td-workers")]
-          : [$("#fv-return"), drawerEl?.querySelector?.(".sd-title-wrap")]);
-      const drawerLeftEls = leftCandidates.filter((el) => el?.style && !el.hidden);
-      let drawerCbox = null;
-      const footCandidate = drawerEl === wdDrawer ? $("#wd-composer") : (drawerEl === tdDrawer ? $("#td-composer") : null);
-      if (footCandidate && !footCandidate.hidden) {
-        const cb = footCandidate.querySelector?.(".td-cbox");
-        if (cb?.style) drawerCbox = cb;
-      }
-      const cboxMaxW = Math.max(120, maxW - 28);
-      const dBoxNeedsScale = !!drawerCbox && deltaW >= 0.5 && cboxMaxW > 0;
-      if (dBoxNeedsScale) drawerCbox.style.transformOrigin = "100% 50%";
 
-      const dur = 240;
+      const dur = 300;
       let t0 = 0;
       const state = {
-        kind, drawerEl, fromW, toW,
-        curChatX: chatFrom, curCompX: compFrom, curClipL: clipFrom,
+        kind, drawerEl, fromW, toW, curW: fromW,
+        curChatX: chatFrom, curCompX: compFrom,
         targetW: toW, basePadLeft, baseCompPadLeft,
       };
       _drawerGlideState = state;
@@ -43220,30 +43269,19 @@
         const inv = 1 - e;
         const cx = chatFrom * inv;
         const cpx = compFrom * inv;
-        const clipL = clipFrom + (clipTo - clipFrom) * e;
-        const curW = maxW - clipL;
-        const bodyX = -((curW - minW) / 2);
+        const curW = fromW + (toW - fromW) * e;
         const hx = headFrom * inv;
+        state.curW = curW;
         state.curChatX = cx;
         state.curCompX = cpx;
-        state.curClipL = clipL;
         if (drawerEl?.style) {
           drawerEl.style.transform = "";
-          drawerEl.style.clipPath = `inset(0px 0px 0px ${clipL.toFixed(2)}px)`;
+          drawerEl.style.clipPath = "";
+          drawerEl.style.width = curW.toFixed(2) + "px";
         }
-        const clipTr = `translate3d(${clipL.toFixed(2)}px, 0, 0)`;
-        if (drawerGripEl?.style) drawerGripEl.style.transform = clipTr;
-        for (const el of drawerLeftEls) el.style.transform = clipTr;
-        if (drawerBodyEl?.style) {
-          drawerBodyEl.style.transform = `translate3d(${bodyX.toFixed(2)}px, 0, 0)`;
-          if (kind === "narrow") {
-            const bop = Math.min(1, 0.94 + 0.06 * Math.min(1, e * 1.45));
-            drawerBodyEl.style.opacity = bop.toFixed(3);
-          }
-        }
-        if (dBoxNeedsScale) {
-          const dsx = Math.max(120, curW - 28) / cboxMaxW;
-          drawerCbox.style.transform = `scaleX(${dsx.toFixed(4)})`;
+        if (drawerAtBottom && drawerScroller) {
+          markProgrammaticScroll(80);
+          drawerScroller.scrollTop = drawerScroller.scrollHeight;
         }
         if (headActsEl?.style) {
           headActsEl.style.transform = `translate3d(${hx.toFixed(2)}px, 0, 0)`;
@@ -43271,23 +43309,11 @@
       };
       _drawerGlideCleanup = (snap) => {
         appEl.classList.remove(stageCls);
-        appEl.style.removeProperty("--drawer-stage-max-w");
-        appEl.style.removeProperty("--drawer-body-w");
         appEl.style.removeProperty("--drawer-widen-delta");
         if (drawerEl?.style) {
           drawerEl.style.clipPath = "";
           drawerEl.style.transform = "";
           drawerEl.style.width = "";
-        }
-        if (drawerGripEl?.style) drawerGripEl.style.transform = "";
-        for (const el of drawerLeftEls) el.style.transform = "";
-        if (drawerBodyEl?.style) {
-          drawerBodyEl.style.transform = "";
-          drawerBodyEl.style.opacity = "";
-        }
-        if (drawerCbox) {
-          drawerCbox.style.transform = "";
-          drawerCbox.style.transformOrigin = "";
         }
         if (headActsEl?.style) headActsEl.style.transform = "";
         if (resizeThreadEl) resizeThreadEl.style.transform = "";
@@ -43297,19 +43323,9 @@
           compEl.style.transform = "";
           compEl.style.transformOrigin = "";
         }
-        if (snap && kind === "widen") {
-          if (drawerAtBottom && drawerScroller) {
-            markProgrammaticScroll(80);
-            drawerScroller.scrollTop = drawerScroller.scrollHeight;
-          }
-          if (drawerEl) {
-            clearDrawerWidenSettle(drawerEl);
-            drawerEl.classList?.add?.("is-widen-settle");
-            drawerEl._widenSettleTimer = setTimeout(() => {
-              drawerEl._widenSettleTimer = 0;
-              drawerEl.classList?.remove?.("is-widen-settle");
-            }, 140);
-          }
+        if (snap && drawerAtBottom && drawerScroller) {
+          markProgrammaticScroll(80);
+          drawerScroller.scrollTop = drawerScroller.scrollHeight;
         }
         _collieShiftCur = 0;
         if (snap && onDone) onDone();
@@ -43329,17 +43345,13 @@
       if (threadWidthChanged && view === "collie" && sc && lockSnap) {
         applyColliePos(sc, lockSnap);
       }
-      if (kind === "narrow" && drawerAtBottom && drawerScroller) {
-        markProgrammaticScroll(80);
-        drawerScroller.scrollTop = drawerScroller.scrollHeight;
-      }
       let sync = true;
       const step = (now) => {
         if (sync) { finishDrawerGlide(true); return; }
-        if (!t0) t0 = now - 16.67;
+        if (!t0) t0 = now - 12;
         const p = Math.min(1, Math.max(0, (now - t0) / dur));
         if (p >= 1) { finishDrawerGlide(true); return; }
-        applyResizeFrame(easeOutSilk(p));
+        applyResizeFrame(easeOutDrawerResize(p));
         _drawerGlideRAF = requestAnimationFrame(step);
       };
       _drawerGlideRAF = requestAnimationFrame(step);
@@ -44500,8 +44512,9 @@
   fvWidenBtn?.addEventListener("click", (e) => {
     if (!isDesktopDrawerViewport() || pane?.hidden) return;
     if (e?.detail > 0 && typeof fvWidenBtn.blur === "function") fvWidenBtn.blur();
+    const midW = (_drawerGlideState?.drawerEl === pane && _drawerGlideState?.curW > 0) ? _drawerGlideState.curW : 0;
     finishDrawerGlide(true);
-    const prevW = _lastFileW || _lastDrawerW || drawerDefaultW();
+    const prevW = midW || _lastFileW || _lastDrawerW || drawerDefaultW();
     const resizeSnap = captureDrawerResizeSnapshot(pane);
     const lockSnap = resizeSnap.lockSnap;
     const appEl = $("#app");
@@ -44514,7 +44527,7 @@
     let glided = false;
     if (stageKind) glided = runDesktopDrawerGlide({ kind: stageKind, drawerEl: pane, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || pane?.hidden) return;
@@ -47022,8 +47035,9 @@
       syncThreadWideUI();
       return;
     }
+    const midW = (_drawerGlideState?.drawerEl === tdDrawer && _drawerGlideState?.curW > 0) ? _drawerGlideState.curW : 0;
     finishDrawerGlide(true);
-    const prevW = _lastThreadW || _lastDrawerW || drawerDefaultW();
+    const prevW = midW || _lastThreadW || _lastDrawerW || drawerDefaultW();
     const canResize = !opts.immediate && activeThreadRoot && isDesktopDrawerViewport();
     const resizeSnap = canResize ? captureDrawerResizeSnapshot(tdDrawer) : null;
     const lockSnap = resizeSnap ? resizeSnap.lockSnap : null;
@@ -47042,7 +47056,7 @@
       else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
     }
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
@@ -49252,7 +49266,8 @@
     wdThreadEl._keepEmptyEarlierSlot = false;
     wdThreadEl._animateEarlierPrepend = false;
     wdThreadEl._deferEarlierRowSync = false;
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    const keepTl = opts?.preserveTlState ? wdThreadEl._tlState : null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = keepTl; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
@@ -50337,7 +50352,7 @@
       const alive = () => seq === wdSeq && !!activeWorkerKey && wdPaneId === id && curWdMode() === "chat";
       const emptyMsg = tx("worker.waitingOutput", "等待任务输出…");
       if (!sameRendered) {
-        resetWdChatStateOnly(opts._isRetry ? { preserveBriefPref: true } : null);
+        resetWdChatStateOnly(opts._isRetry ? { preserveBriefPref: true, preserveTlState: true } : null);
       } else {
         clearWdSkelVeil(wdThreadEl);
         wdThreadEl._awaitingLoad = false;
@@ -50502,7 +50517,7 @@
           paint();
         }
       };
-      wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly({ preserveBriefPref: true }); });
+      wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly({ preserveBriefPref: true, preserveTlState: true }); });
       wdStream.addEventListener("meta", (e) => {
         if (!alive()) return;
         const meta = JSON.parse(e.data);
@@ -51094,8 +51109,9 @@
     wdWidenBtn?.addEventListener("click", (e) => {
       if (!isDesktopDrawerViewport() || !activeWorkerKey) return;
       if (e?.detail > 0 && typeof wdWidenBtn.blur === "function") wdWidenBtn.blur();
+      const midW = (_drawerGlideState?.drawerEl === wdDrawer && _drawerGlideState?.curW > 0) ? _drawerGlideState.curW : 0;
       finishDrawerGlide(true);
-      const prevW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
+      const prevW = midW || _lastWorkerW || _lastDrawerW || drawerDefaultW();
       const resizeSnap = captureDrawerResizeSnapshot(wdDrawer);
       const lockSnap = resizeSnap.lockSnap;
       const appEl = $("#app");
@@ -51110,7 +51126,7 @@
       else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
       if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
       if (curWdMode() === "screen" && !isLayoutGliding()) requestAnimationFrame(() => fitWdTerm());
-      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
     });
     wdPopoutBtn?.addEventListener("click", (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -58125,6 +58141,44 @@
       try { const tf = $("#tm-form"); if (tf) syncTimerForm(tf); } catch {}
     }
     try { window.__collieRefreshSearchLang?.(); } catch {}
+  }
+  // Quiet scrollbars: reveal a subtle thumb only while the user actively scrolls,
+  // then fade back to transparent at rest (never triggered by programmatic auto-scrolls,
+  // streaming appends, or layout glides).
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    const _scrollRevealTimers = new WeakMap();
+    let _userScrollIntentAt = 0;
+    let _scrollPointerDown = false;
+    const _markScrollIntent = () => {
+      _userScrollIntentAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    };
+    const _scrollKeys = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+    document.addEventListener("wheel", _markScrollIntent, { capture: true, passive: true });
+    document.addEventListener("touchstart", _markScrollIntent, { capture: true, passive: true });
+    document.addEventListener("touchmove", _markScrollIntent, { capture: true, passive: true });
+    document.addEventListener("pointerdown", () => { _scrollPointerDown = true; _markScrollIntent(); }, { capture: true, passive: true });
+    document.addEventListener("pointerup", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
+    document.addEventListener("pointercancel", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
+    document.addEventListener("keydown", (ev) => {
+      if (ev && _scrollKeys.has(ev.key)) _markScrollIntent();
+    }, { capture: true, passive: true });
+    document.addEventListener("scroll", (ev) => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now < programmaticScrollUntil) return;
+      if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
+      const el = ev && ev.target;
+      if (!el || el.nodeType !== 1 || !el.classList) return;
+      if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
+      const active = el.classList.contains("is-scrolling");
+      if (!active && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
+      if (!active) el.classList.add("is-scrolling");
+      const prev = _scrollRevealTimers.get(el);
+      if (prev) clearTimeout(prev);
+      _scrollRevealTimers.set(el, setTimeout(() => {
+        _scrollRevealTimers.delete(el);
+        el.classList.remove("is-scrolling");
+      }, 780));
+    }, { capture: true, passive: true });
   }
   window.CollieI18n?.onChange?.(() => refreshAllForLang());
   boot();

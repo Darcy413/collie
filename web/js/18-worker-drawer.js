@@ -704,7 +704,8 @@
     wdThreadEl._keepEmptyEarlierSlot = false;
     wdThreadEl._animateEarlierPrepend = false;
     wdThreadEl._deferEarlierRowSync = false;
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = null; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    const keepTl = opts?.preserveTlState ? wdThreadEl._tlState : null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = keepTl; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
@@ -1789,7 +1790,7 @@
       const alive = () => seq === wdSeq && !!activeWorkerKey && wdPaneId === id && curWdMode() === "chat";
       const emptyMsg = tx("worker.waitingOutput", "等待任务输出…");
       if (!sameRendered) {
-        resetWdChatStateOnly(opts._isRetry ? { preserveBriefPref: true } : null);
+        resetWdChatStateOnly(opts._isRetry ? { preserveBriefPref: true, preserveTlState: true } : null);
       } else {
         clearWdSkelVeil(wdThreadEl);
         wdThreadEl._awaitingLoad = false;
@@ -1954,7 +1955,7 @@
           paint();
         }
       };
-      wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly({ preserveBriefPref: true }); });
+      wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly({ preserveBriefPref: true, preserveTlState: true }); });
       wdStream.addEventListener("meta", (e) => {
         if (!alive()) return;
         const meta = JSON.parse(e.data);
@@ -2546,8 +2547,9 @@
     wdWidenBtn?.addEventListener("click", (e) => {
       if (!isDesktopDrawerViewport() || !activeWorkerKey) return;
       if (e?.detail > 0 && typeof wdWidenBtn.blur === "function") wdWidenBtn.blur();
+      const midW = (_drawerGlideState?.drawerEl === wdDrawer && _drawerGlideState?.curW > 0) ? _drawerGlideState.curW : 0;
       finishDrawerGlide(true);
-      const prevW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
+      const prevW = midW || _lastWorkerW || _lastDrawerW || drawerDefaultW();
       const resizeSnap = captureDrawerResizeSnapshot(wdDrawer);
       const lockSnap = resizeSnap.lockSnap;
       const appEl = $("#app");
@@ -2562,7 +2564,7 @@
       else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
       if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
       if (curWdMode() === "screen" && !isLayoutGliding()) requestAnimationFrame(() => fitWdTerm());
-      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+      if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
     });
     wdPopoutBtn?.addEventListener("click", (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;

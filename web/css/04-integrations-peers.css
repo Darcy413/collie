@@ -175,7 +175,7 @@
   border: 1px solid var(--line); background: var(--bg-2); color: var(--fg);
   font: 11.5px/1.55 var(--mono); overflow-x: auto; max-height: 240px;
   white-space: pre; tab-size: 2;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 
 /* Centered light modal (<dialog class="sheet int-sheet">) */
@@ -274,7 +274,7 @@ dialog.int-sheet .seg button {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 13px 18px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; align-content: start;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .int-sheet-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -1074,7 +1074,6 @@ dialog.int-sheet[data-modal-kind="peers"] .int-sheet-body {
   scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
-  scrollbar-color: var(--pm-line-2) transparent;
 }
 
 /* Scoped controls inside slim editorial peer modal */

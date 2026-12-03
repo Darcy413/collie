@@ -370,8 +370,9 @@
       syncThreadWideUI();
       return;
     }
+    const midW = (_drawerGlideState?.drawerEl === tdDrawer && _drawerGlideState?.curW > 0) ? _drawerGlideState.curW : 0;
     finishDrawerGlide(true);
-    const prevW = _lastThreadW || _lastDrawerW || drawerDefaultW();
+    const prevW = midW || _lastThreadW || _lastDrawerW || drawerDefaultW();
     const canResize = !opts.immediate && activeThreadRoot && isDesktopDrawerViewport();
     const resizeSnap = canResize ? captureDrawerResizeSnapshot(tdDrawer) : null;
     const lockSnap = resizeSnap ? resizeSnap.lockSnap : null;
@@ -390,7 +391,7 @@
       else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
     }
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;

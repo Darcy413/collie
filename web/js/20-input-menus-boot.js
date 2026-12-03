@@ -3254,5 +3254,43 @@
     }
     try { window.__collieRefreshSearchLang?.(); } catch {}
   }
+  // Quiet scrollbars: reveal a subtle thumb only while the user actively scrolls,
+  // then fade back to transparent at rest (never triggered by programmatic auto-scrolls,
+  // streaming appends, or layout glides).
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    const _scrollRevealTimers = new WeakMap();
+    let _userScrollIntentAt = 0;
+    let _scrollPointerDown = false;
+    const _markScrollIntent = () => {
+      _userScrollIntentAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    };
+    const _scrollKeys = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+    document.addEventListener("wheel", _markScrollIntent, { capture: true, passive: true });
+    document.addEventListener("touchstart", _markScrollIntent, { capture: true, passive: true });
+    document.addEventListener("touchmove", _markScrollIntent, { capture: true, passive: true });
+    document.addEventListener("pointerdown", () => { _scrollPointerDown = true; _markScrollIntent(); }, { capture: true, passive: true });
+    document.addEventListener("pointerup", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
+    document.addEventListener("pointercancel", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
+    document.addEventListener("keydown", (ev) => {
+      if (ev && _scrollKeys.has(ev.key)) _markScrollIntent();
+    }, { capture: true, passive: true });
+    document.addEventListener("scroll", (ev) => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now < programmaticScrollUntil) return;
+      if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
+      const el = ev && ev.target;
+      if (!el || el.nodeType !== 1 || !el.classList) return;
+      if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
+      const active = el.classList.contains("is-scrolling");
+      if (!active && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
+      if (!active) el.classList.add("is-scrolling");
+      const prev = _scrollRevealTimers.get(el);
+      if (prev) clearTimeout(prev);
+      _scrollRevealTimers.set(el, setTimeout(() => {
+        _scrollRevealTimers.delete(el);
+        el.classList.remove("is-scrolling");
+      }, 780));
+    }, { capture: true, passive: true });
+  }
   window.CollieI18n?.onChange?.(() => refreshAllForLang());
   boot();

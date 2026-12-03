@@ -471,7 +471,7 @@ select.picked { display: none !important; }
   position: fixed; inset: auto; z-index: 70; margin: 0;
   width: auto; height: auto; max-width: min(360px, calc(100vw - 16px)); max-height: min(380px, calc(var(--vh) - 24px)); overflow: auto;
   padding: 5px; background: var(--bg); color: var(--fg); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow-lg);
-  box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  box-sizing: border-box; scrollbar-width: thin;
   animation: pick-in .12s ease-out;
 }
 @keyframes pick-in { from { opacity: 0; transform: translate3d(0, -3px, 0); } }
@@ -1282,7 +1282,7 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 16px 20px 18px; display: grid; gap: 14px; align-content: start;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .mem-io-file {
   display: flex; align-items: center; gap: 10px; min-width: 0;
@@ -1468,7 +1468,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 16px 20px 18px; display: grid; gap: 14px; align-content: start;
-  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  scrollbar-width: thin;
 }
 .tm-mfield { display: grid; gap: 7px; min-width: 0; }
 .tm-lab { font-size: 12px; font-weight: 600; color: var(--fg-2); line-height: 1.4; }
@@ -1880,10 +1880,32 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .list .empty-hint { list-style: none; padding: 4px 0; }
 
-/* scrollbars: thin and quiet; the sidebar's shows only while you're on it */
-* { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.side-scroll { scrollbar-color: transparent transparent; transition: scrollbar-color .2s; }
-.side-scroll:hover, .side-scroll:focus-within { scrollbar-color: var(--line-2) transparent; }
+/* scrollbars: silent at rest (transparent); reveal whisper-thin thumb only while actively scrolling
+   or hovering compact panels so macOS Chrome/Safari never paint permanent heavy gray bars. */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.side-scroll, .viewer.chatbg, .fv-body, .td-body, .wd-thread, .np-body {
+  transition: scrollbar-color .22s ease;
+}
+.is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
+.side-scroll { scrollbar-color: transparent transparent; }
+.side-scroll:hover, .side-scroll.is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
+:is(.fv-body, .td-body, .wd-thread, .sheet-body, .dp-body, .np-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):is(:hover, .is-scrolling) {
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+@media (prefers-contrast: more) {
+  :root { --scroll-thumb: var(--fg-2); }
+}
+@supports not (scrollbar-color: auto) {
+  * { scrollbar-width: auto; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+  .is-scrolling::-webkit-scrollbar-thumb,
+  :is(.side-scroll, .fv-body, .td-body, .wd-thread, .sheet-body, .dp-body, .np-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):hover::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+  }
+}
 /* Centered columns keep their scrollbar slot on both sides so unfolding a
    section neither shifts them nor nudges them off the composer below. */
 .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: stable both-edges; }
