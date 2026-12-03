@@ -419,12 +419,6 @@
     }
     const navAutoPills = nie?.closest?.(".nav-auto-pills") || navQueue?.closest?.(".nav-auto-pills") || $(".nav-auto-pills");
     if (navAutoPills) navAutoPills.hidden = true;
-    const tabInboxCnt = $("#auto-tab-inbox-cnt");
-    if (tabInboxCnt) {
-      const q = Number(sup.queued) || 0;
-      tabInboxCnt.hidden = q <= 0;
-      setText(tabInboxCnt, q > 0 ? String(q) : "");
-    }
     syncSideActive({ skipBadge: true });
   }
 
@@ -1161,7 +1155,7 @@
     }
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) { detailPeekMode = ""; closeStream(); }
-    if (view === "auto" && next !== "auto") { clearInterval(autoTimer); clearMemoryHighlights(); closeMemoryReader({ silent: true }); disconnectInboxObserver(); }
+    if (view === "auto" && next !== "auto") { clearInterval(autoTimer); clearMemoryHighlights(); disconnectInboxObserver(); }
     if (view === "devices" && next !== "devices") clearInterval(devTimer);
     if (prevView === "collie" && next !== "collie") {
       if (replyTo && isSuperComposerEmpty()) setReply(null);

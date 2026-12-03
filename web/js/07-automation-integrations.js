@@ -167,7 +167,6 @@
   function applyAutoBodyMode(body, tab) {
     if (!body) return;
     body.classList.toggle("is-integrations", tab === "integrations");
-    body.classList.toggle("is-memory", tab === "memory");
   }
 
   function warmAutoIntegrations() {
@@ -281,7 +280,7 @@
       body._memSig = computeMemorySig(r);
       body._renderedTab = "memory";
       body._tabRendered = true;
-      renderMemoryView(body, r, { preserveScroll: false });
+      renderMemoryView(body, r, { preserveOpen: false });
       restoreAutoScroll(body, restore);
       return true;
     }
@@ -341,9 +340,10 @@
     if (autoTab !== "memory") {
       clearMemoryHighlights();
       cancelMemorySearch();
-      closeMemoryReader({ silent: true });
       memQuery = "";
+      memPreSearchOpen = null;
       memSearchRemote = null;
+      clearMemInsUndo();
     }
     if (autoTab !== "inbox") {
       disconnectInboxObserver();
@@ -900,7 +900,7 @@
         }
         const sig = computeMemorySig(nextData);
         memData = nextData;
-        if (sig !== body._memSig || body._renderedTab !== "memory" || !body.querySelector("#mem-shell")) {
+        if (sig !== body._memSig || body._renderedTab !== "memory" || !body.querySelector("#mem-content")) {
           const first = !body._memSig || body._renderedTab !== "memory";
           const keepTop = captureKeepTop(!first && !!body._tabRendered);
           applyAutoBodyMode(body, "memory");
@@ -908,7 +908,7 @@
           body._renderedTab = "memory";
           body._tabRendered = true;
           renderMemoryView(body, memQuery.trim() && memSearchRemote ? buildRemoteSearchMemoryView(nextData, memSearchRemote) : nextData, {
-            preserveScroll: !first && !memQuery.trim(),
+            preserveOpen: !first && !memQuery.trim(),
           });
           if (!memQuery.trim() && memDoneState.loaded && nextData.version && memDoneState.version !== nextData.version) {
             const doneFold = body.querySelector?.("details.mem-done[open]");
@@ -1323,7 +1323,7 @@
     const loadErrHTML = pluginErrors.length ? `<div class="int-modal-alert plg-load-errs" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.loadErrTitle"))}</strong><ul>${pluginErrors.map((e) => `<li><code class="mono">${esc(e.path || e.id || "")}</code> — ${esc(e.error || "")}</li>`).join("")}</ul></div></div>` : "";
 
     return `<div class="int-intro-row">
-        <span class="int-summary-stat"><span class="sdot ${errCount > 0 ? "error" : "connected"}" aria-hidden="true"></span><span>${esc(summaryText)}</span></span>
+        <span class="int-summary-stat">${esc(summaryText)}</span>
         <div class="int-intro-acts">
           <button type="button" class="btn small" id="btn-open-plugin-install" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installBtn"))}</button>
         </div>
@@ -1338,7 +1338,7 @@
         <span class="int-sec-path">~/.collie/plugins/</span>
       </div>
       ${loadErrHTML}
-      <section class="int-grid is-two" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>
+      <section class="int-grid" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>
       <details class="adv-fold" id="int-adv-fold">
         <summary>
           <span class="adv-sum-title">${esc(tx("int.advTitle", "自定义通知与本地脚本（高级）"))}</span>

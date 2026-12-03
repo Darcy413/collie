@@ -1015,98 +1015,12 @@
   let pickOpen = null;
   const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${GLYPHS[o.dataset.glyph] || ""}</span>`
     : o.dataset.dot ? `<span class="pi"><span class="dot ${esc(o.dataset.dot)}"></span></span>` : "";
-  function pickShouldUseSeg(sel) {
-    const maxSeg = Number(sel?.dataset?.segMax) || 0;
-    if (maxSeg < 2 || sel?.dataset?.loading === "1") return false;
-    const opts = Array.from(sel.options || []);
-    if (opts.length < 2 || opts.length > maxSeg) return false;
-    if (opts.some((o) => o.value === "__custom")) return false;
-    return true;
-  }
-  function ensureAutoSeg(sel, b) {
-    if (sel._seg) return sel._seg;
-    const seg = document.createElement("div");
-    seg.className = "auto-seg";
-    seg.setAttribute("role", "radiogroup");
-    const lbl = sel.dataset?.title || sel.title || sel.getAttribute?.("aria-label") || "";
-    if (lbl) seg.setAttribute("aria-label", lbl);
-    seg.addEventListener("click", (e) => {
-      const btn = e.target?.closest?.(".auto-seg-btn");
-      if (!btn || btn.disabled || sel.disabled) return;
-      const v = btn.dataset.v ?? "";
-      if (sel.value === v) return;
-      sel.value = v;
-      syncPick(sel);
-      sel.dispatchEvent(new Event("input", { bubbles: true }));
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    seg.addEventListener("keydown", (e) => {
-      const btns = [...(seg.querySelectorAll?.(".auto-seg-btn:not([disabled])") || [])];
-      if (!btns.length) return;
-      const cur = btns.indexOf(document.activeElement);
-      let next = -1;
-      if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (cur + 1 + btns.length) % btns.length;
-      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (cur - 1 + btns.length) % btns.length;
-      else if (e.key === "Home") next = 0;
-      else if (e.key === "End") next = btns.length - 1;
-      if (next < 0) return;
-      e.preventDefault();
-      const target = btns[next];
-      target.focus?.({ preventScroll: true });
-      const v = target.dataset.v ?? "";
-      if (sel.value !== v) {
-        sel.value = v;
-        syncPick(sel);
-        sel.dispatchEvent(new Event("input", { bubbles: true }));
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      }
-    });
-    sel._seg = seg;
-    if (typeof b.after === "function") b.after(seg);
-    return seg;
-  }
   function syncPick(sel) {
     const b = sel._pick;
     if (!b) return;
     const o = sel.selectedOptions?.[0];
     b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${esc(o.dataset?.short || o.textContent)}</span>` : "";
     b.disabled = sel.disabled;
-    const useSeg = pickShouldUseSeg(sel);
-    if (useSeg) {
-      if (pickOpen === sel) closePick();
-      b.hidden = true;
-      const seg = ensureAutoSeg(sel, b);
-      seg.hidden = !!sel.hidden;
-      const opts = Array.from(sel.options || []);
-      const curVal = sel.value;
-      const optSig = opts.map((opt) => `${opt.value}\x1f${opt.dataset?.short || opt.textContent}\x1f${opt.disabled ? 1 : 0}`).join("\x1e");
-      if (seg._optSig !== optSig) {
-        seg._optSig = optSig;
-        const hasMatch = opts.some((opt) => opt.value === curVal);
-        seg.innerHTML = opts.map((opt, idx) => {
-          const on = opt.value === curVal;
-          const dis = !!(sel.disabled || opt.disabled);
-          const text = opt.dataset?.short || opt.textContent;
-          return `<button type="button" class="auto-seg-btn${on ? " is-on" : ""}" role="radio" data-v="${esc(opt.value)}" aria-checked="${on ? "true" : "false"}" tabindex="${on || (!hasMatch && idx === 0) ? "0" : "-1"}"${dis ? " disabled" : ""}>${esc(text)}</button>`;
-        }).join("");
-      } else {
-        let anyChecked = false;
-        const btns = [...(seg.querySelectorAll?.(".auto-seg-btn") || [])];
-        for (let i = 0; i < btns.length; i++) {
-          const btn = btns[i];
-          const opt = opts[i];
-          const on = (btn.dataset.v ?? "") === curVal;
-          if (on) anyChecked = true;
-          btn.classList.toggle("is-on", on);
-          btn.setAttribute("aria-checked", on ? "true" : "false");
-          btn.tabIndex = on ? 0 : -1;
-          btn.disabled = !!(sel.disabled || opt?.disabled);
-        }
-        if (!anyChecked && btns[0]) btns[0].tabIndex = 0;
-      }
-      return;
-    }
-    if (sel._seg) sel._seg.hidden = true;
     b.hidden = sel.hidden;
   }
   function enhance(sel) {
@@ -1117,21 +1031,13 @@
     if (sel.title) b.title = sel.title;
     b.setAttribute("aria-haspopup", "listbox");
     b.setAttribute("aria-expanded", "false");
-    b.innerHTML = sel.dataset.pick === "chip"
-      ? `<span class="pv"></span><svg class="pc" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg>`
-      : `<span class="pv"></span><svg class="pc pc-ud" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 6.25L8 3.5l2.75 2.75M5.25 9.75L8 12.5l2.75-2.75"/></svg>`;
+    b.innerHTML = `<span class="pv"></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>`;
     sel._pick = b;
     sel.classList.add("picked");
     sel.tabIndex = -1;
     sel.setAttribute("aria-hidden", "true");
     sel.after(b);
-    sel.addEventListener("focus", () => {
-      if (sel._seg && !sel._seg.hidden) {
-        (sel._seg.querySelector?.('.auto-seg-btn[aria-checked="true"]') || sel._seg.querySelector?.(".auto-seg-btn"))?.focus?.({ preventScroll: true });
-      } else {
-        b.focus({ preventScroll: true });
-      }
-    });
+    sel.addEventListener("focus", () => b.focus({ preventScroll: true }));
     b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); pickOpen === sel ? closePick() : openPick(sel); });
     b.addEventListener("keydown", (e) => {
       if ((e.key === "ArrowDown" || e.key === "ArrowUp") && pickOpen !== sel) { e.preventDefault(); openPick(sel); }
