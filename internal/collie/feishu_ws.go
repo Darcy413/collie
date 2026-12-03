@@ -202,6 +202,17 @@ type feishuInboundEntry struct {
 	summary     string
 }
 
+type feishuFeedbackMsgMeta struct {
+	chatID       string
+	senderOpenID string
+	senderName   string
+}
+
+// FeishuFeedbackReplyOptions controls optional behavior of ReplyFeedbackGroup.
+type FeishuFeedbackReplyOptions struct {
+	NoMention bool
+}
+
 // FeishuAdapter implements Integration, OutboundIntegration, and
 // IntegrationDescriptor using the official Feishu/Lark WebSocket SDK.
 type FeishuAdapter struct {
@@ -233,7 +244,7 @@ type FeishuAdapter struct {
 	parentWaiters      map[string][]chan struct{} // parent message_id awaited by out-of-order child
 	sentCards          map[string]string          // outbound Feishu message_id -> clean text (fallback for quoted Card 2.0)
 	sentCardOrder      []string
-	feedbackMsgChats   map[string]string // inbound feedback message_id -> feedback chat_id (cross-chat guard)
+	feedbackMsgChats   map[string]feishuFeedbackMsgMeta // inbound feedback message_id -> chat_id & sender metadata (in-memory only; cross-chat guard + auto-mention)
 	feedbackMsgOrder   []string
 	senderNames        map[string]feishuSenderCache
 
@@ -250,7 +261,7 @@ func newFeishuAdapter(sp *Super, mgr *IntegrationManager) *FeishuAdapter {
 		inFlightMsgs:     map[string]chan struct{}{},
 		parentWaiters:    map[string][]chan struct{}{},
 		sentCards:        map[string]string{},
-		feedbackMsgChats: map[string]string{},
+		feedbackMsgChats: map[string]feishuFeedbackMsgMeta{},
 		senderNames:      map[string]feishuSenderCache{},
 	}
 	fa.rehydrateOrigins("")
@@ -730,16 +741,21 @@ func (f *FeishuAdapter) resolveSenderName(ctx context.Context, client *larksdk.C
 }
 
 func (f *FeishuAdapter) resolveSenderLabel(ctx context.Context, client *larksdk.Client, openID string) (label, from string) {
+	label, from, _ = f.resolveSenderIdentity(ctx, client, openID)
+	return label, from
+}
+
+func (f *FeishuAdapter) resolveSenderIdentity(ctx context.Context, client *larksdk.Client, openID string) (label, from, name string) {
 	openID = strings.TrimSpace(openID)
 	if openID == "" {
-		return "匿名用户", "feishu-group"
+		return "匿名用户", "feishu-group", ""
 	}
 	masked := maskIdentifier(openID)
-	name := f.resolveSenderName(ctx, client, openID)
+	name = f.resolveSenderName(ctx, client, openID)
 	if name != "" {
-		return fmt.Sprintf("%s (%s)", name, masked), name
+		return fmt.Sprintf("%s (%s)", name, masked), name, name
 	}
-	return masked, masked
+	return masked, masked, ""
 }
 
 func formatFeishuGroupFeedback(senderLabel, chatID, messageID, text string) string {
@@ -889,9 +905,9 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 			skipMsgIDs:      skipIDs,
 			triggerCreateTS: normalizeFeishuEpochMillis(parseFeishuCreateTime(msg.CreateTime)),
 		})
-		senderLabel, senderFrom := f.resolveSenderLabel(ctx, client, senderOpenID)
+		senderLabel, senderFrom, senderName := f.resolveSenderIdentity(ctx, client, senderOpenID)
 		f.recordFeedbackEvent(time.Now())
-		f.recordFeedbackMessage(messageID, chatID)
+		f.recordFeedbackMessage(messageID, chatID, senderOpenID, senderName)
 		if sink != nil {
 			if _, err := sink.EmitEvent(ctx, ExternalEvent{
 				Source:   feishuKind,
@@ -4050,16 +4066,21 @@ func (f *FeishuAdapter) recordFeedbackEvent(at time.Time) {
 	}
 }
 
-func (f *FeishuAdapter) recordFeedbackMessage(messageID, chatID string) {
+func (f *FeishuAdapter) recordFeedbackMessage(messageID, chatID, senderOpenID, senderName string) {
 	messageID = strings.TrimSpace(messageID)
 	chatID = strings.TrimSpace(chatID)
 	if messageID == "" || chatID == "" {
 		return
 	}
+	meta := feishuFeedbackMsgMeta{
+		chatID:       chatID,
+		senderOpenID: strings.TrimSpace(senderOpenID),
+		senderName:   strings.TrimSpace(senderName),
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.feedbackMsgChats == nil {
-		f.feedbackMsgChats = map[string]string{}
+		f.feedbackMsgChats = map[string]feishuFeedbackMsgMeta{}
 	}
 	if _, exists := f.feedbackMsgChats[messageID]; !exists {
 		f.feedbackMsgOrder = append(f.feedbackMsgOrder, messageID)
@@ -4069,7 +4090,7 @@ func (f *FeishuAdapter) recordFeedbackMessage(messageID, chatID string) {
 			delete(f.feedbackMsgChats, drop)
 		}
 	}
-	f.feedbackMsgChats[messageID] = chatID
+	f.feedbackMsgChats[messageID] = meta
 }
 
 var feishuSafeIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,128}$`)
@@ -4080,8 +4101,11 @@ var feishuSafeIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,128}$`)
 //  2. reply_to_message_id is mandatory (prevents unsolicited group broadcasts);
 //  3. if reply_to_message_id was observed in another chat, reject cross-chat mixup;
 //  4. sends a clean plain-text quote-reply (never exposes private Hub jump links
-//     or interactive buttons, and never mutates lastInbound / lastP2P routing).
-func (f *FeishuAdapter) ReplyFeedbackGroup(ctx context.Context, chatID, replyToMessageID, text string) (OutboundReceipt, error) {
+//     or interactive buttons, and never mutates lastInbound / lastP2P routing);
+//  5. unless disabled via NoMention, auto-prefixes an <at user_id="..."> mention
+//     for the original feedback sender recorded in memory (degrading safely when
+//     missing or invalid, and never leaking raw open_id to LLM/UI/sentCards).
+func (f *FeishuAdapter) ReplyFeedbackGroup(ctx context.Context, chatID, replyToMessageID, text string, opts ...FeishuFeedbackReplyOptions) (OutboundReceipt, error) {
 	chatID = strings.TrimSpace(chatID)
 	replyToMessageID = strings.TrimSpace(replyToMessageID)
 	text = strings.TrimSpace(text)
@@ -4120,13 +4144,22 @@ func (f *FeishuAdapter) ReplyFeedbackGroup(ctx context.Context, chatID, replyToM
 	}
 
 	f.mu.RLock()
-	recordedChat := f.feedbackMsgChats[replyToMessageID]
+	meta, hasMeta := f.feedbackMsgChats[replyToMessageID]
 	f.mu.RUnlock()
-	if recordedChat != "" && recordedChat != chatID {
+	if hasMeta && meta.chatID != "" && meta.chatID != chatID {
 		return OutboundReceipt{}, errors.New("目标消息 ID 与指定群 ID 不匹配，已拒绝外发")
 	}
 
-	contentBytes, err := json.Marshal(map[string]string{"text": text})
+	var opt FeishuFeedbackReplyOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	outboundText := text
+	if hasMeta && !opt.NoMention {
+		outboundText = prependFeishuTextMention(outboundText, meta.senderOpenID, meta.senderName)
+	}
+
+	contentStr, err := marshalJSONNoEscapeHTML(map[string]string{"text": outboundText})
 	if err != nil {
 		return OutboundReceipt{}, err
 	}
@@ -4136,7 +4169,7 @@ func (f *FeishuAdapter) ReplyFeedbackGroup(ctx context.Context, chatID, replyToM
 		MessageId(replyToMessageID).
 		Body(larkim.NewReplyMessageReqBodyBuilder().
 			MsgType("text").
-			Content(string(contentBytes)).
+			Content(contentStr).
 			Build()).
 		Build()
 	resp, err := client.Im.V1.Message.Reply(sctx, req)
@@ -4958,14 +4991,18 @@ func nonEmpty(a, b string) string {
 
 // ---------------------------------------------------------------- card builders (JSON 2.0)
 
-func marshalCardJSON(card map[string]any) (string, error) {
+func marshalJSONNoEscapeHTML(v any) (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(card); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
 	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
+func marshalCardJSON(card map[string]any) (string, error) {
+	return marshalJSONNoEscapeHTML(card)
 }
 
 var feishuMentionOpenIDRe = regexp.MustCompile(`^ou_[A-Za-z0-9_-]{1,125}$`)
@@ -4976,6 +5013,56 @@ func sanitizeFeishuMentionOpenID(openID string) string {
 		return ""
 	}
 	return openID
+}
+
+func sanitizeFeishuTextMentionName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(name))
+	lastSpace := false
+	for _, r := range name {
+		switch r {
+		case '<', '>':
+			continue
+		case '\r', '\n', '\t':
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		default:
+			if r < 0x20 || r == 0x7f {
+				continue
+			}
+			b.WriteRune(r)
+			lastSpace = r == ' '
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func feishuTextMentionTag(openID, name string) string {
+	id := sanitizeFeishuMentionOpenID(openID)
+	if id == "" {
+		return ""
+	}
+	return fmt.Sprintf(`<at user_id="%s">%s</at>`, id, sanitizeFeishuTextMentionName(name))
+}
+
+func prependFeishuTextMention(text, openID, name string) string {
+	if strings.Contains(strings.ToLower(text), "<at user_id=") {
+		return text
+	}
+	tag := feishuTextMentionTag(openID, name)
+	if tag == "" {
+		return text
+	}
+	if text == "" {
+		return tag
+	}
+	return tag + " " + text
 }
 
 func firstValidFeishuOpenID(ids []string) string {

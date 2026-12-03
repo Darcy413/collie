@@ -616,9 +616,10 @@ func parseFeishuReply(args []string, in io.Reader, tty bool) (map[string]any, er
 	chatID := fs.String("chat", "", "target Feishu feedback group chat_id (must be in feedback_chat_ids)")
 	replyTo := fs.String("reply-to", "", "original Feishu message_id to quote-reply")
 	confirm := fs.Bool("confirm", false, "explicitly confirm human approved sending this group reply")
+	noMention := fs.Bool("no-mention", false, "skip auto-prefixing @mention of the original sender")
 	reordered := reorderKnownFlagsFirst(args,
 		map[string]bool{"chat": true, "reply-to": true},
-		map[string]bool{"confirm": true, "h": true, "help": true},
+		map[string]bool{"confirm": true, "no-mention": true, "h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
 		return nil, err
@@ -636,17 +637,21 @@ func parseFeishuReply(args []string, in io.Reader, tty bool) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	body := map[string]any{
 		"chat_id":             strings.TrimSpace(*chatID),
 		"reply_to_message_id": strings.TrimSpace(*replyTo),
 		"text":                text,
 		"confirm":             true,
-	}, nil
+	}
+	if *noMention {
+		body["no_mention"] = true
+	}
+	return body, nil
 }
 
 func cliFeishu(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie feishu reply --chat <chat_id> --reply-to <message_id> --confirm <text>")
+		return fmt.Errorf("usage: collie feishu reply --chat <chat_id> --reply-to <message_id> --confirm [--no-mention] <text>")
 	}
 	switch args[0] {
 	case "reply":
