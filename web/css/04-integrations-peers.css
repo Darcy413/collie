@@ -2431,6 +2431,14 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
 }
 
 /* Quiet Read-Only Archive Footer (Zero Input Chrome) */
+.pm-hist-repair {
+  margin-top: auto; padding: 10px 0; border-top: 1px solid var(--pm-line);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  font-size: 12px; color: var(--pm-fg-2);
+}
+.pm-hist-repair-txt { display: inline-flex; align-items: center; gap: 7px; color: var(--pm-attn); font-weight: 500; }
+.pm-hist-repair-acts { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pm-hist-repair + .pm-readonly-foot { margin-top: 0; }
 .pm-readonly-foot {
   margin-top: auto;
   padding-top: 12px;

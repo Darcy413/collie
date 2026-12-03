@@ -19580,7 +19580,7 @@
               </div>
             </div>
             ${isRevoked
-              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}">${esc(tx("peer.historyBtn", "往来"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
+              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}">${esc(tx("peer.historyBtn", "往来"))}</button><button type="button" class="btn ghost small" data-peer-ov-repair-cmd="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyCmdTitle", "复制给对方 Collie 的自然语言重配口令"))}">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
               : (!isIn && !isOut)
                 ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}">${esc(tx("peer.historyBtn", "往来"))}</button><button type="button" class="btn ghost small" data-peer-open="list">${esc(tx("common.manage", "管理 ›"))}</button></div>`
                 : `<button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>`}
@@ -22424,6 +22424,32 @@
     return "";
   }
 
+  let cachedPeerInvite = null;
+  function peerCommandText(inv) {
+    const code = String(inv?.invite_code || "").trim();
+    if (!code) return "";
+    return tx("peer.cmdText", "帮我加这个好狗友：{code}", { code });
+  }
+  function getUsableCachedPeerInvite(draft, data) {
+    const cand = draft?.invite || cachedPeerInvite;
+    if (!cand?.invite_code) return null;
+    if (data?.hub_id && cand.hub_id && cand.hub_id !== data.hub_id) return null;
+    if (data?.hub_name && cand.hub_name && cand.hub_name !== data.hub_name) return null;
+    return cand;
+  }
+  function openPeerCardForRepair(draft) {
+    const revealAdv = () => {
+      const det = $("#peer-adv-details");
+      if (det) det.open = true;
+    };
+    if (draft && intModal?.open && intModalKind === "peers" && intModalDraft === draft) {
+      switchPeerTab("card");
+      revealAdv();
+      return;
+    }
+    openPeerModal("card", { refresh: true }).then(() => revealAdv());
+  }
+
   function peerShareText(inv, fallbackName = tx("peer.myCollie", "我的 Collie")) {
     const joinUrl = peerInviteJoinURL(inv);
     const name = inv?.hub_name || fallbackName || tx("peer.myCollie", "我的 Collie");
@@ -22605,9 +22631,11 @@
       if (reset) {
         d.invitesByMode = {};
         d.resetConfirm = false;
+        cachedPeerInvite = null;
       }
       d.invitesByMode[cacheKey] = inv;
       d.invite = inv;
+      cachedPeerInvite = inv;
       d.inviteLoading = false;
       d.inviteErr = "";
       patchPeerQRCard();
@@ -22622,7 +22650,8 @@
     }
   }
 
-  async function copyMyPeerInviteForRepair(peerName, btnEl, draft) {
+  async function copyMyPeerInviteForRepair(peerName, btnEl, draft, opts = {}) {
+    const mode = opts?.mode === "command" ? "command" : "link";
     const prevLabel = btnEl?.querySelector?.("span")?.textContent || btnEl?.textContent || "";
     const setBtnLabel = (txt) => {
       if (!btnEl?.isConnected) return;
@@ -22641,34 +22670,49 @@
       toast(tx("peer.nameGuideToast", "先填个好认的名字吧，狗友更容易认出你"));
       return;
     }
-    if (btnEl) btnEl.disabled = true;
+    let inv = getUsableCachedPeerInvite(draft, data);
+    let fetched = false;
     try {
-      let inv = draft?.invite;
       if (!inv?.invite_code) {
+        if (btnEl) btnEl.disabled = true;
+        fetched = true;
         inv = await api("/api/super/peers/invite", { method: "POST", body: {} });
-        if (draft) draft.invite = inv;
+        if (inv?.invite_code) {
+          cachedPeerInvite = inv;
+          if (draft) draft.invite = inv;
+        }
       }
       if (!inv?.invite_code) {
         toast(tx("peer.copyInviteFail", "复制失败，请打开名片页手动复制邀请码"), "attn");
         return;
       }
-      const share = peerShareText(inv, data?.hub_name || tx("peer.myCollie", "我的 Collie"));
-      const ok = await copyText(share);
+      const payload = mode === "command"
+        ? peerCommandText(inv)
+        : peerShareText(inv, data?.hub_name || tx("peer.myCollie", "我的 Collie"));
+      const ok = await copyText(payload);
       if (!ok) {
-        toast(tx("peer.copyInviteFail", "复制失败，请展开下方高级详情手动复制邀请码"), "attn");
+        openPeerCardForRepair(draft);
+        toast(tx("peer.copyInviteFailOpenCard", "自动复制受限，已打开名片页以便手动复制"), "attn");
         return;
       }
-      toast(peerName
-        ? tx("peer.repairCopyOk", "已复制你的邀请链接，发给「{name}」即可重新配对", { name: peerName })
-        : tx("peer.copyInviteOk", "已复制邀请链接，发给狗友即可申请"));
-      setBtnLabel(tx("peer.copiedInviteBtn", "已复制链接"));
+      if (mode === "command") {
+        toast(peerName
+          ? tx("peer.repairCopyCmdOk", "已复制重配口令，发给「{name}」转发给 TA 的 Collie 即可重配", { name: peerName })
+          : tx("peer.copiedCmd", "已复制给 Collie 的口令"));
+        setBtnLabel(tx("peer.copiedCmdBtn", "已复制口令"));
+      } else {
+        toast(peerName
+          ? tx("peer.repairCopyOk", "已复制你的邀请链接，发给「{name}」即可重新配对", { name: peerName })
+          : tx("peer.copyInviteOk", "已复制邀请链接，发给狗友即可申请"));
+        setBtnLabel(tx("peer.copiedInviteBtn", "已复制链接"));
+      }
       setTimeout(() => {
         if (prevLabel) setBtnLabel(prevLabel);
       }, 1800);
     } catch (err) {
       toast(err?.message || tx("common.copyFailed", "复制失败"), "attn");
     } finally {
-      if (btnEl?.isConnected) btnEl.disabled = false;
+      if (fetched && btnEl?.isConnected) btnEl.disabled = false;
     }
   }
 
@@ -23335,6 +23379,16 @@
       });
       return;
     }
+    const revokedStripHTML = peer?.status === "revoked_by_peer"
+      ? `<div class="pm-hist-repair" role="status"><span class="pm-hist-repair-txt"><span class="pm-sdot attn" aria-hidden="true"></span>${esc(tx("peer.histRevokedHint", "令牌已失效，需重新配对"))}</span><span class="pm-hist-repair-acts"><button type="button" class="pm-text-act" data-peer-hist-repair="link">${esc(tx("peer.copyInviteBtn", "复制邀请链接"))}</button><button type="button" class="pm-text-act" data-peer-hist-repair="command">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="pm-text-act" data-peer-hist-card>${esc(tx("peer.openCardResetShort", "名片 / 重置"))}</button></span></div>`
+      : "";
+    const bindHistRepair = () => {
+      slot.querySelectorAll?.("[data-peer-hist-repair]")?.forEach?.((btn) => {
+        btn.addEventListener("click", () => copyMyPeerInviteForRepair(displayName, btn, d, { mode: btn.dataset.peerHistRepair }));
+      });
+      slot.querySelector?.("[data-peer-hist-card]")?.addEventListener?.("click", () => openPeerCardForRepair(d));
+    };
+
     if (!d.historyMsgs.length) {
       d.historyTopicCount = 0;
       syncPeerHistoryHeader();
@@ -23342,7 +23396,8 @@
         <svg class="pm-hist-state-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <h3>${esc(tx("peer.historyEmptyTitle", "还没有往来记录"))}</h3>
         <p>${esc(tx("peer.historyEmptyDesc", "你让 Collie 给「{name}」发消息，或对方来信时，往来记录会干净地收在这里。", { name: displayName }))}</p>
-      </div>`;
+      </div>${revokedStripHTML}`;
+      bindHistRepair();
       return;
     }
 
@@ -23383,8 +23438,9 @@
       <span>${esc(tx("peer.historyReadonlyFoot", "往来记录只读归档 · 如需跟进，请在主会话直接交代 Collie"))}</span>
     </footer>`;
 
-    slot.innerHTML = `<div class="pm-hist-timeline" role="log" aria-label="${esc(tx("peer.historyListAria", "与 {name} 的往来记录", { name: displayName }))}">${daysHTML}${moreHTML}</div>${footHTML}`;
+    slot.innerHTML = `<div class="pm-hist-timeline" role="log" aria-label="${esc(tx("peer.historyListAria", "与 {name} 的往来记录", { name: displayName }))}">${daysHTML}${moreHTML}</div>${revokedStripHTML}${footHTML}`;
     slot.querySelector("#peer-hist-more")?.addEventListener("click", () => loadMorePeerHistory());
+    bindHistRepair();
 
     if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(peerHistoryScrollRAF);
@@ -24163,6 +24219,7 @@
             // endpoint `collie peer config --mode` uses), then refresh the
             // card. The invite call itself no longer carries a mode.
             const res = await api("/api/super/peers/settings", { method: "POST", body: { default_mode: next } });
+            cachedPeerInvite = null;
             const savedMode = peerModeInfo(res?.default_mode || next).id;
             d.genMode = savedMode;
             if (d.data) d.data.default_mode = savedMode;
@@ -24279,6 +24336,14 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
         <span>${esc(tx("peer.renameMenu", "修改备注名"))}</span>
       </button>
+      ${isRevoked ? `<button type="button" class="pm-pop-act"${roleItem} data-pm-act="copy-repair-cmd">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span>${esc(tx("peer.repairCopyCmdBtn", "复制重配口令"))}</span>
+      </button>
+      <button type="button" class="pm-pop-act"${roleItem} data-pm-act="open-card-reset">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        <span>${esc(tx("peer.openCardResetMenu", "查看名片 / 重置邀请"))}</span>
+      </button>` : ""}
       ${!isRevoked ? `<button type="button" class="pm-pop-act"${roleItem} data-pm-act="ping" ${pingBusy ? "disabled" : ""}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14 0M8.5 16.05a6 6 0 0 1 7 0"/><circle cx="12" cy="19.5" r=".8" fill="currentColor" stroke="none"/></svg>
         <span>${esc(pingBusy ? tx("peer.pingBusy", "探测中…") : tx("peer.pingBtn", "测试连通"))}</span>
@@ -24309,6 +24374,14 @@
         if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
         if (act === "history") {
           enterPeerHistory(p.id);
+          return;
+        }
+        if (act === "copy-repair-cmd") {
+          copyMyPeerInviteForRepair(p.name || "", null, d, { mode: "command" });
+          return;
+        }
+        if (act === "open-card-reset") {
+          openPeerCardForRepair(d);
           return;
         }
         if (act === "ping") {
@@ -24569,6 +24642,12 @@
     if (codeEl) {
       setText(codeEl, inv?.invite_code || (d.inviteLoading ? tx("common.loading", "加载中…") : "-"));
       codeEl.title = inv?.invite_code || "";
+    }
+    const cmdEl = $("#peer-adv-cmd");
+    if (cmdEl) {
+      const cmdTxt = peerCommandText(inv);
+      setText(cmdEl, cmdTxt || (d.inviteLoading ? tx("common.loading", "加载中…") : "-"));
+      cmdEl.title = cmdTxt;
     }
     setText($("#peer-adv-hub-id"), inv?.hub_id || data.hub_id || "-");
 
@@ -25377,6 +25456,7 @@
       // The invite payload encodes the bio as the other side's initial note;
       // drop the cached invite so the QR/link regenerate with the new bio.
       d.invitesByMode = {};
+      cachedPeerInvite = null;
       d.savingHubBio = false;
       syncPeerBioDisplay(d.hubBioInput);
       await ensurePeerInvite(false);
@@ -25606,6 +25686,13 @@
                   </div>
                 </div>
                 <div class="pm-adv-row">
+                  <span class="pm-adv-k">${esc(tx("peer.advCmd", "对话口令"))}</span>
+                  <div class="pm-adv-v">
+                    <span class="pm-adv-code" id="peer-adv-cmd">-</span>
+                    <button type="button" class="pm-text-act" id="peer-adv-copy-cmd">${esc(tx("common.copy", "复制"))}</button>
+                  </div>
+                </div>
+                <div class="pm-adv-row">
                   <span class="pm-adv-k">${esc(tx("peer.advHubId", "本机标识"))}</span>
                   <div class="pm-adv-v">
                     <span class="pm-adv-code" id="peer-adv-hub-id">${esc(data.hub_id || "-")}</span>
@@ -25809,6 +25896,7 @@
         d._dataSig = peerDataSig(pr);
         d.hubNameInput = pr.hub_name || next;
         d.invitesByMode = {};
+        cachedPeerInvite = null;
         d.savingHubName = false;
         patchPeerNameGuidance();
         await ensurePeerInvite(false);
@@ -25936,6 +26024,18 @@
       }
       const ok = await copyText(d.invite.invite_code);
       toast(ok ? tx("peer.copiedCode", "已复制邀请码") : tx("common.copyFailed", "复制失败"), ok ? undefined : "attn");
+    });
+    $("#peer-adv-copy-cmd")?.addEventListener("click", async () => {
+      const cmdTxt = peerCommandText(d.invite);
+      if (!cmdTxt) return;
+      if (d.data?.name_auto === true) {
+        openNameEditor();
+        nudgePeerNameHint();
+        toast(tx("peer.nameGuideToast", "先填个好认的名字吧，狗友更容易认出你"));
+        return;
+      }
+      const ok = await copyText(cmdTxt);
+      toast(ok ? tx("peer.copiedCmd", "已复制给 Collie 的口令") : tx("common.copyFailed", "复制失败"), ok ? undefined : "attn");
     });
     $("#peer-reset-ask")?.addEventListener("click", () => {
       d.resetConfirm = true;
@@ -29699,6 +29799,10 @@
         const lbl = t.querySelector(".peer-ov-toggle-txt");
         if (lbl) lbl.textContent = peerOverviewToggleLabel(ov.expanded, ov.hiddenCount);
       }
+      return;
+    }
+    if (t.dataset.peerOvRepairCmd) {
+      copyMyPeerInviteForRepair(t.dataset.peerName || "", t, null, { mode: "command" });
       return;
     }
     if (t.dataset.peerOvRepair) {

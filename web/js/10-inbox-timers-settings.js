@@ -2143,6 +2143,10 @@
       }
       return;
     }
+    if (t.dataset.peerOvRepairCmd) {
+      copyMyPeerInviteForRepair(t.dataset.peerName || "", t, null, { mode: "command" });
+      return;
+    }
     if (t.dataset.peerOvRepair) {
       copyMyPeerInviteForRepair(t.dataset.peerName || "", t, null);
       return;
