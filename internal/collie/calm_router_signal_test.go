@@ -466,6 +466,17 @@ func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
 			t.Fatalf("ROUTER.md ## Each turn should stay strictly positive (found %q):\n%s", neg, doc[eachStart:eachEnd])
 		}
 	}
+	talkStart := eachEnd + 1
+	talkEnd := strings.Index(doc, "\n## Memory\n")
+	if talkEnd <= talkStart {
+		t.Fatalf("ROUTER.md missing ## Talking to the human section boundaries:\n%s", doc)
+	}
+	talkLower := strings.ToLower(doc[talkStart:talkEnd])
+	for _, neg := range []string{"never", "don't", "do not", "avoid", "instead of"} {
+		if strings.Contains(talkLower, neg) {
+			t.Fatalf("ROUTER.md ## Talking to the human should stay strictly positive (found %q):\n%s", neg, doc[talkStart:talkEnd])
+		}
+	}
 	driveStart := strings.Index(doc, "## Drive it forward\n")
 	if driveStart < 0 {
 		t.Fatalf("ROUTER.md missing ## Drive it forward section:\n%s", doc)
