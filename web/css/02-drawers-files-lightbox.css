@@ -974,7 +974,7 @@ body.dragging { cursor: col-resize; user-select: none; }
   }
   .wd-thread > .thread-skel {
     opacity: 1;
-    transition: opacity 130ms ease-out;
+    transition: opacity 180ms var(--ease-out-expo);
   }
   @starting-style {
     .wd-thread > .thread-skel {
