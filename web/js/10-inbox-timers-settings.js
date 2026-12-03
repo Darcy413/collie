@@ -1927,15 +1927,18 @@
       recommendedFoldOpen = !!d.open;
       return;
     }
+    if (d.id === "mem-done-fold" || d.classList.contains("mem-done")) {
+      memDoneFoldOpen = !!d.open;
+      if (d.open && d.hasAttribute("data-done-lazy")) {
+        loadMoreDoneMemory(d, { reset: true });
+      }
+      return;
+    }
+    if (d.id === "mem-msg-fold") {
+      memMsgFoldOpen = !!d.open;
+      return;
+    }
     if (!d.open) return;
-    if (d.classList.contains("mem-done") && d.hasAttribute("data-done-lazy")) {
-      loadMoreDoneMemory(d, { reset: true });
-      return;
-    }
-    if (d.classList.contains("mem-fold")) {
-      hydrateMemoryFold(d);
-      return;
-    }
     if (d.hasAttribute("data-ended-timers") && d.hasAttribute("data-ended-lazy")) {
       loadMoreEndedTimers(d, { reset: true });
       return;
@@ -1949,15 +1952,10 @@
     e.preventDefault();
     const f = e.target;
     try {
-      if (f.classList.contains("mem-edit")) {
-        const path = f.closest("[data-path]").dataset.path;
-        const text = f.text.value;
-        await api("/api/super/memory", { body: { path, text } });
-        memFileCache.set(path, { text, size: new Blob([text]).size, mod: new Date().toISOString(), title: memTitleFromText(text), preview: memFirstLine(text, "") });
-        memEditing = false;
-        $("#auto-body")._memSig = "";
-        toast(tx("common.saved", "已保存"));
-        loadAuto();
+      if (f.id === "mem-reader-edit-form" || f.classList.contains("mem-edit")) {
+        const path = f.dataset?.path || f.closest?.("[data-path]")?.dataset?.path || memSelectedPath;
+        const text = f.text?.value ?? f.querySelector?.("textarea")?.value ?? "";
+        if (path) await saveMemoryReader(path, text, f);
       } else if (f.id === "settings-form") {
         f._autoSave?.flush();
       }
@@ -2209,123 +2207,21 @@
       selectInboxThread(t.dataset.inboxPickThread);
       return;
     }
+    if (t.dataset.openPath) {
+      openMemoryReader(t.dataset.openPath, { edit: t.dataset.openEdit === "1" });
+      return;
+    }
+    if (t.dataset.act === "mem-dream-jump") {
+      const latest = (memData?.dreams || [])[0];
+      if (latest) openMemoryReader("dreams/" + latest.name);
+      return;
+    }
+    if (t.dataset.act === "mem-start-edit" || t.dataset.act === "mem-cancel-edit" || t.dataset.act === "mem-close-reader") {
+      handleMemoryReaderAction(t.dataset.act);
+      return;
+    }
     if (t.dataset.act === "mem-search-clear") {
       setMemoryQuery("", { syncInput: true, focus: true });
-      return;
-    }
-    if (t.dataset.act === "dream-sum-toggle") {
-      memDreamExpanded = !memDreamExpanded;
-      if (memData) renderMemoryView($("#auto-body"), memData, { preserveOpen: true });
-      return;
-    }
-    if (t.dataset.act === "mem-ins-edit") {
-      const box = t.closest("[data-path]");
-      if (!box) return;
-      const path = box.dataset.path || "instructions.md";
-      const file = resolveCachedMemFile(path, "file");
-      clearMemInsUndo();
-      box.open = true;
-      memEditing = true;
-      const form = ensureMemoryEditForm(box, file?.text || "");
-      if (form) form.hidden = false;
-      const viewEl = box.querySelector("[data-view]");
-      if (viewEl) viewEl.hidden = true;
-      const toolsEl = box.querySelector(".mem-tools");
-      if (toolsEl) toolsEl.hidden = true;
-      const ta = form?.querySelector("textarea") || box.querySelector("textarea");
-      if (ta) {
-        const sLine = Number(t.dataset.line);
-        const eLine = Number(t.dataset.endLine ?? t.dataset.line);
-        ta.focus();
-        if (Number.isInteger(sLine) && sLine >= 0) {
-          const { start, end } = lineRangeOffsets(ta.value, sLine, Number.isInteger(eLine) ? eLine : sLine);
-          ta.setSelectionRange?.(start, end);
-          const lineH = parseFloat(getComputedStyle(ta).lineHeight) || 21;
-          ta.scrollTop = Math.max(0, (sLine - 3) * lineH);
-        }
-      }
-      return;
-    }
-    if (t.dataset.act === "mem-ins-del") {
-      const box = t.closest("[data-path]");
-      const path = box?.dataset.path || "instructions.md";
-      const file = (memData?.files || []).find((x) => x.name === path);
-      if (!file) return;
-      const sLine = Number(t.dataset.line);
-      const eLine = Number(t.dataset.endLine ?? t.dataset.line);
-      const prevText = file.text || "";
-      const nextText = removeInstructionLines(prevText, sLine, eLine);
-      if (nextText === prevText) return;
-      const rowText = (t.closest(".mem-ins-item")?.querySelector(".mem-ins-text")?.textContent || "").trim();
-      const label = rowText.length > 26 ? rowText.slice(0, 26) + "…" : (rowText || tx("mem.insInferredFallback", "该条推断"));
-      t.disabled = true;
-      try {
-        await api("/api/super/memory", { body: { path, text: nextText } });
-        clearMemInsUndo();
-        memInsUndo = {
-          prevText,
-          label,
-          timer: setTimeout(() => {
-            memInsUndo = null;
-            if (view === "auto" && autoTab === "memory" && !memEditing && memData) {
-              renderMemoryView($("#auto-body"), memData, { preserveOpen: true });
-            }
-          }, 12000),
-        };
-        file.text = nextText;
-        $("#auto-body")._memSig = "";
-        toast(tx("common.deletedAndSaved", "已删掉并保存"));
-        await loadAuto();
-      } catch (err) {
-        t.disabled = false;
-        toast(err.message, "attn");
-      }
-      return;
-    }
-    if (t.dataset.act === "mem-ins-undo") {
-      if (!memInsUndo) return;
-      const prevText = memInsUndo.prevText;
-      t.disabled = true;
-      try {
-        await api("/api/super/memory", { body: { path: "instructions.md", text: prevText } });
-        clearMemInsUndo();
-        $("#auto-body")._memSig = "";
-        toast(tx("common.restored", "已恢复"));
-        await loadAuto();
-      } catch (err) {
-        t.disabled = false;
-        toast(err.message, "attn");
-      }
-      return;
-    }
-    if (t.dataset.act === "mem-edit" || t.dataset.act === "mem-cancel") {
-      const box = t.closest("[data-path]");
-      if (!box) return;
-      memEditing = t.dataset.act === "mem-edit";
-      if (memEditing) {
-        clearMemInsUndo();
-        const path = box.dataset.path;
-        let file = resolveCachedMemFile(path, "file");
-        if (!file || file.summary_only) {
-          try { file = await ensureMemFileText(path, "file"); } catch (err) { memEditing = false; toast(err.message, "attn"); return; }
-        }
-        const form = ensureMemoryEditForm(box, file?.text || "");
-        if (form) form.hidden = false;
-        const viewEl = box.querySelector("[data-view]");
-        if (viewEl) viewEl.hidden = true;
-        const toolsEl = box.querySelector(".mem-tools");
-        if (toolsEl) toolsEl.hidden = true;
-        form?.querySelector("textarea")?.focus();
-      } else {
-        const form = box.querySelector(".mem-edit");
-        if (form) form.hidden = true;
-        const viewEl = box.querySelector("[data-view]");
-        if (viewEl) viewEl.hidden = false;
-        const toolsEl = box.querySelector(".mem-tools");
-        if (toolsEl) toolsEl.hidden = false;
-        $("#auto-body")._memSig = "";
-        loadAuto();
-      }
       return;
     }
     if (t.dataset.act === "timer-open") {
@@ -2333,7 +2229,7 @@
       return;
     }
     if (t.dataset.act === "dream-now") {
-      t.disabled = true; t.textContent = tx("mem.dreamStarting", "开始中…");
+      t.disabled = true; t.textContent = tx("mem.organizingBtn", "整理中…");
       try { await api("/api/super/dream", { body: {} }); toast(tx("mem.dreamStartedToast", "Collie 去做梦了")); }
       catch (err) { toast(err.message, "attn"); }
       loadAuto();

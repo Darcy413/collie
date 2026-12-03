@@ -721,6 +721,7 @@
       { name: "2026-11-16-0400.md", text: "归档了 CI 缓存提速任务，精简了 notes/machines.md 里过期的版本号\n\n- tasks/done/ci-cache.md：记录构建耗时从 9 分钟降到 4 分钟\n- notes/machines.md：更新 devbox 与 macbook 的可用工具清单" },
     ],
     files: [
+      memFile("okr.md", "# 活跃目标\n\n## 发布 shop-api 与 shop-web v1.4 稳定版\n- [x] 整理 v1.3 以来 27 个提交，生成中文发布说明与配置迁移提醒\n- [ ] 修复 /orders 游标分页同一秒内排序偶发失败并通过压力回归\n- [ ] 合并数据库迁移清理分支，完成双仓打标\n\n## 移动端首屏加载与明暗体验达标\n- [x] 校准首页暗色模式对比度与焦点环\n- [ ] 将手机端 390×844 弱网首屏 LCP 压到 1.5s 以内", 60 * 4, 620),
       memFile("instructions.md", "# 你的约定\n- 发布说明用中文，每条一句话\n- 跑测试优先用 devbox，界面相关的活放 macbook\n- 动生产数据库前先问我\n- (inferred) 排查接口问题时先给根因和复现命令，再贴代码改动\n- (inferred) 合并 PR 前希望同步确认单元测试和明暗主题截图", 60 * 24, 1843),
       memFile("tasks/v1.4-release.md", "# v1.4 发布\n目标：整理 v1.3 以来的 27 个提交写发布说明（重点提醒配置项改名与 Node 22 起步），定位并修复 /orders 分页同一秒内记录重复的偶发失败（fix-flaky-test），回归通过后一起开 PR。\n- [x] 发布说明（release-notes）\n- [ ] 分页测试修复（fix-flaky-test）\n- [ ] 开 PR", 6, 2253),
       memFile("tasks/mobile-lcp.md", "# 手机端首屏 LCP 与资源瀑布图\n- **状态**：排在 `/orders` 分页索引上线后启动\n- **目标**：梳理移动端首屏关键请求链路，把 LCP 压到 1.5s 以内\n- [ ] 抓取 390×844 弱网瀑布图\n- [ ] 检查字体与首屏脚本阻塞项\n- [ ] 输出优化前后对比报告", 18),
@@ -2015,7 +2016,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       if (q.get("summary") === "1") {
         const includeDone = q.get("include_done") !== "0";
-        const isUpFront = (n) => n === "instructions.md" || n === "notes/index.md" || n === "messages.md" || /^tasks\/[^/]+\.md$/.test(n);
+        const isUpFront = (n) => n === "okr.md" || n === "instructions.md" || n === "notes/index.md" || n === "messages.md" || /^tasks\/[^/]+\.md$/.test(n);
         const doneCount = (memory.files || []).filter((f) => f.name.startsWith("tasks/done/")).length;
         const files = (memory.files || []).filter((f) => includeDone || !f.name.startsWith("tasks/done/")).map((f) => (
           isUpFront(f.name) || f.legacy ? { ...f, title: demoMemTitle(f.text) } : { name: f.name, text: "", title: demoMemTitle(f.text), preview: demoMemPreview(f.text), summary_only: true, size: f.size, mod: f.mod }
