@@ -8,8 +8,9 @@ import (
 
 // TestMainChatJitterRegressionContracts locks all main-chat (#v-collie / #super-thread)
 // zero-jitter regression contracts verified frame-by-frame across Desktop, iPad, and Phone:
-//  1. #super-working entrance animates inner > .avatar and > .wk-t (never translating
-//     #super-working itself past .viewer.chatbg's overflow box and bouncing messages).
+//  1. #super-working entrance animates inner > .avatar and > .wk-wrap with 0-displacement
+//     ink-feather wash (never translating #super-working itself past .viewer.chatbg's overflow
+//     box and bouncing messages, and keeping mask-image decoupled from .wk-t shimmer).
 //  2. #v-collie .router-pending-bar .rp-text stays single-line with ellipsis so busy/idle
 //     copy updates never resize .collie-top and jolt #super-thread.
 //  3. Left sidebar collapse (stageCollieClose) pins screenTop at Frame 0 and syncs
@@ -39,12 +40,13 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 // ─── 1. Static CSS, iPadOS WebKit red-line, & docs/demo parity contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(
-    src.includes(".working-row.say[data-entering=\"1\"] > .avatar,\n  .working-row.say[data-entering=\"1\"] > .wk-t {"),
-    name + ": #super-working entrance must animate inner .avatar and .wk-t to avoid inflating scrollHeight by +4px"
+    src.includes(".working-row.say[data-entering=\"1\"] > .avatar {\n    animation: cm-fade-in 480ms var(--ease-ink) both;\n  }") &&
+      src.includes(".working-row.say[data-entering=\"1\"] > .wk-wrap {\n    animation: cm-wk-in 500ms var(--ease-ink) both;\n  }"),
+    name + ": #super-working entrance must animate inner .avatar and .wk-wrap with 0-displacement Ink Feather (no scrollHeight inflation)"
   );
   assert.ok(
-    src.includes(".working-row.say.working[data-entering=\"1\"] > .wk-t {\n    animation: cm-wk-in 160ms var(--ease-out-expo) both, cm-wk-shimmer 2100ms linear infinite;"),
-    name + ": #super-working label must compose cm-wk-in and cm-wk-shimmer"
+    src.includes(".working-row.say.working .wk-t {") && src.includes("animation: cm-wk-shimmer 2100ms linear infinite;"),
+    name + ": #super-working label must keep cm-wk-shimmer on inner .wk-t separate from .wk-wrap mask"
   );
   assert.ok(
     !src.includes(".working-row.say[data-entering=\"1\"],\n  .working-row.say.working[data-entering=\"1\"] {"),

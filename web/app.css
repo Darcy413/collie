@@ -116,6 +116,7 @@
   --shimmer-base: #8e8e88;
   --shimmer-peak: #111111;
   --ease-out-expo: cubic-bezier(.22, 1, .36, 1);
+  --ease-ink: cubic-bezier(.24, .86, .34, 1);
   --ease-send: cubic-bezier(.2, .9, .3, 1.02);
   --side-w: clamp(268px, calc(108px + 16vw), 300px);
   --drawer-default-w: clamp(440px, 34vw, 540px);
@@ -1363,6 +1364,62 @@ html.is-idle .working-row .wk-t {
 .msg.assistant ul, .msg.assistant ol { margin: 0 0 1em; padding-left: 1.3em; }
 .msg.assistant li { margin: .4em 0; padding-left: .15em; }
 .msg.assistant li::marker { color: var(--fg-3); }
+/* Bring plain unordered bullets and ordered numerals inside each <li> content box (x >= 0)
+   so ink-feather mask-image sweeps the marker alongside the opening character from Frame 0
+   instead of clipping outside ::marker boxes until mask cleanup. */
+.msg.assistant ul:not([class]),
+.msg.assistant ol:not([class]) {
+  list-style: none;
+  padding-left: 0;
+}
+.msg.assistant :is(ul, ol):not([class]) :is(ul, ol):not([class]) {
+  margin: .32em 0 .2em;
+}
+.msg.assistant ul:not([class]) > li {
+  position: relative;
+  padding-left: 1.35em;
+}
+.msg.assistant ul:not([class]) > li::before {
+  content: "";
+  position: absolute;
+  left: .46em;
+  top: calc(.85em - 2.5px);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--fg-3);
+  pointer-events: none;
+}
+.msg.assistant ul:not([class]) ul:not([class]) > li::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.25px var(--fg-3);
+}
+.msg.assistant ul:not([class]) ul:not([class]) ul:not([class]) > li::before {
+  background: var(--fg-3);
+  box-shadow: none;
+  border-radius: 1px;
+  width: 4.5px;
+  height: 4.5px;
+}
+.msg.assistant ol:not([class]) {
+  counter-reset: cm-ol var(--ol-start, 0);
+}
+.msg.assistant ol:not([class]) > li {
+  position: relative;
+  padding-left: 1.65em;
+  counter-increment: cm-ol;
+}
+.msg.assistant ol:not([class]) > li::before {
+  content: counter(cm-ol) ".";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1.35em;
+  text-align: right;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 .msg.assistant a { text-underline-offset: 3px; }
 .msg code { font: .86em var(--mono); background: color-mix(in srgb, var(--bg-3) 55%, transparent); padding: .08em .3em; border-radius: 4px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .msg.user code { background: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 14%, transparent); }
@@ -7553,6 +7610,8 @@ mark.mem-hl {
 .mem-ins-text p + p { margin-top: .4em; }
 .msg.assistant .mem-ins-text ul, .msg.assistant .mem-ins-text ol,
 .mem-ins-text ul, .mem-ins-text ol { margin: .35em 0 0; padding-left: 1.25em; }
+.msg.assistant .mem-ins-text ul:not([class]),
+.msg.assistant .mem-ins-text ol:not([class]) { padding-left: 0; }
 .msg.assistant .mem-ins-text li,
 .mem-ins-text li { margin: .2em 0; }
 .mem-ins-sec { flex: none; font-size: 11px; color: var(--fg-3); white-space: nowrap; }
@@ -8325,16 +8384,49 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @keyframes workpulse { 50% { opacity: .55; } }
 /* Collie's own: under its avatar, text lined up with its messages */
 .working-row.say { display: grid; gap: var(--say-gap, 12px); align-items: center; }
+.working-row.say .wk-wrap { display: inline-block; justify-self: start; width: fit-content; }
 .working-row.say .wk-t { display: inline-block; justify-self: start; width: fit-content; }
 @media (prefers-reduced-motion: no-preference) {
   .working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
   .working-row.say.working { animation: none; }
-  /* Animate inner avatar & label inside .working-row's bottom padding instead of translating
-     #super-working itself downward past .viewer.chatbg's scroll overflow box (which otherwise
-     inflates scrollHeight by +4px on Frame 0 and bounces every message downward frame-by-frame). */
-  .working-row.say[data-entering="1"] > .avatar,
-  .working-row.say[data-entering="1"] > .wk-t {
-    animation: cm-wk-in 160ms var(--ease-out-expo) both;
+  /* Animate inner avatar & .wk-wrap with 0-displacement ink-feather wash (never translating
+     #super-working itself past .viewer.chatbg's scroll overflow box, and keeping mask-image on
+     .wk-wrap separate from .wk-t's background-clip:text shimmer for iOS Safari safety). */
+  .working-row.say[data-entering="1"] > .avatar {
+    animation: cm-fade-in 480ms var(--ease-ink) both;
+  }
+  .working-row.say[data-entering="1"] > .wk-wrap,
+  .working-row.say.working .wk-wrap.is-swap {
+    -webkit-mask-image: linear-gradient(
+      104deg,
+      #000 0%,
+      #000 34%,
+      rgba(0, 0, 0, .84) 41%,
+      rgba(0, 0, 0, .40) 50%,
+      rgba(0, 0, 0, .09) 59%,
+      transparent 66%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      104deg,
+      #000 0%,
+      #000 34%,
+      rgba(0, 0, 0, .84) 41%,
+      rgba(0, 0, 0, .40) 50%,
+      rgba(0, 0, 0, .09) 59%,
+      transparent 66%,
+      transparent 100%
+    );
+    -webkit-mask-size: 300% 300%;
+    mask-size: 300% 300%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+  }
+  .working-row.say[data-entering="1"] > .wk-wrap {
+    animation: cm-wk-in 500ms var(--ease-ink) both;
+  }
+  .working-row.say.working .wk-wrap.is-swap {
+    animation: cm-wk-swap 480ms var(--ease-ink) both;
   }
   .working-row.say.working .wk-t {
     color: transparent;
@@ -8352,12 +8444,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     background-clip: text;
     animation: cm-wk-shimmer 2100ms linear infinite;
   }
-  .working-row.say.working[data-entering="1"] > .wk-t {
-    animation: cm-wk-in 160ms var(--ease-out-expo) both, cm-wk-shimmer 2100ms linear infinite;
-  }
-  .working-row.say.working .wk-t.is-swap {
-    animation: cm-wk-shimmer 2100ms linear infinite, cm-wk-swap 180ms var(--ease-out-expo) both;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .working-row.say.working .wk-t { opacity: .72; }
@@ -8366,12 +8452,14 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .working-row.say.working .wk-t { color: CanvasText; background: none; }
 }
 @keyframes cm-wk-in {
-  from { opacity: 0; transform: translate3d(0, 4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
+  28% { opacity: 1; }
+  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
 }
 @keyframes cm-wk-swap {
-  from { opacity: .45; transform: translate3d(0, 2px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  0% { opacity: .16; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
+  30% { opacity: 1; }
+  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
 }
 @keyframes cm-wk-shimmer {
   0% { background-position: 115% 0; }
@@ -14801,9 +14889,11 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.url.entity-pill { border: 1px solid LinkText; text-decoration: underline; }
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) kbd.md-kbd { border: 1px solid ButtonBorder; box-shadow: none; }
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) mark.md-mark { background-color: Mark; color: MarkText; }
+  .msg.assistant ul:not([class]) > li::before { background: CanvasText; border: 2px solid CanvasText; }
+  .msg.assistant ul:not([class]) ul:not([class]) > li::before { background: transparent; border: 1.5px solid CanvasText; box-shadow: none; }
 }
 
-/* ─── Main Chat Micro-Motion (Fluid Reveal v2: Pure GPU Compositor Stagger + User Lift + Decision Convergence) ─── */
+/* ─── Main Chat Micro-Motion (Feel A Ink Feather: 0-Displacement GPU Feathered Mask + User Lift + Decision Convergence) ─── */
 @media (prefers-reduced-motion: no-preference) {
   /* 1) Outgoing user bubble: 180ms soft lift from composer (final layout height, zero scrollbar jitter) */
   #v-collie .mine[data-enter="user"] > :is(.src-badge, .re, .mine-media, .mine-videos, .att, .msg.user) {
@@ -14811,47 +14901,108 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     animation: cm-user-in 180ms var(--ease-send) both;
   }
 
-  /* 2) Collie reply Fluid Reveal v2 (final DOM once, pure opacity + translate3d, zero filter:blur) */
+  /* 2) Collie reply Ink Feather (final DOM once, pure GPU opacity + mask-position, 0 displacement, 0 filter:blur) */
   #v-collie .say[data-enter]:not(.cont) .avatar {
-    animation: cm-crisp-in 180ms var(--ease-out-expo) both;
+    animation: cm-fade-in 280ms var(--ease-ink) both;
   }
-  /* Short reply (<=1 block & <=120 chars): 180ms crisp single beat */
-  #v-collie .say[data-enter="collie-short"] .msg.assistant > :not(.msg-acts) {
-    animation: cm-crisp-in 180ms var(--ease-out-expo) both;
+  /* Diagonal multi-line ink wash (156deg, 300% x 300% guarantees 33.3% opaque / 66.7% clear for any aspect ratio) */
+  #v-collie .say[data-enter="collie-short"] .msg.assistant > :where(:not(.msg-acts)),
+  #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])) {
+    -webkit-mask-image: linear-gradient(
+      156deg,
+      #000 0%,
+      #000 34%,
+      rgba(0, 0, 0, .82) 41%,
+      rgba(0, 0, 0, .38) 50%,
+      rgba(0, 0, 0, .09) 59%,
+      transparent 66%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      156deg,
+      #000 0%,
+      #000 34%,
+      rgba(0, 0, 0, .82) 41%,
+      rgba(0, 0, 0, .38) 50%,
+      rgba(0, 0, 0, .09) 59%,
+      transparent 66%,
+      transparent 100%
+    );
+    -webkit-mask-size: 300% 300%;
+    mask-size: 300% 300%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
   }
-  /* Multi-block / list reply: sequential reveal across paragraphs + first 8 ul/ol > li items,
-     elastic 45-65ms step via --cm-delay, hard-capped inside 1000ms total window */
-  #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts):not([data-cm-list="1"]),
+  /* Short reply (<=1 block & <=120 chars): calm 680-750ms ink feather sweep */
+  #v-collie .say[data-enter="collie-short"] .msg.assistant > :where(:not(.msg-acts)) {
+    animation: cm-ink-block var(--cm-dur, 720ms) var(--ease-ink) both;
+  }
+  /* Multi-block reply: sequential ink feather across paragraphs (560-600ms/unit), total window hard-capped <=1560ms */
+  #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])) {
+    --cm-step: 135ms;
+    animation: cm-ink-block var(--cm-dur, 600ms) var(--ease-ink) both;
+    animation-delay: var(--cm-delay, calc(var(--sibling-index, 0) * var(--cm-step)));
+  }
+  /* List items (first 8 ul/ol > li): 104deg horizontal-slant ink wash sweeping inner ::before bullet/numeral alongside first char */
   #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li {
-    --cm-step: 52ms;
-    animation: cm-fluid-in 220ms var(--ease-out-expo) both;
+    --cm-step: 135ms;
+    -webkit-mask-image: linear-gradient(
+      104deg,
+      #000 0%,
+      #000 34%,
+      rgba(0, 0, 0, .84) 41%,
+      rgba(0, 0, 0, .40) 50%,
+      rgba(0, 0, 0, .09) 59%,
+      transparent 66%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      104deg,
+      #000 0%,
+      #000 34%,
+      rgba(0, 0, 0, .84) 41%,
+      rgba(0, 0, 0, .40) 50%,
+      rgba(0, 0, 0, .09) 59%,
+      transparent 66%,
+      transparent 100%
+    );
+    -webkit-mask-size: 300% 300%;
+    mask-size: 300% 300%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation: cm-ink-line var(--cm-dur, 560ms) var(--ease-ink) both;
     animation-delay: var(--cm-delay, calc(var(--sibling-index, 0) * var(--cm-step)));
   }
   /* Gate sibling-index() in @supports with a literal time unit (never var() in @supports) */
   @supports (animation-delay: calc(sibling-index() * 0.1s)) {
-    #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts):not([data-cm-list="1"]) {
+    #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])) {
       animation-delay: var(--cm-delay, calc((sibling-index() - 1) * var(--cm-step)));
     }
   }
-  /* Hard cap fallback when JS --cm-delay is absent so long replies and 9th+ list items never trail */
-  #v-collie .say[data-enter="collie"] .msg.assistant > :not(.msg-acts):not([data-cm-list="1"]):nth-child(n + 16),
+  /* Hard cap fallback when JS --cm-delay is absent so long replies and 9th+ list items stay inside 1560ms window */
+  #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])):nth-child(n + 16),
   #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li:nth-child(n + 9) {
-    animation-delay: var(--cm-delay, 780ms);
+    animation-delay: var(--cm-delay, 960ms);
   }
-  /* Rich media (tables/code/KPI/steps/Callout/Mermaid/SVG/HTML cards) & interactive blocks: crisp 4px lift */
+  /* Rich media (tables/code/KPI/steps/Callout/Mermaid/SVG/HTML cards) & interactive blocks:
+     0-displacement gentle pure fade-in without mask-image (preserves focus outlines on interactive & scroll regions) */
   #v-collie .say[data-enter^="collie"] .msg.assistant > :is(
     pre, table, figure, img, svg,
     .code-block, .md-code, .md-table, .md-table-card, .md-math-block,
     .rv-card, .md-metrics, .md-steps, .thumbs, .md-img-btn, .snap-card, .artifact-chips,
     .file-gallery-wrap, .file-gallery, .md-gallery, .att-video-wrap, .att-video-card, .msg-files,
     .decision-wrap, .reply-opts, .reply-receipt, .msg-foot, .re, .pin-ind, .src-badge,
-    .md-callout, details.md-fold
+    .md-callout, details.md-fold, .mem-ins-card
   ) {
-    animation-name: cm-crisp-in;
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation-name: cm-fade-in;
+    animation-duration: 280ms;
+    animation-timing-function: var(--ease-ink);
   }
-  /* --opt / --check interactive zones stay locked in final layout, always clickable, delay hard-capped <=240ms */
-  #v-collie .say[data-enter="collie"] .msg.assistant > :is(.decision-wrap, .reply-opts) {
-    animation-duration: 180ms;
+  /* --opt / --check interactive zones stay locked in final layout, always clickable, 0-displacement fade, delay hard-capped <=240ms */
+  #v-collie .say[data-enter="collie"] .msg.assistant > :is(.decision-wrap, .reply-opts):not(.msg-acts) {
+    animation-duration: 260ms;
     animation-delay: min(var(--cm-delay, 180ms), 240ms);
   }
 
@@ -14883,8 +15034,11 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 }
 @media (prefers-reduced-motion: reduce) {
   #v-collie .mine[data-enter="user"] > :is(.re, .mine-media, .mine-videos, .att, .msg.user),
-  #v-collie .say[data-enter] .msg.assistant {
+  #v-collie .say[data-enter] .msg.assistant,
+  #v-collie .say[data-enter] .msg.assistant > * {
     animation: none;
+    -webkit-mask-image: none;
+    mask-image: none;
   }
 }
 @keyframes cm-fade-in {
@@ -14895,13 +15049,15 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   from { opacity: 0; transform: translate3d(0, 10px, 0) scale(.975); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
-@keyframes cm-fluid-in {
-  from { opacity: 0; transform: translate3d(0, 6px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+@keyframes cm-ink-block {
+  0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
+  26% { opacity: 1; }
+  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
 }
-@keyframes cm-crisp-in {
-  from { opacity: 0; transform: translate3d(0, 4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+@keyframes cm-ink-line {
+  0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
+  28% { opacity: 1; }
+  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
 }
 @keyframes cm-opt-tap {
   0% { transform: scale(1); }
