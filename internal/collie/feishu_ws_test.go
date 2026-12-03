@@ -899,6 +899,17 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 		}
 		return n
 	}
+	countIMMessageWrites := func() int {
+		ff.mu.Lock()
+		defer ff.mu.Unlock()
+		n := 0
+		for _, c := range ff.calls {
+			if c.Method == http.MethodPost && strings.HasPrefix(c.Path, "/open-apis/im/v1/messages") && !strings.HasSuffix(c.Path, "/reactions") {
+				n++
+			}
+		}
+		return n
+	}
 
 	// 1) Feedback group, non-allowlisted colleague WITHOUT @Collie -> 100% silent drop.
 	chatter := &larkim.P2MessageReceiveV1{
@@ -955,7 +966,8 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 	}
 
 	// 3) Feedback group, non-allowlisted colleague WITH @Collie (contact name resolved) ->
-	//    enqueued as read-only advisory event in chat:main, zero fake user entry, zero IM writes to group.
+	//    enqueued as read-only advisory event in chat:main, async OK reaction on message,
+	//    zero fake user entry, zero IM message replies to group.
 	fbNamed := &larkim.P2MessageReceiveV1{
 		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_fb_named"}},
 		Event: &larkim.P2MessageReceiveV1Data{
@@ -1007,9 +1019,15 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 	if strings.Contains(trig.Text, "ou_colleague_named") || strings.Contains(trig.Text, "@_user_1") {
 		t.Errorf("feedback trigger leaked raw open_id or mention key:\n%s", trig.Text)
 	}
+	reactCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
+		return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages/om_fb_2/reactions"
+	})
+	if !strings.Contains(reactCall.Body, `"emoji_type":"`+feishuReactionEmoji+`"`) {
+		t.Fatalf("group feedback reaction body = %s, want emoji_type %q", reactCall.Body, feishuReactionEmoji)
+	}
 	time.Sleep(40 * time.Millisecond)
-	if countIMWrites() != 0 {
-		t.Fatalf("group feedback must never auto-reply or react into group; writes=%d", countIMWrites())
+	if countIMMessageWrites() != 0 {
+		t.Fatalf("group feedback must never auto-reply into group; message writes=%d", countIMMessageWrites())
 	}
 
 	// 4) Feedback group, non-allowlisted colleague WITH @Collie when contact lookup is denied ->
@@ -1145,6 +1163,151 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 		}
 	}
 	ff.mu.Unlock()
+}
+
+type failingEventSink struct {
+	err error
+}
+
+func (s failingEventSink) EmitHuman(context.Context, HumanEvent) error { return s.err }
+func (s failingEventSink) EmitEvent(context.Context, ExternalEvent) (bool, error) {
+	return false, s.err
+}
+func (s failingEventSink) ReportHealth(HealthState, string) {}
+
+func TestFeishuGroupFeedbackReaction(t *testing.T) {
+	t.Parallel()
+	_, sp, fa, ff, sink := setupFeishuTestHarness(t)
+	ctx := context.Background()
+
+	cfgJSON, _ := json.Marshal(FeishuConfig{
+		Region:           "cn",
+		AppID:            "cli_test_app",
+		AllowOpenIDs:     []string{"ou_allowed_owner"},
+		FeedbackChatIDs:  []string{"oc_feedback_react"},
+		GroupMentionOnly: true,
+		InstantChatSync:  true,
+	})
+	rec := IntegrationRecord{Kind: feishuKind, Enabled: true, Config: cfgJSON}
+	_ = saveIntegration(sp.db, rec)
+	sp.integrations.mu.Lock()
+	sp.integrations.records[feishuKind] = rec
+	sp.integrations.mu.Unlock()
+	fa.mu.Lock()
+	fa.activeCfg = parseFeishuConfig(cfgJSON)
+	fa.mu.Unlock()
+
+	countReactions := func(msgID string) int {
+		ff.mu.Lock()
+		defer ff.mu.Unlock()
+		n := 0
+		for _, c := range ff.calls {
+			if c.Method != http.MethodPost || !strings.HasSuffix(c.Path, "/reactions") {
+				continue
+			}
+			if msgID == "" || c.Path == "/open-apis/im/v1/messages/"+msgID+"/reactions" {
+				n++
+			}
+		}
+		return n
+	}
+	makeFeedbackMsg := func(eventID, msgID, chatID, text string, mention bool) *larkim.P2MessageReceiveV1 {
+		body, _ := json.Marshal(map[string]string{"text": text})
+		var mentions []*larkim.MentionEvent
+		if mention {
+			mentions = []*larkim.MentionEvent{{
+				Key:           strPtr("@_user_1"),
+				Id:            &larkim.UserId{OpenId: strPtr("ou_bot_collie")},
+				MentionedType: strPtr("bot"),
+				Name:          strPtr("Collie Test Bot"),
+			}}
+		}
+		return &larkim.P2MessageReceiveV1{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: eventID}},
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderType: strPtr("user"),
+					SenderId:   &larkim.UserId{OpenId: strPtr("ou_colleague_named")},
+				},
+				Message: &larkim.EventMessage{
+					MessageId:   strPtr(msgID),
+					ChatId:      strPtr(chatID),
+					ChatType:    strPtr("group"),
+					MessageType: strPtr("text"),
+					Content:     strPtr(string(body)),
+					Mentions:    mentions,
+				},
+			},
+		}
+	}
+
+	// 1) Ignored cases: unmentioned chatter, empty mention-only text, and non-feedback group -> zero reactions.
+	for _, ev := range []*larkim.P2MessageReceiveV1{
+		makeFeedbackMsg("evt_fb_r_nomention", "om_fb_r_nomention", "oc_feedback_react", "普通群聊不艾特", false),
+		makeFeedbackMsg("evt_fb_r_empty", "om_fb_r_empty", "oc_feedback_react", "@_user_1   ", true),
+		makeFeedbackMsg("evt_fb_r_othergrp", "om_fb_r_othergrp", "oc_other_group", "@_user_1 非反馈群艾特", true),
+	} {
+		if err := fa.handleMessageReceive(ctx, ev, sink); err != nil {
+			t.Fatalf("unexpected err for ignored event: %v", err)
+		}
+	}
+	time.Sleep(40 * time.Millisecond)
+	if len(sp.st.Triggers) != 0 || countReactions("") != 0 {
+		t.Fatalf("ignored feedback events must not trigger or react: triggers=%d reactions=%d", len(sp.st.Triggers), countReactions(""))
+	}
+
+	// 2) Valid feedback @mention -> dispatches trigger and sends exactly one OK reaction without mutating routes.
+	validEv := makeFeedbackMsg("evt_fb_r_ok", "om_fb_r_ok", "oc_feedback_react", "@_user_1 麻烦看下这个问题", true)
+	if err := fa.handleMessageReceive(ctx, validEv, sink); err != nil {
+		t.Fatalf("valid feedback event: %v", err)
+	}
+	call := ff.waitForCall(t, func(c fakeFeishuCall) bool {
+		return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages/om_fb_r_ok/reactions"
+	})
+	if !strings.Contains(call.Body, `"emoji_type":"`+feishuReactionEmoji+`"`) {
+		t.Fatalf("reaction body = %s, want emoji_type %q", call.Body, feishuReactionEmoji)
+	}
+	if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 1 {
+		t.Fatalf("unexpected store state after valid feedback: entries=%d triggers=%d", len(sp.st.Entries), len(sp.st.Triggers))
+	}
+	if strings.Contains(sp.st.Triggers[0].Text, "ou_colleague_named") {
+		t.Fatalf("feedback trigger leaked raw open_id:\n%s", sp.st.Triggers[0].Text)
+	}
+	fa.mu.RLock()
+	lastInboundChat, lastP2PChat := fa.lastInbound.chatID, fa.lastP2P.chatID
+	fa.mu.RUnlock()
+	if lastInboundChat != "" || lastP2PChat != "" {
+		t.Fatalf("feedback reaction must not mutate routing: lastInbound=%q lastP2P=%q", lastInboundChat, lastP2PChat)
+	}
+
+	// 3) Deduplicated redelivery (same EventID) -> skipped by sink, no duplicate trigger or reaction.
+	if err := fa.handleMessageReceive(ctx, validEv, sink); err != nil {
+		t.Fatalf("duplicate feedback event: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if len(sp.st.Triggers) != 1 || countReactions("om_fb_r_ok") != 1 {
+		t.Fatalf("deduplicated feedback event must not re-dispatch or re-react: triggers=%d reactions=%d", len(sp.st.Triggers), countReactions("om_fb_r_ok"))
+	}
+
+	// 4) Missing messageID -> dispatches trigger via EventID, skips reaction cleanly.
+	noMsgIDEv := makeFeedbackMsg("evt_fb_r_nomsgid", "", "oc_feedback_react", "@_user_1 无消息ID也要能收", true)
+	if err := fa.handleMessageReceive(ctx, noMsgIDEv, sink); err != nil {
+		t.Fatalf("missing messageID feedback event: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if len(sp.st.Triggers) != 2 || countReactions("") != 1 {
+		t.Fatalf("missing messageID should still dispatch without adding reaction: triggers=%d reactions=%d", len(sp.st.Triggers), countReactions(""))
+	}
+
+	// 5) Dispatch error from sink -> returns error and does not add reaction.
+	errEv := makeFeedbackMsg("evt_fb_r_sinkerr", "om_fb_r_sinkerr", "oc_feedback_react", "@_user_1 派发失败不应点赞", true)
+	if err := fa.handleMessageReceive(ctx, errEv, failingEventSink{err: context.DeadlineExceeded}); err == nil {
+		t.Fatalf("expected error from failingEventSink")
+	}
+	time.Sleep(40 * time.Millisecond)
+	if countReactions("om_fb_r_sinkerr") != 0 {
+		t.Fatalf("failed feedback dispatch must not react: reactions=%d", countReactions("om_fb_r_sinkerr"))
+	}
 }
 
 func TestFeishuReadCursorAckAndUnquotedReplySync(t *testing.T) {

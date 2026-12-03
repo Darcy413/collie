@@ -908,8 +908,10 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		senderLabel, senderFrom, senderName := f.resolveSenderIdentity(ctx, client, senderOpenID)
 		f.recordFeedbackEvent(time.Now())
 		f.recordFeedbackMessage(messageID, chatID, senderOpenID, senderName)
+		accepted := true
 		if sink != nil {
-			if _, err := sink.EmitEvent(ctx, ExternalEvent{
+			var err error
+			accepted, err = sink.EmitEvent(ctx, ExternalEvent{
 				Source:   feishuKind,
 				DedupKey: eventID,
 				Thread:   mainThread,
@@ -918,11 +920,17 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 				Ref:      chatID,
 				Action:   "respond",
 				Target:   routerName,
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 		}
-		// Never record group route, bind origin, react, or auto-reply into the feedback group.
+		// Async lightweight emoji reaction so group members know Collie received
+		// their @mention, while never recording group route, binding origin, or
+		// auto-replying into the feedback group.
+		if accepted && client != nil && messageID != "" {
+			go f.addReceivedReaction(client, messageID)
+		}
 		return nil
 	}
 
