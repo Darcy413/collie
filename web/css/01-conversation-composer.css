@@ -439,7 +439,6 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   transform-origin: center;
-  will-change: transform;
 }
 .clap-ico .clap-body {
   fill: transparent;
@@ -510,7 +509,6 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   transform-origin: center;
-  will-change: transform;
 }
 .dv-ico .dv-body {
   fill: transparent;
@@ -600,7 +598,6 @@
 #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts > :not(.dv-note-btn) {
   opacity: 0;
   pointer-events: none;
-  transition: opacity .14s ease;
 }
 #v-collie .say.has-claps .msg-acts > .clap-btn,
 #v-collie .say.has-downvote .msg-acts > .downvote-btn,
@@ -675,7 +672,6 @@
   background: currentColor;
   opacity: 0;
   transform-origin: center;
-  will-change: transform, opacity;
 }
 /* Minimalist floating +1 / +2 / +3 counter above clap icon */
 .clap-float {
@@ -694,7 +690,6 @@
   box-shadow: 0 2px 6px rgba(0, 0, 0, .14);
   transform: translate3d(-50%, 0, 0);
   opacity: 0;
-  will-change: transform, opacity;
 }
 :root[data-theme="dark"] .clap-float {
   box-shadow: 0 2px 8px rgba(0, 0, 0, .45);
@@ -2346,6 +2341,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 
 /* composer: one box as wide as the conversation column */
 .composer { position: relative; padding: 6px max(12px, calc((100% - var(--col) - 24px) / 2)) 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); contain: layout style; }
+/* Keep #v-collie's composer opaque and stacked cleanly above .viewer.chatbg across all
+   viewports so scrolled text never bleeds across subpixel bottom-edge seams. */
+#v-collie .composer { background: var(--bg); z-index: 4; }
 .super-jump {
   position: absolute;
   left: 50%;

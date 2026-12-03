@@ -448,25 +448,25 @@
 }
 .notepane.is-expanded .np-timer-freq { opacity: 1; }
 
-/* Docked-sidebar viewports (> 1000px, desktop + iPad landscape): promote chat containers so
-   GPU rAF glides work smoothly for sidebar collapse/expand, docked drawers, and wide notes
-   without WebKit/Blink PrePaint or scroll-layer desync. */
+/* Docked-sidebar viewports (> 1000px, desktop + iPad landscape): keep the scroller on a
+   single opaque OverflowScrolling layer at rest (zero giant transparent nested 3D layer on
+   #super-thread) and promote transform layers only during active sidebar/drawer/notes glides. */
 @media (min-width: 1001px) {
   #v-collie .viewer.chatbg {
-    will-change: scroll-position, transform;
-    transform: translate3d(0, 0, 0);
+    will-change: scroll-position;
   }
-  #v-collie .thread,
-  #v-collie .working-row,
-  #v-collie .composer {
+  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,
+  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .composer,
+  #v-collie.is-collie-gliding .thread,
+  #v-collie.is-collie-gliding .working-row,
+  #v-collie.is-collie-gliding .composer {
     will-change: transform;
-    transform: translate3d(0, 0, 0);
   }
 }
 /* Wide desktop (>= 1360px): unified left-biased optical center when floating side card is open
-   (across ALL desktop widths including >= 1664px / 1920px). Uses persistent will-change: transform
-   without CSS transition: transform so Blink never triggers 40k-node PrePaint invalidation;
-   smooth 60 FPS open/close glide is driven by lightweight rAF matrix updates in app.js. */
+   (across ALL desktop widths including >= 1664px / 1920px). Avoids CSS transition: transform so
+   Blink never triggers 40k-node PrePaint invalidation; smooth 60 FPS open/close glide is driven
+   by lightweight rAF matrix updates in app.js with transient .is-collie-gliding promotion. */
 @media (min-width: 1360px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
@@ -497,7 +497,13 @@
     );
     --notes-shift: calc(-1 * var(--notes-shift-abs));
   }
-  .app.side-collapsed:not(.is-side-closing) :is(#super-thread, #super-working, #super-composer) {
+  @supports (width: round(nearest, 1px, 1px)) {
+    #v-collie :is(#super-thread, #super-working, #super-composer) {
+      --notes-shift: round(nearest, calc(-1 * var(--notes-shift-abs)), 1px);
+    }
+  }
+  .app.side-collapsed:not(.is-side-closing) :is(#super-thread, #super-working, #super-composer),
+  .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
   #v-collie.has-notes #crew {
@@ -507,6 +513,11 @@
   #v-collie.has-notes .working-row,
   #v-collie.has-notes .composer {
     transform: translate3d(var(--notes-shift), 0, 0);
+  }
+  /* At rest, 2D translateX keeps long #super-thread merged into .viewer.chatbg's opaque
+     scrolling layer instead of allocating a giant non-opaque 3D GPU texture backing. */
+  #v-collie.has-notes:not(.is-collie-gliding) .thread {
+    transform: translateX(var(--notes-shift));
   }
 }
 /* Instant steady-state snap when returning to #/collie from another route (zero replay flicker) */
