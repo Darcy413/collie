@@ -66,7 +66,8 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 			".set-grid.three {",
 			".set-fallback-row {",
 			".chp-fallback-bar {",
-			".mem-okr-row {",
+			".mem-chev {",
+			".mem-mod {",
 			".int-web-link",
 			"@media (forced-colors: active)",
 		} {
@@ -79,6 +80,7 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 			"#v-auto .set-box {",
 			"#v-auto .mem-shell {",
 			"dialog.mem-reader-dialog {",
+			".mem-okr-row {",
 			"#v-auto .int-grid.is-two {",
 		} {
 			notContains(css, removed, prefix+" app.css must strip removed 09-automation-v3.css bloat")
@@ -87,7 +89,6 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 		// 3. JS: keeps all post-770dbf2 features cleanly wired while removing v3 segmented/reader bloat.
 		for _, needle := range []string{
 			"function syncAutoTabsUI(activeTab)",
-			"function parseOkrSummary(text)",
 			"function routerFallbackFieldHTML(s)",
 			"function pluginCanOpenWeb(p)",
 			"proactive_checkin",
@@ -100,6 +101,8 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 			"function pickShouldUseSeg(sel)",
 			"function ensureAutoSeg(sel, b)",
 			"function openMemoryReader(",
+			"function parseOkrSummary(",
+			"function okrPreviewHTML(",
 			`class="set-box"`,
 			`class="int-grid is-two"`,
 		} {

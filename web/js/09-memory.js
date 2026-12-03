@@ -549,8 +549,8 @@
     }).join("")}</span>`;
   }
 
-  function memToolsHTML(f, wantCrew, extraHTML = "") {
-    return `<div class="mem-tools">${wantCrew ? renderMemCrewHTML(f.text) : ""}<span class="muted grow">${esc(tx("mem.updatedAt", "{time} 更新", { time: dayTime(f.mod) }))}</span>${extraHTML}<button type="button" class="btn small" data-act="mem-edit">${esc(tx("common.edit", "编辑"))}</button></div>`;
+  function memToolsHTML(f, wantCrew) {
+    return `<div class="mem-tools">${wantCrew ? renderMemCrewHTML(f.text) : ""}<span class="muted grow">${esc(tx("mem.updatedAt", "{time} 更新", { time: dayTime(f.mod) }))}</span><button type="button" class="btn small" data-act="mem-edit">${esc(tx("common.edit", "编辑"))}</button></div>`;
   }
 
   function resolveCachedMemFile(path, kind = "file") {
@@ -743,58 +743,6 @@
       .trim();
   }
 
-  function parseOkrSummary(text) {
-    const items = [];
-    let cur = null;
-    for (const raw of String(text || "").replace(/\r\n?/g, "\n").split("\n")) {
-      const t = raw.trim();
-      const h2 = /^##\s+(.+)$/.exec(t);
-      if (h2) {
-        const title = cleanMemInline(h2[1].replace(/^O\d+\s*[·:\-—]?\s*/i, ""));
-        cur = { title, focus: "", fallback: "" };
-        items.push(cur);
-        continue;
-      }
-      if (!cur || !t) continue;
-      const unchecked = /^[-*+]\s+\[\s\]\s+(.+)$/.exec(t);
-      if (unchecked && !cur.focus) {
-        cur.focus = cleanMemInline(unchecked[1]);
-        continue;
-      }
-      const checked = /^[-*+]\s+\[[xX]\]\s+(.+)$/.exec(t);
-      if (checked) {
-        cur.fallback = cleanMemInline(checked[1]);
-        continue;
-      }
-      const plain = /^[-*+]\s+(.+)$/.exec(t);
-      if (plain && !cur.focus) {
-        cur.focus = cleanMemInline(plain[1]);
-        continue;
-      }
-      if (!/^#/.test(t) && !cur.focus) {
-        cur.focus = cleanMemInline(t);
-      }
-    }
-    return items;
-  }
-
-  function okrPreviewHTML(f, okrFilePath = "") {
-    const text = String(f?.text || "");
-    const items = parseOkrSummary(text);
-    if (!items.length) {
-      return text.trim() ? md(text) : `<div class="muted mem-ins-empty">${esc(tx("mem.okrEmptyHint", "点击查看或编辑目标文档"))}</div>`;
-    }
-    const clickAttr = okrFilePath
-      ? `data-open-file="${esc(okrFilePath)}"`
-      : `data-act="mem-edit"`;
-    return `<ul class="mem-okr-list">${items.map((it) => {
-      const detail = it.focus
-        ? `${tx("mem.okrFocusPrefix", "焦点：")}${it.focus}`
-        : (it.fallback ? `${tx("mem.okrRecentPrefix", "近况：")}${it.fallback}` : "");
-      return `<li class="mem-okr-item"><button type="button" class="mem-okr-row" ${clickAttr}><span class="mem-okr-title">${esc(it.title)}</span>${detail ? `<span class="mem-okr-focus">${esc(detail)}</span>` : ""}</button></li>`;
-    }).join("")}</ul>`;
-  }
-
   function memTitleFromText(t) {
     const lines = String(t || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
     for (const raw of lines) {
@@ -883,16 +831,19 @@
     const subHtml = snipHtml ? snipHtml : (searching ? highlightEscapedText(subText, terms) : esc(subText));
     const labelHtml = searching ? highlightEscapedText(label, terms) : esc(label);
     const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
+    const modText = o.showMod && fUse.mod && !Number.isNaN(new Date(fUse.mod).getTime()) ? dayTime(fUse.mod) : "";
+    const modHtml = modText ? `<span class="muted mem-mod">${esc(modText)}</span>` : "";
+    const chevHtml = o.showChevron ? `<svg class="mem-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg>` : "";
     const stripH1 = !o.customBody && usedHeadingTitle && !snipHtml;
     const isLabelOnly = !subHtml;
     const isOpen = ctx.forceOpen !== undefined ? !!ctx.forceOpen : (searching ? true : !!o.open);
-    const foldCls = `mem-fold${isLabelOnly ? " is-label-only" : ""}`;
-    const summaryHtml = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-name" title="${esc(fUse.name)}">${labelHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span></span></summary>`;
+    const foldCls = `mem-fold${isLabelOnly ? " is-label-only" : ""}${o.plain ? " is-plain" : ""}`;
+    const summaryHtml = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-name" title="${esc(fUse.name)}">${labelHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span>${modHtml}${chevHtml}</span></summary>`;
     if (isOpen) {
       const bodyHtml = o.customBody ? o.customBody(fUse) : md(stripH1 ? stripLeadingMemHeading(fUse.text || "") : (fUse.text || ""));
       return `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
         <div class="mem-body msg assistant" data-view>${bodyHtml}</div>
-        ${edit ? memToolsHTML(fUse, !!o.crew, o.extraTools || "") : ""}
+        ${edit ? memToolsHTML(fUse, !!o.crew) : ""}
       </details>`;
     }
     return `<details class="${foldCls}" data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
@@ -955,10 +906,6 @@
       <div class="card">${items.length ? items.map(({ f, hit }, i) => card(f, typeof o.card === "function" ? o.card(f, i) : o.card || {}, hit)).join("") : `<div class="empty-row">${esc(o.empty || tx("common.empty", "空"))}</div>`}</div>`;
     };
     const okrs = by((f) => f.name === "okr.md" && !f.legacy);
-    const okrFilePath = r.okr?.file_path || "";
-    const okrToolsExtra = okrFilePath
-      ? `<button type="button" class="btn small" data-open-file="${esc(okrFilePath)}">${esc(tx("mem.previewFile", "预览全文"))}</button>`
-      : "";
     const ins = by((f) => f.name === "instructions.md");
     const tasks = by((f) => /^tasks\/[^/]+\.md$/.test(f.name));
     const notes = by((f) => f.name.startsWith("notes/")).sort((a, b) => (a.name === "notes/index.md" ? -1 : b.name === "notes/index.md" ? 1 : a.name.localeCompare(b.name)));
@@ -1044,13 +991,13 @@
 
     const bodySections = [
       legacy.length ? group(tx("mem.legacyTitle", "旧版记忆"), tx("mem.legacyNote", "等下次做梦或换会话时拆进 memory/"), legacy, { card: { open: true } }) : "",
-      group(tx("mem.okrTitle", "目标"), tx("mem.okrNote", "每次都读 · 当前阶段目标与焦点"), okrs, {
+      group(tx("mem.okrTitle", "目标"), tx("mem.okrNote", "按需读"), okrs, {
         card: {
-          open: true,
           label: "okr.md",
           sub: "",
-          extraTools: okrToolsExtra,
-          customBody: (f) => (searching ? md(f.text || "") : okrPreviewHTML(f, okrFilePath)),
+          showMod: true,
+          showChevron: true,
+          plain: true,
         },
       }),
       group(tx("mem.tasksTitle", "进行中的事"), tx("mem.tasksNote", "一件事一个文件，每次都读"), tasks, { card: (f) => ({ label: f.name.replace(/^tasks\//, ""), crew: true }), always: !searching, empty: tx("mem.tasksEmpty", "没有进行中的事") }),

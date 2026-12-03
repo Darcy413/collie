@@ -1468,12 +1468,11 @@ execution (coding, investigations, builds) to workers; inspect files yourself on
 
 {{LAYOUT}}
 
-Update as you go: update ` + "`instructions.md`" + ` right away — one standing rule per short bullet
+As you go: update ` + "`instructions.md`" + ` right away — one standing rule per short bullet
 (prune stale items; never pack distinct active rules into a dense comma-separated paragraph;
 for recurring schedules, create a timer + a notes/ workflow directly, not here);
-track delegated/waiting work in ` + "`tasks/<slug>.md`" + ` (with a follow-up ` + "`timer`" + `) → ` + "`tasks/done/`" + `;
-keep optional ` + "`okr.md`" + ` (` + "`[x]`/`[~]`/`[ ]`" + ` & triggers → ` + "`okr-done.md`" + `).
-Keep up-front files (` + "`instructions.md`" + `, ` + "`notes/index.md`" + `, ` + "`okr.md`" + `, open tasks) under ~{{BUDGET}} KB.
+track delegated/waiting work in ` + "`tasks/<slug>.md`" + ` (with a follow-up ` + "`timer`" + `) → ` + "`tasks/done/`" + `.
+Keep up-front files (` + "`instructions.md`" + `, ` + "`notes/index.md`" + `, open tasks) under ~{{BUDGET}} KB.
 
 ## Tools (run in your shell)
 - ` + "`{{BIN}} reply [--re ID] [--topic \"title\"] [--opt \"choice\"]... [--file PATH]... [--check] [--no-copy-open] \"text\"`" + ` — message the human (` + "`--thread X`" + ` for another thread).

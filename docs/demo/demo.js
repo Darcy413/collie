@@ -2067,7 +2067,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       if (q.get("summary") === "1") {
         const includeDone = q.get("include_done") !== "0";
-        const isUpFront = (n) => n === "okr.md" || n === "instructions.md" || n === "notes/index.md" || n === "messages.md" || /^tasks\/[^/]+\.md$/.test(n);
+        const isUpFront = (n) => n === "instructions.md" || n === "notes/index.md" || n === "messages.md" || /^tasks\/[^/]+\.md$/.test(n);
         const doneCount = (memory.files || []).filter((f) => f.name.startsWith("tasks/done/")).length;
         const files = (memory.files || []).filter((f) => includeDone || !f.name.startsWith("tasks/done/")).map((f) => (
           isUpFront(f.name) || f.legacy ? { ...f, title: demoMemTitle(f.text) } : { name: f.name, text: "", title: demoMemTitle(f.text), preview: demoMemPreview(f.text), summary_only: true, size: f.size, mod: f.mod }

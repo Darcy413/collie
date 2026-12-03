@@ -628,19 +628,6 @@ mark.mem-hl {
   .mem-dream-chev svg { transition: none; }
 }
 
-.mem-okr-list { list-style: none; margin: -4px -10px !important; padding: 0 !important; display: grid; gap: 4px; }
-.mem-okr-item { margin: 0; }
-.mem-okr-row {
-  display: grid; gap: 2px; width: 100%; padding: 7px 10px;
-  border: 0; border-radius: 8px; background: transparent;
-  text-align: left; color: var(--fg); cursor: pointer;
-  transition: background .12s;
-}
-.mem-okr-row:hover { background: var(--bg-2); }
-.mem-okr-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 14%, transparent); }
-.mem-okr-title { font-size: 13px; font-weight: 500; line-height: 1.45; color: var(--fg); overflow-wrap: anywhere; }
-.mem-okr-focus { font-size: 12.5px; font-weight: 400; line-height: 1.45; color: var(--fg-2); overflow-wrap: anywhere; }
-
 .mem-ins-wrap { display: grid; gap: 14px; }
 .mem-ins-empty { font-size: 13px; line-height: 1.6; }
 .mem-ins-group { display: grid; gap: 6px; min-width: 0; }
@@ -816,14 +803,20 @@ mark.mem-hl {
 .mem-more-row { display: flex; justify-content: center; padding: 10px 0 4px; }
 .mem-more-btn { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) {
-  .mem-done-bname::before { transition: none; }
+  .mem-done-bname::before, .mem-chev { transition: none; }
 }
 .mem-fold + .mem-fold { border-top: 1px solid var(--line); }
 .mem-fold > summary { display: flex; align-items: center; gap: 12px; padding: 11px 16px; cursor: pointer; font-size: 13px; list-style: none; min-width: 0; }
 .mem-fold > summary::-webkit-details-marker { display: none; }
+.mem-fold > summary:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 14%, transparent); }
 .mem-fold > summary .mem-sub { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mem-fold.is-label-only > summary .mem-sub { display: none; }
 .mem-fold.is-label-only > summary .mem-name { flex: 1; max-width: none; }
+.mem-fold.is-plain.is-label-only > summary .mem-name { font-size: 13px; color: var(--fg); }
+.mem-mod { flex: none; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.mem-mod::before { content: "·"; margin-inline-end: 6px; opacity: .65; }
+.mem-chev { width: 12px; height: 12px; color: var(--fg-3); margin-inline-start: 2px; transition: transform .16s ease; }
+.mem-fold[open] > summary .mem-chev { transform: rotate(180deg); }
 .mem-fold > .mem-body { border-top: 1px solid var(--line); }
 @media (max-width: 760px) {
   .mem-search-wrap { height: 40px; padding: 0 8px 0 11px; margin-bottom: 12px; }
@@ -840,6 +833,7 @@ mark.mem-hl {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
   }
   .mem-fold > summary .mem-sub:empty { display: none; }
+  .mem-fold.is-label-only > summary { align-items: center; }
   .mem-fold.is-label-only > summary .mem-name { grid-column: 1; grid-row: 1; }
   .mem-body { padding: 12px 14px 14px; }
   .mem-tools { padding: 0 14px 12px; }

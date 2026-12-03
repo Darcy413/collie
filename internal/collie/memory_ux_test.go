@@ -18,12 +18,16 @@ const assert = require("assert");
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
 
-// ─── 1. Static CSS contracts (770dbf2 monochrome hierarchy + highlight + OKR card) ───
+// ─── 1. Static CSS contracts (770dbf2 monochrome hierarchy + highlight + plain MD okr.md fold) ───
 assert.ok(cssSrc.includes("::highlight(mem-search)"), "CSS must style ::highlight(mem-search)");
 assert.ok(cssSrc.includes("mark.mem-hl"), "CSS must provide mark.mem-hl fallback style");
 assert.ok(cssSrc.includes(".mem-search-wrap"), "CSS must define .mem-search-wrap");
 assert.ok(cssSrc.includes(".mem-dream-sum"), "CSS must define .mem-dream-sum");
-assert.ok(cssSrc.includes(".mem-okr-row"), "CSS must define .mem-okr-row");
+assert.ok(!cssSrc.includes(".mem-okr-row"), "CSS must not keep removed .mem-okr-row");
+assert.ok(!cssSrc.includes(".mem-okr-list"), "CSS must not keep removed .mem-okr-list");
+assert.ok(!/\.mem-fold[^}]*summary:hover/.test(cssSrc), "plain .mem-fold summary must not add hover background/border tint");
+assert.ok(cssSrc.includes(".mem-mod"), "CSS must style .mem-mod updated timestamp");
+assert.ok(cssSrc.includes(".mem-chev"), "CSS must style .mem-chev light chevron");
 assert.ok(cssSrc.includes(".mem-ins-group"), "CSS must define .mem-ins-group");
 assert.ok(cssSrc.includes(".mem-ins-tag"), "CSS must define .mem-ins-tag");
 
@@ -33,8 +37,8 @@ function cssBlock(selector) {
   assert.ok(m, "expected CSS block for " + selector);
   return m[1];
 }
-// Restrained monochrome chrome: search bar, dream summary, OKR row, inferred pill & hit badges must not tint with --attn
-for (const sel of [".mem-search-wrap", ".mem-dream-sum", ".mem-okr-row", ".mem-ins-tag", ".mem-hit-cnt", ".mem-ins-item.is-inferred"]) {
+// Restrained monochrome chrome: search bar, dream summary, inferred pill & hit badges must not tint with --attn
+for (const sel of [".mem-search-wrap", ".mem-dream-sum", ".mem-ins-tag", ".mem-hit-cnt", ".mem-ins-item.is-inferred"]) {
   assert.ok(!cssBlock(sel).includes("--attn"), sel + " must stay restrained monochrome without --attn");
 }
 
@@ -117,6 +121,7 @@ function makeEl(id = "") {
     append() {},
     remove() {},
     after() {},
+    insertAdjacentHTML(pos, html) { el._inserted = (el._inserted || "") + String(html); },
     focus() { el._focused = true; },
     blur() { el._blurred = true; },
     setSelectionRange(a, b) { el._sel = [a, b]; },
@@ -223,9 +228,11 @@ ctx.globalThis = ctx;
 
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
+assert.ok(!appSrc.includes("function parseOkrSummary("), "custom parseOkrSummary parser must be removed");
+assert.ok(!appSrc.includes("function okrPreviewHTML("), "custom okrPreviewHTML card shell must be removed");
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { parseInstructions, removeInstructionLines, lineRangeOffsets, parseOkrSummary, okrPreviewHTML, extractDreamSummary, formatDreamStamp, renderMemoryHTML, buildMemorySnippet, setMemDreamExpanded: (v) => { memDreamExpanded = !!v; }, setMemData: (d) => { memData = d; }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getMemInsUndo: () => memInsUndo };\n})();"
+  "  globalThis.__test = { parseInstructions, removeInstructionLines, lineRangeOffsets, extractDreamSummary, formatDreamStamp, renderMemoryHTML, hydrateMemoryFold, buildMemorySnippet, setMemDreamExpanded: (v) => { memDreamExpanded = !!v; }, setMemData: (d) => { memData = d; }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getMemInsUndo: () => memInsUndo };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 
@@ -269,7 +276,7 @@ assert.ok(afterDel.includes("- not a bullet inside code fence"), "code fence mus
 const off = T.lineRangeOffsets(sampleIns, 1, 1);
 assert.equal(sampleIns.slice(off.start, off.end), "- 发布说明用中文，每条一句话");
 
-// 2c) parseOkrSummary & extractDreamSummary
+// 2c) extractDreamSummary & sample okr.md fixture
 const sampleOkr = [
   "# Q4 活跃目标",
   "## O1 · 发布 shop-api v1.4 稳定版",
@@ -278,12 +285,6 @@ const sampleOkr = [
   "## 移动端首屏加载达标",
   "- [x] 校准暗色模式对比度",
 ].join("\n");
-const okrItems = T.parseOkrSummary(sampleOkr);
-assert.equal(okrItems.length, 2);
-assert.equal(okrItems[0].title, "发布 shop-api v1.4 稳定版", "must strip O1 prefix cleanly");
-assert.equal(okrItems[0].focus, "修复 /orders 游标分页并跑 200 次压力回归");
-assert.equal(okrItems[1].focus, "");
-assert.equal(okrItems[1].fallback, "校准暗色模式对比度");
 
 const dreamEntry = {
   name: "2026-11-27-0400.md",
@@ -336,8 +337,10 @@ assert.ok(idle.html.includes("最近做梦"), "idle view must include slim dream
 assert.ok(idle.html.includes('class="mem-dream-row"') && idle.html.includes('class="mem-dream-one"'), "collapsed dream summary must render single-line row");
 assert.ok(idle.html.includes("2026-11-27 04:00"), "idle view must format dream timestamp");
 assert.ok(idle.html.includes("展开详情"), "idle view must include expand toggle label");
-assert.ok(idle.html.includes('data-path="okr.md"') && idle.html.includes('class="mem-okr-list"') && idle.html.includes("发布 shop-api v1.4 稳定版") && idle.html.includes("焦点："), "idle view must render OKR Goals card seamlessly");
-assert.ok(idle.html.includes('data-open-file="~/.collie/memory/okr.md"') && idle.html.includes("预览全文"), "OKR card must wire native file preview drawer");
+assert.ok(idle.html.includes('<h4 class="mem-h">目标<span class="muted">按需读</span></h4>'), "OKR section subtitle must be 按需读 (not 每次都读)");
+assert.ok(idle.html.includes('<details class="mem-fold is-label-only is-plain" data-path="okr.md" data-mem-key="file:okr.md">'), "okr.md must default to a single collapsed plain MD fold row");
+assert.ok(idle.html.includes('class="muted mem-mod"') && idle.html.includes('class="mem-chev"'), "collapsed okr.md row must show updated time and light chevron");
+assert.ok(!idle.html.includes("mem-okr-list") && !idle.html.includes("焦点：") && !idle.html.includes("预览全文") && !idle.html.includes('data-open-file="~/.collie/memory/okr.md"'), "okr.md must drop custom focus parsing and preview-file wrapper");
 assert.ok(idle.html.includes('data-ins-group="explicit"') && idle.html.includes("你亲口说的"), "must show explicit instructions group");
 assert.ok(idle.html.includes('data-ins-group="inferred"') && idle.html.includes("Collie 从对话中推断的"), "must show inferred instructions group");
 assert.ok(idle.html.includes('data-act="mem-ins-del"') && idle.html.includes('data-act="mem-ins-edit"'), "inferred items must offer quick edit and delete actions");
@@ -414,6 +417,19 @@ assert.ok(!xss.html.includes("<img src=x"), "search query must be HTML-escaped i
   assert.equal(apiPosts.length, 2, "clicking undo must POST /api/super/memory");
   assert.equal(apiPosts[1].text, sampleIns, "undo must restore exact original instructions.md");
   assert.equal(T.getMemInsUndo(), null, "undo state must clear after restoring");
+
+  // 2f) Expanding okr.md in-place renders full Markdown + clean Edit action only (no 预览全文)
+  const okrDetails = makeEl("okr-details");
+  okrDetails.open = true;
+  okrDetails.dataset = { path: "okr.md" };
+  const okrView = makeEl("okr-view");
+  okrView.dataset = { memLazy: "1", memKind: "file", memEdit: "1", memStripH1: "" };
+  okrDetails._qs['[data-view][data-mem-lazy="1"]'] = okrView;
+  okrDetails._qs[".mem-tools"] = null;
+  okrDetails.querySelector = (sel) => okrDetails._qs[sel] ?? null;
+  await T.hydrateMemoryFold(okrDetails);
+  assert.ok(okrView.innerHTML.includes("<h2>Q4 活跃目标</h2>") && okrView.innerHTML.includes("<h3>O1 · 发布 shop-api v1.4 稳定版</h3>") && okrView.innerHTML.includes("修复 /orders 游标分页并跑 200 次压力回归"), "expanding okr.md must render full Markdown body in place");
+  assert.ok((okrView._inserted || "").includes('data-act="mem-edit"') && !(okrView._inserted || "").includes("预览全文"), "expanded okr.md must expose clean Edit button without 预览全文 wrapper");
 
   console.log("ALL MEMORY UX TESTS PASSED");
 })().catch((err) => {

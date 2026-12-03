@@ -187,11 +187,12 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 	// Seed controllable up-front files (~5.5 KB) + large hub-written messages.md (~6 KB)
 	// + non-upfront notes/topic.md & tasks/done/old.md (~8 KB).
 	memDir := sp.memDir()
-	insBody := "# 指令\n" + strings.Repeat("中文规则测试行\n", 120)        // ~2.6 KB
-	idxBody := "# 笔记索引\n" + strings.Repeat("- topic.md：说明\n", 60) // ~1.5 KB
-	taskBody := "# 进行中任务\n" + strings.Repeat("步骤详情\n", 90)        // ~1.2 KB
-	doneBody := "# 已归档任务\n" + strings.Repeat("历史记录\n", 300)       // not counted in upFront
-	noteBody := "# 专题笔记\n" + strings.Repeat("长篇复盘经验\n", 300)      // not counted in upFront
+	insBody := "# 指令\n" + strings.Repeat("中文规则测试行\n", 120)         // ~2.6 KB
+	idxBody := "# 笔记索引\n" + strings.Repeat("- topic.md：说明\n", 60)  // ~1.5 KB
+	taskBody := "# 进行中任务\n" + strings.Repeat("步骤详情\n", 90)         // ~1.2 KB
+	doneBody := "# 已归档任务\n" + strings.Repeat("历史记录\n", 300)        // not counted in upFront
+	noteBody := "# 专题笔记\n" + strings.Repeat("长篇复盘经验\n", 300)       // not counted in upFront
+	okrBody := "# OKR\n" + strings.Repeat("- [ ] 阶段目标与里程碑\n", 200) // on-demand: not counted in upFront
 	msgBody := "# 近期消息\n" + strings.Repeat("- 11-24 08:00 [chat:main] 最近回复内容\n", 120)
 
 	mustWrite := func(rel, content string) int64 {
@@ -209,6 +210,7 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 		mustWrite("tasks/active.md", taskBody)
 	mustWrite("tasks/done/old.md", doneBody)
 	mustWrite("notes/topic.md", noteBody)
+	mustWrite("okr.md", okrBody)
 	wantMsgs := mustWrite("messages.md", msgBody)
 
 	if got := sp.upFrontSize(); got != wantUpFront {

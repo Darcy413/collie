@@ -28,7 +28,8 @@ const memoryLayout = `memory/
   tasks/<slug>.md   one file per open job: goal, thread id, agents, done/left, next step.
                     Read every session.
   tasks/done/       finished or abandoned tasks, moved here with a closing outcome line.
-  okr.md            optional objectives & [x]/[~]/[ ] milestones/triggers (→ okr-done.md).
+  okr.md            optional goals/triggers (` + "`[x]`/`[~]`/`[ ]`" + ` → okr-done.md); read/edit
+                    on demand (morning/weekly reports, proactive check-ins, milestones, goals).
   messages.md       recent Collie replies (maintained by hub). Read every session.
 Store pointers (paths, thread ids, URLs), not copies.`
 
@@ -339,7 +340,6 @@ func (sp *Super) upFrontSize() int64 {
 	dir := sp.memDir()
 	add(filepath.Join(dir, "instructions.md"))
 	add(filepath.Join(dir, "notes", "index.md"))
-	add(filepath.Join(dir, "okr.md"))
 	for _, t := range sp.openTasks() {
 		add(filepath.Join(dir, "tasks", t))
 	}
@@ -370,9 +370,6 @@ const migrateNote = "memory.md (and memory-archive.md, if present) are the old s
 func (sp *Super) sessionStart() string {
 	var b strings.Builder
 	b.WriteString("[collie] Session start. If ROUTER.md is not already loaded in your project instructions, read it; then read memory/instructions.md, memory/notes/index.md, memory/messages.md")
-	if isFile(filepath.Join(sp.memDir(), "okr.md")) {
-		b.WriteString(", memory/okr.md")
-	}
 	if t := sp.openTasks(); len(t) > 0 {
 		fmt.Fprintf(&b, " and the open tasks in memory/tasks/ (%s)", strings.Join(t, ", "))
 	} else {

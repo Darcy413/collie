@@ -145,9 +145,16 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// sessionStart mentions memory/okr.md when present.
-	if !strings.Contains(sp.sessionStart(), "memory/okr.md") {
-		t.Fatalf("sessionStart should include memory/okr.md when file exists: %s", sp.sessionStart())
+	// sessionStart does NOT require reading memory/okr.md even when present (read on demand).
+	if strings.Contains(sp.sessionStart(), "memory/okr.md") {
+		t.Fatalf("sessionStart must not include memory/okr.md (on-demand only): %s", sp.sessionStart())
+	}
+	// upFrontSize excludes okr.md (only instructions.md, notes/index.md, and tasks/*.md count).
+	if err := os.WriteFile(filepath.Join(sp.memDir(), "instructions.md"), []byte("# Rules\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := sp.upFrontSize(), int64(len("# Rules\n")); got != want {
+		t.Fatalf("upFrontSize() = %d, want %d (must exclude okr.md)", got, want)
 	}
 
 	// GET /api/super/notebook returns structured objectives, counts, plans, and archive paths.
@@ -172,20 +179,25 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 		t.Fatalf("unexpected plans list: %+v", nb.Plans)
 	}
 
-	// GET /api/super/memory?summary=1 serves okr.md eagerly, okr-done.md as summary_only, plus structured okr field.
+	// GET /api/super/memory?summary=1 serves okr.md and okr-done.md as summary_only (on-demand),
+	// while keeping the structured okr field intact for notebook/UI consumers.
 	memRec := call("GET", "/api/super/memory?summary=1", nil)
 	if memRec.Code != 200 {
 		t.Fatalf("GET /api/super/memory?summary=1 = %d", memRec.Code)
 	}
 	var memOut struct {
-		Files []*memFile   `json:"files"`
-		OKR   *notebookOKR `json:"okr"`
+		Files   []*memFile   `json:"files"`
+		OKR     *notebookOKR `json:"okr"`
+		UpFront int64        `json:"up_front"`
 	}
 	if err := json.Unmarshal(memRec.Body.Bytes(), &memOut); err != nil {
 		t.Fatal(err)
 	}
 	if memOut.OKR == nil || !memOut.OKR.Exists || !memOut.OKR.DoneExists || memOut.OKR.Counts.Total != 3 {
 		t.Fatalf("memory API okr field unexpected: %+v", memOut.OKR)
+	}
+	if memOut.UpFront != int64(len("# Rules\n")) {
+		t.Fatalf("memory API up_front = %d, want %d (excluding okr.md)", memOut.UpFront, len("# Rules\n"))
 	}
 	var foundOKR, foundDone *memFile
 	for _, f := range memOut.Files {
@@ -195,8 +207,8 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 			foundDone = f
 		}
 	}
-	if foundOKR == nil || foundOKR.SummaryOnly || !strings.Contains(foundOKR.Text, "Publish docs") {
-		t.Fatalf("okr.md should be loaded up-front in memory summary mode: %+v", foundOKR)
+	if foundOKR == nil || !foundOKR.SummaryOnly || foundOKR.Size != int64(len(okrBody)) {
+		t.Fatalf("okr.md should be summary_only (on-demand) in memory summary mode: %+v", foundOKR)
 	}
 	if foundDone == nil || !foundDone.SummaryOnly {
 		t.Fatalf("okr-done.md should be summary_only in memory summary mode: %+v", foundDone)
@@ -219,10 +231,20 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	rDoc := string(rBytes)
-	for _, want := range []string{"okr.md", "okr-done.md", "[x]`/`[~]`/`[ ]"} {
+	for _, want := range []string{
+		"okr.md",
+		"okr-done.md",
+		"[x]`/`[~]`/`[ ]",
+		"read/edit",
+		"on demand (morning/weekly reports, proactive check-ins, milestones, goals).",
+		"Keep up-front files (`instructions.md`, `notes/index.md`, open tasks)",
+	} {
 		if !strings.Contains(rDoc, want) {
 			t.Fatalf("ROUTER.md missing %q", want)
 		}
+	}
+	if strings.Contains(rDoc, "Keep up-front files (`instructions.md`, `notes/index.md`, `okr.md`") {
+		t.Fatalf("ROUTER.md must not include okr.md in up-front budget list")
 	}
 	dPrompt := renderDreamPrompt("2026-12-03-0400", "collie", 10, "", false)
 	for _, want := range []string{"memory/okr.md", "memory/okr-done.md", "never silently delete or rewrite unconfirmed objectives"} {

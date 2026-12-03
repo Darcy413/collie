@@ -138,7 +138,8 @@ func TestWebMemoryCardHeaderAndPaperFlowJS(t *testing.T) {
 			".mem-fold > summary .mem-sub {",
 			".mem-fold.is-label-only > summary .mem-sub { display: none; }",
 			".mem-fold.is-label-only > summary .mem-name { flex: 1; max-width: none; }",
-			".mem-okr-row {",
+			".mem-fold.is-plain.is-label-only > summary .mem-name {",
+			".mem-chev {",
 			".mem-dream-sum {",
 		} {
 			if !strings.Contains(css, needle) {
@@ -316,7 +317,8 @@ const memAll = T.renderMemoryHTML({
 }, "");
 assert.ok(!memAll.html.includes("What Collie recently told the human</span>"), "messages.md must not surface hub boilerplate H1");
 assert.ok(memAll.html.includes("12-03 03:00 [chat:main] All checks green."), "messages.md must surface recent message preview");
-assert.ok(memAll.html.includes('data-path="okr.md"') && memAll.html.includes('data-open-file="~/.collie/memory/okr.md"') && memAll.html.includes("Launch v1.4"), "okr.md must render inside restored .card with native file preview link");
+assert.ok(memAll.html.includes('<h4 class="mem-h">目标<span class="muted">按需读</span></h4>'), "okr.md heading must show on-demand subtitle");
+assert.ok(memAll.html.includes('<details class="mem-fold is-label-only is-plain" data-path="okr.md" data-mem-key="file:okr.md">') && memAll.html.includes('class="mem-chev"') && !memAll.html.includes("预览全文"), "okr.md must render as collapsed plain MD fold row inside .card");
 
 // 8) Heading-only document and link-bearing heading keep body content safe.
 assert.equal(T.stripLeadingMemHeading("# Solo Title\n"), "# Solo Title\n");
