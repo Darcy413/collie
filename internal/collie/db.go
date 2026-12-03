@@ -422,6 +422,12 @@ func upsertEntryClaps(db *sql.DB, e *Entry) error {
 	)
 	return err
 }
+
+// upsertEntryData persists a single Entry update (such as Pick on an off-window
+// pending card) directly to SQLite without rewriting the whole working set.
+func upsertEntryData(db *sql.DB, e *Entry) error {
+	return upsertEntryClaps(db, e)
+}
 func idNum(id string) int64 {
 	n, _ := strconv.ParseInt(strings.TrimLeft(id, "abcdefghijklmnopqrstuvwxyz"), 10, 64)
 	return n
@@ -509,22 +515,6 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 			}
 		}
 	}
-	if v, ok := kv["pinned"]; ok {
-		var ids []string
-		if json.Unmarshal([]byte(v), &ids) == nil {
-			seenPin := map[string]bool{}
-			for _, id := range ids {
-				id = strings.TrimSpace(id)
-				if id != "" && !seenPin[id] {
-					seenPin[id] = true
-					st.Pinned = append(st.Pinned, id)
-				}
-			}
-			if n := len(st.Pinned); n > maxPinned {
-				st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
-			}
-		}
-	}
 	if v, ok := kv["last_read_entry_id"]; ok {
 		v = strings.TrimSpace(v)
 		if isValidEntryID(v) {
@@ -554,6 +544,123 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 		return nil, false, err
 	}
 	loadRows(db, `SELECT data FROM timers`, func(t *Timer) { st.Timers = append(st.Timers, t) })
+
+	inMemEntries := make(map[string]*Entry, len(st.Entries))
+	for _, e := range st.Entries {
+		if e != nil && e.ID != "" {
+			inMemEntries[e.ID] = e
+		}
+	}
+	lookupEntry := func(id string) *Entry {
+		if e := inMemEntries[id]; e != nil {
+			return e
+		}
+		return loadEntryByID(db, id)
+	}
+
+	if v, hasLater := kv["later"]; hasLater {
+		var ids []string
+		if json.Unmarshal([]byte(v), &ids) == nil {
+			seenLater := map[string]bool{}
+			for _, id := range ids {
+				id = strings.TrimSpace(id)
+				if id != "" && !seenLater[id] {
+					seenLater[id] = true
+					st.Later = append(st.Later, id)
+				}
+			}
+			if n := len(st.Later); n > maxLater {
+				st.Later = append([]string(nil), st.Later[n-maxLater:]...)
+			}
+		}
+	} else if pv, hasPinned := kv["pinned"]; hasPinned {
+		// One-time smooth migration from legacy kv.pinned -> kv.later:
+		// drop already decided/dismissed/handled/non-Collie items; keep the
+		// remaining Collie IDs with their original entry timestamps (natural 7d expiry).
+		var ids []string
+		if json.Unmarshal([]byte(pv), &ids) == nil {
+			seenLater := map[string]bool{}
+			for _, id := range ids {
+				id = strings.TrimSpace(id)
+				if id == "" || seenLater[id] {
+					continue
+				}
+				e := lookupEntry(id)
+				if !laterableEntry(e) {
+					continue
+				}
+				if st.Dismissed[id] || e.Pick != nil {
+					continue
+				}
+				if len(cleanOptions(e.Options)) > 0 || e.Check {
+					continue
+				}
+				seenLater[id] = true
+				st.Later = append(st.Later, id)
+			}
+			if n := len(st.Later); n > maxLater {
+				st.Later = append([]string(nil), st.Later[n-maxLater:]...)
+			}
+		}
+		migrated := st.Later
+		if migrated == nil {
+			migrated = []string{}
+		}
+		if b, err := json.Marshal(migrated); err == nil {
+			_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES('later',?) ON CONFLICT(k) DO NOTHING`, string(b))
+		}
+	}
+
+	if v, hasPending := kv["pending_ids"]; hasPending {
+		var ids []string
+		if json.Unmarshal([]byte(v), &ids) == nil {
+			seenPend := map[string]bool{}
+			for _, id := range ids {
+				id = strings.TrimSpace(id)
+				if id != "" && !seenPend[id] {
+					seenPend[id] = true
+					st.PendingIDs = append(st.PendingIDs, id)
+				}
+			}
+			if n := len(st.PendingIDs); n > maxTrackedPending {
+				st.PendingIDs = append([]string(nil), st.PendingIDs[n-maxTrackedPending:]...)
+			}
+		}
+	} else {
+		// One-time bootstrap for existing databases: recover unresolved --opt/--check
+		// entries within pendingMaxAge from SQLite so items past the 600-entry window survive.
+		seenPend := map[string]bool{}
+		addTracked := func(e *Entry) {
+			if e == nil || e.ID == "" || e.Role != "collie" || seenPend[e.ID] {
+				return
+			}
+			if st.Dismissed[e.ID] || e.Pick != nil {
+				return
+			}
+			if len(cleanOptions(e.Options)) == 0 && !e.Check {
+				return
+			}
+			seenPend[e.ID] = true
+			st.PendingIDs = append(st.PendingIDs, e.ID)
+		}
+		cutoff := time.Now().Add(-pendingMaxAge).Unix()
+		loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE at >= ? ORDER BY n`, addTracked, cutoff)
+		for _, e := range st.Entries {
+			addTracked(e)
+		}
+		if n := len(st.PendingIDs); n > maxTrackedPending {
+			st.PendingIDs = append([]string(nil), st.PendingIDs[n-maxTrackedPending:]...)
+		}
+		if len(st.PendingIDs) > 0 || len(st.Entries) > 0 {
+			boot := st.PendingIDs
+			if boot == nil {
+				boot = []string{}
+			}
+			if b, err := json.Marshal(boot); err == nil {
+				_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES('pending_ids',?) ON CONFLICT(k) DO NOTHING`, string(b))
+			}
+		}
+	}
 	return st, hasSettings, nil
 }
 
@@ -698,14 +805,22 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 		return dismissed[i] < dismissed[j]
 	})
 	putKV("dismissed", js(dismissed))
-	pinned := st.Pinned
-	if pinned == nil {
-		pinned = []string{}
+	later := st.Later
+	if later == nil {
+		later = []string{}
 	}
-	if len(pinned) > maxPinned {
-		pinned = pinned[len(pinned)-maxPinned:]
+	if len(later) > maxLater {
+		later = later[len(later)-maxLater:]
 	}
-	putKV("pinned", js(pinned))
+	putKV("later", js(later))
+	pendingIDs := st.PendingIDs
+	if pendingIDs == nil {
+		pendingIDs = []string{}
+	}
+	if len(pendingIDs) > maxTrackedPending {
+		pendingIDs = pendingIDs[len(pendingIDs)-maxTrackedPending:]
+	}
+	putKV("pending_ids", js(pendingIDs))
 	putKV("last_read_entry_id", st.LastReadEntryID)
 
 	for _, t := range st.Triggers {

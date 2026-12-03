@@ -1283,6 +1283,9 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 	srcContext := cleanSourceContext(ev.SourceContext)
 	if isSilentPick {
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: text, At: now}
+		sp.untrackPendingLocked(pickTarget.ID)
+		sp.removeLaterLocked(pickTarget.ID)
+		sp.persistEntryMutationLocked(pickTarget)
 		entryID = pickTarget.ID
 		sp.changed()
 		promptText = "[The human picked option \"" + clip(oneLine(text), 300) + "\" in reply to your message \"" + clip(pickTarget.Text, 240) + "\"]\n" + promptText
@@ -1299,6 +1302,10 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 			// #t17337 Rule 2: unquoted reply gently recedes ONLY an immediately
 			// preceding same-topic --opt card sent within 5 minutes (keeping buttons clickable).
 			recededID = sp.recedeAdjacentOptionLocked(thread, beforeIdx, e, now)
+		}
+		if re != nil && re.Entry != "" {
+			sp.clearLaterForUserReplyLocked(e, thread)
+			sp.resolvePendingChainForUserReplyLocked(e, thread)
 		}
 		if re != nil {
 			if re.Who == "你" {
@@ -1363,6 +1370,9 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		}
 		resolvedIDs := map[string]bool{}
 		for _, p := range beforePending {
+			if p.Kind == "later" {
+				continue
+			}
 			if !stillPending[p.ID] && p.ID != recededID {
 				resolvedIDs[p.ID] = true
 			}

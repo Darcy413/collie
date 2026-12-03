@@ -513,8 +513,9 @@ const acts0 = msg0.querySelector(".msg-acts");
 const reBtn0 = acts0.querySelector('.re-btn[data-re="e1"]');
 const copyBtn0 = acts0.querySelector('[data-copy="e1"]');
 const clapBtn0 = acts0.querySelector('.clap-btn[data-clap="e1"]');
-const pinBtn0 = acts0.querySelector('.pin-btn[data-pin="e1"]');
-assert.ok(row0 && msg0 && acts0 && reBtn0 && copyBtn0 && clapBtn0 && pinBtn0, "initial Collie row & action buttons must render");
+const laterBtnE2 = superThread.querySelector('.msg.assistant[data-id="e2"] .later-btn[data-later="e2"]');
+assert.ok(row0 && msg0 && acts0 && reBtn0 && copyBtn0 && clapBtn0 && laterBtnE2, "initial Collie row & action buttons must render");
+assert.equal(acts0.querySelector('.later-btn[data-later="e1"]'), null, "open pending --opt card must NOT duplicate later button");
 
 // ─── P0: Active text selection must NOT swallow .re-btn click ───
 selectionText = "测试文本选区";
@@ -553,7 +554,7 @@ assert.strictEqual(actsAfterStream, acts0, "P2a: .msg-acts reused in place on st
 assert.strictEqual(reBtnAfterStream, reBtn0, "P2a: .re-btn DOM node stays identical across streaming update");
 assert.strictEqual(actsAfterStream.querySelector('[data-copy="e1"]'), copyBtn0, "P2a: copy button reused");
 assert.strictEqual(actsAfterStream.querySelector('.clap-btn[data-clap="e1"]'), clapBtn0, "P2a: clap button reused");
-assert.strictEqual(actsAfterStream.querySelector('.pin-btn[data-pin="e1"]'), pinBtn0, "P2a: pin button reused");
+assert.equal(actsAfterStream.querySelector('.later-btn[data-later="e1"]'), null, "P2a: pending --opt keeps later button hidden");
 assert.equal(msgAfterStream.classList.contains("show-time"), true, "P2a: runtime .show-time class preserved");
 assert.ok(msgAfterStream.textContent.includes("第二段流式追加内容"), "P2a: updated body content rendered");
 // Clicking the original preserved reBtn0 reflects the latest streamed text
@@ -575,18 +576,18 @@ T.setSup({
   router: { status: "idle", alive: true },
   entries: [e1Meta, e2],
   workers: [],
-  pending: [],
-  pinned: [{ id: "e1", role: "collie", summary: "s" }],
+  pending: [{ id: "e1", at: baseAt, summary: "s", kind: "later" }],
 });
 T.renderSuper();
 assert.equal(threadReplaceChildCalls, 0, "P2b-1: meta transitions perform 0 row replaceChild");
-assert.strictEqual(msg0.querySelector(".msg-acts"), acts0, "P2b-1: .msg-acts reused across pin/clap/copy-open/receipt update");
-assert.strictEqual(msg0.querySelector('.re-btn[data-re="e1"]'), reBtn0, "P2b-1: .re-btn reused across pin/clap/copy-open/receipt update");
-assert.equal(pinBtn0.classList.contains("on"), true, "P2b-1: pin button toggled on in place");
-assert.equal(pinBtn0.getAttribute("aria-pressed"), "true");
+assert.strictEqual(msg0.querySelector(".msg-acts"), acts0, "P2b-1: .msg-acts reused across later/clap/copy-open/receipt update");
+assert.strictEqual(msg0.querySelector('.re-btn[data-re="e1"]'), reBtn0, "P2b-1: .re-btn reused across later/clap/copy-open/receipt update");
+const laterBtn0 = acts0.querySelector('.later-btn[data-later="e1"]');
+assert.ok(laterBtn0 && laterBtn0.classList.contains("on"), "P2b-1: later button inserted and toggled on in place once settled");
+assert.equal(laterBtn0.getAttribute("aria-pressed"), "true");
 assert.equal(clapBtn0.dataset.claps, "4", "P2b-1: clap count updated in place");
 assert.ok(acts0.querySelector(".copy-open-btn"), "P2b-1: copy-open button inserted in place");
-assert.ok(msg0.querySelector(".pin-ind"), "P2b-1: pin indicator inserted");
+assert.ok(msg0.querySelector(".later-ind"), "P2b-1: later indicator inserted");
 assert.ok(msg0.querySelector(".reply-receipt"), "P2b-1: decision card settled into receipt");
 
 // 2) Thread-entry appears (wrapping .msg-acts into .msg-foot), increments count, then unwraps back to bare .msg-acts
@@ -597,13 +598,12 @@ T.setSup({
   entries: [e1Meta, e3Reply1, e4Reply2],
   workers: [],
   pending: [],
-  pinned: [],
 });
 T.renderSuper();
-// Now e1 is root of a 2-reply thread -> either e1 or e4 gets thread-entry; also check e1's focus-btn / unpin
-assert.strictEqual(msg0.querySelector(".msg-acts"), acts0, "P2b-2: .msg-acts reused when thread state & unpin change");
-assert.strictEqual(msg0.querySelector('.re-btn[data-re="e1"]'), reBtn0, "P2b-2: .re-btn reused when thread state & unpin change");
-assert.equal(pinBtn0.classList.contains("on"), false, "P2b-2: pin button toggled off in place");
+// Now e1 is root of a 2-reply thread -> either e1 or e4 gets thread-entry; also check e1's focus-btn / unlater
+assert.strictEqual(msg0.querySelector(".msg-acts"), acts0, "P2b-2: .msg-acts reused when thread state & unlater change");
+assert.strictEqual(msg0.querySelector('.re-btn[data-re="e1"]'), reBtn0, "P2b-2: .re-btn reused when thread state & unlater change");
+assert.equal(laterBtn0.classList.contains("on"), false, "P2b-2: later button toggled off in place");
 
 // Check the node that actually gets .msg-foot (.thread-entry) wraps its existing .msg-acts in place!
 const rowE4 = superThread.querySelector('.msg.assistant[data-id="e4"]').closest(".say");

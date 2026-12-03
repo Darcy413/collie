@@ -650,7 +650,7 @@
     userScrolledSinceCacheHydrate = false;
     collieUserGestureSinceHydrate = false;
     cachedUnreadFirstId = "";
-    sup = { router: { status: "asleep" }, entries: [], workers: [], pending: [], pinned: [], topics: [], queued: 0 };
+    sup = { router: { status: "asleep" }, entries: [], workers: [], pending: [], topics: [], queued: 0 };
     localState = { ok: false, agents: [], shells: [] };
     state = localState;
     older = [];
@@ -2910,8 +2910,8 @@
   document.addEventListener("visibilitychange", seen);
   addEventListener("focus", seen);
 
-  // Optimistic pin toggles before the hub's next stream frame lands: id -> { pinned, item }.
-  const pinnedLocal = new Map();
+  // Optimistic "later" toggles before the hub's next stream frame lands: id -> { on, item }.
+  const laterLocal = new Map();
   // Lightweight monochrome SVG claps (Medium-style rapid applause, zero-token, debounced sync).
   const MAX_CLAPS = 50;
   const CLAP_DEBOUNCE_MS = 350;
@@ -4227,7 +4227,7 @@
   }
   function normSup(s, opts = null) {
     s.hasPending = Array.isArray(s.pending);
-    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned ||= []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
     syncReadCursorFromServer(s.last_read_entry_id, s.entries);
     // Preserve entries sliding off the front of the hub's 60-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
@@ -4250,8 +4250,9 @@
         }
       }
     }
-    for (const [id, loc] of pinnedLocal) {
-      if (s.pinned.some((p) => p?.id === id) === loc.pinned) pinnedLocal.delete(id);
+    for (const [id, loc] of laterLocal) {
+      const inSrv = s.pending.some((p) => p?.id === id && pendingKindOf(p) === "later");
+      if (inSrv === loc.on) laterLocal.delete(id);
     }
     reconcileClapLocal(s.entries);
     reconcileDownvoteLocal(s.entries);
@@ -5678,7 +5679,6 @@
     const entries = allEntries || chatEntries();
     const r = sup.router || {};
     const pend = activePending();
-    const pins = activePinned();
     return [
       entriesFingerprint(entries),
       r.status || "",
@@ -5695,8 +5695,7 @@
       routerQueued() || 0,
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
-      pend.map((p) => p.id).join(","),
-      pins.map((p) => p.id).join(","),
+      pend.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
       readCursorId || "",
@@ -8769,7 +8768,7 @@
     if (dismissedLocal.has(id) || pickedReplyOpts.has(id)) return false;
     const entry = allEntries?.[idx];
     if (entry?.pick) return false;
-    if (sup.hasPending) return (pendIds || new Set(activePending().map((p) => p.id))).has(id);
+    if (sup.hasPending) return (pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id))).has(id);
     if (getEntryGraph(allEntries).replyByTarget.has(id)) return false;
     return true;
   }
@@ -8785,7 +8784,7 @@
     const idx = list.findIndex((x) => x?.id === entry.id);
     if (idx >= 0) return entryPendingNow(list, idx, entry.id, pendIds);
     if (dismissedLocal.has(entry.id) || pickedReplyOpts.has(entry.id)) return false;
-    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id);
+    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id && pendingKindOf(p) !== "later");
     return false;
   }
   function resolveDecisionInfo(e, idx, allEntries) {
@@ -9805,12 +9804,16 @@
   }
   function entryPendingKind(e, allEntries = chatEntries(), pendIds = null, idxByEntry = null, byId = null, pendById = null) {
     if (!e || e.role !== "collie") return "";
-    if (e.pick || e.picked || e.resolved || e.dismissed) return "";
     const id = e.id || "";
     if (id && dismissedLocal.has(id)) return "";
+    const pendItem = id ? (pendById ? pendById.get(id) : activePending().find((p) => p?.id === id)) : null;
+    if (pendItem && pendingKindOf(pendItem, e) === "later") {
+      if (optimisticallyResolved(pendItem, allEntries)) return "";
+      return "later";
+    }
+    if (e.pick || e.picked || e.resolved || e.dismissed) return "";
     if (id && optimisticallyResolved(e, allEntries)) return "";
-    const pset = pendIds || new Set(activePending().map((p) => p.id));
-    const pendItem = pendById ? pendById.get(id) : null;
+    const pset = pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
     const hasOpts = entryConfirmOptions(e).length > 0
       || (Array.isArray(pendItem?.options) && pendItem.options.some((o) => typeof o === "string" && o.trim()));
     if (sup.hasPending) {
@@ -9836,17 +9839,19 @@
     if (!th) return "";
     const list = Array.isArray(th.list) && th.list.length ? th.list : (th.latest ? [th.latest] : []);
     if (!list.length) return "";
-    const pset = pendIds || new Set(activePending().map((p) => p.id));
+    const pset = pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
     let kind = "";
     for (let i = list.length - 1; i >= 0; i--) {
       const k = entryPendingKind(list[i], allEntries, pset, idxByEntry, byId, pendById);
       if (k === "opt") return "opt";
       if (k === "check") kind = "check";
+      else if (k === "later" && !kind) kind = "later";
     }
     return kind;
   }
   function isThreadPending(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null) {
-    return !!threadPendingKind(th, allEntries, pendIds, idxByEntry);
+    const k = threadPendingKind(th, allEntries, pendIds, idxByEntry);
+    return k === "opt" || k === "check";
   }
   function threadSnippet(text, max = 24) {
     const clean = String(text || "").replace(/\s+/g, " ").trim();
@@ -10535,8 +10540,8 @@
   // Quick-reply options picked while scrolled above the bottom: entryId -> { text, sending }.
   const pickedReplyOpts = new Map();
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
-  const ICON_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>`;
-  let pendingOpen = false, pendingBarSig = "", pendingListSig = "", activePinId = "", lastPinTopId = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
+  const ICON_LATER = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="later-body" d="M6 4.5h12a1 1 0 0 1 1 1V20l-7-4-7 4V5.5a1 1 0 0 1 1-1z"/></svg>`;
+  let pendingOpen = false, pendingBarSig = "", pendingListSig = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
   const SUPER_JUMP_DIST = 120;
   const SUPER_JUMP_DIST_MOBILE = 180;
 
@@ -10894,55 +10899,90 @@
     }
     return false;
   }
+  function pendingKindOf(p, e = null) {
+    if (p?.kind === "opt" || p?.kind === "check" || p?.kind === "later") return p.kind;
+    const hasOpts = (Array.isArray(p?.options) && p.options.some((o) => typeof o === "string" && o.trim()))
+      || (e ? entryConfirmOptions(e).length > 0 : false);
+    return hasOpts ? "opt" : "check";
+  }
+  const pendingKindRank = (k) => (k === "opt" ? 0 : (k === "check" ? 1 : 2));
+  function userReplyResolvesLater(userEntry, targetItem, list) {
+    if (userReplyResolvesEntry(userEntry, targetItem, list)) return true;
+    if (!userEntry || userEntry.role !== "user" || !userEntry.re?.entry) return false;
+    const tid = typeof targetItem === "string" ? targetItem : (targetItem?.id || "");
+    const tObj = (tid && (list || []).find((x) => x?.id === tid)) || (typeof targetItem === "object" ? targetItem : null);
+    const tTopic = normalizeTopicKey(cleanTopicText(targetItem?.topic) || effectiveEntryTopic(tObj, list));
+    if (!tTopic) return false;
+    const uTopic = normalizeTopicKey(effectiveEntryTopic(userEntry, list));
+    return !!uTopic && uTopic === tTopic;
+  }
   function optimisticallyResolved(p, list = chatEntries()) {
     const id = typeof p === "string" ? p : p?.id;
     if (!id) return false;
     if (dismissedLocal.has(id)) return true;
     if (!pendingSays.length) return false;
-    if (optimisticallyReceded(id, list)) return true;
+    const isLater = typeof p === "object" && p && pendingKindOf(p) === "later";
+    if (!isLater && optimisticallyReceded(id, list)) return true;
+    if (isLater) return pendingSays.some((m) => userReplyResolvesLater(m, p, list));
     return pendingSays.some((m) => userReplyResolvesEntry(m, typeof p === "object" && p ? p : id, list));
   }
   function activePending() {
     const list = sup.pending || [];
-    if (!list.length) return [];
+    if (!list.length && !laterLocal.size) return [];
     const entries = pendingSays.length ? chatEntries() : sup.entries;
-    return list.filter((p) => p?.id && !optimisticallyResolved(p, entries));
-  }
-  function clientPinSummary(e) {
-    if (!e) return "";
-    let t = String(e.text || "");
-    if (e.role === "user") {
-      const split = splitUserAttachmentBlock(t);
-      t = split.paths.length ? (split.body.trim() + " 📎").trim() : split.body;
-    }
-    return plainLine(t.replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")).slice(0, 120) || plainLine(t).slice(0, 120);
-  }
-  function activePinned() {
-    const base = (sup.pinned || []).filter((p) => p?.id && pinnedLocal.get(p.id)?.pinned !== false);
+    const base = list.filter((p) => {
+      if (!p?.id) return false;
+      if (pendingKindOf(p) === "later" && laterLocal.get(p.id)?.on === false) return false;
+      return !optimisticallyResolved(p, entries);
+    });
     const have = new Set(base.map((p) => p.id));
-    const added = [];
-    for (const [id, loc] of pinnedLocal) {
-      if (loc.pinned && !have.has(id) && loc.item) added.push(loc.item);
+    const out = base.slice();
+    for (const [id, loc] of laterLocal) {
+      if (loc.on && !have.has(id) && loc.item && !optimisticallyResolved(loc.item, entries)) {
+        out.push(loc.item);
+        have.add(id);
+      }
     }
-    return added.length ? [...base, ...added] : base;
+    if (out.length > 1) {
+      out.sort((a, b) => {
+        const ra = pendingKindRank(pendingKindOf(a)), rb = pendingKindRank(pendingKindOf(b));
+        if (ra !== rb) return ra - rb;
+        const ta = +new Date(a.at || 0) || 0, tb = +new Date(b.at || 0) || 0;
+        if (tb !== ta) return tb - ta;
+        const na = entryIdNum(a.id), nb = entryIdNum(b.id);
+        if (nb !== na) return nb - na;
+        return String(b.id || "").localeCompare(String(a.id || ""));
+      });
+    }
+    return out;
   }
-  const pinDisplaySummary = (p) => { const yc = tx("common.youColon", "你："); return (p.role === "user" && p.summary && !p.summary.startsWith(yc) && !p.summary.startsWith("你：") ? yc + p.summary : p.summary || ""); };
-  async function togglePin(id, forceVal) {
+  function clientLaterSummary(e) {
+    if (!e) return "";
+    const t = String(e.text || "");
+    const sum = plainLine(t.replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")).slice(0, 120) || plainLine(t).slice(0, 120);
+    if (sum) return sum;
+    if (Array.isArray(e.files) && e.files.length) return String(e.files[0]).split(/[\\/]/).pop() || "";
+    return "";
+  }
+  async function toggleLater(id, forceVal) {
     if (!id) return;
-    const cur = activePinned().some((p) => p.id === id);
+    const cur = activePending().some((p) => p.id === id && pendingKindOf(p) === "later");
     const next = typeof forceVal === "boolean" ? forceVal : !cur;
     if (next === cur) return;
     const e = chatEntries().find((x) => x.id === id);
-    pinnedLocal.set(id, {
-      pinned: next,
-      item: next ? { id, at: e?.at || new Date().toISOString(), role: e?.role || "collie", summary: clientPinSummary(e) } : null,
+    if (next) dismissedLocal.delete(id);
+    laterLocal.set(id, {
+      on: next,
+      item: next ? { id, at: e?.at || new Date().toISOString(), summary: clientLaterSummary(e), topic: cleanTopicText(e?.topic), kind: "later" } : null,
     });
     if (view === "collie") renderSuper();
+    else if (activeThreadRoot) syncThreadDrawer();
     try {
-      await api("/api/super/pin", { body: { id, pinned: next } });
+      await api("/api/super/later", { body: { id, on: next } });
     } catch (err) {
-      pinnedLocal.delete(id);
+      laterLocal.delete(id);
       if (view === "collie") renderSuper();
+      else if (activeThreadRoot) syncThreadDrawer();
       toast(err.message, "attn");
     }
   }
@@ -10969,90 +11009,57 @@
         }
       }
     }
-    const hasOpts = (Array.isArray(p.options) && p.options.some((o) => typeof o === "string" && o.trim()))
-      || (e ? entryConfirmOptions(e).length > 0 : false);
-    const kind = hasOpts ? "opt" : "check";
+    const kind = pendingKindOf(p, e);
     const actionLabel = kind === "opt"
       ? tx("collie.needsDecision", "待拍板")
-      : tx("collie.todoCue", "待处理");
+      : kind === "later"
+        ? tx("collie.later", "稍后看")
+        : tx("collie.todoCue", "待处理");
     return { topic, kind, actionLabel };
   }
   function renderPendingBar(opts = {}) {
     const wrap = $("#pending-wrap"), bar = $("#pending-bar"), listEl = $("#pending-list");
     if (!wrap) return;
-    const pend = activePending(), pinsAll = activePinned();
-    const pendIds = new Set(pend.map((p) => p.id));
-    const pinIds = new Set(pinsAll.map((p) => p.id));
-    const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
-    const total = pend.length + pinsOnly.length;
+    const pend = activePending();
+    const total = pend.length;
     if (total < 2) pendingOpen = false;
     if (!total) {
       wrap.hidden = true;
-      wrap.classList.remove("open", "pin-only");
+      wrap.classList.remove("open");
       listEl.hidden = true;
       pendingBarSig = pendingListSig = "";
-      activePinId = lastPinTopId = "";
       if (!opts.skipJump) updateSuperJump();
       return;
     }
     wrap.hidden = false;
     wrap.classList.toggle("open", pendingOpen);
-    wrap.classList.toggle("pin-only", pend.length === 0);
-    const P = pend.length, M = pinsAll.length;
-    const lastPend = P ? pend[P - 1] : null;
-    const latestPin = M ? pinsAll[M - 1] : null;
-    const latestPinId = latestPin?.id || "";
-    if (latestPinId && latestPinId !== lastPinTopId) {
-      activePinId = latestPinId;
-      lastPinTopId = latestPinId;
-    } else if (!latestPinId) {
-      activePinId = lastPinTopId = "";
-    }
-    const shownPin = (activePinId && pinsAll.find((p) => p.id === activePinId)) || latestPin;
-    if (shownPin && shownPin.id !== activePinId) activePinId = shownPin.id;
-    const activeItem = lastPend || shownPin;
-    const sum = lastPend ? lastPend.summary : pinDisplaySummary(shownPin);
-    const activeBothPin = !!(lastPend && pinIds.has(lastPend.id));
-    const entries = P ? chatEntries() : [];
-    const byId = P ? new Map(entries.filter((x) => x?.id).map((x) => [x.id, x])) : null;
-    const threadInfo = P ? computeReplyThreads(entries) : null;
-    const activeMeta = lastPend ? pendingItemMeta(lastPend, entries, threadInfo, byId) : null;
-    const barSig = `${curLang()}:${total}:${P}:${M}:${activeItem?.id || ""}:${activeBothPin ? 1 : 0}:${activeMeta?.topic || ""}:${activeMeta?.kind || ""}:${sum}`;
+    const activeItem = pend[0];
+    const sum = activeItem.summary || "";
+    const entries = chatEntries();
+    const byId = new Map(entries.filter((x) => x?.id).map((x) => [x.id, x]));
+    const threadInfo = computeReplyThreads(entries);
+    const activeMeta = pendingItemMeta(activeItem, entries, threadInfo, byId);
+    const barSig = `${curLang()}:${total}:${activeItem.id}:${activeMeta.topic}:${activeMeta.kind}:${sum}`;
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
       let mainInner = "";
       let mainTitle = sum;
-      if (P) {
-        const pinHtml = activeBothPin ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : "";
-        if (activeMeta?.topic) {
-          mainTitle = sum ? `${activeMeta.topic} · ${activeMeta.actionLabel} — ${sum}` : `${activeMeta.topic} · ${activeMeta.actionLabel}`;
-          mainInner = `<span class="pending-dot" aria-hidden="true"></span>${pinHtml}<span class="pending-topic">${esc(activeMeta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${activeMeta.kind}">${esc(activeMeta.actionLabel)}</span>`;
-        } else {
-          mainInner = `<span class="pending-dot" aria-hidden="true"></span>${pinHtml}<span class="pending-label">${esc(tx("collie.pending", "待处理"))}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
-        }
+      if (activeMeta.topic) {
+        mainTitle = sum ? `${activeMeta.topic} · ${activeMeta.actionLabel} — ${sum}` : `${activeMeta.topic} · ${activeMeta.actionLabel}`;
+        mainInner = `<span class="pending-dot is-${activeMeta.kind}" aria-hidden="true"></span><span class="pending-topic">${esc(activeMeta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${activeMeta.kind}">${esc(activeMeta.actionLabel)}</span>`;
+      } else if (activeMeta.kind === "later") {
+        mainInner = `<span class="pending-dot is-later" aria-hidden="true"></span><span class="pending-kind is-later">${esc(activeMeta.actionLabel)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
       } else {
-        mainInner = `<span class="pending-pin-ico" aria-hidden="true">${ICON_PIN}</span><span class="visually-hidden">${esc(tx("collie.pinnedColon", "已钉住："))}</span><span class="pending-sum">${esc(sum)}</span>`;
+        mainInner = `<span class="pending-dot is-${activeMeta.kind}" aria-hidden="true"></span><span class="pending-label">${esc(tx("collie.pending", "待处理"))}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
       }
       const mainBtn = `<button type="button" class="pending-main" data-goto-pending="${esc(activeItem.id)}" title="${esc(mainTitle)}">${mainInner}</button>`;
       if (total === 1) {
-        const xBtn = lastPend
-          ? `<button type="button" class="pending-done" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>`
-          : `<button type="button" class="pending-x" data-unpin="${esc(activeItem.id)}" title="${esc(tx("collie.unpin", "取消钉住"))}" aria-label="${esc(tx("collie.unpin", "取消钉住"))}">${ICON_X}</button>`;
-        bar.innerHTML = `${mainBtn}${xBtn}`;
+        const doneBtn = `<button type="button" class="pending-done" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>`;
+        bar.innerHTML = `${mainBtn}${doneBtn}`;
       } else {
-        const moreTitle = P && M
-          ? tx("collie.viewAllPendingPin", "查看全部 {p} 条待处理与 {m} 条已钉住消息", { p: P, m: M })
-          : P
-            ? tx("collie.viewAllPending", "查看全部 {p} 条待处理消息", { p: P })
-            : tx("collie.viewAllPin", "查看全部 {m} 条已钉住消息", { m: M });
-        const moreAria = P && M
-          ? tx("collie.expandAllPendingPin", "展开全部 {p} 条待处理与 {m} 条已钉住消息", { p: P, m: M })
-          : P
-            ? tx("collie.expandAllPending", "展开全部 {p} 条待处理消息", { p: P })
-            : tx("collie.expandAllPin", "展开全部 {m} 条已钉住消息", { m: M });
-        const dismissAllBtn = P >= 2
-          ? `<button type="button" class="pending-dismiss-all" data-dismiss-all title="${esc(tx("collie.dismissAllTitle", "略过全部 {n} 条待处理", { n: P }))}" aria-label="${esc(tx("collie.dismissAllAria", "全部略过（{n} 条待处理）", { n: P }))}">${esc(tx("collie.dismissAll", "全部略过"))}</button>`
-          : "";
+        const moreTitle = tx("collie.viewAllPending", "查看全部 {p} 条待处理消息", { p: total });
+        const moreAria = tx("collie.expandAllPending", "展开全部 {p} 条待处理消息", { p: total });
+        const dismissAllBtn = `<button type="button" class="pending-dismiss-all" data-dismiss-all title="${esc(tx("collie.dismissAllTitle", "略过全部 {n} 条待处理", { n: total }))}" aria-label="${esc(tx("collie.dismissAllAria", "全部略过（{n} 条待处理）", { n: total }))}">${esc(tx("collie.dismissAll", "全部略过"))}</button>`;
         bar.innerHTML = `${mainBtn}<button type="button" class="pending-more" data-toggle-pending aria-expanded="${pendingOpen}" aria-controls="pending-list" title="${esc(moreTitle)}" aria-label="${esc(moreAria)}"><span class="pending-count">${total}</span><svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg></button>${dismissAllBtn}`;
       }
     } else {
@@ -11062,37 +11069,27 @@
       const pendMetaList = pend.map((p) => pendingItemMeta(p, entries, threadInfo, byId));
       const listSig = JSON.stringify([
         curLang(),
-        P ? "" : (shownPin?.id || ""),
-        pend.map((p, i) => [p.id, p.summary, p.at, pinIds.has(p.id) ? 1 : 0, pendMetaList[i].topic, pendMetaList[i].kind]),
-        pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
+        pend.map((p, i) => [p.id, p.summary, p.at, pendMetaList[i].topic, pendMetaList[i].kind]),
       ]);
       if (listSig !== pendingListSig) {
         pendingListSig = listSig;
-        const pendRows = [...pend].map((p, i) => ({ p, meta: pendMetaList[i] })).reverse().map(({ p, meta }) => {
-          const pinHtml = pinIds.has(p.id) ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : "";
+        const rows = pend.map((p, i) => {
+          const meta = pendMetaList[i];
           const rowTitle = meta.topic
             ? (p.summary ? `${meta.topic} · ${meta.actionLabel} — ${p.summary}` : `${meta.topic} · ${meta.actionLabel}`)
             : p.summary;
           const bodyHtml = meta.topic
             ? `<span class="pending-topic-group"><span class="pending-topic">${esc(meta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${meta.kind}">${esc(meta.actionLabel)}</span></span>`
-            : `<span class="pending-sum">${esc(p.summary)}</span>`;
-          return `<div class="pending-item">
+            : meta.kind === "later"
+              ? `<span class="pending-kind is-later">${esc(meta.actionLabel)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(p.summary)}</span>`
+              : `<span class="pending-sum">${esc(p.summary)}</span>`;
+          return `<div class="pending-item is-${meta.kind}">
           <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(rowTitle)}">
-            <span class="pending-dot" aria-hidden="true"></span>${pinHtml}${bodyHtml}<span class="pending-time">${esc(sepTime(p.at))}</span>
+            <span class="pending-dot is-${meta.kind}" aria-hidden="true"></span>${bodyHtml}<span class="pending-time">${esc(sepTime(p.at))}</span>
           </button><button type="button" class="pending-done" data-dismiss="${esc(p.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>
         </div>`;
         });
-        const pinRows = [...pinsOnly].reverse().map((p) => {
-          const ps = pinDisplaySummary(p);
-          const isCur = !P && shownPin && p.id === shownPin.id;
-          return `<div class="pending-item is-pin${isCur ? " is-active" : ""}">
-          <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" data-pick-pin="${esc(p.id)}" title="${esc(ps)}">
-            <span class="pending-pin-ico" aria-hidden="true">${ICON_PIN}</span><span class="pending-sum">${esc(ps)}</span><span class="pending-time">${esc(sepTime(p.at))}</span>
-          </button><button type="button" class="pending-x" data-unpin="${esc(p.id)}" title="${esc(tx("collie.unpin", "取消钉住"))}" aria-label="${esc(tx("collie.unpin", "取消钉住"))}">${ICON_X}</button>
-        </div>`;
-        });
-        const sep = pendRows.length && pinRows.length ? `<div class="pending-list-sep" role="separator"></div>` : "";
-        listEl.innerHTML = `${pendRows.join("")}${sep}${pinRows.join("")}`;
+        listEl.innerHTML = rows.join("");
       }
       listEl.hidden = false;
     } else {
@@ -11116,6 +11113,8 @@
       keepSnap = captureEntryAnchor(sc, id) || captureColliePos(sc);
       if (keepSnap) keepSnap.atBottom = false;
     }
+    const prevLater = laterLocal.get(id);
+    laterLocal.delete(id);
     dismissedLocal.add(id);
     markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true });
     if (replyTo?.entry === id) setReply(null);
@@ -11127,6 +11126,7 @@
       else await api("/api/super/dismiss", { body: { id } });
     } catch (err) {
       dismissedLocal.delete(id);
+      if (prevLater) laterLocal.set(id, prevLater);
       renderSide();
       if (view === "collie") renderSuper();
       else if (activeThreadRoot) syncThreadDrawer();
@@ -11150,7 +11150,12 @@
       if (keepSnap) keepSnap.atBottom = false;
     }
     const added = [];
+    const prevLaters = [];
     for (const id of targets) {
+      if (laterLocal.has(id)) {
+        prevLaters.push([id, laterLocal.get(id)]);
+        laterLocal.delete(id);
+      }
       dismissedLocal.add(id);
       markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true });
       added.push(id);
@@ -11167,6 +11172,7 @@
       await api("/api/super/dismiss-all", { body: { thread: "chat:main" } });
     } catch (err) {
       for (const id of added) dismissedLocal.delete(id);
+      for (const [id, loc] of prevLaters) laterLocal.set(id, loc);
       renderSide();
       if (view === "collie") renderSuper();
       toast(err.message, "attn");
@@ -12456,12 +12462,10 @@
   function promoteUserNodeInPlace(el, item, onBeforeMutate) {
     const msgEl = el.querySelector?.(".msg.user");
     if (!msgEl) return null;
-    const prevPinned = !!el.classList?.contains("is-pinned");
-    if (prevPinned !== !!item.pinned && typeof onBeforeMutate === "function") onBeforeMutate();
     const hasMedia = el.classList?.contains("has-media");
     const hasQuote = el.classList?.contains("has-quote");
     const isMediaOnly = el.classList?.contains("is-media-only");
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}`;
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -12469,16 +12473,7 @@
     const nextTitle = item.at ? fullTime(item.at) : "";
     if (nextTitle) msgEl.setAttribute("title", nextTitle);
     else msgEl.removeAttribute("title");
-    let layoutChanged = prevPinned !== !!item.pinned;
-    const curPin = el.querySelector?.(".pin-ind");
-    if (item.pinned && !curPin) {
-      const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
-      if (pinEl) el.insertBefore(pinEl, el.firstElementChild || msgEl);
-      layoutChanged = true;
-    } else if (!item.pinned && curPin && curPin.parentNode === el) {
-      el.removeChild(curPin);
-      layoutChanged = true;
-    }
+    let layoutChanged = false;
     const oldFoot = el.querySelector?.(":scope > .msg-foot, :scope > .msg-acts")
       || (msgEl.nextElementSibling && (msgEl.nextElementSibling.classList?.contains("msg-foot") || msgEl.nextElementSibling.classList?.contains("msg-acts")) ? msgEl.nextElementSibling : null);
     const curEntry = oldFoot?.querySelector?.(".thread-entry");
@@ -12526,9 +12521,8 @@
     const clapBtn = actsEl.querySelector?.(".clap-btn[data-clap]");
     const downvoteBtn = actsEl.querySelector?.(".downvote-btn[data-downvote]");
     const dvNoteBtn = actsEl.querySelector?.(".dv-note-btn[data-dv-note]");
-    const pinBtn = actsEl.querySelector?.(".pin-btn[data-pin]");
     if (!reBtn || reBtn.parentNode !== actsEl || reBtn.dataset?.re !== item.entryId) return false;
-    if (!copyBtn || copyBtn.parentNode !== actsEl || !clapBtn || clapBtn.parentNode !== actsEl || !downvoteBtn || downvoteBtn.parentNode !== actsEl || !dvNoteBtn || dvNoteBtn.parentNode !== actsEl || !pinBtn || pinBtn.parentNode !== actsEl) return false;
+    if (!copyBtn || copyBtn.parentNode !== actsEl || !clapBtn || clapBtn.parentNode !== actsEl || !downvoteBtn || downvoteBtn.parentNode !== actsEl || !dvNoteBtn || dvNoteBtn.parentNode !== actsEl) return false;
 
     const oldCopyOpenBtn = actsEl.querySelector?.(".copy-open-btn");
     const wantCopyOpenTarget = item.hasCoCheck ? null : item.copyOpenTarget;
@@ -12571,6 +12565,8 @@
     const wantHasEntry = !!(item.teRoot && item.teCount > 0);
     const wantFocusRoot = wantHasEntry ? "" : (item.rootId || "");
     const oldFocusBtn = actsEl.querySelector?.(".focus-btn");
+    const oldLaterBtn = actsEl.querySelector?.(".later-btn[data-later]");
+    const oldTimeRef = actsEl.querySelector?.(".t");
     if (!wantFocusRoot) {
       if (oldFocusBtn && oldFocusBtn.parentNode === actsEl) actsEl.removeChild(oldFocusBtn);
     } else if (oldFocusBtn && oldFocusBtn.parentNode === actsEl) {
@@ -12585,17 +12581,25 @@
       }
     } else {
       const nextFocusBtn = parseSuperNode(focusActBtn(item.entryId, wantFocusRoot));
-      if (nextFocusBtn) actsEl.insertBefore(nextFocusBtn, pinBtn);
+      if (nextFocusBtn) actsEl.insertBefore(nextFocusBtn, oldLaterBtn || oldTimeRef || null);
     }
 
-    const wantPinned = !!item.pinned;
-    pinBtn.classList?.toggle?.("on", wantPinned);
-    const wantPressed = String(wantPinned);
-    if (pinBtn.getAttribute?.("aria-pressed") !== wantPressed) pinBtn.setAttribute?.("aria-pressed", wantPressed);
-    const pinLbl = wantPinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住");
-    if (pinBtn.getAttribute?.("title") !== pinLbl) {
-      pinBtn.setAttribute?.("title", pinLbl);
-      pinBtn.setAttribute?.("aria-label", pinLbl);
+    const wantHideLater = !!item.hideLater;
+    const wantLater = !!item.later;
+    if (wantHideLater) {
+      if (oldLaterBtn && oldLaterBtn.parentNode === actsEl) actsEl.removeChild(oldLaterBtn);
+    } else if (oldLaterBtn && oldLaterBtn.parentNode === actsEl) {
+      oldLaterBtn.classList?.toggle?.("on", wantLater);
+      const wantPressed = String(wantLater);
+      if (oldLaterBtn.getAttribute?.("aria-pressed") !== wantPressed) oldLaterBtn.setAttribute?.("aria-pressed", wantPressed);
+      const laterLbl = wantLater ? tx("collie.unlater", "取消稍后看") : tx("collie.later", "稍后看");
+      if (oldLaterBtn.getAttribute?.("title") !== laterLbl) {
+        oldLaterBtn.setAttribute?.("title", laterLbl);
+        oldLaterBtn.setAttribute?.("aria-label", laterLbl);
+      }
+    } else {
+      const nextLaterBtn = parseSuperNode(laterActBtn(item.entryId, wantLater));
+      if (nextLaterBtn) actsEl.insertBefore(nextLaterBtn, oldTimeRef || null);
     }
 
     if (item.at !== undefined) {
@@ -12810,16 +12814,16 @@
   function promoteCollieNodeInPlace(el, item, onBeforeMutate, onCaptureFlip) {
     const msgEl = el.querySelector?.(".msg.assistant");
     if (!msgEl) return null;
-    const prevPinned = !!el.classList?.contains("is-pinned");
+    const prevLater = !!el.classList?.contains("is-later");
     const prevCont = !!el.classList?.contains("cont");
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
-    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont
+    const mayLayoutMutate = prevLater !== !!item.later || prevCont !== !!item.cont
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
+    const nextCls = `say${item.cont ? " cont" : ""}${item.later ? " is-later" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -12841,14 +12845,14 @@
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
-    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
-    const curPin = msgEl.querySelector?.(":scope > .pin-ind") || msgEl.querySelector?.(".pin-ind");
-    if (item.pinned && !curPin) {
-      const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
-      if (pinEl) msgEl.insertBefore(pinEl, msgEl.firstElementChild);
+    let layoutChanged = prevLater !== !!item.later || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
+    const curLater = msgEl.querySelector?.(":scope > .later-ind") || msgEl.querySelector?.(".later-ind");
+    if (item.later && !curLater) {
+      const laterEl = parseSuperNode(`<div class="later-ind">${ICON_LATER}<span>${esc(tx("collie.later", "稍后看"))}</span></div>`);
+      if (laterEl) msgEl.insertBefore(laterEl, msgEl.firstElementChild);
       layoutChanged = true;
-    } else if (!item.pinned && curPin && curPin.parentNode === msgEl) {
-      msgEl.removeChild(curPin);
+    } else if (!item.later && curLater && curLater.parentNode === msgEl) {
+      msgEl.removeChild(curLater);
       layoutChanged = true;
     }
     const oldFoot = findCollieFootEl(msgEl);
@@ -13012,7 +13016,7 @@
     return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts"));
   }
   function isChromeRevealBlock(el) {
-    return !!(el?.classList?.contains("pin-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
+    return !!(el?.classList?.contains("later-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
   }
   function stripSuperEnterStyles(rowEl) {
     rowEl.removeAttribute?.("data-enter");
@@ -15125,7 +15129,6 @@
     applyOnbComposer(onbActiveNow ? onbPhase() : "inactive");
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
     const pendList = activePending();
-    const pinList = activePinned();
     const needs = state.agents.filter(isAgentAskVisible);
     if (!cachePreAuth) {
       for (const a of needs) {
@@ -15172,13 +15175,12 @@
       olderShowRow ? 1 : 0,
       curDayStamp,
       sup.hasPending ? 1 : 0,
-      pendList.map((p) => p.id).join(","),
+      pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
       dismissedLocal.size ? [...dismissedLocal].join(",") : "",
       pickedReplyOpts.size ? [...pickedReplyOpts.entries()].map(([k, v]) => `${k}:${v.sending ? 1 : 0}:${v.state || "picked"}:${v.inPlace ? 1 : 0}:${v.text}`).join(",") : "",
       openInlineDecisionId || "",
       replyTo?.mode === "supplement" ? (replyTo.entry || "") : "",
       inlineDraftDotsFingerprint(),
-      pinList.map((p) => p.id).join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
       superThreadWorkerFingerprint(),
@@ -15195,7 +15197,7 @@
         sup.entries.length,
         sup.entries[sup.entries.length - 1]?.id || "",
         workerStateFingerprint(),
-        pendList.map((p) => p.id).join(","),
+        pendList.filter((p) => pendingKindOf(p) !== "later").map((p) => p.id).join(","),
       ].join("|");
       scheduleNotebookRefresh(nbSig);
     }
@@ -15246,8 +15248,8 @@
         let prevCollieInfo = null;
         let lastUser = "", sinceUser = 0, lastEvent = "", lastEventId = "", lastCollie = "", sinceCollie = 0;
         const threadInfo = curThreadInfo;
-        const pendIds = new Set(pendList.map((p) => p.id));
-        const pinIds = new Set(pinList.map((p) => p.id));
+        const actionPendIds = new Set(pendList.filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
+        const laterIds = new Set(pendList.filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
         const openFilePath = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
         const workerByNameMap = getWorkerLookup().byName;
         const findWorkerEventBefore = (worker, idx) => {
@@ -15370,7 +15372,6 @@
             prevCollieInfo = null;
           }
           if (at) lastAt = at;
-          const pinned = !!(e.id && pinIds.has(e.id));
           const eRoot = eKey ? (threadInfo.allMsgToRoot.get(eKey) || "") : "";
           const showEntry = !!(eKey && threadInfo.showEntryOn.has(eKey));
           const teRoot = showEntry ? (threadInfo.msgToRoot.get(eKey) || "") : "";
@@ -15412,10 +15413,10 @@
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
             const msgSig = `u:${curLang()}:${qSig}|${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-            const sig = `u|${e.id || ""}|${at}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|${curDayStamp}|${msgSig}`;
+            const sig = `u|${e.id || ""}|${at}|${eRoot}|${teRoot}:${teCount}|${curDayStamp}|${msgSig}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = mineActs(e, at, pinned, entryBtn ? "" : eRoot);
+              const acts = mineActs(e, at, entryBtn ? "" : eRoot);
               return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
             };
             items.push({
@@ -15425,14 +15426,12 @@
               msgSig,
               canPromoteInPlace: true,
               entryId: e.id || "",
-              pinned,
               rootId: eRoot,
               teRoot,
               teCount,
               at,
               renderFoot,
               render: () => {
-                const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
                 const parts = parseUserParts(e.text);
@@ -15441,9 +15440,9 @@
                 const idTitleAttrs = `data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}`;
                 const quoteCls = quoteHtml ? " has-quote" : "";
                 if (mediaHtml && !parts.hasBubbleContent) {
-                  return `<div class="mine is-media-only${quoteCls}${pinned ? " is-pinned" : ""}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
+                  return `<div class="mine is-media-only${quoteCls}"${rootAttr}>${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
                 }
-                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinned ? " is-pinned" : ""}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
+                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}"${rootAttr}>${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
             lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++;
@@ -15456,18 +15455,20 @@
             const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(e.id));
             const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(e));
             const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
-            const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, pendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
-            const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, pendIds, hasCoCheck ? { copyOpenTarget } : null) : "");
+            const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
+            const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "");
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsSig = entryArtifactsSig(e);
             const claps = effectiveClaps(e.id, e);
             const downvoted = effectiveDownvoted(e.id, e);
             const dvNote = downvoted && isDownvoteNoteActive(e.id);
+            const hideLater = !!(e.id && actionPendIds.has(e.id));
+            const isLater = !!(e.id && !hideLater && laterIds.has(e.id));
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|${pinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|${isLater ? 1 : 0}:${hideLater ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = msgActs(e, at, pinned, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget, downvoted, dvNote);
+              const acts = msgActs(e, at, isLater, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hideLater);
               return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
             };
             items.push({
@@ -15482,7 +15483,8 @@
               entryId: e.id || "",
               at,
               cont,
-              pinned,
+              later: isLater,
+              hideLater,
               claps,
               downvoted,
               dvNote,
@@ -15496,13 +15498,13 @@
               teCount,
               renderFoot,
               render: () => {
-                const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
+                const laterBadge = isLater ? `<div class="later-ind">${ICON_LATER}<span>${esc(tx("collie.later", "稍后看"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
                 const artifactsHtml = renderEntryArtifacts(e, "");
                 const optsHtml = renderOpts();
                 const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-                return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${isLater ? " is-later" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${laterBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
@@ -18099,13 +18101,10 @@
     if (disAll) { ev.preventDefault(); ev.stopPropagation(); dismissAllPending(); return; }
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); dismissPending(dis.dataset.dismiss); return; }
-    const unpin = ev.target.closest("[data-unpin]");
-    if (unpin) { ev.preventDefault(); ev.stopPropagation(); togglePin(unpin.dataset.unpin, false); return; }
     if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); pendingOpen = !pendingOpen; renderPendingBar(); return; }
     const go = ev.target.closest("[data-goto-pending]");
     if (go) {
       ev.preventDefault();
-      if (go.dataset.pickPin) activePinId = go.dataset.pickPin;
       jumpToEntry(go.dataset.gotoPending);
     }
   });
@@ -41454,9 +41453,9 @@
   function downvoteNoteBtn(id, show = false) {
     return `<button type="button" class="dv-note-btn" data-dv-note="${esc(id)}" title="${esc(tx("downvote.addNoteTitle", "引用这条回复补充说明"))}"${show ? "" : " hidden"}>${esc(tx("downvote.addNote", "补一句"))}</button>`;
   }
-  const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${pinned}" title="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}" aria-label="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}">${ICON_PIN}</button>`;
+  const laterActBtn = (id, on) => `<button type="button" class="later-btn${on ? " on" : ""}" data-later="${esc(id)}" aria-pressed="${!!on}" title="${esc(on ? tx("collie.unlater", "取消稍后看") : tx("collie.later", "稍后看"))}" aria-label="${esc(on ? tx("collie.unlater", "取消稍后看") : tx("collie.later", "稍后看"))}">${ICON_LATER}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
-  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false) => e.id ? `<div class="msg-acts">
+  const msgActs = (e, at, later = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false, hideLater = false) => e.id ? `<div class="msg-acts">
       ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       ${clapActBtn(e.id, claps)}
       ${downvoteActBtn(e.id, downvoted)}
@@ -41464,13 +41463,12 @@
       <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
       <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
       ${focusActBtn(e.id, focusRoot)}
-      ${pinActBtn(e.id, pinned)}
+      ${hideLater ? "" : laterActBtn(e.id, later)}
       ${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}</div>` : "";
-  // Under your own message, at its right edge: when you said it, focus-thread, copy, and pin.
-  const mineActs = (e, at, pinned = false, focusRoot = "") => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
+  // Under your own message, at its right edge: when you said it, focus-thread, and copy.
+  const mineActs = (e, at, focusRoot = "") => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
       ${focusActBtn(e.id, focusRoot)}
-      <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
-      ${pinActBtn(e.id, pinned)}</div>` : "";
+      <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button></div>` : "";
   function copyTextSync(t) {
     // Plain-HTTP LAN addresses and sandboxed-iframe focus transitions need synchronous textarea copy.
     // Mount inside any open top-layer <dialog> because document.body is inert while showModal() is active.
@@ -41704,8 +41702,8 @@
       handleDownvoteNoteClick(dvn.dataset.dvNote || "");
       return;
     }
-    const pb = ev.target.closest(".pin-btn[data-pin]");
-    if (pb) { ev.preventDefault(); togglePin(pb.dataset.pin); return; }
+    const lb = ev.target.closest(".later-btn[data-later]");
+    if (lb) { ev.preventDefault(); toggleLater(lb.dataset.later); return; }
     const coBtn = ev.target.closest("[data-copy-open]");
     if (coBtn) {
       ev.preventDefault();
@@ -47778,6 +47776,7 @@
       h = fnvHashStr(h, t.preview || "");
       h = Math.imul(h ^ (Number(t.total_count) || 0), 16777619);
       if (Array.isArray(t.pending_ids) && t.pending_ids.length) h = fnvHashStr(h, t.pending_ids.join(","));
+      if (t.pending_kind) h = fnvHashStr(h, t.pending_kind);
       if (Array.isArray(t.workers) && t.workers.length) h = fnvHashStr(h, t.workers.join(","));
     }
     return `${topics.length}:${h >>> 0}`;
@@ -47787,7 +47786,7 @@
     const entries = allEntries || chatEntries();
     ensureTopicReadSeeded(entries);
     const pendList = activePending();
-    const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => p.id).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
+    const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
     const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
     const srvTopics = Array.isArray(sup.topics) ? sup.topics : [];
     const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|tp:${supTopicsFingerprint(srvTopics)}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
@@ -47801,6 +47800,7 @@
       activeRows = _thMenuRowsCache.activeRows;
     } else {
       const info = threadInfo || computeReplyThreads(entries);
+      const actionPendIds = new Set(pendList.filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
       const pendIds = new Set(pendList.map((p) => p.id));
       const pendById = new Map(pendList.map((p) => [p.id, p]));
       const idxByEntry = new Map();
@@ -47815,22 +47815,25 @@
       for (const th of (info?.allThreads || info?.threads)?.values() || []) {
         const workers = extractThreadWorkers(th, info, entries, wCtx);
         const activeWorkers = workers.filter(isWorkerActiveStatus);
-        const pendingKind = threadPendingKind(th, entries, pendIds, idxByEntry, byId, pendById);
+        const rawKind = threadPendingKind(th, entries, actionPendIds, idxByEntry, byId, pendById);
+        const pendingKind = (rawKind === "opt" || rawKind === "check") ? rawKind : "";
         const pending = !!pendingKind;
+        const hasLater = rawKind === "later";
         const hasActiveWorker = activeWorkers.length > 0;
         const inProgress = hasActiveWorker || pending;
         const cursorUnread = isTopicCursorUnread(th);
         if (cursorUnread) anyCursorUnread = true;
         const unread = cursorUnread && isTopicVisuallyUnread(th);
-        const isStub = th.totalCount < 3 && !inProgress;
-        if (th.totalCount < 3 && !inProgress && !unread && !th.topic) continue;
-        const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
+        const isStub = th.totalCount < 3 && !inProgress && !hasLater;
+        if (th.totalCount < 3 && !inProgress && !unread && !th.topic && !hasLater) continue;
+        const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (hasLater ? 3 : (!isStub ? 4 : 5))));
         allRows.push({
           th,
           tier,
           isStub,
           pending,
           pendingKind,
+          hasLater,
           unread,
           activeWorkers,
           hasActiveWorker,
@@ -47877,23 +47880,27 @@
             const mapped = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
             if (mapped) existing = rowByRoot.get(mapped) || null;
           }
-          let stPendingKind = "";
+          let stRawKind = "";
           if (Array.isArray(st.pending_ids)) {
             for (const pid of st.pending_ids) {
               if (!pid || !pendIds.has(pid)) continue;
               const pItem = pendById.get(pid);
-              if (Array.isArray(pItem?.options) && pItem.options.some((o) => typeof o === "string" && o.trim())) {
-                stPendingKind = "opt";
-                break;
-              }
-              stPendingKind = st.pending_kind === "opt" ? "opt" : "check";
+              const pk = pItem ? pendingKindOf(pItem) : (st.pending_kind || "check");
+              if (pk === "opt") { stRawKind = "opt"; break; }
+              if (pk === "check") stRawKind = "check";
+              else if (pk === "later" && !stRawKind) stRawKind = "later";
             }
           }
+          const stPendingKind = (stRawKind === "opt" || stRawKind === "check") ? stRawKind : "";
+          const stHasLater = stRawKind === "later";
           const stActiveWorkers = collectActiveTopicWorkers(st, stTk);
           if (existing) {
             if (stPendingKind && (!existing.pending || (stPendingKind === "opt" && existing.pendingKind !== "opt"))) {
               existing.pending = true;
               existing.pendingKind = stPendingKind;
+              existing.hasLater = false;
+            } else if (stHasLater && !existing.pending) {
+              existing.hasLater = true;
             }
             if (stActiveWorkers.length) {
               const haveW = new Set(existing.activeWorkers.map((w) => w.name));
@@ -47903,8 +47910,8 @@
             }
             existing.inProgress = existing.hasActiveWorker || existing.pending;
             const effTotal = Math.max(existing.th.totalCount || 0, Number(st.total_count) || 0);
-            existing.isStub = effTotal < 3 && !existing.inProgress;
-            existing.tier = existing.pending ? 0 : (existing.unread && !existing.isStub ? 1 : (existing.hasActiveWorker ? 2 : (!existing.isStub ? 3 : 4)));
+            existing.isStub = effTotal < 3 && !existing.inProgress && !existing.hasLater;
+            existing.tier = existing.pending ? 0 : (existing.unread && !existing.isStub ? 1 : (existing.hasActiveWorker ? 2 : (existing.hasLater ? 3 : (!existing.isStub ? 4 : 5))));
             continue;
           }
           const latestEnt = { id: st.latest_id || st.root_id, role: st.latest_role || "collie", at: st.latest_at || "" };
@@ -47932,20 +47939,22 @@
             _fromServer: true,
           };
           const pending = !!stPendingKind;
+          const hasLater = stHasLater;
           const hasActiveWorker = stActiveWorkers.length > 0;
           const inProgress = hasActiveWorker || pending;
           const cursorUnread = isTopicCursorUnread(th);
           if (cursorUnread) anyCursorUnread = true;
           const unread = cursorUnread && isTopicVisuallyUnread(th);
-          const isStub = totalCount < 3 && !inProgress;
-          if (totalCount < 3 && !inProgress && !unread && !topicStr) continue;
-          const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
+          const isStub = totalCount < 3 && !inProgress && !hasLater;
+          if (totalCount < 3 && !inProgress && !unread && !topicStr && !hasLater) continue;
+          const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (hasLater ? 3 : (!isStub ? 4 : 5))));
           const row = {
             th,
             tier,
             isStub,
             pending,
             pendingKind: stPendingKind,
+            hasLater,
             unread,
             activeWorkers: stActiveWorkers,
             hasActiveWorker,
@@ -47960,16 +47969,16 @@
       _hasAnyTopicCursorUnread = anyCursorUnread;
       allRows.sort((a, b) => {
         if (a.tier !== b.tier) return a.tier - b.tier;
-        if (a.tier === 4 && a.unread !== b.unread) return a.unread ? -1 : 1;
+        if (a.isStub && b.isStub && a.unread !== b.unread) return a.unread ? -1 : 1;
         const ta = +new Date(a.th.latest?.at || 0) || 0;
         const tb = +new Date(b.th.latest?.at || 0) || 0;
         if (tb !== ta) return tb - ta;
         return String(b.th.latest?.id || "").localeCompare(String(a.th.latest?.id || ""));
       });
-      activeRows = allRows.filter((r) => r.inProgress || (r.unread && !r.isStub));
+      activeRows = allRows.filter((r) => r.inProgress || (r.unread && !r.isStub) || r.hasLater);
       _thMenuRowsCache = { key: rowsKey, allRows, activeRows };
     }
-    const inactiveRows = allRows.filter((r) => !r.inProgress && (!r.unread || r.isStub));
+    const inactiveRows = allRows.filter((r) => !r.inProgress && (!r.unread || r.isStub) && !r.hasLater);
     const pendingRowsCount = allRows.filter((r) => r.pending).length;
     const unreadRowsCount = allRows.filter((r) => r.unread).length;
     const hasAttention = pendingRowsCount > 0 || unreadRowsCount > 0;
@@ -48006,7 +48015,7 @@
     }
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));
-    const rowSigOf = ({ th, tier, isStub, pending, pendingKind, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
+    const rowSigOf = ({ th, tier, isStub, pending, pendingKind, hasLater, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
       th.rootId,
       tier,
       isStub ? 1 : 0,
@@ -48018,6 +48027,7 @@
       th.preview || "",
       pending ? 1 : 0,
       pendingKind || "",
+      hasLater ? 1 : 0,
       unread ? 1 : 0,
       activeWorkers.length,
       hasBlockedWorker ? 1 : 0,
@@ -48045,14 +48055,16 @@
       if (done) done();
       return;
     }
-    const renderRow = ({ th, isStub, pending, pendingKind, unread, inProgress }, foldPreview) => {
+    const renderRow = ({ th, isStub, pending, pendingKind, hasLater, unread, inProgress }, foldPreview) => {
       const isAct = activeThreadRoot === th.rootId;
-      const dotCls = pending ? "is-attn" : unread ? "is-unread" : inProgress ? "" : "is-idle";
+      const dotCls = pending ? "is-attn" : unread ? "is-unread" : hasLater ? "is-later" : inProgress ? "" : "is-idle";
       const srPrefix = pending
         ? (pendingKind === "opt" ? tx("notes.decisionPrefix", "待拍板，") : tx("notes.pendingPrefix", "待处理，"))
         : unread
           ? tx("notes.unreadPrefix", "未读，")
-          : "";
+          : hasLater
+            ? tx("notes.laterPrefix", "稍后看，")
+            : "";
       const dotHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
       const cueLabel = pendingKind === "opt"
         ? tx("collie.needsDecision", "待拍板")
@@ -48069,9 +48081,10 @@
         ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner)
         : "";
       const pendCls = pending ? ` is-pending is-pending-${pendingKind}` : "";
+      const laterCls = hasLater && !pending ? " has-later" : "";
       const unreadCls = unread && !pending ? " is-unread" : "";
-      const surfaced = inProgress || (unread && !isStub);
-      return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${unreadCls}${surfaced ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
+      const surfaced = inProgress || (unread && !isStub) || hasLater;
+      return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${laterCls}${unreadCls}${surfaced ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasLater && !pending ? ' data-th-later="1"' : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
         <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
         ${previewHtml}
       </button>`;
@@ -48721,6 +48734,7 @@
     el._tdSig = item.sig;
     return true;
   }
+  const tdLaterBarHtml = (id) => `<div class="td-later-bar" data-later-entry="${esc(id)}"><span class="td-later-tag">${ICON_LATER}<span>${esc(tx("collie.later", "稍后看"))}</span></span><button type="button" class="td-later-done" data-dismiss="${esc(id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button></div>`;
   function patchThreadDrawerCollieInPlace(el, it) {
     if (!el || !it?.canPatchCollieInPlace) return false;
     const textEl = el.querySelector?.(".td-text");
@@ -48745,6 +48759,13 @@
       }
       if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
       if (nextOptsHtml !== undefined) el._tdOptsHtml = nextOptsHtml;
+    }
+    const oldLaterBar = textEl.querySelector?.(":scope > .td-later-bar") || textEl.querySelector?.(".td-later-bar");
+    if (it.isLater && !oldLaterBar) {
+      const nextLater = parseSuperNode(tdLaterBarHtml(it.entryId));
+      if (nextLater) textEl.appendChild(nextLater);
+    } else if (!it.isLater && oldLaterBar && oldLaterBar.parentNode === textEl) {
+      textEl.removeChild(oldLaterBar);
     }
     const coBtn = el.querySelector?.(".td-copy-open") || textEl.querySelector?.(".reply-check-co .copy-open-btn");
     if (coBtn && it.copyOpenTarget) {
@@ -48957,7 +48978,9 @@
       renderThreadWorkers(th, info, allEntries, !!opts.force);
     }
 
-    const pendIds = new Set(activePending().map((p) => p.id));
+    const pendListNow = activePending();
+    const pendIds = new Set(pendListNow.filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
+    const laterIds = new Set(pendListNow.filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
     const idxByKey = new Map();
     for (let i = 0; i < allEntries.length; i++) {
       const ek = entryKey(allEntries[i]);
@@ -48977,13 +49000,14 @@
         const idx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
         const hasPendingOpts = m.role === "collie" && !!m.id && (hasOpts || !!m.check) && idx >= 0 && entryPendingNow(allEntries, idx, m.id, pendIds, hasOpts);
+        const isLater = m.role === "collie" && !!m.id && !pendIds.has(m.id) && laterIds.has(m.id);
         const picked = m.id ? pickedReplyOpts.get(m.id) : null;
         const srvPick = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
         const coTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const coUsed = !!(coTarget && isCopyOpenUsed(m.id));
         const hasCoCheck = !!(coTarget && isPureCheckEntry(m));
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, isLater ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -49029,6 +49053,7 @@
         const entryIdx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
         const hasPendingOpts = m.role === "collie" && !!m.id && (hasOpts || !!m.check) && entryIdx >= 0 && entryPendingNow(allEntries, entryIdx, m.id, pendIds, hasOpts);
+        const isLater = m.role === "collie" && !!m.id && !pendIds.has(m.id) && laterIds.has(m.id);
         const picked = m.id ? pickedReplyOpts.get(m.id) : null;
         const pickedSig = picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "";
         const srvPickSig = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
@@ -49048,7 +49073,7 @@
         const renderOpts = () => (entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "");
         const itemSig = [
           k, m.id || "", at ? sepTime(at) : "", msgSig,
-          hasPendingOpts ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
+          hasPendingOpts ? 1 : 0, isLater ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
           copyOpenUsed ? 1 : 0, optsSig,
         ].join("\x1f");
         const renderActs = () => m.id
@@ -49064,6 +49089,7 @@
           msgSig,
           entryId: m.id || "",
           at,
+          isLater,
           optsSig,
           renderOpts,
           copyOpenTarget,
@@ -49093,9 +49119,10 @@
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const optsHtml = m.role === "collie" ? renderOpts() : "";
+            const laterBarHtml = isLater ? tdLaterBarHtml(m.id) : "";
             const bodyHtml = m.role === "user"
               ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
-              : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}</div>`;
+              : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}${laterBarHtml}</div>`;
             return `<article class="td-node${isBranch ? " is-branch" : ""}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
           ${branchBreakHtml}
           <div class="td-rail">${avHtml}</div>
@@ -49639,6 +49666,8 @@
       tdInput?.focus({ preventScroll: true });
     });
     tdListEl?.addEventListener("click", (e) => {
+      const tdDis = e.target.closest("[data-dismiss]");
+      if (tdDis) { e.preventDefault(); e.stopPropagation(); dismissPending(tdDis.dataset.dismiss); return; }
       if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file]")) {
         handleQuickOptionClick(e, { scrollBottom: false, inDrawer: true });
         return;

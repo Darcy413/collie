@@ -2254,6 +2254,10 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   background: color-mix(in oklab, var(--fg-2) 48%, var(--fg-3));
   opacity: 1;
 }
+.th-pop-dot.is-later {
+  background: var(--fg-3);
+  opacity: .56;
+}
 .th-pop-dot.is-idle { background: transparent; box-shadow: inset 0 0 0 1.25px var(--fg-3); opacity: .85; }
 .th-pop-title {
   min-width: 0;
@@ -2338,6 +2342,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @media (forced-colors: active) {
   .th-pop-dot.is-attn, .th-head-dot, .np-tab-dot, .menu-update-dot { background: Highlight; opacity: 1; box-shadow: none; forced-color-adjust: none; }
   .th-pop-dot.is-unread, .th-head-dot.is-unread-only, .np-tab-dot.is-unread-only { background: CanvasText; opacity: 1; box-shadow: none; forced-color-adjust: none; }
+  .th-pop-dot.is-later { background: GrayText; opacity: 1; box-shadow: none; forced-color-adjust: none; }
   .np-plan-mark.is-ready .mark-ring { stroke: Highlight; forced-color-adjust: none; }
   .np-plan-mark.is-ready .mark-core { fill: Highlight; forced-color-adjust: none; }
   .th-pop-cue { border-color: ButtonBorder; color: CanvasText; background: Canvas; }

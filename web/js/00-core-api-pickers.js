@@ -647,7 +647,7 @@
     userScrolledSinceCacheHydrate = false;
     collieUserGestureSinceHydrate = false;
     cachedUnreadFirstId = "";
-    sup = { router: { status: "asleep" }, entries: [], workers: [], pending: [], pinned: [], topics: [], queued: 0 };
+    sup = { router: { status: "asleep" }, entries: [], workers: [], pending: [], topics: [], queued: 0 };
     localState = { ok: false, agents: [], shells: [] };
     state = localState;
     older = [];

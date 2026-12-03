@@ -581,6 +581,8 @@ func (sp *Super) supersedeOpenSwitchCardsLocked(newEntryID string, now time.Time
 			continue
 		}
 		prev.Pick = &DecisionPick{State: PickStateSuperseded, By: newEntryID, At: now}
+		sp.untrackPendingLocked(prev.ID)
+		sp.persistEntryMutationLocked(prev)
 		ids = append(ids, prev.ID)
 	}
 	if len(ids) > 0 {
@@ -605,6 +607,8 @@ func (sp *Super) resolveOpenSwitchCardsLocked(summary string, now time.Time) []s
 			continue
 		}
 		prev.Pick = &DecisionPick{State: "picked", Text: summary, At: now}
+		sp.untrackPendingLocked(prev.ID)
+		sp.persistEntryMutationLocked(prev)
 		ids = append(ids, prev.ID)
 	}
 	if len(ids) > 0 {
@@ -690,6 +694,9 @@ func (sp *Super) ApplyQuotaSwitchRecovery(ctx context.Context, entryID string, o
 	sp.cancelRouterRetryLocked()
 
 	entry.Pick = &DecisionPick{State: "picked", Text: opt.Label, At: now}
+	sp.untrackPendingLocked(entry.ID)
+	sp.removeLaterLocked(entry.ID)
+	sp.persistEntryMutationLocked(entry)
 	otherResolved := sp.resolveOpenSwitchCardsLocked(opt.Label, now)
 	allResolved := append([]string{entry.ID}, otherResolved...)
 

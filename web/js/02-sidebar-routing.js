@@ -1074,7 +1074,6 @@
     const entries = allEntries || chatEntries();
     const r = sup.router || {};
     const pend = activePending();
-    const pins = activePinned();
     return [
       entriesFingerprint(entries),
       r.status || "",
@@ -1091,8 +1090,7 @@
       routerQueued() || 0,
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
-      pend.map((p) => p.id).join(","),
-      pins.map((p) => p.id).join(","),
+      pend.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
       readCursorId || "",

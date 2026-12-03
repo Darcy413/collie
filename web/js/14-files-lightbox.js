@@ -1887,9 +1887,9 @@
   function downvoteNoteBtn(id, show = false) {
     return `<button type="button" class="dv-note-btn" data-dv-note="${esc(id)}" title="${esc(tx("downvote.addNoteTitle", "引用这条回复补充说明"))}"${show ? "" : " hidden"}>${esc(tx("downvote.addNote", "补一句"))}</button>`;
   }
-  const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${pinned}" title="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}" aria-label="${esc(pinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住"))}">${ICON_PIN}</button>`;
+  const laterActBtn = (id, on) => `<button type="button" class="later-btn${on ? " on" : ""}" data-later="${esc(id)}" aria-pressed="${!!on}" title="${esc(on ? tx("collie.unlater", "取消稍后看") : tx("collie.later", "稍后看"))}" aria-label="${esc(on ? tx("collie.unlater", "取消稍后看") : tx("collie.later", "稍后看"))}">${ICON_LATER}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
-  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false) => e.id ? `<div class="msg-acts">
+  const msgActs = (e, at, later = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false, hideLater = false) => e.id ? `<div class="msg-acts">
       ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       ${clapActBtn(e.id, claps)}
       ${downvoteActBtn(e.id, downvoted)}
@@ -1897,13 +1897,12 @@
       <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
       <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
       ${focusActBtn(e.id, focusRoot)}
-      ${pinActBtn(e.id, pinned)}
+      ${hideLater ? "" : laterActBtn(e.id, later)}
       ${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}</div>` : "";
-  // Under your own message, at its right edge: when you said it, focus-thread, copy, and pin.
-  const mineActs = (e, at, pinned = false, focusRoot = "") => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
+  // Under your own message, at its right edge: when you said it, focus-thread, and copy.
+  const mineActs = (e, at, focusRoot = "") => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
       ${focusActBtn(e.id, focusRoot)}
-      <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
-      ${pinActBtn(e.id, pinned)}</div>` : "";
+      <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button></div>` : "";
   function copyTextSync(t) {
     // Plain-HTTP LAN addresses and sandboxed-iframe focus transitions need synchronous textarea copy.
     // Mount inside any open top-layer <dialog> because document.body is inert while showModal() is active.
@@ -2137,8 +2136,8 @@
       handleDownvoteNoteClick(dvn.dataset.dvNote || "");
       return;
     }
-    const pb = ev.target.closest(".pin-btn[data-pin]");
-    if (pb) { ev.preventDefault(); togglePin(pb.dataset.pin); return; }
+    const lb = ev.target.closest(".later-btn[data-later]");
+    if (lb) { ev.preventDefault(); toggleLater(lb.dataset.later); return; }
     const coBtn = ev.target.closest("[data-copy-open]");
     if (coBtn) {
       ev.preventDefault();

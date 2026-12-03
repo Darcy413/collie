@@ -333,9 +333,9 @@ func (sp *Super) bindEntryTopicLocked(eid, topic string) bool {
 		cp := *e
 		cp.Topic = topic
 		sp.st.Entries[i] = &cp
-		if sp.pinnedCache != nil {
-			if _, ok := sp.pinnedCache[eid]; ok {
-				sp.pinnedCache[eid] = &cp
+		if sp.entryCache != nil {
+			if _, ok := sp.entryCache[eid]; ok {
+				sp.entryCache[eid] = &cp
 			}
 		}
 		sp.dirty = true
@@ -351,10 +351,10 @@ func (sp *Super) bindEntryTopicLocked(eid, topic string) bool {
 			}
 			e.Topic = topic
 			_ = upsertEntryClaps(sp.db, e)
-			if sp.pinnedCache != nil {
-				if _, ok := sp.pinnedCache[eid]; ok {
+			if sp.entryCache != nil {
+				if _, ok := sp.entryCache[eid]; ok {
 					cp := *e
-					sp.pinnedCache[eid] = &cp
+					sp.entryCache[eid] = &cp
 				}
 			}
 			return true
@@ -868,7 +868,7 @@ type SuperTopicView struct {
 	TotalCount  int       `json:"total_count"`
 	ReplyCount  int       `json:"reply_count,omitempty"`
 	PendingIDs  []string  `json:"pending_ids,omitempty"`
-	PendingKind string    `json:"pending_kind,omitempty"` // "opt" | "check"
+	PendingKind string    `json:"pending_kind,omitempty"` // "opt" | "check" | "later"
 	Workers     []string  `json:"workers,omitempty"`
 	HasInPlace  bool      `json:"has_in_place,omitempty"`
 }
@@ -1394,10 +1394,14 @@ func (sp *Super) superTopicsLocked(now time.Time, cutStart int, pending []Pendin
 			}
 			if p, ok := pendingByID[m.ID]; ok {
 				pendingIDs = append(pendingIDs, m.ID)
-				if len(p.Options) > 0 {
+				if p.Kind == "opt" || len(p.Options) > 0 {
 					pendingKind = "opt"
-				} else if pendingKind == "" {
-					pendingKind = "check"
+				} else if p.Kind == "check" || p.Check {
+					if pendingKind != "opt" {
+						pendingKind = "check"
+					}
+				} else if p.Kind == "later" && pendingKind == "" {
+					pendingKind = "later"
 				}
 			}
 			addW(m.Ref)
@@ -1468,11 +1472,11 @@ func (sp *Super) superTopicsLocked(now time.Time, cutStart int, pending []Pendin
 		}
 
 		tier := 3
-		if len(pendingIDs) > 0 {
+		if pendingKind == "opt" || pendingKind == "check" {
 			tier = 0
 		} else if hasActiveWorker {
 			tier = 1
-		} else if totalCount >= 3 {
+		} else if totalCount >= 3 || pendingKind == "later" {
 			tier = 2
 		}
 

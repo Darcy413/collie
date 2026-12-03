@@ -30,6 +30,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/reply", s.superReply)
 	api("POST /api/super/dismiss", s.superDismiss)
 	api("POST /api/super/dismiss-all", s.superDismissAll)
+	api("POST /api/super/later", s.superLater)
 	api("POST /api/super/pin", s.superPin)
 	api("POST /api/chat/read", s.superMarkRead)
 	api("POST /api/chat/clap", s.superClap)
@@ -133,10 +134,8 @@ type superView struct {
 	Router  routerView `json:"router"`
 	Entries []*Entry   `json:"entries"`
 	Earlier bool       `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
-	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
+	// Pending: Collie's --opt, --check, and human-marked "later" messages in chat:main.
 	Pending []PendingItem `json:"pending"`
-	// Pinned: messages in chat:main manually pinned by the human until unpinned.
-	Pinned []PinnedItem `json:"pinned"`
 	// Topics: compact summaries for recent chat:main topics extending before Entries[0].
 	Topics []SuperTopicView `json:"topics,omitempty"`
 	// LastReadEntryID: persisted main-chat read watermark shared across devices.
@@ -288,10 +287,6 @@ func (s *Server) superState(ctx context.Context) superView {
 	v.Pending = sp.pendingLocked(now)
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
-	}
-	v.Pinned = sp.pinnedLocked()
-	if v.Pinned == nil {
-		v.Pinned = []PinnedItem{}
 	}
 	if start > 0 {
 		v.Topics = sp.superTopicsLocked(now, start, v.Pending)
@@ -550,6 +545,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if isSilentPick {
 		pickedLabel := strings.TrimSpace(body.Text)
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
+		sp.untrackPendingLocked(pickTarget.ID)
+		sp.removeLaterLocked(pickTarget.ID)
+		sp.persistEntryMutationLocked(pickTarget)
 		entryID = pickTarget.ID
 		sp.changed()
 		text = "[The human picked option \"" + clip(oneLine(pickedLabel), 300) + "\" in reply to your message \"" + clip(pickTarget.Text, 240) + "\"]\n" + pickedLabel
@@ -584,6 +582,10 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 			// #t17337 Rule 2: unquoted reply gently recedes ONLY an immediately
 			// preceding same-topic --opt card sent within 5 minutes (keeping buttons clickable).
 			recededID = sp.recedeAdjacentOptionLocked(mainThread, beforeIdx, e, now)
+		}
+		if re != nil && re.Entry != "" {
+			sp.clearLaterForUserReplyLocked(e, mainThread)
+			sp.resolvePendingChainForUserReplyLocked(e, mainThread)
 		}
 		if re != nil { // which message they mean: Collie need not guess
 			if re.Who == "你" {
@@ -741,6 +743,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 		resolvedIDs := map[string]bool{}
 		for _, p := range beforePending {
+			if p.Kind == "later" {
+				continue
+			}
 			if !stillPending[p.ID] && p.ID != recededID {
 				resolvedIDs[p.ID] = true
 			}
@@ -855,10 +860,10 @@ func (s *Server) superDismissAll(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
+func (s *Server) superLater(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID     string `json:"id"`
-		Pinned bool   `json:"pinned"`
+		ID string `json:"id"`
+		On bool   `json:"on"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -868,11 +873,39 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "id is required"})
 		return
 	}
-	if err := s.sup.Pin(id, body.Pinned); err != nil {
+	if err := s.sup.Later(id, body.On); err != nil {
 		writeJSON(w, 404, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "pinned": body.Pinned})
+	writeJSON(w, 200, map[string]any{"ok": true, "on": body.On})
+}
+
+// superPin is kept for one release as a compatibility alias for POST /api/super/later.
+func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string `json:"id"`
+		Pinned *bool  `json:"pinned"`
+		On     *bool  `json:"on"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := strings.TrimSpace(body.ID)
+	if id == "" {
+		writeJSON(w, 400, map[string]any{"error": "id is required"})
+		return
+	}
+	on := false
+	if body.Pinned != nil {
+		on = *body.Pinned
+	} else if body.On != nil {
+		on = *body.On
+	}
+	if err := s.sup.Later(id, on); err != nil {
+		writeJSON(w, 404, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "pinned": on, "on": on})
 }
 
 func (s *Server) superMarkRead(w http.ResponseWriter, r *http.Request) {

@@ -724,11 +724,25 @@ func formatPendingSignalLine(items []PendingItem) string {
 	if len(items) == 0 {
 		return ""
 	}
-	ids := make([]string, 0, len(items))
+	var actionIDs, laterIDs []string
 	for _, p := range items {
-		ids = append(ids, p.ID)
+		if p.Kind == "later" {
+			laterIDs = append(laterIDs, p.ID)
+		} else {
+			actionIDs = append(actionIDs, p.ID)
+		}
 	}
-	return fmt.Sprintf("当前已有独立待拍板/待确认卡片（%d 项：%s）", len(items), joinClipNames(ids, 6))
+	switch {
+	case len(actionIDs) > 0 && len(laterIDs) > 0:
+		return fmt.Sprintf("当前已有独立待拍板/待确认卡片（%d 项：%s）；另标记稍后看（%d 项：%s）",
+			len(actionIDs), joinClipNames(actionIDs, 6), len(laterIDs), joinClipNames(laterIDs, 6))
+	case len(actionIDs) > 0:
+		return fmt.Sprintf("当前已有独立待拍板/待确认卡片（%d 项：%s）", len(actionIDs), joinClipNames(actionIDs, 6))
+	case len(laterIDs) > 0:
+		return fmt.Sprintf("当前有你标记的稍后看消息（%d 项：%s）", len(laterIDs), joinClipNames(laterIDs, 6))
+	default:
+		return ""
+	}
 }
 
 func dedupStrings(in []string) []string {
@@ -956,6 +970,9 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 	sp.mu.Unlock()
 	var stalePending []PendingItem
 	for _, p := range pending {
+		if p.Kind == "later" {
+			continue
+		}
 		if !p.At.IsZero() && !p.At.After(pendingCutoff) {
 			stalePending = append(stalePending, p)
 		}

@@ -125,7 +125,7 @@ type Super struct {
 	workerBgCheckAt            map[string]time.Time             // worker → when its background-task footer was last checked while waiting
 	workerBaseline             map[string]workerTurnBaseline    // worker → watermark before current turn (blocks stale resume replay)
 	workerPendingAck           map[string]pendingWorkerDelivery // worker → post-delivery consumption verification state
-	pinnedCache                map[string]*Entry                // older pinned entries resolved from SQLite
+	entryCache                 map[string]*Entry                // older later/pending entries resolved from SQLite
 	sayDedup                   map[string]sayReceipt            // client_msg_id → recent /api/super/say receipt
 	notifyBuf                  []notice
 	notifyAt                   time.Time
@@ -324,6 +324,9 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 func (sp *Super) addEntryReplyWithOriginLocked(role, thread, text, ref, tone string, re *Quote, opts []string, check, externalOrigin bool, files ...string) *Entry {
 	e := &Entry{ID: sp.st.nextID("e"), Role: role, Thread: thread, Text: text, At: time.Now(), Ref: ref, Tone: tone, Re: re, Options: opts, Files: files, Check: check}
 	sp.st.Entries = append(sp.st.Entries, e)
+	if role == "collie" && e.ID != "" && (len(cleanOptions(opts)) > 0 || check) {
+		sp.trackPendingLocked(e.ID)
+	}
 	if role == "collie" || tone == "blocked" || tone == "error" {
 		ext := externalOrigin || isExternalQuote(re)
 		if sp.queueNotifyWithOriginLocked(role, text, tone, re, check, ext, opts...) {

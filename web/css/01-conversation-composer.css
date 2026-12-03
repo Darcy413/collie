@@ -369,9 +369,9 @@
 .msg-acts button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer; }
 .msg-acts button:hover { background: var(--bg-2, rgba(127,127,127,.12)); color: var(--fg); }
 .msg-acts button:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
-.msg-acts button.pin-btn svg { stroke-width: 1.6; }
-.msg-acts button.pin-btn.on { color: var(--pin); }
-.msg-acts button.pin-btn.on .pin-body { fill: color-mix(in srgb, currentColor 18%, transparent); }
+.msg-acts button.later-btn svg { stroke-width: 1.6; }
+.msg-acts button.later-btn.on { color: var(--pin); }
+.msg-acts button.later-btn.on .later-body { fill: color-mix(in srgb, currentColor 18%, transparent); }
 .msg-acts button.focus-btn.active { color: var(--fg); background: var(--bg-3); }
 .msg-acts svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .msg-acts .t { margin-left: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -814,13 +814,31 @@
   .msg-acts button.dv-note-btn { height: 32px; min-block-size: 32px; padding: 0 7px; font-size: 12.5px; }
   .msg-acts button.dv-note-btn::after { content: ""; position: absolute; inset: -6px 0; }
 }
-.pin-ind {
+.later-ind {
   display: inline-flex; align-items: center; gap: 4px; margin: 0 0 4px;
   font-size: 11.5px; font-weight: 500; line-height: 16px; color: var(--pin); user-select: none;
 }
-#v-collie .mine > .pin-ind { margin: 0 4px 3px 0; }
-.pin-ind svg { width: 13px; height: 13px; stroke-width: 1.6; }
-.pin-ind .pin-body { fill: none; }
+.later-ind svg { width: 13px; height: 13px; stroke-width: 1.6; }
+.later-ind .later-body { fill: none; }
+.td-later-bar {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 8px;
+  padding: 2px 3px 2px 8px; border-radius: 7px;
+  border: 1px solid var(--line); background: color-mix(in oklab, var(--fg) 3%, transparent);
+}
+.td-later-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11.5px; font-weight: 450; color: var(--fg-3); user-select: none;
+}
+.td-later-tag svg { width: 12.5px; height: 12.5px; stroke-width: 1.6; }
+.td-later-done {
+  flex: none; min-width: 24px; min-height: 24px; width: 24px; height: 24px;
+  display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px;
+  background: transparent; color: var(--fg-3); cursor: pointer;
+  transition: background-color .14s ease, color .14s ease;
+}
+.td-later-done svg { width: 14px; height: 14px; stroke-width: 1.8; }
+.td-later-done:hover, .td-later-done:focus-visible { background: color-mix(in oklab, var(--fg) 8%, transparent); color: var(--fg); }
+.td-later-done:focus-visible { outline: 2px solid color-mix(in oklab, var(--fg) 42%, transparent); outline-offset: -2px; }
 .src-badge {
   display: inline-flex; align-items: center; gap: 4.5px; max-width: min(100%, 300px); min-block-size: 22px;
   padding: 2px 8px 2px 6.5px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-2);
@@ -2520,12 +2538,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   border-color: var(--pin-bar-line-hover);
   background: var(--pin-bar-bg-hover);
 }
-.pending-pin-ico, .pending-both-pin {
-  display: inline-grid; place-items: center; flex: none; color: var(--pin);
-}
-.pending-pin-ico svg { width: 14px; height: 14px; stroke-width: 1.6; }
-.pending-both-pin svg { width: 13px; height: 13px; stroke-width: 1.6; margin-left: -1px; }
-.pending-pin-ico .pin-body, .pending-both-pin .pin-body { fill: none; }
 .pending-main {
   flex: 1; min-width: 0; min-height: 32px; display: flex; align-items: center; gap: 8px;
   padding: 0 6px 0 11px; border: 0; border-radius: 9px; background: none;
@@ -2535,6 +2547,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .pending-dot {
   width: 6.5px; height: 6.5px; border-radius: 50%; flex: none; background: var(--attn);
   box-shadow: 0 0 0 2.5px color-mix(in oklab, var(--attn) 18%, transparent);
+}
+.pending-dot.is-later {
+  width: 6px; height: 6px; background: var(--fg-3); opacity: .72; box-shadow: none;
 }
 .pending-label { flex: none; font-weight: 550; color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pending-sep { flex: none; color: var(--fg-3); margin: 0 -2px; }
@@ -2551,15 +2566,17 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   transition: color .14s ease;
 }
 .pending-kind.is-opt { color: var(--attn); }
+.pending-kind.is-later { color: var(--fg-3); font-weight: 450; }
 .pending-main:hover .pending-kind.is-check,
 .pending-item:hover .pending-kind.is-check { color: var(--fg); }
+.pending-main:hover .pending-kind.is-later,
+.pending-item:hover .pending-kind.is-later { color: var(--fg-2); }
 .pending-sum {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: color-mix(in oklab, var(--fg) 42%, var(--fg-2));
   transition: color .14s ease;
 }
 .pending-main:hover .pending-sum { color: var(--fg); }
-.pending-main:hover .pending-pin-ico { color: color-mix(in oklab, var(--pin) 78%, var(--fg)); }
 .pending-more {
   flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
   min-width: 26px; min-height: 26px; padding: 0 7px 0 8px;
@@ -2578,25 +2595,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   opacity: .78; transition: transform .16s ease, opacity .14s ease;
 }
 .pending-wrap.open .pending-chev { transform: rotate(180deg); opacity: 1; }
-.pending-x {
-  flex: none; min-width: 26px; min-height: 26px; width: 26px; height: 26px;
-  display: grid; place-items: center; padding: 0;
-  border: 0; border-radius: 6px; background: transparent; color: var(--fg-3);
-  opacity: .38;
-  transition: opacity .15s ease, background-color .14s ease, color .14s ease, transform .12s ease;
-}
-.pending-x svg { width: 13px; height: 13px; stroke-width: 1.7; }
-.pending-bar:hover .pending-x,
-.pending-bar:focus-within .pending-x {
-  opacity: .8;
-  color: var(--fg-2);
-}
-.pending-bar .pending-x:hover,
-.pending-bar .pending-x:focus-visible {
-  opacity: 1;
-  background: color-mix(in oklab, var(--fg) 8%, transparent);
-  color: var(--fg);
-}
 .pending-done {
   flex: none; min-width: 28px; min-height: 28px; width: 28px; height: 28px;
   display: grid; place-items: center; padding: 0;
@@ -2666,82 +2664,62 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   box-shadow: var(--pin-list-shadow); padding: 4px;
   transform-origin: bottom center;
 }
-.pending-list-sep {
-  height: 1px; margin: 4px 8px;
-  background: var(--pin-bar-line);
-}
 @keyframes pending-up {
   from { opacity: 0; transform: translateY(4px) scale(.985); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .pending-list { animation: pending-up .14s ease-out; }
-  .pending-x:active, .pending-more:active, .pending-done:active { transform: scale(.93); }
+  .pending-more:active, .pending-done:active { transform: scale(.93); }
 }
 .pending-item {
   display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 3px;
   border-radius: 7px; transition: background-color .12s ease;
 }
 .pending-item:hover { background: color-mix(in oklab, var(--fg) 5%, transparent); }
-.pending-item.is-active { background: color-mix(in oklab, var(--fg) 4.5%, transparent); }
-.pending-item.is-active:hover { background: color-mix(in oklab, var(--fg) 6.5%, transparent); }
 .pending-jump {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
   padding: 7px 6px 7px 9px; border: 0; border-radius: 7px; background: none;
   text-align: left; font-size: 12.5px; line-height: 1.35; color: var(--fg);
 }
 .pending-jump .pending-dot { width: 6px; height: 6px; box-shadow: none; opacity: .88; }
+.pending-jump .pending-dot.is-later { opacity: .65; }
 .pending-jump .pending-sum { color: color-mix(in oklab, var(--fg) 62%, var(--fg-2)); }
-.pending-item:hover .pending-jump .pending-sum,
-.pending-item.is-active .pending-jump .pending-sum { color: var(--fg); }
+.pending-item:hover .pending-jump .pending-sum { color: var(--fg); }
 .pending-time { flex: none; font-size: 11px; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pending-item .pending-x { width: 26px; height: 26px; opacity: .34; }
-.pending-item:hover .pending-x,
-.pending-item:focus-within .pending-x { opacity: .8; color: var(--fg-2); }
-.pending-item .pending-x:hover,
-.pending-item .pending-x:focus-visible {
-  opacity: 1;
-  background: color-mix(in oklab, var(--fg) 8%, transparent);
-  color: var(--fg);
-}
 .pending-main:focus-visible,
 .pending-more:focus-visible,
 .pending-jump:focus-visible,
-.pending-x:focus-visible,
 .pending-done:focus-visible {
   outline: 2px solid color-mix(in oklab, var(--fg) 42%, transparent);
   outline-offset: -2px;
 }
 @media (hover: none) and (pointer: coarse), (max-width: 760px) {
-  .pending-x,
-  .pending-item .pending-x { opacity: .84; color: var(--fg-2); }
   .pending-done,
   .pending-item .pending-done { opacity: .92; color: var(--fg-2); }
 }
 @media (forced-colors: active) {
   .pending-bar, .pending-list { border-color: ButtonBorder; }
   .pending-dot { background: Highlight; box-shadow: none; forced-color-adjust: none; }
+  .pending-dot.is-later { background: GrayText; opacity: 1; }
   .pending-kind.is-opt { color: Highlight; }
-  .pending-pin-ico, .pending-both-pin { color: CanvasText; }
   .pending-main:focus-visible,
   .pending-more:focus-visible,
   .pending-jump:focus-visible,
-  .pending-x:focus-visible,
   .pending-done:focus-visible { outline-color: Highlight; }
 }
 @media (pointer: coarse), (max-width: 760px) {
   .pending-bar { min-height: 38px; border-radius: 10px; padding: 0 4px 0 0; }
   .pending-main { min-height: 36px; font-size: 13px; padding: 0 6px 0 12px; gap: 8px; }
   .pending-more { min-height: 32px; padding: 0 8px 0 9px; border-radius: 7px; font-size: 12.5px; }
-  .pending-x { min-width: 32px; min-height: 32px; width: 32px; height: 32px; border-radius: 7px; }
   .pending-done { min-width: 36px; min-height: 36px; width: 36px; height: 36px; border-radius: 8px; }
   .pending-done svg { width: 17px; height: 17px; }
   .pending-list { max-height: min(204px, 38vh); }
   .pending-jump { padding: 9px 6px 9px 10px; font-size: 13px; }
-  .pending-item .pending-x { min-width: 32px; min-height: 32px; width: 32px; height: 32px; border-radius: 7px; }
   .pending-item .pending-done { min-width: 40px; min-height: 40px; width: 40px; height: 40px; border-radius: 8px; }
+  .td-later-done { min-width: 32px; min-height: 32px; width: 32px; height: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pending-bar, .pending-main, .pending-sum, .pending-kind, .pending-more, .pending-chev, .pending-x, .pending-done, .pending-item { transition: none; }
+  .pending-bar, .pending-main, .pending-sum, .pending-kind, .pending-more, .pending-chev, .pending-done, .pending-item { transition: none; }
   .pending-list { animation: none; }
 }
 .cbox {

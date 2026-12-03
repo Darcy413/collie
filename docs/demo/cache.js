@@ -352,6 +352,7 @@
           if (typeof p.topic === "string" && p.topic.trim()) item.topic = clipChars(p.topic.trim(), 64);
           if (Array.isArray(p.options) && p.options.length) item.options = p.options.slice(0, 8).map((o) => String(o ?? ""));
           if (p.check) item.check = true;
+          if (typeof p.kind === "string" && p.kind) item.kind = String(p.kind);
           return item;
         })
       : [];

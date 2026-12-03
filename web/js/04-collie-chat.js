@@ -1377,7 +1377,7 @@
     if (dismissedLocal.has(id) || pickedReplyOpts.has(id)) return false;
     const entry = allEntries?.[idx];
     if (entry?.pick) return false;
-    if (sup.hasPending) return (pendIds || new Set(activePending().map((p) => p.id))).has(id);
+    if (sup.hasPending) return (pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id))).has(id);
     if (getEntryGraph(allEntries).replyByTarget.has(id)) return false;
     return true;
   }
@@ -1393,7 +1393,7 @@
     const idx = list.findIndex((x) => x?.id === entry.id);
     if (idx >= 0) return entryPendingNow(list, idx, entry.id, pendIds);
     if (dismissedLocal.has(entry.id) || pickedReplyOpts.has(entry.id)) return false;
-    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id);
+    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id && pendingKindOf(p) !== "later");
     return false;
   }
   function resolveDecisionInfo(e, idx, allEntries) {
@@ -2413,12 +2413,16 @@
   }
   function entryPendingKind(e, allEntries = chatEntries(), pendIds = null, idxByEntry = null, byId = null, pendById = null) {
     if (!e || e.role !== "collie") return "";
-    if (e.pick || e.picked || e.resolved || e.dismissed) return "";
     const id = e.id || "";
     if (id && dismissedLocal.has(id)) return "";
+    const pendItem = id ? (pendById ? pendById.get(id) : activePending().find((p) => p?.id === id)) : null;
+    if (pendItem && pendingKindOf(pendItem, e) === "later") {
+      if (optimisticallyResolved(pendItem, allEntries)) return "";
+      return "later";
+    }
+    if (e.pick || e.picked || e.resolved || e.dismissed) return "";
     if (id && optimisticallyResolved(e, allEntries)) return "";
-    const pset = pendIds || new Set(activePending().map((p) => p.id));
-    const pendItem = pendById ? pendById.get(id) : null;
+    const pset = pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
     const hasOpts = entryConfirmOptions(e).length > 0
       || (Array.isArray(pendItem?.options) && pendItem.options.some((o) => typeof o === "string" && o.trim()));
     if (sup.hasPending) {
@@ -2444,17 +2448,19 @@
     if (!th) return "";
     const list = Array.isArray(th.list) && th.list.length ? th.list : (th.latest ? [th.latest] : []);
     if (!list.length) return "";
-    const pset = pendIds || new Set(activePending().map((p) => p.id));
+    const pset = pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
     let kind = "";
     for (let i = list.length - 1; i >= 0; i--) {
       const k = entryPendingKind(list[i], allEntries, pset, idxByEntry, byId, pendById);
       if (k === "opt") return "opt";
       if (k === "check") kind = "check";
+      else if (k === "later" && !kind) kind = "later";
     }
     return kind;
   }
   function isThreadPending(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null) {
-    return !!threadPendingKind(th, allEntries, pendIds, idxByEntry);
+    const k = threadPendingKind(th, allEntries, pendIds, idxByEntry);
+    return k === "opt" || k === "check";
   }
   function threadSnippet(text, max = 24) {
     const clean = String(text || "").replace(/\s+/g, " ").trim();
@@ -3143,8 +3149,8 @@
   // Quick-reply options picked while scrolled above the bottom: entryId -> { text, sending }.
   const pickedReplyOpts = new Map();
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
-  const ICON_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>`;
-  let pendingOpen = false, pendingBarSig = "", pendingListSig = "", activePinId = "", lastPinTopId = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
+  const ICON_LATER = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="later-body" d="M6 4.5h12a1 1 0 0 1 1 1V20l-7-4-7 4V5.5a1 1 0 0 1 1-1z"/></svg>`;
+  let pendingOpen = false, pendingBarSig = "", pendingListSig = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
   const SUPER_JUMP_DIST = 120;
   const SUPER_JUMP_DIST_MOBILE = 180;
 
@@ -3502,55 +3508,90 @@
     }
     return false;
   }
+  function pendingKindOf(p, e = null) {
+    if (p?.kind === "opt" || p?.kind === "check" || p?.kind === "later") return p.kind;
+    const hasOpts = (Array.isArray(p?.options) && p.options.some((o) => typeof o === "string" && o.trim()))
+      || (e ? entryConfirmOptions(e).length > 0 : false);
+    return hasOpts ? "opt" : "check";
+  }
+  const pendingKindRank = (k) => (k === "opt" ? 0 : (k === "check" ? 1 : 2));
+  function userReplyResolvesLater(userEntry, targetItem, list) {
+    if (userReplyResolvesEntry(userEntry, targetItem, list)) return true;
+    if (!userEntry || userEntry.role !== "user" || !userEntry.re?.entry) return false;
+    const tid = typeof targetItem === "string" ? targetItem : (targetItem?.id || "");
+    const tObj = (tid && (list || []).find((x) => x?.id === tid)) || (typeof targetItem === "object" ? targetItem : null);
+    const tTopic = normalizeTopicKey(cleanTopicText(targetItem?.topic) || effectiveEntryTopic(tObj, list));
+    if (!tTopic) return false;
+    const uTopic = normalizeTopicKey(effectiveEntryTopic(userEntry, list));
+    return !!uTopic && uTopic === tTopic;
+  }
   function optimisticallyResolved(p, list = chatEntries()) {
     const id = typeof p === "string" ? p : p?.id;
     if (!id) return false;
     if (dismissedLocal.has(id)) return true;
     if (!pendingSays.length) return false;
-    if (optimisticallyReceded(id, list)) return true;
+    const isLater = typeof p === "object" && p && pendingKindOf(p) === "later";
+    if (!isLater && optimisticallyReceded(id, list)) return true;
+    if (isLater) return pendingSays.some((m) => userReplyResolvesLater(m, p, list));
     return pendingSays.some((m) => userReplyResolvesEntry(m, typeof p === "object" && p ? p : id, list));
   }
   function activePending() {
     const list = sup.pending || [];
-    if (!list.length) return [];
+    if (!list.length && !laterLocal.size) return [];
     const entries = pendingSays.length ? chatEntries() : sup.entries;
-    return list.filter((p) => p?.id && !optimisticallyResolved(p, entries));
-  }
-  function clientPinSummary(e) {
-    if (!e) return "";
-    let t = String(e.text || "");
-    if (e.role === "user") {
-      const split = splitUserAttachmentBlock(t);
-      t = split.paths.length ? (split.body.trim() + " 📎").trim() : split.body;
-    }
-    return plainLine(t.replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")).slice(0, 120) || plainLine(t).slice(0, 120);
-  }
-  function activePinned() {
-    const base = (sup.pinned || []).filter((p) => p?.id && pinnedLocal.get(p.id)?.pinned !== false);
+    const base = list.filter((p) => {
+      if (!p?.id) return false;
+      if (pendingKindOf(p) === "later" && laterLocal.get(p.id)?.on === false) return false;
+      return !optimisticallyResolved(p, entries);
+    });
     const have = new Set(base.map((p) => p.id));
-    const added = [];
-    for (const [id, loc] of pinnedLocal) {
-      if (loc.pinned && !have.has(id) && loc.item) added.push(loc.item);
+    const out = base.slice();
+    for (const [id, loc] of laterLocal) {
+      if (loc.on && !have.has(id) && loc.item && !optimisticallyResolved(loc.item, entries)) {
+        out.push(loc.item);
+        have.add(id);
+      }
     }
-    return added.length ? [...base, ...added] : base;
+    if (out.length > 1) {
+      out.sort((a, b) => {
+        const ra = pendingKindRank(pendingKindOf(a)), rb = pendingKindRank(pendingKindOf(b));
+        if (ra !== rb) return ra - rb;
+        const ta = +new Date(a.at || 0) || 0, tb = +new Date(b.at || 0) || 0;
+        if (tb !== ta) return tb - ta;
+        const na = entryIdNum(a.id), nb = entryIdNum(b.id);
+        if (nb !== na) return nb - na;
+        return String(b.id || "").localeCompare(String(a.id || ""));
+      });
+    }
+    return out;
   }
-  const pinDisplaySummary = (p) => { const yc = tx("common.youColon", "你："); return (p.role === "user" && p.summary && !p.summary.startsWith(yc) && !p.summary.startsWith("你：") ? yc + p.summary : p.summary || ""); };
-  async function togglePin(id, forceVal) {
+  function clientLaterSummary(e) {
+    if (!e) return "";
+    const t = String(e.text || "");
+    const sum = plainLine(t.replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")).slice(0, 120) || plainLine(t).slice(0, 120);
+    if (sum) return sum;
+    if (Array.isArray(e.files) && e.files.length) return String(e.files[0]).split(/[\\/]/).pop() || "";
+    return "";
+  }
+  async function toggleLater(id, forceVal) {
     if (!id) return;
-    const cur = activePinned().some((p) => p.id === id);
+    const cur = activePending().some((p) => p.id === id && pendingKindOf(p) === "later");
     const next = typeof forceVal === "boolean" ? forceVal : !cur;
     if (next === cur) return;
     const e = chatEntries().find((x) => x.id === id);
-    pinnedLocal.set(id, {
-      pinned: next,
-      item: next ? { id, at: e?.at || new Date().toISOString(), role: e?.role || "collie", summary: clientPinSummary(e) } : null,
+    if (next) dismissedLocal.delete(id);
+    laterLocal.set(id, {
+      on: next,
+      item: next ? { id, at: e?.at || new Date().toISOString(), summary: clientLaterSummary(e), topic: cleanTopicText(e?.topic), kind: "later" } : null,
     });
     if (view === "collie") renderSuper();
+    else if (activeThreadRoot) syncThreadDrawer();
     try {
-      await api("/api/super/pin", { body: { id, pinned: next } });
+      await api("/api/super/later", { body: { id, on: next } });
     } catch (err) {
-      pinnedLocal.delete(id);
+      laterLocal.delete(id);
       if (view === "collie") renderSuper();
+      else if (activeThreadRoot) syncThreadDrawer();
       toast(err.message, "attn");
     }
   }
@@ -3577,90 +3618,57 @@
         }
       }
     }
-    const hasOpts = (Array.isArray(p.options) && p.options.some((o) => typeof o === "string" && o.trim()))
-      || (e ? entryConfirmOptions(e).length > 0 : false);
-    const kind = hasOpts ? "opt" : "check";
+    const kind = pendingKindOf(p, e);
     const actionLabel = kind === "opt"
       ? tx("collie.needsDecision", "待拍板")
-      : tx("collie.todoCue", "待处理");
+      : kind === "later"
+        ? tx("collie.later", "稍后看")
+        : tx("collie.todoCue", "待处理");
     return { topic, kind, actionLabel };
   }
   function renderPendingBar(opts = {}) {
     const wrap = $("#pending-wrap"), bar = $("#pending-bar"), listEl = $("#pending-list");
     if (!wrap) return;
-    const pend = activePending(), pinsAll = activePinned();
-    const pendIds = new Set(pend.map((p) => p.id));
-    const pinIds = new Set(pinsAll.map((p) => p.id));
-    const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
-    const total = pend.length + pinsOnly.length;
+    const pend = activePending();
+    const total = pend.length;
     if (total < 2) pendingOpen = false;
     if (!total) {
       wrap.hidden = true;
-      wrap.classList.remove("open", "pin-only");
+      wrap.classList.remove("open");
       listEl.hidden = true;
       pendingBarSig = pendingListSig = "";
-      activePinId = lastPinTopId = "";
       if (!opts.skipJump) updateSuperJump();
       return;
     }
     wrap.hidden = false;
     wrap.classList.toggle("open", pendingOpen);
-    wrap.classList.toggle("pin-only", pend.length === 0);
-    const P = pend.length, M = pinsAll.length;
-    const lastPend = P ? pend[P - 1] : null;
-    const latestPin = M ? pinsAll[M - 1] : null;
-    const latestPinId = latestPin?.id || "";
-    if (latestPinId && latestPinId !== lastPinTopId) {
-      activePinId = latestPinId;
-      lastPinTopId = latestPinId;
-    } else if (!latestPinId) {
-      activePinId = lastPinTopId = "";
-    }
-    const shownPin = (activePinId && pinsAll.find((p) => p.id === activePinId)) || latestPin;
-    if (shownPin && shownPin.id !== activePinId) activePinId = shownPin.id;
-    const activeItem = lastPend || shownPin;
-    const sum = lastPend ? lastPend.summary : pinDisplaySummary(shownPin);
-    const activeBothPin = !!(lastPend && pinIds.has(lastPend.id));
-    const entries = P ? chatEntries() : [];
-    const byId = P ? new Map(entries.filter((x) => x?.id).map((x) => [x.id, x])) : null;
-    const threadInfo = P ? computeReplyThreads(entries) : null;
-    const activeMeta = lastPend ? pendingItemMeta(lastPend, entries, threadInfo, byId) : null;
-    const barSig = `${curLang()}:${total}:${P}:${M}:${activeItem?.id || ""}:${activeBothPin ? 1 : 0}:${activeMeta?.topic || ""}:${activeMeta?.kind || ""}:${sum}`;
+    const activeItem = pend[0];
+    const sum = activeItem.summary || "";
+    const entries = chatEntries();
+    const byId = new Map(entries.filter((x) => x?.id).map((x) => [x.id, x]));
+    const threadInfo = computeReplyThreads(entries);
+    const activeMeta = pendingItemMeta(activeItem, entries, threadInfo, byId);
+    const barSig = `${curLang()}:${total}:${activeItem.id}:${activeMeta.topic}:${activeMeta.kind}:${sum}`;
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
       let mainInner = "";
       let mainTitle = sum;
-      if (P) {
-        const pinHtml = activeBothPin ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : "";
-        if (activeMeta?.topic) {
-          mainTitle = sum ? `${activeMeta.topic} · ${activeMeta.actionLabel} — ${sum}` : `${activeMeta.topic} · ${activeMeta.actionLabel}`;
-          mainInner = `<span class="pending-dot" aria-hidden="true"></span>${pinHtml}<span class="pending-topic">${esc(activeMeta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${activeMeta.kind}">${esc(activeMeta.actionLabel)}</span>`;
-        } else {
-          mainInner = `<span class="pending-dot" aria-hidden="true"></span>${pinHtml}<span class="pending-label">${esc(tx("collie.pending", "待处理"))}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
-        }
+      if (activeMeta.topic) {
+        mainTitle = sum ? `${activeMeta.topic} · ${activeMeta.actionLabel} — ${sum}` : `${activeMeta.topic} · ${activeMeta.actionLabel}`;
+        mainInner = `<span class="pending-dot is-${activeMeta.kind}" aria-hidden="true"></span><span class="pending-topic">${esc(activeMeta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${activeMeta.kind}">${esc(activeMeta.actionLabel)}</span>`;
+      } else if (activeMeta.kind === "later") {
+        mainInner = `<span class="pending-dot is-later" aria-hidden="true"></span><span class="pending-kind is-later">${esc(activeMeta.actionLabel)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
       } else {
-        mainInner = `<span class="pending-pin-ico" aria-hidden="true">${ICON_PIN}</span><span class="visually-hidden">${esc(tx("collie.pinnedColon", "已钉住："))}</span><span class="pending-sum">${esc(sum)}</span>`;
+        mainInner = `<span class="pending-dot is-${activeMeta.kind}" aria-hidden="true"></span><span class="pending-label">${esc(tx("collie.pending", "待处理"))}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
       }
       const mainBtn = `<button type="button" class="pending-main" data-goto-pending="${esc(activeItem.id)}" title="${esc(mainTitle)}">${mainInner}</button>`;
       if (total === 1) {
-        const xBtn = lastPend
-          ? `<button type="button" class="pending-done" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>`
-          : `<button type="button" class="pending-x" data-unpin="${esc(activeItem.id)}" title="${esc(tx("collie.unpin", "取消钉住"))}" aria-label="${esc(tx("collie.unpin", "取消钉住"))}">${ICON_X}</button>`;
-        bar.innerHTML = `${mainBtn}${xBtn}`;
+        const doneBtn = `<button type="button" class="pending-done" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>`;
+        bar.innerHTML = `${mainBtn}${doneBtn}`;
       } else {
-        const moreTitle = P && M
-          ? tx("collie.viewAllPendingPin", "查看全部 {p} 条待处理与 {m} 条已钉住消息", { p: P, m: M })
-          : P
-            ? tx("collie.viewAllPending", "查看全部 {p} 条待处理消息", { p: P })
-            : tx("collie.viewAllPin", "查看全部 {m} 条已钉住消息", { m: M });
-        const moreAria = P && M
-          ? tx("collie.expandAllPendingPin", "展开全部 {p} 条待处理与 {m} 条已钉住消息", { p: P, m: M })
-          : P
-            ? tx("collie.expandAllPending", "展开全部 {p} 条待处理消息", { p: P })
-            : tx("collie.expandAllPin", "展开全部 {m} 条已钉住消息", { m: M });
-        const dismissAllBtn = P >= 2
-          ? `<button type="button" class="pending-dismiss-all" data-dismiss-all title="${esc(tx("collie.dismissAllTitle", "略过全部 {n} 条待处理", { n: P }))}" aria-label="${esc(tx("collie.dismissAllAria", "全部略过（{n} 条待处理）", { n: P }))}">${esc(tx("collie.dismissAll", "全部略过"))}</button>`
-          : "";
+        const moreTitle = tx("collie.viewAllPending", "查看全部 {p} 条待处理消息", { p: total });
+        const moreAria = tx("collie.expandAllPending", "展开全部 {p} 条待处理消息", { p: total });
+        const dismissAllBtn = `<button type="button" class="pending-dismiss-all" data-dismiss-all title="${esc(tx("collie.dismissAllTitle", "略过全部 {n} 条待处理", { n: total }))}" aria-label="${esc(tx("collie.dismissAllAria", "全部略过（{n} 条待处理）", { n: total }))}">${esc(tx("collie.dismissAll", "全部略过"))}</button>`;
         bar.innerHTML = `${mainBtn}<button type="button" class="pending-more" data-toggle-pending aria-expanded="${pendingOpen}" aria-controls="pending-list" title="${esc(moreTitle)}" aria-label="${esc(moreAria)}"><span class="pending-count">${total}</span><svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg></button>${dismissAllBtn}`;
       }
     } else {
@@ -3670,37 +3678,27 @@
       const pendMetaList = pend.map((p) => pendingItemMeta(p, entries, threadInfo, byId));
       const listSig = JSON.stringify([
         curLang(),
-        P ? "" : (shownPin?.id || ""),
-        pend.map((p, i) => [p.id, p.summary, p.at, pinIds.has(p.id) ? 1 : 0, pendMetaList[i].topic, pendMetaList[i].kind]),
-        pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
+        pend.map((p, i) => [p.id, p.summary, p.at, pendMetaList[i].topic, pendMetaList[i].kind]),
       ]);
       if (listSig !== pendingListSig) {
         pendingListSig = listSig;
-        const pendRows = [...pend].map((p, i) => ({ p, meta: pendMetaList[i] })).reverse().map(({ p, meta }) => {
-          const pinHtml = pinIds.has(p.id) ? `<span class="pending-both-pin" title="${esc(tx("collie.pinned", "已钉住"))}" aria-hidden="true">${ICON_PIN}</span>` : "";
+        const rows = pend.map((p, i) => {
+          const meta = pendMetaList[i];
           const rowTitle = meta.topic
             ? (p.summary ? `${meta.topic} · ${meta.actionLabel} — ${p.summary}` : `${meta.topic} · ${meta.actionLabel}`)
             : p.summary;
           const bodyHtml = meta.topic
             ? `<span class="pending-topic-group"><span class="pending-topic">${esc(meta.topic)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-kind is-${meta.kind}">${esc(meta.actionLabel)}</span></span>`
-            : `<span class="pending-sum">${esc(p.summary)}</span>`;
-          return `<div class="pending-item">
+            : meta.kind === "later"
+              ? `<span class="pending-kind is-later">${esc(meta.actionLabel)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(p.summary)}</span>`
+              : `<span class="pending-sum">${esc(p.summary)}</span>`;
+          return `<div class="pending-item is-${meta.kind}">
           <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(rowTitle)}">
-            <span class="pending-dot" aria-hidden="true"></span>${pinHtml}${bodyHtml}<span class="pending-time">${esc(sepTime(p.at))}</span>
+            <span class="pending-dot is-${meta.kind}" aria-hidden="true"></span>${bodyHtml}<span class="pending-time">${esc(sepTime(p.at))}</span>
           </button><button type="button" class="pending-done" data-dismiss="${esc(p.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>
         </div>`;
         });
-        const pinRows = [...pinsOnly].reverse().map((p) => {
-          const ps = pinDisplaySummary(p);
-          const isCur = !P && shownPin && p.id === shownPin.id;
-          return `<div class="pending-item is-pin${isCur ? " is-active" : ""}">
-          <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" data-pick-pin="${esc(p.id)}" title="${esc(ps)}">
-            <span class="pending-pin-ico" aria-hidden="true">${ICON_PIN}</span><span class="pending-sum">${esc(ps)}</span><span class="pending-time">${esc(sepTime(p.at))}</span>
-          </button><button type="button" class="pending-x" data-unpin="${esc(p.id)}" title="${esc(tx("collie.unpin", "取消钉住"))}" aria-label="${esc(tx("collie.unpin", "取消钉住"))}">${ICON_X}</button>
-        </div>`;
-        });
-        const sep = pendRows.length && pinRows.length ? `<div class="pending-list-sep" role="separator"></div>` : "";
-        listEl.innerHTML = `${pendRows.join("")}${sep}${pinRows.join("")}`;
+        listEl.innerHTML = rows.join("");
       }
       listEl.hidden = false;
     } else {
@@ -3724,6 +3722,8 @@
       keepSnap = captureEntryAnchor(sc, id) || captureColliePos(sc);
       if (keepSnap) keepSnap.atBottom = false;
     }
+    const prevLater = laterLocal.get(id);
+    laterLocal.delete(id);
     dismissedLocal.add(id);
     markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true });
     if (replyTo?.entry === id) setReply(null);
@@ -3735,6 +3735,7 @@
       else await api("/api/super/dismiss", { body: { id } });
     } catch (err) {
       dismissedLocal.delete(id);
+      if (prevLater) laterLocal.set(id, prevLater);
       renderSide();
       if (view === "collie") renderSuper();
       else if (activeThreadRoot) syncThreadDrawer();
@@ -3758,7 +3759,12 @@
       if (keepSnap) keepSnap.atBottom = false;
     }
     const added = [];
+    const prevLaters = [];
     for (const id of targets) {
+      if (laterLocal.has(id)) {
+        prevLaters.push([id, laterLocal.get(id)]);
+        laterLocal.delete(id);
+      }
       dismissedLocal.add(id);
       markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true });
       added.push(id);
@@ -3775,6 +3781,7 @@
       await api("/api/super/dismiss-all", { body: { thread: "chat:main" } });
     } catch (err) {
       for (const id of added) dismissedLocal.delete(id);
+      for (const [id, loc] of prevLaters) laterLocal.set(id, loc);
       renderSide();
       if (view === "collie") renderSuper();
       toast(err.message, "attn");

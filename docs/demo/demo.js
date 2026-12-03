@@ -92,27 +92,15 @@
     demoPeerAckEv,
     entry("event", "ux-polish 回报：胶囊三短语已改为极淡描边居中样式，明暗与 390/1440 截图全绿。", { tone: "done", ref: "ux-polish", at: ago(0.15) }),
   );
-  const pinnedIds = [entries[1].id];
+  const laterIds = [entries[1].id];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
     .map((l) => l.replace(/^\s*(?:[#>*•\-]+|\d+[.)])\s+/, "").replace(/\*\*|__|`/g, "").trim())
     .filter(Boolean).join(" ").slice(0, 120);
-  const humanSummary = (e) => {
-    let t = String(e.text || "");
-    if (e.role === "user") {
-      const att = t.lastIndexOf("附件：\n");
-      if (att >= 0) t = (t.slice(0, att).trim() + " 📎").trim();
-    }
-    return pendingSummary(t);
-  };
-  function computePinned() {
-    const all = [...earlierEntries, ...entries];
-    return pinnedIds.map((id) => all.find((e) => e.id === id)).filter(Boolean)
-      .map((e) => ({ id: e.id, at: e.at, role: e.role, summary: humanSummary(e) }));
-  }
   function computePending() {
     const all = [...earlierEntries, ...entries];
     const out = [];
+    const seen = new Set();
     for (let i = 0; i < all.length; i++) {
       const e = all[i];
       if (e.role !== "collie" || (!e.options?.length && !e.check) || dismissed.has(e.id) || e.pick) continue;
@@ -127,8 +115,20 @@
           chain.add(next.id);
         }
       }
-      if (!resolved) out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}) });
+      if (!resolved) {
+        seen.add(e.id);
+        out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), kind: e.options?.length ? "opt" : "check", ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}) });
+      }
     }
+    for (const id of laterIds) {
+      if (seen.has(id)) continue;
+      const e = all.find((x) => x.id === id && x.role === "collie");
+      if (!e) continue;
+      seen.add(id);
+      out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), kind: "later" });
+    }
+    const rank = (k) => (k === "opt" ? 0 : (k === "check" ? 1 : 2));
+    out.sort((a, b) => rank(a.kind) - rank(b.kind) || (+new Date(b.at) - +new Date(a.at)));
     return out;
   }
   let routerRun = { kind: "claude", model: "sonnet", effort: "", args: "", ask_permissions: false };
@@ -146,7 +146,7 @@
   };
   const sup = () => ({
     router: { alive: true, status: routerStatus, pane_id: "w1:p1", kind: routerRun.kind, context: 23, rotate_at: 70, model: routerRun.model, effort: routerRun.effort, pending: routerPending(), handover: routerHandover },
-    entries, pending: computePending(), pinned: computePinned(), ...(lastReadEntryId ? { last_read_entry_id: lastReadEntryId } : {}), workers, queued: 0, queued_router: 0, paused: !!settings.settings.paused, earlier: true,
+    entries, pending: computePending(), ...(lastReadEntryId ? { last_read_entry_id: lastReadEntryId } : {}), workers, queued: 0, queued_router: 0, paused: !!settings.settings.paused, earlier: true,
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
     timers_count: timers.filter((t) => t.enabled).length,
     integrations_summary: {
@@ -1448,8 +1448,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/dismiss") {
       if (body.id) {
-        dismissed.add(body.id);
+        const li = laterIds.indexOf(body.id);
+        if (li >= 0) laterIds.splice(li, 1);
         const ent = entries.find((e) => e.id === body.id) || earlierEntries.find((e) => e.id === body.id);
+        if (!ent || ent.options?.length || ent.check) dismissed.add(body.id);
         if (ent && ent.role === "collie" && ent.options?.length && (!ent.pick || ent.pick.state === "receded")) {
           ent.pick = { state: "dismissed", at: new Date().toISOString() };
         }
@@ -1462,23 +1464,31 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const done = [];
       const nowIso = new Date().toISOString();
       for (const id of targets) {
-        if (!id || dismissed.has(id)) continue;
-        dismissed.add(id);
+        if (!id) continue;
+        const li = laterIds.indexOf(id);
+        let changed = false;
+        if (li >= 0) { laterIds.splice(li, 1); changed = true; }
         const ent = entries.find((e) => e.id === id) || earlierEntries.find((e) => e.id === id);
+        if ((!ent || ent.options?.length || ent.check) && !dismissed.has(id)) {
+          dismissed.add(id);
+          changed = true;
+        }
         if (ent && ent.role === "collie" && ent.options?.length && (!ent.pick || ent.pick.state === "receded")) {
           ent.pick = { state: "dismissed", at: nowIso };
+          changed = true;
         }
-        done.push(id);
+        if (changed) done.push(id);
       }
       pushAll();
       return json({ ok: true, dismissed: done, count: done.length });
     }
-    if (p === "/api/super/pin") {
-      const idx = pinnedIds.indexOf(body.id);
-      if (body.pinned && body.id && idx < 0) pinnedIds.push(body.id);
-      else if (!body.pinned && idx >= 0) pinnedIds.splice(idx, 1);
+    if (p === "/api/super/later" || p === "/api/super/pin") {
+      const on = typeof body.on === "boolean" ? body.on : !!body.pinned;
+      const idx = laterIds.indexOf(body.id);
+      if (on && body.id && idx < 0) laterIds.push(body.id);
+      else if (!on && idx >= 0) laterIds.splice(idx, 1);
       pushAll();
-      return json({ ok: true, pinned: !!body.pinned });
+      return json({ ok: true, on, pinned: on });
     }
     if (p === "/api/super/earlier") { // earlier history pages + direct `until` jump
       const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;

@@ -89,6 +89,7 @@
       h = fnvHashStr(h, t.preview || "");
       h = Math.imul(h ^ (Number(t.total_count) || 0), 16777619);
       if (Array.isArray(t.pending_ids) && t.pending_ids.length) h = fnvHashStr(h, t.pending_ids.join(","));
+      if (t.pending_kind) h = fnvHashStr(h, t.pending_kind);
       if (Array.isArray(t.workers) && t.workers.length) h = fnvHashStr(h, t.workers.join(","));
     }
     return `${topics.length}:${h >>> 0}`;
@@ -98,7 +99,7 @@
     const entries = allEntries || chatEntries();
     ensureTopicReadSeeded(entries);
     const pendList = activePending();
-    const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => p.id).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
+    const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
     const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
     const srvTopics = Array.isArray(sup.topics) ? sup.topics : [];
     const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|tp:${supTopicsFingerprint(srvTopics)}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
@@ -112,6 +113,7 @@
       activeRows = _thMenuRowsCache.activeRows;
     } else {
       const info = threadInfo || computeReplyThreads(entries);
+      const actionPendIds = new Set(pendList.filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
       const pendIds = new Set(pendList.map((p) => p.id));
       const pendById = new Map(pendList.map((p) => [p.id, p]));
       const idxByEntry = new Map();
@@ -126,22 +128,25 @@
       for (const th of (info?.allThreads || info?.threads)?.values() || []) {
         const workers = extractThreadWorkers(th, info, entries, wCtx);
         const activeWorkers = workers.filter(isWorkerActiveStatus);
-        const pendingKind = threadPendingKind(th, entries, pendIds, idxByEntry, byId, pendById);
+        const rawKind = threadPendingKind(th, entries, actionPendIds, idxByEntry, byId, pendById);
+        const pendingKind = (rawKind === "opt" || rawKind === "check") ? rawKind : "";
         const pending = !!pendingKind;
+        const hasLater = rawKind === "later";
         const hasActiveWorker = activeWorkers.length > 0;
         const inProgress = hasActiveWorker || pending;
         const cursorUnread = isTopicCursorUnread(th);
         if (cursorUnread) anyCursorUnread = true;
         const unread = cursorUnread && isTopicVisuallyUnread(th);
-        const isStub = th.totalCount < 3 && !inProgress;
-        if (th.totalCount < 3 && !inProgress && !unread && !th.topic) continue;
-        const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
+        const isStub = th.totalCount < 3 && !inProgress && !hasLater;
+        if (th.totalCount < 3 && !inProgress && !unread && !th.topic && !hasLater) continue;
+        const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (hasLater ? 3 : (!isStub ? 4 : 5))));
         allRows.push({
           th,
           tier,
           isStub,
           pending,
           pendingKind,
+          hasLater,
           unread,
           activeWorkers,
           hasActiveWorker,
@@ -188,23 +193,27 @@
             const mapped = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
             if (mapped) existing = rowByRoot.get(mapped) || null;
           }
-          let stPendingKind = "";
+          let stRawKind = "";
           if (Array.isArray(st.pending_ids)) {
             for (const pid of st.pending_ids) {
               if (!pid || !pendIds.has(pid)) continue;
               const pItem = pendById.get(pid);
-              if (Array.isArray(pItem?.options) && pItem.options.some((o) => typeof o === "string" && o.trim())) {
-                stPendingKind = "opt";
-                break;
-              }
-              stPendingKind = st.pending_kind === "opt" ? "opt" : "check";
+              const pk = pItem ? pendingKindOf(pItem) : (st.pending_kind || "check");
+              if (pk === "opt") { stRawKind = "opt"; break; }
+              if (pk === "check") stRawKind = "check";
+              else if (pk === "later" && !stRawKind) stRawKind = "later";
             }
           }
+          const stPendingKind = (stRawKind === "opt" || stRawKind === "check") ? stRawKind : "";
+          const stHasLater = stRawKind === "later";
           const stActiveWorkers = collectActiveTopicWorkers(st, stTk);
           if (existing) {
             if (stPendingKind && (!existing.pending || (stPendingKind === "opt" && existing.pendingKind !== "opt"))) {
               existing.pending = true;
               existing.pendingKind = stPendingKind;
+              existing.hasLater = false;
+            } else if (stHasLater && !existing.pending) {
+              existing.hasLater = true;
             }
             if (stActiveWorkers.length) {
               const haveW = new Set(existing.activeWorkers.map((w) => w.name));
@@ -214,8 +223,8 @@
             }
             existing.inProgress = existing.hasActiveWorker || existing.pending;
             const effTotal = Math.max(existing.th.totalCount || 0, Number(st.total_count) || 0);
-            existing.isStub = effTotal < 3 && !existing.inProgress;
-            existing.tier = existing.pending ? 0 : (existing.unread && !existing.isStub ? 1 : (existing.hasActiveWorker ? 2 : (!existing.isStub ? 3 : 4)));
+            existing.isStub = effTotal < 3 && !existing.inProgress && !existing.hasLater;
+            existing.tier = existing.pending ? 0 : (existing.unread && !existing.isStub ? 1 : (existing.hasActiveWorker ? 2 : (existing.hasLater ? 3 : (!existing.isStub ? 4 : 5))));
             continue;
           }
           const latestEnt = { id: st.latest_id || st.root_id, role: st.latest_role || "collie", at: st.latest_at || "" };
@@ -243,20 +252,22 @@
             _fromServer: true,
           };
           const pending = !!stPendingKind;
+          const hasLater = stHasLater;
           const hasActiveWorker = stActiveWorkers.length > 0;
           const inProgress = hasActiveWorker || pending;
           const cursorUnread = isTopicCursorUnread(th);
           if (cursorUnread) anyCursorUnread = true;
           const unread = cursorUnread && isTopicVisuallyUnread(th);
-          const isStub = totalCount < 3 && !inProgress;
-          if (totalCount < 3 && !inProgress && !unread && !topicStr) continue;
-          const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
+          const isStub = totalCount < 3 && !inProgress && !hasLater;
+          if (totalCount < 3 && !inProgress && !unread && !topicStr && !hasLater) continue;
+          const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (hasLater ? 3 : (!isStub ? 4 : 5))));
           const row = {
             th,
             tier,
             isStub,
             pending,
             pendingKind: stPendingKind,
+            hasLater,
             unread,
             activeWorkers: stActiveWorkers,
             hasActiveWorker,
@@ -271,16 +282,16 @@
       _hasAnyTopicCursorUnread = anyCursorUnread;
       allRows.sort((a, b) => {
         if (a.tier !== b.tier) return a.tier - b.tier;
-        if (a.tier === 4 && a.unread !== b.unread) return a.unread ? -1 : 1;
+        if (a.isStub && b.isStub && a.unread !== b.unread) return a.unread ? -1 : 1;
         const ta = +new Date(a.th.latest?.at || 0) || 0;
         const tb = +new Date(b.th.latest?.at || 0) || 0;
         if (tb !== ta) return tb - ta;
         return String(b.th.latest?.id || "").localeCompare(String(a.th.latest?.id || ""));
       });
-      activeRows = allRows.filter((r) => r.inProgress || (r.unread && !r.isStub));
+      activeRows = allRows.filter((r) => r.inProgress || (r.unread && !r.isStub) || r.hasLater);
       _thMenuRowsCache = { key: rowsKey, allRows, activeRows };
     }
-    const inactiveRows = allRows.filter((r) => !r.inProgress && (!r.unread || r.isStub));
+    const inactiveRows = allRows.filter((r) => !r.inProgress && (!r.unread || r.isStub) && !r.hasLater);
     const pendingRowsCount = allRows.filter((r) => r.pending).length;
     const unreadRowsCount = allRows.filter((r) => r.unread).length;
     const hasAttention = pendingRowsCount > 0 || unreadRowsCount > 0;
@@ -317,7 +328,7 @@
     }
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));
-    const rowSigOf = ({ th, tier, isStub, pending, pendingKind, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
+    const rowSigOf = ({ th, tier, isStub, pending, pendingKind, hasLater, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
       th.rootId,
       tier,
       isStub ? 1 : 0,
@@ -329,6 +340,7 @@
       th.preview || "",
       pending ? 1 : 0,
       pendingKind || "",
+      hasLater ? 1 : 0,
       unread ? 1 : 0,
       activeWorkers.length,
       hasBlockedWorker ? 1 : 0,
@@ -356,14 +368,16 @@
       if (done) done();
       return;
     }
-    const renderRow = ({ th, isStub, pending, pendingKind, unread, inProgress }, foldPreview) => {
+    const renderRow = ({ th, isStub, pending, pendingKind, hasLater, unread, inProgress }, foldPreview) => {
       const isAct = activeThreadRoot === th.rootId;
-      const dotCls = pending ? "is-attn" : unread ? "is-unread" : inProgress ? "" : "is-idle";
+      const dotCls = pending ? "is-attn" : unread ? "is-unread" : hasLater ? "is-later" : inProgress ? "" : "is-idle";
       const srPrefix = pending
         ? (pendingKind === "opt" ? tx("notes.decisionPrefix", "待拍板，") : tx("notes.pendingPrefix", "待处理，"))
         : unread
           ? tx("notes.unreadPrefix", "未读，")
-          : "";
+          : hasLater
+            ? tx("notes.laterPrefix", "稍后看，")
+            : "";
       const dotHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
       const cueLabel = pendingKind === "opt"
         ? tx("collie.needsDecision", "待拍板")
@@ -380,9 +394,10 @@
         ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner)
         : "";
       const pendCls = pending ? ` is-pending is-pending-${pendingKind}` : "";
+      const laterCls = hasLater && !pending ? " has-later" : "";
       const unreadCls = unread && !pending ? " is-unread" : "";
-      const surfaced = inProgress || (unread && !isStub);
-      return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${unreadCls}${surfaced ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
+      const surfaced = inProgress || (unread && !isStub) || hasLater;
+      return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${laterCls}${unreadCls}${surfaced ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasLater && !pending ? ' data-th-later="1"' : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
         <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
         ${previewHtml}
       </button>`;
@@ -1032,6 +1047,7 @@
     el._tdSig = item.sig;
     return true;
   }
+  const tdLaterBarHtml = (id) => `<div class="td-later-bar" data-later-entry="${esc(id)}"><span class="td-later-tag">${ICON_LATER}<span>${esc(tx("collie.later", "稍后看"))}</span></span><button type="button" class="td-later-done" data-dismiss="${esc(id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button></div>`;
   function patchThreadDrawerCollieInPlace(el, it) {
     if (!el || !it?.canPatchCollieInPlace) return false;
     const textEl = el.querySelector?.(".td-text");
@@ -1056,6 +1072,13 @@
       }
       if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
       if (nextOptsHtml !== undefined) el._tdOptsHtml = nextOptsHtml;
+    }
+    const oldLaterBar = textEl.querySelector?.(":scope > .td-later-bar") || textEl.querySelector?.(".td-later-bar");
+    if (it.isLater && !oldLaterBar) {
+      const nextLater = parseSuperNode(tdLaterBarHtml(it.entryId));
+      if (nextLater) textEl.appendChild(nextLater);
+    } else if (!it.isLater && oldLaterBar && oldLaterBar.parentNode === textEl) {
+      textEl.removeChild(oldLaterBar);
     }
     const coBtn = el.querySelector?.(".td-copy-open") || textEl.querySelector?.(".reply-check-co .copy-open-btn");
     if (coBtn && it.copyOpenTarget) {
@@ -1268,7 +1291,9 @@
       renderThreadWorkers(th, info, allEntries, !!opts.force);
     }
 
-    const pendIds = new Set(activePending().map((p) => p.id));
+    const pendListNow = activePending();
+    const pendIds = new Set(pendListNow.filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
+    const laterIds = new Set(pendListNow.filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
     const idxByKey = new Map();
     for (let i = 0; i < allEntries.length; i++) {
       const ek = entryKey(allEntries[i]);
@@ -1288,13 +1313,14 @@
         const idx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
         const hasPendingOpts = m.role === "collie" && !!m.id && (hasOpts || !!m.check) && idx >= 0 && entryPendingNow(allEntries, idx, m.id, pendIds, hasOpts);
+        const isLater = m.role === "collie" && !!m.id && !pendIds.has(m.id) && laterIds.has(m.id);
         const picked = m.id ? pickedReplyOpts.get(m.id) : null;
         const srvPick = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
         const coTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const coUsed = !!(coTarget && isCopyOpenUsed(m.id));
         const hasCoCheck = !!(coTarget && isPureCheckEntry(m));
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, isLater ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -1340,6 +1366,7 @@
         const entryIdx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
         const hasPendingOpts = m.role === "collie" && !!m.id && (hasOpts || !!m.check) && entryIdx >= 0 && entryPendingNow(allEntries, entryIdx, m.id, pendIds, hasOpts);
+        const isLater = m.role === "collie" && !!m.id && !pendIds.has(m.id) && laterIds.has(m.id);
         const picked = m.id ? pickedReplyOpts.get(m.id) : null;
         const pickedSig = picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "";
         const srvPickSig = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
@@ -1359,7 +1386,7 @@
         const renderOpts = () => (entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "");
         const itemSig = [
           k, m.id || "", at ? sepTime(at) : "", msgSig,
-          hasPendingOpts ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
+          hasPendingOpts ? 1 : 0, isLater ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
           copyOpenUsed ? 1 : 0, optsSig,
         ].join("\x1f");
         const renderActs = () => m.id
@@ -1375,6 +1402,7 @@
           msgSig,
           entryId: m.id || "",
           at,
+          isLater,
           optsSig,
           renderOpts,
           copyOpenTarget,
@@ -1404,9 +1432,10 @@
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const optsHtml = m.role === "collie" ? renderOpts() : "";
+            const laterBarHtml = isLater ? tdLaterBarHtml(m.id) : "";
             const bodyHtml = m.role === "user"
               ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
-              : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}</div>`;
+              : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}${laterBarHtml}</div>`;
             return `<article class="td-node${isBranch ? " is-branch" : ""}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
           ${branchBreakHtml}
           <div class="td-rail">${avHtml}</div>
@@ -1950,6 +1979,8 @@
       tdInput?.focus({ preventScroll: true });
     });
     tdListEl?.addEventListener("click", (e) => {
+      const tdDis = e.target.closest("[data-dismiss]");
+      if (tdDis) { e.preventDefault(); e.stopPropagation(); dismissPending(tdDis.dataset.dismiss); return; }
       if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file]")) {
         handleQuickOptionClick(e, { scrollBottom: false, inDrawer: true });
         return;

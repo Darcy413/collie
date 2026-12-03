@@ -598,7 +598,8 @@ type State struct {
 	Workers         map[string]*Worker `json:"workers"`
 	Entries         []*Entry           `json:"entries"`
 	Dismissed       map[string]bool    `json:"dismissed,omitempty"`
-	Pinned          []string           `json:"pinned,omitempty"`
+	Later           []string           `json:"later,omitempty"`
+	PendingIDs      []string           `json:"pending_ids,omitempty"`
 	LastReadEntryID string             `json:"last_read_entry_id,omitempty"`
 	Timers          []*Timer           `json:"timers"`
 	Policies        []Policy           `json:"policies"`
@@ -699,7 +700,10 @@ func (st *State) nextID(prefix string) string {
 	return prefix + strconv.Itoa(st.Seq)
 }
 
-const maxPinned = 200
+const (
+	maxLater          = 50
+	maxTrackedPending = 200
+)
 
 func (st *State) trim() {
 	const keepTriggers, keepEntries = 600, 600
@@ -709,8 +713,11 @@ func (st *State) trim() {
 	if n := len(st.Entries); n > keepEntries {
 		st.Entries = append([]*Entry(nil), st.Entries[n-keepEntries:]...)
 	}
-	if n := len(st.Pinned); n > maxPinned {
-		st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
+	if n := len(st.Later); n > maxLater {
+		st.Later = append([]string(nil), st.Later[n-maxLater:]...)
+	}
+	if n := len(st.PendingIDs); n > maxTrackedPending {
+		st.PendingIDs = append([]string(nil), st.PendingIDs[n-maxTrackedPending:]...)
 	}
 	for _, th := range st.Threads {
 		if n := len(th.Triggers); n > 60 {

@@ -1041,8 +1041,8 @@
   document.addEventListener("visibilitychange", seen);
   addEventListener("focus", seen);
 
-  // Optimistic pin toggles before the hub's next stream frame lands: id -> { pinned, item }.
-  const pinnedLocal = new Map();
+  // Optimistic "later" toggles before the hub's next stream frame lands: id -> { on, item }.
+  const laterLocal = new Map();
   // Lightweight monochrome SVG claps (Medium-style rapid applause, zero-token, debounced sync).
   const MAX_CLAPS = 50;
   const CLAP_DEBOUNCE_MS = 350;
@@ -2358,7 +2358,7 @@
   }
   function normSup(s, opts = null) {
     s.hasPending = Array.isArray(s.pending);
-    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned ||= []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
     syncReadCursorFromServer(s.last_read_entry_id, s.entries);
     // Preserve entries sliding off the front of the hub's 60-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
@@ -2381,8 +2381,9 @@
         }
       }
     }
-    for (const [id, loc] of pinnedLocal) {
-      if (s.pinned.some((p) => p?.id === id) === loc.pinned) pinnedLocal.delete(id);
+    for (const [id, loc] of laterLocal) {
+      const inSrv = s.pending.some((p) => p?.id === id && pendingKindOf(p) === "later");
+      if (inSrv === loc.on) laterLocal.delete(id);
     }
     reconcileClapLocal(s.entries);
     reconcileDownvoteLocal(s.entries);
