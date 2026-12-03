@@ -707,6 +707,7 @@
       "notes.pendingPrefix": "待处理，",
       "notes.decisionPrefix": "待拍板，",
       "notes.unreadPrefix": "未读，",
+      "notes.markAllRead": "全部已读",
       "notes.btnPendingAria": "{label}（有待处理话题）",
       "notes.btnUnreadAria": "{label}（有未读话题）",
 
@@ -3077,6 +3078,7 @@
       "notes.pendingPrefix": "Pending, ",
       "notes.decisionPrefix": "Needs decision, ",
       "notes.unreadPrefix": "Unread, ",
+      "notes.markAllRead": "Mark all read",
       "notes.btnPendingAria": "{label} (pending threads)",
       "notes.btnUnreadAria": "{label} (unread threads)",
 
