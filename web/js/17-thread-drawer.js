@@ -74,6 +74,25 @@
   }
   let _thMenuRowsCache = { key: "", allRows: [], activeRows: [] };
   let _thPopInputSig = "";
+  function supTopicsFingerprint(topics) {
+    if (!Array.isArray(topics) || !topics.length) return "0";
+    let h = 2166136261;
+    for (let i = 0; i < topics.length; i++) {
+      const t = topics[i];
+      if (!t) continue;
+      h = fnvHashStr(h, t.root_id || "");
+      h = fnvHashStr(h, t.latest_id || "");
+      h = fnvHashStr(h, t.latest_at || "");
+      h = fnvHashStr(h, t.latest_role || "");
+      h = fnvHashStr(h, t.topic || "");
+      h = fnvHashStr(h, t.title || "");
+      h = fnvHashStr(h, t.preview || "");
+      h = Math.imul(h ^ (Number(t.total_count) || 0), 16777619);
+      if (Array.isArray(t.pending_ids) && t.pending_ids.length) h = fnvHashStr(h, t.pending_ids.join(","));
+      if (Array.isArray(t.workers) && t.workers.length) h = fnvHashStr(h, t.workers.join(","));
+    }
+    return `${topics.length}:${h >>> 0}`;
+  }
   function renderCollieThreadsMenu(threadInfo, allEntries) {
     if (!thPopList) return;
     const entries = allEntries || chatEntries();
@@ -81,7 +100,8 @@
     const pendList = activePending();
     const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => p.id).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
     const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
-    const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
+    const srvTopics = Array.isArray(sup.topics) ? sup.topics : [];
+    const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|tp:${supTopicsFingerprint(srvTopics)}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
     const fullInputSig = `${curLang()}|${rowsKey}|${activeThreadRoot || ""}|${dayBounds()}`;
     if (fullInputSig === _thPopInputSig) return;
     _thPopInputSig = fullInputSig;
@@ -134,6 +154,125 @@
           hasBlockedWorker: activeWorkers.some((w) => w.status === "blocked"),
           inProgress,
         });
+      }
+      if (srvTopics.length) {
+        const rowByRoot = new Map();
+        const rowByTopicKey = new Map();
+        for (let i = 0; i < allRows.length; i++) {
+          const r = allRows[i];
+          if (r.th.rootId) rowByRoot.set(r.th.rootId, r);
+          if (r.th.topicKey && !rowByTopicKey.has(r.th.topicKey)) rowByTopicKey.set(r.th.topicKey, r);
+        }
+        const collectActiveTopicWorkers = (st, tk) => {
+          const seen = new Set();
+          const out = [];
+          const checkName = (rawName) => {
+            const name = typeof rawName === "string" ? rawName.trim() : "";
+            if (!name || seen.has(name)) return;
+            seen.add(name);
+            const w = wCtx.workerByName.get(name) || null;
+            const live = wCtx.liveAgentByName.get(name) || null;
+            if (!w && !live) return;
+            const ended = w ? !!w.ended : !live;
+            if (ended) return;
+            const status = resolveEffectiveWorkerStatus(w, live);
+            const obj = { name, ended, status };
+            if (isWorkerActiveStatus(obj)) out.push(obj);
+          };
+          if (Array.isArray(st.workers)) for (const wn of st.workers) checkName(wn);
+          if (tk) for (const [wn] of (wCtx.workersByTopic.get(tk) || [])) checkName(wn);
+          if (st.root_id) for (const [wn] of (wCtx.workersByOriginEntry.get(st.root_id) || [])) checkName(wn);
+          return out;
+        };
+        for (let i = 0; i < srvTopics.length; i++) {
+          const st = srvTopics[i];
+          if (!st || !st.root_id) continue;
+          const topicStr = cleanTopicText(st.topic);
+          const stTk = normalizeTopicKey(topicStr);
+          let existing = (stTk && rowByTopicKey.get(stTk)) || rowByRoot.get(st.root_id) || null;
+          if (!existing) {
+            const mapped = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
+            if (mapped) existing = rowByRoot.get(mapped) || null;
+          }
+          let stPendingKind = "";
+          if (Array.isArray(st.pending_ids)) {
+            for (const pid of st.pending_ids) {
+              if (!pid || !pendIds.has(pid)) continue;
+              const pItem = pendById.get(pid);
+              if (Array.isArray(pItem?.options) && pItem.options.some((o) => typeof o === "string" && o.trim())) {
+                stPendingKind = "opt";
+                break;
+              }
+              stPendingKind = st.pending_kind === "opt" ? "opt" : "check";
+            }
+          }
+          const stActiveWorkers = collectActiveTopicWorkers(st, stTk);
+          if (existing) {
+            if (stPendingKind && (!existing.pending || (stPendingKind === "opt" && existing.pendingKind !== "opt"))) {
+              existing.pending = true;
+              existing.pendingKind = stPendingKind;
+            }
+            if (stActiveWorkers.length) {
+              const haveW = new Set(existing.activeWorkers.map((w) => w.name));
+              for (const w of stActiveWorkers) if (!haveW.has(w.name)) existing.activeWorkers.push(w);
+              existing.hasActiveWorker = existing.activeWorkers.length > 0;
+              existing.hasBlockedWorker = existing.activeWorkers.some((w) => w.status === "blocked");
+            }
+            existing.inProgress = existing.hasActiveWorker || existing.pending;
+            const effTotal = Math.max(existing.th.totalCount || 0, Number(st.total_count) || 0);
+            existing.isStub = effTotal < 3 && !existing.inProgress;
+            existing.tier = existing.pending ? 0 : (existing.unread && !existing.isStub ? 1 : (existing.hasActiveWorker ? 2 : (!existing.isStub ? 3 : 4)));
+            continue;
+          }
+          const latestEnt = { id: st.latest_id || st.root_id, role: st.latest_role || "collie", at: st.latest_at || "" };
+          const totalCount = Math.max(1, Number(st.total_count) || 1);
+          const title = topicStr || cleanTopicText(st.title) || tx("drawer.threadTitle", "话题线");
+          const rawPrev = cleanTopicText(st.preview);
+          const preview = rawPrev && !isThreadPreviewRedundant(rawPrev, title, title)
+            ? `${threadWhoLabel(latestEnt)}：${rawPrev}`
+            : "";
+          const th = {
+            rootId: st.root_id,
+            root: null,
+            missingRoot: null,
+            list: [latestEnt],
+            latest: latestEnt,
+            replyCount: Number(st.reply_count) || Math.max(0, totalCount - 1),
+            totalCount,
+            branchCount: 0,
+            hasInPlace: !!st.has_in_place,
+            topic: topicStr,
+            topicKey: stTk,
+            title,
+            fullTitle: title,
+            preview,
+            _fromServer: true,
+          };
+          const pending = !!stPendingKind;
+          const hasActiveWorker = stActiveWorkers.length > 0;
+          const inProgress = hasActiveWorker || pending;
+          const cursorUnread = isTopicCursorUnread(th);
+          if (cursorUnread) anyCursorUnread = true;
+          const unread = cursorUnread && isTopicVisuallyUnread(th);
+          const isStub = totalCount < 3 && !inProgress;
+          if (totalCount < 3 && !inProgress && !unread && !topicStr) continue;
+          const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
+          const row = {
+            th,
+            tier,
+            isStub,
+            pending,
+            pendingKind: stPendingKind,
+            unread,
+            activeWorkers: stActiveWorkers,
+            hasActiveWorker,
+            hasBlockedWorker: stActiveWorkers.some((w) => w.status === "blocked"),
+            inProgress,
+          };
+          allRows.push(row);
+          rowByRoot.set(th.rootId, row);
+          if (stTk) rowByTopicKey.set(stTk, row);
+        }
       }
       _hasAnyTopicCursorUnread = anyCursorUnread;
       allRows.sort((a, b) => {
@@ -1351,14 +1490,34 @@
     if (!activeThreadRoot) return;
     renderThreadDrawer(opts);
   }
+  let tdOpenSeq = 0;
   function openThreadDrawer(rootId, focusMsgId = "", anchorId = "", opts = {}) {
     if (!tdDrawer || !rootId) return;
+    const myOpenSeq = ++tdOpenSeq;
     if (replyTo && isSuperComposerEmpty()) setReply(null);
     cancelInitialAnchor();
     const allEntries = chatEntries();
     const info = computeReplyThreads(allEntries);
     const resolved = resolveThread(info, rootId, anchorId || focusMsgId || rootId);
-    if (!resolved) return;
+    if (!resolved) {
+      if (!opts._loaded && canLoadOlder()) {
+        (async () => {
+          const targets = [rootId, focusMsgId, anchorId].filter((x, i, a) => x && entryIdNum(x) > 0 && a.indexOf(x) === i);
+          for (const tid of targets) {
+            while (olderBusy) await new Promise((r) => setTimeout(r, 35));
+            if (myOpenSeq !== tdOpenSeq) return;
+            await loadOlder(true, tid);
+            if (myOpenSeq !== tdOpenSeq) return;
+            const curInfo = computeReplyThreads(chatEntries());
+            if (resolveThread(curInfo, rootId, anchorId || focusMsgId || rootId)) {
+              openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+              return;
+            }
+          }
+        })();
+      }
+      return;
+    }
     const realRoot = resolved.rootId;
     const clearedTopicUnread = markTopicRead(resolved, null, { entries: allEntries, threadInfo: info, skipRender: true });
     const appEl = $("#app");
@@ -1575,6 +1734,7 @@
   }
   function closeThreadDrawer(opts = {}) {
     if (!tdDrawer) return;
+    tdOpenSeq++;
     const appEl = $("#app");
     const wasOpen = !!activeThreadRoot || !tdDrawer.hidden;
     const hadThread = appEl.classList.contains("has-thread");

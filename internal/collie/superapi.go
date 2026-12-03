@@ -135,6 +135,8 @@ type superView struct {
 	Pending []PendingItem `json:"pending"`
 	// Pinned: messages in chat:main manually pinned by the human until unpinned.
 	Pinned []PinnedItem `json:"pinned"`
+	// Topics: compact summaries for recent chat:main topics extending before Entries[0].
+	Topics []SuperTopicView `json:"topics,omitempty"`
 	// LastReadEntryID: persisted main-chat read watermark shared across devices.
 	LastReadEntryID string    `json:"last_read_entry_id,omitempty"`
 	Workers         []*Worker `json:"workers"`
@@ -249,13 +251,14 @@ func (s *Server) superState(ctx context.Context) superView {
 		v.Router.Status = "dreaming"
 	}
 	const (
-		superDefaultEntries      = 200
-		superUnreadMaxEntries    = 500
+		superDefaultEntries      = 60
+		superUnreadMaxEntries    = 180
 		superUnreadContextBefore = 10
 	)
 	es := sp.st.Entries
+	start := 0
 	if len(es) > superDefaultEntries {
-		start := len(es) - superDefaultEntries
+		start = len(es) - superDefaultEntries
 		if curN := idNum(sp.st.LastReadEntryID); curN > 0 && idNum(es[start].ID) > curN {
 			minStart := max(0, len(es)-superUnreadMaxEntries)
 			target := start
@@ -272,14 +275,18 @@ func (s *Server) superState(ctx context.Context) superView {
 			v.Earlier = true
 		}
 	}
+	now := time.Now()
 	v.Entries = append([]*Entry{}, es...)
-	v.Pending = sp.pendingLocked(time.Now())
+	v.Pending = sp.pendingLocked(now)
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
 	}
 	v.Pinned = sp.pinnedLocked()
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}
+	}
+	if start > 0 {
+		v.Topics = sp.superTopicsLocked(now, start, v.Pending)
 	}
 	v.LastReadEntryID = sp.st.LastReadEntryID
 	v.Workers = []*Worker{}
@@ -2168,7 +2175,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.flush() // what memory has but the DB not yet
-	const page = 120
+	const page = 80
 	var es []*Entry
 	var more bool
 	if until := idNum(r.URL.Query().Get("until")); until > 0 && until < before {

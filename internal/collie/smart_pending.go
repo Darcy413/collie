@@ -59,6 +59,29 @@ func effectiveEntryTopicInMap(e *Entry, byID map[string]*Entry, workers map[stri
 	return ""
 }
 
+// effectiveEntryTopicDisplayInMap mirrors effectiveEntryTopicInMap while
+// preserving display casing (after cleanTopic) for UI badges and summaries.
+func effectiveEntryTopicDisplayInMap(e *Entry, byID map[string]*Entry, workers map[string]*Worker) string {
+	cur := e
+	for step := 0; step < 64 && cur != nil; step++ {
+		if tp := cleanTopic(cur.Topic); tp != "" {
+			return tp
+		}
+		if cur.Re != nil && cur.Re.Worker != "" && workers != nil {
+			if w := workers[cur.Re.Worker]; w != nil {
+				if tp := cleanTopic(w.Topic); tp != "" {
+					return tp
+				}
+			}
+		}
+		if cur.Re == nil || cur.Re.Entry == "" || byID == nil {
+			break
+		}
+		cur = byID[cur.Re.Entry]
+	}
+	return ""
+}
+
 // effectiveEntryTopicLocked resolves e's canonical topic key under sp.mu.
 func (sp *Super) effectiveEntryTopicLocked(e *Entry) string {
 	if e == nil {
@@ -153,6 +176,7 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 				ID:      e.ID,
 				At:      e.At,
 				Summary: pendingSummary(e.Text, opts),
+				Topic:   effectiveEntryTopicDisplayInMap(e, byID, sp.st.Workers),
 				Options: opts,
 				Check:   e.Check,
 			})

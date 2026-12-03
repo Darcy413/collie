@@ -673,11 +673,12 @@
     userScrolledSinceCacheHydrate = false;
     collieUserGestureSinceHydrate = false;
     cachedUnreadFirstId = "";
-    sup = { router: { status: "asleep" }, entries: [], workers: [], pending: [], pinned: [], queued: 0 };
+    sup = { router: { status: "asleep" }, entries: [], workers: [], pending: [], pinned: [], topics: [], queued: 0 };
     localState = { ok: false, agents: [], shells: [] };
     state = localState;
     older = [];
     olderMore = null;
+    cancelOlderTrimTimer();
     _lastRenderedSuperEntries = null;
     superBodyKey = "";
     superSig = "";
