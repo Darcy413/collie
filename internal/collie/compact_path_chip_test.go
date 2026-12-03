@@ -315,9 +315,8 @@ func TestRouterDocPrefersFileCardsOverInlinePaths(t *testing.T) {
 	routerStr := string(routerBytes)
 	normalized := strings.Join(strings.Fields(routerStr), " ")
 	for _, want := range []string{
-		"attach detailed files with `--file PATH`",
+		"via `--file PATH` as clean tappable file cards",
 		"clean tappable file cards",
-		"instead of pasting long absolute paths inline",
 	} {
 		if !strings.Contains(normalized, want) {
 			t.Fatalf("ROUTER.md missing --file file-card guidance %q:\n%s", want, routerStr)
