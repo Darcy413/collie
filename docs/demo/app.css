@@ -1033,7 +1033,6 @@ html.is-bg .working-row,
 html.is-bg .working-row .wk-t,
 html.is-bg .sdot.connecting,
 html.is-bg .thread-skel .sk,
-html.is-bg .thumb,
 html.is-bg .rv-mermaid-skeleton::after,
 html.is-bg .rv-html-skeleton::after,
 html.is-bg .rv-mermaid-skeleton > span,
@@ -1217,6 +1216,7 @@ html.is-idle .working-row .wk-t {
 .thread > .tools:first-child { margin-top: 14px; }
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
+#super-thread > .event { contain: layout style paint; }
 @supports (content-visibility: hidden) {
   #super-thread > .is-layout-parked {
     content-visibility: hidden;
@@ -2645,7 +2645,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 a.event, button.event { cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
 a.event:hover, button.event:hover { background: var(--bg-2); color: var(--fg); }
 button.event:focus { outline: none; }
-button.event:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 1px; }
+button.event:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1.5px; }
 .event .ev-text, .event span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .event .ev-chev {
   flex: none; color: var(--fg-3); opacity: .52; font-size: 14px; line-height: 1; padding-inline: 2px 0;
@@ -5002,6 +5002,7 @@ body.dragging { cursor: col-resize; user-select: none; }
   overscroll-behavior: contain;
   contain: layout style;
 }
+#wd-thread > .turn,
 #wd-thread > .msg,
 #wd-thread > .tools,
 #wd-thread > .mine-group,
@@ -6175,6 +6176,7 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
   flex: 0 0 auto; inline-size: fit-content; max-inline-size: min(var(--thumb-max-w), 100%);
   padding: 0; border: 0; border-radius: 10px; overflow: clip;
   background: var(--img-bg); cursor: zoom-in;
+  contain: layout style paint;
   transition: transform .12s ease, box-shadow .15s ease;
 }
 .thumb:hover { box-shadow: 0 0 0 1px var(--line-2), var(--shadow-sm); }
@@ -6221,10 +6223,9 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
   .thumb img.is-img-loading, .md-img-btn img.is-img-loading { transform: none; }
 }
 /* Still on its way: a theme-adaptive quiet card, never a bright white flash or browser broken-image box. */
-.thumb:has(img:not([src])):not(.broken) { inline-size: 144px; block-size: 108px; background: var(--img-skel); animation: thumb-wait 1.4s ease-in-out infinite; }
+.thumb:has(img:not([src])):not(.broken) { inline-size: 144px; block-size: 108px; background: var(--img-skel); }
 .thumb:has(img.is-img-loading):not(.broken) { background: var(--img-bg); }
 .thumb img:not([src]) { display: none; }
-@keyframes thumb-wait { 50% { opacity: .55; } }
 .thumb.broken { background: var(--img-skel); }
 .thumb.broken::after { content: "图片读不到"; display: block; padding: 14px 16px; font-size: 12px; opacity: .7; }
 .thumb.broken img { display: none; }
@@ -7816,10 +7817,12 @@ mark.mem-hl {
 .mem-ins-gh-note code { font: 11px var(--mono); }
 .mem-ins-list { list-style: none; margin: 0 !important; padding: 0 !important; display: grid; gap: 4px; }
 .msg.assistant .mem-ins-item,
+.mem-status-card { contain: layout style; }
 .mem-ins-item {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 0 10px;
   padding: 6px 10px; margin: 0;
   border: 1px solid transparent; border-radius: 9px; background: transparent;
+  contain: layout style;
   transition: background .12s, border-color .12s;
 }
 .mem-ins-item:hover { background: var(--bg-2); }
@@ -7967,12 +7970,17 @@ mark.mem-hl {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 42px;
 }
+.mem-defer-card > .mem-fold:not([open]) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 42px;
+}
 .tm-ended-list > .tm-row {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 76px;
 }
 @supports not (content-visibility: auto) {
   .mem-done-blist > .mem-fold,
+  .mem-defer-card > .mem-fold:not([open]),
   .tm-ended-list > .tm-row {
     contain: layout style paint;
   }
@@ -14080,6 +14088,15 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
     transform: translate3d(-100%, 0, 0);
     animation: rv-skel-sweep 1.85s cubic-bezier(.4, 0, .2, 1) infinite;
   }
+  /* Keep off-screen unloaded gallery tiles & active-scroll spinners inside #super-thread from
+     promoting GPU layers or cascading Overlap compositing layers across subsequent div.say rows. */
+  #super-thread .gal-tile:has(img:not([src])):not(.broken)::after {
+    content: none;
+    animation: none;
+  }
+  #v-collie .viewer.chatbg.is-scrolling #super-thread :is(.gal-tile, .dot, .dl-spin)::after {
+    animation: none;
+  }
 }
 .file-gallery .gal-more {
   position: absolute;
@@ -17875,6 +17892,7 @@ button.event.is-dispatch:hover {
   display: inline-grid;
   place-items: center;
   flex: none;
+  contain: layout style paint;
 }
 .dl-spin {
   position: relative;

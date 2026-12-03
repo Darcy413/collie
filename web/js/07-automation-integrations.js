@@ -304,7 +304,7 @@
       body._memSig = computeMemorySig(r);
       body._renderedTab = "memory";
       body._tabRendered = true;
-      renderMemoryView(body, r, { preserveOpen: false });
+      renderMemoryView(body, r, { preserveOpen: false, restore });
       restoreAutoScroll(body, restore);
       return true;
     }
@@ -364,6 +364,7 @@
     store.set("autoTab", autoTab);
     memEditing = false;
     if (autoTab !== "memory") {
+      cancelMemoryDeferredRender();
       clearMemoryHighlights();
       cancelMemorySearch();
       memQuery = "";
@@ -936,6 +937,7 @@
           body._tabRendered = true;
           renderMemoryView(body, memQuery.trim() && memSearchRemote ? buildRemoteSearchMemoryView(nextData, memSearchRemote) : nextData, {
             preserveOpen: !first && !memQuery.trim(),
+            restore,
           });
           if (!memQuery.trim() && memDoneState.loaded && nextData.version && memDoneState.version !== nextData.version) {
             const doneFold = body.querySelector?.("details.mem-done[open]");

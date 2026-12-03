@@ -879,6 +879,7 @@ body.dragging { cursor: col-resize; user-select: none; }
   overscroll-behavior: contain;
   contain: layout style;
 }
+#wd-thread > .turn,
 #wd-thread > .msg,
 #wd-thread > .tools,
 #wd-thread > .mine-group,
@@ -2052,6 +2053,7 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
   flex: 0 0 auto; inline-size: fit-content; max-inline-size: min(var(--thumb-max-w), 100%);
   padding: 0; border: 0; border-radius: 10px; overflow: clip;
   background: var(--img-bg); cursor: zoom-in;
+  contain: layout style paint;
   transition: transform .12s ease, box-shadow .15s ease;
 }
 .thumb:hover { box-shadow: 0 0 0 1px var(--line-2), var(--shadow-sm); }
@@ -2098,10 +2100,9 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
   .thumb img.is-img-loading, .md-img-btn img.is-img-loading { transform: none; }
 }
 /* Still on its way: a theme-adaptive quiet card, never a bright white flash or browser broken-image box. */
-.thumb:has(img:not([src])):not(.broken) { inline-size: 144px; block-size: 108px; background: var(--img-skel); animation: thumb-wait 1.4s ease-in-out infinite; }
+.thumb:has(img:not([src])):not(.broken) { inline-size: 144px; block-size: 108px; background: var(--img-skel); }
 .thumb:has(img.is-img-loading):not(.broken) { background: var(--img-bg); }
 .thumb img:not([src]) { display: none; }
-@keyframes thumb-wait { 50% { opacity: .55; } }
 .thumb.broken { background: var(--img-skel); }
 .thumb.broken::after { content: "图片读不到"; display: block; padding: 14px 16px; font-size: 12px; opacity: .7; }
 .thumb.broken img { display: none; }

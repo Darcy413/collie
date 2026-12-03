@@ -966,6 +966,15 @@
     transform: translate3d(-100%, 0, 0);
     animation: rv-skel-sweep 1.85s cubic-bezier(.4, 0, .2, 1) infinite;
   }
+  /* Keep off-screen unloaded gallery tiles & active-scroll spinners inside #super-thread from
+     promoting GPU layers or cascading Overlap compositing layers across subsequent div.say rows. */
+  #super-thread .gal-tile:has(img:not([src])):not(.broken)::after {
+    content: none;
+    animation: none;
+  }
+  #v-collie .viewer.chatbg.is-scrolling #super-thread :is(.gal-tile, .dot, .dl-spin)::after {
+    animation: none;
+  }
 }
 .file-gallery .gal-more {
   position: absolute;
