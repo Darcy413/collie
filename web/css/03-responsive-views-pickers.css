@@ -2157,6 +2157,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @media (forced-colors: active) {
   .th-pop-dot.is-attn, .th-head-dot, .np-tab-dot, .menu-update-dot { background: Highlight; opacity: 1; box-shadow: none; forced-color-adjust: none; }
   .th-pop-dot.is-unread, .th-head-dot.is-unread-only, .np-tab-dot.is-unread-only { background: CanvasText; opacity: 1; box-shadow: none; forced-color-adjust: none; }
+  .np-plan-mark.is-ready .mark-ring { stroke: Highlight; forced-color-adjust: none; }
+  .np-plan-mark.is-ready .mark-core { fill: Highlight; forced-color-adjust: none; }
   .th-pop-cue { border-color: ButtonBorder; color: CanvasText; background: Canvas; }
   .th-pop-cue.is-opt { border-color: Highlight; color: Highlight; }
   .np-slash-tab[aria-selected="true"] { text-decoration: underline; text-underline-offset: 3px; }

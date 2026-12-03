@@ -1160,8 +1160,43 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     "GET /api/orders/:id,单笔订单详情,5.2,21.4,4.8,16.2,+18%,主键点查保持平稳",
   ].join("\n") + "\n";
 
+  const demoOKRMd = [
+    "# OKR — 活跃目标与关键推进项",
+    "",
+    "> 更新原则：统一滚动维护，里程碑完结先标 `[x]` 短留，夜间做梦再归档至 `memory/okr-done.md`。",
+    "",
+    "## O1 · 稳定性与首屏体验",
+    "- `[~]` **v1.4 发布与分页修复**：游标复合键已定位，待开 PR 并跑通回归。",
+    "- `[ ]` **补齐 Safari 键盘回归测试**：触发＝条件已就绪（视口高度补丁已合入 main）。",
+    "- `[ ]` **前端脚本模块化拆分**：触发＝v1.4 稳定观察 24h 后启动。",
+    "- `[x]` **订单接口 200 轮压测基线（11-28）**：P99 从 142ms 降至 89ms。",
+    "",
+    "## O2 · 工程运维与自动化",
+    "- `[ ]` **清理孤立临时预览进程**：触发＝待确认是否保留异常退出日志目录。",
+    "- `[ ]` **补充离线缓存冷启动基准**：触发＝IndexedDB 分片写入合入后。",
+  ].join("\n") + "\n";
+
+  const demoOKRDoneMd = [
+    "# OKR — 已归档目标与里程碑",
+    "",
+    "## O0 · 构建与 CI 提速（已收官）",
+    "- `[x]` **CI 依赖缓存升级**：构建耗时从 9 分钟降至 4 分钟。",
+  ].join("\n") + "\n";
+
   const demoNotebook = () => {
     const today = new Date().toISOString().slice(0, 10);
+    const okrFile = "~/.collie/router/memory/okr.md";
+    const okrDoneFile = "~/.collie/router/memory/okr-done.md";
+    const o1Items = [
+      { id: "okr-1", objective: "O1 · 稳定性与首屏体验", title: "v1.4 发布与分页修复", detail: "游标复合键已定位，待开 PR 并跑通回归。", status: "doing", state: "doing", line: 6, file_path: okrFile },
+      { id: "okr-2", objective: "O1 · 稳定性与首屏体验", title: "补齐 Safari 键盘回归测试", detail: "触发＝条件已就绪（视口高度补丁已合入 main）。", trigger: "条件已就绪", trigger_detail: "条件已就绪（视口高度补丁已合入 main）", status: "todo", state: "ready", line: 7, file_path: okrFile },
+      { id: "okr-3", objective: "O1 · 稳定性与首屏体验", title: "前端脚本模块化拆分", detail: "触发＝v1.4 稳定观察 24h 后启动。", trigger: "v1.4 稳定观察 24h 后启动", trigger_detail: "v1.4 稳定观察 24h 后启动", status: "todo", state: "waiting", line: 8, file_path: okrFile },
+      { id: "okr-4", objective: "O1 · 稳定性与首屏体验", title: "订单接口 200 轮压测基线（11-28）", detail: "P99 从 142ms 降至 89ms。", status: "done", state: "done", line: 9, file_path: okrFile },
+    ];
+    const o2Items = [
+      { id: "okr-5", objective: "O2 · 工程运维与自动化", title: "清理孤立临时预览进程", detail: "触发＝待确认是否保留异常退出日志目录。", trigger: "待确认是否保留异常退出日志目录", trigger_detail: "待确认是否保留异常退出日志目录", status: "todo", state: "confirm", line: 12, file_path: okrFile },
+      { id: "okr-6", objective: "O2 · 工程运维与自动化", title: "补充离线缓存冷启动基准", detail: "触发＝IndexedDB 分片写入合入后。", trigger: "IndexedDB 分片写入合入后", trigger_detail: "IndexedDB 分片写入合入后", status: "todo", state: "waiting", line: 13, file_path: okrFile },
+    ];
     return {
       date: today,
       tasks: [
@@ -1170,6 +1205,21 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { id: "mobile-lcp", title: "手机端首屏 LCP 与资源瀑布图", note: "排在分页索引上线后启动", tone: "idle", path: "tasks/mobile-lcp.md", file_path: "~/.collie/router/memory/tasks/mobile-lcp.md" },
         { id: "dark-mode", title: "首页暗色模式适配", note: "claude-1 在 macbook 编写 Header 切换", tone: "live", worker: "claude-1" },
       ],
+      plans: [o1Items[1], o1Items[2], o2Items[0], o2Items[1], o1Items[0], o1Items[3]],
+      okr: {
+        exists: true,
+        path: "okr.md",
+        file_path: okrFile,
+        done_exists: true,
+        done_path: "okr-done.md",
+        done_file_path: okrDoneFile,
+        title: "OKR — 活跃目标与关键推进项",
+        objectives: [
+          { id: "obj-1", title: "O1 · 稳定性与首屏体验", items: o1Items },
+          { id: "obj-2", title: "O2 · 工程运维与自动化", items: o2Items },
+        ],
+        counts: { todo: 4, doing: 1, done: 1, ready: 1, total: 6 },
+      },
       artifacts: [
         { path: "~/code/shop-api/bench-pagination.html", name: "bench-pagination.html", title: "200 轮分页压测对比", ext: "html", at: ago(2.5) },
         { path: "~/code/shop-api/docs/orders-benchmark.csv", name: "orders-benchmark.csv", title: "orders-benchmark.csv", ext: "csv", at: ago(2.5) },
@@ -2147,8 +2197,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (!mach && /(?:internal\/orders\/)?list\.go$/.test(fp)) {
         return new Response(ordersListGo, { headers: { "X-File-Kind": dl ? "download" : "text", "X-File-Size": String(new Blob([ordersListGo]).size), "X-File-Path": encodeURIComponent("~/code/shop-api/internal/orders/list.go"), ...dlHead("list.go") } });
       }
-      const memTaskM = /^(?:~|\/home\/alex)\/\.collie\/router\/memory\/(tasks\/[^/]+\.md)$/.exec(fp);
+      const memTaskM = /^(?:~|\/home\/alex)\/\.collie\/router\/memory\/(tasks\/[^/]+\.md|okr(?:-done)?\.md)$/.exec(fp);
       if (!mach && memTaskM) {
+        if (memTaskM[1] === "okr.md" || memTaskM[1] === "okr-done.md") {
+          const txt = memTaskM[1] === "okr.md" ? demoOKRMd : demoOKRDoneMd;
+          return new Response(txt, { headers: { "X-File-Kind": dl ? "download" : "text", "X-File-Size": String(new Blob([txt]).size), "X-File-Path": encodeURIComponent("~/.collie/router/memory/" + memTaskM[1]), ...dlHead(memTaskM[1]) } });
+        }
         const mf = (memory.files || []).find((x) => x.name === memTaskM[1]);
         if (mf) {
           const txt = mf.text || "";
