@@ -236,7 +236,7 @@ assert.equal(T.tlFormatCompactDurMs((35 * 60 + 46) * 1000), "35m 46s");
 assert.equal(T.tlFormatCompactDurMs(4200), "4.2s");
 assert.equal(T.tlFormatCompactDurMs(30), "");
 
-// ─── 4. Single Authoritative Bottom Todo Dock + Restored CoT Summary + Frameless Interject Flow ───
+// ─── 4. Single Authoritative Bottom Todo Dock + Waiting CoT Stay-Active (#t23640) + Settled Concise Summary (#t23656) + Frameless Interject Flow ───
 resetWd();
 const waitingMsgs = [
   { kind: "user", turn_id: "t1", text: "构建发布包并跑通双端冒烟" },
@@ -256,10 +256,11 @@ const waitingMsgs = [
 T.drawThread(waitingMsgs, wd);
 const htmlWait = wd.innerHTML;
 
-// Restored rich CoT collapsed summary + diff footer
-assert.ok(htmlWait.includes("已完成 · 思考 35m 46s · 修改 2 处"), "collapsed done capsule preserves rich CoT thought duration and tool counts: " + htmlWait);
-assert.ok(!htmlWait.includes("已完成前置步骤"), "collapsed done capsule must not erase CoT/tool summary into generic prior-steps copy");
-assert.ok(htmlWait.includes('class="turn-foot-meta"') && htmlWait.includes("变更 2 个文件"), "changed file diff stat footer stays visible");
+// While worker is waiting on background tasks (#t23640), latest CoT stays active & expanded — NEVER stamped is-done / 已完成
+assert.ok(htmlWait.includes('class="tl-capsule is-live is-waiting is-expanded"'), "waiting state keeps latest CoT active and expanded: " + htmlWait);
+assert.ok(htmlWait.includes("等待后台任务") && htmlWait.includes("思考 35m 46s · 改 2 处"), "waiting state displays calm waiting headline with rich progress summary: " + htmlWait);
+assert.ok(!htmlWait.includes("已完成"), "waiting state must NOT falsely stamp 已完成");
+assert.ok(!htmlWait.includes('class="tl-capsule is-done"'), "waiting state must NOT collapse CoT as is-done");
 
 // Zero inline step rail in stream -> single clickable #wd-todo-trigger in bottom dock
 assert.ok(!htmlWait.includes('class="wd-plan-inline"') && !htmlWait.includes('class="wd-plan-fold"'), "no duplicate inline step rail in message stream");
@@ -269,6 +270,15 @@ assert.equal(getEl("#wd-peek-note").hidden, true, "#wd-peek-note yields cleanly 
 assert.equal(getEl("#wd-peek-foot").hidden, false, "peek footer stays visible by default");
 assert.equal(getEl("#wd-composer").hidden, true, "composer is NEVER permanently visible");
 
+// Once worker truly settles (waiting -> idle), CoT folds cleanly into frameless concise summary + diff footer
+T.setWorkerEnv({ status: "idle", cwd: "/home/dev/agent-workspace/open-release/collie-cli" });
+T.drawThread(waitingMsgs, wd);
+const htmlIdle = wd.innerHTML;
+assert.ok(htmlIdle.includes('class="tl-capsule is-done"') && !htmlIdle.includes("is-expanded"), "settled idle turn folds CoT automatically: " + htmlIdle);
+assert.ok(htmlIdle.includes("思考 35m 46s · 改 2 处") && !htmlIdle.includes("已完成 ·"), "collapsed done capsule preserves concise rich CoT thought duration and tool counts: " + htmlIdle);
+assert.ok(!htmlIdle.includes("已完成前置步骤"), "collapsed done capsule must not erase CoT/tool summary into generic prior-steps copy");
+assert.ok(htmlIdle.includes('class="turn-foot-meta"') && htmlIdle.includes("变更 2 个文件"), "changed file diff stat footer stays visible when turn settles");
+
 // Click frameless 直接插话 -> opens #wd-composer, click 收起 -> restores #wd-peek-foot
 getEl("#wd-interject-btn").dispatch("click");
 assert.equal(getEl("#wd-composer").hidden, false, "clicking #wd-interject-btn reveals #wd-composer");
@@ -277,12 +287,15 @@ getEl("#wd-composer-collapse").dispatch("click");
 assert.equal(getEl("#wd-composer").hidden, true, "clicking collapse hides #wd-composer");
 assert.equal(getEl("#wd-peek-foot").hidden, false, "peek footer returns cleanly");
 
-// English locale check for restored CoT collapsed summary
+// English locale check for waiting stay-active & settled concise CoT summary
 ctx.CollieI18n.setLang("en", { persist: false, notify: false });
 resetWd();
 T.setWorkerEnv({ status: "waiting", cwd: "/home/dev/agent-workspace/open-release/collie-cli" });
 T.drawThread(waitingMsgs, wd);
-assert.ok(wd.innerHTML.includes("Done · Thought 35m 46s · 2 edits"), "EN collapsed summary preserves rich CoT thought duration and tool counts: " + wd.innerHTML);
+assert.ok(wd.innerHTML.includes('class="tl-capsule is-live is-waiting is-expanded"') && wd.innerHTML.includes("Waiting on task") && wd.innerHTML.includes("Thought 35m 46s · 2 edits"), "EN waiting state stays active/expanded without Done stamp: " + wd.innerHTML);
+T.setWorkerEnv({ status: "idle", cwd: "/home/dev/agent-workspace/open-release/collie-cli" });
+T.drawThread(waitingMsgs, wd);
+assert.ok(wd.innerHTML.includes('class="tl-capsule is-done"') && wd.innerHTML.includes("Thought 35m 46s · 2 edits") && !wd.innerHTML.includes("Done ·"), "EN collapsed summary preserves concise rich CoT thought duration and tool counts: " + wd.innerHTML);
 
 console.log("ALL_WORKER_DRAWER_PAPER_POLISH_TESTS_OK");
 `

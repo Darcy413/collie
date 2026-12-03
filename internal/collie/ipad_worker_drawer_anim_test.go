@@ -58,19 +58,19 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(src.includes(".app.has-drawer > .side-scrim { opacity: 0 !important; transition: none !important; pointer-events: none !important; }"),
     name + " portrait iPad must suppress .side-scrim whenever an overlay drawer is active");
 
-  // 1e) A->B worker switch gentle pure-GPU fade+lift (never translates #wd-thread itself)
+  // 1e) A->B worker switch gentle pure-GPU unit fade+lift (never animates/translates #wd-thread container itself)
   assert.ok(src.includes("@keyframes wd-switch-fade") && src.includes("@keyframes wd-switch-lift"),
     name + " must define wd-switch-fade and wd-switch-lift keyframes");
-  assert.ok(/#wd-thread\.is-worker-swap\s*\{\s*animation:\s*wd-switch-fade 140ms cubic-bezier\(\.22, 1, \.36, 1\) both;\s*\}/.test(src),
-    name + " #wd-thread.is-worker-swap must run 140ms pure-GPU opacity fade");
-  assert.ok(/#wd-thread\.is-worker-swap > :nth-last-child\(-n\+6\)\s*\{\s*animation:\s*wd-switch-lift 140ms cubic-bezier\(\.22, 1, \.36, 1\) both;\s*\}/.test(src),
-    name + " #wd-thread.is-worker-swap tail rows must apply micro-lift without translating #wd-thread");
+  assert.ok(/#wd-thread\.is-worker-swap\s+\[data-wd-reveal="fluid"\],\s*#wd-thread\.is-worker-swap\s+\[data-wd-reveal="crisp"\]\s*\{\s*animation:\s*wd-switch-lift 180ms cubic-bezier\(\.22, 1, \.36, 1\) var\(--wd-delay, 0ms\) both;\s*\}/.test(src),
+    name + " #wd-thread.is-worker-swap units must run 180ms pure-GPU lift+fade without animating #wd-thread itself");
+  assert.ok(/#wd-thread\.is-worker-swap > :not\(\.turn\):not\(\.earlier-row\):not\(\[data-wd-reveal\]\)\s*\{\s*animation:\s*wd-switch-fade 150ms cubic-bezier\(\.22, 1, \.36, 1\) both;\s*\}/.test(src),
+    name + " #wd-thread.is-worker-swap fallback direct children must apply opacity fade without animating #wd-thread");
 
   // 1f) prefers-reduced-motion covers all new open/close/swap classes
   const rmIdx = src.indexOf("@media (prefers-reduced-motion: reduce)", mobileIdx);
   assert.ok(rmIdx >= 0, name + " must declare prefers-reduced-motion: reduce after drawer rules");
   const rmBlock = src.slice(rmIdx, rmIdx + 1200);
-  for (const tok of [".side-drawer.is-sheet-closing", ".drawer-scrim.is-scrim-closing", "#wd-thread.is-worker-swap", "#wd-thread.is-worker-swap > *"]) {
+  for (const tok of [".side-drawer.is-sheet-closing", ".drawer-scrim.is-scrim-closing", "#wd-thread.is-worker-swap [data-wd-reveal]", "#wd-thread.is-worker-swap > *"]) {
     assert.ok(rmBlock.includes(tok), name + " prefers-reduced-motion must neutralize " + tok);
   }
 
