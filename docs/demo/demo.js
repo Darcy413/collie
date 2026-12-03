@@ -660,7 +660,7 @@
   const history = [
     { id: "h1", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-3", session: "s3", ended: ago(60 * 20), topic: "升级 Go 到 1.25" },
     { id: "h2", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-4", session: "s4", ended: ago(60 * 30), topic: "图片懒加载", machine: "macbook" },
-    // Plan A (#t16992): enough 最近 rows to exercise the default-3 + expand toggle.
+    // Plan A (#t16992): enough 散养的 (Strays) rows to exercise the default-3 + expand toggle.
     { id: "h3", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-5", session: "s5", ended: ago(60 * 50), topic: "订单导出 CSV 流式写入" },
     { id: "h4", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-6", session: "s6", ended: ago(60 * 70), topic: "结算页骨架屏对齐", machine: "macbook" },
     { id: "h5", kind: "agy", cwd: "/home/alex/code/shop-api", name: "agy-2", session: "s7", ended: ago(60 * 90), topic: "迁移脚本回滚演练" },

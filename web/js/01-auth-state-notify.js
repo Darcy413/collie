@@ -2663,7 +2663,7 @@
       box._keyedMap = nodeMap;
       if (box.children.length) box.innerHTML = "";
     }
-    const anim = !!(mode && ready && gmLive());
+    const anim = !!(mode && ready && !box.hidden && gmLive());
     const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
