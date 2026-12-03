@@ -16,21 +16,16 @@ import (
 // what it recently said. Everything else is read on demand.
 
 const memoryLayout = `memory/
-  instructions.md   the human's standing instructions and preferences. Read every session.
-  notes/index.md    one line per note file saying what it holds. Read every session.
-  notes/<topic>.md  reusable knowledge about people, projects, machines, how-tos, and
-                    finished work (data locations, working commands/queries, pitfalls,
-                    output paths). One file per project/domain (billing-api.md,
-                    mobile-app.md); machines.md for computers; agents.md for availability,
-                    workarounds & explicit human preferences. Date changing facts
-                    (quotas, outages, job progress): "(as of 11-19)". Read on demand;
-                    add one line to index.md per new file.
-  tasks/<slug>.md   one file per open job: goal, thread id, agents, done/left, next step.
-                    Read every session.
-  tasks/done/       finished or abandoned tasks, moved here with a closing outcome line.
+  instructions.md   standing rules & preferences. Read every session.
+  notes/index.md    one line per top-level active notes/<topic>.md. Read every session.
+  notes/<topic>.md  on-demand card (projects, people, how-tos, machines.md, agents.md);
+                    date changing facts "(as of MM-DD)".
+  notes/archive/    <topic>-history.md cold archive (for history lookup).
+  tasks/<slug>.md   one file per open job: goal, thread, agents, status, next step. Read every session.
+  tasks/done/       finished or abandoned tasks with a closing outcome line.
   okr.md            optional goals/triggers (` + "`[x]`/`[~]`/`[ ]`" + ` → okr-done.md); read/edit
                     on demand (morning/weekly reports, proactive check-ins, milestones, goals).
-  messages.md       recent Collie replies (maintained by hub). Read every session.
+  messages.md       recent Collie replies (hub-maintained). Read every session.
 Store pointers (paths, thread ids, URLs), not copies.`
 
 func (sp *Super) memDir() string { return filepath.Join(sp.routerDir(), "memory") }

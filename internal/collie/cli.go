@@ -1465,6 +1465,7 @@ As you go: update ` + "`instructions.md`" + ` right away — one standing rule p
 for recurring schedules, create a timer + a notes/ workflow directly, not here);
 track delegated/waiting work in ` + "`tasks/<slug>.md`" + ` (with a follow-up ` + "`timer`" + `) → ` + "`tasks/done/`" + `.
 Keep up-front files (` + "`instructions.md`" + `, ` + "`notes/index.md`" + `, open tasks) under ~{{BUDGET}} KB.
+Progressive L2/L3 loading: keep each ` + "`notes/<topic>.md`" + ` a quick-reference card (≤ ~8 KB: active state, pointers/commands & pitfalls) and list only top-level active notes in ` + "`notes/index.md`" + `. Move past logs, runs & long tables to ` + "`notes/archive/<topic>-history.md`" + ` with an end-of-note link, opening archive files only when tracing history. Keep the main session light: pass ` + "`notes/`" + ` paths to local workers to read directly; inline needed facts in the brief for remote ` + "`--machine`" + ` workers.
 
 ## Tools (run in your shell)
 - ` + "`{{BIN}} reply [--re ID] [--topic \"title\"] [--opt \"choice\"]... [--file PATH]... [--check] [--no-copy-open] \"text\"`" + ` — message the human (` + "`--thread X`" + ` for another thread).
