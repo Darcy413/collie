@@ -446,8 +446,10 @@ func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
 		"(with a follow-up `timer`)",
 		"worthwhile one-tap next step",
 		"do low-risk in-scope steps yourself",
+		"Make every `--opt` a distinct, concrete next action (the UI already has a free-text reply box).",
 		"new side-work from patrols",
 		"**Ask first** (`--opt` buttons)",
+		"At natural milestones (deliverable done, batch merged, before release), surface deferred plans whose trigger is now met and 1–2 high-value next steps you spotted.",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("ROUTER.md missing %q:\n%s", want, doc)
@@ -462,6 +464,16 @@ func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
 	for _, neg := range []string{"never", "don't", "do not", "avoid"} {
 		if strings.Contains(eachTurnLower, neg) {
 			t.Fatalf("ROUTER.md ## Each turn should stay strictly positive (found %q):\n%s", neg, doc[eachStart:eachEnd])
+		}
+	}
+	driveStart := strings.Index(doc, "## Drive it forward\n")
+	if driveStart < 0 {
+		t.Fatalf("ROUTER.md missing ## Drive it forward section:\n%s", doc)
+	}
+	driveLower := strings.ToLower(doc[driveStart:])
+	for _, neg := range []string{"never", "don't", "do not", "avoid"} {
+		if strings.Contains(driveLower, neg) {
+			t.Fatalf("ROUTER.md ## Drive it forward should stay strictly positive (found %q):\n%s", neg, doc[driveStart:])
 		}
 	}
 	if strings.Contains(doc, "whenever you propose an actionable suggestion") {
