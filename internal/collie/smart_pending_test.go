@@ -381,30 +381,30 @@ func TestSmartPendingRule3DismissAllBatchIdempotentAndPersisted(t *testing.T) {
 	t.Parallel()
 	sp, db, call := newPendingTestEnv(t)
 
-	// Seed mixed pending items in chat:main (--opt + --check + later),
+	// Seed mixed pending items in chat:main (--opt + --check), a pinned bookmark,
 	// a receded --opt item, and an item in another thread.
 	eOpt1, _ := sp.Reply(mainThread, "问题 1：发布灰度吗？", "", []string{"发灰度", "暂缓"})
 	eChk1, _ := sp.Reply(mainThread, "线下待办：续签测试证书。", "", nil, true)
 	eOpt2, _ := sp.Reply(mainThread, "问题 2：清理临时表吗？", "", []string{"清理", "保留"})
-	eLater, _ := sp.Reply(mainThread, "架构长文：稍后再细读。", "", nil)
+	ePinned, _ := sp.Reply(mainThread, "架构长文：钉住留档。", "", nil)
 	eOther, _ := sp.Reply("github:org/repo#77", "外部线程选项", "", []string{"同意", "拒绝"})
 
 	// Also seed a receded --opt card (by sending unquoted message right after eRec).
 	eRec, _ := sp.Reply(mainThread, "已退居二线的卡片", "", []string{"继续", "算了"})
 	call("POST", "/api/super/say", map[string]any{"text": "先看别的"})
-	// Mark eLater as "later" so we confirm DismissAll clears it along with opt & check.
-	if err := sp.Later(eLater.ID, true); err != nil {
-		t.Fatalf("later: %v", err)
+	// Pin ePinned so we confirm pinned stays separate from pending and untouched by DismissAll.
+	if err := sp.Pin(ePinned.ID, true); err != nil {
+		t.Fatalf("pin: %v", err)
 	}
 
-	if got := pendingIDs(t, call); !slices.Equal(got, []string{eOpt2.ID, eOpt1.ID, eChk1.ID, eLater.ID}) {
-		t.Fatalf("pending before dismiss-all = %v, want [%s %s %s %s]", got, eOpt2.ID, eOpt1.ID, eChk1.ID, eLater.ID)
+	if got := pendingIDs(t, call); !slices.Equal(got, []string{eOpt2.ID, eOpt1.ID, eChk1.ID}) {
+		t.Fatalf("pending before dismiss-all = %v, want [%s %s %s]", got, eOpt2.ID, eOpt1.ID, eChk1.ID)
 	}
 
 	ch, unsub := sp.subscribe()
 	defer unsub()
 
-	// Empty body works and dismisses all currently pending items in chat:main (opt + check + later).
+	// Empty body works and dismisses all currently pending items in chat:main (opt + check).
 	req := httptest.NewRequest(http.MethodPost, "/api/super/dismiss-all", nil)
 	req.Header.Set("Authorization", "Bearer test-tok")
 	rec := call("POST", "/api/super/dismiss-all", nil)
@@ -419,8 +419,8 @@ func TestSmartPendingRule3DismissAllBatchIdempotentAndPersisted(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !out.OK || out.Count != 4 || !slices.Equal(out.Dismissed, []string{eOpt2.ID, eOpt1.ID, eChk1.ID, eLater.ID}) {
-		t.Fatalf("dismiss-all response = %+v, want count=4 ids=[%s %s %s %s]", out, eOpt2.ID, eOpt1.ID, eChk1.ID, eLater.ID)
+	if !out.OK || out.Count != 3 || !slices.Equal(out.Dismissed, []string{eOpt2.ID, eOpt1.ID, eChk1.ID}) {
+		t.Fatalf("dismiss-all response = %+v, want count=3 ids=[%s %s %s]", out, eOpt2.ID, eOpt1.ID, eChk1.ID)
 	}
 	select {
 	case <-ch:
@@ -497,8 +497,8 @@ func TestSmartPendingRule3DismissAllBatchIdempotentAndPersisted(t *testing.T) {
 	if len(snap.Pending) != 0 {
 		t.Fatalf("reloaded pending after dismiss-all = %+v, want empty", snap.Pending)
 	}
-	if len(reloaded.Later) != 0 {
-		t.Fatalf("reloaded later after dismiss-all = %v, want empty", reloaded.Later)
+	if len(reloaded.Pinned) != 1 || reloaded.Pinned[0] != ePinned.ID {
+		t.Fatalf("reloaded pinned after dismiss-all = %v, want [%s]", reloaded.Pinned, ePinned.ID)
 	}
 }
 

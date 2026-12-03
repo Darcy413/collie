@@ -619,10 +619,12 @@
   function promoteUserNodeInPlace(el, item, onBeforeMutate) {
     const msgEl = el.querySelector?.(".msg.user");
     if (!msgEl) return null;
+    const prevPinned = !!el.classList?.contains("is-pinned");
     const hasMedia = el.classList?.contains("has-media");
     const hasQuote = el.classList?.contains("has-quote");
     const isMediaOnly = el.classList?.contains("is-media-only");
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}`;
+    if (prevPinned !== !!item.pinned && typeof onBeforeMutate === "function") onBeforeMutate();
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -630,7 +632,16 @@
     const nextTitle = item.at ? fullTime(item.at) : "";
     if (nextTitle) msgEl.setAttribute("title", nextTitle);
     else msgEl.removeAttribute("title");
-    let layoutChanged = false;
+    let layoutChanged = prevPinned !== !!item.pinned;
+    const curPin = el.querySelector?.(":scope > .pin-ind") || el.querySelector?.(".pin-ind");
+    if (item.pinned && !curPin) {
+      const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
+      if (pinEl) el.insertBefore(pinEl, el.firstElementChild);
+      layoutChanged = true;
+    } else if (!item.pinned && curPin && curPin.parentNode === el) {
+      el.removeChild(curPin);
+      layoutChanged = true;
+    }
     const oldFoot = el.querySelector?.(":scope > .msg-foot, :scope > .msg-acts")
       || (msgEl.nextElementSibling && (msgEl.nextElementSibling.classList?.contains("msg-foot") || msgEl.nextElementSibling.classList?.contains("msg-acts")) ? msgEl.nextElementSibling : null);
     const curEntry = oldFoot?.querySelector?.(".thread-entry");
@@ -640,6 +651,17 @@
       && el._collieEntryId === (item.entryId || "")) {
       const nextLbl = tx("collie.repliesCount", "{n} 条回复", { n: item.teCount });
       if (curCount.textContent !== nextLbl) curCount.textContent = nextLbl;
+      const pinBtn = oldFoot?.querySelector?.(".pin-btn[data-pin]");
+      if (pinBtn) {
+        const wantPin = !!item.pinned;
+        pinBtn.classList?.toggle?.("on", wantPin);
+        pinBtn.setAttribute?.("aria-pressed", String(wantPin));
+        const pinLbl = wantPin ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住");
+        if (pinBtn.getAttribute?.("title") !== pinLbl) {
+          pinBtn.setAttribute?.("title", pinLbl);
+          pinBtn.setAttribute?.("aria-label", pinLbl);
+        }
+      }
     } else {
       const footHtml = item.renderFoot ? item.renderFoot() : "";
       if (footHtml) {
@@ -722,7 +744,7 @@
     const wantHasEntry = !!(item.teRoot && item.teCount > 0);
     const wantFocusRoot = wantHasEntry ? "" : (item.rootId || "");
     const oldFocusBtn = actsEl.querySelector?.(".focus-btn");
-    const oldLaterBtn = actsEl.querySelector?.(".later-btn[data-later]");
+    const oldPinBtn = actsEl.querySelector?.(".pin-btn[data-pin]");
     const oldTimeRef = actsEl.querySelector?.(".t");
     if (!wantFocusRoot) {
       if (oldFocusBtn && oldFocusBtn.parentNode === actsEl) actsEl.removeChild(oldFocusBtn);
@@ -738,25 +760,22 @@
       }
     } else {
       const nextFocusBtn = parseSuperNode(focusActBtn(item.entryId, wantFocusRoot));
-      if (nextFocusBtn) actsEl.insertBefore(nextFocusBtn, oldLaterBtn || oldTimeRef || null);
+      if (nextFocusBtn) actsEl.insertBefore(nextFocusBtn, oldPinBtn || oldTimeRef || null);
     }
 
-    const wantHideLater = !!item.hideLater;
-    const wantLater = !!item.later;
-    if (wantHideLater) {
-      if (oldLaterBtn && oldLaterBtn.parentNode === actsEl) actsEl.removeChild(oldLaterBtn);
-    } else if (oldLaterBtn && oldLaterBtn.parentNode === actsEl) {
-      oldLaterBtn.classList?.toggle?.("on", wantLater);
-      const wantPressed = String(wantLater);
-      if (oldLaterBtn.getAttribute?.("aria-pressed") !== wantPressed) oldLaterBtn.setAttribute?.("aria-pressed", wantPressed);
-      const laterLbl = wantLater ? tx("collie.unlater", "取消稍后看") : tx("collie.later", "稍后看");
-      if (oldLaterBtn.getAttribute?.("title") !== laterLbl) {
-        oldLaterBtn.setAttribute?.("title", laterLbl);
-        oldLaterBtn.setAttribute?.("aria-label", laterLbl);
+    const wantPinned = !!item.pinned;
+    if (oldPinBtn && oldPinBtn.parentNode === actsEl) {
+      oldPinBtn.classList?.toggle?.("on", wantPinned);
+      const wantPressed = String(wantPinned);
+      if (oldPinBtn.getAttribute?.("aria-pressed") !== wantPressed) oldPinBtn.setAttribute?.("aria-pressed", wantPressed);
+      const pinLbl = wantPinned ? tx("collie.unpin", "取消钉住") : tx("collie.pin", "钉住");
+      if (oldPinBtn.getAttribute?.("title") !== pinLbl) {
+        oldPinBtn.setAttribute?.("title", pinLbl);
+        oldPinBtn.setAttribute?.("aria-label", pinLbl);
       }
     } else {
-      const nextLaterBtn = parseSuperNode(laterActBtn(item.entryId, wantLater));
-      if (nextLaterBtn) actsEl.insertBefore(nextLaterBtn, oldTimeRef || null);
+      const nextPinBtn = parseSuperNode(pinActBtn(item.entryId, wantPinned));
+      if (nextPinBtn) actsEl.insertBefore(nextPinBtn, oldTimeRef || null);
     }
 
     if (item.at !== undefined) {
@@ -868,9 +887,6 @@
     }
 
     carryRichVisualState(msgEl, freshMsg);
-    const oldRf = msgEl.querySelector?.(":scope > .report-fold");
-    const newRf = freshMsg.querySelector?.(":scope > .report-fold");
-    if (oldRf?.open && newRf) newRf.open = true;
 
     const liveAnchorKey = (node, isLive) => {
       if (!node || node.nodeType !== 1) return "";
@@ -964,7 +980,6 @@
     if (item.msgSig !== undefined) el._collieMsgSig = item.msgSig;
     if (item.optsHtml !== undefined) el._collieOptsHtml = item.optsHtml;
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
-    if (item.reportFoldSig !== undefined) el._collieReportFoldSig = item.reportFoldSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
     return { layoutChanged: true };
@@ -972,17 +987,16 @@
   function promoteCollieNodeInPlace(el, item, onBeforeMutate, onCaptureFlip) {
     const msgEl = el.querySelector?.(".msg.assistant");
     if (!msgEl) return null;
-    const prevLater = !!el.classList?.contains("is-later");
+    const prevPinned = !!el.classList?.contains("is-pinned");
     const prevCont = !!el.classList?.contains("cont");
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
-    const mayLayoutMutate = prevLater !== !!item.later || prevCont !== !!item.cont
+    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
-      || (item.reportFoldSig !== undefined && el._collieReportFoldSig !== item.reportFoldSig)
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.later ? " is-later" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
+    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -1004,23 +1018,17 @@
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
-    let layoutChanged = prevLater !== !!item.later || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
-    const curLater = msgEl.querySelector?.(":scope > .later-ind") || msgEl.querySelector?.(".later-ind");
-    if (item.later && !curLater) {
-      const laterEl = parseSuperNode(`<div class="later-ind">${ICON_LATER}<span>${esc(tx("collie.later", "稍后看"))}</span></div>`);
-      if (laterEl) msgEl.insertBefore(laterEl, msgEl.firstElementChild);
+    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
+    const curPin = msgEl.querySelector?.(":scope > .pin-ind") || msgEl.querySelector?.(".pin-ind");
+    if (item.pinned && !curPin) {
+      const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
+      if (pinEl) msgEl.insertBefore(pinEl, msgEl.firstElementChild);
       layoutChanged = true;
-    } else if (!item.later && curLater && curLater.parentNode === msgEl) {
-      msgEl.removeChild(curLater);
+    } else if (!item.pinned && curPin && curPin.parentNode === msgEl) {
+      msgEl.removeChild(curPin);
       layoutChanged = true;
     }
     const oldFoot = findCollieFootEl(msgEl);
-    if (item.reportFoldSig !== undefined && el._collieReportFoldSig !== item.reportFoldSig) {
-      const beforeFold = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .inplace-receipts") || oldFoot;
-      const rfRes = patchReportFoldInPlace(msgEl, item, beforeFold, parseSuperNode);
-      if (rfRes.layoutChanged) layoutChanged = true;
-      el._collieReportFoldSig = item.reportFoldSig;
-    }
     const optsChanged = item.optsSig !== undefined
       ? el._collieOptsSig !== item.optsSig
       : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml);
@@ -1178,10 +1186,10 @@
     return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt"));
   }
   function isFooterRevealBlock(el) {
-    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts") || el?.classList?.contains("report-fold"));
+    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts"));
   }
   function isChromeRevealBlock(el) {
-    return !!(el?.classList?.contains("later-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
+    return !!(el?.classList?.contains("pin-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
   }
   function stripSuperEnterStyles(rowEl) {
     rowEl.removeAttribute?.("data-enter");
@@ -1552,7 +1560,6 @@
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
-        if (it.reportFoldSig !== undefined) el._collieReportFoldSig = it.reportFoldSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         markSuperAnimatedKey(it.key);
@@ -1636,7 +1643,6 @@
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
-        if (it.reportFoldSig !== undefined) el._collieReportFoldSig = it.reportFoldSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         nodeMap.set(it.key, el);
@@ -1716,7 +1722,6 @@
             if (it.msgSig !== undefined) fresh._collieMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) fresh._collieOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
-            if (it.reportFoldSig !== undefined) fresh._collieReportFoldSig = it.reportFoldSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);

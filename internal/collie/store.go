@@ -601,7 +601,7 @@ type State struct {
 	Workers         map[string]*Worker `json:"workers"`
 	Entries         []*Entry           `json:"entries"`
 	Dismissed       map[string]bool    `json:"dismissed,omitempty"`
-	Later           []string           `json:"later,omitempty"`
+	Pinned          []string           `json:"pinned,omitempty"`
 	PendingIDs      []string           `json:"pending_ids,omitempty"`
 	LastReadEntryID string             `json:"last_read_entry_id,omitempty"`
 	Timers          []*Timer           `json:"timers"`
@@ -704,7 +704,7 @@ func (st *State) nextID(prefix string) string {
 }
 
 const (
-	maxLater          = 50
+	maxPinned         = 200
 	maxTrackedPending = 200
 )
 
@@ -716,8 +716,8 @@ func (st *State) trim() {
 	if n := len(st.Entries); n > keepEntries {
 		st.Entries = append([]*Entry(nil), st.Entries[n-keepEntries:]...)
 	}
-	if n := len(st.Later); n > maxLater {
-		st.Later = append([]string(nil), st.Later[n-maxLater:]...)
+	if n := len(st.Pinned); n > maxPinned {
+		st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
 	}
 	if n := len(st.PendingIDs); n > maxTrackedPending {
 		st.PendingIDs = append([]string(nil), st.PendingIDs[n-maxTrackedPending:]...)

@@ -7,21 +7,20 @@ import (
 	"testing"
 )
 
-// TestUnifiedPendingBarA1A2A3ContractsAndBehaviorJS verifies Batch 1 A1–A3:
+// TestUnifiedPendingBarA1A2A3ContractsAndBehaviorJS verifies the streamlined unified
+// pending queue (06a-pending-queue.js):
 //  1. Extracted high-cohesion module web/js/06a-pending-queue.js (<800 lines,
-//     hoisted functions / var state, zero TDZ, cache.js reversible preservation).
-//  2. A1 Unified single number: blocked terminal approvals join #pending-bar
-//     at rank 0 (ahead of irreversible opt > reversible opt > check > later),
-//     stream-tail .needs cards are gone, sidebar #live-count drops "N 等你",
+//     hoisted functions / var state, zero TDZ, cache.js reversible preservation,
+//     dvh max-height instead of non-inherited @property --vh, contain: layout style).
+//  2. Unified single number: blocked terminal approvals join #pending-bar
+//     at rank 0 (ahead of irreversible opt > reversible opt > check; pinned stays
+//     independent), stream-tail .needs cards are gone, sidebar #live-count drops "N 等你",
 //     and document.title / PWA badge / #nav-pending / #pending-bar / Notebook
 //     all reflect the exact same count.
-//  3. A2 In-place decisions: clicking --opt, terminal approval choices, or
-//     inline "补一句" (sync focus in click gesture + IME-safe Enter with
-//     isComposing/keyCode=229) resolves inside the queue WITHOUT jumping
-//     #super-thread or closing open worker/thread drawers.
-//  4. A3 Apply recommended + overflow popover menu: "按推荐处理 N 项" appears
-//     only when >=1 reversible opt exists and submits ONLY reversible IDs;
-//     "全部不处理 / Dismiss all" lives inside #pending-more-menu[popover="auto"].
+//  3. Focused context-jump UX: batch apply-recommended bar & inline opt/note clutter
+//     are removed so users click a pending row to jump cleanly to original context
+//     (and auto-close the list), while terminal approval choices remain actionable
+//     in-place and "全部不处理 / Dismiss all" lives inside #pending-more-menu[popover="auto"].
 func TestUnifiedPendingBarA1A2A3ContractsAndBehaviorJS(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("node"); err != nil {
@@ -40,14 +39,16 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const webCssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
-// 1) Module extraction & cache.js contracts
+// 1) Module extraction, layout containment, dvh ghost-bar fix & cache.js contracts
 const pqLines = pqModSrc.split("\n").length;
 assert.ok(pqLines <= 800, "06a-pending-queue.js must stay <= 800 lines, got " + pqLines);
 assert.ok(!/^  (?:const|let)\s+/m.test(pqModSrc), "06a-pending-queue.js must avoid top-level const/let to prevent TDZ");
 assert.ok(cacheSrc.includes("if (e.reversible) out.reversible = true;"), "cache.js must preserve entry.reversible");
 assert.ok(cacheSrc.includes("if (p.reversible) item.reversible = true;"), "cache.js must preserve pending.reversible");
 assert.ok(webCssSrc.includes("@supports (position-area: block-end)") && demoCssSrc.includes("@supports (position-area: block-end)"), "popover anchor positioning gated behind @supports in web & demo CSS");
-assert.ok(webCssSrc.includes(".pq-note-input { font-size: 16px;"), "mobile coarse/narrow inline note uses 16px to prevent Safari auto-zoom");
+assert.ok(!webCssSrc.includes("calc(var(--vh, 100dvh) * .46)"), ".pending-list must NOT use non-inherited @property var(--vh) which collapses to a ghost empty bar");
+assert.ok(webCssSrc.includes("contain: layout style;") && demoCssSrc.includes("contain: layout style;"), ".pending-list must isolate layout/style containment");
+assert.ok(!webAppSrc.includes("data-apply-recommended") && !webAppSrc.includes("data-pq-note-toggle"), "batch apply-recommended and inline note clutter must be removed");
 
 async function runSuite(label, appSrc) {
   function makeClassList() {
@@ -243,9 +244,9 @@ async function runSuite(label, appSrc) {
     "  setPendingOpen: (v) => { pendingOpen = !!v; renderPendingBar(); },",
     "  getPendingOpen: () => pendingOpen,",
     "  setAsk: (pane, a) => { superAsks.set(pane, { at: Date.now(), a }); superAsksGen++; },",
-    "  unifiedPendingQueue, unifiedPendingCount, reversiblePendingItems,",
+    "  unifiedPendingQueue, unifiedPendingCount,",
     "  renderSuper, renderSide, renderPendingBar, syncNavPendingBadge,",
-    "  applyRecommendedPending, pickPendingQueueOpt, submitPendingQueueNote, answerPendingAsk,",
+    "  answerPendingAsk,",
     "};",
   ].join("\n");
   const idx = appSrc.lastIndexOf("})();");
@@ -260,7 +261,7 @@ async function runSuite(label, appSrc) {
   const now = Date.now();
   const ts = (m) => new Date(now - m * 60000).toISOString();
 
-  // Seed: 1 blocked worker (ask) + 1 irreversible opt + 2 reversible opts + 1 check + 1 later = 6 total.
+  // Seed: 1 blocked worker (ask) + 1 irreversible opt + 2 reversible opts + 1 check = 5 active pending (plus 1 separate pinned item).
   T.setState({
     ok: true,
     agents: [
@@ -284,14 +285,16 @@ async function runSuite(label, appSrc) {
       { id: "e2", role: "collie", text: "去重阈值定 0.85？", topic: "语料去重", at: ts(6), options: ["0.85", "0.9"], reversible: true },
       { id: "e3", role: "collie", text: "清理旧分支？", topic: "分支维护", at: ts(4), options: ["清理", "保留"], reversible: true },
       { id: "e4", role: "collie", text: "控制台手动续签证书", topic: "证书", at: ts(3), check: true },
-      { id: "e5", role: "collie", text: "长报告稍后细看", topic: "报告", at: ts(1) },
+      { id: "e5", role: "collie", text: "架构备忘文档", topic: "架构", at: ts(1) },
     ],
     pending: [
       { id: "e1", at: ts(10), summary: "是否合并上线 v1.5？", topic: "正式发版", options: ["上线", "再等等"], kind: "opt" },
       { id: "e2", at: ts(6), summary: "去重阈值定 0.85？", topic: "语料去重", options: ["0.85", "0.9"], kind: "opt", reversible: true },
       { id: "e3", at: ts(4), summary: "清理旧分支？", topic: "分支维护", options: ["清理", "保留"], kind: "opt", reversible: true },
       { id: "e4", at: ts(3), summary: "控制台手动续签证书", topic: "证书", check: true, kind: "check" },
-      { id: "e5", at: ts(1), summary: "长报告稍后细看", topic: "报告", kind: "later" },
+    ],
+    pinned: [
+      { id: "e5", at: ts(1), summary: "架构备忘文档", topic: "架构", role: "collie" },
     ],
     workers: [
       { name: "deploy-wk", label: "部署检查", kind: "codex", pane_id: "w8:p1", status: "blocked", topic: "正式发版", created_at: ts(2) },
@@ -302,70 +305,32 @@ async function runSuite(label, appSrc) {
   T.renderSide();
   T.renderSuper({ force: true });
 
-  // ── A1: Single unified count & cost order & zero duplicate stream/sidebar reminders ──
+  // ── A1: Single unified count (5, excluding pinned e5) & cost order & zero duplicate stream/sidebar reminders ──
   const q = T.unifiedPendingQueue();
-  assert.deepEqual(q.map((x) => x.id), ["ask:w8:p1", "e1", "e3", "e2", "e4", "e5"], label + ": cost priority order ask > irrev opt > rev opt > check > later");
-  assert.equal(T.unifiedPendingCount(), 6, label + ": unified count is 6");
-  assert.equal(sandbox.document.title, "(6) Collie", label + ": title shows unified 6");
-  assert.deepEqual(badgeCalls[badgeCalls.length - 1], ["set", 6], label + ": PWA app badge shows unified 6");
-  assert.equal(getEl("#nav-pending").textContent, "6", label + ": sidebar Collie capsule shows unified 6");
+  assert.deepEqual(q.map((x) => x.id), ["ask:w8:p1", "e1", "e3", "e2", "e4"], label + ": cost priority order ask > irrev opt > rev opt > check");
+  assert.equal(T.unifiedPendingCount(), 5, label + ": unified count is 5 (pinned excluded)");
+  assert.equal(sandbox.document.title, "(5) Collie", label + ": title shows unified 5");
+  assert.deepEqual(badgeCalls[badgeCalls.length - 1], ["set", 5], label + ": PWA app badge shows unified 5");
+  assert.equal(getEl("#nav-pending").textContent, "5", label + ": sidebar Collie capsule shows unified 5");
   assert.ok(!getEl("#live-count").textContent.includes("等你"), label + ": sidebar working count removes duplicate 等你 suffix");
   assert.ok(!threadEl.innerHTML.includes('class="needs"'), label + ": main stream no longer pins duplicate .needs approval cards");
-  assert.ok(getEl("#pending-bar").innerHTML.includes('class="pending-count">6<'), label + ": bottom pending bar shows unified 6");
+  assert.ok(getEl("#pending-bar").innerHTML.includes('class="pending-count">5<'), label + ": bottom pending bar shows unified 5");
   assert.equal(getEl("#open-notes-dot").hidden, false, label + ": Notebook dot reflects unified pending");
-  assert.equal(getEl("#open-notes-btn").dataset.pendingCount, "6", label + ": Notebook button tracks unified count 6");
+  assert.equal(getEl("#open-notes-btn").dataset.pendingCount, "5", label + ": Notebook button tracks unified count 5");
 
-  // ── A2 & A3: Expanded list shows in-place choices, apply-recommended (2), and ⋯ popover 全部不处理 ──
+  // ── Streamlined expanded list: NO batch apply-recommended / inline opt / inline note clutter ──
   T.setPendingOpen(true);
   const listHtml = getEl("#pending-list").innerHTML;
-  assert.ok(listHtml.includes('data-apply-recommended') && listHtml.includes("按推荐处理 2 项"), label + ": shows apply-recommended for 2 reversible items only");
+  assert.ok(!listHtml.includes("data-apply-recommended"), label + ": batch apply-recommended bar removed");
+  assert.ok(!listHtml.includes("data-pq-opt-entry"), label + ": inline opt pills removed from pending list (jump to context instead)");
+  assert.ok(!listHtml.includes("data-pq-note-toggle"), label + ": inline note toggle removed from pending list");
   assert.ok(listHtml.includes('id="pending-more-btn"') && listHtml.includes('id="pending-more-menu" popover="auto"') && listHtml.includes(">全部不处理<"), label + ": 全部不处理 tucked inside native popover menu");
   assert.ok(listHtml.includes('data-pq-ask-pane="w8:p1" data-pq-ask-choice="0"') && listHtml.includes("Allow once"), label + ": blocked terminal approval exposes inline choice buttons");
-  assert.ok(listHtml.includes('data-pq-opt-entry="e1" data-pq-opt="上线"'), label + ": Collie opt exposes inline option buttons");
-  assert.ok(listHtml.includes('data-pq-note-toggle="e1"') && listHtml.includes("补一句"), label + ": Collie opt exposes inline 补一句 button");
+  assert.ok(listHtml.includes('data-goto-pending="e1"') && listHtml.includes('data-dismiss="e1"'), label + ": Collie opt row exposes direct context jump & done control");
 
-  // ── A2: Open drawers & scrolled-up main chat stay intact during in-place option pick & note & ask ──
+  // Terminal approval choice click posts /keys in-place without closing drawers or jumping!
   T.setDrawers("e1", "bench-wk");
   scroller.scrollTop = 180;
-  fetchCalls.length = 0;
-
-  // 1) Inline 补一句 click synchronously focuses input (Safari WebKit gesture contract) + IME Enter guard
-  const noteToggleBtn = makeEl("note-tog");
-  noteToggleBtn.dataset.pqNoteToggle = "e1";
-  noteToggleBtn.closest = (sel) => (sel === "[data-pq-note-toggle]" ? noteToggleBtn : null);
-  const noteInputEl = getEl("__pq_note_input__");
-  noteInputEl.dataset.pqNoteInput = "e1";
-  noteInputEl.closest = (sel) => (sel === "[data-pq-note-input]" ? noteInputEl : null);
-  getEl("#pending-wrap").dispatch("click", { target: noteToggleBtn });
-  assert.equal(noteInputEl.focused, true, label + ": clicking 补一句 synchronously focuses input in click gesture");
-  assert.ok(getEl("#pending-list").innerHTML.includes('data-pq-note-input="e1"'), label + ": inline note input rendered inside pending list");
-  assert.ok(!getEl("#pending-list").innerHTML.includes("<form"), label + ": no nested <form> inside #super-composer");
-
-  // IME composing Enter (isComposing=true OR Safari keyCode=229) must NOT submit!
-  noteInputEl.value = "明天再发";
-  getEl("#pending-wrap").dispatch("keydown", { target: noteInputEl, key: "Enter", isComposing: true, keyCode: 13 });
-  getEl("#pending-wrap").dispatch("keydown", { target: noteInputEl, key: "Enter", isComposing: false, keyCode: 229 });
-  assert.equal(fetchCalls.filter((c) => c.url === "/api/super/say").length, 0, label + ": IME Enter must not submit prematurely");
-
-  // Real Enter submits in-place WITHOUT jumping scrollTop or closing drawers!
-  getEl("#pending-wrap").dispatch("keydown", { target: noteInputEl, key: "Enter", isComposing: false, keyCode: 13 });
-  await new Promise((r) => setTimeout(r, 10));
-  const sayCall = fetchCalls.find((c) => c.url === "/api/super/say");
-  assert.ok(sayCall && sayCall.body.re === "e1" && sayCall.body.text === "明天再发" && sayCall.body.in_place === true, label + ": inline note submits /api/super/say in_place");
-  assert.equal(scroller.scrollTop, 180, label + ": inline note must NOT jump #super-thread scrollTop");
-  assert.deepEqual(T.getDrawers(), { activeThreadRoot: "e1", activeWorkerKey: "bench-wk" }, label + ": inline note must NOT close thread/worker drawers");
-
-  // 2) Batch apply-recommended submits ONLY reversible IDs [e3, e2] (never ask:w8:p1, e4, e5!) and keeps drawers open
-  fetchCalls.length = 0;
-  await T.applyRecommendedPending();
-  const recCall = fetchCalls.find((c) => c.url === "/api/super/apply-recommended");
-  assert.ok(recCall && recCall.method === "POST", label + ": applyRecommendedPending POSTs /api/super/apply-recommended");
-  assert.deepEqual(recCall.body.ids.slice().sort(), ["e2", "e3"], label + ": apply-recommended sends ONLY reversible opt IDs");
-  assert.equal(scroller.scrollTop, 180, label + ": batch apply must NOT jump #super-thread");
-  assert.deepEqual(T.getDrawers(), { activeThreadRoot: "e1", activeWorkerKey: "bench-wk" }, label + ": batch apply must NOT close drawers");
-  assert.ok(!getEl("#pending-list").innerHTML.includes("data-apply-recommended"), label + ": apply-recommended button hides once 0 reversible items remain");
-
-  // 3) Terminal approval choice click posts /keys in-place without closing drawers or jumping!
   fetchCalls.length = 0;
   await T.answerPendingAsk("w8:p1", 0, "");
   const askCall = fetchCalls.find((c) => c.url.includes("/keys"));
@@ -373,28 +338,32 @@ async function runSuite(label, appSrc) {
   assert.equal(scroller.scrollTop, 180, label + ": terminal approval answer must NOT jump #super-thread");
   assert.deepEqual(T.getDrawers(), { activeThreadRoot: "e1", activeWorkerKey: "bench-wk" }, label + ": terminal approval answer must NOT close drawers");
 
-  // 4) EN copy parity
+  // Clicking a pending row closes the list and jumps to original message
+  const gotoBtn = makeEl("goto-e1");
+  gotoBtn.dataset.gotoPending = "e1";
+  gotoBtn.closest = (sel) => (sel === "[data-goto-pending]" ? gotoBtn : null);
+  getEl("#pending-wrap").dispatch("click", { target: gotoBtn });
+  assert.equal(T.getPendingOpen(), false, label + ": clicking a pending row auto-closes pending list");
+
+  // EN copy parity (2 items so expanded list stays open)
   sandbox.CollieI18n.setLang("en");
   T.setSup({
     router: { alive: true, status: "idle" },
-    entries: [{ id: "e20", role: "collie", text: "Use 0.85 threshold?", at: ts(1), options: ["0.85", "0.9"], reversible: true }],
-    pending: [{ id: "e20", at: ts(1), summary: "Use 0.85 threshold?", options: ["0.85", "0.9"], kind: "opt", reversible: true }],
+    entries: [
+      { id: "e20", role: "collie", text: "Use 0.85 threshold?", at: ts(2), options: ["0.85", "0.9"] },
+      { id: "e21", role: "collie", text: "Confirm cert renewal", at: ts(1), check: true },
+    ],
+    pending: [
+      { id: "e20", at: ts(2), summary: "Use 0.85 threshold?", options: ["0.85", "0.9"], kind: "opt" },
+      { id: "e21", at: ts(1), summary: "Confirm cert renewal", check: true, kind: "check" },
+    ],
+    pinned: [],
     workers: [],
   });
   T.setState({ ok: true, agents: [], shells: [], machines: [] });
   T.setPendingOpen(true);
   const enList = getEl("#pending-list").innerHTML;
-  assert.ok(enList.includes("Apply 1 recommended") && enList.includes("Add note") && enList.includes("Reversible") && enList.includes("Dismiss all"), label + ": EN unified pending bar copy parity: " + enList);
-
-  // 5) Clicking an inline --opt resolves in-place without jumping or closing drawers
-  fetchCalls.length = 0;
-  T.setDrawers("e20", "bench-wk");
-  scroller.scrollTop = 180;
-  await T.pickPendingQueueOpt("e20", "0.85", "");
-  const optCall = fetchCalls.find((c) => c.url === "/api/super/say");
-  assert.ok(optCall && optCall.body.re === "e20" && optCall.body.text === "0.85" && optCall.body.pick === true, label + ": inline opt pick posts /api/super/say with pick=true");
-  assert.equal(scroller.scrollTop, 180, label + ": inline opt pick must NOT jump #super-thread");
-  assert.deepEqual(T.getDrawers(), { activeThreadRoot: "e20", activeWorkerKey: "bench-wk" }, label + ": inline opt pick must NOT close drawers");
+  assert.ok(enList.includes("Dismiss all") && !enList.includes("Apply ") && !enList.includes("Add note"), label + ": EN streamlined pending list copy parity: " + enList);
 }
 
 (async () => {

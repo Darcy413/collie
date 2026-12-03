@@ -348,8 +348,16 @@
     if (r.effort) router.effort = String(r.effort);
     if (r.pending) router.pending = true;
 
+    const legacyLaterPins = [];
     const pending = Array.isArray(rawSup.pending)
-      ? rawSup.pending.slice(-MAX_PENDING).filter((p) => p && p.id).map((p) => {
+      ? rawSup.pending.slice(-MAX_PENDING).filter((p) => {
+          if (!p || !p.id) return false;
+          if (p.kind === "later") {
+            legacyLaterPins.push(p);
+            return false;
+          }
+          return true;
+        }).map((p) => {
           const item = { id: String(p.id), at: p.at || "", summary: clipChars(p.summary || "", 160) };
           if (typeof p.topic === "string" && p.topic.trim()) item.topic = clipChars(p.topic.trim(), 64);
           if (Array.isArray(p.options) && p.options.length) item.options = p.options.slice(0, 8).map((o) => String(o ?? ""));
@@ -360,14 +368,27 @@
         })
       : [];
 
-    const pinned = Array.isArray(rawSup.pinned)
-      ? rawSup.pinned.slice(-MAX_PINNED).filter((p) => p && p.id).map((p) => ({
-          id: String(p.id),
-          at: p.at || "",
-          role: String(p.role || ""),
-          summary: clipChars(p.summary || "", 160),
-        }))
-      : [];
+    const seenPinIds = new Set();
+    const pinned = [];
+    const pushPin = (p, fallbackRole) => {
+      if (!p || !p.id) return;
+      const pid = String(p.id);
+      if (seenPinIds.has(pid)) return;
+      seenPinIds.add(pid);
+      const item = {
+        id: pid,
+        at: p.at || "",
+        role: String(p.role || fallbackRole || ""),
+        summary: clipChars(p.summary || "", 160),
+      };
+      if (typeof p.topic === "string" && p.topic.trim()) item.topic = clipChars(p.topic.trim(), 64);
+      pinned.push(item);
+    };
+    if (Array.isArray(rawSup.pinned)) {
+      for (const p of rawSup.pinned.slice(-MAX_PINNED)) pushPin(p, "");
+    }
+    for (const p of legacyLaterPins) pushPin(p, "collie");
+    if (pinned.length > MAX_PINNED) pinned.splice(0, pinned.length - MAX_PINNED);
 
     const rawWorkers = Array.isArray(rawSup.workers) ? rawSup.workers : [];
     const activeWorkers = [];

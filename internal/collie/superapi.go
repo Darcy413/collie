@@ -135,8 +135,10 @@ type superView struct {
 	Router  routerView `json:"router"`
 	Entries []*Entry   `json:"entries"`
 	Earlier bool       `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
-	// Pending: Collie's --opt, --check, and human-marked "later" messages in chat:main.
+	// Pending: active Collie --opt and --check messages in chat:main (within 24h).
 	Pending []PendingItem `json:"pending"`
+	// Pinned: messages in chat:main manually pinned by the human (separate from Pending).
+	Pinned []PinnedItem `json:"pinned"`
 	// Topics: compact summaries for recent chat:main topics extending before Entries[0].
 	Topics []SuperTopicView `json:"topics,omitempty"`
 	// LastReadEntryID: persisted main-chat read watermark shared across devices.
@@ -288,6 +290,10 @@ func (s *Server) superState(ctx context.Context) superView {
 	v.Pending = sp.pendingLocked(now)
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
+	}
+	v.Pinned = sp.pinnedLocked()
+	if v.Pinned == nil {
+		v.Pinned = []PinnedItem{}
 	}
 	if start > 0 {
 		v.Topics = sp.superTopicsLocked(now, start, v.Pending)
@@ -547,7 +553,6 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		pickedLabel := strings.TrimSpace(body.Text)
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
 		sp.untrackPendingLocked(pickTarget.ID)
-		sp.removeLaterLocked(pickTarget.ID)
 		sp.persistEntryMutationLocked(pickTarget)
 		entryID = pickTarget.ID
 		sp.changed()
@@ -585,7 +590,6 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 			recededID = sp.recedeAdjacentOptionLocked(mainThread, beforeIdx, e, now)
 		}
 		if re != nil && re.Entry != "" {
-			sp.clearLaterForUserReplyLocked(e, mainThread)
 			sp.resolvePendingChainForUserReplyLocked(e, mainThread)
 		}
 		if re != nil { // which message they mean: Collie need not guess
@@ -744,9 +748,6 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 		resolvedIDs := map[string]bool{}
 		for _, p := range beforePending {
-			if p.Kind == "later" {
-				continue
-			}
 			if !stillPending[p.ID] && p.ID != recededID {
 				resolvedIDs[p.ID] = true
 			}
@@ -890,6 +891,7 @@ func (s *Server) superApplyRecommended(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// superLater is kept as a one-release compatibility alias for POST /api/super/pin.
 func (s *Server) superLater(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID string `json:"id"`
@@ -903,14 +905,13 @@ func (s *Server) superLater(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "id is required"})
 		return
 	}
-	if err := s.sup.Later(id, body.On); err != nil {
+	if err := s.sup.Pin(id, body.On); err != nil {
 		writeJSON(w, 404, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "on": body.On})
+	writeJSON(w, 200, map[string]any{"ok": true, "pinned": body.On, "on": body.On})
 }
 
-// superPin is kept for one release as a compatibility alias for POST /api/super/later.
 func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID     string `json:"id"`
@@ -931,7 +932,7 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 	} else if body.On != nil {
 		on = *body.On
 	}
-	if err := s.sup.Later(id, on); err != nil {
+	if err := s.sup.Pin(id, on); err != nil {
 		writeJSON(w, 404, map[string]any{"error": err.Error()})
 		return
 	}

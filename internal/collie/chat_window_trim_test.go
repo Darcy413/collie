@@ -67,19 +67,19 @@ func TestSuperWindow60Unread180Earlier80AndTopicsCompat(t *testing.T) {
 		CreatedAt:   now.Add(-2 * time.Hour),
 	}
 
-	// 3) "Later" Collie message + today's notebook artifact older than 60 entries
+	// 3) Pinned Collie message + today's notebook artifact older than 60 entries
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 1, 0, now.Location())
 	artAt := now.Add(-2 * time.Hour)
 	if artAt.Before(todayStart) {
 		artAt = todayStart
 	}
-	laterEnt := addEntry(&Entry{
+	pinnedEnt := addEntry(&Entry{
 		Role:  "collie",
 		Text:  "已产出性能报告 ~/demo/perf-report.md",
 		Files: []string{"~/demo/perf-report.md"},
 		At:    artAt,
 	})
-	st.Later = []string{laterEnt.ID}
+	st.Pinned = []string{pinnedEnt.ID}
 
 	// 4) Unread 3-msg topic wholly before the 60-entry tail
 	unreadRoot := addEntry(&Entry{Role: "user", Text: "检查缓存命中率", Topic: "缓存命中率巡检"})
@@ -129,12 +129,13 @@ func TestSuperWindow60Unread180Earlier80AndTopicsCompat(t *testing.T) {
 		t.Fatalf("default window bounds = [%s..%s], want [%s..%s]", v.Entries[0].ID, v.Entries[59].ID, st.Entries[totalEntries-60].ID, lastID)
 	}
 
-	// 2) Pending (opt > check > later) remains intact despite being outside the 60-entry window, and PendingItem carries Topic & Kind.
-	if len(v.Pending) != 2 || v.Pending[0].ID != pendCard.ID || v.Pending[0].Topic != "灰度开关拍板" || v.Pending[0].Kind != "opt" {
-		t.Fatalf("v.Pending[0] = %+v, want id=%s topic=灰度开关拍板 kind=opt", v.Pending, pendCard.ID)
+	// 2) Pending (opt > check) remains intact despite being outside the 60-entry window,
+	//    and Pinned stays cleanly separated in v.Pinned (never mixed into v.Pending).
+	if len(v.Pending) != 1 || v.Pending[0].ID != pendCard.ID || v.Pending[0].Topic != "灰度开关拍板" || v.Pending[0].Kind != "opt" {
+		t.Fatalf("v.Pending = %+v, want [id=%s topic=灰度开关拍板 kind=opt]", v.Pending, pendCard.ID)
 	}
-	if v.Pending[1].ID != laterEnt.ID || v.Pending[1].Kind != "later" {
-		t.Fatalf("v.Pending[1] = %+v, want id=%s kind=later", v.Pending[1], laterEnt.ID)
+	if len(v.Pinned) != 1 || v.Pinned[0].ID != pinnedEnt.ID {
+		t.Fatalf("v.Pinned = %+v, want [id=%s]", v.Pinned, pinnedEnt.ID)
 	}
 
 	// 3) Topics summary preserves off-window pending, active worker, unread, and split topics,

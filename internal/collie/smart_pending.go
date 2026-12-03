@@ -121,8 +121,6 @@ func pendingKindRank(p PendingItem) int {
 		return 0
 	case "check":
 		return 2
-	case "later":
-		return 3
 	}
 	if len(p.Options) > 0 {
 		if p.Reversible {
@@ -163,19 +161,28 @@ func (sp *Super) effectiveEntryTopicDisplayWithCacheLocked(e *Entry, byID map[st
 	return ""
 }
 
-// pendingForThreadLocked computes unanswered --opt, --check, and (for chat:main)
-// human-marked "later" Collie messages in thread (empty defaults to chat:main).
+// pendingForThreadLocked computes active unanswered --opt and --check Collie
+// messages in thread (empty defaults to chat:main) within pendingMaxAge (24h).
 //
-// Tracked --opt/--check IDs (st.PendingIDs) and st.Later both fall back to
-// SQLite when an entry has rolled off the 600-entry in-memory window, and all
-// three kinds expire naturally after pendingMaxAge (7 days) by entry timestamp.
-// Output is sorted by priority: opt > check > later, newest first within each kind.
+// Tracked --opt/--check IDs (st.PendingIDs) fall back to SQLite when an entry
+// has rolled off the 600-entry in-memory window within 24h. Pinned messages are
+// completely separate and never included here.
+// Output is sorted by priority: opt > check, newest first within each kind.
 func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingItem {
+	return sp.pendingForThreadWithMaxAgeLocked(thread, now, pendingMaxAge)
+}
+
+func (sp *Super) pendingForThreadWithMaxAgeLocked(thread string, now time.Time, optMaxAge time.Duration) []PendingItem {
 	th := normalizeThreadID(thread)
 	es := sp.st.Entries
 	parentOf := make(map[string]string, len(es))
 	byID := make(map[string]*Entry, len(es))
 	idxByID := make(map[string]int, len(es))
+	type userReplyRef struct {
+		idx int
+		ent *Entry
+	}
+	var userReplies []userReplyRef
 	for i, x := range es {
 		if x == nil || x.ID == "" {
 			continue
@@ -184,25 +191,23 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 		idxByID[x.ID] = i
 		if x.Re != nil && x.Re.Entry != "" {
 			parentOf[x.ID] = x.Re.Entry
+			if x.Role == "user" && normalizeThreadID(x.Thread) == th {
+				userReplies = append(userReplies, userReplyRef{idx: i, ent: x})
+			}
 		}
 	}
 
-	resolvedByReply := func(e *Entry, startIdx int) bool {
-		eTopic := normalizeTopicKey(sp.effectiveEntryTopicDisplayWithCacheLocked(e, byID))
-		eNum := idNum(e.ID)
-		begin := startIdx + 1
-		if startIdx < 0 {
-			begin = 0
+	resolvedByReply := func(e *Entry, startIdx int, eTopic string) bool {
+		if len(userReplies) == 0 {
+			return false
 		}
-		for j := begin; j < len(es); j++ {
-			next := es[j]
-			if next == nil || normalizeThreadID(next.Thread) != th {
+		eNum := idNum(e.ID)
+		for _, ur := range userReplies {
+			if startIdx >= 0 && ur.idx <= startIdx {
 				continue
 			}
+			next := ur.ent
 			if startIdx < 0 && eNum > 0 && idNum(next.ID) > 0 && idNum(next.ID) <= eNum {
-				continue
-			}
-			if next.Role != "user" || next.Re == nil || next.Re.Entry == "" {
 				continue
 			}
 			reID := next.Re.Entry
@@ -236,11 +241,11 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 		if len(opts) == 0 && !e.Check {
 			return
 		}
-		maxAge := pendingMaxAge
+		maxAge := optMaxAge
 		if len(opts) == 0 && e.Check {
 			maxAge = pendingCheckMaxAge
 		}
-		if !now.IsZero() && !e.At.IsZero() && now.Sub(e.At) > maxAge {
+		if !now.IsZero() && !e.At.IsZero() && maxAge > 0 && now.Sub(e.At) > maxAge {
 			return
 		}
 		if idx < 0 && e.Re != nil && e.Re.Entry != "" {
@@ -248,7 +253,8 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 				parentOf[e.ID] = e.Re.Entry
 			}
 		}
-		if resolvedByReply(e, idx) {
+		topicDisplay := sp.effectiveEntryTopicDisplayWithCacheLocked(e, byID)
+		if resolvedByReply(e, idx, normalizeTopicKey(topicDisplay)) {
 			return
 		}
 		kind := "check"
@@ -260,7 +266,7 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 			ID:         e.ID,
 			At:         e.At,
 			Summary:    pendingEntrySummary(e, opts),
-			Topic:      sp.effectiveEntryTopicDisplayWithCacheLocked(e, byID),
+			Topic:      topicDisplay,
 			Options:    opts,
 			Check:      e.Check,
 			Reversible: e.Reversible && len(opts) > 0 && len(e.SwitchOptions) == 0,
@@ -272,38 +278,17 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 		if id == "" || seen[id] {
 			continue
 		}
-		e := sp.entryByIDCachedLocked(id)
+		e := byID[id]
 		idx := -1
-		if i, ok := idxByID[id]; ok {
-			idx = i
+		if e != nil {
+			idx = idxByID[id]
+		} else {
+			e = sp.entryByIDCachedLocked(id)
 		}
 		considerAction(e, idx)
 	}
 	for i, e := range es {
 		considerAction(e, i)
-	}
-
-	if th == mainThread {
-		for _, id := range sp.st.Later {
-			if id == "" || seen[id] {
-				continue
-			}
-			e := sp.entryByIDCachedLocked(id)
-			if !laterableEntry(e) {
-				continue
-			}
-			if !now.IsZero() && !e.At.IsZero() && now.Sub(e.At) > pendingMaxAge {
-				continue
-			}
-			seen[e.ID] = true
-			out = append(out, PendingItem{
-				ID:      e.ID,
-				At:      e.At,
-				Summary: pendingEntrySummary(e, nil),
-				Topic:   sp.effectiveEntryTopicDisplayWithCacheLocked(e, byID),
-				Kind:    "later",
-			})
-		}
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {
@@ -321,74 +306,6 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 		return out[i].ID > out[j].ID
 	})
 	return out
-}
-
-// clearLaterForUserReplyLocked removes chat:main "later" bookmarks resolved by
-// a quoted human reply (direct quote, same-topic reply chain, or reply inside
-// the same explicit named topic). Caller holds sp.mu.
-func (sp *Super) clearLaterForUserReplyLocked(userEntry *Entry, thread string) []string {
-	if sp == nil || sp.st == nil || len(sp.st.Later) == 0 || userEntry == nil || userEntry.Role != "user" {
-		return nil
-	}
-	if normalizeThreadID(thread) != mainThread || userEntry.Re == nil || userEntry.Re.Entry == "" {
-		return nil
-	}
-	es := sp.st.Entries
-	byID := make(map[string]*Entry, len(es))
-	parentOf := make(map[string]string, len(es))
-	for _, x := range es {
-		if x == nil || x.ID == "" {
-			continue
-		}
-		byID[x.ID] = x
-		if x.Re != nil && x.Re.Entry != "" {
-			parentOf[x.ID] = x.Re.Entry
-		}
-	}
-	reID := userEntry.Re.Entry
-	userTopic := normalizeTopicKey(sp.effectiveEntryTopicDisplayWithCacheLocked(userEntry, byID))
-	if userTopic == "" {
-		if reTarget := sp.entryByIDCachedLocked(reID); reTarget != nil {
-			userTopic = normalizeTopicKey(sp.effectiveEntryTopicDisplayWithCacheLocked(reTarget, byID))
-		}
-	}
-	var cleared []string
-	kept := make([]string, 0, len(sp.st.Later))
-	for _, id := range sp.st.Later {
-		match := reID == id
-		if !match {
-			laterEnt := sp.entryByIDCachedLocked(id)
-			laterTopic := ""
-			if laterEnt != nil {
-				laterTopic = normalizeTopicKey(sp.effectiveEntryTopicDisplayWithCacheLocked(laterEnt, byID))
-				if laterEnt.Re != nil && laterEnt.Re.Entry != "" {
-					if _, ok := parentOf[id]; !ok {
-						parentOf[id] = laterEnt.Re.Entry
-					}
-				}
-			}
-			if inReplyChain(reID, id, parentOf) || inReplyChain(id, reID, parentOf) {
-				if !topicsConflict(laterTopic, userTopic) {
-					match = true
-				}
-			} else if laterTopic != "" && userTopic != "" && laterTopic == userTopic {
-				match = true
-			}
-		}
-		if match {
-			cleared = append(cleared, id)
-			continue
-		}
-		kept = append(kept, id)
-	}
-	if len(cleared) > 0 {
-		sp.st.Later = kept
-		for _, id := range cleared {
-			sp.pruneEntryCacheIfUnusedLocked(id)
-		}
-		sp.changed()
-	}
-	return cleared
 }
 
 // resolvePendingChainForUserReplyLocked durably closes tracked --opt/--check
@@ -491,7 +408,6 @@ func (sp *Super) resolveQuotedPendingLocked(target *Entry, thread, text string, 
 	}
 	sp.st.Dismissed[target.ID] = true
 	sp.untrackPendingLocked(target.ID)
-	sp.removeLaterLocked(target.ID)
 	sp.persistEntryMutationLocked(target)
 	sp.dropNotifyBufLocked(map[string]bool{target.ID: true})
 	sp.changed()
@@ -757,9 +673,8 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 		}
 		e := sp.entryByIDCachedLocked(id)
 		isAction := e == nil || (e.Role == "collie" && (len(cleanOptions(e.Options)) > 0 || e.Check))
-		removedLater := sp.removeLaterLocked(id)
 		untracked := sp.untrackPendingLocked(id)
-		changed := removedLater || untracked
+		changed := untracked
 		if isAction && !sp.st.Dismissed[id] {
 			sp.st.Dismissed[id] = true
 			changed = true
@@ -894,7 +809,6 @@ func (sp *Super) ApplyRecommended(thread string, ids []string) ([]AppliedRecomme
 		pickedLabel := targetOpts[i]
 		e.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
 		sp.untrackPendingLocked(e.ID)
-		sp.removeLaterLocked(e.ID)
 		sp.persistEntryMutationLocked(e)
 		dropSet[e.ID] = true
 		swept := sp.supersedeExactPeersOnPickLocked(e, now)

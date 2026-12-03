@@ -350,9 +350,6 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, p := range pending {
-			if p.Kind == "later" {
-				continue
-			}
 			if (matchedWorker != "" && strings.Contains(p.Summary, matchedWorker)) ||
 				(title != "" && len([]rune(title)) >= 3 && strings.Contains(p.Summary, title)) {
 				tone = "attn"

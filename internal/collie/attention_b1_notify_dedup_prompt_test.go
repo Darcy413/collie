@@ -24,6 +24,8 @@ func TestAttentionB1RouterPromptContract(t *testing.T) {
 	}
 	doc := string(b)
 	for _, want := range []string{
+		"Ending with a question/confirmation",
+		"(one tap, no typing)",
 		"research until you have a clear pick",
 		"include key facts/evidence",
 		"put your recommended pick first",
@@ -78,14 +80,16 @@ const appSrc = bundle.readWebAppJS(root);
 const cssSrc = bundle.readWebAppCSS(root);
 const i18nSrc = fs.readFileSync(path.join(root, "web", "i18n.js"), "utf8");
 
-// ─── 1. Standalone pure module checks (01b-notify-triage.js & 04b-report-dedup.js) ───
+// ─── 1. Standalone pure module checks (01b-notify-triage.js; 04b-report-dedup.js removed) ───
 {
   const notifyModSrc = fs.readFileSync(path.join(root, "web", "js", "01b-notify-triage.js"), "utf8");
-  const dedupModSrc = fs.readFileSync(path.join(root, "web", "js", "04b-report-dedup.js"), "utf8");
+  assert.equal(fs.existsSync(path.join(root, "web", "js", "04b-report-dedup.js")), false, "04b-report-dedup.js must be removed");
+  assert.ok(!appSrc.includes("computeFoldedWorkerReports"), "app.js must not embed folded worker report-fold clutter");
+  assert.ok(!cssSrc.includes(".report-fold {"), "app.css must not include removed .report-fold CSS");
   const modCtx = vm.createContext({});
   vm.runInContext(
-    notifyModSrc + "\n" + dedupModSrc + "\n" +
-    "globalThis.__M = { classifyBrowserNotifyEntry, createEntryNotifyTracker, classifyAgentTransition, isWorkerReportEvent, stripWorkerReportPrefix, computeFoldedWorkerReports, foldedReportsSig, renderFoldedReportsHtml, patchReportFoldInPlace };",
+    notifyModSrc + "\n" +
+    "globalThis.__M = { classifyBrowserNotifyEntry, createEntryNotifyTracker, classifyAgentTransition };",
     modCtx
   );
   const M = modCtx.__M;
@@ -176,149 +180,19 @@ const i18nSrc = fs.readFileSync(path.join(root, "web", "i18n.js"), "utf8");
     { managed: true }
   );
   assert.equal(blk2.browserNotify?.tag, "collie-blocked-p2", "new blocked episode notifies cleanly");
-
-  // 1d) Pure report dedup pairing rules (A5)
-  const baseMs = Date.parse("2026-12-03T10:00:00Z");
-  const iso = (sec) => new Date(baseMs + sec * 1000).toISOString();
-  const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
-
-  // Case A: unreplied report stays unfolded
-  const unrep = M.computeFoldedWorkerReports([
-    { id: "r1", role: "event", tone: "done", ref: "wk-solo", text: "wk-solo 回报：刚完成测试", at: iso(0) },
-  ], { localDayKey: dayOf });
-  assert.equal(unrep.foldedReportIds.size, 0, "unreplied report must stay visible");
-
-  // Case B: two concurrent reports, Collie replies only to wk-a -> only wk-a folds, wk-b stays visible
-  const partial = M.computeFoldedWorkerReports([
-    { id: "rA", role: "event", tone: "done", ref: "wk-a", text: "wk-a 回报：A 已完成", at: iso(0) },
-    { id: "rB", role: "event", tone: "done", ref: "wk-b", text: "wk-b 回报：B 已完成", at: iso(5) },
-    { id: "cA", role: "collie", text: "wk-a 已完成 A，结论如下。", at: iso(15) },
-  ], { localDayKey: dayOf });
-  assert.ok(partial.foldedReportIds.has("rA"), "replied wk-a folds under cA");
-  assert.ok(!partial.foldedReportIds.has("rB"), "unaddressed wk-b stays visible");
-  assert.equal(partial.hostByReportId.get("rA"), "cA");
-
-  // Case C: two concurrent reports followed by two separate Collie conclusions
-  const split = M.computeFoldedWorkerReports([
-    { id: "rA", role: "event", tone: "done", ref: "wk-a", text: "wk-a 回报：A 已完成", at: iso(0) },
-    { id: "rB", role: "event", tone: "done", ref: "wk-b", text: "wk-b 回报：B 已完成", at: iso(5) },
-    { id: "cA", role: "collie", text: "wk-a 已完成 A。", at: iso(15) },
-    { id: "cB", role: "collie", text: "wk-b 已完成 B。", at: iso(25) },
-  ], { localDayKey: dayOf });
-  assert.equal(split.hostByReportId.get("rA"), "cA");
-  assert.equal(split.hostByReportId.get("rB"), "cB");
-
-  // Case D: two concurrent reports followed by one unquoted combined Collie summary -> both fold into cBoth
-  const combined = M.computeFoldedWorkerReports([
-    { id: "rA", role: "event", tone: "done", ref: "wk-a", text: "wk-a 回报：A 已完成", at: iso(0) },
-    { id: "rB", role: "event", tone: "done", ref: "wk-b", text: "wk-b 回报：B 已完成", at: iso(5) },
-    { id: "cBoth", role: "collie", text: "两项任务都已完成并通过校验。", at: iso(20) },
-  ], { localDayKey: dayOf });
-  assert.equal(combined.reportsByHostKey.get("cBoth")?.length, 2, "both reports fold into combined summary");
-
-  // Case E: out-of-window (>10m), error event, spawn event, and pinned report never fold
-  const guarded = M.computeFoldedWorkerReports([
-    { id: "rOld", role: "event", tone: "done", ref: "wk-old", text: "wk-old 回报：很久以前", at: iso(0) },
-    { id: "cLate", role: "collie", text: "wk-old 后续结论", at: iso(700) },
-    { id: "rErr", role: "event", tone: "error", ref: "wk-err", text: "wk-err 回报：失败详情", at: iso(710) },
-    { id: "rSp", role: "event", tone: "spawn", ref: "wk-sp", text: "派出 wk-sp", at: iso(712) },
-    { id: "rPin", role: "event", tone: "done", ref: "wk-pin", text: "wk-pin 回报：钉住的汇报", at: iso(715) },
-    { id: "cAfter", role: "collie", text: "处理了 wk-err、wk-sp、wk-pin。", at: iso(725), re: { entry: "rPin" } },
-  ], { localDayKey: dayOf, pinIds: new Set(["rPin"]) });
-  assert.equal(guarded.foldedReportIds.size, 0, "stale/error/spawn/pinned entries must never fold");
-
-  // Case F: Collie replying to a user message without mentioning worker does NOT swallow report
-  const userReply = M.computeFoldedWorkerReports([
-    { id: "u1", role: "user", text: "帮我看看配置", at: iso(0) },
-    { id: "rBg", role: "event", tone: "done", ref: "wk-bg", text: "wk-bg 回报：巡检完成", at: iso(5) },
-    { id: "cUser", role: "collie", text: "配置看起来没问题。", at: iso(10), re: { entry: "u1", who: "你", text: "帮我看看配置" } },
-  ], { localDayKey: dayOf });
-  assert.equal(userReply.foldedReportIds.size, 0, "reply to user without worker mention must not swallow worker report");
-
-  // Case G: Intervening user message or unrelated Collie reply breaks adjacency (keeps timeline & quote bar intact)
-  const interleaved = M.computeFoldedWorkerReports([
-    { id: "rInt1", role: "event", tone: "done", ref: "wk-i1", text: "wk-i1 回报：阶段一完成", at: iso(0) },
-    { id: "uInt", role: "user", text: "另问一句磁盘够吗？", at: iso(5) },
-    { id: "cInt1", role: "collie", text: "阶段一已完成。", at: iso(10), re: { entry: "rInt1", worker: "wk-i1" } },
-    { id: "rInt2", role: "event", tone: "done", ref: "wk-i2", text: "wk-i2 回报：阶段二完成", at: iso(20) },
-    { id: "cDisk", role: "collie", text: "磁盘还剩 420G。", at: iso(25), re: { entry: "uInt" } },
-    { id: "cInt2", role: "collie", text: "阶段二已完成。", at: iso(30), re: { entry: "rInt2", worker: "wk-i2" } },
-  ], { localDayKey: dayOf });
-  assert.equal(interleaved.foldedReportIds.size, 0, "intervening user or unrelated Collie message keeps report unfolded");
-
-  assert.equal(M.stripWorkerReportPrefix("wk-1 回报：单测全绿", "wk-1"), "单测全绿");
-  assert.equal(M.stripWorkerReportPrefix("wk-1 reported: all green", "wk-1"), "all green");
-
-  // 1e) patchReportFoldInPlace updates summary/list in place while preserving <details open>
-  {
-    const mkFold = (sumHtml, listHtml, cnt) => {
-      const sum = { innerHTML: sumHtml };
-      const list = { innerHTML: listHtml };
-      const det = {
-        open: false,
-        dataset: { count: String(cnt) },
-        parentNode: null,
-        querySelector(sel) {
-          if (sel === ":scope > summary") return sum;
-          if (sel === ":scope > .rf-list") return list;
-          return null;
-        },
-        _sum: sum,
-        _list: list,
-      };
-      return det;
-    };
-    const oldFold = mkFold("old-sum", "old-list", 1);
-    oldFold.open = true;
-    let replaced = false, removed = false;
-    const msgEl = {
-      querySelector(sel) { return sel === ":scope > .report-fold" ? oldFold : null; },
-      replaceChild() { replaced = true; },
-      removeChild(ch) { if (ch === oldFold) { removed = true; oldFold.parentNode = null; } },
-      insertBefore() {},
-      appendChild() {},
-    };
-    oldFold.parentNode = msgEl;
-    const updRes = M.patchReportFoldInPlace(
-      msgEl,
-      { renderReportFold: () => "next-fold" },
-      null,
-      () => mkFold("new-sum", "new-list", 1)
-    );
-    assert.equal(updRes.layoutChanged, false, "in-place fold content refresh reports 0 layout jump");
-    assert.equal(replaced, false, "existing <details> node reused without replacing");
-    assert.equal(oldFold.open, true, "expanded <details> stays open across refresh");
-    assert.equal(oldFold._sum.innerHTML, "new-sum");
-    assert.equal(oldFold._list.innerHTML, "new-list");
-    const rmRes = M.patchReportFoldInPlace(msgEl, { renderReportFold: () => "" }, null, () => null);
-    assert.equal(rmRes.layoutChanged, true);
-    assert.equal(removed, true);
-  }
 }
 
-// ─── 2. Integrated DOM + renderSuper + patchSuperThread + i18n + CSS contracts ───
+// ─── 2. Integrated DOM + renderSuper + i18n + background notification contracts ───
 {
   const i18nCtx = vm.createContext({ window: {}, navigator: { language: "zh-CN" } });
   vm.runInContext(i18nSrc, i18nCtx);
   const I = i18nCtx.window.CollieI18n;
-  for (const key of ["notify.enabled", "notify.disabled", "notify.default", "notify.testBody", "notify.agentError", "collie.rawReport", "collie.rawReports"]) {
+  for (const key of ["notify.enabled", "notify.disabled", "notify.default", "notify.testBody", "notify.agentError"]) {
     assert.ok(I.D.zh[key], "zh i18n missing " + key);
     assert.ok(I.D.en[key], "en i18n missing " + key);
   }
   assert.ok(!I.D.zh["notify.enabled"].includes("agent 完成"), "zh notify.enabled must reflect quiet tiered rules");
   assert.ok(!I.D.en["notify.enabled"].includes("finishes"), "en notify.enabled must reflect quiet tiered rules");
-
-  // CSS contracts: frameless report-fold, Safari/WebKit marker & mask, GPU-only motion, zero backdrop-filter
-  const rfCssStart = cssSrc.indexOf(".report-fold {");
-  assert.ok(rfCssStart > 0, ".report-fold CSS block present");
-  const rfCssEnd = cssSrc.indexOf(".tools {", rfCssStart);
-  const rfCss = cssSrc.slice(rfCssStart, rfCssEnd);
-  assert.ok(rfCss.includes("::-webkit-details-marker"), "hides Safari default details marker");
-  assert.ok(rfCss.includes("-webkit-mask:") && rfCss.includes("mask:"), "Safari + standard mask chevron");
-  assert.ok(rfCss.includes("prefers-reduced-motion: no-preference"), "reduced-motion safe");
-  assert.ok(rfCss.includes("translate3d("), "GPU-composited open motion");
-  assert.ok(!/backdrop-filter|max-height|transition:[^;]*\bheight\b/i.test(rfCss), "zero layout-thrashing height/backdrop-filter transitions");
-  assert.ok(cssSrc.includes(".reply-receipt, .report-fold,"), "report-fold uses clean fade-in on message enter");
 
   // Lightweight DOM harness to exercise real renderSuper + resolveVisibleEntryId + triggerJumpFlash + notifyTransitions
   const storage = new Map();
@@ -510,21 +384,12 @@ const i18nSrc = fs.readFileSync(path.join(root, "web", "i18n.js"), "utf8");
   T.renderSuper({ force: true });
   const html = getEl("#super-thread").innerHTML;
 
-  // e1 is folded inside e2; no standalone .event.is-report for e1, no redundant .re quote bar on e2
-  assert.ok(!html.includes('class="event is-report has-chev" data-id="e1"'), "replied report e1 must not render as standalone event row");
-  assert.ok(html.includes('<details class="report-fold" data-count="1">'), "e2 embeds folded original report");
-  assert.ok(!html.includes("<details class=\"report-fold\" data-count=\"1\" open"), "report-fold is closed by default");
-  assert.ok(html.includes("原汇报") && html.includes("鉴权排查"), "summary shows concise label and worker name");
-  assert.ok(html.includes("定位到 token 过期刷新逻辑缺失，已补单测全绿"), "full raw report text preserved inside fold");
-  assert.ok(html.includes('href="#/p/w1%3Ap1"') && html.includes('data-report-id="e1"'), "folded row links to worker pane and carries report id");
-  assert.ok(!html.includes('class="re"'), "redundant quote bar pointing to folded report is suppressed");
-
-  // e3 has no Collie reply yet -> stays normally visible!
+  // 2a) Worker report & Collie reply render cleanly without noisy "> 原汇报" fold under Collie reply
+  assert.ok(!html.includes('class="report-fold"'), "Collie reply must NOT render noisy > 原汇报 report-fold");
+  assert.ok(html.includes('data-id="e2"') && html.includes("鉴权问题已定位并修完"), "Collie reply e2 renders normally");
   assert.ok(html.includes('data-id="e3"') && html.includes("指标核对完毕，等待汇报"), "unreplied report e3 remains normally visible");
-
-  // resolveVisibleEntryId resolves folded report e1 -> host e2, leaves visible e3 -> e3
-  assert.equal(T.resolveVisibleEntryId("e1"), "e2", "folded report ID resolves to host Collie reply");
-  assert.equal(T.resolveVisibleEntryId("e3"), "e3", "visible unreplied report resolves to itself");
+  assert.equal(T.resolveVisibleEntryId("e1"), "e1", "e1 resolves directly without report folding");
+  assert.equal(T.resolveVisibleEntryId("e3"), "e3", "e3 resolves directly");
 
   // 2b) Integrated A4 background notification check
   T.syncCollieNotifyWatermark([

@@ -1029,8 +1029,8 @@
   document.addEventListener("visibilitychange", seen);
   addEventListener("focus", seen);
 
-  // Optimistic "later" toggles before the hub's next stream frame lands: id -> { on, item }.
-  const laterLocal = new Map();
+  // Optimistic pin toggles before the hub's next stream frame lands: id -> { pinned, item }.
+  const pinnedLocal = new Map();
   // Lightweight monochrome SVG claps (Medium-style rapid applause, zero-token, debounced sync).
   const MAX_CLAPS = 50;
   const CLAP_DEBOUNCE_MS = 350;
@@ -2346,7 +2346,25 @@
   }
   function normSup(s, opts = null) {
     s.hasPending = Array.isArray(s.pending);
-    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    // Smoothly migrate any legacy cached kind="later" pending items into pinned without flashing stale badges.
+    if (s.pending.some((p) => p?.kind === "later")) {
+      const pinIds = new Set(s.pinned.map((p) => p?.id).filter(Boolean));
+      const cleanPending = [];
+      for (let i = 0; i < s.pending.length; i++) {
+        const p = s.pending[i];
+        if (!p || !p.id) continue;
+        if (p.kind === "later") {
+          if (!pinIds.has(p.id)) {
+            pinIds.add(p.id);
+            s.pinned.push({ id: p.id, at: p.at || "", summary: p.summary || "", role: "collie", topic: p.topic || "" });
+          }
+          continue;
+        }
+        cleanPending.push(p);
+      }
+      s.pending = cleanPending;
+    }
     syncReadCursorFromServer(s.last_read_entry_id, s.entries);
     if (!opts?.skipSpill && sup.entries?.length && s.entries.length) {
       const firstPrevId = sup.entries[0]?.id || "";
@@ -2366,9 +2384,9 @@
         }
       }
     }
-    for (const [id, loc] of laterLocal) {
-      const inSrv = s.pending.some((p) => p?.id === id && pendingKindOf(p) === "later");
-      if (inSrv === loc.on) laterLocal.delete(id);
+    for (const [id, loc] of pinnedLocal) {
+      const inSrv = s.pinned.some((p) => p?.id === id);
+      if (inSrv === loc.pinned) pinnedLocal.delete(id);
     }
     reconcileClapLocal(s.entries);
     reconcileDownvoteLocal(s.entries);

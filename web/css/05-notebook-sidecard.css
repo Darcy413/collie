@@ -457,6 +457,11 @@
     will-change: transform;
   }
 }
+@supports (-webkit-touch-callout: none) {
+  /* Prevent iPadOS/iOS WebKit stale composited scroll clip & flex height drift after composer/keyboard shrink. */
+  #v-collie .viewer.chatbg { contain: style; will-change: auto; }
+  #v-collie .composer { contain: style; }
+}
 @media (min-width: 1360px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));

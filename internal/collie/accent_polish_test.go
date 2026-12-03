@@ -56,20 +56,22 @@ assert.ok(
   ".unread-sep text and hairline gradient must stay restrained neutral gray"
 );
 
-// Neutral pending tray surface, border, label, dismiss; only .pending-dot (non-later) lights up with --attn
+// Neutral pending tray surface, border, label, dismiss; only .pending-dot lights up with --attn
 for (const sel of [".pending-bar", ".pending-label", ".pending-done", ".pending-more"]) {
   assert.ok(!cssBlock(sel).includes("--attn"), sel + " must stay neutral without --attn fill/border/text");
 }
 assert.ok(cssBlock(".pending-dot").includes("var(--attn)"), ".pending-dot must use var(--attn)");
-assert.ok(cssBlock(".pending-dot.is-later").includes("var(--fg-3)") && !cssBlock(".pending-dot.is-later").includes("--attn"), ".pending-dot.is-later must stay muted neutral gray");
+assert.ok(!cssSrc.includes(".pending-dot.is-later"), "pending bar must not style retired .pending-dot.is-later");
 assert.ok(!cssSrc.includes(".pending-dot.neutral"), "pending bar must no longer style a gray .pending-dot.neutral");
 assert.ok(cssBlock(".pending-bar").includes("border-radius: 10px"), ".pending-bar must use 10px micro-rounded floating bar");
 assert.ok(!cssBlock(".pending-done").includes("border-left"), ".pending-done must not render a hard vertical divider line");
 assert.ok(
-  cssBlock(".later-ind svg").includes("stroke-width: 1.6") &&
-  cssBlock(".msg-acts button.later-btn svg").includes("stroke-width: 1.6"),
-  "all site-wide later bookmark SVG icons must share unified 1.6 linear stroke-width"
+  cssBlock(".pin-ind svg").includes("stroke-width: 1.6") &&
+  cssBlock(".msg-acts button.pin-btn svg").includes("stroke-width: 1.6"),
+  "all site-wide pin SVG icons must share unified 1.6 linear stroke-width"
 );
+assert.ok(cssSrc.includes(".msg-acts .act-sep"), "message action bar must include subtle group divider .act-sep");
+assert.ok(cssSrc.includes("@supports (-webkit-touch-callout: none)"), "iPadOS/iOS WebKit scroll-clip guard must exist");
 assert.ok(
   cssSrc.includes(".pending-bar:hover .pending-done") &&
   cssSrc.includes(".pending-bar:focus-within .pending-done") &&
@@ -329,10 +331,7 @@ checkCtx({ alive: true, status: "idle", context: 75, rotate_at: 80 }, true, "上
 checkCtx({ alive: true, status: "idle", context: 88, rotate_at: 0 }, true, "上下文 88%");
 checkCtx({ alive: true, status: "working", context: 40, handover: true, rotate_at: 70 }, true, "正在交接记忆…");
 
-// 2b) Unified pending floating bar (opt > check > later):
-// - mixed opt + later: lit --attn dot (.pending-dot.is-opt), direct jump to opt item, compact count toggle when total >= 2
-// - single later item: muted gray dot (.pending-dot.is-later) + subtle 稍后看 label, direct jump, unified ✓ dismiss
-// - multi later items: newest later on main bar + count pill expanding unified list without legacy separator/unpin
+// 2b) Clean pending floating bar (opt > check only; pinned stays independent):
 const nowMs = Date.now();
 const isoAt = (s) => new Date(nowMs - s * 1000).toISOString();
 const pendingWrap = getEl("#pending-wrap");
@@ -342,11 +341,15 @@ T.setSup({
   router: { alive: true, status: "idle", context: 42 },
   entries: [
     { id: "e1", role: "collie", text: "要立刻发布吗？", at: isoAt(30), options: ["发布", "稍后"] },
-    { id: "e2", role: "collie", text: "稍后细看的设计约定", at: isoAt(10) },
+    { id: "e2", role: "collie", text: "确认线上证书已更新", at: isoAt(10), check: true },
+    { id: "ePin", role: "collie", text: "架构文档留档", at: isoAt(5) },
   ],
   pending: [
     { id: "e1", at: isoAt(30), summary: "要立刻发布吗？", options: ["发布", "稍后"], kind: "opt" },
-    { id: "e2", at: isoAt(10), summary: "稍后细看的设计约定", kind: "later" },
+    { id: "e2", at: isoAt(10), summary: "确认线上证书已更新", check: true, kind: "check" },
+  ],
+  pinned: [
+    { id: "ePin", at: isoAt(5), summary: "架构文档留档", role: "collie" },
   ],
   workers: [],
 });
@@ -356,43 +359,42 @@ assert.equal(pendingWrap.classList.contains("pin-only"), false);
 assert.ok(pendingBar.innerHTML.includes('class="pending-dot is-opt"'), "pending tray must show active .pending-dot.is-opt");
 assert.ok(!pendingBar.innerHTML.includes("pending-dot neutral"), "pending tray must not use neutral dot");
 assert.ok(pendingBar.innerHTML.includes('data-goto-pending="e1"'), "mixed tray main bar must jump directly to highest-priority pending item");
-assert.ok(pendingBar.innerHTML.includes('class="pending-more"') && pendingBar.innerHTML.includes('>2<'), "mixed tray must show compact count trigger");
+assert.ok(pendingBar.innerHTML.includes('class="pending-more"') && pendingBar.innerHTML.includes('>2<'), "mixed tray must show compact count trigger (2, excluding pinned)");
 
-// Single later item: muted gray dot + subtle 稍后看 label, direct jump + unified ✓ done button
+// Single check item only: direct jump + unified ✓ done button
 T.setSup({
   router: { alive: true, status: "idle", context: 42 },
-  entries: [{ id: "e2", role: "collie", text: "稍后细看的设计约定", at: isoAt(10) }],
-  pending: [{ id: "e2", at: isoAt(10), summary: "稍后细看的设计约定", kind: "later" }],
+  entries: [{ id: "e2", role: "collie", text: "确认线上证书已更新", at: isoAt(10), check: true }],
+  pending: [{ id: "e2", at: isoAt(10), summary: "确认线上证书已更新", check: true, kind: "check" }],
+  pinned: [{ id: "ePin", at: isoAt(5), summary: "架构文档留档", role: "collie" }],
   workers: [],
 });
 T.renderPendingBar();
 assert.equal(pendingWrap.hidden, false);
-assert.equal(pendingWrap.classList.contains("pin-only"), false);
-assert.ok(pendingBar.innerHTML.includes('class="pending-dot is-later"'), "later bar must render muted .pending-dot.is-later");
-assert.ok(pendingBar.innerHTML.includes('class="pending-kind is-later">稍后看<'), "later bar must render subtle 稍后看 label");
-assert.ok(pendingBar.innerHTML.includes('data-goto-pending="e2"'), "single later bar must jump directly to message");
-assert.ok(pendingBar.innerHTML.includes('class="pending-done" data-dismiss="e2"'), "single later bar must use unified .pending-done");
+assert.ok(pendingBar.innerHTML.includes('class="pending-dot is-check"'), "single check bar must render .pending-dot.is-check");
+assert.ok(pendingBar.innerHTML.includes('data-goto-pending="e2"'), "single check bar must jump directly to message");
+assert.ok(pendingBar.innerHTML.includes('class="pending-done" data-dismiss="e2"'), "single check bar must use unified .pending-done");
 
-// Multi later items (>1): newest later on main bar + count pill expanding unified list
+// Multi check/opt items (>1): newest on main bar + count pill expanding list
 T.setSup({
   router: { alive: true, status: "idle", context: 42 },
   entries: [
-    { id: "e2", role: "collie", text: "第一条稍后看约定", at: isoAt(60) },
-    { id: "e3", role: "collie", text: "第二条稍后看约定", at: isoAt(30) },
-    { id: "e4", role: "collie", text: "第三条最新稍后看约定", at: isoAt(5) },
+    { id: "e2", role: "collie", text: "第一条待确认", at: isoAt(60), check: true },
+    { id: "e3", role: "collie", text: "第二条待确认", at: isoAt(30), check: true },
+    { id: "e4", role: "collie", text: "第三条最新待确认", at: isoAt(5), check: true },
   ],
   pending: [
-    { id: "e2", at: isoAt(60), summary: "第一条稍后看约定", kind: "later" },
-    { id: "e3", at: isoAt(30), summary: "第二条稍后看约定", kind: "later" },
-    { id: "e4", at: isoAt(5), summary: "第三条最新稍后看约定", kind: "later" },
+    { id: "e2", at: isoAt(60), summary: "第一条待确认", check: true, kind: "check" },
+    { id: "e3", at: isoAt(30), summary: "第二条待确认", check: true, kind: "check" },
+    { id: "e4", at: isoAt(5), summary: "第三条最新待确认", check: true, kind: "check" },
   ],
+  pinned: [],
   workers: [],
 });
 T.renderPendingBar();
 assert.equal(pendingWrap.hidden, false);
-assert.equal(pendingWrap.classList.contains("pin-only"), false);
-assert.ok(pendingBar.innerHTML.includes('data-goto-pending="e4"'), "multi later bar must default to newest later item for direct jump");
-assert.ok(pendingBar.innerHTML.includes('class="pending-more"') && pendingBar.innerHTML.includes('data-toggle-pending') && pendingBar.innerHTML.includes('>3<') && !pendingBar.innerHTML.includes('data-dismiss-all'), "multi later bar must show compact 3-item toggle pill and keep dismiss-all inside overflow menu");
+assert.ok(pendingBar.innerHTML.includes('data-goto-pending="e4"'), "multi check bar must default to newest item for direct jump");
+assert.ok(pendingBar.innerHTML.includes('class="pending-more"') && pendingBar.innerHTML.includes('data-toggle-pending') && pendingBar.innerHTML.includes('>3<') && !pendingBar.innerHTML.includes('data-dismiss-all'), "multi bar must show compact 3-item toggle pill and keep dismiss-all inside overflow menu");
 assert.equal(pendingList.hidden, true);
 // Toggle open via click on [data-toggle-pending]
 const toggleBtn = makeEl("toggle-btn");
@@ -408,7 +410,7 @@ assert.ok(
   pendingList.innerHTML.includes('data-goto-pending="e2"') &&
   pendingList.innerHTML.includes('data-dismiss="e4"') &&
   !pendingList.innerHTML.includes("data-unpin"),
-  "expanded unified list must render overflow menu with dismiss-all and all later rows with jump and unified done controls"
+  "expanded pending list must render overflow menu with dismiss-all and all pending rows with jump and unified done controls"
 );
 // Clicking a row jumps and closes the list
 const pickOlder = makeEl("pick-e2");

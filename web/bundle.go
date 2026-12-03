@@ -28,7 +28,6 @@ var AppJSFiles = []string{
 	"js/02-sidebar-routing.js",
 	"js/03-collie-header.js",
 	"js/04-collie-chat.js",
-	"js/04b-report-dedup.js",
 	"js/05-collie-search.js",
 	"js/06-collie-onboarding-asks.js",
 	"js/06a-pending-queue.js",

@@ -1284,7 +1284,6 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 	if isSilentPick {
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: text, At: now}
 		sp.untrackPendingLocked(pickTarget.ID)
-		sp.removeLaterLocked(pickTarget.ID)
 		sp.persistEntryMutationLocked(pickTarget)
 		entryID = pickTarget.ID
 		sp.changed()
@@ -1304,7 +1303,6 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 			recededID = sp.recedeAdjacentOptionLocked(thread, beforeIdx, e, now)
 		}
 		if re != nil && re.Entry != "" {
-			sp.clearLaterForUserReplyLocked(e, thread)
 			sp.resolvePendingChainForUserReplyLocked(e, thread)
 		}
 		if re != nil {
@@ -1370,9 +1368,6 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		}
 		resolvedIDs := map[string]bool{}
 		for _, p := range beforePending {
-			if p.Kind == "later" {
-				continue
-			}
 			if !stillPending[p.ID] && p.ID != recededID {
 				resolvedIDs[p.ID] = true
 			}

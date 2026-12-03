@@ -695,7 +695,6 @@ func (sp *Super) ApplyQuotaSwitchRecovery(ctx context.Context, entryID string, o
 
 	entry.Pick = &DecisionPick{State: "picked", Text: opt.Label, At: now}
 	sp.untrackPendingLocked(entry.ID)
-	sp.removeLaterLocked(entry.ID)
 	sp.persistEntryMutationLocked(entry)
 	otherResolved := sp.resolveOpenSwitchCardsLocked(opt.Label, now)
 	allResolved := append([]string{entry.ID}, otherResolved...)

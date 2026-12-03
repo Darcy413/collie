@@ -248,6 +248,10 @@
             <span>小本本</span>
             <span class="th-head-dot" id="open-notes-dot" aria-hidden="true" hidden></span>
           </button>
+          <button type="button" class="icon-btn head-pin-btn" id="super-pins-btn" popovertarget="super-pins-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="super-pins-pop" data-i18n-aria="collie.pinned" data-i18n-title="collie.pinned" aria-label="已钉住" title="已钉住" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>
+            <span class="head-pin-cnt" id="super-pins-cnt"></span>
+          </button>
           <button type="button" class="icon-btn" id="super-search-btn" data-i18n-aria="collie.search" data-i18n-title="collie.search" aria-label="搜索对话" aria-expanded="false" aria-controls="super-search" title="搜索对话">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
           </button>
@@ -1156,6 +1160,8 @@
 
 <div id="collie-head-pop" class="collie-pop chp-pop" popover="auto" role="dialog"
      data-i18n-aria="collie.head.popAria" aria-label="Collie 模型与上下文"></div>
+<div id="super-pins-pop" class="pins-pop" popover="auto" role="dialog"
+     data-i18n-aria="collie.pinned" aria-label="已钉住"></div>
 
 <!-- ───────────── semantic "+" quick menu ───────────── -->
 <div class="menu plus-menu" id="plus-menu" role="group" data-i18n-aria="plus.menuAria" aria-label="新建或派活菜单" hidden>

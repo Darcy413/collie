@@ -1371,7 +1371,7 @@
     if (dismissedLocal.has(id) || pickedReplyOpts.has(id)) return false;
     const entry = allEntries?.[idx];
     if (entry?.pick) return false;
-    if (sup.hasPending) return (pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id))).has(id);
+    if (sup.hasPending) return (pendIds || new Set(activePending().map((p) => p.id))).has(id);
     if (getEntryGraph(allEntries).replyByTarget.has(id)) return false;
     return true;
   }
@@ -1387,7 +1387,7 @@
     const idx = list.findIndex((x) => x?.id === entry.id);
     if (idx >= 0) return entryPendingNow(list, idx, entry.id, pendIds);
     if (dismissedLocal.has(entry.id) || pickedReplyOpts.has(entry.id)) return false;
-    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id && pendingKindOf(p) !== "later");
+    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id);
     return false;
   }
   function resolveDecisionInfo(e, idx, allEntries) {
@@ -2404,13 +2404,9 @@
     const id = e.id || "";
     if (id && dismissedLocal.has(id)) return "";
     const pendItem = id ? (pendById ? pendById.get(id) : activePending().find((p) => p?.id === id)) : null;
-    if (pendItem && pendingKindOf(pendItem, e) === "later") {
-      if (optimisticallyResolved(pendItem, allEntries)) return "";
-      return "later";
-    }
     if (e.pick || e.picked || e.resolved || e.dismissed) return "";
     if (id && optimisticallyResolved(e, allEntries)) return "";
-    const pset = pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
+    const pset = pendIds || new Set(activePending().map((p) => p.id));
     const hasOpts = entryConfirmOptions(e).length > 0
       || (Array.isArray(pendItem?.options) && pendItem.options.some((o) => typeof o === "string" && o.trim()));
     if (sup.hasPending) {
@@ -2436,13 +2432,12 @@
     if (!th) return "";
     const list = Array.isArray(th.list) && th.list.length ? th.list : (th.latest ? [th.latest] : []);
     if (!list.length) return "";
-    const pset = pendIds || new Set(activePending().filter((p) => pendingKindOf(p) !== "later").map((p) => p.id));
+    const pset = pendIds || new Set(activePending().map((p) => p.id));
     let kind = "";
     for (let i = list.length - 1; i >= 0; i--) {
       const k = entryPendingKind(list[i], allEntries, pset, idxByEntry, byId, pendById);
       if (k === "opt") return "opt";
       if (k === "check") kind = "check";
-      else if (k === "later" && !kind) kind = "later";
     }
     return kind;
   }
@@ -3134,7 +3129,7 @@
   // Quick-reply options picked while scrolled above the bottom: entryId -> { text, sending }.
   const pickedReplyOpts = new Map();
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
-  const ICON_LATER = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="later-body" d="M6 4.5h12a1 1 0 0 1 1 1V20l-7-4-7 4V5.5a1 1 0 0 1 1-1z"/></svg>`;
+  const ICON_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>`;
   let flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
   const SUPER_JUMP_DIST = 120;
   const SUPER_JUMP_DIST_MOBILE = 180;
@@ -3724,16 +3719,9 @@
     if (sameAlready) void hit.offsetWidth;
     hit.classList.add("flash");
     if (sourceId && sourceId !== targetId && typeof hit.querySelector === "function") {
-      const rfRow = hit.querySelector(`.rf-row[data-report-id="${CSS.escape(sourceId)}"]`);
-      if (rfRow) {
-        const rfDet = rfRow.closest?.("details.report-fold");
-        if (rfDet) rfDet.open = true;
-        rfRow.classList.add("flash");
-      } else {
-        const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
-          || hit.querySelector(".reply-receipt");
-        if (sub) sub.classList.add("flash");
-      }
+      const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
+        || hit.querySelector(".reply-receipt");
+      if (sub) sub.classList.add("flash");
     }
     if (opts?.focus) {
       if (hit.tagName !== "A" && !hit.hasAttribute("tabindex")) hit.setAttribute("tabindex", "-1");
@@ -3964,31 +3952,6 @@
       if (ent.in_place && ent.re?.entry) {
         cur = ent.re.entry;
         continue;
-      }
-      if (ent.role === "event" && isWorkerReportEvent(ent, { isHidden: isHiddenSuperEntry, routerName: ROUTER })) {
-        const laterIds = new Set(activePending().filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
-        const wByName = getWorkerLookup().byName;
-        const foldMap = computeFoldedWorkerReports(allEntries, {
-          isHidden: isHiddenSuperEntry,
-          routerName: ROUTER,
-          localDayKey,
-          laterIds,
-          entryKeyOf: entryKey,
-          workerLabelOf: (wName) => {
-            const kw = wByName.get(wName);
-            if (kw?.label) return kw.label;
-            const h = getHistIndex().byName.get(wName)?.[0]?.h;
-            if (h?.label) return h.label;
-            const p = paneOf(wName);
-            const a = p ? find(p) : null;
-            return a ? agentLabelOf(a) : "";
-          },
-        });
-        const hostId = foldMap.hostByReportId.get(cur);
-        if (hostId && hostId !== cur) {
-          cur = hostId;
-          continue;
-        }
       }
       return cur;
     }

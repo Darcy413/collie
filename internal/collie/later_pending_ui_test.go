@@ -6,18 +6,15 @@ import (
 	"testing"
 )
 
-// TestLaterPendingWebUIContractsAndBehaviorJS verifies the unified "Later"
-// (稍后看) bookmark UX across both web/ and docs/demo/:
-//  1. Bookmark button replaces old pin only on Collie messages (incl. file cards),
-//     is hidden on Collie messages already in opt/check pending, and is removed
-//     from human user messages.
-//  2. Unified #pending-bar drops pinsOnly / pin-only / separator / data-unpin,
-//     sorts opt > check > later, renders muted gray dot + subtle label for later,
-//     and shares one-click done + Dismiss all across all three kinds.
-//  3. Topic list lights only a pale gray dot (.th-pop-dot.is-later, no cue pill,
-//     no urgent header dot) for later-only topics; thread drawer renders direct ✓
-//     (.td-later-done[data-dismiss]) and optimistic quote/drawer reply clears later.
-//  4. Bilingual zh/en i18n and web/cache.js kind="later" round-trip stay intact.
+// TestLaterPendingWebUIContractsAndBehaviorJS verifies restored independent "Pin" (钉住)
+// UX and lossless legacy "later" migration across both web/ and docs/demo/:
+//  1. Pin button works on BOTH human and Collie messages (including file cards and opt/check),
+//     posting POST /api/super/pin {id, pinned}.
+//  2. Pinned items live strictly in independent #super-pins-btn / #super-pins-pop popover
+//     and NEVER mix into #pending-bar or #nav-pending red-dot badge counts.
+//  3. web/cache.js & normSup losslessly migrate legacy cached kind="later" entries out of
+//     pending[] into pinned[] without dropping data.
+//  4. Bilingual zh/en Pin copy (钉住/取消钉住, Pin/Unpin) stays in sync.
 func TestLaterPendingWebUIContractsAndBehaviorJS(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("node"); err != nil {
@@ -40,21 +37,22 @@ const demoMockSrc = fs.readFileSync("docs/demo/demo.js", "utf8");
 // 1) Static parity contracts (web/ <-> docs/demo/)
 assert.equal(webI18nSrc, demoI18nSrc, "docs/demo/i18n.js must match web/i18n.js");
 for (const [name, css] of [["web/app.css", webCssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  assert.ok(css.includes(".pending-dot.is-later"), name + " must style .pending-dot.is-later");
-  assert.ok(css.includes(".pending-kind.is-later"), name + " must style .pending-kind.is-later");
-  assert.ok(css.includes(".th-pop-dot.is-later"), name + " must style .th-pop-dot.is-later");
-  assert.ok(css.includes(".td-later-bar"), name + " must style .td-later-bar");
+  assert.ok(!css.includes(".pending-dot.is-later"), name + " must drop .pending-dot.is-later");
+  assert.ok(!css.includes(".pending-kind.is-later"), name + " must drop .pending-kind.is-later");
+  assert.ok(!css.includes(".th-pop-dot.is-later"), name + " must drop .th-pop-dot.is-later");
+  assert.ok(!css.includes(".td-later-bar"), name + " must drop .td-later-bar");
   assert.ok(!css.includes(".pending-list-sep"), name + " must drop .pending-list-sep");
+  assert.ok(css.includes(".pins-pop {") && css.includes(".head-pin-btn"), name + " must style independent pins popover");
+  assert.ok(css.includes(".pin-ind") && css.includes(".msg-acts button.pin-btn"), name + " must style restored Pin button & indicator");
 }
 for (const [name, js] of [["web/app.js", webAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
-  assert.ok(js.includes('"/api/super/later"'), name + " must call /api/super/later");
+  assert.ok(js.includes('"/api/super/pin"'), name + " must call /api/super/pin");
   assert.ok(!js.includes("pinsOnly"), name + " must drop pinsOnly");
   assert.ok(!js.includes("pin-only"), name + " must drop pin-only");
-  assert.ok(!js.includes("data-unpin"), name + " must drop data-unpin");
 }
-assert.ok(demoMockSrc.includes('"/api/super/later"'), "docs/demo/demo.js must support /api/super/later");
+assert.ok(demoMockSrc.includes('"/api/super/pin"'), "docs/demo/demo.js must support /api/super/pin");
 
-// 2) web/cache.js preserves PendingItem.kind="later"
+// 2) web/cache.js losslessly migrates legacy pending[kind="later"] into pinned[]
 {
   const cacheCtx = { window: null, TextEncoder, TextDecoder, Date, Math, Array, Object, String, Number, Boolean, JSON, Uint32Array, Uint8Array, RegExp, Map, Set };
   cacheCtx.window = cacheCtx;
@@ -75,13 +73,15 @@ assert.ok(demoMockSrc.includes('"/api/super/later"'), "docs/demo/demo.js must su
       router: { status: "idle", alive: true },
       entries: [{ id: "e1", role: "collie", text: "架构评审纪要", at: nowIso }],
       pending: [{ id: "e1", at: nowIso, summary: "架构评审纪要", topic: "架构评审", kind: "later" }],
+      pinned: [{ id: "e0", at: nowIso, summary: "已钉住的备忘", role: "user" }],
       workers: [],
     },
     state: null,
-  }, { origin: "http://127.0.0.1:7788", token: "tok-later", storage: st });
-  const snap = C.read({ origin: "http://127.0.0.1:7788", token: "tok-later", storage: st });
-  assert.equal(snap.sup.pending.length, 1);
-  assert.equal(snap.sup.pending[0].kind, "later", "cache.js must preserve kind='later'");
+  }, { origin: "http://127.0.0.1:7788", token: "tok-pin", storage: st });
+  const snap = C.read({ origin: "http://127.0.0.1:7788", token: "tok-pin", storage: st });
+  assert.equal(snap.sup.pending.length, 0, "cache.js must strip legacy kind='later' from pending[]");
+  assert.deepEqual(snap.sup.pinned.map((p) => p.id), ["e0", "e1"], "cache.js must losslessly merge legacy later into pinned[]");
+  assert.equal(snap.sup.pinned[1].topic, "架构评审", "migrated pinned item preserves topic");
 }
 
 // 3) Full VM behavioral verification across web/app.js and docs/demo/app.js
@@ -224,7 +224,7 @@ async function runSuite(label, appSrc) {
     fetch: async (url, init) => {
       fetchCalls.push({ url: String(url || ""), method: init?.method || "GET", body: init?.body || "" });
       const u = String(url || "");
-      if (u.includes("/api/super/later") || u.includes("/api/super/dismiss") || u.includes("/api/super/say")) {
+      if (u.includes("/api/super/pin") || u.includes("/api/super/dismiss") || u.includes("/api/super/say")) {
         return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ ok: true, entry: "e99" }), text: async () => '{"ok":true,"entry":"e99"}' };
       }
       return { ok: false, status: 401, headers: { get: () => "application/json" }, json: async () => ({}), text: async () => "{}" };
@@ -241,25 +241,26 @@ async function runSuite(label, appSrc) {
   vm.runInContext(webI18nSrc, ctx, { filename: "i18n.js" });
 
   const hook = [
-    "window.__laterTest = {",
+    "window.__pinTest = {",
     "  setView: (v) => { view = v; },",
-    "  setSup: (s) => { sup = normSup(s); dismissedLocal.clear(); laterLocal.clear(); pickedReplyOpts.clear(); pendingSays.length = 0; },",
+    "  setSup: (s) => { sup = normSup(s); dismissedLocal.clear(); pinnedLocal.clear(); pickedReplyOpts.clear(); pendingSays.length = 0; },",
     "  setPendingOpen: (v) => { pendingOpen = !!v; renderPendingBar(); },",
     "  renderSuper: (o) => renderSuper(o),",
     "  renderPendingBar: (o) => renderPendingBar(o),",
+    "  renderPinsUI: () => renderPinsUI(),",
+    "  syncNavPendingBadge: () => syncNavPendingBadge(),",
     "  activePending: () => activePending(),",
-    "  toggleLater: (id, v) => toggleLater(id, v),",
+    "  activePinned: () => activePinned(),",
+    "  togglePin: (id, v) => togglePin(id, v),",
     "  dismissPending: (id) => dismissPending(id),",
     "  dismissAllPending: () => dismissAllPending(),",
-    "  openThreadDrawer: (r, a, f) => openThreadDrawer(r, a, f),",
-    "  renderThreadDrawer: (o) => renderThreadDrawer(o),",
     "  sendSuper: (t, r, a, m, o) => sendSuper(t, r, a, m, o),",
     "};",
   ].join("\n");
   const idx = appSrc.lastIndexOf("})();");
   assert.ok(idx > 0);
   vm.runInContext(appSrc.slice(0, idx) + hook + appSrc.slice(idx), ctx, { filename: label });
-  const T = ctx.window.__laterTest;
+  const T = ctx.window.__pinTest;
 
   const now = Date.now();
   const ts = (m) => new Date(now - m * 60000).toISOString();
@@ -281,79 +282,64 @@ async function runSuite(label, appSrc) {
       { id: "cOpt", at: ts(10), summary: "是否立即切流？", topic: "切流拍板", options: ["切流", "暂缓"], kind: "opt" },
       { id: "cChk", at: ts(8), summary: "线下确认工单审批。", topic: "工单核对", check: true, kind: "check" },
     ],
+    pinned: [],
   });
   T.renderSuper({ force: true });
 
   const threadHtml = threadEl.innerHTML;
-  // A) Action row visibility rules:
-  assert.ok(!threadHtml.includes('data-later="u1"'), label + ": human user message must NOT have later button");
-  assert.ok(!threadHtml.includes('data-pin='), label + ": legacy data-pin button must be gone");
-  assert.ok(threadHtml.includes('class="later-btn" data-later="cPlain"'), label + ": plain Collie message must have bookmark later button");
-  assert.ok(threadHtml.includes('class="later-btn" data-later="cFile"'), label + ": file-card Collie message must have bookmark later button");
-  assert.ok(!threadHtml.includes('data-later="cOpt"'), label + ": Collie --opt already in pending must NOT duplicate later button");
-  assert.ok(!threadHtml.includes('data-later="cChk"'), label + ": Collie --check already in pending must NOT duplicate later button");
+  // A) Pin button restored on BOTH user and Collie messages (zero retired data-later)
+  assert.ok(threadHtml.includes('data-pin="u1"'), label + ": human user message has Pin button");
+  assert.ok(threadHtml.includes('data-pin="cPlain"'), label + ": plain Collie message has Pin button");
+  assert.ok(threadHtml.includes('data-pin="cFile"'), label + ": file-card Collie message has Pin button");
+  assert.ok(threadHtml.includes('data-pin="cOpt"'), label + ": Collie --opt message can also be pinned");
+  assert.ok(!threadHtml.includes('data-later='), label + ": legacy data-later attribute must be gone");
+  assert.equal(getEl("#super-pins-btn").hidden, true, label + ": header pins button stays hidden when 0 pins");
 
-  // B) Clicking bookmark posts /api/super/later {id, on: true} and joins unified pending queue
+  // B) Clicking Pin posts /api/super/pin {id, pinned: true}, updates #super-pins-btn & #super-pins-pop,
+  //    and NEVER leaks into #pending-bar or #nav-pending!
   fetchCalls.length = 0;
-  await T.toggleLater("cFile", true);
-  const laterCall = fetchCalls.find((c) => c.url === "/api/super/later");
-  assert.ok(laterCall && laterCall.method === "POST" && laterCall.body === JSON.stringify({ id: "cFile", on: true }), label + ": toggleLater must POST /api/super/later {id,on}");
-  assert.deepEqual(T.activePending().map((p) => p.id), ["cOpt", "cChk", "cFile"], label + ": unified queue sorts opt > check > later");
+  await T.togglePin("cFile", true);
+  const pinCall = fetchCalls.find((c) => c.url === "/api/super/pin");
+  assert.ok(pinCall && pinCall.method === "POST" && pinCall.body === JSON.stringify({ id: "cFile", pinned: true }), label + ": togglePin must POST /api/super/pin {id,pinned}");
+  assert.deepEqual(T.activePending().map((p) => p.id), ["cOpt", "cChk"], label + ": pinned item MUST NOT enter pending queue");
+  assert.deepEqual(T.activePinned().map((p) => p.id), ["cFile"], label + ": pinned item appears in activePinned()");
+  assert.equal(getEl("#super-pins-btn").hidden, false, label + ": header pins button reveals when pinned > 0");
+  assert.equal(getEl("#super-pins-cnt").textContent, "1", label + ": header pins button shows count 1");
+  getEl("#super-pins-pop").classList.add("is-fallback-open");
+  T.renderPinsUI();
+  assert.ok(getEl("#super-pins-pop").innerHTML.includes('data-goto-pin="cFile"') && getEl("#super-pins-pop").innerHTML.includes('data-unpin="cFile"'), label + ": pins popover lists pinned item with jump & unpin");
+  T.syncNavPendingBadge();
+  assert.equal(getEl("#nav-pending").textContent, "2", label + ": #nav-pending badge stays 2 (never inflated by pins)");
 
-  // Expanded pending list shows all 3 in priority order without separator or data-unpin
-  T.setPendingOpen(true);
-  const listHtml = getEl("#pending-list").innerHTML;
-  assert.ok(!listHtml.includes("pending-list-sep") && !listHtml.includes("data-unpin"), label + ": no legacy separator or data-unpin");
-  assert.ok(listHtml.indexOf('data-goto-pending="cOpt"') < listHtml.indexOf('data-goto-pending="cChk"') && listHtml.indexOf('data-goto-pending="cChk"') < listHtml.indexOf('data-goto-pending="cFile"'), label + ": expanded list preserves opt > check > later order");
-  assert.ok(listHtml.includes('class="pending-dot is-later"') && listHtml.includes('class="pending-kind is-later">稍后看<'), label + ": later row uses muted gray dot and subtle 稍后看 label");
-
-  // C) Single later item only -> bar uses weak gray dot, subtle 稍后看/Later tag, and unified ✓ done button
+  // C) Pinned-only state -> #pending-wrap stays completely hidden, zero red-dot noise!
   T.setSup({
     router: { status: "idle", alive: true },
     entries,
     workers: [],
-    pending: [{ id: "cFile", at: ts(12), summary: "附上完整分析文件。", topic: "性能复盘", kind: "later" }],
+    pending: [{ id: "cPlain", at: ts(15), summary: "legacy cached later", kind: "later" }],
+    pinned: [{ id: "cFile", at: ts(12), summary: "附上完整分析文件。", topic: "性能复盘", role: "collie" }],
   });
   T.renderSuper({ force: true });
-  const zhSingleBar = getEl("#pending-bar").innerHTML;
-  assert.ok(zhSingleBar.includes('class="pending-dot is-later"') && zhSingleBar.includes('class="pending-kind is-later">稍后看<'), label + ": zh single later bar");
-  assert.ok(zhSingleBar.includes('class="pending-done" data-dismiss="cFile"'), label + ": single later bar uses unified .pending-done");
-  assert.ok(!getEl("#pending-wrap").classList.contains("pin-only"), label + ": pin-only class never applied");
-
-  // Topic list shows pale gray dot ONLY (no cue pill, no urgent header dot) for later-only topic
-  const topicsHtml = getEl("#collie-threads-list").innerHTML;
-  assert.ok(topicsHtml.includes('data-th-pick="u1"') && topicsHtml.includes('data-th-later="1"') && topicsHtml.includes('class="th-pop-dot is-later"'), label + ": topic with later item lights pale gray dot");
-  assert.ok(!topicsHtml.includes("th-pop-cue"), label + ": later-only topic must NOT show urgent cue pill");
-  assert.equal(getEl("#notes-btn").classList.contains("has-pending"), false, label + ": later-only topic must NOT trigger urgent has-pending state on notes button");
+  T.syncNavPendingBadge();
+  assert.equal(T.activePending().length, 0, label + ": normSup migrates legacy kind='later' out of pending");
+  assert.deepEqual(T.activePinned().map((p) => p.id), ["cFile", "cPlain"], label + ": normSup preserves legacy kind='later' inside pinned[]");
+  assert.equal(getEl("#pending-wrap").hidden, true, label + ": #pending-wrap hides completely when only pinned items exist");
+  assert.equal(getEl("#nav-pending").hidden, true, label + ": #nav-pending badge hides when only pinned items exist");
+  assert.equal(getEl("#super-pins-cnt").textContent, "2", label + ": header pins button shows migrated count 2");
 
   // English copy check
   ctx.window.CollieI18n.setLang("en");
   T.renderSuper({ force: true });
-  assert.ok(getEl("#pending-bar").innerHTML.includes('class="pending-kind is-later">Later<'), label + ": en later tag must read Later");
-  assert.ok(threadEl.innerHTML.includes('title="Remove from Later"'), label + ": en active bookmark title");
+  T.renderPinsUI();
+  assert.ok(threadEl.innerHTML.includes('title="Unpin"'), label + ": en active pin title reads Unpin");
+  assert.ok(getEl("#super-pins-pop").innerHTML.includes("Pinned"), label + ": en pins popover reads Pinned");
   ctx.window.CollieI18n.setLang("zh");
 
-  // D) Thread drawer shows direct ✓ (.td-later-done[data-dismiss]) and clears on dismiss
-  T.openThreadDrawer("u1", "cFile", "cFile");
-  T.renderThreadDrawer({ force: true });
-  const tdHtml = tdListEl.innerHTML;
-  assert.ok(tdHtml.includes('class="td-later-bar" data-later-entry="cFile"') && tdHtml.includes('class="td-later-done" data-dismiss="cFile"'), label + ": thread drawer renders direct ✓ on later item: " + tdHtml);
-  fetchCalls.length = 0;
-  await T.dismissPending("cFile");
-  assert.ok(fetchCalls.some((c) => c.url === "/api/super/dismiss" && c.body === JSON.stringify({ id: "cFile" })), label + ": drawer ✓ calls /api/super/dismiss");
-  assert.equal(T.activePending().length, 0, label + ": later cleared after direct ✓");
-
-  // E) Unquoted main-chat message does NOT clear later, while quoted/drawer reply DOES clear later
-  T.setSup({
-    router: { status: "idle", alive: true },
-    entries,
-    workers: [],
-    pending: [{ id: "cFile", at: ts(12), summary: "附上完整分析文件。", topic: "性能复盘", kind: "later" }],
-  });
-  await T.sendSuper("顺便问个别的", null, false);
-  assert.deepEqual(T.activePending().map((p) => p.id), ["cFile"], label + ": unquoted chat must NOT clear later");
-  await T.sendSuper("这份报告第 2 节我看了，继续优化吧", { entry: "cFile", who: "Collie", text: "附上完整分析文件。" }, false);
-  assert.equal(T.activePending().length, 0, label + ": quoted follow-up/reply must optimistically clear corresponding later");
+  // D) Quoted follow-up reply does NOT auto-clear pinned bookmarks (bookmarks stay until manually unpinned)
+  await T.sendSuper("这份报告第 2 节我看了", { entry: "cFile", who: "Collie", text: "附上完整分析文件。" }, false);
+  assert.ok(T.activePinned().some((p) => p.id === "cFile"), label + ": pinned bookmark persists across replies until user unpins");
+  await T.togglePin("cFile", false);
+  assert.ok(!T.activePinned().some((p) => p.id === "cFile"), label + ": unpin removes cFile cleanly");
 }
 
 (async () => {

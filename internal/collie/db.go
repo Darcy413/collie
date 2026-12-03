@@ -558,57 +558,110 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 		return loadEntryByID(db, id)
 	}
 
-	if v, hasLater := kv["later"]; hasLater {
+	// Restore kv.pinned and losslessly merge any kv.later IDs from interim builds
+	// once, then clear kv.later so unpinned items never resurrect on restart.
+	seenPinned := map[string]bool{}
+	appendPinIDs := func(raw string) {
 		var ids []string
-		if json.Unmarshal([]byte(v), &ids) == nil {
-			seenLater := map[string]bool{}
-			for _, id := range ids {
-				id = strings.TrimSpace(id)
-				if id != "" && !seenLater[id] {
-					seenLater[id] = true
-					st.Later = append(st.Later, id)
+		if json.Unmarshal([]byte(raw), &ids) != nil {
+			return
+		}
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if id == "" || seenPinned[id] {
+				continue
+			}
+			if e := lookupEntry(id); !pinnableEntry(e) {
+				continue
+			}
+			seenPinned[id] = true
+			st.Pinned = append(st.Pinned, id)
+		}
+	}
+	if pv, hasPinned := kv["pinned"]; hasPinned {
+		appendPinIDs(pv)
+	}
+	if lv, hasLater := kv["later"]; hasLater {
+		appendPinIDs(lv)
+		if n := len(st.Pinned); n > maxPinned {
+			st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
+		}
+		merged := st.Pinned
+		if merged == nil {
+			merged = []string{}
+		}
+		if b, err := json.Marshal(merged); err == nil {
+			_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES('pinned',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
+		}
+		_, _ = db.Exec(`DELETE FROM kv WHERE k = 'later'`)
+	} else if n := len(st.Pinned); n > maxPinned {
+		st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
+	}
+
+	// Load or bootstrap kv.pending_ids, strictly pruning entries older than
+	// pendingMaxAge (24h) or already answered by a subsequent user reply in SQLite.
+	nowLoad := time.Now()
+	cutoff := nowLoad.Add(-pendingMaxAge).Unix()
+	recentByID := make(map[string]*Entry, len(st.Entries))
+	recentParentOf := make(map[string]string, len(st.Entries))
+	var recentOrder []*Entry
+	addRecent := func(e *Entry) {
+		if e == nil || e.ID == "" {
+			return
+		}
+		if _, dup := recentByID[e.ID]; dup {
+			return
+		}
+		recentByID[e.ID] = e
+		if e.Re != nil && e.Re.Entry != "" {
+			recentParentOf[e.ID] = e.Re.Entry
+		}
+		recentOrder = append(recentOrder, e)
+	}
+	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE at >= ? ORDER BY n`, addRecent, cutoff)
+	for _, e := range st.Entries {
+		addRecent(e)
+	}
+	userRepliesByThread := map[string][]*Entry{}
+	for _, e := range recentOrder {
+		if e.Role == "user" && e.Re != nil && e.Re.Entry != "" {
+			th := normalizeThreadID(e.Thread)
+			userRepliesByThread[th] = append(userRepliesByThread[th], e)
+		}
+	}
+	isActiveUnansweredPending := func(e *Entry) bool {
+		if e == nil || e.ID == "" || e.Role != "collie" {
+			return false
+		}
+		if st.Dismissed[e.ID] || e.Pick != nil {
+			return false
+		}
+		opts := cleanOptions(e.Options)
+		if len(opts) == 0 && !e.Check {
+			return false
+		}
+		if !e.At.IsZero() && nowLoad.Sub(e.At) > pendingMaxAge {
+			return false
+		}
+		th := normalizeThreadID(e.Thread)
+		eNum := idNum(e.ID)
+		eTopic := effectiveEntryTopicInMap(e, recentByID, st.Workers)
+		for _, u := range userRepliesByThread[th] {
+			if eNum > 0 && idNum(u.ID) > 0 && idNum(u.ID) <= eNum {
+				continue
+			}
+			reID := u.Re.Entry
+			if reID == e.ID {
+				return false
+			}
+			if inReplyChain(reID, e.ID, recentParentOf) || inReplyChain(e.ID, reID, recentParentOf) {
+				uTopic := effectiveEntryTopicInMap(u, recentByID, st.Workers)
+				if !topicsConflict(eTopic, uTopic) {
+					return false
 				}
 			}
-			if n := len(st.Later); n > maxLater {
-				st.Later = append([]string(nil), st.Later[n-maxLater:]...)
-			}
 		}
-	} else if pv, hasPinned := kv["pinned"]; hasPinned {
-		// One-time smooth migration from legacy kv.pinned -> kv.later:
-		// drop already decided/dismissed/handled/non-Collie items; keep the
-		// remaining Collie IDs with their original entry timestamps (natural 7d expiry).
-		var ids []string
-		if json.Unmarshal([]byte(pv), &ids) == nil {
-			seenLater := map[string]bool{}
-			for _, id := range ids {
-				id = strings.TrimSpace(id)
-				if id == "" || seenLater[id] {
-					continue
-				}
-				e := lookupEntry(id)
-				if !laterableEntry(e) {
-					continue
-				}
-				if st.Dismissed[id] || e.Pick != nil {
-					continue
-				}
-				if len(cleanOptions(e.Options)) > 0 || e.Check {
-					continue
-				}
-				seenLater[id] = true
-				st.Later = append(st.Later, id)
-			}
-			if n := len(st.Later); n > maxLater {
-				st.Later = append([]string(nil), st.Later[n-maxLater:]...)
-			}
-		}
-		migrated := st.Later
-		if migrated == nil {
-			migrated = []string{}
-		}
-		if b, err := json.Marshal(migrated); err == nil {
-			_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES('later',?) ON CONFLICT(k) DO NOTHING`, string(b))
-		}
+		return true
 	}
 
 	if v, hasPending := kv["pending_ids"]; hasPending {
@@ -617,40 +670,42 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 			seenPend := map[string]bool{}
 			for _, id := range ids {
 				id = strings.TrimSpace(id)
-				if id != "" && !seenPend[id] {
-					seenPend[id] = true
-					st.PendingIDs = append(st.PendingIDs, id)
+				if id == "" || seenPend[id] {
+					continue
 				}
+				e := recentByID[id]
+				if e == nil {
+					e = lookupEntry(id)
+				}
+				if !isActiveUnansweredPending(e) {
+					continue
+				}
+				seenPend[id] = true
+				st.PendingIDs = append(st.PendingIDs, id)
 			}
 			if n := len(st.PendingIDs); n > maxTrackedPending {
 				st.PendingIDs = append([]string(nil), st.PendingIDs[n-maxTrackedPending:]...)
 			}
+			if len(st.PendingIDs) != len(ids) {
+				pruned := st.PendingIDs
+				if pruned == nil {
+					pruned = []string{}
+				}
+				if b, err := json.Marshal(pruned); err == nil {
+					_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES('pending_ids',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
+				}
+			}
 		}
 	} else {
-		// One-time bootstrap for existing databases: recover unresolved --opt/--check
-		// entries within pendingMaxAge from SQLite so items past the 600-entry window survive.
+		// One-time bootstrap for existing databases: recover active (<24h),
+		// unanswered --opt/--check entries from SQLite past the 600-entry window.
 		seenPend := map[string]bool{}
-		addTracked := func(e *Entry) {
-			if e == nil || e.ID == "" || e.Role != "collie" || seenPend[e.ID] {
-				return
-			}
-			if st.Dismissed[e.ID] || e.Pick != nil {
-				return
-			}
-			opts := cleanOptions(e.Options)
-			if len(opts) == 0 && !e.Check {
-				return
-			}
-			if len(opts) == 0 && e.Check && !e.At.IsZero() && time.Since(e.At) > pendingCheckMaxAge {
-				return
+		for _, e := range recentOrder {
+			if seenPend[e.ID] || !isActiveUnansweredPending(e) {
+				continue
 			}
 			seenPend[e.ID] = true
 			st.PendingIDs = append(st.PendingIDs, e.ID)
-		}
-		cutoff := time.Now().Add(-pendingMaxAge).Unix()
-		loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE at >= ? ORDER BY n`, addTracked, cutoff)
-		for _, e := range st.Entries {
-			addTracked(e)
 		}
 		if n := len(st.PendingIDs); n > maxTrackedPending {
 			st.PendingIDs = append([]string(nil), st.PendingIDs[n-maxTrackedPending:]...)
@@ -809,14 +864,14 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 		return dismissed[i] < dismissed[j]
 	})
 	putKV("dismissed", js(dismissed))
-	later := st.Later
-	if later == nil {
-		later = []string{}
+	pinned := st.Pinned
+	if pinned == nil {
+		pinned = []string{}
 	}
-	if len(later) > maxLater {
-		later = later[len(later)-maxLater:]
+	if len(pinned) > maxPinned {
+		pinned = pinned[len(pinned)-maxPinned:]
 	}
-	putKV("later", js(later))
+	putKV("pinned", js(pinned))
 	pendingIDs := st.PendingIDs
 	if pendingIDs == nil {
 		pendingIDs = []string{}

@@ -1471,13 +1471,12 @@ Progressive L2/L3 loading: keep each ` + "`notes/<topic>.md`" + ` a quick-refere
 - ` + "`{{BIN}} reply [--re ID] [--topic \"title\"] [--opt \"choice\"]... [--file PATH]... [--check] [--no-copy-open] \"text\"`" + ` — message the human (` + "`--thread X`" + ` for another thread).
   - Optional ` + "`--topic \"4–12 char title\"`" + ` on ` + "`reply`" + `/` + "`spawn`" + ` names vague asks or folds unquoted follow-ups (same title merges; omit to follow quotes; reuse the exact ` + "`--topic`" + ` from ` + "`messages.md`" + ` or its 24h ` + "`Active topics`" + ` list only when continuing the same item). Give each specific task, issue, or deliverable one dedicated 4–12 char title: when a worker event carries ` + "`[topic: X]`" + `, pass ` + "`--topic \"X\"`" + ` verbatim; when a quote-reply pivots to a brand-new standalone task, mint a NEW title on subject switch (fresh ` + "`--topic`" + `, never stuff old buckets); routines use one fixed title with no time/date prefix.
   - Plain updates, finished deliverables, reports, or FYIs: pass neither ` + "`--opt`" + ` nor ` + "`--check`" + `.
-  - Pass ` + "`--no-copy-open`" + ` on progress receipts to external chats ("received, dispatching…").
-  - Need a decision (` + "`Ask first`" + ` below) or a worthwhile one-tap next step: research until you have a clear pick, include key facts/evidence, put your recommended pick first in 2–4 short ` + "`--opt`" + ` buttons, and do low-risk in-scope steps yourself. Make every ` + "`--opt`" + ` a distinct, concrete next action (the UI already has a free-text reply box).
+  - Pass ` + "`--no-copy-open`" + ` on external-chat receipts ("received, dispatching…").
+  - Ending with a question/confirmation, decision (` + "`Ask first`" + `), or worthwhile one-tap next step: research until you have a clear pick, include key facts/evidence, put your recommended pick first in 2–3 short ` + "`--opt`" + ` buttons (one tap, no typing), and do low-risk in-scope steps yourself. Make every ` + "`--opt`" + ` a distinct, concrete next action (the UI already has a free-text reply box).
   - ` + "`--check`" + ` (never with ` + "`--opt`" + `) only for a pure offline finish needing no
     follow-up from you (replying to someone else, closing an external matter alone). If it
-    still needs you to verify or push the next step (e.g. login, approval), do not use
-    ` + "`--check`" + `: attach a short ` + "`--opt`" + ` button labeled "Done — check/continue"
-    (「已办好，继续」); one tap clears the todo and wakes you to take over.
+    still needs you to verify or push the next step (login, approval), use a short ` + "`--opt`" + `
+    button labeled "Done — check/continue" (「已办好，继续」); one tap clears the todo and wakes you to take over.
 - ` + "`{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--thread T] [--name N] [--label L] [--topic \"title\"] [--origin ID] \"task brief\"`" + ` — start a worker. Defaults: {{WDEFAULTS}}.
   - Always pass a concise ` + "`--label`" + ` in the human's language (keep ` + "`--name`" + ` ASCII; ` + "`send`/`stop`/`show`" + ` take ` + "`--name`" + `). Use ` + "`--machine`" + ` for another computer (` + "`~`" + ` home).
   - Write a self-contained brief (goal, context, constraints, "done"; output file only for long reports) citing ` + "`notes/`" + `; leave implementation to the worker, never copy router tags (` + "`[群只读反馈…]`" + `/` + "`[狗友来信…]`" + `) into ` + "`spawn`/`send`" + `.
@@ -1487,15 +1486,15 @@ Progressive L2/L3 loading: keep each ` + "`notes/<topic>.md`" + ` a quick-refere
 - ` + "`{{BIN}} subscribe WORKER THREAD`" + ` — route future events of a thread to that worker (` + "`chat:main`" + ` stays with you).
 - ` + "`{{BIN}} stop WORKER`" + ` — close terminal (history kept; reopen via ` + "`{{BIN}} spawn --resume WORKER [--label L] \"next\"`" + ` in same machine/cwd).
 - ` + "`{{BIN}} list`" + ` — machines, workers, threads, timers.
-- ` + "`{{BIN}} show ID`" + ` — expand any trigger (` + "`t12`" + `), thread, or worker (including spilled events).
+- ` + "`{{BIN}} show ID`" + ` — expand trigger (` + "`t12`" + `), thread, or worker (incl. spilled events).
 - ` + "`{{BIN}} timer add [--to WORKER] [--thread T] \"every 2h|daily 09:00|weekdays 09:00|weekly mon,thu 09:00|in 30m|at 2026-11-18 09:00\" \"text\"`" + ` (` + "`timer ls|rm ID`" + `).
 - ` + "`{{BIN}} feishu reply --chat CHAT_ID --reply-to MSG_ID --confirm \"text\"`" + ` — Feishu group quote-reply (**NEVER call without explicit human confirmation**).
 - ` + "`{{BIN}} forge comment --thread PROVIDER:OWNER/REPO#NUM --confirm \"text\"`" + ` — PR/MR/Issue comment (**NEVER without explicit human confirmation**).
 - **Collie's Pals (好狗友)** — peer inbox across hubs (` + "`notify`" + `/` + "`advise`" + `/` + "`propose`" + `; Web: Automation → Integrations → Collie's Pals):
   - Read/setup (` + "`{{BIN}} peer --help`" + `): ` + "`peer ls`" + `, ` + "`peer config`" + `, ` + "`peer enable|disable`" + `, ` + "`peer invite`" + `, ` + "`peer ping`" + `, ` + "`peer rename`" + `, ` + "`peer note`" + `.
   - Confirmed (**NEVER without explicit human confirmation**): ` + "`{{BIN}} peer pair`" + `, ` + "`peer approve`" + `, ` + "`peer reject|revoke`" + `, ` + "`peer send --to ID [--topic SLUG] [--kind ask|assist|fyi|reply|ack] [--in-reply-to MSG_ID] --confirm \"text\"`" + `.
-- Terminal peek: ` + "`herdr agent read WORKER --source recent-unwrapped --lines 80`" + ` (local hub workers only; for remote ` + "`--machine`" + ` workers, use ` + "`{{BIN}} show WORKER`" + `).
-- Hub admin (` + "`{{BIN}} --help`" + `): ` + "`pair [--computer]`" + `, ` + "`update --check`" + ` (confirm first), ` + "`memory export|import`" + `, ` + "`hook`" + `.
+- Terminal peek: ` + "`herdr agent read WORKER --source recent-unwrapped --lines 80`" + ` (local hub workers only; remote: ` + "`{{BIN}} show WORKER`" + `).
+- Hub admin (` + "`{{BIN}} --help`" + `): ` + "`pair [--computer]`" + `, ` + "`update --check`" + ` (confirm), ` + "`memory export|import`" + `, ` + "`hook`" + `.
 
 ## Events
 - ` + "`candidate`" + ` webhooks: act only when ` + "`memory/instructions.md`" + ` or the human's instructions cover them; otherwise stay silent.

@@ -45,8 +45,13 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     name + " must pin #v-collie top:0 bottom:0 on <=760px so stale wide --kb-inset can never lift composer",
   );
   assert.ok(
-    /@media\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.super-jump\s*\{[\s\S]*?left:\s*auto;[\s\S]*?right:\s*14px;[\s\S]*?translate:\s*0\s+0;/.test(src),
-    name + " must anchor .super-jump to trailing edge on <=760px to stay clear of .reply-opt labels",
+    /@media\s*\(max-width:\s*760px\)\s*\{\s*\.super-jump\s*\{\s*left:\s*50%;\s*right:\s*auto;\s*bottom:\s*calc\(100%\s*\+\s*8px\);\s*translate:\s*-50%\s+0;/.test(src),
+    name + " must keep .super-jump horizontally centered snugly above bottom composer on <=760px",
+  );
+  assert.ok(
+    src.includes("@supports (-webkit-touch-callout: none)") &&
+      src.includes("#v-collie .viewer.chatbg { contain: style; will-change: auto; }"),
+    name + " must disable contain:layout & will-change:scroll-position on iOS/iPadOS WebKit to prevent scroll-clip cutoff",
   );
   assert.ok(
     src.includes("#super-composer:has(.pending-wrap.open) .super-jump { display: none; transition: none; }"),

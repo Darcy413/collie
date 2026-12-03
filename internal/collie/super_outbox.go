@@ -357,17 +357,16 @@ func (sp *Super) sendNotifications() {
 	}
 }
 
-// pendingMaxAge bounds unanswered quick-option prompts and "later" bookmarks so
-// forgotten items from past weeks never pile up as stale badges.
-// pendingCheckMaxAge fades standalone --check todo cards out of the pending
-// queue after 24 hours (they remain intact in the chat stream and briefings).
+// pendingMaxAge bounds unanswered quick-option prompts and standalone --check
+// cards in the active pending queue to 24 hours so stale cards fade out of
+// active badges while remaining intact in the chat stream and briefings.
 const (
-	pendingMaxAge      = 7 * 24 * time.Hour
+	pendingMaxAge      = 24 * time.Hour
 	pendingCheckMaxAge = 24 * time.Hour
 )
 
-// PendingItem is one Collie message in chat:main (--opt, --check, or human-marked
-// "later") that still awaits the human's answer, acknowledgement or dismissal.
+// PendingItem is one active Collie message in chat:main (--opt or --check)
+// within pendingMaxAge that still awaits the human's answer or acknowledgement.
 type PendingItem struct {
 	ID         string    `json:"id"`
 	At         time.Time `json:"at"`
@@ -376,11 +375,22 @@ type PendingItem struct {
 	Options    []string  `json:"options,omitempty"`
 	Check      bool      `json:"check,omitempty"`
 	Reversible bool      `json:"reversible,omitempty"`
-	Kind       string    `json:"kind,omitempty"` // "opt" | "check" | "later"
+	Kind       string    `json:"kind,omitempty"` // "opt" | "check"
 }
 
-func laterableEntry(e *Entry) bool {
-	return e != nil && e.ID != "" && (e.Thread == "" || e.Thread == mainThread) && e.Role == "collie"
+// PinnedItem is one message in chat:main manually pinned by the human for
+// reference/archiving. Unlike PendingItem, pins never expire on a 24h timer,
+// do not mix into the pending bar/badge, and stay until explicitly unpinned.
+type PinnedItem struct {
+	ID      string    `json:"id"`
+	At      time.Time `json:"at"`
+	Summary string    `json:"summary"`
+	Role    string    `json:"role"`
+	Topic   string    `json:"topic,omitempty"`
+}
+
+func pinnableEntry(e *Entry) bool {
+	return e != nil && e.ID != "" && (e.Thread == "" || e.Thread == mainThread) && (e.Role == "collie" || e.Role == "user")
 }
 
 func (sp *Super) entryByIDCachedLocked(id string) *Entry {
@@ -411,7 +421,7 @@ func (sp *Super) pruneEntryCacheIfUnusedLocked(id string) {
 	if sp.entryCache == nil || id == "" {
 		return
 	}
-	if slices.Contains(sp.st.Later, id) || slices.Contains(sp.st.PendingIDs, id) {
+	if slices.Contains(sp.st.Pinned, id) || slices.Contains(sp.st.PendingIDs, id) {
 		return
 	}
 	delete(sp.entryCache, id)
@@ -471,40 +481,26 @@ func (sp *Super) untrackPendingLocked(id string) bool {
 	return true
 }
 
-func (sp *Super) removeLaterLocked(id string) bool {
-	if sp == nil || sp.st == nil || id == "" {
-		return false
-	}
-	idx := slices.Index(sp.st.Later, id)
-	if idx < 0 {
-		return false
-	}
-	sp.st.Later = slices.Delete(sp.st.Later, idx, idx+1)
-	sp.pruneEntryCacheIfUnusedLocked(id)
-	return true
-}
-
-// Later idempotently marks or unmarks one chat:main Collie message as "later"
-// and persists it.
-func (sp *Super) Later(id string, on bool) error {
+// Pin idempotently pins or unpins one chat:main message and persists it.
+func (sp *Super) Pin(id string, pinned bool) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return errors.New("id is required")
 	}
 	sp.mu.Lock()
-	idx := slices.Index(sp.st.Later, id)
+	idx := slices.Index(sp.st.Pinned, id)
 	changed := false
-	if on {
+	if pinned {
 		if idx < 0 {
 			e := sp.entryByIDCachedLocked(id)
-			if !laterableEntry(e) {
+			if !pinnableEntry(e) {
 				sp.mu.Unlock()
-				return errors.New("找不到这条可标记稍后看的消息")
+				return errors.New("找不到这条可钉住的消息")
 			}
-			sp.st.Later = append(sp.st.Later, id)
-			if n := len(sp.st.Later); n > maxLater {
-				dropped := append([]string(nil), sp.st.Later[:n-maxLater]...)
-				sp.st.Later = append([]string(nil), sp.st.Later[n-maxLater:]...)
+			sp.st.Pinned = append(sp.st.Pinned, id)
+			if n := len(sp.st.Pinned); n > maxPinned {
+				dropped := append([]string(nil), sp.st.Pinned[:n-maxPinned]...)
+				sp.st.Pinned = append([]string(nil), sp.st.Pinned[n-maxPinned:]...)
 				for _, drop := range dropped {
 					sp.pruneEntryCacheIfUnusedLocked(drop)
 				}
@@ -512,7 +508,7 @@ func (sp *Super) Later(id string, on bool) error {
 			changed = true
 		}
 	} else if idx >= 0 {
-		sp.st.Later = slices.Delete(sp.st.Later, idx, idx+1)
+		sp.st.Pinned = slices.Delete(sp.st.Pinned, idx, idx+1)
 		sp.pruneEntryCacheIfUnusedLocked(id)
 		changed = true
 	}
@@ -527,9 +523,47 @@ func (sp *Super) Later(id string, on bool) error {
 	return nil
 }
 
-// Pin is a one-release compatibility alias for Later.
-func (sp *Super) Pin(id string, pinned bool) error {
-	return sp.Later(id, pinned)
+// Later is kept as a one-release compatibility alias for Pin.
+func (sp *Super) Later(id string, on bool) error {
+	return sp.Pin(id, on)
+}
+
+func (sp *Super) pinnedLocked() []PinnedItem {
+	if len(sp.st.Pinned) == 0 {
+		return []PinnedItem{}
+	}
+	byID := make(map[string]*Entry, len(sp.st.Entries))
+	for _, x := range sp.st.Entries {
+		if x != nil && x.ID != "" {
+			byID[x.ID] = x
+		}
+	}
+	out := make([]PinnedItem, 0, len(sp.st.Pinned))
+	for i := len(sp.st.Pinned) - 1; i >= 0; i-- {
+		id := sp.st.Pinned[i]
+		e := byID[id]
+		if e == nil {
+			e = sp.entryByIDCachedLocked(id)
+		}
+		if !pinnableEntry(e) {
+			continue
+		}
+		sum := pendingEntrySummary(e, e.Options)
+		if e.Role == "user" {
+			sum = pendingSummary(humanText(e.Text), nil)
+			if sum == "" && len(e.Files) > 0 {
+				sum = path.Base(strings.ReplaceAll(e.Files[0], "\\", "/"))
+			}
+		}
+		out = append(out, PinnedItem{
+			ID:      e.ID,
+			At:      e.At,
+			Summary: sum,
+			Role:    e.Role,
+			Topic:   sp.effectiveEntryTopicDisplayWithCacheLocked(e, byID),
+		})
+	}
+	return out
 }
 
 // isValidEntryID reports whether id has the canonical entry form "e<positive-int>".
@@ -756,9 +790,8 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 	}
 	e := sp.entryByIDCachedLocked(id)
 	isAction := e == nil || (e.Role == "collie" && (len(cleanOptions(e.Options)) > 0 || e.Check))
-	removedLater := sp.removeLaterLocked(id)
 	untracked := sp.untrackPendingLocked(id)
-	changed := removedLater || untracked
+	changed := untracked
 	if isAction && !sp.st.Dismissed[id] {
 		sp.st.Dismissed[id] = true
 		changed = true
