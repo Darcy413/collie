@@ -92,6 +92,7 @@
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
     }
+    $("#v-collie")?.classList?.remove("is-collie-gliding");
     for (const el of [$("#super-thread"), $("#super-working"), $("#super-composer")]) {
       if (el?.style) el.style.transform = "";
     }
@@ -108,9 +109,11 @@
     const prevTarget = _collieShiftTarget;
     _collieShiftMode = nextMode;
     _collieShiftTarget = targetX;
+    const colEl = $("#v-collie");
     const els = [$("#super-thread"), $("#super-working"), $("#super-composer")].filter((e) => e?.style);
     const settle = () => {
       _collieShiftCur = targetX;
+      colEl?.classList?.remove("is-collie-gliding");
       for (const el of els) el.style.transform = "";
     };
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -141,6 +144,7 @@
     }
     const dur = 240;
     const t0 = performance.now();
+    colEl?.classList?.add("is-collie-gliding");
     const startTr = `translate3d(${fromX.toFixed(2)}px, 0, 0)`;
     for (const el of els) el.style.transform = startTr;
     let sync = true;

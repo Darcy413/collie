@@ -634,6 +634,7 @@
     if (_collieShiftRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
+      colEl?.classList?.remove("is-collie-gliding");
     }
     const deferIdle = (fn) => {
       if (typeof requestIdleCallback === "function") {
@@ -984,6 +985,7 @@
     };
     _drawerGlideCleanup = (snap) => {
       // P0-B Stage 1 (sync in final rAF): geometry handoff ONLY (<1ms, zero forced reflow).
+      colEl?.classList?.remove("is-collie-gliding");
       clearColCap();
       if (stageCls) {
         appEl.classList.remove(stageCls);
@@ -1031,6 +1033,7 @@
       }
     };
 
+    if (threadEls.length) colEl?.classList?.add("is-collie-gliding");
     applyFrame(chatFrom, compFrom, drawerFrom, 1, 0);
     const isCloseGlide = kind === "close";
     let sync = true;
@@ -2978,6 +2981,7 @@
     if (_collieShiftRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
+      col?.classList?.remove("is-collie-gliding");
       if (stageCollieClose || planAExpand) {
         for (const el of [$("#super-thread"), $("#super-working")]) {
           if (el?.style) el.style.transform = "";

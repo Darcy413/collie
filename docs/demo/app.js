@@ -43562,6 +43562,7 @@
     if (_collieShiftRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
+      colEl?.classList?.remove("is-collie-gliding");
     }
     const deferIdle = (fn) => {
       if (typeof requestIdleCallback === "function") {
@@ -43912,6 +43913,7 @@
     };
     _drawerGlideCleanup = (snap) => {
       // P0-B Stage 1 (sync in final rAF): geometry handoff ONLY (<1ms, zero forced reflow).
+      colEl?.classList?.remove("is-collie-gliding");
       clearColCap();
       if (stageCls) {
         appEl.classList.remove(stageCls);
@@ -43959,6 +43961,7 @@
       }
     };
 
+    if (threadEls.length) colEl?.classList?.add("is-collie-gliding");
     applyFrame(chatFrom, compFrom, drawerFrom, 1, 0);
     const isCloseGlide = kind === "close";
     let sync = true;
@@ -45906,6 +45909,7 @@
     if (_collieShiftRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
+      col?.classList?.remove("is-collie-gliding");
       if (stageCollieClose || planAExpand) {
         for (const el of [$("#super-thread"), $("#super-working")]) {
           if (el?.style) el.style.transform = "";
@@ -46240,6 +46244,7 @@
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
     }
+    $("#v-collie")?.classList?.remove("is-collie-gliding");
     for (const el of [$("#super-thread"), $("#super-working"), $("#super-composer")]) {
       if (el?.style) el.style.transform = "";
     }
@@ -46256,9 +46261,11 @@
     const prevTarget = _collieShiftTarget;
     _collieShiftMode = nextMode;
     _collieShiftTarget = targetX;
+    const colEl = $("#v-collie");
     const els = [$("#super-thread"), $("#super-working"), $("#super-composer")].filter((e) => e?.style);
     const settle = () => {
       _collieShiftCur = targetX;
+      colEl?.classList?.remove("is-collie-gliding");
       for (const el of els) el.style.transform = "";
     };
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -46289,6 +46296,7 @@
     }
     const dur = 240;
     const t0 = performance.now();
+    colEl?.classList?.add("is-collie-gliding");
     const startTr = `translate3d(${fromX.toFixed(2)}px, 0, 0)`;
     for (const el of els) el.style.transform = startTr;
     let sync = true;

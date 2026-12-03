@@ -1705,7 +1705,6 @@ html.is-idle .working-row .wk-t {
   stroke-linecap: round;
   stroke-linejoin: round;
   transform-origin: center;
-  will-change: transform;
 }
 .clap-ico .clap-body {
   fill: transparent;
@@ -1776,7 +1775,6 @@ html.is-idle .working-row .wk-t {
   stroke-linecap: round;
   stroke-linejoin: round;
   transform-origin: center;
-  will-change: transform;
 }
 .dv-ico .dv-body {
   fill: transparent;
@@ -1866,7 +1864,6 @@ html.is-idle .working-row .wk-t {
 #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts > :not(.dv-note-btn) {
   opacity: 0;
   pointer-events: none;
-  transition: opacity .14s ease;
 }
 #v-collie .say.has-claps .msg-acts > .clap-btn,
 #v-collie .say.has-downvote .msg-acts > .downvote-btn,
@@ -1941,7 +1938,6 @@ html.is-idle .working-row .wk-t {
   background: currentColor;
   opacity: 0;
   transform-origin: center;
-  will-change: transform, opacity;
 }
 /* Minimalist floating +1 / +2 / +3 counter above clap icon */
 .clap-float {
@@ -1960,7 +1956,6 @@ html.is-idle .working-row .wk-t {
   box-shadow: 0 2px 6px rgba(0, 0, 0, .14);
   transform: translate3d(-50%, 0, 0);
   opacity: 0;
-  will-change: transform, opacity;
 }
 :root[data-theme="dark"] .clap-float {
   box-shadow: 0 2px 8px rgba(0, 0, 0, .45);
@@ -3602,6 +3597,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 
 /* composer: one box as wide as the conversation column */
 .composer { position: relative; padding: 6px max(12px, calc((100% - var(--col) - 24px) / 2)) 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); contain: layout style; }
+/* Keep #v-collie's composer opaque and stacked cleanly above .viewer.chatbg across all
+   viewports so scrolled text never bleeds across subpixel bottom-edge seams. */
+#v-collie .composer { background: var(--bg); z-index: 4; }
 .super-jump {
   position: absolute;
   left: 50%;
@@ -9265,7 +9263,10 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 /* scrollbars: silent at rest (transparent); reveal whisper-thin thumb only while actively scrolling
    or hovering compact panels so macOS Chrome/Safari never paint permanent heavy gray bars. */
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-.side-scroll, .viewer.chatbg, .fv-body, .td-body, .wd-thread, .np-body {
+/* Keep scrollbar-color transition strictly off long scroll containers (.viewer.chatbg,
+   .wd-thread, .td-body, .fv-body): animating non-composited scrollbar-color on them forces
+   14+ main-thread repaint frames mid-scroll when .is-scrolling toggles. */
+.side-scroll, .np-body {
   transition: scrollbar-color .22s ease;
 }
 .is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
@@ -12987,25 +12988,25 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 .notepane.is-expanded .np-timer-freq { opacity: 1; }
 
-/* Docked-sidebar viewports (> 1000px, desktop + iPad landscape): promote chat containers so
-   GPU rAF glides work smoothly for sidebar collapse/expand, docked drawers, and wide notes
-   without WebKit/Blink PrePaint or scroll-layer desync. */
+/* Docked-sidebar viewports (> 1000px, desktop + iPad landscape): keep the scroller on a
+   single opaque OverflowScrolling layer at rest (zero giant transparent nested 3D layer on
+   #super-thread) and promote transform layers only during active sidebar/drawer/notes glides. */
 @media (min-width: 1001px) {
   #v-collie .viewer.chatbg {
-    will-change: scroll-position, transform;
-    transform: translate3d(0, 0, 0);
+    will-change: scroll-position;
   }
-  #v-collie .thread,
-  #v-collie .working-row,
-  #v-collie .composer {
+  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,
+  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .composer,
+  #v-collie.is-collie-gliding .thread,
+  #v-collie.is-collie-gliding .working-row,
+  #v-collie.is-collie-gliding .composer {
     will-change: transform;
-    transform: translate3d(0, 0, 0);
   }
 }
 /* Wide desktop (>= 1360px): unified left-biased optical center when floating side card is open
-   (across ALL desktop widths including >= 1664px / 1920px). Uses persistent will-change: transform
-   without CSS transition: transform so Blink never triggers 40k-node PrePaint invalidation;
-   smooth 60 FPS open/close glide is driven by lightweight rAF matrix updates in app.js. */
+   (across ALL desktop widths including >= 1664px / 1920px). Avoids CSS transition: transform so
+   Blink never triggers 40k-node PrePaint invalidation; smooth 60 FPS open/close glide is driven
+   by lightweight rAF matrix updates in app.js with transient .is-collie-gliding promotion. */
 @media (min-width: 1360px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
@@ -13035,6 +13036,11 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
       )
     );
   }
+  @supports (width: round(nearest, 1px, 1px)) {
+    #v-collie {
+      --notes-shift: round(nearest, calc(-1 * var(--notes-shift-abs)), 1px);
+    }
+  }
   #v-collie.has-notes #crew {
     margin-right: calc(var(--notes-right) + var(--notes-w) + 16px);
   }
@@ -13042,6 +13048,11 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   #v-collie.has-notes .working-row,
   #v-collie.has-notes .composer {
     transform: translate3d(var(--notes-shift), 0, 0);
+  }
+  /* At rest, 2D translateX keeps long #super-thread merged into .viewer.chatbg's opaque
+     scrolling layer instead of allocating a giant non-opaque 3D GPU texture backing. */
+  #v-collie.has-notes:not(.is-collie-gliding) .thread {
+    transform: translateX(var(--notes-shift));
   }
 }
 /* Instant steady-state snap when returning to #/collie from another route (zero replay flicker) */
@@ -14666,7 +14677,6 @@ details.md-fold > summary::before {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
   transform: rotate(0deg);
   transform-origin: center;
-  will-change: transform;
 }
 details.md-fold > summary:hover::before,
 details.md-fold[open] > summary::before { background-color: var(--fg-2); }
