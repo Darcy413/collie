@@ -2132,6 +2132,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const inPlace = !!body.in_place && !!body.re && !body.pick;
       return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_msg_id, !!body.pick, inPlace), ...(body.pick ? { picked: true } : {}), ...(inPlace ? { in_place: true } : {}) });
     }
+    if (p.startsWith("/api/super/worker/")) {
+      const wn = decodeURIComponent(p.slice("/api/super/worker/".length));
+      const wk = workers.find((x) => x.name === wn);
+      if (!wk) return json({ error: "unknown worker" }, 404);
+      const h = history.find((x) => (wk.session && x.session === wk.session) || x.name === wn) || null;
+      return json({ worker: wk, ...(h ? { history: h } : {}) });
+    }
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });
     if (p === "/api/hubs") return json({ hubs: [] });

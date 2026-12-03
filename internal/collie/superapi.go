@@ -41,6 +41,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/stop", s.superStop)
 	api("POST /api/super/answer", s.superAnswer)
 	api("GET /api/super/show/{id}", s.superShow)
+	api("GET /api/super/worker/{name}", s.superWorker)
 	api("GET /api/super/list", s.superList)
 	api("GET /api/super/triggers", s.superTriggers)
 	api("GET /api/super/timers", s.superTimers)
@@ -191,8 +192,14 @@ func slimEndedWorkerView(cp *Worker) {
 	}
 	if cp.Ended || cp.Status == "gone" || cp.Status == "stopped" {
 		cp.Task = clipWorkerSummaryRunes(cp.Task, endedWorkerTaskMaxRunes)
-		cp.LastReport = clipWorkerSummaryRunes(cp.LastReport, endedWorkerLastReportMaxRunes)
-		cp.LastError = clipWorkerSummaryRunes(cp.LastError, endedWorkerLastReportMaxRunes)
+		if rep := clipWorkerSummaryRunes(cp.LastReport, endedWorkerLastReportMaxRunes); rep != cp.LastReport {
+			cp.LastReport = rep
+			cp.LastReportClipped = true
+		}
+		if errTxt := clipWorkerSummaryRunes(cp.LastError, endedWorkerLastReportMaxRunes); errTxt != cp.LastError {
+			cp.LastError = errTxt
+			cp.LastErrorClipped = true
+		}
 	}
 }
 
@@ -1673,6 +1680,10 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 			if p, _ := s.findTranscript("agy", "", "", local, wkCopy.Cwd); p != "" {
 				sess = agySessionIDFromPath(p)
 			}
+		} else if sess == "" && m == "" && wkCopy.Kind != "" {
+			if meta, ok := readACPPaneMeta(s.bridgeTranscriptDir(canonicalSessionKind(wkCopy.Kind)), local); ok && meta.SessionID != "" {
+				sess = meta.SessionID
+			}
 		}
 		if sess != "" {
 			wkCopy.Session = sess
@@ -1885,6 +1896,48 @@ func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Error(w, "nothing found for "+id+" (ids look like t12, a thread like chat:main, or a worker name)", 404)
+}
+
+// superWorker returns the full, unslimmed detail for one worker (including full
+// last_report, last_error, task, and session) plus its archived history entry
+// when present. /api/super stays slimmed to 240-rune summaries for list views.
+func (s *Server) superWorker(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PathValue("name"))
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing worker name"})
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	wk := sp.st.Workers[name]
+	if wk == nil {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown worker"})
+		return
+	}
+	cp := *wk
+	cp.WorkspaceHistory = slices.Clone(wk.WorkspaceHistory)
+	if wk.Run != nil {
+		run := *wk.Run
+		cp.Run = &run
+	}
+	if wk.IdleSince != nil {
+		t := *wk.IdleSince
+		cp.IdleSince = &t
+	}
+	cp.LastReportClipped = false
+	cp.LastErrorClipped = false
+	sp.mu.Unlock()
+
+	ended := s.findEndedForWorker(&cp)
+	if cp.Session == "" && ended != nil && ended.Session != "" {
+		cp.Session = ended.Session
+	}
+	resp := map[string]any{"worker": &cp}
+	if ended != nil {
+		resp["history"] = ended
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) superList(w http.ResponseWriter, r *http.Request) {

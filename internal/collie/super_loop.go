@@ -234,7 +234,12 @@ func (sp *Super) tick(parent context.Context) {
 		a     liveAgent
 		since time.Time
 	}
+	type goneArchive struct {
+		wk   Worker
+		subs []string
+	}
 	var fin []finished
+	var goneArchives []goneArchive
 	var noAgentChecks []noAgentCheck // candidate no-agent timeouts awaiting liveness cross-check
 	var trustWorkers []*Worker       // bypass-mode workers sitting on a blocked screen (may be folder trust)
 	var blockedAuthWorkers []*Worker // blocked workers to inspect for underlying CLI sign-in walls
@@ -368,6 +373,9 @@ func (sp *Super) tick(parent context.Context) {
 				delete(sp.workerPendingAck, w.Name)
 				sp.clearWorkerBlockedLocked(w.Name)
 				w.Ended, w.Status = true, "gone"
+				if strings.TrimSpace(w.Session) != "" {
+					goneArchives = append(goneArchives, goneArchive{wk: *w, subs: sp.workerSubscribersLocked(w.Name)})
+				}
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 已退出", w.Name, "info")
 			}
@@ -699,6 +707,10 @@ func (sp *Super) tick(parent context.Context) {
 	}
 
 	// Worker completion summaries need file/screen IO: do it outside the lock.
+	for _, ga := range goneArchives {
+		wk := ga.wk
+		sp.archiveWorkerSession(&wk, ga.subs, "gone", now)
+	}
 	for _, r := range reconcile {
 		sp.reconcileHibernatingWorker(ctx, r.name, r.alive, now)
 	}

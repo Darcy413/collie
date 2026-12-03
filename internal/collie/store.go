@@ -66,7 +66,13 @@ type Worker struct {
 	LastError  string     `json:"last_error,omitempty"`
 	RetryCount int        `json:"retry_count,omitempty"`
 	LastReport string     `json:"last_report,omitempty"`
-	ReportAt   time.Time  `json:"report_at,omitempty"`
+	// LastReportClipped and LastErrorClipped are ephemeral view markers set only
+	// on slimmed /api/super snapshots when LastReport or LastError exceeded the
+	// list summary cap, signaling clients to fetch /api/super/worker/{name} when
+	// rendering full report/error text in the drawer.
+	LastReportClipped bool      `json:"last_report_clipped,omitempty"`
+	LastErrorClipped  bool      `json:"last_error_clipped,omitempty"`
+	ReportAt          time.Time `json:"report_at,omitempty"`
 	Ended      bool       `json:"ended,omitempty"`
 	// Stopped records an explicit `collie stop` so herdr pane-recovery polling
 	// never resurrects the worker or fires follow-up failure alerts.

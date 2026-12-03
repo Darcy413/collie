@@ -2322,6 +2322,17 @@ func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, 
 	case "claude":
 		root := s.claudeConfigDir()
 		if value != "" {
+			if cwd != "" {
+				for _, dir := range claudeProjectDirs(root, cwd) {
+					p := filepath.Join(dir, value+".jsonl")
+					if tccPermGuard.isFile(p) {
+						if pane != "" {
+							claimTranscript(p, pane)
+						}
+						return p, "claude"
+					}
+				}
+			}
 			if m, _ := tccPermGuard.glob(filepath.Join(root, "projects", "*", value+".jsonl")); len(m) > 0 {
 				if pane != "" {
 					claimTranscript(m[0], pane)
