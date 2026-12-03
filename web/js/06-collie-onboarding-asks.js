@@ -32,9 +32,6 @@
     network: { key: "collie.onb.hint.network", zh: "检查网络或代理设置后重试。" },
     generic: { key: "collie.onb.hint.generic", zh: "查看上方诊断，或切换其他引擎。" },
   };
-  // Recovery foot for the fail shell. Returns { cmd } for a neutral verified
-  // CLI command chip (`agy` for Antigravity, since v1.5+ rejects `agy auth login`)
-  // or { text } for non-command codes.
   function cliAuthMeta(kind, loginCmd) {
     const wk = onbWebKind(kind || sup.router?.kind || "");
     const engine = wk === "antigravity" ? "Antigravity"
@@ -809,9 +806,6 @@
   }
 
   function onbOpenHeadPop() {
-    // Route through the canonical header trigger so the whole real popover
-    // subsystem (native popovertarget toggle, openPop content/focus/positioning)
-    // runs exactly as when the user clicks the top-bar button.
     const btn = chpBtnEl();
     try {
       if (btn && typeof btn.click === "function") { btn.click(); return; }
@@ -1050,9 +1044,6 @@
     }
   }
 
-  // Marker-owned composer gating: only this module ever sets/clears the
-  // data-onbgated markers, so bindComposer's private sending state and the
-  // normal placeholder are never fought over.
   function applyOnbComposer(phase) {
     const form = $("#super-composer");
     const input = $("#super-input");
@@ -1141,9 +1132,6 @@
     const stCls = "status " + collieDot(r.status);
     if (st.className !== stCls) st.className = stCls;
     setHTML(st, `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.replied ? tx("collie.st.wrapping", "在收尾") : collieStatus(r.status))}`);
-    // While Collie is busy on a human turn (or blocked/dreaming), show the indicator
-    // where its next message will appear; quiet background inspections stay in header,
-    // and desktop side-by-side focus drawer keeps the left stream calm without a mirrored thinking row.
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
     const busyInfo = drawerSideBySide ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
@@ -2005,9 +1993,6 @@
         pendingUnreadAnchorOnVisible = false;
         clearScrollReadTimer();
       }
-      // Smart tall-reply scroll: when a live Collie reply lands while at the bottom and
-      // overflows the viewport, smoothly bring the top of the new reply into view so the
-      // opening conclusion stays visible instead of pushing it off-screen via scrollHeight.
       if (!forceBottom && !document.hidden && newTailCollieEl && scroller.clientHeight > 0
         && typeof newTailCollieEl.getBoundingClientRect === "function"
         && typeof scroller.getBoundingClientRect === "function") {
@@ -2623,9 +2608,6 @@
       activeCollieRestore = null;
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
 
-      // Stage 1: unread start is below viewport top and doesn't fit in one screen ->
-      // glide to the unread divider / first unread row (leaving ~14px breathing pad)
-      // WITHOUT prematurely clearing unread; subsequent click jumps to bottom.
       const box = $("#super-thread");
       const target = computeUnreadJumpTarget(sc, box);
       if (target?.isStage1) {
@@ -2896,9 +2878,6 @@
           modelInfoResolved[key] = normalized;
           modelInfoAt[key] = Date.now();
         } else {
-          // Never permanently cache a transient fetch failure or empty catalog:
-          // clear the in-flight entry so subsequent opens can retry, while
-          // preserving any previously resolved non-empty catalog on network error.
           if (modelInfo[key] === req) delete modelInfo[key];
           if (!hasModelCatalog(modelInfoResolved[key])) {
             delete modelInfoResolved[key];
@@ -2912,9 +2891,6 @@
     }
     return modelInfo[key];
   }
-  // "派活": one-shot dispatch target override. Collapsed to a calm "派活 · 默认"
-  // capsule unless expanded or manually overridden, so Collie's memory-based
-  // routing stays clear while single-message overrides remain one click away.
   let target = null, targetDefault = null, targetExpanded = false, _renderTargetSig = "";
   let lastTargetEffState = { hideEff: false, eff: "", defOwn: "", modelLabel: "", machineName: "", manyMachines: false };
   function targetOverrideFlags() {
@@ -3336,9 +3312,6 @@
     ? crypto.randomUUID()
     : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-  // Adaptive follow-up typing/upload heartbeat for Web human coalescing (~1s
-  // base, extended up to 7s while actively typing or uploading right after a
-  // Web send; 0 requests outside the short post-send window).
   let lastWebSayAt = 0;
   let superTypingSentActive = false;
   let superTypingLastPingAt = 0;
@@ -3653,9 +3626,6 @@
     }
   }
   async function handleQuickOptionClick(ev, opts = {}) {
-    // #t17087: jump from a greyed "superseded" receipt to the newer live
-    // duplicate card. The chip lives inside <summary>, so preventDefault also
-    // stops the details toggle.
     const gotoNew = ev.target.closest("[data-superseded-goto]");
     if (gotoNew) {
       ev.preventDefault();

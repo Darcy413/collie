@@ -80,9 +80,6 @@
   function avatarIsBitmapSrc(src) {
     return /^data:image\/(?:png|jpeg|webp);base64,/i.test(String(src || ""));
   }
-  // Raster photo source: canonical data URL in the real hub, or a relative
-  // avatar fixture shipped by the static Pages demo. Both must opt out of the
-  // legacy monochrome icon invert in dark mode.
   function avatarIsRasterSrc(src) {
     return avatarIsBitmapSrc(src) || IDENTITY_DEMO_AVATAR_RE.test(String(src || ""));
   }
@@ -328,9 +325,6 @@
       if (prev) prev.innerHTML = identityPreviewImgHTML();
     } catch {}
     try {
-      // The sidebar "和 Collie 对话" entry icon is the assistant's own mark
-      // (a chat-entry surface, unlike the excluded top product brand logo),
-      // so it follows the custom nickname/avatar like the chat rows do.
       const navIco = $("#nav-collie .nav-ico");
       if (navIco) navIco.innerHTML = collieAvatarImgHTML();
     } catch {}
@@ -897,9 +891,6 @@
     }
     el.hidden = true;
   }
-  // Mount overlays inside any open modal <dialog> (so they stay non-inert) while
-  // promoting them into the browser Top Layer via popover="manual" so ancestor
-  // transforms, containment, or overflow:hidden never offset or clip them.
   function syncOverlayLayer(pop, back, { showPop, showBack, host }) {
     const targetHost = host || document.body;
     if (showPop) {

@@ -333,9 +333,6 @@
     const usedAttr = used ? ` data-copy-open-used="1"` : "";
     return `<button type="button" class="${cls}" data-copy-open="${esc(entryId)}" data-source-url="${esc(safeHref)}"${target.handoff ? ` data-source-handoff="1"` : ""}${labelAttr}${usedAttr} title="${esc(meta.title)}" aria-label="${esc(meta.aria)}">${copyIco}<span class="co-lbl">${esc(meta.lbl)}</span>${srcExtIconHtml("co-ext")}</button>`;
   }
-  // Convert Markdown reply text into clean plain text suitable for pasting
-  // directly into external chat apps (copy-and-open channel only; regular copy
-  // keeps raw Markdown intact). Hoisted function declaration for zero TDZ.
   function markdownToChatPlainText(raw) {
     const src = String(raw ?? "").replace(/\r\n?/g, "\n");
     if (!src.trim()) return "";
@@ -1363,9 +1360,6 @@
   };
   const ICON_EDIT_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const ICON_RECEIPT_CHK = `<svg class="rr-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
-  // #t16866: hollow rounded-square = actionable "mark as done" (never a filled
-  // check, which reads as already-handled); the solid check is reserved for the
-  // quiet settled receipt.
   const ICON_CHECK_BOX = `<svg class="reply-ack-box" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="4.5"/></svg>`;
   const ICON_ACK_DONE = `<svg class="reply-ack-done-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
   const ICON_SEND_UP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
@@ -1535,9 +1529,6 @@
         }).join("");
         const lblHtml = lbl ? `<span class="rr-lbl">${esc(lbl)}</span>` : "";
         const valHtml = val ? `<span class="rr-val">${esc(val)}</span>` : "";
-        // #t17087: an auto-superseded card carries the ID of the newer live
-        // duplicate (backend chain-compresses By to the terminal card); the
-        // chip stays visible in the collapsed summary and jumps to it.
         const gotoHtml = isSuperseded && e.pick && e.pick.by
           ? `<button type="button" class="rr-goto-new" data-superseded-goto="${esc(e.pick.by)}">${esc(tx("collie.receiptGotoNew", "查看新提问"))}<span class="rr-goto-arrow" aria-hidden="true">→</span></button>`
           : "";
@@ -1910,9 +1901,6 @@
       }
     }
   }
-  // Structural, hydration-invariant signature for entry artifacts: excludes mutable
-  // blob URLs, decoded natural dimensions, and loading classes so SSE refreshes
-  // never trigger full Collie message DOM teardown after images/HTML cards hydrate.
   function entryArtifactsSig(e) {
     const items = extractEntryArtifacts(e);
     if (!items.length) return "";
@@ -2721,9 +2709,6 @@
     const sep = rest.indexOf(":");
     return sep > 0 && sep < rest.length - 1 ? s : "";
   };
-  // Group user/collie messages connected by `re.entry` into natural reply threads,
-  // fold background worker report replies back into their worker's origin topic thread,
-  // and fold multi-turn pal exchanges sharing the same `peer:<id>:<topic>` together.
   function computeReplyThreads(allEntries) {
     const entries = allEntries || [];
     const cacheKey = `${curLang()}|${entriesFingerprint(entries)}|${knownWorkersFingerprint()}`;
@@ -3319,9 +3304,6 @@
     let threshold = baseThreshold;
     if (view === "collie" && !pendingOpen && !superJumpHiding && unreadCount > 0 && dist > AT_BOTTOM_PX) {
       target = computeUnreadJumpTarget(sc, $("#super-thread"));
-      // Only lower the threshold to AT_BOTTOM_PX when unread entries actually extend
-      // beyond one screen; a single trailing unread card (often carrying option pills)
-      // keeps the normal scroll-away threshold so slight distance never pops ↓ onto options.
       if (target && !target.fitsAtBottom) threshold = AT_BOTTOM_PX;
     }
     const show = view === "collie" && !pendingOpen && !superJumpHiding && dist > threshold;
@@ -3680,9 +3662,6 @@
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
     if (!bgFetch) {
-      // Only show the top "加载中…" row if a slow fetch is still pending when
-      // the user is actually at the top edge; silent prefetching above the
-      // viewport avoids an unnecessary mid-scroll DOM shift and scrollTop write.
       olderRowTimer = setTimeout(() => {
         olderRowTimer = 0;
         showOlderRowIfAtTop(keepPos);
@@ -3713,9 +3692,6 @@
     if (!added && !hadRow) {
       return false;
     }
-    // Capture a FRESH scroll anchor right before prepending so any upward scroll
-    // that happened during the async fetch is preserved with 0px rebound, and
-    // apply it once synchronously without arming the 340ms activeCollieRestore lock.
     const finalSnap = keepPos && scroller
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
       : null;

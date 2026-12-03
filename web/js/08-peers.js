@@ -187,9 +187,6 @@
       // Keep the global peer-avatar map (used by main-chat peer-note rows) in
       // sync with every modal refresh; a changed fingerprint repaints surfaces.
       if (seedPeerAvatarData(pr)) repaintPeerAvatarSurfaces();
-      // Mirror the persisted default_mode (e.g. changed via `collie peer
-      // config --mode` or another device). Never clobber an in-flight pick
-      // whose settings POST has not settled yet.
       if (!d.defaultModeSaving) {
         const serverMode = peerModeInfo(pr?.default_mode).id;
         if (serverMode && serverMode !== d.genMode) {
@@ -201,9 +198,6 @@
         const nameInput = $("#peer-hub-name");
         if (nameInput && nameInput.value !== d.hubNameInput) nameInput.value = d.hubNameInput;
       }
-      // Mirror the persisted card bio (CLI `peer config --bio` / another
-      // device) without clobbering an open bio editor. The display text is
-      // also re-synced inside patchPeerQRCard() below on signature changes.
       if (!d.editingHubBio) {
         d.hubBioInput = pr.hub_bio || "";
         const bioInput = $("#peer-bio-input");
@@ -390,9 +384,6 @@
     const nt = norm(t).replace(/[…\.]{1,3}$/, "").trim();
     const nb = norm(b);
     if (!nt || nb === norm(t) || nb.startsWith(nt) || nb.includes(nt)) return false;
-    // Keep natural Collie conversational flow: when the body is already a full
-    // message, avoid stacking an email-like subject header above it; only show
-    // a concise context lead when the body itself is ultra-brief.
     return nb.length < 20;
   }
 
@@ -1366,9 +1357,6 @@
       // When opened from the first-run Pals enable toggle, auto-focus the
       // card name editor so the user can set a recognizable name immediately.
       focusNameOnce: !!opts.focusName,
-      // Echo the hub's persisted default reception mode (CLI `peer config
-      // --mode` / settings API). peerModeInfo normalizes unknown values to
-      // the "advise" fallback, matching the backend default.
       genMode: peerModeInfo(data?.default_mode).id,
       defaultModeSaving: false,
       hubNameInput: data?.hub_name || "",
@@ -1412,9 +1400,6 @@
       noteDraft: "",
       noteBusyId: "",
       noteBlurTimer: 0,
-      // v0.3.25 pending-approval card: the requester name and the handshake-
-      // seeded note are edited inline and STAGED here; runPeerApprove submits
-      // both with the approve call (note always sent, "" = explicit clear).
       pendingDraft: {}, // peerId -> { name, note }
       pendingNameEditingId: "",
       pendingNameDraft: "",
@@ -1737,9 +1722,6 @@
     for (const id of ["#peer-mode-popover", "#peer-action-popover"]) {
       const pop = $(id);
       if (!pop) continue;
-      // beforetoggle fires synchronously while :popover-open and the CSS anchor
-      // are still live (even on native light-dismiss clicks), so pinning here
-      // captures the true open spot before the exit fade begins.
       pop.addEventListener("beforetoggle", (ev) => {
         if (ev.newState === "closed" && !pop._skipClosePin) {
           pinPopoverForClose(pop);
@@ -1838,9 +1820,6 @@
           d.genMode = next;
           patchPeerQRCard();
           try {
-            // Persist the default mode through the settings contract (same
-            // endpoint `collie peer config --mode` uses), then refresh the
-            // card. The invite call itself no longer carries a mode.
             const res = await api("/api/super/peers/settings", { method: "POST", body: { default_mode: next } });
             cachedPeerInvite = null;
             const savedMode = peerModeInfo(res?.default_mode || next).id;
@@ -2415,9 +2394,6 @@
     </button>`;
   }
 
-  // Staged edits for a pending incoming card. The stage is seeded lazily from
-  // the server row (name = requester card name, note = handshake-seeded bio)
-  // and survives list refreshes; runPeerApprove() submits both fields.
   function pendingStage(p) {
     const d = intModalDraft;
     if (!d.pendingDraft[p.id]) d.pendingDraft[p.id] = { name: p.name || "", note: p.note || "" };
@@ -2851,9 +2827,6 @@
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p || p.status !== "pending_incoming") return;
-    // Switching from the note cell: flush its mounted value and close that
-    // cell so the re-render shows the staged note trigger instead of a
-    // remounted note editor seeded from its old draft with a pending timer.
     if (d.pendingNoteEditingId === pid) {
       flushPendingStageInputs(pid);
       d.pendingNoteEditingId = "";
@@ -2934,9 +2907,6 @@
     trig?.focus?.();
   }
 
-  // Read any still-mounted pending editors synchronously (the 80ms blur
-  // commit may not have fired when the Approve click lands), fold their
-  // values into the stage, and disarm the blur timers.
   function collectPendingStage(pid) {
     const d = intModalDraft;
     const stage = flushPendingStageInputs(pid);
@@ -2947,9 +2917,6 @@
     return stage;
   }
 
-  // Approve a pending card, submitting the staged inline name/note together
-  // with the chosen reception mode. The note key is always present: the
-  // backend treats a JSON "" as an explicit clear of the handshake-seeded bio.
   async function runPeerApprove(pid) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
@@ -3090,9 +3057,6 @@
     d.renameBlurTimer = 0;
     d.renamingPeerId = "";
     d.renameDraft = "";
-    // Same for the one-line note editor and the pending-card staged editors.
-    // d.pendingDraft (the staged values themselves) is kept so a tab round-trip
-    // does not lose edits; only the mounted-editor flags are cleared.
     clearTimeout(d.noteBlurTimer);
     d.noteBlurTimer = 0;
     d.noteEditingId = "";
@@ -3384,9 +3348,6 @@
     }
   }
 
-  // patchPeerNameGuidance shows the lightweight first-run name hint whenever
-  // the card nickname is still the unconfirmed auto seed (name_auto). It only
-  // toggles classes/attributes — it never rewrites the input or the name.
   function patchPeerNameGuidance() {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers") return;
@@ -3463,9 +3424,6 @@
       form.hidden = true;
       if (dispBtn) dispBtn.hidden = false;
       d.editingHubName = false;
-      // While the seed is unconfirmed, accepting the prefilled auto name
-      // unchanged (Enter / blur after opening the guidance editor) is an
-      // explicit confirmation and must persist the marker.
       const nameUnconfirmed = d.data?.name_auto === true;
       if (!save || !next) {
         if (inp) inp.value = curName;
@@ -3530,9 +3488,6 @@
       nameBlurTimer = setTimeout(() => { commitNameEditor(true); }, 80);
     });
 
-    // One-line card bio: the same borderless inline-edit interaction as the
-    // card nickname, but an empty save is allowed (clears the bio) and the
-    // settings POST carries only {bio}.
     const bioInput = $("#peer-bio-input");
     const bioIme = trackIME(bioInput);
     $("#peer-bio-display-btn")?.addEventListener("click", startPeerBioEdit);
@@ -3798,9 +3753,6 @@
       });
     });
 
-    // Inline note rename: click the name (or the popover item) to edit;
-    // Enter / blur saves, Esc cancels, with the same IME guards as the card
-    // name editor so CJK composition is never committed mid-composition.
     slot.querySelectorAll("[data-peer-rename]").forEach((btn) => {
       btn.addEventListener("click", () => startPeerRename(btn.dataset.peerRename));
     });

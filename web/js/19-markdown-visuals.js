@@ -197,9 +197,6 @@
       if (k && typeof k.renderToString === "function") applyAll();
     }).catch(() => { mathHydrating = false; });
   }
-  // A bare link: ASCII URL characters up to whitespace, tags or non-ASCII text
-  // and punctuation, shown as its host and path, shortened ([name](url) is
-  // better still: the name shows).
   const URL_RE = /(?<![A-Za-z0-9_\/])https?:\/\/[^\x00-\x20<>\x7f-\uffff]+/g;
   const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" }[m]));
   const urlLabel = (u) => {
@@ -410,9 +407,6 @@
       return false;
     }
   }
-  // CommonMark ASCII punctuation characters that may be backslash-escaped.
-  // inline() runs on HTML-escaped text, so the five escaped entities are
-  // matched alongside the remaining 27 literal ASCII punctuation characters.
   const CM_ESC_ENTITY_RE = /^(?:&amp;|&lt;|&gt;|&quot;|&#39;)/;
   const CM_ESC_PUNCT_RE = /^[!#$%()*+,\-.\/:;=?@\[\\\]^_`{|}~]/;
   const isEscapedAt = (s, idx) => {

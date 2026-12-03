@@ -2272,9 +2272,6 @@
       clearKbFlip({ flushVH: true });
       return;
     }
-    // When a scrolling chat viewport participates, drive composer + scroller in a single
-    // synchronized rAF translate3d glide (NO CSS transform transition on the scroller) so
-    // Blink/WebKit never expands the scroll container's cull rect to InfiniteIntRect (O(1) paint).
     if (kbFlipScroller) {
       let t0 = 0;
       const step = (now) => {
@@ -2651,9 +2648,6 @@
     const st = el?.style;
     if (typeof st?.setProperty === "function" && st.getPropertyValue?.("--vh") !== v) st.setProperty("--vh", v);
   };
-  // --vh is registered as non-inheriting (@property inherits: false) so writing it on :root
-  // never cascades style recalculation across thousands of chat message nodes; mirror directly
-  // onto the handful of fixed overlays/sheets/composer textareas that read var(--vh).
   function syncVHConsumers(v) {
     if (!v) return;
     for (const sel of [
@@ -2700,9 +2694,6 @@
       return;
     }
     rootVHSyncPending = false;
-    // On mobile (<=760px), mutating document.documentElement.style triggers a full-document
-    // style recalculation across thousands of chat nodes even for non-inheriting @property rules;
-    // mirror --vh directly onto the fixed overlay/composer consumers instead (0 :root writes).
     if (isN) {
       setRootVH(lastVH, { consumersOnly: true });
       return;
@@ -2813,9 +2804,6 @@
     const maxPan = !isN ? Math.max(0, appH - visH) : 0;
     const kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
     let ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
-    // Post-blur shrink guard (iOS Safari/PWA): once focus has left all keyboard-
-    // editable fields, refuse anomalous keyboard-sized shrinks caused by transient
-    // accessory-bar teardown, photo-picker sheet return, or stale visualViewport ticks.
     if (!isN && !zoomed && !editable && lastBlurAt > 0 && lastKI > 0 && ki > lastKI) {
       ki = lastKI;
       visH = Math.max(visH, appH - kt - ki);
@@ -3095,9 +3083,6 @@
       }
     }
   }, { passive: true });
-  // CriOS-only document-level pull-to-refresh guard (P0-3): Chrome on iOS
-  // ignores CSS overscroll-behavior: none on WKWebView.scrollView, so downward
-  // drags on non-scrolling chrome or at scrollTop === 0 trigger page reload.
   if (isIOSCriOS()) {
     let criTouchX = 0, criTouchY = 0, criGuard = false, criScroller = null;
     const findVerticalScroller = (node) => {
@@ -3403,9 +3388,6 @@
     }
   }
 
-  // On a computer that serves Collie at 127.0.0.1 (a node, or the hub's own
-  // machine), offer to switch there: Chrome installs and opens it as an app
-  // only on a secure origin, which the LAN address is not.
   async function offerLocalApp() {
     const local = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
     if (local || !matchMedia("(pointer: fine)").matches || store.get("local-app-off", false)) return;
@@ -3510,9 +3492,6 @@
     }
     try { window.__collieRefreshSearchLang?.(); } catch {}
   }
-  // Quiet scrollbars: reveal a subtle thumb only while the user actively scrolls,
-  // then fade back to transparent at rest (never triggered by programmatic auto-scrolls,
-  // streaming appends, or layout glides).
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     const _scrollRevealTimers = new WeakMap();
     let _userScrollIntentAt = 0;

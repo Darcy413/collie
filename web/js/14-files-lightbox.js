@@ -1060,9 +1060,6 @@
     }
     const top = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollTop) || 0) : 0;
     const left = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollLeft) || 0) : 0;
-    // When fresh content just replaced innerHTML at the top (top=0, left=0) and we already
-    // reset scroll before injecting the heavy DOM, skip synchronous scrollTop writes that
-    // would force an immediate mid-glide layout of the entire freshly parsed Markdown tree.
     if (opts.restoringFileNav || !opts.preResetScroll) {
       bodyEl.scrollTop = top;
       bodyEl.scrollLeft = left;
@@ -3923,9 +3920,6 @@
   function openNativeAppUrl(rawUrl) {
     const safeHref = parseSafeSourceUrl(rawUrl);
     if (!safeHref || /^https?:\/\//i.test(safeHref)) return false;
-    // Native custom app schemes (e.g. myapp://...) invoke the OS handler
-    // directly in-place via same-window trigger on every platform
-    // (iOS/iPadOS/macOS/desktop), never opening a _blank tab or popup stub.
     if (openViaGestureAnchor(safeHref, { sameWindow: true })) return true;
     try { window.location.href = safeHref; return true; } catch { return false; }
   }

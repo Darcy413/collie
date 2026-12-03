@@ -145,9 +145,6 @@
   let chpEngineSaving = false;
   let chpRestoringPrimary = false;
   let chpEngineErr = "";
-  // The minimal lightweight dropdown (replacing the old horizontal pills)
-  // has its own open state; the vertical list is rendered in-place inside
-  // the pop head and overlays the model section (no nested popover).
   let chpEngineMenuOpen = false;
 
   const CHP_ENGINE_SHORT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor" };
@@ -171,9 +168,6 @@
     return isPopoverShown(pop);
   }
   function supportsChpNativeAnchor() {
-    // Mirrors the approved prototype gate: anchor positioning (position-area)
-    // alone is sufficient; the CSS block gates the anchor geometry and the
-    // JS fixed-clamp path remains the fallback for everything else.
     try {
       return typeof CSS !== "undefined" && !!CSS.supports
         && CSS.supports("position-area: block-end");
@@ -476,9 +470,6 @@
       chpModelsErr = false;
       chpPopSig = "";
     }
-    // Load or silently refresh persisted router settings in parallel with the
-    // model catalog so slow CLI probes (such as `agy models`) never stall
-    // reading router_kind/model and external changes are reconciled on reopen.
     const needSettings = refreshSettings || !chpSettingsLoaded || chpSettingsDirty || chpSettingsDrifted();
     const settingsTask = needSettings ? refreshChpSettings({ force }) : Promise.resolve();
 
@@ -1300,9 +1291,6 @@
           }
         };
         requestAnimationFrame(clipClampIfNeeded);
-        // The 180ms entrance animation starts at scale(.96) with a top-left
-        // origin, so the first painted rect is temporarily ~4% narrower and
-        // can hide a real right-edge clip. Re-check once it has settled.
         setTimeout(clipClampIfNeeded, 260);
       }
     };

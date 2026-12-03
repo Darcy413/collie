@@ -822,9 +822,6 @@
         + `</div>`;
     }
 
-    // Active segment: cardless live capsule showing the concrete latest command/file on a single row.
-    // While waiting on background tasks (segWaiting), keep the rail expanded by default (unless
-    // manually collapsed) and never stamp it done until the worker truly settles into idle/done.
     const isExpanded = segWaiting
       ? !tlState.closedTurnIds.has(segKey)
       : (tlState.openTurnIds.has(segKey) || (!foldEnabled && !tlState.closedTurnIds.has(segKey)));
@@ -1685,9 +1682,6 @@
   }
   function loginAuthHintHTML(cardText) {
     if (!loginAuthCardMatches(cardText)) return "";
-    // tx() returns the template with the {cmd} placeholder intact when no vars
-    // are passed; esc() leaves braces untouched, then we inject the one trusted
-    // command chip as markup.
     const tpl = tx("collie.askLoginProxyHint", "未登录该引擎或后台未继承代理？可点左上角切换其他引擎，或在终端运行 {cmd}");
     const sentence = esc(tpl).replace("{cmd}", '<code class="ask-login-cmd">collie service sync-env</code>');
     const retryBtn = `<button type="button" class="ask-login-retry" data-act="login-retry"><svg class="ask-login-retry-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="ask-login-retry-label">${esc(tx("collie.askLoginRetry", "我已登录，重试"))}</span></button>`;
@@ -1748,13 +1742,7 @@
   // A file path in a message: ~/… or /…, ending in a name with an extension.
   // It runs on escaped text, so it never meets a raw quote or tag.
   const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8})(?![\w\/])/g;
-  // Local system, daemon, socket, binary, key, and temp file extensions that
-  // frequently appear in shell commands (e.g. launchctl .../com.collie.node.plist)
-  // and must stay plain copyable text rather than clickable <a> links/chips.
   const NON_LINK_LOCAL_EXT_RE = /\.(?:plist|service|socket|timer|target|mount|path|slice|scope|sock|pid|lock|lck|dylib|so|dll|exe|dmg|pkg|deb|rpm|app|bin|o|a|class|pyc|pyo|wasm|mobileconfig|provisionprofile|xcodeproj|xcworkspace|pbxproj|icns|ttf|otf|woff2?|eot|pem|key|crt|cer|der|p12|pfx|keystore|jks|sqlite|sqlite3|db|db-shm|db-wal|swp|swo|bak|tmp)$/i;
-  // Local file extensions that are NOT valid ICANN DNS TLDs; guards URL
-  // linkifiers from turning file-like hostnames (e.g. http://com.collie.node.plist)
-  // into external links while keeping valid TLDs (.pl, .dev, .io, .sh, .local, etc.).
   const NON_URL_HOST_EXT_RE = /\.(?:plist|service|socket|timer|target|mount|slice|scope|sock|pid|lock|lck|dylib|dll|exe|dmg|pkg|deb|rpm|bin|pyc|pyo|wasm|mobileconfig|xcodeproj|xcworkspace|pbxproj|icns|ttf|otf|woff2?|eot|pem|crt|cer|der|p12|pfx|keystore|jks|sqlite|sqlite3|swp|swo|bak|tmp|jsonl|yaml|yml|toml|conf|cfg|ini|env|txt|pdf|docx?|xlsx?|pptx?|csv|tsv|xml|html?|css|scss|less|tsx|jsx|mjs|cjs|cpp|hpp|java|swift|kt|vue|svelte|diff|patch|log|png|jpe?g|gif|webp|svg|bmp|ico|mp4|webm|m4v|tar|gz|tgz|bz2|xz|7z|rar)$/i;
   function isNonLinkLocalPath(rawPath) {
     const p = String(rawPath || "").trim();

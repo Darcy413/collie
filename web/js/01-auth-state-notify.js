@@ -340,9 +340,6 @@
   let view = null;     // "collie" | "auto" | "pane" | null
   let current = null;  // pane id when view === "pane"
 
-  // Coalesce burst SSE "super"/"state" updates into one animation frame and defer
-  // DOM work while the user is mid-IME composition or actively scrolling upward
-  // through Collie chat history so typing and momentum scrolling never drop frames.
   let superComposing = false;
   let collieScrolling = false;
   let collieScrollEndTimer = 0;
@@ -2351,9 +2348,6 @@
     s.hasPending = Array.isArray(s.pending);
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
     syncReadCursorFromServer(s.last_read_entry_id, s.entries);
-    // Preserve entries sliding off the front of the hub's 60-entry window when
-    // earlier pages are loaded or the viewer is reading above the bottom, so an
-    // anchored historical message never vanishes from the DOM on SSE updates.
     if (!opts?.skipSpill && sup.entries?.length && s.entries.length) {
       const firstPrevId = sup.entries[0]?.id || "";
       const maybeSpilled = !firstPrevId || s.entries[0]?.id !== firstPrevId;
@@ -2397,9 +2391,6 @@
     return !!(w && !w.ended);
   };
   const paneOf = (name) => (name ? getAgentByName().get(name)?.pane_id : undefined);
-  // A worker's status as the sidebar shows it (which knows when it waits on
-  // background work), while never letting a raw "done"/"idle" herdr pane status
-  // mask an explicit "error" or "retrying" worker state.
   const isErrorLikeStatus = (st) => st === "error" || st === "retrying";
   const isSoftSettledStatus = (st) => !st || st === "idle" || st === "done" || st === "unknown";
   function resolveEffectiveWorkerStatus(w, liveAgent) {

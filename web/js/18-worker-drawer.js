@@ -93,9 +93,6 @@
   }
   const WD_MOBILE_TAIL_GROUPS = 8;
   const WD_DESKTOP_TAIL_GROUPS = 2;
-  // Scale initial overlay tail group count with viewport height so tall desktop
-  // portrait monitors (e.g. 900x1600, 1080x1920, 1200x1920) fill the drawer on
-  // first paint instead of top-aligning a short tail and teleporting on backfill.
   function wdMobileTailGroups() {
     const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 0;
     if (vh <= 960) return WD_MOBILE_TAIL_GROUPS;
@@ -595,9 +592,6 @@
   }
   function clearWdMoreInlinePos() {
     if (!wdMoreMenu?.style) return;
-    // While the close-fade freeze pin owns the coordinates, do not wipe them:
-    // clearing left/top here would make the fading menu snap to its static
-    // origin (the same corner-jump bug as the peer mode menu).
     if (wdMoreMenu._closePin) return;
     wdMoreMenu.style.top = "";
     wdMoreMenu.style.right = "";
@@ -2228,9 +2222,6 @@
         const booting = isBootingAgentWorker(ctx);
         const liveIsAgent = !!(ctx.liveAgent && ctx.liveAgent.is_agent);
         const supIsAgent = !!(ctx.supW && !ctx.supW.ended && ctx.supW.kind && ctx.supW.kind !== "shell");
-        // Never leak raw plain-shell terminal fallback for a live or booting structured agent
-        // worker when a remote/newly-started /chat SSE briefly emits meta{status:"shell",kind:""}
-        // before the remote node identifies the agent CLI process.
         const isStillAgent = liveIsAgent || booting || (supIsAgent && !wdMetaShell);
         if (!isStillAgent) {
           clearSkel();
@@ -2709,9 +2700,6 @@
     const switching = !!opts.switching;
     const desktopMode = isDesktopDrawerViewport();
     const dismissAll = !!opts.dismissAll;
-    // Ignore re-entrant non-immediate closes while a close animation is already in flight
-    // (e.g. rapid double-click on × or duplicate SSE end events) so the active glide/slide
-    // completes smoothly instead of snapping straight to hidden (#t24088).
     if (!opts.immediate && !switching && !activeWorkerKey && !hadWorker && !wdDrawer.hidden && (wdDrawer.classList?.contains("is-closing") || wdDrawer.classList?.contains("is-sheet-closing"))) {
       return;
     }

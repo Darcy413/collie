@@ -12,9 +12,6 @@
   let wdFromThread = "";
   let wdTaskTitle = "";
   let wdTaskNote = "";
-  // Generation token for Worker drawer scroll restoration (scheduleWdScrollRestore).
-  // Bumped on every open/close so retry callbacks from a previous round-trip
-  // cannot overwrite the scroll position of a newer drawer state.
   let wdScrollRestoreGen = 0;
   let wdScrollRestoreActive = false;
   let wdMode = store.get("wdMode", "chat");
@@ -63,9 +60,6 @@
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
     return Math.max(480, innerWidth - sideW);
   };
-  // Single unified desktop width policy shared by #file-view, #thread-drawer, and #worker-drawer (#t12811, #t12820, #t24295):
-  // default matches CSS --drawer-default-w: clamp(440px, 34vw, 540px); widened state splits remaining desktop space
-  // after the sidebar 50:50 (avail * 0.50) with a comfortable minimum floor and main-chat safety margin.
   const drawerDefaultW = (overrideSideW) => {
     const avail = drawerAvail(overrideSideW);
     const std = Math.round(Math.min(540, Math.max(440, innerWidth * 0.34)));
@@ -1060,15 +1054,9 @@
     thread: "话题",
     worker: "任务",
   };
-  // Lower rank = outer/parent drawer. Pushing an entry drops every existing
-  // entry of equal-or-higher rank, so the stack stays an acyclic chain such as
-  // [worker], [notes, worker] or [notes, thread, worker].
   const DRAWER_KIND_RANK = { notes: 0, thread: 1, worker: 2 };
   let drawerReturnStack = [];
   let drawerHistoryGen = 0;
-  // Tracks which width regime the synthetic drawer history lineage belongs to,
-  // so crossing the 1000px boundary (rotation / window resize) detaches the
-  // lineage without discarding the in-memory return stack.
   let drawerHistorySyncActive = isDrawerHistorySyncEnabled();
   let _pendingDrawerUnwind = 0;
   let _pendingDrawerUnwindTimer = 0;
@@ -1104,9 +1092,6 @@
       scrollTop: tdBodyEl ? Math.max(0, Math.round(tdBodyEl.scrollTop || 0)) : 0,
     };
   }
-  // Captures the currently open Worker drawer as a return origin. The Worker
-  // scroll container is #wd-thread.thread (flex:1; overflow:auto), not the
-  // #wd-viewer wrapper, so scroll position is read from wdThreadEl.
   function captureWorkerReturnTo() {
     if (!activeWorkerKey) return null;
     return {
@@ -1201,9 +1186,6 @@
   }
   function pushDrawerHistoryDepth(depth) {
     if (depth <= 0 || typeof history?.pushState !== "function") return;
-    // Synthetic drawer history (and the physical back-gesture sync) is only
-    // used on narrow sheet viewports. Wide desktop/iPad-landscape keep browser
-    // Back bound to hash routing; the in-memory ← stack works without it.
     if (!isDrawerHistorySyncEnabled()) return;
     if (!drawerHistoryGen || depth === 1) drawerHistoryGen++;
     try {
@@ -1253,9 +1235,6 @@
     if (!entry) return false;
     const rank = DRAWER_KIND_RANK[entry.kind];
     if (rank === undefined) return false;
-    // Enforce an acyclic parent chain by rank: drop entries at the same rank
-    // or deeper (e.g. re-entering a Worker from a Worker origin replaces the
-    // old Worker slot) and keep outer parents such as notes/thread.
     drawerReturnStack = drawerReturnStack
       .filter((e) => (DRAWER_KIND_RANK[e.kind] ?? -1) < rank)
       .concat([entry]);
@@ -1493,9 +1472,6 @@
       if (onHide) onHide();
     };
     drawerEl._sdCloseOnEnd = done;
-    // Settle only on transitionend + failsafe timer (never transitioncancel): when closing
-    // mid-open or right after a spring-back, Chromium/WebKit fires transitioncancel for the
-    // superseded opening transform on Frame 0 before the new close transition starts (#t24088).
     drawerEl.addEventListener?.("transitionend", done);
     const fallbackMs = innerWidth <= 760 ? 310 : 300;
     drawerEl._sdHideTimer = setTimeout(done, fallbackMs);
@@ -2436,9 +2412,6 @@
       });
     }
 
-    // 2) Scrollable content areas: touch pull-from-top (scrollTop <= 0) to smoothly dismiss.
-    // Never intercepts desktop mouse selection, horizontal code/table swipes, scrolling when scrollTop > 0,
-    // or long-press text selection; blocks iOS Safari rubber-band & CriOS pull-to-refresh on takeover.
     for (const area of scrollAreas) {
       if (!area) continue;
       let state = "idle"; // "idle" | "armed" | "dragging" | "rejected"
@@ -2708,9 +2681,6 @@
           || (_drawerGlideState?.kind === "close" && _drawerGlideState?.drawerEl === dr)
         )
       );
-      // Self-heal any orphaned closed drawer/scrim (e.g. if iOS WebKit suspended a close timer
-      // across app switch / bfcache resume or a drag gesture lost capture), without killing
-      // an active desktop glide or overlay sheet close animation (#t24088).
       if (!open && !isActive && dr && (forceHeal || !isClosing)) {
         if (dr._sdHideTimer) {
           clearTimeout(dr._sdHideTimer);
@@ -2941,9 +2911,6 @@
     const deltaW = Math.max(0, sideW - SIDE_RAIL_W);
     let sideFrom = 0, sideTo = 0, chatFrom = 0, chatTo = 0, compFrom = 0, compTo = 0;
     if (want) {
-      // Collapsing left sidebar (sideW -> 54px rail): flat same-plane glide with anchored counter-translated rail (#t12980, #t12984, #t12988).
-      // On #v-collie, stage --side-w at sideW (.app.is-side-closing) and translate .viewer.chatbg + #super-composer from 0 -> target delta
-      // so Frame 0 has zero layout reflow, zero WebKit scroll-layer desync, and monotonic glide with zero end bounce (#t20924).
       sideFrom = 0;
       sideTo = -deltaW;
       const fromM = threadMetrics(sideFromMainW, colW, gutter);
@@ -2962,9 +2929,6 @@
         compTo = nextNotesShift;
       }
     } else {
-      // Expanding left sidebar (54px rail -> sideW, Plan A, #t22686): Column 1 already holds final
-      // --side-w and #crew is hidden on Frame 0, so .viewer.chatbg + #super-composer + .d-title
-      // glide purely on GPU from collapsed visual coordinates straight into 0 (exact S1 steady state).
       sideFrom = -deltaW;
       sideTo = 0;
       const fromCenter = SIDE_RAIL_W + sideFromMainW / 2 + prevNotesShift;

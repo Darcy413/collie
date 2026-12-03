@@ -1041,9 +1041,6 @@
         }
         return;
       } else if (targetTab === "timers") {
-        // The Recommended partition renders the three official routines from the
-        // same Settings envelope the Settings tab uses; load it in parallel and
-        // never let its failure block the custom-timer list.
         const [r, routines] = await Promise.all([
           api("/api/super/timers?ended_limit=0", { etagKey: "timers" }),
           loadRecommendedRoutines().catch(() => null),
@@ -1397,9 +1394,6 @@
     const builtinLive = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
     const notify = r?.notify || {};
     const hasWebhook = !!String(notify.notify_webhook || "").trim();
-    // Mirror the backend notification branch (super.go sendNotifications):
-    // once the Feishu bot long connection is ready it owns outbound pushes and
-    // the legacy lark-cli switch is only the disconnect fallback.
     const feishuManaged = live.some((x) => x.kind === "feishu" && intEffectiveState(x) === "connected");
     const peerInfo = peerCardSummary(pr);
     const peerList = Array.isArray(pr?.peers) ? pr.peers : [];
@@ -1691,9 +1685,6 @@
         const wasOpen = isPeerPopOpen(pop);
         const hadPin = !!pop._closePin || !!pop._lastOpenRect;
         if (wasOpen || hadPin) {
-          // Tab switches and modal teardown hide/unmount the anchor trigger in the
-          // same frame; suppress any in-flight or new exit fade immediately so a
-          // closing menu can never paint a ghost frame over the sidebar or new tab.
           pop.classList?.add("is-instant-hide");
           if (wasOpen) {
             pop._skipClosePin = true;

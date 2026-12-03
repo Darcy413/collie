@@ -473,9 +473,6 @@
     window.__collieHideSearchPanel?.();
   }
 
-  // Initial enter/reload scroll-anchor lock: keeps bottom or #unread-sep pinned
-  // while asynchronous screenshots / fonts expand #super-thread height, and
-  // releases immediately on the user's first manual scroll or after 2500ms.
   const INITIAL_ANCHOR_MS = 2500;
   let collieInitialAnchor = null;
   function cancelInitialAnchor() {
@@ -875,9 +872,6 @@
     const newRf = freshMsg.querySelector?.(":scope > .report-fold");
     if (oldRf?.open && newRf) newRf.open = true;
 
-    // Preserve live file image galleries, mounted HTML iframe cards, and open inline
-    // reply boxes in place without detaching them (detaching an <iframe> reloads it;
-    // detaching an open <textarea> drops focus/IME composition and replays animations).
     const liveAnchorKey = (node, isLive) => {
       if (!node || node.nodeType !== 1) return "";
       if (node.hasAttribute?.("data-file-gallery-wrap") && node.dataset?.gallerySig) {

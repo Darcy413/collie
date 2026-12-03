@@ -591,9 +591,6 @@
       selectionBackground: "rgba(127,127,127,.3)",
     };
   }
-  // The pane keeps its own width (herdr can't resize it for us), so a phone
-  // can't fit 120 columns legibly: there it shows the screen at a readable
-  // size and scrolls sideways, or, with 全览, the whole width at once.
   const narrowScreen = matchMedia("(max-width: 760px)");
   narrowScreen.addEventListener?.("change", () => {
     if (view !== "collie") return;
@@ -1641,9 +1638,6 @@
     return true;
   }
 
-  // A stream sends {base, from, msgs}: the first (and every reconnect) has
-  // from === base and carries the whole view; later ones replace the
-  // messages from position `from` on, and `base` moves when old ones fall off.
   function applyPatch(el, p) {
     let list = el._msgs, base = el._base;
     if (!list || p.from === p.base || p.from < base || p.from > base + list.length) {
@@ -2253,9 +2247,6 @@
       });
     }
   }
-  // Any conversation scrolled to its top brings in the page before: each
-  // thread says how (_loadMore), this one listener notices.
-  // (#super-thread is prefetched earlier inside its own rAF-throttled handler.)
   document.addEventListener("scroll", (ev) => {
     if (performance.now() < programmaticScrollUntil) return;
     const s = ev.target;
@@ -2270,9 +2261,6 @@
     el._loadMore();
   }, { capture: true, passive: true });
 
-  // Opening a thread: what was on screen last time shows at once and the live
-  // stream updates it; a thread never opened shows a skeleton of a
-  // conversation, so nothing jumps when the messages land.
   const threadCache = new Map();
   const threadPlanCache = new Map();
   function keepThreadPlan(key, plan) {
@@ -2597,9 +2585,6 @@
 
   const WORKER_EVENT_WRAP_RE = /^\[collie\]\s+\d+\s+new\s+events?(?:\s*\([^)]*\))?\s*\n+/i;
   const WORKER_TRIGGER_HEAD_RE = /^#(t\d+)\s*·\s*([^\n]+)\n/;
-  // Light Worker follow-up batches: match both legacy "[collie] Follow-up …"
-  // headers already on disk and the bracket-free "Follow-up (ref #t123):" /
-  // "Follow-ups (N):" + "Ref #t123:" headers.
   const WORKER_FOLLOW_WRAP_RE = /^\[collie\]\s+(?:Follow-up for this task|\d+\s+follow-ups for this task\s*\([^)]*\))\s*\n+/i;
   const WORKER_FOLLOW_HEAD_RE = /^#(t\d+)\s*·\s*(\d{1,2}:\d{2})\s*\n/;
   const WORKER_FOLLOW_SECTION_RE = /\n*#(t\d+)\s*·\s*\d{1,2}:\d{2}\s*\n/g;
@@ -2886,9 +2871,6 @@
       if (w?.ended || w?.last_report || c.past) return false;
       const st = resolveEffectiveWorkerStatus(w, pane);
       if (st === "done" || st === "idle" || st === "gone" || st === "error" || st === "failed") return false;
-      // Mature live workers (non-starting, past the 45s initial boot window) hitting transient
-      // structured:false or empty patches during cold open / reconnect must keep their task brief
-      // calmly collapsed instead of popping it open over the drawer.
       if (st !== "starting") {
         const createdMs = parseCreatedMs(w?.created_at || pane?.created_at || pane?.started);
         if (createdMs > 0 && (Date.now() - createdMs) >= 45000) return false;
@@ -3307,9 +3289,6 @@
       turn.isLastTurn = isLast;
       const raw = turn.rawItems;
 
-      // Keep thoughts and tool calls folded into collapsible execution rails while letting
-      // human-facing progress narrations (assistant messages between tool steps) flow directly
-      // on the paper stream so active workers stay readable instead of mostly blank.
       let curSteps = [];
       let stepSegCount = 0;
       const flushSteps = () => {
@@ -3397,9 +3376,6 @@
         turn.isWaiting = false;
       }
 
-      // Once a turn is completed with a final reply (and no longer live-working or waiting),
-      // collapse all pre-reply thoughts, tool calls, and interim narrations into one
-      // unified chronological execution rail while leaving ask/compaction nodes untouched.
       const hasFinalReply = turn.replies.length > 0;
       const hasExplicitFinal = turn.replies.some((r) => r.msg?.phase === "final");
       if (turn.status === "done" && hasFinalReply && (!isLast || (!isLiveWorking && !isWaiting) || hasExplicitFinal)) {
@@ -4143,9 +4119,6 @@
       }
       return true;
     }
-    // Preserve completed leading blocks (paragraphs, code blocks, tables, KaTeX,
-    // Mermaid cards, images) untouched so high-frequency streaming only mutates
-    // and hydrates the trailing growing block(s).
     let prefix = 0;
     const prevLen = curKids.length;
     const minLen = Math.min(prevLen, nextKids.length);
@@ -4876,9 +4849,6 @@
     let hydrateTargets = null; // null => full container hydrateRichContent(el)
     let promptsDirty = true;
     if (canPatchInPlace && typeof document.createElement === "function") {
-      // Patch only turns whose underlying message/status data actually changed,
-      // reconciling inside each turn by segment/capsule/step key so existing nodes
-      // never flash or replay motion, and live->done CoT collapse glides smoothly (#t21066).
       const dropHead = fwdAlign.dropHead;
       const overlap = old.length - dropHead;
       if (dropHead > 0 && !was && !el._pendingReconnectAnchor) {
@@ -4917,9 +4887,6 @@
       }
       if (!el._deferEarlierRowSync) syncEarlierRowPreservingScroll(el, desiredEarlierRowState(el), { skipSyncScroll });
     } else if (domMatchesOld && oldKeys && old.length > 0 && blocks.length >= old.length && typeof el.insertBefore === "function") {
-      // Suffix-preserving prepend reconciliation: keep existing turn DOM nodes alive
-      // (zero replay on existing turns, exact anchor stability) and softly animate only
-      // the newly prepended historical turns.
       let suffixMatched = 0;
       let oi = oldKeys.length - 1;
       let ni = turnContentKeys.length - 1;

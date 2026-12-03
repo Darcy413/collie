@@ -688,9 +688,6 @@
     const { sessionKey, isCollieExternal, isCollieHist } = buildCollieSessionFilter();
     const visibleExt = ext.filter((e) => !isCollieExternal(e));
     const going = (e) => e.live && e.status !== "idle" && e.status !== "unknown";
-    // Plan A: blocked / needs-confirmation panes are pinned to the very top of
-    // 工作中 (among themselves they keep compareLiveSession creation order);
-    // every other row keeps the hard-won stable slot order below.
     const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
     const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked");
     const live = [...panes, ...visibleExt.filter(going)].sort(compareLiveSession);
@@ -705,9 +702,6 @@
           : `${totalLive}`;
     setText($("#live-count"), liveCountText);
 
-    // A deep link may resolve after the first poll: if the target session sits
-    // past the initial 8 items (or the section was collapsed), expand once so
-    // the active item is immediately visible, then let the viewer toggle freely.
     const liveId = (s) => (s.pane_id ? s.pane_id : s.id);
     if (liveRevealTarget) {
       const idx = live.findIndex((s) => liveId(s) === liveRevealTarget);
@@ -1527,9 +1521,6 @@
   let pairing = { browser: null, machine: null }; // {code, expires}
   let devPayload = null; // last /api/devices payload, for rename cell defaults
 
-  // Inline rename state for the Devices page: exactly one editor at a time.
-  // key = "<kind>:<id>" with kind "hub" (this hub's own computer, id ""),
-  // "machine" (a paired collie node) or "device" (browser/phone).
   const devRename = { key: "", draft: "", busy: false, timer: 0 };
   const DEV_RENAME_PENCIL_SVG = `<svg class="dev-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const devRenameKey = (kind, id) => kind + ":" + (id || "");
@@ -1549,9 +1540,6 @@
     const info = devRowInfo(kind, id);
     return String(info.alias || "").trim() || info.name || "";
   }
-  // Name cell for a computer / browser row: the name itself is a quiet
-  // inline-rename trigger (pencil appears on hover / focus / coarse pointers),
-  // swapping to a borderless input while editing. Empty input clears the alias.
   function devNameCellHTML(kind, id, name, alias) {
     const key = devRenameKey(kind, id);
     const raw = String(name || "");
@@ -2253,9 +2241,6 @@
   $("#devices-body").addEventListener("change", (e) => {
     if (e.target.id === "dev-addr") { devAddr = e.target.value; store.set("pairAddr", devAddr); e.target.blur(); loadDevices(); }
   });
-  // Adding another hub: its phone link carries a one-time pairing code; trade
-  // it for a token of its own (the cookie that link would set can't be used
-  // from this page) and keep the token here, for every browser of this hub.
   $("#devices-body").addEventListener("submit", async (e) => {
     if (e.target.id !== "add-hub") return;
     e.preventDefault();
@@ -2354,9 +2339,6 @@
         await loadHubs(); loadExternal(); loadHistory(); loadDevices();
       }
       else if (b.dataset.delDev) {
-        // If this row's rename editor is open (the remove click blurred it and
-        // armed the 80ms commit), drop that pending edit: the device is going
-        // away and a late rename would 404 into a noisy error toast.
         const rk = devRename.key ? devRenameParseKey(devRename.key) : null;
         if (rk && rk.id === b.dataset.delDev) {
           clearTimeout(devRename.timer);

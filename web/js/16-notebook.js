@@ -90,9 +90,6 @@
       if (el?.style) el.style.transform = "";
     }
   }
-  // Smooth 60 FPS rAF matrix glide for the floating white-paper side card on wide desktop.
-  // When any right three-in-one drawer is docked in Grid Column 3, .main itself narrows to
-  // (canvas - drawerW) so no translate3d offset is needed (zero double-shift, zero clipping).
   function syncCollieLeftShift(mode, opts = {}) {
     const nextMode = mode === "notes" && isWideNotesViewport() ? "notes" : "none";
     const reserve = nextMode === "notes" ? 280 : 0;
@@ -176,9 +173,6 @@
       if (!topEl) return;
       h = Math.round(topEl.offsetHeight || 60);
     }
-    // Wide desktop (>= 1360px): #crew is bounded to the left of #notes-pane, so excluding
-    // #crew's height from --collie-top-h ensures toggling the left sidebar never shifts
-    // #notes-pane vertically when #crew appears or disappears (dy = 0).
     if (isWideNotesViewport()) {
       const crewEl = $("#crew");
       const crewH = crewEl && typeof crewEl.offsetHeight === "number" ? Math.round(crewEl.offsetHeight) : 0;
@@ -361,9 +355,6 @@
         : `<li class="np-empty">${esc(tx("notes.emptyTasks", "暂无进行中事项"))}</li>`;
     }
 
-    // 2. 目标 / Goals (standalone persistent section, unified with global notesExpanded:
-    // hidden when empty; compact shows top 1–2 core goals prioritizing [~] doing + lightweight +N pill;
-    // expanded reveals full frameless O → KR two-tier structure + okr.md / okr-done.md links)
     const rawObjs = Array.isArray(okr?.objectives)
       ? okr.objectives.filter((o) => o && Array.isArray(o.items) && o.items.length > 0)
       : [];
@@ -517,9 +508,6 @@
       appEl?.classList?.contains("has-worker")
     );
     const blockedByPopover = hasTopRightOverlay();
-    // On wide desktop, #notes-pane lives inside parked #v-collie (content-visibility: hidden).
-    // Leaving #/collie freezes its open/slot state untouched so returning reveals it in-place
-    // on frame 0 with zero transition replay, zero opacity blink, and zero layout jitter.
     if (view !== "collie" && isWideNotesViewport()) {
       sidePaneOverlay = "";
       notesOpen = false;
@@ -760,9 +748,6 @@
       if (isWideNotesViewport()) persistSidePanePref(targetMode);
       else sidePaneOverlay = targetMode;
       loadNotebook(true);
-      // Smooth 240ms lockstep handoff when switching from an open right 3-in-1 drawer to 小本本 (#t12807):
-      // never pass immediate:true (which caused a 1-frame hard snap); let close*Drawer glide out and
-      // invoke syncNotebookVisibility({ deferShift: desktopCloseAnim }) on the exact same curve.
       const hadThread = !!activeThreadRoot;
       const hadWorker = !!activeWorkerKey;
       const hadFile = !!$("#app")?.classList?.contains("has-file");

@@ -1673,9 +1673,6 @@
       saver.flush();
     });
 
-    // Selects and checkboxes save immediately on change. The official routine
-    // controls moved to Automation → Timers → Recommended and are bound by the
-    // delegated #auto-body change/focusout handlers + flushRecommendedRoutines.
     for (const name of ["rotate_pct", "dream_at", "notify_level", "bypass", "paused"]) {
       form[name]?.addEventListener("change", () => saver.flush());
     }

@@ -174,13 +174,7 @@
     return { text: "", err: false, title: tx("side.autoTip", "自动化 · {text}", { text: idleDetail }) };
   }
 
-  // ── Plan A (#t16992): unified 工作中 three-state herd + tightened Recent ──
-  // Recent collapses to the first N rows; the expand/collapse choice reuses the
-  // persisted `extAll` store key (localStorage collie.extAll).
   const RECENT_PLAN_A_N = 3;
-  // Per-pane completion signatures for the 刚完工未读 → 已读完工 transition.
-  // Keyed `p:<pane_id>`; value `<status>@<createdMs>`. A status/creation change
-  // (a fresh episode on the same pane) re-arms the unread cue.
   const HERD_SEEN_STORE_KEY = "planAHerdSeen";
   function herdSeenMap() {
     const m = store.get(HERD_SEEN_STORE_KEY, {});
@@ -361,9 +355,6 @@
 
     const online = machines.filter((m) => m.local ? state.ok : m.online).length;
     setConnDotState(online > 0);
-    // Rich long text stays in the tooltip; the visible footer label is the Plan A
-    // noun-led compact form 「设备 · 本机在线」 / 「设备 · N 在线」 (single inline
-    // line, zero height gain vs the old status-text span).
     const devStatusLong = !online
       ? tx("side.herdrUnavailable", "herdr 不可用")
       : multi
@@ -843,9 +834,6 @@
           if (collieLayoutLock !== lock) return;
           if (sync) { finish(); return; }
           if (_isGlideActive()) {
-            // Re-anchor scrollTop once after Frame 0 layout commits (already clean — 0 forced
-            // reflow when offscreen rows are parked) while keeping collieLayoutLock armed for
-            // the full glide duration until _drawerGlideCleanup settles it.
             if (view === "collie") applyColliePos(sc, snap);
             return;
           }
@@ -958,9 +946,6 @@
     apply();
     if (typeof requestAnimationFrame === "function") requestAnimationFrame(apply);
   }
-  // Defer scroll-anchor capture until scrolling truly settles (`scrollend` + trailing coalesce
-  // so stepped wheel ticks or programmatic frame-by-frame scroll never trigger per-frame anchors).
-  // route() still captures synchronously before departing a view.
   let scrollEndTimer = 0;
   function scheduleScrollSettleCapture(delayMs) {
     clearTimeout(scrollEndTimer);
