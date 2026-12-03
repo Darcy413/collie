@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -21,7 +20,7 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 	root := filepath.Join("..", "..")
 	read := func(rel string) string {
 		t.Helper()
-		b, err := os.ReadFile(filepath.Join(root, rel))
+		b, err := readWebBundleFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -116,7 +115,7 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
 const root = process.argv[1];
-const appSrc = fs.readFileSync(path.join(root, "web", "app.js"), "utf8");
+const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
 
 function extractFn(src, name) {
   const start = src.indexOf("function " + name + "(");

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -770,7 +769,7 @@ func TestRouterQuotaFallbackFrontendI18nDemoAndCleanRoom(t *testing.T) {
 
 	root := filepath.Join("..", "..")
 	read := func(rel string) string {
-		b, err := os.ReadFile(filepath.Join(root, rel))
+		b, err := readWebBundleFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -871,7 +870,7 @@ assert.strictEqual(I.localizeEventText("切到 Codex", "en"), "Switch to Codex")
 assert.strictEqual(I.localizeEventText("切到 Claude 默认模型", "en"), "Switch to Claude default model");
 
 // Extract and verify fallback encoder/decoder + settings HTML contract from web/app.js.
-const appSrc = fs.readFileSync(path.join(root, "web/app.js"), "utf8");
+const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
 const mStart = appSrc.indexOf('const ROUTER_FALLBACK_SEP = "|";');
 const mEnd = appSrc.indexOf("  function engineOverridesSectionHTML(", mStart);
 assert.ok(mStart > 0 && mEnd > mStart, "could not locate fallback helpers block in web/app.js");
