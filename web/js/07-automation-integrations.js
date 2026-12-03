@@ -1600,16 +1600,6 @@
   const isPeerPopOpen = (pop) => !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open")));
   const anyPeerPopOpen = () => isPeerPopOpen($("#peer-mode-popover")) || isPeerPopOpen($("#peer-action-popover"));
 
-  // ─── Popover close-position freeze ────────────────────────────────────────
-  // Exit animations keep a popover painted for ~120-160ms after
-  // hidePopover(). Its position must stay frozen at the open spot for that
-  // whole window: tearing down the CSS-anchor name on the trigger (peer menus)
-  // or clearing inline fixed coordinates (worker "more" menu fallback) at
-  // close start makes anchor/inset resolution collapse to the static origin,
-  // so the fading menu flashes to the page corner (reported as the mode
-  // dropdown "flying to (0,0)" over the sidebar). The helper captures the last
-  // on-screen rect and pins explicit fixed insets until the fade ends, then
-  // restores the previous inline positioning state.
   function releasePopoverClosePin(pop) {
     const pin = pop?._closePin;
     if (!pin) return;
@@ -1658,13 +1648,6 @@
       s.setProperty("width", `${Math.round(rect.width)}px`);
       s.setProperty("min-width", `${Math.round(rect.width)}px`);
     }
-    // Neutralize CSS anchor positioning for the freeze. While position-area
-    // stays active, Chrome composes the anchor-derived alignment with the
-    // explicit top/left insets (the pinned box lands offset by the anchor
-    // position), so the captured rect would not be reproduced. `none`/`auto`
-    // are the valid initial keywords (position-area's initial is `none`).
-    // The top-layer popover's fixed containing block is the viewport even
-    // when DOM ancestors carry contain/transform, so viewport coords map 1:1.
     s.setProperty("position-area", "none");
     s.setProperty("position-anchor", "auto");
     // Match the safety window to the actual (possibly slowed/tested) fade.
@@ -1735,20 +1718,7 @@
     clearPeerPopAnchor();
     peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
   }
-  // Close-pin chokepoint for every anchored, fade-out popover in the app
-  // (the two peer menus and the worker-drawer "more" menu). Wrapping the
-  // native hidePopover() makes pinPopoverForClose() run SYNCHRONOUSLY before
-  // the close state changes, for every call site — including menu-item
-  // handlers that call hidePopover() and then synchronously re-render their
-  // row/card (rename/addr/revoke, mode picks with optimistic patches). Those
-  // re-renders destroy the CSS-anchor trigger in the same task; the popover
-  // `toggle` event (whose closed handler also pins) is dispatched async, so a
-  // pin taken there could capture the snapped (0,0) origin and the exit fade
-  // would ghost over the sidebar. The pin helper is idempotent via _closePin,
-  // so the toggle handler's own pin and the explicit pins stay no-ops. The
-  // native popovertarget default-action close (wd-more button) does not call
-  // this wrapper and is covered by the early pin in its click listener;
-  // native light-dismiss is covered by the beforetoggle + toggle pins.
+  // Run pinPopoverForClose() synchronously before hidePopover(), since toggle is dispatched async.
   function guardPopoverClosePin(pop) {
     if (!pop || pop.__closePinGuarded || typeof pop.hidePopover !== "function") return;
     pop.__closePinGuarded = true;

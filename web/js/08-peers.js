@@ -152,16 +152,6 @@
 
   function peerDataSig(pr) {
     if (!pr) return "";
-    // default_mode is part of the card's persisted settings: CLI / another
-    // device may change it while this modal is open, so the signature must
-    // cover it or refreshPeerModalData() would never re-sync genMode.
-    // hub_bio and per-peer note are the v0.3.25 one-line bio/note fields;
-    // they must likewise trigger a list/card re-patch when changed elsewhere.
-    // name_auto drives the first-run name guidance; the marker flips once the
-    // user saves a name and must re-patch the hint without a full re-render.
-    // hub_avatar is this hub's custom assistant avatar snapshot; an identity
-    // save changes it and must re-patch the Collie card mark via the same
-    // signature-driven refresh.
     return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.hub_avatar || "", pr.enabled !== false, pr.default_mode || "", pr.name_auto === true ? "1" : "0", pr.addrs || [], pr.peers || [], pr.blocklist || []]);
   }
 
@@ -255,13 +245,6 @@
     d.inviteErr = "";
     patchPeerQRCard();
     try {
-      // Do NOT send `mode` here on plain card open/refresh: the invite
-      // endpoint inherits the persisted peer_card_mode (written by
-      // POST /api/super/peers/settings or `collie peer config --mode`).
-      // Sending the draft's optimistic genMode (hardcoded "advise" before
-      // this fix) overwrote a CLI-selected propose/notify the moment the
-      // card page was opened. Explicit mode changes go through the settings
-      // endpoint first (see the default-mode popover handler).
       const inv = await api("/api/super/peers/invite", { body: { reset: !!reset } });
       if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
       const qrTarget = peerInviteJoinURL(inv) || inv?.invite_code || "";
@@ -2235,13 +2218,6 @@
       if (inp && inp.value !== displayName) inp.value = displayName;
     }
 
-    // The card bio's source of truth is the peers payload (GET
-    // /api/super/peers, the same persisted kv the settings POST writes).
-    // The invite echo carries the same bio for the handshake but can be one
-    // refetch stale right after a save (ensurePeerInvite patches the card
-    // before the new invite lands). Prefer data and use nullish checks so an
-    // explicit "" (bio cleared) is respected instead of falling through to the
-    // stale invite's non-empty bio and reverting the just-saved display.
     const displayBio = String(
       data.hub_bio != null ? data.hub_bio
         : (inv?.hub_bio != null ? inv.hub_bio : (d.hubBioInput || ""))
@@ -2412,10 +2388,6 @@
   const PEER_NOTE_PENCIL_SVG = `<svg class="pm-note-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const PEER_BIO_PENCIL_SVG = `<svg class="pm-bio-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 
-  // Name cell for a known pal: the name itself is a quiet inline-rename
-  // trigger by default (pencil appears on hover / focus / coarse pointers),
-  // and swaps to an inline input while renaming. Pending incoming cards keep
-  // the static requester name — naming happens through the Approve flow.
   function peerNameCellHTML(p, d) {
     const pid = esc(p.id);
     if (d.renamingPeerId === p.id) {
@@ -2429,11 +2401,6 @@
     </button>`;
   }
 
-  // Faint one-line note subtext for an already-added pal row. When a note
-  // exists it is shown as a single ellipsized line; when empty the quiet
-  //「添加一句备注…」affordance is the trigger. Both swap to the same
-  // borderless inline editor as the name cell; saves PATCH {note} and an
-  // empty value clears the note.
   function peerNoteCellHTML(p, d) {
     const pid = esc(p.id);
     if (d.noteEditingId === p.id) {
@@ -2685,10 +2652,6 @@
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
-    // Switching from the note cell: finalize its pending PATCH first so its
-    // 80ms blur commit cannot fire across the re-render and cascade-close the
-    // rename editor being opened. If the save failed and kept the note editor
-    // mounted, stay put for retry / Esc.
     if (d.noteEditingId === pid) {
       await commitPeerNote(pid, true);
       if (d.noteEditingId === pid) return;
@@ -2782,10 +2745,6 @@
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
-    // Switching from the name cell: finalize the pending rename PATCH first
-    // (the click just blurred the rename input and armed its 80ms commit) so
-    // the delayed commit cannot re-render over the note editor being opened.
-    // If the rename save failed and kept the name editor mounted, stay put.
     if (d.renamingPeerId === pid) {
       await commitPeerRename(pid, true);
       if (d.renamingPeerId === pid) return;
@@ -2866,14 +2825,6 @@
     }
   }
 
-  // ── Pending approval card: staged name + note, submitted on Approve ──
-  // Fold any still-mounted pending name/note inputs into the staged draft and
-  // disarm their 80ms blur commits. Switching between the two cells must call
-  // this BEFORE the full-slot re-render: the click on the other cell blurs the
-  // open input and arms its delayed commit, while the re-render remounts the
-  // cell from its edit-start seed; the stale delayed commit would otherwise
-  // revert the typed value and its re-render would cascade-close the newly
-  // opened editor (real-browser acceptance regression on the fast click path).
   function flushPendingStageInputs(pid) {
     const d = intModalDraft;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
@@ -3614,10 +3565,6 @@
     // Primary CTA: copy invite link
     $("#peer-copy-invite")?.addEventListener("click", async () => {
       if (!d.invite?.invite_code) return;
-      // First-run guidance: with the auto seed still unconfirmed, focus the
-      // name editor and nudge the hint instead of copying a card whose name
-      // the user has not recognized/confirmed. Non-blocking: the next click
-      // after saving proceeds to copy.
       if (d.data?.name_auto === true) {
         openNameEditor();
         nudgePeerNameHint();

@@ -1,7 +1,3 @@
-  // A worker's comings and goings: its spawn line shows where it stands, and
-  // a dialog waiting on the human shows as a card below. Worker process errors
-  // route to Collie (Router) and live in the worker drawer / inbox instead of
-  // injecting raw error cards into chat:main; only Collie/system errors stay.
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
   const WORKER_ERR_CHATTER = /\s(?:出错了(?:（已自动重试\s*\d+\s*次）)?[：:]|的\s+\S+\s+没有跑起来（或已退出），任务没发出去)/;
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && (
@@ -81,12 +77,6 @@
   const ICON_TD_USER = `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.2 24.4c.4-6.8 5.2-11.2 14.4-11.4 7.2-.2 12.2 2.5 13.8 8.3"/><path d="M18.2 24.4c9.2-3.2 22.2-4.2 35-2.4"/><path d="M43.2 21.5c.2 2.4.8 4.2 3.6 7.4.6.7.1 1.7-.9 2l-2 .5c.2 2.8-.8 5.2-3.6 6.4-2.8 1.2-6.4 1-9.2-.3"/><path d="M20.2 24c-1.6 3.8-1.2 7.8 1.8 10.4"/><path d="M24.2 35.2c.2 2.4-.2 4.6-.8 6.4-5.4 2-9.2 5.8-10.9 11.9"/><path d="M23.4 41.6c4.2 3.6 10.2 3.8 15.2.6 4.6 2.1 8.5 5.6 10.9 11.3"/></g><circle cx="39.4" cy="27.2" r="1.45" fill="currentColor" stroke="none"/></svg>`;
   const entryKey = (e) => (e && (e.id || e._localId)) || "";
   // @@MSG_GROUP_BOUNDARY_START@@
-  // Consecutive Collie rows stay merged (avatar rail quiet, cont rhythm) only
-  // while they are the same reply run: same reply anchor, no decision/check
-  // card on either side, no rendered quote bar on the later row, and inside
-  // the shared 10-minute window. Any other boundary is a new independent row
-  // (avatar restored, full thread rhythm). Pure descriptor logic; the Go UI
-  // contract test extracts this marked block and table-tests it in Node.
   const COLLIE_CONT_MAX_GAP_MS = 10 * 60 * 1000;
   function collieQuoteTargetKey(re) {
     if (!re || typeof re !== "object") return "";
@@ -1155,14 +1145,6 @@
     }
     return !!focusInlineDecisionInput(snap.id, snap);
   }
-  // Receipt -> receipt reconciliation: reuse the same <details> node when the
-  // reconciled receipt is the same decision and the same picked option. A
-  // replaceChild here while cm-receipt-in / cm-chk-draw are still running would
-  // destroy the node and restart both animations (the double-play jitter).
-  // Only state classes and text spans are synced in place; the SVG check path,
-  // the data-just-settled hook and the <details open> state are preserved.
-  // Custom/dismissed/changed-choice receipts return null so the caller falls
-  // back to a full replace (A1 already prevents any animation replay there).
   function patchReplyReceiptInPlace(oldR, newR) {
     if (!oldR || !newR || oldR.nodeType !== 1 || newR.nodeType !== 1) return null;
     if (!oldR.classList?.contains?.("reply-receipt") || !newR.classList?.contains?.("reply-receipt")) return null;
@@ -1559,10 +1541,6 @@
         const gotoHtml = isSuperseded && e.pick && e.pick.by
           ? `<button type="button" class="rr-goto-new" data-superseded-goto="${esc(e.pick.by)}">${esc(tx("collie.receiptGotoNew", "查看新提问"))}<span class="rr-goto-arrow" aria-hidden="true">→</span></button>`
           : "";
-        // Emit the settle hook exactly once per decision pick: the first markup
-        // (optimistic local receipt) starts the entrance/check animations; later
-        // reconciliations within the 440ms window must omit the attribute even
-        // though justSettledDecisions still holds the id.
         const settleRequested = !isDismissed && !isSuperseded && justSettledDecisions.has(e.id);
         const justSettled = settleRequested && !receiptAnimSeen.has(e.id);
         if (justSettled) markReceiptAnimSeen(e.id);
@@ -1584,11 +1562,6 @@
           return `<div class="reply-opts reply-check-co${isPending ? " is-pending" : " is-done"}" data-entry="${esc(e.id)}">${coBtnHtml}${ackHtml}</div>`;
         }
       }
-      // #t16866: the unclicked --check card is an ACTION, so it gets a hollow
-      // box glyph plus an explicit「标为已处理 / Mark as done」label in a real
-      // button. Once settled it collapses to a borderless, weakened plain
-      //「✓ 已处理 / Done」receipt (or「✓ 已文字回复 / Replied」when settled by
-      // a quoted text reply, #t17337) — the two states must never look alike.
       if (isPending) {
         return `<div class="reply-opts reply-check" data-entry="${esc(e.id)}"><button type="button" class="reply-ack" data-ack="${esc(e.id)}">${ICON_CHECK_BOX}<span class="reply-ack-label">${esc(tx("collie.markHandled", "标为已处理"))}</span></button></div>`;
       }
@@ -3220,10 +3193,6 @@
       tid = setTimeout(done, 120);
     });
   }
-  // Distance-aware jump scroll: smooth when target is nearby (<= 1.5x viewport & <= 1400px);
-  // for long jumps across rich message histories, teleport instantaneously to ~180px before the
-  // target so the browser never rasterizes hundreds of intermediate bubbles, then perform a
-  // short smooth glide into place on the next animation frame.
   async function smartScrollCollie(sc, targetTop, opts = {}) {
     if (!sc) return "noop";
     const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
@@ -3918,10 +3887,6 @@
           continue;
         }
       }
-      // Fallback for older hubs or mocks that do not echo client_msg_id on Entry:
-      // reconcile strictly newer server user entries with matching text and re.entry
-      // so SSE arriving ahead of the POST /api/super/say response never renders a
-      // duplicate optimistic bubble (which would momentarily flash a redundant quote bar).
       if (pendingSays.length) {
         for (let i = 0; i < pendingSays.length; i++) {
           const m = pendingSays[i];

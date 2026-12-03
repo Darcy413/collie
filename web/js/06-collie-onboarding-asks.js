@@ -1,12 +1,3 @@
-  // ─────────────────────────────────────────────────────────────────────────
-  // #t16604 Style A · centered frameless onboarding for the empty Collie chat.
-  // State machine: loading → ready | pick | none | fail. Aggregate data comes
-  // from the additive GET /api/super/onboarding; the fail phase also reads the
-  // live sup.router.error pushed through the super snapshot/SSE. Every mutation
-  // reuses the existing engine-switch / router-restart / onboarding-detect APIs.
-  // Code-suffixed i18n keys are reached through the literal maps below so the
-  // tx() key scanner in i18n_test.go only ever captures real dictionary keys.
-  // ─────────────────────────────────────────────────────────────────────────
   const ONB_CODES = ["not_installed", "auth", "rate", "quota", "network", "launch_failed", "unknown"];
   const ONB_BADGE = {
     not_installed: { key: "collie.onb.failBadge.not_installed", zh: "引擎未安装" },
@@ -358,10 +349,6 @@
     return CHP_ENGINE_SHORT[wk] || kind || "";
   }
   function onbModelInfo(kind) { return onb.models[kind] || { models: [], default: "" }; }
-  // Human-readable fallback for raw model ids when the catalog has not
-  // resolved (slow/failed /api/models probe, aborted fetch, or an older
-  // backend). Catalog labels such as "Gemini 4 Neon (Medium)" always win;
-  // this keeps the ready sentence readable instead of leaking a kebab id.
   function onbHumanModelId(raw) {
     const id = String(raw || "").split("/").pop().replace(/_/g, "-").trim();
     if (!id) return "";
@@ -505,12 +492,6 @@
     const seq = ++onb.fetchSeq;
     if (!silent) onb.loadState = "loading";
     try {
-      // Bounded single-retry aggregate fetch: a request wedged by a hub
-      // restart or a network switch must never leave the empty chat on the
-      // infinite "detecting engines" skeleton. Each attempt is capped at 8s;
-      // a hung first attempt pays the timeout before the immediate retry, and
-      // a fast failure retries once right away. Two failures fall through to
-      // the legacy hello via the catch below; the composer stays live.
       let d = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (seq !== onb.fetchSeq) return;
@@ -532,11 +513,6 @@
         onb.selectedKind = cur && kinds.includes(cur) ? cur : (kinds[0] || "");
       }
       if (!onb.selectedModel) onb.selectedModel = "";
-      // Paint the data-driven phase NOW (ready/pick/none/fail shell with the
-      // real CLI checklist / engine rows / error reason) instead of blocking the
-      // first data render on every model-catalog fetch. Model chips and the
-      // ready model label refine in the follow-up force render below; a slow
-      // /api/models probe can never leave the guide on the loading skeleton.
       try { renderSuper({ force: true }); } catch {}
       await Promise.all(kinds.map((kind) => ensureOnbModels(kind)));
       if (seq !== onb.fetchSeq) return;
@@ -852,11 +828,6 @@
     if (!box || typeof box.addEventListener !== "function") return;
     onb.bound = true;
     box.addEventListener("click", (e) => { void onbThreadClick(e); });
-    // The <details> `toggle` event is non-bubbling in Chromium/Firefox, so a
-    // bubble-phase delegate on #super-thread never sees it. Capture phase on
-    // the persistent thread box still receives it and keeps onb.diagOpen in
-    // sync across the re-renders that rebuild the <details> (copy-diag,
-    // launch/alt switching), otherwise the panel collapses on every action.
     box.addEventListener("toggle", (e) => {
       const d = e.target && e.target.closest ? e.target.closest("details.tech-details") : null;
       if (d) onb.diagOpen = !!d.open;
@@ -1254,11 +1225,6 @@
     }
 
     const isEmptyChat = !sup.entries.length && !pendingSays.length;
-    // #t16604 Style A onboarding gate: only the real Collie view after the
-    // pre-auth cache boot, and only when the conversation has no real
-    // user/Collie turns (system/wake/error events do not count). Every other
-    // render path (VM harnesses with view=null, pre-auth paint, active chats)
-    // keeps the exact legacy __hello__/thread rendering.
     const onbHistoryFreeNow = onbHistoryFree(allEntries);
     const onbActiveNow = view === "collie" && !cachePreAuth && onbActive(onbHistoryFreeNow);
     if (onbActiveNow && onb.loadState === "") loadOnboarding();
@@ -3479,10 +3445,6 @@
     // follows memory preferences and configured defaults.
     const t = targetNow(), ov = targetOverrideFlags(), p = ov.any ? (target || {}) : {};
     const { model, effort } = modelNow(t);
-    // Normal messages show optimistically as user bubbles; pure --opt picks
-    // collapse the decision card in-place without emitting a user bubble;
-    // in-place replies attach optimistically to the target & thread drawer
-    // without appending a stray user bubble to the bottom of the main timeline.
     let mine = null;
     if (!isPick) {
       mine = {
@@ -3952,10 +3914,6 @@
           },
         },
       );
-      // State-only flip: the SSE reconciliation render (or the next renderSuper)
-      // syncs is-sending on the reused receipt via patchReplyReceiptInPlace.
-      // Manually stripping the class here mutated the DOM outside the keyed
-      // patch cache and could fight the in-place reconciliation.
       const picked = pickedReplyOpts.get(id);
       if (picked) {
         picked.sending = false;

@@ -121,11 +121,6 @@
     syncQuotaContext();
   }
 
-  // ───────────────────────────── 方案 B：极致拟人沉浸顶栏 (Plan B header)
-  // The visible top bar keeps only "Collie" + a living dot + one human status
-  // line. Model catalog, context meter and manual memory handover live in a
-  // native Popover anchored to the title button. At >=75% context a restrained
-  // amber nudge appears on the trigger; everything else stays silent.
   const CHP_NUDGE_PCT = 75;
   const CHP_RING_C = 2 * Math.PI * 6;
   const CHP_DONE_WINDOW_MS = 90000;
@@ -518,15 +513,6 @@
   }
 
   // @@ENGINE_DROPDOWN_START@@
-  // Pure renderer for the minimal engine dropdown in the pop head (#t16729,
-  // replacing the heavy horizontal black pills). With 0/1 installed engines
-  // it returns the static secondary label (no caret, no control); with 2+
-  // it returns a low-weight trigger whose label left edge is aligned with
-  // the "Collie" wordmark, plus an optional in-place vertical list with a
-  // single ✓ on the live engine. The list supports any engine count (rows
-  // stack and the panel scrolls); no nested popover is used. The Go contract
-  // test extracts this marked block and table-tests it in Node. In production
-  // `esc` is the shared HTML escaper; the Node harness stubs it.
   function chpEngineDropdownHtml(st) {
     const engines = Array.isArray(st.engines) ? st.engines : [];
     const cur = st.cur || "";
@@ -584,13 +570,6 @@
     const engine = AGENT_LABEL[kindKey] || AGENT_LABEL[r.kind] || pluginById.get(r.kind)?.label || KIND_LABEL[r.kind] || r.kind || "claude";
     const rotate = Number(r.rotate_at) || 0;
 
-    // Estimate the badge's intrinsic outer width (locale-aware: CJK and
-    // full-width glyphs are ~1em, latin ~0.53em). The head row keeps the
-    // brand+engine cluster at its natural width (`.pop-id { flex:none }`);
-    // only the badge shrinks/ellipsizes. Flip to compact pill+badge metrics
-    // early enough that the common tight states (zh 正在整理记忆… / N 个任务
-    // 在跑, en tasks/thinking) fit the 336px desktop pop with no clipping;
-    // only the longest transient handover/done copy still ellipsizes.
     const chpBadgeEstW = (s) => {
       let w = 0;
       for (const ch of String(s)) {
@@ -664,11 +643,6 @@
       </button>`;
     }).join("");
 
-    // Engine slot (#t16729): 2+ installed Router-capable engines render the
-    // minimal lightweight dropdown — a low-weight trigger aligned with the
-    // Collie wordmark plus an in-place vertical list (✓ on the live engine);
-    // 0/1 engines (or while loading / API failure) keep the static secondary
-    //「引擎 · …」label with no caret and no interaction.
     const engineList = Array.isArray(chpEngines) ? chpEngines : [];
     const engineSlotHtml = chpEngineDropdownHtml({
       engines: engineList,
@@ -902,12 +876,6 @@
     }
   }
 
-  // Move keyboard focus into the popover's selected radio (or the handover
-  // action) once it is painted. Re-renders preserve an existing in-pop focus.
-  // `force` is used by the open-time data-settled refresh: the first paint may
-  // have focused the snapshot-model row before the async settings arrived and
-  // changed which row is aria-checked, and renderCollieHeadPop's focus restore
-  // would otherwise pin focus to that stale row via the guard below.
   function chpFocusInsidePop(force) {
     const pop = chpPopEl();
     if (!chpOpen || !pop || !pop.querySelector) return;
@@ -935,11 +903,6 @@
           chpSyncSettingsBase(data.settings, sup.router);
         }
       }
-      // Round-trip the full persisted Settings struct with only router_model
-      // changed — the same payload the settings form produces via its collect().
-      // When temporarily running on an automatic quota fallback, switch via
-      // /api/super/router/engine so the fallback override clears and the chosen
-      // model takes effect immediately.
       chpCancelSettingsRefresh();
       const wasFallback = !!(sup.router && sup.router.fallback_active);
       let res;
@@ -1056,10 +1019,6 @@
     }
   }
 
-  // ── Lightweight engine switcher (#t16563) ──────────────────────────────
-  // Clicking a non-current engine only enters preview: the target catalog is
-  // loaded and an inline confirm bar carries the exact handover/restart
-  // warning. Nothing is persisted until the explicit confirm action.
   function chpEngineErrText(code, err) {
     switch (code) {
       case "invalid_engine": return tx("collie.head.engineErrInvalid", "不支持的引擎");
@@ -1073,12 +1032,6 @@
     }
   }
 
-  // ── Lightweight engine dropdown (#t16729) ─────────────────────────────
-  // The dropdown is a plain in-pop vertical list (no nested popover): the
-  // trigger toggles chpEngineMenuOpen; choosing a row closes the list and
-  // enters the same preview state as the old pills — target catalog loads and
-  // the inline confirm bar carries the exact handover/restart warning.
-  // Nothing is persisted until the explicit confirm action.
   function chpSetEngineMenuOpen(open) {
     const next = !!open;
     if (chpEngineMenuOpen === next) return;
@@ -1334,10 +1287,6 @@
       ensureChpEngines().then(() => {
         if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
       }).catch(() => {});
-      // Phones use the full-width pop (calc(100vw - 24px)); the anchor area's
-      // inline alignment cannot guarantee symmetric 12px gutters there, so the
-      // JS clamp owns placement from the first frame. Older engines without
-      // anchor positioning take the same path.
       if (!supportsChpNativeAnchor() || window.innerWidth <= 430) {
         requestAnimationFrame(() => { if (chpOpen) positionChpPopJS(); });
       } else {
@@ -1431,10 +1380,6 @@
     // change, so model/engine/handover clicks are handled at document level.
     document.addEventListener("click", (e) => {
       if (!e.target || !e.target.closest) return;
-      // Click outside the engine dropdown closes its list. Defer the
-      // re-render to a microtask so the same click can still activate a pop
-      // action underneath the overlay (that action's own render picks up
-      // the cleared open flag via the signature).
       if (chpEngineMenuOpen && !e.target.closest("[data-engine-dd]")) {
         chpEngineMenuOpen = false;
         chpPopSig = "";

@@ -2,10 +2,6 @@
 (() => {
   "use strict";
 
-  // #t16637: the inline boot watchdog in index.html arms a 3.5s timer that
-  // surfaces a reload prompt when /app.js never executes (hub restart / network
-  // switch mid-load). The bundle running at all means the white-screen failure
-  // mode is over, so disarm it immediately — before any async boot work.
   try { window.__collieBootWatchdog?.cancel?.(); } catch {}
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -40,12 +36,6 @@
   }
   rebuildTimeFormatters();
 
-  // ───────────────────────────── custom assistant identity (#t17083 / #t17085)
-  // Restrained nickname + avatar for the local Collie. The server is the
-  // security boundary: only data: URLs with png/jpeg/webp MIME, strict
-  // base64 and a 64 KiB decoded cap (plus magic-byte sniffing) are accepted.
-  // The client pre-crops a center square to 128×128 and compresses to
-  // <=48 KiB so the stored payload and every Pals wire copy stay tiny.
   const COLLIE_DEFAULT_ICON_HTML = '<img src="icon.svg" alt="">';
   const IDENTITY_AVATAR_PX = 128;
   const IDENTITY_AVATAR_MAX_BYTES = 48 * 1024;
@@ -132,10 +122,6 @@
   function peerAvatarSpanHTML(p) {
     return `<span class="pm-peer-av">${peerAvatarImgHTML(p, p && p.name)}</span>`;
   }
-  // Chat-row avatar for a Collie-role entry. Inbound pal letters are stored as
-  // peer-note entries with ref "peer:<peerID>:<topic>"; those rows carry the
-  // *sender pal's* synced avatar (default mark when absent). Everything else
-  // (normal Collie replies, thinking-adjacent rows) uses the local identity.
   function collieRowAvatarHTML(e) {
     const ref = String(e && e.ref || "");
     if (e && e.tone === "peer-note") {
@@ -331,13 +317,6 @@
   function patchPeerCardAvatar() {
     const box = $("#peer-card-av");
     if (!box) return;
-    // The Collie 名片 is this Hub's own card, so its mark is the live local
-    // assistant identity: identityProfile is applied synchronously from every
-    // identity GET/POST (boot load, save, reset). Do NOT resolve it from the
-    // async peers caches (peerHubAvatarSrc / intModalDraft.data.hub_avatar):
-    // after a reset those can be cleared while a previously opened modal's
-    // draft still carries the old data URL, and the `||` chain would
-    // resurrect the stale custom avatar on reopen.
     box.innerHTML = collieAvatarImgHTML();
   }
   // Repaint every surface that shows the Collie name/mark after an identity
@@ -591,11 +570,6 @@
     bar.onclick = () => location.reload();
     document.body.append(bar);
   }
-  // ───────────────────────────── other hubs
-  // Hubs on networks that can't reach each other (a devbox, a cloud
-  // computer, a Mac mini at home) can all be reached from this browser.
-  // Their sessions join this sidebar with every id tagged "!<key>"; any
-  // request that names a tagged id goes straight to that hub, with its token.
   let hubs = [];              // [{ key, name, url, token }], kept on this hub
   const remote = new Map();   // key -> { state, ext, hist, online, es }
   const tagged = (v, k) => (v || "") + "!" + k;
@@ -898,10 +872,6 @@
     return new EventSource(r.url + (r.url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(r.hub.token));
   }
   const paneURL = (id, rest) => `/api/panes/${encodeURIComponent(id)}/${rest}`;
-  // ───────────────────────────── pickers
-  // Every <select> keeps its value (forms read it as before) but shows a quiet
-  // button and a menu that matches the app; on a phone the menu is a sheet.
-  // Options may carry data-glyph (agent icon), data-dot (status) and data-sub.
   const hasNativePopover = typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
   function initManualPopover(el) {
     if (hasNativePopover && el && typeof el.setAttribute === "function") {
@@ -3009,11 +2979,6 @@
   // ─── Main chat micro-motion helpers (compositor-only, reduced-motion aware) ───
   const SUPER_ANIM_MAX_KEYS = 800;
   const superAnimatedKeys = new Set();
-  // Decision receipts play their entrance/check animation at most once per pick
-  // lifecycle. The 440ms just-settled window keeps requesting
-  // data-just-settled="1" on every re-markup; this seen-set lets only the first
-  // generated receipt carry the attribute so SSE reconciliation cannot restart
-  // cm-receipt-in / cm-chk-draw (the double-play "jitter" on option click).
   const receiptAnimSeen = new Set();
   const justSettledDecisions = new Set();
   const justSettledTimers = new Map();
@@ -3786,11 +3751,6 @@
     }, opts.delay ?? CHAT_READ_DEBOUNCE_MS);
   }
 
-  // Per-topic unread read cursor (lightweight localStorage persistence).
-  // Tracks which Collie reply/report has been read per topic independently of the
-  // linear main-chat bottom cursor so concurrent multi-topic reports pushed off
-  // the top of the viewport surface a subtle unread dot in the 话题 tab and
-  // collapsed 小本本 button without adding new bars, counters, or switches.
   const TOPIC_READ_STORE_KEY = "topicRead";
   const TOPIC_READ_MAX_KEYS = 200;
   const TOPIC_READ_DWELL_MS = 1400;
@@ -4666,11 +4626,6 @@
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
     const baseCardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : baseCardTitle;
-    // Plan A (#t16992): unified 工作中 herd carries a restrained three-state
-    // cue. Blocked rows get the amber micro-bar + 等你确认 cue and are pinned
-    // by the list builder; finished rows split into 刚完工未读 (solid dot +
-    // halo + cue) and 已读完工 (muted glyph + hollow ring). Explicit error /
-    // retrying states always override done/idle cues.
     const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
     let dotCls = `dot ${effStatus || ""}`;
@@ -5090,10 +5045,6 @@
     syncSideActive({ skipBadge: true });
   }
 
-  // ───────────────────────────── routing & scroll restoration
-  // Track in-app history depth on history.state so the header back button pops
-  // back to the exact caller view when available, and falls back inside Collie
-  // on deep links or fresh standalone PWA launches without exiting the app.
   let navCur = typeof history.state?.collieIdx === "number" ? history.state.collieIdx : 0;
   let booted = false;
   // Saved reading position per history entry (collieIdx) and per logical route.
@@ -6134,11 +6085,6 @@
     syncQuotaContext();
   }
 
-  // ───────────────────────────── 方案 B：极致拟人沉浸顶栏 (Plan B header)
-  // The visible top bar keeps only "Collie" + a living dot + one human status
-  // line. Model catalog, context meter and manual memory handover live in a
-  // native Popover anchored to the title button. At >=75% context a restrained
-  // amber nudge appears on the trigger; everything else stays silent.
   const CHP_NUDGE_PCT = 75;
   const CHP_RING_C = 2 * Math.PI * 6;
   const CHP_DONE_WINDOW_MS = 90000;
@@ -6531,15 +6477,6 @@
   }
 
   // @@ENGINE_DROPDOWN_START@@
-  // Pure renderer for the minimal engine dropdown in the pop head (#t16729,
-  // replacing the heavy horizontal black pills). With 0/1 installed engines
-  // it returns the static secondary label (no caret, no control); with 2+
-  // it returns a low-weight trigger whose label left edge is aligned with
-  // the "Collie" wordmark, plus an optional in-place vertical list with a
-  // single ✓ on the live engine. The list supports any engine count (rows
-  // stack and the panel scrolls); no nested popover is used. The Go contract
-  // test extracts this marked block and table-tests it in Node. In production
-  // `esc` is the shared HTML escaper; the Node harness stubs it.
   function chpEngineDropdownHtml(st) {
     const engines = Array.isArray(st.engines) ? st.engines : [];
     const cur = st.cur || "";
@@ -6597,13 +6534,6 @@
     const engine = AGENT_LABEL[kindKey] || AGENT_LABEL[r.kind] || pluginById.get(r.kind)?.label || KIND_LABEL[r.kind] || r.kind || "claude";
     const rotate = Number(r.rotate_at) || 0;
 
-    // Estimate the badge's intrinsic outer width (locale-aware: CJK and
-    // full-width glyphs are ~1em, latin ~0.53em). The head row keeps the
-    // brand+engine cluster at its natural width (`.pop-id { flex:none }`);
-    // only the badge shrinks/ellipsizes. Flip to compact pill+badge metrics
-    // early enough that the common tight states (zh 正在整理记忆… / N 个任务
-    // 在跑, en tasks/thinking) fit the 336px desktop pop with no clipping;
-    // only the longest transient handover/done copy still ellipsizes.
     const chpBadgeEstW = (s) => {
       let w = 0;
       for (const ch of String(s)) {
@@ -6677,11 +6607,6 @@
       </button>`;
     }).join("");
 
-    // Engine slot (#t16729): 2+ installed Router-capable engines render the
-    // minimal lightweight dropdown — a low-weight trigger aligned with the
-    // Collie wordmark plus an in-place vertical list (✓ on the live engine);
-    // 0/1 engines (or while loading / API failure) keep the static secondary
-    //「引擎 · …」label with no caret and no interaction.
     const engineList = Array.isArray(chpEngines) ? chpEngines : [];
     const engineSlotHtml = chpEngineDropdownHtml({
       engines: engineList,
@@ -6915,12 +6840,6 @@
     }
   }
 
-  // Move keyboard focus into the popover's selected radio (or the handover
-  // action) once it is painted. Re-renders preserve an existing in-pop focus.
-  // `force` is used by the open-time data-settled refresh: the first paint may
-  // have focused the snapshot-model row before the async settings arrived and
-  // changed which row is aria-checked, and renderCollieHeadPop's focus restore
-  // would otherwise pin focus to that stale row via the guard below.
   function chpFocusInsidePop(force) {
     const pop = chpPopEl();
     if (!chpOpen || !pop || !pop.querySelector) return;
@@ -6948,11 +6867,6 @@
           chpSyncSettingsBase(data.settings, sup.router);
         }
       }
-      // Round-trip the full persisted Settings struct with only router_model
-      // changed — the same payload the settings form produces via its collect().
-      // When temporarily running on an automatic quota fallback, switch via
-      // /api/super/router/engine so the fallback override clears and the chosen
-      // model takes effect immediately.
       chpCancelSettingsRefresh();
       const wasFallback = !!(sup.router && sup.router.fallback_active);
       let res;
@@ -7069,10 +6983,6 @@
     }
   }
 
-  // ── Lightweight engine switcher (#t16563) ──────────────────────────────
-  // Clicking a non-current engine only enters preview: the target catalog is
-  // loaded and an inline confirm bar carries the exact handover/restart
-  // warning. Nothing is persisted until the explicit confirm action.
   function chpEngineErrText(code, err) {
     switch (code) {
       case "invalid_engine": return tx("collie.head.engineErrInvalid", "不支持的引擎");
@@ -7086,12 +6996,6 @@
     }
   }
 
-  // ── Lightweight engine dropdown (#t16729) ─────────────────────────────
-  // The dropdown is a plain in-pop vertical list (no nested popover): the
-  // trigger toggles chpEngineMenuOpen; choosing a row closes the list and
-  // enters the same preview state as the old pills — target catalog loads and
-  // the inline confirm bar carries the exact handover/restart warning.
-  // Nothing is persisted until the explicit confirm action.
   function chpSetEngineMenuOpen(open) {
     const next = !!open;
     if (chpEngineMenuOpen === next) return;
@@ -7347,10 +7251,6 @@
       ensureChpEngines().then(() => {
         if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
       }).catch(() => {});
-      // Phones use the full-width pop (calc(100vw - 24px)); the anchor area's
-      // inline alignment cannot guarantee symmetric 12px gutters there, so the
-      // JS clamp owns placement from the first frame. Older engines without
-      // anchor positioning take the same path.
       if (!supportsChpNativeAnchor() || window.innerWidth <= 430) {
         requestAnimationFrame(() => { if (chpOpen) positionChpPopJS(); });
       } else {
@@ -7444,10 +7344,6 @@
     // change, so model/engine/handover clicks are handled at document level.
     document.addEventListener("click", (e) => {
       if (!e.target || !e.target.closest) return;
-      // Click outside the engine dropdown closes its list. Defer the
-      // re-render to a microtask so the same click can still activate a pop
-      // action underneath the overlay (that action's own render picks up
-      // the cleared open flag via the signature).
       if (chpEngineMenuOpen && !e.target.closest("[data-engine-dd]")) {
         chpEngineMenuOpen = false;
         chpPopSig = "";
@@ -7494,10 +7390,6 @@
   }
   initCollieHeadPop();
 
-  // A worker's comings and goings: its spawn line shows where it stands, and
-  // a dialog waiting on the human shows as a card below. Worker process errors
-  // route to Collie (Router) and live in the worker drawer / inbox instead of
-  // injecting raw error cards into chat:main; only Collie/system errors stay.
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
   const WORKER_ERR_CHATTER = /\s(?:出错了(?:（已自动重试\s*\d+\s*次）)?[：:]|的\s+\S+\s+没有跑起来（或已退出），任务没发出去)/;
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && (
@@ -7577,12 +7469,6 @@
   const ICON_TD_USER = `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.2 24.4c.4-6.8 5.2-11.2 14.4-11.4 7.2-.2 12.2 2.5 13.8 8.3"/><path d="M18.2 24.4c9.2-3.2 22.2-4.2 35-2.4"/><path d="M43.2 21.5c.2 2.4.8 4.2 3.6 7.4.6.7.1 1.7-.9 2l-2 .5c.2 2.8-.8 5.2-3.6 6.4-2.8 1.2-6.4 1-9.2-.3"/><path d="M20.2 24c-1.6 3.8-1.2 7.8 1.8 10.4"/><path d="M24.2 35.2c.2 2.4-.2 4.6-.8 6.4-5.4 2-9.2 5.8-10.9 11.9"/><path d="M23.4 41.6c4.2 3.6 10.2 3.8 15.2.6 4.6 2.1 8.5 5.6 10.9 11.3"/></g><circle cx="39.4" cy="27.2" r="1.45" fill="currentColor" stroke="none"/></svg>`;
   const entryKey = (e) => (e && (e.id || e._localId)) || "";
   // @@MSG_GROUP_BOUNDARY_START@@
-  // Consecutive Collie rows stay merged (avatar rail quiet, cont rhythm) only
-  // while they are the same reply run: same reply anchor, no decision/check
-  // card on either side, no rendered quote bar on the later row, and inside
-  // the shared 10-minute window. Any other boundary is a new independent row
-  // (avatar restored, full thread rhythm). Pure descriptor logic; the Go UI
-  // contract test extracts this marked block and table-tests it in Node.
   const COLLIE_CONT_MAX_GAP_MS = 10 * 60 * 1000;
   function collieQuoteTargetKey(re) {
     if (!re || typeof re !== "object") return "";
@@ -8651,14 +8537,6 @@
     }
     return !!focusInlineDecisionInput(snap.id, snap);
   }
-  // Receipt -> receipt reconciliation: reuse the same <details> node when the
-  // reconciled receipt is the same decision and the same picked option. A
-  // replaceChild here while cm-receipt-in / cm-chk-draw are still running would
-  // destroy the node and restart both animations (the double-play jitter).
-  // Only state classes and text spans are synced in place; the SVG check path,
-  // the data-just-settled hook and the <details open> state are preserved.
-  // Custom/dismissed/changed-choice receipts return null so the caller falls
-  // back to a full replace (A1 already prevents any animation replay there).
   function patchReplyReceiptInPlace(oldR, newR) {
     if (!oldR || !newR || oldR.nodeType !== 1 || newR.nodeType !== 1) return null;
     if (!oldR.classList?.contains?.("reply-receipt") || !newR.classList?.contains?.("reply-receipt")) return null;
@@ -9055,10 +8933,6 @@
         const gotoHtml = isSuperseded && e.pick && e.pick.by
           ? `<button type="button" class="rr-goto-new" data-superseded-goto="${esc(e.pick.by)}">${esc(tx("collie.receiptGotoNew", "查看新提问"))}<span class="rr-goto-arrow" aria-hidden="true">→</span></button>`
           : "";
-        // Emit the settle hook exactly once per decision pick: the first markup
-        // (optimistic local receipt) starts the entrance/check animations; later
-        // reconciliations within the 440ms window must omit the attribute even
-        // though justSettledDecisions still holds the id.
         const settleRequested = !isDismissed && !isSuperseded && justSettledDecisions.has(e.id);
         const justSettled = settleRequested && !receiptAnimSeen.has(e.id);
         if (justSettled) markReceiptAnimSeen(e.id);
@@ -9080,11 +8954,6 @@
           return `<div class="reply-opts reply-check-co${isPending ? " is-pending" : " is-done"}" data-entry="${esc(e.id)}">${coBtnHtml}${ackHtml}</div>`;
         }
       }
-      // #t16866: the unclicked --check card is an ACTION, so it gets a hollow
-      // box glyph plus an explicit「标为已处理 / Mark as done」label in a real
-      // button. Once settled it collapses to a borderless, weakened plain
-      //「✓ 已处理 / Done」receipt (or「✓ 已文字回复 / Replied」when settled by
-      // a quoted text reply, #t17337) — the two states must never look alike.
       if (isPending) {
         return `<div class="reply-opts reply-check" data-entry="${esc(e.id)}"><button type="button" class="reply-ack" data-ack="${esc(e.id)}">${ICON_CHECK_BOX}<span class="reply-ack-label">${esc(tx("collie.markHandled", "标为已处理"))}</span></button></div>`;
       }
@@ -10716,10 +10585,6 @@
       tid = setTimeout(done, 120);
     });
   }
-  // Distance-aware jump scroll: smooth when target is nearby (<= 1.5x viewport & <= 1400px);
-  // for long jumps across rich message histories, teleport instantaneously to ~180px before the
-  // target so the browser never rasterizes hundreds of intermediate bubbles, then perform a
-  // short smooth glide into place on the next animation frame.
   async function smartScrollCollie(sc, targetTop, opts = {}) {
     if (!sc) return "noop";
     const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
@@ -11414,10 +11279,6 @@
           continue;
         }
       }
-      // Fallback for older hubs or mocks that do not echo client_msg_id on Entry:
-      // reconcile strictly newer server user entries with matching text and re.entry
-      // so SSE arriving ahead of the POST /api/super/say response never renders a
-      // duplicate optimistic bubble (which would momentarily flash a redundant quote bar).
       if (pendingSays.length) {
         for (let i = 0; i < pendingSays.length; i++) {
           const m = pendingSays[i];
@@ -12971,11 +12832,6 @@
         }
       }
     } else {
-      // Avatar-only signature changes (#t17083 identity upload/restore bumps
-      // identityProfile.rev; #t17085 async Pals seed bumps peerAvatarVersion)
-      // keep msgSig/cont unchanged, so the sig-diff path lands here. Sync the
-      // avatar markup whenever it actually differs instead of stamping the new
-      // sig over a stale default mark.
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
       if (av && !item.cont) {
         const entry = item.entryId ? findChatEntryById(item.entryId) : null;
@@ -13750,12 +13606,6 @@
     return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl, optCollapseFlips };
   }
 
-  // Anti-flicker state for the in-stream "Collie 在想…" row (#super-working):
-  // - Background silent turns (worker reports / timers / system checks when the
-  //   human isn't waiting on a reply) stay quietly in the header #router-status
-  //   instead of popping an avatar bubble in and out of the chat stream.
-  // - Human-initiated turns debounce brief (<180ms) mount blips and short (<350ms)
-  //   status dips, while hiding immediately (0ms) the instant Collie replies.
   const SUPER_BUSY_SHOW_MS = 180;
   const SUPER_BUSY_HIDE_MS = 350;
   let superBusyShown = null;
@@ -14042,15 +13892,6 @@
     return true;
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // #t16604 Style A · centered frameless onboarding for the empty Collie chat.
-  // State machine: loading → ready | pick | none | fail. Aggregate data comes
-  // from the additive GET /api/super/onboarding; the fail phase also reads the
-  // live sup.router.error pushed through the super snapshot/SSE. Every mutation
-  // reuses the existing engine-switch / router-restart / onboarding-detect APIs.
-  // Code-suffixed i18n keys are reached through the literal maps below so the
-  // tx() key scanner in i18n_test.go only ever captures real dictionary keys.
-  // ─────────────────────────────────────────────────────────────────────────
   const ONB_CODES = ["not_installed", "auth", "rate", "quota", "network", "launch_failed", "unknown"];
   const ONB_BADGE = {
     not_installed: { key: "collie.onb.failBadge.not_installed", zh: "引擎未安装" },
@@ -14402,10 +14243,6 @@
     return CHP_ENGINE_SHORT[wk] || kind || "";
   }
   function onbModelInfo(kind) { return onb.models[kind] || { models: [], default: "" }; }
-  // Human-readable fallback for raw model ids when the catalog has not
-  // resolved (slow/failed /api/models probe, aborted fetch, or an older
-  // backend). Catalog labels such as "Gemini 4 Neon (Medium)" always win;
-  // this keeps the ready sentence readable instead of leaking a kebab id.
   function onbHumanModelId(raw) {
     const id = String(raw || "").split("/").pop().replace(/_/g, "-").trim();
     if (!id) return "";
@@ -14549,12 +14386,6 @@
     const seq = ++onb.fetchSeq;
     if (!silent) onb.loadState = "loading";
     try {
-      // Bounded single-retry aggregate fetch: a request wedged by a hub
-      // restart or a network switch must never leave the empty chat on the
-      // infinite "detecting engines" skeleton. Each attempt is capped at 8s;
-      // a hung first attempt pays the timeout before the immediate retry, and
-      // a fast failure retries once right away. Two failures fall through to
-      // the legacy hello via the catch below; the composer stays live.
       let d = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (seq !== onb.fetchSeq) return;
@@ -14576,11 +14407,6 @@
         onb.selectedKind = cur && kinds.includes(cur) ? cur : (kinds[0] || "");
       }
       if (!onb.selectedModel) onb.selectedModel = "";
-      // Paint the data-driven phase NOW (ready/pick/none/fail shell with the
-      // real CLI checklist / engine rows / error reason) instead of blocking the
-      // first data render on every model-catalog fetch. Model chips and the
-      // ready model label refine in the follow-up force render below; a slow
-      // /api/models probe can never leave the guide on the loading skeleton.
       try { renderSuper({ force: true }); } catch {}
       await Promise.all(kinds.map((kind) => ensureOnbModels(kind)));
       if (seq !== onb.fetchSeq) return;
@@ -14896,11 +14722,6 @@
     if (!box || typeof box.addEventListener !== "function") return;
     onb.bound = true;
     box.addEventListener("click", (e) => { void onbThreadClick(e); });
-    // The <details> `toggle` event is non-bubbling in Chromium/Firefox, so a
-    // bubble-phase delegate on #super-thread never sees it. Capture phase on
-    // the persistent thread box still receives it and keeps onb.diagOpen in
-    // sync across the re-renders that rebuild the <details> (copy-diag,
-    // launch/alt switching), otherwise the panel collapses on every action.
     box.addEventListener("toggle", (e) => {
       const d = e.target && e.target.closest ? e.target.closest("details.tech-details") : null;
       if (d) onb.diagOpen = !!d.open;
@@ -15298,11 +15119,6 @@
     }
 
     const isEmptyChat = !sup.entries.length && !pendingSays.length;
-    // #t16604 Style A onboarding gate: only the real Collie view after the
-    // pre-auth cache boot, and only when the conversation has no real
-    // user/Collie turns (system/wake/error events do not count). Every other
-    // render path (VM harnesses with view=null, pre-auth paint, active chats)
-    // keeps the exact legacy __hello__/thread rendering.
     const onbHistoryFreeNow = onbHistoryFree(allEntries);
     const onbActiveNow = view === "collie" && !cachePreAuth && onbActive(onbHistoryFreeNow);
     if (onbActiveNow && onb.loadState === "") loadOnboarding();
@@ -17523,10 +17339,6 @@
     // follows memory preferences and configured defaults.
     const t = targetNow(), ov = targetOverrideFlags(), p = ov.any ? (target || {}) : {};
     const { model, effort } = modelNow(t);
-    // Normal messages show optimistically as user bubbles; pure --opt picks
-    // collapse the decision card in-place without emitting a user bubble;
-    // in-place replies attach optimistically to the target & thread drawer
-    // without appending a stray user bubble to the bottom of the main timeline.
     let mine = null;
     if (!isPick) {
       mine = {
@@ -17996,10 +17808,6 @@
           },
         },
       );
-      // State-only flip: the SSE reconciliation render (or the next renderSuper)
-      // syncs is-sending on the reused receipt via patchReplyReceiptInPlace.
-      // Manually stripping the class here mutated the DOM outside the keyed
-      // patch cache and could fight the in-place reconciliation.
       const picked = pickedReplyOpts.get(id);
       if (picked) {
         picked.sending = false;
@@ -19974,16 +19782,6 @@
   const isPeerPopOpen = (pop) => !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open")));
   const anyPeerPopOpen = () => isPeerPopOpen($("#peer-mode-popover")) || isPeerPopOpen($("#peer-action-popover"));
 
-  // ─── Popover close-position freeze ────────────────────────────────────────
-  // Exit animations keep a popover painted for ~120-160ms after
-  // hidePopover(). Its position must stay frozen at the open spot for that
-  // whole window: tearing down the CSS-anchor name on the trigger (peer menus)
-  // or clearing inline fixed coordinates (worker "more" menu fallback) at
-  // close start makes anchor/inset resolution collapse to the static origin,
-  // so the fading menu flashes to the page corner (reported as the mode
-  // dropdown "flying to (0,0)" over the sidebar). The helper captures the last
-  // on-screen rect and pins explicit fixed insets until the fade ends, then
-  // restores the previous inline positioning state.
   function releasePopoverClosePin(pop) {
     const pin = pop?._closePin;
     if (!pin) return;
@@ -20032,13 +19830,6 @@
       s.setProperty("width", `${Math.round(rect.width)}px`);
       s.setProperty("min-width", `${Math.round(rect.width)}px`);
     }
-    // Neutralize CSS anchor positioning for the freeze. While position-area
-    // stays active, Chrome composes the anchor-derived alignment with the
-    // explicit top/left insets (the pinned box lands offset by the anchor
-    // position), so the captured rect would not be reproduced. `none`/`auto`
-    // are the valid initial keywords (position-area's initial is `none`).
-    // The top-layer popover's fixed containing block is the viewport even
-    // when DOM ancestors carry contain/transform, so viewport coords map 1:1.
     s.setProperty("position-area", "none");
     s.setProperty("position-anchor", "auto");
     // Match the safety window to the actual (possibly slowed/tested) fade.
@@ -20109,20 +19900,7 @@
     clearPeerPopAnchor();
     peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
   }
-  // Close-pin chokepoint for every anchored, fade-out popover in the app
-  // (the two peer menus and the worker-drawer "more" menu). Wrapping the
-  // native hidePopover() makes pinPopoverForClose() run SYNCHRONOUSLY before
-  // the close state changes, for every call site — including menu-item
-  // handlers that call hidePopover() and then synchronously re-render their
-  // row/card (rename/addr/revoke, mode picks with optimistic patches). Those
-  // re-renders destroy the CSS-anchor trigger in the same task; the popover
-  // `toggle` event (whose closed handler also pins) is dispatched async, so a
-  // pin taken there could capture the snapped (0,0) origin and the exit fade
-  // would ghost over the sidebar. The pin helper is idempotent via _closePin,
-  // so the toggle handler's own pin and the explicit pins stay no-ops. The
-  // native popovertarget default-action close (wd-more button) does not call
-  // this wrapper and is covered by the early pin in its click listener;
-  // native light-dismiss is covered by the beforetoggle + toggle pins.
+  // Run pinPopoverForClose() synchronously before hidePopover(), since toggle is dispatched async.
   function guardPopoverClosePin(pop) {
     if (!pop || pop.__closePinGuarded || typeof pop.hidePopover !== "function") return;
     pop.__closePinGuarded = true;
@@ -22606,16 +22384,6 @@
 
   function peerDataSig(pr) {
     if (!pr) return "";
-    // default_mode is part of the card's persisted settings: CLI / another
-    // device may change it while this modal is open, so the signature must
-    // cover it or refreshPeerModalData() would never re-sync genMode.
-    // hub_bio and per-peer note are the v0.3.25 one-line bio/note fields;
-    // they must likewise trigger a list/card re-patch when changed elsewhere.
-    // name_auto drives the first-run name guidance; the marker flips once the
-    // user saves a name and must re-patch the hint without a full re-render.
-    // hub_avatar is this hub's custom assistant avatar snapshot; an identity
-    // save changes it and must re-patch the Collie card mark via the same
-    // signature-driven refresh.
     return JSON.stringify([pr.hub_id || "", pr.hub_name || "", pr.hub_bio || "", pr.hub_avatar || "", pr.enabled !== false, pr.default_mode || "", pr.name_auto === true ? "1" : "0", pr.addrs || [], pr.peers || [], pr.blocklist || []]);
   }
 
@@ -22709,13 +22477,6 @@
     d.inviteErr = "";
     patchPeerQRCard();
     try {
-      // Do NOT send `mode` here on plain card open/refresh: the invite
-      // endpoint inherits the persisted peer_card_mode (written by
-      // POST /api/super/peers/settings or `collie peer config --mode`).
-      // Sending the draft's optimistic genMode (hardcoded "advise" before
-      // this fix) overwrote a CLI-selected propose/notify the moment the
-      // card page was opened. Explicit mode changes go through the settings
-      // endpoint first (see the default-mode popover handler).
       const inv = await api("/api/super/peers/invite", { body: { reset: !!reset } });
       if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
       const qrTarget = peerInviteJoinURL(inv) || inv?.invite_code || "";
@@ -24689,13 +24450,6 @@
       if (inp && inp.value !== displayName) inp.value = displayName;
     }
 
-    // The card bio's source of truth is the peers payload (GET
-    // /api/super/peers, the same persisted kv the settings POST writes).
-    // The invite echo carries the same bio for the handshake but can be one
-    // refetch stale right after a save (ensurePeerInvite patches the card
-    // before the new invite lands). Prefer data and use nullish checks so an
-    // explicit "" (bio cleared) is respected instead of falling through to the
-    // stale invite's non-empty bio and reverting the just-saved display.
     const displayBio = String(
       data.hub_bio != null ? data.hub_bio
         : (inv?.hub_bio != null ? inv.hub_bio : (d.hubBioInput || ""))
@@ -24866,10 +24620,6 @@
   const PEER_NOTE_PENCIL_SVG = `<svg class="pm-note-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const PEER_BIO_PENCIL_SVG = `<svg class="pm-bio-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 
-  // Name cell for a known pal: the name itself is a quiet inline-rename
-  // trigger by default (pencil appears on hover / focus / coarse pointers),
-  // and swaps to an inline input while renaming. Pending incoming cards keep
-  // the static requester name — naming happens through the Approve flow.
   function peerNameCellHTML(p, d) {
     const pid = esc(p.id);
     if (d.renamingPeerId === p.id) {
@@ -24883,11 +24633,6 @@
     </button>`;
   }
 
-  // Faint one-line note subtext for an already-added pal row. When a note
-  // exists it is shown as a single ellipsized line; when empty the quiet
-  //「添加一句备注…」affordance is the trigger. Both swap to the same
-  // borderless inline editor as the name cell; saves PATCH {note} and an
-  // empty value clears the note.
   function peerNoteCellHTML(p, d) {
     const pid = esc(p.id);
     if (d.noteEditingId === p.id) {
@@ -25139,10 +24884,6 @@
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
-    // Switching from the note cell: finalize its pending PATCH first so its
-    // 80ms blur commit cannot fire across the re-render and cascade-close the
-    // rename editor being opened. If the save failed and kept the note editor
-    // mounted, stay put for retry / Esc.
     if (d.noteEditingId === pid) {
       await commitPeerNote(pid, true);
       if (d.noteEditingId === pid) return;
@@ -25236,10 +24977,6 @@
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
-    // Switching from the name cell: finalize the pending rename PATCH first
-    // (the click just blurred the rename input and armed its 80ms commit) so
-    // the delayed commit cannot re-render over the note editor being opened.
-    // If the rename save failed and kept the name editor mounted, stay put.
     if (d.renamingPeerId === pid) {
       await commitPeerRename(pid, true);
       if (d.renamingPeerId === pid) return;
@@ -25320,14 +25057,6 @@
     }
   }
 
-  // ── Pending approval card: staged name + note, submitted on Approve ──
-  // Fold any still-mounted pending name/note inputs into the staged draft and
-  // disarm their 80ms blur commits. Switching between the two cells must call
-  // this BEFORE the full-slot re-render: the click on the other cell blurs the
-  // open input and arms its delayed commit, while the re-render remounts the
-  // cell from its edit-start seed; the stale delayed commit would otherwise
-  // revert the typed value and its re-render would cascade-close the newly
-  // opened editor (real-browser acceptance regression on the fast click path).
   function flushPendingStageInputs(pid) {
     const d = intModalDraft;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
@@ -26068,10 +25797,6 @@
     // Primary CTA: copy invite link
     $("#peer-copy-invite")?.addEventListener("click", async () => {
       if (!d.invite?.invite_code) return;
-      // First-run guidance: with the auto seed still unconfirmed, focus the
-      // name editor and nudge the hint instead of copying a card whose name
-      // the user has not recognized/confirmed. Non-blocking: the next click
-      // after saving proceeds to copy.
       if (d.data?.name_auto === true) {
         openNameEditor();
         nudgePeerNameHint();
@@ -28739,13 +28464,6 @@
     }
   }
 
-  // ───────────────────────────── recommended official routines
-  // The four built-in rhythm presets (daily morning brief, weekly review,
-  // stale-item nudge, proactive check-in) live in the Timers tab's "Recommended"
-  // partition. They keep persisting through the same /api/super/settings
-  // full-struct contract; this controller always builds the complete Settings
-  // payload from a fetched base so unrelated Settings fields are never wiped by
-  // a partial POST.
   const RECOMMENDED_ROUTINE_NAMES = new Set([
     "morning_brief_enabled", "morning_brief_at",
     "weekly_review_enabled", "weekly_review_day", "weekly_review_at",
@@ -29476,10 +29194,6 @@
         stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
         rotate_pct: Number(form.rotate_pct.value),
         dream_at: form.dream_at.value,
-        // The four official routines now live in Automation → Timers →
-        // Recommended and are owned by flushRecommendedRoutines. The settings
-        // form no longer renders those controls; fall back to the persisted base
-        // so saving any unrelated Settings field never resets their state.
         morning_brief: {
           enabled: form.morning_brief_enabled ? !!form.morning_brief_enabled.checked : !!base.morning_brief?.enabled,
           at: form.morning_brief_at?.value || base.morning_brief?.at || "09:00",
@@ -29504,10 +29218,6 @@
           if (pcPrompt) pc.prompt = pcPrompt;
           return pc;
         })(),
-        // notify_lark / notify_webhook / always_notify now live only in
-        // Automation → Integrations → advanced section; the settings form no
-        // longer renders those controls. The settings POST replaces the whole
-        // Settings struct, so pass the persisted values through from base.
         notify_lark: !!base.notify_lark,
         notify_webhook: String(base.notify_webhook || ""),
         always_notify: !!base.always_notify,
@@ -30816,12 +30526,6 @@
     goBack(true);
   });
   const extName = (e) => e.title || (e.cwd ? e.cwd.split("/").filter(Boolean).pop() : "") || KIND_LABEL[e.kind] || e.kind;
-  // The sidebar, by what you need: what is going on now (herdr agents, yours
-  // and Collie's, and other apps' running sessions), then what you did lately
-  // (other apps' resting conversations and ended herdr sessions, merged).
-  // Which computer something is on is a detail on its row.
-  // Plan A: Recent default page size is RECENT_PLAN_A_N (3, defined near the
-  // herd helpers); LIVE_N keeps the 8-row 工作中 paging contract.
   function splitSearchTerms(q) {
     return [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))];
   }
@@ -31296,10 +31000,6 @@
 
     const { sessionKey, isCollieExternal, isCollieHist } = buildCollieSessionFilter();
     const visibleExt = ext.filter((e) => !isCollieExternal(e));
-    // 进行中: what is running or has just finished (needs-you rows are already
-    // above). Another app's session that is only open (kept alive in the
-    // background, nothing running) is listed under 最近 by its time, its dot
-    // saying it is still open.
     const going = (e) => e.live && e.status !== "idle" && e.status !== "unknown";
     // Plan A: blocked / needs-confirmation panes are pinned to the very top of
     // 工作中 (among themselves they keep compareLiveSession creation order);
@@ -31458,10 +31158,6 @@
         recentCntEl.hidden = true;
         recentCntEl.textContent = "";
       }
-      // Plan A: Recent defaults to 3 rows; the light 「展开更多（N）」 button
-      // expands to the full list and the choice persists via the extAll store
-      // key. Keyed in-place patching keeps .side-scroll untouched — no scroll
-      // jump or forced reflow.
       let shown = extAll ? recent : recent.slice(0, RECENT_PLAN_A_N);
       const cur = view === "ext" && extCur && !shown.some((x) => x.id === extCur) && recent.find((x) => x.id === extCur);
       if (cur) shown = [...shown, cur];
@@ -32310,12 +32006,6 @@
     return r;
   }
 
-  // Pair codes are one-time server state. The code shown on this page can be
-  // consumed while the tab sits open — by the `collie node --pair-only` step
-  // of the install command, or by a second browser pasting the link. Without a
-  // status check the stale code stays on screen (command, link, QR, copy)
-  // until the 10-minute client expiry, and the next person pastes a dead code
-  // into the login gate. Reconcile every poll and rotate automatically.
   const pairFlash = { browser: "", machine: "" }; // transient inline status line
   const pairFlashTimer = { browser: 0, machine: 0 };
   const pairRecon = { browser: null, machine: null }; // in-flight dedupe
@@ -32332,10 +32022,6 @@
     }
   }
 
-  // Ask the server for the current lifecycle of the code we hold for `kind`.
-  // Used/expired/unknown → mint a fresh code and surface a flash line. Network
-  // or old-hub failures keep the current code (the existing expiry path still
-  // rotates it). Returns the pairing entry to render.
   async function reconcilePairKind(kind) {
     const cur = pairing[kind];
     if (!cur || !cur.code) return cur;
@@ -32772,10 +32458,6 @@
     }
     const addrs = r.addresses || [];
     if (!addrs.includes(devAddr)) devAddr = addrs[0] || location.origin;
-    // Sync one-time code lifecycle with the server before deriving any command,
-    // link or QR: a code consumed by the node installer (or a second browser)
-    // is detected on this tick and replaced, so the render below only ever
-    // shows a code the server still accepts.
     await Promise.all([reconcilePairKind("browser"), reconcilePairKind("machine")]);
     const fresh = (k) => pairing[k] && pairing[k].expires - Date.now() > 15000;
     if (!fresh("browser")) await newCode("browser").catch(() => {});
@@ -33007,11 +32689,6 @@
     } catch (err) { toast(err.message, "attn"); }
   });
 
-  // Inline device rename events are delegated on the stable #devices-body so
-  // the 5s poll's innerHTML repaints never leave stale per-input listeners.
-  // Enter/submit saves, Escape cancels, blur arms an 80ms delayed commit so a
-  // click on another row's trigger lands first and flushes deterministically
-  // (the blur race the peer rename once hit).
   $("#devices-body").addEventListener("submit", async (e) => {
     const form = e.target.closest?.("[data-dev-rename-form]");
     if (!form) return;
@@ -33808,10 +33485,6 @@
     term?.blur();
   }
 
-  // Compute minimal ANSI stream delta between consecutive `pane.read(recent, ansi, 500)` frames
-  // while keeping xterm sized to the visible viewport (`visRows`) with native scrollback.
-  // Each emitted frame hides the cursor during mutation (`\x1b[?25l`) and explicitly restores
-  // cursor placement and visibility (`\x1b[?25h`) at frame end without flicker.
   function computeScreenDelta(prevLines, lines, visRows, cols = 120, cursor = null, prevCursorOffBottom = false) {
     const N = lines.length;
     if (!prevLines || !prevLines.length) {
@@ -34199,11 +33872,6 @@
   const scroller = (el) => el.closest(".viewer.chatbg") || el;
   const nearBottom = (el) => { const s = scroller(el); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
 
-  // Bounded scroll reconciler shared by both history-prepend anchoring ("anchor")
-  // and worker open/switch/follow bottom pinning ("bottom"). Re-aligns across
-  // rAF×2 + bounded delays (120/240/360/600/1000ms) and after drawThread /
-  // hydrateRichContent / media loads, and yields control immediately on any
-  // real user scroll or input gesture (Safari/WebKit + 390px compatible).
   const THREAD_PIN_DELAYS = [120, 240, 360, 600, 1000];
   const THREAD_PIN_SMOOTH_DELAYS = [260, 420, 700, 1000];
   const activeThreadScrollPins = new Set();
@@ -35636,10 +35304,6 @@
   const WORKER_FOLLOW_REF_SEC_RE = /\n*Ref\s+#(t\d+)\s*:\s*\n/gi;
   const WORKER_BRIEF_HEAD_RE = /^You are worker "([^"]+)", managed by Collie \([^)]+\)\.\s*Your task:\s*\n*/i;
   const WORKER_BRIEF_FOOT_RE = /\n+How this works:\s*\n[\s\S]*Collie relays between you and the human[\s\S]*$/i;
-  // Task-first briefs (post fix-worker-brief-wrap): the task body leads and the
-  // stable "Local collaboration notes for worker … (thread …):" footer closes
-  // the prompt. Stripping that footer leaves the clean task for the bubble.
-  // In a mixed batch the footer is followed by another "#id · time" or "Ref #id:" section.
   const WORKER_BRIEF_FOOT_NEW_RE = /\n+Local collaboration notes for worker\s+"([^"]+)"\s*\(thread\s+[^)]+\)\s*:\s*\n[\s\S]*?(?=\n*(?:#t\d+\s*·\s*\d{1,2}:\d{2}|Ref\s+#t\d+:)\s*\n|$)/i;
   const WORKER_SPILLED_TAIL_RE = /(?:\s*(?:…|\.\.\.)\s*)?\[spilled;\s*run\s+`?(?:[^\s`]*\/)?collie\s+show\s+([a-z0-9_-]+)`?\]\s*$/i;
   const WORKER_MD_SIGNAL_RE = /(?:^|\n)\s*(?:#{1,4}\s|[-*+]\s|\d+\.\s|>\s|```)|`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\//m;
@@ -36387,10 +36051,6 @@
       }
       flushSteps();
 
-      // Decide per-segment active vs done status. A steps segment followed by a
-      // prose reply or ask is already done when the worker is settled; when the
-      // worker is waiting on background tasks (e.g. long command), keep the latest
-      // active turn's CoT capsule live/uncollapsed until the worker truly settles.
       let anySegActive = false;
       let lastStepSegIdx = -1;
       for (let si = 0; si < turn.segments.length; si++) {
@@ -39819,11 +39479,6 @@
     return { q: blocks[last].text, blocks: blocks.filter((_, k) => k !== last) };
   }
 
-  // #t17134: login/auth-shaped cards get a restrained bottom hint (signed-out
-  // engine or service missing proxy inheritance); ordinary approval cards never
-  // match. #t17158: the hint hosts a one-click retry via the existing
-  // POST /api/super/router/restart through the global [data-act] delegation,
-  // covering both #live and #super-thread to relaunch the stuck login process.
   const LOGIN_AUTH_CARD_RE = /(not\s+(?:signed|logged)\s+in|signed\s*out|logged\s*out|please\s+(?:sign|log)\s*in|\bsign[-\s]?in(?:\b|$)|\blog[-\s]?in(?:\b|$)|login\s+required|login\s+method|select\s+login|choose\s+(?:a\s+)?login|oauth|unauthori[sz]ed|authentication\s+required|session\s+(?:has\s+)?expired|token\s+expired|invalid\s+(?:api[ -]?key|credentials?|token)|登录|登陆|未登录|请登录|重新登录|登录(?:已)?(?:过期|失效|超时)|选择登录|登录方式|扫码登录|授权登录|鉴权|身份认证|认证(?:失败|过期|失效))/i;
   function loginAuthCardMatches(text) {
     return !!text && LOGIN_AUTH_CARD_RE.test(String(text));
@@ -39910,10 +39565,6 @@
     return !!h && NON_URL_HOST_EXT_RE.test(h);
   }
 
-  // ───────────────────────────── offline syntax highlighter
-  // Pure local single-pass lexical scanner: zero external dependencies, O(N)
-  // non-backtracking rules, and every slice passes through esc() so output is
-  // XSS-safe and preserves exact textContent when copying selected lines.
   const HL_MAX_BYTES = 200 * 1024, HL_MAX_LINES = 5000;
   const LANG_LABELS = {
     go: "Go", py: "Python", js: "JavaScript", ts: "TypeScript", jsx: "JSX", tsx: "TSX",
@@ -40257,13 +39908,6 @@
   const CSV_MAX_PARSE_ROWS = 5000;
   const CSV_PAGE_SIZE = 100;
   const CSV_NUM_RE = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$/;
-  // Relative-path fallback context for clicks originating in a Worker/Thread
-  // drawer: the clicked spelling is repo-relative (e.g. web/app.js) and the
-  // drawer knows the workspace cwd (e.g. ~/agent-workspace). When the direct
-  // cwd/rel join misses, the backend scans exactly one level of non-hidden
-  // subdirectories for a unique hit and announces the real path via
-  // X-Collie-Resolved-Path; multiple hits come back as a 404 JSON body with
-  // a candidates list and must be surfaced instead of guessed.
   function fileRelContextFromOpts(opts = {}) {
     const cwd = String(opts.cwd || "").trim();
     const rel = String(opts.rawRelPath || "").trim();
@@ -43857,13 +43501,6 @@
     if (isNativeAppSourceUrl(rawUrl)) return openNativeAppUrl(rawUrl);
     const parsed = parseSafeExternalUrl(rawUrl);
     if (!parsed) return false;
-    // On iOS/iPadOS Safari & Standalone PWA, target="_blank" allocates a new
-    // blank tab or SFSafariViewController sheet before Universal Link handoff
-    // and leaves it stuck open on return. Same-window anchor dispatch triggers
-    // Universal Link interception in-flight while keeping Collie intact.
-    // On iOS Chrome (CriOS) / third-party iOS browsers, same-window HTTP(S)
-    // handoff can navigate away and destroy the active Collie tab when
-    // Universal Link interception falls back, so keep _blank there.
     const safariHandoff = typeof isIOSSafari === "function"
       ? isIOSSafari()
       : (isIOSWebKit() && !(typeof navigator !== "undefined" && /CriOS\/|FxiOS\/|EdgiOS\//i.test(String(navigator.userAgent || ""))));
@@ -43894,10 +43531,6 @@
     }
     return standalone ? notifyExtLinkBlocked(parsed.href, opts) : true;
   }
-  // macOS Chrome PWA standalone windows can silently drop or bury plain
-  // <a href="https://..." target="_blank" rel="noopener noreferrer"> clicks on
-  // out-of-scope URLs (#t13280). Open explicitly via window.open within the
-  // click user gesture and sever opener immediately; if blocked, copy the URL.
   function openExternalLinkInStandalone(a, ev) {
     if (!a || !ev || ev.defaultPrevented) return false;
     if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return false;
@@ -43971,12 +43604,6 @@
   let _lastDrawerW = 460;
 
   const SIDE_RAIL_W = 54;
-  // Wide-viewport threshold for the right floating notes card. Kept with the
-  // early layout constants (before the synchronous side-collapsed boot restore
-  // in the sidebar setup block): isWideNotesViewport is a hoisted function
-  // reachable from setSideCollapsed during initial IIFE evaluation, so a late
-  // const here would still be in the TDZ and white-screen the whole bundle
-  // (#t16694).
   const NOTES_WIDE_MIN = 1360;
   const NOTES_WIDE_MQ = "(min-width: 1360px) and (hover: hover) and (pointer: fine)";
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
@@ -44082,11 +43709,6 @@
   _isGlideActive = isLayoutGliding;
   const scrollerGutterW = (sc) => (sc ? Math.max(0, (sc.offsetWidth || 0) - (sc.clientWidth || 0)) : 0);
 
-  // Transient offscreen row layout parking for #super-thread during desktop drawer width
-  // changes: pre-measures clean heights BEFORE any DOM mutation, sets content-visibility: hidden
-  // + exact contain-intrinsic-block-size on far-offscreen rows so width-change layout is O(visible)
-  // (~2-4ms even on 500-message chats), then restores rows in <=4ms idle slices post-glide with
-  // exact scroll anchoring (0px visible jump) and immediate scroll/search unpark safety.
   let _parkedSuperRows = [];
   let _parkedSuperTimer = 0;
   let _parkedSuperGen = 0;
@@ -44525,11 +44147,6 @@
       appEl.style.removeProperty("--drawer-widen-delta");
     }
   }
-  // Unified 60 FPS lockstep glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467, #t24315, #t24338, #t24695).
-  // Widen/narrow locks the outer fixed drawer to the viewport right edge (0 translateX, 0 right-edge clipping)
-  // and glides its real width smoothly from fromW -> toW isolated from .app/.main (zero 40k-node main-chat reflow,
-  // zero end-of-animation content snap), while left main conversation (.viewer.chatbg + visible .mine bubbles +
-  // top actions + composer) glides purely on GPU transform in exact 1:1 lockstep.
   function runDesktopDrawerGlide(cfg = {}) {
     const {
       kind, drawerEl, fromW = 0, toW = 0, startOffset = 0, targetShift = 0,
@@ -44816,12 +44433,6 @@
       drawerFrom = toW;
       drawerTo = 0;
     } else if (kind === "close") {
-      // Plan A frame-0 final width on close: NEVER lock main chat narrow with applyColCap
-      // for 240ms (which caused #notes-pane to return while main chat stayed narrow and then
-      // hard-jumped wide at T=240ms). Commit final wide width immediately on Frame 0 (with
-      // far-offscreen rows parked so layout is ~2-4ms), anchor left edge to startT.padLeft,
-      // FLIP-glide visible .mine bubbles & #super-composer in 1:1 lockstep, and settle with
-      // 0px end jump and 0ms final-rAF layout.
       fadeDrawer = true;
       moveDrawer = true;
       const startMainW = Math.max(320, canvas - fromW);
@@ -45019,25 +44630,7 @@
     }
   }
 
-  // ───────────────────────────── Drawer Return Stack (returnTo), all viewports
-  // Zero stacked multi-drawer DOM: only one drawer is rendered at a time;
-  // parent origin is kept in a tiny acyclic in-memory stack ordered by drawer
-  // rank (notes -> thread -> worker). A file preview opened from any drawer
-  // captures that drawer as its returnTo origin, including the Worker drawer.
-  //
-  // The in-memory stack and the drawer top-bar ← button are width-independent:
-  // the right drawer slot is mutually exclusive on every viewport (desktop
-  // 1440, iPad landscape 1194, portrait and phone), so opening a .md/code page
-  // always hands the slot to #file-viewer and ← must return to the exact origin
-  // with its scroll preserved. Only the browser history.pushState/popstate sync
-  // (physical back gesture) stays gated to narrow sheet viewports (<=1000px);
-  // on wide screens browser Back keeps driving hash routing exactly as before.
   const DRAWER_HISTORY_MAX_W = 1000;
-  // The in-memory return stack and the drawer top-bar ← button are enabled
-  // unconditionally at every width (there is no width predicate for them):
-  // the right drawer slot is mutually exclusive on desktop 1440, iPad
-  // landscape 1194, portrait and phone alike. Only the browser history sync
-  // below stays gated to narrow sheet viewports.
   const isDrawerHistorySyncEnabled = () => innerWidth <= DRAWER_HISTORY_MAX_W;
   const DRAWER_RETURN_LABELS = {
     notes: "小本本",
@@ -45349,11 +44942,6 @@
       entry = drawerReturnStack.pop();
     }
     const appEl = $("#app");
-    // Wide desktop (>= 1360px): #notes-pane is the persistent floating side card
-    // that already choreographs a 240ms baton handoff (is-handoff-in) when a right
-    // drawer closes. Never tear down the drawer with { immediate: true, switching: true }
-    // when returning to wide notes, or closing a Worker/Thread/File opened from 小本本
-    // snaps to display:none in 0ms with zero glide animation (#t24088).
     if (entry?.kind === "notes" && isWideNotesViewport() && !opts.immediate) {
       const targetTab = entry.tab === "threads" ? "threads" : "notes";
       sidePaneActiveMode = targetTab;
@@ -45543,11 +45131,6 @@
     const mobile = innerWidth <= 760;
     const durMs = mobile ? 340 : 270;
     const scrimDurMs = mobile ? 320 : 250;
-    // Two-phase GPU layer prime: Frame 0 paints offscreen at translate3d(100%, 0, 0) / translate3d(0, 100%, 0)
-    // (mounting header + tail content, pinning scroll, uploading the GPU layer), then rAF #2 removes
-    // .is-sheet-prep so CoreAnimation starts CSS transition at true t=0ms (0% jump).
-    // When reopening mid-close (resume: true), skip .is-sheet-prep so the drawer smoothly reverses
-    // from its current compositor offset instead of snapping back offscreen.
     drawerEl._slideSettleAt = performance.now() + durMs + (resume ? 30 : 60);
     promoteSheetWillChange(drawerEl, "transform", 0);
     if (resume) {
@@ -46021,11 +45604,6 @@
     grip.addEventListener("pointercancel", up, { once: true });
   });
 
-  // Shared mobile bottom-sheet pull-to-dismiss helper for unified right drawers,
-  // mobile notebook sheet, modal bottom sheets, pickers, and nested sub-sheets.
-  // Supports both direct header/handle pointer drag and touch pull-from-top on scrollable content
-  // (scrollTop <= 0, vertical-dominant |dy| > |dx| * 1.3, long-press text-selection safe,
-  // rAF-batched pure GPU translate3d + scrim/backdrop opacity, zero forced reflows during drag).
   function bindDrawerSheetDrag(drawerEl, scrimEl, zones, isOpenFn, closeFn, opts = null) {
     if (!drawerEl) return;
     const zoneList = Array.isArray(zones) ? zones.filter(Boolean) : [];
@@ -46917,11 +46495,6 @@
       }
     }
 
-    // P0-A invariant: write ALL staging state (--side-anim-w + is-side-closing/is-side-opening)
-    // BEFORE toggling steady-state `side-collapsed` with ZERO layout reads in between.
-    // On expand (Plan A, #t22686), --side-w and #crew settle to final expanded layout on Frame 0
-    // (along with any right-drawer width clamp) so the entire 240ms glide is pure GPU translate3d
-    // to 0 with zero T=240ms text rewrap, height shift, or end jolt.
     let isOpening = false;
     sideEl.style.setProperty("--side-anim-w", sideW + "px");
     if (want) {
@@ -47205,14 +46778,6 @@
   let _collieShiftRAF = 0;
   let _npModeAnimTimer = 0;
 
-  // Hoisted function declarations rather than late const arrows: the
-  // synchronous side-collapsed restore (if (sideCollapsed) setSideCollapsed(...)
-  // in the sidebar setup block) runs during the IIFE's initial evaluation,
-  // before this source position is reached. A const arrow would still be in
-  // the TDZ there and throw "Cannot access 'currentColW' before
-  // initialization", aborting app.js before boot() and leaving #app/#login
-  // hidden — the Mac PWA permanent white screen (#t16694). Their free
-  // variable NOTES_WIDE_MIN is initialized with the early layout constants.
   function isWideNotesViewport() {
     if (innerWidth < NOTES_WIDE_MIN) return false;
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
@@ -48097,10 +47662,6 @@
       syncNotebookVisibility({ immediate: true });
     }
     if (wChanged) {
-      // The memory return stack and ← survive every width change (rotation /
-      // window resize) — the drawer slot is mutually exclusive at all widths.
-      // Only the synthetic history lineage is detached when crossing the
-      // narrow/desktop sync boundary, so wide browser Back stays on routing.
       const histSyncNow = isDrawerHistorySyncEnabled();
       if (histSyncNow !== drawerHistorySyncActive) {
         drawerHistorySyncActive = histSyncNow;
@@ -48263,12 +47824,6 @@
         const unread = cursorUnread && isTopicVisuallyUnread(th);
         const isStub = th.totalCount < 3 && !inProgress;
         if (th.totalCount < 3 && !inProgress && !unread && !th.topic) continue;
-        // 5-tier priority:
-        // 0 = unclosed pending (--opt / --check)
-        // 1 = unread Collie reply/report on substantial (>=3 msg) topic
-        // 2 = running workers
-        // 3 = settled substantial (>=3 msg) history
-        // 4 = finished 1-2 msg one-offs & truncated 1-msg remnants (parked in history)
         const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
         allRows.push({
           th,
@@ -51889,13 +51444,6 @@
     wdScrollRestoreActive = false;
     if (wdThreadEl) wdThreadEl._restore = null;
   }
-  // Restore the Worker transcript scroll position after a file round-trip
-  // (Worker -> file -> back). The transcript is remounted asynchronously
-  // (cached mount, history fetch or SSE messages) and drawThread would
-  // otherwise pin to the newest message. We arm the same `_restore` hook
-  // drawThread consumes via restoreSimpleScroll, apply the target immediately
-  // and on animation frames, and retry through the open/layout settle window.
-  // Every callback is guarded by a generation token and the active Worker key.
   function scheduleWdScrollRestore(top) {
     if (!wdThreadEl) return;
     cancelThreadScrollPin(wdThreadEl);
@@ -53303,12 +52851,6 @@
     });
     if (wdMoreBtn && wdMoreMenu) {
       wdMoreBtn.addEventListener("click", () => {
-        // Freeze at the live anchored rect BEFORE the native popovertarget
-        // default action toggles the menu closed: the close state drops
-        // :popover-open (and, in older CSS, the anchor block) before the
-        // toggle-event handler runs, so a pin taken there could capture the
-        // snapped (0,0) origin. On an opening click the menu is still
-        // display:none and pinPopoverForClose self-skips.
         pinPopoverForClose(wdMoreMenu);
         if (typeof wdMoreMenu.showPopover === "function") return;
         const willOpen = !wdMoreMenu.classList.contains("is-open");
@@ -58123,14 +57665,6 @@
   // Images a Collie message points at (a screenshot a worker took) show
   // under it, so you need not open each one.
   const IMG_PATH = /(?:^|[\s(（`"'：:，、,;；>])((?:~|\/)[^\s`"'()（）<>，、,;；]*\.(?:png|jpe?g|gif|webp|svg))(?=$|[\s)）`"'，。、,;；!?！？])/gim;
-  // Segment-depth guard for automatic path extraction (#t16517/#t16518): a
-  // single-segment leading-slash token such as /icon.svg, /logo.png or
-  // /app.js is a root-relative WEB route (the embedded web app serves
-  // /icon.svg etc.), not a local disk file. A real absolute filesystem path
-  // has at least one directory segment (/tmp/a.png, /home/u/x.png,
-  // /data00/...); "~/name.ext" is home-relative and stays a local reference.
-  // Without this guard the auto gallery requested /api/file?path=/icon.svg,
-  // got 404 and left a broken "图片读不到" card under the message.
   function isLocalDiskPathToken(p) {
     const s = String(p || "").trim();
     if (!s) return false;
@@ -58294,10 +57828,6 @@
     return (parts.textHtml || "") + imgsHtml + (parts.videoHtml || "") + (parts.attHtml || "");
   }
 
-  // Safari on macOS fires compositionend before the confirming Enter keydown
-  // (WebKit bug 165004), so event.isComposing is already false. Track
-  // compositionend event.timeStamp and swallow plain Enter within 30ms
-  // (Math.abs also handles Safari's inverted timestamp ordering).
   function trackIME(el) {
     if (!el) return null;
     if (el._imeTracker) return el._imeTracker;
@@ -58691,10 +58221,6 @@
         }
       }
       if (act === "login-retry") {
-        // #t17158 (root cause #t17154): reuse the existing router restart —
-        // RestartRouter closes the stuck login workspace and relaunches a fresh
-        // process that reads the latest on-disk token; global delegation covers
-        // both the live #live card and the historical #super-thread card.
         if (btn.dataset.busy === "1") return;
         btn.dataset.busy = "1";
         btn.disabled = true;
@@ -59197,16 +58723,6 @@
     finally { go.disabled = false; go.textContent = shell ? tx("common.open", "打开") : tx("common.start", "启动"); }
   });
 
-  // ───────────────────────────── viewport (mobile keyboard)
-  // The app fills the visible area: its height shrinks above the keyboard, and
-  // it follows the visible area when the browser scrolls the page for it.
-  // Coalesce resize/scroll into one rAF, write non-inheriting height/--vtop on #app
-  // (deferring :root --vh until keyboard/FLIP settle), and keep strict read-before-write
-  // so keyboard animations never trigger full-tree recalcs or forced reflows.
-  // When mobile Safari reports a single discrete jump (>=100px, open or dismiss),
-  // run a compositor-only GPU FLIP (translate3d) on ONLY viewport-sized layers
-  // (composer bars + scroll container — never the multi-thousand-pixel #super-thread)
-  // without ever transitioning height or mutating scrollable overflow per frame.
   const KB_FLIP_MIN_DELTA = 100;
   const KB_FLIP_MAX_DELTA = 360;
   const KB_FLIP_MS = 240;
@@ -59786,14 +59302,6 @@
     const widthChanged = !!lastVH && lastVWNum > 0 && Math.abs(nextVWNum - lastVWNum) > 2;
     const modeChg = lastNarrow !== null && lastNarrow !== isN;
 
-    // On real iPadOS Safari/PWA (>760px), opening the soft keyboard may either:
-    //  (a) shrink layout viewport / window.innerHeight / #app.clientHeight alongside visualViewport.height, or
-    //  (b) keep #app at full screen height while visualViewport shrinks and/or pans (offsetTop > 0).
-    // Never size #app taller than the layout viewport (which causes iPadOS document focus-scroll & blank screen).
-    // Keep #app strictly at height: 100% (overflow: clip), pin ONLY .side / #side-full to --side-full-h so
-    // .side-foot/.sr-foot stay anchored behind the keyboard, and compute --kb-top / --kb-inset strictly from
-    // #app's rendered height (appH) so #v-collie & drawers always fit [offsetTop, offsetTop + visH] with 0
-    // double-shrink and 0 :root --vh writes across keyboard open/dismiss/settle.
     const rawAppH = (!isN && !modeChg && appEl && !appEl.hidden && !appEl.style?.height
       && typeof appEl.clientHeight === "number" && appEl.clientHeight > 0)
       ? Math.round(appEl.clientHeight)

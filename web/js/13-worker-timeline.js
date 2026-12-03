@@ -1679,11 +1679,6 @@
     return { q: blocks[last].text, blocks: blocks.filter((_, k) => k !== last) };
   }
 
-  // #t17134: login/auth-shaped cards get a restrained bottom hint (signed-out
-  // engine or service missing proxy inheritance); ordinary approval cards never
-  // match. #t17158: the hint hosts a one-click retry via the existing
-  // POST /api/super/router/restart through the global [data-act] delegation,
-  // covering both #live and #super-thread to relaunch the stuck login process.
   const LOGIN_AUTH_CARD_RE = /(not\s+(?:signed|logged)\s+in|signed\s*out|logged\s*out|please\s+(?:sign|log)\s*in|\bsign[-\s]?in(?:\b|$)|\blog[-\s]?in(?:\b|$)|login\s+required|login\s+method|select\s+login|choose\s+(?:a\s+)?login|oauth|unauthori[sz]ed|authentication\s+required|session\s+(?:has\s+)?expired|token\s+expired|invalid\s+(?:api[ -]?key|credentials?|token)|登录|登陆|未登录|请登录|重新登录|登录(?:已)?(?:过期|失效|超时)|选择登录|登录方式|扫码登录|授权登录|鉴权|身份认证|认证(?:失败|过期|失效))/i;
   function loginAuthCardMatches(text) {
     return !!text && LOGIN_AUTH_CARD_RE.test(String(text));

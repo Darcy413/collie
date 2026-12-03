@@ -27,12 +27,6 @@
   let _lastDrawerW = 460;
 
   const SIDE_RAIL_W = 54;
-  // Wide-viewport threshold for the right floating notes card. Kept with the
-  // early layout constants (before the synchronous side-collapsed boot restore
-  // in the sidebar setup block): isWideNotesViewport is a hoisted function
-  // reachable from setSideCollapsed during initial IIFE evaluation, so a late
-  // const here would still be in the TDZ and white-screen the whole bundle
-  // (#t16694).
   const NOTES_WIDE_MIN = 1360;
   const NOTES_WIDE_MQ = "(min-width: 1360px) and (hover: hover) and (pointer: fine)";
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
@@ -138,11 +132,6 @@
   _isGlideActive = isLayoutGliding;
   const scrollerGutterW = (sc) => (sc ? Math.max(0, (sc.offsetWidth || 0) - (sc.clientWidth || 0)) : 0);
 
-  // Transient offscreen row layout parking for #super-thread during desktop drawer width
-  // changes: pre-measures clean heights BEFORE any DOM mutation, sets content-visibility: hidden
-  // + exact contain-intrinsic-block-size on far-offscreen rows so width-change layout is O(visible)
-  // (~2-4ms even on 500-message chats), then restores rows in <=4ms idle slices post-glide with
-  // exact scroll anchoring (0px visible jump) and immediate scroll/search unpark safety.
   let _parkedSuperRows = [];
   let _parkedSuperTimer = 0;
   let _parkedSuperGen = 0;
@@ -581,11 +570,6 @@
       appEl.style.removeProperty("--drawer-widen-delta");
     }
   }
-  // Unified 60 FPS lockstep glide for desktop right-drawer open / close / widen / narrow (#t12980, #t13467, #t24315, #t24338, #t24695).
-  // Widen/narrow locks the outer fixed drawer to the viewport right edge (0 translateX, 0 right-edge clipping)
-  // and glides its real width smoothly from fromW -> toW isolated from .app/.main (zero 40k-node main-chat reflow,
-  // zero end-of-animation content snap), while left main conversation (.viewer.chatbg + visible .mine bubbles +
-  // top actions + composer) glides purely on GPU transform in exact 1:1 lockstep.
   function runDesktopDrawerGlide(cfg = {}) {
     const {
       kind, drawerEl, fromW = 0, toW = 0, startOffset = 0, targetShift = 0,
@@ -872,12 +856,6 @@
       drawerFrom = toW;
       drawerTo = 0;
     } else if (kind === "close") {
-      // Plan A frame-0 final width on close: NEVER lock main chat narrow with applyColCap
-      // for 240ms (which caused #notes-pane to return while main chat stayed narrow and then
-      // hard-jumped wide at T=240ms). Commit final wide width immediately on Frame 0 (with
-      // far-offscreen rows parked so layout is ~2-4ms), anchor left edge to startT.padLeft,
-      // FLIP-glide visible .mine bubbles & #super-composer in 1:1 lockstep, and settle with
-      // 0px end jump and 0ms final-rAF layout.
       fadeDrawer = true;
       moveDrawer = true;
       const startMainW = Math.max(320, canvas - fromW);
@@ -1075,25 +1053,7 @@
     }
   }
 
-  // ───────────────────────────── Drawer Return Stack (returnTo), all viewports
-  // Zero stacked multi-drawer DOM: only one drawer is rendered at a time;
-  // parent origin is kept in a tiny acyclic in-memory stack ordered by drawer
-  // rank (notes -> thread -> worker). A file preview opened from any drawer
-  // captures that drawer as its returnTo origin, including the Worker drawer.
-  //
-  // The in-memory stack and the drawer top-bar ← button are width-independent:
-  // the right drawer slot is mutually exclusive on every viewport (desktop
-  // 1440, iPad landscape 1194, portrait and phone), so opening a .md/code page
-  // always hands the slot to #file-viewer and ← must return to the exact origin
-  // with its scroll preserved. Only the browser history.pushState/popstate sync
-  // (physical back gesture) stays gated to narrow sheet viewports (<=1000px);
-  // on wide screens browser Back keeps driving hash routing exactly as before.
   const DRAWER_HISTORY_MAX_W = 1000;
-  // The in-memory return stack and the drawer top-bar ← button are enabled
-  // unconditionally at every width (there is no width predicate for them):
-  // the right drawer slot is mutually exclusive on desktop 1440, iPad
-  // landscape 1194, portrait and phone alike. Only the browser history sync
-  // below stays gated to narrow sheet viewports.
   const isDrawerHistorySyncEnabled = () => innerWidth <= DRAWER_HISTORY_MAX_W;
   const DRAWER_RETURN_LABELS = {
     notes: "小本本",
@@ -1405,11 +1365,6 @@
       entry = drawerReturnStack.pop();
     }
     const appEl = $("#app");
-    // Wide desktop (>= 1360px): #notes-pane is the persistent floating side card
-    // that already choreographs a 240ms baton handoff (is-handoff-in) when a right
-    // drawer closes. Never tear down the drawer with { immediate: true, switching: true }
-    // when returning to wide notes, or closing a Worker/Thread/File opened from 小本本
-    // snaps to display:none in 0ms with zero glide animation (#t24088).
     if (entry?.kind === "notes" && isWideNotesViewport() && !opts.immediate) {
       const targetTab = entry.tab === "threads" ? "threads" : "notes";
       sidePaneActiveMode = targetTab;
@@ -1599,11 +1554,6 @@
     const mobile = innerWidth <= 760;
     const durMs = mobile ? 340 : 270;
     const scrimDurMs = mobile ? 320 : 250;
-    // Two-phase GPU layer prime: Frame 0 paints offscreen at translate3d(100%, 0, 0) / translate3d(0, 100%, 0)
-    // (mounting header + tail content, pinning scroll, uploading the GPU layer), then rAF #2 removes
-    // .is-sheet-prep so CoreAnimation starts CSS transition at true t=0ms (0% jump).
-    // When reopening mid-close (resume: true), skip .is-sheet-prep so the drawer smoothly reverses
-    // from its current compositor offset instead of snapping back offscreen.
     drawerEl._slideSettleAt = performance.now() + durMs + (resume ? 30 : 60);
     promoteSheetWillChange(drawerEl, "transform", 0);
     if (resume) {
@@ -2077,11 +2027,6 @@
     grip.addEventListener("pointercancel", up, { once: true });
   });
 
-  // Shared mobile bottom-sheet pull-to-dismiss helper for unified right drawers,
-  // mobile notebook sheet, modal bottom sheets, pickers, and nested sub-sheets.
-  // Supports both direct header/handle pointer drag and touch pull-from-top on scrollable content
-  // (scrollTop <= 0, vertical-dominant |dy| > |dx| * 1.3, long-press text-selection safe,
-  // rAF-batched pure GPU translate3d + scrim/backdrop opacity, zero forced reflows during drag).
   function bindDrawerSheetDrag(drawerEl, scrimEl, zones, isOpenFn, closeFn, opts = null) {
     if (!drawerEl) return;
     const zoneList = Array.isArray(zones) ? zones.filter(Boolean) : [];
@@ -2973,11 +2918,6 @@
       }
     }
 
-    // P0-A invariant: write ALL staging state (--side-anim-w + is-side-closing/is-side-opening)
-    // BEFORE toggling steady-state `side-collapsed` with ZERO layout reads in between.
-    // On expand (Plan A, #t22686), --side-w and #crew settle to final expanded layout on Frame 0
-    // (along with any right-drawer width clamp) so the entire 240ms glide is pure GPU translate3d
-    // to 0 with zero T=240ms text rewrap, height shift, or end jolt.
     let isOpening = false;
     sideEl.style.setProperty("--side-anim-w", sideW + "px");
     if (want) {

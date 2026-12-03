@@ -1,8 +1,4 @@
 
-  // #t16637: the inline boot watchdog in index.html arms a 3.5s timer that
-  // surfaces a reload prompt when /app.js never executes (hub restart / network
-  // switch mid-load). The bundle running at all means the white-screen failure
-  // mode is over, so disarm it immediately — before any async boot work.
   try { window.__collieBootWatchdog?.cancel?.(); } catch {}
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -37,12 +33,6 @@
   }
   rebuildTimeFormatters();
 
-  // ───────────────────────────── custom assistant identity (#t17083 / #t17085)
-  // Restrained nickname + avatar for the local Collie. The server is the
-  // security boundary: only data: URLs with png/jpeg/webp MIME, strict
-  // base64 and a 64 KiB decoded cap (plus magic-byte sniffing) are accepted.
-  // The client pre-crops a center square to 128×128 and compresses to
-  // <=48 KiB so the stored payload and every Pals wire copy stay tiny.
   const COLLIE_DEFAULT_ICON_HTML = '<img src="/icon.svg" alt="">';
   const IDENTITY_AVATAR_PX = 128;
   const IDENTITY_AVATAR_MAX_BYTES = 48 * 1024;
@@ -129,10 +119,6 @@
   function peerAvatarSpanHTML(p) {
     return `<span class="pm-peer-av">${peerAvatarImgHTML(p, p && p.name)}</span>`;
   }
-  // Chat-row avatar for a Collie-role entry. Inbound pal letters are stored as
-  // peer-note entries with ref "peer:<peerID>:<topic>"; those rows carry the
-  // *sender pal's* synced avatar (default mark when absent). Everything else
-  // (normal Collie replies, thinking-adjacent rows) uses the local identity.
   function collieRowAvatarHTML(e) {
     const ref = String(e && e.ref || "");
     if (e && e.tone === "peer-note") {
@@ -328,13 +314,6 @@
   function patchPeerCardAvatar() {
     const box = $("#peer-card-av");
     if (!box) return;
-    // The Collie 名片 is this Hub's own card, so its mark is the live local
-    // assistant identity: identityProfile is applied synchronously from every
-    // identity GET/POST (boot load, save, reset). Do NOT resolve it from the
-    // async peers caches (peerHubAvatarSrc / intModalDraft.data.hub_avatar):
-    // after a reset those can be cleared while a previously opened modal's
-    // draft still carries the old data URL, and the `||` chain would
-    // resurrect the stale custom avatar on reopen.
     box.innerHTML = collieAvatarImgHTML();
   }
   // Repaint every surface that shows the Collie name/mark after an identity
@@ -588,11 +567,6 @@
     bar.onclick = () => location.reload();
     document.body.append(bar);
   }
-  // ───────────────────────────── other hubs
-  // Hubs on networks that can't reach each other (a devbox, a cloud
-  // computer, a Mac mini at home) can all be reached from this browser.
-  // Their sessions join this sidebar with every id tagged "!<key>"; any
-  // request that names a tagged id goes straight to that hub, with its token.
   let hubs = [];              // [{ key, name, url, token }], kept on this hub
   const remote = new Map();   // key -> { state, ext, hist, online, es }
   const tagged = (v, k) => (v || "") + "!" + k;
@@ -895,10 +869,6 @@
     return new EventSource(r.url + (r.url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(r.hub.token));
   }
   const paneURL = (id, rest) => `/api/panes/${encodeURIComponent(id)}/${rest}`;
-  // ───────────────────────────── pickers
-  // Every <select> keeps its value (forms read it as before) but shows a quiet
-  // button and a menu that matches the app; on a phone the menu is a sheet.
-  // Options may carry data-glyph (agent icon), data-dot (status) and data-sub.
   const hasNativePopover = typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
   function initManualPopover(el) {
     if (hasNativePopover && el && typeof el.setAttribute === "function") {

@@ -213,12 +213,6 @@
     goBack(true);
   });
   const extName = (e) => e.title || (e.cwd ? e.cwd.split("/").filter(Boolean).pop() : "") || KIND_LABEL[e.kind] || e.kind;
-  // The sidebar, by what you need: what is going on now (herdr agents, yours
-  // and Collie's, and other apps' running sessions), then what you did lately
-  // (other apps' resting conversations and ended herdr sessions, merged).
-  // Which computer something is on is a detail on its row.
-  // Plan A: Recent default page size is RECENT_PLAN_A_N (3, defined near the
-  // herd helpers); LIVE_N keeps the 8-row 工作中 paging contract.
   function splitSearchTerms(q) {
     return [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))];
   }
@@ -693,10 +687,6 @@
 
     const { sessionKey, isCollieExternal, isCollieHist } = buildCollieSessionFilter();
     const visibleExt = ext.filter((e) => !isCollieExternal(e));
-    // 进行中: what is running or has just finished (needs-you rows are already
-    // above). Another app's session that is only open (kept alive in the
-    // background, nothing running) is listed under 最近 by its time, its dot
-    // saying it is still open.
     const going = (e) => e.live && e.status !== "idle" && e.status !== "unknown";
     // Plan A: blocked / needs-confirmation panes are pinned to the very top of
     // 工作中 (among themselves they keep compareLiveSession creation order);
@@ -855,10 +845,6 @@
         recentCntEl.hidden = true;
         recentCntEl.textContent = "";
       }
-      // Plan A: Recent defaults to 3 rows; the light 「展开更多（N）」 button
-      // expands to the full list and the choice persists via the extAll store
-      // key. Keyed in-place patching keeps .side-scroll untouched — no scroll
-      // jump or forced reflow.
       let shown = extAll ? recent : recent.slice(0, RECENT_PLAN_A_N);
       const cur = view === "ext" && extCur && !shown.some((x) => x.id === extCur) && recent.find((x) => x.id === extCur);
       if (cur) shown = [...shown, cur];
@@ -1707,12 +1693,6 @@
     return r;
   }
 
-  // Pair codes are one-time server state. The code shown on this page can be
-  // consumed while the tab sits open — by the `collie node --pair-only` step
-  // of the install command, or by a second browser pasting the link. Without a
-  // status check the stale code stays on screen (command, link, QR, copy)
-  // until the 10-minute client expiry, and the next person pastes a dead code
-  // into the login gate. Reconcile every poll and rotate automatically.
   const pairFlash = { browser: "", machine: "" }; // transient inline status line
   const pairFlashTimer = { browser: 0, machine: 0 };
   const pairRecon = { browser: null, machine: null }; // in-flight dedupe
@@ -1729,10 +1709,6 @@
     }
   }
 
-  // Ask the server for the current lifecycle of the code we hold for `kind`.
-  // Used/expired/unknown → mint a fresh code and surface a flash line. Network
-  // or old-hub failures keep the current code (the existing expiry path still
-  // rotates it). Returns the pairing entry to render.
   async function reconcilePairKind(kind) {
     const cur = pairing[kind];
     if (!cur || !cur.code) return cur;
@@ -2169,10 +2145,6 @@
     }
     const addrs = r.addresses || [];
     if (!addrs.includes(devAddr)) devAddr = addrs[0] || location.origin;
-    // Sync one-time code lifecycle with the server before deriving any command,
-    // link or QR: a code consumed by the node installer (or a second browser)
-    // is detected on this tick and replaced, so the render below only ever
-    // shows a code the server still accepts.
     await Promise.all([reconcilePairKind("browser"), reconcilePairKind("machine")]);
     const fresh = (k) => pairing[k] && pairing[k].expires - Date.now() > 15000;
     if (!fresh("browser")) await newCode("browser").catch(() => {});
@@ -2404,11 +2376,6 @@
     } catch (err) { toast(err.message, "attn"); }
   });
 
-  // Inline device rename events are delegated on the stable #devices-body so
-  // the 5s poll's innerHTML repaints never leave stale per-input listeners.
-  // Enter/submit saves, Escape cancels, blur arms an 80ms delayed commit so a
-  // click on another row's trigger lands first and flushes deterministically
-  // (the blur race the peer rename once hit).
   $("#devices-body").addEventListener("submit", async (e) => {
     const form = e.target.closest?.("[data-dev-rename-form]");
     if (!form) return;

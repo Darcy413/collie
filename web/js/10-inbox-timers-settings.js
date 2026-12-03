@@ -802,13 +802,6 @@
     }
   }
 
-  // ───────────────────────────── recommended official routines
-  // The four built-in rhythm presets (daily morning brief, weekly review,
-  // stale-item nudge, proactive check-in) live in the Timers tab's "Recommended"
-  // partition. They keep persisting through the same /api/super/settings
-  // full-struct contract; this controller always builds the complete Settings
-  // payload from a fetched base so unrelated Settings fields are never wiped by
-  // a partial POST.
   const RECOMMENDED_ROUTINE_NAMES = new Set([
     "morning_brief_enabled", "morning_brief_at",
     "weekly_review_enabled", "weekly_review_day", "weekly_review_at",
@@ -1539,10 +1532,6 @@
         stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
         rotate_pct: Number(form.rotate_pct.value),
         dream_at: form.dream_at.value,
-        // The four official routines now live in Automation → Timers →
-        // Recommended and are owned by flushRecommendedRoutines. The settings
-        // form no longer renders those controls; fall back to the persisted base
-        // so saving any unrelated Settings field never resets their state.
         morning_brief: {
           enabled: form.morning_brief_enabled ? !!form.morning_brief_enabled.checked : !!base.morning_brief?.enabled,
           at: form.morning_brief_at?.value || base.morning_brief?.at || "09:00",
@@ -1567,10 +1556,6 @@
           if (pcPrompt) pc.prompt = pcPrompt;
           return pc;
         })(),
-        // notify_lark / notify_webhook / always_notify now live only in
-        // Automation → Integrations → advanced section; the settings form no
-        // longer renders those controls. The settings POST replaces the whole
-        // Settings struct, so pass the persisted values through from base.
         notify_lark: !!base.notify_lark,
         notify_webhook: String(base.notify_webhook || ""),
         always_notify: !!base.always_notify,

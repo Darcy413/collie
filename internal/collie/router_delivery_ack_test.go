@@ -223,15 +223,15 @@ func newRouterAckTestEnv(t *testing.T, kind, status, screen string, withClaudeTr
 	st.Settings.WorkerIdleGCMinutes = -1
 	st.Settings.StallMinutes = 0
 	sp := &Super{
-		s:              srv,
-		db:             db,
-		dir:            home,
-		st:             st,
-		subs:           map[chan struct{}]bool{},
-		lastScreen:     map[string]screenMark{},
-		transcripts:    map[string]*transcript{},
-		noAgent:        map[string]time.Time{},
-		sayDedup:       map[string]sayReceipt{},
+		s:                      srv,
+		db:                     db,
+		dir:                    home,
+		st:                     st,
+		subs:                   map[chan struct{}]bool{},
+		lastScreen:             map[string]screenMark{},
+		transcripts:            map[string]*transcript{},
+		noAgent:                map[string]time.Time{},
+		sayDedup:               map[string]sayReceipt{},
 		routerAckDelay:         25 * time.Millisecond,
 		routerDebounceDisabled: true, // ack tests drive immediate synchronous tick() steps directly
 	}

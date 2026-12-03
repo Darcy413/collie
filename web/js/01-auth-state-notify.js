@@ -1110,11 +1110,6 @@
   // ─── Main chat micro-motion helpers (compositor-only, reduced-motion aware) ───
   const SUPER_ANIM_MAX_KEYS = 800;
   const superAnimatedKeys = new Set();
-  // Decision receipts play their entrance/check animation at most once per pick
-  // lifecycle. The 440ms just-settled window keeps requesting
-  // data-just-settled="1" on every re-markup; this seen-set lets only the first
-  // generated receipt carry the attribute so SSE reconciliation cannot restart
-  // cm-receipt-in / cm-chk-draw (the double-play "jitter" on option click).
   const receiptAnimSeen = new Set();
   const justSettledDecisions = new Set();
   const justSettledTimers = new Map();
@@ -1887,11 +1882,6 @@
     }, opts.delay ?? CHAT_READ_DEBOUNCE_MS);
   }
 
-  // Per-topic unread read cursor (lightweight localStorage persistence).
-  // Tracks which Collie reply/report has been read per topic independently of the
-  // linear main-chat bottom cursor so concurrent multi-topic reports pushed off
-  // the top of the viewport surface a subtle unread dot in the 话题 tab and
-  // collapsed 小本本 button without adding new bars, counters, or switches.
   const TOPIC_READ_STORE_KEY = "topicRead";
   const TOPIC_READ_MAX_KEYS = 200;
   const TOPIC_READ_DWELL_MS = 1400;

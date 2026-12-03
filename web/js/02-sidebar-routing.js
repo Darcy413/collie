@@ -22,11 +22,6 @@
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
     const baseCardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : baseCardTitle;
-    // Plan A (#t16992): unified 工作中 herd carries a restrained three-state
-    // cue. Blocked rows get the amber micro-bar + 等你确认 cue and are pinned
-    // by the list builder; finished rows split into 刚完工未读 (solid dot +
-    // halo + cue) and 已读完工 (muted glyph + hollow ring). Explicit error /
-    // retrying states always override done/idle cues.
     const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
     let dotCls = `dot ${effStatus || ""}`;
@@ -446,10 +441,6 @@
     syncSideActive({ skipBadge: true });
   }
 
-  // ───────────────────────────── routing & scroll restoration
-  // Track in-app history depth on history.state so the header back button pops
-  // back to the exact caller view when available, and falls back inside Collie
-  // on deep links or fresh standalone PWA launches without exiting the app.
   let navCur = typeof history.state?.collieIdx === "number" ? history.state.collieIdx : 0;
   let booted = false;
   // Saved reading position per history entry (collieIdx) and per logical route.

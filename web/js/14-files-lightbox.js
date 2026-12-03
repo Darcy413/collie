@@ -1,7 +1,3 @@
-  // ───────────────────────────── offline syntax highlighter
-  // Pure local single-pass lexical scanner: zero external dependencies, O(N)
-  // non-backtracking rules, and every slice passes through esc() so output is
-  // XSS-safe and preserves exact textContent when copying selected lines.
   const HL_MAX_BYTES = 200 * 1024, HL_MAX_LINES = 5000;
   const LANG_LABELS = {
     go: "Go", py: "Python", js: "JavaScript", ts: "TypeScript", jsx: "JSX", tsx: "TSX",
@@ -345,13 +341,6 @@
   const CSV_MAX_PARSE_ROWS = 5000;
   const CSV_PAGE_SIZE = 100;
   const CSV_NUM_RE = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$/;
-  // Relative-path fallback context for clicks originating in a Worker/Thread
-  // drawer: the clicked spelling is repo-relative (e.g. web/app.js) and the
-  // drawer knows the workspace cwd (e.g. ~/agent-workspace). When the direct
-  // cwd/rel join misses, the backend scans exactly one level of non-hidden
-  // subdirectories for a unique hit and announces the real path via
-  // X-Collie-Resolved-Path; multiple hits come back as a 404 JSON body with
-  // a candidates list and must be surfaced instead of guessed.
   function fileRelContextFromOpts(opts = {}) {
     const cwd = String(opts.cwd || "").trim();
     const rel = String(opts.rawRelPath || "").trim();
@@ -3945,13 +3934,6 @@
     if (isNativeAppSourceUrl(rawUrl)) return openNativeAppUrl(rawUrl);
     const parsed = parseSafeExternalUrl(rawUrl);
     if (!parsed) return false;
-    // On iOS/iPadOS Safari & Standalone PWA, target="_blank" allocates a new
-    // blank tab or SFSafariViewController sheet before Universal Link handoff
-    // and leaves it stuck open on return. Same-window anchor dispatch triggers
-    // Universal Link interception in-flight while keeping Collie intact.
-    // On iOS Chrome (CriOS) / third-party iOS browsers, same-window HTTP(S)
-    // handoff can navigate away and destroy the active Collie tab when
-    // Universal Link interception falls back, so keep _blank there.
     const safariHandoff = typeof isIOSSafari === "function"
       ? isIOSSafari()
       : (isIOSWebKit() && !(typeof navigator !== "undefined" && /CriOS\/|FxiOS\/|EdgiOS\//i.test(String(navigator.userAgent || ""))));
@@ -3982,10 +3964,6 @@
     }
     return standalone ? notifyExtLinkBlocked(parsed.href, opts) : true;
   }
-  // macOS Chrome PWA standalone windows can silently drop or bury plain
-  // <a href="https://..." target="_blank" rel="noopener noreferrer"> clicks on
-  // out-of-scope URLs (#t13280). Open explicitly via window.open within the
-  // click user gesture and sever opener immediately; if blocked, copy the URL.
   function openExternalLinkInStandalone(a, ev) {
     if (!a || !ev || ev.defaultPrevented) return false;
     if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return false;

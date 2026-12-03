@@ -1126,14 +1126,6 @@
   // Images a Collie message points at (a screenshot a worker took) show
   // under it, so you need not open each one.
   const IMG_PATH = /(?:^|[\s(（`"'：:，、,;；>])((?:~|\/)[^\s`"'()（）<>，、,;；]*\.(?:png|jpe?g|gif|webp|svg))(?=$|[\s)）`"'，。、,;；!?！？])/gim;
-  // Segment-depth guard for automatic path extraction (#t16517/#t16518): a
-  // single-segment leading-slash token such as /icon.svg, /logo.png or
-  // /app.js is a root-relative WEB route (the embedded web app serves
-  // /icon.svg etc.), not a local disk file. A real absolute filesystem path
-  // has at least one directory segment (/tmp/a.png, /home/u/x.png,
-  // /data00/...); "~/name.ext" is home-relative and stays a local reference.
-  // Without this guard the auto gallery requested /api/file?path=/icon.svg,
-  // got 404 and left a broken "图片读不到" card under the message.
   function isLocalDiskPathToken(p) {
     const s = String(p || "").trim();
     if (!s) return false;
@@ -1297,10 +1289,6 @@
     return (parts.textHtml || "") + imgsHtml + (parts.videoHtml || "") + (parts.attHtml || "");
   }
 
-  // Safari on macOS fires compositionend before the confirming Enter keydown
-  // (WebKit bug 165004), so event.isComposing is already false. Track
-  // compositionend event.timeStamp and swallow plain Enter within 30ms
-  // (Math.abs also handles Safari's inverted timestamp ordering).
   function trackIME(el) {
     if (!el) return null;
     if (el._imeTracker) return el._imeTracker;
@@ -1694,10 +1682,6 @@
         }
       }
       if (act === "login-retry") {
-        // #t17158 (root cause #t17154): reuse the existing router restart —
-        // RestartRouter closes the stuck login workspace and relaunches a fresh
-        // process that reads the latest on-disk token; global delegation covers
-        // both the live #live card and the historical #super-thread card.
         if (btn.dataset.busy === "1") return;
         btn.dataset.busy = "1";
         btn.disabled = true;
@@ -2200,16 +2184,6 @@
     finally { go.disabled = false; go.textContent = shell ? tx("common.open", "打开") : tx("common.start", "启动"); }
   });
 
-  // ───────────────────────────── viewport (mobile keyboard)
-  // The app fills the visible area: its height shrinks above the keyboard, and
-  // it follows the visible area when the browser scrolls the page for it.
-  // Coalesce resize/scroll into one rAF, write non-inheriting height/--vtop on #app
-  // (deferring :root --vh until keyboard/FLIP settle), and keep strict read-before-write
-  // so keyboard animations never trigger full-tree recalcs or forced reflows.
-  // When mobile Safari reports a single discrete jump (>=100px, open or dismiss),
-  // run a compositor-only GPU FLIP (translate3d) on ONLY viewport-sized layers
-  // (composer bars + scroll container — never the multi-thousand-pixel #super-thread)
-  // without ever transitioning height or mutating scrollable overflow per frame.
   const KB_FLIP_MIN_DELTA = 100;
   const KB_FLIP_MAX_DELTA = 360;
   const KB_FLIP_MS = 240;
@@ -2789,14 +2763,6 @@
     const widthChanged = !!lastVH && lastVWNum > 0 && Math.abs(nextVWNum - lastVWNum) > 2;
     const modeChg = lastNarrow !== null && lastNarrow !== isN;
 
-    // On real iPadOS Safari/PWA (>760px), opening the soft keyboard may either:
-    //  (a) shrink layout viewport / window.innerHeight / #app.clientHeight alongside visualViewport.height, or
-    //  (b) keep #app at full screen height while visualViewport shrinks and/or pans (offsetTop > 0).
-    // Never size #app taller than the layout viewport (which causes iPadOS document focus-scroll & blank screen).
-    // Keep #app strictly at height: 100% (overflow: clip), pin ONLY .side / #side-full to --side-full-h so
-    // .side-foot/.sr-foot stay anchored behind the keyboard, and compute --kb-top / --kb-inset strictly from
-    // #app's rendered height (appH) so #v-collie & drawers always fit [offsetTop, offsetTop + visH] with 0
-    // double-shrink and 0 :root --vh writes across keyboard open/dismiss/settle.
     const rawAppH = (!isN && !modeChg && appEl && !appEl.hidden && !appEl.style?.height
       && typeof appEl.clientHeight === "number" && appEl.clientHeight > 0)
       ? Math.round(appEl.clientHeight)

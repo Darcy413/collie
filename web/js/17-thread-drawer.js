@@ -135,12 +135,6 @@
         const unread = cursorUnread && isTopicVisuallyUnread(th);
         const isStub = th.totalCount < 3 && !inProgress;
         if (th.totalCount < 3 && !inProgress && !unread && !th.topic) continue;
-        // 5-tier priority:
-        // 0 = unclosed pending (--opt / --check)
-        // 1 = unread Collie reply/report on substantial (>=3 msg) topic
-        // 2 = running workers
-        // 3 = settled substantial (>=3 msg) history
-        // 4 = finished 1-2 msg one-offs & truncated 1-msg remnants (parked in history)
         const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
         allRows.push({
           th,

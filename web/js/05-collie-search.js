@@ -998,11 +998,6 @@
         }
       }
     } else {
-      // Avatar-only signature changes (#t17083 identity upload/restore bumps
-      // identityProfile.rev; #t17085 async Pals seed bumps peerAvatarVersion)
-      // keep msgSig/cont unchanged, so the sig-diff path lands here. Sync the
-      // avatar markup whenever it actually differs instead of stamping the new
-      // sig over a stale default mark.
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
       if (av && !item.cont) {
         const entry = item.entryId ? findChatEntryById(item.entryId) : null;
@@ -1777,12 +1772,6 @@
     return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl, optCollapseFlips };
   }
 
-  // Anti-flicker state for the in-stream "Collie 在想…" row (#super-working):
-  // - Background silent turns (worker reports / timers / system checks when the
-  //   human isn't waiting on a reply) stay quietly in the header #router-status
-  //   instead of popping an avatar bubble in and out of the chat stream.
-  // - Human-initiated turns debounce brief (<180ms) mount blips and short (<350ms)
-  //   status dips, while hiding immediately (0ms) the instant Collie replies.
   const SUPER_BUSY_SHOW_MS = 180;
   const SUPER_BUSY_HIDE_MS = 350;
   let superBusyShown = null;

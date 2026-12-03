@@ -61,11 +61,11 @@ func newQuotaFallbackTestEnv(t *testing.T, routerScreen string) (*Server, *Super
 		engineLookup: engineTestLookup("agy", "claude", "codex"),
 	}
 	sp := &Super{
-		s:          srv,
-		db:         db,
-		bin:        "collie",
-		dir:        dir,
-		st:         defaultState(dir),
+		s:                      srv,
+		db:                     db,
+		bin:                    "collie",
+		dir:                    dir,
+		st:                     defaultState(dir),
 		subs:                   map[chan struct{}]bool{},
 		lastScreen:             map[string]screenMark{},
 		routerDebounceDisabled: true, // quota/retry tests drive immediate synchronous tick() steps

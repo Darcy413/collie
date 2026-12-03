@@ -59,14 +59,6 @@
   let _collieShiftRAF = 0;
   let _npModeAnimTimer = 0;
 
-  // Hoisted function declarations rather than late const arrows: the
-  // synchronous side-collapsed restore (if (sideCollapsed) setSideCollapsed(...)
-  // in the sidebar setup block) runs during the IIFE's initial evaluation,
-  // before this source position is reached. A const arrow would still be in
-  // the TDZ there and throw "Cannot access 'currentColW' before
-  // initialization", aborting app.js before boot() and leaving #app/#login
-  // hidden — the Mac PWA permanent white screen (#t16694). Their free
-  // variable NOTES_WIDE_MIN is initialized with the early layout constants.
   function isWideNotesViewport() {
     if (innerWidth < NOTES_WIDE_MIN) return false;
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
@@ -951,10 +943,6 @@
       syncNotebookVisibility({ immediate: true });
     }
     if (wChanged) {
-      // The memory return stack and ← survive every width change (rotation /
-      // window resize) — the drawer slot is mutually exclusive at all widths.
-      // Only the synthetic history lineage is detached when crossing the
-      // narrow/desktop sync boundary, so wide browser Back stays on routing.
       const histSyncNow = isDrawerHistorySyncEnabled();
       if (histSyncNow !== drawerHistorySyncActive) {
         drawerHistorySyncActive = histSyncNow;

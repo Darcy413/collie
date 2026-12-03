@@ -756,10 +756,6 @@
     term?.blur();
   }
 
-  // Compute minimal ANSI stream delta between consecutive `pane.read(recent, ansi, 500)` frames
-  // while keeping xterm sized to the visible viewport (`visRows`) with native scrollback.
-  // Each emitted frame hides the cursor during mutation (`\x1b[?25l`) and explicitly restores
-  // cursor placement and visibility (`\x1b[?25h`) at frame end without flicker.
   function computeScreenDelta(prevLines, lines, visRows, cols = 120, cursor = null, prevCursorOffBottom = false) {
     const N = lines.length;
     if (!prevLines || !prevLines.length) {
@@ -1147,11 +1143,6 @@
   const scroller = (el) => el.closest(".viewer.chatbg") || el;
   const nearBottom = (el) => { const s = scroller(el); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
 
-  // Bounded scroll reconciler shared by both history-prepend anchoring ("anchor")
-  // and worker open/switch/follow bottom pinning ("bottom"). Re-aligns across
-  // rAF×2 + bounded delays (120/240/360/600/1000ms) and after drawThread /
-  // hydrateRichContent / media loads, and yields control immediately on any
-  // real user scroll or input gesture (Safari/WebKit + 390px compatible).
   const THREAD_PIN_DELAYS = [120, 240, 360, 600, 1000];
   const THREAD_PIN_SMOOTH_DELAYS = [260, 420, 700, 1000];
   const activeThreadScrollPins = new Set();
@@ -2584,10 +2575,6 @@
   const WORKER_FOLLOW_REF_SEC_RE = /\n*Ref\s+#(t\d+)\s*:\s*\n/gi;
   const WORKER_BRIEF_HEAD_RE = /^You are worker "([^"]+)", managed by Collie \([^)]+\)\.\s*Your task:\s*\n*/i;
   const WORKER_BRIEF_FOOT_RE = /\n+How this works:\s*\n[\s\S]*Collie relays between you and the human[\s\S]*$/i;
-  // Task-first briefs (post fix-worker-brief-wrap): the task body leads and the
-  // stable "Local collaboration notes for worker … (thread …):" footer closes
-  // the prompt. Stripping that footer leaves the clean task for the bubble.
-  // In a mixed batch the footer is followed by another "#id · time" or "Ref #id:" section.
   const WORKER_BRIEF_FOOT_NEW_RE = /\n+Local collaboration notes for worker\s+"([^"]+)"\s*\(thread\s+[^)]+\)\s*:\s*\n[\s\S]*?(?=\n*(?:#t\d+\s*·\s*\d{1,2}:\d{2}|Ref\s+#t\d+:)\s*\n|$)/i;
   const WORKER_SPILLED_TAIL_RE = /(?:\s*(?:…|\.\.\.)\s*)?\[spilled;\s*run\s+`?(?:[^\s`]*\/)?collie\s+show\s+([a-z0-9_-]+)`?\]\s*$/i;
   const WORKER_MD_SIGNAL_RE = /(?:^|\n)\s*(?:#{1,4}\s|[-*+]\s|\d+\.\s|>\s|```)|`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\//m;
@@ -3335,10 +3322,6 @@
       }
       flushSteps();
 
-      // Decide per-segment active vs done status. A steps segment followed by a
-      // prose reply or ask is already done when the worker is settled; when the
-      // worker is waiting on background tasks (e.g. long command), keep the latest
-      // active turn's CoT capsule live/uncollapsed until the worker truly settles.
       let anySegActive = false;
       let lastStepSegIdx = -1;
       for (let si = 0; si < turn.segments.length; si++) {

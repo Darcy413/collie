@@ -30,11 +30,11 @@ type Trigger struct {
 	Action        string    `json:"action"` // respond | candidate | ignore (fast-path decision)
 	Status        string    `json:"status"` // queued | delivered | ignored
 	Targets       []string  `json:"targets,omitempty"`
-	Key       string `json:"key,omitempty"`       // idempotency key
-	Ref       string `json:"ref,omitempty"`       // related object id (worker, timer…)
-	Entry     string `json:"entry,omitempty"`     // main-chat timeline entry created for this trigger, if any
-	Immediate bool   `json:"immediate,omitempty"` // true for one-click option picks (0ms router dispatch)
-	Channel   string `json:"channel,omitempty"`   // originating human channel (e.g. "feishu"); empty for Web UI
+	Key           string    `json:"key,omitempty"`       // idempotency key
+	Ref           string    `json:"ref,omitempty"`       // related object id (worker, timer…)
+	Entry         string    `json:"entry,omitempty"`     // main-chat timeline entry created for this trigger, if any
+	Immediate     bool      `json:"immediate,omitempty"` // true for one-click option picks (0ms router dispatch)
+	Channel       string    `json:"channel,omitempty"`   // originating human channel (e.g. "feishu"); empty for Web UI
 }
 
 type Thread struct {
@@ -75,7 +75,7 @@ type Worker struct {
 	LastReportClipped bool      `json:"last_report_clipped,omitempty"`
 	LastErrorClipped  bool      `json:"last_error_clipped,omitempty"`
 	ReportAt          time.Time `json:"report_at,omitempty"`
-	Ended      bool       `json:"ended,omitempty"`
+	Ended             bool      `json:"ended,omitempty"`
 	// Stopped records an explicit `collie stop` so herdr pane-recovery polling
 	// never resurrects the worker or fires follow-up failure alerts.
 	Stopped bool `json:"stopped,omitempty"`

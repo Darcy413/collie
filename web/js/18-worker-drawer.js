@@ -1631,13 +1631,6 @@
     wdScrollRestoreActive = false;
     if (wdThreadEl) wdThreadEl._restore = null;
   }
-  // Restore the Worker transcript scroll position after a file round-trip
-  // (Worker -> file -> back). The transcript is remounted asynchronously
-  // (cached mount, history fetch or SSE messages) and drawThread would
-  // otherwise pin to the newest message. We arm the same `_restore` hook
-  // drawThread consumes via restoreSimpleScroll, apply the target immediately
-  // and on animation frames, and retry through the open/layout settle window.
-  // Every callback is guarded by a generation token and the active Worker key.
   function scheduleWdScrollRestore(top) {
     if (!wdThreadEl) return;
     cancelThreadScrollPin(wdThreadEl);
@@ -3045,12 +3038,6 @@
     });
     if (wdMoreBtn && wdMoreMenu) {
       wdMoreBtn.addEventListener("click", () => {
-        // Freeze at the live anchored rect BEFORE the native popovertarget
-        // default action toggles the menu closed: the close state drops
-        // :popover-open (and, in older CSS, the anchor block) before the
-        // toggle-event handler runs, so a pin taken there could capture the
-        // snapped (0,0) origin. On an opening click the menu is still
-        // display:none and pinPopoverForClose self-skips.
         pinPopoverForClose(wdMoreMenu);
         if (typeof wdMoreMenu.showPopover === "function") return;
         const willOpen = !wdMoreMenu.classList.contains("is-open");

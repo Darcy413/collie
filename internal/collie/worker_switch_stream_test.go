@@ -787,7 +787,8 @@ for (const desktop of [true, false]) {
   const es = H.openedES[H.openedES.length - 1];
   assert.equal(th._chunking, true, label + ": long worker opens in chunked tail window");
   const tailTurns0 = H.T.getThreadTurnNodes(th);
-  assert.equal(tailTurns0.length, 8, label + ": only 8 tail turns mounted initially");
+  // wdDesktopTailGroups()=2 + wdStep=2 viewport fill mounts 6 turns for clientHeight=760/620 (6*140=840 > clientHeight+24).
+  assert.equal(tailTurns0.length, 6, label + ": only 6 tail turns mounted initially");
   const lastTurnNode = tailTurns0[tailTurns0.length - 1];
   const writesDuringChunk = th._innerHTMLWrites;
 
@@ -812,7 +813,7 @@ for (const desktop of [true, false]) {
   withNewTurn.push({ kind: "assistant", turn_id: "lt-12", text: "全新回合输出。" });
   es.emit("patch", { base: 0, from: withNewTurn.length - 2, msgs: withNewTurn.slice(-2) });
   assert.equal(th._innerHTMLWrites, writesDuringChunk, label + ": new turn during chunking appends without innerHTML teardown");
-  assert.equal(H.T.getThreadTurnNodes(th).length, 9, label + ": tail grew from 8 -> 9 mounted turns");
+  assert.equal(H.T.getThreadTurnNodes(th).length, tailTurns0.length + 1, label + ": tail grew from 6 -> 7 mounted turns");
   assert.equal(th.lastElementChild.classList.contains("is-entering"), true, label + ": newly appended turn during chunking animates .is-entering");
 
   // Settle glide and let backfill finish -> all 13 turns present cleanly!
