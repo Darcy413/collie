@@ -51,6 +51,7 @@
   flex: 1; min-height: 0;
   overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 5px 13px 11px;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
@@ -691,6 +692,7 @@
   .notepane .np-slash-tab { min-block-size: 28px; padding: 4px 2px; margin: -4px -2px; }
   .notepane .np-body,
   .notepane.is-expanded .np-body {
+    scrollbar-gutter: auto;
     padding: 10px max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left, 0px));
   }
   .notepane .np-item-title, .notepane .np-file-title { font-size: 13px; line-height: 1.45; }

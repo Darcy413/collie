@@ -9423,8 +9423,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; min-width: 0;
 }
 .np-th-sublist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; min-width: 0; }
-.np-th-list > :not(.np-fold-more), .np-th-sublist > * { min-width: 0; max-width: 100%; }
-.np-th-list > .np-fold-more { min-width: 0; max-width: calc(100% + 12px); }
+.np-th-list > :not(.np-fold-more):not(.th-pop-item), .np-th-sublist > :not(.th-pop-item) { min-width: 0; max-width: 100%; }
+.np-th-list > .np-fold-more, .np-th-list > .th-pop-item, .np-th-sublist > .th-pop-item { min-width: 0; max-width: calc(100% + 12px); }
 .np-th-subhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
 .np-th-sec-inactive { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); min-width: 0; }
 .np-th-sec-inactive.is-solo { margin-top: 2px; padding-top: 0; border-top: 0; }
@@ -9477,7 +9477,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .th-pop-item.active:hover { background: var(--bg-3); }
 .th-pop-item:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--fg) 22%, transparent); }
 .th-pop-main {
-  display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 7px; align-items: center;
+  display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 7px; align-items: center; min-width: 0;
 }
 .th-pop-main.has-cue {
   grid-template-columns: 10px minmax(0, 1fr) auto; gap: 6px;
@@ -9509,7 +9509,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .th-pop-item.is-inactive .th-pop-title { color: var(--fg-2); }
 .th-pop-item.active .th-pop-title { color: var(--fg); font-weight: 550; }
 .th-pop-cue {
-  flex: none; white-space: nowrap; pointer-events: none;
+  flex: none; justify-self: end; white-space: nowrap; pointer-events: none;
   font-size: 10px; font-weight: 520; line-height: 1; letter-spacing: .01em;
   padding: 2.5px 5px; border-radius: 4px;
 }
@@ -12484,6 +12484,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   flex: 1; min-height: 0;
   overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 5px 13px 11px;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
@@ -13124,6 +13125,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .notepane .np-slash-tab { min-block-size: 28px; padding: 4px 2px; margin: -4px -2px; }
   .notepane .np-body,
   .notepane.is-expanded .np-body {
+    scrollbar-gutter: auto;
     padding: 10px max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left, 0px));
   }
   .notepane .np-item-title, .notepane .np-file-title { font-size: 13px; line-height: 1.45; }
