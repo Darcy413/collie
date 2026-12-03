@@ -284,13 +284,18 @@ func (sp *Super) addEntryReLocked(role, thread, text, ref, tone string, re *Quot
 }
 
 func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Quote, opts []string, check bool, files ...string) *Entry {
+	return sp.addEntryReplyWithOriginLocked(role, thread, text, ref, tone, re, opts, check, false, files...)
+}
+
+func (sp *Super) addEntryReplyWithOriginLocked(role, thread, text, ref, tone string, re *Quote, opts []string, check, externalOrigin bool, files ...string) *Entry {
 	e := &Entry{ID: sp.st.nextID("e"), Role: role, Thread: thread, Text: text, At: time.Now(), Ref: ref, Tone: tone, Re: re, Options: opts, Files: files, Check: check}
 	sp.st.Entries = append(sp.st.Entries, e)
 	if role == "collie" || tone == "blocked" || tone == "error" {
-		sp.queueNotifyLocked(role, text, tone, re, check, opts...)
-		if n := len(sp.notifyBuf); n > 0 {
-			sp.notifyBuf[n-1].entryID = e.ID
-			sp.notifyBuf[n-1].topic = sp.effectiveEntryTopicDisplayLocked(e)
+		ext := externalOrigin || isExternalQuote(re)
+		if sp.queueNotifyWithOriginLocked(role, text, tone, re, check, ext, opts...) {
+			idx := len(sp.notifyBuf) - 1
+			sp.notifyBuf[idx].entryID = e.ID
+			sp.notifyBuf[idx].topic = sp.effectiveEntryTopicDisplayLocked(e)
 		}
 	}
 	sp.changed()
@@ -440,8 +445,9 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 			}
 		}
 	}
+	externalOrigin := sp.isExternalReplyOriginLocked(thread, tp, re, reID, originChain, sm, reFromFeishu, now)
 	peerRef, suppressMention := sp.peerReplyMetaLocked(reID, re)
-	e := sp.addEntryReplyLocked("collie", thread, text, peerRef, "", re, opts, check, fs...)
+	e := sp.addEntryReplyWithOriginLocked("collie", thread, text, peerRef, "", re, opts, check, externalOrigin, fs...)
 	if normalizeThreadID(thread) == mainThread {
 		sp.clearRouterActivityLocked()
 	}

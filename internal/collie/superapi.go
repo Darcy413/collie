@@ -549,6 +549,8 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 		if hasFeishuOrigin {
 			e.Channel = feishuKind
+		} else if ch := cleanSourceChannel(originIn.Channel); ch != "" {
+			e.Channel = ch
 		}
 		entryID = e.ID
 		if reTarget != nil {
@@ -627,7 +629,15 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if len(hint) > 0 {
 		text += "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
-	t := sp.ingestLocked("chat", mainThread, "you", text, "", "", entryID)
+	sayFrom := "you"
+	if isSilentPick {
+		if hasFeishuOrigin {
+			sayFrom = feishuKind
+		} else if ch := cleanSourceChannel(originIn.Channel); ch != "" {
+			sayFrom = ch
+		}
+	}
+	t := sp.ingestLocked("chat", mainThread, sayFrom, text, "", "", entryID)
 	if t != nil {
 		if srcMeta.Label != "" {
 			t.SourceLabel = srcMeta.Label
