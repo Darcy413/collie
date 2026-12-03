@@ -19,14 +19,26 @@ import (
 // ---------------------------------------------------------------- outbox
 
 func (sp *Super) queueNotifyLocked(role, text, tone string, re *Quote, check bool, opts ...string) {
+	sp.queueNotifyWithOriginLocked(role, text, tone, re, check, isExternalQuote(re), opts...)
+}
+
+func (sp *Super) queueNotifyWithOriginLocked(role, text, tone string, re *Quote, check, externalOrigin bool, opts ...string) bool {
 	hasFeishuWS := sp.feishu != nil && sp.feishu.CanSendFallback()
 	if sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !hasFeishuWS {
-		return
+		return false
 	}
-	if sp.st.Settings.NotifyLevel == "quiet" && role == "collie" && len(opts) == 0 && !check {
-		return
+	if sp.st.Settings.NotifyLevel == "quiet" && role == "collie" && len(opts) == 0 && !check && !externalOrigin {
+		return false
 	}
-	sp.notifyBuf = append(sp.notifyBuf, notice{tone: tone, text: text, re: re, options: opts, check: check})
+	sp.notifyBuf = append(sp.notifyBuf, notice{
+		tone:           tone,
+		text:           text,
+		re:             re,
+		options:        opts,
+		check:          check,
+		externalOrigin: externalOrigin,
+	})
+	return true
 }
 
 // A notice is one thing to tell you: what Collie said (and what about), or
@@ -40,6 +52,142 @@ type notice struct {
 	entryID         string
 	instantSent     bool
 	suppressMention bool
+	externalOrigin  bool
+}
+
+func isExternalQuote(q *Quote) bool {
+	if q == nil {
+		return false
+	}
+	return cleanSourceURL(q.SourceURL) != "" || cleanSourceLabel(q.SourceLabel) != ""
+}
+
+func isExternalChatTrigger(t *Trigger) bool {
+	if t == nil {
+		return false
+	}
+	if t.Source == "webhook:"+feishuKind {
+		return true
+	}
+	if t.Source != "chat" {
+		return false
+	}
+	if cleanSourceLabel(t.SourceLabel) != "" {
+		return true
+	}
+	from := strings.TrimSpace(t.From)
+	return from != "" && !strings.EqualFold(from, "you")
+}
+
+func (sp *Super) hasExternalOriginChainLocked(chain []string) bool {
+	if sp == nil || sp.st == nil || len(chain) == 0 {
+		return false
+	}
+	for _, oid := range chain {
+		if ref := sp.findEntryLocked(oid); ref != nil && isExternalEntry(ref) {
+			return true
+		}
+	}
+	if sp.feishu != nil {
+		if _, ok := sp.feishu.lookupFirstOrigin(chain, ""); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// isExternalReplyOriginLocked reports whether a Collie reply originates from an
+// external chat channel (e.g. Feishu WS, Feishu /c or /collie sidecar/bridge
+// messages carrying external source metadata/anchors, or workers spawned from
+// them). Ordinary Web UI replies—including Web messages that quote an earlier
+// external message—return false so Web-active silence stays strict.
+func (sp *Super) isExternalReplyOriginLocked(thread, tp string, re *Quote, reID string, originChain []string, sm SourceMeta, reFromFeishu bool, now time.Time) bool {
+	if reFromFeishu {
+		return true
+	}
+	if sm.URL != "" || sm.Label != "" {
+		return true
+	}
+	if isExternalQuote(re) {
+		return true
+	}
+	if sp.hasExternalOriginChainLocked(originChain) {
+		return true
+	}
+	if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+		if trig := sp.findTriggerLocked(tid); trig != nil && isExternalChatTrigger(trig) {
+			return true
+		}
+		return false
+	}
+	// Unquoted reply (reID == "" and re == nil): fall back conservatively to the
+	// unambiguous active delivered Router turn on this thread (refusing queued
+	// triggers, mixed batches, stale turns, non-chat turns, and cross-topic replies).
+	if re == nil {
+		if originID := sp.captureDeliveredReplyOriginLocked(thread, tp); originID != "" {
+			wantThread := normalizeThreadID(thread)
+			fresh := false
+			hasExternalTurnTrigger := false
+			for _, tid := range sp.routerTurnTriggers {
+				trig := sp.findTriggerLocked(tid)
+				if trig == nil || trig.Status == "ignored" || trig.Source == "router" {
+					continue
+				}
+				if len(trig.Targets) > 0 && !contains(trig.Targets, routerName) {
+					continue
+				}
+				if trig.Source == "system" && !strings.HasPrefix(trig.From, "routine:") && trig.From != "watchdog" {
+					continue
+				}
+				if normalizeThreadID(trig.Thread) != wantThread {
+					continue
+				}
+				if now.IsZero() || trig.At.IsZero() || now.Sub(trig.At) <= autoSourceReMaxAge {
+					fresh = true
+				}
+				if isExternalChatTrigger(trig) {
+					hasExternalTurnTrigger = true
+				}
+			}
+			if !fresh {
+				return false
+			}
+			if hasExternalTurnTrigger {
+				return true
+			}
+			turnChain := append([]string{originID}, sp.originEntryChainLocked(&Quote{Entry: originID}, "")...)
+			if sp.hasExternalOriginChainLocked(turnChain) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (sp *Super) noticeHasExternalOriginLocked(n notice) bool {
+	if n.externalOrigin || isExternalQuote(n.re) {
+		return true
+	}
+	if sp == nil || sp.st == nil {
+		return false
+	}
+	if n.entryID != "" {
+		if e := sp.findEntryLocked(n.entryID); e != nil {
+			if isExternalEntry(e) || isExternalQuote(e.Re) {
+				return true
+			}
+			if sp.hasExternalOriginChainLocked(e.feishuOriginChain) {
+				return true
+			}
+			if e.Re != nil && sp.hasExternalOriginChainLocked(sp.originEntryChainLocked(e.Re, "")) {
+				return true
+			}
+		}
+	}
+	if n.re != nil && sp.hasExternalOriginChainLocked(sp.originEntryChainLocked(n.re, "")) {
+		return true
+	}
+	return false
 }
 
 func (n notice) needsYou() bool {
@@ -97,9 +245,12 @@ func (sp *Super) jumpLink() string {
 }
 
 // sendNotifications paces outgoing notifications: messages are coalesced and
-// sent at most every 20 seconds, and not at all while you are looking at
-// Collie (you see them there) unless AlwaysNotify is on, in which case the
-// Web-active silence is skipped and every configured channel still pushes.
+// sent at most every 20 seconds, and normally held back while you are looking
+// at Collie (within 75 seconds of Seen) unless AlwaysNotify is on. Replies
+// originating from an external chat channel (e.g. Feishu /c, /collie, or a
+// tracked external origin) are exempt from the 75-second Web-active silence so
+// external triggers still receive their bot reply, while Web-originated notices
+// in the same batch remain suppressed.
 func (sp *Super) sendNotifications() {
 	sp.mu.Lock()
 	if len(sp.notifyBuf) == 0 || time.Since(sp.notifyAt) < 20*time.Second {
@@ -113,8 +264,10 @@ func (sp *Super) sendNotifications() {
 				notices[i].topic = sp.effectiveEntryTopicDisplayLocked(e)
 			}
 		}
+		if !notices[i].externalOrigin {
+			notices[i].externalOrigin = sp.noticeHasExternalOriginLocked(notices[i])
+		}
 	}
-	text := noticesText(notices)
 	url, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
 	alwaysNotify := sp.st.Settings.AlwaysNotify
 	looking := time.Since(sp.seenAt) < 75*time.Second
@@ -124,8 +277,18 @@ func (sp *Super) sendNotifications() {
 	sp.notifyBuf, sp.notifyAt = nil, time.Now()
 	sp.mu.Unlock()
 	if looking && !alwaysNotify {
-		return
+		var exempt []notice
+		for _, n := range notices {
+			if n.externalOrigin {
+				exempt = append(exempt, n)
+			}
+		}
+		if len(exempt) == 0 {
+			return
+		}
+		notices = exempt
 	}
+	text := noticesText(notices)
 	if link != "" {
 		link = larkJumpURL(strings.TrimRight(link, "/") + "/#/collie")
 	}
