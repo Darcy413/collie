@@ -81,18 +81,21 @@ func TestParseOKRMarkdownObjectivesTriggersAndFallback(t *testing.T) {
 		t.Fatalf("O2[2] = %+v, want done", objs[1].Items[2])
 	}
 
-	// Counts & flattened compact plan priority: ready first, then todo, then doing, then done.
+	// Counts & flattened compact goal priority: [~] doing first, then [ ] ready, then [ ] todo, then [x] done.
 	if counts.Total != 7 || counts.Todo != 4 || counts.Doing != 1 || counts.Done != 2 || counts.Ready != 1 {
 		t.Fatalf("counts = %+v", counts)
 	}
 	if len(plans) != 7 {
 		t.Fatalf("plans len = %d, want 7", len(plans))
 	}
-	if plans[0].Title != "Safari keyboard regression suite" || plans[0].State != "ready" {
-		t.Fatalf("plans[0] = %+v, want ready item first", plans[0])
+	if plans[0].Title != "WebSocket reconnect backoff" || plans[0].Status != "doing" {
+		t.Fatalf("plans[0] = %+v, want [~] doing item first", plans[0])
 	}
-	if plans[4].Status != "doing" || plans[5].Status != "done" || plans[6].Status != "done" {
-		t.Fatalf("unexpected tail ordering: %+v", plans[4:])
+	if plans[1].Title != "Safari keyboard regression suite" || plans[1].State != "ready" {
+		t.Fatalf("plans[1] = %+v, want [ ] ready item second", plans[1])
+	}
+	if plans[5].Status != "done" || plans[6].Status != "done" {
+		t.Fatalf("unexpected tail ordering: %+v", plans[5:])
 	}
 
 	// Fallback plain section format (## Plan Title + - 触发：...)
@@ -162,7 +165,7 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 	if len(nb.OKR.Objectives) != 1 || len(nb.OKR.Objectives[0].Items) != 3 || nb.OKR.Counts.Ready != 1 {
 		t.Fatalf("unexpected okr structure: %+v", nb.OKR)
 	}
-	if len(nb.Plans) != 3 || nb.Plans[0].Title != "Publish docs" || nb.Plans[0].State != "ready" {
+	if len(nb.Plans) != 3 || nb.Plans[0].Title != "Cut release" || nb.Plans[0].Status != "doing" || nb.Plans[1].Title != "Publish docs" || nb.Plans[1].State != "ready" {
 		t.Fatalf("unexpected plans list: %+v", nb.Plans)
 	}
 
@@ -250,7 +253,8 @@ const demoHtmlSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "index.ht
 const cssSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppCSS(rootDir);
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
-// 1) Scheme A static contract: ZERO 3rd tab; default remains 话题; 规划中 sits inline inside #np-panel-tasks below #np-tasks-list
+// 1) Standalone permanent Goals section contract: ZERO 3rd tab; default remains 话题;
+//    #np-sec-plans is an independent <section class="np-sec"> inside #np-body (NOT nested inside #np-panel-tasks)
 for (const [label, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html", demoHtmlSrc]]) {
   const tabsBlock = src.match(/<div class="np-slash-tabs" id="np-tabs"[\s\S]*?<\/div>/);
   assert.ok(tabsBlock, label + ": #np-tabs exists");
@@ -259,19 +263,25 @@ for (const [label, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html"
   assert.ok(!tabsBlock[0].includes("np-tab-plans"), label + ": rejected Scheme B tab must not exist");
   assert.ok(src.includes('id="np-tab-threads" role="tab" aria-selected="true"'), label + ": 话题 remains default selected tab");
 
-  const panelBlock = src.match(/<div class="np-sec-panel" id="np-panel-tasks"[\s\S]*?<\/section>/);
-  assert.ok(panelBlock, label + ": #np-panel-tasks exists");
+  const tasksSection = src.match(/<section class="np-sec np-sec-primary" id="np-sec-tasks"[\s\S]*?<\/section>/);
+  assert.ok(tasksSection, label + ": #np-sec-tasks exists");
+  assert.ok(!tasksSection[0].includes('id="np-sec-plans"'), label + ": #np-sec-plans MUST NOT be nested inside #np-sec-tasks / #np-panel-tasks");
+
+  const bodyBlock = src.match(/<div class="np-body" id="np-body">[\s\S]*?<\/aside>/);
+  assert.ok(bodyBlock, label + ": #np-body exists");
   assert.ok(
-    panelBlock[0].indexOf('id="np-tasks-list"') < panelBlock[0].indexOf('id="np-sec-plans"'),
-    label + ": #np-sec-plans sits below #np-tasks-list inside #np-panel-tasks"
+    bodyBlock[0].indexOf('id="np-sec-tasks"') < bodyBlock[0].indexOf('<section class="np-sec" id="np-sec-plans"') &&
+    bodyBlock[0].indexOf('<section class="np-sec" id="np-sec-plans"') < bodyBlock[0].indexOf('id="np-sec-files"'),
+    label + ": standalone #np-sec-plans sits between #np-sec-tasks and #np-sec-files"
   );
-  assert.ok(panelBlock[0].includes('id="np-plans-list"') && panelBlock[0].includes('id="np-plans-tree"') && panelBlock[0].includes('id="np-plans-groups"'), label + ": compact list & grouped tree exist");
+  assert.ok(bodyBlock[0].includes('<span data-i18n="notes.plans">目标</span>'), label + ": Goals heading copy is 目标");
+  assert.ok(bodyBlock[0].includes('id="np-plans-list"') && bodyBlock[0].includes('id="np-plans-tree"') && bodyBlock[0].includes('id="np-plans-groups"'), label + ": compact list & grouped tree exist");
 }
 
-// 2) CSS contract: 1px hairline separator, frameless OKR headings, integer font-weights, forced-colors & reduced-motion
-assert.ok(cssSrc.includes(".np-plan-subsec { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line);"), "1px hairline separator for 规划中");
+// 2) CSS contract: standalone .np-sec[hidden] hiding, frameless OKR headings, ready/doing micro-marks
+assert.ok(cssSrc.includes(".np-sec[hidden] { display: none !important; }"), "standalone hidden section must collapse cleanly");
 assert.ok(cssSrc.includes(".np-okr-obj") && cssSrc.includes(".np-okr-group + .np-okr-group"), "frameless OKR group subheadings defined");
-assert.ok(cssSrc.includes(".np-plan-mark.is-ready .mark-ring"), "high-contrast & ready micro-mark styles defined");
+assert.ok(cssSrc.includes(".np-plan-mark.is-ready .mark-ring") && cssSrc.includes(".np-plan-mark.is-doing .mark-ring"), "ready & doing micro-mark styles defined");
 
 function runSuite(label, appSrc) {
   function makeClassList() {
@@ -401,22 +411,17 @@ function runSuite(label, appSrc) {
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
 
-  // Default tab MUST be threads (话题)
+  // Default tab MUST be threads (话题), and empty Goals section MUST stay hidden
   T.setNotebookData({ date: "2026-12-03", tasks: [], plans: [], okr: { exists: false }, artifacts: [], timers: [] });
   T.syncNotebookVisibility({ immediate: true });
   assert.equal(T.getMode(), "threads", label + ": default tab must remain threads (话题)");
   assert.equal(getEl("#np-panel-threads").hidden, false, label + ": threads panel visible by default");
   assert.equal(getEl("#np-panel-tasks").hidden, true, label + ": tasks panel hidden by default");
-
-  // Switch to 进行中 tab: restrained empty state when no okr.md
-  getEl("#np-tab-notes").dispatch("click");
-  assert.equal(T.getMode(), "notes", label + ": switched to 进行中 tab");
-  assert.equal(getEl("#np-panel-tasks").hidden, false);
-  assert.ok(getEl("#np-plans-list").innerHTML.includes("暂无规划中事项"), label + ": restrained empty state in zh");
+  assert.equal(getEl("#np-sec-plans").hidden, true, label + ": empty Goals section MUST be hidden");
   assert.equal(getEl("#np-plans-more").hidden, true, label + ": expand toggle hidden when empty");
   assert.equal(getEl("#np-plans-open").hidden, true, label + ": okr.md button hidden when file does not exist");
 
-  // Populate structured OKR data (4 todo + 1 doing + 1 done across O1 & O2)
+  // Populate structured OKR data (4 todo + 1 doing + 1 done across O1 & O2) WHILE staying on default 话题 tab
   const okrFile = "~/.collie/router/memory/okr.md";
   const okrDoneFile = "~/.collie/router/memory/okr-done.md";
   const pReady = { id: "okr-1", objective: "O1 · 极简体验", title: "Safari 键盘回归", trigger: "条件已就绪", trigger_detail: "视口补丁已合并", status: "todo", state: "ready", file_path: okrFile };
@@ -429,6 +434,7 @@ function runSuite(label, appSrc) {
   T.setNotebookData({
     date: "2026-12-03",
     tasks: [{ id: "t1", title: "合并 PR", tone: "active" }],
+    // Intentionally pass out-of-order array to verify frontend pickCompactGoals prioritizes [~] doing first
     plans: [pReady, pWait1, pConf, pWait2, pDoing, pDone],
     okr: {
       exists: true, path: "okr.md", file_path: okrFile,
@@ -443,15 +449,24 @@ function runSuite(label, appSrc) {
   });
   T.renderNotebook();
 
-  // Collapsed state: top 3 only in #np-plans-list, #np-plans-tree hidden, count = 4, toggle = 展开全部
-  assert.equal(getEl("#np-plans-count").textContent, "4", label + ": header count shows open todo count");
+  // Standalone visibility on default 话题 tab + collapsed state: strictly top 2 core items ([~] doing -> [ ] ready)
+  assert.equal(T.getMode(), "threads", label + ": stays on default 话题 tab");
+  assert.equal(getEl("#np-sec-plans").hidden, false, label + ": Goals section visible permanently even on 话题 tab");
+  assert.equal(getEl("#np-plans-count").textContent, "5", label + ": header count shows active unfinished count (doing + todo)");
   assert.equal(getEl("#np-plans-more").hidden, false, label + ": 展开全部 visible");
   assert.equal(getEl("#np-plans-more").textContent, "展开全部");
   assert.equal(getEl("#np-plans-list").hidden, false);
   assert.equal(getEl("#np-plans-tree").hidden, true);
-  const compactRows = getEl("#np-plans-list").innerHTML.match(/class="np-plan-row/g) || [];
-  assert.equal(compactRows.length, 3, label + ": collapsed view must render strictly 3 rows");
-  assert.ok(getEl("#np-plans-list").innerHTML.includes("Safari 键盘回归") && !getEl("#np-plans-list").innerHTML.includes("离线缓存基准"), label + ": 4th item hidden in collapsed view");
+  const compactHtml = getEl("#np-plans-list").innerHTML;
+  const compactRows = compactHtml.match(/class="np-plan-row/g) || [];
+  assert.equal(compactRows.length, 2, label + ": collapsed view on 248px card must render strictly top 2 core rows");
+  assert.ok(
+    compactHtml.indexOf("重连退避 PR") >= 0 &&
+    compactHtml.indexOf("Safari 键盘回归") > compactHtml.indexOf("重连退避 PR") &&
+    !compactHtml.includes("前端模块拆分") &&
+    !compactHtml.includes("离线缓存基准"),
+    label + ": collapsed view prioritizes [~] doing first, then [ ] ready unfinished item"
+  );
 
   // Click 展开全部 -> switches to grouped O1/O2 tree with [~]/[ ]/[x] items + okr.md & okr-done.md footer, without toggling notesExpanded
   const groupsHtmlBefore = getEl("#np-plans-groups").innerHTML;
@@ -474,24 +489,49 @@ function runSuite(label, appSrc) {
   );
   assert.ok(getEl("#np-plans-foot").innerHTML.includes("okr.md") && getEl("#np-plans-foot").innerHTML.includes("okr-done.md"), label + ": expanded footer exposes okr.md and okr-done.md");
 
-  // Click a plan row -> opens memory/okr.md in file preview with returnTo notes tab
+  // Click a goal row while on 话题 tab -> opens memory/okr.md in file preview with returnTo threads tab
   const rowTarget = makeEl("plan-row");
   rowTarget.dataset.npFilePath = okrFile;
   rowTarget.closest = (sel) => (sel.includes("[data-np-plan]") ? rowTarget : null);
   getEl("#notes-pane").dispatch("click", { target: rowTarget });
-  assert.equal(ctx.__openedFile?.path, okrFile, label + ": clicking plan opens memory/okr.md preview");
-  assert.equal(ctx.__openedFile?.opts?.returnTo?.tab, "notes", label + ": return stack points back to notes tab");
+  assert.equal(ctx.__openedFile?.path, okrFile, label + ": clicking goal opens memory/okr.md preview");
+  assert.equal(ctx.__openedFile?.opts?.returnTo?.tab, "threads", label + ": return stack preserves active threads tab");
 
-  // Click 收起 -> returns cleanly to 3-row collapsed state
+  // Switching to 进行中 tab keeps Goals expanded state completely intact & independent
+  getEl("#np-tab-notes").dispatch("click");
+  assert.equal(T.getMode(), "notes", label + ": switched to 进行中 tab");
+  assert.equal(getEl("#np-sec-plans").hidden, false, label + ": Goals remains visible on 进行中 tab");
+  assert.equal(T.getPlansExpanded(), true, label + ": tab switch does not collapse Goals");
+
+  // Click 收起 -> returns cleanly to 2-row collapsed state
   getEl("#notes-pane").dispatch("click", { target: expandTarget });
   assert.equal(T.getPlansExpanded(), false);
   assert.equal(getEl("#np-plans-list").hidden, false);
   assert.equal(getEl("#np-plans-tree").hidden, true);
   assert.equal(getEl("#np-plans-more").textContent, "展开全部");
 
-  // English i18n check
+  // 1 active + 1 done case: compact view shows strictly 1 active row (does not pad with [x] done), while expand toggle stays available
+  T.setNotebookData({
+    date: "2026-12-03",
+    tasks: [],
+    plans: [pDoing, pDone],
+    okr: {
+      exists: true, path: "okr.md", file_path: okrFile,
+      objectives: [{ id: "obj-1", title: "O1 · 极简体验", items: [pDoing, pDone] }],
+      counts: { todo: 0, doing: 1, done: 1, ready: 0, total: 2 },
+    },
+    artifacts: [], timers: [],
+  });
+  T.renderNotebook();
+  const oneActiveRows = getEl("#np-plans-list").innerHTML.match(/class="np-plan-row/g) || [];
+  assert.equal(oneActiveRows.length, 1, label + ": 1 active + 1 done renders strictly 1 compact row without done padding");
+  assert.equal(getEl("#np-plans-more").hidden, false, label + ": expand toggle available to view full O->KR including done item");
+
+  // Bilingual i18n check (zh 目标 / en Goals)
+  assert.equal(ctx.window.CollieI18n.t("notes.plans"), "目标", label + ": zh Goals label");
   ctx.window.CollieI18n.setLang("en");
   T.renderNotebook();
+  assert.equal(ctx.window.CollieI18n.t("notes.plans"), "Goals", label + ": en Goals label");
   assert.equal(getEl("#np-plans-more").textContent, "Show all", label + ": English Show all");
   assert.ok(getEl("#np-plans-groups").innerHTML.includes("In progress"), label + ": English In progress cue");
 }

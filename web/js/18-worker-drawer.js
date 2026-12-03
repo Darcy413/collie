@@ -715,7 +715,7 @@
     clearTimeout(wdSkelTimer);
     wdSkelTimer = 0;
     wdThreadEl.innerHTML = "";
-    wdThreadEl.classList.remove("asking", "is-startup-stage");
+    wdThreadEl.classList.remove("asking");
     if (wdLiveEl) {
       wdLiveEl.hidden = true;
       wdLiveEl.classList?.remove("is-working");
@@ -1562,21 +1562,20 @@
       wdSkelTimer = setTimeout(() => {
         wdSkelTimer = 0;
         if (alive() && !wdThreadEl._msgs) {
-          wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
+          wdThreadEl.classList?.remove?.("is-switching-load");
           wdThreadEl.innerHTML = SKELETON;
         }
       }, 140);
       return;
     }
     wdThreadEl._awaitingLoad = true;
-    wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
+    wdThreadEl.classList?.remove?.("is-switching-load");
     if (isDesktopDrawerViewport()) {
       // Clear stale previous worker DOM immediately without flashing a skeleton on fast (<90ms) loads.
       if (wdThreadEl.innerHTML) wdThreadEl.innerHTML = "";
       wdSkelTimer = setTimeout(() => {
         wdSkelTimer = 0;
         if (alive() && !wdThreadEl._msgs) {
-          wdThreadEl.classList?.remove?.("is-startup-stage");
           wdThreadEl.innerHTML = SKELETON;
         }
       }, 90);
@@ -1584,7 +1583,6 @@
       // Mobile/tablet overlay keeps Frame-0 skeleton so the sheet slides in structurally framed.
       // Avoid rewriting identical SKELETON markup (prevents pulse phase reset on follow-up loadHistory).
       if (!wdThreadEl.querySelector?.(".thread-skel")) {
-        wdThreadEl.classList?.remove?.("is-startup-stage");
         wdThreadEl.innerHTML = SKELETON;
       }
     }
@@ -1633,7 +1631,7 @@
       const skelOpacity = hadSkel ? captureWdSkelOpacity(wdThreadEl) : "";
       const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
       wdThreadEl._awaitingLoad = false;
-      wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
+      wdThreadEl.classList?.remove?.("is-switching-load");
       if (rep) {
         wdThreadEl.innerHTML = `<div class="msg assistant">${md(rep)}</div>`;
         hydrateRichContent(wdThreadEl);
@@ -1759,7 +1757,7 @@
       const skelOpacity = hadSkel ? captureWdSkelOpacity(wdThreadEl) : "";
       const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
       wdThreadEl._awaitingLoad = false;
-      wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
+      wdThreadEl.classList?.remove?.("is-switching-load");
       const rep = supW?.last_report || "";
       wdThreadEl.innerHTML = rep
         ? `<div class="msg assistant">${md(rep)}</div>`
@@ -1816,7 +1814,6 @@
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false, switchFade: preserve && !isWdSheetPrepping() });
             wdThreadEl._fresh = true;
           } else {
-            wdThreadEl.classList?.remove?.("is-startup-stage");
             wdThreadEl.innerHTML = SKELETON;
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: true });
             wdThreadEl._fresh = true;
@@ -2456,7 +2453,6 @@
         resetWdScreen();
       }
       if (wdGoneEl) wdGoneEl.hidden = true;
-      wdThreadEl?.classList?.remove?.("is-startup-stage");
       wdDrawer.hidden = true;
       if ("inert" in wdDrawer) wdDrawer.inert = true;
       if (wdScrim) {

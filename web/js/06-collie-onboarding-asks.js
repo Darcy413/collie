@@ -1634,7 +1634,13 @@
             const whenStr = hhmm(at || e.at);
             if (e.tone === "spawn") {
               const endedErr = !!(w && w.ended && (w.status === "error" || w.status === "failed"));
-              const dState = retryingW ? "retrying" : busyW ? "running" : stuck ? "blocked" : (erroredW || endedErr) ? "error" : "done";
+              const spawnAgeMs = e.at ? (Date.now() - (+new Date(e.at) || 0)) : Infinity;
+              const justSpawned = Number.isFinite(spawnAgeMs) && spawnAgeMs >= -5000 && spawnAgeMs < 15000;
+              const liveStarting = !!(
+                (!w && justSpawned && !past) ||
+                (w && !w.ended && (wSt === "unknown" || wSt === "shell" || wSt === "" || (justSpawned && wSt !== "done" && wSt !== "gone")))
+              );
+              const dState = retryingW ? "retrying" : busyW ? "running" : stuck ? "blocked" : (erroredW || endedErr) ? "error" : liveStarting ? "running" : "done";
               const dlIndHtml = (dState === "running" || dState === "retrying")
                 ? `<span class="dl-spin${dState === "retrying" ? " is-attn" : ""}" aria-hidden="true"></span>`
                 : `<span class="dl-dot${dState === "blocked" ? " is-attn" : dState === "error" ? " is-danger" : " is-done"}" aria-hidden="true"></span>`;

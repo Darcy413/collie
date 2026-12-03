@@ -1206,7 +1206,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { id: "mobile-lcp", title: "手机端首屏 LCP 与资源瀑布图", note: "排在分页索引上线后启动", tone: "idle", path: "tasks/mobile-lcp.md", file_path: "~/.collie/router/memory/tasks/mobile-lcp.md" },
         { id: "dark-mode", title: "首页暗色模式适配", note: "claude-1 在 macbook 编写 Header 切换", tone: "live", worker: "claude-1" },
       ],
-      plans: [o1Items[1], o1Items[2], o2Items[0], o2Items[1], o1Items[0], o1Items[3]],
+      plans: [o1Items[0], o1Items[1], o1Items[2], o2Items[0], o2Items[1], o1Items[3]],
       okr: {
         exists: true,
         path: "okr.md",

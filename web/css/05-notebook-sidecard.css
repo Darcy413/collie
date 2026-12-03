@@ -252,6 +252,7 @@
 
 /* Notebook sections (static spacing eliminates P1-2 padding/margin transition CLS & repaints) */
 .np-sec, .np-sec-panel { min-width: 0; }
+.np-sec[hidden] { display: none !important; }
 .np-sec + .np-sec { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .np-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; min-width: 0; }
 .np-sec-title { margin: 0; font-size: 10px; font-weight: 600; letter-spacing: .05em; color: var(--fg-3); display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; }
@@ -309,8 +310,7 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* Scheme A inline light 「规划中」 sub-section inside 「进行中」 panel (1px hairline + 8px micro-marks + 0fr->1fr fold) */
-.np-plan-subsec { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); min-width: 0; }
+/* Standalone persistent 「目标 / Goals」 section (frameless 8px micro-marks + 1–2 compact core rows + O -> KR expand tree) */
 .np-plan-row {
   display: block;
   width: calc(100% + 12px); max-width: calc(100% + 12px); min-width: 0; margin: 0 -6px; padding: 4px 6px;
@@ -551,7 +551,7 @@
   .notepane .np-item,
   .notepane .np-file,
   .notepane .np-plan-row { padding: 6px 8px; }
-  .notepane .np-plan-subsec { margin-top: 10px; padding-top: 10px; }
+  .notepane .np-sec + .np-sec { margin-top: 10px; padding-top: 10px; }
   .notepane .np-sec-count { font-size: 11px; }
   .notepane .np-text-toggle { min-block-size: 26px; font-size: 11.5px; padding: 0 3px; margin: 0 -3px; }
   .notepane .np-plan-main { align-items: start; }

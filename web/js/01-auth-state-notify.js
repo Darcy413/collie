@@ -332,6 +332,7 @@
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
   let prevStatus = new Map();
   let prevAskVisible = new Map();
+  let prevWorkerPanes = new Set();
   function isAgentAskVisible(a) {
     return !!(a && a.status === "blocked" && !a.ask_silenced);
   }
@@ -987,18 +988,30 @@
   }
 
   function notifyTransitions(next) {
+    const wl = getWorkerLookup();
+    const isManagedWorker = (a) => {
+      if (!a) return false;
+      if (a.name === ROUTER || isWorker(a.name)) return true;
+      if (a.pane_id && (prevWorkerPanes.has(a.pane_id) || wl.byPane.has(a.pane_id))) return true;
+      const byN = a.name ? wl.byName.get(a.name) : null;
+      return !!(byN && (!byN.ended || !byN.pane_id || byN.pane_id === a.pane_id));
+    };
+    const nextWorkerPanes = new Set();
     for (const a of next.agents) {
+      const managed = isManagedWorker(a);
+      if (managed && a.pane_id) nextWorkerPanes.add(a.pane_id);
       const before = prevStatus.get(a.pane_id);
       const askNow = isAgentAskVisible(a);
       const askBefore = !!prevAskVisible.get(a.pane_id);
       if (askNow && ((before && before !== a.status) || (!askBefore && before === "blocked"))) {
         ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, "attn");
-      } else if (before && before !== a.status && before === "working" && (a.status === "done" || a.status === "idle") && !isWorker(a.name) && a.name !== ROUTER) {
+      } else if (before && before !== a.status && before === "working" && (a.status === "done" || a.status === "idle") && !managed) {
         ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a);
       }
     }
     prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.status]));
     prevAskVisible = new Map(next.agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
+    prevWorkerPanes = nextWorkerPanes;
   }
 
   function ping(msg, a, kind) {

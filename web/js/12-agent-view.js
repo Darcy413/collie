@@ -2780,10 +2780,6 @@
     return true;
   }
 
-  function syncWdStartupStage(el, active) {
-    if (el?.id === "wd-thread") el.classList?.toggle?.("is-startup-stage", !!active);
-  }
-
   function renderStartupRailHtml(label, opts = null) {
     const soloCls = opts?.solo ? " is-solo" : "";
     const segAttr = opts?.segKey ? ` data-seg-key="${esc(opts.segKey)}"` : "";
@@ -4199,7 +4195,6 @@
       if (el.id === "wd-thread") {
         el._awaitingLoad = false;
         el.classList?.remove?.("is-switching-load");
-        syncWdStartupStage(el, false);
         if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel, skelOpacity });
       }
       return;
@@ -4251,7 +4246,6 @@
     );
     const canAutoExpandBrief = !!(awaitingFirstProgress && shouldAutoExpandStartupBrief(el, wdCtx));
     el._startupBriefAutoExpanded = !!(canAutoExpandBrief && groups[0]?.user?.isFirstUser);
-    syncWdStartupStage(el, !!(awaitingFirstProgress && groups.length === 1));
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
     // Preserve capsule open/closed/pinned state when loadEarlier shifts a prefix turn's ID

@@ -2,7 +2,7 @@
   // NOTES_WIDE_MIN is declared up with the early layout constants so the
   // hoisted isWideNotesViewport()/currentColW() boot path is TDZ-safe (#t16694).
   const NOTES_COMPACT_TASKS = 3;
-  const NOTES_COMPACT_PLANS = 3;
+  const NOTES_COMPACT_PLANS = 2;
   const NOTES_COMPACT_FILES = 2;
   const NOTES_COMPACT_TIMERS = 1;
   const THREADS_COMPACT_ACTIVE = 3;
@@ -18,6 +18,7 @@
   const npPanelThreadsEl = $("#np-panel-threads");
   const npTasksMoreEl = $("#np-tasks-more");
   const npThreadsMoreEl = $("#np-threads-more");
+  const npSecPlansEl = $("#np-sec-plans");
   const npPlansCountEl = $("#np-plans-count");
   const npPlansOpenEl = $("#np-plans-open");
   const npPlansMoreEl = $("#np-plans-more");
@@ -268,6 +269,21 @@
     notesExpanded = want;
     syncNotebookExpanded();
   }
+  function pickCompactGoals(allPlans, limit = NOTES_COMPACT_PLANS) {
+    const doing = [], ready = [], confirm = [], waiting = [];
+    for (const p of allPlans) {
+      if (!p) continue;
+      if (p.status === "doing" || p.state === "doing") doing.push(p);
+      else if (p.status !== "done") {
+        if (p.state === "ready") ready.push(p);
+        else if (p.state === "confirm") confirm.push(p);
+        else waiting.push(p);
+      }
+    }
+    const active = [...doing, ...ready, ...confirm, ...waiting];
+    if (active.length > 0) return active.slice(0, limit);
+    return allPlans.slice(0, limit);
+  }
   function planMarkSVG(state) {
     if (state === "ready" || state === "doing") {
       return '<svg viewBox="0 0 8 8" aria-hidden="true"><circle class="mark-ring" cx="4" cy="4" r="3.1"/><circle class="mark-core" cx="4" cy="4" r="1.35"/></svg>';
@@ -363,25 +379,31 @@
         : `<li class="np-empty">${esc(tx("notes.emptyTasks", "暂无进行中事项"))}</li>`;
     }
 
-    // 1b. 规划中 (Scheme A inline light sub-section: top 3 compact by default, two-tier OKR O1/O2 grouping when expanded)
+    // 2. 目标 / Goals (standalone persistent section, independent of 进行中 tab & collapse;
+    // hidden when empty; collapsed shows top 1–2 core goals prioritizing [~] doing then unfinished items;
+    // expanded reveals full frameless O → KR two-tier structure + okr.md / okr-done.md links)
     const rawObjs = Array.isArray(okr?.objectives)
       ? okr.objectives.filter((o) => o && Array.isArray(o.items) && o.items.length > 0)
       : [];
     const planGroups = rawObjs.length ? rawObjs : (allPlans.length ? [{ id: "obj-all", title: "", items: allPlans }] : []);
+    const hasGoals = allPlans.length > 0;
+    if (npSecPlansEl) npSecPlansEl.hidden = !hasGoals;
     const hasObjectiveTitles = rawObjs.some((o) => String(o.title || "").trim() !== "");
-    _npPlansCanExpand = allPlans.length > NOTES_COMPACT_PLANS || (allPlans.length > 0 && hasObjectiveTitles) || !!(allPlans.length > 0 && okr?.done_exists);
+    const topPlans = hasGoals ? pickCompactGoals(allPlans, NOTES_COMPACT_PLANS) : [];
+    _npPlansCanExpand = hasGoals && (allPlans.length > topPlans.length || hasObjectiveTitles || !!okr?.done_exists);
     if (!_npPlansCanExpand) plansExpanded = false;
 
     const okrFilePath = okr?.file_path || "";
     const okrDoneFilePath = okr?.done_file_path || "";
     if (npPlansCountEl) {
-      const cnt = okr?.counts
-        ? (okr.counts.todo > 0 ? okr.counts.todo : okr.counts.doing > 0 ? okr.counts.doing : okr.counts.total)
-        : allPlans.length;
-      npPlansCountEl.textContent = cnt > 0 ? String(cnt) : "";
+      const activeCnt = okr?.counts
+        ? ((okr.counts.doing || 0) + (okr.counts.todo || 0))
+        : allPlans.filter((p) => p && p.status !== "done").length;
+      const cnt = activeCnt > 0 ? activeCnt : (okr?.counts?.total || allPlans.length);
+      npPlansCountEl.textContent = hasGoals && cnt > 0 ? String(cnt) : "";
     }
     if (npPlansOpenEl) {
-      const showHeaderFile = !!(okr?.exists && okrFilePath && !_npPlansCanExpand);
+      const showHeaderFile = !!(hasGoals && okr?.exists && okrFilePath && !_npPlansCanExpand);
       npPlansOpenEl.hidden = !showHeaderFile;
       if (showHeaderFile) {
         npPlansOpenEl.dataset.npFilePath = okrFilePath;
@@ -405,11 +427,10 @@
       const tip = [p.objective, p.title, p.trigger_detail || p.detail || cue].filter(Boolean).join(" · ");
       return `<li><button type="button" class="np-plan-row${rowCls}" data-np-plan="${esc(p.id || "")}" data-np-file-path="${esc(fp)}" aria-label="${esc(aria)}" title="${esc(tip)}"><div class="np-plan-main"><span class="np-plan-mark ${markCls}" aria-hidden="true">${planMarkSVG(st)}</span><span class="np-plan-line"><span class="np-plan-title">${esc(p.title)}</span>${cueHtml}</span></div>${noteHtml}</button></li>`;
     };
-    const topPlans = allPlans.slice(0, NOTES_COMPACT_PLANS);
     if (npPlansListEl) {
       npPlansListEl.innerHTML = topPlans.length
         ? topPlans.map((p) => planRowHTML(p, false)).join("")
-        : `<li class="np-empty">${esc(tx("notes.emptyPlans", "暂无规划中事项"))}</li>`;
+        : `<li class="np-empty">${esc(tx("notes.emptyPlans", "暂无目标"))}</li>`;
     }
     if (npPlansGroupsEl) {
       npPlansGroupsEl.innerHTML = planGroups.length
