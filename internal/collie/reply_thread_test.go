@@ -602,27 +602,36 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   T.syncCollieNotifyWatermark(baseEntries, false);
   assert.equal(notified.length, 0, "cold-start watermark priming must not fire notifications");
 
-  // Put page in background and deliver SSE super event -> BOTH drawer updates AND Collie desktop notification fires!
+  // Put page in background and deliver SSE super event:
+  // drawer updates live, while an ordinary Collie reply stays silent (A4 quiet browser notifications).
   docHidden = true;
   docFocused = false;
   lastES.emit("super", { router: { status: "idle", alive: true }, entries: nextEntries, workers: [] });
   assert.ok(getEl("#td-list").innerHTML.includes("已同步写入抽屉和主聊"), "open drawer refreshes live on Collie SSE reply");
-  assert.equal(notified.length, 1, "new Collie reply in background fires browser notification");
+  assert.equal(notified.length, 0, "ordinary Collie reply in background must not pop browser notification");
+
+  // Decision card (--opt) in background DOES fire browser notification with stripped Markdown and per-entry tag.
+  const decisionEntries = [
+    ...nextEntries,
+    { id: "e503", role: "collie", text: "**请确认**，是否按推荐方案推进？", options: ["按推荐推进", "暂缓"], at: ts(0), re: { entry: confirmedUserId, who: "你", text: "继续补充一条" } },
+  ];
+  lastES.emit("super", { router: { status: "idle", alive: true }, entries: decisionEntries, workers: [] });
+  assert.equal(notified.length, 1, "new Collie decision card in background fires browser notification");
   assert.equal(notified[0].title, "Collie");
-  assert.equal(notified[0].opts.tag, "collie-reply");
-  assert.equal(notified[0].opts.body, "收到，已同步写入抽屉和主聊。", "Markdown stripped cleanly from notification body");
+  assert.equal(notified[0].opts.tag, "collie-entry-e503");
+  assert.equal(notified[0].opts.body, "请确认，是否按推荐方案推进？", "Markdown stripped cleanly from notification body");
   ctx.location.hash = "#/prefs";
   notified[0].onclick();
   assert.equal(ctx.location.hash, "#/collie", "clicking Collie notification navigates to #/collie");
   assert.ok(focusedCount >= 1, "clicking notification focuses window");
 
-  // Foreground Collie reply does NOT fire desktop notification
+  // Foreground Collie decision card does NOT fire desktop notification
   docHidden = false;
   docFocused = true;
   notified.length = 0;
   lastES.emit("super", {
     router: { status: "idle", alive: true },
-    entries: [...nextEntries, { id: "e503", role: "collie", text: "前台消息不弹窗", at: ts(0) }],
+    entries: [...decisionEntries, { id: "e504", role: "collie", text: "前台消息不弹窗", options: ["继续"], at: ts(0) }],
     workers: [],
   });
   assert.equal(notified.length, 0, "foreground page must not pop desktop notification");

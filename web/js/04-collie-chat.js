@@ -3733,7 +3733,7 @@
   function clearJumpFlashes() {
     if (flashClearTimer) { clearTimeout(flashClearTimer); flashClearTimer = 0; }
     if (typeof document?.querySelectorAll !== "function") return;
-    for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash")) {
+    for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash, #v-collie .rf-row.flash")) {
       el.classList.remove("flash");
     }
   }
@@ -3748,9 +3748,16 @@
     if (sameAlready) void hit.offsetWidth;
     hit.classList.add("flash");
     if (sourceId && sourceId !== targetId && typeof hit.querySelector === "function") {
-      const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
-        || hit.querySelector(".reply-receipt");
-      if (sub) sub.classList.add("flash");
+      const rfRow = hit.querySelector(`.rf-row[data-report-id="${CSS.escape(sourceId)}"]`);
+      if (rfRow) {
+        const rfDet = rfRow.closest?.("details.report-fold");
+        if (rfDet) rfDet.open = true;
+        rfRow.classList.add("flash");
+      } else {
+        const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
+          || hit.querySelector(".reply-receipt");
+        if (sub) sub.classList.add("flash");
+      }
     }
     if (opts?.focus) {
       if (hit.tagName !== "A" && !hit.hasAttribute("tabindex")) hit.setAttribute("tabindex", "-1");
@@ -3977,8 +3984,37 @@
     while (cur && !seen.has(cur)) {
       seen.add(cur);
       const ent = byId.get(cur);
-      if (!ent || !ent.in_place || !ent.re?.entry) return cur;
-      cur = ent.re.entry;
+      if (!ent) return cur;
+      if (ent.in_place && ent.re?.entry) {
+        cur = ent.re.entry;
+        continue;
+      }
+      if (ent.role === "event" && isWorkerReportEvent(ent, { isHidden: isHiddenSuperEntry, routerName: ROUTER })) {
+        const laterIds = new Set(activePending().filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
+        const wByName = getWorkerLookup().byName;
+        const foldMap = computeFoldedWorkerReports(allEntries, {
+          isHidden: isHiddenSuperEntry,
+          routerName: ROUTER,
+          localDayKey,
+          laterIds,
+          entryKeyOf: entryKey,
+          workerLabelOf: (wName) => {
+            const kw = wByName.get(wName);
+            if (kw?.label) return kw.label;
+            const h = getHistIndex().byName.get(wName)?.[0]?.h;
+            if (h?.label) return h.label;
+            const p = paneOf(wName);
+            const a = p ? find(p) : null;
+            return a ? agentLabelOf(a) : "";
+          },
+        });
+        const hostId = foldMap.hostByReportId.get(cur);
+        if (hostId && hostId !== cur) {
+          cur = hostId;
+          continue;
+        }
+      }
+      return cur;
     }
     return id;
   }

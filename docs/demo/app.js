@@ -2201,6 +2201,7 @@
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
   let prevStatus = new Map();
   let prevAskVisible = new Map();
+  let prevNotifyKind = new Map();
   let prevWorkerPanes = new Set();
   function isAgentAskVisible(a) {
     return !!(a && a.status === "blocked" && !a.ask_silenced);
@@ -2779,13 +2780,13 @@
       return {
         supported: true, insecure: false, permission: "granted", active, warn: false,
         text: active
-          ? tx("notify.enabled", "已开启：页面在后台时，Collie 回复、agent 完成或需要你确认都会弹桌面通知")
-          : tx("notify.disabled", "已关闭：开启后，页面在后台时 Collie 回复和 agent 状态变化会弹桌面通知"),
+          ? tx("notify.enabled", "已开启：页面在后台时，仅在需要你拍板、确认或出错时弹桌面通知")
+          : tx("notify.disabled", "已关闭：开启后，页面在后台时仅在需要你拍板、确认或出错时弹桌面通知"),
       };
     }
     return {
       supported: true, insecure: false, permission: "default", active: false, warn: false,
-      text: tx("notify.default", "开启后会请求浏览器授权；页面在后台时，Collie 回复、agent 完成或需要你确认都会弹桌面通知"),
+      text: tx("notify.default", "开启后会请求浏览器授权；页面在后台时，仅在需要你拍板、确认或出错时弹桌面通知"),
     };
   }
   const canBrowserNotify = () => notifyEnvState().active;
@@ -2801,40 +2802,23 @@
     const fallback = plainLine(text);
     return fallback ? (fallback.length > 120 ? fallback.slice(0, 120) + "…" : fallback) : tx("notify.newReply", "Collie 有新回复");
   }
-  let collieNotifyPrimed = false;
-  let lastCollieNotifyNum = 0;
-  const seenCollieNotifyIds = new Set();
+  const collieEntryNotifyTracker = createEntryNotifyTracker();
   function syncCollieNotifyWatermark(entries, allowNotify) {
-    const list = Array.isArray(entries) ? entries : [];
-    const collies = list.filter((e) => e && e.role === "collie" && e.id);
-    if (!collieNotifyPrimed || !allowNotify) {
-      for (const e of collies) {
-        seenCollieNotifyIds.add(e.id);
-        const n = entryIdNum(e.id);
-        if (n > lastCollieNotifyNum) lastCollieNotifyNum = n;
-      }
-      collieNotifyPrimed = true;
-      return;
-    }
-    const fresh = [];
-    for (const e of collies) {
-      if (seenCollieNotifyIds.has(e.id)) continue;
-      const n = entryIdNum(e.id);
-      seenCollieNotifyIds.add(e.id);
-      if (n === 0 || n > lastCollieNotifyNum) {
-        if (n > lastCollieNotifyNum) lastCollieNotifyNum = n;
-        fresh.push(e);
-      }
-    }
-    if (seenCollieNotifyIds.size > 600) {
-      const keep = [...seenCollieNotifyIds].slice(-300);
-      seenCollieNotifyIds.clear();
-      for (const id of keep) seenCollieNotifyIds.add(id);
-    }
-    if (!fresh.length || !pageInBackground() || !canBrowserNotify()) return;
-    const latest = fresh[fresh.length - 1];
+    const canDeliver = pageInBackground() && canBrowserNotify();
+    const hit = collieEntryNotifyTracker.collect(entries, {
+      allowNotify: !!allowNotify,
+      isHidden: isHiddenSuperEntry,
+      idNum: entryIdNum,
+      canDeliver,
+    });
+    if (!hit) return;
+    const rawBody = hit.entry.role === "event" ? locEv(hit.entry.text) : hit.entry.text;
     try {
-      const n = new Notification("Collie", { body: collieNotifySummary(latest.text), icon: "icon.svg", tag: "collie-reply" });
+      const n = new Notification("Collie", {
+        body: collieNotifySummary(rawBody),
+        icon: "icon.svg",
+        tag: hit.meta.tag,
+      });
       n.onclick = () => { try { focus(); } catch {} location.hash = "#/collie"; };
     } catch {}
   }
@@ -2846,7 +2830,7 @@
     }
     try {
       const n = new Notification("Collie", {
-        body: tx("notify.testBody", "浏览器通知工作正常，Collie 回复和 agent 状态变化会这样提醒你。"),
+        body: tx("notify.testBody", "浏览器通知工作正常，需要你拍板、确认或出错时会这样提醒你。"),
         icon: "icon.svg",
         tag: "collie-test",
       });
@@ -2869,29 +2853,36 @@
       return !!(byN && (!byN.ended || !byN.pane_id || byN.pane_id === a.pane_id));
     };
     const nextWorkerPanes = new Set();
+    const nextNotifyKind = new Map();
     for (const a of next.agents) {
       const managed = isManagedWorker(a);
       if (managed && a.pane_id) nextWorkerPanes.add(a.pane_id);
-      const before = prevStatus.get(a.pane_id);
-      const askNow = isAgentAskVisible(a);
-      const askBefore = !!prevAskVisible.get(a.pane_id);
-      if (askNow && ((before && before !== a.status) || (!askBefore && before === "blocked"))) {
-        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, "attn");
-      } else if (before && before !== a.status && before === "working" && (a.status === "done" || a.status === "idle") && !managed) {
-        ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a);
+      const res = classifyAgentTransition(a, {
+        status: prevStatus.get(a.pane_id),
+        askVisible: !!prevAskVisible.get(a.pane_id),
+        notifiedKind: prevNotifyKind.get(a.pane_id) || "",
+      }, { managed, isAskVisible: isAgentAskVisible });
+      if (res.nextNotifiedKind) nextNotifyKind.set(a.pane_id, res.nextNotifiedKind);
+      if (res.toastKind === "blocked") {
+        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
+      } else if (res.toastKind === "error") {
+        ping(tx("notify.agentError", "{name} 出错了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
+      } else if (res.toastKind === "done") {
+        ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
       }
     }
     prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.status]));
     prevAskVisible = new Map(next.agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
+    prevNotifyKind = nextNotifyKind;
     prevWorkerPanes = nextWorkerPanes;
   }
 
-  function ping(msg, a, kind) {
+  function ping(msg, a, kind, browserNotify = null) {
     if (a.pane_id !== current || document.hidden) {
       toast(msg, kind);
-      if (pageInBackground() && canBrowserNotify()) {
+      if (browserNotify && pageInBackground() && canBrowserNotify()) {
         try {
-          const n = new Notification("Collie", { body: msg, icon: "icon.svg", tag: a.pane_id });
+          const n = new Notification("Collie", { body: msg, icon: "icon.svg", tag: browserNotify.tag || a.pane_id });
           n.onclick = () => {
             try { focus(); } catch {}
             location.hash = (isCollieOwned(a) && a.name !== ROUTER)
@@ -4603,6 +4594,100 @@
     return mutated;
   }
 
+  // ───────────────────────────── browser notification triage (pure module)
+  function hasNotifyOptions(e) {
+    return Array.isArray(e?.options) && e.options.some((o) =>
+      typeof o === "string" ? !!o.trim() : !!(o && typeof o === "object" && String(o.label || o.text || "").trim())
+    );
+  }
+
+  function isSettledNotifyEntry(e) {
+    return !!(e && (e.pick || e.picked || e.resolved || e.dismissed));
+  }
+
+  function classifyBrowserNotifyEntry(e, isHidden) {
+    if (!e || !e.id || isHidden?.(e)) return null;
+    const mk = (level, priority) => ({ level, priority, eventKey: "entry:" + e.id, tag: "collie-entry-" + e.id });
+    if (e.role === "collie") {
+      if (e.tone === "error") return mk("error", 3);
+      if (isSettledNotifyEntry(e)) return null;
+      if (hasNotifyOptions(e)) return mk("decision", 2);
+      return e.check ? mk("check", 1) : null;
+    }
+    return e.role === "event" && e.tone === "error" ? mk("error", 3) : null;
+  }
+
+  function trimBoundedSet(set, max, keepN) {
+    if (set.size <= max) return;
+    const keep = [...set].slice(-keepN);
+    set.clear();
+    for (const v of keep) set.add(v);
+  }
+
+  function createEntryNotifyTracker() {
+    let primed = false, lastNum = 0;
+    const seenIds = new Set(), notifiedKeys = new Set();
+    return {
+      collect(entries, opts = {}) {
+        const list = Array.isArray(entries) ? entries : [];
+        const idNum = opts.idNum || (() => 0);
+        const rel = list.filter((e) => e && e.id && (e.role === "collie" || e.role === "event"));
+        if (!primed || !opts.allowNotify) {
+          for (const e of rel) {
+            seenIds.add(e.id);
+            const n = idNum(e.id);
+            if (n > lastNum) lastNum = n;
+          }
+          trimBoundedSet(seenIds, 600, 300);
+          primed = true;
+          return null;
+        }
+        let winner = null;
+        for (const e of rel) {
+          if (seenIds.has(e.id)) continue;
+          seenIds.add(e.id);
+          const n = idNum(e.id);
+          if (n !== 0 && n <= lastNum) continue;
+          if (n > lastNum) lastNum = n;
+          const meta = classifyBrowserNotifyEntry(e, opts.isHidden);
+          if (!meta || notifiedKeys.has(meta.eventKey)) continue;
+          if (!winner || meta.priority >= winner.meta.priority) winner = { entry: e, meta };
+        }
+        trimBoundedSet(seenIds, 600, 300);
+        if (!winner || opts.canDeliver === false) return null;
+        notifiedKeys.add(winner.meta.eventKey);
+        trimBoundedSet(notifiedKeys, 600, 300);
+        return winner;
+      },
+      reset() { primed = false; lastNum = 0; seenIds.clear(); notifiedKeys.clear(); },
+    };
+  }
+
+  function classifyAgentTransition(agent, prev, opts = {}) {
+    const before = prev?.status, askBefore = !!prev?.askVisible, prevKind = prev?.notifiedKind || "";
+    const askNow = opts.isAskVisible ? !!opts.isAskVisible(agent) : !!(agent?.status === "blocked" && !agent.ask_silenced);
+    const pk = String(agent?.pane_id || "");
+    const alert = (kind, level) => ({
+      toastKind: kind,
+      toastSeverity: "attn",
+      browserNotify: prevKind === kind ? null : { level, eventKey: `agent-${kind}:${pk}`, tag: `collie-${kind}-${pk}` },
+      nextNotifiedKind: kind,
+    });
+    if (askNow) {
+      if ((before && before !== agent.status) || (!askBefore && before === "blocked")) return alert("blocked", "blocked");
+      return { toastKind: "", toastSeverity: "", browserNotify: null, nextNotifiedKind: prevKind };
+    }
+    if (before && before !== agent.status && agent.status === "error" && !opts.managed) return alert("error", "error");
+    if (before && before !== agent.status && before === "working" && (agent.status === "done" || agent.status === "idle") && !opts.managed) {
+      return { toastKind: "done", toastSeverity: "", browserNotify: null, nextNotifiedKind: "" };
+    }
+    return {
+      toastKind: "",
+      toastSeverity: "",
+      browserNotify: null,
+      nextNotifiedKind: (agent?.status === "blocked" || agent?.status === "error") ? prevKind : "",
+    };
+  }
   // ───────────────────────────── sidebar
   const ICON_SIDE_CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   function itemSpec(v, workerThreadMap = null, allEntries = null) {
@@ -11126,7 +11211,7 @@
   function clearJumpFlashes() {
     if (flashClearTimer) { clearTimeout(flashClearTimer); flashClearTimer = 0; }
     if (typeof document?.querySelectorAll !== "function") return;
-    for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash")) {
+    for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash, #v-collie .rf-row.flash")) {
       el.classList.remove("flash");
     }
   }
@@ -11141,9 +11226,16 @@
     if (sameAlready) void hit.offsetWidth;
     hit.classList.add("flash");
     if (sourceId && sourceId !== targetId && typeof hit.querySelector === "function") {
-      const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
-        || hit.querySelector(".reply-receipt");
-      if (sub) sub.classList.add("flash");
+      const rfRow = hit.querySelector(`.rf-row[data-report-id="${CSS.escape(sourceId)}"]`);
+      if (rfRow) {
+        const rfDet = rfRow.closest?.("details.report-fold");
+        if (rfDet) rfDet.open = true;
+        rfRow.classList.add("flash");
+      } else {
+        const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
+          || hit.querySelector(".reply-receipt");
+        if (sub) sub.classList.add("flash");
+      }
     }
     if (opts?.focus) {
       if (hit.tagName !== "A" && !hit.hasAttribute("tabindex")) hit.setAttribute("tabindex", "-1");
@@ -11370,8 +11462,37 @@
     while (cur && !seen.has(cur)) {
       seen.add(cur);
       const ent = byId.get(cur);
-      if (!ent || !ent.in_place || !ent.re?.entry) return cur;
-      cur = ent.re.entry;
+      if (!ent) return cur;
+      if (ent.in_place && ent.re?.entry) {
+        cur = ent.re.entry;
+        continue;
+      }
+      if (ent.role === "event" && isWorkerReportEvent(ent, { isHidden: isHiddenSuperEntry, routerName: ROUTER })) {
+        const laterIds = new Set(activePending().filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
+        const wByName = getWorkerLookup().byName;
+        const foldMap = computeFoldedWorkerReports(allEntries, {
+          isHidden: isHiddenSuperEntry,
+          routerName: ROUTER,
+          localDayKey,
+          laterIds,
+          entryKeyOf: entryKey,
+          workerLabelOf: (wName) => {
+            const kw = wByName.get(wName);
+            if (kw?.label) return kw.label;
+            const h = getHistIndex().byName.get(wName)?.[0]?.h;
+            if (h?.label) return h.label;
+            const p = paneOf(wName);
+            const a = p ? find(p) : null;
+            return a ? agentLabelOf(a) : "";
+          },
+        });
+        const hostId = foldMap.hostByReportId.get(cur);
+        if (hostId && hostId !== cur) {
+          cur = hostId;
+          continue;
+        }
+      }
+      return cur;
     }
     return id;
   }
@@ -11559,6 +11680,188 @@
     await jumpToEntry(id, opts);
   }
 
+  // ───────────────────────────── worker report deduplication (pure module)
+  const REPORT_FOLD_EXPLICIT_MAX_GAP_MS = 10 * 60 * 1000;
+  const REPORT_FOLD_ADJACENT_MAX_GAP_MS = 3 * 60 * 1000;
+  const REPORT_FOLD_MAX_LOOKAHEAD = 8;
+  const REPORT_EVENT_TEXT_RE = /(?:\s回报[：:]|\sreported:)/;
+
+  function isWorkerReportEvent(e, opts = {}) {
+    if (!e || e.role !== "event" || e.tone === "spawn" || e.tone === "error" || opts.isHidden?.(e)) return false;
+    const ref = typeof e.ref === "string" ? e.ref.trim() : "";
+    if (!ref || ref === (opts.routerName || "collie") || ref.includes(":") || ref.includes("/")) return false;
+    return REPORT_EVENT_TEXT_RE.test(String(e.text || ""));
+  }
+
+  function stripWorkerReportPrefix(rawText, ref) {
+    const s = String(rawText || "").trim(), name = String(ref || "").trim();
+    if (!s) return "";
+    if (name) {
+      for (const p of [name + " 回报：", name + " 回报:", name + " reported:", name + " reported :"]) {
+        if (s.startsWith(p)) return s.slice(p.length).trim() || s;
+      }
+    }
+    const m = s.match(REPORT_EVENT_TEXT_RE);
+    return m ? (s.slice(m.index + m[0].length).trim() || s) : s;
+  }
+
+  function reportTextMentionsWorker(text, name, label) {
+    const raw = String(text || "");
+    if (!raw) return false;
+    if (name && raw.includes(name)) {
+      const re = new RegExp(`(?:^|[^A-Za-z0-9_\\-/.\\\\])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_\\-/\\\\]|\\.[A-Za-z0-9_])`);
+      if (re.test(raw)) return true;
+    }
+    const lbl = String(label || "").trim();
+    return !!(lbl && lbl.length >= 2 && lbl !== name && raw.includes(lbl));
+  }
+
+  function computeFoldedWorkerReports(allEntries, opts = {}) {
+    const foldedReportIds = new Set(), hostByReportId = new Map(), reportsByHostKey = new Map();
+    const list = Array.isArray(allEntries) ? allEntries : [];
+    if (!list.length) return { foldedReportIds, hostByReportId, reportsByHostKey };
+    const keyOf = opts.entryKeyOf || ((e) => (e && (e.id || e._localId)) || "");
+    const dayOf = opts.localDayKey || null;
+    const labelOf = opts.workerLabelOf || null;
+    const skipIds = opts.laterIds || opts.pinIds || null;
+    const visible = list.filter((e) => e && !opts.isHidden?.(e));
+
+    for (let i = 0; i < visible.length; i++) {
+      const rep = visible[i];
+      if (!isWorkerReportEvent(rep, opts)) continue;
+      const repKey = keyOf(rep);
+      if (!repKey || (skipIds && rep.id && skipIds.has(rep.id))) continue;
+      const repAt = +new Date(rep.at) || 0, repDay = repAt && dayOf ? dayOf(repAt) : "";
+      const wName = String(rep.ref || "").trim(), wLabel = labelOf ? String(labelOf(wName) || "").trim() : "";
+
+      let sawNewerSame = false, skippedCollie = 0, hostKey = "";
+      const siblings = [];
+      for (let b = i - 1; b >= 0 && i - b <= 4; b--) {
+        const prev = visible[b];
+        if (prev.role !== "event") break;
+        if (!isWorkerReportEvent(prev, opts)) continue;
+        const pw = String(prev.ref || "").trim();
+        const pAt = +new Date(prev.at) || 0;
+        if (pw && pw !== wName && (!repAt || !pAt || Math.abs(repAt - pAt) <= REPORT_FOLD_ADJACENT_MAX_GAP_MS)) {
+          siblings.push({ id: prev.id || "", name: pw, label: labelOf ? String(labelOf(pw) || "").trim() : "" });
+        }
+      }
+
+      const end = Math.min(visible.length, i + 1 + REPORT_FOLD_MAX_LOOKAHEAD);
+      for (let j = i + 1; j < end; j++) {
+        const cand = visible[j];
+        const candAt = +new Date(cand.at) || 0;
+        if (repAt && candAt) {
+          const gap = candAt - repAt;
+          if (gap < -5000 || gap > REPORT_FOLD_EXPLICIT_MAX_GAP_MS) break;
+          if (repDay && dayOf && dayOf(candAt) !== repDay) break;
+        }
+        if (cand.role === "user") { if (!cand.in_place) break; continue; }
+        if (cand.role === "event") {
+          if (isWorkerReportEvent(cand, opts)) {
+            const cw = String(cand.ref || "").trim();
+            if (cw === wName) sawNewerSame = true;
+            else if (cw) siblings.push({ id: cand.id || "", name: cw, label: labelOf ? String(labelOf(cw) || "").trim() : "" });
+          }
+          continue;
+        }
+        if (cand.role !== "collie") continue;
+        const ck = keyOf(cand);
+        if (!ck) continue;
+        const q = cand.re || null;
+        const exactEntry = !!(q?.entry && rep.id && q.entry === rep.id);
+        const exactWorker = !sawNewerSame && (!q?.entry || exactEntry) && (q?.worker === wName || (q?.kind === "trigger" && q?.from === wName));
+        if (exactEntry || exactWorker) { hostKey = ck; break; }
+
+        const mentionsSelf = reportTextMentionsWorker(cand.text, wName, wLabel);
+        const elsewhere = !!(q?.entry && !exactEntry);
+        const forSibling = siblings.some((sw) =>
+          (sw.id && q?.entry === sw.id) || q?.worker === sw.name || reportTextMentionsWorker(cand.text, sw.name, sw.label)
+        );
+        if (!sawNewerSame) {
+          if (mentionsSelf && (!elsewhere || skippedCollie === 0)) { hostKey = ck; break; }
+          if (skippedCollie === 0 && !q?.entry && !q?.worker && (!repAt || !candAt || candAt - repAt <= REPORT_FOLD_ADJACENT_MAX_GAP_MS) && !forSibling) {
+            hostKey = ck;
+            break;
+          }
+        }
+        if (!forSibling) break;
+        skippedCollie++;
+      }
+
+      if (hostKey) {
+        foldedReportIds.add(repKey);
+        hostByReportId.set(repKey, hostKey);
+        if (rep.id) { foldedReportIds.add(rep.id); hostByReportId.set(rep.id, hostKey); }
+        const arr = reportsByHostKey.get(hostKey) || [];
+        arr.push(rep);
+        reportsByHostKey.set(hostKey, arr);
+      }
+    }
+    return { foldedReportIds, hostByReportId, reportsByHostKey };
+  }
+
+  function foldedReportsSig(reports, opts = {}) {
+    if (!Array.isArray(reports) || !reports.length) return "";
+    const res = opts.resolveWorkerMeta || (() => ({}));
+    const fmt = opts.hhmm || (() => "");
+    return `${opts.lang || ""}|${reports.map((r) => {
+      const m = res(r);
+      return `${r.id || ""}\x1f${r.ref || ""}\x1f${m.label || ""}\x1f${m.href || ""}\x1f${fmt(r.at)}\x1f${r.text || ""}`;
+    }).join("\x1e")}`;
+  }
+
+  function renderFoldedReportsHtml(reports, opts = {}) {
+    if (!Array.isArray(reports) || !reports.length) return "";
+    const { esc: e, tx: t, locEv: loc = (s) => s, hhmm: fmt = () => "", resolveWorkerMeta: res = () => ({}) } = opts;
+    let sum = "";
+    if (reports.length === 1) {
+      const r0 = reports[0], m0 = res(r0), who0 = m0.label || r0.ref || "", w0 = fmt(r0.at);
+      sum = `<span class="rf-lbl">${e(t("collie.rawReport", "原汇报"))}</span>`
+        + (who0 ? `<span class="rf-sep" aria-hidden="true">·</span><span class="rf-who">${e(who0)}</span>` : "")
+        + (w0 ? `<span class="rf-sep" aria-hidden="true">·</span><span class="rf-when">${e(w0)}</span>` : "");
+    } else {
+      sum = `<span class="rf-lbl">${e(t("collie.rawReports", "原汇报 · {n} 条", { n: reports.length }))}</span>`;
+    }
+    const rows = reports.map((r) => {
+      const m = res(r), who = m.label || r.ref || "", w = fmt(r.at);
+      const disp = loc(r.text), body = stripWorkerReportPrefix(disp, r.ref) || disp;
+      const attrs = `${r.id ? ` data-report-id="${e(r.id)}"` : ""}${r.ref ? ` data-ref="${e(r.ref)}"` : ""}`;
+      const inner = `<span class="rf-row-meta"><span class="rf-row-who">${e(who)}</span>${w ? `<span class="rf-row-when">${e(w)}</span>` : ""}${m.href ? `<span class="rf-chev" aria-hidden="true">›</span>` : ""}</span><span class="rf-row-body">${e(body)}</span>`;
+      return m.href
+        ? `<a class="rf-row has-chev" href="${m.href}"${m.title ? ` title="${e(m.title)}"` : ""}${attrs}>${inner}</a>`
+        : `<div class="rf-row"${attrs}>${inner}</div>`;
+    }).join("");
+    return `<details class="report-fold" data-count="${reports.length}"><summary>${sum}</summary><div class="rf-list">${rows}</div></details>`;
+  }
+
+  function patchReportFoldInPlace(msgEl, item, beforeEl, parseNode) {
+    if (!msgEl || !item) return { layoutChanged: false };
+    const oldFold = msgEl.querySelector?.(":scope > .report-fold") || null;
+    const html = item.renderReportFold ? item.renderReportFold() : "";
+    if (!html) {
+      if (oldFold && oldFold.parentNode === msgEl) { msgEl.removeChild(oldFold); return { layoutChanged: true }; }
+      return { layoutChanged: false };
+    }
+    const nextFold = parseNode?.(html);
+    if (!nextFold) return { layoutChanged: false };
+    if (oldFold && oldFold.parentNode === msgEl) {
+      const os = oldFold.querySelector?.(":scope > summary"), ns = nextFold.querySelector?.(":scope > summary");
+      const ol = oldFold.querySelector?.(":scope > .rf-list"), nl = nextFold.querySelector?.(":scope > .rf-list");
+      if (os && ns && ol && nl) {
+        if (oldFold.dataset) oldFold.dataset.count = nextFold.dataset?.count || "";
+        if (os.innerHTML !== ns.innerHTML) os.innerHTML = ns.innerHTML;
+        if (ol.innerHTML !== nl.innerHTML) ol.innerHTML = nl.innerHTML;
+        return { layoutChanged: false };
+      }
+      if (oldFold.open) nextFold.open = true;
+      msgEl.replaceChild(nextFold, oldFold);
+      return { layoutChanged: false };
+    }
+    if (beforeEl && beforeEl.parentNode === msgEl) msgEl.insertBefore(nextFold, beforeEl);
+    else msgEl.appendChild(nextFold);
+    return { layoutChanged: true };
+  }
   // ───────────────────────────── Collie conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
   let superSearchOpen = false, collieMenuOpen = false, closeSuperSearchFn = null;
@@ -12432,6 +12735,9 @@
     }
 
     carryRichVisualState(msgEl, freshMsg);
+    const oldRf = msgEl.querySelector?.(":scope > .report-fold");
+    const newRf = freshMsg.querySelector?.(":scope > .report-fold");
+    if (oldRf?.open && newRf) newRf.open = true;
 
     // Preserve live file image galleries, mounted HTML iframe cards, and open inline
     // reply boxes in place without detaching them (detaching an <iframe> reloads it;
@@ -12528,6 +12834,7 @@
     if (item.msgSig !== undefined) el._collieMsgSig = item.msgSig;
     if (item.optsHtml !== undefined) el._collieOptsHtml = item.optsHtml;
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
+    if (item.reportFoldSig !== undefined) el._collieReportFoldSig = item.reportFoldSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
     return { layoutChanged: true };
@@ -12541,6 +12848,7 @@
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
     const mayLayoutMutate = prevLater !== !!item.later || prevCont !== !!item.cont
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
+      || (item.reportFoldSig !== undefined && el._collieReportFoldSig !== item.reportFoldSig)
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
@@ -12577,6 +12885,12 @@
       layoutChanged = true;
     }
     const oldFoot = findCollieFootEl(msgEl);
+    if (item.reportFoldSig !== undefined && el._collieReportFoldSig !== item.reportFoldSig) {
+      const beforeFold = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .inplace-receipts") || oldFoot;
+      const rfRes = patchReportFoldInPlace(msgEl, item, beforeFold, parseSuperNode);
+      if (rfRes.layoutChanged) layoutChanged = true;
+      el._collieReportFoldSig = item.reportFoldSig;
+    }
     const optsChanged = item.optsSig !== undefined
       ? el._collieOptsSig !== item.optsSig
       : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml);
@@ -12734,7 +13048,7 @@
     return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt"));
   }
   function isFooterRevealBlock(el) {
-    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts"));
+    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts") || el?.classList?.contains("report-fold"));
   }
   function isChromeRevealBlock(el) {
     return !!(el?.classList?.contains("later-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
@@ -13108,6 +13422,7 @@
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+        if (it.reportFoldSig !== undefined) el._collieReportFoldSig = it.reportFoldSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         markSuperAnimatedKey(it.key);
@@ -13191,6 +13506,7 @@
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+        if (it.reportFoldSig !== undefined) el._collieReportFoldSig = it.reportFoldSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         nodeMap.set(it.key, el);
@@ -13270,6 +13586,7 @@
             if (it.msgSig !== undefined) fresh._collieMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) fresh._collieOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
+            if (it.reportFoldSig !== undefined) fresh._collieReportFoldSig = it.reportFoldSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);
@@ -14967,6 +15284,31 @@
         const laterIds = new Set(pendList.filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
         const openFilePath = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
         const workerByNameMap = getWorkerLookup().byName;
+        const resolveFoldWorkerMeta = (r) => {
+          const ref = String(r?.ref || "").trim();
+          const past = ref ? workerHist(ref, r?.at) : null;
+          const pane = ref && !past ? paneOf(ref) : null;
+          const fallbackPast = ref && !past && !pane ? (getHistIndex().byName.get(ref)?.[0]?.h || null) : null;
+          const resolvedPast = past || fallbackPast;
+          const kw = ref ? (workerByNameMap.get(ref) || null) : null;
+          const liveA = pane ? find(pane) : null;
+          const label = (kw?.label || "").trim()
+            || (resolvedPast?.label || "").trim()
+            || (liveA ? agentLabelOf(liveA) : "")
+            || ref;
+          const href = resolvedPast ? `#/h/${encodeURIComponent(resolvedPast.id)}`
+            : pane ? `#/p/${encodeURIComponent(pane)}`
+            : ref ? `#/w/${encodeURIComponent(ref)}` : "";
+          return { label, href, title: href ? tx("collie.evFullRecord", "看它的完整记录") : "" };
+        };
+        const reportFoldMap = computeFoldedWorkerReports(allEntries, {
+          isHidden: isHiddenSuperEntry,
+          routerName: ROUTER,
+          localDayKey,
+          laterIds,
+          entryKeyOf: entryKey,
+          workerLabelOf: (wName) => resolveFoldWorkerMeta({ ref: wName }).label,
+        });
         const findWorkerEventBefore = (worker, idx) => {
           if (!worker) return "";
           for (let j = idx - 1; j >= 0; j--) {
@@ -14986,8 +15328,13 @@
           if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
           if (q.entry && q.entry === lastEventId) return null;
           if (!q.entry && q.worker && q.worker === lastEvent) return null;
-          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
           const k = entryKey(e);
+          const foldedForCur = e.role === "collie" && k ? reportFoldMap.reportsByHostKey.get(k) : null;
+          if (foldedForCur && foldedForCur.length) {
+            if (q.entry && foldedForCur.some((r) => r.id === q.entry)) return null;
+            if (!q.entry && q.worker && foldedForCur.some((r) => r.ref === q.worker)) return null;
+          }
+          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
           const tr = threadInfo.allMsgToRoot.get(k) || "";
           const trTh = tr ? threadInfo.allThreads.get(tr) : null;
           const isWorkerQuote = !!(q.worker || threadInfo.workerReportOf?.has(k) || (targetId && threadInfo.byId.get(targetId)?.role === "event"));
@@ -15051,6 +15398,11 @@
           const e = allEntries[ei];
           if (isHiddenSuperEntry(e)) continue;
           const eKey = entryKey(e) || ("__idx:" + ei);
+          if (e.role === "event" && (reportFoldMap.foldedReportIds.has(eKey) || (e.id && reportFoldMap.foldedReportIds.has(e.id)))) {
+            prev = "event";
+            prevCollieInfo = null;
+            continue;
+          }
           if (sessionUnreadMarkerId && e.id === sessionUnreadMarkerId) {
             const uId = e.id;
             items.push({
@@ -15172,6 +15524,9 @@
             const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
             const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
             const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "");
+            const foldedReports = reportFoldMap.reportsByHostKey.get(eKey) || null;
+            const reportFoldSig = foldedReports ? foldedReportsSig(foldedReports, { lang: curLang(), hhmm, resolveWorkerMeta: resolveFoldWorkerMeta }) : "";
+            const renderReportFold = () => (foldedReports ? renderFoldedReportsHtml(foldedReports, { esc, tx, locEv, hhmm, resolveWorkerMeta: resolveFoldWorkerMeta }) : "");
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsSig = entryArtifactsSig(e);
             const claps = effectiveClaps(e.id, e);
@@ -15180,7 +15535,7 @@
             const hideLater = !!(e.id && actionPendIds.has(e.id));
             const isLater = !!(e.id && !hideLater && laterIds.has(e.id));
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|${isLater ? 1 : 0}:${hideLater ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|rf:${reportFoldSig}|${inPlaceHtml}|${isLater ? 1 : 0}:${hideLater ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
               const acts = msgActs(e, at, isLater, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hideLater);
@@ -15193,6 +15548,8 @@
               msgSig,
               optsSig,
               renderOpts,
+              reportFoldSig,
+              renderReportFold,
               inPlaceHtml,
               canPromoteCollieInPlace: true,
               entryId: e.id || "",
@@ -15217,9 +15574,10 @@
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
                 const artifactsHtml = renderEntryArtifacts(e, "");
+                const reportFoldHtml = renderReportFold();
                 const optsHtml = renderOpts();
                 const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-                return `<div class="say${cont ? " cont" : ""}${isLater ? " is-later" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${laterBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${isLater ? " is-later" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${laterBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${reportFoldHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;

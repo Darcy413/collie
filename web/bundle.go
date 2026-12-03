@@ -24,9 +24,11 @@ const (
 var AppJSFiles = []string{
 	"js/00-core-api-pickers.js",
 	"js/01-auth-state-notify.js",
+	"js/01b-notify-triage.js",
 	"js/02-sidebar-routing.js",
 	"js/03-collie-header.js",
 	"js/04-collie-chat.js",
+	"js/04b-report-dedup.js",
 	"js/05-collie-search.js",
 	"js/06-collie-onboarding-asks.js",
 	"js/06a-pending-queue.js",

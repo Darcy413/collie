@@ -871,6 +871,9 @@
     }
 
     carryRichVisualState(msgEl, freshMsg);
+    const oldRf = msgEl.querySelector?.(":scope > .report-fold");
+    const newRf = freshMsg.querySelector?.(":scope > .report-fold");
+    if (oldRf?.open && newRf) newRf.open = true;
 
     // Preserve live file image galleries, mounted HTML iframe cards, and open inline
     // reply boxes in place without detaching them (detaching an <iframe> reloads it;
@@ -967,6 +970,7 @@
     if (item.msgSig !== undefined) el._collieMsgSig = item.msgSig;
     if (item.optsHtml !== undefined) el._collieOptsHtml = item.optsHtml;
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
+    if (item.reportFoldSig !== undefined) el._collieReportFoldSig = item.reportFoldSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
     return { layoutChanged: true };
@@ -980,6 +984,7 @@
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
     const mayLayoutMutate = prevLater !== !!item.later || prevCont !== !!item.cont
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
+      || (item.reportFoldSig !== undefined && el._collieReportFoldSig !== item.reportFoldSig)
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
@@ -1016,6 +1021,12 @@
       layoutChanged = true;
     }
     const oldFoot = findCollieFootEl(msgEl);
+    if (item.reportFoldSig !== undefined && el._collieReportFoldSig !== item.reportFoldSig) {
+      const beforeFold = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .inplace-receipts") || oldFoot;
+      const rfRes = patchReportFoldInPlace(msgEl, item, beforeFold, parseSuperNode);
+      if (rfRes.layoutChanged) layoutChanged = true;
+      el._collieReportFoldSig = item.reportFoldSig;
+    }
     const optsChanged = item.optsSig !== undefined
       ? el._collieOptsSig !== item.optsSig
       : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml);
@@ -1173,7 +1184,7 @@
     return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt"));
   }
   function isFooterRevealBlock(el) {
-    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts"));
+    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts") || el?.classList?.contains("report-fold"));
   }
   function isChromeRevealBlock(el) {
     return !!(el?.classList?.contains("later-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
@@ -1547,6 +1558,7 @@
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+        if (it.reportFoldSig !== undefined) el._collieReportFoldSig = it.reportFoldSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         markSuperAnimatedKey(it.key);
@@ -1630,6 +1642,7 @@
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+        if (it.reportFoldSig !== undefined) el._collieReportFoldSig = it.reportFoldSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         nodeMap.set(it.key, el);
@@ -1709,6 +1722,7 @@
             if (it.msgSig !== undefined) fresh._collieMsgSig = it.msgSig;
             if (it.optsHtml !== undefined) fresh._collieOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
+            if (it.reportFoldSig !== undefined) fresh._collieReportFoldSig = it.reportFoldSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);

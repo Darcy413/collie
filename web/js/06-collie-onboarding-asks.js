@@ -1348,6 +1348,31 @@
         const laterIds = new Set(pendList.filter((p) => pendingKindOf(p) === "later").map((p) => p.id));
         const openFilePath = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
         const workerByNameMap = getWorkerLookup().byName;
+        const resolveFoldWorkerMeta = (r) => {
+          const ref = String(r?.ref || "").trim();
+          const past = ref ? workerHist(ref, r?.at) : null;
+          const pane = ref && !past ? paneOf(ref) : null;
+          const fallbackPast = ref && !past && !pane ? (getHistIndex().byName.get(ref)?.[0]?.h || null) : null;
+          const resolvedPast = past || fallbackPast;
+          const kw = ref ? (workerByNameMap.get(ref) || null) : null;
+          const liveA = pane ? find(pane) : null;
+          const label = (kw?.label || "").trim()
+            || (resolvedPast?.label || "").trim()
+            || (liveA ? agentLabelOf(liveA) : "")
+            || ref;
+          const href = resolvedPast ? `#/h/${encodeURIComponent(resolvedPast.id)}`
+            : pane ? `#/p/${encodeURIComponent(pane)}`
+            : ref ? `#/w/${encodeURIComponent(ref)}` : "";
+          return { label, href, title: href ? tx("collie.evFullRecord", "看它的完整记录") : "" };
+        };
+        const reportFoldMap = computeFoldedWorkerReports(allEntries, {
+          isHidden: isHiddenSuperEntry,
+          routerName: ROUTER,
+          localDayKey,
+          laterIds,
+          entryKeyOf: entryKey,
+          workerLabelOf: (wName) => resolveFoldWorkerMeta({ ref: wName }).label,
+        });
         const findWorkerEventBefore = (worker, idx) => {
           if (!worker) return "";
           for (let j = idx - 1; j >= 0; j--) {
@@ -1367,8 +1392,13 @@
           if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
           if (q.entry && q.entry === lastEventId) return null;
           if (!q.entry && q.worker && q.worker === lastEvent) return null;
-          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
           const k = entryKey(e);
+          const foldedForCur = e.role === "collie" && k ? reportFoldMap.reportsByHostKey.get(k) : null;
+          if (foldedForCur && foldedForCur.length) {
+            if (q.entry && foldedForCur.some((r) => r.id === q.entry)) return null;
+            if (!q.entry && q.worker && foldedForCur.some((r) => r.ref === q.worker)) return null;
+          }
+          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
           const tr = threadInfo.allMsgToRoot.get(k) || "";
           const trTh = tr ? threadInfo.allThreads.get(tr) : null;
           const isWorkerQuote = !!(q.worker || threadInfo.workerReportOf?.has(k) || (targetId && threadInfo.byId.get(targetId)?.role === "event"));
@@ -1432,6 +1462,11 @@
           const e = allEntries[ei];
           if (isHiddenSuperEntry(e)) continue;
           const eKey = entryKey(e) || ("__idx:" + ei);
+          if (e.role === "event" && (reportFoldMap.foldedReportIds.has(eKey) || (e.id && reportFoldMap.foldedReportIds.has(e.id)))) {
+            prev = "event";
+            prevCollieInfo = null;
+            continue;
+          }
           if (sessionUnreadMarkerId && e.id === sessionUnreadMarkerId) {
             const uId = e.id;
             items.push({
@@ -1553,6 +1588,9 @@
             const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
             const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
             const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "");
+            const foldedReports = reportFoldMap.reportsByHostKey.get(eKey) || null;
+            const reportFoldSig = foldedReports ? foldedReportsSig(foldedReports, { lang: curLang(), hhmm, resolveWorkerMeta: resolveFoldWorkerMeta }) : "";
+            const renderReportFold = () => (foldedReports ? renderFoldedReportsHtml(foldedReports, { esc, tx, locEv, hhmm, resolveWorkerMeta: resolveFoldWorkerMeta }) : "");
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsSig = entryArtifactsSig(e);
             const claps = effectiveClaps(e.id, e);
@@ -1561,7 +1599,7 @@
             const hideLater = !!(e.id && actionPendIds.has(e.id));
             const isLater = !!(e.id && !hideLater && laterIds.has(e.id));
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|${isLater ? 1 : 0}:${hideLater ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|rf:${reportFoldSig}|${inPlaceHtml}|${isLater ? 1 : 0}:${hideLater ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
             const renderFoot = () => {
               const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
               const acts = msgActs(e, at, isLater, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hideLater);
@@ -1574,6 +1612,8 @@
               msgSig,
               optsSig,
               renderOpts,
+              reportFoldSig,
+              renderReportFold,
               inPlaceHtml,
               canPromoteCollieInPlace: true,
               entryId: e.id || "",
@@ -1598,9 +1638,10 @@
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
                 const artifactsHtml = renderEntryArtifacts(e, "");
+                const reportFoldHtml = renderReportFold();
                 const optsHtml = renderOpts();
                 const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-                return `<div class="say${cont ? " cont" : ""}${isLater ? " is-later" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${laterBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${isLater ? " is-later" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${laterBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${reportFoldHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;

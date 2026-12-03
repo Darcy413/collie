@@ -332,6 +332,7 @@
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
   let prevStatus = new Map();
   let prevAskVisible = new Map();
+  let prevNotifyKind = new Map();
   let prevWorkerPanes = new Set();
   function isAgentAskVisible(a) {
     return !!(a && a.status === "blocked" && !a.ask_silenced);
@@ -910,13 +911,13 @@
       return {
         supported: true, insecure: false, permission: "granted", active, warn: false,
         text: active
-          ? tx("notify.enabled", "已开启：页面在后台时，Collie 回复、agent 完成或需要你确认都会弹桌面通知")
-          : tx("notify.disabled", "已关闭：开启后，页面在后台时 Collie 回复和 agent 状态变化会弹桌面通知"),
+          ? tx("notify.enabled", "已开启：页面在后台时，仅在需要你拍板、确认或出错时弹桌面通知")
+          : tx("notify.disabled", "已关闭：开启后，页面在后台时仅在需要你拍板、确认或出错时弹桌面通知"),
       };
     }
     return {
       supported: true, insecure: false, permission: "default", active: false, warn: false,
-      text: tx("notify.default", "开启后会请求浏览器授权；页面在后台时，Collie 回复、agent 完成或需要你确认都会弹桌面通知"),
+      text: tx("notify.default", "开启后会请求浏览器授权；页面在后台时，仅在需要你拍板、确认或出错时弹桌面通知"),
     };
   }
   const canBrowserNotify = () => notifyEnvState().active;
@@ -932,40 +933,23 @@
     const fallback = plainLine(text);
     return fallback ? (fallback.length > 120 ? fallback.slice(0, 120) + "…" : fallback) : tx("notify.newReply", "Collie 有新回复");
   }
-  let collieNotifyPrimed = false;
-  let lastCollieNotifyNum = 0;
-  const seenCollieNotifyIds = new Set();
+  const collieEntryNotifyTracker = createEntryNotifyTracker();
   function syncCollieNotifyWatermark(entries, allowNotify) {
-    const list = Array.isArray(entries) ? entries : [];
-    const collies = list.filter((e) => e && e.role === "collie" && e.id);
-    if (!collieNotifyPrimed || !allowNotify) {
-      for (const e of collies) {
-        seenCollieNotifyIds.add(e.id);
-        const n = entryIdNum(e.id);
-        if (n > lastCollieNotifyNum) lastCollieNotifyNum = n;
-      }
-      collieNotifyPrimed = true;
-      return;
-    }
-    const fresh = [];
-    for (const e of collies) {
-      if (seenCollieNotifyIds.has(e.id)) continue;
-      const n = entryIdNum(e.id);
-      seenCollieNotifyIds.add(e.id);
-      if (n === 0 || n > lastCollieNotifyNum) {
-        if (n > lastCollieNotifyNum) lastCollieNotifyNum = n;
-        fresh.push(e);
-      }
-    }
-    if (seenCollieNotifyIds.size > 600) {
-      const keep = [...seenCollieNotifyIds].slice(-300);
-      seenCollieNotifyIds.clear();
-      for (const id of keep) seenCollieNotifyIds.add(id);
-    }
-    if (!fresh.length || !pageInBackground() || !canBrowserNotify()) return;
-    const latest = fresh[fresh.length - 1];
+    const canDeliver = pageInBackground() && canBrowserNotify();
+    const hit = collieEntryNotifyTracker.collect(entries, {
+      allowNotify: !!allowNotify,
+      isHidden: isHiddenSuperEntry,
+      idNum: entryIdNum,
+      canDeliver,
+    });
+    if (!hit) return;
+    const rawBody = hit.entry.role === "event" ? locEv(hit.entry.text) : hit.entry.text;
     try {
-      const n = new Notification("Collie", { body: collieNotifySummary(latest.text), icon: "/icon.svg", tag: "collie-reply" });
+      const n = new Notification("Collie", {
+        body: collieNotifySummary(rawBody),
+        icon: "/icon.svg",
+        tag: hit.meta.tag,
+      });
       n.onclick = () => { try { focus(); } catch {} location.hash = "#/collie"; };
     } catch {}
   }
@@ -977,7 +961,7 @@
     }
     try {
       const n = new Notification("Collie", {
-        body: tx("notify.testBody", "浏览器通知工作正常，Collie 回复和 agent 状态变化会这样提醒你。"),
+        body: tx("notify.testBody", "浏览器通知工作正常，需要你拍板、确认或出错时会这样提醒你。"),
         icon: "/icon.svg",
         tag: "collie-test",
       });
@@ -1000,29 +984,36 @@
       return !!(byN && (!byN.ended || !byN.pane_id || byN.pane_id === a.pane_id));
     };
     const nextWorkerPanes = new Set();
+    const nextNotifyKind = new Map();
     for (const a of next.agents) {
       const managed = isManagedWorker(a);
       if (managed && a.pane_id) nextWorkerPanes.add(a.pane_id);
-      const before = prevStatus.get(a.pane_id);
-      const askNow = isAgentAskVisible(a);
-      const askBefore = !!prevAskVisible.get(a.pane_id);
-      if (askNow && ((before && before !== a.status) || (!askBefore && before === "blocked"))) {
-        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, "attn");
-      } else if (before && before !== a.status && before === "working" && (a.status === "done" || a.status === "idle") && !managed) {
-        ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a);
+      const res = classifyAgentTransition(a, {
+        status: prevStatus.get(a.pane_id),
+        askVisible: !!prevAskVisible.get(a.pane_id),
+        notifiedKind: prevNotifyKind.get(a.pane_id) || "",
+      }, { managed, isAskVisible: isAgentAskVisible });
+      if (res.nextNotifiedKind) nextNotifyKind.set(a.pane_id, res.nextNotifiedKind);
+      if (res.toastKind === "blocked") {
+        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
+      } else if (res.toastKind === "error") {
+        ping(tx("notify.agentError", "{name} 出错了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
+      } else if (res.toastKind === "done") {
+        ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
       }
     }
     prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.status]));
     prevAskVisible = new Map(next.agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
+    prevNotifyKind = nextNotifyKind;
     prevWorkerPanes = nextWorkerPanes;
   }
 
-  function ping(msg, a, kind) {
+  function ping(msg, a, kind, browserNotify = null) {
     if (a.pane_id !== current || document.hidden) {
       toast(msg, kind);
-      if (pageInBackground() && canBrowserNotify()) {
+      if (browserNotify && pageInBackground() && canBrowserNotify()) {
         try {
-          const n = new Notification("Collie", { body: msg, icon: "/icon.svg", tag: a.pane_id });
+          const n = new Notification("Collie", { body: msg, icon: "/icon.svg", tag: browserNotify.tag || a.pane_id });
           n.onclick = () => {
             try { focus(); } catch {}
             location.hash = (isCollieOwned(a) && a.name !== ROUTER)
