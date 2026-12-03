@@ -303,6 +303,7 @@ func (sp *Super) addEntryReplyWithOriginLocked(role, thread, text, ref, tone str
 			idx := len(sp.notifyBuf) - 1
 			sp.notifyBuf[idx].entryID = e.ID
 			sp.notifyBuf[idx].topic = sp.effectiveEntryTopicDisplayLocked(e)
+			sp.notifyBuf[idx].workerLabel = sp.effectiveEntryWorkerLabelLocked(e)
 		}
 	}
 	sp.changed()
@@ -507,8 +508,25 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 			}
 		}
 	}
-	if effectiveTopic != "" && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
-		sp.notifyBuf[len(sp.notifyBuf)-1].topic = effectiveTopic
+	effectiveWorkerLabel := sp.effectiveEntryWorkerLabelLocked(e)
+	if effectiveWorkerLabel == "" {
+		if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+			if trig := sp.findTriggerLocked(tid); trig != nil && trig.Source == "worker" {
+				wname := strings.TrimSpace(trig.Ref)
+				if wname == "" {
+					wname = strings.TrimSpace(trig.From)
+				}
+				effectiveWorkerLabel = sp.readableWorkerLabelLocked(wname)
+			}
+		}
+	}
+	if len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
+		if effectiveTopic != "" {
+			sp.notifyBuf[len(sp.notifyBuf)-1].topic = effectiveTopic
+		}
+		if effectiveWorkerLabel != "" {
+			sp.notifyBuf[len(sp.notifyBuf)-1].workerLabel = effectiveWorkerLabel
+		}
 	}
 	if suppressMention {
 		e.suppressFeishuMention = true
@@ -532,6 +550,9 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	eCopy := *e
 	if cleanTopic(eCopy.Topic) == "" && effectiveTopic != "" {
 		eCopy.Topic = effectiveTopic
+	}
+	if strings.TrimSpace(eCopy.feishuWorkerLabel) == "" && effectiveWorkerLabel != "" {
+		eCopy.feishuWorkerLabel = effectiveWorkerLabel
 	}
 	dir := sp.dir
 	sp.mu.Unlock()
@@ -590,6 +611,9 @@ func (sp *Super) notifyEventImmediate(thread, text, ref, tone, fallbackBaseURL s
 	eCopy := *e
 	if cleanTopic(eCopy.Topic) == "" {
 		eCopy.Topic = sp.effectiveEntryTopicDisplayLocked(e)
+	}
+	if strings.TrimSpace(eCopy.feishuWorkerLabel) == "" {
+		eCopy.feishuWorkerLabel = sp.effectiveEntryWorkerLabelLocked(e)
 	}
 	mgr := sp.integrations
 	sp.mu.Unlock()
@@ -702,6 +726,7 @@ func (sp *Super) ingestNotify(source, thread, from, text, key, ref, summary, ton
 		if n := len(sp.notifyBuf); n > 0 {
 			sp.notifyBuf[n-1].entryID = e.ID
 			sp.notifyBuf[n-1].topic = sp.effectiveEntryTopicDisplayLocked(e)
+			sp.notifyBuf[n-1].workerLabel = sp.effectiveEntryWorkerLabelLocked(e)
 		}
 	}
 	sp.changed()

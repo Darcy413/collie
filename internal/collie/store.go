@@ -246,6 +246,9 @@ type Entry struct {
 	// feishuOriginChain carries pre-resolved candidate origin entry IDs for
 	// ShouldInstantSync (which runs while sp.mu is held and must not re-lock sp.mu).
 	feishuOriginChain []string
+	// feishuWorkerLabel carries an optional pre-resolved readable worker label
+	// for Feishu card header subtitle synthesis (never persisted).
+	feishuWorkerLabel string
 }
 
 // SourceMeta carries optional external message origin metadata.

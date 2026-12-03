@@ -46,6 +46,7 @@ func (sp *Super) queueNotifyWithOriginLocked(role, text, tone string, re *Quote,
 type notice struct {
 	tone, text      string
 	topic           string
+	workerLabel     string
 	re              *Quote
 	options         []string
 	check           bool
@@ -259,9 +260,14 @@ func (sp *Super) sendNotifications() {
 	}
 	notices := sp.notifyBuf
 	for i := range notices {
-		if cleanTopic(notices[i].topic) == "" && notices[i].entryID != "" {
+		if notices[i].entryID != "" {
 			if e := sp.findEntryLocked(notices[i].entryID); e != nil {
-				notices[i].topic = sp.effectiveEntryTopicDisplayLocked(e)
+				if cleanTopic(notices[i].topic) == "" {
+					notices[i].topic = sp.effectiveEntryTopicDisplayLocked(e)
+				}
+				if strings.TrimSpace(notices[i].workerLabel) == "" {
+					notices[i].workerLabel = sp.effectiveEntryWorkerLabelLocked(e)
+				}
 			}
 		}
 		if !notices[i].externalOrigin {
