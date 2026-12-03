@@ -78,12 +78,11 @@
     if (!thPopList) return;
     const entries = allEntries || chatEntries();
     ensureTopicReadSeeded(entries);
-    const info = threadInfo || computeReplyThreads(entries);
     const pendList = activePending();
     const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => p.id).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
     const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
     const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
-    const fullInputSig = `${curLang()}|${rowsKey}|${activeThreadRoot || ""}|${sidePanePref}|${sidePaneOverlay}|${dayBounds()}`;
+    const fullInputSig = `${curLang()}|${rowsKey}|${activeThreadRoot || ""}|${dayBounds()}`;
     if (fullInputSig === _thPopInputSig) return;
     _thPopInputSig = fullInputSig;
 
@@ -92,6 +91,7 @@
       allRows = _thMenuRowsCache.allRows;
       activeRows = _thMenuRowsCache.activeRows;
     } else {
+      const info = threadInfo || computeReplyThreads(entries);
       const pendIds = new Set(pendList.map((p) => p.id));
       const pendById = new Map(pendList.map((p) => [p.id, p]));
       const idxByEntry = new Map();

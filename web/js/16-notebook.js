@@ -103,7 +103,7 @@
   function syncCollieLeftShift(mode, opts = {}) {
     const nextMode = mode === "notes" && isWideNotesViewport() ? "notes" : "none";
     const reserve = nextMode === "notes" ? 280 : 0;
-    const targetX = reserve > 0 ? computeCollieShiftPx(reserve) : 0;
+    const targetX = reserve > 0 ? computeCollieShiftPx(reserve, opts.sideW) : 0;
     syncCollieTopThreadClearance(0);
     const prevMode = _collieShiftMode;
     const prevTarget = _collieShiftTarget;
@@ -249,9 +249,11 @@
     if (npPlansListEl) npPlansListEl.hidden = showPlansTree;
     if (npPlansTreeEl) npPlansTreeEl.hidden = !showPlansTree;
     const moreFolds = notesPane.querySelectorAll?.(".np-fold-more") || [];
+    const wantInert = !showFull;
+    const wantAria = showFull ? "false" : "true";
     for (const el of moreFolds) {
-      if ("inert" in el) el.inert = !showFull;
-      el.setAttribute?.("aria-hidden", showFull ? "false" : "true");
+      if ("inert" in el && el.inert !== wantInert) el.inert = wantInert;
+      if (el.getAttribute?.("aria-hidden") !== wantAria) el.setAttribute?.("aria-hidden", wantAria);
     }
     syncSection1MorePills();
     for (const [id, active] of [
@@ -563,6 +565,9 @@
     }
     const isThreads = sidePaneActiveMode === "threads";
     const wideNotes = isWideNotesViewport();
+    const preSideW = (typeof opts.sideW === "number" && opts.sideW >= 0)
+      ? opts.sideW
+      : (view === "collie" && !blockedByDrawer && keepSlot && wideNotes ? currentSideW() : -1);
     notesOpen = wantOpen;
     if (hadNotes !== keepSlot) col.classList.toggle("has-notes", keepSlot);
     if (keepSlot || wideNotes || immediate) {
@@ -584,23 +589,20 @@
     const shiftMode = view === "collie" && !blockedByDrawer && keepSlot ? "notes" : "none";
     if (opts.deferShift) {
       _collieShiftMode = shiftMode;
-      _collieShiftTarget = shiftMode === "notes" && isWideNotesViewport() ? computeCollieShiftPx(280, opts.sideW) : 0;
+      _collieShiftTarget = shiftMode === "notes" && wideNotes ? computeCollieShiftPx(280, preSideW) : 0;
     } else {
-      syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || blockedByDrawer });
+      syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || blockedByDrawer, sideW: preSideW });
     }
     if (wasHidden !== !wantOpen) {
+      notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + 280 : 0;
       if (innerWidth <= 760) {
         if (immediate) {
-          notesPane._slideSettleAt = 0;
           clearSheetWillChange(notesPane);
           if (notesScrim) clearSheetWillChange(notesScrim);
         } else {
-          notesPane._slideSettleAt = wantOpen ? performance.now() + 280 : 0;
           promoteSheetWillChange(notesPane, "transform", 320);
           if (notesScrim) promoteSheetWillChange(notesScrim, "opacity", 320);
         }
-      } else {
-        notesPane._slideSettleAt = 0;
       }
       notesPane.classList.toggle("is-handoff-in", !!(wantOpen && opts.fromDrawerClose && !immediate));
       notesPane.classList.toggle("is-hidden", !wantOpen);
@@ -713,7 +715,7 @@
         notebookData = r;
         if (notesOpen) {
           const remain = notesPane?._slideSettleAt ? (notesPane._slideSettleAt - performance.now()) : 0;
-          if (!isWideNotesViewport() && remain > 16 && _lastNotebookRenderKey) {
+          if (remain > 16 && _lastNotebookRenderKey) {
             clearTimeout(_notesDeferredRenderTimer);
             _notesDeferredRenderTimer = setTimeout(() => {
               _notesDeferredRenderTimer = 0;
@@ -762,10 +764,6 @@
       if (isWideNotesViewport()) persistSidePanePref(targetMode);
       else sidePaneOverlay = targetMode;
       loadNotebook(true);
-      if (targetMode === "threads") {
-        const entries = chatEntries();
-        renderCollieThreadsMenu(computeReplyThreads(entries), entries);
-      }
       // Smooth 240ms lockstep handoff when switching from an open right 3-in-1 drawer to 小本本 (#t12807):
       // never pass immediate:true (which caused a 1-frame hard snap); let close*Drawer glide out and
       // invoke syncNotebookVisibility({ deferShift: desktopCloseAnim }) on the exact same curve.
@@ -773,6 +771,10 @@
       const hadWorker = !!activeWorkerKey;
       const hadFile = !!$("#app")?.classList?.contains("has-file");
       if (hadThread || hadWorker || hadFile) {
+        if (targetMode === "threads") {
+          const entries = chatEntries();
+          renderCollieThreadsMenu(computeReplyThreads(entries), entries);
+        }
         if (hadThread) closeThreadDrawer({ rerender: true, dismissAll: true });
         if (hadWorker) closeWorkerDrawer({ dismissAll: true });
         if (hadFile) closeFilePane({ dismissAll: true });
