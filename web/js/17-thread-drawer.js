@@ -349,13 +349,13 @@
       tdWidenBtn.setAttribute("aria-label", lbl);
     }
   }
-  function applyThreadWidth() {
+  function applyThreadWidth(overrideSideW) {
     if (!isDesktopDrawerViewport()) {
       if (tdDrawer?.style) tdDrawer.style.width = "";
       syncThreadWideUI();
       return;
     }
-    setThreadW(unifiedDrawerW());
+    setThreadW(unifiedDrawerW(overrideSideW));
     syncThreadWideUI();
   }
   function setThreadWide(next, opts = {}) {
@@ -366,21 +366,22 @@
     }
     finishDrawerGlide(true);
     const prevW = _lastThreadW || _lastDrawerW || drawerDefaultW();
-    const sc = view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const canResize = !opts.immediate && activeThreadRoot && isDesktopDrawerViewport();
+    const resizeSnap = canResize ? captureDrawerResizeSnapshot(tdDrawer) : null;
+    const lockSnap = resizeSnap ? resizeSnap.lockSnap : null;
     const appEl = $("#app");
     setUnifiedDrawerWide(wide, { fromToggle: opts.fromToggle !== false });
-    const targetW = isDesktopDrawerViewport() ? unifiedDrawerW() : prevW;
-    const stageKind = (!opts.immediate && activeThreadRoot && isDesktopDrawerViewport())
+    const targetW = isDesktopDrawerViewport() ? unifiedDrawerW(resizeSnap?.sideW) : prevW;
+    const stageKind = canResize
       ? (targetW > prevW + 1 ? "widen" : (targetW < prevW - 1 ? "narrow" : ""))
       : "";
     const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, targetW) : "";
-    applyThreadWidth();
-    const nextW = _lastThreadW || _lastDrawerW || drawerDefaultW();
+    applyThreadWidth(resizeSnap?.sideW);
+    const nextW = _lastThreadW || _lastDrawerW || drawerDefaultW(resizeSnap?.sideW);
     let glided = false;
-    if (!opts.immediate && activeThreadRoot && isDesktopDrawerViewport()) {
-      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
-      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap });
+    if (canResize) {
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
     }
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
