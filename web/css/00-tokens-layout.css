@@ -1,58 +1,24 @@
-@property --fade-start {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-@property --fade-end {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-@property --thread-w {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 432px;
-}
-@property --file-w {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 520px;
-}
-@property --drawer-w {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 432px;
-}
-@property --drawer-stage-w {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-@property --drawer-close-w {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 432px;
-}
-@property --drawer-col-cap {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 780px;
-}
-@property --drawer-comp-w {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 804px;
-}
-@property --thread-top-pr {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
+@property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --thread-w { syntax: "<length>"; inherits: false; initial-value: 432px; }
+@property --file-w { syntax: "<length>"; inherits: false; initial-value: 520px; }
+@property --drawer-w { syntax: "<length>"; inherits: false; initial-value: 432px; }
+@property --drawer-stage-w { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --drawer-close-w { syntax: "<length>"; inherits: false; initial-value: 432px; }
+@property --drawer-col-cap { syntax: "<length>"; inherits: false; initial-value: 780px; }
+@property --drawer-comp-w { syntax: "<length>"; inherits: false; initial-value: 804px; }
+@property --thread-top-pr { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --vtop { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --kb-inset { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --kb-top { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --side-full-h { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
 @property --vh { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
+@property --side-w { syntax: "<length>"; inherits: false; initial-value: 300px; }
+@property --side-anim-w { syntax: "<length>"; inherits: false; initial-value: 300px; }
+@property --notes-canvas { syntax: "<length>"; inherits: false; initial-value: 1140px; }
+@property --notes-free { syntax: "<length>"; inherits: false; initial-value: 180px; }
+@property --notes-shift-abs { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --notes-shift { syntax: "<length>"; inherits: false; initial-value: 0px; }
 :root {
   --bg: #ffffff;
   --bg-2: #f7f7f6;
@@ -144,7 +110,6 @@
   --ease-out-expo: cubic-bezier(.22, 1, .36, 1);
   --ease-ink: cubic-bezier(.24, .86, .34, 1);
   --ease-send: cubic-bezier(.2, .9, .3, 1.02);
-  --side-w: clamp(268px, calc(108px + 16vw), 300px);
   --drawer-default-w: clamp(440px, 34vw, 540px);
   --col: clamp(780px, calc(480px + 20.8333vw), 880px); /* continuous conversation column width */
   --head-h: 60px;
@@ -561,7 +526,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .login-error { color: var(--attn); min-height: 1.5em; margin: 0 !important; font-size: 13px; }
 
 /* ─── layout ─── */
-.app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); height: var(--vh); background: var(--bg); }
+.app { --side-w: clamp(268px, calc(108px + 16vw), 300px); display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); height: var(--vh); background: var(--bg); }
 @media (max-width: 760px) and (pointer: coarse) {
   .app { position: fixed; top: 0; left: 0; right: 0; transform: translate3d(0, var(--vtop, 0px), 0); }
 }
@@ -749,6 +714,9 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app.is-side-closing { --side-w: var(--side-anim-w, 300px); }
   .app.is-side-closing > .main { overflow: visible; }
   .app.is-side-opening > .main { overflow: visible; }
+  .app.is-side-opening .d-head .d-title,
+  .app.is-side-closing .d-head .d-title,
+  .app.is-side-closing #crew { will-change: transform; }
   /* Keep #crew chips visible at full opacity across collapse glide (#t21041). */
   .app.is-side-closing #v-collie #crew .chip {
     opacity: 1;
@@ -778,7 +746,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
     top: 0;
     left: 0;
     bottom: 0;
-    width: var(--side-anim-w, 300px);
+    width: 100%;
     will-change: transform, opacity;
   }
   .app.is-side-opening > .side .side-rail,

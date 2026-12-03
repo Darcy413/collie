@@ -463,15 +463,6 @@
 @media (min-width: 1360px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
-    --notes-canvas: calc(100vw - var(--side-w));
-    --notes-free: calc((var(--notes-canvas) - var(--col)) / 2);
-    --notes-shift-abs: min(
-      calc(var(--notes-reserve) / 2),
-      max(0px, calc(var(--notes-free) - 20px))
-    );
-    --notes-shift: calc(-1 * var(--notes-shift-abs));
-    --col-left: max(20px, calc(var(--notes-free) - var(--notes-shift-abs)));
-    --col-right: calc(var(--col-left) + var(--col));
     /* Viewport-right anchor independent of --side-w so left-sidebar expand/collapse keeps #notes-pane rock-solid (dx=0, dy=0). */
     --np-ref-side: clamp(268px, calc(108px + 16vw), 300px);
     --np-ref-canvas: calc(100vw - var(--np-ref-side));
@@ -488,6 +479,19 @@
         calc((var(--np-ref-right-space) - var(--notes-w)) * 0.45)
       )
     );
+  }
+  #v-collie :is(#super-thread, #super-working, #super-composer) {
+    --side-w: clamp(268px, calc(108px + 16vw), 300px);
+    --notes-canvas: calc(100vw - var(--side-w));
+    --notes-free: calc((var(--notes-canvas) - var(--col)) / 2);
+    --notes-shift-abs: min(
+      calc(var(--notes-reserve) / 2),
+      max(0px, calc(var(--notes-free) - 20px))
+    );
+    --notes-shift: calc(-1 * var(--notes-shift-abs));
+  }
+  .app.side-collapsed:not(.is-side-closing) :is(#super-thread, #super-working, #super-composer) {
+    --side-w: 54px;
   }
   #v-collie.has-notes #crew {
     margin-right: calc(var(--notes-right) + var(--notes-w) + 16px);
