@@ -1218,6 +1218,7 @@
   }
   function closePick(refocus) {
     if (!pickOpen) return;
+    pickPop._cancelSheetDrag?.();
     cancelOverlayAnimTrack();
     const sel = pickOpen;
     pickOpen = null;
@@ -1255,6 +1256,24 @@
     } else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); closePick(true); }
   });
   pickBack.addEventListener("click", (e) => { e.stopPropagation(); closePick(); });
+  bindDrawerSheetDrag(
+    pickPop,
+    pickBack,
+    [],
+    () => !!pickOpen && !pickPop.hidden,
+    () => closePick(false),
+    {
+      scrollAreas: [pickPop],
+      isSheetMode: () => pickPop.classList.contains("sheet"),
+      handleClickCloses: false,
+      slideOutOnDismiss: true,
+      fadeRatio: 0.7,
+      fadeMin: 180,
+      thresholdRatio: 0.22,
+      thresholdMin: 68,
+      thresholdMax: 92,
+    },
+  );
   document.addEventListener("mousedown", (e) => {
     if (pickOpen && !pickPop.contains(e.target) && !pickOpen._pick.contains(e.target)) closePick();
   });
@@ -1610,6 +1629,7 @@
 
   function closeDirPick(refocus = false) {
     if (!dirCtx) return;
+    dirPop._cancelSheetDrag?.();
     cancelOverlayAnimTrack();
     const ctx = dirCtx;
     const focusTarget = document.activeElement === ctx.btn ? ctx.btn : ctx.input;
@@ -1658,6 +1678,24 @@
     }
   });
   dirBack.addEventListener("click", (e) => { e.stopPropagation(); closeDirPick(false); });
+  bindDrawerSheetDrag(
+    dirPop,
+    dirBack,
+    [dirPop.querySelector(".dp-head")],
+    () => !!dirCtx && !dirPop.hidden,
+    () => closeDirPick(false),
+    {
+      scrollAreas: [$("#dp-body", dirPop)],
+      isSheetMode: () => dirPop.classList.contains("sheet"),
+      handleClickCloses: false,
+      slideOutOnDismiss: true,
+      fadeRatio: 0.7,
+      fadeMin: 180,
+      thresholdRatio: 0.2,
+      thresholdMin: 72,
+      thresholdMax: 94,
+    },
+  );
   dpSheetInput.addEventListener("input", () => {
     if (!dirCtx) return;
     dirCtx.input.value = dpSheetInput.value;
@@ -19762,6 +19800,21 @@
   if (intModal) {
     $("#int-modal-close")?.addEventListener("click", () => closeIntModal("cancel"));
     $("#peer-hist-back")?.addEventListener("click", () => exitPeerHistory());
+    bindDrawerSheetDrag(
+      intModal,
+      null,
+      [intModal.querySelector(".int-sheet-head")],
+      () => !!intModal.open && !intModal.hasAttribute("data-closing") && !anyPeerPopOpen() && !pickOpen && !dirCtx,
+      () => closeIntModal("cancel"),
+      {
+        scrollAreas: [$("#int-modal-body")],
+        isDialog: true,
+        handleClickCloses: false,
+        slideOutOnDismiss: true,
+        fadeRatio: 0.65,
+        fadeMin: 200,
+      },
+    );
     if (!("closedBy" in HTMLDialogElement.prototype)) {
       let pressedOutside = false;
       const outside = (ev) => {
@@ -27751,6 +27804,21 @@
   if (timerModal && timerForm) {
     $("#tm-modal-close")?.addEventListener("click", () => closeTimerModal("cancel"));
     $("#tm-modal-cancel")?.addEventListener("click", () => closeTimerModal("cancel"));
+    bindDrawerSheetDrag(
+      timerModal,
+      null,
+      [timerModal.querySelector(".tm-sheet-head")],
+      () => !!timerModal.open && !timerModal.hasAttribute("data-closing") && !pickOpen && !dirCtx,
+      () => closeTimerModal("cancel"),
+      {
+        scrollAreas: [timerModal.querySelector(".tm-sheet-body")],
+        isDialog: true,
+        handleClickCloses: false,
+        slideOutOnDismiss: true,
+        fadeRatio: 0.65,
+        fadeMin: 200,
+      },
+    );
     if (!("closedBy" in HTMLDialogElement.prototype)) {
       let pressedOutside = false;
       const outside = (ev) => {
@@ -29596,6 +29664,21 @@
   if (memImportModal && memImportForm) {
     $("#mem-io-close")?.addEventListener("click", () => { if (!memImportBusy) closeMemImportModal("cancel"); });
     $("#mem-io-cancel")?.addEventListener("click", () => { if (!memImportBusy) closeMemImportModal("cancel"); });
+    bindDrawerSheetDrag(
+      memImportModal,
+      null,
+      [memImportModal.querySelector(".mem-io-head")],
+      () => !!memImportModal.open && !memImportModal.hasAttribute("data-closing") && !memImportBusy,
+      () => { if (!memImportBusy) closeMemImportModal("cancel"); },
+      {
+        scrollAreas: [memImportModal.querySelector(".mem-io-body")],
+        isDialog: true,
+        handleClickCloses: false,
+        slideOutOnDismiss: true,
+        fadeRatio: 0.65,
+        fadeMin: 200,
+      },
+    );
     $("#mem-io-repick")?.addEventListener("click", () => {
       if (memImportBusy || !memImportFile) return;
       memImportFile.value = "";
@@ -42858,7 +42941,7 @@
     return true;
   }
 
-  const clearSheetWillChange = (el) => {
+  function clearSheetWillChange(el) {
     if (!el) return;
     clearTimeout(el._wcTimer);
     el._wcTimer = 0;
@@ -42868,8 +42951,8 @@
       el._wcOnEnd = null;
     }
     if (el.style) el.style.willChange = "";
-  };
-  const promoteSheetWillChange = (el, prop = "transform", settleMs = 0) => {
+  }
+  function promoteSheetWillChange(el, prop = "transform", settleMs = 0) {
     if (!el?.style) return;
     clearTimeout(el._wcTimer);
     el._wcTimer = 0;
@@ -42895,7 +42978,7 @@
       el.addEventListener("transitioncancel", done);
       el._wcTimer = setTimeout(done, settleMs);
     }
-  };
+  }
 
   // ───────────────────────────── Drawer Return Stack (returnTo), all viewports
   // Zero stacked multi-drawer DOM: only one drawer is rendered at a time;
@@ -43491,7 +43574,7 @@
     clearMobileSheetOpen(el);
     clearOverlaySheetClose(el);
     clearMobileSheetSwap(el);
-    el.classList.remove("is-closing", "is-sheet-closing", "is-entering", "is-switching", "is-dragging");
+    el.classList.remove("is-closing", "is-sheet-closing", "is-entering", "is-switching", "is-dragging", "is-sheet-spring", "is-drag-dismissing", "is-drag-closed");
     el.style?.removeProperty?.("--drawer-close-w");
     el.style.transform = "";
     el.style.opacity = "";
@@ -43810,25 +43893,269 @@
     grip.addEventListener("pointercancel", up, { once: true });
   });
 
-  // Shared mobile bottom-sheet drag-to-dismiss helper for the unified right drawers and mobile notebook sheet.
-  function bindDrawerSheetDrag(drawerEl, scrimEl, zones, isOpenFn, closeFn) {
+  // Shared mobile bottom-sheet pull-to-dismiss helper for unified right drawers,
+  // mobile notebook sheet, modal bottom sheets, pickers, and nested sub-sheets.
+  // Supports both direct header/handle pointer drag and touch pull-from-top on scrollable content
+  // (scrollTop <= 0, vertical-dominant |dy| > |dx| * 1.3, long-press text-selection safe,
+  // rAF-batched pure GPU translate3d + scrim/backdrop opacity, zero forced reflows during drag).
+  function bindDrawerSheetDrag(drawerEl, scrimEl, zones, isOpenFn, closeFn, opts = null) {
     if (!drawerEl) return;
+    const zoneList = Array.isArray(zones) ? zones.filter(Boolean) : [];
+    const opt = opts && typeof opts === "object" ? opts : {};
+    const isSheetMode = typeof opt.isSheetMode === "function" ? opt.isSheetMode : () => innerWidth <= 760;
+    const isDialog = !!opt.isDialog;
+    const slideOutOnDismiss = !!opt.slideOutOnDismiss;
+    const stopTouchProp = !!opt.stopTouchPropagation;
+    const fadeRatio = typeof opt.fadeRatio === "number" ? opt.fadeRatio : 0.5;
+    const fadeMin = typeof opt.fadeMin === "number" ? opt.fadeMin : 240;
+    const thresholdRatio = typeof opt.thresholdRatio === "number" ? opt.thresholdRatio : 0.16;
+    const thresholdMin = typeof opt.thresholdMin === "number" ? opt.thresholdMin : 78;
+    const thresholdMax = typeof opt.thresholdMax === "number" ? opt.thresholdMax : 96;
+    const ignoreContentSel = opt.ignoreContentSelector
+      || 'input, textarea, select, [contenteditable="true"], [contenteditable=""], [data-no-sheet-pull], .xterm, iframe';
+    const scrollAreas = (Array.isArray(opt.scrollAreas) ? opt.scrollAreas : (opt.scrollArea ? [opt.scrollArea] : [])).filter(Boolean);
+    const AXIS_RATIO = 1.3;
+    const LONG_PRESS_MS = 320;
     let skipClickUntil = 0;
     const cancelers = drawerEl._sheetDragCancelers || (drawerEl._sheetDragCancelers = []);
     drawerEl._cancelSheetDrag = () => {
       for (const fn of cancelers) fn();
     };
-    const handleBtn = zones[0];
+    const isReducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const computeMetrics = () => {
+      const h = drawerEl.offsetHeight || 600;
+      return {
+        h,
+        fadeDist: Math.max(fadeMin, h * fadeRatio),
+        threshold: Math.min(thresholdMax, Math.max(thresholdMin, h * thresholdRatio)),
+      };
+    };
+    const hasActiveTextSelection = () => {
+      try {
+        const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+        return !!(sel && !sel.isCollapsed && String(sel).trim().length > 0);
+      } catch {
+        return false;
+      }
+    };
+    const isInsideDirectZone = (target) => {
+      if (!target) return false;
+      for (let i = 0; i < zoneList.length; i++) {
+        const z = zoneList[i];
+        if (z && (target === z || (typeof z.contains === "function" && z.contains(target)))) return true;
+      }
+      return false;
+    };
+    let springTimer = 0, springOnEnd = null;
+    const clearSpringBack = () => {
+      if (springTimer) { clearTimeout(springTimer); springTimer = 0; }
+      if (springOnEnd) {
+        drawerEl.removeEventListener?.("transitionend", springOnEnd);
+        drawerEl.removeEventListener?.("transitioncancel", springOnEnd);
+        springOnEnd = null;
+      }
+      drawerEl.classList.remove("is-sheet-spring");
+      if (scrimEl) scrimEl.classList.remove("is-sheet-spring");
+    };
+    const armSpringBack = () => {
+      clearSpringBack();
+      if (isReducedMotion()) return;
+      drawerEl.classList.add("is-sheet-spring");
+      if (scrimEl) scrimEl.classList.add("is-sheet-spring");
+      const done = (ev) => {
+        if (ev && ev.target !== drawerEl) return;
+        if (ev && ev.propertyName && ev.propertyName !== "transform") return;
+        clearSpringBack();
+      };
+      springOnEnd = done;
+      drawerEl.addEventListener?.("transitionend", done);
+      drawerEl.addEventListener?.("transitioncancel", done);
+      springTimer = setTimeout(done, 340);
+    };
+    let dismissing = false, dismissTimer = 0, dismissOnEnd = null, dragClosedTimer = 0;
+    const clearDismissState = () => {
+      if (dismissTimer) { clearTimeout(dismissTimer); dismissTimer = 0; }
+      if (dragClosedTimer) { clearTimeout(dragClosedTimer); dragClosedTimer = 0; }
+      if (dismissOnEnd) {
+        drawerEl.removeEventListener?.("transitionend", dismissOnEnd);
+        drawerEl.removeEventListener?.("transitioncancel", dismissOnEnd);
+        dismissOnEnd = null;
+      }
+      dismissing = false;
+      drawerEl.classList.remove("is-drag-dismissing", "is-drag-closed");
+      drawerEl.style.transform = "";
+      if (isDialog) drawerEl.style?.removeProperty?.("--sheet-backdrop-opacity");
+      if (scrimEl) {
+        scrimEl.classList.remove("is-drag-dismissing");
+        scrimEl.style.opacity = "";
+      }
+    };
+    const dismissWithSlideOut = () => {
+      clearSpringBack();
+      if (dismissTimer) { clearTimeout(dismissTimer); dismissTimer = 0; }
+      if (dismissOnEnd) {
+        drawerEl.removeEventListener?.("transitionend", dismissOnEnd);
+        drawerEl.removeEventListener?.("transitioncancel", dismissOnEnd);
+        dismissOnEnd = null;
+      }
+      if (isReducedMotion()) {
+        drawerEl.classList.remove("is-dragging", "is-sheet-spring");
+        drawerEl.style.transform = "";
+        if (isDialog) drawerEl.style?.removeProperty?.("--sheet-backdrop-opacity");
+        clearSheetWillChange(drawerEl);
+        if (scrimEl) {
+          scrimEl.classList.remove("is-dragging", "is-sheet-spring");
+          scrimEl.style.opacity = "";
+          clearSheetWillChange(scrimEl);
+        }
+        closeFn();
+        return;
+      }
+      dismissing = true;
+      drawerEl.classList.remove("is-dragging", "is-sheet-spring");
+      drawerEl.classList.add("is-drag-dismissing");
+      promoteSheetWillChange(drawerEl, "transform", 0);
+      drawerEl.style.transform = "";
+      if (scrimEl) {
+        scrimEl.classList.remove("is-dragging", "is-sheet-spring");
+        scrimEl.classList.add("is-drag-dismissing");
+        promoteSheetWillChange(scrimEl, "opacity", 0);
+        scrimEl.style.opacity = "";
+      } else if (isDialog) {
+        drawerEl.style?.setProperty?.("--sheet-backdrop-opacity", "0");
+      }
+      let settled = false;
+      const finish = (ev) => {
+        if (settled) return;
+        if (ev && ev.target !== drawerEl) return;
+        if (ev && ev.propertyName && ev.propertyName !== "transform") return;
+        settled = true;
+        if (dismissTimer) { clearTimeout(dismissTimer); dismissTimer = 0; }
+        if (dismissOnEnd) {
+          drawerEl.removeEventListener?.("transitionend", dismissOnEnd);
+          drawerEl.removeEventListener?.("transitioncancel", dismissOnEnd);
+          dismissOnEnd = null;
+        }
+        dismissing = false;
+        if (isDialog) drawerEl.classList.add("is-drag-closed");
+        drawerEl.classList.remove("is-drag-dismissing");
+        drawerEl.style.transform = "";
+        if (isDialog) drawerEl.style?.removeProperty?.("--sheet-backdrop-opacity");
+        clearSheetWillChange(drawerEl);
+        if (scrimEl) {
+          scrimEl.classList.remove("is-drag-dismissing");
+          scrimEl.style.opacity = "";
+          clearSheetWillChange(scrimEl);
+        }
+        closeFn();
+        if (isDialog) {
+          const releaseClosed = () => {
+            if (dragClosedTimer) { clearTimeout(dragClosedTimer); dragClosedTimer = 0; }
+            drawerEl.classList.remove("is-drag-closed");
+          };
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(releaseClosed);
+          dragClosedTimer = setTimeout(releaseClosed, 48);
+        }
+      };
+      dismissOnEnd = finish;
+      drawerEl.addEventListener?.("transitionend", finish);
+      drawerEl.addEventListener?.("transitioncancel", finish);
+      dismissTimer = setTimeout(finish, 240);
+    };
+    const applyDragStyles = (firstFrame, offset, fadeDist) => {
+      if (firstFrame) {
+        clearSpringBack();
+        clearMobileSheetOpen(drawerEl);
+        clearMobileSheetSwap(drawerEl);
+        promoteSheetWillChange(drawerEl, "transform", 0);
+        drawerEl.classList.add("is-dragging");
+        if (scrimEl) {
+          clearMobileSheetOpen(scrimEl);
+          promoteSheetWillChange(scrimEl, "opacity", 0);
+          scrimEl.classList.add("is-dragging");
+        }
+      }
+      drawerEl.style.transform = `translate3d(0, ${offset}px, 0)`;
+      const ratio = Math.min(1, offset / fadeDist);
+      const alpha = Math.max(0, 1 - ratio);
+      if (scrimEl) {
+        scrimEl.style.opacity = String(alpha);
+      } else if (isDialog) {
+        drawerEl.style?.setProperty?.("--sheet-backdrop-opacity", String(alpha));
+      }
+    };
+    const clearDragStyles = (hadApplied, keepWillChangeForSettle, springBack) => {
+      drawerEl.classList.remove("is-dragging");
+      if (scrimEl) scrimEl.classList.remove("is-dragging");
+      if (springBack && hadApplied) armSpringBack();
+      else clearSpringBack();
+      drawerEl.style.transform = "";
+      if (isDialog) drawerEl.style?.removeProperty?.("--sheet-backdrop-opacity");
+      if (scrimEl) scrimEl.style.opacity = "";
+      if (hadApplied) {
+        if (keepWillChangeForSettle) {
+          promoteSheetWillChange(drawerEl, "transform", 320);
+          if (scrimEl) promoteSheetWillChange(scrimEl, "opacity", 320);
+        } else {
+          clearSheetWillChange(drawerEl);
+          if (scrimEl) clearSheetWillChange(scrimEl);
+        }
+      }
+    };
+    const createVel = () => {
+      let prevY = 0, prevT = 0, smooth = 0, lastMoveT = 0;
+      return {
+        reset(y, t) { prevY = y; prevT = t; smooth = 0; lastMoveT = t; },
+        sample(y, t) {
+          const dt = t - prevT;
+          if (dt >= 4) {
+            const inst = (y - prevY) / dt;
+            smooth = prevT === lastMoveT && smooth === 0 ? inst : (smooth * 0.35 + inst * 0.65);
+            prevY = y;
+            prevT = t;
+          }
+          lastMoveT = t;
+        },
+        release(totalDy, startT, nowT) {
+          if (nowT - lastMoveT > 110) return 0;
+          const avg = totalDy / Math.max(1, nowT - startT);
+          return Math.max(smooth, avg);
+        },
+      };
+    };
+    cancelers.push(() => {
+      clearSpringBack();
+      if (dismissing || drawerEl.classList?.contains("is-drag-dismissing") || drawerEl.classList?.contains("is-drag-closed")) {
+        clearDismissState();
+      }
+    });
+    if (isDialog) {
+      drawerEl.addEventListener("close", () => {
+        clearSpringBack();
+        if (!dismissing) clearDismissState();
+        else drawerEl.classList.remove("is-drag-closed");
+      });
+    }
+    drawerEl.addEventListener("click", (e) => {
+      if (performance.now() < skipClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+    const handleBtn = opt.handleClickCloses !== false ? zoneList[0] : null;
     handleBtn?.addEventListener("click", () => {
       if (performance.now() < skipClickUntil) return;
       closeFn();
     });
-    for (const zone of zones) {
+
+    // 1) Direct drag zones (top grabber pill & header bar): PointerEvents + touch PTR guard.
+    for (const zone of zoneList) {
       if (!zone) continue;
       let startY = 0, startX = 0, startT = 0, lastY = 0, pid = null;
       let dragging = false, appliedDrag = false, pendingDy = 0, rafId = 0;
-      let cachedH = 600, cachedFadeDist = 300, cachedThreshold = 120;
+      let cachedH = 600, cachedFadeDist = 300, cachedThreshold = 96;
       let winBound = false, lastMoveEv = null;
+      const vel = createVel();
       const cancelFrame = () => {
         if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
         rafId = 0;
@@ -43836,24 +44163,9 @@
       const flushFrame = () => {
         rafId = 0;
         if (!dragging) return;
-        if (!appliedDrag) {
-          appliedDrag = true;
-          clearMobileSheetOpen(drawerEl);
-          clearMobileSheetSwap(drawerEl);
-          promoteSheetWillChange(drawerEl, "transform", 0);
-          drawerEl.classList.add("is-dragging");
-          if (scrimEl) {
-            clearMobileSheetOpen(scrimEl);
-            promoteSheetWillChange(scrimEl, "opacity", 0);
-            scrimEl.classList.add("is-dragging");
-          }
-        }
-        const offset = pendingDy;
-        drawerEl.style.transform = `translate3d(0, ${offset}px, 0)`;
-        if (scrimEl) {
-          const ratio = Math.min(1, offset / cachedFadeDist);
-          scrimEl.style.opacity = String(Math.max(0, 1 - ratio));
-        }
+        const first = !appliedDrag;
+        if (first) appliedDrag = true;
+        applyDragStyles(first, pendingDy, cachedFadeDist);
       };
       const scheduleFrame = () => {
         if (rafId) return;
@@ -43867,20 +44179,23 @@
         if (e === lastMoveEv || pid !== e.pointerId) return;
         lastMoveEv = e;
         const dy = e.clientY - startY, dx = e.clientX - startX;
+        const now = performance.now();
         lastY = e.clientY;
         if (!dragging) {
-          if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) { resetDrag(false); return; }
+          if (Math.abs(dx) > 10 && Math.abs(dy) <= Math.abs(dx) * AXIS_RATIO) { resetDrag(false, false); return; }
           if (dy <= 8) return;
           dragging = true;
+          vel.reset(startY, startT);
           try { zone.setPointerCapture(e.pointerId); } catch {}
         }
+        vel.sample(e.clientY, now);
         pendingDy = Math.max(0, dy);
         scheduleFrame();
       };
       const onWinUp = (e) => finish(e, false);
       const onWinCancel = (e) => finish(e, true);
       const onAbort = () => {
-        if (pid !== null || dragging || appliedDrag) resetDrag(false);
+        if (pid !== null || dragging || appliedDrag) resetDrag(false, false);
       };
       const onVisChange = () => {
         if (document.hidden) onAbort();
@@ -43903,7 +44218,7 @@
         window.addEventListener?.("blur", onAbort);
         document.addEventListener?.("visibilitychange", onVisChange);
       };
-      const resetDrag = (keepWillChangeForSettle = false) => {
+      const resetDrag = (keepWillChangeForSettle = false, springBack = false) => {
         unbindWin();
         cancelFrame();
         pid = null;
@@ -43911,54 +44226,48 @@
         dragging = false;
         const hadApplied = appliedDrag;
         appliedDrag = false;
-        drawerEl.classList.remove("is-dragging");
-        drawerEl.style.transform = "";
-        if (scrimEl) {
-          scrimEl.classList.remove("is-dragging");
-          scrimEl.style.opacity = "";
-        }
-        if (hadApplied) {
-          if (keepWillChangeForSettle) {
-            promoteSheetWillChange(drawerEl, "transform", 320);
-            if (scrimEl) promoteSheetWillChange(scrimEl, "opacity", 320);
-          } else {
-            clearSheetWillChange(drawerEl);
-            if (scrimEl) clearSheetWillChange(scrimEl);
-          }
-        }
+        clearDragStyles(hadApplied, keepWillChangeForSettle, springBack);
       };
       const finish = (e, cancelled) => {
         if (pid === null || (e && typeof e.pointerId === "number" && pid !== e.pointerId)) return;
         const wasDragging = dragging;
         const dy = Math.max(0, lastY - startY);
-        const dt = Math.max(1, performance.now() - startT);
-        const vy = dy / dt;
-        const shouldClose = wasDragging && !cancelled && (dy > cachedThreshold || (dy > 40 && vy > 0.45));
-        resetDrag(wasDragging);
-        if (wasDragging) {
-          skipClickUntil = performance.now() + 80;
-          if (shouldClose) closeFn();
+        const now = performance.now();
+        const vy = wasDragging ? vel.release(dy, startT, now) : 0;
+        const shouldClose = wasDragging && !cancelled && (dy >= cachedThreshold || (dy > 40 && vy > 0.45));
+        if (wasDragging) skipClickUntil = now + 80;
+        if (shouldClose && slideOutOnDismiss) {
+          unbindWin();
+          cancelFrame();
+          pid = null;
+          lastMoveEv = null;
+          dragging = false;
+          appliedDrag = false;
+          dismissWithSlideOut();
+          return;
         }
+        resetDrag(wasDragging, wasDragging && !shouldClose);
+        if (wasDragging && shouldClose) closeFn();
       };
       cancelers.push(() => {
         if (pid !== null || dragging || appliedDrag || drawerEl.classList?.contains("is-dragging")) {
-          resetDrag(false);
+          resetDrag(false, false);
         }
       });
       let tStartX = 0, tStartY = 0, tTracking = false;
       zone.addEventListener("touchstart", (e) => {
         tTracking = false;
-        if (innerWidth > 760 || !isOpenFn() || !e.touches || e.touches.length !== 1) return;
-        if (e.target?.closest?.("button:not(.sd-handle):not(.np-handle), a, [popover]")) return;
+        if (dismissing || !isSheetMode() || !isOpenFn() || !e.touches || e.touches.length !== 1) return;
+        if (e.target?.closest?.("button:not(.sd-handle):not(.np-handle), a, input, textarea, select, [popover]")) return;
         tStartX = e.touches[0].clientX;
         tStartY = e.touches[0].clientY;
         tTracking = true;
       }, { passive: true });
       zone.addEventListener("touchmove", (e) => {
-        if (!tTracking || innerWidth > 760 || !isOpenFn() || !e.touches || e.touches.length !== 1) return;
+        if (!tTracking || dismissing || !isSheetMode() || !isOpenFn() || !e.touches || e.touches.length !== 1) return;
         const dy = e.touches[0].clientY - tStartY;
         const dx = e.touches[0].clientX - tStartX;
-        // Block CriOS native pull-to-refresh on the very first downward drag frame.
+        // Block CriOS / Safari native pull-to-refresh on the very first downward drag frame.
         if (dy > 0 && Math.abs(dy) >= Math.abs(dx) && e.cancelable) {
           e.preventDefault();
         }
@@ -43966,22 +44275,25 @@
       zone.addEventListener("touchend", () => { tTracking = false; }, { passive: true });
       zone.addEventListener("touchcancel", () => { tTracking = false; }, { passive: true });
       zone.addEventListener("pointerdown", (e) => {
-        if (innerWidth > 760 || !isOpenFn()) return;
+        if (dismissing || !isSheetMode() || !isOpenFn()) return;
         if (e.pointerType === "mouse" && e.button !== 0) return;
-        if (e.target.closest("button:not(.sd-handle):not(.np-handle), a, [popover]")) return;
+        if (e.target.closest("button:not(.sd-handle):not(.np-handle), a, input, textarea, select, [popover]")) return;
         cancelFrame();
+        clearSpringBack();
         pid = e.pointerId;
         lastMoveEv = null;
         startY = lastY = e.clientY;
         startX = e.clientX;
         startT = performance.now();
+        vel.reset(startY, startT);
         dragging = false;
         appliedDrag = false;
         pendingDy = 0;
         // Cache layout height once on pointerdown: zero layout reads during pointermove or release.
-        cachedH = drawerEl.offsetHeight || 600;
-        cachedFadeDist = Math.max(240, cachedH * 0.5);
-        cachedThreshold = Math.min(120, cachedH * 0.22);
+        const m = computeMetrics();
+        cachedH = m.h;
+        cachedFadeDist = m.fadeDist;
+        cachedThreshold = m.threshold;
         bindWin();
       });
       zone.addEventListener("pointermove", onMove);
@@ -43994,8 +44306,212 @@
         finish(e, false);
       });
     }
+
+    // 2) Scrollable content areas: touch pull-from-top (scrollTop <= 0) to smoothly dismiss.
+    // Never intercepts desktop mouse selection, horizontal code/table swipes, scrolling when scrollTop > 0,
+    // or long-press text selection; blocks iOS Safari rubber-band & CriOS pull-to-refresh on takeover.
+    for (const area of scrollAreas) {
+      if (!area) continue;
+      let state = "idle"; // "idle" | "armed" | "dragging" | "rejected"
+      let startX = 0, startY = 0, startT = 0, dragOriginY = 0, lastY = 0;
+      let appliedDrag = false, pendingDy = 0, rafId = 0;
+      let cachedFadeDist = 300, cachedThreshold = 96;
+      let trackedScrollers = [];
+      let winBound = false;
+      const vel = createVel();
+      const cancelFrame = () => {
+        if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        rafId = 0;
+      };
+      const flushTouchFrame = () => {
+        rafId = 0;
+        if (state !== "dragging") return;
+        const first = !appliedDrag;
+        if (first) appliedDrag = true;
+        applyDragStyles(first, pendingDy, cachedFadeDist);
+      };
+      const scheduleTouchFrame = () => {
+        if (rafId) return;
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(flushTouchFrame);
+        } else {
+          flushTouchFrame();
+        }
+      };
+      const onTouchAbort = () => {
+        if (state === "dragging" || appliedDrag) resetTouchDrag(false, false);
+        else { unbindTouchWin(); state = "idle"; trackedScrollers = []; }
+      };
+      const onTouchVisChange = () => {
+        if (document.hidden) onTouchAbort();
+      };
+      const unbindTouchWin = () => {
+        if (!winBound) return;
+        winBound = false;
+        window.removeEventListener?.("blur", onTouchAbort);
+        document.removeEventListener?.("visibilitychange", onTouchVisChange);
+      };
+      const bindTouchWin = () => {
+        if (winBound) return;
+        winBound = true;
+        window.addEventListener?.("blur", onTouchAbort);
+        document.addEventListener?.("visibilitychange", onTouchVisChange);
+      };
+      const resetTouchDrag = (keepWillChangeForSettle = false, springBack = false) => {
+        unbindTouchWin();
+        cancelFrame();
+        state = "idle";
+        trackedScrollers = [];
+        const hadApplied = appliedDrag;
+        appliedDrag = false;
+        pendingDy = 0;
+        clearDragStyles(hadApplied, keepWillChangeForSettle, springBack);
+      };
+      const rejectTouch = () => {
+        unbindTouchWin();
+        cancelFrame();
+        state = "rejected";
+        trackedScrollers = [];
+      };
+      const collectScrollAncestors = (target) => {
+        const list = [];
+        let cur = target;
+        let sawArea = false;
+        for (let depth = 0; cur && depth < 24; depth++) {
+          if (typeof cur.scrollTop === "number") {
+            if (cur.scrollTop > 0.5) return null;
+            list.push(cur);
+          }
+          if (cur === area) { sawArea = true; break; }
+          cur = cur.parentElement;
+        }
+        if (!sawArea && typeof area.scrollTop === "number") {
+          if (area.scrollTop > 0.5) return null;
+          list.push(area);
+        }
+        return list;
+      };
+      cancelers.push(() => {
+        if (state === "armed" || state === "dragging" || appliedDrag) {
+          resetTouchDrag(false, false);
+        } else {
+          state = "idle";
+          trackedScrollers = [];
+        }
+      });
+      area.addEventListener("touchstart", (e) => {
+        if (state === "dragging" || appliedDrag) resetTouchDrag(false, false);
+        state = "idle";
+        trackedScrollers = [];
+        if (dismissing || !isSheetMode() || !isOpenFn()) return;
+        if (!e.touches || e.touches.length !== 1 || e._collieSheetPullClaimed) return;
+        const tgt = e.target;
+        if (isInsideDirectZone(tgt)) return;
+        if (typeof opt.canPullContent === "function" && !opt.canPullContent(tgt)) return;
+        if (tgt?.closest?.(ignoreContentSel)) return;
+        if (hasActiveTextSelection()) return;
+        const scrollers = collectScrollAncestors(tgt);
+        if (!scrollers) return;
+        const m = computeMetrics();
+        cachedFadeDist = m.fadeDist;
+        cachedThreshold = m.threshold;
+        const t = e.touches[0];
+        startX = t.clientX;
+        startY = lastY = dragOriginY = t.clientY;
+        startT = performance.now();
+        vel.reset(startY, startT);
+        pendingDy = 0;
+        appliedDrag = false;
+        trackedScrollers = scrollers;
+        state = "armed";
+        bindTouchWin();
+      }, { passive: true });
+      area.addEventListener("touchmove", (e) => {
+        if (state !== "armed" && state !== "dragging") return;
+        if (!e.touches || e.touches.length !== 1) {
+          if (state === "dragging") resetTouchDrag(true, true);
+          else rejectTouch();
+          return;
+        }
+        const t = e.touches[0];
+        const cx = t.clientX, cy = t.clientY;
+        const dx = cx - startX, dy = cy - startY;
+        const absDx = Math.abs(dx), absDy = Math.abs(dy);
+        const now = performance.now();
+        if (state === "armed") {
+          if (dy < -3) { rejectTouch(); return; }
+          if (absDx > 5 && absDy <= absDx * AXIS_RATIO) { rejectTouch(); return; }
+          for (let i = 0; i < trackedScrollers.length; i++) {
+            if (trackedScrollers[i].scrollTop > 0.5) { rejectTouch(); return; }
+          }
+          if (dy <= 3) return;
+          if (absDy <= absDx * AXIS_RATIO) {
+            if (absDx > 4) rejectTouch();
+            return;
+          }
+          if ((now - startT) > LONG_PRESS_MS || hasActiveTextSelection()) {
+            rejectTouch();
+            return;
+          }
+          if (e.cancelable) e.preventDefault();
+          if (stopTouchProp) e.stopPropagation();
+          if (dy < 8) return;
+          state = "dragging";
+          trackedScrollers = [];
+          dragOriginY = startY + 8;
+          lastY = cy;
+          vel.reset(dragOriginY, startT);
+          vel.sample(cy, now);
+          e._collieSheetPullClaimed = true;
+          pendingDy = Math.max(0, cy - dragOriginY);
+          scheduleTouchFrame();
+          return;
+        }
+        if (e.cancelable) e.preventDefault();
+        if (stopTouchProp) e.stopPropagation();
+        e._collieSheetPullClaimed = true;
+        lastY = cy;
+        vel.sample(cy, now);
+        pendingDy = Math.max(0, cy - dragOriginY);
+        scheduleTouchFrame();
+      }, { passive: false });
+      const finishTouch = (cancelled) => {
+        if (state !== "armed" && state !== "dragging") {
+          state = "idle";
+          trackedScrollers = [];
+          return;
+        }
+        const wasDragging = state === "dragging";
+        const moved = Math.max(0, lastY - dragOriginY);
+        const now = performance.now();
+        const vy = wasDragging ? vel.release(moved, startT, now) : 0;
+        const shouldClose = wasDragging && !cancelled && (moved >= cachedThreshold || (moved > 36 && vy > 0.45));
+        if (wasDragging) skipClickUntil = now + 140;
+        if (shouldClose && slideOutOnDismiss) {
+          unbindTouchWin();
+          cancelFrame();
+          state = "idle";
+          trackedScrollers = [];
+          appliedDrag = false;
+          pendingDy = 0;
+          dismissWithSlideOut();
+          return;
+        }
+        resetTouchDrag(wasDragging, wasDragging && !shouldClose);
+        if (wasDragging && shouldClose) closeFn();
+      };
+      area.addEventListener("touchend", () => finishTouch(false), { passive: true });
+      area.addEventListener("touchcancel", () => finishTouch(true), { passive: true });
+    }
   }
-  bindDrawerSheetDrag(pane, fileScrim, [$("#fv-handle"), pane?.querySelector(".fv-head")], () => !!pane && !pane.hidden, () => closeFilePane());
+  bindDrawerSheetDrag(
+    pane,
+    fileScrim,
+    [$("#fv-handle"), pane?.querySelector(".fv-head")],
+    () => !!pane && !pane.hidden,
+    () => closeFilePane(),
+    { scrollAreas: [$("#fv-body")] },
+  );
 
   // ───────────────────────────── Desktop & iPad landscape docked sidebar + tablet portrait (761-1000px) GPU overlay
   let sideCollapsed = !!store.get("sideCollapsed", false);
@@ -45144,6 +45660,7 @@
     [$("#np-handle"), npHeadEl],
     () => notesOpen && !isWideNotesViewport(),
     () => hideNotebookFromCard(),
+    { scrollAreas: [$("#np-body")] },
   );
   npTabNotesBtn?.addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -46975,7 +47492,14 @@
     }, { passive: true });
     tdCloseBtn?.addEventListener("click", () => closeThreadDrawer());
     tdScrim?.addEventListener("click", () => closeThreadDrawer({ dismissAll: true }));
-    bindDrawerSheetDrag(tdDrawer, tdScrim, [tdHandleBtn, tdHeadEl], () => !!activeThreadRoot, () => closeThreadDrawer());
+    bindDrawerSheetDrag(
+      tdDrawer,
+      tdScrim,
+      [tdHandleBtn, tdHeadEl],
+      () => !!activeThreadRoot,
+      () => closeThreadDrawer(),
+      { scrollAreas: [tdBodyEl] },
+    );
     tdWorkersEl?.addEventListener("click", (e) => {
       const a = e.target.closest("a.td-worker[data-td-worker]");
       if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -47399,6 +47923,7 @@
   }
   function setWdTodoOpen(open) {
     const want = !!(open && wdTodosState?.items?.length && !wdComposerOpen);
+    if (!want) wdTodoSheetEl?._cancelSheetDrag?.();
     wdDockWrapEl?.classList?.toggle?.("is-todo-open", want);
     wdTodoTriggerEl?.setAttribute?.("aria-expanded", want ? "true" : "false");
     wdTodoSheetEl?.setAttribute?.("aria-hidden", want ? "false" : "true");
@@ -49655,7 +50180,44 @@
     }
     wdCloseBtn?.addEventListener("click", () => closeWorkerDrawer());
     wdScrim?.addEventListener("click", () => closeWorkerDrawer({ dismissAll: true }));
-    bindDrawerSheetDrag(wdDrawer, wdScrim, [$("#wd-handle"), wdDrawer.querySelector(".wd-head")], () => !!activeWorkerKey, () => closeWorkerDrawer());
+    bindDrawerSheetDrag(
+      wdDrawer,
+      wdScrim,
+      [$("#wd-handle"), wdDrawer.querySelector(".wd-head")],
+      () => !!activeWorkerKey,
+      () => closeWorkerDrawer(),
+      {
+        scrollAreas: [wdThreadEl, wdLogEl],
+        canPullContent: () => {
+          const domMode = wdViewerEl?.dataset?.mode || "";
+          const mode = domMode || curWdMode();
+          if (mode === "screen" || curWdMode() === "screen") return false;
+          if (mode === "log") return true;
+          if (mode !== "chat" || !wdThreadEl) return false;
+          // In chat mode, never steal scroll-to-top from earlier-history loading (only pull-dismiss once all earlier history is loaded).
+          return !wdThreadEl._awaitingLoad && !wdThreadEl._loadingEarlier && earlierCursor(wdThreadEl) <= 0;
+        },
+      },
+    );
+    if (wdTodoSheetEl) {
+      bindDrawerSheetDrag(
+        wdTodoSheetEl,
+        null,
+        [],
+        () => !!wdDockWrapEl?.classList?.contains?.("is-todo-open"),
+        () => setWdTodoOpen(false),
+        {
+          scrollAreas: [$("#wd-todo-list")],
+          isSheetMode: () => true,
+          handleClickCloses: false,
+          slideOutOnDismiss: true,
+          stopTouchPropagation: true,
+          thresholdRatio: 0.24,
+          thresholdMin: 56,
+          thresholdMax: 84,
+        },
+      );
+    }
     wdWidenBtn?.addEventListener("click", (e) => {
       if (!isDesktopDrawerViewport() || !activeWorkerKey) return;
       if (e?.detail > 0 && typeof wdWidenBtn.blur === "function") wdWidenBtn.blur();
@@ -55328,6 +55890,21 @@
     }
   });
   sheet.addEventListener("close", () => { closePick(); launchDirCtrl?.close(); });
+  bindDrawerSheetDrag(
+    sheet,
+    null,
+    [sheet.querySelector(".sheet-head")],
+    () => !!sheet?.open && !pickOpen && !dirCtx,
+    () => { if (sheet?.open) sheet.close("cancel"); },
+    {
+      scrollAreas: [sheet.querySelector(".sheet-body")],
+      isDialog: true,
+      handleClickCloses: false,
+      slideOutOnDismiss: true,
+      fadeRatio: 0.65,
+      fadeMin: 200,
+    },
+  );
 
   // ───────────────────────────── semantic "+" quick menu (#t21010)
   const plusMenuEl = $("#plus-menu");
