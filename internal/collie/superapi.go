@@ -2323,6 +2323,7 @@ func (s *Server) superFeishuReply(w http.ResponseWriter, r *http.Request) {
 		ReplyToMessageID string `json:"reply_to_message_id"`
 		Text             string `json:"text"`
 		Confirm          bool   `json:"confirm"`
+		NoMention        bool   `json:"no_mention"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -2333,7 +2334,9 @@ func (s *Server) superFeishuReply(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	receipt, err := s.sup.feishu.ReplyFeedbackGroup(ctx, body.ChatID, body.ReplyToMessageID, body.Text)
+	receipt, err := s.sup.feishu.ReplyFeedbackGroup(ctx, body.ChatID, body.ReplyToMessageID, body.Text, FeishuFeedbackReplyOptions{
+		NoMention: body.NoMention,
+	})
 	if err != nil {
 		msg := err.Error()
 		if s.sup.integrations != nil {
