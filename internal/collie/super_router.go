@@ -162,6 +162,7 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
 	sp.routerTurnTriggers = nil
+	sp.routerPendingAck = nil
 	sp.routerNudged = false
 	sp.routerRetries = 0
 	sp.cancelRouterRetryLocked()
@@ -433,7 +434,7 @@ func routerScreenError(screen string) string {
 func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	asked := sp.routerAskedAt
-	if asked.IsZero() || time.Since(asked) < 4*time.Second {
+	if asked.IsZero() || time.Since(asked) < 4*time.Second || len(sp.routerPendingAck) > 0 {
 		sp.mu.Unlock()
 		return
 	}
@@ -1054,14 +1055,64 @@ func (sp *Super) refreshRouterActivity(ctx context.Context, live map[string]live
 }
 
 func (sp *Super) probeRouterTranscriptActivity(srv *Server, a liveAgent, routerDir string, askedAt time.Time) string {
-	kind := normalizeRouterLiveKind(a.Kind)
-	sess := a.Session
-	path, format := srv.findTranscript(kind, "id", sess, a.Pane, routerDir)
+	msgs, _, ok := sp.loadRouterTranscript(srv, a.Kind, a.Session, a.Pane, routerDir)
+	if !ok {
+		return ""
+	}
+	return classifyRouterActivity(msgs, askedAt)
+}
+
+type pendingRouterDelivery struct {
+	seq             uint64
+	deliveredAt     time.Time
+	paneID          string
+	kind            string
+	session         string
+	prompt          string
+	triggerIDs      []string
+	preUserCnt      int
+	wasMidTurn      bool
+	midTurnSettled  bool
+	observedWorking bool
+	enterSent       bool
+	attempts        int
+}
+
+const (
+	defaultRouterAckDelay    = 5 * time.Second
+	maxRouterDeliveryRetries = 2
+)
+
+func (sp *Super) routerAckWait() time.Duration {
+	if sp != nil && sp.routerAckDelay > 0 {
+		return sp.routerAckDelay
+	}
+	return defaultRouterAckDelay
+}
+
+type routerUserMsg struct {
+	seq       int
+	text      string
+	startedAt int64
+}
+
+type routerTranscriptSnap struct {
+	hasTranscript bool
+	userCount     int
+	recentUsers   []routerUserMsg
+}
+
+func (sp *Super) loadRouterTranscript(srv *Server, kind, sess, pane, routerDir string) ([]*Message, int, bool) {
+	if sp == nil || srv == nil {
+		return nil, 0, false
+	}
+	kind = normalizeRouterLiveKind(kind)
+	path, format := srv.findTranscript(kind, "id", sess, pane, routerDir)
 	if path == "" && sess != "" {
-		path, format = srv.findTranscript(kind, "", "", a.Pane, routerDir)
+		path, format = srv.findTranscript(kind, "", "", pane, routerDir)
 	}
 	if path == "" {
-		return ""
+		return nil, 0, false
 	}
 	sp.transcriptsMu.Lock()
 	defer sp.transcriptsMu.Unlock()
@@ -1082,7 +1133,393 @@ func (sp *Super) probeRouterTranscriptActivity(srv *Server, a liveAgent, routerD
 	} else {
 		tr.update()
 	}
-	return classifyRouterActivity(tr.view(), askedAt)
+	view := tr.view()
+	out := make([]*Message, len(view))
+	copy(out, view)
+	return out, tr.userCount, true
+}
+
+func (sp *Super) readRouterTranscriptSnap(srv *Server, kind, sess, pane, routerDir string) routerTranscriptSnap {
+	msgs, userCount, ok := sp.loadRouterTranscript(srv, kind, sess, pane, routerDir)
+	if !ok {
+		return routerTranscriptSnap{}
+	}
+	inView := 0
+	for _, m := range msgs {
+		if m != nil && m.Kind == "user" {
+			inView++
+		}
+	}
+	recent := make([]routerUserMsg, 0, inView)
+	seq := userCount - inView
+	for _, m := range msgs {
+		if m != nil && m.Kind == "user" {
+			seq++
+			recent = append(recent, routerUserMsg{seq: seq, text: m.Text, startedAt: m.StartedAt})
+		}
+	}
+	return routerTranscriptSnap{
+		hasTranscript: true,
+		userCount:     userCount,
+		recentUsers:   recent,
+	}
+}
+
+var collieTriggerTagRe = regexp.MustCompile(`#t\d+\b`)
+
+func isTriggerIDChar(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-'
+}
+
+func hasTriggerIDMarker(text, triggerID string) bool {
+	tid := strings.TrimPrefix(strings.TrimSpace(triggerID), "#")
+	if tid == "" || text == "" {
+		return false
+	}
+	needle := "#" + tid
+	for off := 0; off < len(text); {
+		idx := strings.Index(text[off:], needle)
+		if idx < 0 {
+			return false
+		}
+		end := off + idx + len(needle)
+		if end == len(text) || !isTriggerIDChar(text[end]) {
+			return true
+		}
+		off = end
+	}
+	return false
+}
+
+func userMsgMatchesAnyTrigger(text string, triggerIDs []string) bool {
+	for _, tid := range triggerIDs {
+		if hasTriggerIDMarker(text, tid) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeOtherCollieBatch(text string, wantIDs []string) bool {
+	if !collieTriggerTagRe.MatchString(text) {
+		return false
+	}
+	return !userMsgMatchesAnyTrigger(text, wantIDs)
+}
+
+func (sp *Super) routerHasCollieReplySinceLocked(since time.Time) bool {
+	if since.IsZero() {
+		return false
+	}
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if e.At.Before(since) {
+			break
+		}
+		if e.Role == "collie" && len(e.SwitchOptions) == 0 && e.Tone != "peer-note" && e.Tone != "quota-switch" {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyRouterPendingAck verifies that prompts delivered to the router were
+// actually consumed into a turn. It returns true when it took a recovery action
+// (sent Enter, re-delivered, handed off to error handling, or requeued) so the
+// same tick skips overlapping router deliveries.
+func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liveAgent, routerStale bool, now time.Time) bool {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil {
+		return false
+	}
+	sp.mu.Lock()
+	if len(sp.routerPendingAck) == 0 || sp.st.Settings.Paused || sp.handover != nil || sp.dream != nil || sp.hubUpdating {
+		sp.mu.Unlock()
+		return false
+	}
+	a, alive := live[routerName]
+	if !alive || a.Kind == "" || a.Status == "blocked" || a.LaunchPending || (!a.Ready && (a.Status == "unknown" || a.Kind == "codex")) {
+		sp.mu.Unlock()
+		return false
+	}
+	pending := append([]pendingRouterDelivery(nil), sp.routerPendingAck...)
+	routerDir := sp.routerDir()
+	effKind := sp.effectiveRouterSettingsLocked().RouterKind
+	sp.mu.Unlock()
+
+	pane := firstNonEmpty(a.Pane, pending[0].paneID)
+	kind := normalizeRouterLiveKind(firstNonEmpty(a.Kind, pending[0].kind, effKind))
+	sess := firstNonEmpty(a.Session, pending[0].session)
+	snap := sp.readRouterTranscriptSnap(sp.s, kind, sess, pane, routerDir)
+
+	confirmed := make([]string, len(pending))
+	claimedSeq := map[int]bool{}
+	maxClaimedSeq := 0
+	if snap.hasTranscript {
+		for i, ack := range pending {
+			if len(ack.triggerIDs) == 0 {
+				continue
+			}
+			minMs := ack.deliveredAt.Add(-5 * time.Second).UnixMilli()
+			for _, u := range snap.recentUsers {
+				if u.seq <= ack.preUserCnt && (u.startedAt == 0 || u.startedAt < minMs) {
+					continue
+				}
+				if userMsgMatchesAnyTrigger(u.text, ack.triggerIDs) {
+					confirmed[i] = "transcript-id"
+					claimedSeq[u.seq] = true
+					if u.seq > maxClaimedSeq {
+						maxClaimedSeq = u.seq
+					}
+					break
+				}
+			}
+		}
+		for i, ack := range pending {
+			if confirmed[i] != "" || snap.userCount <= ack.preUserCnt {
+				continue
+			}
+			matched := false
+			for _, u := range snap.recentUsers {
+				if u.seq <= ack.preUserCnt || claimedSeq[u.seq] {
+					continue
+				}
+				if len(ack.triggerIDs) > 0 && looksLikeOtherCollieBatch(u.text, ack.triggerIDs) {
+					continue
+				}
+				claimedSeq[u.seq] = true
+				if u.seq > maxClaimedSeq {
+					maxClaimedSeq = u.seq
+				}
+				matched = true
+				break
+			}
+			if !matched && len(snap.recentUsers) == 0 {
+				matched = true
+				if snap.userCount > maxClaimedSeq {
+					maxClaimedSeq = snap.userCount
+				}
+			}
+			if matched {
+				confirmed[i] = "transcript-count"
+			}
+		}
+	}
+
+	routerWorking := a.Status == "working" && !routerStale
+	routerIdle := a.Status == "idle" || a.Status == "done" || routerStale
+
+	var due *pendingRouterDelivery
+	sp.mu.Lock()
+	confirmedBySeq := map[uint64]string{}
+	for i, ack := range pending {
+		reason := confirmed[i]
+		if reason == "" {
+			if (!ack.wasMidTurn || !snap.hasTranscript) && sp.routerHasCollieReplySinceLocked(ack.deliveredAt) {
+				reason = "collie-reply"
+			} else if !snap.hasTranscript && routerWorking && (!ack.wasMidTurn || ack.midTurnSettled) {
+				reason = "working"
+			}
+		}
+		if reason != "" {
+			confirmedBySeq[ack.seq] = reason
+			log.Printf("router delivery acked (%s): triggers=%v pane=%s mid_turn=%v attempt=%d elapsed=%s",
+				reason, ack.triggerIDs, firstNonEmpty(pane, ack.paneID), ack.wasMidTurn, ack.attempts, now.Sub(ack.deliveredAt).Round(time.Millisecond))
+		}
+	}
+	kept := sp.routerPendingAck[:0]
+	for _, cur := range sp.routerPendingAck {
+		if _, ok := confirmedBySeq[cur.seq]; ok {
+			continue
+		}
+		if maxClaimedSeq > 0 && cur.preUserCnt < maxClaimedSeq {
+			cur.preUserCnt = maxClaimedSeq
+		}
+		if routerWorking {
+			if !cur.wasMidTurn || cur.midTurnSettled {
+				cur.observedWorking = true
+			} else {
+				// Still finishing the turn that was already active on mid-turn send;
+				// defer the idle ack timer until that turn completes.
+				cur.deliveredAt = now
+			}
+		} else if routerIdle && cur.wasMidTurn {
+			cur.midTurnSettled = true
+		}
+		kept = append(kept, cur)
+	}
+	if len(kept) == 0 {
+		sp.routerPendingAck = nil
+	} else {
+		sp.routerPendingAck = kept
+		if routerIdle {
+			wait := sp.routerAckWait()
+			for i := range sp.routerPendingAck {
+				if now.Sub(sp.routerPendingAck[i].deliveredAt) >= wait {
+					cp := sp.routerPendingAck[i]
+					due = &cp
+					break
+				}
+			}
+		}
+	}
+	sp.mu.Unlock()
+
+	if due == nil {
+		return false
+	}
+	checkPane := firstNonEmpty(pane, due.paneID)
+	if checkPane == "" {
+		return false
+	}
+	rr, err := sp.s.herdr.Read(ctx, checkPane, "detection", "text", 0)
+	if err != nil {
+		return false
+	}
+	if wall, ok := detectCLIAuthWall(rr.Text); ok {
+		log.Printf("router delivery ack: auth wall on %s (%s); hand off to router error path (triggers=%v)", checkPane, wall.Reason, due.triggerIDs)
+		sp.mu.Lock()
+		sp.routerPendingAck = nil
+		sp.mu.Unlock()
+		return true
+	}
+	if msg := routerScreenError(rr.Text); msg != "" {
+		log.Printf("router delivery ack: screen error on %s; hand off to router error path (triggers=%v)", checkPane, due.triggerIDs)
+		sp.mu.Lock()
+		sp.routerPendingAck = nil
+		sp.mu.Unlock()
+		return true
+	}
+	if screenLooksActivelyWorking(rr.Text) || screenAsks(rr.Text) {
+		log.Printf("router delivery acked (screen-active): triggers=%v pane=%s mid_turn=%v attempt=%d elapsed=%s",
+			due.triggerIDs, checkPane, due.wasMidTurn, due.attempts, now.Sub(due.deliveredAt).Round(time.Millisecond))
+		sp.mu.Lock()
+		sp.removeRouterPendingAckLocked(due.seq)
+		sp.mu.Unlock()
+		return false
+	}
+	if screenHasUnsentPrompt(rr.Text, due.prompt) && !due.enterSent {
+		if e := sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": checkPane, "keys": []string{"enter"}}, nil); e == nil {
+			sentAt := time.Now()
+			log.Printf("router delivery send-enter: triggers=%v pane=%s mid_turn=%v attempt=%d elapsed=%s",
+				due.triggerIDs, checkPane, due.wasMidTurn, due.attempts, now.Sub(due.deliveredAt).Round(time.Millisecond))
+			sp.mu.Lock()
+			if idx := sp.findRouterPendingAckLocked(due.seq); idx >= 0 {
+				sp.routerPendingAck[idx].enterSent = true
+				sp.routerPendingAck[idx].deliveredAt = sentAt
+				sp.routerPendingAck[idx].midTurnSettled = true
+			}
+			sp.mu.Unlock()
+			return true
+		}
+	}
+	if due.attempts < maxRouterDeliveryRetries {
+		e := sp.s.herdr.Prompt(ctx, routerName, due.prompt)
+		if e != nil && routerStale && isAgentBlockedWorkingErr(e) {
+			e = sp.s.herdr.PromptPaneDirect(ctx, checkPane, due.prompt)
+		}
+		if e == nil {
+			retryAt := time.Now()
+			log.Printf("router delivery retry: triggers=%v pane=%s mid_turn=%v attempt=%d/%d elapsed=%s",
+				due.triggerIDs, checkPane, due.wasMidTurn, due.attempts+1, maxRouterDeliveryRetries, now.Sub(due.deliveredAt).Round(time.Millisecond))
+			sp.mu.Lock()
+			if idx := sp.findRouterPendingAckLocked(due.seq); idx >= 0 {
+				cur := &sp.routerPendingAck[idx]
+				cur.attempts++
+				cur.enterSent = false
+				cur.deliveredAt = retryAt
+				cur.midTurnSettled = true
+				cur.observedWorking = false
+				cur.paneID = checkPane
+				if cur.kind == "" {
+					cur.kind = kind
+				}
+				if cur.session == "" {
+					cur.session = sess
+				}
+			}
+			sp.routerStaleWorking = false
+			sp.routerIdleScreen = screenMark{}
+			sp.mu.Unlock()
+			return true
+		}
+		var he *HerdrError
+		if errors.As(e, &he) && (he.Code == "agent_blocked" || he.Code == "agent_not_ready") {
+			log.Printf("router delivery retry deferred (%s): triggers=%v pane=%s attempt=%d/%d", he.Code, due.triggerIDs, checkPane, due.attempts+1, maxRouterDeliveryRetries)
+			return false
+		}
+		log.Printf("router delivery retry failed: triggers=%v pane=%s attempt=%d/%d err=%v", due.triggerIDs, checkPane, due.attempts+1, maxRouterDeliveryRetries, e)
+		sp.mu.Lock()
+		if idx := sp.findRouterPendingAckLocked(due.seq); idx >= 0 {
+			sp.routerPendingAck[idx].attempts++
+			sp.routerPendingAck[idx].enterSent = false
+			sp.routerPendingAck[idx].deliveredAt = time.Now()
+		}
+		sp.mu.Unlock()
+		return true
+	}
+
+	// Retries exhausted: restore queued triggers and surface an explicit alert in chat:main.
+	sp.mu.Lock()
+	if !sp.removeRouterPendingAckLocked(due.seq) {
+		sp.mu.Unlock()
+		return false
+	}
+	requeued := sp.requeueTriggersForRouterLocked(due.triggerIDs)
+	if len(due.triggerIDs) > 0 && len(sp.routerTurnTriggers) > 0 {
+		dropSet := map[string]bool{}
+		for _, id := range due.triggerIDs {
+			dropSet[id] = true
+		}
+		rem := sp.routerTurnTriggers[:0]
+		for _, id := range sp.routerTurnTriggers {
+			if !dropSet[id] {
+				rem = append(rem, id)
+			}
+		}
+		sp.routerTurnTriggers = rem
+	}
+	if len(sp.routerPendingAck) == 0 {
+		sp.routerAskedAt = time.Time{}
+		sp.routerAskedChat = false
+		sp.routerTurnTriggers = nil
+		sp.clearRouterActivityLocked()
+	}
+	log.Printf("router delivery requeued: triggers=%v requeued=%d pane=%s mid_turn=%v attempts=%d elapsed=%s",
+		due.triggerIDs, requeued, checkPane, due.wasMidTurn, due.attempts, now.Sub(due.deliveredAt).Round(time.Millisecond))
+	text := fmt.Sprintf("Collie 投递消息后连续 %d 次未被终端消费，已将消息放回队列等待重投；可以在终端里检查 Collie 会话，或在 自动化 → 设置 里重启/切换引擎", due.attempts)
+	dup := false
+	for i := len(sp.st.Entries) - 1; i >= 0 && i >= len(sp.st.Entries)-6; i-- {
+		if e := sp.st.Entries[i]; e.Role == "event" && e.Ref == routerName && e.Tone == "error" && e.Text == text && time.Since(e.At) < 10*time.Minute {
+			dup = true
+			break
+		}
+	}
+	if !dup {
+		sp.addEntryLocked("event", mainThread, text, routerName, "error")
+	}
+	sp.mu.Unlock()
+	return true
+}
+
+func (sp *Super) findRouterPendingAckLocked(seq uint64) int {
+	for i := range sp.routerPendingAck {
+		if sp.routerPendingAck[i].seq == seq {
+			return i
+		}
+	}
+	return -1
+}
+
+func (sp *Super) removeRouterPendingAckLocked(seq uint64) bool {
+	idx := sp.findRouterPendingAckLocked(seq)
+	if idx < 0 {
+		return false
+	}
+	sp.routerPendingAck = append(sp.routerPendingAck[:idx], sp.routerPendingAck[idx+1:]...)
+	if len(sp.routerPendingAck) == 0 {
+		sp.routerPendingAck = nil
+	}
+	return true
 }
 
 // classifyRouterActivity inspects the current turn's transcript messages and

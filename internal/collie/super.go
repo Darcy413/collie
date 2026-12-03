@@ -41,19 +41,22 @@ type Super struct {
 	rereadTrig            *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt        time.Time
 	routerFresh           bool
-	routerWasAlive        bool            // router was observed alive; guides immediate recovery after herdr restart
-	herdrWasDown          bool            // local herdr was unreachable on a prior tick
-	routerAskedAt         time.Time       // last delivery to the router not yet followed by a reply or check
-	routerAskedChat       bool            // whether the active router turn includes a human chat trigger
-	routerTurnTriggers    []string        // trigger IDs delivered to the router in the active/latest turn
-	routerRetries         int             // turns in a row that ended on a retryable error
-	routerRetryGen        uint64          // monotonic token guarding scheduled router retry timers
-	routerRetryTimer      *time.Timer     // pending automatic retry timer for the router
-	routerRetrying        bool            // true while waiting on a silent automatic router retry
-	routerRetryWasChat    bool            // whether the turn being retried was a human chat turn
-	routerRetryNextAt     time.Time       // scheduled fire time of the active router retry timer
-	routerRetryWaits      []time.Duration // optional test override for router server-backoff waits
-	routerQuickRetryWaits []time.Duration // optional test override for router quick-retry waits
+	routerWasAlive        bool                    // router was observed alive; guides immediate recovery after herdr restart
+	herdrWasDown          bool                    // local herdr was unreachable on a prior tick
+	routerAskedAt         time.Time               // last delivery to the router not yet followed by a reply or check
+	routerAskedChat       bool                    // whether the active router turn includes a human chat trigger
+	routerTurnTriggers    []string                // trigger IDs delivered to the router in the active/latest turn
+	routerPendingAck      []pendingRouterDelivery // post-delivery consumption verification queue for the router
+	routerAckSeq          uint64                  // monotonic id generator for pendingRouterDelivery entries
+	routerAckDelay        time.Duration           // optional test override for router post-delivery ack delay
+	routerRetries         int                     // turns in a row that ended on a retryable error
+	routerRetryGen        uint64                  // monotonic token guarding scheduled router retry timers
+	routerRetryTimer      *time.Timer             // pending automatic retry timer for the router
+	routerRetrying        bool                    // true while waiting on a silent automatic router retry
+	routerRetryWasChat    bool                    // whether the turn being retried was a human chat turn
+	routerRetryNextAt     time.Time               // scheduled fire time of the active router retry timer
+	routerRetryWaits      []time.Duration         // optional test override for router server-backoff waits
+	routerQuickRetryWaits []time.Duration         // optional test override for router quick-retry waits
 	// routerErr is the classified last hard router failure (launch failure or
 	// exhausted API-error retries), surfaced as router.error for the Style A
 	// onboarding fail state. Cleared on successful launch, recovery, restart

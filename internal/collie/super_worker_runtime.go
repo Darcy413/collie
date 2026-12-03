@@ -670,7 +670,19 @@ func screenHasUnsentPrompt(screen, prompt string) bool {
 	if len(tailLinesList) == 0 {
 		return false
 	}
-	lowTail := strings.ToLower(strings.Join(tailLinesList, "\n"))
+	// bottomNonEmptyLines returns lines bottom-to-top (index 0 is bottom-most).
+	// Limit the scan to the active composer box (from the bottom-most prompt line
+	// downward) so an earlier sent turn in scrollback above an empty composer is
+	// never mistaken for an unsent draft.
+	activeLines := tailLinesList
+	for i, l := range tailLinesList {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "›") || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, ">") {
+			activeLines = tailLinesList[:i+1]
+			break
+		}
+	}
+	lowTail := strings.ToLower(strings.Join(activeLines, "\n"))
 	if strings.Contains(lowTail, "[pasted content") || strings.Contains(lowTail, "[pasted text") {
 		return true
 	}
@@ -681,7 +693,7 @@ func screenHasUnsentPrompt(screen, prompt string) bool {
 	}
 	snippet := strings.TrimSpace(string(runes))
 	if len([]rune(snippet)) >= 6 {
-		for _, l := range tailLinesList {
+		for _, l := range activeLines {
 			t := strings.TrimSpace(l)
 			if strings.HasPrefix(t, "›") || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, ">") {
 				if strings.Contains(t, snippet) {

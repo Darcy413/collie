@@ -715,6 +715,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 
 	routerStale := sp.detectRouterStaleWorking(ctx, live, now)
+	routerAckActed := sp.verifyRouterPendingAck(ctx, live, routerStale, now)
 
 	// 4. Deliver batches to free sessions (deliver human router messages first so
 	// slow remote worker RPCs never add latency ahead of chat:main replies).
@@ -736,8 +737,8 @@ func (sp *Super) tick(parent context.Context) {
 	})
 	for _, target := range targets {
 		list := deliveries[target]
-		if target == routerName && (!localOK || sp.handingOver() || sp.dreaming() || sp.isHubUpdating()) {
-			continue // events wait for local herdr recovery, fresh session, or hub restart
+		if target == routerName && (routerAckActed || !localOK || sp.handingOver() || sp.dreaming() || sp.isHubUpdating()) {
+			continue // events wait for local herdr recovery, ack retry/handoff, fresh session, or hub restart
 		}
 		a, alive := live[target]
 		if !alive {
@@ -784,7 +785,11 @@ func (sp *Super) tick(parent context.Context) {
 				continue
 			}
 		}
-		sp.deliver(ctx, target, list)
+		if target == routerName {
+			sp.deliverWithLive(ctx, target, list, &a, routerStale)
+		} else {
+			sp.deliverWithLive(ctx, target, list, nil, false)
+		}
 	}
 
 	if a, ok := live[routerName]; ok && (a.Status == "done" || a.Status == "idle" || routerStale) {
@@ -1040,6 +1045,10 @@ func formatWorkerDeliverPrompt(target, bin string, list []*Trigger) string {
 
 // deliver submits pending triggers for one session as a single prompt.
 func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
+	sp.deliverWithLive(ctx, target, list, nil, false)
+}
+
+func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Trigger, routerLive *liveAgent, routerStale bool) {
 	if target == routerName {
 		list = routerBatchForDelivery(list, time.Now(), maxDeliverBatchSize)
 	} else {
@@ -1056,6 +1065,8 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	fresh := target == routerName && sp.routerFresh
 	words := sp.st.Settings.ReplyChars
 	promptList := list
+	var routerPane, routerKind, routerSession, routerDir string
+	var wasMidTurn bool
 	if target == routerName {
 		promptList = make([]*Trigger, len(list))
 		for i, t := range list {
@@ -1070,6 +1081,20 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			}
 			promptList[i] = &cp
 		}
+		routerDir = sp.routerDir()
+		routerKind = sp.effectiveRouterSettingsLocked().RouterKind
+		routerPane = sp.routerWorkingPane
+		if routerLive != nil {
+			if routerLive.Pane != "" {
+				routerPane = routerLive.Pane
+			}
+			if routerLive.Kind != "" {
+				routerKind = routerLive.Kind
+			}
+			routerSession = routerLive.Session
+			wasMidTurn = routerLive.Status == "working" && !routerStale
+		}
+		routerKind = normalizeRouterLiveKind(routerKind)
 	}
 	var targetWorker *Worker
 	var prevBase workerTurnBaseline
@@ -1082,6 +1107,10 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	}
 	sp.mu.Unlock()
 
+	preRouterUserCnt := 0
+	if target == routerName {
+		preRouterUserCnt = sp.readRouterTranscriptSnap(sp.s, routerKind, routerSession, routerPane, routerDir).userCount
+	}
 	var preBase workerTurnBaseline
 	if targetWorker != nil {
 		preBase = sp.captureLocalWorkerBaseline(ctx, targetWorker)
@@ -1106,6 +1135,8 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		if pane, stale := sp.routerStalePane(); stale && pane != "" {
 			if err2 := sp.s.herdr.PromptPaneDirect(ctx, pane, prompt); err2 == nil {
 				log.Printf("deliver to %s: recovered from stale working status on %s via direct dispatch", target, pane)
+				routerPane = pane
+				wasMidTurn = false
 				err = nil
 			} else {
 				err = err2
@@ -1155,6 +1186,19 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 				sp.routerTurnTriggers = append([]string(nil), sp.routerTurnTriggers[len(sp.routerTurnTriggers)-40:]...)
 			}
 		}
+		sp.routerAckSeq++
+		sp.routerPendingAck = append(sp.routerPendingAck, pendingRouterDelivery{
+			seq:         sp.routerAckSeq,
+			deliveredAt: now,
+			paneID:      routerPane,
+			kind:        routerKind,
+			session:     routerSession,
+			prompt:      prompt,
+			triggerIDs:  append([]string(nil), deliveredIDs...),
+			preUserCnt:  preRouterUserCnt,
+			wasMidTurn:  wasMidTurn,
+		})
+		log.Printf("router delivered: triggers=%v pane=%s mid_turn=%v pre_user=%d", deliveredIDs, routerPane, wasMidTurn, preRouterUserCnt)
 	}
 	if target != routerName {
 		now := time.Now()

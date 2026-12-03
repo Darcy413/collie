@@ -64,20 +64,21 @@ type Message struct {
 
 // transcript incrementally parses an agent's JSONL session log.
 type transcript struct {
-	path     string
-	format   string // claude | codex | agy | acp
-	offset   int64
-	msgs     []*Message
-	tools    map[string]*Message
-	pending  []*Message // agy: tool calls waiting for their output, in order
-	lastID   string
-	turnID   string   // current turn_id (immutable byte-offset key of the turn's user line)
-	lastPlan *Message // latest update_steps / TodoWrite / update_plan tool call across the full log
-	dropped  int      // messages trimmed off the front, so positions stay stable
-	partial  bool     // offset may be mid-line: skip to the next line first
-	began    int64    // where reading started (0: the top of the log)
-	lineAt   int64    // where the line being parsed starts
-	limit    int64    // stop reading here (0: at the end)
+	path      string
+	format    string // claude | codex | agy | acp
+	offset    int64
+	msgs      []*Message
+	tools     map[string]*Message
+	pending   []*Message // agy: tool calls waiting for their output, in order
+	lastID    string
+	turnID    string   // current turn_id (immutable byte-offset key of the turn's user line)
+	lastPlan  *Message // latest update_steps / TodoWrite / update_plan tool call across the full log
+	dropped   int      // messages trimmed off the front, so positions stay stable
+	userCount int      // monotonic total user messages parsed in this transcript
+	partial   bool     // offset may be mid-line: skip to the next line first
+	began     int64    // where reading started (0: the top of the log)
+	lineAt    int64    // where the line being parsed starts
+	limit     int64    // stop reading here (0: at the end)
 }
 
 const (
@@ -405,6 +406,7 @@ func (t *transcript) add(m *Message) {
 	m.at = t.lineAt
 	if m.Kind == "user" {
 		t.turnID = fmt.Sprintf("turn-%d", t.lineAt)
+		t.userCount++
 	}
 	if m.TurnID == "" {
 		m.TurnID = t.curTurnID()
