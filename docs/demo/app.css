@@ -153,6 +153,7 @@
   --z-drawer: 48;
   --z-sheet: 50;
   --z-sel-quote: 55;
+  --z-term-menu: 56;
   --z-modal: 60;
   --z-toast: 65;
   --z-picker-scrim: 69;
@@ -2029,6 +2030,8 @@ html.is-idle .working-row .wk-t {
 }
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; transition: background-color .12s ease, color .12s ease; }
 .menu button:hover { background: var(--st-tint); }
+.menu.term-link-menu { position: fixed; inset: auto; z-index: var(--z-term-menu); }
+.term-link-menu button { min-height: 44px; }
 .menu button.danger { color: var(--fg-2); }
 .menu button.danger:hover, .menu button.danger:focus-visible { color: var(--danger-fg); background: var(--danger-tint); }
 .menu button.is-armed { color: var(--danger-solid-fg); background: var(--danger-solid-bg); font-weight: 550; }
