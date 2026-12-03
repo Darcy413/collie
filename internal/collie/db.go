@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS feishu_origins (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS feishu_origins_created ON feishu_origins(created_at DESC);
+CREATE INDEX IF NOT EXISTS feishu_origins_group_chat ON feishu_origins(chat_id) WHERE chat_type='group';
+CREATE TABLE IF NOT EXISTS feishu_group_threads (
+    app_id     TEXT NOT NULL DEFAULT '',
+    chat_id    TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    ref_id     TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (app_id, chat_id, kind, ref_id)
+);
+CREATE INDEX IF NOT EXISTS feishu_group_threads_updated ON feishu_group_threads(updated_at DESC);
 CREATE TABLE IF NOT EXISTS peers (
     id              TEXT PRIMARY KEY,
     hub_id          TEXT NOT NULL UNIQUE,
@@ -1272,6 +1282,165 @@ func pruneFeishuOrigins(db *sql.DB, maxRows int) (int64, error) {
 		WHERE entry_id NOT IN (
 			SELECT entry_id FROM feishu_origins
 			ORDER BY created_at DESC, rowid DESC
+			LIMIT ?
+		)`, maxRows)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+const (
+	feishuGroupRefThread = "thread"
+	feishuGroupRefRoot   = "root"
+	feishuGroupRefBotMsg = "bot_msg"
+)
+
+// FeishuGroupThreadRecord persists group thread/root participation and
+// outbound bot message anchors so group_mention_only=true follow-ups survive
+// Hub restarts without amnesia.
+type FeishuGroupThreadRecord struct {
+	AppID     string
+	ChatID    string
+	Kind      string // "thread" | "root" | "bot_msg"
+	RefID     string
+	UpdatedAt int64
+}
+
+func saveFeishuGroupThread(db *sql.DB, rec FeishuGroupThreadRecord) error {
+	if db == nil {
+		return nil
+	}
+	rec.ChatID = strings.TrimSpace(rec.ChatID)
+	rec.Kind = strings.TrimSpace(rec.Kind)
+	rec.RefID = strings.TrimSpace(rec.RefID)
+	if rec.ChatID == "" || rec.Kind == "" || rec.RefID == "" {
+		return nil
+	}
+	if rec.UpdatedAt == 0 {
+		rec.UpdatedAt = time.Now().Unix()
+	}
+	_, err := db.Exec(`
+		INSERT INTO feishu_group_threads(app_id, chat_id, kind, ref_id, updated_at)
+		VALUES(?, ?, ?, ?, ?)
+		ON CONFLICT(app_id, chat_id, kind, ref_id) DO UPDATE SET
+			updated_at=CASE WHEN excluded.updated_at > feishu_group_threads.updated_at THEN excluded.updated_at ELSE feishu_group_threads.updated_at END`,
+		strings.TrimSpace(rec.AppID), rec.ChatID, rec.Kind, rec.RefID, rec.UpdatedAt)
+	return err
+}
+
+func hasFeishuGroupThread(db *sql.DB, appID, chatID, kind, refID string) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	appID = strings.TrimSpace(appID)
+	chatID = strings.TrimSpace(chatID)
+	kind = strings.TrimSpace(kind)
+	refID = strings.TrimSpace(refID)
+	if chatID == "" || kind == "" || refID == "" {
+		return false, nil
+	}
+	var one int
+	err := db.QueryRow(`
+		SELECT 1
+		FROM feishu_group_threads
+		WHERE (?='' OR app_id='' OR app_id=?) AND chat_id=? AND kind=? AND ref_id=?
+		LIMIT 1`,
+		appID, appID, chatID, kind, refID).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// hasFeishuGroupOrigin checks persisted feishu_origins rows for a matching
+// group thread_id or canonical root_id (root_id, or message_id when root_id is
+// empty), providing seamless backward compatibility for pre-existing databases
+// and SQLite fallback beyond the in-memory cache cap.
+func hasFeishuGroupOrigin(db *sql.DB, appID, chatID, threadID, rootID string) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	appID = strings.TrimSpace(appID)
+	chatID = strings.TrimSpace(chatID)
+	threadID = strings.TrimSpace(threadID)
+	rootID = strings.TrimSpace(rootID)
+	if chatID == "" || (threadID == "" && rootID == "") {
+		return false, nil
+	}
+	var one int
+	err := db.QueryRow(`
+		SELECT 1
+		FROM feishu_origins
+		WHERE (?='' OR app_id='' OR app_id=?)
+		  AND chat_id=?
+		  AND chat_type='group'
+		  AND (
+		    (? != '' AND thread_id = ?)
+		    OR (? != '' AND (CASE WHEN root_id != '' THEN root_id ELSE message_id END) = ?)
+		  )
+		LIMIT 1`,
+		appID, appID, chatID, threadID, threadID, rootID, rootID).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// loadFeishuGroupThreads returns up to limit most recent persisted group thread
+// participation records ordered chronologically (oldest first) for deterministic
+// cache rehydration.
+func loadFeishuGroupThreads(db *sql.DB, appID string, limit int) ([]FeishuGroupThreadRecord, error) {
+	if db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	appID = strings.TrimSpace(appID)
+	rows, err := db.Query(`
+		SELECT app_id, chat_id, kind, ref_id, updated_at
+		FROM (
+			SELECT rowid, app_id, chat_id, kind, ref_id, updated_at
+			FROM feishu_group_threads
+			WHERE (?='' OR app_id='' OR app_id=?)
+			ORDER BY updated_at DESC, rowid DESC
+			LIMIT ?
+		)
+		ORDER BY updated_at ASC, rowid ASC`,
+		appID, appID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FeishuGroupThreadRecord
+	for rows.Next() {
+		var rec FeishuGroupThreadRecord
+		if err := rows.Scan(&rec.AppID, &rec.ChatID, &rec.Kind, &rec.RefID, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// pruneFeishuGroupThreads keeps at most maxRows newest rows in
+// feishu_group_threads so the table stays bounded across long-lived hubs.
+func pruneFeishuGroupThreads(db *sql.DB, maxRows int) (int64, error) {
+	if db == nil || maxRows <= 0 {
+		return 0, nil
+	}
+	res, err := db.Exec(`
+		DELETE FROM feishu_group_threads
+		WHERE rowid NOT IN (
+			SELECT rowid FROM feishu_group_threads
+			ORDER BY updated_at DESC, rowid DESC
 			LIMIT ?
 		)`, maxRows)
 	if err != nil {
