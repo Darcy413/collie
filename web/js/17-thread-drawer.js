@@ -160,12 +160,14 @@
       notesBtnDot.hidden = !hasAttention;
       notesBtnDot.classList?.toggle("is-unread-only", unreadOnly);
     }
+    _npHasUnreadThreads = unreadRowsCount > 0;
     if (npThreadsBarEl) {
-      npThreadsBarEl.hidden = unreadRowsCount === 0;
+      npThreadsBarEl.hidden = sidePaneActiveMode !== "threads" || !_npHasUnreadThreads;
     }
     if (npThreadsReadAllEl) {
       const readAllLabel = tx("notes.markAllRead", "全部已读");
       if (npThreadsReadAllEl.textContent !== readAllLabel) npThreadsReadAllEl.textContent = readAllLabel;
+      if (npThreadsReadAllEl.title !== readAllLabel) npThreadsReadAllEl.title = readAllLabel;
     }
     if (notesBtn) {
       notesBtn.classList.toggle("has-pending", pendingRowsCount > 0);
