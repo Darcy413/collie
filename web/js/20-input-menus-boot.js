@@ -1591,7 +1591,7 @@
             renderRouterPendingBars();
             if (view === "collie") renderSuper();
           }).catch(() => {});
-          const retryCard = btn.closest(".ask, .ask-card");
+          const retryCard = btn.closest(".ask, .ask-card, .router-auth-note");
           if (retryCard) retryCard.dataset.loginRetried = "1";
         } catch (err) {
           toast(err.message, "attn");
@@ -1599,6 +1599,17 @@
           btn.dataset.busy = "";
           btn.disabled = false;
         }
+        return;
+      }
+      if (act === "open-engine-pop") {
+        onbOpenHeadPop();
+        return;
+      }
+      if (act === "copy-cli-cmd") {
+        const cmd = btn.dataset.cmd || "";
+        if (!cmd) return;
+        const ok = await copyText(cmd);
+        reportCopy(btn, ok);
         return;
       }
       if (act === "logout") {

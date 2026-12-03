@@ -28,6 +28,12 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		sp.mu.Unlock()
 		return
 	}
+	// Do not auto-respawn every 45s while paused on an underlying CLI auth
+	// failure: wait for explicit retry, engine switch, or a fresh message.
+	if sp.routerErr != nil && sp.routerErr.Code == "auth" {
+		sp.mu.Unlock()
+		return
+	}
 	sp.routerLaunching, sp.routerLaunchAt = true, time.Now()
 	eff := sp.effectiveRouterSettingsLocked()
 	kind := eff.RouterKind
@@ -51,10 +57,35 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		if rkind == "" {
 			rkind = kind
 		}
-		_, _, err := sp.s.startAgent(lctx, "", rkind, routerName, sp.routerDir(), routerLabel, args)
+		paneID, _, err := sp.s.startAgent(lctx, "", rkind, routerName, sp.routerDir(), routerLabel, args)
+		var authErr *CLIAuthRequiredError
+		var he *HerdrError
+		if errors.As(err, &authErr) {
+			sp.closeRouterWorkspaces(context.Background(), paneID)
+			sp.mu.Lock()
+			sp.recordRouterCLIAuthLocked(kind, authErr.Reason)
+			sp.mu.Unlock()
+			log.Printf("router launch paused: underlying %s CLI not signed in (%s)", kind, authErr.Reason)
+			return
+		}
+		if err != nil && errors.As(err, &he) && he.Code == "agent_not_ready" && paneID != "" {
+			rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			rr, rerr := sp.s.herdr.Read(rctx, paneID, "detection", "text", 0)
+			rcancel()
+			if rerr == nil {
+				if wall, ok := detectCLIAuthWall(rr.Text); ok {
+					sp.closeRouterWorkspaces(context.Background(), paneID)
+					sp.mu.Lock()
+					sp.recordRouterCLIAuthLocked(kind, wall.Reason)
+					sp.mu.Unlock()
+					log.Printf("router launch paused on agent_not_ready auth wall (%s): %s", kind, wall.Reason)
+					return
+				}
+			}
+		}
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
-		var he *HerdrError
+		he = nil
 		if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
 			if isHerdrUnavailableErr(err) {
 				// Transient herdr restart: retry soon instead of burning the full 45s cooldown.
@@ -77,6 +108,52 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		sp.routerWasAlive = true
 		sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
 	}()
+}
+
+// recordRouterCLIAuthLocked records an underlying CLI sign-in block, posts a
+// single deduplicated plain-language notice in chat:main, and keeps queued
+// messages intact until the user signs in and retries or switches engines.
+func (sp *Super) recordRouterCLIAuthLocked(kind, detail string) {
+	if kind == "" {
+		kind = sp.effectiveRouterSettingsLocked().RouterKind
+	}
+	if len(sp.routerTurnTriggers) > 0 {
+		sp.recordBlockedTriggersLocked(sp.routerTurnTriggers)
+	}
+	sp.resetRouterTurnStateLocked()
+	sp.routerErr = newCLIAuthRouterError(kind, detail)
+	text := formatRouterCLIAuthNotice(kind)
+	dup := false
+	for i := len(sp.st.Entries) - 1; i >= 0 && i >= len(sp.st.Entries)-6; i-- {
+		if e := sp.st.Entries[i]; e.Role == "event" && e.Ref == routerName && e.Tone == "error" && e.Text == text && time.Since(e.At) < 10*time.Minute {
+			dup = true
+			break
+		}
+	}
+	if !dup {
+		sp.addEntryLocked("event", mainThread, text, routerName, "error")
+		return
+	}
+	sp.changed()
+}
+
+// handleRouterAuthWall stops a live router pane that is sitting on an
+// interactive CLI sign-in prompt or OAuth browser redirect so it never hangs
+// indefinitely or loops on watchdog Esc interrupts.
+func (sp *Super) handleRouterAuthWall(ctx context.Context, pane, kind string, wall cliAuthWall) {
+	if sp == nil {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	sp.closeRouterWorkspaces(closeCtx, pane)
+	cancel()
+	sp.mu.Lock()
+	if kind == "" {
+		kind = sp.effectiveRouterSettingsLocked().RouterKind
+	}
+	sp.recordRouterCLIAuthLocked(kind, wall.Reason)
+	sp.mu.Unlock()
+	log.Printf("router stopped on underlying %s CLI sign-in wall (waiting=%v): %s", kind, wall.Waiting, wall.Reason)
 }
 
 // resetRouterTurnStateLocked clears ephemeral per-session turn and stale-working
@@ -139,6 +216,11 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.resetRouterTurnStateLocked()
 	sp.routerLaunchAt = time.Time{}
 	sp.routerErr = nil
+	if blocked := slices.Clone(sp.routerBlockedTriggersLocked()); len(blocked) > 0 {
+		sp.requeueTriggersForRouterLocked(blocked)
+		sp.clearBlockedTriggersLocked()
+	}
+	sp.changed()
 	sp.mu.Unlock()
 	sp.ensureRouter(ctx)
 	return nil
@@ -252,7 +334,7 @@ func (sp *Super) writeRouterFiles() error {
 	return nil
 }
 
-const agentFatalErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|please run /login|invalid api key|quota\s+(?:reached|exceeded|exhausted|limit)|exceeded\s+your(?:\s+\w+){0,2}\s+quota|\binsufficient[_\s-]+quota\b|usage\s+limit|spending\s+limit|billing\s+limit|(?:daily|weekly|monthly|5[\s-]*hour)\s+limit|limit\s+reached|hit\s+your(?:\s+\w+){0,2}\s+limit|reached\s+your(?:\s+\w+){0,2}\s+limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit\s+balance|insufficient\s+(?:balance|credits?)|out\s+of\s+credits?|unexpected status \d{3}|额度已?(?:用完|耗尽|满|不足|达到上限)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足`
+const agentFatalErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|please run /login|invalid api key|not\s+signed\s+in|not\s+logged\s+in|not\s+authenticated|\bunauthenticated\b|authentication\s+(?:required|failed)|please\s+(?:sign|log)\s*in|select\s+login\s+method|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|quota\s+(?:reached|exceeded|exhausted|limit)|exceeded\s+your(?:\s+\w+){0,2}\s+quota|\binsufficient[_\s-]+quota\b|usage\s+limit|spending\s+limit|billing\s+limit|(?:daily|weekly|monthly|5[\s-]*hour)\s+limit|limit\s+reached|hit\s+your(?:\s+\w+){0,2}\s+limit|reached\s+your(?:\s+\w+){0,2}\s+limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit\s+balance|insufficient\s+(?:balance|credits?)|out\s+of\s+credits?|unexpected status \d{3}|未登录|登录已?失效|请重新登录|额度已?(?:用完|耗尽|满|不足|达到上限)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足`
 
 // agentFatalErrRe matches explicit API, auth, quota, and HTTP status failures
 // from an agent CLI regardless of line prefix.
@@ -377,6 +459,13 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 
 	rr, err := sp.s.herdr.Read(ctx, pane, "recent", "text", 60)
 	if err != nil {
+		return
+	}
+	if wall, ok := detectCLIAuthWall(rr.Text); ok {
+		sp.mu.Lock()
+		curKind := sp.effectiveRouterSettingsLocked().RouterKind
+		sp.mu.Unlock()
+		sp.handleRouterAuthWall(ctx, pane, curKind, wall)
 		return
 	}
 	if msg := routerScreenError(rr.Text); msg != "" {

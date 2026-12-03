@@ -3104,6 +3104,54 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ask-login-retry { margin-left: 0; flex: 1 1 100%; padding: 8px 12px; }
 }
 
+/* Inline CLI sign-in notice in #super-thread: frameless warm advisory strip
+   distinguishing Collie itself from an unsigned-in underlying CLI. */
+.router-auth-note {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px;
+  padding: 12px 15px; border-radius: 12px;
+  background: var(--attn-soft); border-inline-start: 2.5px solid var(--attn);
+  color: var(--fg-2); font-size: 13px; line-height: 1.6; text-wrap: pretty;
+}
+.router-auth-note .ra-main { flex: 1 1 280px; min-width: 0; display: grid; gap: 4px; }
+.router-auth-note .ra-title { display: flex; align-items: center; gap: 8px; color: var(--fg); font-weight: 560; font-size: 13.5px; }
+.router-auth-note .ra-title .dot { width: 7px; height: 7px; flex: none; }
+.router-auth-note .ra-step { font-size: 12.5px; color: var(--fg-2); }
+.router-auth-note .ra-cmd-wrap { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; margin: 0 2px; }
+.router-auth-note .ask-login-cmd {
+  font-family: var(--mono); font-size: 12px; line-height: 1.45; padding: 1px 7px;
+  border-radius: 6px; border: 1px solid var(--attn-line); background: var(--bg); color: var(--fg); white-space: nowrap;
+}
+.router-auth-note .ra-copy {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-inline-size: 26px; min-block-size: 26px; padding: 0 4px; border-radius: 6px;
+  border: 1px solid transparent; background: transparent; color: var(--fg-2); cursor: pointer;
+}
+.router-auth-note .ra-copy:hover { color: var(--fg); background: var(--bg); border-color: var(--attn-line); }
+.router-auth-note .ra-copy:focus-visible { outline: 2px solid var(--attn); outline-offset: 2px; }
+.router-auth-note .ra-copy svg { width: 14px; height: 14px; }
+.router-auth-note .ra-copy-tip {
+  font-size: 11.5px; color: var(--attn); opacity: 0; pointer-events: none; transition: opacity .15s ease; white-space: nowrap;
+}
+.router-auth-note .ra-copy:is([data-copied], [data-failed]) + .ra-copy-tip { opacity: 1; }
+.router-auth-note .ra-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
+.router-auth-note .ask-login-retry { margin-left: 0; }
+.router-auth-note .ra-switch {
+  min-block-size: 30px; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: transparent; color: var(--fg-2);
+  font: 500 12px/1.2 var(--sans); cursor: pointer; white-space: nowrap;
+}
+.router-auth-note .ra-switch:hover { color: var(--fg); border-color: var(--fg-3); }
+.router-auth-note .ra-switch:focus-visible { outline: 2px solid var(--attn); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .router-auth-note { padding: 11px 13px; }
+  .router-auth-note .ra-actions { width: 100%; }
+  .router-auth-note .ra-actions .ask-login-retry { flex: 1 1 auto; }
+  .router-auth-note .ra-switch { flex: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .router-auth-note .ra-copy-tip { transition: none; }
+}
+
 /* attention cards in the Collie conversation */
 .needs { display: grid; gap: 8px; }
 .need {

@@ -6182,6 +6182,9 @@
     if (sup.paused) {
       return { dot: "idle", human: tx("collie.head.paused", "已暂停"), active: false, warn, pct, handover: false };
     }
+    if (!alive && r && r.error && r.error.code === "auth") {
+      return { dot: "blocked", human: tx("collie.head.cliAuthNeeded", "底层引擎待登录"), active: false, warn: false, pct, handover: false };
+    }
     if (!alive) {
       return { dot: "asleep", human: tx("collie.head.asleep", "休眠中"), active: false, warn: false, pct, handover: false };
     }
@@ -13602,7 +13605,7 @@
   }
   function resolveSuperBusy(r, allEntries, opts = {}) {
     if (hydratedFromCache && !liveSuperSynced) return null;
-    const rawBusy = r.replied ? null : {
+    const rawBusy = r.replied || (!r.alive && r.status !== "starting" && r.error?.code === "auth") ? null : {
       working: resolveSuperWorkingText(r),
       starting: tx("collie.banner.starting", "Collie 正在醒来…"),
       blocked: tx("collie.banner.blocked", "Collie 在等你在电脑上确认"),
@@ -13875,7 +13878,7 @@
   };
   const ONB_HUMAN = {
     not_installed: { key: "collie.onb.failHuman.not_installed", zh: "没有在本机找到 {engine} 的可执行文件。请先安装该引擎并完成登录，或一键切换到其他已安装引擎。" },
-    auth: { key: "collie.onb.failHuman.auth", zh: "当前本机登录凭据已失效，暂时无法建立对话。你可以先一键切到其他已就绪引擎，或在终端重新登录后重试。" },
+    auth: { key: "collie.onb.failHuman.auth", zh: "你已登录 Collie，但底层 {engine} CLI 的本机登录凭据已失效，暂时无法建立对话。你可以先一键切到其他已就绪引擎，或在终端重新登录后重试。" },
     rate: { key: "collie.onb.failHuman.rate", zh: "上游接口返回了临时限流，预计几分钟后自动恢复。你可以先切到本机已就绪的其他引擎继续对话。" },
     quota: { key: "collie.onb.failHuman.quota", zh: "{engine} 账户额度或余额已用完，暂时无法发起请求。请在对应账户补充额度后重试，或切换到其他已装引擎。" },
     network: { key: "collie.onb.failHuman.network", zh: "{engine} 无法连接到网络服务，可能是网络、代理或 DNS 问题。检查网络后重试，或切换到其他已装引擎。" },
@@ -13888,13 +13891,33 @@
     network: { key: "collie.onb.hint.network", zh: "检查网络或代理设置后重试。" },
     generic: { key: "collie.onb.hint.generic", zh: "查看上方诊断，或切换其他引擎。" },
   };
-  // Recovery foot for the fail shell. The approved Style A prototype pins a
-  // real re-login command in the <code> chip for the credential case
-  // (`agy auth login` for Antigravity); other codes keep the short localized
-  // action sentence. Returns { cmd } for a neutral command chip or { text }.
+  // Recovery foot for the fail shell. Returns { cmd } for a neutral verified
+  // CLI command chip (`agy` for Antigravity, since v1.5+ rejects `agy auth login`)
+  // or { text } for non-command codes.
+  function cliAuthMeta(kind, loginCmd) {
+    const wk = onbWebKind(kind || sup.router?.kind || "");
+    const engine = wk === "antigravity" ? "Antigravity"
+      : wk === "claude" ? "Claude Code"
+      : wk === "codex" ? "Codex"
+      : wk === "cursor" ? "Cursor"
+      : (onbEngineName(wk) || wk || "CLI");
+    const bin = wk === "antigravity" ? "agy"
+      : wk === "claude" ? "claude"
+      : wk === "codex" ? "codex"
+      : wk === "cursor" ? "cursor-agent"
+      : (wk || "cli");
+    const cmd = String(loginCmd || "").trim() || (
+      wk === "antigravity" ? "agy"
+        : wk === "claude" ? "claude auth login"
+        : wk === "codex" ? "codex login"
+        : wk === "cursor" ? "cursor-agent login"
+        : bin
+    );
+    return { wk, engine, bin, cmd };
+  }
   function onbRetryHint(code, kind) {
     if (code === "auth") {
-      const cmd = kind === "antigravity" ? "agy auth login"
+      const cmd = kind === "antigravity" ? "agy"
         : kind === "claude" ? "claude auth login"
         : kind === "codex" ? "codex login"
         : kind === "cursor" ? "cursor-agent login"
@@ -13907,6 +13930,25 @@
     }
     const hint = ONB_HINT[code] || ONB_HINT.generic;
     return { text: tx(hint.key, hint.zh) };
+  }
+  function routerAuthNoticeError(r) {
+    if (!r || r.alive || r.status === "starting") return null;
+    if (!r.error || r.error.code !== "auth") return null;
+    return r.error;
+  }
+  function renderRouterAuthNotice(r) {
+    const err = routerAuthNoticeError(r);
+    if (!err) return "";
+    const meta = cliAuthMeta(err.kind || r.kind, err.login_cmd);
+    const titleText = err.reason === "not_signed_in"
+      ? tx("collie.authNotice.titleNotSignedIn", "你已登录 Collie，但底层 {engine} CLI（{bin}）尚未登录", { engine: meta.engine, bin: meta.bin })
+      : tx("collie.authNotice.titleExpired", "你已登录 Collie，但底层 {engine} CLI（{bin}）登录态已失效", { engine: meta.engine, bin: meta.bin });
+    const cmdChip = `<span class="ra-cmd-wrap"><code class="ask-login-cmd">${esc(meta.cmd)}</code><button type="button" class="ra-copy" data-act="copy-cli-cmd" data-cmd="${esc(meta.cmd)}" aria-label="${esc(tx("collie.authNotice.copyAria", "复制终端登录命令 {cmd}", { cmd: meta.cmd }))}"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 10.5V3.5A1.5 1.5 0 0 1 4.5 2h7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button><span class="ra-copy-tip" role="status"></span></span>`;
+    const stepTpl = tx("collie.authNotice.step", "请先在电脑终端运行 {cmd} 完成登录，再点「我已登录，重试」（排队中的消息不会丢）。");
+    const stepHTML = esc(stepTpl).replace("{cmd}", cmdChip);
+    const retryBtn = `<button type="button" class="ask-login-retry" data-act="login-retry"><svg class="ask-login-retry-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="ask-login-retry-label">${esc(tx("collie.askLoginRetry", "我已登录，重试"))}</span></button>`;
+    const switchBtn = `<button type="button" class="ra-switch" data-act="open-engine-pop">${esc(tx("collie.authNotice.switchEngine", "切换引擎"))}</button>`;
+    return `<div class="router-auth-note" role="note" data-router-auth-code="auth" data-router-auth-kind="${esc(meta.wk)}"><div class="ra-main"><div class="ra-title"><span class="dot blocked" aria-hidden="true"></span><span>${esc(titleText)}</span></div><div class="ra-step">${stepHTML}</div></div><div class="ra-actions">${retryBtn}${switchBtn}</div></div>`;
   }
   const ONB_COMPOSER_PH = {
     pick: { key: "collie.onb.composer.pick", zh: "选好引擎并启动后，即可在这里直接对话…" },
@@ -14547,10 +14589,20 @@
     const errKind = onbWebKind(err.kind || onb.data?.current || onb.launchKind);
     const engineName = errKind ? onbEngineName(errKind) : "";
     const engineVar = { engine: engineName || "Collie" };
-    const badgeText = tx(ONB_BADGE[code].key, ONB_BADGE[code].zh);
-    const titleText = tx(ONB_TITLE[code].key, ONB_TITLE[code].zh, engineVar);
-    const humanText = tx(ONB_HUMAN[code].key, ONB_HUMAN[code].zh, engineVar);
-    const hint = onbRetryHint(code, errKind);
+    const isNotSignedIn = code === "auth" && err.reason === "not_signed_in";
+    const authMeta = cliAuthMeta(errKind, err.login_cmd);
+    const badgeText = isNotSignedIn
+      ? tx("collie.onb.failBadge.authNotSignedIn", "底层引擎未登录")
+      : tx(ONB_BADGE[code].key, ONB_BADGE[code].zh);
+    const titleText = isNotSignedIn
+      ? tx("collie.onb.failTitle.authNotSignedIn", "底层 {engine} CLI 尚未登录", { engine: authMeta.engine })
+      : tx(ONB_TITLE[code].key, ONB_TITLE[code].zh, engineVar);
+    const humanText = isNotSignedIn
+      ? tx("collie.onb.failHuman.authNotSignedIn", "你已登录 Collie，但底层 {engine} CLI（{bin}）还未在终端登录。请先在本机终端运行 {cmd} 完成登录，再点击下方重试，或直接一键切到其他已就绪引擎。", { engine: authMeta.engine, bin: authMeta.bin, cmd: authMeta.cmd })
+      : tx(ONB_HUMAN[code].key, ONB_HUMAN[code].zh, engineVar);
+    const hint = (code === "auth" && err.login_cmd)
+      ? { cmd: String(err.login_cmd) }
+      : onbRetryHint(code, errKind);
     const hintChip = hint.cmd
       ? `<code class="tech-cmd">${esc(hint.cmd)}</code>`
       : `<code>${esc(hint.text || "")}</code>`;
@@ -15101,6 +15153,7 @@
 
     const curDayStamp = dayBounds();
     const openFilePathNow = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
+    const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
     // Fast structural key for #super-thread body: skip item diffing when completely unchanged.
     const nextBodyKey = [
       curLang(),
@@ -15122,6 +15175,7 @@
       superThreadWorkerFingerprint(),
       superAsksGen,
       onbActiveNow ? onbBodyPart() : "onb-off",
+      routerAuthErr ? `${routerAuthErr.code}:${routerAuthErr.reason || ""}:${routerAuthErr.kind || ""}:${routerAuthErr.login_cmd || ""}:${routerAuthErr.at || ""}` : "",
       shouldShowMobileNudge() ? 1 : 0,
       morningNudge.status || "",
     ].join("|");
@@ -15594,6 +15648,10 @@
       }
       const morningItem = renderMorningNudgeItem();
       if (morningItem) items.push(morningItem);
+      if (routerAuthErr) {
+        const authSig = `ra|${curLang()}|${routerAuthErr.code}|${routerAuthErr.reason || ""}|${routerAuthErr.kind || ""}|${routerAuthErr.login_cmd || ""}`;
+        items.push({ key: "__router_auth__", sig: authSig, render: () => renderRouterAuthNotice(r) });
+      }
       if (needs.length) {
         const needsHtml = `<div class="needs">` + needs.map((a) => {
           const got = superAsks.get(a.pane_id);
@@ -16487,14 +16545,23 @@
     const { q, blocks } = readDialog(a.question);
     const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
     const choices = a.choices || [];
+    const cardText = [a.question || "", a.screen || "",
+      ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n");
+    const loginHint = loginAuthHintHTML(cardText);
+    const isRouterLogin = agent.name === ROUTER && !!loginHint;
+    const headWho = isRouterLogin ? `${cliAuthMeta(agent.kind).engine} CLI` : title(agent);
+    const headVerb = isRouterLogin
+      ? tx("collie.askRouterCliSignIn", "底层引擎待登录（非 Collie 本身）")
+      : tx("collie.askNeedsConfirm", "需要你确认");
     return `<div class="ask" data-pane="${esc(agent.pane_id)}">
-      <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(title(agent))}</span><span>${esc(tx("collie.askNeedsConfirm", "需要你确认"))}</span><span class="spacer"></span>
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(headWho)}</span><span>${esc(headVerb)}</span><span class="spacer"></span>
         <a href="#/p/${encodeURIComponent(agent.pane_id)}">${esc(tx("collie.askOpen", "打开 →"))}</a></div>
       <div class="ask-q"><div class="q">${esc(q)}</div>${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button type="button" class="choice ${c.current ? "current" : ""}" data-choice="${i}">
           <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
         <div class="ask-keys"><button type="button" data-k="esc">${esc(tx("collie.askEscCancel", "Esc 取消"))}</button></div>`
         : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="esc">Esc</button><button type="button" class="go" data-k="enter">${esc(tx("collie.askConfirm", "确认 ↵"))}</button></div>`}
+      ${loginHint}
     </div>`;
   }
 
@@ -56426,7 +56493,7 @@
             renderRouterPendingBars();
             if (view === "collie") renderSuper();
           }).catch(() => {});
-          const retryCard = btn.closest(".ask, .ask-card");
+          const retryCard = btn.closest(".ask, .ask-card, .router-auth-note");
           if (retryCard) retryCard.dataset.loginRetried = "1";
         } catch (err) {
           toast(err.message, "attn");
@@ -56434,6 +56501,17 @@
           btn.dataset.busy = "";
           btn.disabled = false;
         }
+        return;
+      }
+      if (act === "open-engine-pop") {
+        onbOpenHeadPop();
+        return;
+      }
+      if (act === "copy-cli-cmd") {
+        const cmd = btn.dataset.cmd || "";
+        if (!cmd) return;
+        const ok = await copyText(cmd);
+        reportCopy(btn, ok);
         return;
       }
       if (act === "logout") {

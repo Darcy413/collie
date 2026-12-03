@@ -231,11 +231,13 @@ func (sp *Super) tick(parent context.Context) {
 	var fin []finished
 	var noAgentChecks []noAgentCheck // candidate no-agent timeouts awaiting liveness cross-check
 	var trustWorkers []*Worker       // bypass-mode workers sitting on a blocked screen (may be folder trust)
+	var blockedAuthWorkers []*Worker // blocked workers to inspect for underlying CLI sign-in walls
 	var reconcile []gcReconcile
 	var pendingAcks []ackCheck
 	var rememberPanes [][2]string
 	deliveries := map[string][]*Trigger{}
 	var blockedRouterPane string
+	var blockedRouterKind string
 	var wakeRouterAfterHerdr bool
 
 	sp.mu.Lock()
@@ -578,11 +580,12 @@ func (sp *Super) tick(parent context.Context) {
 				sp.dirty = true
 			}
 			if a.Status == "blocked" {
+				w.PaneID = a.Pane
+				blockedAuthWorkers = append(blockedAuthWorkers, w)
 				if !askPermissions {
 					// A worker that started or recovered directly in "blocked" (e.g.
 					// agent_not_ready on folder trust or herdr pane restore) did not
 					// transition status; still check folder trust proactively.
-					w.PaneID = a.Pane
 					trustWorkers = append(trustWorkers, w)
 				}
 				if sp.markWorkerBlockedLocked(w.Name, now, askPermissions) {
@@ -637,6 +640,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.routerWasAlive = true
 		if ra.Status == "blocked" {
 			blockedRouterPane = ra.Pane
+			blockedRouterKind = ra.Kind
 		}
 	} else if localOK && herdrRecovered && sp.routerWasAlive {
 		wakeRouterAfterHerdr = true
@@ -647,12 +651,39 @@ func (sp *Super) tick(parent context.Context) {
 		sp.s.herdr.Remember(p[0], p[1])
 	}
 
-	// Proactively auto-trust router's own directory and bypass-mode workers'
-	// own folders without waiting for a new human message or manual approval.
+	// Detect an underlying CLI sign-in wall on a blocked router pane before
+	// auto-trusting folders or queuing delivery, and close it cleanly instead
+	// of letting the user hit a misleading "Collie needs confirmation" loop.
+	routerAuthStopped := false
 	if blockedRouterPane != "" {
-		sp.trustOwnDir(ctx, blockedRouterPane)
+		if rr, rerr := sp.s.herdr.Read(ctx, blockedRouterPane, "detection", "text", 0); rerr == nil {
+			if wall, ok := detectCLIAuthWall(rr.Text); ok {
+				sp.handleRouterAuthWall(ctx, blockedRouterPane, blockedRouterKind, wall)
+				routerAuthStopped = true
+				delete(live, routerName)
+				routerAlive = false
+			}
+		}
+		if !routerAuthStopped {
+			sp.trustOwnDir(ctx, blockedRouterPane)
+		}
+	}
+	authStoppedWorkers := map[string]bool{}
+	for _, w := range blockedAuthWorkers {
+		if w.PaneID == "" {
+			continue
+		}
+		if rr, rerr := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0); rerr == nil {
+			if wall, ok := detectCLIAuthWall(rr.Text); ok {
+				sp.failWorkerCLIAuthWall(ctx, w, wall)
+				authStoppedWorkers[w.Name] = true
+			}
+		}
 	}
 	for _, w := range trustWorkers {
+		if authStoppedWorkers[w.Name] {
+			continue
+		}
 		if sp.answerTrust(ctx, w.PaneID, w.Cwd) {
 			sp.mu.Lock()
 			sp.noteAnsweredLocked(w)
@@ -1198,6 +1229,10 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 		if err != nil {
 			continue
 		}
+		if wall, ok := detectCLIAuthWall(res.Text); ok {
+			sp.failWorkerCLIAuthWall(ctx, w, wall)
+			continue
+		}
 		h := progressHash(res.Text)
 		m := sp.lastScreen[w.Name]
 		if m.hash != h {
@@ -1220,7 +1255,7 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 // hangs again, it tells the human instead of looping.
 func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, stall time.Duration, routerStale bool) {
 	a, ok := live[routerName]
-	if !ok || stall <= 0 || a.Status != "working" || routerStale {
+	if !ok || a.Status != "working" || routerStale {
 		sp.mu.Lock()
 		delete(sp.lastScreen, routerName)
 		if ok && (a.Status == "done" || a.Status == "idle" || routerStale) {
@@ -1231,6 +1266,16 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 	}
 	res, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
 	if err != nil {
+		return
+	}
+	// Catch an OAuth browser-wait screen ("Signing in... Your browser should
+	// open automatically") immediately — never stall for StallMinutes or press
+	// Esc into an infinite Select-login-method loop.
+	if wall, ok := detectCLIAuthWall(res.Text); ok {
+		sp.handleRouterAuthWall(ctx, a.Pane, a.Kind, wall)
+		return
+	}
+	if stall <= 0 {
 		return
 	}
 	h := progressHash(res.Text)

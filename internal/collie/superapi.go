@@ -647,6 +647,13 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t := sp.ingestLocked("chat", mainThread, sayFrom, text, "", "", entryID)
+	if sp.routerErr != nil && sp.routerErr.Code == "auth" && !sp.routerLaunching && time.Since(sp.routerErr.At) >= 10*time.Second {
+		// If the user finished signing in to the underlying CLI in their
+		// terminal and sent a new message directly, let the next tick try
+		// waking the router instead of staying paused forever.
+		sp.routerErr = nil
+		sp.routerLaunchAt = time.Time{}
+	}
 	if t != nil {
 		if srcMeta.Label != "" {
 			t.SourceLabel = srcMeta.Label
@@ -2219,6 +2226,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if routerPrimaryChanged || body.ClearFallback {
 			sp.clearRouterFallbackLocked()
 			sp.routerErr = nil
+			sp.routerLaunchAt = time.Time{}
 			sp.routerRetries = 0
 			sp.cancelRouterRetryLocked()
 			resolvedSwitchSummary = "已切至 " + sp.formatRouterTargetLabel(ns.RouterKind, ns.RouterModel)

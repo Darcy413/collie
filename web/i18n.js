@@ -368,6 +368,7 @@
       "collie.head.tasksRunning": "{n} 个任务在跑",
       "collie.head.paused": "已暂停",
       "collie.head.asleep": "休眠中",
+      "collie.head.cliAuthNeeded": "底层引擎待登录",
       "collie.head.nudge": "临近交接",
       "collie.head.popAria": "Collie 模型与上下文",
       "collie.head.engine": "引擎 · {engine}",
@@ -480,6 +481,7 @@
       "collie.onb.footNoteNone": "支持本机 PATH 中任意已安装的代理 CLI",
       "collie.onb.failBadge.not_installed": "引擎未安装",
       "collie.onb.failBadge.auth": "凭据已过期",
+      "collie.onb.failBadge.authNotSignedIn": "底层引擎未登录",
       "collie.onb.failBadge.rate": "额度暂受限",
       "collie.onb.failBadge.quota": "额度不足",
       "collie.onb.failBadge.network": "网络连接异常",
@@ -487,6 +489,7 @@
       "collie.onb.failBadge.unknown": "启动遇到问题",
       "collie.onb.failTitle.not_installed": "没有找到可用的引擎",
       "collie.onb.failTitle.auth": "{engine} 登录态已过期",
+      "collie.onb.failTitle.authNotSignedIn": "底层 {engine} CLI 尚未登录",
       "collie.onb.failTitle.rate": "{engine} 当前触发频率限制",
       "collie.onb.failTitle.quota": "{engine} 额度已用完",
       "collie.onb.failTitle.network": "{engine} 连接网络失败",
@@ -494,7 +497,8 @@
       "collie.onb.failTitle.unknown": "{engine} 暂时无法启动",
       "collie.onb.failTitleGeneric": "Collie 暂时无法开始对话",
       "collie.onb.failHuman.not_installed": "没有在本机找到 {engine} 的可执行文件。请先安装该引擎并完成登录，或一键切换到其他已安装引擎。",
-      "collie.onb.failHuman.auth": "当前本机登录凭据已失效，暂时无法建立对话。你可以先一键切到其他已就绪引擎，或在终端重新登录后重试。",
+      "collie.onb.failHuman.auth": "你已登录 Collie，但底层 {engine} CLI 的本机登录凭据已失效，暂时无法建立对话。你可以先一键切到其他已就绪引擎，或在终端重新登录后重试。",
+      "collie.onb.failHuman.authNotSignedIn": "你已登录 Collie，但底层 {engine} CLI（{bin}）还未在终端登录。请先在本机终端运行 {cmd} 完成登录，再点击下方重试，或直接一键切到其他已就绪引擎。",
       "collie.onb.failHuman.rate": "上游接口返回了临时限流，预计几分钟后自动恢复。你可以先切到本机已就绪的其他引擎继续对话。",
       "collie.onb.failHuman.quota": "{engine} 账户额度或余额已用完，暂时无法发起请求。请在对应账户补充额度后重试，或切换到其他已装引擎。",
       "collie.onb.failHuman.network": "{engine} 无法连接到网络服务，可能是网络、代理或 DNS 问题。检查网络后重试，或切换到其他已装引擎。",
@@ -609,6 +613,12 @@
       "collie.askLoginRetry": "我已登录，重试",
       "collie.askLoginRetryBusy": "正在重启，重连中…",
       "collie.askLoginRetryDone": "已触发重启：卡住的登录进程将被结束并重拉，新进程读取最新登录态",
+      "collie.askRouterCliSignIn": "底层引擎待登录（非 Collie 本身）",
+      "collie.authNotice.titleNotSignedIn": "你已登录 Collie，但底层 {engine} CLI（{bin}）尚未登录",
+      "collie.authNotice.titleExpired": "你已登录 Collie，但底层 {engine} CLI（{bin}）登录态已失效",
+      "collie.authNotice.step": "请先在电脑终端运行 {cmd} 完成登录，再点「我已登录，重试」（排队中的消息不会丢）。",
+      "collie.authNotice.copyAria": "复制终端登录命令 {cmd}",
+      "collie.authNotice.switchEngine": "切换引擎",
       "collie.dispatchTitle": "按记忆偏好优先；点击可临时指定本次派活目标",
       "collie.dispatchDefault": "派活 · 默认",
       "collie.dispatchReset": "恢复默认",
@@ -2819,6 +2829,7 @@
       "collie.head.tasksRunning": "{n} tasks running",
       "collie.head.paused": "Paused",
       "collie.head.asleep": "Asleep",
+      "collie.head.cliAuthNeeded": "CLI sign-in needed",
       "collie.head.nudge": "Near handover",
       "collie.head.popAria": "Collie model & context",
       "collie.head.engine": "Engine · {engine}",
@@ -2932,6 +2943,7 @@
       "collie.onb.footNoteNone": "Any installed agent CLI on your PATH works",
       "collie.onb.failBadge.not_installed": "Engine not installed",
       "collie.onb.failBadge.auth": "Credentials expired",
+      "collie.onb.failBadge.authNotSignedIn": "CLI not signed in",
       "collie.onb.failBadge.rate": "Rate limited",
       "collie.onb.failBadge.quota": "Quota used up",
       "collie.onb.failBadge.network": "Network error",
@@ -2939,6 +2951,7 @@
       "collie.onb.failBadge.unknown": "Start-up problem",
       "collie.onb.failTitle.not_installed": "No usable engine found",
       "collie.onb.failTitle.auth": "{engine} sign-in has expired",
+      "collie.onb.failTitle.authNotSignedIn": "Underlying {engine} CLI isn't signed in",
       "collie.onb.failTitle.rate": "{engine} is rate-limited right now",
       "collie.onb.failTitle.quota": "{engine} quota is exhausted",
       "collie.onb.failTitle.network": "{engine} cannot reach the network",
@@ -2946,7 +2959,8 @@
       "collie.onb.failTitle.unknown": "{engine} could not start",
       "collie.onb.failTitleGeneric": "Collie can't start right now",
       "collie.onb.failHuman.not_installed": "The {engine} executable was not found on this machine. Install the engine and sign in, or switch to another installed engine in one click.",
-      "collie.onb.failHuman.auth": "The local sign-in credentials have expired, so a conversation can't start right now. Switch to another ready engine in one click, or sign in again in a terminal and retry.",
+      "collie.onb.failHuman.auth": "You're signed in to Collie, but the local sign-in credentials for the underlying {engine} CLI have expired. Switch to another ready engine in one click, or sign in again in a terminal and retry.",
+      "collie.onb.failHuman.authNotSignedIn": "You're already signed in to Collie, but the underlying {engine} CLI ({bin}) isn't signed in yet. Run {cmd} in your terminal to sign in, then retry below or switch to another ready engine.",
       "collie.onb.failHuman.rate": "The upstream API returned a temporary rate limit; it should recover in a few minutes. You can switch to another ready local engine to keep chatting.",
       "collie.onb.failHuman.quota": "The {engine} account quota or balance is exhausted, so requests can't go through. Top up the account and retry, or switch to another installed engine.",
       "collie.onb.failHuman.network": "{engine} cannot reach its network service — check your network, proxy or DNS, then retry, or switch to another installed engine.",
@@ -3061,6 +3075,12 @@
       "collie.askLoginRetry": "Signed in — Retry",
       "collie.askLoginRetryBusy": "Restarting, reconnecting…",
       "collie.askLoginRetryDone": "Restart triggered: the stuck login process is being stopped and relaunched to read the latest sign-in state.",
+      "collie.askRouterCliSignIn": "underlying CLI needs sign-in (not Collie)",
+      "collie.authNotice.titleNotSignedIn": "You're signed in to Collie, but the underlying {engine} CLI ({bin}) isn't signed in",
+      "collie.authNotice.titleExpired": "You're signed in to Collie, but the underlying {engine} CLI ({bin}) sign-in expired",
+      "collie.authNotice.step": "Run {cmd} in your computer's terminal to sign in, then click \"Signed in — Retry\" (queued messages are kept).",
+      "collie.authNotice.copyAria": "Copy terminal sign-in command {cmd}",
+      "collie.authNotice.switchEngine": "Switch engine",
       "collie.dispatchTitle": "Uses memory preferences first; click to override for this message",
       "collie.dispatchDefault": "Dispatch · Auto",
       "collie.dispatchReset": "Reset",
@@ -5204,6 +5224,9 @@
     }
     if ((m = raw.match(/^Collie 刚才遇到模型服务异常，自动重试 (\d+) 次后仍未恢复；可以稍后再试，或在 自动化 → 设置 里换一个引擎$/))) {
       return `Collie hit a model service error and did not recover after ${m[1]} automatic retries — try again shortly or switch engines in Automation → Settings.`;
+    }
+    if ((m = raw.match(/^你已登录 Collie，但底层 (.+?) CLI（([^）]+)）尚未登录：请在终端运行 (.+?) 完成登录，再点「我已登录，重试」，或在左上角切换其他引擎$/))) {
+      return `You're signed in to Collie, but the underlying ${m[1]} CLI (${m[2]}) isn't signed in — run \`${m[3]}\` in your terminal, then click "Signed in — Retry", or switch engines from the top-left.`;
     }
     if (raw === "Collie 当前引擎登录态或鉴权失效，请重新登录后再试，或在 自动化 → 设置 里更换引擎") {
       return "Collie's engine login or credentials expired — sign in again or switch engines in Automation → Settings.";
