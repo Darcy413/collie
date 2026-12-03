@@ -37,6 +37,7 @@ func (sp *Super) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			sp.cancelAllWorkerRetries()
+			sp.cancelRouterRetry()
 			if sp.feishuOnboard != nil {
 				sp.feishuOnboard.Close()
 			}
@@ -741,7 +742,13 @@ func (sp *Super) tick(parent context.Context) {
 		if a.Kind == "" || a.Status == "blocked" || a.LaunchPending || (!a.Ready && (a.Status == "unknown" || a.Kind == "codex")) {
 			continue
 		}
-		if a.Status == "working" && target == routerName && !routerStale {
+		retrying := false
+		if target == routerName {
+			sp.mu.Lock()
+			retrying = sp.routerRetrying
+			sp.mu.Unlock()
+		}
+		if (a.Status == "working" || retrying) && target == routerName && !routerStale {
 			if list = fromHuman(list); len(list) == 0 {
 				continue
 			}
@@ -1088,6 +1095,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	}
 	if target == routerName {
 		now := time.Now()
+		sp.cancelRouterRetryLocked()
 		sp.routerStaleWorking = false
 		sp.routerIdleScreen = screenMark{}
 		sp.routerWorkingSince = now

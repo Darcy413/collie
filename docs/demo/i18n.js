@@ -228,6 +228,7 @@
       "collie.banner.act.reading": "{name} 在啃资料…",
       "collie.banner.act.dispatch": "{name} 在摇人干活…",
       "collie.banner.act.replying": "{name} 在输入中…",
+      "collie.banner.act.retrying": "{name} 正在重试…",
       "collie.banner.starting": "Collie 正在醒来…",
       "collie.banner.blocked": "Collie 在等你在电脑上确认",
       "collie.banner.dreaming": "Collie 在做梦，整理完记忆会自己醒来",
@@ -2668,6 +2669,7 @@
       "collie.banner.act.reading": "{name} is digging into details…",
       "collie.banner.act.dispatch": "{name} is rounding up help…",
       "collie.banner.act.replying": "{name} is typing…",
+      "collie.banner.act.retrying": "{name} is retrying…",
       "collie.banner.starting": "Collie is waking up…",
       "collie.banner.blocked": "Collie is waiting for confirmation on your machine",
       "collie.banner.dreaming": "Collie is dreaming and organizing memory — it will wake automatically",
@@ -5170,6 +5172,36 @@
     }
     if ((m = raw.match(/^切到\s+(.+)$/))) {
       return `Switch to ${m[1].replace(/默认模型$/, "default model")}`;
+    }
+    if ((m = raw.match(/^Collie 刚才连续遇到执行中断，自动重试 (\d+) 次后仍未恢复；可以再发一次消息，或在 自动化 → 设置 里换一个引擎$/))) {
+      return `Collie hit repeated execution interruptions and did not recover after ${m[1]} automatic retries — send your message again or switch engines in Automation → Settings.`;
+    }
+    if ((m = raw.match(/^Collie 触发了模型频率限制，自动重试 (\d+) 次后仍未恢复；可以稍后再试，或在 自动化 → 设置 里换一个引擎$/))) {
+      return `Collie hit the model rate limit and did not recover after ${m[1]} automatic retries — try again shortly or switch engines in Automation → Settings.`;
+    }
+    if ((m = raw.match(/^Collie 连接模型服务超时或网络异常，自动重试 (\d+) 次后仍未恢复；请检查网络或代理后再试$/))) {
+      return `Collie timed out or lost connection to the model service after ${m[1]} automatic retries — check your network or proxy and try again.`;
+    }
+    if ((m = raw.match(/^Collie 刚才遇到模型服务异常，自动重试 (\d+) 次后仍未恢复；可以稍后再试，或在 自动化 → 设置 里换一个引擎$/))) {
+      return `Collie hit a model service error and did not recover after ${m[1]} automatic retries — try again shortly or switch engines in Automation → Settings.`;
+    }
+    if (raw === "Collie 当前引擎登录态或鉴权失效，请重新登录后再试，或在 自动化 → 设置 里更换引擎") {
+      return "Collie's engine login or credentials expired — sign in again or switch engines in Automation → Settings.";
+    }
+    if (raw === "Collie 当前配置的引擎未安装或不可用，请在 自动化 → 设置 里更换引擎") {
+      return "Collie's configured engine is not installed or unavailable — switch engines in Automation → Settings.";
+    }
+    if (raw === "Collie 当前配置的模型不可用，请在 自动化 → 设置 里更换模型或引擎") {
+      return "Collie's configured model is unavailable — pick another model or engine in Automation → Settings.";
+    }
+    if (raw === "Collie 当前会话上下文超出模型限制，可以发起交接或重启会话后再试") {
+      return "Collie's session context exceeded the model limit — hand over memory or restart the session and try again.";
+    }
+    if (raw === "Collie 当前模型服务在当前网络地区不可用，请检查代理，或在 自动化 → 设置 里更换引擎") {
+      return "Collie's model service is unavailable in this region/network — check your proxy or switch engines in Automation → Settings.";
+    }
+    if (raw === "Collie 当前请求被模型服务拒绝，请稍后再试，或在 自动化 → 设置 里切换模型或引擎") {
+      return "Collie's request was rejected by the model service — try again shortly or switch models/engines in Automation → Settings.";
     }
     if ((m = raw.match(/^([^\s]+)\s+出错了（已自动重试\s*(\d+)\s*次）[：:]\s*([\s\S]+)$/))) {
       return `${m[1]} errored (after ${m[2]} auto-retries): ${m[3]}`;

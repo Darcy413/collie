@@ -13678,6 +13678,7 @@
     reading: { key: "collie.banner.act.reading", zh: "{name} 在啃资料…" },
     dispatch: { key: "collie.banner.act.dispatch", zh: "{name} 在摇人干活…" },
     replying: { key: "collie.banner.act.replying", zh: "{name} 在输入中…" },
+    retrying: { key: "collie.banner.act.retrying", zh: "{name} 正在重试…" },
   };
   function resolveSuperWorkingText(r) {
     const act = r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity

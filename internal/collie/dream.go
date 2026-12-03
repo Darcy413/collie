@@ -532,7 +532,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 		return
 	}
 	routerBusy := alive && a.Status != "idle" && a.Status != "done" && !(a.Status == "working" && routerStale)
-	askedBusy := !sp.routerAskedAt.IsZero() && !routerStale
+	askedBusy := (!sp.routerAskedAt.IsZero() && !routerStale) || sp.routerRetrying
 	busy := sp.handover != nil || sp.hubUpdating || sp.st.Settings.Paused || queued || askedBusy || routerBusy
 	happened := sp.somethingHappenedLocked(sp.lastDream())
 	sp.mu.Unlock()
