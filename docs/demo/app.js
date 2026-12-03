@@ -35006,13 +35006,61 @@
   function workerMsgsRawSig(msgs, earlier = 0, plan = null) {
     try { return `${earlier}|${plan ? JSON.stringify(plan) : ""}|${JSON.stringify(msgs || [])}`; } catch { return ""; }
   }
+  function cancelStepDetAnim(det) {
+    if (!det) return;
+    if (det._stepOpenRaf1) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(det._stepOpenRaf1);
+      det._stepOpenRaf1 = 0;
+    }
+    if (det._stepOpenRaf2) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(det._stepOpenRaf2);
+      det._stepOpenRaf2 = 0;
+    }
+    if (det._stepCloseTimer) {
+      clearTimeout(det._stepCloseTimer);
+      det._stepCloseTimer = 0;
+    }
+    if (det._stepCloseOnEnd && det._stepCloseShell) {
+      det._stepCloseShell.removeEventListener?.("transitionend", det._stepCloseOnEnd);
+    }
+    det._stepCloseOnEnd = null;
+    det._stepCloseShell = null;
+  }
+  function getStepDetShell(det) {
+    if (!det) return null;
+    try {
+      const s = det.querySelector?.(":scope > .tl-det-shell");
+      if (s) return s;
+    } catch {}
+    return det.querySelector?.(".tl-det-shell") || null;
+  }
+  function syncStepDetOpenState(el, det, isOpen) {
+    const st = el?._tlState;
+    if (!st || !det) return;
+    const sid = det.dataset?.detStep;
+    const tid = det.dataset?.stepTurn || "";
+    const capKey = det.closest?.(".tl-capsule[data-capsule]")?.dataset?.capsule || tid;
+    if (!sid) return;
+    if (isOpen) {
+      st.openStepIds.add(sid);
+      if (capKey && (st.activeTurnIds.has(capKey) || (tid && st.activeTurnIds.has(tid)))) {
+        st.pinnedTurnIds.add(capKey);
+        if (tid) st.pinnedTurnIds.add(tid);
+      }
+    } else {
+      st.openStepIds.delete(sid);
+    }
+  }
   function bindLazyToolRuns(el) {
     if (!el || el._lazyRunBound || typeof el.addEventListener !== "function") return;
     el._lazyRunBound = true;
     el.addEventListener("toggle", (ev) => {
       const det = ev.target;
       if (!det) return;
-      if (!det.open) det.classList?.remove?.("is-restored-open");
+      if (!det.open) {
+        cancelStepDetAnim(det);
+        det.classList?.remove?.("is-restored-open", "is-opening-prep", "is-closing");
+      }
       if (det.classList?.contains?.("compact-sep")) {
         const ck = det.dataset?.compactKey;
         if (ck) {
@@ -35040,24 +35088,109 @@
       if (!st) return;
       if (det.classList?.contains?.("tl-step-det")) {
         const sid = det.dataset?.detStep;
-        const tid = det.dataset?.stepTurn || "";
-        const capKey = det.closest?.(".tl-capsule[data-capsule]")?.dataset?.capsule || tid;
         if (!sid) return;
         if (det.open) {
-          st.openStepIds.add(sid);
-          if (capKey && (st.activeTurnIds.has(capKey) || (tid && st.activeTurnIds.has(tid)))) {
-            st.pinnedTurnIds.add(capKey);
-            if (tid) st.pinnedTurnIds.add(tid);
-          }
+          if (det.classList?.contains?.("is-closing")) return;
+          syncStepDetOpenState(el, det, true);
           if (!det._programmaticToggle && !det.classList?.contains?.("is-restored-open")) {
             scrollExpandedFoldIntoView(el, det, det.querySelector?.("summary.tl-step-sum") || det);
           }
         } else {
-          st.openStepIds.delete(sid);
+          syncStepDetOpenState(el, det, false);
         }
       }
     }, true);
     el.addEventListener("click", (ev) => {
+      const stepSum = ev.target?.closest?.("summary.tl-step-sum");
+      if (stepSum) {
+        if (ev.target?.closest?.("a, button, input, select, textarea")) return;
+        const det = stepSum.closest?.("details.tl-step-det");
+        if (!det) return;
+        const shell = getStepDetShell(det);
+        const noMotion = prefersReducedMotion() || (typeof document !== "undefined" && document.hidden) || !shell;
+        const isClosing = !!det.classList?.contains?.("is-closing");
+        const isOpeningPrep = !!det.classList?.contains?.("is-opening-prep");
+
+        if (det.open && isClosing) {
+          // Rapid click mid-close: cancel closing and smoothly reverse back to open.
+          ev.preventDefault();
+          cancelStepDetAnim(det);
+          det.classList.remove("is-closing", "is-opening-prep", "is-restored-open");
+          syncStepDetOpenState(el, det, true);
+          scrollExpandedFoldIntoView(el, det, stepSum);
+          return;
+        }
+        if (det.open && isOpeningPrep) {
+          // Rapid click before Frame 1 even expanded: abort cleanly back to closed.
+          ev.preventDefault();
+          cancelStepDetAnim(det);
+          det.classList.remove("is-opening-prep", "is-closing", "is-restored-open");
+          syncStepDetOpenState(el, det, false);
+          det.open = false;
+          return;
+        }
+        if (det.open) {
+          if (noMotion) {
+            cancelStepDetAnim(det);
+            det.classList?.remove?.("is-opening-prep", "is-closing", "is-restored-open");
+            return;
+          }
+          ev.preventDefault();
+          cancelStepDetAnim(det);
+          det.classList.remove("is-restored-open", "is-opening-prep");
+          syncStepDetOpenState(el, det, false);
+          const sc = scroller(el);
+          if (sc) cancelFoldRevealScroll(sc);
+          det.classList.add("is-closing");
+          const finishClose = (tev) => {
+            if (tev) {
+              if (tev.target !== shell) return;
+              if (tev.propertyName && tev.propertyName !== "grid-template-rows") return;
+            }
+            if (!det.classList?.contains?.("is-closing")) {
+              cancelStepDetAnim(det);
+              return;
+            }
+            cancelStepDetAnim(det);
+            det.classList.remove("is-closing");
+            det.open = false;
+          };
+          det._stepCloseShell = shell;
+          det._stepCloseOnEnd = finishClose;
+          shell.addEventListener?.("transitionend", finishClose);
+          det._stepCloseTimer = setTimeout(() => finishClose(null), 260);
+          return;
+        }
+        if (noMotion) {
+          cancelStepDetAnim(det);
+          det.classList?.remove?.("is-opening-prep", "is-closing", "is-restored-open");
+          return;
+        }
+        ev.preventDefault();
+        cancelStepDetAnim(det);
+        det.classList.remove("is-closing", "is-restored-open");
+        det.classList.add("is-opening-prep");
+        det.open = true;
+        syncStepDetOpenState(el, det, true);
+        const releaseOpenPrep = () => {
+          det._stepOpenRaf1 = 0;
+          det._stepOpenRaf2 = 0;
+          det.classList?.remove?.("is-opening-prep");
+        };
+        if (typeof requestAnimationFrame === "function") {
+          det._stepOpenRaf1 = requestAnimationFrame(() => {
+            det._stepOpenRaf1 = 0;
+            if (!det.open || det.classList?.contains?.("is-closing")) {
+              det.classList?.remove?.("is-opening-prep");
+              return;
+            }
+            det._stepOpenRaf2 = requestAnimationFrame(releaseOpenPrep);
+          });
+        } else {
+          releaseOpenPrep();
+        }
+        return;
+      }
       const capToggle = ev.target?.closest?.("[data-toggle-capsule]");
       if (capToggle) {
         const cap = capToggle.closest?.(".tl-capsule[data-capsule]");
@@ -35759,13 +35892,15 @@
         keepSet.add(curEl);
         if (curEl !== cursor) curInner.insertBefore(curEl, cursor || null);
         else cursor = cursor.nextElementSibling;
-        // Preserve open <details> and already-identical steps without touching DOM.
-        const curOpen = curEl.querySelector?.("details.tl-step-det")?.open;
+        // Preserve open <details> (and in-flight collapse animations) without touching DOM.
+        const curDet0 = curEl.querySelector?.("details.tl-step-det");
+        const curOpen = !!curDet0?.open;
+        const curClosing = !!curDet0?.classList?.contains?.("is-closing");
         if (curEl.outerHTML !== nextEl.outerHTML) {
           const wasGrpOpen = curEl.classList?.contains?.("is-group-open");
           curEl.className = nextEl.className;
           if (wasGrpOpen) curEl.classList.add("is-group-open");
-          const curDet = curEl.querySelector?.("details.tl-step-det");
+          const curDet = curDet0;
           const nextDet = nextEl.querySelector?.("details.tl-step-det");
           if (curDet && nextDet) {
             const curSum = curDet.querySelector?.("summary.tl-step-sum");
@@ -35777,12 +35912,13 @@
               curBody.innerHTML = nextBody.innerHTML;
               dirtyNodes?.push(curBody);
             }
-            if (curOpen) {
+            if (curOpen && !curClosing && !curDet.open) {
               curDet._programmaticToggle = true;
               curDet.open = true;
               queueMicrotask(() => { curDet._programmaticToggle = false; });
             }
           } else if (curEl.innerHTML !== nextEl.innerHTML) {
+            cancelStepDetAnim(curDet);
             curEl.innerHTML = nextEl.innerHTML;
             dirtyNodes?.push(curEl);
           }
@@ -35794,7 +35930,10 @@
       }
     }
     for (const ch of Array.from(curInner.children)) {
-      if (!keepSet.has(ch)) ch.remove();
+      if (!keepSet.has(ch)) {
+        cancelStepDetAnim(ch.querySelector?.("details.tl-step-det"));
+        ch.remove();
+      }
     }
     return true;
   }
@@ -37556,8 +37695,7 @@
         bodyHtml = `<div class="tool-panel-sec"><div class="tool-panel-sec-h"><span>${esc(tx("detail.toolArgs", "参数"))}</span></div><pre class="tl-pre is-wrap">${esc(step.detail)}</pre></div>`
           + (step.output ? `<div class="tool-panel-sec"><div class="tool-panel-sec-h"><span>${esc(tx("detail.toolOutput", "输出"))}</span></div><pre class="tl-pre is-wrap">${esc(step.output)}</pre></div>` : "");
       } else if (step.output) {
-        const wrapCls = step.category === "search" || step.category === "web" || step.category === "other" ? " is-wrap" : "";
-        bodyHtml = `<pre class="tl-pre${wrapCls}">${esc(step.output)}</pre>`;
+        bodyHtml = `<pre class="tl-pre is-wrap">${esc(step.output)}</pre>`;
       }
       const headCmd = step.cmd || step.target || step.rawName;
       detailHtml = `<div class="tl-detail"><div class="tool-panel${step.error ? " is-err" : ""}">`
@@ -37578,7 +37716,7 @@
       + (step.target ? `<span class="${targetCls}"${step.fullTarget && step.fullTarget !== step.target ? ` title="${esc(step.fullTarget)}"` : ""}>${esc(step.target)}</span>` : "")
       + badgeHtml + durHtml + tlChevronSvg()
       + `</div>${whisperHtml}</div>`
-      + `</summary>${detailHtml}</details></div>`;
+      + `</summary><div class="tl-det-shell"><div class="tl-det-clip">${detailHtml}</div></div></details></div>`;
   }
   function renderTurnTimelineSegment(turn, steps, segKey, tlState, foldEnabled, segStatus = turn.status, anchorKey = "", segWaiting = false) {
     if (!steps.length) return "";

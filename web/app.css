@@ -2751,7 +2751,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .tool > pre {
   margin: 4px 0 8px 13px; padding: 10px 12px; max-height: 280px; overflow: auto;
   background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px;
-  font: 12px/1.5 var(--mono); color: var(--fg-2); white-space: pre-wrap; word-break: break-word;
+  font: 12px/1.5 var(--mono); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
 }
 .tool-detail {
   margin: 4px 0 8px 13px; border: 1px solid var(--line); border-radius: 9px;
@@ -2766,7 +2766,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .tool-sec-meta { font: 11px/1.3 var(--mono); color: var(--fg-3); font-variant-numeric: tabular-nums; }
 .tool-pre {
   margin: 0; padding: 5px 12px 10px; max-height: 240px; overflow: auto;
-  font: 12px/1.55 var(--mono); color: var(--fg-2); white-space: pre-wrap; word-break: break-word;
+  font: 12px/1.55 var(--mono); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
 }
 
 /* subagent invocation card: restrained monochrome disclosure */
@@ -16962,7 +16962,7 @@ img.av-bitmap { object-fit: cover; }
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.tl-step-det[open] > .tl-step-sum .tl-chev {
+.tl-step-det[open]:not(.is-closing) > .tl-step-sum .tl-chev {
   transform: rotate(90deg);
   color: var(--fg-2);
 }
@@ -16998,8 +16998,7 @@ img.av-bitmap { object-fit: cover; }
   grid-template-columns: var(--rail-col) minmax(0, 1fr);
   column-gap: 6px;
   align-items: start;
-  padding: 5px 8px 5px 0;
-  margin-right: -8px;
+  padding: 5px 6px 5px 0;
   border-radius: 8px;
   list-style: none;
   cursor: pointer;
@@ -17107,7 +17106,7 @@ img.av-bitmap { object-fit: cover; }
   .tl-node-live::after {
     animation: tl-breathe 2.2s var(--ease-out-expo) infinite;
   }
-  .tl-step-det[open]:not(.is-restored-open) > .tl-detail {
+  .tl-step-det[open]:not(.is-restored-open):not(.is-closing) > .tl-detail {
     animation: tl-reveal 150ms var(--ease-out-expo) both;
   }
 }
@@ -17295,13 +17294,14 @@ img.av-bitmap { object-fit: cover; }
   background: var(--code-bg);
   overflow: hidden;
   min-width: 0;
+  max-width: 100%;
 }
 .tool-panel.is-err {
   border-color: color-mix(in srgb, var(--attn) 42%, var(--line));
 }
 .tool-panel-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
@@ -17312,12 +17312,13 @@ img.av-bitmap { object-fit: cover; }
   min-width: 0;
 }
 .tool-panel-cmd {
+  flex: 1 1 auto;
   font-family: var(--mono);
   font-size: 11px;
+  line-height: 1.5;
   color: var(--fg-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 .tool-panel-meta {
@@ -17327,10 +17328,18 @@ img.av-bitmap { object-fit: cover; }
   gap: 6px;
   font-family: var(--mono);
   font-size: 10.5px;
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  max-width: 45%;
+}
+.tool-panel-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .copy-mini {
+  flex: none;
   border: 0;
   background: transparent;
   color: var(--fg-3);
@@ -17341,6 +17350,9 @@ img.av-bitmap { object-fit: cover; }
   transition: background-color 110ms ease, color 110ms ease;
 }
 .copy-mini:hover { background: var(--bg-3); color: var(--fg); }
+.tool-panel-sec {
+  min-width: 0;
+}
 .tool-panel-sec + .tool-panel-sec {
   border-top: 1px solid var(--line);
 }
@@ -17352,6 +17364,7 @@ img.av-bitmap { object-fit: cover; }
   padding: 6px 10px 0;
   font: 500 11px/1.35 var(--sans);
   color: var(--fg-3);
+  min-width: 0;
 }
 .tl-pre {
   margin: 0;
@@ -17360,7 +17373,9 @@ img.av-bitmap { object-fit: cover; }
   overflow: auto;
   font: 11.5px/1.55 var(--mono);
   color: var(--code-fg);
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
   tab-size: 4;
   -webkit-overflow-scrolling: touch;
 }
@@ -17382,14 +17397,14 @@ img.av-bitmap { object-fit: cover; }
   font: 11.5px/1.52 var(--mono);
   font-variant-numeric: tabular-nums;
   padding: 4px 0 6px;
+  min-width: 0;
   -webkit-overflow-scrolling: touch;
 }
 .diff-row {
   display: grid;
   grid-template-columns: 32px 14px minmax(0, 1fr);
   padding: 0 10px 0 6px;
-  white-space: pre;
-  min-width: max-content;
+  min-width: 0;
 }
 .diff-row.is-hunk {
   background: var(--hl-hunk-bg);
@@ -17417,7 +17432,12 @@ img.av-bitmap { object-fit: cover; }
   -webkit-user-select: none;
   opacity: .85;
 }
-.diff-code { color: var(--code-fg); }
+.diff-code {
+  color: var(--code-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
 .diff-row.is-add .diff-code { color: var(--hl-add); }
 .diff-row.is-del .diff-code { color: var(--hl-del); }
 .diff-row.is-hunk .diff-code { color: var(--fg-3); }
@@ -18127,8 +18147,10 @@ button.event.is-dispatch:hover .dl-chev {
 /* Smooth Collapsible Full Execution Rail (0fr -> 1fr) */
 .tl-rail-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   opacity: 0;
+  min-width: 0;
 }
 .tl-capsule.is-expanded > .tl-rail-shell {
   grid-template-rows: 1fr;
@@ -18137,9 +18159,11 @@ button.event.is-dispatch:hover .dl-chev {
 .tl-rail-clip {
   overflow: hidden;
   min-height: 0;
+  min-width: 0;
 }
 .tl-rail-inner {
   padding-top: 4px;
+  min-width: 0;
 }
 
 /* Consecutive Read/Search Group inside Expanded Rail */
@@ -18150,8 +18174,7 @@ button.event.is-dispatch:hover .dl-chev {
   grid-template-columns: var(--rail-col, 16px) minmax(0, 1fr);
   column-gap: 6px;
   align-items: start;
-  padding: 5px 8px 5px 0;
-  margin-right: -8px;
+  padding: 5px 6px 5px 0;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -18177,16 +18200,28 @@ button.event.is-dispatch:hover .dl-chev {
 }
 .tl-det-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   opacity: 0;
+  min-width: 0;
 }
-.tl-step.is-read-group.is-group-open > .tl-det-shell {
+.tl-step.is-read-group.is-group-open > .tl-det-shell,
+.tl-step-det[open]:not(.is-closing):not(.is-opening-prep) > .tl-det-shell {
   grid-template-rows: 1fr;
   opacity: 1;
+}
+.tl-step-det.is-closing > .tl-det-shell {
+  pointer-events: none;
 }
 .tl-det-clip {
   overflow: hidden;
   min-height: 0;
+  min-width: 0;
+  transform: translate3d(0, -4px, 0);
+}
+.tl-step.is-read-group.is-group-open > .tl-det-shell > .tl-det-clip,
+.tl-step-det[open]:not(.is-closing):not(.is-opening-prep) > .tl-det-shell > .tl-det-clip {
+  transform: translate3d(0, 0, 0);
 }
 .read-group-list {
   display: flex;
@@ -18206,9 +18241,8 @@ button.event.is-dispatch:hover .dl-chev {
 }
 .read-group-path {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: 11.5px;
 }
@@ -18236,6 +18270,18 @@ button.event.is-dispatch:hover .dl-chev {
   }
   .tl-ticker-clip {
     transition: transform 220ms var(--ease-out-expo);
+  }
+  .tl-det-clip {
+    transition: transform 200ms var(--ease-out-expo);
+  }
+  @starting-style {
+    .tl-step-det[open]:not(.is-restored-open):not(.is-closing) > .tl-det-shell {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+    .tl-step-det[open]:not(.is-restored-open):not(.is-closing) > .tl-det-shell > .tl-det-clip {
+      transform: translate3d(0, -4px, 0);
+    }
   }
   .turn.is-entering,
   .turn > .is-entering,
