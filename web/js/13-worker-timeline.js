@@ -199,17 +199,7 @@
     const s = rounded % 60;
     return `${m}m ${s < 10 ? "0" : ""}${s}s`;
   }
-  function tlFormatCompactDurMs(ms) {
-    const n = Number(ms);
-    if (!Number.isFinite(n) || n < 50) return "";
-    const sec = n / 1000;
-    if (sec < 10) return sec.toFixed(1) + "s";
-    const rounded = Math.round(sec);
-    if (rounded < 60) return rounded + "s";
-    const m = Math.floor(rounded / 60);
-    const s = rounded % 60;
-    return `${m}m ${s < 10 ? "0" : ""}${s}s`;
-  }
+  function tlFormatCompactDurMs(ms) { return tlFormatDurMs(ms); }
   function tlFormatRunningMs(ms) {
     const sec = Math.max(0.1, Number(ms) / 1000);
     if (sec < 60) return sec.toFixed(1) + "s";

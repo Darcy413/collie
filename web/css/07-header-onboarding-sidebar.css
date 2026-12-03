@@ -1,10 +1,3 @@
-/* ═══════════════════════════════════════════════════════════════════════
-   方案 B · 极致拟人沉浸顶栏 (Plan B immersive header)
-   Trigger keeps only Collie + living dot + human status (+ restrained amber
-   nudge at >=75%). Model catalog / context meter / manual handover live in
-   the native #collie-head-pop Popover. Every color is an existing token;
-   motion uses transform/opacity only (plus a paint-only SVG dash transition).
-   ═══════════════════════════════════════════════════════════════════════ */
 
 /* ── Trigger: the whole title area is the popover button ─────────────── */
 #collie-head-btn.hdr-btn {
@@ -106,9 +99,6 @@
 /* ── Popover surface (native Top Layer; tokens shared with .pm-pop) ──── */
 .chp-pop {
   box-sizing: border-box;
-  /* 336px fits the head wordmark + lightweight engine trigger beside the
-     common status badges and the dropdown's ~168px vertical list; phones
-     keep calc(100vw - 24px) via the max-width:430px media query below. */
   width: min(336px, calc(100vw - 24px));
   max-height: min(460px, calc(var(--vh, 100dvh) - 32px));
   padding: 0;
@@ -125,9 +115,6 @@
 .chp-pop::backdrop { background: transparent; }
 .chp-pop[popover]:not(:popover-open):not(.chp-fallback-open) { display: none; }
 .chp-pop:is(:popover-open, .chp-fallback-open) {
-  /* Flex column so a long real catalog (28 rows) scrolls inside the model
-     list while the context meter and handover CTA stay pinned in view.
-     With few rows the box still shrinks to its content. */
   display: flex;
   flex-direction: column;
 }
@@ -146,11 +133,6 @@
   .chp-pop:is(:popover-open, .chp-fallback-open) { animation: none; }
 }
 
-/* CSS Anchor Positioning where supported; JS clamp mirrors it elsewhere.
-   The area keyword/gate mirror the approved Plan B prototype exactly:
-   block-end places the pop below the trigger (flipping above via
-   position-try-fallbacks when space is tight); span-inline-end resolves to
-   the pop's inline-start edge aligning with the trigger's inline-start. */
 @supports (position-area: block-end) {
   .chp-pop[popover] {
     position-anchor: --chp-anchor;
@@ -173,9 +155,6 @@
   inset: auto;
   margin: 0;
   z-index: 90;
-  /* The JS clamp writes explicit left/top; anchor area geometry must not
-     keep resolving the box against --chp-anchor (which would override the
-     clamped coordinates, e.g. the full-width phone pop). */
   position-area: none;
   position-anchor: auto;
 }
@@ -241,10 +220,6 @@
 /* ── Sections + model radio list ─────────────────────────────────────── */
 .chp-pop .pop-sec { padding: 10px; }
 .chp-pop .pop-sec + .pop-sec { border-top: 1px solid var(--line); }
-/* The model section is the flexible middle of the pop column: it absorbs
-   the pop's max-height cap and its list scrolls internally, keeping the
-   context/handover section (pop-sec-ctx) visible without scrolling past
-   dozens of catalog rows. */
 .chp-pop .pop-sec-models {
   flex: 1 1 auto;
   min-height: 0;
@@ -449,15 +424,6 @@
   .chp-pop { width: calc(100vw - 24px); max-height: min(440px, calc(var(--vh, 100dvh) - 24px)); }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   #t16566 · Plan B thinking indicator: one strictly concentric thin ring.
-   The global .dot.working composite (thick inset "o" + a 2x-radius rotating
-   arc on a rounded square) could catch a frame where the arc reads as a
-   detached "(" glued to the "o" — the crooked "(o" screenshot. Header and
-   pop-badge scoped rules replace BOTH layers with a single co-radius track
-   ring plus an exactly overlaid rotating arc (same box, same border width,
-   same center). Global .dot.working stays untouched for sidebar/crew surfaces.
-   ═══════════════════════════════════════════════════════════════════════ */
 #collie-head-btn .dot.sm.working,
 #collie-head-btn .dot.sm.starting {
   --chp-ring-size: 11px;
@@ -475,10 +441,6 @@
   content: "";
   position: absolute;
   box-sizing: border-box;
-  /* Center on the dot's center: the containing block is the padding box,
-     but symmetric borders make its center identical to the border-box
-     center, so the arc box exactly overlays the track ring at any border
-     width / pixel snapping. */
   left: 50%;
   top: 50%;
   width: var(--chp-ring-size);
@@ -539,19 +501,6 @@
   }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   #t16729 · Minimal lightweight engine dropdown in the pop head.
-   The old horizontal solid-black pills are gone: a low-weight text trigger
-   sits directly under the "Collie" wordmark with its label's left edge
-   exactly aligned to the wordmark; clicking expands a clean vertical list
-   (any engine count stacks without wrapping; the panel scrolls for 10+)
-   with a single ✓ on the live engine. The list is an in-pop absolute
-   panel — no nested popover, no close-jump/clipping traps. Motion uses
-   opacity/transform only.
-   ═══════════════════════════════════════════════════════════════════════ */
-/* The brand + engine cluster keeps its natural width on the head row;
-   under a long status badge the badge is the only flex item allowed to
-   shrink and ellipsize. */
 .chp-pop .pop-head .pop-id { flex: 0 0 auto; }
 
 /* Dropdown wrapper: positioning context for the floating list; the base
@@ -563,10 +512,6 @@
   white-space: normal;
 }
 
-/* Trigger: quiet secondary text + a hairline caret, no filled capsule.
-   The -4px left margin paired with 4px left padding keeps the label glyph
-   edge exactly on the .pop-id-name ("Collie") left edge while the faint
-   hover wash extends 4px to the left of the alignment line. */
 .chp-eng-trigger {
   appearance: none;
   -webkit-appearance: none;
@@ -610,10 +555,6 @@
 }
 .chp-eng-trigger[aria-expanded="true"] .chp-eng-caret { transform: rotate(180deg); }
 
-/* Expanded vertical engine list: compact floating panel inside the pop,
-   overlaying the model section. Width follows the longest label up to a
-   cap; with many engines the panel scrolls internally instead of crowding
-   the pop or wrapping rows. */
 .chp-eng-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -643,9 +584,6 @@
   .chp-eng-caret { transition: none; }
 }
 
-/* Every engine is a full-width row on its own line: any count stacks with
-   no wrapping and no horizontal crowding; the check column is reserved so
-   names never shift when the live engine changes. */
 .chp-eng-opt {
   display: flex;
   align-items: center;
@@ -689,16 +627,11 @@
 }
 .chp-eng-opt.is-current .chp-eng-check { opacity: 1; }
 .chp-eng-opt.is-current .chp-eng-opt-name { font-weight: 600; }
-/* The engine currently being previewed (inline confirm bar visible) gets a
-   quiet amber tint; the ✓ stays on the live engine until confirm succeeds. */
 .chp-eng-opt.is-preview { color: var(--attn); }
 .chp-eng-opt.is-preview .chp-eng-opt-name { color: var(--attn); }
 .chp-eng-opt.is-preview:hover,
 .chp-eng-opt.is-preview:focus-visible { background: var(--attn-soft); }
 
-/* Long status badges (handover/done copy, esp. English) leave less room in
-   the head row: compact the badge and trigger so the wordmark cluster stays
-   on one line; the badge text still ellipsizes as a last guard. */
 .chp-pop .pop-head.is-long-badge { gap: 8px; }
 .chp-pop .pop-head.is-long-badge .pop-state-badge {
   font-size: 11px;
@@ -878,9 +811,6 @@
   stroke-linejoin: round;
 }
 
-/* Ready phase: three centered ultra-light outline capsules (existing [data-idea] path).
-   The container is a centered wrapping flex measure; pills keep a fixed 1px
-   border and constant padding so hover only repaints colors (zero reflow). */
 .ready-ideas {
   margin: 24px auto 0;
   max-width: 560px;
@@ -1130,10 +1060,6 @@
   background: var(--ok-soft);
 }
 .cli-state-ok { font-size: 11.5px; color: var(--ok); white-space: nowrap; }
-/* #t16878: macOS desktop-app-but-no-CLI precision hint. Kept extremely light:
-   a small amber dot + one 11.5px line using the attn token pair (themes both
-   define --attn with a dark-mode variant), no background pill so the checklist
-   rhythm stays unchanged. */
 .cli-desktop-hint {
   display: block;
   margin-top: 2px;
@@ -1591,8 +1517,6 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 .side.is-plan-a .foot-dev-sep { color: var(--fg-3); margin: 0 3px; }
 .side.is-plan-a .foot-dev-cnt { color: var(--fg-2); font-variant-numeric: tabular-nums; }
 
-/* Narrow overlay drawer (761–1000px, 276px): tighten rhythm so the EN
-   label 「Devices · Local online」 still fits on one line without ellipsis. */
 @media (min-width: 761px) and (max-width: 1000px) {
   .side.is-plan-a .side-foot { padding-left: 8px; padding-right: 8px; }
   .side.is-plan-a .sf-row { gap: 4px; }
@@ -1608,8 +1532,6 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 }
 
 /* ── Custom assistant identity (#t17083) + Pals avatar sync (#t17085) ── */
-/* Cropped bitmap avatars are real pictures: they must never receive the
-   legacy monochrome border-collie dark-mode invert meant for /icon.svg. */
 img.av-bitmap { object-fit: cover; }
 :root:not([data-theme="light"]) .avatar img.av-bitmap,
 :root:not([data-theme="light"]) .td-av img.av-bitmap,
@@ -1654,8 +1576,6 @@ img.av-bitmap { object-fit: cover; }
 }
 
 @media (max-width: 760px), (pointer: coarse) {
-  /* Eliminate 150ms non-composited border-color/box-shadow focus/blur transition storms
-     on mobile composers while preserving instant crisp focus border feedback. */
   .cbox, .td-cbox, .composer textarea, .td-ta { transition: none; }
 }
 

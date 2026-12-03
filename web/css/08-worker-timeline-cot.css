@@ -1811,8 +1811,6 @@ dialog::backdrop {
   }
 }
 
-/* Wide-short touchscreens (e.g. iPhone Duo 874x674, phone landscape, iPad mini landscape):
-   compact top/bottom chrome so soft-keyboard mode leaves multi-line chat room. */
 @media (min-width: 761px) and (max-height: 700px) and (pointer: coarse) {
   :root { --head-h: 48px; }
   .collie-top { padding: 4px 14px 4px; }

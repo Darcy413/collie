@@ -13458,58 +13458,29 @@
         return { mutated: true, added: 0, updated: 0, removed: 0, reused: 0, animated: 0, earlierAnimated: 0, fullRebuild: true, layoutChanged: true };
       }
       const frag = document.createDocumentFragment();
+      const stampInit = (el, it) => {
+        el._collieKey = it.key;
+        el._collieSig = it.sig;
+        if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
+        if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
+        if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
+        if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
+        if (it.entryId !== undefined) el._collieEntryId = it.entryId;
+        markSuperAnimatedKey(it.key);
+        if (it.entryId) markSuperAnimatedKey(it.entryId);
+        nodeMap.set(it.key, el);
+        frag.appendChild(el);
+      };
+      let parsed = null;
       if (items.length > 16) {
         _superPatchTpl.innerHTML = items.map((it) => it.render()).join("");
-        const parsed = [..._superPatchTpl.content.children];
-        if (parsed.length === items.length) {
-          for (let i = 0; i < items.length; i++) {
-            const el = parsed[i], it = items[i];
-            el._collieKey = it.key;
-            el._collieSig = it.sig;
-            if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
-            if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
-            if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
-            if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
-            if (it.entryId !== undefined) el._collieEntryId = it.entryId;
-            markSuperAnimatedKey(it.key);
-            if (it.entryId) markSuperAnimatedKey(it.entryId);
-            nodeMap.set(it.key, el);
-            frag.appendChild(el);
-          }
-        } else {
-          _superPatchTpl.innerHTML = "";
-          for (let i = 0; i < items.length; i++) {
-            const it = items[i], el = parseSuperNode(it.render());
-            if (!el) continue;
-            el._collieKey = it.key;
-            el._collieSig = it.sig;
-            if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
-            if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
-            if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
-            if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
-            if (it.entryId !== undefined) el._collieEntryId = it.entryId;
-            markSuperAnimatedKey(it.key);
-            if (it.entryId) markSuperAnimatedKey(it.entryId);
-            nodeMap.set(it.key, el);
-            frag.appendChild(el);
-          }
-        }
-      } else {
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i], el = parseSuperNode(it.render());
-          if (!el) continue;
-          el._collieKey = it.key;
-          el._collieSig = it.sig;
-          if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
-          if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
-          if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
-          if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
-          if (it.entryId !== undefined) el._collieEntryId = it.entryId;
-          markSuperAnimatedKey(it.key);
-          if (it.entryId) markSuperAnimatedKey(it.entryId);
-          nodeMap.set(it.key, el);
-          frag.appendChild(el);
-        }
+        const kids = [..._superPatchTpl.content.children];
+        if (kids.length === items.length) parsed = kids;
+        else _superPatchTpl.innerHTML = "";
+      }
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i], el = parsed ? parsed[i] : parseSuperNode(it.render());
+        if (el) stampInit(el, it);
       }
       while (box.firstChild) box.removeChild(box.firstChild);
       box.appendChild(frag);
@@ -37577,17 +37548,7 @@
     const s = rounded % 60;
     return `${m}m ${s < 10 ? "0" : ""}${s}s`;
   }
-  function tlFormatCompactDurMs(ms) {
-    const n = Number(ms);
-    if (!Number.isFinite(n) || n < 50) return "";
-    const sec = n / 1000;
-    if (sec < 10) return sec.toFixed(1) + "s";
-    const rounded = Math.round(sec);
-    if (rounded < 60) return rounded + "s";
-    const m = Math.floor(rounded / 60);
-    const s = rounded % 60;
-    return `${m}m ${s < 10 ? "0" : ""}${s}s`;
-  }
+  function tlFormatCompactDurMs(ms) { return tlFormatDurMs(ms); }
   function tlFormatRunningMs(ms) {
     const sec = Math.max(0.1, Number(ms) / 1000);
     if (sec < 60) return sec.toFixed(1) + "s";
@@ -48322,46 +48283,23 @@
         return { mutated: true, added: 0, updated: 0, removed: 0, reused: 0, fullRebuild: true };
       }
       const frag = document.createDocumentFragment();
+      let parsed = null;
       if (items.length > 16) {
         _superPatchTpl.innerHTML = items.map((it) => it.render()).join("");
-        const parsed = [..._superPatchTpl.content.children];
-        if (parsed.length === items.length) {
-          for (let i = 0; i < items.length; i++) {
-            const el = parsed[i], it = items[i];
-            el._tdKey = it.key;
-            el._tdSig = it.sig;
-            if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
-            if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
-            if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
-            nodeMap.set(it.key, el);
-            frag.appendChild(el);
-          }
-        } else {
-          _superPatchTpl.innerHTML = "";
-          for (let i = 0; i < items.length; i++) {
-            const it = items[i], el = parseSuperNode(it.render());
-            if (!el) continue;
-            el._tdKey = it.key;
-            el._tdSig = it.sig;
-            if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
-            if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
-            if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
-            nodeMap.set(it.key, el);
-            frag.appendChild(el);
-          }
-        }
-      } else {
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i], el = parseSuperNode(it.render());
-          if (!el) continue;
-          el._tdKey = it.key;
-          el._tdSig = it.sig;
-          if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
-          if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
-          if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
-          nodeMap.set(it.key, el);
-          frag.appendChild(el);
-        }
+        const kids = [..._superPatchTpl.content.children];
+        if (kids.length === items.length) parsed = kids;
+        else _superPatchTpl.innerHTML = "";
+      }
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i], el = parsed ? parsed[i] : parseSuperNode(it.render());
+        if (!el) continue;
+        el._tdKey = it.key;
+        el._tdSig = it.sig;
+        if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
+        if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
+        if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
+        nodeMap.set(it.key, el);
+        frag.appendChild(el);
       }
       while (box.firstChild) box.removeChild(box.firstChild);
       box.appendChild(frag);
@@ -52401,27 +52339,10 @@
   let mdWorkerState = new Map();       // workerName -> "${paneId}|${label}|${status}"
   let _mdCurWorkerCandidates = null;
   function workerLinkStatus(w, a) {
-    if (w) {
-      if (w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
-      const st = workerStatus(w) || w.status || "";
-      if (st === "error") return "error";
-      if (st === "retrying") return "retrying";
-      if (st === "blocked") return "blocked";
-      if (st === "working" || st === "starting" || st === "running") return "working";
-      if (st === "waiting") return "waiting";
-      if (st === "done") return "done";
-      return "idle";
-    }
-    if (a) {
-      const st = effectiveAgentStatus(a) || "";
-      if (st === "error") return "error";
-      if (st === "retrying") return "retrying";
-      if (st === "blocked") return "blocked";
-      if (st === "working" || st === "starting" || st === "running") return "working";
-      if (st === "waiting") return "waiting";
-      if (st === "done") return "done";
-      return "idle";
-    }
+    if (w && w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
+    const st = w ? (workerStatus(w) || w.status || "") : (a ? (effectiveAgentStatus(a) || "") : "");
+    if (st === "error" || st === "retrying" || st === "blocked" || st === "waiting" || st === "done") return st;
+    if (st === "working" || st === "starting" || st === "running") return "working";
     return "idle";
   }
   function currentMdWorkerState() {

@@ -6,27 +6,10 @@
   let mdWorkerState = new Map();       // workerName -> "${paneId}|${label}|${status}"
   let _mdCurWorkerCandidates = null;
   function workerLinkStatus(w, a) {
-    if (w) {
-      if (w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
-      const st = workerStatus(w) || w.status || "";
-      if (st === "error") return "error";
-      if (st === "retrying") return "retrying";
-      if (st === "blocked") return "blocked";
-      if (st === "working" || st === "starting" || st === "running") return "working";
-      if (st === "waiting") return "waiting";
-      if (st === "done") return "done";
-      return "idle";
-    }
-    if (a) {
-      const st = effectiveAgentStatus(a) || "";
-      if (st === "error") return "error";
-      if (st === "retrying") return "retrying";
-      if (st === "blocked") return "blocked";
-      if (st === "working" || st === "starting" || st === "running") return "working";
-      if (st === "waiting") return "waiting";
-      if (st === "done") return "done";
-      return "idle";
-    }
+    if (w && w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
+    const st = w ? (workerStatus(w) || w.status || "") : (a ? (effectiveAgentStatus(a) || "") : "");
+    if (st === "error" || st === "retrying" || st === "blocked" || st === "waiting" || st === "done") return st;
+    if (st === "working" || st === "starting" || st === "running") return "working";
     return "idle";
   }
   function currentMdWorkerState() {

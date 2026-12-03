@@ -1,9 +1,6 @@
 /* ─── v0.2.92: Decision Card Micro-Upgrade (inline 「补充一句」 + collapsible <details> receipt) ─── */
 .decision-wrap { margin: 2px 0 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; max-width: 100%; overflow: visible; }
 .decision-wrap > .reply-opts { margin: 0; }
-/* #t17337 Rule 2: an immediately-preceding --opt card receded by an unquoted
-   direct reply leaves the pending bar/badge and softens in-stream while keeping
-   every capsule clickable (returns to full contrast on hover/focus). */
 .decision-wrap.is-receded > .reply-opts {
   opacity: .6;
   transition: opacity .16s ease;
@@ -2425,8 +2422,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li:nth-child(n + 9) {
     animation-delay: var(--cm-delay, 960ms);
   }
-  /* Rich media (tables/code/KPI/steps/Callout/Mermaid/SVG/HTML cards) & interactive blocks:
-     0-displacement gentle pure fade-in without mask-image (preserves focus outlines on interactive & scroll regions) */
   #v-collie .say[data-enter^="collie"] .msg.assistant > :is(
     pre, table, figure, img, svg,
     .code-block, .md-code, .md-table, .md-table-card, .md-math-block,

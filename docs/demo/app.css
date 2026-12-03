@@ -450,8 +450,6 @@ a { color: inherit; }
   width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important;
   border: 0 !important; white-space: nowrap !important;
 }
-/* Keep composer <input type="file"> mounted in the render tree (not display:none) so
-   macOS Chrome PWA / WebKit native file pickers open reliably via showPicker() or click(). */
 .file-picker-input {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; border: 0;
   overflow: hidden; clip-path: inset(50%); opacity: 0; pointer-events: none;
@@ -540,9 +538,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .notepane { padding-top: var(--kb-top, 0px); padding-bottom: var(--kb-inset, 0px); }
 }
 @media (max-width: 760px) {
-  /* Keep composer & top bars opaque & stacked above chat scroller during GPU FLIP
-     keyboard glide, and clip only top/sides (leaving bottom open) while keyboard-open
-     FLIP lifts the viewport-sized scroller and composer from below. */
   #v-collie .composer, #v-ext .composer, #v-ext .ext-bar { background: var(--bg); z-index: 4; }
   #v-ext .d-head { position: relative; z-index: 6; }
   #thread-drawer .td-handle, #thread-drawer .td-head, #thread-drawer .td-workers { position: relative; z-index: 4; background: var(--bg); }
@@ -705,11 +700,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app.side-collapsed { --side-w: 54px; }
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-full { display: none; }
   .app.side-collapsed:not(.is-side-opening) > .side:not(.is-side-closing) .side-rail { display: flex; }
-  /* Flat same-plane 240ms GPU glide with counter-translated anchored rail so icons NEVER disappear mid-glide (#t12980, #t12984, #t12988).
-     Expand (.app.is-side-opening) settles target --side-w on Frame 0 (Plan A, #t22686) while
-     overflow: visible on .main lets GPU-translated .viewer.chatbg, #super-composer, and .d-title
-     glide cleanly to 0 with zero T=240ms rewrap or jump. Collapse (.app.is-side-closing) keeps
-     staging --side-w across the glide for zero Frame-0 reflow and zero end bounce (#t20924). */
   .app.side-collapsed.is-side-closing,
   .app.is-side-closing { --side-w: var(--side-anim-w, 300px); }
   .app.is-side-closing > .main { overflow: visible; }
@@ -774,8 +764,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .side-full { display: flex !important; }
   .brand-toggle .bt-ico { display: none; }
 }
-/* Desktop (> 1000px) expanded sidebar hides duplicate top #crew strip from Frame 0 (#t12693, #t22686)
-   so expanding the sidebar never jumps vertically when the 240ms glide finishes. */
 @media (min-width: 1001px) {
   .app:not(.side-collapsed) #v-collie #crew { display: none; }
 }
@@ -954,8 +942,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   0%, 100% { transform: scale(.8); opacity: .75; }
   50% { transform: scale(1.16); opacity: .16; }
 }
-/* running (quiet): active state where the sidebar carries the spinner and
-   timeline rows already show "还在跑"; restrained static accent dot + halo. */
 .dot.running { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .dot.blocked { background: var(--attn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent); }
 .dot.error { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 22%, transparent); }
@@ -990,7 +976,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
     animation: spin 1.1s linear infinite;
   }
 }
-/* Worker drawer header, live status bar & detail header: strictly concentric micro-ring spinner (fixes "o)" double-ring ghosting & overflow clipping) */
 #worker-drawer .dot.working, #worker-drawer .dot.starting,
 .live-working .dot.working, .live-working .dot.starting,
 .wd-startup-note .dot.working, .wd-startup-note .dot.starting,
@@ -1040,12 +1025,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .dot.error, .dot.retrying, .dot.blocked, .dot.done { border: 1.5px solid CanvasText; box-shadow: none; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-/* How much a dot moves says how alive it is: spinning = busy, soft halo =
-   waiting on background work, calm static dot = resting/idle (0Hz at rest),
-   still ring = not running. Amber is the only colour: you. */
 .dot.idle { background: var(--fg-3); opacity: .6; }
-/* Pause continuous ambient animations when the tab is hidden, when nothing is
-   actively working, or while actively scrolling the main chat column. */
 html.is-bg .dot,
 html.is-bg .dot::after,
 html.is-bg .tl-node-live::after,
@@ -1093,12 +1073,8 @@ html.is-idle .working-row .wk-t {
   contain: layout style;
 }
 @media (max-width: 760px) {
-  /* Narrow viewports manage keyboard height exclusively via #app height + --vtop;
-     pin #v-collie to 0/0 so a stale wide-mode --kb-top/--kb-inset can never float the composer. */
   #v-collie { top: 0; bottom: 0; }
 }
-/* Keep #v-collie's layout tree, containment box, and scroll position warm across sidebar
-   route switches without inherited visibility/pointer-events style invalidation. */
 #v-collie.is-parked {
   z-index: 0;
   contain: strict;
@@ -1111,9 +1087,6 @@ html.is-idle .working-row .wk-t {
   }
 }
 @supports (-webkit-touch-callout: none) {
-  /* iOS Safari / WebKit PWA: avoid content-visibility: hidden skipped-subtree
-     hit-test desync when returning from full-screen worker (#/p, #/h) or
-     other views back to #/collie. */
   #v-collie.is-parked {
     content-visibility: visible;
     visibility: hidden;
@@ -1146,8 +1119,6 @@ html.is-idle .working-row .wk-t {
 .d-meta > * { white-space: nowrap; flex: none; }
 .d-meta > .mono { flex: 0 1 auto; min-width: 0; }
 .d-meta > .d-worker-id { flex: 0 1 auto; min-width: 0; max-inline-size: 220px; }
-/* Preserve status-dot outer halo/pulse rings (3px box-shadow / ::after) in
-   worker headers instead of slicing their left edge at the container boundary. */
 #detail .d-meta { overflow: visible; }
 @supports (overflow-clip-margin: 6px) {
   #detail .d-meta { overflow: clip; overflow-clip-margin: 6px; }
@@ -1241,29 +1212,16 @@ html.is-idle .working-row .wk-t {
   --thread-gap: 28px;
   gap: var(--thread-gap);
 }
-/* Rhythm: a turn gets real space; quiet rows (tools, events) sit close.
-   Flex gap avoids `.thread > * + *`, which otherwise causes Blink to schedule
-   a full-subtree style recalculation on #super-thread when a row is removed. */
 .thread > .tools + .tools, .thread > .event + .event, .thread > .event + .needs { margin-top: calc(8px - var(--thread-gap)); }
 .thread > .tools { margin-top: calc(14px - var(--thread-gap)); }
 .thread > .tools:first-child { margin-top: 14px; }
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
-/* Transient offscreen row parking ONLY during desktop drawer width changes (exact
-   pre-measured contain-intrinsic-block-size, restored in <=4ms idle slices after
-   glide settles): keeps layout cost O(visible rows) instead of O(all messages)
-   without any content-visibility: auto scroll-up height mismatch. */
 @supports (content-visibility: hidden) {
   #super-thread > .is-layout-parked {
     content-visibility: hidden;
   }
 }
-/* Do not apply content-visibility: auto to #super-thread rows: the main chat
-   opens at the bottom and scrolls upward into never-laid-out messages above the
-   viewport, where placeholder-vs-actual height mismatches cause violent scroll
-   jumps (especially on Safari/iOS without overflow-anchor) and blank-box
-   flicker during fast touch momentum flings. Per-row layout/style containment
-   already isolates incremental message appends and updates. */
 .chatbg .thread { overflow: visible; min-height: 100%; }
 /* "还在跑" follows the last message instead of sitting at the bottom. */
 .chatbg .thread:has(+ .working-row:not([hidden])) { min-height: 0; }
@@ -1374,9 +1332,6 @@ html.is-idle .working-row .wk-t {
 .msg.assistant ul, .msg.assistant ol { margin: 0 0 1em; padding-left: 1.3em; }
 .msg.assistant li { margin: .4em 0; padding-left: .15em; }
 .msg.assistant li::marker { color: var(--fg-3); }
-/* Bring plain unordered bullets and ordered numerals inside each <li> content box (x >= 0)
-   so ink-feather mask-image sweeps the marker alongside the opening character from Frame 0
-   instead of clipping outside ::marker boxes until mask cleanup. */
 .msg.assistant ul:not([class]),
 .msg.assistant ol:not([class]) {
   list-style: none;
@@ -1606,10 +1561,6 @@ html.is-idle .working-row .wk-t {
 @media (max-width: 760px) {
   #v-collie .mine > .re { max-width: min(86%, 320px); }
 }
-/* Under a Collie message: copy, quote, its time. The row keeps its place
-   and shows on hover; on a phone it opens when you tap the message. */
-/* It takes no room of its own: it sits in the gap before the next item
-   (and keeps its room only when a close follow-up message leaves no gap). */
 .msg-acts { display: flex; align-items: center; gap: 2px; height: 24px; margin: 0 0 -24px -6px; color: var(--fg-3); position: relative; z-index: 1;
   opacity: 0; pointer-events: none; }
 #v-collie .say:hover .msg-acts, #v-collie .msg.show-time .msg-acts, #v-collie .say .msg-acts:focus-within { opacity: 1; pointer-events: auto; }
@@ -1842,8 +1793,6 @@ html.is-idle .working-row .wk-t {
   opacity: 1;
   pointer-events: auto;
 }
-/* On hover-capable desktop, fold the un-clapped clap slot at rest so a downvoted
-   message's thumb aligns flush with body text and clapped state (no 26px ghost gap). */
 @media (hover: hover) {
   #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn {
     width: 0;
@@ -1872,8 +1821,6 @@ html.is-idle .working-row .wk-t {
       margin-inline-end .16s var(--ease-out-expo, ease);
   }
 }
-/* When pure --check + copy-open merges into the inline .reply-check-co row,
-   .msg-acts has no copy-open button so it returns to quiet hover-reveal behavior. */
 #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg-acts {
   opacity: 0;
   pointer-events: none;
@@ -2134,8 +2081,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .td-copy-open:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
 .td-copy-open.is-copied:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
 .td-copy-open.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
-/* Unified inline copy-open + pure --check row (main chat & thread drawer):
-   primary copy-open capsule on the left + borderless quiet "Mark as done" text button on the right. */
 .reply-opts.reply-check-co {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   min-block-size: 30px; margin: -2px 0 4px;
@@ -2434,11 +2379,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   0%, 30% { opacity: .8; }
   100% { opacity: 0; }
 }
-/* Quick-reply choices under a Collie question: first is the recommended pick.
-/* Option row wraps whole capsules via flex-wrap and allows long option labels to
-   wrap naturally across lines inside the button (no ellipsis truncation on narrow
-   phones); 18px radius preserves a capsule look on 1-line pills while staying
-   softly rounded on 2+ lines, and min-block-size keeps 32px/44px touch heights. */
 .reply-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; overflow: visible; }
 .thumbs + .reply-opts { margin-top: 8px; }
 .reply-opt {
@@ -2479,16 +2419,9 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 @media (pointer: coarse) {
   .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 9px 15px; border-radius: 18px; font-size: 14px; line-height: 1.35; }
-  /* Match the option capsules' 44px touch height so every capsule in a row has
-     the same height and stays vertically centered (#t17116). */
   .reply-more-btn { min-block-size: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-opt { transition: none; } }
-/* Pending --check ACTION (#t16866): hollow box + explicit「标为已处理」label.
-   The old faint pill carried a completed-check glyph and the done copy, so
-   users read an unclicked card as already handled. Geometry (min-size/padding/
-   radius) is identical at rest and hover: only color/wash/transform move, so
-   hover/state changes never force reflow. */
 .reply-ack {
   display: inline-flex; align-items: center; gap: 5px;
   min-block-size: 30px; min-inline-size: 30px; padding: 5px 13px 5px 10px;
@@ -2506,9 +2439,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .reply-ack svg { width: 16px; height: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-ack { transition: none; } }
-/* Settled --check receipt after the human marked it done: borderless plain
-   weakened text with a small check, visually receded so it can never be
-   mistaken for the pending action above. */
 .reply-ack-done {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 1px; border: 0; border-radius: 0; background: transparent;
@@ -2690,14 +2620,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar { width: var(--say-av, 26px); height: var(--say-av, 26px); border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; background: var(--bg); margin-top: 2px; }
 .avatar img { display: block; width: 20px; height: 20px; }
 
-/* Same-run Collie supplements stay grouped (empty quiet avatar rail), but the
-   boundary is deliberately airier than an in-message paragraph (~1em) and gets
-   an extremely restrained hairline aligned to the message column. The margin
-   formula cancels the flex --thread-gap so the effective rhythm is 22px on
-   desktop (gap 28 + margin -6) and on phones (gap 22 + margin 0); the line
-   sits at the midpoint of that rhythm. Split boundaries drop .cont entirely
-   and keep the full 28/22px turn gap plus the restored avatar. The hairline
-   uses ::after because ::before is reserved for the in-active-thread cue. */
 .thread > .say.cont { margin-top: calc(22px - var(--thread-gap)); }
 .say.cont .avatar { border-color: transparent; background: none; }
 #v-collie .thread > .say.cont::after {
@@ -3111,13 +3033,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ask > .ask-login-hint { padding: 9px 14px 11px; font-size: 12px; }
   .ask-card > .ask-login-hint { padding: 8px 10px; font-size: 12px; }
   .ask-login-hint .ask-login-cmd { white-space: normal; overflow-wrap: anywhere; }
-  /* Narrow screens: the retry pill drops to its own full-width row so the
-     bilingual label never clips and the tap target stays generous. */
   .ask-login-retry { margin-left: 0; flex: 1 1 100%; padding: 8px 12px; }
 }
 
-/* Inline CLI sign-in notice in #super-thread: frameless warm advisory strip
-   distinguishing Collie itself from an unsigned-in underlying CLI. */
 .router-auth-note {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px;
   padding: 12px 15px; border-radius: 12px;
@@ -3430,9 +3348,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .crew::-webkit-scrollbar { display: none; }
 .crew:empty { display: none; }
-/* Desktop (> 760px): left sidebar stays visible and carries the spinner, so #crew
-   keeps full names and pinned quick-jump with calm static dots (blocked stays amber).
-   Narrow screens (<= 760px) hide the sidebar, so #crew keeps spinning. */
 @media (width > 760px) {
   .crew .dot.working, .crew .dot.starting, .crew .dot.waiting {
     width: 8px; height: 8px;
@@ -3575,8 +3490,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 
 /* composer: one box as wide as the conversation column */
 .composer { position: relative; padding: 6px max(12px, calc((100% - var(--col) - 24px) / 2)) 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); contain: layout style; }
-/* Keep #v-collie's composer opaque and stacked cleanly above .viewer.chatbg across all
-   viewports so scrolled text never bleeds across subpixel bottom-edge seams. */
 #v-collie .composer { background: var(--bg); z-index: 4; }
 .super-jump {
   position: absolute;
@@ -3750,8 +3663,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
 }
 @media (max-width: 760px) {
-  /* Anchor jump-to-bottom on the trailing edge on narrow viewports so it stays
-     clear of left/center option pills (.reply-opt) and main message text. */
   .super-jump {
     left: auto;
     right: 14px;
@@ -3890,10 +3801,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   background: color-mix(in oklab, var(--fg) 8%, transparent);
   color: var(--fg);
 }
-/* #t16866: one-click「标为已处理」control on pending bar/rows. Same quiet
-   geometry language as .pending-x (which stays for unpin), but the hollow
-   box glyph and a slightly stronger resting opacity make the dismiss action
-   discoverable without turning the bar into a row of loud buttons. */
 .pending-done {
   flex: none; min-width: 28px; min-height: 28px; width: 28px; height: 28px;
   display: grid; place-items: center; padding: 0;
@@ -3917,8 +3824,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   background: color-mix(in oklab, var(--fg) 8%, transparent);
   color: var(--fg);
 }
-/* #t17337 Rule 3: ultra-light trailing「全部略过 / Dismiss all」action when
-   pending count >= 2; quiet by default, crisp on hover/focus/touch. */
 .pending-dismiss-all {
   flex: none;
   display: inline-flex; align-items: center; justify-content: center;
@@ -4314,8 +4219,6 @@ dialog.sheet:not(.int-sheet):not(.tm-sheet):not(.mem-io-sheet)[open] {
   dialog.sheet:not(.int-sheet):not(.tm-sheet):not(.mem-io-sheet)::backdrop { transition-duration: .06s; }
 }
 .sheet form { display: flex; flex-direction: column; max-height: inherit; }
-/* One scroller: the body. The dialog itself never scrolls (its border would
-   otherwise make the form 2px too tall and add a second scrollbar). */
 dialog.sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
 dialog#launch {
@@ -4327,11 +4230,6 @@ dialog#launch {
 .sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; flex: 1; min-height: 0; scrollbar-width: thin; }
 .sheet-note { margin: 0; padding: 0 20px 4px; font-size: 12px; line-height: 1.6; }
 .sheet .field { padding: 10px 20px; }
-/* ─── unified three-in-one right drawer (file preview / reply-thread / dispatched worker) ───
-   Wide fine-pointer desktop (>= 1281px, hover: hover, pointer: fine): docked in column 3 with zero
-   grid-template-columns animation (1 single layout pass so left main stream yields & optically centers);
-   tablet / iPad (all 761-1280px plus touch tablets including 11" 1194x834 & 13" 1366x1024): pure-GPU
-   right slide-over sheet with zero main-chat reflow; mobile (<= 760px): bottom sheet with grabber. */
 @media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
   .app { grid-template-columns: var(--side-w) minmax(0, 1fr) 0px; }
   .drawer-scrim, .file-scrim, .thread-scrim, .worker-scrim { display: none !important; pointer-events: none !important; }
@@ -4372,9 +4270,6 @@ dialog#launch {
     backface-visibility: hidden;
     will-change: transform;
   }
-  /* Right-pinned smooth resize glide: outer drawer stays welded to viewport right (0 translateX,
-     0 right-edge overflow/clip) while its fixed overlay width glides smoothly from fromW -> toW
-     isolated from .app/.main (zero 40k-node main-chat reflow, zero end-of-animation body snap). */
   .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing),
   .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) {
     position: fixed;
@@ -4424,8 +4319,6 @@ dialog#launch {
   .app.has-drawer.is-drawer-narrowing .side-drawer .tl-step.is-running .tl-line::after {
     animation-play-state: paused !important;
   }
-  /* Non-inheriting per-container width caps: keeps --col on #v-collie untouched so
-     staging/clearing column cap never triggers a 40k-node UpdateLayoutTree recalc. */
   #v-collie.has-drawer-col-cap .thread,
   #v-collie.has-drawer-col-cap .working-row {
     padding-inline: max(20px, calc((100% - var(--drawer-col-cap, var(--col))) / 2));
@@ -4598,17 +4491,8 @@ body.dragging { cursor: col-resize; user-select: none; }
   :root:not([data-theme="light"]) .sd-back { background: var(--bg-3); }
   :root:not([data-theme="light"]) .sd-back:hover { background: color-mix(in srgb, var(--fg) 12%, var(--bg-3)); color: var(--fg); }
 }
-/* The drawer ← return chrome is available at EVERY viewport. The right
-   drawer slot is mutually exclusive on desktop (1440) and iPad landscape
-   (1194) too: opening a markdown/code page replaces the Worker/话题/小本本
-   drawer, so the ← button must be visible and return to the exact origin.
-   The base rule above keeps display:none; [hidden] still wins with !important. */
 .sd-back:not([hidden]) { display: inline-flex; }
 .fv-head.has-back { gap: 8px; padding-left: 12px; }
-/* Wide desktop / iPad-landscape polish: a roomier labeled pill aligned to the
-   60px header. The <=760px block keeps the compact icon-only Worker variant,
-   and .sd-back.is-file-nav keeps its square icon-only treatment (higher
-   specificity) at every width. */
 @media (min-width: 1001px) {
   .sd-back {
     height: 32px; min-block-size: 32px;
@@ -4696,9 +4580,6 @@ body.dragging { cursor: col-resize; user-select: none; }
 .sd-meta > #wd-model {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
-/* Worker drawer header meta: preserve full metadata (engine, role, model+effort,
-   distinguishable cwd) in calm borderless paper typography while allowing
-   #wd-status's dot halo/pulse ring to render unclipped on all sides. */
 .wd-head .sd-title-row { gap: 5px; }
 .wd-head .wd-kind,
 .wd-head .wd-role {
@@ -4821,9 +4702,6 @@ body.dragging { cursor: col-resize; user-select: none; }
 .fv-md { max-width: none; width: 100%; min-width: 0; background: none; padding: 0; }
 .fv-md img { max-width: 100%; height: auto; }
 .fv-md :is(h1, h2, h3, h4, li) { scroll-margin-block: 28px; }
-/* Use ::after + isolation: isolate so list markers rendered on ::before (.msg.assistant ul/ol > li::before)
-   never override or collide with the anchor highlight, and delay 180ms so the pulse illuminates cleanly
-   after the 240ms drawer slide-in settles. */
 .fv-md .is-anchor-pulse { position: relative; isolation: isolate; }
 .fv-md .is-anchor-pulse::after {
   content: "";
@@ -5159,9 +5037,6 @@ body.dragging { cursor: col-resize; user-select: none; }
   50% { opacity: .74; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  /* Pure-GPU viewport-scoped Fluid Reveal: never animate opacity directly on #wd-thread
-     (the overflow-y: auto scroll container) so iOS Safari / WebKit ScrollingTree never
-     creates/tears down a full-scroll-height compositing layer or snaps scrollTop. */
   #wd-thread.is-content-reveal [data-wd-reveal="fluid"] {
     animation: wd-content-reveal 240ms var(--ease-out-expo) var(--wd-delay, 0ms) both;
   }
@@ -5513,8 +5388,6 @@ body.dragging { cursor: col-resize; user-select: none; }
   .threadpane.is-closing.is-closing-wide .td-text .thumb { --thumb-max-w: 320px; --thumb-max-h: 220px; }
   .app.has-thread.thread-wide .td-text.td-user-text .thumbs > .thumb:only-child,
   .threadpane.is-closing.is-closing-wide .td-text.td-user-text .thumbs > .thumb:only-child { --thumb-max-w: 460px; --thumb-max-h: 300px; }
-  /* Side-by-side focus drawer: gently recede the left main stream and suppress mirrored motion/pulses;
-     hovering, focusing, or clicking the left stream restores full opacity immediately. */
   .app.has-thread #v-collie .viewer,
   .app.has-thread #v-collie .composer {
     opacity: .64;
@@ -5634,14 +5507,10 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-av.collie img { width: 18px; height: 18px; display: block; }
 .td-av.user { background: var(--human-bg); border: 1px solid var(--human-bg); color: var(--human-line); }
 .td-av.user svg { width: 21px; height: 21px; display: block; }
-/* Continuous vertical rail only connects consecutive messages in the same branch;
-   stops cleanly before any branch switch so sibling branches never look chained. */
 .td-node:not(:last-child):not(:has(+ .td-node.is-branch)) .td-rail::after {
   content: ""; position: absolute; top: 28px; bottom: -14px; left: 50%;
   width: 0; border-left: 1px solid var(--line); transform: translateX(-.5px);
 }
-/* Restrained monochrome branch-switch divider kept strictly inside the node box
-   so content-visibility: auto paint containment never clips it. */
 .td-node.is-branch {
   --td-break-h: 22px;
   margin-top: 6px;
@@ -5778,8 +5647,6 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-cbar .send svg { width: 16px; height: 16px; stroke-width: 1.9; }
 .td-hint { flex: 1; min-width: 0; font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Tablet, iPad (including 11" 1194x834 & 13" 1366x1024 touch), & narrow desktop (<= 1280px):
-   unified pure-GPU right-side slide-over sheet with zero main-chat reflow (#t20918) */
 @media (max-width: 1280px), (hover: none), (pointer: coarse) {
   .app.has-drawer,
   .app.has-file,
@@ -5984,10 +5851,6 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     }
   }
   @supports (-webkit-touch-callout: none) {
-    /* iOS Safari / WebKit PWA: tear down closed fixed overlay drawers via
-       display: none instead of retaining a z-index: 50 display: flex layer
-       under content-visibility: hidden, preventing WebKit ScrollingTree /
-       compositor ghost hit-test regions from swallowing #v-collie taps. */
     .side-drawer[hidden] {
       display: none;
       content-visibility: visible;
@@ -5998,11 +5861,6 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
       content-visibility: auto;
       contain-intrinsic-size: auto none auto 5.5rem;
     }
-    /* Do not apply content-visibility: auto to #wd-thread rows: the worker drawer
-       opens pinned at the bottom and scrolls upward into never-laid-out messages
-       with wide tables/code blocks, where placeholder-vs-actual height mismatches
-       cause violent 300-460px scroll jumps (especially on iOS Safari without
-       overflow-anchor). Per-row contain: layout style already isolates updates. */
   }
   .side-drawer.is-dragging,
   .filepane.is-dragging,
@@ -6506,7 +6364,6 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
   color: var(--code-link-cue-hover);
   transform: translateX(1.5px);
 }
-/* File path code links: hairline monochrome file/image glyph bound via Word Joiner and centered out-of-flow so icon never distorts flex baseline or orphans on wrap. */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link::before {
   content: "\2060";
   content: "\2060" / "";
@@ -6638,7 +6495,6 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.url:is(:hover, :focus-visible) > code.code-link::after {
   color: var(--code-link-cue-hover);
 }
-/* Plain-text external links in prose (bare a.url & Markdown [label](https://...)); excludes buttons, cards, images, and code-link wrappers. */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) :is(a.url, a[href^="http://"], a[href^="https://"]):not(.btn, .re, .fpath, .worker-link, .td-worker, .snap-head, .snap-chip):not(:has(> code.code-link)):not(:has(img, svg, button, picture, video, canvas)) {
   color: inherit;
   text-decoration: underline;
@@ -7114,8 +6970,6 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 .dir-pop.sheet .dp-use { min-block-size: 38px; padding: 0 14px; font-size: 13.5px; }
 
 /* ─── Collie router pending restart bar & settings auto-save bar ─── */
-/* Restrained monochrome strip: pure main canvas background, 1px hairline
-   separator, single 6px dot cue, neutral charcoal copy, monochrome CTA button. */
 .router-pending-bar {
   display: flex; align-items: center; gap: 9px; min-width: 0;
   padding: 7px 16px; background: var(--bg);
@@ -7397,8 +7251,6 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
     body.show-main .main { display: flex; }
   }
   @supports (-webkit-touch-callout: none) {
-    /* iOS Safari / WebKit PWA: avoid content-visibility: hidden hit-test lock
-       when toggling between #/ sidebar and #/collie main view. */
     .main { content-visibility: visible; visibility: hidden; pointer-events: none; }
     body.show-main .side { content-visibility: visible; visibility: hidden; pointer-events: none; }
     body.show-main .main { content-visibility: visible; visibility: visible; pointer-events: auto; }
@@ -7549,8 +7401,6 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 .pair-hint b { color: var(--fg); font-variant-numeric: tabular-nums; }
 .card > .pair-hint { padding: 12px 16px 4px; }
 .card > .pair-hint.muted { padding: 0 16px 12px; color: var(--fg-3); font-size: 12px; }
-/* Pair-code lifecycle flash: shown only while a rotated/regenerated code is
-   fresh on screen; :empty keeps the flex gap from shifting the card layout. */
 .pair-status { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ok); }
 .pair-status:empty { display: none; }
 .pair-status.is-flash { animation: pair-status-in .25s ease; }
@@ -7623,8 +7473,6 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   .pair-grid { grid-template-columns: 1fr; }
   .thread { padding: 22px 16px 18px; --thread-gap: 22px; }
   .msg { font-size: var(--msg-fs-m, 15.5px); }
-  /* Mobile bottom sheets: keep drawer reading prose restrained (-1px from main chat, scaling with data-text)
-     and prevent .msg from asymmetrically clobbering .td-text assistant vs user messages. */
   .filepane .fv-body:not(.is-code):not(.is-html):not(.is-csv) {
     padding: 12px max(16px, env(safe-area-inset-right, 0px)) max(28px, calc(16px + env(safe-area-inset-bottom))) max(16px, env(safe-area-inset-left, 0px));
     overflow-x: hidden;
@@ -7642,9 +7490,6 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   .threadpane .td-text h4 { font-size: 1em; line-height: 1.45; }
   .workerpane .wd-thread .msg.assistant { font-size: calc(var(--msg-fs-m, 15.5px) - 1px); line-height: 1.68; }
   .dev-row { grid-template-columns: auto 1fr auto !important; }
-  /* Mobile main chat: keep Collie avatar inline beside first line on a compact 22px + 8px rail,
-     shared across .say, .say.cont, .event, and .working-row.say so every row aligns on one spine
-     without stranding the avatar on its own blank line. */
   #v-collie {
     --say-av: 22px;
     --say-gap: 8px;
@@ -8866,9 +8711,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @media (prefers-reduced-motion: no-preference) {
   .working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
   .working-row.say.working { animation: none; }
-  /* Animate inner avatar & .wk-wrap with 0-displacement ink-feather wash (never translating
-     #super-working itself past .viewer.chatbg's scroll overflow box, and keeping mask-image on
-     .wk-wrap separate from .wk-t's background-clip:text shimmer for iOS Safari safety). */
   .working-row.say[data-entering="1"] > .avatar {
     animation: cm-fade-in 480ms var(--ease-ink) both;
   }
@@ -8966,8 +8808,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .list .sublabel { font-size: 11px; font-weight: 500; letter-spacing: .04em; color: var(--fg-3); padding: 12px 10px 4px; margin-top: 4px; border-top: 1px solid var(--line); }
 
 /* "加载更早的消息" at the top of a long conversation */
-/* Older messages come in by themselves when you scroll to the top; this is
-   the quiet breathing line while they load (pure GPU transform + opacity, zero height collapse). */
 .thread > .earlier-row {
   display: flex;
   align-items: center;
@@ -9033,9 +8873,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .thread > .earlier-row {
     transition: opacity 160ms var(--ease-out-expo), transform 160ms var(--ease-out-expo);
   }
-  /* Anti-flash delay (~190ms) + gentle pure-GPU fade for worker/detail earlier loading:
-     fast (<190ms) fetches stay invisible without flashing "加载中…"; genuinely slow fetches
-     fade in calmly and exit immediately with 0ms delay when done. */
   .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready) {
     transition: opacity 220ms var(--ease-out-expo) 190ms, transform 220ms var(--ease-out-expo) 190ms;
   }
@@ -9140,9 +8977,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .viewer[data-mode="screen"]:not(.typing):not(:has(> .jump:not([hidden]))) > .screen-hint { display: block; }
 @media (max-width: 760px) { .screen { padding: 8px 10px 24px; } }
-/* xterm parks its input at the cursor, which Collie never places (herdr
-   doesn't report it): keep it fixed in the corner so focusing or typing
-   neither widens the scroll area nor jumps #screen back to the top */
 .screen .xterm-helper-textarea { position: fixed !important; left: 0 !important; top: 0 !important; pointer-events: none !important; }
 
 /* a stuck agent's dialog, answered from Collie's conversation */
@@ -9166,7 +9000,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .item.has-th .sub { padding-right: 4px; }
-/* Unify topic-bubble icon to the exact same bottom-right vertical axis as the top-right status dot (center = 14px from right) across all uniform 2-line cards (#t12764, #t12801) */
 .item-th-btn {
   position: absolute; right: 3px; bottom: 6px; z-index: 2;
   display: grid; place-items: center;
@@ -9255,12 +9088,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .list .empty-hint { list-style: none; padding: 4px 0; }
 
-/* scrollbars: silent at rest (transparent); reveal whisper-thin thumb only while actively scrolling
-   or hovering compact panels so macOS Chrome/Safari never paint permanent heavy gray bars. */
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-/* Keep scrollbar-color transition strictly off long scroll containers (.viewer.chatbg,
-   .wd-thread, .td-body, .fv-body): animating non-composited scrollbar-color on them forces
-   14+ main-thread repaint frames mid-scroll when .is-scrolling toggles. */
 .side-scroll, .np-body {
   transition: scrollbar-color .22s ease;
 }
@@ -9284,8 +9112,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     background: var(--scroll-thumb);
   }
 }
-/* Centered columns keep their scrollbar slot on both sides so unfolding a
-   section neither shifts them nor nudges them off the composer below. */
 .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: stable both-edges; }
 @media (max-width: 760px) { .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: auto; } }
 
@@ -10936,9 +10762,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-inline-name-input {
   color: var(--pm-fg-2);
 }
 
-/* First-run card name guidance: a quiet, non-blocking hint directly under the
-   nickname row. It is a single click target that opens the inline name editor;
-   the copy-invite interception replays the .is-nudge ring. */
 .pm-name-hint {
   display: flex; align-items: center; gap: 7px;
   width: 100%; min-width: 0;
@@ -12271,9 +12094,6 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-s
   .peer-req-bar .rp-btn { min-block-size: 28px; padding: 0 10px; }
 }
 
-/* Inline note rename inside the added-pal rows: the name itself is the
-   trigger (same typography as .pm-peer-name); in the slim 2-line paper flow
-   the row stays noise-free without trailing pencil icons. */
 .pm-rename-trigger {
   flex: 0 1 auto;
   display: inline-flex;
@@ -12541,7 +12361,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   dialog.int-sheet[data-modal-kind="peers"] .pm-tl-fold > summary { min-block-size: 32px; }
 }
 
-/* ─── Floating White-Paper「小本本」&「话题线」(minimalist white-paper card, unified left-biased --notes-reserve, compositor open/close & isolated 0fr->1fr expand motion) ─── */
 .notes-scrim {
   display: none; position: fixed; inset: 0; z-index: 44;
   background: rgba(10, 10, 12, .32);
@@ -12607,8 +12426,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .np-sec-panel.is-mode-entering {
     animation: np-mode-enter 130ms ease-out;
   }
-  /* Pure GPU compositor handoff synced with right-drawer glide (240ms cubic-bezier(.22, 1, .36, 1), #t13038):
-     brisk soft-yield exit so incoming drawer never clips over an opaque card, and choreographed 75ms baton-return on drawer close. */
   .notepane {
     will-change: transform, opacity;
     transition:
@@ -12991,9 +12808,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 .notepane.is-expanded .np-timer-freq { opacity: 1; }
 
-/* Docked-sidebar viewports (> 1000px, desktop + iPad landscape): keep the scroller on a
-   single opaque OverflowScrolling layer at rest (zero giant transparent nested 3D layer on
-   #super-thread) and promote transform layers only during active sidebar/drawer/notes glides. */
 @media (min-width: 1001px) {
   #v-collie .viewer.chatbg {
     will-change: scroll-position;
@@ -13006,10 +12820,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
     will-change: transform;
   }
 }
-/* Wide desktop (>= 1360px): unified left-biased optical center when floating side card is open
-   (across ALL desktop widths including >= 1664px / 1920px). Avoids CSS transition: transform so
-   Blink never triggers 40k-node PrePaint invalidation; smooth 60 FPS open/close glide is driven
-   by lightweight rAF matrix updates in app.js with transient .is-collie-gliding promotion. */
 @media (min-width: 1360px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
@@ -13057,8 +12867,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   #v-collie.has-notes .composer {
     transform: translate3d(var(--notes-shift), 0, 0);
   }
-  /* At rest, 2D translateX keeps long #super-thread merged into .viewer.chatbg's opaque
-     scrolling layer instead of allocating a giant non-opaque 3D GPU texture backing. */
   #v-collie.has-notes:not(.is-collie-gliding) .thread {
     transform: translateX(var(--notes-shift));
   }
@@ -13078,8 +12886,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 /* Narrow desktop & tablet (< 1360px): plus touch tablets including 13" iPad 1366x1024;
    auto-yields floating card; opens on demand as unified slide-in sheet (#t21025) */
 @media (max-width: 1359px), (hover: none), (pointer: coarse) {
-  /* Lift #v-collie out of layout containment while the overlay sheet or its closing scrim is active
-     so position:fixed .notes-scrim and .notepane cover the entire viewport including the left sidebar. */
   #v-collie.has-notes:not(.is-parked),
   #v-collie.is-notes-closing:not(.is-parked) {
     contain: style;
@@ -13301,9 +13107,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 /* ─── v0.2.92: Decision Card Micro-Upgrade (inline 「补充一句」 + collapsible <details> receipt) ─── */
 .decision-wrap { margin: 2px 0 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; max-width: 100%; overflow: visible; }
 .decision-wrap > .reply-opts { margin: 0; }
-/* #t17337 Rule 2: an immediately-preceding --opt card receded by an unquoted
-   direct reply leaves the pending bar/badge and softens in-stream while keeping
-   every capsule clickable (returns to full contrast on hover/focus). */
 .decision-wrap.is-receded > .reply-opts {
   opacity: .6;
   transition: opacity .16s ease;
@@ -15725,8 +15528,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li:nth-child(n + 9) {
     animation-delay: var(--cm-delay, 960ms);
   }
-  /* Rich media (tables/code/KPI/steps/Callout/Mermaid/SVG/HTML cards) & interactive blocks:
-     0-displacement gentle pure fade-in without mask-image (preserves focus outlines on interactive & scroll regions) */
   #v-collie .say[data-enter^="collie"] .msg.assistant > :is(
     pre, table, figure, img, svg,
     .code-block, .md-code, .md-table, .md-table-card, .md-math-block,
@@ -15828,13 +15629,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 @keyframes gm-swap { from { opacity: .5; } }
 
 
-/* ═══════════════════════════════════════════════════════════════════════
-   方案 B · 极致拟人沉浸顶栏 (Plan B immersive header)
-   Trigger keeps only Collie + living dot + human status (+ restrained amber
-   nudge at >=75%). Model catalog / context meter / manual handover live in
-   the native #collie-head-pop Popover. Every color is an existing token;
-   motion uses transform/opacity only (plus a paint-only SVG dash transition).
-   ═══════════════════════════════════════════════════════════════════════ */
 
 /* ── Trigger: the whole title area is the popover button ─────────────── */
 #collie-head-btn.hdr-btn {
@@ -15936,9 +15730,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 /* ── Popover surface (native Top Layer; tokens shared with .pm-pop) ──── */
 .chp-pop {
   box-sizing: border-box;
-  /* 336px fits the head wordmark + lightweight engine trigger beside the
-     common status badges and the dropdown's ~168px vertical list; phones
-     keep calc(100vw - 24px) via the max-width:430px media query below. */
   width: min(336px, calc(100vw - 24px));
   max-height: min(460px, calc(var(--vh, 100dvh) - 32px));
   padding: 0;
@@ -15955,9 +15746,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 .chp-pop::backdrop { background: transparent; }
 .chp-pop[popover]:not(:popover-open):not(.chp-fallback-open) { display: none; }
 .chp-pop:is(:popover-open, .chp-fallback-open) {
-  /* Flex column so a long real catalog (28 rows) scrolls inside the model
-     list while the context meter and handover CTA stay pinned in view.
-     With few rows the box still shrinks to its content. */
   display: flex;
   flex-direction: column;
 }
@@ -15976,11 +15764,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .chp-pop:is(:popover-open, .chp-fallback-open) { animation: none; }
 }
 
-/* CSS Anchor Positioning where supported; JS clamp mirrors it elsewhere.
-   The area keyword/gate mirror the approved Plan B prototype exactly:
-   block-end places the pop below the trigger (flipping above via
-   position-try-fallbacks when space is tight); span-inline-end resolves to
-   the pop's inline-start edge aligning with the trigger's inline-start. */
 @supports (position-area: block-end) {
   .chp-pop[popover] {
     position-anchor: --chp-anchor;
@@ -16003,9 +15786,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   inset: auto;
   margin: 0;
   z-index: 90;
-  /* The JS clamp writes explicit left/top; anchor area geometry must not
-     keep resolving the box against --chp-anchor (which would override the
-     clamped coordinates, e.g. the full-width phone pop). */
   position-area: none;
   position-anchor: auto;
 }
@@ -16071,10 +15851,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 /* ── Sections + model radio list ─────────────────────────────────────── */
 .chp-pop .pop-sec { padding: 10px; }
 .chp-pop .pop-sec + .pop-sec { border-top: 1px solid var(--line); }
-/* The model section is the flexible middle of the pop column: it absorbs
-   the pop's max-height cap and its list scrolls internally, keeping the
-   context/handover section (pop-sec-ctx) visible without scrolling past
-   dozens of catalog rows. */
 .chp-pop .pop-sec-models {
   flex: 1 1 auto;
   min-height: 0;
@@ -16279,15 +16055,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .chp-pop { width: calc(100vw - 24px); max-height: min(440px, calc(var(--vh, 100dvh) - 24px)); }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   #t16566 · Plan B thinking indicator: one strictly concentric thin ring.
-   The global .dot.working composite (thick inset "o" + a 2x-radius rotating
-   arc on a rounded square) could catch a frame where the arc reads as a
-   detached "(" glued to the "o" — the crooked "(o" screenshot. Header and
-   pop-badge scoped rules replace BOTH layers with a single co-radius track
-   ring plus an exactly overlaid rotating arc (same box, same border width,
-   same center). Global .dot.working stays untouched for sidebar/crew surfaces.
-   ═══════════════════════════════════════════════════════════════════════ */
 #collie-head-btn .dot.sm.working,
 #collie-head-btn .dot.sm.starting {
   --chp-ring-size: 11px;
@@ -16305,10 +16072,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   content: "";
   position: absolute;
   box-sizing: border-box;
-  /* Center on the dot's center: the containing block is the padding box,
-     but symmetric borders make its center identical to the border-box
-     center, so the arc box exactly overlays the track ring at any border
-     width / pixel snapping. */
   left: 50%;
   top: 50%;
   width: var(--chp-ring-size);
@@ -16369,19 +16132,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   #t16729 · Minimal lightweight engine dropdown in the pop head.
-   The old horizontal solid-black pills are gone: a low-weight text trigger
-   sits directly under the "Collie" wordmark with its label's left edge
-   exactly aligned to the wordmark; clicking expands a clean vertical list
-   (any engine count stacks without wrapping; the panel scrolls for 10+)
-   with a single ✓ on the live engine. The list is an in-pop absolute
-   panel — no nested popover, no close-jump/clipping traps. Motion uses
-   opacity/transform only.
-   ═══════════════════════════════════════════════════════════════════════ */
-/* The brand + engine cluster keeps its natural width on the head row;
-   under a long status badge the badge is the only flex item allowed to
-   shrink and ellipsize. */
 .chp-pop .pop-head .pop-id { flex: 0 0 auto; }
 
 /* Dropdown wrapper: positioning context for the floating list; the base
@@ -16393,10 +16143,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   white-space: normal;
 }
 
-/* Trigger: quiet secondary text + a hairline caret, no filled capsule.
-   The -4px left margin paired with 4px left padding keeps the label glyph
-   edge exactly on the .pop-id-name ("Collie") left edge while the faint
-   hover wash extends 4px to the left of the alignment line. */
 .chp-eng-trigger {
   appearance: none;
   -webkit-appearance: none;
@@ -16440,10 +16186,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 }
 .chp-eng-trigger[aria-expanded="true"] .chp-eng-caret { transform: rotate(180deg); }
 
-/* Expanded vertical engine list: compact floating panel inside the pop,
-   overlaying the model section. Width follows the longest label up to a
-   cap; with many engines the panel scrolls internally instead of crowding
-   the pop or wrapping rows. */
 .chp-eng-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -16473,9 +16215,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .chp-eng-caret { transition: none; }
 }
 
-/* Every engine is a full-width row on its own line: any count stacks with
-   no wrapping and no horizontal crowding; the check column is reserved so
-   names never shift when the live engine changes. */
 .chp-eng-opt {
   display: flex;
   align-items: center;
@@ -16519,16 +16258,11 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 }
 .chp-eng-opt.is-current .chp-eng-check { opacity: 1; }
 .chp-eng-opt.is-current .chp-eng-opt-name { font-weight: 600; }
-/* The engine currently being previewed (inline confirm bar visible) gets a
-   quiet amber tint; the ✓ stays on the live engine until confirm succeeds. */
 .chp-eng-opt.is-preview { color: var(--attn); }
 .chp-eng-opt.is-preview .chp-eng-opt-name { color: var(--attn); }
 .chp-eng-opt.is-preview:hover,
 .chp-eng-opt.is-preview:focus-visible { background: var(--attn-soft); }
 
-/* Long status badges (handover/done copy, esp. English) leave less room in
-   the head row: compact the badge and trigger so the wordmark cluster stays
-   on one line; the badge text still ellipsizes as a last guard. */
 .chp-pop .pop-head.is-long-badge { gap: 8px; }
 .chp-pop .pop-head.is-long-badge .pop-state-badge {
   font-size: 11px;
@@ -16708,9 +16442,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   stroke-linejoin: round;
 }
 
-/* Ready phase: three centered ultra-light outline capsules (existing [data-idea] path).
-   The container is a centered wrapping flex measure; pills keep a fixed 1px
-   border and constant padding so hover only repaints colors (zero reflow). */
 .ready-ideas {
   margin: 24px auto 0;
   max-width: 560px;
@@ -16960,10 +16691,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   background: var(--ok-soft);
 }
 .cli-state-ok { font-size: 11.5px; color: var(--ok); white-space: nowrap; }
-/* #t16878: macOS desktop-app-but-no-CLI precision hint. Kept extremely light:
-   a small amber dot + one 11.5px line using the attn token pair (themes both
-   define --attn with a dark-mode variant), no background pill so the checklist
-   rhythm stays unchanged. */
 .cli-desktop-hint {
   display: block;
   margin-top: 2px;
@@ -17421,8 +17148,6 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 .side.is-plan-a .foot-dev-sep { color: var(--fg-3); margin: 0 3px; }
 .side.is-plan-a .foot-dev-cnt { color: var(--fg-2); font-variant-numeric: tabular-nums; }
 
-/* Narrow overlay drawer (761–1000px, 276px): tighten rhythm so the EN
-   label 「Devices · Local online」 still fits on one line without ellipsis. */
 @media (min-width: 761px) and (max-width: 1000px) {
   .side.is-plan-a .side-foot { padding-left: 8px; padding-right: 8px; }
   .side.is-plan-a .sf-row { gap: 4px; }
@@ -17438,8 +17163,6 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 }
 
 /* ── Custom assistant identity (#t17083) + Pals avatar sync (#t17085) ── */
-/* Cropped bitmap avatars are real pictures: they must never receive the
-   legacy monochrome border-collie dark-mode invert meant for /icon.svg. */
 img.av-bitmap { object-fit: cover; }
 :root:not([data-theme="light"]) .avatar img.av-bitmap,
 :root:not([data-theme="light"]) .td-av img.av-bitmap,
@@ -17484,8 +17207,6 @@ img.av-bitmap { object-fit: cover; }
 }
 
 @media (max-width: 760px), (pointer: coarse) {
-  /* Eliminate 150ms non-composited border-color/box-shadow focus/blur transition storms
-     on mobile composers while preserving instant crisp focus border feedback. */
   .cbox, .td-cbox, .composer textarea, .td-ta { transition: none; }
 }
 
@@ -19302,8 +19023,6 @@ dialog::backdrop {
   }
 }
 
-/* Wide-short touchscreens (e.g. iPhone Duo 874x674, phone landscape, iPad mini landscape):
-   compact top/bottom chrome so soft-keyboard mode leaves multi-line chat room. */
 @media (min-width: 761px) and (max-height: 700px) and (pointer: coarse) {
   :root { --head-h: 48px; }
   .collie-top { padding: 4px 14px 4px; }

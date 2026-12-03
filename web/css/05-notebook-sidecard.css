@@ -1,4 +1,3 @@
-/* ─── Floating White-Paper「小本本」&「话题线」(minimalist white-paper card, unified left-biased --notes-reserve, compositor open/close & isolated 0fr->1fr expand motion) ─── */
 .notes-scrim {
   display: none; position: fixed; inset: 0; z-index: 44;
   background: rgba(10, 10, 12, .32);
@@ -64,8 +63,6 @@
   .np-sec-panel.is-mode-entering {
     animation: np-mode-enter 130ms ease-out;
   }
-  /* Pure GPU compositor handoff synced with right-drawer glide (240ms cubic-bezier(.22, 1, .36, 1), #t13038):
-     brisk soft-yield exit so incoming drawer never clips over an opaque card, and choreographed 75ms baton-return on drawer close. */
   .notepane {
     will-change: transform, opacity;
     transition:
@@ -448,9 +445,6 @@
 }
 .notepane.is-expanded .np-timer-freq { opacity: 1; }
 
-/* Docked-sidebar viewports (> 1000px, desktop + iPad landscape): keep the scroller on a
-   single opaque OverflowScrolling layer at rest (zero giant transparent nested 3D layer on
-   #super-thread) and promote transform layers only during active sidebar/drawer/notes glides. */
 @media (min-width: 1001px) {
   #v-collie .viewer.chatbg {
     will-change: scroll-position;
@@ -463,10 +457,6 @@
     will-change: transform;
   }
 }
-/* Wide desktop (>= 1360px): unified left-biased optical center when floating side card is open
-   (across ALL desktop widths including >= 1664px / 1920px). Avoids CSS transition: transform so
-   Blink never triggers 40k-node PrePaint invalidation; smooth 60 FPS open/close glide is driven
-   by lightweight rAF matrix updates in app.js with transient .is-collie-gliding promotion. */
 @media (min-width: 1360px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
@@ -514,8 +504,6 @@
   #v-collie.has-notes .composer {
     transform: translate3d(var(--notes-shift), 0, 0);
   }
-  /* At rest, 2D translateX keeps long #super-thread merged into .viewer.chatbg's opaque
-     scrolling layer instead of allocating a giant non-opaque 3D GPU texture backing. */
   #v-collie.has-notes:not(.is-collie-gliding) .thread {
     transform: translateX(var(--notes-shift));
   }
@@ -535,8 +523,6 @@
 /* Narrow desktop & tablet (< 1360px): plus touch tablets including 13" iPad 1366x1024;
    auto-yields floating card; opens on demand as unified slide-in sheet (#t21025) */
 @media (max-width: 1359px), (hover: none), (pointer: coarse) {
-  /* Lift #v-collie out of layout containment while the overlay sheet or its closing scrim is active
-     so position:fixed .notes-scrim and .notepane cover the entire viewport including the left sidebar. */
   #v-collie.has-notes:not(.is-parked),
   #v-collie.is-notes-closing:not(.is-parked) {
     contain: style;

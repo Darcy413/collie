@@ -960,46 +960,23 @@
         return { mutated: true, added: 0, updated: 0, removed: 0, reused: 0, fullRebuild: true };
       }
       const frag = document.createDocumentFragment();
+      let parsed = null;
       if (items.length > 16) {
         _superPatchTpl.innerHTML = items.map((it) => it.render()).join("");
-        const parsed = [..._superPatchTpl.content.children];
-        if (parsed.length === items.length) {
-          for (let i = 0; i < items.length; i++) {
-            const el = parsed[i], it = items[i];
-            el._tdKey = it.key;
-            el._tdSig = it.sig;
-            if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
-            if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
-            if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
-            nodeMap.set(it.key, el);
-            frag.appendChild(el);
-          }
-        } else {
-          _superPatchTpl.innerHTML = "";
-          for (let i = 0; i < items.length; i++) {
-            const it = items[i], el = parseSuperNode(it.render());
-            if (!el) continue;
-            el._tdKey = it.key;
-            el._tdSig = it.sig;
-            if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
-            if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
-            if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
-            nodeMap.set(it.key, el);
-            frag.appendChild(el);
-          }
-        }
-      } else {
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i], el = parseSuperNode(it.render());
-          if (!el) continue;
-          el._tdKey = it.key;
-          el._tdSig = it.sig;
-          if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
-          if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
-          if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
-          nodeMap.set(it.key, el);
-          frag.appendChild(el);
-        }
+        const kids = [..._superPatchTpl.content.children];
+        if (kids.length === items.length) parsed = kids;
+        else _superPatchTpl.innerHTML = "";
+      }
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i], el = parsed ? parsed[i] : parseSuperNode(it.render());
+        if (!el) continue;
+        el._tdKey = it.key;
+        el._tdSig = it.sig;
+        if (it.msgSig !== undefined) el._tdMsgSig = it.msgSig;
+        if (it.optsHtml !== undefined) el._tdOptsHtml = it.optsHtml;
+        if (it.optsSig !== undefined) el._tdOptsSig = it.optsSig;
+        nodeMap.set(it.key, el);
+        frag.appendChild(el);
       }
       while (box.firstChild) box.removeChild(box.firstChild);
       box.appendChild(frag);

@@ -7,29 +7,16 @@
   --thread-gap: 28px;
   gap: var(--thread-gap);
 }
-/* Rhythm: a turn gets real space; quiet rows (tools, events) sit close.
-   Flex gap avoids `.thread > * + *`, which otherwise causes Blink to schedule
-   a full-subtree style recalculation on #super-thread when a row is removed. */
 .thread > .tools + .tools, .thread > .event + .event, .thread > .event + .needs { margin-top: calc(8px - var(--thread-gap)); }
 .thread > .tools { margin-top: calc(14px - var(--thread-gap)); }
 .thread > .tools:first-child { margin-top: 14px; }
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
-/* Transient offscreen row parking ONLY during desktop drawer width changes (exact
-   pre-measured contain-intrinsic-block-size, restored in <=4ms idle slices after
-   glide settles): keeps layout cost O(visible rows) instead of O(all messages)
-   without any content-visibility: auto scroll-up height mismatch. */
 @supports (content-visibility: hidden) {
   #super-thread > .is-layout-parked {
     content-visibility: hidden;
   }
 }
-/* Do not apply content-visibility: auto to #super-thread rows: the main chat
-   opens at the bottom and scrolls upward into never-laid-out messages above the
-   viewport, where placeholder-vs-actual height mismatches cause violent scroll
-   jumps (especially on Safari/iOS without overflow-anchor) and blank-box
-   flicker during fast touch momentum flings. Per-row layout/style containment
-   already isolates incremental message appends and updates. */
 .chatbg .thread { overflow: visible; min-height: 100%; }
 /* "还在跑" follows the last message instead of sitting at the bottom. */
 .chatbg .thread:has(+ .working-row:not([hidden])) { min-height: 0; }
@@ -140,9 +127,6 @@
 .msg.assistant ul, .msg.assistant ol { margin: 0 0 1em; padding-left: 1.3em; }
 .msg.assistant li { margin: .4em 0; padding-left: .15em; }
 .msg.assistant li::marker { color: var(--fg-3); }
-/* Bring plain unordered bullets and ordered numerals inside each <li> content box (x >= 0)
-   so ink-feather mask-image sweeps the marker alongside the opening character from Frame 0
-   instead of clipping outside ::marker boxes until mask cleanup. */
 .msg.assistant ul:not([class]),
 .msg.assistant ol:not([class]) {
   list-style: none;
@@ -372,10 +356,6 @@
 @media (max-width: 760px) {
   #v-collie .mine > .re { max-width: min(86%, 320px); }
 }
-/* Under a Collie message: copy, quote, its time. The row keeps its place
-   and shows on hover; on a phone it opens when you tap the message. */
-/* It takes no room of its own: it sits in the gap before the next item
-   (and keeps its room only when a close follow-up message leaves no gap). */
 .msg-acts { display: flex; align-items: center; gap: 2px; height: 24px; margin: 0 0 -24px -6px; color: var(--fg-3); position: relative; z-index: 1;
   opacity: 0; pointer-events: none; }
 #v-collie .say:hover .msg-acts, #v-collie .msg.show-time .msg-acts, #v-collie .say .msg-acts:focus-within { opacity: 1; pointer-events: auto; }
@@ -608,8 +588,6 @@
   opacity: 1;
   pointer-events: auto;
 }
-/* On hover-capable desktop, fold the un-clapped clap slot at rest so a downvoted
-   message's thumb aligns flush with body text and clapped state (no 26px ghost gap). */
 @media (hover: hover) {
   #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn {
     width: 0;
@@ -638,8 +616,6 @@
       margin-inline-end .16s var(--ease-out-expo, ease);
   }
 }
-/* When pure --check + copy-open merges into the inline .reply-check-co row,
-   .msg-acts has no copy-open button so it returns to quiet hover-reveal behavior. */
 #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg-acts {
   opacity: 0;
   pointer-events: none;
@@ -900,8 +876,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .td-copy-open:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
 .td-copy-open.is-copied:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
 .td-copy-open.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
-/* Unified inline copy-open + pure --check row (main chat & thread drawer):
-   primary copy-open capsule on the left + borderless quiet "Mark as done" text button on the right. */
 .reply-opts.reply-check-co {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   min-block-size: 30px; margin: -2px 0 4px;
@@ -1200,11 +1174,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   0%, 30% { opacity: .8; }
   100% { opacity: 0; }
 }
-/* Quick-reply choices under a Collie question: first is the recommended pick.
-/* Option row wraps whole capsules via flex-wrap and allows long option labels to
-   wrap naturally across lines inside the button (no ellipsis truncation on narrow
-   phones); 18px radius preserves a capsule look on 1-line pills while staying
-   softly rounded on 2+ lines, and min-block-size keeps 32px/44px touch heights. */
 .reply-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; overflow: visible; }
 .thumbs + .reply-opts { margin-top: 8px; }
 .reply-opt {
@@ -1245,16 +1214,9 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 @media (pointer: coarse) {
   .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 9px 15px; border-radius: 18px; font-size: 14px; line-height: 1.35; }
-  /* Match the option capsules' 44px touch height so every capsule in a row has
-     the same height and stays vertically centered (#t17116). */
   .reply-more-btn { min-block-size: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-opt { transition: none; } }
-/* Pending --check ACTION (#t16866): hollow box + explicit「标为已处理」label.
-   The old faint pill carried a completed-check glyph and the done copy, so
-   users read an unclicked card as already handled. Geometry (min-size/padding/
-   radius) is identical at rest and hover: only color/wash/transform move, so
-   hover/state changes never force reflow. */
 .reply-ack {
   display: inline-flex; align-items: center; gap: 5px;
   min-block-size: 30px; min-inline-size: 30px; padding: 5px 13px 5px 10px;
@@ -1272,9 +1234,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .reply-ack svg { width: 16px; height: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-ack { transition: none; } }
-/* Settled --check receipt after the human marked it done: borderless plain
-   weakened text with a small check, visually receded so it can never be
-   mistaken for the pending action above. */
 .reply-ack-done {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 1px; border: 0; border-radius: 0; background: transparent;
@@ -1456,14 +1415,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar { width: var(--say-av, 26px); height: var(--say-av, 26px); border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; background: var(--bg); margin-top: 2px; }
 .avatar img { display: block; width: 20px; height: 20px; }
 
-/* Same-run Collie supplements stay grouped (empty quiet avatar rail), but the
-   boundary is deliberately airier than an in-message paragraph (~1em) and gets
-   an extremely restrained hairline aligned to the message column. The margin
-   formula cancels the flex --thread-gap so the effective rhythm is 22px on
-   desktop (gap 28 + margin -6) and on phones (gap 22 + margin 0); the line
-   sits at the midpoint of that rhythm. Split boundaries drop .cont entirely
-   and keep the full 28/22px turn gap plus the restored avatar. The hairline
-   uses ::after because ::before is reserved for the in-active-thread cue. */
 .thread > .say.cont { margin-top: calc(22px - var(--thread-gap)); }
 .say.cont .avatar { border-color: transparent; background: none; }
 #v-collie .thread > .say.cont::after {
@@ -1877,13 +1828,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ask > .ask-login-hint { padding: 9px 14px 11px; font-size: 12px; }
   .ask-card > .ask-login-hint { padding: 8px 10px; font-size: 12px; }
   .ask-login-hint .ask-login-cmd { white-space: normal; overflow-wrap: anywhere; }
-  /* Narrow screens: the retry pill drops to its own full-width row so the
-     bilingual label never clips and the tap target stays generous. */
   .ask-login-retry { margin-left: 0; flex: 1 1 100%; padding: 8px 12px; }
 }
 
-/* Inline CLI sign-in notice in #super-thread: frameless warm advisory strip
-   distinguishing Collie itself from an unsigned-in underlying CLI. */
 .router-auth-note {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px;
   padding: 12px 15px; border-radius: 12px;
@@ -2196,9 +2143,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .crew::-webkit-scrollbar { display: none; }
 .crew:empty { display: none; }
-/* Desktop (> 760px): left sidebar stays visible and carries the spinner, so #crew
-   keeps full names and pinned quick-jump with calm static dots (blocked stays amber).
-   Narrow screens (<= 760px) hide the sidebar, so #crew keeps spinning. */
 @media (width > 760px) {
   .crew .dot.working, .crew .dot.starting, .crew .dot.waiting {
     width: 8px; height: 8px;
@@ -2341,8 +2285,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 
 /* composer: one box as wide as the conversation column */
 .composer { position: relative; padding: 6px max(12px, calc((100% - var(--col) - 24px) / 2)) 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); contain: layout style; }
-/* Keep #v-collie's composer opaque and stacked cleanly above .viewer.chatbg across all
-   viewports so scrolled text never bleeds across subpixel bottom-edge seams. */
 #v-collie .composer { background: var(--bg); z-index: 4; }
 .super-jump {
   position: absolute;
@@ -2516,8 +2458,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
 }
 @media (max-width: 760px) {
-  /* Anchor jump-to-bottom on the trailing edge on narrow viewports so it stays
-     clear of left/center option pills (.reply-opt) and main message text. */
   .super-jump {
     left: auto;
     right: 14px;
@@ -2656,10 +2596,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   background: color-mix(in oklab, var(--fg) 8%, transparent);
   color: var(--fg);
 }
-/* #t16866: one-click「标为已处理」control on pending bar/rows. Same quiet
-   geometry language as .pending-x (which stays for unpin), but the hollow
-   box glyph and a slightly stronger resting opacity make the dismiss action
-   discoverable without turning the bar into a row of loud buttons. */
 .pending-done {
   flex: none; min-width: 28px; min-height: 28px; width: 28px; height: 28px;
   display: grid; place-items: center; padding: 0;
@@ -2683,8 +2619,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   background: color-mix(in oklab, var(--fg) 8%, transparent);
   color: var(--fg);
 }
-/* #t17337 Rule 3: ultra-light trailing「全部略过 / Dismiss all」action when
-   pending count >= 2; quiet by default, crisp on hover/focus/touch. */
 .pending-dismiss-all {
   flex: none;
   display: inline-flex; align-items: center; justify-content: center;
