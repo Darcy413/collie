@@ -4865,7 +4865,7 @@ func (f *FeishuAdapter) SyncResolved(ctx context.Context, receipt OutboundReceip
 	if entry != nil {
 		card = buildFeishuEntryCard(entry, f.jumpLink(), summary)
 	} else {
-		card = buildFeishuNoticeCard("Collie · 已处理", "grey", "✓ "+summary, f.jumpLink())
+		card = buildFeishuNoticeCard("已处理", "grey", "✓ "+summary, f.jumpLink())
 	}
 	cardJSON, err := marshalCardJSON(card)
 	if err != nil {
@@ -5221,11 +5221,11 @@ func buildFeishuEntryCardWithMention(e *Entry, link, resolvedSummary, mentionOpe
 	title, color := "Collie", "default"
 	switch {
 	case resolvedSummary != "":
-		title, color = "Collie · 已处理", "grey"
+		title, color = "已处理", "grey"
 	case needsAction:
-		title, color = "Collie · 需要你", "orange"
+		title, color = "需要你", "orange"
 	case e.Tone == "error":
-		title, color = "Collie · 出错了", "red"
+		title, color = "出错了", "red"
 	}
 
 	mentionTag := ""

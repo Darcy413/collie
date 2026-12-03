@@ -215,6 +215,7 @@ var genericSubtitleQuotes = map[string]bool{
 var barePointerWords = map[string]bool{
 	"详见": true, "见": true, "参考": true, "路径": true, "文件": true, "代码": true, "日志": true,
 	"collie": true, "collie · 需要你": true, "collie · 出错了": true, "collie · 已处理": true,
+	"需要你": true, "出错了": true, "已处理": true,
 	"see": true, "path": true, "file": true,
 }
 
@@ -720,9 +721,17 @@ func feishuBatchTopicTitle(uniqueTopics []string, hasUntagged bool, maxRunes int
 	return clipSubtitleRunes(cleanTopics[0], avail) + suffix
 }
 
-func feishuBatchTopicSubtitle(uniqueTopics []string, hasUntagged bool, batchSub string, maxRunes int) string {
+func trimCollieStatusPrefix(s string) string {
+	s = strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(s, "Collie · "); ok {
+		return strings.TrimSpace(rest)
+	}
+	return s
+}
+
+func feishuBatchTopicWithSuffix(uniqueTopics []string, hasUntagged bool, suffixLabel string, maxRunes int) string {
 	if len(uniqueTopics) == 0 {
-		return clipSubtitleRunes(batchSub, maxRunes)
+		return clipSubtitleRunes(suffixLabel, maxRunes)
 	}
 	cleanTopics := make([]string, 0, len(uniqueTopics))
 	for _, tp := range uniqueTopics {
@@ -731,34 +740,34 @@ func feishuBatchTopicSubtitle(uniqueTopics []string, hasUntagged bool, batchSub 
 		}
 	}
 	if len(cleanTopics) == 0 {
-		return clipSubtitleRunes(batchSub, maxRunes)
+		return clipSubtitleRunes(suffixLabel, maxRunes)
 	}
 	if len(cleanTopics) == 1 {
 		prefix := cleanTopics[0]
 		if hasUntagged {
-			suffix := "等 · " + batchSub
+			suffix := "等 · " + suffixLabel
 			avail := maxRunes - utf8.RuneCountInString(suffix)
 			if avail < 4 {
-				return clipSubtitleRunes(batchSub, maxRunes)
+				return clipSubtitleRunes(suffixLabel, maxRunes)
 			}
 			return clipSubtitleRunes(prefix, avail) + suffix
 		}
-		return feishuCombineTopicAndContext(prefix, batchSub, maxRunes, true)
+		return feishuCombineTopicAndContext(prefix, suffixLabel, maxRunes, true)
 	}
 	if len(cleanTopics) == 2 {
 		joined := cleanTopics[0] + "、" + cleanTopics[1]
 		if hasUntagged {
 			joined += "等"
 		}
-		cand := joined + " · " + batchSub
+		cand := joined + " · " + suffixLabel
 		if utf8.RuneCountInString(cand) <= maxRunes {
 			return cand
 		}
 	}
-	suffix := fmt.Sprintf("等 %d 个话题 · %s", len(cleanTopics), batchSub)
+	suffix := fmt.Sprintf("等 %d 个话题 · %s", len(cleanTopics), suffixLabel)
 	avail := maxRunes - utf8.RuneCountInString(suffix)
 	if avail < 4 {
-		return clipSubtitleRunes(batchSub, maxRunes)
+		return clipSubtitleRunes(suffixLabel, maxRunes)
 	}
 	return clipSubtitleRunes(cleanTopics[0], avail) + suffix
 }
@@ -767,9 +776,15 @@ func feishuBatchTopicSubtitle(uniqueTopics []string, hasUntagged bool, batchSub 
 //   - Normal default cards promote the short topic (or concise multi-topic join)
 //     to header.title and put specific context / batch count in header.subtitle
 //     without repeating the topic name (falling back to "Collie" only when untagged).
-//   - Actionable / error / resolved cards keep statusTitle (e.g. "Collie · 需要你")
-//     in header.title and synthesize "话题 · 具体语境" (or batch summary) in header.subtitle.
+//   - Actionable / error / resolved cards drop the redundant "Collie · " prefix
+//     and synthesize "话题 · 需要你" / "话题 · 出错了" / "话题 · 已处理" (or compact
+//     multi-topic equivalents) in header.title, falling back to "需要你" / "出错了" /
+//     "已处理" when untagged so header.subtitle gets the full width for context
+//     or batch summaries.
 func feishuCardHeaderFields(ns []notice, statusTitle, template string) (title, subtitle string) {
+	if template != "default" {
+		statusTitle = trimCollieStatusPrefix(statusTitle)
+	}
 	if strings.TrimSpace(statusTitle) == "" {
 		statusTitle = "Collie"
 	}
@@ -798,16 +813,17 @@ func feishuCardHeaderFields(ns []notice, statusTitle, template string) (title, s
 	}
 
 	if len(ns) == 1 {
-		tp := ""
+		tpClean := ""
 		if len(uniqueTopics) == 1 {
-			tp = uniqueTopics[0]
+			tpClean = collapseSingleLine(stripFeishuSubtitleMarkdown(uniqueTopics[0]))
 		}
-		tpClean := collapseSingleLine(stripFeishuSubtitleMarkdown(tp))
 		ctx := feishuSingleNoticeContext(ns[0], tpClean)
-		return statusTitle, feishuCombineTopicAndContext(tpClean, ctx, feishuCardSubtitleMaxRunes, false)
+		return feishuCombineTopicAndContext(tpClean, statusTitle, feishuCardTopicMaxRunes, true),
+			clipSubtitleRunes(ctx, feishuCardSubtitleMaxRunes)
 	}
 	batchSub := feishuBatchSummary(ns)
-	return statusTitle, feishuBatchTopicSubtitle(uniqueTopics, hasUntagged, batchSub, feishuCardSubtitleMaxRunes)
+	return feishuBatchTopicWithSuffix(uniqueTopics, hasUntagged, statusTitle, feishuCardTopicMaxRunes),
+		clipSubtitleRunes(batchSub, feishuCardSubtitleMaxRunes)
 }
 
 // feishuCardTopic cleans and bounds a topic title for Feishu card headers
@@ -859,9 +875,9 @@ func larkCard(ns []notice, link string) string {
 	for _, n := range ns {
 		switch {
 		case n.needsYou():
-			title, color = n.label(), "orange"
+			title, color = "需要你", "orange"
 		case n.tone == "error" && color != "orange":
-			title, color = n.label(), "red"
+			title, color = "出错了", "red"
 		}
 	}
 	uniqueTopics, hasUntagged := feishuCardUniqueTopics(ns)

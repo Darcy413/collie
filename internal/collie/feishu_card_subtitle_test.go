@@ -37,29 +37,29 @@ func TestFeishuCardSubtitleSinglePriorityAndHierarchy(t *testing.T) {
 			wantHas:   true,
 		},
 		{
-			name: "actionable card keeps status title and synthesizes topic with worker label",
+			name: "actionable card merges topic and status in title and gives subtitle full width for worker label",
 			notice: notice{
 				topic:       "客户端优化",
 				workerLabel: "飞书卡片副标题",
 				options:     []string{"立即合入", "先观察"},
 				text:        "是否立即合入主分支？",
 			},
-			wantTitle: "Collie · 需要你",
+			wantTitle: "客户端优化 · 需要你",
 			wantTpl:   "orange",
-			wantSub:   "客户端优化 · 飞书卡片副标题",
+			wantSub:   "飞书卡片副标题",
 			wantHas:   true,
 		},
 		{
-			name: "error card keeps error title and synthesizes topic with readable English worker label",
+			name: "error card merges topic and status in title and shows readable English worker label in subtitle",
 			notice: notice{
 				topic:       "发布巡检",
 				tone:        "error",
 				workerLabel: "Release Notes",
 				text:        "生成变更日志失败。",
 			},
-			wantTitle: "Collie · 出错了",
+			wantTitle: "发布巡检 · 出错了",
 			wantTpl:   "red",
-			wantSub:   "发布巡检 · Release Notes",
+			wantSub:   "Release Notes",
 			wantHas:   true,
 		},
 		{
@@ -108,9 +108,9 @@ func TestFeishuCardSubtitleSinglePriorityAndHierarchy(t *testing.T) {
 				re:    &Quote{Worker: "wk-build", Who: "wk-build", Text: "等你确认"},
 				text:  "是否跳过慢速集成测试直接打包？",
 			},
-			wantTitle: "Collie · 需要你",
+			wantTitle: "构建优化 · 需要你",
 			wantTpl:   "orange",
-			wantSub:   "构建优化 · 是否跳过慢速集成测试直接打包？",
+			wantSub:   "是否跳过慢速集成测试直接打包？",
 			wantHas:   true,
 		},
 		{
@@ -143,9 +143,9 @@ func TestFeishuCardSubtitleSinglePriorityAndHierarchy(t *testing.T) {
 				tone:  "blocked",
 				text:  "登录态已刷新，请确认是否继续。",
 			},
-			wantTitle: "Collie · 需要你",
+			wantTitle: "登录 · 需要你",
 			wantTpl:   "orange",
-			wantSub:   "登录 · 登录态已刷新，请确认是否继续",
+			wantSub:   "登录态已刷新，请确认是否继续",
 			wantHas:   true,
 		},
 		{
@@ -160,16 +160,16 @@ func TestFeishuCardSubtitleSinglePriorityAndHierarchy(t *testing.T) {
 			wantHas:   false,
 		},
 		{
-			name: "status card with topic and exact duplicate body keeps topic only without trailing dot",
+			name: "status card with topic and exact duplicate body keeps topic in title and omits redundant subtitle",
 			notice: notice{
 				topic: "版本发版评审",
 				check: true,
 				text:  "版本发版评审",
 			},
-			wantTitle: "Collie · 需要你",
+			wantTitle: "版本发版评审 · 需要你",
 			wantTpl:   "orange",
-			wantSub:   "版本发版评审",
-			wantHas:   true,
+			wantSub:   "",
+			wantHas:   false,
 		},
 		{
 			name: "untagged default card falls back to Collie title and shows worker label directly",
@@ -183,13 +183,13 @@ func TestFeishuCardSubtitleSinglePriorityAndHierarchy(t *testing.T) {
 			wantHas:   true,
 		},
 		{
-			name: "untagged decision card shows specific context directly without leading separator",
+			name: "untagged decision card falls back to 需要你 and shows specific context directly",
 			notice: notice{
 				options: []string{"继续", "终止"},
 				re:      &Quote{Who: "你", Text: "检查连接池配置"},
 				text:    "发现连接数偏低，是否调大上限？",
 			},
-			wantTitle: "Collie · 需要你",
+			wantTitle: "需要你",
 			wantTpl:   "orange",
 			wantSub:   "检查连接池配置",
 			wantHas:   true,
@@ -286,53 +286,53 @@ func TestFeishuCardSubtitleBatchSummaries(t *testing.T) {
 			wantSub:   "2 条进展",
 		},
 		{
-			name: "actionable same-topic batch shows topic and pending decisions count",
+			name: "actionable same-topic batch puts topic and status in title and pending decisions count in subtitle",
 			ns: []notice{
 				{topic: "灰度发布", options: []string{"切 10%", "暂缓"}, text: "是否切 10%？"},
 				{topic: "灰度发布", check: true, text: "请核对回滚预案"},
 			},
-			wantTitle: "Collie · 需要你",
-			wantTpl:   "orange",
-			wantSub:   "灰度发布 · 待你拍板（2 项）",
-		},
-		{
-			name: "actionable untagged batch shows pending decisions count directly",
-			ns: []notice{
-				{options: []string{"A", "B"}, text: "选哪个？"},
-				{tone: "blocked", text: "等待授权"},
-			},
-			wantTitle: "Collie · 需要你",
+			wantTitle: "灰度发布 · 需要你",
 			wantTpl:   "orange",
 			wantSub:   "待你拍板（2 项）",
 		},
 		{
-			name: "actionable three-topic batch keeps compact multi-topic summary and decision count",
+			name: "actionable untagged batch falls back to 需要你 and shows pending decisions count directly",
+			ns: []notice{
+				{options: []string{"A", "B"}, text: "选哪个？"},
+				{tone: "blocked", text: "等待授权"},
+			},
+			wantTitle: "需要你",
+			wantTpl:   "orange",
+			wantSub:   "待你拍板（2 项）",
+		},
+		{
+			name: "actionable three-topic batch keeps compact multi-topic summary in title and decision count in subtitle",
 			ns: []notice{
 				{topic: "登录白屏排查", check: true, text: "请确认现象"},
 				{topic: "灰度发布", options: []string{"切流", "回滚"}, text: "是否切流？"},
 				{topic: "数据库迁移", text: "预检完成"},
 			},
-			wantTitle: "Collie · 需要你",
+			wantTitle: "登录白屏排查等 3 个话题 · 需要你",
 			wantTpl:   "orange",
-			wantSub:   "登录白屏排查等 3 个话题 · 待你拍板（2 项）",
+			wantSub:   "待你拍板（2 项）",
 		},
 		{
-			name: "error multi-topic batch shows topics and error count",
+			name: "error multi-topic batch puts topics and status in title and error count in subtitle",
 			ns: []notice{
 				{topic: "支付回调", tone: "error", text: "超时报错"},
 				{topic: "库存同步", tone: "error", text: "校验失败"},
 			},
-			wantTitle: "Collie · 出错了",
+			wantTitle: "支付回调、库存同步 · 出错了",
 			wantTpl:   "red",
-			wantSub:   "支付回调、库存同步 · 出错（2 项）",
+			wantSub:   "出错（2 项）",
 		},
 		{
-			name: "error untagged batch shows error count directly",
+			name: "error untagged batch falls back to 出错了 and shows error count directly",
 			ns: []notice{
 				{tone: "error", text: "构建失败"},
 				{text: "日志已归档"},
 			},
-			wantTitle: "Collie · 出错了",
+			wantTitle: "出错了",
 			wantTpl:   "red",
 			wantSub:   "出错（1 项）",
 		},
@@ -350,6 +350,9 @@ func TestFeishuCardSubtitleBatchSummaries(t *testing.T) {
 			gotSub, has := cardHeaderSubtitle(doc)
 			if !has || gotSub != tc.wantSub {
 				t.Fatalf("subtitle = (%q, %v), want (%q, true)", gotSub, has, tc.wantSub)
+			}
+			if utf8.RuneCountInString(gotTit) > feishuCardTopicMaxRunes {
+				t.Fatalf("title exceeds max runes (%d > %d): %q", utf8.RuneCountInString(gotTit), feishuCardTopicMaxRunes, gotTit)
 			}
 			if utf8.RuneCountInString(gotSub) > feishuCardSubtitleMaxRunes {
 				t.Fatalf("subtitle exceeds max runes (%d > %d): %q", utf8.RuneCountInString(gotSub), feishuCardSubtitleMaxRunes, gotSub)
@@ -386,7 +389,7 @@ func TestFeishuCardSubtitleMarkdownSanitizeNoiseAndClip(t *testing.T) {
 					text: "详见 /Users/dev/workspace/app/internal/server/handler.go:128\n" +
 						"[#t24345/#t24363] 已定位节点（http://[2001:db8:1234::1]:8443）超时（详见 internal/collie/lark.go:180，commit c14b9b5，ou_abc123456）。",
 				},
-				wantSub: "稳定性治理 · 已定位节点超时",
+				wantSub: "已定位节点超时",
 				forbid:  []string{"#t24345", "#t24363", "/Users/", "lark.go", "c14b9b5", "ou_abc123456", "2001:db8"},
 			},
 			{
@@ -432,9 +435,12 @@ func TestFeishuCardSubtitleMarkdownSanitizeNoiseAndClip(t *testing.T) {
 		}
 	})
 
-	t.Run("long single and batch subtitles stay bounded within rune limit with ellipsis", func(t *testing.T) {
+	t.Run("long single and batch titles and subtitles stay bounded within rune limit with ellipsis", func(t *testing.T) {
 		longBody := strings.Repeat("排查线上回调连接池耗尽问题", 5)
 		docSingle := parseCardDoc(t, larkCard([]notice{{topic: "稳定性专项", tone: "blocked", text: longBody}}, ""))
+		if titSingle, tpl := cardHeaderTitle(t, docSingle); titSingle != "稳定性专项 · 需要你" || tpl != "orange" {
+			t.Fatalf("long single header = (%q, %q), want (稳定性专项 · 需要你, orange)", titSingle, tpl)
+		}
 		subSingle, has := cardHeaderSubtitle(docSingle)
 		if !has {
 			t.Fatal("expected single subtitle")
@@ -442,32 +448,34 @@ func TestFeishuCardSubtitleMarkdownSanitizeNoiseAndClip(t *testing.T) {
 		if !utf8.ValidString(subSingle) || utf8.RuneCountInString(subSingle) > feishuCardSubtitleMaxRunes || !strings.HasSuffix(subSingle, "…") {
 			t.Fatalf("long single subtitle invalid: runes=%d got=%q", utf8.RuneCountInString(subSingle), subSingle)
 		}
-		if !strings.HasPrefix(subSingle, "稳定性专项 · ") {
-			t.Fatalf("long single subtitle lost topic prefix: %q", subSingle)
+		if strings.HasPrefix(subSingle, "稳定性专项 · ") {
+			t.Fatalf("long single subtitle must not repeat topic prefix: %q", subSingle)
 		}
 
-		// Extremely long topic + long context keeps both topic and context readable within cap.
+		// Extremely long topic + normal context clips the topic in title while preserving " · 需要你" and full context in subtitle.
 		longTopic := strings.Repeat("超长话题治理专项名称", 4)
 		docLongTopic := parseCardDoc(t, larkCard([]notice{{topic: longTopic, tone: "blocked", text: "是否立即回滚灰度版本？"}}, ""))
-		subLongTopic, has := cardHeaderSubtitle(docLongTopic)
-		if !has || !utf8.ValidString(subLongTopic) || utf8.RuneCountInString(subLongTopic) > feishuCardSubtitleMaxRunes {
-			t.Fatalf("long topic+context subtitle invalid: runes=%d got=%q", utf8.RuneCountInString(subLongTopic), subLongTopic)
+		titLongTopic, tplLongTopic := cardHeaderTitle(t, docLongTopic)
+		if tplLongTopic != "orange" || !utf8.ValidString(titLongTopic) || utf8.RuneCountInString(titLongTopic) > feishuCardTopicMaxRunes || !strings.HasSuffix(titLongTopic, " · 需要你") {
+			t.Fatalf("long topic title invalid: runes=%d got=(%q, %q)", utf8.RuneCountInString(titLongTopic), titLongTopic, tplLongTopic)
 		}
-		if !strings.Contains(subLongTopic, " · ") || !strings.Contains(subLongTopic, "是否立即回滚灰度版本？") {
-			t.Fatalf("long topic+context should preserve both parts: %q", subLongTopic)
+		subLongTopic, has := cardHeaderSubtitle(docLongTopic)
+		if !has || subLongTopic != "是否立即回滚灰度版本？" {
+			t.Fatalf("long topic subtitle = (%q, %v), want (是否立即回滚灰度版本？, true)", subLongTopic, has)
 		}
 
-		// Long topic batch must never truncate the trailing decision count.
+		// Long topic batch clips topic in title while preserving trailing status suffix and clean decision count in subtitle.
 		docLongBatch := parseCardDoc(t, larkCard([]notice{
 			{topic: longTopic, options: []string{"A", "B"}, text: "第一项"},
 			{topic: longTopic, check: true, text: "第二项"},
 		}, ""))
-		subLongBatch, has := cardHeaderSubtitle(docLongBatch)
-		if !has || !utf8.ValidString(subLongBatch) || utf8.RuneCountInString(subLongBatch) > feishuCardSubtitleMaxRunes {
-			t.Fatalf("long batch subtitle invalid: runes=%d got=%q", utf8.RuneCountInString(subLongBatch), subLongBatch)
+		titLongBatch, tplLongBatch := cardHeaderTitle(t, docLongBatch)
+		if tplLongBatch != "orange" || !utf8.ValidString(titLongBatch) || utf8.RuneCountInString(titLongBatch) > feishuCardTopicMaxRunes || !strings.HasSuffix(titLongBatch, " · 需要你") {
+			t.Fatalf("long batch title invalid: runes=%d got=(%q, %q)", utf8.RuneCountInString(titLongBatch), titLongBatch, tplLongBatch)
 		}
-		if !strings.HasSuffix(subLongBatch, " · 待你拍板（2 项）") {
-			t.Fatalf("long batch subtitle must preserve decision count: %q", subLongBatch)
+		subLongBatch, has := cardHeaderSubtitle(docLongBatch)
+		if !has || subLongBatch != "待你拍板（2 项）" {
+			t.Fatalf("long batch subtitle = (%q, %v), want (待你拍板（2 项）, true)", subLongBatch, has)
 		}
 	})
 }
@@ -517,17 +525,17 @@ func TestFeishuCardSubtitleWorkerLabelIntegration(t *testing.T) {
 		t.Fatalf("worker normal reply subtitle = (%q, %v), want (飞书卡片副标题, true)", sub, has)
 	}
 
-	// 2) Interactive decision reply referencing the same worker keeps "话题 · 任务名" across initial push, callback, and PATCH.
+	// 2) Interactive decision reply referencing the same worker keeps "话题 · 需要你/已处理" in title and worker label in subtitle across push, callback, and PATCH.
 	optEntry, _ := sp.ReplyWithTopic(mainThread, "是否顺手合入主分支？", "#"+trigID, []string{"合入", "暂缓"}, false, nil, SourceMeta{}, false, "")
 	optCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
 		return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages" && strings.Contains(extractCardContent(c.Body), optEntry.ID)
 	})
 	optDoc := parseCardDoc(t, extractCardContent(optCall.Body))
-	if tit, tpl := cardHeaderTitle(t, optDoc); tit != "Collie · 需要你" || tpl != "orange" {
-		t.Fatalf("worker decision header = (%q, %q), want (Collie · 需要你, orange)", tit, tpl)
+	if tit, tpl := cardHeaderTitle(t, optDoc); tit != "通知体验优化 · 需要你" || tpl != "orange" {
+		t.Fatalf("worker decision header = (%q, %q), want (通知体验优化 · 需要你, orange)", tit, tpl)
 	}
-	if sub, has := cardHeaderSubtitle(optDoc); !has || sub != "通知体验优化 · 飞书卡片副标题" {
-		t.Fatalf("worker decision subtitle = (%q, %v), want (通知体验优化 · 飞书卡片副标题, true)", sub, has)
+	if sub, has := cardHeaderSubtitle(optDoc); !has || sub != "飞书卡片副标题" {
+		t.Fatalf("worker decision subtitle = (%q, %v), want (飞书卡片副标题, true)", sub, has)
 	}
 
 	pickResp, err := fa.handleCardAction(ctx, &larkcallback.CardActionTriggerEvent{
@@ -546,11 +554,11 @@ func TestFeishuCardSubtitleWorkerLabelIntegration(t *testing.T) {
 		t.Fatalf("marshal pick card: %v", err)
 	}
 	pickDoc := parseCardDoc(t, pickRaw)
-	if tit, tpl := cardHeaderTitle(t, pickDoc); tit != "Collie · 已处理" || tpl != "grey" {
-		t.Fatalf("picked worker decision header = (%q, %q), want (Collie · 已处理, grey)", tit, tpl)
+	if tit, tpl := cardHeaderTitle(t, pickDoc); tit != "通知体验优化 · 已处理" || tpl != "grey" {
+		t.Fatalf("picked worker decision header = (%q, %q), want (通知体验优化 · 已处理, grey)", tit, tpl)
 	}
-	if sub, has := cardHeaderSubtitle(pickDoc); !has || sub != "通知体验优化 · 飞书卡片副标题" {
-		t.Fatalf("picked worker decision subtitle = (%q, %v), want (通知体验优化 · 飞书卡片副标题, true)", sub, has)
+	if sub, has := cardHeaderSubtitle(pickDoc); !has || sub != "飞书卡片副标题" {
+		t.Fatalf("picked worker decision subtitle = (%q, %v), want (飞书卡片副标题, true)", sub, has)
 	}
 
 	// 3) Direct worker blocked event queued into notifyBuf carries workerLabel into away larkCard.
@@ -563,10 +571,10 @@ func TestFeishuCardSubtitleWorkerLabelIntegration(t *testing.T) {
 		t.Fatalf("notifyBuf worker event = %+v, want workerLabel=飞书卡片副标题", bufSnap)
 	}
 	blkDoc := parseCardDoc(t, larkCard(bufSnap, ""))
-	if tit, tpl := cardHeaderTitle(t, blkDoc); tit != "Collie · 需要你" || tpl != "orange" {
-		t.Fatalf("worker blocked card header = (%q, %q), want (Collie · 需要你, orange)", tit, tpl)
+	if tit, tpl := cardHeaderTitle(t, blkDoc); tit != "通知体验优化 · 需要你" || tpl != "orange" {
+		t.Fatalf("worker blocked card header = (%q, %q), want (通知体验优化 · 需要你, orange)", tit, tpl)
 	}
-	if sub, has := cardHeaderSubtitle(blkDoc); !has || sub != "通知体验优化 · 飞书卡片副标题" {
-		t.Fatalf("worker blocked card subtitle = (%q, %v), want (通知体验优化 · 飞书卡片副标题, true)", sub, has)
+	if sub, has := cardHeaderSubtitle(blkDoc); !has || sub != "飞书卡片副标题" {
+		t.Fatalf("worker blocked card subtitle = (%q, %v), want (飞书卡片副标题, true)", sub, has)
 	}
 }
