@@ -1124,6 +1124,11 @@ html.is-idle .working-row .wk-t {
   padding-top: 0;
   contain: layout style;
 }
+@media (max-width: 760px) {
+  /* Narrow viewports manage keyboard height exclusively via #app height + --vtop;
+     pin #v-collie to 0/0 so a stale wide-mode --kb-top/--kb-inset can never float the composer. */
+  #v-collie { top: 0; bottom: 0; }
+}
 /* Keep #v-collie's layout tree, containment box, and scroll position warm across sidebar
    route switches without inherited visibility/pointer-events style invalidation. */
 #v-collie.is-parked {

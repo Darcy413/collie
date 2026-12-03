@@ -3173,6 +3173,7 @@
   const ICON_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>`;
   let pendingOpen = false, pendingBarSig = "", pendingListSig = "", activePinId = "", lastPinTopId = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
   const SUPER_JUMP_DIST = 120;
+  const SUPER_JUMP_DIST_MOBILE = 180;
 
   const SMART_SCROLL_GLIDE_PX = 180;
   const SMART_SCROLL_MAX_SMOOTH_PX = 1400;
@@ -3267,7 +3268,7 @@
     return opts.isCanceled?.() ? "canceled" : "teleport-glide";
   }
   let _lastJumpUiKey = "", _prevJumpUnread = 0, _prevJumpShow = false, _jumpNudgeAlt = false;
-  function setSuperJumpVisible(btn, show, sc) {
+  function setSuperJumpVisible(btn, show, sc, opts = {}) {
     if (btn._jumpHideTimer) { clearTimeout(btn._jumpHideTimer); btn._jumpHideTimer = 0; }
     if (show) {
       btn.removeAttribute?.("data-closing");
@@ -3276,7 +3277,7 @@
     }
     const hadFocus = document.activeElement === btn;
     if (btn.hidden && !btn.hasAttribute?.("data-closing")) return;
-    if (prefersReducedMotion() || document.hidden || canTransitionDisplay() || typeof btn.getAnimations !== "function") {
+    if (opts.immediate || prefersReducedMotion() || document.hidden || canTransitionDisplay() || typeof btn.getAnimations !== "function") {
       btn.removeAttribute?.("data-closing");
       btn.hidden = true;
       if (hadFocus) sc?.focus?.({ preventScroll: true });
@@ -3338,9 +3339,17 @@
     const dist = typeof opts.dist === "number" ? opts.dist : (sc.scrollHeight - sc.scrollTop - sc.clientHeight);
     if (dist <= 24) superJumpHiding = false;
     const unreadCount = view === "collie" ? computeUnreadInfo().count : 0;
-    const threshold = unreadCount > 0 ? AT_BOTTOM_PX : SUPER_JUMP_DIST;
+    const baseThreshold = narrow() ? SUPER_JUMP_DIST_MOBILE : SUPER_JUMP_DIST;
+    let target = null;
+    let threshold = baseThreshold;
+    if (view === "collie" && !pendingOpen && !superJumpHiding && unreadCount > 0 && dist > AT_BOTTOM_PX) {
+      target = computeUnreadJumpTarget(sc, $("#super-thread"));
+      // Only lower the threshold to AT_BOTTOM_PX when unread entries actually extend
+      // beyond one screen; a single trailing unread card (often carrying option pills)
+      // keeps the normal scroll-away threshold so slight distance never pops ↓ onto options.
+      if (target && !target.fitsAtBottom) threshold = AT_BOTTOM_PX;
+    }
     const show = view === "collie" && !pendingOpen && !superJumpHiding && dist > threshold;
-    const target = show && unreadCount > 0 ? computeUnreadJumpTarget(sc, $("#super-thread")) : null;
     const stage = show && target?.isStage1 ? "unread-start" : "latest";
     const visibleNow = !btn.hidden && !btn.hasAttribute?.("data-closing");
     const uiKey = `${show ? 1 : 0}|${stage}|${unreadCount}`;
@@ -3394,7 +3403,7 @@
       btn.setAttribute("aria-label", ariaText);
     }
     if (visibleNow !== show) {
-      setSuperJumpVisible(btn, show, sc);
+      setSuperJumpVisible(btn, show, sc, { immediate: !show && pendingOpen });
     }
     if (!show) {
       if (btn._jumpNudgeTimer) { clearTimeout(btn._jumpNudgeTimer); btn._jumpNudgeTimer = 0; }

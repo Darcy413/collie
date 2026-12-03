@@ -3902,7 +3902,13 @@
         const tid = inlineFilePickerTargetId;
         const picked = [...(inlineFilePickerEl.files || [])];
         inlineFilePickerEl.value = "";
+        if (document.activeElement === inlineFilePickerEl) inlineFilePickerEl.blur?.();
         if (tid && picked.length) addInlineFileEntries(tid, picked.map((file) => ({ candidates: [{ file }] })), "pick");
+        reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
+      });
+      inlineFilePickerEl.addEventListener("cancel", () => {
+        if (document.activeElement === inlineFilePickerEl) inlineFilePickerEl.blur?.();
+        reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
       });
       document.body?.appendChild?.(inlineFilePickerEl);
     }

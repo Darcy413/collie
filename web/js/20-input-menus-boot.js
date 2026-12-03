@@ -1013,7 +1013,16 @@
       }
       picker.click();
     });
-    picker.addEventListener("change", () => { add([...picker.files], "pick"); picker.value = ""; });
+    picker.addEventListener("change", () => {
+      add([...picker.files], "pick");
+      picker.value = "";
+      if (document.activeElement === picker) picker.blur?.();
+      reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
+    });
+    picker.addEventListener("cancel", () => {
+      if (document.activeElement === picker) picker.blur?.();
+      reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
+    });
     box.addEventListener("error", (e) => {
       const img = e.target;
       if (!img || img.tagName !== "IMG") return;
@@ -2214,7 +2223,9 @@
   let lastVH = "", lastVHNum = 0, lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
   let lastNarrow = null, lastFH = 0, lastBaseH = 0, lastSideLockH = "";
   var lastKI = -1, lastKT = -1, lastKbBottom = "", lastIsKbOpen = false;
-  var lastBlurAt = 0, kbBlurCheckTimer = 0, kbBlurResetTimer = 0, staleVVUntilNextFocus = false;
+  var lastBlurAt = 0, kbBlurCheckTimer = 0, kbBlurResetTimer = 0, kbBlurFollowupTimer = 0;
+  var kbUnfocusedHealTimer = 0, mobileReturnHealTimer1 = 0, mobileReturnHealTimer2 = 0;
+  var staleVVUntilNextFocus = false;
   let rootVHSyncTimer = 0, vvLastHeightTickAt = 0, vvLastShrankAt = 0, vvSettleTimer = 0, vvCapTimer = 0;
   function clearKbFlip(opts = {}) {
     if (kbFlipRAF && typeof cancelAnimationFrame === "function") {
@@ -2468,10 +2479,28 @@
     return /Mac/i.test(plat) && mtp > 1;
   };
   const isTabletTouchLockEligible = () => isCoarsePrimary() || isIPadTouchDevice();
-  const isEditableFocused = () => {
-    const ae = document.activeElement;
-    return !!(ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.isContentEditable || ae.matches?.("input, textarea, [contenteditable]")));
-  };
+  function isKeyboardEditableEl(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    const nonKbType = /^(file|checkbox|radio|button|submit|reset|image|range|color|hidden)$/i;
+    if (tag === "TEXTAREA") return !el.disabled && !el.readOnly;
+    if (tag === "INPUT") {
+      const type = String(el.type || el.getAttribute?.("type") || "text").trim();
+      return !nonKbType.test(type) && !el.disabled && !el.readOnly;
+    }
+    if (el.isContentEditable) return true;
+    if (typeof el.matches === "function") {
+      if (el.matches("textarea, [contenteditable]")) return !el.disabled && !el.readOnly;
+      if (el.matches("input")) {
+        const type = String(el.type || el.getAttribute?.("type") || "text").trim();
+        return !nonKbType.test(type) && !el.disabled && !el.readOnly;
+      }
+    }
+    return false;
+  }
+  function isEditableFocused() {
+    return isKeyboardEditableEl(document.activeElement);
+  }
   function applyWideKeyboardInsets(kbTop, kbInset) {
     for (const sel of [".main", "#v-collie", "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane"]) {
       const st = $(sel)?.style;
@@ -2480,8 +2509,103 @@
       if (st.getPropertyValue?.("--kb-inset") !== kbInset) st.setProperty("--kb-inset", kbInset);
     }
   }
+  function cancelUnfocusedViewportHeal() {
+    if (kbUnfocusedHealTimer) { clearTimeout(kbUnfocusedHealTimer); kbUnfocusedHealTimer = 0; }
+  }
+  function cancelMobileReturnHealTimers() {
+    if (mobileReturnHealTimer1) { clearTimeout(mobileReturnHealTimer1); mobileReturnHealTimer1 = 0; }
+    if (mobileReturnHealTimer2) { clearTimeout(mobileReturnHealTimer2); mobileReturnHealTimer2 = 0; }
+  }
+  function forceResetStuckViewport(opts = {}) {
+    if (isEditableFocused()) return false;
+    const appEl = $("#app");
+    const isN = narrow();
+    const v = window.visualViewport;
+    const vvH = (v && typeof v.height === "number" && v.height > 0) ? Math.round(v.height) : 0;
+    const vvTop = v ? Math.max(0, Math.round(v.offsetTop || 0)) : 0;
+    const curScrollY = window.scrollY || 0;
+    const curScrollX = window.scrollX || 0;
+    const scheduleJumpSync = () => {
+      if (view !== "collie" || opts.skipJump) return;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => { if (view === "collie") updateSuperJump(); });
+      } else {
+        updateSuperJump();
+      }
+    };
+    if (isN) {
+      const winH = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
+      const fhNow = winH || lastVHNum;
+      const appHeightNum = appEl?.style?.height ? parseFloat(appEl.style.height) : 0;
+      const vvStuck = vvH > 0 && fhNow > 0 && vvH < fhNow - 40;
+      const appStuck = fhNow > 0 && ((lastVHNum > 0 && lastVHNum < fhNow - 40) || (appHeightNum > 0 && appHeightNum < fhNow - 40));
+      const vtopStuck = !!(lastVTop && lastVTop !== "0px");
+      const wideInsetStuck = (lastKI > 0) || (lastKT > 0);
+      const kbBottomStuck = !!(lastKbBottom && lastKbBottom !== "0px");
+      const needsReset = !!(vvStuck || appStuck || vtopStuck || wideInsetStuck || kbBottomStuck || lastIsKbOpen || vvTop > 2);
+      if (!needsReset) return false;
+      if (isKbFlipActive()) clearKbFlip();
+      if (vvStuck || vvTop > 2) staleVVUntilNextFocus = true;
+      if (wideInsetStuck) {
+        lastKI = 0;
+        lastKT = 0;
+        applyWideKeyboardInsets("0px", "0px");
+      }
+      if (fhNow > 0) {
+        if (appEl?.style) {
+          appEl.style.height = fhNow + "px";
+          appEl.style.setProperty("--vtop", "0px");
+        }
+        lastVH = fhNow + "px";
+        lastVHNum = fhNow;
+        lastFH = fhNow;
+        lastVTop = "0px";
+        lastKbBottom = "0px";
+        syncMobileOverlayInsets("0px", "0px");
+        syncVHConsumers(lastVH);
+      }
+      if (lastIsKbOpen) {
+        lastIsKbOpen = false;
+        appEl?.classList?.remove?.("is-kb-open");
+      }
+      if (curScrollY > 0 || curScrollX > 0) {
+        try { window.scrollTo?.(0, 0); } catch {}
+      }
+      scheduleJumpSync();
+      return true;
+    }
+    const winH = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
+    const mightBeStuck = (lastKI > 0) || (lastKT > 0) || lastIsKbOpen || (vvH > 0 && winH > 0 && vvH < winH - 40);
+    if (!mightBeStuck) return false;
+    const rawAppH = (appEl && !appEl.hidden && !appEl.style?.height && typeof appEl.clientHeight === "number" && appEl.clientHeight > 0)
+      ? Math.round(appEl.clientHeight) : 0;
+    const appHNow = rawAppH > 0 ? rawAppH : winH;
+    const vvStuck = vvH > 0 && appHNow > 0 && vvH < appHNow - 40;
+    if ((lastKI > 0) || (lastKT > 0) || vvStuck || lastIsKbOpen) {
+      if (vvStuck || vvTop > 2) staleVVUntilNextFocus = true;
+      lastKI = 0;
+      lastKT = 0;
+      applyWideKeyboardInsets("0px", "0px");
+      if (lastIsKbOpen) {
+        lastIsKbOpen = false;
+        appEl?.classList?.remove?.("is-kb-open");
+      }
+      if (curScrollY > 0) {
+        try { window.scrollTo?.(0, 0); } catch {}
+      }
+      scheduleJumpSync();
+      return true;
+    }
+    return false;
+  }
+  function scheduleUnfocusedViewportHeal(delayMs = 450) {
+    cancelUnfocusedViewportHeal();
+    kbUnfocusedHealTimer = setTimeout(() => {
+      kbUnfocusedHealTimer = 0;
+      if (!isEditableFocused()) forceResetStuckViewport();
+    }, delayMs);
+  }
   function resetWideKeyboardInsetsOnRoute() {
-    if (narrow()) return;
     if (isEditableFocused()) {
       const ae = document.activeElement;
       const aeView = ae?.closest?.(".view");
@@ -2490,6 +2614,10 @@
       } else {
         return;
       }
+    }
+    if (narrow()) {
+      forceResetStuckViewport({ skipJump: true });
+      return;
     }
     if ((lastKI > 0) || (lastKT > 0)) {
       staleVVUntilNextFocus = true;
@@ -2671,7 +2799,7 @@
     let effVHNum = nextVHNum;
     let effVTopNum = nextVTopNum;
     if (staleVVUntilNextFocus) {
-      const recovered = anyEditable || (isN ? (nextVHNum >= fh - 20) : (nextVHNum >= appH - 20));
+      const recovered = anyEditable || ((isN ? (nextVHNum >= fh - 20) : (nextVHNum >= appH - 20)) && nextVTopNum <= 2);
       if (recovered) {
         staleVVUntilNextFocus = false;
       } else {
@@ -2709,12 +2837,15 @@
     const maxPan = !isN ? Math.max(0, appH - visH) : 0;
     const kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
     let ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
-    // Post-blur shrink guard (iOS 26 Safari/PWA P0-0): once focus has left all
-    // editable fields, refuse any further increase in --kb-inset caused by
-    // transient Liquid Glass accessory-bar teardown glitches.
+    // Post-blur shrink guard (iOS Safari/PWA): once focus has left all keyboard-
+    // editable fields, refuse anomalous keyboard-sized shrinks caused by transient
+    // accessory-bar teardown, photo-picker sheet return, or stale visualViewport ticks.
     if (!isN && !zoomed && !editable && lastBlurAt > 0 && lastKI > 0 && ki > lastKI) {
       ki = lastKI;
       visH = Math.max(visH, appH - kt - ki);
+    }
+    if (isN && !zoomed && !anyEditable && lastBlurAt > 0 && fh - nextVHNum > 40 && lastVHNum > 0 && visH < lastVHNum) {
+      visH = Math.min(fh, lastVHNum);
     }
     const kbBottomNum = (isN && !zoomed) ? Math.max(0, fh - visH - effVTopNum) : 0;
     const nextKbBottom = kbBottomNum + "px";
@@ -2781,6 +2912,7 @@
     }
 
     // 2) Write phase (style mutations only; zero post-write layout reads).
+    const hadWideInsets = (lastKI > 0) || (lastKT > 0);
     if (vhChanged || widthChanged || modeChg) clearKbFlip({ deferPin: true });
     lastNarrow = isN; lastVWNum = nextVWNum; lastFH = fh; lastBaseH = nextBaseH; lastSideLockH = nextSideLockH; lastKI = ki; lastKT = kt;
     lastKbBottom = nextKbBottom;
@@ -2795,9 +2927,9 @@
     if (vtopChanged || curNarrowScrollY > 0) lastVTop = nextVTop;
 
     if (isN) {
-      if (modeChg) {
+      if (modeChg || hadWideInsets) {
         applyWideKeyboardInsets("0px", "0px");
-        applyWideBaseHeight("");
+        if (modeChg) applyWideBaseHeight("");
       }
       if (vhChanged || modeChg) {
         if (appEl?.style) appEl.style.height = nextVH;
@@ -2847,6 +2979,14 @@
     }
     if (kbFlipPlan) beginKbFlip(kbFlipPlan);
 
+    // Self-heal watchdog for unfocused stuck keyboard splits (e.g. focused input
+    // hidden/removed without focusout, interactive swipe dismiss, or delayed iOS vv bug).
+    if (!zoomed && !anyEditable && ((isN && fh - visH > 100) || (!isN && (ki > 40 || kt > 40)))) {
+      if (!kbBlurResetTimer) scheduleUnfocusedViewportHeal(600);
+    } else {
+      cancelUnfocusedViewportHeal();
+    }
+
     // 3) Post-layout pin phase (deferred to next clean frame; zero forced reflow).
     if (pinTargets.length || screenPinned || wdScreenPinned || (vhShrank && activeInline)) {
       const applyPin = () => {
@@ -2887,22 +3027,38 @@
     }
   }
   function reconcileMobileViewportAfterReturn() {
-    if (!narrow() || isEditableFocused()) return;
-    if ((window.scrollY || 0) > 0 || (window.scrollX || 0) > 0) {
+    const opts = arguments[0] && typeof arguments[0] === "object" ? arguments[0] : null;
+    if (isEditableFocused()) return;
+    const healed = forceResetStuckViewport();
+    if (narrow() && ((window.scrollY || 0) > 0 || (window.scrollX || 0) > 0)) {
       try { window.scrollTo?.(0, 0); } catch {}
     }
     scheduleSetVH();
+    if (healed || opts?.afterExternalReturn) {
+      cancelMobileReturnHealTimers();
+      mobileReturnHealTimer1 = setTimeout(() => {
+        mobileReturnHealTimer1 = 0;
+        if (!isEditableFocused()) { forceResetStuckViewport(); scheduleSetVH(); }
+      }, 180);
+      mobileReturnHealTimer2 = setTimeout(() => {
+        mobileReturnHealTimer2 = 0;
+        if (!isEditableFocused()) { forceResetStuckViewport(); scheduleSetVH(); }
+      }, 450);
+    }
   }
   function cancelKbBlurWatchdogs() {
     if (kbBlurCheckTimer) { clearTimeout(kbBlurCheckTimer); kbBlurCheckTimer = 0; }
     if (kbBlurResetTimer) { clearTimeout(kbBlurResetTimer); kbBlurResetTimer = 0; }
+    if (kbBlurFollowupTimer) { clearTimeout(kbBlurFollowupTimer); kbBlurFollowupTimer = 0; }
   }
   document.addEventListener("focusin", (e) => {
     const t = e.target;
-    if (!t?.matches?.("input, textarea, [contenteditable]")) return;
+    if (!isKeyboardEditableEl(t)) return;
     lastBlurAt = 0;
     staleVVUntilNextFocus = false;
     cancelKbBlurWatchdogs();
+    cancelUnfocusedViewportHeal();
+    cancelMobileReturnHealTimers();
     if (activeJump && t.id !== "super-search-input") {
       cancelActiveJump();
     }
@@ -2911,58 +3067,58 @@
   }, true);
   document.addEventListener("focusout", (e) => {
     const t = e.target;
-    if (!t?.matches?.("input, textarea, [contenteditable]")) return;
+    if (!isKeyboardEditableEl(t)) return;
     lastBlurAt = performance.now();
     cancelKbBlurWatchdogs();
+    cancelUnfocusedViewportHeal();
     const runCheck = () => {
       kbBlurCheckTimer = 0;
       if (isEditableFocused()) return;
-      if (narrow()) reconcileMobileViewportAfterReturn();
-      else scheduleSetVH();
+      if (narrow()) {
+        if ((window.scrollY || 0) > 0 || (window.scrollX || 0) > 0) {
+          try { window.scrollTo?.(0, 0); } catch {}
+        }
+        scheduleSetVH();
+      } else {
+        scheduleSetVH();
+      }
     };
     const runForceReset = () => {
       kbBlurResetTimer = 0;
       if (isEditableFocused()) return;
-      if (narrow()) {
-        const fhNow = Math.round((typeof innerHeight === "number" && innerHeight > 0) ? innerHeight : lastVHNum);
-        if (fhNow > 0 && lastVHNum > 0 && lastVHNum < fhNow - 40) {
-          staleVVUntilNextFocus = true;
-          const appEl = $("#app");
-          if (appEl?.style) {
-            appEl.style.height = fhNow + "px";
-            appEl.style.setProperty("--vtop", "0px");
-          }
-          lastVH = fhNow + "px";
-          lastVHNum = fhNow;
-          lastVTop = "0px";
-          lastKbBottom = "0px";
-          syncMobileOverlayInsets("0px", "0px");
-          syncVHConsumers(lastVH);
-          if (lastIsKbOpen) {
-            lastIsKbOpen = false;
-            appEl?.classList?.remove?.("is-kb-open");
-          }
-        }
-        reconcileMobileViewportAfterReturn();
-        return;
-      }
-      if (lastKI > 0 || lastKT > 0) {
-        staleVVUntilNextFocus = true;
-        lastKI = 0;
-        lastKT = 0;
-        applyWideKeyboardInsets("0px", "0px");
-        if (lastIsKbOpen) {
-          lastIsKbOpen = false;
-          $("#app")?.classList?.remove?.("is-kb-open");
-        }
-        if ((window.scrollY || 0) > 0) {
-          try { window.scrollTo?.(0, 0); } catch {}
-        }
-      }
+      forceResetStuckViewport();
+      scheduleSetVH();
+    };
+    const runFollowupReset = () => {
+      kbBlurFollowupTimer = 0;
+      if (isEditableFocused()) return;
+      forceResetStuckViewport();
     };
     kbBlurCheckTimer = setTimeout(runCheck, narrow() ? 120 : 160);
     kbBlurResetTimer = setTimeout(runForceReset, 380);
+    kbBlurFollowupTimer = setTimeout(runFollowupReset, 750);
   }, true);
+  // Lightweight zero-reflow safety net: if iOS restored visualViewport.height
+  // silently without firing resize while no input is focused, heal on next tap.
+  document.addEventListener("touchend", () => {
+    if (isEditableFocused() || isKbFlipActive()) return;
+    const v = window.visualViewport;
+    if (narrow()) {
+      const fhNow = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
+      const vvH = (v && typeof v.height === "number" && v.height > 0) ? Math.round(v.height) : 0;
+      if (fhNow > 0 && lastVHNum > 0 && fhNow - lastVHNum > 100 && (!vvH || vvH >= fhNow - 20)) {
+        forceResetStuckViewport();
+        scheduleSetVH();
+      }
+    } else if (lastKI > 40 || lastKT > 40) {
+      const vvH = (v && typeof v.height === "number" && v.height > 0) ? Math.round(v.height) : 0;
+      const fhNow = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
+      if (!vvH || (fhNow > 0 && vvH >= fhNow - 20)) {
+        forceResetStuckViewport();
+        scheduleSetVH();
+      }
+    }
+  }, { passive: true });
   // CriOS-only document-level pull-to-refresh guard (P0-3): Chrome on iOS
   // ignores CSS overscroll-behavior: none on WKWebView.scrollView, so downward
   // drags on non-scrolling chrome or at scrollTop === 0 trigger page reload.
@@ -3029,7 +3185,7 @@
     } else {
       syncSideOverlayMode();
       syncDrawerScrimsForViewport({ force: true });
-      reconcileMobileViewportAfterReturn();
+      reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
       scheduleSetVH();
     }
   });
@@ -3040,8 +3196,11 @@
   addEventListener("pageshow", () => {
     syncSideOverlayMode();
     syncDrawerScrimsForViewport({ force: true });
-    reconcileMobileViewportAfterReturn();
+    reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
     scheduleSetVH();
+  });
+  addEventListener("focus", () => {
+    if (!isEditableFocused()) reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
   });
   setVH();
 

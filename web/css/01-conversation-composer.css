@@ -2494,7 +2494,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   outline: 2px solid color-mix(in oklab, var(--fg) 62%, transparent);
   outline-offset: 2px;
 }
-#super-composer:has(.pending-wrap.open) .super-jump { display: none; }
+#super-composer:has(.pending-wrap.open) .super-jump { display: none; transition: none; }
 @media (prefers-reduced-motion: no-preference) {
   .super-jump:active { scale: .93; }
   .super-jump.nudge-a .sj-badge { animation: cm-badge-pop-a 190ms var(--ease-out-expo); }
@@ -2506,6 +2506,31 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .super-jump { translate: -50% 0; scale: 1; transition-duration: 90ms; }
   @starting-style { .super-jump { translate: -50% 0; scale: 1; } }
   .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
+}
+@media (max-width: 760px) {
+  /* Anchor jump-to-bottom on the trailing edge on narrow viewports so it stays
+     clear of left/center option pills (.reply-opt) and main message text. */
+  .super-jump {
+    left: auto;
+    right: 14px;
+    bottom: calc(100% + 10px);
+    translate: 0 0;
+  }
+  @starting-style {
+    .super-jump {
+      opacity: 0;
+      translate: 0 7px;
+      scale: .92;
+    }
+  }
+  .super-jump:where([hidden], [data-closing]) {
+    translate: 0 7px;
+  }
+}
+@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+  .super-jump,
+  .super-jump:where([hidden], [data-closing]) { translate: 0 0; scale: 1; }
+  @starting-style { .super-jump { translate: 0 0; scale: 1; } }
 }
 @keyframes cm-badge-pop-a {
   0% { transform: scale(.84); }
