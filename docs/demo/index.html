@@ -319,7 +319,21 @@
                 <div class="np-th-list th-pop-list" id="collie-threads-list" role="list"></div>
               </div>
               <div class="np-sec-panel" id="np-panel-tasks" role="tabpanel" aria-labelledby="np-tab-notes" hidden>
-                <ul class="np-list" id="np-tasks-list"></ul>
+                <ul class="np-list" id="np-tasks-list" role="list"></ul>
+                <div class="np-plan-subsec" id="np-sec-plans" aria-labelledby="np-h-plans">
+                  <div class="np-sec-head">
+                    <h3 class="np-sec-title" id="np-h-plans"><span data-i18n="notes.plans">规划中</span><span class="np-sec-count" id="np-plans-count" aria-hidden="true"></span></h3>
+                    <div class="np-plan-head-acts">
+                      <button type="button" class="np-text-toggle" id="np-plans-open" data-np-okr-open data-i18n="notes.plansFile" hidden>okr.md</button>
+                      <button type="button" class="np-text-toggle" id="np-plans-more" data-np-plans-expand aria-expanded="false" aria-controls="np-plans-tree" hidden></button>
+                    </div>
+                  </div>
+                  <ul class="np-list" id="np-plans-list" role="list"></ul>
+                  <div class="np-plan-tree" id="np-plans-tree" hidden>
+                    <div class="np-okr-groups" id="np-plans-groups"></div>
+                    <div class="np-plan-foot" id="np-plans-foot" hidden></div>
+                  </div>
+                </div>
               </div>
             </section>
             <section class="np-sec" id="np-sec-files" aria-labelledby="np-h-files">

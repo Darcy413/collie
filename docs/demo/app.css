@@ -9247,6 +9247,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @media (forced-colors: active) {
   .th-pop-dot.is-attn, .th-head-dot, .np-tab-dot, .menu-update-dot { background: Highlight; opacity: 1; box-shadow: none; forced-color-adjust: none; }
   .th-pop-dot.is-unread, .th-head-dot.is-unread-only, .np-tab-dot.is-unread-only { background: CanvasText; opacity: 1; box-shadow: none; forced-color-adjust: none; }
+  .np-plan-mark.is-ready .mark-ring { stroke: Highlight; forced-color-adjust: none; }
+  .np-plan-mark.is-ready .mark-core { fill: Highlight; forced-color-adjust: none; }
   .th-pop-cue { border-color: ButtonBorder; color: CanvasText; background: Canvas; }
   .th-pop-cue.is-opt { border-color: Highlight; color: Highlight; }
   .np-slash-tab[aria-selected="true"] { text-decoration: underline; text-underline-offset: 3px; }
@@ -12351,7 +12353,18 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .np-sec, .np-sec-panel { min-width: 0; }
 .np-sec + .np-sec { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .np-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; min-width: 0; }
-.np-sec-title { margin: 0; font-size: 10px; font-weight: 600; letter-spacing: .05em; color: var(--fg-3); }
+.np-sec-title { margin: 0; font-size: 10px; font-weight: 600; letter-spacing: .05em; color: var(--fg-3); display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; }
+.np-sec-count { font-size: 10px; font-weight: 400; line-height: 1.3; font-variant-numeric: tabular-nums; color: var(--fg-3); opacity: .75; white-space: nowrap; }
+.np-plan-head-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.np-text-toggle {
+  flex: none; border: 0; border-radius: 4px; padding: 1px 2px; margin: -1px -2px;
+  background: transparent; font-family: inherit; font-size: 10.5px; font-weight: 500;
+  line-height: 1.4; color: var(--fg-3); white-space: nowrap; cursor: pointer;
+  transition: color 120ms ease;
+}
+.np-text-toggle:hover { color: var(--fg); }
+.np-text-toggle:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 2px; color: var(--fg); }
+.np-text-toggle[hidden] { display: none !important; }
 .np-more-pill {
   flex: none; border: 0; border-radius: 999px; padding: 1px 6px;
   background: var(--bg-2); color: var(--fg-3); font-size: 10.5px; font-weight: 500;
@@ -12394,6 +12407,81 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   font-size: 11px; line-height: 1.42; color: var(--fg-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* Scheme A inline light 「规划中」 sub-section inside 「进行中」 panel (1px hairline + 8px micro-marks + 0fr->1fr fold) */
+.np-plan-subsec { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); min-width: 0; }
+.np-plan-row {
+  display: block;
+  width: calc(100% + 12px); max-width: calc(100% + 12px); min-width: 0; margin: 0 -6px; padding: 4px 6px;
+  border: 0; border-radius: 7px; background: transparent; text-align: left;
+  transition: background .12s; cursor: pointer;
+}
+.np-plan-row:hover { background: var(--bg-2); }
+.np-plan-row:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1px; }
+.np-plan-main {
+  display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 7px; align-items: center; min-width: 0;
+}
+.np-plan-mark {
+  width: 10px; height: 10px; display: grid; place-items: center; flex: none;
+}
+.np-plan-mark svg { width: 8px; height: 8px; overflow: visible; }
+.np-plan-mark .mark-ring { fill: none; stroke: var(--fg-3); stroke-width: 1.3; opacity: .72; }
+.np-plan-mark.is-waiting .mark-ring { stroke-dasharray: 2.1 1.6; }
+.np-plan-mark.is-confirm .mark-ring { stroke-dasharray: 1.3 1.5; opacity: .88; }
+.np-plan-mark.is-doing .mark-ring { stroke: var(--fg-2); opacity: .88; }
+.np-plan-mark.is-doing .mark-core { fill: var(--fg-2); opacity: .88; }
+.np-plan-mark.is-ready .mark-ring { stroke: var(--attn); stroke-width: 1.35; opacity: 1; }
+.np-plan-mark.is-ready .mark-core { fill: var(--attn); }
+.np-plan-mark.is-done .mark-check {
+  fill: none; stroke: var(--fg-3); stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; opacity: .72;
+}
+.np-plan-line { display: flex; align-items: baseline; min-width: 0; overflow: hidden; }
+.np-plan-title {
+  flex: 0 1 auto; min-width: 0;
+  font-size: 12px; font-weight: 500; line-height: 1.42; letter-spacing: -.01em; color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.np-plan-row.is-done .np-plan-title { color: var(--fg-3); font-weight: 400; }
+.np-plan-sep { flex: none; padding: 0 3px; font-size: 10px; color: var(--fg-3); opacity: .55; user-select: none; }
+.np-plan-trigger {
+  flex: 0 0 auto; max-width: 48%;
+  font-size: 10px; font-weight: 400; line-height: 1.42; color: var(--fg-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.np-plan-row.is-ready .np-plan-trigger { color: var(--attn); font-weight: 500; }
+.np-plan-note {
+  min-width: 0;
+  padding-left: 17px; padding-top: 2px;
+  font-size: 11px; line-height: 1.42; color: var(--fg-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.np-plan-tree { min-width: 0; }
+.np-plan-tree[hidden] { display: none !important; }
+.np-okr-groups { display: flex; flex-direction: column; min-width: 0; }
+.np-okr-group { min-width: 0; }
+.np-okr-group + .np-okr-group { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line); }
+.np-okr-obj {
+  margin: 0 0 2px; padding: 0;
+  font-size: 11px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; color: var(--fg-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .np-plan-tree.is-entering { animation: np-mode-enter 140ms ease-out; }
+}
+.np-plan-foot {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
+  padding: 7px 0 1px; margin-top: 6px; border-top: 1px solid var(--line);
+  font-size: 10.5px; line-height: 1.35; color: var(--fg-3);
+}
+.np-plan-foot[hidden] { display: none !important; }
+.np-plan-src-link {
+  border: 0; border-radius: 4px; padding: 1px 2px; margin: -1px -2px;
+  background: transparent; font: 400 10.5px/1.35 var(--mono); color: var(--fg-3);
+  cursor: pointer; transition: color 120ms ease;
+}
+.np-plan-src-link:hover { color: var(--fg); }
+.np-plan-src-link:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 2px; color: var(--fg); }
+.np-plan-foot-sep { opacity: .45; user-select: none; }
 .np-file-main {
   display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 6px; align-items: center; min-width: 0;
 }
@@ -12560,7 +12648,25 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .notepane .th-pop-preview { padding-top: 2px; font-size: 12px; line-height: 1.42; }
   .notepane .th-pop-meta { padding-top: 2px; font-size: 11px; line-height: 1.4; }
   .notepane .np-item,
-  .notepane .np-file { padding: 6px 8px; }
+  .notepane .np-file,
+  .notepane .np-plan-row { padding: 6px 8px; }
+  .notepane .np-plan-subsec { margin-top: 10px; padding-top: 10px; }
+  .notepane .np-sec-count { font-size: 11px; }
+  .notepane .np-text-toggle { min-block-size: 26px; font-size: 11.5px; padding: 0 3px; margin: 0 -3px; }
+  .notepane .np-plan-main { align-items: start; }
+  .notepane .np-plan-mark { margin-top: 5px; }
+  .notepane .np-plan-title { font-size: 13px; line-height: 1.45; letter-spacing: 0; }
+  .notepane .np-plan-sep { padding: 0 4px; font-size: 11px; }
+  .notepane .np-plan-trigger { font-size: 11.5px; line-height: 1.45; max-width: 52%; }
+  .notepane .np-plan-note {
+    font-size: 12px; line-height: 1.45;
+    white-space: normal; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+    overflow: hidden;
+  }
+  .notepane .np-okr-group + .np-okr-group { margin-top: 10px; padding-top: 9px; }
+  .notepane .np-okr-obj { font-size: 12px; line-height: 1.45; white-space: normal; overflow-wrap: anywhere; margin-bottom: 3px; }
+  .notepane .np-plan-src-link { font-size: 11.5px; min-block-size: 26px; }
   .notepane .np-item-main { align-items: start; }
   .notepane .np-dot { margin-top: 7px; }
   .notepane .np-item-title {
@@ -12686,12 +12792,15 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 @media (max-width: 760px) and (pointer: coarse) {
   .notepane .np-act-btn { min-inline-size: 36px; min-block-size: 36px; width: 36px; height: 36px; }
+  .notepane .np-text-toggle,
+  .notepane .np-plan-src-link { min-block-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .notepane, .notepane:not(.is-hidden), .notepane.is-hidden, .notepane .np-body,
   .np-handle-pill, .np-sec-panel.is-mode-entering, .np-slash-tab,
   #v-collie .thread, #v-collie .working-row, #v-collie .composer,
-  .np-fold, .np-fold > .np-fold-inner, .np-more-pill, .np-timer-freq, .notes-scrim {
+  .np-fold, .np-fold > .np-fold-inner, .np-more-pill, .np-timer-freq, .notes-scrim,
+  .np-plan-tree.is-entering, .np-text-toggle, .np-plan-row, .np-plan-src-link {
     transition: none !important;
     animation: none !important;
   }
