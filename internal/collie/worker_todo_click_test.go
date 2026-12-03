@@ -435,7 +435,7 @@ T.drawThread(afterEvict, wd);
 assert.equal(trigger.hidden, false, "evicted plan stays sticky in el._serverPlan even without server p.plan");
 assert.equal(getEl("#wd-todo-count").textContent, "2/6 步");
 
-// ─── 5. Waiting State Also Uses Single Bottom #wd-todo-trigger (Zero Inline Rail) + Restored CoT Summary ───
+// ─── 5. Waiting State Keeps CoT Active/Expanded (#t23640) + Single Bottom #wd-todo-trigger; Idle Folds Concisely (#t23656) ───
 T.resetWdChatStateOnly();
 T.setWorkerEnv({ status: "waiting" });
 const waitingMsgs = [
@@ -452,8 +452,15 @@ assert.equal(peekNote.hidden, true, "#wd-peek-note yields to #wd-todo-trigger");
 trigger.dispatch("click");
 assert.equal(dockWrap.classList.contains("is-todo-open"), true, "waiting state bottom todo opens cleanly");
 trigger.dispatch("click");
-// Restored CoT capsule summary (never generic "已完成前置步骤")
-assert.ok(wd.innerHTML.includes("已完成 · 思考 2.4s · 修改 1 处"), "CoT collapsed capsule restores rich thought/tool summary: " + wd.innerHTML);
+// Waiting state must NOT prematurely stamp 已完成 or collapse CoT
+assert.ok(wd.innerHTML.includes('class="tl-capsule is-live is-waiting is-expanded"'), "waiting state keeps CoT live and uncollapsed: " + wd.innerHTML);
+assert.ok(wd.innerHTML.includes("等待后台任务") && wd.innerHTML.includes("思考 2.4s · 改 1 处"), "waiting state displays calm waiting headline with rich progress summary: " + wd.innerHTML);
+assert.ok(!wd.innerHTML.includes("已完成"), "waiting state must NOT falsely stamp 已完成");
+// Once worker settles to idle, CoT folds into concise rich summary (never generic 已完成前置步骤)
+T.setWorkerEnv({ status: "idle" });
+T.drawThread(waitingMsgs, wd);
+assert.ok(wd.innerHTML.includes('class="tl-capsule is-done"') && !wd.innerHTML.includes("is-expanded"), "settling waiting -> idle auto-folds CoT cleanly: " + wd.innerHTML);
+assert.ok(wd.innerHTML.includes("思考 2.4s · 改 1 处") && !wd.innerHTML.includes("已完成 ·"), "CoT collapsed capsule restores concise rich thought/tool summary: " + wd.innerHTML);
 assert.ok(!wd.innerHTML.includes("已完成前置步骤"), "generic 已完成前置步骤 copy must not replace CoT summary");
 
 // ─── 6. Ended Worker With Unfinished Steps Keeps #wd-todo-trigger Clickable ───

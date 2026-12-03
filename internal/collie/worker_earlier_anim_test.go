@@ -667,8 +667,8 @@ function flushAllTimers() {
   // User scrolls to top mid-backfill -> next chunk animates in with exact scrollTop compensation
   wd.scrollTop = 20;
   const beforeChunkTop = beforeChunkTurn.getBoundingClientRect().top;
-  // Trigger one backfill timer tick
-  const firstTimerEntry = [...timers.entries()][0];
+  // Trigger the earliest-due backfill timer tick (32ms prependNext, not 900ms scrollPin timer)
+  const firstTimerEntry = [...timers.entries()].sort((a, b) => a[1].ms - b[1].ms)[0];
   assert.ok(firstTimerEntry, "backfill timer scheduled");
   timers.delete(firstTimerEntry[0]);
   firstTimerEntry[1].fn();
