@@ -27,12 +27,12 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(
     src.includes(".thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready)") &&
-      src.includes("transition: opacity 220ms var(--ease-out-expo) 190ms, transform 220ms var(--ease-out-expo) 190ms;"),
-    name + " must gate worker/detail .earlier-row loading indicator behind ~190ms anti-flash delay + gentle pure-GPU fade",
+      src.includes("transition: opacity 340ms cubic-bezier(.22, .61, .36, 1) 190ms, transform 340ms cubic-bezier(.22, .61, .36, 1) 190ms;"),
+    name + " must gate worker/detail .earlier-row loading indicator behind ~190ms anti-flash delay + calm cubic pure-GPU fade",
   );
   assert.ok(
     src.includes(".thread:not(#super-thread) > .earlier-row.is-loading.is-ready") &&
-      src.includes("transition: opacity 220ms var(--ease-out-expo) 0ms, transform 220ms var(--ease-out-expo) 0ms;"),
+      src.includes("transition: opacity 340ms cubic-bezier(.22, .61, .36, 1) 0ms, transform 340ms cubic-bezier(.22, .61, .36, 1) 0ms;"),
     name + " must avoid double-delaying JS-delayed .earlier-row.is-loading.is-ready",
   );
   assert.ok(
@@ -769,7 +769,10 @@ const BRIEF_WRAPPED = BRIEF_BODY + '\n\nLocal collaboration notes for worker "wk
     assert.equal(slowRow.getAttribute("aria-busy"), "true", "slow auto-load sets aria-busy=true");
     resolveSlowEarlier(H.mkResp({ messages: [{ kind: "user", turn_id: "t-128", text: BRIEF_WRAPPED }], earlier: 0 }));
     await H.flushMicrotasks();
-    assert.equal(H.T.findEarlierRow(th), null, "slow auto-load clears .earlier-row cleanly when 任务背景 arrives");
+    assert.equal(H.T.findEarlierRow(th)?.classList.contains("is-loading"), true, "once visible, slow auto-load holds calmly for min dwell instead of blinking out in 20ms");
+    H.advance(420);
+    await H.flushMicrotasks();
+    assert.equal(H.T.findEarlierRow(th), null, "slow auto-load clears .earlier-row cleanly when 任务背景 arrives after calm dwell");
     H.T.closeWorkerDrawer({ immediate: true });
   }
 

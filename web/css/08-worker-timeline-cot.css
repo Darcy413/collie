@@ -1382,7 +1382,7 @@ button.event.is-dispatch:hover .dl-chev {
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes wd-enter-down {
-  from { opacity: 0; transform: translate3d(0, -4px, 0); }
+  from { opacity: 0; transform: translate3d(0, -6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -1412,8 +1412,9 @@ button.event.is-dispatch:hover .dl-chev {
     animation: wd-enter-up 200ms var(--ease-out-expo) both;
   }
   .turn.is-earlier-entering,
+  .turn > .is-earlier-entering,
   #super-thread > .is-earlier-entering {
-    animation: wd-enter-down 200ms var(--ease-out-expo) both;
+    animation: wd-enter-down 440ms cubic-bezier(.22, .61, .36, 1) var(--wd-earlier-delay, 0ms) both;
   }
 }
 
@@ -1728,7 +1729,7 @@ button.event.is-dispatch:hover .dl-chev {
   .tl-step.is-running .tl-line::after { animation: none !important; opacity: 0; }
   .tl-spin::after, .dl-spin::after { animation: none !important; }
   .tl-ticker-shell, .tl-ticker-clip, .tl-rail-shell, .tl-det-shell, .wd-task-fold-shell,
-  .turn.is-entering, .turn.is-earlier-entering, #super-thread > .is-earlier-entering, .turn > .is-entering, .tl-ticker-row.is-entering {
+  .turn.is-entering, .turn.is-earlier-entering, .turn > .is-earlier-entering, #super-thread > .is-earlier-entering, .turn > .is-entering, .tl-ticker-row.is-entering {
     transition: none !important;
     animation: none !important;
   }

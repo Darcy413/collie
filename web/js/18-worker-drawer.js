@@ -871,14 +871,8 @@
     wdThreadEl._awaitingLoad = false;
     wdThreadEl.classList?.remove("is-content-reveal", "is-switching-load", "is-worker-swap");
     stopTlLiveTicker(wdThreadEl);
-    clearTimeout(wdThreadEl._earlierLeaveTimer);
-    wdThreadEl._earlierLeaveTimer = 0;
-    clearTimeout(wdThreadEl._earlierLoadingDelayTimer);
-    wdThreadEl._earlierLoadingDelayTimer = 0;
-    wdThreadEl._earlierLoadingVisual = false;
+    clearEarlierLoadTimers(wdThreadEl);
     wdThreadEl._hasInitialTaskAtTop = false;
-    clearTimeout(wdThreadEl._autoLoadEarlierTimer);
-    wdThreadEl._autoLoadEarlierTimer = 0;
     cancelThreadScrollPin(wdThreadEl);
     wdThreadEl._earlierIdentity = "";
     wdThreadEl._pendingReconnectAnchor = null;
@@ -2761,11 +2755,7 @@
     if (wdThreadEl) {
       stopTlLiveTicker(wdThreadEl);
       cancelThreadScrollPin(wdThreadEl);
-      clearTimeout(wdThreadEl._autoLoadEarlierTimer);
-      wdThreadEl._autoLoadEarlierTimer = 0;
-      clearTimeout(wdThreadEl._earlierLoadingDelayTimer);
-      wdThreadEl._earlierLoadingDelayTimer = 0;
-      wdThreadEl._earlierLoadingVisual = false;
+      clearEarlierLoadTimers(wdThreadEl);
       wdThreadEl._pendingReconnectAnchor = null;
       wdThreadEl._chunkTimer = 0;
       wdThreadEl._chunking = false;

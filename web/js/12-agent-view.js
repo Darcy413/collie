@@ -1039,11 +1039,7 @@
     th.innerHTML = "";
     clearDetailLive();
     cancelThreadScrollPin(th);
-    clearTimeout(th._autoLoadEarlierTimer);
-    th._autoLoadEarlierTimer = 0;
-    clearTimeout(th._earlierLoadingDelayTimer);
-    th._earlierLoadingDelayTimer = 0;
-    th._earlierLoadingVisual = false;
+    clearEarlierLoadTimers(th);
     th._hasInitialTaskAtTop = false;
     th._earlierIdentity = "";
     th._pendingReconnectAnchor = null;
@@ -1699,6 +1695,22 @@
   const threadMsgs = (el) => (el._older || []).concat(el._msgs || []);
   const earlierCursor = (el) => (el._older ? el._olderEarlier : el._liveEarlier) || 0;
   const WD_EARLIER_AUTO_DELAY_MS = 200;
+  const WD_EARLIER_MANUAL_DELAY_MS = 190;
+  const WD_EARLIER_MIN_VISIBLE_MS = 420;
+  const WD_EARLIER_LEAVE_MS = 300;
+  const WD_EARLIER_ENTER_MS = 440;
+  const WD_EARLIER_STAGGER_STEP_MS = 40;
+  const WD_EARLIER_STAGGER_MAX_MS = 160;
+  const WD_EARLIER_ANIM_CAP = 8;
+  function clearEarlierLoadTimers(el) {
+    if (!el) return;
+    clearTimeout(el._earlierLeaveTimer); el._earlierLeaveTimer = 0;
+    clearTimeout(el._earlierLoadingDelayTimer); el._earlierLoadingDelayTimer = 0;
+    clearTimeout(el._autoLoadEarlierTimer); el._autoLoadEarlierTimer = 0;
+    if (el._earlierDwellCancel) { const fn = el._earlierDwellCancel; el._earlierDwellCancel = null; fn(); }
+    el._earlierLoadingVisual = false;
+    el._earlierLoadingShownAt = 0;
+  }
   function earlierRowHTML(state = "loading", opts = null) {
     const cls = state === "idle"
       ? " is-idle"
@@ -1985,9 +1997,7 @@
     el._pendingReconnectAnchor = null;
     el._mutatedPrependNodes = null;
     el._mutatedPrependTurnIds = null;
-    clearTimeout(el._earlierLeaveTimer); el._earlierLeaveTimer = 0;
-    clearTimeout(el._earlierLoadingDelayTimer); el._earlierLoadingDelayTimer = 0;
-    clearTimeout(el._autoLoadEarlierTimer); el._autoLoadEarlierTimer = 0;
+    clearEarlierLoadTimers(el);
     cancelThreadScrollPin(el);
     el._loadMore = url && (() => { el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); });
   }
@@ -2000,29 +2010,22 @@
     if (!cursor) return;
     const gen = el._earlierGen || 0;
     const isAuto = !!opts?.auto;
+    const nowMs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+    const loadStartMs = nowMs();
     el._loadingEarlier = true;
     el._earlierLeaving = false;
     el._keepEmptyEarlierSlot = false;
-    el._earlierLoadingVisual = false;
-    clearTimeout(el._earlierLeaveTimer);
-    el._earlierLeaveTimer = 0;
-    clearTimeout(el._earlierLoadingDelayTimer);
-    el._earlierLoadingDelayTimer = 0;
-    clearTimeout(el._autoLoadEarlierTimer);
-    el._autoLoadEarlierTimer = 0;
+    clearEarlierLoadTimers(el);
 
     if (isAuto) {
-      // Auto-load on short threads: hold off showing "加载中…" for 200ms so fast
-      // responses never flash a loading indicator above existing content.
       el._earlierLoadingDelayTimer = setTimeout(() => {
         el._earlierLoadingDelayTimer = 0;
         if ((el._earlierGen || 0) !== gen || !el._loadingEarlier) return;
         el._earlierLoadingVisual = true;
+        el._earlierLoadingShownAt = nowMs();
         syncEarlierRowPreservingScroll(el, "loading", { ready: true });
       }, WD_EARLIER_AUTO_DELAY_MS);
     } else {
-      // Activate the top breathing indicator in place without rebuilding existing turns
-      // (CSS delays visual fade-in by 190ms so fast <190ms fetches never flash).
       const scStart = scroller(el);
       const hadRowBefore = !!findEarlierRow(el);
       const startSH = scStart ? scStart.scrollHeight : 0;
@@ -2043,37 +2046,68 @@
       }
     }
 
-    let addedCount = 0;
+    let incoming = null;
+    let nextCursor = 0;
+    let failed = false;
     try {
       const r = await api(el._earlierURL(cursor));
       if ((el._earlierGen || 0) !== gen) return;
-      if (el._earlierURL && earlierCursor(el) === cursor) {
-        const incoming = Array.isArray(r?.messages) ? r.messages : [];
-        addedCount = incoming.length;
-        if (addedCount) {
-          el._older = incoming.concat(el._older || []);
-        } else if (!el._older) {
-          el._older = [];
-        }
-        el._olderEarlier = r?.earlier || 0;
-      }
+      incoming = Array.isArray(r?.messages) ? r.messages : [];
+      nextCursor = r?.earlier || 0;
     } catch (err) {
       if ((el._earlierGen || 0) !== gen) return;
+      failed = true;
       el._earlierFailed = true; // scrolling up tries again; nothing loops on its own
       toast(err.message, "attn");
     }
     if ((el._earlierGen || 0) !== gen) return;
     clearTimeout(el._earlierLoadingDelayTimer);
     el._earlierLoadingDelayTimer = 0;
+    const shownAt = isAuto
+      ? (el._earlierLoadingShownAt || 0)
+      : ((nowMs() - loadStartMs) >= WD_EARLIER_MANUAL_DELAY_MS ? (loadStartMs + WD_EARLIER_MANUAL_DELAY_MS) : 0);
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduced && !failed && shownAt > 0) {
+      const remainMs = Math.ceil(WD_EARLIER_MIN_VISIBLE_MS - Math.max(0, nowMs() - shownAt));
+      if (remainMs > 0) {
+        const dwellAborted = await new Promise((res) => {
+          let settled = false;
+          const finish = (aborted) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(el._earlierDwellTimer);
+            el._earlierDwellTimer = 0;
+            if (el._earlierDwellCancel === cancelDwell) el._earlierDwellCancel = null;
+            res(aborted);
+          };
+          const cancelDwell = () => finish(true);
+          el._earlierDwellCancel = cancelDwell;
+          el._earlierDwellTimer = setTimeout(() => finish(false), remainMs);
+        });
+        if (dwellAborted || (el._earlierGen || 0) !== gen) {
+          if ((el._earlierGen || 0) === gen) el._loadingEarlier = false;
+          return;
+        }
+      }
+    }
+    let addedCount = 0;
+    if (!failed && el._earlierURL && earlierCursor(el) === cursor) {
+      addedCount = incoming ? incoming.length : 0;
+      if (addedCount) {
+        el._older = incoming.concat(el._older || []);
+      } else if (!el._older) {
+        el._older = [];
+      }
+      el._olderEarlier = nextCursor;
+    }
     const showedLoading = !isAuto || !!el._earlierLoadingVisual;
     el._earlierLoadingVisual = false;
+    el._earlierLoadingShownAt = 0;
     el._loadingEarlier = false;
 
     const s = scroller(el);
     if (addedCount === 0) {
       if (!showedLoading && !findEarlierRow(el)) return;
-      // Smoothly fade the top indicator out in place without collapsing top height
-      // so the reader's view never snaps upward at the start of history or on error.
       el._earlierLeaving = true;
       const hasMoreAfter = !!(el._earlierURL && earlierCursor(el) > 0);
       if (!hasMoreAfter) el._keepEmptyEarlierSlot = true;
@@ -2088,7 +2122,7 @@
           el._keepEmptyEarlierSlot = false;
           syncEarlierRow(el, "none");
         }
-      }, 220);
+      }, WD_EARLIER_LEAVE_MS);
       return;
     }
 
@@ -2170,10 +2204,10 @@
               el._earlierLeaveTimer = 0;
               if ((el._earlierGen || 0) !== gen || el._loadingEarlier) return;
               el._earlierLeaving = false;
-            }, 220);
+            }, WD_EARLIER_LEAVE_MS);
           } else {
-            measuredDelta -= prevRowFootprint;
             syncEarlierRow(el, "none");
+            measuredDelta = (resolved.node.getBoundingClientRect().top - scTopNow) - resolved.anchor.relTop;
           }
         }
         compensatedByAnchor = true;
@@ -2194,7 +2228,7 @@
               el._earlierLeaveTimer = 0;
               if ((el._earlierGen || 0) !== gen || el._loadingEarlier) return;
               el._earlierLeaving = false;
-            }, 220);
+            }, WD_EARLIER_LEAVE_MS);
           } else {
             shDelta -= prevRowFootprint;
             syncEarlierRow(el, "none");
@@ -3754,10 +3788,13 @@
     node.addEventListener?.("animationend", done, { once: true });
     node._enterTimer = setTimeout(done, 260);
   }
-  function markNodeEarlierEntering(node) {
+  function markNodeEarlierEntering(node, staggerIdx = 0) {
     if (!node?.classList) return;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) return;
+    const delay = staggerIdx > 0 ? Math.min(staggerIdx * WD_EARLIER_STAGGER_STEP_MS, WD_EARLIER_STAGGER_MAX_MS) : 0;
+    if (delay > 0) node.style?.setProperty?.("--wd-earlier-delay", `${delay}ms`);
+    else node.style?.removeProperty?.("--wd-earlier-delay");
     node.classList.add("is-earlier-entering");
     clearTimeout(node._earlierEnterTimer);
     if (node._earlierEnterOnEnd) {
@@ -3773,10 +3810,18 @@
         node._earlierEnterOnEnd = null;
       }
       node.classList?.remove?.("is-earlier-entering");
+      node.style?.removeProperty?.("--wd-earlier-delay");
     };
     node._earlierEnterOnEnd = done;
     node.addEventListener?.("animationend", done);
-    node._earlierEnterTimer = setTimeout(done, 240);
+    node._earlierEnterTimer = setTimeout(done, delay + WD_EARLIER_ENTER_MS + 80);
+  }
+  function markEarlierNodesEntering(nodes) {
+    if (!nodes || !nodes.length) return;
+    const list = nodes.length > WD_EARLIER_ANIM_CAP ? nodes.slice(-WD_EARLIER_ANIM_CAP) : nodes;
+    for (let i = list.length - 1; i >= 0; i--) {
+      markNodeEarlierEntering(list[i], list.length - 1 - i);
+    }
   }
   function patchTlRailInPlace(curInner, nextInner, dirtyNodes = null) {
     if (!curInner || !nextInner) return false;
@@ -4304,6 +4349,7 @@
         if (nextChild.classList?.contains?.("assistant")) stampAssistantRawBlocks(nextChild);
         dirtyNodes?.push(nextChild);
         if (k === "u" && patchDirty) patchDirty.promptChanged = true;
+        if (patchDirty?.earlierNodes) patchDirty.earlierNodes.push(nextChild);
         if (animateNew) {
           if (nextChild.classList?.contains?.("assistant") && nextChild.children?.length >= 2) {
             markAssistantBubbleReveal(nextChild);
@@ -4767,7 +4813,7 @@
           if (scEl.style) scEl.style.overflowAnchor = prevOA;
         }
         if (prependedNodes) {
-          for (const n of prependedNodes) markNodeEarlierEntering(n);
+          markEarlierNodesEntering(prependedNodes);
         }
         cs.curStart = nextStart;
         if (cs.curStart > 0) {
@@ -4936,7 +4982,7 @@
           }
           if (!el._deferEarlierRowSync) syncEarlierRowPreservingScroll(el, desiredEarlierRowState(el), { skipSyncScroll });
           if (el._animateEarlierPrepend) {
-            for (const node of newPrefixNodes) markNodeEarlierEntering(node);
+            markEarlierNodesEntering(newPrefixNodes);
           }
         }
       } else if (el._animateEarlierPrepend && oldKeys.length === 1 && turnNodes[0]) {
@@ -4959,14 +5005,15 @@
           if (lastNext?.dataset?.turnId) el._mutatedPrependTurnIds?.add?.(lastNext.dataset.turnId);
           const prefixNodes = blocks.length > 1 ? parseHtmlNodes(blocks.slice(0, blocks.length - 1).join("")) : null;
           if (curTurn.dataset && lastNext.dataset) curTurn.dataset.turnId = lastNext.dataset.turnId || "";
-          if (patchTurnInPlace(curTurn, lastNext, false, el)) {
+          const earlierNodes = [];
+          if (patchTurnInPlace(curTurn, lastNext, false, el, { earlierNodes })) {
             didPrependPatch = true;
             if (prefixNodes && prefixNodes.length) {
               for (const node of prefixNodes) {
                 el.insertBefore(node, curTurn);
-                markNodeEarlierEntering(node);
               }
             }
+            markEarlierNodesEntering([...(prefixNodes || []), ...earlierNodes]);
             if (!el._deferEarlierRowSync) syncEarlierRowPreservingScroll(el, desiredEarlierRowState(el), { skipSyncScroll });
           }
         }

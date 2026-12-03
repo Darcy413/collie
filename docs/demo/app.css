@@ -1040,6 +1040,8 @@ html.is-bg .rv-html-skeleton > span,
 html.is-bg .md-gallery .gal-tile::after,
 html.is-bg .file-gallery .gal-tile::after,
 html.is-bg #super-thread > .earlier-row .earlier-dot::after,
+html.is-bg .thread > .earlier-row .earlier-dot-core,
+html.is-bg .thread > .earlier-row .earlier-dot::after,
 html.is-idle .dot,
 html.is-idle .dot::after,
 html.is-idle .tl-node-live::after,
@@ -8991,7 +8993,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .thread > .earlier-row.is-idle,
 .thread > .earlier-row.is-leaving {
   opacity: 0;
-  transform: translate3d(0, -3px, 0);
+  transform: translate3d(0, -4px, 0);
 }
 .earlier-dot {
   position: relative;
@@ -9027,34 +9029,34 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   50% { opacity: .92; transform: scale(1); }
 }
 @keyframes earlier-ring-breathe {
-  0% { transform: scale(.74); opacity: .46; }
-  72%, 100% { transform: scale(1.65); opacity: 0; }
+  0% { transform: scale(.78); opacity: .42; }
+  78%, 100% { transform: scale(1.62); opacity: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .thread > .earlier-row {
-    transition: opacity 160ms var(--ease-out-expo), transform 160ms var(--ease-out-expo);
+    transition: opacity 280ms cubic-bezier(.22, .61, .36, 1), transform 280ms cubic-bezier(.22, .61, .36, 1);
   }
   .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready) {
-    transition: opacity 220ms var(--ease-out-expo) 190ms, transform 220ms var(--ease-out-expo) 190ms;
+    transition: opacity 340ms cubic-bezier(.22, .61, .36, 1) 190ms, transform 340ms cubic-bezier(.22, .61, .36, 1) 190ms;
   }
   .thread:not(#super-thread) > .earlier-row.is-loading.is-ready {
-    transition: opacity 220ms var(--ease-out-expo) 0ms, transform 220ms var(--ease-out-expo) 0ms;
+    transition: opacity 340ms cubic-bezier(.22, .61, .36, 1) 0ms, transform 340ms cubic-bezier(.22, .61, .36, 1) 0ms;
   }
   .thread > .earlier-row.is-idle,
   .thread > .earlier-row.is-leaving {
-    transition: opacity 200ms ease-out 0ms, transform 200ms ease-out 0ms;
+    transition: opacity 280ms cubic-bezier(.22, .61, .36, 1) 0ms, transform 280ms cubic-bezier(.22, .61, .36, 1) 0ms;
   }
   @starting-style {
     .thread > .earlier-row {
       opacity: 0;
-      transform: translate3d(0, -3px, 0);
+      transform: translate3d(0, -4px, 0);
     }
   }
   .thread > .earlier-row.is-loading .earlier-dot-core {
-    animation: earlier-core-breathe 1.8s ease-in-out infinite;
+    animation: earlier-core-breathe 2.4s ease-in-out infinite;
   }
   .thread > .earlier-row.is-loading .earlier-dot::after {
-    animation: earlier-ring-breathe 1.8s var(--ease-out-expo) infinite;
+    animation: earlier-ring-breathe 2.4s cubic-bezier(.22, .61, .36, 1) infinite;
   }
   .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready) .earlier-dot-core,
   .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready) .earlier-dot::after {
@@ -18795,7 +18797,7 @@ button.event.is-dispatch:hover .dl-chev {
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes wd-enter-down {
-  from { opacity: 0; transform: translate3d(0, -4px, 0); }
+  from { opacity: 0; transform: translate3d(0, -6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -18825,8 +18827,9 @@ button.event.is-dispatch:hover .dl-chev {
     animation: wd-enter-up 200ms var(--ease-out-expo) both;
   }
   .turn.is-earlier-entering,
+  .turn > .is-earlier-entering,
   #super-thread > .is-earlier-entering {
-    animation: wd-enter-down 200ms var(--ease-out-expo) both;
+    animation: wd-enter-down 440ms cubic-bezier(.22, .61, .36, 1) var(--wd-earlier-delay, 0ms) both;
   }
 }
 
@@ -19141,7 +19144,7 @@ button.event.is-dispatch:hover .dl-chev {
   .tl-step.is-running .tl-line::after { animation: none !important; opacity: 0; }
   .tl-spin::after, .dl-spin::after { animation: none !important; }
   .tl-ticker-shell, .tl-ticker-clip, .tl-rail-shell, .tl-det-shell, .wd-task-fold-shell,
-  .turn.is-entering, .turn.is-earlier-entering, #super-thread > .is-earlier-entering, .turn > .is-entering, .tl-ticker-row.is-entering {
+  .turn.is-entering, .turn.is-earlier-entering, .turn > .is-earlier-entering, #super-thread > .is-earlier-entering, .turn > .is-entering, .tl-ticker-row.is-entering {
     transition: none !important;
     animation: none !important;
   }
