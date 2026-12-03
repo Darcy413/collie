@@ -39078,8 +39078,8 @@
     }
     return null;
   }
-  function resolvedPathFromHeaders(res) {
-    const v = res.headers.get("X-Collie-Resolved-Path");
+  function filePathHeader(res, header = "X-Collie-Resolved-Path") {
+    const v = res.headers.get(header);
     if (!v) return "";
     try { return decodeURIComponent(v); } catch { return v; }
   }
@@ -39102,16 +39102,16 @@
       }, !!r.hub);
       if (res.status === 401 && !r.hub) { showLogin(); throw new Error("unauthorized"); }
       if (res.status === 404) continue;
-      if (res.status === 413) {
-        return { kind: "video", tooBig: true, size: +res.headers.get("X-File-Size") || (FILE_DL_MAX + 1), path, machine: m };
-      }
-      if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpen", "打不开这个文件")); }
+      const tooBig = res.status === 413;
+      if (!res.ok && !tooBig) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpen", "打不开这个文件")); }
+      const size = +res.headers.get("X-File-Size") || (tooBig ? 0 : +res.headers.get("Content-Length")) || 0;
       return {
         kind: "video",
-        tooBig: false,
-        size: +res.headers.get("X-File-Size") || +res.headers.get("Content-Length") || 0,
-        path: decodeURIComponent(res.headers.get("X-File-Path") || path),
-        resolvedPath: resolvedPathFromHeaders(res),
+        tooBig,
+        size,
+        downloadable: !(r.hub || window.__collieDemo) || (!tooBig && size <= FILE_DL_MAX),
+        path: filePathHeader(res, "X-File-Path") || path,
+        resolvedPath: filePathHeader(res),
         machine: m,
       };
     }
@@ -39302,7 +39302,7 @@
         kind: "html",
         size: +res.headers.get("X-File-Size") || new Blob([htmlText]).size,
         path: decodeURIComponent(res.headers.get("X-File-Path") || path),
-        resolvedPath: resolvedPathFromHeaders(res),
+        resolvedPath: filePathHeader(res),
         htmlText,
         machine: m,
       };
@@ -39525,7 +39525,7 @@
     if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpen", "打不开这个文件")); }
     return { kind: res.headers.get("X-File-Kind"), size: +res.headers.get("X-File-Size") || 0,
       path: decodeURIComponent(res.headers.get("X-File-Path") || path),
-      resolvedPath: resolvedPathFromHeaders(res),
+      resolvedPath: filePathHeader(res),
       blob: await res.blob(), machine };
   }
   // Where the message came from first, then the hub, then every other computer.
@@ -39636,32 +39636,65 @@
     a.remove();
     setTimeout(() => URL.revokeObjectURL(u), 60000);
   }
+  function videoLimitNote(downloadable) {
+    return downloadable
+      ? tx("file.videoTooBig", "视频超过 100 MB，无法在线预览（可点右上角下载原件）。")
+      : tx("file.videoDownloadAtHub", "视频超过 100 MB，请直接打开文件所在的 Hub 下载原件。");
+  }
+  async function readDownloadBlob(res, limitMessage) {
+    if (+res.headers.get("Content-Length") > FILE_DL_MAX || +res.headers.get("X-File-Size") > FILE_DL_MAX) {
+      await res.body?.cancel();
+      throw new Error(limitMessage);
+    }
+    if (res.body === null) return new Blob([]);
+    const reader = res.body.getReader();
+    const chunks = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > FILE_DL_MAX) {
+          await reader.cancel();
+          throw new Error(limitMessage);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return new Blob(chunks, { type: res.headers.get("Content-Type") || "" });
+  }
   async function downloadCurFile(cur) {
     if (!cur?.reqPath) return;
-    if (cur.size > FILE_DL_MAX) {
-      toast(tx("file.dlTooBig", "文件超过 100 MB，无法通过网页直接下载"), "attn");
-      return;
-    }
     const fileName = baseFileName(cur.path || cur.reqPath);
     const machine = cur.machine || "";
     const q = `/api/file?path=${encodeURIComponent(cur.reqPath)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}&download=1`;
+    const r = routeReq(q);
+    const buffered = r.hub || window.__collieDemo;
+    const limitMessage = cur.kind === "video" ? videoLimitNote(false) : tx("file.dlTooBig", "文件超过 100 MB，无法通过网页直接下载");
+    if ((buffered || cur.kind !== "video") && (cur.size > FILE_DL_MAX || cur.blob?.size > FILE_DL_MAX)) {
+      toast(limitMessage, "attn");
+      return;
+    }
     if (window.__collieDemo && !cur.truncated && cur.blob) {
       triggerBlobDownload(cur.blob, fileName);
       return;
     }
-    const r = routeReq(q);
-    if (window.__collieDemo || r.hub) {
+    if (buffered) {
       try {
         const res = await fetch(r.url, {
           headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
           credentials: r.hub ? "omit" : "same-origin",
         });
+        const blob = await readDownloadBlob(res, limitMessage);
         if (!res.ok) {
           let e = {};
-          try { e = await res.json(); } catch {}
+          try { e = JSON.parse(await blob.text()); } catch {}
           throw new Error(e.error || tx("file.dlFailed", "下载失败"));
         }
-        triggerBlobDownload(await res.blob(), fileName);
+        triggerBlobDownload(blob, fileName);
       } catch (err) {
         toast(err.message || tx("file.dlFailed", "下载失败"), "attn");
       }
@@ -39856,17 +39889,16 @@
       } catch (e) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(e.message, primaryPath, { allowNavBack: true }); return; }
       if (seq !== fileSeq) return;
       if (!hit) { syncFileBar("fv", {}); body.innerHTML = renderFileErrorHtml(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"), primaryPath, { allowNavBack: true }); return; }
-      const vf = hit.file, usedPath = vf.resolvedPath || vf.path || hit.reqPath;
+      const vf = hit.file, usedPath = vf.resolvedPath || hit.reqPath;
       const where = (state.machines || []).length > 1 || vf.machine ? machineName(vf.machine) + " · " : "";
       $("#fv-path").textContent = where + vf.path + (vf.size ? " · " + fmtSize(vf.size) : "");
       $("#fv-path").title = vf.path;
-      const canDl = !vf.size || vf.size <= FILE_DL_MAX;
       fvCur = { reqPath: usedPath, path: vf.path, machine: vf.machine || "", kind: "video", size: vf.size, rawText: "", truncated: false };
       fvLastReqPath = vf.path || usedPath;
       fvLastMachine = vf.machine || "";
-      syncFileBar("fv", { langLabel: vExt, downloadable: canDl, wideHref: wideFileHash(usedPath, vf.machine || "") });
+      syncFileBar("fv", { langLabel: vExt, downloadable: vf.downloadable, wideHref: wideFileHash(usedPath, vf.machine || "") });
       if (vf.tooBig) {
-        body.innerHTML = `<p class="fv-note">${esc(tx("file.videoTooBig", "视频超过 100 MB，无法在线预览（可点右上角下载原件）。"))}</p>`;
+        body.innerHTML = `<p class="fv-note">${esc(videoLimitNote(vf.downloadable))}</p>`;
         if (view === "collie") syncActiveFileMarks($("#super-thread"), vf.path || usedPath);
         return;
       }
@@ -40006,15 +40038,14 @@
       } catch (e) { body.innerHTML = renderFileErrorHtml(e.message, primaryPath, { isWide: true }); return; }
       if (seq !== wideSeq || view !== "file") return;
       if (!hit) { body.innerHTML = renderFileErrorHtml(tries.length > 1 ? tx("file.notFoundMany", "在各台电脑上都没找到这个文件。") : tx("file.notFoundOne", "在这台电脑上都没找到这个文件。"), primaryPath, { isWide: true }); return; }
-      const vf = hit.file, usedPath = hit.reqPath;
+      const vf = hit.file, usedPath = vf.resolvedPath || hit.reqPath;
       const where = (state.machines || []).length > 1 || vf.machine ? machineName(vf.machine) + " · " : "";
       $("#rv-path").textContent = where + vf.path + (vf.size ? " · " + fmtSize(vf.size) : "");
-      const canDl = !vf.size || vf.size <= FILE_DL_MAX;
       const vExt = (cleanAttachName(usedPath).split(".").pop() || "mp4").toUpperCase();
       rvCur = { reqPath: usedPath, path: vf.path, machine: vf.machine || "", kind: "video", size: vf.size, rawText: "", truncated: false };
-      syncFileBar("rv", { langLabel: vExt, downloadable: canDl });
+      syncFileBar("rv", { langLabel: vExt, downloadable: vf.downloadable });
       if (vf.tooBig) {
-        body.innerHTML = `<p class="fv-note">${esc(tx("file.videoTooBig", "视频超过 100 MB，无法在线预览（可点右上角下载原件）。"))}</p>`;
+        body.innerHTML = `<p class="fv-note">${esc(videoLimitNote(vf.downloadable))}</p>`;
         return;
       }
       body.innerHTML = `<div class="rv-video"><video class="att-video-el" controls playsinline webkit-playsinline preload="metadata" width="640" height="360" aria-label="${esc(tx("file.videoAria", "视频 {name}", { name: cleanAttachName(usedPath) }))}"></video></div>`;
