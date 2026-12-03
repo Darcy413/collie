@@ -471,11 +471,32 @@ func cliSubscribe(args []string) error {
 	return err
 }
 
-func cliStop(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: collie stop <worker>")
+func parseStop(args []string) (map[string]any, error) {
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
+	force := fs.Bool("force", false, "interrupt immediately without waiting for a post-report reply to finish")
+	reordered := reorderKnownFlagsFirst(args, nil, map[string]bool{"force": true, "h": true, "help": true})
+	if err := fs.Parse(reordered); err != nil {
+		return nil, err
 	}
-	b, err := cliCall("POST", "/api/super/stop", map[string]any{"worker": args[0]})
+	if fs.NArg() != 1 {
+		return nil, fmt.Errorf("usage: collie stop [--force] <worker>")
+	}
+	body := map[string]any{"worker": fs.Arg(0)}
+	if *force {
+		body["force"] = true
+	}
+	return body, nil
+}
+
+func cliStop(args []string) error {
+	body, err := parseStop(args)
+	if err == flag.ErrHelp {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	b, err := cliCallWithTimeout("POST", "/api/super/stop", body, 45*time.Second)
 	if err == nil {
 		printResult(b)
 	}
