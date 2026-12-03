@@ -2430,29 +2430,26 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   100% { opacity: 0; }
 }
 /* Quick-reply choices under a Collie question: first is the recommended pick.
-   #t17116/#t17114: the ROW wraps whole capsules via flex-wrap; every capsule is
-   exactly one line (white-space:nowrap) and a label longer than the row at
-   ultra-narrow widths ellipsizes inside its own span instead of wrapping into a
-   fat two-line pill or pushing the trailing 「补充一句」 button out of view.
-   align-items:center keeps all capsules on a wrapped line vertically centered and
-   the shared min-block-size/line-height give uniform pill heights. */
+/* Option row wraps whole capsules via flex-wrap and allows long option labels to
+   wrap naturally across lines inside the button (no ellipsis truncation on narrow
+   phones); 18px radius preserves a capsule look on 1-line pills while staying
+   softly rounded on 2+ lines, and min-block-size keeps 32px/44px touch heights. */
 .reply-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; overflow: visible; }
 .thumbs + .reply-opts { margin-top: 8px; }
 .reply-opt {
   flex: 0 1 auto;
   display: inline-flex; align-items: center; justify-content: center;
-  /* The capsule may never exceed the row; overflow:hidden also makes the flex
-     item's automatic minimum size 0 so the inner label span can shrink. */
+  /* Cap at 100% of the row and let inner text wrap naturally without clipping. */
   min-block-size: 32px; min-inline-size: 32px; max-inline-size: 100%; min-width: 0; height: auto;
-  margin: 0; padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 999px;
+  margin: 0; padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 18px;
   -webkit-appearance: none; appearance: none;
-  background: var(--bg); color: var(--fg-2); font-size: 13px; line-height: 1;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--bg); color: var(--fg-2); font-size: 13px; line-height: 1.35;
+  text-align: left; white-space: normal; overflow-wrap: anywhere;
   transition: background .14s, border-color .14s, color .14s, transform .1s, opacity .14s;
 }
 .reply-opt-txt {
   display: block; min-width: 0; max-width: 100%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  white-space: normal; overflow-wrap: anywhere;
 }
 .reply-opt:first-child {
   background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 500;
@@ -2468,14 +2465,15 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
     max-inline-size: 100%;
     min-width: 0;
     height: auto;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    border-radius: 999px;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+    border-radius: 18px;
   }
 }
 @media (pointer: coarse) {
-  .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 8px 15px; border-radius: 999px; font-size: 14px; line-height: 1; }
+  .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 9px 15px; border-radius: 18px; font-size: 14px; line-height: 1.35; }
   /* Match the option capsules' 44px touch height so every capsule in a row has
      the same height and stays vertically centered (#t17116). */
   .reply-more-btn { min-block-size: 44px; }

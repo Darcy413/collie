@@ -13635,11 +13635,11 @@
     return "";
   }
   const ROUTER_ACT_COPY = {
-    memory: { key: "collie.banner.act.memory", zh: "{name} 在翻记忆…" },
-    progress: { key: "collie.banner.act.progress", zh: "{name} 在查进展…" },
-    reading: { key: "collie.banner.act.reading", zh: "{name} 在看资料…" },
-    dispatch: { key: "collie.banner.act.dispatch", zh: "{name} 在派活…" },
-    replying: { key: "collie.banner.act.replying", zh: "{name} 在写回复…" },
+    memory: { key: "collie.banner.act.memory", zh: "{name} 在翻小本本…" },
+    progress: { key: "collie.banner.act.progress", zh: "{name} 在当监工…" },
+    reading: { key: "collie.banner.act.reading", zh: "{name} 在啃资料…" },
+    dispatch: { key: "collie.banner.act.dispatch", zh: "{name} 在摇人干活…" },
+    replying: { key: "collie.banner.act.replying", zh: "{name} 在输入中…" },
   };
   function resolveSuperWorkingText(r) {
     const act = r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity

@@ -936,20 +936,37 @@ const mkEntry = (n, role, text, extra = {}) => ({
   M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "memory" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
   M.renderSuper({ immediate: true });
   assert.equal(wkEl.hidden, false, "active chat turn shows #super-working");
-  assert.equal(wkEl.textContent, "Collie 在翻记忆…", "Chinese memory micro-status must keep concise Collie subject copy");
+  assert.equal(wkEl.textContent, "Collie 在翻小本本…", "Chinese memory micro-status must keep concise Collie subject copy");
   assert.equal(wkEl.getAttribute("role"), "status", "#super-working must expose ARIA status role");
   const avatarNodeBefore = wkEl.querySelector(".avatar");
   M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "progress" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
   M.renderSuper({ immediate: true });
-  assert.equal(wkEl.textContent, "Collie 在查进展…", "Chinese progress micro-status updates cleanly");
+  assert.equal(wkEl.textContent, "Collie 在当监工…", "Chinese progress micro-status updates cleanly");
   assert.strictEqual(wkEl.querySelector(".avatar"), avatarNodeBefore, "micro-status text swap must update .wk-t in place without recreating avatar DOM");
   const wkWrapEl = wkEl.querySelector(".wk-wrap");
   assert.ok(wkWrapEl && wkWrapEl.classList.contains("is-swap"), "phrase swap must animate outer .wk-wrap (decoupled from .wk-t shimmer)");
   assert.equal(wkEl.querySelector(".wk-t").classList.contains("is-swap"), false, ".wk-t must stay free of mask-based is-swap to avoid iOS Safari background-clip:text collision");
-  mockLang = "en";
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "reading" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.textContent, "Collie 在啃资料…", "Chinese reading micro-status renders cleanly");
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "dispatch" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ immediate: true });
+  assert.equal(wkEl.textContent, "Collie 在摇人干活…", "Chinese dispatch micro-status renders cleanly");
   M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "replying" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
   M.renderSuper({ immediate: true });
-  assert.equal(wkEl.textContent, "Collie is drafting…", "English replying micro-status must keep crisp Collie subject copy");
+  assert.equal(wkEl.textContent, "Collie 在输入中…", "Chinese replying micro-status renders cleanly");
+  mockLang = "en";
+  for (const [act, want] of [
+    ["memory", "Collie is flipping through notes…"],
+    ["progress", "Collie is checking on the crew…"],
+    ["reading", "Collie is digging into details…"],
+    ["dispatch", "Collie is rounding up help…"],
+    ["replying", "Collie is typing…"],
+  ]) {
+    M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: act }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
+    M.renderSuper({ immediate: true });
+    assert.equal(wkEl.textContent, want, "English " + act + " micro-status must match approved copy");
+  }
   mockLang = "zh";
   // Background turn must stay completely silent even if activity field were set
   M.setSup({ router: { status: "working", alive: true, turn_kind: "background", activity: "memory" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
@@ -958,7 +975,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   // Idle hides immediately
   M.setSup({ router: { status: "working", alive: true, turn_kind: "chat", activity: "dispatch" }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
   M.renderSuper({ immediate: true });
-  assert.equal(wkEl.textContent, "Collie 在派活…", "dispatch micro-status renders cleanly");
+  assert.equal(wkEl.textContent, "Collie 在摇人干活…", "dispatch micro-status renders cleanly");
   M.setSup({ router: { status: "idle", alive: true }, entries: entries17, workers: [], pending: [], pinned: [], earlier: true });
   M.renderSuper({ immediate: true });
   assert.equal(wkEl.hidden, true, "idle router immediately hides #super-working");
