@@ -15767,6 +15767,17 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   to { stroke-dashoffset: 0; }
 }
 
+.side :is(.item,.nav-item,.more-row,.name,.sub,.dot,.sr-dot,.item-st-badge,.count),.tabs button,.sdot,.int-status-txt,.np-dot,.th-pop-dot{transition:color .16s,opacity .16s,background-color .16s,box-shadow .16s}
+@media (prefers-reduced-motion: no-preference) {
+  #auto-body.is-gm-panel-in > *, .is-gm-in { animation: gm-in .17s var(--ease-out-expo); }
+  .is-gm-item-in { --gm-y: -4px; animation: gm-in .19s var(--ease-out-expo) backwards; }
+  .is-gm-swap { animation: gm-swap .16s ease-out; }
+}
+@media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+@keyframes gm-in { from { opacity: 0; transform: translate3d(0, var(--gm-y, 4px), 0); } }
+@keyframes gm-swap { from { opacity: .5; } }
+
+
 /* ═══════════════════════════════════════════════════════════════════════
    方案 B · 极致拟人沉浸顶栏 (Plan B immersive header)
    Trigger keeps only Collie + living dot + human status (+ restrained amber

@@ -4367,6 +4367,84 @@
     return v.topic || (v.name && !autoName(v.name) ? v.name : base(tilde(v.cwd))) || v.pane_id;
   }
 
+  const gmLive = () => booted && !cachePreAuth && !prefersReducedMotion() && !document.hidden;
+  const gmSw = (e, v, d) => { if (e) { e.setAttribute?.("aria-checked", v ? "true" : "false"); if (d != null) e.disabled = !!d; } };
+  function gmIn(e, c = "is-gm-in", rt) {
+    if (!e?.classList) return;
+    if (e._gmI) { clearTimeout(e._gmI[1]); e.classList.remove(e._gmI[0]); e._gmI = 0; }
+    if (!c || !gmLive()) return;
+    if (rt) void e.offsetWidth;
+    e.classList.add(c);
+    e._gmI = [c, setTimeout(() => gmIn(e, ""), 240)];
+  }
+  function gmStop(e) {
+    if (!e?._gmF) return;
+    clearTimeout(e._gmF); e._gmF = 0;
+    if (e.style) e.style.transition = e.style.transform = "";
+  }
+  function gmSnap(els) {
+    const m = new Map();
+    if (gmLive()) for (const e of els || []) { const r = e && !e.hidden && e.getBoundingClientRect?.(); if (r?.top != null) m.set(e, r.top); }
+    return m;
+  }
+  function gmFlip(list, sc, dur = 200) {
+    if (!list || !gmLive()) return 0;
+    const now = performance.now(), sr = sc?.getBoundingClientRect?.(), act = [], pd = new Map();
+    for (const [e] of list) gmStop(e);
+    for (const [e, top, par] of list) {
+      const r = e?.isConnected && !e.hidden && e.getBoundingClientRect?.();
+      if (!r || r.top == null || (sr?.height > 0 && (r.bottom < sr.top - 56 || r.top > sr.bottom + 56))) continue;
+      const raw = top - r.top - (par ? pd.get(par) || 0 : 0);
+      const b = now - (e._gmAt ?? -999) < 200 ? (e._gmB || 0) + 1 : 0;
+      if (Math.abs(raw) < 1.5) { e._gmB = 0; continue; }
+      if (b >= 3) { e._gmAt = now; e._gmB = b; continue; }
+      const dy = Math.max(-260, Math.min(260, raw));
+      pd.set(e, dy);
+      act.push([e, dy, b ? 165 : dur, b]);
+    }
+    if (!act.length) return 0;
+    for (const [e, dy] of act) { e.style.transition = "none"; e.style.transform = `translate3d(0,${dy | 0}px,0)`; }
+    void (sc || act[0][0]).offsetHeight;
+    for (const [e, , d, b] of act) {
+      e._gmAt = now; e._gmB = b; e._gmF = setTimeout(() => gmStop(e), d + 50);
+      e.style.transition = `transform ${d}ms var(--ease-out-expo)`; e.style.transform = "translate3d(0,0,0)";
+    }
+    return act.length;
+  }
+  for (const root of [$(".side-scroll"), $("#auto-body")]) {
+    root?.addEventListener("click", (ev) => {
+      const d = ev.target?.closest?.("summary")?.parentElement;
+      if (!d || d.tagName !== "DETAILS" || ev.target.closest("button,a,input,select") || !gmLive()) return;
+      const ts = [];
+      for (const base of [d, d.parentElement?.matches?.(".card") ? d.parentElement : 0]) {
+        for (let c = base?.nextElementSibling; c && ts.length < 8; c = c.nextElementSibling) if (!c.hidden) ts.push(c);
+      }
+      const snap = gmSnap(ts), was = d.open;
+      const run = () => { if (!d._gmD || d.open === was) return; d._gmD = null; if (d.open) gmIn(d.firstElementChild?.nextElementSibling, "is-gm-item-in", 1); gmFlip(snap, root); };
+      d._gmD = run; queueMicrotask(run);
+    });
+    root?.addEventListener("toggle", (ev) => ev.target?._gmD?.(), true);
+  }
+  function gmKeyed(root, sel, fn, same, sig) {
+    if (!root || !same || !gmLive()) return fn();
+    const key = (e) => e.id || e.dataset?.inboxId || e.querySelector?.("[data-del-timer]")?.dataset?.delTimer || e.querySelector?.(".int-title")?.textContent || e.textContent;
+    const gs = (e) => sig && ((e.querySelector?.(".sdot")?.className || "") + (e.querySelector?.(sig)?.textContent || ""));
+    const prev = new Map(), fl = [];
+    for (const e of root.querySelectorAll?.(sel) || []) { const k = key(e); if (k) prev.set(k, [e.getBoundingClientRect?.().top, gs(e)]); }
+    fn();
+    let n = 0;
+    for (const e of root.querySelectorAll?.(sel) || []) {
+      const k = key(e), p = k && prev.get(k);
+      if (!k) continue;
+      if (!p) { if (n++ < 8) gmIn(e, "is-gm-item-in"); }
+      else {
+        if (p[0] != null) fl.push([e, p[0]]);
+        if (sig && p[1] !== gs(e)) gmIn(e.querySelector?.(sig) || e, "is-gm-swap");
+      }
+    }
+    gmFlip(fl, root, 195);
+  }
+
   // Keyed in-place list patcher for sidebar lists (#live-list, #shells, #recent-list, #rail-live):
   // reuses untouched rows and patches changed worker cards in-place so .active state and .dot.working spin phase never flicker.
   function patchSidebarItemInPlace(li, item) {
@@ -4413,6 +4491,7 @@
     }
     const subEl = a.querySelector(".sub");
     if (subEl) {
+      const prevSub = gmLive() ? subEl.className + subEl.innerHTML : "";
       const wantSubCls = p.subCls || (p.subHtml != null || p.sumText ? "sub item-sum" : "sub");
       if (subEl.className !== wantSubCls) subEl.className = wantSubCls;
       if (p.subHtml != null) {
@@ -4426,6 +4505,9 @@
         if (subEl.title !== wantSubTitle) subEl.title = wantSubTitle;
       } else if (subEl.hasAttribute?.("title")) {
         subEl.removeAttribute("title");
+      }
+      if (prevSub && prevSub !== subEl.className + subEl.innerHTML && performance.now() - (subEl._gmS || 0) > 220) {
+        subEl._gmS = performance.now(); gmIn(subEl, "is-gm-swap");
       }
     }
     const dotEl = a.querySelector(".dot");
@@ -4457,8 +4539,11 @@
     }
     return true;
   }
-  function patchKeyedList(box, items) {
+  function patchKeyedList(box, items, mode, sc) {
     if (!box) return false;
+    box._kF = 0;
+    const ready = !!box._kR;
+    if (mode === 3 ? items.some((it) => it.key?.[0] !== "_") : state.ok) box._kR = 1;
     const fullHtml = items.map((it) => it.html).join("");
     if (box._html === fullHtml) return false;
     if (!canPatchSuperDom(box)) {
@@ -4472,16 +4557,21 @@
       box._keyedMap = nodeMap;
       if (box.children.length) box.innerHTML = "";
     }
+    const anim = !!(mode && ready && gmLive());
+    const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
+    let struct = false;
     for (const [k, node] of nodeMap) {
       if (!nextKeys.has(k)) {
+        gmStop(node);
         if (node.parentNode === box) box.removeChild(node);
         nodeMap.delete(k);
+        struct = true;
       }
     }
-    let cursor = box.firstElementChild;
-    let mutated = false;
+    let cursor = box.firstElementChild, mutated = false;
+    const added = [];
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       let el = nodeMap.get(it.key);
@@ -4493,7 +4583,8 @@
         nodeMap.set(it.key, el);
         if (cursor) box.insertBefore(el, cursor);
         else box.appendChild(el);
-        mutated = true;
+        if (!it.key.endsWith("more__")) added.push(el);
+        struct = mutated = true;
         continue;
       }
       if (el._sideSig !== it.sig) {
@@ -4508,6 +4599,7 @@
               if (fresh.matches?.("a.sr-agent, a.item")) fresh.classList.add("active");
               else fresh.querySelector?.("a.item")?.classList?.add("active");
             }
+            gmStop(el);
             fresh._sideKey = it.key;
             fresh._sideSig = it.sig;
             const wasCursor = el === cursor;
@@ -4515,7 +4607,7 @@
             el = fresh;
             nodeMap.set(it.key, el);
             if (wasCursor) cursor = el;
-            mutated = true;
+            struct = mutated = true;
           }
         }
       }
@@ -4524,16 +4616,24 @@
       } else {
         if (cursor) box.insertBefore(el, cursor);
         else box.appendChild(el);
-        mutated = true;
+        struct = mutated = true;
       }
     }
     while (cursor) {
       const next = cursor.nextElementSibling;
+      gmStop(cursor);
       box.removeChild(cursor);
       cursor = next;
-      mutated = true;
+      struct = mutated = true;
     }
     box._html = fullHtml;
+    if (anim) {
+      for (let i = 0; i < added.length && i < 8; i++) gmIn(added[i], "is-gm-item-in");
+      if (struct && prevTops.size) {
+        if (mode === 1) gmFlip(prevTops, sc || box.closest?.(".side-scroll"));
+        else box._kF = prevTops;
+      }
+    }
     return mutated;
   }
 
@@ -4898,7 +4998,7 @@
     const multi = machines.length > 1;
 
     renderSessions(wtMap, allEntries);
-    patchKeyedList($("#shells"), state.shells.map((s) => itemSpec(s, wtMap, allEntries)));
+    patchKeyedList($("#shells"), state.shells.map((s) => itemSpec(s, wtMap, allEntries)), 1);
     setText($("#shell-count"), state.shells.length || "");
     $("#shell-group").hidden = state.shells.length === 0;
 
@@ -5590,6 +5690,7 @@
     if (parked) {
       clearSuperEnterMarks($("#super-thread"));
       clearSuperFlipMarks($("#super-thread"));
+      gmIn(col, "");
       if (collieMounted || (!col.hidden && superBodyKey)) {
         collieMounted = true;
         if (!col.hidden && col.classList.contains("is-parked")) return;
@@ -5892,6 +5993,11 @@
     }
     syncQuotaContext();
     if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+    if (prevView !== undefined && (prevView !== next || ((next === "pane" || next === "ext") && id !== prevId))) {
+      const vEl = (v) => v ? $(v === "pane" ? "#detail" : "#v-" + v) : (narrow() ? $(".side") : 0);
+      if (prevView !== next) gmIn(vEl(prevView), "");
+      gmIn(vEl(next), "is-gm-in", 1);
+    }
   }
   addEventListener("popstate", () => {
     if (handleDrawerPopState()) return;
@@ -18291,6 +18397,7 @@
   function applyAutoBodyMode(body, tab) {
     if (!body) return;
     body.classList.toggle("is-integrations", tab === "integrations");
+    if (body._renderedTab && body._renderedTab !== tab) gmIn(body, "is-gm-panel-in", 1);
   }
 
   function warmAutoIntegrations() {
@@ -18993,7 +19100,7 @@
         body._inboxRendered = true;
         body._renderedTab = "inbox";
         body._tabRendered = true;
-        body.innerHTML = inboxHTML(triggers, threads);
+        gmKeyed(body, ".inbox-row", () => { body.innerHTML = inboxHTML(triggers, threads); }, sameInbox);
         scheduleInboxOverflowSync(body);
         if (restore) restoreAutoScroll(body, restore);
         else restoreInboxScrollAnchor(body, anchor);
@@ -19084,11 +19191,10 @@
         body._timersSig = sig;
         body._renderedTab = "timers";
         body._tabRendered = true;
-        body.innerHTML = timersHTML(cacheObj.timers, cacheObj);
-        if (endedOpen) {
-          const d = body.querySelector("details[data-ended-timers]");
-          if (d) d.open = true;
-        }
+        gmKeyed(body, ".tm-row,#tm-recommended", () => {
+          body.innerHTML = timersHTML(cacheObj.timers, cacheObj);
+          if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
+        }, sameTimers, ".tm-row-meta");
         applyAfter(keepTop);
       } else if (targetTab === "integrations") {
         const [r, pr, plg] = intWarmPromise
@@ -19113,17 +19219,20 @@
         const sig = JSON.stringify({ r: nextInt, p: peersPayload, g: pluginsPayload });
         if (!focusedWebhook) {
           if (sig !== body._intSig || body._renderedTab !== "integrations" || !body._tabRendered) {
-            const keepTop = captureKeepTop(body._renderedTab === "integrations" && !!body._tabRendered);
+            const sameInt = body._renderedTab === "integrations" && !!body._tabRendered;
+            const keepTop = captureKeepTop(sameInt);
             applyAutoBodyMode(body, "integrations");
             body._intSig = sig;
             body._renderedTab = "integrations";
             body._tabRendered = true;
-            body.innerHTML = integrationsHTML(nextInt, peersPayload, pluginsPayload);
-            if (advOpen) {
-              const d = body.querySelector("#int-adv-fold");
-              if (d) d.open = true;
-              loadLarkStatus("#int-adv-lark-who", "integrations", false);
-            }
+            gmKeyed(body, ".int-card", () => {
+              body.innerHTML = integrationsHTML(nextInt, peersPayload, pluginsPayload);
+              if (advOpen) {
+                const d = body.querySelector("#int-adv-fold");
+                if (d) d.open = true;
+                loadLarkStatus("#int-adv-lark-who", "integrations", false);
+              }
+            }, sameInt, ".int-foot");
             applyAfter(keepTop);
           } else if (restore) {
             restoreAutoScroll(body, restore);
@@ -20241,8 +20350,10 @@
     if (!body) return;
     const advOpen = (!sig || body._renderedTab === "integrations") && !!body.querySelector("#int-adv-fold[open]");
     if (sig) body._intSig = JSON.stringify({ r: intPayload, p: peersPayload, g: pluginsPayload });
-    body.innerHTML = integrationsHTML(intPayload, peersPayload, pluginsPayload);
-    if (advOpen) { const f = body.querySelector("#int-adv-fold"); if (f) f.open = true; }
+    gmKeyed(body, ".int-card", () => {
+      body.innerHTML = integrationsHTML(intPayload, peersPayload, pluginsPayload);
+      if (advOpen) { const f = body.querySelector("#int-adv-fold"); if (f) f.open = true; }
+    }, body._renderedTab === "integrations" && !!body._tabRendered, ".int-foot");
   }
   async function refreshPluginsData(force = true) {
     const r = await api(force ? "/api/super/plugins?refresh=1" : "/api/super/plugins");
@@ -20255,11 +20366,16 @@
     const p = findLocalPlugin(id);
     if (!p || p.readonly || p.state === "connecting") return;
     const on = !p.enabled, act = on ? "start" : "stop", s = p.kind === "service";
-    if (btn) btn.disabled = true;
+    const card = btn?.closest?.(".int-card");
+    gmSw(btn, on, 1);
     const prev = [p.state, p.summary, p.enabled];
     p.state = "connecting"; p.enabled = on;
     p.summary = tx(on ? (s ? "plg.togglingStart" : "plg.togglingEnable") : (s ? "plg.togglingStop" : "plg.togglingDisable"));
-    repaintIntegrationsGrid(false);
+    if (card) {
+      const sd = card.querySelector?.(".sdot"), st = card.querySelector?.(".int-status-txt");
+      if (sd) sd.className = "sdot connecting";
+      if (st) st.textContent = p.summary;
+    } else repaintIntegrationsGrid(false);
     try {
       const res = await api(`/api/super/plugins/${encodeURIComponent(id)}/action`, { body: { action: act } });
       if (res?.plugin && pluginsPayload?.plugins) {
@@ -26678,6 +26794,7 @@
     viewEl.removeAttribute("data-mem-lazy");
     viewEl.innerHTML = md(stripH1 ? stripLeadingMemHeading(file.text || "") : (file.text || ""));
     hydrateRichContent(viewEl);
+    gmIn(viewEl, "is-gm-swap");
     if (wantEdit && !detailsEl.querySelector?.(".mem-tools")) {
       viewEl.insertAdjacentHTML?.("afterend", memToolsHTML(file, wantCrew));
     }
@@ -26732,6 +26849,7 @@
         const doneItems = memDoneState.files.map((f) => ({ f, hit: null }));
         const renderDoneCard = (f, o) => renderMemoryCardHTML(f, o, null, [], { searching: false, forceOpen: false });
         container.innerHTML = renderDoneBucketsInnerHTML(doneItems, memDoneState.total, memDoneState.hasMore, false, [], renderDoneCard);
+        gmIn(container, "is-gm-swap");
         if (!firstLoad && prevOpen.size) {
           restoreOpenMemoryKeys(container, prevOpen);
           // Re-hydrate any already-open card inside the preserved buckets.
@@ -27125,9 +27243,11 @@
     if (!body || !r) return;
     const { wrap, content } = ensureMemoryShell(body);
     if (!content) return;
+    const soft = !!content.innerHTML && gmLive();
     const prevOpen = opts.preserveOpen ? snapshotOpenMemoryKeys(content) : null;
     const res = renderMemoryHTML(r, memQuery);
-    content.innerHTML = res.html;
+    gmKeyed(content, ".mem-ins-item", () => { content.innerHTML = res.html; }, soft && !memQuery && content.querySelector?.(".mem-ins-item"));
+    if (soft) gmIn(content.querySelector?.(".mem-ins-undo") || content, "is-gm-swap", 1);
     hydrateRichContent(content);
     const meta = wrap?.querySelector?.("#mem-search-meta");
     if (meta) {
@@ -28012,6 +28132,7 @@
       if (detailsEl?.isConnected && ul && view === "auto" && autoTab === "timers") {
         detailsEl.removeAttribute("data-ended-lazy");
         ul.innerHTML = c.endedList.map(renderTimerRowHTML).join("") || `<li class="empty-row">${esc(tx("common.empty", "空"))}</li>`;
+        gmIn(ul, "is-gm-swap");
         const oldMore = detailsEl.querySelector(".mem-more-row");
         if (oldMore) oldMore.remove();
         if (c.endedHasMore && c.endedCount > c.endedList.length) {
@@ -29366,7 +29487,7 @@
       const ov = peerOverviewState(list);
       const card = t.closest(".peer-ov-card");
       const ul = card?.querySelector(".peer-ov-list");
-      if (ul) ul.innerHTML = peerOverviewRowsHTML(ov.shown, peerCardSummary(pr));
+      if (ul) { ul.innerHTML = peerOverviewRowsHTML(ov.shown, peerCardSummary(pr)); gmIn(ul, "is-gm-swap"); }
       if (!ov.canCollapse) {
         t.remove();
       } else {
@@ -29391,7 +29512,7 @@
     if (t.hasAttribute("data-peer-global-toggle")) {
       e.stopPropagation();
       const next = t.getAttribute("aria-checked") !== "true";
-      t.disabled = true;
+      gmSw(t, next, 1);
       try {
         const resp = await api("/api/super/peers/settings", { body: { enabled: next } });
         toast(next ? tx("peer.globalEnabledToast", "已开启狗友收件箱") : tx("peer.globalPausedToast", "已暂停接收全部狗友来信"));
@@ -29401,7 +29522,7 @@
         if (next && resp?.name_auto === true) {
           openPeerModal("card", { focusName: true, refresh: true });
         }
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.dataset.intOpen) {
@@ -29418,12 +29539,13 @@
         toast(tx("int.needConfigFirst", "请先完成必要配置再开启"));
         return;
       }
-      t.disabled = true;
+      const next = !item.enabled;
+      gmSw(t, next, 1);
       try {
-        await api(`/api/super/integrations/${encodeURIComponent(kind)}`, { body: { enabled: !item.enabled } });
-        toast(!item.enabled ? tx("int.enabledToast", "已开启 {name}", { name: locInt(item.name) }) : tx("int.pausedToast", "已暂停 {name}", { name: locInt(item.name) }));
+        await api(`/api/super/integrations/${encodeURIComponent(kind)}`, { body: { enabled: next } });
+        toast(next ? tx("int.enabledToast", "已开启 {name}", { name: locInt(item.name) }) : tx("int.pausedToast", "已暂停 {name}", { name: locInt(item.name) }));
         await loadAuto();
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.hasAttribute("data-int-adv-save")) {
@@ -29449,24 +29571,24 @@
     }
     if (t.hasAttribute("data-int-adv-lark")) {
       const next = t.getAttribute("aria-checked") !== "true";
-      t.disabled = true;
+      gmSw(t, next, 1);
       try {
         const cur = await api("/api/super/settings");
         await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
         toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
         await loadAuto();
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.hasAttribute("data-int-adv-always")) {
       const next = t.getAttribute("aria-checked") !== "true";
-      t.disabled = true;
+      gmSw(t, next, 1);
       try {
         const cur = await api("/api/super/settings");
         await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
         toast(next ? tx("int.advAlwaysOn", "已开启始终推送") : tx("int.advAlwaysOff", "已关闭始终推送"));
         await loadAuto();
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.dataset.unsubWorker && t.dataset.unsubThread) {
@@ -29492,7 +29614,7 @@
       t.classList.toggle("is-open", inboxRoutesOpen);
       t.setAttribute("aria-expanded", inboxRoutesOpen ? "true" : "false");
       const panel = $("#auto-body")?.querySelector?.("#inbox-routes-panel");
-      if (panel) panel.hidden = !inboxRoutesOpen;
+      if (panel) { panel.hidden = !inboxRoutesOpen; if (inboxRoutesOpen) gmIn(panel); }
       return;
     }
     if (t.dataset.inboxPickThread) {
@@ -29521,7 +29643,7 @@
       box.open = true;
       memEditing = true;
       const form = ensureMemoryEditForm(box, file?.text || "");
-      if (form) form.hidden = false;
+      if (form) { form.hidden = false; gmIn(form); }
       const viewEl = box.querySelector("[data-view]");
       if (viewEl) viewEl.hidden = true;
       const toolsEl = box.querySelector(".mem-tools");
@@ -29604,7 +29726,7 @@
           try { file = await ensureMemFileText(path, "file"); } catch (err) { memEditing = false; toast(err.message, "attn"); return; }
         }
         const form = ensureMemoryEditForm(box, file?.text || "");
-        if (form) form.hidden = false;
+        if (form) { form.hidden = false; gmIn(form); }
         const viewEl = box.querySelector("[data-view]");
         if (viewEl) viewEl.hidden = true;
         const toolsEl = box.querySelector(".mem-tools");
@@ -29614,7 +29736,7 @@
         const form = box.querySelector(".mem-edit");
         if (form) form.hidden = true;
         const viewEl = box.querySelector("[data-view]");
-        if (viewEl) viewEl.hidden = false;
+        if (viewEl) { viewEl.hidden = false; gmIn(viewEl); }
         const toolsEl = box.querySelector(".mem-tools");
         if (toolsEl) toolsEl.hidden = false;
         $("#auto-body")._memSig = "";
@@ -30607,7 +30729,8 @@
       const emptyHtml = `<li class="empty-hint">${esc(tx("side.liveEmpty", "没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。"))}</li>`;
       liveItems.push({ key: "__live_empty__", sig: emptyHtml, html: emptyHtml });
     }
-    patchKeyedList($("#live-list"), liveItems);
+    const recGrp = $("#recent-group"), grpB = gmSnap([recGrp, $("#shell-group")]), wasHid = !!recGrp?.hidden;
+    patchKeyedList($("#live-list"), liveItems, 2);
     // While the user is parked on a pane, its completion signature is viewed:
     // a task that finishes in front of them settles straight into 已读完工.
     markActiveHerdSeen();
@@ -30642,7 +30765,7 @@
         const html = `<a class="sr-agent" role="listitem" href="#/x/${encodeURIComponent(s.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
         return { key: "rx:" + s.id, sig: html, html };
       });
-      patchKeyedList(railLiveEl, railSpecs);
+      patchKeyedList(railLiveEl, railSpecs, 1, $(".sr-mid"));
     }
 
     // 最近: newest first; Collie's own sessions (including stopped worker disk
@@ -30720,7 +30843,13 @@
         recentSpecs.push({ key: "__recent_more__", sig: moreHtml, html: moreHtml });
       }
     }
-    patchKeyedList($("#recent-list"), recentSpecs);
+    patchKeyedList($("#recent-list"), recentSpecs, 3);
+    const lf = $("#live-list")._kF, rf = $("#recent-list")._kF;
+    if (lf || rf || (grpB.size && wasHid !== !!recGrp?.hidden)) {
+      const fl = [...grpB, ...(lf || [])];
+      if (rf) for (const [e, t] of rf) fl.push([e, t, recGrp]);
+      gmFlip(fl, $(".side-scroll"));
+    }
     syncSideActive({ skipBadge: true });
   }
   // Look up the open session again in a moment (a few times at most).
@@ -46364,6 +46493,11 @@
       default: return "";
     }
   }
+  const gmNotes = (sel) => {
+    const b = notesOpen && gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
+    const w = b && sel && [...(npBodyEl?.querySelectorAll?.(sel) || [])].map((e) => [e, e.innerHTML]);
+    return () => { if (!b) return; for (const [e, h] of w || []) if (!e.hidden && e.innerHTML !== h) gmIn(e, "is-gm-swap"); gmFlip(b, npBodyEl, 190); };
+  };
   function syncNotebookExpanded() {
     if (!notesPane) return;
     const isThreads = sidePaneActiveMode === "threads";
@@ -46456,6 +46590,7 @@
       syncNotebookExpanded();
       return;
     }
+    const done = _lastNotebookRenderKey && gmNotes(".np-list,.np-plans-groups,#np-plans-count");
     _lastNotebookRenderKey = renderKey;
     const dateEl = $("#np-date");
     if (dateEl) dateEl.textContent = formatNotebookDate(data.date);
@@ -46627,6 +46762,7 @@
     }
 
     syncNotebookExpanded();
+    if (done) done();
   }
   let _noNotesAnimRAF = 0;
   let _notesClosingTimer = 0;
@@ -46762,6 +46898,7 @@
       npTabThreadsBtn.setAttribute("aria-selected", isThreads ? "true" : "false");
       npTabThreadsBtn.tabIndex = isThreads ? 0 : -1;
     }
+    const swapDone = opts.animateModeSwap && modeChanged && !wasHidden && !immediate && wantOpen && gmNotes();
     if (npPanelTasksEl) npPanelTasksEl.hidden = isThreads;
     if (npPanelThreadsEl) npPanelThreadsEl.hidden = !isThreads;
     if (npHeadEl) npHeadEl.title = tx("notes.headTitle", "点击空白处切换紧凑或展开");
@@ -46795,6 +46932,7 @@
             incoming.classList.remove("is-mode-entering");
           }, 170);
         }
+        if (swapDone) swapDone();
       }
     }
     syncNotebookExpanded();
@@ -47310,11 +47448,13 @@
       syncNotebookExpanded();
       return;
     }
+    const done = thPopSig && sidePaneActiveMode === "threads" && gmNotes("#collie-threads-list");
     thPopSig = sig;
     if (!allRows.length) {
       _npHasExtraThreads = false;
       thPopList.innerHTML = `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`;
       syncNotebookExpanded();
+      if (done) done();
       return;
     }
     const renderRow = ({ th, isStub, pending, pendingKind, unread, inProgress }, foldPreview) => {
@@ -47378,6 +47518,7 @@
       : "";
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
+    if (done) done();
   }
   npThreadsReadAllEl?.addEventListener("click", (ev) => {
     ev.preventDefault();

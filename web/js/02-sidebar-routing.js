@@ -359,7 +359,7 @@
     const multi = machines.length > 1;
 
     renderSessions(wtMap, allEntries);
-    patchKeyedList($("#shells"), state.shells.map((s) => itemSpec(s, wtMap, allEntries)));
+    patchKeyedList($("#shells"), state.shells.map((s) => itemSpec(s, wtMap, allEntries)), 1);
     setText($("#shell-count"), state.shells.length || "");
     $("#shell-group").hidden = state.shells.length === 0;
 
@@ -1051,6 +1051,7 @@
     if (parked) {
       clearSuperEnterMarks($("#super-thread"));
       clearSuperFlipMarks($("#super-thread"));
+      gmIn(col, "");
       if (collieMounted || (!col.hidden && superBodyKey)) {
         collieMounted = true;
         if (!col.hidden && col.classList.contains("is-parked")) return;
@@ -1353,6 +1354,11 @@
     }
     syncQuotaContext();
     if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+    if (prevView !== undefined && (prevView !== next || ((next === "pane" || next === "ext") && id !== prevId))) {
+      const vEl = (v) => v ? $(v === "pane" ? "#detail" : "#v-" + v) : (narrow() ? $(".side") : 0);
+      if (prevView !== next) gmIn(vEl(prevView), "");
+      gmIn(vEl(next), "is-gm-in", 1);
+    }
   }
   addEventListener("popstate", () => {
     if (handleDrawerPopState()) return;

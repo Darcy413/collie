@@ -212,11 +212,13 @@
       syncNotebookExpanded();
       return;
     }
+    const done = thPopSig && sidePaneActiveMode === "threads" && gmNotes("#collie-threads-list");
     thPopSig = sig;
     if (!allRows.length) {
       _npHasExtraThreads = false;
       thPopList.innerHTML = `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`;
       syncNotebookExpanded();
+      if (done) done();
       return;
     }
     const renderRow = ({ th, isStub, pending, pendingKind, unread, inProgress }, foldPreview) => {
@@ -280,6 +282,7 @@
       : "";
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
+    if (done) done();
   }
   npThreadsReadAllEl?.addEventListener("click", (ev) => {
     ev.preventDefault();
