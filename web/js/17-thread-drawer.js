@@ -1,5 +1,6 @@
   // ───────────────────────────── natural reply-chain thread drawer
   let thPopSig = "";
+  let inactiveThreadsOpen = false;
 
   function openThreadFromAnywhere(rootId, focusId = "") {
     if (!rootId) return;
@@ -218,14 +219,8 @@
       syncNotebookExpanded();
       return;
     }
-    const renderRow = ({ th, isStub, pending, pendingKind, unread, activeWorkers, hasBlockedWorker, inProgress }, foldMeta) => {
+    const renderRow = ({ th, isStub, pending, pendingKind, unread, inProgress }, foldPreview) => {
       const isAct = activeThreadRoot === th.rootId;
-      const lastAt = th.latest?.at ? sepTime(+new Date(th.latest.at)) : "";
-      const metaParts = [];
-      if (activeWorkers.length > 0) {
-        metaParts.push(hasBlockedWorker ? tx("notes.agentBlocked", "Agent 等确认") : tx("side.liveAllRunning", "{n} 个在跑", { n: activeWorkers.length }));
-      }
-      if (th.replyCount > 0) metaParts.push(tx("collie.repliesCount", "{n} 条回复", { n: th.replyCount }));
       const dotCls = pending ? "is-attn" : unread ? "is-unread" : inProgress ? "" : "is-idle";
       const srPrefix = pending
         ? (pendingKind === "opt" ? tx("notes.decisionPrefix", "待拍板，") : tx("notes.pendingPrefix", "待处理，"))
@@ -241,15 +236,11 @@
       const cueHtml = cueLabel
         ? `<span class="th-pop-cue is-${pendingKind}" aria-hidden="true">${esc(cueLabel)}</span>`
         : "";
-      const previewHtml = th.preview
+      const previewInner = th.preview
         ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>`
         : "";
-      const metaText = metaParts.join(" · ");
-      const metaInner = (metaText || lastAt)
-        ? `<div class="th-pop-meta${metaText ? "" : " is-time-only"}">${metaText ? `<span class="th-pop-meta-info">${esc(metaText)}</span>` : ""}${lastAt ? `<span class="th-pop-meta-time">${esc(lastAt)}</span>` : ""}</div>`
-        : "";
-      const metaHtml = metaInner
-        ? (foldMeta ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${metaInner}</div></div>` : metaInner)
+      const previewHtml = previewInner
+        ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner)
         : "";
       const pendCls = pending ? ` is-pending is-pending-${pendingKind}` : "";
       const unreadCls = unread && !pending ? " is-unread" : "";
@@ -257,7 +248,6 @@
       return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${unreadCls}${surfaced ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
         <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
         ${previewHtml}
-        ${metaHtml}
       </button>`;
     };
     const primaryActive = shownActive.slice(0, THREADS_COMPACT_ACTIVE);
@@ -284,8 +274,9 @@
           ? `<div class="np-fold np-fold-more" style="--stagger: 55ms"><div class="np-fold-inner"><div class="np-th-sublist">${extraActive.map((r) => renderRow(r, true)).join("")}</div></div></div>`
           : "")
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
+    const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
     const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 65ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}"><div class="np-th-subhead">${curLang() === "zh" ? `<h3 class="np-sec-title" id="np-h-th-inactive">历史话题</h3>` : `<h3 class="np-sec-title" id="np-h-th-inactive">${esc(tx("notes.historyThreads", "历史话题"))}</h3>`}<span class="np-sub">${inactiveRows.length}</span></div><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div>`
+      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 65ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
       : "";
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
@@ -296,6 +287,21 @@
     markAllTopicsRead();
   });
   thPopList?.addEventListener("click", (e) => {
+    const toggleBtn = e.target.closest("[data-th-inactive-toggle]");
+    if (toggleBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      inactiveThreadsOpen = !inactiveThreadsOpen;
+      const sec = toggleBtn.closest?.(".np-th-sec-inactive");
+      if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
+      toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
+      const body = sec?.querySelector?.(".np-th-inactive-body");
+      if (body) {
+        if ("inert" in body) body.inert = !inactiveThreadsOpen;
+        body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
+      }
+      return;
+    }
     const item = e.target.closest("[data-th-pick]");
     if (!item) return;
     e.stopPropagation();

@@ -34,6 +34,7 @@ type notebookPlan struct {
 type notebookOKRObj struct {
 	ID    string         `json:"id"`
 	Title string         `json:"title"`
+	Line  int            `json:"line,omitempty"`
 	Items []notebookPlan `json:"items"`
 }
 
@@ -406,6 +407,7 @@ func parseOKRMarkdown(raw, filePath string) (title, summary string, objectives [
 		objectives = append(objectives, notebookOKRObj{
 			ID:    fmt.Sprintf("obj-%d", objSeq),
 			Title: sec.title,
+			Line:  sec.line,
 			Items: ordered,
 		})
 	}

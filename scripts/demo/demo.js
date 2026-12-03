@@ -1217,8 +1217,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         done_file_path: okrDoneFile,
         title: "OKR — 活跃目标与关键推进项",
         objectives: [
-          { id: "obj-1", title: "O1 · 稳定性与首屏体验", items: o1Items },
-          { id: "obj-2", title: "O2 · 工程运维与自动化", items: o2Items },
+          { id: "obj-1", title: "O1 · 稳定性与首屏体验", line: 5, items: o1Items },
+          { id: "obj-2", title: "O2 · 工程运维与自动化", line: 11, items: o2Items },
         ],
         counts: { todo: 4, doing: 1, done: 1, ready: 1, total: 6 },
       },

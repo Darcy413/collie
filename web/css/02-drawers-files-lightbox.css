@@ -609,6 +609,39 @@ body.dragging { cursor: col-resize; user-select: none; }
 .fv-body.is-csv { padding: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
 .fv-md { max-width: none; width: 100%; min-width: 0; background: none; padding: 0; }
 .fv-md img { max-width: 100%; height: auto; }
+.fv-md :is(h1, h2, h3, h4, li) { scroll-margin-block: 28px; }
+.fv-md .is-anchor-pulse { position: relative; z-index: 0; }
+.fv-md .is-anchor-pulse::before {
+  content: "";
+  position: absolute;
+  inset: -4px -8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--attn) 13%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--attn) 60%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fv-md .is-anchor-pulse::before {
+    animation: fv-anchor-pulse 1400ms ease-out forwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fv-md .is-anchor-pulse::before {
+    animation: fv-anchor-pulse-reduced 650ms ease-out forwards;
+  }
+}
+@keyframes fv-anchor-pulse {
+  0%   { opacity: 0; }
+  14%  { opacity: 1; }
+  45%  { opacity: .68; }
+  100% { opacity: 0; }
+}
+@keyframes fv-anchor-pulse-reduced {
+  0%, 30% { opacity: .75; }
+  100%    { opacity: 0; }
+}
 .fv-pre { margin: 14px 0 0; font: 12.5px/1.6 var(--mono); tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--code-fg); }
 .fv-pre.fv-large { margin: 0; padding: 14px 20px 24px; white-space: pre; overflow-wrap: normal; }
 .fv-code { display: grid; grid-template-columns: auto minmax(0, 1fr); min-width: 100%; width: max-content; min-height: 100%; align-items: stretch; }

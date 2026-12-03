@@ -4736,6 +4736,39 @@ body.dragging { cursor: col-resize; user-select: none; }
 .fv-body.is-csv { padding: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
 .fv-md { max-width: none; width: 100%; min-width: 0; background: none; padding: 0; }
 .fv-md img { max-width: 100%; height: auto; }
+.fv-md :is(h1, h2, h3, h4, li) { scroll-margin-block: 28px; }
+.fv-md .is-anchor-pulse { position: relative; z-index: 0; }
+.fv-md .is-anchor-pulse::before {
+  content: "";
+  position: absolute;
+  inset: -4px -8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--attn) 13%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--attn) 60%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fv-md .is-anchor-pulse::before {
+    animation: fv-anchor-pulse 1400ms ease-out forwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fv-md .is-anchor-pulse::before {
+    animation: fv-anchor-pulse-reduced 650ms ease-out forwards;
+  }
+}
+@keyframes fv-anchor-pulse {
+  0%   { opacity: 0; }
+  14%  { opacity: 1; }
+  45%  { opacity: .68; }
+  100% { opacity: 0; }
+}
+@keyframes fv-anchor-pulse-reduced {
+  0%, 30% { opacity: .75; }
+  100%    { opacity: 0; }
+}
 .fv-pre { margin: 14px 0 0; font: 12.5px/1.6 var(--mono); tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--code-fg); }
 .fv-pre.fv-large { margin: 0; padding: 14px 20px 24px; white-space: pre; overflow-wrap: normal; }
 .fv-code { display: grid; grid-template-columns: auto minmax(0, 1fr); min-width: 100%; width: max-content; min-height: 100%; align-items: stretch; }
@@ -9007,6 +9040,41 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .np-th-subhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
 .np-th-sec-inactive { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); min-width: 0; }
 .np-th-sec-inactive.is-solo { margin-top: 2px; padding-top: 0; border-top: 0; }
+.np-th-inactive-toggle {
+  width: calc(100% + 12px); max-width: calc(100% + 12px); margin: 0 -6px; padding: 3px 6px;
+  border: 0; border-radius: 6px; background: transparent; font-family: inherit;
+  cursor: pointer; text-align: left; color: var(--fg-3);
+  transition: background .12s ease, color .12s ease;
+}
+.np-th-inactive-toggle:hover { background: var(--bg-2); color: var(--fg-2); }
+.np-th-inactive-toggle:hover .np-sec-title { color: var(--fg-2); }
+.np-th-inactive-toggle:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1px; }
+.np-th-inactive-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.np-th-chev {
+  width: 10px; height: 10px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75;
+  stroke-linecap: round; stroke-linejoin: round; opacity: .75;
+  transform: rotate(0deg);
+}
+.np-th-sec-inactive.is-open .np-th-chev { transform: rotate(90deg); opacity: .92; }
+.np-th-inactive-body {
+  display: grid; grid-template-rows: 0fr; grid-template-columns: minmax(0, 1fr);
+  min-width: 0; overflow: hidden; margin-inline: -6px; pointer-events: none;
+}
+.np-th-inactive-body-inner {
+  min-width: 0; min-height: 0; overflow: hidden; padding-inline: 6px;
+  opacity: 0;
+}
+.np-th-sec-inactive.is-open .np-th-inactive-body {
+  grid-template-rows: 1fr; pointer-events: auto;
+}
+.np-th-sec-inactive.is-open .np-th-inactive-body-inner {
+  padding-top: 3px; opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .np-th-chev { transition: transform 180ms cubic-bezier(.22, 1, .36, 1), opacity 140ms ease; }
+  .np-th-inactive-body { transition: grid-template-rows 200ms cubic-bezier(.22, 1, .36, 1); }
+  .np-th-inactive-body-inner { transition: opacity 150ms ease; }
+}
 .th-pop-item {
   position: relative;
   display: block;
@@ -12021,6 +12089,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 .notepane.is-expanded {
   width: var(--notes-w);
+  max-height: min(78vh, 720px);
   box-shadow: var(--np-shadow-exp);
   border-color: var(--line-2);
 }
@@ -12235,16 +12304,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .np-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; min-width: 0; }
 .np-sec-title { margin: 0; font-size: 10px; font-weight: 600; letter-spacing: .05em; color: var(--fg-3); display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; }
 .np-sec-count { font-size: 10px; font-weight: 400; line-height: 1.3; font-variant-numeric: tabular-nums; color: var(--fg-3); opacity: .75; white-space: nowrap; }
-.np-plan-head-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.np-text-toggle {
-  flex: none; border: 0; border-radius: 4px; padding: 1px 2px; margin: -1px -2px;
-  background: transparent; font-family: inherit; font-size: 10.5px; font-weight: 500;
-  line-height: 1.4; color: var(--fg-3); white-space: nowrap; cursor: pointer;
-  transition: color 120ms ease;
-}
-.np-text-toggle:hover { color: var(--fg); }
-.np-text-toggle:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 2px; color: var(--fg); }
-.np-text-toggle[hidden] { display: none !important; }
 .np-more-pill {
   flex: none; border: 0; border-radius: 999px; padding: 1px 6px;
   background: var(--bg-2); color: var(--fg-3); font-size: 10.5px; font-weight: 500;
@@ -12340,13 +12399,19 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .np-okr-group { min-width: 0; }
 .np-okr-group + .np-okr-group { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line); }
 .np-okr-obj {
-  margin: 0 0 2px; padding: 0;
+  margin: 0 0 2px; padding: 0; min-width: 0;
   font-size: 11px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; color: var(--fg-2);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .np-plan-tree.is-entering { animation: np-mode-enter 140ms ease-out; }
+.np-okr-obj-btn {
+  display: block; width: calc(100% + 12px); max-width: calc(100% + 12px); min-width: 0;
+  margin: 0 -6px; padding: 2px 6px; border: 0; border-radius: 6px; background: transparent;
+  font: inherit; letter-spacing: inherit; color: inherit; text-align: left; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background .12s, color .12s;
 }
+.np-okr-obj-btn:hover { background: var(--bg-2); color: var(--fg); }
+.np-okr-obj-btn:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1px; color: var(--fg); }
 .np-plan-foot {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
   padding: 7px 0 1px; margin-top: 6px; border-top: 1px solid var(--line);
@@ -12531,7 +12596,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .notepane .np-plan-row { padding: 6px 8px; }
   .notepane .np-sec + .np-sec { margin-top: 10px; padding-top: 10px; }
   .notepane .np-sec-count { font-size: 11px; }
-  .notepane .np-text-toggle { min-block-size: 26px; font-size: 11.5px; padding: 0 3px; margin: 0 -3px; }
   .notepane .np-plan-main { align-items: start; }
   .notepane .np-plan-mark { margin-top: 5px; }
   .notepane .np-plan-title { font-size: 13px; line-height: 1.45; letter-spacing: 0; }
@@ -12545,6 +12609,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   }
   .notepane .np-okr-group + .np-okr-group { margin-top: 10px; padding-top: 9px; }
   .notepane .np-okr-obj { font-size: 12px; line-height: 1.45; white-space: normal; overflow-wrap: anywhere; margin-bottom: 3px; }
+  .notepane .np-okr-obj-btn { white-space: normal; overflow-wrap: anywhere; padding: 3px 6px; }
   .notepane .np-plan-src-link { font-size: 11.5px; min-block-size: 26px; }
   .notepane .np-item-main { align-items: start; }
   .notepane .np-dot { margin-top: 7px; }
@@ -12671,7 +12736,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 @media (max-width: 760px) and (pointer: coarse) {
   .notepane .np-act-btn { min-inline-size: 36px; min-block-size: 36px; width: 36px; height: 36px; }
-  .notepane .np-text-toggle,
   .notepane .np-plan-src-link { min-block-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -12679,7 +12743,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .np-handle-pill, .np-sec-panel.is-mode-entering, .np-slash-tab,
   #v-collie .thread, #v-collie .working-row, #v-collie .composer,
   .np-fold, .np-fold > .np-fold-inner, .np-more-pill, .np-timer-freq, .notes-scrim,
-  .np-plan-tree.is-entering, .np-text-toggle, .np-plan-row, .np-plan-src-link {
+  .np-plan-row, .np-okr-obj-btn, .np-plan-src-link {
     transition: none !important;
     animation: none !important;
   }

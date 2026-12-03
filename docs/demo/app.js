@@ -40331,8 +40331,181 @@
     }
     return `<div class="fv-err"><p class="fv-note">${esc(msg)}</p>${pathHtml}${btnHtml}</div>`;
   }
+  let fvAnchorSeq = 0, fvAnchorPulseTimer = 0;
+  function normalizeMdAnchorText(raw) {
+    return String(raw || "")
+      .replace(/^\[[ xX~/]\]\s*/, "")
+      .replace(/[\u200b-\u200d\ufeff]/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/[…]+$/, "")
+      .trim()
+      .toLowerCase();
+  }
+  function stripMdLineForAnchor(rawLine) {
+    let s = String(rawLine || "").trim();
+    s = s.replace(/^#{1,6}\s+/, "");
+    s = s.replace(/^[-*+•]\s+/, "");
+    s = s.replace(/^\d+[.)]\s+/, "");
+    s = s.replace(/^`?\[[ xX~/]\]`?\s+/, "");
+    s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+    s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    s = s.replace(/`([^`]+)`/g, "$1");
+    s = s.replace(/\*\*\*([^*]+)\*\*\*/g, "$1");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
+    s = s.replace(/~~([^~]+)~~/g, "$1");
+    s = s.replace(/(^|[\s(（])\*([^*\n]+)\*/g, "$1$2");
+    return normalizeMdAnchorText(s);
+  }
+  function findMarkdownAnchorTarget(rootEl, rawText, anchor) {
+    if (!rootEl || !anchor || typeof rootEl.querySelectorAll !== "function") return null;
+    const normTitle = normalizeMdAnchorText(anchor.title || "");
+    const normObj = normalizeMdAnchorText(anchor.objective || "");
+    const lineNum = Number(anchor.line) || 0;
+    const wantKind = anchor.kind === "heading" ? "heading" : "item";
+
+    let rawNorm = "";
+    let rawKind = wantKind;
+    let rawOrd = -1;
+    if (lineNum > 0 && rawText) {
+      const rawLines = String(rawText).replace(/\r\n?/g, "\n").split("\n");
+      let inFence = false;
+      let hIdx = -1;
+      let liIdx = -1;
+      for (let i = 0; i < rawLines.length; i++) {
+        const l = rawLines[i];
+        const t = l.trim();
+        if (/^(?:`{3,}|~{3,})/.test(t)) { inFence = !inFence; continue; }
+        if (inFence) continue;
+        const isH = /^#{1,4}\s+/.test(l);
+        const isLi = /^\s*(?:[-*+•]|\d+[.)])\s+/.test(l);
+        if (isH) hIdx++;
+        if (isLi) liIdx++;
+        if (i + 1 === lineNum) {
+          rawNorm = stripMdLineForAnchor(l);
+          if (isH) { rawKind = "heading"; rawOrd = hIdx; }
+          else if (isLi) { rawKind = "item"; rawOrd = liIdx; }
+          break;
+        }
+      }
+    }
+
+    const headings = [...(rootEl.querySelectorAll("h1, h2, h3, h4, h5, h6") || [])];
+    const items = [...(rootEl.querySelectorAll("li") || [])];
+    const allNodes = [...(rootEl.querySelectorAll("h1, h2, h3, h4, h5, h6, li") || [])];
+    const objByNode = new Map();
+    let curHeadingNorm = "";
+    for (const n of allNodes) {
+      if (/^H[1-6]$/i.test(n.tagName || "")) curHeadingNorm = normalizeMdAnchorText(n.textContent || "");
+      else objByNode.set(n, curHeadingNorm);
+    }
+
+    const primaryList = rawKind === "heading" ? headings : items;
+    const fallbackList = rawKind === "heading" ? items : headings;
+
+    const matchesText = (elNorm) => {
+      if (!elNorm) return false;
+      if (rawNorm && (elNorm === rawNorm || elNorm.startsWith(rawNorm) || rawNorm.startsWith(elNorm))) return true;
+      if (normTitle && (elNorm === normTitle || elNorm.startsWith(normTitle) || elNorm.includes(normTitle))) return true;
+      return false;
+    };
+
+    if (rawOrd >= 0 && rawOrd < primaryList.length) {
+      const direct = primaryList[rawOrd];
+      if (matchesText(normalizeMdAnchorText(direct.textContent || ""))) return direct;
+    }
+
+    const pickBest = (list, useOrd) => {
+      let best = null, bestScore = 0;
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        const elNorm = normalizeMdAnchorText(el.textContent || "");
+        if (!elNorm) continue;
+        let score = 0;
+        if (rawNorm && elNorm === rawNorm) score = 120;
+        else if (normTitle && elNorm === normTitle) score = 110;
+        else if (normTitle && elNorm.startsWith(normTitle)) score = 95;
+        else if (rawNorm && rawNorm.length >= 4 && (elNorm.startsWith(rawNorm) || rawNorm.startsWith(elNorm))) score = 85;
+        else if (normTitle && normTitle.length >= 2 && elNorm.includes(normTitle)) score = 75;
+        else if (rawNorm && rawNorm.length >= 8 && elNorm.includes(rawNorm.slice(0, 24))) score = 65;
+        if (score <= 0) continue;
+        if (normObj) {
+          const hNorm = objByNode.get(el) || "";
+          if (hNorm && (hNorm === normObj || hNorm.includes(normObj) || normObj.includes(hNorm))) score += 12;
+        }
+        if (useOrd && rawOrd >= 0) {
+          score += Math.max(0, 8 - Math.abs(i - rawOrd));
+        }
+        if (score > bestScore) { bestScore = score; best = el; }
+      }
+      return best;
+    };
+
+    return pickBest(primaryList, true) || pickBest(fallbackList, false) || null;
+  }
+  function scrollIntoViewSettled(target, scroller, behavior) {
+    if (!target || typeof target.scrollIntoView !== "function") return Promise.resolve();
+    let res;
+    try {
+      res = target.scrollIntoView({ behavior, block: "center", inline: "nearest" });
+    } catch {
+      try { res = target.scrollIntoView(); } catch { return Promise.resolve(); }
+    }
+    if (res && typeof res.then === "function") return res;
+    if (behavior !== "smooth" || !scroller || typeof scroller.addEventListener !== "function") {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let tid = 0;
+      const done = () => {
+        clearTimeout(tid);
+        scroller.removeEventListener("scrollend", done);
+        scroller.removeEventListener("scroll", onScroll);
+        resolve();
+      };
+      const onScroll = () => {
+        clearTimeout(tid);
+        tid = setTimeout(done, 100);
+      };
+      scroller.addEventListener("scrollend", done, { once: true });
+      scroller.addEventListener("scroll", onScroll, { passive: true });
+      tid = setTimeout(done, 110);
+    });
+  }
+  function pulseMarkdownAnchor(rootEl, target) {
+    if (!target?.classList) return;
+    if (fvAnchorPulseTimer) { clearTimeout(fvAnchorPulseTimer); fvAnchorPulseTimer = 0; }
+    for (const prev of rootEl?.querySelectorAll?.(".is-anchor-pulse") || []) {
+      prev.classList.remove("is-anchor-pulse");
+    }
+    void target.offsetWidth;
+    target.classList.add("is-anchor-pulse");
+    fvAnchorPulseTimer = setTimeout(() => {
+      fvAnchorPulseTimer = 0;
+      target.classList?.remove("is-anchor-pulse");
+    }, 1450);
+  }
+  function applyFileAnchor(bodyEl, seqId, rawText, anchor) {
+    const rootEl = bodyEl?.querySelector?.("#fv-code-src") || bodyEl;
+    const target = findMarkdownAnchorTarget(rootEl, rawText, anchor);
+    if (!target) return false;
+    const anchorId = ++fvAnchorSeq;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior = reduced ? "auto" : "smooth";
+    const run = async () => {
+      if (anchorId !== fvAnchorSeq || seqId !== fileSeq || !target.isConnected) return;
+      await scrollIntoViewSettled(target, bodyEl, behavior);
+      if (anchorId !== fvAnchorSeq || seqId !== fileSeq || !target.isConnected) return;
+      pulseMarkdownAnchor(rootEl, target);
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => { run(); });
+    else run();
+    return true;
+  }
   function applyFileScroll(bodyEl, seqId, opts = {}) {
     if (!bodyEl) return;
+    if (opts.anchor && !opts.restoringFileNav) {
+      if (applyFileAnchor(bodyEl, seqId, fvCur?.rawText || "", opts.anchor)) return;
+    }
     const top = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollTop) || 0) : 0;
     const left = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollLeft) || 0) : 0;
     bodyEl.scrollTop = top;
@@ -40572,11 +40745,18 @@
     const relQS = fileRelQuerySuffix(fileRelContextFromOpts(opts));
     if (!opts.invalid && IMG_EXT.test(primaryPath)) { openLightbox([{ path: primaryPath }], 0); return; }
     const body = $("#fv-body");
-    if (opts.fromFileNav && !opts.invalid && fvCur) {
+    if (!opts.invalid && fvCur) {
       const sameCur = (fvCur.path && fvCur.path === primaryPath) || (fvCur.reqPath && fvCur.reqPath === primaryPath);
       if (sameCur) {
-        if (body) body.scrollTop = 0;
-        return;
+        if (opts.anchor && !opts.forceReload && fvCur.kind === "text" && MD_EXT.test(fvCur.path || fvCur.reqPath || primaryPath) && body?.querySelector?.("#fv-code-src")) {
+          showFilePane(opts);
+          applyFileScroll(body, fileSeq, opts);
+          return;
+        }
+        if (opts.fromFileNav) {
+          if (body) body.scrollTop = 0;
+          return;
+        }
       }
     }
     const prevEntry = opts.fromFileNav ? captureFileNavEntry() : null;
@@ -46213,7 +46393,6 @@
   const npThreadsMoreEl = $("#np-threads-more");
   const npSecPlansEl = $("#np-sec-plans");
   const npPlansCountEl = $("#np-plans-count");
-  const npPlansOpenEl = $("#np-plans-open");
   const npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list");
   const npPlansTreeEl = $("#np-plans-tree");
@@ -46241,11 +46420,9 @@
   let notesOpen = false;
   let notesExpanded = false;
   let threadsExpanded = false;
-  let plansExpanded = false;
-  let _npPlansCanExpand = false;
-  let _npPlansAnimTimer = 0;
   let _npHasExtraTasks = false;
   let _npHasExtraThreads = false;
+  let _npHasExtraPlans = false;
   let _lastCollieTopH = 0;
   let _lastNotebookRenderKey = "";
   let _collieShiftMode = null; // null | "none" | "notes"
@@ -46433,6 +46610,10 @@
     const showFull = !isWideNotesViewport() || notesExpanded;
     notesPane.classList.toggle("is-expanded", showFull);
     notesPane.setAttribute("data-expanded", showFull ? "true" : "false");
+    const hasPlans = !!(npSecPlansEl && !npSecPlansEl.hidden);
+    const showPlansTree = hasPlans && showFull;
+    if (npPlansListEl) npPlansListEl.hidden = showPlansTree;
+    if (npPlansTreeEl) npPlansTreeEl.hidden = !showPlansTree;
     const moreFolds = notesPane.querySelectorAll?.(".np-fold-more") || [];
     for (const el of moreFolds) {
       if ("inert" in el) el.inert = !showFull;
@@ -46442,6 +46623,7 @@
     for (const [id, active] of [
       ["#np-tasks-more", !isThreads],
       ["#np-threads-more", isThreads],
+      ["#np-plans-more", hasPlans && _npHasExtraPlans],
       ["#np-files-more", true],
       ["#np-timers-more", true],
     ]) {
@@ -46495,31 +46677,6 @@
     if (p.state === "confirm") return tx("notes.planConfirm", "待确认");
     return "";
   }
-  function syncPlansExpanded(opts = {}) {
-    const open = !!plansExpanded && _npPlansCanExpand;
-    if (npPlansListEl) npPlansListEl.hidden = open;
-    if (npPlansTreeEl) {
-      const wasHidden = npPlansTreeEl.hidden;
-      npPlansTreeEl.hidden = !open;
-      if (opts.animate && open && wasHidden) {
-        clearTimeout(_npPlansAnimTimer);
-        npPlansTreeEl.classList.add("is-entering");
-        _npPlansAnimTimer = setTimeout(() => {
-          _npPlansAnimTimer = 0;
-          npPlansTreeEl.classList.remove("is-entering");
-        }, 170);
-      } else if (!open) {
-        clearTimeout(_npPlansAnimTimer);
-        _npPlansAnimTimer = 0;
-        npPlansTreeEl.classList.remove("is-entering");
-      }
-    }
-    if (npPlansMoreEl) {
-      npPlansMoreEl.hidden = !_npPlansCanExpand;
-      npPlansMoreEl.textContent = open ? tx("notes.plansCollapse", "收起") : tx("notes.plansExpand", "展开全部");
-      npPlansMoreEl.setAttribute("aria-expanded", open ? "true" : "false");
-    }
-  }
   function setThreadsExpanded(next) {
     setNotesExpanded(next);
   }
@@ -46533,10 +46690,9 @@
     const okr = data.okr && typeof data.okr === "object" ? data.okr : null;
     const allFiles = Array.isArray(data.artifacts) ? data.artifacts : [];
     const allTimers = Array.isArray(data.timers) ? data.timers : [];
-    // Stable DOM key: intentionally excludes notesExpanded and plansExpanded so fold/toggle transitions never rebuild nodes.
+    // Stable DOM key: intentionally excludes notesExpanded so fold/toggle transitions never rebuild nodes.
     const renderKey = `${curLang()}|${data.date || ""}|${JSON.stringify(allTasks)}|${JSON.stringify(allPlans)}|${JSON.stringify(okr)}|${JSON.stringify(allFiles)}|${JSON.stringify(allTimers)}`;
     if (renderKey === _lastNotebookRenderKey) {
-      syncPlansExpanded();
       syncNotebookExpanded();
       return;
     }
@@ -46572,19 +46728,18 @@
         : `<li class="np-empty">${esc(tx("notes.emptyTasks", "暂无进行中事项"))}</li>`;
     }
 
-    // 2. 目标 / Goals (standalone persistent section, independent of 进行中 tab & collapse;
-    // hidden when empty; collapsed shows top 1–2 core goals prioritizing [~] doing then unfinished items;
+    // 2. 目标 / Goals (standalone persistent section, unified with global notesExpanded:
+    // hidden when empty; compact shows top 1–2 core goals prioritizing [~] doing + lightweight +N pill;
     // expanded reveals full frameless O → KR two-tier structure + okr.md / okr-done.md links)
     const rawObjs = Array.isArray(okr?.objectives)
       ? okr.objectives.filter((o) => o && Array.isArray(o.items) && o.items.length > 0)
       : [];
-    const planGroups = rawObjs.length ? rawObjs : (allPlans.length ? [{ id: "obj-all", title: "", items: allPlans }] : []);
+    const planGroups = rawObjs.length ? rawObjs : (allPlans.length ? [{ id: "obj-all", title: "", line: 0, items: allPlans }] : []);
     const hasGoals = allPlans.length > 0;
     if (npSecPlansEl) npSecPlansEl.hidden = !hasGoals;
-    const hasObjectiveTitles = rawObjs.some((o) => String(o.title || "").trim() !== "");
     const topPlans = hasGoals ? pickCompactGoals(allPlans, NOTES_COMPACT_PLANS) : [];
-    _npPlansCanExpand = hasGoals && (allPlans.length > topPlans.length || hasObjectiveTitles || !!okr?.done_exists);
-    if (!_npPlansCanExpand) plansExpanded = false;
+    const extraPlansCount = hasGoals ? Math.max(0, allPlans.length - topPlans.length) : 0;
+    _npHasExtraPlans = extraPlansCount > 0;
 
     const okrFilePath = okr?.file_path || "";
     const okrDoneFilePath = okr?.done_file_path || "";
@@ -46595,13 +46750,11 @@
       const cnt = activeCnt > 0 ? activeCnt : (okr?.counts?.total || allPlans.length);
       npPlansCountEl.textContent = hasGoals && cnt > 0 ? String(cnt) : "";
     }
-    if (npPlansOpenEl) {
-      const showHeaderFile = !!(hasGoals && okr?.exists && okrFilePath && !_npPlansCanExpand);
-      npPlansOpenEl.hidden = !showHeaderFile;
-      if (showHeaderFile) {
-        npPlansOpenEl.dataset.npFilePath = okrFilePath;
-        npPlansOpenEl.title = okrFilePath;
-        npPlansOpenEl.setAttribute("aria-label", tx("notes.plansOpenFile", "查看 {name}", { name: tx("notes.plansFile", "okr.md") }));
+    if (npPlansMoreEl) {
+      npPlansMoreEl.hidden = extraPlansCount <= 0;
+      if (extraPlansCount > 0) {
+        npPlansMoreEl.textContent = `+${extraPlansCount}`;
+        npPlansMoreEl.title = tx("notes.morePlansTitle", "展开查看全部 {n} 项目标", { n: allPlans.length });
       }
     }
     const planRowHTML = (p, inGroup) => {
@@ -46616,9 +46769,10 @@
         ? `<div class="np-fold" style="--stagger: 40ms"><div class="np-fold-inner"><div class="np-plan-note">${esc(noteText)}</div></div></div>`
         : "";
       const fp = p.file_path || okrFilePath;
+      const lineNum = Number(p.line) > 0 ? String(Number(p.line)) : "";
       const aria = [p.title, cue].filter(Boolean).join(" · ");
       const tip = [p.objective, p.title, p.trigger_detail || p.detail || cue].filter(Boolean).join(" · ");
-      return `<li><button type="button" class="np-plan-row${rowCls}" data-np-plan="${esc(p.id || "")}" data-np-file-path="${esc(fp)}" aria-label="${esc(aria)}" title="${esc(tip)}"><div class="np-plan-main"><span class="np-plan-mark ${markCls}" aria-hidden="true">${planMarkSVG(st)}</span><span class="np-plan-line"><span class="np-plan-title">${esc(p.title)}</span>${cueHtml}</span></div>${noteHtml}</button></li>`;
+      return `<li><button type="button" class="np-plan-row${rowCls}" data-np-plan="${esc(p.id || "")}" data-np-file-path="${esc(fp)}" data-np-anchor-kind="item" data-np-anchor-title="${esc(p.title || "")}" data-np-anchor-obj="${esc(p.objective || "")}" data-np-anchor-line="${esc(lineNum)}" aria-label="${esc(aria)}" title="${esc(tip)}"><div class="np-plan-main"><span class="np-plan-mark ${markCls}" aria-hidden="true">${planMarkSVG(st)}</span><span class="np-plan-line"><span class="np-plan-title">${esc(p.title)}</span>${cueHtml}</span></div>${noteHtml}</button></li>`;
     };
     if (npPlansListEl) {
       npPlansListEl.innerHTML = topPlans.length
@@ -46628,7 +46782,13 @@
     if (npPlansGroupsEl) {
       npPlansGroupsEl.innerHTML = planGroups.length
         ? planGroups.map((g) => {
-            const headHtml = g.title ? `<h4 class="np-okr-obj" title="${esc(g.title)}">${esc(g.title)}</h4>` : "";
+            const objLine = Number(g.line) > 0 ? String(Number(g.line)) : "";
+            const objFp = okrFilePath || g.items?.[0]?.file_path || "";
+            const headHtml = g.title
+              ? (objFp
+                ? `<h4 class="np-okr-obj"><button type="button" class="np-okr-obj-btn" data-np-okr-obj="${esc(g.id || "")}" data-np-file-path="${esc(objFp)}" data-np-anchor-kind="heading" data-np-anchor-title="${esc(g.title)}" data-np-anchor-line="${esc(objLine)}" title="${esc(g.title)}">${esc(g.title)}</button></h4>`
+                : `<h4 class="np-okr-obj" title="${esc(g.title)}">${esc(g.title)}</h4>`)
+              : "";
             return `<div class="np-okr-group">${headHtml}<ul class="np-list" role="list">${g.items.map((p) => planRowHTML(p, true)).join("")}</ul></div>`;
           }).join("")
         : "";
@@ -46646,7 +46806,6 @@
         npPlansFootEl.hidden = true;
       }
     }
-    syncPlansExpanded();
 
     // 2. 今日产物
     const primaryFiles = allFiles.slice(0, NOTES_COMPACT_FILES);
@@ -47033,16 +47192,8 @@
       return;
     }
     if (ev.target.closest("#np-tabs")) return;
-    if (ev.target.closest("[data-th-pick], [data-th-read-all]")) return;
-    const planExpandBtn = ev.target.closest("[data-np-plans-expand]");
-    if (planExpandBtn) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      plansExpanded = !plansExpanded;
-      syncPlansExpanded({ animate: true });
-      return;
-    }
-    const planBtn = ev.target.closest("[data-np-plan], [data-np-okr-open]");
+    if (ev.target.closest("[data-th-pick], [data-th-read-all], [data-th-inactive-toggle]")) return;
+    const planBtn = ev.target.closest("[data-np-plan], [data-np-okr-obj], [data-np-okr-open]");
     if (planBtn) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -47050,7 +47201,17 @@
       if (fp) {
         const ret = captureNotesReturnTo();
         if (!isWideNotesViewport()) sidePaneOverlay = "";
-        openFile(fp, ret ? { returnTo: ret } : undefined);
+        const anchorTitle = String(planBtn.dataset.npAnchorTitle || "").trim();
+        const anchorLine = Number(planBtn.dataset.npAnchorLine) || 0;
+        const anchorKind = String(planBtn.dataset.npAnchorKind || "").trim();
+        const anchorObj = String(planBtn.dataset.npAnchorObj || "").trim();
+        const anchor = (anchorTitle || anchorLine > 0)
+          ? { kind: anchorKind || "item", title: anchorTitle, objective: anchorObj, line: anchorLine }
+          : null;
+        const openOpts = {};
+        if (ret) openOpts.returnTo = ret;
+        if (anchor) openOpts.anchor = anchor;
+        openFile(fp, Object.keys(openOpts).length ? openOpts : undefined);
       }
       return;
     }
@@ -47177,6 +47338,7 @@
 
   // ───────────────────────────── natural reply-chain thread drawer
   let thPopSig = "";
+  let inactiveThreadsOpen = false;
 
   function openThreadFromAnywhere(rootId, focusId = "") {
     if (!rootId) return;
@@ -47395,14 +47557,8 @@
       syncNotebookExpanded();
       return;
     }
-    const renderRow = ({ th, isStub, pending, pendingKind, unread, activeWorkers, hasBlockedWorker, inProgress }, foldMeta) => {
+    const renderRow = ({ th, isStub, pending, pendingKind, unread, inProgress }, foldPreview) => {
       const isAct = activeThreadRoot === th.rootId;
-      const lastAt = th.latest?.at ? sepTime(+new Date(th.latest.at)) : "";
-      const metaParts = [];
-      if (activeWorkers.length > 0) {
-        metaParts.push(hasBlockedWorker ? tx("notes.agentBlocked", "Agent 等确认") : tx("side.liveAllRunning", "{n} 个在跑", { n: activeWorkers.length }));
-      }
-      if (th.replyCount > 0) metaParts.push(tx("collie.repliesCount", "{n} 条回复", { n: th.replyCount }));
       const dotCls = pending ? "is-attn" : unread ? "is-unread" : inProgress ? "" : "is-idle";
       const srPrefix = pending
         ? (pendingKind === "opt" ? tx("notes.decisionPrefix", "待拍板，") : tx("notes.pendingPrefix", "待处理，"))
@@ -47418,15 +47574,11 @@
       const cueHtml = cueLabel
         ? `<span class="th-pop-cue is-${pendingKind}" aria-hidden="true">${esc(cueLabel)}</span>`
         : "";
-      const previewHtml = th.preview
+      const previewInner = th.preview
         ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>`
         : "";
-      const metaText = metaParts.join(" · ");
-      const metaInner = (metaText || lastAt)
-        ? `<div class="th-pop-meta${metaText ? "" : " is-time-only"}">${metaText ? `<span class="th-pop-meta-info">${esc(metaText)}</span>` : ""}${lastAt ? `<span class="th-pop-meta-time">${esc(lastAt)}</span>` : ""}</div>`
-        : "";
-      const metaHtml = metaInner
-        ? (foldMeta ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${metaInner}</div></div>` : metaInner)
+      const previewHtml = previewInner
+        ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner)
         : "";
       const pendCls = pending ? ` is-pending is-pending-${pendingKind}` : "";
       const unreadCls = unread && !pending ? " is-unread" : "";
@@ -47434,7 +47586,6 @@
       return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${unreadCls}${surfaced ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
         <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
         ${previewHtml}
-        ${metaHtml}
       </button>`;
     };
     const primaryActive = shownActive.slice(0, THREADS_COMPACT_ACTIVE);
@@ -47461,8 +47612,9 @@
           ? `<div class="np-fold np-fold-more" style="--stagger: 55ms"><div class="np-fold-inner"><div class="np-th-sublist">${extraActive.map((r) => renderRow(r, true)).join("")}</div></div></div>`
           : "")
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
+    const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
     const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 65ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}"><div class="np-th-subhead">${curLang() === "zh" ? `<h3 class="np-sec-title" id="np-h-th-inactive">历史话题</h3>` : `<h3 class="np-sec-title" id="np-h-th-inactive">${esc(tx("notes.historyThreads", "历史话题"))}</h3>`}<span class="np-sub">${inactiveRows.length}</span></div><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div>`
+      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 65ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
       : "";
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
@@ -47473,6 +47625,21 @@
     markAllTopicsRead();
   });
   thPopList?.addEventListener("click", (e) => {
+    const toggleBtn = e.target.closest("[data-th-inactive-toggle]");
+    if (toggleBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      inactiveThreadsOpen = !inactiveThreadsOpen;
+      const sec = toggleBtn.closest?.(".np-th-sec-inactive");
+      if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
+      toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
+      const body = sec?.querySelector?.(".np-th-inactive-body");
+      if (body) {
+        if ("inert" in body) body.inert = !inactiveThreadsOpen;
+        body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
+      }
+      return;
+    }
     const item = e.target.closest("[data-th-pick]");
     if (!item) return;
     e.stopPropagation();

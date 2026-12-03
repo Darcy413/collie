@@ -20,7 +20,6 @@
   const npThreadsMoreEl = $("#np-threads-more");
   const npSecPlansEl = $("#np-sec-plans");
   const npPlansCountEl = $("#np-plans-count");
-  const npPlansOpenEl = $("#np-plans-open");
   const npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list");
   const npPlansTreeEl = $("#np-plans-tree");
@@ -48,11 +47,9 @@
   let notesOpen = false;
   let notesExpanded = false;
   let threadsExpanded = false;
-  let plansExpanded = false;
-  let _npPlansCanExpand = false;
-  let _npPlansAnimTimer = 0;
   let _npHasExtraTasks = false;
   let _npHasExtraThreads = false;
+  let _npHasExtraPlans = false;
   let _lastCollieTopH = 0;
   let _lastNotebookRenderKey = "";
   let _collieShiftMode = null; // null | "none" | "notes"
@@ -240,6 +237,10 @@
     const showFull = !isWideNotesViewport() || notesExpanded;
     notesPane.classList.toggle("is-expanded", showFull);
     notesPane.setAttribute("data-expanded", showFull ? "true" : "false");
+    const hasPlans = !!(npSecPlansEl && !npSecPlansEl.hidden);
+    const showPlansTree = hasPlans && showFull;
+    if (npPlansListEl) npPlansListEl.hidden = showPlansTree;
+    if (npPlansTreeEl) npPlansTreeEl.hidden = !showPlansTree;
     const moreFolds = notesPane.querySelectorAll?.(".np-fold-more") || [];
     for (const el of moreFolds) {
       if ("inert" in el) el.inert = !showFull;
@@ -249,6 +250,7 @@
     for (const [id, active] of [
       ["#np-tasks-more", !isThreads],
       ["#np-threads-more", isThreads],
+      ["#np-plans-more", hasPlans && _npHasExtraPlans],
       ["#np-files-more", true],
       ["#np-timers-more", true],
     ]) {
@@ -302,31 +304,6 @@
     if (p.state === "confirm") return tx("notes.planConfirm", "待确认");
     return "";
   }
-  function syncPlansExpanded(opts = {}) {
-    const open = !!plansExpanded && _npPlansCanExpand;
-    if (npPlansListEl) npPlansListEl.hidden = open;
-    if (npPlansTreeEl) {
-      const wasHidden = npPlansTreeEl.hidden;
-      npPlansTreeEl.hidden = !open;
-      if (opts.animate && open && wasHidden) {
-        clearTimeout(_npPlansAnimTimer);
-        npPlansTreeEl.classList.add("is-entering");
-        _npPlansAnimTimer = setTimeout(() => {
-          _npPlansAnimTimer = 0;
-          npPlansTreeEl.classList.remove("is-entering");
-        }, 170);
-      } else if (!open) {
-        clearTimeout(_npPlansAnimTimer);
-        _npPlansAnimTimer = 0;
-        npPlansTreeEl.classList.remove("is-entering");
-      }
-    }
-    if (npPlansMoreEl) {
-      npPlansMoreEl.hidden = !_npPlansCanExpand;
-      npPlansMoreEl.textContent = open ? tx("notes.plansCollapse", "收起") : tx("notes.plansExpand", "展开全部");
-      npPlansMoreEl.setAttribute("aria-expanded", open ? "true" : "false");
-    }
-  }
   function setThreadsExpanded(next) {
     setNotesExpanded(next);
   }
@@ -340,10 +317,9 @@
     const okr = data.okr && typeof data.okr === "object" ? data.okr : null;
     const allFiles = Array.isArray(data.artifacts) ? data.artifacts : [];
     const allTimers = Array.isArray(data.timers) ? data.timers : [];
-    // Stable DOM key: intentionally excludes notesExpanded and plansExpanded so fold/toggle transitions never rebuild nodes.
+    // Stable DOM key: intentionally excludes notesExpanded so fold/toggle transitions never rebuild nodes.
     const renderKey = `${curLang()}|${data.date || ""}|${JSON.stringify(allTasks)}|${JSON.stringify(allPlans)}|${JSON.stringify(okr)}|${JSON.stringify(allFiles)}|${JSON.stringify(allTimers)}`;
     if (renderKey === _lastNotebookRenderKey) {
-      syncPlansExpanded();
       syncNotebookExpanded();
       return;
     }
@@ -379,19 +355,18 @@
         : `<li class="np-empty">${esc(tx("notes.emptyTasks", "暂无进行中事项"))}</li>`;
     }
 
-    // 2. 目标 / Goals (standalone persistent section, independent of 进行中 tab & collapse;
-    // hidden when empty; collapsed shows top 1–2 core goals prioritizing [~] doing then unfinished items;
+    // 2. 目标 / Goals (standalone persistent section, unified with global notesExpanded:
+    // hidden when empty; compact shows top 1–2 core goals prioritizing [~] doing + lightweight +N pill;
     // expanded reveals full frameless O → KR two-tier structure + okr.md / okr-done.md links)
     const rawObjs = Array.isArray(okr?.objectives)
       ? okr.objectives.filter((o) => o && Array.isArray(o.items) && o.items.length > 0)
       : [];
-    const planGroups = rawObjs.length ? rawObjs : (allPlans.length ? [{ id: "obj-all", title: "", items: allPlans }] : []);
+    const planGroups = rawObjs.length ? rawObjs : (allPlans.length ? [{ id: "obj-all", title: "", line: 0, items: allPlans }] : []);
     const hasGoals = allPlans.length > 0;
     if (npSecPlansEl) npSecPlansEl.hidden = !hasGoals;
-    const hasObjectiveTitles = rawObjs.some((o) => String(o.title || "").trim() !== "");
     const topPlans = hasGoals ? pickCompactGoals(allPlans, NOTES_COMPACT_PLANS) : [];
-    _npPlansCanExpand = hasGoals && (allPlans.length > topPlans.length || hasObjectiveTitles || !!okr?.done_exists);
-    if (!_npPlansCanExpand) plansExpanded = false;
+    const extraPlansCount = hasGoals ? Math.max(0, allPlans.length - topPlans.length) : 0;
+    _npHasExtraPlans = extraPlansCount > 0;
 
     const okrFilePath = okr?.file_path || "";
     const okrDoneFilePath = okr?.done_file_path || "";
@@ -402,13 +377,11 @@
       const cnt = activeCnt > 0 ? activeCnt : (okr?.counts?.total || allPlans.length);
       npPlansCountEl.textContent = hasGoals && cnt > 0 ? String(cnt) : "";
     }
-    if (npPlansOpenEl) {
-      const showHeaderFile = !!(hasGoals && okr?.exists && okrFilePath && !_npPlansCanExpand);
-      npPlansOpenEl.hidden = !showHeaderFile;
-      if (showHeaderFile) {
-        npPlansOpenEl.dataset.npFilePath = okrFilePath;
-        npPlansOpenEl.title = okrFilePath;
-        npPlansOpenEl.setAttribute("aria-label", tx("notes.plansOpenFile", "查看 {name}", { name: tx("notes.plansFile", "okr.md") }));
+    if (npPlansMoreEl) {
+      npPlansMoreEl.hidden = extraPlansCount <= 0;
+      if (extraPlansCount > 0) {
+        npPlansMoreEl.textContent = `+${extraPlansCount}`;
+        npPlansMoreEl.title = tx("notes.morePlansTitle", "展开查看全部 {n} 项目标", { n: allPlans.length });
       }
     }
     const planRowHTML = (p, inGroup) => {
@@ -423,9 +396,10 @@
         ? `<div class="np-fold" style="--stagger: 40ms"><div class="np-fold-inner"><div class="np-plan-note">${esc(noteText)}</div></div></div>`
         : "";
       const fp = p.file_path || okrFilePath;
+      const lineNum = Number(p.line) > 0 ? String(Number(p.line)) : "";
       const aria = [p.title, cue].filter(Boolean).join(" · ");
       const tip = [p.objective, p.title, p.trigger_detail || p.detail || cue].filter(Boolean).join(" · ");
-      return `<li><button type="button" class="np-plan-row${rowCls}" data-np-plan="${esc(p.id || "")}" data-np-file-path="${esc(fp)}" aria-label="${esc(aria)}" title="${esc(tip)}"><div class="np-plan-main"><span class="np-plan-mark ${markCls}" aria-hidden="true">${planMarkSVG(st)}</span><span class="np-plan-line"><span class="np-plan-title">${esc(p.title)}</span>${cueHtml}</span></div>${noteHtml}</button></li>`;
+      return `<li><button type="button" class="np-plan-row${rowCls}" data-np-plan="${esc(p.id || "")}" data-np-file-path="${esc(fp)}" data-np-anchor-kind="item" data-np-anchor-title="${esc(p.title || "")}" data-np-anchor-obj="${esc(p.objective || "")}" data-np-anchor-line="${esc(lineNum)}" aria-label="${esc(aria)}" title="${esc(tip)}"><div class="np-plan-main"><span class="np-plan-mark ${markCls}" aria-hidden="true">${planMarkSVG(st)}</span><span class="np-plan-line"><span class="np-plan-title">${esc(p.title)}</span>${cueHtml}</span></div>${noteHtml}</button></li>`;
     };
     if (npPlansListEl) {
       npPlansListEl.innerHTML = topPlans.length
@@ -435,7 +409,13 @@
     if (npPlansGroupsEl) {
       npPlansGroupsEl.innerHTML = planGroups.length
         ? planGroups.map((g) => {
-            const headHtml = g.title ? `<h4 class="np-okr-obj" title="${esc(g.title)}">${esc(g.title)}</h4>` : "";
+            const objLine = Number(g.line) > 0 ? String(Number(g.line)) : "";
+            const objFp = okrFilePath || g.items?.[0]?.file_path || "";
+            const headHtml = g.title
+              ? (objFp
+                ? `<h4 class="np-okr-obj"><button type="button" class="np-okr-obj-btn" data-np-okr-obj="${esc(g.id || "")}" data-np-file-path="${esc(objFp)}" data-np-anchor-kind="heading" data-np-anchor-title="${esc(g.title)}" data-np-anchor-line="${esc(objLine)}" title="${esc(g.title)}">${esc(g.title)}</button></h4>`
+                : `<h4 class="np-okr-obj" title="${esc(g.title)}">${esc(g.title)}</h4>`)
+              : "";
             return `<div class="np-okr-group">${headHtml}<ul class="np-list" role="list">${g.items.map((p) => planRowHTML(p, true)).join("")}</ul></div>`;
           }).join("")
         : "";
@@ -453,7 +433,6 @@
         npPlansFootEl.hidden = true;
       }
     }
-    syncPlansExpanded();
 
     // 2. 今日产物
     const primaryFiles = allFiles.slice(0, NOTES_COMPACT_FILES);
@@ -840,16 +819,8 @@
       return;
     }
     if (ev.target.closest("#np-tabs")) return;
-    if (ev.target.closest("[data-th-pick], [data-th-read-all]")) return;
-    const planExpandBtn = ev.target.closest("[data-np-plans-expand]");
-    if (planExpandBtn) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      plansExpanded = !plansExpanded;
-      syncPlansExpanded({ animate: true });
-      return;
-    }
-    const planBtn = ev.target.closest("[data-np-plan], [data-np-okr-open]");
+    if (ev.target.closest("[data-th-pick], [data-th-read-all], [data-th-inactive-toggle]")) return;
+    const planBtn = ev.target.closest("[data-np-plan], [data-np-okr-obj], [data-np-okr-open]");
     if (planBtn) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -857,7 +828,17 @@
       if (fp) {
         const ret = captureNotesReturnTo();
         if (!isWideNotesViewport()) sidePaneOverlay = "";
-        openFile(fp, ret ? { returnTo: ret } : undefined);
+        const anchorTitle = String(planBtn.dataset.npAnchorTitle || "").trim();
+        const anchorLine = Number(planBtn.dataset.npAnchorLine) || 0;
+        const anchorKind = String(planBtn.dataset.npAnchorKind || "").trim();
+        const anchorObj = String(planBtn.dataset.npAnchorObj || "").trim();
+        const anchor = (anchorTitle || anchorLine > 0)
+          ? { kind: anchorKind || "item", title: anchorTitle, objective: anchorObj, line: anchorLine }
+          : null;
+        const openOpts = {};
+        if (ret) openOpts.returnTo = ret;
+        if (anchor) openOpts.anchor = anchor;
+        openFile(fp, Object.keys(openOpts).length ? openOpts : undefined);
       }
       return;
     }

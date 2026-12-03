@@ -894,8 +894,181 @@
     }
     return `<div class="fv-err"><p class="fv-note">${esc(msg)}</p>${pathHtml}${btnHtml}</div>`;
   }
+  let fvAnchorSeq = 0, fvAnchorPulseTimer = 0;
+  function normalizeMdAnchorText(raw) {
+    return String(raw || "")
+      .replace(/^\[[ xX~/]\]\s*/, "")
+      .replace(/[\u200b-\u200d\ufeff]/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/[…]+$/, "")
+      .trim()
+      .toLowerCase();
+  }
+  function stripMdLineForAnchor(rawLine) {
+    let s = String(rawLine || "").trim();
+    s = s.replace(/^#{1,6}\s+/, "");
+    s = s.replace(/^[-*+•]\s+/, "");
+    s = s.replace(/^\d+[.)]\s+/, "");
+    s = s.replace(/^`?\[[ xX~/]\]`?\s+/, "");
+    s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+    s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    s = s.replace(/`([^`]+)`/g, "$1");
+    s = s.replace(/\*\*\*([^*]+)\*\*\*/g, "$1");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
+    s = s.replace(/~~([^~]+)~~/g, "$1");
+    s = s.replace(/(^|[\s(（])\*([^*\n]+)\*/g, "$1$2");
+    return normalizeMdAnchorText(s);
+  }
+  function findMarkdownAnchorTarget(rootEl, rawText, anchor) {
+    if (!rootEl || !anchor || typeof rootEl.querySelectorAll !== "function") return null;
+    const normTitle = normalizeMdAnchorText(anchor.title || "");
+    const normObj = normalizeMdAnchorText(anchor.objective || "");
+    const lineNum = Number(anchor.line) || 0;
+    const wantKind = anchor.kind === "heading" ? "heading" : "item";
+
+    let rawNorm = "";
+    let rawKind = wantKind;
+    let rawOrd = -1;
+    if (lineNum > 0 && rawText) {
+      const rawLines = String(rawText).replace(/\r\n?/g, "\n").split("\n");
+      let inFence = false;
+      let hIdx = -1;
+      let liIdx = -1;
+      for (let i = 0; i < rawLines.length; i++) {
+        const l = rawLines[i];
+        const t = l.trim();
+        if (/^(?:`{3,}|~{3,})/.test(t)) { inFence = !inFence; continue; }
+        if (inFence) continue;
+        const isH = /^#{1,4}\s+/.test(l);
+        const isLi = /^\s*(?:[-*+•]|\d+[.)])\s+/.test(l);
+        if (isH) hIdx++;
+        if (isLi) liIdx++;
+        if (i + 1 === lineNum) {
+          rawNorm = stripMdLineForAnchor(l);
+          if (isH) { rawKind = "heading"; rawOrd = hIdx; }
+          else if (isLi) { rawKind = "item"; rawOrd = liIdx; }
+          break;
+        }
+      }
+    }
+
+    const headings = [...(rootEl.querySelectorAll("h1, h2, h3, h4, h5, h6") || [])];
+    const items = [...(rootEl.querySelectorAll("li") || [])];
+    const allNodes = [...(rootEl.querySelectorAll("h1, h2, h3, h4, h5, h6, li") || [])];
+    const objByNode = new Map();
+    let curHeadingNorm = "";
+    for (const n of allNodes) {
+      if (/^H[1-6]$/i.test(n.tagName || "")) curHeadingNorm = normalizeMdAnchorText(n.textContent || "");
+      else objByNode.set(n, curHeadingNorm);
+    }
+
+    const primaryList = rawKind === "heading" ? headings : items;
+    const fallbackList = rawKind === "heading" ? items : headings;
+
+    const matchesText = (elNorm) => {
+      if (!elNorm) return false;
+      if (rawNorm && (elNorm === rawNorm || elNorm.startsWith(rawNorm) || rawNorm.startsWith(elNorm))) return true;
+      if (normTitle && (elNorm === normTitle || elNorm.startsWith(normTitle) || elNorm.includes(normTitle))) return true;
+      return false;
+    };
+
+    if (rawOrd >= 0 && rawOrd < primaryList.length) {
+      const direct = primaryList[rawOrd];
+      if (matchesText(normalizeMdAnchorText(direct.textContent || ""))) return direct;
+    }
+
+    const pickBest = (list, useOrd) => {
+      let best = null, bestScore = 0;
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        const elNorm = normalizeMdAnchorText(el.textContent || "");
+        if (!elNorm) continue;
+        let score = 0;
+        if (rawNorm && elNorm === rawNorm) score = 120;
+        else if (normTitle && elNorm === normTitle) score = 110;
+        else if (normTitle && elNorm.startsWith(normTitle)) score = 95;
+        else if (rawNorm && rawNorm.length >= 4 && (elNorm.startsWith(rawNorm) || rawNorm.startsWith(elNorm))) score = 85;
+        else if (normTitle && normTitle.length >= 2 && elNorm.includes(normTitle)) score = 75;
+        else if (rawNorm && rawNorm.length >= 8 && elNorm.includes(rawNorm.slice(0, 24))) score = 65;
+        if (score <= 0) continue;
+        if (normObj) {
+          const hNorm = objByNode.get(el) || "";
+          if (hNorm && (hNorm === normObj || hNorm.includes(normObj) || normObj.includes(hNorm))) score += 12;
+        }
+        if (useOrd && rawOrd >= 0) {
+          score += Math.max(0, 8 - Math.abs(i - rawOrd));
+        }
+        if (score > bestScore) { bestScore = score; best = el; }
+      }
+      return best;
+    };
+
+    return pickBest(primaryList, true) || pickBest(fallbackList, false) || null;
+  }
+  function scrollIntoViewSettled(target, scroller, behavior) {
+    if (!target || typeof target.scrollIntoView !== "function") return Promise.resolve();
+    let res;
+    try {
+      res = target.scrollIntoView({ behavior, block: "center", inline: "nearest" });
+    } catch {
+      try { res = target.scrollIntoView(); } catch { return Promise.resolve(); }
+    }
+    if (res && typeof res.then === "function") return res;
+    if (behavior !== "smooth" || !scroller || typeof scroller.addEventListener !== "function") {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let tid = 0;
+      const done = () => {
+        clearTimeout(tid);
+        scroller.removeEventListener("scrollend", done);
+        scroller.removeEventListener("scroll", onScroll);
+        resolve();
+      };
+      const onScroll = () => {
+        clearTimeout(tid);
+        tid = setTimeout(done, 100);
+      };
+      scroller.addEventListener("scrollend", done, { once: true });
+      scroller.addEventListener("scroll", onScroll, { passive: true });
+      tid = setTimeout(done, 110);
+    });
+  }
+  function pulseMarkdownAnchor(rootEl, target) {
+    if (!target?.classList) return;
+    if (fvAnchorPulseTimer) { clearTimeout(fvAnchorPulseTimer); fvAnchorPulseTimer = 0; }
+    for (const prev of rootEl?.querySelectorAll?.(".is-anchor-pulse") || []) {
+      prev.classList.remove("is-anchor-pulse");
+    }
+    void target.offsetWidth;
+    target.classList.add("is-anchor-pulse");
+    fvAnchorPulseTimer = setTimeout(() => {
+      fvAnchorPulseTimer = 0;
+      target.classList?.remove("is-anchor-pulse");
+    }, 1450);
+  }
+  function applyFileAnchor(bodyEl, seqId, rawText, anchor) {
+    const rootEl = bodyEl?.querySelector?.("#fv-code-src") || bodyEl;
+    const target = findMarkdownAnchorTarget(rootEl, rawText, anchor);
+    if (!target) return false;
+    const anchorId = ++fvAnchorSeq;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior = reduced ? "auto" : "smooth";
+    const run = async () => {
+      if (anchorId !== fvAnchorSeq || seqId !== fileSeq || !target.isConnected) return;
+      await scrollIntoViewSettled(target, bodyEl, behavior);
+      if (anchorId !== fvAnchorSeq || seqId !== fileSeq || !target.isConnected) return;
+      pulseMarkdownAnchor(rootEl, target);
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => { run(); });
+    else run();
+    return true;
+  }
   function applyFileScroll(bodyEl, seqId, opts = {}) {
     if (!bodyEl) return;
+    if (opts.anchor && !opts.restoringFileNav) {
+      if (applyFileAnchor(bodyEl, seqId, fvCur?.rawText || "", opts.anchor)) return;
+    }
     const top = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollTop) || 0) : 0;
     const left = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollLeft) || 0) : 0;
     bodyEl.scrollTop = top;
@@ -1135,11 +1308,18 @@
     const relQS = fileRelQuerySuffix(fileRelContextFromOpts(opts));
     if (!opts.invalid && IMG_EXT.test(primaryPath)) { openLightbox([{ path: primaryPath }], 0); return; }
     const body = $("#fv-body");
-    if (opts.fromFileNav && !opts.invalid && fvCur) {
+    if (!opts.invalid && fvCur) {
       const sameCur = (fvCur.path && fvCur.path === primaryPath) || (fvCur.reqPath && fvCur.reqPath === primaryPath);
       if (sameCur) {
-        if (body) body.scrollTop = 0;
-        return;
+        if (opts.anchor && !opts.forceReload && fvCur.kind === "text" && MD_EXT.test(fvCur.path || fvCur.reqPath || primaryPath) && body?.querySelector?.("#fv-code-src")) {
+          showFilePane(opts);
+          applyFileScroll(body, fileSeq, opts);
+          return;
+        }
+        if (opts.fromFileNav) {
+          if (body) body.scrollTop = 0;
+          return;
+        }
       }
     }
     const prevEntry = opts.fromFileNav ? captureFileNavEntry() : null;

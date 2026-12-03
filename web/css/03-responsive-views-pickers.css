@@ -1815,6 +1815,41 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .np-th-subhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
 .np-th-sec-inactive { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); min-width: 0; }
 .np-th-sec-inactive.is-solo { margin-top: 2px; padding-top: 0; border-top: 0; }
+.np-th-inactive-toggle {
+  width: calc(100% + 12px); max-width: calc(100% + 12px); margin: 0 -6px; padding: 3px 6px;
+  border: 0; border-radius: 6px; background: transparent; font-family: inherit;
+  cursor: pointer; text-align: left; color: var(--fg-3);
+  transition: background .12s ease, color .12s ease;
+}
+.np-th-inactive-toggle:hover { background: var(--bg-2); color: var(--fg-2); }
+.np-th-inactive-toggle:hover .np-sec-title { color: var(--fg-2); }
+.np-th-inactive-toggle:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1px; }
+.np-th-inactive-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.np-th-chev {
+  width: 10px; height: 10px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75;
+  stroke-linecap: round; stroke-linejoin: round; opacity: .75;
+  transform: rotate(0deg);
+}
+.np-th-sec-inactive.is-open .np-th-chev { transform: rotate(90deg); opacity: .92; }
+.np-th-inactive-body {
+  display: grid; grid-template-rows: 0fr; grid-template-columns: minmax(0, 1fr);
+  min-width: 0; overflow: hidden; margin-inline: -6px; pointer-events: none;
+}
+.np-th-inactive-body-inner {
+  min-width: 0; min-height: 0; overflow: hidden; padding-inline: 6px;
+  opacity: 0;
+}
+.np-th-sec-inactive.is-open .np-th-inactive-body {
+  grid-template-rows: 1fr; pointer-events: auto;
+}
+.np-th-sec-inactive.is-open .np-th-inactive-body-inner {
+  padding-top: 3px; opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .np-th-chev { transition: transform 180ms cubic-bezier(.22, 1, .36, 1), opacity 140ms ease; }
+  .np-th-inactive-body { transition: grid-template-rows 200ms cubic-bezier(.22, 1, .36, 1); }
+  .np-th-inactive-body-inner { transition: opacity 150ms ease; }
+}
 .th-pop-item {
   position: relative;
   display: block;
