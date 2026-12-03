@@ -710,9 +710,12 @@
       }
       if (view === "auto" && autoTab === "integrations") {
         const nextSum = JSON.stringify(sup.integrations_summary || null);
-        if (nextSum !== prevSum || nextPeerSum !== prevPeerSum || nextPlugSum !== prevPlugSum) {
+        if (nextSum !== prevSum || nextPeerSum !== prevPeerSum) {
           if (!$("#int-modal")?.open) loadAuto();
           else if (intModalKind === "feishu" && intModalDraft && nextSum !== prevSum) refreshFeishuModalHealth();
+        } else if (nextPlugSum !== prevPlugSum && !$("#int-modal")?.open) {
+          if (intPayload) fetchAutoPlugins();
+          else loadAuto();
         }
       }
       if (view === "auto" && autoTab === "inbox") {

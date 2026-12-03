@@ -3326,6 +3326,9 @@
     const seqBeforeFetch = loginSeq;
     let stateSettled = false;
     let liveSt = null;
+    if ((location.hash === "#/auto" || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) && autoTab === "integrations") {
+      warmAutoIntegrations();
+    }
     const superP = api("/api/super").catch(() => null);
     loadAgentPlugins("").then((rec) => {
       if ((rec?.plugins || []).length) {
@@ -3466,6 +3469,7 @@
       el._timersSig = "";
       el._inboxSig = "";
       el._intSig = "";
+      el._pluginsSig = "";
       el._settingsSig = "";
       el._devSig = "";
     };
