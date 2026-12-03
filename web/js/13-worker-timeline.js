@@ -160,7 +160,7 @@
       const parts = [turn.id, turn.status, segSig, turn.user ? `${turn.user.index}:${turn.user.msg.text || ""}` : ""];
       for (const it of turn.rawItems) {
         const m = it.msg;
-        parts.push(`${it.index}:${m.kind}:${m.phase || ""}:${m.status || ""}:${m.step_id || ""}:${m.name || ""}:${m.error ? 1 : 0}:${m.truncated ? 1 : 0}:${m.duration_ms || 0}:${(m.text || "").length}:${(m.output || "").length}:${(m.diff || "").length}`);
+        parts.push(`${it.index}:${m.kind}:${m.phase || ""}:${m.status || ""}:${m.step_id || ""}:${m.name || ""}:${m.error ? 1 : 0}:${m.truncated ? 1 : 0}:${m.duration_ms || 0}:${(m.text || "").length}:${(m.input || "").length}:${(m.detail || "").length}:${(m.summary || "").length}:${(m.output || "").length}:${(m.diff || "").length}`);
       }
       return parts.join("|");
     } catch {
@@ -1384,9 +1384,14 @@
       if (pre && pre.textContent !== norm.tail) pre.textContent = norm.tail;
       if (meta && meta.textContent !== norm.meta) meta.textContent = norm.meta;
       box.hidden = false;
+      syncTlLiveWhisper(th, l.tail);
       if (wasHidden) stick(th, was);
+      if (th._msgs?.length && typeof th._redraw === "function" && (th._lastLiveWorking === false || !!th._lastLiveWaiting)) {
+        queueMicrotask(() => { if (current && curMode() === "chat") th._redraw?.(); });
+      }
       return;
     }
+    const nextWaiting = l.status === "waiting";
     let html = "";
     if (l.status === "blocked" && l.approval) {
       const v = find(current);
@@ -1400,6 +1405,9 @@
     const changed = nextHidden !== wasHidden || (htmlChanged && !!html && wasHidden);
     box.hidden = nextHidden;
     if (changed) stick(th, was);
+    if (th._msgs?.length && typeof th._redraw === "function" && (!!th._lastLiveWorking || !!th._lastLiveWaiting !== nextWaiting)) {
+      queueMicrotask(() => { if (current && curMode() === "chat") th._redraw?.(); });
+    }
   }
 
   let _askPatchTpl = null;
