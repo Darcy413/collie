@@ -3742,6 +3742,9 @@ func (f *FeishuAdapter) handleCardAction(ctx context.Context, event *larkcallbac
 		if cleanTopic(entryCopy.Topic) == "" {
 			entryCopy.Topic = f.sp.effectiveEntryTopicDisplayLocked(entry)
 		}
+		if strings.TrimSpace(entryCopy.feishuWorkerLabel) == "" {
+			entryCopy.feishuWorkerLabel = f.sp.effectiveEntryWorkerLabelLocked(entry)
+		}
 	}
 	alreadyDismissed := f.sp.st.Dismissed[entryID] || (entry != nil && entry.Pick != nil && entry.Pick.State != PickStateReceded)
 	f.sp.mu.Unlock()
@@ -4687,11 +4690,27 @@ func (f *FeishuAdapter) SendReply(ctx context.Context, e *Entry, link string) (O
 		cp.suppressFeishuMention = true
 		e = &cp
 	}
-	if cleanTopic(e.Topic) == "" && f.sp != nil {
-		if tp := f.sp.effectiveEntryTopicDisplay(e); tp != "" {
-			cp := *e
-			cp.Topic = tp
-			e = &cp
+	if f.sp != nil {
+		needTopic := cleanTopic(e.Topic) == ""
+		needWorkerLabel := strings.TrimSpace(e.feishuWorkerLabel) == ""
+		if needTopic || needWorkerLabel {
+			var tp, wl string
+			if needTopic {
+				tp = f.sp.effectiveEntryTopicDisplay(e)
+			}
+			if needWorkerLabel {
+				wl = f.sp.effectiveEntryWorkerLabel(e)
+			}
+			if tp != "" || wl != "" {
+				cp := *e
+				if tp != "" {
+					cp.Topic = tp
+				}
+				if wl != "" {
+					cp.feishuWorkerLabel = wl
+				}
+				e = &cp
+			}
 		}
 	}
 	card := buildFeishuEntryCardWithMention(e, link, "", target.mentionOpenID)
@@ -4735,6 +4754,12 @@ func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link strin
 			if cleanTopic(cp.Topic) == "" {
 				cp.Topic = cleanTopic(ns[0].topic)
 			}
+			if strings.TrimSpace(cp.feishuWorkerLabel) == "" {
+				cp.feishuWorkerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
+			}
+			if strings.TrimSpace(cp.feishuWorkerLabel) == "" {
+				cp.feishuWorkerLabel = cleanWorkerLabel(ns[0].workerLabel)
+			}
 		}
 		f.sp.mu.Unlock()
 		if e != nil {
@@ -4758,7 +4783,7 @@ func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link strin
 	if f.sp != nil {
 		needsLookup := false
 		for _, n := range ns {
-			if cleanTopic(n.topic) == "" && n.entryID != "" {
+			if n.entryID != "" && (cleanTopic(n.topic) == "" || strings.TrimSpace(n.workerLabel) == "") {
 				needsLookup = true
 				break
 			}
@@ -4767,9 +4792,15 @@ func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link strin
 			enriched := append([]notice(nil), ns...)
 			f.sp.mu.Lock()
 			for i := range enriched {
-				if cleanTopic(enriched[i].topic) == "" && enriched[i].entryID != "" {
-					if e := f.sp.findEntryLocked(enriched[i].entryID); e != nil {
+				if enriched[i].entryID == "" {
+					continue
+				}
+				if e := f.sp.findEntryLocked(enriched[i].entryID); e != nil {
+					if cleanTopic(enriched[i].topic) == "" {
 						enriched[i].topic = f.sp.effectiveEntryTopicDisplayLocked(e)
+					}
+					if strings.TrimSpace(enriched[i].workerLabel) == "" {
+						enriched[i].workerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
 					}
 				}
 			}
@@ -4818,6 +4849,9 @@ func (f *FeishuAdapter) SyncResolved(ctx context.Context, receipt OutboundReceip
 				cp := *e
 				if cleanTopic(cp.Topic) == "" {
 					cp.Topic = f.sp.effectiveEntryTopicDisplayLocked(e)
+				}
+				if strings.TrimSpace(cp.feishuWorkerLabel) == "" {
+					cp.feishuWorkerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
 				}
 				entry = &cp
 			}
@@ -5268,14 +5302,24 @@ func buildFeishuEntryCardWithMention(e *Entry, link, resolvedSummary, mentionOpe
 	}
 	els = appendLarkFooter(els)
 
-	summary := cardSummary([]notice{{tone: e.Tone, text: e.Text, options: opts, check: e.Check}})
+	entryNotice := notice{
+		tone:        e.Tone,
+		text:        e.Text,
+		topic:       e.Topic,
+		workerLabel: e.feishuWorkerLabel,
+		re:          e.Re,
+		options:     opts,
+		check:       e.Check,
+	}
+	summary := cardSummary([]notice{entryNotice})
+	headerTitle, headerSubtitle := feishuCardHeaderFields([]notice{entryNotice}, title, color)
 	return map[string]any{
 		"schema": "2.0",
 		"config": map[string]any{
 			"update_multi": true,
 			"summary":      map[string]string{"content": clip(summary, 60)},
 		},
-		"header": buildFeishuCardHeader(title, color, e.Topic),
+		"header": buildFeishuCardHeader(headerTitle, color, headerSubtitle),
 		"body":   map[string]any{"elements": els},
 	}
 }

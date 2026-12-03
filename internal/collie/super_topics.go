@@ -191,6 +191,79 @@ func (sp *Super) effectiveEntryTopicDisplay(e *Entry) string {
 	return sp.effectiveEntryTopicDisplayLocked(e)
 }
 
+func isWorkerEntryRef(ref string) bool {
+	return ref != "" && ref != routerName &&
+		!strings.HasPrefix(ref, "h:") &&
+		!strings.HasPrefix(ref, "peer:") &&
+		!strings.HasPrefix(ref, "peer-req:")
+}
+
+func (sp *Super) readableWorkerLabelLocked(name string) string {
+	if sp == nil || sp.st == nil {
+		return ""
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	w := sp.st.Workers[name]
+	if w == nil {
+		return ""
+	}
+	lbl := cleanWorkerLabel(w.Label)
+	if !isReadableWorkerLabel(lbl, w.Name) {
+		return ""
+	}
+	return lbl
+}
+
+// effectiveEntryWorkerLabelLocked resolves a human-readable Worker.Label
+// associated with e (without altering topic aggregation or persisted fields).
+func (sp *Super) effectiveEntryWorkerLabelLocked(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	if lbl := cleanWorkerLabel(e.feishuWorkerLabel); isReadableWorkerLabel(lbl, "") {
+		return lbl
+	}
+	if sp == nil || sp.st == nil {
+		return ""
+	}
+	if e.Re != nil && e.Re.Worker != "" {
+		if lbl := sp.readableWorkerLabelLocked(e.Re.Worker); lbl != "" {
+			return lbl
+		}
+	}
+	if e.Role == "event" && isWorkerEntryRef(e.Ref) {
+		if lbl := sp.readableWorkerLabelLocked(e.Ref); lbl != "" {
+			return lbl
+		}
+	}
+	if e.Re != nil && e.Re.Entry != "" {
+		if ref := sp.findEntryLocked(e.Re.Entry); ref != nil && ref.Role == "event" && isWorkerEntryRef(ref.Ref) {
+			if lbl := sp.readableWorkerLabelLocked(ref.Ref); lbl != "" {
+				return lbl
+			}
+		}
+	}
+	return ""
+}
+
+func (sp *Super) effectiveEntryWorkerLabel(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	if lbl := cleanWorkerLabel(e.feishuWorkerLabel); isReadableWorkerLabel(lbl, "") {
+		return lbl
+	}
+	if sp == nil {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.effectiveEntryWorkerLabelLocked(e)
+}
+
 func (sp *Super) workerEventTopicLocked(source, from, ref string) string {
 	switch {
 	case source == "worker":
