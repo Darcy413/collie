@@ -4713,6 +4713,7 @@ func (f *FeishuAdapter) SendReply(ctx context.Context, e *Entry, link string) (O
 			}
 		}
 	}
+	link = f.resolveCardLink(link)
 	card := buildFeishuEntryCardWithMention(e, link, "", target.mentionOpenID)
 	msgID, err := f.sendCardWithThread(ctx, client, target.recvType, target.recvID, target.replyMsgID, target.replyInThread, card)
 	if err != nil {
@@ -4740,6 +4741,7 @@ func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link strin
 	if recvID == "" {
 		return errors.New("no target Feishu chat_id or allow_open_id available")
 	}
+	link = f.resolveCardLink(link)
 	// If there is a single notice backed by an interactive Entry, send with real
 	// callback buttons and persist the mapping for bidirectional sync.
 	if len(ns) == 1 && ns[0].entryID != "" && (len(ns[0].options) > 0 || ns[0].check) && f.sp != nil {
@@ -5040,6 +5042,22 @@ func (f *FeishuAdapter) jumpLink() string {
 		return ""
 	}
 	return f.sp.jumpLink()
+}
+
+func (f *FeishuAdapter) resolveCardLink(link string) string {
+	link = strings.TrimSpace(link)
+	if link != "" && isExternalWebBaseURL(link) {
+		return larkJumpURL(link)
+	}
+	if f != nil && f.sp != nil {
+		if resolved := f.jumpLink(); resolved != "" {
+			return resolved
+		}
+		if f.sp.s != nil && f.sp.s.port > 0 {
+			return ""
+		}
+	}
+	return larkJumpURL(link)
 }
 
 func nonEmpty(a, b string) string {

@@ -222,27 +222,52 @@ func noticesText(ns []notice) string {
 }
 
 // Seen notes that a page of Collie is open in front of you (the page says so
-// every 30 seconds while it is visible).
+// every 30 seconds while it is visible). Loopback or unspecified origins (such
+// as a local PWA at http://127.0.0.1:17788) still refresh seenAt for active
+// notification suppression, but never overwrite seenURL used for cross-device
+// links.
 func (sp *Super) Seen(url string) {
 	sp.mu.Lock()
 	sp.seenAt = time.Now()
-	if url != "" {
-		sp.seenURL = url
+	if norm, ok := externalWebBaseURL(url, false); ok {
+		sp.seenURL = norm
 	}
 	sp.mu.Unlock()
 }
 
-func (sp *Super) jumpLinkLocked() string {
-	if sp.seenURL == "" {
+func (sp *Super) resolveJumpLink(seenURL, fallbackBaseURL string) string {
+	var base string
+	if sp != nil && sp.s != nil {
+		base = sp.s.externalWebBaseURL(seenURL, fallbackBaseURL)
+	} else {
+		base = resolveExternalWebBaseURL(nil, seenURL, fallbackBaseURL, nil, 0, nil)
+	}
+	if base == "" && (sp == nil || sp.s == nil || sp.s.port <= 0) {
+		if u, ok := parseHTTPBaseURL(fallbackBaseURL, false); ok {
+			base = normalizeParsedBaseURL(u)
+		}
+	}
+	if base == "" {
 		return ""
 	}
-	return larkJumpURL(strings.TrimRight(sp.seenURL, "/") + "/#/collie")
+	return buildCollieJumpURL(base)
+}
+
+func (sp *Super) jumpLinkLocked() string {
+	if sp == nil {
+		return ""
+	}
+	return sp.resolveJumpLink(sp.seenURL, "")
 }
 
 func (sp *Super) jumpLink() string {
+	if sp == nil {
+		return ""
+	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.jumpLinkLocked()
+	seenURL := sp.seenURL
+	sp.mu.Unlock()
+	return sp.resolveJumpLink(seenURL, "")
 }
 
 // sendNotifications paces outgoing notifications: messages are coalesced and
@@ -277,7 +302,7 @@ func (sp *Super) sendNotifications() {
 	url, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
 	alwaysNotify := sp.st.Settings.AlwaysNotify
 	looking := time.Since(sp.seenAt) < 75*time.Second
-	link := sp.seenURL
+	seenURL := sp.seenURL
 	feishuWS := sp.feishu
 	useFeishuWS := feishuWS != nil && feishuWS.CanSendFallback()
 	sp.notifyBuf, sp.notifyAt = nil, time.Now()
@@ -295,9 +320,7 @@ func (sp *Super) sendNotifications() {
 		notices = exempt
 	}
 	text := noticesText(notices)
-	if link != "" {
-		link = larkJumpURL(strings.TrimRight(link, "/") + "/#/collie")
-	}
+	link := sp.resolveJumpLink(seenURL, "")
 	if useFeishuWS {
 		var pending []notice
 		for _, n := range notices {
