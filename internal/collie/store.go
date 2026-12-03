@@ -223,6 +223,9 @@ type Entry struct {
 	Files []string `json:"files,omitempty"`
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
 	Check bool `json:"check,omitempty"`
+	// Marked by Collie (--reversible) when an --opt decision is safely reversible
+	// and eligible for one-click batch "apply recommended" of its first option.
+	Reversible bool `json:"reversible,omitempty"`
 	// External chat channel that originated this entry (e.g. "feishu"), empty for Web UI.
 	Channel string `json:"channel,omitempty"`
 	// ClientMsgID echoes the sender's idempotency token so optimistic UI entries

@@ -452,7 +452,8 @@ func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, ch
 // noCopyOpen flag, and optional short topic title. When topic is non-empty,
 // it is persisted on the reply and auto-backbound to the originating untagged
 // message (from --re or the unique active trigger on thread).
-func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string) (*Entry, string) {
+func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, reversible ...bool) (*Entry, string) {
+	isReversible := len(reversible) > 0 && reversible[0]
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -499,6 +500,9 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	e.SourceHandoff = sm.Handoff
 	if noCopyOpen {
 		e.NoCopyOpen = true
+	}
+	if isReversible && len(opts) > 0 {
+		e.Reversible = true
 	}
 	if tp != "" {
 		e.Topic = tp

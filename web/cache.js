@@ -216,6 +216,7 @@
     if (e.from) out.from = String(e.from);
     if (e.in_place) out.in_place = true;
     if (e.check) out.check = true;
+    if (e.reversible) out.reversible = true;
     if (e.no_copy_open) out.no_copy_open = true;
     if (typeof e.topic === "string" && e.topic.trim()) {
       out.topic = clipChars(e.topic.trim(), 64);
@@ -311,6 +312,7 @@
     if (a.cwd) out.cwd = String(a.cwd);
     if (a.title) out.title = clipChars(a.title, 120);
     if (a.topic) out.topic = clipChars(a.topic, 120);
+    if (a.ask_silenced) out.ask_silenced = true;
     if (a.created_at) out.created_at = a.created_at;
     if (Array.isArray(a.run) && a.run.length) out.run = a.run.slice(0, 2).map((x) => String(x ?? ""));
     return out;
@@ -352,6 +354,7 @@
           if (typeof p.topic === "string" && p.topic.trim()) item.topic = clipChars(p.topic.trim(), 64);
           if (Array.isArray(p.options) && p.options.length) item.options = p.options.slice(0, 8).map((o) => String(o ?? ""));
           if (p.check) item.check = true;
+          if (p.reversible) item.reversible = true;
           if (typeof p.kind === "string" && p.kind) item.kind = String(p.kind);
           return item;
         })

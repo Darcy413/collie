@@ -637,7 +637,11 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 			if st.Dismissed[e.ID] || e.Pick != nil {
 				return
 			}
-			if len(cleanOptions(e.Options)) == 0 && !e.Check {
+			opts := cleanOptions(e.Options)
+			if len(opts) == 0 && !e.Check {
+				return
+			}
+			if len(opts) == 0 && e.Check && !e.At.IsZero() && time.Since(e.At) > pendingCheckMaxAge {
 				return
 			}
 			seenPend[e.ID] = true

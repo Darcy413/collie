@@ -243,17 +243,19 @@
   }
   function syncNavPendingBadge(allEntries = null, blockedCount = null) {
     const pend = activePending();
-    const bCount = blockedCount === null ? (state.agents || []).filter(isAgentAskVisible).length : blockedCount;
-    syncDocTitleAndBadge(pend.length, bCount);
-    const unreadCount = pend.length === 0 && view !== "collie" ? computeUnreadInfo(allEntries || chatEntries()).count : 0;
+    const bCount = blockedCount === null ? (state.agents || []).filter(isAgentAskVisible).length : Math.max(0, Number(blockedCount) || 0);
+    const totalPending = pend.length + bCount;
+    syncDocTitleAndBadge(totalPending, 0);
+    if (typeof syncNotebookPendingIndicators === "function") syncNotebookPendingIndicators(totalPending, bCount);
+    const unreadCount = totalPending === 0 && view !== "collie" ? computeUnreadInfo(allEntries || chatEntries()).count : 0;
     const np = $("#nav-pending");
     if (!np) return;
-    if (pend.length > 0) {
+    if (totalPending > 0) {
       np.hidden = false;
       np.classList.add("attn");
       np.classList.remove("unread");
-      setText(np, pend.length > 99 ? "99+" : String(pend.length));
-      const lbl = tx("side.pendingCount", "{n} 条待处理", { n: pend.length });
+      setText(np, totalPending > 99 ? "99+" : String(totalPending));
+      const lbl = tx("side.pendingCount", "{n} 条待拍板", { n: totalPending });
       if (np.title !== lbl) { np.title = lbl; np.setAttribute("aria-label", lbl); }
     } else if (unreadCount > 0) {
       np.hidden = false;
@@ -270,7 +272,7 @@
       if (np.title !== "") { np.title = ""; np.removeAttribute("aria-label"); }
     }
     const railCollieDot = $("#rail-collie-dot");
-    if (railCollieDot) railCollieDot.hidden = !(pend.length > 0 || unreadCount > 0);
+    if (railCollieDot) railCollieDot.hidden = !(totalPending > 0 || unreadCount > 0);
   }
   // O(1)-ish click-frame sidebar active sync: toggles only active classes + unread badge
   // without rebuilding #live-list/#recent-list/#shells innerHTML on route changes.
@@ -346,7 +348,6 @@
     sideRenderedOnce = true;
     const allEntries = chatEntries();
     const wtMap = computeWorkerThreadMap(null, allEntries);
-    const blocked = state.agents.filter((a) => effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
     // Plan A: the separate #attention section is gone; blocked rows are pinned
     // to the top of #live-list inside renderSessions() (same stable order).
 
@@ -407,7 +408,7 @@
     }
     const dotCls = "dot " + collieDot(r.status);
     if ($("#nav-collie-dot").className !== dotCls) $("#nav-collie-dot").className = dotCls;
-    syncNavPendingBadge(allEntries, blocked.length);
+    syncNavPendingBadge(allEntries);
     // Keep #nav-int-err hidden: error count lives once in #nav-auto-sub to avoid duplicate digits (#t23443).
     const nie = $("#nav-int-err");
     if (nie) {
@@ -1090,7 +1091,8 @@
       routerQueued() || 0,
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
-      pend.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
+      pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),
+      (state.agents || []).filter(isAgentAskVisible).map((a) => a.pane_id || a.id || "").join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
       readCursorId || "",

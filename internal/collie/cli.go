@@ -188,13 +188,14 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	var files flagList
 	fs.Var(&files, "file", "deliverable file path to attach as a preview chip (repeatable)")
 	check := fs.Bool("check", false, "mark as an external human todo (no --opt; silently checkable)")
+	reversible := fs.Bool("reversible", false, "mark an --opt decision as safely reversible so the human can batch-apply its recommended first option")
 	sourceLabel := fs.String("source-label", "", "optional external origin badge label (e.g. \"Bridge · #ops\")")
 	sourceURL := fs.String("source-url", "", "optional http(s):// or native app scheme:// link to the original external message")
 	sourceHandoff := fs.Bool("source-handoff", false, "hint that --source-url hands off to an external app so temporary browser stub tabs auto-close")
 	noCopyOpen := fs.Bool("no-copy-open", false, "hide the Copy & open button on this reply (use for intermediate progress receipts to external chats)")
 	reordered := reorderKnownFlagsFirst(args,
 		map[string]bool{"thread": true, "re": true, "topic": true, "opt": true, "file": true, "source-label": true, "source-url": true},
-		map[string]bool{"check": true, "source-handoff": true, "no-copy-open": true, "h": true, "help": true},
+		map[string]bool{"check": true, "reversible": true, "source-handoff": true, "no-copy-open": true, "h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
 		return nil, err
@@ -222,6 +223,9 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	}
 	if *check {
 		body["check"] = true
+	}
+	if *reversible {
+		body["reversible"] = true
 	}
 	if sl := cleanSourceLabel(*sourceLabel); sl != "" {
 		body["source_label"] = sl

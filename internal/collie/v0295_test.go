@@ -484,7 +484,14 @@ assert.equal(buckets[4].label, "2026 年 10 月");
 assert.equal(buckets[4].kind, "month");
 
 // Default idle render: ONLY the most recent day bucket ("今天") is open; older buckets start collapsed
-const memFixture = { dir: "~/.collie", up_front: 100, messages: 0, loaded: 100, budget: 10000, dreams: [], files: doneItems };
+const liveNow = new Date();
+const liveDayMs = 24 * 60 * 60 * 1000;
+const liveDoneItems = [
+  { name: "tasks/done/today-a.md", text: "# 今日任务 A", size: 50, mod: new Date(liveNow.getTime() - 1000).toISOString() },
+  { name: "tasks/done/yest.md", text: "# 昨日任务", size: 50, mod: new Date(liveNow.getTime() - liveDayMs).toISOString() },
+  { name: "tasks/done/prev-month.md", text: "# 上月归档任务\n含独特关键词火星计划", size: 60, mod: new Date(liveNow.getTime() - 40 * liveDayMs).toISOString() },
+];
+const memFixture = { dir: "~/.collie", up_front: 100, messages: 0, loaded: 100, budget: 10000, dreams: [], files: liveDoneItems };
 const memIdle = T.renderMemoryHTML(memFixture, "");
 assert.ok(memIdle.html.includes('class="mem-done-buckets"'), "done list renders progressive buckets");
 const openBucketCount = (memIdle.html.match(/<details class="mem-done-bucket" open/g) || []).length;

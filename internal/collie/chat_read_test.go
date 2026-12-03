@@ -882,7 +882,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(np.classList.contains("attn"), true, "pending pill uses amber .attn");
   assert.equal(np.classList.contains("unread"), false, "pending pill removes .unread");
   assert.equal(np.textContent, "1", "pending pill shows pending count");
-  assert.equal(np.title, "1 条待处理", "pending pill uses unified 待处理 wording");
+  assert.equal(np.title, "1 条待拍板", "pending pill uses unified 待拍板 wording");
 
   // Cross-device read cursor update from server (e.g. Feishu reply) clears non-main sidebar unread pill.
   T.setSup({ router: { status: "idle" }, entries: manyEntries, workers: [], pending: [], pinned: [], last_read_entry_id: "e12" });

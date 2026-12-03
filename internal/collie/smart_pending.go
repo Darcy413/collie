@@ -2,6 +2,8 @@ package collie
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -113,19 +115,25 @@ func (sp *Super) effectiveEntryTopicLocked(e *Entry) string {
 func pendingKindRank(p PendingItem) int {
 	switch p.Kind {
 	case "opt":
+		if p.Reversible {
+			return 1
+		}
 		return 0
 	case "check":
-		return 1
-	case "later":
 		return 2
+	case "later":
+		return 3
 	}
 	if len(p.Options) > 0 {
+		if p.Reversible {
+			return 1
+		}
 		return 0
 	}
 	if p.Check {
-		return 1
+		return 2
 	}
-	return 2
+	return 3
 }
 
 func (sp *Super) effectiveEntryTopicDisplayWithCacheLocked(e *Entry, byID map[string]*Entry) string {
@@ -224,11 +232,15 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 		if sp.st.Dismissed[e.ID] || e.Pick != nil {
 			return
 		}
-		if !now.IsZero() && !e.At.IsZero() && now.Sub(e.At) > pendingMaxAge {
-			return
-		}
 		opts := cleanOptions(e.Options)
 		if len(opts) == 0 && !e.Check {
+			return
+		}
+		maxAge := pendingMaxAge
+		if len(opts) == 0 && e.Check {
+			maxAge = pendingCheckMaxAge
+		}
+		if !now.IsZero() && !e.At.IsZero() && now.Sub(e.At) > maxAge {
 			return
 		}
 		if idx < 0 && e.Re != nil && e.Re.Entry != "" {
@@ -245,13 +257,14 @@ func (sp *Super) pendingForThreadLocked(thread string, now time.Time) []PendingI
 		}
 		seen[e.ID] = true
 		out = append(out, PendingItem{
-			ID:      e.ID,
-			At:      e.At,
-			Summary: pendingEntrySummary(e, opts),
-			Topic:   sp.effectiveEntryTopicDisplayWithCacheLocked(e, byID),
-			Options: opts,
-			Check:   e.Check,
-			Kind:    kind,
+			ID:         e.ID,
+			At:         e.At,
+			Summary:    pendingEntrySummary(e, opts),
+			Topic:      sp.effectiveEntryTopicDisplayWithCacheLocked(e, byID),
+			Options:    opts,
+			Check:      e.Check,
+			Reversible: e.Reversible && len(opts) > 0 && len(e.SwitchOptions) == 0,
+			Kind:       kind,
 		})
 	}
 
@@ -784,4 +797,146 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 		}()
 	}
 	return dismissed
+}
+
+// errBatchApplyRejected signals that an explicit batch apply-recommended request
+// included a non-reversible item, terminal approval, or entry without options.
+var errBatchApplyRejected = errors.New("batch apply-recommended rejected")
+
+// AppliedRecommendedDecision describes one reversible pending card resolved by
+// ApplyRecommended via its recommended first option.
+type AppliedRecommendedDecision struct {
+	ID      string `json:"id"`
+	Option  string `json:"option"`
+	Trigger string `json:"trigger,omitempty"`
+}
+
+// ApplyRecommended atomically applies the recommended (first) option for
+// explicitly reversible --opt pending cards in thread.
+//
+// Safety invariants:
+//   - Only Collie --opt entries with Reversible == true, non-empty options, and
+//     no SwitchOptions are eligible.
+//   - When ids is non-empty, EVERY requested ID is validated up front; if ANY
+//     ID is a terminal approval (e.g. "ask:..."), unknown, wrong-thread,
+//     non-reversible, lacks options, or is a quota-switch card, the entire batch
+//     is rejected with errBatchApplyRejected and zero mutations occur.
+//   - When ids is empty, only currently pending reversible --opt items in thread
+//     are applied; irreversible cards, --check, later, and terminal approvals are
+//     never touched.
+func (sp *Super) ApplyRecommended(thread string, ids []string) ([]AppliedRecommendedDecision, error) {
+	th := normalizeThreadID(thread)
+	now := time.Now()
+
+	sp.mu.Lock()
+	var targets []*Entry
+	var targetOpts []string
+	seen := map[string]bool{}
+
+	if len(ids) > 0 {
+		for _, raw := range ids {
+			id := strings.TrimSpace(raw)
+			if id == "" || !isValidEntryID(id) {
+				sp.mu.Unlock()
+				return nil, fmt.Errorf("%w: %q is not a reversible pending entry", errBatchApplyRejected, raw)
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			e := sp.entryByIDCachedLocked(id)
+			if e == nil || e.Role != "collie" || normalizeThreadID(e.Thread) != th {
+				sp.mu.Unlock()
+				return nil, fmt.Errorf("%w: entry %s not found in %s", errBatchApplyRejected, id, th)
+			}
+			opts := cleanOptions(e.Options)
+			if !e.Reversible || len(opts) == 0 || len(e.SwitchOptions) > 0 {
+				sp.mu.Unlock()
+				return nil, fmt.Errorf("%w: entry %s is not marked reversible with options", errBatchApplyRejected, id)
+			}
+			// Already resolved (idempotent skip after confirming the item itself was reversible).
+			if sp.st.Dismissed[e.ID] || (e.Pick != nil && e.Pick.State != PickStateReceded) {
+				continue
+			}
+			if !e.At.IsZero() && now.Sub(e.At) > pendingMaxAge {
+				continue
+			}
+			targets = append(targets, e)
+			targetOpts = append(targetOpts, opts[0])
+		}
+	} else {
+		for _, p := range sp.pendingForThreadLocked(th, now) {
+			if p.Kind != "opt" || !p.Reversible || len(p.Options) == 0 || p.ID == "" || seen[p.ID] {
+				continue
+			}
+			e := sp.entryByIDCachedLocked(p.ID)
+			if e == nil || !e.Reversible || len(e.SwitchOptions) > 0 {
+				continue
+			}
+			opts := cleanOptions(e.Options)
+			if len(opts) == 0 {
+				continue
+			}
+			seen[p.ID] = true
+			targets = append(targets, e)
+			targetOpts = append(targetOpts, opts[0])
+		}
+	}
+
+	applied := make([]AppliedRecommendedDecision, 0, len(targets))
+	type resolvedSync struct {
+		id      string
+		summary string
+	}
+	var syncs []resolvedSync
+	dropSet := make(map[string]bool, len(targets))
+	for i, e := range targets {
+		pickedLabel := targetOpts[i]
+		e.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
+		sp.untrackPendingLocked(e.ID)
+		sp.removeLaterLocked(e.ID)
+		sp.persistEntryMutationLocked(e)
+		dropSet[e.ID] = true
+		swept := sp.supersedeExactPeersOnPickLocked(e, now)
+		for _, sid := range swept {
+			dropSet[sid] = true
+			syncs = append(syncs, resolvedSync{id: sid, summary: "相同选项组已随该提问的回答自动顶替"})
+		}
+		text := "[The human picked option \"" + clip(oneLine(pickedLabel), 300) + "\" in reply to your message \"" + clip(e.Text, 240) + "\"]\n" + pickedLabel
+		t := sp.ingestLocked("chat", th, "you", text, "", "", e.ID)
+		trigID := ""
+		if t != nil {
+			t.Immediate = true
+			trigID = t.ID
+		}
+		applied = append(applied, AppliedRecommendedDecision{
+			ID:      e.ID,
+			Option:  pickedLabel,
+			Trigger: trigID,
+		})
+		syncs = append(syncs, resolvedSync{id: e.ID, summary: "已在网页端按推荐选择：" + clip(oneLine(pickedLabel), 40)})
+	}
+	if len(applied) > 0 {
+		sp.dropNotifyBufLocked(dropSet)
+		sp.changed()
+	}
+	hasDB := sp.db != nil
+	mgr := sp.integrations
+	sp.mu.Unlock()
+
+	if len(applied) > 0 {
+		if hasDB {
+			sp.flush()
+		}
+		sp.wakeRouterLoop()
+		if mgr != nil && len(syncs) > 0 {
+			syncsCopy := append([]resolvedSync(nil), syncs...)
+			go func() {
+				for _, sc := range syncsCopy {
+					mgr.SyncResolved(context.Background(), sc.id, sc.summary, "")
+				}
+			}()
+		}
+	}
+	return applied, nil
 }

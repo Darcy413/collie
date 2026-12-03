@@ -94,6 +94,47 @@
     }
     return `${topics.length}:${h >>> 0}`;
   }
+  var _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0;
+  function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
+    const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
+    let action = 0;
+    if (blockedCountOverride === null) {
+      action = unifiedActionPendingCount();
+    } else {
+      action = Math.max(0, Number(blockedCountOverride) || 0);
+      const pend = activePending();
+      for (let i = 0; i < pend.length; i++) if (pendingKindOf(pend[i]) !== "later") action++;
+    }
+    const hasPending = _nbTopicPendingRows > 0 || action > 0;
+    const hasAttention = hasPending || _nbTopicUnreadRows > 0;
+    const unreadOnly = !hasPending && _nbTopicUnreadRows > 0;
+    const tdDot = $("#collie-threads-dot");
+    const nbDot = $("#open-notes-dot");
+    const nbBtn = $("#open-notes-btn");
+    if (tdDot) {
+      tdDot.hidden = !hasAttention;
+      tdDot.classList?.toggle("is-unread-only", unreadOnly);
+    }
+    if (nbDot) {
+      nbDot.hidden = !hasAttention;
+      nbDot.classList?.toggle("is-unread-only", unreadOnly);
+    }
+    if (nbBtn) {
+      nbBtn.classList.toggle("has-pending", hasPending);
+      nbBtn.classList.toggle("has-unread", _nbTopicUnreadRows > 0);
+      if (total > 0) nbBtn.dataset.pendingCount = String(total);
+      else delete nbBtn.dataset.pendingCount;
+      const baseLabel = tx("collie.notes", "小本本");
+      const nextAria = hasPending
+        ? tx("notes.btnPendingCountAria", "{label}（{n} 条待拍板）", { label: baseLabel, n: Math.max(total, _nbTopicPendingRows) })
+        : _nbTopicUnreadRows > 0
+          ? tx("notes.btnUnreadAria", "{label}（有未读话题）", { label: baseLabel })
+          : baseLabel;
+      if (nbBtn.getAttribute("aria-label") !== nextAria) {
+        nbBtn.setAttribute("aria-label", nextAria);
+      }
+    }
+  }
   function renderCollieThreadsMenu(threadInfo, allEntries) {
     if (!thPopList) return;
     const entries = allEntries || chatEntries();
@@ -294,16 +335,9 @@
     const inactiveRows = allRows.filter((r) => !r.inProgress && (!r.unread || r.isStub) && !r.hasLater);
     const pendingRowsCount = allRows.filter((r) => r.pending).length;
     const unreadRowsCount = allRows.filter((r) => r.unread).length;
-    const hasAttention = pendingRowsCount > 0 || unreadRowsCount > 0;
-    const unreadOnly = pendingRowsCount === 0 && unreadRowsCount > 0;
-    if (thHeadDot) {
-      thHeadDot.hidden = !hasAttention;
-      thHeadDot.classList?.toggle("is-unread-only", unreadOnly);
-    }
-    if (notesBtnDot) {
-      notesBtnDot.hidden = !hasAttention;
-      notesBtnDot.classList?.toggle("is-unread-only", unreadOnly);
-    }
+    _nbTopicPendingRows = pendingRowsCount;
+    _nbTopicUnreadRows = unreadRowsCount;
+    syncNotebookPendingIndicators();
     _npHasUnreadThreads = unreadRowsCount > 0;
     if (npThreadsBarEl) {
       npThreadsBarEl.hidden = sidePaneActiveMode !== "threads" || !_npHasUnreadThreads;
@@ -312,19 +346,6 @@
       const readAllLabel = tx("notes.markAllRead", "全部已读");
       if (npThreadsReadAllEl.textContent !== readAllLabel) npThreadsReadAllEl.textContent = readAllLabel;
       if (npThreadsReadAllEl.title !== readAllLabel) npThreadsReadAllEl.title = readAllLabel;
-    }
-    if (notesBtn) {
-      notesBtn.classList.toggle("has-pending", pendingRowsCount > 0);
-      notesBtn.classList.toggle("has-unread", unreadRowsCount > 0);
-      const baseLabel = tx("collie.notes", "小本本");
-      const nextAria = pendingRowsCount > 0
-        ? tx("notes.btnPendingAria", "{label}（有待处理话题）", { label: baseLabel })
-        : unreadRowsCount > 0
-          ? tx("notes.btnUnreadAria", "{label}（有未读话题）", { label: baseLabel })
-          : baseLabel;
-      if (notesBtn.getAttribute("aria-label") !== nextAria) {
-        notesBtn.setAttribute("aria-label", nextAria);
-      }
     }
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));

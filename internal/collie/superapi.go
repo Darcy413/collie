@@ -30,6 +30,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/reply", s.superReply)
 	api("POST /api/super/dismiss", s.superDismiss)
 	api("POST /api/super/dismiss-all", s.superDismissAll)
+	api("POST /api/super/apply-recommended", s.superApplyRecommended)
 	api("POST /api/super/later", s.superLater)
 	api("POST /api/super/pin", s.superPin)
 	api("POST /api/chat/read", s.superMarkRead)
@@ -793,6 +794,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Options       []string `json:"options"`
 		Files         []string `json:"files"`
 		Check         bool     `json:"check"`
+		Reversible    bool     `json:"reversible"`
 		SourceLabel   string   `json:"source_label"`
 		SourceURL     string   `json:"source_url"`
 		SourceHandoff bool     `json:"source_handoff"`
@@ -813,7 +815,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Label:   body.SourceLabel,
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
-	}, body.NoCopyOpen, body.Topic)
+	}, body.NoCopyOpen, body.Topic, body.Reversible)
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if e.Topic != "" {
 		res["topic"] = e.Topic
@@ -857,6 +859,34 @@ func (s *Server) superDismissAll(w http.ResponseWriter, r *http.Request) {
 		"ok":        true,
 		"dismissed": dismissed,
 		"count":     len(dismissed),
+	})
+}
+
+func (s *Server) superApplyRecommended(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Thread string   `json:"thread"`
+		IDs    []string `json:"ids"`
+	}
+	if r.Body != nil {
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, 400, map[string]any{"error": "invalid JSON body"})
+			return
+		}
+	}
+	applied, err := s.sup.ApplyRecommended(body.Thread, body.IDs)
+	if err != nil {
+		code := 500
+		if errors.Is(err, errBatchApplyRejected) {
+			code = 400
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":      true,
+		"applied": applied,
+		"count":   len(applied),
 	})
 }
 

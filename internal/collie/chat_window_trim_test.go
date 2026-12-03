@@ -68,11 +68,16 @@ func TestSuperWindow60Unread180Earlier80AndTopicsCompat(t *testing.T) {
 	}
 
 	// 3) "Later" Collie message + today's notebook artifact older than 60 entries
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 1, 0, now.Location())
+	artAt := now.Add(-2 * time.Hour)
+	if artAt.Before(todayStart) {
+		artAt = todayStart
+	}
 	laterEnt := addEntry(&Entry{
 		Role:  "collie",
 		Text:  "已产出性能报告 ~/demo/perf-report.md",
 		Files: []string{"~/demo/perf-report.md"},
-		At:    now.Add(-2 * time.Hour),
+		At:    artAt,
 	})
 	st.Later = []string{laterEnt.ID}
 

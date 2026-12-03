@@ -357,20 +357,26 @@ func (sp *Super) sendNotifications() {
 	}
 }
 
-// pendingMaxAge bounds unanswered quick-option prompts so forgotten topics from
-// past weeks never pile up as stale badges.
-const pendingMaxAge = 7 * 24 * time.Hour
+// pendingMaxAge bounds unanswered quick-option prompts and "later" bookmarks so
+// forgotten items from past weeks never pile up as stale badges.
+// pendingCheckMaxAge fades standalone --check todo cards out of the pending
+// queue after 24 hours (they remain intact in the chat stream and briefings).
+const (
+	pendingMaxAge      = 7 * 24 * time.Hour
+	pendingCheckMaxAge = 24 * time.Hour
+)
 
 // PendingItem is one Collie message in chat:main (--opt, --check, or human-marked
 // "later") that still awaits the human's answer, acknowledgement or dismissal.
 type PendingItem struct {
-	ID      string    `json:"id"`
-	At      time.Time `json:"at"`
-	Summary string    `json:"summary"`
-	Topic   string    `json:"topic,omitempty"`
-	Options []string  `json:"options,omitempty"`
-	Check   bool      `json:"check,omitempty"`
-	Kind    string    `json:"kind,omitempty"` // "opt" | "check" | "later"
+	ID         string    `json:"id"`
+	At         time.Time `json:"at"`
+	Summary    string    `json:"summary"`
+	Topic      string    `json:"topic,omitempty"`
+	Options    []string  `json:"options,omitempty"`
+	Check      bool      `json:"check,omitempty"`
+	Reversible bool      `json:"reversible,omitempty"`
+	Kind       string    `json:"kind,omitempty"` // "opt" | "check" | "later"
 }
 
 func laterableEntry(e *Entry) bool {

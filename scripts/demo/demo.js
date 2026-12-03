@@ -59,7 +59,7 @@
     entry("event", "派出 fix-flaky-test（codex · devbox）", { tone: "spawn", ref: "fix-flaky-test", at: ago(14) }),
     entry("event", "派出 release-notes（claude · macbook）", { tone: "spawn", ref: "release-notes", at: ago(14) }),
     entry("user", "另外首页首屏好像有点慢，有空看看。", { at: ago(7.2) }),
-    entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"] }),
+    entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"], reversible: true }),
     entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) }),
     entry("event", "fix-flaky-test 回报：已定位 TestOrdersPagination 偶发失败根因并补齐第二排序键与压测。", { tone: "done", ref: "fix-flaky-test", at: ago(5.8) }),
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
@@ -86,7 +86,7 @@
   const demoPeerAckEv = entry("event", "Sam 的 Collie 回执：收到，今晚发布前我会同步切到新索引监控看板", { tone: "info", ref: "peer:sam:orders-index-window", at: ago(0.18) });
   entries.push(
     entry("event", "派出 review-auth（codex · devbox）", { tone: "spawn", ref: "review-auth", at: ago(0.6) }),
-    entry("collie", "shop-api #58 的游标排序评审需要你拍板：评审建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？", { at: ago(0.5), options: ["按建议改", "保持现状"] }),
+    entry("collie", "shop-api #58 的游标排序评审需要你拍板：评审建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？", { at: ago(0.5), options: ["按建议改", "保持现状"], reversible: true }),
     entry("event", "派出 ux-polish（claude · macbook）", { tone: "spawn", ref: "ux-polish", at: ago(0.3) }),
     demoPeerOutEv,
     demoPeerAckEv,
@@ -117,7 +117,7 @@
       }
       if (!resolved) {
         seen.add(e.id);
-        out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), kind: e.options?.length ? "opt" : "check", ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}) });
+        out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), kind: e.options?.length ? "opt" : "check", ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}), ...(e.reversible && e.options?.length ? { reversible: true } : {}) });
       }
     }
     for (const id of laterIds) {
@@ -127,8 +127,8 @@
       seen.add(id);
       out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), kind: "later" });
     }
-    const rank = (k) => (k === "opt" ? 0 : (k === "check" ? 1 : 2));
-    out.sort((a, b) => rank(a.kind) - rank(b.kind) || (+new Date(b.at) - +new Date(a.at)));
+    const rank = (p) => (p.kind === "opt" ? (p.reversible ? 1 : 0) : (p.kind === "check" ? 2 : 3));
+    out.sort((a, b) => rank(a) - rank(b) || (+new Date(b.at) - +new Date(a.at)));
     return out;
   }
   let routerRun = { kind: "claude", model: "sonnet", effort: "", args: "", ask_permissions: false };
@@ -1481,6 +1481,37 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       pushAll();
       return json({ ok: true, dismissed: done, count: done.length });
+    }
+    if (p === "/api/super/apply-recommended") {
+      const reqIds = Array.isArray(body.ids) && body.ids.length ? body.ids : null;
+      const all = [...earlierEntries, ...entries];
+      const targets = [];
+      if (reqIds) {
+        for (const id of reqIds) {
+          const ent = all.find((e) => e.id === id);
+          if (!ent || ent.role !== "collie" || !ent.reversible || !ent.options?.length) {
+            return new Response(JSON.stringify({ error: "batch apply-recommended rejected: " + id }), { status: 400, headers: { "Content-Type": "application/json" } });
+          }
+          if (!dismissed.has(id) && (!ent.pick || ent.pick.state === "receded")) targets.push(ent);
+        }
+      } else {
+        for (const item of computePending()) {
+          if (item.kind !== "opt" || !item.reversible) continue;
+          const ent = all.find((e) => e.id === item.id);
+          if (ent && ent.reversible && ent.options?.length) targets.push(ent);
+        }
+      }
+      const nowIso = new Date().toISOString();
+      const applied = [];
+      for (const ent of targets) {
+        const opt = ent.options[0];
+        ent.pick = { state: "picked", text: opt, at: nowIso };
+        const li = laterIds.indexOf(ent.id);
+        if (li >= 0) laterIds.splice(li, 1);
+        applied.push({ id: ent.id, option: opt });
+      }
+      pushAll();
+      return json({ ok: true, applied, count: applied.length });
     }
     if (p === "/api/super/later" || p === "/api/super/pin") {
       const on = typeof body.on === "boolean" ? body.on : !!body.pinned;

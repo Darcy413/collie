@@ -518,11 +518,11 @@ const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 // 1) CSS + demo parity contracts
 assert.ok(cssSrc.includes(".decision-wrap.is-receded > .reply-opts"), "receded options CSS present");
-assert.ok(cssSrc.includes(".pending-dismiss-all {"), "dismiss-all bar button CSS present");
+assert.ok(cssSrc.includes(".pending-more-menu {"), "overflow menu CSS present");
 assert.ok(demoCssSrc.includes(".decision-wrap.is-receded > .reply-opts"), "docs/demo app.css synced (receded)");
-assert.ok(demoCssSrc.includes(".pending-dismiss-all {"), "docs/demo app.css synced (dismiss-all)");
+assert.ok(demoCssSrc.includes(".pending-more-menu {"), "docs/demo app.css synced (overflow menu)");
 assert.ok(demoAppSrc.includes("data-dismiss-all"), "docs/demo app.js synced (dismiss-all)");
-assert.ok(demoI18nSrc.includes('"collie.dismissAll": "全部略过"'), "docs/demo i18n synced (zh)");
+assert.ok(demoI18nSrc.includes('"collie.dismissAll": "全部不处理"'), "docs/demo i18n synced (zh)");
 assert.ok(demoI18nSrc.includes('"collie.dismissAll": "Dismiss all"'), "docs/demo i18n synced (en)");
 
 // 2) Load real i18n.js + app.js in lightweight VM
@@ -650,7 +650,7 @@ sandbox.globalThis = sandbox;
 
 const exposed = appSrc.replace(
   "  boot();\n})();",
-  "  globalThis.__test = { setSup: (s) => { sup = normSup(s); }, setState: (st) => { localState = st; state = mergedState(); }, setView: (v) => { view = v; }, replyOptsMarkup, renderPendingBar, dismissAllPending, activePending, sendSuper, syncNavPendingBadge, clearLocal: () => { dismissedLocal.clear(); pickedReplyOpts.clear(); pendingSays.length = 0; } };\n})();"
+  "  globalThis.__test = { setSup: (s) => { sup = normSup(s); }, setState: (st) => { localState = st; state = mergedState(); }, setView: (v) => { view = v; }, setPendingOpen: (v) => { pendingOpen = !!v; renderPendingBar(); }, replyOptsMarkup, renderPendingBar, dismissAllPending, activePending, sendSuper, syncNavPendingBadge, clearLocal: () => { dismissedLocal.clear(); pickedReplyOpts.clear(); pendingSays.length = 0; } };\n})();"
 );
 vm.runInNewContext(i18nSrc, sandbox);
 vm.runInNewContext(exposed, sandbox);
@@ -732,7 +732,7 @@ const T = sandbox.__test;
   T.renderPendingBar();
   assert.ok(!getEl("#pending-bar").innerHTML.includes("data-dismiss-all"), "must NOT show dismiss-all when total === 1");
 
-  // 1 opt + 1 later (total === 2 in unified queue) -> shows dismiss-all!
+  // 1 opt + 1 later (total === 2 in unified queue) -> collapsed bar stays quiet, expanded overflow menu exposes 全部不处理!
   T.setSup({
     router: { alive: true, status: "idle" },
     entries: [
@@ -747,9 +747,9 @@ const T = sandbox.__test;
   });
   T.renderPendingBar();
   assert.ok(getEl("#pending-bar").innerHTML.includes('data-goto-pending="e2"'), "opt outranks newer later in unified bar");
-  assert.ok(getEl("#pending-bar").innerHTML.includes("data-dismiss-all"), "unified queue with total === 2 (opt + later) shows dismiss-all");
+  assert.ok(!getEl("#pending-bar").innerHTML.includes("data-dismiss-all"), "A3: collapsed bar must keep dismiss-all tucked into overflow menu");
 
-  // P === 2 -> shows trailing「全部略过」in zh and「Dismiss all」in en!
+  // P === 2 -> expanded list renders ⋯ popover menu with「全部不处理」in zh and「Dismiss all」in en!
   T.setSup({
     router: { alive: true, status: "idle" },
     entries: [
@@ -763,16 +763,17 @@ const T = sandbox.__test;
     pinned: [],
     workers: [],
   });
-  T.renderPendingBar();
-  const barZh = getEl("#pending-bar").innerHTML;
-  assert.ok(barZh.includes('class="pending-dismiss-all" data-dismiss-all') && barZh.includes(">全部略过<"), "zh bar shows 全部略过 when P >= 2: " + barZh);
-  assert.ok(barZh.includes('aria-label="全部略过（2 条待处理）"'), "zh aria-label preserves visible label");
+  T.setPendingOpen(true);
+  const listZh = getEl("#pending-list").innerHTML;
+  assert.ok(listZh.includes('id="pending-more-btn"') && listZh.includes('id="pending-more-menu" popover="auto"'), "zh expanded list renders native popover overflow menu");
+  assert.ok(listZh.includes('class="pending-menu-item" data-dismiss-all') && listZh.includes(">全部不处理<"), "zh overflow menu shows 全部不处理: " + listZh);
+  assert.ok(listZh.includes('aria-label="全部不处理（2 条）"'), "zh aria-label preserves visible label");
 
   sandbox.CollieI18n.setLang("en");
   T.renderPendingBar();
-  const barEn = getEl("#pending-bar").innerHTML;
-  assert.ok(barEn.includes('class="pending-dismiss-all" data-dismiss-all') && barEn.includes(">Dismiss all<"), "en bar shows Dismiss all when P >= 2: " + barEn);
-  assert.ok(barEn.includes('aria-label="Dismiss all (2 pending)"'), "en aria-label preserves visible label");
+  const listEn = getEl("#pending-list").innerHTML;
+  assert.ok(listEn.includes('class="pending-menu-item" data-dismiss-all') && listEn.includes(">Dismiss all<"), "en overflow menu shows Dismiss all: " + listEn);
+  assert.ok(listEn.includes('aria-label="Dismiss all (2 items)"'), "en aria-label preserves visible label");
   sandbox.CollieI18n.setLang("zh");
 
   await T.dismissAllPending();

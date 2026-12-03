@@ -736,7 +736,7 @@ func TestPendingBeyond600WindowP1PersistenceAndExpiry(t *testing.T) {
 
 	sp.mu.Lock()
 	optOld.At = now.Add(-2 * 24 * time.Hour)
-	chkOld.At = now.Add(-24 * time.Hour)
+	chkOld.At = now.Add(-12 * time.Hour)
 	expiredOpt.At = now.Add(-8 * 24 * time.Hour)
 	sp.changed()
 	sp.mu.Unlock()
@@ -865,5 +865,220 @@ func TestBriefingFormatAndStaleFollowSkipLater(t *testing.T) {
 	sig := sp.evalStaleFollowGate(now)
 	if sig.Fired {
 		t.Fatalf("stale-follow must skip >24h later items, got fired=%v summary=%v", sig.Fired, sig.Summary)
+	}
+}
+
+func TestReversibleApplyRecommendedAndCheck24hFadeout(t *testing.T) {
+	t.Parallel()
+	// 1) CLI parseReply --reversible flag (default omitted/false; true when passed).
+	bodyDef, err := parseReply([]string{"--opt", "继续", "--opt", "暂停", "默认不可批处理"}, nil, true)
+	if err != nil {
+		t.Fatalf("parseReply default: %v", err)
+	}
+	if _, has := bodyDef["reversible"]; has {
+		t.Fatalf("default parseReply must omit reversible, got %+v", bodyDef)
+	}
+	bodyRev, err := parseReply([]string{"去重阈值定 0.85？", "--opt", "0.85", "--opt", "0.9", "--reversible"}, nil, true)
+	if err != nil {
+		t.Fatalf("parseReply --reversible: %v", err)
+	}
+	if rev, ok := bodyRev["reversible"].(bool); !ok || !rev {
+		t.Fatalf("parseReply --reversible = %+v, want reversible=true", bodyRev)
+	}
+
+	// 2) End-to-end HTTP API + SQLite persistence + cost priority + batch hard-rejection + 24h check fadeout.
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Now()
+
+	// Create: irreversible opt, 2 reversible opts, 1 fresh check (6h), 1 stale check (25h), 1 later (48h).
+	rIrrev := call("POST", "/api/super/reply", map[string]any{
+		"text": "正式发版合并上线？", "topic": "正式发版", "options": []string{"上线", "再等等"},
+	})
+	if rIrrev.Code != 200 {
+		t.Fatalf("reply irrev = %d: %s", rIrrev.Code, rIrrev.Body.String())
+	}
+	var irrevResp struct{ Entry string }
+	_ = json.Unmarshal(rIrrev.Body.Bytes(), &irrevResp)
+
+	rRev1 := call("POST", "/api/super/reply", map[string]any{
+		"text": "去重阈值定 0.85 还是 0.9？", "topic": "语料去重", "options": []string{"0.85", "0.9"}, "reversible": true,
+	})
+	if rRev1.Code != 200 {
+		t.Fatalf("reply rev1 = %d: %s", rRev1.Code, rRev1.Body.String())
+	}
+	var rev1Resp struct{ Entry string }
+	_ = json.Unmarshal(rRev1.Body.Bytes(), &rev1Resp)
+
+	rRev2 := call("POST", "/api/super/reply", map[string]any{
+		"text": "清理已合并的旧分支？", "topic": "分支维护", "options": []string{"清理", "保留"}, "reversible": true,
+	})
+	if rRev2.Code != 200 {
+		t.Fatalf("reply rev2 = %d: %s", rRev2.Code, rRev2.Body.String())
+	}
+	var rev2Resp struct{ Entry string }
+	_ = json.Unmarshal(rRev2.Body.Bytes(), &rev2Resp)
+
+	chkFresh, _ := sp.Reply(mainThread, "6 小时前的待办确认", "", nil, true)
+	chkStale, _ := sp.Reply(mainThread, "25 小时前的过期 check 待办", "", nil, true)
+	laterEnt, _ := sp.Reply(mainThread, "48 小时前标记稍后看的报告", "", nil)
+	if err := sp.Later(laterEnt.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	// Quota switch card must NEVER be eligible for batch apply-recommended.
+	sp.mu.Lock()
+	swEnt := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "配额切引擎", At: now,
+		Options: []string{"切到 Claude"}, Reversible: true,
+		SwitchOptions: []RouterSwitchOption{{Label: "切到 Claude", Kind: "claude"}},
+	}
+	sp.st.Entries = append(sp.st.Entries, swEnt)
+	sp.trackPendingLocked(swEnt.ID)
+	for _, e := range sp.st.Entries {
+		switch e.ID {
+		case chkFresh.ID:
+			e.At = now.Add(-6 * time.Hour)
+		case chkStale.ID:
+			e.At = now.Add(-25 * time.Hour)
+		case laterEnt.ID:
+			e.At = now.Add(-48 * time.Hour)
+		}
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	// Verify /api/super pending:
+	// - chkStale (>24h) faded out of pending, but remains in entries!
+	// - Priority: non-reversible opt (swEnt, irrevResp) > reversible opt (rev2, rev1) > check (chkFresh) > later (laterEnt).
+	// - Reversible flag propagated accurately (true only on rev1 & rev2; false on irrev and swEnt).
+	snapRec := call("GET", "/api/super", nil)
+	var snap superView
+	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	var sawStaleInEntries bool
+	for _, e := range snap.Entries {
+		if e.ID == chkStale.ID {
+			sawStaleInEntries = true
+		}
+	}
+	if !sawStaleInEntries {
+		t.Fatalf("25h check entry %s must remain in chat entries after fading out of pending", chkStale.ID)
+	}
+	pendByID := map[string]PendingItem{}
+	pendOrder := make([]string, 0, len(snap.Pending))
+	for _, p := range snap.Pending {
+		pendByID[p.ID] = p
+		pendOrder = append(pendOrder, p.ID)
+	}
+	if _, ok := pendByID[chkStale.ID]; ok {
+		t.Fatalf("25h --check %s must auto-fade from pending queue", chkStale.ID)
+	}
+	if _, ok := pendByID[chkFresh.ID]; !ok {
+		t.Fatalf("6h --check %s must stay in pending queue", chkFresh.ID)
+	}
+	if _, ok := pendByID[laterEnt.ID]; !ok {
+		t.Fatalf("48h later %s must stay in pending queue (7d window)", laterEnt.ID)
+	}
+	if pendByID[irrevResp.Entry].Reversible {
+		t.Fatalf("irrev entry must have reversible=false")
+	}
+	if pendByID[swEnt.ID].Reversible {
+		t.Fatalf("quota-switch entry must have PendingItem.Reversible=false")
+	}
+	if !pendByID[rev1Resp.Entry].Reversible || !pendByID[rev2Resp.Entry].Reversible {
+		t.Fatalf("rev entries must have reversible=true: %+v", pendByID)
+	}
+	idxIrrev := slices.Index(pendOrder, irrevResp.Entry)
+	idxRev1 := slices.Index(pendOrder, rev1Resp.Entry)
+	idxRev2 := slices.Index(pendOrder, rev2Resp.Entry)
+	idxChk := slices.Index(pendOrder, chkFresh.ID)
+	idxLater := slices.Index(pendOrder, laterEnt.ID)
+	if !(idxIrrev >= 0 && idxIrrev < idxRev2 && idxRev2 < idxRev1 && idxRev1 < idxChk && idxChk < idxLater) {
+		t.Fatalf("unexpected cost priority order = %v (irrev=%d rev2=%d rev1=%d chk=%d later=%d)",
+			pendOrder, idxIrrev, idxRev2, idxRev1, idxChk, idxLater)
+	}
+
+	// 3) Hard-reject batch apply-recommended when explicit ids include ANY unsafe target.
+	for name, badIDs := range map[string][]string{
+		"non-reversible opt mixed with reversible": {rev1Resp.Entry, irrevResp.Entry},
+		"terminal approval id":                     {"ask:w8:p1"},
+		"raw pane id":                              {"w8:p1"},
+		"check card":                               {chkFresh.ID},
+		"later item":                               {laterEnt.ID},
+		"quota-switch card":                        {swEnt.ID},
+	} {
+		rec := call("POST", "/api/super/apply-recommended", map[string]any{"ids": badIDs})
+		if rec.Code != 400 {
+			t.Fatalf("%s: status = %d, want 400 (%s)", name, rec.Code, rec.Body.String())
+		}
+	}
+	// Atomicity check: rev1 was NEVER mutated by the rejected mixed batch above.
+	if got := pendingIDs(t, call); !slices.Contains(got, rev1Resp.Entry) {
+		t.Fatalf("rejected batch must not mutate rev1, pending=%v", got)
+	}
+
+	// 4) Batch apply-recommended with empty ids applies ONLY rev1 + rev2 (first option each).
+	recApply := call("POST", "/api/super/apply-recommended", map[string]any{"thread": mainThread})
+	if recApply.Code != 200 {
+		t.Fatalf("apply-recommended status = %d: %s", recApply.Code, recApply.Body.String())
+	}
+	var applyResp struct {
+		OK      bool                         `json:"ok"`
+		Count   int                          `json:"count"`
+		Applied []AppliedRecommendedDecision `json:"applied"`
+	}
+	if err := json.Unmarshal(recApply.Body.Bytes(), &applyResp); err != nil {
+		t.Fatal(err)
+	}
+	if !applyResp.OK || applyResp.Count != 2 || len(applyResp.Applied) != 2 {
+		t.Fatalf("apply-recommended resp = %+v, want 2 applied", applyResp)
+	}
+	gotOpt := map[string]string{}
+	for _, a := range applyResp.Applied {
+		gotOpt[a.ID] = a.Option
+		if a.Trigger == "" {
+			t.Fatalf("applied %s missing router trigger", a.ID)
+		}
+	}
+	if gotOpt[rev1Resp.Entry] != "0.85" || gotOpt[rev2Resp.Entry] != "清理" {
+		t.Fatalf("applied options = %+v, want rev1=0.85, rev2=清理", gotOpt)
+	}
+
+	// Non-reversible opt, switch card, check, and later MUST remain untouched!
+	rem := pendingIDs(t, call)
+	for _, keep := range []string{irrevResp.Entry, swEnt.ID, chkFresh.ID, laterEnt.ID} {
+		if !slices.Contains(rem, keep) {
+			t.Fatalf("apply-recommended wrongly cleared %s; remaining=%v", keep, rem)
+		}
+	}
+	if slices.Contains(rem, rev1Resp.Entry) || slices.Contains(rem, rev2Resp.Entry) {
+		t.Fatalf("reversible items should be cleared after apply-recommended; remaining=%v", rem)
+	}
+
+	// Idempotent repeat call returns 0 applied with 200 OK.
+	recAgain := call("POST", "/api/super/apply-recommended", map[string]any{"thread": mainThread})
+	if recAgain.Code != 200 {
+		t.Fatalf("repeat apply-recommended status = %d", recAgain.Code)
+	}
+	var againResp struct{ Count int }
+	_ = json.Unmarshal(recAgain.Body.Bytes(), &againResp)
+	if againResp.Count != 0 {
+		t.Fatalf("repeat apply-recommended count = %d, want 0", againResp.Count)
+	}
+
+	// Verify SQLite persistence of Reversible & Pick across reload.
+	reloaded, err := loadState(db, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawRev1Persisted bool
+	for _, e := range reloaded.Entries {
+		if e.ID == rev1Resp.Entry && e.Reversible && e.Pick != nil && e.Pick.State == "picked" && e.Pick.Text == "0.85" {
+			sawRev1Persisted = true
+		}
+	}
+	if !sawRev1Persisted {
+		t.Fatalf("reloaded entries missing persisted reversible pick for %s", rev1Resp.Entry)
 	}
 }

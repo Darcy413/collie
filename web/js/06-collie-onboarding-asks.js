@@ -1231,13 +1231,7 @@
     applyOnbComposer(onbActiveNow ? onbPhase() : "inactive");
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
     const pendList = activePending();
-    const needs = state.agents.filter(isAgentAskVisible);
-    if (!cachePreAuth) {
-      for (const a of needs) {
-        const got = superAsks.get(a.pane_id);
-        if (!got || Date.now() - got.at > 4000) loadSuperAsk(a.pane_id);
-      }
-    }
+    ensureSuperAsksFresh();
 
     if (!isEmptyChat) {
       const unreadNow = computeUnreadInfo(allEntries, readCursorId);
@@ -1764,17 +1758,6 @@
       if (routerAuthErr) {
         const authSig = `ra|${curLang()}|${routerAuthErr.code}|${routerAuthErr.reason || ""}|${routerAuthErr.kind || ""}|${routerAuthErr.login_cmd || ""}`;
         items.push({ key: "__router_auth__", sig: authSig, render: () => renderRouterAuthNotice(r) });
-      }
-      if (needs.length) {
-        const needsHtml = `<div class="needs">` + needs.map((a) => {
-          const got = superAsks.get(a.pane_id);
-          if (got?.a) return superAskHTML(got.a, a);
-          return `<a class="need" href="#/p/${encodeURIComponent(a.pane_id)}">
-        <span class="dot blocked"></span>
-        <span class="body"><div class="name">${esc(tx("collie.blockedNeedsYou", "{name} 等你确认", { name: title(a) }))}</div><div class="sub">${esc(a.name === ROUTER ? tx("collie.blockedRouterSub", "它停在一个对话框上，处理后才能继续") : (KIND_LABEL[a.kind] || a.kind) + " · " + tilde(a.cwd))}</div></span>
-        <span class="go">${esc(tx("collie.blockedHandle", "处理 →"))}</span></a>`;
-        }).join("") + `</div>`;
-        items.push({ key: "__needs__", sig: "needs:" + needsHtml, render: () => needsHtml });
       }
       superBodyKey = nextBodyKey;
       _lastRenderedSuperEntries = allEntries.slice();
@@ -2652,31 +2635,11 @@
     });
   }
 
-  // The dialogs agents are stuck on, read from their screens (pane → {at, a}).
-  const superAsks = new Map();
-  function superAskVisibleSig(a) {
-    if (!a) return "";
-    return JSON.stringify({ q: a.question || "", c: a.choices || [] });
-  }
-  async function loadSuperAsk(pane, force) {
-    const prev = superAsks.get(pane);
-    if ((prev?.loading || prev?.sending) && !force) return;
-    superAsks.set(pane, { ...prev, at: Date.now(), loading: true, sending: false });
-    let a = null;
-    try { const r = await api(paneURL(pane, "ask")); a = r.asking ? r.approval : null; } catch { a = prev?.a || null; }
-    if (superAsks.get(pane)?.sending && !force) return;
-    const changedAsk = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null);
-    superAsks.set(pane, { at: Date.now(), a });
-    if (changedAsk) superAsksGen++;
-    if ((force || changedAsk) && view === "collie") renderSuper(force ? { force: true } : undefined);
-  }
-  setInterval(() => { if (view === "collie" && state.agents.some(isAgentAskVisible)) renderSuper(); }, 4000);
   function superAskHTML(a, agent) {
     const { q, blocks } = readDialog(a.question);
     const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
     const choices = a.choices || [];
-    const cardText = [a.question || "", a.screen || "",
-      ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n");
+    const cardText = [a.question || "", a.screen || "", ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n");
     const loginHint = loginAuthHintHTML(cardText);
     const isRouterLogin = agent.name === ROUTER && !!loginHint;
     const headWho = isRouterLogin ? `${cliAuthMeta(agent.kind).engine} CLI` : title(agent);
@@ -2752,7 +2715,6 @@
     return true;
   }
 
-  $("#super-thread").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
   $("#super-thread").addEventListener("click", async (e) => {
     const dismissNudge = e.target.closest?.('[data-act="dismiss-mobile-nudge"]');
     if (dismissNudge) {
@@ -2804,34 +2766,6 @@
     if (wkLink && openWorkerFromLink(wkLink, e, "")) return;
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
     if (idea) { $("#super-input").value = idea; grow($("#super-input")); $("#super-input").focus(); }
-    // Answering a stuck agent from here.
-    const b = e.target.closest("button"), card = b?.closest(".ask[data-pane]");
-    if (!card || card.dataset.busy) return;
-    const pane = card.dataset.pane;
-    let kind, body;
-    if (b.dataset.choice != null) {
-      const c = superAsks.get(pane)?.a?.choices?.[+b.dataset.choice];
-      if (!c) return;
-      if (c.keys?.length) { kind = "keys"; body = { keys: c.keys }; }
-      else if (c.text) { kind = "text"; body = { text: c.text }; }
-      else { kind = "keys"; body = { keys: ["enter"] }; }
-    } else if (b.dataset.k) {
-      kind = "keys"; body = { keys: [b.dataset.k] };
-    } else return;
-    card.dataset.busy = "1";
-    card.style.opacity = ".5";
-    const cur = superAsks.get(pane);
-    if (cur) cur.sending = true;
-    try {
-      await api(paneURL(pane, kind), { body });
-      await new Promise((r) => setTimeout(r, 350));
-      await loadSuperAsk(pane, true);
-    } catch (err) {
-      if (cur) cur.sending = false;
-      delete card.dataset.busy;
-      card.style.opacity = "";
-      toast(err.message, "attn");
-    }
   });
 
   // Models and thinking efforts each agent offers, per computer (asked once per page).
@@ -4195,30 +4129,6 @@
     } else if (ev.key === "Escape" && !isIMEComposing(ev, ime)) {
       ev.preventDefault();
       closeInlineDecision(id, { inDrawer: !!inp.closest?.("#thread-drawer"), restoreFocus: true });
-    }
-  });
-
-  $("#pending-wrap").addEventListener("click", (ev) => {
-    const disAll = ev.target.closest("[data-dismiss-all]");
-    if (disAll) { ev.preventDefault(); ev.stopPropagation(); dismissAllPending(); return; }
-    const dis = ev.target.closest("[data-dismiss]");
-    if (dis) { ev.preventDefault(); ev.stopPropagation(); dismissPending(dis.dataset.dismiss); return; }
-    if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); pendingOpen = !pendingOpen; renderPendingBar(); return; }
-    const go = ev.target.closest("[data-goto-pending]");
-    if (go) {
-      ev.preventDefault();
-      jumpToEntry(go.dataset.gotoPending);
-    }
-  });
-  document.addEventListener("click", (ev) => {
-    if (pendingOpen && !ev.composedPath().includes($("#pending-wrap"))) { pendingOpen = false; renderPendingBar(); }
-  });
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && pendingOpen && !document.querySelector("dialog[open]")) {
-      const returnFocus = $("#pending-list")?.contains?.(document.activeElement);
-      pendingOpen = false;
-      renderPendingBar();
-      if (returnFocus) $("#pending-bar")?.querySelector?.("[data-toggle-pending]")?.focus?.();
     }
   });
 

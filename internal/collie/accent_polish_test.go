@@ -392,7 +392,7 @@ T.renderPendingBar();
 assert.equal(pendingWrap.hidden, false);
 assert.equal(pendingWrap.classList.contains("pin-only"), false);
 assert.ok(pendingBar.innerHTML.includes('data-goto-pending="e4"'), "multi later bar must default to newest later item for direct jump");
-assert.ok(pendingBar.innerHTML.includes('class="pending-more"') && pendingBar.innerHTML.includes('data-toggle-pending') && pendingBar.innerHTML.includes('>3<') && pendingBar.innerHTML.includes('data-dismiss-all'), "multi later bar must show compact 3-item toggle pill and dismiss-all button");
+assert.ok(pendingBar.innerHTML.includes('class="pending-more"') && pendingBar.innerHTML.includes('data-toggle-pending') && pendingBar.innerHTML.includes('>3<') && !pendingBar.innerHTML.includes('data-dismiss-all'), "multi later bar must show compact 3-item toggle pill and keep dismiss-all inside overflow menu");
 assert.equal(pendingList.hidden, true);
 // Toggle open via click on [data-toggle-pending]
 const toggleBtn = makeEl("toggle-btn");
@@ -401,12 +401,14 @@ pendingWrap.dispatch("click", { target: toggleBtn });
 assert.equal(pendingWrap.classList.contains("open"), true, "clicking count pill opens pending list");
 assert.equal(pendingList.hidden, false, "pending list becomes visible when open");
 assert.ok(
+  pendingList.innerHTML.includes('id="pending-more-menu" popover="auto"') &&
+  pendingList.innerHTML.includes('data-dismiss-all') &&
   pendingList.innerHTML.includes('data-goto-pending="e4"') &&
   pendingList.innerHTML.includes('data-goto-pending="e3"') &&
   pendingList.innerHTML.includes('data-goto-pending="e2"') &&
   pendingList.innerHTML.includes('data-dismiss="e4"') &&
   !pendingList.innerHTML.includes("data-unpin"),
-  "expanded unified list must render all later rows with jump and unified done controls"
+  "expanded unified list must render overflow menu with dismiss-all and all later rows with jump and unified done controls"
 );
 // Clicking a row jumps and closes the list
 const pickOlder = makeEl("pick-e2");

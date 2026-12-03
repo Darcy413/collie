@@ -694,19 +694,15 @@
     const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
     const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked");
     const live = [...panes, ...visibleExt.filter(going)].sort(compareLiveSession);
-    const blockedCount = blockedPanes.length;
+    const totalLive = live.length + blockedPanes.length;
     const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.pane_id ? effectiveAgentStatus(s) : s.status)).length;
-    let liveCountText = !live.length
+    const liveCountText = !totalLive
       ? ""
-      : busy === live.length
-        ? tx("side.liveAllRunning", "{n} 个在跑", { n: live.length })
+      : busy === totalLive
+        ? tx("side.liveAllRunning", "{n} 个在跑", { n: totalLive })
       : busy > 0
-        ? tx("side.liveBusyRatio", "{busy}/{total} 在跑", { busy, total: live.length })
-          : `${live.length}`;
-    if (blockedCount > 0) {
-      const blockedTxt = tx("side.liveBlockedCount", "{n} 等你", { n: blockedCount });
-      liveCountText = liveCountText ? `${liveCountText} · ${blockedTxt}` : blockedTxt;
-    }
+        ? tx("side.liveBusyRatio", "{busy}/{total} 在跑", { busy, total: totalLive })
+          : `${totalLive}`;
     setText($("#live-count"), liveCountText);
 
     // A deep link may resolve after the first poll: if the target session sits
