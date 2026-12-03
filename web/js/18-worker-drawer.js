@@ -28,6 +28,8 @@
   const wdMpDangerGroup = $("#wd-mp-danger-group");
   const wdMpInterrupt = $("#wd-mp-interrupt");
   const wdMpInterruptLabel = $("#wd-mp-interrupt-label");
+  const wdMpStop = $("#wd-mp-stop");
+  const wdMpStopLabel = $("#wd-mp-stop-label");
   const wdGripEl = $("#wd-grip");
   const wdSummaryEl = $("#wd-summary");
   const wdSummaryTextEl = $("#wd-summary-text");
@@ -35,6 +37,7 @@
   const wdModeSegEl = $("#wd-mode-seg");
   const wdThreadBtn = $("#wd-thread-btn");
   const wdInterruptBtn = $("#wd-interrupt");
+  const wdStopBtn = $("#wd-stop-session");
   const wdViewerEl = $("#wd-viewer");
   const wdThreadEl = $("#wd-thread");
   const wdLiveEl = $("#wd-live");
@@ -547,6 +550,45 @@
     if (prefs.devMode()) return wdMode;
     return wdPeekMode === "screen" ? "screen" : "chat";
   }
+  function wdCloseTarget(ctx = null) {
+    const c = ctx || resolveWorkerContext();
+    const activePane = c.liveAgent || (!c.past ? c.livePane : null);
+    if (!activePane) return null;
+    const isManaged = !!(c.supW && !c.supW.ended && !activePane.hub);
+    if (!isManaged && !activePane.workspace_id) return null;
+    return {
+      pane: activePane,
+      paneId: activePane.pane_id || wdPaneId || "",
+      worker: isManaged ? c.supW.name : "",
+      supW: isManaged ? c.supW : null,
+      workspaceId: activePane.workspace_id || "",
+      isManaged,
+    };
+  }
+  function syncWdStopUI(ctx = null) {
+    const tgt = wdCloseTarget(ctx);
+    const show = !!tgt;
+    const titleTxt = tgt?.isManaged
+      ? tx("worker.stopSessionTitle", "停止任务并关闭会话")
+      : tx("worker.closeSessionTitle", "关闭会话（结束后台进程）");
+    const ariaTxt = tgt?.isManaged
+      ? tx("worker.stopSessionAria", "停止任务并关闭会话")
+      : tx("worker.closeSessionAria", "关闭会话（结束后台进程）");
+    const menuTxt = tgt?.isManaged
+      ? tx("worker.moreStop", "停止任务并关闭会话")
+      : tx("worker.moreClose", "关闭会话（结束后台进程）");
+    if (wdStopBtn) {
+      if (wdStopBtn.hidden !== !show) wdStopBtn.hidden = !show;
+      if (show) {
+        if (wdStopBtn.title !== titleTxt) wdStopBtn.title = titleTxt;
+        if (wdStopBtn.getAttribute("aria-label") !== ariaTxt) wdStopBtn.setAttribute("aria-label", ariaTxt);
+      }
+    }
+    if (wdMpStop) {
+      if (wdMpStop.hidden !== !show) wdMpStop.hidden = !show;
+      if (show && wdMpStopLabel) setText(wdMpStopLabel, menuTxt);
+    }
+  }
   function applyWdModeUI() {
     const m = curWdMode();
     const isLive = !!wdPaneId && !!find(wdPaneId);
@@ -580,6 +622,7 @@
     if (wdMpDangerSep) wdMpDangerSep.hidden = !isLive;
     if (wdMpDangerGroup) wdMpDangerGroup.hidden = !isLive;
     if (!isLive) disarmInterrupt("worker-more");
+    syncWdStopUI();
     if (wdBarEl) wdBarEl.hidden = !showDevTabs;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-bar", !!showDevTabs);
     syncWdSummaryBar();
@@ -2658,6 +2701,10 @@
         sendToTargetPane(wdPaneId, "keys", { keys: ["ctrl+c"] });
       });
     });
+    wdStopBtn?.addEventListener("click", () => {
+      const tgt = wdCloseTarget();
+      if (tgt) void closeLiveSession(tgt);
+    });
     if (wdMoreBtn && wdMoreMenu) {
       wdMoreBtn.addEventListener("click", () => {
         // Freeze at the live anchored rect BEFORE the native popovertarget
@@ -2729,6 +2776,11 @@
           sendToTargetPane(wdPaneId, "keys", { keys: ["ctrl+c"] });
           closeWdMoreMenu();
         }, { replaceText: true, labelEl: wdMpInterruptLabel });
+      });
+      wdMpStop?.addEventListener("click", () => {
+        const tgt = wdCloseTarget();
+        closeWdMoreMenu();
+        if (tgt) void closeLiveSession(tgt);
       });
     }
     wdTodoTriggerEl?.addEventListener("click", (e) => {

@@ -1508,6 +1508,114 @@
     }
   });
 
+  const closingSessionKeys = new Set();
+  function removeClosedFromStateSlice(s, matchFn) {
+    if (!s) return s;
+    const agents = Array.isArray(s.agents) ? s.agents.filter((a) => !matchFn(a)) : [];
+    const shells = Array.isArray(s.shells) ? s.shells.filter((a) => !matchFn(a)) : [];
+    if (agents.length === (s.agents || []).length && shells.length === (s.shells || []).length) return s;
+    return { ...s, agents, shells };
+  }
+  async function closeLiveSession(opts = {}) {
+    const paneHint = String(opts.paneId || opts.pane?.pane_id || "").trim();
+    const v = opts.pane || (paneHint ? find(paneHint) : null) || null;
+    const workerHint = String(opts.worker || "").trim();
+    const byName = getWorkerLookup().byName;
+    const supW = opts.supW
+      || (v && !v.hub ? findWorkerForAgent(v) : null)
+      || (workerHint ? byName.get(workerHint) : null)
+      || null;
+    const managedWorker = !!(supW && !supW.ended && (!v || !v.hub));
+    const workerName = managedWorker ? (supW.name || workerHint) : "";
+    const wsId = String(v?.workspace_id || opts.workspaceId || (managedWorker ? (supW?.workspace_id || "") : "")).trim();
+    if (!managedWorker && !wsId) return false;
+    const key = managedWorker ? ("w:" + workerName) : ("ws:" + wsId);
+    if (closingSessionKeys.has(key)) return false;
+
+    const displayName = v
+      ? (v.is_agent ? title(v) : (v.workspace_label || wsId || base(tilde(v.cwd))))
+      : (workerDisplayName(supW) || workerName || wsId);
+    const confirmMsg = managedWorker
+      ? tx("worker.stopSessionConfirm", "停止任务「{name}」并关闭会话？里面的后台进程会被结束。", { name: displayName })
+      : tx("detail.closeWsConfirm", "关闭会话「{name}」？里面的后台进程会被结束。", { name: displayName });
+    if (!confirm(confirmMsg)) return false;
+
+    closingSessionKeys.add(key);
+    try {
+      if (managedWorker) {
+        await api("/api/super/stop", { method: "POST", body: { worker: workerName } });
+      } else {
+        await api(`/api/workspaces/${encodeURIComponent(wsId)}/close`, { method: "POST", body: {} });
+      }
+      const targetPaneId = v?.pane_id || paneHint || supW?.pane_id || "";
+      const matchClosed = (a) => {
+        if (!a) return false;
+        if (wsId && a.workspace_id && a.workspace_id === wsId) return true;
+        if (targetPaneId && a.pane_id && a.pane_id === targetPaneId) return true;
+        if (managedWorker && workerName && !a.hub && a.name === workerName) return true;
+        return false;
+      };
+      if (v?.hub && remote.has(v.hub)) {
+        const r = remote.get(v.hub);
+        if (r?.state) r.state = removeClosedFromStateSlice(r.state, matchClosed);
+        state = mergedState();
+      } else {
+        const nextLocal = removeClosedFromStateSlice(localState, matchClosed);
+        if (nextLocal !== localState) setLocalState(nextLocal);
+        state = removeClosedFromStateSlice(state, matchClosed);
+      }
+      if (managedWorker && workerName && Array.isArray(sup?.workers)) {
+        let changedSup = false;
+        const nextWorkers = sup.workers.map((x) => {
+          if (x && x.name === workerName && !x.ended) {
+            changedSup = true;
+            return { ...x, ended: true, stopped: true, status: "gone", pane_id: "", workspace_id: "" };
+          }
+          return x;
+        });
+        if (changedSup) {
+          sup = { ...sup, workers: nextWorkers };
+        }
+      }
+      if (targetPaneId) {
+        const seenMap = herdSeenMap();
+        const pk = "p:" + targetPaneId;
+        if (Object.prototype.hasOwnProperty.call(seenMap, pk)) {
+          delete seenMap[pk];
+          store.set(HERD_SEEN_STORE_KEY, seenMap);
+        }
+      }
+      renderSide();
+      if (managedWorker && view === "collie") renderSuper();
+      const drawerMatches = !!activeWorkerKey && (
+        (workerName && (activeWorkerKey === workerName || wdWorkerName === workerName)) ||
+        (targetPaneId && (activeWorkerKey === targetPaneId || wdPaneId === targetPaneId)) ||
+        (wsId && wdPaneId && !find(wdPaneId))
+      );
+      if (drawerMatches) {
+        closeWdMoreMenu({ immediate: true });
+        closeWorkerDrawer();
+      }
+      const detailMatches = view === "pane" && current && (
+        (targetPaneId && current === targetPaneId) ||
+        (wsId && !find(current))
+      );
+      if (detailMatches) {
+        if (store.get("last") === location.hash) store.set("last", "#/collie");
+        goBack(true);
+      }
+      toast(managedWorker
+        ? tx("worker.stoppedToast", "已停止任务「{name}」", { name: displayName })
+        : tx("detail.closedToast", "已关闭会话「{name}」", { name: displayName }));
+      return true;
+    } catch (err) {
+      toast(err.message, "attn");
+      return false;
+    } finally {
+      closingSessionKeys.delete(key);
+    }
+  }
+
   document.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-act]");
     const act = btn?.dataset.act;
@@ -1527,11 +1635,7 @@
         location.hash = "#/p/" + encodeURIComponent(r.pane_id);
       }
       if (act === "close" && v) {
-        if (!confirm(tx("detail.closeWsConfirm", "关闭工作区「{name}」？里面的进程会被结束。", { name: v.workspace_label || v.workspace_id }))) return;
-        await api(`/api/workspaces/${encodeURIComponent(v.workspace_id)}/close`, { method: "POST", body: {} });
-        state = { ...state, agents: state.agents.filter((a) => a.workspace_id !== v.workspace_id), shells: state.shells.filter((a) => a.workspace_id !== v.workspace_id) };
-        if (store.get("last") === location.hash) store.set("last", "#/collie");
-        goBack(true);
+        await closeLiveSession({ pane: v });
       }
       if (act === "router-open") {
         const p = paneOf(ROUTER);

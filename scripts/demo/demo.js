@@ -2322,6 +2322,29 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       promptPane(id, body.text || body.prompt || ""); return json({ ok: true });
     }
     if ((m = /^\/api\/panes\/([^/]+)\/(earlier|last)$/.exec(p))) return json({ messages: [], earlier: 0, text: "" });
+    if (p === "/api/super/stop" && method === "POST") {
+      const wn = String(body.worker || "").trim();
+      const w = workers.find((x) => x.name === wn);
+      if (w) {
+        w.ended = true; w.stopped = true; w.status = "gone"; w.pane_id = ""; w.workspace_id = "";
+      }
+      for (let i = agents.length - 1; i >= 0; i--) {
+        if (agents[i].name === wn) agents.splice(i, 1);
+      }
+      pushAll();
+      return json({ ok: true });
+    }
+    if ((m = /^\/api\/workspaces\/([^/]+)\/close$/.exec(p)) && method === "POST") {
+      const wid = decodeURIComponent(m[1]);
+      for (let i = agents.length - 1; i >= 0; i--) {
+        if (agents[i].workspace_id === wid) agents.splice(i, 1);
+      }
+      for (let i = shells.length - 1; i >= 0; i--) {
+        if (shells[i].workspace_id === wid) shells.splice(i, 1);
+      }
+      pushAll();
+      return json({ ok: true });
+    }
     if (p === "/api/agents" && method === "POST") {
       const n = agents.length + 10, pane = `w${n}:p1${body.machine ? "@" + body.machine : ""}`;
       const kind = body.kind === "antigravity" ? "agy" : body.kind;

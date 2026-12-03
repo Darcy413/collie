@@ -1013,7 +1013,7 @@
   function closeExt() { extStream?.close(); extStream = null; }
   const handleSideWorkerClick = (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
-    if (ev.target.closest(".item-th-btn")) return;
+    if (ev.target.closest(".item-th-btn, .item-close-btn")) return;
     const item = ev.target.closest("a.item[data-side-worker]");
     if (!item) return;
     ev.preventDefault();
@@ -1027,6 +1027,17 @@
     openWorkerFromAnywhere({ worker: item.dataset.sideWorker, paneId: item.dataset.paneId || "", histId: item.dataset.histId || "" });
   };
   $("#live-list").addEventListener("click", (ev) => {
+    const closeBtn = ev.target.closest(".item-close-btn");
+    if (closeBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void closeLiveSession({
+        paneId: closeBtn.dataset.sideClosePane || "",
+        worker: closeBtn.dataset.sideCloseWorker || "",
+        workspaceId: closeBtn.dataset.sideCloseWs || "",
+      });
+      return;
+    }
     if (ev.target.closest("[data-act=live-more]")) {
       ev.preventDefault();
       liveRevealTarget = null;

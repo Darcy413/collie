@@ -1845,6 +1845,37 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .item-th-btn::after { content: ""; position: absolute; inset: -6px; }
   .item.has-th .sub { padding-right: 6px; }
 }
+.item-close-btn {
+  position: absolute; right: 2px; top: 5px; z-index: 3;
+  display: grid; place-items: center;
+  width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px;
+  background: transparent; color: var(--fg-3);
+  opacity: 0; pointer-events: none; cursor: pointer;
+  transition: background .12s, color .12s, opacity .12s, transform .1s;
+}
+.item-wrap > .item.has-close .dot { transition: opacity .12s; }
+@media (any-hover: hover) {
+  .item-wrap:hover > .item-close-btn,
+  .item-wrap:focus-within > .item-close-btn { opacity: 1; pointer-events: auto; }
+  .item-wrap:hover > .item.has-close .dot,
+  .item-wrap:focus-within > .item.has-close .dot { opacity: 0; }
+}
+.item-close-btn:focus-visible {
+  opacity: 1; pointer-events: auto;
+  outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent);
+  outline-offset: 1px;
+}
+.item-wrap:has(> .item-close-btn:focus-visible) > .item.has-close .dot { opacity: 0; }
+.item-close-btn:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+.item-close-btn:active { transform: scale(.94); }
+.item-close-btn svg {
+  width: 13px; height: 13px; stroke-width: 1.85;
+  fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round;
+}
 .item.is-error { background: color-mix(in oklab, var(--danger-soft) 84%, transparent); }
 .item.is-error:hover { background: var(--danger-soft); }
 .item.is-retrying { background: color-mix(in oklab, var(--attn-soft) 72%, transparent); }
@@ -2314,8 +2345,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .np-slash-tab[aria-selected="true"] { text-decoration: underline; text-underline-offset: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .head-text-btn, .notes-head-btn, .item-th-btn { transition: none; }
+  .head-text-btn, .notes-head-btn, .item-th-btn, .item-close-btn, .item-wrap > .item.has-close .dot { transition: none; }
   .notes-head-btn.is-card-open { transform: none; }
-  .item-th-btn:active { transform: none; }
+  .item-th-btn:active, .item-close-btn:active { transform: none; }
 }
 

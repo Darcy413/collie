@@ -4373,7 +4373,13 @@
     if (!item?.patch || !li || typeof li.querySelector !== "function") return false;
     const p = item.patch;
     const hasTh = !!p.linked;
-    if (li.classList.contains("item-wrap") !== hasTh) return false;
+    const hasClose = !!p.canClose;
+    const hasWrap = hasTh || hasClose;
+    if (li.classList.contains("item-wrap") !== hasWrap) return false;
+    const thBtn = li.querySelector(".item-th-btn");
+    if (!!thBtn !== hasTh) return false;
+    const closeBtn = li.querySelector(".item-close-btn");
+    if (!!closeBtn !== hasClose) return false;
     const a = li.querySelector("a.item");
     if (!a) return false;
     const keepActive = a.classList.contains("active");
@@ -4429,12 +4435,25 @@
       if (dotEl.title !== p.statusTitle) dotEl.title = p.statusTitle;
     }
     if (hasTh) {
-      const thBtn = li.querySelector(".item-th-btn");
-      if (!thBtn) return false;
       if (thBtn.dataset.agentThread !== p.linked.rootId) thBtn.dataset.agentThread = p.linked.rootId;
       if (thBtn.dataset.agentFocus !== p.linked.focusId) thBtn.dataset.agentFocus = p.linked.focusId;
       if (thBtn.title !== p.thTip) thBtn.title = p.thTip;
       if (thBtn.getAttribute("aria-label") !== p.thAria) thBtn.setAttribute("aria-label", p.thAria);
+    }
+    if (hasClose) {
+      if (closeBtn.dataset.sideClosePane !== p.paneId) closeBtn.dataset.sideClosePane = p.paneId;
+      if (p.closeWorkerName) {
+        if (closeBtn.dataset.sideCloseWorker !== p.closeWorkerName) closeBtn.dataset.sideCloseWorker = p.closeWorkerName;
+      } else if (closeBtn.dataset.sideCloseWorker !== undefined) {
+        delete closeBtn.dataset.sideCloseWorker;
+      }
+      if (p.closeWsId) {
+        if (closeBtn.dataset.sideCloseWs !== p.closeWsId) closeBtn.dataset.sideCloseWs = p.closeWsId;
+      } else if (closeBtn.dataset.sideCloseWs !== undefined) {
+        delete closeBtn.dataset.sideCloseWs;
+      }
+      if (closeBtn.title !== p.closeTip) closeBtn.title = p.closeTip;
+      if (closeBtn.getAttribute("aria-label") !== p.closeAria) closeBtn.setAttribute("aria-label", p.closeAria);
     }
     return true;
   }
@@ -4519,6 +4538,7 @@
   }
 
   // ───────────────────────────── sidebar
+  const ICON_SIDE_CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   function itemSpec(v, workerThreadMap = null, allEntries = null) {
     const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && v.name !== ROUTER && !isWorker(v.name) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
@@ -4581,8 +4601,23 @@
       : subTitle
         ? `<div class="${subCls}" title="${esc(subTitle)}">${esc(subText)}</div>`
         : `<div class="${subCls}">${esc(subText)}</div>`;
-    const itemCls = `item${sumText || lastErr ? " has-sum" : ""}${linked ? " has-th" : ""}${herdCls}`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
+    const closeWorker = isRealAgent && !v.hub ? findWorkerForAgent(v) : null;
+    const isManagedClose = !!(closeWorker && !closeWorker.ended && !v.hub);
+    const canClose = !!(isRealAgent && v.pane_id && (isManagedClose || v.workspace_id));
+    const closeWorkerName = isManagedClose ? closeWorker.name : "";
+    const closeWsId = v.workspace_id || "";
+    const closeTip = canClose
+      ? (isManagedClose
+        ? tx("side.stopWorkerTip", "停止任务并关闭会话")
+        : tx("side.closeSessionTip", "关闭会话（结束后台进程）"))
+      : "";
+    const closeAria = canClose
+      ? (isManagedClose
+        ? tx("side.stopWorkerAria", "停止任务并关闭 {label}", { label })
+        : tx("side.closeSessionAria", "关闭会话 {label}", { label }))
+      : "";
+    const itemCls = `item${sumText || lastErr ? " has-sum" : ""}${linked ? " has-th" : ""}${canClose ? " has-close" : ""}${herdCls}`;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";
@@ -4595,9 +4630,15 @@
       <span class="${dotCls}" title="${esc(statusTitle)}" aria-hidden="true"></span></a>`;
     const thTip = linked ? (linked.title ? tx("side.openLinkedThread", "打开关联话题：{title}", { title: linked.title }) : tx("side.openLinkedThreadDefault", "打开关联话题抽屉")) : "";
     const thAria = linked ? (linked.title ? tx("side.openLinkedThreadAria", "打开 {label} 关联的话题抽屉：{title}", { label, title: linked.title }) : tx("side.openLinkedThreadAriaDefault", "打开 {label} 关联的话题抽屉", { label })) : "";
-    const html = !linked
+    const thBtnHtml = linked
+      ? `<button type="button" class="item-th-btn" data-agent-thread="${esc(linked.rootId)}" data-agent-focus="${esc(linked.focusId)}" aria-expanded="false" title="${esc(thTip)}" aria-label="${esc(thAria)}">${ICON_TOPIC}</button>`
+      : "";
+    const closeBtnHtml = canClose
+      ? `<button type="button" class="item-close-btn" data-side-close-pane="${esc(v.pane_id)}"${closeWorkerName ? ` data-side-close-worker="${esc(closeWorkerName)}"` : ""}${closeWsId ? ` data-side-close-ws="${esc(closeWsId)}"` : ""} title="${esc(closeTip)}" aria-label="${esc(closeAria)}">${ICON_SIDE_CLOSE}</button>`
+      : "";
+    const html = !(linked || canClose)
       ? `<li>${card}</li>`
-      : `<li class="item-wrap">${card}<button type="button" class="item-th-btn" data-agent-thread="${esc(linked.rootId)}" data-agent-focus="${esc(linked.focusId)}" aria-expanded="false" title="${esc(thTip)}" aria-label="${esc(thAria)}">${ICON_TOPIC}</button></li>`;
+      : `<li class="item-wrap">${card}${thBtnHtml}${closeBtnHtml}</li>`;
     return {
       key: "p:" + (v.pane_id || v.name || ""),
       sig: html,
@@ -4611,6 +4652,7 @@
         status: effStatus || "", statusTitle,
         dotCls, subHtml,
         linked, thTip, thAria,
+        canClose, closeWorkerName, closeWsId, closeTip, closeAria,
       },
     };
   }
@@ -4705,6 +4747,7 @@
     if (st === "done") {
       return herdSeenMap()[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
     }
+    if (st === "idle" || st === "gone") return "read-done";
     return "running";
   }
   function markHerdSeen(paneId, sig) {
@@ -30850,7 +30893,7 @@
   function closeExt() { extStream?.close(); extStream = null; }
   const handleSideWorkerClick = (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
-    if (ev.target.closest(".item-th-btn")) return;
+    if (ev.target.closest(".item-th-btn, .item-close-btn")) return;
     const item = ev.target.closest("a.item[data-side-worker]");
     if (!item) return;
     ev.preventDefault();
@@ -30864,6 +30907,17 @@
     openWorkerFromAnywhere({ worker: item.dataset.sideWorker, paneId: item.dataset.paneId || "", histId: item.dataset.histId || "" });
   };
   $("#live-list").addEventListener("click", (ev) => {
+    const closeBtn = ev.target.closest(".item-close-btn");
+    if (closeBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void closeLiveSession({
+        paneId: closeBtn.dataset.sideClosePane || "",
+        worker: closeBtn.dataset.sideCloseWorker || "",
+        workspaceId: closeBtn.dataset.sideCloseWs || "",
+      });
+      return;
+    }
     if (ev.target.closest("[data-act=live-more]")) {
       ev.preventDefault();
       liveRevealTarget = null;
@@ -49059,6 +49113,8 @@
   const wdMpDangerGroup = $("#wd-mp-danger-group");
   const wdMpInterrupt = $("#wd-mp-interrupt");
   const wdMpInterruptLabel = $("#wd-mp-interrupt-label");
+  const wdMpStop = $("#wd-mp-stop");
+  const wdMpStopLabel = $("#wd-mp-stop-label");
   const wdGripEl = $("#wd-grip");
   const wdSummaryEl = $("#wd-summary");
   const wdSummaryTextEl = $("#wd-summary-text");
@@ -49066,6 +49122,7 @@
   const wdModeSegEl = $("#wd-mode-seg");
   const wdThreadBtn = $("#wd-thread-btn");
   const wdInterruptBtn = $("#wd-interrupt");
+  const wdStopBtn = $("#wd-stop-session");
   const wdViewerEl = $("#wd-viewer");
   const wdThreadEl = $("#wd-thread");
   const wdLiveEl = $("#wd-live");
@@ -49578,6 +49635,45 @@
     if (prefs.devMode()) return wdMode;
     return wdPeekMode === "screen" ? "screen" : "chat";
   }
+  function wdCloseTarget(ctx = null) {
+    const c = ctx || resolveWorkerContext();
+    const activePane = c.liveAgent || (!c.past ? c.livePane : null);
+    if (!activePane) return null;
+    const isManaged = !!(c.supW && !c.supW.ended && !activePane.hub);
+    if (!isManaged && !activePane.workspace_id) return null;
+    return {
+      pane: activePane,
+      paneId: activePane.pane_id || wdPaneId || "",
+      worker: isManaged ? c.supW.name : "",
+      supW: isManaged ? c.supW : null,
+      workspaceId: activePane.workspace_id || "",
+      isManaged,
+    };
+  }
+  function syncWdStopUI(ctx = null) {
+    const tgt = wdCloseTarget(ctx);
+    const show = !!tgt;
+    const titleTxt = tgt?.isManaged
+      ? tx("worker.stopSessionTitle", "停止任务并关闭会话")
+      : tx("worker.closeSessionTitle", "关闭会话（结束后台进程）");
+    const ariaTxt = tgt?.isManaged
+      ? tx("worker.stopSessionAria", "停止任务并关闭会话")
+      : tx("worker.closeSessionAria", "关闭会话（结束后台进程）");
+    const menuTxt = tgt?.isManaged
+      ? tx("worker.moreStop", "停止任务并关闭会话")
+      : tx("worker.moreClose", "关闭会话（结束后台进程）");
+    if (wdStopBtn) {
+      if (wdStopBtn.hidden !== !show) wdStopBtn.hidden = !show;
+      if (show) {
+        if (wdStopBtn.title !== titleTxt) wdStopBtn.title = titleTxt;
+        if (wdStopBtn.getAttribute("aria-label") !== ariaTxt) wdStopBtn.setAttribute("aria-label", ariaTxt);
+      }
+    }
+    if (wdMpStop) {
+      if (wdMpStop.hidden !== !show) wdMpStop.hidden = !show;
+      if (show && wdMpStopLabel) setText(wdMpStopLabel, menuTxt);
+    }
+  }
   function applyWdModeUI() {
     const m = curWdMode();
     const isLive = !!wdPaneId && !!find(wdPaneId);
@@ -49611,6 +49707,7 @@
     if (wdMpDangerSep) wdMpDangerSep.hidden = !isLive;
     if (wdMpDangerGroup) wdMpDangerGroup.hidden = !isLive;
     if (!isLive) disarmInterrupt("worker-more");
+    syncWdStopUI();
     if (wdBarEl) wdBarEl.hidden = !showDevTabs;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-bar", !!showDevTabs);
     syncWdSummaryBar();
@@ -51689,6 +51786,10 @@
         sendToTargetPane(wdPaneId, "keys", { keys: ["ctrl+c"] });
       });
     });
+    wdStopBtn?.addEventListener("click", () => {
+      const tgt = wdCloseTarget();
+      if (tgt) void closeLiveSession(tgt);
+    });
     if (wdMoreBtn && wdMoreMenu) {
       wdMoreBtn.addEventListener("click", () => {
         // Freeze at the live anchored rect BEFORE the native popovertarget
@@ -51760,6 +51861,11 @@
           sendToTargetPane(wdPaneId, "keys", { keys: ["ctrl+c"] });
           closeWdMoreMenu();
         }, { replaceText: true, labelEl: wdMpInterruptLabel });
+      });
+      wdMpStop?.addEventListener("click", () => {
+        const tgt = wdCloseTarget();
+        closeWdMoreMenu();
+        if (tgt) void closeLiveSession(tgt);
       });
     }
     wdTodoTriggerEl?.addEventListener("click", (e) => {
@@ -56905,6 +57011,114 @@
     }
   });
 
+  const closingSessionKeys = new Set();
+  function removeClosedFromStateSlice(s, matchFn) {
+    if (!s) return s;
+    const agents = Array.isArray(s.agents) ? s.agents.filter((a) => !matchFn(a)) : [];
+    const shells = Array.isArray(s.shells) ? s.shells.filter((a) => !matchFn(a)) : [];
+    if (agents.length === (s.agents || []).length && shells.length === (s.shells || []).length) return s;
+    return { ...s, agents, shells };
+  }
+  async function closeLiveSession(opts = {}) {
+    const paneHint = String(opts.paneId || opts.pane?.pane_id || "").trim();
+    const v = opts.pane || (paneHint ? find(paneHint) : null) || null;
+    const workerHint = String(opts.worker || "").trim();
+    const byName = getWorkerLookup().byName;
+    const supW = opts.supW
+      || (v && !v.hub ? findWorkerForAgent(v) : null)
+      || (workerHint ? byName.get(workerHint) : null)
+      || null;
+    const managedWorker = !!(supW && !supW.ended && (!v || !v.hub));
+    const workerName = managedWorker ? (supW.name || workerHint) : "";
+    const wsId = String(v?.workspace_id || opts.workspaceId || (managedWorker ? (supW?.workspace_id || "") : "")).trim();
+    if (!managedWorker && !wsId) return false;
+    const key = managedWorker ? ("w:" + workerName) : ("ws:" + wsId);
+    if (closingSessionKeys.has(key)) return false;
+
+    const displayName = v
+      ? (v.is_agent ? title(v) : (v.workspace_label || wsId || base(tilde(v.cwd))))
+      : (workerDisplayName(supW) || workerName || wsId);
+    const confirmMsg = managedWorker
+      ? tx("worker.stopSessionConfirm", "停止任务「{name}」并关闭会话？里面的后台进程会被结束。", { name: displayName })
+      : tx("detail.closeWsConfirm", "关闭会话「{name}」？里面的后台进程会被结束。", { name: displayName });
+    if (!confirm(confirmMsg)) return false;
+
+    closingSessionKeys.add(key);
+    try {
+      if (managedWorker) {
+        await api("/api/super/stop", { method: "POST", body: { worker: workerName } });
+      } else {
+        await api(`/api/workspaces/${encodeURIComponent(wsId)}/close`, { method: "POST", body: {} });
+      }
+      const targetPaneId = v?.pane_id || paneHint || supW?.pane_id || "";
+      const matchClosed = (a) => {
+        if (!a) return false;
+        if (wsId && a.workspace_id && a.workspace_id === wsId) return true;
+        if (targetPaneId && a.pane_id && a.pane_id === targetPaneId) return true;
+        if (managedWorker && workerName && !a.hub && a.name === workerName) return true;
+        return false;
+      };
+      if (v?.hub && remote.has(v.hub)) {
+        const r = remote.get(v.hub);
+        if (r?.state) r.state = removeClosedFromStateSlice(r.state, matchClosed);
+        state = mergedState();
+      } else {
+        const nextLocal = removeClosedFromStateSlice(localState, matchClosed);
+        if (nextLocal !== localState) setLocalState(nextLocal);
+        state = removeClosedFromStateSlice(state, matchClosed);
+      }
+      if (managedWorker && workerName && Array.isArray(sup?.workers)) {
+        let changedSup = false;
+        const nextWorkers = sup.workers.map((x) => {
+          if (x && x.name === workerName && !x.ended) {
+            changedSup = true;
+            return { ...x, ended: true, stopped: true, status: "gone", pane_id: "", workspace_id: "" };
+          }
+          return x;
+        });
+        if (changedSup) {
+          sup = { ...sup, workers: nextWorkers };
+        }
+      }
+      if (targetPaneId) {
+        const seenMap = herdSeenMap();
+        const pk = "p:" + targetPaneId;
+        if (Object.prototype.hasOwnProperty.call(seenMap, pk)) {
+          delete seenMap[pk];
+          store.set(HERD_SEEN_STORE_KEY, seenMap);
+        }
+      }
+      renderSide();
+      if (managedWorker && view === "collie") renderSuper();
+      const drawerMatches = !!activeWorkerKey && (
+        (workerName && (activeWorkerKey === workerName || wdWorkerName === workerName)) ||
+        (targetPaneId && (activeWorkerKey === targetPaneId || wdPaneId === targetPaneId)) ||
+        (wsId && wdPaneId && !find(wdPaneId))
+      );
+      if (drawerMatches) {
+        closeWdMoreMenu({ immediate: true });
+        closeWorkerDrawer();
+      }
+      const detailMatches = view === "pane" && current && (
+        (targetPaneId && current === targetPaneId) ||
+        (wsId && !find(current))
+      );
+      if (detailMatches) {
+        if (store.get("last") === location.hash) store.set("last", "#/collie");
+        goBack(true);
+      }
+      toast(managedWorker
+        ? tx("worker.stoppedToast", "已停止任务「{name}」", { name: displayName })
+        : tx("detail.closedToast", "已关闭会话「{name}」", { name: displayName }));
+      return true;
+    } catch (err) {
+      toast(err.message, "attn");
+      return false;
+    } finally {
+      closingSessionKeys.delete(key);
+    }
+  }
+
   document.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-act]");
     const act = btn?.dataset.act;
@@ -56924,11 +57138,7 @@
         location.hash = "#/p/" + encodeURIComponent(r.pane_id);
       }
       if (act === "close" && v) {
-        if (!confirm(tx("detail.closeWsConfirm", "关闭工作区「{name}」？里面的进程会被结束。", { name: v.workspace_label || v.workspace_id }))) return;
-        await api(`/api/workspaces/${encodeURIComponent(v.workspace_id)}/close`, { method: "POST", body: {} });
-        state = { ...state, agents: state.agents.filter((a) => a.workspace_id !== v.workspace_id), shells: state.shells.filter((a) => a.workspace_id !== v.workspace_id) };
-        if (store.get("last") === location.hash) store.set("last", "#/collie");
-        goBack(true);
+        await closeLiveSession({ pane: v });
       }
       if (act === "router-open") {
         const p = paneOf(ROUTER);

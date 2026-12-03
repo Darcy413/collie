@@ -479,7 +479,7 @@
             <button data-act="shell-here" data-i18n="detail.shellHere">在这个目录开个终端</button>
             <button data-act="copy" data-i18n="detail.copyPaneId">复制 pane ID</button>
             <hr>
-            <button data-act="close" class="danger" data-i18n="detail.closeWs">关闭工作区</button>
+            <button data-act="close" class="danger" data-i18n="detail.closeWs">关闭会话（结束后台进程）</button>
           </div>
         </div>
       </header>
@@ -719,6 +719,9 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
               <span class="sd-arm-lbl" aria-hidden="true" data-i18n="worker.interruptArm">确认中断</span>
             </button>
+            <button type="button" class="icon-btn sd-act-btn is-end" id="wd-stop-session" data-i18n-aria="worker.stopSessionAria" data-i18n-title="worker.stopSessionTitle" aria-label="停止任务并关闭会话" title="停止任务并关闭会话" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v7"/><path d="M17.2 6.8a7.5 7.5 0 1 1-10.4 0"/></svg>
+            </button>
             <a class="icon-btn sd-act-btn" id="wd-popout" href="#/collie" data-i18n-aria="worker.popout" data-i18n-title="worker.popout" aria-label="独立全屏打开" title="独立全屏打开" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M10 14L19 5M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/></svg>
             </a>
@@ -758,6 +761,10 @@
                 <button type="button" class="wd-mp-item is-danger" id="wd-mp-interrupt">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
                   <span id="wd-mp-interrupt-label" data-i18n="worker.moreInterrupt">中断当前执行 (Ctrl-C)</span>
+                </button>
+                <button type="button" class="wd-mp-item is-danger" id="wd-mp-stop" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v7"/><path d="M17.2 6.8a7.5 7.5 0 1 1-10.4 0"/></svg>
+                  <span id="wd-mp-stop-label" data-i18n="worker.moreStop">停止任务并关闭会话</span>
                 </button>
               </div>
             </div>

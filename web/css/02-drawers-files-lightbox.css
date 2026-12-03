@@ -704,6 +704,10 @@ body.dragging { cursor: col-resize; user-select: none; }
   color: var(--attn);
   background: color-mix(in oklab, var(--attn) 8%, transparent);
 }
+.sd-act-btn.is-end:hover {
+  color: var(--danger);
+  background: color-mix(in oklab, var(--danger) 8%, transparent);
+}
 .sd-act-btn .sd-arm-lbl { display: none; font: 550 11.5px/1 var(--sans); white-space: nowrap; }
 .sd-act-btn.is-stop.is-armed {
   display: inline-flex; align-items: center; justify-content: center; gap: 4.5px;
@@ -1932,6 +1936,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .wd-head .wd-meta > #wd-model .wd-model-effort { display: none; }
   .wd-head-acts { gap: 2px; }
   #wd-thread-btn, #wd-interrupt, #wd-popout { display: none !important; }
+  #wd-stop-session { display: none !important; }
   .wd-bar { padding: 0 12px 0 16px; }
   #td-close { display: inline-grid; }
   .td-body { padding: 14px 14px 20px; scrollbar-gutter: auto; }
@@ -1987,6 +1992,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .td-worker { min-block-size: 30px; padding: 0 11px 0 10px; }
   .mem-crew a { min-block-size: 30px; }
   #td-locate-root, #td-close, #wd-close, #wd-popout, #wd-thread-btn, #wd-interrupt { min-inline-size: 36px; min-block-size: 36px; width: 36px; height: 36px; }
+  #wd-stop-session { min-inline-size: 36px; min-block-size: 36px; width: 36px; height: 36px; }
   #wd-more-btn { min-inline-size: 36px; min-block-size: 36px; width: 36px; height: 36px; }
   .sd-back { min-block-size: 32px; height: 32px; padding: 0 9px 0 5px; }
   .sd-back.is-file-nav { width: 34px; min-inline-size: 34px; height: 34px; min-block-size: 34px; padding: 0; }

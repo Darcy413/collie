@@ -1,4 +1,5 @@
   // ───────────────────────────── sidebar
+  const ICON_SIDE_CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   function itemSpec(v, workerThreadMap = null, allEntries = null) {
     const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && v.name !== ROUTER && !isWorker(v.name) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
@@ -61,8 +62,23 @@
       : subTitle
         ? `<div class="${subCls}" title="${esc(subTitle)}">${esc(subText)}</div>`
         : `<div class="${subCls}">${esc(subText)}</div>`;
-    const itemCls = `item${sumText || lastErr ? " has-sum" : ""}${linked ? " has-th" : ""}${herdCls}`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
+    const closeWorker = isRealAgent && !v.hub ? findWorkerForAgent(v) : null;
+    const isManagedClose = !!(closeWorker && !closeWorker.ended && !v.hub);
+    const canClose = !!(isRealAgent && v.pane_id && (isManagedClose || v.workspace_id));
+    const closeWorkerName = isManagedClose ? closeWorker.name : "";
+    const closeWsId = v.workspace_id || "";
+    const closeTip = canClose
+      ? (isManagedClose
+        ? tx("side.stopWorkerTip", "停止任务并关闭会话")
+        : tx("side.closeSessionTip", "关闭会话（结束后台进程）"))
+      : "";
+    const closeAria = canClose
+      ? (isManagedClose
+        ? tx("side.stopWorkerAria", "停止任务并关闭 {label}", { label })
+        : tx("side.closeSessionAria", "关闭会话 {label}", { label }))
+      : "";
+    const itemCls = `item${sumText || lastErr ? " has-sum" : ""}${linked ? " has-th" : ""}${canClose ? " has-close" : ""}${herdCls}`;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";
@@ -75,9 +91,15 @@
       <span class="${dotCls}" title="${esc(statusTitle)}" aria-hidden="true"></span></a>`;
     const thTip = linked ? (linked.title ? tx("side.openLinkedThread", "打开关联话题：{title}", { title: linked.title }) : tx("side.openLinkedThreadDefault", "打开关联话题抽屉")) : "";
     const thAria = linked ? (linked.title ? tx("side.openLinkedThreadAria", "打开 {label} 关联的话题抽屉：{title}", { label, title: linked.title }) : tx("side.openLinkedThreadAriaDefault", "打开 {label} 关联的话题抽屉", { label })) : "";
-    const html = !linked
+    const thBtnHtml = linked
+      ? `<button type="button" class="item-th-btn" data-agent-thread="${esc(linked.rootId)}" data-agent-focus="${esc(linked.focusId)}" aria-expanded="false" title="${esc(thTip)}" aria-label="${esc(thAria)}">${ICON_TOPIC}</button>`
+      : "";
+    const closeBtnHtml = canClose
+      ? `<button type="button" class="item-close-btn" data-side-close-pane="${esc(v.pane_id)}"${closeWorkerName ? ` data-side-close-worker="${esc(closeWorkerName)}"` : ""}${closeWsId ? ` data-side-close-ws="${esc(closeWsId)}"` : ""} title="${esc(closeTip)}" aria-label="${esc(closeAria)}">${ICON_SIDE_CLOSE}</button>`
+      : "";
+    const html = !(linked || canClose)
       ? `<li>${card}</li>`
-      : `<li class="item-wrap">${card}<button type="button" class="item-th-btn" data-agent-thread="${esc(linked.rootId)}" data-agent-focus="${esc(linked.focusId)}" aria-expanded="false" title="${esc(thTip)}" aria-label="${esc(thAria)}">${ICON_TOPIC}</button></li>`;
+      : `<li class="item-wrap">${card}${thBtnHtml}${closeBtnHtml}</li>`;
     return {
       key: "p:" + (v.pane_id || v.name || ""),
       sig: html,
@@ -91,6 +113,7 @@
         status: effStatus || "", statusTitle,
         dotCls, subHtml,
         linked, thTip, thAria,
+        canClose, closeWorkerName, closeWsId, closeTip, closeAria,
       },
     };
   }
@@ -185,6 +208,7 @@
     if (st === "done") {
       return herdSeenMap()[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
     }
+    if (st === "idle" || st === "gone") return "read-done";
     return "running";
   }
   function markHerdSeen(paneId, sig) {

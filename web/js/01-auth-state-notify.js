@@ -2476,7 +2476,13 @@
     if (!item?.patch || !li || typeof li.querySelector !== "function") return false;
     const p = item.patch;
     const hasTh = !!p.linked;
-    if (li.classList.contains("item-wrap") !== hasTh) return false;
+    const hasClose = !!p.canClose;
+    const hasWrap = hasTh || hasClose;
+    if (li.classList.contains("item-wrap") !== hasWrap) return false;
+    const thBtn = li.querySelector(".item-th-btn");
+    if (!!thBtn !== hasTh) return false;
+    const closeBtn = li.querySelector(".item-close-btn");
+    if (!!closeBtn !== hasClose) return false;
     const a = li.querySelector("a.item");
     if (!a) return false;
     const keepActive = a.classList.contains("active");
@@ -2532,12 +2538,25 @@
       if (dotEl.title !== p.statusTitle) dotEl.title = p.statusTitle;
     }
     if (hasTh) {
-      const thBtn = li.querySelector(".item-th-btn");
-      if (!thBtn) return false;
       if (thBtn.dataset.agentThread !== p.linked.rootId) thBtn.dataset.agentThread = p.linked.rootId;
       if (thBtn.dataset.agentFocus !== p.linked.focusId) thBtn.dataset.agentFocus = p.linked.focusId;
       if (thBtn.title !== p.thTip) thBtn.title = p.thTip;
       if (thBtn.getAttribute("aria-label") !== p.thAria) thBtn.setAttribute("aria-label", p.thAria);
+    }
+    if (hasClose) {
+      if (closeBtn.dataset.sideClosePane !== p.paneId) closeBtn.dataset.sideClosePane = p.paneId;
+      if (p.closeWorkerName) {
+        if (closeBtn.dataset.sideCloseWorker !== p.closeWorkerName) closeBtn.dataset.sideCloseWorker = p.closeWorkerName;
+      } else if (closeBtn.dataset.sideCloseWorker !== undefined) {
+        delete closeBtn.dataset.sideCloseWorker;
+      }
+      if (p.closeWsId) {
+        if (closeBtn.dataset.sideCloseWs !== p.closeWsId) closeBtn.dataset.sideCloseWs = p.closeWsId;
+      } else if (closeBtn.dataset.sideCloseWs !== undefined) {
+        delete closeBtn.dataset.sideCloseWs;
+      }
+      if (closeBtn.title !== p.closeTip) closeBtn.title = p.closeTip;
+      if (closeBtn.getAttribute("aria-label") !== p.closeAria) closeBtn.setAttribute("aria-label", p.closeAria);
     }
     return true;
   }

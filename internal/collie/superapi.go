@@ -1568,6 +1568,13 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	prevStopped := wk.Stopped
 	prevEnded := wk.Ended
 	prevStatus := wk.Status
+	prevHibernating := wk.Hibernating
+	prevStartupFailed := wk.StartupFailed
+	var prevIdleSince *time.Time
+	if wk.IdleSince != nil {
+		t := *wk.IdleSince
+		prevIdleSince = &t
+	}
 	createdAt := wk.CreatedAt
 	wkCopy := *wk
 	wkCopy.WorkspaceHistory = append([]string(nil), wk.WorkspaceHistory...)
@@ -1715,6 +1722,10 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	}
 	closeWS := appendUniqueWorkspace(wkCopy.WorkspaceHistory, wkCopy.WorkspaceID)
 	closedPanes := appendUniqueWorkspace(nil, wkCopy.PaneID)
+	wsToPane := map[string]string{}
+	if wkCopy.WorkspaceID != "" && wkCopy.PaneID != "" {
+		wsToPane[wkCopy.WorkspaceID] = wkCopy.PaneID
+	}
 	if s.herdr != nil {
 		wsOwner := map[string]string{}
 		if agents, _, err := s.herdr.AgentsWithStatus(stopCtx); err == nil {
@@ -1725,6 +1736,9 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 				if (wkCopy.PaneID != "" && a.PaneID == wkCopy.PaneID) || (a.Name != nil && *a.Name == wkCopy.Name) {
 					closeWS = appendUniqueWorkspace(closeWS, a.WorkspaceID)
 					closedPanes = appendUniqueWorkspace(closedPanes, a.PaneID)
+					if a.WorkspaceID != "" && a.PaneID != "" && wsToPane[a.WorkspaceID] == "" {
+						wsToPane[a.WorkspaceID] = a.PaneID
+					}
 				}
 			}
 		}
@@ -1737,17 +1751,86 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 			}
 			closeWS = appendUniqueWorkspace(closeWS, cand.WorkspaceID)
 			closedPanes = appendUniqueWorkspace(closedPanes, cand.PaneID)
+			if cand.PaneID != "" && wsToPane[cand.WorkspaceID] == "" {
+				wsToPane[cand.WorkspaceID] = cand.PaneID
+			}
 		}
 	}
 	var failedCloseWS []string
+	var failedCloseErrs []string
+	var firstCloseErr error
 	if s.herdr != nil {
 		for _, wsID := range closeWS {
 			if err := s.herdr.Call(stopCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil); err != nil && !isHerdrNotFoundErr(err) {
 				log.Printf("stop %s: workspace.close %s: %v", wkCopy.Name, wsID, err)
 				failedCloseWS = append(failedCloseWS, wsID)
+				failedCloseErrs = append(failedCloseErrs, fmt.Sprintf("%s: %v", wsID, err))
+				if firstCloseErr == nil {
+					firstCloseErr = err
+				}
 			}
 		}
-		s.herdr.ForgetName(wkCopy.Name)
+		if len(failedCloseWS) == 0 {
+			s.herdr.ForgetName(wkCopy.Name)
+		}
+	}
+	if len(failedCloseWS) > 0 {
+		sp.mu.Lock()
+		if cur := sp.st.Workers[body.Worker]; cur != nil && cur.CreatedAt.Equal(createdAt) {
+			if sp.gc.recentlyClosed != nil {
+				delete(sp.gc.recentlyClosed, wkCopy.PaneID)
+				for _, wsID := range failedCloseWS {
+					if pid := wsToPane[wsID]; pid != "" {
+						delete(sp.gc.recentlyClosed, pid)
+					}
+				}
+			}
+			cur.Stopped = prevStopped
+			cur.Ended = prevEnded
+			cur.Hibernating = prevHibernating
+			cur.StartupFailed = prevStartupFailed
+			cur.Status = prevStatus
+			cur.IdleSince = prevIdleSince
+			if !cur.Ended && (cur.Status == "idle" || cur.Status == "done") && cur.IdleSince == nil {
+				t := time.Now()
+				cur.IdleSince = &t
+			}
+			if wkCopy.WorkspaceID != "" && slices.Contains(failedCloseWS, wkCopy.WorkspaceID) {
+				cur.WorkspaceID = wkCopy.WorkspaceID
+				if wkCopy.PaneID != "" {
+					cur.PaneID = wkCopy.PaneID
+				} else if pid := wsToPane[cur.WorkspaceID]; pid != "" {
+					cur.PaneID = pid
+				}
+			} else {
+				cur.WorkspaceID = failedCloseWS[0]
+				if pid := wsToPane[cur.WorkspaceID]; pid != "" {
+					cur.PaneID = pid
+				} else if wkCopy.PaneID != "" {
+					cur.PaneID = wkCopy.PaneID
+				}
+			}
+			cur.WorkspaceHistory = failedCloseWS
+			if !cur.Ended {
+				for _, tid := range subs {
+					if th := sp.st.Threads[tid]; th != nil && !slices.Contains(th.Subscribers, cur.Name) {
+						th.Subscribers = append(th.Subscribers, cur.Name)
+					}
+				}
+			}
+			sp.changed()
+		}
+		sp.mu.Unlock()
+		code := http.StatusBadGateway
+		var he *HerdrError
+		if errors.As(firstCloseErr, &he) {
+			code = http.StatusConflict
+		}
+		writeJSON(w, code, map[string]any{
+			"error":             fmt.Sprintf("close workspace failed (%s)", strings.Join(failedCloseErrs, "; ")),
+			"failed_workspaces": failedCloseWS,
+		})
+		return
 	}
 	closeAt := time.Now()
 	if wkCopy.Session != "" && !prevStopped {
@@ -1773,7 +1856,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		cur.Status = "gone"
 		cur.PaneID = ""
 		cur.WorkspaceID = ""
-		cur.WorkspaceHistory = failedCloseWS
+		cur.WorkspaceHistory = nil
 		for _, th := range sp.st.Threads {
 			if th != nil {
 				th.Subscribers = remove(th.Subscribers, cur.Name)
