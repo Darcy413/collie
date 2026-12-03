@@ -5347,12 +5347,10 @@
           if (collieLayoutLock !== lock) return;
           if (sync) { finish(); return; }
           if (_isGlideActive()) {
-            // Keep collieLayoutLock armed for the full glide duration; _drawerGlideCleanup
-            // releases it atomically once the final grid track settles.
-            if (view === "collie") {
-              applyColliePos(sc, snap);
-              updateSuperJump();
-            }
+            // Re-anchor scrollTop once after Frame 0 layout commits (already clean — 0 forced
+            // reflow when offscreen rows are parked) while keeping collieLayoutLock armed for
+            // the full glide duration until _drawerGlideCleanup settles it.
+            if (view === "collie") applyColliePos(sc, snap);
             return;
           }
           finish();
@@ -11951,6 +11949,7 @@
       closeCollieMenus();
       clearDrawerReturnStack({ syncHistory: false });
       superSearchOpen = true;
+      if (typeof flushParkedSuperRows === "function") flushParkedSuperRows();
       wrap.hidden = false;
       btn.classList.add("on");
       btn.setAttribute("aria-expanded", "true");
@@ -39899,8 +39898,13 @@
     }
     const top = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollTop) || 0) : 0;
     const left = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollLeft) || 0) : 0;
-    bodyEl.scrollTop = top;
-    bodyEl.scrollLeft = left;
+    // When fresh content just replaced innerHTML at the top (top=0, left=0) and we already
+    // reset scroll before injecting the heavy DOM, skip synchronous scrollTop writes that
+    // would force an immediate mid-glide layout of the entire freshly parsed Markdown tree.
+    if (opts.restoringFileNav || !opts.preResetScroll) {
+      bodyEl.scrollTop = top;
+      bodyEl.scrollLeft = left;
+    }
     if (opts.restoringFileNav && (top > 0 || left > 0) && typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
         if (seqId === fileSeq && bodyEl) {
@@ -40296,15 +40300,17 @@
     }
     if (MD_EXT.test(usedPath)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: tx("file.copyMd", "复制 Markdown 源码"), downloadable: canDl, wideHref: wHref });
+      if (!opts.restoringFileNav && !opts.anchor) { body.scrollTop = 0; body.scrollLeft = 0; }
       body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { basePath: f.path || usedPath })}</div>${cut}`;
       hydrateRichContent(body);
-      applyFileScroll(body, seq, opts);
+      applyFileScroll(body, seq, { ...opts, preResetScroll: !opts.restoringFileNav && !opts.anchor });
       if (view === "collie") syncActiveFileMarks($("#super-thread"), f.path || usedPath);
       return;
     }
+    if (!opts.restoringFileNav && !opts.anchor) { body.scrollTop = 0; body.scrollLeft = 0; }
     const lang = renderCodeBody(body, usedPath, text, cut, "fv-code-src", false);
     syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: tx("file.copyAll", "复制全文"), downloadable: canDl, wideHref: wHref });
-    applyFileScroll(body, seq, opts);
+    applyFileScroll(body, seq, { ...opts, preResetScroll: !opts.restoringFileNav && !opts.anchor });
     if (view === "collie") syncActiveFileMarks($("#super-thread"), f.path || usedPath);
   }
   async function openWideFile(rawQuery, restore = null) {
@@ -42986,9 +42992,284 @@
   let _drawerGlideFallbackTimer = 0;
   let _drawerGlideCleanup = null;
   let _drawerGlideState = null;
+  let _drawerGlideGen = 0;
   const isLayoutGliding = () => !!(_drawerGlideState || _sideGlideCleanup);
   _isGlideActive = isLayoutGliding;
   const scrollerGutterW = (sc) => (sc ? Math.max(0, (sc.offsetWidth || 0) - (sc.clientWidth || 0)) : 0);
+
+  // Transient offscreen row layout parking for #super-thread during desktop drawer width
+  // changes: pre-measures clean heights BEFORE any DOM mutation, sets content-visibility: hidden
+  // + exact contain-intrinsic-block-size on far-offscreen rows so width-change layout is O(visible)
+  // (~2-4ms even on 500-message chats), then restores rows in <=4ms idle slices post-glide with
+  // exact scroll anchoring (0px visible jump) and immediate scroll/search unpark safety.
+  let _parkedSuperRows = [];
+  let _parkedSuperTimer = 0;
+  let _parkedSuperGen = 0;
+  let _parkedSuperScroller = null;
+  let _parkedSuperOnScroll = null;
+  function supportsCvHiddenParking() {
+    return typeof CSS !== "undefined" && typeof CSS.supports === "function"
+      && CSS.supports("content-visibility", "hidden")
+      && CSS.supports("contain-intrinsic-block-size", "1px");
+  }
+  function cancelParkedSuperTimer() {
+    if (_parkedSuperTimer) {
+      if (typeof cancelIdleCallback === "function" && _parkedSuperTimer._isIdle) {
+        cancelIdleCallback(_parkedSuperTimer.id);
+      } else {
+        clearTimeout(_parkedSuperTimer.id ?? _parkedSuperTimer);
+      }
+      _parkedSuperTimer = 0;
+    }
+  }
+  function unbindParkedSuperScroll() {
+    if (_parkedSuperScroller && _parkedSuperOnScroll) {
+      _parkedSuperScroller.removeEventListener?.("scroll", _parkedSuperOnScroll);
+      _parkedSuperScroller.removeEventListener?.("wheel", _parkedSuperOnScroll);
+    }
+    _parkedSuperScroller = null;
+    _parkedSuperOnScroll = null;
+  }
+  function unparkSuperRowBatch(sc, rows) {
+    if (!rows || !rows.length) return;
+    const valid = rows.filter((el) => el && el.isConnected !== false && el.classList?.contains?.("is-layout-parked"));
+    if (!valid.length) return;
+    let atBottom = false;
+    let shBefore = 0;
+    let anchorEl = null;
+    let anchorTopBefore = 0;
+    if (sc && sc.clientHeight > 0 && view === "collie") {
+      const distBot = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+      if (distBot <= AT_BOTTOM_PX) {
+        atBottom = true;
+        shBefore = sc.scrollHeight;
+      } else {
+        const superThread = $("#super-thread");
+        const kids = superThread?.children;
+        const sr = sc.getBoundingClientRect?.();
+        if (kids && kids.length && sr) {
+          let lo = 0, hi = kids.length - 1;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            const r = kids[mid]?.getBoundingClientRect?.();
+            if (r && r.bottom < sr.top) lo = mid + 1;
+            else hi = mid;
+          }
+          for (let i = lo; i < Math.min(kids.length, lo + 12); i++) {
+            const c = kids[i];
+            if (c && !c.classList?.contains?.("is-layout-parked") && typeof c.getBoundingClientRect === "function") {
+              const r = c.getBoundingClientRect();
+              if (r.height > 0 && r.bottom > sr.top && r.top < sr.bottom) {
+                anchorEl = c;
+                anchorTopBefore = r.top;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+    for (let i = 0; i < valid.length; i++) {
+      const el = valid[i];
+      el.classList.remove("is-layout-parked");
+      if (el.style) el.style.containIntrinsicBlockSize = "";
+    }
+    if (sc && sc.clientHeight > 0 && view === "collie") {
+      if (atBottom) {
+        const delta = sc.scrollHeight - shBefore;
+        if (Math.abs(delta) > 0.5) {
+          markProgrammaticScroll(80);
+          sc.scrollTop += delta;
+        }
+      } else if (anchorEl && anchorEl.isConnected !== false) {
+        const delta = anchorEl.getBoundingClientRect().top - anchorTopBefore;
+        if (Math.abs(delta) > 0.5) {
+          markProgrammaticScroll(80);
+          sc.scrollTop += delta;
+        }
+      }
+    }
+  }
+  function flushParkedSuperRows() {
+    _parkedSuperGen++;
+    cancelParkedSuperTimer();
+    const sc = _parkedSuperScroller || (view === "collie" ? viewScroller("collie") : null);
+    unbindParkedSuperScroll();
+    if (!_parkedSuperRows.length) return;
+    const rows = _parkedSuperRows;
+    _parkedSuperRows = [];
+    unparkSuperRowBatch(sc, rows);
+  }
+  function parkOffscreenSuperRows(sc) {
+    if (!sc || view !== "collie" || superSearchOpen || !supportsCvHiddenParking()) return false;
+    const superThread = $("#super-thread");
+    const kids = superThread?.children;
+    if (!kids || kids.length <= 24 || typeof sc.getBoundingClientRect !== "function") return false;
+    const sr = sc.getBoundingClientRect();
+    if (!sr || sr.height <= 0) return false;
+    _parkedSuperGen++;
+    cancelParkedSuperTimer();
+    const buf = Math.max(600, Math.round(sr.height * 1.35));
+    const topLim = sr.top - buf;
+    const botLim = sr.bottom + buf;
+    // Binary-search first child intersecting [topLim, botLim] (clean read before any DOM writes).
+    let lo = 0, hi = kids.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const r = kids[mid]?.getBoundingClientRect?.();
+      if (r && r.bottom < topLim) lo = mid + 1;
+      else hi = mid;
+    }
+    let visStart = lo;
+    let visEnd = lo;
+    for (let i = lo; i < kids.length; i++) {
+      const r = kids[i]?.getBoundingClientRect?.();
+      visEnd = i;
+      if (r && r.top > botLim) break;
+    }
+    visStart = Math.max(0, visStart - 4);
+    visEnd = Math.min(kids.length - 1, visEnd + 4);
+    if (visStart === 0 && visEnd >= kids.length - 1) return false;
+
+    const toPark = [];
+    const toUnpark = [];
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (!el?.classList || !el.style) continue;
+      const isRow = el.classList.contains("say") || el.classList.contains("mine") || el.classList.contains("event");
+      if (!isRow) continue;
+      const inVis = i >= visStart && i <= visEnd;
+      const already = el.classList.contains("is-layout-parked");
+      if (inVis) {
+        if (already) toUnpark.push(el);
+      } else if (!already) {
+        const h = Math.round(el.offsetHeight || 0);
+        if (h > 0) toPark.push({ el, h, idx: i });
+      }
+    }
+    if (!toPark.length && !toUnpark.length && !_parkedSuperRows.length) return false;
+    // Pure write pass (0 interleaved layout reads).
+    for (let i = 0; i < toUnpark.length; i++) {
+      const el = toUnpark[i];
+      el.classList.remove("is-layout-parked");
+      el.style.containIntrinsicBlockSize = "";
+    }
+    for (let i = 0; i < toPark.length; i++) {
+      const { el, h } = toPark[i];
+      el.style.containIntrinsicBlockSize = h + "px";
+      el.classList.add("is-layout-parked");
+    }
+    // Order parked list closest-to-viewport first so idle un-parking warms adjacent rows first.
+    const nextParked = [];
+    const midIdx = (visStart + visEnd) >> 1;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (el?.classList?.contains?.("is-layout-parked")) {
+        nextParked.push({ el, dist: Math.abs(i - midIdx) });
+      }
+    }
+    nextParked.sort((a, b) => a.dist - b.dist);
+    _parkedSuperRows = nextParked.map((x) => x.el);
+    if (_parkedSuperRows.length && _parkedSuperScroller !== sc) {
+      unbindParkedSuperScroll();
+      _parkedSuperScroller = sc;
+      _parkedSuperOnScroll = () => {
+        if (performance.now() >= programmaticScrollUntil && _parkedSuperRows.length) flushParkedSuperRows();
+      };
+      sc.addEventListener?.("scroll", _parkedSuperOnScroll, { passive: true });
+      sc.addEventListener?.("wheel", _parkedSuperOnScroll, { passive: true });
+    }
+    return _parkedSuperRows.length > 0;
+  }
+  function scheduleUnparkSuperRows(sc) {
+    if (!_parkedSuperRows.length) {
+      unbindParkedSuperScroll();
+      return;
+    }
+    cancelParkedSuperTimer();
+    const gen = ++_parkedSuperGen;
+    const stepUnpark = (deadline) => {
+      _parkedSuperTimer = 0;
+      if (_parkedSuperGen !== gen || !_parkedSuperRows.length) {
+        if (!_parkedSuperRows.length) unbindParkedSuperScroll();
+        return;
+      }
+      if (isLayoutGliding()) return;
+      if (deadline && !deadline.didTimeout && typeof deadline.timeRemaining === "function" && deadline.timeRemaining() < 7) {
+        queueNext();
+        return;
+      }
+      // Unpark at most ONE bounded batch per idle frame (1 layout + 1 paint pass well
+      // within the 16.6ms budget, avoiding multi-layout loops or 33ms post-glide bumps).
+      const chunk = _parkedSuperRows.splice(0, 14);
+      if (chunk.length) unparkSuperRowBatch(sc, chunk);
+      if (_parkedSuperRows.length) {
+        queueNext();
+      } else {
+        unbindParkedSuperScroll();
+      }
+    };
+    const queueNext = () => {
+      if (typeof requestIdleCallback === "function") {
+        _parkedSuperTimer = { id: requestIdleCallback(stepUnpark, { timeout: 140 }), _isIdle: true };
+      } else {
+        _parkedSuperTimer = { id: setTimeout(() => stepUnpark(null), 16), _isIdle: false };
+      }
+    };
+    queueNext();
+  }
+  function captureVisibleSuperMineEls(sc) {
+    const mineEls = [];
+    const superThread = sc ? $("#super-thread") : null;
+    const kids = superThread?.children;
+    if (!kids || !kids.length || typeof superThread.getBoundingClientRect !== "function") return mineEls;
+    const scRect = sc.getBoundingClientRect?.();
+    const topLim = scRect ? scRect.top - 80 : -80;
+    const botLim = scRect ? scRect.bottom + 80 : innerHeight + 80;
+    const maxScan = Math.min(kids.length, 60);
+    for (let i = kids.length - 1; i >= kids.length - maxScan; i--) {
+      const ch = kids[i];
+      if (!ch?.classList?.contains?.("mine") || !ch.style) continue;
+      const r = ch.getBoundingClientRect?.();
+      if (!r || r.height <= 0) continue;
+      if (r.bottom >= topLim && r.top <= botLim) mineEls.push(ch);
+    }
+    if (!mineEls.length && kids.length > maxScan) {
+      let lo = 0, hi = kids.length - maxScan - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const r = kids[mid]?.getBoundingClientRect?.();
+        if (r && r.bottom < topLim) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = Math.max(0, lo - 4); i < Math.min(kids.length - maxScan, lo + 40); i++) {
+        const ch = kids[i];
+        if (!ch?.classList?.contains?.("mine") || !ch.style) continue;
+        const r = ch.getBoundingClientRect?.();
+        if (!r || r.height <= 0) continue;
+        if (r.bottom >= topLim && r.top <= botLim) mineEls.push(ch);
+        else if (r.top > botLim) break;
+      }
+    }
+    return mineEls;
+  }
+  // Pre-mutation read snapshot for desktop drawer open/close: gathers sideW, gutter, scroll
+  // anchor, and visible right-aligned .mine bubbles BEFORE any DOM write (0 forced reflows).
+  function captureDesktopDrawerMetrics(sc = null, opts = null) {
+    const sideW = currentSideW();
+    const gutter = sc ? scrollerGutterW(sc) : 0;
+    const lockSnap = (sc && !opts?.skipLockSnap) ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const mineEls = (sc && opts?.captureMine) ? captureVisibleSuperMineEls(sc) : [];
+    return { sideW, gutter, lockSnap, mineEls };
+  }
+  function mainColWidthChangesForDrawer(drawerW, sideW, gutter = 0) {
+    if (drawerW <= 0) return false;
+    const canvas = Math.max(480, innerWidth - sideW);
+    const colW = currentColW();
+    const fullT = threadMetrics(canvas, colW, gutter);
+    const openT = threadMetrics(Math.max(320, canvas - drawerW), colW, gutter);
+    return openT.effColW < fullT.effColW - 0.5;
+  }
   function threadMetrics(mainW, colW, gutter = 0) {
     const innerW = Math.max(240, mainW - gutter);
     const effColW = Math.min(colW, Math.max(240, innerW - 40));
@@ -43046,6 +43327,12 @@
     }
     return Math.min(1, Math.max(0, ((ay * u + by) * u + cy) * u));
   }
+  function flushDeferredToastOffset() {
+    if (_toastTopOffsetDeferred) {
+      _toastTopOffsetDeferred = false;
+      if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+    }
+  }
   function flushPostGlideRichSync() {
     if (_tablePending.size) {
       if (_tableBatchRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_tableBatchRAF); _tableBatchRAF = 0; }
@@ -43070,10 +43357,7 @@
       _pendingHtmlCardHeights.clear();
       for (const [rec, h] of entries) applyHtmlCardHeight(rec, h, { skipStick: true });
     }
-    if (_toastTopOffsetDeferred) {
-      _toastTopOffsetDeferred = false;
-      if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
-    }
+    flushDeferredToastOffset();
   }
   function finishDrawerGlide(snapToEnd = true) {
     if (_drawerGlideRAF && typeof cancelAnimationFrame === "function") {
@@ -43089,28 +43373,34 @@
     _drawerGlideState = null;
     if (fn) fn(snapToEnd);
   }
-  function captureCollieVisualShift(wasAnyDrawer, prevOpenW = 0) {
+  function captureCollieVisualShift(wasAnyDrawer, prevOpenW = 0, overrideSideW, overrideGutter) {
     if (_drawerGlideState) {
       const st = _drawerGlideState;
       const thread = st.basePadLeft != null ? (st.basePadLeft + st.curChatX) : st.curChatX;
       const comp = st.baseCompPadLeft != null ? (st.baseCompPadLeft + st.curCompX) : (st.curCompX ?? thread);
       finishDrawerGlide(true);
-      return { thread, comp };
+      return { thread, comp, fromMidGlide: true };
     }
     if (wasAnyDrawer) {
       const sc = view === "collie" ? viewScroller("collie") : null;
-      const canvas = Math.max(480, innerWidth - currentSideW());
-      const gutter = scrollerGutterW(sc);
+      const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
+      const canvas = Math.max(480, innerWidth - sideW);
+      const gutter = typeof overrideGutter === "number" ? overrideGutter : scrollerGutterW(sc);
       const colW = currentColW();
       const openMainW = Math.max(320, canvas - (prevOpenW || _lastDrawerW || 0));
       const fromM = threadMetrics(openMainW, colW, gutter);
       const fullM = threadMetrics(canvas, colW, gutter);
       const fromC = composerMetrics(openMainW, colW);
       const fullC = composerMetrics(canvas, colW);
-      return { thread: fromM.padLeft - fullM.padLeft, comp: fromC.padLeft - fullC.padLeft };
+      return {
+        thread: fromM.padLeft - fullM.padLeft,
+        comp: fromC.padLeft - fullC.padLeft,
+        compCenter: (openMainW - canvas) / 2,
+        fromMidGlide: false,
+      };
     }
     const cur = _collieShiftCur || 0;
-    return { thread: cur, comp: cur };
+    return { thread: cur, comp: cur, compCenter: cur, fromMidGlide: false };
   }
   function canRunDesktopDrawerGlide(appEl = $("#app")) {
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -43122,39 +43412,8 @@
     const gutter = scrollerGutterW(sc);
     const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
     // Capture visible right-aligned .mine bubbles BEFORE any DOM mutation (0 forced reflows).
-    const mineEls = [];
-    const superThread = sc ? $("#super-thread") : null;
-    const kids = superThread?.children;
-    if (kids && kids.length && typeof superThread.getBoundingClientRect === "function") {
-      const scRect = sc.getBoundingClientRect?.();
-      const topLim = scRect ? scRect.top - 80 : -80;
-      const botLim = scRect ? scRect.bottom + 80 : innerHeight + 80;
-      const maxScan = Math.min(kids.length, 60);
-      for (let i = kids.length - 1; i >= kids.length - maxScan; i--) {
-        const ch = kids[i];
-        if (!ch?.classList?.contains?.("mine") || !ch.style) continue;
-        const r = ch.getBoundingClientRect?.();
-        if (!r || r.height <= 0) continue;
-        if (r.bottom >= topLim && r.top <= botLim) mineEls.push(ch);
-      }
-      if (!mineEls.length && kids.length > maxScan) {
-        let lo = 0, hi = kids.length - maxScan - 1;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          const r = kids[mid]?.getBoundingClientRect?.();
-          if (r && r.bottom < topLim) lo = mid + 1;
-          else hi = mid;
-        }
-        for (let i = Math.max(0, lo - 4); i < Math.min(kids.length - maxScan, lo + 40); i++) {
-          const ch = kids[i];
-          if (!ch?.classList?.contains?.("mine") || !ch.style) continue;
-          const r = ch.getBoundingClientRect?.();
-          if (!r || r.height <= 0) continue;
-          if (r.bottom >= topLim && r.top <= botLim) mineEls.push(ch);
-          else if (r.top > botLim) break;
-        }
-      }
-    }
+    const mineEls = captureVisibleSuperMineEls(sc);
+    if (sc && view === "collie") parkOffscreenSuperRows(sc);
     let drawerScroller = null;
     let drawerAtBottom = false;
     if (drawerEl === wdDrawer && wdThreadEl && curWdMode() === "chat") {
@@ -43209,7 +43468,12 @@
   // zero end-of-animation content snap), while left main conversation (.viewer.chatbg + visible .mine bubbles +
   // top actions + composer) glides purely on GPU transform in exact 1:1 lockstep.
   function runDesktopDrawerGlide(cfg = {}) {
-    const { kind, drawerEl, fromW = 0, toW = 0, startOffset = 0, targetShift = 0, lockSnap: passedSnap = null, resizeSnap = null, onDone = null } = cfg;
+    const {
+      kind, drawerEl, fromW = 0, toW = 0, startOffset = 0, targetShift = 0,
+      lockSnap: passedSnap = null, resizeSnap = null,
+      sideW: passedSideW = -1, gutter: passedGutter = -1, mineEls: passedMineEls = null,
+      onDone = null, onPostGlide = null,
+    } = cfg;
     const appEl = $("#app");
     const colEl = $("#v-collie");
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -43219,21 +43483,31 @@
       clearCollieShiftInline();
       _collieShiftCur = kind === "close" ? targetShift : 0;
       if (onDone) onDone();
+      if (onPostGlide) onPostGlide();
+      if (_parkedSuperRows.length) flushParkedSuperRows();
       return false;
     }
     finishDrawerGlide(true);
     clearDrawerWidenSettle(drawerEl);
+    const glideGen = ++_drawerGlideGen;
     if (_collieShiftRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieShiftRAF);
       _collieShiftRAF = 0;
     }
+    const deferIdle = (fn) => {
+      if (typeof requestIdleCallback === "function") {
+        requestIdleCallback(fn, { timeout: 220 });
+      } else {
+        setTimeout(fn, 0);
+      }
+    };
     const isResizeGlide = kind === "widen" || kind === "narrow";
     if (isResizeGlide) {
       const deltaW = kind === "widen" ? Math.max(0, toW - fromW) : Math.max(0, fromW - toW);
-      if (deltaW < 1) { if (onDone) onDone(); return false; }
+      if (deltaW < 1) { if (onDone) onDone(); if (onPostGlide) onPostGlide(); return false; }
       const sc = view === "collie" ? viewScroller("collie") : null;
-      const sideW = typeof resizeSnap?.sideW === "number" ? resizeSnap.sideW : currentSideW();
-      const gutter = typeof resizeSnap?.gutter === "number" ? resizeSnap.gutter : scrollerGutterW(sc);
+      const sideW = typeof resizeSnap?.sideW === "number" ? resizeSnap.sideW : (passedSideW >= 0 ? passedSideW : currentSideW());
+      const gutter = typeof resizeSnap?.gutter === "number" ? resizeSnap.gutter : (passedGutter >= 0 ? passedGutter : scrollerGutterW(sc));
       const lockSnap = resizeSnap ? (resizeSnap.lockSnap || null) : (sc ? (passedSnap || collieLayoutLock?.snap || captureColliePos(sc)) : null);
       const mineEls = Array.isArray(resizeSnap?.mineEls) ? resizeSnap.mineEls : [];
       const drawerScroller = resizeSnap?.drawerScroller || null;
@@ -43343,16 +43617,30 @@
         }
         _collieShiftCur = 0;
         if (snap && onDone) onDone();
-        flushPostGlideRichSync();
-        if (view === "collie" && sc) {
-          captureViewScroll("collie", null, navCur);
-          updateSuperJump();
-        }
         if (collieLayoutLock && (!lockSnap || collieLayoutLock.snap === lockSnap)) {
           cancelCollieLayoutLock();
         }
-        syncCollieResizeBaseline();
-        if (activeWorkerKey && curWdMode() === "screen") fitWdTerm();
+        flushDeferredToastOffset();
+        const runDeferredTail = () => {
+          if (_drawerGlideGen !== glideGen || _drawerGlideState) return;
+          if (snap && onPostGlide) onPostGlide();
+          flushPostGlideRichSync();
+          if (view === "collie" && sc) {
+            scheduleUnparkSuperRows(sc);
+            captureViewScroll("collie", null, navCur);
+            updateSuperJump();
+          }
+          syncCollieResizeBaseline();
+          if (activeWorkerKey && curWdMode() === "screen") fitWdTerm();
+        };
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            if (_drawerGlideGen !== glideGen || _drawerGlideState) return;
+            deferIdle(runDeferredTail);
+          });
+        } else {
+          runDeferredTail();
+        }
       };
 
       applyResizeFrame(0);
@@ -43385,21 +43673,28 @@
       appEl.style.setProperty("--drawer-stage-w", "0px");
       appEl.classList.add(preStageCls);
     }
-    const sideW = currentSideW();
+    const sideW = passedSideW >= 0 ? passedSideW : currentSideW();
     const canvas = Math.max(480, innerWidth - sideW);
     const sc = view === "collie" ? viewScroller("collie") : null;
-    const gutter = scrollerGutterW(sc);
+    const gutter = passedGutter >= 0 ? passedGutter : scrollerGutterW(sc);
     const colW = currentColW();
     const lockSnap = sc ? (passedSnap || collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const superThreadEl = view === "collie" ? $("#super-thread") : null;
+    const superWorkingEl = view === "collie" ? $("#super-working") : null;
     const threadEls = view === "collie"
-      ? [$("#super-thread"), $("#super-working")].filter((e) => e?.style)
+      ? [superThreadEl, superWorkingEl].filter((e) => e?.style)
       : [];
     const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
     const headActsEl = view === "collie" ? $("#v-collie .d-head-acts") : null;
     const startThreadOff = (startOffset && typeof startOffset === "object") ? (startOffset.thread || 0) : (typeof startOffset === "number" ? startOffset : 0);
     const startCompOff = (startOffset && typeof startOffset === "object") ? (startOffset.comp ?? startThreadOff) : startThreadOff;
+    const startCompCenter = (startOffset && typeof startOffset === "object" && typeof startOffset.compCenter === "number") ? startOffset.compCenter : null;
+    const startFromMidGlide = !!(startOffset && typeof startOffset === "object" && startOffset.fromMidGlide);
     const hasExplicitStart = (startOffset && typeof startOffset === "object") || typeof startOffset === "number";
     let chatFrom = 0, chatTo = 0, compFrom = 0, compTo = 0, drawerFrom = 0, drawerTo = 0;
+    let compFromW = 0, compToW = 0, compNeedsScale = false;
+    let closeMineEls = [];
+    let closeMineDelta = 0;
     let stageCls = "";
     let fadeDrawer = false;
     let moveDrawer = false;
@@ -43409,8 +43704,15 @@
     const applyColCap = (capColW, capCompW) => {
       if (!colEl?.style || view !== "collie") return;
       useColCap = true;
-      colEl.style.setProperty("--drawer-col-cap", (Math.round(capColW * 100) / 100) + "px");
-      colEl.style.setProperty("--drawer-comp-w", (Math.round(capCompW * 100) / 100) + "px");
+      const capStr = (Math.round(capColW * 100) / 100) + "px";
+      const compStr = (Math.round(capCompW * 100) / 100) + "px";
+      // Non-inheriting @property writes on colEl (contract) + directly on the 3 containers
+      // so Blink/WebKit only recalcs 4 elements instead of 40k chat descendants.
+      colEl.style.setProperty("--drawer-col-cap", capStr);
+      colEl.style.setProperty("--drawer-comp-w", compStr);
+      if (superThreadEl?.style) superThreadEl.style.setProperty("--drawer-col-cap", capStr);
+      if (superWorkingEl?.style) superWorkingEl.style.setProperty("--drawer-col-cap", capStr);
+      if (compEl?.style) compEl.style.setProperty("--drawer-comp-w", compStr);
       colEl.classList.add("has-drawer-col-cap");
     };
     const clearColCap = () => {
@@ -43419,6 +43721,9 @@
       colEl.classList.remove("has-drawer-col-cap");
       colEl.style.removeProperty("--drawer-col-cap");
       colEl.style.removeProperty("--drawer-comp-w");
+      if (superThreadEl?.style) superThreadEl.style.removeProperty("--drawer-col-cap");
+      if (superWorkingEl?.style) superWorkingEl.style.removeProperty("--drawer-col-cap");
+      if (compEl?.style) compEl.style.removeProperty("--drawer-comp-w");
     };
     if (kind === "open") {
       stageCls = "is-drawer-opening";
@@ -43443,7 +43748,6 @@
         chatTo = targetT.padLeft - capT.padLeft;
         compFrom = (startC.padLeft + startCompOff) - capCPadLeft;
         compTo = targetC.padLeft - capCPadLeft;
-        if (view === "collie" && sc && lockSnap) applyColliePos(sc, lockSnap);
       } else {
         basePadLeft = 0;
         baseCompPadLeft = 0;
@@ -43455,6 +43759,12 @@
       drawerFrom = toW;
       drawerTo = 0;
     } else if (kind === "close") {
+      // Plan A frame-0 final width on close: NEVER lock main chat narrow with applyColCap
+      // for 240ms (which caused #notes-pane to return while main chat stayed narrow and then
+      // hard-jumped wide at T=240ms). Commit final wide width immediately on Frame 0 (with
+      // far-offscreen rows parked so layout is ~2-4ms), anchor left edge to startT.padLeft,
+      // FLIP-glide visible .mine bubbles & #super-composer in 1:1 lockstep, and settle with
+      // 0px end jump and 0ms final-rAF layout.
       fadeDrawer = true;
       moveDrawer = true;
       const startMainW = Math.max(320, canvas - fromW);
@@ -43464,23 +43774,23 @@
       const targetC = composerMetrics(canvas, colW);
       const effStartT = hasExplicitStart ? startThreadOff : (startT.padLeft - targetT.padLeft);
       const effStartC = hasExplicitStart ? startCompOff : (startC.padLeft - targetC.padLeft);
-      const needCap = startT.effColW < targetT.effColW - 0.5 || startC.effCompW < targetC.effCompW - 0.5;
-      if (needCap) {
-        applyColCap(startT.effColW, startC.effCompW);
-        const capT = threadMetrics(canvas, startT.effColW, gutter);
-        const capCPadLeft = (canvas - startC.effCompW) / 2;
-        basePadLeft = capT.padLeft - targetT.padLeft;
-        baseCompPadLeft = capCPadLeft - targetC.padLeft;
-        chatFrom = (targetT.padLeft + effStartT) - capT.padLeft;
-        chatTo = (targetT.padLeft + targetShift) - capT.padLeft;
-        compFrom = (targetC.padLeft + effStartC) - capCPadLeft;
-        compTo = (targetC.padLeft + targetShift) - capCPadLeft;
-        if (view === "collie" && sc && lockSnap) applyColliePos(sc, lockSnap);
+      const widthGrew = startT.effColW < targetT.effColW - 0.5;
+      basePadLeft = 0;
+      baseCompPadLeft = 0;
+      chatFrom = effStartT;
+      chatTo = targetShift;
+      if (widthGrew && !startFromMidGlide) {
+        closeMineDelta = startT.effColW - targetT.effColW;
+        closeMineEls = Array.isArray(passedMineEls) ? passedMineEls : [];
+      }
+      if (!startFromMidGlide && compEl && Math.abs(startC.effCompW - targetC.effCompW) >= 0.5 && targetC.effCompW > 0) {
+        compNeedsScale = true;
+        compFromW = startC.effCompW;
+        compToW = targetC.effCompW;
+        compEl.style.transformOrigin = "50% 50%";
+        compFrom = startCompCenter != null ? startCompCenter : ((startMainW - canvas) / 2);
+        compTo = targetShift;
       } else {
-        basePadLeft = 0;
-        baseCompPadLeft = 0;
-        chatFrom = effStartT;
-        chatTo = targetShift;
         compFrom = effStartC;
         compTo = targetShift;
       }
@@ -43488,6 +43798,7 @@
       drawerTo = Math.max(0, fromW);
     } else {
       if (onDone) onDone();
+      if (onPostGlide) onPostGlide();
       return false;
     }
 
@@ -43499,7 +43810,7 @@
       targetW: toW, basePadLeft, baseCompPadLeft,
     };
     _drawerGlideState = state;
-    const applyFrame = (cx, cpx, dx, op) => {
+    const applyFrame = (cx, cpx, dx, op, eVal = 0) => {
       state.curChatX = cx;
       state.curCompX = cpx;
       state.curDrawerX = dx;
@@ -43507,8 +43818,18 @@
         const ctr = `translate3d(${cx.toFixed(2)}px, 0, 0)`;
         for (const el of threadEls) el.style.transform = ctr;
       }
+      if (closeMineEls.length && closeMineDelta) {
+        const mx = closeMineDelta * (1 - eVal);
+        const mtr = `translate3d(${mx.toFixed(2)}px, 0, 0)`;
+        for (let i = 0; i < closeMineEls.length; i++) closeMineEls[i].style.transform = mtr;
+      }
       if (compEl) {
-        compEl.style.transform = `translate3d(${cpx.toFixed(2)}px, 0, 0)`;
+        if (compNeedsScale) {
+          const csx = (compFromW + (compToW - compFromW) * eVal) / compToW;
+          compEl.style.transform = `translate3d(${cpx.toFixed(2)}px, 0, 0) scaleX(${csx.toFixed(4)})`;
+        } else {
+          compEl.style.transform = `translate3d(${cpx.toFixed(2)}px, 0, 0)`;
+        }
       }
       if (headActsEl?.style) {
         if (stageCls === "is-drawer-opening") headActsEl.style.transform = `translate3d(${dx.toFixed(2)}px, 0, 0)`;
@@ -43521,6 +43842,7 @@
       }
     };
     _drawerGlideCleanup = (snap) => {
+      // P0-B Stage 1 (sync in final rAF): geometry handoff ONLY (<1ms, zero forced reflow).
       clearColCap();
       if (stageCls) {
         appEl.classList.remove(stageCls);
@@ -43534,23 +43856,41 @@
         if (fadeDrawer) drawerEl.style.opacity = "";
       }
       for (const el of threadEls) el.style.transform = "";
-      if (compEl) compEl.style.transform = "";
+      for (let i = 0; i < closeMineEls.length; i++) closeMineEls[i].style.transform = "";
+      if (compEl) {
+        compEl.style.transform = "";
+        if (compNeedsScale) compEl.style.transformOrigin = "";
+      }
       _collieShiftCur = kind === "close" ? targetShift : 0;
       if (snap && onDone) onDone();
-      flushPostGlideRichSync();
-      if (view === "collie" && sc && lockSnap) {
-        applyColliePos(sc, lockSnap);
-        captureViewScroll("collie", null, navCur);
-        updateSuperJump();
-      }
       if (collieLayoutLock && (!lockSnap || collieLayoutLock.snap === lockSnap)) {
         cancelCollieLayoutLock();
       }
-      syncCollieResizeBaseline();
-      if (activeWorkerKey && curWdMode() === "screen") fitWdTerm();
+      flushDeferredToastOffset();
+      // P0-B Stage 2 (deferred post-frame + idle, guarded by _drawerGlideGen against rapid re-toggles).
+      const runDeferredTail = () => {
+        if (_drawerGlideGen !== glideGen || _drawerGlideState) return;
+        if (snap && onPostGlide) onPostGlide();
+        flushPostGlideRichSync();
+        if (view === "collie" && sc) {
+          scheduleUnparkSuperRows(sc);
+          captureViewScroll("collie", null, navCur);
+          updateSuperJump();
+        }
+        syncCollieResizeBaseline();
+        if (activeWorkerKey && curWdMode() === "screen") fitWdTerm();
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (_drawerGlideGen !== glideGen || _drawerGlideState) return;
+          deferIdle(runDeferredTail);
+        });
+      } else {
+        runDeferredTail();
+      }
     };
 
-    applyFrame(chatFrom, compFrom, drawerFrom, 1);
+    applyFrame(chatFrom, compFrom, drawerFrom, 1, 0);
     const isCloseGlide = kind === "close";
     let sync = true;
     const step = (now) => {
@@ -43569,7 +43909,7 @@
         finishDrawerGlide(true);
         return;
       }
-      applyFrame(cx, cpx, dx, op);
+      applyFrame(cx, cpx, dx, op, e);
       _drawerGlideRAF = requestAnimationFrame(step);
     };
     _drawerGlideRAF = requestAnimationFrame(step);
@@ -44268,7 +44608,7 @@
     clearMobileSheetOpen(el);
     clearOverlaySheetClose(el);
     clearMobileSheetSwap(el);
-    el.classList.remove("is-closing", "is-sheet-closing", "is-entering", "is-switching", "is-dragging", "is-sheet-spring", "is-drag-dismissing", "is-drag-closed");
+    el.classList.remove("is-closing", "is-closing-wide", "is-sheet-closing", "is-entering", "is-switching", "is-dragging", "is-sheet-spring", "is-drag-dismissing", "is-drag-closed");
     el.style?.removeProperty?.("--drawer-close-w");
     el.style.transform = "";
     el.style.opacity = "";
@@ -44317,9 +44657,16 @@
     const desktopMode = isDesktopDrawerViewport();
     const closingNotesOverlay = !isWideNotesViewport() && notesOpen;
     const prevOpenW = wasAnyDrawer ? (_drawerGlideState ? _drawerGlideState.targetW : _lastDrawerW) : 0;
-    const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW) : 0;
     const sc = desktopMode && view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const preM = desktopMode ? captureDesktopDrawerMetrics(sc) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : null;
+    const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW, preSideW, preGutter) : 0;
+    const baseW = desktopMode ? unifiedDrawerW(preSideW) : unifiedDrawerW();
+    if (desktopMode && !hadFile && !wasAnyDrawer && !opts.immediate && sc && mainColWidthChangesForDrawer(baseW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
     applyDrawerReturnOnOpen(opts);
     if (activeThreadRoot) closeThreadDrawer({ immediate: true, rerender: false, switching: true });
     if (activeWorkerKey) closeWorkerDrawer({ immediate: true, switching: true });
@@ -44334,7 +44681,6 @@
     if (pane) pane._sdHideTimer = 0;
     const wasClosingOverlay = !desktopMode && !hadFile && !!pane && !pane.hidden;
     resetDrawerMotion(pane, { keepWillChange: wasClosingOverlay });
-    const baseW = unifiedDrawerW();
     if (desktopMode) {
       setFileW(baseW);
     } else {
@@ -44380,22 +44726,23 @@
     syncFileWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode, sideW: preSideW });
     }
     let glided = false;
     if (mobileSwap && !hadFile) {
       playMobileSheetSwap(pane, opts.restoring ? "return" : "drill");
     } else if (!hadFile) {
       if (!wasAnyDrawer) {
-        glided = runDesktopDrawerGlide({ kind: "open", drawerEl: pane, fromW: 0, toW: baseW, startOffset: prevVisualShift, lockSnap });
+        glided = runDesktopDrawerGlide({ kind: "open", drawerEl: pane, fromW: 0, toW: baseW, startOffset: prevVisualShift, lockSnap, sideW: preSideW, gutter: preGutter });
         if (!glided) playDrawerTransition(pane, false);
       } else {
-        if (baseW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: pane, fromW: prevOpenW, toW: baseW, lockSnap });
-        else if (baseW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: pane, fromW: prevOpenW, toW: baseW, lockSnap });
+        if (baseW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: pane, fromW: prevOpenW, toW: baseW, lockSnap, sideW: preSideW, gutter: preGutter });
+        else if (baseW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: pane, fromW: prevOpenW, toW: baseW, lockSnap, sideW: preSideW, gutter: preGutter });
         playDrawerTransition(pane, true);
       }
     }
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
     if (desktopMode && lockSnap && view === "collie") {
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
@@ -44426,9 +44773,12 @@
     const ae = document.activeElement;
     if (ae && pane?.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
     const closingW = _lastFileW || _lastDrawerW || 520;
-    const startOffset = desktopMode && !switching && hadFile ? captureCollieVisualShift(true, closingW) : 0;
+    const preM = desktopMode && !switching && hadFile ? captureDesktopDrawerMetrics(sc, { captureMine: true }) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : (sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null);
+    const startOffset = desktopMode && !switching && hadFile ? captureCollieVisualShift(true, closingW, preSideW, preGutter) : 0;
     if (switching) finishDrawerGlide(true);
     fileSeq++;
     clearTimeout(paneTimer);
@@ -44437,10 +44787,14 @@
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const desktopCloseAnim = !opts.immediate && !switching && !reduced && hadFile && desktopMode && pane && !pane.hidden;
     const overlayCloseAnim = !opts.immediate && !switching && !reduced && !desktopMode && wasOpen && pane && !pane.hidden;
+    if (desktopCloseAnim && sc && mainColWidthChangesForDrawer(closingW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
     if (desktopCloseAnim) {
       resetDrawerMotion(pane);
       pane.style.setProperty("--drawer-close-w", closingW + "px");
       pane.classList.add("is-closing");
+      if (appEl?.classList?.contains("drawer-wide")) pane.classList.add("is-closing-wide");
     } else if (overlayCloseAnim) {
       resetDrawerMotion(pane, { keepWillChange: true });
       pane.classList.add("is-sheet-closing");
@@ -44464,10 +44818,18 @@
     if (!switching) syncDrawerBackButtons();
     if (!switching) ensureDockedSidebarInteractive();
     pane?.setAttribute?.("aria-hidden", "true");
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
     let userScrolled = false;
-    const onUserScroll = () => { if (!isProgrammaticScroll()) userScrolled = true; };
+    const onUserScroll = () => { if (performance.now() >= programmaticScrollUntil) userScrolled = true; };
     if (sc && lockSnap) sc.addEventListener("scroll", onUserScroll, { passive: true });
+    let glided = false;
+    const postCloseRender = () => {
+      if (appEl?.classList?.contains("has-file")) return;
+      if (desktopMode && !switching && view === "collie") {
+        const useRestore = lockSnap && !userScrolled ? { restore: lockSnap, once: true } : undefined;
+        renderSuper(useRestore);
+      }
+    };
     const hideNow = () => {
       paneTimer = 0;
       if (pane) pane._sdHideTimer = 0;
@@ -44486,20 +44848,22 @@
         fileScrim.hidden = true;
       }
       if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
-      if (desktopMode && !switching && view === "collie") {
-        const useRestore = lockSnap && !userScrolled ? { restore: lockSnap, once: true } : undefined;
-        renderSuper(useRestore);
+      if (!glided && desktopMode && !switching && view === "collie") {
+        postCloseRender();
       } else if (!desktopMode && !switching) {
         reconcileMobileViewportAfterReturn();
       }
     };
-    let glided = false;
     if (opts.immediate || switching || reduced) {
       hideNow();
     } else if (desktopCloseAnim) {
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
-        ? computeCollieShiftPx(280) : 0;
-      glided = runDesktopDrawerGlide({ kind: "close", drawerEl: pane, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
+        ? computeCollieShiftPx(280, preSideW) : 0;
+      glided = runDesktopDrawerGlide({
+        kind: "close", drawerEl: pane, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap,
+        sideW: preSideW, gutter: preGutter, mineEls: preM?.mineEls || [],
+        onDone: hideNow, onPostGlide: postCloseRender,
+      });
       if (!glided) { paneTimer = setTimeout(hideNow, 170); if (pane) pane._sdHideTimer = paneTimer; }
     } else if (overlayCloseAnim) {
       paneTimer = playOverlaySheetClose(pane, fileScrim, hideNow);
@@ -44541,6 +44905,7 @@
     let glided = false;
     if (stageKind) glided = runDesktopDrawerGlide({ kind: stageKind, drawerEl: pane, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(viewScroller("collie"));
     if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   });
   document.addEventListener("keydown", (e) => {
@@ -46289,7 +46654,7 @@
     const shiftMode = view === "collie" && !blockedByDrawer && keepSlot ? "notes" : "none";
     if (opts.deferShift) {
       _collieShiftMode = shiftMode;
-      _collieShiftTarget = shiftMode === "notes" && isWideNotesViewport() ? computeCollieShiftPx(280) : 0;
+      _collieShiftTarget = shiftMode === "notes" && isWideNotesViewport() ? computeCollieShiftPx(280, opts.sideW) : 0;
     } else {
       syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || blockedByDrawer });
     }
@@ -47070,6 +47435,7 @@
       else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
     }
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(viewScroller("collie"));
     if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
@@ -47801,7 +48167,10 @@
     }
     const prevCount = tdLastCount;
     const sliceStart = Math.max(0, Math.min(th.list.length, Number(opts.sliceStart) || 0));
-    const renderedCount = th.list.length - sliceStart;
+    const sliceEnd = opts.sliceEnd != null
+      ? Math.max(sliceStart, Math.min(th.list.length, Number(opts.sliceEnd)))
+      : th.list.length;
+    const renderedCount = sliceEnd - sliceStart;
     const activeInlineDrawer = (() => {
       const f = getActiveInlineFocus();
       return f && f.inDrawer ? f : null;
@@ -47838,11 +48207,12 @@
     const sig = JSON.stringify([
       th.rootId,
       sliceStart,
+      sliceEnd,
       curDayStamp,
       th.missingRoot?.id || "",
       tdLoadingRoot ? 1 : 0,
       canLoadOlder() ? 1 : 0,
-      th.list.slice(sliceStart).map((m) => {
+      th.list.slice(sliceStart, sliceEnd).map((m) => {
         const k = entryKey(m);
         const idx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
@@ -47884,7 +48254,7 @@
           },
         });
       }
-      for (let i = sliceStart; i < th.list.length; i++) {
+      for (let i = sliceStart; i < sliceEnd; i++) {
         const m = th.list[i];
         const k = entryKey(m);
         const isRoot = !th.missingRoot && i === 0;
@@ -48057,11 +48427,22 @@
     const hadThread = !!appEl.classList.contains("has-thread");
     const wasAnyDrawer = isAnyRightDrawerOpen();
     const desktopMode = isDesktopDrawerViewport();
+    if (desktopMode) {
+      const ae = document.activeElement;
+      if (ae && $("#v-collie")?.contains?.(ae) && typeof ae.blur === "function") ae.blur();
+    }
     const closingNotesOverlay = !isWideNotesViewport() && notesOpen;
     const prevOpenW = wasAnyDrawer ? (_drawerGlideState ? _drawerGlideState.targetW : _lastDrawerW) : 0;
-    const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW) : 0;
     const sc = desktopMode && view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc && !hadThread ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const preM = desktopMode ? captureDesktopDrawerMetrics(sc, { skipLockSnap: hadThread }) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : null;
+    const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW, preSideW, preGutter) : 0;
+    const targetNextW = desktopMode ? unifiedDrawerW(preSideW) : (_lastThreadW || _lastDrawerW || 432);
+    if (desktopMode && !hadThread && !wasAnyDrawer && !opts.immediate && sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
     applyDrawerReturnOnOpen(opts);
     if (appEl.classList.contains("has-file")) closeFilePane({ immediate: true, switching: true });
     if (activeWorkerKey) closeWorkerDrawer({ immediate: true, switching: true });
@@ -48087,7 +48468,7 @@
       tdWorkersSig = "";
       tdLastCount = 0;
     }
-    applyThreadWidth();
+    applyThreadWidth(preSideW >= 0 ? preSideW : undefined);
     const nextW = _lastThreadW || _lastDrawerW || 432;
     const mobileSwap = !isDesktopDrawerViewport() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     clearTimeout(tdDrawer._fullRenderTimer);
@@ -48135,34 +48516,50 @@
     syncThreadWideUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadThread && !opts.immediate && desktopMode });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW });
     }
+    let desktopPostBackfill = null;
     let glided = false;
+    const onOpenPostGlide = () => {
+      if (activeThreadRoot === realRoot && !tdDrawer.hidden) {
+        if (desktopPostBackfill) {
+          const fn = desktopPostBackfill;
+          desktopPostBackfill = null;
+          fn();
+        }
+        if (thPopList) {
+          const curEntries = chatEntries();
+          renderCollieThreadsMenu(computeReplyThreads(curEntries), curEntries);
+        }
+      }
+    };
     if (mobileSwap && !hadThread && !opts.immediate) {
       playMobileSheetSwap(tdDrawer, opts.restoring ? "return" : "drill");
     } else if (!hadThread && !opts.immediate) {
       if (!wasAnyDrawer) {
-        glided = runDesktopDrawerGlide({ kind: "open", drawerEl: tdDrawer, fromW: 0, toW: nextW, startOffset: prevVisualShift, lockSnap });
+        glided = runDesktopDrawerGlide({
+          kind: "open", drawerEl: tdDrawer, fromW: 0, toW: nextW, startOffset: prevVisualShift, lockSnap,
+          sideW: preSideW, gutter: preGutter, onPostGlide: onOpenPostGlide,
+        });
         if (!glided) playDrawerTransition(tdDrawer, false);
       } else {
-        if (nextW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevOpenW, toW: nextW, lockSnap });
-        else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevOpenW, toW: nextW, lockSnap });
+        if (nextW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onOpenPostGlide });
+        else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onOpenPostGlide });
         playDrawerTransition(tdDrawer, true);
       }
     }
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
     if (desktopMode) {
-      // Quietly hide the main-stream thinking row and clear left focus while side-by-side drawer takes focus.
+      // Quietly hide the main-stream thinking row while side-by-side drawer takes focus.
       const wk = $("#super-working"), st = $("#router-status");
       if (wk) wk.hidden = true;
       if (st) st.hidden = false;
-      const ae = document.activeElement;
-      if (ae && $("#v-collie")?.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     }
     clearTimeout(tdDrawer._markTimer);
     tdDrawer._markTimer = 0;
     if (desktopMode) {
-      syncActiveThreadMarks(info);
+      syncActiveThreadMarks(info, { skipMenu: glided });
     } else {
       if ($("#super-thread")?.querySelector?.(".in-active-thread")) {
         // Mobile bottom sheet covers #super-thread completely; only clear stale marks if resized from desktop.
@@ -48175,36 +48572,64 @@
     }
     const hasRestore = typeof opts.restoreScrollTop === "number";
     const alreadyWarm = tdListEl?._tdRoot === realRoot && (tdListEl?.childElementCount || 0) >= resolved.list.length;
-    const mobileColdSlice = !desktopMode && !hadThread && !opts.immediate && !hasRestore && !alreadyWarm && resolved.list.length > 6;
+    let coldCap = 6;
+    if (desktopMode && resolved.list.length > 6) {
+      let sampleChars = 0;
+      const sampleN = Math.min(6, resolved.list.length);
+      for (let i = resolved.list.length - sampleN; i < resolved.list.length; i++) {
+        sampleChars += (resolved.list[i]?.text || "").length;
+      }
+      coldCap = (sampleChars / sampleN) >= 180 ? 6 : 8;
+    }
+    const coldSlice = (desktopMode ? glided : true) && !hadThread && !opts.immediate && !hasRestore && !alreadyWarm && resolved.list.length > coldCap;
     let initialSliceStart = 0;
-    if (mobileColdSlice) {
+    let initialSliceEnd = resolved.list.length;
+    if (coldSlice) {
       const fIdx = focusMsgId ? resolved.list.findIndex((m) => entryKey(m) === focusMsgId || m.id === focusMsgId) : -1;
       initialSliceStart = fIdx >= 0
-        ? Math.max(0, Math.min(resolved.list.length - 6, fIdx - 2))
-        : Math.max(0, resolved.list.length - 6);
+        ? Math.max(0, Math.min(resolved.list.length - coldCap, fIdx - (desktopMode ? 3 : 2)))
+        : Math.max(0, resolved.list.length - coldCap);
+      initialSliceEnd = desktopMode
+        ? Math.min(resolved.list.length, initialSliceStart + coldCap)
+        : resolved.list.length;
     }
     renderThreadDrawer({
       allEntries,
       info,
       focusMsgId,
-      instantFocus: !desktopMode && !hadThread && !opts.immediate,
+      instantFocus: (!desktopMode || glided) && !hadThread && !opts.immediate,
       scrollBottom: !focusMsgId && !hasRestore,
       restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
       sliceStart: initialSliceStart,
+      sliceEnd: initialSliceEnd,
       force: !alreadyWarm,
     });
-    if (initialSliceStart > 0) {
+    if (initialSliceStart > 0 || initialSliceEnd < resolved.list.length) {
       let remStart = initialSliceStart;
+      let remEnd = initialSliceEnd;
       const mountNextChunk = () => {
         tdDrawer._fullRenderTimer = 0;
         if (activeThreadRoot !== realRoot || tdDrawer.hidden) return;
-        remStart = Math.max(0, remStart - 4);
-        renderThreadDrawer({ sliceStart: remStart, preserveAnchor: true, skipMeta: true });
-        if (remStart > 0) {
-          tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 40);
+        if (isLayoutGliding()) {
+          tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
+          return;
+        }
+        const stepSz = 4;
+        if (remEnd < resolved.list.length) {
+          remEnd = Math.min(resolved.list.length, remEnd + stepSz);
+        } else if (remStart > 0) {
+          remStart = Math.max(0, remStart - stepSz);
+        }
+        renderThreadDrawer({ sliceStart: remStart, sliceEnd: remEnd, preserveAnchor: true, skipMeta: true });
+        if (remStart > 0 || remEnd < resolved.list.length) {
+          tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
         }
       };
-      tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
+      if (desktopMode && glided) {
+        desktopPostBackfill = mountNextChunk;
+      } else {
+        tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
+      }
     }
     if (resolved.missingRoot && canLoadOlder()) {
       ensureThreadRootLoaded(activeThreadRoot, false);
@@ -48230,13 +48655,19 @@
     const ae = document.activeElement;
     if (ae && tdDrawer.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
     const closingW = _lastThreadW || _lastDrawerW || 432;
-    const startOffset = desktopMode && !switching && hadThread ? captureCollieVisualShift(true, closingW) : 0;
+    const preM = desktopMode && !switching && hadThread ? captureDesktopDrawerMetrics(sc, { captureMine: true }) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : (sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null);
+    const startOffset = desktopMode && !switching && hadThread ? captureCollieVisualShift(true, closingW, preSideW, preGutter) : 0;
     if (switching) finishDrawerGlide(true);
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const desktopCloseAnim = !opts.immediate && !switching && !reduced && hadThread && desktopMode && !tdDrawer.hidden;
     const overlayCloseAnim = !opts.immediate && !switching && !reduced && !desktopMode && wasOpen && !tdDrawer.hidden;
+    if (desktopCloseAnim && sc && mainColWidthChangesForDrawer(closingW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
     clearTimeout(tdDrawer._markTimer);
     tdDrawer._markTimer = 0;
     clearTimeout(tdDrawer._fullRenderTimer);
@@ -48251,11 +48682,14 @@
     tdLastSig = "";
     tdWorkersSig = "";
     tdLastCount = 0;
-    if (!overlayCloseAnim && tdWorkersEl) { tdWorkersEl.hidden = true; tdWorkersEl.innerHTML = ""; }
+    if (!overlayCloseAnim && !desktopCloseAnim && tdWorkersEl) { tdWorkersEl.hidden = true; tdWorkersEl.innerHTML = ""; }
     if (desktopCloseAnim) {
       resetDrawerMotion(tdDrawer);
       tdDrawer.style.setProperty("--drawer-close-w", closingW + "px");
       tdDrawer.classList.add("is-closing");
+      if (appEl.classList.contains("thread-wide") || appEl.classList.contains("drawer-wide")) {
+        tdDrawer.classList.add("is-closing-wide");
+      }
     } else if (overlayCloseAnim) {
       resetDrawerMotion(tdDrawer, { keepWillChange: true });
       tdDrawer.classList.add("is-sheet-closing");
@@ -48280,7 +48714,7 @@
     syncThreadWideUI();
     if (!switching) syncDrawerBackButtons();
     if (!switching) ensureDockedSidebarInteractive();
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
     tdDrawer.setAttribute("aria-hidden", "true");
     clearTimeout(tdHideTimer);
     tdHideTimer = 0;
@@ -48301,13 +48735,24 @@
       }
       if (!desktopMode && !switching) reconcileMobileViewportAfterReturn();
     };
+    const postCloseSync = () => {
+      if (activeThreadRoot || appEl.classList.contains("has-thread")) return;
+      if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
+        syncActiveThreadMarks();
+        if (hadThread && desktopMode) renderSuper();
+      }
+    };
     let glided = false;
     if (opts.immediate || switching || reduced) {
       hideNow();
     } else if (desktopCloseAnim) {
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
-        ? computeCollieShiftPx(280) : 0;
-      glided = runDesktopDrawerGlide({ kind: "close", drawerEl: tdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
+        ? computeCollieShiftPx(280, preSideW) : 0;
+      glided = runDesktopDrawerGlide({
+        kind: "close", drawerEl: tdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap,
+        sideW: preSideW, gutter: preGutter, mineEls: preM?.mineEls || [],
+        onDone: hideNow, onPostGlide: postCloseSync,
+      });
       if (!glided) { tdHideTimer = setTimeout(hideNow, 170); if (tdDrawer) tdDrawer._sdHideTimer = tdHideTimer; }
     } else if (overlayCloseAnim) {
       tdHideTimer = playOverlaySheetClose(tdDrawer, tdScrim, hideNow);
@@ -48322,16 +48767,26 @@
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
-      if (desktopMode || $("#super-thread")?.querySelector?.(".in-active-thread")) {
-        syncActiveThreadMarks();
-      }
-      if (hadThread && desktopMode) {
-        renderSuper();
+      if (glided) {
+        // Clear active thread highlight immediately in place (<0.2ms), while deferring full
+        // menu rebuild & renderSuper() to post-glide idle so Frame 0 stays <10ms.
+        syncActiveThreadMarks(null, { skipMenu: true });
+        if (thPopList) {
+          for (const it of thPopList.querySelectorAll?.(".th-pop-item.active") || []) it.classList.remove("active");
+        }
+      } else {
+        if (desktopMode || $("#super-thread")?.querySelector?.(".in-active-thread")) {
+          syncActiveThreadMarks();
+        }
+        if (hadThread && desktopMode) {
+          renderSuper();
+        }
       }
     }
   }
   function locateFromDrawer(msgId) {
     if (!msgId) return;
+    if (typeof flushParkedSuperRows === "function") flushParkedSuperRows();
     if (!isDesktopDrawerViewport() && activeThreadRoot) closeThreadDrawer({ dismissAll: true });
     requestAnimationFrame(() => jumpToEntry(msgId));
   }
@@ -50070,11 +50525,14 @@
     const { cacheKey = "", rawSig = "", isAlive = null, allowReveal = false, switchFade = false } = opts;
     const mobile = !isDesktopDrawerViewport();
     const alive = () => !isAlive || isAlive();
+    const desktopGlideSlice = !mobile && _drawerGlideState?.drawerEl === wdDrawer && _drawerGlideState?.kind === "open"
+      && Array.isArray(msgs) && msgs.length > 16;
     const paintNow = (tailOnlyPrepping) => {
       if (!alive()) return;
+      const sliceDesktop = !tailOnlyPrepping && desktopGlideSlice;
       drawThread(msgs, wdThreadEl, emptyMsg, {
-        tailGroups: mobile ? wdMobileTailGroups() : 0,
-        deferBackfill: tailOnlyPrepping,
+        tailGroups: (mobile || sliceDesktop) ? wdMobileTailGroups() : 0,
+        deferBackfill: tailOnlyPrepping || sliceDesktop,
         skipSyncScroll: tailOnlyPrepping,
         revealFromSkel: !tailOnlyPrepping && allowReveal,
         cacheKey,
@@ -50084,6 +50542,13 @@
       if (!wdThreadEl._chunking) {
         wdThreadEl._renderedCacheKey = cacheKey;
         wdThreadEl._rawMsgsSig = rawSig;
+      }
+      if (sliceDesktop && wdDrawer) {
+        wdDrawer._onDesktopGlideSettled = () => {
+          if (!alive()) return;
+          hydrateRichContent(wdThreadEl);
+          wdThreadEl._startBackfill?.();
+        };
       }
       if (!tailOnlyPrepping && switchFade && !allowReveal && !wdThreadEl.classList?.contains?.("is-content-reveal")) {
         triggerWdSwitchFade(wdThreadEl);
@@ -50735,9 +51200,16 @@
     const closingNotesOverlay = !isWideNotesViewport() && notesOpen;
     const prevOpenW = wasAnyDrawer ? (_drawerGlideState ? _drawerGlideState.targetW : _lastDrawerW) : 0;
     const desktopMode = isDesktopDrawerViewport();
-    const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW) : 0;
     const sc = desktopMode && view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = desktopMode && sc && !hadWorker ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const preM = desktopMode ? captureDesktopDrawerMetrics(sc, { skipLockSnap: hadWorker }) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : null;
+    const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW, preSideW, preGutter) : 0;
+    const targetNextW = desktopMode ? unifiedDrawerW(preSideW) : (_lastWorkerW || _lastDrawerW || 480);
+    if (desktopMode && !hadWorker && !wasAnyDrawer && !opts.immediate && sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
     applyDrawerReturnOnOpen(opts);
     closePick();
     closeDirPick(false);
@@ -50801,7 +51273,7 @@
       sidePaneOverlay = "";
       syncNotebookVisibility({ immediate: true });
     }
-    applyWorkerWidth();
+    applyWorkerWidth(preSideW >= 0 ? preSideW : undefined);
     const nextW = _lastWorkerW || _lastDrawerW || 480;
     const mobileSwap = !desktopMode && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     const handoffScrim = (wasAnyDrawer || closingNotesOverlay) && !desktopMode;
@@ -50855,21 +51327,31 @@
     syncWorkerWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer, deferShift: !hadWorker && desktopMode });
+      syncNotebookVisibility({ immediate: wasAnyDrawer, deferShift: !hadWorker && desktopMode, sideW: preSideW });
     }
+    wdDrawer._onDesktopGlideSettled = null;
+    const onWdOpenPostGlide = () => {
+      const cb = wdDrawer._onDesktopGlideSettled;
+      wdDrawer._onDesktopGlideSettled = null;
+      if (cb) cb();
+    };
     let glided = false;
     if (mobileSwap && !hadWorker) {
       playMobileSheetSwap(wdDrawer, opts.restoring ? "return" : "drill");
     } else if (!hadWorker) {
       if (!wasAnyDrawer) {
-        glided = runDesktopDrawerGlide({ kind: "open", drawerEl: wdDrawer, fromW: 0, toW: nextW, startOffset: prevVisualShift, lockSnap });
+        glided = runDesktopDrawerGlide({
+          kind: "open", drawerEl: wdDrawer, fromW: 0, toW: nextW, startOffset: prevVisualShift, lockSnap,
+          sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide,
+        });
         if (!glided) playDrawerTransition(wdDrawer, false);
       } else {
-        if (nextW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap });
-        else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap });
+        if (nextW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide });
+        else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide });
         playDrawerTransition(wdDrawer, true);
       }
       if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+      if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
       if (desktopMode && lockSnap && view === "collie") {
         beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
       }
@@ -50908,14 +51390,21 @@
       clearDrawerReturnStack({ syncHistory: dismissAll });
     }
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
     const closingW = _lastWorkerW || _lastDrawerW || 480;
-    const startOffset = desktopMode && !switching && hadWorker ? captureCollieVisualShift(true, closingW) : 0;
+    const preM = desktopMode && !switching && hadWorker ? captureDesktopDrawerMetrics(sc, { captureMine: true }) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : (sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null);
+    const startOffset = desktopMode && !switching && hadWorker ? captureCollieVisualShift(true, closingW, preSideW, preGutter) : 0;
     if (switching) finishDrawerGlide(true);
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const wasPreppingOffscreen = !desktopMode && !!wdDrawer.classList?.contains("is-sheet-prep");
     const desktopCloseAnim = !opts.immediate && !switching && !reduced && hadWorker && desktopMode && !wdDrawer.hidden;
     const overlayCloseAnim = !opts.immediate && !switching && !reduced && !desktopMode && wasOpen && !wdDrawer.hidden && !wasPreppingOffscreen;
+    if (desktopCloseAnim && sc && mainColWidthChangesForDrawer(closingW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
+    wdDrawer._onDesktopGlideSettled = null;
 
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
@@ -50988,6 +51477,7 @@
       resetDrawerMotion(wdDrawer);
       wdDrawer.style.setProperty("--drawer-close-w", closingW + "px");
       wdDrawer.classList.add("is-closing");
+      if (appEl.classList.contains("drawer-wide")) wdDrawer.classList.add("is-closing-wide");
     } else if (overlayCloseAnim) {
       resetDrawerMotion(wdDrawer, { keepWillChange: true });
       wdDrawer.classList.add("is-sheet-closing");
@@ -51011,7 +51501,7 @@
     if (!switching) syncDrawerBackButtons();
     if (!switching) ensureDockedSidebarInteractive();
     syncSideActive({ skipBadge: true });
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
     wdDrawer.setAttribute("aria-hidden", "true");
     syncQuotaContext();
     clearTimeout(wdHideTimer);
@@ -51045,8 +51535,12 @@
       hideNow();
     } else if (desktopCloseAnim) {
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
-        ? computeCollieShiftPx(280) : 0;
-      glided = runDesktopDrawerGlide({ kind: "close", drawerEl: wdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
+        ? computeCollieShiftPx(280, preSideW) : 0;
+      glided = runDesktopDrawerGlide({
+        kind: "close", drawerEl: wdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap,
+        sideW: preSideW, gutter: preGutter, mineEls: preM?.mineEls || [],
+        onDone: hideNow,
+      });
       if (!glided && !wdDrawer.hidden) { wdHideTimer = setTimeout(hideNow, 170); if (wdDrawer) wdDrawer._sdHideTimer = wdHideTimer; }
     } else if (overlayCloseAnim) {
       wdHideTimer = playOverlaySheetClose(wdDrawer, wdScrim, hideNow);
@@ -51139,6 +51633,7 @@
       if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
       else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
       if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+      if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(viewScroller("collie"));
       if (curWdMode() === "screen" && !isLayoutGliding()) requestAnimationFrame(() => fitWdTerm());
       if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
     });

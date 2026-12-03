@@ -69,12 +69,12 @@
   .notepane {
     will-change: transform, opacity;
     transition:
-      opacity 115ms ease-out,
-      transform 170ms cubic-bezier(.22, 1, .36, 1),
-      visibility 0ms linear 170ms;
+      opacity 95ms ease-out,
+      transform 150ms cubic-bezier(.22, 1, .36, 1),
+      visibility 0ms linear 150ms;
   }
   .notepane .np-body {
-    transition: opacity 105ms ease-out, transform 140ms ease-out;
+    transition: opacity 85ms ease-out, transform 120ms ease-out;
   }
   .notepane:not(.is-hidden) {
     transition:

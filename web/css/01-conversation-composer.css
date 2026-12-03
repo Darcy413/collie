@@ -15,6 +15,15 @@
 .thread > .tools:first-child { margin-top: 14px; }
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
+/* Transient offscreen row parking ONLY during desktop drawer width changes (exact
+   pre-measured contain-intrinsic-block-size, restored in <=4ms idle slices after
+   glide settles): keeps layout cost O(visible rows) instead of O(all messages)
+   without any content-visibility: auto scroll-up height mismatch. */
+@supports (content-visibility: hidden) {
+  #super-thread > .is-layout-parked {
+    content-visibility: hidden;
+  }
+}
 /* Do not apply content-visibility: auto to #super-thread rows: the main chat
    opens at the bottom and scrolls upward into never-laid-out messages above the
    viewport, where placeholder-vs-actual height mismatches cause violent scroll

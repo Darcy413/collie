@@ -575,7 +575,7 @@
     const shiftMode = view === "collie" && !blockedByDrawer && keepSlot ? "notes" : "none";
     if (opts.deferShift) {
       _collieShiftMode = shiftMode;
-      _collieShiftTarget = shiftMode === "notes" && isWideNotesViewport() ? computeCollieShiftPx(280) : 0;
+      _collieShiftTarget = shiftMode === "notes" && isWideNotesViewport() ? computeCollieShiftPx(280, opts.sideW) : 0;
     } else {
       syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || blockedByDrawer });
     }

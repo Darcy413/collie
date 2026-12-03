@@ -1071,8 +1071,13 @@
     }
     const top = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollTop) || 0) : 0;
     const left = opts.restoringFileNav ? Math.max(0, Number(opts.restoreScrollLeft) || 0) : 0;
-    bodyEl.scrollTop = top;
-    bodyEl.scrollLeft = left;
+    // When fresh content just replaced innerHTML at the top (top=0, left=0) and we already
+    // reset scroll before injecting the heavy DOM, skip synchronous scrollTop writes that
+    // would force an immediate mid-glide layout of the entire freshly parsed Markdown tree.
+    if (opts.restoringFileNav || !opts.preResetScroll) {
+      bodyEl.scrollTop = top;
+      bodyEl.scrollLeft = left;
+    }
     if (opts.restoringFileNav && (top > 0 || left > 0) && typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
         if (seqId === fileSeq && bodyEl) {
@@ -1468,15 +1473,17 @@
     }
     if (MD_EXT.test(usedPath)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: tx("file.copyMd", "复制 Markdown 源码"), downloadable: canDl, wideHref: wHref });
+      if (!opts.restoringFileNav && !opts.anchor) { body.scrollTop = 0; body.scrollLeft = 0; }
       body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { basePath: f.path || usedPath })}</div>${cut}`;
       hydrateRichContent(body);
-      applyFileScroll(body, seq, opts);
+      applyFileScroll(body, seq, { ...opts, preResetScroll: !opts.restoringFileNav && !opts.anchor });
       if (view === "collie") syncActiveFileMarks($("#super-thread"), f.path || usedPath);
       return;
     }
+    if (!opts.restoringFileNav && !opts.anchor) { body.scrollTop = 0; body.scrollLeft = 0; }
     const lang = renderCodeBody(body, usedPath, text, cut, "fv-code-src", false);
     syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: tx("file.copyAll", "复制全文"), downloadable: canDl, wideHref: wHref });
-    applyFileScroll(body, seq, opts);
+    applyFileScroll(body, seq, { ...opts, preResetScroll: !opts.restoringFileNav && !opts.anchor });
     if (view === "collie") syncActiveFileMarks($("#super-thread"), f.path || usedPath);
   }
   async function openWideFile(rawQuery, restore = null) {

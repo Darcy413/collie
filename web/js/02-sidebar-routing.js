@@ -827,12 +827,10 @@
           if (collieLayoutLock !== lock) return;
           if (sync) { finish(); return; }
           if (_isGlideActive()) {
-            // Keep collieLayoutLock armed for the full glide duration; _drawerGlideCleanup
-            // releases it atomically once the final grid track settles.
-            if (view === "collie") {
-              applyColliePos(sc, snap);
-              updateSuperJump();
-            }
+            // Re-anchor scrollTop once after Frame 0 layout commits (already clean — 0 forced
+            // reflow when offscreen rows are parked) while keeping collieLayoutLock armed for
+            // the full glide duration until _drawerGlideCleanup settles it.
+            if (view === "collie") applyColliePos(sc, snap);
             return;
           }
           finish();

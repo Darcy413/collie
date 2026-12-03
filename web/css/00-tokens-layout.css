@@ -23,6 +23,31 @@
   inherits: false;
   initial-value: 432px;
 }
+@property --drawer-stage-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --drawer-close-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 432px;
+}
+@property --drawer-col-cap {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 780px;
+}
+@property --drawer-comp-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 804px;
+}
+@property --thread-top-pr {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @property --vtop { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --kb-inset { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --kb-top { syntax: "<length>"; inherits: false; initial-value: 0px; }

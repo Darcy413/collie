@@ -206,8 +206,11 @@ dialog#launch {
   .app.has-drawer.is-drawer-narrowing .side-drawer .tl-step.is-running .tl-line::after {
     animation-play-state: paused !important;
   }
-  #v-collie.has-drawer-col-cap {
-    --col: var(--drawer-col-cap, 780px);
+  /* Non-inheriting per-container width caps: keeps --col on #v-collie untouched so
+     staging/clearing column cap never triggers a 40k-node UpdateLayoutTree recalc. */
+  #v-collie.has-drawer-col-cap .thread,
+  #v-collie.has-drawer-col-cap .working-row {
+    padding-inline: max(20px, calc((100% - var(--drawer-col-cap, var(--col))) / 2));
   }
   #v-collie.has-drawer-col-cap .composer {
     padding-inline: max(12px, calc((100% - var(--drawer-comp-w, calc(var(--col) + 24px))) / 2));
@@ -1262,20 +1265,32 @@ body.dragging { cursor: col-resize; user-select: none; }
 @media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
   .app.drawer-wide .head-text-btn:not(.notes-head-btn),
   .app.has-thread.thread-wide .head-text-btn:not(.notes-head-btn) { padding: 0 7px; gap: 3.5px; }
+  .threadpane.is-closing.is-closing-wide .td-head,
   .app.drawer-wide .sd-head,
   .app.has-thread.thread-wide .td-head { padding-left: 22px; padding-right: 12px; }
-  .app.has-thread.thread-wide .td-body { padding: 18px 26px 28px; }
-  .app.has-thread.thread-wide .td-workers { padding-left: 22px; padding-right: 18px; }
+  .app.has-thread.thread-wide .td-body,
+  .threadpane.is-closing.is-closing-wide .td-body { padding: 18px 26px 28px; }
+  .app.has-thread.thread-wide .td-workers,
+  .threadpane.is-closing.is-closing-wide .td-workers { padding-left: 22px; padding-right: 18px; }
   .app.has-thread.thread-wide .td-foot,
-  .app.has-worker.drawer-wide .wd-foot { padding: 10px 22px 14px; }
+  .threadpane.is-closing.is-closing-wide .td-foot,
+  .app.has-worker.drawer-wide .wd-foot,
+  .workerpane.is-closing.is-closing-wide .wd-foot { padding: 10px 22px 14px; }
   .app.has-worker.drawer-wide .wd-summary,
-  .app.has-worker.drawer-wide .wd-bar { padding-left: 22px; padding-right: 18px; }
-  .app.has-worker.drawer-wide .wd-thread { padding: 32px max(28px, calc((100% - var(--wd-col, 680px)) / 2)) 32px; }
+  .workerpane.is-closing.is-closing-wide .wd-summary,
+  .app.has-worker.drawer-wide .wd-bar,
+  .workerpane.is-closing.is-closing-wide .wd-bar { padding-left: 22px; padding-right: 18px; }
+  .app.has-worker.drawer-wide .wd-thread,
+  .workerpane.is-closing.is-closing-wide .wd-thread { padding: 32px max(28px, calc((100% - var(--wd-col, 680px)) / 2)) 32px; }
   .app.has-worker.drawer-wide .wd-skel-veil { padding: 32px max(28px, calc((100% - var(--wd-col, 680px)) / 2)) 32px; }
-  .app.has-worker.drawer-wide .wd-live { padding-inline: max(28px, calc((100% - var(--wd-col, 680px)) / 2)); }
-  .app.has-file.drawer-wide .fv-body:not(.is-code):not(.is-html):not(.is-csv) { padding: 14px 26px 28px; }
-  .app.has-thread.thread-wide .td-text .thumb { --thumb-max-w: 320px; --thumb-max-h: 220px; }
-  .app.has-thread.thread-wide .td-text.td-user-text .thumbs > .thumb:only-child { --thumb-max-w: 460px; --thumb-max-h: 300px; }
+  .app.has-worker.drawer-wide .wd-live,
+  .workerpane.is-closing.is-closing-wide .wd-live { padding-inline: max(28px, calc((100% - var(--wd-col, 680px)) / 2)); }
+  .app.has-file.drawer-wide .fv-body:not(.is-code):not(.is-html):not(.is-csv),
+  .filepane.is-closing.is-closing-wide .fv-body:not(.is-code):not(.is-html):not(.is-csv) { padding: 14px 26px 28px; }
+  .app.has-thread.thread-wide .td-text .thumb,
+  .threadpane.is-closing.is-closing-wide .td-text .thumb { --thumb-max-w: 320px; --thumb-max-h: 220px; }
+  .app.has-thread.thread-wide .td-text.td-user-text .thumbs > .thumb:only-child,
+  .threadpane.is-closing.is-closing-wide .td-text.td-user-text .thumbs > .thumb:only-child { --thumb-max-w: 460px; --thumb-max-h: 300px; }
   /* Side-by-side focus drawer: gently recede the left main stream and suppress mirrored motion/pulses;
      hovering, focusing, or clicking the left stream restores full opacity immediately. */
   .app.has-thread #v-collie .viewer,
@@ -1292,11 +1307,7 @@ body.dragging { cursor: col-resize; user-select: none; }
     opacity: 1;
   }
   .app.has-thread #super-working,
-  .app.has-thread #super-working .wk-t,
-  .app.has-thread #super-thread > .say,
-  .app.has-thread #super-thread > .mine,
-  .app.has-thread #super-thread > .event:not(.flash),
-  .app.has-thread #super-thread .reply-picked-tag {
+  .app.has-thread #super-working .wk-t {
     animation: none !important;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -1372,7 +1383,8 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   contain: layout style;
 }
 @supports (content-visibility: auto) {
-  #td-list > .td-node:nth-last-child(n+31) {
+  #td-list > .td-node:nth-last-child(n+31),
+  #td-list > .td-node:nth-last-child(n+9) {
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 5.5rem;
   }

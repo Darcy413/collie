@@ -200,6 +200,7 @@
       closeCollieMenus();
       clearDrawerReturnStack({ syncHistory: false });
       superSearchOpen = true;
+      if (typeof flushParkedSuperRows === "function") flushParkedSuperRows();
       wrap.hidden = false;
       btn.classList.add("on");
       btn.setAttribute("aria-expanded", "true");
