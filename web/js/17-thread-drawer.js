@@ -1531,7 +1531,10 @@
     const switching = !!opts.switching;
     const desktopMode = isDesktopDrawerViewport();
     const dismissAll = !!opts.dismissAll;
-    if (!switching && !opts.immediate && !dismissAll && activeThreadRoot && drawerReturnStack.length > 0) {
+    if (!opts.immediate && !switching && !activeThreadRoot && !hadThread && !tdDrawer.hidden && (tdDrawer.classList?.contains("is-closing") || tdDrawer.classList?.contains("is-sheet-closing"))) {
+      return;
+    }
+    if (!switching && !opts.immediate && !dismissAll && !opts.skipReturnPop && activeThreadRoot && drawerReturnStack.length > 0) {
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {

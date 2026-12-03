@@ -180,8 +180,17 @@ dialog#launch {
     background: var(--bg);
     box-shadow: none;
     pointer-events: none;
+    backface-visibility: hidden;
     will-change: transform, opacity;
     transition: none;
+  }
+  .side-drawer.is-closing .thread-skel .sk,
+  .side-drawer.is-closing .dot,
+  .side-drawer.is-closing .dot::after,
+  .side-drawer.is-closing .tl-node-live::after,
+  .side-drawer.is-closing .tl-capsule.is-live .tl-cap-main::after,
+  .side-drawer.is-closing .tl-step.is-running .tl-line::after {
+    animation-play-state: paused !important;
   }
   @media (prefers-reduced-motion: no-preference) {
     .side-drawer.is-entering > .sd-inner {
