@@ -162,6 +162,8 @@
     settings: null,     // { data }
   };
   let intWarmPromise = null;
+  let settingsWarmPromise = null;
+  let settingsCacheGen = 0;
   let pluginsFetchPromise = null;
   let pluginsFetchGen = 0;
   let larkCache = { at: 0, data: null, promise: null };
@@ -170,6 +172,7 @@
     if (!body) return;
     body.classList.toggle("is-integrations", tab === "integrations");
     if (body._renderedTab && body._renderedTab !== tab) gmIn(body, "is-gm-panel-in", 1);
+    else if (body._renderedTab === tab) gmIn(body, "");
   }
 
   function plgSig(plg, loading) {
@@ -220,12 +223,43 @@
     return intWarmPromise;
   }
 
+  function cacheSettingsData(resp, fromWrite = false) {
+    if (!resp || typeof resp !== "object" || !resp.settings || typeof resp.settings !== "object") {
+      return autoCache.settings?.data || null;
+    }
+    if (fromWrite) {
+      settingsCacheGen++;
+      settingsWarmPromise = null;
+    }
+    const prev = autoCache.settings?.data;
+    const merged = prev && typeof prev === "object"
+      ? { ...prev, ...resp, settings: { ...resp.settings } }
+      : { ...resp, settings: { ...resp.settings } };
+    autoCache.settings = { data: merged };
+    return merged;
+  }
+
+  function fetchSettingsCached() {
+    if (settingsWarmPromise) return settingsWarmPromise;
+    if (!autoCache.settings?.data) apiEtags.delete("settings");
+    const gen = settingsCacheGen;
+    const p = api("/api/super/settings", { etagKey: "settings" }).then((r) => {
+      if (r?._notModified || gen !== settingsCacheGen) return autoCache.settings?.data || null;
+      const merged = cacheSettingsData(r);
+      if (merged?.settings) recommendedBase = { ...(recommendedBase || {}), ...merged.settings };
+      return merged;
+    }).finally(() => {
+      if (settingsWarmPromise === p) settingsWarmPromise = null;
+    });
+    return (settingsWarmPromise = p);
+  }
+
   function scheduleAutoWarmup() {
-    if (autoCache.integrations || intWarmPromise) return;
+    if ((autoCache.integrations || intWarmPromise) && (autoCache.settings || settingsWarmPromise)) return;
     const run = () => {
-      if (!document.hidden && !isLoginVisible() && !autoCache.integrations) {
-        warmAutoIntegrations();
-      }
+      if (document.hidden || isLoginVisible()) return;
+      if (!autoCache.integrations) warmAutoIntegrations();
+      if (!autoCache.settings) fetchSettingsCached().catch(() => null);
     };
     if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1200 });
     else setTimeout(run, 350);
@@ -347,12 +381,7 @@
       return true;
     }
     if (tab === "settings" && autoCache.settings) {
-      const r = autoCache.settings.data;
-      applyAutoBodyMode(body, "settings");
-      body._settingsSig = JSON.stringify(r);
-      body._renderedTab = "settings";
-      body._tabRendered = true;
-      body.innerHTML = settingsHTML(r);
+      mountSettingsView(body, autoCache.settings.data);
       restoreAutoScroll(body, restore);
       return true;
     }
@@ -376,7 +405,8 @@
       disconnectInboxObserver();
     }
     const body = $("#auto-body");
-    const sameTabCached = body._renderedTab === autoTab && !!body._tabRendered;
+    const sameTabCached = body._renderedTab === autoTab && !!body._tabRendered
+      && !(autoTab === "settings" && autoCache.settings && body._settingsSig !== computeSettingsSig(autoCache.settings.data));
     prepAutoScrollBeforeRender(body, restore);
     syncAutoTabsUI(autoTab);
     clearInterval(autoTimer);
@@ -415,10 +445,11 @@
       body._pluginsSig = "";
       body._intSig = "";
       body._settingsSig = "";
+      body._settingsPlgSig = "";
       body._tabRendered = false;
       loadAuto(restore);
     }
-    if (autoTab !== "integrations" && !autoCache.integrations) {
+    if ((autoTab !== "integrations" && !autoCache.integrations) || (autoTab !== "settings" && !autoCache.settings)) {
       scheduleAutoWarmup();
     }
     if (autoTab === "inbox") autoTimer = setInterval(() => { if (!document.hidden && !isLoginVisible()) loadAuto(); }, 4000);
@@ -839,6 +870,67 @@
       em: !!c?.endedHasMore,
     });
   }
+  function computeSettingsSig(r) {
+    const s = r?.settings || null;
+    const ms = (state.machines || []).filter((m) => !m.hub)
+      .map((m) => `${m.id}:${m.alias || ""}:${m.name || ""}:${m.local ? 1 : 0}:${m.online ? 1 : 0}:${m.home || ""}`);
+    return JSON.stringify({ s, rd: r?.router_dir || "", m: ms, lang: curLang() });
+  }
+  function computeSettingsPlgSig(r) {
+    const wm = r?.settings?.worker_machine || "";
+    const pRec = pluginCatalogByMachine.get("") || { dir: "~/.collie/agents", plugins: [], errors: [] };
+    const wRec = wm ? (pluginCatalogByMachine.get(wm) || { plugins: [] }) : pRec;
+    return JSON.stringify({ pd: pRec.dir || "~/.collie/agents", p: pRec.plugins, e: pRec.errors, wp: wRec.plugins });
+  }
+  function mountSettingsView(body, r, sig = computeSettingsSig(r)) {
+    applyAutoBodyMode(body, "settings");
+    body._settingsSig = sig;
+    body._settingsPlgSig = computeSettingsPlgSig(r);
+    body._renderedTab = "settings";
+    body._tabRendered = true;
+    body.innerHTML = settingsHTML(r);
+    bindSettings($("#settings-form"));
+  }
+  function patchSettingsPluginsInPlace(body, nextSet) {
+    const form = $("#settings-form");
+    if (!body || !form || !form.isConnected || view !== "auto" || autoTab !== "settings" || body._renderedTab !== "settings") return false;
+    const pRec = pluginCatalogByMachine.get("") || { dir: "~/.collie/agents", plugins: [], errors: [] };
+    const box = form.querySelector?.("#eng-plugins-box");
+    if (box) box.innerHTML = localPluginsListHTML();
+    const dirPill = form.querySelector?.("[data-engine-plugins-sec] .eng-dir-pill");
+    if (dirPill) dirPill.textContent = pRec.dir || "~/.collie/agents";
+    const syncKind = (sel, html) => {
+      if (!sel || pickOpen === sel || sel._html === html) return;
+      const cur = sel.value;
+      sel._html = html;
+      sel.innerHTML = html;
+      sel.value = cur;
+      syncPick(sel);
+    };
+    if (form.router_kind) syncKind(form.router_kind, settingsRouterKindOptsHTML(form.router_kind.value));
+    if (form.worker_kind) {
+      const wm = form.worker_machine?.value ?? (nextSet?.settings?.worker_machine || "");
+      syncKind(form.worker_kind, settingsWorkerKindOptsHTML(form.worker_kind.value, wm));
+    }
+    const ovMap = (nextSet?.settings?.engine_overrides && typeof nextSet.settings.engine_overrides === "object") ? nextSet.settings.engine_overrides : {};
+    for (const [k, , defaultCmd] of ENGINE_OVERRIDE_ROWS) {
+      const cmdEl = form["engine_override_cmd_" + k];
+      if (!cmdEl) continue;
+      const fileOv = builtinFileOverrideFor(k, "");
+      const cmdVal = String(cmdEl.value || ovMap[k]?.command || "").trim();
+      cmdEl.placeholder = fileOv
+        ? tx("set.engineOverrideFilePh", "当前由文件覆盖：{cmd}（输入可在此接管）", { cmd: fileOv.command })
+        : defaultCmd;
+      const badge = cmdEl.closest?.(".eng-ov-main")?.querySelector?.(".eng-ov-badge");
+      if (badge && !cmdVal) {
+        badge.textContent = fileOv
+          ? tx("set.engineOverrideFileTag", "文件：{file}", { file: fileOv.source_file || (k + ".json") })
+          : tx("common.default", "默认");
+      }
+    }
+    body._settingsPlgSig = computeSettingsPlgSig(autoCache.settings?.data || nextSet);
+    return true;
+  }
 
   async function loadAuto(restore = null) {
     const body = $("#auto-body");
@@ -1041,31 +1133,30 @@
           $("#int-adv-webhook").value = draftWebhook;
         }
       } else {
-        const [r] = await Promise.all([
-          api("/api/super/settings", { etagKey: "settings" }),
-          loadAgentPlugins("", true),
-        ]);
+        const localPlgP = loadAgentPlugins("", false);
+        const nextSet = await fetchSettingsCached();
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
-        const nextSet = r?._notModified ? autoCache.settings?.data : r;
         if (!nextSet) return;
         const wm = nextSet.settings?.worker_machine || "";
-        if (wm) await loadAgentPlugins(wm, true);
-        if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
-        autoCache.settings = { data: nextSet };
-        const pRec = pluginCatalogByMachine.get("") || { plugins: [], errors: [] };
-        const wRec = wm ? (pluginCatalogByMachine.get(wm) || { plugins: [] }) : pRec;
-        const sig = JSON.stringify({ s: nextSet, p: pRec.plugins, e: pRec.errors, wp: wRec.plugins });
-        if (sig !== body._settingsSig || body._renderedTab !== "settings" || !body._tabRendered) {
-          const keepTop = captureKeepTop(body._renderedTab === "settings" && !!body._tabRendered);
-          applyAutoBodyMode(body, "settings");
-          body._settingsSig = sig;
-          body._renderedTab = "settings";
-          body._tabRendered = true;
-          body.innerHTML = settingsHTML(nextSet);
-          applyAfter(keepTop);
-        } else if (restore) {
-          restoreAutoScroll(body, restore);
+        const sig = computeSettingsSig(nextSet);
+        const sameSettings = body._renderedTab === "settings" && !!body._tabRendered;
+        if (sig !== body._settingsSig || !sameSettings) {
+          if (!sameSettings || !(pickOpen && body.contains(pickOpen))) {
+            const keepTop = captureKeepTop(sameSettings);
+            mountSettingsView(body, nextSet, sig);
+            applyAfter(keepTop);
+          }
+        } else {
+          if (computeSettingsPlgSig(nextSet) !== body._settingsPlgSig) patchSettingsPluginsInPlace(body, nextSet);
+          if (restore) restoreAutoScroll(body, restore);
         }
+        const plgTasks = [localPlgP];
+        if (wm) plgTasks.push(loadAgentPlugins(wm, false));
+        Promise.all(plgTasks).then(() => {
+          if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
+          const curData = autoCache.settings?.data || nextSet;
+          if (computeSettingsPlgSig(curData) !== body._settingsPlgSig) patchSettingsPluginsInPlace(body, curData);
+        }).catch(() => {});
       }
     } catch (err) {
       if (err?.aborted) return;

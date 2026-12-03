@@ -189,8 +189,7 @@
       const res = await api("/api/super/settings", { body: { settings: nextSettings } });
       if (res?.settings) {
         recommendedBase = { ...res.settings };
-        if (autoCache.settings) autoCache.settings.data = res;
-        else autoCache.settings = { data: res };
+        cacheSettingsData(res, true);
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
       }
       morningNudge = { status: "enabled" };
@@ -3162,7 +3161,7 @@
     if (!targetDefault || fresh) {
       _renderTargetSig = "";
       try {
-        const s = (await api("/api/super/settings")).settings;
+        const s = ((await fetchSettingsCached()) || {}).settings || {};
         targetDefault = { machine: s.worker_machine || "", kind: s.worker_kind === "antigravity" ? "agy" : s.worker_kind === "oh-my-pi" ? "omp" : s.worker_kind || "claude", model: s.worker_model || "", effort: s.worker_effort || "" };
       } catch { targetDefault ||= { machine: "", kind: "claude", model: "", effort: "" }; }
     }

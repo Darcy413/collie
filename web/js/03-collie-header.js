@@ -376,6 +376,7 @@
         const data = await api("/api/super/settings");
         if (seq !== chpSettingsSeq) return chpSettingsBase;
         if (data && data.settings && typeof data.settings === "object") {
+          cacheSettingsData(data);
           chpSyncSettingsBase(data.settings, routerSnap);
         }
       } catch {
@@ -951,6 +952,7 @@
       } else {
         res = await api("/api/super/settings", { body: { settings: payload } });
       }
+      if (res?.settings) cacheSettingsData(res, true);
       chpCancelSettingsRefresh();
       chpModelSaving = null;
       const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
