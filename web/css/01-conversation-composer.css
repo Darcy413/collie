@@ -1764,9 +1764,19 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .wd-startup-fallback {
     animation: fold-reveal 160ms cubic-bezier(.22, 1, .36, 1);
   }
+  .wd-startup-note.is-startup-rail {
+    opacity: 1;
+    transition: opacity 200ms var(--ease-out-expo);
+  }
+  @starting-style {
+    .wd-startup-note.is-startup-rail {
+      opacity: 0;
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wd-startup-btn { transition: none; }
+  .wd-startup-btn,
+  .wd-startup-note.is-startup-rail { transition: none; }
 }
 @media (max-width: 760px) {
   .msg.user.is-task-fold + .wd-startup-note.is-startup-rail,

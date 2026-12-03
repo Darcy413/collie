@@ -3030,9 +3030,19 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .wd-startup-fallback {
     animation: fold-reveal 160ms cubic-bezier(.22, 1, .36, 1);
   }
+  .wd-startup-note.is-startup-rail {
+    opacity: 1;
+    transition: opacity 200ms var(--ease-out-expo);
+  }
+  @starting-style {
+    .wd-startup-note.is-startup-rail {
+      opacity: 0;
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wd-startup-btn { transition: none; }
+  .wd-startup-btn,
+  .wd-startup-note.is-startup-rail { transition: none; }
 }
 @media (max-width: 760px) {
   .msg.user.is-task-fold + .wd-startup-note.is-startup-rail,
@@ -5216,7 +5226,7 @@ body.dragging { cursor: col-resize; user-select: none; }
   }
   .wd-thread > .thread-skel {
     opacity: 1;
-    transition: opacity 130ms ease-out;
+    transition: opacity 180ms var(--ease-out-expo);
   }
   @starting-style {
     .wd-thread > .thread-skel {
@@ -9057,8 +9067,18 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .thread > .earlier-row {
     transition: opacity 160ms var(--ease-out-expo), transform 160ms var(--ease-out-expo);
   }
+  /* Anti-flash delay (~190ms) + gentle pure-GPU fade for worker/detail earlier loading:
+     fast (<190ms) fetches stay invisible without flashing "加载中…"; genuinely slow fetches
+     fade in calmly and exit immediately with 0ms delay when done. */
+  .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready) {
+    transition: opacity 220ms var(--ease-out-expo) 190ms, transform 220ms var(--ease-out-expo) 190ms;
+  }
+  .thread:not(#super-thread) > .earlier-row.is-loading.is-ready {
+    transition: opacity 220ms var(--ease-out-expo) 0ms, transform 220ms var(--ease-out-expo) 0ms;
+  }
+  .thread > .earlier-row.is-idle,
   .thread > .earlier-row.is-leaving {
-    transition: opacity 180ms ease-out, transform 180ms ease-out;
+    transition: opacity 200ms ease-out 0ms, transform 200ms ease-out 0ms;
   }
   @starting-style {
     .thread > .earlier-row {
@@ -9072,9 +9092,16 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .thread > .earlier-row.is-loading .earlier-dot::after {
     animation: earlier-ring-breathe 1.8s var(--ease-out-expo) infinite;
   }
+  .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready) .earlier-dot-core,
+  .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready) .earlier-dot::after {
+    animation-delay: 190ms;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .thread > .earlier-row,
+  .thread:not(#super-thread) > .earlier-row.is-loading:not(.is-ready),
+  .thread:not(#super-thread) > .earlier-row.is-loading.is-ready,
+  .thread > .earlier-row.is-idle,
   .thread > .earlier-row.is-leaving {
     transition: none;
   }

@@ -79,6 +79,16 @@
   const wdHistoryInflight = new Map();
   const wdHistoryEarlier = new Map();
   const wdHistoryFetchedAt = new Map();
+  const WD_SWITCH_SKEL_DELAY_MS = 200;
+  function keepWdEarlier(cacheKey, earlier) {
+    if (!cacheKey) return;
+    const val = Number(earlier) || 0;
+    wdHistoryEarlier.delete(cacheKey);
+    if (val > 0) {
+      wdHistoryEarlier.set(cacheKey, val);
+      while (wdHistoryEarlier.size > 24) wdHistoryEarlier.delete(wdHistoryEarlier.keys().next().value);
+    }
+  }
   const WD_MOBILE_TAIL_GROUPS = 8;
   // Scale initial overlay tail group count with viewport height so tall desktop
   // portrait monitors (e.g. 900x1600, 1080x1920, 1200x1920) fill the drawer on
@@ -380,9 +390,8 @@
       const nextPlan = r?.plan || null;
       keepThread(cacheKey, nextMsgs);
       keepThreadPlan(cacheKey, nextPlan);
-      wdHistoryEarlier.set(cacheKey, nextEarlier);
+      keepWdEarlier(cacheKey, nextEarlier);
       wdHistoryFetchedAt.set(cacheKey, performance.now());
-      while (wdHistoryEarlier.size > 24) wdHistoryEarlier.delete(wdHistoryEarlier.keys().next().value);
       while (wdHistoryFetchedAt.size > 24) wdHistoryFetchedAt.delete(wdHistoryFetchedAt.keys().next().value);
       return { messages: nextMsgs, earlier: nextEarlier, plan: nextPlan, q };
     }).finally(() => {
@@ -737,6 +746,10 @@
     stopTlLiveTicker(wdThreadEl);
     clearTimeout(wdThreadEl._earlierLeaveTimer);
     wdThreadEl._earlierLeaveTimer = 0;
+    clearTimeout(wdThreadEl._earlierLoadingDelayTimer);
+    wdThreadEl._earlierLoadingDelayTimer = 0;
+    wdThreadEl._earlierLoadingVisual = false;
+    wdThreadEl._hasInitialTaskAtTop = false;
     clearTimeout(wdThreadEl._autoLoadEarlierTimer);
     wdThreadEl._autoLoadEarlierTimer = 0;
     cancelThreadScrollPin(wdThreadEl);
@@ -750,6 +763,7 @@
     const keepTl = opts?.preserveTlState ? wdThreadEl._tlState : null;
     wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = keepTl; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
+    if (!opts?.keepRenderedWorkerKey) wdThreadEl._renderedWorkerKey = "";
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
     wdLastLive = null; wdShowRaw = false;
@@ -1619,7 +1633,7 @@
           wdThreadEl.classList?.remove?.("is-switching-load");
           wdThreadEl.innerHTML = SKELETON;
         }
-      }, 140);
+      }, WD_SWITCH_SKEL_DELAY_MS);
       return;
     }
     wdThreadEl._awaitingLoad = true;
@@ -1688,12 +1702,14 @@
       wdThreadEl.classList?.remove?.("is-switching-load");
       if (rep) {
         wdThreadEl.innerHTML = `<div class="msg assistant">${md(rep)}</div>`;
+        wdThreadEl._renderedWorkerKey = activeWorkerKey || "";
         hydrateRichContent(wdThreadEl);
       } else if (rawTask) {
         const briefHtml = renderWorkerTaskBriefHtml(rawTask, wdThreadEl, { startupAutoExpand: false });
         wdThreadEl._hasTaskBriefFold = !!briefHtml;
         wdThreadEl._taskBriefPreview = extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "";
         wdThreadEl.innerHTML = briefHtml + `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
+        wdThreadEl._renderedWorkerKey = activeWorkerKey || "";
         if (briefHtml) hydrateRichContent(wdThreadEl);
       } else {
         wdThreadEl.innerHTML = `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
@@ -1711,7 +1727,7 @@
             loadWdHistory(nextCtx.past, nextCtx.supW || supW, {
               preserve: !prepNow,
               _afterHistRefresh: true,
-              _quietUpgrade: !prepNow && isWdSlidePending(),
+              _quietUpgrade: !prepNow && (!!rep || !!rawTask || isWdSlidePending()),
             });
           }
         }).catch(() => {});
@@ -1740,7 +1756,14 @@
     };
     const emptyMsg = tx("worker.noMsgs", "这个任务会话没有消息记录。");
     if (!sameRendered) {
-      resetWdChatStateOnly();
+      const sameWorkerContentMounted = !!(
+        activeWorkerKey &&
+        wdThreadEl._renderedWorkerKey === activeWorkerKey &&
+        (wdThreadEl.querySelector?.('.msg.user.is-task-fold[data-initial-task="1"]') ||
+          wdThreadEl.querySelector?.(".wd-startup-note") ||
+          wdThreadEl.querySelector?.(".msg.assistant"))
+      );
+      resetWdChatStateOnly(sameWorkerContentMounted ? { preserveBriefPref: true, keepRenderedWorkerKey: true } : null);
       clearWdLive(wdPaneId);
       if (cached) {
         const cachedEarlier = wdHistoryEarlier.get(cacheKey) || 0;
@@ -1752,13 +1775,17 @@
           wdThreadEl._fresh = true;
           const fetchedAt = wdHistoryFetchedAt.get(cacheKey) || 0;
           if (fetchedAt && (performance.now() - fetchedAt) < 3000) return;
+        } else if (preserve && wdThreadEl.childElementCount > 0) {
+          wdThreadEl.classList?.add?.("is-switching-load");
+          mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false, switchFade: true });
+          wdThreadEl._fresh = true;
         } else {
-          wdThreadEl.innerHTML = SKELETON;
+          if (!wdThreadEl.querySelector?.(".thread-skel")) wdThreadEl.innerHTML = SKELETON;
           mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: true });
           wdThreadEl._fresh = true;
         }
       } else {
-        prepareWdColdLoad(preserve, alive, opts._quietUpgrade ? { quietUpgrade: true } : null);
+        prepareWdColdLoad(preserve, alive, (opts._quietUpgrade || sameWorkerContentMounted) ? { quietUpgrade: true } : null);
       }
     } else {
       clearWdSkelVeil(wdThreadEl);
@@ -1842,8 +1869,20 @@
       const isBgReconnect = !!(opts._isRetry || opts._isReconnect);
       const alive = () => seq === wdSeq && !!activeWorkerKey && wdPaneId === id && curWdMode() === "chat";
       const emptyMsg = tx("worker.waitingOutput", "等待任务输出…");
+      const sameWorkerBriefMounted = !!(
+        !sameRendered &&
+        activeWorkerKey &&
+        wdThreadEl._renderedWorkerKey === activeWorkerKey &&
+        (wdThreadEl.querySelector?.('.msg.user.is-task-fold[data-initial-task="1"]') ||
+          wdThreadEl.querySelector?.(".wd-startup-note") ||
+          wdThreadEl.querySelector?.(".msg.assistant"))
+      );
       if (!sameRendered) {
-        resetWdChatStateOnly(opts._isRetry ? { preserveBriefPref: true, preserveTlState: true } : null);
+        resetWdChatStateOnly(
+          (opts._isRetry || sameWorkerBriefMounted)
+            ? { preserveBriefPref: true, preserveTlState: !!opts._isRetry, keepRenderedWorkerKey: sameWorkerBriefMounted }
+            : null
+        );
       } else {
         clearWdSkelVeil(wdThreadEl);
         wdThreadEl._awaitingLoad = false;
@@ -1861,19 +1900,25 @@
           if (Array.isArray(cached) && (cached.length > 1 || (cached.length === 1 && cached[0]?.kind !== "user"))) {
             wdThreadEl._hadRealProgress = true;
           }
+          const cachedEarlier = wdHistoryEarlier.get(cacheKey) || 0;
+          wdThreadEl._liveEarlier = cachedEarlier;
           const cachedPlan = threadPlanCache.get(cacheKey) || null;
           wdThreadEl._serverPlan = cachedPlan;
-          const cachedRawSig = workerMsgsRawSig(cached, 0, cachedPlan);
+          const cachedRawSig = workerMsgsRawSig(cached, cachedEarlier, cachedPlan);
           if (isWdSheetPrepping() || !isWdSlidePending()) {
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false, switchFade: preserve && !isWdSheetPrepping() });
             wdThreadEl._fresh = true;
+          } else if (preserve && wdThreadEl.childElementCount > 0) {
+            wdThreadEl.classList?.add?.("is-switching-load");
+            mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false, switchFade: true });
+            wdThreadEl._fresh = true;
           } else {
-            wdThreadEl.innerHTML = SKELETON;
+            if (!wdThreadEl.querySelector?.(".thread-skel")) wdThreadEl.innerHTML = SKELETON;
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: true });
             wdThreadEl._fresh = true;
           }
         } else {
-          prepareWdColdLoad(preserve, alive);
+          prepareWdColdLoad(preserve, alive, sameWorkerBriefMounted ? { quietUpgrade: true } : null);
         }
       } else if (!isBgReconnect) {
         if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) wdThreadEl._fresh = true;
@@ -1907,7 +1952,9 @@
         }
         keepThread(cacheKey, msgs);
         keepThreadPlan(cacheKey, wdThreadEl._serverPlan || null);
-        const curRawSig = workerMsgsRawSig(msgs, earlierCursor(wdThreadEl), wdThreadEl._serverPlan || null);
+        const curEarlier = earlierCursor(wdThreadEl);
+        keepWdEarlier(cacheKey, (Array.isArray(msgs) && msgs.length <= 120) ? curEarlier : 0);
+        const curRawSig = workerMsgsRawSig(msgs, curEarlier, wdThreadEl._serverPlan || null);
         if (wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._rawMsgsSig && wdThreadEl._rawMsgsSig === curRawSig && wdThreadEl._sig) {
           wdThreadEl._pendingReconnectAnchor = null;
           syncWorkerTodoUI(extractWorkerTodos(msgs, wdThreadEl._serverPlan || null));
@@ -1970,7 +2017,8 @@
             renderStartupPlaceholder(wdThreadEl, task);
           }
         };
-        if (isMatureLiveWorker(ctx)) {
+        const hasCachedFrame = !!(wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._sig);
+        if (isMatureLiveWorker(ctx) || hasCachedFrame) {
           if (wdThreadEl._matureStartupGraceTimer) {
             if (logText !== null && wdThreadEl._startup) {
               wdThreadEl._startup.lastLog = String(logText || "");
@@ -1978,7 +2026,7 @@
             }
             return;
           }
-          if (!wdThreadEl._startup && (wdThreadEl._awaitingLoad || wdThreadEl._hadRealProgress || wdThreadEl.querySelector?.(".thread-skel"))) {
+          if (!wdThreadEl._startup && (hasCachedFrame || wdThreadEl._awaitingLoad || wdThreadEl._hadRealProgress || wdThreadEl.querySelector?.(".thread-skel"))) {
             const st = scheduleStartupFallback(wdThreadEl, stOpts);
             if (logText !== null && st) {
               st.lastLog = String(logText || "");
@@ -2437,6 +2485,9 @@
       cancelThreadScrollPin(wdThreadEl);
       clearTimeout(wdThreadEl._autoLoadEarlierTimer);
       wdThreadEl._autoLoadEarlierTimer = 0;
+      clearTimeout(wdThreadEl._earlierLoadingDelayTimer);
+      wdThreadEl._earlierLoadingDelayTimer = 0;
+      wdThreadEl._earlierLoadingVisual = false;
       wdThreadEl._pendingReconnectAnchor = null;
       wdThreadEl._chunkTimer = 0;
       wdThreadEl._chunking = false;

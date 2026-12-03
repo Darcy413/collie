@@ -1236,6 +1236,7 @@
     el._tailRawSig = "";
     el._tailCacheKey = "";
     el._renderedCacheKey = "";
+    if (el.id === "wd-thread") el._renderedWorkerKey = activeWorkerKey || "";
     el._blocks = null;
     el._last = null;
     el._lazyRuns = null;
@@ -1313,6 +1314,7 @@
     el._tailRawSig = "";
     el._tailCacheKey = "";
     el._renderedCacheKey = "";
+    if (el.id === "wd-thread") el._renderedWorkerKey = activeWorkerKey || "";
     el._blocks = null;
     el._last = null;
     el._lazyRuns = null;
