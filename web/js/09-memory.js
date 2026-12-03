@@ -10,9 +10,18 @@
   let memSearchTimer = 0;
   let memSearchAbort = null;
   let memSearchRemote = null; // { query, files, dreams, totalFiles, totalHits, truncated, loading }
+  let memRenderGen = 0;
+  let memRenderRAF = 0;
   const MEM_SEARCH_OPEN_CAP = 12;
   const MEM_DONE_PAGE = 60;
   const MEM_SEARCH_HL = "mem-search";
+  function cancelMemoryDeferredRender() {
+    memRenderGen++;
+    if (memRenderRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(memRenderRAF);
+      memRenderRAF = 0;
+    }
+  }
   function cancelMemorySearch() {
     clearTimeout(memSearchTimer);
     memSearchTimer = 0;
@@ -381,48 +390,88 @@
     };
   }
 
-  function instructionsPreviewHTML(f, terms) {
+  function renderInstructionItemHTML(item, terms) {
+    const itemHit = terms.length > 0 && matchMemoryItem("", "", item.raw, terms).matched;
+    const secTag = item.section && !/\binferred\b|推断/i.test(item.section)
+      ? `<span class="mem-ins-sec">${esc(item.section)}</span>`
+      : "";
+    return `<li class="mem-ins-item${item.inferred ? " is-inferred" : ""}${itemHit ? " is-match" : ""}" data-line="${item.startLine}" data-end-line="${item.endLine}">
+      ${item.inferred ? `<span class="mem-ins-tag">${esc(tx("mem.insInferredTag", "推断"))}</span>` : `<span class="mem-ins-bullet" aria-hidden="true"></span>`}
+      <div class="mem-ins-main">
+        <div class="mem-ins-text">${md(item.md)}</div>
+        ${secTag}
+      </div>
+      <div class="mem-ins-acts">
+        <button type="button" class="mem-ins-btn" data-act="mem-ins-edit" data-line="${item.startLine}" data-end-line="${item.endLine}" title="${esc(tx("mem.insEditTitle", "在原文中定位编辑"))}">${esc(tx("common.edit", "编辑"))}</button>
+        ${item.inferred ? `<button type="button" class="mem-ins-btn is-del" data-act="mem-ins-del" data-line="${item.startLine}" data-end-line="${item.endLine}" title="${esc(tx("mem.insDelTitle", "删除这条推断习惯并保存"))}">${esc(tx("mem.insDelBtn", "删掉"))}</button>` : ""}
+      </div>
+    </li>`;
+  }
+  function instructionsPreviewParts(f, terms, firstLimit = 0) {
     const parsed = parseInstructions(f.text);
     const undoBar = memInsUndo ? `<div class="mem-ins-undo" role="status">
         <span class="mem-ins-undo-msg">${esc(tx("mem.insUndoMsg", "已移除「{label}」", { label: memInsUndo.label }))}</span>
         <button type="button" class="mem-ins-btn" data-act="mem-ins-undo">${esc(tx("common.undo", "撤销"))}</button>
       </div>` : "";
     if (!parsed.total) {
-      if (parsed.extraBlocks.length) return undoBar + md(f.text);
-      return `${undoBar}<div class="mem-ins-empty muted">${esc(tx("mem.insEmptyDetail", "还没有长期约定。聊天里直接告诉 Collie「以后都……」，它会记在这里；也可以点下方「编辑」直接写。"))}</div>`;
+      if (parsed.extraBlocks.length) return { html: undoBar + md(f.text), deferred: [] };
+      return { html: `${undoBar}<div class="mem-ins-empty muted">${esc(tx("mem.insEmptyDetail", "还没有长期约定。聊天里直接告诉 Collie「以后都……」，它会记在这里；也可以点下方「编辑」直接写。"))}</div>`, deferred: [] };
     }
-    const renderItem = (item) => {
-      const itemHit = terms.length > 0 && matchMemoryItem("", "", item.raw, terms).matched;
-      const secTag = item.section && !/\binferred\b|推断/i.test(item.section)
-        ? `<span class="mem-ins-sec">${esc(item.section)}</span>`
-        : "";
-      return `<li class="mem-ins-item${item.inferred ? " is-inferred" : ""}${itemHit ? " is-match" : ""}" data-line="${item.startLine}" data-end-line="${item.endLine}">
-        ${item.inferred ? `<span class="mem-ins-tag">${esc(tx("mem.insInferredTag", "推断"))}</span>` : `<span class="mem-ins-bullet" aria-hidden="true"></span>`}
-        <div class="mem-ins-main">
-          <div class="mem-ins-text">${md(item.md)}</div>
-          ${secTag}
-        </div>
-        <div class="mem-ins-acts">
-          <button type="button" class="mem-ins-btn" data-act="mem-ins-edit" data-line="${item.startLine}" data-end-line="${item.endLine}" title="${esc(tx("mem.insEditTitle", "在原文中定位编辑"))}">${esc(tx("common.edit", "编辑"))}</button>
-          ${item.inferred ? `<button type="button" class="mem-ins-btn is-del" data-act="mem-ins-del" data-line="${item.startLine}" data-end-line="${item.endLine}" title="${esc(tx("mem.insDelTitle", "删除这条推断习惯并保存"))}">${esc(tx("mem.insDelBtn", "删掉"))}</button>` : ""}
-        </div>
-      </li>`;
-    };
-    const explicitBlock = parsed.explicit.length ? `<section class="mem-ins-group" data-ins-group="explicit">
-        <div class="mem-ins-gh"><span>${esc(tx("mem.insExplicitHeading", "你亲口说的"))}<span class="mem-ins-gh-cnt">${parsed.explicit.length}</span></span></div>
-        <ul class="mem-ins-list">${parsed.explicit.map(renderItem).join("")}</ul>
-      </section>` : "";
-    const inferredBlock = parsed.inferred.length ? `<section class="mem-ins-group" data-ins-group="inferred">
-        <div class="mem-ins-gh">
+    const expHeadHtml = parsed.explicit.length
+      ? `<div class="mem-ins-gh"><span>${esc(tx("mem.insExplicitHeading", "你亲口说的"))}<span class="mem-ins-gh-cnt">${parsed.explicit.length}</span></span></div>`
+      : "";
+    const infHeadHtml = parsed.inferred.length
+      ? `<div class="mem-ins-gh">
           <span>${esc(tx("mem.insInferredHeading", "Collie 从对话中推断的"))}<span class="mem-ins-gh-cnt">${parsed.inferred.length}</span></span>
         <span class="mem-ins-gh-note">${tx("mem.insInferredNoteHtml", "原文标有 <code>(inferred)</code> · 猜错可一键删掉或编辑")}</span>
-        </div>
-        <ul class="mem-ins-list">${parsed.inferred.map(renderItem).join("")}</ul>
-      </section>` : "";
-    const extraBlock = parsed.extraBlocks.length
-      ? `<div class="mem-ins-extra">${md(parsed.extraBlocks.join("\n\n"))}</div>`
+        </div>`
       : "";
-    return `<div class="mem-ins-wrap">${undoBar}${explicitBlock}${inferredBlock}${extraBlock}</div>`;
+    if (!firstLimit || parsed.total <= firstLimit) {
+      const explicitBlock = parsed.explicit.length ? `<section class="mem-ins-group" data-ins-group="explicit">${expHeadHtml}<ul class="mem-ins-list">${parsed.explicit.map((it) => renderInstructionItemHTML(it, terms)).join("")}</ul></section>` : "";
+      const inferredBlock = parsed.inferred.length ? `<section class="mem-ins-group" data-ins-group="inferred">${infHeadHtml}<ul class="mem-ins-list">${parsed.inferred.map((it) => renderInstructionItemHTML(it, terms)).join("")}</ul></section>` : "";
+      const extraBlock = parsed.extraBlocks.length ? `<div class="mem-ins-extra">${md(parsed.extraBlocks.join("\n\n"))}</div>` : "";
+      return { html: `<div class="mem-ins-wrap">${undoBar}${explicitBlock}${inferredBlock}${extraBlock}</div>`, deferred: [] };
+    }
+    const CHUNK = 14;
+    const expInit = parsed.explicit.slice(0, firstLimit);
+    const expRest = parsed.explicit.slice(expInit.length);
+    const infRoom = Math.max(0, firstLimit - expInit.length);
+    const infInit = parsed.inferred.slice(0, infRoom);
+    const infRest = parsed.inferred.slice(infInit.length);
+    const explicitBlock = parsed.explicit.length
+      ? `<section class="mem-ins-group" data-ins-group="explicit">${expHeadHtml}<ul class="mem-ins-list">${expInit.map((it) => renderInstructionItemHTML(it, terms)).join("")}</ul></section>`
+      : "";
+    const inferredMounted = infInit.length > 0;
+    const inferredBlock = inferredMounted
+      ? `<section class="mem-ins-group" data-ins-group="inferred">${infHeadHtml}<ul class="mem-ins-list">${infInit.map((it) => renderInstructionItemHTML(it, terms)).join("")}</ul></section>`
+      : "";
+    const deferred = [];
+    for (let i = 0; i < expRest.length; i += CHUNK) {
+      const slice = expRest.slice(i, i + CHUNK);
+      deferred.push({ targetSel: '[data-ins-group="explicit"] > .mem-ins-list', build: () => slice.map((it) => renderInstructionItemHTML(it, terms)).join("") });
+    }
+    if (infRest.length) {
+      if (!inferredMounted) {
+        const firstInf = infRest.slice(0, CHUNK);
+        deferred.push({ targetSel: ".mem-ins-wrap", build: () => `<section class="mem-ins-group" data-ins-group="inferred">${infHeadHtml}<ul class="mem-ins-list">${firstInf.map((it) => renderInstructionItemHTML(it, terms)).join("")}</ul></section>` });
+        for (let i = CHUNK; i < infRest.length; i += CHUNK) {
+          const slice = infRest.slice(i, i + CHUNK);
+          deferred.push({ targetSel: '[data-ins-group="inferred"] > .mem-ins-list', build: () => slice.map((it) => renderInstructionItemHTML(it, terms)).join("") });
+        }
+      } else {
+        for (let i = 0; i < infRest.length; i += CHUNK) {
+          const slice = infRest.slice(i, i + CHUNK);
+          deferred.push({ targetSel: '[data-ins-group="inferred"] > .mem-ins-list', build: () => slice.map((it) => renderInstructionItemHTML(it, terms)).join("") });
+        }
+      }
+    }
+    if (parsed.extraBlocks.length) {
+      deferred.push({ targetSel: ".mem-ins-wrap", build: () => `<div class="mem-ins-extra">${md(parsed.extraBlocks.join("\n\n"))}</div>` });
+    }
+    return { html: `<div class="mem-ins-wrap">${undoBar}${explicitBlock}${inferredBlock}</div>`, deferred };
+  }
+  function instructionsPreviewHTML(f, terms) {
+    return instructionsPreviewParts(f, terms, 0).html;
   }
 
   const DONE_WEEKDAY_KEYS = ["timer.weekdaySun", "timer.weekdayMon", "timer.weekdayTue", "timer.weekdayWed", "timer.weekdayThu", "timer.weekdayFri", "timer.weekdaySat"];
@@ -853,7 +902,8 @@
     </details>`;
   }
 
-  function renderMemoryHTML(r, query = "") {
+  function renderMemoryHTML(r, query = "", opts = null) {
+    const staged = !!opts?.staged;
     const files = r.files || [];
     const dreams = r.dreams || [];
     const terms = memQueryTerms(query);
@@ -904,8 +954,10 @@
       if (searching && !items.length) return "";
       if (!items.length && !o.always) return "";
       const noteText = searching ? tx("mem.hitFiles", "命中 {n} 项", { n: items.length }) : note;
+      const cardCls = o.deferFolds && !searching ? "card mem-defer-card" : "card";
+      const secAttr = o.secKey ? ` data-mem-sec="${esc(o.secKey)}"` : "";
       return `<h4 class="mem-h">${title}<span class="muted">${noteText}</span></h4>
-      <div class="card">${items.length ? items.map(({ f, hit }, i) => card(f, typeof o.card === "function" ? o.card(f, i) : o.card || {}, hit)).join("") : `<div class="empty-row">${esc(o.empty || tx("common.empty", "空"))}</div>`}</div>`;
+      <div class="${cardCls}"${secAttr}>${items.length ? items.map(({ f, hit }, i) => card(f, typeof o.card === "function" ? o.card(f, i) : o.card || {}, hit)).join("") : `<div class="empty-row">${esc(o.empty || tx("common.empty", "空"))}</div>`}</div>`;
     };
     const okrs = by((f) => f.name === "okr.md" && !f.legacy);
     const ins = by((f) => f.name === "instructions.md");
@@ -950,47 +1002,140 @@
           </div></div>`;
     }
 
-    // Dream journal archive
-    const dreamItems = searching
-      ? dreams.map((d) => {
-          const title = formatDreamStamp(d.name);
-          const cached = memFileCache.get("dreams/" + d.name);
-          const dUse = cached ? { ...d, ...cached, name: d.name } : d;
-          const hit = matchMemoryItem(title, "dreams/" + d.name, dUse.text || dUse.preview || "", terms);
-          if (!hit.matched) return null;
-          matchedFiles++;
-          totalHits += hit.hits;
-          return { d: dUse, title, hit };
-        }).filter(Boolean)
-      : dreams.map((d) => ({ d, title: formatDreamStamp(d.name), hit: null }));
-    const dreamSection = dreamItems.length ? `<h4 class="mem-h">${esc(tx("mem.dreamLogs", "做梦日志"))}<span class="muted">${esc(searching ? tx("mem.hitDreams", "命中 {n} 篇", { n: dreamItems.length }) : tx("mem.dreamLogsNote", "{n} 篇 · 夜间回顾与跨会话整理", { n: dreams.length }))}</span></h4>
-      <div class="card">${dreamItems.map(({ d, title, hit }) => {
-        const snipHtml = searching && hit?.bodyHit ? buildMemorySnippet(d.text || "", terms) : "";
-        const subText = d.preview != null && d.preview !== "" ? d.preview : memFirstLine(d.text || "", d.name);
-        const subHtml = snipHtml || (searching ? highlightEscapedText(subText, terms) : esc(subText));
-        const nameHtml = searching ? highlightEscapedText(title, terms) : esc(title);
-        const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
-        const openDream = searching && searchOpenRemaining > 0;
-        const dreamSummary = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="muted mem-name">${nameHtml}</span>${hitBadge ? `<span class="mem-meta-r">${hitBadge}</span>` : ""}</summary>`;
-        if (openDream) {
-          searchOpenRemaining--;
-          return `<details class="mem-fold" open data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view>${md(d.text || "")}</div></details>`;
-        }
-        return `<details class="mem-fold" data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-kind="dream"></div></details>`;
-      }).join("")}</div>` : "";
+    const buildDreamSection = () => {
+      const dreamItems = searching
+        ? dreams.map((d) => {
+            const title = formatDreamStamp(d.name);
+            const cached = memFileCache.get("dreams/" + d.name);
+            const dUse = cached ? { ...d, ...cached, name: d.name } : d;
+            const hit = matchMemoryItem(title, "dreams/" + d.name, dUse.text || dUse.preview || "", terms);
+            if (!hit.matched) return null;
+            matchedFiles++;
+            totalHits += hit.hits;
+            return { d: dUse, title, hit };
+          }).filter(Boolean)
+        : dreams.map((d) => ({ d, title: formatDreamStamp(d.name), hit: null }));
+      return dreamItems.length ? `<h4 class="mem-h">${esc(tx("mem.dreamLogs", "做梦日志"))}<span class="muted">${esc(searching ? tx("mem.hitDreams", "命中 {n} 篇", { n: dreamItems.length }) : tx("mem.dreamLogsNote", "{n} 篇 · 夜间回顾与跨会话整理", { n: dreams.length }))}</span></h4>
+        <div class="${searching ? "card" : "card mem-defer-card"}">${dreamItems.map(({ d, title, hit }) => {
+          const snipHtml = searching && hit?.bodyHit ? buildMemorySnippet(d.text || "", terms) : "";
+          const subText = d.preview != null && d.preview !== "" ? d.preview : memFirstLine(d.text || "", d.name);
+          const subHtml = snipHtml || (searching ? highlightEscapedText(subText, terms) : esc(subText));
+          const nameHtml = searching ? highlightEscapedText(title, terms) : esc(title);
+          const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
+          const openDream = searching && searchOpenRemaining > 0;
+          const dreamSummary = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="muted mem-name">${nameHtml}</span>${hitBadge ? `<span class="mem-meta-r">${hitBadge}</span>` : ""}</summary>`;
+          if (openDream) {
+            searchOpenRemaining--;
+            return `<details class="mem-fold" open data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view>${md(d.text || "")}</div></details>`;
+          }
+          return `<details class="mem-fold" data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-kind="dream"></div></details>`;
+        }).join("")}</div>` : "";
+    };
 
-    // Completed tasks (已结束) — progressive time buckets: near 7d by day, earlier this month by week, older by month
-    const doneItems = filterFiles(done, (f) => f.name.replace(/^tasks\/done\//, ""));
-    let doneSection = "";
-    if (!searching && doneTotal > 0 && doneItems.length === 0) {
-      doneSection = `<details class="mem-done" data-path="tasks/done/" data-mem-key="group:done" data-done-lazy="1"><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(tx("mem.doneNote", "{n} 件 · 做完或放弃的事，不再先读", { n: doneTotal }))}</span></summary>
-        <div class="mem-done-buckets"><div class="mem-lazy-hint muted">${esc(tx("mem.doneLazyHint", "展开后按时间分组加载归档…"))}</div></div></details>`;
-    } else if (doneItems.length) {
-      const hasMoreDone = usingLazyDone ? memDoneState.hasMore : (doneTotal > doneItems.length);
-      doneSection = `<details class="mem-done" ${searching ? "open" : ""} data-path="tasks/done/" data-mem-key="group:done"><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(searching ? tx("mem.hitDone", "命中 {shown} / {total} 件", { shown: doneItems.length, total: doneTotal }) : tx("mem.doneNote", "{n} 件 · 做完或放弃的事，不再先读", { n: doneTotal }))}</span></summary>
-        <div class="mem-done-buckets">${renderDoneBucketsInnerHTML(doneItems, doneTotal, hasMoreDone, searching, terms, card)}</div></details>`;
+    const buildDoneSection = () => {
+      const doneItems = filterFiles(done, (f) => f.name.replace(/^tasks\/done\//, ""));
+      if (!searching && doneTotal > 0 && doneItems.length === 0) {
+        return `<details class="mem-done" data-path="tasks/done/" data-mem-key="group:done" data-done-lazy="1"><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(tx("mem.doneNote", "{n} 件 · 做完或放弃的事，不再先读", { n: doneTotal }))}</span></summary>
+          <div class="mem-done-buckets"><div class="mem-lazy-hint muted">${esc(tx("mem.doneLazyHint", "展开后按时间分组加载归档…"))}</div></div></details>`;
+      }
+      if (doneItems.length) {
+        const hasMoreDone = usingLazyDone ? memDoneState.hasMore : (doneTotal > doneItems.length);
+        return `<details class="mem-done" ${searching ? "open" : ""} data-path="tasks/done/" data-mem-key="group:done"><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(searching ? tx("mem.hitDone", "命中 {shown} / {total} 件", { shown: doneItems.length, total: doneTotal }) : tx("mem.doneNote", "{n} 件 · 做完或放弃的事，不再先读", { n: doneTotal }))}</span></summary>
+          <div class="mem-done-buckets">${renderDoneBucketsInnerHTML(doneItems, doneTotal, hasMoreDone, searching, terms, card)}</div></details>`;
+      }
+      return "";
+    };
+
+    const buildNotesSection = () => group(tx("mem.notesTitle", "笔记"), tx("mem.notesNote", "只先读索引，其余需要时读"), notes, {
+      card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }),
+      deferFolds: true,
+    });
+    const buildMsgsSection = () => group(tx("mem.msgsTitle", "最近说过的话"), tx("mem.msgsNote", "hub 自动记录最近 10 条，每次都读，避免重复"), msgs, {
+      card: { edit: false, label: "messages.md", preferPreview: true },
+    });
+
+    // Progressive cold first-paint plan: mount above-the-fold sections synchronously so Frame-0
+    // Layout stays well under 16ms, then stream below-the-fold sections in tiny rAF slices.
+    if (staged && !searching) {
+      const legacyHtml = legacy.length ? group(tx("mem.legacyTitle", "旧版记忆"), tx("mem.legacyNote", "等下次做梦或换会话时拆进 memory/"), legacy, { card: { open: true } }) : "";
+      const okrHtml = group(tx("mem.okrTitle", "目标"), tx("mem.okrNote", "按需读"), okrs, {
+        card: { label: "okr.md", sub: "", showMod: true, showChevron: true, plain: true },
+      });
+      const TASK_INIT = 10;
+      const tasksInit = tasks.slice(0, TASK_INIT);
+      const tasksRest = tasks.slice(TASK_INIT);
+      const tasksHtml = group(tx("mem.tasksTitle", "进行中的事"), tx("mem.tasksNote", "一件事一个文件，每次都读"), tasksInit, {
+        card: (f) => ({ label: f.name.replace(/^tasks\//, ""), crew: true }),
+        always: true,
+        empty: tx("mem.tasksEmpty", "没有进行中的事"),
+        secKey: "tasks",
+      });
+      const deferred = [];
+      for (let i = 0; i < tasksRest.length; i += 16) {
+        const slice = tasksRest.slice(i, i + 16);
+        deferred.push({
+          targetSel: '[data-mem-sec="tasks"]',
+          build: () => slice.map((f) => card(f, { label: f.name.replace(/^tasks\//, ""), crew: true })).join(""),
+        });
+      }
+      let insHeadHtml = "";
+      if (ins.length === 1) {
+        const insInitCap = tasksInit.length <= 6 ? 10 : 14;
+        const buildInsSection = () => {
+          const parts = instructionsPreviewParts(ins[0], terms, insInitCap);
+          return {
+            html: group(tx("mem.insTitle", "你的约定"), tx("mem.insNote", "每次都读 · 长期要求和偏好"), ins, {
+              card: { open: true, label: "instructions.md", sub: "", customBody: () => parts.html },
+              always: true,
+              empty: tx("mem.insEmpty", "还没有"),
+            }),
+            tail: parts.deferred,
+          };
+        };
+        if (tasksInit.length <= 6) {
+          const built = buildInsSection();
+          insHeadHtml = built.html;
+          for (const d of built.tail) deferred.push(d);
+        } else {
+          deferred.push({
+            targetSel: null,
+            expand: () => {
+              const built = buildInsSection();
+              return { html: built.html, followups: built.tail };
+            },
+          });
+        }
+      } else {
+        const insEmptyHtml = group(tx("mem.insTitle", "你的约定"), tx("mem.insNote", "每次都读 · 长期要求和偏好"), ins, {
+          card: { open: true, label: "instructions.md", sub: "", customBody: (f) => instructionsPreviewHTML(f, terms) },
+          always: true,
+          empty: tx("mem.insEmpty", "还没有"),
+        });
+        if (tasksInit.length <= 6) insHeadHtml = insEmptyHtml;
+        else if (insEmptyHtml) deferred.push({ targetSel: null, build: () => insEmptyHtml });
+      }
+      if (notes.length) {
+        deferred.push({ targetSel: null, build: buildNotesSection, hydrate: true });
+      }
+      if (msgs.length || dreams.length || doneTotal > 0 || done.length) {
+        deferred.push({
+          targetSel: null,
+          build: () => [buildMsgsSection(), buildDreamSection(), buildDoneSection()].filter(Boolean).join(""),
+          hydrate: true,
+        });
+      }
+      return {
+        html: [statusCard, legacyHtml, okrHtml, tasksHtml, insHeadHtml].filter(Boolean).join(""),
+        deferred,
+        matchedFiles: 0,
+        totalHits: 0,
+        truncated: false,
+        searching: false,
+      };
     }
 
+    const dreamSection = buildDreamSection();
+    const doneSection = buildDoneSection();
     const bodySections = [
       legacy.length ? group(tx("mem.legacyTitle", "旧版记忆"), tx("mem.legacyNote", "等下次做梦或换会话时拆进 memory/"), legacy, { card: { open: true } }) : "",
       group(tx("mem.okrTitle", "目标"), tx("mem.okrNote", "按需读"), okrs, {
@@ -1013,8 +1158,8 @@
         always: !searching,
         empty: tx("mem.insEmpty", "还没有"),
       }),
-      group(tx("mem.notesTitle", "笔记"), tx("mem.notesNote", "只先读索引，其余需要时读"), notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) }),
-      group(tx("mem.msgsTitle", "最近说过的话"), tx("mem.msgsNote", "hub 自动记录最近 10 条，每次都读，避免重复"), msgs, { card: { edit: false, label: "messages.md", preferPreview: true } }),
+      buildNotesSection(),
+      buildMsgsSection(),
       dreamSection,
       doneSection,
     ].filter(Boolean).join("");
@@ -1028,6 +1173,7 @@
 
     return {
       html: statusCard + (emptySearch || bodySections),
+      deferred: null,
       matchedFiles: typeof r._searchTotalFiles === "number" ? r._searchTotalFiles : matchedFiles,
       totalHits: typeof r._searchTotalHits === "number" ? r._searchTotalHits : totalHits,
       truncated: !!r._searchTruncated,
@@ -1092,11 +1238,15 @@
   }
   function renderMemoryView(body, r, opts = {}) {
     if (!body || !r) return;
+    cancelMemoryDeferredRender();
     const { wrap, content } = ensureMemoryShell(body);
     if (!content) return;
     const soft = !!content.innerHTML && gmLive();
     const prevOpen = opts.preserveOpen ? snapshotOpenMemoryKeys(content) : null;
-    const res = renderMemoryHTML(r, memQuery);
+    const useStaged = !memQuery.trim() && !soft && !opts.sync && !opts.preserveOpen && !opts.restorePreSearch
+      && !(opts.restore?.scrollTop > 0) && typeof requestAnimationFrame === "function"
+      && typeof content.insertAdjacentHTML === "function";
+    const res = renderMemoryHTML(r, memQuery, { staged: useStaged });
     gmKeyed(content, ".mem-ins-item", () => { content.innerHTML = res.html; }, soft && !memQuery && content.querySelector?.(".mem-ins-item"));
     if (soft) gmIn(content.querySelector?.(".mem-ins-undo") || content, "is-gm-swap", 1);
     hydrateRichContent(content);
@@ -1128,8 +1278,43 @@
         hydrateMemoryFold(openFold);
       }
     }
-    observeRichVisuals(content);
     applyMemoryHighlights(content, memQueryTerms(memQuery));
+    if (useStaged && Array.isArray(res.deferred) && res.deferred.length) {
+      const queue = [...res.deferred];
+      const gen = memRenderGen;
+      const step = () => {
+        memRenderRAF = 0;
+        if (gen !== memRenderGen || !content.isConnected || view !== "auto" || autoTab !== "memory" || memEditing || memQuery.trim()) return;
+        const job = queue.shift();
+        if (!job) return;
+        let html = "";
+        if (typeof job.expand === "function") {
+          const out = job.expand();
+          html = out?.html || "";
+          if (Array.isArray(out?.followups) && out.followups.length) {
+            queue.unshift(...out.followups);
+          }
+        } else if (typeof job.build === "function") {
+          html = job.build() || "";
+        }
+        if (html) {
+          const host = job.targetSel ? content.querySelector?.(job.targetSel) : content;
+          if (host && typeof host.insertAdjacentHTML === "function") {
+            const beforeLen = host.children ? host.children.length : 0;
+            host.insertAdjacentHTML("beforeend", html);
+            if (job.hydrate && host.children) {
+              for (let i = beforeLen; i < host.children.length; i++) {
+                hydrateRichContent(host.children[i]);
+              }
+            }
+          }
+        }
+        if (queue.length) {
+          memRenderRAF = requestAnimationFrame(step);
+        }
+      };
+      memRenderRAF = requestAnimationFrame(step);
+    }
   }
   function needsRemoteMemorySearch(data) {
     if (!data) return false;

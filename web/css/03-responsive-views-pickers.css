@@ -629,10 +629,12 @@ mark.mem-hl {
 .mem-ins-gh-note code { font: 11px var(--mono); }
 .mem-ins-list { list-style: none; margin: 0 !important; padding: 0 !important; display: grid; gap: 4px; }
 .msg.assistant .mem-ins-item,
+.mem-status-card { contain: layout style; }
 .mem-ins-item {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 0 10px;
   padding: 6px 10px; margin: 0;
   border: 1px solid transparent; border-radius: 9px; background: transparent;
+  contain: layout style;
   transition: background .12s, border-color .12s;
 }
 .mem-ins-item:hover { background: var(--bg-2); }
@@ -780,12 +782,17 @@ mark.mem-hl {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 42px;
 }
+.mem-defer-card > .mem-fold:not([open]) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 42px;
+}
 .tm-ended-list > .tm-row {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 76px;
 }
 @supports not (content-visibility: auto) {
   .mem-done-blist > .mem-fold,
+  .mem-defer-card > .mem-fold:not([open]),
   .tm-ended-list > .tm-row {
     contain: layout style paint;
   }

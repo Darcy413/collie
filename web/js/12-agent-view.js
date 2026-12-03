@@ -3634,8 +3634,10 @@
     el.classList.remove("is-switching-load");
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) return;
-    if (opts?.fromSkel) spawnWdSkelVeil(el, opts.skelOpacity || "");
+    // Measure visible stagger targets BEFORE appending .wd-skel-veil so getBoundingClientRect()
+    // reuses the clean layout committed by stick() instead of forcing a second full layout pass.
     const { lastTarget, settleMs } = applyWdRevealStagger(el, "reveal");
+    if (opts?.fromSkel) spawnWdSkelVeil(el, opts.skelOpacity || "");
     el._revealBackfillDelay = Math.max(220, Math.min(320, settleMs));
     el.classList.add("is-content-reveal");
     const done = (ev) => {
@@ -4446,6 +4448,7 @@
         hydrateRichContent(el);
         scheduleAutoLoadEarlier(el);
       };
+      const wdStep = el.id === "wd-thread" ? 2 : 10;
       const fillViewportTail = () => {
         if (curStart <= 0 || !el._chunking) return false;
         if (drawOpts?.isAlive && !drawOpts.isAlive()) {
@@ -4459,8 +4462,9 @@
         if (!scEl || scEl.clientHeight <= 0) return false;
         let prepended = false;
         let guard = 0;
-        while (curStart > 0 && scEl.scrollHeight <= scEl.clientHeight + 24 && guard++ < 8) {
-          const nextStart = Math.max(0, curStart - 10);
+        const maxGuard = wdStep < 10 ? 24 : 8;
+        while (curStart > 0 && scEl.scrollHeight <= scEl.clientHeight + 24 && guard++ < maxGuard) {
+          const nextStart = Math.max(0, curStart - wdStep);
           for (let gi = nextStart; gi < curStart; gi++) {
             blocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
             turnDataSigs[gi] = tlTurnDataSig(groups[gi]);
@@ -4477,10 +4481,14 @@
       };
       el._fillViewportTail = fillViewportTail;
       if (!skipSyncScroll) {
-        fillViewportTail();
-        if (el._chunking) {
+        // Batch DOM writes (prompt state + rich hydration) BEFORE the first layout read
+        // inside fillViewportTail()/stick() to eliminate redundant forced synchronous layouts.
+        syncExpandedPrompts(el);
+        hydrateRichContent(el, { skipScrollPin: true });
+        const didFill = fillViewportTail();
+        if (didFill && el._chunking) {
           syncExpandedPrompts(el);
-          hydrateRichContent(el);
+          hydrateRichContent(el, { skipScrollPin: true });
         }
         // ALWAYS commit bottom scroll position BEFORE starting the reveal animation
         // so the viewport is 100% positioned (0px jump) on the very first visible frame.
@@ -4498,7 +4506,7 @@
           return;
         }
         el._backfilling = true;
-        const nextStart = Math.max(0, curStart - 10);
+        const nextStart = Math.max(0, curStart - wdStep);
         for (let gi = nextStart; gi < curStart; gi++) {
           blocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
           turnDataSigs[gi] = tlTurnDataSig(groups[gi]);
@@ -4564,7 +4572,7 @@
         }
         curStart = nextStart;
         if (curStart > 0) {
-          el._chunkTimer = setTimeout(prependNext, 32);
+          el._chunkTimer = setTimeout(prependNext, el.id === "wd-thread" ? 20 : 32);
         } else {
           finishAll({ skipEarlierRowSync: syncedEarlierAtomically });
         }

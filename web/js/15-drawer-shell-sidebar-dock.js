@@ -1546,7 +1546,7 @@
     drawerEl._sdHideTimer = setTimeout(done, fallbackMs);
     return drawerEl._sdHideTimer;
   }
-  function clearMobileSheetOpen(el) {
+  function clearMobileSheetOpen(el, opts = null) {
     if (!el) return;
     if (el._sdPrepRAF1 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(el._sdPrepRAF1);
     if (el._sdPrepRAF2 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(el._sdPrepRAF2);
@@ -1570,8 +1570,14 @@
     const wasOpening = !!el.classList?.contains("is-sheet-opening") || !!el.classList?.contains("is-sheet-prep");
     el.classList?.remove("is-sheet-prep", "is-sheet-opening", "is-scrim-prep", "is-scrim-opening");
     if (wasOpening && !isAnyMobileSheetAnimating()) {
-      flushDeferredSheetUpdates();
-      if (!isLayoutGliding()) flushPostGlideRichSync();
+      const flush = () => {
+        if (!isAnyMobileSheetAnimating()) {
+          flushDeferredSheetUpdates();
+          if (!isLayoutGliding()) flushPostGlideRichSync();
+        }
+      };
+      if (opts?.deferFlush) setTimeout(flush, 24);
+      else flush();
     }
   }
   function playMobileSheetOpen(drawerEl, scrimEl, opts = null) {
@@ -1621,10 +1627,10 @@
       if (ev && drawerEl.classList?.contains("is-sheet-prep")) return;
       if (ev && ev.type === "transitioncancel" && !drawerOpenStarted) return;
       if (ev && ev.propertyName && ev.propertyName !== "transform") return;
-      clearMobileSheetOpen(drawerEl);
-      clearSheetWillChange(drawerEl);
       const cb = drawerEl._onSlideSettled;
       drawerEl._onSlideSettled = null;
+      clearMobileSheetOpen(drawerEl, { deferFlush: !!cb });
+      clearSheetWillChange(drawerEl);
       if (cb) cb();
       if (drawerEl === wdDrawer) flushWdPendingLive();
     };

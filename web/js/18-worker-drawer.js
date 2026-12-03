@@ -90,6 +90,7 @@
     }
   }
   const WD_MOBILE_TAIL_GROUPS = 8;
+  const WD_DESKTOP_TAIL_GROUPS = 2;
   // Scale initial overlay tail group count with viewport height so tall desktop
   // portrait monitors (e.g. 900x1600, 1080x1920, 1200x1920) fill the drawer on
   // first paint instead of top-aligning a short tail and teleporting on backfill.
@@ -97,6 +98,11 @@
     const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 0;
     if (vh <= 960) return WD_MOBILE_TAIL_GROUPS;
     return Math.min(32, Math.max(WD_MOBILE_TAIL_GROUPS, Math.ceil((vh / 700) * WD_MOBILE_TAIL_GROUPS)));
+  }
+  function wdDesktopTailGroups() {
+    const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 0;
+    if (vh <= 1080) return WD_DESKTOP_TAIL_GROUPS;
+    return Math.min(6, Math.max(WD_DESKTOP_TAIL_GROUPS, Math.ceil((vh / 900) * 3)));
   }
   let wdShowRaw = false;
   let wdPeekMode = "";
@@ -1551,14 +1557,16 @@
     const { cacheKey = "", rawSig = "", isAlive = null, allowReveal = false, switchFade = false } = opts;
     const mobile = !isDesktopDrawerViewport();
     const alive = () => !isAlive || isAlive();
-    const desktopGlideSlice = !mobile && _drawerGlideState?.drawerEl === wdDrawer && _drawerGlideState?.kind === "open"
-      && Array.isArray(msgs) && msgs.length > 16;
+    const desktopGlideOpen = !mobile && _drawerGlideState?.drawerEl === wdDrawer && _drawerGlideState?.kind === "open";
+    const desktopColdSlice = !mobile && !wdThreadEl._sig && Array.isArray(msgs) && msgs.length > (switchFade ? 24 : 6);
+    const useDesktopTail = desktopGlideOpen ? (Array.isArray(msgs) && msgs.length > 6) : desktopColdSlice;
     const paintNow = (tailOnlyPrepping) => {
       if (!alive()) return;
-      const sliceDesktop = !tailOnlyPrepping && desktopGlideSlice;
+      const sliceDesktop = !tailOnlyPrepping && useDesktopTail;
+      const deferDesktopBackfill = sliceDesktop && desktopGlideOpen;
       drawThread(msgs, wdThreadEl, emptyMsg, {
-        tailGroups: (mobile || sliceDesktop) ? wdMobileTailGroups() : 0,
-        deferBackfill: tailOnlyPrepping || sliceDesktop,
+        tailGroups: tailOnlyPrepping ? wdMobileTailGroups() : ((mobile || sliceDesktop) ? wdDesktopTailGroups() : 0),
+        deferBackfill: tailOnlyPrepping || deferDesktopBackfill,
         skipSyncScroll: tailOnlyPrepping,
         revealFromSkel: !tailOnlyPrepping && allowReveal,
         cacheKey,
@@ -1569,7 +1577,7 @@
         wdThreadEl._renderedCacheKey = cacheKey;
         wdThreadEl._rawMsgsSig = rawSig;
       }
-      if (sliceDesktop && wdDrawer) {
+      if (deferDesktopBackfill && wdDrawer) {
         wdDrawer._onDesktopGlideSettled = () => {
           if (!alive()) return;
           hydrateRichContent(wdThreadEl);

@@ -12,6 +12,7 @@
 .thread > .tools:first-child { margin-top: 14px; }
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
+#super-thread > .event { contain: layout style paint; }
 @supports (content-visibility: hidden) {
   #super-thread > .is-layout-parked {
     content-visibility: hidden;
@@ -1440,7 +1441,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 a.event, button.event { cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
 a.event:hover, button.event:hover { background: var(--bg-2); color: var(--fg); }
 button.event:focus { outline: none; }
-button.event:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 1px; }
+button.event:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1.5px; }
 .event .ev-text, .event span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .event .ev-chev {
   flex: none; color: var(--fg-3); opacity: .52; font-size: 14px; line-height: 1; padding-inline: 2px 0;

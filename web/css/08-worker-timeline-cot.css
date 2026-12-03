@@ -637,6 +637,7 @@ button.event.is-dispatch:hover {
   display: inline-grid;
   place-items: center;
   flex: none;
+  contain: layout style paint;
 }
 .dl-spin {
   position: relative;
