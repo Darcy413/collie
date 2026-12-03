@@ -33,8 +33,8 @@ const upFrontBudget = 10 << 10
 
 const (
 	// routerRotateMaxTokens caps automatic handover regardless of model window
-	// size (e.g. 512K/1M models) so rotation triggers at min(RotatePct%, 100K).
-	routerRotateMaxTokens = 100000
+	// size (e.g. 512K/1M models) so rotation triggers at min(RotatePct%, 150K).
+	routerRotateMaxTokens = 150000
 
 	// routerIdleCacheTTL matches the standard LLM prompt-cache expiry window.
 	routerIdleCacheTTL = 5 * time.Minute

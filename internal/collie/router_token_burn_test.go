@@ -113,20 +113,27 @@ func TestWriteRouterFilesSingleEngineMirrorAndStaleCleanup(t *testing.T) {
 func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 	t.Parallel()
 
-	t.Run("shouldRotateForSize enforces min(RotatePct, 100K tokens)", func(t *testing.T) {
+	t.Run("shouldRotateForSize enforces min(RotatePct, 150K tokens)", func(t *testing.T) {
 		t.Parallel()
-		// 1M window: 99K (9%) stays; 100K (10%) rotates via absolute cap instead of waiting for 600K.
-		if ok, _ := shouldRotateForSize(ctxUsage{Used: 99000, Window: 1000000}, 60); ok {
-			t.Fatal("99K/1M should not rotate yet")
+		// 1M window: 105K and 149K (14%) stay; 150K (15%) rotates via absolute cap instead of waiting for 600K.
+		if ok, _ := shouldRotateForSize(ctxUsage{Used: 105000, Window: 1000000}, 60); ok {
+			t.Fatal("105K/1M should not rotate yet under 150K cap")
 		}
-		if ok, why := shouldRotateForSize(ctxUsage{Used: 100000, Window: 1000000}, 60); !ok || why != "tokens" {
-			t.Fatalf("100K/1M = (%v, %q), want (true, tokens)", ok, why)
+		if ok, _ := shouldRotateForSize(ctxUsage{Used: 149000, Window: 1000000}, 60); ok {
+			t.Fatal("149K/1M should not rotate yet")
 		}
-		// 512K window: 100K (19%) rotates via absolute cap.
-		if ok, why := shouldRotateForSize(ctxUsage{Used: 100000, Window: 512000}, 60); !ok || why != "tokens" {
-			t.Fatalf("100K/512K = (%v, %q), want (true, tokens)", ok, why)
+		if ok, why := shouldRotateForSize(ctxUsage{Used: 150000, Window: 1000000}, 60); !ok || why != "tokens" {
+			t.Fatalf("150K/1M = (%v, %q), want (true, tokens)", ok, why)
 		}
-		// 128K window: 77K (60%) rotates via pct before reaching 100K.
+		// 512K window: 150K (29%) rotates via absolute cap.
+		if ok, why := shouldRotateForSize(ctxUsage{Used: 150000, Window: 512000}, 60); !ok || why != "tokens" {
+			t.Fatalf("150K/512K = (%v, %q), want (true, tokens)", ok, why)
+		}
+		// 200K window: 120K (60%) rotates via pct before reaching 150K.
+		if ok, why := shouldRotateForSize(ctxUsage{Used: 120000, Window: 200000}, 60); !ok || why != "pct" {
+			t.Fatalf("120K/200K = (%v, %q), want (true, pct)", ok, why)
+		}
+		// 128K window: 77K (60%) rotates via pct before reaching 150K.
 		if ok, why := shouldRotateForSize(ctxUsage{Used: 77000, Window: 128000}, 60); !ok || why != "pct" {
 			t.Fatalf("77K/128K = (%v, %q), want (true, pct)", ok, why)
 		}
@@ -136,7 +143,7 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 		}
 	})
 
-	t.Run("checkHandoverAt triggers on 100K cap for 1M context window", func(t *testing.T) {
+	t.Run("checkHandoverAt triggers on 150K cap for 1M context window", func(t *testing.T) {
 		t.Parallel()
 		now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 		_, sp, mock := newWorkerErrTestEnv(t, []workerErrMockPane{
@@ -148,14 +155,14 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 		sp.st.Settings.RouterKind = "cursor"
 		sp.st.Settings.RotatePct = 60
 
-		// Write Cursor/ACP bridge transcript showing 105K / 1M (only 10%, but >= 100K cap).
+		// Write Cursor/ACP bridge transcript showing 155K / 1M (only 15%, but >= 150K cap).
 		sid := "cur-cap-1m"
 		curDir := filepath.Join(sp.dir, "transcripts", "cursor")
 		if err := os.MkdirAll(curDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		logPath := filepath.Join(curDir, sid+".jsonl")
-		if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":105000,"window":1000000}`+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":155000,"window":1000000}`+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := writeACPPaneMeta(curDir, acpPaneMeta{
@@ -173,16 +180,16 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 		entries := append([]*Entry(nil), sp.st.Entries...)
 		sp.mu.Unlock()
 		if h == nil {
-			t.Fatal("expected checkHandoverAt to start handover at 105K/1M via absolute token cap")
+			t.Fatal("expected checkHandoverAt to start handover at 155K/1M via absolute token cap")
 		}
 		if mock.promptCount() != 1 {
 			t.Fatalf("expected 1 handover prompt, got %d", mock.promptCount())
 		}
 		_, promptText := mock.lastPrompt()
-		if !strings.Contains(promptText, "105K tokens") {
+		if !strings.Contains(promptText, "155K tokens") {
 			t.Fatalf("handover prompt missing token count hint: %s", promptText)
 		}
-		if len(entries) == 0 || !strings.Contains(entries[len(entries)-1].Text, "105K tokens") {
+		if len(entries) == 0 || !strings.Contains(entries[len(entries)-1].Text, "155K tokens") {
 			t.Fatalf("expected token-cap handover event in timeline, got %+v", entries)
 		}
 	})
