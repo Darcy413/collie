@@ -29,6 +29,9 @@ func (sp *Super) Run(ctx context.Context) {
 	if sp.peers != nil {
 		sp.peers.Start(ctx)
 	}
+	if sp.plugins != nil {
+		sp.plugins.StartWarmup(ctx)
+	}
 	tick := time.NewTicker(1500 * time.Millisecond)
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)
@@ -46,6 +49,9 @@ func (sp *Super) Run(ctx context.Context) {
 			}
 			if sp.peers != nil {
 				sp.peers.Stop(3 * time.Second)
+			}
+			if sp.plugins != nil {
+				sp.plugins.Stop(2 * time.Second)
 			}
 			sp.flush()
 			return

@@ -2607,9 +2607,12 @@
       }
       if (view === "auto" && autoTab === "integrations") {
         const nextSum = JSON.stringify(sup.integrations_summary || null);
-        if (nextSum !== prevSum || nextPeerSum !== prevPeerSum || nextPlugSum !== prevPlugSum) {
+        if (nextSum !== prevSum || nextPeerSum !== prevPeerSum) {
           if (!$("#int-modal")?.open) loadAuto();
           else if (intModalKind === "feishu" && intModalDraft && nextSum !== prevSum) refreshFeishuModalHealth();
+        } else if (nextPlugSum !== prevPlugSum && !$("#int-modal")?.open) {
+          if (intPayload) fetchAutoPlugins();
+          else loadAuto();
         }
       }
       if (view === "auto" && autoTab === "inbox") {
@@ -18407,6 +18410,8 @@
     settings: null,     // { data }
   };
   let intWarmPromise = null;
+  let pluginsFetchPromise = null;
+  let pluginsFetchGen = 0;
   let larkCache = { at: 0, data: null, promise: null };
 
   function applyAutoBodyMode(body, tab) {
@@ -18415,21 +18420,42 @@
     if (body._renderedTab && body._renderedTab !== tab) gmIn(body, "is-gm-panel-in", 1);
   }
 
+  function plgSig(plg, loading) {
+    return loading && !plg ? "L" : JSON.stringify(plg || null);
+  }
+
+  function fetchAutoPlugins() {
+    if (pluginsFetchPromise) return pluginsFetchPromise;
+    const gen = ++pluginsFetchGen;
+    const p = api("/api/super/plugins", { etagKey: "plugins" }).then((plg) => {
+      if (gen !== pluginsFetchGen) return pluginsPayload;
+      if (plg && !plg._notModified) {
+        pluginsPayload = plg;
+        if (autoCache.integrations) autoCache.integrations.pluginsData = plg;
+      }
+      return pluginsPayload;
+    }).catch(() => pluginsPayload).finally(() => {
+      if (pluginsFetchPromise === p) pluginsFetchPromise = null;
+      if (gen !== pluginsFetchGen || view !== "auto" || autoTab !== "integrations" || !intPayload) return;
+      if (!pluginsPayload && (intPayload.integrations || []).some((x) => x.extra?.provider_type === "cli")) repaintIntegrationsGrid(true);
+      else patchLocalPluginsSection($("#auto-body"), pluginsPayload, false);
+    });
+    return (pluginsFetchPromise = p);
+  }
+
   function warmAutoIntegrations() {
+    if (!pluginsPayload && !pluginsFetchPromise) fetchAutoPlugins();
     if (autoCache.integrations) return Promise.resolve(autoCache.integrations);
     if (intWarmPromise) return intWarmPromise;
     intWarmPromise = Promise.all([
       api("/api/super/integrations", { etagKey: "integrations" }).catch(() => null),
       api("/api/super/peers", { etagKey: "peers" }).catch(() => null),
-      api("/api/super/plugins", { etagKey: "plugins" }).catch(() => null),
-    ]).then(([r, pr, plg]) => {
+    ]).then(([r, pr]) => {
       const nextInt = r && !r._notModified ? r : intPayload;
       const nextPeers = pr && !pr._notModified ? pr : peersPayload;
-      const nextPlugins = plg && !plg._notModified ? plg : pluginsPayload;
       if (nextInt) {
         intPayload = nextInt;
         if (nextPeers) peersPayload = nextPeers;
-        if (nextPlugins) pluginsPayload = nextPlugins;
         autoCache.integrations = { intData: nextInt, peersData: peersPayload, pluginsData: pluginsPayload };
       } else if (nextPeers) {
         peersPayload = nextPeers;
@@ -18558,11 +18584,13 @@
       intPayload = c.intData;
       if (c.peersData) peersPayload = c.peersData;
       if (c.pluginsData) pluginsPayload = c.pluginsData;
+      const plgLoading = !pluginsPayload && !!pluginsFetchPromise;
       applyAutoBodyMode(body, "integrations");
-      body._intSig = JSON.stringify({ r: c.intData, p: peersPayload, g: pluginsPayload });
+      body._intSig = JSON.stringify({ r: c.intData, p: peersPayload });
+      body._pluginsSig = plgSig(pluginsPayload, plgLoading);
       body._renderedTab = "integrations";
       body._tabRendered = true;
-      body.innerHTML = integrationsHTML(c.intData, peersPayload, pluginsPayload);
+      body.innerHTML = integrationsHTML(c.intData, peersPayload, pluginsPayload, plgLoading);
       restoreAutoScroll(body, restore);
       return true;
     }
@@ -18631,6 +18659,7 @@
       body._inboxSig = "";
       body._inboxRendered = false;
       body._timersSig = "";
+      body._pluginsSig = "";
       body._intSig = "";
       body._settingsSig = "";
       body._tabRendered = false;
@@ -18641,7 +18670,7 @@
     }
     if (autoTab === "inbox") autoTimer = setInterval(() => { if (!document.hidden && !isLoginVisible()) loadAuto(); }, 4000);
     if (autoTab === "memory") autoTimer = setInterval(() => { if (!document.hidden && !memEditing && !isLoginVisible()) loadAuto(); }, 5000);
-    if (autoTab === "integrations") autoTimer = setInterval(() => { if (!document.hidden && !$("#int-modal")?.open && !isLoginVisible()) loadAuto(); }, 6000);
+    if (autoTab === "integrations") autoTimer = setInterval(() => { if (!document.hidden && !$("#int-modal")?.open && !isLoginVisible()) loadAuto(); }, 25000);
   }
 
   function inboxTextId(id) {
@@ -19212,36 +19241,37 @@
         }, sameTimers, ".tm-row-meta");
         applyAfter(keepTop);
       } else if (targetTab === "integrations") {
-        const [r, pr, plg] = intWarmPromise
-          ? await intWarmPromise.then((c) => [c?.intData || API_NOT_MODIFIED, c?.peersData || API_NOT_MODIFIED, c?.pluginsData || API_NOT_MODIFIED])
+        fetchAutoPlugins();
+        const [r, pr] = intWarmPromise
+          ? await intWarmPromise.then((c) => [c?.intData || API_NOT_MODIFIED, c?.peersData || API_NOT_MODIFIED])
           : await Promise.all([
               api("/api/super/integrations", { etagKey: "integrations" }),
               api("/api/super/peers", { etagKey: "peers" }).catch(() => null),
-              api("/api/super/plugins", { etagKey: "plugins" }).catch(() => null),
             ]);
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "integrations") return;
         const nextInt = r?._notModified ? (autoCache.integrations?.intData || intPayload) : r;
         const nextPeers = pr?._notModified ? (autoCache.integrations?.peersData || peersPayload) : (pr || peersPayload);
-        const nextPlugins = plg?._notModified ? (autoCache.integrations?.pluginsData || pluginsPayload) : (plg || pluginsPayload);
         if (!nextInt) return;
         const advOpen = body._renderedTab === "integrations" && !!body.querySelector("#int-adv-fold[open]");
         const focusedWebhook = document.activeElement?.id === "int-adv-webhook";
         const draftWebhook = focusedWebhook ? document.activeElement.value : null;
         intPayload = nextInt;
         if (nextPeers) peersPayload = nextPeers;
-        if (nextPlugins) pluginsPayload = nextPlugins;
         autoCache.integrations = { intData: nextInt, peersData: peersPayload, pluginsData: pluginsPayload };
-        const sig = JSON.stringify({ r: nextInt, p: peersPayload, g: pluginsPayload });
+        const plgLoading = !pluginsPayload && !!pluginsFetchPromise;
+        const sig = JSON.stringify({ r: nextInt, p: peersPayload });
+        const pSig = plgSig(pluginsPayload, plgLoading);
         if (!focusedWebhook) {
           if (sig !== body._intSig || body._renderedTab !== "integrations" || !body._tabRendered) {
             const sameInt = body._renderedTab === "integrations" && !!body._tabRendered;
             const keepTop = captureKeepTop(sameInt);
             applyAutoBodyMode(body, "integrations");
             body._intSig = sig;
+            body._pluginsSig = pSig;
             body._renderedTab = "integrations";
             body._tabRendered = true;
             gmKeyed(body, ".int-card", () => {
-              body.innerHTML = integrationsHTML(nextInt, peersPayload, pluginsPayload);
+              body.innerHTML = integrationsHTML(nextInt, peersPayload, pluginsPayload, plgLoading);
               if (advOpen) {
                 const d = body.querySelector("#int-adv-fold");
                 if (d) d.open = true;
@@ -19249,8 +19279,9 @@
               }
             }, sameInt, ".int-foot");
             applyAfter(keepTop);
-          } else if (restore) {
-            restoreAutoScroll(body, restore);
+          } else {
+            if (pSig !== body._pluginsSig) patchLocalPluginsSection(body, pluginsPayload, plgLoading);
+            if (restore) restoreAutoScroll(body, restore);
           }
         } else if (draftWebhook !== null && $("#int-adv-webhook")) {
           $("#int-adv-webhook").value = draftWebhook;
@@ -19459,11 +19490,66 @@
     }
     return base;
   }
-  function integrationsHTML(r, pr = peersPayload, plg = pluginsPayload) {
+  function integrationsSummaryText(r, pr = peersPayload, plg = pluginsPayload, plgLoading = false) {
     const live = Array.isArray(r?.integrations) ? r.integrations : [];
+    const builtin = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
+    const list = Array.isArray(plg?.plugins) ? plg.plugins : [];
+    const errs = Array.isArray(plg?.errors) ? plg.errors : [];
+    const ok = builtin.filter((x) => intEffectiveState(x) === "connected").length
+      + (String(r?.notify?.notify_webhook || "").trim() ? 1 : 0)
+      + (peerCardSummary(pr).state === "connected" ? 1 : 0)
+      + (plg ? list.filter((x) => x.state === "connected").length : (sup.plugins_summary?.running || 0));
+    const err = builtin.filter((x) => intEffectiveState(x) === "error").length
+      + (plg ? list.filter((x) => x.state === "error").length + errs.length : (sup.plugins_summary?.error || 0));
+    return err > 0 ? tx("int.summaryErr", "已连通 {ok} 项 · {err} 项需处理", { ok, err }) : tx("int.summaryOk", "已连通 {ok} 项 · 运行正常", { ok });
+  }
+  function localPluginsSectionHTML(plg = pluginsPayload, loading = false) {
     const pluginList = Array.isArray(plg?.plugins) ? plg.plugins : [];
     const pluginErrors = Array.isArray(plg?.errors) ? plg.errors : [];
-    const builtinLive = plg ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
+    const countLabel = plg ? pluginList.length : (loading ? (sup.plugins_summary?.total ?? "…") : 0);
+    const pluginCards = pluginList.length ? pluginList.map((p) => {
+      const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version);
+      const stateLbl = pluginStateLabel(p);
+      const sum = pluginCleanSummary(stateLbl, p.summary || p.legacy_source || "");
+      const webHref = pluginOpenWebHref(p);
+      const canOpenWeb = !!webHref && pluginCanOpenWeb(p);
+      const rightCtrl = (p.readonly || !p.capabilities?.toggle)
+        ? `<span class="int-coming-pill">${esc(tx("plg.readonlyPill"))}</span>`
+        : `<div class="int-switch-wrap"><button type="button" class="switch" role="switch" aria-checked="${p.enabled ? "true" : "false"}" ${st === "connecting" ? "disabled" : ""} aria-label="${esc(tx(p.kind === "service" ? "plg.cardToggleServiceAria" : "plg.cardToggleAria", "", { name: p.name }))}" data-plugin-toggle="${esc(p.id)}"></button></div>`;
+      const manageAct = `<span class="int-act" aria-hidden="true">${esc(tx(st === "error" ? "common.fixChev" : "common.manage"))}</span>`;
+      const footAct = canOpenWeb
+        ? `<span class="int-foot-acts"><a class="int-web-link" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>${manageAct}</span>`
+        : manageAct;
+      return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(stateLbl)}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span>${footAct}</div></article>`;
+    }).join("") : (loading && !plg
+      ? `<article class="int-card is-empty-install" data-plugins-loading aria-busy="true"><span class="int-status is-connecting"><span class="sdot connecting" aria-hidden="true"></span>${esc(tx("common.loading", "加载中…"))}</span></article>`
+      : `<article class="int-card is-empty-install"><div><h3 class="int-title" style="margin-bottom:4px">${esc(tx("plg.emptyTitle"))}</h3><p class="int-desc" style="margin:0">${esc(tx("plg.emptyDesc"))}</p></div><button type="button" class="btn small" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installFirstBtn"))}</button></article>`);
+    const loadErrHTML = pluginErrors.length ? `<div class="int-modal-alert plg-load-errs" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.loadErrTitle"))}</strong><ul>${pluginErrors.map((e) => `<li><code class="mono">${esc(e.path || e.id || "")}</code> — ${esc(e.error || "")}</li>`).join("")}</ul></div></div>` : "";
+    return `<div class="int-sec-bar">
+        <h2 class="int-sec-heading">${esc(tx("plg.secLocal"))} <span class="int-sec-count">${esc(String(countLabel))}</span></h2>
+        <span class="int-sec-path">~/.collie/plugins/</span>
+      </div>
+      ${loadErrHTML}
+      <section class="int-grid" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>`;
+  }
+  function patchLocalPluginsSection(body, plg, loading = false) {
+    if (!body || view !== "auto" || autoTab !== "integrations" || body._renderedTab !== "integrations" || !body._tabRendered) return false;
+    const pSig = plgSig(plg, loading);
+    if (pSig === body._pluginsSig) return false;
+    const sec = body.querySelector?.("#int-plugins-sec");
+    if (!sec) {
+      if (intPayload) repaintIntegrationsGrid(true);
+      return true;
+    }
+    sec.innerHTML = localPluginsSectionHTML(plg, loading);
+    const stat = body.querySelector?.(".int-summary-stat");
+    if (stat && intPayload) stat.textContent = integrationsSummaryText(intPayload, peersPayload, plg, loading);
+    body._pluginsSig = pSig;
+    return true;
+  }
+  function integrationsHTML(r, pr = peersPayload, plg = pluginsPayload, plgLoading = false) {
+    const live = Array.isArray(r?.integrations) ? r.integrations : [];
+    const builtinLive = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
     const notify = r?.notify || {};
     const hasWebhook = !!String(notify.notify_webhook || "").trim();
     // Mirror the backend notification branch (super.go sendNotifications):
@@ -19472,11 +19558,7 @@
     const feishuManaged = live.some((x) => x.kind === "feishu" && intEffectiveState(x) === "connected");
     const peerInfo = peerCardSummary(pr);
     const peerList = Array.isArray(pr?.peers) ? pr.peers : [];
-    const okPlugins = pluginList.filter((x) => x.state === "connected").length;
-    const errPlugins = pluginList.filter((x) => x.state === "error").length + pluginErrors.length;
-    const okCount = builtinLive.filter((x) => intEffectiveState(x) === "connected").length + (hasWebhook ? 1 : 0) + (peerInfo.state === "connected" ? 1 : 0) + okPlugins;
-    const errCount = builtinLive.filter((x) => intEffectiveState(x) === "error").length + errPlugins;
-    const summaryText = errCount > 0 ? tx("int.summaryErr", "已连通 {ok} 项 · {err} 项需处理", { ok: okCount, err: errCount }) : tx("int.summaryOk", "已连通 {ok} 项 · 运行正常", { ok: okCount });
+    const summaryText = integrationsSummaryText(r, pr, plg, plgLoading);
     const hookOrigin = resolveHookOrigin(r);
     const hookURL = `${hookOrigin}/hooks/ci?key=${encodeURIComponent(r?.hook_key || "")}`;
     const advPill = hasWebhook
@@ -19552,24 +19634,6 @@
       </article>`;
     }).join("");
 
-    const pluginCards = pluginList.length ? pluginList.map((p) => {
-      const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version);
-      const stateLbl = pluginStateLabel(p);
-      const sum = pluginCleanSummary(stateLbl, p.summary || p.legacy_source || "");
-      const webHref = pluginOpenWebHref(p);
-      const canOpenWeb = !!webHref && pluginCanOpenWeb(p);
-      const rightCtrl = (p.readonly || !p.capabilities?.toggle)
-        ? `<span class="int-coming-pill">${esc(tx("plg.readonlyPill"))}</span>`
-        : `<div class="int-switch-wrap"><button type="button" class="switch" role="switch" aria-checked="${p.enabled ? "true" : "false"}" ${st === "connecting" ? "disabled" : ""} aria-label="${esc(tx(p.kind === "service" ? "plg.cardToggleServiceAria" : "plg.cardToggleAria", "", { name: p.name }))}" data-plugin-toggle="${esc(p.id)}"></button></div>`;
-      const manageAct = `<span class="int-act" aria-hidden="true">${esc(tx(st === "error" ? "common.fixChev" : "common.manage"))}</span>`;
-      const footAct = canOpenWeb
-        ? `<span class="int-foot-acts"><a class="int-web-link" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>${manageAct}</span>`
-        : manageAct;
-      return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(stateLbl)}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span>${footAct}</div></article>`;
-    }).join("") : `<article class="int-card is-empty-install"><div><h3 class="int-title" style="margin-bottom:4px">${esc(tx("plg.emptyTitle"))}</h3><p class="int-desc" style="margin:0">${esc(tx("plg.emptyDesc"))}</p></div><button type="button" class="btn small" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installFirstBtn"))}</button></article>`;
-
-    const loadErrHTML = pluginErrors.length ? `<div class="int-modal-alert plg-load-errs" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.loadErrTitle"))}</strong><ul>${pluginErrors.map((e) => `<li><code class="mono">${esc(e.path || e.id || "")}</code> — ${esc(e.error || "")}</li>`).join("")}</ul></div></div>` : "";
-
     return `<div class="int-intro-row">
         <span class="int-summary-stat">${esc(summaryText)}</span>
         <div class="int-intro-acts">
@@ -19581,12 +19645,7 @@
       </div>
       <section class="int-grid" aria-label="${esc(tx("int.gridAria", "可用接入"))}">${cards}</section>
       ${peerOverview}
-      <div class="int-sec-bar">
-        <h2 class="int-sec-heading">${esc(tx("plg.secLocal"))} <span class="int-sec-count">${pluginList.length}</span></h2>
-        <span class="int-sec-path">~/.collie/plugins/</span>
-      </div>
-      ${loadErrHTML}
-      <section class="int-grid" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>
+      <div id="int-plugins-sec">${localPluginsSectionHTML(plg, plgLoading)}</div>
       <details class="adv-fold" id="int-adv-fold">
         <summary>
           <span class="adv-sum-title">${esc(tx("int.advTitle", "自定义通知与本地脚本（高级）"))}</span>
@@ -20364,14 +20423,19 @@
     const body = $("#auto-body");
     if (!body) return;
     const advOpen = (!sig || body._renderedTab === "integrations") && !!body.querySelector("#int-adv-fold[open]");
-    if (sig) body._intSig = JSON.stringify({ r: intPayload, p: peersPayload, g: pluginsPayload });
+    if (sig) {
+      body._intSig = JSON.stringify({ r: intPayload, p: peersPayload });
+      body._pluginsSig = plgSig(pluginsPayload, false);
+    }
     gmKeyed(body, ".int-card", () => {
       body.innerHTML = integrationsHTML(intPayload, peersPayload, pluginsPayload);
       if (advOpen) { const f = body.querySelector("#int-adv-fold"); if (f) f.open = true; }
     }, body._renderedTab === "integrations" && !!body._tabRendered, ".int-foot");
   }
   async function refreshPluginsData(force = true) {
+    const gen = ++pluginsFetchGen;
     const r = await api(force ? "/api/super/plugins?refresh=1" : "/api/super/plugins");
+    if (gen !== pluginsFetchGen) return pluginsPayload || r;
     pluginsPayload = r;
     if (autoCache.integrations) autoCache.integrations = { ...autoCache.integrations, pluginsData: r };
     repaintIntegrationsGrid(true);
@@ -59103,6 +59167,9 @@
     const seqBeforeFetch = loginSeq;
     let stateSettled = false;
     let liveSt = null;
+    if ((location.hash === "#/auto" || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) && autoTab === "integrations") {
+      warmAutoIntegrations();
+    }
     const superP = api("/api/super").catch(() => null);
     loadAgentPlugins("").then((rec) => {
       if ((rec?.plugins || []).length) {
@@ -59243,6 +59310,7 @@
       el._timersSig = "";
       el._inboxSig = "";
       el._intSig = "";
+      el._pluginsSig = "";
       el._settingsSig = "";
       el._devSig = "";
     };
