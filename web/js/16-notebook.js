@@ -233,6 +233,11 @@
       default: return "";
     }
   }
+  const gmNotes = (sel) => {
+    const b = notesOpen && gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
+    const w = b && sel && [...(npBodyEl?.querySelectorAll?.(sel) || [])].map((e) => [e, e.innerHTML]);
+    return () => { if (!b) return; for (const [e, h] of w || []) if (!e.hidden && e.innerHTML !== h) gmIn(e, "is-gm-swap"); gmFlip(b, npBodyEl, 190); };
+  };
   function syncNotebookExpanded() {
     if (!notesPane) return;
     const isThreads = sidePaneActiveMode === "threads";
@@ -325,6 +330,7 @@
       syncNotebookExpanded();
       return;
     }
+    const done = _lastNotebookRenderKey && gmNotes(".np-list,.np-plans-groups,#np-plans-count");
     _lastNotebookRenderKey = renderKey;
     const dateEl = $("#np-date");
     if (dateEl) dateEl.textContent = formatNotebookDate(data.date);
@@ -496,6 +502,7 @@
     }
 
     syncNotebookExpanded();
+    if (done) done();
   }
   let _noNotesAnimRAF = 0;
   let _notesClosingTimer = 0;
@@ -631,6 +638,7 @@
       npTabThreadsBtn.setAttribute("aria-selected", isThreads ? "true" : "false");
       npTabThreadsBtn.tabIndex = isThreads ? 0 : -1;
     }
+    const swapDone = opts.animateModeSwap && modeChanged && !wasHidden && !immediate && wantOpen && gmNotes();
     if (npPanelTasksEl) npPanelTasksEl.hidden = isThreads;
     if (npPanelThreadsEl) npPanelThreadsEl.hidden = !isThreads;
     if (npHeadEl) npHeadEl.title = tx("notes.headTitle", "点击空白处切换紧凑或展开");
@@ -664,6 +672,7 @@
             incoming.classList.remove("is-mode-entering");
           }, 170);
         }
+        if (swapDone) swapDone();
       }
     }
     syncNotebookExpanded();

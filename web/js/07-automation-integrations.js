@@ -167,6 +167,7 @@
   function applyAutoBodyMode(body, tab) {
     if (!body) return;
     body.classList.toggle("is-integrations", tab === "integrations");
+    if (body._renderedTab && body._renderedTab !== tab) gmIn(body, "is-gm-panel-in", 1);
   }
 
   function warmAutoIntegrations() {
@@ -869,7 +870,7 @@
         body._inboxRendered = true;
         body._renderedTab = "inbox";
         body._tabRendered = true;
-        body.innerHTML = inboxHTML(triggers, threads);
+        gmKeyed(body, ".inbox-row", () => { body.innerHTML = inboxHTML(triggers, threads); }, sameInbox);
         scheduleInboxOverflowSync(body);
         if (restore) restoreAutoScroll(body, restore);
         else restoreInboxScrollAnchor(body, anchor);
@@ -960,11 +961,10 @@
         body._timersSig = sig;
         body._renderedTab = "timers";
         body._tabRendered = true;
-        body.innerHTML = timersHTML(cacheObj.timers, cacheObj);
-        if (endedOpen) {
-          const d = body.querySelector("details[data-ended-timers]");
-          if (d) d.open = true;
-        }
+        gmKeyed(body, ".tm-row,#tm-recommended", () => {
+          body.innerHTML = timersHTML(cacheObj.timers, cacheObj);
+          if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
+        }, sameTimers, ".tm-row-meta");
         applyAfter(keepTop);
       } else if (targetTab === "integrations") {
         const [r, pr, plg] = intWarmPromise
@@ -989,17 +989,20 @@
         const sig = JSON.stringify({ r: nextInt, p: peersPayload, g: pluginsPayload });
         if (!focusedWebhook) {
           if (sig !== body._intSig || body._renderedTab !== "integrations" || !body._tabRendered) {
-            const keepTop = captureKeepTop(body._renderedTab === "integrations" && !!body._tabRendered);
+            const sameInt = body._renderedTab === "integrations" && !!body._tabRendered;
+            const keepTop = captureKeepTop(sameInt);
             applyAutoBodyMode(body, "integrations");
             body._intSig = sig;
             body._renderedTab = "integrations";
             body._tabRendered = true;
-            body.innerHTML = integrationsHTML(nextInt, peersPayload, pluginsPayload);
-            if (advOpen) {
-              const d = body.querySelector("#int-adv-fold");
-              if (d) d.open = true;
-              loadLarkStatus("#int-adv-lark-who", "integrations", false);
-            }
+            gmKeyed(body, ".int-card", () => {
+              body.innerHTML = integrationsHTML(nextInt, peersPayload, pluginsPayload);
+              if (advOpen) {
+                const d = body.querySelector("#int-adv-fold");
+                if (d) d.open = true;
+                loadLarkStatus("#int-adv-lark-who", "integrations", false);
+              }
+            }, sameInt, ".int-foot");
             applyAfter(keepTop);
           } else if (restore) {
             restoreAutoScroll(body, restore);
@@ -2117,8 +2120,10 @@
     if (!body) return;
     const advOpen = (!sig || body._renderedTab === "integrations") && !!body.querySelector("#int-adv-fold[open]");
     if (sig) body._intSig = JSON.stringify({ r: intPayload, p: peersPayload, g: pluginsPayload });
-    body.innerHTML = integrationsHTML(intPayload, peersPayload, pluginsPayload);
-    if (advOpen) { const f = body.querySelector("#int-adv-fold"); if (f) f.open = true; }
+    gmKeyed(body, ".int-card", () => {
+      body.innerHTML = integrationsHTML(intPayload, peersPayload, pluginsPayload);
+      if (advOpen) { const f = body.querySelector("#int-adv-fold"); if (f) f.open = true; }
+    }, body._renderedTab === "integrations" && !!body._tabRendered, ".int-foot");
   }
   async function refreshPluginsData(force = true) {
     const r = await api(force ? "/api/super/plugins?refresh=1" : "/api/super/plugins");
@@ -2131,11 +2136,16 @@
     const p = findLocalPlugin(id);
     if (!p || p.readonly || p.state === "connecting") return;
     const on = !p.enabled, act = on ? "start" : "stop", s = p.kind === "service";
-    if (btn) btn.disabled = true;
+    const card = btn?.closest?.(".int-card");
+    gmSw(btn, on, 1);
     const prev = [p.state, p.summary, p.enabled];
     p.state = "connecting"; p.enabled = on;
     p.summary = tx(on ? (s ? "plg.togglingStart" : "plg.togglingEnable") : (s ? "plg.togglingStop" : "plg.togglingDisable"));
-    repaintIntegrationsGrid(false);
+    if (card) {
+      const sd = card.querySelector?.(".sdot"), st = card.querySelector?.(".int-status-txt");
+      if (sd) sd.className = "sdot connecting";
+      if (st) st.textContent = p.summary;
+    } else repaintIntegrationsGrid(false);
     try {
       const res = await api(`/api/super/plugins/${encodeURIComponent(id)}/action`, { body: { action: act } });
       if (res?.plugin && pluginsPayload?.plugins) {

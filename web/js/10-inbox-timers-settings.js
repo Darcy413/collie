@@ -778,6 +778,7 @@
       if (detailsEl?.isConnected && ul && view === "auto" && autoTab === "timers") {
         detailsEl.removeAttribute("data-ended-lazy");
         ul.innerHTML = c.endedList.map(renderTimerRowHTML).join("") || `<li class="empty-row">${esc(tx("common.empty", "空"))}</li>`;
+        gmIn(ul, "is-gm-swap");
         const oldMore = detailsEl.querySelector(".mem-more-row");
         if (oldMore) oldMore.remove();
         if (c.endedHasMore && c.endedCount > c.endedList.length) {
@@ -2132,7 +2133,7 @@
       const ov = peerOverviewState(list);
       const card = t.closest(".peer-ov-card");
       const ul = card?.querySelector(".peer-ov-list");
-      if (ul) ul.innerHTML = peerOverviewRowsHTML(ov.shown, peerCardSummary(pr));
+      if (ul) { ul.innerHTML = peerOverviewRowsHTML(ov.shown, peerCardSummary(pr)); gmIn(ul, "is-gm-swap"); }
       if (!ov.canCollapse) {
         t.remove();
       } else {
@@ -2157,7 +2158,7 @@
     if (t.hasAttribute("data-peer-global-toggle")) {
       e.stopPropagation();
       const next = t.getAttribute("aria-checked") !== "true";
-      t.disabled = true;
+      gmSw(t, next, 1);
       try {
         const resp = await api("/api/super/peers/settings", { body: { enabled: next } });
         toast(next ? tx("peer.globalEnabledToast", "已开启狗友收件箱") : tx("peer.globalPausedToast", "已暂停接收全部狗友来信"));
@@ -2167,7 +2168,7 @@
         if (next && resp?.name_auto === true) {
           openPeerModal("card", { focusName: true, refresh: true });
         }
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.dataset.intOpen) {
@@ -2184,12 +2185,13 @@
         toast(tx("int.needConfigFirst", "请先完成必要配置再开启"));
         return;
       }
-      t.disabled = true;
+      const next = !item.enabled;
+      gmSw(t, next, 1);
       try {
-        await api(`/api/super/integrations/${encodeURIComponent(kind)}`, { body: { enabled: !item.enabled } });
-        toast(!item.enabled ? tx("int.enabledToast", "已开启 {name}", { name: locInt(item.name) }) : tx("int.pausedToast", "已暂停 {name}", { name: locInt(item.name) }));
+        await api(`/api/super/integrations/${encodeURIComponent(kind)}`, { body: { enabled: next } });
+        toast(next ? tx("int.enabledToast", "已开启 {name}", { name: locInt(item.name) }) : tx("int.pausedToast", "已暂停 {name}", { name: locInt(item.name) }));
         await loadAuto();
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.hasAttribute("data-int-adv-save")) {
@@ -2215,24 +2217,24 @@
     }
     if (t.hasAttribute("data-int-adv-lark")) {
       const next = t.getAttribute("aria-checked") !== "true";
-      t.disabled = true;
+      gmSw(t, next, 1);
       try {
         const cur = await api("/api/super/settings");
         await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
         toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
         await loadAuto();
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.hasAttribute("data-int-adv-always")) {
       const next = t.getAttribute("aria-checked") !== "true";
-      t.disabled = true;
+      gmSw(t, next, 1);
       try {
         const cur = await api("/api/super/settings");
         await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
         toast(next ? tx("int.advAlwaysOn", "已开启始终推送") : tx("int.advAlwaysOff", "已关闭始终推送"));
         await loadAuto();
-      } catch (err) { toast(err.message, "attn"); t.disabled = false; }
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.dataset.unsubWorker && t.dataset.unsubThread) {
@@ -2258,7 +2260,7 @@
       t.classList.toggle("is-open", inboxRoutesOpen);
       t.setAttribute("aria-expanded", inboxRoutesOpen ? "true" : "false");
       const panel = $("#auto-body")?.querySelector?.("#inbox-routes-panel");
-      if (panel) panel.hidden = !inboxRoutesOpen;
+      if (panel) { panel.hidden = !inboxRoutesOpen; if (inboxRoutesOpen) gmIn(panel); }
       return;
     }
     if (t.dataset.inboxPickThread) {
@@ -2287,7 +2289,7 @@
       box.open = true;
       memEditing = true;
       const form = ensureMemoryEditForm(box, file?.text || "");
-      if (form) form.hidden = false;
+      if (form) { form.hidden = false; gmIn(form); }
       const viewEl = box.querySelector("[data-view]");
       if (viewEl) viewEl.hidden = true;
       const toolsEl = box.querySelector(".mem-tools");
@@ -2370,7 +2372,7 @@
           try { file = await ensureMemFileText(path, "file"); } catch (err) { memEditing = false; toast(err.message, "attn"); return; }
         }
         const form = ensureMemoryEditForm(box, file?.text || "");
-        if (form) form.hidden = false;
+        if (form) { form.hidden = false; gmIn(form); }
         const viewEl = box.querySelector("[data-view]");
         if (viewEl) viewEl.hidden = true;
         const toolsEl = box.querySelector(".mem-tools");
@@ -2380,7 +2382,7 @@
         const form = box.querySelector(".mem-edit");
         if (form) form.hidden = true;
         const viewEl = box.querySelector("[data-view]");
-        if (viewEl) viewEl.hidden = false;
+        if (viewEl) { viewEl.hidden = false; gmIn(viewEl); }
         const toolsEl = box.querySelector(".mem-tools");
         if (toolsEl) toolsEl.hidden = false;
         $("#auto-body")._memSig = "";

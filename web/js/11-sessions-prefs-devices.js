@@ -727,7 +727,8 @@
       const emptyHtml = `<li class="empty-hint">${esc(tx("side.liveEmpty", "没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。"))}</li>`;
       liveItems.push({ key: "__live_empty__", sig: emptyHtml, html: emptyHtml });
     }
-    patchKeyedList($("#live-list"), liveItems);
+    const recGrp = $("#recent-group"), grpB = gmSnap([recGrp, $("#shell-group")]), wasHid = !!recGrp?.hidden;
+    patchKeyedList($("#live-list"), liveItems, 2);
     // While the user is parked on a pane, its completion signature is viewed:
     // a task that finishes in front of them settles straight into 已读完工.
     markActiveHerdSeen();
@@ -762,7 +763,7 @@
         const html = `<a class="sr-agent" role="listitem" href="#/x/${encodeURIComponent(s.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
         return { key: "rx:" + s.id, sig: html, html };
       });
-      patchKeyedList(railLiveEl, railSpecs);
+      patchKeyedList(railLiveEl, railSpecs, 1, $(".sr-mid"));
     }
 
     // 最近: newest first; Collie's own sessions (including stopped worker disk
@@ -840,7 +841,13 @@
         recentSpecs.push({ key: "__recent_more__", sig: moreHtml, html: moreHtml });
       }
     }
-    patchKeyedList($("#recent-list"), recentSpecs);
+    patchKeyedList($("#recent-list"), recentSpecs, 3);
+    const lf = $("#live-list")._kF, rf = $("#recent-list")._kF;
+    if (lf || rf || (grpB.size && wasHid !== !!recGrp?.hidden)) {
+      const fl = [...grpB, ...(lf || [])];
+      if (rf) for (const [e, t] of rf) fl.push([e, t, recGrp]);
+      gmFlip(fl, $(".side-scroll"));
+    }
     syncSideActive({ skipBadge: true });
   }
   // Look up the open session again in a moment (a few times at most).

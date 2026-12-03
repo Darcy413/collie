@@ -645,6 +645,7 @@
     viewEl.removeAttribute("data-mem-lazy");
     viewEl.innerHTML = md(stripH1 ? stripLeadingMemHeading(file.text || "") : (file.text || ""));
     hydrateRichContent(viewEl);
+    gmIn(viewEl, "is-gm-swap");
     if (wantEdit && !detailsEl.querySelector?.(".mem-tools")) {
       viewEl.insertAdjacentHTML?.("afterend", memToolsHTML(file, wantCrew));
     }
@@ -699,6 +700,7 @@
         const doneItems = memDoneState.files.map((f) => ({ f, hit: null }));
         const renderDoneCard = (f, o) => renderMemoryCardHTML(f, o, null, [], { searching: false, forceOpen: false });
         container.innerHTML = renderDoneBucketsInnerHTML(doneItems, memDoneState.total, memDoneState.hasMore, false, [], renderDoneCard);
+        gmIn(container, "is-gm-swap");
         if (!firstLoad && prevOpen.size) {
           restoreOpenMemoryKeys(container, prevOpen);
           // Re-hydrate any already-open card inside the preserved buckets.
@@ -1092,9 +1094,11 @@
     if (!body || !r) return;
     const { wrap, content } = ensureMemoryShell(body);
     if (!content) return;
+    const soft = !!content.innerHTML && gmLive();
     const prevOpen = opts.preserveOpen ? snapshotOpenMemoryKeys(content) : null;
     const res = renderMemoryHTML(r, memQuery);
-    content.innerHTML = res.html;
+    gmKeyed(content, ".mem-ins-item", () => { content.innerHTML = res.html; }, soft && !memQuery && content.querySelector?.(".mem-ins-item"));
+    if (soft) gmIn(content.querySelector?.(".mem-ins-undo") || content, "is-gm-swap", 1);
     hydrateRichContent(content);
     const meta = wrap?.querySelector?.("#mem-search-meta");
     if (meta) {

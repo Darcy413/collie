@@ -2470,6 +2470,84 @@
     return v.topic || (v.name && !autoName(v.name) ? v.name : base(tilde(v.cwd))) || v.pane_id;
   }
 
+  const gmLive = () => booted && !cachePreAuth && !prefersReducedMotion() && !document.hidden;
+  const gmSw = (e, v, d) => { if (e) { e.setAttribute?.("aria-checked", v ? "true" : "false"); if (d != null) e.disabled = !!d; } };
+  function gmIn(e, c = "is-gm-in", rt) {
+    if (!e?.classList) return;
+    if (e._gmI) { clearTimeout(e._gmI[1]); e.classList.remove(e._gmI[0]); e._gmI = 0; }
+    if (!c || !gmLive()) return;
+    if (rt) void e.offsetWidth;
+    e.classList.add(c);
+    e._gmI = [c, setTimeout(() => gmIn(e, ""), 240)];
+  }
+  function gmStop(e) {
+    if (!e?._gmF) return;
+    clearTimeout(e._gmF); e._gmF = 0;
+    if (e.style) e.style.transition = e.style.transform = "";
+  }
+  function gmSnap(els) {
+    const m = new Map();
+    if (gmLive()) for (const e of els || []) { const r = e && !e.hidden && e.getBoundingClientRect?.(); if (r?.top != null) m.set(e, r.top); }
+    return m;
+  }
+  function gmFlip(list, sc, dur = 200) {
+    if (!list || !gmLive()) return 0;
+    const now = performance.now(), sr = sc?.getBoundingClientRect?.(), act = [], pd = new Map();
+    for (const [e] of list) gmStop(e);
+    for (const [e, top, par] of list) {
+      const r = e?.isConnected && !e.hidden && e.getBoundingClientRect?.();
+      if (!r || r.top == null || (sr?.height > 0 && (r.bottom < sr.top - 56 || r.top > sr.bottom + 56))) continue;
+      const raw = top - r.top - (par ? pd.get(par) || 0 : 0);
+      const b = now - (e._gmAt ?? -999) < 200 ? (e._gmB || 0) + 1 : 0;
+      if (Math.abs(raw) < 1.5) { e._gmB = 0; continue; }
+      if (b >= 3) { e._gmAt = now; e._gmB = b; continue; }
+      const dy = Math.max(-260, Math.min(260, raw));
+      pd.set(e, dy);
+      act.push([e, dy, b ? 165 : dur, b]);
+    }
+    if (!act.length) return 0;
+    for (const [e, dy] of act) { e.style.transition = "none"; e.style.transform = `translate3d(0,${dy | 0}px,0)`; }
+    void (sc || act[0][0]).offsetHeight;
+    for (const [e, , d, b] of act) {
+      e._gmAt = now; e._gmB = b; e._gmF = setTimeout(() => gmStop(e), d + 50);
+      e.style.transition = `transform ${d}ms var(--ease-out-expo)`; e.style.transform = "translate3d(0,0,0)";
+    }
+    return act.length;
+  }
+  for (const root of [$(".side-scroll"), $("#auto-body")]) {
+    root?.addEventListener("click", (ev) => {
+      const d = ev.target?.closest?.("summary")?.parentElement;
+      if (!d || d.tagName !== "DETAILS" || ev.target.closest("button,a,input,select") || !gmLive()) return;
+      const ts = [];
+      for (const base of [d, d.parentElement?.matches?.(".card") ? d.parentElement : 0]) {
+        for (let c = base?.nextElementSibling; c && ts.length < 8; c = c.nextElementSibling) if (!c.hidden) ts.push(c);
+      }
+      const snap = gmSnap(ts), was = d.open;
+      const run = () => { if (!d._gmD || d.open === was) return; d._gmD = null; if (d.open) gmIn(d.firstElementChild?.nextElementSibling, "is-gm-item-in", 1); gmFlip(snap, root); };
+      d._gmD = run; queueMicrotask(run);
+    });
+    root?.addEventListener("toggle", (ev) => ev.target?._gmD?.(), true);
+  }
+  function gmKeyed(root, sel, fn, same, sig) {
+    if (!root || !same || !gmLive()) return fn();
+    const key = (e) => e.id || e.dataset?.inboxId || e.querySelector?.("[data-del-timer]")?.dataset?.delTimer || e.querySelector?.(".int-title")?.textContent || e.textContent;
+    const gs = (e) => sig && ((e.querySelector?.(".sdot")?.className || "") + (e.querySelector?.(sig)?.textContent || ""));
+    const prev = new Map(), fl = [];
+    for (const e of root.querySelectorAll?.(sel) || []) { const k = key(e); if (k) prev.set(k, [e.getBoundingClientRect?.().top, gs(e)]); }
+    fn();
+    let n = 0;
+    for (const e of root.querySelectorAll?.(sel) || []) {
+      const k = key(e), p = k && prev.get(k);
+      if (!k) continue;
+      if (!p) { if (n++ < 8) gmIn(e, "is-gm-item-in"); }
+      else {
+        if (p[0] != null) fl.push([e, p[0]]);
+        if (sig && p[1] !== gs(e)) gmIn(e.querySelector?.(sig) || e, "is-gm-swap");
+      }
+    }
+    gmFlip(fl, root, 195);
+  }
+
   // Keyed in-place list patcher for sidebar lists (#live-list, #shells, #recent-list, #rail-live):
   // reuses untouched rows and patches changed worker cards in-place so .active state and .dot.working spin phase never flicker.
   function patchSidebarItemInPlace(li, item) {
@@ -2516,6 +2594,7 @@
     }
     const subEl = a.querySelector(".sub");
     if (subEl) {
+      const prevSub = gmLive() ? subEl.className + subEl.innerHTML : "";
       const wantSubCls = p.subCls || (p.subHtml != null || p.sumText ? "sub item-sum" : "sub");
       if (subEl.className !== wantSubCls) subEl.className = wantSubCls;
       if (p.subHtml != null) {
@@ -2529,6 +2608,9 @@
         if (subEl.title !== wantSubTitle) subEl.title = wantSubTitle;
       } else if (subEl.hasAttribute?.("title")) {
         subEl.removeAttribute("title");
+      }
+      if (prevSub && prevSub !== subEl.className + subEl.innerHTML && performance.now() - (subEl._gmS || 0) > 220) {
+        subEl._gmS = performance.now(); gmIn(subEl, "is-gm-swap");
       }
     }
     const dotEl = a.querySelector(".dot");
@@ -2560,8 +2642,11 @@
     }
     return true;
   }
-  function patchKeyedList(box, items) {
+  function patchKeyedList(box, items, mode, sc) {
     if (!box) return false;
+    box._kF = 0;
+    const ready = !!box._kR;
+    if (mode === 3 ? items.some((it) => it.key?.[0] !== "_") : state.ok) box._kR = 1;
     const fullHtml = items.map((it) => it.html).join("");
     if (box._html === fullHtml) return false;
     if (!canPatchSuperDom(box)) {
@@ -2575,16 +2660,21 @@
       box._keyedMap = nodeMap;
       if (box.children.length) box.innerHTML = "";
     }
+    const anim = !!(mode && ready && gmLive());
+    const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
+    let struct = false;
     for (const [k, node] of nodeMap) {
       if (!nextKeys.has(k)) {
+        gmStop(node);
         if (node.parentNode === box) box.removeChild(node);
         nodeMap.delete(k);
+        struct = true;
       }
     }
-    let cursor = box.firstElementChild;
-    let mutated = false;
+    let cursor = box.firstElementChild, mutated = false;
+    const added = [];
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       let el = nodeMap.get(it.key);
@@ -2596,7 +2686,8 @@
         nodeMap.set(it.key, el);
         if (cursor) box.insertBefore(el, cursor);
         else box.appendChild(el);
-        mutated = true;
+        if (!it.key.endsWith("more__")) added.push(el);
+        struct = mutated = true;
         continue;
       }
       if (el._sideSig !== it.sig) {
@@ -2611,6 +2702,7 @@
               if (fresh.matches?.("a.sr-agent, a.item")) fresh.classList.add("active");
               else fresh.querySelector?.("a.item")?.classList?.add("active");
             }
+            gmStop(el);
             fresh._sideKey = it.key;
             fresh._sideSig = it.sig;
             const wasCursor = el === cursor;
@@ -2618,7 +2710,7 @@
             el = fresh;
             nodeMap.set(it.key, el);
             if (wasCursor) cursor = el;
-            mutated = true;
+            struct = mutated = true;
           }
         }
       }
@@ -2627,16 +2719,24 @@
       } else {
         if (cursor) box.insertBefore(el, cursor);
         else box.appendChild(el);
-        mutated = true;
+        struct = mutated = true;
       }
     }
     while (cursor) {
       const next = cursor.nextElementSibling;
+      gmStop(cursor);
       box.removeChild(cursor);
       cursor = next;
-      mutated = true;
+      struct = mutated = true;
     }
     box._html = fullHtml;
+    if (anim) {
+      for (let i = 0; i < added.length && i < 8; i++) gmIn(added[i], "is-gm-item-in");
+      if (struct && prevTops.size) {
+        if (mode === 1) gmFlip(prevTops, sc || box.closest?.(".side-scroll"));
+        else box._kF = prevTops;
+      }
+    }
     return mutated;
   }
 
