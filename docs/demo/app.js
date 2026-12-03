@@ -6387,6 +6387,7 @@
         const data = await api("/api/super/settings");
         if (seq !== chpSettingsSeq) return chpSettingsBase;
         if (data && data.settings && typeof data.settings === "object") {
+          cacheSettingsData(data);
           chpSyncSettingsBase(data.settings, routerSnap);
         }
       } catch {
@@ -6962,6 +6963,7 @@
       } else {
         res = await api("/api/super/settings", { body: { settings: payload } });
       }
+      if (res?.settings) cacheSettingsData(res, true);
       chpCancelSettingsRefresh();
       chpModelSaving = null;
       const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
@@ -14170,8 +14172,7 @@
       const res = await api("/api/super/settings", { body: { settings: nextSettings } });
       if (res?.settings) {
         recommendedBase = { ...res.settings };
-        if (autoCache.settings) autoCache.settings.data = res;
-        else autoCache.settings = { data: res };
+        cacheSettingsData(res, true);
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
       }
       morningNudge = { status: "enabled" };
@@ -17126,7 +17127,7 @@
     if (!targetDefault || fresh) {
       _renderTargetSig = "";
       try {
-        const s = (await api("/api/super/settings")).settings;
+        const s = ((await fetchSettingsCached()) || {}).settings || {};
         targetDefault = { machine: s.worker_machine || "", kind: s.worker_kind === "antigravity" ? "agy" : s.worker_kind === "oh-my-pi" ? "omp" : s.worker_kind || "claude", model: s.worker_model || "", effort: s.worker_effort || "" };
       } catch { targetDefault ||= { machine: "", kind: "claude", model: "", effort: "" }; }
     }
@@ -18381,6 +18382,8 @@
     settings: null,     // { data }
   };
   let intWarmPromise = null;
+  let settingsWarmPromise = null;
+  let settingsCacheGen = 0;
   let pluginsFetchPromise = null;
   let pluginsFetchGen = 0;
   let larkCache = { at: 0, data: null, promise: null };
@@ -18389,6 +18392,7 @@
     if (!body) return;
     body.classList.toggle("is-integrations", tab === "integrations");
     if (body._renderedTab && body._renderedTab !== tab) gmIn(body, "is-gm-panel-in", 1);
+    else if (body._renderedTab === tab) gmIn(body, "");
   }
 
   function plgSig(plg, loading) {
@@ -18439,12 +18443,43 @@
     return intWarmPromise;
   }
 
+  function cacheSettingsData(resp, fromWrite = false) {
+    if (!resp || typeof resp !== "object" || !resp.settings || typeof resp.settings !== "object") {
+      return autoCache.settings?.data || null;
+    }
+    if (fromWrite) {
+      settingsCacheGen++;
+      settingsWarmPromise = null;
+    }
+    const prev = autoCache.settings?.data;
+    const merged = prev && typeof prev === "object"
+      ? { ...prev, ...resp, settings: { ...resp.settings } }
+      : { ...resp, settings: { ...resp.settings } };
+    autoCache.settings = { data: merged };
+    return merged;
+  }
+
+  function fetchSettingsCached() {
+    if (settingsWarmPromise) return settingsWarmPromise;
+    if (!autoCache.settings?.data) apiEtags.delete("settings");
+    const gen = settingsCacheGen;
+    const p = api("/api/super/settings", { etagKey: "settings" }).then((r) => {
+      if (r?._notModified || gen !== settingsCacheGen) return autoCache.settings?.data || null;
+      const merged = cacheSettingsData(r);
+      if (merged?.settings) recommendedBase = { ...(recommendedBase || {}), ...merged.settings };
+      return merged;
+    }).finally(() => {
+      if (settingsWarmPromise === p) settingsWarmPromise = null;
+    });
+    return (settingsWarmPromise = p);
+  }
+
   function scheduleAutoWarmup() {
-    if (autoCache.integrations || intWarmPromise) return;
+    if ((autoCache.integrations || intWarmPromise) && (autoCache.settings || settingsWarmPromise)) return;
     const run = () => {
-      if (!document.hidden && !isLoginVisible() && !autoCache.integrations) {
-        warmAutoIntegrations();
-      }
+      if (document.hidden || isLoginVisible()) return;
+      if (!autoCache.integrations) warmAutoIntegrations();
+      if (!autoCache.settings) fetchSettingsCached().catch(() => null);
     };
     if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1200 });
     else setTimeout(run, 350);
@@ -18566,12 +18601,7 @@
       return true;
     }
     if (tab === "settings" && autoCache.settings) {
-      const r = autoCache.settings.data;
-      applyAutoBodyMode(body, "settings");
-      body._settingsSig = JSON.stringify(r);
-      body._renderedTab = "settings";
-      body._tabRendered = true;
-      body.innerHTML = settingsHTML(r);
+      mountSettingsView(body, autoCache.settings.data);
       restoreAutoScroll(body, restore);
       return true;
     }
@@ -18594,7 +18624,8 @@
       disconnectInboxObserver();
     }
     const body = $("#auto-body");
-    const sameTabCached = body._renderedTab === autoTab && !!body._tabRendered;
+    const sameTabCached = body._renderedTab === autoTab && !!body._tabRendered
+      && !(autoTab === "settings" && autoCache.settings && body._settingsSig !== computeSettingsSig(autoCache.settings.data));
     prepAutoScrollBeforeRender(body, restore);
     syncAutoTabsUI(autoTab);
     clearInterval(autoTimer);
@@ -18633,10 +18664,11 @@
       body._pluginsSig = "";
       body._intSig = "";
       body._settingsSig = "";
+      body._settingsPlgSig = "";
       body._tabRendered = false;
       loadAuto(restore);
     }
-    if (autoTab !== "integrations" && !autoCache.integrations) {
+    if ((autoTab !== "integrations" && !autoCache.integrations) || (autoTab !== "settings" && !autoCache.settings)) {
       scheduleAutoWarmup();
     }
     if (autoTab === "inbox") autoTimer = setInterval(() => { if (!document.hidden && !isLoginVisible()) loadAuto(); }, 4000);
@@ -19057,6 +19089,67 @@
       em: !!c?.endedHasMore,
     });
   }
+  function computeSettingsSig(r) {
+    const s = r?.settings || null;
+    const ms = (state.machines || []).filter((m) => !m.hub)
+      .map((m) => `${m.id}:${m.alias || ""}:${m.name || ""}:${m.local ? 1 : 0}:${m.online ? 1 : 0}:${m.home || ""}`);
+    return JSON.stringify({ s, rd: r?.router_dir || "", m: ms, lang: curLang() });
+  }
+  function computeSettingsPlgSig(r) {
+    const wm = r?.settings?.worker_machine || "";
+    const pRec = pluginCatalogByMachine.get("") || { dir: "~/.collie/agents", plugins: [], errors: [] };
+    const wRec = wm ? (pluginCatalogByMachine.get(wm) || { plugins: [] }) : pRec;
+    return JSON.stringify({ pd: pRec.dir || "~/.collie/agents", p: pRec.plugins, e: pRec.errors, wp: wRec.plugins });
+  }
+  function mountSettingsView(body, r, sig = computeSettingsSig(r)) {
+    applyAutoBodyMode(body, "settings");
+    body._settingsSig = sig;
+    body._settingsPlgSig = computeSettingsPlgSig(r);
+    body._renderedTab = "settings";
+    body._tabRendered = true;
+    body.innerHTML = settingsHTML(r);
+    bindSettings($("#settings-form"));
+  }
+  function patchSettingsPluginsInPlace(body, nextSet) {
+    const form = $("#settings-form");
+    if (!body || !form || !form.isConnected || view !== "auto" || autoTab !== "settings" || body._renderedTab !== "settings") return false;
+    const pRec = pluginCatalogByMachine.get("") || { dir: "~/.collie/agents", plugins: [], errors: [] };
+    const box = form.querySelector?.("#eng-plugins-box");
+    if (box) box.innerHTML = localPluginsListHTML();
+    const dirPill = form.querySelector?.("[data-engine-plugins-sec] .eng-dir-pill");
+    if (dirPill) dirPill.textContent = pRec.dir || "~/.collie/agents";
+    const syncKind = (sel, html) => {
+      if (!sel || pickOpen === sel || sel._html === html) return;
+      const cur = sel.value;
+      sel._html = html;
+      sel.innerHTML = html;
+      sel.value = cur;
+      syncPick(sel);
+    };
+    if (form.router_kind) syncKind(form.router_kind, settingsRouterKindOptsHTML(form.router_kind.value));
+    if (form.worker_kind) {
+      const wm = form.worker_machine?.value ?? (nextSet?.settings?.worker_machine || "");
+      syncKind(form.worker_kind, settingsWorkerKindOptsHTML(form.worker_kind.value, wm));
+    }
+    const ovMap = (nextSet?.settings?.engine_overrides && typeof nextSet.settings.engine_overrides === "object") ? nextSet.settings.engine_overrides : {};
+    for (const [k, , defaultCmd] of ENGINE_OVERRIDE_ROWS) {
+      const cmdEl = form["engine_override_cmd_" + k];
+      if (!cmdEl) continue;
+      const fileOv = builtinFileOverrideFor(k, "");
+      const cmdVal = String(cmdEl.value || ovMap[k]?.command || "").trim();
+      cmdEl.placeholder = fileOv
+        ? tx("set.engineOverrideFilePh", "当前由文件覆盖：{cmd}（输入可在此接管）", { cmd: fileOv.command })
+        : defaultCmd;
+      const badge = cmdEl.closest?.(".eng-ov-main")?.querySelector?.(".eng-ov-badge");
+      if (badge && !cmdVal) {
+        badge.textContent = fileOv
+          ? tx("set.engineOverrideFileTag", "文件：{file}", { file: fileOv.source_file || (k + ".json") })
+          : tx("common.default", "默认");
+      }
+    }
+    body._settingsPlgSig = computeSettingsPlgSig(autoCache.settings?.data || nextSet);
+    return true;
+  }
 
   async function loadAuto(restore = null) {
     const body = $("#auto-body");
@@ -19258,31 +19351,30 @@
           $("#int-adv-webhook").value = draftWebhook;
         }
       } else {
-        const [r] = await Promise.all([
-          api("/api/super/settings", { etagKey: "settings" }),
-          loadAgentPlugins("", true),
-        ]);
+        const localPlgP = loadAgentPlugins("", false);
+        const nextSet = await fetchSettingsCached();
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
-        const nextSet = r?._notModified ? autoCache.settings?.data : r;
         if (!nextSet) return;
         const wm = nextSet.settings?.worker_machine || "";
-        if (wm) await loadAgentPlugins(wm, true);
-        if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
-        autoCache.settings = { data: nextSet };
-        const pRec = pluginCatalogByMachine.get("") || { plugins: [], errors: [] };
-        const wRec = wm ? (pluginCatalogByMachine.get(wm) || { plugins: [] }) : pRec;
-        const sig = JSON.stringify({ s: nextSet, p: pRec.plugins, e: pRec.errors, wp: wRec.plugins });
-        if (sig !== body._settingsSig || body._renderedTab !== "settings" || !body._tabRendered) {
-          const keepTop = captureKeepTop(body._renderedTab === "settings" && !!body._tabRendered);
-          applyAutoBodyMode(body, "settings");
-          body._settingsSig = sig;
-          body._renderedTab = "settings";
-          body._tabRendered = true;
-          body.innerHTML = settingsHTML(nextSet);
-          applyAfter(keepTop);
-        } else if (restore) {
-          restoreAutoScroll(body, restore);
+        const sig = computeSettingsSig(nextSet);
+        const sameSettings = body._renderedTab === "settings" && !!body._tabRendered;
+        if (sig !== body._settingsSig || !sameSettings) {
+          if (!sameSettings || !(pickOpen && body.contains(pickOpen))) {
+            const keepTop = captureKeepTop(sameSettings);
+            mountSettingsView(body, nextSet, sig);
+            applyAfter(keepTop);
+          }
+        } else {
+          if (computeSettingsPlgSig(nextSet) !== body._settingsPlgSig) patchSettingsPluginsInPlace(body, nextSet);
+          if (restore) restoreAutoScroll(body, restore);
         }
+        const plgTasks = [localPlgP];
+        if (wm) plgTasks.push(loadAgentPlugins(wm, false));
+        Promise.all(plgTasks).then(() => {
+          if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
+          const curData = autoCache.settings?.data || nextSet;
+          if (computeSettingsPlgSig(curData) !== body._settingsPlgSig) patchSettingsPluginsInPlace(body, curData);
+        }).catch(() => {});
       }
     } catch (err) {
       if (err?.aborted) return;
@@ -28322,14 +28414,9 @@
   // missing envelopes and fetch failures so the Timers tab always renders.
   async function loadRecommendedRoutines() {
     try {
-      const r = await api("/api/super/settings", { etagKey: "settings" });
-      const resp = r?._notModified ? autoCache.settings?.data : r;
-      const settings = resp?.settings;
-      if (settings && typeof settings === "object") {
-        recommendedBase = { ...(recommendedBase || {}), ...settings };
-        if (autoCache.settings) autoCache.settings.data = resp;
-        else autoCache.settings = { data: resp };
-        return recommendedRoutinesFrom(settings);
+      const resp = await fetchSettingsCached();
+      if (resp?.settings && typeof resp.settings === "object") {
+        return recommendedRoutinesFrom(resp.settings);
       }
     } catch (err) {
       if (err?.aborted) throw err;
@@ -28404,8 +28491,7 @@
       if (res?.settings) {
         recommendedBase = { ...res.settings };
         recommendedDraft = null;
-        if (autoCache.settings) autoCache.settings.data = res;
-        else autoCache.settings = { data: res };
+        cacheSettingsData(res, true);
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
         const recRoot = document.getElementById("tm-recommended");
         syncRecommendedSummaryMeta(recRoot);
@@ -28652,18 +28738,25 @@
       ? (form.router_model.value === "__custom" ? "" : String(form.router_model.value || "").trim())
       : String(form.router_model?.dataset.pendingValue ?? latestSettingsBase?.router_model ?? "").trim();
 
-    fbSel.dataset.loading = "1";
-    fbSel.dataset.pendingValue = want;
-    const [enginesRes, curModelsInfo] = await Promise.all([
-      (chpEnginesLoaded && Array.isArray(chpEngines) ? Promise.resolve(chpEngines) : api("/api/super/engines").then((d) => {
-        if (d && Array.isArray(d.engines)) { chpEngines = d.engines; chpEnginesLoaded = true; }
-        return chpEngines || [];
-      }).catch(() => chpEngines || [])),
-      modelsFor(curKind, "").catch(() => ({ models: [] })),
-    ]);
-    if (seq !== fbSel._seq || !fbSel.isConnected) return;
-    delete fbSel.dataset.loading;
-    delete fbSel.dataset.pendingValue;
+    const curInfoCached = modelInfoResolved[normModelKind(curKind) + "@"];
+    let enginesRes, curModelsInfo;
+    if (chpEnginesLoaded && Array.isArray(chpEngines) && curInfoCached) {
+      enginesRes = chpEngines;
+      curModelsInfo = curInfoCached;
+    } else {
+      fbSel.dataset.loading = "1";
+      fbSel.dataset.pendingValue = want;
+      [enginesRes, curModelsInfo] = await Promise.all([
+        (chpEnginesLoaded && Array.isArray(chpEngines) ? Promise.resolve(chpEngines) : api("/api/super/engines").then((d) => {
+          if (d && Array.isArray(d.engines)) { chpEngines = d.engines; chpEnginesLoaded = true; }
+          return chpEngines || [];
+        }).catch(() => chpEngines || [])),
+        modelsFor(curKind, "").catch(() => ({ models: [] })),
+      ]);
+      if (seq !== fbSel._seq || !fbSel.isConnected) return;
+      delete fbSel.dataset.loading;
+      delete fbSel.dataset.pendingValue;
+    }
 
     const seenVals = new Set([""]);
     const offLabel = tx("set.routerFallbackOff", "不自动切换（问我再切）");
@@ -29001,6 +29094,13 @@
         if (res?.settings) {
           base = { ...base, ...res.settings };
           if (!res.settings.engine_overrides) delete base.engine_overrides;
+          recommendedBase = { ...(recommendedBase || {}), ...res.settings };
+          const merged = cacheSettingsData(res, true);
+          if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
+          const ab = $("#auto-body");
+          if (ab && view === "auto" && autoTab === "settings" && ab._renderedTab === "settings") {
+            ab._settingsSig = computeSettingsSig(merged);
+          }
           chpCancelSettingsRefresh();
           chpSyncSettingsBase(res.settings, sup.router);
           chpPopSig = "";
@@ -29038,7 +29138,7 @@
     };
   }
   function bindSettings(form) {
-    if (!form || form._bound) return;
+    if (!form || form._bound || !form.router_kind || !form.worker_kind) return;
     form._bound = true;
     const saver = (form._autoSave = createSettingsAutoSaver(form, latestSettingsBase));
     renderRouterPendingBars();
@@ -29172,6 +29272,10 @@
           form.worker_kind.innerHTML = settingsWorkerKindOptsHTML(cur, wm);
           syncPick(form.worker_kind);
         }
+        const ab = $("#auto-body");
+        if (ab && autoCache.settings?.data && ab._renderedTab === "settings") {
+          ab._settingsPlgSig = computeSettingsPlgSig(autoCache.settings.data);
+        }
         renderTarget(true);
         toast(tx("set.enginePluginReloaded", "已刷新本地引擎列表"));
       } finally {
@@ -29288,7 +29392,6 @@
     const localMs = (state.machines || []).filter((m) => !m.hub);
     const many = localMs.length > 1;
     const cwdDisp = tildeForMachine(s.worker_cwd, s.worker_machine || "");
-    setTimeout(() => bindSettings($("#settings-form")));
     return `<form class="settings" id="settings-form">
       <div class="router-pending-bar" id="settings-pending-bar" hidden></div>
       <span class="set-save-state" id="settings-save-state" role="status" aria-live="polite" hidden></span>
@@ -29601,8 +29704,9 @@
     if (t.hasAttribute("data-int-adv-save")) {
       const url = ($("#int-adv-webhook")?.value || "").trim();
       try {
-        const cur = await api("/api/super/settings");
-        await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_webhook: url } } });
+        const cur = await fetchSettingsCached();
+        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_webhook: url } } });
+        cacheSettingsData(res, true);
         toast(url ? tx("int.advWebhookSaved", "已保存通用单向推送地址") : tx("int.advWebhookCleared", "已清空通用单向推送地址"));
         loadAuto();
       } catch (err) { toast(err.message, "attn"); }
@@ -29623,8 +29727,9 @@
       const next = t.getAttribute("aria-checked") !== "true";
       gmSw(t, next, 1);
       try {
-        const cur = await api("/api/super/settings");
-        await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
+        const cur = await fetchSettingsCached();
+        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
+        cacheSettingsData(res, true);
         toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
         await loadAuto();
       } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
@@ -29634,8 +29739,9 @@
       const next = t.getAttribute("aria-checked") !== "true";
       gmSw(t, next, 1);
       try {
-        const cur = await api("/api/super/settings");
-        await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
+        const cur = await fetchSettingsCached();
+        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
+        cacheSettingsData(res, true);
         toast(next ? tx("int.advAlwaysOn", "已开启始终推送") : tx("int.advAlwaysOff", "已关闭始终推送"));
         await loadAuto();
       } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
@@ -57476,8 +57582,9 @@
         sendTestNotification();
       }
       if (act === "pause") {
-        const cur = (await api("/api/super/settings")).settings;
-        await api("/api/super/settings", { body: { settings: { ...cur, paused: !cur.paused } } });
+        const cur = ((await fetchSettingsCached()) || {}).settings || {};
+        const res = await api("/api/super/settings", { body: { settings: { ...cur, paused: !cur.paused } } });
+        cacheSettingsData(res, true);
         toast(cur.paused ? tx("collie.resumedToast", "已恢复投递") : tx("collie.pausedToast", "已暂停投递"));
       }
       if (act === "auto") location.hash = "#/auto";
@@ -59070,8 +59177,9 @@
     const seqBeforeFetch = loginSeq;
     let stateSettled = false;
     let liveSt = null;
-    if ((location.hash === "#/auto" || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) && autoTab === "integrations") {
-      warmAutoIntegrations();
+    if (location.hash === "#/auto" || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) {
+      if (autoTab === "integrations") warmAutoIntegrations();
+      else if (autoTab === "settings") fetchSettingsCached().catch(() => null);
     }
     const superP = api("/api/super").catch(() => null);
     loadAgentPlugins("").then((rec) => {
@@ -59215,6 +59323,7 @@
       el._intSig = "";
       el._pluginsSig = "";
       el._settingsSig = "";
+      el._settingsPlgSig = "";
       el._devSig = "";
     };
     for (const sel of ["#super-thread", "#crew", "#live-list", "#recent-list", "#shells", "#pending-bar", "#pending-list", "#collie-pending-bar", "#peer-req-bar", "#router-status", "#router-model", "#prefs-body", "#auto-body", "#devices-body", "#thread", "#wd-thread", "#x-thread", "#td-list", "#np-tasks-list", "#np-files-list", "#np-timers-list", "#np-plans-list", "#np-plans-groups", "#collie-threads-list"]) {

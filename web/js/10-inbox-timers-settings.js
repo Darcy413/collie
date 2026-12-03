@@ -918,14 +918,9 @@
   // missing envelopes and fetch failures so the Timers tab always renders.
   async function loadRecommendedRoutines() {
     try {
-      const r = await api("/api/super/settings", { etagKey: "settings" });
-      const resp = r?._notModified ? autoCache.settings?.data : r;
-      const settings = resp?.settings;
-      if (settings && typeof settings === "object") {
-        recommendedBase = { ...(recommendedBase || {}), ...settings };
-        if (autoCache.settings) autoCache.settings.data = resp;
-        else autoCache.settings = { data: resp };
-        return recommendedRoutinesFrom(settings);
+      const resp = await fetchSettingsCached();
+      if (resp?.settings && typeof resp.settings === "object") {
+        return recommendedRoutinesFrom(resp.settings);
       }
     } catch (err) {
       if (err?.aborted) throw err;
@@ -1000,8 +995,7 @@
       if (res?.settings) {
         recommendedBase = { ...res.settings };
         recommendedDraft = null;
-        if (autoCache.settings) autoCache.settings.data = res;
-        else autoCache.settings = { data: res };
+        cacheSettingsData(res, true);
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
         const recRoot = document.getElementById("tm-recommended");
         syncRecommendedSummaryMeta(recRoot);
@@ -1248,18 +1242,25 @@
       ? (form.router_model.value === "__custom" ? "" : String(form.router_model.value || "").trim())
       : String(form.router_model?.dataset.pendingValue ?? latestSettingsBase?.router_model ?? "").trim();
 
-    fbSel.dataset.loading = "1";
-    fbSel.dataset.pendingValue = want;
-    const [enginesRes, curModelsInfo] = await Promise.all([
-      (chpEnginesLoaded && Array.isArray(chpEngines) ? Promise.resolve(chpEngines) : api("/api/super/engines").then((d) => {
-        if (d && Array.isArray(d.engines)) { chpEngines = d.engines; chpEnginesLoaded = true; }
-        return chpEngines || [];
-      }).catch(() => chpEngines || [])),
-      modelsFor(curKind, "").catch(() => ({ models: [] })),
-    ]);
-    if (seq !== fbSel._seq || !fbSel.isConnected) return;
-    delete fbSel.dataset.loading;
-    delete fbSel.dataset.pendingValue;
+    const curInfoCached = modelInfoResolved[normModelKind(curKind) + "@"];
+    let enginesRes, curModelsInfo;
+    if (chpEnginesLoaded && Array.isArray(chpEngines) && curInfoCached) {
+      enginesRes = chpEngines;
+      curModelsInfo = curInfoCached;
+    } else {
+      fbSel.dataset.loading = "1";
+      fbSel.dataset.pendingValue = want;
+      [enginesRes, curModelsInfo] = await Promise.all([
+        (chpEnginesLoaded && Array.isArray(chpEngines) ? Promise.resolve(chpEngines) : api("/api/super/engines").then((d) => {
+          if (d && Array.isArray(d.engines)) { chpEngines = d.engines; chpEnginesLoaded = true; }
+          return chpEngines || [];
+        }).catch(() => chpEngines || [])),
+        modelsFor(curKind, "").catch(() => ({ models: [] })),
+      ]);
+      if (seq !== fbSel._seq || !fbSel.isConnected) return;
+      delete fbSel.dataset.loading;
+      delete fbSel.dataset.pendingValue;
+    }
 
     const seenVals = new Set([""]);
     const offLabel = tx("set.routerFallbackOff", "不自动切换（问我再切）");
@@ -1597,6 +1598,13 @@
         if (res?.settings) {
           base = { ...base, ...res.settings };
           if (!res.settings.engine_overrides) delete base.engine_overrides;
+          recommendedBase = { ...(recommendedBase || {}), ...res.settings };
+          const merged = cacheSettingsData(res, true);
+          if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
+          const ab = $("#auto-body");
+          if (ab && view === "auto" && autoTab === "settings" && ab._renderedTab === "settings") {
+            ab._settingsSig = computeSettingsSig(merged);
+          }
           chpCancelSettingsRefresh();
           chpSyncSettingsBase(res.settings, sup.router);
           chpPopSig = "";
@@ -1634,7 +1642,7 @@
     };
   }
   function bindSettings(form) {
-    if (!form || form._bound) return;
+    if (!form || form._bound || !form.router_kind || !form.worker_kind) return;
     form._bound = true;
     const saver = (form._autoSave = createSettingsAutoSaver(form, latestSettingsBase));
     renderRouterPendingBars();
@@ -1768,6 +1776,10 @@
           form.worker_kind.innerHTML = settingsWorkerKindOptsHTML(cur, wm);
           syncPick(form.worker_kind);
         }
+        const ab = $("#auto-body");
+        if (ab && autoCache.settings?.data && ab._renderedTab === "settings") {
+          ab._settingsPlgSig = computeSettingsPlgSig(autoCache.settings.data);
+        }
         renderTarget(true);
         toast(tx("set.enginePluginReloaded", "已刷新本地引擎列表"));
       } finally {
@@ -1884,7 +1896,6 @@
     const localMs = (state.machines || []).filter((m) => !m.hub);
     const many = localMs.length > 1;
     const cwdDisp = tildeForMachine(s.worker_cwd, s.worker_machine || "");
-    setTimeout(() => bindSettings($("#settings-form")));
     return `<form class="settings" id="settings-form">
       <div class="router-pending-bar" id="settings-pending-bar" hidden></div>
       <span class="set-save-state" id="settings-save-state" role="status" aria-live="polite" hidden></span>
@@ -2197,8 +2208,9 @@
     if (t.hasAttribute("data-int-adv-save")) {
       const url = ($("#int-adv-webhook")?.value || "").trim();
       try {
-        const cur = await api("/api/super/settings");
-        await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_webhook: url } } });
+        const cur = await fetchSettingsCached();
+        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_webhook: url } } });
+        cacheSettingsData(res, true);
         toast(url ? tx("int.advWebhookSaved", "已保存通用单向推送地址") : tx("int.advWebhookCleared", "已清空通用单向推送地址"));
         loadAuto();
       } catch (err) { toast(err.message, "attn"); }
@@ -2219,8 +2231,9 @@
       const next = t.getAttribute("aria-checked") !== "true";
       gmSw(t, next, 1);
       try {
-        const cur = await api("/api/super/settings");
-        await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
+        const cur = await fetchSettingsCached();
+        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
+        cacheSettingsData(res, true);
         toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
         await loadAuto();
       } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
@@ -2230,8 +2243,9 @@
       const next = t.getAttribute("aria-checked") !== "true";
       gmSw(t, next, 1);
       try {
-        const cur = await api("/api/super/settings");
-        await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
+        const cur = await fetchSettingsCached();
+        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
+        cacheSettingsData(res, true);
         toast(next ? tx("int.advAlwaysOn", "已开启始终推送") : tx("int.advAlwaysOff", "已关闭始终推送"));
         await loadAuto();
       } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
