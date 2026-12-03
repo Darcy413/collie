@@ -5069,6 +5069,26 @@ body.dragging { cursor: col-resize; user-select: none; }
   visibility: visible;
   pointer-events: auto;
 }
+.wd-todo-sheet.is-dragging {
+  transition: none !important;
+  animation: none !important;
+  will-change: transform;
+}
+.wd-todo-sheet.is-drag-dismissing {
+  transform: translate3d(0, 100%, 0) !important;
+  opacity: 0 !important;
+  pointer-events: none;
+  transition: transform 200ms cubic-bezier(.32, .72, 0, 1), opacity 180ms ease-out !important;
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wd-todo-sheet.is-sheet-spring {
+    transition-property: transform !important;
+    transition-duration: 300ms !important;
+    transition-timing-function: cubic-bezier(.32, .72, 0, 1) !important;
+    transition-timing-function: linear(0, 0.014 1%, 0.053 2%, 0.194 4.5%, 0.483 10%, 0.715 17%, 0.858 25%, 0.935 34%, 0.973 45%, 0.991 59%, 0.998 77%, 1) !important;
+  }
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .wd-todo-sheet {
     box-shadow: 0 -10px 28px rgba(0, 0, 0, .34);
@@ -5749,6 +5769,66 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .workerpane.is-dragging {
     transition: none !important;
     will-change: transform;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .side-drawer.is-sheet-spring,
+    .notepane.is-sheet-spring,
+    dialog.sheet.is-sheet-spring,
+    .pick-pop.sheet.is-sheet-spring,
+    .dir-pop.sheet.is-sheet-spring,
+    .wd-todo-sheet.is-sheet-spring {
+      transition-property: transform !important;
+      transition-duration: 300ms !important;
+      transition-timing-function: cubic-bezier(.32, .72, 0, 1) !important;
+      transition-timing-function: linear(0, 0.014 1%, 0.053 2%, 0.194 4.5%, 0.483 10%, 0.715 17%, 0.858 25%, 0.935 34%, 0.973 45%, 0.991 59%, 0.998 77%, 1) !important;
+    }
+    .drawer-scrim.is-sheet-spring,
+    .notes-scrim.is-sheet-spring,
+    .pick-back.is-sheet-spring,
+    .dir-back.is-sheet-spring {
+      transition-property: opacity !important;
+      transition-duration: 240ms !important;
+      transition-timing-function: cubic-bezier(.32, .72, 0, 1) !important;
+    }
+    dialog.sheet.is-sheet-spring::backdrop {
+      transition-property: opacity !important;
+      transition-duration: 240ms !important;
+      transition-timing-function: cubic-bezier(.32, .72, 0, 1) !important;
+    }
+  }
+  dialog.sheet.is-dragging,
+  dialog.sheet.is-dragging::backdrop {
+    transition: none !important;
+    animation: none !important;
+  }
+  dialog.sheet.is-dragging {
+    will-change: transform;
+  }
+  dialog.sheet.is-dragging::backdrop {
+    opacity: var(--sheet-backdrop-opacity, 1);
+  }
+  dialog.sheet.is-drag-dismissing {
+    transform: translate3d(0, 100%, 0) !important;
+    opacity: 1 !important;
+    pointer-events: none;
+    transition: transform 220ms cubic-bezier(.32, .72, 0, 1) !important;
+    will-change: transform;
+  }
+  dialog.sheet.is-drag-dismissing::backdrop {
+    opacity: 0 !important;
+    transition: opacity 200ms cubic-bezier(.32, .72, 0, 1) !important;
+  }
+  dialog.sheet.is-drag-closed,
+  dialog.sheet.is-drag-closed::backdrop {
+    transition: none !important;
+    animation: none !important;
+    opacity: 0 !important;
+  }
+  .sheet-head,
+  .int-sheet-head,
+  .tm-sheet-head,
+  .mem-io-head {
+    touch-action: none;
   }
   :root[data-theme="dark"] .side-drawer,
   :root[data-theme="dark"] .filepane,
@@ -6635,6 +6715,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   position: fixed; inset: 0; z-index: 71;
   width: 100%; height: 100%; max-width: none; max-height: none;
   margin: 0; padding: 0; border: 0; overflow: hidden;
+  overscroll-behavior: contain; touch-action: none;
   background: rgba(0, 0, 0, .28); animation: pick-fade .15s;
 }
 .dir-pop {
@@ -6655,7 +6736,38 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   border-radius: 18px 18px 0 0; border-left: 0; border-right: 0; border-bottom: 0;
   box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
   contain: layout style;
+  overscroll-behavior: contain;
   animation: pick-up .24s cubic-bezier(.32, .72, 0, 1);
+}
+.dir-pop.sheet .dp-head { touch-action: none; }
+.dir-pop.sheet .dp-body { overscroll-behavior: contain; }
+.dir-pop.sheet.is-dragging,
+.pick-pop.sheet.is-dragging {
+  transition: none !important;
+  animation: none !important;
+  will-change: transform;
+}
+.dir-back.is-dragging,
+.pick-back.is-dragging {
+  transition: none !important;
+  animation: none !important;
+  will-change: opacity;
+}
+.dir-pop.sheet.is-drag-dismissing,
+.pick-pop.sheet.is-drag-dismissing {
+  transform: translate3d(0, 100%, 0) !important;
+  pointer-events: none;
+  animation: none !important;
+  transition: transform 210ms cubic-bezier(.32, .72, 0, 1) !important;
+  will-change: transform;
+}
+.dir-back.is-drag-dismissing,
+.pick-back.is-drag-dismissing {
+  opacity: 0 !important;
+  pointer-events: none;
+  animation: none !important;
+  transition: opacity 190ms cubic-bezier(.32, .72, 0, 1) !important;
+  will-change: opacity;
 }
 .dp-head {
   display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px;
@@ -7476,6 +7588,7 @@ select.picked { display: none !important; }
   position: fixed; inset: 0; z-index: 69;
   width: 100%; height: 100%; max-width: none; max-height: none;
   margin: 0; padding: 0; border: 0; overflow: hidden;
+  overscroll-behavior: contain; touch-action: none;
   background: rgba(0, 0, 0, .28); animation: pick-fade .15s;
 }
 @keyframes pick-fade { from { opacity: 0; } }
@@ -7485,6 +7598,7 @@ select.picked { display: none !important; }
   padding: 8px 8px calc(12px + env(safe-area-inset-bottom));
   box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
   contain: layout style;
+  overscroll-behavior: contain;
   animation: pick-up .24s cubic-bezier(.32, .72, 0, 1);
 }
 :root[data-theme="dark"] .pick-pop.sheet,
