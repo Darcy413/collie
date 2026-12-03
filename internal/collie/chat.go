@@ -2737,6 +2737,10 @@ const (
 	streamChatFastInterval = 100 * time.Millisecond
 )
 
+func isStreamChatFastStatus(status string) bool {
+	return status == "working" || status == "starting"
+}
+
 // streamChat wraps an agent terminal as a conversation: structured messages
 // from the agent's own transcript, plus a live card with what the terminal is
 // showing right now (progress, or the question it is blocked on).
@@ -2786,7 +2790,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		fullPoll := nextPoll.IsZero() || !time.Now().Before(nextPoll)
-		if !fullPoll && status == "working" && tr != nil {
+		if !fullPoll && isStreamChatFastStatus(status) && tr != nil {
 			if !flushTranscript() {
 				return
 			}
@@ -2827,8 +2831,9 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 
 			if err == nil && kind != "" {
 				if next := s.transcriptFor(id, id, info.Agent, cache); next != tr && next != nil {
+					hadPrev := tr != nil
 					tr, lastLog = next, ""
-					if !send("reset", map[string]any{}) {
+					if hadPrev && !send("reset", map[string]any{}) {
 						cancel()
 						return
 					}
@@ -2883,7 +2888,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			beat = time.Now()
 		}
 		wait := time.Until(nextPoll)
-		if status == "working" && tr != nil && wait > streamChatFastInterval+10*time.Millisecond {
+		if isStreamChatFastStatus(status) && tr != nil && wait > streamChatFastInterval+10*time.Millisecond {
 			wait = streamChatFastInterval
 		}
 		if wait <= 0 {

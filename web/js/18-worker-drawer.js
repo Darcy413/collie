@@ -736,8 +736,11 @@
     clearTimeout(wdThreadEl._chunkTimer);
     wdThreadEl._chunkTimer = 0;
     wdThreadEl._chunking = false;
+    wdThreadEl._backfilling = false;
     wdThreadEl._startBackfill = null;
     wdThreadEl._fillViewportTail = null;
+    wdThreadEl._chunkState = null;
+    wdThreadEl._needsPostPrepHydrate = false;
     clearWdContentReveal(wdThreadEl);
     clearWdSkelVeil(wdThreadEl);
     clearWdSwitchFade(wdThreadEl);
@@ -781,6 +784,7 @@
       wdLiveEl._html = "";
       wdLiveEl._lastTail = "";
       wdLiveEl._paneId = "";
+      wdLiveEl._prevLiveStatus = "";
     }
     resetWdChatStateOnly();
   }
@@ -1045,6 +1049,7 @@
       wdLiveEl._html = "";
       wdLiveEl._lastTail = "";
       wdLiveEl._paneId = "";
+      wdLiveEl._prevLiveStatus = "";
     }
     wdWorkingNoteActive = false;
     wdWorkingNoteTail = "";
@@ -1078,6 +1083,7 @@
     const liveStatus = resolveEffectiveWorkerStatus(supW, liveAgent);
     if (liveStatus === "working") {
       const cachedWorking = cachedLive && cachedLive.status === "working" ? cachedLive : null;
+      wdLiveEl._prevLiveStatus = "working";
       wdThreadEl?.classList?.remove("asking");
       if (wdLiveEl._paneId !== id) {
         wdLiveEl._lastTail = "";
@@ -1087,6 +1093,7 @@
       return;
     }
     if (liveStatus === "blocked" && cachedLive && cachedLive.status === "blocked" && cachedLive.approval) {
+      wdLiveEl._prevLiveStatus = "blocked";
       if (isWdSheetPrepping()) {
         wdThreadEl?.classList?.add("asking");
         wdLiveEl.classList?.remove("is-working");
@@ -1108,6 +1115,7 @@
     }
     // Idle / waiting / done / unknown: clear any stale cached working bar so non-working workers leave zero void.
     if (cachedLive && cachedLive.status !== liveStatus) wdLiveCache.delete(id);
+    wdLiveEl._prevLiveStatus = liveStatus || "";
     wdThreadEl?.classList?.remove("asking");
     wdLiveEl.hidden = true;
     wdLiveEl.classList?.remove("is-working");
@@ -1186,7 +1194,10 @@
       }
       mountWdWorkingBar(l.tail, l.meta);
       syncTlLiveWhisper(wdThreadEl, l.tail);
-      if ((!prevLiveWorking || prevLiveWaiting) && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
+      const needWorkingRedraw = wdThreadEl._lastLiveWorking === undefined
+        ? (!prevLiveWorking || prevLiveWaiting)
+        : (!wdThreadEl._lastLiveWorking || !!wdThreadEl._lastLiveWaiting);
+      if (needWorkingRedraw && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
         queueMicrotask(() => { if (activeWorkerKey && wdPaneId && !isWdSlidePending()) wdThreadEl._redraw?.(); });
       }
       return;
@@ -1210,7 +1221,10 @@
     wdLiveEl.hidden = nextHidden;
     renderWdPeekNote();
     if (wasHidden !== nextHidden || wasWorking) stick(wdThreadEl, was);
-    if ((prevLiveWorking || prevLiveWaiting !== nextLiveWaiting) && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
+    const needIdleRedraw = wdThreadEl._lastLiveWorking === undefined
+      ? (prevLiveWorking || prevLiveWaiting !== nextLiveWaiting)
+      : (!!wdThreadEl._lastLiveWorking || !!wdThreadEl._lastLiveWaiting !== nextLiveWaiting);
+    if (needIdleRedraw && wdThreadEl._msgs?.length && typeof wdThreadEl._redraw === "function") {
       queueMicrotask(() => { if (activeWorkerKey && wdPaneId && !isWdSlidePending()) wdThreadEl._redraw?.(); });
     }
   }
@@ -1565,11 +1579,17 @@
         rawSig,
         isAlive: alive,
       });
+      if (tailOnlyPrepping) wdThreadEl._needsPostPrepHydrate = true;
+      else if (wdThreadEl._needsPostPrepHydrate) {
+        wdThreadEl._needsPostPrepHydrate = false;
+        syncExpandedPrompts(wdThreadEl);
+        hydrateRichContent(wdThreadEl);
+      }
       if (!wdThreadEl._chunking) {
         wdThreadEl._renderedCacheKey = cacheKey;
         wdThreadEl._rawMsgsSig = rawSig;
       }
-      if (sliceDesktop && wdDrawer) {
+      if (sliceDesktop && wdThreadEl._chunking && wdDrawer) {
         wdDrawer._onDesktopGlideSettled = () => {
           if (!alive()) return;
           hydrateRichContent(wdThreadEl);
@@ -1590,6 +1610,7 @@
         };
         scheduleAfterWdSlide(() => {
           if (!alive()) return;
+          wdThreadEl._needsPostPrepHydrate = false;
           hydrateRichContent(wdThreadEl);
           wdThreadEl._startBackfill?.();
           if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) {
@@ -1930,9 +1951,12 @@
         if (!alive()) return;
         const allMsgs = threadMsgs(wdThreadEl);
         const curRawSig = workerMsgsRawSig(allMsgs, earlierCursor(wdThreadEl), wdThreadEl._serverPlan || null);
-        drawThread(allMsgs, wdThreadEl, emptyMsg, { rawSig: curRawSig });
-        wdThreadEl._renderedCacheKey = cacheKey;
-        wdThreadEl._rawMsgsSig = curRawSig;
+        const glidingOpen = isDesktopDrawerViewport() && _drawerGlideState?.drawerEl === wdDrawer && _drawerGlideState?.kind === "open";
+        drawThread(allMsgs, wdThreadEl, emptyMsg, { cacheKey, rawSig: curRawSig, deferBackfill: glidingOpen });
+        if (!wdThreadEl._chunking) {
+          wdThreadEl._renderedCacheKey = cacheKey;
+          wdThreadEl._rawMsgsSig = curRawSig;
+        }
       };
       wdStream = openES(paneURL(id, "chat"));
       attachWdStreamRecovery(wdStream, id, "chat");
@@ -1965,6 +1989,9 @@
         }
         if (wdThreadEl._tailCacheKey === cacheKey && wdThreadEl._tailRawSig && wdThreadEl._tailRawSig === curRawSig && wdThreadEl._startBackfill) {
           syncWorkerTodoUI(extractWorkerTodos(msgs, wdThreadEl._serverPlan || null));
+          if (isDesktopDrawerViewport() && _drawerGlideState?.drawerEl === wdDrawer && _drawerGlideState?.kind === "open") {
+            return;
+          }
           scheduleAfterWdSlide(() => {
             if (!alive()) return;
             hydrateRichContent(wdThreadEl);
@@ -1978,6 +2005,7 @@
         mountWdThread(msgs, emptyMsg, { cacheKey, rawSig: curRawSig, isAlive: alive, allowReveal: true });
       };
       let wdMetaShell = false;
+      let receivedPatch = false;
       const showStartup = (logText = null) => {
         if (!alive() || wdThreadEl._msgs?.length) return;
         const ctx = resolveWorkerContext();
@@ -2056,7 +2084,23 @@
           paint();
         }
       };
-      wdStream.addEventListener("reset", () => { if (alive()) resetWdChatStateOnly({ preserveBriefPref: true, preserveTlState: true }); });
+      wdStream.addEventListener("reset", () => {
+        if (!alive()) return;
+        // Guard against spurious initial reset (e.g. from an older peer hub) before the
+        // first live patch lands so a primed/cached or chunked worker diffs & streams in-place.
+        const hasMountedSame = !receivedPatch && (
+          (wdThreadEl._renderedCacheKey === cacheKey && !!(wdThreadEl._blocks || wdThreadEl._sig)) ||
+          (wdThreadEl._tailCacheKey === cacheKey && !!wdThreadEl._chunking)
+        );
+        if (hasMountedSame) {
+          wdThreadEl._msgs = null;
+          wdThreadEl._base = undefined;
+          wdThreadEl._older = null;
+          wdThreadEl._olderEarlier = 0;
+          return;
+        }
+        resetWdChatStateOnly({ preserveBriefPref: true, preserveTlState: true });
+      });
       wdStream.addEventListener("meta", (e) => {
         if (!alive()) return;
         const meta = JSON.parse(e.data);
@@ -2070,9 +2114,14 @@
         }
         if (meta && meta.structured === false) showStartup();
       });
-      wdStream.addEventListener("patch", (e) => alive() && showPane(applyPatch(wdThreadEl, JSON.parse(e.data))));
+      wdStream.addEventListener("patch", (e) => {
+        if (!alive()) return;
+        receivedPatch = true;
+        showPane(applyPatch(wdThreadEl, JSON.parse(e.data)));
+      });
       wdStream.addEventListener("messages", (e) => {
         if (!alive()) return;
+        receivedPatch = true;
         showPane(JSON.parse(e.data));
       });
       wdStream.addEventListener("log", (e) => {
@@ -2494,6 +2543,8 @@
       wdThreadEl._backfilling = false;
       wdThreadEl._startBackfill = null;
       wdThreadEl._fillViewportTail = null;
+      wdThreadEl._chunkState = null;
+    wdThreadEl._needsPostPrepHydrate = false;
       wdThreadEl._tailCacheKey = "";
       wdThreadEl._tailRawSig = "";
       clearWdContentReveal(wdThreadEl);
