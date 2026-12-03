@@ -440,7 +440,7 @@ func (sp *Super) executeAutoQuotaFallback(
 	if instant && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
 		sp.notifyBuf[len(sp.notifyBuf)-1].instantSent = true
 	}
-	link := sp.jumpLinkLocked()
+	seenURL := sp.seenURL
 	eCopy := *e
 	eCopy.suppressFeishuMention = true
 	mgr := sp.integrations
@@ -453,6 +453,7 @@ func (sp *Super) executeAutoQuotaFallback(
 		log.Printf("router fallback restart: %v", err)
 	}
 	if instant && mgr != nil {
+		link := sp.resolveJumpLink(seenURL, "")
 		go mgr.SendReply(context.Background(), &eCopy, link)
 	}
 	if mgr != nil && len(superseded) > 0 {
@@ -544,7 +545,7 @@ func (sp *Super) postQuotaSwitchRecoveryCard(
 	if instant && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
 		sp.notifyBuf[len(sp.notifyBuf)-1].instantSent = true
 	}
-	link := sp.jumpLinkLocked()
+	seenURL := sp.seenURL
 	eCopy := *e
 	eCopy.Options = slices.Clone(e.Options)
 	eCopy.SwitchOptions = slices.Clone(e.SwitchOptions)
@@ -552,6 +553,7 @@ func (sp *Super) postQuotaSwitchRecoveryCard(
 	sp.mu.Unlock()
 
 	if instant && mgr != nil {
+		link := sp.resolveJumpLink(seenURL, "")
 		go mgr.SendReply(context.Background(), &eCopy, link)
 	}
 	if mgr != nil && len(superseded) > 0 {

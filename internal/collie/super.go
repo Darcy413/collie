@@ -550,7 +550,7 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	// same topic recede automatically even past 5 minutes or across interleaved
 	// topics (cross-topic cards and pure --check items are never touched).
 	progressedRecededIDs := sp.recedeTopicProgressedOptionsLocked(e, now)
-	link := sp.jumpLinkLocked()
+	seenURL := sp.seenURL
 	eCopy := *e
 	if cleanTopic(eCopy.Topic) == "" && effectiveTopic != "" {
 		eCopy.Topic = effectiveTopic
@@ -564,6 +564,7 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 		sp.writeMessages()
 	}
 	if instant && sp.integrations != nil {
+		link := sp.resolveJumpLink(seenURL, "")
 		go sp.integrations.SendReply(context.Background(), &eCopy, link)
 	}
 	if (len(supersededIDs) > 0 || len(progressedRecededIDs) > 0) && sp.db != nil {
@@ -608,10 +609,7 @@ func (sp *Super) notifyEventImmediate(thread, text, ref, tone, fallbackBaseURL s
 	if instant && len(sp.notifyBuf) > 0 && sp.notifyBuf[len(sp.notifyBuf)-1].entryID == e.ID {
 		sp.notifyBuf[len(sp.notifyBuf)-1].instantSent = true
 	}
-	link := sp.jumpLinkLocked()
-	if link == "" && strings.TrimSpace(fallbackBaseURL) != "" {
-		link = larkJumpURL(strings.TrimRight(strings.TrimSpace(fallbackBaseURL), "/") + "/#/collie")
-	}
+	seenURL := sp.seenURL
 	eCopy := *e
 	if cleanTopic(eCopy.Topic) == "" {
 		eCopy.Topic = sp.effectiveEntryTopicDisplayLocked(e)
@@ -622,6 +620,7 @@ func (sp *Super) notifyEventImmediate(thread, text, ref, tone, fallbackBaseURL s
 	mgr := sp.integrations
 	sp.mu.Unlock()
 	if instant && mgr != nil {
+		link := sp.resolveJumpLink(seenURL, fallbackBaseURL)
 		go mgr.SendReply(context.Background(), &eCopy, link)
 	}
 	return e
