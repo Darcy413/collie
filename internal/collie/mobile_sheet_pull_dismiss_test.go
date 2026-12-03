@@ -51,6 +51,9 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
     "scrollAreas: [pickPop]",
     "scrollAreas: [$(\"#dp-body\", dirPop)]",
     "scrollAreas: [$(\"#wd-todo-list\")]",
+    "closeFilePane({ dismissAll: true })",
+    "closeThreadDrawer({ dismissAll: true })",
+    "closeWorkerDrawer({ dismissAll: true })",
     "function clearSheetWillChange(",
     "function promoteSheetWillChange(",
   ]) {
@@ -293,6 +296,21 @@ const doc = {
   removeEventListener(t, fn) { const l = docListeners.get(t); if (l) docListeners.set(t, l.filter((x) => x !== fn)); },
 };
 doc.activeElement = doc.body;
+const histEntries = [{ state: null, url: "http://127.0.0.1:7788/#/collie" }];
+let histIdx = 0;
+function applyHistUrl(url) {
+  if (typeof url !== "string" || !url) return;
+  const hashIdx = url.indexOf("#");
+  if (hashIdx >= 0) ctx.location.hash = url.slice(hashIdx);
+  ctx.location.href = url.startsWith("http") ? url : "http://127.0.0.1:7788/" + ctx.location.hash;
+}
+function firePopstate() {
+  for (const fn of [...(winListeners.get("popstate") || [])]) fn({ type: "popstate", state: ctx.history.state });
+}
+const pullFiles = new Map([
+  ["/tmp/pull/a.md", "# Doc A\n\nSee [Doc B](./b.md).\n"],
+  ["/tmp/pull/b.md", "# Doc B\n\nNested markdown body.\n"],
+]);
 const storage = new Map();
 const ctx = {
   console, Math, Date, JSON, Set, Map, RegExp, Error, Promise, URL, URLSearchParams, Object, Array, Number, String, Boolean,
@@ -303,7 +321,28 @@ const ctx = {
   cancelAnimationFrame: (id) => { for (const r of rafQueue) if (r.id === id) r.canceled = true; },
   document: doc,
   location: { hash: "#/collie", origin: "http://127.0.0.1:7788", href: "http://127.0.0.1:7788/#/collie", pathname: "/", search: "" },
-  history: { state: null, pushState() {}, replaceState(s, _, url) { if (typeof url === "string" && url.startsWith("#")) ctx.location.hash = url; }, back() {} },
+  history: {
+    get state() { return histEntries[histIdx].state; },
+    get length() { return histEntries.length; },
+    pushState(s, _, url) {
+      histEntries.splice(histIdx + 1);
+      histEntries.push({ state: s ? JSON.parse(JSON.stringify(s)) : null, url: url || ctx.location.href });
+      histIdx = histEntries.length - 1;
+      applyHistUrl(url);
+    },
+    replaceState(s, _, url) {
+      histEntries[histIdx] = { state: s ? JSON.parse(JSON.stringify(s)) : null, url: url || histEntries[histIdx].url };
+      applyHistUrl(url);
+    },
+    go(delta) {
+      const next = histIdx + delta;
+      if (next < 0 || next >= histEntries.length || next === histIdx) return;
+      histIdx = next;
+      applyHistUrl(histEntries[histIdx].url);
+      firePopstate();
+    },
+    back() { ctx.history.go(-1); },
+  },
   navigator: { platform: "iPhone", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", clipboard: { writeText: async () => {} } },
   isSecureContext: true, innerWidth: 390, innerHeight: 844,
   CSS: { escape: (s) => String(s), supports: () => true },
@@ -322,6 +361,7 @@ const ctx = {
   matchMedia: (q) => ({
     matches: (q.includes("prefers-reduced-motion: reduce") && reducedMotion)
       || (q.includes("max-width: 760px") && ctx.innerWidth <= 760)
+      || (q.includes("max-width: 1000px") && ctx.innerWidth <= 1000)
       || (q.includes("max-width: 1180px") && ctx.innerWidth <= 1180),
     addEventListener() {},
   }),
@@ -330,7 +370,28 @@ const ctx = {
   addEventListener(t, fn) { if (!winListeners.has(t)) winListeners.set(t, []); winListeners.get(t).push(fn); },
   removeEventListener(t, fn) { const l = winListeners.get(t); if (l) winListeners.set(t, l.filter((x) => x !== fn)); },
   dispatchEvent() {},
-  fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, entries: [], workers: [], turns: [] }) }),
+  fetch: async (url) => {
+    const u = new URL(String(url), "http://127.0.0.1:7788");
+    if (u.pathname === "/api/file") {
+      const p = u.searchParams.get("path") || "";
+      const text = pullFiles.get(p) || "# Sample\nhello";
+      return {
+        ok: true, status: 200,
+        headers: {
+          get: (k) => {
+            const lk = k.toLowerCase();
+            if (lk === "content-type") return "application/octet-stream";
+            if (lk === "x-file-kind") return "text";
+            if (lk === "x-file-size") return String(new Blob([text]).size);
+            if (lk === "x-file-path") return encodeURIComponent(p);
+            return "";
+          },
+        },
+        blob: async () => new Blob([text]),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, entries: [], workers: [], turns: [] }) };
+  },
 };
 ctx.window = ctx;
 ctx.globalThis = ctx;
@@ -338,7 +399,7 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__pullTest = { route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, getNotesOpen: () => notesOpen, showFilePane, closeFilePane, openThreadDrawer, closeThreadDrawer, openWorkerDrawer, closeWorkerDrawer, setWdMode: (m) => { wdMode = m; wdPeekMode = m === 'screen' ? 'screen' : 'chat'; if (wdViewerEl) wdViewerEl.dataset.mode = m; }, setWdTodos: (items) => { wdTodosState = { items }; setWdTodoOpen(true); }, setMemBusy: (v) => { memImportBusy = !!v; }, pickPop, pickBack, dirPop, dirBack, setPickOpen: (s) => { pickOpen = s; }, setDirCtx: (c) => { dirCtx = c; }, pushNotesReturn: () => { drawerReturnStack = [{ kind: 'notes', mode: 'notes' }]; } };\n})();",
+  "  globalThis.__pullTest = { route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, getNotesOpen: () => notesOpen, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, syncNotebookVisibility, showFilePane, openFile, closeFilePane, openThreadDrawer, closeThreadDrawer, openWorkerDrawer, closeWorkerDrawer, getActiveThreadRoot: () => activeThreadRoot, getActiveWorkerKey: () => activeWorkerKey, getReturnStack: () => drawerReturnStack.map((x) => ({ ...x })), getFileNavStack: () => fileNavStack.map((x) => ({ ...x })), getFvCur: () => fvCur, setWdMode: (m) => { wdMode = m; wdPeekMode = m === 'screen' ? 'screen' : 'chat'; if (wdViewerEl) wdViewerEl.dataset.mode = m; }, setWdTodos: (items) => { wdTodosState = { items }; setWdTodoOpen(true); }, setMemBusy: (v) => { memImportBusy = !!v; }, pickPop, pickBack, dirPop, dirBack, setPickOpen: (s) => { pickOpen = s; }, setDirCtx: (c) => { dirCtx = c; }, pushNotesReturn: () => { pushDrawerReturn({ kind: 'notes', tab: 'notes', scrollTop: 96 }); syncDrawerBackButtons(); }, pushThreadReturn: () => { pushDrawerReturn({ kind: 'thread', entryId: 'e1', anchorId: 'e2', scrollTop: 80 }); syncDrawerBackButtons(); }, pushWorkerReturn: () => { pushDrawerReturn({ kind: 'worker', key: 'pull-worker', worker: 'pull-worker', paneId: 'p1', scrollTop: 64 }); syncDrawerBackButtons(); }, pushFileNav: (p = '/tmp/pull/a.md') => { fileNavStack.push({ path: p, reqPath: p, name: p.split('/').pop(), scrollTop: 40, scrollLeft: 0 }); pushDrawerHistoryDepth(totalDrawerReturnDepth()); syncDrawerBackButtons(); } };\n})();",
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__pullTest;
@@ -483,8 +544,14 @@ assert.equal(fvView.classList.contains("is-dragging"), false, "2nd finger cancel
 fvBody.dispatch("touchend", { target: fvBody, touches: [] });
 assert.equal(fvView.hidden, false, "pinch abort never dismisses drawer");
 
-// ─── 2h) Fast downward flick dismisses File/MD drawer AND preserves return-stack (back to 小本本) ───
+// ─── 2h) Fast downward flick dismisses File/MD drawer, clears return & file-nav stacks, and goes straight to main chat (#t23932) ───
+const histBefore2h = histIdx;
 T.pushNotesReturn();
+T.pushFileNav("/tmp/pull/a.md");
+assert.equal(T.getReturnStack().length, 1);
+assert.equal(T.getFileNavStack().length, 1);
+assert.equal(getEl("#fv-return").hidden, false);
+assert.equal(histIdx, histBefore2h + 2);
 nowMs += 200;
 fvBody.dispatch("touchstart", touchEv(fvBody, [[195, 200]]));
 nowMs += 20;
@@ -497,9 +564,84 @@ nowMs += 10;
 fvBody.dispatch("touchend", { target: fvBody, touches: [] });
 advanceTimers(400);
 assert.equal(fvView.hidden, true, "fast downward flick dismisses file drawer");
-assert.equal(T.getNotesOpen(), true, "dismissing file drawer with return stack returns to 小本本");
+assert.equal(T.getNotesOpen(), false, "pull-dismissing file drawer must NOT reopen 小本本");
+assert.equal(T.getReturnStack().length, 0, "pull-dismissing file drawer clears drawerReturnStack");
+assert.equal(T.getFileNavStack().length, 0, "pull-dismissing file drawer clears fileNavStack");
+assert.equal(getEl("#fv-return").hidden, true, "pull-dismissing file drawer hides #fv-return");
+assert.equal(histIdx, histBefore2h, "pull-dismissing unwinds all synthetic drawer history depths");
 
-// ─── 2i) Notes pane (#np-body) pull-from-top dismisses cleanly ───
+// ─── 2h2) Nested pull-dismiss matrix vs top-left ← back button (#t23932) ───
+// (1) 小本本 -> MD A -> MD B -> click top-left ← (#fv-return) STILL returns step-by-step (MD B -> MD A -> 小本本)!
+const histBeforeBack = histIdx;
+T.showFilePane({ returnTo: { kind: "notes", tab: "notes", scrollTop: 88 } });
+flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+T.pushFileNav("/tmp/pull/a.md");
+assert.equal(T.getReturnStack().length, 1);
+assert.equal(T.getFileNavStack().length, 1);
+assert.equal(getEl("#fv-return").hidden, false);
+assert.equal(getEl("#fv-return").classList.contains("is-file-nav"), true);
+assert.equal(histIdx, histBeforeBack + 2);
+getEl("#fv-return").dispatch("click");
+flushRAF(); advanceTimers(400);
+assert.equal(fvView.hidden, false, "first ← pops MD B back to MD A and keeps file drawer open");
+assert.equal(T.getFileNavStack().length, 0, "first ← pops fileNavStack");
+assert.equal(T.getReturnStack().length, 1, "first ← keeps outer 小本本 return entry");
+assert.equal(getEl("#fv-return").classList.contains("is-file-nav"), false);
+assert.equal(getEl("#fv-return-label").textContent, "小本本");
+assert.equal(histIdx, histBeforeBack + 1, "first ← unwinds 1 history depth");
+getEl("#fv-return").dispatch("click");
+flushRAF(); advanceTimers(400);
+assert.equal(fvView.hidden, true, "second ← closes file drawer");
+assert.equal(T.getNotesOpen(), true, "second ← returns to 小本本");
+assert.equal(T.getReturnStack().length, 0, "second ← pops return stack");
+assert.equal(histIdx, histBeforeBack, "second ← unwinds remaining synthetic history");
+
+// (2) 话题 -> MD: pull-dismiss clears stack & does NOT reopen #thread-drawer
+T.setSidePaneOverlay("");
+T.syncNotebookVisibility({ immediate: true });
+const histBeforeThreadMd = histIdx;
+T.showFilePane({ returnTo: { kind: "thread", entryId: "e1", anchorId: "e2", scrollTop: 60 } });
+flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+assert.equal(getEl("#fv-return-label").textContent, "话题");
+fvBody.scrollTop = 0;
+nowMs += 200;
+fvBody.dispatch("touchstart", touchEv(fvBody, [[195, 200]]));
+nowMs += 20;
+fvBody.dispatch("touchmove", touchEv(fvBody, [[195, 340]]));
+flushRAF();
+nowMs += 16;
+fvBody.dispatch("touchend", { target: fvBody, touches: [] });
+advanceTimers(400);
+assert.equal(fvView.hidden, true);
+assert.equal(T.getActiveThreadRoot(), null, "pull-dismissing Thread->MD must NOT reopen #thread-drawer");
+assert.equal(tdDrawer.hidden, true);
+assert.equal(T.getReturnStack().length, 0);
+assert.equal(histIdx, histBeforeThreadMd);
+
+// (3) Worker -> MD: pull-dismiss via header/handle drag clears stack & does NOT reopen #worker-drawer
+const histBeforeWorkerMd = histIdx;
+T.showFilePane({ returnTo: { kind: "worker", key: "pull-worker", worker: "pull-worker", paneId: "p1", scrollTop: 72 } });
+flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+assert.equal(getEl("#fv-return-label").textContent, "任务");
+const fvHandle = getEl("#fv-handle");
+nowMs += 300;
+fvHandle.dispatch("pointerdown", { target: fvHandle, pointerId: 31, pointerType: "touch", clientX: 195, clientY: 100 });
+nowMs += 40;
+fvHandle.dispatch("pointermove", { target: fvHandle, pointerId: 31, pointerType: "touch", clientX: 195, clientY: 260 });
+flushRAF();
+nowMs += 20;
+fvHandle.dispatch("pointerup", { target: fvHandle, pointerId: 31, pointerType: "touch", clientX: 195, clientY: 260 });
+advanceTimers(400);
+assert.equal(fvView.hidden, true);
+assert.equal(T.getActiveWorkerKey(), null, "pull-dismissing Worker->MD must NOT reopen #worker-drawer");
+assert.equal(wdDrawer.hidden, true);
+assert.equal(T.getReturnStack().length, 0);
+assert.equal(histIdx, histBeforeWorkerMd);
+
+// ─── 2i) Notes pane (#np-body) pull-from-top dismisses cleanly and clears any stale stack ───
+T.setSidePaneOverlay("notes");
+T.syncNotebookVisibility({ immediate: true });
+assert.equal(T.getNotesOpen(), true);
 npBody.scrollTop = 0;
 nowMs += 300;
 npBody.dispatch("touchstart", touchEv(npBody, [[195, 200]]));
@@ -511,10 +653,15 @@ nowMs += 16;
 npBody.dispatch("touchend", { target: npBody, touches: [] });
 advanceTimers(350);
 assert.equal(T.getNotesOpen(), false, "pulling #np-body from top dismisses 小本本");
+assert.equal(T.getReturnStack().length, 0);
+assert.equal(T.getFileNavStack().length, 0);
 
-// ─── 2j) Thread drawer (#td-body) pull-from-top dismisses cleanly ───
-T.openThreadDrawer("e1", "e2", "");
+// ─── 2j) Thread drawer (#td-body) opened from 小本本: pull-from-top dismisses straight to main chat without reopening 小本本 ───
+const histBeforeTd = histIdx;
+T.openThreadDrawer("e1", "e2", "", { returnTo: { kind: "notes", tab: "threads", scrollTop: 110 } });
 flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+assert.equal(getEl("#td-return").hidden, false);
+assert.equal(T.getReturnStack().length, 1);
 tdBody.scrollTop = 0;
 nowMs += 300;
 tdBody.dispatch("touchstart", touchEv(tdBody, [[195, 200]]));
@@ -526,10 +673,29 @@ nowMs += 16;
 tdBody.dispatch("touchend", { target: tdBody, touches: [] });
 advanceTimers(400);
 assert.equal(tdDrawer.hidden, true, "pulling #td-body from top dismisses topic thread drawer");
+assert.equal(T.getNotesOpen(), false, "pull-dismissing 小本本->话题 must NOT reopen 小本本");
+assert.equal(T.getReturnStack().length, 0, "pull-dismissing #thread-drawer clears return stack");
+assert.equal(getEl("#td-return").hidden, true);
+assert.equal(histIdx, histBeforeTd);
 
-// ─── 2k) Worker drawer conflict matrix: earlierCursor > 0 blocked, xterm screen blocked, no-earlier chat & log allowed ───
-T.openWorkerDrawer({ worker: "pull-worker" });
+// Contrast: clicking top-left ← (#td-return) still returns to 小本本
+T.openThreadDrawer("e1", "e2", "", { returnTo: { kind: "notes", tab: "threads", scrollTop: 110 } });
 flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+getEl("#td-return").dispatch("click");
+flushRAF(); advanceTimers(400);
+assert.equal(tdDrawer.hidden, true);
+assert.equal(T.getNotesOpen(), true, "clicking #td-return still returns to 小本本");
+T.setSidePaneOverlay("");
+T.syncNotebookVisibility({ immediate: true });
+
+// ─── 2k) Worker drawer conflict matrix + nested return stack + #wd-todo-sheet independence ───
+const histBeforeWd = histIdx;
+T.openThreadDrawer("e1", "e2", "", { returnTo: { kind: "notes", tab: "notes", scrollTop: 50 } });
+flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+T.openWorkerDrawer({ worker: "pull-worker", returnTo: { kind: "thread", entryId: "e1", anchorId: "e2", scrollTop: 40 } });
+flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+assert.equal(T.getReturnStack().length, 2, "2-level return stack [notes, thread] active under Worker drawer");
+assert.equal(getEl("#wd-return").hidden, false);
 wdThread.scrollTop = 0;
 wdThread._awaitingLoad = false;
 wdThread._loadingEarlier = false;
@@ -555,7 +721,7 @@ flushRAF();
 assert.equal(wdDrawer.classList.contains("is-dragging"), false, "worker xterm screen mode must not hijack content pull");
 wdThread.dispatch("touchend", { target: wdThread, touches: [] });
 
-// Case 3: nested #wd-todo-sheet pull closes todo sheet WITHOUT closing #worker-drawer
+// Case 3: nested #wd-todo-sheet pull closes todo sheet WITHOUT closing #worker-drawer or disturbing return stack
 T.setWdMode("chat");
 T.setWdTodos([{ content: "Step 1", status: "in_progress" }]);
 assert.equal(wdDockWrap.classList.contains("is-todo-open"), true);
@@ -573,8 +739,11 @@ wdTodoList.dispatch("touchend", { target: wdTodoList, touches: [] });
 advanceTimers(300);
 assert.equal(wdDockWrap.classList.contains("is-todo-open"), false, "pulling #wd-todo-list dismisses todo sheet");
 assert.equal(wdDrawer.hidden, false, "parent worker drawer remains open");
+assert.equal(T.getReturnStack().length, 2, "dismissing #wd-todo-sheet does not pop or disturb outer return stack");
+assert.equal(T.getNotesOpen(), false);
+assert.equal(T.getActiveThreadRoot(), null);
 
-// Case 4: worker chat with NO more earlier history (earlierCursor === 0) -> smoothly dismisses!
+// Case 4: worker chat with NO more earlier history (earlierCursor === 0) -> dismisses straight to main chat & clears [notes, thread] stack!
 wdThread._liveEarlier = 0;
 nowMs += 300;
 wdThread.dispatch("touchstart", touchEv(wdThread, [[195, 200]]));
@@ -586,9 +755,14 @@ nowMs += 16;
 wdThread.dispatch("touchend", { target: wdThread, touches: [] });
 advanceTimers(400);
 assert.equal(wdDrawer.hidden, true, "worker drawer dismisses when no earlier history remains");
+assert.equal(T.getActiveThreadRoot(), null, "pull-dismissing Worker does NOT reopen #thread-drawer");
+assert.equal(T.getNotesOpen(), false, "pull-dismissing Worker does NOT reopen #notes-pane");
+assert.equal(T.getReturnStack().length, 0, "pull-dismissing Worker clears full return stack");
+assert.equal(getEl("#wd-return").hidden, true);
+assert.equal(histIdx, histBeforeWd, "pull-dismissing Worker unwinds all synthetic drawer history depths");
 
-// Case 5: worker log mode -> smoothly dismisses!
-T.openWorkerDrawer({ worker: "pull-worker" });
+// Case 5: worker log mode with nested return stack -> dismisses straight to main chat & clears stack!
+T.openWorkerDrawer({ worker: "pull-worker", returnTo: { kind: "notes", tab: "notes", scrollTop: 30 } });
 flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
 T.setWdMode("log");
 wdLog.scrollTop = 0;
@@ -602,6 +776,30 @@ nowMs += 16;
 wdLog.dispatch("touchend", { target: wdLog, touches: [] });
 advanceTimers(400);
 assert.equal(wdDrawer.hidden, true, "worker log mode dismisses on pull-from-top");
+assert.equal(T.getNotesOpen(), false, "pull-dismissing Worker log mode does NOT reopen 小本本");
+assert.equal(T.getReturnStack().length, 0);
+
+// Case 6: contrast — clicking top-left ← on Worker (stack [notes, thread]) returns step-by-step: Worker -> Thread -> 小本本
+const histBeforeWdBack = histIdx;
+T.openThreadDrawer("e1", "e2", "", { returnTo: { kind: "notes", tab: "notes", scrollTop: 55 } });
+flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+T.openWorkerDrawer({ worker: "pull-worker", returnTo: { kind: "thread", entryId: "e1", anchorId: "e2", scrollTop: 42 } });
+flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
+assert.equal(T.getReturnStack().length, 2);
+getEl("#wd-return").dispatch("click");
+flushRAF(); advanceTimers(400);
+assert.equal(wdDrawer.hidden, true);
+assert.equal(T.getActiveThreadRoot(), "e1", "clicking #wd-return returns one level to #thread-drawer");
+assert.equal(T.getReturnStack().length, 1);
+assert.equal(getEl("#td-return-label").textContent, "小本本");
+getEl("#td-return").dispatch("click");
+flushRAF(); advanceTimers(400);
+assert.equal(tdDrawer.hidden, true);
+assert.equal(T.getNotesOpen(), true, "clicking #td-return returns next level to 小本本");
+assert.equal(T.getReturnStack().length, 0);
+assert.equal(histIdx, histBeforeWdBack);
+T.setSidePaneOverlay("");
+T.syncNotebookVisibility({ immediate: true });
 
 // ─── 2l) Modal <dialog class="sheet"> bottom sheets (#int-modal, #launch, #timer-modal, #mem-import-modal) ───
 intModal.showModal();
