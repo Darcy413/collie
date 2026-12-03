@@ -395,6 +395,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	sp.cancelWorkerRetryLocked(w.Name)
 	delete(sp.workerBgCheckAt, w.Name)
 	delete(sp.workerPendingAck, w.Name)
+	delete(sp.workerWatchdog, w.Name)
 	if foundNew {
 		sp.initWorkerRetryMapsLocked()
 		curBase := sp.workerBaseline[w.Name]
@@ -415,9 +416,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	t := now
 	w.IdleSince = &t
 	sp.changed()
-	sp.ingestLocked("worker", w.Thread, w.Name,
-		fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, summary), "", "", w.Name)
-	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+	if foundNew {
+		sp.ingestLocked("worker", w.Thread, w.Name,
+			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, summary), "", "", w.Name)
+		sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+	} else {
+		log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
+	}
 	if sp.s != nil {
 		sp.s.onWorkerSettledQuota(w.Kind)
 	}

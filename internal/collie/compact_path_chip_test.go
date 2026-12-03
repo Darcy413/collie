@@ -326,13 +326,20 @@ func TestRouterDocPrefersFileCardsOverInlinePaths(t *testing.T) {
 	if strings.Contains(normalized, "add the full path of any file with the details") {
 		t.Fatalf("ROUTER.md still contains obsolete inline full-path instruction:\n%s", routerStr)
 	}
-	for _, mirror := range []string{"AGENTS.md", "GEMINI.md", "CLAUDE.md"} {
-		b, err := os.ReadFile(filepath.Join(sp.routerDir(), mirror))
-		if err != nil {
-			t.Fatalf("read %s: %v", mirror, err)
+	activeMirror := routerInstructionFile(sp.st.Settings.RouterKind)
+	b, err := os.ReadFile(filepath.Join(sp.routerDir(), activeMirror))
+	if err != nil {
+		t.Fatalf("read %s: %v", activeMirror, err)
+	}
+	if string(b) != routerStr {
+		t.Fatalf("%s diverged from ROUTER.md", activeMirror)
+	}
+	for _, mirror := range routerInstructionMirrors {
+		if mirror == activeMirror {
+			continue
 		}
-		if string(b) != routerStr {
-			t.Fatalf("%s diverged from ROUTER.md", mirror)
+		if _, err := os.Stat(filepath.Join(sp.routerDir(), mirror)); !os.IsNotExist(err) {
+			t.Fatalf("stale mirror %s must not exist for router kind %q", mirror, sp.st.Settings.RouterKind)
 		}
 	}
 }

@@ -1317,12 +1317,23 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		sweptPeerIDs = sp.supersedeExactPeersOnPickLocked(pickTarget, now)
 	}
 	// Source "chat" guarantees human-interrupt priority in Super.tick() (fromHuman).
+	wakeImmediate := false
 	if t := sp.ingestLocked("chat", thread, from, promptText, "", "", entryID); t != nil {
+		if isSilentPick {
+			t.Immediate = true
+			wakeImmediate = true
+		}
+		if src != "" {
+			t.Channel = src
+		}
 		if sm.Label != "" {
 			t.SourceLabel = sm.Label
 		}
 		if srcContext != "" {
 			t.SourceContext = srcContext
+		}
+		if !wakeImmediate {
+			sp.scheduleRouterDebounceWakeLocked(routerDebounceExternalHuman, t.At)
 		}
 	}
 	var afterPending []PendingItem
@@ -1331,6 +1342,9 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 	}
 	hasDB := sp.db != nil
 	sp.mu.Unlock()
+	if wakeImmediate {
+		sp.wakeRouterLoop()
+	}
 
 	if !isSilentPick && entryID != "" && ev.OnEntry != nil {
 		ev.OnEntry(entryID)

@@ -810,6 +810,7 @@
         headers, body: r.body,
         credentials: r.hub ? "omit" : "same-origin",
         ...(opts.keepalive ? { keepalive: true } : {}),
+        ...(opts.priority ? { priority: opts.priority } : {}),
         signal,
       });
     } catch (err) {

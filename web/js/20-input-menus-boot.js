@@ -1344,6 +1344,7 @@
         onChange: (files) => {
           syncBtn();
           opts.onFilesChange?.(files);
+          if (opts.routerTyping) pulseSuperTyping({ hasDraft: !!String(input.value || "").trim(), uploading: hasUploading() });
         },
       });
     }
@@ -1391,7 +1392,15 @@
         else form.dispatchEvent(new Event("submit", { cancelable: true }));
       }, { passive: false });
     }
-    input.addEventListener("input", () => { growFn(input); syncBtn(); });
+    input.addEventListener("input", () => {
+      growFn(input); syncBtn();
+      if (opts.routerTyping) pulseSuperTyping({ hasDraft: !!String(input.value || "").trim(), uploading: hasUploading() });
+    });
+    if (opts.routerTyping) {
+      input.addEventListener("blur", () => {
+        if (!String(input.value || "").trim() && !hasUploading()) pulseSuperTyping({ hasDraft: false, uploading: false });
+      });
+    }
     input.addEventListener("keydown", (e) => {
       if (e.key !== "Enter" || e.shiftKey) return;
       if (isIMEComposing(e, ime)) return;

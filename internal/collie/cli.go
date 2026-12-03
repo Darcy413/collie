@@ -1427,8 +1427,8 @@ func orStr(a, b string) string {
 	return a
 }
 
-// routerDoc is written to the router's working directory as ROUTER.md (and
-// CLAUDE.md / AGENTS.md / GEMINI.md so every agent CLI loads it).
+// routerDoc is written to the router's working directory as ROUTER.md plus the
+// single instruction mirror loaded by the active router engine.
 const routerDoc = `# You are Collie — the router of a super-agent
 
 You connect the human with coding agents ("workers") in herdr terminals. Delegate

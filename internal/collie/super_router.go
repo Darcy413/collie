@@ -171,6 +171,7 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerIdleScreen = screenMark{}
 	sp.routerIdleCheckedAt = time.Time{}
 	sp.routerStaleWorking = false
+	sp.routerIdleSince = time.Time{}
 	sp.clearRouterActivityLocked()
 	delete(sp.lastScreen, routerName)
 }
@@ -275,6 +276,32 @@ func (sp *Super) routerReadsFresh() {
 	sp.mu.Unlock()
 }
 
+// routerInstructionMirrors lists the engine-specific instruction filenames
+// auto-discovered by supported router CLIs in the router working directory.
+var routerInstructionMirrors = []string{"CLAUDE.md", "AGENTS.md", "GEMINI.md"}
+
+// routerInstructionFile returns the single engine-native project instruction
+// filename auto-loaded by routerKind. Writing only the active engine's mirror
+// alongside ROUTER.md (and removing stale mirrors) prevents multi-file loaders
+// such as Antigravity (GEMINI.md + AGENTS.md) or Cursor/Pi (AGENTS.md +
+// CLAUDE.md) from injecting duplicate ~12 KB rule blocks into every turn.
+func routerInstructionFile(kind string) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if canon, ok := kinds[k]; ok {
+		k = canon
+	}
+	switch k {
+	case "", "claude":
+		return "CLAUDE.md"
+	case "agy", "antigravity", "gemini", "gemini-cli":
+		return "GEMINI.md"
+	default:
+		// codex, cursor, doubao, pi, omp, and generic ACP/TUI plugins read
+		// AGENTS.md; ROUTER.md remains on disk for sessionStart fallback.
+		return "AGENTS.md"
+	}
+}
+
 func (sp *Super) writeRouterFiles() error {
 	dir := sp.routerDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -282,6 +309,7 @@ func (sp *Super) writeRouterFiles() error {
 	}
 	sp.mu.Lock()
 	st := sp.st.Settings
+	eff := sp.effectiveRouterSettingsLocked()
 	sp.mu.Unlock()
 	words := st.ReplyChars
 	wkind := st.WorkerKind
@@ -314,9 +342,18 @@ func (sp *Super) writeRouterFiles() error {
 		"{{PERMS}}", permsMode,
 		"{{BUDGET}}", fmt.Sprint(upFrontBudget>>10),
 	).Replace(routerDoc)
-	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
+	activeMirror := routerInstructionFile(eff.RouterKind)
+	for _, name := range []string{"ROUTER.md", activeMirror} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err
+		}
+	}
+	for _, stale := range routerInstructionMirrors {
+		if stale == activeMirror {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, stale)); err != nil && !os.IsNotExist(err) {
+			log.Printf("router files: remove stale %s: %v", stale, err)
 		}
 	}
 	sp.routerDocChanged(dir, []byte(doc))
@@ -451,6 +488,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			sp.routerRetries = 0
 			sp.cancelRouterRetryLocked()
 			sp.routerErr = nil // a real reply means the router recovered
+			sp.routerIdleSince = sp.now()
 			sp.clearBlockedTriggersLocked()
 			sp.mu.Unlock()
 			return
@@ -514,6 +552,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.routerRetries = 0 // a quiet turn, no error: it is working again
 	sp.cancelRouterRetryLocked()
 	sp.routerErr = nil
+	sp.routerIdleSince = sp.now()
 	sp.clearBlockedTriggersLocked()
 	sp.mu.Unlock()
 }
@@ -736,7 +775,7 @@ func (sp *Super) runRouterRetry(gen uint64, wasChat bool) {
 	}
 	sp.routerRetryTimer = nil
 	sp.routerRetryNextAt = time.Time{}
-	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching
+	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching || sp.hasQueuedRouterChatLocked()
 	if busy {
 		sp.routerRetrying = false
 		sp.routerRetryWasChat = false

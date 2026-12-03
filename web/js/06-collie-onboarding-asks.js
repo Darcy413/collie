@@ -3381,8 +3381,79 @@
     ? crypto.randomUUID()
     : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
+  // Adaptive follow-up typing/upload heartbeat for Web human coalescing (~1s
+  // base, extended up to 7s while actively typing or uploading right after a
+  // Web send; 0 requests outside the short post-send window).
+  let lastWebSayAt = 0;
+  let superTypingSentActive = false;
+  let superTypingLastPingAt = 0;
+  let superTypingIdleTimer = 0;
+  let superTypingUploadTimer = 0;
+  function hasActiveSuperUpload() {
+    for (const f of [$("#super-composer"), $("#td-composer")]) {
+      if ((f?._files || []).some((x) => x && !x.removed && (x.uploading || (!x.path && !x.err)))) return true;
+    }
+    for (const list of inlineDecisionFiles.values()) {
+      if ((list || []).some((x) => x && !x.removed && (x.uploading || (!x.path && !x.err)))) return true;
+    }
+    return false;
+  }
+  function withinWebCoalesceWindow(now = Date.now()) {
+    if (lastWebSayAt > 0 && now - lastWebSayAt <= 8500) return true;
+    const list = sup.entries;
+    if (!list?.length) return false;
+    const last = list[list.length - 1];
+    if (!last || last.role !== "user" || last.channel || !last.at) return false;
+    const ts = Date.parse(last.at);
+    return Number.isFinite(ts) && now - ts >= 0 && now - ts <= 8500;
+  }
+  function postSuperTyping(active, uploading = false) {
+    if (isLoginVisible() || !booted || cachePreAuth) return;
+    superTypingSentActive = active;
+    if (active) superTypingLastPingAt = Date.now();
+    api("/api/super/typing", {
+      body: uploading ? { active: true, uploading: true } : { active },
+      priority: "low",
+      keepalive: !active,
+      timeout: 3000,
+    }).catch(() => {});
+  }
+  function clearSuperTyping(sendStop = false) {
+    if (superTypingIdleTimer) { clearTimeout(superTypingIdleTimer); superTypingIdleTimer = 0; }
+    if (superTypingUploadTimer) { clearTimeout(superTypingUploadTimer); superTypingUploadTimer = 0; }
+    if (sendStop && superTypingSentActive) postSuperTyping(false);
+    else superTypingSentActive = false;
+  }
+  function pulseSuperTyping(opts = {}) {
+    const uploading = !!opts.uploading || hasActiveSuperUpload();
+    const hasDraft = !!opts.hasDraft;
+    const now = Date.now();
+    if (!withinWebCoalesceWindow(now) || (!hasDraft && !uploading)) {
+      if (superTypingSentActive) clearSuperTyping(true);
+      return;
+    }
+    if (!superTypingSentActive || now - superTypingLastPingAt >= 1100) {
+      postSuperTyping(true, uploading);
+    }
+    if (superTypingIdleTimer) { clearTimeout(superTypingIdleTimer); superTypingIdleTimer = 0; }
+    if (superTypingUploadTimer) { clearTimeout(superTypingUploadTimer); superTypingUploadTimer = 0; }
+    if (uploading) {
+      superTypingUploadTimer = setTimeout(() => {
+        superTypingUploadTimer = 0;
+        pulseSuperTyping({ hasDraft: !!($("#super-input")?.value?.trim() || $("#td-input")?.value?.trim()), uploading: hasActiveSuperUpload() });
+      }, 1150);
+    } else {
+      superTypingIdleTimer = setTimeout(() => {
+        superTypingIdleTimer = 0;
+        if (!hasActiveSuperUpload()) clearSuperTyping(true);
+      }, 1050);
+    }
+  }
+
   async function sendSuper(text, re, restoreRe, clientMsgID = newClientMsgID(), opts = {}) {
     const isPick = !!opts.pick;
+    if (!isPick) lastWebSayAt = Date.now();
+    clearSuperTyping(false);
     const normRe = re?.entry ? { entry: String(re.entry), who: re.who || "Collie", text: re.text || "" } : null;
     const isInPlace = !isPick && !!opts.inPlace && !!normRe?.entry;
     const scrollBottom = (isPick || isInPlace) ? !!opts.scrollBottom : opts.scrollBottom !== false;
@@ -3450,6 +3521,7 @@
       if (isPick) payload.pick = true;
       if (isInPlace) payload.in_place = true;
       r = await api("/api/super/say", { body: payload });
+      if (!isPick && hasActiveSuperUpload()) pulseSuperTyping({ uploading: true });
     } catch (err) {
       if (mine) {
         const idx = pendingSays.indexOf(mine);
@@ -4026,11 +4098,13 @@
         } finally {
           f.abort = null; f.uploading = false;
           if (!f.removed) syncInlineFilesDom(entryId);
+          pulseSuperTyping({ uploading: hasActiveSuperUpload() });
         }
       })();
       list.push(f);
     }
     syncInlineFilesDom(entryId);
+    pulseSuperTyping({ uploading: true });
   }
   document.addEventListener("paste", (ev) => {
     const inp = ev.target?.closest?.("[data-inline-input]");
@@ -4096,6 +4170,7 @@
     }
     const btn = box?.querySelector?.("[data-inline-send]");
     if (btn) btn.disabled = !String(inp.value || "").trim() && !getInlineFiles(id).length;
+    pulseSuperTyping({ hasDraft: !!String(inp.value || "").trim() });
   });
   document.addEventListener("focusin", (ev) => {
     const t = ev.target;
@@ -4211,6 +4286,7 @@
     }
   }, () => targetNow().machine, {
     fallbackToHubOnOffline: true,
+    routerTyping: true,
     beforeSend: () => {
       const re = replyTo;
       const sc = view === "collie" ? viewScroller("collie") : null;

@@ -1883,6 +1883,7 @@
         if (tdBodyEl) requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
       }, () => targetNow().machine, {
         fallbackToHubOnOffline: true,
+        routerTyping: true,
         sendBtn: tdSendBtn,
         grow: growThreadInput,
         trim: true,

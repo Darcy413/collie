@@ -87,12 +87,20 @@ type Super struct {
 	routerActivity             string               // ephemeral semantic micro-status code while working on a chat turn
 	routerActivityChangedAt    time.Time            // when routerActivity last changed (2s hold/debounce)
 	routerActivityHold         time.Duration        // optional test override for routerActivityDebounce
+	nowFn                      func() time.Time     // optional deterministic test clock (defaults to time.Now)
+	routerIdleSince            time.Time            // when alive router entered continuous idle/done state (Prompt Cache TTL)
+	routerDebounceDisabled     bool                 // optional test override to bypass router delivery debounce
+	webTypingUntil             time.Time            // deadline until which Web UI reports active typing/upload
+	routerWakeCh               chan struct{}        // non-blocking wake signal for Run() on immediate/debounce-due delivery
+	routerDebounceTimer        *time.Timer          // one-shot wake timer aligned to the next router debounce deadline
+	routerDebounceDueAt        time.Time            // scheduled fire time of routerDebounceTimer
 	routineDates               map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
 	proactiveState             *routineState        // cached multi-run daytime state for proactive_checkin
 	hubUpdating                bool                 // set while Hub self-update has reserved an idle restart window
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
 	lastScreen                 map[string]screenMark
+	workerWatchdog             map[string]workerWatchdogState // worker → exponential stall-reminder backoff per working turn
 	transcriptsMu              sync.Mutex
 	transcripts                map[string]*transcript
 	msgWriteMu                 sync.Mutex
@@ -147,6 +155,19 @@ type screenMark struct {
 	flag  bool
 }
 
+type workerWatchdogState struct {
+	turnAt      time.Time
+	alerts      int
+	lastAlertAt time.Time
+}
+
+func (sp *Super) now() time.Time {
+	if sp != nil && sp.nowFn != nil {
+		return sp.nowFn()
+	}
+	return time.Now()
+}
+
 const (
 	routerName  = "collie"
 	routerLabel = "collie · router"
@@ -168,6 +189,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		s: s, dir: dir, bin: bin,
 		subs:                map[chan struct{}]bool{},
 		lastScreen:          map[string]screenMark{},
+		workerWatchdog:      map[string]workerWatchdogState{},
+		routerWakeCh:        make(chan struct{}, 1),
 		transcripts:         map[string]*transcript{},
 		noAgent:             map[string]time.Time{},
 		workerReadyAt:       map[string]time.Time{},
@@ -849,7 +872,7 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 	}
 	t := &Trigger{
 		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Topic: topic, Text: text,
-		At: time.Now(), Action: action, Status: "queued", Key: key, Ref: ref,
+		At: sp.now(), Action: action, Status: "queued", Key: key, Ref: ref,
 	}
 	if action == "ignore" {
 		t.Status = "ignored"
@@ -860,6 +883,9 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 	th := sp.threadLocked(thread)
 	th.LastAt = t.At
 	th.Triggers = append(th.Triggers, t.ID)
+	if t.Status == "queued" && (len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) && t.Source != "chat" {
+		sp.scheduleRouterDebounceWakeLocked(routerDebounceBackground, t.At)
+	}
 	sp.changed()
 	return t
 }
