@@ -282,7 +282,7 @@ func (s *Server) superSwitchRouterEngine(w http.ResponseWriter, r *http.Request)
 	respSettings := sp.st.Settings
 	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
 	respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
-	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
+	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow, respSettings.ProactiveCheckin = respSettings.effectiveRoutines()
 	sp.changed()
 	sp.mu.Unlock()
 

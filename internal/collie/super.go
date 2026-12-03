@@ -85,6 +85,7 @@ type Super struct {
 	routerActivityChangedAt    time.Time            // when routerActivity last changed (2s hold/debounce)
 	routerActivityHold         time.Duration        // optional test override for routerActivityDebounce
 	routineDates               map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
+	proactiveState             *routineState        // cached multi-run daytime state for proactive_checkin
 	hubUpdating                bool                 // set while Hub self-update has reserved an idle restart window
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
