@@ -459,6 +459,8 @@ func TestRouterDocTopicAggregationGuidance(t *testing.T) {
 		"Always pass `--re t123` when answering a human message (UI hides redundant quotes automatically).",
 		"when a worker event carries `[topic: X]`, pass `--topic \"X\"` verbatim",
 		"24h `Active topics` list",
+		"only when continuing the same item",
+		"Give each specific task, issue, or deliverable one dedicated 4–12 char title",
 		"pivots to a brand-new standalone task",
 		"mint a NEW title on subject switch",
 		"never stuff old buckets",
@@ -466,6 +468,9 @@ func TestRouterDocTopicAggregationGuidance(t *testing.T) {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("ROUTER.md missing topic aggregation rule %q:\n%s", want, doc)
 		}
+	}
+	if strings.Contains(doc, "per workstream") {
+		t.Fatalf("ROUTER.md must not frame --topic as broad 'per workstream' buckets:\n%s", doc)
 	}
 	for _, mirror := range []string{"CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
 		mb, err := os.ReadFile(filepath.Join(sp.routerDir(), mirror))
