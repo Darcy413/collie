@@ -1121,6 +1121,18 @@
 </dialog>
 <input type="file" id="mem-import-file" accept=".zip,application/zip" class="visually-hidden" tabindex="-1" data-i18n-aria="mem.importPickAria" aria-label="选择记忆压缩包">
 
+<!-- ───────────── memory minimal v2 mobile paper reader sheet ───────────── -->
+<dialog class="mem-reader-dialog" id="mem-reader-dialog" closedby="any" aria-labelledby="mem-dlg-title">
+  <div class="mem-sheet-card" id="mem-reader-dialog-inner">
+    <div class="mem-sheet-drag-zone" id="mem-reader-drag-zone">
+      <div class="mem-sheet-grip" aria-hidden="true"></div>
+      <div id="mem-reader-dlg-head"></div>
+    </div>
+    <div class="mem-reader-body mem-scroll-y" id="mem-reader-dlg-body"></div>
+    <div id="mem-reader-dlg-foot"></div>
+  </div>
+</dialog>
+
 <!-- ───────────── account subscription quota popover / mobile sheet ───────────── -->
 <div id="quota-scrim" class="quota-scrim" popover="manual" aria-hidden="true"></div>
 <div id="quota-popover" class="quota-pop" popover="auto" aria-labelledby="qp-title">

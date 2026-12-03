@@ -167,6 +167,7 @@
   function applyAutoBodyMode(body, tab) {
     if (!body) return;
     body.classList.toggle("is-integrations", tab === "integrations");
+    body.classList.toggle("is-memory", tab === "memory");
   }
 
   function warmAutoIntegrations() {
@@ -280,7 +281,7 @@
       body._memSig = computeMemorySig(r);
       body._renderedTab = "memory";
       body._tabRendered = true;
-      renderMemoryView(body, r, { preserveOpen: false });
+      renderMemoryView(body, r, { preserveScroll: false });
       restoreAutoScroll(body, restore);
       return true;
     }
@@ -340,10 +341,9 @@
     if (autoTab !== "memory") {
       clearMemoryHighlights();
       cancelMemorySearch();
+      closeMemoryReader({ silent: true });
       memQuery = "";
-      memPreSearchOpen = null;
       memSearchRemote = null;
-      clearMemInsUndo();
     }
     if (autoTab !== "inbox") {
       disconnectInboxObserver();
@@ -801,7 +801,7 @@
   }
   function computeMemorySig(r) {
     const base = r?.version ? `${r.version}|dc=${r.done_count || 0}` : JSON.stringify(r);
-    return base + "|" + computeMemoryWorkerSig();
+    return base + "|" + curLang() + "|" + computeMemoryWorkerSig();
   }
   function computeTimersSig(c) {
     return JSON.stringify({
@@ -900,7 +900,7 @@
         }
         const sig = computeMemorySig(nextData);
         memData = nextData;
-        if (sig !== body._memSig || body._renderedTab !== "memory" || !body.querySelector("#mem-content")) {
+        if (sig !== body._memSig || body._renderedTab !== "memory" || !body.querySelector("#mem-shell")) {
           const first = !body._memSig || body._renderedTab !== "memory";
           const keepTop = captureKeepTop(!first && !!body._tabRendered);
           applyAutoBodyMode(body, "memory");
@@ -908,7 +908,7 @@
           body._renderedTab = "memory";
           body._tabRendered = true;
           renderMemoryView(body, memQuery.trim() && memSearchRemote ? buildRemoteSearchMemoryView(nextData, memSearchRemote) : nextData, {
-            preserveOpen: !first && !memQuery.trim(),
+            preserveScroll: !first && !memQuery.trim(),
           });
           if (!memQuery.trim() && memDoneState.loaded && nextData.version && memDoneState.version !== nextData.version) {
             const doneFold = body.querySelector?.("details.mem-done[open]");
