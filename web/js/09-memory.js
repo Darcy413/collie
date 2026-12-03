@@ -1,0 +1,1188 @@
+  // ───────────────────────────── memory: what Collie keeps between sessions
+  let memEditing = false;
+  let memData = null;
+  let memQuery = "";
+  let memPreSearchOpen = null;
+  let memDreamExpanded = false;
+  let memInsUndo = null;
+  const memFileCache = new Map(); // path -> { text, size, mod, preview }
+  const memDoneState = { files: [], total: 0, loaded: false, loading: false, hasMore: false, version: "" };
+  let memSearchTimer = 0;
+  let memSearchAbort = null;
+  let memSearchRemote = null; // { query, files, dreams, totalFiles, totalHits, truncated, loading }
+  const MEM_SEARCH_OPEN_CAP = 12;
+  const MEM_DONE_PAGE = 60;
+  const MEM_SEARCH_HL = "mem-search";
+  function cancelMemorySearch() {
+    clearTimeout(memSearchTimer);
+    memSearchTimer = 0;
+    if (memSearchAbort) {
+      try { memSearchAbort.abort(); } catch {}
+      memSearchAbort = null;
+    }
+  }
+  const kb = (n) => (n / 1024).toFixed(1) + " KB";
+  const kbNum = (n) => (n / 1024).toFixed(1);
+  const kbCap = (n) => (n % 1024 === 0 ? String(n / 1024) : (n / 1024).toFixed(1)) + " KB";
+  const dayTime = (t) => {
+    const d = new Date(t), today = new Date().toDateString(), tmr = new Date(Date.now() + 864e5).toDateString();
+    const hm = d.toTimeString().slice(0, 5);
+    return d.toDateString() === today ? tx("common.todayTime", "今天 {hm}", { hm }) : d.toDateString() === tmr ? tx("common.tomorrowTime", "明天 {hm}", { hm }) : tx("common.monthDayTime", "{m}月{d}日 {hm}", { m: d.getMonth() + 1, d: d.getDate(), hm });
+  };
+
+  function clearMemoryHighlights() {
+    try {
+      if (typeof CSS !== "undefined" && CSS.highlights) CSS.highlights.delete(MEM_SEARCH_HL);
+    } catch {}
+  }
+  function clearMemInsUndo() {
+    if (memInsUndo?.timer) clearTimeout(memInsUndo.timer);
+    memInsUndo = null;
+  }
+  function memQueryTerms(q) {
+    return String(q || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  }
+  function countTermHits(haystackLower, terms) {
+    let total = 0;
+    for (const term of terms) {
+      let pos = haystackLower.indexOf(term);
+      while (pos !== -1) {
+        total++;
+        pos = haystackLower.indexOf(term, pos + term.length);
+      }
+    }
+    return total;
+  }
+  function matchMemoryItem(title, path, text, terms) {
+    if (!terms.length) return { matched: true, hits: 0, titleHit: false, bodyHit: false };
+    const titleLower = String(title || "").toLowerCase();
+    const pathLower = String(path || "").toLowerCase();
+    const bodyLower = String(text || "").toLowerCase();
+    const combined = titleLower + "\n" + pathLower + "\n" + bodyLower;
+    for (const term of terms) {
+      if (!combined.includes(term)) return { matched: false, hits: 0, titleHit: false, bodyHit: false };
+    }
+    const titleHits = countTermHits(titleLower, terms) + (pathLower !== titleLower ? countTermHits(pathLower, terms) : 0);
+    const bodyHits = countTermHits(bodyLower, terms);
+    return {
+      matched: true,
+      hits: Math.max(1, titleHits + bodyHits),
+      titleHit: titleHits > 0,
+      bodyHit: bodyHits > 0,
+    };
+  }
+  function mergeTextRanges(ranges) {
+    if (ranges.length <= 1) return ranges;
+    ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const out = [ranges[0]];
+    for (let i = 1; i < ranges.length; i++) {
+      const prev = out[out.length - 1], cur = ranges[i];
+      if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+      else out.push(cur);
+    }
+    return out;
+  }
+  function findTermRanges(str, terms) {
+    const low = String(str || "").toLowerCase();
+    const ranges = [];
+    for (const term of terms) {
+      if (!term) continue;
+      let pos = low.indexOf(term);
+      while (pos !== -1) {
+        ranges.push([pos, pos + term.length]);
+        pos = low.indexOf(term, pos + term.length);
+      }
+    }
+    return mergeTextRanges(ranges);
+  }
+  function highlightEscapedText(str, terms) {
+    const raw = String(str || "");
+    if (!terms.length || !raw) return esc(raw);
+    const ranges = findTermRanges(raw, terms);
+    if (!ranges.length) return esc(raw);
+    let out = "", last = 0;
+    for (const [s, e] of ranges) {
+      out += esc(raw.slice(last, s)) + `<mark class="mem-hl">${esc(raw.slice(s, e))}</mark>`;
+      last = e;
+    }
+    return out + esc(raw.slice(last));
+  }
+  function buildMemorySnippet(text, terms) {
+    if (!terms.length) return "";
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    let bestLine = "", bestScore = 0;
+    for (const rawLine of lines) {
+      const clean = rawLine.replace(/^\s*(?:[#>*\-+]|\d+[.)])\s+/, "").replace(/`|\*\*|__/g, "").trim();
+      if (!clean) continue;
+      const low = clean.toLowerCase();
+      let distinct = 0, total = 0;
+      for (const term of terms) {
+        let p = low.indexOf(term);
+        if (p !== -1) {
+          distinct++;
+          while (p !== -1) { total++; p = low.indexOf(term, p + term.length); }
+        }
+      }
+      if (distinct > 0) {
+        const score = distinct * 100 + Math.min(total, 20);
+        if (score > bestScore) { bestScore = score; bestLine = clean; }
+      }
+    }
+    if (!bestLine) return "";
+    const ranges = findTermRanges(bestLine, terms);
+    const maxLen = 110;
+    let slice = bestLine;
+    if (bestLine.length > maxLen && ranges.length) {
+      const first = ranges[0][0];
+      const start = Math.max(0, first - 28);
+      const end = Math.min(bestLine.length, start + maxLen);
+      slice = (start > 0 ? "…" : "") + bestLine.slice(start, end) + (end < bestLine.length ? "…" : "");
+    } else if (bestLine.length > maxLen) {
+      slice = bestLine.slice(0, maxLen) + "…";
+    }
+    return highlightEscapedText(slice, terms);
+  }
+  function applyMemoryHighlights(root, terms) {
+    clearMemoryHighlights();
+    if (!root || !terms.length) return;
+    if (typeof document.createTreeWalker !== "function" || typeof NodeFilter === "undefined") return;
+    const targets = root.querySelectorAll?.(".mem-body, .mem-ins-list, .mem-dream-sum") || [];
+    const useCustom = typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight === "function" && typeof Range === "function";
+    const cssRanges = [];
+    const MAX_RANGES = 500;
+    for (const el of targets) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const p = n.parentElement;
+        if (!p || p.closest?.("form.mem-edit, textarea, button, mark.mem-hl, .mem-ins-acts, .mem-ins-tag, .katex-mathml, .rv-card")) continue;
+        if (n.nodeValue && n.nodeValue.trim()) nodes.push(n);
+      }
+      for (const textNode of nodes) {
+        const ranges = findTermRanges(textNode.nodeValue, terms);
+        if (!ranges.length) continue;
+        if (useCustom) {
+          for (const [s, e] of ranges) {
+            if (cssRanges.length >= MAX_RANGES) break;
+            const r = new Range();
+            r.setStart(textNode, s);
+            r.setEnd(textNode, e);
+            cssRanges.push(r);
+          }
+        } else {
+          const frag = document.createDocumentFragment();
+          const val = textNode.nodeValue;
+          let last = 0;
+          for (const [s, e] of ranges) {
+            if (s > last) frag.append(val.slice(last, s));
+            const mark = document.createElement("mark");
+            mark.className = "mem-hl";
+            mark.textContent = val.slice(s, e);
+            frag.append(mark);
+            last = e;
+          }
+          if (last < val.length) frag.append(val.slice(last));
+          textNode.replaceWith(frag);
+        }
+      }
+    }
+    if (useCustom && cssRanges.length) {
+      try { CSS.highlights.set(MEM_SEARCH_HL, new Highlight(...cssRanges)); } catch {}
+    }
+  }
+
+  // Parse instructions.md list items without altering file format:
+  // ordinary items = explicit rules from the human; items tagged (inferred) = inferred by Collie.
+  const INS_INF_PREFIX = /^(?:\*\*|__|`|\s)*[(（\[]\s*inferred\s*[)）\]](?:\*\*|__|`)?\s*[:：\-—–]?\s*/i;
+  const INS_INF_SUFFIX = /\s*(?:\*\*|__|`)?[(（\[]\s*inferred\s*[)）\]](?:\*\*|__|`)?\s*([。.;；]?)$/i;
+  function stripInferredMarker(text) {
+    const s = String(text || "");
+    if (INS_INF_PREFIX.test(s)) {
+      return { inferred: true, clean: s.replace(INS_INF_PREFIX, "").trim() };
+    }
+    const m = INS_INF_SUFFIX.exec(s);
+    if (m) {
+      const punct = m[1] || "";
+      const head = s.slice(0, m.index).trimEnd();
+      return { inferred: true, clean: (head + (punct && !/[。.;；]$/.test(head) ? punct : "")).trim() };
+    }
+    return { inferred: false, clean: s.trim() };
+  }
+  function parseInstructions(src) {
+    const raw = String(src || "").replace(/\r\n?/g, "\n");
+    const lines = raw.split("\n");
+    const explicit = [];
+    const inferred = [];
+    const extraBlocks = [];
+    let inFence = false;
+    let curSection = "";
+    let sectionIsInferred = false;
+    let curProse = [];
+    const flushProse = () => {
+      const joined = curProse.join("\n").trim();
+      if (joined) extraBlocks.push(joined);
+      curProse = [];
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (/^```/.test(trimmed)) {
+        inFence = !inFence;
+        curProse.push(line);
+        continue;
+      }
+      if (inFence) {
+        curProse.push(line);
+        continue;
+      }
+      if (!trimmed) {
+        flushProse();
+        continue;
+      }
+      if (/^#\s+/.test(trimmed)) {
+        flushProse();
+        continue;
+      }
+      const hm = /^#{2,6}\s+(.*)$/.exec(trimmed);
+      if (hm) {
+        flushProse();
+        curSection = hm[1].trim();
+        sectionIsInferred = /\binferred\b|推断/i.test(curSection);
+        continue;
+      }
+      const lm = /^(\s{0,1})([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+      if (lm) {
+        flushProse();
+        const baseIndent = lm[1].length;
+        const headRaw = lm[3];
+        const subLines = [];
+        let endLine = i;
+        for (let j = i + 1; j < lines.length; j++) {
+          const next = lines[j];
+          if (!next.trim()) {
+            let k = j + 1;
+            while (k < lines.length && !lines[k].trim()) k++;
+            if (k < lines.length && /^\s{2,}/.test(lines[k]) && !/^#{1,6}\s/.test(lines[k].trim())) {
+              subLines.push("");
+              continue;
+            }
+            break;
+          }
+          const nextIndent = next.match(/^(\s*)/)[1].length;
+          if (nextIndent > baseIndent && !/^#{1,6}\s/.test(next.trim())) {
+            subLines.push(next);
+            endLine = j;
+          } else {
+            break;
+          }
+        }
+        const parsed = stripInferredMarker(headRaw);
+        const isInf = parsed.inferred || sectionIsInferred;
+        const cleanHead = parsed.clean || headRaw.trim();
+        const bodyMd = subLines.length
+          ? cleanHead + "\n" + subLines.map((sl) => sl.replace(/^\s{2}/, "")).join("\n")
+          : cleanHead;
+        const item = {
+          startLine: i,
+          endLine,
+          inferred: isInf,
+          section: curSection,
+          text: cleanHead,
+          md: bodyMd,
+          raw: lines.slice(i, endLine + 1).join("\n"),
+        };
+        if (isInf) inferred.push(item);
+        else explicit.push(item);
+        i = endLine;
+        continue;
+      }
+      curProse.push(line);
+    }
+    flushProse();
+    return { explicit, inferred, extraBlocks, total: explicit.length + inferred.length };
+  }
+  function removeInstructionLines(src, startLine, endLine) {
+    const raw = String(src || "").replace(/\r\n?/g, "\n");
+    const lines = raw.split("\n");
+    const s = Number(startLine);
+    const e = Number(endLine);
+    if (!Number.isInteger(s) || !Number.isInteger(e) || s < 0 || s >= lines.length || e < s) return raw;
+    const clampedEnd = Math.min(lines.length - 1, e);
+    const next = [...lines.slice(0, s), ...lines.slice(clampedEnd + 1)];
+    const collapsed = [];
+    let blankRun = 0;
+    for (const l of next) {
+      if (!l.trim()) {
+        blankRun++;
+        if (blankRun <= 1) collapsed.push(l);
+      } else {
+        blankRun = 0;
+        collapsed.push(l);
+      }
+    }
+    const out = collapsed.join("\n").replace(/\n+$/, "");
+    return out ? out + "\n" : "";
+  }
+  function lineRangeOffsets(src, startLine, endLine) {
+    const raw = String(src || "").replace(/\r\n?/g, "\n");
+    const lines = raw.split("\n");
+    let offset = 0, start = 0, end = raw.length;
+    for (let i = 0; i < lines.length; i++) {
+      if (i === startLine) start = offset;
+      const lineEnd = offset + lines[i].length;
+      if (i === endLine) { end = lineEnd; break; }
+      offset = lineEnd + 1;
+    }
+    return { start, end };
+  }
+
+  function formatDreamStamp(name) {
+    const base = String(name || "").replace(/\.md$/i, "");
+    const m = /^(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})$/.exec(base);
+    return m ? `${m[1]} ${m[2]}:${m[3]}` : base;
+  }
+  function extractDreamSummary(dream) {
+    if (!dream || !dream.text) return null;
+    const lines = String(dream.text).replace(/\r\n?/g, "\n").split("\n");
+    let headline = "";
+    const points = [];
+    const extraProse = [];
+    let meaningfulLines = 0;
+    let inFence = false;
+    for (const raw of lines) {
+      const t = raw.trim();
+      if (/^```/.test(t)) { inFence = !inFence; continue; }
+      if (inFence || !t || /^#{1,6}\s+/.test(t) || /^[-*_]{3,}$/.test(t)) continue;
+      meaningfulLines++;
+      const bulletM = /^(?:[-*+]|\d+[.)])\s+(.*)$/.exec(t);
+      if (bulletM) {
+        const clean = bulletM[1].replace(/^>\s*/, "").trim();
+        if (!clean) continue;
+        if (!headline && points.length === 0) headline = clean;
+        else if (points.length < 3) points.push(clean);
+        continue;
+      }
+      const prose = t.replace(/^>\s*/, "").trim();
+      if (!prose) continue;
+      if (!headline) headline = prose;
+      else if (extraProse.length < 2) extraProse.push(prose);
+    }
+    const items = points.length ? points : extraProse;
+    if (!headline && !items.length) return null;
+    const shownCount = (headline ? 1 : 0) + items.length;
+    const plainOne = stripThreadMarkdownLine(headline || items[0] || "");
+    return {
+      name: dream.name,
+      stamp: formatDreamStamp(dream.name),
+      headline,
+      oneLine: plainOne,
+      points: items.slice(0, 3),
+      hasMore: meaningfulLines > shownCount || /```|^#{1,6}\s/m.test(dream.text) || dream.text.length > 260,
+    };
+  }
+
+  function instructionsPreviewHTML(f, terms) {
+    const parsed = parseInstructions(f.text);
+    const undoBar = memInsUndo ? `<div class="mem-ins-undo" role="status">
+        <span class="mem-ins-undo-msg">${esc(tx("mem.insUndoMsg", "已移除「{label}」", { label: memInsUndo.label }))}</span>
+        <button type="button" class="mem-ins-btn" data-act="mem-ins-undo">${esc(tx("common.undo", "撤销"))}</button>
+      </div>` : "";
+    if (!parsed.total) {
+      if (parsed.extraBlocks.length) return undoBar + md(f.text);
+      return `${undoBar}<div class="mem-ins-empty muted">${esc(tx("mem.insEmptyDetail", "还没有长期约定。聊天里直接告诉 Collie「以后都……」，它会记在这里；也可以点下方「编辑」直接写。"))}</div>`;
+    }
+    const renderItem = (item) => {
+      const itemHit = terms.length > 0 && matchMemoryItem("", "", item.raw, terms).matched;
+      const secTag = item.section && !/\binferred\b|推断/i.test(item.section)
+        ? `<span class="mem-ins-sec">${esc(item.section)}</span>`
+        : "";
+      return `<li class="mem-ins-item${item.inferred ? " is-inferred" : ""}${itemHit ? " is-match" : ""}" data-line="${item.startLine}" data-end-line="${item.endLine}">
+        ${item.inferred ? `<span class="mem-ins-tag">${esc(tx("mem.insInferredTag", "推断"))}</span>` : `<span class="mem-ins-bullet" aria-hidden="true"></span>`}
+        <div class="mem-ins-main">
+          <div class="mem-ins-text">${md(item.md)}</div>
+          ${secTag}
+        </div>
+        <div class="mem-ins-acts">
+          <button type="button" class="mem-ins-btn" data-act="mem-ins-edit" data-line="${item.startLine}" data-end-line="${item.endLine}" title="${esc(tx("mem.insEditTitle", "在原文中定位编辑"))}">${esc(tx("common.edit", "编辑"))}</button>
+          ${item.inferred ? `<button type="button" class="mem-ins-btn is-del" data-act="mem-ins-del" data-line="${item.startLine}" data-end-line="${item.endLine}" title="${esc(tx("mem.insDelTitle", "删除这条推断习惯并保存"))}">${esc(tx("mem.insDelBtn", "删掉"))}</button>` : ""}
+        </div>
+      </li>`;
+    };
+    const explicitBlock = parsed.explicit.length ? `<section class="mem-ins-group" data-ins-group="explicit">
+        <div class="mem-ins-gh"><span>${esc(tx("mem.insExplicitHeading", "你亲口说的"))}<span class="mem-ins-gh-cnt">${parsed.explicit.length}</span></span></div>
+        <ul class="mem-ins-list">${parsed.explicit.map(renderItem).join("")}</ul>
+      </section>` : "";
+    const inferredBlock = parsed.inferred.length ? `<section class="mem-ins-group" data-ins-group="inferred">
+        <div class="mem-ins-gh">
+          <span>${esc(tx("mem.insInferredHeading", "Collie 从对话中推断的"))}<span class="mem-ins-gh-cnt">${parsed.inferred.length}</span></span>
+        <span class="mem-ins-gh-note">${tx("mem.insInferredNoteHtml", "原文标有 <code>(inferred)</code> · 猜错可一键删掉或编辑")}</span>
+        </div>
+        <ul class="mem-ins-list">${parsed.inferred.map(renderItem).join("")}</ul>
+      </section>` : "";
+    const extraBlock = parsed.extraBlocks.length
+      ? `<div class="mem-ins-extra">${md(parsed.extraBlocks.join("\n\n"))}</div>`
+      : "";
+    return `<div class="mem-ins-wrap">${undoBar}${explicitBlock}${inferredBlock}${extraBlock}</div>`;
+  }
+
+  const DONE_WEEKDAY_KEYS = ["timer.weekdaySun", "timer.weekdayMon", "timer.weekdayTue", "timer.weekdayWed", "timer.weekdayThu", "timer.weekdayFri", "timer.weekdaySat"];
+  const DONE_WEEKDAY_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const doneWeekday = (idx) => tx(DONE_WEEKDAY_KEYS[idx] || "", DONE_WEEKDAY_ZH[idx] || "");
+  function resolveDoneDate(f) {
+    if (f?.mod) {
+      const d = new Date(f.mod);
+      if (!Number.isNaN(d.getTime())) return d;
+    }
+    const m = String(f?.name || "").match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
+    if (m) {
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      if (!Number.isNaN(d.getTime())) return d;
+    }
+    return null;
+  }
+  function bucketDoneMemoryItems(items, nowDate = new Date()) {
+    const now = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const nowY = now.getFullYear();
+    const nowM = now.getMonth();
+    const map = new Map();
+    const list = [];
+    for (const item of items || []) {
+      const f = item?.f || item;
+      const d = resolveDoneDate(f);
+      let key = "done:unknown", label = tx("mem.bucketEarlier", "更早"), kind = "month";
+      if (d) {
+        const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
+        const itemDay = new Date(y, m, day);
+        const diffDays = Math.round((todayStart - itemDay) / 86400000);
+        if (diffDays < 7) {
+          kind = "day";
+          key = `done:day:${y}-${pad2(m + 1)}-${pad2(day)}`;
+          if (diffDays <= 0) label = tx("mem.bucketToday", "今天");
+          else if (diffDays === 1) label = tx("mem.bucketYesterday", "昨天");
+          else label = `${pad2(m + 1)}-${pad2(day)} ${doneWeekday(d.getDay())}`;
+        } else if (y === nowY && m === nowM) {
+          kind = "week";
+          const weekIdx = Math.floor((day - 1) / 7) + 1;
+          key = `done:week:${y}-${pad2(m + 1)}-w${weekIdx}`;
+          label = tx("mem.bucketWeek", "{m} 月第 {w} 周", { y, m: m + 1, w: weekIdx });
+        } else {
+          kind = "month";
+          key = `done:month:${y}-${pad2(m + 1)}`;
+          label = tx("mem.bucketMonth", "{y} 年 {m} 月", { y, m: m + 1 });
+        }
+      }
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = { key, label, kind, items: [] };
+        map.set(key, bucket);
+        list.push(bucket);
+      }
+      bucket.items.push(item);
+    }
+    return list;
+  }
+
+  let _crewIdxWorkers = null;
+  let _crewIdxCache = null;
+  function getCrewIndex() {
+    const ws = sup.workers || [];
+    if (_crewIdxWorkers === ws && _crewIdxCache) return _crewIdxCache;
+    const latest = new Map();
+    const latestTs = new Map();
+    for (const w of ws) {
+      if (!w?.name) continue;
+      const ts = Date.parse(w.created_at) || 0;
+      if (!latest.has(w.name) || ts > (latestTs.get(w.name) || 0)) {
+        latest.set(w.name, w);
+        latestTs.set(w.name, ts);
+      }
+    }
+    const wordMap = new Map();
+    const special = [];
+    for (const [name, w] of latest) {
+      if (/^[\w-]+$/.test(name)) {
+        wordMap.set(name, w);
+      } else {
+        special.push({ w, re: new RegExp(`(^|[^\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`) });
+      }
+    }
+    _crewIdxWorkers = ws;
+    _crewIdxCache = { wordMap, special };
+    return _crewIdxCache;
+  }
+
+  function renderMemCrewHTML(text) {
+    if (!text) return "";
+    const { wordMap, special } = getCrewIndex();
+    if (!wordMap.size && !special.length) return "";
+    const matched = [];
+    const seen = new Set();
+    if (wordMap.size) {
+      const tokens = String(text).match(/[\w-]+/g);
+      if (tokens) {
+        for (const tok of tokens) {
+          if (seen.has(tok)) continue;
+          const w = wordMap.get(tok);
+          if (w) {
+            seen.add(tok);
+            matched.push(w);
+          }
+        }
+      }
+    }
+    for (const sp of special) {
+      if (!seen.has(sp.w.name) && sp.re.test(text)) {
+        seen.add(sp.w.name);
+        matched.push(sp.w);
+      }
+    }
+    if (!matched.length) return "";
+    return `<span class="mem-crew">${matched.map((w) => {
+      const pane = !w.ended && paneOf(w.name), past = !pane && workerHist(w.name, w.created_at);
+      const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : `#/w/${encodeURIComponent(w.name)}`;
+      const st = workerStatus(w);
+      const disp = workerDisplayName(w);
+      const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(getAgentByName().get(w.name), w) : "";
+      const tip = [w.name, KIND_LABEL[w.kind] || w.kind, STATUS_LABEL[st] || st, lastErr].filter(Boolean).join(" · ");
+      return `<a href="${href}" data-open-worker="${esc(w.name)}"${pane ? ` data-pane-id="${esc(pane)}"` : ""}${past ? ` data-hist-id="${esc(past.id)}"` : ""} title="${esc(tip)}"><span class="dot ${esc(st)}"></span>${esc(disp)}</a>`;
+    }).join("")}</span>`;
+  }
+
+  function memToolsHTML(f, wantCrew) {
+    return `<div class="mem-tools">${wantCrew ? renderMemCrewHTML(f.text) : ""}<span class="muted grow">${esc(tx("mem.updatedAt", "{time} 更新", { time: dayTime(f.mod) }))}</span><button type="button" class="btn small" data-act="mem-edit">${esc(tx("common.edit", "编辑"))}</button></div>`;
+  }
+
+  function resolveCachedMemFile(path, kind = "file") {
+    const key = kind === "dream" ? `dreams/${path}` : path;
+    const cached = memFileCache.get(key);
+    if (kind === "dream") {
+      const d = (memData?.dreams || []).find((x) => x.name === path)
+        || (memSearchRemote?.dreams || []).find((x) => x.name === path);
+      if (cached) return { ...(d || { name: path }), ...cached, name: path, summary_only: false };
+      return d || null;
+    }
+    const f = (memData?.files || []).find((x) => x.name === path)
+      || (memDoneState.files || []).find((x) => x.name === path)
+      || (memSearchRemote?.files || []).find((x) => x.name === path);
+    if (cached) return { ...(f || { name: path }), ...cached, name: path, summary_only: false };
+    return f || null;
+  }
+
+  async function ensureMemFileText(path, kind = "file") {
+    const existing = resolveCachedMemFile(path, kind);
+    if (existing && !existing.summary_only && typeof existing.text === "string" && (existing.text.length > 0 || existing.size === 0)) {
+      return existing;
+    }
+    const reqPath = kind === "dream" ? `dreams/${path}` : path;
+    const res = await api(`/api/super/memory/file?path=${encodeURIComponent(reqPath)}`);
+    const f = res?.file;
+    if (!f) throw new Error(tx("mem.notFound", "未找到记忆文件"));
+    const entry = {
+      text: f.text || "",
+      size: f.size ?? existing?.size ?? 0,
+      mod: f.mod || existing?.mod,
+      title: f.title || existing?.title || memTitleFromText(f.text || ""),
+      preview: f.preview || existing?.preview || memFirstLine(f.text || "", ""),
+    };
+    memFileCache.set(reqPath, entry);
+    if (existing) {
+      existing.text = entry.text;
+      existing.size = entry.size;
+      existing.mod = entry.mod;
+      existing.title = entry.title;
+      existing.preview = entry.preview;
+      existing.summary_only = false;
+    }
+    return { ...(existing || f), ...entry, name: kind === "dream" ? path : (f.name || path), summary_only: false };
+  }
+
+  function ensureMemoryEditForm(box, text) {
+    if (!box) return null;
+    let form = box.querySelector?.("form.mem-edit");
+    if (!form) {
+      form = document.createElement("form");
+      form.className = "mem-edit";
+      form.hidden = true;
+      form.innerHTML = `<textarea name="text" spellcheck="false"></textarea>
+        <div class="form-actions"><span class="muted grow">${esc(tx("mem.editEffectNote", "Collie 下次读这个文件时生效。"))}</span><button type="button" class="btn small" data-act="mem-cancel">${esc(tx("common.cancel", "取消"))}</button><button class="btn primary small">${esc(tx("common.save", "保存"))}</button></div>`;
+      box.append(form);
+    }
+    const ta = form.querySelector?.("textarea");
+    if (ta && typeof text === "string") ta.value = text;
+    return form;
+  }
+
+  async function hydrateMemoryFold(detailsEl) {
+    if (!detailsEl || !detailsEl.open) return;
+    const viewEl = detailsEl.querySelector?.('[data-view][data-mem-lazy="1"]');
+    if (!viewEl) return;
+    const kind = viewEl.dataset?.memKind === "dream" ? "dream" : "file";
+    const path = kind === "dream"
+      ? String(detailsEl.dataset?.memKey || "").replace(/^dream:/, "")
+      : String(detailsEl.dataset?.path || "");
+    if (!path) return;
+    const wantCrew = viewEl.dataset?.memCrew === "1";
+    const wantEdit = viewEl.dataset?.memEdit === "1";
+    const stripH1 = viewEl.dataset?.memStripH1 === "1";
+    if (viewEl.dataset.memLoading === "1") return;
+    const cached = resolveCachedMemFile(path, kind);
+    const hasBody = cached && !cached.summary_only && (typeof cached.text === "string") && (cached.text.length > 0 || cached.size === 0);
+    if (!hasBody) {
+      viewEl.dataset.memLoading = "1";
+      viewEl.innerHTML = `<div class="mem-lazy-hint muted">${esc(tx("mem.loadingBody", "加载正文…"))}</div>`;
+    }
+    let file = cached;
+    try {
+      if (!hasBody) file = await ensureMemFileText(path, kind);
+    } catch (err) {
+      delete viewEl.dataset.memLoading;
+      if (detailsEl.isConnected) viewEl.innerHTML = `<div class="mem-lazy-hint muted">${esc(err.message || tx("common.loadFailed", "加载失败"))}</div>`;
+      return;
+    }
+    delete viewEl.dataset.memLoading;
+    if (!detailsEl.isConnected || !file) return;
+    viewEl.removeAttribute("data-mem-lazy");
+    viewEl.innerHTML = md(stripH1 ? stripLeadingMemHeading(file.text || "") : (file.text || ""));
+    hydrateRichContent(viewEl);
+    if (wantEdit && !detailsEl.querySelector?.(".mem-tools")) {
+      viewEl.insertAdjacentHTML?.("afterend", memToolsHTML(file, wantCrew));
+    }
+    const terms = memQueryTerms(memQuery);
+    if (terms.length) applyMemoryHighlights($("#mem-content"), terms);
+  }
+
+  function renderDoneBucketsInnerHTML(doneItems, doneTotal, hasMore, searching, terms, cardFn) {
+    const doneBuckets = bucketDoneMemoryItems(doneItems);
+    const bucketsHtml = doneBuckets.map((b, bi) => {
+      const openBucket = searching || (bi === 0 && b.kind === "day");
+      return `<details class="mem-done-bucket" ${openBucket ? "open" : ""} data-mem-key="${esc(b.key)}" data-done-bucket="${esc(b.kind)}"><summary><span class="mem-done-bname">${esc(b.label)}</span><span class="mem-done-bcnt">${esc(tx("mem.doneCount", "{n} 件", { n: b.items.length }))}</span></summary><div class="mem-done-blist">${b.items.map(({ f, hit }) => cardFn(f, { label: f.name.replace(/^tasks\/done\//, ""), crew: true }, hit)).join("")}</div></details>`;
+    }).join("");
+    const moreHtml = !searching && hasMore && doneTotal > doneItems.length
+      ? `<div class="mem-more-row"><button type="button" class="btn small mem-more-btn" data-act="mem-done-more">${esc(tx("mem.doneLoadMore", "加载更早归档（已显示 {shown} / {total} 件）", { shown: doneItems.length, total: doneTotal }))}</button></div>`
+      : "";
+    return bucketsHtml + moreHtml;
+  }
+
+  async function loadMoreDoneMemory(detailsEl, { reset = false } = {}) {
+    if (memDoneState.loading) return;
+    memDoneState.loading = true;
+    const container = detailsEl?.querySelector?.(".mem-done-buckets");
+    const moreBtn = container?.querySelector?.('[data-act="mem-done-more"]');
+    if (moreBtn) { moreBtn.disabled = true; moreBtn.textContent = tx("common.loading", "加载中…"); }
+    else if (reset && container && !memDoneState.files.length) {
+      container.innerHTML = `<div class="mem-lazy-hint muted">${esc(tx("mem.doneLoadingList", "加载归档列表…"))}</div>`;
+    }
+    const offset = reset ? 0 : memDoneState.files.length;
+    try {
+      const res = await api(`/api/super/memory/done?offset=${offset}&limit=${MEM_DONE_PAGE}`);
+      const batch = Array.isArray(res?.files) ? res.files : [];
+      if (reset) {
+        memDoneState.files = batch;
+      } else {
+        const seen = new Set(memDoneState.files.map((x) => x.name));
+        for (const f of batch) {
+          if (!seen.has(f.name)) {
+            seen.add(f.name);
+            memDoneState.files.push(f);
+          }
+        }
+      }
+      memDoneState.total = Math.max(Number(res?.total) || 0, memDoneState.files.length);
+      memDoneState.hasMore = !!res?.has_more;
+      memDoneState.loaded = true;
+      memDoneState.version = memData?.version || "";
+      if (detailsEl?.isConnected && container && view === "auto" && autoTab === "memory" && !memQuery.trim()) {
+        detailsEl.removeAttribute("data-done-lazy");
+        const prevOpen = snapshotOpenMemoryKeys(container);
+        const firstLoad = reset && offset === 0 && !prevOpen.size;
+        const doneItems = memDoneState.files.map((f) => ({ f, hit: null }));
+        const renderDoneCard = (f, o) => renderMemoryCardHTML(f, o, null, [], { searching: false, forceOpen: false });
+        container.innerHTML = renderDoneBucketsInnerHTML(doneItems, memDoneState.total, memDoneState.hasMore, false, [], renderDoneCard);
+        if (!firstLoad && prevOpen.size) {
+          restoreOpenMemoryKeys(container, prevOpen);
+          // Re-hydrate any already-open card inside the preserved buckets.
+          for (const openFold of container.querySelectorAll?.("details.mem-fold[open]") || []) {
+            hydrateMemoryFold(openFold);
+          }
+        }
+      }
+    } catch (err) {
+      if (container && reset && !memDoneState.files.length) {
+        container.innerHTML = `<div class="mem-lazy-hint muted">${esc(err.message || tx("common.loadFailed", "加载失败"))}</div>`;
+      } else {
+        toast(err.message || tx("mem.doneLoadFailed", "加载归档失败"), "attn");
+      }
+    } finally {
+      memDoneState.loading = false;
+      const btn = detailsEl?.querySelector?.('[data-act="mem-done-more"]');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = tx("mem.doneLoadMore", "加载更早归档（已显示 {shown} / {total} 件）", { shown: memDoneState.files.length, total: memDoneState.total });
+      }
+    }
+  }
+
+  function buildRemoteSearchMemoryView(base, remote) {
+    return {
+      ...base,
+      files: remote.files || [],
+      dreams: remote.dreams || [],
+      done_count: (remote.files || []).filter((f) => f.name.startsWith("tasks/done/")).length,
+      _searchTotalFiles: remote.totalFiles,
+      _searchTotalHits: remote.totalHits,
+      _searchTruncated: remote.truncated,
+    };
+  }
+
+  function cleanMemInline(s) {
+    return String(s || "")
+      .replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))+\)/g, "$1")
+      .replace(/`|\*\*|__|~~/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function memTitleFromText(t) {
+    const lines = String(t || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+    for (const raw of lines) {
+      const s = raw.trim();
+      if (!s) continue;
+      const m = /^#{1,2}[ \t]+(.+)$/.exec(s);
+      if (!m) return "";
+      return cleanMemInline(m[1].replace(/\s+#+\s*$/, ""));
+    }
+    return "";
+  }
+
+  function memFirstLine(t, dflt = "") {
+    const lines = String(t || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    let stubFallback = "";
+    for (const raw of lines) {
+      const s = raw.trim();
+      if (/^(?:```|~~~)/.test(s)) { inFence = !inFence; continue; }
+      if (inFence || !s || /^#/.test(s) || /^[-*_]{3,}$/.test(s)) continue;
+      let line = s.replace(/^[>*\-+\s]+/, "").replace(/^\d+[.)]\s+/, "").replace(/^\[[ xX]\]\s*/, "");
+      line = cleanMemInline(line);
+      if (!line) continue;
+      if (/[:：]$/.test(line) && Array.from(line).length <= 24) {
+        if (!stubFallback) stubFallback = line;
+        continue;
+      }
+      return line;
+    }
+    return stubFallback || dflt;
+  }
+
+  const memNormKey = (s) => String(s || "").toLowerCase().replace(/\.md$/i, "").replace(/[\s\-_./:：()（）\[\]【】]+/g, "");
+
+  function isRedundantMemTitle(title, label, fileName) {
+    const t = String(title || "").trim();
+    if (!t) return true;
+    const low = t.toLowerCase();
+    if (/^(?:instructions from the human|what collie recently told the human\b)/.test(low)) return true;
+    const tKey = memNormKey(t);
+    if (!tKey) return true;
+    const stem = String(label || fileName || "").replace(/^.*\//, "").replace(/\.md$/i, "");
+    if (stem && tKey === memNormKey(stem)) return true;
+    return false;
+  }
+
+  function stripLeadingMemHeading(text) {
+    const norm = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    const lines = norm.split("\n");
+    let i = 0;
+    while (i < lines.length && !lines[i].trim()) i++;
+    if (i >= lines.length) return norm;
+    const first = lines[i].trim();
+    if (!/^#{1,2}[ \t]+.+$/.test(first)) return norm;
+    if (/\]\([^)]+\)/.test(first)) return norm;
+    let j = i + 1;
+    while (j < lines.length && !lines[j].trim()) j++;
+    const rest = lines.slice(j).join("\n");
+    return rest.trim() ? rest : norm;
+  }
+
+  function resolveMemoryCardTitle(fUse, label, o = {}) {
+    if (o.sub !== undefined) {
+      return { subText: String(o.sub), usedHeadingTitle: false };
+    }
+    const bodyPreview = (fUse.preview != null && fUse.preview !== "") ? fUse.preview : memFirstLine(fUse.text || "", "");
+    if (o.preferPreview) {
+      return { subText: bodyPreview, usedHeadingTitle: false };
+    }
+    const rawTitle = (fUse.title != null && fUse.title !== "") ? fUse.title : memTitleFromText(fUse.text || "");
+    if (rawTitle && !isRedundantMemTitle(rawTitle, label, fUse.name)) {
+      return { subText: rawTitle, usedHeadingTitle: true };
+    }
+    return { subText: bodyPreview, usedHeadingTitle: false };
+  }
+
+  function renderMemoryCardHTML(f, o = {}, hit = null, terms = [], ctx = {}) {
+    const searching = !!ctx.searching;
+    const edit = !f.legacy && o.edit !== false;
+    const label = o.label || f.name;
+    const resolved = memFileCache.get(f.name);
+    const fUse = resolved ? { ...f, ...resolved, name: f.name, summary_only: false } : f;
+    const { subText, usedHeadingTitle } = resolveMemoryCardTitle(fUse, label, o);
+    const titleMatches = !!(searching && subText && findTermRanges(subText, terms).length);
+    const snipHtml = searching && !titleMatches && hit?.bodyHit ? buildMemorySnippet(fUse.text || "", terms) : "";
+    const subHtml = snipHtml ? snipHtml : (searching ? highlightEscapedText(subText, terms) : esc(subText));
+    const labelHtml = searching ? highlightEscapedText(label, terms) : esc(label);
+    const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
+    const stripH1 = !o.customBody && usedHeadingTitle && !snipHtml;
+    const isLabelOnly = !subHtml;
+    const isOpen = ctx.forceOpen !== undefined ? !!ctx.forceOpen : (searching ? true : !!o.open);
+    const foldCls = `mem-fold${isLabelOnly ? " is-label-only" : ""}`;
+    const summaryHtml = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-name" title="${esc(fUse.name)}">${labelHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span></span></summary>`;
+    if (isOpen) {
+      const bodyHtml = o.customBody ? o.customBody(fUse) : md(stripH1 ? stripLeadingMemHeading(fUse.text || "") : (fUse.text || ""));
+      return `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
+        <div class="mem-body msg assistant" data-view>${bodyHtml}</div>
+        ${edit ? memToolsHTML(fUse, !!o.crew) : ""}
+      </details>`;
+    }
+    return `<details class="${foldCls}" data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
+      <div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-crew="${o.crew ? "1" : ""}" data-mem-edit="${edit ? "1" : ""}" data-mem-strip-h1="${stripH1 ? "1" : ""}" data-mem-kind="file"></div>
+    </details>`;
+  }
+
+  function renderMemoryHTML(r, query = "") {
+    const files = r.files || [];
+    const dreams = r.dreams || [];
+    const terms = memQueryTerms(query);
+    const searching = terms.length > 0;
+    const by = (f) => files.filter(f);
+    const dream = r.dreaming ? tx("mem.dreamingBanner", "<b>Collie 正在做梦</b>：回顾最近的对话，整理记忆。整理完会自己醒来，期间的消息会先攒着。")
+      : esc(tx("mem.dreamLast", "上次做梦：{last}　·　下次：{next}", {
+          last: r.last_dream ? dayTime(r.last_dream) : tx("mem.dreamNever", "还没有"),
+          next: r.next_dream ? tx("mem.dreamNextNote", "{time}（当天有新对话才会做）", { time: dayTime(r.next_dream) }) : tx("mem.dreamOff", "已关闭"),
+        }));
+    let matchedFiles = 0;
+    let totalHits = 0;
+    let searchOpenRemaining = MEM_SEARCH_OPEN_CAP;
+    const card = (f, o = {}, hit = null) => {
+      let forceOpen;
+      if (searching) {
+        if (searchOpenRemaining > 0) {
+          searchOpenRemaining--;
+          forceOpen = true;
+        } else {
+          forceOpen = false;
+        }
+      }
+      return renderMemoryCardHTML(f, o, hit, terms, { searching, forceOpen });
+    };
+    const filterFiles = (list, labelOf) => {
+      if (!searching) return list.map((f) => ({ f, hit: null }));
+      const out = [];
+      for (const f of list) {
+        const lbl = labelOf ? labelOf(f) : f.name;
+        const cached = memFileCache.get(f.name);
+        const text = cached ? cached.text : (f.text || [f.title, f.preview].filter(Boolean).join("\n") || "");
+        const hit = matchMemoryItem(lbl, f.name, text, terms);
+        if (hit.matched) {
+          matchedFiles++;
+          totalHits += hit.hits;
+          out.push({ f: cached ? { ...f, ...cached, name: f.name } : f, hit });
+        }
+      }
+      return out;
+    };
+    const group = (title, note, list, o = {}) => {
+      const labelOf = (f, i) => {
+        const cfg = typeof o.card === "function" ? o.card(f, i) : o.card || {};
+        return cfg.label || f.name;
+      };
+      const items = filterFiles(list, labelOf);
+      if (searching && !items.length) return "";
+      if (!items.length && !o.always) return "";
+      const noteText = searching ? tx("mem.hitFiles", "命中 {n} 项", { n: items.length }) : note;
+      return `<h4 class="mem-h">${title}<span class="muted">${noteText}</span></h4>
+      <div class="card">${items.length ? items.map(({ f, hit }, i) => card(f, typeof o.card === "function" ? o.card(f, i) : o.card || {}, hit)).join("") : `<div class="empty-row">${esc(o.empty || tx("common.empty", "空"))}</div>`}</div>`;
+    };
+    const ins = by((f) => f.name === "instructions.md");
+    const tasks = by((f) => /^tasks\/[^/]+\.md$/.test(f.name));
+    const notes = by((f) => f.name.startsWith("notes/")).sort((a, b) => (a.name === "notes/index.md" ? -1 : b.name === "notes/index.md" ? 1 : a.name.localeCompare(b.name)));
+    let done = by((f) => f.name.startsWith("tasks/done/")).sort((a, b) => new Date(b.mod) - new Date(a.mod));
+    const usingLazyDone = !searching && !done.length && r === memData && memDoneState.loaded && memDoneState.files.length > 0;
+    if (usingLazyDone) {
+      done = memDoneState.files;
+    }
+    const doneTotal = Math.max(done.length, Number(r.done_count) || 0, usingLazyDone ? memDoneState.total : 0);
+    const msgs = by((f) => f.name === "messages.md");
+    const legacy = by((f) => f.legacy);
+    const msgBytes = r.messages ?? msgs.reduce((s, f) => s + (f.size || 0), 0);
+    const upFront = r.up_front ?? Math.max(0, (r.loaded || 0) - msgBytes);
+    const budget = r.budget || (10 << 10);
+    const over = upFront > budget;
+
+    // Top Dream Status Card + Slim 1-Line Latest Dream Summary (click to expand full journal)
+    let statusCard = "";
+    if (!searching) {
+      const latestDream = dreams[0] || null;
+      const latestSum = latestDream ? extractDreamSummary(latestDream) : null;
+      const dreamSumHtml = latestSum ? `<div class="mem-dream-sum" data-dream-name="${esc(latestDream.name)}">
+          <button type="button" class="mem-dream-row" data-act="dream-sum-toggle" aria-expanded="${memDreamExpanded ? "true" : "false"}" aria-controls="mem-dream-full">
+            <span class="mem-dream-sum-title">${esc(tx("mem.dreamSummaryTitle", "最近做梦摘要"))}<span class="mem-dream-sum-stamp">${esc(latestSum.stamp)}</span></span>
+            <span class="mem-dream-one" title="${esc(latestSum.oneLine)}">${esc(latestSum.oneLine)}</span>
+            <span class="mem-dream-chev"><span>${esc(memDreamExpanded ? tx("common.collapse", "收起") : tx("common.expandDetails", "展开详情"))}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></span>
+          </button>
+          ${memDreamExpanded ? `<div id="mem-dream-full" class="mem-dream-full msg assistant">${md(latestDream.text)}</div>` : ""}
+        </div>` : "";
+      statusCard = `<div class="card mem-status-card"><div class="mem-dream"><span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span>
+          <button type="button" class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${esc(r.dreaming ? tx("mem.dreamingBtn", "做梦中…") : tx("mem.dreamNowBtn", "现在整理"))}</button></div>
+          ${dreamSumHtml}
+          <div class="mem-load">
+            <div class="mem-load-row">
+              <span class="mem-load-main" id="mem-front-label">${esc(tx("mem.frontLabel", "前置记忆"))} <b class="${over ? "warn" : ""}">${kbNum(upFront)}</b> / ${kbCap(budget)}${over ? `<span class="mem-warn-note">${esc(tx("mem.overBudget", "超出预算，做梦时会精简"))}</span>` : ""}</span>
+        <span class="mem-load-msg">${esc(tx("mem.recentMsg", "近期消息"))} <b>${kb(msgBytes)}</b><span class="muted">${esc(tx("mem.autoRecorded", " · 自动记录"))}</span></span>
+      </div>
+      <progress class="mem-meter${over ? " warn" : ""}" max="${budget}" value="${Math.min(upFront, budget)}" aria-labelledby="mem-front-label"></progress>
+      <div class="mem-load-sub muted">${tx("mem.budgetNoteHtml", "仅你的约定、笔记索引与进行中的事计入 {cap} 预算；<code>messages.md</code> 由 hub 自动维护，不占预算", { cap: esc(kbCap(budget)) })}</div>
+          </div></div>`;
+    }
+
+    // Dream journal archive
+    const dreamItems = searching
+      ? dreams.map((d) => {
+          const title = formatDreamStamp(d.name);
+          const cached = memFileCache.get("dreams/" + d.name);
+          const dUse = cached ? { ...d, ...cached, name: d.name } : d;
+          const hit = matchMemoryItem(title, "dreams/" + d.name, dUse.text || dUse.preview || "", terms);
+          if (!hit.matched) return null;
+          matchedFiles++;
+          totalHits += hit.hits;
+          return { d: dUse, title, hit };
+        }).filter(Boolean)
+      : dreams.map((d) => ({ d, title: formatDreamStamp(d.name), hit: null }));
+    const dreamSection = dreamItems.length ? `<h4 class="mem-h">${esc(tx("mem.dreamLogs", "做梦日志"))}<span class="muted">${esc(searching ? tx("mem.hitDreams", "命中 {n} 篇", { n: dreamItems.length }) : tx("mem.dreamLogsNote", "{n} 篇 · 夜间回顾与跨会话整理", { n: dreams.length }))}</span></h4>
+      <div class="card">${dreamItems.map(({ d, title, hit }) => {
+        const snipHtml = searching && hit?.bodyHit ? buildMemorySnippet(d.text || "", terms) : "";
+        const subText = d.preview != null && d.preview !== "" ? d.preview : memFirstLine(d.text || "", d.name);
+        const subHtml = snipHtml || (searching ? highlightEscapedText(subText, terms) : esc(subText));
+        const nameHtml = searching ? highlightEscapedText(title, terms) : esc(title);
+        const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
+        const openDream = searching && searchOpenRemaining > 0;
+        const dreamSummary = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="muted mem-name">${nameHtml}</span>${hitBadge ? `<span class="mem-meta-r">${hitBadge}</span>` : ""}</summary>`;
+        if (openDream) {
+          searchOpenRemaining--;
+          return `<details class="mem-fold" open data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view>${md(d.text || "")}</div></details>`;
+        }
+        return `<details class="mem-fold" data-mem-key="dream:${esc(d.name)}">${dreamSummary}<div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-kind="dream"></div></details>`;
+      }).join("")}</div>` : "";
+
+    // Completed tasks (已结束) — progressive time buckets: near 7d by day, earlier this month by week, older by month
+    const doneItems = filterFiles(done, (f) => f.name.replace(/^tasks\/done\//, ""));
+    let doneSection = "";
+    if (!searching && doneTotal > 0 && doneItems.length === 0) {
+      doneSection = `<details class="mem-done" data-path="tasks/done/" data-mem-key="group:done" data-done-lazy="1"><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(tx("mem.doneNote", "{n} 件 · 做完或放弃的事，不再先读", { n: doneTotal }))}</span></summary>
+        <div class="mem-done-buckets"><div class="mem-lazy-hint muted">${esc(tx("mem.doneLazyHint", "展开后按时间分组加载归档…"))}</div></div></details>`;
+    } else if (doneItems.length) {
+      const hasMoreDone = usingLazyDone ? memDoneState.hasMore : (doneTotal > doneItems.length);
+      doneSection = `<details class="mem-done" ${searching ? "open" : ""} data-path="tasks/done/" data-mem-key="group:done"><summary class="mem-h">${esc(tx("mem.doneTitle", "已结束"))}<span class="muted">${esc(searching ? tx("mem.hitDone", "命中 {shown} / {total} 件", { shown: doneItems.length, total: doneTotal }) : tx("mem.doneNote", "{n} 件 · 做完或放弃的事，不再先读", { n: doneTotal }))}</span></summary>
+        <div class="mem-done-buckets">${renderDoneBucketsInnerHTML(doneItems, doneTotal, hasMoreDone, searching, terms, card)}</div></details>`;
+    }
+
+    const bodySections = [
+      legacy.length ? group(tx("mem.legacyTitle", "旧版记忆"), tx("mem.legacyNote", "等下次做梦或换会话时拆进 memory/"), legacy, { card: { open: true } }) : "",
+      group(tx("mem.tasksTitle", "进行中的事"), tx("mem.tasksNote", "一件事一个文件，每次都读"), tasks, { card: (f) => ({ label: f.name.replace(/^tasks\//, ""), crew: true }), always: !searching, empty: tx("mem.tasksEmpty", "没有进行中的事") }),
+      group(tx("mem.insTitle", "你的约定"), tx("mem.insNote", "每次都读 · 长期要求和偏好"), ins, {
+        card: {
+          open: true,
+          label: "instructions.md",
+          sub: "",
+          customBody: (f) => instructionsPreviewHTML(f, terms),
+        },
+        always: !searching,
+        empty: tx("mem.insEmpty", "还没有"),
+      }),
+      group(tx("mem.notesTitle", "笔记"), tx("mem.notesNote", "只先读索引，其余需要时读"), notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) }),
+      group(tx("mem.msgsTitle", "最近说过的话"), tx("mem.msgsNote", "hub 自动记录最近 10 条，每次都读，避免重复"), msgs, { card: { edit: false, label: "messages.md", preferPreview: true } }),
+      dreamSection,
+      doneSection,
+    ].filter(Boolean).join("");
+
+    const emptySearch = searching && matchedFiles === 0 ? `<div class="card mem-empty">
+        <svg class="mem-empty-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <div class="mem-empty-title">${esc(tx("mem.searchEmptyTitle", "未找到包含「{q}」的记忆", { q: query.trim() }))}</div>
+      <div class="mem-empty-sub">${esc(tx("mem.searchEmptySub", "试试换个关键词，可按标题、文件路径或正文检索约定、任务、笔记、已结束事项和做梦日志。"))}</div>
+      <button type="button" class="btn small" data-act="mem-search-clear">${esc(tx("mem.searchClear", "清空搜索"))}</button>
+      </div>` : "";
+
+    return {
+      html: statusCard + (emptySearch || bodySections),
+      matchedFiles: typeof r._searchTotalFiles === "number" ? r._searchTotalFiles : matchedFiles,
+      totalHits: typeof r._searchTotalHits === "number" ? r._searchTotalHits : totalHits,
+      truncated: !!r._searchTruncated,
+      searching,
+    };
+  }
+  function memoryHTML(r, query = "") {
+    return renderMemoryHTML(r, query).html;
+  }
+
+  function snapshotOpenMemoryKeys(root) {
+    const out = new Set();
+    if (!root) return out;
+    for (const d of root.querySelectorAll?.("details[open]") || []) {
+      const k = d.dataset?.memKey || d.dataset?.path || d.querySelector?.("summary")?.textContent;
+      if (k) out.add(k);
+    }
+    return out;
+  }
+  function restoreOpenMemoryKeys(root, openSet) {
+    if (!root || !openSet) return;
+    for (const d of root.querySelectorAll?.("details") || []) {
+      const k = d.dataset?.memKey || d.dataset?.path || d.querySelector?.("summary")?.textContent;
+      if (k) d.open = openSet.has(k);
+    }
+  }
+  function ensureMemoryShell(body) {
+    let wrap = body.querySelector?.(".mem-search-wrap");
+    let content = body.querySelector?.("#mem-content");
+    if (!wrap || !content) {
+      body.innerHTML = `<div class="mem-search-wrap" role="search">
+          <label for="mem-search-input" class="visually-hidden" data-i18n="mem.searchAria">${esc(tx("mem.searchAria", "搜索记忆"))}</label>
+        <svg class="mem-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="mem-search-input" class="mem-search-input" type="search" data-i18n-placeholder="mem.searchPlaceholder" placeholder="${esc(tx("mem.searchPlaceholder", "搜索约定、任务、笔记、做梦日志…"))}" autocomplete="off" spellcheck="false" value="${esc(memQuery)}">
+        <span id="mem-search-meta" class="mem-search-meta" aria-live="polite" hidden></span>
+        <button type="button" id="mem-search-clear" class="mem-search-clear" data-act="mem-search-clear" data-i18n-aria="mem.searchClear" data-i18n-title="mem.searchClear" aria-label="${esc(tx("mem.searchClear", "清空搜索"))}" title="${esc(tx("mem.searchClear", "清空搜索"))}"${memQuery ? "" : " hidden"}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+        </div>
+        <div id="mem-content"></div>`;
+      wrap = body.querySelector?.(".mem-search-wrap");
+      content = body.querySelector?.("#mem-content");
+      const inp = wrap?.querySelector?.("#mem-search-input");
+      if (inp) {
+        const ime = trackIME(inp);
+        inp.addEventListener("input", () => setMemoryQuery(inp.value));
+        inp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            if (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime)) return;
+            ev.preventDefault();
+          } else if (ev.key === "Escape") {
+            if (isIMEComposing(ev, ime)) return;
+            if (memQuery) {
+              ev.preventDefault();
+              setMemoryQuery("", { syncInput: true, focus: true });
+            } else {
+              inp.blur?.();
+            }
+          }
+        });
+      }
+    }
+    return { wrap, content };
+  }
+  function renderMemoryView(body, r, opts = {}) {
+    if (!body || !r) return;
+    const { wrap, content } = ensureMemoryShell(body);
+    if (!content) return;
+    const prevOpen = opts.preserveOpen ? snapshotOpenMemoryKeys(content) : null;
+    const res = renderMemoryHTML(r, memQuery);
+    content.innerHTML = res.html;
+    hydrateRichContent(content);
+    const meta = wrap?.querySelector?.("#mem-search-meta");
+    if (meta) {
+      if (res.searching) {
+        if (opts.remotePending) {
+          meta.textContent = res.matchedFiles ? tx("mem.searchingCount", "{n} 项 · 全量检索中…", { n: res.matchedFiles }) : tx("mem.searchingFull", "全量检索中…");
+        } else {
+          const capNote = res.truncated ? tx("mem.searchCap", "（显示前 60 项）") : "";
+      meta.textContent = res.matchedFiles ? tx("mem.searchMeta", "{files} 项 · {hits} 处{cap}", { files: res.matchedFiles, hits: res.totalHits, cap: capNote }) : tx("mem.searchZero", "0 项");
+        }
+        meta.hidden = false;
+      } else {
+        meta.textContent = "";
+        meta.hidden = true;
+      }
+    }
+    const clearBtn = wrap?.querySelector?.("#mem-search-clear");
+    if (clearBtn) clearBtn.hidden = !memQuery;
+    if (opts.restorePreSearch && memPreSearchOpen && !res.searching) {
+      restoreOpenMemoryKeys(content, memPreSearchOpen);
+      memPreSearchOpen = null;
+    } else if (prevOpen && !res.searching) {
+      restoreOpenMemoryKeys(content, prevOpen);
+    }
+    if (!res.searching) {
+      for (const openFold of content.querySelectorAll?.("details.mem-fold[open]") || []) {
+        hydrateMemoryFold(openFold);
+      }
+    }
+    observeRichVisuals(content);
+    applyMemoryHighlights(content, memQueryTerms(memQuery));
+  }
+  function needsRemoteMemorySearch(data) {
+    if (!data) return false;
+    if (data.summary_mode) return true;
+    const files = data.files || [];
+    if (files.some((f) => f.summary_only)) return true;
+    if ((data.dreams || []).some((d) => d.summary_only)) return true;
+    const loadedDone = files.filter((f) => f.name.startsWith("tasks/done/")).length;
+    return (Number(data.done_count) || 0) > loadedDone;
+  }
+  function setMemoryQuery(q, { syncInput = false, focus = false } = {}) {
+    const body = $("#auto-body");
+    const content = body?.querySelector?.("#mem-content");
+    const wasSearching = !!memQuery.trim();
+    const next = String(q ?? "");
+    const nowSearching = !!next.trim();
+    cancelMemorySearch();
+    if (!wasSearching && nowSearching && content) {
+      memPreSearchOpen = snapshotOpenMemoryKeys(content);
+    }
+    memQuery = next;
+    if (!nowSearching) memSearchRemote = null;
+    const inp = body?.querySelector?.("#mem-search-input");
+    if (inp && syncInput && inp.value !== memQuery) inp.value = memQuery;
+    if (inp && focus) inp.focus?.();
+    if (!memData || !body) return;
+
+    if (nowSearching && needsRemoteMemorySearch(memData)) {
+      const trimmed = next.trim();
+      renderMemoryView(body, memData, { remotePending: true });
+      memSearchTimer = setTimeout(async () => {
+        memSearchTimer = 0;
+        if (memQuery.trim() !== trimmed || view !== "auto" || autoTab !== "memory") return;
+        const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+        memSearchAbort = ac;
+        try {
+          const res = await api(`/api/super/memory/search?q=${encodeURIComponent(trimmed)}&limit=60`, { signal: ac?.signal });
+          if (memQuery.trim() !== trimmed || view !== "auto" || autoTab !== "memory") return;
+          memSearchRemote = {
+            query: trimmed,
+            files: res.files || [],
+            dreams: res.dreams || [],
+            totalFiles: Number(res.total_files) || 0,
+            totalHits: Number(res.total_hits) || 0,
+            truncated: !!res.truncated,
+          };
+          for (const f of memSearchRemote.files) {
+            if (typeof f.text === "string" && !f.summary_only) {
+              memFileCache.set(f.name, { text: f.text, size: f.size, mod: f.mod, title: f.title || memTitleFromText(f.text), preview: f.preview || memFirstLine(f.text, "") });
+            }
+          }
+          for (const d of memSearchRemote.dreams) {
+            if (typeof d.text === "string" && !d.summary_only) {
+              memFileCache.set("dreams/" + d.name, { text: d.text, size: d.size, mod: d.mod, title: d.title || memTitleFromText(d.text), preview: d.preview || memFirstLine(d.text, "") });
+            }
+          }
+          renderMemoryView(body, buildRemoteSearchMemoryView(memData, memSearchRemote));
+        } catch (err) {
+          if (err?.aborted) return;
+          if (memQuery.trim() === trimmed) renderMemoryView(body, memData);
+        } finally {
+          if (memSearchAbort === ac) memSearchAbort = null;
+        }
+      }, 120);
+      return;
+    }
+
+    renderMemoryView(body, memData, {
+      preserveOpen: !wasSearching && !nowSearching,
+      restorePreSearch: wasSearching && !nowSearching,
+    });
+  }
+

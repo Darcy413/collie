@@ -128,7 +128,7 @@ func TestWebMemoryCardHeaderAndPaperFlowJS(t *testing.T) {
 	}
 	root := filepath.Join("..", "..")
 	for _, prefix := range []string{"web", filepath.Join("docs", "demo")} {
-		cssBytes, err := os.ReadFile(filepath.Join(root, prefix, "app.css"))
+		cssBytes, err := readWebBundleFile(filepath.Join(root, prefix, "app.css"))
 		if err != nil {
 			t.Fatalf("read %s/app.css: %v", prefix, err)
 		}
@@ -156,7 +156,7 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
 const root = process.argv[1];
-const appSrc = fs.readFileSync(path.join(root, "web", "app.js"), "utf8");
+const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
 
 function makeClassList() {
   const set = new Set();

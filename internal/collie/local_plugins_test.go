@@ -1146,7 +1146,7 @@ func TestLocalPluginWebURLWebSyncContract(t *testing.T) {
 	root := filepath.Join("..", "..")
 	read := func(rel string) string {
 		t.Helper()
-		b, err := os.ReadFile(filepath.Join(root, rel))
+		b, err := readWebBundleFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -1418,7 +1418,7 @@ function makeEl(id = "", tagName = "DIV") {
 }
 
 async function runSuite(label, appRelPath) {
-  const source = fs.readFileSync(path.join(rootDir, appRelPath), "utf8");
+  const source = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAsset(path.join(rootDir, appRelPath));
   const marker = "  boot();\n})();";
   assert.ok(source.includes(marker), label + ": boot marker not found");
 
