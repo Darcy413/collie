@@ -30,6 +30,7 @@ type Ended struct {
 	CreatedBy   string    `json:"created_by,omitempty"`
 	Subscribers []string  `json:"subscribers,omitempty"`
 	Reason      string    `json:"reason,omitempty"`
+	Unflushed   bool      `json:"unflushed,omitempty"`
 	Session     string    `json:"session"`
 	Ended       time.Time `json:"ended"`
 }
@@ -96,6 +97,9 @@ func mergeEndedMeta(dst, prev *Ended) {
 	}
 	if dst.Reason == "" {
 		dst.Reason = prev.Reason
+	}
+	if !dst.Unflushed && prev.Unflushed {
+		dst.Unflushed = true
 	}
 }
 

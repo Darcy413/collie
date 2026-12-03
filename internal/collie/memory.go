@@ -361,8 +361,52 @@ func (sp *Super) legacyMemory() bool {
 
 const migrateNote = "memory.md (and memory-archive.md, if present) are the old single-file memory. Move their contents into memory/ as laid out in ROUTER.md (instructions, notes with an index, one file per open task, finished work to tasks/done/), then delete those two files."
 
+// routerUnflushedPrev records the previous router session replaced by a
+// lightweight idle cold-cache rotation (which skips the handover flush) so the
+// next session's first prompt can point directly to its transcript/history if
+// the user refers to recent details missing from memory/messages.md.
+type routerUnflushedPrev struct {
+	Kind       string
+	Session    string
+	HistoryRef string
+	Transcript string
+}
+
+func (p *routerUnflushedPrev) startNote() string {
+	if p == nil {
+		return ""
+	}
+	var refs []string
+	if p.HistoryRef != "" {
+		refs = append(refs, "history "+p.HistoryRef)
+	}
+	if p.Session != "" {
+		refs = append(refs, "session "+p.Session)
+	}
+	if p.Transcript != "" {
+		refs = append(refs, "transcript: "+p.Transcript)
+	} else if p.Kind != "" {
+		refs = append(refs, "kind "+p.Kind)
+	}
+	if len(refs) == 0 {
+		return ""
+	}
+	if p.Transcript != "" {
+		return fmt.Sprintf("Previous session was rotated lightly after idle cache expiry without a memory flush (%s). If the incoming message references recent details missing from memory/messages.md, read the tail of that transcript first.\n", strings.Join(refs, ", "))
+	}
+	return fmt.Sprintf("Previous session was rotated lightly after idle cache expiry without a memory flush (%s). If the incoming message references recent details missing from memory/messages.md, check that session's history first.\n", strings.Join(refs, ", "))
+}
+
 // sessionStart is the preamble of a fresh session's first prompt.
 func (sp *Super) sessionStart() string {
+	sp.mu.Lock()
+	var prevUnflushed *routerUnflushedPrev
+	if sp.routerPrevUnflushed != nil {
+		cp := *sp.routerPrevUnflushed
+		prevUnflushed = &cp
+	}
+	sp.mu.Unlock()
+
 	var b strings.Builder
 	b.WriteString("[collie] Session start. If ROUTER.md is not already loaded in your project instructions, read it; then read memory/instructions.md, memory/notes/index.md, memory/messages.md")
 	if t := sp.openTasks(); len(t) > 0 {
@@ -371,6 +415,9 @@ func (sp *Super) sessionStart() string {
 		b.WriteString(" (memory/tasks/ is empty: no open work)")
 	}
 	b.WriteString(". Then handle the events below.\n")
+	if note := prevUnflushed.startNote(); note != "" {
+		b.WriteString(note)
+	}
 	if sp.legacyMemory() {
 		b.WriteString("Also read memory.md. " + migrateNote + " Do that once these events are handled.\n")
 	} else if n := sp.upFrontSize(); n > upFrontBudget*2 {

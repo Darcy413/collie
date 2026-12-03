@@ -892,6 +892,9 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	sp.dreamNightlyRetries = 0
 	sp.dreamRetryDay = ""
 	sp.routerLaunchAt = time.Time{}
+	if ok {
+		sp.routerPrevUnflushed = nil
+	}
 	sp.resetRouterTurnStateLocked()
 	// Dreaming is strictly silent: never emit proactive "collie" messages or
 	// push Feishu/Lark/webhook notifications that could wake the human. Any
@@ -1138,7 +1141,7 @@ func (sp *Super) writeDreamInput() error {
 	history.Unlock()
 	sort.Slice(sess, func(i, j int) bool { return sess[i].Ended.Before(sess[j].Ended) })
 	const budget = 240 << 10
-	var parts []string
+	var parts []dreamSessionPart
 	for _, h := range sess {
 		path, format := sp.s.findTranscript(h.Kind, "id", h.Session, "", "")
 		if path == "" {
@@ -1147,7 +1150,11 @@ func (sp *Super) writeDreamInput() error {
 		tr := newTranscript(path, format)
 		tr.update()
 		var p strings.Builder
-		fmt.Fprintf(&p, "\n### %s (ended %s)\n\n", h.Title, h.Ended.Format("01-02 15:04"))
+		tag := ""
+		if h.Unflushed {
+			tag = " [unflushed — rotated without memory handover]"
+		}
+		fmt.Fprintf(&p, "\n### %s (ended %s)%s\n\n", h.Title, h.Ended.Format("01-02 15:04"), tag)
 		for _, m := range tr.msgs {
 			switch m.Kind {
 			case "user":
@@ -1158,25 +1165,13 @@ func (sp *Super) writeDreamInput() error {
 				fmt.Fprintf(&p, "TOOL %s: %s → %s\n\n", m.Name, clip(oneLine(m.Input), 300), clip(oneLine(m.Output), 300))
 			}
 		}
-		parts = append(parts, p.String())
+		parts = append(parts, dreamSessionPart{text: p.String(), unflushed: h.Unflushed})
 	}
-	// Newest sessions matter most: drop the oldest when over budget.
-	total := 0
-	keep := 0
-	for i := len(parts) - 1; i >= 0; i-- {
-		if total+len(parts[i]) > budget && keep > 0 {
-			break
-		}
-		total += len(parts[i])
-		keep++
+	kept, omitted := selectDreamSessionParts(parts, budget)
+	if omitted > 0 {
+		fmt.Fprintf(&b, "\n(%d older sessions left out for length.)\n", omitted)
 	}
-	if keep < len(parts) {
-		fmt.Fprintf(&b, "\n(%d older sessions left out for length.)\n", len(parts)-keep)
-	}
-	for _, p := range parts[len(parts)-keep:] {
-		if len(p) > budget {
-			p = "…(start cut)…\n" + p[len(p)-budget:]
-		}
+	for _, p := range kept {
 		b.WriteString(p)
 	}
 	if len(parts) == 0 {
@@ -1185,6 +1180,67 @@ func (sp *Super) writeDreamInput() error {
 	dir := filepath.Join(sp.routerDir(), "dream")
 	os.MkdirAll(dir, 0o700)
 	return os.WriteFile(filepath.Join(dir, "input.md"), []byte(b.String()), 0o600)
+}
+
+type dreamSessionPart struct {
+	text      string
+	unflushed bool
+}
+
+// selectDreamSessionParts chooses chronological session logs within budget,
+// prioritizing unflushed sessions (lightweight idle rotations that skipped
+// memory handover) before filling remaining capacity with newest flushed logs.
+func selectDreamSessionParts(parts []dreamSessionPart, budget int) (kept []string, omitted int) {
+	if len(parts) == 0 {
+		return nil, 0
+	}
+	selected := make([]bool, len(parts))
+	total := 0
+	keptCount := 0
+	for i := len(parts) - 1; i >= 0; i-- {
+		if !parts[i].unflushed {
+			continue
+		}
+		n := len(parts[i].text)
+		if total+n > budget && keptCount > 0 {
+			continue
+		}
+		selected[i] = true
+		if n > budget {
+			total += budget
+		} else {
+			total += n
+		}
+		keptCount++
+	}
+	for i := len(parts) - 1; i >= 0; i-- {
+		if selected[i] || parts[i].unflushed {
+			continue
+		}
+		n := len(parts[i].text)
+		if total+n > budget && keptCount > 0 {
+			break
+		}
+		selected[i] = true
+		if n > budget {
+			total += budget
+		} else {
+			total += n
+		}
+		keptCount++
+	}
+	kept = make([]string, 0, keptCount)
+	for i, p := range parts {
+		if !selected[i] {
+			continue
+		}
+		txt := p.text
+		if len(txt) > budget {
+			txt = "…(start cut)…\n" + txt[len(txt)-budget:]
+		}
+		kept = append(kept, txt)
+	}
+	return kept, len(parts) - len(kept)
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

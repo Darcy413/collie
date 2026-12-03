@@ -89,6 +89,7 @@ type Super struct {
 	routerActivityHold         time.Duration        // optional test override for routerActivityDebounce
 	nowFn                      func() time.Time     // optional deterministic test clock (defaults to time.Now)
 	routerIdleSince            time.Time            // when alive router entered continuous idle/done state (Prompt Cache TTL)
+	routerPrevUnflushed        *routerUnflushedPrev // one-shot pointer to the session rotated lightly without a memory flush
 	routerDebounceDisabled     bool                 // optional test override to bypass router delivery debounce
 	webTypingUntil             time.Time            // deadline until which Web UI reports active typing/upload
 	routerWakeCh               chan struct{}        // non-blocking wake signal for Run() on immediate/debounce-due delivery

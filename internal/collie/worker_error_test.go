@@ -15,13 +15,14 @@ import (
 )
 
 type workerErrMockPane struct {
-	name   string
-	paneID string
-	wsID   string
-	kind   string
-	status string
-	cwd    string
-	screen string
+	name    string
+	paneID  string
+	wsID    string
+	kind    string
+	status  string
+	cwd     string
+	screen  string
+	session string
 }
 
 type workerErrMockHerdr struct {
@@ -79,7 +80,7 @@ func (m *workerErrMockHerdr) handle(method string, params map[string]any) (any, 
 	case "agent.list":
 		as := make([]map[string]any, 0, len(m.panes))
 		for _, p := range m.panes {
-			as = append(as, map[string]any{
+			entry := map[string]any{
 				"name":              p.name,
 				"pane_id":           p.paneID,
 				"workspace_id":      p.wsID,
@@ -87,7 +88,11 @@ func (m *workerErrMockHerdr) handle(method string, params map[string]any) (any, 
 				"agent_status":      p.status,
 				"cwd":               p.cwd,
 				"interactive_ready": true,
-			})
+			}
+			if p.session != "" {
+				entry["agent_session"] = map[string]any{"kind": "id", "value": p.session}
+			}
+			as = append(as, entry)
 		}
 		m.mu.Unlock()
 		return map[string]any{"agents": as}, nil

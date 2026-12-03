@@ -1425,6 +1425,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	}
 	if fresh {
 		sp.routerFresh = false
+		sp.routerPrevUnflushed = nil
 	}
 	if target == routerName {
 		now := sp.now()
