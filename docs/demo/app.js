@@ -4560,7 +4560,7 @@
       box._keyedMap = nodeMap;
       if (box.children.length) box.innerHTML = "";
     }
-    const anim = !!(mode && ready && gmLive());
+    const anim = !!(mode && ready && !box.hidden && gmLive());
     const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
@@ -30564,7 +30564,27 @@
   }
   let recentFindOpen = false;
   let recentFindQuery = "";
+  let recentGroupOpen = store.get("recentGroupOpen", true) !== false;
+  function syncRecentGroupOpen() {
+    const toggleBtn = $("#recent-toggle");
+    const listEl = $("#recent-list");
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(recentGroupOpen));
+    if (listEl) listEl.hidden = !(recentGroupOpen || recentFindOpen);
+  }
+  function setRecentGroupOpen(next, opts = {}) {
+    const open = !!next;
+    const changed = open !== recentGroupOpen;
+    const snap = opts.animate && changed ? gmSnap([$("#shell-group")]) : null;
+    recentGroupOpen = open;
+    if (opts.persist) store.set("recentGroupOpen", recentGroupOpen);
+    syncRecentGroupOpen();
+    if (opts.animate && changed) {
+      if (recentGroupOpen || recentFindOpen) gmIn($("#recent-list"), "is-gm-item-in", 1);
+      gmFlip(snap, $(".side-scroll"));
+    }
+  }
   function syncRecentFindUI() {
+    syncRecentGroupOpen();
     const titleEl = $("#recent-title");
     const findBtn = $("#recent-find-btn");
     const inlineEl = $("#recent-inline");
@@ -30607,9 +30627,15 @@
     if (opts.refocusBtn) $("#recent-find-btn")?.focus({ preventScroll: true });
   }
   {
+    const toggleBtn = $("#recent-toggle");
     const findBtn = $("#recent-find-btn");
     const findInput = $("#recent-find-input");
     const findClear = $("#recent-find-clear");
+    toggleBtn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      setRecentGroupOpen(!recentGroupOpen, { persist: true, animate: true });
+    });
+    syncRecentGroupOpen();
     findBtn?.addEventListener("click", (e) => {
       e.preventDefault();
       openRecentFind();
