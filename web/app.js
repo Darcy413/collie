@@ -5597,6 +5597,7 @@
     if (!col) return;
     if (parked) {
       clearSuperEnterMarks($("#super-thread"));
+      clearSuperFlipMarks($("#super-thread"));
       if (collieMounted || (!col.hidden && superBodyKey)) {
         collieMounted = true;
         if (!col.hidden && col.classList.contains("is-parked")) return;
@@ -12768,7 +12769,7 @@
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
     return { layoutChanged: true };
   }
-  function promoteCollieNodeInPlace(el, item, onBeforeMutate) {
+  function promoteCollieNodeInPlace(el, item, onBeforeMutate, onCaptureFlip) {
     const msgEl = el.querySelector?.(".msg.assistant");
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
@@ -12832,9 +12833,14 @@
           if (patched) {
             if (patched.layoutChanged) layoutChanged = true;
           } else {
-            if (oldOpts && oldOpts.parentNode === msgEl) msgEl.replaceChild(newOpts, oldOpts);
-            else if (beforeEl && beforeEl.parentNode === msgEl) msgEl.insertBefore(newOpts, beforeEl);
-            else msgEl.appendChild(newOpts);
+            if (oldOpts && oldOpts.parentNode === msgEl) {
+              if (typeof onCaptureFlip === "function") onCaptureFlip(el, oldOpts, newOpts);
+              msgEl.replaceChild(newOpts, oldOpts);
+            } else if (beforeEl && beforeEl.parentNode === msgEl) {
+              msgEl.insertBefore(newOpts, beforeEl);
+            } else {
+              msgEl.appendChild(newOpts);
+            }
             layoutChanged = true;
           }
         }
@@ -12925,10 +12931,27 @@
     return { layoutChanged: false };
   }
   const CM_SHORT_MAX_CHARS = 120;
+  const CM_SHORT_MIN_DUR_MS = 680;
+  const CM_SHORT_MID_DUR_MS = 720;
+  const CM_SHORT_MAX_DUR_MS = 750;
   const CM_LIST_MAX_STAGGER = 8;
-  const CM_UNIT_DUR_MS = 220;
-  const CM_MAX_DELAY_MS = 780;
+  const CM_BLOCK_DUR_MS = 600;
+  const CM_LINE_DUR_MS = 560;
+  const CM_LONG_SINGLE_DUR_MS = 750;
+  const CM_RICH_DUR_MS = 280;
+  const CM_OPT_DUR_MS = 260;
+  const CM_MAX_DELAY_MS = 960;
   const CM_OPT_MAX_DELAY_MS = 240;
+  const CM_MAX_TOTAL_MS = 1560;
+  const CM_OPT_FLIP_DUR_MS = 240;
+  const CM_OPT_FLIP_CURVE = "cubic-bezier(0.22, 1, 0.36, 1)";
+  const CM_RICH_TAGS = new Set(["PRE", "TABLE", "FIGURE", "IMG", "SVG", "DETAILS"]);
+  const CM_RICH_CLASSES = [
+    "code-block", "md-code", "md-table", "md-table-card", "md-math-block",
+    "rv-card", "md-metrics", "md-steps", "thumbs", "md-img-btn", "snap-card", "artifact-chips",
+    "file-gallery-wrap", "file-gallery", "md-gallery", "att-video-wrap", "att-video-card", "msg-files",
+    "md-callout", "md-fold", "mem-ins-card",
+  ];
 
   function isExpandableRevealList(el) {
     if (!el || (el.tagName !== "UL" && el.tagName !== "OL")) return false;
@@ -12938,6 +12961,16 @@
       if (ch.tagName === "LI") liCount++;
     }
     return liCount > 0;
+  }
+  function isRichRevealBlock(el) {
+    if (!el) return false;
+    if (CM_RICH_TAGS.has(el.tagName)) return true;
+    const cl = el.classList;
+    if (!cl || typeof cl.contains !== "function") return false;
+    for (let i = 0; i < CM_RICH_CLASSES.length; i++) {
+      if (cl.contains(CM_RICH_CLASSES[i])) return true;
+    }
+    return false;
   }
   function isInteractiveRevealBlock(el) {
     return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt"));
@@ -12955,10 +12988,12 @@
       for (const ch of msgEl.children) {
         ch.style?.removeProperty?.("--sibling-index");
         ch.style?.removeProperty?.("--cm-delay");
+        ch.style?.removeProperty?.("--cm-dur");
         if (ch.hasAttribute?.("data-cm-list")) {
           ch.removeAttribute("data-cm-list");
           for (const li of (ch.children || [])) {
             li.style?.removeProperty?.("--cm-delay");
+            li.style?.removeProperty?.("--cm-dur");
           }
         }
       }
@@ -12982,6 +13017,131 @@
       }
       stripSuperEnterStyles(el);
     }
+  }
+  function cancelSuperRowFlip(el) {
+    if (!el) return;
+    if (el._cmFlipTimer) { clearTimeout(el._cmFlipTimer); el._cmFlipTimer = 0; }
+    if (el._cmFlipOnEnd && typeof el.removeEventListener === "function") {
+      el.removeEventListener("transitionend", el._cmFlipOnEnd);
+      el._cmFlipOnEnd = null;
+    }
+    el._cmFlipCleanup = null;
+    if (el.style) {
+      el.style.transition = "";
+      el.style.transform = "";
+      el.style.removeProperty?.("transition");
+      el.style.removeProperty?.("transform");
+    }
+    if (el.dataset) delete el.dataset.cmFlip;
+  }
+  function clearSuperFlipMarks(box) {
+    if (!box || typeof box.querySelectorAll !== "function") return;
+    for (const el of box.querySelectorAll("[data-cm-flip]")) {
+      cancelSuperRowFlip(el);
+    }
+  }
+  function captureOptCollapseFlip(box, scroller, rowEl, oldOptsEl, newOptsEl) {
+    if (!box || !scroller || !rowEl || !oldOptsEl || !newOptsEl) return null;
+    if (prefersReducedMotion() || document.hidden) return null;
+    if (rowEl.parentNode !== box || !rowEl.nextElementSibling) return null;
+    const isOptToReceipt = !!(
+      (oldOptsEl.classList?.contains("decision-wrap") || oldOptsEl.classList?.contains("reply-opts"))
+      && newOptsEl.classList?.contains("reply-receipt")
+    );
+    if (!isOptToReceipt) return null;
+    if (typeof scroller.getBoundingClientRect !== "function" || typeof oldOptsEl.getBoundingClientRect !== "function") return null;
+    const sr = scroller.getBoundingClientRect();
+    if (!sr || sr.height <= 0) return null;
+    const oldRect = oldOptsEl.getBoundingClientRect();
+    const oldHeight = (oldRect && oldRect.height > 0) ? oldRect.height : (oldOptsEl.offsetHeight || 0);
+    if (oldHeight < 20) return null;
+    const lookaheadBottom = sr.bottom + Math.max(oldHeight, 180) + 40;
+    const followers = [];
+    let sib = rowEl.nextElementSibling;
+    while (sib) {
+      if (typeof sib.getBoundingClientRect === "function") {
+        const r = sib.getBoundingClientRect();
+        if (r.top >= lookaheadBottom) break;
+        if (r.bottom > sr.top - 40) {
+          followers.push({ el: sib, beforeTop: r.top });
+        }
+      }
+      sib = sib.nextElementSibling;
+    }
+    if (!followers.length) return null;
+    for (let i = 0; i < followers.length; i++) {
+      if (typeof followers[i].el._cmFlipCleanup === "function") followers[i].el._cmFlipCleanup();
+    }
+    return { rowEl, newOptsEl, oldHeight, followers };
+  }
+  function playOptCollapseFlips(box, scroller, flips) {
+    if (!box || !scroller || !flips || !flips.length) return 0;
+    if (prefersReducedMotion() || document.hidden) return 0;
+    if (typeof scroller.getBoundingClientRect !== "function") return 0;
+    const sr = scroller.getBoundingClientRect();
+    if (!sr || sr.height <= 0) return 0;
+    const byEl = new Map();
+    for (let i = 0; i < flips.length; i++) {
+      const f = flips[i];
+      if (!f || !f.rowEl || f.rowEl.parentNode !== box || !f.newOptsEl) continue;
+      const newRect = typeof f.newOptsEl.getBoundingClientRect === "function" ? f.newOptsEl.getBoundingClientRect() : null;
+      const newHeight = (newRect && newRect.height > 0) ? newRect.height : (f.newOptsEl.offsetHeight || 0);
+      const heightDrop = f.oldHeight - newHeight;
+      if (heightDrop < 8) continue;
+      for (let j = 0; j < f.followers.length; j++) {
+        const item = f.followers[j];
+        const prev = byEl.get(item.el);
+        if (prev) {
+          prev.maxDrop += heightDrop;
+        } else {
+          byEl.set(item.el, { el: item.el, beforeTop: item.beforeTop, maxDrop: heightDrop });
+        }
+      }
+    }
+    if (!byEl.size) return 0;
+    const active = [];
+    for (const info of byEl.values()) {
+      const el = info.el;
+      if (el.parentNode !== box || typeof el.getBoundingClientRect !== "function") continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom < sr.top - 40 || r.top > sr.bottom + 40) continue;
+      const rawDy = info.beforeTop - r.top;
+      const dy = Math.min(rawDy, info.maxDrop + 8);
+      if (dy < 2) continue;
+      active.push({ el, dy });
+    }
+    if (!active.length) return 0;
+    for (let i = 0; i < active.length; i++) {
+      const { el, dy } = active[i];
+      cancelSuperRowFlip(el);
+      if (el.dataset) el.dataset.cmFlip = "1";
+      el.style.transition = "none";
+      el.style.transform = `translate3d(0, ${dy.toFixed(2)}px, 0)`;
+    }
+    void box.offsetHeight;
+    for (let i = 0; i < active.length; i++) {
+      const { el } = active[i];
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        cancelSuperRowFlip(el);
+      };
+      el._cmFlipCleanup = finish;
+      if (typeof el.addEventListener === "function") {
+        const onEnd = (ev) => {
+          if (ev && ev.target && ev.target !== el) return;
+          if (ev && ev.propertyName && ev.propertyName !== "transform") return;
+          finish();
+        };
+        el._cmFlipOnEnd = onEnd;
+        el.addEventListener("transitionend", onEnd);
+      }
+      el._cmFlipTimer = setTimeout(finish, CM_OPT_FLIP_DUR_MS + 60);
+      el.style.transition = `transform ${CM_OPT_FLIP_DUR_MS}ms ${CM_OPT_FLIP_CURVE}`;
+      el.style.transform = "translate3d(0, 0, 0)";
+    }
+    return active.length;
   }
   function armSuperRowEnter(rowEl, role) {
     if (!rowEl || !rowEl.dataset || prefersReducedMotion()) return false;
@@ -13028,33 +13188,51 @@
                 seqUnits.push({
                   el: capped[j],
                   isTopLevel: false,
+                  isListItem: true,
                   overflowLis: j === capped.length - 1 ? overflow : null,
                 });
               }
               continue;
             }
           }
-          seqUnits.push({ el: ch, isTopLevel: true, overflowLis: null });
+          seqUnits.push({ el: ch, isTopLevel: true, isListItem: false, overflowLis: null });
         }
       }
+      const shortProseDur = bodyTextLen <= 36 ? CM_SHORT_MIN_DUR_MS
+        : bodyTextLen <= 80 ? CM_SHORT_MID_DUR_MS
+        : CM_SHORT_MAX_DUR_MS;
       const isShort = contentChildren.length <= 1 && !hasMultiLi && bodyTextLen <= CM_SHORT_MAX_CHARS;
       mode = isShort ? "collie-short" : "collie";
       if (isShort) {
-        fallbackMs = 260;
-        lastTarget = contentChildren[0] || msgEl || rowEl;
+        const singleEl = contentChildren[0] || null;
+        const shortNonProse = singleEl && (isRichRevealBlock(singleEl) || isInteractiveRevealBlock(singleEl) || isFooterRevealBlock(singleEl) || isChromeRevealBlock(singleEl));
+        const durMs = shortNonProse ? CM_RICH_DUR_MS : shortProseDur;
+        if (singleEl && !shortNonProse) singleEl.style?.setProperty?.("--cm-dur", `${durMs}ms`);
+        fallbackMs = durMs + 120;
+        lastTarget = singleEl || msgEl || rowEl;
       } else {
         const slotCount = Math.max(1, seqUnits.length);
-        const stepMs = slotCount <= 4 ? 65
-          : slotCount <= 7 ? 58
-          : slotCount <= 11 ? 52
-          : 45;
+        const stepMs = slotCount <= 3 ? 150
+          : slotCount <= 6 ? 135
+          : slotCount <= 9 ? 115
+          : slotCount <= 12 ? 95
+          : 80;
         let maxDelayMs = 0;
+        let maxEndMs = 0;
         const needSiblingIdx = !supportsSiblingIndex();
         let topIdx = 0;
         for (let i = 0; i < seqUnits.length; i++) {
           const u = seqUnits[i];
-          const delayMs = Math.min(i * stepMs, CM_MAX_DELAY_MS);
+          const nonProse = !u.isListItem && (isRichRevealBlock(u.el) || isChromeRevealBlock(u.el));
+          const durMs = nonProse ? CM_RICH_DUR_MS
+            : u.isListItem ? CM_LINE_DUR_MS
+            : slotCount === 1 ? (bodyTextLen <= CM_SHORT_MAX_CHARS ? shortProseDur : CM_LONG_SINGLE_DUR_MS)
+            : CM_BLOCK_DUR_MS;
+          const delayMs = Math.min(i * stepMs, CM_MAX_DELAY_MS, Math.max(0, CM_MAX_TOTAL_MS - durMs));
           u.el.style?.setProperty?.("--cm-delay", `${delayMs}ms`);
+          if (!nonProse && !u.isListItem && slotCount === 1) {
+            u.el.style?.setProperty?.("--cm-dur", `${durMs}ms`);
+          }
           if (needSiblingIdx && u.isTopLevel) {
             u.el.style?.setProperty?.("--sibling-index", String(Math.min(topIdx, 15)));
           }
@@ -13062,8 +13240,10 @@
           if (u.overflowLis && u.overflowLis.length) {
             for (const ov of u.overflowLis) ov.style?.setProperty?.("--cm-delay", `${delayMs}ms`);
           }
-          if (delayMs >= maxDelayMs) {
-            maxDelayMs = delayMs;
+          if (delayMs > maxDelayMs) maxDelayMs = delayMs;
+          const endMs = delayMs + durMs;
+          if (endMs >= maxEndMs) {
+            maxEndMs = endMs;
             lastTarget = u.el;
           }
         }
@@ -13073,8 +13253,9 @@
         for (const optEl of optBlocks) {
           const optDelay = Math.min(seqUnits.length * stepMs, CM_OPT_MAX_DELAY_MS);
           optEl.style?.setProperty?.("--cm-delay", `${optDelay}ms`);
-          if (!lastTarget || optDelay > maxDelayMs) {
-            maxDelayMs = Math.max(maxDelayMs, optDelay);
+          const optEndMs = optDelay + CM_OPT_DUR_MS;
+          if (!lastTarget || optEndMs > maxEndMs) {
+            maxEndMs = Math.max(maxEndMs, optEndMs);
             lastTarget = optEl;
           }
         }
@@ -13083,7 +13264,7 @@
           footEl.style?.setProperty?.("--cm-delay", `${fDelay}ms`);
         }
         if (!lastTarget) lastTarget = contentChildren[contentChildren.length - 1] || msgEl || rowEl;
-        fallbackMs = Math.min(1150, maxDelayMs + CM_UNIT_DUR_MS + 110);
+        fallbackMs = Math.min(CM_MAX_TOTAL_MS + 140, Math.max(360, maxEndMs + 120));
       }
     } else {
       return false;
@@ -13226,6 +13407,13 @@
     }
 
     let added = 0, updated = 0, removed = 0, reused = 0, moved = 0, animated = 0, earlierAnimated = 0, layoutChanged = false;
+    const optCollapseFlips = [];
+    const onCaptureFlip = opts.allowOptFlip && opts.scroller
+      ? (rowEl, oldOptsEl, newOptsEl) => {
+          const rec = captureOptCollapseFlip(box, opts.scroller, rowEl, oldOptsEl, newOptsEl);
+          if (rec) optCollapseFlips.push(rec);
+        }
+      : null;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) {
       const k = items[i].key;
@@ -13331,7 +13519,7 @@
         } else if (it.canPromoteInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteUserNodeInPlace(el, it, noteLayoutMutate);
         } else if (it.canPromoteCollieInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
-          promoted = promoteCollieNodeInPlace(el, it, noteLayoutMutate);
+          promoted = promoteCollieNodeInPlace(el, it, noteLayoutMutate, onCaptureFlip);
         } else if (it.canPromoteEventInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteEventInPlace(el, it);
         } else if (it.canPromoteCollieInPlace) {
@@ -13411,7 +13599,7 @@
     stats.lastAnimated = animated;
     stats.lastEarlierAnimated = earlierAnimated;
     stats.lastMs = performance.now() - t0;
-    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl };
+    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl, optCollapseFlips };
   }
 
   // Anti-flicker state for the in-stream "Collie 在想…" row (#super-working):
@@ -13447,11 +13635,11 @@
     return "";
   }
   const ROUTER_ACT_COPY = {
-    memory: { key: "collie.banner.act.memory", zh: "{name} 在翻记忆…" },
-    progress: { key: "collie.banner.act.progress", zh: "{name} 在查进展…" },
-    reading: { key: "collie.banner.act.reading", zh: "{name} 在看资料…" },
-    dispatch: { key: "collie.banner.act.dispatch", zh: "{name} 在派活…" },
-    replying: { key: "collie.banner.act.replying", zh: "{name} 在写回复…" },
+    memory: { key: "collie.banner.act.memory", zh: "{name} 在翻小本本…" },
+    progress: { key: "collie.banner.act.progress", zh: "{name} 在当监工…" },
+    reading: { key: "collie.banner.act.reading", zh: "{name} 在啃资料…" },
+    dispatch: { key: "collie.banner.act.dispatch", zh: "{name} 在摇人干活…" },
+    replying: { key: "collie.banner.act.replying", zh: "{name} 在输入中…" },
   };
   function resolveSuperWorkingText(r) {
     const act = r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity
@@ -14849,18 +15037,27 @@
         const curTextEl = wasWorking ? wk.querySelector?.(".wk-t") : null;
         if (curTextEl) {
           curTextEl.textContent = busy;
+          const swapTarget = curTextEl.parentElement?.classList?.contains?.("wk-wrap") ? curTextEl.parentElement : curTextEl;
           if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
-            curTextEl.classList?.remove("is-swap");
+            swapTarget.classList?.remove("is-swap");
             if (wk._swapRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(wk._swapRAF);
+            if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
+            const armSwap = () => {
+              wk._swapRAF = 0;
+              swapTarget.classList?.add("is-swap");
+              wk._swapTimer = setTimeout(() => {
+                wk._swapTimer = 0;
+                swapTarget.classList?.remove("is-swap");
+              }, 520);
+            };
             if (typeof requestAnimationFrame === "function") {
-              wk._swapRAF = requestAnimationFrame(() => {
-                wk._swapRAF = 0;
-                curTextEl.classList?.add("is-swap");
-              });
+              wk._swapRAF = requestAnimationFrame(armSwap);
+            } else {
+              armSwap();
             }
           }
         } else {
-          wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-t">${esc(busy)}</span>`;
+          wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap"><span class="wk-t">${esc(busy)}</span></span>`;
         }
       }
       if (!wasWorking && view === "collie" && !document.hidden && !prefersReducedMotion()) {
@@ -14869,12 +15066,14 @@
         wk._enterTimer = setTimeout(() => {
           wk._enterTimer = 0;
           if (wk.dataset) delete wk.dataset.entering;
-        }, 200);
+        }, 540);
       }
     } else {
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
+      if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
       if (wk._swapRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(wk._swapRAF); wk._swapRAF = 0; }
       if (wk.dataset) delete wk.dataset.entering;
+      wk.querySelector?.(".wk-wrap.is-swap")?.classList?.remove("is-swap");
     }
     wk.hidden = !busy;
     setText($("#router-queue"), sup.paused ? tx("collie.paused", "已暂停投递") : routerQueued() ? tx("collie.queued", "{n} 条排队中", { n: routerQueued() }) : "");
@@ -14990,6 +15189,7 @@
     const prevInRenderSuper = _inRenderSuper;
     _inRenderSuper = true;
     let newTailCollieEl = null;
+    let pendingOptFlips = null;
     try {
     if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
       renderPendingBar({ skipJump: true });
@@ -15460,10 +15660,12 @@
           && !(collieInitialAnchor?.mode === "unread")
           && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom);
         const earlierPrepend = !force && !!opts?.earlierPrepend && collieVisible && !drawerFreezeMain;
-        const res = patchSuperThread(box, items, { onBeforeLayoutMutate: ensureLiveAnchor, allowEnterAnim, earlierPrepend });
+        const allowOptFlip = collieVisible && !drawerFreezeMain && !prefersReducedMotion();
+        const res = patchSuperThread(box, items, { onBeforeLayoutMutate: ensureLiveAnchor, allowEnterAnim, earlierPrepend, allowOptFlip, scroller });
         domMutated = res.mutated;
         domLayoutChanged = res.layoutChanged;
         if (res.tailCollieEl) newTailCollieEl = res.tailCollieEl;
+        if (res.optCollapseFlips?.length) pendingOptFlips = res.optCollapseFlips;
         if (domMutated) superDomGen++;
       } else {
         const html = items.map((it) => it.render()).join("");
@@ -15756,6 +15958,9 @@
     }
     updateSuperJump();
     } finally {
+      if (pendingOptFlips && pendingOptFlips.length) {
+        playOptCollapseFlips(box, scroller, pendingOptFlips);
+      }
       _inRenderSuper = prevInRenderSuper;
       finishSuperTopics();
       if (programmaticScrollSeq !== progSeqBefore) {
@@ -53057,7 +53262,7 @@
         if (list.kind === "task") {
           out.push(`<ul class="md-task-list">${list.items.map((it) => `<li class="md-task-item${it.done ? " is-done" : ""}"${it.depth ? ` data-depth="${it.depth}"` : ""}><span class="md-task-box" role="img" aria-label="${esc(it.done ? tx("md.taskDone", "已完成") : tx("md.taskTodo", "未完成"))}">${it.done ? ICON_TASK_BOX_DONE : ICON_TASK_BOX_TODO}</span><span class="md-task-text">${inline(it.text)}</span></li>`).join("")}</ul>`);
         } else {
-          out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map((x) => `<li>${inline(x)}</li>`).join("")}</${list.tag}>`);
+          out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}" style="--ol-start:${list.start - 1}"` : ""}>${list.items.map((x) => `<li>${inline(x)}</li>`).join("")}</${list.tag}>`);
         }
         list = null;
       };
