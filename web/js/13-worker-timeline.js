@@ -1228,6 +1228,7 @@
     if (el.id === "wd-thread") {
       el._awaitingLoad = false;
       el.classList?.remove?.("is-switching-load");
+      syncWdStartupStage(el, false);
     }
     const note = esc(tx("detail.fallbackShell", "普通终端，这里显示终端输出"));
     el._sig = "";
@@ -1288,6 +1289,7 @@
       sig = `startup-delayed:${rawTask}|${kickerSig}|${delayedLabel}|${btnLabel}|${hasTerm ? "1" : "0"}`;
     }
     el._startupBriefAutoExpanded = !!(briefHtml && el._taskBriefManualState == null && briefHtml.includes("is-startup-open"));
+    syncWdStartupStage(el, !(isDelayed && hasTerm));
     if (el._sig === sig) {
       if (isDelayed && hasTerm && el._startupTermMounted) {
         const pre = el.querySelector?.(".wd-startup-term");

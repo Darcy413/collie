@@ -120,13 +120,13 @@
     wdWidenBtn.setAttribute("aria-label", lbl);
     syncAppDrawerClasses();
   }
-  function applyWorkerWidth() {
+  function applyWorkerWidth(overrideSideW) {
     if (!isDesktopDrawerViewport()) {
       if (wdDrawer?.style) wdDrawer.style.width = "";
       syncWorkerWidenUI();
       return;
     }
-    setWorkerW(unifiedDrawerW());
+    setWorkerW(unifiedDrawerW(overrideSideW));
     syncWorkerWidenUI();
   }
   function formatLocalizedStepText(raw) {
@@ -715,7 +715,7 @@
     clearTimeout(wdSkelTimer);
     wdSkelTimer = 0;
     wdThreadEl.innerHTML = "";
-    wdThreadEl.classList.remove("asking");
+    wdThreadEl.classList.remove("asking", "is-startup-stage");
     if (wdLiveEl) {
       wdLiveEl.hidden = true;
       wdLiveEl.classList?.remove("is-working");
@@ -1562,20 +1562,21 @@
       wdSkelTimer = setTimeout(() => {
         wdSkelTimer = 0;
         if (alive() && !wdThreadEl._msgs) {
-          wdThreadEl.classList?.remove?.("is-switching-load");
+          wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
           wdThreadEl.innerHTML = SKELETON;
         }
       }, 140);
       return;
     }
     wdThreadEl._awaitingLoad = true;
-    wdThreadEl.classList?.remove?.("is-switching-load");
+    wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
     if (isDesktopDrawerViewport()) {
       // Clear stale previous worker DOM immediately without flashing a skeleton on fast (<90ms) loads.
       if (wdThreadEl.innerHTML) wdThreadEl.innerHTML = "";
       wdSkelTimer = setTimeout(() => {
         wdSkelTimer = 0;
         if (alive() && !wdThreadEl._msgs) {
+          wdThreadEl.classList?.remove?.("is-startup-stage");
           wdThreadEl.innerHTML = SKELETON;
         }
       }, 90);
@@ -1583,6 +1584,7 @@
       // Mobile/tablet overlay keeps Frame-0 skeleton so the sheet slides in structurally framed.
       // Avoid rewriting identical SKELETON markup (prevents pulse phase reset on follow-up loadHistory).
       if (!wdThreadEl.querySelector?.(".thread-skel")) {
+        wdThreadEl.classList?.remove?.("is-startup-stage");
         wdThreadEl.innerHTML = SKELETON;
       }
     }
@@ -1631,7 +1633,7 @@
       const skelOpacity = hadSkel ? captureWdSkelOpacity(wdThreadEl) : "";
       const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
       wdThreadEl._awaitingLoad = false;
-      wdThreadEl.classList?.remove?.("is-switching-load");
+      wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
       if (rep) {
         wdThreadEl.innerHTML = `<div class="msg assistant">${md(rep)}</div>`;
         hydrateRichContent(wdThreadEl);
@@ -1757,7 +1759,7 @@
       const skelOpacity = hadSkel ? captureWdSkelOpacity(wdThreadEl) : "";
       const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
       wdThreadEl._awaitingLoad = false;
-      wdThreadEl.classList?.remove?.("is-switching-load");
+      wdThreadEl.classList?.remove?.("is-switching-load", "is-startup-stage");
       const rep = supW?.last_report || "";
       wdThreadEl.innerHTML = rep
         ? `<div class="msg assistant">${md(rep)}</div>`
@@ -1814,6 +1816,7 @@
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: false, switchFade: preserve && !isWdSheetPrepping() });
             wdThreadEl._fresh = true;
           } else {
+            wdThreadEl.classList?.remove?.("is-startup-stage");
             wdThreadEl.innerHTML = SKELETON;
             mountWdThread(cached, emptyMsg, { cacheKey, rawSig: cachedRawSig, isAlive: alive, allowReveal: true });
             wdThreadEl._fresh = true;
@@ -2453,6 +2456,7 @@
         resetWdScreen();
       }
       if (wdGoneEl) wdGoneEl.hidden = true;
+      wdThreadEl?.classList?.remove?.("is-startup-stage");
       wdDrawer.hidden = true;
       if ("inert" in wdDrawer) wdDrawer.inert = true;
       if (wdScrim) {
@@ -2548,18 +2552,18 @@
       if (e?.detail > 0 && typeof wdWidenBtn.blur === "function") wdWidenBtn.blur();
       finishDrawerGlide(true);
       const prevW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
-      const sc = view === "collie" ? viewScroller("collie") : null;
-      const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+      const resizeSnap = captureDrawerResizeSnapshot(wdDrawer);
+      const lockSnap = resizeSnap.lockSnap;
       const appEl = $("#app");
       setUnifiedDrawerWide(!drawerWide, { fromToggle: true });
-      const targetW = unifiedDrawerW();
+      const targetW = unifiedDrawerW(resizeSnap.sideW);
       const stageKind = targetW > prevW + 1 ? "widen" : (targetW < prevW - 1 ? "narrow" : "");
       const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, targetW) : "";
-      applyWorkerWidth();
-      const nextW = _lastWorkerW || _lastDrawerW || drawerDefaultW();
+      applyWorkerWidth(resizeSnap.sideW);
+      const nextW = _lastWorkerW || _lastDrawerW || drawerDefaultW(resizeSnap.sideW);
       let glided = false;
-      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
-      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap });
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
       if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
       if (curWdMode() === "screen" && !isLayoutGliding()) requestAnimationFrame(() => fitWdTerm());
       if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
