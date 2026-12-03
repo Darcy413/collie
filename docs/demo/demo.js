@@ -1390,6 +1390,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true, mode: "restart" }, 202);
     }
     if (p === "/api/super/seen") return json({ ok: true });
+    if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/chat/read" && method === "POST") {
       const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;
       const cand = String(body.entry_id || body.last_read_entry_id || "").trim();

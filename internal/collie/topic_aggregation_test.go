@@ -472,13 +472,20 @@ func TestRouterDocTopicAggregationGuidance(t *testing.T) {
 	if strings.Contains(doc, "per workstream") {
 		t.Fatalf("ROUTER.md must not frame --topic as broad 'per workstream' buckets:\n%s", doc)
 	}
-	for _, mirror := range []string{"CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
-		mb, err := os.ReadFile(filepath.Join(sp.routerDir(), mirror))
-		if err != nil {
-			t.Fatalf("read %s: %v", mirror, err)
+	activeMirror := routerInstructionFile(sp.st.Settings.RouterKind)
+	mb, err := os.ReadFile(filepath.Join(sp.routerDir(), activeMirror))
+	if err != nil {
+		t.Fatalf("read %s: %v", activeMirror, err)
+	}
+	if string(mb) != doc {
+		t.Fatalf("%s diverged from ROUTER.md", activeMirror)
+	}
+	for _, mirror := range routerInstructionMirrors {
+		if mirror == activeMirror {
+			continue
 		}
-		if string(mb) != doc {
-			t.Fatalf("%s diverged from ROUTER.md", mirror)
+		if _, err := os.Stat(filepath.Join(sp.routerDir(), mirror)); !os.IsNotExist(err) {
+			t.Fatalf("stale mirror %s must not exist for router kind %q", mirror, sp.st.Settings.RouterKind)
 		}
 	}
 }

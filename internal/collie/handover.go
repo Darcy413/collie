@@ -31,6 +31,43 @@ var (
 // 3-byte UTF-8 Chinese); messages.md is written by the hub and shown separately.
 const upFrontBudget = 10 << 10
 
+const (
+	// routerRotateMaxTokens caps automatic handover regardless of model window
+	// size (e.g. 512K/1M models) so rotation triggers at min(RotatePct%, 100K).
+	routerRotateMaxTokens = 100000
+
+	// routerIdleCacheTTL matches the standard LLM prompt-cache expiry window.
+	routerIdleCacheTTL = 5 * time.Minute
+
+	// routerIdleCacheRotateTokens is the context-size threshold above which an
+	// idle router whose prompt cache has expired performs a lightweight session
+	// rotation before handling the next wakeup batch.
+	routerIdleCacheRotateTokens = 48000
+)
+
+// shouldRotateForSize reports whether a router context usage warrants automatic
+// handover under min(rotatePct%, routerRotateMaxTokens). rotatePct <= 0
+// disables automatic rotation completely.
+func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
+	if rotatePct <= 0 || u.Used <= 0 {
+		return false, ""
+	}
+	if u.Pct() >= rotatePct {
+		return true, "pct"
+	}
+	if u.Used >= routerRotateMaxTokens {
+		return true, "tokens"
+	}
+	return false, ""
+}
+
+// shouldRotateIdleColdCache reports whether an idle router has crossed the
+// prompt-cache TTL while holding a heavy context, so a lightweight pre-wake
+// rotation avoids paying full cold-cache recomputation on the old session.
+func shouldRotateIdleColdCache(u ctxUsage, rotatePct int, idleDur time.Duration) bool {
+	return rotatePct > 0 && idleDur >= routerIdleCacheTTL && u.Used >= routerIdleCacheRotateTokens
+}
+
 type handover struct {
 	at      time.Time
 	kind    string
@@ -146,6 +183,10 @@ func (sp *Super) routerWindowLocked() int {
 }
 
 func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, queued bool) {
+	sp.checkHandoverAt(ctx, live, queued, sp.now())
+}
+
+func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent, queued bool, now time.Time) {
 	a, alive := live[routerName]
 	sp.mu.Lock()
 	h := sp.handover
@@ -175,7 +216,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, q
 		}
 		worked := h.worked
 		sp.mu.Unlock()
-		wait := time.Since(h.at)
+		wait := now.Sub(h.at)
 		if (worked && idle && wait > 5*time.Second) || (!worked && idle && wait > 90*time.Second) || wait > 5*time.Minute {
 			sp.finishHandover(ctx, h)
 		}
@@ -183,7 +224,8 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, q
 	}
 	// Only between conversations: nothing queued, the last batch answered, and
 	// not right after a (re)start.
-	if at <= 0 || paused || hubUpdating || !idle || queued || !asked.IsZero() || u.Pct() < at || time.Since(launched) < 5*time.Minute || sess == "" {
+	rotate, reason := shouldRotateForSize(u, at)
+	if !rotate || paused || hubUpdating || !idle || queued || !asked.IsZero() || (!launched.IsZero() && now.Sub(launched) < 5*time.Minute) || sess == "" {
 		return
 	}
 	prompt := sp.handoverPrompt(u)
@@ -195,9 +237,88 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, q
 		return
 	}
 	sp.mu.Lock()
-	sp.handover = &handover{at: time.Now(), kind: kind, session: sess, pct: u.Pct()}
-	sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct()), "", "info")
+	sp.handover = &handover{at: now, kind: kind, session: sess, pct: u.Pct()}
+	sp.routerIdleSince = time.Time{}
+	notice := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
+	if reason == "tokens" && u.Pct() < at {
+		notice = fmt.Sprintf("Collie 的上下文已达 %dK tokens（%d%%），正在把要记住的事写进记忆，马上换一个新会话", (u.Used+500)/1000, u.Pct())
+	}
+	sp.addEntryLocked("event", mainThread, notice, "", "info")
 	sp.mu.Unlock()
+}
+
+// maybeRotateIdleColdRouter checks whether an idle router about to be woken
+// has exceeded the prompt-cache TTL with a heavy context (>= 48K tokens). When
+// true, it performs a lightweight session rotation (refreshing memory/messages.md,
+// archiving the previous session, and restarting fresh without sending an
+// expensive cold-cache flush prompt to the old session) and returns true so
+// queued triggers wait for the fresh router session.
+func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]liveAgent, routerStale bool, now time.Time) bool {
+	a, alive := live[routerName]
+	if !alive || a.Kind == "" || a.LaunchPending {
+		return false
+	}
+	idle := a.Status == "idle" || a.Status == "done" || routerStale
+	if !idle {
+		return false
+	}
+	sp.mu.Lock()
+	at := sp.rotateAtLocked()
+	if at <= 0 || sp.st.Settings.Paused || sp.hubUpdating || sp.handover != nil || sp.dream != nil ||
+		sp.routerLaunching || sp.routerRetrying || !sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 {
+		sp.mu.Unlock()
+		return false
+	}
+	idleSince := sp.routerIdleSince
+	launched := sp.routerLaunchAt
+	if idleSince.IsZero() {
+		sp.mu.Unlock()
+		return false
+	}
+	idleDur := now.Sub(idleSince)
+	if idleDur < routerIdleCacheTTL || (!launched.IsZero() && now.Sub(launched) < routerIdleCacheTTL) {
+		sp.mu.Unlock()
+		return false
+	}
+	window := sp.routerWindowLocked()
+	sp.mu.Unlock()
+
+	u, sess := sp.routerContextUsage(a, window)
+	sp.mu.Lock()
+	sp.routerUsage = u
+	if !shouldRotateIdleColdCache(u, at, idleDur) || sp.st.Settings.Paused || sp.hubUpdating || sp.handover != nil || sp.dream != nil || sp.routerLaunching {
+		sp.mu.Unlock()
+		return false
+	}
+	sp.mu.Unlock()
+
+	sp.writeMessages()
+	kind := normalizeRouterLiveKind(a.Kind)
+	ref := ""
+	if sess != "" && sp.s != nil {
+		e := &Ended{
+			Kind: kind, Cwd: sp.routerDir(), Name: routerName, Session: sess, Ended: now,
+			Title: "Collie · 缓存过期轻量轮换（" + now.Format("01-02 15:04") + "）",
+		}
+		sp.s.remember(e)
+		ref = "h:" + e.ID
+	}
+	if err := sp.RestartRouter(ctx); err != nil {
+		log.Printf("idle cache rotate restart: %v", err)
+		return false
+	}
+	sp.mu.Lock()
+	sp.routerUsage = ctxUsage{}
+	sp.routerIdleSince = time.Time{}
+	tokK := (u.Used + 500) / 1000
+	msg := fmt.Sprintf("Collie 空闲超过 %d 分钟且上下文较重（约 %dK tokens），已轻量切换新会话以避免缓存失效重算", int(idleDur.Minutes()), tokK)
+	if ref != "" {
+		msg += "，点此翻看之前的对话"
+	}
+	sp.addEntryLocked("event", mainThread, msg, ref, "info")
+	sp.mu.Unlock()
+	log.Printf("router idle cold-cache rotate: idle=%s used=%d (%d%%) session=%s", idleDur.Round(time.Second), u.Used, u.Pct(), sess)
+	return true
 }
 
 // routerContextUsage reads the router transcript usage and backfills the
@@ -228,12 +349,16 @@ func (sp *Super) routerContextUsage(a liveAgent, window int) (u ctxUsage, sess s
 
 // handoverPrompt is the memory-flush instruction delivered to the router.
 func (sp *Super) handoverPrompt(u ctxUsage) string {
-	return fmt.Sprintf(`[collie] Handover. Your context window is %d%% full, so Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
+	sizeDesc := fmt.Sprintf("%d%% full", u.Pct())
+	if u.Used >= routerRotateMaxTokens {
+		sizeDesc = fmt.Sprintf("%d%% full (about %dK tokens)", u.Pct(), (u.Used+500)/1000)
+	}
+	return fmt.Sprintf(`[collie] Handover. Your context window is %s, so Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
 - instructions.md: every standing instruction or preference the human gave; merge duplicates.
 - tasks/: one file per piece of open work, saying where it stands and the next step. Move finished ones to tasks/done/.
 - notes/: what you learned that will matter later; keep notes/index.md in step.
 Keep the up-front files (instructions, notes/index.md, open tasks) under ~%d KB together.%s
-This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, u.Pct(), upFrontBudget/1024, func() string {
+This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, sizeDesc, upFrontBudget/1024, func() string {
 		if sp.legacyMemory() {
 			return "\n" + migrateNote
 		}

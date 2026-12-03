@@ -197,8 +197,9 @@ func newWorkerErrTestEnv(t *testing.T, panes []workerErrMockPane) (*Server, *Sup
 		dir:                   home,
 		st:                    st,
 		subs:                  map[chan struct{}]bool{},
-		routerLaunching:       true, // keep router triggers queued without spawning a real router binary
-		lastScreen:            map[string]screenMark{},
+		routerLaunching:        true, // keep router triggers queued without spawning a real router binary
+		routerDebounceDisabled: true, // unit tests in this fixture drive synchronous tick() steps directly
+		lastScreen:             map[string]screenMark{},
 		transcripts:           map[string]*transcript{},
 		noAgent:               map[string]time.Time{},
 		sayDedup:              map[string]sayReceipt{},

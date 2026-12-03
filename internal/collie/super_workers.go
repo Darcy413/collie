@@ -658,6 +658,8 @@ func (sp *Super) Report(name, text string) error {
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerBgCheckAt, name)
 	delete(sp.workerPendingAck, name)
+	delete(sp.workerWatchdog, name)
+	delete(sp.lastScreen, name)
 	w.LastReport, w.ReportAt = text, now
 	w.LastError = ""
 	w.RetryCount = 0

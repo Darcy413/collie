@@ -232,7 +232,8 @@ func newRouterAckTestEnv(t *testing.T, kind, status, screen string, withClaudeTr
 		transcripts:    map[string]*transcript{},
 		noAgent:        map[string]time.Time{},
 		sayDedup:       map[string]sayReceipt{},
-		routerAckDelay: 25 * time.Millisecond,
+		routerAckDelay:         25 * time.Millisecond,
+		routerDebounceDisabled: true, // ack tests drive immediate synchronous tick() steps directly
 	}
 	srv.sup = sp
 	t.Cleanup(sp.cancelRouterRetry)

@@ -49,6 +49,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/settings", s.superSettings)
 	api("POST /api/super/settings", s.superSaveSettings)
 	api("POST /api/super/seen", s.superSeen)
+	api("POST /api/super/typing", s.superTyping)
 	api("GET /api/super/lark", s.superLark)
 	api("GET /api/super/earlier", s.superEarlier)
 	api("GET /api/super/search", s.superSearch)
@@ -639,12 +640,14 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		text += "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
 	sayFrom := "you"
-	if isSilentPick {
-		if hasFeishuOrigin {
-			sayFrom = feishuKind
-		} else if ch := cleanSourceChannel(originIn.Channel); ch != "" {
-			sayFrom = ch
-		}
+	trigChannel := ""
+	if hasFeishuOrigin {
+		trigChannel = feishuKind
+	} else if ch := cleanSourceChannel(originIn.Channel); ch != "" {
+		trigChannel = ch
+	}
+	if isSilentPick && trigChannel != "" {
+		sayFrom = trigChannel
 	}
 	t := sp.ingestLocked("chat", mainThread, sayFrom, text, "", "", entryID)
 	if sp.routerErr != nil && sp.routerErr.Code == "auth" && !sp.routerLaunching && time.Since(sp.routerErr.At) >= 10*time.Second {
@@ -654,12 +657,33 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		sp.routerErr = nil
 		sp.routerLaunchAt = time.Time{}
 	}
+	wakeImmediate := false
 	if t != nil {
+		if isSilentPick {
+			t.Immediate = true
+			wakeImmediate = true
+		}
+		if trigChannel != "" {
+			t.Channel = trigChannel
+		}
 		if srcMeta.Label != "" {
 			t.SourceLabel = srcMeta.Label
 		}
 		if srcContext != "" {
 			t.SourceContext = srcContext
+		}
+		if trigChannel == "" {
+			// Clear any pre-send typing state so a single completed Web
+			// message dispatches cleanly after the ~1s quiet window unless
+			// the user starts typing a follow-up afterwards.
+			sp.webTypingUntil = time.Time{}
+		}
+		if !wakeImmediate {
+			wait := routerDebounceWebHuman
+			if routerTriggerTrack(t) == routerTrackExternalHuman {
+				wait = routerDebounceExternalHuman
+			}
+			sp.scheduleRouterDebounceWakeLocked(wait, t.At)
 		}
 	}
 	sp.recordSayDedupLocked(cid, entryID, t.ID, now)
@@ -675,6 +699,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	feishu := sp.feishu
 	db := sp.db
 	sp.mu.Unlock()
+	if wakeImmediate {
+		sp.wakeRouterLoop()
+	}
 	if hasFeishuOrigin && entryID != "" {
 		if feishu != nil {
 			feishu.bindEntryOrigin(entryID, feishuOrigin)
@@ -2153,6 +2180,22 @@ func (s *Server) superSeen(w http.ResponseWriter, r *http.Request) {
 		body.URL = ""
 	}
 	s.sup.Seen(body.URL)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// superTyping receives a lightweight Web UI typing/upload heartbeat so the
+// server can hold a just-sent Web message briefly while the human is still
+// composing a follow-up or uploading an attachment, and dispatch immediately
+// once they stop.
+func (s *Server) superTyping(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Active    bool `json:"active"`
+		Uploading bool `json:"uploading"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	s.sup.SetWebTyping(body.Active || body.Uploading)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
