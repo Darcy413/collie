@@ -98,7 +98,9 @@
     }
     return best;
   };
+  let _histFetchSeq = 0;
   async function loadHistory() {
+    const mySeq = ++_histFetchSeq;
     let nextHist;
     try {
       const r = await api("/api/history");
@@ -106,6 +108,7 @@
       nextHist = r.sessions;
     } catch { return; }
     nextHist = nextHist.concat(...await fromHubs("/api/history", "hist"));
+    if (mySeq !== _histFetchSeq) return;
     const sig = sessionListSig(nextHist);
     const now = Date.now();
     const changed = sig !== _lastHistSig;
@@ -118,7 +121,10 @@
     if (changed && view === "collie") renderSuper();
     if (changed && activeWorkerKey && !wdPaneId) {
       syncWorkerDrawerMeta();
-      if (!wdThreadEl?._msgs && resolveWorkerContext().past) openWorkerDrawerStream({ preserve: true });
+      const curCtx = resolveWorkerContext();
+      const target = curCtx.transcriptTarget || curCtx.past;
+      const sameInflight = !!(wdThreadEl?._awaitingLoad && wdThreadEl?._loadingTranscriptSession && target?.session && wdThreadEl._loadingTranscriptSession === target.session);
+      if (!wdThreadEl?._msgs && target && !sameInflight) openWorkerDrawerStream({ preserve: true });
     }
     if (view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
   }

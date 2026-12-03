@@ -30595,7 +30595,9 @@
     }
     return best;
   };
+  let _histFetchSeq = 0;
   async function loadHistory() {
+    const mySeq = ++_histFetchSeq;
     let nextHist;
     try {
       const r = await api("/api/history");
@@ -30603,6 +30605,7 @@
       nextHist = r.sessions;
     } catch { return; }
     nextHist = nextHist.concat(...await fromHubs("/api/history", "hist"));
+    if (mySeq !== _histFetchSeq) return;
     const sig = sessionListSig(nextHist);
     const now = Date.now();
     const changed = sig !== _lastHistSig;
@@ -30615,7 +30618,10 @@
     if (changed && view === "collie") renderSuper();
     if (changed && activeWorkerKey && !wdPaneId) {
       syncWorkerDrawerMeta();
-      if (!wdThreadEl?._msgs && resolveWorkerContext().past) openWorkerDrawerStream({ preserve: true });
+      const curCtx = resolveWorkerContext();
+      const target = curCtx.transcriptTarget || curCtx.past;
+      const sameInflight = !!(wdThreadEl?._awaitingLoad && wdThreadEl?._loadingTranscriptSession && target?.session && wdThreadEl._loadingTranscriptSession === target.session);
+      if (!wdThreadEl?._msgs && target && !sameInflight) openWorkerDrawerStream({ preserve: true });
     }
     if (view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
   }
@@ -50225,6 +50231,8 @@
   const wdHistoryInflight = new Map();
   const wdHistoryEarlier = new Map();
   const wdHistoryFetchedAt = new Map();
+  const wdWorkerDetailCache = new Map();
+  const wdWorkerDetailInflight = new Map();
   const WD_SWITCH_SKEL_DELAY_MS = 200;
   function keepWdEarlier(cacheKey, earlier) {
     if (!cacheKey) return;
@@ -50512,6 +50520,115 @@
     const hasFiles = !!(wdComposerEl?._files?.length);
     wdSendBtn.disabled = !!sending || (!hasText && !hasFiles);
   }
+  function normTranscriptKind(kind) {
+    const k = String(kind || "").trim().toLowerCase();
+    return k === "antigravity" ? "agy" : k === "cursor-agent" ? "cursor" : k === "oh-my-pi" ? "omp" : k;
+  }
+  function findHistBySession(session, kind = "", machine = "") {
+    if (!session) return null;
+    const wantKind = normTranscriptKind(kind);
+    const wantMach = machine || "";
+    for (let i = 0; i < (hist || []).length; i++) {
+      const h = hist[i];
+      if (!h || h.session !== session) continue;
+      const hk = normTranscriptKind(h.kind);
+      if (wantKind && hk && hk !== wantKind) continue;
+      if ((h.machine || "") !== wantMach) continue;
+      return h;
+    }
+    return null;
+  }
+  function wdTranscriptCacheKey(target) {
+    if (!target) return "";
+    if (target.id) return "h:" + target.id;
+    if (target._cacheKey) return target._cacheKey;
+    if (target.session && target.kind) return `s:${target.machine || ""}:${normTranscriptKind(target.kind)}:${target.session}`;
+    return "";
+  }
+  function makeWorkerTranscriptTarget(w, nameHint = "") {
+    if (!w?.session || !w?.kind) return null;
+    const kind = normTranscriptKind(w.kind);
+    if (!kind) return null;
+    return {
+      id: "",
+      _cacheKey: `s:${w.machine || ""}:${kind}:${w.session}`,
+      kind,
+      session: w.session,
+      cwd: w.cwd || "",
+      machine: w.machine || "",
+      name: nameHint || w.name || "",
+      _fromWorker: true,
+    };
+  }
+  function wdDetailCacheKey(name, supW = null) {
+    return `${name}|${supW?.report_at || ""}|${supW?.ended ? 1 : 0}|${supW?.status || ""}`;
+  }
+  function isClippedWorkerSummary(w) {
+    if (!w) return false;
+    if (w.last_report_clipped || w.last_error_clipped) return true;
+    const rep = String(w.last_report || "").trim();
+    const err = String(w.last_error || "").trim();
+    return (rep.length >= 200 && (rep.endsWith("…") || rep.endsWith("...")))
+      || (err.length >= 200 && (err.endsWith("…") || err.endsWith("...")));
+  }
+  function fetchWdWorkerDetail(name, supW = null) {
+    if (!name) return Promise.resolve(null);
+    const key = wdDetailCacheKey(name, supW);
+    if (wdWorkerDetailCache.has(key)) return Promise.resolve(wdWorkerDetailCache.get(key));
+    const existing = wdWorkerDetailInflight.get(key);
+    if (existing) return existing;
+    const p = api(`/api/super/worker/${encodeURIComponent(name)}`).then((r) => {
+      if (r?.worker) {
+        wdWorkerDetailCache.set(key, r);
+        while (wdWorkerDetailCache.size > 24) wdWorkerDetailCache.delete(wdWorkerDetailCache.keys().next().value);
+        return r;
+      }
+      return null;
+    }).catch(() => null).finally(() => {
+      if (wdWorkerDetailInflight.get(key) === p) wdWorkerDetailInflight.delete(key);
+    });
+    wdWorkerDetailInflight.set(key, p);
+    return p;
+  }
+  function mergeWorkerDetail(supW, detail) {
+    if (!detail?.worker) return supW;
+    return { ...(supW || {}), ...detail.worker, last_report_clipped: false, last_error_clipped: false };
+  }
+  function detailToTranscriptTarget(detail, mergedW, nameHint = "") {
+    if (detail?.history?.session && detail.history.kind) {
+      return detail.history;
+    }
+    return makeWorkerTranscriptTarget(mergedW || detail?.worker, nameHint);
+  }
+  function renderWdEndedFallback(w, emptyErrMsg = "") {
+    if (!wdThreadEl) return;
+    const rep = String(w?.last_report || "").trim();
+    const errTxt = String(w?.last_error || "").trim();
+    const rawTask = String(w?.task || "").trim();
+    if (rep) {
+      let html = `<div class="msg assistant">${md(rep)}</div>`;
+      if (errTxt && !rep.includes(errTxt)) html += `<div class="msg assistant">${md("⚠ " + errTxt)}</div>`;
+      wdThreadEl.innerHTML = html;
+      wdThreadEl._renderedWorkerKey = activeWorkerKey || "";
+      hydrateRichContent(wdThreadEl);
+    } else if (errTxt) {
+      const briefHtml = rawTask ? renderWorkerTaskBriefHtml(rawTask, wdThreadEl, { startupAutoExpand: false }) : "";
+      wdThreadEl._hasTaskBriefFold = !!briefHtml;
+      wdThreadEl._taskBriefPreview = rawTask ? (extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "") : "";
+      wdThreadEl.innerHTML = briefHtml + `<div class="msg assistant">${md("⚠ " + errTxt)}</div>`;
+      wdThreadEl._renderedWorkerKey = activeWorkerKey || "";
+      hydrateRichContent(wdThreadEl);
+    } else if (rawTask) {
+      const briefHtml = renderWorkerTaskBriefHtml(rawTask, wdThreadEl, { startupAutoExpand: false });
+      wdThreadEl._hasTaskBriefFold = !!briefHtml;
+      wdThreadEl._taskBriefPreview = extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "";
+      wdThreadEl.innerHTML = briefHtml + `<div class="thread-empty">${esc(emptyErrMsg || tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
+      wdThreadEl._renderedWorkerKey = activeWorkerKey || "";
+      if (briefHtml) hydrateRichContent(wdThreadEl);
+    } else {
+      wdThreadEl.innerHTML = `<div class="thread-empty">${esc(emptyErrMsg || tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
+    }
+  }
   function resolveWorkerContextFor(workerName, paneHint = "", histHint = "") {
     const { byName, byPane } = getWorkerLookup();
     const supW = (workerName ? byName.get(workerName) : null) || (paneHint ? byPane.get(paneHint) : null) || null;
@@ -50521,22 +50638,29 @@
     const livePane = livePaneId ? find(livePaneId) : null;
     const liveAgent = livePane && livePane.is_agent ? livePane : null;
     const name = workerName || liveAgent?.name || livePane?.name || supW?.name || "";
-    const past = !liveAgent && name
-      ? (workerHist(name, supW?.created_at || 0) || getHistIndex().byName.get(name)?.[0]?.h || (histHint ? hist.find((x) => x.id === histHint) : null) || null)
-      : (histHint ? hist.find((x) => x.id === histHint) : null);
-    return { supW, livePaneId, livePane, liveAgent, name, past };
+    const histByHint = histHint ? (hist.find((x) => x.id === histHint) || null) : null;
+    const past = !liveAgent
+      ? (histByHint
+        || (supW?.session ? findHistBySession(supW.session, supW.kind, supW.machine) : null)
+        || (!supW?.session && name ? (workerHist(name, supW?.created_at || 0) || getHistIndex().byName.get(name)?.[0]?.h || null) : null))
+      : histByHint;
+    const transcriptTarget = !liveAgent
+      ? (past?.session ? past : (makeWorkerTranscriptTarget(supW, name) || past || null))
+      : (past || null);
+    return { supW, livePaneId, livePane, liveAgent, name, past, transcriptTarget };
   }
   function resolveWorkerContext() {
     return resolveWorkerContextFor(wdWorkerName, wdPaneId, wdHistId);
   }
-  function fetchWdTranscript(past) {
-    if (!past?.id) return Promise.resolve(null);
-    const cacheKey = "h:" + past.id;
+  function fetchWdTranscript(target) {
+    const cacheKey = wdTranscriptCacheKey(target);
+    if (!cacheKey || !target?.session || !target?.kind) return Promise.resolve(null);
     const existing = wdHistoryInflight.get(cacheKey);
     if (existing && (performance.now() - existing.ts) < 10000) return existing.promise;
-    const q = new URLSearchParams({ kind: past.kind, session: past.session, cwd: past.cwd });
-    if (past.machine) q.set("machine", past.machine);
-    const promise = api("/api/transcript?" + q).then((r) => {
+    const q = new URLSearchParams({ kind: target.kind, session: target.session, cwd: target.cwd || "" });
+    if (target.machine) q.set("machine", target.machine);
+    const hub = target.hub ? (hubs.find((h) => h.key === target.hub) || null) : null;
+    const promise = api("/api/transcript?" + q, hub ? { hub } : {}).then((r) => {
       const nextMsgs = r?.messages || [];
       const nextEarlier = r?.earlier || 0;
       const nextPlan = r?.plan || null;
@@ -50553,13 +50677,13 @@
     while (wdHistoryInflight.size > 6) wdHistoryInflight.delete(wdHistoryInflight.keys().next().value);
     return promise;
   }
-  function prefetchWdHistory(past) {
-    if (!past?.id) return;
-    const cacheKey = "h:" + past.id;
+  function prefetchWdHistory(target) {
+    const cacheKey = wdTranscriptCacheKey(target);
+    if (!cacheKey || !target?.session || !target?.kind) return;
     const fetchedAt = wdHistoryFetchedAt.get(cacheKey) || 0;
     if (threadCache.has(cacheKey) && (performance.now() - fetchedAt) < 5000) return;
     if (wdHistoryInflight.has(cacheKey)) return;
-    fetchWdTranscript(past).then((res) => {
+    fetchWdTranscript(target).then((res) => {
       const msgs = res?.messages;
       if (!msgs || !msgs.length) return;
       // Pre-compile tail assistant markdown in tiny <=3ms slices so click-open hits 100% mdCache.
@@ -50592,8 +50716,8 @@
     if (!link) return;
     const target = extractWorkerTargetFromEl(link);
     if (!target) return;
-    const { liveAgent, past } = resolveWorkerContextFor(target.worker, target.paneId, target.histId);
-    if (!liveAgent && past?.id) prefetchWdHistory(past);
+    const { liveAgent, transcriptTarget } = resolveWorkerContextFor(target.worker, target.paneId, target.histId);
+    if (!liveAgent && transcriptTarget?.session) prefetchWdHistory(transcriptTarget);
   }
   const BOOTING_WORKER_GRACE_MS = 90000;
   function isBootingAgentWorker(ctx = null) {
@@ -50918,7 +51042,11 @@
     const keepTl = opts?.preserveTlState ? wdThreadEl._tlState : null;
     wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = keepTl; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
-    if (!opts?.keepRenderedWorkerKey) wdThreadEl._renderedWorkerKey = "";
+    wdThreadEl._loadingTranscriptSession = "";
+    if (!opts?.keepRenderedWorkerKey) {
+      wdThreadEl._renderedWorkerKey = "";
+      wdThreadEl._failedTranscriptKey = "";
+    }
     wdThreadEl._fresh = true;
     wdThreadEl._trackedAtBottom = true;
     wdLastLive = null; wdShowRaw = false;
@@ -51453,7 +51581,7 @@
   }
   function syncWdSummaryBar() {
     if (!wdSummaryEl || !wdSummaryTextEl || !activeWorkerKey) return;
-    const { supW, name, liveAgent, past } = resolveWorkerContext();
+    const { supW, name, liveAgent, past, transcriptTarget } = resolveWorkerContext();
     const cleanSummary = wdMoreState.summaryText || "";
     const inChat = curWdMode() === "chat";
     const rawSupTask = String(supW?.task || "").trim();
@@ -51461,7 +51589,7 @@
     const briefSource = wdThreadEl?._taskBriefPreview || cleanSupIntent || rawSupTask || "";
     const hasEarlierInChat = !!(inChat && earlierCursor(wdThreadEl) > 0);
     const hasRenderedChat = !!(wdThreadEl?._sig || (wdThreadEl?._msgs?.length && !wdThreadEl?._awaitingLoad));
-    const transcriptLoadingInChat = !!(inChat && !hasRenderedChat && (wdThreadEl?._awaitingLoad || liveAgent || past || isBootingAgentWorker({ supW })));
+    const transcriptLoadingInChat = !!(inChat && !hasRenderedChat && (wdThreadEl?._awaitingLoad || liveAgent || past || transcriptTarget || isBootingAgentWorker({ supW })));
     const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || rawSupTask || transcriptLoadingInChat || hasEarlierInChat));
     const hasDistinctNotebookTitle = !!(wdTaskTitle && wdTaskTitle !== name && !isSameBriefText(cleanSummary, briefSource));
     const showTopSummary = !!cleanSummary && (!hasTaskBriefFold || hasDistinctNotebookTitle);
@@ -51472,7 +51600,7 @@
   }
   function syncWorkerDrawerMeta(opts = null) {
     if (!activeWorkerKey || !wdDrawer) return;
-    const { supW, livePaneId, livePane, liveAgent, name, past } = resolveWorkerContext();
+    const { supW, livePaneId, livePane, liveAgent, name, past, transcriptTarget } = resolveWorkerContext();
     if (livePaneId && livePaneId !== wdPaneId) wdPaneId = livePaneId;
     if (past?.id) wdHistId = past.id;
     const activePane = liveAgent || (!past ? livePane : null);
@@ -51508,6 +51636,12 @@
       }
       clearWdLive(wdPaneId || wdLastLivePaneId);
       if (wdGoneEl) wdGoneEl.hidden = true;
+      if (!opts?.skipThreadRedraw && wdThreadEl && !wdThreadEl._msgs && !wdThreadEl._awaitingLoad && curWdMode() === "chat" && transcriptTarget?.session) {
+        const tKey = wdTranscriptCacheKey(transcriptTarget);
+        if (tKey && wdThreadEl._failedTranscriptKey !== tKey) {
+          loadWdHistory(transcriptTarget, supW, { preserve: true, _quietUpgrade: true });
+        }
+      }
     }
     if (wdTitleEl) {
       const fullTip = workerLbl && name && workerLbl !== name ? `${workerLbl} (${name})` : dispTitle;
@@ -51842,31 +51976,75 @@
       wdDrawer._deferredDrawTimer = 0;
       wdDrawer._onSlideSettled = null;
     }
-    if (!past) {
+    const target = past?.session ? past : (makeWorkerTranscriptTarget(supW, wdWorkerName || supW?.name || "") || null);
+    if (!target) {
       resetWdChatStateOnly();
       clearWdLive(wdPaneId);
       if (isBootingAgentWorker({ supW })) {
         renderStartupPlaceholder(wdThreadEl, supW?.task || "");
         return;
       }
-      const rep = String(supW?.last_report || "").trim();
-      const rawTask = String(supW?.task || "").trim();
-      if (!rep && !opts._afterHistRefresh && wdWorkerName && typeof loadHistory === "function") {
-        // Avoid splashing raw supW.task ("### 任务目标 ...") as an assistant message while
-        // /api/history is still catching up after a refresh; hold calm cold-load framing first.
+      const cachedDetail = wdWorkerName ? wdWorkerDetailCache.get(wdDetailCacheKey(wdWorkerName, supW)) : null;
+      const effW = mergeWorkerDetail(supW, cachedDetail);
+      const cachedTarget = detailToTranscriptTarget(cachedDetail, effW, wdWorkerName || effW?.name || "");
+      if (cachedTarget && wdThreadEl._failedTranscriptKey !== wdTranscriptCacheKey(cachedTarget)) {
+        loadWdHistory(cachedTarget, effW, { preserve, _afterHistRefresh: !!opts._afterHistRefresh, _afterDetailRefresh: true });
+        return;
+      }
+      const rep = String(effW?.last_report || "").trim();
+      const errTxt = String(effW?.last_error || "").trim();
+      const clipped = isClippedWorkerSummary(effW);
+      if (((!rep && !errTxt) || clipped) && !opts._afterDetailRefresh && wdWorkerName) {
+        // Hold calm cold-load framing while /api/history and full worker detail catch up so neither
+        // raw supW.task nor a 240-rune clipped last_report flashes in the drawer.
         prepareWdColdLoad(preserve, alive);
-        loadHistory().then(() => {
+        const needHist = !opts._afterHistRefresh && typeof loadHistory === "function";
+        const histP = needHist ? loadHistory().catch(() => {}) : Promise.resolve();
+        fetchWdWorkerDetail(wdWorkerName, effW).then((detail) => {
           if (!alive()) return;
-          const nextCtx = resolveWorkerContext();
-          if (nextCtx.past) {
-            wdHistId = nextCtx.past.id || wdHistId;
-            loadWdHistory(nextCtx.past, nextCtx.supW || supW, { preserve: false, _afterHistRefresh: true });
-          } else {
-            loadWdHistory(null, nextCtx.supW || supW, { preserve: false, _afterHistRefresh: true });
+          const curCtx = resolveWorkerContext();
+          const mergedW = mergeWorkerDetail(curCtx.supW || effW, detail);
+          const fastTarget = curCtx.transcriptTarget || detailToTranscriptTarget(detail, mergedW, wdWorkerName || mergedW?.name || "");
+          if (fastTarget) {
+            if (curCtx.past?.id) wdHistId = curCtx.past.id;
+            loadWdHistory(fastTarget, mergedW, { preserve: false, _afterHistRefresh: !needHist, _afterDetailRefresh: true });
+            return;
           }
+          if (detail?.worker && (String(mergedW?.last_report || "").trim() || String(mergedW?.last_error || "").trim())) {
+            loadWdHistory(null, mergedW, { preserve: false, _afterHistRefresh: true, _afterDetailRefresh: true });
+            const nextSeq = wdSeq;
+            if (needHist) {
+              histP.then(() => {
+                if (wdSeq !== nextSeq || !activeWorkerKey || wdThreadEl._msgs) return;
+                const nextCtx = resolveWorkerContext();
+                if (nextCtx.transcriptTarget) {
+                  if (nextCtx.past?.id) wdHistId = nextCtx.past.id;
+                  loadWdHistory(nextCtx.transcriptTarget, nextCtx.supW || mergedW, {
+                    preserve: !isWdSheetPrepping(),
+                    _afterHistRefresh: true,
+                    _afterDetailRefresh: true,
+                    _quietUpgrade: !isWdSheetPrepping(),
+                  });
+                }
+              });
+            }
+            return;
+          }
+          histP.then(() => {
+            if (!alive()) return;
+            const nextCtx = resolveWorkerContext();
+            const finalW = mergeWorkerDetail(nextCtx.supW || effW, detail);
+            const nextTarget = nextCtx.transcriptTarget || detailToTranscriptTarget(detail, finalW, wdWorkerName || finalW?.name || "");
+            if (nextTarget) {
+              if (nextCtx.past?.id) wdHistId = nextCtx.past.id;
+              loadWdHistory(nextTarget, finalW, { preserve: false, _afterHistRefresh: true, _afterDetailRefresh: true });
+            } else {
+              loadWdHistory(null, finalW, { preserve: false, _afterHistRefresh: true, _afterDetailRefresh: true });
+            }
+          });
         }).catch(() => {
           if (!alive()) return;
-          loadWdHistory(null, supW, { preserve: false, _afterHistRefresh: true });
+          loadWdHistory(null, effW, { preserve: false, _afterHistRefresh: true, _afterDetailRefresh: true });
         });
         return;
       }
@@ -51875,20 +52053,7 @@
       const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
       wdThreadEl._awaitingLoad = false;
       wdThreadEl.classList?.remove?.("is-switching-load");
-      if (rep) {
-        wdThreadEl.innerHTML = `<div class="msg assistant">${md(rep)}</div>`;
-        wdThreadEl._renderedWorkerKey = activeWorkerKey || "";
-        hydrateRichContent(wdThreadEl);
-      } else if (rawTask) {
-        const briefHtml = renderWorkerTaskBriefHtml(rawTask, wdThreadEl, { startupAutoExpand: false });
-        wdThreadEl._hasTaskBriefFold = !!briefHtml;
-        wdThreadEl._taskBriefPreview = extractCleanIntent(rawTask) || firstCleanThreadLine(rawTask) || "";
-        wdThreadEl.innerHTML = briefHtml + `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
-        wdThreadEl._renderedWorkerKey = activeWorkerKey || "";
-        if (briefHtml) hydrateRichContent(wdThreadEl);
-      } else {
-        wdThreadEl.innerHTML = `<div class="thread-empty">${esc(tx("worker.endedNoHist", "该任务已结束，暂无可读取的历史会话记录。"))}</div>`;
-      }
+      renderWdEndedFallback(effW);
       if (activeWorkerKey) syncWdSummaryBar();
       if (hadCold && !isWdSheetPrepping() && !isWdSlidePending()) triggerWdContentReveal(wdThreadEl, { fromSkel: hadSkel, skelOpacity });
       else if (preserve && !isWdSheetPrepping() && !isWdSlidePending()) triggerWdSwitchFade(wdThreadEl);
@@ -51896,24 +52061,43 @@
         loadHistory().then(() => {
           if (!alive()) return;
           const nextCtx = resolveWorkerContext();
-          if (nextCtx.past) {
-            wdHistId = nextCtx.past.id || wdHistId;
+          const nextTarget = nextCtx.transcriptTarget || nextCtx.past;
+          if (nextTarget) {
+            if (nextCtx.past?.id) wdHistId = nextCtx.past.id;
             const prepNow = isWdSheetPrepping();
-            loadWdHistory(nextCtx.past, nextCtx.supW || supW, {
+            loadWdHistory(nextTarget, nextCtx.supW || effW, {
               preserve: !prepNow,
               _afterHistRefresh: true,
-              _quietUpgrade: !prepNow && (!!rep || !!rawTask || isWdSlidePending()),
+              _afterDetailRefresh: !!opts._afterDetailRefresh,
+              _quietUpgrade: !prepNow && (!!rep || !!errTxt || !!effW?.task || isWdSlidePending()),
             });
+          } else if (!opts._afterDetailRefresh && effW?.ended && !effW?.session) {
+            fetchWdWorkerDetail(wdWorkerName, effW).then((detail) => {
+              if (!alive() || !detail) return;
+              const mergedW = mergeWorkerDetail(resolveWorkerContext().supW || effW, detail);
+              const detailTarget = detailToTranscriptTarget(detail, mergedW, wdWorkerName || mergedW?.name || "");
+              if (detailTarget) {
+                const prepNow = isWdSheetPrepping();
+                loadWdHistory(detailTarget, mergedW, {
+                  preserve: !prepNow,
+                  _afterHistRefresh: true,
+                  _afterDetailRefresh: true,
+                  _quietUpgrade: !prepNow && (!!rep || !!errTxt || !!mergedW?.task || isWdSlidePending()),
+                });
+              } else if (String(mergedW?.last_report || "").trim() !== rep || String(mergedW?.last_error || "").trim() !== errTxt) {
+                renderWdEndedFallback(mergedW);
+              }
+            }).catch(() => {});
           }
         }).catch(() => {});
       }
       return;
     }
-    const cacheKey = "h:" + past.id;
+    const cacheKey = wdTranscriptCacheKey(target);
     const cached = threadCache.get(cacheKey);
     const sameRendered = wdThreadEl._renderedCacheKey === cacheKey && !!wdThreadEl._sig;
-    const q = new URLSearchParams({ kind: past.kind, session: past.session, cwd: past.cwd });
-    if (past.machine) q.set("machine", past.machine);
+    const q = new URLSearchParams({ kind: target.kind, session: target.session, cwd: target.cwd || "" });
+    if (target.machine) q.set("machine", target.machine);
     const bindHistoryMeta = (msgs, earlier, plan = null) => {
       resetEarlier(wdThreadEl, (c) => `/api/transcript?${q}&before=${c}`, cacheKey);
       wdThreadEl._msgs = msgs;
@@ -51972,14 +52156,38 @@
       if (wdThreadEl._trackedAtBottom !== false && !wdThreadEl._restore) wdThreadEl._fresh = true;
       armWdBottomPinWhenReady(alive);
     }
+    wdThreadEl._loadingTranscriptSession = target.session || "";
+    if (target._fromWorker && !opts._afterHistRefresh && wdWorkerName && typeof loadHistory === "function") {
+      loadHistory().catch(() => {});
+    }
     try {
-      const r = await fetchWdTranscript(past);
+      const r = await fetchWdTranscript(target);
       if (!alive() || !r) return;
+      wdThreadEl._loadingTranscriptSession = "";
+      wdThreadEl._failedTranscriptKey = "";
       clearTimeout(wdSkelTimer);
       wdSkelTimer = 0;
       const nextMsgs = r.messages || [];
       const nextEarlier = r.earlier || 0;
       const nextPlan = r.plan || null;
+      if (!nextMsgs.length && !nextEarlier && (supW?.last_report || supW?.last_error)) {
+        let effW = supW;
+        const detailName = wdWorkerName || supW?.name || target?.name || "";
+        if (detailName && !opts._afterDetailRefresh && (isClippedWorkerSummary(effW) || effW?.ended)) {
+          const detail = await fetchWdWorkerDetail(detailName, effW);
+          if (!alive()) return;
+          effW = mergeWorkerDetail(effW, detail);
+        }
+        const hadSkel = !!wdThreadEl.querySelector?.(".thread-skel");
+        const skelOpacity = hadSkel ? captureWdSkelOpacity(wdThreadEl) : "";
+        const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
+        wdThreadEl._awaitingLoad = false;
+        wdThreadEl.classList?.remove?.("is-switching-load");
+        renderWdEndedFallback(effW);
+        if (activeWorkerKey) syncWdSummaryBar();
+        if (hadCold) triggerWdContentReveal(wdThreadEl, { fromSkel: hadSkel, skelOpacity });
+        return;
+      }
       bindHistoryMeta(nextMsgs, nextEarlier, nextPlan);
       const allMsgs = threadMsgs(wdThreadEl);
       const nextRawSig = workerMsgsRawSig(allMsgs, nextEarlier, nextPlan);
@@ -52006,31 +52214,50 @@
       mountWdThread(allMsgs, emptyMsg, { cacheKey, rawSig: nextRawSig, isAlive: alive, allowReveal: true });
     } catch (err) {
       if (!alive()) return;
+      wdThreadEl._loadingTranscriptSession = "";
+      wdThreadEl._failedTranscriptKey = cacheKey;
       clearTimeout(wdSkelTimer);
       wdSkelTimer = 0;
       if (sameRendered) return;
+      let effW = supW;
+      const detailName = wdWorkerName || supW?.name || target?.name || "";
+      if (detailName && !opts._afterDetailRefresh && (isClippedWorkerSummary(effW) || !effW || effW.ended || !effW.last_report)) {
+        const detail = await fetchWdWorkerDetail(detailName, effW);
+        if (!alive()) return;
+        if (detail) {
+          effW = mergeWorkerDetail(effW, detail);
+          const altTarget = detailToTranscriptTarget(detail, effW, detailName);
+          const altKey = wdTranscriptCacheKey(altTarget);
+          if (altTarget && altKey && altKey !== cacheKey && altTarget.session !== target.session && !opts._retriedDetailSession) {
+            loadWdHistory(altTarget, effW, {
+              preserve: false,
+              _afterHistRefresh: true,
+              _afterDetailRefresh: true,
+              _retriedDetailSession: true,
+            });
+            return;
+          }
+        }
+      }
       const hadSkel = !!wdThreadEl.querySelector?.(".thread-skel");
       const skelOpacity = hadSkel ? captureWdSkelOpacity(wdThreadEl) : "";
       const hadCold = hadSkel || !!wdThreadEl._awaitingLoad || !!wdThreadEl.classList?.contains?.("is-switching-load");
       wdThreadEl._awaitingLoad = false;
       wdThreadEl.classList?.remove?.("is-switching-load");
-      const rep = supW?.last_report || "";
-      wdThreadEl.innerHTML = rep
-        ? `<div class="msg assistant">${md(rep)}</div>`
-        : `<div class="thread-empty">${esc(err.message || tx("worker.histUnavailable", "暂时读不到历史记录"))}</div>`;
-      if (rep) hydrateRichContent(wdThreadEl);
+      renderWdEndedFallback(effW, err.message || tx("worker.histUnavailable", "暂时读不到历史记录"));
+      if (activeWorkerKey) syncWdSummaryBar();
       if (hadCold) triggerWdContentReveal(wdThreadEl, { fromSkel: hadSkel, skelOpacity });
     }
   }
   function openWorkerDrawerStream(opts = {}) {
     closeWorkerDrawerStream({ keepRetryAttempt: !!opts._isRetry });
     const preserve = !!opts.preserve;
-    const { supW, livePaneId, livePane, liveAgent, past } = resolveWorkerContext();
+    const { supW, livePaneId, livePane, liveAgent, past, transcriptTarget } = resolveWorkerContext();
     const activePane = liveAgent || (!past ? livePane : null);
     wdPaneId = livePaneId;
     applyWdModeUI();
     if (!activePane || !livePaneId) {
-      loadWdHistory(past, supW, { preserve });
+      loadWdHistory(transcriptTarget, supW, { preserve });
       return;
     }
     const id = livePaneId;
@@ -52457,6 +52684,13 @@
       } else if (curWdMode() === "chat" && wdThreadEl && wdThreadEl._trackedAtBottom !== false) {
         armThreadBottomPin(wdThreadEl);
       }
+      if (curWdMode() === "chat" && !wdPaneId && wdThreadEl && !wdThreadEl._msgs && !wdThreadEl._awaitingLoad) {
+        const curCtx = resolveWorkerContext();
+        const tKey = wdTranscriptCacheKey(curCtx.transcriptTarget);
+        if (curCtx.transcriptTarget?.session && tKey && wdThreadEl._failedTranscriptKey !== tKey) {
+          openWorkerDrawerStream({ preserve: true });
+        }
+      }
       return;
     }
     const wasAnyDrawer = isAnyRightDrawerOpen();
@@ -52514,7 +52748,7 @@
     wdTaskTitle = opts.title || "";
     wdTaskNote = opts.note || "";
     const initCtx = resolveWorkerContext();
-    const nextTargetCacheKey = initCtx.livePaneId ? ("p:" + initCtx.livePaneId) : (initCtx.past?.id ? ("h:" + initCtx.past.id) : "");
+    const nextTargetCacheKey = initCtx.livePaneId ? ("p:" + initCtx.livePaneId) : wdTranscriptCacheKey(initCtx.transcriptTarget);
     const willReuseRendered = !!(wdThreadEl && nextTargetCacheKey && wdThreadEl._renderedCacheKey === nextTargetCacheKey && wdThreadEl._sig);
     if (wdThreadEl && !willReuseRendered) {
       wdThreadEl._hasTaskBriefFold = false;
