@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -359,6 +360,22 @@ func extractCardContent(body string) string {
 
 func strPtr(s string) *string { return &s }
 
+func assertFeishuReactionEmojiInPool(t *testing.T, body string) string {
+	t.Helper()
+	var payload struct {
+		ReactionType struct {
+			EmojiType string `json:"emoji_type"`
+		} `json:"reaction_type"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		t.Fatalf("unmarshal reaction body %q: %v", body, err)
+	}
+	if !slices.Contains(feishuReactionEmojis, payload.ReactionType.EmojiType) {
+		t.Fatalf("reaction emoji_type = %q (body=%s), want one of %v", payload.ReactionType.EmojiType, body, feishuReactionEmojis)
+	}
+	return payload.ReactionType.EmojiType
+}
+
 func setupFeishuTestHarness(t *testing.T) (*Server, *Super, *FeishuAdapter, *fakeFeishuServer, EventSink) {
 	t.Helper()
 	dir := t.TempDir()
@@ -550,10 +567,11 @@ func TestFeishuFullBidirectionalLoopAndReverseSync(t *testing.T) {
 	if len(sp.st.Triggers) != 1 || len(fromHuman(sp.st.Triggers)) != 1 {
 		t.Fatalf("expected Feishu message to have fromHuman priority, triggers=%+v", sp.st.Triggers)
 	}
-	// Verify async OK reaction was sent to incoming message.
-	ff.waitForCall(t, func(c fakeFeishuCall) bool {
+	// Verify async received reaction from the legal emoji pool was sent to incoming message.
+	p2pReactCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
 		return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages/om_in_1/reactions"
 	})
+	assertFeishuReactionEmojiInPool(t, p2pReactCall.Body)
 
 	// Stage B: Collie replies with --opt options -> immediate Interactive Card 2.0 to Feishu.
 	replyEntry, _ := sp.Reply(mainThread, "定位到了，要怎么修？", sp.st.Entries[0].ID, []string{"按方案一修复", "先看改动清单"}, false)
@@ -966,7 +984,7 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 	}
 
 	// 3) Feedback group, non-allowlisted colleague WITH @Collie (contact name resolved) ->
-	//    enqueued as read-only advisory event in chat:main, async OK reaction on message,
+	//    enqueued as read-only advisory event in chat:main, async reaction from pool on message,
 	//    zero fake user entry, zero IM message replies to group.
 	fbNamed := &larkim.P2MessageReceiveV1{
 		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_fb_named"}},
@@ -1022,9 +1040,7 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 	reactCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
 		return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages/om_fb_2/reactions"
 	})
-	if !strings.Contains(reactCall.Body, `"emoji_type":"`+feishuReactionEmoji+`"`) {
-		t.Fatalf("group feedback reaction body = %s, want emoji_type %q", reactCall.Body, feishuReactionEmoji)
-	}
+	assertFeishuReactionEmojiInPool(t, reactCall.Body)
 	time.Sleep(40 * time.Millisecond)
 	if countIMMessageWrites() != 0 {
 		t.Fatalf("group feedback must never auto-reply into group; message writes=%d", countIMMessageWrites())
@@ -1108,9 +1124,10 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 	if len(sp.st.Entries) != 1 || sp.st.Entries[0].Role != "user" || sp.st.Entries[0].Text != "看下当前版本" {
 		t.Fatalf("allowlisted owner group @Collie should keep normal behavior, entries=%+v", sp.st.Entries)
 	}
-	ff.waitForCall(t, func(c fakeFeishuCall) bool {
+	ownerReactCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
 		return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages/om_owner_grp_1/reactions"
 	})
+	assertFeishuReactionEmojiInPool(t, ownerReactCall.Body)
 
 	// Now a newer colleague feedback arrives AFTER owner's group message.
 	fbAfterOwner := &larkim.P2MessageReceiveV1{
@@ -1256,7 +1273,7 @@ func TestFeishuGroupFeedbackReaction(t *testing.T) {
 		t.Fatalf("ignored feedback events must not trigger or react: triggers=%d reactions=%d", len(sp.st.Triggers), countReactions(""))
 	}
 
-	// 2) Valid feedback @mention -> dispatches trigger and sends exactly one OK reaction without mutating routes.
+	// 2) Valid feedback @mention -> dispatches trigger and sends exactly one reaction from the pool without mutating routes.
 	validEv := makeFeedbackMsg("evt_fb_r_ok", "om_fb_r_ok", "oc_feedback_react", "@_user_1 麻烦看下这个问题", true)
 	if err := fa.handleMessageReceive(ctx, validEv, sink); err != nil {
 		t.Fatalf("valid feedback event: %v", err)
@@ -1264,9 +1281,7 @@ func TestFeishuGroupFeedbackReaction(t *testing.T) {
 	call := ff.waitForCall(t, func(c fakeFeishuCall) bool {
 		return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages/om_fb_r_ok/reactions"
 	})
-	if !strings.Contains(call.Body, `"emoji_type":"`+feishuReactionEmoji+`"`) {
-		t.Fatalf("reaction body = %s, want emoji_type %q", call.Body, feishuReactionEmoji)
-	}
+	assertFeishuReactionEmojiInPool(t, call.Body)
 	if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 1 {
 		t.Fatalf("unexpected store state after valid feedback: entries=%d triggers=%d", len(sp.st.Entries), len(sp.st.Triggers))
 	}
@@ -1307,6 +1322,80 @@ func TestFeishuGroupFeedbackReaction(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 	if countReactions("om_fb_r_sinkerr") != 0 {
 		t.Fatalf("failed feedback dispatch must not react: reactions=%d", countReactions("om_fb_r_sinkerr"))
+	}
+}
+
+func TestFeishuReactionEmojiPool(t *testing.T) {
+	t.Parallel()
+
+	wantPool := []string{"OK", "Get", "OnIt", "SALUTE", "Typing"}
+	if !slices.Equal(feishuReactionEmojis, wantPool) {
+		t.Fatalf("feishuReactionEmojis = %v, want %v", feishuReactionEmojis, wantPool)
+	}
+
+	// Concurrent picks must stay strictly inside the 5-emoji pool without data races
+	// and cover every candidate across sufficient samples.
+	const workers = 16
+	const perWorker = 200
+	var mu sync.Mutex
+	seen := make(map[string]int, len(wantPool))
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			local := make(map[string]int, len(wantPool))
+			for range perWorker {
+				emoji := pickFeishuReactionEmoji()
+				if !slices.Contains(feishuReactionEmojis, emoji) {
+					t.Errorf("pickFeishuReactionEmoji() = %q, not in pool %v", emoji, feishuReactionEmojis)
+					return
+				}
+				local[emoji]++
+			}
+			mu.Lock()
+			for k, v := range local {
+				seen[k] += v
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	for _, emoji := range wantPool {
+		if seen[emoji] == 0 {
+			t.Fatalf("expected every pool emoji to be sampled across %d draws; missing %q (counts=%v)", workers*perWorker, emoji, seen)
+		}
+	}
+
+	// Concurrent addReceivedReaction calls must be race-free and always send a valid pool emoji.
+	_, _, fa, ff, _ := setupFeishuTestHarness(t)
+	fa.mu.RLock()
+	client := fa.activeClient
+	fa.mu.RUnlock()
+
+	const reqCount = 12
+	var reqWG sync.WaitGroup
+	reqWG.Add(reqCount)
+	for i := range reqCount {
+		msgID := "om_pool_" + strconv.Itoa(i)
+		go func() {
+			defer reqWG.Done()
+			fa.addReceivedReaction(client, msgID)
+		}()
+	}
+	reqWG.Wait()
+
+	ff.mu.Lock()
+	var matched int
+	for _, c := range ff.calls {
+		if c.Method == http.MethodPost && strings.HasPrefix(c.Path, "/open-apis/im/v1/messages/om_pool_") && strings.HasSuffix(c.Path, "/reactions") {
+			assertFeishuReactionEmojiInPool(t, c.Body)
+			matched++
+		}
+	}
+	ff.mu.Unlock()
+	if matched != reqCount {
+		t.Fatalf("recorded %d reaction requests, want %d", matched, reqCount)
 	}
 }
 

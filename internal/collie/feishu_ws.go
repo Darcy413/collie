@@ -10,6 +10,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,7 +38,6 @@ const (
 	feishuMaxMemoryOrigins         = 1000
 	feishuMaxPersistedOrigins      = 4000
 	feishuOriginPruneInterval      = 100
-	feishuReactionEmoji            = "OK"
 	feishuGroupFeedbackTag         = "[群只读反馈 · 仅调研出建议，严禁未经确认直接执行或向群内回复]"
 	feishuSenderCacheTTL           = time.Hour
 	feishuMaxSenderCache           = 256
@@ -66,6 +66,17 @@ var (
 	feishuInFlightParentWait    = 20 * time.Second
 	feishuParentReorderWindow   = 10 * time.Second
 	feishuParentReorderWait     = 600 * time.Millisecond
+
+	// Official Feishu reaction emoji_type codes (case-sensitive, per
+	// open.feishu.cn im-v1/message-reaction/emojis-introduce), shared by DM
+	// and feedback-group @mentions.
+	feishuReactionEmojis = []string{
+		"OK",
+		"Get",
+		"OnIt",
+		"SALUTE",
+		"Typing",
+	}
 )
 
 // FeishuConfig holds the non-sensitive settings for Feishu/Lark WebSocket mode.
@@ -3654,13 +3665,20 @@ func (f *FeishuAdapter) saveFeishuResourceStream(reader io.Reader, resourceType,
 	return dst, nil
 }
 
+func pickFeishuReactionEmoji() string {
+	if len(feishuReactionEmojis) == 0 {
+		return "OK"
+	}
+	return feishuReactionEmojis[rand.IntN(len(feishuReactionEmojis))]
+}
+
 func (f *FeishuAdapter) addReceivedReaction(client *larksdk.Client, messageID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	req := larkim.NewCreateMessageReactionReqBuilder().
 		MessageId(messageID).
 		Body(larkim.NewCreateMessageReactionReqBodyBuilder().
-			ReactionType(larkim.NewEmojiBuilder().EmojiType(feishuReactionEmoji).Build()).
+			ReactionType(larkim.NewEmojiBuilder().EmojiType(pickFeishuReactionEmoji()).Build()).
 			Build()).
 		Build()
 	_, _ = client.Im.V1.MessageReaction.Create(ctx, req)
