@@ -2041,7 +2041,7 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	st := sp.st.Settings
 	st.RouterArgs = slices.Clone(st.RouterArgs)
-	st.MorningBrief, st.WeeklyReview, st.StaleFollow = st.effectiveRoutines()
+	st.MorningBrief, st.WeeklyReview, st.StaleFollow, st.ProactiveCheckin = st.effectiveRoutines()
 	pol := slices.Clone(sp.st.Policies)
 	sp.mu.Unlock()
 	writeJSONETag(w, r, map[string]any{
@@ -2256,7 +2256,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	respSettings := sp.st.Settings
 	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
 	respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
-	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
+	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow, respSettings.ProactiveCheckin = respSettings.effectiveRoutines()
 	policies := sp.st.Policies
 	sp.mu.Unlock()
 	if body.Settings != nil {
@@ -2305,7 +2305,7 @@ func (s *Server) superRecoverRouter(w http.ResponseWriter, r *http.Request) {
 		respSettings := sp.st.Settings
 		respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
 		respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
-		respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
+		respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow, respSettings.ProactiveCheckin = respSettings.effectiveRoutines()
 		sp.mu.Unlock()
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"ok":       true,
@@ -2330,7 +2330,7 @@ func (s *Server) superRecoverRouter(w http.ResponseWriter, r *http.Request) {
 	respSettings := sp.st.Settings
 	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
 	respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
-	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow = respSettings.effectiveRoutines()
+	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow, respSettings.ProactiveCheckin = respSettings.effectiveRoutines()
 	sp.mu.Unlock()
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":       true,

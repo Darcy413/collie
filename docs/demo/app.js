@@ -28684,24 +28684,36 @@
   }
 
   // ───────────────────────────── recommended official routines
-  // The three built-in rhythm presets (daily morning brief, weekly review,
-  // stale-item nudge) live in the Timers tab's "Recommended" partition. They
-  // keep persisting through the same /api/super/settings full-struct contract;
-  // this controller always builds the complete Settings payload from a fetched
-  // base so unrelated Settings fields are never wiped by a partial POST.
+  // The four built-in rhythm presets (daily morning brief, weekly review,
+  // stale-item nudge, proactive check-in) live in the Timers tab's "Recommended"
+  // partition. They keep persisting through the same /api/super/settings
+  // full-struct contract; this controller always builds the complete Settings
+  // payload from a fetched base so unrelated Settings fields are never wiped by
+  // a partial POST.
   const RECOMMENDED_ROUTINE_NAMES = new Set([
     "morning_brief_enabled", "morning_brief_at",
     "weekly_review_enabled", "weekly_review_day", "weekly_review_at",
     "stale_follow_enabled", "stale_follow_at",
+    "proactive_checkin_enabled", "proactive_checkin_interval",
+    "proactive_checkin_start", "proactive_checkin_end", "proactive_checkin_prompt",
   ]);
+  const PROACTIVE_INTERVAL_HOURS = [1, 2, 3, 4, 6];
   const RECOMMENDED_ROUTINE_DEFAULTS = {
     morning_brief: { enabled: false, at: "09:00" },
     weekly_review: { enabled: false, day: "mon", at: "09:00" },
     stale_follow: { enabled: false, at: "17:30" },
+    proactive_checkin: { enabled: false, start_at: "09:00", end_at: "22:00", interval_hours: 3, prompt: "" },
   };
-  const RECOMMENDED_TIME_FALLBACK = { morning_brief_at: "09:00", weekly_review_at: "09:00", stale_follow_at: "17:30" };
-  const RECOMMENDED_ROUTINE_TOTAL = 3;
+  const RECOMMENDED_TIME_FALLBACK = {
+    morning_brief_at: "09:00",
+    weekly_review_at: "09:00",
+    stale_follow_at: "17:30",
+    proactive_checkin_start: "09:00",
+    proactive_checkin_end: "22:00",
+  };
+  const RECOMMENDED_ROUTINE_TOTAL = 4;
   let recommendedFoldOpen = false;   // remembers user's session expand choice when custom timers exist
+  let proactiveExtraOpen = false;    // remembers user's session expand choice for proactive window/prompt
   let recommendedBase = null;        // last complete Settings struct from the server
   let recommendedDraft = null;       // latest routine values read from the live controls
   let recommendedSaveTimer = null;
@@ -28710,17 +28722,59 @@
   let recommendedQueued = false;
   let recommendedLastSig = "";
 
+  function normalizeProactiveIntervalJS(raw) {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1 && n <= 12) return n;
+    return RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.interval_hours;
+  }
   function recommendedRoutinesFrom(routines) {
     const r = routines && typeof routines === "object" ? routines : {};
+    const pc = r.proactive_checkin && typeof r.proactive_checkin === "object" ? r.proactive_checkin : {};
     return {
       morning_brief: { ...RECOMMENDED_ROUTINE_DEFAULTS.morning_brief, ...(r.morning_brief || {}) },
       weekly_review: { ...RECOMMENDED_ROUTINE_DEFAULTS.weekly_review, ...(r.weekly_review || {}) },
       stale_follow: { ...RECOMMENDED_ROUTINE_DEFAULTS.stale_follow, ...(r.stale_follow || {}) },
+      proactive_checkin: {
+        enabled: !!pc.enabled,
+        start_at: pc.start_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.start_at,
+        end_at: pc.end_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.end_at,
+        interval_hours: normalizeProactiveIntervalJS(pc.interval_hours),
+        prompt: String(pc.prompt || ""),
+      },
     };
   }
   function recommendedEnabledCount(routines) {
     const r = recommendedRoutinesFrom(routines);
-    return (r.morning_brief.enabled ? 1 : 0) + (r.weekly_review.enabled ? 1 : 0) + (r.stale_follow.enabled ? 1 : 0);
+    return (r.morning_brief.enabled ? 1 : 0)
+      + (r.weekly_review.enabled ? 1 : 0)
+      + (r.stale_follow.enabled ? 1 : 0)
+      + (r.proactive_checkin.enabled ? 1 : 0);
+  }
+  function proactiveCustomizeSummaryText(pc) {
+    const start = pc?.start_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.start_at;
+    const end = pc?.end_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.end_at;
+    const hasPrompt = String(pc?.prompt || "").trim().length > 0;
+    return hasPrompt
+      ? tx("set.proactiveCustomizeActive", "时段 {start}–{end} · 已自定义文案", { start, end })
+      : tx("set.proactiveCustomize", "时段 {start}–{end} · 自定义时段与文案", { start, end });
+  }
+  function syncProactiveMeta(root, serverCfg = null) {
+    if (!root) return;
+    const startEl = root.querySelector?.('[name="proactive_checkin_start"]');
+    const endEl = root.querySelector?.('[name="proactive_checkin_end"]');
+    const promptEl = root.querySelector?.('[name="proactive_checkin_prompt"]');
+    if (serverCfg) {
+      if (startEl && document.activeElement !== startEl && serverCfg.start_at) startEl.value = serverCfg.start_at;
+      if (endEl && document.activeElement !== endEl && serverCfg.end_at) endEl.value = serverCfg.end_at;
+    }
+    const metaEl = root.querySelector?.("#routine-proactive-meta");
+    if (!metaEl) return;
+    const pc = {
+      start_at: startEl?.value || serverCfg?.start_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.start_at,
+      end_at: endEl?.value || serverCfg?.end_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.end_at,
+      prompt: promptEl ? promptEl.value : (serverCfg?.prompt || ""),
+    };
+    metaEl.textContent = proactiveCustomizeSummaryText(pc);
   }
   function recommendedMetaText(onCount) {
     return onCount > 0
@@ -28762,6 +28816,14 @@
   function recommendedReadDraft(root) {
     const val = (name) => root?.querySelector?.(`[name="${name}"]`)?.value ?? "";
     const checked = (name) => !!root?.querySelector?.(`[name="${name}"]`)?.checked;
+    const promptVal = String(val("proactive_checkin_prompt") || "").trim();
+    const pc = {
+      enabled: checked("proactive_checkin_enabled"),
+      start_at: val("proactive_checkin_start") || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.start_at,
+      end_at: val("proactive_checkin_end") || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.end_at,
+      interval_hours: normalizeProactiveIntervalJS(val("proactive_checkin_interval")),
+    };
+    if (promptVal) pc.prompt = promptVal;
     return {
       morning_brief: { enabled: checked("morning_brief_enabled"), at: val("morning_brief_at") || RECOMMENDED_ROUTINE_DEFAULTS.morning_brief.at },
       weekly_review: {
@@ -28770,6 +28832,7 @@
         at: val("weekly_review_at") || RECOMMENDED_ROUTINE_DEFAULTS.weekly_review.at,
       },
       stale_follow: { enabled: checked("stale_follow_enabled"), at: val("stale_follow_at") || RECOMMENDED_ROUTINE_DEFAULTS.stale_follow.at },
+      proactive_checkin: pc,
     };
   }
   function recommendedPayload() {
@@ -28801,9 +28864,9 @@
       }, 1800);
     }
   }
-  function scheduleRecommendedSave() {
+  function scheduleRecommendedSave(delayMs = 350) {
     clearTimeout(recommendedSaveTimer);
-    recommendedSaveTimer = setTimeout(flushRecommendedRoutines, 350);
+    recommendedSaveTimer = setTimeout(flushRecommendedRoutines, delayMs);
   }
   async function flushRecommendedRoutines() {
     clearTimeout(recommendedSaveTimer);
@@ -28821,7 +28884,9 @@
         if (autoCache.settings) autoCache.settings.data = res;
         else autoCache.settings = { data: res };
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
-        syncRecommendedSummaryMeta(document.getElementById("tm-recommended"));
+        const recRoot = document.getElementById("tm-recommended");
+        syncRecommendedSummaryMeta(recRoot);
+        syncProactiveMeta(recRoot, res.settings.proactive_checkin);
       }
       recommendedLastSig = sig;
       recommendedSetState("saved", tx("common.savedCheck", "✓ 已保存"));
@@ -28839,8 +28904,12 @@
   }
   function recommendedRoutinesHTML(routines, opts = {}) {
     const r = recommendedRoutinesFrom(routines);
-    const mb = r.morning_brief, wr = r.weekly_review, sf = r.stale_follow;
+    const mb = r.morning_brief, wr = r.weekly_review, sf = r.stale_follow, pc = r.proactive_checkin;
     const dayOpts = ROUTINE_DAYS.map(([k, dk, l]) => `<option value="${k}"${wr.day === k ? " selected" : ""}>${esc(tx(dk, l))}</option>`).join("");
+    const intervalChoices = PROACTIVE_INTERVAL_HOURS.includes(pc.interval_hours)
+      ? PROACTIVE_INTERVAL_HOURS
+      : [...PROACTIVE_INTERVAL_HOURS, pc.interval_hours].sort((a, b) => a - b);
+    const intervalOpts = intervalChoices.map((h) => `<option value="${h}"${pc.interval_hours === h ? " selected" : ""}>${esc(tx("set.proactiveEveryHours", "每 {n} 小时", { n: h }))}</option>`).join("");
     const rowsHTML = `<div class="set-routines" aria-label="${esc(tx("set.routinesAria", "官方定时"))}">
         <div class="set-routine-row${mb.enabled ? " is-on" : ""}">
           <div class="set-routine-copy">
@@ -28874,6 +28943,37 @@
             <input type="checkbox" switch class="set-switch" id="routine-stale-enabled" name="stale_follow_enabled" aria-describedby="routine-stale-desc"${sf.enabled ? " checked" : ""}>
           </div>
         </div>
+        <div class="set-routine-row${pc.enabled ? " is-on" : ""} set-routine-proactive">
+          <div class="set-routine-main">
+            <div class="set-routine-copy">
+              <label class="set-routine-title" for="routine-proactive-enabled">${esc(tx("set.proactiveTitle", "主动参谋"))}</label>
+              <small id="routine-proactive-desc">${esc(tx("set.proactiveDesc", "白天定时对照目标与任务轻量巡盘，提炼 1–2 条高价值建议；零新增或刚提过严格静默"))}</small>
+            </div>
+            <div class="set-routine-ctls">
+              <select class="set-routine-day" name="proactive_checkin_interval" data-pick="compact" data-title="${esc(tx("set.proactiveIntervalTitle", "主动参谋巡盘频率"))}" aria-label="${esc(tx("set.proactiveIntervalAria", "主动参谋巡盘频率"))}" aria-describedby="routine-proactive-desc">${intervalOpts}</select>
+              <input type="checkbox" switch class="set-switch" id="routine-proactive-enabled" name="proactive_checkin_enabled" aria-describedby="routine-proactive-desc"${pc.enabled ? " checked" : ""}>
+            </div>
+          </div>
+          <details class="set-routine-extra" id="routine-proactive-extra"${proactiveExtraOpen ? " open" : ""}>
+            <summary class="set-routine-extra-sum">
+              <span id="routine-proactive-meta">${esc(proactiveCustomizeSummaryText(pc))}</span>
+            </summary>
+            <div class="set-routine-extra-body">
+              <div class="set-routine-window">
+                <span class="set-routine-sub-lbl">${esc(tx("set.proactiveWindowLabel", "白天时段"))}</span>
+                <div class="set-routine-window-ctls">
+                  <input type="time" class="set-routine-time" name="proactive_checkin_start" value="${esc(pc.start_at)}" aria-label="${esc(tx("set.proactiveStartAria", "主动参谋开始时间"))}">
+                  <span class="set-routine-dash" aria-hidden="true">–</span>
+                  <input type="time" class="set-routine-time" name="proactive_checkin_end" value="${esc(pc.end_at)}" aria-label="${esc(tx("set.proactiveEndAria", "主动参谋结束时间"))}">
+                </div>
+              </div>
+              <label class="set-routine-prompt-field">
+                <span class="set-routine-sub-lbl">${esc(tx("set.proactivePromptLabel", "自定义巡盘文案（留空用官方模板）"))}</span>
+                <textarea class="set-routine-prompt" name="proactive_checkin_prompt" rows="3" placeholder="${esc(tx("set.proactivePromptPh", "留空使用官方默认：对照 memory/okr.md 与 memory/tasks/ 检查就绪或闲置项，并结合近期进展提炼 1–2 条高价值建议；零新增严格静默。"))}" aria-label="${esc(tx("set.proactivePromptAria", "主动参谋自定义巡盘文案"))}">${esc(pc.prompt || "")}</textarea>
+              </label>
+            </div>
+          </details>
+        </div>
       </div>`;
     if (opts.collapsible) {
       const onCount = recommendedEnabledCount(r);
@@ -28894,7 +28994,7 @@
           </span>
         </summary>
         <div class="tm-rec-body">
-          <p class="tm-rec-desc">${esc(tx("auto.timersRecDesc", "官方预设的三条节奏：到点自动汇总，没有值得说的事就静默跳过。"))}</p>
+          <p class="tm-rec-desc">${esc(tx("auto.timersRecDesc", "官方预设的四条节奏：到点自动巡盘或汇总，没有值得说的事就静默跳过。"))}</p>
           ${rowsHTML}
         </div>
       </details>
@@ -28906,7 +29006,7 @@
           <h4 id="tm-rec-title">${esc(tx("auto.timersRecTitle", "推荐定时"))}</h4>
           <span class="tm-rec-state" id="tm-rec-state" role="status" aria-live="polite" hidden></span>
         </div>
-        <p>${esc(tx("auto.timersRecDesc", "官方预设的三条节奏：到点自动汇总，没有值得说的事就静默跳过。"))}</p>
+        <p>${esc(tx("auto.timersRecDesc", "官方预设的四条节奏：到点自动巡盘或汇总，没有值得说的事就静默跳过。"))}</p>
       </header>
       ${rowsHTML}
     </section>`;
@@ -29319,7 +29419,7 @@
         stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
         rotate_pct: Number(form.rotate_pct.value),
         dream_at: form.dream_at.value,
-        // The three official routines now live in Automation → Timers →
+        // The four official routines now live in Automation → Timers →
         // Recommended and are owned by flushRecommendedRoutines. The settings
         // form no longer renders those controls; fall back to the persisted base
         // so saving any unrelated Settings field never resets their state.
@@ -29336,6 +29436,17 @@
           enabled: form.stale_follow_enabled ? !!form.stale_follow_enabled.checked : !!base.stale_follow?.enabled,
           at: form.stale_follow_at?.value || base.stale_follow?.at || "17:30",
         },
+        proactive_checkin: (() => {
+          const pcPrompt = String(form.proactive_checkin_prompt ? form.proactive_checkin_prompt.value : (base.proactive_checkin?.prompt || "")).trim();
+          const pc = {
+            enabled: form.proactive_checkin_enabled ? !!form.proactive_checkin_enabled.checked : !!base.proactive_checkin?.enabled,
+            start_at: form.proactive_checkin_start?.value || base.proactive_checkin?.start_at || "09:00",
+            end_at: form.proactive_checkin_end?.value || base.proactive_checkin?.end_at || "22:00",
+            interval_hours: normalizeProactiveIntervalJS(form.proactive_checkin_interval?.value ?? base.proactive_checkin?.interval_hours),
+          };
+          if (pcPrompt) pc.prompt = pcPrompt;
+          return pc;
+        })(),
         // notify_lark / notify_webhook / always_notify now live only in
         // Automation → Integrations → advanced section; the settings form no
         // longer renders those controls. The settings POST replaces the whole
@@ -29748,7 +29859,7 @@
             </div>
           </div>
         </div>
-        <p class="int-set-note set-routines-moved">${tx("set.routinesMovedNoteHtml", '每日晨报、每周复盘、滞留事项轻提醒已统一到 <button type="button" data-go-tab="timers">自动化 → 定时</button> 的「推荐定时」分区。')}</p>
+        <p class="int-set-note set-routines-moved">${tx("set.routinesMovedNoteHtml", '每日晨报、每周复盘、滞留事项轻提醒、主动参谋已统一到 <button type="button" data-go-tab="timers">自动化 → 定时</button> 的「推荐定时」分区。')}</p>
       </section>
 
       <section class="card set-sec">
@@ -29809,6 +29920,10 @@
       recommendedFoldOpen = !!d.open;
       return;
     }
+    if (d.id === "routine-proactive-extra") {
+      proactiveExtraOpen = !!d.open;
+      return;
+    }
     if (d.id === "mem-done-fold" || d.classList.contains("mem-done")) {
       memDoneFoldOpen = !!d.open;
       if (d.open && d.hasAttribute("data-done-lazy")) {
@@ -29852,6 +29967,7 @@
       }
       recommendedDraft = recommendedReadDraft(recRoot);
       syncRecommendedSummaryMeta(recRoot);
+      syncProactiveMeta(recRoot);
       scheduleRecommendedSave();
       return;
     }
@@ -29872,6 +29988,16 @@
     }
   });
 
+  // Debounced auto-save when typing custom proactive check-in prompt copy.
+  $("#auto-body").addEventListener("input", (e) => {
+    if (e.target?.name !== "proactive_checkin_prompt") return;
+    const recRoot = e.target.closest?.("#tm-recommended");
+    if (!recRoot) return;
+    recommendedDraft = recommendedReadDraft(recRoot);
+    syncProactiveMeta(recRoot);
+    scheduleRecommendedSave(600);
+  });
+
   // Empty time fields fall back to the routine's default clock and persist,
   // mirroring the old Settings routine clock blur behavior.
   $("#auto-body").addEventListener("focusout", (e) => {
@@ -29882,6 +30008,7 @@
     if (!el.value) {
       el.value = RECOMMENDED_TIME_FALLBACK[el.name] || "09:00";
       recommendedDraft = recommendedReadDraft(root);
+      syncProactiveMeta(root);
       scheduleRecommendedSave();
     }
   });

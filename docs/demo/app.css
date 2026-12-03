@@ -7881,6 +7881,41 @@ mark.mem-hl {
 .set-routine-row .set-routine-time:hover,
 .set-routine-row .set-routine-ctls .pick.compact:hover { opacity: 1; }
 .set-routine-row:not(.is-on) .set-routine-cadence { opacity: .68; }
+.set-routine-proactive { flex-direction: column; align-items: stretch; gap: 6px; }
+.set-routine-main { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; width: 100%; }
+.set-routine-extra { min-width: 0; }
+.set-routine-extra-sum {
+  list-style: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; color: var(--fg-3); cursor: pointer; user-select: none;
+  padding: 2px 0; transition: color .14s ease;
+}
+.set-routine-extra-sum::-webkit-details-marker { display: none; }
+.set-routine-extra-sum::before {
+  content: ""; width: 11px; height: 11px; flex: none; background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  rotate: -90deg;
+}
+.set-routine-extra[open] > .set-routine-extra-sum::before { rotate: 0deg; }
+.set-routine-extra-sum:hover,
+.set-routine-extra[open] > .set-routine-extra-sum { color: var(--fg-2); }
+.set-routine-extra-body {
+  display: grid; gap: 8px; margin-top: 8px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-2) 48%, var(--bg));
+}
+.set-routine-extra-body .set-routine-time { opacity: 1; }
+.set-routine-window { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.set-routine-window-ctls { display: inline-flex; align-items: center; gap: 6px; }
+.set-routine-sub-lbl { font-size: 12px; color: var(--fg-2); }
+.set-routine-dash { font-size: 12px; color: var(--fg-3); user-select: none; }
+.set-routine-prompt-field { display: grid; gap: 5px; }
+.set-sec textarea.set-routine-prompt {
+  width: 100%; min-height: 68px; padding: 7px 9px; resize: vertical;
+  border: 1px solid var(--line-2); border-radius: 7px;
+  background: var(--bg); color: var(--fg); font: 12.5px/1.5 var(--sans);
+}
+.set-sec textarea.set-routine-prompt:focus { outline: none; border-color: var(--fg-3); }
 .set-sec input[type="checkbox"][switch].set-switch {
   appearance: none; -webkit-appearance: none;
   position: relative; flex: none;
@@ -7916,6 +7951,7 @@ mark.mem-hl {
   .set-grid .span2, .set-grid .span3 { grid-column: auto; }
   .set-sec { padding: 16px; gap: 12px; }
   .set-routine-row { flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 0; }
+  .set-routine-main { flex-direction: column; align-items: stretch; gap: 8px; }
   .set-routine-copy { flex: none; }
   .set-routine-ctls { display: flex; width: 100%; align-items: center; gap: 8px; }
   .set-sec input[type="checkbox"][switch].set-switch { margin-inline-start: auto; }
