@@ -46260,6 +46260,7 @@
   let threadsExpanded = false;
   let _npHasExtraTasks = false;
   let _npHasExtraThreads = false;
+  let _npHasUnreadThreads = false;
   let _npHasExtraPlans = false;
   let _lastCollieTopH = 0;
   let _lastNotebookRenderKey = "";
@@ -46410,6 +46411,7 @@
     const isThreads = sidePaneActiveMode === "threads";
     if (npTasksMoreEl) npTasksMoreEl.hidden = isThreads || !_npHasExtraTasks;
     if (npThreadsMoreEl) npThreadsMoreEl.hidden = !isThreads || !_npHasExtraThreads;
+    if (npThreadsBarEl) npThreadsBarEl.hidden = !isThreads || !_npHasUnreadThreads;
   }
   function formatNotebookDate(isoDate) {
     const d = isoDate ? new Date(isoDate + "T00:00:00") : new Date();
@@ -47336,12 +47338,14 @@
       notesBtnDot.hidden = !hasAttention;
       notesBtnDot.classList?.toggle("is-unread-only", unreadOnly);
     }
+    _npHasUnreadThreads = unreadRowsCount > 0;
     if (npThreadsBarEl) {
-      npThreadsBarEl.hidden = unreadRowsCount === 0;
+      npThreadsBarEl.hidden = sidePaneActiveMode !== "threads" || !_npHasUnreadThreads;
     }
     if (npThreadsReadAllEl) {
       const readAllLabel = tx("notes.markAllRead", "全部已读");
       if (npThreadsReadAllEl.textContent !== readAllLabel) npThreadsReadAllEl.textContent = readAllLabel;
+      if (npThreadsReadAllEl.title !== readAllLabel) npThreadsReadAllEl.title = readAllLabel;
     }
     if (notesBtn) {
       notesBtn.classList.toggle("has-pending", pendingRowsCount > 0);

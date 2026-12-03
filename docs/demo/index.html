@@ -309,13 +309,15 @@
                   <span class="np-slash-sep" aria-hidden="true">/</span>
                   <button type="button" class="np-slash-tab" id="np-tab-notes" role="tab" aria-selected="false" tabindex="-1" data-np-tab="notes" data-i18n="notes.tabActive">进行中</button>
                 </div>
-                <button type="button" class="np-more-pill" id="np-tasks-more" data-np-expand hidden></button>
-                <button type="button" class="np-more-pill" id="np-threads-more" data-np-expand hidden></button>
+                <div class="np-sec-acts">
+                  <div class="np-th-bar" id="np-threads-bar" hidden>
+                    <button type="button" class="np-th-read-all" id="np-threads-read-all" data-th-read-all data-i18n="notes.markAllRead">全部已读</button>
+                  </div>
+                  <button type="button" class="np-more-pill" id="np-tasks-more" data-np-expand hidden></button>
+                  <button type="button" class="np-more-pill" id="np-threads-more" data-np-expand hidden></button>
+                </div>
               </div>
               <div class="np-sec-panel" id="np-panel-threads" role="tabpanel" aria-labelledby="np-tab-threads">
-                <div class="np-th-bar" id="np-threads-bar" hidden>
-                  <button type="button" class="np-th-read-all" id="np-threads-read-all" data-th-read-all data-i18n="notes.markAllRead">全部已读</button>
-                </div>
                 <div class="np-th-list th-pop-list" id="collie-threads-list" role="list"></div>
               </div>
               <div class="np-sec-panel" id="np-panel-tasks" role="tabpanel" aria-labelledby="np-tab-notes" hidden>

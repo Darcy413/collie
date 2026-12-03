@@ -49,6 +49,7 @@
   let threadsExpanded = false;
   let _npHasExtraTasks = false;
   let _npHasExtraThreads = false;
+  let _npHasUnreadThreads = false;
   let _npHasExtraPlans = false;
   let _lastCollieTopH = 0;
   let _lastNotebookRenderKey = "";
@@ -199,6 +200,7 @@
     const isThreads = sidePaneActiveMode === "threads";
     if (npTasksMoreEl) npTasksMoreEl.hidden = isThreads || !_npHasExtraTasks;
     if (npThreadsMoreEl) npThreadsMoreEl.hidden = !isThreads || !_npHasExtraThreads;
+    if (npThreadsBarEl) npThreadsBarEl.hidden = !isThreads || !_npHasUnreadThreads;
   }
   function formatNotebookDate(isoDate) {
     const d = isoDate ? new Date(isoDate + "T00:00:00") : new Date();
