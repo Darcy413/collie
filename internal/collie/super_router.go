@@ -87,6 +87,7 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerTurnTriggers = nil
 	sp.routerNudged = false
 	sp.routerRetries = 0
+	sp.cancelRouterRetryLocked()
 	sp.routerWorkingSince = time.Time{}
 	sp.routerWorkingPane = ""
 	sp.routerIdleScreen = screenMark{}
@@ -260,7 +261,7 @@ var agentFatalErrRe = regexp.MustCompile(`(?i)(` + agentFatalErrPattern + `)`)
 // agentErrRe matches what an agent CLI prints when it can't run (the API
 // refused, the login expired, the quota ran out), not Collie's own words about
 // a task: "the backup failed twice" and "its error output" are work, not errors.
-var agentErrRe = regexp.MustCompile(`(?i)(` + agentFatalErrPattern + `|^[\W]*(⚠|■|error\b|error:))`)
+var agentErrRe = regexp.MustCompile(`(?i)(` + agentFatalErrPattern + `|^[\W]*(⚠|■|error\b|error:|agent\s+executor\s+error\b|rpc\s+error\b|grpc\s+error\b))`)
 
 // agentWarnRe matches non-fatal CLI warnings (such as "⚠ Warning" and
 // model-fallback notices) so a silent router turn does not mistake a soft
@@ -354,6 +355,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		sp.mu.Unlock()
 		return
 	}
+	wasChat := sp.routerAskedChat
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
 	sp.clearRouterActivityLocked()
@@ -364,6 +366,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 		if e.Role == "collie" && len(e.SwitchOptions) == 0 {
 			sp.routerRetries = 0
+			sp.cancelRouterRetryLocked()
 			sp.routerErr = nil // a real reply means the router recovered
 			sp.clearBlockedTriggersLocked()
 			sp.mu.Unlock()
@@ -385,70 +388,307 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			sp.handleRouterQuotaExhausted(ctx, pane, msg, reset)
 			return
 		}
+		class := classifyRouterTurnError(msg)
 		sp.mu.Lock()
-		// Transient network / 5xx / overload / short rate-limit jitter: try
-		// again before calling it an error.
-		if n := sp.routerRetries; n < len(routerRetryWait) {
-			sp.routerRetries++
-			wait := routerRetryWait[n]
-			sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 遇到 API 错误（%s），%s后自动重试", clip(msg, 80), waitText(wait)), "", "info")
-			sp.mu.Unlock()
-			go sp.retryRouter(wait, msg)
-			return
+		if class != routerErrPermanent {
+			waits := sp.routerRetryScheduleLocked(class)
+			if n := sp.routerRetries; n < len(waits) {
+				sp.routerRetries++
+				wait := waits[n]
+				log.Printf("router %s error (%d/%d), retrying silently in %s: %s", class.logLabel(), sp.routerRetries, len(waits), wait, msg)
+				sp.scheduleRouterRetryLocked(wait, wasChat)
+				sp.mu.Unlock()
+				return
+			}
+		}
+		attempts := sp.routerRetries
+		if class == routerErrPermanent {
+			attempts = 0
 		}
 		sp.routerRetries = 0
-		text := "Collie 出错了：" + msg + "（自动重试了 " + fmt.Sprint(len(routerRetryWait)) + " 次都没好；可以在终端里让它继续，或在 自动化 → 设置 里给 Collie 换一个 agent）"
+		sp.cancelRouterRetryLocked()
+		log.Printf("router %s error surfaced (retries=%d): %s", class.logLabel(), attempts, msg)
+		text := formatRouterErrorNotice(msg, class, attempts)
 		for i := len(sp.st.Entries) - 1; i >= 0 && i >= len(sp.st.Entries)-6; i-- {
-			if e := sp.st.Entries[i]; e.Text == text && time.Since(e.At) < 10*time.Minute {
+			if e := sp.st.Entries[i]; e.Role == "event" && e.Ref == routerName && e.Tone == "error" && e.Text == text && time.Since(e.At) < 10*time.Minute {
 				sp.mu.Unlock()
 				return // same failure again; one notice is enough
 			}
 		}
 		sp.addEntryLocked("event", mainThread, text, routerName, "error")
-		sp.routerErr = classifyRouterError(sp.effectiveRouterSettingsLocked().RouterKind, text, len(routerRetryWait))
+		sp.routerErr = classifyRouterError(sp.effectiveRouterSettingsLocked().RouterKind, msg, attempts)
 		sp.mu.Unlock()
 		return
 	}
 	sp.mu.Lock()
 	sp.routerRetries = 0 // a quiet turn, no error: it is working again
+	sp.cancelRouterRetryLocked()
 	sp.routerErr = nil
 	sp.clearBlockedTriggersLocked()
 	sp.mu.Unlock()
 }
 
-// routerRetryWait: how long to wait before each retry of a turn that ended
-// on an API error.
-var routerRetryWait = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}
+type routerErrorClass int
 
-// routerRetryMark starts the retry prompt; the error scan reads from there.
-const routerRetryMark = "[collie] Your last turn stopped"
+const (
+	routerErrServerTransient routerErrorClass = iota // upstream 5xx / 429 burst / overload / network / timeout
+	routerErrQuickTransient                          // local executor state glitch / canceled / aborted / interrupted
+	routerErrPermanent                               // deterministic auth / model / bad-request / region / not-installed
+)
 
-func waitText(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%d 秒", int(d.Seconds()))
+func (c routerErrorClass) logLabel() string {
+	switch c {
+	case routerErrQuickTransient:
+		return "transient-cancel"
+	case routerErrPermanent:
+		return "permanent"
+	default:
+		return "transient-api"
 	}
-	return fmt.Sprintf("%d 分钟", int(d.Minutes()))
 }
 
-// retryRouter nudges Collie to carry on after an API error, unless something
-// else has got it going meanwhile (your next message, a worker's event).
-func (sp *Super) retryRouter(wait time.Duration, msg string) {
-	time.Sleep(wait)
+var (
+	// routerPermanentErrRe matches deterministic non-transient failures (auth,
+	// invalid model, invalid request, context limit, region restriction, missing
+	// CLI binary) that cannot self-heal via blind backoff retries.
+	routerPermanentErrRe = regexp.MustCompile(`(?i)(` +
+		`api error:\s*(?:400|401|403|404|422)\b|` +
+		`unexpected status\s*(?:400|401|403|404|422)\b|` +
+		`(?:http(?:\s+error)?\s+|status(?:\s+code)?[\s:=]+)(?:400|401|403|404|422)\b|` +
+		`\b(?:401\s+unauthorized|403\s+forbidden)\b|` +
+		`invalid api key|no api key|missing api key|api key is invalid|credentials or api key are invalid|` +
+		`please run /login|run ['"]?(?:cursor-)?agent login['"]?|cursor login|` +
+		`not logged in|not signed in|not authenticated|authentication (?:required|failed)|` +
+		`\bunauthori[sz]ed\b|\bunauthenticated\b|\bpermission[_\s]+denied\b|` +
+		`token(?:\s+has)?\s+expired|auth_unavailable|\breauth\b|` +
+		`invalid model|unsupported model|unknown model|model not found|no models?\s+(?:available|configured)|` +
+		`invalid_request_error|failed_precondition|` +
+		`context\s+length\s+exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|request\s+too\s+large|` +
+		`region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported|` +
+		`executable\s+file\s+not\s+found|command\s+not\s+found|failed\s+to\s+initialize\s+session\s+services|` +
+		`登录已?失效|未登录|请重新登录|凭[据证]失效|鉴权失败|认证失败|账号被禁用|账号异常|触发风控|内容审核|登录二维码已过期|模型不可用|不支持的模型|上下文超限` +
+		`)`)
+
+	// routerServerBackoffErrRe matches upstream rate-limit, overload, 5xx,
+	// and network/timeout failures that should use standard slow backoff rather
+	// than fast local-cancel retries. Status codes require HTTP/API/reason context
+	// so step indices (e.g. "at index 503") are never mistaken for HTTP 503.
+	routerServerBackoffErrRe = regexp.MustCompile(`(?i)(` +
+		`api error:\s*(?:429|500|502|503|504|529)\b|` +
+		`unexpected status\s*(?:429|500|502|503|504|529)\b|` +
+		`(?:http(?:\s+error)?\s+|status(?:\s+code)?[\s:=]+)(?:429|500|502|503|504|529)\b|` +
+		`\b(?:429\s+too\s+many\s+requests|500\s+internal\s+server\s+error|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+timeout|529\s+overloaded)\b|` +
+		`rate.?limit(?:ed|_error|\s+exceeded|\s+reached)?\b|too\s+many\s+requests|retry-after|` +
+		`overloaded(?:_error)?\b|service[\s_-]+unavailable|\btemporarily\s+unavailable\b|bad[\s_-]+gateway|gateway[\s_-]+timeout|internal\s+server\s+error|` +
+		`connection\s+reset(?:\s+by\s+peer)?|\beconnreset\b|connection\s+refused|dial\s+tcp|no\s+such\s+host|network\s+is\s+unreachable|` +
+		`broken\s+pipe|unexpected\s+eof|tls\s+handshake\s+timeout|deadline[_\s]+exceeded|request\s+timed?\s*out|\btimed?\s*out\b|` +
+		`upstream\s+stream\s+error|stream\s+error|` +
+		`请求频率过高|触发限流|频率限制|网络连接|连接超时` +
+		`)`)
+
+	// routerQuickTransientErrRe matches local cancellation / executor state
+	// glitches (not upstream rate-limit or outage) that usually self-heal
+	// within a few seconds.
+	routerQuickTransientErrRe = regexp.MustCompile(`(?i)(` +
+		`cortex_step_status_cancell?ed|step_status_cancell?ed|` +
+		`expected\s+pending(?:\s+\w+){0,3}\s+step|` +
+		`agent\s+executor\s+error|executor\s+error|` +
+		`invalid\s+step\s+state|unexpected\s+step\s+status|step\s+already\s+completed|step\s+not\s+pending|` +
+		`(?:context|operation|request|turn|step|stream|execution|task)\s+cancell?ed|` +
+		`(?:code|status)\s*[:=]\s*cancell?ed|\bstatus\s+[a-z0-9_]*cancell?ed\b|\bcancell?ed\b|` +
+		`(?:request|operation|stream|turn|execution)\s+aborted|\berr_aborted\b|\babort\s*error\b|` +
+		`(?:turn|execution|step)\s+interrupted|` +
+		`操作被取消|请求已取消|执行被中断|已取消` +
+		`)`)
+
+	routerModelErrRe   = regexp.MustCompile(`(?i)(invalid model|unsupported model|unknown model|model not found|no models?\s+(?:available|configured)|模型不可用|不支持的模型)`)
+	routerContextErrRe = regexp.MustCompile(`(?i)(context\s+length\s+exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|request\s+too\s+large|上下文超限)`)
+	routerRegionErrRe  = regexp.MustCompile(`(?i)(region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported)`)
+)
+
+// classifyRouterTurnError distinguishes deterministic non-transient failures,
+// upstream rate-limit/outage/network backoff errors, and local transient
+// cancellation/executor glitches.
+func classifyRouterTurnError(msg string) routerErrorClass {
+	s := strings.TrimSpace(msg)
+	if s == "" {
+		return routerErrServerTransient
+	}
+	if routerPermanentErrRe.MatchString(s) {
+		return routerErrPermanent
+	}
+	if routerServerBackoffErrRe.MatchString(s) {
+		return routerErrServerTransient
+	}
+	if routerQuickTransientErrRe.MatchString(s) {
+		return routerErrQuickTransient
+	}
+	return routerErrServerTransient
+}
+
+// formatRouterErrorNotice builds a single concise, human-readable main-chat
+// notice without leaking raw CLI internals, stack traces, or truncated error dumps.
+func formatRouterErrorNotice(rawMsg string, class routerErrorClass, retries int) string {
+	code := classifyRouterErrorCode(rawMsg)
+	if class == routerErrPermanent {
+		switch {
+		case code == "not_installed":
+			return "Collie 当前配置的引擎未安装或不可用，请在 自动化 → 设置 里更换引擎"
+		case routerModelErrRe.MatchString(rawMsg):
+			return "Collie 当前配置的模型不可用，请在 自动化 → 设置 里更换模型或引擎"
+		case routerContextErrRe.MatchString(rawMsg):
+			return "Collie 当前会话上下文超出模型限制，可以发起交接或重启会话后再试"
+		case routerRegionErrRe.MatchString(rawMsg):
+			return "Collie 当前模型服务在当前网络地区不可用，请检查代理，或在 自动化 → 设置 里更换引擎"
+		case code == "auth":
+			return "Collie 当前引擎登录态或鉴权失效，请重新登录后再试，或在 自动化 → 设置 里更换引擎"
+		default:
+			return "Collie 当前请求被模型服务拒绝，请稍后再试，或在 自动化 → 设置 里切换模型或引擎"
+		}
+	}
+	if retries <= 0 {
+		retries = 1
+	}
+	if class == routerErrQuickTransient {
+		return fmt.Sprintf("Collie 刚才连续遇到执行中断，自动重试 %d 次后仍未恢复；可以再发一次消息，或在 自动化 → 设置 里换一个引擎", retries)
+	}
+	switch code {
+	case "rate":
+		return fmt.Sprintf("Collie 触发了模型频率限制，自动重试 %d 次后仍未恢复；可以稍后再试，或在 自动化 → 设置 里换一个引擎", retries)
+	case "network":
+		return fmt.Sprintf("Collie 连接模型服务超时或网络异常，自动重试 %d 次后仍未恢复；请检查网络或代理后再试", retries)
+	default:
+		return fmt.Sprintf("Collie 刚才遇到模型服务异常，自动重试 %d 次后仍未恢复；可以稍后再试，或在 自动化 → 设置 里换一个引擎", retries)
+	}
+}
+
+// routerRetryWait: how long to wait before each retry of a turn that ended
+// on an upstream API / network / rate-limit transient error.
+var routerRetryWait = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}
+
+// routerQuickRetryWait: short retry delays for transient local cancellation or
+// executor state glitches that are not upstream rate-limits or outages.
+var routerQuickRetryWait = []time.Duration{2 * time.Second, 5 * time.Second}
+
+// routerRetryMark starts the retry prompt; the error scan reads from there.
+// The prompt deliberately omits raw error text so wrapped terminal lines never
+// self-trigger routerScreenError.
+const (
+	routerRetryMark   = "[collie] Your last turn stopped"
+	routerRetryPrompt = routerRetryMark + " after a temporary interruption. Carry on with what you were doing; the events you had are still yours to handle."
+)
+
+func (sp *Super) routerRetryScheduleLocked(class routerErrorClass) []time.Duration {
+	if class == routerErrQuickTransient {
+		if sp != nil && len(sp.routerQuickRetryWaits) > 0 {
+			return sp.routerQuickRetryWaits
+		}
+		return routerQuickRetryWait
+	}
+	if sp != nil && len(sp.routerRetryWaits) > 0 {
+		return sp.routerRetryWaits
+	}
+	return routerRetryWait
+}
+
+func (sp *Super) cancelRouterRetryLocked() {
+	if sp == nil {
+		return
+	}
+	sp.routerRetryGen++
+	if sp.routerRetryTimer != nil {
+		sp.routerRetryTimer.Stop()
+		sp.routerRetryTimer = nil
+	}
+	wasRetrying := sp.routerRetrying
+	sp.routerRetrying = false
+	sp.routerRetryWasChat = false
+	sp.routerRetryNextAt = time.Time{}
+	if wasRetrying {
+		sp.broadcastSSELocked()
+	}
+}
+
+func (sp *Super) cancelRouterRetry() {
+	if sp == nil {
+		return
+	}
 	sp.mu.Lock()
-	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching
+	sp.cancelRouterRetryLocked()
 	sp.mu.Unlock()
+}
+
+func (sp *Super) scheduleRouterRetryLocked(wait time.Duration, wasChat bool) {
+	if wait < 0 {
+		wait = 0
+	}
+	sp.routerRetryGen++
+	gen := sp.routerRetryGen
+	if sp.routerRetryTimer != nil {
+		sp.routerRetryTimer.Stop()
+	}
+	sp.routerRetrying = true
+	sp.routerRetryWasChat = wasChat
+	sp.routerRetryNextAt = time.Now().Add(wait)
+	sp.routerRetryTimer = time.AfterFunc(wait, func() {
+		sp.runRouterRetry(gen, wasChat)
+	})
+	sp.broadcastSSELocked()
+}
+
+// runRouterRetry nudges Collie to carry on after a transient error, unless
+// another turn, reply, restart, or switch has already superseded it.
+func (sp *Super) runRouterRetry(gen uint64, wasChat bool) {
+	sp.mu.Lock()
+	if sp.routerRetryGen != gen {
+		sp.mu.Unlock()
+		return
+	}
+	sp.routerRetryTimer = nil
+	sp.routerRetryNextAt = time.Time{}
+	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching
 	if busy {
+		sp.routerRetrying = false
+		sp.routerRetryWasChat = false
+		sp.broadcastSSELocked()
+		sp.mu.Unlock()
+		return
+	}
+	srv := sp.s
+	sp.mu.Unlock()
+
+	if srv == nil || srv.herdr == nil {
+		sp.mu.Lock()
+		if sp.routerRetryGen == gen {
+			sp.routerRetrying = false
+			sp.routerRetryWasChat = false
+			sp.broadcastSSELocked()
+		}
+		sp.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := sp.s.herdr.Prompt(ctx, routerName, routerRetryMark+" on an error from your model's API ("+msg+"). It may have passed: carry on with what you were doing; the events you had are still yours to handle."); err != nil {
+	if err := srv.herdr.Prompt(ctx, routerName, routerRetryPrompt); err != nil {
 		log.Printf("router retry: %v", err)
+		sp.mu.Lock()
+		if sp.routerRetryGen == gen {
+			sp.routerRetrying = false
+			sp.routerRetryWasChat = false
+			sp.broadcastSSELocked()
+		}
+		sp.mu.Unlock()
 		return
 	}
 	sp.mu.Lock()
-	if sp.routerAskedAt.IsZero() {
-		sp.routerAskedAt = time.Now() // so this turn is checked like any other
+	if sp.routerRetryGen == gen {
+		sp.routerRetrying = false
+		sp.routerRetryWasChat = false
+		if sp.routerAskedAt.IsZero() {
+			sp.routerAskedAt = time.Now() // so this turn is checked like any other
+			sp.routerAskedChat = wasChat
+		}
+		sp.broadcastSSELocked()
 	}
 	sp.mu.Unlock()
 }
@@ -593,6 +833,7 @@ const (
 	routerActivityReading  = "reading"
 	routerActivityDispatch = "dispatch"
 	routerActivityReplying = "replying"
+	routerActivityRetrying = "retrying"
 )
 
 var (
@@ -609,7 +850,8 @@ func normalizeRouterActivity(act string) string {
 		routerActivityProgress,
 		routerActivityReading,
 		routerActivityDispatch,
-		routerActivityReplying:
+		routerActivityReplying,
+		routerActivityRetrying:
 		return act
 	default:
 		return ""

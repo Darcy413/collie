@@ -105,8 +105,9 @@ type routerView struct {
 	// TurnKind distinguishes human-chat turns ("chat") from background worker/timer/system turns ("background").
 	TurnKind string `json:"turn_kind,omitempty"`
 	// Activity is an ephemeral semantic micro-status code ("memory", "progress",
-	// "reading", "dispatch", "replying") shown only while the router is actively
-	// thinking on a human chat turn. Never persisted to Entries or pushed to Feishu.
+	// "reading", "dispatch", "replying", "retrying") shown only while the router is
+	// actively thinking or silently retrying on a human chat turn. Never persisted to
+	// Entries or pushed to Feishu.
 	Activity string `json:"activity,omitempty"`
 	// The model and effort it runs with ("" = the agent's own default), and
 	// whether the settings have changed since it started.
@@ -337,15 +338,23 @@ func (s *Server) superState(ctx context.Context) superView {
 			}
 		}
 	}
+	retrying := sp.routerRetrying && v.Router.Alive && !v.Router.Dreaming && !v.Router.Handover && (v.Router.Status == "idle" || v.Router.Status == "done")
+	if retrying {
+		v.Router.Status = "working"
+	}
 	if v.Router.Status == "working" || v.Router.Status == "starting" {
-		if !v.Router.Replied && (sp.routerAskedChat || hasQueuedChat) {
+		if !v.Router.Replied && (sp.routerAskedChat || (retrying && sp.routerRetryWasChat) || hasQueuedChat) {
 			v.Router.TurnKind = "chat"
-		} else if !v.Router.Replied && (!sp.routerAskedAt.IsZero() || v.Router.Status == "starting") {
+		} else if !v.Router.Replied && (!sp.routerAskedAt.IsZero() || retrying || v.Router.Status == "starting") {
 			v.Router.TurnKind = "background"
 		}
 	}
 	if v.Router.Status == "working" && v.Router.TurnKind == "chat" && !v.Router.Replied && !v.Router.Dreaming && !v.Router.Handover {
-		v.Router.Activity = normalizeRouterActivity(sp.routerActivity)
+		if retrying {
+			v.Router.Activity = routerActivityRetrying
+		} else {
+			v.Router.Activity = normalizeRouterActivity(sp.routerActivity)
+		}
 	}
 	return v
 }
@@ -2211,6 +2220,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			sp.clearRouterFallbackLocked()
 			sp.routerErr = nil
 			sp.routerRetries = 0
+			sp.cancelRouterRetryLocked()
 			resolvedSwitchSummary = "已切至 " + sp.formatRouterTargetLabel(ns.RouterKind, ns.RouterModel)
 			resolvedSwitchIDs = sp.resolveOpenSwitchCardsLocked(resolvedSwitchSummary, time.Now())
 			syncMgr = sp.integrations
