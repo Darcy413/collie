@@ -349,6 +349,7 @@
     const pending = Array.isArray(rawSup.pending)
       ? rawSup.pending.slice(-MAX_PENDING).filter((p) => p && p.id).map((p) => {
           const item = { id: String(p.id), at: p.at || "", summary: clipChars(p.summary || "", 160) };
+          if (typeof p.topic === "string" && p.topic.trim()) item.topic = clipChars(p.topic.trim(), 64);
           if (Array.isArray(p.options) && p.options.length) item.options = p.options.slice(0, 8).map((o) => String(o ?? ""));
           if (p.check) item.check = true;
           return item;
@@ -390,6 +391,21 @@
       paused: !!rawSup.paused,
     };
     if (rawSup.last_read_entry_id) compactSup.last_read_entry_id = String(rawSup.last_read_entry_id);
+    if (Array.isArray(rawSup.topics) && rawSup.topics.length) {
+      compactSup.topics = rawSup.topics.slice(0, 30).filter((t) => t && t.root_id).map((t) => {
+        const item = { root_id: String(t.root_id), latest_id: String(t.latest_id || t.root_id), total_count: Number(t.total_count) || 1 };
+        if (t.latest_at) item.latest_at = t.latest_at;
+        if (t.latest_role) item.latest_role = String(t.latest_role);
+        if (t.topic) item.topic = clipChars(t.topic, 64);
+        if (t.title) item.title = clipChars(t.title, 64);
+        if (t.preview) item.preview = clipChars(t.preview, 100);
+        if (t.reply_count) item.reply_count = Number(t.reply_count) || 0;
+        if (Array.isArray(t.pending_ids) && t.pending_ids.length) item.pending_ids = t.pending_ids.slice(0, 8).map(String);
+        if (t.pending_kind) item.pending_kind = String(t.pending_kind);
+        if (Array.isArray(t.workers) && t.workers.length) item.workers = t.workers.slice(0, 8).map(String);
+        return item;
+      });
+    }
     if (typeof rawSup.timers_count === "number" && rawSup.timers_count > 0) compactSup.timers_count = rawSup.timers_count;
     if (rawSup.follow && rawSup.follow.next) {
       compactSup.follow = { next: rawSup.follow.next, next_text: clipChars(rawSup.follow.next_text || "", 120) };

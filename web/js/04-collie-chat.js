@@ -3588,7 +3588,7 @@
   function pendingItemMeta(p, entries = chatEntries(), threadInfo = null, byId = null) {
     if (!p) return { topic: "", kind: "check", actionLabel: tx("collie.todoCue", "待处理") };
     const e = (p.id && byId?.get(p.id)) || (p.id && (entries || []).find((x) => x?.id === p.id)) || null;
-    let topic = cleanTopicText(e?.topic);
+    let topic = cleanTopicText(e?.topic || p.topic);
     if (!topic && p.id && threadInfo) {
       const rootId = threadInfo.allMsgToRoot?.get(p.id) || threadInfo.msgToRoot?.get(p.id) || "";
       const th = rootId ? (threadInfo.allThreads?.get(rootId) || threadInfo.threads?.get(rootId) || null) : null;
@@ -3815,8 +3815,64 @@
   }
 
   // Older chat, loaded a page at a time when you ask: the hub only sends the
-  // latest 200 lines. olderMore: whether there is more before that.
+  // latest 60 lines. olderMore: whether there is more before that.
   let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0, superScrollRAF = 0;
+  const OLDER_TRIM_THRESHOLD = 250;
+  const OLDER_TRIM_KEEP = 60;
+  let olderTrimTimer = 0;
+  function cancelOlderTrimTimer() {
+    if (olderTrimTimer) { clearTimeout(olderTrimTimer); olderTrimTimer = 0; }
+  }
+  function canTrimOlderAtBottom(sc = $("#super-thread")?.parentElement) {
+    if (!older.length || view !== "collie" || !sc || !sc.isConnected || sc.clientHeight <= 0) return false;
+    if (olderBusy || activeJump || flashEntry.until > Date.now() || collieLayoutLock || collieInitialAnchor) return false;
+    if (activeCollieRestore && performance.now() < activeCollieRestore.until) return false;
+    if (collieScrolling || collieRevealScrollActive || activeThreadRoot || openInlineDecisionId || superSearchOpen) return false;
+    if (vvTransitioning || isKbFlipActive() || superComposing) return false;
+    if (!isCollieNearBottom(sc)) return false;
+    if (sessionUnreadMarkerId && older.some((e) => e?.id === sessionUnreadMarkerId) && computeUnreadInfo().count > 0) return false;
+    return true;
+  }
+  function maybeTrimOlderAtBottom(sc = $("#super-thread")?.parentElement) {
+    cancelOlderTrimTimer();
+    if (!canTrimOlderAtBottom(sc)) return false;
+    const supArr = sup.entries || [];
+    const have = new Set();
+    for (let i = 0; i < supArr.length; i++) if (supArr[i]?.id) have.add(supArr[i].id);
+    const oldUnique = older.filter((e) => e?.id && !have.has(e.id));
+    if (oldUnique.length + supArr.length <= OLDER_TRIM_THRESHOLD) return false;
+    const keepOlder = Math.max(0, OLDER_TRIM_KEEP - supArr.length);
+    if (oldUnique.length - keepOlder <= 0) return false;
+    const distBefore = Math.max(0, sc.scrollHeight - sc.scrollTop - sc.clientHeight);
+    const fromBottomBefore = sc.scrollHeight - sc.scrollTop;
+    const wasStick = collieStickBottom;
+    older = keepOlder > 0 ? oldUnique.slice(oldUnique.length - keepOlder) : [];
+    olderMore = true;
+    _chatEntriesCache = null;
+    _lastRenderedSuperEntries = null;
+    tdRootFetchTried.clear();
+    if (distBefore <= 1) {
+      renderSuper({ noEnterAnim: true });
+    } else {
+      renderSuper({
+        noEnterAnim: true,
+        once: true,
+        restore: { atBottom: false, useFromBottom: true, fromBottom: fromBottomBefore, scrollTop: sc.scrollTop },
+      });
+      if (wasStick) setCollieBottomStick(true);
+    }
+    captureViewScroll("collie", null, navCur);
+    syncCollieResizeBaseline();
+    return true;
+  }
+  function scheduleOlderTrimAtBottom(sc = $("#super-thread")?.parentElement, delayMs = 320) {
+    cancelOlderTrimTimer();
+    if (!older.length) return;
+    olderTrimTimer = setTimeout(() => {
+      olderTrimTimer = 0;
+      maybeTrimOlderAtBottom(sc);
+    }, delayMs);
+  }
   let _chatEntriesCache = null;
   let _lastRenderedSuperEntries = null;
   function findChatEntryById(id) {
@@ -3922,6 +3978,7 @@
     renderSuper(snap ? { restore: snap, once: true } : undefined);
   }
   async function loadOlder(keepPos = true, untilId = "") {
+    cancelOlderTrimTimer();
     const first = chatEntries().find((e) => e.id);
     if (olderBusy || !first) return false;
     const scroller = $("#super-thread")?.parentElement || null;
@@ -4240,6 +4297,7 @@
     let targetId = resolveVisibleEntryId(opts?.targetId || rawId);
     if (!targetId) return;
     const seq = ++jumpSeq;
+    cancelOlderTrimTimer();
     cancelActiveJump();
     cancelCollieLayoutLock();
     cancelInitialAnchor();
@@ -4371,6 +4429,7 @@
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
     const seq = ++jumpSeq;
+    cancelOlderTrimTimer();
     cancelActiveJump();
     cancelCollieLayoutLock();
     cancelInitialAnchor();

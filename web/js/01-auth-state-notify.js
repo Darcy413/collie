@@ -2368,9 +2368,9 @@
   }
   function normSup(s, opts = null) {
     s.hasPending = Array.isArray(s.pending);
-    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
+    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned ||= []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
     syncReadCursorFromServer(s.last_read_entry_id, s.entries);
-    // Preserve entries sliding off the front of the hub's 200-entry window when
+    // Preserve entries sliding off the front of the hub's 60-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
     // anchored historical message never vanishes from the DOM on SSE updates.
     if (!opts?.skipSpill && sup.entries?.length && s.entries.length) {

@@ -2103,9 +2103,15 @@
           updateSuperJump({ dist: finalDist });
           maybeScheduleReadAtBottom();
           if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
+          if (older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
+            scheduleOlderTrimAtBottom(scroller, 600);
+          }
         });
       } else {
         maybeScheduleReadAtBottom();
+        if (older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
+          scheduleOlderTrimAtBottom(scroller, 600);
+        }
       }
       return;
     } else {
@@ -2354,6 +2360,7 @@
     }
     sc?.addEventListener("wheel", (e) => {
       if (e.deltaY < 0) {
+        cancelOlderTrimTimer();
         if (superScrollRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(superScrollRAF); superScrollRAF = 0; }
         collieForceBottomUntil = 0;
         collieStickBottom = false;
@@ -2370,6 +2377,7 @@
     sc?.addEventListener("touchmove", (e) => {
       const y = e.touches?.[0]?.clientY || 0;
       if (touchStartY && y > touchStartY + 6) {
+        cancelOlderTrimTimer();
         if (superScrollRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(superScrollRAF); superScrollRAF = 0; }
         collieForceBottomUntil = 0;
         collieStickBottom = false;
@@ -2440,6 +2448,11 @@
           maybeScheduleReadAtBottom();
           scheduleScrollReadCheck(260);
           maybePrefetchOlder();
+          if (older.length) {
+            if (!isCollieNearBottom(sc)) cancelOlderTrimTimer();
+            else if ("onscrollend" in window) cancelOlderTrimTimer();
+            else scheduleOlderTrimAtBottom(sc, 450);
+          }
         }
       };
       if (typeof requestAnimationFrame === "function") superJumpScrollRAF = requestAnimationFrame(run);
@@ -2457,6 +2470,7 @@
         if (performance.now() >= programmaticScrollUntil && performance.now() >= collieResizeGraceUntil) {
           scheduleScrollReadCheck(120);
           captureCollieResizeMidAnchor();
+          if (older.length && isCollieNearBottom(sc)) scheduleOlderTrimAtBottom(sc, 320);
         }
         maybePrefetchOlder();
       }, { passive: true });
@@ -2475,6 +2489,7 @@
       }
     }, { passive: true });
     sc?.addEventListener("touchstart", () => {
+      cancelOlderTrimTimer();
       cancelCollieRevealScroll();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       collieProgScrollExpect = null;
@@ -2498,6 +2513,7 @@
       }
     }, { passive: true });
     sc?.addEventListener("pointerdown", () => {
+      cancelOlderTrimTimer();
       cancelCollieRevealScroll();
       collieProgScrollExpect = null;
       cancelCollieLayoutLock();
@@ -2669,6 +2685,7 @@
       const afterId = latestPersistedEntryId();
       if (afterId) commitChatRead(afterId, { immediate: true });
       updateSuperJump();
+      maybeTrimOlderAtBottom(sc);
     });
   }
 

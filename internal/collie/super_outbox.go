@@ -343,6 +343,7 @@ type PendingItem struct {
 	ID      string    `json:"id"`
 	At      time.Time `json:"at"`
 	Summary string    `json:"summary"`
+	Topic   string    `json:"topic,omitempty"`
 	Options []string  `json:"options,omitempty"`
 	Check   bool      `json:"check,omitempty"`
 }
