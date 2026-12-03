@@ -161,6 +161,22 @@
     const inv = 1 - u;
     return 1 - inv * inv * inv;
   }
+  // Exact cubic-bezier(0.32, 0.72, 0, 1) solver matching iPad/mobile .side-drawer.is-sheet-closing
+  // so desktop drawer close glides out visibly from Frame 1 instead of teleporting off-screen.
+  function easeOutSheetClose(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const cx = 3 * 0.32, bx = 3 * (0 - 0.32) - cx, ax = 1 - cx - bx;
+    const cy = 3 * 0.72, by = 3 * (1 - 0.72) - cy, ay = 1 - cy - by;
+    let u = t;
+    for (let i = 0; i < 6; i++) {
+      const x = ((ax * u + bx) * u + cx) * u - t;
+      const dx = (3 * ax * u + 2 * bx) * u + cx;
+      if (Math.abs(x) < 1e-6 || Math.abs(dx) < 1e-6) break;
+      u = Math.min(1, Math.max(0, u - x / dx));
+    }
+    return Math.min(1, Math.max(0, ((ay * u + by) * u + cy) * u));
+  }
   function flushPostGlideRichSync() {
     if (_tablePending.size) {
       if (_tableBatchRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_tableBatchRAF); _tableBatchRAF = 0; }
@@ -531,19 +547,20 @@
     };
 
     applyFrame(chatFrom, compFrom, drawerFrom, 1);
+    const isCloseGlide = kind === "close";
     let sync = true;
     const step = (now) => {
       if (sync) {
         finishDrawerGlide(true);
         return;
       }
-      if (!t0) t0 = now - 16.67;
+      if (!t0) t0 = now - (isCloseGlide ? 8 : 16.67);
       const p = Math.min(1, Math.max(0, (now - t0) / dur));
-      const e = easeOutSilk(p);
+      const e = isCloseGlide ? easeOutSheetClose(p) : easeOutSilk(p);
       const cx = chatFrom + (chatTo - chatFrom) * e;
       const cpx = compFrom + (compTo - compFrom) * e;
       const dx = drawerFrom + (drawerTo - drawerFrom) * e;
-      const op = fadeDrawer ? Math.max(0.08, 1 - 0.85 * e) : 1;
+      const op = fadeDrawer ? Math.max(0, 1 - Math.pow(p, 1.15)) : 1;
       if (p >= 1) {
         finishDrawerGlide(true);
         return;
@@ -929,6 +946,36 @@
       entry = drawerReturnStack.pop();
     }
     const appEl = $("#app");
+    // Wide desktop (>= 1360px): #notes-pane is the persistent floating side card
+    // that already choreographs a 240ms baton handoff (is-handoff-in) when a right
+    // drawer closes. Never tear down the drawer with { immediate: true, switching: true }
+    // when returning to wide notes, or closing a Worker/Thread/File opened from 小本本
+    // snaps to display:none in 0ms with zero glide animation (#t24088).
+    if (entry?.kind === "notes" && isWideNotesViewport() && !opts.immediate) {
+      const targetTab = entry.tab === "threads" ? "threads" : "notes";
+      sidePaneActiveMode = targetTab;
+      if (sidePanePref !== targetTab) sidePanePref = targetTab;
+      if (targetTab === "threads") {
+        const entries = chatEntries();
+        renderCollieThreadsMenu(computeReplyThreads(entries), entries);
+      }
+      const hadFile = !!appEl?.classList?.contains("has-file");
+      const hadThread = !!activeThreadRoot;
+      const hadWorker = !!activeWorkerKey;
+      if (!fromHistory && isDrawerHistorySyncEnabled()) unwindDrawerHistoryTo(drawerReturnStack.length);
+      if (hadWorker) closeWorkerDrawer({ skipReturnPop: true });
+      else if (hadThread) closeThreadDrawer({ skipReturnPop: true });
+      else if (hadFile) closeFilePane({ skipReturnPop: true });
+      else syncNotebookVisibility({ immediate: false });
+      const targetScrollTop = Math.max(0, Number(entry.scrollTop) || 0);
+      const restoreScroll = () => {
+        if (npBodyEl && notesOpen) npBodyEl.scrollTop = targetScrollTop;
+      };
+      restoreScroll();
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(restoreScroll);
+      syncDrawerBackButtons();
+      return true;
+    }
     if (appEl?.classList?.contains("has-file")) closeFilePane({ immediate: true, switching: true });
     if (activeThreadRoot) closeThreadDrawer({ immediate: true, rerender: false, switching: true });
     if (activeWorkerKey) closeWorkerDrawer({ immediate: true, switching: true });
@@ -1032,9 +1079,11 @@
       if (onHide) onHide();
     };
     drawerEl._sdCloseOnEnd = done;
+    // Settle only on transitionend + failsafe timer (never transitioncancel): when closing
+    // mid-open or right after a spring-back, Chromium/WebKit fires transitioncancel for the
+    // superseded opening transform on Frame 0 before the new close transition starts (#t24088).
     drawerEl.addEventListener?.("transitionend", done);
-    drawerEl.addEventListener?.("transitioncancel", done);
-    const fallbackMs = 300;
+    const fallbackMs = innerWidth <= 760 ? 310 : 300;
     drawerEl._sdHideTimer = setTimeout(done, fallbackMs);
     return drawerEl._sdHideTimer;
   }
@@ -1048,6 +1097,10 @@
     clearTimeout(el._sdOpenTimer);
     el._sdOpenTimer = 0;
     el._slideSettleAt = 0;
+    if (el._sdOpenOnRun) {
+      el.removeEventListener?.("transitionrun", el._sdOpenOnRun);
+      el._sdOpenOnRun = null;
+    }
     if (el._sdOpenOnEnd) {
       el.removeEventListener?.("transitionend", el._sdOpenOnEnd);
       el.removeEventListener?.("transitioncancel", el._sdOpenOnEnd);
@@ -1098,9 +1151,16 @@
       if (resume) scrimEl.classList?.add("is-scrim-opening");
       else scrimEl.classList?.add("is-scrim-opening", "is-scrim-prep");
     }
+    let drawerOpenStarted = !resume;
+    const onDrawerRun = (ev) => {
+      if (ev && ev.target !== drawerEl) return;
+      if (ev && ev.propertyName && ev.propertyName !== "transform") return;
+      drawerOpenStarted = true;
+    };
     const doneDrawer = (ev) => {
       if (ev && ev.target !== drawerEl) return;
       if (ev && drawerEl.classList?.contains("is-sheet-prep")) return;
+      if (ev && ev.type === "transitioncancel" && !drawerOpenStarted) return;
       if (ev && ev.propertyName && ev.propertyName !== "transform") return;
       clearMobileSheetOpen(drawerEl);
       clearSheetWillChange(drawerEl);
@@ -1109,21 +1169,32 @@
       if (cb) cb();
       if (drawerEl === wdDrawer) flushWdPendingLive();
     };
+    drawerEl._sdOpenOnRun = onDrawerRun;
     drawerEl._sdOpenOnEnd = doneDrawer;
+    drawerEl.addEventListener?.("transitionrun", onDrawerRun);
     drawerEl.addEventListener?.("transitionend", doneDrawer);
     drawerEl.addEventListener?.("transitioncancel", doneDrawer);
     drawerEl.addEventListener?.("animationend", doneDrawer);
     drawerEl.addEventListener?.("animationcancel", doneDrawer);
     drawerEl._sdOpenTimer = setTimeout(doneDrawer, durMs + 120);
     if (scrimEl) {
+      let scrimOpenStarted = !resume;
+      const onScrimRun = (ev) => {
+        if (ev && ev.target !== scrimEl) return;
+        if (ev && ev.propertyName && ev.propertyName !== "opacity") return;
+        scrimOpenStarted = true;
+      };
       const doneScrim = (ev) => {
         if (ev && ev.target !== scrimEl) return;
         if (ev && scrimEl.classList?.contains("is-scrim-prep")) return;
+        if (ev && ev.type === "transitioncancel" && !scrimOpenStarted) return;
         if (ev && ev.propertyName && ev.propertyName !== "opacity") return;
         clearMobileSheetOpen(scrimEl);
         clearSheetWillChange(scrimEl);
       };
+      scrimEl._sdOpenOnRun = onScrimRun;
       scrimEl._sdOpenOnEnd = doneScrim;
+      scrimEl.addEventListener?.("transitionrun", onScrimRun);
       scrimEl.addEventListener?.("transitionend", doneScrim);
       scrimEl.addEventListener?.("transitioncancel", doneScrim);
       scrimEl.addEventListener?.("animationend", doneScrim);
@@ -1332,12 +1403,15 @@
     const switching = !!opts.switching;
     const desktopMode = isDesktopDrawerViewport();
     const dismissAll = !!opts.dismissAll;
+    if (!opts.immediate && !switching && !hadFile && pane && !pane.hidden && (pane.classList?.contains("is-closing") || pane.classList?.contains("is-sheet-closing"))) {
+      return;
+    }
     const hadFileNav = fileNavStack.length > 0;
     fileNavStack = [];
     fvCur = null;
     fvLastReqPath = "";
     fvLastMachine = "";
-    if (!switching && !opts.immediate && !dismissAll && hadFile && drawerReturnStack.length > 0) {
+    if (!switching && !opts.immediate && !dismissAll && !opts.skipReturnPop && hadFile && drawerReturnStack.length > 0) {
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
@@ -2190,9 +2264,18 @@
     ];
     for (const [sc, dr, cls, isActive] of pairs) {
       const open = appEl.classList.contains(cls);
+      const isClosing = !!(
+        dr && (
+          dr._sdHideTimer
+          || dr.classList?.contains("is-closing")
+          || dr.classList?.contains("is-sheet-closing")
+          || (_drawerGlideState?.kind === "close" && _drawerGlideState?.drawerEl === dr)
+        )
+      );
       // Self-heal any orphaned closed drawer/scrim (e.g. if iOS WebKit suspended a close timer
-      // across app switch / bfcache resume or a drag gesture lost capture).
-      if (!open && !isActive && dr && (forceHeal || !dr._sdHideTimer)) {
+      // across app switch / bfcache resume or a drag gesture lost capture), without killing
+      // an active desktop glide or overlay sheet close animation (#t24088).
+      if (!open && !isActive && dr && (forceHeal || !isClosing)) {
         if (dr._sdHideTimer) {
           clearTimeout(dr._sdHideTimer);
           dr._sdHideTimer = 0;

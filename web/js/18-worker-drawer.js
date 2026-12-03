@@ -990,7 +990,7 @@
     }
     wdWorkingNoteActive = false;
     wdWorkingNoteTail = "";
-    renderWdPeekNote();
+    if (!opts.keepPeekNote) renderWdPeekNote();
     wdThreadEl?.classList?.remove("asking");
   }
   function mountWdWorkingBar(tail = "", meta = "") {
@@ -1070,14 +1070,20 @@
   function handleWdLiveEnded(fallbackTitle = "", endedStatus = "") {
     if (!activeWorkerKey) return false;
     const endedPane = wdPaneId || wdLastLivePaneId;
-    clearWdLive(endedPane);
-    if (wdGoneEl) wdGoneEl.hidden = true;
-    if (!wdWasLive) return false;
+    if (!wdWasLive) {
+      clearWdLive(endedPane);
+      if (wdGoneEl) wdGoneEl.hidden = true;
+      return false;
+    }
     const doneTitle = String(fallbackTitle || wdLastLiveTitle || wdTitleEl?.textContent || wdWorkerName || tx("worker.taskFallback", "任务")).trim();
     wdWasLive = false;
     wdLastLiveTitle = "";
     wdLastLivePaneId = "";
-    closeWorkerDrawer();
+    clearWdLive(endedPane, { keepPeekNote: true });
+    if (wdGoneEl) wdGoneEl.hidden = true;
+    // Always dismiss cleanly with the full GPU close animation when a live worker finishes
+    // (instead of snapping via popDrawerReturnStack if opened from 小本本/话题, #t24088).
+    closeWorkerDrawer({ dismissAll: true });
     if (endedStatus === "error" || endedStatus === "failed") {
       toast(tx("worker.errorToast", "{title} 已出错", { title: doneTitle }));
     } else {
@@ -1272,12 +1278,12 @@
         openWorkerDrawerStream({ preserve: true });
       }
     } else {
-      clearWdLive(wdPaneId || wdLastLivePaneId);
-      if (wdGoneEl) wdGoneEl.hidden = true;
       if (wdWasLive) {
         handleWdLiveEnded(dispTitle, status);
         return;
       }
+      clearWdLive(wdPaneId || wdLastLivePaneId);
+      if (wdGoneEl) wdGoneEl.hidden = true;
     }
     if (wdTitleEl) {
       const fullTip = workerLbl && name && workerLbl !== name ? `${workerLbl} (${name})` : dispTitle;
@@ -1982,9 +1988,9 @@
       });
       wdStream.addEventListener("gone", () => {
         clearSkel();
-        clearWdLive(id);
         closeWorkerDrawerStream();
         if (!handleWdLiveEnded(wdTitleEl?.textContent || wdWorkerName)) {
+          clearWdLive(id);
           syncWorkerDrawerMeta();
         }
       });
@@ -2036,9 +2042,9 @@
       }
     });
     wdStream.addEventListener("gone", () => {
-      clearWdLive(id);
       closeWorkerDrawerStream();
       if (!handleWdLiveEnded(wdTitleEl?.textContent || wdWorkerName)) {
+        clearWdLive(id);
         syncWorkerDrawerMeta();
       }
     });
@@ -2312,7 +2318,13 @@
     const switching = !!opts.switching;
     const desktopMode = isDesktopDrawerViewport();
     const dismissAll = !!opts.dismissAll;
-    if (!switching && !opts.immediate && !dismissAll && activeWorkerKey && drawerReturnStack.length > 0) {
+    // Ignore re-entrant non-immediate closes while a close animation is already in flight
+    // (e.g. rapid double-click on × or duplicate SSE end events) so the active glide/slide
+    // completes smoothly instead of snapping straight to hidden (#t24088).
+    if (!opts.immediate && !switching && !activeWorkerKey && !hadWorker && !wdDrawer.hidden && (wdDrawer.classList?.contains("is-closing") || wdDrawer.classList?.contains("is-sheet-closing"))) {
+      return;
+    }
+    if (!switching && !opts.immediate && !dismissAll && !opts.skipReturnPop && activeWorkerKey && drawerReturnStack.length > 0) {
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
@@ -2324,8 +2336,9 @@
     const startOffset = desktopMode && !switching && hadWorker ? captureCollieVisualShift(true, closingW) : 0;
     if (switching) finishDrawerGlide(true);
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const wasPreppingOffscreen = !desktopMode && !!wdDrawer.classList?.contains("is-sheet-prep");
     const desktopCloseAnim = !opts.immediate && !switching && !reduced && hadWorker && desktopMode && !wdDrawer.hidden;
-    const overlayCloseAnim = !opts.immediate && !switching && !reduced && !desktopMode && wasOpen && !wdDrawer.hidden;
+    const overlayCloseAnim = !opts.immediate && !switching && !reduced && !desktopMode && wasOpen && !wdDrawer.hidden && !wasPreppingOffscreen;
 
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
@@ -2372,12 +2385,13 @@
     wdLastLivePaneId = "";
     if (!desktopCloseAnim && !overlayCloseAnim) {
       clearWdLive(prevWdPane, { keepCache: prevStillLive });
+    } else if (!prevStillLive) {
+      clearWdLive(prevWdPane, { keepPeekNote: true });
     } else {
       wdLastLive = null;
       wdPendingLive = null;
-      if (!prevStillLive) clearWdLive(prevWdPane);
     }
-    if (!overlayCloseAnim && wdGoneEl) wdGoneEl.hidden = true;
+    if (!desktopCloseAnim && !overlayCloseAnim && wdGoneEl) wdGoneEl.hidden = true;
     closeWorkerDrawerStream();
     clearWdScrollRestore();
     activeWorkerKey = null;
@@ -2388,8 +2402,13 @@
     wdTaskTitle = "";
     wdTaskNote = "";
     wdComposerOpen = false;
-    syncWorkerTodoUI(null);
+    if (!desktopCloseAnim && !overlayCloseAnim) {
+      syncWorkerTodoUI(null);
+    } else {
+      setWdTodoOpen(false);
+    }
     if (desktopCloseAnim) {
+      resetDrawerMotion(wdDrawer);
       wdDrawer.style.setProperty("--drawer-close-w", closingW + "px");
       wdDrawer.classList.add("is-closing");
     } else if (overlayCloseAnim) {
@@ -2428,6 +2447,7 @@
       resetDrawerMotion(wdDrawer);
       if (!activeWorkerKey) {
         clearWdLive("", { keepCache: true });
+        syncWorkerTodoUI(null);
         resetWdModel(true);
         if (wdViewerEl) wdViewerEl.dataset.mode = "chat";
         resetWdScreen();
@@ -2450,7 +2470,7 @@
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
         ? computeCollieShiftPx(280) : 0;
       glided = runDesktopDrawerGlide({ kind: "close", drawerEl: wdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap, onDone: hideNow });
-      if (!glided) { wdHideTimer = setTimeout(hideNow, 170); if (wdDrawer) wdDrawer._sdHideTimer = wdHideTimer; }
+      if (!glided && !wdDrawer.hidden) { wdHideTimer = setTimeout(hideNow, 170); if (wdDrawer) wdDrawer._sdHideTimer = wdHideTimer; }
     } else if (overlayCloseAnim) {
       wdHideTimer = playOverlaySheetClose(wdDrawer, wdScrim, hideNow);
     } else {
