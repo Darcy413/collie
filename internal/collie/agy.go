@@ -291,7 +291,7 @@ func agyWorkspaces(root string) map[string][]string {
 	agyIndex.root, agyIndex.at = root, time.Now()
 	m := map[string][]string{}
 	path := filepath.Join(root, "conversation_summaries.db")
-	if !isFile(path) {
+	if !tccPermGuard.probeFile(path) {
 		agyIndex.ws = m
 		return m
 	}
@@ -330,10 +330,10 @@ func (s *Server) agyTranscriptByID(brain, id string) string {
 	}
 	for _, b := range []string{brain, filepath.Join(s.home, ".gemini", "antigravity", "brain")} {
 		logsDir := filepath.Join(b, id, ".system_generated", "logs")
-		if p := filepath.Join(logsDir, "transcript.jsonl"); isFile(p) {
+		if p := filepath.Join(logsDir, "transcript.jsonl"); tccPermGuard.isFile(p) {
 			return p
 		}
-		if p := filepath.Join(logsDir, "transcript_full.jsonl"); isFile(p) {
+		if p := filepath.Join(logsDir, "transcript_full.jsonl"); tccPermGuard.isFile(p) {
 			return p
 		}
 	}
@@ -476,7 +476,7 @@ func (s *Server) guessAgy(brain, pane, cwd string) string {
 	claimed.Lock()
 	defer claimed.Unlock()
 	for p, owner := range claimed.m {
-		if owner == pane && (filepath.Base(p) == "transcript.jsonl" || filepath.Base(p) == "transcript_full.jsonl") && isFile(p) {
+		if owner == pane && (filepath.Base(p) == "transcript.jsonl" || filepath.Base(p) == "transcript_full.jsonl") && tccPermGuard.isFile(p) {
 			return p
 		}
 	}
@@ -487,7 +487,7 @@ func (s *Server) guessAgy(brain, pane, cwd string) string {
 	cutoff6h := time.Now().Add(-6 * time.Hour)
 	index := agyWorkspaces(filepath.Dir(brain))
 
-	files, _ := filepath.Glob(filepath.Join(brain, "*", ".system_generated", "logs", "transcript.jsonl"))
+	files, _ := tccPermGuard.glob(filepath.Join(brain, "*", ".system_generated", "logs", "transcript.jsonl"))
 	type cand struct {
 		path        string
 		born        time.Time
@@ -515,7 +515,7 @@ func (s *Server) guessAgy(brain, pane, cwd string) string {
 		if !match {
 			continue
 		}
-		fi, err := os.Stat(f)
+		fi, err := tccPermGuard.stat(f)
 		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
 			continue
 		}
@@ -626,7 +626,7 @@ func (s *Server) agyCLIResumeData(id string) bool {
 func (s *Server) recentAgyCLI() []desktopRow {
 	root := filepath.Join(s.home, ".gemini", "antigravity-cli")
 	brain := filepath.Join(root, "brain")
-	entries, err := os.ReadDir(brain)
+	entries, err := tccPermGuard.readDir(brain)
 	if err != nil {
 		return nil
 	}
@@ -639,10 +639,10 @@ func (s *Server) recentAgyCLI() []desktopRow {
 		}
 		logsDir := filepath.Join(brain, id, ".system_generated", "logs")
 		path := filepath.Join(logsDir, "transcript.jsonl")
-		info, err := os.Stat(path)
+		info, err := tccPermGuard.stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			full := filepath.Join(logsDir, "transcript_full.jsonl")
-			if fi, ferr := os.Stat(full); ferr == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			if fi, ferr := tccPermGuard.stat(full); ferr == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
 				path, info, err = full, fi, nil
 			}
 		}
@@ -657,7 +657,7 @@ func (s *Server) recentAgyCLI() []desktopRow {
 	}
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].updated.After(candidates[j].updated) })
 	var meta *sql.Stmt
-	if index := filepath.Join(root, "conversation_summaries.db"); isFile(index) {
+	if index := filepath.Join(root, "conversation_summaries.db"); tccPermGuard.probeFile(index) {
 		db, err := sql.Open("sqlite", "file:"+index+"?mode=ro&_pragma=busy_timeout(2000)")
 		if err != nil {
 			return nil
