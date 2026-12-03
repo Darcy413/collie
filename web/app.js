@@ -44647,7 +44647,10 @@
     fileScrim,
     [$("#fv-handle"), pane?.querySelector(".fv-head")],
     () => !!pane && !pane.hidden,
-    () => closeFilePane(),
+    () => {
+      if (!isWideNotesViewport()) sidePaneOverlay = "";
+      closeFilePane({ dismissAll: true });
+    },
     { scrollAreas: [$("#fv-body")] },
   );
 
@@ -45797,7 +45800,11 @@
     notesScrim,
     [$("#np-handle"), npHeadEl],
     () => notesOpen && !isWideNotesViewport(),
-    () => hideNotebookFromCard(),
+    () => {
+      fileNavStack = [];
+      clearDrawerReturnStack({ syncHistory: true });
+      hideNotebookFromCard();
+    },
     { scrollAreas: [$("#np-body")] },
   );
   npTabNotesBtn?.addEventListener("click", (ev) => {
@@ -47635,7 +47642,10 @@
       tdScrim,
       [tdHandleBtn, tdHeadEl],
       () => !!activeThreadRoot,
-      () => closeThreadDrawer(),
+      () => {
+        if (!isWideNotesViewport()) sidePaneOverlay = "";
+        closeThreadDrawer({ dismissAll: true });
+      },
       { scrollAreas: [tdBodyEl] },
     );
     tdWorkersEl?.addEventListener("click", (e) => {
@@ -50323,7 +50333,10 @@
       wdScrim,
       [$("#wd-handle"), wdDrawer.querySelector(".wd-head")],
       () => !!activeWorkerKey,
-      () => closeWorkerDrawer(),
+      () => {
+        if (!isWideNotesViewport()) sidePaneOverlay = "";
+        closeWorkerDrawer({ dismissAll: true });
+      },
       {
         scrollAreas: [wdThreadEl, wdLogEl],
         canPullContent: () => {
