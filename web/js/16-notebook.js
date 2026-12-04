@@ -10,7 +10,7 @@
   const npExpBtn = $("#np-exp-btn");
   const npSecPlansEl = $("#np-sec-plans"), npPlansCountEl = $("#np-plans-count"), npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list"), npPlansTreeEl = $("#np-plans-tree"), npPlansGroupsEl = $("#np-plans-groups"), npPlansFootEl = $("#np-plans-foot");
-  const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body");
+  const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body"), npRefEl = $("#np-ref");
   const thHeadDot = $("#collie-threads-dot"), npThreadsBarEl = $("#np-threads-bar"), npThreadsReadAllEl = $("#np-threads-read-all"), thPopList = $("#collie-threads-list");
 
   function normalizeNotesTab(v) { return (v === "notes" || v === "threads" || v === "pins") ? v : "threads"; }
@@ -36,7 +36,7 @@
     if (reservePx <= 0) return 0;
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
     const free = (Math.max(0, innerWidth - sideW) - currentColW()) / 2;
-    return -Math.min(reservePx / 2, Math.max(0, free - 20));
+    return Math.round(-Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
   }
   function syncCollieTopThreadClearance(px) {
     const topEl = $("#v-collie .collie-top");
@@ -68,7 +68,7 @@
       stopCollieShiftRAF(); settle(); return;
     }
     stopCollieShiftRAF();
-    const dur = 240, t0 = performance.now();
+    const dur = 250, t0 = performance.now();
     colEl?.classList?.add("is-collie-gliding");
     const startTr = `translate3d(${fromX.toFixed(2)}px, 0, 0)`;
     for (const el of els) el.style.transform = startTr;
@@ -76,7 +76,7 @@
     const step = (now) => {
       if (sync) { _collieShiftRAF = 0; settle(); return; }
       const p = Math.min(1, Math.max(0, (now - t0) / dur));
-      _collieShiftCur = fromX + delta * easeOutSilk(p);
+      _collieShiftCur = fromX + delta * easeOutNote(p);
       if (p >= 1) { _collieShiftRAF = 0; settle(); return; }
       const tr = `translate3d(${_collieShiftCur.toFixed(2)}px, 0, 0)`;
       for (const el of els) el.style.transform = tr;
@@ -196,28 +196,52 @@
     threadsExpanded = want;
     const changed = want !== notesExpanded;
     notesExpanded = want;
-    syncNotebookExpanded();
-    if (typeof renderNotebookPins === "function") renderNotebookPins();
-    if (changed && npBodyEl) npBodyEl.scrollTop = 0;
+    if (!changed) {
+      syncNotebookExpanded();
+      if (typeof renderNotebookPins === "function") renderNotebookPins();
+      return;
+    }
+    const activePanel = sidePaneActiveMode === "notes" ? npPanelTasksEl : sidePaneActiveMode === "pins" ? npPanelPinsEl : npPanelThreadsEl;
+    runNotebookMorph(() => {
+      syncNotebookExpanded();
+      if (typeof renderNotebookPins === "function") renderNotebookPins();
+    }, {
+      isCollapse: !want,
+      resetScrollTop: true,
+      collapseHold: !want && sidePaneActiveMode !== "pins" ? notesPane : null,
+      revealNewPins: want && sidePaneActiveMode === "pins",
+      revealMobileFolds: want && !isWideNotesViewport() ? activePanel : null,
+    });
   }
   function toggleNotebookRefFold(key) {
     if (!NOTES_REF_KEYS.includes(key)) return;
-    const snap = gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
     const willFold = !notesFolded.has(key);
-    willFold ? notesFolded.add(key) : notesFolded.delete(key);
-    store.set("notesFold", [...notesFolded]);
-    syncNotebookRefSections();
-    if (!willFold) gmIn($(`#np-body-${key}`), "is-gm-item-in");
-    gmFlip(snap, npBodyEl, 190);
+    runNotebookMorph(() => {
+      willFold ? notesFolded.add(key) : notesFolded.delete(key);
+      store.set("notesFold", [...notesFolded]);
+      syncNotebookRefSections();
+    }, {
+      isCollapse: willFold,
+      skipRowFlip: true,
+      revealEl: !willFold ? $(`#np-body-${key}`) : null,
+      revealCls: "is-gm-item-in",
+    });
   }
   function toggleNotebookRefExpand(key) {
     if (!NOTES_REF_KEYS.includes(key)) return;
-    const snap = gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
-    notesFolded.delete(key);
-    notesRefExpanded.has(key) ? notesRefExpanded.delete(key) : notesRefExpanded.add(key);
-    syncNotebookRefSections();
-    if (notesRefExpanded.has(key)) gmIn($(`#np-body-${key}`), "is-gm-swap");
-    gmFlip(snap, npBodyEl, 190);
+    const sec = key === "plans" ? npSecPlansEl : $(`#np-sec-${key}`);
+    const willOpen = !notesRefExpanded.has(key);
+    runNotebookMorph(() => {
+      notesFolded.delete(key);
+      willOpen ? notesRefExpanded.add(key) : notesRefExpanded.delete(key);
+      syncNotebookRefSections();
+    }, {
+      isCollapse: !willOpen,
+      skipRowFlip: true,
+      collapseHold: !willOpen && key !== "plans" ? sec : null,
+      revealEl: key === "plans" ? (willOpen ? npPlansTreeEl : npPlansListEl) : (willOpen && !isWideNotesViewport() ? $(`#np-body-${key}`) : null),
+      revealCls: key === "plans" ? (willOpen ? "is-np-reveal" : "is-gm-swap") : "is-np-reveal",
+    });
   }
   function pickCompactGoals(allPlans, limit = NOTES_COMPACT_PLANS) {
     const doing = [], ready = [], confirm = [], waiting = [];
@@ -279,13 +303,13 @@
     }
     const taskRowHTML = (tk) => {
       const dotCls = tk.tone === "attn" ? "is-attn" : tk.tone === "idle" ? "is-idle" : "";
-      const noteHtml = tk.note ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner"><div class="np-item-note">${esc(tk.note)}</div></div></div>` : "";
+      const noteHtml = tk.note ? `<div class="np-fold" style="--stagger: 25ms"><div class="np-fold-inner"><div class="np-item-note">${esc(tk.note)}</div></div></div>` : "";
       return `<li><button type="button" class="np-item" data-np-task="${esc(tk.id)}" data-np-entry="${esc(tk.entry_id || "")}" data-np-worker="${esc(tk.worker || "")}" data-np-title="${esc(tk.title || "")}" data-np-note="${esc(tk.note || "")}" data-np-path="${esc(tk.path || "")}" data-np-file-path="${esc(tk.file_path || "")}" title="${esc(tk.note ? tk.title + " · " + tk.note : tk.title)}"><div class="np-item-main"><span class="np-dot ${dotCls}" aria-hidden="true"></span><span class="np-item-title">${esc(tk.title)}</span></div>${noteHtml}</button></li>`;
     };
     const tasksListEl = $("#np-tasks-list");
     if (tasksListEl) {
       tasksListEl.innerHTML = allTasks.length
-        ? allTasks.slice(0, NOTES_COMPACT_TASKS).map(taskRowHTML).join("") + (extraTasks.length ? `<li class="np-fold np-fold-more" style="--stagger: 65ms"><div class="np-fold-inner"><ul class="np-list">${extraTasks.map(taskRowHTML).join("")}</ul></div></li>` : "")
+        ? allTasks.slice(0, NOTES_COMPACT_TASKS).map(taskRowHTML).join("") + (extraTasks.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraTasks.map(taskRowHTML).join("")}</ul></div></li>` : "")
         : `<li class="np-empty">${esc(tx("notes.emptyTasks", "暂无进行中事项"))}</li>`;
     }
 
@@ -337,13 +361,13 @@
     if (filesCntEl) filesCntEl.textContent = allFiles.length > 0 ? String(allFiles.length) : "";
     const fileRowHTML = (f) => {
       const ext = String(f.ext || "").toLowerCase(), sub = [f.name, f.at ? hhmm(f.at) : ""].filter(Boolean).join(" · ");
-      const subHtml = sub ? `<div class="np-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-file-sub">${esc(sub)}</div></div></div>` : "";
+      const subHtml = sub ? `<div class="np-fold" style="--stagger: 25ms"><div class="np-fold-inner"><div class="np-file-sub">${esc(sub)}</div></div></div>` : "";
       return `<li><button type="button" class="np-file" data-np-file="${esc(f.path)}" title="${esc(f.path)}"><div class="np-file-main"><svg class="np-file-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext${ext === "html" || ext === "htm" ? " is-html" : ""}">${esc(ext.toUpperCase())}</span></div>${subHtml}</button></li>`;
     };
     const filesListEl = $("#np-files-list");
     if (filesListEl) {
       filesListEl.innerHTML = allFiles.length
-        ? allFiles.slice(0, NOTES_COMPACT_FILES).map(fileRowHTML).join("") + (extraFiles.length ? `<li class="np-fold np-fold-more" style="--stagger: 85ms"><div class="np-fold-inner"><ul class="np-list">${extraFiles.map(fileRowHTML).join("")}</ul></div></li>` : "")
+        ? allFiles.slice(0, NOTES_COMPACT_FILES).map(fileRowHTML).join("") + (extraFiles.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraFiles.map(fileRowHTML).join("")}</ul></div></li>` : "")
         : `<li class="np-empty">${esc(tx("notes.emptyFiles", "今日暂无新产物"))}</li>`;
     }
 
@@ -358,7 +382,7 @@
     const timersListEl = $("#np-timers-list");
     if (timersListEl) {
       timersListEl.innerHTML = allTimers.length
-        ? allTimers.slice(0, NOTES_COMPACT_TIMERS).map(timerRowHTML).join("") + (extraTimers.length ? `<li class="np-fold np-fold-more" style="--stagger: 105ms"><div class="np-fold-inner"><ul class="np-list">${extraTimers.map(timerRowHTML).join("")}</ul></div></li>` : "")
+        ? allTimers.slice(0, NOTES_COMPACT_TIMERS).map(timerRowHTML).join("") + (extraTimers.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraTimers.map(timerRowHTML).join("")}</ul></div></li>` : "")
         : `<li class="np-empty">${esc(tx("notes.emptyTimers", "暂无待跑定时"))}</li>`;
     }
 
@@ -397,6 +421,7 @@
     const wasHidden = notesPane.classList.contains("is-hidden"), hadNotes = col.classList.contains("has-notes");
     const stateUnchanged = (wasHidden === !wantOpen) && (hadNotes === keepSlot), modeChanged = prevMode !== sidePaneActiveMode;
     if (stateUnchanged && !modeChanged && !wantOpen && !opts.force) { notesOpen = false; return; }
+    if (!wantOpen || immediate) stopNotebookMorph();
     if (immediate && !stateUnchanged) {
       col.classList.add("no-notes-anim");
       if (_noNotesAnimRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_noNotesAnimRAF); _noNotesAnimRAF = 0; }
@@ -426,7 +451,7 @@
       _collieShiftTarget = shiftMode === "notes" && wideNotes ? computeCollieShiftPx(280, preSideW) : 0;
     } else syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || blockedByDrawer, sideW: preSideW });
     if (wasHidden !== !wantOpen) {
-      notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + 280 : 0;
+      notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + 300 : 0;
       if (innerWidth <= 760) {
         if (immediate) { clearSheetWillChange(notesPane); if (notesScrim) clearSheetWillChange(notesScrim); }
         else { promoteSheetWillChange(notesPane, "transform", 320); if (notesScrim) promoteSheetWillChange(notesScrim, "opacity", 320); }
@@ -453,7 +478,7 @@
       if (btn) { btn.classList.toggle("on", on); btn.setAttribute("aria-selected", on ? "true" : "false"); btn.tabIndex = on ? 0 : -1; }
       if (panel) panel.hidden = !on;
     }
-    const swapDone = opts.animateModeSwap && modeChanged && !wasHidden && !immediate && wantOpen && gmNotes();
+    const swapDone = opts.animateModeSwap && !opts.skipSwapFlip && modeChanged && !wasHidden && !immediate && wantOpen && gmNotes();
     if (npHeadEl) npHeadEl.title = tx("notes.headTitle", "点击空白处切换紧凑或展开");
     if (notesBtn) {
       notesBtn.classList.toggle("on", wantOpen);
@@ -474,7 +499,7 @@
         if (incoming) {
           clearTimeout(_npModeAnimTimer);
           incoming.classList.remove("is-mode-entering"); void incoming.offsetWidth; incoming.classList.add("is-mode-entering");
-          _npModeAnimTimer = setTimeout(() => { _npModeAnimTimer = 0; incoming.classList.remove("is-mode-entering"); }, 170);
+          _npModeAnimTimer = setTimeout(() => { _npModeAnimTimer = 0; incoming.classList.remove("is-mode-entering"); }, 220);
         }
         if (swapDone) swapDone();
       }
@@ -490,13 +515,17 @@
   function switchNotebookTab(nextTab) {
     const mode = normalizeNotesTab(nextTab);
     if (sidePaneActiveMode === mode && notesOpen) return;
-    sidePaneActiveMode = mode;
-    if (isWideNotesViewport()) persistSidePanePref(mode);
-    else sidePaneOverlay = mode;
-    if (mode === "notes") loadNotebook(false);
-    else if (mode === "threads") { const entries = chatEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
-    syncNotebookVisibility({ animateModeSwap: true });
-    if (npBodyEl) npBodyEl.scrollTop = 0;
+    const shouldMorph = notesOpen && !notesPane?.classList?.contains("is-hidden");
+    const run = () => {
+      sidePaneActiveMode = mode;
+      if (isWideNotesViewport()) persistSidePanePref(mode);
+      else sidePaneOverlay = mode;
+      if (mode === "notes") loadNotebook(false);
+      else if (mode === "threads") { const entries = chatEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
+      syncNotebookVisibility({ animateModeSwap: true, skipSwapFlip: shouldMorph });
+    };
+    if (shouldMorph) runNotebookMorph(run, { skipRowFlip: true, resetScrollTop: true });
+    else { run(); if (npBodyEl) npBodyEl.scrollTop = 0; }
   }
   let _notesDeferredRenderTimer = 0, _notesIdlePreRenderTimer = 0;
   async function loadNotebook(force = false) {
@@ -667,7 +696,7 @@
     lastLayoutResizeW = innerWidth;
     if (!wChanged && !activeWorkerKey && (!pane || pane.hidden)) return;
     finishDrawerGlide(true); finishSideGlide(true);
-    if (view === "collie" && wChanged) { clearCollieShiftInline(); syncCollieTopHeight(); syncNotebookVisibility({ immediate: true }); }
+    if (view === "collie" && wChanged) { stopNotebookMorph(); clearCollieShiftInline(); syncCollieTopHeight(); syncNotebookVisibility({ immediate: true }); }
     if (wChanged) {
       const histSyncNow = isDrawerHistorySyncEnabled();
       if (histSyncNow !== drawerHistorySyncActive) { drawerHistorySyncActive = histSyncNow; if (!histSyncNow) drawerHistoryGen++; }

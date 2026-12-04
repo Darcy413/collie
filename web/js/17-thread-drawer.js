@@ -427,12 +427,12 @@
     const activeRowsHtml = shownActive.length
       ? primaryActive.map((r) => renderRow(r, true)).join("") +
         (extraActive.length
-          ? `<div class="np-fold np-fold-more" style="--stagger: 55ms"><div class="np-fold-inner"><div class="np-th-sublist">${extraActive.map((r) => renderRow(r, true)).join("")}</div></div></div>`
+          ? `<div class="np-fold np-fold-more" style="--stagger: 40ms"><div class="np-fold-inner"><div class="np-th-sublist">${extraActive.map((r) => renderRow(r, true)).join("")}</div></div></div>`
           : "")
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
     const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
     const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 65ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
+      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
       : "";
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
@@ -462,15 +462,21 @@
     if (toggleBtn) {
       e.preventDefault();
       e.stopPropagation();
-      inactiveThreadsOpen = !inactiveThreadsOpen;
+      const willOpen = !inactiveThreadsOpen;
       const sec = toggleBtn.closest?.(".np-th-sec-inactive");
-      if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
-      toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
-      const body = sec?.querySelector?.(".np-th-inactive-body");
-      if (body) {
-        if ("inert" in body) body.inert = !inactiveThreadsOpen;
-        body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
-      }
+      const mutate = () => {
+        inactiveThreadsOpen = willOpen;
+        if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
+        toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
+        const body = sec?.querySelector?.(".np-th-inactive-body");
+        if (body) {
+          if ("inert" in body) body.inert = !inactiveThreadsOpen;
+          body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
+        }
+      };
+      if (typeof runNotebookMorph === "function") {
+        runNotebookMorph(mutate, { isCollapse: !willOpen, skipRowFlip: true, collapseHold: !willOpen ? sec : null });
+      } else mutate();
       return;
     }
     const item = e.target.closest("[data-th-pick]");

@@ -22736,8 +22736,6 @@
       peersPayload = pr;
       d.data = pr;
       d._dataSig = nextSig;
-      // Keep the global peer-avatar map (used by main-chat peer-note rows) in
-      // sync with every modal refresh; a changed fingerprint repaints surfaces.
       if (seedPeerAvatarData(pr)) repaintPeerAvatarSurfaces();
       if (!d.defaultModeSaving) {
         const serverMode = peerModeInfo(pr?.default_mode).id;
@@ -22768,8 +22766,6 @@
     } catch {}
   }
 
-  // Returns true when the card is available (cache hit or fresh fetch),
-  // false when the fetch failed or the modal/sequence was superseded.
   async function ensurePeerInvite(reset = false) {
     if (!intModal?.open || intModalKind !== "peers" || !intModalDraft) return false;
     const d = intModalDraft;
@@ -23083,8 +23079,6 @@
     const n = items.length;
     if (!n) return { topics: [], days: [] };
 
-    // Disjoint-set union groups messages by explicit topic_id / thread topic,
-    // in_reply_to chains, and natural conversational proximity for legacy untagged rows.
     const parent = Array.from({ length: n }, (_, i) => i);
     function find(x) {
       let r = x;
@@ -23906,8 +23900,6 @@
       historyAnchorMsgId: "",
       historyAnchorEntryId: directHistoryPeerId ? (opts.entryId || "") : "",
       historyAnchorTopicId: directHistoryPeerId ? (opts.topicId || "") : "",
-      // When opened from the first-run Pals enable toggle, auto-focus the
-      // card name editor so the user can set a recognizable name immediately.
       focusNameOnce: !!opts.focusName,
       genMode: peerModeInfo(data?.default_mode).id,
       defaultModeSaving: false,
@@ -23940,14 +23932,10 @@
       busyPeerId: "",
       activeModeTarget: null, // { kind: "default" | "add" | "approve" | "peer", peerId?, triggerEl }
       activeActionPeerId: "",
-      // Inline note rename for an already-added pal: the name cell itself is
-      // the trigger; draft/busy state drives the per-row editor re-render.
       renamingPeerId: "",
       renameDraft: "",
       renameBusyId: "",
       renameBlurTimer: 0,
-      // v0.3.25 per-peer one-line note on added rows: the faint subtext under
-      // the name is itself the inline-edit trigger; saves PATCH {note}.
       noteEditingId: "",
       noteDraft: "",
       noteBusyId: "",
@@ -23966,8 +23954,6 @@
     if (!directHistoryPeerId) {
       schedulePeerTabInk({ animate: false, preferObserver: true });
     }
-    // Move initial focus silently onto the dialog heading (tabindex="-1", outline:none)
-    // so neither the close icon nor top tabs receive a stray focus box on open.
     if (!wasOpen && !d.focusNameOnce) {
       try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {}
     }
@@ -23979,8 +23965,6 @@
     // Refresh live peers data in the background in case another device changed it.
     refreshPeerModalData();
     if (d.focusNameOnce && !directHistoryPeerId) {
-      // Wait for showModal's default focus settlement and the mounted card
-      // controls, then open the inline name editor via its canonical trigger.
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (intModal?.open && intModalKind === "peers" && intModalDraft === d) {
           $("#peer-name-display-btn")?.click();
@@ -24210,8 +24194,6 @@
     if (!pop || !triggerEl) return;
     // Clear any prior instant-hide flag and hand positioning back to the normal path.
     pop.classList?.remove("is-instant-hide");
-    // A rapid reopen may race the previous close-fade pin; hand positioning
-    // back to the normal anchor/fallback path.
     releasePopoverClosePin(pop);
     // Close any other open peer popover first.
     for (const id of ["#peer-mode-popover", "#peer-action-popover"]) {
@@ -24281,8 +24263,6 @@
       });
       pop.addEventListener("toggle", (ev) => {
         if (ev.newState !== "closed") return;
-        // Freeze the closing menu at its open spot BEFORE the anchor name is
-        // torn down below; otherwise the exit fade plays out at (0,0).
         if (!pop._skipClosePin) pinPopoverForClose(pop);
         const meta = peerPopOpenMeta;
         if (meta.pop !== pop) return;
@@ -24377,8 +24357,6 @@
             const savedMode = peerModeInfo(res?.default_mode || next).id;
             d.genMode = savedMode;
             if (d.data) d.data.default_mode = savedMode;
-            // The settings response omits the peer list; re-fetch the full
-            // payload so signature/list stay aligned with server truth.
             const pr = await api("/api/super/peers").catch(() => null);
             if (pr && intModal?.open && intModalKind === "peers" && intModalDraft === d) {
               peersPayload = pr;
@@ -24389,16 +24367,12 @@
             const cardOk = await ensurePeerInvite(false);
             if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
             if (!cardOk) {
-              // The mode is persisted, but the card/QR refresh failed: say so
-              // explicitly instead of claiming the whole switch succeeded.
               toast(tx("peer.defaultModeCardRefreshFailed", "默认模式已保存，但名片刷新失败，请点名片上的重试"), "attn");
             } else {
               toast(tx("peer.defaultModeSaved", "默认接待方式已设为「{mode}」", { mode: peerModeInfo(d.genMode).short }));
             }
           } catch (err) {
             if (intModalDraft === d) {
-              // Persistence failed: roll the optimistic selection back and
-              // surface the real error — never show the success toast.
               d.genMode = prevMode;
               if (d.data) d.data.default_mode = prevMode;
               d._dataSig = peerDataSig(d.data);
@@ -24660,8 +24634,6 @@
       return;
     }
     if (preferObserver) {
-      // ResizeObserver fires after layout and before paint on the current frame with
-      // zero forced layout; fall back on the next frame only if box size did not change.
       peerTabInkRAF = requestAnimationFrame(() => {
         peerTabInkRAF = 0;
         if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historyPeerId) return;
@@ -24911,11 +24883,7 @@
     }
   }
 
-  // Pencil glyph for the inline rename trigger (also reused by the action
-  // popover item).
   const PEER_RENAME_PENCIL_SVG = `<svg class="pm-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-  // Same quiet pencil glyph for the one-line note / bio cells; the CSS hides
-  // it until hover / focus / coarse pointers so faint subtext stays clean.
   const PEER_NOTE_PENCIL_SVG = `<svg class="pm-note-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const PEER_BIO_PENCIL_SVG = `<svg class="pm-bio-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 
@@ -25191,8 +25159,6 @@
     d.renameDraft = cur.name || "";
     d.renameBusyId = "";
     patchPeerHeaderAndList();
-    // The editor is parsed synchronously by innerHTML above; focus/select so
-    // typing replaces the old note immediately.
     const inp = $("#peer-list-slot")?.querySelector?.(`[data-peer-rename-input="${pid}"]`);
     if (inp) {
       inp.focus?.();
@@ -25212,8 +25178,6 @@
     const curName = String(p?.name || "").trim();
     const next = String(inp?.value != null ? inp.value : (d.renameDraft || "")).trim();
 
-    // Esc, blur-cancel intent, empty or unchanged: leave edit mode without a
-    // request. Empty explicit save gets a gentle bilingual toast.
     if (!save || !next || next === curName) {
       const emptySave = save && !next;
       d.renamingPeerId = "";
@@ -25238,8 +25202,6 @@
       if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
       d.data = pr;
       d._dataSig = peerDataSig(pr);
-      // A newer rename session may have taken over the row while the request
-      // was in flight; only clear our own editor state in that case.
       if (d.renamingPeerId === pid) {
         d.renamingPeerId = "";
         d.renameDraft = "";
@@ -25299,8 +25261,6 @@
     const curNote = String(p?.note || "").trim();
     const next = String(inp?.value != null ? inp.value : (d.noteDraft || "")).trim();
 
-    // Esc or unchanged: leave edit mode without a request. Unlike the name
-    // cell, an empty value is a legitimate save (clear the note).
     if (!save || next === curNote) {
       d.noteEditingId = "";
       d.noteDraft = "";
@@ -25422,8 +25382,6 @@
     if (!d || intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p || p.status !== "pending_incoming") return;
-    // Switching from the name cell: flush the mounted name into the stage and
-    // close the name cell before re-rendering (see flushPendingStageInputs).
     if (d.pendingNameEditingId === pid) {
       flushPendingStageInputs(pid);
       d.pendingNameEditingId = "";
@@ -25451,8 +25409,6 @@
     const next = String(inp?.value != null ? inp.value : (d.pendingNoteDraft || "")).trim();
     d.pendingNoteEditingId = "";
     d.pendingNoteDraft = "";
-    // Enter/blur stages the value (empty = staged clear); Esc leaves the
-    // previous stage untouched.
     if (save) stage.note = next;
     patchPeerHeaderAndList();
     const trig = slot?.querySelector?.(`[data-peer-pending-note="${pid}"]`);
@@ -25563,8 +25519,6 @@
       d.data = pr;
       d._dataSig = peerDataSig(pr);
       d.hubBioInput = pr.hub_bio || next;
-      // The invite payload encodes the bio as the other side's initial note;
-      // drop the cached invite so the QR/link regenerate with the new bio.
       d.invitesByMode = {};
       cachedPeerInvite = null;
       d.savingHubBio = false;
@@ -26108,8 +26062,6 @@
     });
     $("#peer-adv-copy-code")?.addEventListener("click", async () => {
       if (!d.invite?.invite_code) return;
-      // Same first-run guard as the primary copy CTA: an unconfirmed auto
-      // name should be recognized before the invite code is copied.
       if (d.data?.name_auto === true) {
         openNameEditor();
         nudgePeerNameHint();
@@ -26334,8 +26286,6 @@
       });
     });
 
-    // One-line note subtext on added rows: click the faint line (or its
-    // pencil) to edit; Enter / blur saves via PATCH {note}, Esc cancels.
     slot.querySelectorAll("[data-peer-note]").forEach((btn) => {
       btn.addEventListener("click", () => startPeerNote(btn.dataset.peerNote));
     });
@@ -26365,8 +26315,6 @@
       });
     });
 
-    // Pending approval cards: the requester name and the seeded note are
-    // inline-edited into staged drafts and submitted together with Approve.
     slot.querySelectorAll("[data-peer-pending-rename]").forEach((btn) => {
       btn.addEventListener("click", () => startPendingNameEdit(btn.dataset.peerPendingRename));
     });
@@ -33025,8 +32973,6 @@
     st.className = "status " + stVal;
     st.title = stErr;
     st.innerHTML = `<span class="dot ${esc(stVal)}" aria-hidden="true"></span>${esc(STATUS_LABEL[stVal] || stVal)}`;
-    // With more than one computer, say which one it runs on; its own home
-    // folder shortens to ~ (big Linux boxes keep homes outside /home).
     const ms = state.machines || [];
     const home = ms.find((m) => m.id === (v.machine || ""))?.home;
     const cwd = home && (v.cwd || "").startsWith(home) ? "~" + v.cwd.slice(home.length) : tilde(v.cwd);
@@ -33034,8 +32980,6 @@
     const dh = $("#d-handoff");
     if (dh) dh.hidden = !(v.is_agent && !isCollieOwned(v) && v.name !== ROUTER && stVal !== "gone");
     renderWorkerModel(v);
-    // The pane may have shown up before the page knew what it is (a fresh
-    // terminal): once it does, switch to the view that fits.
     if (view === "pane" && $("#viewer").dataset.mode && $("#viewer").dataset.mode !== curMode()) { closeStream(); resetChat(); resetScreen(); openStream(); }
     $("#input").placeholder = v.name === ROUTER ? tx("detail.inputRouterPh", "直接在 Collie 的终端里输入…") : v.is_agent ? tx("detail.inputKindPh", "给 {kind} 发消息…", { kind: KIND_LABEL[v.kind] || v.kind }) : tx("detail.inputShellPh", "输入命令…");
     syncQuotaContext();
@@ -33052,8 +32996,6 @@
     });
   });
 
-  // What model an agent was started with, recorded when Collie (the launcher
-  // or a spawn) started it. Agents started by hand elsewhere show nothing.
   function clearDetailModel(resetKey = false) {
     const el = $("#d-model");
     if (!el) return;
@@ -33118,8 +33060,6 @@
   let screenSelecting = false;
   let screenCursorOffBottom = false;
 
-  // A plain shell has no conversation to show, so it opens on the screen.
-  // With Developer Mode off (default), agent sessions stay strictly on clean conversation mode (#t12833).
   const isBootingPane = (paneId, v = find(paneId), w = getWorkerLookup().byPane.get(paneId)) =>
     isBootingAgentWorker({ supW: w, livePane: v, liveAgent: v?.is_agent ? v : null });
   const isShell = () => { const v = find(current); return !!v && !v.is_agent && !isBootingPane(current, v); };
@@ -33516,15 +33456,11 @@
         },
       },
     });
-    // Vertical wheel scrolls xterm's native scrollback buffer; horizontal wheel pans #screen;
-    // never translate wheel into Up/Down arrow keys when buffer has no scrollback.
     term.attachCustomWheelEventHandler((e) => {
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return false;
       if (!term?.buffer?.active?.baseY) return false;
       return true;
     });
-    // Mobile 2D touch pan: let horizontal swipes scroll #screen horizontally without xterm
-    // calling preventDefault(), while vertical swipes scroll xterm's scrollback buffer.
     let touchStartX = 0, touchStartY = 0, touchAxis = "";
     el.addEventListener("touchstart", (e) => {
       if (e.touches.length !== 1) return;
@@ -33544,8 +33480,6 @@
     term.open(el);
     term.onData(typeIntoPane);
     term.onScroll(handleScreenScrollChange);
-    // xterm's Viewport._handleScroll sets suppressScrollEvent=true on native wheel/scrollbar scroll,
-    // so listen passively on .xterm-viewport as well (reads only pure-JS buffer.baseY/viewportY).
     el.querySelector(".xterm-viewport")?.addEventListener("scroll", handleScreenScrollChange, { passive: true });
     bindTermUX(term, el, {
       setSelecting: (v) => { screenSelecting = v; },
@@ -33558,8 +33492,6 @@
         }
       },
     });
-    // The terminal is the input: tap or click it and type. (A drag that
-    // selected text, or scrolled the screen sideways, isn't a tap.)
     el.addEventListener("click", () => { if (!term.hasSelection()) term.focus(); });
     term.textarea?.setAttribute("enterkeyhint", "enter");
     term.textarea?.addEventListener("focus", () => $("#viewer").classList.add("typing"));
@@ -33955,8 +33887,6 @@
     term.write(delta.out, () => {
       if (seq !== screenSeq) return;
       screenWriting = false;
-      // Zero-reflow scroll sync: uses pure-JS xterm buffer viewportY/baseY instead of
-      // synchronous DOM `scrollHeight` reads inside the write callback and rAF.
       applyScroll();
       if (screenQueuedFrame) {
         const nextF = screenQueuedFrame;
@@ -34206,8 +34136,6 @@
       }
       if (pin.mode === "anchor") {
         if (Math.abs(st - pin.lastWrittenST) <= 4) return;
-        // Distinguish real user scrolling from native browser overflow-anchor shift:
-        // if the resolved anchor still sits at its target viewport relTop, browser anchored it.
         const resolved = resolvePrependAnchor(el, sc, pin.anchors);
         if (resolved && typeof resolved.node.getBoundingClientRect === "function" && typeof sc.getBoundingClientRect === "function") {
           const curRelTop = resolved.node.getBoundingClientRect().top - sc.getBoundingClientRect().top;
@@ -34909,8 +34837,6 @@
           if (primaryOut.length === 0 && expCapOut.length === 0 && cr.bottom <= scTop + 0.5 && j < kids.length - 1) continue;
           const isExpCap = !!(ch.classList?.contains?.("tl-capsule") && ch.classList?.contains?.("is-expanded"));
           if (isExpCap) {
-            // Capture the first visible steps inside an expanded capsule so prepending
-            // older steps into the same capsule anchors to the reader's step with 0px drift.
             const railKids = ch.querySelector?.(".tl-rail-inner")?.children;
             if (railKids && railKids.length) {
               let capturedSteps = 0;
@@ -35025,8 +34951,6 @@
     el._loadMore = url && (() => { el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); });
   }
 
-  // Scrolled to the top of a conversation: fetch the page before the oldest
-  // message shown, keeping the reader's place with 0px anchor drift.
   async function loadEarlier(el, opts = null) {
     if (!el || el._loadingEarlier || !el._earlierURL) return;
     const cursor = earlierCursor(el);
@@ -35196,8 +35120,6 @@
       if (existingRow) {
         const addedTurns = getThreadTurnNodes(el).length - prevTurnCount;
         if (addedTurns >= 1) {
-          // Removing the top slot during the DOM write phase before the single
-          // anchor measurement combines prepended height and row removal into one layout.
           syncEarlierRow(el, "none");
         } else {
           deferRowCheckToRead = true;
@@ -35262,8 +35184,6 @@
         }
       }
       if (s.style) s.style.overflowAnchor = prevOA;
-      // Arm bounded anchor re-alignment for late layout shifts (rich content,
-      // code blocks, images, fold transitions, SSE redraws); cancels immediately on user scroll.
       armThreadAnchorPin(el, {
         anchors,
         lastWrittenST: s.scrollTop,
@@ -35687,8 +35607,6 @@
       body = body.replace(/^  /gm, "").trim();
     }
 
-    // Light Worker follow-up batches (legacy "[collie] Follow-up …" and new
-    // bracket-free "Follow-up (ref #t…):" / "Follow-ups (N):" formats).
     if (WORKER_FOLLOW_WRAP_RE.test(body)) {
       isWorkerFollow = true;
       isEventEnvelope = true;
@@ -35724,8 +35642,6 @@
       body = body.replace(WORKER_BRIEF_FOOT_RE, "").trim();
     }
 
-    // New task-first brief: remove the trailing collaboration footer before the
-    // spill-tail detection so an oversized brief still restores fullTask.
     const newFootM = WORKER_BRIEF_FOOT_NEW_RE.exec(body);
     if (newFootM) {
       isTaskBrief = true;
@@ -36711,8 +36627,6 @@
     el.classList.remove("is-switching-load");
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) return;
-    // Measure visible stagger targets BEFORE appending .wd-skel-veil so getBoundingClientRect()
-    // reuses the clean layout committed by stick() instead of forcing a second full layout pass.
     const { lastTarget, settleMs } = applyWdRevealStagger(el, "reveal");
     if (opts?.fromSkel) spawnWdSkelVeil(el, opts.skelOpacity || "");
     el._revealBackfillDelay = Math.max(220, Math.min(320, settleMs));
@@ -37054,8 +36968,6 @@
         }
       }
     }
-    // Reconcile the 3-row micro-viewport by data-step-id so existing rows never replay enter motion,
-    // and keep the last live rows inside .tl-ticker-clip while is-live -> is-done collapses smoothly.
     const curVp = curCap.querySelector(":scope > .tl-ticker-shell .tl-ticker-viewport");
     const nextVp = nextCap.querySelector(":scope > .tl-ticker-shell .tl-ticker-viewport");
     if (curVp && nextVp && curVp.dataset && nextVp.dataset && nextVp.dataset.toggleCapsule !== undefined) {
@@ -37199,8 +37111,6 @@
           if (nextChild.dataset.compactKey !== undefined) curChild.dataset.compactKey = nextChild.dataset.compactKey;
         }
         if (k === "u") {
-          // Keep user bubble / folded task brief untouched unless prompt key actually changed,
-          // except smoothly auto-collapsing the startup-open task brief when first progress arrives.
           const curPk = curChild.dataset?.promptKey || curChild.querySelector?.("[data-prompt-key]")?.dataset?.promptKey || "";
           const nextPk = nextChild.dataset?.promptKey || nextChild.querySelector?.("[data-prompt-key]")?.dataset?.promptKey || "";
           if (curPk && curPk === nextPk) {
@@ -37458,8 +37368,6 @@
     el._startupBriefAutoExpanded = !!(canAutoExpandBrief && groups[0]?.user?.isFirstUser);
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
-    // Preserve capsule open/closed/pinned state when loadEarlier shifts a prefix turn's ID
-    // (e.g. openTail() "turn-0" -> real byte-offset "turn-128") or renumbers segments.
     migrateTlStateOnPrepend(groups, tlState);
     // Apply userPinned promotion when an active turn completes (active -> done).
     syncTlTurnTransitions(groups, tlState);
@@ -37482,8 +37390,6 @@
     bindLazyToolRuns(el);
 
     const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, isEnded: !!liveCtx.isEnded, awaitingFirstProgress, canAutoExpandBrief, hasRunningStep: false, hasTimedRunningStep: false };
-    // Live incremental tail patching while tail-window chunking/backfill is active:
-    // keeps 60fps open glide & mobile slide intact while streaming newly arrived output in-place.
     if (prevChunkState && !el._animateEarlierPrepend && (!rest || rest.atBottom) && typeof document.createElement === "function") {
       const cs = prevChunkState;
       const mountedOldIds = cs.turnIds.slice(cs.curStart);
@@ -37668,8 +37574,6 @@
       };
       el._fillViewportTail = fillViewportTail;
       if (!skipSyncScroll) {
-        // Batch DOM writes (prompt state + rich hydration) BEFORE the first layout read
-        // inside fillViewportTail()/stick() to eliminate redundant forced synchronous layouts.
         syncExpandedPrompts(el);
         hydrateRichContent(el, { skipScrollPin: true });
         const didFill = fillViewportTail();
@@ -37677,8 +37581,6 @@
           syncExpandedPrompts(el);
           hydrateRichContent(el, { skipScrollPin: true });
         }
-        // ALWAYS commit bottom scroll position BEFORE starting the reveal animation
-        // so the viewport is 100% positioned (0px jump) on the very first visible frame.
         stick(el, true);
       }
       if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel, skelOpacity });
@@ -37687,8 +37589,6 @@
       const prependNext = () => {
         el._chunkTimer = 0;
         if (el._chunkState !== cs || (drawOpts?.isAlive && !drawOpts.isAlive())) { cancelChunking(); return; }
-        // Never mutate scrollTop or prepend above the viewport while the user's finger is touching
-        // the scroller (prevents iOS WebKit ScrollingTree scroll-offset fights & jumps).
         if (el._wdTouchActive) {
           el._chunkTimer = setTimeout(prependNext, 120);
           return;
@@ -37702,8 +37602,6 @@
         const chunkHtml = cs.blocks.slice(nextStart, cs.curStart).join("");
         const scEl = scroller(el);
         const distBot = scEl ? (scEl.scrollHeight - scEl.scrollTop - scEl.clientHeight) : 0;
-        // Strict bottom check (<=2px): if the user already nudged upward (even 10-50px),
-        // preserve their exact visual anchor instead of yanking them back to bottom.
         const atBottom = !scEl || (el._trackedAtBottom !== false && distBot <= 2);
         const prevSH = scEl ? scEl.scrollHeight : 0;
         const prevST = scEl ? scEl.scrollTop : 0;
@@ -37923,8 +37821,6 @@
           }
         }
       } else if (el._animateEarlierPrepend && oldKeys.length === 1 && turnNodes[0]) {
-        // Single coarse turn prepend: keep turnNodes[0] and its surviving inner
-        // [data-anchor-key] blocks alive in place instead of tearing down innerHTML.
         const lastNext = parseHtmlNodes(blocks[blocks.length - 1])?.[0];
         const curTurn = turnNodes[0];
         const curKids = curTurn.children ? Array.from(curTurn.children) : [];
@@ -38049,8 +37945,6 @@
       }
     }
     if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel, skelOpacity });
-    // Too short to scroll, with more before it: there is no top to scroll
-    // to, so bring the earlier page in now (coalesced per generation).
     scheduleAutoLoadEarlier(el);
   }
 
@@ -47573,7 +47467,7 @@
   const npExpBtn = $("#np-exp-btn");
   const npSecPlansEl = $("#np-sec-plans"), npPlansCountEl = $("#np-plans-count"), npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list"), npPlansTreeEl = $("#np-plans-tree"), npPlansGroupsEl = $("#np-plans-groups"), npPlansFootEl = $("#np-plans-foot");
-  const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body");
+  const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body"), npRefEl = $("#np-ref");
   const thHeadDot = $("#collie-threads-dot"), npThreadsBarEl = $("#np-threads-bar"), npThreadsReadAllEl = $("#np-threads-read-all"), thPopList = $("#collie-threads-list");
 
   function normalizeNotesTab(v) { return (v === "notes" || v === "threads" || v === "pins") ? v : "threads"; }
@@ -47599,7 +47493,7 @@
     if (reservePx <= 0) return 0;
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
     const free = (Math.max(0, innerWidth - sideW) - currentColW()) / 2;
-    return -Math.min(reservePx / 2, Math.max(0, free - 20));
+    return Math.round(-Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
   }
   function syncCollieTopThreadClearance(px) {
     const topEl = $("#v-collie .collie-top");
@@ -47631,7 +47525,7 @@
       stopCollieShiftRAF(); settle(); return;
     }
     stopCollieShiftRAF();
-    const dur = 240, t0 = performance.now();
+    const dur = 250, t0 = performance.now();
     colEl?.classList?.add("is-collie-gliding");
     const startTr = `translate3d(${fromX.toFixed(2)}px, 0, 0)`;
     for (const el of els) el.style.transform = startTr;
@@ -47639,7 +47533,7 @@
     const step = (now) => {
       if (sync) { _collieShiftRAF = 0; settle(); return; }
       const p = Math.min(1, Math.max(0, (now - t0) / dur));
-      _collieShiftCur = fromX + delta * easeOutSilk(p);
+      _collieShiftCur = fromX + delta * easeOutNote(p);
       if (p >= 1) { _collieShiftRAF = 0; settle(); return; }
       const tr = `translate3d(${_collieShiftCur.toFixed(2)}px, 0, 0)`;
       for (const el of els) el.style.transform = tr;
@@ -47759,28 +47653,52 @@
     threadsExpanded = want;
     const changed = want !== notesExpanded;
     notesExpanded = want;
-    syncNotebookExpanded();
-    if (typeof renderNotebookPins === "function") renderNotebookPins();
-    if (changed && npBodyEl) npBodyEl.scrollTop = 0;
+    if (!changed) {
+      syncNotebookExpanded();
+      if (typeof renderNotebookPins === "function") renderNotebookPins();
+      return;
+    }
+    const activePanel = sidePaneActiveMode === "notes" ? npPanelTasksEl : sidePaneActiveMode === "pins" ? npPanelPinsEl : npPanelThreadsEl;
+    runNotebookMorph(() => {
+      syncNotebookExpanded();
+      if (typeof renderNotebookPins === "function") renderNotebookPins();
+    }, {
+      isCollapse: !want,
+      resetScrollTop: true,
+      collapseHold: !want && sidePaneActiveMode !== "pins" ? notesPane : null,
+      revealNewPins: want && sidePaneActiveMode === "pins",
+      revealMobileFolds: want && !isWideNotesViewport() ? activePanel : null,
+    });
   }
   function toggleNotebookRefFold(key) {
     if (!NOTES_REF_KEYS.includes(key)) return;
-    const snap = gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
     const willFold = !notesFolded.has(key);
-    willFold ? notesFolded.add(key) : notesFolded.delete(key);
-    store.set("notesFold", [...notesFolded]);
-    syncNotebookRefSections();
-    if (!willFold) gmIn($(`#np-body-${key}`), "is-gm-item-in");
-    gmFlip(snap, npBodyEl, 190);
+    runNotebookMorph(() => {
+      willFold ? notesFolded.add(key) : notesFolded.delete(key);
+      store.set("notesFold", [...notesFolded]);
+      syncNotebookRefSections();
+    }, {
+      isCollapse: willFold,
+      skipRowFlip: true,
+      revealEl: !willFold ? $(`#np-body-${key}`) : null,
+      revealCls: "is-gm-item-in",
+    });
   }
   function toggleNotebookRefExpand(key) {
     if (!NOTES_REF_KEYS.includes(key)) return;
-    const snap = gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
-    notesFolded.delete(key);
-    notesRefExpanded.has(key) ? notesRefExpanded.delete(key) : notesRefExpanded.add(key);
-    syncNotebookRefSections();
-    if (notesRefExpanded.has(key)) gmIn($(`#np-body-${key}`), "is-gm-swap");
-    gmFlip(snap, npBodyEl, 190);
+    const sec = key === "plans" ? npSecPlansEl : $(`#np-sec-${key}`);
+    const willOpen = !notesRefExpanded.has(key);
+    runNotebookMorph(() => {
+      notesFolded.delete(key);
+      willOpen ? notesRefExpanded.add(key) : notesRefExpanded.delete(key);
+      syncNotebookRefSections();
+    }, {
+      isCollapse: !willOpen,
+      skipRowFlip: true,
+      collapseHold: !willOpen && key !== "plans" ? sec : null,
+      revealEl: key === "plans" ? (willOpen ? npPlansTreeEl : npPlansListEl) : (willOpen && !isWideNotesViewport() ? $(`#np-body-${key}`) : null),
+      revealCls: key === "plans" ? (willOpen ? "is-np-reveal" : "is-gm-swap") : "is-np-reveal",
+    });
   }
   function pickCompactGoals(allPlans, limit = NOTES_COMPACT_PLANS) {
     const doing = [], ready = [], confirm = [], waiting = [];
@@ -47842,13 +47760,13 @@
     }
     const taskRowHTML = (tk) => {
       const dotCls = tk.tone === "attn" ? "is-attn" : tk.tone === "idle" ? "is-idle" : "";
-      const noteHtml = tk.note ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner"><div class="np-item-note">${esc(tk.note)}</div></div></div>` : "";
+      const noteHtml = tk.note ? `<div class="np-fold" style="--stagger: 25ms"><div class="np-fold-inner"><div class="np-item-note">${esc(tk.note)}</div></div></div>` : "";
       return `<li><button type="button" class="np-item" data-np-task="${esc(tk.id)}" data-np-entry="${esc(tk.entry_id || "")}" data-np-worker="${esc(tk.worker || "")}" data-np-title="${esc(tk.title || "")}" data-np-note="${esc(tk.note || "")}" data-np-path="${esc(tk.path || "")}" data-np-file-path="${esc(tk.file_path || "")}" title="${esc(tk.note ? tk.title + " · " + tk.note : tk.title)}"><div class="np-item-main"><span class="np-dot ${dotCls}" aria-hidden="true"></span><span class="np-item-title">${esc(tk.title)}</span></div>${noteHtml}</button></li>`;
     };
     const tasksListEl = $("#np-tasks-list");
     if (tasksListEl) {
       tasksListEl.innerHTML = allTasks.length
-        ? allTasks.slice(0, NOTES_COMPACT_TASKS).map(taskRowHTML).join("") + (extraTasks.length ? `<li class="np-fold np-fold-more" style="--stagger: 65ms"><div class="np-fold-inner"><ul class="np-list">${extraTasks.map(taskRowHTML).join("")}</ul></div></li>` : "")
+        ? allTasks.slice(0, NOTES_COMPACT_TASKS).map(taskRowHTML).join("") + (extraTasks.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraTasks.map(taskRowHTML).join("")}</ul></div></li>` : "")
         : `<li class="np-empty">${esc(tx("notes.emptyTasks", "暂无进行中事项"))}</li>`;
     }
 
@@ -47900,13 +47818,13 @@
     if (filesCntEl) filesCntEl.textContent = allFiles.length > 0 ? String(allFiles.length) : "";
     const fileRowHTML = (f) => {
       const ext = String(f.ext || "").toLowerCase(), sub = [f.name, f.at ? hhmm(f.at) : ""].filter(Boolean).join(" · ");
-      const subHtml = sub ? `<div class="np-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-file-sub">${esc(sub)}</div></div></div>` : "";
+      const subHtml = sub ? `<div class="np-fold" style="--stagger: 25ms"><div class="np-fold-inner"><div class="np-file-sub">${esc(sub)}</div></div></div>` : "";
       return `<li><button type="button" class="np-file" data-np-file="${esc(f.path)}" title="${esc(f.path)}"><div class="np-file-main"><svg class="np-file-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext${ext === "html" || ext === "htm" ? " is-html" : ""}">${esc(ext.toUpperCase())}</span></div>${subHtml}</button></li>`;
     };
     const filesListEl = $("#np-files-list");
     if (filesListEl) {
       filesListEl.innerHTML = allFiles.length
-        ? allFiles.slice(0, NOTES_COMPACT_FILES).map(fileRowHTML).join("") + (extraFiles.length ? `<li class="np-fold np-fold-more" style="--stagger: 85ms"><div class="np-fold-inner"><ul class="np-list">${extraFiles.map(fileRowHTML).join("")}</ul></div></li>` : "")
+        ? allFiles.slice(0, NOTES_COMPACT_FILES).map(fileRowHTML).join("") + (extraFiles.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraFiles.map(fileRowHTML).join("")}</ul></div></li>` : "")
         : `<li class="np-empty">${esc(tx("notes.emptyFiles", "今日暂无新产物"))}</li>`;
     }
 
@@ -47921,7 +47839,7 @@
     const timersListEl = $("#np-timers-list");
     if (timersListEl) {
       timersListEl.innerHTML = allTimers.length
-        ? allTimers.slice(0, NOTES_COMPACT_TIMERS).map(timerRowHTML).join("") + (extraTimers.length ? `<li class="np-fold np-fold-more" style="--stagger: 105ms"><div class="np-fold-inner"><ul class="np-list">${extraTimers.map(timerRowHTML).join("")}</ul></div></li>` : "")
+        ? allTimers.slice(0, NOTES_COMPACT_TIMERS).map(timerRowHTML).join("") + (extraTimers.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraTimers.map(timerRowHTML).join("")}</ul></div></li>` : "")
         : `<li class="np-empty">${esc(tx("notes.emptyTimers", "暂无待跑定时"))}</li>`;
     }
 
@@ -47960,6 +47878,7 @@
     const wasHidden = notesPane.classList.contains("is-hidden"), hadNotes = col.classList.contains("has-notes");
     const stateUnchanged = (wasHidden === !wantOpen) && (hadNotes === keepSlot), modeChanged = prevMode !== sidePaneActiveMode;
     if (stateUnchanged && !modeChanged && !wantOpen && !opts.force) { notesOpen = false; return; }
+    if (!wantOpen || immediate) stopNotebookMorph();
     if (immediate && !stateUnchanged) {
       col.classList.add("no-notes-anim");
       if (_noNotesAnimRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_noNotesAnimRAF); _noNotesAnimRAF = 0; }
@@ -47989,7 +47908,7 @@
       _collieShiftTarget = shiftMode === "notes" && wideNotes ? computeCollieShiftPx(280, preSideW) : 0;
     } else syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || blockedByDrawer, sideW: preSideW });
     if (wasHidden !== !wantOpen) {
-      notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + 280 : 0;
+      notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + 300 : 0;
       if (innerWidth <= 760) {
         if (immediate) { clearSheetWillChange(notesPane); if (notesScrim) clearSheetWillChange(notesScrim); }
         else { promoteSheetWillChange(notesPane, "transform", 320); if (notesScrim) promoteSheetWillChange(notesScrim, "opacity", 320); }
@@ -48016,7 +47935,7 @@
       if (btn) { btn.classList.toggle("on", on); btn.setAttribute("aria-selected", on ? "true" : "false"); btn.tabIndex = on ? 0 : -1; }
       if (panel) panel.hidden = !on;
     }
-    const swapDone = opts.animateModeSwap && modeChanged && !wasHidden && !immediate && wantOpen && gmNotes();
+    const swapDone = opts.animateModeSwap && !opts.skipSwapFlip && modeChanged && !wasHidden && !immediate && wantOpen && gmNotes();
     if (npHeadEl) npHeadEl.title = tx("notes.headTitle", "点击空白处切换紧凑或展开");
     if (notesBtn) {
       notesBtn.classList.toggle("on", wantOpen);
@@ -48037,7 +47956,7 @@
         if (incoming) {
           clearTimeout(_npModeAnimTimer);
           incoming.classList.remove("is-mode-entering"); void incoming.offsetWidth; incoming.classList.add("is-mode-entering");
-          _npModeAnimTimer = setTimeout(() => { _npModeAnimTimer = 0; incoming.classList.remove("is-mode-entering"); }, 170);
+          _npModeAnimTimer = setTimeout(() => { _npModeAnimTimer = 0; incoming.classList.remove("is-mode-entering"); }, 220);
         }
         if (swapDone) swapDone();
       }
@@ -48053,13 +47972,17 @@
   function switchNotebookTab(nextTab) {
     const mode = normalizeNotesTab(nextTab);
     if (sidePaneActiveMode === mode && notesOpen) return;
-    sidePaneActiveMode = mode;
-    if (isWideNotesViewport()) persistSidePanePref(mode);
-    else sidePaneOverlay = mode;
-    if (mode === "notes") loadNotebook(false);
-    else if (mode === "threads") { const entries = chatEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
-    syncNotebookVisibility({ animateModeSwap: true });
-    if (npBodyEl) npBodyEl.scrollTop = 0;
+    const shouldMorph = notesOpen && !notesPane?.classList?.contains("is-hidden");
+    const run = () => {
+      sidePaneActiveMode = mode;
+      if (isWideNotesViewport()) persistSidePanePref(mode);
+      else sidePaneOverlay = mode;
+      if (mode === "notes") loadNotebook(false);
+      else if (mode === "threads") { const entries = chatEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
+      syncNotebookVisibility({ animateModeSwap: true, skipSwapFlip: shouldMorph });
+    };
+    if (shouldMorph) runNotebookMorph(run, { skipRowFlip: true, resetScrollTop: true });
+    else { run(); if (npBodyEl) npBodyEl.scrollTop = 0; }
   }
   let _notesDeferredRenderTimer = 0, _notesIdlePreRenderTimer = 0;
   async function loadNotebook(force = false) {
@@ -48230,7 +48153,7 @@
     lastLayoutResizeW = innerWidth;
     if (!wChanged && !activeWorkerKey && (!pane || pane.hidden)) return;
     finishDrawerGlide(true); finishSideGlide(true);
-    if (view === "collie" && wChanged) { clearCollieShiftInline(); syncCollieTopHeight(); syncNotebookVisibility({ immediate: true }); }
+    if (view === "collie" && wChanged) { stopNotebookMorph(); clearCollieShiftInline(); syncCollieTopHeight(); syncNotebookVisibility({ immediate: true }); }
     if (wChanged) {
       const histSyncNow = isDrawerHistorySyncEnabled();
       if (histSyncNow !== drawerHistorySyncActive) { drawerHistorySyncActive = histSyncNow; if (!histSyncNow) drawerHistoryGen++; }
@@ -48346,6 +48269,135 @@
       if (row) { ev.preventDefault(); jumpToPinnedMessage(row.dataset.gotoPin); }
     });
   })();
+  // ───────────────────────────── Notebook Pure-GPU Morph & FLIP Controller
+  var _npMorph = null;
+  function easeOutNote(t) { return cubicBezierY(t, 0.24, 0.82, 0.30, 1); }
+  function easeOutNoteClose(t) { return cubicBezierY(t, 0.28, 0.76, 0.28, 1); }
+  function stopNotebookMorph() {
+    const m = _npMorph;
+    if (!m) return;
+    _npMorph = null;
+    if (m.raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(m.raf);
+    m.holdEl?.classList?.remove("is-np-folding");
+    if (notesPane) {
+      notesPane.classList?.remove("is-np-morph");
+      const st = notesPane.style;
+      if (st) { st.height = st.maxHeight = st.clipPath = ""; st.removeProperty("--np-cap-y"); }
+    }
+    for (const it of m.items) if (it.el?.style) it.el.style.transform = "";
+  }
+  function markNotebookReveal(els) {
+    if (!gmLive()) return;
+    let i = 0;
+    for (const el of els || []) {
+      if (!el?.classList || el.hidden) continue;
+      el.style?.setProperty("--stagger", Math.min(55, i++ * 14) + "ms");
+      gmIn(el, "is-np-reveal");
+    }
+  }
+  function runNotebookMorph(mutateFn, opts = {}) {
+    if (!(notesPane && notesOpen && gmLive() && typeof requestAnimationFrame === "function"
+      && !notesPane.classList.contains("is-hidden") && !$("#v-collie")?.classList?.contains("no-notes-anim"))) {
+      stopNotebookMorph(); mutateFn();
+      if (opts.resetScrollTop && npBodyEl) npBodyEl.scrollTop = 0;
+      return;
+    }
+    const wide = isWideNotesViewport(), fromH = (_npMorph?.curH || 0) || (notesPane.getBoundingClientRect?.()?.height || 0);
+    const wasScrolled = (npBodyEl?.scrollTop || 0) > 2;
+    const snapY = (el) => { const r = el && !el.hidden && el.isConnected && el.getBoundingClientRect?.(); return (r && r.top != null && r.height > 0) ? r.top : null; };
+    const clamp = (v, lim) => Math.max(-lim, Math.min(lim, v));
+    const refSecs = [npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")].filter(Boolean);
+    const refBefore = snapY(npRefEl), refSecBefore = new Map(), rowBefore = new Map(), pinBefore = new Map();
+    for (const s of refSecs) { const y = snapY(s); if (y !== null) refSecBefore.set(s, y); }
+    if (!opts.skipRowFlip) {
+      if (sidePaneActiveMode === "threads" && thPopList) {
+        for (const r of thPopList.children || []) if (r.classList?.contains("th-pop-item")) { const y = snapY(r); if (y !== null) rowBefore.set(r, y); }
+      } else if (sidePaneActiveMode === "notes") {
+        for (const r of $("#np-tasks-list")?.children || []) if (!r.classList?.contains("np-fold-more")) { const y = snapY(r); if (y !== null) rowBefore.set(r, y); }
+      } else if (sidePaneActiveMode === "pins") {
+        for (const r of $("#np-pins-list")?.querySelectorAll?.(".np-pin-row") || []) { const p = r.dataset?.gotoPin, y = p ? snapY(r) : null; if (y !== null) pinBefore.set(p, y); }
+      }
+    }
+    const readX0 = (npThreadsBarEl && !npThreadsBarEl.hidden) ? (npThreadsBarEl.getBoundingClientRect?.()?.left ?? null) : null;
+
+    stopNotebookMorph();
+    mutateFn();
+    if (opts.resetScrollTop && npBodyEl) npBodyEl.scrollTop = 0;
+
+    const toH = notesPane.getBoundingClientRect?.()?.height || 0;
+    const deltaH = (wide && fromH > 0 && toH > 0) ? (toH - fromH) : 0;
+    const refAfter = snapY(npRefEl), refSecAfter = new Map(), rowAfter = new Map(), pinAfter = new Map(), newPins = [];
+    for (const s of refSecs) { const y = snapY(s); if (y !== null) refSecAfter.set(s, y); }
+    for (const [el] of rowBefore) { const y = snapY(el); if (y !== null) rowAfter.set(el, y); }
+    if (!opts.skipRowFlip && sidePaneActiveMode === "pins") {
+      for (const el of $("#np-pins-list")?.children || []) {
+        const p = el.dataset?.gotoPin;
+        if (p && pinBefore.has(p)) { const y = snapY(el); if (y !== null) pinAfter.set(p, [el, y]); }
+        else if (opts.revealNewPins) newPins.push(el);
+      }
+    }
+    const readX1 = (npThreadsBarEl && !npThreadsBarEl.hidden) ? (npThreadsBarEl.getBoundingClientRect?.()?.left ?? null) : null;
+
+    const holdEl = (wide && !wasScrolled && opts.collapseHold) ? opts.collapseHold : null;
+    holdEl?.classList?.add("is-np-folding");
+    const morphCard = wide && Math.abs(deltaH) >= 1, boxH = morphCard ? Math.max(fromH, toH) : 0;
+    if (morphCard) {
+      notesPane.classList.add("is-np-morph");
+      notesPane.style.height = boxH.toFixed(2) + "px";
+      notesPane.style.maxHeight = "none";
+    }
+
+    const items = [];
+    const pushY = (el, b, a, lim, pSt = 0, pEn = 0) => {
+      if (b == null || a == null) return [0, 0];
+      const base = holdEl ? (snapY(el) ?? a) : a;
+      const st = clamp((b - base) - pSt, lim), en = clamp((a - base) - pEn, lim);
+      if (Math.abs(en - st) >= 1 || Math.abs(st) >= 1) items.push({ el, x: 0, st, en });
+      return [st, en];
+    };
+    const [refSt, refEn] = pushY(npRefEl, refBefore, refAfter, 360);
+    for (const s of refSecs) pushY(s, refSecBefore.get(s), refSecAfter.get(s), 360, refSt, refEn);
+    for (const [el, b] of rowBefore) pushY(el, b, rowAfter.get(el), 240);
+    for (const [p, [el, a]] of pinAfter) { const st = clamp(pinBefore.get(p) - a, 240); if (Math.abs(st) >= 1) items.push({ el, x: 0, st, en: 0 }); }
+    if (readX0 !== null && readX1 !== null) { const dx = clamp(readX0 - readX1, 80); if (Math.abs(dx) >= 1) items.push({ el: npThreadsBarEl, x: 1, st: dx, en: 0 }); }
+
+    if (newPins.length) markNotebookReveal(newPins);
+    if (opts.revealMobileFolds) markNotebookReveal(opts.revealMobileFolds.querySelectorAll?.(".np-fold-more"));
+    if (opts.revealEl) gmIn(opts.revealEl, opts.revealCls || "is-np-reveal");
+    if (!morphCard && !items.length) { holdEl?.classList?.remove("is-np-folding"); return; }
+
+    let maxD = Math.abs(deltaH);
+    for (const it of items) maxD = Math.max(maxD, Math.abs(it.en - it.st));
+    const closing = opts.isCollapse != null ? !!opts.isCollapse : deltaH < -0.5;
+    const dur = closing ? Math.round(Math.min(275, Math.max(220, 205 + maxD * 0.22))) : Math.round(Math.min(315, Math.max(250, 230 + maxD * 0.26)));
+    const easeFn = closing ? easeOutNoteClose : easeOutNote, t0 = performance.now();
+    const stObj = { raf: 0, curH: fromH, holdEl, items };
+    _npMorph = stObj;
+    const apply = (e) => {
+      if (morphCard) {
+        const curH = fromH + deltaH * e;
+        stObj.curH = curH;
+        notesPane.style.clipPath = `inset(0 0 ${Math.max(0, boxH - curH).toFixed(2)}px 0 round 14px)`;
+        notesPane.style.setProperty("--np-cap-y", `${Math.max(0, curH - 16).toFixed(2)}px`);
+      }
+      for (const it of items) {
+        const v = (it.st + (it.en - it.st) * e).toFixed(2);
+        if (it.el?.style) it.el.style.transform = it.x ? `translate3d(${v}px, 0, 0)` : `translate3d(0, ${v}px, 0)`;
+      }
+    };
+    apply(0);
+    let sync = true;
+    const step = (now) => {
+      if (_npMorph !== stObj) return;
+      if (sync) { stopNotebookMorph(); return; }
+      const p = Math.min(1, Math.max(0, (now - t0) / dur));
+      if (p >= 1) { stopNotebookMorph(); return; }
+      apply(easeFn(p));
+      stObj.raf = requestAnimationFrame(step);
+    };
+    stObj.raf = requestAnimationFrame(step);
+    sync = false;
+  }
   // ───────────────────────────── natural reply-chain thread drawer
   let thPopSig = "";
   let inactiveThreadsOpen = false;
@@ -48775,12 +48827,12 @@
     const activeRowsHtml = shownActive.length
       ? primaryActive.map((r) => renderRow(r, true)).join("") +
         (extraActive.length
-          ? `<div class="np-fold np-fold-more" style="--stagger: 55ms"><div class="np-fold-inner"><div class="np-th-sublist">${extraActive.map((r) => renderRow(r, true)).join("")}</div></div></div>`
+          ? `<div class="np-fold np-fold-more" style="--stagger: 40ms"><div class="np-fold-inner"><div class="np-th-sublist">${extraActive.map((r) => renderRow(r, true)).join("")}</div></div></div>`
           : "")
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
     const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
     const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 65ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
+      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
       : "";
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
@@ -48810,15 +48862,21 @@
     if (toggleBtn) {
       e.preventDefault();
       e.stopPropagation();
-      inactiveThreadsOpen = !inactiveThreadsOpen;
+      const willOpen = !inactiveThreadsOpen;
       const sec = toggleBtn.closest?.(".np-th-sec-inactive");
-      if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
-      toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
-      const body = sec?.querySelector?.(".np-th-inactive-body");
-      if (body) {
-        if ("inert" in body) body.inert = !inactiveThreadsOpen;
-        body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
-      }
+      const mutate = () => {
+        inactiveThreadsOpen = willOpen;
+        if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
+        toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
+        const body = sec?.querySelector?.(".np-th-inactive-body");
+        if (body) {
+          if ("inert" in body) body.inert = !inactiveThreadsOpen;
+          body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
+        }
+      };
+      if (typeof runNotebookMorph === "function") {
+        runNotebookMorph(mutate, { isCollapse: !willOpen, skipRowFlip: true, collapseHold: !willOpen ? sec : null });
+      } else mutate();
       return;
     }
     const item = e.target.closest("[data-th-pick]");
