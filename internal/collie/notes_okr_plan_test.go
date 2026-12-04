@@ -302,7 +302,7 @@ for (const [label, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html"
   assert.ok(bodyBlock[0].includes('<span data-i18n="notes.plans">目标</span>'), label + ": Goals heading copy is 目标");
   assert.ok(bodyBlock[0].includes('id="np-plans-list"') && bodyBlock[0].includes('id="np-plans-tree"') && bodyBlock[0].includes('id="np-plans-groups"'), label + ": compact list & grouped tree exist");
   assert.ok(bodyBlock[0].includes('data-np-fold="plans"') && bodyBlock[0].includes('id="np-plans-more" data-np-ref-more="plans"'), label + ": #np-sec-plans has independent fold toggle & in-place +N button");
-  assert.ok(bodyBlock[0].includes('id="np-summary-strip"'), label + ": expanded one-line bottom summary strip exists");
+  assert.ok(bodyBlock[0].includes('id="np-ref"') && !bodyBlock[0].includes('id="np-summary-strip"'), label + ": lower reference zone stays intact without bottom summary strip");
 }
 
 // 2) CSS contract: standalone .np-sec[hidden] hiding, 12px SVG rings, frameless OKR headings, anchor pulse, zero max-height reflow transition
@@ -577,14 +577,13 @@ async function runSuite(label, appSrc) {
   assert.equal(getEl("#np-plans-more").textContent, "+4");
   assert.equal(getEl("#np-plans-more").getAttribute("aria-hidden"), "false");
 
-  // Global expand hides #np-ref and reveals #np-summary-strip with Goals progress chip (1/6)
+  // Global expand keeps lower reference zone (#np-ref) and Goals/Files/Timers visible with their own controls
   T.setNotesExpanded(true);
-  assert.equal(getEl("#np-ref").hidden, true, label + ": global expand hides lower reference zone");
-  assert.equal(getEl("#np-summary-strip").hidden, false, label + ": global expand reveals bottom summary strip");
-  assert.ok(getEl("#np-summary-strip").innerHTML.includes("1/6"), label + ": summary strip shows done/total goal progress");
+  assert.equal(getEl("#np-ref").hidden, false, label + ": global expand MUST keep lower reference zone visible");
+  assert.equal(getEl("#np-sec-plans").hidden, false, label + ": Goals section remains visible when expanded");
+  assert.equal(getEl("#np-plans-more").hidden, false, label + ": Goals +4 pill remains visible when expanded");
   T.setNotesExpanded(false);
   assert.equal(getEl("#np-ref").hidden, false);
-  assert.equal(getEl("#np-summary-strip").hidden, true);
 
   // 1 active + 1 done case: compact view shows strictly 1 active row (does not pad with [x] done), with +1 pill
   T.setNotebookData({

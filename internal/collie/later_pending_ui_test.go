@@ -44,7 +44,7 @@ for (const [name, css] of [["web/app.css", webCssSrc], ["docs/demo/app.css", dem
   assert.ok(!css.includes(".td-later-bar"), name + " must drop .td-later-bar");
   assert.ok(!css.includes(".pending-list-sep"), name + " must drop .pending-list-sep");
   assert.ok(!css.includes(".pins-pop {") && !css.includes(".head-pin-btn"), name + " must remove deprecated standalone pins popover CSS");
-  assert.ok(css.includes(".np-pin-row {") && css.includes(".np-pin-filter {"), name + " must style integrated notebook pins tab");
+  assert.ok(css.includes(".np-pin-row {") && css.includes(".np-pin-time {") && !css.includes(".np-pin-filter {"), name + " must style compact single-line notebook pins tab without search box");
   assert.ok(css.includes(".pin-ind") && css.includes(".msg-acts button.pin-btn"), name + " must style restored Pin button & indicator");
 }
 for (const [name, js] of [["web/app.js", webAppSrc], ["docs/demo/app.js", demoAppSrc]]) {

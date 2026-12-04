@@ -7,18 +7,21 @@ import (
 	"testing"
 )
 
-// TestWebNotebookPinsV2Refactor verifies the approved notebook + pins v2
-// consolidation (#t26422/#t26425) across both web/ and docs/demo/:
+// TestWebNotebookPinsV2Refactor verifies the notebook + pins consolidation and
+// 3-point UX polish (#t26695/#t26699) across both web/ and docs/demo/:
 //  1. Top bar retires #super-pins-btn & #super-pins-pop; notebook upper layer
 //     exposes 3 tabs (话题 / 进行中 / 钉住) defaulting to 话题, pins never add
 //     a red dot or enter pending counts.
-//  2. Pins tab supports compact 5-row cap + +N, expanded real-time filtering
-//     with <mark> highlight, 今天 / 昨天 / 本周 / 更早 grouping, manage mode,
-//     and click-to-jump with .is-cur mark + mobile overlay close-before-jump.
+//  2. Compact pins render strictly 1 line per row (single-line ellipsized title
+//     + right faint time, hover unpin button) with 5-row cap + +N; expanded pins
+//     omit the manage button and search box, keep crisp single-line rows without
+//     redundant sender prefix/wrapping under lightweight 今天 / 昨天 / 本周 / 更早
+//     group headers, and support click-to-jump with .is-cur mark + mobile
+//     overlay close-before-jump.
 //  3. Goals render 12px SVG circular progress rings (solid check when done) in
 //     single-line compact rows; lower reference sections (目标/今日产物/下一条定时)
-//     fold independently with persistence and expand in-place; expanded mode
-//     shows the bottom one-line summary strip whose chips return & scroll.
+//     stay visible in BOTH compact and expanded modes (no bottom summary strip)
+//     while preserving independent per-section folding and in-place +N expansion.
 //  4. Pure GPU motion (0 max-height/grid-template-rows transitions, desktop 1px
 //     zero-shadow, mobile zero backdrop-filter) and TDZ-safe boot with seeded
 //     localStorage (sidePane="pins", notesFold=["files"]).
@@ -57,8 +60,9 @@ for (const [label, html] of [["web/index.html", htmlSrc], ["docs/demo/index.html
   );
   const pinsTab = html.match(/<button[^>]*id="np-tab-pins"[\s\S]*?<\/button>/)?.[0] || "";
   assert.ok(pinsTab.includes('id="np-pins-cnt"') && !pinsTab.includes("np-tab-dot"), label + ": 钉住 tab shows grey count only, never an attention dot");
-  assert.ok(html.includes('id="np-panel-pins"') && html.includes('id="np-pin-q"') && html.includes('id="np-pins-list"'), label + ": pins panel, search input, and list exist");
-  assert.ok(html.includes('id="np-exp-btn"') && html.includes('id="np-summary-strip"'), label + ": expand toggle & bottom summary strip exist");
+  assert.ok(html.includes('id="np-panel-pins"') && html.includes('id="np-pins-list"'), label + ": pins panel and list exist");
+  assert.ok(!html.includes('id="np-pins-manage"') && !html.includes('id="np-pin-filter"') && !html.includes('id="np-pin-q"'), label + ": retired manage button and pin search box removed");
+  assert.ok(html.includes('id="np-exp-btn"') && html.includes('id="np-ref"') && !html.includes('id="np-summary-strip"'), label + ": expand toggle & lower reference zone exist without bottom summary strip");
   for (const k of ["plans", "files", "timers"]) {
     assert.ok(html.includes('data-np-fold="' + k + '"') && html.includes('data-np-ref-more="' + k + '"'), label + ": reference section " + k + " has independent fold & +N");
   }
@@ -69,10 +73,11 @@ assert.ok(!/transition:[^;]*max-height/.test(nbCssSrc), "05-notebook-sidecard.cs
 assert.ok(!/transition:[^;]*grid-template-rows/.test(nbCssSrc), "05-notebook-sidecard.css: zero grid-template-rows layout-reflow transitions");
 for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(!css.includes(".pins-pop {") && !css.includes(".head-pin-btn"), label + ": deprecated pins popover CSS removed");
+  assert.ok(!css.includes(".np-pin-filter {") && !css.includes(".np-pin-manage-btn") && !css.includes(".np-pin-meta {") && !css.includes(".np-summary-strip {") && !css.includes(".notepane.is-expanded .np-ref {") && !css.includes(".notepane.is-expanded .np-pin-txt {"), label + ": removed filter/manage/meta/2-line-clamp/summary-strip/hide-ref CSS");
   assert.ok(!css.includes(".np-th-inactive-body { transition: grid-template-rows"), label + ": history threads fold avoids grid-template-rows reflow transition");
   const npRule = (css.match(/^\.notepane\s*\{[^}]*\}/m) || [""])[0];
   assert.ok(npRule.includes("border: 1px solid var(--np-border);") && npRule.includes("box-shadow: none;"), label + ": desktop floating card uses 1px hairline border with zero shadow");
-  assert.ok(css.includes(".np-ring { width: 12px; height: 12px;") && css.includes(".np-summary-strip {"), label + ": 12px progress ring & summary strip CSS defined");
+  assert.ok(css.includes(".np-ring { width: 12px; height: 12px;") && css.includes(".np-pin-time {") && css.includes(".notepane.is-expanded .np-ref .np-more-pill {"), label + ": 12px progress ring, single-line pin time, and expanded lower-zone +N visibility CSS defined");
 }
 
 // 2) Runtime VM verification across web/app.js and docs/demo/app.js
@@ -219,7 +224,6 @@ async function runSuite(label, appSrc) {
     "    getNotesExpanded: () => notesExpanded,",
     "    getNotesFolded: () => [...notesFolded],",
     "    getCurPin: () => notesCurPinId,",
-    "    getPinManage: () => notesPinManage,",
     "  };",
     "})();",
   ].join("\n");
@@ -276,60 +280,52 @@ async function runSuite(label, appSrc) {
   });
   T.syncNotebookVisibility({ immediate: true });
 
-  // C) Compact Pins shows 5 rows + "+1" pill; filter hidden in compact mode
+  // C) Compact Pins shows 5 strict single-line rows (title + faint time + unpin button, zero sender/2-line meta) + "+1" pill
   assert.equal(getEl("#np-pins-cnt").textContent, "6", label + ": pins tab count reads 6");
   assert.equal(getEl("#np-pins-more").hidden, false, label + ": +1 pill visible when 6 pins > compact 5");
   assert.equal(getEl("#np-pins-more").textContent, "+1");
-  assert.equal(getEl("#np-pin-filter").hidden, true, label + ": filter input stays hidden in compact mode");
-  const compactPinRows = getEl("#np-pins-list").innerHTML.match(/class="np-pin-row/g) || [];
+  const compactPinsHtml = getEl("#np-pins-list").innerHTML;
+  const compactPinRows = compactPinsHtml.match(/class="np-pin-row/g) || [];
   assert.equal(compactPinRows.length, 5, label + ": compact pins renders top 5 rows");
+  assert.ok(compactPinsHtml.includes('class="np-pin-txt"') && compactPinsHtml.includes('class="np-pin-time"') && compactPinsHtml.includes('class="np-pin-unpin"'), label + ": compact pin rows have title, faint time, and unpin button");
+  assert.ok(!compactPinsHtml.includes("np-pin-meta") && !compactPinsHtml.includes(">Collie<") && !compactPinsHtml.includes("↳"), label + ": compact pin rows have zero 2nd-line meta or redundant sender prefix");
+  assert.ok(compactPinsHtml.includes(">09:45<") && compactPinsHtml.includes(">昨天<"), label + ": compact pin rows show crisp single-line time");
 
-  // D) Expand -> shows filter input, date group headers (今天/昨天/更早), all 6 rows, manage toggle, and bottom summary strip
+  // D) Expand -> reveals all 6 single-line rows under lightweight date group headers (今天/昨天/更早) without manage/filter chrome
   T.setNotesExpanded(true);
-  assert.equal(getEl("#np-pin-filter").hidden, false, label + ": filter input revealed in expanded mode");
-  assert.equal(getEl("#np-pins-manage").hidden, false, label + ": manage button revealed on expanded pins tab");
+  assert.equal(getEl("#np-pins-more").hidden, true, label + ": +N pill hides when expanded");
   const expPinsHtml = getEl("#np-pins-list").innerHTML;
   assert.ok(expPinsHtml.includes("今天") && expPinsHtml.includes("昨天") && expPinsHtml.includes("更早"), label + ": expanded pins grouped by 今天/昨天/更早");
   if (weekDaysAgo > 0) assert.ok(expPinsHtml.includes("本周"), label + ": expanded pins includes 本周 group when mid-week");
   assert.equal((expPinsHtml.match(/class="np-pin-row/g) || []).length, 6, label + ": expanded pins renders all 6 rows");
+  assert.ok(!expPinsHtml.includes("np-pin-meta") && !expPinsHtml.includes(">Collie<") && !expPinsHtml.includes("↳"), label + ": expanded pin rows stay single-line without sender prefix or meta block");
+  assert.ok(expPinsHtml.includes(">18:20<"), label + ": yesterday item inside 昨天 group shows HH:MM instead of repeating 昨天");
 
-  // E) Real-time filter narrows list and highlights match with <mark>
-  getEl("#np-pin-q").value = "书单";
-  getEl("#np-pin-q").dispatch("input");
-  const filtHtml = getEl("#np-pins-list").innerHTML;
-  assert.equal((filtHtml.match(/class="np-pin-row/g) || []).length, 1, label + ": filter narrows to 1 matching pin");
-  assert.ok(filtHtml.includes("<mark>书单</mark>"), label + ": filter highlights matched keyword");
-  getEl("#np-pin-q").value = "不存在的关键词";
-  getEl("#np-pin-q").dispatch("input");
-  assert.ok(getEl("#np-pins-list").innerHTML.includes("没有包含"), label + ": empty filter match shows feedback");
+  // E) Expanded mode keeps lower reference zone (#np-ref: 目标/今日产物/下一条定时) visible & independently foldable
+  assert.equal(getEl("#np-ref").hidden, false, label + ": expanded mode MUST keep #np-ref visible");
+  assert.equal(getEl("#np-sec-plans").hidden, false, label + ": Goals section stays visible when expanded");
+  assert.equal(getEl("#np-sec-files").hidden, false, label + ": Files section stays visible when expanded");
+  assert.equal(getEl("#np-sec-timers").hidden, false, label + ": Timers section stays visible when expanded");
+  assert.equal(getEl("#np-sec-files").classList.contains("is-folded"), true, label + ": files section preserves user manual fold from localStorage even when expanded");
+  assert.equal(getEl("#np-plans-more").hidden, false, label + ": Goals +N button stays available in expanded mode");
+  T.toggleNotebookRefFold("files");
+  assert.equal(getEl("#np-sec-files").classList.contains("is-folded"), false, label + ": user can unfold files section directly in expanded mode");
+  T.setNotesExpanded(false);
+  assert.equal(getEl("#np-ref").hidden, false, label + ": collapsing keeps #np-ref visible");
 
-  // F) Expanded summary strip chips return to compact & unfold clicked section
-  assert.equal(getEl("#np-ref").hidden, true);
-  assert.equal(getEl("#np-summary-strip").hidden, false);
-  const stripHtml = getEl("#np-summary-strip").innerHTML;
-  assert.ok(stripHtml.includes("1/3") && stripHtml.includes("产物 <b>3</b>") && stripHtml.includes("18:00"), label + ": bottom summary strip renders goals/files/timer chips");
-  assert.equal(getEl("#np-sec-files").classList.contains("is-folded"), true, label + ": files section started folded from localStorage");
-  const chipFiles = makeEl("chip-files");
-  chipFiles.dataset.npChip = "files";
-  chipFiles.closest = (sel) => (sel === "[data-np-chip]" ? chipFiles : null);
-  getEl("#notes-pane").dispatch("click", { target: chipFiles });
-  assert.equal(T.getNotesExpanded(), false, label + ": clicking summary chip returns to compact mode");
-  assert.equal(getEl("#np-ref").hidden, false, label + ": returning to compact reveals #np-ref");
-  assert.equal(getEl("#np-sec-files").classList.contains("is-folded"), false, label + ": clicking folded section chip auto-unfolds it");
-
-  // G) Independent reference section fold persists to localStorage
+  // F) Independent reference section fold persists to localStorage
   T.toggleNotebookRefFold("timers");
   assert.equal(getEl("#np-sec-timers").classList.contains("is-folded"), true);
   assert.ok(JSON.parse(storage.get("collie.notesFold")).includes("timers"), label + ": folded section persisted in collie.notesFold");
 
-  // H) 12px SVG progress rings: fraction parsing + solid check circle when done
+  // G) 12px SVG progress rings: fraction parsing + solid check circle when done
   assert.ok(Math.abs(T.planProgress({ title: "12 项指标 8/12 项给出结论", status: "doing" }) - 8 / 12) < 0.01, label + ": parses 8/12 ratio progress");
   const ringDoing = T.planRingSVG({ title: "x", status: "doing" });
   const ringDone = T.planRingSVG({ title: "y", status: "done" });
   assert.ok(ringDoing.includes('viewBox="0 0 12 12"') && ringDoing.includes('class="np-ring-fl"'), label + ": active goal renders 12px arc ring");
   assert.ok(ringDone.includes('viewBox="0 0 12 12"') && ringDone.includes('fill="var(--fg-3)"') && ringDone.includes('<path d="M3.8 6.1l1.5 1.5 2.9-3"'), label + ": completed goal renders 12px solid check circle");
 
-  // I) Clicking pinned row jumps immediately on wide desktop, and closes sheet before jumping on mobile
+  // H) Clicking pinned row jumps immediately on wide desktop, and closes sheet before jumping on mobile
   jumped.length = 0;
   T.jumpToPinnedMessage("e5");
   assert.equal(T.getCurPin(), "e5");

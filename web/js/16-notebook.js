@@ -7,7 +7,7 @@
   const npTabsEl = $("#np-tabs"), npTabThreadsBtn = $("#np-tab-threads"), npTabNotesBtn = $("#np-tab-notes"), npTabPinsBtn = $("#np-tab-pins");
   const npSecTasksEl = $("#np-sec-tasks"), npPanelThreadsEl = $("#np-panel-threads"), npPanelTasksEl = $("#np-panel-tasks"), npPanelPinsEl = $("#np-panel-pins");
   const npTasksMoreEl = $("#np-tasks-more"), npThreadsMoreEl = $("#np-threads-more"), npPinsMoreEl = $("#np-pins-more");
-  const npExpBtn = $("#np-exp-btn"), npRefEl = $("#np-ref"), npFootEl = $("#np-summary-strip");
+  const npExpBtn = $("#np-exp-btn");
   const npSecPlansEl = $("#np-sec-plans"), npPlansCountEl = $("#np-plans-count"), npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list"), npPlansTreeEl = $("#np-plans-tree"), npPlansGroupsEl = $("#np-plans-groups"), npPlansFootEl = $("#np-plans-foot");
   const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body");
@@ -165,26 +165,9 @@
       }
     }
   }
-  function renderNotebookSummaryStrip() {
-    if (!npFootEl) return;
-    const data = notebookData || {};
-    const plans = Array.isArray(data.plans) ? data.plans : [];
-    const files = Array.isArray(data.artifacts) ? data.artifacts : [];
-    const timers = Array.isArray(data.timers) ? data.timers : [];
-    const chips = [];
-    if (plans.length > 0) {
-      const done = data.okr?.counts ? (data.okr.counts.done || 0) : plans.filter((p) => p && (p.status === "done" || p.state === "done")).length;
-      chips.push(`<button type="button" class="np-chip" data-np-chip="plans">${esc(tx("notes.footGoals", "目标"))} <b>${done}/${data.okr?.counts?.total || plans.length}</b> ${esc(tx("notes.footDone", "完成"))}</button>`);
-    }
-    chips.push(`<button type="button" class="np-chip" data-np-chip="files">${esc(tx("notes.footFiles", "产物"))} <b>${files.length}</b></button>`);
-    if (timers.length > 0) {
-      chips.push(`<button type="button" class="np-chip" data-np-chip="timers" title="${esc(timers[0].text || "")}">${esc(tx("notes.footTimer", "定时"))} <b>${esc(formatNotebookTimerClock(timers[0].next_run) || String(timers.length))}</b></button>`);
-    }
-    npFootEl.innerHTML = chips.join("");
-  }
-  function syncNotebookExpanded(opts = {}) {
+  function syncNotebookExpanded() {
     if (!notesPane) return;
-    const exp = !!notesExpanded, wasExp = notesPane.classList.contains("is-expanded");
+    const exp = !!notesExpanded;
     notesPane.classList.toggle("is-expanded", exp);
     notesPane.setAttribute("data-expanded", exp ? "true" : "false");
     if (npExpBtn) {
@@ -194,9 +177,6 @@
       npExpBtn.setAttribute("aria-label", lbl);
       npExpBtn.setAttribute("aria-pressed", exp ? "true" : "false");
     }
-    if (npRefEl) npRefEl.hidden = exp;
-    if (npFootEl) npFootEl.hidden = !exp;
-    if (opts.animate && wasExp !== exp) gmIn(exp ? npFootEl : npRefEl, exp ? "is-strip-in" : "is-gm-item-in");
     for (const el of npSecTasksEl?.querySelectorAll?.(".np-fold-more") || []) {
       if ("inert" in el && el.inert !== !exp) el.inert = !exp;
       if (el.getAttribute?.("aria-hidden") !== (exp ? "false" : "true")) el.setAttribute?.("aria-hidden", exp ? "false" : "true");
@@ -214,17 +194,9 @@
   function setNotesExpanded(next) {
     const want = !!next;
     threadsExpanded = want;
-    if (!want) {
-      if (typeof notesPinManage !== "undefined") notesPinManage = false;
-      if (typeof notesPinQuery !== "undefined" && notesPinQuery) {
-        notesPinQuery = "";
-        const qEl = $("#np-pin-q");
-        if (qEl) qEl.value = "";
-      }
-    }
     const changed = want !== notesExpanded;
     notesExpanded = want;
-    syncNotebookExpanded({ animate: changed });
+    syncNotebookExpanded();
     if (typeof renderNotebookPins === "function") renderNotebookPins();
     if (changed && npBodyEl) npBodyEl.scrollTop = 0;
   }
@@ -390,7 +362,6 @@
         : `<li class="np-empty">${esc(tx("notes.emptyTimers", "暂无待跑定时"))}</li>`;
     }
 
-    renderNotebookSummaryStrip();
     syncNotebookExpanded();
     if (done) done();
   }
@@ -469,7 +440,6 @@
     notesPane.setAttribute("data-side-mode", mode);
     notesPane.setAttribute("aria-label", mode === "threads" ? tx("notes.titleThreads", "小本本 · 话题") : mode === "pins" ? tx("notes.titlePins", "小本本 · 钉住") : tx("notes.title", "小本本"));
     if (!wantOpen) {
-      if (typeof notesPinManage !== "undefined") notesPinManage = false;
       const ae = document.activeElement;
       if (ae && notesPane.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     }
@@ -521,7 +491,6 @@
     const mode = normalizeNotesTab(nextTab);
     if (sidePaneActiveMode === mode && notesOpen) return;
     sidePaneActiveMode = mode;
-    if (typeof notesPinManage !== "undefined") notesPinManage = false;
     if (isWideNotesViewport()) persistSidePanePref(mode);
     else sidePaneOverlay = mode;
     if (mode === "notes") loadNotebook(false);
@@ -621,28 +590,10 @@
     if (next) { ev.preventDefault(); next.focus?.(); }
   });
   notesPane?.addEventListener("click", (ev) => {
-    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, #np-pin-filter, #np-pin-q, [data-np-pin-manage], [data-unpin], [data-goto-pin]")) return;
+    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
     if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-read-all], [data-th-inactive-toggle]")) return;
-    const chip = ev.target.closest("[data-np-chip]");
-    if (chip) {
-      ev.preventDefault(); ev.stopPropagation();
-      const k = chip.dataset.npChip;
-      if (k) { notesFolded.delete(k); store.set("notesFold", [...notesFolded]); }
-      setNotesExpanded(false);
-      if (k && typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
-          const sec = $(`#np-sec-${k}`);
-          if (sec && npBodyEl) {
-            const top = Math.max(0, (sec.offsetTop || 0) - 8);
-            if (typeof npBodyEl.scrollTo === "function") npBodyEl.scrollTo({ top, behavior: prefersReducedMotion() ? "auto" : "smooth" });
-            else npBodyEl.scrollTop = top;
-          }
-        });
-      }
-      return;
-    }
     const foldBtn = ev.target.closest("[data-np-fold]");
     if (foldBtn) { ev.preventDefault(); ev.stopPropagation(); toggleNotebookRefFold(foldBtn.dataset.npFold); return; }
     const refMoreBtn = ev.target.closest("[data-np-ref-more]");
@@ -700,17 +651,6 @@
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
-    if (typeof notesPinQuery !== "undefined" && notesPinQuery) {
-      notesPinQuery = "";
-      const qEl = $("#np-pin-q"); if (qEl) qEl.value = "";
-      if (typeof renderNotebookPins === "function") renderNotebookPins();
-      return;
-    }
-    if (typeof notesPinManage !== "undefined" && notesPinManage) {
-      notesPinManage = false;
-      if (typeof renderNotebookPins === "function") renderNotebookPins();
-      return;
-    }
     if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
     else if (notesExpanded) setNotesExpanded(false);
   });
