@@ -868,6 +868,8 @@
     stopTlLiveTicker(wdThreadEl);
     clearEarlierLoadTimers(wdThreadEl);
     wdThreadEl._hasInitialTaskAtTop = false;
+    cancelThreadStreamPacer(wdThreadEl);
+    stopStreamBottomFollow(wdThreadEl);
     cancelThreadScrollPin(wdThreadEl);
     wdThreadEl._earlierIdentity = "";
     wdThreadEl._pendingReconnectAnchor = null;
@@ -1321,6 +1323,7 @@
     }
 
     const was = nearBottom(wdThreadEl);
+    flushThreadStreamPacer(wdThreadEl);
     wdLiveEl.classList?.remove("is-working");
     wdLiveEl._lastTail = "";
     wdWorkingNoteActive = false;
@@ -2349,6 +2352,7 @@
       });
       wdStream.addEventListener("gone", () => {
         clearSkel();
+        flushThreadStreamPacer(wdThreadEl);
         closeWorkerDrawerStream();
         if (!handleWdLiveEnded(wdTitleEl?.textContent || wdWorkerName)) {
           clearWdLive(id);
@@ -2745,6 +2749,8 @@
     clearTimeout(wdThreadEl?._chunkTimer);
     if (wdThreadEl) {
       stopTlLiveTicker(wdThreadEl);
+      cancelThreadStreamPacer(wdThreadEl, { keepMeta: true });
+      stopStreamBottomFollow(wdThreadEl);
       cancelThreadScrollPin(wdThreadEl);
       clearEarlierLoadTimers(wdThreadEl);
       wdThreadEl._pendingReconnectAnchor = null;

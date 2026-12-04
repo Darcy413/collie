@@ -1035,6 +1035,8 @@
     }
     th.innerHTML = "";
     clearDetailLive();
+    cancelThreadStreamPacer(th);
+    stopStreamBottomFollow(th);
     cancelThreadScrollPin(th);
     clearEarlierLoadTimers(th);
     th._hasInitialTaskAtTop = false;
@@ -1130,14 +1132,13 @@
     }); // an older computer
     es.addEventListener("log", (e) => alive() && drawFallback(JSON.parse(e.data).text, { isAlive: alive, paneId: id, metaShell }));
     es.addEventListener("live", (e) => alive() && drawLive(JSON.parse(e.data)));
-    es.addEventListener("gone", () => { if (!alive()) return; clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
+    es.addEventListener("gone", () => { if (!alive()) return; flushThreadStreamPacer(th); clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
   }
   // Threads on a .viewer.chatbg scroll the viewer around them.
   const scroller = (el) => el.closest(".viewer.chatbg") || el;
   const nearBottom = (el) => { const s = scroller(el); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
 
   const THREAD_PIN_DELAYS = [120, 240, 360, 600, 1000];
-  const THREAD_PIN_SMOOTH_DELAYS = [260, 420, 700, 1000];
   const activeThreadScrollPins = new Set();
 
   function bindThreadScrollPinAbort(sc) {
@@ -1147,6 +1148,10 @@
       const el = sc._activePinEl;
       if (el && el._scrollPin) {
         cancelThreadScrollPin(el, { userAction: true });
+      }
+      const streamEl = sc._activeStreamEl || el;
+      if (streamEl && streamEl._streamFollowBottom) {
+        stopStreamBottomFollow(streamEl, { userAction: true });
       }
       if (el && typeof el._onUserScrollAbort === "function") {
         el._onUserScrollAbort(ev);
@@ -1165,6 +1170,18 @@
       }
     }, { passive: true });
     sc.addEventListener("scroll", () => {
+      const streamEl = sc._activeStreamEl;
+      if (streamEl && streamEl._streamFollowBottom && !streamEl._streamScrollApplying) {
+        const st0 = sc.scrollTop;
+        const sh0 = sc.scrollHeight;
+        const ch0 = sc.clientHeight;
+        const dist0 = sh0 - st0 - ch0;
+        if (streamEl._streamHasWrittenST && st0 < streamEl._streamLastWrittenST - 4 && dist0 > 8) {
+          stopStreamBottomFollow(streamEl, { userAction: true });
+        } else if (streamEl._streamHasWrittenST && st0 > streamEl._streamLastWrittenST + 4) {
+          streamEl._streamLastWrittenST = Math.min(st0, Math.max(0, sh0 - ch0));
+        }
+      }
       const el = sc._activePinEl;
       const pin = el?._scrollPin;
       if (!pin || pin.sc !== sc || pin.applying) return;
@@ -1172,7 +1189,6 @@
       const sh = sc.scrollHeight;
       const ch = sc.clientHeight;
       if (pin.mode === "bottom") {
-        if (pin.smoothUntil && performance.now() < pin.smoothUntil) return;
         const distBottom = sh - st - ch;
         if (pin.hasWritten && st < pin.lastWrittenST - 4 && distBottom > 8) {
           cancelThreadScrollPin(el, { userAction: true });
@@ -1388,7 +1404,6 @@
         cancelThreadScrollPin(el);
         return false;
       }
-      if (pin.smoothUntil && performance.now() < pin.smoothUntil) return false;
       const sh = sc.scrollHeight;
       const ch = sc.clientHeight;
       const st = sc.scrollTop;
@@ -1497,7 +1512,6 @@
       raf2: 0,
       timer: 0,
       applying: false,
-      smoothUntil: opts?.smoothUntil || 0,
       hasWritten: mode === "anchor" ? true : !!opts?.hasWritten,
       lastWrittenST: typeof opts?.lastWrittenST === "number" ? opts.lastWrittenST : (sc.scrollTop || 0),
       anchors: opts?.anchors || null,
@@ -1517,7 +1531,7 @@
     }
 
     const stillActive = () => el._scrollPin === pin && el._scrollPinGen === gen;
-    if (typeof requestAnimationFrame === "function" && !pin.smoothUntil) {
+    if (typeof requestAnimationFrame === "function") {
       pin.raf1 = requestAnimationFrame(() => {
         pin.raf1 = 0;
         if (!stillActive()) return;
@@ -1605,18 +1619,12 @@
     }
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const gap = s.scrollHeight - s.scrollTop - s.clientHeight;
-    if (opts?.smooth && !reduced && gap > 2 && gap <= 320 && typeof s.scrollTo === "function") {
-      markProgrammaticScroll(240);
-      try {
-        s.scrollTo({ top: s.scrollHeight, behavior: "smooth" });
-        armThreadBottomPin(el, {
-          smoothUntil: performance.now() + 240,
-          skipInitialWrite: true,
-          delays: THREAD_PIN_SMOOTH_DELAYS,
-        });
-        return;
-      } catch {}
+    const isStreaming = !!(opts?.streaming || el._streamPacer?.active);
+    if (!reduced && (isStreaming || (opts?.smooth && gap > 2 && gap <= 360))) {
+      startStreamBottomFollow(el);
+      return;
     }
+    stopStreamBottomFollow(el);
     armThreadBottomPin(el);
   };
 
@@ -1639,12 +1647,29 @@
   }
 
   function applyPatch(el, p) {
+    // O(1) append-only assistant text delta fast path.
+    if (p && typeof p.pos === "number" && typeof p.append_text === "string" && p.append_text.length > 0) {
+      const curList = el._msgs, curBase = el._base;
+      if (Array.isArray(curList) && typeof curBase === "number" && p.base === curBase) {
+        const idx = p.pos - curBase;
+        if (idx >= 0 && idx < curList.length && curList[idx]) {
+          const prev = curList[idx];
+          const next = { ...prev, text: (prev.text || "") + p.append_text };
+          extendDeltaTextHash(prev, next, p.append_text);
+          curList[idx] = next;
+          if (p.plan !== undefined) el._serverPlan = p.plan || null;
+          if (p.earlier !== undefined) el._liveEarlier = p.earlier || 0;
+          return threadMsgs(el);
+        }
+      }
+    }
+    const incoming = Array.isArray(p?.msgs) ? p.msgs : [];
     let list = el._msgs, base = el._base;
     if (!list || p.from === p.base || p.from < base || p.from > base + list.length) {
       let preservedOlder = false;
       if (list && list.length > 0 && el._older && p.from === p.base && typeof base === "number" && p.base >= base) {
         const shift = p.base - base;
-        if (shift < list.length && Array.isArray(p.msgs) && p.msgs.length > 0 && samePatchMsg(list[shift], p.msgs[0])) {
+        if (shift < list.length && incoming.length > 0 && samePatchMsg(list[shift], incoming[0])) {
           if (shift > 0) el._older = el._older.concat(list.slice(0, shift));
           preservedOlder = true;
           const sc = scroller(el);
@@ -1664,7 +1689,7 @@
         el._serverPlan = null;
       }
     }
-    list = list.slice(0, p.from - base).concat(p.msgs);
+    list = list.slice(0, p.from - base).concat(incoming);
     if (p.base > base) {
       const dropped = list.slice(0, p.base - base);
       if (el._older) el._older = el._older.concat(dropped);
@@ -2935,9 +2960,6 @@
     }
   }
 
-  function workerMsgsRawSig(msgs, earlier = 0, plan = null) {
-    try { return `${earlier}|${plan ? JSON.stringify(plan) : ""}|${JSON.stringify(msgs || [])}`; } catch { return ""; }
-  }
   function cancelStepDetAnim(det) {
     if (!det) return;
     if (det._stepOpenRaf1) {
@@ -4072,17 +4094,7 @@
     if (!node || !node.classList?.contains?.("assistant")) return;
     if (typeof node.innerHTML === "string") node._rawInnerHtml = node.innerHTML;
     if (!node.children) return;
-    for (const ch of Array.from(node.children)) {
-      if (typeof ch.outerHTML === "string" && ch.outerHTML !== "") {
-        ch._rawOuterHtml = ch.outerHTML;
-      }
-      const tag = String(ch.tagName || "").toUpperCase();
-      if ((tag === "UL" || tag === "OL") && ch.children) {
-        for (const li of Array.from(ch.children)) {
-          if (typeof li.outerHTML === "string" && li.outerHTML !== "") li._rawOuterHtml = li.outerHTML;
-        }
-      }
-    }
+    for (const ch of Array.from(node.children)) stampRawBlockTree(ch);
   }
   function patchAssistantContentInPlace(curEl, nextEl, dirtyNodes = null, animateNew = false) {
     if (!curEl || !nextEl) return false;
@@ -4112,95 +4124,12 @@
     if (!canBlockPatch) {
       if (curEl.innerHTML !== nextRaw) {
         curEl.innerHTML = nextRaw;
-        curEl._rawInnerHtml = nextRaw;
-        if (curEl.children) {
-          for (const ch of Array.from(curEl.children)) {
-            if (typeof ch.outerHTML === "string" && ch.outerHTML !== "") ch._rawOuterHtml = ch.outerHTML;
-          }
-        }
+        stampAssistantRawBlocks(curEl);
         dirtyNodes?.push(curEl);
       }
       return true;
     }
-    let prefix = 0;
-    const prevLen = curKids.length;
-    const minLen = Math.min(prevLen, nextKids.length);
-    while (prefix < minLen) {
-      const curRaw = curKids[prefix]._rawOuterHtml !== undefined
-        ? curKids[prefix]._rawOuterHtml
-        : curKids[prefix].outerHTML;
-      const nextBlockRaw = nextKids[prefix].outerHTML;
-      if (curRaw !== nextBlockRaw) break;
-      if (curKids[prefix]._rawOuterHtml === undefined) {
-        curKids[prefix]._rawOuterHtml = nextBlockRaw;
-      }
-      prefix++;
-    }
-    if (prefix === prevLen && prefix === nextKids.length) {
-      curEl._rawInnerHtml = nextRaw;
-      return true;
-    }
-    let startIdx = prefix;
-    let streamIdx = 0;
-    // Smart in-place list growth: keep completed leading <li> items alive (zero replay)
-    // and softly float-in only newly appended <li> items.
-    if (prefix < prevLen && prefix < nextKids.length) {
-      const curList = curKids[prefix];
-      const nextList = nextKids[prefix];
-      const curTag = String(curList.tagName || "").toUpperCase();
-      const nextTag = String(nextList.tagName || "").toUpperCase();
-      if ((curTag === "UL" || curTag === "OL") && curTag === nextTag && curList.children && nextList.children && typeof curList.appendChild === "function") {
-        const curLis = Array.from(curList.children);
-        const nextLis = Array.from(nextList.children);
-        if (
-          curLis.length > 0 &&
-          nextLis.length >= curLis.length &&
-          curLis.every((li) => String(li.tagName || "").toUpperCase() === "LI") &&
-          nextLis.every((li) => String(li.tagName || "").toUpperCase() === "LI")
-        ) {
-          let liPrefix = 0;
-          while (liPrefix < curLis.length) {
-            const cRaw = curLis[liPrefix]._rawOuterHtml !== undefined ? curLis[liPrefix]._rawOuterHtml : curLis[liPrefix].outerHTML;
-            const nRaw = nextLis[liPrefix].outerHTML;
-            if (cRaw !== nRaw) break;
-            if (curLis[liPrefix]._rawOuterHtml === undefined) curLis[liPrefix]._rawOuterHtml = nRaw;
-            liPrefix++;
-          }
-          if (liPrefix > 0 || nextLis.length > curLis.length) {
-            const prevLiLen = curLis.length;
-            for (let j = prevLiLen - 1; j >= liPrefix; j--) curLis[j].remove?.();
-            for (let j = liPrefix; j < nextLis.length; j++) {
-              const nLi = nextLis[j];
-              nLi._rawOuterHtml = nLi.outerHTML;
-              curList.appendChild(nLi);
-              dirtyNodes?.push(nLi);
-              if (animateNew && j >= prevLiLen) markStreamBlockEntering(nLi, streamIdx++);
-            }
-            curList._rawOuterHtml = nextList.outerHTML;
-            startIdx = prefix + 1;
-          }
-        }
-      }
-    }
-    for (let i = prevLen - 1; i >= startIdx; i--) {
-      curKids[i].remove?.();
-    }
-    for (let i = startIdx; i < nextKids.length; i++) {
-      const nb = nextKids[i];
-      nb._rawOuterHtml = nb.outerHTML;
-      const nbTag = String(nb.tagName || "").toUpperCase();
-      if ((nbTag === "UL" || nbTag === "OL") && nb.children) {
-        for (const li of Array.from(nb.children)) {
-          if (typeof li.outerHTML === "string" && li.outerHTML !== "") li._rawOuterHtml = li.outerHTML;
-        }
-      }
-      curEl.appendChild(nb);
-      dirtyNodes?.push(nb);
-      // Only float-in genuinely newly appended blocks (never replay opacity 0 on an existing growing <p>).
-      if (animateNew && i >= prevLen) {
-        markStreamBlockEntering(nb, streamIdx++);
-      }
-    }
+    patchAssistantBlocksFrom(curEl, 0, nextKids, dirtyNodes, !!animateNew);
     curEl._rawInnerHtml = nextRaw;
     return true;
   }
@@ -4425,6 +4354,8 @@
     if (msgs.length) el._fresh = false;
     if (!msgs.length) {
       cancelChunking();
+      cancelThreadStreamPacer(el);
+      stopStreamBottomFollow(el);
       stopTlLiveTicker(el);
       if (el.id === "wd-thread") {
         syncWorkerTodoUI(null);
@@ -4514,6 +4445,20 @@
     migrateTlStateOnPrepend(groups, tlState);
     // Apply userPinned promotion when an active turn completes (active -> done).
     syncTlTurnTransitions(groups, tlState);
+    if (!liveCtx.isLiveWorking || liveCtx.isEnded) {
+      if (el._streamPacer) {
+        cancelThreadStreamPacer(el);
+        el._sig = "";
+        el._dataSigAll = "";
+      }
+    } else if (tryFeedThreadStreamPacer(el, groups, msgs, liveCtx, { was, skipSyncScroll, shouldReveal, drawOpts, prevChunkState })) {
+      return;
+    } else if (el._streamPacer) {
+      // Structural turn/segment change while streaming: drop pacer and reconcile full DOM cleanly.
+      cancelThreadStreamPacer(el);
+      el._sig = "";
+      el._dataSigAll = "";
+    }
     const lazyRuns = new Map();
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
@@ -4588,12 +4533,13 @@
         el._hasRunningStep = !liveCtx.isEnded && renderOpts.hasRunningStep;
         if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
         else stopTlLiveTicker(el);
+        recordThreadStreamMeta(el, groups);
         if (!skipSyncScroll) {
           if (promptsDirty) syncExpandedPrompts(el);
           if (hydrateTargets === null) hydrateRichContent(el);
           else if (hydrateTargets.length) hydrateRichNodes(el, hydrateTargets);
           else reconcileThreadScrollPinFor(el);
-          if (!el._skipAutoStick && was) stick(el, was, { smooth: didIncrementalAppend && !shouldReveal });
+          if (!el._skipAutoStick && was) stick(el, was, { smooth: didIncrementalAppend && !shouldReveal, streaming: didIncrementalAppend && !!liveCtx.isLiveWorking });
         }
         if (cs.curStart <= 0) {
           clearTimeout(el._chunkTimer);
@@ -4652,8 +4598,9 @@
         el._startBackfill = null;
         el._fillViewportTail = null;
         el._chunkState = null;
-        el._sig = cs.blocks.join("");
-        el._dataSigAll = cs.turnDataSigs.join("\u001f");
+        const tailStreamDirty = !!el._streamPacer?.active || cs.turnDataSigs[cs.turnDataSigs.length - 1] === "";
+        el._sig = tailStreamDirty ? "" : cs.blocks.join("");
+        el._dataSigAll = tailStreamDirty ? "" : cs.turnDataSigs.join("\u001f");
         el._blocks = cs.blocks;
         el._turnIds = cs.turnIds;
         el._turnDataSigs = cs.turnDataSigs;
@@ -4717,6 +4664,7 @@
         stick(el, true);
       }
       if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel, skelOpacity });
+      recordThreadStreamMeta(el, groups);
       if (!el._chunking) return;
       const prependNext = () => {
         el._chunkTimer = 0;
@@ -5034,6 +4982,7 @@
     el._turnDataSigs = turnDataSigs;
     el._turnContentKeys = turnContentKeys;
     el._last = el.lastElementChild;
+    recordThreadStreamMeta(el, groups);
     const reconnectAnchor = el._pendingReconnectAnchor;
     el._pendingReconnectAnchor = null;
     if (skipSyncScroll) return;
@@ -5050,7 +4999,7 @@
         restoreSimpleScroll(scroller(el), rest);
         if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
       } else if (was) {
-        stick(el, was, { smooth: didIncrementalAppend && !shouldReveal });
+        stick(el, was, { smooth: didIncrementalAppend && !shouldReveal, streaming: didIncrementalAppend && !!liveCtx.isLiveWorking });
       } else if (reconnectAnchor && reconnectAnchor.anchors?.length) {
         const s = scroller(el);
         if (s) {

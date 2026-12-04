@@ -939,6 +939,10 @@ body.dragging { cursor: col-resize; user-select: none; }
   #thread [data-wd-stream-in="crisp"] {
     animation: wd-turn-lift 190ms var(--ease-out-expo) var(--wd-delay, 0ms) both;
   }
+  #wd-thread .msg.assistant.is-stream-pacing [data-wd-stream-in],
+  #thread .msg.assistant.is-stream-pacing [data-wd-stream-in] {
+    animation: none;
+  }
   #wd-thread.is-switching-load {
     opacity: .42;
     transition: opacity 110ms ease-out;

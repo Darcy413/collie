@@ -336,58 +336,217 @@ func findLatestPlanBefore(path, format string, before int64) *Message {
 
 // msgSync sends a transcript to one viewer as patches: the first carries the
 // whole view, later ones only the messages from the first one that changed
-// (a tool call gets its output, a new message lands), so a long conversation
-// is not sent again on every line.
+// (a tool call gets its output, a new message lands), or a compact append_text
+// delta when only the trailing assistant message grew its text suffix.
 type msgSync struct {
-	sent     map[int]string // position → the message as last sent
-	sentPlan string         // JSON of lastPlan as last sent
+	hasSent  bool
+	base     int
+	sent     []msgSnapshot
+	hasPlan  bool
+	sentPlan msgSnapshot
+}
+
+// msgSnapshot holds a comparable value snapshot of Message so msgSync.patch
+// can diff a 60-message view in O(N) pointer/header comparisons with zero
+// json.Marshal allocations per tick.
+type msgSnapshot struct {
+	kind, text, name, input, detail, output, phase, turnID, stepID, category, status, summary, diff string
+	errFlag, truncated                                                                              bool
+	startedAt, durationMs                                                                           int64
+	options                                                                                         []string
+	hasSubagent                                                                                     bool
+	subagent                                                                                        SubagentCall
+	hasDiffStat                                                                                     bool
+	diffStat                                                                                        DiffStat
+}
+
+func snapshotMessage(m *Message) msgSnapshot {
+	if m == nil {
+		return msgSnapshot{}
+	}
+	s := msgSnapshot{
+		kind:       m.Kind,
+		text:       m.Text,
+		name:       m.Name,
+		input:      m.Input,
+		detail:     m.Detail,
+		output:     m.Output,
+		phase:      m.Phase,
+		turnID:     m.TurnID,
+		stepID:     m.StepID,
+		category:   m.Category,
+		status:     m.Status,
+		summary:    m.Summary,
+		diff:       m.Diff,
+		errFlag:    m.Error,
+		truncated:  m.Truncated,
+		startedAt:  m.StartedAt,
+		durationMs: m.DurationMs,
+	}
+	if len(m.Options) > 0 {
+		s.options = append([]string(nil), m.Options...)
+	}
+	if m.Subagent != nil {
+		s.hasSubagent = true
+		s.subagent = *m.Subagent
+	}
+	if m.DiffStat != nil {
+		s.hasDiffStat = true
+		s.diffStat = *m.DiffStat
+	}
+	return s
+}
+
+func msgSnapshotMetaEqual(s *msgSnapshot, m *Message) bool {
+	if m == nil {
+		return false
+	}
+	if s.kind != m.Kind || s.name != m.Name || s.input != m.Input || s.detail != m.Detail ||
+		s.output != m.Output || s.phase != m.Phase || s.turnID != m.TurnID || s.stepID != m.StepID ||
+		s.category != m.Category || s.status != m.Status || s.summary != m.Summary || s.diff != m.Diff ||
+		s.errFlag != m.Error || s.truncated != m.Truncated || s.startedAt != m.StartedAt || s.durationMs != m.DurationMs {
+		return false
+	}
+	if len(s.options) != len(m.Options) {
+		return false
+	}
+	for i := range s.options {
+		if s.options[i] != m.Options[i] {
+			return false
+		}
+	}
+	if s.hasSubagent != (m.Subagent != nil) || (s.hasSubagent && s.subagent != *m.Subagent) {
+		return false
+	}
+	if s.hasDiffStat != (m.DiffStat != nil) || (s.hasDiffStat && s.diffStat != *m.DiffStat) {
+		return false
+	}
+	return true
+}
+
+func msgSnapshotEqual(s *msgSnapshot, m *Message) bool {
+	return m != nil && s.text == m.Text && msgSnapshotMetaEqual(s, m)
+}
+
+func isAppendOnlyAssistantText(prev *msgSnapshot, cur *Message) bool {
+	if cur == nil || prev.kind != "assistant" || cur.Kind != "assistant" {
+		return false
+	}
+	if len(cur.Text) <= len(prev.text) || !strings.HasPrefix(cur.Text, prev.text) {
+		return false
+	}
+	return msgSnapshotMetaEqual(prev, cur)
 }
 
 type msgPatch struct {
-	Base    int        `json:"base"` // position of the first message in the view
-	From    int        `json:"from"` // position of msgs[0]
-	Msgs    []*Message `json:"msgs"`
-	Earlier int64      `json:"earlier,omitempty"` // cursor for older messages (see earlier)
-	Plan    *Message   `json:"plan,omitempty"`    // latest plan tool message even when older than the tail view
+	Base       int        `json:"base"`                  // position of the first message in the view
+	From       int        `json:"from"`                  // position of msgs[0] (or pos for append-only delta)
+	Msgs       []*Message `json:"msgs,omitempty"`        // full messages from From onwards
+	Pos        *int       `json:"pos,omitempty"`         // absolute index of target message for append_text delta
+	AppendText string     `json:"append_text,omitempty"` // text suffix appended to the message at Pos
+	Earlier    int64      `json:"earlier,omitempty"`     // cursor for older messages (see earlier)
+	Plan       *Message   `json:"plan,omitempty"`        // latest plan tool message even when older than the tail view
+}
+
+func (p msgPatch) MarshalJSON() ([]byte, error) {
+	if p.Pos != nil && p.AppendText != "" {
+		type deltaPatch struct {
+			Base       int      `json:"base"`
+			From       int      `json:"from"`
+			Pos        *int     `json:"pos"`
+			AppendText string   `json:"append_text"`
+			Earlier    int64    `json:"earlier,omitempty"`
+			Plan       *Message `json:"plan,omitempty"`
+		}
+		return json.Marshal(deltaPatch{
+			Base:       p.Base,
+			From:       p.From,
+			Pos:        p.Pos,
+			AppendText: p.AppendText,
+			Earlier:    p.Earlier,
+			Plan:       p.Plan,
+		})
+	}
+	msgs := p.Msgs
+	if msgs == nil {
+		msgs = []*Message{}
+	}
+	type fullPatch struct {
+		Base    int        `json:"base"`
+		From    int        `json:"from"`
+		Msgs    []*Message `json:"msgs"`
+		Earlier int64      `json:"earlier,omitempty"`
+		Plan    *Message   `json:"plan,omitempty"`
+	}
+	return json.Marshal(fullPatch{
+		Base:    p.Base,
+		From:    p.From,
+		Msgs:    msgs,
+		Earlier: p.Earlier,
+		Plan:    p.Plan,
+	})
 }
 
 // patch: what changed since the last call, or nil.
 func (m *msgSync) patch(t *transcript) *msgPatch {
 	view := t.view()
 	base := t.dropped + len(t.msgs) - len(view)
-	enc := make([]string, len(view))
-	for i, msg := range view {
-		b, _ := json.Marshal(msg)
-		enc[i] = string(b)
-	}
-	var planEnc string
-	if t.lastPlan != nil {
-		b, _ := json.Marshal(t.lastPlan)
-		planEnc = string(b)
-	}
-	initial := m.sent == nil
-	planChanged := planEnc != m.sentPlan
+	initial := !m.hasSent
+	planChanged := m.hasPlan != (t.lastPlan != nil) || (m.hasPlan && !msgSnapshotEqual(&m.sentPlan, t.lastPlan))
+
 	from := base + len(view)
 	if initial {
 		from = base
 	} else {
-		for i, s := range enc {
-			if m.sent[base+i] != s {
+		for i, msg := range view {
+			oldIdx := (base + i) - m.base
+			if oldIdx < 0 || oldIdx >= len(m.sent) || !msgSnapshotEqual(&m.sent[oldIdx], msg) {
 				from = base + i
 				break
 			}
 		}
-		if from == base+len(view) && len(m.sent) == len(view) && !planChanged {
-			if _, ok := m.sent[base]; ok {
-				return nil
+		if from == base+len(view) && base == m.base && len(m.sent) == len(view) && !planChanged {
+			return nil
+		}
+		// Fast path: only the trailing assistant message appended text.
+		if !planChanged && base == m.base && len(m.sent) == len(view) && len(view) > 0 && from == base+len(view)-1 {
+			last := len(view) - 1
+			if isAppendOnlyAssistantText(&m.sent[last], view[last]) {
+				delta := view[last].Text[len(m.sent[last].text):]
+				m.sent[last].text = view[last].Text
+				pos := from
+				return &msgPatch{
+					Base:       base,
+					From:       from,
+					Pos:        &pos,
+					AppendText: delta,
+					Earlier:    t.earlierCursor(),
+				}
 			}
 		}
 	}
-	m.sent = make(map[int]string, len(enc))
-	for i, s := range enc {
-		m.sent[base+i] = s
+
+	nextSent := make([]msgSnapshot, len(view))
+	for i, msg := range view {
+		if !initial && base+i < from {
+			oldIdx := (base + i) - m.base
+			if oldIdx >= 0 && oldIdx < len(m.sent) {
+				nextSent[i] = m.sent[oldIdx]
+				continue
+			}
+		}
+		nextSent[i] = snapshotMessage(msg)
 	}
-	m.sentPlan = planEnc
+	m.hasSent = true
+	m.base = base
+	m.sent = nextSent
+	m.hasPlan = t.lastPlan != nil
+	if m.hasPlan {
+		m.sentPlan = snapshotMessage(t.lastPlan)
+	} else {
+		m.sentPlan = msgSnapshot{}
+	}
+
 	p := &msgPatch{Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: t.earlierCursor()}
 	if t.lastPlan != nil && (initial || planChanged || from == base) {
 		p.Plan = t.lastPlan
@@ -2744,12 +2903,23 @@ func splitCounters(l string) (string, string) {
 // ---------------------------------------------------------------- streaming
 
 const (
-	streamChatSlowInterval = 700 * time.Millisecond
-	streamChatFastInterval = 100 * time.Millisecond
+	streamChatSlowInterval   = 700 * time.Millisecond
+	streamChatFastInterval   = 36 * time.Millisecond
+	streamChatWriteKeepalive = 1500 * time.Millisecond
 )
 
 func isStreamChatFastStatus(status string) bool {
 	return status == "working" || status == "starting"
+}
+
+func isStreamChatFast(status string, tr *transcript, lastWrite, now time.Time) bool {
+	if tr == nil {
+		return false
+	}
+	if isStreamChatFastStatus(status) {
+		return true
+	}
+	return !lastWrite.IsZero() && now.Sub(lastWrite) < streamChatWriteKeepalive
 }
 
 // streamChat wraps an agent terminal as a conversation: structured messages
@@ -2763,15 +2933,16 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 	}
 	cache := map[string]*transcript{}
 	var (
-		tr                *transcript
-		lastLive, lastLog string
-		lastMeta          string
-		lastKind          string
-		kind, status      = "", "shell"
-		beat              = time.Now()
-		nextPoll          time.Time
-		ms                msgSync
-		timer             *time.Timer
+		tr                    *transcript
+		lastLive, lastLog     string
+		lastMeta              string
+		lastKind              string
+		lastTranscriptWriteAt time.Time
+		kind, status          = "", "shell"
+		beat                  = time.Now()
+		nextPoll              time.Time
+		ms                    msgSync
+		timer                 *time.Timer
 	)
 	defer func() {
 		if timer != nil {
@@ -2787,11 +2958,16 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		if tr == nil {
 			return true
 		}
-		if lastLog == "" {
+		isInitial := lastLog == ""
+		if isInitial {
 			tr.openTail()
 			ms = msgSync{}
 		}
-		if tr.update() || lastLog == "" {
+		updated := tr.update()
+		if updated && !isInitial {
+			lastTranscriptWriteAt = time.Now()
+		}
+		if updated || isInitial {
 			lastLog = "-"
 			if p := ms.patch(tr); p != nil && !send("patch", p) {
 				return false
@@ -2800,12 +2976,21 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	for {
-		fullPoll := nextPoll.IsZero() || !time.Now().Before(nextPoll)
-		if !fullPoll && isStreamChatFastStatus(status) && tr != nil {
+		now := time.Now()
+		fullPoll := nextPoll.IsZero() || !now.Before(nextPoll)
+		if !fullPoll && isStreamChatFast(status, tr, lastTranscriptWriteAt, now) {
 			if !flushTranscript() {
 				return
 			}
 		} else {
+			// Flush transcript updates BEFORE periodic herdr RPCs (agent.get / pane.read)
+			// so slow RPC round-trips never block streaming text delivery.
+			if tr != nil && lastLog != "" {
+				if !flushTranscript() {
+					return
+				}
+			}
+			prevStatus := status
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			var info struct {
 				Agent agentDetail `json:"agent"`
@@ -2839,11 +3024,15 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					kind, status = lastKind, "working"
 				}
 			}
+			if isStreamChatFastStatus(prevStatus) && !isStreamChatFastStatus(status) && tr != nil {
+				lastTranscriptWriteAt = time.Now()
+			}
 
 			if err == nil && kind != "" {
 				if next := s.transcriptFor(id, id, info.Agent, cache); next != tr && next != nil {
 					hadPrev := tr != nil
 					tr, lastLog = next, ""
+					lastTranscriptWriteAt = time.Time{}
 					if hadPrev && !send("reset", map[string]any{}) {
 						cancel()
 						return
@@ -2899,7 +3088,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			beat = time.Now()
 		}
 		wait := time.Until(nextPoll)
-		if isStreamChatFastStatus(status) && tr != nil && wait > streamChatFastInterval+10*time.Millisecond {
+		if isStreamChatFast(status, tr, lastTranscriptWriteAt, time.Now()) && wait > streamChatFastInterval+5*time.Millisecond {
 			wait = streamChatFastInterval
 		}
 		if wait <= 0 {

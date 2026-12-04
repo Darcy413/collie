@@ -37,6 +37,7 @@ var AppJSFiles = []string{
 	"js/10-inbox-timers-settings.js",
 	"js/11-sessions-prefs-devices.js",
 	"js/12-agent-view.js",
+	"js/12a-stream-pacer.js",
 	"js/13-worker-timeline.js",
 	"js/14-files-lightbox.js",
 	"js/15-drawer-shell-sidebar-dock.js",
@@ -44,6 +45,7 @@ var AppJSFiles = []string{
 	"js/17-thread-drawer.js",
 	"js/18-worker-drawer.js",
 	"js/19-markdown-visuals.js",
+	"js/19a-markdown-stream.js",
 	"js/20-input-menus-boot.js",
 }
 

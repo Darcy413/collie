@@ -1040,7 +1040,11 @@
         const rm = seg.item.msg;
         const segKey = isInterim ? `int:${interimSeq++}` : `rep:${replySeq++}`;
         const repAnchor = allocAnchorKey("rep", `${rm.started_at || 0}|${(rm.text || "").length}|${String(rm.text || "").slice(0, 128)}`);
-        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="${segKey}" data-anchor-key="${esc(repAnchor)}">${md(rm.text)}</div>`);
+        const isStreamingReply = !isInterim && turn.isLastTurn && si === turn.segments.length - 1 && !!liveCtx?.isLiveWorking;
+        const bodyHtml = isStreamingReply
+          ? md(rm.text, { noCache: true, streaming: true })
+          : md(rm.text);
+        partsHtml.push(`<div class="msg assistant${isInterim ? " is-interim" : ""}" data-seg-key="${segKey}" data-anchor-key="${esc(repAnchor)}">${bodyHtml}</div>`);
       }
     }
 
@@ -1409,6 +1413,7 @@
       return;
     }
     const nextWaiting = l.status === "waiting";
+    if (l.status !== "working") flushThreadStreamPacer(th);
     let html = "";
     if (l.status === "blocked" && l.approval) {
       const v = find(current);

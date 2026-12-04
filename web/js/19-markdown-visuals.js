@@ -104,9 +104,12 @@
   }
   function md(src, opts = null) {
     syncMdWorkerCache();
+    const rawKey = String(src || "");
+    if (opts && opts.noCache) {
+      return mdRender(rawKey, opts);
+    }
     const includePathImages = !!(opts && opts.includePathImages);
     const basePath = opts && typeof opts.basePath === "string" ? opts.basePath.trim() : "";
-    const rawKey = String(src || "");
     const exArr = includePathImages && opts?.excludePathImages?.size ? [...opts.excludePathImages].sort() : null;
     const basePrefix = basePath ? "\u0004" + basePath + "\u0005" : "";
     const key = basePrefix + (includePathImages
@@ -735,8 +738,11 @@
     }).join("");
     return `<ol class="md-steps" aria-label="${esc(tx("md.stepsAria", "执行步骤"))}">${lis}</ol>`;
   }
-  function renderFencedBlock(info, code, inlineFn = null) {
+  function renderFencedBlock(info, code, inlineFn = null, opts = null) {
     const raw = String(code || "").replace(/\n$/, "");
+    if (opts?.streamingOpen) {
+      return renderCodeBlock(info, raw, opts);
+    }
     const fenceTag = String(info || "").trim().split(/[\s{:]/)[0].toLowerCase().replace(/^language-/, "");
     if (fenceTag === "metrics" && raw.trim()) {
       const mHtml = renderMetricsBlock(raw);
@@ -763,7 +769,7 @@
     }
     return renderCodeBlock(info, raw);
   }
-  function extractFencedBlocks(text, blocks, inlineFn = null) {
+  function extractFencedBlocks(text, blocks, inlineFn = null, opts = null) {
     const lines = String(text || "").split("\n");
     const out = [];
     for (let i = 0; i < lines.length; i++) {
@@ -790,7 +796,8 @@
             }
             bodyLines.push(cl);
           }
-          blocks.push(renderFencedBlock(info, bodyLines.join("\n"), inlineFn));
+          const isOpenFence = j >= lines.length;
+          blocks.push(renderFencedBlock(info, bodyLines.join("\n"), inlineFn, opts?.streaming && isOpenFence ? { streamingOpen: true } : null));
           out.push(`\u0000${blocks.length - 1}\u0000`);
           i = j;
           continue;
@@ -2835,7 +2842,8 @@
     }
     return { head: html, tail: "" };
   }
-  function renderCodeBlock(info, raw) {
+  function renderCodeBlock(info, raw, opts = null) {
+    const streamingOpen = !!opts?.streamingOpen;
     const infoTrim = String(info || "").trim();
     const infoParts = infoTrim ? infoTrim.split(/\s+/) : [];
     const lang = detectCodeLang(infoTrim, false);
@@ -2843,13 +2851,15 @@
     const langLabel = lang ? lang.label : rawTag;
     const rawLines = raw.split("\n");
     const totalLines = rawLines.length;
-    const isDiff = lang?.id === "diff";
-    const collapsible = totalLines > CODE_FOLD_THRESHOLD;
+    const isDiff = !streamingOpen && lang?.id === "diff";
+    const collapsible = !streamingOpen && totalLines > CODE_FOLD_THRESHOLD;
     const remain = collapsible ? totalLines - CODE_FOLD_HEAD : 0;
     const hiddenAttr = SUPPORTS_UNTIL_FOUND ? 'hidden="until-found"' : 'hidden=""';
     let addCount = 0, delCount = 0;
     let bodyCodeHtml = "";
-    if (isDiff) {
+    if (streamingOpen) {
+      bodyCodeHtml = esc(raw);
+    } else if (isDiff) {
       const spans = rawLines.map((ln) => {
         if (/^@@/.test(ln)) return `<span class="diff-line is-hunk">${esc(ln)}</span>`;
         if (/^(?:diff |index |--- |\+\+\+ )/.test(ln)) return `<span class="diff-line is-meta">${esc(ln)}</span>`;
@@ -2887,7 +2897,8 @@
     const foldBtnHtml = collapsible
       ? `<button type="button" class="md-code-fold-btn" data-code-fold aria-expanded="false">${ICON_MD_CHEV}<span data-fold-label>${esc(tx("md.expandCode", "展开剩余 {n} 行", { n: remain }))}</span></button>`
       : "";
-    return `<div class="md-code${isDiff ? " is-diff" : ""}${cornerTagInner ? " has-tag" : ""}${collapsible ? " is-collapsed" : ""}" data-code-block${collapsible ? ` data-foldable="1" data-total-lines="${totalLines}" data-head-lines="${CODE_FOLD_HEAD}"` : ""}>` +
+    const openFenceAttr = streamingOpen ? ' data-stream-open-fence="1"' : "";
+    return `<div class="md-code${isDiff ? " is-diff" : ""}${cornerTagInner ? " has-tag" : ""}${collapsible ? " is-collapsed" : ""}" data-code-block${openFenceAttr}${collapsible ? ` data-foldable="1" data-total-lines="${totalLines}" data-head-lines="${CODE_FOLD_HEAD}"` : ""}>` +
       codeBarHtml +
       `<div class="md-code-surface"><div class="md-code-body"><pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${bodyCodeHtml}</code></pre></div>${foldBtnHtml}</div></div>`;
   }
@@ -3183,7 +3194,7 @@
       while (r.includes("\u0001")) r = r.replace(/\u0001(\d+)\u0001/g, (_, n) => stash[+n]);
       return r;
     };
-    let text = extractFencedBlocks(rawSrc.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, ""), blocks, inline);
+    let text = extractFencedBlocks(rawSrc.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, ""), blocks, inline, opts);
     text = extractMathBlocks(text, blocks);
     text = esc(text);
     const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
