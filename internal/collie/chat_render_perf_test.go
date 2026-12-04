@@ -188,9 +188,12 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// worker-drawer task brief/summary stability across open/reconnect/loadEarlier,
 	// memory paper-flow & H1 titles, main-chat 0-CLS jitter elimination, and
 	// Fluid Reveal v2 + tall-reply smart scroll + semantic waiting micro-status,
-	// ~822.6 KB gzipped across the five first-screen assets); it still rejects
+	// ~822.6 KB gzipped across the five first-screen assets), and to 880 KB in
+	// v0.4.0 after the notebook urgent status refresh (red stuck / amber pending
+	// auto-pinning, colorless active/idle styling, and topic-first urgent jump
+	// highlight, ~863.8 KB gzipped across the five assets); it still rejects
 	// any accidental vendor/eager asset regression.
-	const maxBudgetBytes = 860 * 1024
+	const maxBudgetBytes = 880 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
 	}
