@@ -650,6 +650,9 @@ esac
 	if !strings.Contains(string(plistBytes), "<key>ProcessType</key><string>Interactive</string>") {
 		t.Fatalf("generated plist missing Interactive ProcessType:\n%s", string(plistBytes))
 	}
+	if !strings.Contains(string(plistBytes), "<key>AbandonProcessGroup</key><true/>") {
+		t.Fatalf("generated plist missing AbandonProcessGroup=true:\n%s", string(plistBytes))
+	}
 }
 
 // TestInstallScriptProxyEnvironmentCapture locks the #t17134 installer
@@ -732,6 +735,7 @@ func TestInstallScriptProxyEnvironmentCapture(t *testing.T) {
 			t.Fatalf("systemd unit block not found in output:\n%s", first)
 		}
 		for _, want := range []string{
+			`KillMode=process`,
 			`Environment="http_proxy=http://proxy.example.com:3128"`,
 			`Environment="ALL_PROXY=socks5://proxy.example.com:1080"`,
 			// systemd value escaping: quote -> \", backslash -> \\, percent -> %%.
@@ -798,6 +802,7 @@ func TestInstallScriptProxyEnvironmentCapture(t *testing.T) {
 		}
 		plist := string(out)
 		for _, want := range []string{
+			`<key>AbandonProcessGroup</key><true/>`,
 			`<key>EnvironmentVariables</key>`,
 			`<key>PATH</key><string>`,
 			`<key>http_proxy</key><string>http://proxy.example.com:3128</string>`,

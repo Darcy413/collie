@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,13 +31,22 @@ type herdrConn struct {
 }
 
 var (
-	herdrBootWait         = 10 * time.Second
-	herdrReconnectWait    = 4 * time.Second
-	herdrDialPollInterval = 200 * time.Millisecond
-	herdrRetryDelay       = 150 * time.Millisecond
-	herdrStartCooldown    = int64(30)
-	herdrRecoveredGuard   = int64(5)
-	startHerdrServerFn    = startHerdrServer
+	herdrBootWait              = 10 * time.Second
+	herdrReconnectWait         = 4 * time.Second
+	herdrDialPollInterval      = 200 * time.Millisecond
+	herdrRetryDelay            = 150 * time.Millisecond
+	herdrStartCooldown         = int64(30)
+	herdrRecoveredGuard        = int64(5)
+	herdrSystemdProbeTimeout   = 2 * time.Second
+	herdrSystemdFallbackWindow = 2 * time.Second
+	startHerdrServerFn         = startHerdrServer
+	herdrGOOS                  = runtime.GOOS
+	herdrLookPath              = exec.LookPath
+	herdrSystemdUserReachable  = probeHerdrSystemdUserSession
+	herdrUserHomeDir           = os.UserHomeDir
+	herdrFindBin               = findBin
+	herdrStartCmd              = func(cmd *exec.Cmd) error { return cmd.Start() }
+	herdrWaitCmd               = func(cmd *exec.Cmd) error { return cmd.Wait() }
 )
 
 func unixDialer(socket string) func(ctx context.Context) (net.Conn, error) {
@@ -324,19 +334,38 @@ func localHerdrVersion(home string) string {
 	return ver
 }
 
-// startHerdrServer runs `herdr server` detached, at most once in herdrStartCooldown seconds.
-func startHerdrServer() bool {
-	now := time.Now().Unix()
-	last := herdrStarted.Load()
-	if now-last < herdrStartCooldown || !herdrStarted.CompareAndSwap(last, now) {
+func probeHerdrSystemdUserSession() bool {
+	systemctl, err := herdrLookPath("systemctl")
+	if err != nil || systemctl == "" {
 		return false
 	}
-	home, _ := os.UserHomeDir()
-	bin := findBin("herdr", home)
-	if bin == "" {
-		return false
+	timeout := herdrSystemdProbeTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
 	}
-	cmd := exec.Command(bin, "server")
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, systemctl, "--user", "show-environment").Run() == nil
+}
+
+func herdrSystemdRunPath() string {
+	if herdrGOOS != "linux" {
+		return ""
+	}
+	sr, err := herdrLookPath("systemd-run")
+	if err != nil || sr == "" || !herdrSystemdUserReachable() {
+		return ""
+	}
+	return sr
+}
+
+func buildHerdrServerCmd(bin, home, systemdRun string) *exec.Cmd {
+	var cmd *exec.Cmd
+	if systemdRun != "" {
+		cmd = exec.Command(systemdRun, "--user", "--scope", "--collect", "--quiet", "--description=herdr server", "--", bin, "server")
+	} else {
+		cmd = exec.Command(bin, "server")
+	}
 	cmd.Dir = home
 	// herdr starts agents by name in a shell that inherits its PATH.
 	if codex := desktopCodex(home); codex != "" {
@@ -344,12 +373,62 @@ func startHerdrServer() bool {
 		cmd.Env = append(cmd.Environ(), "PATH="+strings.Join(dirs, string(os.PathListSeparator)))
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives us, like the one a terminal starts
-	if err := cmd.Start(); err != nil {
+	return cmd
+}
+
+func cmdPid(cmd *exec.Cmd) int {
+	if cmd != nil && cmd.Process != nil {
+		return cmd.Process.Pid
+	}
+	return 0
+}
+
+// startHerdrServer runs `herdr server` detached, at most once in herdrStartCooldown seconds.
+// On Linux with a reachable user systemd session, it launches inside a transient user scope
+// so restarting collie-hub.service cannot cgroup-kill herdr or its running workers.
+func startHerdrServer() bool {
+	now := time.Now().Unix()
+	last := herdrStarted.Load()
+	if now-last < herdrStartCooldown || !herdrStarted.CompareAndSwap(last, now) {
+		return false
+	}
+	home, _ := herdrUserHomeDir()
+	bin := herdrFindBin("herdr", home)
+	if bin == "" {
+		return false
+	}
+	startFn := herdrStartCmd
+	waitFn := herdrWaitCmd
+	fbWindow := herdrSystemdFallbackWindow
+	if sr := herdrSystemdRunPath(); sr != "" {
+		cmd := buildHerdrServerCmd(bin, home, sr)
+		err := startFn(cmd)
+		if err == nil {
+			startedAt := time.Now()
+			log.Printf("herdr was not running: started `herdr server` via systemd-run scope (pid %d)", cmdPid(cmd))
+			go func() {
+				if werr := waitFn(cmd); werr != nil && time.Since(startedAt) < fbWindow {
+					log.Printf("systemd-run herdr server exited early (%v); falling back to setsid", werr)
+					fb := buildHerdrServerCmd(bin, home, "")
+					if ferr := startFn(fb); ferr != nil {
+						log.Printf("start herdr server fallback: %v", ferr)
+						return
+					}
+					log.Printf("herdr was not running: started `herdr server` via setsid fallback (pid %d)", cmdPid(fb))
+					_ = waitFn(fb)
+				}
+			}()
+			return true
+		}
+		log.Printf("start herdr server via systemd-run: %v; falling back to setsid", err)
+	}
+	cmd := buildHerdrServerCmd(bin, home, "")
+	if err := startFn(cmd); err != nil {
 		log.Printf("start herdr server: %v", err)
 		return false
 	}
-	log.Printf("herdr was not running: started `herdr server` (pid %d)", cmd.Process.Pid)
-	go cmd.Wait()
+	log.Printf("herdr was not running: started `herdr server` (pid %d)", cmdPid(cmd))
+	go func() { _ = waitFn(cmd) }()
 	return true
 }
 
