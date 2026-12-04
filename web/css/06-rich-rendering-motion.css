@@ -615,7 +615,6 @@
 .mini-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mini-btn svg.ico { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
-/* Shared translucent floating micro-action capsule (0 resting clutter; hover / keyboard focus / touch-tap reveal) */
 .md-float-acts {
   position: absolute; top: 6px; right: 6px; z-index: 5;
   display: inline-flex; align-items: center; gap: 2px;
@@ -628,7 +627,6 @@
   transition: opacity .14s ease, transform .14s ease;
 }
 
-/* P0-1: Code Block 2.1 (Frameless outside top-right micro-slot + soft-wrap surface) */
 .md-code {
   position: relative;
   margin: 12px 0 16px;
@@ -796,7 +794,6 @@
 .md-code-fold-btn svg.ico { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; transition: transform .16s ease; }
 .md-code:not(.is-collapsed) .md-code-fold-btn svg.ico { transform: rotate(180deg); }
 
-/* P0-2: Adaptive Multi-Image Gallery */
 .md-gallery {
   display: grid; gap: 6px; margin: .35em 0 1em; max-width: 100%;
   contain: layout style paint;
@@ -855,7 +852,6 @@
 .td-text .md-gallery { max-width: 100%; margin: 6px 0 8px; }
 .md-gallery + .reply-opts { margin-top: 8px; }
 
-/* Inline File Image Gallery (--file explicit image attachments) */
 .file-gallery-wrap {
   margin: 8px 0 6px;
   max-inline-size: 100%;
@@ -966,7 +962,6 @@
     transform: translateX(-100%);
     animation: rv-skel-sweep 1.85s cubic-bezier(.4, 0, .2, 1) infinite;
   }
-  /* Suppress off-screen & scrolling skeleton/spinner layers in #super-thread */
   #super-thread .gal-tile:has(img:not([src])):not(.broken)::after {
     content: none;
     animation: none;
@@ -1004,7 +999,6 @@
   .file-gallery .gal-tile img.is-img-loading { transform: none; }
 }
 
-/* P0-3: Enhanced Markdown Table (Frameless editorial native flow + hairline rules + outside top-right micro-actions) */
 .md-table-card {
   position: relative;
   margin: 12px 0 16px;
@@ -1116,7 +1110,6 @@
 .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]) tbody th:first-child {
   max-width: 160px;
 }
-/* 7+ column wide data tables keep horizontal scroll + sticky first column even on wide desktop */
 .md-table-card:not([data-cols="1"]):not([data-cols="2"]):not([data-cols="3"]):not([data-cols="4"]):not([data-cols="5"]):not([data-cols="6"]) table {
   width: max-content; min-width: 100%;
 }
@@ -1163,7 +1156,6 @@
   .md-table-card th code, .md-table-card td code { font-size: 11.5px; line-height: 1.45; }
   .md-table-card thead th:first-child,
   .md-table-card tbody th:first-child { max-width: 114px; white-space: normal; }
-  /* Mobile <=3-col tables: full-width fixed layout with clean auto-wrap and zero horizontal scroll */
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) .md-table { overflow-x: hidden; }
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) table {
     width: 100%; min-width: 0; table-layout: fixed;
@@ -1258,7 +1250,6 @@
   }
 }
 
-/* P0-4a: Read-only Task List (custom crisp rounded-square SVG checkbox, gentle opacity on completed prose) */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) ul.md-task-list {
   list-style: none;
   padding-left: 0;
@@ -1302,7 +1293,6 @@
 .msg.user .md-task-item.is-done .md-task-box { color: var(--user-bubble-fg, var(--human-line)); }
 .msg.user .md-task-item.is-done .md-task-text { color: inherit; opacity: .68; }
 
-/* P0-4b: 5-Tier Frameless Restrained Callouts (2px left bar + monochrome linear SVG + subtle canvas blend) */
 .md-callout {
   --co-bar: var(--co-note);
   --co-fg: var(--co-note);
@@ -1348,7 +1338,6 @@
 .md-callout-body ul.md-task-list { padding-left: 0; margin: .35em 0 .5em; }
 .md-callout-body code { overflow-wrap: anywhere; word-break: break-word; }
 
-/* P0-4c: Frameless Whitelist <details>/<summary> Disclosure (pure GPU transform: rotate() + hairline left guide) */
 details.md-fold {
   margin: 8px 0 12px;
   border: 0;
@@ -1459,7 +1448,6 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   overflow: visible;
 }
 
-/* Quiet frameless micro-action row parked outside the top-right edge (never overlaps iframe or diagram content) */
 .rv-float-acts {
   position: static;
   z-index: 4;
@@ -1526,7 +1514,6 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
 }
 .rv-ico svg[hidden] { display: none; }
 
-/* Mermaid & SVG diagram stages: seamless editorial integration & silent fallback */
 @property --rv-fade-l {
   syntax: "<length>";
   inherits: false;
@@ -1762,12 +1749,13 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   inset: 0;
   height: 100%;
   min-height: 100%;
-  z-index: 2;
+  z-index: 1;
   pointer-events: none;
   opacity: 1;
 }
 .rv-html-stage > .rv-html-skeleton.is-fading {
   opacity: 0;
+  visibility: hidden;
 }
 :root[data-theme="dark"] .rv-mermaid-skeleton,
 :root[data-theme="dark"] .rv-html-skeleton,
@@ -1821,7 +1809,6 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   .rv-html-stage > .rv-html-skeleton.is-fading > span {
     animation-play-state: paused;
   }
-  /* Pause off-screen & scrolling rich skeletons in #super-thread */
   #super-thread :is(.rv-card.is-pending:not([data-rv-mounting], [data-rv-mounted-hash], [data-rv-rendering]), .is-layout-parked, .rv-card.is-offscreen) :is(.rv-mermaid-skeleton, .rv-html-skeleton)::after {
     content: none;
     animation: none;
@@ -1864,28 +1851,33 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   border: 0; border-radius: 10px; background: var(--code-bg); max-height: none;
 }
 
-/* Seamless inline sandboxed HTML card (attachments & ```html-card) */
 .rv-html-stage {
   position: relative;
   width: 100%;
   height: var(--rv-html-h, 240px);
   min-height: 64px;
   max-height: var(--rv-html-max, 460px);
-  background: transparent;
+  background: var(--bg);
   border-radius: 8px;
   overflow: hidden;
+  isolation: isolate;
   contain: layout style paint;
 }
 .rv-html-card.is-error .rv-html-stage {
   height: auto; min-height: 0;
 }
 .rv-html-frame {
+  position: relative; z-index: 2;
   display: block; width: 100%; height: 100%; min-width: 0; max-width: 100%;
-  border: 0; background: transparent;
+  border: 0; background: var(--bg);
   opacity: 1;
 }
 .rv-html-frame.is-loading {
   opacity: 0;
+  pointer-events: none;
+}
+.rv-html-frame.is-settled {
+  transition: none;
 }
 @media (prefers-reduced-motion: no-preference) {
   .rv-html-frame {
@@ -1893,6 +1885,9 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   }
   .rv-html-frame.is-loading {
     transform: translateY(6px);
+  }
+  .rv-html-frame.is-settled {
+    transition: none;
   }
 }
 .rv-html-err {
@@ -1969,7 +1964,6 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
 
 /* ─── Native Rich Expression Blocks: Metrics KPI Strip, Steps Timeline, Entity Pills, Keycaps & Soft Highlights ─── */
 
-/* 1) Frameless Native KPI Metrics Strip (```metrics) */
 .md-metrics {
   --md-metric-pos: color-mix(in oklab, var(--ok) 88%, var(--fg-2));
   --md-metric-neg: color-mix(in oklab, var(--danger) 88%, var(--fg-2));
@@ -2110,7 +2104,6 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   }
 }
 
-/* 2) Native Stepper Timeline (```steps, Manus / Linear frameless editorial style) */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) ol.md-steps {
   list-style: none;
   margin: 12px 0 16px;
@@ -2235,7 +2228,6 @@ li.md-step.is-done:not(:last-child)::before { background: var(--line-2); }
   overflow-wrap: break-word;
 }
 
-/* 3) Inline Entity Pills (GitHub/GitLab PR/MR/Issue/Release + path/to/file.ext:line) */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.url.entity-pill {
   display: inline-flex;
   align-items: baseline;
@@ -2284,7 +2276,6 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   opacity: .72;
 }
 
-/* 4) Inline Micro-Expressions: Minimalist Keycap (<kbd>) & Eye-Friendly Soft Highlight (==mark==) */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) kbd.md-kbd {
   display: inline-block;
   font-family: var(--mono);
@@ -2451,6 +2442,9 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     animation-name: cm-fade-in;
     animation-duration: 280ms;
     animation-timing-function: var(--ease-ink);
+  }
+  #v-collie .say[data-enter^="collie"] .msg.assistant > .rv-html-card {
+    animation: none;
   }
   #v-collie .say[data-enter="collie"] .msg.assistant > :is(.decision-wrap, .reply-opts):not(.msg-acts) {
     animation-duration: 260ms;

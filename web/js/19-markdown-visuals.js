@@ -1,4 +1,3 @@
-  // Minimal, safe Markdown: escape first, then add a little structure.
   const mdCache = new Map();
   const mdCacheImgKeys = new Set();
   const mdCacheMathKeys = new Set();
@@ -423,7 +422,6 @@
     }
     return false;
   };
-  // Distinguish LaTeX \(...\)/\[...\] from escaped prose.
   function looksLikeLatexMath(raw) {
     const s = String(raw || "").trim();
     if (!s || /https?:\/\//i.test(s)) return false;
@@ -773,14 +771,12 @@
     const out = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      // CommonMark §4.5: fenced code block opens only at line start (0-3 spaces) with 3+ ` or ~.
       const m = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
       if (m) {
         const indent = m[1].length;
         const fenceCh = m[2][0];
         const fenceLen = m[2].length;
         const info = m[3];
-        // Backtick code fence info strings cannot contain backticks (preserves 4-backtick inline code spans like ```` ```mermaid ````).
         if (!(fenceCh === "`" && info.includes("`"))) {
           const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
           const bodyLines = [];
@@ -1018,7 +1014,6 @@
         outItems.push(mapped);
         continue;
       }
-      // Split animation shorthand preserving function calls like cubic-bezier(...)
       const toks = item.match(/[A-Za-z_-][A-Za-z0-9_-]*\([^()]*\)|[^\s]+/g) || [];
       if (!toks.length) return null;
       const outToks = [];
@@ -1197,11 +1192,9 @@
     const raw = svgEl?.outerHTML || "";
     if (!raw) return false;
     if (/currentColor|prefers-color-scheme|--collie-/i.test(raw)) return false;
-    // Detect explicit dark background rect covering the canvas
     if (/<rect\b[^>]*fill\s*=\s*["']\s*(?:#(?:0[0-9a-f]|1[0-9a-f]|2[0-9a-f])[0-9a-f]{3,5}|#(?:0|1|2)[0-9a-f]{2}|black|rgb\(\s*[0-4]\d)/i.test(raw)) {
       return false;
     }
-    // Detect explicit light stroke/fill meant for dark canvas
     if (/(?:stroke|fill)\s*=\s*["']\s*(?:#(?:d|e|f)[0-9a-f]{2,5}|white)/i.test(raw) && !/(?:stroke|fill)\s*=\s*["']\s*(?:#(?:0|1|2|3)[0-9a-f]{2,5}|black)/i.test(raw)) {
       return false;
     }
@@ -1211,7 +1204,6 @@
     const src = String(raw || "").trim();
     if (!src || !/<svg[\s>]/i.test(src)) return null;
     if (typeof DOMParser !== "function") return null;
-    // Ensure SVG XML namespace before DOMParser.
     let xmlSrc = src;
     if (!/<svg\b[^>]*\bxmlns\s*=/i.test(xmlSrc)) {
       xmlSrc = xmlSrc.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -1243,7 +1235,6 @@
       return true;
     };
 
-    // Pass 1: collect @keyframes names from allowed SVG <style> elements (never inside disallowed/foreign subtrees)
     const collectStyles = (node) => {
       for (const ch of [...(node.childNodes || [])]) {
         if (ch.nodeType !== 1) continue;
@@ -1426,12 +1417,10 @@
     const natW = Math.ceil(vbW);
     let minScale = 0;
     if (kind === "mermaid") {
-      // Keep Mermaid 14px node text >= 13px crisp native vector glyphs; wide diagrams scroll smoothly instead of shrinking to tiny text.
       minScale = 0.93;
     } else {
       const minFs = extractSvgMinFontSize(svgEl);
       if (minFs > 0) {
-        // Keep text-bearing inline SVGs at >= 10.5px effective text size without upscaling past 1:1.
         minScale = Math.min(1, Math.max(0.65, 10.5 / minFs));
       }
     }
@@ -1443,7 +1432,6 @@
     const { natW, minW, vbH } = computeResponsiveSvgMetrics(svgEl, kind);
     svgEl.removeAttribute?.("height");
     svgEl.removeAttribute?.("width");
-    // Scale vector SVGs to column width with portrait height cap.
     const maxW = (kind === "svg" && natW > 0 && vbH > 0)
       ? Math.max(minW, Math.ceil((560 * natW) / vbH))
       : 0;
@@ -1826,6 +1814,7 @@
   const rvHeightCache = new Map();
   const RV_HEIGHT_CACHE_MAX = 200;
   const htmlCardFrames = new Map();
+  const htmlCardByEl = typeof WeakMap === "function" ? new WeakMap() : null;
   let mermaidLoadPromise = null;
   let mermaidQueue = Promise.resolve();
   let mermaidRenderSeq = 0;
@@ -1875,7 +1864,6 @@
       suppressErrorRendering: true,
       logLevel: 5,
       fontFamily: sans,
-      // Native SVG <text>/<tspan> instead of <foreignObject> prevents blurry 1x WebKit/Safari Retina rasterization.
       htmlLabels: false,
       theme: "base",
       themeVariables: isDark ? {
@@ -2178,7 +2166,6 @@
           if (card.isConnected) fallbackMermaidCard(card);
           return;
         }
-        // On narrow mobile viewports, adapt overly wide horizontal flowchart/graph LR into vertical TD so users read cleanly without horizontal panning.
         if (curLayout === "m") {
           const tdCode = rewriteMermaidLrToTd(code);
           if (tdCode) {
@@ -2229,7 +2216,7 @@
     const safeTheme = JSON.stringify(theme);
     const varsStyle = collieThemeVarsCss();
     const bridge = measure
-      ? `<script>(function(){try{var ID=${safeId},TOK=${safeTok},last=0,raf=0;function applyTheme(t){if(t!=="light"&&t!=="dark")return;var r=document.documentElement;r.dataset.theme=t;r.dataset.collieTheme=t;r.style.colorScheme=t;var m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=t;}applyTheme(${safeTheme});function measure(){raf=0;try{var b=document.body;if(!b)return;var h=0;var kids=b.children;if(kids&&kids.length){var maxB=0;for(var i=0;i<kids.length;i++){var tag=(kids[i].tagName||"").toUpperCase();if(tag==="SCRIPT"||tag==="STYLE")continue;var r=kids[i].getBoundingClientRect();if(r.bottom>maxB)maxB=r.bottom;}var cs=getComputedStyle(b);var pb=parseFloat(cs.paddingBottom)||0;if(maxB>0)h=Math.ceil(maxB+pb);}var overflowH=b.scrollHeight>window.innerHeight?b.scrollHeight:0;h=Math.ceil(Math.max(h,overflowH));if(h>0&&Math.abs(h-last)>=4){last=h;parent.postMessage({type:"collie:card-height",id:ID,token:TOK,height:h},"*");}}catch(e){}}function sched(){if(!raf)raf=requestAnimationFrame(measure);}window.addEventListener("message",function(ev){try{var d=ev&&ev.data;if(d&&(d.type==="collie-theme"||d.type==="collie:theme")&&(d.theme==="light"||d.theme==="dark")){applyTheme(d.theme);try{window.dispatchEvent(new CustomEvent("collie-theme",{detail:{theme:d.theme}}));}catch(e){}sched();}}catch(e){}});document.addEventListener("click",function(ev){try{if(ev.target&&ev.target.closest&&ev.target.closest("a,button,input,select,textarea,summary,label,[role=button]"))return;parent.postMessage({type:"collie:card-tap",id:ID,token:TOK},"*");}catch(e){}});if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",sched,{once:true});else sched();window.addEventListener("load",sched,{once:true});if(typeof ResizeObserver==="function"&&document.body){new ResizeObserver(sched).observe(document.body);}setTimeout(sched,180);}catch(e){}})();<` + `/script>`
+      ? `<script>(function(){try{var ID=${safeId},TOK=${safeTok},last=0,raf=0;function applyTheme(t){if(t!=="light"&&t!=="dark")return;var r=document.documentElement;r.dataset.theme=t;r.dataset.collieTheme=t;r.style.colorScheme=t;var m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=t;}applyTheme(${safeTheme});function measure(){raf=0;try{var b=document.body;if(!b||!window.innerWidth||!window.innerHeight||document.visibilityState==="hidden")return;var h=0;var kids=b.children;if(kids&&kids.length){var maxB=0;for(var i=0;i<kids.length;i++){var tag=(kids[i].tagName||"").toUpperCase();if(tag==="SCRIPT"||tag==="STYLE")continue;var r=kids[i].getBoundingClientRect();if(r.bottom>maxB)maxB=r.bottom;}var cs=getComputedStyle(b);var pb=parseFloat(cs.paddingBottom)||0;if(maxB>0)h=Math.ceil(maxB+pb);}var overflowH=b.scrollHeight>window.innerHeight?b.scrollHeight:0;h=Math.ceil(Math.max(h,overflowH));if(h>0&&Math.abs(h-last)>=4){last=h;parent.postMessage({type:"collie:card-height",id:ID,token:TOK,height:h},"*");}}catch(e){}}function sched(){if(!raf)raf=requestAnimationFrame(measure);}window.addEventListener("message",function(ev){try{var d=ev&&ev.data;if(d&&(d.type==="collie-theme"||d.type==="collie:theme")&&(d.theme==="light"||d.theme==="dark")){applyTheme(d.theme);try{window.dispatchEvent(new CustomEvent("collie-theme",{detail:{theme:d.theme}}));}catch(e){}sched();}}catch(e){}});document.addEventListener("click",function(ev){try{if(ev.target&&ev.target.closest&&ev.target.closest("a,button,input,select,textarea,summary,label,[role=button]"))return;parent.postMessage({type:"collie:card-tap",id:ID,token:TOK},"*");}catch(e){}});if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",sched,{once:true});else sched();window.addEventListener("load",sched,{once:true});if(typeof ResizeObserver==="function"&&document.body){new ResizeObserver(sched).observe(document.body);}setTimeout(sched,180);}catch(e){}})();<` + `/script>`
       : `<script>(function(){try{function applyTheme(t){if(t!=="light"&&t!=="dark")return;var r=document.documentElement;r.dataset.theme=t;r.dataset.collieTheme=t;r.style.colorScheme=t;var m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=t;}applyTheme(${safeTheme});window.addEventListener("message",function(ev){try{var d=ev&&ev.data;if(d&&(d.type==="collie-theme"||d.type==="collie:theme")&&(d.theme==="light"||d.theme==="dark")){applyTheme(d.theme);try{window.dispatchEvent(new CustomEvent("collie-theme",{detail:{theme:d.theme}}));}catch(e){}}}catch(e){}});}catch(e){}})();<` + `/script>`;
     const hasDoc = /<!doctype\s+html|<html[\s>]/i.test(src);
     if (!hasDoc && isFragment) {
@@ -2284,12 +2271,52 @@
     }
     return p;
   }
+  function disposeHtmlCardRec(rec) {
+    if (!rec) return;
+    clearTimeout(rec.revealFallbackTimer);
+    clearTimeout(rec.heightRevealTimer);
+    clearTimeout(rec.settleTimer);
+    if (rec.raf1 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rec.raf1);
+    if (rec.raf2 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rec.raf2);
+    rec.revealFallbackTimer = rec.heightRevealTimer = rec.settleTimer = rec.raf1 = rec.raf2 = 0;
+    if (rec.frameId) htmlCardFrames.delete(rec.frameId);
+    _pendingHtmlCardHeights.delete(rec);
+    if (rec.card && htmlCardByEl?.get(rec.card) === rec) htmlCardByEl.delete(rec.card);
+  }
+  function disposeHtmlCard(card) {
+    if (!card) return;
+    card._rvMountSeq = (card._rvMountSeq || 0) + 1;
+    if (card.dataset) delete card.dataset.rvMounting;
+    rvRevealCallbacks?.delete(card);
+    const rec = htmlCardByEl?.get(card);
+    if (rec) {
+      disposeHtmlCardRec(rec);
+      return;
+    }
+    for (const [, r] of htmlCardFrames) {
+      if (r?.card === card) disposeHtmlCardRec(r);
+    }
+  }
+  function hasMountedHtmlCardIn(root) {
+    if (!root || !htmlCardFrames.size) return false;
+    for (const rec of htmlCardFrames.values()) {
+      const c = rec?.card;
+      if (c && c.isConnected !== false && (root === c || root.contains?.(c))) return true;
+    }
+    return false;
+  }
+  function disposeHtmlCardsIn(root) {
+    if (!root || root.nodeType !== 1) return;
+    if (root.classList?.contains("rv-html-card")) disposeHtmlCard(root);
+    if (root.childElementCount > 0 && typeof root.querySelectorAll === "function") {
+      for (const c of root.querySelectorAll(".rv-html-card")) disposeHtmlCard(c);
+    }
+  }
   function pruneDisconnectedHtmlFrames() {
-    for (const [id, rec] of htmlCardFrames) {
+    for (const [id, rec] of [...htmlCardFrames.entries()]) {
       if (!rec?.iframe?.isConnected) {
-        clearTimeout(rec?.revealFallbackTimer);
-        clearTimeout(rec?.heightRevealTimer);
         htmlCardFrames.delete(id);
+        disposeHtmlCardRec(rec);
       }
     }
   }
@@ -2298,14 +2325,26 @@
     const kind = card.dataset?.rvKind;
     if (kind !== "html-file" && kind !== "html-code") return;
     const hash = card.dataset.rvHash || "";
-    if (card.dataset.rvMountedHash === hash) return;
-    if (card.dataset.rvMounting === hash) return;
     const stage = card.querySelector?.("[data-rv-stage]");
     if (!stage) return;
+    const existingFrame = stage.querySelector?.("iframe") || null;
+    if (card.dataset.rvMountedHash === hash && existingFrame) {
+      const keepSk = !card.classList?.contains("is-ready");
+      let keptSk = false;
+      for (const ch of [...(stage.children || [])]) {
+        if (ch === existingFrame) continue;
+        if (keepSk && !keptSk && ch.classList?.contains("rv-html-skeleton")) { keptSk = true; continue; }
+        ch.remove?.();
+      }
+      return;
+    }
+    if (card.dataset.rvMounting === hash) return;
     const hKey = rvHeightKey(card);
     const prevH = hKey ? rvHeightCache.get(hKey) : 0;
     if (prevH && !stage.style.height) stage.style.height = prevH + "px";
 
+    disposeHtmlCard(card);
+    const mountSeq = (card._rvMountSeq = (card._rvMountSeq || 0) + 1);
     card.dataset.rvMounting = hash;
     let rawHtml = "";
     let title = card.dataset.rvTitle || tx("file.htmlPreviewTitle", "HTML 预览");
@@ -2314,7 +2353,10 @@
       title = baseFileName(path);
       try {
         const hf = await getCachedHtmlFile(path);
-        if (!card.isConnected) return;
+        if (!card.isConnected || card._rvMountSeq !== mountSeq) {
+          if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
+          return;
+        }
         if (!hf || typeof hf.htmlText !== "string") {
           card.classList.remove("is-pending");
           card.classList.add("is-error");
@@ -2325,7 +2367,10 @@
         }
         rawHtml = hf.htmlText;
       } catch (err) {
-        if (!card.isConnected) return;
+        if (!card.isConnected || card._rvMountSeq !== mountSeq) {
+          if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
+          return;
+        }
         card.classList.remove("is-pending");
         card.classList.add("is-error");
         stage.innerHTML = `<div class="rv-html-err">${esc(err?.message || tx("rv.htmlLoadErr", "加载 HTML 预览失败"))}</div>`;
@@ -2336,32 +2381,49 @@
     } else {
       rawHtml = card.querySelector?.(".rv-source code")?.textContent || "";
     }
-    if (!card.isConnected) return;
+    if (!card.isConnected || card._rvMountSeq !== mountSeq) {
+      if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
+      return;
+    }
     pruneDisconnectedHtmlFrames();
     const frameId = `rvf-${++rvFrameSeq}`;
     const token = rvRandToken();
     const curTheme = currentVisualTheme();
+    const instantReveal = card.dataset.rvRevealed === "1" || prefersReducedMotion();
     const iframe = document.createElement("iframe");
-    iframe.className = "rv-html-frame is-loading";
+    iframe.className = instantReveal ? "rv-html-frame is-loading is-settled" : "rv-html-frame is-loading";
     iframe.setAttribute("sandbox", HTML_SANDBOX_ATTR);
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.setAttribute("allow", "focus-without-user-activation 'none'");
     iframe.setAttribute("title", title);
     if (iframe.style) iframe.style.colorScheme = curTheme;
     const pinnedOrigin = typeof Origin === "function" ? new Origin() : null;
-    const existingSk = stage.querySelector?.(".rv-html-skeleton") || null;
+    let keptSk = false;
     for (const ch of [...(stage.children || [])]) {
-      if (ch !== existingSk) ch.remove?.();
+      if (!instantReveal && !keptSk && ch.classList?.contains("rv-html-skeleton")) { keptSk = true; continue; }
+      ch.remove?.();
     }
     stage.appendChild(iframe);
 
-    let frameArmed = prefersReducedMotion() || typeof requestAnimationFrame !== "function";
+    let frameArmed = instantReveal || typeof requestAnimationFrame !== "function";
     let pendingReveal = false;
     let revealScheduled = false;
     let revealed = false;
 
+    const removeAllSkels = () => {
+      for (const ch of [...(stage.children || [])]) {
+        if (ch !== iframe && ch.classList?.contains("rv-html-skeleton")) ch.remove?.();
+      }
+    };
+    const settleFrame = () => {
+      clearTimeout(rec.settleTimer);
+      rec.settleTimer = 0;
+      if (card._rvMountSeq !== mountSeq || !iframe.isConnected) return;
+      iframe.classList.add("is-settled");
+      removeAllSkels();
+    };
     const finishReveal = () => {
-      if (revealed) return;
+      if (revealed || card._rvMountSeq !== mountSeq) return;
       if (!card.isConnected || !iframe.isConnected) return;
       revealed = true;
       clearTimeout(rec.revealFallbackTimer);
@@ -2374,11 +2436,24 @@
       card.classList.add("is-ready");
       iframe.classList.remove("is-loading");
       iframe.classList.add("is-loaded");
+      if (instantReveal) {
+        settleFrame();
+        return;
+      }
       const sk = stage.querySelector?.(".rv-html-skeleton");
       if (sk) fadeOutAndRemoveEl(sk, 220);
+      if (typeof iframe.addEventListener === "function") {
+        const onEnd = (ev) => {
+          if (ev && ev.target !== iframe) return;
+          iframe.removeEventListener?.("transitionend", onEnd);
+          settleFrame();
+        };
+        iframe.addEventListener("transitionend", onEnd);
+      }
+      rec.settleTimer = setTimeout(settleFrame, 260);
     };
     const triggerReveal = () => {
-      if (revealed || revealScheduled) return;
+      if (revealed || revealScheduled || card._rvMountSeq !== mountSeq) return;
       revealScheduled = true;
       clearTimeout(rec.revealFallbackTimer);
       rec.revealFallbackTimer = 0;
@@ -2391,27 +2466,35 @@
       scheduleRichReveal(card, finishReveal);
     };
     const rec = {
-      iframe, card, stage, hash, token,
+      frameId, iframe, card, stage, hash, token,
       pinnedOrigin, originPinned: false,
       updates: 0, lastH: prevH || 0,
       revealed: false,
       triggerReveal,
       heightRevealTimer: 0,
       revealFallbackTimer: 0,
+      settleTimer: 0,
+      raf1: 0,
+      raf2: 0,
     };
     htmlCardFrames.set(frameId, rec);
+    htmlCardByEl?.set(card, rec);
     if (!frameArmed) {
-      requestAnimationFrame(() => {
+      rec.raf1 = requestAnimationFrame(() => {
+        rec.raf1 = 0;
+        if (card._rvMountSeq !== mountSeq) return;
         frameArmed = true;
         if (pendingReveal && !revealed && card.isConnected) {
           pendingReveal = false;
-          requestAnimationFrame(() => {
-            if (!revealed && card.isConnected) scheduleRichReveal(card, finishReveal);
+          rec.raf2 = requestAnimationFrame(() => {
+            rec.raf2 = 0;
+            if (!revealed && card._rvMountSeq === mountSeq && card.isConnected) scheduleRichReveal(card, finishReveal);
           });
         }
       });
     }
     iframe.addEventListener?.("load", () => {
+      if (card._rvMountSeq !== mountSeq || !iframe.isConnected) return;
       const liveTheme = currentVisualTheme();
       if (iframe.style) iframe.style.colorScheme = liveTheme;
       try { iframe.contentWindow?.postMessage({ type: "collie-theme", theme: liveTheme }, "*"); } catch {}
@@ -2473,7 +2556,6 @@
       }
     }
     if (!rec || !rec.iframe?.isConnected || !rec.iframe.contentWindow || ev.source !== rec.iframe.contentWindow) return;
-    // Pin and verify opaque sandbox origin via Origin API when supported (prevents "null" === "null" spoofing).
     if (typeof Origin === "function" && typeof Origin.from === "function") {
       try {
         const senderOrigin = Origin.from(ev);
@@ -2484,7 +2566,6 @@
           return;
         }
       } catch {
-        // Synthetic MessageEvent in tests lacks browser-internal origin; event.source already matched rec.iframe.contentWindow.
       }
     }
     if (isCardTap) {
@@ -2497,6 +2578,7 @@
     }
     const rawH = Number(data.height);
     if (!Number.isFinite(rawH) || rawH <= 0) return;
+    if (rec.stage?.hidden || rec.card?.dataset?.rvMode === "source" || rec.card?.closest?.(".is-parked, .is-layout-parked")) return;
     if (!rec.revealed && !rec.heightRevealTimer && typeof rec.triggerReveal === "function") {
       rec.heightRevealTimer = setTimeout(() => {
         rec.heightRevealTimer = 0;
@@ -2569,6 +2651,12 @@
     if (stage) stage.hidden = showSource;
     if (srcEl) srcEl.hidden = !showSource;
     if (!showSource && isDiagram) syncRichStageScroll(card);
+    if (!showSource && (kind === "html-file" || kind === "html-code")) {
+      const f = stage?.querySelector?.("iframe");
+      if (f?.contentWindow) {
+        try { f.contentWindow.postMessage({ type: "collie-theme", theme: currentVisualTheme() }, "*"); } catch {}
+      }
+    }
     const btn = card.querySelector?.('[data-rv-toggle="source"]');
     if (btn) {
       btn.setAttribute("aria-pressed", showSource ? "true" : "false");
@@ -2654,9 +2742,13 @@
           continue;
         }
       } else if (kind === "html-file" || kind === "html-code") {
+        const st = card.querySelector?.("[data-rv-stage]");
+        if (card.dataset.rvMountedHash === hash && st?.querySelector?.("iframe")) {
+          card.dataset.rvWatched = "1";
+          continue;
+        }
         const hk = rvHeightKey(card);
         const prevH = hk ? rvHeightCache.get(hk) : 0;
-        const st = card.querySelector?.("[data-rv-stage]");
         if (prevH && st && !st.style.height) st.style.height = prevH + "px";
       }
       if (card.dataset.rvWatched === "1") continue;
@@ -2687,10 +2779,32 @@
       } catch {}
     }
   }
+  function syncHtmlCardsOnShow(root) {
+    pruneDisconnectedHtmlFrames();
+    const liveTheme = currentVisualTheme();
+    for (const rec of htmlCardFrames.values()) {
+      if (root && rec.card && typeof root.contains === "function" && !root.contains(rec.card)) continue;
+      if (rec.iframe?.style) rec.iframe.style.colorScheme = liveTheme;
+      if (rec.revealed && rec.stage) {
+        for (const ch of [...(rec.stage.children || [])]) {
+          if (ch !== rec.iframe && ch.classList?.contains("rv-html-skeleton")) ch.remove?.();
+        }
+        rec.iframe?.classList?.add("is-settled");
+      }
+      if (!rec.stage?.hidden && rec.card?.dataset?.rvMode !== "source") {
+        try { rec.iframe?.contentWindow?.postMessage({ type: "collie-theme", theme: liveTheme }, "*"); } catch {}
+      }
+    }
+  }
   function onRichVisualViewportChange() {
     const nextLayout = mermaidLayoutKey();
     for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
       if (card.dataset?.rvLayout !== nextLayout) renderMermaidCard(card, { force: true, noReveal: true });
+    }
+    pruneDisconnectedHtmlFrames();
+    for (const rec of htmlCardFrames.values()) {
+      const maxH = rvHeightMax(rec.card);
+      if (rec.lastH > maxH) applyHtmlCardHeight(rec, maxH, { skipStick: true });
     }
   }
   if (typeof addEventListener === "function") {
@@ -3148,7 +3262,6 @@
           }
           return keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${applyInlineStyle(l)}</a>`);
         })
-        // Local Markdown links (file://, relative, or sub/file.md#L10)
         .replace(/\[([^\]\n]+)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, label, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });
           if (!parsed) return full;
@@ -3162,7 +3275,6 @@
           }
           return keep(`<a ${fileLinkAttrs(resolved, ep, ep)}${rawAttr}${lineAttr}>${applyInlineStyle(label)}</a>`);
         })
-        // Safe whitelist <br> / <br/> / <br /> (already HTML-escaped, zero attributes allowed)
         .replace(MD_BR_RE, () => keep("<br>"))
         .replace(URL_RE, (m) => {
           const hit = linkifyUrlMatch(m);
@@ -3246,7 +3358,6 @@
       for (let li = 0; li < lines.length; li++) {
         const line = lines[li];
         let m;
-        // Safe whitelist <details>/<summary> (already HTML-escaped, zero extra attributes)
         if (depth < 2 && (m = line.match(DETAILS_INLINE_RE))) {
           flushPara(); flushList(); flushGallery();
           const isOpen = !!m[1];
@@ -3298,7 +3409,6 @@
             continue;
           }
         }
-        // Standalone Markdown image lines -> unified adaptive .md-gallery
         const imgItems = parseImageOnlyLine(line, basePath);
         if (imgItems) {
           flushPara(); flushList();
@@ -3373,7 +3483,6 @@
         if ((m = line.match(/^\s*[-*•]\s+(.*)$/)) || (m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
           const tag = /^\s*\d/.test(line) ? "ol" : "ul";
           flushPara();
-          // "2." after a few bullets carries on the numbering, as the agent wrote it.
           if (!list || list.kind !== tag) { flushList(); list = { kind: tag, tag, items: [], start: parseInt(line) || 1 }; }
           list.items.push(m[1]);
           continue;

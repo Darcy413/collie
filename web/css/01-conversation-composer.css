@@ -14,7 +14,7 @@
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
 #super-thread > .event { contain: layout style paint; }
 @supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) {
-  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked) {
+  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)) {
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 7rem;
   }
@@ -29,7 +29,6 @@
   }
 }
 .chatbg .thread { overflow: visible; min-height: 100%; }
-/* "还在跑" follows the last message instead of sitting at the bottom. */
 .chatbg .thread:has(+ .working-row:not([hidden])) { min-height: 0; }
 .thread-empty { margin: auto; text-align: center; color: var(--fg-3); font-size: 13px; }
 .msg { max-width: 100%; min-width: 0; font-size: var(--msg-fs, 15px); line-height: 1.75; overflow-wrap: anywhere; }
@@ -295,6 +294,73 @@
   .msg.user.is-collapsible .wd-prompt-body::after { transition: none; }
   .msg.user.is-collapsible.is-just-expanded .wd-prompt-body { animation: none; }
 }
+.msg.user.is-user-fold { white-space: normal; padding-bottom: 6px; contain: layout style; }
+.uf-body { position: relative; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.user.is-user-fold:not(.is-expanded) .uf-body {
+  max-height: 15.2em;
+  overflow: hidden;
+  overflow: clip;
+}
+.msg.user.is-user-fold .uf-body::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3.4em;
+  pointer-events: none; opacity: 1;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--user-bubble-bg, var(--human-bg)) 76%, transparent) 62%,
+    var(--user-bubble-bg, var(--human-bg)) 96%
+  );
+  transition: opacity .16s ease-out;
+}
+.msg.user.is-user-fold.is-expanded .uf-body::after { opacity: 0; }
+@keyframes uf-reveal {
+  from { opacity: .78; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes uf-collapse {
+  from { opacity: .86; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .msg.user.is-user-fold.is-just-expanded .uf-body { animation: uf-reveal 160ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) both; }
+  .msg.user.is-user-fold.is-just-collapsed .uf-body { animation: uf-collapse 130ms ease-out both; }
+}
+.uf-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  width: 100%; min-block-size: 28px; margin-top: 2px; padding: 4px 0 2px;
+  border: 0; border-top: 1px solid color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 12%, transparent);
+  background: transparent;
+  color: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 76%, transparent);
+  font: 500 12px/1 var(--sans); cursor: pointer; touch-action: manipulation;
+  user-select: none; -webkit-user-select: none;
+  transition: color .14s ease;
+}
+.msg.user.is-user-fold:not(.is-expanded) .uf-toggle { border-top-color: transparent; margin-top: 0; }
+.uf-toggle:hover { color: var(--user-bubble-fg, var(--human-line)); }
+.uf-toggle:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 55%, transparent);
+  outline-offset: 2px; border-radius: 6px;
+}
+.uf-toggle svg {
+  width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+  transition: transform .16s var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1));
+}
+.msg.user.is-user-fold .uf-less { display: none; }
+.msg.user.is-user-fold.is-expanded .uf-more { display: none; }
+.msg.user.is-user-fold.is-expanded .uf-less { display: inline; }
+.msg.user.is-user-fold.is-expanded .uf-toggle svg { transform: rotate(180deg); }
+@media (max-width: 760px) {
+  .msg.user.is-user-fold:not(.is-expanded) .uf-body { max-height: 13.6em; }
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .uf-toggle { min-block-size: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .uf-toggle svg,
+  .msg.user.is-user-fold .uf-body::after { transition: none; }
+  .msg.user.is-user-fold:is(.is-just-expanded, .is-just-collapsed) .uf-body { animation: none; }
+}
 .msg pre { margin: .2em 0 1em; padding: 14px 16px; overflow-x: hidden; overflow-y: auto; tab-size: 4; background: var(--code-bg); color: var(--code-fg); border: 0; border-radius: 10px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .msg pre code { background: none; padding: 0; font-size: inherit; tab-size: inherit; white-space: inherit; overflow-wrap: inherit; word-break: inherit; }
 .hl-c { color: var(--hl-c); }
@@ -309,7 +375,6 @@
 .hl-del { color: var(--hl-del); background: color-mix(in srgb, var(--hl-del) 11%, transparent); }
 .msg.assistant blockquote { margin: 0 0 .7em; padding-left: 12px; border-left: 2px solid var(--line-2); color: var(--fg-2); }
 
-/* math (offline KaTeX): optical scale, crisp primary contrast, scrolls sideways on narrow screens */
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) .katex {
   font-size: 1.18em; line-height: 1.25; overflow-wrap: normal; word-break: normal;
 }
@@ -330,8 +395,6 @@
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) .md-math-block:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 28%, transparent); outline-offset: 2px; border-radius: 6px; }
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) .md-math-fallback { text-align: left; }
 
-/* collie replies carry a small avatar */
-/* hovering a message in Collie's chat shows its time beside it */
 #v-collie .msg[data-time] { position: relative; }
 #v-collie .msg[data-time]::after {
   content: attr(data-time); position: absolute; bottom: 4px; white-space: nowrap; pointer-events: none;
@@ -339,7 +402,6 @@
 }
 #v-collie .msg.user[data-time]::after { right: calc(100% + 10px); }
 #v-collie .msg[data-time]:hover::after, #v-collie .msg.show-time::after { opacity: 1; }
-/* Phones: tap a message and its time shows on a line of its own under it. */
 @media (hover: none) {
   #v-collie .msg[data-time]::after, #v-collie .say .msg[data-time]::after { position: static; display: none; width: auto; margin-top: 4px; font-size: 11px; text-align: inherit; opacity: 1; }
   #v-collie .msg.show-time::after, #v-collie .say .msg.show-time::after { display: block; }
@@ -349,7 +411,6 @@
 .mem-crew a { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); text-decoration: none; }
 .mem-crew a[href]:hover { color: var(--fg); }
 .mem-crew + .grow::before { content: "·"; margin-right: 8px; }
-/* What a reply answers: one quiet edge-triggered topic-quote line above it. */
 #v-collie .re {
   position: relative; display: flex; align-items: center;
   width: fit-content; max-width: 100%; height: 18px; margin: 0 0 6px; padding: 0 0 0 8px;
@@ -382,7 +443,6 @@
 #v-collie .re.active { border-left-color: var(--fg); color: var(--fg-2); }
 #v-collie .re.active :is(.re-topic, .re-who) { color: var(--fg); }
 #v-collie .re.active .re-tail { color: var(--fg-2); }
-/* User replies: mirror the vertical bar to the right edge aligned with the bubble axis. */
 #v-collie .mine > .re {
   align-self: flex-end; max-width: min(82%, 440px); margin: 0 2px 5px;
   padding: 0 8px 0 0; border-left: 0; border-right: 2px solid var(--line-2);
@@ -419,7 +479,6 @@
   position: absolute; left: -6px; top: 100%; height: 21px; padding-top: 1px; margin: 0; max-width: calc(100% + 6px);
 }
 #v-collie .say:hover .msg-acts, #v-collie .msg.show-time .msg-acts, #v-collie .say .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }
-/* your own message: the row sits under the bubble's right edge */
 #v-collie .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
 #v-collie .mine .msg-acts { justify-content: flex-end; height: 26px; padding-top: 2px; margin: 0 -6px -26px 0; }
 #v-collie .mine .msg-acts .t { margin: 0 10px 0 0; }
@@ -434,7 +493,6 @@
 .msg-acts button.focus-btn.active { color: var(--fg); background: var(--bg-3); }
 .msg-acts svg { width: 15.5px; height: 15.5px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .msg-acts .t { margin-left: 10px; font-size: 12px; font-variant-numeric: tabular-nums; opacity: .82; }
-/* Minimalist monochrome SVG clap control (zero emoji, pure GPU compositor micro-motion) */
 .msg-acts button.clap-btn {
   position: relative;
   display: inline-flex;
@@ -517,7 +575,6 @@
 }
 .clap-n:empty { display: none; }
 .clap-n .num-cur, .super-jump .sj-badge .num-cur { display: inline-block; }
-/* Minimalist monochrome SVG downvote control & ephemeral "Add note" link */
 .msg-acts button.downvote-btn {
   position: relative;
   display: inline-flex;
@@ -739,7 +796,6 @@
     height: 25px; padding-top: 5px;
   }
 }
-/* 6 radial hairline monochrome rays (pure transform + opacity, 300ms) */
 .clap-burst {
   position: absolute;
   inset: 0;
@@ -757,7 +813,6 @@
   opacity: 0;
   transform-origin: center;
 }
-/* Minimalist floating +1 / +2 / +3 counter above clap icon */
 .clap-float {
   position: absolute;
   left: 50%;
@@ -783,7 +838,6 @@
     box-shadow: 0 2px 8px rgba(0, 0, 0, .45);
   }
 }
-/* Opt in to spatial spring/ray/drift motion only when user has no reduced-motion preference */
 @media (prefers-reduced-motion: no-preference) {
   .clap-n[data-prev]::before,
   .super-jump .sj-badge[data-prev]::before,
@@ -1183,7 +1237,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .say, #v-collie .mine { position: relative; }
 #v-collie .say:hover, #v-collie .mine:hover,
 #v-collie .say:focus-within, #v-collie .mine:focus-within { z-index: 4; }
-/* Freeze hover stacking & reveal transitions while scrolling */
 #v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within) { z-index: auto; }
 #v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }
 @media (hover: hover) {
@@ -1216,7 +1269,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   #v-collie .viewer.chatbg.is-scrolling :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail { transform: translateX(-3px); }
   #v-collie .viewer.chatbg.is-scrolling .mine > :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail { transform: translate(3px, -50%); }
 }
-/* Subtle ambient cue in main stream for messages belonging to the currently open thread */
 #v-collie .say.in-active-thread::before {
   content: ""; position: absolute; left: -10px; top: 4px; bottom: 4px;
   width: 2px; border-radius: 2px;
@@ -1316,7 +1368,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .reply-opt {
   flex: 0 1 auto;
   display: inline-flex; align-items: center; justify-content: center;
-  /* Cap at 100% of the row and let inner text wrap naturally without clipping. */
   min-block-size: 32px; min-inline-size: 32px; max-inline-size: 100%; min-width: 0; height: auto;
   margin: 0; padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 18px;
   -webkit-appearance: none; appearance: none;
@@ -1385,7 +1436,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 @media (prefers-reduced-motion: reduce) {
   .reply-ack-done { animation: none; }
 }
-/* Quiet settled confirmation pill replacing .reply-opts after picking an option while reading above bottom. */
 .reply-opts.reply-picked { margin: -2px 0 6px; }
 .reply-picked-tag {
   display: inline-flex; align-items: flex-start; gap: 5px;
@@ -1444,7 +1494,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .thread > .unread-sep + .time-sep { margin-top: calc(8px - var(--thread-gap)); }
 .thread > .time-sep + .unread-sep { margin-top: calc(8px - var(--thread-gap)); }
 
-/* Main chat local cross-day whisper hairline divider (frameless, zero pill, --sans) */
 .day-sep {
   display: flex; align-items: center; gap: 12px;
   color: var(--fg-3);
@@ -1470,7 +1519,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .thread > .day-sep + .unread-sep { margin-top: calc(10px - var(--thread-gap)); }
 .thread > .day-sep + .time-sep { margin-top: calc(6px - var(--thread-gap)); }
 
-/* Claude Code auto-compact continuation divider (#t21231) */
 .compact-sep {
   align-self: stretch;
   margin: 10px 0 6px;
@@ -1629,7 +1677,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   font: 12px/1.55 var(--mono); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
 }
 
-/* subagent invocation card: restrained monochrome disclosure */
 .tool.subagent {
   margin: 4px 0; border: 1px solid var(--line); border-radius: 10px;
   background: var(--bg-2); overflow: hidden; contain: layout style; transition: border-color .14s ease;
@@ -1713,7 +1760,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .wd-startup-note .dot { margin-left: 3px; }
 .wd-startup-note.is-solo { margin: auto; align-self: center; }
 
-/* CoT-aligned 1px vertical execution rail first node during worker startup */
 .wd-startup-note.is-startup-rail {
   display: flex;
   flex-direction: column;
@@ -1985,9 +2031,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ask-login-retry { transition: none; }
   .ask-login-retry[data-busy="1"] .ask-login-retry-ico { animation: none; }
 }
-/* Live decision sheet: full-bleed advisory strip at the card bottom. */
 .ask > .ask-login-hint { padding: 10px 16px 12px; background: var(--attn-soft); border-top: 1px solid var(--attn-line); }
-/* Historical thread card: inset rounded note inside the grid card. */
 .ask-card > .ask-login-hint { padding: 9px 11px; background: var(--attn-soft); border: 1px solid var(--attn-line); border-radius: 10px; }
 @media (max-width: 760px) {
   .ask > .ask-login-hint { padding: 9px 14px 11px; font-size: 12px; }
@@ -2042,7 +2086,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .router-auth-note .ra-copy-tip { transition: none; }
 }
 
-/* attention cards in the Collie conversation */
 .needs { display: grid; gap: 8px; }
 .need {
   display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px;
@@ -2054,7 +2097,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .need .go { font-size: 12px; color: var(--fg-2); flex: none; margin-left: 8px; white-space: nowrap; }
 .need:hover .go { color: var(--fg); }
 
-/* crew strip: active workers — borderless transparent hairline pills */
 .crew {
   display: flex; align-items: center; gap: 6px; flex: none; min-width: 0;
   height: var(--strip-h); padding: 0 14px;
@@ -2102,7 +2144,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   from { --fade-end: var(--fade-size); }
 }
 
-/* super-agent centered command search palette (Raycast / Linear style, zero header displacement) */
 .super-search {
   position: fixed; inset: 0; z-index: 60;
   display: flex; align-items: flex-start; justify-content: center;
@@ -2426,7 +2467,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .head-text-btn { padding: 0 7px; gap: 3.5px; }
 }
 
-/* empty state for Collie */
 .hello { margin: auto; max-width: 520px; text-align: center; padding: 24px 8px; }
 .hello img { width: 64px; height: 64px; border-radius: 16px; border: 1px solid var(--line); }
 .hello h3 { margin: 16px 0 6px; font-size: 18px; letter-spacing: -.01em; }
@@ -2448,7 +2488,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .keys button:hover { color: var(--fg); border-color: var(--fg-3); }
 .keys button:active { background: var(--bg-3); }
 
-/* composer: one box as wide as the conversation column */
 .composer { position: relative; padding: 6px max(12px, calc((100% - var(--col) - 24px) / 2)) 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); contain: layout style; }
 #v-collie .composer { background: var(--bg); z-index: 4; }
 .super-jump {
@@ -2962,7 +3001,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .composer textarea:hover, .composer textarea:focus { border-color: transparent; box-shadow: none; }
 .cbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 8px; }
 .cbar .spacer { flex: 1; }
-/* The dispatch chips scroll sideways on narrow screens; send stays put. */
 .cbar .chips { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; }
 .cbar .chips.is-collapsed { overflow: visible; }
 @media (max-width: 760px) {

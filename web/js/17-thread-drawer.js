@@ -1170,6 +1170,7 @@
     }
     for (const [k, el] of nodeMap) {
       if (!nextKeys.has(k)) {
+        disposeHtmlCardsIn(el);
         if (el.parentNode === box) box.removeChild(el);
         nodeMap.delete(k);
         removed++;
@@ -1222,6 +1223,7 @@
             if (it.optsHtml !== undefined) fresh._tdOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._tdOptsSig = it.optsSig;
             carryRichVisualState(el, fresh);
+            disposeHtmlCardsIn(el);
             const wasCursor = el === cursor;
             if (el.parentNode === box) box.replaceChild(fresh, el);
             el = fresh;

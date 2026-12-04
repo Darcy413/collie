@@ -268,6 +268,7 @@
       if (inVis) {
         if (already) toUnpark.push(el);
       } else if (!already) {
+        if (hasMountedHtmlCardIn(el)) continue;
         const padY = el.classList.contains("event")
           ? (el.classList.contains("error") ? 18 : 8)
           : (el.classList.contains("mine") && !el.classList.contains("is-media-only") ? 20 : 0);

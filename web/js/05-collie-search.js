@@ -632,6 +632,17 @@
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
     if (msgEl.dataset.id !== (item.entryId || "")) msgEl.dataset.id = item.entryId || "";
+    if (msgEl.classList?.contains("is-user-fold")) {
+      const prevFk = msgEl.dataset.foldKey || "";
+      const nextFk = item.entryId || item.key || "";
+      if (nextFk && nextFk !== prevFk) {
+        msgEl.dataset.foldKey = nextFk;
+        if (msgEl.classList.contains("is-expanded") || (prevFk && expandedUserFoldKeys.has(prevFk))) {
+          if (prevFk) expandedUserFoldKeys.delete(prevFk);
+          expandedUserFoldKeys.add(nextFk);
+        }
+      }
+    }
     const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
     if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;
     const nextTitle = item.at ? fullTime(item.at) : "";
@@ -861,7 +872,7 @@
         return "gal:" + node.dataset.gallerySig;
       }
       if (node.classList?.contains?.("rv-html-card") && node.dataset?.rvHash) {
-        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash) return "";
+        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash && node.dataset.rvMounting !== node.dataset.rvHash) return "";
         return "html:" + node.dataset.rvHash;
       }
       if (node.classList?.contains?.("decision-wrap") && node.dataset?.decision) {
@@ -907,6 +918,7 @@
         const refNode = pi < pairs.length ? oldChildren[endOld] : oldFoot;
         for (; oi < endOld; oi++) {
           const rm = oldChildren[oi];
+          disposeHtmlCardsIn(rm);
           if (rm.parentNode === msgEl) msgEl.removeChild(rm);
         }
         if (fi < endFresh) {
@@ -919,6 +931,22 @@
           const matchFresh = freshChildren[endFresh];
           if (pairs[pi].key.startsWith("dec:")) {
             patchDecisionWrapInPlace(keptOld, matchFresh);
+          } else if (pairs[pi].key.startsWith("html:")) {
+            const nt = matchFresh.dataset?.rvTitle;
+            if (nt !== undefined && keptOld.dataset?.rvTitle !== nt) keptOld.dataset.rvTitle = nt;
+            const nal = matchFresh.getAttribute?.("aria-label");
+            if (nal && keptOld.getAttribute?.("aria-label") !== nal) keptOld.setAttribute("aria-label", nal);
+            for (const sel of [".rv-html-foot", ".snap-files"]) {
+              const oSub = keptOld.querySelector?.(sel);
+              const nSub = matchFresh.querySelector?.(sel);
+              if (oSub && nSub) {
+                if (oSub.innerHTML !== nSub.innerHTML) oSub.innerHTML = nSub.innerHTML;
+              } else if (oSub && !nSub) {
+                oSub.remove?.();
+              } else if (!oSub && nSub) {
+                keptOld.appendChild(nSub);
+              }
+            }
           }
           oi = endOld + 1;
           fi = endFresh + 1;
@@ -927,6 +955,7 @@
     } else {
       while (msgEl.firstChild && msgEl.firstChild !== oldFoot) {
         const ch = msgEl.firstChild;
+        disposeHtmlCardsIn(ch);
         msgEl.removeChild(ch);
         if (msgEl.firstChild === ch) break;
       }
@@ -1514,6 +1543,7 @@
       nodeMap = new Map();
       box._collieNodes = nodeMap;
       if (!items.length) {
+        disposeHtmlCardsIn(box);
         while (box.firstChild) box.removeChild(box.firstChild);
         stats.fullRebuilds++;
         stats.lastAdded = stats.lastUpdated = stats.lastRemoved = stats.lastReused = stats.lastAnimated = stats.lastEarlierAnimated = 0;
@@ -1545,6 +1575,7 @@
         const it = items[i], el = parsed ? parsed[i] : parseSuperNode(it.render());
         if (el) stampInit(el, it);
       }
+      disposeHtmlCardsIn(box);
       while (box.firstChild) box.removeChild(box.firstChild);
       box.appendChild(frag);
       stats.fullRebuilds++;
@@ -1587,6 +1618,7 @@
     for (const [k, el] of nodeMap) {
       if (!nextKeys.has(k)) {
         noteLayoutMutate();
+        disposeHtmlCardsIn(el);
         if (el.parentNode === box) box.removeChild(el);
         nodeMap.delete(k);
         removed++;
@@ -1692,6 +1724,7 @@
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);
+            disposeHtmlCardsIn(el);
             const wasCursor = el === cursor;
             if (el.parentNode === box) box.replaceChild(fresh, el);
             el = fresh;
@@ -1718,6 +1751,7 @@
       noteLayoutMutate();
       layoutChanged = true;
       const next = cursor.nextElementSibling;
+      disposeHtmlCardsIn(cursor);
       box.removeChild(cursor);
       cursor = next;
       removed++;

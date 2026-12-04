@@ -99,7 +99,6 @@
     { labelKey: "collie.onb.idea3Label", labelZh: "记住我的规矩，以后照着办", promptKey: "collie.onb.idea3Prompt", promptZh: "记住两条我的习惯，写进长期记忆：以后汇报先给结论再给细节；改完代码先自己跑验证，没把握的改动先问我再动手。" },
   ];
 
-  // Neutral phone-access nudge & post-connect morning brief inline prompt (#t21010 / #t21012).
   let morningNudge = { status: "" }; // "" | "pending" | "saving" | "enabled" | "skipped"
   let morningNudgeChecking = false;
 
@@ -278,8 +277,6 @@
       else location.hash = "#/auto?tab=integrations";
     }
   });
-  // Approved Style-A border-collie mark (prototype COLLIE_SVG), currentColor so
-  // it follows --fg in both themes.
   const ONB_MARK_SVG = `<svg class="collie-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
     <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
       <path d="M9.5 31.5c6.5-1.4 12-3.2 17-6.2 2.6-3 5.2-5 8.4-5.9L38.4 10l6.4 10.4c4.6 3.2 7.2 8.4 7.4 14.6.2 3.6 1.4 6 2.8 8.2-1.6 1.4-2.4 3.4-2.4 5.8 0 2.2-.6 4-1.6 5.6"/>
@@ -325,7 +322,6 @@
     if (k === "claude" || k === "codex" || k === "antigravity" || k === "cursor") return k;
     return "";
   }
-  // Only real human/Collie turns count as history; system/wake/error events do not.
   function onbHistoryFree(entries) {
     return !entries || !entries.some((e) => e && (e.role === "user" || e.role === "collie"));
   }
@@ -516,7 +512,6 @@
     return onb.models[kind];
   }
 
-  // force refreshes after launch/rescan; silent avoids loading flip.
   async function loadOnboarding(force, silent) {
     if (!force && onb.loadState !== "") return;
     const seq = ++onb.fetchSeq;
@@ -552,7 +547,6 @@
     } catch {
       if (seq !== onb.fetchSeq) return;
       if (!silent) {
-        // Fallback to legacy hello on transient error.
         onb.loadState = "fail";
         try { renderSuper({ force: true }); } catch {}
       }
@@ -696,12 +690,10 @@
       if (cli.router && cli.installed) {
         right = `<button type="button" class="btn sm primary" data-onb-quick-launch="${esc(cli.kind)}"${onb.launching ? " disabled" : ""}>${esc(tx("collie.onb.quickLaunch", "直接启动"))}</button>`;
       } else if (cli.installed) {
-        // Detected non-router CLI: static status only.
         right = `<span class="cli-state-ok">${esc(cli.version || tx("collie.onb.cliInstalled", "已安装"))}</span>`;
       } else if (hasCmd) {
         right = `<button type="button" class="cli-copy-btn${copied ? " is-copied" : ""}" data-onb-copy-cli="${esc(cli.id)}">${copied ? esc(tx("collie.onb.copied", "✓ 已复制")) : esc(tx("collie.onb.copyInstall", "复制安装命令"))}</button>`;
       } else {
-        // Expand guidance panel when no one-line install command exists.
         right = `<button type="button" class="cli-copy-btn cli-guide-btn" data-onb-guide-cli="${esc(cli.id)}" aria-expanded="${guideOpen ? "true" : "false"}" aria-controls="cli-guide-${esc(cli.id)}">${esc(tx("collie.onb.guideBtn", "查看安装指引"))}</button>`;
       }
       const desktopHint = desktopOnly
@@ -782,7 +774,6 @@
     const altCtaBusy = esc(tx("collie.onb.altSwitching", "切换中…"));
     const altsHtml = altEngines.map((alt, i) => {
       const altKind = onbWebKind(alt.kind);
-      // Keep other alt rows disabled while clicked row is busy.
       const activeAlt = !!onb.launching && onb.launchAction === "alt" && onb.launchKind === altKind;
       const cta = activeAlt
         ? `<span class="btn-spin alt-cta-spin" aria-hidden="true"></span><span>${altCtaBusy}</span>`
@@ -842,7 +833,6 @@
   function renderOnboardingItem() {
     onbEnsureBound();
     const phase = onbPhase();
-    // Replay entrance only on first mount or phase change.
     const enterCls = onb.renderedPhase !== phase ? " is-entering" : "";
     onb.renderedPhase = phase;
     if (phase === "ready") return onbRenderReady(enterCls);
@@ -954,7 +944,6 @@
       if (el.hasAttribute("data-onb-rescan")) { void onbRescan(); return; }
       if (el.hasAttribute("data-onb-guide-cli")) {
         const id = el.getAttribute("data-onb-guide-cli") || "";
-        // Toggle guidance panel for rows without install command.
         onb.guideCli = onb.guideCli === id ? "" : id;
         try { renderSuper({ force: true }); } catch {}
         return;
@@ -995,7 +984,6 @@
         return;
       }
       if (el.hasAttribute("data-onb-goto-pick")) {
-        // Zero engines -> none checklist; else engine picker.
         onb.phaseOverride = onbEngineRows().length ? "pick" : "none";
         try { renderSuper({ force: true }); } catch {}
         return;
@@ -1012,7 +1000,6 @@
     onb.launchTimer = setInterval(() => {
       const err = onbError();
       const sig = err ? [err.code, err.kind || "", err.at || ""].join("~") : "";
-      // Only a new error settles into fail phase.
       if (err && sig !== onb.launchErrSig) { onbLaunchSettled(); return; }
       const r = sup.router || {};
       const rk = onbWebKind(r.kind);
@@ -1360,7 +1347,6 @@
     unreadSepDirty = false;
     const openFilePathNow = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
     const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
-    // Fast structural key for #super-thread body: skip item diffing when completely unchanged.
     const nextBodyKey = [
       curLang(),
       isEmptyChat ? "E" : "L",
@@ -1686,7 +1672,7 @@
                 if (mediaHtml && !parts.hasBubbleContent) {
                   return `<div class="mine is-media-only${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
                 }
-                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
+                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
             lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++; lastTalkRoot = eRoot; sepSinceTalk = false;
@@ -2034,7 +2020,6 @@
         updateSuperJump();
         return;
       }
-      // No unread: stick cleanly to bottom.
       activeCollieRestore = null;
       setCollieBottomStick(true);
       beginInitialAnchor("bottom");
@@ -2169,7 +2154,6 @@
       cancelCollieRevealScroll();
       setCollieBottomStick(true);
       activeCollieRestore = null;
-      // Finish all composer/jump DOM updates before the single scroll-to-bottom commit.
       updateSuperJump({ dist: 0 });
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
@@ -2225,7 +2209,6 @@
       _inRenderSuper = prevInRenderSuper;
       finishSuperTopics();
       if (programmaticScrollSeq !== progSeqBefore) {
-        // Renew programmatic-scroll window after topic viewport scans.
         markProgrammaticScroll();
       }
     }
@@ -2382,7 +2365,6 @@
           updateSuperJump();
         }
       };
-      // Vertical expansion keeps bottom-pinned chats glued at 0px drift.
       if (heightGrew && (collieResizeWasBottom || collieStickBottom)) {
         const sh = sc.scrollHeight;
         const dist = sh - sc.scrollTop - sc.clientHeight;
@@ -2614,7 +2596,6 @@
       addEventListener("resize", () => updateSuperJump(), { passive: true });
     }
 
-    // Horizontal wheel-to-scroll & fallback fade sync for overflowing worker capsule strips.
     const supportsScrollFade = typeof CSS !== "undefined"
       && CSS.supports?.("animation-timeline", "scroll(self inline)")
       && CSS.supports?.("mask-composite", "subtract")
@@ -2626,7 +2607,6 @@
         if (e.ctrlKey) return;
         const maxScroll = el.scrollWidth - el.clientWidth;
         if (maxScroll <= 1) return;
-        // Map vertical mouse-wheel scrolling to horizontal strip scroll.
         if (!e.deltaY || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
         let delta = e.deltaY;
         if (e.deltaMode === 1) delta *= 24;
@@ -2753,7 +2733,6 @@
         return;
       }
 
-      // Stage 2: jump to bottom and sync read cursor on completion.
       setCollieBottomStick(true);
       collieForceBottomUntil = 0;
       superJumpHiding = true;
@@ -2913,7 +2892,6 @@
     if (idea) { $("#super-input").value = idea; grow($("#super-input")); $("#super-input").focus(); }
   });
 
-  // Models and thinking efforts each agent offers, per computer (asked once per page).
   const EFFORT_ZH = { off: "关闭", none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", auto: "自动" };
   const EFFORT_LABEL = new Proxy(EFFORT_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("effort." + p, t[p]) : t[p]; } });
   const AGY_EFFORT_RE = /-(low|medium|high|xhigh|max)$/i;
@@ -2950,8 +2928,6 @@
     if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) {
       effort = info.default_effort;
     }
-    // The model list's own name ("Gemini 4 Neon (XHigh)"), its bracket read
-    // as the thinking level when the id carries one, as Antigravity's do.
     let name = (info.models || []).find((m) => m.id === model)?.label || model.split("/").pop();
     const b = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
     if (b && EFFORT_LABEL[b[2].toLowerCase()]) { name = b[1]; effort ||= b[2].toLowerCase(); }
@@ -3204,11 +3180,8 @@
     }
     const mSel = $("#t-machine"), kSel = $("#t-kind");
     if (!$("#t-bar") || !mSel || !kSel) { syncQuotaContext(); return; }
-    // What was picked here over the defaults: picking only an agent leaves the
-    // computer at its default, not unset.
     const t = targetNow();
     const ms = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true }]).filter((m) => !m.hub && (m.local ? state.ok !== false : m.online || m.id === t.machine));
-    // Kick off non-blocking plugin catalog load for the chosen machine if not yet cached.
     if (!pluginCatalogByMachine.has(t.machine || "")) {
       loadAgentPlugins(t.machine || "").then((rec) => {
         if ((rec?.plugins || []).length && targetNow().machine === t.machine) {
@@ -3218,7 +3191,6 @@
       }).catch(() => {});
     }
     const targetPlugins = standalonePluginsFor(t.machine || "");
-    // Custom alias as label; raw hostname/hub/OS as secondary detail.
     const mPickSub = (m) => {
       const parts = [];
       const alias = String(m.alias || "").trim();
@@ -3260,8 +3232,6 @@
     updateDispatchBar();
     renderModelChips();
   }
-  // The default model and effort belong to the default kind of agent; any
-  // other kind starts from that agent's own settings.
   const modelDefaults = (t) => targetDefault && t.kind === targetDefault.kind ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
   let chipSeq = 0;
@@ -3327,7 +3297,6 @@
     return t;
   };
 
-  // Quoting one of Collie's messages: it rides along with what you send next.
   let replyTo = null;
   let replyToSetLatestId = "";
   let replyToHadPick = false;
@@ -3510,7 +3479,6 @@
     const scrollBottom = (isPick || isInPlace) ? !!opts.scrollBottom : opts.scrollBottom !== false;
     const shouldCommitRead = scrollBottom || !!opts.commitRead;
     const keepRestore = !scrollBottom && opts.restore && !opts.restore.atBottom ? opts.restore : null;
-    // Send only explicit overrides; otherwise hub uses defaults.
     const t = targetNow(), ov = targetOverrideFlags(), p = ov.any ? (target || {}) : {};
     const { model, effort } = modelNow(t);
     let mine = null;
@@ -3587,7 +3555,6 @@
       throw err;
     }
     if (mine) {
-      // The hub's copy may already be here (its push beat the reply): swap seamlessly now.
       mine.id = r?.entry || mine.id || "";
       if (mine.id) rememberPromotedPending(mine.id, mine._localId);
       mine.pending = false;
@@ -3729,7 +3696,6 @@
         },
       );
       takenFiles.forEach((f) => { if (f.thumb) { try { URL.revokeObjectURL(f.thumb); } catch {} f.thumb = ""; } f.blob = null; });
-      // Let renderSuper drive is-sending so _collieOptsHtml stays synced.
       const picked = pickedReplyOpts.get(id);
       if (picked) {
         picked.sending = false;
@@ -3776,7 +3742,6 @@
         : null;
       if (keepSnap) keepSnap.atBottom = false;
 
-      // Mobile (<=760px) Plan B: never expand mid-stream; attach compact quote strip to bottom composer.
       if (!opts.inDrawer && narrow()) {
         const inp = $("#super-input");
         if (replyTo?.entry === id && replyTo?.mode === "supplement") {
@@ -3812,7 +3777,6 @@
         return true;
       }
 
-      // Desktop (>760px) / Drawer Plan A: smooth 1px multiline inline comment card right below options.
       if (replyTo?.mode === "supplement") {
         const inp = $("#super-input");
         if (inp) {
@@ -4289,7 +4253,6 @@
       if (marksDecision) {
         const picked = pickedReplyOpts.get(targetEntry.id);
         if (picked) {
-          // renderSuper / receipt patch drives the is-sending class uniformly.
           picked.sending = false;
         }
       }
