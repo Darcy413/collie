@@ -175,6 +175,7 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
 	sp.routerTurnTriggers = nil
+	sp.routerTurnDeliverAfter = nil
 	sp.routerPendingAck = nil
 	sp.routerNudged = false
 	sp.routerRetries = 0
@@ -2153,6 +2154,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 		dropSet := map[string]bool{}
 		for _, id := range due.triggerIDs {
 			dropSet[id] = true
+			delete(sp.routerTurnDeliverAfter, id)
 		}
 		rem := sp.routerTurnTriggers[:0]
 		for _, id := range sp.routerTurnTriggers {
@@ -2166,6 +2168,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 		sp.routerAskedAt = time.Time{}
 		sp.routerAskedChat = false
 		sp.routerTurnTriggers = nil
+		sp.routerTurnDeliverAfter = nil
 	}
 	log.Printf("router delivery requeued: triggers=%v requeued=%d pane=%s mid_turn=%v attempts=%d elapsed=%s",
 		due.triggerIDs, requeued, checkPane, due.wasMidTurn, due.attempts, now.Sub(due.deliveredAt).Round(time.Millisecond))

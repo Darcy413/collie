@@ -1998,8 +1998,12 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	bin := sp.binForTarget(target)
 	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, promptList)
 
+	var deliverAfterEntryNum int64
 	if target == routerName {
 		sp.mu.Lock()
+		if n := len(sp.st.Entries); n > 0 && sp.st.Entries[n-1] != nil {
+			deliverAfterEntryNum = idNum(sp.st.Entries[n-1].ID)
+		}
 		if sp.routerDelivering == nil {
 			sp.routerDelivering = map[string]bool{}
 		}
@@ -2068,6 +2072,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			sp.routerAskedAt = now // a message mid-turn keeps the turn's start
 			sp.routerAskedChat = hasChat
 			sp.routerTurnTriggers = deliveredIDs
+			sp.routerTurnDeliverAfter = make(map[string]int64, len(deliveredIDs))
 		} else {
 			if hasChat {
 				sp.routerAskedChat = true
@@ -2076,6 +2081,12 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			if len(sp.routerTurnTriggers) > 40 {
 				sp.routerTurnTriggers = append([]string(nil), sp.routerTurnTriggers[len(sp.routerTurnTriggers)-40:]...)
 			}
+			if sp.routerTurnDeliverAfter == nil {
+				sp.routerTurnDeliverAfter = make(map[string]int64, len(deliveredIDs))
+			}
+		}
+		for _, id := range deliveredIDs {
+			sp.routerTurnDeliverAfter[id] = deliverAfterEntryNum
 		}
 		sp.routerAckSeq++
 		sp.routerPendingAck = append(sp.routerPendingAck, pendingRouterDelivery{

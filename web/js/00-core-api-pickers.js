@@ -1801,10 +1801,38 @@
       }
     }
   }
-  function toast(msg, kind = "") {
+  function dismissToastsWhere(pred) {
+    const host = $("#toasts");
+    if (!host || !host.children?.length) return 0;
+    let count = 0;
+    for (const el of [...host.children]) {
+      if (!el || !pred(el)) continue;
+      if (typeof el._dismiss === "function") el._dismiss(false);
+      else { el.remove?.(); syncToastPopover(host); }
+      count++;
+    }
+    return count;
+  }
+  function dismissBlockedToast(paneId, worker = "") {
+    const pid = String(paneId || "").trim();
+    const wName = String(worker || "").trim();
+    if (!pid && !wName) return 0;
+    return dismissToastsWhere((el) => {
+      if (el.dataset?.toastTag !== "blocked") return false;
+      const elPid = String(el.dataset?.paneId || "").trim();
+      if (pid && elPid) return elPid === pid;
+      if (wName && el.dataset?.worker === wName) return true;
+      return false;
+    });
+  }
+  function toast(msg, kind = "", opts = null) {
     const text = String(msg ?? "");
     const host = $("#toasts");
     if (!host) return;
+    const key = opts?.key ? String(opts.key) : "";
+    if (key) {
+      dismissToastsWhere((el) => el.dataset?.toastKey === key);
+    }
     const t = document.createElement("div");
     t.className = "toast" + (kind ? " " + kind : "");
     const hasAriaNotify = typeof document.ariaNotify === "function";
@@ -1820,21 +1848,26 @@
     closeBtn.textContent = "×";
     t.append(body, closeBtn);
     t.dataset.msg = text;
+    if (key) t.dataset.toastKey = key;
+    if (opts?.tag) t.dataset.toastTag = String(opts.tag);
+    if (opts?.paneId) t.dataset.paneId = String(opts.paneId);
+    if (opts?.worker) t.dataset.worker = String(opts.worker);
     const ttl = kind === "attn" ? Math.min(10000, Math.max(5200, text.length * 140)) : 2600;
     let timer = 0, hovered = false, focused = false;
     const dismiss = (manual = false) => {
       clearTimeout(timer);
       if (t._gone) return;
       t._gone = true;
-      const hadFocus = manual && document.activeElement && (document.activeElement === t || t.contains?.(document.activeElement));
+      const hadFocus = !!(document.activeElement && (document.activeElement === t || t.contains?.(document.activeElement)));
       const nextBtn = hadFocus ? (t.nextElementSibling?.querySelector?.(".toast-x") || t.previousElementSibling?.querySelector?.(".toast-x")) : null;
       t.remove();
       syncToastPopover(host);
-      if (hadFocus) {
+      if (hadFocus && (manual || nextBtn || toastPriorFocus?.isConnected)) {
         if (nextBtn) nextBtn.focus?.({ preventScroll: true });
         else if (toastPriorFocus?.isConnected) { toastPriorFocus.focus?.({ preventScroll: true }); toastPriorFocus = null; }
       }
     };
+    t._dismiss = dismiss;
     const arm = (ms = ttl) => {
       clearTimeout(timer);
       if (hovered || focused) return;
@@ -1849,12 +1882,17 @@
       focused = false;
       arm(1600);
     });
-    while ((host.children?.length ?? 0) >= 4) host.firstElementChild?.remove();
+    while ((host.children?.length ?? 0) >= 4) {
+      const first = host.firstElementChild;
+      if (typeof first?._dismiss === "function") first._dismiss(false);
+      else first?.remove();
+    }
     host.append(t);
     syncToastPopover(host, { promoteTopLayer: true });
     if (hasAriaNotify) {
       try { document.ariaNotify(text, { priority: kind === "attn" ? "high" : "normal" }); } catch {}
     }
     arm();
+    return dismiss;
   }
 

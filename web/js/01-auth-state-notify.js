@@ -380,6 +380,8 @@
   function hasActiveWork() {
     const rs = sup.router?.status;
     if (rs === "working" || rs === "starting" || rs === "waiting" || rs === "dreaming") return true;
+    if (sup.router?.queued_chat && !sup.paused) return true;
+    if ((pendingSays?.length || 0) > 0 || (typeof hasLocalPendingSend === "function" && hasLocalPendingSend())) return true;
     for (const w of sup.workers || []) {
       if (w && !w.ended && workerBusy(w)) return true;
     }
@@ -605,7 +607,24 @@
     const beforeScroll = (fromCacheReconcile || fromResume) && view === "collie" ? viewScroller("collie") : null;
     const wasAtBottom = beforeScroll ? isCollieNearBottom(beforeScroll) : true;
     const prevCached = fromCacheReconcile ? chatEntries() : null;
+    const prevBlockedWorkers = new Set();
+    for (const pw of sup.workers || []) {
+      if (pw && !pw.ended && pw.status === "blocked") {
+        if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
+        if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
+      }
+    }
     sup = normSup(rawSup, { skipSpill: prevHydrated });
+    if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
+    if (prevBlockedWorkers.size) {
+      for (const nw of sup.workers || []) {
+        if (!nw) continue;
+        const wasBlocked = (nw.name && prevBlockedWorkers.has("n:" + nw.name)) || (nw.pane_id && prevBlockedWorkers.has("p:" + nw.pane_id));
+        if (wasBlocked && (nw.ended || nw.status !== "blocked")) {
+          dismissBlockedToast(nw.pane_id, nw.name);
+        }
+      }
+    }
     chpHandleLiveRouter(sup.router);
     liveSuperGen++;
     liveSuperSynced = true;
@@ -1005,9 +1024,18 @@
     };
     const nextWorkerPanes = new Set();
     const nextNotifyKind = new Map();
-    for (const a of next.agents) {
+    const visibleAskPanes = new Set();
+    const agents = Array.isArray(next?.agents) ? next.agents : [];
+    for (const a of agents) {
       const managed = isManagedWorker(a);
       if (managed && a.pane_id) nextWorkerPanes.add(a.pane_id);
+      const askVisible = isAgentAskVisible(a);
+      if (askVisible && a.pane_id) {
+        visibleAskPanes.add(a.pane_id);
+      } else {
+        dismissBlockedToast(a?.pane_id, a?.name);
+        if (a?.pane_id && typeof clearSuperAskForPane === "function") clearSuperAskForPane(a.pane_id);
+      }
       const res = classifyAgentTransition(a, {
         status: prevStatus.get(a.pane_id),
         askVisible: !!prevAskVisible.get(a.pane_id),
@@ -1015,22 +1043,30 @@
       }, { managed, isAskVisible: isAgentAskVisible });
       if (res.nextNotifiedKind) nextNotifyKind.set(a.pane_id, res.nextNotifiedKind);
       if (res.toastKind === "blocked") {
-        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
+        const toastOpts = {
+          key: "blocked:" + (a.pane_id || a.name || ""),
+          tag: "blocked",
+          paneId: a.pane_id || "",
+          worker: a.name || "",
+        };
+        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, res.toastSeverity, res.browserNotify, toastOpts);
       } else if (res.toastKind === "error") {
         ping(tx("notify.agentError", "{name} 出错了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
       } else if (res.toastKind === "done") {
         ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
       }
     }
-    prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.status]));
-    prevAskVisible = new Map(next.agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
+    dismissToastsWhere((el) => el.dataset?.toastTag === "blocked" && !!el.dataset?.paneId && !visibleAskPanes.has(el.dataset.paneId));
+    if (typeof pruneSuperAsks === "function") pruneSuperAsks(visibleAskPanes);
+    prevStatus = new Map(agents.map((a) => [a.pane_id, a.status]));
+    prevAskVisible = new Map(agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
     prevNotifyKind = nextNotifyKind;
     prevWorkerPanes = nextWorkerPanes;
   }
 
-  function ping(msg, a, kind, browserNotify = null) {
+  function ping(msg, a, kind, browserNotify = null, toastOpts = null) {
     if (a.pane_id !== current || document.hidden) {
-      toast(msg, kind);
+      toast(msg, kind, toastOpts);
       if (browserNotify && pageInBackground() && canBrowserNotify()) {
         try {
           const n = new Notification("Collie", { body: msg, icon: "/icon.svg", tag: browserNotify.tag || a.pane_id });

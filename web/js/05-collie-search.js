@@ -1789,6 +1789,7 @@
   const SUPER_BUSY_HIDE_MS = 350;
   const SUPER_WK_ROTATE_MS = 3500;
   const SUPER_WK_FADE_MS = 160;
+  var SUPER_LOCAL_SEND_TTL_MS = 5000;
   let superBusyShown = null;
   let superBusyShowTimer = 0;
   let superBusyHideTimer = 0;
@@ -1796,11 +1797,79 @@
   let superWorkingQuipIdx = -1;
   let superWorkingTurnActive = false;
   let superWorkingRotateTimer = 0;
+  var superLocalSend = null;
+  var superLocalSendSeq = 0;
+  function clearSuperLocalSend() {
+    if (superLocalSend?.timer) clearTimeout(superLocalSend.timer);
+    superLocalSend = null;
+  }
+  function beginSuperLocalSend(opts = {}) {
+    clearSuperLocalSend();
+    if (sup.paused) return 0;
+    const token = ++superLocalSendSeq;
+    const timer = setTimeout(() => {
+      if (superLocalSend && superLocalSend.token === token) {
+        superLocalSend = null;
+        if (typeof syncAnimPowerState === "function") syncAnimPowerState();
+        if (view === "collie") renderSuper({ busyTimer: true });
+      }
+    }, SUPER_LOCAL_SEND_TTL_MS);
+    superLocalSend = {
+      token,
+      at: Date.now(),
+      entryId: "",
+      isPick: !!opts.isPick,
+      baseCollieId: latestCollieEntryId(chatEntries()),
+      timer,
+    };
+    return token;
+  }
+  function ackSuperLocalSend(token, entryId = "") {
+    if (!superLocalSend || superLocalSend.token !== token) return;
+    if (entryId) superLocalSend.entryId = String(entryId);
+    superLocalSend.ackedAt = Date.now();
+  }
+  function cancelSuperLocalSend(token) {
+    if (!superLocalSend) return;
+    if (token && superLocalSend.token !== token) return;
+    clearSuperLocalSend();
+  }
+  function hasLocalPendingSend(allEntries = null) {
+    if (sup.paused || !superLocalSend) return false;
+    if (Date.now() - superLocalSend.at > SUPER_LOCAL_SEND_TTL_MS) {
+      clearSuperLocalSend();
+      return false;
+    }
+    const curCollie = latestCollieEntryId(allEntries || chatEntries());
+    if (curCollie && superLocalSend.baseCollieId && curCollie !== superLocalSend.baseCollieId) {
+      clearSuperLocalSend();
+      return false;
+    }
+    return true;
+  }
+  function reconcileSuperLocalSend(nextSup) {
+    if (!superLocalSend) return;
+    if (nextSup?.paused) { clearSuperLocalSend(); return; }
+    const r = nextSup?.router || {};
+    if (r.queued_chat || r.status === "starting" || (r.status === "working" && r.turn_kind === "chat" && !r.replied) || r.status === "blocked" || r.status === "dreaming") {
+      clearSuperLocalSend();
+      return;
+    }
+    const entries = Array.isArray(nextSup?.entries) ? nextSup.entries : [];
+    const curCollie = latestCollieEntryId(entries);
+    if (curCollie && superLocalSend.baseCollieId && curCollie !== superLocalSend.baseCollieId) {
+      clearSuperLocalSend();
+      return;
+    }
+    if (superLocalSend.entryId && !superLocalSend.isPick && entries.some((e) => e && e.id === superLocalSend.entryId)) {
+      clearSuperLocalSend();
+    }
+  }
   function isWaitingCollieReply(r, allEntries) {
     if (r?.replied) return false;
-    if (pendingSays.length > 0) return true;
     if (r?.turn_kind === "chat") return true;
     if (r?.turn_kind === "background") return false;
+    if (pendingSays.length > 0) return true;
     for (let i = (allEntries?.length || 0) - 1; i >= 0; i--) {
       const e = allEntries[i];
       if (!e) continue;
@@ -1870,26 +1939,40 @@
     const collieId = latestCollieEntryId(allEntries);
     const gotNewCollieReply = !!(collieId && superLastCollieId && collieId !== superLastCollieId);
     if (collieId) superLastCollieId = collieId;
-    const suppressed = !!(r.replied || (!r.alive && r.status !== "starting" && r.error?.code === "auth"));
+    const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
     const persistentState = r.status === "blocked" || r.status === "dreaming";
     const waiting = isWaitingCollieReply(r, allEntries);
-    const hasBusyState = !suppressed && (r.status === "working" || r.status === "starting" || persistentState) && (persistentState || waiting);
-    const rotating = hasBusyState && r.status === "working" && !isSuperWorkingRetrying(r);
+    const localSendActive = !sup.paused && !authBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
+    const serverQueuedChat = !sup.paused && !authBlocked && !!r.queued_chat;
+    const activeWorking = !authBlocked && !r.replied && r.status === "working" && waiting;
+    const activeStarting = !authBlocked && !r.replied && r.status === "starting" && (waiting || serverQueuedChat || localSendActive);
+    const queuedWaiting = !persistentState && !activeWorking && (activeStarting || serverQueuedChat || localSendActive);
+    const retrying = activeWorking && isSuperWorkingRetrying(r);
 
-    if (hasBusyState) {
+    if (persistentState) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
-      if (persistentState || opts.immediate || opts.busyTimer || superBusyShown) {
+      if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
+      superWorkingTurnActive = false;
+      stopSuperWorkingRotate();
+      const text = r.status === "blocked"
+        ? tx("collie.banner.blocked", "Collie 在等你在电脑上确认")
+        : tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来");
+      superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
+      return superBusyShown;
+    }
+
+    if (activeWorking) {
+      if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
+      const alreadyWorkingPhase = superBusyShown?.phase === "working";
+      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying) {
         if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
+        const rotating = !retrying;
         if (rotating && !superWorkingTurnActive) {
           superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
         }
         superWorkingTurnActive = rotating;
-        const text = r.status === "working" ? resolveSuperWorkingText(r) : {
-          starting: tx("collie.banner.starting", "Collie 正在醒来…"),
-          blocked: tx("collie.banner.blocked", "Collie 在等你在电脑上确认"),
-          dreaming: tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来"),
-        }[r.status];
-        superBusyShown = { text, cls: "working-row say " + (r.status === "working" ? "working" : collieDot(r.status)), rotating };
+        const text = resolveSuperWorkingText(r);
+        superBusyShown = { text, cls: "working-row say working", rotating, phase: "working" };
       } else if (!superBusyShowTimer) {
         superBusyShowTimer = setTimeout(() => {
           superBusyShowTimer = 0;
@@ -1899,13 +1982,32 @@
       return superBusyShown;
     }
 
+    if (queuedWaiting) {
+      if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
+      if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
+      superWorkingTurnActive = false;
+      stopSuperWorkingRotate();
+      const waking = !r.alive || r.status === "starting";
+      const text = waking
+        ? tx("collie.banner.starting", "Collie 正在醒来…")
+        : tx("collie.banner.received", "已收到，马上看…");
+      superBusyShown = {
+        text,
+        cls: "working-row say " + (waking ? "starting" : "working"),
+        rotating: false,
+        phase: waking ? "waking" : "queued",
+      };
+      return superBusyShown;
+    }
+
     if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
     if (!superBusyShown) {
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
       return null;
     }
-    const hideNow = !!r.replied || gotNewCollieReply || r.turn_kind === "background" || !waiting || opts.immediate || opts.busyTimer;
+    const wasQueuedOnly = superBusyShown.phase === "queued" || superBusyShown.phase === "waking";
+    const hideNow = !!r.replied || gotNewCollieReply || r.turn_kind === "background" || !waiting || wasQueuedOnly || !!sup.paused || authBlocked || opts.immediate || opts.busyTimer;
     if (hideNow) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       superBusyShown = null;

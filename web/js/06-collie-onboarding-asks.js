@@ -1873,7 +1873,7 @@
           if (e.role === "user") { userTurns++; lastRole = "user"; }
           else if (e.role === "collie") { collieReplies++; lastRole = "collie"; }
         }
-        const routerChatBusy = (sup.router?.status === "working" || sup.router?.status === "starting") && !sup.router?.replied;
+        const routerChatBusy = ((sup.router?.status === "working" || sup.router?.status === "starting") && !sup.router?.replied) || (!!sup.router?.queued_chat && !sup.paused);
         if (!sup.earlier && userTurns === 1 && collieReplies >= 1 && lastRole === "collie" && !routerChatBusy) {
           const mnHtml = renderMobileNudgeHtml("turn1");
           if (mnHtml) {
@@ -3499,6 +3499,7 @@
       };
       pendingSays.push(mine);
     }
+    const localSendTok = beginSuperLocalSend({ isPick });
     if (scrollBottom) {
       if (anchorWin) exitAnchorWindowToTail();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
@@ -3519,6 +3520,7 @@
       if (latestBeforeSend) commitChatRead(latestBeforeSend, { immediate: false });
     }
     const deferMobileSide = narrow() && view === "collie" && !!document.body?.classList?.contains("show-main");
+    syncAnimPowerState();
     renderSuper({ scrollBottom, ...(keepRestore ? { restore: keepRestore } : {}) });
     if (deferMobileSide) scheduleLiveUpdates(LIVE_SIDE);
     else renderSide();
@@ -3541,6 +3543,7 @@
       r = await api("/api/super/say", { body: payload });
       if (!isPick && hasActiveSuperUpload()) pulseSuperTyping({ uploading: true });
     } catch (err) {
+      cancelSuperLocalSend(localSendTok);
       if (mine) {
         const idx = pendingSays.indexOf(mine);
         if (idx >= 0) pendingSays.splice(idx, 1);
@@ -3552,10 +3555,13 @@
         ? (captureEntryAnchor(errSc, normRe?.entry || "") || captureColliePos(errSc))
         : null;
       if (errRestore) errRestore.atBottom = false;
+      syncAnimPowerState();
       renderSide();
       renderSuper(errRestore ? { restore: errRestore } : undefined);
       throw err;
     }
+    if (r?.switched && !r?.requeued) cancelSuperLocalSend(localSendTok);
+    else ackSuperLocalSend(localSendTok, r?.entry || "");
     if (mine) {
       mine.id = r?.entry || mine.id || "";
       if (mine.id) rememberPromotedPending(mine.id, mine._localId);
@@ -3576,7 +3582,9 @@
     } else if (r?.entry && shouldCommitRead) {
       commitChatRead(r.entry, { immediate: true });
     }
-    if (!sup.router?.alive) toast(tx("collie.waking", "正在唤醒 Collie…"));
+    if (!sup.router?.alive && (view !== "collie" || anchorWin || isDesktopThreadSideBySide() || activeThreadRoot)) {
+      toast(tx("collie.waking", "正在唤醒 Collie…"));
+    }
   }
 
   function ensureInlineCardVisible(sc, entryId, opts = {}) {

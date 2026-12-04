@@ -46,7 +46,7 @@
     return el.closest(".say, .mine") || el;
   }
   const routerQueued = () => sup.queued_router ?? sup.queued;
-  const pendingSays = [];
+  var pendingSays = [];
   let pendingSaySeq = 0;
   const promotedPendingKeys = new Map();
   function rememberPromotedPending(realId, localId) {

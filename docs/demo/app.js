@@ -1804,10 +1804,38 @@
       }
     }
   }
-  function toast(msg, kind = "") {
+  function dismissToastsWhere(pred) {
+    const host = $("#toasts");
+    if (!host || !host.children?.length) return 0;
+    let count = 0;
+    for (const el of [...host.children]) {
+      if (!el || !pred(el)) continue;
+      if (typeof el._dismiss === "function") el._dismiss(false);
+      else { el.remove?.(); syncToastPopover(host); }
+      count++;
+    }
+    return count;
+  }
+  function dismissBlockedToast(paneId, worker = "") {
+    const pid = String(paneId || "").trim();
+    const wName = String(worker || "").trim();
+    if (!pid && !wName) return 0;
+    return dismissToastsWhere((el) => {
+      if (el.dataset?.toastTag !== "blocked") return false;
+      const elPid = String(el.dataset?.paneId || "").trim();
+      if (pid && elPid) return elPid === pid;
+      if (wName && el.dataset?.worker === wName) return true;
+      return false;
+    });
+  }
+  function toast(msg, kind = "", opts = null) {
     const text = String(msg ?? "");
     const host = $("#toasts");
     if (!host) return;
+    const key = opts?.key ? String(opts.key) : "";
+    if (key) {
+      dismissToastsWhere((el) => el.dataset?.toastKey === key);
+    }
     const t = document.createElement("div");
     t.className = "toast" + (kind ? " " + kind : "");
     const hasAriaNotify = typeof document.ariaNotify === "function";
@@ -1823,21 +1851,26 @@
     closeBtn.textContent = "×";
     t.append(body, closeBtn);
     t.dataset.msg = text;
+    if (key) t.dataset.toastKey = key;
+    if (opts?.tag) t.dataset.toastTag = String(opts.tag);
+    if (opts?.paneId) t.dataset.paneId = String(opts.paneId);
+    if (opts?.worker) t.dataset.worker = String(opts.worker);
     const ttl = kind === "attn" ? Math.min(10000, Math.max(5200, text.length * 140)) : 2600;
     let timer = 0, hovered = false, focused = false;
     const dismiss = (manual = false) => {
       clearTimeout(timer);
       if (t._gone) return;
       t._gone = true;
-      const hadFocus = manual && document.activeElement && (document.activeElement === t || t.contains?.(document.activeElement));
+      const hadFocus = !!(document.activeElement && (document.activeElement === t || t.contains?.(document.activeElement)));
       const nextBtn = hadFocus ? (t.nextElementSibling?.querySelector?.(".toast-x") || t.previousElementSibling?.querySelector?.(".toast-x")) : null;
       t.remove();
       syncToastPopover(host);
-      if (hadFocus) {
+      if (hadFocus && (manual || nextBtn || toastPriorFocus?.isConnected)) {
         if (nextBtn) nextBtn.focus?.({ preventScroll: true });
         else if (toastPriorFocus?.isConnected) { toastPriorFocus.focus?.({ preventScroll: true }); toastPriorFocus = null; }
       }
     };
+    t._dismiss = dismiss;
     const arm = (ms = ttl) => {
       clearTimeout(timer);
       if (hovered || focused) return;
@@ -1852,13 +1885,18 @@
       focused = false;
       arm(1600);
     });
-    while ((host.children?.length ?? 0) >= 4) host.firstElementChild?.remove();
+    while ((host.children?.length ?? 0) >= 4) {
+      const first = host.firstElementChild;
+      if (typeof first?._dismiss === "function") first._dismiss(false);
+      else first?.remove();
+    }
     host.append(t);
     syncToastPopover(host, { promoteTopLayer: true });
     if (hasAriaNotify) {
       try { document.ariaNotify(text, { priority: kind === "attn" ? "high" : "normal" }); } catch {}
     }
     arm();
+    return dismiss;
   }
 
   // ───────────────────────────── auth
@@ -2243,6 +2281,8 @@
   function hasActiveWork() {
     const rs = sup.router?.status;
     if (rs === "working" || rs === "starting" || rs === "waiting" || rs === "dreaming") return true;
+    if (sup.router?.queued_chat && !sup.paused) return true;
+    if ((pendingSays?.length || 0) > 0 || (typeof hasLocalPendingSend === "function" && hasLocalPendingSend())) return true;
     for (const w of sup.workers || []) {
       if (w && !w.ended && workerBusy(w)) return true;
     }
@@ -2468,7 +2508,24 @@
     const beforeScroll = (fromCacheReconcile || fromResume) && view === "collie" ? viewScroller("collie") : null;
     const wasAtBottom = beforeScroll ? isCollieNearBottom(beforeScroll) : true;
     const prevCached = fromCacheReconcile ? chatEntries() : null;
+    const prevBlockedWorkers = new Set();
+    for (const pw of sup.workers || []) {
+      if (pw && !pw.ended && pw.status === "blocked") {
+        if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
+        if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
+      }
+    }
     sup = normSup(rawSup, { skipSpill: prevHydrated });
+    if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
+    if (prevBlockedWorkers.size) {
+      for (const nw of sup.workers || []) {
+        if (!nw) continue;
+        const wasBlocked = (nw.name && prevBlockedWorkers.has("n:" + nw.name)) || (nw.pane_id && prevBlockedWorkers.has("p:" + nw.pane_id));
+        if (wasBlocked && (nw.ended || nw.status !== "blocked")) {
+          dismissBlockedToast(nw.pane_id, nw.name);
+        }
+      }
+    }
     chpHandleLiveRouter(sup.router);
     liveSuperGen++;
     liveSuperSynced = true;
@@ -2868,9 +2925,18 @@
     };
     const nextWorkerPanes = new Set();
     const nextNotifyKind = new Map();
-    for (const a of next.agents) {
+    const visibleAskPanes = new Set();
+    const agents = Array.isArray(next?.agents) ? next.agents : [];
+    for (const a of agents) {
       const managed = isManagedWorker(a);
       if (managed && a.pane_id) nextWorkerPanes.add(a.pane_id);
+      const askVisible = isAgentAskVisible(a);
+      if (askVisible && a.pane_id) {
+        visibleAskPanes.add(a.pane_id);
+      } else {
+        dismissBlockedToast(a?.pane_id, a?.name);
+        if (a?.pane_id && typeof clearSuperAskForPane === "function") clearSuperAskForPane(a.pane_id);
+      }
       const res = classifyAgentTransition(a, {
         status: prevStatus.get(a.pane_id),
         askVisible: !!prevAskVisible.get(a.pane_id),
@@ -2878,22 +2944,30 @@
       }, { managed, isAskVisible: isAgentAskVisible });
       if (res.nextNotifiedKind) nextNotifyKind.set(a.pane_id, res.nextNotifiedKind);
       if (res.toastKind === "blocked") {
-        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
+        const toastOpts = {
+          key: "blocked:" + (a.pane_id || a.name || ""),
+          tag: "blocked",
+          paneId: a.pane_id || "",
+          worker: a.name || "",
+        };
+        ping(tx("notify.agentBlocked", "{name} 需要你确认", { name: title(a) }), a, res.toastSeverity, res.browserNotify, toastOpts);
       } else if (res.toastKind === "error") {
         ping(tx("notify.agentError", "{name} 出错了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
       } else if (res.toastKind === "done") {
         ping(tx("notify.agentDone", "{name} 完成了", { name: title(a) }), a, res.toastSeverity, res.browserNotify);
       }
     }
-    prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.status]));
-    prevAskVisible = new Map(next.agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
+    dismissToastsWhere((el) => el.dataset?.toastTag === "blocked" && !!el.dataset?.paneId && !visibleAskPanes.has(el.dataset.paneId));
+    if (typeof pruneSuperAsks === "function") pruneSuperAsks(visibleAskPanes);
+    prevStatus = new Map(agents.map((a) => [a.pane_id, a.status]));
+    prevAskVisible = new Map(agents.map((a) => [a.pane_id, isAgentAskVisible(a)]));
     prevNotifyKind = nextNotifyKind;
     prevWorkerPanes = nextWorkerPanes;
   }
 
-  function ping(msg, a, kind, browserNotify = null) {
+  function ping(msg, a, kind, browserNotify = null, toastOpts = null) {
     if (a.pane_id !== current || document.hidden) {
-      toast(msg, kind);
+      toast(msg, kind, toastOpts);
       if (browserNotify && pageInBackground() && canBrowserNotify()) {
         try {
           const n = new Notification("Collie", { body: msg, icon: "icon.svg", tag: browserNotify.tag || a.pane_id });
@@ -4997,7 +5071,7 @@
   }
   function syncNavPendingBadge(allEntries = null, blockedCount = null) {
     const pend = activePending();
-    const bCount = blockedCount === null ? (state.agents || []).filter(isAgentAskVisible).length : Math.max(0, Number(blockedCount) || 0);
+    const bCount = blockedCount === null ? (state.agents || []).filter(isAgentPendingAskVisible).length : Math.max(0, Number(blockedCount) || 0);
     const totalPending = pend.length + bCount;
     syncDocTitleAndBadge(totalPending, 0);
     if (typeof syncNotebookPendingIndicators === "function") syncNotebookPendingIndicators(totalPending, bCount);
@@ -5821,6 +5895,9 @@
       entriesFingerprint(entries),
       r.status || "",
       r.replied ? 1 : 0,
+      r.turn_kind || "",
+      r.queued_chat ? 1 : 0,
+      r.activity || "",
       r.alive ? 1 : 0,
       r.context || 0,
       r.handover ? 1 : 0,
@@ -5834,7 +5911,7 @@
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
       pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),
-      (state.agents || []).filter(isAgentAskVisible).map((a) => a.pane_id || a.id || "").join(","),
+      (state.agents || []).filter(isAgentPendingAskVisible).map((a) => a.pane_id || a.id || "").join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
       readCursorId || "",
@@ -7544,7 +7621,7 @@
     return el.closest(".say, .mine") || el;
   }
   const routerQueued = () => sup.queued_router ?? sup.queued;
-  const pendingSays = [];
+  var pendingSays = [];
   let pendingSaySeq = 0;
   const promotedPendingKeys = new Map();
   function rememberPromotedPending(realId, localId) {
@@ -13821,6 +13898,7 @@
   const SUPER_BUSY_HIDE_MS = 350;
   const SUPER_WK_ROTATE_MS = 3500;
   const SUPER_WK_FADE_MS = 160;
+  var SUPER_LOCAL_SEND_TTL_MS = 5000;
   let superBusyShown = null;
   let superBusyShowTimer = 0;
   let superBusyHideTimer = 0;
@@ -13828,11 +13906,79 @@
   let superWorkingQuipIdx = -1;
   let superWorkingTurnActive = false;
   let superWorkingRotateTimer = 0;
+  var superLocalSend = null;
+  var superLocalSendSeq = 0;
+  function clearSuperLocalSend() {
+    if (superLocalSend?.timer) clearTimeout(superLocalSend.timer);
+    superLocalSend = null;
+  }
+  function beginSuperLocalSend(opts = {}) {
+    clearSuperLocalSend();
+    if (sup.paused) return 0;
+    const token = ++superLocalSendSeq;
+    const timer = setTimeout(() => {
+      if (superLocalSend && superLocalSend.token === token) {
+        superLocalSend = null;
+        if (typeof syncAnimPowerState === "function") syncAnimPowerState();
+        if (view === "collie") renderSuper({ busyTimer: true });
+      }
+    }, SUPER_LOCAL_SEND_TTL_MS);
+    superLocalSend = {
+      token,
+      at: Date.now(),
+      entryId: "",
+      isPick: !!opts.isPick,
+      baseCollieId: latestCollieEntryId(chatEntries()),
+      timer,
+    };
+    return token;
+  }
+  function ackSuperLocalSend(token, entryId = "") {
+    if (!superLocalSend || superLocalSend.token !== token) return;
+    if (entryId) superLocalSend.entryId = String(entryId);
+    superLocalSend.ackedAt = Date.now();
+  }
+  function cancelSuperLocalSend(token) {
+    if (!superLocalSend) return;
+    if (token && superLocalSend.token !== token) return;
+    clearSuperLocalSend();
+  }
+  function hasLocalPendingSend(allEntries = null) {
+    if (sup.paused || !superLocalSend) return false;
+    if (Date.now() - superLocalSend.at > SUPER_LOCAL_SEND_TTL_MS) {
+      clearSuperLocalSend();
+      return false;
+    }
+    const curCollie = latestCollieEntryId(allEntries || chatEntries());
+    if (curCollie && superLocalSend.baseCollieId && curCollie !== superLocalSend.baseCollieId) {
+      clearSuperLocalSend();
+      return false;
+    }
+    return true;
+  }
+  function reconcileSuperLocalSend(nextSup) {
+    if (!superLocalSend) return;
+    if (nextSup?.paused) { clearSuperLocalSend(); return; }
+    const r = nextSup?.router || {};
+    if (r.queued_chat || r.status === "starting" || (r.status === "working" && r.turn_kind === "chat" && !r.replied) || r.status === "blocked" || r.status === "dreaming") {
+      clearSuperLocalSend();
+      return;
+    }
+    const entries = Array.isArray(nextSup?.entries) ? nextSup.entries : [];
+    const curCollie = latestCollieEntryId(entries);
+    if (curCollie && superLocalSend.baseCollieId && curCollie !== superLocalSend.baseCollieId) {
+      clearSuperLocalSend();
+      return;
+    }
+    if (superLocalSend.entryId && !superLocalSend.isPick && entries.some((e) => e && e.id === superLocalSend.entryId)) {
+      clearSuperLocalSend();
+    }
+  }
   function isWaitingCollieReply(r, allEntries) {
     if (r?.replied) return false;
-    if (pendingSays.length > 0) return true;
     if (r?.turn_kind === "chat") return true;
     if (r?.turn_kind === "background") return false;
+    if (pendingSays.length > 0) return true;
     for (let i = (allEntries?.length || 0) - 1; i >= 0; i--) {
       const e = allEntries[i];
       if (!e) continue;
@@ -13902,26 +14048,40 @@
     const collieId = latestCollieEntryId(allEntries);
     const gotNewCollieReply = !!(collieId && superLastCollieId && collieId !== superLastCollieId);
     if (collieId) superLastCollieId = collieId;
-    const suppressed = !!(r.replied || (!r.alive && r.status !== "starting" && r.error?.code === "auth"));
+    const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
     const persistentState = r.status === "blocked" || r.status === "dreaming";
     const waiting = isWaitingCollieReply(r, allEntries);
-    const hasBusyState = !suppressed && (r.status === "working" || r.status === "starting" || persistentState) && (persistentState || waiting);
-    const rotating = hasBusyState && r.status === "working" && !isSuperWorkingRetrying(r);
+    const localSendActive = !sup.paused && !authBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
+    const serverQueuedChat = !sup.paused && !authBlocked && !!r.queued_chat;
+    const activeWorking = !authBlocked && !r.replied && r.status === "working" && waiting;
+    const activeStarting = !authBlocked && !r.replied && r.status === "starting" && (waiting || serverQueuedChat || localSendActive);
+    const queuedWaiting = !persistentState && !activeWorking && (activeStarting || serverQueuedChat || localSendActive);
+    const retrying = activeWorking && isSuperWorkingRetrying(r);
 
-    if (hasBusyState) {
+    if (persistentState) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
-      if (persistentState || opts.immediate || opts.busyTimer || superBusyShown) {
+      if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
+      superWorkingTurnActive = false;
+      stopSuperWorkingRotate();
+      const text = r.status === "blocked"
+        ? tx("collie.banner.blocked", "Collie 在等你在电脑上确认")
+        : tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来");
+      superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
+      return superBusyShown;
+    }
+
+    if (activeWorking) {
+      if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
+      const alreadyWorkingPhase = superBusyShown?.phase === "working";
+      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying) {
         if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
+        const rotating = !retrying;
         if (rotating && !superWorkingTurnActive) {
           superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
         }
         superWorkingTurnActive = rotating;
-        const text = r.status === "working" ? resolveSuperWorkingText(r) : {
-          starting: tx("collie.banner.starting", "Collie 正在醒来…"),
-          blocked: tx("collie.banner.blocked", "Collie 在等你在电脑上确认"),
-          dreaming: tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来"),
-        }[r.status];
-        superBusyShown = { text, cls: "working-row say " + (r.status === "working" ? "working" : collieDot(r.status)), rotating };
+        const text = resolveSuperWorkingText(r);
+        superBusyShown = { text, cls: "working-row say working", rotating, phase: "working" };
       } else if (!superBusyShowTimer) {
         superBusyShowTimer = setTimeout(() => {
           superBusyShowTimer = 0;
@@ -13931,13 +14091,32 @@
       return superBusyShown;
     }
 
+    if (queuedWaiting) {
+      if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
+      if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
+      superWorkingTurnActive = false;
+      stopSuperWorkingRotate();
+      const waking = !r.alive || r.status === "starting";
+      const text = waking
+        ? tx("collie.banner.starting", "Collie 正在醒来…")
+        : tx("collie.banner.received", "已收到，马上看…");
+      superBusyShown = {
+        text,
+        cls: "working-row say " + (waking ? "starting" : "working"),
+        rotating: false,
+        phase: waking ? "waking" : "queued",
+      };
+      return superBusyShown;
+    }
+
     if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
     if (!superBusyShown) {
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
       return null;
     }
-    const hideNow = !!r.replied || gotNewCollieReply || r.turn_kind === "background" || !waiting || opts.immediate || opts.busyTimer;
+    const wasQueuedOnly = superBusyShown.phase === "queued" || superBusyShown.phase === "waking";
+    const hideNow = !!r.replied || gotNewCollieReply || r.turn_kind === "background" || !waiting || wasQueuedOnly || !!sup.paused || authBlocked || opts.immediate || opts.busyTimer;
     if (hideNow) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       superBusyShown = null;
@@ -16026,7 +16205,7 @@
           if (e.role === "user") { userTurns++; lastRole = "user"; }
           else if (e.role === "collie") { collieReplies++; lastRole = "collie"; }
         }
-        const routerChatBusy = (sup.router?.status === "working" || sup.router?.status === "starting") && !sup.router?.replied;
+        const routerChatBusy = ((sup.router?.status === "working" || sup.router?.status === "starting") && !sup.router?.replied) || (!!sup.router?.queued_chat && !sup.paused);
         if (!sup.earlier && userTurns === 1 && collieReplies >= 1 && lastRole === "collie" && !routerChatBusy) {
           const mnHtml = renderMobileNudgeHtml("turn1");
           if (mnHtml) {
@@ -17652,6 +17831,7 @@
       };
       pendingSays.push(mine);
     }
+    const localSendTok = beginSuperLocalSend({ isPick });
     if (scrollBottom) {
       if (anchorWin) exitAnchorWindowToTail();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
@@ -17672,6 +17852,7 @@
       if (latestBeforeSend) commitChatRead(latestBeforeSend, { immediate: false });
     }
     const deferMobileSide = narrow() && view === "collie" && !!document.body?.classList?.contains("show-main");
+    syncAnimPowerState();
     renderSuper({ scrollBottom, ...(keepRestore ? { restore: keepRestore } : {}) });
     if (deferMobileSide) scheduleLiveUpdates(LIVE_SIDE);
     else renderSide();
@@ -17694,6 +17875,7 @@
       r = await api("/api/super/say", { body: payload });
       if (!isPick && hasActiveSuperUpload()) pulseSuperTyping({ uploading: true });
     } catch (err) {
+      cancelSuperLocalSend(localSendTok);
       if (mine) {
         const idx = pendingSays.indexOf(mine);
         if (idx >= 0) pendingSays.splice(idx, 1);
@@ -17705,10 +17887,13 @@
         ? (captureEntryAnchor(errSc, normRe?.entry || "") || captureColliePos(errSc))
         : null;
       if (errRestore) errRestore.atBottom = false;
+      syncAnimPowerState();
       renderSide();
       renderSuper(errRestore ? { restore: errRestore } : undefined);
       throw err;
     }
+    if (r?.switched && !r?.requeued) cancelSuperLocalSend(localSendTok);
+    else ackSuperLocalSend(localSendTok, r?.entry || "");
     if (mine) {
       mine.id = r?.entry || mine.id || "";
       if (mine.id) rememberPromotedPending(mine.id, mine._localId);
@@ -17729,7 +17914,9 @@
     } else if (r?.entry && shouldCommitRead) {
       commitChatRead(r.entry, { immediate: true });
     }
-    if (!sup.router?.alive) toast(tx("collie.waking", "正在唤醒 Collie…"));
+    if (!sup.router?.alive && (view !== "collie" || anchorWin || isDesktopThreadSideBySide() || activeThreadRoot)) {
+      toast(tx("collie.waking", "正在唤醒 Collie…"));
+    }
   }
 
   function ensureInlineCardVisible(sc, entryId, opts = {}) {
@@ -18470,16 +18657,90 @@
   function superAskVisibleSig(a) {
     return a ? JSON.stringify({ q: a.question || "", c: a.choices || [] }) : "";
   }
+  function isAgentPendingAskVisible(a) {
+    if (!isAgentAskVisible(a)) return false;
+    const pid = String(a?.pane_id || "").trim();
+    if (!pid) return true;
+    const got = pqAsksMap().get(pid);
+    if (got && got.asking === false) return false;
+    return true;
+  }
+  function clearSuperAskForPane(pane) {
+    if (!pane) return false;
+    const asks = pqAsksMap();
+    if (!asks.has(pane)) return false;
+    asks.delete(pane);
+    superAsksGen++;
+    return true;
+  }
+  function pruneSuperAsks(visibleAskPanes) {
+    const asks = pqAsksMap();
+    let changed = false;
+    for (const pane of [...asks.keys()]) {
+      if (!visibleAskPanes || !visibleAskPanes.has(pane)) {
+        asks.delete(pane);
+        changed = true;
+      }
+    }
+    if (changed) superAsksGen++;
+    return changed;
+  }
+  function syncSuperAskFromLive(pane, workerName, live) {
+    if (!pane || !live) return;
+    const st = String(live.status || "");
+    const notAsking = (st && st !== "blocked") || (st === "blocked" && live.asking === false);
+    if (!notAsking) return;
+    dismissBlockedToast(pane, workerName || "");
+    const asks = pqAsksMap(), prev = asks.get(pane);
+    const agentStillBlocked = (state.agents || []).some((a) => a && a.pane_id === pane && isAgentAskVisible(a));
+    if (!agentStillBlocked) {
+      if (clearSuperAskForPane(pane)) {
+        if (view === "collie") renderPendingBar({ skipJump: true });
+        syncNavPendingBadge();
+      }
+      return;
+    }
+    const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
+    if (prevAsking === false && !prev?.a && !prev?.loading && !prev?.sending) return;
+    asks.set(pane, { at: Date.now(), a: null, asking: false, loading: false, sending: false });
+    superAsksGen++;
+    if (view === "collie") renderPendingBar({ skipJump: true });
+    syncNavPendingBadge();
+  }
   async function loadSuperAsk(pane, force) {
     if (!pane) return;
     const asks = pqAsksMap(), prev = asks.get(pane);
     if ((prev?.loading || prev?.sending) && !force) return;
+    const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
     asks.set(pane, { ...prev, at: Date.now(), loading: true, sending: false });
-    let a = null;
-    try { const r = await api(paneURL(pane, "ask")); a = r.asking ? r.approval : null; } catch { a = prev?.a || null; }
+    let a = null, nextAsking = prevAsking, fetched = false;
+    try {
+      const r = await api(paneURL(pane, "ask"));
+      fetched = true;
+      if (r && r.asking) {
+        a = r.approval || null;
+        nextAsking = true;
+      } else {
+        a = null;
+        nextAsking = false;
+      }
+    } catch {
+      a = prev?.a || null;
+      nextAsking = prevAsking;
+    }
     if (asks.get(pane)?.sending && !force) return;
-    const changed = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null);
-    asks.set(pane, { at: Date.now(), a });
+    const changed = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null) || nextAsking !== prevAsking;
+    const ag = (state.agents || []).find((x) => x && x.pane_id === pane);
+    if (fetched && nextAsking === false) {
+      dismissBlockedToast(pane, ag?.name || "");
+      if (ag && isAgentAskVisible(ag)) {
+        asks.set(pane, { at: Date.now(), a: null, asking: false, loading: false, sending: false });
+      } else {
+        asks.delete(pane);
+      }
+    } else {
+      asks.set(pane, { at: Date.now(), a, asking: nextAsking, loading: false, sending: false });
+    }
     if (changed) superAsksGen++;
     if (force || changed) {
       if (view === "collie") renderPendingBar({ skipJump: true });
@@ -18561,7 +18822,7 @@
   }
 
   function blockedAskPendingItems() {
-    const needs = (state.agents || []).filter(isAgentAskVisible);
+    const needs = (state.agents || []).filter(isAgentPendingAskVisible);
     if (!needs.length) return [];
     const asks = pqAsksMap(), wl = getWorkerLookup(), out = [];
     for (let i = 0; i < needs.length; i++) {
@@ -18607,7 +18868,7 @@
     return collie.length ? [...asks, ...collie] : asks;
   }
   function unifiedPendingCount() {
-    return (state.agents || []).filter(isAgentAskVisible).length + activePending().length;
+    return (state.agents || []).filter(isAgentPendingAskVisible).length + activePending().length;
   }
   function unifiedActionPendingCount() {
     return unifiedPendingCount();
@@ -40595,6 +40856,10 @@
   let lastLive = null;
   function drawLive(l) {
     lastLive = l;
+    if (current && l && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+      const curAg = find(current);
+      syncSuperAskFromLive(current, curAg?.name || "", l);
+    }
     const box = $("#live");
     const th = $("#thread");
     const was = nearBottom(th);
@@ -49297,7 +49562,7 @@
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
     const stuckAgents = blockedCountOverride === null
-      ? (state.agents || []).filter((a) => isAgentAskVisible(a) || (!a.ended && a.status === "error")).length
+      ? (state.agents || []).filter((a) => isAgentPendingAskVisible(a) || (!a.ended && a.status === "error")).length
       : Math.max(0, Number(blockedCountOverride) || 0);
     const action = blockedCountOverride === null
       ? unifiedActionPendingCount()
@@ -52823,6 +53088,9 @@
     const nextLiveWaiting = l.status === "waiting";
     wdLiveEl._prevLiveStatus = l.status || "";
     const isBlockedAsk = l.status === "blocked" && !!l.approval;
+    if (wdPaneId && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+      syncSuperAskFromLive(wdPaneId, wdWorkerName || "", l);
+    }
     wdThreadEl.classList.toggle("asking", isBlockedAsk);
 
     if (nextLiveWorking) {

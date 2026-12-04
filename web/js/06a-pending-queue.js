@@ -25,16 +25,90 @@
   function superAskVisibleSig(a) {
     return a ? JSON.stringify({ q: a.question || "", c: a.choices || [] }) : "";
   }
+  function isAgentPendingAskVisible(a) {
+    if (!isAgentAskVisible(a)) return false;
+    const pid = String(a?.pane_id || "").trim();
+    if (!pid) return true;
+    const got = pqAsksMap().get(pid);
+    if (got && got.asking === false) return false;
+    return true;
+  }
+  function clearSuperAskForPane(pane) {
+    if (!pane) return false;
+    const asks = pqAsksMap();
+    if (!asks.has(pane)) return false;
+    asks.delete(pane);
+    superAsksGen++;
+    return true;
+  }
+  function pruneSuperAsks(visibleAskPanes) {
+    const asks = pqAsksMap();
+    let changed = false;
+    for (const pane of [...asks.keys()]) {
+      if (!visibleAskPanes || !visibleAskPanes.has(pane)) {
+        asks.delete(pane);
+        changed = true;
+      }
+    }
+    if (changed) superAsksGen++;
+    return changed;
+  }
+  function syncSuperAskFromLive(pane, workerName, live) {
+    if (!pane || !live) return;
+    const st = String(live.status || "");
+    const notAsking = (st && st !== "blocked") || (st === "blocked" && live.asking === false);
+    if (!notAsking) return;
+    dismissBlockedToast(pane, workerName || "");
+    const asks = pqAsksMap(), prev = asks.get(pane);
+    const agentStillBlocked = (state.agents || []).some((a) => a && a.pane_id === pane && isAgentAskVisible(a));
+    if (!agentStillBlocked) {
+      if (clearSuperAskForPane(pane)) {
+        if (view === "collie") renderPendingBar({ skipJump: true });
+        syncNavPendingBadge();
+      }
+      return;
+    }
+    const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
+    if (prevAsking === false && !prev?.a && !prev?.loading && !prev?.sending) return;
+    asks.set(pane, { at: Date.now(), a: null, asking: false, loading: false, sending: false });
+    superAsksGen++;
+    if (view === "collie") renderPendingBar({ skipJump: true });
+    syncNavPendingBadge();
+  }
   async function loadSuperAsk(pane, force) {
     if (!pane) return;
     const asks = pqAsksMap(), prev = asks.get(pane);
     if ((prev?.loading || prev?.sending) && !force) return;
+    const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
     asks.set(pane, { ...prev, at: Date.now(), loading: true, sending: false });
-    let a = null;
-    try { const r = await api(paneURL(pane, "ask")); a = r.asking ? r.approval : null; } catch { a = prev?.a || null; }
+    let a = null, nextAsking = prevAsking, fetched = false;
+    try {
+      const r = await api(paneURL(pane, "ask"));
+      fetched = true;
+      if (r && r.asking) {
+        a = r.approval || null;
+        nextAsking = true;
+      } else {
+        a = null;
+        nextAsking = false;
+      }
+    } catch {
+      a = prev?.a || null;
+      nextAsking = prevAsking;
+    }
     if (asks.get(pane)?.sending && !force) return;
-    const changed = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null);
-    asks.set(pane, { at: Date.now(), a });
+    const changed = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null) || nextAsking !== prevAsking;
+    const ag = (state.agents || []).find((x) => x && x.pane_id === pane);
+    if (fetched && nextAsking === false) {
+      dismissBlockedToast(pane, ag?.name || "");
+      if (ag && isAgentAskVisible(ag)) {
+        asks.set(pane, { at: Date.now(), a: null, asking: false, loading: false, sending: false });
+      } else {
+        asks.delete(pane);
+      }
+    } else {
+      asks.set(pane, { at: Date.now(), a, asking: nextAsking, loading: false, sending: false });
+    }
     if (changed) superAsksGen++;
     if (force || changed) {
       if (view === "collie") renderPendingBar({ skipJump: true });
@@ -116,7 +190,7 @@
   }
 
   function blockedAskPendingItems() {
-    const needs = (state.agents || []).filter(isAgentAskVisible);
+    const needs = (state.agents || []).filter(isAgentPendingAskVisible);
     if (!needs.length) return [];
     const asks = pqAsksMap(), wl = getWorkerLookup(), out = [];
     for (let i = 0; i < needs.length; i++) {
@@ -162,7 +236,7 @@
     return collie.length ? [...asks, ...collie] : asks;
   }
   function unifiedPendingCount() {
-    return (state.agents || []).filter(isAgentAskVisible).length + activePending().length;
+    return (state.agents || []).filter(isAgentPendingAskVisible).length + activePending().length;
   }
   function unifiedActionPendingCount() {
     return unifiedPendingCount();

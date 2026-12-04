@@ -106,6 +106,9 @@ type routerView struct {
 	Dreaming      bool `json:"dreaming,omitempty"`
 	// It has already replied this turn, and is only wrapping up (memory…).
 	Replied bool `json:"replied,omitempty"`
+	// QueuedChat is true when at least one human chat message is queued (or just
+	// delivered and awaiting router pickup) independently of the active turn.
+	QueuedChat bool `json:"queued_chat,omitempty"`
 	// TurnKind distinguishes human-chat turns ("chat") from background worker/timer/system turns ("background").
 	TurnKind string `json:"turn_kind,omitempty"`
 	// Activity is "retrying" only while the router is silently retrying a failed
@@ -226,18 +229,6 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	v := superView{Router: routerView{Kind: eff.RouterKind, Status: "asleep"}, Paused: st.Paused}
 	if a, ok := live[routerName]; ok {
 		v.Router = routerView{Alive: true, Status: a.Status, PaneID: a.Pane, Kind: a.Kind}
-		if asked := sp.routerAskedAt; a.Status == "working" && !asked.IsZero() {
-			for i := len(sp.st.Entries) - 1; i >= 0 && !sp.st.Entries[i].At.Before(asked); i-- {
-				ent := sp.st.Entries[i]
-				if ent.Role == "collie" && len(ent.SwitchOptions) > 0 {
-					continue
-				}
-				if r := ent.Role; r == "collie" || r == "user" {
-					v.Router.Replied = r == "collie" // unless the human has said more since
-					break
-				}
-			}
-		}
 	} else if sp.routerLaunching {
 		v.Router.Status = "starting"
 	}
@@ -347,6 +338,7 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 		}
 	}
 	hasQueuedChat := false
+	queuedChatEntries := map[string]bool{}
 	for _, t := range sp.st.Triggers {
 		if t.Status == "queued" {
 			v.Queued++
@@ -354,6 +346,9 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 				v.QueuedRouter++
 				if t.Source == "chat" {
 					hasQueuedChat = true
+					if eid := chatTriggerEntryID(t); eid != "" {
+						queuedChatEntries[eid] = true
+					}
 				}
 			}
 		}
@@ -362,17 +357,295 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	if retrying {
 		v.Router.Status = "working"
 	}
-	if v.Router.Status == "working" || v.Router.Status == "starting" {
-		if !v.Router.Replied && (sp.routerAskedChat || (retrying && sp.routerRetryWasChat) || hasQueuedChat) {
-			v.Router.TurnKind = "chat"
-		} else if !v.Router.Replied && (!sp.routerAskedAt.IsZero() || retrying || v.Router.Status == "starting") {
-			v.Router.TurnKind = "background"
-		}
-	}
+	replied, turnKind, pendingAckChat := sp.routerChatTurnStateLocked(v.Router.Status, retrying, hasQueuedChat, queuedChatEntries)
+	v.Router.Replied = replied
+	v.Router.TurnKind = turnKind
+	v.Router.QueuedChat = hasQueuedChat || pendingAckChat
 	if retrying && v.Router.TurnKind == "chat" && !v.Router.Replied && !v.Router.Dreaming && !v.Router.Handover {
 		v.Router.Activity = routerActivityRetrying
 	}
 	return v
+}
+
+func chatTriggerEntryID(t *Trigger) string {
+	if t == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(t.Entry); id != "" {
+		return id
+	}
+	return strings.TrimSpace(t.Ref)
+}
+
+func isCollieChatReplyEntry(e *Entry) bool {
+	if e == nil || e.Role != "collie" {
+		return false
+	}
+	if len(e.SwitchOptions) > 0 || e.Tone == "peer-note" {
+		return false
+	}
+	return true
+}
+
+func collieReplyTargetsNonChat(c *Entry, entryIdx map[string]int, entries []*Entry) bool {
+	if c == nil || c.Re == nil {
+		return false
+	}
+	if strings.TrimSpace(c.Re.Worker) != "" {
+		return true
+	}
+	reEntry := strings.TrimSpace(c.Re.Entry)
+	if reEntry != "" {
+		if idx, ok := entryIdx[reEntry]; ok && idx >= 0 && idx < len(entries) {
+			target := entries[idx]
+			if target != nil {
+				if target.Role == "event" {
+					return true
+				}
+				if target.Role == "user" {
+					return false
+				}
+				if target.Role == "collie" && target.Pick != nil {
+					return false
+				}
+			}
+		}
+	}
+	who := strings.TrimSpace(c.Re.Who)
+	if who != "" && who != "你" && who != "你选择了" {
+		return true
+	}
+	return false
+}
+
+func (sp *Super) collieReplyAnswersChatTriggerLocked(
+	c *Entry, ci int, t *Trigger, ti int, u *Entry, eid string, afterEntryNum int64, asked time.Time,
+	entryIdx map[string]int, entries []*Entry, chatEntryIDs map[string]bool,
+) bool {
+	if !isCollieChatReplyEntry(c) || t == nil {
+		return false
+	}
+	if normalizeThreadID(c.Thread) != normalizeThreadID(t.Thread) {
+		return false
+	}
+	if afterEntryNum > 0 {
+		if cn := idNum(c.ID); cn > 0 && cn <= afterEntryNum {
+			return false
+		}
+	}
+	if ti >= 0 && u != nil {
+		if ci <= ti {
+			return false
+		}
+		if u.Role == "user" {
+			if !u.At.IsZero() && !c.At.IsZero() && c.At.Before(u.At) {
+				return false
+			}
+		} else {
+			if !t.At.IsZero() && !c.At.IsZero() && c.At.Before(t.At) {
+				return false
+			}
+			if u.Pick != nil && !u.Pick.At.IsZero() && !c.At.IsZero() && c.At.Before(u.Pick.At) {
+				return false
+			}
+		}
+	} else if !t.At.IsZero() && !c.At.IsZero() && c.At.Before(t.At) {
+		return false
+	}
+	if c.Re != nil {
+		reEntry := strings.TrimSpace(c.Re.Entry)
+		if reEntry != "" {
+			if eid != "" {
+				if reEntry == eid {
+					return true
+				}
+				if u != nil && u.Role == "user" && u.Re != nil && strings.TrimSpace(u.Re.Entry) == reEntry && !chatEntryIDs[reEntry] {
+					if !asked.IsZero() && !c.At.IsZero() && c.At.Before(asked) {
+						return false
+					}
+					return true
+				}
+				return false
+			}
+			if chatEntryIDs[reEntry] || collieReplyTargetsNonChat(c, entryIdx, entries) {
+				return false
+			}
+			if !asked.IsZero() && !c.At.IsZero() && c.At.Before(asked) {
+				return false
+			}
+			who := strings.TrimSpace(c.Re.Who)
+			return who == "你" || who == "你选择了"
+		}
+		if collieReplyTargetsNonChat(c, entryIdx, entries) {
+			return false
+		}
+		if !asked.IsZero() && !c.At.IsZero() && c.At.Before(asked) {
+			return false
+		}
+		who := strings.TrimSpace(c.Re.Who)
+		return ti < 0 && (who == "你" || who == "你选择了")
+	}
+	if !asked.IsZero() && !c.At.IsZero() && c.At.Before(asked) {
+		return false
+	}
+	return true
+}
+
+func (sp *Super) routerChatTurnStateLocked(status string, retrying, hasQueuedChat bool, queuedChatEntries map[string]bool) (replied bool, turnKind string, pendingAckChat bool) {
+	entries := sp.st.Entries
+	var entryIdx map[string]int
+	ensureEntryIdx := func() map[string]int {
+		if entryIdx == nil {
+			entryIdx = make(map[string]int, len(entries))
+			for i, e := range entries {
+				if e != nil && e.ID != "" {
+					entryIdx[e.ID] = i
+				}
+			}
+		}
+		return entryIdx
+	}
+
+	collectDeliveredChatTrigs := func(ids []string) ([]*Trigger, map[string]bool) {
+		var list []*Trigger
+		chatEntries := make(map[string]bool, len(queuedChatEntries)+len(ids))
+		for k := range queuedChatEntries {
+			chatEntries[k] = true
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, tid := range ids {
+			if tid == "" || seen[tid] {
+				continue
+			}
+			seen[tid] = true
+			t := sp.findTriggerLocked(tid)
+			if t == nil || t.Source != "chat" || t.Status == "ignored" || t.Status == "queued" {
+				continue
+			}
+			list = append(list, t)
+			if eid := chatTriggerEntryID(t); eid != "" {
+				chatEntries[eid] = true
+			}
+		}
+		return list, chatEntries
+	}
+
+	isTriggerAnswered := func(t *Trigger, asked time.Time, chatEntries map[string]bool) bool {
+		idxMap := ensureEntryIdx()
+		eid := chatTriggerEntryID(t)
+		ti := -1
+		var u *Entry
+		if eid != "" {
+			if idx, ok := idxMap[eid]; ok {
+				ti = idx
+				u = entries[idx]
+			}
+		}
+		var afterEntryNum int64
+		if sp.routerTurnDeliverAfter != nil {
+			afterEntryNum = sp.routerTurnDeliverAfter[t.ID]
+		}
+		startIdx := 0
+		if ti >= 0 {
+			startIdx = ti + 1
+		}
+		for ci := len(entries) - 1; ci >= startIdx; ci-- {
+			if sp.collieReplyAnswersChatTriggerLocked(entries[ci], ci, t, ti, u, eid, afterEntryNum, asked, idxMap, entries, chatEntries) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Preserve continuity during the brief window between deliverWithLive
+	// flipping a chat trigger to "delivered" and herdr reporting "working".
+	if (status == "idle" || status == "done") && len(sp.routerPendingAck) > 0 {
+		var ackIDs []string
+		for _, ack := range sp.routerPendingAck {
+			ackIDs = append(ackIDs, ack.triggerIDs...)
+		}
+		ackChatTrigs, ackChatEntries := collectDeliveredChatTrigs(ackIDs)
+		for _, t := range ackChatTrigs {
+			if !isTriggerAnswered(t, sp.routerAskedAt, ackChatEntries) {
+				pendingAckChat = true
+				break
+			}
+		}
+	}
+
+	if status == "starting" {
+		if hasQueuedChat || sp.routerAskedChat {
+			return false, "chat", pendingAckChat
+		}
+		return false, "background", pendingAckChat
+	}
+
+	if status != "working" {
+		return false, "", pendingAckChat
+	}
+
+	asked := sp.routerAskedAt
+	if asked.IsZero() && !retrying {
+		return false, "", pendingAckChat
+	}
+
+	activeChatTrigs, activeChatEntries := collectDeliveredChatTrigs(sp.routerTurnTriggers)
+	if len(activeChatTrigs) > 0 {
+		allAnswered := true
+		for _, t := range activeChatTrigs {
+			if !isTriggerAnswered(t, asked, activeChatEntries) {
+				allAnswered = false
+				break
+			}
+		}
+		if allAnswered {
+			return true, "", pendingAckChat
+		}
+		return false, "chat", pendingAckChat
+	}
+
+	// Fallback when routerTurnTriggers has no chat trigger entries (e.g. direct
+	// retry state or legacy tests setting routerAskedChat without trigger IDs).
+	if sp.routerAskedChat || (retrying && sp.routerRetryWasChat) {
+		if !asked.IsZero() {
+			idxMap := ensureEntryIdx()
+			for i := len(entries) - 1; i >= 0 && !entries[i].At.Before(asked); i-- {
+				ent := entries[i]
+				if ent == nil {
+					continue
+				}
+				if ent.Role == "collie" {
+					if !isCollieChatReplyEntry(ent) || collieReplyTargetsNonChat(ent, idxMap, entries) {
+						continue
+					}
+					replied = true
+					break
+				}
+				if ent.Role == "user" {
+					replied = false
+					break
+				}
+			}
+		}
+		if replied {
+			return true, "", pendingAckChat
+		}
+		return false, "chat", pendingAckChat
+	}
+
+	// Active background turn: never conflate queued human chat into TurnKind="chat".
+	if !asked.IsZero() && !retrying {
+		for i := len(entries) - 1; i >= 0 && !entries[i].At.Before(asked); i-- {
+			if isCollieChatReplyEntry(entries[i]) {
+				replied = true
+				break
+			}
+		}
+	}
+	if replied {
+		return true, "", pendingAckChat
+	}
+	return false, "background", pendingAckChat
 }
 
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {

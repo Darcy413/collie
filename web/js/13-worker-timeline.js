@@ -1407,6 +1407,10 @@
   let lastLive = null;
   function drawLive(l) {
     lastLive = l;
+    if (current && l && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+      const curAg = find(current);
+      syncSuperAskFromLive(current, curAg?.name || "", l);
+    }
     const box = $("#live");
     const th = $("#thread");
     const was = nearBottom(th);

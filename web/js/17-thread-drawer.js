@@ -108,7 +108,7 @@
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
     const stuckAgents = blockedCountOverride === null
-      ? (state.agents || []).filter((a) => isAgentAskVisible(a) || (!a.ended && a.status === "error")).length
+      ? (state.agents || []).filter((a) => isAgentPendingAskVisible(a) || (!a.ended && a.status === "error")).length
       : Math.max(0, Number(blockedCountOverride) || 0);
     const action = blockedCountOverride === null
       ? unifiedActionPendingCount()

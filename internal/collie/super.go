@@ -43,9 +43,10 @@ type Super struct {
 	routerFresh           bool
 	routerWasAlive        bool                    // router was observed alive; guides immediate recovery after herdr restart
 	herdrWasDown          bool                    // local herdr was unreachable on a prior tick
-	routerAskedAt         time.Time               // last delivery to the router not yet followed by a reply or check
-	routerAskedChat       bool                    // whether the active router turn includes a human chat trigger
-	routerTurnTriggers    []string                // trigger IDs delivered to the router in the active/latest turn
+	routerAskedAt          time.Time               // last delivery to the router not yet followed by a reply or check
+	routerAskedChat        bool                    // whether the active router turn includes a human chat trigger
+	routerTurnTriggers     []string                // trigger IDs delivered to the router in the active/latest turn
+	routerTurnDeliverAfter map[string]int64        // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
 	routerPendingAck      []pendingRouterDelivery // post-delivery consumption verification queue for the router
 	routerAckSeq          uint64                  // monotonic id generator for pendingRouterDelivery entries
 	routerAckDelay        time.Duration           // optional test override for router post-delivery ack delay
@@ -904,9 +905,13 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 	if target == "" {
 		topic = sp.workerEventTopicLocked(source, from, ref)
 	}
+	entry := ""
+	if source == "chat" {
+		entry = ref
+	}
 	t := &Trigger{
 		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Topic: topic, Text: text,
-		At: sp.now(), Action: action, Status: "queued", Key: key, Ref: ref,
+		At: sp.now(), Action: action, Status: "queued", Key: key, Ref: ref, Entry: entry,
 	}
 	if action == "ignore" {
 		t.Status = "ignored"

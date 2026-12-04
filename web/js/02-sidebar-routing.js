@@ -255,7 +255,7 @@
   }
   function syncNavPendingBadge(allEntries = null, blockedCount = null) {
     const pend = activePending();
-    const bCount = blockedCount === null ? (state.agents || []).filter(isAgentAskVisible).length : Math.max(0, Number(blockedCount) || 0);
+    const bCount = blockedCount === null ? (state.agents || []).filter(isAgentPendingAskVisible).length : Math.max(0, Number(blockedCount) || 0);
     const totalPending = pend.length + bCount;
     syncDocTitleAndBadge(totalPending, 0);
     if (typeof syncNotebookPendingIndicators === "function") syncNotebookPendingIndicators(totalPending, bCount);
@@ -1079,6 +1079,9 @@
       entriesFingerprint(entries),
       r.status || "",
       r.replied ? 1 : 0,
+      r.turn_kind || "",
+      r.queued_chat ? 1 : 0,
+      r.activity || "",
       r.alive ? 1 : 0,
       r.context || 0,
       r.handover ? 1 : 0,
@@ -1092,7 +1095,7 @@
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
       pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),
-      (state.agents || []).filter(isAgentAskVisible).map((a) => a.pane_id || a.id || "").join(","),
+      (state.agents || []).filter(isAgentPendingAskVisible).map((a) => a.pane_id || a.id || "").join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
       readCursorId || "",

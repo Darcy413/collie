@@ -1322,6 +1322,9 @@
     const nextLiveWaiting = l.status === "waiting";
     wdLiveEl._prevLiveStatus = l.status || "";
     const isBlockedAsk = l.status === "blocked" && !!l.approval;
+    if (wdPaneId && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+      syncSuperAskFromLive(wdPaneId, wdWorkerName || "", l);
+    }
     wdThreadEl.classList.toggle("asking", isBlockedAsk);
 
     if (nextLiveWorking) {
