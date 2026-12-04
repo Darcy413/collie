@@ -518,9 +518,10 @@ func (sp *Super) memFiles() []*memFile {
 	return out
 }
 
-// memoryRules lets Collie (and its dream session, which nobody watches) keep
-// memory/ without asking: by relative and absolute path, plus read-only looks.
-func memoryRules(dir string) []string {
+// routerMemoryRules restricts the router's own .claude/settings.json allowlist
+// to memory/ files and memory/ housekeeping, keeping dream-only unrestricted
+// shell inspection commands (grep/cat/find/df/git) out of the router.
+func routerMemoryRules(dir string) []string {
 	abs := "/" + strings.TrimPrefix(dir, "/") // Claude Code writes absolute paths as //path
 	var r []string
 	for _, p := range []string{"memory/**", "dreams/**", "memory.md", "memory-archive.md"} {
@@ -530,6 +531,13 @@ func memoryRules(dir string) []string {
 	for _, base := range []string{"", dir + "/"} {
 		r = append(r, "Bash(mkdir -p "+base+"memory:*)", "Bash(mv "+base+"memory:*)", "Bash(rm "+base+"memory.md:*)", "Bash(rm "+base+"memory-archive.md:*)")
 	}
+	return r
+}
+
+// memoryRules lets Collie's unattended dream session keep memory/ and run
+// read-only disk/git inventory without asking: by relative and absolute path.
+func memoryRules(dir string) []string {
+	r := routerMemoryRules(dir)
 	for _, c := range []string{"ls", "find", "du", "df", "wc", "cat", "head", "tail", "sort", "grep", "stat", "echo", "date"} {
 		r = append(r, "Bash("+c+":*)")
 	}

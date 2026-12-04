@@ -1270,8 +1270,8 @@ body.dragging { cursor: col-resize; user-select: none; }
   .threadpane.is-closing.is-closing-wide .td-text .thumb { --thumb-max-w: 320px; --thumb-max-h: 220px; }
   .app.has-thread.thread-wide .td-text.td-user-text .thumbs > .thumb:only-child,
   .threadpane.is-closing.is-closing-wide .td-text.td-user-text .thumbs > .thumb:only-child { --thumb-max-w: 460px; --thumb-max-h: 300px; }
-  .app.has-thread #v-collie .viewer,
-  .app.has-thread #v-collie .composer {
+  .app.has-thread:not(.is-drawer-opening) #v-collie .viewer,
+  .app.has-thread:not(.is-drawer-opening) #v-collie .composer {
     opacity: .64;
     transition: opacity .2s ease;
   }
@@ -1366,12 +1366,16 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     contain-intrinsic-size: auto none auto 5.5rem;
   }
 }
-.td-node:not(.is-branch):hover { background: color-mix(in oklab, var(--bg-2) 65%, transparent); }
+.td-node:not(.is-branch):hover {
+  --md-table-bg: color-mix(in oklab, var(--bg-2) 65%, var(--bg));
+  background: color-mix(in oklab, var(--bg-2) 65%, transparent);
+}
 .td-node.is-focused::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit;
-  background: color-mix(in srgb, var(--attn) 13%, transparent);
-  pointer-events: none;
-  animation: td-focus-fade 1.4s ease-out forwards;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--fg) 38%, transparent);
+  pointer-events: none; z-index: 3;
+  animation: td-focus-fade 1.1s ease-out forwards;
 }
 @keyframes td-focus-fade {
   0%, 28% { opacity: 1; }
@@ -1404,6 +1408,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   border-radius: inherit; background: transparent;
   pointer-events: none; z-index: 0; transition: background .16s;
 }
+.td-node.is-branch:hover { --md-table-bg: color-mix(in oklab, var(--bg-2) 65%, var(--bg)); }
 .td-node.is-branch:hover::before { background: color-mix(in oklab, var(--bg-2) 65%, transparent); }
 .td-node.is-branch.is-focused::after { top: var(--td-break-h); }
 .td-branch-break {

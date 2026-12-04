@@ -189,6 +189,108 @@ func withBypass(args []string, kind string, ask bool) []string {
 	return args
 }
 
+// isNativeBypassCheckedKind reports whether kind is a native CLI agent managed
+// directly in a herdr pane whose launch flags can be stripped on herdr restore.
+func isNativeBypassCheckedKind(kind string) bool {
+	switch kinds[strings.ToLower(strings.TrimSpace(kind))] {
+	case "agy", "claude", "codex":
+		return true
+	}
+	return false
+}
+
+// matchesNativeAgentProcess reports whether proc matches the expected native
+// CLI agent binary (agy, claude, or codex).
+func matchesNativeAgentProcess(kind string, proc PaneProcess) bool {
+	canon := kinds[strings.ToLower(strings.TrimSpace(kind))]
+	if canon == "" {
+		return false
+	}
+	check := func(tok string) bool {
+		base := strings.ToLower(filepath.Base(strings.TrimSpace(tok)))
+		switch canon {
+		case "agy":
+			return base == "agy" || base == "antigravity"
+		case "claude":
+			return base == "claude"
+		case "codex":
+			return base == "codex"
+		default:
+			return false
+		}
+	}
+	if len(proc.Argv) > 0 {
+		if check(proc.Argv[0]) {
+			return true
+		}
+		// Node/Bun/env-wrapped CLIs (e.g. `node /usr/local/bin/claude ...`).
+		if len(proc.Argv) > 1 {
+			first := strings.ToLower(filepath.Base(strings.TrimSpace(proc.Argv[0])))
+			if (first == "node" || first == "bun" || first == "env") && check(proc.Argv[1]) {
+				return true
+			}
+		}
+	}
+	return proc.Name != "" && check(proc.Name)
+}
+
+// processArgv extracts argv from a PaneProcess, falling back to whitespace
+// splitting Cmdline when herdr provides cmdline without argv.
+func processArgv(proc PaneProcess) []string {
+	if len(proc.Argv) > 0 {
+		return proc.Argv
+	}
+	if s := strings.TrimSpace(proc.Cmdline); s != "" {
+		return strings.Fields(s)
+	}
+	return nil
+}
+
+// liveArgvMissingBypass reports whether a live native CLI agent process is
+// missing its expected permission-bypass launch flag (for example after herdr
+// restores a pane with a bare `agy --conversation <id>` command).
+func liveArgvMissingBypass(kind string, argv []string) bool {
+	if !isNativeBypassCheckedKind(kind) || len(argv) == 0 {
+		return false
+	}
+	want := bypassArgs(kind)
+	if len(want) == 0 {
+		return false
+	}
+	for _, f := range want {
+		if contains(argv, f) {
+			return false
+		}
+	}
+	return true
+}
+
+// liveArgvBareRestoreMissingModel reports whether a live native CLI agent
+// process was restored with a bare resume flag (`--conversation`, `--resume`,
+// `-r`, or `resume`) and dropped an explicitly configured model flag.
+func liveArgvBareRestoreMissingModel(kind, wantModel string, argv []string) bool {
+	wantModel = strings.TrimSpace(wantModel)
+	if wantModel == "" || !isNativeBypassCheckedKind(kind) || len(argv) < 2 {
+		return false
+	}
+	hasResume := false
+	hasModel := false
+	for i := 1; i < len(argv); i++ {
+		a := strings.TrimSpace(argv[i])
+		switch {
+		case a == "--conversation" || strings.HasPrefix(a, "--conversation=") ||
+			a == "--resume" || strings.HasPrefix(a, "--resume=") ||
+			a == "-r" || strings.HasPrefix(a, "-r=") ||
+			(kinds[strings.ToLower(strings.TrimSpace(kind))] == "codex" && a == "resume"):
+			hasResume = true
+		case a == "--model" || strings.HasPrefix(a, "--model=") ||
+			a == "-m" || strings.HasPrefix(a, "-m="):
+			hasModel = true
+		}
+	}
+	return hasResume && !hasModel
+}
+
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 const modelCacheTTL = 10 * time.Minute

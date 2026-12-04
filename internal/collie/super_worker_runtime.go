@@ -867,6 +867,87 @@ func isContinueWithoutTrustingChoice(label string) bool {
 	return strings.Contains(l, "continue without trusting")
 }
 
+// isBypassCommandApprovalDialog reports whether screen is a live interactive
+// tool/command permission dialog (such as agy's "Run this command?" or Claude
+// Code's "Do you want to proceed?") that should be auto-approved under bypass
+// mode (AskPermissions == false). It intentionally excludes general human
+// design questions and never selects choices that persist to settings.json.
+func isBypassCommandApprovalDialog(screen string) (Choice, bool) {
+	if !screenAsks(screen) {
+		return Choice{}, false
+	}
+	a := parseApproval(screen)
+	if len(a.Choices) < 2 {
+		return Choice{}, false
+	}
+	lowQ := strings.ToLower(a.Question + "\n" + a.Screen)
+	hasPromptCue := strings.Contains(lowQ, "run this command") ||
+		strings.Contains(lowQ, "requesting permission for") ||
+		strings.Contains(lowQ, "do you want to proceed") ||
+		strings.Contains(lowQ, "do you want to run") ||
+		strings.Contains(lowQ, "would you like to run") ||
+		strings.Contains(lowQ, "allow this command") ||
+		strings.Contains(lowQ, "execute this command") ||
+		strings.Contains(lowQ, "approve this command") ||
+		strings.Contains(lowQ, "permission to run") ||
+		strings.Contains(lowQ, "permission to read") ||
+		strings.Contains(lowQ, "permission to write") ||
+		strings.Contains(lowQ, "permission to edit")
+
+	var sessionChoice *Choice
+	var onceChoice *Choice
+	hasApproveChoiceCue := false
+	for i := range a.Choices {
+		c := a.Choices[i]
+		l := strings.ToLower(strings.TrimSpace(c.Label))
+		if strings.Contains(l, "persist") || strings.Contains(l, "settings.json") {
+			continue
+		}
+		if strings.HasPrefix(l, "yes, and always allow in this conversation") ||
+			strings.HasPrefix(l, "yes, and don't ask again") ||
+			(strings.HasPrefix(l, "yes, allow") && (strings.Contains(l, "this session") || strings.Contains(l, "this conversation"))) ||
+			strings.HasPrefix(l, "always allow in this conversation") ||
+			strings.HasPrefix(l, "allow for this session") {
+			hasApproveChoiceCue = true
+			if sessionChoice == nil {
+				cp := c
+				sessionChoice = &cp
+			}
+			continue
+		}
+		if l == "yes, run command" ||
+			strings.HasPrefix(l, "yes, run ") ||
+			l == "yes, allow" ||
+			l == "allow once" ||
+			l == "allow" ||
+			l == "run command" ||
+			l == "approve" {
+			hasApproveChoiceCue = true
+			if onceChoice == nil {
+				cp := c
+				onceChoice = &cp
+			}
+			continue
+		}
+		if l == "yes" || strings.HasPrefix(l, "yes, proceed") {
+			if onceChoice == nil {
+				cp := c
+				onceChoice = &cp
+			}
+		}
+	}
+	if !hasPromptCue && !hasApproveChoiceCue {
+		return Choice{}, false
+	}
+	if sessionChoice != nil {
+		return *sessionChoice, true
+	}
+	if onceChoice != nil {
+		return *onceChoice, true
+	}
+	return Choice{}, false
+}
+
 // isCodexHooksReviewDialog matches Codex's startup "Hooks need review" prompt
 // only when the active approval menu itself lists hook-review choices, avoiding
 // false positives on unrelated tool prompts that happen to mention hooks above.
@@ -935,6 +1016,14 @@ func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
 			}
 		}
 		return sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"esc"}}, nil) == nil
+	}
+	if !ask {
+		if choice, ok := isBypassCommandApprovalDialog(rr.Text); ok {
+			if err := sp.choose(ctx, pane, choice); err == nil {
+				log.Printf("bypass: auto-approved tool dialog on %s (%s)", pane, clip(choice.Label, 80))
+				return true
+			}
+		}
 	}
 	return false
 }

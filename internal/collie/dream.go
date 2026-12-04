@@ -932,11 +932,19 @@ func journalName(at time.Time) string { return at.Format("2006-01-02-1504") }
 // judgement work that runs once a day with nobody waiting.
 func (sp *Super) dreamArgsLocked() []string {
 	st := sp.st.Settings
+	var args []string
 	if st.WorkerModel == "" || kinds[st.RouterKind] == "" || kinds[st.WorkerKind] != kinds[st.RouterKind] {
-		return sp.routerArgsLocked()
+		args = sp.routerBaseArgsLocked()
+	} else {
+		args = append(append([]string{}, st.RouterArgs...), modelArgs(st.RouterKind, st.WorkerModel, st.WorkerEffort)...)
+		args = withBypass(args, st.RouterKind, st.AskPermissions)
 	}
-	args := append(append([]string{}, st.RouterArgs...), modelArgs(st.RouterKind, st.WorkerModel, st.WorkerEffort)...)
-	return withBypass(args, st.RouterKind, st.AskPermissions)
+	if kinds[st.RouterKind] == "claude" && sp.dir != "" {
+		// Unattended dream retains read-only disk/git inventory tools even
+		// though the router's own .claude/settings.json omits them.
+		args = append(args, "--allowedTools", strings.Join(collieAllow(sp.bin, memoryRules(sp.routerDir())...), ","))
+	}
+	return args
 }
 
 func trimDreamPrefix(line, prefix string) (string, bool) {

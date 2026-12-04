@@ -3740,7 +3740,7 @@ func buildPeerGuardTextWithBin(bin string, p *Peer, msg PeerInboxPayload, thread
 	case "ack":
 		b.WriteString("动作：轻量回执，无需回复。\n")
 	default: // ask
-		fmt.Fprintf(&b, "动作：本机只读查证后，用 `%s reply --re <trigger_id>` 呈报「简洁结论 + 拟发回草稿 + 2–4 个 --opt（按草稿发回 / 改一下再发 / 先不回）」。\n", bin)
+		fmt.Fprintf(&b, "动作：本机只读查证后，用 `%s reply --re <trigger_id>` 呈报「简洁结论 + 拟发回草稿 + 2–3 个 --opt（如：按草稿发回 / 先不回）」。\n", bin)
 	}
 	fmt.Fprintf(&b, "--- 来信开始（msg_id：%s，主题：%s）---\n", msg.MsgID, subject)
 	b.WriteString(strings.TrimSpace(msg.Body))
