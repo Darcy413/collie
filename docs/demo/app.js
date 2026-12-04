@@ -6426,7 +6426,7 @@
     if (!alive) {
       return { dot: "asleep", human: tx("collie.head.asleep", "休眠中"), active: false, warn: false, pct, handover: false };
     }
-    return { dot: "online", human: tx("collie.head.online", "在线"), active: false, warn, pct, handover: false };
+    return { dot: "online", human: tx("collie.head.online", "在线"), idle: true, active: false, warn, pct, handover: false };
   }
 
   function chpHeadModelText(r) {
@@ -6434,7 +6434,7 @@
     const kind = chpRouterKindKey((chpUseSettingsBase(r) && chpSettingsBase.router_kind) || r.kind || onb.data?.current || "");
     const info = kind ? ((chpModelsKind === kind && chpModelsInfo) || modelInfoResolved[kind + "@"] || onbModelInfo(chpWebKindOf(kind))) : null;
     const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || info?.default || "";
-    if (!rawId) return "";
+    if (!rawId) return kind ? tx("collie.head.modelDefault", "默认模型") : "";
     return info?.models?.find((m) => m?.id === rawId)?.label || onbHumanModelId(rawId);
   }
 
@@ -6454,12 +6454,14 @@
       chpHandoverDoneAt = Date.now();
     }
     const st = chpHeadState(r);
+    const barText = st.idle ? "" : st.human;
     const modelText = chpHeadModelText(r);
-    const sig = [curLang(), st.dot, st.human, modelText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
+    const dotCls = st.warn ? "warn" : st.dot;
+    const sig = [curLang(), dotCls, barText, modelText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
     if (sig !== chpSig) {
       chpSig = sig;
-      dot.className = "dot sm " + st.dot;
-      human.textContent = st.human;
+      dot.className = "dot sm " + dotCls;
+      human.textContent = barText;
       human.classList.toggle("is-active", !!st.active);
       if (modelEl) {
         modelEl.textContent = modelText;

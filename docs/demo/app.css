@@ -15912,107 +15912,42 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 
 
 
-/* ── Trigger: the whole title area is the popover button ─────────────── */
-#collie-head-btn.hdr-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 100%;
-  min-width: 0;
-  padding: 5px 8px;
-  margin-left: -8px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  anchor-name: --chp-anchor;
-  transition: background-color .14s ease, transform .08s ease;
-}
-#collie-head-btn.hdr-btn:hover { background: var(--bg-2); }
-#collie-head-btn.hdr-btn[aria-expanded="true"] { background: var(--bg-2); }
-#collie-head-btn.hdr-btn:active { transform: scale(.985); }
-#collie-head-btn.hdr-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent);
-  outline-offset: 1px;
-}
-#collie-head-btn .plan-title {
-  font-weight: 600;
-  font-size: 14px;
-  letter-spacing: -.01em;
-  color: var(--fg);
-  white-space: nowrap;
-}
-#collie-head-btn .dot.sm { width: 7px; height: 7px; flex: none; }
-#collie-head-human {
-  font-size: 12.5px;
-  font-weight: 450;
-  color: var(--fg-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 150px;
-  transition: color .14s ease;
-}
-#collie-head-human.is-active { color: var(--fg-2); }
-#collie-head-model { display: inline-flex; align-items: center; min-width: 0; max-width: 176px; font-size: 12px; font-weight: 450; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .14s ease; }
-#collie-head-model[hidden] { display: none; }
-#collie-head-model::before { content: "·"; margin-right: 6px; opacity: .55; flex: none; }
-#collie-head-btn:hover #collie-head-model, #collie-head-btn[aria-expanded="true"] #collie-head-model { color: var(--fg-2); }
-#collie-head-btn .hdr-chev { flex: none; width: 12px; height: 12px; color: var(--fg-3); opacity: .72; transition: transform .18s var(--ease-out-expo), opacity .14s ease, color .14s ease; }
+/* ── Trigger: two-line decoupled header tracks ── */
+#v-collie .chp-title { display: flex; align-items: center; min-width: 0; overflow: visible; }
+#collie-head-btn { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1.5px; max-width: calc(100% + 8px); min-width: 0; padding: 4px 8px; margin-left: -8px; border: 0; border-radius: 9px; background: transparent; color: var(--fg); font: inherit; line-height: 1.25; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; anchor-name: --chp-anchor; transition: background-color .14s ease-out, scale .1s ease-out; }
+#collie-head-btn:hover, #collie-head-btn[aria-expanded="true"] { background: var(--bg-2); }
+#collie-head-btn:active { scale: .985; }
+#collie-head-btn:focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
+.chp-top { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 18px; }
+#collie-head-btn .plan-title, #collie-head-human, #collie-head-model { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#collie-head-btn .plan-title { font-weight: 600; font-size: 14px; letter-spacing: -.012em; color: var(--fg); flex: none; max-width: 160px; }
+.chp-dot-slot { display: inline-flex; align-items: center; justify-content: center; width: 11px; height: 11px; flex: none; }
+#collie-head-btn .dot.sm { width: 6.5px; height: 6.5px; flex: none; }
+#collie-head-human { min-width: 0; font-size: 12px; font-weight: 450; color: var(--fg-2); }
+#collie-head-human:empty, .chp-warn[hidden] { display: none; }
+.chp-warn { display: inline-flex; align-items: center; gap: 3.5px; flex: none; font-size: 11px; font-weight: 550; color: var(--attn); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chp-warn .c-ring-svg { display: block; flex: none; transform: rotate(-90deg); pointer-events: none; }
+.chp-warn .c-ring-track { fill: none; stroke: var(--line-2); stroke-width: 2; }
+.chp-warn .c-ring-fill { fill: none; stroke: var(--attn); stroke-width: 2; stroke-linecap: round; transition: stroke-dashoffset .3s var(--ease-out-expo); }
+.chp-sub { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 15px; font-size: 11.5px; font-weight: 450; color: var(--fg-3); transition: color .14s ease-out; }
+#collie-head-model { min-width: 0; }
+#collie-head-btn .hdr-chev { flex: none; width: 10.5px; height: 10.5px; color: var(--fg-3); opacity: .72; transition: transform .18s var(--ease-out-expo), opacity .14s ease-out, color .14s ease-out; }
+#collie-head-btn:hover .chp-sub, #collie-head-btn[aria-expanded="true"] .chp-sub { color: var(--fg-2); }
 #collie-head-btn:hover .hdr-chev, #collie-head-btn[aria-expanded="true"] .hdr-chev { opacity: 1; color: var(--fg-2); }
 #collie-head-btn[aria-expanded="true"] .hdr-chev { transform: rotate(180deg); }
-
-/* ── Restrained amber near-handover nudge (micro ring + label + pct) ─── */
-.plan-b-nudge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4.5px;
-  flex: none;
-  padding: 2px 6px 2px 5px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--attn);
-  font-variant-numeric: tabular-nums;
-  background: var(--attn-soft);
-  border: 1px solid var(--attn-line);
-}
-.plan-b-nudge .c-ring-svg { flex: none; transform: rotate(-90deg); }
-.plan-b-nudge .c-ring-track { fill: none; stroke: var(--line-2); stroke-width: 2; }
-.plan-b-nudge .c-ring-fill {
-  fill: none;
-  stroke: var(--attn);
-  stroke-width: 2;
-  stroke-linecap: round;
-  transition: stroke-dashoffset .3s var(--ease-out-expo);
-}
-.plan-b-nudge .nudge-pct { font-weight: 600; }
-
-/* True container-width adaptation: drop compact model label before crowding,
-   and at 390px keep status + ring/pct cleanly with zero squeeze. */
-@container collie-top (inline-size < 740px) {
-  #collie-head-btn:has(#collie-head-nudge:not([hidden])) #collie-head-model { display: none; }
-}
-@container collie-top (inline-size < 620px) {
-  #collie-head-model { display: none; }
-}
 @container collie-top (inline-size <= 430px) {
-  #collie-head-btn.hdr-btn { gap: 5.5px; padding: 5px 6px; margin-left: -6px; }
-  #collie-head-human { font-size: 12px; max-width: 96px; }
-  .plan-b-nudge { gap: 4px; padding: 2px 5px; }
-  .plan-b-nudge .nudge-txt { display: none; }
+  #v-collie .d-head { gap: 5px; }
+  #collie-head-btn { padding: 3px 6px; margin-left: -6px; max-width: calc(100% + 6px); gap: 1px; }
+  .chp-top { gap: 5px; }
+  #collie-head-human { font-size: 11.5px; }
+  .chp-sub { font-size: 11px; min-height: 14px; }
 }
-@media (max-width: 760px) {
-  #collie-head-model { display: none; }
-  #collie-head-human { max-width: 110px; }
+@media (prefers-reduced-motion: reduce) {
+  #collie-head-btn, .chp-sub, #collie-head-btn .hdr-chev, .chp-warn .c-ring-fill { transition: none; }
+  #collie-head-btn:active { scale: none; }
 }
-@media (max-width: 360px) {
-  #collie-head-human { max-width: 70px; }
+@media (forced-colors: active) {
+  #collie-head-btn .dot.sm.online, #collie-head-btn .dot.sm.warn { forced-color-adjust: none; border: 1px solid CanvasText; }
 }
 
 /* ── Popover surface (native Top Layer; tokens shared with .pm-pop) ──── */
@@ -16078,8 +16013,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   position-anchor: auto;
 }
 
-/* Amber status dot used by the pop badge (token-only, mirrors .dot.blocked). */
-.chp-pop .dot.warn {
+/* Amber status dot shared by header trigger and pop badge. */
+.chp-pop .dot.warn, #collie-head-btn .dot.sm.warn {
   background: var(--attn);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent);
 }
