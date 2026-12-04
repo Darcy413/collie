@@ -954,14 +954,14 @@
         f.done = (async () => {
           const results = await Promise.all(attempts);
           if (f.removed) return;
-          // 1) Prefer readable clipboardData file items first (e.g. WeChat memory image/png when sandboxed .jpg fails).
+          // 1) Prefer readable clipboardData file items first.
           const goodFile = results.filter((r) => r.ok && !r.fromHtml);
           let winner = goodFile.find((r) => !r.synthetic && r.sniffed)
             || goodFile.find((r) => r.sniffed)
             || goodFile.find((r) => !r.synthetic && !isUnpreviewableImage(r.type))
             || goodFile[0];
           const tooBig = !winner && results.some((r) => r.reason === "too-large");
-          // 2) If all clipboardData file entries failed to read, try navigator.clipboard.read() bitmap fallback.
+          // 2) Fallback to navigator.clipboard.read() bitmap.
           if (!winner && !tooBig && source === "paste" && f.isImage && !pasteClipReadUsed) {
             pasteClipReadUsed = true;
             winner = await readClipboardBitmapFallback(f.name);
@@ -2358,7 +2358,7 @@
         contentShiftPx = Math.min(Math.abs(kbFlipScrollerCurY), deltaPx);
         barStartY = Math.min(0, -deltaPx + kbFlipBarCurY);
       } else if (dir > 0) {
-        // Keyboard dismiss (viewport grew): compute exact scrollTop clamp delta without mutating scrollTop.
+        // Keyboard dismiss: compute scrollTop clamp delta without mutating it.
         const oldSH = scroller.scrollHeight;
         const oldCH = scroller.clientHeight;
         const oldST = scroller.scrollTop;
@@ -3412,7 +3412,7 @@
   }
   function refreshAllForLang() {
     rebuildTimeFormatters();
-    // Invalidate cached DOM signatures so every live region repaints immediately in the new language.
+    // Invalidate cached DOM signatures for immediate repaint.
     superBodyKey = "";
     pendingBarSig = "";
     pendingListSig = "";

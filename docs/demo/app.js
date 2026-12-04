@@ -12,7 +12,7 @@
     del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
   };
   const narrow = () => matchMedia("(max-width: 760px)").matches;
-  const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", "windows-codex": "Codex (Windows)", agy: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
+  const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", "windows-codex": "Windows Codex", agy: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const tilde = (p) => (p || "").replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~");
   const interp = (tpl, vars) => (!vars ? String(tpl ?? "") : String(tpl ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m)));
@@ -544,8 +544,7 @@
   });
   const collieStatus = (s) => (Object.prototype.hasOwnProperty.call(COLLIE_STATUS_ZH, s) ? tx("collie.st." + s, COLLIE_STATUS_ZH[s]) : tx("collie.st.idle", "空闲"));
   const collieDot = (s) => (s === "done" || s === "unknown" ? "idle" : s === "dreaming" ? "starting" : s || "asleep");
-  // #t17083: the router row in the side list carries the same custom
-  // nickname avatar as the chat surfaces (GLYPHS.collie stays the default).
+  // Side-list router avatar follows the active custom nickname avatar.
   function collieGlyphHTML() {
     const src = collieAvatarSrc();
     if (src === "icon.svg") return GLYPHS.collie;
@@ -17241,7 +17240,7 @@
     fill(mSel, ms.map((m) => `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"
       data-sub="${esc(mPickSub(m))}" ${m.id === t.machine ? "selected" : ""}>${esc(machineDisplay(m))}</option>`).join(""));
     const have = ms.find((m) => m.id === t.machine)?.agents;
-    const builtinOpts = [["claude", "Claude"], ["codex", "Codex"], ["windows-codex", "Codex (Windows)"], ["agy", "Antigravity"], ["doubao", "Doubao"], ["cursor", "Cursor"], ["pi", "Pi"], ["omp", "Oh My Pi"]].map(([k, l]) => {
+    const builtinOpts = [["claude", "Claude"], ["codex", "Codex"], ["windows-codex", "Windows Codex"], ["agy", "Antigravity"], ["doubao", "Doubao"], ["cursor", "Cursor"], ["pi", "Pi"], ["omp", "Oh My Pi"]].map(([k, l]) => {
       const missing = Array.isArray(have) && !have.includes(k);
       const sub = [missing ? tx("collie.notInstalledHere", "这台电脑没装") : "", k === targetDefault.kind ? tx("common.default", "默认") : ""].filter(Boolean).join(" · ");
       return `<option value="${k}" data-glyph="${k}" data-short="${KIND_LABEL[k]}" ${sub ? `data-sub="${sub}"` : ""} ${missing && k !== t.kind ? "disabled" : ""} ${k === t.kind ? "selected" : ""}>${l}</option>`;
@@ -28491,7 +28490,7 @@
       const topic = humanizeThreadTopic(parsed.topicRaw, th?.title || "");
       peerItems.push({ id: th.id, baseName, topic });
     }
-    // If two threads for the same pal still collide (e.g. opaque/empty topics), assign quiet #1/#2 suffix.
+    // Disambiguate colliding pal threads with #1/#2 suffix.
     const disambigByThreadId = new Map();
     const prelimCounts = new Map();
     const prelimById = new Map();
@@ -29190,8 +29189,7 @@
     if (latestSettingsBase && typeof latestSettingsBase === "object") return latestSettingsBase;
     return { ...RECOMMENDED_ROUTINE_DEFAULTS };
   }
-  // Loads the Settings envelope alongside the timers list. Tolerates 304s,
-  // missing envelopes and fetch failures so the Timers tab always renders.
+  // Load Settings envelope with timers (tolerate 304/failures).
   async function loadRecommendedRoutines() {
     try {
       const resp = await fetchSettingsCached();
@@ -29544,7 +29542,7 @@
     const defModelText = tx("set.routerFallbackDefaultModel", "默认模型");
     let html = `<option value="" data-sub="${esc(offSub)}" ${want === "" ? "selected" : ""}>${esc(offLabel)}</option>`;
 
-    // Group 1: same-engine alternative models (capped to common/top items so the picker stays minimal).
+    // Group 1: same-engine alternative models.
     const sameOpts = [];
     const curGlyph = routerFallbackGlyph(curKind);
     const curEngLabel = routerFallbackEngineLabel(curKind);
@@ -29959,7 +29957,7 @@
     for (const name of ["rotate_pct", "dream_at", "notify_level", "bypass", "paused"]) {
       form[name]?.addEventListener("change", () => saver.flush());
     }
-    // Text & number inputs auto-save after 500ms debounce or immediately on blur / IME-safe Enter.
+    // Auto-save text/number inputs (500ms debounce or blur/Enter).
     for (const name of ["router_args", "worker_cwd", "reply_chars", "stall_minutes"]) {
       const el = form[name];
       if (!el) continue;
@@ -29981,7 +29979,7 @@
     }
     form.worker_cwd.addEventListener("change", () => saver.flush());
 
-    // Built-in engine command overrides: validate on blur, clear errors on input, auto-save when valid.
+    // Built-in engine command overrides: validate on blur, auto-save.
     for (const [k] of ENGINE_OVERRIDE_ROWS) {
       const cmdEl = form["engine_override_cmd_" + k];
       const argsEl = form["engine_override_args_" + k];
@@ -30070,7 +30068,7 @@
   }
   function settingsWorkerKindOptsHTML(v, machine = "") {
     const cur = v === "oh-my-pi" ? "omp" : v === "cursor-agent" ? "cursor" : v;
-    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["windows-codex", "Codex (Windows)", "windows-codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
+    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["windows-codex", "Windows Codex", "windows-codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
     const plugins = standalonePluginsFor(machine || "");
     const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${cur === k ? "selected" : ""}>${l}</option>`);
     for (const p of plugins) {
@@ -30325,8 +30323,7 @@
     scheduleRecommendedSave(600);
   });
 
-  // Empty time fields fall back to the routine's default clock and persist,
-  // mirroring the old Settings routine clock blur behavior.
+  // Empty time fields fall back to routine default clock.
   $("#auto-body").addEventListener("focusout", (e) => {
     const el = e.target;
     if (!el || el.classList?.contains("set-routine-time") !== true) return;
@@ -30364,8 +30361,7 @@
       store.set("autoTab", autoTab);
       if (location.hash.startsWith("#/auto?")) replaceHash("#/auto");
       openAuto();
-      // The Settings jump hint targets the advanced notification block: once the
-      // Integrations tab renders, expand the <details> and hydrate its status.
+      // Expand and hydrate advanced notifications on Settings jump.
       if (t.dataset.goAdv) {
         const openAdvFold = (tries) => {
           const d = $("#int-adv-fold");
@@ -30445,8 +30441,7 @@
         const resp = await api("/api/super/peers/settings", { body: { enabled: next } });
         toast(next ? tx("peer.globalEnabledToast", "已开启狗友收件箱") : tx("peer.globalPausedToast", "已暂停接收全部狗友来信"));
         await loadAuto();
-        // First enable with an unconfirmed auto seed: open the Collie card
-        // tab and focus the name editor (inline guidance, never blocking).
+        // First enable with auto seed: open Collie card tab and focus name.
         if (next && resp?.name_auto === true) {
           openPeerModal("card", { focusName: true, refresh: true });
         }
@@ -59338,14 +59333,14 @@
         f.done = (async () => {
           const results = await Promise.all(attempts);
           if (f.removed) return;
-          // 1) Prefer readable clipboardData file items first (e.g. WeChat memory image/png when sandboxed .jpg fails).
+          // 1) Prefer readable clipboardData file items first.
           const goodFile = results.filter((r) => r.ok && !r.fromHtml);
           let winner = goodFile.find((r) => !r.synthetic && r.sniffed)
             || goodFile.find((r) => r.sniffed)
             || goodFile.find((r) => !r.synthetic && !isUnpreviewableImage(r.type))
             || goodFile[0];
           const tooBig = !winner && results.some((r) => r.reason === "too-large");
-          // 2) If all clipboardData file entries failed to read, try navigator.clipboard.read() bitmap fallback.
+          // 2) Fallback to navigator.clipboard.read() bitmap.
           if (!winner && !tooBig && source === "paste" && f.isImage && !pasteClipReadUsed) {
             pasteClipReadUsed = true;
             winner = await readClipboardBitmapFallback(f.name);
@@ -60742,7 +60737,7 @@
         contentShiftPx = Math.min(Math.abs(kbFlipScrollerCurY), deltaPx);
         barStartY = Math.min(0, -deltaPx + kbFlipBarCurY);
       } else if (dir > 0) {
-        // Keyboard dismiss (viewport grew): compute exact scrollTop clamp delta without mutating scrollTop.
+        // Keyboard dismiss: compute scrollTop clamp delta without mutating it.
         const oldSH = scroller.scrollHeight;
         const oldCH = scroller.clientHeight;
         const oldST = scroller.scrollTop;
@@ -61796,7 +61791,7 @@
   }
   function refreshAllForLang() {
     rebuildTimeFormatters();
-    // Invalidate cached DOM signatures so every live region repaints immediately in the new language.
+    // Invalidate cached DOM signatures for immediate repaint.
     superBodyKey = "";
     pendingBarSig = "";
     pendingListSig = "";

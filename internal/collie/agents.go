@@ -23,7 +23,7 @@ var agentNames = map[string]string{
 	"cursor":         "Cursor",
 	"pi":             "Pi",
 	"omp":            "Oh My Pi",
-	windowsCodexKind: "Codex (Windows)",
+	windowsCodexKind: "Windows Codex",
 }
 
 // agentBins maps a herdr kind to its CLI executable when the binary name

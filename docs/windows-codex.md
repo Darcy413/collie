@@ -28,7 +28,7 @@ There is no Windows installer for Collie and no replacement of the Linux CLI.
   A feature flag alone does not prove that a particular app is authorized.
 
 When a WSL node reports `windows-codex` in its installed agents, select
-**Codex (Windows)** in the launcher, or use:
+**Windows Codex** in the launcher, or use:
 
 ```sh
 collie spawn --kind windows-codex --machine YOUR_WSL_NODE \

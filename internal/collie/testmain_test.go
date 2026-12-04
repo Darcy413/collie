@@ -15,9 +15,9 @@ func TestMain(m *testing.M) {
 		return defaultSettings(home)
 	}
 	startHerdrServerFn = func() bool { return false }
-	findWindowsCodex = func(string) (windowsCodexInstallation, error) {
+	setFindWindowsCodex(func(string) (windowsCodexInstallation, error) {
 		return windowsCodexInstallation{}, errors.New("disabled during unit tests")
-	}
+	})
 	authFailDelay = 0
 	pairFailDelay = 0
 	os.Exit(m.Run())

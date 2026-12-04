@@ -222,7 +222,56 @@ func discoverWindowsCodex(home string) (windowsCodexInstallation, error) {
 	return windowsCodexInstallation{}, errors.New("no runnable Windows Codex CLI with computer_use enabled (set COLLIE_WINDOWS_CODEX if installed outside the standard paths)")
 }
 
-var findWindowsCodex = discoverWindowsCodex
+var (
+	findWindowsCodexMu sync.RWMutex
+	findWindowsCodexFn = discoverWindowsCodex
+)
+
+func findWindowsCodex(home string) (windowsCodexInstallation, error) {
+	findWindowsCodexMu.RLock()
+	fn := findWindowsCodexFn
+	findWindowsCodexMu.RUnlock()
+	return fn(home)
+}
+
+func setFindWindowsCodex(fn func(string) (windowsCodexInstallation, error)) func() {
+	findWindowsCodexMu.Lock()
+	old := findWindowsCodexFn
+	findWindowsCodexFn = fn
+	findWindowsCodexMu.Unlock()
+	return func() {
+		findWindowsCodexMu.Lock()
+		findWindowsCodexFn = old
+		findWindowsCodexMu.Unlock()
+	}
+}
+
+func windowsCodexStderrLogPath(dir, paneID string) string {
+	if dir == "" {
+		return ""
+	}
+	name := strings.TrimSpace(paneID)
+	if name == "" {
+		name = fmt.Sprintf("pid-%d", os.Getpid())
+	}
+	safe := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
+	return filepath.Join(dir, ".logs", safe+".stderr.log")
+}
+
+func openWindowsCodexStderrLog(dir, paneID string) (*os.File, string) {
+	p := windowsCodexStderrLogPath(dir, paneID)
+	if p == "" {
+		return nil, ""
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, ""
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, ""
+	}
+	return f, p
+}
 
 func windowsCodexTUIArgs(cfg acpBridgeConfig, socket, windowsCwd string) []string {
 	var args []string
@@ -543,8 +592,19 @@ func runWindowsCodex(ctx context.Context, cfg acpBridgeConfig, install windowsCo
 		cmd := exec.Command(install.bin, "app-server", "--listen", "stdio://")
 		cmd.Dir = cwd
 		cmd.Env = windowsCodexBackendEnv(os.Environ(), distro, cfg.CollieHome)
-		cmd.Stderr = os.Stderr
-		finished <- relayWindowsCodex(ctx, ws, cmd, func(b []byte, fromServer bool) { obs.observe(ctx, b, fromServer) })
+		// Redirect backend stderr to a per-pane log file so upstream app-server
+		// warnings never corrupt the shared Linux Codex TUI PTY.
+		var logPath string
+		if logFile, lp := openWindowsCodexStderrLog(obs.dir, obs.pane); logFile != nil {
+			cmd.Stderr = logFile
+			logPath = lp
+			defer logFile.Close()
+		}
+		err = relayWindowsCodex(ctx, ws, cmd, func(b []byte, fromServer bool) { obs.observe(ctx, b, fromServer) })
+		if err != nil && !errors.Is(err, context.Canceled) && logPath != "" {
+			err = fmt.Errorf("%w (backend stderr log: %s)", err, logPath)
+		}
+		finished <- err
 	})}
 	defer srv.Close()
 	go srv.Serve(listener)

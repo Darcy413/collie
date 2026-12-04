@@ -208,7 +208,7 @@
       const topic = humanizeThreadTopic(parsed.topicRaw, th?.title || "");
       peerItems.push({ id: th.id, baseName, topic });
     }
-    // If two threads for the same pal still collide (e.g. opaque/empty topics), assign quiet #1/#2 suffix.
+    // Disambiguate colliding pal threads with #1/#2 suffix.
     const disambigByThreadId = new Map();
     const prelimCounts = new Map();
     const prelimById = new Map();
@@ -907,8 +907,7 @@
     if (latestSettingsBase && typeof latestSettingsBase === "object") return latestSettingsBase;
     return { ...RECOMMENDED_ROUTINE_DEFAULTS };
   }
-  // Loads the Settings envelope alongside the timers list. Tolerates 304s,
-  // missing envelopes and fetch failures so the Timers tab always renders.
+  // Load Settings envelope with timers (tolerate 304/failures).
   async function loadRecommendedRoutines() {
     try {
       const resp = await fetchSettingsCached();
@@ -1261,7 +1260,7 @@
     const defModelText = tx("set.routerFallbackDefaultModel", "默认模型");
     let html = `<option value="" data-sub="${esc(offSub)}" ${want === "" ? "selected" : ""}>${esc(offLabel)}</option>`;
 
-    // Group 1: same-engine alternative models (capped to common/top items so the picker stays minimal).
+    // Group 1: same-engine alternative models.
     const sameOpts = [];
     const curGlyph = routerFallbackGlyph(curKind);
     const curEngLabel = routerFallbackEngineLabel(curKind);
@@ -1676,7 +1675,7 @@
     for (const name of ["rotate_pct", "dream_at", "notify_level", "bypass", "paused"]) {
       form[name]?.addEventListener("change", () => saver.flush());
     }
-    // Text & number inputs auto-save after 500ms debounce or immediately on blur / IME-safe Enter.
+    // Auto-save text/number inputs (500ms debounce or blur/Enter).
     for (const name of ["router_args", "worker_cwd", "reply_chars", "stall_minutes"]) {
       const el = form[name];
       if (!el) continue;
@@ -1698,7 +1697,7 @@
     }
     form.worker_cwd.addEventListener("change", () => saver.flush());
 
-    // Built-in engine command overrides: validate on blur, clear errors on input, auto-save when valid.
+    // Built-in engine command overrides: validate on blur, auto-save.
     for (const [k] of ENGINE_OVERRIDE_ROWS) {
       const cmdEl = form["engine_override_cmd_" + k];
       const argsEl = form["engine_override_args_" + k];
@@ -1787,7 +1786,7 @@
   }
   function settingsWorkerKindOptsHTML(v, machine = "") {
     const cur = v === "oh-my-pi" ? "omp" : v === "cursor-agent" ? "cursor" : v;
-    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["windows-codex", "Codex (Windows)", "windows-codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
+    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["windows-codex", "Windows Codex", "windows-codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
     const plugins = standalonePluginsFor(machine || "");
     const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${cur === k ? "selected" : ""}>${l}</option>`);
     for (const p of plugins) {
@@ -2042,8 +2041,7 @@
     scheduleRecommendedSave(600);
   });
 
-  // Empty time fields fall back to the routine's default clock and persist,
-  // mirroring the old Settings routine clock blur behavior.
+  // Empty time fields fall back to routine default clock.
   $("#auto-body").addEventListener("focusout", (e) => {
     const el = e.target;
     if (!el || el.classList?.contains("set-routine-time") !== true) return;
@@ -2081,8 +2079,7 @@
       store.set("autoTab", autoTab);
       if (location.hash.startsWith("#/auto?")) replaceHash("#/auto");
       openAuto();
-      // The Settings jump hint targets the advanced notification block: once the
-      // Integrations tab renders, expand the <details> and hydrate its status.
+      // Expand and hydrate advanced notifications on Settings jump.
       if (t.dataset.goAdv) {
         const openAdvFold = (tries) => {
           const d = $("#int-adv-fold");
@@ -2162,8 +2159,7 @@
         const resp = await api("/api/super/peers/settings", { body: { enabled: next } });
         toast(next ? tx("peer.globalEnabledToast", "已开启狗友收件箱") : tx("peer.globalPausedToast", "已暂停接收全部狗友来信"));
         await loadAuto();
-        // First enable with an unconfirmed auto seed: open the Collie card
-        // tab and focus the name editor (inline guidance, never blocking).
+        // First enable with auto seed: open Collie card tab and focus name.
         if (next && resp?.name_auto === true) {
           openPeerModal("card", { focusName: true, refresh: true });
         }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,18 +22,17 @@ import (
 )
 
 func TestWindowsCodexRegistry(t *testing.T) {
-	old := findWindowsCodex
-	t.Cleanup(func() { findWindowsCodex = old })
-	findWindowsCodex = func(string) (windowsCodexInstallation, error) {
+	restore := setFindWindowsCodex(func(string) (windowsCodexInstallation, error) {
 		return windowsCodexInstallation{}, errors.New("missing Windows CLI")
-	}
+	})
+	t.Cleanup(restore)
 	s := &Server{home: t.TempDir()}
 	if s.agentMissing("", windowsCodexKind) == nil {
 		t.Fatal("missing Windows CLI must not start")
 	}
-	findWindowsCodex = func(string) (windowsCodexInstallation, error) {
+	setFindWindowsCodex(func(string) (windowsCodexInstallation, error) {
 		return windowsCodexInstallation{bin: "/mnt/c/codex.exe", tui: "/bin/codex"}, nil
-	}
+	})
 	if err := s.agentMissing("", windowsCodexKind); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +47,135 @@ func TestWindowsCodexRegistry(t *testing.T) {
 	}
 	if !slices.Equal(resumeArgs(windowsCodexKind, "sid"), []string{"--resume", "sid"}) || explicitSessionArg(windowsCodexKind, []string{"--resume", "sid"}) != "sid" {
 		t.Fatal("resume routing did not preserve separate kind")
+	}
+	// Verify concurrent finder updates and reads (e.g. background localAgents
+	// probes) remain race-free under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = findWindowsCodex(s.home)
+			}
+		}()
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				setFindWindowsCodex(func(string) (windowsCodexInstallation, error) {
+					if (idx+j)%2 == 0 {
+						return windowsCodexInstallation{bin: "/mnt/c/codex.exe", tui: "/bin/codex"}, nil
+					}
+					return windowsCodexInstallation{}, errors.New("missing Windows CLI")
+				})
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestWindowsCodexTitleLiveness(t *testing.T) {
+	t.Parallel()
+	tokens := agentTitleTokens(windowsCodexKind)
+	for _, want := range []string{"codex", "collie", windowsCodexKind} {
+		if !slices.Contains(tokens, want) {
+			t.Fatalf("agentTitleTokens(%q) = %v, missing %q", windowsCodexKind, tokens, want)
+		}
+	}
+	liveTitles := []string{
+		"codex --remote unix:///tmp/collie-win-codex/rpc.sock",
+		"/usr/local/bin/codex --no-alt-screen",
+		"collie _bridge windows-codex --name win-1",
+		"windows-codex",
+	}
+	for _, title := range liveTitles {
+		if !titleLooksLikeAgent(title, windowsCodexKind) {
+			t.Fatalf("titleLooksLikeAgent(%q, %q) = false, want true", title, windowsCodexKind)
+		}
+	}
+	deadTitles := []string{
+		"bash",
+		"zsh",
+		"user@host:~/project",
+	}
+	for _, title := range deadTitles {
+		if titleLooksLikeAgent(title, windowsCodexKind) {
+			t.Fatalf("titleLooksLikeAgent(%q, %q) = true, want false", title, windowsCodexKind)
+		}
+	}
+}
+
+func TestWindowsCodexStderrLog(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	f, logPath := openWindowsCodexStderrLog(dir, "w1:p2/foo@mac")
+	if f == nil || logPath == "" {
+		t.Fatal("expected stderr log file to open")
+	}
+	wantName := "w1_p2_foo_mac.stderr.log"
+	if filepath.Base(logPath) != wantName || filepath.Base(filepath.Dir(logPath)) != ".logs" {
+		f.Close()
+		t.Fatalf("unexpected stderr log path: %q", logPath)
+	}
+	_, _ = f.WriteString("stale warning\n")
+	f.Close()
+
+	// Re-opening for the same pane truncates stale output.
+	f2, logPath2 := openWindowsCodexStderrLog(dir, "w1:p2/foo@mac")
+	if f2 == nil || logPath2 != logPath {
+		t.Fatalf("reopen stderr log failed: %v %q", f2, logPath2)
+	}
+	if runtime.GOOS != "windows" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		finished := make(chan error, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ws, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				finished <- err
+				return
+			}
+			defer ws.CloseNow()
+			cmd := exec.Command("sh", "-c", "printf 'upstream warning\\n' >&2; cat")
+			cmd.Stderr = f2
+			finished <- relayWindowsCodex(ctx, ws, cmd, nil)
+		}))
+		defer srv.Close()
+		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			f2.Close()
+			t.Fatal(err)
+		}
+		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"id":1}`)); err != nil {
+			f2.Close()
+			t.Fatal(err)
+		}
+		if _, _, err := ws.Read(ctx); err != nil {
+			f2.Close()
+			t.Fatal(err)
+		}
+		_ = ws.CloseNow()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			f2.Close()
+			t.Fatal("relay did not exit")
+		}
+		f2.Close()
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != "upstream warning\n" {
+			t.Fatalf("stderr log content = %q, want %q", string(raw), "upstream warning\n")
+		}
+	} else {
+		f2.Close()
+	}
+
+	// Empty pane ID falls back to a PID-scoped filename.
+	if got := filepath.Base(windowsCodexStderrLogPath(dir, "")); got != fmt.Sprintf("pid-%d.stderr.log", os.Getpid()) {
+		t.Fatalf("fallback stderr log name = %q", got)
 	}
 }
 
