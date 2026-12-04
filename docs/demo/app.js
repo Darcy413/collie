@@ -2288,7 +2288,8 @@
       if (w && !w.ended && workerBusy(w)) return true;
     }
     for (const a of state.agents || []) {
-      if (a && (a.status === "working" || a.status === "starting" || a.status === "waiting")) return true;
+      const st = effectiveAgentStatus(a);
+      if (st === "working" || st === "starting" || st === "waiting") return true;
     }
     return false;
   }
@@ -2518,7 +2519,7 @@
     const prevCached = fromCacheReconcile ? chatEntries() : null;
     const prevBlockedWorkers = new Set();
     for (const pw of sup.workers || []) {
-      if (pw && !pw.ended && pw.status === "blocked") {
+      if (pw && !pw.ended && pw.status === "blocked" && !pw.ask_silenced) {
         if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
         if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
       }
@@ -2551,7 +2552,7 @@
       for (const nw of sup.workers || []) {
         if (!nw) continue;
         const wasBlocked = (nw.name && prevBlockedWorkers.has("n:" + nw.name)) || (nw.pane_id && prevBlockedWorkers.has("p:" + nw.pane_id));
-        if (wasBlocked && (nw.ended || nw.status !== "blocked")) {
+        if (wasBlocked && (nw.ended || nw.status !== "blocked" || nw.ask_silenced)) {
           dismissBlockedToast(nw.pane_id, nw.name);
         }
       }
@@ -4478,22 +4479,29 @@
   const isErrorLikeStatus = (st) => st === "error" || st === "retrying";
   const isSoftSettledStatus = (st) => !st || st === "idle" || st === "done" || st === "unknown";
   const isActiveWorker = (w) => !!(w && !w.ended && String(w.kind || "").trim().toLowerCase() !== "shell");
+  function normalizeAskSilencedStatus(status, silenced, fallbackStatus = "working") {
+    if (status === "blocked" && silenced) return fallbackStatus === "starting" ? "starting" : "working";
+    return status;
+  }
   function resolveEffectiveWorkerStatus(w, liveAgent) {
     if (w?.ended) return (w.status === "failed" || w.status === "error") ? w.status : "gone";
     const wSt = w?.status || "";
     const aSt = liveAgent?.status || "";
     if (isErrorLikeStatus(wSt) && isSoftSettledStatus(aSt)) return wSt;
     if (aSt === "shell" && !liveAgent?.is_agent && isActiveWorker(w)) {
-      return wSt || "starting";
+      return normalizeAskSilencedStatus(wSt, w?.ask_silenced, "starting") || "starting";
     }
-    return aSt || wSt || "unknown";
+    if (aSt) {
+      return normalizeAskSilencedStatus(aSt, liveAgent?.ask_silenced, wSt === "starting" ? "starting" : "working");
+    }
+    return normalizeAskSilencedStatus(wSt, w?.ask_silenced, "working") || "unknown";
   }
   function effectiveAgentStatus(v) {
     if (!v) return "";
     if (!v.is_agent || v.name === ROUTER) return v.status || "";
     const w = findWorkerForAgent(v);
     if (w && !w.ended) return resolveEffectiveWorkerStatus(w, v);
-    return v.status || "";
+    return normalizeAskSilencedStatus(v.status || "", v.ask_silenced, "working");
   }
   function effectiveAgentLastError(v, supW = null) {
     const w = supW || (v && v.is_agent && v.name !== ROUTER ? findWorkerForAgent(v) : null);
@@ -10456,7 +10464,7 @@
       h = fnvHashStr(h, w.thread || "");
       h = fnvHashStr(h, w.created_at || "");
       h = fnvHashStr(h, w.report_at || "");
-      h = Math.imul(h ^ (w.ended ? 1 : 2), 16777619);
+      h = Math.imul(h ^ ((w.ended ? 1 : 2) | (w.ask_silenced ? 4 : 0)), 16777619);
     }
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
@@ -10468,6 +10476,7 @@
       h = fnvHashStr(h, a.pane_id || "");
       h = fnvHashStr(h, a.kind || "");
       h = fnvHashStr(h, a.topic || "");
+      h = Math.imul(h ^ (a.ask_silenced ? 5 : 3), 16777619);
     }
     for (let i = 0; i < hs.length; i++) {
       const x = hs[i];
@@ -19318,8 +19327,19 @@
   function syncSuperAskFromLive(pane, workerName, live) {
     if (!pane || !live) return;
     const st = String(live.status || "");
-    const notAsking = (st && st !== "blocked") || (st === "blocked" && live.asking === false);
-    if (!notAsking) return;
+    const notAsking = (st && st !== "blocked") || (st === "blocked" && (live.asking === false || live.ask_silenced === true));
+    if (!notAsking) {
+      if (st === "blocked" && live.approval && !live.ask_silenced && live.asking !== false) {
+        const asks = pqAsksMap(), prev = asks.get(pane);
+        if (prev && prev.asking === false) {
+          asks.set(pane, { at: Date.now(), a: live.approval, asking: true, loading: false, sending: false });
+          superAsksGen++;
+          if (view === "collie") renderPendingBar({ skipJump: true });
+          syncNavPendingBadge();
+        }
+      }
+      return;
+    }
     dismissBlockedToast(pane, workerName || "");
     const asks = pqAsksMap(), prev = asks.get(pane);
     const agentStillBlocked = (state.agents || []).some((a) => a && a.pane_id === pane && isAgentAskVisible(a));
@@ -41492,7 +41512,8 @@
   let lastLive = null;
   function drawLive(l) {
     lastLive = l;
-    if (current && l && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+    const isBlockedAsk = !!(l && l.status === "blocked" && !l.ask_silenced && l.asking !== false && l.approval);
+    if (current && l && l.status && typeof syncSuperAskFromLive === "function") {
       const curAg = find(current);
       syncSuperAskFromLive(current, curAg?.name || "", l);
     }
@@ -41500,7 +41521,7 @@
     const th = $("#thread");
     const was = nearBottom(th);
     const wasHidden = !!box.hidden;
-    th.classList.toggle("asking", l.status === "blocked" && !!l.approval);
+    th.classList.toggle("asking", isBlockedAsk);
     if (l.status === "working" && l.tail) {
       const norm = splitLiveTailMeta(l.tail, l.meta);
       let row = box.querySelector?.(".live-working");
@@ -41525,7 +41546,7 @@
     const nextWaiting = l.status === "waiting";
     if (l.status !== "working") flushThreadStreamPacer(th);
     let html = "";
-    if (l.status === "blocked" && l.approval) {
+    if (isBlockedAsk) {
       const v = find(current);
       html = askHTML(l.approval, v ? title(v) : "agent");
     }
@@ -52700,7 +52721,10 @@
       }
       return;
     }
-    if (liveAgent?.status === "blocked") {
+    const { supW } = resolveWorkerContext();
+    const effStatus = resolveEffectiveWorkerStatus(supW, liveAgent);
+    const liveNotAsking = !!(wdLastLive && wdLastLive.status === "blocked" && (wdLastLive.asking === false || wdLastLive.ask_silenced === true));
+    if (effStatus === "blocked" && isAgentAskVisible(liveAgent) && !liveNotAsking) {
       wdWorkingNoteActive = false;
       const msg = tx("worker.peekBlocked", "等待你确认 · 请在上方审批");
       if (wdPeekNoteEl._mode !== "plain") {
@@ -53658,7 +53682,7 @@
       mountWdWorkingBar(cachedWorking?.tail || "", cachedWorking?.meta || "");
       return;
     }
-    if (liveStatus === "blocked" && cachedLive && cachedLive.status === "blocked" && cachedLive.approval) {
+    if (liveStatus === "blocked" && cachedLive && cachedLive.status === "blocked" && !cachedLive.ask_silenced && cachedLive.asking !== false && cachedLive.approval) {
       wdLiveEl._prevLiveStatus = "blocked";
       if (isWdSheetPrepping()) {
         wdThreadEl?.classList?.add("asking");
@@ -53727,8 +53751,9 @@
       return;
     }
     wdLastLive = l;
+    const isBlockedAsk = !!(l && l.status === "blocked" && !l.ask_silenced && l.asking !== false && l.approval);
     if (wdPaneId) {
-      if (l && (l.status === "working" || l.tail || l.approval)) {
+      if (l && (l.status === "working" || l.tail || isBlockedAsk)) {
         wdLiveCache.set(wdPaneId, l);
         while (wdLiveCache.size > 24) wdLiveCache.delete(wdLiveCache.keys().next().value);
       } else {
@@ -53748,8 +53773,7 @@
     const nextLiveWorking = l.status === "working";
     const nextLiveWaiting = l.status === "waiting";
     wdLiveEl._prevLiveStatus = l.status || "";
-    const isBlockedAsk = l.status === "blocked" && !!l.approval;
-    if (wdPaneId && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+    if (wdPaneId && l && l.status && typeof syncSuperAskFromLive === "function") {
       syncSuperAskFromLive(wdPaneId, wdWorkerName || "", l);
     }
     wdThreadEl.classList.toggle("asking", isBlockedAsk);
@@ -53895,7 +53919,7 @@
     const kind = activePane?.kind || supW?.kind || past?.kind || "";
     let status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
     if (!liveAgent && (status === "shell" || status === "starting") && wdLastLive?.status && wdLastLive.status !== "shell") {
-      status = wdLastLive.status;
+      status = normalizeAskSilencedStatus(wdLastLive.status, wdLastLive.ask_silenced, supW?.status === "starting" ? "starting" : "working");
     }
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
     const isLive = !!activePane;

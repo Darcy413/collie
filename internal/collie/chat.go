@@ -3330,8 +3330,10 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 			err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info)
 			kind, status = "", "shell"
+			agentName := ""
 			if err == nil && info.Agent.Agent != nil {
 				kind, status = *info.Agent.Agent, info.Agent.Status
+				agentName = deref(info.Agent.Name)
 				lastKind = kind
 				// herdr says "idle" while a startup dialog is up (Codex's hooks
 				// review, a folder trust); the header already shows it as needing
@@ -3437,13 +3439,25 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 
 			// Live card: progress while working, the question while blocked.
 			live := map[string]any{"status": status}
-			if status == "working" || status == "blocked" {
-				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
-					if status == "blocked" {
+			if status == "blocked" {
+				pollNow := time.Now()
+				if s.sup != nil {
+					pollNow = s.sup.now()
+				}
+				if s.sup != nil && s.sup.isPaneAskSilenced(id, agentName, pollNow) {
+					live["ask_silenced"] = true
+					live["asking"] = false
+				} else if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
+					if screenAsks(res.Text) {
+						live["asking"] = true
 						live["approval"] = parseApproval(res.Text)
 					} else {
-						live["tail"], live["meta"] = activityLine(res.Text)
+						live["asking"] = false
 					}
+				}
+			} else if status == "working" {
+				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
+					live["tail"], live["meta"] = activityLine(res.Text)
 				}
 			}
 			cancel()

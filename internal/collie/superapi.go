@@ -291,7 +291,7 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 			v.Earlier = true
 		}
 	}
-	now := time.Now()
+	now := sp.now()
 	v.Entries = append([]*Entry{}, es...)
 	v.Pending = sp.pendingLocked(now)
 	if v.Pending == nil {
@@ -305,10 +305,12 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 		v.Topics = sp.superTopicsLocked(now, start, v.Pending)
 	}
 	v.LastReadEntryID = sp.st.LastReadEntryID
+	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(now)
 	v.Workers = []*Worker{}
 	for _, w := range sp.st.Workers {
 		if !w.Ended || time.Since(w.CreatedAt) < 12*time.Hour {
 			cp := *w
+			cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
 			slimEndedWorkerView(&cp)
 			v.Workers = append(v.Workers, &cp)
 		}
@@ -2343,6 +2345,8 @@ func (s *Server) superWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	cp.LastReportClipped = false
 	cp.LastErrorClipped = false
+	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(sp.now())
+	cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
 	sp.mu.Unlock()
 
 	ended := s.findEndedForWorker(&cp)

@@ -56,8 +56,19 @@
   function syncSuperAskFromLive(pane, workerName, live) {
     if (!pane || !live) return;
     const st = String(live.status || "");
-    const notAsking = (st && st !== "blocked") || (st === "blocked" && live.asking === false);
-    if (!notAsking) return;
+    const notAsking = (st && st !== "blocked") || (st === "blocked" && (live.asking === false || live.ask_silenced === true));
+    if (!notAsking) {
+      if (st === "blocked" && live.approval && !live.ask_silenced && live.asking !== false) {
+        const asks = pqAsksMap(), prev = asks.get(pane);
+        if (prev && prev.asking === false) {
+          asks.set(pane, { at: Date.now(), a: live.approval, asking: true, loading: false, sending: false });
+          superAsksGen++;
+          if (view === "collie") renderPendingBar({ skipJump: true });
+          syncNavPendingBadge();
+        }
+      }
+      return;
+    }
     dismissBlockedToast(pane, workerName || "");
     const asks = pqAsksMap(), prev = asks.get(pane);
     const agentStillBlocked = (state.agents || []).some((a) => a && a.pane_id === pane && isAgentAskVisible(a));

@@ -1407,7 +1407,8 @@
   let lastLive = null;
   function drawLive(l) {
     lastLive = l;
-    if (current && l && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+    const isBlockedAsk = !!(l && l.status === "blocked" && !l.ask_silenced && l.asking !== false && l.approval);
+    if (current && l && l.status && typeof syncSuperAskFromLive === "function") {
       const curAg = find(current);
       syncSuperAskFromLive(current, curAg?.name || "", l);
     }
@@ -1415,7 +1416,7 @@
     const th = $("#thread");
     const was = nearBottom(th);
     const wasHidden = !!box.hidden;
-    th.classList.toggle("asking", l.status === "blocked" && !!l.approval);
+    th.classList.toggle("asking", isBlockedAsk);
     if (l.status === "working" && l.tail) {
       const norm = splitLiveTailMeta(l.tail, l.meta);
       let row = box.querySelector?.(".live-working");
@@ -1440,7 +1441,7 @@
     const nextWaiting = l.status === "waiting";
     if (l.status !== "working") flushThreadStreamPacer(th);
     let html = "";
-    if (l.status === "blocked" && l.approval) {
+    if (isBlockedAsk) {
       const v = find(current);
       html = askHTML(l.approval, v ? title(v) : "agent");
     }

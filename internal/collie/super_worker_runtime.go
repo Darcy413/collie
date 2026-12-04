@@ -85,9 +85,16 @@ func (sp *Super) markWorkerBlockedLocked(name string, now time.Time, askPermissi
 // routine prompts silently first). Router itself and standalone non-worker
 // agents are never included.
 func (sp *Super) workerBlockedSilencedSet(now time.Time) (map[string]bool, map[string]bool) {
+	if sp == nil {
+		return nil, nil
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.st == nil || sp.st.Settings.AskPermissions {
+	return sp.workerBlockedSilencedSetLocked(now)
+}
+
+func (sp *Super) workerBlockedSilencedSetLocked(now time.Time) (map[string]bool, map[string]bool) {
+	if sp == nil || sp.st == nil || sp.st.Settings.AskPermissions {
 		return nil, nil
 	}
 	grace := sp.bypassBlockedGrace()
@@ -112,6 +119,22 @@ func (sp *Super) workerBlockedSilencedSet(now time.Time) (map[string]bool, map[s
 		byName[w.Name] = true
 	}
 	return byPane, byName
+}
+
+// isPaneAskSilenced reports whether paneID/agentName belongs to a managed
+// worker whose blocked dialog is currently inside the bypass grace window.
+func (sp *Super) isPaneAskSilenced(paneID, agentName string, now time.Time) bool {
+	if sp == nil || agentName == routerName {
+		return false
+	}
+	byPane, byName := sp.workerBlockedSilencedSet(now)
+	if paneID != "" && byPane[paneID] {
+		return true
+	}
+	if agentName != "" && byName[agentName] {
+		return true
+	}
+	return false
 }
 
 func (sp *Super) ackDelay() time.Duration {

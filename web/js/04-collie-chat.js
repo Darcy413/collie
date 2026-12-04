@@ -2604,7 +2604,7 @@
       h = fnvHashStr(h, w.thread || "");
       h = fnvHashStr(h, w.created_at || "");
       h = fnvHashStr(h, w.report_at || "");
-      h = Math.imul(h ^ (w.ended ? 1 : 2), 16777619);
+      h = Math.imul(h ^ ((w.ended ? 1 : 2) | (w.ask_silenced ? 4 : 0)), 16777619);
     }
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
@@ -2616,6 +2616,7 @@
       h = fnvHashStr(h, a.pane_id || "");
       h = fnvHashStr(h, a.kind || "");
       h = fnvHashStr(h, a.topic || "");
+      h = Math.imul(h ^ (a.ask_silenced ? 5 : 3), 16777619);
     }
     for (let i = 0; i < hs.length; i++) {
       const x = hs[i];

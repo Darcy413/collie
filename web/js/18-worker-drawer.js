@@ -273,7 +273,10 @@
       }
       return;
     }
-    if (liveAgent?.status === "blocked") {
+    const { supW } = resolveWorkerContext();
+    const effStatus = resolveEffectiveWorkerStatus(supW, liveAgent);
+    const liveNotAsking = !!(wdLastLive && wdLastLive.status === "blocked" && (wdLastLive.asking === false || wdLastLive.ask_silenced === true));
+    if (effStatus === "blocked" && isAgentAskVisible(liveAgent) && !liveNotAsking) {
       wdWorkingNoteActive = false;
       const msg = tx("worker.peekBlocked", "等待你确认 · 请在上方审批");
       if (wdPeekNoteEl._mode !== "plain") {
@@ -1231,7 +1234,7 @@
       mountWdWorkingBar(cachedWorking?.tail || "", cachedWorking?.meta || "");
       return;
     }
-    if (liveStatus === "blocked" && cachedLive && cachedLive.status === "blocked" && cachedLive.approval) {
+    if (liveStatus === "blocked" && cachedLive && cachedLive.status === "blocked" && !cachedLive.ask_silenced && cachedLive.asking !== false && cachedLive.approval) {
       wdLiveEl._prevLiveStatus = "blocked";
       if (isWdSheetPrepping()) {
         wdThreadEl?.classList?.add("asking");
@@ -1300,8 +1303,9 @@
       return;
     }
     wdLastLive = l;
+    const isBlockedAsk = !!(l && l.status === "blocked" && !l.ask_silenced && l.asking !== false && l.approval);
     if (wdPaneId) {
-      if (l && (l.status === "working" || l.tail || l.approval)) {
+      if (l && (l.status === "working" || l.tail || isBlockedAsk)) {
         wdLiveCache.set(wdPaneId, l);
         while (wdLiveCache.size > 24) wdLiveCache.delete(wdLiveCache.keys().next().value);
       } else {
@@ -1321,8 +1325,7 @@
     const nextLiveWorking = l.status === "working";
     const nextLiveWaiting = l.status === "waiting";
     wdLiveEl._prevLiveStatus = l.status || "";
-    const isBlockedAsk = l.status === "blocked" && !!l.approval;
-    if (wdPaneId && l.status && l.status !== "blocked" && typeof syncSuperAskFromLive === "function") {
+    if (wdPaneId && l && l.status && typeof syncSuperAskFromLive === "function") {
       syncSuperAskFromLive(wdPaneId, wdWorkerName || "", l);
     }
     wdThreadEl.classList.toggle("asking", isBlockedAsk);
@@ -1468,7 +1471,7 @@
     const kind = activePane?.kind || supW?.kind || past?.kind || "";
     let status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
     if (!liveAgent && (status === "shell" || status === "starting") && wdLastLive?.status && wdLastLive.status !== "shell") {
-      status = wdLastLive.status;
+      status = normalizeAskSilencedStatus(wdLastLive.status, wdLastLive.ask_silenced, supW?.status === "starting" ? "starting" : "working");
     }
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
     const isLive = !!activePane;

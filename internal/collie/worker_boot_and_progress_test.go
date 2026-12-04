@@ -956,9 +956,17 @@ func newSSETestRecorder() *sseTestRecorder {
 	}
 }
 
-func (r *sseTestRecorder) Header() http.Header         { return r.hdr }
-func (r *sseTestRecorder) WriteHeader(statusCode int)  { r.mu.Lock(); r.code = statusCode; r.mu.Unlock() }
-func (r *sseTestRecorder) Write(p []byte) (int, error) { r.mu.Lock(); defer r.mu.Unlock(); return r.buf.Write(p) }
+func (r *sseTestRecorder) Header() http.Header { return r.hdr }
+func (r *sseTestRecorder) WriteHeader(statusCode int) {
+	r.mu.Lock()
+	r.code = statusCode
+	r.mu.Unlock()
+}
+func (r *sseTestRecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.buf.Write(p)
+}
 func (r *sseTestRecorder) Flush() {
 	select {
 	case r.flushed <- struct{}{}:

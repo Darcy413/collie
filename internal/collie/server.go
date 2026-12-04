@@ -700,6 +700,7 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 	var activeWorkerByPane map[string]activeWorkerPaneInfo
 	pollNow := time.Now()
 	if s.sup != nil {
+		pollNow = s.sup.now()
 		workerLabelByPane, workerLabelByName = s.sup.workerLabels()
 		workerCreatedByPane, workerCreatedByName = s.sup.workerCreatedAt()
 		workerErrByPane, workerErrByName = s.sup.workerStatusOverrides()

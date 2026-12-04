@@ -386,7 +386,8 @@
       if (w && !w.ended && workerBusy(w)) return true;
     }
     for (const a of state.agents || []) {
-      if (a && (a.status === "working" || a.status === "starting" || a.status === "waiting")) return true;
+      const st = effectiveAgentStatus(a);
+      if (st === "working" || st === "starting" || st === "waiting") return true;
     }
     return false;
   }
@@ -616,7 +617,7 @@
     const prevCached = fromCacheReconcile ? chatEntries() : null;
     const prevBlockedWorkers = new Set();
     for (const pw of sup.workers || []) {
-      if (pw && !pw.ended && pw.status === "blocked") {
+      if (pw && !pw.ended && pw.status === "blocked" && !pw.ask_silenced) {
         if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
         if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
       }
@@ -649,7 +650,7 @@
       for (const nw of sup.workers || []) {
         if (!nw) continue;
         const wasBlocked = (nw.name && prevBlockedWorkers.has("n:" + nw.name)) || (nw.pane_id && prevBlockedWorkers.has("p:" + nw.pane_id));
-        if (wasBlocked && (nw.ended || nw.status !== "blocked")) {
+        if (wasBlocked && (nw.ended || nw.status !== "blocked" || nw.ask_silenced)) {
           dismissBlockedToast(nw.pane_id, nw.name);
         }
       }
@@ -2576,22 +2577,29 @@
   const isErrorLikeStatus = (st) => st === "error" || st === "retrying";
   const isSoftSettledStatus = (st) => !st || st === "idle" || st === "done" || st === "unknown";
   const isActiveWorker = (w) => !!(w && !w.ended && String(w.kind || "").trim().toLowerCase() !== "shell");
+  function normalizeAskSilencedStatus(status, silenced, fallbackStatus = "working") {
+    if (status === "blocked" && silenced) return fallbackStatus === "starting" ? "starting" : "working";
+    return status;
+  }
   function resolveEffectiveWorkerStatus(w, liveAgent) {
     if (w?.ended) return (w.status === "failed" || w.status === "error") ? w.status : "gone";
     const wSt = w?.status || "";
     const aSt = liveAgent?.status || "";
     if (isErrorLikeStatus(wSt) && isSoftSettledStatus(aSt)) return wSt;
     if (aSt === "shell" && !liveAgent?.is_agent && isActiveWorker(w)) {
-      return wSt || "starting";
+      return normalizeAskSilencedStatus(wSt, w?.ask_silenced, "starting") || "starting";
     }
-    return aSt || wSt || "unknown";
+    if (aSt) {
+      return normalizeAskSilencedStatus(aSt, liveAgent?.ask_silenced, wSt === "starting" ? "starting" : "working");
+    }
+    return normalizeAskSilencedStatus(wSt, w?.ask_silenced, "working") || "unknown";
   }
   function effectiveAgentStatus(v) {
     if (!v) return "";
     if (!v.is_agent || v.name === ROUTER) return v.status || "";
     const w = findWorkerForAgent(v);
     if (w && !w.ended) return resolveEffectiveWorkerStatus(w, v);
-    return v.status || "";
+    return normalizeAskSilencedStatus(v.status || "", v.ask_silenced, "working");
   }
   function effectiveAgentLastError(v, supW = null) {
     const w = supW || (v && v.is_agent && v.name !== ROUTER ? findWorkerForAgent(v) : null);
