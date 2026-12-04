@@ -11,7 +11,7 @@
   const npSecPlansEl = $("#np-sec-plans"), npPlansCountEl = $("#np-plans-count"), npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list"), npPlansTreeEl = $("#np-plans-tree"), npPlansGroupsEl = $("#np-plans-groups"), npPlansFootEl = $("#np-plans-foot");
   const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body"), npRefEl = $("#np-ref");
-  const thHeadDot = $("#collie-threads-dot"), npThreadsBarEl = $("#np-threads-bar"), npThreadsReadAllEl = $("#np-threads-read-all"), thPopList = $("#collie-threads-list");
+  const thHeadDot = $("#collie-threads-dot"), thPopList = $("#collie-threads-list");
 
   function normalizeNotesTab(v) { return (v === "notes" || v === "threads" || v === "pins") ? v : "threads"; }
   const normalizeSidePanePref = (v) => (v === "notes" || v === "threads" || v === "pins" || v === "none") ? v : "";
@@ -19,7 +19,7 @@
   let sidePaneOverlay = "";
   var sidePaneActiveMode = sidePanePref === "notes" ? "notes" : sidePanePref === "pins" ? "pins" : "threads";
   let notebookData = null, notebookFetching = false, notebookRefreshTimer = 0, notebookLastRefreshSig = "";
-  let notesOpen = false, threadsExpanded = false, _npHasExtraTasks = false, _npHasExtraThreads = false, _npHasUnreadThreads = false, _npHasExtraPlans = false;
+  let notesOpen = false, threadsExpanded = false, _npHasExtraTasks = false, _npHasExtraThreads = false, _npHasExtraPlans = false;
   var notesExpanded = false, _npHasExtraPins = false, _lastNotesDrawerMode = null;
   let _npRefExtras = { plans: 0, files: 0, timers: 0 }, _lastCollieTopH = 0, _lastNotebookRenderKey = "";
   const notesFolded = new Set((Array.isArray(store.get("notesFold", [])) ? store.get("notesFold", []) : []).filter((k) => NOTES_REF_KEYS.includes(k)));
@@ -108,7 +108,6 @@
     if (npThreadsMoreEl) npThreadsMoreEl.hidden = m !== "threads" || exp || !_npHasExtraThreads;
     if (npTasksMoreEl) npTasksMoreEl.hidden = m !== "notes" || exp || !_npHasExtraTasks;
     if (npPinsMoreEl) npPinsMoreEl.hidden = m !== "pins" || exp || !_npHasExtraPins;
-    if (npThreadsBarEl) npThreadsBarEl.hidden = m !== "threads" || !_npHasUnreadThreads;
   }
   function formatNotebookDate(isoDate) {
     const d = isoDate ? new Date(isoDate + "T00:00:00") : new Date();
@@ -663,7 +662,7 @@
     if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
-    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-read-all], [data-th-inactive-toggle]")) return;
+    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-inactive-toggle]")) return;
     const foldBtn = ev.target.closest("[data-np-fold]");
     if (foldBtn) { ev.preventDefault(); ev.stopPropagation(); toggleNotebookRefFold(foldBtn.dataset.npFold); return; }
     const refMoreBtn = ev.target.closest("[data-np-ref-more]");

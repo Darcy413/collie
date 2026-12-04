@@ -585,7 +585,7 @@ async function runSuite(label, appSrc) {
   assert.equal(readCalls.length, 0, label + " [P0-2]: narrow notebook overlay blocks maybeScheduleReadAtBottom");
   T.setSidePaneOverlay("");
 
-  // ── P0-3: Bidirectional sync between 「全部已读」 and Thread Drawer contiguous prefix ──
+  // ── P0-3: Contiguous prefix sync from Thread Drawer topic reads to main readCursorId ──
   H.setDesktop(true);
   H.setServerLastRead("e2");
   readCalls.length = 0;
@@ -609,23 +609,12 @@ async function runSuite(label, appSrc) {
   T.markTopicRead(thB, null, { entries: topicEntries, threadInfo: thInfo });
   assert.equal(T.getState().readCursorId, "e2", label + " [P0-3]: reading TopicB must NOT skip unread TopicA");
 
-  // Now reading TopicA completes contiguous prefix [TopicA(e4), TopicB(e6)] -> advances readCursorId to e6!
+  // Now reading TopicA completes contiguous prefix [TopicA(e4), TopicB(e6)] -> advances readCursorId to e6 & POSTs /api/chat/read!
   T.markTopicRead(thA, null, { entries: topicEntries, threadInfo: thInfo });
   assert.equal(T.getState().readCursorId, "e6", label + " [P0-3]: reading TopicA advances contiguous read prefix across e4 & e6");
   assert.equal(T.getState().sessionUnreadMarkerId, "", label + " [P0-3]: completing all unread topics clears sessionUnreadMarkerId");
-
-  // Click #np-threads-read-all (「全部已读」) -> syncs main readCursorId, clears divider, posts /api/chat/read immediately
-  H.setServerLastRead("e2");
-  readCalls.length = 0;
-  T.reset("e2");
-  T.setSup({ router: { status: "idle", alive: true }, entries: topicEntries, workers: [], pending: [], pinned: [], last_read_entry_id: "e2" });
-  T.renderSuper({ force: true, unreadAnchor: true });
-  assert.equal(T.getState().sessionUnreadMarkerId, "e4", label + " [P0-3]: divider initially at e4");
-  getEl("#np-threads-read-all").dispatch("click");
-  assert.equal(T.getState().readCursorId, "e6", label + " [P0-3]: 全部已读 advances main readCursorId to latest e6");
-  assert.equal(T.getState().sessionUnreadMarkerId, "", label + " [P0-3]: 全部已读 clears sessionUnreadMarkerId");
-  assert.equal(H.getSep(), null, label + " [P0-3]: 全部已读 removes #unread-sep from DOM");
-  assert.ok(readCalls.some((c) => c.entry_id === "e6"), label + " [P0-3]: 全部已读 immediately POSTs /api/chat/read");
+  advanceTime(2000);
+  assert.ok(readCalls.some((c) => c.entry_id === "e6"), label + " [P0-3]: contiguous topic prefix sync POSTs /api/chat/read");
 
   // ── P0-4: #super-jump Stage 2 interruption releases superJumpHiding & never prematurely marks read ──
   H.setDesktop(true);

@@ -325,15 +325,6 @@
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
     syncNotebookPendingIndicators();
-    _npHasUnreadThreads = unreadRowsCount > 0;
-    if (npThreadsBarEl) {
-      npThreadsBarEl.hidden = sidePaneActiveMode !== "threads" || !_npHasUnreadThreads;
-    }
-    if (npThreadsReadAllEl) {
-      const readAllLabel = tx("notes.markAllRead", "全部已读");
-      if (npThreadsReadAllEl.textContent !== readAllLabel) npThreadsReadAllEl.textContent = readAllLabel;
-      if (npThreadsReadAllEl.title !== readAllLabel) npThreadsReadAllEl.title = readAllLabel;
-    }
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));
     const rowSigOf = ({ th, tier, isStub, pending, pendingKind, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
@@ -444,19 +435,6 @@
     const keep = !isCollieNearBottom(sc) ? captureCollieAnchor(sc) : null;
     renderSuper(keep ? { restore: { ...keep, atBottom: false }, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
-  npThreadsReadAllEl?.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    markAllTopicsRead();
-    const latestId = latestPersistedEntryId();
-    if (latestId) commitChatRead(latestId, { immediate: true });
-    const hadMarker = !!sessionUnreadMarkerId;
-    clearUnreadMarker();
-    pendingUnreadAnchorOnVisible = false;
-    if (hadMarker && view === "collie") rerenderSuperKeepPos();
-    else updateSuperJump();
-    renderSide();
-  });
   thPopList?.addEventListener("click", (e) => {
     const toggleBtn = e.target.closest("[data-th-inactive-toggle]");
     if (toggleBtn) {

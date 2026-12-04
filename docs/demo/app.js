@@ -47479,7 +47479,7 @@
   const npSecPlansEl = $("#np-sec-plans"), npPlansCountEl = $("#np-plans-count"), npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list"), npPlansTreeEl = $("#np-plans-tree"), npPlansGroupsEl = $("#np-plans-groups"), npPlansFootEl = $("#np-plans-foot");
   const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body"), npRefEl = $("#np-ref");
-  const thHeadDot = $("#collie-threads-dot"), npThreadsBarEl = $("#np-threads-bar"), npThreadsReadAllEl = $("#np-threads-read-all"), thPopList = $("#collie-threads-list");
+  const thHeadDot = $("#collie-threads-dot"), thPopList = $("#collie-threads-list");
 
   function normalizeNotesTab(v) { return (v === "notes" || v === "threads" || v === "pins") ? v : "threads"; }
   const normalizeSidePanePref = (v) => (v === "notes" || v === "threads" || v === "pins" || v === "none") ? v : "";
@@ -47487,7 +47487,7 @@
   let sidePaneOverlay = "";
   var sidePaneActiveMode = sidePanePref === "notes" ? "notes" : sidePanePref === "pins" ? "pins" : "threads";
   let notebookData = null, notebookFetching = false, notebookRefreshTimer = 0, notebookLastRefreshSig = "";
-  let notesOpen = false, threadsExpanded = false, _npHasExtraTasks = false, _npHasExtraThreads = false, _npHasUnreadThreads = false, _npHasExtraPlans = false;
+  let notesOpen = false, threadsExpanded = false, _npHasExtraTasks = false, _npHasExtraThreads = false, _npHasExtraPlans = false;
   var notesExpanded = false, _npHasExtraPins = false, _lastNotesDrawerMode = null;
   let _npRefExtras = { plans: 0, files: 0, timers: 0 }, _lastCollieTopH = 0, _lastNotebookRenderKey = "";
   const notesFolded = new Set((Array.isArray(store.get("notesFold", [])) ? store.get("notesFold", []) : []).filter((k) => NOTES_REF_KEYS.includes(k)));
@@ -47576,7 +47576,6 @@
     if (npThreadsMoreEl) npThreadsMoreEl.hidden = m !== "threads" || exp || !_npHasExtraThreads;
     if (npTasksMoreEl) npTasksMoreEl.hidden = m !== "notes" || exp || !_npHasExtraTasks;
     if (npPinsMoreEl) npPinsMoreEl.hidden = m !== "pins" || exp || !_npHasExtraPins;
-    if (npThreadsBarEl) npThreadsBarEl.hidden = m !== "threads" || !_npHasUnreadThreads;
   }
   function formatNotebookDate(isoDate) {
     const d = isoDate ? new Date(isoDate + "T00:00:00") : new Date();
@@ -48131,7 +48130,7 @@
     if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
-    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-read-all], [data-th-inactive-toggle]")) return;
+    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-inactive-toggle]")) return;
     const foldBtn = ev.target.closest("[data-np-fold]");
     if (foldBtn) { ev.preventDefault(); ev.stopPropagation(); toggleNotebookRefFold(foldBtn.dataset.npFold); return; }
     const refMoreBtn = ev.target.closest("[data-np-ref-more]");
@@ -48374,8 +48373,6 @@
         for (const r of $("#np-pins-list")?.querySelectorAll?.(".np-pin-row") || []) { const p = r.dataset?.gotoPin, y = p ? snapY(r) : null; if (y !== null) pinBefore.set(p, y); }
       }
     }
-    const readX0 = (npThreadsBarEl && !npThreadsBarEl.hidden) ? (npThreadsBarEl.getBoundingClientRect?.()?.left ?? null) : null;
-
     stopNotebookMorph();
     mutateFn();
     if (opts.resetScrollTop && npBodyEl) npBodyEl.scrollTop = 0;
@@ -48392,8 +48389,6 @@
         else if (opts.revealNewPins) newPins.push(el);
       }
     }
-    const readX1 = (npThreadsBarEl && !npThreadsBarEl.hidden) ? (npThreadsBarEl.getBoundingClientRect?.()?.left ?? null) : null;
-
     const holdEl = (wide && !wasScrolled && opts.collapseHold) ? opts.collapseHold : null;
     holdEl?.classList?.add("is-np-folding");
     const morphCard = wide && Math.abs(deltaH) >= 1, boxH = morphCard ? Math.max(fromH, toH) : 0;
@@ -48408,14 +48403,13 @@
       if (b == null || a == null) return [0, 0];
       const base = holdEl ? (snapY(el) ?? a) : a;
       const st = clamp((b - base) - pSt, lim), en = clamp((a - base) - pEn, lim);
-      if (Math.abs(en - st) >= 1 || Math.abs(st) >= 1) items.push({ el, x: 0, st, en });
+      if (Math.abs(en - st) >= 1 || Math.abs(st) >= 1) items.push({ el, st, en });
       return [st, en];
     };
     const [refSt, refEn] = pushY(npRefEl, refBefore, refAfter, 360);
     for (const s of refSecs) pushY(s, refSecBefore.get(s), refSecAfter.get(s), 360, refSt, refEn);
     for (const [el, b] of rowBefore) pushY(el, b, rowAfter.get(el), 240);
-    for (const [p, [el, a]] of pinAfter) { const st = clamp(pinBefore.get(p) - a, 240); if (Math.abs(st) >= 1) items.push({ el, x: 0, st, en: 0 }); }
-    if (readX0 !== null && readX1 !== null) { const dx = clamp(readX0 - readX1, 80); if (Math.abs(dx) >= 1) items.push({ el: npThreadsBarEl, x: 1, st: dx, en: 0 }); }
+    for (const [p, [el, a]] of pinAfter) { const st = clamp(pinBefore.get(p) - a, 240); if (Math.abs(st) >= 1) items.push({ el, st, en: 0 }); }
 
     if (newPins.length) markNotebookReveal(newPins);
     if (opts.revealEl) gmIn(opts.revealEl, opts.revealCls || "is-np-reveal");
@@ -48437,7 +48431,7 @@
       }
       for (const it of items) {
         const v = (it.st + (it.en - it.st) * e).toFixed(2);
-        if (it.el?.style) it.el.style.transform = it.x ? `translate3d(${v}px, 0, 0)` : `translate3d(0, ${v}px, 0)`;
+        if (it.el?.style) it.el.style.transform = `translate3d(0, ${v}px, 0)`;
       }
     };
     apply(0);
@@ -48780,15 +48774,6 @@
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
     syncNotebookPendingIndicators();
-    _npHasUnreadThreads = unreadRowsCount > 0;
-    if (npThreadsBarEl) {
-      npThreadsBarEl.hidden = sidePaneActiveMode !== "threads" || !_npHasUnreadThreads;
-    }
-    if (npThreadsReadAllEl) {
-      const readAllLabel = tx("notes.markAllRead", "全部已读");
-      if (npThreadsReadAllEl.textContent !== readAllLabel) npThreadsReadAllEl.textContent = readAllLabel;
-      if (npThreadsReadAllEl.title !== readAllLabel) npThreadsReadAllEl.title = readAllLabel;
-    }
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));
     const rowSigOf = ({ th, tier, isStub, pending, pendingKind, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
@@ -48899,19 +48884,6 @@
     const keep = !isCollieNearBottom(sc) ? captureCollieAnchor(sc) : null;
     renderSuper(keep ? { restore: { ...keep, atBottom: false }, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
-  npThreadsReadAllEl?.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    markAllTopicsRead();
-    const latestId = latestPersistedEntryId();
-    if (latestId) commitChatRead(latestId, { immediate: true });
-    const hadMarker = !!sessionUnreadMarkerId;
-    clearUnreadMarker();
-    pendingUnreadAnchorOnVisible = false;
-    if (hadMarker && view === "collie") rerenderSuperKeepPos();
-    else updateSuperJump();
-    renderSide();
-  });
   thPopList?.addEventListener("click", (e) => {
     const toggleBtn = e.target.closest("[data-th-inactive-toggle]");
     if (toggleBtn) {
