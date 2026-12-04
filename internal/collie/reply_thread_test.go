@@ -688,7 +688,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   fetchCalls.length = 0;
   T.openThreadDrawer("e20");
   await settle();
-  assert.ok(fetchCalls.some((c) => c.url.includes("/api/super/earlier") && c.url.includes("until=e20")), "opening missing-root thread fetches earlier history");
+  assert.ok(fetchCalls.some((c) => c.url.includes("/api/super/earlier") && c.url.includes("anchor=e20")), "opening missing-root thread fetches bounded anchor window");
   assert.ok(getEl("#td-list").innerHTML.includes("更早的起点问题。细节如下。"), "loaded root renders inside drawer");
   assert.equal(getEl("#td-title").textContent, "更早的起点问题");
   T.closeThreadDrawer({ immediate: true });

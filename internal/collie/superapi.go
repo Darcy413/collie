@@ -2336,22 +2336,89 @@ func (s *Server) superTyping(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// superEarlier is Collie's chat before a given entry, a page at a time,
-// oldest first: what the page shows when you scroll back past what it has.
-// Optional `until=<entryID>` jumps straight down to a target message (plus a
-// small context cushion before it) in a single round-trip.
+// superEarlier serves Collie's chat history, oldest first, in three modes:
+//   - anchor=<id>&win=<N>: bidirectional context window around a target entry;
+//   - after=<id>&limit=<N>: forward pagination toward newer entries;
+//   - before=<id>[&limit=<N>|&until=<id>]: backward pagination (backward compatible).
 func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
-	before := idNum(r.URL.Query().Get("before"))
+	q := r.URL.Query()
+	const (
+		defaultPage = 80
+		maxPage     = 200
+		defaultWin  = 120
+		maxWin      = 200
+	)
+	parseBounded := func(raw string, def, maxV int) int {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			if n > maxV {
+				return maxV
+			}
+			return n
+		}
+		return def
+	}
+	sp := s.sup
+	if q.Has("anchor") {
+		anchor := idNum(q.Get("anchor"))
+		if anchor <= 0 {
+			writeJSON(w, 400, map[string]any{"error": "anchor?"})
+			return
+		}
+		win := parseBounded(q.Get("win"), defaultWin, maxWin)
+		sp.flush() // what memory has but the DB not yet
+		es, hasOlder, hasNewer := entryHistoryWindow(sp.db, mainThread, anchor, win)
+		if es == nil {
+			es = []*Entry{}
+		}
+		oldestID, newestID := "", ""
+		if len(es) > 0 {
+			oldestID, newestID = es[0].ID, es[len(es)-1].ID
+		}
+		writeJSON(w, 200, map[string]any{
+			"entries":   es,
+			"more":      hasOlder,
+			"has_older": hasOlder,
+			"has_newer": hasNewer,
+			"oldest_id": oldestID,
+			"newest_id": newestID,
+		})
+		return
+	}
+	if q.Has("after") {
+		after := idNum(q.Get("after"))
+		if after <= 0 {
+			writeJSON(w, 400, map[string]any{"error": "after?"})
+			return
+		}
+		limit := parseBounded(q.Get("limit"), defaultPage, maxPage)
+		sp.flush()
+		es, hasNewer := entryHistoryAfter(sp.db, mainThread, after, limit)
+		if es == nil {
+			es = []*Entry{}
+		}
+		oldestID, newestID := "", ""
+		if len(es) > 0 {
+			oldestID, newestID = es[0].ID, es[len(es)-1].ID
+		}
+		writeJSON(w, 200, map[string]any{
+			"entries":   es,
+			"more":      hasNewer,
+			"has_newer": hasNewer,
+			"oldest_id": oldestID,
+			"newest_id": newestID,
+		})
+		return
+	}
+	before := idNum(q.Get("before"))
 	if before <= 0 {
 		writeJSON(w, 400, map[string]any{"error": "before?"})
 		return
 	}
-	sp := s.sup
 	sp.flush() // what memory has but the DB not yet
-	const page = 80
+	page := parseBounded(q.Get("limit"), defaultPage, maxPage)
 	var es []*Entry
 	var more bool
-	if until := idNum(r.URL.Query().Get("until")); until > 0 && until < before {
+	if until := idNum(q.Get("until")); until > 0 && until < before {
 		es, more = entryHistoryUntil(sp.db, mainThread, before, until, 36, 10000)
 	} else {
 		es = entryHistory(sp.db, mainThread, before, page+1)
@@ -2366,7 +2433,17 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	for i, j := 0, len(es)-1; i < j; i, j = i+1, j-1 {
 		es[i], es[j] = es[j], es[i]
 	}
-	writeJSON(w, 200, map[string]any{"entries": es, "more": more})
+	oldestID, newestID := "", ""
+	if len(es) > 0 {
+		oldestID, newestID = es[0].ID, es[len(es)-1].ID
+	}
+	writeJSON(w, 200, map[string]any{
+		"entries":   es,
+		"more":      more,
+		"has_older": more,
+		"oldest_id": oldestID,
+		"newest_id": newestID,
+	})
 }
 
 // superSearch searches full chat:main history for user/collie messages.

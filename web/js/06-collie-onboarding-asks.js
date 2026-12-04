@@ -482,8 +482,7 @@
     return onb.models[kind];
   }
 
-  // force=true refreshes after a launch/rescan action; silent keeps the current
-  // phase painted (no full-screen loading flip) while data is revalidated.
+  // force refreshes after launch/rescan; silent avoids loading flip.
   async function loadOnboarding(force, silent) {
     if (!force && onb.loadState !== "") return;
     const seq = ++onb.fetchSeq;
@@ -915,8 +914,7 @@
         return;
       }
       if (el.hasAttribute("data-onb-goto-pick")) {
-        // With zero installed router engines the checklist (none phase) is the
-        // useful destination; otherwise the engine picker.
+        // Zero engines -> none checklist; else engine picker.
         onb.phaseOverride = onbEngineRows().length ? "pick" : "none";
         try { renderSuper({ force: true }); } catch {}
         return;
@@ -1071,6 +1069,7 @@
   function renderSuper(opts) {
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
+    if (forceBottom && anchorWin) exitAnchorWindowToTail();
     const wantUnreadAnchor = !!opts?.unreadAnchor;
     const restore = opts?.restore || null;
     const box = $("#super-thread"), wk = $("#super-working"), crew = $("#crew");
@@ -1082,25 +1081,25 @@
     })();
     const drawerFreezeMain = !forceBottom && (drawerSideBySide || (!restore && !!activeInlineMain));
     const holdRestore = !forceBottom && (restore || collieLayoutLock?.snap || (activeCollieRestore && performance.now() < activeCollieRestore.until ? activeCollieRestore : null));
-    const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot
+    const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && (collieInitialAnchor?.mode === "bottom" || (collieInitialAnchor?.mode === "unread-auto" && collieInitialAnchor.atBottom))
       && performance.now() <= collieInitialAnchor.until;
-    const stickBottomLock = !forceBottom && !holdRestore && !activeThreadRoot
+    const stickBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && performance.now() < collieForceBottomUntil;
-    const needDistRead = !forceBottom && !drawerFreezeMain && !holdRestore && !initialBottomLock && !stickBottomLock;
+    const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock;
     const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
-    const atBottom = forceBottom ? true : drawerFreezeMain ? false : holdRestore ? !!holdRestore.atBottom : (initialBottomLock || stickBottomLock || distBefore <= AT_BOTTOM_PX);
+    const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom : (initialBottomLock || stickBottomLock || distBefore <= AT_BOTTOM_PX);
     if (forceBottom) {
       setCollieBottomStick(true);
       collieForceBottomUntil = performance.now() + 4000;
-    } else if (drawerFreezeMain) {
+    } else if (drawerFreezeMain || anchorWin) {
       collieForceBottomUntil = 0;
     } else if (holdRestore && !holdRestore.atBottom) {
       setCollieBottomStick(false);
       collieForceBottomUntil = 0;
     }
     const jumping = !!activeJump || flashEntry.until > Date.now();
-    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJump && view === "collie";
+    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJump && !anchorWin && view === "collie";
     const needLiveAnchor = !atBottom && !holdRestore && !jumping && !shouldApplyUnreadAnchor && collieInitialAnchor?.mode !== "unread" && collieInitialAnchor?.mode !== "unread-auto";
     let liveAnchor = null;
     let liveAnchorCaptured = false;
@@ -1127,7 +1126,7 @@
     if (st.className !== stCls) st.className = stCls;
     setHTML(st, `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.replied ? tx("collie.st.wrapping", "在收尾") : collieStatus(r.status))}`);
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
-    const busyInfo = drawerSideBySide ? null : rawBusyInfo;
+    const busyInfo = (drawerSideBySide || anchorWin) ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
     const busyChanged = (busy || "") !== prevBusy;
     if (busyChanged) ensureLiveAnchor();
@@ -1234,18 +1233,20 @@
       syncCollieTopHeight();
     }
 
-    const isEmptyChat = !sup.entries.length && !pendingSays.length;
+    const isEmptyChat = !allEntries.length && !sup.entries.length && !pendingSays.length;
+    const knownEntries = allKnownEntries();
     const onbHistoryFreeNow = onbHistoryFree(allEntries);
     const onbActiveNow = view === "collie" && !cachePreAuth && onbActive(onbHistoryFreeNow);
     if (onbActiveNow && onb.loadState === "") loadOnboarding();
     applyOnbComposer(onbActiveNow ? onbPhase() : "inactive");
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
+    let knownThreadInfo = curThreadInfo;
     const pendList = activePending();
     const pinList = activePinned();
     ensureSuperAsksFresh();
 
     if (!isEmptyChat) {
-      const unreadNow = computeUnreadInfo(allEntries, readCursorId);
+      const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
       const curN = entryIdNum(readCursorId), markN = entryIdNum(sessionUnreadMarkerId);
       const markerStale = !sessionUnreadMarkerId || (curN > 0 && markN <= curN);
       if (shouldApplyUnreadAnchor) {
@@ -1256,9 +1257,10 @@
         sessionUnreadMarkerId = unreadNow.firstUnreadId;
       }
       curThreadInfo = computeReplyThreads(allEntries);
-      if (activeThreadRoot && !curThreadInfo.allThreads.has(activeThreadRoot) && activeThreadAnchor) {
-        const migrated = curThreadInfo.allMsgToRoot.get(activeThreadAnchor);
-        if (migrated && curThreadInfo.allThreads.has(migrated)) {
+      knownThreadInfo = knownEntries === allEntries ? curThreadInfo : computeReplyThreads(knownEntries);
+      if (activeThreadRoot && !knownThreadInfo.allThreads.has(activeThreadRoot) && activeThreadAnchor) {
+        const migrated = knownThreadInfo.allMsgToRoot.get(activeThreadAnchor);
+        if (migrated && knownThreadInfo.allThreads.has(migrated)) {
           if (tdDraftRoot === activeThreadRoot) tdDraftRoot = migrated;
           activeThreadRoot = migrated;
         }
@@ -1266,11 +1268,11 @@
     }
     const finishSuperTopics = () => {
       if (!isEmptyChat) {
-        syncTopicReadFromMainViewport({ threadInfo: curThreadInfo, entries: allEntries, allowDwellArm: true, skipRender: true });
+        syncTopicReadFromMainViewport({ threadInfo: knownThreadInfo, entries: knownEntries, allowDwellArm: true, skipRender: true });
       } else {
-        ensureTopicReadSeeded(allEntries);
+        ensureTopicReadSeeded(knownEntries);
       }
-      renderCollieThreadsMenu(curThreadInfo, allEntries);
+      renderCollieThreadsMenu(knownThreadInfo, knownEntries);
     };
 
     const curDayStamp = dayBounds();
@@ -1284,6 +1286,8 @@
       entriesFingerprint(allEntries),
       sessionUnreadMarkerId || "",
       olderShowRow ? 1 : 0,
+      anchorWin ? 1 : 0,
+      newerShowRow ? 1 : 0,
       curDayStamp,
       sup.hasPending ? 1 : 0,
       pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
@@ -1321,15 +1325,15 @@
     let pendingOptFlips = null;
     try {
     if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
-      renderPendingBar({ skipJump: true, entries: allEntries, threadInfo: curThreadInfo });
+      renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
       syncActiveFileMarks(box, openFilePathNow);
       if (!busyChanged && !crewChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
-        syncActiveThreadMarks(curThreadInfo, { skipMenu: true });
+        syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
         if (activeThreadRoot) syncThreadDrawer();
         updateSuperJump();
         return;
       }
-      syncActiveThreadMarks(curThreadInfo, { skipMenu: true });
+      syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
       if (activeThreadRoot) syncThreadDrawer();
     } else {
       const items = [];
@@ -1797,7 +1801,7 @@
           }
         }
       }
-      if (!onbActiveNow && !isEmptyChat && shouldShowMobileNudge()) {
+      if (!anchorWin && !onbActiveNow && !isEmptyChat && shouldShowMobileNudge()) {
         let userTurns = 0, collieReplies = 0;
         let lastRole = "";
         for (let i = 0; i < allEntries.length; i++) {
@@ -1814,11 +1818,15 @@
           }
         }
       }
-      const morningItem = renderMorningNudgeItem();
-      if (morningItem) items.push(morningItem);
-      if (routerAuthErr) {
-        const authSig = `ra|${curLang()}|${routerAuthErr.code}|${routerAuthErr.reason || ""}|${routerAuthErr.kind || ""}|${routerAuthErr.login_cmd || ""}`;
-        items.push({ key: "__router_auth__", sig: authSig, render: () => renderRouterAuthNotice(r) });
+      if (!anchorWin) {
+        const morningItem = renderMorningNudgeItem();
+        if (morningItem) items.push(morningItem);
+        if (routerAuthErr) {
+          const authSig = `ra|${curLang()}|${routerAuthErr.code}|${routerAuthErr.reason || ""}|${routerAuthErr.kind || ""}|${routerAuthErr.login_cmd || ""}`;
+          items.push({ key: "__router_auth__", sig: authSig, render: () => renderRouterAuthNotice(r) });
+        }
+      } else if (newerShowRow) {
+        items.push({ key: "__newer__", sig: "newer|" + curLang(), render: () => earlierRowHTML("loading") });
       }
       superBodyKey = nextBodyKey;
       _lastRenderedSuperEntries = allEntries.slice();
@@ -1856,9 +1864,9 @@
       }
       if (domMutated) {
         hydrateRichContent(box);
-        renderPendingBar({ skipJump: true, entries: allEntries, threadInfo: curThreadInfo });
+        renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
         syncActiveFileMarks(box, openFilePathNow);
-        syncActiveThreadMarks(curThreadInfo, { skipMenu: true });
+        syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
         if (flashEntry.until > Date.now() && flashEntry.id) {
           const fid = CSS.escape(flashEntry.id);
           const fEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"]`);
@@ -1875,16 +1883,16 @@
           return;
         }
       } else if (!busyChanged && !crewChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
-        renderPendingBar({ skipJump: true, entries: allEntries, threadInfo: curThreadInfo });
+        renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
         syncActiveFileMarks(box, openFilePathNow);
-        syncActiveThreadMarks(curThreadInfo, { skipMenu: true });
+        syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
         if (activeThreadRoot) syncThreadDrawer();
         updateSuperJump();
         return;
       } else {
-        renderPendingBar({ skipJump: true, entries: allEntries, threadInfo: curThreadInfo });
+        renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
         syncActiveFileMarks(box, openFilePathNow);
-        syncActiveThreadMarks(curThreadInfo, { skipMenu: true });
+        syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
         if (activeThreadRoot) syncThreadDrawer();
       }
     }
@@ -2107,13 +2115,13 @@
           updateSuperJump({ dist: finalDist });
           maybeScheduleReadAtBottom();
           if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
-          if (older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
+          if (!anchorWin && older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
             scheduleOlderTrimAtBottom(scroller, 600);
           }
         });
       } else {
         maybeScheduleReadAtBottom();
-        if (older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
+        if (!anchorWin && older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
           scheduleOlderTrimAtBottom(scroller, 600);
         }
       }
@@ -2385,21 +2393,30 @@
     }, { passive: true });
     let superJumpScrollRAF = 0;
     let superJumpScrollSawUser = false;
+    const prefetchEdgePx = (maxRange) => Math.min(
+      Math.max(480, Math.round(sc.clientHeight * 1.1)),
+      Math.max(40, Math.floor(maxRange * 0.45)),
+    );
     const maybePrefetchOlder = () => {
-      if (view !== "collie" || activeJump || !sc) return;
-      if (performance.now() < programmaticScrollUntil) return;
+      if (view !== "collie" || activeJump || !sc || performance.now() < programmaticScrollUntil) return;
       if (olderBusy) {
         if (!olderShowRow && !olderBgFetch && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
         return;
       }
       if (!canLoadOlder()) return;
       const maxRange = sc.scrollHeight - sc.clientHeight;
-      if (maxRange <= 100) return;
-      const prefetchPx = Math.min(
-        Math.max(480, Math.round(sc.clientHeight * 1.1)),
-        Math.max(40, Math.floor(maxRange * 0.45)),
-      );
-      if (sc.scrollTop < prefetchPx) loadOlder();
+      if (maxRange > 100 && sc.scrollTop < prefetchEdgePx(maxRange)) loadOlder();
+    };
+    const maybePrefetchNewer = () => {
+      if (view !== "collie" || activeJump || !sc || !anchorWin || performance.now() < programmaticScrollUntil) return;
+      const maxRange = sc.scrollHeight - sc.clientHeight;
+      const dist = Math.max(0, maxRange - sc.scrollTop);
+      if (newerBusy) {
+        if (!newerShowRow && dist <= 60) showNewerRowIfAtBottom(true);
+        return;
+      }
+      if (!canLoadNewer()) return;
+      if (maxRange > 100 && dist < prefetchEdgePx(maxRange)) loadNewer();
     };
     sc?.addEventListener("scroll", () => {
       const isProg = consumeCollieProgrammaticScroll(sc);
@@ -2417,7 +2434,7 @@
       }
       if (!isProg && now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil
         && sc.clientWidth === collieResizeW && sc.clientHeight === collieResizeH) {
-        const nearB = isCollieNearBottom(sc);
+        const nearB = !anchorWin && isCollieNearBottom(sc);
         collieStickBottom = nearB;
         collieResizeWasBottom = nearB;
         if (nearB) {
@@ -2445,7 +2462,8 @@
           maybeScheduleReadAtBottom();
           scheduleScrollReadCheck(260);
           maybePrefetchOlder();
-          if (older.length) {
+          maybePrefetchNewer();
+          if (!anchorWin && older.length) {
             if (!isCollieNearBottom(sc)) cancelOlderTrimTimer();
             else if ("onscrollend" in window) cancelOlderTrimTimer();
             else scheduleOlderTrimAtBottom(sc, 450);
@@ -2467,9 +2485,12 @@
         if (performance.now() >= programmaticScrollUntil && performance.now() >= collieResizeGraceUntil) {
           scheduleScrollReadCheck(120);
           captureCollieResizeMidAnchor();
-          if (older.length && isCollieNearBottom(sc)) scheduleOlderTrimAtBottom(sc, 320);
+        }
+        if (!anchorWin && older.length && !activeJump && !collieLayoutLock && isCollieNearBottom(sc)) {
+          scheduleOlderTrimAtBottom(sc, 320);
         }
         maybePrefetchOlder();
+        maybePrefetchNewer();
       }, { passive: true });
     }
     const clearCollieAuto = (markHydrate, clearKb) => {
@@ -2605,6 +2626,30 @@
       cancelInitialAnchor();
       activeCollieRestore = null;
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
+
+      if (anchorWin) {
+        setCollieBottomStick(true);
+        collieForceBottomUntil = 0;
+        superJumpHiding = true;
+        updateSuperJump();
+        try {
+          exitAnchorWindowToTail();
+          renderSuper({ noEnterAnim: true, scrollBottom: true });
+          if (seq !== jumpSeq || view !== "collie") return;
+          markProgrammaticScroll();
+          sc.scrollTop = sc.scrollHeight;
+          captureViewScroll("collie", null, navCur);
+          syncCollieResizeBaseline();
+          const afterId = latestPersistedEntryId();
+          if (afterId) commitChatRead(afterId, { immediate: true });
+        } finally {
+          if (seq === jumpSeq) {
+            superJumpHiding = false;
+            updateSuperJump({ dist: 0 });
+          }
+        }
+        return;
+      }
 
       const box = $("#super-thread");
       const target = computeUnreadJumpTarget(sc, box);
@@ -3094,8 +3139,7 @@
       }).catch(() => {});
     }
     const targetPlugins = standalonePluginsFor(t.machine || "");
-    // Custom alias is the option label; keep the raw hostname as the
-    // secondary distinction (plus hub/OS and the default marker).
+    // Custom alias as label; raw hostname/hub/OS as secondary detail.
     const mPickSub = (m) => {
       const parts = [];
       const alias = String(m.alias || "").trim();
@@ -3387,8 +3431,7 @@
     const scrollBottom = (isPick || isInPlace) ? !!opts.scrollBottom : opts.scrollBottom !== false;
     const shouldCommitRead = scrollBottom || !!opts.commitRead;
     const keepRestore = !scrollBottom && opts.restore && !opts.restore.atBottom ? opts.restore : null;
-    // Only what was actively overridden goes along; otherwise the hub/Collie
-    // follows memory preferences and configured defaults.
+    // Send only explicit overrides; otherwise hub uses defaults.
     const t = targetNow(), ov = targetOverrideFlags(), p = ov.any ? (target || {}) : {};
     const { model, effort } = modelNow(t);
     let mine = null;
@@ -3408,6 +3451,7 @@
       pendingSays.push(mine);
     }
     if (scrollBottom) {
+      if (anchorWin) exitAnchorWindowToTail();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
@@ -3452,7 +3496,7 @@
         const idx = pendingSays.indexOf(mine);
         if (idx >= 0) pendingSays.splice(idx, 1);
       }
-      if (restoreRe && normRe && !replyTo) setReply(chatEntries().find((x) => x.id === normRe.entry), { focus: false, mode: re?.mode });
+      if (restoreRe && normRe && !replyTo) setReply(findChatEntryById(normRe.entry), { focus: false, mode: re?.mode });
       opts.onRollback?.();
       const errSc = !scrollBottom && view === "collie" ? viewScroller("collie") : null;
       const errRestore = errSc && !isCollieNearBottom(errSc)
@@ -3568,9 +3612,9 @@
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
     if (replyTo && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
-    const e = chatEntries().find((x) => x.id === id);
+    const e = findChatEntryById(id);
     const sc = viewScroller("collie");
-    const nearBot = isCollieNearBottom(sc);
+    const nearBot = !anchorWin && isCollieNearBottom(sc);
     const isInPlace = !nearBot;
     const shouldCommitRead = nearBot || (!!opts.inDrawer && computeUnreadInfo().count === 0);
     let keepSnap = null;
@@ -3584,7 +3628,7 @@
     }
     pickedReplyOpts.set(id, { state: "custom", text, at: new Date().toISOString(), sending: true, inPlace: isInPlace });
     markDecisionJustSettled(id);
-    markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+    markTopicReadByEntryId(id, allKnownEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
     try {
       await sendSuper(
         text,
@@ -3606,8 +3650,7 @@
         },
       );
       takenFiles.forEach((f) => { if (f.thumb) { try { URL.revokeObjectURL(f.thumb); } catch {} f.thumb = ""; } f.blob = null; });
-      // Let renderSuper / patchReplyReceiptInPlace drive is-sending from state;
-      // a manual classList mutation here would desync the _collieOptsHtml cache.
+      // Let renderSuper drive is-sending so _collieOptsHtml stays synced.
       const picked = pickedReplyOpts.get(id);
       if (picked) {
         picked.sending = false;
@@ -3673,7 +3716,7 @@
         const hadSupplement = replyTo?.mode === "supplement";
         openInlineDecisionId = null;
         lastInlineFocusMeta = null;
-        const target = chatEntries().find((x) => x.id === id);
+        const target = findChatEntryById(id);
         if (target) {
           setReply(target, { mode: "supplement", focus: false });
           if (inp && (hadSupplement || !inp.value.trim())) {
@@ -3780,9 +3823,9 @@
       grp.classList.add("is-settling");
       await new Promise((r) => setTimeout(r, 110));
     }
-    const e = chatEntries().find((x) => x.id === id);
+    const e = findChatEntryById(id);
     const sc = viewScroller("collie");
-    const nearBot = isCollieNearBottom(sc);
+    const nearBot = !anchorWin && isCollieNearBottom(sc);
     const shouldCommitRead = nearBot || (!!opts.inDrawer && computeUnreadInfo().count === 0);
     let keepSnap = null;
     if (!opts.inDrawer && !nearBot) {
@@ -3795,7 +3838,7 @@
     }
     pickedReplyOpts.set(id, { state: "picked", text, at: new Date().toISOString(), sending: true });
     markDecisionJustSettled(id);
-    markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+    markTopicReadByEntryId(id, allKnownEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
     const switchIdxRaw = b.dataset.switchOptIdx;
     if (switchIdxRaw !== undefined && switchIdxRaw !== "") {
       const switchIdx = Number(switchIdxRaw);
@@ -4147,7 +4190,7 @@
   bindComposer($("#super-composer"), $("#super-input"), async (text, ctx) => {
     const re = ctx?.re || null;
     const isInPlace = !!(re?.entry && !ctx?.nearBot);
-    const targetEntry = re?.entry ? chatEntries().find((x) => x.id === re.entry) : null;
+    const targetEntry = re?.entry ? findChatEntryById(re.entry) : null;
     const canSettleOpt = !targetEntry?.pick || targetEntry.pick.state === "receded";
     const marksDecision = !!(targetEntry && targetEntry.role === "collie" && Array.isArray(targetEntry.options) && targetEntry.options.length && canSettleOpt && !pickedReplyOpts.has(targetEntry.id));
     if (marksDecision) {
@@ -4181,7 +4224,7 @@
     beforeSend: () => {
       const re = replyTo;
       const sc = view === "collie" ? viewScroller("collie") : null;
-      const nearBot = !re?.entry || isCollieNearBottom(sc);
+      const nearBot = !re?.entry || (!anchorWin && isCollieNearBottom(sc));
       let keepSnap = null;
       if (re?.entry) {
         inlineDecisionDrafts.delete(re.entry);
@@ -4199,7 +4242,7 @@
     },
     onError: (ctx) => {
       const re = ctx?.re;
-      if (re && !replyTo) setReply(chatEntries().find((x) => x.id === re.entry), { focus: false, mode: re.mode });
+      if (re && !replyTo) setReply(findChatEntryById(re.entry), { focus: false, mode: re.mode });
     },
   });
 

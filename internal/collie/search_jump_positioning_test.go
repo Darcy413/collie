@@ -623,8 +623,30 @@ const ctx = vm.createContext({
         return { ok: false, status: 503, statusText: "Unavailable", headers: { get: () => null }, json: async () => ({ error: "temp fail" }), text: async () => "temp fail" };
       }
       const sp = new URLSearchParams(u.split("?")[1] || "");
+      const anchor = Number((sp.get("anchor") || "").replace(/^e/, "")) || 0;
+      const after = Number((sp.get("after") || "").replace(/^e/, "")) || 0;
       const before = Number((sp.get("before") || "").replace(/^e/, "")) || 0;
       const until = Number((sp.get("until") || "").replace(/^e/, "")) || 0;
+      if (anchor > 0) {
+        const win = Math.min(200, Math.max(1, Number(sp.get("win")) || 120));
+        const olderAll = dbEntries.filter((e) => Number(e.id.slice(1)) < anchor);
+        const newerAll = dbEntries.filter((e) => Number(e.id.slice(1)) >= anchor);
+        const hasOlder = olderAll.length > win;
+        const oSlice = hasOlder ? olderAll.slice(olderAll.length - win) : olderAll;
+        const hasAnchor = newerAll.length > 0 && Number(newerAll[0].id.slice(1)) === anchor;
+        const wantNewer = hasAnchor ? win + 1 : win;
+        const hasNewer = newerAll.length > wantNewer;
+        const nSlice = hasNewer ? newerAll.slice(0, wantNewer) : newerAll;
+        const slice = [...oSlice, ...nSlice];
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries: slice, more: hasOlder, has_older: hasOlder, has_newer: hasNewer }) };
+      }
+      if (after > 0) {
+        const lim = Math.min(200, Math.max(1, Number(sp.get("limit")) || 80));
+        const pool = dbEntries.filter((e) => Number(e.id.slice(1)) > after);
+        const hasNewer = pool.length > lim;
+        const slice = hasNewer ? pool.slice(0, lim) : pool;
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries: slice, more: hasNewer, has_newer: hasNewer }) };
+      }
       let slice;
       let more = false;
       if (until > 0 && until < before) {
@@ -636,7 +658,7 @@ const ctx = vm.createContext({
         slice = dbEntries.filter((e) => { const n = Number(e.id.slice(1)); return n >= start && n < before; });
         more = start > 1;
       }
-      return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries: slice, more }) };
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries: slice, more, has_older: more }) };
     }
     if (u.startsWith("/api/super/search")) {
       return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ query: "q", results: [], total: 0, has_more: false }) };
@@ -650,7 +672,7 @@ ctx.globalThis = ctx;
 const hook = [
   "  window.__T = {",
   "    setSup: (s) => { sup = normSup(s); },",
-  "    resetHistory: (entries, earlier) => { older = []; olderMore = null; olderBusy = false; cancelActiveJump(); sup = normSup({ router: { status: 'idle' }, entries, earlier, workers: [], pending: [], pinned: [] }, { skipSpill: true }); renderSuper({ force: true, scrollBottom: true }); },",
+  "    resetHistory: (entries, earlier) => { anchorWin = null; tdEntries = []; older = []; olderMore = null; olderBusy = false; newerBusy = false; invalidateEntryCaches(); cancelActiveJump(); sup = normSup({ router: { status: 'idle' }, entries, earlier, workers: [], pending: [], pinned: [] }, { skipSpill: true }); renderSuper({ force: true, scrollBottom: true }); },",
   "    renderSuper: (o) => renderSuper(o),",
   "    setView: (v) => { view = v; },",
   "    jumpToEntry: (...a) => jumpToEntry(...a),",

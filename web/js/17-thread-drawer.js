@@ -65,7 +65,7 @@
       }
     }
     if (thPopList && !opts.skipMenu) {
-      const entries = chatEntries();
+      const entries = allKnownEntries();
       renderCollieThreadsMenu(threadInfo || computeReplyThreads(entries), entries);
     }
   }
@@ -132,7 +132,7 @@
   }
   function renderCollieThreadsMenu(threadInfo, allEntries) {
     if (!thPopList) return;
-    const entries = allEntries || chatEntries();
+    const entries = allEntries || allKnownEntries();
     ensureTopicReadSeeded(entries);
     const pendList = activePending();
     const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
@@ -582,7 +582,7 @@
   let _workerExtractCtxCache = { key: "", ctx: null };
   let _workerThreadMapCache = { key: "", val: null };
   function makeWorkerExtractCtx(allEntries) {
-    const entries = allEntries || chatEntries();
+    const entries = allEntries || allKnownEntries();
     const key = `${entriesFingerprint(entries)}|${workerStateFingerprint()}`;
     if (_workerExtractCtxCache.ctx && _workerExtractCtxCache.key === key) {
       return _workerExtractCtxCache.ctx;
@@ -827,7 +827,7 @@
     return out;
   }
   function computeWorkerThreadMap(threadInfo = null, allEntries = null) {
-    const entries = allEntries || chatEntries();
+    const entries = allEntries || allKnownEntries();
     if (!entries.length) return new Map();
     const cacheKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}`;
     if (!threadInfo && _workerThreadMapCache.val && _workerThreadMapCache.key === cacheKey) {
@@ -987,22 +987,37 @@
     node.classList.add("is-focused");
     tdFocusTimer = setTimeout(() => node.classList.remove("is-focused"), 1150);
   }
+  async function fetchThreadWindowIntoCache(targetId) {
+    if (!targetId || entryIdNum(targetId) <= 0) return { added: false, entries: [] };
+    try {
+      const r = await api(`/api/super/earlier?anchor=${encodeURIComponent(targetId)}&win=${ANCHOR_WIN_HALF}`);
+      const batch = r.entries || [];
+      if (!batch.length) return { added: false, entries: [] };
+      const added = mergeTdEntries(batch);
+      return { added, entries: batch };
+    } catch (e) {
+      toast(e.message, "attn");
+      return { added: false, entries: [] };
+    }
+  }
   async function ensureThreadRootLoaded(rootId, manual = false) {
-    if (!rootId || tdLoadingRoot || !canLoadOlder()) return;
+    if (!rootId || tdLoadingRoot || (!canLoadOlder() && !sup.earlier && !anchorWin)) return;
     if (!manual && tdRootFetchTried.has(rootId)) return;
     tdRootFetchTried.add(rootId);
     tdLoadingRoot = true;
     syncThreadDrawer();
     try {
       let guards = 0;
-      while (activeThreadRoot && canLoadOlder() && guards++ < 10) {
-        const info = computeReplyThreads(chatEntries());
+      const triedIds = new Set();
+      while (activeThreadRoot && guards++ < 6) {
+        const info = computeReplyThreads(allKnownEntries());
         const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
         if (!th || !th.missingRoot) break;
         const targetId = th.missingRoot.id;
-        while (olderBusy) await new Promise((r) => setTimeout(r, 35));
-        const ok = await loadOlder(true, targetId);
-        if (!ok) break;
+        if (!targetId || triedIds.has(targetId)) break;
+        triedIds.add(targetId);
+        const res = await fetchThreadWindowIntoCache(targetId);
+        if (!res.added) break;
       }
     } finally {
       tdLoadingRoot = false;
@@ -1243,7 +1258,7 @@
 
   function renderThreadDrawer(opts = {}) {
     if (!tdDrawer || !tdListEl) return;
-    const allEntries = opts.allEntries || chatEntries();
+    const allEntries = opts.allEntries || allKnownEntries();
     const info = opts.info || computeReplyThreads(allEntries);
     const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
     if (th && th.rootId !== activeThreadRoot) {
@@ -1511,19 +1526,24 @@
     const myOpenSeq = ++tdOpenSeq;
     if (replyTo && isSuperComposerEmpty()) setReply(null);
     cancelInitialAnchor();
-    const allEntries = chatEntries();
+    const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
     const resolved = resolveThread(info, rootId, anchorId || focusMsgId || rootId);
     if (!resolved) {
-      if (!opts._loaded && canLoadOlder()) {
+      if (!opts._loaded && (canLoadOlder() || anchorWin || sup.earlier)) {
         (async () => {
           const targets = [rootId, focusMsgId, anchorId].filter((x, i, a) => x && entryIdNum(x) > 0 && a.indexOf(x) === i);
+          const covered = [];
           for (const tid of targets) {
-            while (olderBusy) await new Promise((r) => setTimeout(r, 35));
+            const tn = entryIdNum(tid);
+            if (covered.some(([lo, hi]) => tn >= lo && tn <= hi)) continue;
             if (myOpenSeq !== tdOpenSeq) return;
-            await loadOlder(true, tid);
+            const res = await fetchThreadWindowIntoCache(tid);
             if (myOpenSeq !== tdOpenSeq) return;
-            const curInfo = computeReplyThreads(chatEntries());
+            if (res.entries.length) {
+              covered.push([entryIdNum(res.entries[0]?.id), entryIdNum(res.entries[res.entries.length - 1]?.id)]);
+            }
+            const curInfo = computeReplyThreads(allKnownEntries());
             if (resolveThread(curInfo, rootId, anchorId || focusMsgId || rootId)) {
               openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
               return;
@@ -1710,7 +1730,7 @@
           fn();
         }
         if (thPopList) {
-          const curEntries = chatEntries();
+          const curEntries = allKnownEntries();
           renderCollieThreadsMenu(computeReplyThreads(curEntries), curEntries);
         }
       }
@@ -2035,14 +2055,14 @@
       openWorkerDrawer({ worker: a.dataset.tdWorker, paneId, histId, fromThreadRoot: activeThreadRoot || "", ...(ret ? { returnTo: ret } : {}) });
     });
     tdLocateRootBtn?.addEventListener("click", () => {
-      const info = computeReplyThreads(chatEntries());
+      const info = computeReplyThreads(allKnownEntries());
       const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
       const target = th?.root?.id || th?.list?.[0]?.id || "";
       if (target) locateFromDrawer(target);
     });
     tdTargetReset?.addEventListener("click", () => {
       drawerReplyTarget = null;
-      const info = computeReplyThreads(chatEntries());
+      const info = computeReplyThreads(allKnownEntries());
       const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
       if (th) updateThreadTargetBanner(th, info.byId);
       tdInput?.focus({ preventScroll: true });
@@ -2065,7 +2085,7 @@
       const replyBtn = e.target.closest("[data-td-reply]");
       if (replyBtn) {
         e.preventDefault();
-        const info = computeReplyThreads(chatEntries());
+        const info = computeReplyThreads(allKnownEntries());
         const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
         if (!th) return;
         drawerReplyTarget = replyBtn.dataset.tdReply;
@@ -2101,7 +2121,7 @@
         if (performance.now() < tdGraceUntil) return;
         tdWasAtBottom = (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight) <= 36;
         if (tdWasAtBottom && activeThreadRoot && _hasAnyTopicCursorUnread && !document.hidden) {
-          const curEntries = chatEntries();
+          const curEntries = allKnownEntries();
           const curInfo = computeReplyThreads(curEntries);
           const curTh = curInfo.allThreads?.get(activeThreadRoot);
           if (curTh && isTopicCursorUnread(curTh)) markTopicRead(curTh, null, { entries: curEntries, threadInfo: curInfo });
@@ -2132,7 +2152,7 @@
         tdForceScroll = true;
         tdAutoStickUntil = performance.now() + 1200;
         const mainSc = view === "collie" ? viewScroller("collie") : null;
-        const commitRead = isCollieNearBottom(mainSc) || computeUnreadInfo().count === 0;
+        const commitRead = (!anchorWin && isCollieNearBottom(mainSc)) || computeUnreadInfo().count === 0;
         await sendSuper(text, ctx.targetRe, false, undefined, { scrollBottom: false, commitRead });
         if (tdBodyEl) requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
       }, () => targetNow().machine, {
@@ -2149,7 +2169,7 @@
         },
         beforeSend: () => {
           if (!activeThreadRoot) return false;
-          const info = computeReplyThreads(chatEntries());
+          const info = computeReplyThreads(allKnownEntries());
           const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
           if (!th) return false;
           const fallbackLatest = [...th.list].reverse().find((x) => x.id) || th.latest;

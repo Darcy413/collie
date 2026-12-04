@@ -37,8 +37,7 @@
   const IDENTITY_AVATAR_PX = 128;
   const IDENTITY_AVATAR_MAX_BYTES = 48 * 1024;
   const IDENTITY_AVATAR_DATA_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
-  // The static GitHub Pages demo ships relative avatar fixtures; the real hub
-  // only ever stores canonical data URLs (backend ValidateAssistantAvatar).
+  // Demo uses relative fixtures; hub stores canonical data URLs.
   const IDENTITY_DEMO_AVATAR_RE = /^avatars\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)$/i;
   const identityProfile = {
     name: "Collie", assistant_name: "", assistant_avatar: "",
@@ -48,8 +47,7 @@
   let identityLoadPromise = null;
   const peerAvatarMap = new Map(); // peer id -> sanitized avatar src ("" = default)
   let peerHubAvatarSrc = "";
-  // Compact change fingerprint so render signatures can invalidate when synced
-  // peer avatars arrive (full data URLs must never go into sig strings).
+  // Compact peer-avatar fingerprint for render sigs.
   let peerAvatarVersion = 0;
   let peerAvatarFingerprint = "";
   function peerAvatarFingerprintOf() {
@@ -83,8 +81,7 @@
   function avatarIsRasterSrc(src) {
     return avatarIsBitmapSrc(src) || IDENTITY_DEMO_AVATAR_RE.test(String(src || ""));
   }
-  // Decorative Collie avatar <img> for chat/rail surfaces. The default mark
-  // keeps the legacy literal markup (and its dark-mode invert treatment).
+  // Collie avatar <img>; default keeps legacy markup.
   function collieAvatarImgHTML() {
     const src = collieAvatarSrc();
     if (src === "/icon.svg") return COLLIE_DEFAULT_ICON_HTML;
@@ -102,8 +99,7 @@
     const a = direct || fromMap;
     return isSafeIdentityAvatar(a) ? a : "";
   }
-  // Peer (pal) avatar <img>; absent/invalid synced avatar falls back to the
-  // same default border-collie mark every Collie ships with.
+  // Peer avatar <img> with default Collie mark fallback.
   function peerAvatarImgHTML(p, altName) {
     const a = peerAvatarSrcFor(p);
     if (!a) return COLLIE_DEFAULT_ICON_HTML;
@@ -214,8 +210,7 @@
     }
     return tx("identity.saveFailed", "保存失败，请稍后重试");
   }
-  // Center-square crop → 128×128 → WebP/JPEG compression under 48 KiB.
-  // Throws an Error tagged with identityKey (an i18n key) on any failure.
+  // Crop -> 128x128 -> WebP/JPEG <= 48 KiB; throws identityKey errors.
   async function processAvatarFile(file) {
     const fail = (key) => { const e = new Error(key); e.identityKey = key; return e; };
     if (!file || !/^image\//i.test(String(file.type || ""))) throw fail("identity.errBadImage");
@@ -313,8 +308,7 @@
     if (!box) return;
     box.innerHTML = collieAvatarImgHTML();
   }
-  // Repaint every surface that shows the Collie name/mark after an identity
-  // change. Signature-gated renderers get their caches invalidated first.
+  // Invalidate caches and repaint all identity surfaces.
   function applyIdentityToChrome() {
     try {
       const title = $(".plan-title");
@@ -525,8 +519,7 @@
     },
   });
   const ROUTER = "collie";
-  // Collie is one conversation to the human; the session behind it is an
-  // implementation detail. "done" just means a turn ended: it is idle.
+  // Map "done" to idle for the single Collie conversation view.
   const COLLIE_STATUS_ZH = { asleep: "休眠中", starting: "正在唤醒", working: "在想…", blocked: "等你确认", failed: "出错了", dreaming: "在做梦…" };
   const SOURCE_ZH = { worker: "派出的 agent", chat: "对话", timer: "定时", system: "Collie" };
   const SOURCE_LABEL = new Proxy(SOURCE_ZH, {
@@ -547,9 +540,7 @@
   // #t17107: unknown agent kinds fall back to a unified local engine plugin glyph.
   const glyph = (v) => v.name === ROUTER ? collieGlyphHTML() : !v.is_agent ? GLYPHS.shell : (GLYPHS[v.kind] || (pluginById.has(v.kind) ? pluginGlyph(pluginById.get(v.kind)) : GLYPHS.agent));
 
-  // ───────────────────────────── api
-  // A page left open keeps its old code after the hub is updated: when the
-  // hub reports a different web app, offer a reload (once).
+  // ───────────────────────────── api (offer reload once on hub web version change)
   let webBuild = null;
   function noteBuild(v) {
     if (!v) return;

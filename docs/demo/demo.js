@@ -1519,22 +1519,60 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       pushAll();
       return json({ ok: true, pinned: on, on });
     }
-    if (p === "/api/super/earlier") { // earlier history pages + direct `until` jump
+    if (p === "/api/super/earlier") { // earlier history pages, anchor window, after pagination, + legacy `until`
       const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;
+      const allPool = [...earlierEntries, ...entries];
+      if (q.has("anchor")) {
+        const anchorN = idN(q.get("anchor"));
+        if (anchorN <= 0) return json({ error: "anchor?" }, 400);
+        const win = Math.min(200, Math.max(1, parseInt(q.get("win") || "120", 10) || 120));
+        const olderAll = allPool.filter((e) => idN(e.id) < anchorN);
+        const newerAll = allPool.filter((e) => idN(e.id) >= anchorN);
+        const hasOlder = olderAll.length > win;
+        const olderSlice = hasOlder ? olderAll.slice(olderAll.length - win) : olderAll;
+        const hasAnchor = newerAll.length > 0 && idN(newerAll[0].id) === anchorN;
+        const wantNewer = hasAnchor ? win + 1 : win;
+        const hasNewer = newerAll.length > wantNewer;
+        const newerSlice = hasNewer ? newerAll.slice(0, wantNewer) : newerAll;
+        const out = [...olderSlice, ...newerSlice];
+        return json({
+          entries: out,
+          more: hasOlder,
+          has_older: hasOlder,
+          has_newer: hasNewer,
+          oldest_id: out[0]?.id || "",
+          newest_id: out[out.length - 1]?.id || "",
+        });
+      }
+      if (q.has("after")) {
+        const afterN = idN(q.get("after"));
+        if (afterN <= 0) return json({ error: "after?" }, 400);
+        const lim = Math.min(200, Math.max(1, parseInt(q.get("limit") || "80", 10) || 80));
+        const pool = allPool.filter((e) => idN(e.id) > afterN);
+        const hasNewer = pool.length > lim;
+        const slice = hasNewer ? pool.slice(0, lim) : pool;
+        return json({
+          entries: slice,
+          more: hasNewer,
+          has_newer: hasNewer,
+          oldest_id: slice[0]?.id || "",
+          newest_id: slice[slice.length - 1]?.id || "",
+        });
+      }
       const beforeN = idN(q.get("before")), untilN = idN(q.get("until"));
       const pool = earlierEntries.filter((e) => idN(e.id) < beforeN);
-      if (!pool.length) return json({ more: false, entries: [] });
-      const pageSize = 4;
+      if (!pool.length) return json({ more: false, has_older: false, entries: [], oldest_id: "", newest_id: "" });
+      const pageSize = Math.min(200, Math.max(1, parseInt(q.get("limit") || "4", 10) || 4));
       let slice;
       if (untilN > 0 && untilN < beforeN) {
         const idx = pool.findIndex((e) => idN(e.id) >= untilN);
         const start = idx < 0 ? 0 : Math.max(0, idx - 2);
         slice = pool.slice(start);
-        return json({ more: start > 0, entries: slice });
+        return json({ more: start > 0, has_older: start > 0, entries: slice, oldest_id: slice[0]?.id || "", newest_id: slice[slice.length - 1]?.id || "" });
       }
       const start = Math.max(0, pool.length - pageSize);
       slice = pool.slice(start);
-      return json({ more: start > 0, entries: slice });
+      return json({ more: start > 0, has_older: start > 0, entries: slice, oldest_id: slice[0]?.id || "", newest_id: slice[slice.length - 1]?.id || "" });
     }
     if (p === "/api/super/search") {
       const rawQ = (q.get("q") || "").trim();

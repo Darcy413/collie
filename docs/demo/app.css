@@ -1219,6 +1219,16 @@ html.is-idle .working-row .wk-t {
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
 #super-thread > .event { contain: layout style paint; }
+@supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) {
+  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 7rem;
+  }
+  #super-thread > :is(.event):nth-last-child(n+25):not(.is-layout-parked) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 2.25rem;
+  }
+}
 @supports (content-visibility: hidden) {
   #super-thread > .is-layout-parked {
     content-visibility: hidden;

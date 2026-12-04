@@ -5,8 +5,7 @@
   function chpStartOptimisticHandover() {
     chpOptimisticHandover = true;
     if (chpOptimisticTimer) clearTimeout(chpOptimisticTimer);
-    // Safety net: never leave the header or pending bar stuck in handover state
-    // if the snapshot/SSE transition is missed (the real r.handover clears it sooner).
+    // Safety net against missed handover transitions.
     chpOptimisticTimer = setTimeout(() => {
       chpOptimisticHandover = false;
       chpOptimisticTimer = 0;
@@ -134,8 +133,7 @@
   let chpBusy = false, chpModelSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpReposRaf = 0;
-  // Lightweight engine switcher: installed Router-capable engines from
-  // GET /api/super/engines, plus the transient cross-engine preview state.
+  // Installed Router-capable engines & cross-engine preview state.
   let chpEngines = null, chpEnginesLoaded = false;
   let chpEnginePreview = "";        // web kind currently previewed ("" = live engine)
   let chpPreviewInfo = null;        // modelsFor() catalog of the preview kind
@@ -251,8 +249,7 @@
     const raw = (chpUseSettingsBase(r) && chpSettingsBase.router_kind) || r.kind || (chpSettingsBase && chpSettingsBase.router_kind) || "claude";
     return chpKindKey(raw);
   }
-  // Inverse of chpKindKey for the web-facing Settings.RouterKind vocabulary
-  // ("antigravity" is the web name; herdr canonical is "agy").
+  // Inverse of chpKindKey for Settings.RouterKind.
   const chpWebKindOf = (k) => (k === "agy" ? "antigravity" : k === "cursor-agent" ? "cursor" : (k || "claude"));
   function chpCurrentWebKind() {
     const r = sup.router || {};
@@ -265,8 +262,7 @@
     return (e && e.label) || CHP_ENGINE_SHORT[webKind] || webKind;
   }
 
-  // Installed Router-capable engines. Fail closed to an empty list so the
-  // slot keeps the exact static「引擎 · …」label if the endpoint is unavailable.
+  // Installed engines; fail closed to empty list.
   async function ensureChpEngines(force) {
     if (chpEnginesLoaded && !force) return chpEngines;
     try {
@@ -319,8 +315,7 @@
     return { dot: "online", human: tx("collie.head.online", "在线"), active: false, warn, pct, handover: false };
   }
 
-  // Called from renderSuper on every snapshot/SSE-driven render. Signature-gated
-  // so the DOM writes below only happen when the visible state actually changes.
+  // Signature-gated header sync from renderSuper.
   function renderCollieHead(r) {
     const btn = chpBtnEl(), dot = $("#collie-head-dot"), human = $("#collie-head-human");
     const nudge = $("#collie-head-nudge"), nudgePct = $("#collie-head-nudge-pct");
@@ -369,8 +364,7 @@
           chpSyncSettingsBase(data.settings, routerSnap);
         }
       } catch {
-        // Catalog + live router model still render; the picker falls back to r.model
-        // whenever settings have not loaded yet or have drifted from the live router.
+        // Fallback to live r.model before settings load.
       } finally {
         if (seq === chpSettingsSeq) {
           chpSettingsLoading = false;
@@ -409,8 +403,7 @@
     const modelMatches = runningModel === settingsModel;
     const kindMatches = !runningKind || !settingsKind || runningKind === settingsKind;
 
-    // Live router converged onto the settings we already hold (e.g. a pending
-    // model or engine switch finished restarting). Advance baseline cleanly.
+    // Live router converged onto pending settings.
     if (modelMatches && kindMatches && !pending) {
       chpSettingsRouterModel = runningModel;
       if (runningKind) chpSettingsRouterKind = runningKind;
@@ -444,8 +437,7 @@
     chpInvalidateSettingsCache({ stale: drifted, engines: kindChanged && !kindMatches });
     if (drifted && !wasStale) chpPopSig = "";
 
-    // When the popover is already open, silently re-fetch settings (and catalog
-    // if the engine changed) so the visible checkmark reconciles immediately.
+    // Silently reconcile settings/catalog while popover is open.
     if (chpOpen && chpModelSaving === null && !chpEngineSaving) {
       if (kindChanged && !kindMatches) {
         ensureChpPopData(runningKind, { refreshSettings: true }).then(() => {
@@ -495,8 +487,7 @@
 
     await Promise.all([settingsTask, modelsTask]);
 
-    // If settings revealed a different router_kind than the initial snapshot
-    // fallback, fetch the real engine's catalog before settling.
+    // Fetch real engine catalog if settings revealed another router_kind.
     const resolvedKey = chpCurrentKind();
     if (resolvedKey && resolvedKey !== chpModelsKind) {
       await ensureChpPopData(resolvedKey, { refresh: force, refreshSettings: false });
@@ -815,8 +806,7 @@
     }
   }
 
-  // JS fixed-position clamp for engines without CSS Anchor Positioning (notably
-  // older Safari/WebKit) and as a clip-safety net on anchor-capable browsers.
+  // Fixed-position clamp fallback for non-anchor browsers.
   function positionChpPopJS() {
     const pop = chpPopEl(), btn = chpBtnEl();
     if (!pop || !btn || !btn.getBoundingClientRect) return;
@@ -879,8 +869,7 @@
 
   async function chpPickModel(id) {
     if (chpModelSaving !== null) return;
-    // Radio semantics: activating the already-checked row is a no-op (also
-    // covers the roving-arrow handler landing back on the current choice).
+    // Activating the checked radio row is a no-op.
     const currentChecked = chpResolvedCheckedModel(sup.router);
     if (id === currentChecked) return;
     chpModelSaving = id;
@@ -944,8 +933,7 @@
       const vCollie = $("#v-collie");
       const pendingBarShown = !!(pendingBar && !pendingBar.hidden && vCollie && !vCollie.hidden);
       if (pendingBarShown) {
-        // The top restart bar already surfaces the new model and handover CTA;
-        // skip stacking a redundant black toast over the header region.
+        // Top restart bar already shows the pending switch; skip duplicate toast.
         if (typeof document.ariaNotify === "function") {
           try { document.ariaNotify(switchedMsg, { priority: "normal" }); } catch {}
         }
@@ -990,8 +978,7 @@
     renderRouterPendingBars();
     try {
       const res = await api("/api/super/handover", { method: "POST", body: {} });
-      // 202 means the flush *started*; stay optimistic until r.handover confirms
-      // (renderCollieHead clears the flag on the first snapshot carrying it).
+      // 202: stay optimistic until snapshot confirms r.handover.
       if (res && typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
       toast(tx("collie.head.handoverOk", "已开始交接：Collie 正在整理记忆，完成后自动开启新会话"));
       api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
@@ -1032,8 +1019,7 @@
   }
   function chpToggleEngineMenu() { chpSetEngineMenuOpen(!chpEngineMenuOpen); }
 
-  // Keyboard roving inside the engine list. Returns true when the key was
-  // handled so the pop's generic radio-arrow routing does not hijack it.
+  // Roving keyboard navigation inside engine list.
   function chpEngineMenuKey(e) {
     const pop = chpPopEl();
     const dd = e.target && e.target.closest ? e.target.closest("[data-engine-dd]") : null;
@@ -1054,8 +1040,7 @@
       e.preventDefault();
       if (!chpEngineMenuOpen) {
         chpSetEngineMenuOpen(true);
-        // The re-render rebuilds the list; focus the live row (or first)
-        // after the paint so roving starts on a real option.
+        // Focus active option after list repaint.
         requestAnimationFrame(() => {
           const menu = chpPopEl() && chpPopEl().querySelector("[data-engine-dd]");
           const rows = menu ? Array.from(menu.querySelectorAll("[data-engine-opt]")) : [];
@@ -1072,8 +1057,7 @@
       return true;
     }
     if ((e.key === "Enter" || e.key === " ") && onTrigger) {
-      // Native button activation already toggles via the click delegation;
-      // prevent the page scroll for Space and let the click happen.
+      // Prevent Space scroll; let native click toggle.
       if (e.key === " ") e.preventDefault();
       return false;
     }
@@ -1188,8 +1172,7 @@
       chpPopSig = "";
       ensureChpEngines(true);
       if (res && res.mode === "handover") {
-        // Same optimistic handover pattern as the manual CTA: the trigger dot
-        // stays in the working state until the snapshot carries r.handover.
+        // Stay optimistic until snapshot carries r.handover.
         chpStartOptimisticHandover();
         if (typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
       } else if (sup.router) {
@@ -1281,8 +1264,7 @@
       if (!supportsChpNativeAnchor() || window.innerWidth <= 430) {
         requestAnimationFrame(() => { if (chpOpen) positionChpPopJS(); });
       } else {
-        // Anchor positioning + position-try fallbacks normally keep it on-screen;
-        // re-check after the top-layer paint and JS-clamp only if clipped.
+        // Clamp only if anchor positioning clipped off-screen.
         const clipClampIfNeeded = () => {
           if (!chpOpen || !pop.getBoundingClientRect || pop.classList.contains("is-js-pos")) return;
           const rc = pop.getBoundingClientRect();
@@ -1310,8 +1292,7 @@
       }
     });
     pop.addEventListener("keydown", (e) => {
-      // The engine dropdown owns Escape/arrows/Home/End while focus is in
-      // its trigger/list so the generic radio roving never hijacks them.
+      // Engine dropdown owns navigation keys while focused.
       if (chpEngineMenuKey(e)) return;
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -1364,8 +1345,7 @@
       });
     }
 
-    // Action delegation: the pop body is replaced wholesale on every signature
-    // change, so model/engine/handover clicks are handled at document level.
+    // Delegate clicks since pop body replaces on signature change.
     document.addEventListener("click", (e) => {
       if (!e.target || !e.target.closest) return;
       if (chpEngineMenuOpen && !e.target.closest("[data-engine-dd]")) {
