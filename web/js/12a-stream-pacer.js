@@ -2,7 +2,16 @@
   const STREAM_PACER_MIN_CPS = 45;
   const STREAM_PACER_MAX_CPS = 650;
   const STREAM_PACER_CATCHUP_SEC = 0.24;
-  const STREAM_PACER_SNAP_BACKLOG = 1200;
+  const STREAM_PACER_FAST_BACKLOG = 1200;
+  const STREAM_PACER_FAST_CATCHUP_SEC = 1.2;
+  const STREAM_PACER_FAST_MIN_CPS = 1400;
+  const STREAM_PACER_FAST_MAX_CPS = 3200;
+  const STREAM_PACER_SNAP_BACKLOG = 6000;
+  const STREAM_PACER_BIRTH_THRESHOLD = 120;
+  const STREAM_PACER_BIRTH_SEED_MIN = 80;
+  const STREAM_PACER_BIRTH_SEED_MAX = 120;
+  const STREAM_PACER_BIRTH_BLOCK_MIN = 36;
+  const STREAM_PACER_BIRTH_BLOCK_MAX = 140;
   const STREAM_PACER_MAX_DT_SEC = 0.05;
   const STREAM_SCROLL_DAMPING = 0.35;
   const activeStreamPacers = new Set();
@@ -103,9 +112,16 @@
     }
   }
 
-  function computeStreamPacerCps(backlog) {
+  function computeStreamPacerCps(backlog, fastCatchup = false) {
     if (backlog <= 0) return STREAM_PACER_MIN_CPS;
-    return Math.max(STREAM_PACER_MIN_CPS, Math.min(STREAM_PACER_MAX_CPS, backlog / STREAM_PACER_CATCHUP_SEC));
+    if (backlog > STREAM_PACER_FAST_BACKLOG) {
+      return Math.min(
+        STREAM_PACER_FAST_MAX_CPS,
+        Math.max(STREAM_PACER_FAST_MIN_CPS, backlog / STREAM_PACER_FAST_CATCHUP_SEC)
+      );
+    }
+    const maxCps = fastCatchup ? STREAM_PACER_FAST_MIN_CPS : STREAM_PACER_MAX_CPS;
+    return Math.max(STREAM_PACER_MIN_CPS, Math.min(maxCps, backlog / STREAM_PACER_CATCHUP_SEC));
   }
 
   function advanceStreamPosSafely(text, curPos, step) {
@@ -124,6 +140,53 @@
       }
     }
     return nextPos;
+  }
+
+  function computeStreamBirthSeedPos(rawText) {
+    const text = String(rawText || "");
+    const len = text.length;
+    if (len <= STREAM_PACER_BIRTH_THRESHOLD) return len;
+
+    const scanLen = Math.min(len, STREAM_PACER_BIRTH_BLOCK_MAX + 2);
+    let split = splitSafeMarkdownStream(text.slice(0, scanLen));
+    while (split.splitAt > 0) {
+      const trimmed = split.frozenPrefix.trimEnd();
+      const lastLine = trimmed.slice(trimmed.lastIndexOf("\n") + 1).trim();
+      if (!/^#{1,6}\s/.test(lastLine)) break;
+      const cut = trimmed.lastIndexOf("\n");
+      split = cut > 0 ? splitSafeMarkdownStream(trimmed.slice(0, cut + 1)) : { splitAt: 0, frozenPrefix: "" };
+    }
+    if (split.splitAt >= STREAM_PACER_BIRTH_BLOCK_MIN && split.splitAt <= STREAM_PACER_BIRTH_BLOCK_MAX) {
+      let rawPos = split.splitAt;
+      if (text.indexOf("\r") >= 0) {
+        rawPos = 0;
+        for (let norm = 0; rawPos < len && norm < split.splitAt; rawPos++) {
+          if (text.charCodeAt(rawPos) === 13 && text.charCodeAt(rawPos + 1) === 10) rawPos++;
+          norm++;
+        }
+      }
+      if (rawPos > 0 && rawPos < len) return advanceStreamPosSafely(text, 0, rawPos);
+    }
+
+    const lo = STREAM_PACER_BIRTH_SEED_MIN;
+    const hi = Math.min(len - 1, STREAM_PACER_BIRTH_SEED_MAX);
+    let pick = 0;
+    for (let i = hi; i >= lo; i--) {
+      if (text.charCodeAt(i - 1) === 10) { pick = i; break; }
+    }
+    if (!pick) {
+      for (let i = hi; i >= lo; i--) {
+        if (/[。！？；，、.!?;,]/.test(text[i - 1])) { pick = i; break; }
+      }
+    }
+    if (!pick) {
+      for (let i = hi; i >= lo; i--) {
+        const c = text.charCodeAt(i - 1);
+        if (c === 32 || c === 9) { pick = i; break; }
+      }
+    }
+    if (!pick) pick = Math.min(hi, 100);
+    return advanceStreamPosSafely(text, 0, pick);
   }
 
   function bindStreamVisibilityFlush() {
@@ -290,31 +353,46 @@
   }
 
   function recordThreadStreamMeta(el, groups, basePath = "") {
-    if (!el || (el.id !== "wd-thread" && el.id !== "thread")) return;
+    if (!el || (el.id !== "wd-thread" && el.id !== "thread")) return null;
     const target = getTrailingAssistantTarget(groups);
     if (!target || !target.text) {
       el._streamMeta = null;
-      return;
+      return null;
     }
     const assistantEl = findTrailingAssistantEl(el, target.turnId, target.segKey);
     if (!assistantEl) {
       el._streamMeta = null;
-      return;
+      return null;
     }
     const anchorSig = buildStreamAnchorSig(groups, target);
     const prevMeta = el._streamMeta;
     if (prevMeta?.assistantEl && prevMeta.assistantEl !== assistantEl) {
       prevMeta.assistantEl.classList?.remove?.("is-stream-pacing");
     }
+    if (!el._streamSeenSegs) el._streamSeenSegs = new Map();
+    const slotKey = `${target.turnId}|${target.segKey}|${target.msg.step_id || ""}|${target.msg.started_at || 0}`;
+    const prevPrefix = el._streamSeenSegs.get(slotKey);
+    const sameAsSeen = !!(prevPrefix && (target.text.startsWith(prevPrefix) || prevPrefix.startsWith(target.text)));
+    const isFirstSeen = !sameAsSeen;
+    if (isFirstSeen || target.text.length > (prevPrefix?.length || 0)) {
+      el._streamSeenSegs.set(slotKey, target.text.slice(0, 48));
+      if (el._streamSeenSegs.size > 64) {
+        el._streamSeenSegs.delete(el._streamSeenSegs.keys().next().value);
+      }
+    }
     assistantEl._streamCommittedText = target.text;
-    el._streamMeta = {
+    const meta = {
       turnId: target.turnId,
       segKey: target.segKey,
+      segKind: target.seg.kind,
       anchorSig,
       assistantEl,
       text: target.text,
       basePath,
+      isFirstSeen,
     };
+    el._streamMeta = meta;
+    return meta;
   }
 
   function finishStreamPacerLoop(el, pacer) {
@@ -323,6 +401,7 @@
     }
     pacer.rafId = 0;
     pacer.active = false;
+    pacer.fastCatchup = false;
     pacer.lastTs = 0;
     pacer.carry = 0;
     pacer.assistantEl?.classList?.remove?.("is-stream-pacing");
@@ -428,10 +507,11 @@
         nextPos = targetText.length;
         pacer.carry = 0;
       } else {
+        if (backlog > STREAM_PACER_FAST_BACKLOG) pacer.fastCatchup = true;
         const dtSec = pacer.lastTs > 0
           ? Math.min(STREAM_PACER_MAX_DT_SEC, Math.max(0.004, (now - pacer.lastTs) / 1000))
           : (1 / 60);
-        const cps = computeStreamPacerCps(backlog);
+        const cps = computeStreamPacerCps(backlog, !!pacer.fastCatchup);
         pacer.carry += cps * dtSec;
         const step = Math.floor(pacer.carry);
         pacer.carry -= step;
@@ -467,8 +547,39 @@
     });
   }
 
-  // Attempts to feed an incremental live-working trailing assistant text delta into the
-  // 60fps Streaming Pacer without rebuilding/re-rendering the rest of the thread.
+  function activateThreadStreamPacer(el, meta, targetText, shownText, shownPos, backlog, shouldFollow) {
+    const assistantEl = meta.assistantEl;
+    const pacer = el._streamPacer;
+    bindStreamVisibilityFlush();
+    let nextPacer = (pacer && pacer.assistantEl === assistantEl) ? pacer : null;
+    if (!nextPacer) {
+      if (pacer) finishStreamPacerLoop(el, pacer);
+      nextPacer = {
+        turnId: meta.turnId,
+        segKey: meta.segKey,
+        assistantEl,
+        basePath: meta.basePath || "",
+        targetText,
+        shownText,
+        shownPos,
+        carry: 0,
+        rafId: 0,
+        lastTs: 0,
+        active: true,
+        fastCatchup: backlog > STREAM_PACER_FAST_BACKLOG,
+      };
+      el._streamPacer = nextPacer;
+    } else {
+      nextPacer.targetText = targetText;
+      nextPacer.active = true;
+      if (backlog > STREAM_PACER_FAST_BACKLOG) nextPacer.fastCatchup = true;
+    }
+    assistantEl.classList?.add?.("is-stream-pacing");
+    activeStreamPacers.add(el);
+    if (shouldFollow) startStreamBottomFollow(el);
+    scheduleStreamPacerFrame(el);
+  }
+
   function tryFeedThreadStreamPacer(el, groups, msgs, liveCtx, opts = null) {
     if (!el || (el.id !== "wd-thread" && el.id !== "thread")) return false;
     if (!liveCtx?.isLiveWorking || liveCtx.isEnded) return false;
@@ -488,7 +599,6 @@
     const targetText = target.text;
     if (!prevTarget || !targetText.startsWith(prevTarget)) return false;
 
-    // Keep chunking/rawSig metadata synced even though we skip full turn re-rendering.
     const drawOpts = opts?.drawOpts;
     if (drawOpts?.rawSig) {
       el._rawMsgsSig = drawOpts.rawSig;
@@ -509,7 +619,6 @@
     }
 
     meta.text = targetText;
-    // Invalidate full-thread sig so idle/done or structural changes always reconcile cleanly.
     el._sig = "";
     el._dataSigAll = "";
 
@@ -537,33 +646,57 @@
       return true;
     }
 
-    bindStreamVisibilityFlush();
-    let nextPacer = (pacer && pacer.assistantEl === assistantEl) ? pacer : null;
-    if (!nextPacer) {
-      if (pacer) finishStreamPacerLoop(el, pacer);
-      nextPacer = {
-        turnId: target.turnId,
-        segKey: target.segKey,
-        assistantEl,
-        basePath: meta.basePath || "",
-        targetText,
-        shownText: prevTarget,
-        shownPos: prevTarget.length,
-        carry: 0,
-        rafId: 0,
-        lastTs: 0,
-        active: true,
-      };
-      el._streamPacer = nextPacer;
-    } else {
-      nextPacer.targetText = targetText;
-      nextPacer.active = true;
+    activateThreadStreamPacer(el, meta, targetText, prevTarget, prevTarget.length, backlog, shouldFollow);
+    return true;
+  }
+
+  function tryBirthThreadStreamPacer(el, groups, liveCtx, opts = null) {
+    if (!el || (el.id !== "wd-thread" && el.id !== "thread")) return false;
+    if (!liveCtx?.isLiveWorking || liveCtx.isEnded) return false;
+    if (opts?.noBirthPace || opts?.skipSyncScroll || opts?.didPrependPatch || el._animateEarlierPrepend || el._backfilling) return false;
+    if (!opts?.was || el._skipAutoStick) return false;
+    if (el._restore && !el._restore.atBottom) return false;
+    if (el.id === "wd-thread" && el._trackedAtBottom === false) return false;
+    if ((typeof document !== "undefined" && !!document.hidden) || prefersReducedMotion() || typeof requestAnimationFrame !== "function") return false;
+
+    const meta = el._streamMeta;
+    if (!meta || !meta.isFirstSeen || meta.segKind !== "reply") return false;
+    const assistantEl = meta.assistantEl;
+    if (!assistantEl || assistantEl.isConnected === false) return false;
+
+    const targetText = meta.text;
+    if (!targetText || targetText.length <= STREAM_PACER_BIRTH_THRESHOLD) return false;
+
+    const seedPos = computeStreamBirthSeedPos(targetText);
+    if (seedPos <= 0 || seedPos >= targetText.length) return false;
+    const backlog = targetText.length - seedPos;
+    if (backlog > STREAM_PACER_SNAP_BACKLOG) return false;
+
+    const seedText = targetText.slice(0, seedPos);
+    const dirtyNodes = [];
+    resetAssistantStreamFreeze(assistantEl);
+    assistantEl._streamCommittedText = "";
+    commitAssistantStreamText(assistantEl, seedText, {
+      streaming: true,
+      animateNew: false,
+      basePath: meta.basePath || "",
+      dirtyNodes,
+      force: true,
+    });
+
+    el._sig = "";
+    el._dataSigAll = "";
+    if (opts?.chunkState?.turnDataSigs?.length) {
+      opts.chunkState.turnDataSigs[opts.chunkState.turnDataSigs.length - 1] = "";
     }
-    assistantEl.classList?.add?.("is-stream-pacing");
-    activeStreamPacers.add(el);
-    if (shouldFollow) {
-      startStreamBottomFollow(el);
+    if (el._streamPacer) {
+      finishStreamPacerLoop(el, el._streamPacer);
+      el._streamPacer = null;
     }
-    scheduleStreamPacerFrame(el);
+    meta.isFirstSeen = false;
+    if (dirtyNodes.length && opts?.hydrateTargets) {
+      for (const n of dirtyNodes) opts.hydrateTargets.push(n);
+    }
+    activateThreadStreamPacer(el, meta, targetText, seedText, seedPos, backlog, true);
     return true;
   }

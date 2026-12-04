@@ -661,6 +661,23 @@ function createDomEnv(opts = {}) {
   wdChat.appendChild(wdThread);
   wdDrawer.appendChild(wdChat);
 
+  const openedES = [];
+  class FakeES {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.listeners = new Map();
+      openedES.push(this);
+    }
+    addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); }
+    removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+    emit(type, payload) {
+      const ev = { data: typeof payload === "string" ? payload : JSON.stringify(payload) };
+      for (const fn of [...(this.listeners.get(type) || [])]) fn(ev);
+    }
+    close() { this.readyState = 2; }
+  }
+  FakeES.CLOSED = 2;
   const noop = () => {};
   const doc = {
     documentElement: getEl("#html"),
@@ -704,7 +721,7 @@ function createDomEnv(opts = {}) {
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     MutationObserver: class { observe() {} disconnect() {} },
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
-    EventSource: function() { return { addEventListener: noop, close: noop }; },
+    EventSource: FakeES,
     fetch: async () => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ ok: true }), text: async () => "{}" }),
     addEventListener: noop, removeEventListener: noop, dispatchEvent: noop,
     document: doc,
@@ -714,23 +731,29 @@ function createDomEnv(opts = {}) {
 
   vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
   const marker = "  boot();\n})();";
-  const expose = [
-    "  globalThis.__s60 = {",
-    "    computeStreamPacerCps, advanceStreamPosSafely, splitSafeMarkdownStream,",
-    "    commitAssistantStreamText, tryAppendPlainTailTextNode,",
-    "    patchTableCardInPlace, patchCodeBlockInPlace, patchAssistantContentInPlace,",
-    "    applyPatch, workerMsgsRawSig, drawThread, drawWdLive, stick,",
-    "    startStreamBottomFollow, stepStreamBottomFollow, stopStreamBottomFollow,",
-    "    flushThreadStreamPacer, cancelThreadStreamPacer, md, mdCache,",
-    "    setWorkerLive: (paneId, name, status) => {",
-    "      activeWorkerKey = name; wdPaneId = paneId; wdWorkerName = name;",
-    "      state = { ok: true, machines: [], agents: [{ pane_id: paneId, name, kind: 'codex', status, is_agent: true }], shells: [] };",
-    "      sup = { router: { alive: true, status: 'idle' }, entries: [], workers: [{ name, pane_id: paneId, kind: 'codex', status, task: 't', ended: false }] };",
-    "    },",
-    "  };",
-    "})();",
-  ].join("\n");
-  vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  let drawThreadCalls = 0;
+  const instrumentedApp = appSrc
+    .replace("function drawThread(", "function drawThread(")
+    .replace("const wasChunking = !!el._chunking;", "globalThis.__onDrawThread?.(el); const wasChunking = !!el._chunking;")
+    .replace(marker, [
+      "  globalThis.__s60 = {",
+      "    computeStreamPacerCps, advanceStreamPosSafely, computeStreamBirthSeedPos, splitSafeMarkdownStream,",
+      "    commitAssistantStreamText, tryAppendPlainTailTextNode,",
+      "    patchTableCardInPlace, patchCodeBlockInPlace, patchAssistantContentInPlace,",
+      "    applyPatch, workerMsgsRawSig, drawThread, drawWdLive, stick,",
+      "    startStreamBottomFollow, stepStreamBottomFollow, stopStreamBottomFollow,",
+      "    flushThreadStreamPacer, cancelThreadStreamPacer, md, mdCache,",
+      "    openWorkerDrawerStream, closeWorkerDrawerStream, resetWdChatStateOnly,",
+      "    setWorkerLive: (paneId, name, status, ended = false) => {",
+      "      activeWorkerKey = name; wdPaneId = ended ? '' : paneId; wdWorkerName = name; wdLastLive = null;",
+      "      state = { ok: true, machines: [], agents: ended ? [] : [{ pane_id: paneId, name, kind: 'codex', status, is_agent: true }], shells: [] };",
+      "      sup = { router: { alive: true, status: 'idle' }, entries: [], workers: [{ name, pane_id: paneId, kind: 'codex', status, task: 't', ended }] };",
+      "    },",
+      "  };",
+      "})();",
+    ].join("\n"));
+  ctx.__onDrawThread = (el) => { if (el === wdThread) drawThreadCalls++; };
+  vm.runInNewContext(instrumentedApp, ctx, { filename: "web/app.js" });
 
   const stepRAF = (frames = 1, dtMs = 16) => {
     for (let i = 0; i < frames; i++) {
@@ -744,7 +767,10 @@ function createDomEnv(opts = {}) {
     wdThread,
     doc,
     makeEl,
+    openedES,
     stepRAF,
+    getDrawCalls: () => drawThreadCalls,
+    resetDrawCalls: () => { drawThreadCalls = 0; },
     setNow: (ms) => { nowMs = ms; },
     setHidden: (v) => { docHidden = v; doc.dispatch("visibilitychange"); },
     setReduced: (v) => { reducedMotion = v; },
@@ -755,18 +781,32 @@ function createDomEnv(opts = {}) {
   };
 }
 
-// ─── 1. P0 Streaming Pacer: adaptive CPS & UTF-16 surrogate pair safety ───
+// ─── 1. P0 Streaming Pacer: two-tier adaptive CPS, birth seed & UTF-16 surrogate pair safety ───
 {
   const E = createDomEnv();
   assert.equal(E.T.computeStreamPacerCps(5), 45, "small backlog clamps to min 45 chars/s");
   assert.equal(Math.round(E.T.computeStreamPacerCps(60)), 250, "60 chars / 0.24s = 250 chars/s");
-  assert.equal(E.T.computeStreamPacerCps(300), 650, "large backlog clamps to max 650 chars/s");
+  assert.equal(E.T.computeStreamPacerCps(300), 650, "normal tier clamps to max 650 chars/s");
+  assert.equal(E.T.computeStreamPacerCps(1200), 650, "1200 backlog stays at normal tier ceiling 650 chars/s");
+  assert.equal(E.T.computeStreamPacerCps(1400), 1400, "1200..6000 enters high-speed catchup tier (>= 1400 chars/s)");
+  assert.equal(Math.round(E.T.computeStreamPacerCps(2400)), 2000, "high-speed tier scales adaptively by backlog/1.2s");
+  assert.equal(E.T.computeStreamPacerCps(5000), 3200, "high-speed tier caps cleanly at 3200 chars/s");
+  assert.equal(E.T.computeStreamPacerCps(800, true), 1400, "fastCatchup latch keeps smooth 1400 ceiling across 1200 boundary");
 
   // Surrogate pair boundary: "A🚀B" has length 4 ("A", high, low, "B"). Stepping 2 from 0 lands between high & low -> advances to 3!
   const emojiStr = "A\uD83D\uDE80B";
   assert.equal(emojiStr.length, 4);
   assert.equal(E.T.advanceStreamPosSafely(emojiStr, 0, 2), 3, "never split UTF-16 surrogate pair");
   assert.equal(emojiStr.slice(0, 3), "A\uD83D\uDE80");
+
+  // Birth seed boundary checks: short stays full, safe block splits cleanly, surrogate pair never split.
+  assert.equal(E.T.computeStreamBirthSeedPos("短文本不触发出生平滑"), "短文本不触发出生平滑".length);
+  const blockText = "## 排查结论\n\n本次排查共核验了三个核心模块，所有指标均已恢复正常且稳定性达标。\n\n### 详细说明\n\n" + "后续正文内容".repeat(40);
+  const blockSeed = E.T.computeStreamBirthSeedPos(blockText);
+  assert.equal(blockText.slice(0, blockSeed), "## 排查结论\n\n本次排查共核验了三个核心模块，所有指标均已恢复正常且稳定性达标。\n\n", "prefers first safe block boundary in [48..140]");
+  const emojiLong = "甲".repeat(99) + "\uD83D\uDE80" + "乙".repeat(200);
+  const emojiSeed = E.T.computeStreamBirthSeedPos(emojiLong);
+  assert.equal(emojiSeed, 101, "birth seed never splits surrogate pair at char 99..100");
 }
 
 // ─── 2. P0 Plain-Text Tail TextNode Fast Path + Pacer lifecycle + instant converge triggers ───
@@ -836,42 +876,177 @@ function createDomEnv(opts = {}) {
   assert.ok(asst.textContent.includes("后台切走立即收敛。"), "hidden tab receives full text immediately");
   E.setHidden(false);
 
-  // Trigger C: backlog > 1200 snaps immediately!
-  const hugeBurst = "大段内容".repeat(350); // 1400 chars > 1200
+  // Trigger C1: 1200 < backlog <= 6000 enters high-speed catchup tier (progressive reveal, settles within ~1-3s)!
+  const midBurst = "大段内容".repeat(350); // 1400 chars in (1200, 6000]
   const curTxt = beforeIdle + " 这是末尾未吐完的总结文字。后台切走立即收敛。";
   E.T.drawThread([
     { kind: "user", turn_id: "t1", text: "report" },
-    { kind: "assistant", turn_id: "t1", text: curTxt + hugeBurst },
+    { kind: "assistant", turn_id: "t1", text: curTxt + midBurst },
   ], th);
-  assert.equal(asst.classList.contains("is-stream-pacing"), false, "backlog > 1200 snaps immediately without pacing");
-  assert.ok(asst.textContent.endsWith("大段内容"), "huge burst committed directly");
+  assert.equal(asst.classList.contains("is-stream-pacing"), true, "1400-char backlog enters high-speed catchup pacing instead of hard snap");
+  const lenBeforeFast = asst.textContent.length;
+  E.stepRAF(5, 16);
+  const lenMidFast = asst.textContent.length;
+  assert.ok(lenMidFast > lenBeforeFast + 50 && lenMidFast < (curTxt + midBurst).length, "high-speed catchup advances briskly yet progressively");
+  E.stepRAF(160, 16); // ~2.56s total
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "1400-char catchup converges smoothly within ~2-3s");
+  assert.ok(asst.textContent.endsWith("大段内容"), "1400-char catchup commits full text cleanly");
+
+  // Trigger C2: backlog > 6000 still snaps immediately without pacing!
+  const curAfterMid = curTxt + midBurst;
+  const extremeBurst = "超长归档".repeat(1600); // 6400 chars > 6000
+  E.T.drawThread([
+    { kind: "user", turn_id: "t1", text: "report" },
+    { kind: "assistant", turn_id: "t1", text: curAfterMid + extremeBurst },
+  ], th);
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "backlog > 6000 still snaps immediately without pacing");
+  assert.ok(asst.textContent.endsWith("超长归档"), "extreme burst > 6000 committed directly");
 
   // Trigger D: prefers-reduced-motion: reduce outputs directly without pacing!
   E.setReduced(true);
   E.T.drawThread([
     { kind: "user", turn_id: "t1", text: "report" },
-    { kind: "assistant", turn_id: "t1", text: curTxt + hugeBurst + " 减弱动态直出。" },
+    { kind: "assistant", turn_id: "t1", text: curAfterMid + extremeBurst + " 减弱动态直出。" },
   ], th);
   assert.equal(asst.classList.contains("is-stream-pacing"), false, "reduced motion bypasses pacer");
   assert.ok(asst.textContent.includes("减弱动态直出。"), "reduced motion commits directly");
 }
 
-// ─── 3. P0 History / Idle load NEVER fake-types ───
+// ─── 2b. P0-A New-Segment Birth Pacing + Guards (>6000 snap, scrolled-up, hidden, reduced, idle flush) ───
 {
   const E = createDomEnv();
   const th = E.wdThread;
+  E.T.setWorkerLive("w1:p9", "wk-birth", "working");
+
+  // Existing turn has user + completed tool step; final 1800-char report lands all at once as a brand-new reply segment!
+  E.T.drawThread([
+    { kind: "user", turn_id: "tb1", text: "请给出完整分析报告" },
+    { kind: "tool", turn_id: "tb1", step_id: "s1", name: "read_file", status: "done", input: "README.md", output: "ok" },
+  ], th);
+
+  const longFinalReport = "## 核心分析结论\n\n本次排查完整梳理了流式渲染链路，定位到新段首帧整块落盘与大文本直出两类卡顿源。\n\n"
+    + "详细改动说明与验证结果如下：".repeat(140) + " 全部验证收尾完成。"; // ~1900 chars
+  E.T.drawThread([
+    { kind: "user", turn_id: "tb1", text: "请给出完整分析报告" },
+    { kind: "tool", turn_id: "tb1", step_id: "s1", name: "read_file", status: "done", input: "README.md", output: "ok" },
+    { kind: "assistant", turn_id: "tb1", phase: "final", text: longFinalReport },
+  ], th);
+
+  const asst = th.querySelector(".msg.assistant");
+  assert.ok(asst, "new trailing assistant reply mounted");
+  assert.equal(asst.classList.contains("is-stream-pacing"), true, "new-born live reply (>120 chars) starts birth pacing immediately");
+  assert.ok(asst.textContent.length >= 40 && asst.textContent.length < longFinalReport.length / 2, "birth pacing starts from seed prefix instead of dumping full 1900 chars");
+  assert.ok(!asst.textContent.includes("全部验证收尾完成。"), "tail text not dumped on Frame 0");
+
+  // Progressive reveal advances smoothly across rAF frames and converges within ~2.5s!
+  const seedLen = asst.textContent.length;
+  E.stepRAF(8, 16);
+  assert.ok(asst.textContent.length > seedLen + 80 && asst.textContent.length < longFinalReport.length, "birth pacing advances progressively mid-stream");
+  E.stepRAF(170, 16);
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "birth pacing settles cleanly and removes .is-stream-pacing");
+  assert.ok(asst.textContent.includes("全部验证收尾完成。"), "birth pacing reaches exact full report text");
+
+  // Re-drawing the exact same already-seen segment MUST NOT replay birth pacing!
+  E.T.drawThread([
+    { kind: "user", turn_id: "tb1", text: "请给出完整分析报告" },
+    { kind: "tool", turn_id: "tb1", step_id: "s1", name: "read_file", status: "done", input: "README.md", output: "ok" },
+    { kind: "assistant", turn_id: "tb1", phase: "final", text: longFinalReport },
+  ], th);
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "already-seen segment never replays birth pacing");
+
+  // Guard 1: Brand-new segment > 6000 chars snaps directly on birth (no pacing).
+  const massiveReport = "超长报告内容".repeat(1100); // 6600 chars
+  E.T.drawThread([
+    { kind: "user", turn_id: "tb1", text: "请给出完整分析报告" },
+    { kind: "assistant", turn_id: "tb1", phase: "final", text: longFinalReport },
+    { kind: "user", turn_id: "tb2", text: "再来一份超长归档" },
+    { kind: "assistant", turn_id: "tb2", phase: "final", text: massiveReport },
+  ], th);
+  const assts2 = th.querySelectorAll(".msg.assistant");
+  const lastAsst2 = assts2[assts2.length - 1];
+  assert.equal(lastAsst2.classList.contains("is-stream-pacing"), false, "new-born segment > 6000 chars snaps immediately");
+  assert.equal(lastAsst2.textContent.length, massiveReport.length, "new-born > 6000 renders complete text synchronously");
+
+  // Guard 2: Non-bottom reader (scrolled up) renders new segment directly without birth pacing.
+  th.clientHeight = 400;
+  th.scrollHeight = 2000;
+  th.scrollTop = 100;
+  th._trackedAtBottom = false;
+  const scrolledReport = "回看期间新到达的长回复内容。".repeat(30); // ~420 chars
+  E.T.drawThread([
+    { kind: "user", turn_id: "tb1", text: "请给出完整分析报告" },
+    { kind: "assistant", turn_id: "tb1", phase: "final", text: longFinalReport },
+    { kind: "user", turn_id: "tb2", text: "再来一份超长归档" },
+    { kind: "assistant", turn_id: "tb2", phase: "final", text: massiveReport },
+    { kind: "user", turn_id: "tb3", text: "非贴底测试" },
+    { kind: "assistant", turn_id: "tb3", phase: "final", text: scrolledReport },
+  ], th);
+  const assts3 = th.querySelectorAll(".msg.assistant");
+  const lastAsst3 = assts3[assts3.length - 1];
+  assert.equal(lastAsst3.classList.contains("is-stream-pacing"), false, "non-bottom reader never triggers birth pacing");
+  assert.equal(lastAsst3.textContent.length, scrolledReport.length, "non-bottom reader sees complete segment directly");
+
+  // Guard 3: Mid-birth visibilitychange (hidden) & idle transition immediately flush full text!
+  th.scrollTop = th.scrollHeight - th.clientHeight;
+  th._trackedAtBottom = true;
+  const hiddenReport = "切后台测试长文本输出。".repeat(40) + " 后台收尾标记。";
+  E.T.drawThread([
+    { kind: "user", turn_id: "tb4", text: "切后台" },
+    { kind: "assistant", turn_id: "tb4", phase: "final", text: hiddenReport },
+  ], th);
+  const hiddenAsst = th.querySelector(".msg.assistant");
+  assert.equal(hiddenAsst.classList.contains("is-stream-pacing"), true, "tb4 starts birth pacing");
+  E.setHidden(true);
+  assert.equal(hiddenAsst.classList.contains("is-stream-pacing"), false, "document.hidden flushes birth pacer immediately");
+  assert.ok(hiddenAsst.textContent.includes("后台收尾标记。"), "hidden tab receives full birth-paced text");
+  E.setHidden(false);
+}
+
+// ─── 3. P0 History / Idle / Progressive / Cached load NEVER fake-types (even for 2000-char replies) ───
+{
+  const E = createDomEnv();
+  const th = E.wdThread;
+  const longHistText = "历史长报告段落内容，用于验证不假打字契约。".repeat(90); // ~1800 chars
+
+  // 3a) Idle worker
   E.T.setWorkerLive("w2:p1", "wk-idle", "idle");
   E.T.drawThread([
     { kind: "user", turn_id: "t1", text: "old" },
-    { kind: "assistant", turn_id: "t1", text: "历史报告第一段" },
+    { kind: "assistant", turn_id: "t1", text: longHistText },
   ], th);
+  let asst = th.querySelector(".msg.assistant");
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "idle worker with 1800-char reply must never birth-pace");
+  assert.equal(asst.textContent.length, longHistText.length, "idle worker renders full 1800-char reply synchronously");
+
   E.T.drawThread([
     { kind: "user", turn_id: "t1", text: "old" },
-    { kind: "assistant", turn_id: "t1", text: "历史报告第一段，追加完整内容。" },
+    { kind: "assistant", turn_id: "t1", text: longHistText + " 追加完整内容。" },
   ], th);
-  const asst = th.querySelector(".msg.assistant");
-  assert.equal(asst.classList.contains("is-stream-pacing"), false, "idle/history worker must never activate pacer");
-  assert.ok(asst.textContent.includes("追加完整内容。"), "idle worker renders full text synchronously");
+  asst = th.querySelector(".msg.assistant");
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "idle worker append must never activate pacer");
+  assert.ok(asst.textContent.includes("追加完整内容。"), "idle worker append renders synchronously");
+
+  // 3b) Ended / history worker
+  E.T.resetWdChatStateOnly();
+  E.T.setWorkerLive("w2:p2", "wk-ended", "done", true);
+  E.T.drawThread([
+    { kind: "user", turn_id: "he1", text: "hist" },
+    { kind: "assistant", turn_id: "he1", text: longHistText },
+  ], th);
+  asst = th.querySelector(".msg.assistant");
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "ended/history worker must never activate birth pacing");
+  assert.equal(asst.textContent.length, longHistText.length, "ended/history worker renders full text synchronously");
+
+  // 3c) Live working progressive tail-window / cached prime (noBirthPace) also renders directly
+  E.T.resetWdChatStateOnly();
+  E.T.setWorkerLive("w2:p3", "wk-cache", "working");
+  E.T.drawThread([
+    { kind: "user", turn_id: "c1", text: "cached" },
+    { kind: "assistant", turn_id: "c1", text: longHistText },
+  ], th, undefined, { noBirthPace: true });
+  asst = th.querySelector(".msg.assistant");
+  assert.equal(asst.classList.contains("is-stream-pacing"), false, "cached warm mount (noBirthPace) never fake-types");
+  assert.equal(asst.textContent.length, longHistText.length, "cached warm mount renders full text synchronously");
 }
 
 // ─── 4. P0 Damped rAF Bottom-Follow Scroll (zero scrollTo smooth restarts + user scroll escape) ───
@@ -1049,6 +1224,69 @@ function createDomEnv(opts = {}) {
   // Step 6: Final settled commit caches completed report once in mdCache!
   E.T.commitAssistantStreamText(asst, closedCode + tbl3, { streaming: false });
   assert.equal(E.T.mdCache.size, 1, "settled final report caches cleanly once in mdCache");
+}
+
+// ─── 8. P1-C Worker Drawer Same-Frame Multi-Patch rAF Coalescing + Gate Fallbacks ───
+{
+  const E = createDomEnv();
+  const th = E.wdThread;
+  E.T.setWorkerLive("w8:p1", "wk-coalesce", "working");
+  E.T.openWorkerDrawerStream();
+  const es = E.openedES[E.openedES.length - 1];
+  assert.ok(es, "worker drawer opened SSE stream");
+  E.resetDrawCalls();
+
+  // Emit 3 SSE patches synchronously in the same frame: 1 snapshot + 2 append_text deltas.
+  es.emit("patch", {
+    base: 0, from: 0, earlier: 0,
+    msgs: [
+      { kind: "user", turn_id: "tc1", text: "start" },
+      { kind: "assistant", turn_id: "tc1", text: "第一段" },
+    ],
+  });
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: "，第二段", earlier: 0 });
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: "，第三段。", earlier: 0 });
+
+  // _msgs updated immediately in O(1), while drawThread is coalesced into a single rAF!
+  assert.equal(th._msgs.length, 2, "applyPatch immediately updates _msgs");
+  assert.equal(th._msgs[1].text, "第一段，第二段，第三段。", "all 3 same-frame patches reflected in _msgs synchronously");
+  assert.equal(E.getDrawCalls(), 0, "same-frame patches defer drawThread to rAF");
+
+  E.stepRAF(1, 16);
+  assert.equal(E.getDrawCalls(), 1, "3 same-frame SSE patches coalesce into strictly 1 drawThread call");
+  assert.ok(th.textContent.includes("第一段，第二段，第三段。"), "single coalesced draw commits combined patch text");
+
+  // Subsequent burst of 4 append_text deltas in the same frame also triggers strictly 1 drawThread -> pacer feed!
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: " A", earlier: 0 });
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: " B", earlier: 0 });
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: " C", earlier: 0 });
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: " D", earlier: 0 });
+  assert.equal(th._msgs[1].text, "第一段，第二段，第三段。 A B C D", "4 delta patches immediately merged into _msgs");
+  assert.equal(E.getDrawCalls(), 1, "no synchronous redraw during second burst");
+  E.stepRAF(1, 16);
+  assert.equal(E.getDrawCalls(), 2, "4 same-frame delta patches coalesce into strictly 1 drawThread call");
+
+  // Gate fallback 1: live idle arrives while a patch rAF is still pending -> flushes pending patch + pacer immediately!
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: " 终稿收尾！", earlier: 0 });
+  assert.equal(E.getDrawCalls(), 2, "pending patch queued before live idle");
+  es.emit("live", { status: "idle" });
+  assert.ok(E.getDrawCalls() >= 3, "live idle flushes pending patch draw immediately");
+  assert.ok(th.textContent.includes("终稿收尾！"), "zero trailing tail lost when live idle precedes rAF");
+  const callsAfterIdle = E.getDrawCalls();
+
+  // Gate fallback 2: document.hidden falls back synchronously without waiting for throttled rAF.
+  E.setHidden(true);
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: " 后台直出。", earlier: 0 });
+  assert.equal(E.getDrawCalls(), callsAfterIdle + 1, "document.hidden sync-gate draws immediately");
+  assert.ok(th.textContent.includes("后台直出。"), "hidden tab receives patch synchronously");
+  E.setHidden(false);
+
+  // Gate fallback 3: reset cancels stale pending patch rAF cleanly.
+  es.emit("patch", { base: 0, from: 1, pos: 1, append_text: " 过期文本", earlier: 0 });
+  es.emit("reset", {});
+  E.stepRAF(1, 16);
+  assert.equal(E.getDrawCalls(), callsAfterIdle + 1, "reset cancels queued patch rAF so stale text never draws");
+  E.T.closeWorkerDrawerStream();
 }
 
 console.log("ALL_WORKER_STREAM_60FPS_TESTS_OK");
