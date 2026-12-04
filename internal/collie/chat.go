@@ -3148,12 +3148,12 @@ func isStreamChatFast(status string, tr *transcript, lastWrite, now time.Time) b
 
 var (
 	startupShellPromptRe = regexp.MustCompile(`^(?:[\w.-]+@[\w.-]+[:\s][^\n]*?[$%#❯›>]|\[[^\]]+\][$%#]|[$%#❯›>])\s*(.*)$`)
-	startupLaunchFlagsRe = regexp.MustCompile(`(?:--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--allowedTools|--disallowedTools|--permission-mode|--append-system-prompt|--output-format|--input-format|--session-id|--resume\b|--auto-approve|--approve\b|\bcollie\s+_bridge\b)`)
-	startupCLIBinRe      = regexp.MustCompile(`^(?:(?:env|exec|nohup|cd\s+\S+\s*&&)\s+)*(?:[A-Z_][A-Z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:/[\w./-]+/)?(?:claude|codex|agy|antigravity|cursor-agent|cursor|doubao|pi|omp|oh-my-pi|collie)\b`)
+	startupLaunchFlagsRe = regexp.MustCompile(`(?:--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--full-auto|--ask-for-approval|--sandbox\b|model_reasoning_effort=|--allowedTools|--disallowedTools|--permission-mode|--append-system-prompt|--output-format|--input-format|--session-id|--resume\b|--auto-approve|--approve\b|\bcollie\s+_bridge\b)`)
+	startupCLIBinRe      = regexp.MustCompile(`^(?:(?:env|exec|nohup|cd\s+\S+\s*&&)\s+)*(?:[A-Z_][A-Z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:/[\w./-]+/)?(?:claude|codex|gemini|agy|antigravity|cursor-agent|cursor|doubao|pi|omp|oh-my-pi|collie)\b`)
 	startupLaunchContRe  = regexp.MustCompile(`^(?:--?[\w-]+|['"\x60,/]|Bash\(|Read\b|Edit\b|Write\b|Grep\b|Glob\b)`)
-	startupTrustPromptRe = regexp.MustCompile(`(?i)(?:do you trust (?:the files in )?this (?:folder|directory|workspace)|trust this (?:folder|directory|workspace)|yes,\s*(?:i\s+)?trust\s+this\s+folder|quick safety check|do you want to (?:proceed|continue|allow|trust)|press enter to (?:continue|confirm)|enter to confirm|信任此文件夹|是否信任|确认继续|按回车继续)`)
+	startupTrustPromptRe = regexp.MustCompile(`(?i)(?:do you trust (?:the (?:files|contents) (?:in|of) )?this (?:folder|directory|workspace|project)|trust this (?:folder|directory|workspace|project)|yes,\s*(?:i\s+)?trust\s+this\s+folder|hooks\s+need\s+review|continue\s+without\s+trusting|quick safety check|do you want to (?:proceed|continue|allow|trust)|press enter to (?:continue|confirm)|enter to confirm|信任此文件夹|是否信任|确认继续|按回车继续)`)
 	startupShellErrRe    = regexp.MustCompile(`(?i)(?:\b(?:command not found|no such file or directory|permission denied|exec format error|cannot execute|segmentation fault|cannot find module)\b|\bexited with code [1-9]\d*\b|^panic:|^traceback \(most recent call last\)|^(?:syntax|reference|type)error\s*:)`)
-	startupBannerLineRe  = regexp.MustCompile(`(?i)^(?:claude code|openai codex|antigravity|cursor agent|welcome to |loading\b|initializing\b|booting\b|starting\b|connecting\b|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s|\?\s*for shortcuts|shift\+tab)`)
+	startupBannerLineRe  = regexp.MustCompile(`(?i)^(?:claude code|>?_?\s*openai codex|gemini cli|antigravity|cursor agent|welcome to |loading\b|initializing\b|booting\b|starting\b|connecting\b|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s|\?\s*for shortcuts|shift\+tab)`)
 	startupArtLineRe     = regexp.MustCompile(`^[\s█▀▄▌▐░▒▓╔╗╚╝═║╭╮╰╯─━│┃┌┐└┘├┤┬┴┼·•~]+$`)
 	startupZeroErrRe     = regexp.MustCompile(`(?i)\b0\s+errors?\b`)
 )
@@ -3267,6 +3267,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 	var (
 		tr                    *transcript
 		lastLive, lastLog     string
+		lastAgentLogSig       string
 		lastMeta              string
 		lastKind              string
 		lastTranscriptWriteAt time.Time
@@ -3343,6 +3344,14 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 						status = ov.Status
 					}
 				}
+			} else if err == nil {
+				if knownKind, knownStatus, ok := s.knownAgentPane(id); ok {
+					kind, status = knownKind, knownStatus
+					lastKind = kind
+					if status == "idle" && s.herdr.idleButAsking(ctx, id) {
+						status = "blocked"
+					}
+				}
 			} else if err != nil {
 				if _, e := s.herdr.Read(ctx, id, "visible", "text", 1); e != nil {
 					cancel()
@@ -3350,20 +3359,23 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				// Transient agent.get RPC failure while the pane is still alive:
-				// keep the previously detected agent kind instead of falsely
-				// downgrading meta to status:"shell" and flashing a terminal view.
+				// keep the previously detected agent kind or known worker kind
+				// instead of falsely downgrading meta to status:"shell".
 				if lastKind != "" {
 					kind, status = lastKind, "working"
+				} else if knownKind, knownStatus, ok := s.knownAgentPane(id); ok {
+					kind, status = knownKind, knownStatus
+					lastKind = kind
 				}
 			}
 			if isStreamChatFastStatus(prevStatus) && !isStreamChatFastStatus(status) && tr != nil {
 				lastTranscriptWriteAt = time.Now()
 			}
 
-			if err == nil && kind != "" {
+			if err == nil && info.Agent.Agent != nil && kind != "" {
 				if next := s.transcriptFor(id, id, info.Agent, cache); next != tr && next != nil {
 					hadPrev := tr != nil
-					tr, lastLog = next, ""
+					tr, lastLog, lastAgentLogSig = next, "", ""
 					lastTranscriptWriteAt = time.Time{}
 					if hadPrev && !send("reset", map[string]any{}) {
 						cancel()
@@ -3384,8 +3396,30 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					cancel()
 					return
 				}
+			} else if kind != "" {
+				// Known agent/worker without a structured transcript yet: classify
+				// startup alerts server-side and emit structured status only — never
+				// stream raw terminal text into the chat conversation feed.
+				if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil {
+					bootOnly, alert := classifyStartupLog(res.Text)
+					sig := boolStr(bootOnly) + "|" + alert
+					if sig != lastAgentLogSig {
+						lastAgentLogSig = sig
+						payload := map[string]any{"text": ""}
+						if bootOnly {
+							payload["boot_only"] = true
+						}
+						if alert != "" {
+							payload["alert"] = alert
+						}
+						if !send("log", payload) {
+							cancel()
+							return
+						}
+					}
+				}
 			} else if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog {
-				// No transcript (plain shell, unknown agent): fall back to the terminal log.
+				// Plain shell pane: keep raw terminal log fallback unchanged.
 				lastLog = res.Text
 				bootOnly, alert := classifyStartupLog(res.Text)
 				payload := map[string]any{"text": res.Text}

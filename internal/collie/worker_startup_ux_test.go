@@ -643,7 +643,8 @@ const longTask = [
   H.advanceTimers(H.T.STARTUP_FALLBACK_MS + 500);
   assert.ok(wdThread.querySelector(".wd-startup-fallback"), "delayed fallback mounts after STARTUP_FALLBACK_MS");
   assert.ok(wdThread.querySelector(".wd-startup-note.is-delayed"), "delayed notice mounts cleanly");
-  assert.ok(wdThread.querySelector(".wd-startup-term"), "delayed terminal output mounts cleanly");
+  assert.equal(wdThread.querySelector(".wd-startup-term"), null, "delayed fallback must never auto-expand .wd-startup-term");
+  assert.ok(!wdThread.innerHTML.includes("go test ./internal/collie"), "delayed fallback must never leak raw terminal output");
   assert.equal(wdThread.querySelector('.msg.user.is-task-fold[data-initial-task="1"]').classList.contains("is-expanded"), true, "brief remains open until first structured step/reply arrives");
 
   // First structured reply arrives under reduced motion -> immediate collapse (no deferred rAF hold)

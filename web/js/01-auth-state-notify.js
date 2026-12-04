@@ -653,7 +653,7 @@
         scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER);
       }
     } else {
-      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (view === "collie" ? LIVE_SUPER : 0));
+      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (view === "collie" ? LIVE_SUPER : 0) | (view === "pane" ? LIVE_HEAD : 0));
     }
   }
   async function silentRevalidateOnResume(reason = "visible") {
@@ -2459,12 +2459,13 @@
   const paneOf = (name) => (name ? getAgentByName().get(name)?.pane_id : undefined);
   const isErrorLikeStatus = (st) => st === "error" || st === "retrying";
   const isSoftSettledStatus = (st) => !st || st === "idle" || st === "done" || st === "unknown";
+  const isActiveWorker = (w) => !!(w && !w.ended && String(w.kind || "").trim().toLowerCase() !== "shell");
   function resolveEffectiveWorkerStatus(w, liveAgent) {
     if (w?.ended) return (w.status === "failed" || w.status === "error") ? w.status : "gone";
     const wSt = w?.status || "";
     const aSt = liveAgent?.status || "";
     if (isErrorLikeStatus(wSt) && isSoftSettledStatus(aSt)) return wSt;
-    if (aSt === "shell" && !liveAgent?.is_agent && isBootingAgentWorker({ supW: w })) {
+    if (aSt === "shell" && !liveAgent?.is_agent && isActiveWorker(w)) {
       return wSt || "starting";
     }
     return aSt || wSt || "unknown";

@@ -6,10 +6,13 @@
       return;
     }
     markSeen(v);
-    const wLabel = agentLabelOf(v);
-    const hasAlias = !!(v.is_agent && v.name && v.name !== ROUTER && wLabel && wLabel !== v.name);
-    $("#d-name").textContent = v.name === ROUTER ? tx("detail.collieTerm", "Collie 的终端") : v.is_agent ? title(v) : v.workspace_label || base(tilde(v.cwd));
-    $("#d-name").title = v.is_agent && v.name && v.name !== ROUTER
+    const curW = findWorkerForPane(current, v);
+    const isKnown = isKnownAgentPane(current, v, curW);
+    const dispKind = v.kind || curW?.kind || "";
+    const wLabel = agentLabelOf(v) || (isKnown ? workerLabelOf(curW) : "");
+    const hasAlias = !!(isKnown && v.name && v.name !== ROUTER && wLabel && wLabel !== v.name);
+    $("#d-name").textContent = v.name === ROUTER ? tx("detail.collieTerm", "Collie 的终端") : isKnown ? (wLabel || title(v)) : v.workspace_label || base(tilde(v.cwd));
+    $("#d-name").title = isKnown && v.name && v.name !== ROUTER
       ? (hasAlias ? `${wLabel} (${v.name})` : tx("detail.workerNamePrefix", "名字：{name}", { name: v.name }))
       : "";
     const wid = $("#d-worker-id");
@@ -18,13 +21,13 @@
       wid.textContent = hasAlias ? v.name : "";
       wid.title = hasAlias ? tx("detail.rawNameTitle", "底层名称：{name}", { name: v.name }) : "";
     }
-    $("#d-kind").textContent = v.is_agent ? (KIND_LABEL[v.kind] || v.kind) : "";
-    const role = isWorker(v.name) ? tx("side.byCollie", "Collie 派出") : "";
+    $("#d-kind").textContent = isKnown && dispKind ? (KIND_LABEL[dispKind] || dispKind) : "";
+    const role = (isWorker(v.name) || isActiveWorker(curW)) ? tx("side.byCollie", "Collie 派出") : "";
     $("#d-worker").hidden = !role;
     $("#d-worker").textContent = role;
     const st = $("#d-status");
-    const stVal = effectiveAgentStatus(v);
-    const stErr = (stVal === "error" || stVal === "retrying") ? effectiveAgentLastError(v) : "";
+    const stVal = (isKnown && !v.is_agent) ? resolveEffectiveWorkerStatus(curW, v) : effectiveAgentStatus(v);
+    const stErr = (stVal === "error" || stVal === "retrying") ? effectiveAgentLastError(v, curW) : "";
     st.className = "status " + stVal;
     st.title = stErr;
     st.innerHTML = `<span class="dot ${esc(stVal)}" aria-hidden="true"></span>${esc(STATUS_LABEL[stVal] || stVal)}`;
@@ -36,7 +39,8 @@
     if (dh) dh.hidden = !(v.is_agent && !isCollieOwned(v) && v.name !== ROUTER && stVal !== "gone");
     renderWorkerModel(v);
     if (view === "pane" && $("#viewer").dataset.mode && $("#viewer").dataset.mode !== curMode()) { closeStream(); resetChat(); resetScreen(); openStream(); }
-    $("#input").placeholder = v.name === ROUTER ? tx("detail.inputRouterPh", "直接在 Collie 的终端里输入…") : v.is_agent ? tx("detail.inputKindPh", "给 {kind} 发消息…", { kind: KIND_LABEL[v.kind] || v.kind }) : tx("detail.inputShellPh", "输入命令…");
+    if (view === "pane" && curMode() === "chat") syncStartupTask($("#thread"), curW?.task);
+    $("#input").placeholder = v.name === ROUTER ? tx("detail.inputRouterPh", "直接在 Collie 的终端里输入…") : isKnown ? tx("detail.inputKindPh", "给 {kind} 发消息…", { kind: KIND_LABEL[dispKind] || dispKind }) : tx("detail.inputShellPh", "输入命令…");
     syncQuotaContext();
   }
   $("#d-handoff")?.addEventListener("click", () => {
@@ -115,9 +119,12 @@
   let screenSelecting = false;
   let screenCursorOffBottom = false;
 
-  const isBootingPane = (paneId, v = find(paneId), w = getWorkerLookup().byPane.get(paneId)) =>
+  const isKnownAgentPane = (paneId, v = find(paneId), w = findWorkerForPane(paneId, v)) =>
+    !!((v && v.is_agent) || isActiveWorker(w));
+  const isMetaPending = (v) => !v && !state.ok && !(state.agents?.length || state.shells?.length);
+  const isBootingPane = (paneId, v = find(paneId), w = findWorkerForPane(paneId, v)) =>
     isBootingAgentWorker({ supW: w, livePane: v, liveAgent: v?.is_agent ? v : null });
-  const isShell = () => { const v = find(current); return !!v && !v.is_agent && !isBootingPane(current, v); };
+  const isShell = () => { const v = find(current); return !!v && !isKnownAgentPane(current, v); };
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   let detailPeekMode = "";
   const curMode = () => {
@@ -1071,12 +1078,13 @@
       drawThread(msgs, th, undefined, { cacheKey });
       if (!th._chunking) th._renderedCacheKey = cacheKey;
     };
-    let metaShell = false;
+    let metaAgent = false;
     es.addEventListener("meta", (e) => {
       if (!alive()) return;
       const meta = JSON.parse(e.data);
       const v = find(id);
-      metaShell = !!(meta && (meta.status === "shell" || !meta.kind));
+      const w = findWorkerForPane(id, v);
+      metaAgent = !!(meta && meta.kind && meta.status !== "shell");
       if (meta && meta.structured === true) {
         if (th._startup?.timer) {
           clearTimeout(th._startup.timer);
@@ -1084,24 +1092,16 @@
         }
         return;
       }
-      if (meta && meta.structured === false && !th._msgs?.length) {
-        const w = getWorkerLookup().byPane.get(id);
-        const booting = isBootingPane(id, v, w);
-        if ((v && v.is_agent && !metaShell) || booting) {
-          scheduleStartupFallback(th, {
-            task: w?.task || "",
-            paneId: id,
-            scope: "detail",
-            isAlive: alive,
-            liveAgent: v || (booting ? { status: w?.status || "starting", created_at: w?.created_at } : null),
-            supW: w,
-          });
-          renderStartupPlaceholder(th, w?.task || "");
-        } else if (th._startup?.lastLog) {
-          const prevLog = th._startup.lastLog;
-          clearStartupFallback(th);
-          renderPlainShellFallback(th, prevLog);
-        }
+      if (meta && meta.structured === false && !th._msgs?.length && (isKnownAgentPane(id, v, w) || metaAgent || isMetaPending(v))) {
+        scheduleStartupFallback(th, {
+          task: w?.task || "",
+          paneId: id,
+          scope: "detail",
+          isAlive: alive,
+          liveAgent: (v && v.is_agent) ? v : { status: w?.status || (meta?.status && meta.status !== "shell" ? meta.status : "starting"), created_at: w?.created_at },
+          supW: w,
+        });
+        renderStartupPlaceholder(th, w?.task || "");
       }
     });
     es.addEventListener("patch", (e) => {
@@ -1117,7 +1117,7 @@
     es.addEventListener("log", (e) => {
       if (!alive()) return;
       const d = JSON.parse(e.data);
-      drawFallback(d.text, { isAlive: alive, paneId: id, metaShell, alert: d.alert, bootOnly: d.boot_only });
+      drawFallback(d.text, { isAlive: alive, paneId: id, metaAgent, alert: d.alert, bootOnly: d.boot_only });
     });
     es.addEventListener("live", (e) => alive() && drawLive(JSON.parse(e.data)));
     es.addEventListener("gone", () => { if (!alive()) return; flushThreadStreamPacer(th); clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
@@ -4340,14 +4340,14 @@
       if (el.id === "wd-thread") {
         syncWorkerTodoUI(null);
         const ctx = resolveWorkerContext();
-        if ((ctx.liveAgent && ctx.liveAgent.is_agent) || isBootingAgentWorker(ctx)) {
+        if (isKnownAgentWorker(ctx)) {
           renderStartupPlaceholder(el, ctx.supW?.task || "");
           return;
         }
       } else if (el.id === "thread" && current) {
         const curAgent = find(current);
-        const curW = getWorkerLookup().byPane.get(current);
-        if ((curAgent && curAgent.is_agent) || isBootingPane(current, curAgent, curW)) {
+        const curW = findWorkerForPane(current, curAgent);
+        if (isKnownAgentPane(current, curAgent, curW)) {
           renderStartupPlaceholder(el, curW?.task || "");
           return;
         }
@@ -4357,7 +4357,7 @@
       el._startupBriefAutoExpanded = false;
       el._hasInitialTaskAtTop = false;
       el.innerHTML = `<div class="thread-empty">${empty}</div>`;
-      el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._lazyRuns = null; el._startupTermMounted = false; el._hasRunningStep = false; el._isEnded = false;
+      el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._lazyRuns = null; el._hasRunningStep = false; el._isEnded = false;
       if (el.id === "wd-thread") {
         el._awaitingLoad = false;
         el.classList?.remove?.("is-switching-load");
@@ -4370,15 +4370,14 @@
       el.classList?.remove?.("is-switching-load");
     }
     clearStartupFallback(el);
-    el._startupTermMounted = false;
     const wdCtx = el.id === "wd-thread" ? resolveWorkerContext() : null;
     const curPaneObj = el.id === "thread" && current ? find(current) : null;
     const fullTask = wdCtx
       ? (wdCtx.supW?.task || "")
-      : (el.id === "thread" && current ? (getWorkerLookup().byPane.get(current)?.task || "") : "");
+      : (el.id === "thread" && current ? (findWorkerForPane(current, curPaneObj)?.task || "") : "");
     const workerCwd = wdCtx
       ? (wdCtx.liveAgent?.cwd || wdCtx.livePane?.cwd || wdCtx.supW?.cwd || wdCtx.past?.cwd || "")
-      : (curPaneObj?.cwd || (current ? getWorkerLookup().byPane.get(current)?.cwd : "") || "");
+      : (curPaneObj?.cwd || (current ? findWorkerForPane(current, curPaneObj)?.cwd : "") || "");
     const workerMach = wdCtx
       ? (wdCtx.liveAgent?.machine || wdCtx.livePane?.machine || wdCtx.supW?.machine || wdCtx.past?.machine || "")
       : (curPaneObj?.machine || "");

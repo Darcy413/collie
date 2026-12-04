@@ -50,6 +50,7 @@ type Server struct {
 	started            map[string]time.Time        // pane → when Collie started an agent there (recorded before launch)
 	firstSeen          map[string]time.Time        // pane → first observation time for non-Collie panes
 	observedNames      map[string]string           // pane → latest agent name observed from herdr
+	paneKinds          map[string]string           // pane → known launched agent kind (before herdr detection)
 	panePrompts        map[string]string           // pane → expected initial prompt/task for concurrent disambiguation
 	paneSessions       map[string]paneBoundSession // pane → explicit session binding (--resume/--conversation/--session-id)
 	excludedSessions   map[string]bool             // "kind:session_id" retired or synced exclusions
@@ -113,6 +114,10 @@ func (s *Server) markStarted(pane string) {
 	if s.customCommandPanes != nil {
 		delete(s.customCommandPanes, local)
 		delete(s.customCommandPanes, pane)
+	}
+	if s.paneKinds != nil {
+		delete(s.paneKinds, local)
+		delete(s.paneKinds, pane)
 	}
 	s.startMu.Unlock()
 
@@ -233,6 +238,136 @@ func (s *Server) pruneFirstSeen(alive map[string]bool, listed func(machine strin
 			delete(s.customCommandPanes, p)
 		}
 	}
+	for p := range s.paneKinds {
+		if _, m := split(p); !alive[p] && listed(m) {
+			delete(s.paneKinds, p)
+		}
+	}
+}
+
+func (s *Server) rememberPaneKind(pane, kind string) {
+	kind = strings.TrimSpace(kind)
+	if pane == "" || kind == "" || strings.EqualFold(kind, "shell") {
+		return
+	}
+	local, _ := split(pane)
+	s.startMu.Lock()
+	if s.paneKinds == nil {
+		s.paneKinds = map[string]string{}
+	}
+	s.paneKinds[local] = kind
+	if pane != local {
+		s.paneKinds[pane] = kind
+	}
+	s.startMu.Unlock()
+}
+
+const launchedAgentBootGrace = 2 * time.Minute
+
+func (s *Server) knownLaunchedPane(pane string, now time.Time) (string, string, bool) {
+	if s == nil || pane == "" {
+		return "", "", false
+	}
+	local, _ := split(pane)
+	s.startMu.Lock()
+	kind := s.paneKinds[pane]
+	if kind == "" {
+		kind = s.paneKinds[local]
+	}
+	if kind == "" && s.paneSessions != nil {
+		if b, ok := s.paneSessions[pane]; ok {
+			kind = b.Kind
+		} else if b, ok := s.paneSessions[local]; ok {
+			kind = b.Kind
+		}
+	}
+	started := s.started[pane]
+	if started.IsZero() {
+		started = s.started[local]
+	}
+	s.startMu.Unlock()
+	kind = strings.TrimSpace(kind)
+	if kind == "" || strings.EqualFold(kind, "shell") {
+		return "", "", false
+	}
+	if s.node || (!started.IsZero() && now.Sub(started) < launchedAgentBootGrace) {
+		return kind, "starting", true
+	}
+	return "", "", false
+}
+
+type activeWorkerPaneInfo struct {
+	Name   string
+	Kind   string
+	Status string
+}
+
+func (sp *Super) activeWorkersByPane() map[string]activeWorkerPaneInfo {
+	if sp == nil {
+		return nil
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil || len(sp.st.Workers) == 0 {
+		return nil
+	}
+	out := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.PaneID == "" {
+			continue
+		}
+		k := strings.TrimSpace(w.Kind)
+		if k == "" || strings.EqualFold(k, "shell") {
+			continue
+		}
+		st := strings.TrimSpace(w.Status)
+		if st == "" || st == "shell" {
+			st = "starting"
+		}
+		info := activeWorkerPaneInfo{Name: w.Name, Kind: k, Status: st}
+		out[w.PaneID] = info
+		if w.Machine == "" {
+			if local, _ := split(w.PaneID); local != "" && local != w.PaneID {
+				out[local] = info
+			}
+		}
+	}
+	return out
+}
+
+// knownAgentPane reports whether pane belongs to an active managed worker or a
+// freshly launched agent pane (even before herdr detects the CLI process).
+func (s *Server) knownAgentPane(pane string) (kind, status string, known bool) {
+	if s == nil || pane == "" {
+		return "", "", false
+	}
+	local, machine := split(pane)
+	if s.sup != nil {
+		s.sup.mu.Lock()
+		if s.sup.st != nil {
+			for _, w := range s.sup.st.Workers {
+				if w == nil || w.Ended || w.PaneID == "" {
+					continue
+				}
+				wLocal, _ := split(w.PaneID)
+				if w.PaneID != pane && !(machine == "" && w.Machine == "" && wLocal == local) {
+					continue
+				}
+				k := strings.TrimSpace(w.Kind)
+				if k == "" || strings.EqualFold(k, "shell") {
+					continue
+				}
+				st := strings.TrimSpace(w.Status)
+				if st == "" || st == "shell" {
+					st = "starting"
+				}
+				s.sup.mu.Unlock()
+				return k, st, true
+			}
+		}
+		s.sup.mu.Unlock()
+	}
+	return s.knownLaunchedPane(pane, time.Now())
 }
 
 // Agent kinds Collie offers in its launcher, mapped to herdr's --kind values.
@@ -562,12 +697,14 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 	var workerCreatedByPane, workerCreatedByName map[string]time.Time
 	var workerErrByPane, workerErrByName map[string]workerStatusOverlay
 	var silencedByPane, silencedByName map[string]bool
+	var activeWorkerByPane map[string]activeWorkerPaneInfo
 	pollNow := time.Now()
 	if s.sup != nil {
 		workerLabelByPane, workerLabelByName = s.sup.workerLabels()
 		workerCreatedByPane, workerCreatedByName = s.sup.workerCreatedAt()
 		workerErrByPane, workerErrByName = s.sup.workerStatusOverrides()
 		silencedByPane, silencedByName = s.sup.workerBlockedSilencedSet(pollNow)
+		activeWorkerByPane = s.sup.activeWorkersByPane()
 	}
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
 	for _, m := range machines {
@@ -584,6 +721,20 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 			PaneID: p.ID, WorkspaceID: p.WorkspaceID, WorkspaceLabel: labels[p.WorkspaceID],
 			Kind: deref(p.Agent), Status: p.AgentStatus, Cwd: cwd, Title: deref(p.Title),
 			Name: names[p.ID], IsAgent: p.Agent != nil,
+		}
+		if !v.IsAgent {
+			if aw, ok := activeWorkerByPane[p.ID]; ok {
+				v.IsAgent = true
+				v.Kind = aw.Kind
+				v.Status = aw.Status
+				if v.Name == "" {
+					v.Name = aw.Name
+				}
+			} else if pk, pst, ok := s.knownLaunchedPane(p.ID, pollNow); ok {
+				v.IsAgent = true
+				v.Kind = pk
+				v.Status = pst
+			}
 		}
 		var local string
 		local, v.Machine = split(p.ID)
@@ -1072,6 +1223,7 @@ func (s *Server) openShell(w http.ResponseWriter, r *http.Request, dir, label st
 func (s *Server) preparePaneLaunch(ctx context.Context, machine, kind, paneID, name, cwd, initialPrompt string, args []string) string {
 	kind = canonicalSessionKind(kind)
 	s.markStarted(paneID)
+	s.rememberPaneKind(paneID, kind)
 	explicitSess := explicitSessionArg(kind, args)
 	promptForMatch := ""
 	if explicitSess != "" {

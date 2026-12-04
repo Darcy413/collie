@@ -126,9 +126,9 @@ var (
 		`authentication\s+required\.?\s+please\s+visit\s+the\s+url\s+to\s+log\s*in` +
 		`)`)
 
-	// Paired cues for TUI login-method selectors (Antigravity, Claude Code, Codex).
-	cliAuthSelectHeaderRe = regexp.MustCompile(`(?i)(?:select\s+login\s+method|choose\s+(?:a\s+)?login\s+method|choose\s+how\s+to\s+sign\s+in|how\s+would\s+you\s+like\s+to\s+sign\s+in|sign\s+in\s+to\s+(?:antigravity|claude|codex|cursor))`)
-	cliAuthSelectOptionRe = regexp.MustCompile(`(?i)(?:google\s+oauth|use\s+a\s+google\s+cloud\s+project|claude\s+account(?:\s+with\s+subscription)?|anthropic\s+console\s+account|sign\s+in\s+with\s+chatgpt|sign\s+in\s+with\s+api\s+key|device\s+code|login\s+with\s+google)`)
+	// Paired cues for TUI login-method selectors (Antigravity, Claude Code, Codex, Gemini).
+	cliAuthSelectHeaderRe = regexp.MustCompile(`(?i)(?:select\s+(?:login|auth)\s+method|choose\s+(?:a\s+)?(?:login|auth)\s+method|choose\s+how\s+to\s+sign\s+in|how\s+would\s+you\s+like\s+to\s+sign\s+in|sign\s+in\s+to\s+(?:antigravity|claude|codex|cursor|gemini))`)
+	cliAuthSelectOptionRe = regexp.MustCompile(`(?i)(?:google\s+oauth|use\s+a\s+google\s+cloud\s+project|use\s+gemini\s+api\s+key|claude\s+account(?:\s+with\s+subscription)?|anthropic\s+console\s+account|sign\s+in\s+with\s+chatgpt|sign\s+in\s+with\s+api\s+key|device\s+code|login\s+with\s+google)`)
 
 	// Paired cues for Codex / Claude welcome sign-in screens without a "Select login method" title.
 	cliAuthWelcomeSignInRe = regexp.MustCompile(`(?i)(?:sign\s+in\s+with\s+chatgpt)`)

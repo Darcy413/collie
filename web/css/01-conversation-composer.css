@@ -1914,14 +1914,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.wd-startup-term {
-  max-height: min(46vh, 360px);
-  overflow: auto;
-  font-size: 12px;
-  line-height: 1.55;
-}
-.wd-startup-term.is-alert { border-color: var(--attn-line); }
-.wd-startup-term.is-alert-error { border-color: color-mix(in srgb, var(--danger) 38%, var(--line)); }
 @media (prefers-reduced-motion: no-preference) {
   .wd-startup-fallback {
     animation: fold-reveal 160ms cubic-bezier(.22, 1, .36, 1);

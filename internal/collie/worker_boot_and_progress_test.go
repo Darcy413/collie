@@ -2,14 +2,19 @@ package collie
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestClassifyStartupLog(t *testing.T) {
@@ -104,6 +109,76 @@ func TestClassifyStartupLog(t *testing.T) {
 				`ok internal/collie 1.2s`,
 			}, "\n"),
 			wantBootOnly: false,
+			wantAlert:    "",
+		},
+		{
+			name: "codex_launch_flags_and_banner",
+			raw: strings.Join([]string{
+				`dev@box:~/repo$ codex --dangerously-bypass-approvals-and-sandbox -m gpt-5.4 -c model_reasoning_effort="high"`,
+				`>_ OpenAI Codex`,
+				`❯ `,
+			}, "\n"),
+			wantBootOnly: true,
+			wantAlert:    "",
+		},
+		{
+			name: "codex_hooks_need_review_prompt",
+			raw: strings.Join([]string{
+				`Hooks need review`,
+				` 1 hook is new or changed.`,
+				`› 1. Review hooks`,
+				`  2. Trust all and continue`,
+			}, "\n"),
+			wantBootOnly: false,
+			wantAlert:    "prompt",
+		},
+		{
+			name: "codex_folder_trust_contents",
+			raw: strings.Join([]string{
+				`Do you trust the contents of this directory?`,
+				`› 1. Yes, continue`,
+				`  2. No, quit`,
+			}, "\n"),
+			wantBootOnly: false,
+			wantAlert:    "prompt",
+		},
+		{
+			name: "codex_tui_login_wall",
+			raw: strings.Join([]string{
+				`Welcome to Codex`,
+				`Sign in with ChatGPT`,
+				`Sign in with API key`,
+			}, "\n"),
+			wantBootOnly: false,
+			wantAlert:    "auth",
+		},
+		{
+			name: "codex_command_not_found",
+			raw: strings.Join([]string{
+				`dev@box:~/repo$ codex --dangerously-bypass-approvals-and-sandbox`,
+				`bash: codex: command not found`,
+			}, "\n"),
+			wantBootOnly: false,
+			wantAlert:    "error",
+		},
+		{
+			name: "gemini_auth_method_selector",
+			raw: strings.Join([]string{
+				`Select Auth Method`,
+				`1. Login with Google`,
+				`2. Use Gemini API Key`,
+			}, "\n"),
+			wantBootOnly: false,
+			wantAlert:    "auth",
+		},
+		{
+			name: "gemini_launch_flags_and_banner",
+			raw: strings.Join([]string{
+				`dev@box:~/repo$ gemini --approval-mode yolo`,
+				`Gemini CLI`,
+				`Loading…`,
+			}, "\n"),
+			wantBootOnly: true,
 			wantAlert:    "",
 		},
 	}
@@ -343,7 +418,7 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(src.includes(".wd-startup-btn.is-ghost"), name + " must style quiet on-demand terminal button in startup rail");
   assert.ok(src.includes(".wd-startup-note.is-delayed.is-alert"), name + " must highlight startup alert fallback");
-  assert.ok(src.includes(".wd-startup-term.is-alert"), name + " must highlight startup alert terminal card");
+  assert.ok(!src.includes(".wd-startup-term"), name + " must not keep removed .wd-startup-term styles");
   assert.ok(src.includes(".side.is-plan-a .sub-todo-ratio"), name + " must style sidebar tabular-nums todo ratio");
 }
 for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
@@ -607,53 +682,59 @@ assert.ok(openedES[openedES.length - 1].url.includes("/stream?mode=screen"), "op
 getEl("#wd-mode-seg").dispatch("click", { target: wdModeChatBtn });
 assert.equal(T.curWdMode(), "chat", "returns to chat mode cleanly");
 
-// Re-emit startup log and advance past 20s -> automatically cuts over to highlighted terminal fallback
+// Re-emit startup log and advance past 20s -> automatically cuts over to delayed notice WITHOUT raw terminal text
 const esA2 = openedES[openedES.length - 1];
 esA2.emit("meta", { kind: "claude", status: "working", structured: false });
 esA2.emit("log", { text: cliFlagsEcho, boot_only: true });
 advanceTimers(6000); // worker age now 21s > 20s
-assert.ok(wdThread.innerHTML.includes("wd-startup-fallback") && wdThread.innerHTML.includes("wd-startup-note is-delayed is-timeout"), "after 20s with no transcript, auto-switches to highlighted timeout fallback");
-assert.ok(wdThread.innerHTML.includes("wd-startup-term"), "timeout fallback shows terminal output");
+assert.ok(wdThread.innerHTML.includes("wd-startup-fallback") && wdThread.innerHTML.includes("wd-startup-note is-delayed is-timeout"), "after 20s with no transcript, auto-switches to highlighted timeout notice");
+assert.ok(wdThread.innerHTML.includes('data-act="startup-term"'), "timeout notice preserves manual terminal button");
+assert.ok(!wdThread.innerHTML.includes("wd-startup-term") && !wdThread.innerHTML.includes("--dangerously-skip-permissions") && !wdThread.innerHTML.includes("Claude Code v2.4.0"), "timeout notice must NEVER auto-expand raw terminal output");
 T.closeWorkerDrawer({ immediate: true });
 
-// ─── Case B: Immediate highlighted cutover on auth / trust / error BEFORE 20s ───
-for (const [idx, [label, logPayload, wantCls, wantCopy]] of [
-  ["auth_timeout", { text: cliFlagsEcho + "\n⏺ Login reached its time limit · Please run /login", alert: "auth" }, "is-alert-auth", "检测到登录或鉴权提示"],
-  ["trust_prompt", { text: "Do you trust the files in this folder?\n❯ 1. Yes, trust this folder\n  2. No, exit", alert: "prompt" }, "is-alert-prompt", "检测到终端确认或信任弹窗"],
-  ["cli_error_fallback_client_detect", { text: cliFlagsEcho + "\nbash: claude: command not found" }, "is-alert-error", "检测到启动报错"],
-  ["trust_prompt_client_detect", { text: cliFlagsEcho + "\nDo you trust the files in this folder?\n❯ 1. Yes" }, "is-alert-prompt", "检测到终端确认或信任弹窗"],
+// ─── Case B: Immediate highlighted cutover on auth / trust / error BEFORE 20s (Claude + Codex + server empty-text alerts), zero raw terminal text ───
+for (const [idx, [label, engineKind, logPayload, wantCls, wantCopy]] of [
+  ["auth_timeout_server_empty", "claude", { text: "", alert: "auth" }, "is-alert-auth", "请打开实时终端完成登录"],
+  ["trust_prompt_server_empty", "codex", { text: "", alert: "prompt" }, "is-alert-prompt", "请打开实时终端处理"],
+  ["startup_error_server_empty", "codex", { text: "", alert: "error" }, "is-alert-error", "请打开实时终端查看详情"],
+  ["codex_auth_client_detect", "codex", { text: "dev@box$ codex --dangerously-bypass-approvals-and-sandbox\nSign in with ChatGPT\nSign in with API key" }, "is-alert-auth", "请打开实时终端完成登录"],
+  ["codex_hooks_client_detect", "codex", { text: "Hooks need review\n 1 hook is new or changed.\n› 1. Review hooks" }, "is-alert-prompt", "请打开实时终端处理"],
+  ["codex_trust_client_detect", "codex", { text: "Do you trust the contents of this directory?\n› 1. Yes, continue" }, "is-alert-prompt", "请打开实时终端处理"],
+  ["cli_error_fallback_client_detect", "claude", { text: cliFlagsEcho + "\nbash: claude: command not found" }, "is-alert-error", "请打开实时终端查看详情"],
+  ["trust_prompt_client_detect", "claude", { text: cliFlagsEcho + "\nDo you trust the files in this folder?\n❯ 1. Yes" }, "is-alert-prompt", "请打开实时终端处理"],
 ].entries()) {
   const pid = "w1:p" + (10 + idx);
   const wName = "wk-alert-" + idx;
   const createdNow = new FakeDate(nowMs - 2000).toISOString();
   T.setState({
     ok: true,
-    agents: [{ pane_id: pid, name: wName, label: "优化启动体验", kind: "claude", status: "starting", is_agent: true, cwd: "/tmp/repo", created_at: createdNow }],
+    agents: [{ pane_id: pid, name: wName, label: "优化启动体验", kind: engineKind, status: "starting", is_agent: true, cwd: "/tmp/repo", created_at: createdNow }],
     shells: [],
     machines: [{ id: "", name: "local", local: true, online: true }],
   });
   T.setSup({
     router: { status: "idle", alive: true },
-    workers: [{ name: wName, label: "优化启动体验", pane_id: pid, kind: "claude", status: "starting", task: "Check alert", cwd: "/tmp/repo", created_at: createdNow, ended: false }],
+    workers: [{ name: wName, label: "优化启动体验", pane_id: pid, kind: engineKind, status: "starting", task: "Check alert", cwd: "/tmp/repo", created_at: createdNow, ended: false }],
     entries: [],
   });
   T.openWorkerDrawer({ worker: wName, immediate: true });
   const esB = openedES[openedES.length - 1];
-  esB.emit("meta", { kind: "claude", status: "starting", structured: false });
+  esB.emit("meta", { kind: engineKind, status: "starting", structured: false });
   esB.emit("log", logPayload);
   assert.ok(wdThread.innerHTML.includes("wd-startup-fallback"), label + ": alert switches immediately before 20s");
   assert.ok(wdThread.innerHTML.includes("is-alert") && wdThread.innerHTML.includes(wantCls), label + ": renders alert highlight class " + wantCls);
-  assert.ok(wdThread.innerHTML.includes(wantCopy), label + ": renders localized alert copy");
-  assert.ok(wdThread.innerHTML.includes("wd-startup-term is-alert"), label + ": highlights terminal card");
+  assert.ok(wdThread.innerHTML.includes(wantCopy), label + ": renders actionable localized guidance");
+  assert.ok(wdThread.innerHTML.includes('data-act="startup-term"') && wdThread.innerHTML.includes("打开实时终端"), label + ": preserves manual terminal button");
+  assert.ok(!wdThread.innerHTML.includes("wd-startup-term") && !wdThread.innerHTML.includes("termcard") && !wdThread.innerHTML.includes("command not found") && !wdThread.innerHTML.includes("Hooks need review") && !wdThread.innerHTML.includes("Sign in with ChatGPT"), label + ": never leaks raw terminal text on alert");
   // Structured transcript arriving later clears alert fallback
   esB.emit("patch", { base: 0, from: 0, msgs: [{ kind: "user", text: "Check alert" }, { kind: "assistant", text: "Recovered." }] });
   assert.ok(!wdThread.innerHTML.includes("wd-startup-fallback") && wdThread.innerHTML.includes("Recovered."), label + ": structured patch restores normal thread");
   T.closeWorkerDrawer({ immediate: true });
 }
 
-// ─── Case C: Standalone #detail booting worker before herdr sets is_agent hides raw shell launch flags ───
+// ─── Case C: Standalone #detail booting Codex worker before herdr sets is_agent (and past 90s) hides raw shell launch flags ───
 {
-  const createdNow = new FakeDate(nowMs - 3000).toISOString();
+  const createdOld = new FakeDate(nowMs - 150000).toISOString();
   T.setState({
     ok: true,
     agents: [],
@@ -662,18 +743,20 @@ for (const [idx, [label, logPayload, wantCls, wantCopy]] of [
   });
   T.setSup({
     router: { status: "idle", alive: true },
-    workers: [{ name: "wk-fresh", label: "刚启动", pane_id: "w9:p1", kind: "claude", status: "starting", task: "Fresh detail check", cwd: "/tmp/repo", created_at: createdNow, ended: false }],
+    workers: [{ name: "wk-fresh", label: "刚启动", pane_id: "w9:p1", kind: "codex", status: "starting", task: "Fresh detail check", cwd: "/tmp/repo", created_at: createdOld, ended: false }],
     entries: [],
   });
   T.setView("pane");
   T.setCurrent("w9:p1");
-  assert.equal(T.curMode(), "chat", "booting worker opens in chat mode even before herdr marks is_agent");
+  assert.equal(T.curMode(), "chat", "booting Codex worker opens in chat mode even before herdr marks is_agent or past 90s");
   T.openChat("w9:p1");
   const esC = openedES[openedES.length - 1];
   esC.emit("meta", { kind: "", status: "shell", structured: false });
-  esC.emit("log", { text: cliFlagsEcho, boot_only: true });
+  esC.emit("log", { text: "dev@box:~/repo$ codex --dangerously-bypass-approvals-and-sandbox\n>_ OpenAI Codex", boot_only: true });
   const detailTh = getEl("#thread");
-  assert.ok(detailTh.innerHTML.includes("正在启动，等待首条输出…") && !detailTh.innerHTML.includes("--dangerously-skip-permissions"), "standalone detail hides launch flags during booting");
+  assert.ok(detailTh.innerHTML.includes("正在启动，等待首条输出…") && !detailTh.innerHTML.includes("--dangerously-bypass") && !detailTh.innerHTML.includes("termcard"), "standalone detail hides launch flags during booting");
+  advanceTimers(T.STARTUP_FALLBACK_MS + 500);
+  assert.ok(detailTh.innerHTML.includes("wd-startup-fallback") && !detailTh.innerHTML.includes("wd-startup-term") && !detailTh.innerHTML.includes("OpenAI Codex"), "standalone detail timeout never leaks raw Codex terminal output");
   T.closeStream();
   T.setView("collie");
 }
@@ -856,4 +939,437 @@ console.log("ALL_WORKER_BOOT_AND_PROGRESS_TESTS_OK");
 		t.Fatalf("web worker boot & sidebar progress test failed: %v\n%s", err, out)
 	}
 	t.Log(string(out))
+}
+
+type sseTestRecorder struct {
+	mu      sync.Mutex
+	hdr     http.Header
+	code    int
+	buf     bytes.Buffer
+	flushed chan struct{}
+}
+
+func newSSETestRecorder() *sseTestRecorder {
+	return &sseTestRecorder{
+		hdr:     make(http.Header),
+		flushed: make(chan struct{}, 64),
+	}
+}
+
+func (r *sseTestRecorder) Header() http.Header         { return r.hdr }
+func (r *sseTestRecorder) WriteHeader(statusCode int)  { r.mu.Lock(); r.code = statusCode; r.mu.Unlock() }
+func (r *sseTestRecorder) Write(p []byte) (int, error) { r.mu.Lock(); defer r.mu.Unlock(); return r.buf.Write(p) }
+func (r *sseTestRecorder) Flush() {
+	select {
+	case r.flushed <- struct{}{}:
+	default:
+	}
+}
+
+type parsedSSEEvent struct {
+	Event string
+	Data  map[string]any
+}
+
+func (r *sseTestRecorder) events() []parsedSSEEvent {
+	r.mu.Lock()
+	raw := r.buf.String()
+	r.mu.Unlock()
+	var out []parsedSSEEvent
+	for _, block := range strings.Split(raw, "\n\n") {
+		var ev, data string
+		for _, ln := range strings.Split(block, "\n") {
+			if strings.HasPrefix(ln, "event: ") {
+				ev = strings.TrimSpace(strings.TrimPrefix(ln, "event: "))
+			} else if strings.HasPrefix(ln, "data: ") {
+				data = strings.TrimSpace(strings.TrimPrefix(ln, "data: "))
+			}
+		}
+		if ev == "" || data == "" {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(data), &m) == nil {
+			out = append(out, parsedSSEEvent{Event: ev, Data: m})
+		}
+	}
+	return out
+}
+
+func TestStreamChatKnownWorkerOmitsRawTerminalLogAndPreservesAgentMeta(t *testing.T) {
+	t.Parallel()
+
+	type mockState struct {
+		mu        sync.Mutex
+		agentKind *string
+		agentSt   string
+		screen    string
+	}
+	newMockServer := func(ms *mockState) *herdrConn {
+		return &herdrConn{
+			dial: func(ctx context.Context) (net.Conn, error) {
+				c1, c2 := net.Pipe()
+				go func() {
+					defer c2.Close()
+					line, err := bufio.NewReader(c2).ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					var req struct {
+						ID     string         `json:"id"`
+						Method string         `json:"method"`
+						Params map[string]any `json:"params"`
+					}
+					_ = json.Unmarshal(line, &req)
+					ms.mu.Lock()
+					ak := ms.agentKind
+					ast := ms.agentSt
+					scr := ms.screen
+					ms.mu.Unlock()
+					var res any
+					switch req.Method {
+					case "agent.get":
+						res = map[string]any{
+							"agent": map[string]any{
+								"name":         "wk-test",
+								"agent":        ak,
+								"agent_status": ast,
+								"cwd":          "/tmp/repo",
+							},
+						}
+					case "pane.read":
+						res = map[string]any{
+							"read": map[string]any{
+								"text":     scr,
+								"revision": 1,
+							},
+						}
+					default:
+						res = map[string]any{"ok": true}
+					}
+					b, _ := json.Marshal(map[string]any{"id": req.ID, "result": res})
+					_, _ = c2.Write(append(b, '\n'))
+				}()
+				return c1, nil
+			},
+		}
+	}
+
+	waitEvents := func(t *testing.T, rec *sseTestRecorder, pred func([]parsedSSEEvent) bool) []parsedSSEEvent {
+		t.Helper()
+		deadline := time.After(4 * time.Second)
+		for {
+			evs := rec.events()
+			if pred(evs) {
+				return evs
+			}
+			select {
+			case <-rec.flushed:
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE events; got %+v", rec.events())
+			}
+		}
+	}
+
+	t.Run("codex_worker_before_herdr_detect_omits_raw_text_and_surfaces_alerts", func(t *testing.T) {
+		t.Parallel()
+		ms := &mockState{
+			agentKind: nil, // herdr has not detected codex yet
+			agentSt:   "",
+			screen:    "dev@box:~/repo$ codex --dangerously-bypass-approvals-and-sandbox -m gpt-5.4\n>_ OpenAI Codex\n❯ ",
+		}
+		h := newHerdr(filepath.Join(t.TempDir(), "mock.sock"), "devbox", t.TempDir())
+		h.local.conn = newMockServer(ms)
+		srv := &Server{
+			home:  t.TempDir(),
+			herdr: h,
+			sup: &Super{
+				st: &State{
+					Workers: map[string]*Worker{
+						"wk-codex": {
+							Name:      "wk-codex",
+							PaneID:    "w1:p1",
+							Kind:      "codex",
+							Status:    "starting",
+							CreatedAt: time.Now().Add(-3 * time.Minute), // even past old 90s grace
+							Ended:     false,
+						},
+					},
+				},
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req := httptest.NewRequest(http.MethodGet, "/api/panes/w1:p1/chat", nil).WithContext(ctx)
+		req.SetPathValue("id", "w1:p1")
+		rec := newSSETestRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.streamChat(rec, req)
+		}()
+
+		evs := waitEvents(t, rec, func(es []parsedSSEEvent) bool {
+			hasMeta, hasLog := false, false
+			for _, e := range es {
+				if e.Event == "meta" {
+					hasMeta = true
+				}
+				if e.Event == "log" {
+					hasLog = true
+				}
+			}
+			return hasMeta && hasLog
+		})
+
+		var metaEv, logEv *parsedSSEEvent
+		for i := range evs {
+			if evs[i].Event == "meta" && metaEv == nil {
+				metaEv = &evs[i]
+			}
+			if evs[i].Event == "log" && logEv == nil {
+				logEv = &evs[i]
+			}
+		}
+		if metaEv == nil || metaEv.Data["kind"] != "codex" || metaEv.Data["status"] != "starting" {
+			t.Fatalf("meta = %+v, want kind=codex status=starting (never shell)", metaEv)
+		}
+		if logEv == nil || logEv.Data["text"] != "" {
+			t.Fatalf("known worker startup log must omit raw terminal text, got %+v", logEv)
+		}
+		if logEv.Data["boot_only"] != true {
+			t.Fatalf("boot banner log must set boot_only=true, got %+v", logEv)
+		}
+
+		// Transition terminal to Codex Hooks review prompt -> emits alert="prompt" STILL with empty text.
+		ms.mu.Lock()
+		ms.screen = "Hooks need review\n 1 hook is new or changed.\n› 1. Review hooks\n  2. Trust all and continue"
+		ms.mu.Unlock()
+
+		evs2 := waitEvents(t, rec, func(es []parsedSSEEvent) bool {
+			for _, e := range es {
+				if e.Event == "log" && e.Data["alert"] == "prompt" {
+					return true
+				}
+			}
+			return false
+		})
+		for _, e := range evs2 {
+			if e.Event == "log" && e.Data["text"] != "" {
+				t.Fatalf("known worker SSE log leaked raw text: %+v", e.Data)
+			}
+		}
+		cancel()
+		<-done
+	})
+
+	t.Run("remote_node_pane_context_preserves_agent_meta_and_omits_raw_text", func(t *testing.T) {
+		t.Parallel()
+		ms := &mockState{
+			agentKind: nil,
+			screen:    "Welcome to Codex\nSign in with ChatGPT\nSign in with API key",
+		}
+		h := newHerdr(filepath.Join(t.TempDir(), "mock.sock"), "mac", t.TempDir())
+		h.local.conn = newMockServer(ms)
+		srv := &Server{
+			home:  t.TempDir(),
+			herdr: h,
+			node:  true,
+		}
+		srv.applyNodePaneContext(nodePaneContext{
+			PaneID:      "w8:p1",
+			Name:        "mac-codex",
+			Kind:        "codex",
+			MarkStarted: true,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req := httptest.NewRequest(http.MethodGet, "/api/panes/w8:p1/chat", nil).WithContext(ctx)
+		req.SetPathValue("id", "w8:p1")
+		rec := newSSETestRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.streamChat(rec, req)
+		}()
+
+		evs := waitEvents(t, rec, func(es []parsedSSEEvent) bool {
+			for _, e := range es {
+				if e.Event == "log" && e.Data["alert"] == "auth" {
+					return true
+				}
+			}
+			return false
+		})
+		sawMeta := false
+		for _, e := range evs {
+			if e.Event == "meta" {
+				sawMeta = true
+				if e.Data["kind"] != "codex" || e.Data["status"] == "shell" {
+					t.Fatalf("remote node meta = %+v, want kind=codex non-shell", e.Data)
+				}
+			}
+			if e.Event == "log" && e.Data["text"] != "" {
+				t.Fatalf("remote node log leaked raw text: %+v", e.Data)
+			}
+		}
+		if !sawMeta {
+			t.Fatal("expected meta event from remote node streamChat")
+		}
+		cancel()
+		<-done
+	})
+
+	t.Run("plain_shell_keeps_raw_terminal_log_fallback", func(t *testing.T) {
+		t.Parallel()
+		ms := &mockState{
+			agentKind: nil,
+			screen:    "$ tail -f app.log\nserver listening on :8080",
+		}
+		h := newHerdr(filepath.Join(t.TempDir(), "mock.sock"), "devbox", t.TempDir())
+		h.local.conn = newMockServer(ms)
+		srv := &Server{
+			home:  t.TempDir(),
+			herdr: h,
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req := httptest.NewRequest(http.MethodGet, "/api/panes/w3:p1/chat", nil).WithContext(ctx)
+		req.SetPathValue("id", "w3:p1")
+		rec := newSSETestRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.streamChat(rec, req)
+		}()
+
+		evs := waitEvents(t, rec, func(es []parsedSSEEvent) bool {
+			for _, e := range es {
+				if e.Event == "log" {
+					return true
+				}
+			}
+			return false
+		})
+		var metaEv, logEv *parsedSSEEvent
+		for i := range evs {
+			if evs[i].Event == "meta" {
+				metaEv = &evs[i]
+			}
+			if evs[i].Event == "log" {
+				logEv = &evs[i]
+			}
+		}
+		if metaEv == nil || metaEv.Data["status"] != "shell" || metaEv.Data["kind"] != "" {
+			t.Fatalf("plain shell meta = %+v, want kind=\"\" status=shell", metaEv)
+		}
+		if logEv == nil || !strings.Contains(logEv.Data["text"].(string), "tail -f app.log") {
+			t.Fatalf("plain shell must keep raw log text, got %+v", logEv)
+		}
+		cancel()
+		<-done
+	})
+}
+
+func TestStatePromotesActiveBootingWorkerOutOfShells(t *testing.T) {
+	home := t.TempDir()
+	mockDial := func(ctx context.Context) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		go func() {
+			defer c2.Close()
+			line, err := bufio.NewReader(c2).ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     string `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(line, &req)
+			var res any
+			switch req.Method {
+			case "workspace.list":
+				res = map[string]any{"workspaces": []map[string]any{
+					{"workspace_id": "w1", "number": 1, "label": "wk-codex"},
+					{"workspace_id": "w2", "number": 2, "label": "standalone-gemini"},
+					{"workspace_id": "w3", "number": 3, "label": "plain-shell"},
+					{"workspace_id": "w4", "number": 4, "label": "ended-wk"},
+				}}
+			case "pane.list":
+				res = map[string]any{"panes": []map[string]any{
+					{"pane_id": "w1:p1", "workspace_id": "w1", "agent": nil, "agent_status": "", "cwd": "/tmp/repo"},
+					{"pane_id": "w2:p1", "workspace_id": "w2", "agent": nil, "agent_status": "", "cwd": "/tmp/repo"},
+					{"pane_id": "w3:p1", "workspace_id": "w3", "agent": nil, "agent_status": "", "cwd": "/tmp/repo"},
+					{"pane_id": "w4:p1", "workspace_id": "w4", "agent": nil, "agent_status": "", "cwd": "/tmp/repo"},
+				}}
+			case "agent.list":
+				res = map[string]any{"agents": []map[string]any{}}
+			default:
+				res = map[string]any{"ok": true}
+			}
+			resp, _ := json.Marshal(map[string]any{"id": req.ID, "result": res})
+			_, _ = c2.Write(append(resp, '\n'))
+		}()
+		return c1, nil
+	}
+
+	h := newHerdr(filepath.Join(home, "mock-herdr.sock"), "devbox", home)
+	h.local.conn.dial = mockDial
+	srv := &Server{
+		home:  home,
+		herdr: h,
+		sup: &Super{
+			st: &State{
+				Workers: map[string]*Worker{
+					"wk-codex": {
+						Name:      "wk-codex",
+						Label:     "Codex 启动排查",
+						PaneID:    "w1:p1",
+						Kind:      "codex",
+						Status:    "starting",
+						CreatedAt: time.Now().Add(-2 * time.Minute),
+						Ended:     false,
+					},
+					"ended-wk": {
+						Name:      "ended-wk",
+						PaneID:    "w4:p1",
+						Kind:      "claude",
+						Status:    "failed",
+						CreatedAt: time.Now().Add(-5 * time.Minute),
+						Ended:     true,
+					},
+				},
+			},
+		},
+	}
+	srv.preparePaneLaunch(context.Background(), "", "gemini", "w2:p1", "standalone-gemini", "/tmp/repo", "", nil)
+
+	st := srv.state(context.Background())
+	if !st.OK {
+		t.Fatalf("state error: %s", st.Error)
+	}
+	agents := map[string]AgentView{}
+	for _, a := range st.Agents {
+		agents[a.PaneID] = a
+	}
+	shells := map[string]AgentView{}
+	for _, sh := range st.Shells {
+		shells[sh.PaneID] = sh
+	}
+
+	if a, ok := agents["w1:p1"]; !ok || !a.IsAgent || a.Kind != "codex" || a.Status != "starting" || a.Label != "Codex 启动排查" {
+		t.Fatalf("active booting worker w1:p1 must be promoted to Agents, got agents=%+v shells=%+v", agents, shells)
+	}
+	if a, ok := agents["w2:p1"]; !ok || !a.IsAgent || a.Kind != "gemini" || a.Status != "starting" {
+		t.Fatalf("recently launched standalone pane w2:p1 must be promoted to Agents, got agents=%+v shells=%+v", agents, shells)
+	}
+	if sh, ok := shells["w3:p1"]; !ok || sh.IsAgent || sh.Status != "shell" {
+		t.Fatalf("plain shell w3:p1 must remain in Shells, got agents=%+v shells=%+v", agents, shells)
+	}
+	if sh, ok := shells["w4:p1"]; !ok || sh.IsAgent || sh.Status != "shell" {
+		t.Fatalf("ended worker pane w4:p1 must remain in Shells, got agents=%+v shells=%+v", agents, shells)
+	}
 }

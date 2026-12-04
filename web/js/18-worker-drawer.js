@@ -480,9 +480,10 @@
     }
   }
   function resolveWorkerContextFor(workerName, paneHint = "", histHint = "") {
-    const { byName, byPane } = getWorkerLookup();
-    const supW = (workerName ? byName.get(workerName) : null) || (paneHint ? byPane.get(paneHint) : null) || null;
-    const livePaneId = (paneHint && find(paneHint) ? paneHint : "")
+    const { byName } = getWorkerLookup();
+    const paneObj = paneHint ? find(paneHint) : null;
+    const supW = (workerName ? byName.get(workerName) : null) || (paneHint ? findWorkerForPane(paneHint, paneObj) : null) || null;
+    const livePaneId = (paneHint && paneObj ? paneHint : "")
       || (workerName ? (paneOf(workerName) || "") : "")
       || (supW && !supW.ended && supW.pane_id && find(supW.pane_id) ? supW.pane_id : "");
     const livePane = livePaneId ? find(livePaneId) : null;
@@ -497,7 +498,7 @@
     const transcriptTarget = !liveAgent
       ? (past?.session ? past : (makeWorkerTranscriptTarget(supW, name) || past || null))
       : (past || null);
-    return { supW, livePaneId, livePane, liveAgent, name, past, transcriptTarget };
+    return { supW, livePaneId, livePane, liveAgent, name, workerName: workerName || "", past, transcriptTarget };
   }
   function resolveWorkerContext() {
     return resolveWorkerContextFor(wdWorkerName, wdPaneId, wdHistId);
@@ -568,23 +569,25 @@
     const { liveAgent, transcriptTarget } = resolveWorkerContextFor(target.worker, target.paneId, target.histId);
     if (!liveAgent && transcriptTarget?.session) prefetchWdHistory(transcriptTarget);
   }
-  const BOOTING_WORKER_GRACE_MS = 90000;
   function isBootingAgentWorker(ctx = null) {
     const c = ctx || resolveWorkerContext();
     const w = c?.supW;
-    if (!w || w.ended) return false;
-    const kind = String(w.kind || "").trim().toLowerCase();
-    if (!kind || kind === "shell") return false;
+    if (!isActiveWorker(w)) return false;
+    if (w.status === "starting") return true;
     const createdMs = parseCreatedMs(w.created_at);
-    if (!createdMs) return false;
-    const age = Date.now() - createdMs;
-    const limit = w.status === "starting" ? BOOTING_WORKER_GRACE_MS : 45000;
-    return age >= -60000 && age < limit;
+    const age = createdMs ? Date.now() - createdMs : 45000;
+    return age >= -60000 && age < 45000;
+  }
+  function isKnownAgentWorker(ctx = null) {
+    const c = ctx || resolveWorkerContext();
+    if (c?.liveAgent?.is_agent || c?.livePane?.is_agent || isActiveWorker(c?.supW)) return true;
+    const wName = c?.workerName !== undefined ? c.workerName : wdWorkerName;
+    return !!(wName && !c?.supW && !c?.past);
   }
   function isWdShell() {
     const v = wdPaneId ? find(wdPaneId) : null;
     if (!v || v.is_agent) return false;
-    if (isBootingAgentWorker()) return false;
+    if (isKnownAgentWorker()) return false;
     return true;
   }
   function supportsWdMoreAnchor() {
@@ -1444,7 +1447,7 @@
     const briefSource = wdThreadEl?._taskBriefPreview || cleanSupIntent || rawSupTask || "";
     const hasEarlierInChat = !!(inChat && earlierCursor(wdThreadEl) > 0);
     const hasRenderedChat = !!(wdThreadEl?._sig || (wdThreadEl?._msgs?.length && !wdThreadEl?._awaitingLoad));
-    const transcriptLoadingInChat = !!(inChat && !hasRenderedChat && (wdThreadEl?._awaitingLoad || liveAgent || past || transcriptTarget || isBootingAgentWorker({ supW })));
+    const transcriptLoadingInChat = !!(inChat && !hasRenderedChat && (wdThreadEl?._awaitingLoad || liveAgent || past || transcriptTarget || isKnownAgentWorker({ supW, workerName: wdWorkerName, liveAgent, past })));
     const hasTaskBriefFold = !!(inChat && (wdThreadEl?._hasTaskBriefFold || rawSupTask || transcriptLoadingInChat || hasEarlierInChat));
     const hasDistinctNotebookTitle = !!(wdTaskTitle && wdTaskTitle !== name && !isSameBriefText(cleanSummary, briefSource));
     const showTopSummary = !!cleanSummary && (!hasTaskBriefFold || hasDistinctNotebookTitle);
@@ -1484,6 +1487,7 @@
         applyWdModeUI();
         openWorkerDrawerStream({ preserve: true });
       }
+      if (curWdMode() === "chat") syncStartupTask(wdThreadEl, supW?.task);
     } else {
       if (wdWasLive) {
         handleWdLiveEnded(dispTitle, status);
@@ -2251,20 +2255,16 @@
         }
         wdPatchDrawRAF = rafId;
       };
-      let wdMetaShell = false;
+      let wdMetaAgent = false;
       let receivedPatch = false;
       const showStartup = (logText = null, logMeta = null) => {
         if (!alive() || wdThreadEl._msgs?.length) return;
         const ctx = resolveWorkerContext();
-        const booting = isBootingAgentWorker(ctx);
-        const liveIsAgent = !!(ctx.liveAgent && ctx.liveAgent.is_agent);
-        const supIsAgent = !!(ctx.supW && !ctx.supW.ended && ctx.supW.kind && ctx.supW.kind !== "shell");
-        const isStillAgent = liveIsAgent || booting || (supIsAgent && !wdMetaShell);
+        const isStillAgent = isKnownAgentWorker(ctx) || wdMetaAgent;
         if (!isStillAgent) {
           clearSkel();
-          const fallbackTxt = logText !== null ? logText : (wdThreadEl._startup?.lastLog || "");
-          if (fallbackTxt || logText !== null) {
-            renderPlainShellFallback(wdThreadEl, fallbackTxt);
+          if (logText !== null) {
+            renderPlainShellFallback(wdThreadEl, logText);
           } else {
             clearStartupFallback(wdThreadEl);
           }
@@ -2276,7 +2276,7 @@
           paneId: id,
           scope: "wd",
           isAlive: alive,
-          liveAgent: ctx.liveAgent || (booting ? { status: ctx.supW?.status || "starting", created_at: ctx.supW?.created_at } : null),
+          liveAgent: ctx.liveAgent || { status: ctx.supW?.status || "starting", created_at: ctx.supW?.created_at },
           supW: ctx.supW,
           alert: logMeta?.alert,
           bootOnly: logMeta?.boot_only,
@@ -2294,19 +2294,9 @@
         const hasCachedFrame = !!(wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._sig);
         if (isMatureLiveWorker(ctx) || hasCachedFrame) {
           const alertHit = logText !== null ? resolveStartupLogAlert(cleanLog(logText), stOpts) : "";
-          if (wdThreadEl._matureStartupGraceTimer && !alertHit) {
-            if (logText !== null && wdThreadEl._startup) {
-              wdThreadEl._startup.lastLog = String(logText || "");
-              wdThreadEl._startup.hasLog = cleanLog(wdThreadEl._startup.lastLog).trim().length > 0;
-            }
-            return;
-          }
+          if (wdThreadEl._matureStartupGraceTimer && !alertHit) return;
           if (!alertHit && !wdThreadEl._startup && (hasCachedFrame || wdThreadEl._awaitingLoad || wdThreadEl._hadRealProgress || wdThreadEl.querySelector?.(".thread-skel"))) {
-            const st = scheduleStartupFallback(wdThreadEl, stOpts);
-            if (logText !== null && st) {
-              st.lastLog = String(logText || "");
-              st.hasLog = cleanLog(st.lastLog).trim().length > 0;
-            }
+            scheduleStartupFallback(wdThreadEl, stOpts);
             wdThreadEl._matureStartupGraceTimer = setTimeout(() => {
               wdThreadEl._matureStartupGraceTimer = 0;
               if (!alive() || wdThreadEl._msgs?.length) return;
@@ -2354,7 +2344,7 @@
       wdStream.addEventListener("meta", (e) => {
         if (!alive()) return;
         const meta = JSON.parse(e.data);
-        wdMetaShell = !!(meta && (meta.status === "shell" || !meta.kind));
+        wdMetaAgent = !!(meta && meta.kind && meta.status !== "shell");
         if (meta && meta.structured === true) {
           if (wdThreadEl._startup?.timer) {
             clearTimeout(wdThreadEl._startup.timer);

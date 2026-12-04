@@ -763,6 +763,9 @@ func (s *Server) applyNodePaneContext(pc nodePaneContext) {
 		if pc.MarkStarted {
 			s.markStarted(local)
 		}
+		if pc.Kind != "" {
+			s.rememberPaneKind(local, canonicalSessionKind(pc.Kind))
+		}
 		if pc.Name != "" {
 			s.observePaneName(local, pc.Name)
 			if s.herdr != nil {

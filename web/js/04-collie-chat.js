@@ -772,6 +772,17 @@
     _workerLookupCache = { ref: workers, len: workers.length, byPane, byName };
     return _workerLookupCache;
   }
+  function findWorkerForPane(paneId, v = null) {
+    const { byPane, byName } = getWorkerLookup();
+    const byP = paneId ? byPane.get(paneId) : null;
+    if (byP && !byP.ended) return byP;
+    for (const nm of [v?.name, v?.workspace_label]) {
+      if (!nm || nm === ROUTER) continue;
+      const byN = byName.get(nm);
+      if (byN && !byN.ended && (!byN.pane_id || byN.pane_id === paneId)) return byN;
+    }
+    return byP || null;
+  }
   function findWorkerForAgent(v) {
     if (!v || !v.is_agent || v.name === ROUTER) return null;
     const { byPane, byName } = getWorkerLookup();
