@@ -2175,7 +2175,7 @@
     }
     const b = ev.target.closest("[data-copy]");
     if (!b) return;
-    const e = chatEntries().find((x) => x.id === b.dataset.copy);
+    const e = findChatEntryById(b.dataset.copy);
     if (e) toast(await copyText(e.text) ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败"), "");
   });
   // A reply's quote: open the reply-thread drawer when part of a chain (or locate in main chat when already open / standalone).

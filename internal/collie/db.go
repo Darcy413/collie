@@ -1098,6 +1098,55 @@ func entryHistoryUntil(db *sql.DB, thread string, before, until int64, pad, maxR
 	return out, more
 }
 
+// entryHistoryAfter reads a thread's chat strictly after entry number `after`,
+// oldest first, up to `limit` rows, plus whether additional newer rows exist.
+func entryHistoryAfter(db *sql.DB, thread string, after int64, limit int) ([]*Entry, bool) {
+	if db == nil || limit <= 0 {
+		return nil, false
+	}
+	var out []*Entry
+	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n > ? ORDER BY n ASC LIMIT ?`,
+		func(e *Entry) { out = append(out, e) }, thread, thread, after, limit+1)
+	hasNewer := len(out) > limit
+	if hasNewer {
+		out = out[:limit]
+	}
+	return out, hasNewer
+}
+
+// entryHistoryWindow reads a bidirectional window around `anchor`: up to `win`
+// entries strictly older than `anchor`, `anchor` itself (when present), and up
+// to `win` entries strictly newer than `anchor`, returned oldest first with
+// hasOlder / hasNewer flags for both edges.
+func entryHistoryWindow(db *sql.DB, thread string, anchor int64, win int) (entries []*Entry, hasOlder, hasNewer bool) {
+	if db == nil || anchor <= 0 || win <= 0 {
+		return nil, false, false
+	}
+	older := entryHistory(db, thread, anchor, win+1)
+	hasOlder = len(older) > win
+	if hasOlder {
+		older = older[:win]
+	}
+	for i, j := 0, len(older)-1; i < j; i, j = i+1, j-1 {
+		older[i], older[j] = older[j], older[i]
+	}
+	var newer []*Entry
+	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n >= ? ORDER BY n ASC LIMIT ?`,
+		func(e *Entry) { newer = append(newer, e) }, thread, thread, anchor, win+2)
+	wantNewer := win
+	if len(newer) > 0 && idNum(newer[0].ID) == anchor {
+		wantNewer = win + 1
+	}
+	hasNewer = len(newer) > wantNewer
+	if hasNewer {
+		newer = newer[:wantNewer]
+	}
+	entries = make([]*Entry, 0, len(older)+len(newer))
+	entries = append(entries, older...)
+	entries = append(entries, newer...)
+	return entries, hasOlder, hasNewer
+}
+
 // threadEntries reads all stored entries of a thread from SQLite, newest first.
 func threadEntries(db *sql.DB, thread string) []*Entry {
 	if db == nil {

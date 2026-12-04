@@ -1284,7 +1284,7 @@
       sidePaneActiveMode = targetTab;
       sidePaneOverlay = targetTab;
       if (targetTab === "threads") {
-        const entries = chatEntries();
+        const entries = allKnownEntries();
         renderCollieThreadsMenu(computeReplyThreads(entries), entries);
       }
       holdScrimImmediate(notesScrim);
@@ -1309,7 +1309,7 @@
       return true;
     }
     if (entry.kind === "thread" && entry.entryId) {
-      const info = computeReplyThreads(chatEntries());
+      const info = computeReplyThreads(allKnownEntries());
       const resolved = resolveThread(info, entry.entryId, entry.anchorId || entry.entryId);
       if (!resolved) return false;
       openThreadDrawer(resolved.rootId, "", entry.anchorId || resolved.rootId, {
@@ -1349,7 +1349,7 @@
       sidePaneActiveMode = targetTab;
       if (sidePanePref !== targetTab) sidePanePref = targetTab;
       if (targetTab === "threads") {
-        const entries = chatEntries();
+        const entries = allKnownEntries();
         renderCollieThreadsMenu(computeReplyThreads(entries), entries);
       }
       const hadFile = !!appEl?.classList?.contains("has-file");

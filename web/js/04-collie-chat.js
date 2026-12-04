@@ -18,7 +18,7 @@
     return false;
   };
   let _unreadInfoCache = { key: "", val: { firstUnreadId: "", count: 0 } };
-  function computeUnreadInfo(allEntries = chatEntries(), cursorId = readCursorId) {
+  function computeUnreadInfo(allEntries = liveChatEntries(), cursorId = readCursorId) {
     const curN = entryIdNum(cursorId);
     if (curN <= 0) return { firstUnreadId: "", count: 0 };
     const entries = allEntries || [];
@@ -88,8 +88,7 @@
     return !!e && e.role === "collie" &&
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
-  // prev/cur are plain descriptors: { role, key, at, re, hasDecisionCard,
-  // quoteVisible, threadRoot, hasSourceBadge }. Returns { join: boolean, reason: string }.
+  // prev/cur descriptors -> { join, reason }.
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
@@ -100,8 +99,7 @@
     if (cur.quoteVisible) return { join: false, reason: "quote-bar" };
     const curTarget = collieQuoteTargetKey(cur.re);
     const prevTarget = collieQuoteTargetKey(prev.re);
-    // A quote pointing at the immediately previous Collie row is the
-    // redundant self-quote analyzeQuote suppresses; it stays in the group.
+    // Redundant self-quote on adjacent Collie row stays grouped.
     const redundantSelfQuote = !!cur.re && !!cur.re.entry && cur.re.entry === prev.key;
     if (!redundantSelfQuote) {
       if (curTarget && prevTarget && curTarget !== prevTarget) {
@@ -1157,8 +1155,7 @@
       if (newR.classList.contains(cls)) oldR.classList.add(cls);
       else oldR.classList.remove(cls);
     }
-    // Sync summary text spans only; never rebuild the SVG <path> (its
-    // stroke-dash draw animation would restart) and never touch <details open>.
+    // Patch summary text only; keep SVG path animation and <details open>.
     const syncSpan = (sel) => {
       const a = oldR.querySelector?.(sel);
       const b = newR.querySelector?.(sel);
@@ -2025,8 +2022,7 @@
     if (line) return line.length > 120 ? line.slice(0, 120) + "…" : line;
     return collieNotifySummary(t);
   }
-  // Visual width in centi-CJK units: full-width/CJK = 100, half-width/ASCII = 58.
-  // A budget of 2800 gives ~28 CJK characters or ~48 ASCII characters.
+  // Visual width in centi-CJK units (CJK=100, ASCII=58; 2800 ~= 28 CJK).
   const THREAD_TITLE_MAX_UNITS = 2800;
   const THREAD_TITLE_SHORT_CLAUSE_UNITS = 400; // <= 4 CJK chars (~6-7 ASCII chars)
   const THREAD_FULLWIDTH_RE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/;
@@ -2135,8 +2131,7 @@
     }
     return out.length > 120 ? out.slice(0, 120) + "…" : out;
   }
-  // Strip leading `ascii-worker-name（中文主题）...` or `` `ascii-worker-name`（中文主题）... ``
-  // so thread titles foreground the human topic instead of raw worker IDs.
+  // Strip leading worker-name prefix so human topic leads the title.
   const WORKER_TOPIC_PREFIX_RE = /^([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+|[a-z]+\d+[a-z0-9]*)\s*(?:（([^）\n]+)）|\(([^)\n]+)\))(.*)$/;
   function threadTitleFromText(text, fallback = tx("drawer.threadTitle", "话题线")) {
     const lines = cleanThreadLines(text);
@@ -2932,8 +2927,7 @@
       if (!baseGroups.has(r)) baseGroups.set(r, []);
       baseGroups.get(r).push(m);
     }
-    // Layer 2: Explicit topic priority + natural chain upgrade.
-    // Chains without any explicit topic stay 100% untouched (legacy fallback).
+    // Layer 2: Explicit topic grouping (untagged chains keep legacy behavior).
     const explicitTopicOf = (m) => {
       const direct = cleanTopicText(m?.topic);
       if (direct) return direct;
@@ -3279,18 +3273,18 @@
     let target = null;
     let threshold = baseThreshold;
     let unreadBelowFold = false;
-    if (view === "collie" && !pendingOpen && !superJumpHiding && unreadCount > 0 && dist > AT_BOTTOM_PX) {
+    if (view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin && unreadCount > 0 && dist > AT_BOTTOM_PX) {
       target = computeUnreadJumpTarget(sc, $("#super-thread"));
       unreadBelowFold = !!(target?.anchorEl && target.rawTop > sc.scrollTop + sc.clientHeight - 24);
       if (target && (!target.fitsAtBottom || unreadBelowFold)) threshold = AT_BOTTOM_PX;
     }
-    const show = view === "collie" && !pendingOpen && !superJumpHiding && dist > threshold;
-    const stage = show && target?.isStage1 ? "unread-start" : "latest";
+    const show = view === "collie" && !pendingOpen && !superJumpHiding && (!!anchorWin || dist > threshold);
+    const stage = show && !anchorWin && target?.isStage1 ? "unread-start" : "latest";
     const isStage1 = stage === "unread-start";
     const compactCount = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : "";
-    const badgeMode = isStage1 && compactCount ? 2 : (show && !isStage1 && unreadCount > 0 && unreadBelowFold && compactCount) ? 1 : 0;
+    const badgeMode = isStage1 && compactCount ? 2 : (show && !isStage1 && unreadCount > 0 && (!!anchorWin || unreadBelowFold) && compactCount) ? 1 : 0;
     const visibleNow = !btn.hidden && !btn.hasAttribute?.("data-closing");
-    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}`;
+    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${anchorWin ? 1 : 0}`;
     if (uiKey === _lastJumpUiKey && visibleNow === show) return;
     const unreadIncreased = show && unreadCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
     _lastJumpUiKey = uiKey;
@@ -3364,7 +3358,7 @@
     }
   }
   function maybeScheduleReadAtBottom(opts = {}) {
-    if (isMainChatObscuredForRead(true)) return;
+    if (anchorWin || isMainChatObscuredForRead(true)) return;
     if ((!unreadAnchorApplied && computeUnreadInfo().count > 0) || collieInitialAnchor?.mode === "unread") return;
     const latestId = latestPersistedEntryId();
     if (!latestId) return;
@@ -3378,7 +3372,7 @@
   }
   let olderGuardUntil = 0, collieScrollDir = 0, collieLastST = 0;
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
-    if (isMainChatObscuredForRead(true) || collieInitialAnchor) return;
+    if (anchorWin || isMainChatObscuredForRead(true) || collieInitialAnchor) return;
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
     if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
     if (activeThreadRoot) return;
@@ -3480,17 +3474,24 @@
     return false;
   }
 
-  // Older chat, loaded a page at a time when you ask: the hub only sends the
-  // latest 60 lines. olderMore: whether there is more before that.
+  // Older chat, detached anchor-window, and bounded thread-drawer history cache.
   let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0, superScrollRAF = 0;
+  let anchorWin = null; // { entries, hasOlder, hasNewer, anchorId }
+  let newerBusy = false, newerShowRow = false, newerRowTimer = 0;
+  let tdEntries = [];
   const OLDER_TRIM_THRESHOLD = 250;
   const OLDER_TRIM_KEEP = 60;
+  const ANCHOR_WIN_HALF = 120;
+  const ANCHOR_WIN_PAGE = 80;
+  const ANCHOR_WIN_MAX = 360;
+  const ANCHOR_WIN_TRIM_TARGET = 320;
+  const TD_CACHE_MAX = 480;
   let olderTrimTimer = 0;
   function cancelOlderTrimTimer() {
     if (olderTrimTimer) { clearTimeout(olderTrimTimer); olderTrimTimer = 0; }
   }
   function canTrimOlderAtBottom(sc = $("#super-thread")?.parentElement) {
-    if (!older.length || view !== "collie" || !sc || !sc.isConnected || sc.clientHeight <= 0) return false;
+    if (anchorWin || !older.length || view !== "collie" || !sc || !sc.isConnected || sc.clientHeight <= 0) return false;
     if (olderBusy || activeJump || flashEntry.until > Date.now() || collieLayoutLock || collieInitialAnchor) return false;
     if (activeCollieRestore && performance.now() < activeCollieRestore.until) return false;
     if (collieScrolling || collieRevealScrollActive || activeThreadRoot || openInlineDecisionId || superSearchOpen) return false;
@@ -3514,7 +3515,9 @@
     const wasStick = collieStickBottom;
     older = keepOlder > 0 ? oldUnique.slice(oldUnique.length - keepOlder) : [];
     olderMore = true;
+    tdEntries = [];
     _chatEntriesCache = null;
+    _knownEntriesCache = null;
     _lastRenderedSuperEntries = null;
     tdRootFetchTried.clear();
     if (distBefore <= 1) {
@@ -3533,19 +3536,83 @@
   }
   function scheduleOlderTrimAtBottom(sc = $("#super-thread")?.parentElement, delayMs = 320) {
     cancelOlderTrimTimer();
-    if (!older.length) return;
+    if (anchorWin || !older.length) return;
+    const flashRemain = flashEntry.until > Date.now() ? (flashEntry.until - Date.now() + 40) : 0;
     olderTrimTimer = setTimeout(() => {
       olderTrimTimer = 0;
       maybeTrimOlderAtBottom(sc);
-    }, delayMs);
+    }, Math.max(delayMs, flashRemain));
   }
   let _chatEntriesCache = null;
+  let _knownEntriesCache = null;
   let _lastRenderedSuperEntries = null;
+  function invalidateEntryCaches() {
+    _chatEntriesCache = null;
+    _knownEntriesCache = null;
+  }
+  function patchHistoryEntryField(id, patch) {
+    if (!id) return;
+    let changed = false;
+    const patchArr = (arr) => {
+      if (!arr || !arr.length) return arr;
+      const idx = arr.findIndex((x) => x?.id === id);
+      if (idx < 0) return arr;
+      const next = arr.slice();
+      next[idx] = { ...arr[idx], ...patch };
+      changed = true;
+      return next;
+    };
+    older = patchArr(older);
+    if (anchorWin) anchorWin.entries = patchArr(anchorWin.entries);
+    tdEntries = patchArr(tdEntries);
+    if (changed) invalidateEntryCaches();
+  }
+  function mergeTdEntries(batch) {
+    if (!Array.isArray(batch) || !batch.length) return false;
+    const byId = new Map();
+    for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
+    const prevSize = byId.size;
+    for (let i = 0; i < batch.length; i++) if (batch[i]?.id) byId.set(batch[i].id, batch[i]);
+    if (byId.size === prevSize) return false;
+    const merged = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
+    if (merged.length > TD_CACHE_MAX) {
+      const keepIds = new Set(batch.map((e) => e?.id).filter(Boolean));
+      const trimmed = [];
+      let drop = merged.length - TD_CACHE_MAX;
+      for (let i = 0; i < merged.length; i++) {
+        if (drop > 0 && !keepIds.has(merged[i].id)) { drop--; continue; }
+        trimmed.push(merged[i]);
+      }
+      tdEntries = trimmed.length > TD_CACHE_MAX ? trimmed.slice(trimmed.length - TD_CACHE_MAX) : trimmed;
+    } else {
+      tdEntries = merged;
+    }
+    _knownEntriesCache = null;
+    return true;
+  }
+  function exitAnchorWindowToTail() {
+    clearTimeout(newerRowTimer); newerRowTimer = 0; newerShowRow = false;
+    clearTimeout(olderRowTimer); olderRowTimer = 0; olderShowRow = false;
+    const hadHist = !!(anchorWin || older.length || sup.earlier);
+    anchorWin = null;
+    older = [];
+    olderMore = hadHist ? true : (sup.earlier ? true : null);
+    tdEntries = [];
+    tdRootFetchTried.clear();
+    invalidateEntryCaches();
+    _lastRenderedSuperEntries = null;
+  }
   function findChatEntryById(id) {
     if (!id) return null;
     const cur = chatEntries();
     for (let i = cur.length - 1; i >= 0; i--) {
       if (cur[i]?.id === id) return cur[i];
+    }
+    const known = allKnownEntries();
+    if (known !== cur) {
+      for (let i = known.length - 1; i >= 0; i--) {
+        if (known[i]?.id === id) return known[i];
+      }
     }
     if (_lastRenderedSuperEntries) {
       for (let i = _lastRenderedSuperEntries.length - 1; i >= 0; i--) {
@@ -3554,7 +3621,7 @@
     }
     return null;
   }
-  function chatEntries() {
+  function liveChatEntries() {
     const supArr = sup.entries || [];
     if (!older.length && !pendingSays.length) return supArr;
     if (pendingSays.length) {
@@ -3627,8 +3694,66 @@
     _chatEntriesCache = { supArr, supLen: supArr.length, oldArr, oldLen: oldArr.length, pKey, out };
     return out;
   }
-  // More before what is shown? Until asked, guess from a full page.
-  const canLoadOlder = () => olderMore ?? !!sup.earlier;
+  function chatEntries() {
+    return anchorWin ? anchorWin.entries : liveChatEntries();
+  }
+  function allKnownEntries() {
+    const live = liveChatEntries();
+    if (!anchorWin && !tdEntries.length) return live;
+    const winArr = anchorWin?.entries || null;
+    const tdArr = tdEntries;
+    if (_knownEntriesCache &&
+      _knownEntriesCache.live === live && _knownEntriesCache.liveLen === live.length &&
+      _knownEntriesCache.winArr === winArr && _knownEntriesCache.winLen === (winArr?.length || 0) &&
+      _knownEntriesCache.tdArr === tdArr && _knownEntriesCache.tdLen === tdArr.length) {
+      return _knownEntriesCache.out;
+    }
+    const byId = new Map();
+    const unsynced = [];
+    const addList = (arr) => {
+      if (!arr) return;
+      for (let i = 0; i < arr.length; i++) {
+        const e = arr[i];
+        if (!e) continue;
+        if (e.id) byId.set(e.id, e);
+        else unsynced.push(e);
+      }
+    };
+    addList(tdArr);
+    addList(winArr);
+    addList(live);
+    const out = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
+    if (unsynced.length) out.push(...unsynced);
+    _knownEntriesCache = { live, liveLen: live.length, winArr, winLen: winArr?.length || 0, tdArr, tdLen: tdArr.length, out };
+    return out;
+  }
+  // More before / after what is shown?
+  const canLoadOlder = () => (anchorWin ? !!anchorWin.hasOlder : (olderMore ?? !!sup.earlier));
+  const canLoadNewer = () => !!(anchorWin && anchorWin.hasNewer);
+  function tryReattachAnchorEntries(entries, hasOlder, hasNewer, mustKeepId = "") {
+    const supArr = sup.entries || [];
+    const firstSupN = supArr.length ? entryIdNum(supArr[0]?.id) : 0;
+    const lastWinN = entries.length ? entryIdNum(entries[entries.length - 1]?.id) : 0;
+    const touchesLive = !hasNewer || (firstSupN > 0 && lastWinN >= firstSupN - 1);
+    if (!touchesLive) return false;
+    const supIds = new Set(supArr.map((e) => e?.id).filter(Boolean));
+    let oldTail = entries.filter((e) => e?.id && !supIds.has(e.id));
+    let nextMore = !!hasOlder;
+    if (oldTail.length + supArr.length > ANCHOR_WIN_MAX) {
+      const keepOld = Math.max(0, ANCHOR_WIN_TRIM_TARGET - supArr.length);
+      const sliced = keepOld > 0 ? oldTail.slice(oldTail.length - keepOld) : [];
+      if (mustKeepId && !supIds.has(mustKeepId) && !sliced.some((e) => e?.id === mustKeepId)) {
+        return false;
+      }
+      oldTail = sliced;
+      nextMore = true;
+    }
+    older = oldTail;
+    olderMore = nextMore;
+    anchorWin = null;
+    invalidateEntryCaches();
+    return true;
+  }
   function showOlderRowIfAtTop(keepPos = true) {
     if (!olderBusy || olderShowRow || olderBgFetch) return;
     const scroller = $("#super-thread")?.parentElement || null;
@@ -3639,12 +3764,25 @@
       : null;
     renderSuper(snap ? { restore: snap, once: true } : undefined);
   }
+  function showNewerRowIfAtBottom(keepPos = true) {
+    if (!newerBusy || newerShowRow || !anchorWin) return;
+    const scroller = $("#super-thread")?.parentElement || null;
+    if (scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 80) return;
+    newerShowRow = true;
+    const anc = keepPos && scroller ? captureCollieAnchor(scroller) : null;
+    const snap = keepPos && scroller
+      ? (collieLayoutLock?.snap || { atBottom: false, scrollTop: scroller.scrollTop, anchorId: anc?.anchorId || "", anchorOffset: anc?.anchorOffset || 0 })
+      : null;
+    renderSuper(snap ? { restore: snap, once: true, noEnterAnim: true } : { noEnterAnim: true });
+  }
   async function loadOlder(keepPos = true, untilId = "") {
     cancelOlderTrimTimer();
-    const first = chatEntries().find((e) => e.id);
-    if (olderBusy || !first) return false;
+    const curList = chatEntries();
+    const first = curList.find((e) => e?.id);
+    if (olderBusy || newerBusy || !first) return false;
     const scroller = $("#super-thread")?.parentElement || null;
     const bgFetch = !!(keepPos && untilId);
+    const inAnchor = !!anchorWin;
     olderBusy = true;
     olderBgFetch = bgFetch;
     olderShowRow = false;
@@ -3656,21 +3794,69 @@
         showOlderRowIfAtTop(keepPos);
       }, !scroller || scroller.scrollTop <= 40 ? 90 : 160);
     }
-    let added = false;
+    let added = false, trimmedBottom = false;
+    let finalSnap = null;
     try {
       let url = `/api/super/earlier?before=${encodeURIComponent(first.id)}`;
       if (untilId) url += `&until=${encodeURIComponent(untilId)}`;
       const r = await api(url);
       const batch = r.entries || [];
-      if (batch.length) {
-        const seen = new Set(older.map((x) => x?.id));
-        const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
-        if (fresh.length) {
-          older = [...fresh, ...older];
-          added = true;
+      if (inAnchor && !anchorWin) {
+        // Exited anchor-window while fetch was in flight.
+      } else {
+        const hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
+        if (keepPos && scroller) {
+          const pos = captureColliePos(scroller);
+          const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
+          finalSnap = collieLayoutLock?.snap || {
+            ...pos,
+            atBottom: false,
+            ...(anc ? { anchorId: anc.anchorId, anchorOffset: anc.anchorOffset } : null),
+            useFromBottom: true,
+          };
+        }
+        if (anchorWin) {
+          if (batch.length) {
+            const seen = new Set(anchorWin.entries.map((x) => x?.id));
+            const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
+            if (fresh.length) {
+              let next = [...fresh, ...anchorWin.entries];
+              if (next.length > ANCHOR_WIN_MAX) {
+                next = next.slice(0, ANCHOR_WIN_TRIM_TARGET);
+                anchorWin.hasNewer = true;
+                trimmedBottom = true;
+              }
+              anchorWin.entries = next;
+              added = true;
+            }
+          }
+          anchorWin.hasOlder = hasMoreOlder;
+          olderMore = hasMoreOlder;
+          invalidateEntryCaches();
+        } else {
+          if (batch.length) {
+            const seen = new Set(older.map((x) => x?.id));
+            const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
+            if (fresh.length) {
+              older = [...fresh, ...older];
+              added = true;
+            }
+          }
+          olderMore = hasMoreOlder;
+          if (!untilId && added && (older.length + (sup.entries?.length || 0)) > ANCHOR_WIN_MAX) {
+            const combined = liveChatEntries().filter((e) => e?.id);
+            anchorWin = {
+              entries: combined.slice(0, ANCHOR_WIN_TRIM_TARGET),
+              hasOlder: !!olderMore,
+              hasNewer: true,
+              anchorId: "",
+            };
+            older = [];
+            trimmedBottom = true;
+          }
+          invalidateEntryCaches();
         }
       }
-      olderMore = batch.length ? !!r.more : false;
     } catch (e) { toast(e.message, "attn"); }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
@@ -3681,9 +3867,10 @@
     if (!added && !hadRow) {
       return false;
     }
-    const finalSnap = keepPos && scroller
-      ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
-      : null;
+    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
+    if (!finalSnap && keepPos && scroller) {
+      finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
+    }
     if (added) {
       clearScrollReadTimer();
       olderGuardUntil = performance.now() + 800;
@@ -3695,6 +3882,105 @@
     }
     if (scroller) collieLastST = scroller.scrollTop;
     return added;
+  }
+  async function loadNewer(keepPos = true) {
+    if (!anchorWin || !anchorWin.hasNewer || newerBusy || olderBusy) return false;
+    if (activeJump?.phase === "settling") cancelActiveJump();
+    let last = null;
+    for (let i = anchorWin.entries.length - 1; i >= 0; i--) {
+      if (anchorWin.entries[i]?.id) { last = anchorWin.entries[i]; break; }
+    }
+    if (!last) return false;
+    const scroller = $("#super-thread")?.parentElement || null;
+    newerBusy = true;
+    newerShowRow = false;
+    clearTimeout(newerRowTimer);
+    newerRowTimer = setTimeout(() => {
+      newerRowTimer = 0;
+      showNewerRowIfAtBottom(keepPos);
+    }, !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 40 ? 90 : 160);
+    let added = false, reattached = false;
+    let finalSnap = null;
+    try {
+      const r = await api(`/api/super/earlier?after=${encodeURIComponent(last.id)}&limit=${ANCHOR_WIN_PAGE}`);
+      if (anchorWin) {
+        const batch = r.entries || [];
+        const hasMoreNewer = batch.length ? !!(r.has_newer ?? r.more) : false;
+        if (keepPos && scroller) {
+          const anc = captureCollieAnchor(scroller);
+          finalSnap = collieLayoutLock?.snap || {
+            atBottom: false,
+            scrollTop: scroller.scrollTop,
+            anchorId: anc?.anchorId || "",
+            anchorOffset: anc?.anchorOffset || 0,
+          };
+        }
+        const seen = new Set(anchorWin.entries.map((x) => x?.id));
+        const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
+        let next = fresh.length ? [...anchorWin.entries, ...fresh] : anchorWin.entries;
+        if (fresh.length) added = true;
+        if (tryReattachAnchorEntries(next, !!anchorWin.hasOlder, hasMoreNewer)) {
+          reattached = true;
+          added = true;
+        } else {
+          if (next.length > ANCHOR_WIN_MAX) {
+            next = next.slice(next.length - ANCHOR_WIN_TRIM_TARGET);
+            anchorWin.hasOlder = true;
+          }
+          anchorWin.entries = next;
+          anchorWin.hasNewer = hasMoreNewer;
+          invalidateEntryCaches();
+        }
+      }
+    } catch (e) { toast(e.message, "attn"); }
+    clearTimeout(newerRowTimer);
+    newerRowTimer = 0;
+    const hadRow = newerShowRow;
+    newerShowRow = false;
+    newerBusy = false;
+    if (!added && !hadRow) return false;
+    renderSuper(finalSnap ? { restore: finalSnap, once: true, noEnterAnim: true } : { noEnterAnim: true });
+    if (scroller) {
+      collieLastST = scroller.scrollTop;
+      if (reattached && isCollieNearBottom(scroller)) scheduleOlderTrimAtBottom(scroller, 320);
+    }
+    return added;
+  }
+  async function loadAnchorWindow(targetId, isCanceled) {
+    if (!targetId || entryIdNum(targetId) <= 0) return false;
+    while (olderBusy || newerBusy) {
+      await new Promise((r) => setTimeout(r, 35));
+      if (isCanceled?.()) return false;
+    }
+    if (isCanceled?.()) return false;
+    olderBusy = true;
+    olderBgFetch = true;
+    let ok = false;
+    try {
+      const r = await api(`/api/super/earlier?anchor=${encodeURIComponent(targetId)}&win=${ANCHOR_WIN_HALF}`);
+      if (isCanceled?.()) return false;
+      const batch = r.entries || [];
+      if (batch.length && batch.some((x) => x?.id === targetId)) {
+        const hasOlder = !!(r.has_older ?? r.more);
+        const hasNewer = !!r.has_newer;
+        if (!tryReattachAnchorEntries(batch, hasOlder, hasNewer, targetId)) {
+          anchorWin = { entries: batch, hasOlder, hasNewer, anchorId: targetId };
+          older = [];
+          olderMore = hasOlder;
+          invalidateEntryCaches();
+        }
+        ok = true;
+      }
+    } catch (e) { toast(e.message, "attn"); }
+    finally {
+      olderBusy = false;
+      olderBgFetch = false;
+    }
+    if (ok && !isCanceled?.()) {
+      clearScrollReadTimer();
+      renderSuper({ noEnterAnim: true });
+    }
+    return ok;
   }
   const entrySelector = (id) => {
     const eid = CSS.escape(id);
@@ -3963,7 +4249,7 @@
   async function jumpToEntry(id, opts) {
     const rawId = id || "";
     const sourceId = opts?.sourceId || rawId;
-    let targetId = resolveVisibleEntryId(opts?.targetId || rawId);
+    let targetId = resolveVisibleEntryId(opts?.targetId || rawId, allKnownEntries());
     if (!targetId) return;
     const seq = ++jumpSeq;
     cancelOlderTrimTimer();
@@ -3971,6 +4257,7 @@
     cancelCollieLayoutLock();
     cancelInitialAnchor();
     clearKbFlip();
+    if (typeof flushParkedSuperRows === "function") flushParkedSuperRows();
     activeCollieRestore = null;
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
     setCollieBottomStick(false);
@@ -4006,9 +4293,10 @@
 
     const resolveAndFind = () => {
       const entries = chatEntries();
-      let nextId = resolveVisibleEntryId(targetId, entries);
+      const known = allKnownEntries();
+      let nextId = resolveVisibleEntryId(targetId, known);
       if (nextId === targetId && sourceId && sourceId !== targetId) {
-        const fromSrc = resolveVisibleEntryId(sourceId, entries);
+        const fromSrc = resolveVisibleEntryId(sourceId, known);
         if (fromSrc && fromSrc !== sourceId) nextId = fromSrc;
       }
       if (nextId && nextId !== targetId) {
@@ -4022,36 +4310,32 @@
     let found = resolveAndFind();
     let m = found.el;
     let sel = found.sel;
+    let switchedWindow = false;
+    if (!m && anchorWin && (sup.entries || []).some((x) => x?.id === targetId)) {
+      exitAnchorWindowToTail();
+      renderSuper({ noEnterAnim: true });
+      switchedWindow = true;
+      found = resolveAndFind();
+      m = found.el;
+      sel = found.sel;
+    }
     let guards = 0;
-    while (!m && canLoadOlder() && guards++ < 40) {
-      while (olderBusy) await new Promise((r) => setTimeout(r, 35));
+    while (!m && entryIdNum(targetId) > 0 && (anchorWin ? (anchorWin.hasOlder || anchorWin.hasNewer) : canLoadOlder()) && guards++ < 4) {
       if (seq !== jumpSeq) return;
       found = resolveAndFind();
       m = found.el;
       sel = found.sel;
       if (m) break;
-      const loadedEnt = found.entries.find((x) => x?.id === targetId);
-      if (loadedEnt) {
-        // Already in chatEntries() yet absent from DOM (e.g. hidden chatter event without visible parent).
-        break;
-      }
-      const firstId = found.entries.find((x) => x?.id)?.id || "";
-      const firstN = entryIdNum(firstId);
-      const targetN = entryIdNum(targetId);
-      if (firstN > 0 && targetN > 0 && firstN <= targetN) {
-        // Already loaded past targetId; paging further back cannot produce it.
-        break;
-      }
+      if (found.entries.some((x) => x?.id === targetId)) break;
       const prevTargetId = targetId;
-      const ok = await loadOlder(false, targetId);
+      const ok = await loadAnchorWindow(targetId, () => seq !== jumpSeq);
       if (seq !== jumpSeq) return;
+      if (ok) switchedWindow = true;
       found = resolveAndFind();
       m = found.el;
       sel = found.sel;
       if (m) break;
-      const nextFirstId = found.entries.find((x) => x?.id)?.id || "";
       if (!ok && targetId === prevTargetId) break;
-      if (nextFirstId === firstId && targetId === prevTargetId) break;
     }
     if (seq !== jumpSeq) return;
     if (!m) {
@@ -4067,6 +4351,21 @@
     if (!sc) { cancelActiveJump(); return; }
     if (isKbFlipActive()) clearKbFlip();
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
+    if (switchedWindow) {
+      const want0 = measureJumpTargetTop(sc, m);
+      const reduced = prefersReducedMotion();
+      const glide0 = reduced ? 0 : Math.min(SMART_SCROLL_GLIDE_PX, 120);
+      const pre0 = Math.max(0, want0 - glide0);
+      markProgrammaticScroll(240);
+      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: pre0, behavior: "auto" });
+      else sc.scrollTop = pre0;
+      if (!reduced && typeof requestAnimationFrame === "function") {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      if (seq !== jumpSeq) return;
+      if (isKbFlipActive()) clearKbFlip();
+      m = document.querySelector(sel) || m;
+    }
     const want = measureJumpTargetTop(sc, m);
     await smartScrollCollie(sc, want, {
       isCanceled: () => seq !== jumpSeq,

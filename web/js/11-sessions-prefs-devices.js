@@ -33,8 +33,7 @@
     if (view === "ext") renderExtHead();
   }
 
-  // The same list from every other hub, ids tagged; a hub that doesn't
-  // answer keeps what it showed last until it is marked offline.
+  // Merged peer hub lists; offline hubs retain last snapshot.
   async function fromHubs(path, field) {
     return Promise.all(hubs.map(async (h) => {
       const r = remote.get(h.key);
@@ -746,8 +745,7 @@
     const streamItems = liveShown.map((s) => s.pane_id
       ? itemSpec(s, wtMap, entries)
       : (() => { const h = extRow(s); return { key: "x:" + s.id, sig: h, html: h }; })());
-    // Blocked rows always render in full at the pinned top (they are never part
-    // of the 8-row stream paging), each carrying its Plan A amber cue.
+    // Blocked rows stay pinned in full above the 8-row cap.
     const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries));
     const liveItems = [...blockedItems, ...streamItems];
     const liveRest = Math.max(0, live.length - liveShown.length);
@@ -761,8 +759,7 @@
     }
     const recGrp = $("#recent-group"), grpB = gmSnap([recGrp, $("#shell-group")]), wasHid = !!recGrp?.hidden;
     patchKeyedList($("#live-list"), liveItems, 2);
-    // While the user is parked on a pane, its completion signature is viewed:
-    // a task that finishes in front of them settles straight into 已读完工.
+    // Active pane settles straight into read-done on completion.
     markActiveHerdSeen();
 
     // Collapsed 54px Icon Rail: restrained vertical monogram + status dot strip for active agents (#t12760)
@@ -799,8 +796,7 @@
       patchKeyedList(railLiveEl, railSpecs, 1, $(".sr-mid"));
     }
 
-    // 最近: newest first; Collie's own sessions (including stopped worker disk
-    // sessions surfaced by ext scanning) are reached from its conversation.
+    // Recent sessions newest first (excluding Collie's own).
     const agyHistory = new Set(visibleExt.filter((e) => e.app === "Antigravity CLI").map(sessionKey).filter(Boolean));
     const recent = [
       ...visibleExt.filter((e) => !going(e)).map((e) => ({ id: e.id, t: +new Date(e.updated || e.started) || 0, html: extRow(e) })),
@@ -1056,8 +1052,7 @@
     // Opening the worker drawer counts as viewing the pane: settle its herd cue.
     if (item.dataset.paneId) {
       markHerdSeenForPane(item.dataset.paneId);
-      // Re-render immediately so 刚完工未读 → 已读完工 settles on click instead
-      // of waiting for the next state/SSE render (#t16992 Plan A three-state).
+      // Re-render immediately so done-unread settles on click.
       renderSessions();
     }
     openWorkerFromAnywhere({ worker: item.dataset.sideWorker, paneId: item.dataset.paneId || "", histId: item.dataset.histId || "" });
@@ -1092,8 +1087,7 @@
     const paneId = a.dataset.railPane || "";
     if (!worker && !paneId) return;
     ev.preventDefault();
-    // Opening from the collapsed rail also counts as viewing the pane, so the
-    // full-sidebar herd cue is settled in the persisted seen map (#t16992).
+    // Rail click also marks the pane seen.
     if (paneId) markHerdSeenForPane(paneId);
     openWorkerFromAnywhere({ worker, paneId });
   });
@@ -1141,8 +1135,7 @@
         drawThread(msgs, el, tx("ext.noMsgsYet", "这个会话还没有消息。"));
         extWorking();
       };
-      // Some remote connections open the event stream but delay its first
-      // complete event. A finite read can populate the view in the meantime.
+      // Finite snapshot read while remote stream warms up.
       const fallback = setTimeout(async () => {
         if (received || !here()) return;
         if (el.querySelector(".thread-skel")) el.innerHTML = `<div class="thread-empty">${esc(tx("ext.readingRemote", "正在读取远端会话记录…"))}</div>`;
@@ -1592,8 +1585,7 @@
     const btn = $("#devices-body")?.querySelector?.(`[data-dev-rename="${key}"]`);
     btn?.focus?.();
   }
-  // Open the inline editor for key, flushing an editor open on another row
-  // first so its 80ms blur commit cannot race the new editor's render.
+  // Flush previous inline editor before opening another.
   async function startDevRename(key) {
     clearTimeout(devRename.timer);
     devRename.timer = 0;
@@ -1651,15 +1643,13 @@
       devRename.draft = "";
       devRename.busy = false;
       toast(next === "" ? tx("dev.renameClearedToast", "已恢复默认名称") : tx("dev.renamedToast", "显示名已更新"));
-      // Push the new alias into the shared machine state so the new-task
-      // picker and sidebar labels sync without a full page reload.
+      // Sync updated alias into shared machine state.
       try { setLocalState(await api("/api/state")); renderSide(); } catch {}
       await loadDevices();
     } catch (err) {
       devRename.busy = false;
       devRename.draft = next; // remember the attempted value for a later repaint
-      // The editor is still mounted (polls cache-hit while the key is open):
-      // re-enable it in place and keep the typed value for retry / Esc.
+      // Keep draft in mounted editor for retry/Esc.
       if (inp && inp.isConnected) {
         inp.disabled = false;
         inp.focus?.();
@@ -1746,8 +1736,7 @@
 
   const left = (p) => { const s = Math.max(0, Math.round((p.expires - Date.now()) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
-  // A newer release: one restrained primary capsule when any online machine
-  // lags behind, and per-machine controls on the devices page kept in sync.
+  // Synced upgrade controls across online machines.
   const INSTALL = "curl -fsSL https://lihuanyu0w0.github.io/collie/install.sh | sh -s --";
   const isOld = (have, latest) => {
     const p = (v) => /^v\d+\.\d+\.\d+$/.test(v || "") ? v.slice(1).split(".").map(Number) : null;
@@ -2177,8 +2166,7 @@
       upPhase: updateFlow.phase,
       upCur: updateFlow.currentId,
       upErrs: [...updateFlow.errors.entries()],
-      // Only the editor identity is part of the paint signature; the typed
-      // draft lives in the input so polling never repaints mid-composition.
+      // Exclude live draft from paint signature to preserve composition.
       renameKey: devRename.key,
     });
     if (body._devSig === devSig && body._devRendered) {

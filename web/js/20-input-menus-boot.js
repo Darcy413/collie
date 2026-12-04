@@ -135,8 +135,7 @@
     }
     applyNoCollapseTextareaHeight(el, innerHeight * 0.4);
   }
-  // Files go to the machine where the agent runs, then their paths ride
-  // along in the message (agents read images and files by path).
+  // Upload files to target machine; paths travel in the message.
   const fmtSize = (n) => n < 1024 ? n + " B" : n < 1 << 20 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
   const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
   const FILE_SVG = '<svg class="fi-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
@@ -923,8 +922,7 @@
       for (const entry of entries) {
         const cands = entry.candidates || [];
         if (!cands.length) continue;
-        // Start reading all candidate handles synchronously before the paste/drop
-        // event finishes so transient clipboard file handles stay accessible.
+        // Read transient clipboard/drop file handles synchronously.
         const attempts = cands.map((c) => startReadCandidate(c, source));
         const primary = cands.find((c) => c.file && !isSyntheticClipImg(c.file))?.file
           || cands[0].file
@@ -1338,8 +1336,7 @@
     }
     const ime = trackIME(input);
     if (btn) {
-      // Preserve textarea focus & keep the soft keyboard open on iOS Safari / Android / desktop
-      // when tapping the Send arrow button while typing (like WeChat / iMessage / ChatGPT).
+      // Keep textarea focused & soft keyboard open on Send tap.
       btn.addEventListener("mousedown", (e) => {
         if (document.activeElement === input) e.preventDefault();
       });
@@ -1372,8 +1369,7 @@
             return;
           }
         }
-        // Preventing default on touchend stops iOS Safari from blurring the focused textarea
-        // and collapsing the keyboard, and suppresses synthetic click/double-tap zoom.
+        // Prevent touchend default to keep iOS keyboard open.
         e.preventDefault();
         if (sending || btn.disabled) return;
         if (typeof form.requestSubmit === "function") form.requestSubmit();
@@ -1802,8 +1798,7 @@
     }
     if (!shell && hasValidAgent) fillLaunchModels();
   }
-  // Model and effort for a new agent: "" leaves it to the agent's own settings
-  // on that computer (what it would run if started by hand).
+  // Empty model/effort defers to agent defaults.
   let launchSeq = 0;
   async function fillLaunchModels() {
     const seq = ++launchSeq, kind = $("input[name=kind]:checked")?.value;
@@ -2188,8 +2183,7 @@
   const KB_FLIP_MAX_DELTA = 360;
   const KB_FLIP_MS = 240;
   const KB_FLIP_TRANSITION = `transform ${KB_FLIP_MS}ms cubic-bezier(0.32, 0.72, 0, 1)`;
-  // Exact cubic-bezier(0.32, 0.72, 0, 1) evaluator matching iOS keyboard sheet timing
-  // so synchronized rAF scroller+composer glides never trigger Blink InfiniteIntRect paints.
+  // Cubic-bezier(0.32, 0.72, 0, 1) evaluator for iOS keyboard glide.
   function easeKbFlip(x) {
     if (x <= 0) return 0;
     if (x >= 1) return 1;
@@ -2353,8 +2347,7 @@
     const midOpenReversal = dir > 0 && kbFlipDir < 0 && kbFlipScrollerMargin && scroller && scroller === kbFlipScroller;
     if (scroller && scroller.style && scroller.offsetParent) {
       if (midOpenReversal) {
-        // Keyboard dismissed mid-open-FLIP before marginBottom/pinTop settled:
-        // scroller never shifted scrollTop, so smoothly reverse from its current visual Y.
+        // Mid-open dismiss: reverse smoothly from current visual Y.
         contentShiftPx = Math.min(Math.abs(kbFlipScrollerCurY), deltaPx);
         barStartY = Math.min(0, -deltaPx + kbFlipBarCurY);
       } else if (dir > 0) {
@@ -2366,8 +2359,7 @@
         const clampedST = Math.min(oldST, newMaxST);
         contentShiftPx = Math.min(Math.max(0, oldST - clampedST), deltaPx);
       } else if (pinInfo.has(scroller)) {
-        // Keyboard open (viewport shrank) & bottom-pinned: hold pre-shrink height via negative
-        // marginBottom on the viewport-sized scroller, glide upward on GPU, then atomically commit scrollTop.
+        // Hold pre-shrink height, GPU-glide up, then commit scrollTop.
         const { sh: oldSH, ch: oldCH, st: oldST } = pinInfo.get(scroller);
         let contentH = oldSH;
         if (oldSH <= oldCH + 1) {
@@ -2795,8 +2787,7 @@
     }
 
     let visH = (!isN && !zoomed) ? Math.min(effVHNum, appH) : effVHNum;
-    // Upper-bound clamp on wide keyboard insets: never let an anomalous
-    // visualViewport.height crush #v-collie / #v-auto below usable chrome.
+    // Clamp anomalous keyboard insets.
     if (!isN && !zoomed && appH >= 360) {
       const minVisH = Math.min(200, Math.round(appH * 0.35));
       if (visH < minVisH) visH = minVisH;
@@ -2861,8 +2852,7 @@
           }
         }
       } else if (widthChanged && colSc && colSc.offsetParent && collieStickBottom && !activeJump && !(activeInline && activeInline.scroller === colSc)) {
-        // Orientation change (e.g. iPad landscape -> portrait where viewport grows taller & narrower):
-        // keep bottom-pinned chat glued to bottom even when vh did not shrink.
+        // Keep bottom-pinned chat glued across orientation change.
         pinTargets.push({ el: colSc, sh: colSc.scrollHeight });
       }
       if (wantKbFlip) {
@@ -2952,8 +2942,7 @@
     }
     if (kbFlipPlan) beginKbFlip(kbFlipPlan);
 
-    // Self-heal watchdog for unfocused stuck keyboard splits (e.g. focused input
-    // hidden/removed without focusout, interactive swipe dismiss, or delayed iOS vv bug).
+    // Watchdog for stuck keyboard splits when focus is gone.
     if (!zoomed && !anyEditable && ((isN && fh - visH > 100) || (!isN && (ki > 40 || kt > 40)))) {
       if (!kbBlurResetTimer) scheduleUnfocusedViewportHeal(600);
     } else {
@@ -3071,8 +3060,7 @@
     kbBlurResetTimer = setTimeout(runForceReset, 380);
     kbBlurFollowupTimer = setTimeout(runFollowupReset, 750);
   }, true);
-  // Lightweight zero-reflow safety net: if iOS restored visualViewport.height
-  // silently without firing resize while no input is focused, heal on next tap.
+  // Heal silent iOS visualViewport restore on next tap.
   document.addEventListener("touchend", () => {
     if (isEditableFocused() || isKbFlipActive()) return;
     const v = window.visualViewport;
@@ -3233,8 +3221,7 @@
     const t = q.get("t"), code = q.get("pair");
     const hasAuthParam = !!(t || code);
 
-    // 0ms Instant Paint (Stale-While-Revalidate): synchronously paint the last
-    // verified local snapshot for this origin + auth fingerprint before any network RTT.
+    // SWR instant paint from cached local snapshot.
     let paintedFromCache = false;
     if (!hasAuthParam && !liveSuperSynced && !sup.entries.length) {
       const snap = readSnapCache();
@@ -3382,8 +3369,7 @@
     loadExternal();
     clearInterval(extTimer);
     loadHistory();
-    // Custom nickname/avatar (#t17083) and Pals-synced peer avatars (#t17085).
-    // Fire-and-forget: each loader repaints its surfaces when the view lands.
+    // Load custom identity & peer avatars asynchronously.
     loadIdentity();
     loadPeerAvatarMap();
     // The hub answers the list from its own copy, so this is cheap.

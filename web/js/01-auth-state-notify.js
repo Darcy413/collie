@@ -1055,7 +1055,7 @@
   function serverClapsOf(id, entry = null) {
     if (entry && typeof entry.claps === "number") return clampClaps(entry.claps);
     if (!id) return 0;
-    const hit = chatEntries().find((x) => x?.id === id);
+    const hit = findChatEntryById(id);
     return clampClaps(hit?.claps);
   }
   function effectiveClaps(id, entry = null) {
@@ -1088,13 +1088,7 @@
     }
   }
   function updateOlderEntryClaps(id, count) {
-    if (!older.length) return;
-    const idx = older.findIndex((x) => x?.id === id);
-    if (idx < 0) return;
-    const next = older.slice();
-    next[idx] = { ...older[idx], claps: clampClaps(count) };
-    older = next;
-    _chatEntriesCache = null;
+    patchHistoryEntryField(id, { claps: clampClaps(count) });
   }
   // ─── Main chat micro-motion helpers (compositor-only, reduced-motion aware) ───
   const SUPER_ANIM_MAX_KEYS = 800;
@@ -1431,7 +1425,7 @@
   function serverDownvotedOf(id, entry = null) {
     if (entry && typeof entry.downvoted === "boolean") return entry.downvoted;
     if (!id) return false;
-    const hit = chatEntries().find((x) => x?.id === id);
+    const hit = findChatEntryById(id);
     return !!hit?.downvoted;
   }
   function effectiveDownvoted(id, entry = null) {
@@ -1468,13 +1462,7 @@
     }
   }
   function updateOlderEntryDownvoted(id, downvoted) {
-    if (!older.length) return;
-    const idx = older.findIndex((x) => x?.id === id);
-    if (idx < 0) return;
-    const next = older.slice();
-    next[idx] = { ...older[idx], downvoted: !!downvoted };
-    older = next;
-    _chatEntriesCache = null;
+    patchHistoryEntryField(id, { downvoted: !!downvoted });
   }
   function setDownvoteNoteVisibility(noteBtn, show, opts = null) {
     if (!noteBtn) return;
@@ -1741,7 +1729,7 @@
     }
     return max;
   };
-  const latestPersistedEntryId = (list = chatEntries()) => {
+  const latestPersistedEntryId = (list = liveChatEntries()) => {
     let bestId = "", bestN = 0;
     for (const e of list || []) {
       const n = entryIdNum(e?.id);
@@ -2063,7 +2051,7 @@
   }
   function markTopicRead(th, entry = null, opts = {}) {
     if (!th) return false;
-    const allEntries = opts.entries || chatEntries();
+    const allEntries = opts.entries || allKnownEntries();
     ensureTopicReadSeeded(allEntries);
     if (!_topicReadState) return false;
     let mark = entry ? topicMarkOf(entry) : null;
@@ -2129,7 +2117,7 @@
     }
     return changed;
   }
-  function markTopicReadByEntryId(entryId, allEntries = chatEntries(), opts = {}) {
+  function markTopicReadByEntryId(entryId, allEntries = allKnownEntries(), opts = {}) {
     if (!entryId) return false;
     const info = opts.threadInfo || computeReplyThreads(allEntries);
     const rootId = info?.allMsgToRoot?.get(entryId) || "";
@@ -2138,7 +2126,7 @@
     const ent = opts.wholeTopic ? null : (info.byId?.get(entryId) || null);
     return markTopicRead(th, ent, { ...opts, entries: allEntries, threadInfo: info });
   }
-  function markAllTopicsRead(allEntries = chatEntries(), opts = {}) {
+  function markAllTopicsRead(allEntries = allKnownEntries(), opts = {}) {
     const entries = Array.isArray(allEntries) ? allEntries : [];
     ensureTopicReadSeeded(entries);
     if (!_topicReadState) return false;
@@ -2223,7 +2211,7 @@
     return rectVisibleInViewport(el.getBoundingClientRect(), sr);
   }
   function syncTopicReadFromMainViewport(opts = {}) {
-    const entries = opts.entries || chatEntries();
+    const entries = opts.entries || allKnownEntries();
     ensureTopicReadSeeded(entries);
     if (!_topicReadState) return false;
     const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
@@ -2349,7 +2337,7 @@
             const targetId = cand.id;
             const tid = setTimeout(() => {
               _topicDwellTimers.delete(targetId);
-              const curEntries = chatEntries();
+              const curEntries = allKnownEntries();
               const curInfo = computeReplyThreads(curEntries);
               const curBox = $("#super-thread");
               const curSc = curBox?.parentElement;
@@ -2404,7 +2392,7 @@
       s.pending = cleanPending;
     }
     syncReadCursorFromServer(s.last_read_entry_id, s.entries);
-    if (!opts?.skipSpill && sup.entries?.length && s.entries.length) {
+    if (!anchorWin && !opts?.skipSpill && sup.entries?.length && s.entries.length) {
       const firstPrevId = sup.entries[0]?.id || "";
       const maybeSpilled = !firstPrevId || s.entries[0]?.id !== firstPrevId;
       if (maybeSpilled) {

@@ -562,7 +562,7 @@
       if (isWideNotesViewport()) persistSidePanePref(mode);
       else sidePaneOverlay = mode;
       if (mode === "notes") loadNotebook(false);
-      else if (mode === "threads") { const entries = chatEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
+      else if (mode === "threads") { const entries = allKnownEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
       syncNotebookVisibility({ animateModeSwap: true, skipSwapFlip: shouldMorph });
     };
     if (shouldMorph) runNotebookMorph(run, { skipRowFlip: true, resetScrollTop: true });
@@ -617,7 +617,7 @@
     loadNotebook(true);
     const hadThread = !!activeThreadRoot, hadWorker = !!activeWorkerKey, hadFile = !!$("#app")?.classList?.contains("has-file");
     if (hadThread || hadWorker || hadFile) {
-      if (targetMode === "threads") { const entries = chatEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
+      if (targetMode === "threads") { const entries = allKnownEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
       if (hadThread) closeThreadDrawer({ rerender: true, dismissAll: true });
       if (hadWorker) closeWorkerDrawer({ dismissAll: true });
       if (hadFile) closeFilePane({ dismissAll: true });
