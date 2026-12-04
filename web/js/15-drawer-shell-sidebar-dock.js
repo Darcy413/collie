@@ -1079,7 +1079,7 @@
     if (!notesOpen) return null;
     return {
       kind: "notes",
-      tab: sidePaneActiveMode === "threads" ? "threads" : "notes",
+      tab: normalizeNotesTab(sidePaneActiveMode),
       scrollTop: npBodyEl ? Math.max(0, Math.round(npBodyEl.scrollTop || 0)) : 0,
     };
   }
@@ -1280,7 +1280,7 @@
   function restoreDrawerReturnEntry(entry) {
     if (!entry) return false;
     if (entry.kind === "notes") {
-      const targetTab = entry.tab === "threads" ? "threads" : "notes";
+      const targetTab = normalizeNotesTab(entry.tab);
       sidePaneActiveMode = targetTab;
       sidePaneOverlay = targetTab;
       if (targetTab === "threads") {
@@ -1345,7 +1345,7 @@
     }
     const appEl = $("#app");
     if (entry?.kind === "notes" && isWideNotesViewport() && !opts.immediate) {
-      const targetTab = entry.tab === "threads" ? "threads" : "notes";
+      const targetTab = normalizeNotesTab(entry.tab);
       sidePaneActiveMode = targetTab;
       if (sidePanePref !== targetTab) sidePanePref = targetTab;
       if (targetTab === "threads") {

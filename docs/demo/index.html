@@ -246,10 +246,6 @@
             <span>小本本</span>
             <span class="th-head-dot" id="open-notes-dot" aria-hidden="true" hidden></span>
           </button>
-          <button type="button" class="icon-btn head-pin-btn" id="super-pins-btn" popovertarget="super-pins-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="super-pins-pop" data-i18n-aria="collie.pinned" data-i18n-title="collie.pinned" aria-label="已钉住" title="已钉住" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>
-            <span class="head-pin-cnt" id="super-pins-cnt"></span>
-          </button>
           <button type="button" class="icon-btn" id="super-search-btn" data-i18n-aria="collie.search" data-i18n-title="collie.search" aria-label="搜索对话" aria-expanded="false" aria-controls="super-search" title="搜索对话">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
           </button>
@@ -300,6 +296,9 @@
               <span class="np-sub" id="np-date"></span>
             </div>
             <div class="np-head-acts">
+              <button type="button" class="icon-btn np-act-btn" id="np-exp-btn" data-i18n-aria="notes.expand" data-i18n-title="notes.expand" aria-label="展开" aria-pressed="false" title="展开">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"/></svg>
+              </button>
               <button type="button" class="icon-btn np-act-btn" id="np-close" data-i18n-aria="notes.hideAria" data-i18n-title="notes.hideTitle" aria-label="隐藏小本本" title="隐藏到顶栏">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
               </button>
@@ -308,17 +307,21 @@
           <div class="np-body" id="np-body">
             <section class="np-sec np-sec-primary" id="np-sec-tasks" aria-labelledby="np-tab-threads">
               <div class="np-sec-head">
-                <div class="np-slash-tabs" id="np-tabs" role="tablist" data-i18n-aria="notes.tabsAria" aria-label="话题与进行中切换">
-                  <button type="button" class="np-slash-tab on" id="np-tab-threads" role="tab" aria-selected="true" tabindex="0" data-np-tab="threads"><span data-i18n="notes.tabThreads">话题</span><span class="np-tab-dot" id="collie-threads-dot" aria-hidden="true" hidden></span></button>
+                <div class="np-slash-tabs" id="np-tabs" role="tablist" data-i18n-aria="notes.tabsAria" aria-label="话题、进行中与钉住">
+                  <button type="button" class="np-slash-tab on" id="np-tab-threads" role="tab" aria-selected="true" tabindex="0" data-np-tab="threads"><span data-i18n="notes.tabThreads">话题</span><span class="np-tab-dot" id="collie-threads-dot" aria-hidden="true" hidden></span><span class="np-tab-cnt" id="np-threads-cnt" aria-hidden="true"></span></button>
                   <span class="np-slash-sep" aria-hidden="true">/</span>
-                  <button type="button" class="np-slash-tab" id="np-tab-notes" role="tab" aria-selected="false" tabindex="-1" data-np-tab="notes" data-i18n="notes.tabActive">进行中</button>
+                  <button type="button" class="np-slash-tab" id="np-tab-notes" role="tab" aria-selected="false" tabindex="-1" data-np-tab="notes"><span data-i18n="notes.tabActive">进行中</span><span class="np-tab-cnt" id="np-tasks-cnt" aria-hidden="true"></span></button>
+                  <span class="np-slash-sep" aria-hidden="true">/</span>
+                  <button type="button" class="np-slash-tab" id="np-tab-pins" role="tab" aria-selected="false" tabindex="-1" data-np-tab="pins"><span data-i18n="notes.tabPins">钉住</span><span class="np-tab-cnt" id="np-pins-cnt" aria-hidden="true"></span></button>
                 </div>
                 <div class="np-sec-acts">
                   <div class="np-th-bar" id="np-threads-bar" hidden>
                     <button type="button" class="np-th-read-all" id="np-threads-read-all" data-th-read-all data-i18n="notes.markAllRead">全部已读</button>
                   </div>
+                  <button type="button" class="np-th-read-all np-pin-manage-btn" id="np-pins-manage" data-np-pin-manage data-i18n="notes.pinManage" hidden>整理</button>
                   <button type="button" class="np-more-pill" id="np-tasks-more" data-np-expand hidden></button>
                   <button type="button" class="np-more-pill" id="np-threads-more" data-np-expand hidden></button>
+                  <button type="button" class="np-more-pill" id="np-pins-more" data-np-expand hidden></button>
                 </div>
               </div>
               <div class="np-sec-panel" id="np-panel-threads" role="tabpanel" aria-labelledby="np-tab-threads">
@@ -327,33 +330,61 @@
               <div class="np-sec-panel" id="np-panel-tasks" role="tabpanel" aria-labelledby="np-tab-notes" hidden>
                 <ul class="np-list" id="np-tasks-list" role="list"></ul>
               </div>
-            </section>
-            <section class="np-sec" id="np-sec-plans" aria-labelledby="np-h-plans" hidden>
-              <div class="np-sec-head">
-                <h3 class="np-sec-title" id="np-h-plans"><span data-i18n="notes.plans">目标</span><span class="np-sec-count" id="np-plans-count" aria-hidden="true"></span></h3>
-                <button type="button" class="np-more-pill" id="np-plans-more" data-np-expand hidden></button>
-              </div>
-              <ul class="np-list" id="np-plans-list" role="list"></ul>
-              <div class="np-plan-tree" id="np-plans-tree" hidden>
-                <div class="np-okr-groups" id="np-plans-groups"></div>
-                <div class="np-plan-foot" id="np-plans-foot" hidden></div>
+              <div class="np-sec-panel" id="np-panel-pins" role="tabpanel" aria-labelledby="np-tab-pins" hidden>
+                <label class="np-pin-filter" id="np-pin-filter" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
+                  <input type="search" id="np-pin-q" autocomplete="off" spellcheck="false" data-i18n-placeholder="notes.pinFilterShort" placeholder="筛选钉住">
+                </label>
+                <div class="np-pins-list" id="np-pins-list" role="list"></div>
               </div>
             </section>
-            <section class="np-sec" id="np-sec-files" aria-labelledby="np-h-files">
-              <div class="np-sec-head">
-                <h3 class="np-sec-title" id="np-h-files" data-i18n="notes.todayFiles">今日产物</h3>
-                <button type="button" class="np-more-pill" id="np-files-more" data-np-expand hidden></button>
-              </div>
-              <ul class="np-list" id="np-files-list"></ul>
-            </section>
-            <section class="np-sec" id="np-sec-timers" aria-labelledby="np-h-timers">
-              <div class="np-sec-head">
-                <h3 class="np-sec-title" id="np-h-timers" data-i18n="notes.nextTimer">下一条定时</h3>
-                <button type="button" class="np-more-pill" id="np-timers-more" data-np-expand hidden></button>
-              </div>
-              <ul class="np-list" id="np-timers-list"></ul>
-            </section>
+            <div class="np-ref" id="np-ref">
+              <section class="np-sec np-ref-sec" id="np-sec-plans" data-np-ref="plans" aria-labelledby="np-h-plans" hidden>
+                <div class="np-sec-head">
+                  <h3 class="np-sec-title" id="np-h-plans">
+                    <button type="button" class="np-sec-toggle" data-np-fold="plans" aria-expanded="true">
+                      <span data-i18n="notes.plans">目标</span><span class="np-sec-count" id="np-plans-count" aria-hidden="true"></span><svg class="np-sec-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                    </button>
+                  </h3>
+                  <button type="button" class="np-more-pill" id="np-plans-more" data-np-ref-more="plans" hidden></button>
+                </div>
+                <div class="np-sec-body" id="np-body-plans">
+                  <ul class="np-list" id="np-plans-list" role="list"></ul>
+                  <div class="np-plan-tree" id="np-plans-tree" hidden>
+                    <div class="np-okr-groups" id="np-plans-groups"></div>
+                    <div class="np-plan-foot" id="np-plans-foot" hidden></div>
+                  </div>
+                </div>
+              </section>
+              <section class="np-sec np-ref-sec" id="np-sec-files" data-np-ref="files" aria-labelledby="np-h-files">
+                <div class="np-sec-head">
+                  <h3 class="np-sec-title" id="np-h-files">
+                    <button type="button" class="np-sec-toggle" data-np-fold="files" aria-expanded="true">
+                      <span data-i18n="notes.todayFiles">今日产物</span><span class="np-sec-count" id="np-files-count" aria-hidden="true"></span><svg class="np-sec-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                    </button>
+                  </h3>
+                  <button type="button" class="np-more-pill" id="np-files-more" data-np-ref-more="files" hidden></button>
+                </div>
+                <div class="np-sec-body" id="np-body-files">
+                  <ul class="np-list" id="np-files-list"></ul>
+                </div>
+              </section>
+              <section class="np-sec np-ref-sec" id="np-sec-timers" data-np-ref="timers" aria-labelledby="np-h-timers">
+                <div class="np-sec-head">
+                  <h3 class="np-sec-title" id="np-h-timers">
+                    <button type="button" class="np-sec-toggle" data-np-fold="timers" aria-expanded="true">
+                      <span data-i18n="notes.nextTimer">下一条定时</span><span class="np-sec-count" id="np-timers-count" aria-hidden="true"></span><svg class="np-sec-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                    </button>
+                  </h3>
+                  <button type="button" class="np-more-pill" id="np-timers-more" data-np-ref-more="timers" hidden></button>
+                </div>
+                <div class="np-sec-body" id="np-body-timers">
+                  <ul class="np-list" id="np-timers-list"></ul>
+                </div>
+              </section>
+            </div>
           </div>
+          <div class="np-summary-strip" id="np-summary-strip" hidden></div>
         </div>
       </aside>
 
@@ -1158,8 +1189,6 @@
 
 <div id="collie-head-pop" class="collie-pop chp-pop" popover="auto" role="dialog"
      data-i18n-aria="collie.head.popAria" aria-label="Collie 模型与上下文"></div>
-<div id="super-pins-pop" class="pins-pop" popover="auto" role="dialog"
-     data-i18n-aria="collie.pinned" aria-label="已钉住"></div>
 
 <!-- ───────────── semantic "+" quick menu ───────────── -->
 <div class="menu plus-menu" id="plus-menu" role="group" data-i18n-aria="plus.menuAria" aria-label="新建或派活菜单" hidden>

@@ -92,7 +92,7 @@
     demoPeerAckEv,
     entry("event", "ux-polish 回报：胶囊三短语已改为极淡描边居中样式，明暗与 390/1440 截图全绿。", { tone: "done", ref: "ux-polish", at: ago(0.15) }),
   );
-  const pinnedIds = [entries[1].id];
+  const pinnedIds = [entries[1].id, entries[4].id, entries[9].id, entries[10].id, entries[11].id, entries[14].id];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
     .map((l) => l.replace(/^\s*(?:[#>*•\-]+|\d+[.)])\s+/, "").replace(/\*\*|__|`/g, "").trim())
@@ -127,10 +127,11 @@
   function computePinned() {
     const all = [...earlierEntries, ...entries];
     const out = [];
-    for (const id of pinnedIds) {
+    for (let i = pinnedIds.length - 1; i >= 0; i--) {
+      const id = pinnedIds[i];
       const e = all.find((x) => x.id === id && (x.role === "collie" || x.role === "user"));
       if (!e) continue;
-      out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), role: e.role });
+      out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), role: e.role, ...(e.topic ? { topic: e.topic } : {}) });
     }
     return out;
   }

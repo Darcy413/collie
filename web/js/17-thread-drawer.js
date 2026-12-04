@@ -317,6 +317,8 @@
       activeRows = allRows.filter((r) => r.inProgress || (r.unread && !r.isStub));
       _thMenuRowsCache = { key: rowsKey, allRows, activeRows };
     }
+    const thCntEl = $("#np-threads-cnt");
+    if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
     const inactiveRows = allRows.filter((r) => !r.inProgress && (!r.unread || r.isStub));
     const pendingRowsCount = allRows.filter((r) => r.pending).length;
     const unreadRowsCount = allRows.filter((r) => r.unread).length;

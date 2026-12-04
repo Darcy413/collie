@@ -42,6 +42,7 @@ var AppJSFiles = []string{
 	"js/14-files-lightbox.js",
 	"js/15-drawer-shell-sidebar-dock.js",
 	"js/16-notebook.js",
+	"js/16a-notebook-pins.js",
 	"js/17-thread-drawer.js",
 	"js/18-worker-drawer.js",
 	"js/19-markdown-visuals.js",

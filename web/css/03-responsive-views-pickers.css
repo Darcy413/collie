@@ -2206,18 +2206,17 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .np-th-inactive-body-inner {
   min-width: 0; min-height: 0; overflow: hidden; padding-inline: 6px;
-  opacity: 0;
+  opacity: 0; transform: translate3d(0, -3px, 0);
 }
 .np-th-sec-inactive.is-open .np-th-inactive-body {
   grid-template-rows: 1fr; pointer-events: auto;
 }
 .np-th-sec-inactive.is-open .np-th-inactive-body-inner {
-  padding-top: 3px; opacity: 1;
+  padding-top: 3px; opacity: 1; transform: translate3d(0, 0, 0);
 }
 @media (prefers-reduced-motion: no-preference) {
   .np-th-chev { transition: transform 180ms cubic-bezier(.22, 1, .36, 1), opacity 140ms ease; }
-  .np-th-inactive-body { transition: grid-template-rows 200ms cubic-bezier(.22, 1, .36, 1); }
-  .np-th-inactive-body-inner { transition: opacity 150ms ease; }
+  .np-th-inactive-body-inner { transition: opacity 150ms ease, transform 180ms cubic-bezier(.22, 1, .36, 1); }
 }
 .th-pop-item {
   position: relative;
@@ -2338,8 +2337,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @media (forced-colors: active) {
   .th-pop-dot.is-attn, .th-head-dot, .np-tab-dot, .menu-update-dot { background: Highlight; opacity: 1; box-shadow: none; forced-color-adjust: none; }
   .th-pop-dot.is-unread, .th-head-dot.is-unread-only, .np-tab-dot.is-unread-only { background: CanvasText; opacity: 1; box-shadow: none; forced-color-adjust: none; }
-  .np-plan-mark.is-ready .mark-ring { stroke: Highlight; forced-color-adjust: none; }
-  .np-plan-mark.is-ready .mark-core { fill: Highlight; forced-color-adjust: none; }
+  .np-plan-row.is-ready .np-ring .np-ring-fl { stroke: Highlight; forced-color-adjust: none; }
+  .np-pin-row.is-cur::before { background: Highlight; forced-color-adjust: none; }
   .th-pop-cue { border-color: ButtonBorder; color: CanvasText; background: Canvas; }
   .th-pop-cue.is-opt { border-color: Highlight; color: Highlight; }
   .np-slash-tab[aria-selected="true"] { text-decoration: underline; text-underline-offset: 3px; }
