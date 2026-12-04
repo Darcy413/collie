@@ -483,7 +483,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				sp.mu.Lock()
 				trigBody := fmt.Sprintf("worker %s failed to start: %v", name, err)
 				if isCLIAuthErr {
-					trigBody = formatWorkerCLIAuthTrigger(name, canon)
+					trigBody = formatWorkerCLIAuthTrigger(name, canon, authErr.Reason)
 				}
 				sp.ingestLocked("worker", thread, name, trigBody, "", "", name)
 				sp.mu.Unlock()

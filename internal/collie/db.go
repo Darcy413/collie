@@ -654,7 +654,9 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 			if reID == e.ID {
 				return false
 			}
-			if inReplyChain(reID, e.ID, recentParentOf) || inReplyChain(e.ID, reID, recentParentOf) {
+			// Walk strictly upward from reID to its ancestors so quoting an
+			// upstream message never prunes later descendant pending items.
+			if inReplyChain(reID, e.ID, recentParentOf) {
 				uTopic := effectiveEntryTopicInMap(u, recentByID, st.Workers)
 				if !topicsConflict(eTopic, uTopic) {
 					return false
