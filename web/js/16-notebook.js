@@ -20,7 +20,7 @@
   var sidePaneActiveMode = sidePanePref === "notes" ? "notes" : sidePanePref === "pins" ? "pins" : "threads";
   let notebookData = null, notebookFetching = false, notebookRefreshTimer = 0, notebookLastRefreshSig = "";
   let notesOpen = false, threadsExpanded = false, _npHasExtraTasks = false, _npHasExtraThreads = false, _npHasUnreadThreads = false, _npHasExtraPlans = false;
-  var notesExpanded = false, _npHasExtraPins = false;
+  var notesExpanded = false, _npHasExtraPins = false, _lastNotesDrawerMode = null;
   let _npRefExtras = { plans: 0, files: 0, timers: 0 }, _lastCollieTopH = 0, _lastNotebookRenderKey = "";
   const notesFolded = new Set((Array.isArray(store.get("notesFold", [])) ? store.get("notesFold", []) : []).filter((k) => NOTES_REF_KEYS.includes(k)));
   const notesRefExpanded = new Set();
@@ -31,6 +31,8 @@
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches && (matchMedia("(hover: none)").matches || matchMedia("(pointer: coarse)").matches)) return false;
     return true;
   }
+  function isNotesDrawerMode() { return !isWideNotesViewport(); }
+  function isNotebookExpanded() { return !!notesExpanded || isNotesDrawerMode(); }
   function currentColW() { return Math.max(780, Math.min(880, 480 + innerWidth * (100 / 480))); }
   function computeCollieShiftPx(reservePx = 280, overrideSideW) {
     if (reservePx <= 0) return 0;
@@ -102,10 +104,10 @@
     if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
   }
   function syncSection1MorePills() {
-    const m = sidePaneActiveMode;
-    if (npThreadsMoreEl) npThreadsMoreEl.hidden = m !== "threads" || notesExpanded || !_npHasExtraThreads;
-    if (npTasksMoreEl) npTasksMoreEl.hidden = m !== "notes" || notesExpanded || !_npHasExtraTasks;
-    if (npPinsMoreEl) npPinsMoreEl.hidden = m !== "pins" || notesExpanded || !_npHasExtraPins;
+    const m = sidePaneActiveMode, exp = isNotebookExpanded();
+    if (npThreadsMoreEl) npThreadsMoreEl.hidden = m !== "threads" || exp || !_npHasExtraThreads;
+    if (npTasksMoreEl) npTasksMoreEl.hidden = m !== "notes" || exp || !_npHasExtraTasks;
+    if (npPinsMoreEl) npPinsMoreEl.hidden = m !== "pins" || exp || !_npHasExtraPins;
     if (npThreadsBarEl) npThreadsBarEl.hidden = m !== "threads" || !_npHasUnreadThreads;
   }
   function formatNotebookDate(isoDate) {
@@ -131,13 +133,14 @@
     return () => { if (!b) return; for (const [e, h] of w || []) if (!e.hidden && e.innerHTML !== h) gmIn(e, "is-gm-swap"); gmFlip(b, npBodyEl, 190); };
   };
   function syncNotebookRefSections() {
+    const drawer = isNotesDrawerMode();
     for (const [key, sec, moreBtn, total, titleKey, titleDef] of [
       ["plans", npSecPlansEl, npPlansMoreEl, (notebookData?.plans || []).length, "notes.morePlansTitle", "展开查看全部 {n} 项目标"],
       ["files", $("#np-sec-files"), $("#np-files-more"), (notebookData?.artifacts || []).length, "notes.moreFilesTitle", "展开查看全部 {n} 个产物"],
       ["timers", $("#np-sec-timers"), $("#np-timers-more"), (notebookData?.timers || []).length, "notes.moreTimersTitle", "展开查看全部 {n} 条定时"],
     ]) {
       if (!sec) continue;
-      const folded = notesFolded.has(key), refOpen = notesRefExpanded.has(key);
+      const folded = notesFolded.has(key), refOpen = drawer || notesRefExpanded.has(key);
       sec.classList.toggle("is-folded", folded);
       sec.classList.toggle("is-ref-open", refOpen && !folded);
       sec.querySelector?.(`[data-np-fold="${key}"]`)?.setAttribute("aria-expanded", folded ? "false" : "true");
@@ -148,7 +151,7 @@
       }
       const rem = _npRefExtras[key] || 0;
       if (moreBtn) {
-        const hideMore = folded || rem <= 0;
+        const hideMore = drawer || folded || rem <= 0;
         moreBtn.hidden = hideMore;
         moreBtn.tabIndex = hideMore ? -1 : 0;
         moreBtn.setAttribute("aria-hidden", hideMore ? "true" : "false");
@@ -167,15 +170,25 @@
   }
   function syncNotebookExpanded() {
     if (!notesPane) return;
-    const exp = !!notesExpanded;
+    const drawer = isNotesDrawerMode(), exp = drawer || !!notesExpanded;
     notesPane.classList.toggle("is-expanded", exp);
     notesPane.setAttribute("data-expanded", exp ? "true" : "false");
+    if (npHeadEl) {
+      npHeadEl.title = drawer ? "" : tx("notes.headTitle", "点击空白处切换紧凑或展开");
+      if (drawer) npHeadEl.removeAttribute?.("title");
+    }
     if (npExpBtn) {
-      const lbl = exp ? tx("notes.shrink", "收起") : tx("notes.expand", "展开");
-      npExpBtn.innerHTML = exp ? NP_ICON_SHRINK : NP_ICON_EXPAND;
-      npExpBtn.title = lbl;
-      npExpBtn.setAttribute("aria-label", lbl);
-      npExpBtn.setAttribute("aria-pressed", exp ? "true" : "false");
+      if (drawer && document.activeElement === npExpBtn && typeof npExpBtn.blur === "function") npExpBtn.blur();
+      npExpBtn.hidden = drawer;
+      npExpBtn.tabIndex = drawer ? -1 : 0;
+      npExpBtn.setAttribute("aria-hidden", drawer ? "true" : "false");
+      if (!drawer) {
+        const lbl = exp ? tx("notes.shrink", "收起") : tx("notes.expand", "展开");
+        npExpBtn.innerHTML = exp ? NP_ICON_SHRINK : NP_ICON_EXPAND;
+        npExpBtn.title = lbl;
+        npExpBtn.setAttribute("aria-label", lbl);
+        npExpBtn.setAttribute("aria-pressed", exp ? "true" : "false");
+      }
     }
     for (const el of npSecTasksEl?.querySelectorAll?.(".np-fold-more") || []) {
       if ("inert" in el && el.inert !== !exp) el.inert = !exp;
@@ -192,6 +205,11 @@
     syncNotebookRefSections();
   }
   function setNotesExpanded(next) {
+    if (isNotesDrawerMode()) {
+      syncNotebookExpanded();
+      if (typeof renderNotebookPins === "function") renderNotebookPins();
+      return;
+    }
     const want = !!next;
     threadsExpanded = want;
     const changed = want !== notesExpanded;
@@ -201,7 +219,6 @@
       if (typeof renderNotebookPins === "function") renderNotebookPins();
       return;
     }
-    const activePanel = sidePaneActiveMode === "notes" ? npPanelTasksEl : sidePaneActiveMode === "pins" ? npPanelPinsEl : npPanelThreadsEl;
     runNotebookMorph(() => {
       syncNotebookExpanded();
       if (typeof renderNotebookPins === "function") renderNotebookPins();
@@ -210,7 +227,6 @@
       resetScrollTop: true,
       collapseHold: !want && sidePaneActiveMode !== "pins" ? notesPane : null,
       revealNewPins: want && sidePaneActiveMode === "pins",
-      revealMobileFolds: want && !isWideNotesViewport() ? activePanel : null,
     });
   }
   function toggleNotebookRefFold(key) {
@@ -228,7 +244,7 @@
     });
   }
   function toggleNotebookRefExpand(key) {
-    if (!NOTES_REF_KEYS.includes(key)) return;
+    if (!NOTES_REF_KEYS.includes(key) || isNotesDrawerMode()) return;
     const sec = key === "plans" ? npSecPlansEl : $(`#np-sec-${key}`);
     const willOpen = !notesRefExpanded.has(key);
     runNotebookMorph(() => {
@@ -239,7 +255,7 @@
       isCollapse: !willOpen,
       skipRowFlip: true,
       collapseHold: !willOpen && key !== "plans" ? sec : null,
-      revealEl: key === "plans" ? (willOpen ? npPlansTreeEl : npPlansListEl) : (willOpen && !isWideNotesViewport() ? $(`#np-body-${key}`) : null),
+      revealEl: key === "plans" ? (willOpen ? npPlansTreeEl : npPlansListEl) : null,
       revealCls: key === "plans" ? (willOpen ? "is-np-reveal" : "is-gm-swap") : "is-np-reveal",
     });
   }
@@ -407,9 +423,11 @@
       return;
     }
     const prevMode = notesPane.getAttribute("data-side-mode") || sidePaneActiveMode;
+    const wideNotes = isWideNotesViewport(), drawerMode = !wideNotes;
+    const drawerChanged = _lastNotesDrawerMode !== null && _lastNotesDrawerMode !== drawerMode;
     let wantOpen = false, keepSlot = false;
     if (view === "collie" && !blockedByDrawer) {
-      if (isWideNotesViewport()) {
+      if (wideNotes) {
         sidePaneOverlay = ""; keepSlot = sidePanePref !== "none"; wantOpen = keepSlot && !blockedByPopover;
         if (sidePanePref !== "none") sidePaneActiveMode = normalizeNotesTab(sidePanePref);
       } else {
@@ -420,15 +438,27 @@
     } else sidePaneOverlay = "";
     const wasHidden = notesPane.classList.contains("is-hidden"), hadNotes = col.classList.contains("has-notes");
     const stateUnchanged = (wasHidden === !wantOpen) && (hadNotes === keepSlot), modeChanged = prevMode !== sidePaneActiveMode;
-    if (stateUnchanged && !modeChanged && !wantOpen && !opts.force) { notesOpen = false; return; }
-    if (!wantOpen || immediate) stopNotebookMorph();
-    if (immediate && !stateUnchanged) {
+    if (stateUnchanged && !modeChanged && !drawerChanged && !wantOpen && !opts.force) {
+      if (_lastNotesDrawerMode === null) _lastNotesDrawerMode = drawerMode;
+      notesOpen = false;
+      return;
+    }
+    _lastNotesDrawerMode = drawerMode;
+    if (!wantOpen || immediate || drawerChanged) stopNotebookMorph();
+    const suppressAnim = immediate && (!stateUnchanged || drawerChanged);
+    if (suppressAnim) {
       col.classList.add("no-notes-anim");
       if (_noNotesAnimRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_noNotesAnimRAF); _noNotesAnimRAF = 0; }
     }
+    if (drawerChanged) {
+      clearNotesPendingTimers();
+      notesPane.classList.remove("is-handoff-in", "is-return-in", "is-dragging", "is-sheet-spring");
+      if (notesPane.style) notesPane.style.transform = "";
+      if (notesScrim?.style) notesScrim.style.opacity = "";
+      if (npBodyEl && !drawerMode && !notesExpanded) npBodyEl.scrollTop = 0;
+    }
     const mode = normalizeNotesTab(sidePaneActiveMode);
     sidePaneActiveMode = mode;
-    const wideNotes = isWideNotesViewport();
     const preSideW = (typeof opts.sideW === "number" && opts.sideW >= 0) ? opts.sideW : (view === "collie" && !blockedByDrawer && keepSlot && wideNotes ? currentSideW() : -1);
     notesOpen = wantOpen;
     if (hadNotes !== keepSlot) col.classList.toggle("has-notes", keepSlot);
@@ -470,6 +500,13 @@
     }
     notesPane.setAttribute("aria-hidden", wantOpen ? "false" : "true");
     if ("inert" in notesPane) notesPane.inert = !wantOpen;
+    if (drawerMode && wantOpen) {
+      notesPane.setAttribute("role", "dialog");
+      notesPane.setAttribute("aria-modal", "true");
+    } else {
+      notesPane.removeAttribute?.("role");
+      notesPane.removeAttribute?.("aria-modal");
+    }
     const tabMap = { threads: ["np-tab-threads", npTabThreadsBtn, npPanelThreadsEl], notes: ["np-tab-notes", npTabNotesBtn, npPanelTasksEl], pins: ["np-tab-pins", npTabPinsBtn, npPanelPinsEl] };
     npSecTasksEl?.setAttribute("aria-labelledby", tabMap[mode][0]);
     for (const k of NOTES_TABS) {
@@ -479,7 +516,6 @@
       if (panel) panel.hidden = !on;
     }
     const swapDone = opts.animateModeSwap && !opts.skipSwapFlip && modeChanged && !wasHidden && !immediate && wantOpen && gmNotes();
-    if (npHeadEl) npHeadEl.title = tx("notes.headTitle", "点击空白处切换紧凑或展开");
     if (notesBtn) {
       notesBtn.classList.toggle("on", wantOpen);
       notesBtn.classList.toggle("is-card-open", wantOpen);
@@ -489,7 +525,7 @@
       if (wantOpen && document.activeElement === notesBtn && typeof notesBtn.blur === "function") notesBtn.blur();
     }
     if (wantOpen) {
-      if (wideNotes && !col.hidden && !col.classList.contains("is-parked") && _lastCollieTopH <= 0) syncCollieTopHeight();
+      if (wideNotes && !col.hidden && !col.classList.contains("is-parked") && (_lastCollieTopH <= 0 || drawerChanged)) syncCollieTopHeight();
       renderNotebook();
       if (mode === "threads") renderCollieThreadsMenu();
       if (typeof renderNotebookPins === "function") renderNotebookPins();
@@ -503,10 +539,10 @@
         }
         if (swapDone) swapDone();
       }
-    }
+    } else if (drawerChanged && typeof renderNotebookPins === "function") renderNotebookPins();
     syncNotebookExpanded();
     if (!wantOpen && !wasHidden) flushPendingUnreadAnchor();
-    if (immediate && !stateUnchanged) {
+    if (suppressAnim) {
       if (typeof requestAnimationFrame === "function") {
         _noNotesAnimRAF = requestAnimationFrame(() => { _noNotesAnimRAF = requestAnimationFrame(() => { _noNotesAnimRAF = 0; col.classList.remove("no-notes-anim"); }); });
       } else col.classList.remove("no-notes-anim");
@@ -693,10 +729,11 @@
   let lastLayoutResizeW = innerWidth;
   window.addEventListener("resize", () => {
     const wChanged = innerWidth !== lastLayoutResizeW;
+    const nbModeChanged = _lastNotesDrawerMode !== null && _lastNotesDrawerMode !== isNotesDrawerMode();
     lastLayoutResizeW = innerWidth;
-    if (!wChanged && !activeWorkerKey && (!pane || pane.hidden)) return;
+    if (!wChanged && !nbModeChanged && !activeWorkerKey && (!pane || pane.hidden)) return;
     finishDrawerGlide(true); finishSideGlide(true);
-    if (view === "collie" && wChanged) { stopNotebookMorph(); clearCollieShiftInline(); syncCollieTopHeight(); syncNotebookVisibility({ immediate: true }); }
+    if (view === "collie" && (wChanged || nbModeChanged)) { stopNotebookMorph(); clearCollieShiftInline(); syncCollieTopHeight(); syncNotebookVisibility({ immediate: true }); }
     if (wChanged) {
       const histSyncNow = isDrawerHistorySyncEnabled();
       if (histSyncNow !== drawerHistorySyncActive) { drawerHistorySyncActive = histSyncNow; if (!histSyncNow) drawerHistoryGen++; }

@@ -370,17 +370,34 @@ function runSuite(label, src) {
   assert.equal(notesPane.classList.contains("is-np-folding"), false, label + ": reduced motion must not hold collapse fold");
   reducedMotion = false;
 
-  // 2h) Mobile (390px) expand inside bottom sheet: FLIPs #np-ref without setting desktop card clip-path/height
+  // 2h) Mobile (390px) drawer opens already expanded (no expand morph), while tab switch & section fold FLIP cleanly without desktop card height/clip-path
   ctx.innerWidth = 390;
   T.setSidePaneOverlay("threads");
   T.syncNotebookVisibility({ immediate: true });
   drainRAF(3, 16);
-  T.setNotesExpanded(true);
+  assert.equal(notesPane.classList.contains("is-expanded"), true, label + ": mobile drawer defaults to expanded");
+  assert.equal(T.getNotesExpanded(), false, label + ": mobile drawer does not mutate desktop notesExpanded pref");
   assert.equal(notesPane.classList.contains("is-np-morph"), false, label + ": mobile sheet must never pin desktop height/clip-path");
   assert.equal(notesPane.style.clipPath, "");
-  assert.equal(npRef.style.transform, "translate3d(0, -80.00px, 0)", label + ": mobile sheet smoothly FLIPs #np-ref");
+  T.switchNotebookTab("pins");
+  assert.equal(notesPane.classList.contains("is-np-morph"), false, label + ": mobile tab switch must never pin desktop height/clip-path");
+  assert.equal(notesPane.style.clipPath, "");
+  assert.equal(npRef.style.transform, "translate3d(0, -50.00px, 0)", label + ": mobile sheet smoothly FLIPs #np-ref on tab switch");
   drainRAF();
   assert.equal(npRef.style.transform, "");
+  T.toggleNotebookRefFold("plans");
+  assert.equal(notesPane.classList.contains("is-np-morph"), false, label + ": mobile ref fold must never pin desktop height/clip-path");
+  assert.equal(npFiles.style.transform, "translate3d(0, 56.00px, 0)", label + ": mobile sheet smoothly FLIPs lower sections on fold");
+  drainRAF();
+  assert.equal(npFiles.style.transform, "");
+  T.toggleNotebookRefFold("plans");
+  drainRAF();
+  // Returning to wide desktop restores desktop compact state cleanly without morph residue
+  ctx.innerWidth = 1440;
+  T.syncNotebookVisibility({ immediate: true });
+  drainRAF(3, 16);
+  assert.equal(notesPane.classList.contains("is-expanded"), false, label + ": resizing back to wide desktop restores compact pref");
+  assert.equal(T.getMorph(), null, label + ": no morph residue after resizing back to desktop");
 }
 
 for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {

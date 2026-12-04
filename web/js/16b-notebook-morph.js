@@ -91,7 +91,6 @@
     if (readX0 !== null && readX1 !== null) { const dx = clamp(readX0 - readX1, 80); if (Math.abs(dx) >= 1) items.push({ el: npThreadsBarEl, x: 1, st: dx, en: 0 }); }
 
     if (newPins.length) markNotebookReveal(newPins);
-    if (opts.revealMobileFolds) markNotebookReveal(opts.revealMobileFolds.querySelectorAll?.(".np-fold-more"));
     if (opts.revealEl) gmIn(opts.revealEl, opts.revealCls || "is-np-reveal");
     if (!morphCard && !items.length) { holdEl?.classList?.remove("is-np-folding"); return; }
 

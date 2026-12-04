@@ -13231,12 +13231,12 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .notepane .np-file-sub { font-size: 11px; line-height: 1.4; }
   .notepane .np-timer-at { font-size: 12px; line-height: 1.45; }
   .notepane .np-timer-txt { font-size: 13px; line-height: 1.45; }
+  .notepane #np-exp-btn,
+  .notepane .np-more-pill { display: none !important; }
   .notepane .np-fold,
   .notepane.is-expanded .np-fold { display: block; grid-template-rows: none; pointer-events: auto; transition: none !important; }
   .notepane .np-fold > .np-fold-inner,
   .notepane.is-expanded .np-fold > .np-fold-inner { display: block; opacity: 1; transform: none; transition: none !important; }
-  .notepane:not(.is-expanded) .np-sec-primary .np-fold-more,
-  .notepane .np-ref-sec:not(.is-ref-open) .np-fold-more { display: none; }
 }
 @media (max-width: 1359px) and (prefers-color-scheme: dark), (hover: none) and (prefers-color-scheme: dark), (pointer: coarse) and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .notepane,
