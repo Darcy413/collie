@@ -208,9 +208,10 @@ func (s *Server) agyTitle(id string) string {
 
 // paneSession is what a machine knows about one of its agents' sessions.
 type paneSession struct {
-	Title   string     `json:"title,omitempty"`
-	Session string     `json:"session,omitempty"` // id to resume it by
-	Run     *[2]string `json:"run,omitempty"`     // model, effort it was started with
+	Title   string        `json:"title,omitempty"`
+	Session string        `json:"session,omitempty"` // id to resume it by
+	Run     *[2]string    `json:"run,omitempty"`     // model, effort it was started with
+	Todo    *TodoProgress `json:"todo,omitempty"`    // latest structured todo progress while working
 }
 
 // localSessions maps this machine's agent panes (local ids) to their sessions.
@@ -244,10 +245,12 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 		}
 		kind := deref(a.Agent)
 		var t string
+		var txPath, txFormat string
 		switch kind {
 		case "claude":
 			if sess == "" {
-				if p, _ := s.findTranscript("claude", "", "", local, deref(a.Cwd)); p != "" {
+				if p, f := s.findTranscript("claude", "", "", local, deref(a.Cwd)); p != "" {
+					txPath, txFormat = p, f
 					sess = claudeSessionID(p)
 				}
 			}
@@ -256,6 +259,7 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 				if tt := codexTitlePart(a.TerminalTitle); cleanTitle(tt) != "" {
 					if id := s.codexIDByName(tt); id != "" {
 						if p, ok := s.canBindCodexTitleSession(local, deref(a.Cwd), id); ok {
+							txPath, txFormat = p, "codex"
 							sess = id
 							claimTranscript(p, local)
 						}
@@ -263,7 +267,8 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 				}
 			}
 			if sess == "" {
-				if p, _ := s.findTranscript("codex", "", "", local, deref(a.Cwd)); p != "" {
+				if p, f := s.findTranscript("codex", "", "", local, deref(a.Cwd)); p != "" {
+					txPath, txFormat = p, f
 					sess = codexSessionID(p)
 				}
 			}
@@ -271,7 +276,8 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 		case "agy":
 			if sess == "" {
 				// Antigravity doesn't tell herdr its conversation; pair it like the chat view does.
-				if p, _ := s.findTranscript("agy", "", "", local, deref(a.Cwd)); p != "" {
+				if p, f := s.findTranscript("agy", "", "", local, deref(a.Cwd)); p != "" {
+					txPath, txFormat = p, f
 					sess = filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(p))))
 				}
 			}
@@ -285,6 +291,9 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 					if meta.Title != "" {
 						t = meta.Title
 					}
+					if meta.Path != "" {
+						txPath, txFormat = meta.Path, "acp"
+					}
 				}
 			}
 		}
@@ -296,9 +305,24 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 			}
 			t = cleanTitle(tt)
 		}
+		var todo *TodoProgress
+		if a.AgentStatus == "working" && deref(a.Name) != routerName && kind != "" {
+			if txPath == "" {
+				if a.Session != nil && a.Session.Value != "" {
+					txPath, txFormat = s.findTranscript(kind, a.Session.Kind, a.Session.Value, local, deref(a.Cwd))
+				} else if sess != "" {
+					txPath, txFormat = s.findTranscript(kind, "id", sess, local, deref(a.Cwd))
+				} else {
+					txPath, txFormat = s.findTranscript(kind, "", "", local, deref(a.Cwd))
+				}
+			}
+			if txPath != "" {
+				todo = transcriptTodoProgress(txPath, txFormat)
+			}
+		}
 		run, _ := s.herdr.Run(local)
-		if t != "" || sess != "" || run != nil {
-			out[local] = paneSession{Title: t, Session: sess, Run: run}
+		if t != "" || sess != "" || run != nil || todo != nil {
+			out[local] = paneSession{Title: t, Session: sess, Run: run, Todo: todo}
 		}
 	}
 	return out

@@ -784,7 +784,8 @@
           const st = effectiveAgentStatus(s) || "idle";
           const stTxt = STATUS_LABEL[st] || st;
           const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(s) : "";
-          const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${lastErr ? `：${lastErr}` : ""}`;
+          const todoTxt = st === "working" ? (formatSidebarTodo(s.todo)?.text || "") : "";
+          const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
           const cls = `sr-agent${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
           const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
           return { key: "rp:" + s.pane_id, sig: html, html };

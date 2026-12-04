@@ -2222,7 +2222,7 @@
       };
       let wdMetaShell = false;
       let receivedPatch = false;
-      const showStartup = (logText = null) => {
+      const showStartup = (logText = null, logMeta = null) => {
         if (!alive() || wdThreadEl._msgs?.length) return;
         const ctx = resolveWorkerContext();
         const booting = isBootingAgentWorker(ctx);
@@ -2247,6 +2247,8 @@
           isAlive: alive,
           liveAgent: ctx.liveAgent || (booting ? { status: ctx.supW?.status || "starting", created_at: ctx.supW?.created_at } : null),
           supW: ctx.supW,
+          alert: logMeta?.alert,
+          bootOnly: logMeta?.boot_only,
         };
         const paint = () => {
           if (!alive() || wdThreadEl._msgs?.length) return;
@@ -2260,14 +2262,15 @@
         };
         const hasCachedFrame = !!(wdThreadEl._renderedCacheKey === cacheKey && wdThreadEl._sig);
         if (isMatureLiveWorker(ctx) || hasCachedFrame) {
-          if (wdThreadEl._matureStartupGraceTimer) {
+          const alertHit = logText !== null ? resolveStartupLogAlert(cleanLog(logText), stOpts) : "";
+          if (wdThreadEl._matureStartupGraceTimer && !alertHit) {
             if (logText !== null && wdThreadEl._startup) {
               wdThreadEl._startup.lastLog = String(logText || "");
               wdThreadEl._startup.hasLog = cleanLog(wdThreadEl._startup.lastLog).trim().length > 0;
             }
             return;
           }
-          if (!wdThreadEl._startup && (hasCachedFrame || wdThreadEl._awaitingLoad || wdThreadEl._hadRealProgress || wdThreadEl.querySelector?.(".thread-skel"))) {
+          if (!alertHit && !wdThreadEl._startup && (hasCachedFrame || wdThreadEl._awaitingLoad || wdThreadEl._hadRealProgress || wdThreadEl.querySelector?.(".thread-skel"))) {
             const st = scheduleStartupFallback(wdThreadEl, stOpts);
             if (logText !== null && st) {
               st.lastLog = String(logText || "");
@@ -2288,6 +2291,10 @@
               }
             }, 950);
             return;
+          }
+          if (alertHit && wdThreadEl._matureStartupGraceTimer) {
+            clearTimeout(wdThreadEl._matureStartupGraceTimer);
+            wdThreadEl._matureStartupGraceTimer = 0;
           }
         }
         clearSkel();
@@ -2339,8 +2346,8 @@
       });
       wdStream.addEventListener("log", (e) => {
         if (!alive()) return;
-        const txt = JSON.parse(e.data).text || "";
-        showStartup(txt);
+        const d = JSON.parse(e.data);
+        showStartup(d.text || "", d);
       });
       wdStream.addEventListener("live", (e) => {
         if (!alive()) return;

@@ -1,5 +1,18 @@
   // ───────────────────────────── sidebar
   const ICON_SIDE_CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
+  function formatSidebarTodo(todo) {
+    if (!todo || typeof todo !== "object") return null;
+    const total = Number(todo.total) || 0;
+    if (total <= 0) return null;
+    const done = Math.max(0, Math.min(total, Number(todo.done) || 0));
+    const rawStep = Number(todo.step);
+    const step = Number.isFinite(rawStep) && rawStep > 0 ? Math.min(total, rawStep) : done;
+    const ratio = `${step}/${total}`;
+    const cur = String(todo.current || "").trim() || (done >= total ? tx("worker.todoAllDone", "全部步骤已完成") : "");
+    const text = cur ? `${ratio} · ${cur}` : ratio;
+    const html = cur ? `<span class="sub-todo-ratio">${esc(ratio)}</span> · ${esc(cur)}` : `<span class="sub-todo-ratio">${esc(ratio)}</span>`;
+    return { text, html };
+  }
   function itemSpec(v, workerThreadMap = null, allEntries = null) {
     const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && v.name !== ROUTER && !isWorker(v.name) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
@@ -20,8 +33,9 @@
     const sumFull = sumText ? (sum.full || sumText) : "";
     const nameTip = hasAlias ? `${label} (${v.name})` : label;
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
+    const todoInfo = (isRealAgent && effStatus === "working") ? formatSidebarTodo(v.todo) : null;
     const baseCardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
-    const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : baseCardTitle;
+    const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
     const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
     let dotCls = `dot ${effStatus || ""}`;
@@ -51,6 +65,10 @@
     } else if (herd === "read-done") {
       dotCls = "dot read-done";
       statusTitle = tx("side.herdReadDoneTip", "已完成 · 已读");
+    } else if (todoInfo) {
+      subHtml = todoInfo.html;
+      subCls = "sub item-sum is-todo";
+      subTitle = todoInfo.text;
     }
     const line2Html = subHtml != null
       ? `<div class="${subCls}"${subTitle ? ` title="${esc(subTitle)}"` : ""}>${subHtml}</div>`
@@ -73,7 +91,7 @@
         ? tx("side.stopWorkerAria", "停止任务并关闭 {label}", { label })
         : tx("side.closeSessionAria", "关闭会话 {label}", { label }))
       : "";
-    const itemCls = `item${sumText || lastErr ? " has-sum" : ""}${linked ? " has-th" : ""}${canClose ? " has-close" : ""}${herdCls}`;
+    const itemCls = `item${sumText || lastErr || todoInfo ? " has-sum" : ""}${linked ? " has-th" : ""}${canClose ? " has-close" : ""}${herdCls}`;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";

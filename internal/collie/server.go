@@ -444,23 +444,24 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- state
 
 type AgentView struct {
-	PaneID         string     `json:"pane_id"`
-	WorkspaceID    string     `json:"workspace_id"`
-	WorkspaceLabel string     `json:"workspace_label"`
-	Name           string     `json:"name"`
-	Label          string     `json:"label,omitempty"`
-	Kind           string     `json:"kind"`
-	Status         string     `json:"status"`
-	LastError      string     `json:"last_error,omitempty"`
-	Cwd            string     `json:"cwd"`
-	Title          string     `json:"title"`
-	Topic          string     `json:"topic,omitempty"`   // the session's own title
-	Session        string     `json:"session,omitempty"` // id to resume it by
-	IsAgent        bool       `json:"is_agent"`
-	AskSilenced    bool       `json:"ask_silenced,omitempty"`
-	Machine        string     `json:"machine"`
-	CreatedAt      *time.Time `json:"created_at,omitempty"`
-	Run            *[2]string `json:"run,omitempty"` // model, effort Collie started it with
+	PaneID         string        `json:"pane_id"`
+	WorkspaceID    string        `json:"workspace_id"`
+	WorkspaceLabel string        `json:"workspace_label"`
+	Name           string        `json:"name"`
+	Label          string        `json:"label,omitempty"`
+	Kind           string        `json:"kind"`
+	Status         string        `json:"status"`
+	LastError      string        `json:"last_error,omitempty"`
+	Cwd            string        `json:"cwd"`
+	Title          string        `json:"title"`
+	Topic          string        `json:"topic,omitempty"`   // the session's own title
+	Session        string        `json:"session,omitempty"` // id to resume it by
+	IsAgent        bool          `json:"is_agent"`
+	AskSilenced    bool          `json:"ask_silenced,omitempty"`
+	Machine        string        `json:"machine"`
+	CreatedAt      *time.Time    `json:"created_at,omitempty"`
+	Run            *[2]string    `json:"run,omitempty"`  // model, effort Collie started it with
+	Todo           *TodoProgress `json:"todo,omitempty"` // latest structured todo progress while working
 }
 
 type PaneState struct {
@@ -586,6 +587,9 @@ func (s *Server) state(ctx context.Context) PaneState {
 			if silencedByPane[p.ID] || silencedByName[v.Name] {
 				v.AskSilenced = true
 			}
+		}
+		if v.IsAgent && v.Name != routerName && v.Status == "working" {
+			v.Todo = topics[v.Machine][local].Todo
 		}
 		if v.IsAgent {
 			st.Agents = append(st.Agents, v)

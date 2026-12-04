@@ -804,7 +804,7 @@
       : "";
 
     if (segStatus === "done") {
-      const hasAnyProse = turn.replies.length > 0 || (turn.segments || []).some((s) => s.kind === "interim");
+      const hasAnyProse = turn.replies.length > 0 || (turn.segments || []).some((s) => s.kind === "interim") || steps.some((s) => s.kind === "note");
       let isOpen = false;
       if (tlState.openTurnIds.has(segKey)) isOpen = true;
       else if (tlState.closedTurnIds.has(segKey)) isOpen = false;
@@ -1121,8 +1121,41 @@
     return mediaHtml ? `<div class="mine-group">${mediaHtml}${bubbleHtml}</div>` : bubbleHtml;
   }
 
-  const STARTUP_FALLBACK_MS = 18000;
+  const STARTUP_FALLBACK_MS = 20000;
   const STARTUP_FALLBACK_WARM_MS = 3000;
+  const STARTUP_CMD_RE = /--dangerously-|--allowedTools|--append-system-prompt|\bcollie\s+_bridge\b/;
+  const STARTUP_ALERT_RES = [
+    ["prompt", /do you trust|trust this |enter to confirm|信任此文件夹|是否信任/i],
+    ["auth", /select login|not (?:logged|signed) in|please sign in|login (?:reached|timed|expired)|(?:^|[\s·•])\/login\b|invalid api key|登录(?:超时|已?过期)|未登录|请重新登录/i],
+    ["error", /\b(?:command not found|permission denied|no such file)\b|^(?:api )?error[:：\s]|^fatal[:：]|^panic:/i],
+  ];
+  const STARTUP_ALERT_TX = {
+    auth: ["worker.startupAlertAuth", "检测到登录提示"],
+    prompt: ["worker.startupAlertPrompt", "检测到确认弹窗"],
+    error: ["worker.startupAlertError", "检测到启动报错"],
+  };
+
+  function resolveStartupLogAlert(cleaned, opts) {
+    if (typeof opts?.alert === "string") return opts.alert;
+    if (opts?.bootOnly) return "";
+    for (const raw of cleaned.split("\n")) {
+      const ln = raw.trim();
+      if (!ln || STARTUP_CMD_RE.test(ln) || /^[$%#❯›>]\s*(?:claude|codex|agy|collie|env)\b/.test(ln)) continue;
+      const lead = ln.replace(/^[⚠■✗✘⎿⏺●•❯›>\s]+/, "").trim();
+      for (const [kind, re] of STARTUP_ALERT_RES) {
+        if (re.test(ln) || (lead && re.test(lead))) return kind;
+      }
+      if (/^[✗✘⚠]\s+\S/.test(ln) && !/\b0\s+errors?\b/i.test(ln)) return "error";
+    }
+    return "";
+  }
+
+  function startupTermBtnHtml(scope, paneId, btnLabel, ghost = false) {
+    const paneAttr = paneId ? ` data-pane="${esc(paneId)}"` : "";
+    return `<button type="button" class="wd-startup-btn${ghost ? " is-ghost" : ""}" data-act="startup-term" data-scope="${esc(scope)}"${paneAttr}>`
+      + `<svg class="wd-startup-btn-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z"/><path d="M4.5 6.5 6.75 8.25 4.5 10"/><path d="M8 10h3.25"/></svg>`
+      + `<span>${esc(btnLabel)}</span></button>`;
+  }
 
   function isMatureLiveWorker(ctx = null) {
     const c = ctx || resolveWorkerContext();
@@ -1147,13 +1180,11 @@
   }
 
   function computeStartupFallbackDelayMs(liveAgent, supW) {
-    if (liveAgent?.status && liveAgent.status !== "starting") {
-      const createdMs = parseCreatedMs(supW?.created_at || liveAgent?.created_at || liveAgent?.started);
-      if (createdMs > 0) {
-        const age = Date.now() - createdMs;
-        if (age >= STARTUP_FALLBACK_MS) return STARTUP_FALLBACK_WARM_MS;
-        if (age > 0) return Math.max(STARTUP_FALLBACK_WARM_MS, STARTUP_FALLBACK_MS - age);
-      }
+    const createdMs = parseCreatedMs(supW?.created_at || liveAgent?.created_at || liveAgent?.started);
+    if (createdMs > 0) {
+      const age = Date.now() - createdMs;
+      if (age >= STARTUP_FALLBACK_MS) return STARTUP_FALLBACK_WARM_MS;
+      if (age >= 0) return Math.max(STARTUP_FALLBACK_WARM_MS, STARTUP_FALLBACK_MS - age);
     }
     return STARTUP_FALLBACK_MS;
   }
@@ -1173,6 +1204,7 @@
         lastLog: "",
         hasLog: false,
         delayed: false,
+        alert: "",
         timer: 0,
         isAlive: opts.isAlive || null,
       };
@@ -1180,6 +1212,12 @@
     } else {
       if (opts.task !== undefined) st.task = opts.task;
       if (opts.isAlive) st.isAlive = opts.isAlive;
+    }
+    const effSt = resolveEffectiveWorkerStatus(opts.supW, opts.liveAgent);
+    if (!st.alert && (effSt === "error" || effSt === "failed")) {
+      st.alert = "error";
+      st.delayed = true;
+      if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
     }
     if (!st.delayed && !st.timer) {
       const waitMs = typeof opts.delayMs === "number"
@@ -1214,6 +1252,14 @@
     st.lastLog = String(text || "");
     const cleaned = cleanLog(st.lastLog);
     st.hasLog = cleaned.trim().length > 0;
+    const alert = resolveStartupLogAlert(cleaned, opts);
+    if (alert && st.alert !== alert) {
+      st.alert = alert;
+      st.delayed = true;
+      if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+      renderStartupPlaceholder(el, st.task);
+      return;
+    }
     if (!st.delayed) {
       renderStartupPlaceholder(el, st.task);
       return;
@@ -1269,36 +1315,42 @@
     }
     const st = el._startup;
     const isDelayed = !!st?.delayed;
+    const scope = st?.scope || (el.id === "wd-thread" ? "wd" : "detail");
+    const paneId = st?.paneId || (scope === "wd" ? wdPaneId : current) || "";
     let html = "";
     let sig = "";
     let hasTerm = false;
     let cleanedLog = "";
     if (!isDelayed) {
       const label = noteText || tx("worker.startingOutput", "正在启动，等待首条输出…");
-      const statusHtml = renderStartupRailHtml(label, { solo: !briefHtml });
+      const btnLabel = tx("worker.startupFullTerm", "打开实时终端");
+      const actionHtml = paneId ? startupTermBtnHtml(scope, paneId, btnLabel, true) : "";
+      const statusHtml = renderStartupRailHtml(label, { solo: !briefHtml, actionHtml });
       html = briefHtml + statusHtml;
-      sig = `startup:${rawTask}|${kickerSig}|${label}`;
+      sig = `startup:${rawTask}|${kickerSig}|${label}|${paneId ? btnLabel : ""}`;
     } else {
       cleanedLog = st.lastLog ? cleanLog(st.lastLog) : "";
       hasTerm = cleanedLog.trim().length > 0;
-      const delayedLabel = noteText || (hasTerm
-        ? tx("worker.startupDelayedWithTerm", "暂未检测到结构化对话记录，以下为最新终端输出")
-        : tx("worker.startupDelayed", "暂未检测到结构化对话记录"));
-      const btnLabel = hasTerm
+      const alertKind = st.alert || "";
+      const alertTx = STARTUP_ALERT_TX[alertKind];
+      const delayedLabel = noteText || (alertTx
+        ? tx(alertTx[0], alertTx[1])
+        : hasTerm
+          ? tx("worker.startupDelayedWithTerm", "暂未检测到结构化对话记录，以下为最新终端输出")
+          : tx("worker.startupDelayed", "暂未检测到结构化对话记录"));
+      const btnLabel = (hasTerm || alertKind)
         ? tx("worker.startupFullTerm", "打开实时终端")
         : tx("worker.startupOpenTerm", "查看终端输出");
-      const scope = st.scope || (el.id === "wd-thread" ? "wd" : "detail");
-      const paneAttr = st.paneId ? ` data-pane="${esc(st.paneId)}"` : "";
-      const btnHtml = `<button type="button" class="wd-startup-btn" data-act="startup-term" data-scope="${esc(scope)}"${paneAttr}>`
-        + `<svg class="wd-startup-btn-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z"/><path d="M4.5 6.5 6.75 8.25 4.5 10"/><path d="M8 10h3.25"/></svg>`
-        + `<span>${esc(btnLabel)}</span></button>`;
-      const termHtml = hasTerm ? `<pre class="termcard wd-startup-term">${esc(cleanedLog)}</pre>` : "";
+      const btnHtml = startupTermBtnHtml(scope, paneId, btnLabel, false);
+      const alertCls = alertKind ? ` is-alert is-alert-${alertKind}` : " is-timeout";
+      const dotCls = alertKind === "error" ? "error" : alertKind ? "blocked" : "working";
+      const termHtml = hasTerm ? `<pre class="termcard wd-startup-term${alertKind ? ` is-alert is-alert-${alertKind}` : ""}">${esc(cleanedLog)}</pre>` : "";
       const boxHtml = `<div class="wd-startup-fallback${briefHtml ? "" : " is-solo"}">`
-        + `<div class="wd-startup-note is-delayed"><span class="wd-startup-msg"><span class="dot working" aria-hidden="true"></span><span>${esc(delayedLabel)}</span></span>${btnHtml}</div>`
+        + `<div class="wd-startup-note is-delayed${alertCls}"><span class="wd-startup-msg"><span class="dot ${dotCls}" aria-hidden="true"></span><span>${esc(delayedLabel)}</span></span>${btnHtml}</div>`
         + termHtml
         + `</div>`;
       html = briefHtml + boxHtml;
-      sig = `startup-delayed:${rawTask}|${kickerSig}|${delayedLabel}|${btnLabel}|${hasTerm ? "1" : "0"}`;
+      sig = `startup-delayed:${rawTask}|${kickerSig}|${alertKind}|${delayedLabel}|${btnLabel}|${hasTerm ? "1" : "0"}`;
     }
     el._startupBriefAutoExpanded = !!(briefHtml && el._taskBriefManualState == null && briefHtml.includes("is-startup-open"));
     if (el._sig === sig) {
@@ -1345,15 +1397,18 @@
     const el = $("#thread");
     const paneId = opts?.paneId || current;
     const v = find(paneId);
-    if (v && v.is_agent && !opts?.metaShell) {
-      const w = getWorkerLookup().byPane.get(paneId);
+    const w = getWorkerLookup().byPane.get(paneId);
+    const booting = isBootingPane(paneId, v, w);
+    if ((v && v.is_agent && !opts?.metaShell) || booting) {
       recordStartupLog(el, text, {
         task: w?.task || "",
         paneId,
         scope: "detail",
         isAlive: opts?.isAlive || (() => paneId === current && curMode() === "chat"),
-        liveAgent: v,
+        liveAgent: v || (booting ? { status: w?.status || "starting", created_at: w?.created_at } : null),
         supW: w,
+        alert: opts?.alert,
+        bootOnly: opts?.bootOnly,
       });
       return;
     }

@@ -334,6 +334,175 @@ func findLatestPlanBefore(path, format string, before int64) *Message {
 	return nil
 }
 
+// TodoProgress summarizes an active agent's latest structured plan/todo list
+// (from update_steps / TodoWrite / update_plan) for compact sidebar display.
+type TodoProgress struct {
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	Step    int    `json:"step,omitempty"`    // 1-based active step index (or Done when none active)
+	Current string `json:"current,omitempty"` // active step title (empty when all done)
+}
+
+type todoCacheEntry struct {
+	size    int64
+	modNano int64
+	format  string
+	todo    *TodoProgress
+}
+
+var todoCache = struct {
+	sync.Mutex
+	m map[string]todoCacheEntry
+}{m: map[string]todoCacheEntry{}}
+
+func cloneTodoProgress(p *TodoProgress) *TodoProgress {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func parseTodoProgressFromPlan(m *Message) *TodoProgress {
+	if !isPlanMessage(m) {
+		return nil
+	}
+	var done, total int
+	activeIdx := -1
+	var activeTitle, firstPending, firstTitle string
+
+	if det := strings.TrimSpace(m.Detail); det != "" {
+		for _, rawLine := range strings.Split(det, "\n") {
+			ln := strings.TrimSpace(rawLine)
+			if len(ln) < 5 || ln[0] != '[' || ln[2] != ']' || ln[3] != ' ' {
+				continue
+			}
+			title := strings.TrimSpace(ln[4:])
+			if title == "" {
+				continue
+			}
+			switch ln[1] {
+			case 'x', 'X':
+				done++
+			case '>':
+				if activeIdx < 0 {
+					activeIdx = total
+					activeTitle = title
+				}
+			case ' ':
+				if firstPending == "" {
+					firstPending = title
+				}
+			case '-', '!':
+			default:
+				continue
+			}
+			if firstTitle == "" {
+				firstTitle = title
+			}
+			total++
+		}
+	}
+
+	if total == 0 {
+		raw := strings.TrimSpace(m.Detail)
+		if raw == "" {
+			raw = strings.TrimSpace(m.Input)
+		}
+		if strings.HasPrefix(raw, "{") || strings.HasPrefix(raw, "[") {
+			var parsed any
+			if json.Unmarshal([]byte(raw), &parsed) == nil {
+				var arr []any
+				switch v := parsed.(type) {
+				case []any:
+					arr = v
+				case map[string]any:
+					if rawSteps, ok := lookupArg(v, "steps", "todos", "plan"); ok {
+						arr, _ = rawSteps.([]any)
+					}
+				}
+				for _, item := range arr {
+					step, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					title := argString(step, "title", "content", "step", "activeForm")
+					if title == "" {
+						continue
+					}
+					st := strings.ToLower(argString(step, "status"))
+					switch st {
+					case "done", "completed":
+						done++
+					case "in_progress", "running", "active":
+						if activeIdx < 0 {
+							activeIdx = total
+							activeTitle = title
+						}
+					case "skipped", "cancelled", "canceled", "failed", "error":
+					default:
+						if firstPending == "" {
+							firstPending = title
+						}
+					}
+					if firstTitle == "" {
+						firstTitle = title
+					}
+					total++
+				}
+			}
+		}
+	}
+
+	if total == 0 {
+		return nil
+	}
+	step := done
+	current := ""
+	if activeIdx >= 0 {
+		step = activeIdx + 1
+		current = activeTitle
+	} else if done < total {
+		current = firstNonEmpty(firstPending, firstTitle)
+	}
+	if current != "" {
+		current = clipWorkerSummaryRunes(strings.Join(strings.Fields(current), " "), 80)
+	}
+	return &TodoProgress{Done: done, Total: total, Step: step, Current: current}
+}
+
+// transcriptTodoProgress returns the latest structured todo/plan progress from
+// a transcript file, reusing chat.go's reverse plan scanner with a stat-keyed
+// cache so unchanged logs incur zero file reads.
+func transcriptTodoProgress(path, format string) *TodoProgress {
+	path = resolveTranscriptPath(strings.TrimSpace(path), format)
+	if path == "" {
+		return nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || fi.Size() <= 0 {
+		return nil
+	}
+	size, modNano := fi.Size(), fi.ModTime().UnixNano()
+	todoCache.Lock()
+	if ent, ok := todoCache.m[path]; ok && ent.size == size && ent.modNano == modNano && ent.format == format {
+		todoCache.Unlock()
+		return cloneTodoProgress(ent.todo)
+	}
+	todoCache.Unlock()
+
+	plan := findLatestPlanBefore(path, format, size)
+	todo := parseTodoProgressFromPlan(plan)
+
+	todoCache.Lock()
+	if len(todoCache.m) >= 128 {
+		todoCache.m = map[string]todoCacheEntry{}
+	}
+	todoCache.m[path] = todoCacheEntry{size: size, modNano: modNano, format: format, todo: cloneTodoProgress(todo)}
+	todoCache.Unlock()
+	return todo
+}
+
 // msgSync sends a transcript to one viewer as patches: the first carries the
 // whole view, later ones only the messages from the first one that changed
 // (a tool call gets its output, a new message lands), or a compact append_text
@@ -1266,6 +1435,23 @@ func acpToolSummary(title, category, input string, locs []string) (summary, deta
 			return clip(intent, maxInput), detail
 		}
 		return "", ""
+	}
+	if isPlanToolName(title) && (strings.HasPrefix(inp, "{") || strings.HasPrefix(inp, "[")) {
+		var parsed any
+		if json.Unmarshal([]byte(inp), &parsed) == nil {
+			var obj map[string]any
+			switch v := parsed.(type) {
+			case map[string]any:
+				obj = v
+			case []any:
+				obj = map[string]any{"steps": v}
+			}
+			if obj != nil {
+				if sum, det := formatStepsSummary(obj); sum != "" {
+					return sum, det
+				}
+			}
+		}
 	}
 	return clip(inp, maxInput), ""
 }
@@ -2922,6 +3108,114 @@ func isStreamChatFast(status string, tr *transcript, lastWrite, now time.Time) b
 	return !lastWrite.IsZero() && now.Sub(lastWrite) < streamChatWriteKeepalive
 }
 
+var (
+	startupShellPromptRe = regexp.MustCompile(`^(?:[\w.-]+@[\w.-]+[:\s][^\n]*?[$%#❯›>]|\[[^\]]+\][$%#]|[$%#❯›>])\s*(.*)$`)
+	startupLaunchFlagsRe = regexp.MustCompile(`(?:--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--allowedTools|--disallowedTools|--permission-mode|--append-system-prompt|--output-format|--input-format|--session-id|--resume\b|--auto-approve|--approve\b|\bcollie\s+_bridge\b)`)
+	startupCLIBinRe      = regexp.MustCompile(`^(?:(?:env|exec|nohup|cd\s+\S+\s*&&)\s+)*(?:[A-Z_][A-Z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:/[\w./-]+/)?(?:claude|codex|agy|antigravity|cursor-agent|cursor|doubao|pi|omp|oh-my-pi|collie)\b`)
+	startupLaunchContRe  = regexp.MustCompile(`^(?:--?[\w-]+|['"\x60,/]|Bash\(|Read\b|Edit\b|Write\b|Grep\b|Glob\b)`)
+	startupTrustPromptRe = regexp.MustCompile(`(?i)(?:do you trust (?:the files in )?this (?:folder|directory|workspace)|trust this (?:folder|directory|workspace)|yes,\s*(?:i\s+)?trust\s+this\s+folder|quick safety check|do you want to (?:proceed|continue|allow|trust)|press enter to (?:continue|confirm)|enter to confirm|信任此文件夹|是否信任|确认继续|按回车继续)`)
+	startupShellErrRe    = regexp.MustCompile(`(?i)(?:\b(?:command not found|no such file or directory|permission denied|exec format error|cannot execute|segmentation fault|cannot find module)\b|\bexited with code [1-9]\d*\b|^panic:|^traceback \(most recent call last\)|^(?:syntax|reference|type)error\s*:)`)
+	startupBannerLineRe  = regexp.MustCompile(`(?i)^(?:claude code|openai codex|antigravity|cursor agent|welcome to |loading\b|initializing\b|booting\b|starting\b|connecting\b|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s|\?\s*for shortcuts|shift\+tab)`)
+	startupArtLineRe     = regexp.MustCompile(`^[\s█▀▄▌▐░▒▓╔╗╚╝═║╭╮╰╯─━│┃┌┐└┘├┤┬┴┼·•~]+$`)
+	startupZeroErrRe     = regexp.MustCompile(`(?i)\b0\s+errors?\b`)
+)
+
+func isStartupLaunchCmdLine(ln string) bool {
+	if startupLaunchFlagsRe.MatchString(ln) {
+		return true
+	}
+	body := ln
+	if m := startupShellPromptRe.FindStringSubmatch(ln); len(m) > 1 {
+		body = strings.TrimSpace(m[1])
+	}
+	return body != "" && startupCLIBinRe.MatchString(body)
+}
+
+// classifyStartupLog inspects raw terminal output captured before a worker's
+// structured transcript appears. It filters out shell prompts and CLI launch
+// command lines (e.g. --dangerously-skip-permissions --allowedTools ...) so
+// startup flags never trigger false alerts or leak as body text, and returns:
+//   - bootOnly: true when only shell prompts, CLI launch commands, ASCII art,
+//     or boot banners/spinners are present;
+//   - alert: "prompt" | "auth" | "error" when an interactive trust/confirm
+//     dialog, login/auth wall, or explicit startup error is detected.
+func classifyStartupLog(raw string) (bootOnly bool, alert string) {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	rawLines := strings.Split(norm, "\n")
+	var kept []string
+	inLaunch := false
+	var openQuote byte
+	updateQuote := func(s string) {
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if openQuote == 0 {
+				if c == '\'' || c == '"' {
+					openQuote = c
+				}
+			} else if c == openQuote && (i == 0 || s[i-1] != '\\') {
+				openQuote = 0
+			}
+		}
+	}
+	for _, rl := range rawLines {
+		ln := strings.TrimSpace(rl)
+		if ln == "" {
+			inLaunch = false
+			openQuote = 0
+			continue
+		}
+		if isStartupLaunchCmdLine(ln) {
+			openQuote = 0
+			updateQuote(ln)
+			inLaunch = openQuote != 0 || strings.HasSuffix(ln, `\`) || strings.HasSuffix(ln, ",") || strings.HasSuffix(ln, "=") ||
+				strings.Contains(ln, "--allowedTools") || strings.Contains(ln, "--append-system-prompt")
+			continue
+		}
+		if inLaunch && !startupShellErrRe.MatchString(ln) && !startupTrustPromptRe.MatchString(ln) &&
+			(openQuote != 0 || startupLaunchContRe.MatchString(ln) || startupLaunchFlagsRe.MatchString(ln)) {
+			updateQuote(ln)
+			if openQuote == 0 && !strings.HasSuffix(ln, `\`) && !strings.HasSuffix(ln, ",") && !strings.HasSuffix(ln, "=") {
+				inLaunch = false
+			}
+			continue
+		}
+		inLaunch = false
+		openQuote = 0
+		if startupArtLineRe.MatchString(ln) {
+			continue
+		}
+		kept = append(kept, rl)
+	}
+	if len(kept) == 0 {
+		return true, ""
+	}
+	body := strings.Join(kept, "\n")
+	if _, ok := detectCLIAuthWall(body); ok {
+		return false, "auth"
+	}
+	if screenAsks(body) || startupTrustPromptRe.MatchString(body) {
+		return false, "prompt"
+	}
+	bootOnly = true
+	for _, rl := range kept {
+		ln := strings.TrimSpace(rl)
+		lead := trimWorkerErrorLine(ln)
+		if startupShellErrRe.MatchString(ln) ||
+			(lead != "" && workerSummaryLeadRe.MatchString(lead)) ||
+			(hasExplicitErrorPrefix(ln) && !startupZeroErrRe.MatchString(ln)) {
+			return false, "error"
+		}
+		if m := startupShellPromptRe.FindStringSubmatch(ln); len(m) > 1 && strings.TrimSpace(m[1]) == "" {
+			continue
+		}
+		if bareShellLineRe.MatchString(ln) || startupBannerLineRe.MatchString(ln) || strings.ContainsAny(ln, "\ue0b0\ue0b2\ue0b4\ue0b6") {
+			continue
+		}
+		bootOnly = false
+	}
+	return bootOnly, ""
+}
+
 // streamChat wraps an agent terminal as a conversation: structured messages
 // from the agent's own transcript, plus a live card with what the terminal is
 // showing right now (progress, or the question it is blocked on).
@@ -3055,7 +3349,15 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			} else if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog {
 				// No transcript (plain shell, unknown agent): fall back to the terminal log.
 				lastLog = res.Text
-				if !send("log", map[string]any{"text": res.Text}) {
+				bootOnly, alert := classifyStartupLog(res.Text)
+				payload := map[string]any{"text": res.Text}
+				if bootOnly {
+					payload["boot_only"] = true
+				}
+				if alert != "" {
+					payload["alert"] = alert
+				}
+				if !send("log", payload) {
 					cancel()
 					return
 				}
