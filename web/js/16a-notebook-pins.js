@@ -37,7 +37,7 @@
     const cntEl = $("#np-pins-cnt");
     if (cntEl) cntEl.textContent = total > 0 ? String(total) : "";
     const isPins = typeof sidePaneActiveMode !== "undefined" && sidePaneActiveMode === "pins";
-    const expanded = typeof notesExpanded !== "undefined" && !!notesExpanded;
+    const expanded = typeof isNotebookExpanded === "function" ? isNotebookExpanded() : (typeof notesExpanded !== "undefined" && !!notesExpanded);
     if (notesCurPinId && !all.some((p) => p.id === notesCurPinId)) notesCurPinId = "";
     const extra = Math.max(0, total - NOTES_COMPACT_PINS);
     if (typeof _npHasExtraPins !== "undefined") _npHasExtraPins = extra > 0;
@@ -47,7 +47,10 @@
         moreEl.textContent = `+${extra}`;
         moreEl.title = tx("notes.morePinsTitle", "展开查看全部 {n} 条钉住", { n: total });
       }
-      moreEl.hidden = !isPins || expanded || extra <= 0;
+      const hideMore = !isPins || expanded || extra <= 0;
+      moreEl.hidden = hideMore;
+      moreEl.tabIndex = hideMore ? -1 : 0;
+      moreEl.setAttribute("aria-hidden", hideMore ? "true" : "false");
     }
     const listEl = $("#np-pins-list");
     if (!listEl) return;

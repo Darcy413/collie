@@ -77,7 +77,7 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   assert.ok(!css.includes(".np-th-inactive-body { transition: grid-template-rows"), label + ": history threads fold avoids grid-template-rows reflow transition");
   const npRule = (css.match(/^\.notepane\s*\{[^}]*\}/m) || [""])[0];
   assert.ok(npRule.includes("border: 1px solid var(--np-border);") && npRule.includes("box-shadow: none;"), label + ": desktop floating card uses 1px hairline border with zero shadow");
-  assert.ok(css.includes(".np-ring { width: 12px; height: 12px;") && css.includes(".np-pin-time {") && css.includes(".notepane.is-expanded .np-ref .np-more-pill {"), label + ": 12px progress ring, single-line pin time, and expanded lower-zone +N visibility CSS defined");
+  assert.ok(css.includes(".np-ring { width: 12px; height: 12px;") && css.includes(".np-pin-time {") && !css.includes(".notepane.is-expanded .np-ref .np-more-pill {"), label + ": 12px progress ring, single-line pin time, and unified expanded +N pill hiding CSS defined");
 }
 
 // 2) Runtime VM verification across web/app.js and docs/demo/app.js
@@ -301,17 +301,29 @@ async function runSuite(label, appSrc) {
   assert.ok(!expPinsHtml.includes("np-pin-meta") && !expPinsHtml.includes(">Collie<") && !expPinsHtml.includes("↳"), label + ": expanded pin rows stay single-line without sender prefix or meta block");
   assert.ok(expPinsHtml.includes(">18:20<"), label + ": yesterday item inside 昨天 group shows HH:MM instead of repeating 昨天");
 
-  // E) Expanded mode keeps lower reference zone (#np-ref: 目标/今日产物/下一条定时) visible & independently foldable
+  // E) Expanded mode keeps lower reference zone (#np-ref: 目标/今日产物/下一条定时) visible, expands all non-folded sections in one shot, and preserves manual heading folds
   assert.equal(getEl("#np-ref").hidden, false, label + ": expanded mode MUST keep #np-ref visible");
   assert.equal(getEl("#np-sec-plans").hidden, false, label + ": Goals section stays visible when expanded");
+  assert.equal(getEl("#np-sec-plans").classList.contains("is-ref-open"), true, label + ": Goals expands automatically on global expand");
+  assert.equal(getEl("#np-plans-list").hidden, true, label + ": compact Goals list hides on global expand");
+  assert.equal(getEl("#np-plans-tree").hidden, false, label + ": full OKR Goals tree opens on global expand");
   assert.equal(getEl("#np-sec-files").hidden, false, label + ": Files section stays visible when expanded");
   assert.equal(getEl("#np-sec-timers").hidden, false, label + ": Timers section stays visible when expanded");
+  assert.equal(getEl("#np-sec-timers").classList.contains("is-ref-open"), true, label + ": Timers expands automatically on global expand");
   assert.equal(getEl("#np-sec-files").classList.contains("is-folded"), true, label + ": files section preserves user manual fold from localStorage even when expanded");
-  assert.equal(getEl("#np-plans-more").hidden, false, label + ": Goals +N button stays available in expanded mode");
+  assert.equal(getEl("#np-plans-more").hidden, true, label + ": Goals +N pill hides when expanded");
+  assert.equal(getEl("#np-timers-more").hidden, true, label + ": Timers +N pill hides when expanded");
   T.toggleNotebookRefFold("files");
   assert.equal(getEl("#np-sec-files").classList.contains("is-folded"), false, label + ": user can unfold files section directly in expanded mode");
+  assert.equal(getEl("#np-sec-files").classList.contains("is-ref-open"), true, label + ": unfolded files section opens in full when expanded");
+  assert.equal(getEl("#np-files-more").hidden, true, label + ": Files +N pill stays hidden when expanded");
   T.setNotesExpanded(false);
   assert.equal(getEl("#np-ref").hidden, false, label + ": collapsing keeps #np-ref visible");
+  assert.equal(getEl("#np-plans-list").hidden, false, label + ": collapsing restores compact Goals list");
+  assert.equal(getEl("#np-plans-tree").hidden, true, label + ": collapsing hides OKR tree");
+  assert.equal(getEl("#np-plans-more").hidden, false, label + ": collapsing restores Goals +N pill");
+  assert.equal(getEl("#np-files-more").hidden, false, label + ": collapsing restores Files +N pill");
+  assert.equal(getEl("#np-timers-more").hidden, false, label + ": collapsing restores Timers +N pill");
 
   // F) Independent reference section fold persists to localStorage
   T.toggleNotebookRefFold("timers");

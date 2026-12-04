@@ -12771,6 +12771,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   pointer-events: auto;
 }
 .notepane.is-np-folding .np-sec-primary .np-fold,
+.notepane.is-np-folding .np-ref-sec:not(.is-folded) .np-fold,
 .np-ref-sec.is-np-folding .np-fold {
   grid-template-rows: 1fr;
   pointer-events: none;
@@ -12842,7 +12843,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .np-more-pill:hover { background: var(--bg-3); color: var(--fg); }
 .np-more-pill[hidden] { display: none !important; }
 .notepane.is-expanded .np-more-pill { opacity: 0; transform: scale(.86); pointer-events: none; }
-.notepane.is-expanded .np-ref .np-more-pill { opacity: 1; transform: scale(1); pointer-events: auto; }
 .np-sec-acts > .np-more-pill { max-inline-size: 96px; overflow: hidden; }
 .notepane.is-expanded .np-sec-acts > .np-more-pill { max-inline-size: 0; padding-inline: 0; }
 .notepane.is-expanded .np-sec-acts > .np-th-bar:not([hidden]) ~ .np-more-pill:not([hidden]) { margin-inline-start: -5px; }
@@ -13242,12 +13242,12 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .notepane .np-file-sub { font-size: 11px; line-height: 1.4; }
   .notepane .np-timer-at { font-size: 12px; line-height: 1.45; }
   .notepane .np-timer-txt { font-size: 13px; line-height: 1.45; }
+  .notepane #np-exp-btn,
+  .notepane .np-more-pill { display: none !important; }
   .notepane .np-fold,
   .notepane.is-expanded .np-fold { display: block; grid-template-rows: none; pointer-events: auto; transition: none !important; }
   .notepane .np-fold > .np-fold-inner,
   .notepane.is-expanded .np-fold > .np-fold-inner { display: block; opacity: 1; transform: none; transition: none !important; }
-  .notepane:not(.is-expanded) .np-sec-primary .np-fold-more,
-  .notepane .np-ref-sec:not(.is-ref-open) .np-fold-more { display: none; }
 }
 @media (max-width: 1359px) and (prefers-color-scheme: dark), (hover: none) and (prefers-color-scheme: dark), (pointer: coarse) and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .notepane,

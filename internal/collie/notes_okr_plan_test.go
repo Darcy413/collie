@@ -577,13 +577,19 @@ async function runSuite(label, appSrc) {
   assert.equal(getEl("#np-plans-more").textContent, "+4");
   assert.equal(getEl("#np-plans-more").getAttribute("aria-hidden"), "false");
 
-  // Global expand keeps lower reference zone (#np-ref) and Goals/Files/Timers visible with their own controls
+  // Global expand opens lower reference sections in one shot (full OKR tree, hides +N) and collapsing restores compact list + +4 pill
   T.setNotesExpanded(true);
   assert.equal(getEl("#np-ref").hidden, false, label + ": global expand MUST keep lower reference zone visible");
   assert.equal(getEl("#np-sec-plans").hidden, false, label + ": Goals section remains visible when expanded");
-  assert.equal(getEl("#np-plans-more").hidden, false, label + ": Goals +4 pill remains visible when expanded");
+  assert.equal(getEl("#np-sec-plans").classList.contains("is-ref-open"), true, label + ": global expand opens Goals section automatically");
+  assert.equal(getEl("#np-plans-list").hidden, true, label + ": global expand hides compact 2-row Goals list");
+  assert.equal(getEl("#np-plans-tree").hidden, false, label + ": global expand shows full OKR Goals tree");
+  assert.equal(getEl("#np-plans-more").hidden, true, label + ": global expand hides Goals +N pill");
   T.setNotesExpanded(false);
   assert.equal(getEl("#np-ref").hidden, false);
+  assert.equal(getEl("#np-plans-list").hidden, false, label + ": collapsing restores compact 2-row Goals list");
+  assert.equal(getEl("#np-plans-tree").hidden, true, label + ": collapsing hides OKR Goals tree");
+  assert.equal(getEl("#np-plans-more").hidden, false, label + ": collapsing restores Goals +4 pill");
 
   // 1 active + 1 done case: compact view shows strictly 1 active row (does not pad with [x] done), with +1 pill
   T.setNotebookData({
