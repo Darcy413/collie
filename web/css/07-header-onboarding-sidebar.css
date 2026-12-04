@@ -1420,6 +1420,8 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 .side.is-plan-a .item.is-read-done .name,
 .side.is-plan-a .item.is-read-done .name .nm { color: var(--fg-2); font-weight: 450; }
 .side.is-plan-a .item.is-read-done .glyph { opacity: .68; }
+.side.is-plan-a .item.is-read-done:hover .glyph,
+.side.is-plan-a .item.is-read-done.active .glyph { opacity: .92; }
 .side.is-plan-a .dot.read-done {
   background: transparent;
   box-shadow: inset 0 0 0 1.4px var(--fg-3);
@@ -1510,7 +1512,7 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 .side.is-plan-a #recent-list .item { padding-block: 7px; }
 .side.is-plan-a #recent-list .name { font-size: 13px; color: var(--fg-2); }
 .side.is-plan-a #recent-list .sub { font-size: 11.5px; }
-.side.is-plan-a #recent-list .glyph svg { width: 15px; height: 15px; }
+.side.is-plan-a #recent-list .glyph svg { width: 14px; height: 14px; }
 .side.is-plan-a #recent-list mark {
   background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--fg);
   border-radius: 3px; padding: 0 2px; font-weight: 600;
