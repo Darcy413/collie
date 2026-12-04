@@ -94,37 +94,57 @@
     }
     return `${topics.length}:${h >>> 0}`;
   }
-  var _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0;
+  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0;
+  function findThreadPendingTarget(th, allEntries, pendIds, idxByEntry, byId, pendById) {
+    const list = Array.isArray(th?.list) && th.list.length ? th.list : (th?.latest ? [th.latest] : []);
+    let kind = "", id = "";
+    for (let i = list.length - 1; i >= 0; i--) {
+      const k = entryPendingKind(list[i], allEntries, pendIds, idxByEntry, byId, pendById);
+      if (k === "opt") return { kind: "opt", id: entryKey(list[i]) };
+      if (k === "check" && !kind) { kind = "check"; id = entryKey(list[i]); }
+    }
+    return { kind, id };
+  }
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
+    const stuckAgents = blockedCountOverride === null
+      ? (state.agents || []).filter((a) => isAgentAskVisible(a) || (!a.ended && a.status === "error")).length
+      : Math.max(0, Number(blockedCountOverride) || 0);
     const action = blockedCountOverride === null
       ? unifiedActionPendingCount()
       : Math.max(0, Number(blockedCountOverride) || 0) + activePending().length;
+    const stuckCount = Math.max(_nbTopicStuckRows, _nbTaskStuckCount || 0, stuckAgents);
+    const hasStuck = stuckCount > 0;
     const hasPending = _nbTopicPendingRows > 0 || action > 0;
-    const hasAttention = hasPending || _nbTopicUnreadRows > 0;
-    const unreadOnly = !hasPending && _nbTopicUnreadRows > 0;
+    const hasAttention = hasStuck || hasPending || _nbTopicUnreadRows > 0;
+    const unreadOnly = !hasStuck && !hasPending && _nbTopicUnreadRows > 0;
     const tdDot = $("#collie-threads-dot");
     const nbDot = $("#open-notes-dot");
     const nbBtn = $("#open-notes-btn");
     if (tdDot) {
       tdDot.hidden = !hasAttention;
+      tdDot.classList?.toggle("is-stuck", hasStuck);
       tdDot.classList?.toggle("is-unread-only", unreadOnly);
     }
     if (nbDot) {
       nbDot.hidden = !hasAttention;
+      nbDot.classList?.toggle("is-stuck", hasStuck);
       nbDot.classList?.toggle("is-unread-only", unreadOnly);
     }
     if (nbBtn) {
-      nbBtn.classList.toggle("has-pending", hasPending);
+      nbBtn.classList.toggle("has-stuck", hasStuck);
+      nbBtn.classList.toggle("has-pending", hasPending || hasStuck);
       nbBtn.classList.toggle("has-unread", _nbTopicUnreadRows > 0);
       if (total > 0) nbBtn.dataset.pendingCount = String(total);
       else delete nbBtn.dataset.pendingCount;
       const baseLabel = tx("collie.notes", "小本本");
-      const nextAria = hasPending
-        ? tx("notes.btnPendingCountAria", "{label}（{n} 条待拍板）", { label: baseLabel, n: Math.max(total, _nbTopicPendingRows) })
-        : _nbTopicUnreadRows > 0
-          ? tx("notes.btnUnreadAria", "{label}（有未读话题）", { label: baseLabel })
-          : baseLabel;
+      const nextAria = hasStuck
+        ? tx("notes.btnStuckCountAria", "{label}（{n} 项卡住）", { label: baseLabel, n: stuckCount })
+        : hasPending
+          ? tx("notes.btnPendingCountAria", "{label}（{n} 条待拍板）", { label: baseLabel, n: Math.max(total, _nbTopicPendingRows) })
+          : _nbTopicUnreadRows > 0
+            ? tx("notes.btnUnreadAria", "{label}（有未读话题）", { label: baseLabel })
+            : baseLabel;
       if (nbBtn.getAttribute("aria-label") !== nextAria) {
         nbBtn.setAttribute("aria-label", nextAria);
       }
@@ -162,10 +182,12 @@
       let anyCursorUnread = false;
       for (const th of (info?.allThreads || info?.threads)?.values() || []) {
         const workers = extractThreadWorkers(th, info, entries, wCtx);
-        const activeWorkers = workers.filter(isWorkerActiveStatus);
-        const rawKind = threadPendingKind(th, entries, pendIds, idxByEntry, byId, pendById);
-        const pendingKind = (rawKind === "opt" || rawKind === "check") ? rawKind : "";
+        const stuckWorkers = workers.filter(isWorkerStuckStatus);
+        const activeWorkers = workers.filter((w) => isWorkerActiveStatus(w) || isWorkerStuckStatus(w));
+        const pendInfo = findThreadPendingTarget(th, entries, pendIds, idxByEntry, byId, pendById);
+        const pendingKind = pendInfo.kind;
         const pending = !!pendingKind;
+        const hasBlockedWorker = stuckWorkers.length > 0;
         const hasActiveWorker = activeWorkers.length > 0;
         const inProgress = hasActiveWorker || pending;
         const cursorUnread = isTopicCursorUnread(th);
@@ -173,17 +195,23 @@
         const unread = cursorUnread && isTopicVisuallyUnread(th);
         const isStub = th.totalCount < 3 && !inProgress;
         if (th.totalCount < 3 && !inProgress && !unread && !th.topic) continue;
-        const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
+        const tier = hasBlockedWorker ? 0 : (pending ? 1 : (unread && !isStub ? 2 : (hasActiveWorker ? 3 : (!isStub ? 4 : 5))));
+        const urgentTargetId = hasBlockedWorker
+          ? (findWorkerMsgInThread(th, stuckWorkers.map((w) => w.name), wCtx.workerByName) || pendInfo.id || entryKey(th.latest) || th.rootId)
+          : (pendInfo.id || entryKey(th.latest) || th.rootId);
         allRows.push({
           th,
           tier,
           isStub,
+          hasTopic: isTopicHasOwningThread(th),
           pending,
           pendingKind,
+          pendingTargetId: pendInfo.id || "",
+          urgentTargetId,
           unread,
           activeWorkers,
           hasActiveWorker,
-          hasBlockedWorker: activeWorkers.some((w) => w.status === "blocked"),
+          hasBlockedWorker,
           inProgress,
         });
       }
@@ -209,7 +237,7 @@
             if (ended) return;
             const status = resolveEffectiveWorkerStatus(w, live);
             const obj = { name, ended, status };
-            if (isWorkerActiveStatus(obj)) out.push(obj);
+            if (isWorkerActiveStatus(obj) || status === "error") out.push(obj);
           };
           if (Array.isArray(st.workers)) for (const wn of st.workers) checkName(wn);
           if (tk) for (const [wn] of (wCtx.workersByTopic.get(tk) || [])) checkName(wn);
@@ -226,14 +254,15 @@
             const mapped = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
             if (mapped) existing = rowByRoot.get(mapped) || null;
           }
-          let stRawKind = "";
+          let stRawKind = "", stPendingId = "";
           if (Array.isArray(st.pending_ids)) {
-            for (const pid of st.pending_ids) {
+            for (let pi = st.pending_ids.length - 1; pi >= 0; pi--) {
+              const pid = st.pending_ids[pi];
               if (!pid || !pendIds.has(pid)) continue;
               const pItem = pendById.get(pid);
               const pk = pItem ? pendingKindOf(pItem) : (st.pending_kind || "check");
-              if (pk === "opt") { stRawKind = "opt"; break; }
-              if (pk === "check") stRawKind = "check";
+              if (pk === "opt") { stRawKind = "opt"; stPendingId = pid; break; }
+              if (pk === "check" && !stRawKind) { stRawKind = "check"; stPendingId = pid; }
             }
           }
           const stPendingKind = (stRawKind === "opt" || stRawKind === "check") ? stRawKind : "";
@@ -242,17 +271,27 @@
             if (stPendingKind && (!existing.pending || (stPendingKind === "opt" && existing.pendingKind !== "opt"))) {
               existing.pending = true;
               existing.pendingKind = stPendingKind;
+              if (stPendingId) existing.pendingTargetId = stPendingId;
+            } else if (stPendingId && !existing.pendingTargetId) {
+              existing.pendingTargetId = stPendingId;
             }
             if (stActiveWorkers.length) {
               const haveW = new Set(existing.activeWorkers.map((w) => w.name));
               for (const w of stActiveWorkers) if (!haveW.has(w.name)) existing.activeWorkers.push(w);
               existing.hasActiveWorker = existing.activeWorkers.length > 0;
-              existing.hasBlockedWorker = existing.activeWorkers.some((w) => w.status === "blocked");
+              existing.hasBlockedWorker = existing.activeWorkers.some(isWorkerStuckStatus);
             }
             existing.inProgress = existing.hasActiveWorker || existing.pending;
             const effTotal = Math.max(existing.th.totalCount || 0, Number(st.total_count) || 0);
+            existing.hasTopic = existing.hasTopic || !!topicStr || effTotal >= 2;
             existing.isStub = effTotal < 3 && !existing.inProgress;
-            existing.tier = existing.pending ? 0 : (existing.unread && !existing.isStub ? 1 : (existing.hasActiveWorker ? 2 : (!existing.isStub ? 3 : 4)));
+            existing.tier = existing.hasBlockedWorker ? 0 : (existing.pending ? 1 : (existing.unread && !existing.isStub ? 2 : (existing.hasActiveWorker ? 3 : (!existing.isStub ? 4 : 5))));
+            if (existing.hasBlockedWorker) {
+              const stNames = existing.activeWorkers.filter(isWorkerStuckStatus).map((w) => w.name);
+              existing.urgentTargetId = findWorkerMsgInThread(existing.th, stNames, wCtx.workerByName) || existing.pendingTargetId || entryKey(existing.th.latest) || existing.th.rootId;
+            } else if (existing.pendingTargetId) {
+              existing.urgentTargetId = existing.pendingTargetId;
+            }
             continue;
           }
           const latestEnt = { id: st.latest_id || st.root_id, role: st.latest_role || "collie", at: st.latest_at || "" };
@@ -280,6 +319,7 @@
             _fromServer: true,
           };
           const pending = !!stPendingKind;
+          const hasBlockedWorker = stActiveWorkers.some(isWorkerStuckStatus);
           const hasActiveWorker = stActiveWorkers.length > 0;
           const inProgress = hasActiveWorker || pending;
           const cursorUnread = isTopicCursorUnread(th);
@@ -287,17 +327,20 @@
           const unread = cursorUnread && isTopicVisuallyUnread(th);
           const isStub = totalCount < 3 && !inProgress;
           if (totalCount < 3 && !inProgress && !unread && !topicStr) continue;
-          const tier = pending ? 0 : (unread && !isStub ? 1 : (hasActiveWorker ? 2 : (!isStub ? 3 : 4)));
+          const tier = hasBlockedWorker ? 0 : (pending ? 1 : (unread && !isStub ? 2 : (hasActiveWorker ? 3 : (!isStub ? 4 : 5))));
           const row = {
             th,
             tier,
             isStub,
+            hasTopic: !!topicStr || totalCount >= 2,
             pending,
             pendingKind: stPendingKind,
+            pendingTargetId: stPendingId,
+            urgentTargetId: stPendingId || entryKey(latestEnt) || th.rootId,
             unread,
             activeWorkers: stActiveWorkers,
             hasActiveWorker,
-            hasBlockedWorker: stActiveWorkers.some((w) => w.status === "blocked"),
+            hasBlockedWorker,
             inProgress,
           };
           allRows.push(row);
@@ -320,17 +363,21 @@
     const thCntEl = $("#np-threads-cnt");
     if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
     const inactiveRows = allRows.filter((r) => !r.inProgress && (!r.unread || r.isStub));
+    const stuckRowsCount = allRows.filter((r) => r.hasBlockedWorker).length;
     const pendingRowsCount = allRows.filter((r) => r.pending).length;
     const unreadRowsCount = allRows.filter((r) => r.unread).length;
+    _nbTopicStuckRows = stuckRowsCount;
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
+    if (notesOpen && sidePaneActiveMode === "notes" && notebookData && typeof renderNotebook === "function") renderNotebook();
     syncNotebookPendingIndicators();
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));
-    const rowSigOf = ({ th, tier, isStub, pending, pendingKind, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
+    const rowSigOf = ({ th, tier, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
       th.rootId,
       tier,
       isStub ? 1 : 0,
+      hasTopic ? 1 : 0,
       th.replyCount,
       th.branchCount,
       th.latest?.id || "",
@@ -339,6 +386,7 @@
       th.preview || "",
       pending ? 1 : 0,
       pendingKind || "",
+      urgentTargetId || "",
       unread ? 1 : 0,
       activeWorkers.length,
       hasBlockedWorker ? 1 : 0,
@@ -366,33 +414,17 @@
       if (done) done();
       return;
     }
-    const renderRow = ({ th, isStub, pending, pendingKind, unread, inProgress }, foldPreview) => {
-      const isAct = activeThreadRoot === th.rootId;
-      const dotCls = pending ? "is-attn" : unread ? "is-unread" : inProgress ? "" : "is-idle";
-      const srPrefix = pending
-        ? (pendingKind === "opt" ? tx("notes.decisionPrefix", "待拍板，") : tx("notes.pendingPrefix", "待处理，"))
-        : unread
-          ? tx("notes.unreadPrefix", "未读，")
-          : "";
+    const renderRow = ({ th, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, hasBlockedWorker, inProgress }, foldPreview) => {
+      const isAct = activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
+      const dotCls = stuck ? "is-stuck" : pending ? "is-attn" : unread ? "is-unread" : inProgress ? "" : "is-idle";
+      const cue = notebookUrgentCue(stuck, pendingKind);
+      const srPrefix = cue ? cue.prefix : unread ? tx("notes.unreadPrefix", "未读，") : "";
       const dotHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
-      const cueLabel = pendingKind === "opt"
-        ? tx("collie.needsDecision", "待拍板")
-        : pendingKind === "check"
-          ? tx("collie.todoCue", "待处理")
-          : "";
-      const cueHtml = cueLabel
-        ? `<span class="th-pop-cue is-${pendingKind}" aria-hidden="true">${esc(cueLabel)}</span>`
-        : "";
-      const previewInner = th.preview
-        ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>`
-        : "";
-      const previewHtml = previewInner
-        ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner)
-        : "";
-      const pendCls = pending ? ` is-pending is-pending-${pendingKind}` : "";
-      const unreadCls = unread && !pending ? " is-unread" : "";
-      const surfaced = inProgress || (unread && !isStub);
-      return `<button type="button" class="th-pop-item${isAct ? " active" : ""}${pendCls}${unreadCls}${surfaced ? " is-active" : " is-inactive"}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}"${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
+      const cueHtml = cue ? `<span class="th-pop-cue is-${cue.kind}" aria-hidden="true">${esc(cue.label)}</span>` : "";
+      const previewInner = th.preview ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>` : "";
+      const previewHtml = previewInner ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner) : "";
+      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${unread && !pending && !stuck ? " is-unread" : ""}${(inProgress || (unread && !isStub)) ? " is-active" : " is-inactive"}`;
+      return `<button type="button" class="${cls}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"${hasTopic ? ' data-th-has-topic="1"' : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
         <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
         ${previewHtml}
       </button>`;
@@ -461,10 +493,18 @@
     if (!item) return;
     e.stopPropagation();
     const rootId = item.dataset.thPick;
-    const latestId = item.dataset.thLatest || "";
+    const focusId = item.dataset.thFocus || item.dataset.thLatest || rootId || "";
+    const urgentTone = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPending === "1" ? "attn" : "");
+    const hasTopic = item.dataset.thHasTopic === "1";
+    if (urgentTone && !hasTopic && focusId) {
+      if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
+      clearDrawerReturnStack({ syncHistory: false });
+      jumpToNotebookEntry(focusId, urgentTone);
+      return;
+    }
     const ret = rootId ? captureNotesReturnTo() : null;
     if (!isWideNotesViewport()) sidePaneOverlay = "";
-    if (rootId) openThreadDrawer(rootId, latestId, latestId, ret ? { returnTo: ret } : undefined);
+    if (rootId) openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}) });
   });
 
   const tdDrawer = $("#thread-drawer");
@@ -964,6 +1004,18 @@
     if (!tdListEl || !msgId) return;
     const node = tdListEl.querySelector(`.td-node[data-td-id="${CSS.escape(msgId)}"]`);
     if (!node) return;
+    const urgentTone = opts.urgentTone || "";
+    const applyPulse = (el) => {
+      if (!el || !el.isConnected) return;
+      clearTimeout(tdFocusTimer);
+      const wasAlreadyFocused = el.classList.contains("is-focused");
+      tdListEl.querySelectorAll(".td-node.is-focused").forEach((n) => n.classList.remove("is-focused", "is-focus-attn", "is-focus-stuck"));
+      if (wasAlreadyFocused) void el.offsetWidth;
+      el.classList.add("is-focused");
+      if (urgentTone === "stuck") el.classList.add("is-focus-stuck");
+      else if (urgentTone === "attn") el.classList.add("is-focus-attn");
+      tdFocusTimer = setTimeout(() => el.classList.remove("is-focused", "is-focus-attn", "is-focus-stuck"), urgentTone ? 1400 : 1150);
+    };
     if (tdBodyEl && !opts.skipScroll) {
       const br = tdBodyEl.getBoundingClientRect();
       const nr = node.getBoundingClientRect();
@@ -976,16 +1028,20 @@
         markProgrammaticScroll(120);
         tdBodyEl.scrollTop = want;
       } else {
-        smartScrollCollie(tdBodyEl, want, { markMs: 220 });
+        const seq = ++tdFocusSeq;
+        const p = smartScrollCollie(tdBodyEl, want, { markMs: 220 });
+        if (opts.scrollOnly) return;
+        if (p && typeof p.then === "function") {
+          p.then((res) => {
+            if (seq !== tdFocusSeq || res === "canceled") return;
+            applyPulse(tdListEl.querySelector(`.td-node[data-td-id="${CSS.escape(msgId)}"]`) || node);
+          });
+          return;
+        }
       }
     }
     if (opts.scrollOnly) return;
-    clearTimeout(tdFocusTimer);
-    const wasAlreadyFocused = node.classList.contains("is-focused");
-    tdListEl.querySelectorAll(".td-node.is-focused").forEach((n) => n.classList.remove("is-focused"));
-    if (wasAlreadyFocused) void node.offsetWidth;
-    node.classList.add("is-focused");
-    tdFocusTimer = setTimeout(() => node.classList.remove("is-focused"), 1150);
+    applyPulse(node);
   }
   async function fetchThreadWindowIntoCache(targetId) {
     if (!targetId || entryIdNum(targetId) <= 0) return { added: false, entries: [] };
@@ -1510,7 +1566,7 @@
 
     if (!opts.deferFocus) {
       if (opts.focusMsgId) {
-        requestAnimationFrame(() => focusNodeInDrawer(opts.focusMsgId, { instant: !!opts.instantFocus }));
+        requestAnimationFrame(() => focusNodeInDrawer(opts.focusMsgId, { instant: !!opts.instantFocus, urgentTone: opts.urgentTone || "" }));
       } else if (typeof opts.restoreScrollTop === "number" && tdBodyEl) {
         requestAnimationFrame(() => { tdBodyEl.scrollTop = opts.restoreScrollTop; });
       } else if (scrollBottom && tdBodyEl) {
@@ -1724,7 +1780,7 @@
         if (pendingPostGlideFocus) {
           const fid = pendingPostGlideFocus;
           pendingPostGlideFocus = "";
-          focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned });
+          focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned, urgentTone: opts.urgentTone || "" });
         }
         if (desktopPostBackfill) {
           const fn = desktopPostBackfill;
@@ -1780,6 +1836,7 @@
         allEntries,
         info,
         focusMsgId,
+        urgentTone: opts.urgentTone || "",
         instantFocus: (!desktopMode || glided) && !hadThread && !opts.immediate,
         scrollBottom: !focusMsgId && !hasRestore,
         restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
@@ -1795,6 +1852,7 @@
           allEntries,
           info,
           focusMsgId,
+          urgentTone: opts.urgentTone || "",
           instantFocus: true,
           deferFocus: !!pendingPostGlideFocus,
           scrollBottom: !focusMsgId && !hasRestore,
@@ -1807,7 +1865,7 @@
       if (pendingPostGlideFocus) {
         const fid = pendingPostGlideFocus;
         pendingPostGlideFocus = "";
-        focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned && initialSliceStart === 0 });
+        focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned && initialSliceStart === 0, urgentTone: opts.urgentTone || "" });
       }
     }
     if (initialSliceStart > 0 || initialSliceEnd < resolved.list.length) {
@@ -1837,7 +1895,15 @@
         tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
       }
     }
-    if (resolved.missingRoot && canLoadOlder()) {
+    if (focusMsgId && focusIdx < 0 && !opts._focusLoaded && entryIdNum(focusMsgId) > 0 && (canLoadOlder() || anchorWin || sup.earlier)) {
+      (async () => {
+        const res = await fetchThreadWindowIntoCache(focusMsgId);
+        if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot) return;
+        if (res.added) renderThreadDrawer({ focusMsgId, instantFocus: true, urgentTone: opts.urgentTone || "", force: true });
+        const curTh = resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor);
+        if (curTh?.missingRoot && canLoadOlder()) ensureThreadRootLoaded(activeThreadRoot, false);
+      })();
+    } else if (resolved.missingRoot && canLoadOlder()) {
       ensureThreadRootLoaded(activeThreadRoot, false);
     }
   }
