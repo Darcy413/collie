@@ -25,8 +25,8 @@ var (
 // starts it again in a fresh session that begins by reading it. The
 // old session stays readable from the handover line in chat.
 
-// What a session reads up front from memory/. upFrontBudget covers the files
-// Collie writes (instructions.md, notes/index.md, open tasks) and is the number
+// What a session reads up front from memory/. upFrontBudget covers the up-front
+// files (instructions.md, notes/index.md, tasks/index.md) and is the number
 // every prompt and the memory page judge against (10 KB fits ~3K tokens of
 // 3-byte UTF-8 Chinese); messages.md is written by the hub and shown separately.
 const upFrontBudget = 10 << 10
@@ -403,6 +403,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	sp.mu.Unlock()
 
 	sp.writeMessages()
+	sp.refreshTasksIndex()
 	ref := ""
 	if sess != "" && sp.s != nil {
 		e := &Ended{
@@ -497,10 +498,10 @@ func (sp *Super) handoverPrompt(u ctxUsage) string {
 	}
 	return fmt.Sprintf(`[collie] Handover. Your context window is %s, so Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
 - instructions.md: every standing instruction or preference the human gave; merge duplicates.
-- tasks/: one file per piece of open work, saying where it stands and the next step. Move finished ones to tasks/done/.
+- tasks/: skip one-off single-worker jobs (%s list is the live source of truth); keep only ≤1 KB pointer files (goal, worker/timer pointers, next step) for multi-step work or items waiting on the human, external replies, or a timer. Put umbrella plans/queues in notes/<topic>.md or okr.md, and move finished ones to tasks/done/ (the hub maintains tasks/index.md automatically).
 - notes/: what you learned that will matter later; keep notes/index.md in step.
-Keep the up-front files (instructions, notes/index.md, open tasks) under ~%d KB together.%s
-This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, sizeDesc, upFrontBudget/1024, func() string {
+Keep the up-front files (instructions.md, notes/index.md, tasks/index.md) under ~%d KB together, and keep open tasks ≤1.5 KB and main notes ≤10 KB.%s
+This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, sizeDesc, sp.cliBin(), upFrontBudget/1024, func() string {
 		if sp.legacyMemory() {
 			return "\n" + migrateNote
 		}
@@ -563,6 +564,10 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 }
 
 func (sp *Super) finishHandover(ctx context.Context, h *handover) {
+	sp.refreshTasksIndex()
+	audit := sp.auditMemoryBudget()
+	log.Printf("handover memory audit: %s", audit.dreamStatsLine())
+
 	e := &Ended{
 		Kind: h.kind, Cwd: sp.routerDir(), Name: routerName, Session: h.session, Ended: time.Now(),
 		Title: "Collie · 交接前的会话（" + h.at.Format("01-02 15:04") + "）",
@@ -571,10 +576,16 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	if err := sp.RestartRouter(ctx); err != nil {
 		log.Printf("handover restart: %v", err)
 	}
+	msg := "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话"
+	if audit.HasViolations() {
+		if warn := audit.handoverWarningZH(); warn != "" {
+			msg += "（" + warn + "）"
+		}
+	}
 	sp.mu.Lock()
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
 	sp.routerPrevUnflushed = nil
-	sp.addEntryLocked("event", mainThread, "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话", "h:"+e.ID, "info")
+	sp.addEntryLocked("event", mainThread, msg, "h:"+e.ID, "info")
 	sp.mu.Unlock()
 }

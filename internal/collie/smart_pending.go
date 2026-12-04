@@ -708,6 +708,7 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 			sp.persistEntryMutationLocked(e)
 			changed = true
 		}
+		sp.revokeApprovalForEntryLocked(id)
 		if changed {
 			dismissed = append(dismissed, id)
 			dismissedSet[id] = true
@@ -846,6 +847,9 @@ func (sp *Super) ApplyRecommended(thread string, ids []string) ([]AppliedRecomme
 		if t != nil {
 			t.Immediate = true
 			trigID = t.ID
+			if tok, ok := sp.activateApprovalOnPickLocked(e.ID, pickedLabel, t.ID, now); ok {
+				t.ApprovalToken = tok
+			}
 		}
 		applied = append(applied, AppliedRecommendedDecision{
 			ID:      e.ID,

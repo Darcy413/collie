@@ -105,6 +105,9 @@ type Super struct {
 	transcriptsMu              sync.Mutex
 	transcripts                map[string]*transcript
 	msgWriteMu                 sync.Mutex
+	taskIndexWriteMu           sync.Mutex
+	approvalTokens             map[string]*approvalToken
+	approvalLoaded             bool
 	noAgent                    map[string]time.Time             // worker → since when its pane has had no agent in it
 	workerReadyAt              map[string]time.Time             // worker → when startAgent finished and left "starting"
 	workerSeenLive             map[string]bool                  // worker → observed alive in at least one live snapshot
@@ -504,6 +507,9 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	}
 	if isReversible && len(opts) > 0 {
 		e.Reversible = true
+	}
+	if len(opts) > 0 {
+		sp.issueApprovalTokenLocked(e, now)
 	}
 	if tp != "" {
 		e.Topic = tp

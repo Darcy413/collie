@@ -801,6 +801,7 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 		sp.persistEntryMutationLocked(e)
 		changed = true
 	}
+	sp.revokeApprovalForEntryLocked(id)
 	if changed {
 		sp.dropNotifyBufLocked(map[string]bool{id: true})
 		sp.changed()
@@ -1283,6 +1284,9 @@ func (sp *Super) Show(id string) (string, bool) {
 		}
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)
+		}
+		if tok := strings.TrimSpace(t.ApprovalToken); tok != "" {
+			fmt.Fprintf(&b, "approval_token: %s\n", tok)
 		}
 		if sc := cleanSourceContext(t.SourceContext); sc != "" {
 			fmt.Fprintf(&b, "\nQuoted context:\n%s\n", sc)
