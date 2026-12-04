@@ -1789,6 +1789,101 @@ func (sp *Super) routerPendingLocked(liveKind string, st Settings) bool {
 	return expected != "" && liveNorm != expected
 }
 
+// routerActiveAgentKindLocked resolves the logical router agent kind currently
+// running (or configured to launch when asleep). For live panes launched from a
+// standalone TUI plugin declaring detect_as, this recovers the launched plugin
+// ID while preserving Herdr's detected kind on routerView.Kind.
+func (sp *Super) routerActiveAgentKindLocked(alive bool, liveKind string, eff Settings) string {
+	effNorm := normalizeKindToken(eff.RouterKind)
+	if !alive {
+		return effNorm
+	}
+	liveNorm := normalizeKindToken(liveKind)
+	if launch := sp.routerLaunchLocked(); launch != nil && strings.TrimSpace(launch.Kind) != "" {
+		launchNorm := normalizeKindToken(launch.Kind)
+		if liveNorm == "" || liveNorm == launchNorm {
+			return launchNorm
+		}
+		if expected := sp.routerExpectedLiveKindLocked(launchNorm, eff); expected != "" && liveNorm == expected {
+			return launchNorm
+		}
+	} else if effNorm != "" {
+		if liveNorm == "" || liveNorm == effNorm {
+			return effNorm
+		}
+		if expected := sp.routerExpectedLiveKindLocked(effNorm, eff); expected != "" && liveNorm == expected {
+			return effNorm
+		}
+	}
+	return firstNonEmpty(liveNorm, effNorm)
+}
+
+// resolveRouterQuotaKind resolves the /api/quota agent kind backing agentKind.
+// Precedence:
+//  1. Explicit quota_kind on EngineLaunchOverride or matching plugin manifest/agent spec.
+//  2. Observed quota.kind from an enabled plugin's in-memory probe cache.
+//  3. Cached quota snapshot mapping (including persisted cache/quota.json agent_kinds).
+//  4. Normalized agentKind itself (preserving honest unknown degradation when untracked).
+func (s *Server) resolveRouterQuotaKind(agentKind string, overrides map[string]EngineLaunchOverride) string {
+	norm := normalizeKindToken(agentKind)
+	if norm == "" {
+		return ""
+	}
+	hasLocalDir := s != nil && (s.dataDir != "" || s.home != "" || (s.sup != nil && s.sup.dir != ""))
+	if _, isBuiltin := kinds[norm]; isBuiltin {
+		if ov, ok := overrides[norm]; ok && strings.TrimSpace(ov.Command) != "" {
+			if qk := normalizeQuotaKind(ov.QuotaKind); qk != "" {
+				return qk
+			}
+		}
+		if hasLocalDir {
+			if p := s.localBuiltinOverridePlugin(norm); p != nil {
+				if qk := normalizeQuotaKind(p.QuotaKind); qk != "" {
+					return qk
+				}
+			}
+		}
+	} else if hasLocalDir {
+		if p := s.localStandalonePlugin(norm); p != nil {
+			if qk := normalizeQuotaKind(p.QuotaKind); qk != "" {
+				return qk
+			}
+		}
+	}
+
+	if s != nil {
+		var supPlugins *LocalPluginManager
+		if s.sup != nil {
+			supPlugins = s.sup.plugins
+		}
+		if supPlugins != nil {
+			if qk := supPlugins.CachedQuotaKindForAgent(norm); qk != "" {
+				return qk
+			}
+		}
+		if s.quota != nil && s.quota.pluginMgr != nil && s.quota.pluginMgr != supPlugins {
+			if qk := s.quota.pluginMgr.CachedQuotaKindForAgent(norm); qk != "" {
+				return qk
+			}
+		}
+		if s.quota != nil {
+			if qk := s.quota.CachedQuotaKindForAgent(norm); qk != "" {
+				return qk
+			}
+		} else if cacheRoot := firstNonEmpty(s.quotaDir, s.dataDir, func() string {
+			if s.sup != nil {
+				return s.sup.dir
+			}
+			return ""
+		}()); cacheRoot != "" {
+			if qk := cachedQuotaKindFromFile(filepath.Join(cacheRoot, "cache", "quota.json"), norm); qk != "" {
+				return qk
+			}
+		}
+	}
+	return normalizeQuotaKind(norm)
+}
+
 // ---------------------------------------------------------------- router micro-status
 
 const routerActivityRetrying = "retrying"

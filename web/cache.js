@@ -337,6 +337,7 @@
       status: String(r.status || "asleep"),
       kind: String(r.kind || ""),
     };
+    if (r.quota_kind) router.quota_kind = String(r.quota_kind);
     if (r.pane_id) router.pane_id = String(r.pane_id);
     if (typeof r.context === "number" && r.context > 0) router.context = r.context;
     if (typeof r.rotate_at === "number") router.rotate_at = r.rotate_at;

@@ -198,6 +198,7 @@ type LocalPluginManifest struct {
 	Provider         *CLIProviderSpec                        `json:"provider,omitempty"`
 	AgentFile        string                                  `json:"agent_file,omitempty"`
 	Agent            *AgentPluginSpec                        `json:"agent,omitempty"`
+	QuotaKind        string                                  `json:"quota_kind,omitempty"`
 	InstallCmd       []string                                `json:"install_cmd,omitempty"`
 	UpdateCmd        []string                                `json:"update_cmd,omitempty"`
 	UninstallCmd     []string                                `json:"uninstall_cmd,omitempty"`
@@ -531,6 +532,9 @@ type cachedPluginProbe struct {
 	timedOut            bool
 	hasExplicitErrJSON  bool
 	consecutiveTimeouts int
+	agentKind           string
+	quotaKind           string
+	quotaAgentKinds     []string
 	quota               *PluginQuotaPayload
 }
 
@@ -1181,6 +1185,10 @@ func validateLocalPluginManifest(mf *LocalPluginManifest, expectedID string) err
 		mf.StatusTimeoutSec = 0
 	} else if mf.StatusTimeoutSec > localPluginMaxStatusTimeoutSec {
 		mf.StatusTimeoutSec = localPluginMaxStatusTimeoutSec
+	}
+	mf.QuotaKind = normalizeOptionalQuotaKind(mf.QuotaKind)
+	if err := validateOptionalQuotaKind(mf.QuotaKind); err != nil {
+		return err
 	}
 
 	for _, pair := range []struct {
@@ -2017,16 +2025,17 @@ type PluginQuotaPool struct {
 // `status_cmd` may include in its stdout JSON so Collie can surface subscription
 // or gateway quota limits uniformly in `/api/quota`.
 type PluginQuotaPayload struct {
-	Kind      string              `json:"kind,omitempty"`
-	Name      string              `json:"name,omitempty"`
-	Status    string              `json:"status,omitempty"` // "ok" | "degraded" | "optin" | "external" | "error"
-	Plan      string              `json:"plan,omitempty"`
-	Note      string              `json:"note,omitempty"`
-	LinkText  string              `json:"link_text,omitempty"`
-	LinkURL   string              `json:"link_url,omitempty"`
-	UpdatedAt string              `json:"updated_at,omitempty"`
-	Pools     []PluginQuotaPool   `json:"pools,omitempty"`
-	Windows   []PluginQuotaWindow `json:"windows,omitempty"` // shorthand default pool
+	Kind       string              `json:"kind,omitempty"`
+	Name       string              `json:"name,omitempty"`
+	Status     string              `json:"status,omitempty"` // "ok" | "degraded" | "optin" | "external" | "error"
+	Plan       string              `json:"plan,omitempty"`
+	Note       string              `json:"note,omitempty"`
+	LinkText   string              `json:"link_text,omitempty"`
+	LinkURL    string              `json:"link_url,omitempty"`
+	UpdatedAt  string              `json:"updated_at,omitempty"`
+	AgentKinds []string            `json:"agent_kinds,omitempty"`
+	Pools      []PluginQuotaPool   `json:"pools,omitempty"`
+	Windows    []PluginQuotaWindow `json:"windows,omitempty"` // shorthand default pool
 }
 
 type statusCmdJSON struct {
@@ -2203,6 +2212,7 @@ func (m *LocalPluginManager) executeProbeFlight(it *discoveredLocalPlugin, fl *p
 
 	// Record cache timestamp AFTER runProbe finishes so probe latency never consumes TTL.
 	res.at = time.Now()
+	m.annotateProbeQuotaMeta(it, &res)
 
 	storeInCache := baseCtx.Err() == nil
 	stateChanged := m.finishProbeFlight(it.id, fl, startGen, res, storeInCache)
@@ -4885,6 +4895,9 @@ func (m *LocalPluginManager) loadAgentSpec(it *discoveredLocalPlugin) (*AgentPlu
 		if spec.Label == "" && spec.Name == "" {
 			spec.Label = it.manifest.Name
 		}
+		if strings.TrimSpace(spec.QuotaKind) == "" && it.manifest.QuotaKind != "" {
+			spec.QuotaKind = it.manifest.QuotaKind
+		}
 		if err := normalizeAndValidatePluginSpec(&spec); err != nil {
 			return nil, err
 		}
@@ -4899,6 +4912,9 @@ func (m *LocalPluginManager) loadAgentSpec(it *discoveredLocalPlugin) (*AgentPlu
 		spec, err := loadAgentPluginFile(p)
 		if err != nil {
 			return nil, err
+		}
+		if spec.QuotaKind == "" && it.manifest.QuotaKind != "" {
+			spec.QuotaKind = it.manifest.QuotaKind
 		}
 		if rel, rerr := filepath.Rel(canonicalPluginPath(m.collieDir), canonicalPluginPath(p)); rerr == nil && rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			spec.SourceFile = filepath.ToSlash(rel)
@@ -5089,23 +5105,104 @@ type pluginQuotaProbeResult struct {
 	Duration    time.Duration
 }
 
-func (m *LocalPluginManager) pluginDefaultQuotaIdentity(it *discoveredLocalPlugin) (kind, name string) {
-	kind = strings.ToLower(strings.TrimSpace(it.id))
+func (m *LocalPluginManager) pluginQuotaIdentity(it *discoveredLocalPlugin) (agentKind, defaultQuotaKind, name string) {
+	pluginID := strings.ToLower(strings.TrimSpace(it.id))
 	name = strings.TrimSpace(it.manifest.Name)
+	defaultQuotaKind = normalizeOptionalQuotaKind(it.manifest.QuotaKind)
 	if it.manifest.Kind == "bridge" {
 		if spec, err := m.loadAgentSpec(it); err == nil && spec != nil {
 			if spec.ID != "" {
-				kind = spec.ID
+				agentKind = spec.ID
+			}
+			if spec.QuotaKind != "" {
+				defaultQuotaKind = spec.QuotaKind
 			}
 			if strings.TrimSpace(spec.Label) != "" {
 				name = strings.TrimSpace(spec.Label)
 			}
 		}
+		if agentKind == "" {
+			agentKind = pluginID
+		}
+	}
+	if defaultQuotaKind == "" {
+		defaultQuotaKind = firstNonEmpty(agentKind, pluginID)
 	}
 	if name == "" {
-		name = kind
+		name = defaultQuotaKind
 	}
-	return kind, name
+	return agentKind, defaultQuotaKind, name
+}
+
+func (m *LocalPluginManager) pluginDefaultQuotaIdentity(it *discoveredLocalPlugin) (kind, name string) {
+	_, defQuotaKind, defName := m.pluginQuotaIdentity(it)
+	return defQuotaKind, defName
+}
+
+func (m *LocalPluginManager) annotateProbeQuotaMeta(it *discoveredLocalPlugin, res *cachedPluginProbe) {
+	if m == nil || it == nil || res == nil {
+		return
+	}
+	agentKind, defQuotaKind, defName := m.pluginQuotaIdentity(it)
+	res.agentKind = agentKind
+	if res.quota == nil {
+		return
+	}
+	if ag, ok := normalizePluginQuotaPayload(defQuotaKind, defName, res.quota, m.secrets, time.Now()); ok {
+		res.quotaKind = ag.Kind
+		var assoc []string
+		if agentKind != "" {
+			assoc = []string{agentKind}
+		}
+		res.quotaAgentKinds = mergeQuotaAgentKinds(ag.Kind, ag.AgentKinds, assoc)
+	}
+}
+
+// CachedQuotaKindForAgent resolves the /api/quota kind last reported by an
+// enabled plugin for agentKind from in-memory probeCache without running any
+// subprocesses or touching disk.
+func (m *LocalPluginManager) CachedQuotaKindForAgent(agentKind string) string {
+	if m == nil {
+		return ""
+	}
+	target := normalizeQuotaKind(agentKind)
+	if target == "" {
+		return ""
+	}
+	_, isBuiltin := kinds[target]
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.probeCache) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(m.probeCache))
+	for id := range m.probeCache {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	// Pass 1: direct match on the bridge agent itself (or non-builtin plugin ID).
+	for _, id := range ids {
+		c := m.probeCache[id]
+		if (!c.enabled && c.state == "disabled") || c.quotaKind == "" {
+			continue
+		}
+		if c.agentKind == target || (!isBuiltin && c.agentKind == "" && strings.ToLower(strings.TrimSpace(id)) == target) {
+			return c.quotaKind
+		}
+	}
+	// Pass 2: shared provider/gateway plugin declaring or associated with agent_kinds.
+	for _, id := range ids {
+		c := m.probeCache[id]
+		if (!c.enabled && c.state == "disabled") || c.quotaKind == "" || len(c.quotaAgentKinds) == 0 {
+			continue
+		}
+		if slices.Contains(c.quotaAgentKinds, target) {
+			return c.quotaKind
+		}
+	}
+	return ""
 }
 
 func isSafePluginQuotaURL(raw string) bool {
@@ -5258,16 +5355,17 @@ func normalizePluginQuotaPayload(defaultKind, defaultName string, raw *PluginQuo
 	}
 
 	return AgentQuota{
-		Kind:      kind,
-		Name:      name,
-		Plan:      plan,
-		Status:    status,
-		Source:    "plugin",
-		UpdatedAt: updatedAt,
-		Note:      note,
-		LinkText:  linkText,
-		LinkURL:   linkURL,
-		Pools:     pools,
+		Kind:       kind,
+		Name:       name,
+		Plan:       plan,
+		Status:     status,
+		Source:     "plugin",
+		UpdatedAt:  updatedAt,
+		Note:       note,
+		LinkText:   linkText,
+		LinkURL:    linkURL,
+		AgentKinds: mergeQuotaAgentKinds(kind, raw.AgentKinds),
+		Pools:      pools,
 	}, true
 }
 
@@ -5303,7 +5401,7 @@ func (m *LocalPluginManager) CollectPluginQuotas(ctx context.Context, forceRefre
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			start := time.Now()
-			defKind, defName := m.pluginDefaultQuotaIdentity(item)
+			agentKind, defKind, defName := m.pluginQuotaIdentity(item)
 			probe := m.probeOne(ctx, item, forceRefresh)
 			res := pluginQuotaProbeResult{
 				PluginID: item.id,
@@ -5314,6 +5412,9 @@ func (m *LocalPluginManager) CollectPluginQuotas(ctx context.Context, forceRefre
 			}
 			if probe.quota != nil {
 				if ag, ok := normalizePluginQuotaPayload(defKind, defName, probe.quota, m.secrets, now); ok {
+					if agentKind != "" {
+						ag.AgentKinds = mergeQuotaAgentKinds(ag.Kind, ag.AgentKinds, []string{agentKind})
+					}
 					res.HasQuota = true
 					res.Kind = ag.Kind
 					res.Name = ag.Name
@@ -5334,7 +5435,8 @@ func (m *LocalPluginManager) CollectPluginQuotas(ctx context.Context, forceRefre
 }
 
 // CollectPluginQuotaByKind probes a specific enabled plugin matching `kind`
-// (either its plugin ID or bridge agent ID) and returns its normalized quota.
+// (either its plugin ID, bridge agent ID, or declared quota_kind) and returns
+// its normalized quota.
 func (m *LocalPluginManager) CollectPluginQuotaByKind(ctx context.Context, kind string, forceRefresh bool, now time.Time) (pluginQuotaProbeResult, bool) {
 	if m == nil || strings.TrimSpace(m.collieDir) == "" {
 		return pluginQuotaProbeResult{}, false
@@ -5344,18 +5446,9 @@ func (m *LocalPluginManager) CollectPluginQuotaByKind(ctx context.Context, kind 
 		return pluginQuotaProbeResult{}, false
 	}
 	items, _ := m.discover()
-	for _, it := range items {
-		if it.readOnly || it.meta.Disabled || it.permError != "" {
-			continue
-		}
-		statusCmd, _, _, _, _ := m.effectiveCommands(&it.manifest)
-		if len(statusCmd) == 0 {
-			continue
-		}
-		defKind, defName := m.pluginDefaultQuotaIdentity(it)
-		if defKind != target && strings.ToLower(strings.TrimSpace(it.id)) != target {
-			continue
-		}
+
+	probeItem := func(it *discoveredLocalPlugin, extraAgentKind string) (pluginQuotaProbeResult, bool) {
+		agentKind, defKind, defName := m.pluginQuotaIdentity(it)
 		start := time.Now()
 		probe := m.probeOne(ctx, it, forceRefresh)
 		res := pluginQuotaProbeResult{
@@ -5367,6 +5460,16 @@ func (m *LocalPluginManager) CollectPluginQuotaByKind(ctx context.Context, kind 
 		}
 		if probe.quota != nil {
 			if ag, ok := normalizePluginQuotaPayload(defKind, defName, probe.quota, m.secrets, now); ok {
+				var assoc []string
+				if agentKind != "" {
+					assoc = append(assoc, agentKind)
+				}
+				if extraAgentKind != "" {
+					assoc = append(assoc, extraAgentKind)
+				}
+				if len(assoc) > 0 {
+					ag.AgentKinds = mergeQuotaAgentKinds(ag.Kind, ag.AgentKinds, assoc)
+				}
 				res.HasQuota = true
 				res.Kind = ag.Kind
 				res.Name = ag.Name
@@ -5380,6 +5483,41 @@ func (m *LocalPluginManager) CollectPluginQuotaByKind(ctx context.Context, kind 
 			return res, true
 		}
 		return res, false
+	}
+
+	var redirectedQuotaKind string
+	for _, it := range items {
+		if it.readOnly || it.meta.Disabled || it.permError != "" {
+			continue
+		}
+		agentKind, defKind, _ := m.pluginQuotaIdentity(it)
+		matchesTarget := defKind == target || agentKind == target || strings.ToLower(strings.TrimSpace(it.id)) == target
+		statusCmd, _, _, _, _ := m.effectiveCommands(&it.manifest)
+		if len(statusCmd) == 0 {
+			if matchesTarget && defKind != "" && defKind != target && redirectedQuotaKind == "" {
+				redirectedQuotaKind = defKind
+			}
+			continue
+		}
+		if !matchesTarget {
+			continue
+		}
+		return probeItem(it, "")
+	}
+	if redirectedQuotaKind != "" {
+		for _, it := range items {
+			if it.readOnly || it.meta.Disabled || it.permError != "" {
+				continue
+			}
+			statusCmd, _, _, _, _ := m.effectiveCommands(&it.manifest)
+			if len(statusCmd) == 0 {
+				continue
+			}
+			agentKind, defKind, _ := m.pluginQuotaIdentity(it)
+			if defKind == redirectedQuotaKind || agentKind == redirectedQuotaKind || strings.ToLower(strings.TrimSpace(it.id)) == redirectedQuotaKind {
+				return probeItem(it, target)
+			}
+		}
 	}
 	return pluginQuotaProbeResult{}, false
 }

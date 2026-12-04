@@ -536,10 +536,11 @@ type Policy struct {
 // and Herdr agent-detection hint for a built-in engine (e.g. a custom wrapper
 // script or local gateway launcher).
 type EngineLaunchOverride struct {
-	Command  string            `json:"command"`
-	Args     []string          `json:"args,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	DetectAs string            `json:"detect_as,omitempty"`
+	Command   string            `json:"command"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	DetectAs  string            `json:"detect_as,omitempty"`
+	QuotaKind string            `json:"quota_kind,omitempty"`
 }
 
 type Settings struct {

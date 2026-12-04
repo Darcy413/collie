@@ -520,6 +520,16 @@
     return winLbl || pool?.group || "";
   }
 
+  function matchQuotaAgent(agents, kind) {
+    if (!Array.isArray(agents) || !kind) return null;
+    const direct = agents.find((ag) => normalizeQuotaKind(ag?.kind) === kind) || null;
+    if (direct && direct.status === "ok") return direct;
+    const assocOk = agents.find((ag) => ag?.status === "ok" && Array.isArray(ag?.agent_kinds) && ag.agent_kinds.some((k) => normalizeQuotaKind(k) === kind)) || null;
+    if (assocOk) return assocOk;
+    if (direct) return direct;
+    return agents.find((ag) => Array.isArray(ag?.agent_kinds) && ag.agent_kinds.some((k) => normalizeQuotaKind(k) === kind)) || null;
+  }
+
   // summarizeQuota extracts the bottleneck remaining % scoped to the active
   // Agent & Model (and machine when multi-machine). When an active engine is
   // set but has no valid numeric quota, it stays honest (unknown/unavailable)
@@ -536,9 +546,7 @@
       } else {
         targetGroup = groups.find((g) => g.local || !g.machine) || groups[0] || null;
       }
-      const matchedAg = targetGroup
-        ? targetGroup.agents.find((ag) => normalizeQuotaKind(ag?.kind) === ctx.kind)
-        : null;
+      const matchedAg = targetGroup ? matchQuotaAgent(targetGroup.agents, ctx.kind) : null;
       const sel = matchedAg && matchedAg.status === "ok"
         ? selectAgentBottleneck(matchedAg, ctx.model, nowMs)
         : null;

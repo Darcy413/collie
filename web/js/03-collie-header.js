@@ -931,6 +931,7 @@
       renderCollieHead();
       renderCollieHeadPop();
       renderRouterPendingBars();
+      syncQuotaContext();
       if (view === "collie" && onb.loadState === "ok" && onbPhase() === "ready") {
         try { renderSuper({ force: true }); } catch {}
       }
@@ -992,6 +993,7 @@
       renderCollieHead();
       renderCollieHeadPop();
       renderRouterPendingBars();
+      syncQuotaContext();
       toast(chpHandoverErrText(err && err.code, err), "attn");
       api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
     } finally {
@@ -1170,6 +1172,7 @@
         if (typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
       } else if (sup.router) {
         sup.router.kind = chpKindKey(switchedKind);
+        sup.router.quota_kind = "";
         sup.router.model = model;
         sup.router.pending = !!sup.router.alive;
       }
@@ -1179,6 +1182,7 @@
       renderCollieHead();
       renderCollieHeadPop();
       renderRouterPendingBars();
+      syncQuotaContext();
       ensureChpPopData(chpKindKey(switchedKind), { refreshSettings: false }).then(() => {
         if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
       }).catch(() => {});
@@ -1213,7 +1217,10 @@
       chpPopSig = "";
       if (sup.router) {
         sup.router.fallback_active = false;
-        if (res && res.kind) sup.router.kind = chpKindKey(res.kind);
+        if (res && res.kind) {
+          sup.router.kind = chpKindKey(res.kind);
+          sup.router.quota_kind = "";
+        }
         if (res && typeof res.model === "string") sup.router.model = res.model;
         if (res && res.mode === "handover") chpStartOptimisticHandover();
       }
@@ -1223,6 +1230,7 @@
       renderCollieHead();
       renderCollieHeadPop();
       renderRouterPendingBars();
+      syncQuotaContext();
       const lbl = (res && res.label) || chpEngineLabel((res && res.kind) || chpCurrentWebKind());
       toast(tx("collie.head.fallbackRestored", "已切回主模型 {name}，正在开启新会话", { name: lbl }));
       api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});

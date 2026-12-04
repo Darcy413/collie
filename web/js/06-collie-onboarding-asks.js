@@ -3222,18 +3222,31 @@
       modelsFor(kind, machine || "").then(() => syncQuotaContext()).catch(() => {});
     };
 
+    const routerQuotaContext = (fallbackKind = "", fallbackModel = "", machine = "") => {
+      const r = sup.router || {};
+      const liveKind = normKind(r.kind || fallbackKind);
+      const kind = normKind(r.quota_kind || liveKind);
+      let model = r.model || fallbackModel || "";
+      if (!model) {
+        let modelKind = "";
+        if (kind && (!liveKind || kind === liveKind)) {
+          modelKind = kind;
+        } else if (!r.fallback_active && !r.pending && typeof chpUseSettingsBase === "function" && chpUseSettingsBase(r) && chpSettingsBase?.router_kind) {
+          modelKind = normKind(chpSettingsBase.router_kind);
+        }
+        if (modelKind) {
+          model = cachedDefaultModel(modelKind, machine);
+          if (!model) warmDefaultModel(modelKind, machine);
+        }
+      }
+      return { kind, model, machine, source: "router" };
+    };
+
     if (view === "pane" && current) {
       const v = find(current);
       if (v && v.is_agent) {
         if (v.name === ROUTER) {
-          const kind = normKind(sup.router?.kind || v.kind);
-          const machine = v.machine || "";
-          let model = sup.router?.model || v.run?.[0] || "";
-          if (!model) {
-            model = cachedDefaultModel(kind, machine);
-            if (!model) warmDefaultModel(kind, machine);
-          }
-          return { kind, model, machine, source: "router" };
+          return routerQuotaContext(v.kind, v.run?.[0] || "", v.machine || "");
         }
         const w = !v.run && isWorker(v.name) ? (sup.workers || []).find((x) => x.name === v.name && !x.ended) : null;
         const run = v.run || w?.run;
@@ -3305,14 +3318,7 @@
       }
     }
 
-    const r = sup.router || {};
-    const kind = normKind(r.kind);
-    let model = r.model || "";
-    if (!model && kind) {
-      model = cachedDefaultModel(kind, "");
-      if (!model) warmDefaultModel(kind, "");
-    }
-    return { kind, model, machine: "", source: "router" };
+    return routerQuotaContext("", "", "");
   }
   function syncQuotaContext() {
     try { window.__collieQuota?.onContextChange?.(); } catch {}
@@ -4064,6 +4070,7 @@
         }
         if (sup.router && res && res.kind) {
           sup.router.kind = chpKindKey(res.kind);
+          sup.router.quota_kind = "";
           sup.router.model = res.model || "";
           sup.router.fallback_active = false;
           sup.router.error = null;
@@ -4071,6 +4078,7 @@
         renderCollieHead();
         renderCollieHeadPop();
         renderRouterPendingBars();
+        syncQuotaContext();
         const targetDisp = (res && res.target) || (curLang() === "en" ? locEv(text) : text);
         toast(tx("collie.quotaSwitchOk", "已切至 {target}，正在继续处理刚才的消息", { target: targetDisp }));
         api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});

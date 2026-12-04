@@ -136,7 +136,8 @@ type AgentPluginSpec struct {
 	SupportsEffort     *bool             `json:"supports_effort,omitempty"`
 	SendConfigSetModel *bool             `json:"send_config_set_model,omitempty"`
 
-	DetectAs string `json:"detect_as,omitempty"`
+	DetectAs  string `json:"detect_as,omitempty"`
+	QuotaKind string `json:"quota_kind,omitempty"`
 
 	Source               string   `json:"source,omitempty"`
 	PlaceholderToolTitle string   `json:"placeholder_tool_title,omitempty"`
@@ -170,10 +171,11 @@ func (p *AgentPluginSpec) sendConfigSetModel() bool {
 
 func (p *AgentPluginSpec) toLaunchOverride() EngineLaunchOverride {
 	return EngineLaunchOverride{
-		Command:  p.Command,
-		Args:     slices.Clone(p.Args),
-		Env:      cloneStringMap(p.Env),
-		DetectAs: p.DetectAs,
+		Command:   p.Command,
+		Args:      slices.Clone(p.Args),
+		Env:       cloneStringMap(p.Env),
+		DetectAs:  p.DetectAs,
+		QuotaKind: p.QuotaKind,
 	}
 }
 
@@ -208,6 +210,7 @@ type AgentPluginView struct {
 	Installed        bool     `json:"installed"`
 	BuiltinOverride  bool     `json:"builtin_override,omitempty"`
 	DetectAs         string   `json:"detect_as,omitempty"`
+	QuotaKind        string   `json:"quota_kind,omitempty"`
 	DefaultModel     string   `json:"default_model,omitempty"`
 	DefaultEffort    string   `json:"default_effort,omitempty"`
 	Efforts          []string `json:"efforts,omitempty"`
@@ -277,6 +280,28 @@ func validateDetectAs(v string) error {
 	return nil
 }
 
+func normalizeOptionalQuotaKind(v string) string {
+	q := strings.ToLower(strings.TrimSpace(v))
+	if q == "" {
+		return ""
+	}
+	if canon, ok := kinds[q]; ok {
+		return canon
+	}
+	return q
+}
+
+func validateOptionalQuotaKind(v string) error {
+	q := normalizeOptionalQuotaKind(v)
+	if q == "" {
+		return nil
+	}
+	if !pluginIDRe.MatchString(q) || pluginReservedID[q] {
+		return fmt.Errorf("invalid quota_kind %q", v)
+	}
+	return nil
+}
+
 func normalizeAndValidateEngineOverrides(raw map[string]EngineLaunchOverride) (map[string]EngineLaunchOverride, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -315,6 +340,7 @@ func normalizeAndValidateEngineOverrides(raw map[string]EngineLaunchOverride) (m
 		if canon, ok := kinds[detectAs]; ok {
 			detectAs = canon
 		}
+		quotaKind := normalizeOptionalQuotaKind(ov.QuotaKind)
 		// Empty command with no extra fields clears the override cleanly.
 		if cmd == "" && len(cleanArgs) == 0 && len(cleanEnv) == 0 {
 			continue
@@ -331,11 +357,15 @@ func normalizeAndValidateEngineOverrides(raw map[string]EngineLaunchOverride) (m
 		if err := validateDetectAs(detectAs); err != nil {
 			return nil, fmt.Errorf("engine_overrides.%s: %w", normKey, err)
 		}
+		if err := validateOptionalQuotaKind(quotaKind); err != nil {
+			return nil, fmt.Errorf("engine_overrides.%s: %w", normKey, err)
+		}
 		out[normKey] = EngineLaunchOverride{
-			Command:  cmd,
-			Args:     cleanArgs,
-			Env:      cleanEnv,
-			DetectAs: detectAs,
+			Command:   cmd,
+			Args:      cleanArgs,
+			Env:       cleanEnv,
+			DetectAs:  detectAs,
+			QuotaKind: quotaKind,
 		}
 	}
 	if len(out) > maxEngineOverrides {
@@ -365,10 +395,11 @@ func cloneEngineOverrides(m map[string]EngineLaunchOverride) map[string]EngineLa
 	cp := make(map[string]EngineLaunchOverride, len(m))
 	for k, v := range m {
 		cp[k] = EngineLaunchOverride{
-			Command:  v.Command,
-			Args:     slices.Clone(v.Args),
-			Env:      cloneStringMap(v.Env),
-			DetectAs: v.DetectAs,
+			Command:   v.Command,
+			Args:      slices.Clone(v.Args),
+			Env:       cloneStringMap(v.Env),
+			DetectAs:  v.DetectAs,
+			QuotaKind: v.QuotaKind,
 		}
 	}
 	return cp
@@ -552,6 +583,10 @@ func normalizeAndValidatePluginSpec(spec *AgentPluginSpec) error {
 		spec.DetectAs = canon
 	}
 	if err := validateDetectAs(spec.DetectAs); err != nil {
+		return err
+	}
+	spec.QuotaKind = normalizeOptionalQuotaKind(spec.QuotaKind)
+	if err := validateOptionalQuotaKind(spec.QuotaKind); err != nil {
 		return err
 	}
 
@@ -1157,10 +1192,11 @@ func (s *Server) effectiveEngineOverride(canonKind string) (ov EngineLaunchOverr
 		s.sup.mu.Lock()
 		if raw, exists := s.sup.st.Settings.EngineOverrides[canonKind]; exists && strings.TrimSpace(raw.Command) != "" {
 			ov = EngineLaunchOverride{
-				Command:  raw.Command,
-				Args:     slices.Clone(raw.Args),
-				Env:      cloneStringMap(raw.Env),
-				DetectAs: raw.DetectAs,
+				Command:   raw.Command,
+				Args:      slices.Clone(raw.Args),
+				Env:       cloneStringMap(raw.Env),
+				DetectAs:  raw.DetectAs,
+				QuotaKind: raw.QuotaKind,
 			}
 			s.sup.mu.Unlock()
 			return ov, "settings", true
@@ -1213,6 +1249,7 @@ func (s *Server) pluginView(spec *AgentPluginSpec) AgentPluginView {
 		Installed:        resolved != "",
 		BuiltinOverride:  spec.BuiltinOverride,
 		DetectAs:         spec.DetectAs,
+		QuotaKind:        spec.QuotaKind,
 		DefaultModel:     spec.DefaultModel,
 		DefaultEffort:    spec.DefaultEffort,
 		Efforts:          slices.Clone(spec.Efforts),

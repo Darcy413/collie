@@ -96,6 +96,10 @@ type routerView struct {
 	Status string `json:"status"`
 	PaneID string `json:"pane_id,omitempty"`
 	Kind   string `json:"kind"`
+	// QuotaKind is the resolved /api/quota agent kind backing the active router
+	// session (e.g. a standalone plugin ID or shared provider/gateway kind even
+	// when Kind reflects a native detect_as process kind).
+	QuotaKind string `json:"quota_kind,omitempty"`
 	// How full its context is (percent), and when it rotates to a fresh session.
 	Context  int `json:"context,omitempty"`
 	RotateAt int `json:"rotate_at"`
@@ -223,7 +227,6 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 		pluginsSum = &ps
 	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	st := sp.st.Settings
 	eff := sp.effectiveRouterSettingsLocked()
 	v := superView{Router: routerView{Kind: eff.RouterKind, Status: "asleep"}, Paused: st.Paused}
@@ -232,6 +235,8 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	} else if sp.routerLaunching {
 		v.Router.Status = "starting"
 	}
+	activeRouterKind := sp.routerActiveAgentKindLocked(v.Router.Alive, v.Router.Kind, eff)
+	effEngineOverrides := cloneEngineOverrides(eff.EngineOverrides)
 	v.Router.Context, v.Router.RotateAt, v.Router.Handover = sp.routerUsage.Pct(), sp.rotateAtLocked(), sp.handover != nil
 	v.Router.ContextUsed, v.Router.ContextWindow = sp.routerUsage.Used, sp.routerUsage.Window
 	v.Router.Dreaming = sp.dream != nil
@@ -364,6 +369,8 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	if retrying && v.Router.TurnKind == "chat" && !v.Router.Replied && !v.Router.Dreaming && !v.Router.Handover {
 		v.Router.Activity = routerActivityRetrying
 	}
+	sp.mu.Unlock()
+	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
 	return v
 }
 
