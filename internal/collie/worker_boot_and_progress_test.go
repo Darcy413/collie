@@ -701,8 +701,22 @@ for (const [idx, [label, logPayload, wantCls, wantCopy]] of [
   };
   const spec1 = T.itemSpec(workingWithTodo, new Map(), []);
   assert.ok(spec1.html.includes('class="sub item-sum is-todo"'), "working worker with todo gets is-todo sub class");
-  assert.ok(spec1.html.includes('<span class="sub-todo-ratio">1/3</span> · 读取代码'), "renders compact 1/3 · 当前步骤");
-  assert.equal(spec1.patch.subTitle, "1/3 · 读取代码", "tooltip shows full todo progress");
+  assert.ok(spec1.html.includes('<span class="sub-todo-ratio">第1/3步</span> · 读取代码'), "renders localized ZH 第1/3步 · 当前步骤");
+  assert.equal(spec1.patch.subTitle, "第1/3步 · 读取代码", "tooltip shows full localized todo progress");
+
+  // English localization: Step {step}/{total}
+  ctx.window.CollieI18n.setLang("en");
+  const spec1En = T.itemSpec({ ...workingWithTodo, todo: { done: 0, total: 3, step: 1, current: "Read code" } }, new Map(), []);
+  assert.ok(spec1En.html.includes('<span class="sub-todo-ratio">Step 1/3</span> · Read code'), "renders localized EN Step 1/3 · step title");
+  assert.equal(spec1En.patch.subTitle, "Step 1/3 · Read code", "EN tooltip shows Step 1/3");
+
+  // Zero-step fallback (step=0, done=0) -> falls back to worker.todoSteps instead of Step 0/3 / 第0/3步
+  const zeroStepV = { ...workingWithTodo, todo: { done: 0, total: 3, step: 0, current: "Queued" } };
+  const specZeroEn = T.itemSpec(zeroStepV, new Map(), []);
+  assert.ok(specZeroEn.html.includes('<span class="sub-todo-ratio">0/3 steps</span> · Queued'), "EN zero-step falls back to 0/3 steps");
+  ctx.window.CollieI18n.setLang("zh");
+  const specZeroZh = T.itemSpec({ ...workingWithTodo, todo: { done: 0, total: 3, step: 0, current: "待开始" } }, new Map(), []);
+  assert.ok(specZeroZh.html.includes('<span class="sub-todo-ratio">0/3 步</span> · 待开始'), "ZH zero-step falls back to 0/3 步");
 
   // No todo -> keeps original task summary unchanged
   const workingNoTodo = {
@@ -722,10 +736,10 @@ for (const [idx, [label, logPayload, wantCls, wantCopy]] of [
   // All done while still working -> localized all-done text
   const allDoneV = { ...workingWithTodo, todo: { done: 3, total: 3, step: 3, current: "" } };
   const specAllDoneZh = T.itemSpec(allDoneV, new Map(), []);
-  assert.ok(specAllDoneZh.html.includes('<span class="sub-todo-ratio">3/3</span> · 全部步骤已完成'), "ZH all-done working todo copy");
+  assert.ok(specAllDoneZh.html.includes('<span class="sub-todo-ratio">第3/3步</span> · 全部步骤已完成'), "ZH all-done working todo copy");
   ctx.window.CollieI18n.setLang("en");
   const specAllDoneEn = T.itemSpec(allDoneV, new Map(), []);
-  assert.ok(specAllDoneEn.html.includes('<span class="sub-todo-ratio">3/3</span> · All steps completed'), "EN all-done working todo copy");
+  assert.ok(specAllDoneEn.html.includes('<span class="sub-todo-ratio">Step 3/3</span> · All steps completed'), "EN all-done working todo copy");
   ctx.window.CollieI18n.setLang("zh");
 
   // XSS escaping in step title
@@ -733,10 +747,11 @@ for (const [idx, [label, logPayload, wantCls, wantCopy]] of [
   const specXss = T.itemSpec(xssV, new Map(), []);
   assert.ok(!specXss.html.includes("<img") && specXss.html.includes("&lt;img"), "step title must be HTML-escaped");
 
-  // In-place patching: todo update 1/3 -> 2/3 -> cleared (no todo) cleanly updates .sub
+  // In-place patching: todo update 第1/3步 -> 第2/3步 -> cleared (no todo) & glyph update cleanly patch DOM
   const li = makeEl("li", "LI");
   li.classList.add("item-wrap");
   const aEl = makeEl("a", "A");
+  const glyphEl = makeEl("glyph", "SPAN");
   const nameEl = makeEl("name", "DIV");
   const nmEl = makeEl("nm", "SPAN");
   const subEl = makeEl("sub", "DIV");
@@ -744,6 +759,7 @@ for (const [idx, [label, logPayload, wantCls, wantCopy]] of [
   const closeBtn = makeEl("close-btn", "BUTTON");
   nameEl._qs[".nm"] = nmEl;
   nameEl._qs[".item-st-badge"] = null;
+  aEl._qs[".glyph"] = glyphEl;
   aEl._qs[".name"] = nameEl;
   aEl._qs[".sub"] = subEl;
   aEl._qs[".dot"] = dotEl;
@@ -759,11 +775,14 @@ for (const [idx, [label, logPayload, wantCls, wantCopy]] of [
 
   assert.equal(T.patchSidebarItemInPlace(li, spec1), true);
   assert.equal(subEl.className, "sub item-sum is-todo");
-  assert.ok(subEl.innerHTML.includes("1/3") && subEl.innerHTML.includes("读取代码"));
+  assert.ok(subEl.innerHTML.includes("第1/3步") && subEl.innerHTML.includes("读取代码"));
+  assert.ok(glyphEl.innerHTML.includes('class="eng-fill"'), "in-place patch writes engine brand SVG glyph");
+  const prevGlyph = glyphEl.innerHTML;
 
-  const spec2 = T.itemSpec({ ...workingWithTodo, todo: { done: 1, total: 3, step: 2, current: "编写测试" } }, new Map(), []);
+  const spec2 = T.itemSpec({ ...workingWithTodo, kind: "codex", todo: { done: 1, total: 3, step: 2, current: "编写测试" } }, new Map(), []);
   assert.equal(T.patchSidebarItemInPlace(li, spec2), true);
-  assert.ok(subEl.innerHTML.includes("2/3") && subEl.innerHTML.includes("编写测试"));
+  assert.ok(subEl.innerHTML.includes("第2/3步") && subEl.innerHTML.includes("编写测试"));
+  assert.notEqual(glyphEl.innerHTML, prevGlyph, "in-place patch updates .glyph when worker engine kind changes");
 
   const specCleared = T.itemSpec({ ...workingWithTodo, todo: null }, new Map(), []);
   assert.equal(T.patchSidebarItemInPlace(li, specCleared), true);

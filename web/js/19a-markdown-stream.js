@@ -400,8 +400,7 @@
     }
   }
 
-  // Reconciles assistantEl.children[fromIdx..] against nextSlice while keeping
-  // children[0..fromIdx-1] permanently frozen and patching lists/tables/code blocks in place.
+  // Reconcile assistantEl.children[fromIdx..] in place, keeping prefix frozen.
   function patchAssistantBlocksFrom(curEl, fromIdx, nextSlice, dirtyNodes = null, animateNew = false) {
     if (!curEl || !curEl.children || typeof curEl.appendChild !== "function") return false;
     const allCurKids = Array.from(curEl.children);

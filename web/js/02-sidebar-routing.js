@@ -7,7 +7,9 @@
     const done = Math.max(0, Math.min(total, Number(todo.done) || 0));
     const rawStep = Number(todo.step);
     const step = Number.isFinite(rawStep) && rawStep > 0 ? Math.min(total, rawStep) : done;
-    const ratio = `${step}/${total}`;
+    const ratio = step > 0
+      ? tx("worker.todoStepRatio", "第{step}/{total}步", { step, total })
+      : tx("worker.todoSteps", "{done}/{total} 步", { done, total });
     const cur = String(todo.current || "").trim() || (done >= total ? tx("worker.todoAllDone", "全部步骤已完成") : "");
     const text = cur ? `${ratio} · ${cur}` : ratio;
     const html = cur ? `<span class="sub-todo-ratio">${esc(ratio)}</span> · ${esc(cur)}` : `<span class="sub-todo-ratio">${esc(ratio)}</span>`;
@@ -98,8 +100,9 @@
     const nameInner = hasStBadge
       ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="item-st-badge is-${esc(effStatus)}">${esc(stBadgeText)}</span>`
       : `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span>`;
+    const glyphHtml = glyph(v);
     const card = `<a class="${itemCls}" href="${href}"${workerAttr}${paneAttr} title="${esc(cardTitle)}">
-      <span class="glyph">${glyph(v)}</span>
+      <span class="glyph">${glyphHtml}</span>
       <span class="body"><div class="name">${nameInner}</div>${line2Html}</span>
       <span class="${dotCls}" title="${esc(statusTitle)}" aria-hidden="true"></span></a>`;
     const thTip = linked ? (linked.title ? tx("side.openLinkedThread", "打开关联话题：{title}", { title: linked.title }) : tx("side.openLinkedThreadDefault", "打开关联话题抽屉")) : "";
@@ -124,7 +127,7 @@
         isCollieWorker, hasStBadge, stBadgeText, label, nmTitle, sub, sumText, sumFull,
         subCls, subText, subTitle,
         status: effStatus || "", statusTitle,
-        dotCls, subHtml,
+        dotCls, subHtml, glyphHtml,
         linked, thTip, thAria,
         canClose, closeWorkerName, closeWsId, closeTip, closeAria,
       },
@@ -134,11 +137,9 @@
     return itemSpec(v, workerThreadMap, allEntries).html;
   }
 
-  // Preferred human label for a machine: the user's custom alias first, then
-  // the raw reported hostname. Identity/routing always use m.id / m.name.
+  // Custom alias first, then hostname; identity/routing always use m.id/m.name.
   const machineDisplay = (m) => (String(m?.alias || "").trim()) || (m?.name || "") || "";
-  // Federated (other-hub) machines already carry the "hub · name" composition
-  // in m.name from tagState; local-hub machines prefer their additive alias.
+  // Federated machines carry "hub · name" in m.name; local machines prefer alias.
   const machineName = (id) => {
     const m = (state.machines || []).find((x) => x.id === (id || ""));
     if (!m) return id || tx("common.localMachine", "本机");
@@ -204,8 +205,7 @@
   function herdSigOf(v) {
     return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
   }
-  // "" for rows that never get a herd state (shells / router); otherwise one of
-  // error | retrying | blocked | running | unread | read-done.
+  // "" for shells/router; else error|retrying|blocked|running|unread|read-done.
   function herdStateOf(v) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
@@ -286,8 +286,7 @@
     const railCollieDot = $("#rail-collie-dot");
     if (railCollieDot) railCollieDot.hidden = !(totalPending > 0 || unreadCount > 0);
   }
-  // O(1)-ish click-frame sidebar active sync: toggles only active classes + unread badge
-  // without rebuilding #live-list/#recent-list/#shells innerHTML on route changes.
+  // Toggle active classes + unread badge in place without rebuilding list DOM.
   function syncSideActive(opts = {}) {
     const syncNavAct = (el, on) => {
       if (!el) return;
@@ -360,8 +359,7 @@
     sideRenderedOnce = true;
     const allEntries = chatEntries();
     const wtMap = computeWorkerThreadMap(null, allEntries);
-    // Plan A: the separate #attention section is gone; blocked rows are pinned
-    // to the top of #live-list inside renderSessions() (same stable order).
+    // Plan A: blocked rows pin to top of #live-list inside renderSessions().
 
     const machines = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: state.ok }]);
     const multi = machines.length > 1;
@@ -494,8 +492,7 @@
         const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
         if (!activeJump && collieProgScrollExpect.atBottom && !isCollieNearBottom(sc)
           && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX) {
-          // User scrolled significantly upward right after an instant bottom write
-          // (e.g. scrollbar drag or quick swipe within the 90ms guard window).
+          // User scrolled upward right after an instant bottom write.
           collieProgScrollExpect = null;
           programmaticScrollUntil = 0;
           return false;
@@ -567,8 +564,7 @@
     let pick = null;
     let pr = null;
 
-    // O(1) hit-test against the visible viewport top so off-screen `content-visibility: auto`
-    // messages are never forced to lay out by a full DOM scan or binary-search rects.
+    // Hit-test viewport top so off-screen content-visibility:auto rows skip layout.
     const hasEfp = typeof document.elementsFromPoint === "function" || typeof document.elementFromPoint === "function";
     if (hasEfp && sr.width > 0 && sr.height > 0 && typeof box.getBoundingClientRect === "function") {
       const br = box.getBoundingClientRect();
@@ -1218,8 +1214,7 @@
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
     view = next; current = next === "ext" ? null : id;
-    // Plan A: navigating to a pane is a view event — settle its herd cue so a
-    // finished row the user opens transitions 刚完工未读 → 已读完工.
+    // Opening a pane settles its unread-done herd cue.
     if (next === "pane" && id) markHerdSeenForPane(id);
     liveRevealTarget = next === "pane" || (next === "ext" && !id.startsWith("h:")) ? id : null;
     if (next === "auto" && autoHashTab) {
@@ -1236,8 +1231,7 @@
     ensureDockedSidebarInteractive();
     const colEl = $("#v-collie");
     const wasCollieParked = !!colEl?.classList?.contains("is-parked");
-    // Sync notebook steady state BEFORE revealing #v-collie so returning from another route
-    // never flashes an un-shifted frame or replays the notebook open transition.
+    // Sync notebook state before showing #v-collie to avoid layout flash.
     if (next === "collie") syncNotebookVisibility({ immediate: true });
     setCollieParked(next !== "collie");
     syncDrawerScrimsForViewport({ force: next === "collie" && !activeWorkerKey && !activeThreadRoot && !$("#app")?.classList?.contains("has-file") });

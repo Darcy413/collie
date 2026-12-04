@@ -423,8 +423,7 @@
     }
     return false;
   };
-  // Heuristic for \(...\) and \[...\] so genuine LaTeX formulas render while
-  // CommonMark-escaped prose like \(parens\) or \[brackets\] unescapes cleanly.
+  // Distinguish LaTeX \(...\)/\[...\] from escaped prose.
   function looksLikeLatexMath(raw) {
     const s = String(raw || "").trim();
     if (!s || /https?:\/\//i.test(s)) return false;
@@ -1212,7 +1211,7 @@
     const src = String(raw || "").trim();
     if (!src || !/<svg[\s>]/i.test(src)) return null;
     if (typeof DOMParser !== "function") return null;
-    // Inject SVG / XLink XML namespaces BEFORE parsing so DOMParser creates true SVGElement nodes (not null-namespace XML elements).
+    // Ensure SVG XML namespace before DOMParser.
     let xmlSrc = src;
     if (!/<svg\b[^>]*\bxmlns\s*=/i.test(xmlSrc)) {
       xmlSrc = xmlSrc.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -1444,8 +1443,7 @@
     const { natW, minW, vbH } = computeResponsiveSvgMetrics(svgEl, kind);
     svgEl.removeAttribute?.("height");
     svgEl.removeAttribute?.("width");
-    // Inline SVGs are pure vectors: let non-scrolling diagrams scale smoothly up to
-    // the reading column width while capping portrait SVGs to a comfortable max height.
+    // Scale vector SVGs to column width with portrait height cap.
     const maxW = (kind === "svg" && natW > 0 && vbH > 0)
       ? Math.max(minW, Math.ceil((560 * natW) / vbH))
       : 0;
@@ -3150,7 +3148,7 @@
           }
           return keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${applyInlineStyle(l)}</a>`);
         })
-        // Local Markdown links: [MergeStatus.tsx](file:///…/MergeStatus.tsx#L67-L84), [foo](./foo.md), [bar](../bar.md), [baz](sub/baz.md#L10)
+        // Local Markdown links (file://, relative, or sub/file.md#L10)
         .replace(/\[([^\]\n]+)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, label, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });
           if (!parsed) return full;

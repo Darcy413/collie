@@ -640,6 +640,7 @@
               <span class="radio-circle" aria-hidden="true"></span>
               <span class="engine-info">
                 <span class="engine-name-line">
+                  <span class="engine-ico" aria-hidden="true">${engineGlyph(kind)}</span>
                   <span class="engine-name">${esc(eng.label || onbEngineName(kind))}</span>
                   <span class="engine-cmd">${esc(cli?.bin || chpKindKey(kind))}</span>
                   ${cli?.recommended ? `<span class="engine-rec-pill">${esc(tx("collie.onb.recPill", "推荐"))}</span>` : ""}

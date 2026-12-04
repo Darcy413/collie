@@ -1,7 +1,9 @@
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
   const WORKER_ERR_CHATTER = /\s(?:出错了(?:（已自动重试\s*\d+\s*次）)?[：:]|的\s+\S+\s+没有跑起来（或已退出），任务没发出去)/;
+  const WORKER_SLEEP_CHATTER = /^已自动休眠\s+\S+/;
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && (
     ((e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text)) ||
+    (e.tone === "info" && WORKER_SLEEP_CHATTER.test(e.text)) ||
     (e.tone === "error" && WORKER_ERR_CHATTER.test(e.text))
   );
   const isHiddenSuperEntry = (e) => {

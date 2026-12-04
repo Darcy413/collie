@@ -138,7 +138,7 @@
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
-/* Dark (Plan A · Linear Deep Graphite): follows the system unless the viewer picked a theme (偏好设置). */
+/* Dark (Linear Deep Graphite) */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #111113;
@@ -417,6 +417,7 @@ body {
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.eng-fill { fill: currentColor; stroke: none; }
 .muted { color: var(--fg-3); }
 .mono { font-family: var(--mono); }
 a { color: inherit; }
@@ -858,7 +859,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .list { list-style: none; margin: 0; padding: 0; }
 .empty-hint { margin: 2px 10px; color: var(--fg-3); font-size: 13px; }
 .item .glyph { width: 26px; height: 22px; display: grid; place-items: center; color: var(--fg-2); }
-.item .glyph svg { width: 18px; height: 18px; }
+.item .glyph svg { width: 18px; height: 18px; display: block; }
 .attn .item { background: var(--attn-soft); }
 .tag { font: 500 10px/1 var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--fg-3); border: 1px solid var(--line-2); border-radius: 5px; padding: 3px 5px; }
 
@@ -924,8 +925,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
     contain: strict; animation: spin .9s linear infinite;
   }
 }
-/* waiting: soft solid center + subtle breathing halo ring: nothing to do
-   right now, something still running in the background. */
+/* waiting: soft dot + breathing halo */
 .dot.waiting {
   background: var(--fg-3);
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg-3) 22%, transparent);
@@ -953,7 +953,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
     contain: strict; animation: spin 1.1s linear infinite;
   }
 }
-/* Sidebar task items: strictly concentric 1px micro-ring spinner (fixes "(o" clipping, #t20976) */
+/* Sidebar concentric 1px spinner */
 .side .dot.working, .side .dot.starting {
   width: 10px; height: 10px;
   background: transparent;
@@ -4432,7 +4432,7 @@ dialog#launch {
   .app.has-worker {
     grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-w, var(--drawer-default-w, 460px));
   }
-  /* Flat same-plane desktop 240ms GPU slide-in / FLIP widen / narrow (#t12760, #t12980, #t24315, #t24338): zero drop-shadow, low z-index */
+  /* Desktop 240ms GPU drawer slide/widen */
   .app.has-drawer.is-drawer-opening,
   .app.has-file.is-drawer-opening,
   .app.has-thread.is-drawer-opening,
@@ -4982,7 +4982,7 @@ body.dragging { cursor: col-resize; user-select: none; }
 .fv-err-back:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .fv-err-back { transition: none; } }
 
-/* Dispatched worker live task drawer: ultra-slim header by default; developer mode reveals frameless tabs (#t12760, #t12833) */
+/* Worker drawer header */
 .wd-head {
   height: auto; min-height: 48px;
   padding: 10px 12px 6px 18px;
@@ -6993,7 +6993,9 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   border: 1px solid var(--line-2); border-radius: 12px; cursor: pointer; transition: border-color .15s, background .15s;
 }
 .kind-card input { position: absolute; opacity: 0; pointer-events: none; }
-.kind-card svg { width: 26px; height: 26px; stroke-width: 1.4; margin-bottom: 3px; }
+.kind-card .kind-ico { display: grid; place-items: center; width: 26px; height: 26px; margin-bottom: 3px; }
+.kind-card svg { width: 26px; height: 26px; stroke-width: 1.4; margin-bottom: 3px; display: block; }
+.kind-card .kind-ico svg { margin-bottom: 0; }
 .kind-card b { font-weight: 500; font-size: 12.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kind-card small { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--sans); color: var(--fg-3); }
 .kind-card.missing { opacity: .45; cursor: not-allowed; }
@@ -7832,7 +7834,7 @@ select.picked { display: none !important; }
 .pick .pc { width: 14px; height: 14px; flex: none; color: var(--fg-3); stroke-width: 1.75; transition: transform .15s, color .15s; }
 .pick[aria-expanded="true"] .pc { transform: rotate(180deg); color: var(--fg-2); }
 .pick .pi, .pick-pop .pi { width: 16px; height: 16px; display: grid; place-items: center; flex: none; color: var(--fg-2); }
-.pick .pi svg, .pick-pop .pi svg { width: 15px; height: 15px; }
+.pick .pi svg, .pick-pop .pi svg { width: 15px; height: 15px; display: block; }
 .pick:disabled { opacity: .5; cursor: default; }
 /* the quiet chip in the composer bar */
 .pick.chip { display: inline-flex; width: auto; height: 28px; max-width: 42vw; gap: 3px; padding: 0 6px 0 8px; border-color: transparent; border-radius: 999px; background: transparent; color: var(--fg-2); font-size: 12.5px; }
@@ -8997,7 +8999,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   #v-collie .working-row.say { margin-top: 4px; }
 }
 
-/* markdown tables in replies & readers: rules between rows, no grid; scroll sideways on narrow screens */
+/* markdown tables */
 .md-table { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; margin: 14px 0; -webkit-overflow-scrolling: touch; }
 .md-table table { border-collapse: collapse; table-layout: auto; width: auto; min-width: 100%; font-size: 14px; line-height: 1.6; }
 .md-table th, .md-table td { padding: 10px 20px 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); min-width: 6em; overflow-wrap: break-word; word-break: normal; }
@@ -9195,8 +9197,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .event:has(> .wstate) > span:nth-child(3) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .event > .wstate { font-size: 12px; color: var(--fg-3); white-space: nowrap; }
 
-/* sidebar: uniform minimalist 2-line cards & aligned right status/topic axis (#t12764, #t12801) */
-/* A long name gives way, not the badge after it. */
+/* sidebar 2-line cards */
 .item-wrap { position: relative; }
 .list .item { align-items: start; }
 .list .item .glyph { margin-top: 1px; }
@@ -9366,7 +9367,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .seg button { height: 32px; }
 }
 
-/* primary one-click update capsule: absent when up to date, relaxed green capsule above unified footer icon bar */
+/* one-click update capsule */
 .side-foot:has(.update-pill:not([hidden])) { gap: 6px; padding-left: 12px; padding-right: 12px; }
 .side-foot .update-pill {
   width: 100%; min-width: 0; min-block-size: 30px; padding: 0 12px; gap: 5px; font-size: 12px; overflow: hidden;
@@ -16405,8 +16406,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 
 .chp-pop .pop-head .pop-id { flex: 0 0 auto; }
 
-/* Dropdown wrapper: positioning context for the floating list; the base
-   .pop-id-engine ellipsis/clip must not clip the menu. */
+/* Dropdown wrapper (keep menu unclipped) */
 .chp-pop .pop-id-engine.chp-engine-dd {
   position: relative;
   overflow: visible;
@@ -16414,12 +16414,19 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   white-space: normal;
 }
 
+.chp-pop .pop-id-engine.chp-engine-static { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.chp-eng-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 13px; height: 13px; color: currentColor; }
+.chp-eng-ico svg { width: 13px; height: 13px; display: block; }
+.chp-eng-opt .chp-eng-ico { width: 14px; height: 14px; color: var(--fg-2); }
+.chp-eng-opt .chp-eng-ico svg { width: 14px; height: 14px; }
+.chp-eng-opt.is-current .chp-eng-ico { color: var(--fg); }
+.chp-eng-opt.is-preview .chp-eng-ico { color: var(--attn); }
 .chp-eng-trigger {
   appearance: none;
   -webkit-appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   margin-left: -4px;
   padding: 2px 6px 2px 4px;
   border: 0;
@@ -16490,7 +16497,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   box-sizing: border-box;
   padding: 7px 8px;
@@ -16514,6 +16521,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   outline-offset: -1px;
 }
 .chp-eng-opt-name {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -16546,8 +16554,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .chp-eng-menu { min-width: 156px; }
 }
 
-/* Inline cross-engine confirm card: transient, inside the model section,
-   never part of the default pop height. */
+/* Inline cross-engine confirm card */
 .chp-eng-confirm {
   flex: none;
   margin: 0 6px 8px;
@@ -16844,6 +16851,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   min-width: 0;
   flex-wrap: wrap;
 }
+.engine-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 15px; height: 15px; color: var(--fg-2); }
+.engine-ico svg { width: 15px; height: 15px; display: block; }
 .engine-name { font-size: 13.5px; font-weight: 550; color: var(--fg); white-space: nowrap; }
 .engine-cmd { font-family: var(--mono); font-size: 11px; color: var(--fg-3); }
 .engine-rec-pill {

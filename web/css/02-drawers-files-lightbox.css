@@ -116,7 +116,7 @@ dialog#launch {
   .app.has-worker {
     grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-w, var(--drawer-default-w, 460px));
   }
-  /* Flat same-plane desktop 240ms GPU slide-in / FLIP widen / narrow (#t12760, #t12980, #t24315, #t24338): zero drop-shadow, low z-index */
+  /* Desktop 240ms GPU drawer slide/widen */
   .app.has-drawer.is-drawer-opening,
   .app.has-file.is-drawer-opening,
   .app.has-thread.is-drawer-opening,
@@ -666,7 +666,7 @@ body.dragging { cursor: col-resize; user-select: none; }
 .fv-err-back:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .fv-err-back { transition: none; } }
 
-/* Dispatched worker live task drawer: ultra-slim header by default; developer mode reveals frameless tabs (#t12760, #t12833) */
+/* Worker drawer header */
 .wd-head {
   height: auto; min-height: 48px;
   padding: 10px 12px 6px 18px;
@@ -2677,7 +2677,9 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   border: 1px solid var(--line-2); border-radius: 12px; cursor: pointer; transition: border-color .15s, background .15s;
 }
 .kind-card input { position: absolute; opacity: 0; pointer-events: none; }
-.kind-card svg { width: 26px; height: 26px; stroke-width: 1.4; margin-bottom: 3px; }
+.kind-card .kind-ico { display: grid; place-items: center; width: 26px; height: 26px; margin-bottom: 3px; }
+.kind-card svg { width: 26px; height: 26px; stroke-width: 1.4; margin-bottom: 3px; display: block; }
+.kind-card .kind-ico svg { margin-bottom: 0; }
 .kind-card b { font-weight: 500; font-size: 12.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kind-card small { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--sans); color: var(--fg-3); }
 .kind-card.missing { opacity: .45; cursor: not-allowed; }
