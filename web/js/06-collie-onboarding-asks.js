@@ -2300,13 +2300,11 @@
     let collieResizeTop = typeof sc?.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
     let collieContentH = box?.offsetHeight || 0;
     let collieResizeAnchor = null;
-    let collieTouchActive = false;
     let collieResizeGraceUntil = 0;
     let collieWidthResizeUntil = 0;
     let collieResizeAnchorTimer = 0;
     let collieResizeRestoreRAF = 0;
     let collieResizeSettleTimer = 0;
-    let lastMidAnchorAt = 0;
     const measureCollieContentH = () => (box ? (box.offsetHeight || 0) : 0);
     const captureCollieResizeMidAnchor = () => {
       collieResizeAnchorTimer = 0;
@@ -2318,6 +2316,13 @@
       }
       collieResizeWasBottom = false;
       collieResizeAnchor = captureCollieAnchor(sc);
+    };
+    onCollieUserScrollSettled = () => {
+      if (!sc || view !== "collie" || sc.clientHeight <= 0) return;
+      const now = performance.now();
+      if (now < programmaticScrollUntil || now < collieResizeGraceUntil || now < collieWidthResizeUntil) return;
+      if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
+      captureCollieResizeMidAnchor();
     };
     syncCollieContentAnchor = (scrollerEl = sc, snap = null) => {
       if (!sc || (scrollerEl && scrollerEl !== sc)) return;
@@ -2584,10 +2589,14 @@
       collieResizeGraceUntil = Math.min(collieResizeGraceUntil, performance.now() + 48);
       if (collieResizeSettleTimer) { clearTimeout(collieResizeSettleTimer); collieResizeSettleTimer = 0; }
     };
-    sc?.addEventListener("wheel", (e) => { if (e.deltaY < 0) unstickOnUp(); }, { passive: true });
+    sc?.addEventListener("wheel", (e) => {
+      collieTouchMomentum = false;
+      if (e.deltaY < 0) unstickOnUp();
+    }, { passive: true });
     let touchStartY = 0;
     sc?.addEventListener("touchstart", (e) => {
       collieTouchActive = true;
+      collieTouchMomentum = true;
       touchStartY = e.touches?.[0]?.clientY || 0;
     }, { passive: true });
     sc?.addEventListener("touchmove", (e) => {
@@ -2596,13 +2605,31 @@
     }, { passive: true });
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
+      if (!collieScrolling) collieTouchMomentum = false;
       const now = performance.now();
       if (now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil) {
         if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
         captureCollieResizeMidAnchor();
       }
+      if (pendingOlderCommit && (!collieScrolling || (sc && sc.scrollTop <= 40))) {
+        flushPendingOlderBatch();
+      }
+      if (!collieScrolling && deferredScrollMask && view === "collie") {
+        const pending = deferredScrollMask;
+        deferredScrollMask = 0;
+        scheduleLiveUpdates(pending);
+      }
     }, { passive: true });
-    sc?.addEventListener("touchcancel", () => { collieTouchActive = false; }, { passive: true });
+    sc?.addEventListener("touchcancel", () => {
+      collieTouchActive = false;
+      collieTouchMomentum = false;
+      if (pendingOlderCommit && !collieScrolling) flushPendingOlderBatch();
+      if (!collieScrolling && deferredScrollMask && view === "collie") {
+        const pending = deferredScrollMask;
+        deferredScrollMask = 0;
+        scheduleLiveUpdates(pending);
+      }
+    }, { passive: true });
     let superJumpScrollRAF = 0;
     let superJumpScrollSawUser = false;
     const prefetchEdgePx = (maxRange) => Math.min(
@@ -2611,8 +2638,12 @@
     );
     const maybePrefetchOlder = () => {
       if (view !== "collie" || activeJump || !sc || performance.now() < programmaticScrollUntil) return;
+      if (pendingOlderCommit) {
+        if (!collieTouchActive && sc.scrollTop <= 40) flushPendingOlderBatch();
+        return;
+      }
       if (olderBusy) {
-        if (!olderShowRow && !olderBgFetch && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
+        if (!olderShowRow && !olderBgFetch && !collieTouchActive && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
         return;
       }
       if (!canLoadOlder()) return;
@@ -2654,10 +2685,6 @@
           if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
         } else {
           collieForceBottomUntil = 0;
-          if (!collieResizeAnchor || now - lastMidAnchorAt >= 48) {
-            lastMidAnchorAt = now;
-            collieResizeAnchor = captureCollieAnchor(sc);
-          }
           if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
           collieResizeAnchorTimer = setTimeout(captureCollieResizeMidAnchor, 60);
         }

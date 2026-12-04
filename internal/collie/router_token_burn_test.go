@@ -476,10 +476,33 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			{"empty kind uses default 5m", "", ctxUsage{}, emptyCfg, 5 * time.Minute, 48000},
 		}
 		for _, tc := range policyCases {
-			got := idleColdCachePolicyForSession(tc.kind, tc.u, tc.cfg)
+			got := idleColdCachePolicyForSession(tc.kind, tc.u, tc.cfg, 0)
 			if got.ttl != tc.wantTTL || got.minTokens != tc.wantMin {
 				t.Errorf("%s: idleColdCachePolicyForSession(%q) = {ttl:%v min:%d}, want {ttl:%v min:%d}",
 					tc.name, tc.kind, got.ttl, got.minTokens, tc.wantTTL, tc.wantMin)
+			}
+		}
+
+		// Plugin manifest declared cache_ttl overrides transcript 5m, env 1h, and built-in defaults.
+		declaredPolicyCases := []struct {
+			name        string
+			kind        string
+			u           ctxUsage
+			cfg         claudeSettings
+			declaredTTL time.Duration
+			wantTTL     time.Duration
+			wantMin     int
+		}{
+			{"declared 10m uses 10m/48K", "custom-acp", ctxUsage{}, emptyCfg, 10 * time.Minute, 10 * time.Minute, 48000},
+			{"declared 1h uses 60m/100K", "custom-acp", ctxUsage{}, emptyCfg, time.Hour, time.Hour, 100000},
+			{"declared 10m overrides claude transcript 5m", "claude", ctxUsage{CacheTTL: 5 * time.Minute}, emptyCfg, 10 * time.Minute, 10 * time.Minute, 48000},
+			{"declared 10m overrides claude env 1h", "claude", ctxUsage{}, env1hCfg, 10 * time.Minute, 10 * time.Minute, 48000},
+		}
+		for _, tc := range declaredPolicyCases {
+			got := idleColdCachePolicyForSession(tc.kind, tc.u, tc.cfg, tc.declaredTTL)
+			if got.ttl != tc.wantTTL || got.minTokens != tc.wantMin {
+				t.Errorf("%s: idleColdCachePolicyForSession(%q, declared=%v) = {ttl:%v min:%d}, want {ttl:%v min:%d}",
+					tc.name, tc.kind, tc.declaredTTL, got.ttl, got.minTokens, tc.wantTTL, tc.wantMin)
 			}
 		}
 
@@ -517,10 +540,86 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			{"codex disabled never rotates", "codex", ctxUsage{Used: 120000, Window: 400000}, emptyCfg, 0, 10 * time.Minute, false},
 		}
 		for _, tc := range rotateCases {
-			got := shouldRotateIdleColdCache(tc.kind, tc.u, tc.rotatePct, tc.idleDur, tc.cfg)
+			got := shouldRotateIdleColdCache(tc.kind, tc.u, tc.rotatePct, tc.idleDur, tc.cfg, 0)
 			if got != tc.want {
 				t.Errorf("%s: shouldRotateIdleColdCache = %v, want %v", tc.name, got, tc.want)
 			}
+		}
+
+		declaredRotateCases := []struct {
+			name        string
+			kind        string
+			u           ctxUsage
+			cfg         claudeSettings
+			declaredTTL time.Duration
+			rotatePct   int
+			idleDur     time.Duration
+			want        bool
+		}{
+			{"declared 10m at 6m/60K stays warm", "custom-acp", ctxUsage{Used: 60000, Window: 200000}, emptyCfg, 10 * time.Minute, 60, 6 * time.Minute, false},
+			{"declared 10m at 10m/47999 stays warm", "custom-acp", ctxUsage{Used: 47999, Window: 200000}, emptyCfg, 10 * time.Minute, 60, 10 * time.Minute, false},
+			{"declared 10m at 10m/48K rotates", "custom-acp", ctxUsage{Used: 48000, Window: 200000}, emptyCfg, 10 * time.Minute, 60, 10 * time.Minute, true},
+			{"declared 1h at 59m/120K stays warm", "custom-acp", ctxUsage{Used: 120000, Window: 500000}, emptyCfg, time.Hour, 60, 59 * time.Minute, false},
+			{"declared 1h at 60m/99999 stays warm", "custom-acp", ctxUsage{Used: 99999, Window: 500000}, emptyCfg, time.Hour, 60, 60 * time.Minute, false},
+			{"declared 1h at 60m/100K rotates", "custom-acp", ctxUsage{Used: 100000, Window: 500000}, emptyCfg, time.Hour, 60, 60 * time.Minute, true},
+			{"declared 10m overrides transcript 5m at 6m", "claude", ctxUsage{Used: 60000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, 10 * time.Minute, 60, 6 * time.Minute, false},
+			{"declared 10m overrides env 1h at 10m/48K", "claude", ctxUsage{Used: 48000, Window: 200000}, env1hCfg, 10 * time.Minute, 60, 10 * time.Minute, true},
+		}
+		for _, tc := range declaredRotateCases {
+			got := shouldRotateIdleColdCache(tc.kind, tc.u, tc.rotatePct, tc.idleDur, tc.cfg, tc.declaredTTL)
+			if got != tc.want {
+				t.Errorf("%s: shouldRotateIdleColdCache(declared=%v) = %v, want %v", tc.name, tc.declaredTTL, got, tc.want)
+			}
+		}
+
+		// Plugin manifest validation rejects invalid or non-positive cache_ttl, and Server.routerDeclaredCacheTTL resolves valid declarations.
+		for _, badTTL := range []string{"not-a-duration", "0s", "-5m", "10"} {
+			spec := AgentPluginSpec{ID: "my-bridge", Protocol: "acp", Command: "my-cli", CacheTTL: badTTL}
+			if err := normalizeAndValidatePluginSpec(&spec); err == nil {
+				t.Errorf("normalizeAndValidatePluginSpec(cache_ttl=%q) = nil, want validation error", badTTL)
+			}
+		}
+		goodSpec := AgentPluginSpec{ID: "my-bridge", Protocol: "acp", Command: "my-cli", CacheTTL: " 10m "}
+		if err := normalizeAndValidatePluginSpec(&goodSpec); err != nil {
+			t.Fatalf("normalizeAndValidatePluginSpec(valid 10m) = %v", err)
+		}
+		if goodSpec.CacheTTL != "10m" {
+			t.Fatalf("normalized CacheTTL = %q, want 10m", goodSpec.CacheTTL)
+		}
+		// End-to-end Server.routerDeclaredCacheTTL lookup from plugin.json agent block and engine override.
+		collieDir := t.TempDir()
+		plugDir := filepath.Join(collieDir, "plugins", "my-bridge")
+		if err := os.MkdirAll(plugDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(plugDir, "plugin.json"), []byte(`{
+			"schema_version": 1,
+			"id": "my-bridge",
+			"name": "My Bridge",
+			"description": "Test bridge plugin",
+			"version": "1.0.0",
+			"kind": "bridge",
+			"agent": {
+				"id": "my-bridge",
+				"protocol": "acp",
+				"command": "my-cli",
+				"cache_ttl": "10m"
+			}
+		}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv := &Server{home: collieDir, sup: &Super{dir: collieDir, st: defaultState(collieDir)}}
+		if got := srv.routerDeclaredCacheTTL("my-bridge"); got != 10*time.Minute {
+			t.Fatalf("routerDeclaredCacheTTL(my-bridge) = %v, want 10m", got)
+		}
+		srv.sup.st.Settings.EngineOverrides = map[string]EngineLaunchOverride{
+			"codex": {Command: "custom-codex", CacheTTL: "15m"},
+		}
+		if got := srv.routerDeclaredCacheTTL("codex"); got != 15*time.Minute {
+			t.Fatalf("routerDeclaredCacheTTL(codex override) = %v, want 15m", got)
+		}
+		if got := srv.routerDeclaredCacheTTL("claude"); got != 0 {
+			t.Fatalf("routerDeclaredCacheTTL(undeclared claude) = %v, want 0", got)
 		}
 	})
 

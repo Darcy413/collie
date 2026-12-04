@@ -834,6 +834,13 @@ func (sp *Super) tick(parent context.Context) {
 			if a.Status == "idle" || a.Status == "done" {
 				t := now
 				w.IdleSince = &t
+				if a.Status == "done" {
+					turnAt := sp.workerTurnAt[w.Name]
+					base, hasBase := sp.workerBaseline[w.Name]
+					if !(hasBase && base.resumed && base.deliveredAt.IsZero()) && !sp.workerReportedSinceLocked(w, turnAt, now) {
+						fin = append(fin, finished{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt, errorOnly: true})
+					}
+				}
 			} else {
 				w.IdleSince = nil
 			}

@@ -2157,6 +2157,7 @@ func (t *transcript) codexLine(line []byte) bool {
 		Payload   struct {
 			Type    string          `json:"type"`
 			Role    string          `json:"role"`
+			Message string          `json:"message"`
 			Content json.RawMessage `json:"content"`
 			Summary []struct {
 				Type string `json:"type"`
@@ -2170,11 +2171,38 @@ func (t *transcript) codexLine(line []byte) bool {
 			Output    json.RawMessage `json:"output"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal(line, &e) != nil || e.Type != "response_item" {
+	if json.Unmarshal(line, &e) != nil {
 		return false
 	}
 	tsMs := parseTimestampMs(e.Timestamp)
 	p := e.Payload
+	if e.Type == "event_msg" {
+		if p.Type != "error" {
+			return false
+		}
+		msg := strings.TrimSpace(p.Message)
+		if msg == "" {
+			return false
+		}
+		low := strings.ToLower(msg)
+		if strings.HasPrefix(low, "reconnecting") || strings.HasPrefix(low, "retrying") {
+			return false
+		}
+		if extracted, ok := extractCodexJSONError(msg); ok {
+			t.finishRunningThoughts(tsMs)
+			t.add(&Message{Kind: "assistant", Text: "⚠ " + extracted, StartedAt: tsMs})
+			return true
+		}
+		if workerQuotaRe.MatchString(msg) {
+			t.finishRunningThoughts(tsMs)
+			t.add(&Message{Kind: "assistant", Text: "⚠ " + msg, StartedAt: tsMs})
+			return true
+		}
+		return false
+	}
+	if e.Type != "response_item" {
+		return false
+	}
 	switch p.Type {
 	case "reasoning":
 		var parts []string
@@ -2772,13 +2800,49 @@ type Approval struct {
 }
 
 var (
-	numberedRe  = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.{1,220}?)\s*$`)
-	cursorRe    = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,220}?)\s*$`)
-	hintRe      = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
-	idleBelowRe = regexp.MustCompile(`(?i)^\s*[❯›>]\s*$|\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b`)
-	frameRe     = regexp.MustCompile(`^[\s│┃|╭╮╰╯─━═┌┐└┘╌┄┈]*$`)
-	ruleRe      = regexp.MustCompile(`[─━═]{12,}`)
+	numberedRe           = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.{1,220}?)\s*$`)
+	cursorRe             = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,220}?)\s*$`)
+	hintRe               = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
+	pressEnterOnlyHintRe = regexp.MustCompile(`(?i)^\s*press\s+enter\s+to\s+(?:continue|proceed|restart|retry)\b`)
+	pressEnterMultiKeyRe = regexp.MustCompile(`(?i)(?:\bconfirm\b|\bselect\b|\bnavigate\b|\bcancel\b|\bnumber\b|\besc\b|\btab\b|↑|↓)`)
+	blockArtOnlyRe       = regexp.MustCompile(`^[\s.*░▒▓█▀▄\x{2580}-\x{259F}╔╗╚╝═║╭╮╰╯┌┐└┘─━│┃]+$`)
+	blockArtGlyphRe      = regexp.MustCompile(`[░▒▓█▀▄\x{2580}-\x{259F}╔╗╚╝]|(?:[.*]\s*){4,}`)
+	idleBelowRe          = regexp.MustCompile(`(?i)^\s*[❯›>]\s*$|\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b`)
+	frameRe              = regexp.MustCompile(`^[\s│┃|╭╮╰╯─━═┌┐└┘╌┄┈]*$`)
+	ruleRe               = regexp.MustCompile(`[─━═]{12,}`)
 )
+
+func isPressEnterOnlyHint(s string) bool {
+	t := strings.TrimSpace(s)
+	return t != "" && pressEnterOnlyHintRe.MatchString(t) && !pressEnterMultiKeyRe.MatchString(t)
+}
+
+func isPureBlockArtLine(s string) bool {
+	t := strings.TrimSpace(s)
+	return t != "" && blockArtOnlyRe.MatchString(t) && blockArtGlyphRe.MatchString(t)
+}
+
+func isSingleEnterContinueChoice(a Approval) bool {
+	return len(a.Choices) == 1 &&
+		a.cursors == 0 &&
+		len(a.Choices[0].Keys) == 1 &&
+		a.Choices[0].Keys[0] == "enter" &&
+		isPressEnterOnlyHint(a.Hint)
+}
+
+func stripBlockArtLines(ls []string) []string {
+	out := make([]string, 0, len(ls))
+	for _, l := range ls {
+		if isPureBlockArtLine(l) {
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			continue
+		}
+		out = append(out, l)
+	}
+	return trimBlank(out)
+}
 
 // moveKeys builds the arrow+Enter keystrokes from cur to target idx.
 func moveKeys(cur, idx int) []string {
@@ -2819,18 +2883,41 @@ func parseApproval(screen string) Approval {
 	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n")}
 
 	// Find the menu block: the last run of numbered or cursor-style options.
-	end := -1
+	end, hintIdx := -1, -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		if numberedRe.MatchString(lines[i]) || cursorRe.MatchString(lines[i]) {
 			end = i
 			break
 		}
-		if hintRe.MatchString(lines[i]) && a.Hint == "" {
+		if (hintRe.MatchString(lines[i]) || isPressEnterOnlyHint(lines[i])) && a.Hint == "" {
 			a.Hint = strings.TrimSpace(lines[i])
+			hintIdx = i
 		}
 	}
 	if end < 0 {
-		a.Question = strings.Join(tailSlice(trimBlank(lines), 6), "\n")
+		if hintIdx >= 0 && isPressEnterOnlyHint(a.Hint) {
+			for _, l := range lines[hintIdx+1:] {
+				if idleBelowRe.MatchString(l) {
+					a.idleBelow = true
+				}
+				if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) && !isPressEnterOnlyHint(l) {
+					a.after++
+				}
+			}
+			if !a.idleBelow && a.after <= maxBelowMenu {
+				from := hintIdx - 18
+				if top > from && top < hintIdx {
+					from = top
+				}
+				if from < 0 {
+					from = 0
+				}
+				a.Question = strings.Join(stripBlockArtLines(lines[from:hintIdx]), "\n")
+				a.Choices = []Choice{{Label: "Continue (Enter)", Keys: []string{"enter"}, Current: true}}
+				return a
+			}
+		}
+		a.Question = strings.Join(tailSlice(stripBlockArtLines(lines), 6), "\n")
 		return a
 	}
 	start := end
@@ -2928,7 +3015,7 @@ func parseApproval(screen string) Approval {
 		if idleBelowRe.MatchString(l) {
 			a.idleBelow = true
 		}
-		if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) {
+		if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) && !isPressEnterOnlyHint(l) {
 			a.after++
 		}
 	}
@@ -2995,6 +3082,26 @@ func parseApproval(screen string) Approval {
 			}
 		}
 	}
+	// A cursorless screen ending in a pure single-key "Press Enter to continue"
+	// hint (such as Claude Code's startup "Security notes:" disclaimer with
+	// static numbered notes) must NOT split prose items into digit choices that
+	// the terminal ignores; keep the prose as Question and expose one Enter action.
+	if a.cursors == 0 && !a.idleBelow && a.after <= maxBelowMenu && isPressEnterOnlyHint(a.Hint) {
+		bodyEnd := end + 1
+		if hintIdx > end {
+			bodyEnd = hintIdx
+		}
+		from := bodyEnd - 18
+		if top > from && top < bodyEnd {
+			from = top
+		}
+		if from < 0 {
+			from = 0
+		}
+		a.Question = strings.Join(stripBlockArtLines(lines[from:bodyEnd]), "\n")
+		a.Choices = []Choice{{Label: "Continue (Enter)", Keys: []string{"enter"}, Current: true}}
+		return a
+	}
 	if len(a.Choices) < 2 || len(a.Choices) > 9 {
 		a.Choices = nil
 	}
@@ -3005,7 +3112,7 @@ func parseApproval(screen string) Approval {
 	if from < 0 {
 		from = 0
 	}
-	a.Question = strings.Join(trimBlank(lines[from:start]), "\n")
+	a.Question = strings.Join(stripBlockArtLines(lines[from:start]), "\n")
 	return a
 }
 

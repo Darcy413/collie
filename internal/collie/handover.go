@@ -116,12 +116,22 @@ func idleColdCacheMinTTLForKind(kind string) time.Duration {
 
 // idleColdCachePolicyForSession resolves the idle cold-cache rotation policy
 // for a router session.
+//   - declaredTTL > 0 (from an agent plugin manifest `cache_ttl` or override):
+//     takes precedence over heuristic defaults (using 100K minTokens when
+//     declaredTTL >= 60m, otherwise 48K).
 //   - antigravity (agy): always uses the 60m / 100K long-cache profile.
 //   - claude: checks observed transcript cache TTL first (subscription Claude
 //     Code logs ephemeral_1h_input_tokens), then explicit settings/env, falling
 //     back to the 5m / 48K default (API key / Bedrock / Vertex).
 //   - codex and all other engines: use the conservative 5m / 48K default.
-func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSettings) idleColdCachePolicy {
+func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSettings, declaredTTL time.Duration) idleColdCachePolicy {
+	if declaredTTL > 0 {
+		minTokens := routerIdleDefaultCacheRotateTokens
+		if declaredTTL >= routerIdleLongCacheTTL {
+			minTokens = routerIdleLongCacheRotateTokens
+		}
+		return idleColdCachePolicy{ttl: declaredTTL, minTokens: minTokens}
+	}
 	switch normalizeRouterLiveKind(strings.ToLower(strings.TrimSpace(kind))) {
 	case "agy":
 		return longIdleColdCachePolicy
@@ -162,11 +172,11 @@ func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
 // shouldRotateIdleColdCache reports whether an idle router session has crossed
 // its engine-specific prompt-cache TTL while holding a heavy context, so a
 // lightweight pre-wake rotation avoids paying full cold-cache recomputation.
-func shouldRotateIdleColdCache(kind string, u ctxUsage, rotatePct int, idleDur time.Duration, claudeCfg claudeSettings) bool {
+func shouldRotateIdleColdCache(kind string, u ctxUsage, rotatePct int, idleDur time.Duration, claudeCfg claudeSettings, declaredTTL time.Duration) bool {
 	if rotatePct <= 0 {
 		return false
 	}
-	p := idleColdCachePolicyForSession(kind, u, claudeCfg)
+	p := idleColdCachePolicyForSession(kind, u, claudeCfg, declaredTTL)
 	return idleDur >= p.ttl && u.Used >= p.minTokens
 }
 
@@ -436,8 +446,8 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 		return false
 	}
 	kind := normalizeRouterLiveKind(a.Kind)
-	minTTL := idleColdCacheMinTTLForKind(kind)
 	sp.mu.Lock()
+	routerKind := sp.st.Settings.RouterKind
 	at := sp.rotateAtLocked()
 	if at <= 0 || sp.st.Settings.Paused || sp.hubUpdating || sp.handover != nil || sp.dream != nil ||
 		sp.routerLaunching || sp.routerRetrying || !sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 {
@@ -451,23 +461,31 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 		return false
 	}
 	idleDur := now.Sub(idleSince)
+	sp.mu.Unlock()
+
+	declaredTTL := time.Duration(0)
+	if sp.s != nil {
+		declaredTTL = sp.s.routerDeclaredCacheTTL(firstNonEmpty(routerKind, a.Kind))
+	}
+	minTTL := idleColdCacheMinTTLForKind(kind)
+	if declaredTTL > 0 {
+		minTTL = declaredTTL
+	}
 	if idleDur < minTTL || (!launched.IsZero() && now.Sub(launched) < minTTL) {
-		sp.mu.Unlock()
 		return false
 	}
-	sp.mu.Unlock()
 
 	win := sp.resolveRouterWindow(ctx, a, now)
 	u, sess, trPath := sp.routerContextUsageWithPathSpec(a, win)
 	var claudeCfg claudeSettings
-	if kind == "claude" && u.CacheTTL <= 0 && sp.s != nil {
+	if declaredTTL <= 0 && kind == "claude" && u.CacheTTL <= 0 && sp.s != nil {
 		claudeCfg = sp.s.readClaudeSettings()
 	}
-	policy := idleColdCachePolicyForSession(kind, u, claudeCfg)
+	policy := idleColdCachePolicyForSession(kind, u, claudeCfg, declaredTTL)
 	sp.mu.Lock()
 	sp.routerUsage = u
 	if (!launched.IsZero() && now.Sub(launched) < policy.ttl) ||
-		!shouldRotateIdleColdCache(kind, u, at, idleDur, claudeCfg) ||
+		!shouldRotateIdleColdCache(kind, u, at, idleDur, claudeCfg, declaredTTL) ||
 		sp.st.Settings.Paused || sp.hubUpdating || sp.handover != nil || sp.dream != nil || sp.routerLaunching {
 		sp.mu.Unlock()
 		return false
@@ -524,7 +542,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	}
 	sp.addEntryLocked("event", mainThread, msg, ref, "info")
 	sp.mu.Unlock()
-	log.Printf("router idle cold-cache rotate: kind=%s idle=%s ttl=%s cache_ttl=%s used=%d min=%d (%d%%) session=%s", kind, idleDur.Round(time.Second), policy.ttl, u.CacheTTL, u.Used, policy.minTokens, u.Pct(), sess)
+	log.Printf("router idle cold-cache rotate: kind=%s idle=%s ttl=%s declared=%s cache_ttl=%s used=%d min=%d (%d%%) session=%s", kind, idleDur.Round(time.Second), policy.ttl, declaredTTL, u.CacheTTL, u.Used, policy.minTokens, u.Pct(), sess)
 	return true
 }
 

@@ -2000,14 +2000,18 @@
   function stopSuperWorkingRotate() {
     if (superWorkingRotateTimer) { clearTimeout(superWorkingRotateTimer); superWorkingRotateTimer = 0; }
   }
-  function scheduleSuperWorkingRotate() {
+  function scheduleSuperWorkingRotate(delayMs = SUPER_WK_ROTATE_MS) {
     if (superWorkingRotateTimer || !superWorkingTurnActive || view !== "collie" || document.hidden) return;
     superWorkingRotateTimer = setTimeout(() => {
       superWorkingRotateTimer = 0;
       if (!superWorkingTurnActive || view !== "collie" || document.hidden) return;
+      if (collieScrolling || collieTouchActive) {
+        scheduleSuperWorkingRotate(320);
+        return;
+      }
       superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
       renderSuper({ busyTimer: true, wkRotate: true });
-    }, SUPER_WK_ROTATE_MS);
+    }, delayMs);
   }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");

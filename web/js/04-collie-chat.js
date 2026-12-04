@@ -3809,7 +3809,7 @@
     return true;
   }
   function showOlderRowIfAtTop(keepPos = true) {
-    if (!olderBusy || olderShowRow || olderBgFetch) return;
+    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive) return;
     const scroller = $("#super-thread")?.parentElement || null;
     if (scroller && scroller.scrollTop > 80) return;
     olderShowRow = true;
@@ -3817,6 +3817,107 @@
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
       : null;
     renderSuper(snap ? { restore: snap, once: true } : undefined);
+  }
+  function commitOlderBatch(p) {
+    if (!p) return false;
+    const { batch, hasMoreOlder: initHasMore, inAnchor, keepPos, bgFetch, untilId, hadRow } = p;
+    const scroller = $("#super-thread")?.parentElement || null;
+    let added = false, trimmedBottom = false;
+    let finalSnap = null;
+    if (!(inAnchor && !anchorWin)) {
+      let hasMoreOlder = !!initHasMore;
+      if (keepPos && scroller) {
+        const pos = captureColliePos(scroller);
+        const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
+        finalSnap = collieLayoutLock?.snap || {
+          ...pos,
+          atBottom: false,
+          ...(anc || null),
+          useFromBottom: true,
+        };
+      }
+      const keepIds = collectAnchorKeepIds(finalSnap);
+      if (anchorWin) {
+        if (batch.length) {
+          const seen = new Set(anchorWin.entries.map((x) => x?.id));
+          const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
+          if (fresh.length) {
+            let next = [...fresh, ...anchorWin.entries];
+            if (next.length > ANCHOR_WIN_MAX) {
+              const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+              next = sliced.entries;
+              if (sliced.trimmedTail) {
+                anchorWin.hasNewer = true;
+                trimmedBottom = true;
+              }
+              if (sliced.trimmedHead) hasMoreOlder = true;
+            }
+            anchorWin.entries = next;
+            added = true;
+          }
+        }
+        anchorWin.hasOlder = hasMoreOlder;
+        olderMore = hasMoreOlder;
+        invalidateEntryCaches();
+      } else {
+        if (batch.length) {
+          const seen = new Set(older.map((x) => x?.id));
+          const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
+          if (fresh.length) {
+            older = [...fresh, ...older];
+            added = true;
+          }
+        }
+        olderMore = hasMoreOlder;
+        if (!untilId && added && (older.length + (sup.entries?.length || 0)) > ANCHOR_WIN_MAX) {
+          const combined = liveChatEntries().filter((e) => e?.id);
+          const sliced = sliceWindowKeepingAnchor(combined, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+          if (sliced.trimmedTail) {
+            anchorWin = {
+              entries: sliced.entries,
+              hasOlder: !!olderMore || sliced.trimmedHead,
+              hasNewer: true,
+              anchorId: keepIds[0] || "",
+            };
+            older = [];
+            olderMore = anchorWin.hasOlder;
+            trimmedBottom = true;
+          } else if (sliced.trimmedHead) {
+            const supIds = new Set((sup.entries || []).map((e) => e?.id).filter(Boolean));
+            older = sliced.entries.filter((e) => e?.id && !supIds.has(e.id));
+            olderMore = true;
+          }
+        }
+        invalidateEntryCaches();
+      }
+    }
+    if (!added && !hadRow) {
+      return false;
+    }
+    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
+    if (!finalSnap && keepPos && scroller) {
+      finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
+    }
+    if (added) {
+      clearScrollReadTimer();
+      olderGuardUntil = performance.now() + 800;
+      collieScrollDir = -1;
+    }
+    if (!bgFetch || added) {
+      // Only play the top-edge entrance reveal when the user paused at the top
+      // and actually saw the loading row; silent scroll prefetch must not fade
+      // messages just above the viewport from opacity: 0.
+      const earlierPrepend = added && !bgFetch && !!hadRow;
+      renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
+    }
+    if (scroller) collieLastST = scroller.scrollTop;
+    return added;
+  }
+  function flushPendingOlderBatch() {
+    if (!pendingOlderCommit || view !== "collie") return false;
+    const p = pendingOlderCommit;
+    pendingOlderCommit = null;
+    return commitOlderBatch(p);
   }
   function showNewerRowIfAtBottom(keepPos = true) {
     if (!newerBusy || newerShowRow || !anchorWin) return;
@@ -3831,6 +3932,10 @@
   }
   async function loadOlder(keepPos = true, untilId = "") {
     cancelOlderTrimTimer();
+    if (pendingOlderCommit) {
+      if (!untilId && keepPos) return false;
+      flushPendingOlderBatch();
+    }
     const curList = chatEntries();
     const first = curList.find((e) => e?.id);
     if (olderBusy || newerBusy || !first) return false;
@@ -3848,81 +3953,16 @@
         showOlderRowIfAtTop(keepPos);
       }, !scroller || scroller.scrollTop <= 40 ? 90 : 160);
     }
-    let added = false, trimmedBottom = false;
-    let finalSnap = null;
+    let batch = null;
+    let hasMoreOlder = false;
+    let fetched = false;
     try {
       let url = `/api/super/earlier?before=${encodeURIComponent(first.id)}`;
       if (untilId) url += `&until=${encodeURIComponent(untilId)}`;
       const r = await api(url);
-      const batch = r.entries || [];
-      if (inAnchor && !anchorWin) {
-      } else {
-        let hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
-        if (keepPos && scroller) {
-          const pos = captureColliePos(scroller);
-          const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
-          finalSnap = collieLayoutLock?.snap || {
-            ...pos,
-            atBottom: false,
-            ...(anc || null),
-            useFromBottom: true,
-          };
-        }
-        const keepIds = collectAnchorKeepIds(finalSnap);
-        if (anchorWin) {
-          if (batch.length) {
-            const seen = new Set(anchorWin.entries.map((x) => x?.id));
-            const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
-            if (fresh.length) {
-              let next = [...fresh, ...anchorWin.entries];
-              if (next.length > ANCHOR_WIN_MAX) {
-                const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
-                next = sliced.entries;
-                if (sliced.trimmedTail) {
-                  anchorWin.hasNewer = true;
-                  trimmedBottom = true;
-                }
-                if (sliced.trimmedHead) hasMoreOlder = true;
-              }
-              anchorWin.entries = next;
-              added = true;
-            }
-          }
-          anchorWin.hasOlder = hasMoreOlder;
-          olderMore = hasMoreOlder;
-          invalidateEntryCaches();
-        } else {
-          if (batch.length) {
-            const seen = new Set(older.map((x) => x?.id));
-            const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
-            if (fresh.length) {
-              older = [...fresh, ...older];
-              added = true;
-            }
-          }
-          olderMore = hasMoreOlder;
-          if (!untilId && added && (older.length + (sup.entries?.length || 0)) > ANCHOR_WIN_MAX) {
-            const combined = liveChatEntries().filter((e) => e?.id);
-            const sliced = sliceWindowKeepingAnchor(combined, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
-            if (sliced.trimmedTail) {
-              anchorWin = {
-                entries: sliced.entries,
-                hasOlder: !!olderMore || sliced.trimmedHead,
-                hasNewer: true,
-                anchorId: keepIds[0] || "",
-              };
-              older = [];
-              olderMore = anchorWin.hasOlder;
-              trimmedBottom = true;
-            } else if (sliced.trimmedHead) {
-              const supIds = new Set((sup.entries || []).map((e) => e?.id).filter(Boolean));
-              older = sliced.entries.filter((e) => e?.id && !supIds.has(e.id));
-              olderMore = true;
-            }
-          }
-          invalidateEntryCaches();
-        }
-      }
+      batch = r.entries || [];
+      hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
+      fetched = true;
     } catch (e) { toast(e.message, "attn"); }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
@@ -3930,24 +3970,20 @@
     olderShowRow = false;
     olderBusy = false;
     olderBgFetch = false;
-    if (!added && !hadRow) {
+    if (!fetched) {
+      if (hadRow) renderSuper({ noEnterAnim: true });
       return false;
     }
-    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
-    if (!finalSnap && keepPos && scroller) {
-      finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
+    const payload = { batch, hasMoreOlder, inAnchor, keepPos, bgFetch, untilId, hadRow };
+    // Avoid prepending DOM nodes mid-touch-drag or mid-touch-momentum well above
+    // the top edge; stash and commit cleanly once touch ends/settles or nears top.
+    const liveScroller = $("#super-thread")?.parentElement || scroller;
+    if (!untilId && keepPos && !hadRow && liveScroller
+      && (collieTouchActive || (collieTouchMomentum && collieScrolling && liveScroller.scrollTop > 40))) {
+      pendingOlderCommit = payload;
+      return false;
     }
-    if (added) {
-      clearScrollReadTimer();
-      olderGuardUntil = performance.now() + 800;
-      collieScrollDir = -1;
-    }
-    if (!bgFetch || added) {
-      const earlierPrepend = added && !bgFetch;
-      renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
-    }
-    if (scroller) collieLastST = scroller.scrollTop;
-    return added;
+    return commitOlderBatch(payload);
   }
   async function loadNewer(keepPos = true) {
     if (!anchorWin || !anchorWin.hasNewer || newerBusy || olderBusy) return false;
@@ -4022,6 +4058,7 @@
       if (isCanceled?.()) return false;
     }
     if (isCanceled?.()) return false;
+    pendingOlderCommit = null;
     olderBusy = true;
     olderBgFetch = true;
     let ok = false;

@@ -2799,11 +2799,15 @@
       const minVisH = Math.min(200, Math.round(appH * 0.35));
       if (visH < minVisH) visH = minVisH;
     }
-    if (!isN && !zoomed && !editable && kbBlurResetTimer && !widthChanged && !modeChg && lastVHNum > 0 && visH < lastVHNum) {
+    const wideDismissGuard = !isN && !zoomed && !editable && !!kbBlurResetTimer && !widthChanged && !modeChg;
+    if (wideDismissGuard && lastVHNum > 0 && visH < lastVHNum) {
       visH = Math.min(appH, lastVHNum);
     }
     const maxPan = !isN ? Math.max(0, appH - visH) : 0;
-    const kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
+    let kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
+    if (wideDismissGuard && kt > lastKT) {
+      kt = lastKT;
+    }
     const ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
     if (isN && !zoomed && !anyEditable && lastBlurAt > 0 && fh - nextVHNum > 40 && lastVHNum > 0 && visH < lastVHNum) {
       visH = Math.min(fh, lastVHNum);
@@ -2819,7 +2823,8 @@
     const kbOpenChg = nextIsKbOpen !== lastIsKbOpen;
     const baseChg = nextBaseH !== lastBaseH, lockChg = nextSideLockH !== lastSideLockH;
     if (!isN) ensureDockedSidebarInteractive();
-    if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !kbBottomChg && !kbOpenChg && !baseChg && !lockChg) return;
+    const needWideDismissScrollReset = wideDismissGuard && !kt && (window.scrollY || 0) > 0;
+    if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !kbBottomChg && !kbOpenChg && !baseChg && !lockChg && !needWideDismissScrollReset) return;
     const root = document.documentElement.style;
     const isInitial = !lastVH, prevVHNum = lastVHNum, deltaH = isInitial ? 0 : (visH - prevVHNum);
     const vhShrank = !isInitial && deltaH < 0;
@@ -2830,7 +2835,7 @@
     // 1) Read phase (strictly before any DOM/style writes — zero forced synchronous reflow).
     let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null;
     const pinTargets = [], pinInfo = new Map();
-    const curScrollY = (!isN && !isInitial && !ki && !kt) ? (window.scrollY || 0) : 0;
+    const curScrollY = (!isN && !isInitial && !kt && (!ki || wideDismissGuard)) ? (window.scrollY || 0) : 0;
     const curNarrowScrollY = (isN && !isInitial && !anyEditable && visH >= fh - 40) ? (window.scrollY || 0) : 0;
     const curAppScrollTop = (!isN && appEl) ? (appEl.scrollTop || 0) : 0;
     if (curNarrowScrollY > 0) nextVTop = "0px";

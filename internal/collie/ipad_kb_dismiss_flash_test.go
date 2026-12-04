@@ -63,6 +63,26 @@ for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoC
   assert.ok(block.includes("textarea.td-ta"), label + ": beats (0,1,0) .td-ta rule (#td-input/#wd-input) without ID specificity");
   assert.ok(block.includes("font-size: 16px"), label + ": enforces >= 16px floor to prevent iOS Safari focus zoom");
   assert.equal(/#(?:super-input|td-input|wd-input|input)\b/.test(block), false, label + ": avoids ID selectors so :root[data-text=large] stays overridable");
+
+  // Wide-short coarse-pointer media query must NOT change --head-h, .collie-top, or .d-head (keeps header aligned with .side-head across keyboard open/close).
+  const shortTouchMarker = "@media (min-width: 761px) and (max-height: 700px) and (pointer: coarse) {";
+  const shortTouchIdx = css.indexOf(shortTouchMarker);
+  assert.ok(shortTouchIdx >= 0, label + ": wide-short coarse-pointer media query present");
+  const shortTouchEnd = css.indexOf("\n}", shortTouchIdx);
+  assert.ok(shortTouchEnd > shortTouchIdx, label + ": wide-short coarse-pointer block closes cleanly");
+  const shortTouchBlock = css.slice(shortTouchIdx, shortTouchEnd + 2);
+  assert.equal(shortTouchBlock.includes("--head-h"), false, label + ": wide-short touch query must not resize --head-h");
+  assert.equal(shortTouchBlock.includes(".collie-top"), false, label + ": wide-short touch query must not shift .collie-top padding");
+  assert.equal(shortTouchBlock.includes(".d-head"), false, label + ": wide-short touch query must not shrink .d-head");
+  assert.ok(shortTouchBlock.includes(".app.is-kb-open .composer"), label + ": wide-short touch query keeps bottom composer compaction");
+
+  // #collie-head-dot thinking state must not use a rotating ::after transform compositor layer.
+  const headDotIdx = css.indexOf("#collie-head-btn .dot.sm.working,");
+  assert.ok(headDotIdx >= 0, label + ": #collie-head-btn thinking dot rule present");
+  const headDotSlice = css.slice(headDotIdx, headDotIdx + 900);
+  assert.equal(headDotSlice.includes("chp-head-ring-spin"), false, label + ": #collie-head-dot must not use transform rotate spin");
+  assert.equal(headDotSlice.includes("rotate(360deg)"), false, label + ": #collie-head-dot must not use rotate(360deg)");
+  assert.ok(headDotSlice.includes("content: none;") && headDotSlice.includes("chp-head-dot-breathe"), label + ": #collie-head-dot uses pure-opacity pulse with ::after disabled");
 }
 
 // ─── Part 2: setVH() source guard (no lastKI post-blur clamp) + iPad out-of-order recovery trajectory ───
@@ -371,14 +391,15 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
   assert.equal(mainEl.style.getPropertyValue("--kb-inset"), "100px", label + ": frame 2 inset = 100px");
 
   // Frame 3 (out-of-order stale vv glitch drops back to 460 with offsetTop=60 within 380ms):
-  // Must NOT regress below 734; holds min(appH=834, lastVHNum=734)=734 and recomputes kt=60, ki=40 (734+60+40=834)!
+  // Must NOT regress visH below 734 AND must NOT bounce --kb-top back up from 0 -> 60!
+  // Holds visH=734, clamps kt=0 (lastKT), and recomputes ki=100 (734+0+100=834).
   fakeVV.height = 460;
   fakeVV.offsetTop = 60;
   KB.setVH();
   trajectory.push(KB.getState().lastVHNum);
   assert.equal(KB.getState().lastVHNum, 734, label + ": frame 3 rejects single-frame drop 734 -> 460");
-  assert.equal(mainEl.style.getPropertyValue("--kb-top"), "60px", label + ": frame 3 recomputes kt=60px from held visH");
-  assert.equal(mainEl.style.getPropertyValue("--kb-inset"), "40px", label + ": frame 3 recomputes ki=40px (834-734-60)");
+  assert.equal(mainEl.style.getPropertyValue("--kb-top"), "0px", label + ": frame 3 blocks 0 -> 60px --kb-top bounce during dismiss");
+  assert.equal(mainEl.style.getPropertyValue("--kb-inset"), "100px", label + ": frame 3 recomputes ki=100px (834-734-0)");
 
   // Frame 4: vv.height reaches 834 -> visH=834, kt=0, ki=0
   fakeVV.height = 834;
@@ -446,6 +467,80 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
   fakeVV.height = 595;
   KB.setVH();
   assert.equal(KB.getState().lastVHNum, 595, label + ": zoomed viewport bypasses post-blur hold");
+
+  // ─── Part 3: Reproduces 80 -> 0 -> 80 -> 0px --kb-top bounce sequence on wide iPad dismiss ───
+  fakeVV.scale = 1;
+  sandbox.innerWidth = 1194; sandbox.innerHeight = 834; appEl.clientWidth = 1194; appEl.clientHeight = 834;
+  fakeVV.width = 1194; fakeVV.height = 834; fakeVV.offsetTop = 0; sandbox.scrollY = 0;
+  advanceTimers(500);
+  KB.setVH();
+
+  // Keyboard opens with panned visualViewport offsetTop=80, scrollY=80
+  superInput.focus();
+  sandbox.document.dispatch("focusin", { target: superInput });
+  sandbox.innerHeight = 560; appEl.clientHeight = 560;
+  fakeVV.height = 460; fakeVV.offsetTop = 80; sandbox.scrollY = 80;
+  KB.setVH();
+  assert.equal(mainEl.style.getPropertyValue("--kb-top"), "80px", label + ": kb open establishes --kb-top=80px");
+  assert.equal(colEl.style.getPropertyValue("--kb-top"), "80px", label + ": #v-collie mirrors --kb-top=80px");
+
+  // User dismisses keyboard
+  superInput.blur();
+  sandbox.document.dispatch("focusout", { target: superInput });
+  const ktSeq = [KB.getState().lastKT];
+
+  // Staggered dismiss frame 1: appH briefly matches visH (460) or offsetTop drops to 0 -> kt drops 80 -> 0 and scrollY heals to 0
+  sandbox.innerHeight = 460; appEl.clientHeight = 460;
+  fakeVV.height = 460; fakeVV.offsetTop = 80;
+  KB.setVH();
+  ktSeq.push(KB.getState().lastKT);
+  assert.equal(mainEl.style.getPropertyValue("--kb-top"), "0px", label + ": dismiss frame 1 drops --kb-top to 0px");
+  assert.equal(sandbox.scrollY, 0, label + ": dismiss frame 1 resets residual scrollY to 0");
+
+  // Staggered dismiss frame 2: appH recovers to 834 while vv lags at 560 with stale offsetTop=80!
+  // Without anti-bounce protection, kt jumped 0 -> 80px here. Must stay 0px!
+  sandbox.innerHeight = 834; appEl.clientHeight = 834;
+  fakeVV.height = 560; fakeVV.offsetTop = 80;
+  KB.setVH();
+  ktSeq.push(KB.getState().lastKT);
+  assert.equal(mainEl.style.getPropertyValue("--kb-top"), "0px", label + ": dismiss frame 2 rejects stale 0 -> 80px --kb-top bounce");
+  assert.equal(colEl.style.getPropertyValue("--kb-top"), "0px", label + ": #v-collie stays at --kb-top=0px");
+
+  // Staggered dismiss frame 3: vv settles to 834, offsetTop=0
+  fakeVV.height = 834; fakeVV.offsetTop = 0;
+  KB.setVH();
+  ktSeq.push(KB.getState().lastKT);
+  assert.equal(mainEl.style.getPropertyValue("--kb-top"), "0px", label + ": dismiss frame 3 settles cleanly at 0px");
+  for (let i = 1; i < ktSeq.length; i++) {
+    assert.ok(ktSeq[i] <= ktSeq[i - 1], label + ": --kb-top must converge monotonically without 80->0->80->0 bounce: " + JSON.stringify(ktSeq));
+  }
+
+  // Gradual decay with mid-flight bounce: 80 -> 40 -> (stale 80) -> 0 must stay monotonic 80 -> 40 -> 40 -> 0
+  advanceTimers(500);
+  superInput.focus();
+  sandbox.document.dispatch("focusin", { target: superInput });
+  sandbox.innerHeight = 834; appEl.clientHeight = 834;
+  fakeVV.height = 460; fakeVV.offsetTop = 80; sandbox.scrollY = 80;
+  KB.setVH();
+  assert.equal(KB.getState().lastKT, 80);
+  superInput.blur();
+  sandbox.document.dispatch("focusout", { target: superInput });
+  const ktDecay = [KB.getState().lastKT];
+  fakeVV.height = 600; fakeVV.offsetTop = 40;
+  KB.setVH();
+  ktDecay.push(KB.getState().lastKT);
+  assert.equal(KB.getState().lastKT, 40);
+  fakeVV.height = 600; fakeVV.offsetTop = 80;
+  KB.setVH();
+  ktDecay.push(KB.getState().lastKT);
+  assert.equal(KB.getState().lastKT, 40, label + ": mid-flight stale 40 -> 80 bounce clamped to 40");
+  fakeVV.height = 834; fakeVV.offsetTop = 0;
+  KB.setVH();
+  ktDecay.push(KB.getState().lastKT);
+  assert.equal(KB.getState().lastKT, 0);
+  for (let i = 1; i < ktDecay.length; i++) {
+    assert.ok(ktDecay[i] <= ktDecay[i - 1], label + ": gradual --kb-top decay must be non-increasing: " + JSON.stringify(ktDecay));
+  }
 }
 
 console.log("ALL IPAD KB DISMISS FLASH & COARSE 16PX TESTS PASSED");

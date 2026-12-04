@@ -1667,8 +1667,14 @@
 
   // Rewrap hard-wrapped terminal dialogs into paragraphs.
   const CJK = /[　-鿿＀-￯]/;
+  const BLOCK_ART_ONLY_RE = /^[\s.*░▒▓█▀▄\u2580-\u259F╔╗╚╝═║╭╮╰╯┌┐└┘─━│┃]+$/;
+  const BLOCK_ART_GLYPH_RE = /[░▒▓█▀▄\u2580-\u259F╔╗╚╝]|(?:[.*]\s*){4,}/;
+  function isBlockArtLine(l) {
+    const t = String(l || "").trim();
+    return !!t && BLOCK_ART_ONLY_RE.test(t) && BLOCK_ART_GLYPH_RE.test(t);
+  }
   function readDialog(text) {
-    const raw = (text || "").split("\n");
+    const raw = (text || "").split("\n").map((l) => (isBlockArtLine(l) ? "" : l));
     const ind = (l) => l.match(/^ */)[0].length;
     const filled = raw.filter((l) => l.trim());
     const base = filled.length ? Math.min(...filled.map(ind)) : 0;

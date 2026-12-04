@@ -493,9 +493,11 @@
           return true;
         }
         const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
-        if (!activeJump && collieProgScrollExpect.atBottom && !isCollieNearBottom(sc)
-          && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX) {
-          // User scrolled upward right after an instant bottom write.
+        if (!activeJump && (
+          (collieProgScrollExpect.atBottom && !isCollieNearBottom(sc) && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX)
+          || Math.abs(curTop - collieProgScrollExpect.top) > 16
+        )) {
+          // User actively scrolled away from the programmatic scroll target.
           collieProgScrollExpect = null;
           programmaticScrollUntil = 0;
           return false;
@@ -945,7 +947,7 @@
     const inSuper = view === "collie" && box
       && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
     const sc = inSuper ? box.parentElement : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding()) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieTouchActive || collieScrolling) {
       return mutateFn();
     }
     _collieStreamAnchorDepth++;

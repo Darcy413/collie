@@ -148,6 +148,7 @@ type AgentPluginSpec struct {
 	QuotaKind         string `json:"quota_kind,omitempty"`
 	ContextWindow     int    `json:"context_window,omitempty"`
 	AutoCompactWindow int    `json:"auto_compact_window,omitempty"`
+	CacheTTL          string `json:"cache_ttl,omitempty"`
 
 	Source               string   `json:"source,omitempty"`
 	PlaceholderToolTitle string   `json:"placeholder_tool_title,omitempty"`
@@ -188,6 +189,7 @@ func (p *AgentPluginSpec) toLaunchOverride() EngineLaunchOverride {
 		QuotaKind:         p.QuotaKind,
 		ContextWindow:     p.ContextWindow,
 		AutoCompactWindow: p.AutoCompactWindow,
+		CacheTTL:          p.CacheTTL,
 	}
 }
 
@@ -225,6 +227,7 @@ type AgentPluginView struct {
 	QuotaKind         string   `json:"quota_kind,omitempty"`
 	ContextWindow     int      `json:"context_window,omitempty"`
 	AutoCompactWindow int      `json:"auto_compact_window,omitempty"`
+	CacheTTL          string   `json:"cache_ttl,omitempty"`
 	DefaultModel      string   `json:"default_model,omitempty"`
 	DefaultEffort     string   `json:"default_effort,omitempty"`
 	Efforts           []string `json:"efforts,omitempty"`
@@ -316,6 +319,21 @@ func validateOptionalQuotaKind(v string) error {
 	return nil
 }
 
+func parseOptionalCacheTTL(v string) (time.Duration, error) {
+	raw := strings.TrimSpace(v)
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid cache_ttl %q: %w", v, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("invalid cache_ttl %q: must be > 0", v)
+	}
+	return d, nil
+}
+
 func normalizeAndValidateEngineOverrides(raw map[string]EngineLaunchOverride) (map[string]EngineLaunchOverride, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -355,8 +373,9 @@ func normalizeAndValidateEngineOverrides(raw map[string]EngineLaunchOverride) (m
 			detectAs = canon
 		}
 		quotaKind := normalizeOptionalQuotaKind(ov.QuotaKind)
+		cacheTTL := strings.TrimSpace(ov.CacheTTL)
 		// Empty command with no extra fields clears the override cleanly.
-		if cmd == "" && len(cleanArgs) == 0 && len(cleanEnv) == 0 && ov.ContextWindow == 0 && ov.AutoCompactWindow == 0 {
+		if cmd == "" && len(cleanArgs) == 0 && len(cleanEnv) == 0 && ov.ContextWindow == 0 && ov.AutoCompactWindow == 0 && cacheTTL == "" {
 			continue
 		}
 		if err := validateCommandToken(cmd); err != nil {
@@ -377,6 +396,9 @@ func normalizeAndValidateEngineOverrides(raw map[string]EngineLaunchOverride) (m
 		if err := validateOptionalContextWindows(ov.ContextWindow, ov.AutoCompactWindow); err != nil {
 			return nil, fmt.Errorf("engine_overrides.%s: %w", normKey, err)
 		}
+		if _, err := parseOptionalCacheTTL(cacheTTL); err != nil {
+			return nil, fmt.Errorf("engine_overrides.%s: %w", normKey, err)
+		}
 		out[normKey] = EngineLaunchOverride{
 			Command:           cmd,
 			Args:              cleanArgs,
@@ -385,6 +407,7 @@ func normalizeAndValidateEngineOverrides(raw map[string]EngineLaunchOverride) (m
 			QuotaKind:         quotaKind,
 			ContextWindow:     ov.ContextWindow,
 			AutoCompactWindow: ov.AutoCompactWindow,
+			CacheTTL:          cacheTTL,
 		}
 	}
 	if len(out) > maxEngineOverrides {
@@ -421,6 +444,7 @@ func cloneEngineOverrides(m map[string]EngineLaunchOverride) map[string]EngineLa
 			QuotaKind:         v.QuotaKind,
 			ContextWindow:     v.ContextWindow,
 			AutoCompactWindow: v.AutoCompactWindow,
+			CacheTTL:          v.CacheTTL,
 		}
 	}
 	return cp
@@ -611,6 +635,10 @@ func normalizeAndValidatePluginSpec(spec *AgentPluginSpec) error {
 		return err
 	}
 	if err := validateOptionalContextWindows(spec.ContextWindow, spec.AutoCompactWindow); err != nil {
+		return err
+	}
+	spec.CacheTTL = strings.TrimSpace(spec.CacheTTL)
+	if _, err := parseOptionalCacheTTL(spec.CacheTTL); err != nil {
 		return err
 	}
 
@@ -1253,6 +1281,7 @@ func (s *Server) effectiveEngineOverride(canonKind string) (ov EngineLaunchOverr
 				QuotaKind:         raw.QuotaKind,
 				ContextWindow:     raw.ContextWindow,
 				AutoCompactWindow: raw.AutoCompactWindow,
+				CacheTTL:          raw.CacheTTL,
 			}
 			s.sup.mu.Unlock()
 			return ov, "settings", true
@@ -1276,6 +1305,33 @@ func (s *Server) canonicalAgentKind(raw string) (canon string, plugin *AgentPlug
 		return p.ID, p, true
 	}
 	return "", nil, false
+}
+
+// routerDeclaredCacheTTL resolves an optional prompt-cache TTL declared in an
+// agent plugin manifest (`agent.cache_ttl`) or built-in engine launch override.
+// Returns 0 when no valid positive duration is declared.
+func (s *Server) routerDeclaredCacheTTL(routerKind string) time.Duration {
+	if s == nil {
+		return 0
+	}
+	canon, spec, ok := s.canonicalAgentKind(routerKind)
+	if ok && spec != nil {
+		if d, err := parseOptionalCacheTTL(spec.CacheTTL); err == nil && d > 0 {
+			return d
+		}
+	}
+	lookup := canon
+	if lookup == "" {
+		lookup = strings.ToLower(strings.TrimSpace(routerKind))
+	}
+	if lookup != "" {
+		if ov, _, hasOv := s.effectiveEngineOverride(lookup); hasOv {
+			if d, err := parseOptionalCacheTTL(ov.CacheTTL); err == nil && d > 0 {
+				return d
+			}
+		}
+	}
+	return 0
 }
 
 func (s *Server) isLocalACPPlugin(kind string) bool {
@@ -1308,6 +1364,7 @@ func (s *Server) pluginView(spec *AgentPluginSpec) AgentPluginView {
 		QuotaKind:         spec.QuotaKind,
 		ContextWindow:     spec.ContextWindow,
 		AutoCompactWindow: spec.AutoCompactWindow,
+		CacheTTL:          spec.CacheTTL,
 		DefaultModel:      spec.DefaultModel,
 		DefaultEffort:     spec.DefaultEffort,
 		Efforts:           slices.Clone(spec.Efforts),

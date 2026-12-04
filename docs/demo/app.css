@@ -7475,6 +7475,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   contain: none;
   pointer-events: none;
 }
+@keyframes chp-head-ring-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) {
   .router-pending-bar.is-handover .dot.working::after {
     animation: chp-head-ring-spin .85s linear infinite;
@@ -16521,80 +16522,55 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .chp-pop { width: calc(100vw - 24px); max-height: min(440px, calc(var(--vh, 100dvh) - 24px)); }
 }
 
+/* Monochrome opacity-only thinking pulse for the header dot (avoids iPadOS
+   WebKit compositor-layer scaling glitch from rotating ::after transforms on
+   keyboard viewport changes). */
 #collie-head-btn .dot.sm.working,
 #collie-head-btn .dot.sm.starting {
-  --chp-ring-size: 11px;
-  --chp-ring-bw: 1.5px;
   flex: none;
-  width: var(--chp-ring-size);
-  height: var(--chp-ring-size);
-  background: transparent;
-  box-shadow: none;
-  border: var(--chp-ring-bw) solid var(--line-2);
+  width: 7px;
+  height: 7px;
+  background: var(--fg);
+  border: 0;
   border-radius: 50%;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 18%, transparent);
 }
 #collie-head-btn .dot.sm.working::after,
 #collie-head-btn .dot.sm.starting::after {
-  content: "";
-  position: absolute;
-  box-sizing: border-box;
-  left: 50%;
-  top: 50%;
-  width: var(--chp-ring-size);
-  height: var(--chp-ring-size);
-  margin-left: calc(var(--chp-ring-size) / -2);
-  margin-top: calc(var(--chp-ring-size) / -2);
-  border-radius: 50%;
-  border: var(--chp-ring-bw) solid transparent;
-  border-top-color: var(--fg);
-  transform-origin: 50% 50%;
-  contain: none;
-  pointer-events: none;
+  content: none;
+  animation: none;
+}
+@keyframes chp-head-dot-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .28; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  #collie-head-btn .dot.sm.working::after,
-  #collie-head-btn .dot.sm.starting::after {
-    animation: chp-head-ring-spin .85s linear infinite;
+  #collie-head-btn .dot.sm.working,
+  #collie-head-btn .dot.sm.starting {
+    animation: chp-head-dot-breathe 1.6s ease-in-out infinite;
   }
 }
-@keyframes chp-head-ring-spin { to { transform: rotate(360deg); } }
 
-/* Same concentric treatment for the status dot inside the pop badge. */
+/* Matching opacity-only thinking dot inside the pop state badge. */
 .chp-pop .pop-state-badge .dot.sm.working,
 .chp-pop .pop-state-badge .dot.sm.starting {
-  --chp-ring-size: 9px;
-  --chp-ring-bw: 1.25px;
   flex: none;
-  width: var(--chp-ring-size);
-  height: var(--chp-ring-size);
-  background: transparent;
-  box-shadow: none;
-  border: var(--chp-ring-bw) solid var(--line-2);
+  width: 6.5px;
+  height: 6.5px;
+  background: var(--fg);
+  border: 0;
   border-radius: 50%;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--fg) 18%, transparent);
 }
 .chp-pop .pop-state-badge .dot.sm.working::after,
 .chp-pop .pop-state-badge .dot.sm.starting::after {
-  content: "";
-  position: absolute;
-  box-sizing: border-box;
-  /* Same center-anchored co-location as the header ring. */
-  left: 50%;
-  top: 50%;
-  width: var(--chp-ring-size);
-  height: var(--chp-ring-size);
-  margin-left: calc(var(--chp-ring-size) / -2);
-  margin-top: calc(var(--chp-ring-size) / -2);
-  border-radius: 50%;
-  border: var(--chp-ring-bw) solid transparent;
-  border-top-color: var(--fg);
-  transform-origin: 50% 50%;
-  contain: none;
-  pointer-events: none;
+  content: none;
+  animation: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .chp-pop .pop-state-badge .dot.sm.working::after,
-  .chp-pop .pop-state-badge .dot.sm.starting::after {
-    animation: chp-head-ring-spin .85s linear infinite;
+  .chp-pop .pop-state-badge .dot.sm.working,
+  .chp-pop .pop-state-badge .dot.sm.starting {
+    animation: chp-head-dot-breathe 1.6s ease-in-out infinite;
   }
 }
 
@@ -19524,13 +19500,9 @@ dialog::backdrop {
 }
 
 @media (min-width: 761px) and (max-height: 700px) and (pointer: coarse) {
-  :root { --head-h: 48px; }
-  .collie-top { padding: 4px 14px 4px; }
-  .d-head { min-height: 46px; }
   .app.is-kb-open .composer { padding: 6px 14px 6px; }
   .app.is-kb-open .composer .box { padding: 6px 8px 6px 12px; }
   .app.is-kb-open .pending-bar { padding: 5px 12px; }
-  .app.is-kb-open .collie-top { padding: 2px 14px 2px; }
 }
 
 

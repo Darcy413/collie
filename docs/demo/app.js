@@ -2242,6 +2242,10 @@
 
   let superComposing = false;
   let collieScrolling = false;
+  let collieTouchActive = false;
+  let collieTouchMomentum = false;
+  let pendingOlderCommit = null;
+  let onCollieUserScrollSettled = () => {};
   let collieScrollEndTimer = 0;
   let collieScrollCapTimer = 0;
   let deferredScrollMask = 0;
@@ -2311,9 +2315,15 @@
     if (collieScrollEndTimer) { clearTimeout(collieScrollEndTimer); collieScrollEndTimer = 0; }
     if (collieScrollCapTimer) { clearTimeout(collieScrollCapTimer); collieScrollCapTimer = 0; }
     collieScrolling = false;
+    collieTouchMomentum = false;
     if (dropDeferred) {
       deferredScrollMask = 0;
+      pendingOlderCommit = null;
       return;
+    }
+    if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
+    if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
+      flushPendingOlderBatch();
     }
     if (deferredScrollMask) {
       const pending = deferredScrollMask;
@@ -2369,14 +2379,25 @@
         if (!collieScrollCapTimer) {
           collieScrollCapTimer = setTimeout(() => {
             collieScrollCapTimer = 0;
-            if (deferredScrollMask && view === "collie") {
-              const pending = deferredScrollMask;
-              deferredScrollMask = 0;
-              const wasScrolling = collieScrolling;
-              collieScrolling = false;
-              scheduleLiveUpdates(pending);
-              collieScrolling = wasScrolling;
+            if (!deferredScrollMask || view !== "collie") return;
+            if (collieTouchActive) {
+              // Never force-flush LIVE_SUPER mid-finger-drag; touchend/endCollieUserScroll flushes cleanly.
+              const nonSuper = deferredScrollMask & ~LIVE_SUPER;
+              if (nonSuper) {
+                deferredScrollMask &= LIVE_SUPER;
+                const wasScrolling = collieScrolling;
+                collieScrolling = false;
+                scheduleLiveUpdates(nonSuper);
+                collieScrolling = wasScrolling;
+              }
+              return;
             }
+            const pending = deferredScrollMask;
+            deferredScrollMask = 0;
+            const wasScrolling = collieScrolling;
+            collieScrolling = false;
+            scheduleLiveUpdates(pending);
+            collieScrolling = wasScrolling;
           }, 600);
         }
       }
@@ -5398,9 +5419,11 @@
           return true;
         }
         const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
-        if (!activeJump && collieProgScrollExpect.atBottom && !isCollieNearBottom(sc)
-          && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX) {
-          // User scrolled upward right after an instant bottom write.
+        if (!activeJump && (
+          (collieProgScrollExpect.atBottom && !isCollieNearBottom(sc) && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX)
+          || Math.abs(curTop - collieProgScrollExpect.top) > 16
+        )) {
+          // User actively scrolled away from the programmatic scroll target.
           collieProgScrollExpect = null;
           programmaticScrollUntil = 0;
           return false;
@@ -5850,7 +5873,7 @@
     const inSuper = view === "collie" && box
       && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
     const sc = inSuper ? box.parentElement : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding()) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieTouchActive || collieScrolling) {
       return mutateFn();
     }
     _collieStreamAnchorDepth++;
@@ -11678,7 +11701,7 @@
     return true;
   }
   function showOlderRowIfAtTop(keepPos = true) {
-    if (!olderBusy || olderShowRow || olderBgFetch) return;
+    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive) return;
     const scroller = $("#super-thread")?.parentElement || null;
     if (scroller && scroller.scrollTop > 80) return;
     olderShowRow = true;
@@ -11686,6 +11709,107 @@
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
       : null;
     renderSuper(snap ? { restore: snap, once: true } : undefined);
+  }
+  function commitOlderBatch(p) {
+    if (!p) return false;
+    const { batch, hasMoreOlder: initHasMore, inAnchor, keepPos, bgFetch, untilId, hadRow } = p;
+    const scroller = $("#super-thread")?.parentElement || null;
+    let added = false, trimmedBottom = false;
+    let finalSnap = null;
+    if (!(inAnchor && !anchorWin)) {
+      let hasMoreOlder = !!initHasMore;
+      if (keepPos && scroller) {
+        const pos = captureColliePos(scroller);
+        const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
+        finalSnap = collieLayoutLock?.snap || {
+          ...pos,
+          atBottom: false,
+          ...(anc || null),
+          useFromBottom: true,
+        };
+      }
+      const keepIds = collectAnchorKeepIds(finalSnap);
+      if (anchorWin) {
+        if (batch.length) {
+          const seen = new Set(anchorWin.entries.map((x) => x?.id));
+          const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
+          if (fresh.length) {
+            let next = [...fresh, ...anchorWin.entries];
+            if (next.length > ANCHOR_WIN_MAX) {
+              const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+              next = sliced.entries;
+              if (sliced.trimmedTail) {
+                anchorWin.hasNewer = true;
+                trimmedBottom = true;
+              }
+              if (sliced.trimmedHead) hasMoreOlder = true;
+            }
+            anchorWin.entries = next;
+            added = true;
+          }
+        }
+        anchorWin.hasOlder = hasMoreOlder;
+        olderMore = hasMoreOlder;
+        invalidateEntryCaches();
+      } else {
+        if (batch.length) {
+          const seen = new Set(older.map((x) => x?.id));
+          const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
+          if (fresh.length) {
+            older = [...fresh, ...older];
+            added = true;
+          }
+        }
+        olderMore = hasMoreOlder;
+        if (!untilId && added && (older.length + (sup.entries?.length || 0)) > ANCHOR_WIN_MAX) {
+          const combined = liveChatEntries().filter((e) => e?.id);
+          const sliced = sliceWindowKeepingAnchor(combined, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+          if (sliced.trimmedTail) {
+            anchorWin = {
+              entries: sliced.entries,
+              hasOlder: !!olderMore || sliced.trimmedHead,
+              hasNewer: true,
+              anchorId: keepIds[0] || "",
+            };
+            older = [];
+            olderMore = anchorWin.hasOlder;
+            trimmedBottom = true;
+          } else if (sliced.trimmedHead) {
+            const supIds = new Set((sup.entries || []).map((e) => e?.id).filter(Boolean));
+            older = sliced.entries.filter((e) => e?.id && !supIds.has(e.id));
+            olderMore = true;
+          }
+        }
+        invalidateEntryCaches();
+      }
+    }
+    if (!added && !hadRow) {
+      return false;
+    }
+    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
+    if (!finalSnap && keepPos && scroller) {
+      finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
+    }
+    if (added) {
+      clearScrollReadTimer();
+      olderGuardUntil = performance.now() + 800;
+      collieScrollDir = -1;
+    }
+    if (!bgFetch || added) {
+      // Only play the top-edge entrance reveal when the user paused at the top
+      // and actually saw the loading row; silent scroll prefetch must not fade
+      // messages just above the viewport from opacity: 0.
+      const earlierPrepend = added && !bgFetch && !!hadRow;
+      renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
+    }
+    if (scroller) collieLastST = scroller.scrollTop;
+    return added;
+  }
+  function flushPendingOlderBatch() {
+    if (!pendingOlderCommit || view !== "collie") return false;
+    const p = pendingOlderCommit;
+    pendingOlderCommit = null;
+    return commitOlderBatch(p);
   }
   function showNewerRowIfAtBottom(keepPos = true) {
     if (!newerBusy || newerShowRow || !anchorWin) return;
@@ -11700,6 +11824,10 @@
   }
   async function loadOlder(keepPos = true, untilId = "") {
     cancelOlderTrimTimer();
+    if (pendingOlderCommit) {
+      if (!untilId && keepPos) return false;
+      flushPendingOlderBatch();
+    }
     const curList = chatEntries();
     const first = curList.find((e) => e?.id);
     if (olderBusy || newerBusy || !first) return false;
@@ -11717,81 +11845,16 @@
         showOlderRowIfAtTop(keepPos);
       }, !scroller || scroller.scrollTop <= 40 ? 90 : 160);
     }
-    let added = false, trimmedBottom = false;
-    let finalSnap = null;
+    let batch = null;
+    let hasMoreOlder = false;
+    let fetched = false;
     try {
       let url = `/api/super/earlier?before=${encodeURIComponent(first.id)}`;
       if (untilId) url += `&until=${encodeURIComponent(untilId)}`;
       const r = await api(url);
-      const batch = r.entries || [];
-      if (inAnchor && !anchorWin) {
-      } else {
-        let hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
-        if (keepPos && scroller) {
-          const pos = captureColliePos(scroller);
-          const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
-          finalSnap = collieLayoutLock?.snap || {
-            ...pos,
-            atBottom: false,
-            ...(anc || null),
-            useFromBottom: true,
-          };
-        }
-        const keepIds = collectAnchorKeepIds(finalSnap);
-        if (anchorWin) {
-          if (batch.length) {
-            const seen = new Set(anchorWin.entries.map((x) => x?.id));
-            const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
-            if (fresh.length) {
-              let next = [...fresh, ...anchorWin.entries];
-              if (next.length > ANCHOR_WIN_MAX) {
-                const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
-                next = sliced.entries;
-                if (sliced.trimmedTail) {
-                  anchorWin.hasNewer = true;
-                  trimmedBottom = true;
-                }
-                if (sliced.trimmedHead) hasMoreOlder = true;
-              }
-              anchorWin.entries = next;
-              added = true;
-            }
-          }
-          anchorWin.hasOlder = hasMoreOlder;
-          olderMore = hasMoreOlder;
-          invalidateEntryCaches();
-        } else {
-          if (batch.length) {
-            const seen = new Set(older.map((x) => x?.id));
-            const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
-            if (fresh.length) {
-              older = [...fresh, ...older];
-              added = true;
-            }
-          }
-          olderMore = hasMoreOlder;
-          if (!untilId && added && (older.length + (sup.entries?.length || 0)) > ANCHOR_WIN_MAX) {
-            const combined = liveChatEntries().filter((e) => e?.id);
-            const sliced = sliceWindowKeepingAnchor(combined, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
-            if (sliced.trimmedTail) {
-              anchorWin = {
-                entries: sliced.entries,
-                hasOlder: !!olderMore || sliced.trimmedHead,
-                hasNewer: true,
-                anchorId: keepIds[0] || "",
-              };
-              older = [];
-              olderMore = anchorWin.hasOlder;
-              trimmedBottom = true;
-            } else if (sliced.trimmedHead) {
-              const supIds = new Set((sup.entries || []).map((e) => e?.id).filter(Boolean));
-              older = sliced.entries.filter((e) => e?.id && !supIds.has(e.id));
-              olderMore = true;
-            }
-          }
-          invalidateEntryCaches();
-        }
-      }
+      batch = r.entries || [];
+      hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
+      fetched = true;
     } catch (e) { toast(e.message, "attn"); }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
@@ -11799,24 +11862,20 @@
     olderShowRow = false;
     olderBusy = false;
     olderBgFetch = false;
-    if (!added && !hadRow) {
+    if (!fetched) {
+      if (hadRow) renderSuper({ noEnterAnim: true });
       return false;
     }
-    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
-    if (!finalSnap && keepPos && scroller) {
-      finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
+    const payload = { batch, hasMoreOlder, inAnchor, keepPos, bgFetch, untilId, hadRow };
+    // Avoid prepending DOM nodes mid-touch-drag or mid-touch-momentum well above
+    // the top edge; stash and commit cleanly once touch ends/settles or nears top.
+    const liveScroller = $("#super-thread")?.parentElement || scroller;
+    if (!untilId && keepPos && !hadRow && liveScroller
+      && (collieTouchActive || (collieTouchMomentum && collieScrolling && liveScroller.scrollTop > 40))) {
+      pendingOlderCommit = payload;
+      return false;
     }
-    if (added) {
-      clearScrollReadTimer();
-      olderGuardUntil = performance.now() + 800;
-      collieScrollDir = -1;
-    }
-    if (!bgFetch || added) {
-      const earlierPrepend = added && !bgFetch;
-      renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
-    }
-    if (scroller) collieLastST = scroller.scrollTop;
-    return added;
+    return commitOlderBatch(payload);
   }
   async function loadNewer(keepPos = true) {
     if (!anchorWin || !anchorWin.hasNewer || newerBusy || olderBusy) return false;
@@ -11891,6 +11950,7 @@
       if (isCanceled?.()) return false;
     }
     if (isCanceled?.()) return false;
+    pendingOlderCommit = null;
     olderBusy = true;
     olderBgFetch = true;
     let ok = false;
@@ -14499,14 +14559,18 @@
   function stopSuperWorkingRotate() {
     if (superWorkingRotateTimer) { clearTimeout(superWorkingRotateTimer); superWorkingRotateTimer = 0; }
   }
-  function scheduleSuperWorkingRotate() {
+  function scheduleSuperWorkingRotate(delayMs = SUPER_WK_ROTATE_MS) {
     if (superWorkingRotateTimer || !superWorkingTurnActive || view !== "collie" || document.hidden) return;
     superWorkingRotateTimer = setTimeout(() => {
       superWorkingRotateTimer = 0;
       if (!superWorkingTurnActive || view !== "collie" || document.hidden) return;
+      if (collieScrolling || collieTouchActive) {
+        scheduleSuperWorkingRotate(320);
+        return;
+      }
       superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
       renderSuper({ busyTimer: true, wkRotate: true });
-    }, SUPER_WK_ROTATE_MS);
+    }, delayMs);
   }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");
@@ -17120,13 +17184,11 @@
     let collieResizeTop = typeof sc?.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
     let collieContentH = box?.offsetHeight || 0;
     let collieResizeAnchor = null;
-    let collieTouchActive = false;
     let collieResizeGraceUntil = 0;
     let collieWidthResizeUntil = 0;
     let collieResizeAnchorTimer = 0;
     let collieResizeRestoreRAF = 0;
     let collieResizeSettleTimer = 0;
-    let lastMidAnchorAt = 0;
     const measureCollieContentH = () => (box ? (box.offsetHeight || 0) : 0);
     const captureCollieResizeMidAnchor = () => {
       collieResizeAnchorTimer = 0;
@@ -17138,6 +17200,13 @@
       }
       collieResizeWasBottom = false;
       collieResizeAnchor = captureCollieAnchor(sc);
+    };
+    onCollieUserScrollSettled = () => {
+      if (!sc || view !== "collie" || sc.clientHeight <= 0) return;
+      const now = performance.now();
+      if (now < programmaticScrollUntil || now < collieResizeGraceUntil || now < collieWidthResizeUntil) return;
+      if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
+      captureCollieResizeMidAnchor();
     };
     syncCollieContentAnchor = (scrollerEl = sc, snap = null) => {
       if (!sc || (scrollerEl && scrollerEl !== sc)) return;
@@ -17404,10 +17473,14 @@
       collieResizeGraceUntil = Math.min(collieResizeGraceUntil, performance.now() + 48);
       if (collieResizeSettleTimer) { clearTimeout(collieResizeSettleTimer); collieResizeSettleTimer = 0; }
     };
-    sc?.addEventListener("wheel", (e) => { if (e.deltaY < 0) unstickOnUp(); }, { passive: true });
+    sc?.addEventListener("wheel", (e) => {
+      collieTouchMomentum = false;
+      if (e.deltaY < 0) unstickOnUp();
+    }, { passive: true });
     let touchStartY = 0;
     sc?.addEventListener("touchstart", (e) => {
       collieTouchActive = true;
+      collieTouchMomentum = true;
       touchStartY = e.touches?.[0]?.clientY || 0;
     }, { passive: true });
     sc?.addEventListener("touchmove", (e) => {
@@ -17416,13 +17489,31 @@
     }, { passive: true });
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
+      if (!collieScrolling) collieTouchMomentum = false;
       const now = performance.now();
       if (now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil) {
         if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
         captureCollieResizeMidAnchor();
       }
+      if (pendingOlderCommit && (!collieScrolling || (sc && sc.scrollTop <= 40))) {
+        flushPendingOlderBatch();
+      }
+      if (!collieScrolling && deferredScrollMask && view === "collie") {
+        const pending = deferredScrollMask;
+        deferredScrollMask = 0;
+        scheduleLiveUpdates(pending);
+      }
     }, { passive: true });
-    sc?.addEventListener("touchcancel", () => { collieTouchActive = false; }, { passive: true });
+    sc?.addEventListener("touchcancel", () => {
+      collieTouchActive = false;
+      collieTouchMomentum = false;
+      if (pendingOlderCommit && !collieScrolling) flushPendingOlderBatch();
+      if (!collieScrolling && deferredScrollMask && view === "collie") {
+        const pending = deferredScrollMask;
+        deferredScrollMask = 0;
+        scheduleLiveUpdates(pending);
+      }
+    }, { passive: true });
     let superJumpScrollRAF = 0;
     let superJumpScrollSawUser = false;
     const prefetchEdgePx = (maxRange) => Math.min(
@@ -17431,8 +17522,12 @@
     );
     const maybePrefetchOlder = () => {
       if (view !== "collie" || activeJump || !sc || performance.now() < programmaticScrollUntil) return;
+      if (pendingOlderCommit) {
+        if (!collieTouchActive && sc.scrollTop <= 40) flushPendingOlderBatch();
+        return;
+      }
       if (olderBusy) {
-        if (!olderShowRow && !olderBgFetch && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
+        if (!olderShowRow && !olderBgFetch && !collieTouchActive && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
         return;
       }
       if (!canLoadOlder()) return;
@@ -17474,10 +17569,6 @@
           if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
         } else {
           collieForceBottomUntil = 0;
-          if (!collieResizeAnchor || now - lastMidAnchorAt >= 48) {
-            lastMidAnchorAt = now;
-            collieResizeAnchor = captureCollieAnchor(sc);
-          }
           if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
           collieResizeAnchorTimer = setTimeout(captureCollieResizeMidAnchor, 60);
         }
@@ -41786,8 +41877,14 @@
 
   // Rewrap hard-wrapped terminal dialogs into paragraphs.
   const CJK = /[　-鿿＀-￯]/;
+  const BLOCK_ART_ONLY_RE = /^[\s.*░▒▓█▀▄\u2580-\u259F╔╗╚╝═║╭╮╰╯┌┐└┘─━│┃]+$/;
+  const BLOCK_ART_GLYPH_RE = /[░▒▓█▀▄\u2580-\u259F╔╗╚╝]|(?:[.*]\s*){4,}/;
+  function isBlockArtLine(l) {
+    const t = String(l || "").trim();
+    return !!t && BLOCK_ART_ONLY_RE.test(t) && BLOCK_ART_GLYPH_RE.test(t);
+  }
   function readDialog(text) {
-    const raw = (text || "").split("\n");
+    const raw = (text || "").split("\n").map((l) => (isBlockArtLine(l) ? "" : l));
     const ind = (l) => l.match(/^ */)[0].length;
     const filled = raw.filter((l) => l.trim());
     const base = filled.length ? Math.min(...filled.map(ind)) : 0;
@@ -62740,11 +62837,15 @@
       const minVisH = Math.min(200, Math.round(appH * 0.35));
       if (visH < minVisH) visH = minVisH;
     }
-    if (!isN && !zoomed && !editable && kbBlurResetTimer && !widthChanged && !modeChg && lastVHNum > 0 && visH < lastVHNum) {
+    const wideDismissGuard = !isN && !zoomed && !editable && !!kbBlurResetTimer && !widthChanged && !modeChg;
+    if (wideDismissGuard && lastVHNum > 0 && visH < lastVHNum) {
       visH = Math.min(appH, lastVHNum);
     }
     const maxPan = !isN ? Math.max(0, appH - visH) : 0;
-    const kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
+    let kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
+    if (wideDismissGuard && kt > lastKT) {
+      kt = lastKT;
+    }
     const ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
     if (isN && !zoomed && !anyEditable && lastBlurAt > 0 && fh - nextVHNum > 40 && lastVHNum > 0 && visH < lastVHNum) {
       visH = Math.min(fh, lastVHNum);
@@ -62760,7 +62861,8 @@
     const kbOpenChg = nextIsKbOpen !== lastIsKbOpen;
     const baseChg = nextBaseH !== lastBaseH, lockChg = nextSideLockH !== lastSideLockH;
     if (!isN) ensureDockedSidebarInteractive();
-    if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !kbBottomChg && !kbOpenChg && !baseChg && !lockChg) return;
+    const needWideDismissScrollReset = wideDismissGuard && !kt && (window.scrollY || 0) > 0;
+    if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !kbBottomChg && !kbOpenChg && !baseChg && !lockChg && !needWideDismissScrollReset) return;
     const root = document.documentElement.style;
     const isInitial = !lastVH, prevVHNum = lastVHNum, deltaH = isInitial ? 0 : (visH - prevVHNum);
     const vhShrank = !isInitial && deltaH < 0;
@@ -62771,7 +62873,7 @@
     // 1) Read phase (strictly before any DOM/style writes — zero forced synchronous reflow).
     let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null;
     const pinTargets = [], pinInfo = new Map();
-    const curScrollY = (!isN && !isInitial && !ki && !kt) ? (window.scrollY || 0) : 0;
+    const curScrollY = (!isN && !isInitial && !kt && (!ki || wideDismissGuard)) ? (window.scrollY || 0) : 0;
     const curNarrowScrollY = (isN && !isInitial && !anyEditable && visH >= fh - 40) ? (window.scrollY || 0) : 0;
     const curAppScrollTop = (!isN && appEl) ? (appEl.scrollTop || 0) : 0;
     if (curNarrowScrollY > 0) nextVTop = "0px";

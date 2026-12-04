@@ -545,6 +545,7 @@ type EngineLaunchOverride struct {
 	QuotaKind         string            `json:"quota_kind,omitempty"`
 	ContextWindow     int               `json:"context_window,omitempty"`
 	AutoCompactWindow int               `json:"auto_compact_window,omitempty"`
+	CacheTTL          string            `json:"cache_ttl,omitempty"`
 }
 
 type Settings struct {

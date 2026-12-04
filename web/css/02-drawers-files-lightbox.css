@@ -2927,6 +2927,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   contain: none;
   pointer-events: none;
 }
+@keyframes chp-head-ring-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) {
   .router-pending-bar.is-handover .dot.working::after {
     animation: chp-head-ring-spin .85s linear infinite;

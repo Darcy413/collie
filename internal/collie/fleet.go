@@ -161,34 +161,65 @@ func (h *Herdr) AgentsWithStatus(ctx context.Context) ([]Agent, map[string]bool,
 }
 
 type askCheck struct {
-	at   time.Time
-	asks bool
+	at      time.Time
+	asks    bool
+	bgShell bool
+}
+
+func isClaudeAgentKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "claude" || strings.HasPrefix(k, "claude-") || strings.HasPrefix(k, "claude_")
+}
+
+func (h *Herdr) probeScreenStatus(ctx context.Context, pane string) askCheck {
+	h.mu.RLock()
+	c, ok := h.asks[pane]
+	h.mu.RUnlock()
+	if ok && time.Since(c.at) < 3*time.Second {
+		return c
+	}
+	var next askCheck
+	next.at = time.Now()
+	if res, err := h.Read(ctx, pane, "detection", "text", 0); err == nil {
+		next.asks = screenAsks(res.Text)
+		next.bgShell = hasClaudeBackgroundShell(res.Text)
+	}
+	h.mu.Lock()
+	if h.asks == nil {
+		h.asks = map[string]askCheck{}
+	}
+	h.asks[pane] = next
+	h.mu.Unlock()
+	return next
 }
 
 // idleButAsking corrects herdr's "idle" for a pane whose screen shows a
 // question (herdr 0.8 misses some dialogs, like claude's folder trust).
 func (h *Herdr) idleButAsking(ctx context.Context, pane string) bool {
-	h.mu.RLock()
-	c, ok := h.asks[pane]
-	h.mu.RUnlock()
-	if ok && time.Since(c.at) < 3*time.Second {
-		return c.asks
-	}
-	asks := h.ScreenAsks(ctx, pane)
-	h.mu.Lock()
-	h.asks[pane] = askCheck{time.Now(), asks}
-	h.mu.Unlock()
-	return asks
+	return h.probeScreenStatus(ctx, pane).asks
 }
 
-// fixStatus rewrites agent_status "idle" to "blocked" where the screen asks.
+// fixStatus rewrites agent_status "idle" to "blocked" where the screen asks,
+// and keeps Claude panes in "working" while a background shell is still
+// running in the bottom footer so they are neither mislabeled "done" nor GC'd.
 func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 	pane, _ := item["pane_id"].(string)
-	if st, _ := item["agent_status"].(string); st != "idle" || pane == "" || item["agent"] == nil {
+	st, _ := item["agent_status"].(string)
+	kind, _ := item["agent"].(string)
+	if pane == "" || kind == "" || (st != "idle" && st != "done") {
 		return false
 	}
-	if h.idleButAsking(ctx, pane) {
+	isClaude := isClaudeAgentKind(kind)
+	if st == "done" && !isClaude {
+		return false
+	}
+	probe := h.probeScreenStatus(ctx, pane)
+	if st == "idle" && probe.asks {
 		item["agent_status"] = "blocked"
+		return true
+	}
+	if isClaude && probe.bgShell {
+		item["agent_status"] = "working"
 		return true
 	}
 	return false
@@ -1060,7 +1091,13 @@ func (h *Herdr) ScreenAsks(ctx context.Context, pane string) bool {
 //   - a non-numbered cursor menu needs both a key hint and a single selection cursor.
 func screenAsks(screen string) bool {
 	a := parseApproval(screen)
-	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {
+	if a.idleBelow || a.after > maxBelowMenu {
+		return false
+	}
+	if isSingleEnterContinueChoice(a) {
+		return true
+	}
+	if len(a.Choices) < 2 {
 		return false
 	}
 	if a.Choices[0].Text == "" {

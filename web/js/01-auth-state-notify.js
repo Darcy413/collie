@@ -340,6 +340,10 @@
 
   let superComposing = false;
   let collieScrolling = false;
+  let collieTouchActive = false;
+  let collieTouchMomentum = false;
+  let pendingOlderCommit = null;
+  let onCollieUserScrollSettled = () => {};
   let collieScrollEndTimer = 0;
   let collieScrollCapTimer = 0;
   let deferredScrollMask = 0;
@@ -409,9 +413,15 @@
     if (collieScrollEndTimer) { clearTimeout(collieScrollEndTimer); collieScrollEndTimer = 0; }
     if (collieScrollCapTimer) { clearTimeout(collieScrollCapTimer); collieScrollCapTimer = 0; }
     collieScrolling = false;
+    collieTouchMomentum = false;
     if (dropDeferred) {
       deferredScrollMask = 0;
+      pendingOlderCommit = null;
       return;
+    }
+    if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
+    if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
+      flushPendingOlderBatch();
     }
     if (deferredScrollMask) {
       const pending = deferredScrollMask;
@@ -467,14 +477,25 @@
         if (!collieScrollCapTimer) {
           collieScrollCapTimer = setTimeout(() => {
             collieScrollCapTimer = 0;
-            if (deferredScrollMask && view === "collie") {
-              const pending = deferredScrollMask;
-              deferredScrollMask = 0;
-              const wasScrolling = collieScrolling;
-              collieScrolling = false;
-              scheduleLiveUpdates(pending);
-              collieScrolling = wasScrolling;
+            if (!deferredScrollMask || view !== "collie") return;
+            if (collieTouchActive) {
+              // Never force-flush LIVE_SUPER mid-finger-drag; touchend/endCollieUserScroll flushes cleanly.
+              const nonSuper = deferredScrollMask & ~LIVE_SUPER;
+              if (nonSuper) {
+                deferredScrollMask &= LIVE_SUPER;
+                const wasScrolling = collieScrolling;
+                collieScrolling = false;
+                scheduleLiveUpdates(nonSuper);
+                collieScrolling = wasScrolling;
+              }
+              return;
             }
+            const pending = deferredScrollMask;
+            deferredScrollMask = 0;
+            const wasScrolling = collieScrolling;
+            collieScrolling = false;
+            scheduleLiveUpdates(pending);
+            collieScrolling = wasScrolling;
           }, 600);
         }
       }

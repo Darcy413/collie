@@ -1002,6 +1002,21 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 	}
 }
 
+// isClaudeSecurityNotesScreen narrowly anchors Claude Code's first-run
+// "Security notes:" disclaimer screen, which only accepts Enter and has no
+// selection cursor or idle prompt below it.
+func isClaudeSecurityNotesScreen(screen string) bool {
+	low := strings.ToLower(screen)
+	if !strings.Contains(low, "security notes:") ||
+		!strings.Contains(low, "claude can make mistakes.") ||
+		!strings.Contains(low, "prompt injection") ||
+		!strings.Contains(low, "press enter to continue") {
+		return false
+	}
+	a := parseApproval(screen)
+	return !a.idleBelow && a.after <= maxBelowMenu && isSingleEnterContinueChoice(a)
+}
+
 // answerTrust picks "Yes, I trust this folder" / "Trust and continue" when
 // pane shows a folder-trust dialog for dir, the folder Collie started that
 // agent in. Under bypass mode, it also safely dismisses Codex's "Hooks need
@@ -1023,6 +1038,9 @@ func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
 	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
 	if err != nil {
 		return false
+	}
+	if (!ask || (dir != "" && dir == sp.routerDir())) && isClaudeSecurityNotesScreen(rr.Text) {
+		return sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"enter"}}, nil) == nil
 	}
 	if trustDialogFor(rr.Text, dir, sp.s.tilde(dir)) {
 		for _, c := range parseApproval(rr.Text).Choices {
