@@ -178,7 +178,6 @@ function runSuite(label, src) {
   const npPlans = getEl("#np-sec-plans");
   const npFiles = getEl("#np-sec-files");
   const npTimers = getEl("#np-sec-timers");
-  const npThreadsBar = getEl("#np-threads-bar");
   notesPane.classList.add("is-hidden");
 
   // Dynamic geometry simulating real CSS layout for compact vs expanded vs held collapse vs ref fold
@@ -197,7 +196,6 @@ function runSuite(label, src) {
   npPlans._rectFn = () => ({ top: npRef._rectFn().top + 9, left: 1181, width: 222, height: isPlansFolded() ? 20 : 76 });
   npFiles._rectFn = () => ({ top: npPlans._rectFn().top + npPlans._rectFn().height + 9, left: 1181, width: 222, height: 48 });
   npTimers._rectFn = () => ({ top: npFiles._rectFn().top + npFiles._rectFn().height + 9, left: 1181, width: 222, height: 34 });
-  npThreadsBar._rectFn = () => ({ top: 110, left: notesPane.classList.contains("is-expanded") ? 1356 : 1330, width: 42, height: 16 });
 
   const doc = {
     documentElement: makeEl("html"),
@@ -260,7 +258,6 @@ function runSuite(label, src) {
     "    setBooted: (v) => { booted = !!v; },",
     "    setNotebookData: (d) => { notebookData = d; },",
     "    setSidePaneOverlay: (v) => { sidePaneOverlay = v; },",
-    "    setHasUnreadThreads: (v) => { _npHasUnreadThreads = !!v; },",
     "    syncNotebookVisibility, setNotesExpanded, toggleNotebookRefFold, switchNotebookTab, computeCollieShiftPx, stopNotebookMorph,",
     "    getMorph: () => _npMorph,",
     "    getNotesExpanded: () => notesExpanded,",
@@ -290,14 +287,12 @@ function runSuite(label, src) {
   });
   T.syncNotebookVisibility({ immediate: true });
   drainRAF(3, 16);
-  T.setHasUnreadThreads(true);
-  npThreadsBar.hidden = false;
 
   // 2a) computeCollieShiftPx returns exact integer CSS pixel (matching round(nearest, ..., 1px))
   const sh = T.computeCollieShiftPx(280, 299);
   assert.equal(sh, Math.round(sh), label + ": computeCollieShiftPx must be integer-snapped");
 
-  // 2b) Wide desktop Expand: Frame 0 starts at compact 400px via clipPath + ::after cap + #np-ref -80px + #np-threads-bar -26px
+  // 2b) Wide desktop Expand: Frame 0 starts at compact 400px via clipPath + ::after cap + #np-ref -80px
   T.setNotesExpanded(true);
   assert.equal(notesPane.classList.contains("is-expanded"), true);
   assert.equal(notesPane.classList.contains("is-np-morph"), true, label + ": expand activates .is-np-morph");
@@ -306,7 +301,6 @@ function runSuite(label, src) {
   assert.equal(notesPane.style.clipPath, "inset(0 0 80.00px 0 round 14px)", label + ": frame 0 clips 80px so visual height starts at 400px (0 jump)");
   assert.equal(notesPane.style.getPropertyValue("--np-cap-y"), "384.00px", label + ": ::after bottom cap starts at 400-16=384px");
   assert.equal(npRef.style.transform, "translate3d(0, -80.00px, 0)", label + ": #np-ref starts at compact visual top");
-  assert.equal(npThreadsBar.style.transform, "translate3d(-26.00px, 0, 0)", label + ": 全部已读 glides horizontally smoothly");
 
   // Mid-glide advances monotonically and settles cleanly
   stepRAF(80);
@@ -318,7 +312,6 @@ function runSuite(label, src) {
   assert.equal(notesPane.style.height, "");
   assert.equal(notesPane.style.clipPath, "");
   assert.equal(npRef.style.transform, "");
-  assert.equal(npThreadsBar.style.transform, "");
 
   // 2c) Wide desktop Collapse: synchronously clears .is-expanded while holding .is-np-folding during smooth 480->400 glide
   T.setNotesExpanded(false);

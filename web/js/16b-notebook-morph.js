@@ -47,8 +47,6 @@
         for (const r of $("#np-pins-list")?.querySelectorAll?.(".np-pin-row") || []) { const p = r.dataset?.gotoPin, y = p ? snapY(r) : null; if (y !== null) pinBefore.set(p, y); }
       }
     }
-    const readX0 = (npThreadsBarEl && !npThreadsBarEl.hidden) ? (npThreadsBarEl.getBoundingClientRect?.()?.left ?? null) : null;
-
     stopNotebookMorph();
     mutateFn();
     if (opts.resetScrollTop && npBodyEl) npBodyEl.scrollTop = 0;
@@ -65,8 +63,6 @@
         else if (opts.revealNewPins) newPins.push(el);
       }
     }
-    const readX1 = (npThreadsBarEl && !npThreadsBarEl.hidden) ? (npThreadsBarEl.getBoundingClientRect?.()?.left ?? null) : null;
-
     const holdEl = (wide && !wasScrolled && opts.collapseHold) ? opts.collapseHold : null;
     holdEl?.classList?.add("is-np-folding");
     const morphCard = wide && Math.abs(deltaH) >= 1, boxH = morphCard ? Math.max(fromH, toH) : 0;
@@ -81,14 +77,13 @@
       if (b == null || a == null) return [0, 0];
       const base = holdEl ? (snapY(el) ?? a) : a;
       const st = clamp((b - base) - pSt, lim), en = clamp((a - base) - pEn, lim);
-      if (Math.abs(en - st) >= 1 || Math.abs(st) >= 1) items.push({ el, x: 0, st, en });
+      if (Math.abs(en - st) >= 1 || Math.abs(st) >= 1) items.push({ el, st, en });
       return [st, en];
     };
     const [refSt, refEn] = pushY(npRefEl, refBefore, refAfter, 360);
     for (const s of refSecs) pushY(s, refSecBefore.get(s), refSecAfter.get(s), 360, refSt, refEn);
     for (const [el, b] of rowBefore) pushY(el, b, rowAfter.get(el), 240);
-    for (const [p, [el, a]] of pinAfter) { const st = clamp(pinBefore.get(p) - a, 240); if (Math.abs(st) >= 1) items.push({ el, x: 0, st, en: 0 }); }
-    if (readX0 !== null && readX1 !== null) { const dx = clamp(readX0 - readX1, 80); if (Math.abs(dx) >= 1) items.push({ el: npThreadsBarEl, x: 1, st: dx, en: 0 }); }
+    for (const [p, [el, a]] of pinAfter) { const st = clamp(pinBefore.get(p) - a, 240); if (Math.abs(st) >= 1) items.push({ el, st, en: 0 }); }
 
     if (newPins.length) markNotebookReveal(newPins);
     if (opts.revealEl) gmIn(opts.revealEl, opts.revealCls || "is-np-reveal");
@@ -110,7 +105,7 @@
       }
       for (const it of items) {
         const v = (it.st + (it.en - it.st) * e).toFixed(2);
-        if (it.el?.style) it.el.style.transform = it.x ? `translate3d(${v}px, 0, 0)` : `translate3d(0, ${v}px, 0)`;
+        if (it.el?.style) it.el.style.transform = `translate3d(0, ${v}px, 0)`;
       }
     };
     apply(0);
