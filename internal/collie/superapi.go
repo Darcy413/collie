@@ -547,10 +547,10 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	isInPlace := !isSilentPick && body.InPlace && re != nil && re.Entry != ""
-	var entryID, recededID string
+	var entryID, recededID, pickedLabel string
 	text := body.Text
 	if isSilentPick {
-		pickedLabel := strings.TrimSpace(body.Text)
+		pickedLabel = strings.TrimSpace(body.Text)
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
 		sp.untrackPendingLocked(pickTarget.ID)
 		sp.persistEntryMutationLocked(pickTarget)
@@ -683,6 +683,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		if isSilentPick {
 			t.Immediate = true
 			wakeImmediate = true
+			if tok, ok := sp.activateApprovalOnPickLocked(pickTarget.ID, pickedLabel, t.ID, now); ok {
+				t.ApprovalToken = tok
+			}
 		}
 		if trigChannel != "" {
 			t.Channel = trigChannel
@@ -788,18 +791,21 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text          string   `json:"text"`
-		Thread        string   `json:"thread"`
-		Re            string   `json:"re"`
-		Topic         string   `json:"topic"`
-		Options       []string `json:"options"`
-		Files         []string `json:"files"`
-		Check         bool     `json:"check"`
-		Reversible    bool     `json:"reversible"`
-		SourceLabel   string   `json:"source_label"`
-		SourceURL     string   `json:"source_url"`
-		SourceHandoff bool     `json:"source_handoff"`
-		NoCopyOpen    bool     `json:"no_copy_open"`
+		Text            string   `json:"text"`
+		Thread          string   `json:"thread"`
+		Re              string   `json:"re"`
+		Topic           string   `json:"topic"`
+		Options         []string `json:"options"`
+		Files           []string `json:"files"`
+		Check           bool     `json:"check"`
+		Reversible      bool     `json:"reversible"`
+		SourceLabel     string   `json:"source_label"`
+		SourceURL       string   `json:"source_url"`
+		SourceHandoff   bool     `json:"source_handoff"`
+		NoCopyOpen      bool     `json:"no_copy_open"`
+		ApprovalAction  string   `json:"approval_action"`
+		ApprovalTarget  string   `json:"approval_target"`
+		ApprovalOptions []string `json:"approval_options"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -807,6 +813,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.Text) == "" {
 		writeJSON(w, 400, map[string]any{"error": "empty reply"})
 		return
+	}
+	if strings.TrimSpace(body.ApprovalAction) != "" {
+		if _, ok := normalizeApprovalAction(body.ApprovalAction); !ok {
+			writeJSON(w, 400, map[string]any{"error": fmt.Sprintf("invalid approval_action %q (supported: feishu_reply | forge_comment | peer_send)", body.ApprovalAction)})
+			return
+		}
 	}
 	if s.sup.dreaming() {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "dream session is offline and silent; write findings to dreams/ instead of messaging the human"})
@@ -817,7 +829,13 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
 	}, body.NoCopyOpen, body.Topic, body.Reversible)
+	if len(e.Options) > 0 && (strings.TrimSpace(body.ApprovalAction) != "" || strings.TrimSpace(body.ApprovalTarget) != "" || len(body.ApprovalOptions) > 0) {
+		_ = s.sup.SetApprovalScope(e.ID, body.ApprovalAction, body.ApprovalTarget, body.ApprovalOptions)
+	}
 	res := map[string]any{"ok": true, "entry": e.ID}
+	if len(e.Options) > 0 {
+		res["approval_pending"] = true
+	}
 	if e.Topic != "" {
 		res["topic"] = e.Topic
 	}
@@ -2901,25 +2919,43 @@ func (s *Server) superFeishuReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ChatID           string `json:"chat_id"`
-		ReplyToMessageID string `json:"reply_to_message_id"`
-		Text             string `json:"text"`
-		Confirm          bool   `json:"confirm"`
-		NoMention        bool   `json:"no_mention"`
+		ChatID           string       `json:"chat_id"`
+		ReplyToMessageID string       `json:"reply_to_message_id"`
+		Text             string       `json:"text"`
+		Confirm          confirmParam `json:"confirm"`
+		ApprovalToken    string       `json:"approval_token"`
+		NoMention        bool         `json:"no_mention"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if !body.Confirm {
-		writeJSON(w, 400, map[string]any{"error": "必须先获主人明确确认并传入 confirm: true 才能向飞书群回复"})
+	confirmed, token := resolveConfirmToken(body.Confirm, body.ApprovalToken)
+	if !confirmed {
+		writeJSON(w, 400, map[string]any{"error": "必须先获主人明确确认并传入有效审批令牌（confirm / approval_token）才能向飞书群回复"})
+		return
+	}
+	targetKey := strings.TrimSpace(body.ChatID) + ":" + strings.TrimSpace(body.ReplyToMessageID)
+	if err := s.sup.validateApprovalToken(token, approvalActionFeishuReply, targetKey); err != nil {
+		resp := map[string]any{"error": err.Error()}
+		if code := approvalErrCode(err); code != "" {
+			resp["code"] = code
+		}
+		writeJSON(w, approvalHTTPStatus(err), resp)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	receipt, err := s.sup.feishu.ReplyFeedbackGroup(ctx, body.ChatID, body.ReplyToMessageID, body.Text, FeishuFeedbackReplyOptions{
 		NoMention: body.NoMention,
+		BeforeSend: func() error {
+			return s.sup.consumeApprovalToken(token, approvalActionFeishuReply, targetKey)
+		},
 	})
 	if err != nil {
+		if code := approvalErrCode(err); code != "" {
+			writeJSON(w, approvalHTTPStatus(err), map[string]any{"error": err.Error(), "code": code})
+			return
+		}
 		msg := err.Error()
 		if s.sup.integrations != nil {
 			msg = s.sup.integrations.redact(msg)
@@ -2947,19 +2983,33 @@ func (s *Server) superForgeComment(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(r.PathValue("kind")))
 	var req struct {
-		Thread  string `json:"thread"`
-		Repo    string `json:"repo"`
-		Number  int    `json:"number"`
-		Kind    string `json:"kind"`
-		Body    string `json:"body"`
-		Text    string `json:"text"`
-		Confirm bool   `json:"confirm"`
+		Thread        string       `json:"thread"`
+		Repo          string       `json:"repo"`
+		Number        int          `json:"number"`
+		Kind          string       `json:"kind"`
+		Body          string       `json:"body"`
+		Text          string       `json:"text"`
+		Confirm       confirmParam `json:"confirm"`
+		ApprovalToken string       `json:"approval_token"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	if !req.Confirm {
-		writeJSON(w, 400, map[string]any{"error": "必须先获主人明确确认并传入 confirm: true 才能在远端发表评论"})
+	confirmed, token := resolveConfirmToken(req.Confirm, req.ApprovalToken)
+	if !confirmed {
+		writeJSON(w, 400, map[string]any{"error": "必须先获主人明确确认并传入有效审批令牌（confirm / approval_token）才能在远端发表评论"})
+		return
+	}
+	preTarget := strings.TrimSpace(req.Thread)
+	if preTarget == "" && strings.TrimSpace(req.Repo) != "" && req.Number > 0 {
+		preTarget = fmt.Sprintf("%s:%s#%d", kind, normalizeForgeRepo(req.Repo), req.Number)
+	}
+	if err := s.sup.validateApprovalToken(token, approvalActionForgeComment, preTarget); err != nil {
+		resp := map[string]any{"error": err.Error()}
+		if code := approvalErrCode(err); code != "" {
+			resp["code"] = code
+		}
+		writeJSON(w, approvalHTTPStatus(err), resp)
 		return
 	}
 	repo := strings.TrimSpace(req.Repo)
@@ -3002,6 +3052,16 @@ func (s *Server) superForgeComment(w http.ResponseWriter, r *http.Request) {
 	ga, ok := adapter.(*GitForgeAdapter)
 	if !ok {
 		writeJSON(w, 400, map[string]any{"error": fmt.Sprintf("接入 %s 不支持发表代码托管评论", kind)})
+		return
+	}
+
+	finalTarget := fmt.Sprintf("%s:%s#%d", kind, normalizeForgeRepo(repo), number)
+	if err := s.sup.consumeApprovalToken(token, approvalActionForgeComment, finalTarget); err != nil {
+		resp := map[string]any{"error": err.Error()}
+		if code := approvalErrCode(err); code != "" {
+			resp["code"] = code
+		}
+		writeJSON(w, approvalHTTPStatus(err), resp)
 		return
 	}
 

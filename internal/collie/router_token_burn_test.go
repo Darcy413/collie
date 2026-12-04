@@ -19,8 +19,7 @@ import (
 )
 
 func TestWriteRouterFilesSingleEngineMirrorAndStaleCleanup(t *testing.T) {
-	t.Parallel()
-
+	// Intentionally non-parallel because subtest overrides package-level symlinkRouterMirrorFn.
 	cases := []struct {
 		kind       string
 		wantMirror string
@@ -44,71 +43,139 @@ func TestWriteRouterFilesSingleEngineMirrorAndStaleCleanup(t *testing.T) {
 		}
 	}
 
-	sp, _, _ := newPendingTestEnv(t)
+	sp, _, call := newPendingTestEnv(t)
 	sp.bin = "collie"
 	dir := sp.routerDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Seed all legacy mirrors to verify upgrade cleanup removes stale duplicates.
-	for _, f := range routerInstructionMirrors {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte("legacy-"+f), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	// Seed legacy regular duplicate files and a wrong/absolute symlink to verify upgrade migration.
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("legacy-CLAUDE.md"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "ROUTER.md"), filepath.Join(dir, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("wrong-target.md", filepath.Join(dir, "GEMINI.md")); err != nil {
+		t.Fatal(err)
 	}
 
-	assertOnlyMirror := func(label, want string) {
+	assertMasterAndRelativeSymlinks := func(label string) []byte {
 		t.Helper()
-		rb, err := os.ReadFile(filepath.Join(dir, "ROUTER.md"))
+		masterPath := filepath.Join(dir, "ROUTER.md")
+		mfi, err := os.Lstat(masterPath)
+		if err != nil {
+			t.Fatalf("%s: Lstat ROUTER.md: %v", label, err)
+		}
+		if !mfi.Mode().IsRegular() || mfi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s: ROUTER.md must be a regular file, got mode %v", label, mfi.Mode())
+		}
+		rb, err := os.ReadFile(masterPath)
 		if err != nil {
 			t.Fatalf("%s: read ROUTER.md: %v", label, err)
 		}
-		mb, err := os.ReadFile(filepath.Join(dir, want))
-		if err != nil {
-			t.Fatalf("%s: read %s: %v", label, want, err)
-		}
-		if !bytes.Equal(rb, mb) {
-			t.Fatalf("%s: %s content diverged from ROUTER.md", label, want)
-		}
-		for _, other := range routerInstructionMirrors {
-			if other == want {
-				continue
+		for _, mirror := range routerInstructionMirrors {
+			p := filepath.Join(dir, mirror)
+			fi, err := os.Lstat(p)
+			if err != nil {
+				t.Fatalf("%s: Lstat %s: %v", label, mirror, err)
 			}
-			if _, err := os.Stat(filepath.Join(dir, other)); !os.IsNotExist(err) {
-				t.Fatalf("%s: stale duplicate mirror %s still present alongside %s", label, other, want)
+			if fi.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("%s: %s must be a symlink, got mode %v", label, mirror, fi.Mode())
+			}
+			target, err := os.Readlink(p)
+			if err != nil || target != "ROUTER.md" {
+				t.Fatalf("%s: %s readlink = (%q, %v), want exact relative \"ROUTER.md\"", label, mirror, target, err)
+			}
+			mb, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("%s: read through %s: %v", label, mirror, err)
+			}
+			if !bytes.Equal(rb, mb) {
+				t.Fatalf("%s: %s content diverged from ROUTER.md", label, mirror)
 			}
 		}
+		return rb
 	}
 
-	// Switch antigravity -> claude -> codex and ensure only 1 mirror exists at all times.
+	var symlinkCalls int
+	origSymlink := symlinkRouterMirrorFn
+	t.Cleanup(func() { symlinkRouterMirrorFn = origSymlink })
+	symlinkRouterMirrorFn = func(oldname, newname string) error {
+		symlinkCalls++
+		return os.Symlink(oldname, newname)
+	}
+
+	// 1) First run migrates legacy regular file + wrong/absolute symlinks into 3 relative symlinks -> "ROUTER.md".
 	sp.st.Settings.RouterKind = "antigravity"
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatalf("writeRouterFiles(antigravity): %v", err)
 	}
-	assertOnlyMirror("antigravity", "GEMINI.md")
+	assertMasterAndRelativeSymlinks("initial-migration")
+	if symlinkCalls != 3 {
+		t.Fatalf("expected 3 symlink creations on migration, got %d", symlinkCalls)
+	}
 
+	// 2) Subsequent runs across engine switches are idempotent: 0 new os.Symlink calls, while content updates propagate through ROUTER.md.
 	sp.st.Settings.RouterKind = "claude"
+	sp.st.Settings.ReplyChars = 260
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatalf("writeRouterFiles(claude): %v", err)
 	}
-	assertOnlyMirror("claude", "CLAUDE.md")
-
-	sp.st.Settings.RouterKind = "codex"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles(codex): %v", err)
+	rbUpdated := assertMasterAndRelativeSymlinks("idempotent-update")
+	if symlinkCalls != 3 {
+		t.Fatalf("idempotent writeRouterFiles must skip recreating valid symlinks, got %d total calls", symlinkCalls)
 	}
-	assertOnlyMirror("codex", "AGENTS.md")
-
-	// Active temporary router fallback must drive the effective mirror file.
-	sp.mu.Lock()
-	sp.st.Settings.RouterKind = "antigravity"
-	sp.routerFallback = &routerFallbackState{Active: true, ToKind: "claude"}
-	sp.routerFallbackLoaded = true
-	sp.mu.Unlock()
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles(fallback->claude): %v", err)
+	if !strings.Contains(string(rbUpdated), "≤260") {
+		t.Fatalf("updated ROUTER.md did not reflect ReplyChars=260")
 	}
-	assertOnlyMirror("fallback->claude", "CLAUDE.md")
+
+	// 3) Memory budget, memory API, search, and zip export/import are unaffected by router symlinks (no double counting or loops).
+	upBefore := sp.upFrontSize()
+	if upBefore >= int64(len(rbUpdated)) {
+		t.Fatalf("upFrontSize() = %d must never count ~12 KB ROUTER.md or its symlinks", upBefore)
+	}
+	if mRec := call("GET", "/api/super/memory", nil); mRec.Code != 200 {
+		t.Fatalf("GET /api/super/memory = %d: %s", mRec.Code, mRec.Body.String())
+	}
+	var zipBuf bytes.Buffer
+	if _, err := exportMemoryZip(sp.memDir(), &zipBuf); err != nil {
+		t.Fatalf("exportMemoryZip failed with router symlinks present: %v", err)
+	}
+
+	// 4) Fallback: when os.Symlink fails (e.g. restricted filesystem), writeRouterFiles smoothly writes plain copies.
+	for _, m := range routerInstructionMirrors {
+		_ = os.Remove(filepath.Join(dir, m))
+	}
+	symlinkRouterMirrorFn = func(_, _ string) error {
+		return os.ErrPermission
+	}
+	sp.st.Settings.ReplyChars = 180
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatalf("writeRouterFiles(fallback copy): %v", err)
+	}
+	rbFallback, err := os.ReadFile(filepath.Join(dir, "ROUTER.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mirror := range routerInstructionMirrors {
+		p := filepath.Join(dir, mirror)
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("fallback %s expected regular file copy, got fi=%v err=%v", mirror, fi, err)
+		}
+		mb, err := os.ReadFile(p)
+		if err != nil || !bytes.Equal(rbFallback, mb) {
+			t.Fatalf("fallback %s content mismatch", mirror)
+		}
+	}
+
+	// Restoring symlink support upgrades plain fallback copies back into relative symlinks cleanly.
+	symlinkRouterMirrorFn = origSymlink
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatalf("writeRouterFiles(re-upgrade symlinks): %v", err)
+	}
+	assertMasterAndRelativeSymlinks("re-upgraded-symlinks")
 }
 
 func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {

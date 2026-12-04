@@ -289,13 +289,14 @@ type PeerInboxPayload struct {
 }
 
 type PeerSendRequest struct {
-	TopicID   string `json:"topic_id,omitempty"`
-	Kind      string `json:"kind,omitempty"`
-	Subject   string `json:"subject,omitempty"`
-	Body      string `json:"body"`
-	InReplyTo string `json:"in_reply_to,omitempty"`
-	Hop       int    `json:"hop,omitempty"`
-	Confirm   bool   `json:"confirm"`
+	TopicID       string `json:"topic_id,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Subject       string `json:"subject,omitempty"`
+	Body          string `json:"body"`
+	InReplyTo     string `json:"in_reply_to,omitempty"`
+	Hop           int    `json:"hop,omitempty"`
+	Confirm       bool   `json:"confirm"`
+	ApprovalToken string `json:"approval_token,omitempty"`
 }
 
 type PeerSendResult struct {
@@ -3996,8 +3997,14 @@ func normalizePeerTopicID(raw, subject string) string {
 }
 
 func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRequest, masterToken string) (PeerSendResult, int, error) {
-	if !req.Confirm {
-		return PeerSendResult{}, http.StatusBadRequest, fmt.Errorf("必须先获主人明确确认并传入 confirm: true 才能向好狗友发信")
+	approvalTok := strings.TrimSpace(req.ApprovalToken)
+	if !req.Confirm && approvalTok == "" {
+		return PeerSendResult{}, http.StatusBadRequest, fmt.Errorf("必须先获主人明确确认并传入有效审批令牌（confirm / approval_token）才能向好狗友发信")
+	}
+	if pm.sp != nil {
+		if err := pm.sp.validateApprovalToken(approvalTok, approvalActionPeerSend, strings.TrimSpace(id)); err != nil {
+			return PeerSendResult{}, approvalHTTPStatus(err), err
+		}
 	}
 	p, err := pm.GetPeer(id)
 	if err != nil {
@@ -4095,6 +4102,12 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 		}
 	}
 	rawPayload, _ := json.Marshal(wireEnv)
+
+	if pm.sp != nil {
+		if err := pm.sp.consumeApprovalToken(approvalTok, approvalActionPeerSend, p.ID); err != nil {
+			return PeerSendResult{}, approvalHTTPStatus(err), err
+		}
+	}
 
 	if isPullServer {
 		msgRec := PeerMessage{

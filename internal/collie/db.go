@@ -130,6 +130,26 @@ CREATE TABLE IF NOT EXISTS peer_blocklist (
     blocked_at      INTEGER NOT NULL,
     token_hash      TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS approval_tokens (
+    token           TEXT PRIMARY KEY,
+    entry_id        TEXT NOT NULL,
+    thread          TEXT NOT NULL DEFAULT '',
+    action          TEXT NOT NULL DEFAULT '',
+    target          TEXT NOT NULL DEFAULT '',
+    options_json    TEXT NOT NULL DEFAULT '[]',
+    approve_opts    TEXT NOT NULL DEFAULT '[]',
+    status          TEXT NOT NULL,
+    picked_option   TEXT NOT NULL DEFAULT '',
+    trigger_id      TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL,
+    activated_at    INTEGER NOT NULL DEFAULT 0,
+    expires_at      INTEGER NOT NULL,
+    used_at         INTEGER NOT NULL DEFAULT 0,
+    used_action     TEXT NOT NULL DEFAULT '',
+    used_target     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS approval_tokens_entry ON approval_tokens(entry_id);
+CREATE INDEX IF NOT EXISTS approval_tokens_status_exp ON approval_tokens(status, expires_at);
 `
 
 func openDB(path string) (*sql.DB, error) {

@@ -1273,6 +1273,9 @@ func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, word
 			b.WriteString(" · candidate (act only if a rule or memory says so; otherwise stay silent)")
 		}
 		fmt.Fprintf(&b, " · %s\n", t.At.Format("15:04"))
+		if tok := strings.TrimSpace(t.ApprovalToken); tok != "" {
+			fmt.Fprintf(&b, "  [approval_token: %s — valid for one confirmed external send via --confirm=%s or --approval-token %s]\n", tok, tok, tok)
+		}
 		text := formatTriggerBody(target, t, bin)
 		b.WriteString(indent(text, "  "))
 		b.WriteString("\n")

@@ -1327,6 +1327,9 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		if isSilentPick {
 			t.Immediate = true
 			wakeImmediate = true
+			if tok, ok := sp.activateApprovalOnPickLocked(pickTarget.ID, text, t.ID, now); ok {
+				t.ApprovalToken = tok
+			}
 		}
 		if src != "" {
 			t.Channel = src

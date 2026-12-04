@@ -276,15 +276,20 @@ func (sp *Super) routerReadsFresh() {
 	sp.mu.Unlock()
 }
 
+const routerMasterFile = "ROUTER.md"
+
 // routerInstructionMirrors lists the engine-specific instruction filenames
 // auto-discovered by supported router CLIs in the router working directory.
+// Each is maintained as a relative symlink -> "ROUTER.md" (with a plain-copy
+// fallback when the underlying filesystem disallows symlinks).
 var routerInstructionMirrors = []string{"CLAUDE.md", "AGENTS.md", "GEMINI.md"}
 
-// routerInstructionFile returns the single engine-native project instruction
-// filename auto-loaded by routerKind. Writing only the active engine's mirror
-// alongside ROUTER.md (and removing stale mirrors) prevents multi-file loaders
-// such as Antigravity (GEMINI.md + AGENTS.md) or Cursor/Pi (AGENTS.md +
-// CLAUDE.md) from injecting duplicate ~12 KB rule blocks into every turn.
+// symlinkRouterMirrorFn is overridden in unit tests to exercise restricted
+// filesystems where os.Symlink is unsupported or denied.
+var symlinkRouterMirrorFn = os.Symlink
+
+// routerInstructionFile returns the primary engine-native project instruction
+// filename auto-loaded by routerKind.
 func routerInstructionFile(kind string) string {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	if canon, ok := kinds[k]; ok {
@@ -297,9 +302,68 @@ func routerInstructionFile(kind string) string {
 		return "GEMINI.md"
 	default:
 		// codex, cursor, doubao, pi, omp, and generic ACP/TUI plugins read
-		// AGENTS.md; ROUTER.md remains on disk for sessionStart fallback.
+		// AGENTS.md; ROUTER.md is the single regular-file source of truth.
 		return "AGENTS.md"
 	}
+}
+
+func writeRouterMasterFile(dir string, doc []byte) error {
+	dst := filepath.Join(dir, routerMasterFile)
+	if fi, err := os.Lstat(dst); err == nil && (fi.Mode()&os.ModeSymlink != 0 || fi.IsDir()) {
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+	}
+	if existing, err := os.ReadFile(dst); err == nil && bytes.Equal(existing, doc) {
+		return nil
+	}
+	tmp, err := os.CreateTemp(dir, ".router-md-*.tmp")
+	if err != nil {
+		return os.WriteFile(dst, doc, 0o600)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(doc); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	_ = tmp.Chmod(0o600)
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return os.WriteFile(dst, doc, 0o600)
+	}
+	return nil
+}
+
+// syncRouterInstructionMirror ensures dir/<mirrorName> is a relative symlink to
+// "ROUTER.md". If it already points to "ROUTER.md", it skips without touching
+// the inode; if it is a legacy duplicate file or wrong symlink, it replaces it
+// with os.Symlink("ROUTER.md", dst), falling back to a plain file copy only
+// when symlinks fail on the host filesystem.
+func syncRouterInstructionMirror(dir, mirrorName string, doc []byte) error {
+	dst := filepath.Join(dir, mirrorName)
+	if fi, err := os.Lstat(dst); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if target, rerr := os.Readlink(dst); rerr == nil && target == routerMasterFile {
+				return nil
+			}
+		}
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := symlinkRouterMirrorFn(routerMasterFile, dst); err == nil {
+		return nil
+	}
+	// Fallback for filesystems where symlinks are disabled/unsupported.
+	_ = os.Remove(dst)
+	return os.WriteFile(dst, doc, 0o600)
 }
 
 func (sp *Super) writeRouterFiles() error {
@@ -309,7 +373,6 @@ func (sp *Super) writeRouterFiles() error {
 	}
 	sp.mu.Lock()
 	st := sp.st.Settings
-	eff := sp.effectiveRouterSettingsLocked()
 	sp.mu.Unlock()
 	words := st.ReplyChars
 	wkind := st.WorkerKind
@@ -342,21 +405,16 @@ func (sp *Super) writeRouterFiles() error {
 		"{{PERMS}}", permsMode,
 		"{{BUDGET}}", fmt.Sprint(upFrontBudget>>10),
 	).Replace(routerDoc)
-	activeMirror := routerInstructionFile(eff.RouterKind)
-	for _, name := range []string{"ROUTER.md", activeMirror} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
+	docBytes := []byte(doc)
+	if err := writeRouterMasterFile(dir, docBytes); err != nil {
+		return err
+	}
+	for _, mirror := range routerInstructionMirrors {
+		if err := syncRouterInstructionMirror(dir, mirror, docBytes); err != nil {
 			return err
 		}
 	}
-	for _, stale := range routerInstructionMirrors {
-		if stale == activeMirror {
-			continue
-		}
-		if err := os.Remove(filepath.Join(dir, stale)); err != nil && !os.IsNotExist(err) {
-			log.Printf("router files: remove stale %s: %v", stale, err)
-		}
-	}
-	sp.routerDocChanged(dir, []byte(doc))
+	sp.routerDocChanged(dir, docBytes)
 	// Claude Code asks before every shell command; the router's whole job is
 	// running the collie CLI and keeping memory/, so allow exactly that.
 	perms, _ := json.MarshalIndent(map[string]any{"permissions": map[string]any{

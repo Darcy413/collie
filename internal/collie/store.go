@@ -30,11 +30,12 @@ type Trigger struct {
 	Action        string    `json:"action"` // respond | candidate | ignore (fast-path decision)
 	Status        string    `json:"status"` // queued | delivered | ignored
 	Targets       []string  `json:"targets,omitempty"`
-	Key           string    `json:"key,omitempty"`       // idempotency key
-	Ref           string    `json:"ref,omitempty"`       // related object id (worker, timer…)
-	Entry         string    `json:"entry,omitempty"`     // main-chat timeline entry created for this trigger, if any
-	Immediate     bool      `json:"immediate,omitempty"` // true for one-click option picks (0ms router dispatch)
-	Channel       string    `json:"channel,omitempty"`   // originating human channel (e.g. "feishu"); empty for Web UI
+	Key           string    `json:"key,omitempty"`            // idempotency key
+	Ref           string    `json:"ref,omitempty"`            // related object id (worker, timer…)
+	Entry         string    `json:"entry,omitempty"`          // main-chat timeline entry created for this trigger, if any
+	Immediate     bool      `json:"immediate,omitempty"`      // true for one-click option picks (0ms router dispatch)
+	Channel       string    `json:"channel,omitempty"`        // originating human channel (e.g. "feishu"); empty for Web UI
+	ApprovalToken string    `json:"approval_token,omitempty"` // hub-activated deferred approval token for one external write
 }
 
 type Thread struct {

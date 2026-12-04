@@ -237,7 +237,7 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 		"[x]`/`[~]`/`[ ]",
 		"read/edit",
 		"on demand (morning/weekly reports, proactive check-ins, milestones, goals).",
-		"Keep up-front files (`instructions.md`, `notes/index.md`, open tasks)",
+		"Keep up-front files (`instructions.md`, `notes/index.md`, `tasks/index.md`)",
 	} {
 		if !strings.Contains(rDoc, want) {
 			t.Fatalf("ROUTER.md missing %q", want)
