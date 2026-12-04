@@ -1750,6 +1750,7 @@
     if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
     if (desktopMode) {
       // Quietly hide the main-stream thinking row while side-by-side drawer takes focus.
+      stopSuperWorkingRotate();
       const wk = $("#super-working"), st = $("#router-status");
       if (wk) wk.hidden = true;
       if (st) st.hidden = false;

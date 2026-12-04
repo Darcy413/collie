@@ -861,7 +861,6 @@ func (sp *Super) tick(parent context.Context) {
 	if a, ok := live[routerName]; ok && (a.Status == "done" || a.Status == "idle" || routerStale) {
 		sp.routerSettled(ctx, a.Pane)
 	}
-	sp.refreshRouterActivity(ctx, live, routerStale, now)
 	sp.checkHandoverAt(ctx, live, len(deliveries[routerName]) > 0, now)
 	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0, routerStale)
 	sp.checkRoutines(ctx, live, len(deliveries[routerName]) > 0)
@@ -1635,8 +1634,6 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			sp.routerAskedAt = now // a message mid-turn keeps the turn's start
 			sp.routerAskedChat = hasChat
 			sp.routerTurnTriggers = deliveredIDs
-			sp.routerActivity = ""
-			sp.routerActivityChangedAt = time.Time{}
 		} else {
 			if hasChat {
 				sp.routerAskedChat = true

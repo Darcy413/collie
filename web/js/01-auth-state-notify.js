@@ -810,12 +810,14 @@
     if (document.hidden) {
       stopTlLiveTicker(wdTh);
       stopTlLiveTicker(mainTh);
+      stopSuperWorkingRotate();
       lastHiddenAt = Date.now();
       flushSnapCacheWrite();
       return;
     }
     if (wdTh?._hasRunningStep && !$("#worker-drawer")?.hidden) syncTlLiveTicker(wdTh);
     if (mainTh?._hasRunningStep && view === "pane") syncTlLiveTicker(mainTh);
+    if (superWorkingTurnActive && view === "collie") scheduleSuperWorkingRotate();
     if (isLoginVisible()) {
       trySelfHealFromLogin();
       return;

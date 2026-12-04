@@ -2,7 +2,7 @@
 .chat { position: absolute; inset: 0; flex-direction: column; }
 .thread {
   flex: 1; overflow: auto; overscroll-behavior-y: contain;
-  padding: 32px max(20px, calc((100% - var(--col)) / 2)) 24px;
+  padding: 32px max(20px, calc((100% - var(--col)) / 2)) 30px;
   display: flex; flex-direction: column;
   --thread-gap: 28px;
   gap: var(--thread-gap);
@@ -121,7 +121,8 @@
 }
 .msg.assistant { align-self: stretch; }
 .msg.assistant > :first-child { margin-top: 0; }
-.msg.assistant > :last-child { margin-bottom: 0; }
+.msg.assistant > :last-child:not(.msg-acts),
+.msg.assistant > :has(+ .msg-acts) { margin-bottom: 0; }
 .msg.assistant p { margin: 0 0 1em; }
 .msg hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
 .msg.assistant h2, .msg.assistant h3, .msg.assistant h4 { font-size: 15.5px; font-weight: 600; margin: 1.5em 0 .5em; letter-spacing: -.01em; }
@@ -382,8 +383,8 @@
 }
 #v-collie .mine > :is(a.re[href], button.re):is(:hover, :focus-visible) { border-left-color: transparent; border-right-color: var(--fg-3); }
 #v-collie .mine > .re.active { border-left-color: transparent; border-right-color: var(--fg); }
-#v-collie .say.has-quote > .avatar { margin-top: 26px; }
-#v-collie .say.is-pinned.has-quote > .avatar { margin-top: 46px; }
+#v-collie .say.has-quote > .avatar { margin-top: 0; }
+#v-collie .say .msg.assistant > .re:first-child { margin-top: 4px; }
 @media (prefers-reduced-motion: no-preference) {
   #v-collie .re-tail { transform: translate3d(-3px, 0, 0); transition: opacity .15s ease, transform .15s var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)); }
   #v-collie .re:is(:hover, :focus-visible, .active) .re-tail { transform: translate3d(0, 0, 0); }
@@ -392,9 +393,8 @@
 }
 @media (max-width: 760px) {
   #v-collie .re { height: 22px; line-height: 22px; margin-bottom: 5px; }
+  #v-collie .say .msg.assistant > .re:first-child { margin-top: 0; }
   #v-collie .mine > .re { max-width: min(calc(100% - 46px), 320px); }
-  #v-collie .say.has-quote > .avatar { margin-top: 29px; }
-  #v-collie .say.is-pinned.has-quote > .avatar { margin-top: 49px; }
 }
 @media (hover: none) and (pointer: coarse), (max-width: 760px) {
   #v-collie .re-tail { opacity: .6; pointer-events: auto; transform: none; }
@@ -405,11 +405,13 @@
 }
 .msg-acts { display: flex; align-items: center; gap: 6px; height: 28px; margin: 0 0 -28px -6px; color: var(--fg-3); position: relative; z-index: 1;
   opacity: 0; pointer-events: none; }
+#v-collie .say .msg-acts {
+  position: absolute; left: -6px; top: 100%; height: 30px; padding-top: 2px; margin: 0; max-width: calc(100% + 6px);
+}
 #v-collie .say:hover .msg-acts, #v-collie .msg.show-time .msg-acts, #v-collie .say .msg-acts:focus-within { opacity: 1; pointer-events: auto; }
 /* your own message: the row sits under the bubble's right edge */
 #v-collie .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
 #v-collie .mine .msg-acts { justify-content: flex-end; height: 26px; padding-top: 2px; margin: 0 -6px -26px 0; }
-#v-collie .say:has(+ .say.cont) .msg-acts { margin-bottom: 0; }
 #v-collie .mine .msg-acts .t { margin: 0 10px 0 0; }
 #v-collie .mine:hover .msg-acts, #v-collie .mine .msg.show-time + .msg-acts, #v-collie .mine .msg-acts:focus-within { opacity: 1; pointer-events: auto; }
 .msg-acts button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: none; color: inherit; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
@@ -618,6 +620,12 @@
 #v-collie .say.has-claps .msg-acts,
 #v-collie .say.has-downvote .msg-acts,
 #v-collie .say.has-copy-open .msg-acts {
+  position: relative;
+  left: auto;
+  top: auto;
+  height: 28px;
+  padding-top: 0;
+  margin: 4px 0 0 -6px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -665,12 +673,14 @@
   }
 }
 #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg-acts {
+  position: absolute;
+  left: -6px;
+  top: 100%;
+  height: 30px;
+  padding-top: 2px;
+  margin: 0;
   opacity: 0;
   pointer-events: none;
-  margin-bottom: -24px;
-}
-#v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote):has(+ .say.cont) .msg-acts {
-  margin-bottom: 0;
 }
 #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote):hover .msg-acts,
 #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg.show-time .msg-acts,
@@ -1065,7 +1075,8 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   :is(.copy-open-btn.is-copied, .td-copy-open.is-copied) :is(.co-ico, .co-ext) { opacity: 1; }
 }
 @media (hover: none) {
-  .msg-acts, #v-collie .mine .msg-acts {
+  .msg-acts, #v-collie .say .msg-acts, #v-collie .mine .msg-acts {
+    position: relative; left: auto; top: auto; max-width: 100%;
     display: flex; height: auto; max-height: 0; margin-top: 0; margin-bottom: 0; padding-top: 0;
     overflow: hidden; opacity: 0; transform: translate3d(0, -4px, 0);
     pointer-events: none; visibility: hidden;
@@ -1076,6 +1087,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
       transform 200ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)),
       visibility 0ms linear 200ms;
   }
+  #v-collie .say .msg-acts { margin-left: -6px; }
   #v-collie .msg.show-time .msg-acts, #v-collie .mine .msg.show-time + .msg-acts {
     max-height: 44px; max-width: 100%; margin-top: 6px; overflow: visible;
     opacity: 1; transform: translate3d(0, 0, 0); pointer-events: auto; visibility: visible;
@@ -1102,9 +1114,11 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :is(.clap-btn, .downvote-btn, .copy-open-btn) { display: inline-flex; opacity: 1; pointer-events: auto; }
   #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > .t { display: inline; opacity: .82; pointer-events: auto; }
   #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg:not(.show-time) .msg-acts {
+    position: relative; left: auto; top: auto; height: auto; padding-top: 0;
     max-height: 0; margin-top: 0; overflow: hidden; opacity: 0; visibility: hidden; pointer-events: none;
   }
   #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg.show-time .msg-acts {
+    position: relative; left: auto; top: auto; height: auto; padding-top: 0;
     max-height: 44px; max-width: 100%; overflow: visible; opacity: 1; transform: translate3d(0, 0, 0); visibility: visible; pointer-events: auto; margin-top: 6px; margin-bottom: 0;
   }
 }

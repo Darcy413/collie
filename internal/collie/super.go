@@ -84,9 +84,6 @@ type Super struct {
 	routerIdleScreen           screenMark           // static idle-looking screen observed while router reports "working"
 	routerIdleCheckedAt        time.Time            // throttle pane.read checks during stale-working detection
 	routerStaleWorking         bool                 // router is verified idle despite herdr reporting "working"
-	routerActivity             string               // ephemeral semantic micro-status code while working on a chat turn
-	routerActivityChangedAt    time.Time            // when routerActivity last changed (2s hold/debounce)
-	routerActivityHold         time.Duration        // optional test override for routerActivityDebounce
 	nowFn                      func() time.Time     // optional deterministic test clock (defaults to time.Now)
 	routerIdleSince            time.Time            // when alive router entered continuous idle/done state (Prompt Cache TTL)
 	routerPrevUnflushed        *routerUnflushedPrev // one-shot pointer to the session rotated lightly without a memory flush
@@ -497,9 +494,6 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	externalOrigin := sp.isExternalReplyOriginLocked(thread, tp, re, effReID, originChain, sm, reFromFeishu, now)
 	peerRef, suppressMention := sp.peerReplyMetaLocked(effReID, re)
 	e := sp.addEntryReplyWithOriginLocked("collie", thread, text, peerRef, "", re, opts, check, externalOrigin, fs...)
-	if normalizeThreadID(thread) == mainThread {
-		sp.clearRouterActivityLocked()
-	}
 	sp.routerErr = nil
 	sp.routerRetries = 0
 	sp.cancelRouterRetryLocked()

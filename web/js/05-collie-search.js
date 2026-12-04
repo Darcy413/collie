@@ -1753,10 +1753,15 @@
 
   const SUPER_BUSY_SHOW_MS = 180;
   const SUPER_BUSY_HIDE_MS = 350;
+  const SUPER_WK_ROTATE_MS = 3500;
+  const SUPER_WK_FADE_MS = 160;
   let superBusyShown = null;
   let superBusyShowTimer = 0;
   let superBusyHideTimer = 0;
   let superLastCollieId = "";
+  let superWorkingQuipIdx = -1;
+  let superWorkingTurnActive = false;
+  let superWorkingRotateTimer = 0;
   function isWaitingCollieReply(r, allEntries) {
     if (r?.replied) return false;
     if (pendingSays.length > 0) return true;
@@ -1778,42 +1783,68 @@
     return "";
   }
   const ROUTER_ACT_COPY = {
-    memory: { key: "collie.banner.act.memory", zh: "{name} 在翻小本本…" },
-    progress: { key: "collie.banner.act.progress", zh: "{name} 在当监工…" },
-    reading: { key: "collie.banner.act.reading", zh: "{name} 在啃资料…" },
-    dispatch: { key: "collie.banner.act.dispatch", zh: "{name} 在摇人干活…" },
-    replying: { key: "collie.banner.act.replying", zh: "{name} 在输入中…" },
     retrying: { key: "collie.banner.act.retrying", zh: "{name} 正在重试…" },
   };
+  const SUPER_WORKING_QUIPS = [
+    "在想…", "翻小本本…", "理头绪…", "摇尾巴算账…",
+    "喊狗子干活…", "整理回复…", "竖耳朵想想…", "盘一盘细节…",
+  ];
+  function pickNextSuperWorkingIdx(prevIdx) {
+    const n = SUPER_WORKING_QUIPS.length;
+    if (n <= 1) return 0;
+    if (prevIdx < 0 || prevIdx >= n) return Math.floor(Math.random() * n);
+    return (prevIdx + 1 + Math.floor(Math.random() * (n - 1))) % n;
+  }
+  function stopSuperWorkingRotate() {
+    if (superWorkingRotateTimer) { clearTimeout(superWorkingRotateTimer); superWorkingRotateTimer = 0; }
+  }
+  function scheduleSuperWorkingRotate() {
+    if (superWorkingRotateTimer || !superWorkingTurnActive || view !== "collie" || document.hidden) return;
+    superWorkingRotateTimer = setTimeout(() => {
+      superWorkingRotateTimer = 0;
+      if (!superWorkingTurnActive || view !== "collie" || document.hidden) return;
+      superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+      renderSuper({ busyTimer: true, wkRotate: true });
+    }, SUPER_WK_ROTATE_MS);
+  }
+  function isSuperWorkingRetrying(r) {
+    return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");
+  }
   function resolveSuperWorkingText(r) {
-    const act = r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity
-      ? ROUTER_ACT_COPY[r.activity]
-      : null;
-    if (act) return tx(act.key, act.zh, { name: identityDisplayName() });
-    return tx("collie.banner.workingName", "{name} 在想…", { name: identityDisplayName() });
+    if (isSuperWorkingRetrying(r)) {
+      const act = ROUTER_ACT_COPY.retrying;
+      return tx(act.key, act.zh, { name: identityDisplayName() });
+    }
+    if (superWorkingQuipIdx < 0 || superWorkingQuipIdx >= SUPER_WORKING_QUIPS.length) {
+      superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+    }
+    return tx("collie.banner.wk." + superWorkingQuipIdx, SUPER_WORKING_QUIPS[superWorkingQuipIdx]);
   }
   function resolveSuperBusy(r, allEntries, opts = {}) {
     if (hydratedFromCache && !liveSuperSynced) return null;
-    const rawBusy = r.replied || (!r.alive && r.status !== "starting" && r.error?.code === "auth") ? null : {
-      working: resolveSuperWorkingText(r),
-      starting: tx("collie.banner.starting", "Collie 正在醒来…"),
-      blocked: tx("collie.banner.blocked", "Collie 在等你在电脑上确认"),
-      dreaming: tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来"),
-    }[r.status] || null;
     const collieId = latestCollieEntryId(allEntries);
     const gotNewCollieReply = !!(collieId && superLastCollieId && collieId !== superLastCollieId);
     if (collieId) superLastCollieId = collieId;
+    const suppressed = !!(r.replied || (!r.alive && r.status !== "starting" && r.error?.code === "auth"));
     const persistentState = r.status === "blocked" || r.status === "dreaming";
     const waiting = isWaitingCollieReply(r, allEntries);
-    const wantBusy = rawBusy && (persistentState || waiting)
-      ? { text: rawBusy, cls: "working-row say " + (r.status === "working" ? "working" : collieDot(r.status)) }
-      : null;
+    const hasBusyState = !suppressed && (r.status === "working" || r.status === "starting" || persistentState) && (persistentState || waiting);
+    const rotating = hasBusyState && r.status === "working" && !isSuperWorkingRetrying(r);
 
-    if (wantBusy) {
+    if (hasBusyState) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       if (persistentState || opts.immediate || opts.busyTimer || superBusyShown) {
         if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
-        superBusyShown = wantBusy;
+        if (rotating && !superWorkingTurnActive) {
+          superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+        }
+        superWorkingTurnActive = rotating;
+        const text = r.status === "working" ? resolveSuperWorkingText(r) : {
+          starting: tx("collie.banner.starting", "Collie 正在醒来…"),
+          blocked: tx("collie.banner.blocked", "Collie 在等你在电脑上确认"),
+          dreaming: tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来"),
+        }[r.status];
+        superBusyShown = { text, cls: "working-row say " + (r.status === "working" ? "working" : collieDot(r.status)), rotating };
       } else if (!superBusyShowTimer) {
         superBusyShowTimer = setTimeout(() => {
           superBusyShowTimer = 0;
@@ -1824,11 +1855,17 @@
     }
 
     if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
-    if (!superBusyShown) return null;
+    if (!superBusyShown) {
+      superWorkingTurnActive = false;
+      stopSuperWorkingRotate();
+      return null;
+    }
     const hideNow = !!r.replied || gotNewCollieReply || r.turn_kind === "background" || !waiting || opts.immediate || opts.busyTimer;
     if (hideNow) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       superBusyShown = null;
+      superWorkingTurnActive = false;
+      stopSuperWorkingRotate();
       return null;
     }
     if (!superBusyHideTimer) {

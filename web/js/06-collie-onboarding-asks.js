@@ -1139,30 +1139,52 @@
         wk.setAttribute?.("aria-live", "polite");
         wk.setAttribute?.("aria-atomic", "true");
       }
-      if (busy !== prevBusy) {
+      const effectivePrev = wk._swapTargetText || prevBusy;
+      if (busy !== effectivePrev) {
         const curTextEl = wasWorking ? wk.querySelector?.(".wk-t") : null;
         if (curTextEl) {
-          curTextEl.textContent = busy;
           const swapTarget = curTextEl.parentElement?.classList?.contains?.("wk-wrap") ? curTextEl.parentElement : curTextEl;
-          if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
+          if (wk._swapRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(wk._swapRAF); wk._swapRAF = 0; }
+          if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
+          if (wk._swapOutTimer) { clearTimeout(wk._swapOutTimer); wk._swapOutTimer = 0; }
+          wk._swapTargetText = "";
+          if (opts?.wkRotate && !opts?.immediate && view === "collie" && !document.hidden && !prefersReducedMotion()) {
+            wk._swapTargetText = busy;
             swapTarget.classList?.remove("is-swap");
-            if (wk._swapRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(wk._swapRAF);
-            if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
-            const armSwap = () => {
-              wk._swapRAF = 0;
-              swapTarget.classList?.add("is-swap");
-              wk._swapTimer = setTimeout(() => {
-                wk._swapTimer = 0;
-                swapTarget.classList?.remove("is-swap");
-              }, 520);
-            };
-            if (typeof requestAnimationFrame === "function") {
-              wk._swapRAF = requestAnimationFrame(armSwap);
-            } else {
-              armSwap();
+            swapTarget.classList?.add("is-swap-out");
+            wk._swapOutTimer = setTimeout(() => {
+              wk._swapOutTimer = 0;
+              const nextText = wk._swapTargetText;
+              wk._swapTargetText = "";
+              if (!nextText || wk.hidden) {
+                swapTarget.classList?.remove("is-swap-out");
+                return;
+              }
+              curTextEl.textContent = nextText;
+              swapTarget.classList?.remove("is-swap-out");
+            }, SUPER_WK_FADE_MS);
+          } else {
+            swapTarget.classList?.remove("is-swap-out");
+            curTextEl.textContent = busy;
+            if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
+              swapTarget.classList?.remove("is-swap");
+              const armSwap = () => {
+                wk._swapRAF = 0;
+                swapTarget.classList?.add("is-swap");
+                wk._swapTimer = setTimeout(() => {
+                  wk._swapTimer = 0;
+                  swapTarget.classList?.remove("is-swap");
+                }, 280);
+              };
+              if (typeof requestAnimationFrame === "function") {
+                wk._swapRAF = requestAnimationFrame(armSwap);
+              } else {
+                armSwap();
+              }
             }
           }
         } else {
+          wk._swapTargetText = "";
           wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap"><span class="wk-t">${esc(busy)}</span></span>`;
         }
       }
@@ -1174,12 +1196,18 @@
           if (wk.dataset) delete wk.dataset.entering;
         }, 540);
       }
+      if (busyInfo.rotating) scheduleSuperWorkingRotate();
+      else stopSuperWorkingRotate();
     } else {
+      stopSuperWorkingRotate();
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
       if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
+      if (wk._swapOutTimer) { clearTimeout(wk._swapOutTimer); wk._swapOutTimer = 0; }
       if (wk._swapRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(wk._swapRAF); wk._swapRAF = 0; }
+      wk._swapTargetText = "";
       if (wk.dataset) delete wk.dataset.entering;
       wk.querySelector?.(".wk-wrap.is-swap")?.classList?.remove("is-swap");
+      wk.querySelector?.(".wk-wrap.is-swap-out")?.classList?.remove("is-swap-out");
     }
     wk.hidden = !busy;
     setText($("#router-queue"), sup.paused ? tx("collie.paused", "已暂停投递") : routerQueued() ? tx("collie.queued", "{n} 条排队中", { n: routerQueued() }) : "");

@@ -1521,16 +1521,16 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @keyframes workpulse { 50% { opacity: .55; } }
 /* Collie's own: under its avatar, text lined up with its messages */
 .working-row.say { display: grid; gap: var(--say-gap, 12px); align-items: center; }
-.working-row.say .wk-wrap { display: inline-block; justify-self: start; width: fit-content; }
+.working-row.say .wk-wrap { display: inline-block; justify-self: start; width: fit-content; white-space: nowrap; transition: opacity 160ms ease; }
 .working-row.say .wk-t { display: inline-block; justify-self: start; width: fit-content; }
+.working-row.say.working .wk-wrap.is-swap-out { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
   .working-row.say.working { animation: none; }
   .working-row.say[data-entering="1"] > .avatar {
     animation: cm-fade-in 480ms var(--ease-ink) both;
   }
-  .working-row.say[data-entering="1"] > .wk-wrap,
-  .working-row.say.working .wk-wrap.is-swap {
+  .working-row.say[data-entering="1"] > .wk-wrap {
     -webkit-mask-image: linear-gradient(
       104deg,
       #000 0%,
@@ -1560,7 +1560,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     animation: cm-wk-in 500ms var(--ease-ink) both;
   }
   .working-row.say.working .wk-wrap.is-swap {
-    animation: cm-wk-swap 480ms var(--ease-ink) both;
+    animation: cm-wk-swap 240ms ease-out both;
   }
   .working-row.say.working .wk-t {
     color: transparent;
@@ -1580,6 +1580,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .working-row.say .wk-wrap { transition: none; }
   .working-row.say.working .wk-t { opacity: .72; }
 }
 @media (forced-colors: active) {
@@ -1591,9 +1592,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
 }
 @keyframes cm-wk-swap {
-  0% { opacity: .16; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
-  30% { opacity: 1; }
-  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cm-wk-shimmer {
   0% { background-position: 115% 0; }
