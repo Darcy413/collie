@@ -514,8 +514,10 @@
     const preview = st.preview || "";
     const open = !!st.open;
     const ariaLabel = st.ariaLabel || "Switch Collie engine";
+    const iconOf = typeof st.iconOf === "function" ? st.iconOf : null;
+    const ico = (k) => (iconOf ? `<span class="chp-eng-ico" aria-hidden="true">${iconOf(k)}</span>` : "");
     if (engines.length <= 1) {
-      return `<div class="pop-id-engine chp-engine-static">${esc(st.staticText || "")}</div>`;
+      return `<div class="pop-id-engine chp-engine-static">${ico(cur)}${esc(st.staticText || "")}</div>`;
     }
     const curEng = engines.find((e) => e && e.kind === cur);
     const triggerName = (st.triggerName)
@@ -533,7 +535,7 @@
       if (isCur) cls.push("is-current");
       if (isPrev) cls.push("is-preview");
       return `<button type="button" class="${cls.join(" ")}" role="option" aria-selected="${isCur ? "true" : "false"}" tabindex="${isCur ? "0" : "-1"}" data-engine-opt="${esc(k)}">
-          <span class="chp-eng-opt-name">${esc(name)}</span>
+          ${ico(k)}<span class="chp-eng-opt-name">${esc(name)}</span>
           ${checkSvg}
         </button>`;
     }).join("");
@@ -542,7 +544,7 @@
       : "";
     return `<div class="pop-id-engine chp-engine-dd" data-engine-dd>
         <button type="button" class="chp-eng-trigger" data-engine-menu-toggle aria-haspopup="listbox" aria-expanded="${open ? "true" : "false"}" aria-controls="chp-engine-menu" aria-label="${esc(st.triggerAria || triggerName)}">
-          <span class="chp-eng-trigger-name">${esc(triggerName)}</span>
+          ${ico(cur)}<span class="chp-eng-trigger-name">${esc(triggerName)}</span>
           ${caretSvg}
         </button>
         ${menuHtml}
@@ -637,6 +639,7 @@
       triggerName: chpEngineLabel(curWeb),
       triggerAria: tx("collie.head.engineTriggerAria", "切换引擎（当前：{engine}）", { engine: chpEngineLabel(curWeb) }),
       staticText: tx("collie.head.engine", "引擎 · {engine}", { engine }),
+      iconOf: engineGlyph,
     });
 
     const confirmBarHtml = preview ? `

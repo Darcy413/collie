@@ -3,7 +3,6 @@ package collie
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"maps"
 	"regexp"
@@ -567,7 +566,8 @@ func (sp *Super) finalizeHibernatedWorker(name, reason string, fault bool, now t
 	sp.mu.Unlock()
 	sp.forgetWorkerTranscripts(name)
 
-	if !fault && strings.TrimSpace(wkCopy.Session) != "" {
+	archived := !fault && strings.TrimSpace(wkCopy.Session) != ""
+	if archived {
 		sp.archiveWorkerSession(&wkCopy, subs, "hibernated", now)
 	}
 
@@ -589,17 +589,12 @@ func (sp *Super) finalizeHibernatedWorker(name, reason string, fault bool, now t
 			th.Subscribers = remove(th.Subscribers, name)
 		}
 	}
-	note := "记录已保留，随时可继续"
-	if fault || strings.TrimSpace(w.Session) == "" {
-		note = "已自动清理"
-	}
-	msg := fmt.Sprintf("已自动休眠 %s（%s）", name, note)
-	if reason != "" {
-		msg = fmt.Sprintf("已自动休眠 %s（%s，%s）", name, reason, note)
-	}
-	sp.addEntryLocked("event", w.Thread, msg, name, "info")
+	// Keep auto-hibernation silent in the main chat timeline (#t27395): mark state dirty
+	// and wake SSE so sidebar/drawer reflect the ended resumable worker without chatter.
+	sp.changed()
 	hasDB := sp.db != nil
 	sp.mu.Unlock()
+	log.Printf("worker gc: hibernated %s (reason=%q, archived=%v, fault=%v)", name, reason, archived, fault)
 	if hasDB {
 		sp.flush()
 	}

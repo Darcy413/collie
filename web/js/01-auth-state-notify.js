@@ -270,8 +270,7 @@
       // Each hub has its own Collie; only this hub's is "Collie" here.
       ...(a.name === ROUTER ? { name: "Collie · " + h.name, topic: "Collie · " + h.name } : {}) });
     const ms = s.machines && s.machines.length ? s.machines : [{ id: "", name: h.name, local: true, online: s.ok !== false }];
-    // A machine's custom alias (set on that hub) wins over its reported
-    // hostname when composing the federated "hub · machine" label.
+    // Prefer custom machine alias over raw hostname.
     const dispOf = (m) => String(m?.alias || "").trim() || m?.name || "";
     return {
       agents: (s.agents || []).map(fix), shells: (s.shells || []).map(fix),
@@ -2461,8 +2460,7 @@
   const workerStatus = (w) => resolveEffectiveWorkerStatus(w, (!w?.ended && w?.name) ? getAgentByName().get(w.name) : null);
   const workerBusy = (w) => !w.ended && ["working", "starting", "waiting", "retrying"].includes(workerStatus(w));
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
-  // What to call an agent: the session's own title; a handle like "agy-1" says
-  // nothing, so until there's a title use the folder it works in.
+  // Auto-generated agent handles (fall back to cwd until titled).
   const autoName = (n) => {
     const s = n || "";
     if (/^(claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi)-\d+$/.test(s)) return true;
@@ -2597,6 +2595,8 @@
     } else if (a.dataset.paneId !== undefined) {
       delete a.dataset.paneId;
     }
+    const glyphEl = a.querySelector(".glyph");
+    if (glyphEl && p.glyphHtml != null && glyphEl.innerHTML !== p.glyphHtml) glyphEl.innerHTML = p.glyphHtml;
     const nameEl = a.querySelector(".name");
     if (nameEl) {
       const stBadge = nameEl.querySelector(".item-st-badge");

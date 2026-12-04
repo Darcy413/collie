@@ -70,8 +70,7 @@
     _histIndexCache = { ref: arr, len: arr.length, byName, routers };
     return _histIndexCache;
   }
-  // workerHist: the ended session named name that a line at time at was
-  // about: the first of that name to end after it.
+  // First ended session named `name` that ended at/after `at`.
   const workerHist = (name, at) => {
     if (!name) return null;
     const list = getHistIndex().byName.get(name);
@@ -84,8 +83,7 @@
     }
     return best;
   };
-  // routerHist: the ended Collie session closest in time to an older
-  // handover/dream line written before explicit "h:<id>" refs.
+  // Ended Collie session closest to a legacy handover/dream line.
   const routerHist = (at) => {
     const t = +new Date(at);
     if (!t) return null;
@@ -414,7 +412,7 @@
         isAttn: false,
         timeMs,
         kind,
-        glyphHtml: GLYPHS[kind] || GLYPHS.agent,
+        glyphHtml: engineGlyph(kind),
         action: { kind: "worker", worker: w.name || "", paneId: "", histId },
       });
     }
@@ -448,7 +446,7 @@
         isAttn: stateBucket === "blocked",
         timeMs,
         kind: e.kind || "agent",
-        glyphHtml: GLYPHS[e.kind] || GLYPHS.agent,
+        glyphHtml: engineGlyph(e.kind),
         liveExt: !!e.live,
         extStatus: e.status || "unknown",
         action: { kind: "ext", extId: e.id },
@@ -480,7 +478,7 @@
         isAttn: false,
         timeMs,
         kind: h.kind || "agent",
-        glyphHtml: GLYPHS[h.kind] || GLYPHS.agent,
+        glyphHtml: engineGlyph(h.kind),
         action: { kind: "hist", histId: h.id },
       });
     }
@@ -693,14 +691,14 @@
       const where = [e.app || KIND_LABEL[e.kind] || e.kind, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
       const dot = e.live ? `<span class="dot ${esc(e.status || "unknown")}" title="${esc(EXT_STATE[e.status] || tx("ext.st.running", "正在运行"))}"></span>` : "";
       return `<li><a class="item ${e.live ? "" : "ended"}" href="#/x/${encodeURIComponent(e.id)}" title="${esc(name)}">
-        <span class="glyph">${GLYPHS[e.kind] || GLYPHS.agent}</span>
+        <span class="glyph">${engineGlyph(e.kind)}</span>
         <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(where)}</div></span>${dot}</a></li>`;
     };
     const histRow = (h) => {
       const name = histName(h);
       const sub = [KIND_LABEL[h.kind] || h.kind, many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean).join(" · ");
       return `<li><a class="item ended" href="#/h/${encodeURIComponent(h.id)}" title="${esc(name)}">
-        <span class="glyph">${GLYPHS[h.kind] || GLYPHS.agent}</span>
+        <span class="glyph">${engineGlyph(h.kind)}</span>
         <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div></span></a></li>`;
     };
 
@@ -1124,8 +1122,7 @@
     if (!ext.some((e) => e.id === id)) void loadExternal();
     renderExtHead();
     const mine = () => view === "ext" && extCur === id;
-    // The stream drops when the hub restarts or the computer reconnects:
-    // try again in a moment, keeping what is on screen.
+    // Reconnect SSE automatically while preserving on-screen content.
     let tries = 0, received = false;
     const connect = () => {
       const es = extStream = openES(`/api/external/${encodeURIComponent(id)}/chat`);

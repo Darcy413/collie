@@ -509,8 +509,7 @@
 
 .chp-pop .pop-head .pop-id { flex: 0 0 auto; }
 
-/* Dropdown wrapper: positioning context for the floating list; the base
-   .pop-id-engine ellipsis/clip must not clip the menu. */
+/* Dropdown wrapper (keep menu unclipped) */
 .chp-pop .pop-id-engine.chp-engine-dd {
   position: relative;
   overflow: visible;
@@ -518,12 +517,19 @@
   white-space: normal;
 }
 
+.chp-pop .pop-id-engine.chp-engine-static { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.chp-eng-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 13px; height: 13px; color: currentColor; }
+.chp-eng-ico svg { width: 13px; height: 13px; display: block; }
+.chp-eng-opt .chp-eng-ico { width: 14px; height: 14px; color: var(--fg-2); }
+.chp-eng-opt .chp-eng-ico svg { width: 14px; height: 14px; }
+.chp-eng-opt.is-current .chp-eng-ico { color: var(--fg); }
+.chp-eng-opt.is-preview .chp-eng-ico { color: var(--attn); }
 .chp-eng-trigger {
   appearance: none;
   -webkit-appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   margin-left: -4px;
   padding: 2px 6px 2px 4px;
   border: 0;
@@ -594,7 +600,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   box-sizing: border-box;
   padding: 7px 8px;
@@ -618,6 +624,7 @@
   outline-offset: -1px;
 }
 .chp-eng-opt-name {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -650,8 +657,7 @@
   .chp-eng-menu { min-width: 156px; }
 }
 
-/* Inline cross-engine confirm card: transient, inside the model section,
-   never part of the default pop height. */
+/* Inline cross-engine confirm card */
 .chp-eng-confirm {
   flex: none;
   margin: 0 6px 8px;
@@ -948,6 +954,8 @@
   min-width: 0;
   flex-wrap: wrap;
 }
+.engine-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 15px; height: 15px; color: var(--fg-2); }
+.engine-ico svg { width: 15px; height: 15px; display: block; }
 .engine-name { font-size: 13.5px; font-weight: 550; color: var(--fg); white-space: nowrap; }
 .engine-cmd { font-family: var(--mono); font-size: 11px; color: var(--fg-3); }
 .engine-rec-pill {

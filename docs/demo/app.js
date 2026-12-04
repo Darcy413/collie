@@ -440,21 +440,31 @@
   };
 
   // ───────────────────────────── icons & labels
+  const svgF = (b) => `<svg class="eng-fill" viewBox="-1.5 -1.5 27 27" fill-rule="evenodd" aria-hidden="true" focusable="false">${b}</svg>`;
+  const svgS = (b) => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${b}</svg>`;
   const GLYPHS = {
-    claude: '<svg viewBox="0 0 32 32"><path d="M16 5v22M5 16h22M8.2 8.2l15.6 15.6M23.8 8.2L8.2 23.8"/></svg>',
-    codex: '<svg viewBox="0 0 32 32"><path d="M16 4l10.4 6v12L16 28 5.6 22V10z"/><path d="M13 13l-3 3 3 3M19 13l3 3-3 3"/></svg>',
-    agy: '<svg viewBox="0 0 32 32"><ellipse cx="16" cy="16" rx="11" ry="5" transform="rotate(-30 16 16)"/><path d="M16 21V9M12 13l4-4 4 4"/></svg>',
-    doubao: '<svg viewBox="0 0 32 32"><path d="M16 5c5.8 0 10 4.2 10 10.2C26 21.8 21.8 27 16 27S6 21.8 6 15.2C6 9.2 10.2 5 16 5z"/><circle cx="12.5" cy="14.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="19.5" cy="14.5" r="1.4" fill="currentColor" stroke="none"/><path d="M12.5 19.5c1.1 1.1 2.2 1.6 3.5 1.6s2.4-.5 3.5-1.6"/></svg>',
-    cursor: '<svg viewBox="0 0 32 32"><path d="M8 5l16 9.5-7.2 2.1L14.5 24 8 5z"/><path d="M17.2 16.8L23 22.6"/></svg>',
-    pi: '<svg viewBox="0 0 32 32"><path d="M7 10h18M12 10v13.5c0 1.4-.6 2.5-2 2.5M20 10v12.5c0 2 1 3.5 2.8 3.5.7 0 1.4-.2 2-.6"/></svg>',
-    omp: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="11.5"/><path d="M10.5 12.5h11M13.5 12.5v7.5c0 1-.4 1.6-1.2 1.8M18.5 12.5v7c0 1.2.6 2 1.8 2"/></svg>',
-    agent: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10"/><path d="M12 15h.01M20 15h.01M12 20c2.4 1.8 5.6 1.8 8 0"/></svg>',
-    plugin: '<svg viewBox="0 0 32 32"><path d="M12 6v6M20 6v6M8 12h16v3a8 8 0 0 1-16 0v-3zM16 23v4"/></svg>',
-    code: '<svg viewBox="0 0 32 32"><path d="M11 10l-6 6 6 6M21 10l6 6-6 6M18 7l-4 18"/></svg>',
-    spark: '<svg viewBox="0 0 32 32"><path d="M16 4l2.8 8.2L27 15l-8.2 2.8L16 26l-2.8-8.2L5 15l8.2-2.8z"/></svg>',
-    shell: '<svg viewBox="0 0 32 32"><rect x="4" y="6" width="24" height="20" rx="3"/><path d="M9 13l4 3-4 3M15 20h7"/></svg>',
+    claude: svgF('<path d="M4.71 15.96l4.72-2.65.08-.23-.08-.13H9.2l-.79-.05-2.7-.07-2.34-.1-2.27-.12-.57-.12L0 11.78l.06-.35.48-.32.69.06 1.52.1 2.28.16 1.65.1 2.45.26h.39l.06-.16-.13-.1-.1-.1-2.36-1.6-2.55-1.69-1.34-.97-.72-.49-.36-.46-.16-1.01.66-.72.88.06.23.06.89.69 1.91 1.48 2.49 1.83.37.3.14-.1.02-.07-.16-.27-1.35-2.45-1.45-2.49-.64-1.03-.17-.62a2.97 2.97 0 01-.1-.73L6.28.13 6.7 0l1 .13.42.36.62 1.41 1 2.23 1.56 3.03.46.9.24.83.09.26h.16V9.01l.13-1.71.24-2.1.23-2.69.08-.76.38-.91.75-.49.58.28.48.69-.07.44-.29 1.85-.56 2.9-.36 1.94h.21l.24-.24.99-1.31 1.65-2.06.73-.82.85-.9.55-.43h1.03l.76 1.13-.34 1.17-1.06 1.35-.88 1.14-1.26 1.7-.79 1.36.07.11.19-.02 2.86-.61 1.54-.28 1.84-.31.83.39.09.4-.33.81-1.97.49-2.31.46-3.44.81-.04.03.05.06 1.55.15.66.04h1.62l3.02.23.79.52.47.64-.08.49-1.22.62-1.64-.39-3.83-.91-1.31-.33h-.18v.11l1.09 1.07 2.01 1.81 2.51 2.33.13.58-.32.46-.34-.05-2.2-1.66-.85-.75-1.93-1.62h-.13v.17l.44.65 2.35 3.52.12 1.08-.17.35-.61.21-.67-.12-1.37-1.92-1.41-2.17-1.14-1.94-.14.08-.67 7.25-.32.37-.73.28-.61-.46-.32-.75.32-1.48.39-1.92.32-1.53.29-1.9.17-.63-.01-.04-.14.02-1.43 1.97-2.18 2.95-1.73 1.85-.41.16-.72-.37.07-.66.4-.59 2.39-3.04 1.44-1.88.93-1.09-.01-.16h-.05L4.13 18.56l-1.13.15-.49-.46.06-.75.23-.24 1.91-1.31z"/>'),
+    codex: svgF('<path d="M9.2 8.7v-2.3c0-.2.1-.3.2-.4l4.5-2.6c.6-.4 1.4-.5 2.1-.5 2.9 0 4.7 2.2 4.7 4.6 0 .2 0 .4 0 .5l-4.7-2.8a.8.8 0 00-.9 0l-6 3.5zm10.6 8.8V12.1c0-.3-.1-.6-.4-.7l-6-3.5 2-1.1a.4.4 0 01 .5 0l4.5 2.6c1.3.8 2.2 2.4 2.2 3.9 0 1.8-1.1 3.5-2.8 4.2zM7.8 12.7l-1.9-1.1c-.2-.1-.2-.2-.2-.4V5.9c0-2.5 2-4.5 4.6-4.5 1 0 1.9.3 2.7.9L8.2 5.1c-.3.2-.4.4-.4.7v6.9zM12 15.1l-2.8-1.6v-3.3L12 8.7l2.8 1.6v3.3L12 15.1zm1.8 7.2c-1 0-1.9-.3-2.7-.9l4.7-2.7c.3-.2.4-.4.4-.7v-6.9l2 1.1c.2.1.2.2.2.4v5.2c0 2.5-2 4.5-4.6 4.5zm-5.6-5.3-4.5-2.6c-1.3-.8-2.2-2.4-2.2-3.9A4.5 4.5 0 01 4.2 6.3v5.4c0 .3.1.6.4.7l5.9 3.4-1.9 1.1a.4.4 0 01-.5 0zm-.3 3.9c-2.7 0-4.7-2-4.7-4.5 0-.2 0-.4 0-.6l4.7 2.7c.3.2.6.2.9 0l6-3.4v2.3c0 .2-.1.3-.2.4l-4.5 2.6c-.6.4-1.4.5-2.1.5zm5.9 2.8a5.9 5.9 0 00 5.8-4.8C22.3 18.3 24 15.8 24 13.3c0-1.7-.7-3.3-2-4.4.1-.5.2-1 .2-1.5 0-3.4-2.8-5.9-5.9-5.9-.6 0-1.3.1-1.9.3A6 6 0 00 10.2 0a5.9 5.9 0 00-5.8 4.8C1.7 5.4 0 7.9 0 10.5c0 1.7.7 3.3 2 4.4-.1.5-.2 1-.2 1.5 0 3.4 2.8 5.9 5.9 5.9.6 0 1.3-.1 1.9-.3a6 6 0 00 4.2 1.7z"/>'),
+    agy: svgF('<path d="M21.8 22.6c1.3 1 3.4.3 1.5-1.5C17.7 15.7 18.9 1 12 1 5.2 1 6.3 15.7.8 21.1c-2 2 .2 2.5 1.5 1.5 5.2-3.5 4.9-9.7 9.7-9.7 4.9 0 4.5 6.2 9.7 9.7z"/>'),
+    doubao: svgF('<path d="M5.3 15.8c.2-3.7 1.9-6 2.5-6.7-3.3 2.1-5.4 5.7-6.4 8.3v1.1C1.5 21.5 4.2 24 7.6 24a6.6 6.6 0 00 2.2-.4c.4-.1.7-.2 1-.4.9-.9 1.7-1.9 2.2-3-4.9 2.4-8 .1-7.8-4.5z" fill-opacity=".5"/><path d="M22.6 10.3c-1.2-.9-4.1-2.4-7.4-2.8.3 3.8.1 8.8-2.1 12.8a12.8 12.8 0 01-2.2 3c3.8-1.4 6.7-3.5 8.6-5.2 2.8-2.7 3.4-5.2 3.4-6.7a2.7 2.7 0 00-.2-1.1zM14.3 1.9C13 .7 11.2 0 9.4 0 7.5 0 5.9.7 4.5 1.8 2.8 3.3 1.6 5.6 1.5 8.1v9.2c.9-2.6 3.1-6.2 6.4-8.3.5-.3 1-.6 1.6-.8 1.9-.8 3.9-.9 5.7-.7-.2-2.8-.7-5-.9-5.6z"/><path d="M17.3 5a199.5 199.5 0 01-1.1-1.1c-.2-.2-.4-.4-.6-.6l-1.3-1.4c.2.6.6 2.8.9 5.6 3.3.4 6.2 1.9 7.4 2.8-1.3-1.3-3.5-3.5-5.3-5.3z" fill-opacity=".5"/>'),
+    cursor: svgF('<path d="M22.1 5.7 12.5.1a1 1 0 00-1 0L1.9 5.7a.8.8 0 00-.4.7v11.2c0 .3.2.6.4.7l9.6 5.5a1 1 0 00 1 0l9.6-5.5a.8.8 0 00 .4-.7V6.4a.8.8 0 00-.4-.7zm-.6 1.2L12.2 22.9c-.1.1-.2.1-.2-.1V12.3a.6.6 0 00-.3-.5l-9.1-5.3c-.1-.1-.1-.2.1-.2h18.6c.3 0 .4.3.3.5z"/>'),
+    pi: svgS('<path d="M5 7.5h14M9 7.5v10c0 1.2-.5 2-1.7 2M15 7.5v9.2c0 1.6.8 2.8 2.2 2.8.6 0 1.1-.2 1.6-.5"/>'),
+    omp: svgS('<circle cx="12" cy="12" r="9"/><path d="M8 9.2h8M10.2 9.2v5.8c0 .8-.3 1.3-1 1.5M13.8 9.2v5.4c0 1 .5 1.6 1.4 1.6"/>'),
+    agent: svgS('<path d="M12 3.2L19.6 7.6v8.8L12 20.8 4.4 16.4V7.6z"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>'),
+    plugin: svgS('<path d="M9 4.5v4.5M15 4.5v4.5M6.5 9h11v2.5a5.5 5.5 0 0 1-11 0V9zM12 17v3"/>'),
+    code: svgS('<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5.5l-3 13"/>'),
+    spark: svgS('<path d="M12 3.5l2.1 6.4L20.5 12l-6.4 2.1L12 20.5l-2.1-6.4L3.5 12l6.4-2.1z"/>'),
+    shell: svgS('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 10l3 2.2-3 2.2M12 14.5h4.5"/>'),
     collie: '<img src="icon.svg" alt="" style="width:20px;height:20px">',
   };
+  const KIND_GLYPH_ALIAS = { antigravity: "agy", "cursor-agent": "cursor", "oh-my-pi": "omp", openai: "codex" };
+  function engineGlyph(kind) {
+    const raw = String(kind || "").trim().toLowerCase();
+    const k = KIND_GLYPH_ALIAS[raw] || raw;
+    if (k && GLYPHS[k]) return GLYPHS[k];
+    if (raw && pluginById.has(raw)) return pluginGlyph(pluginById.get(raw));
+    return GLYPHS.agent;
+  }
   const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity", doubao: "doubao", cursor: "cursor", pi: "pi", omp: "omp", "oh-my-pi": "omp" };
   const pluginCatalogByMachine = new Map();
   const pluginById = new Map();
@@ -540,8 +550,7 @@
     if (src === "icon.svg") return GLYPHS.collie;
     return `<img src="${esc(src)}" alt="" style="width:20px;height:20px" class="av-bitmap">`;
   }
-  // #t17107: unknown agent kinds fall back to a unified local engine plugin glyph.
-  const glyph = (v) => v.name === ROUTER ? collieGlyphHTML() : !v.is_agent ? GLYPHS.shell : (GLYPHS[v.kind] || (pluginById.has(v.kind) ? pluginGlyph(pluginById.get(v.kind)) : GLYPHS.agent));
+  const glyph = (v) => v.name === ROUTER ? collieGlyphHTML() : !v.is_agent ? GLYPHS.shell : engineGlyph(v.kind);
 
   // ───────────────────────────── api (offer reload once on hub web version change)
   let webBuild = null;
@@ -970,8 +979,8 @@
   initManualPopover(pickBack);
   document.body.append(pickBack, pickPop);
   let pickOpen = null;
-  const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${GLYPHS[o.dataset.glyph] || ""}</span>`
-    : o.dataset.dot ? `<span class="pi"><span class="dot ${esc(o.dataset.dot)}"></span></span>` : "";
+  const optIcon = (o) => o.dataset.glyph ? `<span class="pi" aria-hidden="true">${engineGlyph(o.dataset.glyph)}</span>`
+    : o.dataset.dot ? `<span class="pi" aria-hidden="true"><span class="dot ${esc(o.dataset.dot)}"></span></span>` : "";
   function syncPick(sel) {
     const b = sel._pick;
     if (!b) return;
@@ -2121,8 +2130,7 @@
       // Each hub has its own Collie; only this hub's is "Collie" here.
       ...(a.name === ROUTER ? { name: "Collie · " + h.name, topic: "Collie · " + h.name } : {}) });
     const ms = s.machines && s.machines.length ? s.machines : [{ id: "", name: h.name, local: true, online: s.ok !== false }];
-    // A machine's custom alias (set on that hub) wins over its reported
-    // hostname when composing the federated "hub · machine" label.
+    // Prefer custom machine alias over raw hostname.
     const dispOf = (m) => String(m?.alias || "").trim() || m?.name || "";
     return {
       agents: (s.agents || []).map(fix), shells: (s.shells || []).map(fix),
@@ -4312,8 +4320,7 @@
   const workerStatus = (w) => resolveEffectiveWorkerStatus(w, (!w?.ended && w?.name) ? getAgentByName().get(w.name) : null);
   const workerBusy = (w) => !w.ended && ["working", "starting", "waiting", "retrying"].includes(workerStatus(w));
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
-  // What to call an agent: the session's own title; a handle like "agy-1" says
-  // nothing, so until there's a title use the folder it works in.
+  // Auto-generated agent handles (fall back to cwd until titled).
   const autoName = (n) => {
     const s = n || "";
     if (/^(claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi)-\d+$/.test(s)) return true;
@@ -4448,6 +4455,8 @@
     } else if (a.dataset.paneId !== undefined) {
       delete a.dataset.paneId;
     }
+    const glyphEl = a.querySelector(".glyph");
+    if (glyphEl && p.glyphHtml != null && glyphEl.innerHTML !== p.glyphHtml) glyphEl.innerHTML = p.glyphHtml;
     const nameEl = a.querySelector(".name");
     if (nameEl) {
       const stBadge = nameEl.querySelector(".item-st-badge");
@@ -4713,7 +4722,9 @@
     const done = Math.max(0, Math.min(total, Number(todo.done) || 0));
     const rawStep = Number(todo.step);
     const step = Number.isFinite(rawStep) && rawStep > 0 ? Math.min(total, rawStep) : done;
-    const ratio = `${step}/${total}`;
+    const ratio = step > 0
+      ? tx("worker.todoStepRatio", "第{step}/{total}步", { step, total })
+      : tx("worker.todoSteps", "{done}/{total} 步", { done, total });
     const cur = String(todo.current || "").trim() || (done >= total ? tx("worker.todoAllDone", "全部步骤已完成") : "");
     const text = cur ? `${ratio} · ${cur}` : ratio;
     const html = cur ? `<span class="sub-todo-ratio">${esc(ratio)}</span> · ${esc(cur)}` : `<span class="sub-todo-ratio">${esc(ratio)}</span>`;
@@ -4804,8 +4815,9 @@
     const nameInner = hasStBadge
       ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="item-st-badge is-${esc(effStatus)}">${esc(stBadgeText)}</span>`
       : `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span>`;
+    const glyphHtml = glyph(v);
     const card = `<a class="${itemCls}" href="${href}"${workerAttr}${paneAttr} title="${esc(cardTitle)}">
-      <span class="glyph">${glyph(v)}</span>
+      <span class="glyph">${glyphHtml}</span>
       <span class="body"><div class="name">${nameInner}</div>${line2Html}</span>
       <span class="${dotCls}" title="${esc(statusTitle)}" aria-hidden="true"></span></a>`;
     const thTip = linked ? (linked.title ? tx("side.openLinkedThread", "打开关联话题：{title}", { title: linked.title }) : tx("side.openLinkedThreadDefault", "打开关联话题抽屉")) : "";
@@ -4830,7 +4842,7 @@
         isCollieWorker, hasStBadge, stBadgeText, label, nmTitle, sub, sumText, sumFull,
         subCls, subText, subTitle,
         status: effStatus || "", statusTitle,
-        dotCls, subHtml,
+        dotCls, subHtml, glyphHtml,
         linked, thTip, thAria,
         canClose, closeWorkerName, closeWsId, closeTip, closeAria,
       },
@@ -4840,11 +4852,9 @@
     return itemSpec(v, workerThreadMap, allEntries).html;
   }
 
-  // Preferred human label for a machine: the user's custom alias first, then
-  // the raw reported hostname. Identity/routing always use m.id / m.name.
+  // Custom alias first, then hostname; identity/routing always use m.id/m.name.
   const machineDisplay = (m) => (String(m?.alias || "").trim()) || (m?.name || "") || "";
-  // Federated (other-hub) machines already carry the "hub · name" composition
-  // in m.name from tagState; local-hub machines prefer their additive alias.
+  // Federated machines carry "hub · name" in m.name; local machines prefer alias.
   const machineName = (id) => {
     const m = (state.machines || []).find((x) => x.id === (id || ""));
     if (!m) return id || tx("common.localMachine", "本机");
@@ -4910,8 +4920,7 @@
   function herdSigOf(v) {
     return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
   }
-  // "" for rows that never get a herd state (shells / router); otherwise one of
-  // error | retrying | blocked | running | unread | read-done.
+  // "" for shells/router; else error|retrying|blocked|running|unread|read-done.
   function herdStateOf(v) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
@@ -4992,8 +5001,7 @@
     const railCollieDot = $("#rail-collie-dot");
     if (railCollieDot) railCollieDot.hidden = !(totalPending > 0 || unreadCount > 0);
   }
-  // O(1)-ish click-frame sidebar active sync: toggles only active classes + unread badge
-  // without rebuilding #live-list/#recent-list/#shells innerHTML on route changes.
+  // Toggle active classes + unread badge in place without rebuilding list DOM.
   function syncSideActive(opts = {}) {
     const syncNavAct = (el, on) => {
       if (!el) return;
@@ -5066,8 +5074,7 @@
     sideRenderedOnce = true;
     const allEntries = chatEntries();
     const wtMap = computeWorkerThreadMap(null, allEntries);
-    // Plan A: the separate #attention section is gone; blocked rows are pinned
-    // to the top of #live-list inside renderSessions() (same stable order).
+    // Plan A: blocked rows pin to top of #live-list inside renderSessions().
 
     const machines = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: state.ok }]);
     const multi = machines.length > 1;
@@ -5200,8 +5207,7 @@
         const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
         if (!activeJump && collieProgScrollExpect.atBottom && !isCollieNearBottom(sc)
           && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX) {
-          // User scrolled significantly upward right after an instant bottom write
-          // (e.g. scrollbar drag or quick swipe within the 90ms guard window).
+          // User scrolled upward right after an instant bottom write.
           collieProgScrollExpect = null;
           programmaticScrollUntil = 0;
           return false;
@@ -5273,8 +5279,7 @@
     let pick = null;
     let pr = null;
 
-    // O(1) hit-test against the visible viewport top so off-screen `content-visibility: auto`
-    // messages are never forced to lay out by a full DOM scan or binary-search rects.
+    // Hit-test viewport top so off-screen content-visibility:auto rows skip layout.
     const hasEfp = typeof document.elementsFromPoint === "function" || typeof document.elementFromPoint === "function";
     if (hasEfp && sr.width > 0 && sr.height > 0 && typeof box.getBoundingClientRect === "function") {
       const br = box.getBoundingClientRect();
@@ -5924,8 +5929,7 @@
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
     view = next; current = next === "ext" ? null : id;
-    // Plan A: navigating to a pane is a view event — settle its herd cue so a
-    // finished row the user opens transitions 刚完工未读 → 已读完工.
+    // Opening a pane settles its unread-done herd cue.
     if (next === "pane" && id) markHerdSeenForPane(id);
     liveRevealTarget = next === "pane" || (next === "ext" && !id.startsWith("h:")) ? id : null;
     if (next === "auto" && autoHashTab) {
@@ -5942,8 +5946,7 @@
     ensureDockedSidebarInteractive();
     const colEl = $("#v-collie");
     const wasCollieParked = !!colEl?.classList?.contains("is-parked");
-    // Sync notebook steady state BEFORE revealing #v-collie so returning from another route
-    // never flashes an un-shifted frame or replays the notebook open transition.
+    // Sync notebook state before showing #v-collie to avoid layout flash.
     if (next === "collie") syncNotebookVisibility({ immediate: true });
     setCollieParked(next !== "collie");
     syncDrawerScrimsForViewport({ force: next === "collie" && !activeWorkerKey && !activeThreadRoot && !$("#app")?.classList?.contains("has-file") });
@@ -6595,8 +6598,10 @@
     const preview = st.preview || "";
     const open = !!st.open;
     const ariaLabel = st.ariaLabel || "Switch Collie engine";
+    const iconOf = typeof st.iconOf === "function" ? st.iconOf : null;
+    const ico = (k) => (iconOf ? `<span class="chp-eng-ico" aria-hidden="true">${iconOf(k)}</span>` : "");
     if (engines.length <= 1) {
-      return `<div class="pop-id-engine chp-engine-static">${esc(st.staticText || "")}</div>`;
+      return `<div class="pop-id-engine chp-engine-static">${ico(cur)}${esc(st.staticText || "")}</div>`;
     }
     const curEng = engines.find((e) => e && e.kind === cur);
     const triggerName = (st.triggerName)
@@ -6614,7 +6619,7 @@
       if (isCur) cls.push("is-current");
       if (isPrev) cls.push("is-preview");
       return `<button type="button" class="${cls.join(" ")}" role="option" aria-selected="${isCur ? "true" : "false"}" tabindex="${isCur ? "0" : "-1"}" data-engine-opt="${esc(k)}">
-          <span class="chp-eng-opt-name">${esc(name)}</span>
+          ${ico(k)}<span class="chp-eng-opt-name">${esc(name)}</span>
           ${checkSvg}
         </button>`;
     }).join("");
@@ -6623,7 +6628,7 @@
       : "";
     return `<div class="pop-id-engine chp-engine-dd" data-engine-dd>
         <button type="button" class="chp-eng-trigger" data-engine-menu-toggle aria-haspopup="listbox" aria-expanded="${open ? "true" : "false"}" aria-controls="chp-engine-menu" aria-label="${esc(st.triggerAria || triggerName)}">
-          <span class="chp-eng-trigger-name">${esc(triggerName)}</span>
+          ${ico(cur)}<span class="chp-eng-trigger-name">${esc(triggerName)}</span>
           ${caretSvg}
         </button>
         ${menuHtml}
@@ -6718,6 +6723,7 @@
       triggerName: chpEngineLabel(curWeb),
       triggerAria: tx("collie.head.engineTriggerAria", "切换引擎（当前：{engine}）", { engine: chpEngineLabel(curWeb) }),
       staticText: tx("collie.head.engine", "引擎 · {engine}", { engine }),
+      iconOf: engineGlyph,
     });
 
     const confirmBarHtml = preview ? `
@@ -7462,8 +7468,10 @@
 
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
   const WORKER_ERR_CHATTER = /\s(?:出错了(?:（已自动重试\s*\d+\s*次）)?[：:]|的\s+\S+\s+没有跑起来（或已退出），任务没发出去)/;
+  const WORKER_SLEEP_CHATTER = /^已自动休眠\s+\S+/;
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && (
     ((e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text)) ||
+    (e.tone === "info" && WORKER_SLEEP_CHATTER.test(e.text)) ||
     (e.tone === "error" && WORKER_ERR_CHATTER.test(e.text))
   );
   const isHiddenSuperEntry = (e) => {
@@ -14633,6 +14641,7 @@
               <span class="radio-circle" aria-hidden="true"></span>
               <span class="engine-info">
                 <span class="engine-name-line">
+                  <span class="engine-ico" aria-hidden="true">${engineGlyph(kind)}</span>
                   <span class="engine-name">${esc(eng.label || onbEngineName(kind))}</span>
                   <span class="engine-cmd">${esc(cli?.bin || chpKindKey(kind))}</span>
                   ${cli?.recommended ? `<span class="engine-rec-pill">${esc(tx("collie.onb.recPill", "推荐"))}</span>` : ""}
@@ -20563,8 +20572,7 @@
       if (ev.propertyName === "display" || ev.propertyName === "overlay") {
         releasePopoverClosePin(pop);
       } else if (ev.propertyName === "opacity") {
-        // Wait one frame after opacity reaches 0 so discrete display:none has
-        // committed before clearing fixed insets (prevents any (0,0) ghost frame).
+        // Clear fixed insets one frame after opacity hits 0.
         requestAnimationFrame(() => {
           if (pop._closePin === pin && !isPeerPopOpen(pop)) releasePopoverClosePin(pop);
         });
@@ -20605,8 +20613,7 @@
           pop._lastOpenRect = null;
         }
       } else if (isPeerPopOpen(pop)) {
-        // Pin while the menu is still fully anchored/painted; the modal-close
-        // path tears the anchor down right after hidePopover().
+        // Pin menu before modal close tears down anchor.
         pinPopoverForClose(pop);
         try { pop.hidePopover(); } catch {}
       }
@@ -20797,8 +20804,7 @@
       };
       clearTimeout(intModalCloseTabsTimer);
       if (supportsTopLayerExit()) {
-        // Keep tabs mounted during the 180ms top-layer exit fade so closing
-        // the modal doesn't snap its header layout mid-transition.
+        // Keep tabs mounted during top-layer exit fade.
         intModalCloseTabsTimer = setTimeout(clearTabs, 220);
       } else {
         clearTabs();
@@ -30996,8 +31002,7 @@
     _histIndexCache = { ref: arr, len: arr.length, byName, routers };
     return _histIndexCache;
   }
-  // workerHist: the ended session named name that a line at time at was
-  // about: the first of that name to end after it.
+  // First ended session named `name` that ended at/after `at`.
   const workerHist = (name, at) => {
     if (!name) return null;
     const list = getHistIndex().byName.get(name);
@@ -31010,8 +31015,7 @@
     }
     return best;
   };
-  // routerHist: the ended Collie session closest in time to an older
-  // handover/dream line written before explicit "h:<id>" refs.
+  // Ended Collie session closest to a legacy handover/dream line.
   const routerHist = (at) => {
     const t = +new Date(at);
     if (!t) return null;
@@ -31340,7 +31344,7 @@
         isAttn: false,
         timeMs,
         kind,
-        glyphHtml: GLYPHS[kind] || GLYPHS.agent,
+        glyphHtml: engineGlyph(kind),
         action: { kind: "worker", worker: w.name || "", paneId: "", histId },
       });
     }
@@ -31374,7 +31378,7 @@
         isAttn: stateBucket === "blocked",
         timeMs,
         kind: e.kind || "agent",
-        glyphHtml: GLYPHS[e.kind] || GLYPHS.agent,
+        glyphHtml: engineGlyph(e.kind),
         liveExt: !!e.live,
         extStatus: e.status || "unknown",
         action: { kind: "ext", extId: e.id },
@@ -31406,7 +31410,7 @@
         isAttn: false,
         timeMs,
         kind: h.kind || "agent",
-        glyphHtml: GLYPHS[h.kind] || GLYPHS.agent,
+        glyphHtml: engineGlyph(h.kind),
         action: { kind: "hist", histId: h.id },
       });
     }
@@ -31619,14 +31623,14 @@
       const where = [e.app || KIND_LABEL[e.kind] || e.kind, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
       const dot = e.live ? `<span class="dot ${esc(e.status || "unknown")}" title="${esc(EXT_STATE[e.status] || tx("ext.st.running", "正在运行"))}"></span>` : "";
       return `<li><a class="item ${e.live ? "" : "ended"}" href="#/x/${encodeURIComponent(e.id)}" title="${esc(name)}">
-        <span class="glyph">${GLYPHS[e.kind] || GLYPHS.agent}</span>
+        <span class="glyph">${engineGlyph(e.kind)}</span>
         <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(where)}</div></span>${dot}</a></li>`;
     };
     const histRow = (h) => {
       const name = histName(h);
       const sub = [KIND_LABEL[h.kind] || h.kind, many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean).join(" · ");
       return `<li><a class="item ended" href="#/h/${encodeURIComponent(h.id)}" title="${esc(name)}">
-        <span class="glyph">${GLYPHS[h.kind] || GLYPHS.agent}</span>
+        <span class="glyph">${engineGlyph(h.kind)}</span>
         <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div></span></a></li>`;
     };
 
@@ -32050,8 +32054,7 @@
     if (!ext.some((e) => e.id === id)) void loadExternal();
     renderExtHead();
     const mine = () => view === "ext" && extCur === id;
-    // The stream drops when the hub restarts or the computer reconnects:
-    // try again in a moment, keeping what is on screen.
+    // Reconnect SSE automatically while preserving on-screen content.
     let tries = 0, received = false;
     const connect = () => {
       const es = extStream = openES(`/api/external/${encodeURIComponent(id)}/chat`);
@@ -40597,8 +40600,7 @@
     return { layoutChanged: structureChanged };
   }
 
-  // Terminal dialogs arrive hard-wrapped at the terminal's width. Rebuild the
-  // paragraphs so the card can use its own width, and find the real question.
+  // Rewrap hard-wrapped terminal dialogs into paragraphs.
   const CJK = /[　-鿿＀-￯]/;
   function readDialog(text) {
     const raw = (text || "").split("\n");
@@ -40722,8 +40724,7 @@
     $("#kbd-toggle").classList.toggle("on", on);
   });
 
-  // A file path in a message: ~/… or /…, ending in a name with an extension.
-  // It runs on escaped text, so it never meets a raw quote or tag.
+  // Escaped file path token (~/... or /... with extension).
   const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8})(?![\w\/])/g;
   const NON_LINK_LOCAL_EXT_RE = /\.(?:plist|service|socket|timer|target|mount|path|slice|scope|sock|pid|lock|lck|dylib|so|dll|exe|dmg|pkg|deb|rpm|app|bin|o|a|class|pyc|pyo|wasm|mobileconfig|provisionprofile|xcodeproj|xcworkspace|pbxproj|icns|ttf|otf|woff2?|eot|pem|key|crt|cer|der|p12|pfx|keystore|jks|sqlite|sqlite3|db|db-shm|db-wal|swp|swo|bak|tmp)$/i;
   const NON_URL_HOST_EXT_RE = /\.(?:plist|service|socket|timer|target|mount|slice|scope|sock|pid|lock|lck|dylib|dll|exe|dmg|pkg|deb|rpm|bin|pyc|pyo|wasm|mobileconfig|xcodeproj|xcworkspace|pbxproj|icns|ttf|otf|woff2?|eot|pem|crt|cer|der|p12|pfx|keystore|jks|sqlite|sqlite3|swp|swo|bak|tmp|jsonl|yaml|yml|toml|conf|cfg|ini|env|txt|pdf|docx?|xlsx?|pptx?|csv|tsv|xml|html?|css|scss|less|tsx|jsx|mjs|cjs|cpp|hpp|java|swift|kt|vue|svelte|diff|patch|log|png|jpe?g|gif|webp|svg|bmp|ico|mp4|webm|m4v|tar|gz|tgz|bz2|xz|7z|rar)$/i;
@@ -41216,8 +41217,7 @@
     }
     return `<a ${fileLinkAttrs(rawPath, ep, ep)}${extraAttrs}>${escapedLabel}</a>`;
   }
-  // Strict RFC 4180 parser for CSV / TSV: handles quoted commas/tabs, escaped "" quotes,
-  // and embedded CR/LF newlines inside quoted fields, with a row cap for huge files.
+  // RFC 4180 CSV/TSV parser with row cap.
   function parseDelimitedTable(rawText, delimiter = ",", maxRows = CSV_MAX_PARSE_ROWS) {
     let text = String(rawText ?? "");
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
@@ -42468,8 +42468,7 @@
     ev.preventDefault();
     if (navCur > 0) goBack();
   });
-  // Images a message carries ("[image:~/.collie/images/….png]", saved from the
-  // agent's transcript on its computer) show as thumbnails; tap for the lightbox.
+  // Inline image token thumbnails -> lightbox.
   const IMG_TOKEN = /\[image:(~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg))\]\n?/gi;
   const thumbs = new Map();    // path -> object URL, kept so redraws don't refetch
   const thumbMeta = new Map(); // path -> { size, machine, path }
@@ -42641,8 +42640,7 @@
       <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
       ${pinActBtn(e.id, pinned)}</div>` : "";
   function copyTextSync(t) {
-    // Plain-HTTP LAN addresses and sandboxed-iframe focus transitions need synchronous textarea copy.
-    // Mount inside any open top-layer <dialog> because document.body is inert while showModal() is active.
+    // Sync textarea fallback (works on HTTP LAN & inside showModal dialogs).
     const ta = Object.assign(document.createElement("textarea"), { value: t });
     ta.setAttribute("readonly", "");
     ta.style.cssText = "position:fixed;inset-block-start:0;inset-inline-start:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none";
@@ -45062,8 +45060,7 @@
         queueNext();
         return;
       }
-      // Unpark at most ONE bounded batch per idle frame (1 layout + 1 paint pass well
-      // within the 16.6ms budget, avoiding multi-layout loops or 33ms post-glide bumps).
+      // Unpark one bounded batch per idle frame.
       const chunk = _parkedSuperRows.splice(0, 14);
       if (chunk.length) unparkSuperRowBatch(sc, chunk);
       if (_parkedSuperRows.length) {
@@ -54799,8 +54796,7 @@
     }
     return false;
   };
-  // Heuristic for \(...\) and \[...\] so genuine LaTeX formulas render while
-  // CommonMark-escaped prose like \(parens\) or \[brackets\] unescapes cleanly.
+  // Distinguish LaTeX \(...\)/\[...\] from escaped prose.
   function looksLikeLatexMath(raw) {
     const s = String(raw || "").trim();
     if (!s || /https?:\/\//i.test(s)) return false;
@@ -55588,7 +55584,7 @@
     const src = String(raw || "").trim();
     if (!src || !/<svg[\s>]/i.test(src)) return null;
     if (typeof DOMParser !== "function") return null;
-    // Inject SVG / XLink XML namespaces BEFORE parsing so DOMParser creates true SVGElement nodes (not null-namespace XML elements).
+    // Ensure SVG XML namespace before DOMParser.
     let xmlSrc = src;
     if (!/<svg\b[^>]*\bxmlns\s*=/i.test(xmlSrc)) {
       xmlSrc = xmlSrc.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -55820,8 +55816,7 @@
     const { natW, minW, vbH } = computeResponsiveSvgMetrics(svgEl, kind);
     svgEl.removeAttribute?.("height");
     svgEl.removeAttribute?.("width");
-    // Inline SVGs are pure vectors: let non-scrolling diagrams scale smoothly up to
-    // the reading column width while capping portrait SVGs to a comfortable max height.
+    // Scale vector SVGs to column width with portrait height cap.
     const maxW = (kind === "svg" && natW > 0 && vbH > 0)
       ? Math.max(minW, Math.ceil((560 * natW) / vbH))
       : 0;
@@ -57526,7 +57521,7 @@
           }
           return keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${applyInlineStyle(l)}</a>`);
         })
-        // Local Markdown links: [MergeStatus.tsx](file:///…/MergeStatus.tsx#L67-L84), [foo](./foo.md), [bar](../bar.md), [baz](sub/baz.md#L10)
+        // Local Markdown links (file://, relative, or sub/file.md#L10)
         .replace(/\[([^\]\n]+)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, label, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });
           if (!parsed) return full;
@@ -58192,8 +58187,7 @@
     }
   }
 
-  // Reconciles assistantEl.children[fromIdx..] against nextSlice while keeping
-  // children[0..fromIdx-1] permanently frozen and patching lists/tables/code blocks in place.
+  // Reconcile assistantEl.children[fromIdx..] in place, keeping prefix frozen.
   function patchAssistantBlocksFrom(curEl, fromIdx, nextSlice, dirtyNodes = null, animateNew = false) {
     if (!curEl || !curEl.children || typeof curEl.appendChild !== "function") return false;
     const allCurKids = Array.from(curEl.children);
@@ -60247,9 +60241,16 @@
   }
   let launchPluginsSeq = 0;
   let launchKindUserPicked = false;
+  function hydrateLaunchKindIcons() {
+    $("#kinds")?.querySelectorAll?.(".kind-ico[data-glyph]").forEach((el) => {
+      if (!el.firstElementChild) el.innerHTML = engineGlyph(el.dataset.glyph);
+    });
+  }
+  hydrateLaunchKindIcons();
   function renderLaunchPluginCards() {
     const kindsBox = $("#kinds");
     if (!kindsBox) return;
+    hydrateLaunchKindIcons();
     const prevChecked = $("input[name=kind]:checked")?.value || "";
     kindsBox.querySelectorAll(".plugin-kind-card").forEach((el) => el.remove());
     const plugins = standalonePluginsFor(pickMachine);
@@ -60261,7 +60262,7 @@
       lbl.title = p.installed
         ? `${p.label || p.id} · ${proto} (${p.command})`
         : tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: p.label || p.id });
-      lbl.innerHTML = `<input type="radio" name="kind" value="${esc(p.id)}"${prevChecked === p.id ? " checked" : ""}>${pluginGlyph(p)}<b>${esc(p.label || p.id)}</b><small data-cmd="${esc(p.id)}">${esc(p.id)}</small>`;
+      lbl.innerHTML = `<input type="radio" name="kind" value="${esc(p.id)}"${prevChecked === p.id ? " checked" : ""}><span class="kind-ico" aria-hidden="true">${pluginGlyph(p)}</span><b>${esc(p.label || p.id)}</b><small data-cmd="${esc(p.id)}">${esc(p.id)}</small>`;
       kindsBox.appendChild(lbl);
     }
     markKinds();

@@ -640,14 +640,15 @@ func TestWorkerGCAutoSleepHumanCopy(t *testing.T) {
 	resetHistoryForTest(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
-	// 1. Soft-cap memory release (LRU) + idle timeout + startup fault produce plain human copy without internal jargon.
+	// Soft-cap memory release (LRU) + idle timeout + startup fault hibernate silently in chat:main
+	// while still archiving resumable sessions, marking state ended, and waking SSE subscribers.
 	mac := &gcMockNode{panes: []gcMockPane{
 		{name: "mem-1", paneID: "m1:p1", wsID: "m1", kind: "claude", status: "idle", sess: "s1", screen: "> "},
 		{name: "mem-2", paneID: "m2:p1", wsID: "m2", kind: "claude", status: "idle", sess: "s2", screen: "> "},
 		{name: "idle-1", paneID: "m3:p1", wsID: "m3", kind: "claude", status: "idle", sess: "s3", screen: "> "},
 		{name: "fault-1", paneID: "m4:p1", wsID: "m4", kind: "", status: "idle", sess: "", screen: ""},
 	}}
-	_, sp := newWorkerGCTestEnv(t, mac, nil)
+	srv, sp := newWorkerGCTestEnv(t, mac, nil)
 	sp.st.Settings.WorkerMaxLivePerMachine = 1
 	idle30 := now.Add(-30 * time.Minute)
 	idle20 := now.Add(-20 * time.Minute)
@@ -657,6 +658,9 @@ func TestWorkerGCAutoSleepHumanCopy(t *testing.T) {
 	sp.st.Workers["mem-2"] = &Worker{Name: "mem-2", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m2:p1", WorkspaceID: "m2", Status: "idle", Session: "s2", IdleSince: &idle20, CreatedAt: idle20}
 	sp.st.Workers["idle-1"] = &Worker{Name: "idle-1", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m3:p1", WorkspaceID: "m3", Status: "idle", Session: "s3", IdleSince: &idle150, CreatedAt: idle150}
 	sp.st.Workers["fault-1"] = &Worker{Name: "fault-1", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m4:p1", WorkspaceID: "m4", Status: "idle", StartupFailed: true, IdleSince: &faultAt, CreatedAt: faultAt}
+
+	subCh, unsub := sp.subscribe()
+	defer unsub()
 
 	ctx := context.Background()
 	totalClosed := 0
@@ -668,26 +672,36 @@ func TestWorkerGCAutoSleepHumanCopy(t *testing.T) {
 		t.Fatalf("runWorkerGCSweep total closed = %d, want >= 3", totalClosed)
 	}
 
-	var texts []string
+	// Main chat timeline must stay silent: zero "已自动休眠" event rows.
 	for _, e := range sp.st.Entries {
 		if e.Role == "event" && strings.Contains(e.Text, "已自动休眠") {
-			texts = append(texts, e.Text)
+			t.Fatalf("auto-hibernation must stay silent in chat:main, got event: %+v", e)
 		}
 	}
-	joined := strings.Join(texts, "\n")
-	for _, want := range []string{
-		"已自动休眠 mem-1（为释放本机内存，记录已保留，随时可继续）",
-		"已自动休眠 idle-1（长时间闲置，记录已保留，随时可继续）",
-		"已自动休眠 fault-1（未能正常启动，已自动清理）",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("missing plain-language auto-sleep notice %q in:\n%s", want, joined)
+	// SSE subscribers must still be woken so sidebar/drawer reflect ended workers immediately.
+	select {
+	case <-subCh:
+	default:
+		t.Fatalf("expected SSE wakeup after silent auto-hibernation")
+	}
+	// Ended state + archive metadata preserved for resumable workers; startup fault marked failed without archive.
+	for _, name := range []string{"mem-1", "idle-1"} {
+		w := sp.st.Workers[name]
+		if w == nil || !w.Ended || w.Status != "done" || w.Hibernating {
+			t.Fatalf("worker %s state = %+v, want ended/done", name, w)
+		}
+		if arch := srv.findEndedByName(name); arch == nil || arch.Reason != "hibernated" || arch.Session == "" {
+			t.Fatalf("resumable worker %s missing archived hibernated session: %+v", name, arch)
 		}
 	}
-	for _, jargon := range []string{"活体", "软上限", "LRU", "--resume", "空壳进程", "休眠对账"} {
-		if strings.Contains(joined, jargon) {
-			t.Fatalf("auto-sleep notice leaked internal jargon %q:\n%s", jargon, joined)
-		}
+	if fw := sp.st.Workers["fault-1"]; fw == nil || !fw.Ended || fw.Status != "failed" || fw.PaneID != "" {
+		t.Fatalf("fault-1 state = %+v, want ended/failed with cleared pane", fw)
+	}
+	if arch := srv.findEndedByName("fault-1"); arch != nil {
+		t.Fatalf("fault-1 without session must not be archived: %+v", arch)
+	}
+	if keep := sp.st.Workers["mem-2"]; keep == nil || keep.Ended {
+		t.Fatalf("mem-2 should remain active within soft cap, got %+v", keep)
 	}
 }
 

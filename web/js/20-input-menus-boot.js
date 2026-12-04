@@ -1858,9 +1858,16 @@
   }
   let launchPluginsSeq = 0;
   let launchKindUserPicked = false;
+  function hydrateLaunchKindIcons() {
+    $("#kinds")?.querySelectorAll?.(".kind-ico[data-glyph]").forEach((el) => {
+      if (!el.firstElementChild) el.innerHTML = engineGlyph(el.dataset.glyph);
+    });
+  }
+  hydrateLaunchKindIcons();
   function renderLaunchPluginCards() {
     const kindsBox = $("#kinds");
     if (!kindsBox) return;
+    hydrateLaunchKindIcons();
     const prevChecked = $("input[name=kind]:checked")?.value || "";
     kindsBox.querySelectorAll(".plugin-kind-card").forEach((el) => el.remove());
     const plugins = standalonePluginsFor(pickMachine);
@@ -1872,7 +1879,7 @@
       lbl.title = p.installed
         ? `${p.label || p.id} · ${proto} (${p.command})`
         : tx("launch.missingTitle", "这台电脑上没装 {agent}", { agent: p.label || p.id });
-      lbl.innerHTML = `<input type="radio" name="kind" value="${esc(p.id)}"${prevChecked === p.id ? " checked" : ""}>${pluginGlyph(p)}<b>${esc(p.label || p.id)}</b><small data-cmd="${esc(p.id)}">${esc(p.id)}</small>`;
+      lbl.innerHTML = `<input type="radio" name="kind" value="${esc(p.id)}"${prevChecked === p.id ? " checked" : ""}><span class="kind-ico" aria-hidden="true">${pluginGlyph(p)}</span><b>${esc(p.label || p.id)}</b><small data-cmd="${esc(p.id)}">${esc(p.id)}</small>`;
       kindsBox.appendChild(lbl);
     }
     markKinds();

@@ -328,8 +328,7 @@
         queueNext();
         return;
       }
-      // Unpark at most ONE bounded batch per idle frame (1 layout + 1 paint pass well
-      // within the 16.6ms budget, avoiding multi-layout loops or 33ms post-glide bumps).
+      // Unpark one bounded batch per idle frame.
       const chunk = _parkedSuperRows.splice(0, 14);
       if (chunk.length) unparkSuperRowBatch(sc, chunk);
       if (_parkedSuperRows.length) {

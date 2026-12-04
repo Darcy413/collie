@@ -478,8 +478,7 @@
     }
     return `<a ${fileLinkAttrs(rawPath, ep, ep)}${extraAttrs}>${escapedLabel}</a>`;
   }
-  // Strict RFC 4180 parser for CSV / TSV: handles quoted commas/tabs, escaped "" quotes,
-  // and embedded CR/LF newlines inside quoted fields, with a row cap for huge files.
+  // RFC 4180 CSV/TSV parser with row cap.
   function parseDelimitedTable(rawText, delimiter = ",", maxRows = CSV_MAX_PARSE_ROWS) {
     let text = String(rawText ?? "");
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
@@ -1730,8 +1729,7 @@
     ev.preventDefault();
     if (navCur > 0) goBack();
   });
-  // Images a message carries ("[image:~/.collie/images/….png]", saved from the
-  // agent's transcript on its computer) show as thumbnails; tap for the lightbox.
+  // Inline image token thumbnails -> lightbox.
   const IMG_TOKEN = /\[image:(~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg))\]\n?/gi;
   const thumbs = new Map();    // path -> object URL, kept so redraws don't refetch
   const thumbMeta = new Map(); // path -> { size, machine, path }
@@ -1903,8 +1901,7 @@
       <button type="button" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}</button>
       ${pinActBtn(e.id, pinned)}</div>` : "";
   function copyTextSync(t) {
-    // Plain-HTTP LAN addresses and sandboxed-iframe focus transitions need synchronous textarea copy.
-    // Mount inside any open top-layer <dialog> because document.body is inert while showModal() is active.
+    // Sync textarea fallback (works on HTTP LAN & inside showModal dialogs).
     const ta = Object.assign(document.createElement("textarea"), { value: t });
     ta.setAttribute("readonly", "");
     ta.style.cssText = "position:fixed;inset-block-start:0;inset-inline-start:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none";
