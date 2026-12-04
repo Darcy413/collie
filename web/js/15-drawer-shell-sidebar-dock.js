@@ -1899,6 +1899,7 @@
         postCloseRender();
       } else if (!desktopMode && !switching) {
         reconcileMobileViewportAfterReturn();
+        flushPendingUnreadAnchor();
       }
     };
     if (opts.immediate || switching || reduced) {

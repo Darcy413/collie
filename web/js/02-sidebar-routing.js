@@ -1177,10 +1177,12 @@
       clearScrollReadTimer();
       cancelCollieLayoutLock();
       cancelInitialAnchor();
+      jumpSeq++;
       cancelActiveJump();
       activeCollieRestore = null;
       collieProgScrollExpect = null;
       pendingUnreadAnchorOnVisible = false;
+      pendingResumeAnchor = false;
       pendingOpen = false;
       if (superSearchOpen) closeSuperSearchFn?.(false);
       else hideSearchPanel();

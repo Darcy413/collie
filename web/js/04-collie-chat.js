@@ -48,8 +48,7 @@
   // Messages you sent that the hub's stream hasn't shown yet.
   const pendingSays = [];
   let pendingSaySeq = 0;
-  // Maps persisted server entry id -> prior optimistic _localId so incremental DOM
-  // patching promotes the existing bubble in-place without flashing or re-creating it.
+  // Persisted entry id -> optimistic _localId for in-place promotion.
   const promotedPendingKeys = new Map();
   function rememberPromotedPending(realId, localId) {
     if (!realId || !localId) return;
@@ -347,8 +346,7 @@
         return `\uE000${id}\uE001`;
       };
 
-      // 1) Strip & protect inline code spans (`code` or ``code with ` tick``)
-      //    so underscores/asterisks inside code stay intact while backticks vanish.
+      // 1) Strip inline code spans.
       s = s.replace(/(`+)([^\n`][\s\S]*?)\1/g, (_m, _ticks, inner) => {
         let body = inner;
         if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && /[^ ]/.test(body)) {
@@ -357,8 +355,7 @@
         return hold(body);
       });
 
-      // 2) Convert Markdown images ![alt](url) and links [label](url) to
-      //    "label (url)" (deduplicating [url](url) -> url), handling balanced parens.
+      // 2) Convert Markdown images/links to plain text.
       function replaceLinks(str) {
         let out = "";
         for (let i = 0; i < str.length; ) {
@@ -407,19 +404,18 @@
       }
       s = replaceLinks(s);
 
-      // 3) Unwrap Markdown autolinks (<https://...>) and protect bare URLs from emphasis rules.
+      // 3) Unwrap autolinks and protect bare URLs.
       s = s.replace(/<(https?:\/\/[^\s<>]+)>/g, (_m, u) => hold(u));
       s = s.replace(/https?:\/\/[^\x00-\x20<>()\uE000\uE001\x7f-\uffff]+/g, (u) => hold(u));
 
-      // 4) Unescape backslash-escaped Markdown punctuation as literal characters.
+      // 4) Unescape Markdown punctuation.
       s = s.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_m, ch) => hold(ch));
 
-      // 5) Strip light inline HTML (<br>, <details>, <summary>, <strong>, <mark>, <kbd>, etc.)
-      //    without disturbing <placeholders> or comparisons like a < b.
+      // 5) Strip light inline HTML tags.
       s = s.replace(/<br\s*\/?>/gi, "\n");
       s = s.replace(/<\/?(?:details|summary|strong|em|b|i|code|del|s|mark|kbd)(?:\s[^>]*)?>/gi, "");
 
-      // 6) Strip bold / italic / strikethrough / highlight markers cleanly.
+      // 6) Strip emphasis markers.
       for (let pass = 0; pass < 3; pass++) {
         const prev = s;
         s = s.replace(/\*\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*\*/g, "$1");
@@ -430,7 +426,7 @@
         s = s.replace(/(?<![A-Za-z0-9_=])==(?![=\s])([^\n]*?(?<![=\s]))==(?![A-Za-z0-9_=])/g, "$1");
         if (s === prev) break;
       }
-      // Remove stray unclosed ** adjacent to whitespace/punctuation/CJK while keeping 2**10 intact.
+      // Drop stray unclosed ** while keeping 2**10.
       s = s.replace(/(^|[^A-Za-z0-9])\*\*(?=\S)/g, "$1");
       s = s.replace(/(?<=\S)\*\*(?=$|[^A-Za-z0-9])/g, "");
       // Single * italic: preserve spacing/math like "2 * 3" and "2*3*4".
@@ -439,7 +435,7 @@
         s = s.replace(/(?<![\d*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\d*])/g, "$1");
         if (s === prev) break;
       }
-      // Single _ italic: strict non-word boundaries so snake_case_identifiers stay intact.
+      // Single _ italic at non-word boundaries.
       for (let pass = 0; pass < 2; pass++) {
         const prev = s;
         s = s.replace(/(^|[^\w])_([^\s_](?:[^_\n]*?[^\s_])?)_(?=$|[^\w])/g, "$1$2");
@@ -3106,8 +3102,7 @@
       const mapped = allMsgToRoot.get(rId);
       if (mapped && mapped !== rId) originRootByPeerThread.set(pKey, mapped);
     }
-    // Only show `↳ N 条回复 >` at the end of each contiguous run of a thread,
-    // skipping hidden in-place replies so the visible target message always owns the entry pill.
+    // Show thread entry pill at the end of each contiguous run.
     const showEntryOn = new Set();
     const visibleTalk = [];
     for (const m of entries) {
@@ -3297,22 +3292,25 @@
     const baseThreshold = narrow() ? SUPER_JUMP_DIST_MOBILE : SUPER_JUMP_DIST;
     let target = null;
     let threshold = baseThreshold;
+    let unreadBelowFold = false;
     if (view === "collie" && !pendingOpen && !superJumpHiding && unreadCount > 0 && dist > AT_BOTTOM_PX) {
       target = computeUnreadJumpTarget(sc, $("#super-thread"));
-      if (target && !target.fitsAtBottom) threshold = AT_BOTTOM_PX;
+      unreadBelowFold = !!(target?.anchorEl && target.rawTop > sc.scrollTop + sc.clientHeight - 24);
+      if (target && (!target.fitsAtBottom || unreadBelowFold)) threshold = AT_BOTTOM_PX;
     }
     const show = view === "collie" && !pendingOpen && !superJumpHiding && dist > threshold;
     const stage = show && target?.isStage1 ? "unread-start" : "latest";
+    const isStage1 = stage === "unread-start";
+    const compactCount = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : "";
+    const badgeMode = isStage1 && compactCount ? 2 : (show && !isStage1 && unreadCount > 0 && unreadBelowFold && compactCount) ? 1 : 0;
     const visibleNow = !btn.hidden && !btn.hasAttribute?.("data-closing");
-    const uiKey = `${show ? 1 : 0}|${stage}|${unreadCount}`;
+    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}`;
     if (uiKey === _lastJumpUiKey && visibleNow === show) return;
     const unreadIncreased = show && unreadCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
     _lastJumpUiKey = uiKey;
     _prevJumpShow = show;
     _prevJumpUnread = show ? unreadCount : 0;
     btn.dataset.stage = stage;
-    const isStage1 = stage === "unread-start";
-    const compactCount = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : "";
     const ariaText = isStage1
       ? tx("collie.jumpUnreadStart", "跳到未读开头，{n} 条未读", { n: unreadCount })
       : unreadCount > 0
@@ -3320,10 +3318,11 @@
         : tx("collie.jumpLatest", "跳到最新");
     const badgeEl = $("#super-jump-badge", btn);
     if (badgeEl) {
-      if (isStage1 && compactCount) {
+      if (badgeMode === 2) {
         if (typeof document?.createElement === "function" && typeof document?.createTextNode === "function" && typeof badgeEl.replaceChildren === "function") {
           let numEl = badgeEl.querySelector?.(".sj-n");
           if (!numEl) {
+            rollCounterSlot(badgeEl, "", false);
             numEl = document.createElement("span");
             numEl.className = "sj-n";
             badgeEl.replaceChildren(numEl, document.createTextNode(tx("collie.unreadPillSuffix", " 未读")));
@@ -3342,10 +3341,17 @@
       } else {
         const oldNum = badgeEl.querySelector?.(".sj-n");
         if (oldNum) rollCounterSlot(oldNum, "", false);
-        rollCounterSlot(badgeEl, "", false);
-        if (badgeEl.textContent !== "") badgeEl.textContent = "";
-        if (badgeEl.innerHTML !== "") badgeEl.innerHTML = "";
-        badgeEl.hidden = true;
+        if (badgeMode === 1) {
+          if (oldNum) { badgeEl.textContent = ""; badgeEl.innerHTML = ""; }
+          rollCounterSlot(badgeEl, compactCount, unreadIncreased);
+          if (typeof badgeEl.replaceChildren !== "function" && badgeEl.innerHTML !== compactCount) badgeEl.innerHTML = compactCount;
+          badgeEl.hidden = false;
+        } else {
+          rollCounterSlot(badgeEl, "", false);
+          if (badgeEl.textContent !== "") badgeEl.textContent = "";
+          if (badgeEl.innerHTML !== "") badgeEl.innerHTML = "";
+          badgeEl.hidden = true;
+        }
       }
     }
     btn.classList.toggle("stage-unread", isStage1);
@@ -3372,7 +3378,7 @@
     }
   }
   function maybeScheduleReadAtBottom(opts = {}) {
-    if (view !== "collie" || document.hidden || collieLayoutLock) return;
+    if (isMainChatObscuredForRead(true)) return;
     if ((!unreadAnchorApplied && computeUnreadInfo().count > 0) || collieInitialAnchor?.mode === "unread") return;
     const latestId = latestPersistedEntryId();
     if (!latestId) return;
@@ -3384,9 +3390,10 @@
     commitChatRead(latestId, opts);
     updateSuperJump();
   }
+  let olderGuardUntil = 0, collieScrollDir = 0, collieLastST = 0;
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
-    if (view !== "collie" || document.hidden || collieLayoutLock || collieInitialAnchor) return;
-    if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil) return;
+    if (isMainChatObscuredForRead(true) || collieInitialAnchor) return;
+    if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
     if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
     if (activeThreadRoot) return;
     const curN = entryIdNum(readCursorId);
@@ -3396,6 +3403,7 @@
       maybeScheduleReadAtBottom();
       return;
     }
+    if (collieScrollDir < 0) return;
     const unreadNow = computeUnreadInfo();
     if (!unreadNow.count) return;
     const box = $("#super-thread");
@@ -3690,10 +3698,16 @@
     const finalSnap = keepPos && scroller
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
       : null;
+    if (added) {
+      clearScrollReadTimer();
+      olderGuardUntil = performance.now() + 800;
+      collieScrollDir = -1;
+    }
     if (!bgFetch || added) {
       const earlierPrepend = added && !bgFetch;
       renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
     }
+    if (scroller) collieLastST = scroller.scrollTop;
     return added;
   }
   const entrySelector = (id) => {
@@ -3735,6 +3749,7 @@
     }, 1450);
   }
   function cancelActiveJump() {
+    superJumpHiding = false;
     const j = activeJump;
     if (!j) return;
     activeJump = null;
@@ -3760,9 +3775,11 @@
   }
   function abortJumpOnUserScroll() {
     if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding) {
+      const wasHiding = superJumpHiding;
       cancelActiveJump();
       jumpSeq++;
       programmaticScrollUntil = 0;
+      if (wasHiding) updateSuperJump();
     }
   }
   function measureJumpTargetTop(sc, el) {
@@ -3772,7 +3789,7 @@
     const maxTop = Math.max(0, sc.scrollHeight - ch);
     const rawTop = sc.scrollTop + (mr.top - sr.top);
     const topPad = 24;
-    // Keep short/medium hits unobstructed by the floating .super-jump pill (42px above composer).
+    // Keep hits clear of floating .super-jump pill.
     const bottomReserve = ch >= 260 ? 48 : 16;
     const availH = Math.max(40, ch - topPad - bottomReserve);
     let topOffset;
@@ -4090,8 +4107,7 @@
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
   }
-  // Legacy quotes created before worker events stored quote.entry: locate the
-  // worker's nearest preceding timeline event in main chat without leaving it.
+  // Legacy quotes without quote.entry: locate worker's nearest preceding event.
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
     const seq = ++jumpSeq;

@@ -541,7 +541,8 @@ const mkEntry = (num, role, text, extra = {}) => ({
   T.updateSuperJump();
   assert.equal(T.computeUnreadJumpTarget().fitsAtBottom, true, "1 unread fits on single screen at bottom");
   assert.equal(superJump.dataset.stage, "latest", "single-screen unread skips stage 1 to avoid empty 2-step click");
-  assert.equal(superJumpBadge.hidden, true);
+  assert.equal(superJumpBadge.hidden, false, "single-screen unread below viewport still surfaces compact unread count badge");
+  assert.equal(superJumpBadge.textContent, "1", "single-screen compact badge shows unread count without stage-1 pill suffix");
   curRowHeight = 140;
 
   // ─── B. Earlier-Message In-Place Settling · Asymmetric Hybrid & 0px Drift ───

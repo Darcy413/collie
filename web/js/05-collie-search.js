@@ -483,18 +483,19 @@
   }
   function hasPendingUnreadImages(box, sepEl) {
     if (!box || !sepEl || typeof box.querySelectorAll !== "function") return false;
-    const imgs = box.querySelectorAll("img");
-    if (!imgs || !imgs.length) return false;
     const canCompare = typeof sepEl.compareDocumentPosition === "function";
-    for (let i = 0; i < imgs.length; i++) {
-      const img = imgs[i];
+    const afterSep = (el) => !canCompare || !!(sepEl.compareDocumentPosition(el) & 4);
+    for (const img of box.querySelectorAll("img") || []) {
       if (!img) continue;
       const hasSrc = !!img.getAttribute?.("src");
       const pendingThumb = !hasSrc && !!img.parentElement?.classList?.contains?.("thumb") && !img.parentElement.classList.contains("broken");
-      const loadingImg = hasSrc && img.complete === false;
-      if (!pendingThumb && !loadingImg) continue;
-      if (canCompare && !(sepEl.compareDocumentPosition(img) & 4)) continue;
-      return true;
+      if (!pendingThumb && !(hasSrc && img.complete === false)) continue;
+      if (afterSep(img)) return true;
+    }
+    for (const el of box.querySelectorAll(".rv-mermaid.is-pending, .rv-svg.is-pending, .md-math-pending, video.att-video-el") || []) {
+      if (!el) continue;
+      if (el.tagName === "VIDEO" && ((el.readyState || 0) >= 1 || el.closest?.(".att-video-card")?.classList?.contains("is-ready"))) continue;
+      if (afterSep(el)) return true;
     }
     return false;
   }
@@ -509,6 +510,7 @@
     const fitsAtBottom = maxTop <= 0 || sepTop - UNREAD_TOP_PAD >= maxTop;
     if (fitsAtBottom) {
       activeCollieRestore = null;
+      setCollieBottomStick(true);
       markProgrammaticScroll(120);
       scroller.scrollTop = scroller.scrollHeight;
       noteCollieProgScrollPos(scroller, true);
@@ -523,7 +525,7 @@
   function applyInitialAnchor(fromResize = false) {
     if (!collieInitialAnchor) return;
     if (view !== "collie") { cancelInitialAnchor(); return; }
-    if (document.hidden || pendingUnreadAnchorOnVisible) return;
+    if (isMainOverlayBlocked() || pendingUnreadAnchorOnVisible) return;
     if (performance.now() > collieInitialAnchor.until) { cancelInitialAnchor(); return; }
     if (activeThreadRoot || collieLayoutLock || olderBusy) return;
     const box = $("#super-thread"), sc = box?.parentElement;
@@ -592,6 +594,7 @@
     const timer = setTimeout(() => {
       const wasAutoBottom = collieInitialAnchor?.mode === "unread-auto" && collieInitialAnchor.atBottom;
       cancelInitialAnchor();
+      syncCollieResizeBaseline();
       if (wasAutoBottom) maybeScheduleReadAtBottom({ deferCursor: true });
     }, INITIAL_ANCHOR_MS);
     collieInitialAnchor = { mode, atBottom: mode === "bottom" || !!opts.atBottom, until, timer, ro, lastH: sc.scrollHeight, lastCH: sc.clientHeight };
@@ -1756,12 +1759,13 @@
       removed++;
     }
     let tailCollieEl = null;
-    if (tailCandidates.length > 0 && tailCandidates.length <= 2) {
+    if (tailCandidates.length > 0) {
+      const canAnim = opts.allowEnterAnim && tailCandidates.length <= 2;
       for (const cand of tailCandidates) {
         if (!cand.alreadyAnimated && cand.it.role === "collie" && !tailCollieEl) {
           tailCollieEl = cand.el;
         }
-        if (opts.allowEnterAnim && !cand.alreadyAnimated && armSuperRowEnter(cand.el, cand.it.role)) {
+        if (canAnim && !cand.alreadyAnimated && armSuperRowEnter(cand.el, cand.it.role)) {
           animated++;
         }
       }
@@ -1891,7 +1895,7 @@
   }
   const isDesktopThreadSideBySide = () => !!(activeThreadRoot && isDesktopDrawerViewport() && $("#app")?.classList?.contains("has-thread"));
   function snapCollieStickBottom(sc = viewScroller("collie")) {
-    if (view !== "collie" || !sc || collieInitialAnchor || activeCollieRestore || olderBusy || activeJump) return;
+    if (view !== "collie" || !sc || isMainOverlayBlocked() || collieInitialAnchor || activeCollieRestore || olderBusy || activeJump) return;
     if (isDesktopThreadSideBySide()) return;
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;

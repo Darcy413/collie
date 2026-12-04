@@ -510,6 +510,7 @@
       }
     }
     syncNotebookExpanded();
+    if (!wantOpen && !wasHidden) flushPendingUnreadAnchor();
     if (immediate && !stateUnchanged) {
       if (typeof requestAnimationFrame === "function") {
         _noNotesAnimRAF = requestAnimationFrame(() => { _noNotesAnimRAF = requestAnimationFrame(() => { _noNotesAnimRAF = 0; col.classList.remove("no-notes-anim"); }); });

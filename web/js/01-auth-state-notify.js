@@ -14,8 +14,7 @@
   let loginPairFailed = false;
   const esClosedState = () => (typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2);
   const esOpenState = () => (typeof EventSource !== "undefined" && typeof EventSource.OPEN === "number" ? EventSource.OPEN : 1);
-  // True only when showLogin() has actually mounted the login screen (#login visible & #app hidden).
-  // Guards real browser auth transitions without misfiring in headless/VM harnesses that skip boot().
+  // Mounted login screen only (#login visible & #app hidden).
   const isLoginVisible = () => Boolean($("#login") && !$("#login").hidden && (!$("#app") || $("#app").hidden));
   function cancelSessionAutoRecover() {
     if (sessionRecoverTimer) { clearTimeout(sessionRecoverTimer); sessionRecoverTimer = 0; }
@@ -572,13 +571,41 @@
       el.classList.toggle("off", !isOn);
     }
   }
+  let pendingResumeAnchor = false, unreadSepDirty = false;
+  function armResumeAnchor() {
+    if (view !== "collie" || !booted || cachePreAuth || isLoginVisible()) return;
+    const sc = viewScroller("collie");
+    if (!sc || isCollieNearBottom(sc)) pendingResumeAnchor = true;
+  }
+  function clearUnreadMarker() {
+    if (sessionUnreadMarkerId) unreadSepDirty = true;
+    sessionUnreadMarkerId = "";
+    if (collieInitialAnchor?.mode === "unread" || collieInitialAnchor?.mode === "unread-auto") cancelInitialAnchor();
+    if (activeCollieRestore?.unreadSep) activeCollieRestore = null;
+  }
+  function reanchorCollieUnread(noAnim, clearMarker) {
+    cancelInitialAnchor();
+    activeCollieRestore = null;
+    unreadAnchorApplied = false;
+    if (clearMarker) sessionUnreadMarkerId = "";
+    renderSuper(noAnim ? { unreadAnchor: true, noEnterAnim: true } : { unreadAnchor: true });
+  }
+  function resumeStream(reason) {
+    armResumeAnchor();
+    connect();
+    reconnectActiveAuxStreams(true);
+    silentRevalidateOnResume(reason);
+  }
   function applyLiveSuper(rawSup, opts = {}) {
     const fromCacheReconcile = !!opts.fromCacheReconcile;
+    const fromResume = pendingResumeAnchor && !fromCacheReconcile;
+    if (fromResume) pendingResumeAnchor = false;
     const prevHydrated = hydratedFromCache && !liveSuperSynced;
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
-    const beforeScroll = fromCacheReconcile && view === "collie" ? viewScroller("collie") : null;
+    const beforeScroll = (fromCacheReconcile || fromResume) && view === "collie" ? viewScroller("collie") : null;
     const wasAtBottom = beforeScroll ? isCollieNearBottom(beforeScroll) : true;
+    const prevCached = fromCacheReconcile ? chatEntries() : null;
     sup = normSup(rawSup, { skipSpill: prevHydrated });
     chpHandleLiveRouter(sup.router);
     liveSuperGen++;
@@ -598,27 +625,34 @@
       renderRouterPendingBars();
       if (view === "collie") {
         const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
-        const shouldReanchorUnread = !userScrolledSinceCacheHydrate && (
+        const uncachedFirst = unreadNow.count > 0 && !!unreadNow.firstUnreadId
+          && !prevCached?.some((e) => e?.id === unreadNow.firstUnreadId);
+        const shouldReanchorUnread = (!userScrolledSinceCacheHydrate && (
           (unreadNow.count > 0 && (wasAtBottom || unreadNow.firstUnreadId !== cachedUnreadFirstId))
           || (unreadNow.count === 0 && !!cachedUnreadFirstId && !wasAtBottom)
-        );
+        )) || (wasAtBottom && uncachedFirst);
         if (shouldReanchorUnread) {
-          cancelInitialAnchor();
-          activeCollieRestore = null;
-          unreadAnchorApplied = false;
-          sessionUnreadMarkerId = "";
-          renderSuper({ unreadAnchor: true, noEnterAnim: true });
+          reanchorCollieUnread(true, true);
         } else {
+          if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
           renderSuper({ noEnterAnim: true });
         }
         const sc = viewScroller("collie");
-        if (!shouldReanchorUnread && sc && isCollieNearBottom(sc)) {
-          maybeScheduleReadAtBottom();
-        }
+        if (!shouldReanchorUnread && !uncachedFirst && sc && isCollieNearBottom(sc)) maybeScheduleReadAtBottom();
       }
       cachedUnreadFirstId = "";
       userScrolledSinceCacheHydrate = false;
       collieUserGestureSinceHydrate = false;
+    } else if (fromResume && view === "collie") {
+      const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
+      if (unreadNow.count > 0 && wasAtBottom) {
+        renderSide();
+        renderRouterPendingBars();
+        reanchorCollieUnread(false, true);
+      } else {
+        if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
+        scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER);
+      }
     } else {
       scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (view === "collie" ? LIVE_SUPER : 0));
     }
@@ -656,7 +690,7 @@
           scheduleSnapCacheWrite();
         }
       } catch {
-        // Silent background catch-up: keep existing DOM visible without flashing errors.
+        // Keep existing DOM visible on catch-up error.
       } finally {
         resumeRevalidateInFlight = null;
       }
@@ -672,9 +706,7 @@
     sseWatchdogTimer = setInterval(() => {
       if (document.hidden || !booted || cachePreAuth || isLoginVisible()) return;
       if (!liveEv || liveEv.readyState === esClosedState() || (lastSSEActivityAt > 0 && Date.now() - lastSSEActivityAt > SSE_ZOMBIE_MS)) {
-        connect();
-        reconnectActiveAuxStreams(true);
-        silentRevalidateOnResume("watchdog");
+        resumeStream("watchdog");
       }
     }, 15000);
   }
@@ -754,14 +786,16 @@
       setConnDotState(false);
       try { await api("/api/session"); } catch {}
       if (isLoginVisible() || liveEv !== ev) return;
-      // A restart or proxy 502 closes EventSource permanently; reconnect with
-      // capped exponential backoff and release the closed handle first.
+      // Reconnect permanently closed EventSource with backoff.
       if (ev.readyState === esClosedState() && liveEv === ev && !liveEvRetryTimer) {
         const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(liveEvRetryAttempt, 3)));
         liveEvRetryAttempt++;
         liveEvRetryTimer = setTimeout(() => {
           liveEvRetryTimer = 0;
-          if (liveEv === ev && !isLoginVisible() && !document.hidden) connect();
+          if (liveEv === ev && !isLoginVisible() && !document.hidden) {
+            armResumeAnchor();
+            connect();
+          }
         }, delay);
       }
     };
@@ -802,52 +836,22 @@
     const evClosed = !liveEv || liveEv.readyState === esClosedState();
     const quietMs = lastSSEActivityAt > 0 ? (Date.now() - lastSSEActivityAt) : 0;
     const evStale = hiddenMs >= RESUME_SSE_RECYCLE_MS || quietMs >= SSE_FOCUS_STALE_MS || liveEv?.readyState !== esOpenState();
-    if (evClosed || evStale) {
-      connect();
-    }
+    if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS) armResumeAnchor();
+    if (evClosed || evStale) connect();
     reconnectActiveAuxStreams(evClosed || evStale || hiddenMs >= RESUME_SSE_RECYCLE_MS);
     if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
       silentRevalidateOnResume("visible");
     }
   });
-  addEventListener("pageshow", (ev) => {
-    if (!ev?.persisted) return;
-    if (isLoginVisible()) {
-      trySelfHealFromLogin();
-      return;
-    }
+  const bindResumeEv = (name, guard) => addEventListener(name, (ev) => {
+    if (guard && !guard(ev)) return;
+    if (isLoginVisible()) { trySelfHealFromLogin(); return; }
     if (!$("#login")?.hidden) return;
-    if (offlineBootPending) {
-      cancelBootRetry();
-      boot();
-      return;
-    }
-    if (booted && !cachePreAuth) {
-      // Unconditionally recycle liveEv on bfcache restore: CriOS/WKWebView can
-      // report readyState === OPEN on a half-open dead TCP socket.
-      connect();
-      reconnectActiveAuxStreams(true);
-      silentRevalidateOnResume("pageshow");
-    }
+    if (offlineBootPending) { cancelBootRetry(); boot(); return; }
+    if (booted && !cachePreAuth) resumeStream(name);
   });
-  addEventListener("online", () => {
-    if (isLoginVisible()) {
-      trySelfHealFromLogin();
-      return;
-    }
-    if (!$("#login")?.hidden) return;
-    if (offlineBootPending) {
-      cancelBootRetry();
-      boot();
-      return;
-    }
-    if (booted && !cachePreAuth) {
-      // Unconditionally recycle liveEv on network transitions (Wi-Fi <-> cellular).
-      connect();
-      reconnectActiveAuxStreams(true);
-      silentRevalidateOnResume("online");
-    }
-  });
+  bindResumeEv("pageshow", (ev) => !!ev?.persisted);
+  bindResumeEv("online");
   addEventListener("focus", () => {
     if (document.hidden || !booted || cachePreAuth || isLoginVisible()) return;
     const now = Date.now();
@@ -855,16 +859,11 @@
     lastFocusProbeAt = now;
     const evDead = !liveEv || liveEv.readyState !== esOpenState();
     const evQuiet = lastSSEActivityAt > 0 && (now - lastSSEActivityAt) > SSE_FOCUS_STALE_MS;
-    if (evDead || evQuiet) {
-      connect();
-      reconnectActiveAuxStreams(true);
-      silentRevalidateOnResume("focus");
-    }
+    if (evDead || evQuiet) resumeStream("focus");
   });
   syncAnimPowerState();
 
-  // A finished agent you have open here has been seen: the hub then shows
-  // it as idle everywhere (herdr itself only counts its own terminal).
+  // Mark finished pane seen across devices.
   const seenAt = new Map();
   function markSeen(v) {
     if (v.status !== "done" || document.hidden || Date.now() - (seenAt.get(v.pane_id) || 0) < 3000) return;
@@ -1158,8 +1157,7 @@
     }, 440);
     justSettledTimers.set(id, tid);
   }
-  // Mirrors markSuperAnimatedKey's bounded insertion-order eviction so a long
-  // session with hundreds of decisions cannot grow the seen-set without bound.
+  // Bounded insertion-order eviction matching markSuperAnimatedKey.
   function markReceiptAnimSeen(k) {
     if (!k) return;
     if (receiptAnimSeen.size >= SUPER_ANIM_MAX_KEYS) {
@@ -1763,7 +1761,8 @@
       locN = 0;
       store.set(CHAT_READ_KEY, "");
     }
-    const curN = entryIdNum(readCursorId);
+    const prevReadN = entryIdNum(readCursorId);
+    const curN = prevReadN;
     if (curN > 0 && maxN > 0 && curN > maxN && srvN < curN) {
       readCursorId = "";
     }
@@ -1774,6 +1773,9 @@
         : locId;
       if (bestId !== readCursorId) readCursorId = bestId;
       if (entryIdNum(bestId) > locN) store.set(CHAT_READ_KEY, bestId);
+    }
+    if (srvN > prevReadN && sessionUnreadMarkerId && entryIdNum(sessionUnreadMarkerId) <= entryIdNum(readCursorId) && computeUnreadInfo(entries, readCursorId).count === 0) {
+      clearUnreadMarker();
     }
   }
   function sendChatReadNow(entryId, keepalive = false) {
@@ -1983,7 +1985,7 @@
       }
       return _topicReadState;
     }
-    // Reset cleanly if connected to a fresh/reset hub whose numeric IDs restarted below base.
+    // Reset if hub numeric IDs restarted below base.
     const b = _topicReadState.base;
     if (maxMark && b?.id && entryIdPrefix(b.id) === "e" && entryIdPrefix(maxMark.id) === "e" && b.n > 0 && maxMark.n > 0 && b.n > maxMark.n) {
       _topicReadState = { v: 1, base: maxMark, topics: {} };
@@ -1999,15 +2001,21 @@
     if (th.rootId) return "r:" + th.rootId;
     return "";
   }
+  function topicExplicitCursor(th) {
+    const topics = _topicReadState?.topics;
+    if (!topics || !th) return null;
+    let best = null;
+    const k1 = th.topicKey ? ("t:" + th.topicKey) : "";
+    const k2 = th.rootId ? ("r:" + th.rootId) : "";
+    if (k1 && topics[k1]) best = topics[k1];
+    if (k2 && topics[k2] && (!best || isTopicMarkAfter(topics[k2], best))) best = topics[k2];
+    return best;
+  }
   function topicEffectiveCursor(th) {
     if (!_topicReadState) return null;
     let best = _topicReadState.base?.id ? _topicReadState.base : null;
-    const topics = _topicReadState.topics;
-    if (!topics) return best;
-    const k1 = th?.topicKey ? ("t:" + th.topicKey) : "";
-    const k2 = th?.rootId ? ("r:" + th.rootId) : "";
-    if (k1 && topics[k1] && (!best || isTopicMarkAfter(topics[k1], best))) best = topics[k1];
-    if (k2 && topics[k2] && (!best || isTopicMarkAfter(topics[k2], best))) best = topics[k2];
+    const exp = topicExplicitCursor(th);
+    if (exp && (!best || isTopicMarkAfter(exp, best))) best = exp;
     return best;
   }
   function topicLatestUnreadCandidate(th) {
@@ -2069,7 +2077,9 @@
     if (!key) return false;
     let changed = false;
     const cur = topicEffectiveCursor(th);
-    if (isTopicMarkAfter(mark, cur)) {
+    const isRealTopic = (th.totalCount || 0) >= 2 || !!th.topic;
+    const needMain = !opts.skipMainSync && isRealTopic && entryIdNum(readCursorId) > 0 && mark.n > entryIdNum(readCursorId) && isTopicMarkAfter(mark, topicExplicitCursor(th));
+    if (isTopicMarkAfter(mark, cur) || needMain) {
       _topicReadState.topics[key] = mark;
       if (th.topicKey && th.rootId) {
         const rootKey = "r:" + th.rootId;
@@ -2091,10 +2101,29 @@
     }
     if (changed) {
       _topicReadGen++;
-      if (!opts.skipRender && thPopList) {
-        const info = opts.threadInfo || computeReplyThreads(allEntries);
-        renderCollieThreadsMenu(info, allEntries);
+      const info = (!opts.skipRender && thPopList) || !opts.skipMainSync ? (opts.threadInfo || computeReplyThreads(allEntries)) : null;
+      if (!opts.skipMainSync) {
+        const curN = entryIdNum(readCursorId);
+        if (curN > 0 && _topicReadState && allEntries.length) {
+          let advId = "";
+          for (let i = 0; i < allEntries.length; i++) {
+            const e = allEntries[i];
+            if (!isSubstantiveUnread(e) || entryIdNum(e.id) <= curN) continue;
+            const rid = info?.allMsgToRoot?.get(e.id) || "", t = rid ? info.allThreads?.get(rid) : null;
+            if (!t) break;
+            const em = topicMarkOf(e), tc = topicExplicitCursor(t);
+            if (!em || !tc || isTopicMarkAfter(em, tc)) break;
+            advId = e.id;
+          }
+          if (advId) {
+            commitChatRead(advId);
+            if (computeUnreadInfo(allEntries, readCursorId).count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
+            updateSuperJump();
+            renderSide();
+          }
+        }
       }
+      if (!opts.skipRender && thPopList) renderCollieThreadsMenu(info, allEntries);
     }
     return changed;
   }
@@ -2124,7 +2153,7 @@
     const info = opts.threadInfo || computeReplyThreads(entries);
     for (const th of (info?.allThreads || info?.threads)?.values() || []) {
       if (isTopicCursorUnread(th)) {
-        if (markTopicRead(th, null, { entries, threadInfo: info, skipRender: true })) changed = true;
+        if (markTopicRead(th, null, { entries, threadInfo: info, skipRender: true, skipMainSync: true })) changed = true;
       }
     }
     if (clearAllTopicDwellTimers(true)) changed = true;
@@ -2137,14 +2166,22 @@
     }
     return changed;
   }
-  function isMainChatObscuredForRead(allowSideDrawer = false) {
-    if (view !== "collie" || document.hidden || collieLayoutLock) return true;
-    const desktopDrawer = typeof isDesktopDrawerViewport === "function" ? isDesktopDrawerViewport() : true;
-    const wideNotes = typeof isWideNotesViewport === "function" ? isWideNotesViewport() : true;
-    if (!wideNotes && notesOpen) return true;
-    const hasRightDrawer = !!(activeThreadRoot || activeWorkerKey || !$("#file-view")?.hidden);
-    if (hasRightDrawer && (!desktopDrawer || !allowSideDrawer)) return true;
-    return false;
+  function isMainOverlayBlocked() {
+    if (document.hidden) return true;
+    if (view !== "collie") return false;
+    const desk = typeof isDesktopDrawerViewport === "function" ? isDesktopDrawerViewport() : true;
+    const wide = typeof isWideNotesViewport === "function" ? isWideNotesViewport() : true;
+    return (!wide && notesOpen) || (!desk && !!(activeThreadRoot || activeWorkerKey || !$("#file-view")?.hidden));
+  }
+  function isMainChatObscuredForRead(allowSide = false) {
+    return view !== "collie" || !!collieLayoutLock || isMainOverlayBlocked()
+      || (!allowSide && !!(activeThreadRoot || activeWorkerKey || !$("#file-view")?.hidden));
+  }
+  function flushPendingUnreadAnchor() {
+    if (!pendingUnreadAnchorOnVisible || view !== "collie" || isMainOverlayBlocked()) return false;
+    pendingUnreadAnchorOnVisible = false;
+    reanchorCollieUnread(false, false);
+    return true;
   }
   function resolveSuperEntryNode(box, entryId) {
     if (!box || !entryId) return null;
@@ -2264,8 +2301,7 @@
       }
       if (ordered.length > 1) ordered.sort((a, b) => a.pos - b.pos);
       if (ordered.length) {
-        // Unread candidates sit in chronological DOM order in #super-thread; binary-search
-        // the viewport window so off-screen content-visibility:auto entries avoid layout reads.
+        // Binary-search viewport window to avoid off-screen layout reads.
         const rects = new Array(ordered.length);
         const rectAt = (idx) => rects[idx] || (rects[idx] = ordered[idx].el.getBoundingClientRect());
         let lo = 0, hi = ordered.length - 1, firstIdx = ordered.length;
@@ -2298,7 +2334,7 @@
       const vis = visibleIds.has(cand.id);
       if (vis) {
         if (fromUserScroll) {
-          if (markTopicRead(th, cand, { entries, threadInfo: info, skipRender: true })) changed = true;
+          if (markTopicRead(th, cand, { entries, threadInfo: info, skipRender: true, skipMainSync: true })) changed = true;
           continue;
         }
         remainingUnread++;
@@ -2320,7 +2356,7 @@
                 && typeof curSc.getBoundingClientRect === "function"
                 && isEntryVisibleInMainViewport(targetId, curBox, curSc.getBoundingClientRect());
               if (stillVis) {
-                markTopicReadByEntryId(targetId, curEntries, { threadInfo: curInfo });
+                markTopicReadByEntryId(targetId, curEntries, { threadInfo: curInfo, skipMainSync: true });
               } else if (_topicInViewEntryIds.delete(targetId)) {
                 _topicReadGen++;
                 if (thPopList) renderCollieThreadsMenu(curInfo, curEntries);
@@ -2347,7 +2383,7 @@
   function normSup(s, opts = null) {
     s.hasPending = Array.isArray(s.pending);
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
-    // Smoothly migrate any legacy cached kind="later" pending items into pinned without flashing stale badges.
+    // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {
       const pinIds = new Set(s.pinned.map((p) => p?.id).filter(Boolean));
       const cleanPending = [];
@@ -2542,8 +2578,7 @@
     gmFlip(fl, root, 195);
   }
 
-  // Keyed in-place list patcher for sidebar lists (#live-list, #shells, #recent-list, #rail-live):
-  // reuses untouched rows and patches changed worker cards in-place so .active state and .dot.working spin phase never flicker.
+  // Keyed in-place list patcher for sidebar lists.
   function patchSidebarItemInPlace(li, item) {
     if (!item?.patch || !li || typeof li.querySelector !== "function") return false;
     const p = item.patch;

@@ -433,7 +433,7 @@
     if (!id || dismissedLocal.has(id)) return;
     const keepSnap = pqKeepSnap(id);
     dismissedLocal.add(id);
-    markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true });
+    markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
     if (replyTo?.entry === id) setReply(null);
     renderSide();
     if (view === "collie") renderSuper(keepSnap ? { restore: keepSnap } : undefined);
@@ -460,7 +460,7 @@
     const added = [];
     for (const id of targets) {
       dismissedLocal.add(id);
-      markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true });
+      markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
       added.push(id);
       if (replyTo?.entry === id) setReply(null);
       if (openInlineDecisionId === id) { openInlineDecisionId = null; lastInlineFocusMeta = null; }

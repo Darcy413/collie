@@ -1354,7 +1354,7 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 	if !isSilentPick && entryID != "" && ev.OnEntry != nil {
 		ev.OnEntry(entryID)
 	}
-	if thread == mainThread && entryID != "" {
+	if thread == mainThread && entryID != "" && (ev.ChatType != "group" || isSilentPick) {
 		_, _, _ = sp.MarkChatRead(entryID)
 	}
 	if isSilentPick && hasDB {

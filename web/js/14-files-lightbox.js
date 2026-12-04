@@ -2417,18 +2417,20 @@
     const p = vid.dataset?.videoPath || "";
     const vw = vid.videoWidth || 0;
     const vh = vid.videoHeight || 0;
-    if (vw > 0 && vh > 0) {
-      vid.width = vw;
-      vid.height = vh;
-      if (p) {
-        if (videoDims.size >= 200) {
-          const oldest = videoDims.keys().next().value;
-          if (oldest !== undefined) videoDims.delete(oldest);
-        }
-        videoDims.set(p, { w: vw, h: vh });
+    if (vw > 0 && vh > 0 && p) {
+      if (videoDims.size >= 200) {
+        const oldest = videoDims.keys().next().value;
+        if (oldest !== undefined) videoDims.delete(oldest);
       }
+      videoDims.set(p, { w: vw, h: vh });
     }
-    vid.closest?.(".att-video-card")?.classList?.add("is-ready");
+    withCollieStreamScrollAnchor(vid, () => {
+      if (vw > 0 && vh > 0) {
+        vid.width = vw;
+        vid.height = vh;
+      }
+      vid.closest?.(".att-video-card")?.classList?.add("is-ready");
+    });
   }, true);
   document.addEventListener("error", (e) => {
     const vid = e.target;

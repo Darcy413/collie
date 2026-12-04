@@ -2858,7 +2858,10 @@
         wdScrim.style.opacity = "";
         wdScrim.hidden = true;
       }
-      if (!desktopMode && !switching) reconcileMobileViewportAfterReturn();
+      if (!desktopMode && !switching) {
+        reconcileMobileViewportAfterReturn();
+        flushPendingUnreadAnchor();
+      }
     };
     let glided = false;
     if (opts.immediate || switching || reduced) {

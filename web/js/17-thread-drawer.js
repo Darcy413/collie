@@ -438,10 +438,24 @@
     syncNotebookExpanded();
     if (done) done();
   }
+  function rerenderSuperKeepPos() {
+    const sc = viewScroller("collie");
+    if (!sc) return;
+    const keep = !isCollieNearBottom(sc) ? captureCollieAnchor(sc) : null;
+    renderSuper(keep ? { restore: { ...keep, atBottom: false }, once: true, noEnterAnim: true } : { noEnterAnim: true });
+  }
   npThreadsReadAllEl?.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
     markAllTopicsRead();
+    const latestId = latestPersistedEntryId();
+    if (latestId) commitChatRead(latestId, { immediate: true });
+    const hadMarker = !!sessionUnreadMarkerId;
+    clearUnreadMarker();
+    pendingUnreadAnchorOnVisible = false;
+    if (hadMarker && view === "collie") rerenderSuperKeepPos();
+    else updateSuperJump();
+    renderSide();
   });
   thPopList?.addEventListener("click", (e) => {
     const toggleBtn = e.target.closest("[data-th-inactive-toggle]");
@@ -1845,7 +1859,12 @@
         tdScrim.style.opacity = "";
         tdScrim.hidden = true;
       }
-      if (!desktopMode && !switching) reconcileMobileViewportAfterReturn();
+      if (!desktopMode && !switching) {
+        reconcileMobileViewportAfterReturn();
+        if (opts.rerender !== false && !flushPendingUnreadAnchor() && unreadSepDirty && !sessionUnreadMarkerId) {
+          rerenderSuperKeepPos();
+        }
+      }
     };
     const postCloseSync = () => {
       if (activeThreadRoot || appEl.classList.contains("has-thread")) return;
