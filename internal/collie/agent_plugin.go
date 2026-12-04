@@ -655,6 +655,16 @@ func expandPluginCommandForShell(command, home string) string {
 	return cmd
 }
 
+// customCommandDetectKind resolves the Herdr detection target configured for a
+// custom command launch (built-in engine override or standalone TUI plugin):
+// explicit ov.DetectAs takes precedence, falling back to fallbackKind.
+func customCommandDetectKind(ov EngineLaunchOverride, fallbackKind string) string {
+	if detectAs := strings.TrimSpace(ov.DetectAs); detectAs != "" {
+		return detectAs
+	}
+	return strings.TrimSpace(fallbackKind)
+}
+
 // buildCustomCommandLine builds the POSIX shell command typed into a fresh Herdr
 // pane for a built-in engine override or custom TUI plugin.
 //
@@ -676,10 +686,7 @@ func buildCustomCommandLine(ov EngineLaunchOverride, defaultDetectAs string, col
 			tokens = append(tokens, k+"="+shellQuote(ov.Env[k]))
 		}
 	}
-	detectAs := strings.TrimSpace(ov.DetectAs)
-	if detectAs == "" {
-		detectAs = strings.TrimSpace(defaultDetectAs)
-	}
+	detectAs := customCommandDetectKind(ov, defaultDetectAs)
 	if !hasHerdrAgentEnv && detectAs != "" && !strings.EqualFold(detectAs, "none") {
 		tokens = append(tokens, "HERDR_AGENT="+shellQuote(detectAs))
 	}

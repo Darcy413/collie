@@ -1474,10 +1474,7 @@ func (s *Server) startCustomCommandAgent(ctx context.Context, machine, herdrKind
 }
 
 func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine, herdrKind string, ov EngineLaunchOverride, name, cwd, label string, args []string, initialPrompt string) (paneID, wsID string, err error) {
-	detectKind := strings.TrimSpace(ov.DetectAs)
-	if detectKind == "" {
-		detectKind = herdrKind
-	}
+	detectKind := customCommandDetectKind(ov, herdrKind)
 	trustKind := herdrKind
 	if !strings.EqualFold(detectKind, "none") && detectKind != "" {
 		trustKind = detectKind

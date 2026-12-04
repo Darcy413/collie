@@ -1716,6 +1716,59 @@ func (sp *Super) routerLaunchLocked() *routerLaunchConfig {
 	return sp.routerLaunch
 }
 
+func normalizeKindToken(raw string) string {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	if canon, ok := kinds[k]; ok {
+		return canon
+	}
+	return k
+}
+
+// routerExpectedLiveKindLocked resolves the canonical Herdr agent kind expected
+// on the live router pane for wantKind. Standalone TUI plugins reuse their
+// launch detection rule (detect_as, falling back to the plugin ID) so a pane
+// reported as the underlying native engine matches when config is in sync while
+// mismatched pane types still report pending=true.
+func (sp *Super) routerExpectedLiveKindLocked(wantKind string, st Settings) string {
+	wantNorm := normalizeKindToken(wantKind)
+	if wantNorm == "" {
+		return ""
+	}
+	if _, isBuiltin := kinds[wantNorm]; isBuiltin {
+		if ov, ok := st.EngineOverrides[wantNorm]; ok && strings.TrimSpace(ov.Command) != "" {
+			if det := customCommandDetectKind(ov, wantNorm); det != "" && !strings.EqualFold(det, "none") {
+				return normalizeKindToken(det)
+			}
+		} else if sp != nil && sp.s != nil && (sp.s.dataDir != "" || sp.dir != "" || sp.s.home != "") {
+			if p := sp.s.localBuiltinOverridePlugin(wantNorm); p != nil {
+				if det := customCommandDetectKind(p.toLaunchOverride(), wantNorm); det != "" && !strings.EqualFold(det, "none") {
+					return normalizeKindToken(det)
+				}
+			}
+		}
+		return wantNorm
+	}
+	var spec *AgentPluginSpec
+	if sp != nil {
+		if sp.s != nil {
+			spec = sp.s.localStandalonePlugin(wantNorm)
+		} else if sp.dir != "" {
+			for _, p := range DiscoverAgentPlugins(sp.dir).Plugins {
+				if !p.BuiltinOverride && p.ID == wantNorm {
+					spec = p
+					break
+				}
+			}
+		}
+	}
+	if spec != nil && spec.Protocol == "tui" {
+		if det := customCommandDetectKind(spec.toLaunchOverride(), spec.ID); det != "" && !strings.EqualFold(det, "none") {
+			return normalizeKindToken(det)
+		}
+	}
+	return wantNorm
+}
+
 func (sp *Super) routerPendingLocked(liveKind string, st Settings) bool {
 	want := routerLaunchOf(st)
 	if launch := sp.routerLaunchLocked(); launch != nil {
@@ -1727,11 +1780,13 @@ func (sp *Super) routerPendingLocked(liveKind string, st Settings) bool {
 			return true
 		}
 	}
-	liveNorm := kinds[liveKind]
-	if liveNorm == "" {
-		liveNorm = liveKind
+	liveNorm := normalizeKindToken(liveKind)
+	wantNorm := normalizeKindToken(want.Kind)
+	if liveNorm == "" || wantNorm == "" || liveNorm == wantNorm {
+		return false
 	}
-	return liveNorm != "" && want.Kind != "" && liveNorm != want.Kind
+	expected := sp.routerExpectedLiveKindLocked(wantNorm, st)
+	return expected != "" && liveNorm != expected
 }
 
 // ---------------------------------------------------------------- router micro-status
