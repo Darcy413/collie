@@ -2647,6 +2647,9 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 
 func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, format string) {
 	format = kind
+	if kind == windowsCodexKind {
+		format = "codex"
+	}
 	isBuiltInNative := kind == "claude" || kind == "codex" || kind == "agy"
 	if !isBuiltInNative && !isBridgeKind(kind) {
 		format = "acp"

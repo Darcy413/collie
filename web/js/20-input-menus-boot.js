@@ -1926,7 +1926,7 @@
       const fileOv = builtinFileOverrideFor(k, pickMachine);
       const settingsOv = ovMap[k] && ovMap[k].command ? ovMap[k] : null;
       const hasOverrideInstalled = (fileOv && fileOv.installed) || !!settingsOv;
-      const missing = Array.isArray(have) && k in AGENT_LABEL && !have.includes(k) && !hasOverrideInstalled;
+      const missing = (k === "windows-codex" && !Array.isArray(have)) || (Array.isArray(have) && k in AGENT_LABEL && !have.includes(k) && !hasOverrideInstalled);
       r.disabled = missing;
       if (card) {
         card.hidden = missing;

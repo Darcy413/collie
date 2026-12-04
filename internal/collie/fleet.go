@@ -862,7 +862,7 @@ func shouldFallbackBridgePrompt(kind, status, title, errMsg string, launchPendin
 	case "claude", "codex", "agy", "antigravity", "gemini":
 		return false
 	}
-	if isBridgeTerminalTitle(title) {
+	if kind == windowsCodexKind || isBridgeTerminalTitle(title) {
 		return true
 	}
 	if isHerdrUnsupportedPromptErr(errMsg) {
