@@ -221,10 +221,12 @@
           <button type="button" class="hdr-btn plan-b-btn" id="collie-head-btn"
                   popovertarget="collie-head-pop" aria-haspopup="dialog" aria-expanded="false"
                   aria-controls="collie-head-pop" data-i18n-aria="collie.head.popAria"
+                  data-i18n-title="collie.head.popTitle" title="切换模型、引擎与查看上下文"
                   aria-label="Collie 模型与上下文">
             <span class="plan-title">Collie</span>
             <span class="dot sm online" id="collie-head-dot" aria-hidden="true"></span>
             <span class="plan-b-human" id="collie-head-human">在线</span>
+            <span class="plan-b-model" id="collie-head-model" hidden></span>
             <span class="plan-b-nudge" id="collie-head-nudge" hidden>
               <svg class="c-ring-svg" id="collie-head-ring" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
                 <circle class="c-ring-track" cx="8" cy="8" r="6"></circle>
@@ -393,19 +395,6 @@
           <textarea id="super-input" rows="1" data-i18n-placeholder="collie.inputPlaceholder" placeholder="告诉 Collie 你要做什么…" enterkeyhint="send"></textarea>
           <div class="cbar">
             <button type="button" class="icon-btn attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-label="添加图片或文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-            <div class="chips is-collapsed" id="t-bar">
-              <button type="button" class="dispatch-pill" id="t-toggle" aria-expanded="false" aria-controls="t-controls" data-i18n-title="collie.dispatchTitle" title="按记忆偏好优先；点击可临时指定本次派活目标">
-                <span class="dp-lbl" id="t-toggle-lbl" data-i18n="collie.dispatchDefault">派活 · 默认</span>
-                <svg class="dp-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
-              </button>
-              <div class="dispatch-controls" id="t-controls" hidden>
-                <select id="t-machine" data-pick="chip" data-i18n-pick-title="collie.dispatchMachineTitle" data-i18n-title="collie.dispatchMachineTitle" data-title="这次在哪台电脑上做" title="这次在哪台电脑上做"></select>
-                <select id="t-kind" data-pick="chip" data-i18n-pick-title="collie.dispatchKindTitle" data-i18n-title="collie.dispatchKindTitle" data-title="这次派哪个 agent" title="这次派哪个 agent"></select>
-                <select id="t-model" data-pick="chip" data-i18n-pick-title="collie.dispatchModelTitle" data-i18n-title="collie.dispatchModelTitle" data-title="这次用哪个模型" title="这次用哪个模型"></select>
-                <select id="t-effort" data-pick="chip" data-i18n-pick-title="effort.title" data-i18n-title="effort.title" data-title="思考强度" title="思考强度"></select>
-              </div>
-              <button type="button" class="dispatch-reset" id="t-reset" data-i18n="collie.dispatchReset" data-i18n-title="collie.dispatchResetTitle" data-i18n-aria="collie.dispatchResetTitle" title="恢复默认派活" aria-label="恢复默认派活" hidden>恢复默认</button>
-            </div>
             <span class="spacer"></span>
             <button class="send" type="submit" data-i18n-title="common.sendEnter" title="发送 (Enter)"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
           </div>

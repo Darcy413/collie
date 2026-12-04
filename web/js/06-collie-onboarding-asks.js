@@ -275,7 +275,7 @@
       store.set("autoTab", autoTab);
       syncAutoTabsUI(autoTab);
       if (view === "auto") loadAuto();
-      else location.hash = "#/auto";
+      else location.hash = "#/auto?tab=integrations";
     }
   });
   // Approved Style-A border-collie mark (prototype COLLIE_SVG), currentColor so
@@ -305,6 +305,7 @@
     launchErrSig: "",
     selectedKind: "",
     selectedModel: "",
+    readySavingModel: "",
     models: {},           // webKind -> /api/models info
     modelsLoaded: {},
     scanning: false,
@@ -345,7 +346,12 @@
     if (cli && cli.name) return cli.name;
     return CHP_ENGINE_SHORT[wk] || kind || "";
   }
-  function onbModelInfo(kind) { return onb.models[kind] || { models: [], default: "" }; }
+  function onbModelInfo(kind) {
+    const cur = onb.models[kind];
+    if (cur?.models?.length) return cur;
+    const cached = kind ? modelInfoResolved[chpKindKey(kind) + "@"] : null;
+    return cached?.models?.length ? cached : (cur || { models: [], default: "" });
+  }
   function onbHumanModelId(raw) {
     const id = String(raw || "").split("/").pop().replace(/_/g, "-").trim();
     if (!id) return "";
@@ -390,10 +396,35 @@
     return onbDefaultModelId(kind);
   }
   function onbReadyModel() {
-    const d = onb.data;
-    const kind = onbWebKind((sup.router && sup.router.kind) || d?.current || onb.selectedKind);
-    const modelId = (sup.router && sup.router.model) || d?.model || (kind ? onbDefaultModelId(kind) : "");
+    const d = onb.data, r = sup.router || {}, useSet = chpUseSettingsBase(r);
+    const kind = onbWebKind((useSet && chpSettingsBase.router_kind) || r.kind || d?.current || onb.selectedKind);
+    const defId = kind ? onbDefaultModelId(kind) : "";
+    const modelId = useSet
+      ? (chpSettingsBase.router_model || defId || r.model || d?.model || "")
+      : (r.model || d?.model || defId);
     return { kind, modelId, label: modelId ? onbModelLabel(kind, modelId) : "" };
+  }
+  function onbFastRecModel(kind, models, defId, activeId) {
+    if (models.length < 2) return { id: "", fast: false };
+    const tok = (w) => new RegExp(`(?:^|[-_/:(\\s])${w}(?:$|[-_/:)\\s])`, "i");
+    const find = (w) => models.find((m) => m && tok(w).test(`${m.id} ${m.label || ""}`));
+    const base = String(activeId || defId || "").match(/^(.+)-(?:off|minimal|low|medium|high|xhigh|max)$/i);
+    const hit = (base && models.find((m) => m?.id?.toLowerCase() === base[1].toLowerCase() + "-medium"))
+      || find("sonnet") || find("medium")
+      || (kind === "cursor" && models.find((m) => m?.id?.toLowerCase() === "auto"))
+      || find("(?:mini|flash|fast)");
+    if (hit) return { id: hit.id, fast: true };
+    return defId && models.some((m) => m?.id === defId) ? { id: defId, fast: false } : { id: "", fast: false };
+  }
+  function onbReadyQuickModels(kind, activeId) {
+    const info = onbModelInfo(kind), all = (info.models || []).filter((m) => m?.id);
+    if (all.length < 2) return { list: [], rec: { id: "", fast: false }, hasMore: false };
+    const rec = onbFastRecModel(kind, all, info.default || "", activeId);
+    if (all.length <= 4) return { list: all, rec, hasMore: false };
+    const want = new Set([activeId, rec.id, info.default].filter((id) => id && all.some((m) => m.id === id)));
+    for (const m of all) if (want.size < 4 && !/orchestrator/i.test(m.id)) want.add(m.id);
+    for (const m of all) if (want.size < 4) want.add(m.id);
+    return { list: all.filter((m) => want.has(m.id)), rec, hasMore: all.length > want.size };
   }
   function onbPhase() {
     if (onb.loadState !== "ok") return "loading";
@@ -457,6 +488,8 @@
       onb.guideCli,
       onb.selectedKind,
       onb.selectedModel,
+      onb.readySavingModel,
+      onbReadyModel().modelId,
       onb.data ? [onb.data.current || "", onb.data.model || "", onb.data.scanned_at || ""].join("|") : "",
       cliSig,
       engSig,
@@ -464,6 +497,7 @@
       errSig,
       (sup.router && sup.router.status) || "",
       sup.router && sup.router.alive ? 1 : 0,
+      sup.router && sup.router.pending ? 1 : 0,
       shouldShowMobileNudge() ? 1 : 0,
     ].join("§");
   }
@@ -505,6 +539,8 @@
       onb.data = d;
       onb.loadState = "ok";
       const kinds = onbEngineRows().map((e) => e.kind);
+      const curKind = onbWebKind((sup.router && sup.router.kind) || d.current);
+      if (curKind && !kinds.includes(curKind)) kinds.push(curKind);
       if (!onb.selectedKind || !kinds.includes(onb.selectedKind)) {
         const cur = onbWebKind(d.current);
         onb.selectedKind = cur && kinds.includes(cur) ? cur : (kinds[0] || "");
@@ -541,6 +577,21 @@
       ? tx("collie.onb.readySub", "当前使用 {model}。直接发一句话，它会理解上下文并在本机并行推进。", { model: rm.label })
       : tx("collie.onb.readySubNoModel", "已检测到本机可用引擎。直接发一句话，它会理解上下文并在本机并行推进。");
     const engName = onbEngineName(rm.kind || onb.selectedKind);
+    const quick = onbReadyQuickModels(rm.kind || onb.selectedKind, rm.modelId);
+    const busy = !!(onb.readySavingModel || chpModelSaving !== null);
+    let quickHtml = "";
+    if (quick.list.length >= 2) {
+      const hasChk = quick.list.some((m) => m.id === rm.modelId);
+      const chk = `<svg class="ready-model-chk" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>`;
+      const chips = quick.list.map((m, i) => {
+        const on = m.id === rm.modelId, isRec = quick.rec.id === m.id;
+        const recTag = isRec ? `<span class="ready-model-rec">${esc(quick.rec.fast ? tx("collie.onb.fastRecTag", "快 · 推荐") : tx("collie.onb.recPill", "推荐"))}</span>` : "";
+        const ttl = isRec && quick.rec.fast ? ` title="${esc(tx("collie.onb.fastRecTitle", "推荐快速档"))}"` : "";
+        return `<button type="button" class="ready-model-chip${onb.readySavingModel === m.id ? " is-saving" : ""}${isRec ? " is-rec" : ""}" role="radio" aria-checked="${on}" tabindex="${on || (!hasChk && !i) ? 0 : -1}" data-onb-ready-model="${esc(m.id)}"${ttl}${busy ? " disabled" : ""}>${on ? chk : ""}<span class="ready-model-name">${esc(m.label || onbHumanModelId(m.id))}</span>${recTag}</button>`;
+      }).join("");
+      const more = quick.hasMore ? `<button type="button" class="ready-model-more" data-onb-open-pop>${esc(tx("collie.onb.moreModels", "更多"))}</button>` : "";
+      quickHtml = `<div class="ready-models-row"><div class="ready-models" role="radiogroup" aria-label="${esc(tx("collie.onb.readyModelsAria", "常用模型快选"))}">${chips}</div>${more}</div>`;
+    }
     const ideas = ONB_IDEAS.map((idea) => `
           <button type="button" class="idea-btn" data-idea="${esc(tx(idea.promptKey, idea.promptZh))}">
             <span>${esc(tx(idea.labelKey, idea.labelZh))}</span>
@@ -555,7 +606,7 @@
             <span class="ready-switch-hint"><span>${esc(tx("collie.onb.switchHint", "换引擎"))}</span>${ONB_CHEV_SVG}</span>
           </button>
           <p class="onb-sub onb-ready-sub">${esc(sub)}</p>
-        </div>
+        </div>${quickHtml}
         <div class="ready-ideas" role="group" aria-label="${esc(tx("collie.onb.ideasAria", "一键开聊示例"))}">${ideas}
         </div>${renderMobileNudgeHtml("onb")}
       </div>
@@ -812,12 +863,37 @@
     } catch {}
   }
 
+  async function onbPickReadyModel(modelId) {
+    if (!modelId || onb.readySavingModel || chpModelSaving !== null) return;
+    if (modelId === onbReadyModel().modelId) return;
+    onb.readySavingModel = modelId;
+    try { renderSuper({ force: true }); } catch {}
+    try {
+      await chpPickModel(modelId);
+    } finally {
+      onb.readySavingModel = "";
+      try { renderSuper({ force: true }); } catch {}
+    }
+  }
+
   function onbEnsureBound() {
     if (onb.bound) return;
     const box = $("#super-thread");
     if (!box || typeof box.addEventListener !== "function") return;
     onb.bound = true;
     box.addEventListener("click", (e) => { void onbThreadClick(e); });
+    box.addEventListener("keydown", (e) => {
+      const chip = e.target?.closest?.(".ready-models [data-onb-ready-model]");
+      const chips = chip ? Array.from(chip.closest(".ready-models")?.querySelectorAll?.("[data-onb-ready-model]") || []) : [];
+      const i = chips.indexOf(chip);
+      if (i < 0 || chips.length < 2) return;
+      const n = e.key === "ArrowRight" || e.key === "ArrowDown" ? (i + 1) % chips.length
+        : e.key === "ArrowLeft" || e.key === "ArrowUp" ? (i - 1 + chips.length) % chips.length
+        : e.key === "Home" ? 0 : e.key === "End" ? chips.length - 1 : -1;
+      if (n < 0) return;
+      e.preventDefault();
+      chips[n].focus?.({ preventScroll: true });
+    });
     box.addEventListener("toggle", (e) => {
       const d = e.target && e.target.closest ? e.target.closest("details.tech-details") : null;
       if (d) onb.diagOpen = !!d.open;
@@ -828,13 +904,17 @@
     let el = null;
     try {
       el = e.target && e.target.closest ? e.target.closest(
-        "[data-onb-open-pop],[data-onb-select],[data-onb-model],[data-onb-launch],[data-onb-quick-launch],"
+        "[data-onb-open-pop],[data-onb-ready-model],[data-onb-select],[data-onb-model],[data-onb-launch],[data-onb-quick-launch],"
         + "[data-onb-copy-cli],[data-onb-guide-cli],[data-onb-goto-pick],[data-onb-rescan],[data-onb-copy-diag],"
         + "[data-onb-switch-recover],[data-onb-retry]") : null;
     } catch { el = null; }
     if (!el || el.disabled) return;
     try {
       if (el.hasAttribute("data-onb-open-pop")) { onbOpenHeadPop(); return; }
+      if (el.hasAttribute("data-onb-ready-model")) {
+        void onbPickReadyModel(el.getAttribute("data-onb-ready-model") || "");
+        return;
+      }
       if (el.hasAttribute("data-onb-select")) {
         const kind = el.getAttribute("data-onb-select");
         if (!kind || onb.launching) return;
@@ -1349,11 +1429,7 @@
           render: () => `<div class="hello">${collieAvatarImgHTML()}
           <h3>${esc(tx("collie.welcomeTitle", "一个入口，管一群 agent"))}</h3>
           <p>${esc(tx("collie.welcomeDesc", "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex、Antigravity 或 Cursor 在你的机器上并行去做，只在需要你决定或验收时出声。"))}</p>
-          <div class="ideas">
-            <button data-idea="${esc(tx("collie.idea1Text", "帮我同时做两件事：一边看当前项目最近的改动和未解决的报错，一边查一下待办里今天最紧要的事项，两路做完合一份简短结论给我。"))}">${esc(tx("collie.idea1Label", "同时查两件事，把结论合给我"))}</button>
-            <button data-idea="${esc(tx("collie.idea2Text", "帮我打开每天早上 9 点的 30 秒晨报：只汇总还在推进的事、刚做完的结论和需要我拍板的项，没事就别打扰我。"))}">${esc(tx("collie.idea2Label", "每天 9 点给我发 30 秒晨报"))}</button>
-            <button data-idea="${esc(tx("collie.idea3Text", "记住两条我的习惯，写进长期记忆：以后汇报先给结论再给细节；改完代码先自己跑验证，没把握的改动先问我再动手。"))}">${esc(tx("collie.idea3Label", "记住我的规矩，以后照着办"))}</button>
-          </div>${renderMobileNudgeHtml("onb")}</div>`,
+          <div class="ideas">${ONB_IDEAS.map((idea, i) => `<button data-idea="${esc(tx(`collie.idea${i + 1}Text`, idea.promptZh))}">${esc(tx(`collie.idea${i + 1}Label`, idea.labelZh))}</button>`).join("")}</div>${renderMobileNudgeHtml("onb")}</div>`,
         });
       } else {
         let prev = "", lastAt = 0;
@@ -3080,6 +3156,8 @@
         targetDefault = { machine: s.worker_machine || "", kind: s.worker_kind === "antigravity" ? "agy" : s.worker_kind === "oh-my-pi" ? "omp" : s.worker_kind || "claude", model: s.worker_model || "", effort: s.worker_effort || "" };
       } catch { targetDefault ||= { machine: "", kind: "claude", model: "", effort: "" }; }
     }
+    const mSel = $("#t-machine"), kSel = $("#t-kind");
+    if (!$("#t-bar") || !mSel || !kSel) { syncQuotaContext(); return; }
     // What was picked here over the defaults: picking only an agent leaves the
     // computer at its default, not unset.
     const t = targetNow();
@@ -3113,7 +3191,6 @@
     }
     _renderTargetSig = sig;
     const fill = (sel, html) => { if (sel._html !== html) { sel._html = html; sel.innerHTML = html; } };
-    const mSel = $("#t-machine"), kSel = $("#t-kind");
     fill(mSel, ms.map((m) => `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"
       data-sub="${esc(mPickSub(m))}" ${m.id === t.machine ? "selected" : ""}>${esc(machineDisplay(m))}</option>`).join(""));
     const have = ms.find((m) => m.id === t.machine)?.agents;
@@ -3144,8 +3221,9 @@
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
   let chipSeq = 0;
   async function renderModelChips() {
-    const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
     const mSel = $("#t-model"), eSel = $("#t-effort");
+    if (!mSel || !eSel) return;
+    const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
     const info = await modelsFor(t.kind, t.machine);
     if (seq !== chipSeq) return;
     const list = [...(info.models || [])];
@@ -3192,10 +3270,10 @@
       updateDispatchBar();
     }
   });
-  $("#t-machine").addEventListener("change", (e) => { pick({ machine: e.target.value }); renderTarget(); });
-  $("#t-kind").addEventListener("change", (e) => { pick({ kind: e.target.value, model: undefined, effort: undefined }); renderTarget(); });
-  $("#t-model").addEventListener("change", (e) => { pick({ model: e.target.value, effort: undefined }); renderModelChips(); });
-  $("#t-effort").addEventListener("change", (e) => { pick({ effort: e.target.value || undefined }); renderModelChips(); });
+  $("#t-machine")?.addEventListener("change", (e) => { pick({ machine: e.target.value }); renderTarget(); });
+  $("#t-kind")?.addEventListener("change", (e) => { pick({ kind: e.target.value, model: undefined, effort: undefined }); renderTarget(); });
+  $("#t-model")?.addEventListener("change", (e) => { pick({ model: e.target.value, effort: undefined }); renderModelChips(); });
+  $("#t-effort")?.addEventListener("change", (e) => { pick({ effort: e.target.value || undefined }); renderModelChips(); });
   const targetNow = () => {
     const d = targetDefault || { machine: "", kind: "claude", model: "", effort: "" };
     const t = { ...d };
