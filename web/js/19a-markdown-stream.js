@@ -26,7 +26,6 @@
     return !!parseHtmlCardInfo(info);
   }
 
-  // Split streaming Markdown at safe blank-line boundaries outside fences/math/tables/<details>.
   function splitSafeMarkdownStream(rawSrc) {
     const normalized = String(rawSrc || "").replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
     const lines = normalized.split("\n");
@@ -202,7 +201,6 @@
       rPrefix++;
     }
     let startRow = rPrefix;
-    // Patch trailing growing row cell-by-cell so earlier cells stay untouched.
     if (rPrefix < curRows.length && rPrefix < nextRows.length) {
       const cRow = curRows[rPrefix];
       const nRow = nextRows[rPrefix];
@@ -311,11 +309,9 @@
     const delta = nextText.slice(prevText.length);
     if (!delta) return false;
 
-    // Fast path 1: active unclosed fenced code block -> append straight to <code> tail TextNode.
     if (openFence) {
       if (openFence.indent > 0 || openFence.bodyStartAbs > prevText.length) return false;
       if (lastBlock.getAttribute?.("data-stream-open-fence") !== "1") return false;
-      // If delta includes fence characters, let full tail parser handle possible closing fence.
       if (delta.includes(openFence.ch)) return false;
       const codeEl = lastBlock.querySelector?.("pre > code") || lastBlock.querySelector?.("code");
       if (!codeEl || !codeEl.childNodes) return false;
@@ -343,7 +339,6 @@
       return true;
     }
 
-    // Fast path 2: plain prose inside <p>, <li>, <h2..h4>, or <blockquote><p> with live tail TextNode.
     if (!STREAM_SAFE_PLAIN_RE.test(delta)) return false;
     const nlIdx = prevText.lastIndexOf("\n");
     const curLine = nlIdx >= 0 ? prevText.slice(nlIdx + 1) : prevText;
@@ -400,7 +395,20 @@
     }
   }
 
-  // Reconcile assistantEl.children[fromIdx..] in place, keeping prefix frozen.
+  function patchHtmlCardInPlace(curBlock, nextBlock) {
+    if (!curBlock || !nextBlock) return false;
+    if (!curBlock.classList?.contains?.("rv-html-card") || !nextBlock.classList?.contains?.("rv-html-card")) return false;
+    const kind = curBlock.dataset?.rvKind || "";
+    const hash = curBlock.dataset?.rvHash || "";
+    if (!kind || !hash || kind !== (nextBlock.dataset?.rvKind || "") || hash !== (nextBlock.dataset?.rvHash || "")) return false;
+    const nt = nextBlock.dataset?.rvTitle;
+    if (nt !== undefined && curBlock.dataset?.rvTitle !== nt) curBlock.dataset.rvTitle = nt;
+    const nal = nextBlock.getAttribute?.("aria-label");
+    if (nal && curBlock.getAttribute?.("aria-label") !== nal) curBlock.setAttribute("aria-label", nal);
+    curBlock._rawOuterHtml = nextBlock.outerHTML;
+    return true;
+  }
+
   function patchAssistantBlocksFrom(curEl, fromIdx, nextSlice, dirtyNodes = null, animateNew = false) {
     if (!curEl || !curEl.children || typeof curEl.appendChild !== "function") return false;
     const allCurKids = Array.from(curEl.children);
@@ -410,6 +418,10 @@
     const minLen = Math.min(prevLen, nextKids.length);
     let prefix = 0;
     while (prefix < minLen) {
+      if (patchHtmlCardInPlace(curKids[prefix], nextKids[prefix])) {
+        prefix++;
+        continue;
+      }
       const curRaw = curKids[prefix]._rawOuterHtml !== undefined
         ? curKids[prefix]._rawOuterHtml
         : curKids[prefix].outerHTML;
@@ -466,10 +478,13 @@
         startIdx = prefix + 1;
       } else if (patchCodeBlockInPlace(curBlk, nextBlk, dirtyNodes)) {
         startIdx = prefix + 1;
+      } else if (patchHtmlCardInPlace(curBlk, nextBlk)) {
+        startIdx = prefix + 1;
       }
     }
 
     for (let i = prevLen - 1; i >= startIdx; i--) {
+      disposeHtmlCardsIn(curKids[i]);
       curKids[i].remove?.();
     }
     for (let i = startIdx; i < nextKids.length; i++) {
@@ -491,7 +506,6 @@
     assistantEl._streamFrozenChildCount = 0;
   }
 
-  // Commit streaming Markdown: O(1) tail TextNode, frozenPrefix+activeTail, or final cached HTML.
   function commitAssistantStreamText(assistantEl, nextText, opts = null) {
     if (!assistantEl) return { changed: false, fastPath: false };
     const text = String(nextText || "");
@@ -509,6 +523,7 @@
         patchAssistantBlocksFrom(assistantEl, 0, nextNodes, dirtyNodes, false);
         assistantEl._rawInnerHtml = finalHtml;
       } else if (assistantEl.innerHTML !== finalHtml) {
+        disposeHtmlCardsIn(assistantEl);
         assistantEl.innerHTML = finalHtml;
         stampAssistantRawBlocks(assistantEl);
         dirtyNodes?.push(assistantEl);
@@ -526,7 +541,6 @@
     const prevFrozenLen = assistantEl._streamFrozenLen || 0;
     const prevFrozenCount = assistantEl._streamFrozenChildCount || 0;
 
-    // Tier 1: Zero-layout-jitter tail TextNode fast path when frozen boundary didn't move.
     if (prevText.length > 0 && split.splitAt === prevFrozenLen && text.startsWith(prevText)) {
       if (tryAppendPlainTailTextNode(assistantEl, prevText, text, split.openFence)) {
         assistantEl._streamCommittedText = text;
@@ -570,6 +584,7 @@
       } else {
         const fullHtml = (split.frozenPrefix.trim() ? md(split.frozenPrefix, baseOpts) : "")
           + (split.activeTail.trim() ? md(split.activeTail, tailOpts) : "");
+        disposeHtmlCardsIn(assistantEl);
         assistantEl.innerHTML = fullHtml;
         stampAssistantRawBlocks(assistantEl);
         dirtyNodes?.push(assistantEl);
@@ -583,6 +598,7 @@
       if (tailNodes.length && assistantEl.children && typeof assistantEl.appendChild === "function") {
         patchAssistantBlocksFrom(assistantEl, 0, tailNodes, dirtyNodes, animateNew);
       } else if (assistantEl.innerHTML !== tailHtml) {
+        disposeHtmlCardsIn(assistantEl);
         assistantEl.innerHTML = tailHtml;
         stampAssistantRawBlocks(assistantEl);
         dirtyNodes?.push(assistantEl);

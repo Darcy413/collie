@@ -45,12 +45,9 @@
     if (!el) return null;
     return el.closest(".say, .mine") || el;
   }
-  // Messages waiting for Collie itself (an older hub only counts them all).
   const routerQueued = () => sup.queued_router ?? sup.queued;
-  // Messages you sent that the hub's stream hasn't shown yet.
   const pendingSays = [];
   let pendingSaySeq = 0;
-  // Persisted entry id -> optimistic _localId for in-place promotion.
   const promotedPendingKeys = new Map();
   function rememberPromotedPending(realId, localId) {
     if (!realId || !localId) return;
@@ -60,7 +57,6 @@
     promotedPendingKeys.set(realId, localId);
     if (superAnimatedKeys.has(localId)) markSuperAnimatedKey(realId);
   }
-  // Natural reply-chain thread drawer state.
   let activeThreadRoot = null;
   let activeThreadAnchor = "";
   let drawerReplyTarget = null;
@@ -90,7 +86,6 @@
     return !!e && e.role === "collie" &&
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
-  // prev/cur descriptors -> { join, reason }.
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
@@ -101,7 +96,6 @@
     if (cur.quoteVisible) return { join: false, reason: "quote-bar" };
     const curTarget = collieQuoteTargetKey(cur.re);
     const prevTarget = collieQuoteTargetKey(prev.re);
-    // Redundant self-quote on adjacent Collie row stays grouped.
     const redundantSelfQuote = !!cur.re && !!cur.re.entry && cur.re.entry === prev.key;
     if (!redundantSelfQuote) {
       if (curTarget && prevTarget && curTarget !== prevTarget) {
@@ -345,7 +339,6 @@
         return `\uE000${id}\uE001`;
       };
 
-      // 1) Strip inline code spans.
       s = s.replace(/(`+)([^\n`][\s\S]*?)\1/g, (_m, _ticks, inner) => {
         let body = inner;
         if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && /[^ ]/.test(body)) {
@@ -354,7 +347,6 @@
         return hold(body);
       });
 
-      // 2) Convert Markdown images/links to plain text.
       function replaceLinks(str) {
         let out = "";
         for (let i = 0; i < str.length; ) {
@@ -403,18 +395,14 @@
       }
       s = replaceLinks(s);
 
-      // 3) Unwrap autolinks and protect bare URLs.
       s = s.replace(/<(https?:\/\/[^\s<>]+)>/g, (_m, u) => hold(u));
       s = s.replace(/https?:\/\/[^\x00-\x20<>()\uE000\uE001\x7f-\uffff]+/g, (u) => hold(u));
 
-      // 4) Unescape Markdown punctuation.
       s = s.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_m, ch) => hold(ch));
 
-      // 5) Strip light inline HTML tags.
       s = s.replace(/<br\s*\/?>/gi, "\n");
       s = s.replace(/<\/?(?:details|summary|strong|em|b|i|code|del|s|mark|kbd)(?:\s[^>]*)?>/gi, "");
 
-      // 6) Strip emphasis markers.
       for (let pass = 0; pass < 3; pass++) {
         const prev = s;
         s = s.replace(/\*\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*\*/g, "$1");
@@ -425,16 +413,13 @@
         s = s.replace(/(?<![A-Za-z0-9_=])==(?![=\s])([^\n]*?(?<![=\s]))==(?![A-Za-z0-9_=])/g, "$1");
         if (s === prev) break;
       }
-      // Drop stray unclosed ** while keeping 2**10.
       s = s.replace(/(^|[^A-Za-z0-9])\*\*(?=\S)/g, "$1");
       s = s.replace(/(?<=\S)\*\*(?=$|[^A-Za-z0-9])/g, "");
-      // Single * italic: preserve spacing/math like "2 * 3" and "2*3*4".
       for (let pass = 0; pass < 2; pass++) {
         const prev = s;
         s = s.replace(/(?<![\d*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\d*])/g, "$1");
         if (s === prev) break;
       }
-      // Single _ italic at non-word boundaries.
       for (let pass = 0; pass < 2; pass++) {
         const prev = s;
         s = s.replace(/(^|[^\w])_([^\s_](?:[^_\n]*?[^\s_])?)_(?=$|[^\w])/g, "$1$2");
@@ -606,7 +591,6 @@
         }
         return res;
       }
-      // 3+ column tables: primary first column with labeled remaining non-empty columns.
       for (const r of rows) {
         const primary = r[0] || "";
         const details = [];
@@ -651,7 +635,6 @@
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
-      // Fenced code blocks (backticks or tildes): format metrics/steps cleanly; preserve normal code verbatim.
       const fm = line.match(/^( {0,3})(\x60{3,}|~{3,})(.*)$/);
       if (fm && !(fm[2][0] === "\x60" && fm[3].includes("\x60"))) {
         const fenceIndent = fm[1].length;
@@ -683,13 +666,11 @@
         continue;
       }
 
-      // Standalone horizontal rules / thematic breaks (---, ***, ___, - - -, ===).
       if (/^\s*(?:[-*_](?:\s*[-*_]){2,}|={3,})\s*$/.test(line)) {
         out.push("");
         continue;
       }
 
-      // Markdown tables (header + separator + body rows).
       if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const headerCells = parseTableRow(line);
         const bodyRows = [];
@@ -706,7 +687,6 @@
         continue;
       }
 
-      // Blockquotes and callout tags (> [!NOTE], > quote).
       let work = line;
       if (/^\s*>/.test(work)) {
         work = work.replace(/^\s*(?:>[ \t]?)+/, "");
@@ -714,18 +694,15 @@
         work = work.replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "");
       }
 
-      // Wrapper-only <details> / <summary> lines.
       if (/^\s*<\/?(?:details|summary)(?:\s[^>]*)?>\s*$/i.test(work)) continue;
       work = work.replace(/^\s*<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>\s*$/i, "$1");
 
-      // ATX headings (# Title ###) -> clean text.
       const hm = work.match(/^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
       if (hm) {
         out.push(cleanInline(hm[1]).replace(/[ \t]+$/, ""));
         continue;
       }
 
-      // Task list items (- [x] / - [ ]) -> ✓ / • with preserved indent.
       const tm = work.match(/^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/);
       if (tm) {
         const ind = tm[1].replace(/\t/g, "  ");
@@ -734,7 +711,6 @@
         continue;
       }
 
-      // Unordered list items (- / * / +) -> • with preserved indent.
       const um = work.match(/^([ \t]*)[-*+][ \t]+(.*)$/);
       if (um) {
         const ind = um[1].replace(/\t/g, "  ");
@@ -742,7 +718,6 @@
         continue;
       }
 
-      // Ordered list items (1. ...) -> preserve numbering, clean inline text.
       const om = work.match(/^([ \t]*\d+[.)])[ \t]+(.*)$/);
       if (om) {
         const ind = om[1].replace(/\t/g, "  ");
@@ -1152,12 +1127,10 @@
     const oldVal = oldR.querySelector?.(".rr-val");
     const newVal = newR.querySelector?.(".rr-val");
     if (oldVal && newVal && (oldVal.textContent || "") !== (newVal.textContent || "")) return null;
-    // Sync the state classes driven by resolveDecisionInfo (sending / replied / dismissed).
     for (const cls of ["is-sending", "is-replied", "is-dismissed"]) {
       if (newR.classList.contains(cls)) oldR.classList.add(cls);
       else oldR.classList.remove(cls);
     }
-    // Patch summary text only; keep SVG path animation and <details open>.
     const syncSpan = (sel) => {
       const a = oldR.querySelector?.(sel);
       const b = newR.querySelector?.(sel);
@@ -1244,7 +1217,6 @@
     return { layoutChanged: false };
   }
   function patchDecisionWrapInPlace(oldOpts, newOpts) {
-    // A2: both sides are settled receipts -> targeted node reuse (see helper).
     if (oldOpts?.classList?.contains?.("reply-receipt") && newOpts?.classList?.contains?.("reply-receipt")) {
       return patchReplyReceiptInPlace(oldOpts, newOpts);
     }
@@ -1439,7 +1411,6 @@
       for (const ch of ln) u += ch.charCodeAt(0) > 0x7f ? 1 : 0.58;
       if (u > maxUnits) maxUnits = u;
     }
-    // Keep width fixed while typing to prevent flex-wrap row teleports and mid-transition wrap/unwrap jitter.
     const multi = lines.length > 1 || maxUnits * 13 > 230;
     return { width: INLINE_PILL_FIXED_W, multi };
   }
@@ -2024,7 +1995,6 @@
     if (line) return line.length > 120 ? line.slice(0, 120) + "…" : line;
     return collieNotifySummary(t);
   }
-  // Visual width in centi-CJK units (CJK=100, ASCII=58; 2800 ~= 28 CJK).
   const THREAD_TITLE_MAX_UNITS = 2800;
   const THREAD_TITLE_SHORT_CLAUSE_UNITS = 400; // <= 4 CJK chars (~6-7 ASCII chars)
   const THREAD_FULLWIDTH_RE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/;
@@ -2133,7 +2103,6 @@
     }
     return out.length > 120 ? out.slice(0, 120) + "…" : out;
   }
-  // Strip leading worker-name prefix so human topic leads the title.
   const WORKER_TOPIC_PREFIX_RE = /^([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+|[a-z]+\d+[a-z0-9]*)\s*(?:（([^）\n]+)）|\(([^)\n]+)\))(.*)$/;
   function threadTitleFromText(text, fallback = tx("drawer.threadTitle", "话题线")) {
     const lines = cleanThreadLines(text);
@@ -2441,7 +2410,6 @@
     const clean = String(text || "").replace(/\s+/g, " ").trim();
     return clean.length > max ? clean.slice(0, max) + "…" : clean;
   }
-  // Lightweight content fingerprints & compiled regex / text-match caches for thread/worker analysis.
   const _entriesFpWeak = new WeakMap();
   const _workerReCache = new Map();
   let _textWorkersCacheKey = "";
@@ -2909,7 +2877,6 @@
           originRootByPeerThread.set(peerTh, r);
         }
       }
-      // Track first dispatch/mention origin for each worker in chronological order.
       recordOrigin(m.worker, r);
       recordOrigin(m.from, r);
       recordOrigin(m.ref, r);
@@ -2929,7 +2896,6 @@
       if (!baseGroups.has(r)) baseGroups.set(r, []);
       baseGroups.get(r).push(m);
     }
-    // Layer 2: Explicit topic grouping (untagged chains keep legacy behavior).
     const explicitTopicOf = (m) => {
       const direct = cleanTopicText(m?.topic);
       if (direct) return direct;
@@ -3101,9 +3067,7 @@
     _replyThreadsCache = { key: cacheKey, val: out };
     return out;
   }
-  // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
-  // Quick-reply options picked while scrolled above the bottom: entryId -> { text, sending }.
   const pickedReplyOpts = new Map();
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   const ICON_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>`;
@@ -3476,7 +3440,6 @@
     return false;
   }
 
-  // Older chat, detached anchor-window, and bounded thread-drawer history cache.
   let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0, superScrollRAF = 0;
   let anchorWin = null; // { entries, hasOlder, hasNewer, anchorId }
   let newerBusy = false, newerShowRow = false, newerRowTimer = 0;
@@ -3729,7 +3692,6 @@
     _knownEntriesCache = { live, liveLen: live.length, winArr, winLen: winArr?.length || 0, tdArr, tdLen: tdArr.length, out };
     return out;
   }
-  // More before / after what is shown?
   const canLoadOlder = () => (anchorWin ? !!anchorWin.hasOlder : (olderMore ?? !!sup.earlier));
   const canLoadNewer = () => !!(anchorWin && anchorWin.hasNewer);
   function tryReattachAnchorEntries(entries, hasOlder, hasNewer, mustKeepId = "") {
@@ -3804,7 +3766,6 @@
       const r = await api(url);
       const batch = r.entries || [];
       if (inAnchor && !anchorWin) {
-        // Exited anchor-window while fetch was in flight.
       } else {
         const hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
         if (keepPos && scroller) {
@@ -4063,7 +4024,6 @@
     const maxTop = Math.max(0, sc.scrollHeight - ch);
     const rawTop = sc.scrollTop + (mr.top - sr.top);
     const topPad = 24;
-    // Keep hits clear of floating .super-jump pill.
     const bottomReserve = ch >= 260 ? 48 : 16;
     const availH = Math.max(40, ch - topPad - bottomReserve);
     let topOffset;
@@ -4153,7 +4113,6 @@
       if (isKbFlipActive()) clearKbFlip();
       const hit = document.querySelector(sel);
       if (!hit) return;
-      // Single batched read phase -> single write (zero forced synchronous reflow).
       const sh = sc.scrollHeight;
       const ch = sc.clientHeight;
       const st = sc.scrollTop;
@@ -4394,7 +4353,6 @@
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
   }
-  // Legacy quotes without quote.entry: locate worker's nearest preceding event.
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
     const seq = ++jumpSeq;
@@ -4443,4 +4401,123 @@
     }
     await jumpToEntry(id, opts);
   }
+
+  const USER_FOLD_MIN_LINES = 14;
+  const USER_FOLD_MIN_CHARS = 900;
+  const USER_FOLD_COLS = 72;
+  const USER_FOLD_EXPANDED_MAX = 200;
+  const expandedUserFoldKeys = new Set();
+  function estimateUserMsgLines(raw) {
+    const s = String(raw || "").replace(/\r\n?/g, "\n");
+    if (!s) return 0;
+    const lines = s.split("\n");
+    let total = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line.length) { total += 1; continue; }
+      let cols = 0;
+      for (let j = 0; j < line.length; j++) cols += line.charCodeAt(j) > 0x7f ? 1.9 : 1;
+      total += Math.max(1, Math.ceil(cols / USER_FOLD_COLS));
+      if (total >= USER_FOLD_MIN_LINES) return total;
+    }
+    return total;
+  }
+  function shouldFoldUserMessage(raw) {
+    const s = String(raw || "");
+    if (!s) return false;
+    return s.length >= USER_FOLD_MIN_CHARS || estimateUserMsgLines(s) >= USER_FOLD_MIN_LINES;
+  }
+  function renderUserMsgBubbleHtml(parts, idTitleAttrs, foldKey) {
+    if (!shouldFoldUserMessage(parts?.bodyRaw)) {
+      return `<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>`;
+    }
+    const fk = String(foldKey || "");
+    const expanded = !!(fk && expandedUserFoldKeys.has(fk));
+    const bodyId = "uf-" + richVisualHash(fk || parts.bodyRaw);
+    return `<div class="msg user is-user-fold${expanded ? " is-expanded" : ""}" ${idTitleAttrs} data-fold-key="${esc(fk)}"><div class="uf-body" id="${esc(bodyId)}">${parts.textHtml}</div><button type="button" class="uf-toggle" data-user-fold aria-expanded="${expanded ? "true" : "false"}" aria-controls="${esc(bodyId)}"><span class="uf-more">${esc(tx("collie.userMsgExpand", "展开全文"))}</span><span class="uf-less">${esc(tx("collie.userMsgCollapse", "收起"))}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button></div>`;
+  }
+  function setUserMsgFoldExpanded(msg, expanded, opts = {}) {
+    if (!msg || !msg.classList?.contains("is-user-fold")) return false;
+    const want = !!expanded;
+    const was = msg.classList.contains("is-expanded");
+    const btn = msg.querySelector?.("[data-user-fold]") || null;
+    if (want === was) {
+      btn?.setAttribute?.("aria-expanded", want ? "true" : "false");
+      return false;
+    }
+    const sc = msg.closest?.(".viewer.chatbg") || (view === "collie" ? viewScroller("collie") : null);
+    const canAnchor = !opts.skipScrollAnchor && sc && sc.clientHeight > 0
+      && typeof sc.getBoundingClientRect === "function"
+      && typeof msg.getBoundingClientRect === "function";
+    const sr = canAnchor ? sc.getBoundingClientRect() : null;
+    const msgTop0 = canAnchor ? msg.getBoundingClientRect().top : 0;
+    const btnTop0 = canAnchor && typeof btn?.getBoundingClientRect === "function" ? btn.getBoundingClientRect().top : null;
+    const topVisible = canAnchor && sr && msgTop0 >= sr.top + 8;
+
+    msg.classList.toggle("is-expanded", want);
+    btn?.setAttribute?.("aria-expanded", want ? "true" : "false");
+    const fk = msg.dataset?.foldKey || msg.dataset?.id || "";
+    if (fk) {
+      if (want) {
+        if (expandedUserFoldKeys.size >= USER_FOLD_EXPANDED_MAX) {
+          const oldest = expandedUserFoldKeys.values().next().value;
+          if (oldest !== undefined) expandedUserFoldKeys.delete(oldest);
+        }
+        expandedUserFoldKeys.add(fk);
+      } else {
+        expandedUserFoldKeys.delete(fk);
+      }
+    }
+    clearTimeout(msg._ufAnimTimer);
+    msg._ufAnimTimer = 0;
+    msg.classList.remove("is-just-expanded", "is-just-collapsed");
+    if (!opts.noAnim && !prefersReducedMotion()) {
+      const cls = want ? "is-just-expanded" : "is-just-collapsed";
+      msg.classList.add(cls);
+      msg._ufAnimTimer = setTimeout(() => {
+        msg._ufAnimTimer = 0;
+        msg.classList.remove(cls);
+      }, want ? 190 : 150);
+    }
+    if (canAnchor && sr && sr.height > 0) {
+      const msgAfter = msg.getBoundingClientRect();
+      let dy = 0;
+      if (want || topVisible) {
+        dy = msgAfter.top - msgTop0;
+      } else {
+        const btnAfter = typeof btn?.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
+        const btnOff = btnAfter ? (btnAfter.top - msgAfter.top) : 0;
+        const desiredTop = typeof btnTop0 === "number" ? (btnTop0 - btnOff) : (sr.top + 16);
+        const maxTop = Math.max(sr.top + 16, sr.bottom - (msgAfter.height || 0) - 12);
+        const targetTop = Math.max(sr.top + 16, Math.min(maxTop, desiredTop));
+        dy = msgAfter.top - targetTop;
+      }
+      if (Math.abs(dy) > 0.5) {
+        markProgrammaticScroll(120);
+        sc.scrollTop += dy;
+      }
+      const nearBot = isCollieNearBottom(sc);
+      noteCollieProgScrollPos(sc, nearBot);
+      updateSuperJump();
+      captureViewScroll("collie", null, navCur);
+    }
+    return true;
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.("[data-user-fold]");
+      if (!btn) return;
+      const msg = btn.closest?.(".msg.user.is-user-fold");
+      if (!msg) return;
+      ev.preventDefault();
+      setUserMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+    });
+    document.addEventListener("focusin", (ev) => {
+      const body = ev.target?.closest?.(".msg.user.is-user-fold:not(.is-expanded) .uf-body");
+      if (!body) return;
+      const msg = body.closest?.(".msg.user.is-user-fold");
+      if (msg) setUserMsgFoldExpanded(msg, true);
+    });
+  }
+
 

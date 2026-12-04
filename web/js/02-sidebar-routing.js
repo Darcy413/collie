@@ -1063,6 +1063,7 @@
       col.hidden = false;
       col.classList.remove("is-parked");
       col.removeAttribute("aria-hidden");
+      if (wasParked) syncHtmlCardsOnShow(col);
       if (wasParked && typeof isIOSWebKit === "function" && isIOSWebKit()) {
         // Force WebKit to refresh hit-test & compositor layer geometry when returning to #/collie.
         void col.offsetHeight;

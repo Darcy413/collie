@@ -5804,6 +5804,7 @@
       col.hidden = false;
       col.classList.remove("is-parked");
       col.removeAttribute("aria-hidden");
+      if (wasParked) syncHtmlCardsOnShow(col);
       if (wasParked && typeof isIOSWebKit === "function" && isIOSWebKit()) {
         // Force WebKit to refresh hit-test & compositor layer geometry when returning to #/collie.
         void col.offsetHeight;
@@ -7541,12 +7542,9 @@
     if (!el) return null;
     return el.closest(".say, .mine") || el;
   }
-  // Messages waiting for Collie itself (an older hub only counts them all).
   const routerQueued = () => sup.queued_router ?? sup.queued;
-  // Messages you sent that the hub's stream hasn't shown yet.
   const pendingSays = [];
   let pendingSaySeq = 0;
-  // Persisted entry id -> optimistic _localId for in-place promotion.
   const promotedPendingKeys = new Map();
   function rememberPromotedPending(realId, localId) {
     if (!realId || !localId) return;
@@ -7556,7 +7554,6 @@
     promotedPendingKeys.set(realId, localId);
     if (superAnimatedKeys.has(localId)) markSuperAnimatedKey(realId);
   }
-  // Natural reply-chain thread drawer state.
   let activeThreadRoot = null;
   let activeThreadAnchor = "";
   let drawerReplyTarget = null;
@@ -7586,7 +7583,6 @@
     return !!e && e.role === "collie" &&
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
-  // prev/cur descriptors -> { join, reason }.
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
@@ -7597,7 +7593,6 @@
     if (cur.quoteVisible) return { join: false, reason: "quote-bar" };
     const curTarget = collieQuoteTargetKey(cur.re);
     const prevTarget = collieQuoteTargetKey(prev.re);
-    // Redundant self-quote on adjacent Collie row stays grouped.
     const redundantSelfQuote = !!cur.re && !!cur.re.entry && cur.re.entry === prev.key;
     if (!redundantSelfQuote) {
       if (curTarget && prevTarget && curTarget !== prevTarget) {
@@ -7841,7 +7836,6 @@
         return `\uE000${id}\uE001`;
       };
 
-      // 1) Strip inline code spans.
       s = s.replace(/(`+)([^\n`][\s\S]*?)\1/g, (_m, _ticks, inner) => {
         let body = inner;
         if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && /[^ ]/.test(body)) {
@@ -7850,7 +7844,6 @@
         return hold(body);
       });
 
-      // 2) Convert Markdown images/links to plain text.
       function replaceLinks(str) {
         let out = "";
         for (let i = 0; i < str.length; ) {
@@ -7899,18 +7892,14 @@
       }
       s = replaceLinks(s);
 
-      // 3) Unwrap autolinks and protect bare URLs.
       s = s.replace(/<(https?:\/\/[^\s<>]+)>/g, (_m, u) => hold(u));
       s = s.replace(/https?:\/\/[^\x00-\x20<>()\uE000\uE001\x7f-\uffff]+/g, (u) => hold(u));
 
-      // 4) Unescape Markdown punctuation.
       s = s.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_m, ch) => hold(ch));
 
-      // 5) Strip light inline HTML tags.
       s = s.replace(/<br\s*\/?>/gi, "\n");
       s = s.replace(/<\/?(?:details|summary|strong|em|b|i|code|del|s|mark|kbd)(?:\s[^>]*)?>/gi, "");
 
-      // 6) Strip emphasis markers.
       for (let pass = 0; pass < 3; pass++) {
         const prev = s;
         s = s.replace(/\*\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*\*/g, "$1");
@@ -7921,16 +7910,13 @@
         s = s.replace(/(?<![A-Za-z0-9_=])==(?![=\s])([^\n]*?(?<![=\s]))==(?![A-Za-z0-9_=])/g, "$1");
         if (s === prev) break;
       }
-      // Drop stray unclosed ** while keeping 2**10.
       s = s.replace(/(^|[^A-Za-z0-9])\*\*(?=\S)/g, "$1");
       s = s.replace(/(?<=\S)\*\*(?=$|[^A-Za-z0-9])/g, "");
-      // Single * italic: preserve spacing/math like "2 * 3" and "2*3*4".
       for (let pass = 0; pass < 2; pass++) {
         const prev = s;
         s = s.replace(/(?<![\d*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\d*])/g, "$1");
         if (s === prev) break;
       }
-      // Single _ italic at non-word boundaries.
       for (let pass = 0; pass < 2; pass++) {
         const prev = s;
         s = s.replace(/(^|[^\w])_([^\s_](?:[^_\n]*?[^\s_])?)_(?=$|[^\w])/g, "$1$2");
@@ -8102,7 +8088,6 @@
         }
         return res;
       }
-      // 3+ column tables: primary first column with labeled remaining non-empty columns.
       for (const r of rows) {
         const primary = r[0] || "";
         const details = [];
@@ -8147,7 +8132,6 @@
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
-      // Fenced code blocks (backticks or tildes): format metrics/steps cleanly; preserve normal code verbatim.
       const fm = line.match(/^( {0,3})(\x60{3,}|~{3,})(.*)$/);
       if (fm && !(fm[2][0] === "\x60" && fm[3].includes("\x60"))) {
         const fenceIndent = fm[1].length;
@@ -8179,13 +8163,11 @@
         continue;
       }
 
-      // Standalone horizontal rules / thematic breaks (---, ***, ___, - - -, ===).
       if (/^\s*(?:[-*_](?:\s*[-*_]){2,}|={3,})\s*$/.test(line)) {
         out.push("");
         continue;
       }
 
-      // Markdown tables (header + separator + body rows).
       if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const headerCells = parseTableRow(line);
         const bodyRows = [];
@@ -8202,7 +8184,6 @@
         continue;
       }
 
-      // Blockquotes and callout tags (> [!NOTE], > quote).
       let work = line;
       if (/^\s*>/.test(work)) {
         work = work.replace(/^\s*(?:>[ \t]?)+/, "");
@@ -8210,18 +8191,15 @@
         work = work.replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "");
       }
 
-      // Wrapper-only <details> / <summary> lines.
       if (/^\s*<\/?(?:details|summary)(?:\s[^>]*)?>\s*$/i.test(work)) continue;
       work = work.replace(/^\s*<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>\s*$/i, "$1");
 
-      // ATX headings (# Title ###) -> clean text.
       const hm = work.match(/^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
       if (hm) {
         out.push(cleanInline(hm[1]).replace(/[ \t]+$/, ""));
         continue;
       }
 
-      // Task list items (- [x] / - [ ]) -> ✓ / • with preserved indent.
       const tm = work.match(/^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/);
       if (tm) {
         const ind = tm[1].replace(/\t/g, "  ");
@@ -8230,7 +8208,6 @@
         continue;
       }
 
-      // Unordered list items (- / * / +) -> • with preserved indent.
       const um = work.match(/^([ \t]*)[-*+][ \t]+(.*)$/);
       if (um) {
         const ind = um[1].replace(/\t/g, "  ");
@@ -8238,7 +8215,6 @@
         continue;
       }
 
-      // Ordered list items (1. ...) -> preserve numbering, clean inline text.
       const om = work.match(/^([ \t]*\d+[.)])[ \t]+(.*)$/);
       if (om) {
         const ind = om[1].replace(/\t/g, "  ");
@@ -8648,12 +8624,10 @@
     const oldVal = oldR.querySelector?.(".rr-val");
     const newVal = newR.querySelector?.(".rr-val");
     if (oldVal && newVal && (oldVal.textContent || "") !== (newVal.textContent || "")) return null;
-    // Sync the state classes driven by resolveDecisionInfo (sending / replied / dismissed).
     for (const cls of ["is-sending", "is-replied", "is-dismissed"]) {
       if (newR.classList.contains(cls)) oldR.classList.add(cls);
       else oldR.classList.remove(cls);
     }
-    // Patch summary text only; keep SVG path animation and <details open>.
     const syncSpan = (sel) => {
       const a = oldR.querySelector?.(sel);
       const b = newR.querySelector?.(sel);
@@ -8740,7 +8714,6 @@
     return { layoutChanged: false };
   }
   function patchDecisionWrapInPlace(oldOpts, newOpts) {
-    // A2: both sides are settled receipts -> targeted node reuse (see helper).
     if (oldOpts?.classList?.contains?.("reply-receipt") && newOpts?.classList?.contains?.("reply-receipt")) {
       return patchReplyReceiptInPlace(oldOpts, newOpts);
     }
@@ -8935,7 +8908,6 @@
       for (const ch of ln) u += ch.charCodeAt(0) > 0x7f ? 1 : 0.58;
       if (u > maxUnits) maxUnits = u;
     }
-    // Keep width fixed while typing to prevent flex-wrap row teleports and mid-transition wrap/unwrap jitter.
     const multi = lines.length > 1 || maxUnits * 13 > 230;
     return { width: INLINE_PILL_FIXED_W, multi };
   }
@@ -9520,7 +9492,6 @@
     if (line) return line.length > 120 ? line.slice(0, 120) + "…" : line;
     return collieNotifySummary(t);
   }
-  // Visual width in centi-CJK units (CJK=100, ASCII=58; 2800 ~= 28 CJK).
   const THREAD_TITLE_MAX_UNITS = 2800;
   const THREAD_TITLE_SHORT_CLAUSE_UNITS = 400; // <= 4 CJK chars (~6-7 ASCII chars)
   const THREAD_FULLWIDTH_RE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/;
@@ -9629,7 +9600,6 @@
     }
     return out.length > 120 ? out.slice(0, 120) + "…" : out;
   }
-  // Strip leading worker-name prefix so human topic leads the title.
   const WORKER_TOPIC_PREFIX_RE = /^([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+|[a-z]+\d+[a-z0-9]*)\s*(?:（([^）\n]+)）|\(([^)\n]+)\))(.*)$/;
   function threadTitleFromText(text, fallback = tx("drawer.threadTitle", "话题线")) {
     const lines = cleanThreadLines(text);
@@ -9937,7 +9907,6 @@
     const clean = String(text || "").replace(/\s+/g, " ").trim();
     return clean.length > max ? clean.slice(0, max) + "…" : clean;
   }
-  // Lightweight content fingerprints & compiled regex / text-match caches for thread/worker analysis.
   const _entriesFpWeak = new WeakMap();
   const _workerReCache = new Map();
   let _textWorkersCacheKey = "";
@@ -10405,7 +10374,6 @@
           originRootByPeerThread.set(peerTh, r);
         }
       }
-      // Track first dispatch/mention origin for each worker in chronological order.
       recordOrigin(m.worker, r);
       recordOrigin(m.from, r);
       recordOrigin(m.ref, r);
@@ -10425,7 +10393,6 @@
       if (!baseGroups.has(r)) baseGroups.set(r, []);
       baseGroups.get(r).push(m);
     }
-    // Layer 2: Explicit topic grouping (untagged chains keep legacy behavior).
     const explicitTopicOf = (m) => {
       const direct = cleanTopicText(m?.topic);
       if (direct) return direct;
@@ -10597,9 +10564,7 @@
     _replyThreadsCache = { key: cacheKey, val: out };
     return out;
   }
-  // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
-  // Quick-reply options picked while scrolled above the bottom: entryId -> { text, sending }.
   const pickedReplyOpts = new Map();
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   const ICON_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-body" d="M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4z"/><path d="M14.5 4l5.5 5.5M9 15l-4.5 4.5"/></svg>`;
@@ -10972,7 +10937,6 @@
     return false;
   }
 
-  // Older chat, detached anchor-window, and bounded thread-drawer history cache.
   let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0, superScrollRAF = 0;
   let anchorWin = null; // { entries, hasOlder, hasNewer, anchorId }
   let newerBusy = false, newerShowRow = false, newerRowTimer = 0;
@@ -11225,7 +11189,6 @@
     _knownEntriesCache = { live, liveLen: live.length, winArr, winLen: winArr?.length || 0, tdArr, tdLen: tdArr.length, out };
     return out;
   }
-  // More before / after what is shown?
   const canLoadOlder = () => (anchorWin ? !!anchorWin.hasOlder : (olderMore ?? !!sup.earlier));
   const canLoadNewer = () => !!(anchorWin && anchorWin.hasNewer);
   function tryReattachAnchorEntries(entries, hasOlder, hasNewer, mustKeepId = "") {
@@ -11300,7 +11263,6 @@
       const r = await api(url);
       const batch = r.entries || [];
       if (inAnchor && !anchorWin) {
-        // Exited anchor-window while fetch was in flight.
       } else {
         const hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
         if (keepPos && scroller) {
@@ -11559,7 +11521,6 @@
     const maxTop = Math.max(0, sc.scrollHeight - ch);
     const rawTop = sc.scrollTop + (mr.top - sr.top);
     const topPad = 24;
-    // Keep hits clear of floating .super-jump pill.
     const bottomReserve = ch >= 260 ? 48 : 16;
     const availH = Math.max(40, ch - topPad - bottomReserve);
     let topOffset;
@@ -11649,7 +11610,6 @@
       if (isKbFlipActive()) clearKbFlip();
       const hit = document.querySelector(sel);
       if (!hit) return;
-      // Single batched read phase -> single write (zero forced synchronous reflow).
       const sh = sc.scrollHeight;
       const ch = sc.clientHeight;
       const st = sc.scrollTop;
@@ -11890,7 +11850,6 @@
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
   }
-  // Legacy quotes without quote.entry: locate worker's nearest preceding event.
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
     const seq = ++jumpSeq;
@@ -11939,6 +11898,125 @@
     }
     await jumpToEntry(id, opts);
   }
+
+  const USER_FOLD_MIN_LINES = 14;
+  const USER_FOLD_MIN_CHARS = 900;
+  const USER_FOLD_COLS = 72;
+  const USER_FOLD_EXPANDED_MAX = 200;
+  const expandedUserFoldKeys = new Set();
+  function estimateUserMsgLines(raw) {
+    const s = String(raw || "").replace(/\r\n?/g, "\n");
+    if (!s) return 0;
+    const lines = s.split("\n");
+    let total = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line.length) { total += 1; continue; }
+      let cols = 0;
+      for (let j = 0; j < line.length; j++) cols += line.charCodeAt(j) > 0x7f ? 1.9 : 1;
+      total += Math.max(1, Math.ceil(cols / USER_FOLD_COLS));
+      if (total >= USER_FOLD_MIN_LINES) return total;
+    }
+    return total;
+  }
+  function shouldFoldUserMessage(raw) {
+    const s = String(raw || "");
+    if (!s) return false;
+    return s.length >= USER_FOLD_MIN_CHARS || estimateUserMsgLines(s) >= USER_FOLD_MIN_LINES;
+  }
+  function renderUserMsgBubbleHtml(parts, idTitleAttrs, foldKey) {
+    if (!shouldFoldUserMessage(parts?.bodyRaw)) {
+      return `<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>`;
+    }
+    const fk = String(foldKey || "");
+    const expanded = !!(fk && expandedUserFoldKeys.has(fk));
+    const bodyId = "uf-" + richVisualHash(fk || parts.bodyRaw);
+    return `<div class="msg user is-user-fold${expanded ? " is-expanded" : ""}" ${idTitleAttrs} data-fold-key="${esc(fk)}"><div class="uf-body" id="${esc(bodyId)}">${parts.textHtml}</div><button type="button" class="uf-toggle" data-user-fold aria-expanded="${expanded ? "true" : "false"}" aria-controls="${esc(bodyId)}"><span class="uf-more">${esc(tx("collie.userMsgExpand", "展开全文"))}</span><span class="uf-less">${esc(tx("collie.userMsgCollapse", "收起"))}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button></div>`;
+  }
+  function setUserMsgFoldExpanded(msg, expanded, opts = {}) {
+    if (!msg || !msg.classList?.contains("is-user-fold")) return false;
+    const want = !!expanded;
+    const was = msg.classList.contains("is-expanded");
+    const btn = msg.querySelector?.("[data-user-fold]") || null;
+    if (want === was) {
+      btn?.setAttribute?.("aria-expanded", want ? "true" : "false");
+      return false;
+    }
+    const sc = msg.closest?.(".viewer.chatbg") || (view === "collie" ? viewScroller("collie") : null);
+    const canAnchor = !opts.skipScrollAnchor && sc && sc.clientHeight > 0
+      && typeof sc.getBoundingClientRect === "function"
+      && typeof msg.getBoundingClientRect === "function";
+    const sr = canAnchor ? sc.getBoundingClientRect() : null;
+    const msgTop0 = canAnchor ? msg.getBoundingClientRect().top : 0;
+    const btnTop0 = canAnchor && typeof btn?.getBoundingClientRect === "function" ? btn.getBoundingClientRect().top : null;
+    const topVisible = canAnchor && sr && msgTop0 >= sr.top + 8;
+
+    msg.classList.toggle("is-expanded", want);
+    btn?.setAttribute?.("aria-expanded", want ? "true" : "false");
+    const fk = msg.dataset?.foldKey || msg.dataset?.id || "";
+    if (fk) {
+      if (want) {
+        if (expandedUserFoldKeys.size >= USER_FOLD_EXPANDED_MAX) {
+          const oldest = expandedUserFoldKeys.values().next().value;
+          if (oldest !== undefined) expandedUserFoldKeys.delete(oldest);
+        }
+        expandedUserFoldKeys.add(fk);
+      } else {
+        expandedUserFoldKeys.delete(fk);
+      }
+    }
+    clearTimeout(msg._ufAnimTimer);
+    msg._ufAnimTimer = 0;
+    msg.classList.remove("is-just-expanded", "is-just-collapsed");
+    if (!opts.noAnim && !prefersReducedMotion()) {
+      const cls = want ? "is-just-expanded" : "is-just-collapsed";
+      msg.classList.add(cls);
+      msg._ufAnimTimer = setTimeout(() => {
+        msg._ufAnimTimer = 0;
+        msg.classList.remove(cls);
+      }, want ? 190 : 150);
+    }
+    if (canAnchor && sr && sr.height > 0) {
+      const msgAfter = msg.getBoundingClientRect();
+      let dy = 0;
+      if (want || topVisible) {
+        dy = msgAfter.top - msgTop0;
+      } else {
+        const btnAfter = typeof btn?.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
+        const btnOff = btnAfter ? (btnAfter.top - msgAfter.top) : 0;
+        const desiredTop = typeof btnTop0 === "number" ? (btnTop0 - btnOff) : (sr.top + 16);
+        const maxTop = Math.max(sr.top + 16, sr.bottom - (msgAfter.height || 0) - 12);
+        const targetTop = Math.max(sr.top + 16, Math.min(maxTop, desiredTop));
+        dy = msgAfter.top - targetTop;
+      }
+      if (Math.abs(dy) > 0.5) {
+        markProgrammaticScroll(120);
+        sc.scrollTop += dy;
+      }
+      const nearBot = isCollieNearBottom(sc);
+      noteCollieProgScrollPos(sc, nearBot);
+      updateSuperJump();
+      captureViewScroll("collie", null, navCur);
+    }
+    return true;
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.("[data-user-fold]");
+      if (!btn) return;
+      const msg = btn.closest?.(".msg.user.is-user-fold");
+      if (!msg) return;
+      ev.preventDefault();
+      setUserMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+    });
+    document.addEventListener("focusin", (ev) => {
+      const body = ev.target?.closest?.(".msg.user.is-user-fold:not(.is-expanded) .uf-body");
+      if (!body) return;
+      const msg = body.closest?.(".msg.user.is-user-fold");
+      if (msg) setUserMsgFoldExpanded(msg, true);
+    });
+  }
+
 
   // ───────────────────────────── Collie conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
@@ -12574,6 +12652,17 @@
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
     if (msgEl.dataset.id !== (item.entryId || "")) msgEl.dataset.id = item.entryId || "";
+    if (msgEl.classList?.contains("is-user-fold")) {
+      const prevFk = msgEl.dataset.foldKey || "";
+      const nextFk = item.entryId || item.key || "";
+      if (nextFk && nextFk !== prevFk) {
+        msgEl.dataset.foldKey = nextFk;
+        if (msgEl.classList.contains("is-expanded") || (prevFk && expandedUserFoldKeys.has(prevFk))) {
+          if (prevFk) expandedUserFoldKeys.delete(prevFk);
+          expandedUserFoldKeys.add(nextFk);
+        }
+      }
+    }
     const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
     if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;
     const nextTitle = item.at ? fullTime(item.at) : "";
@@ -12803,7 +12892,7 @@
         return "gal:" + node.dataset.gallerySig;
       }
       if (node.classList?.contains?.("rv-html-card") && node.dataset?.rvHash) {
-        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash) return "";
+        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash && node.dataset.rvMounting !== node.dataset.rvHash) return "";
         return "html:" + node.dataset.rvHash;
       }
       if (node.classList?.contains?.("decision-wrap") && node.dataset?.decision) {
@@ -12849,6 +12938,7 @@
         const refNode = pi < pairs.length ? oldChildren[endOld] : oldFoot;
         for (; oi < endOld; oi++) {
           const rm = oldChildren[oi];
+          disposeHtmlCardsIn(rm);
           if (rm.parentNode === msgEl) msgEl.removeChild(rm);
         }
         if (fi < endFresh) {
@@ -12861,6 +12951,22 @@
           const matchFresh = freshChildren[endFresh];
           if (pairs[pi].key.startsWith("dec:")) {
             patchDecisionWrapInPlace(keptOld, matchFresh);
+          } else if (pairs[pi].key.startsWith("html:")) {
+            const nt = matchFresh.dataset?.rvTitle;
+            if (nt !== undefined && keptOld.dataset?.rvTitle !== nt) keptOld.dataset.rvTitle = nt;
+            const nal = matchFresh.getAttribute?.("aria-label");
+            if (nal && keptOld.getAttribute?.("aria-label") !== nal) keptOld.setAttribute("aria-label", nal);
+            for (const sel of [".rv-html-foot", ".snap-files"]) {
+              const oSub = keptOld.querySelector?.(sel);
+              const nSub = matchFresh.querySelector?.(sel);
+              if (oSub && nSub) {
+                if (oSub.innerHTML !== nSub.innerHTML) oSub.innerHTML = nSub.innerHTML;
+              } else if (oSub && !nSub) {
+                oSub.remove?.();
+              } else if (!oSub && nSub) {
+                keptOld.appendChild(nSub);
+              }
+            }
           }
           oi = endOld + 1;
           fi = endFresh + 1;
@@ -12869,6 +12975,7 @@
     } else {
       while (msgEl.firstChild && msgEl.firstChild !== oldFoot) {
         const ch = msgEl.firstChild;
+        disposeHtmlCardsIn(ch);
         msgEl.removeChild(ch);
         if (msgEl.firstChild === ch) break;
       }
@@ -13456,6 +13563,7 @@
       nodeMap = new Map();
       box._collieNodes = nodeMap;
       if (!items.length) {
+        disposeHtmlCardsIn(box);
         while (box.firstChild) box.removeChild(box.firstChild);
         stats.fullRebuilds++;
         stats.lastAdded = stats.lastUpdated = stats.lastRemoved = stats.lastReused = stats.lastAnimated = stats.lastEarlierAnimated = 0;
@@ -13487,6 +13595,7 @@
         const it = items[i], el = parsed ? parsed[i] : parseSuperNode(it.render());
         if (el) stampInit(el, it);
       }
+      disposeHtmlCardsIn(box);
       while (box.firstChild) box.removeChild(box.firstChild);
       box.appendChild(frag);
       stats.fullRebuilds++;
@@ -13529,6 +13638,7 @@
     for (const [k, el] of nodeMap) {
       if (!nextKeys.has(k)) {
         noteLayoutMutate();
+        disposeHtmlCardsIn(el);
         if (el.parentNode === box) box.removeChild(el);
         nodeMap.delete(k);
         removed++;
@@ -13634,6 +13744,7 @@
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);
+            disposeHtmlCardsIn(el);
             const wasCursor = el === cursor;
             if (el.parentNode === box) box.replaceChild(fresh, el);
             el = fresh;
@@ -13660,6 +13771,7 @@
       noteLayoutMutate();
       layoutChanged = true;
       const next = cursor.nextElementSibling;
+      disposeHtmlCardsIn(cursor);
       box.removeChild(cursor);
       cursor = next;
       removed++;
@@ -14128,7 +14240,6 @@
     { labelKey: "collie.onb.idea3Label", labelZh: "记住我的规矩，以后照着办", promptKey: "collie.onb.idea3Prompt", promptZh: "记住两条我的习惯，写进长期记忆：以后汇报先给结论再给细节；改完代码先自己跑验证，没把握的改动先问我再动手。" },
   ];
 
-  // Neutral phone-access nudge & post-connect morning brief inline prompt (#t21010 / #t21012).
   let morningNudge = { status: "" }; // "" | "pending" | "saving" | "enabled" | "skipped"
   let morningNudgeChecking = false;
 
@@ -14307,8 +14418,6 @@
       else location.hash = "#/auto?tab=integrations";
     }
   });
-  // Approved Style-A border-collie mark (prototype COLLIE_SVG), currentColor so
-  // it follows --fg in both themes.
   const ONB_MARK_SVG = `<svg class="collie-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
     <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
       <path d="M9.5 31.5c6.5-1.4 12-3.2 17-6.2 2.6-3 5.2-5 8.4-5.9L38.4 10l6.4 10.4c4.6 3.2 7.2 8.4 7.4 14.6.2 3.6 1.4 6 2.8 8.2-1.6 1.4-2.4 3.4-2.4 5.8 0 2.2-.6 4-1.6 5.6"/>
@@ -14354,7 +14463,6 @@
     if (k === "claude" || k === "codex" || k === "antigravity" || k === "cursor") return k;
     return "";
   }
-  // Only real human/Collie turns count as history; system/wake/error events do not.
   function onbHistoryFree(entries) {
     return !entries || !entries.some((e) => e && (e.role === "user" || e.role === "collie"));
   }
@@ -14545,7 +14653,6 @@
     return onb.models[kind];
   }
 
-  // force refreshes after launch/rescan; silent avoids loading flip.
   async function loadOnboarding(force, silent) {
     if (!force && onb.loadState !== "") return;
     const seq = ++onb.fetchSeq;
@@ -14581,7 +14688,6 @@
     } catch {
       if (seq !== onb.fetchSeq) return;
       if (!silent) {
-        // Fallback to legacy hello on transient error.
         onb.loadState = "fail";
         try { renderSuper({ force: true }); } catch {}
       }
@@ -14725,12 +14831,10 @@
       if (cli.router && cli.installed) {
         right = `<button type="button" class="btn sm primary" data-onb-quick-launch="${esc(cli.kind)}"${onb.launching ? " disabled" : ""}>${esc(tx("collie.onb.quickLaunch", "直接启动"))}</button>`;
       } else if (cli.installed) {
-        // Detected non-router CLI: static status only.
         right = `<span class="cli-state-ok">${esc(cli.version || tx("collie.onb.cliInstalled", "已安装"))}</span>`;
       } else if (hasCmd) {
         right = `<button type="button" class="cli-copy-btn${copied ? " is-copied" : ""}" data-onb-copy-cli="${esc(cli.id)}">${copied ? esc(tx("collie.onb.copied", "✓ 已复制")) : esc(tx("collie.onb.copyInstall", "复制安装命令"))}</button>`;
       } else {
-        // Expand guidance panel when no one-line install command exists.
         right = `<button type="button" class="cli-copy-btn cli-guide-btn" data-onb-guide-cli="${esc(cli.id)}" aria-expanded="${guideOpen ? "true" : "false"}" aria-controls="cli-guide-${esc(cli.id)}">${esc(tx("collie.onb.guideBtn", "查看安装指引"))}</button>`;
       }
       const desktopHint = desktopOnly
@@ -14811,7 +14915,6 @@
     const altCtaBusy = esc(tx("collie.onb.altSwitching", "切换中…"));
     const altsHtml = altEngines.map((alt, i) => {
       const altKind = onbWebKind(alt.kind);
-      // Keep other alt rows disabled while clicked row is busy.
       const activeAlt = !!onb.launching && onb.launchAction === "alt" && onb.launchKind === altKind;
       const cta = activeAlt
         ? `<span class="btn-spin alt-cta-spin" aria-hidden="true"></span><span>${altCtaBusy}</span>`
@@ -14871,7 +14974,6 @@
   function renderOnboardingItem() {
     onbEnsureBound();
     const phase = onbPhase();
-    // Replay entrance only on first mount or phase change.
     const enterCls = onb.renderedPhase !== phase ? " is-entering" : "";
     onb.renderedPhase = phase;
     if (phase === "ready") return onbRenderReady(enterCls);
@@ -14983,7 +15085,6 @@
       if (el.hasAttribute("data-onb-rescan")) { void onbRescan(); return; }
       if (el.hasAttribute("data-onb-guide-cli")) {
         const id = el.getAttribute("data-onb-guide-cli") || "";
-        // Toggle guidance panel for rows without install command.
         onb.guideCli = onb.guideCli === id ? "" : id;
         try { renderSuper({ force: true }); } catch {}
         return;
@@ -15024,7 +15125,6 @@
         return;
       }
       if (el.hasAttribute("data-onb-goto-pick")) {
-        // Zero engines -> none checklist; else engine picker.
         onb.phaseOverride = onbEngineRows().length ? "pick" : "none";
         try { renderSuper({ force: true }); } catch {}
         return;
@@ -15041,7 +15141,6 @@
     onb.launchTimer = setInterval(() => {
       const err = onbError();
       const sig = err ? [err.code, err.kind || "", err.at || ""].join("~") : "";
-      // Only a new error settles into fail phase.
       if (err && sig !== onb.launchErrSig) { onbLaunchSettled(); return; }
       const r = sup.router || {};
       const rk = onbWebKind(r.kind);
@@ -15389,7 +15488,6 @@
     unreadSepDirty = false;
     const openFilePathNow = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
     const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
-    // Fast structural key for #super-thread body: skip item diffing when completely unchanged.
     const nextBodyKey = [
       curLang(),
       isEmptyChat ? "E" : "L",
@@ -15715,7 +15813,7 @@
                 if (mediaHtml && !parts.hasBubbleContent) {
                   return `<div class="mine is-media-only${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
                 }
-                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
+                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
             lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++; lastTalkRoot = eRoot; sepSinceTalk = false;
@@ -16063,7 +16161,6 @@
         updateSuperJump();
         return;
       }
-      // No unread: stick cleanly to bottom.
       activeCollieRestore = null;
       setCollieBottomStick(true);
       beginInitialAnchor("bottom");
@@ -16198,7 +16295,6 @@
       cancelCollieRevealScroll();
       setCollieBottomStick(true);
       activeCollieRestore = null;
-      // Finish all composer/jump DOM updates before the single scroll-to-bottom commit.
       updateSuperJump({ dist: 0 });
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
@@ -16254,7 +16350,6 @@
       _inRenderSuper = prevInRenderSuper;
       finishSuperTopics();
       if (programmaticScrollSeq !== progSeqBefore) {
-        // Renew programmatic-scroll window after topic viewport scans.
         markProgrammaticScroll();
       }
     }
@@ -16411,7 +16506,6 @@
           updateSuperJump();
         }
       };
-      // Vertical expansion keeps bottom-pinned chats glued at 0px drift.
       if (heightGrew && (collieResizeWasBottom || collieStickBottom)) {
         const sh = sc.scrollHeight;
         const dist = sh - sc.scrollTop - sc.clientHeight;
@@ -16643,7 +16737,6 @@
       addEventListener("resize", () => updateSuperJump(), { passive: true });
     }
 
-    // Horizontal wheel-to-scroll & fallback fade sync for overflowing worker capsule strips.
     const supportsScrollFade = typeof CSS !== "undefined"
       && CSS.supports?.("animation-timeline", "scroll(self inline)")
       && CSS.supports?.("mask-composite", "subtract")
@@ -16655,7 +16748,6 @@
         if (e.ctrlKey) return;
         const maxScroll = el.scrollWidth - el.clientWidth;
         if (maxScroll <= 1) return;
-        // Map vertical mouse-wheel scrolling to horizontal strip scroll.
         if (!e.deltaY || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
         let delta = e.deltaY;
         if (e.deltaMode === 1) delta *= 24;
@@ -16782,7 +16874,6 @@
         return;
       }
 
-      // Stage 2: jump to bottom and sync read cursor on completion.
       setCollieBottomStick(true);
       collieForceBottomUntil = 0;
       superJumpHiding = true;
@@ -16942,7 +17033,6 @@
     if (idea) { $("#super-input").value = idea; grow($("#super-input")); $("#super-input").focus(); }
   });
 
-  // Models and thinking efforts each agent offers, per computer (asked once per page).
   const EFFORT_ZH = { off: "关闭", none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", auto: "自动" };
   const EFFORT_LABEL = new Proxy(EFFORT_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("effort." + p, t[p]) : t[p]; } });
   const AGY_EFFORT_RE = /-(low|medium|high|xhigh|max)$/i;
@@ -16981,8 +17071,6 @@
     if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) {
       effort = info.default_effort;
     }
-    // The model list's own name ("Gemini 4 Neon (XHigh)"), its bracket read
-    // as the thinking level when the id carries one, as Antigravity's do.
     let name = (info.models || []).find((m) => m.id === model)?.label || model.split("/").pop();
     const b = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
     if (b && EFFORT_LABEL[b[2].toLowerCase()]) { name = b[1]; effort ||= b[2].toLowerCase(); }
@@ -17235,11 +17323,8 @@
     }
     const mSel = $("#t-machine"), kSel = $("#t-kind");
     if (!$("#t-bar") || !mSel || !kSel) { syncQuotaContext(); return; }
-    // What was picked here over the defaults: picking only an agent leaves the
-    // computer at its default, not unset.
     const t = targetNow();
     const ms = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true }]).filter((m) => !m.hub && (m.local ? state.ok !== false : m.online || m.id === t.machine));
-    // Kick off non-blocking plugin catalog load for the chosen machine if not yet cached.
     if (!pluginCatalogByMachine.has(t.machine || "")) {
       loadAgentPlugins(t.machine || "").then((rec) => {
         if ((rec?.plugins || []).length && targetNow().machine === t.machine) {
@@ -17249,7 +17334,6 @@
       }).catch(() => {});
     }
     const targetPlugins = standalonePluginsFor(t.machine || "");
-    // Custom alias as label; raw hostname/hub/OS as secondary detail.
     const mPickSub = (m) => {
       const parts = [];
       const alias = String(m.alias || "").trim();
@@ -17291,8 +17375,6 @@
     updateDispatchBar();
     renderModelChips();
   }
-  // The default model and effort belong to the default kind of agent; any
-  // other kind starts from that agent's own settings.
   const modelDefaults = (t) => targetDefault && t.kind === targetDefault.kind ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
   let chipSeq = 0;
@@ -17358,7 +17440,6 @@
     return t;
   };
 
-  // Quoting one of Collie's messages: it rides along with what you send next.
   let replyTo = null;
   let replyToSetLatestId = "";
   let replyToHadPick = false;
@@ -17541,7 +17622,6 @@
     const scrollBottom = (isPick || isInPlace) ? !!opts.scrollBottom : opts.scrollBottom !== false;
     const shouldCommitRead = scrollBottom || !!opts.commitRead;
     const keepRestore = !scrollBottom && opts.restore && !opts.restore.atBottom ? opts.restore : null;
-    // Send only explicit overrides; otherwise hub uses defaults.
     const t = targetNow(), ov = targetOverrideFlags(), p = ov.any ? (target || {}) : {};
     const { model, effort } = modelNow(t);
     let mine = null;
@@ -17618,7 +17698,6 @@
       throw err;
     }
     if (mine) {
-      // The hub's copy may already be here (its push beat the reply): swap seamlessly now.
       mine.id = r?.entry || mine.id || "";
       if (mine.id) rememberPromotedPending(mine.id, mine._localId);
       mine.pending = false;
@@ -17760,7 +17839,6 @@
         },
       );
       takenFiles.forEach((f) => { if (f.thumb) { try { URL.revokeObjectURL(f.thumb); } catch {} f.thumb = ""; } f.blob = null; });
-      // Let renderSuper drive is-sending so _collieOptsHtml stays synced.
       const picked = pickedReplyOpts.get(id);
       if (picked) {
         picked.sending = false;
@@ -17807,7 +17885,6 @@
         : null;
       if (keepSnap) keepSnap.atBottom = false;
 
-      // Mobile (<=760px) Plan B: never expand mid-stream; attach compact quote strip to bottom composer.
       if (!opts.inDrawer && narrow()) {
         const inp = $("#super-input");
         if (replyTo?.entry === id && replyTo?.mode === "supplement") {
@@ -17843,7 +17920,6 @@
         return true;
       }
 
-      // Desktop (>760px) / Drawer Plan A: smooth 1px multiline inline comment card right below options.
       if (replyTo?.mode === "supplement") {
         const inp = $("#super-input");
         if (inp) {
@@ -18320,7 +18396,6 @@
       if (marksDecision) {
         const picked = pickedReplyOpts.get(targetEntry.id);
         if (picked) {
-          // renderSuper / receipt patch drives the is-sending class uniformly.
           picked.sending = false;
         }
       }
@@ -45196,6 +45271,7 @@
       if (inVis) {
         if (already) toUnpark.push(el);
       } else if (!already) {
+        if (hasMountedHtmlCardIn(el)) continue;
         const padY = el.classList.contains("event")
           ? (el.classList.contains("error") ? 18 : 8)
           : (el.classList.contains("mine") && !el.classList.contains("is-media-only") ? 20 : 0);
@@ -50185,6 +50261,7 @@
     }
     for (const [k, el] of nodeMap) {
       if (!nextKeys.has(k)) {
+        disposeHtmlCardsIn(el);
         if (el.parentNode === box) box.removeChild(el);
         nodeMap.delete(k);
         removed++;
@@ -50237,6 +50314,7 @@
             if (it.optsHtml !== undefined) fresh._tdOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._tdOptsSig = it.optsSig;
             carryRichVisualState(el, fresh);
+            disposeHtmlCardsIn(el);
             const wasCursor = el === cursor;
             if (el.parentNode === box) box.replaceChild(fresh, el);
             el = fresh;
@@ -54599,7 +54677,6 @@
     });
   }
 
-  // Minimal, safe Markdown: escape first, then add a little structure.
   const mdCache = new Map();
   const mdCacheImgKeys = new Set();
   const mdCacheMathKeys = new Set();
@@ -55024,7 +55101,6 @@
     }
     return false;
   };
-  // Distinguish LaTeX \(...\)/\[...\] from escaped prose.
   function looksLikeLatexMath(raw) {
     const s = String(raw || "").trim();
     if (!s || /https?:\/\//i.test(s)) return false;
@@ -55374,14 +55450,12 @@
     const out = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      // CommonMark §4.5: fenced code block opens only at line start (0-3 spaces) with 3+ ` or ~.
       const m = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
       if (m) {
         const indent = m[1].length;
         const fenceCh = m[2][0];
         const fenceLen = m[2].length;
         const info = m[3];
-        // Backtick code fence info strings cannot contain backticks (preserves 4-backtick inline code spans like ```` ```mermaid ````).
         if (!(fenceCh === "`" && info.includes("`"))) {
           const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
           const bodyLines = [];
@@ -55619,7 +55693,6 @@
         outItems.push(mapped);
         continue;
       }
-      // Split animation shorthand preserving function calls like cubic-bezier(...)
       const toks = item.match(/[A-Za-z_-][A-Za-z0-9_-]*\([^()]*\)|[^\s]+/g) || [];
       if (!toks.length) return null;
       const outToks = [];
@@ -55798,11 +55871,9 @@
     const raw = svgEl?.outerHTML || "";
     if (!raw) return false;
     if (/currentColor|prefers-color-scheme|--collie-/i.test(raw)) return false;
-    // Detect explicit dark background rect covering the canvas
     if (/<rect\b[^>]*fill\s*=\s*["']\s*(?:#(?:0[0-9a-f]|1[0-9a-f]|2[0-9a-f])[0-9a-f]{3,5}|#(?:0|1|2)[0-9a-f]{2}|black|rgb\(\s*[0-4]\d)/i.test(raw)) {
       return false;
     }
-    // Detect explicit light stroke/fill meant for dark canvas
     if (/(?:stroke|fill)\s*=\s*["']\s*(?:#(?:d|e|f)[0-9a-f]{2,5}|white)/i.test(raw) && !/(?:stroke|fill)\s*=\s*["']\s*(?:#(?:0|1|2|3)[0-9a-f]{2,5}|black)/i.test(raw)) {
       return false;
     }
@@ -55812,7 +55883,6 @@
     const src = String(raw || "").trim();
     if (!src || !/<svg[\s>]/i.test(src)) return null;
     if (typeof DOMParser !== "function") return null;
-    // Ensure SVG XML namespace before DOMParser.
     let xmlSrc = src;
     if (!/<svg\b[^>]*\bxmlns\s*=/i.test(xmlSrc)) {
       xmlSrc = xmlSrc.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -55844,7 +55914,6 @@
       return true;
     };
 
-    // Pass 1: collect @keyframes names from allowed SVG <style> elements (never inside disallowed/foreign subtrees)
     const collectStyles = (node) => {
       for (const ch of [...(node.childNodes || [])]) {
         if (ch.nodeType !== 1) continue;
@@ -56027,12 +56096,10 @@
     const natW = Math.ceil(vbW);
     let minScale = 0;
     if (kind === "mermaid") {
-      // Keep Mermaid 14px node text >= 13px crisp native vector glyphs; wide diagrams scroll smoothly instead of shrinking to tiny text.
       minScale = 0.93;
     } else {
       const minFs = extractSvgMinFontSize(svgEl);
       if (minFs > 0) {
-        // Keep text-bearing inline SVGs at >= 10.5px effective text size without upscaling past 1:1.
         minScale = Math.min(1, Math.max(0.65, 10.5 / minFs));
       }
     }
@@ -56044,7 +56111,6 @@
     const { natW, minW, vbH } = computeResponsiveSvgMetrics(svgEl, kind);
     svgEl.removeAttribute?.("height");
     svgEl.removeAttribute?.("width");
-    // Scale vector SVGs to column width with portrait height cap.
     const maxW = (kind === "svg" && natW > 0 && vbH > 0)
       ? Math.max(minW, Math.ceil((560 * natW) / vbH))
       : 0;
@@ -56427,6 +56493,7 @@
   const rvHeightCache = new Map();
   const RV_HEIGHT_CACHE_MAX = 200;
   const htmlCardFrames = new Map();
+  const htmlCardByEl = typeof WeakMap === "function" ? new WeakMap() : null;
   let mermaidLoadPromise = null;
   let mermaidQueue = Promise.resolve();
   let mermaidRenderSeq = 0;
@@ -56476,7 +56543,6 @@
       suppressErrorRendering: true,
       logLevel: 5,
       fontFamily: sans,
-      // Native SVG <text>/<tspan> instead of <foreignObject> prevents blurry 1x WebKit/Safari Retina rasterization.
       htmlLabels: false,
       theme: "base",
       themeVariables: isDark ? {
@@ -56779,7 +56845,6 @@
           if (card.isConnected) fallbackMermaidCard(card);
           return;
         }
-        // On narrow mobile viewports, adapt overly wide horizontal flowchart/graph LR into vertical TD so users read cleanly without horizontal panning.
         if (curLayout === "m") {
           const tdCode = rewriteMermaidLrToTd(code);
           if (tdCode) {
@@ -56830,7 +56895,7 @@
     const safeTheme = JSON.stringify(theme);
     const varsStyle = collieThemeVarsCss();
     const bridge = measure
-      ? `<script>(function(){try{var ID=${safeId},TOK=${safeTok},last=0,raf=0;function applyTheme(t){if(t!=="light"&&t!=="dark")return;var r=document.documentElement;r.dataset.theme=t;r.dataset.collieTheme=t;r.style.colorScheme=t;var m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=t;}applyTheme(${safeTheme});function measure(){raf=0;try{var b=document.body;if(!b)return;var h=0;var kids=b.children;if(kids&&kids.length){var maxB=0;for(var i=0;i<kids.length;i++){var tag=(kids[i].tagName||"").toUpperCase();if(tag==="SCRIPT"||tag==="STYLE")continue;var r=kids[i].getBoundingClientRect();if(r.bottom>maxB)maxB=r.bottom;}var cs=getComputedStyle(b);var pb=parseFloat(cs.paddingBottom)||0;if(maxB>0)h=Math.ceil(maxB+pb);}var overflowH=b.scrollHeight>window.innerHeight?b.scrollHeight:0;h=Math.ceil(Math.max(h,overflowH));if(h>0&&Math.abs(h-last)>=4){last=h;parent.postMessage({type:"collie:card-height",id:ID,token:TOK,height:h},"*");}}catch(e){}}function sched(){if(!raf)raf=requestAnimationFrame(measure);}window.addEventListener("message",function(ev){try{var d=ev&&ev.data;if(d&&(d.type==="collie-theme"||d.type==="collie:theme")&&(d.theme==="light"||d.theme==="dark")){applyTheme(d.theme);try{window.dispatchEvent(new CustomEvent("collie-theme",{detail:{theme:d.theme}}));}catch(e){}sched();}}catch(e){}});document.addEventListener("click",function(ev){try{if(ev.target&&ev.target.closest&&ev.target.closest("a,button,input,select,textarea,summary,label,[role=button]"))return;parent.postMessage({type:"collie:card-tap",id:ID,token:TOK},"*");}catch(e){}});if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",sched,{once:true});else sched();window.addEventListener("load",sched,{once:true});if(typeof ResizeObserver==="function"&&document.body){new ResizeObserver(sched).observe(document.body);}setTimeout(sched,180);}catch(e){}})();<` + `/script>`
+      ? `<script>(function(){try{var ID=${safeId},TOK=${safeTok},last=0,raf=0;function applyTheme(t){if(t!=="light"&&t!=="dark")return;var r=document.documentElement;r.dataset.theme=t;r.dataset.collieTheme=t;r.style.colorScheme=t;var m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=t;}applyTheme(${safeTheme});function measure(){raf=0;try{var b=document.body;if(!b||!window.innerWidth||!window.innerHeight||document.visibilityState==="hidden")return;var h=0;var kids=b.children;if(kids&&kids.length){var maxB=0;for(var i=0;i<kids.length;i++){var tag=(kids[i].tagName||"").toUpperCase();if(tag==="SCRIPT"||tag==="STYLE")continue;var r=kids[i].getBoundingClientRect();if(r.bottom>maxB)maxB=r.bottom;}var cs=getComputedStyle(b);var pb=parseFloat(cs.paddingBottom)||0;if(maxB>0)h=Math.ceil(maxB+pb);}var overflowH=b.scrollHeight>window.innerHeight?b.scrollHeight:0;h=Math.ceil(Math.max(h,overflowH));if(h>0&&Math.abs(h-last)>=4){last=h;parent.postMessage({type:"collie:card-height",id:ID,token:TOK,height:h},"*");}}catch(e){}}function sched(){if(!raf)raf=requestAnimationFrame(measure);}window.addEventListener("message",function(ev){try{var d=ev&&ev.data;if(d&&(d.type==="collie-theme"||d.type==="collie:theme")&&(d.theme==="light"||d.theme==="dark")){applyTheme(d.theme);try{window.dispatchEvent(new CustomEvent("collie-theme",{detail:{theme:d.theme}}));}catch(e){}sched();}}catch(e){}});document.addEventListener("click",function(ev){try{if(ev.target&&ev.target.closest&&ev.target.closest("a,button,input,select,textarea,summary,label,[role=button]"))return;parent.postMessage({type:"collie:card-tap",id:ID,token:TOK},"*");}catch(e){}});if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",sched,{once:true});else sched();window.addEventListener("load",sched,{once:true});if(typeof ResizeObserver==="function"&&document.body){new ResizeObserver(sched).observe(document.body);}setTimeout(sched,180);}catch(e){}})();<` + `/script>`
       : `<script>(function(){try{function applyTheme(t){if(t!=="light"&&t!=="dark")return;var r=document.documentElement;r.dataset.theme=t;r.dataset.collieTheme=t;r.style.colorScheme=t;var m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=t;}applyTheme(${safeTheme});window.addEventListener("message",function(ev){try{var d=ev&&ev.data;if(d&&(d.type==="collie-theme"||d.type==="collie:theme")&&(d.theme==="light"||d.theme==="dark")){applyTheme(d.theme);try{window.dispatchEvent(new CustomEvent("collie-theme",{detail:{theme:d.theme}}));}catch(e){}}}catch(e){}});}catch(e){}})();<` + `/script>`;
     const hasDoc = /<!doctype\s+html|<html[\s>]/i.test(src);
     if (!hasDoc && isFragment) {
@@ -56885,12 +56950,52 @@
     }
     return p;
   }
+  function disposeHtmlCardRec(rec) {
+    if (!rec) return;
+    clearTimeout(rec.revealFallbackTimer);
+    clearTimeout(rec.heightRevealTimer);
+    clearTimeout(rec.settleTimer);
+    if (rec.raf1 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rec.raf1);
+    if (rec.raf2 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rec.raf2);
+    rec.revealFallbackTimer = rec.heightRevealTimer = rec.settleTimer = rec.raf1 = rec.raf2 = 0;
+    if (rec.frameId) htmlCardFrames.delete(rec.frameId);
+    _pendingHtmlCardHeights.delete(rec);
+    if (rec.card && htmlCardByEl?.get(rec.card) === rec) htmlCardByEl.delete(rec.card);
+  }
+  function disposeHtmlCard(card) {
+    if (!card) return;
+    card._rvMountSeq = (card._rvMountSeq || 0) + 1;
+    if (card.dataset) delete card.dataset.rvMounting;
+    rvRevealCallbacks?.delete(card);
+    const rec = htmlCardByEl?.get(card);
+    if (rec) {
+      disposeHtmlCardRec(rec);
+      return;
+    }
+    for (const [, r] of htmlCardFrames) {
+      if (r?.card === card) disposeHtmlCardRec(r);
+    }
+  }
+  function hasMountedHtmlCardIn(root) {
+    if (!root || !htmlCardFrames.size) return false;
+    for (const rec of htmlCardFrames.values()) {
+      const c = rec?.card;
+      if (c && c.isConnected !== false && (root === c || root.contains?.(c))) return true;
+    }
+    return false;
+  }
+  function disposeHtmlCardsIn(root) {
+    if (!root || root.nodeType !== 1) return;
+    if (root.classList?.contains("rv-html-card")) disposeHtmlCard(root);
+    if (root.childElementCount > 0 && typeof root.querySelectorAll === "function") {
+      for (const c of root.querySelectorAll(".rv-html-card")) disposeHtmlCard(c);
+    }
+  }
   function pruneDisconnectedHtmlFrames() {
-    for (const [id, rec] of htmlCardFrames) {
+    for (const [id, rec] of [...htmlCardFrames.entries()]) {
       if (!rec?.iframe?.isConnected) {
-        clearTimeout(rec?.revealFallbackTimer);
-        clearTimeout(rec?.heightRevealTimer);
         htmlCardFrames.delete(id);
+        disposeHtmlCardRec(rec);
       }
     }
   }
@@ -56899,14 +57004,26 @@
     const kind = card.dataset?.rvKind;
     if (kind !== "html-file" && kind !== "html-code") return;
     const hash = card.dataset.rvHash || "";
-    if (card.dataset.rvMountedHash === hash) return;
-    if (card.dataset.rvMounting === hash) return;
     const stage = card.querySelector?.("[data-rv-stage]");
     if (!stage) return;
+    const existingFrame = stage.querySelector?.("iframe") || null;
+    if (card.dataset.rvMountedHash === hash && existingFrame) {
+      const keepSk = !card.classList?.contains("is-ready");
+      let keptSk = false;
+      for (const ch of [...(stage.children || [])]) {
+        if (ch === existingFrame) continue;
+        if (keepSk && !keptSk && ch.classList?.contains("rv-html-skeleton")) { keptSk = true; continue; }
+        ch.remove?.();
+      }
+      return;
+    }
+    if (card.dataset.rvMounting === hash) return;
     const hKey = rvHeightKey(card);
     const prevH = hKey ? rvHeightCache.get(hKey) : 0;
     if (prevH && !stage.style.height) stage.style.height = prevH + "px";
 
+    disposeHtmlCard(card);
+    const mountSeq = (card._rvMountSeq = (card._rvMountSeq || 0) + 1);
     card.dataset.rvMounting = hash;
     let rawHtml = "";
     let title = card.dataset.rvTitle || tx("file.htmlPreviewTitle", "HTML 预览");
@@ -56915,7 +57032,10 @@
       title = baseFileName(path);
       try {
         const hf = await getCachedHtmlFile(path);
-        if (!card.isConnected) return;
+        if (!card.isConnected || card._rvMountSeq !== mountSeq) {
+          if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
+          return;
+        }
         if (!hf || typeof hf.htmlText !== "string") {
           card.classList.remove("is-pending");
           card.classList.add("is-error");
@@ -56926,7 +57046,10 @@
         }
         rawHtml = hf.htmlText;
       } catch (err) {
-        if (!card.isConnected) return;
+        if (!card.isConnected || card._rvMountSeq !== mountSeq) {
+          if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
+          return;
+        }
         card.classList.remove("is-pending");
         card.classList.add("is-error");
         stage.innerHTML = `<div class="rv-html-err">${esc(err?.message || tx("rv.htmlLoadErr", "加载 HTML 预览失败"))}</div>`;
@@ -56937,32 +57060,49 @@
     } else {
       rawHtml = card.querySelector?.(".rv-source code")?.textContent || "";
     }
-    if (!card.isConnected) return;
+    if (!card.isConnected || card._rvMountSeq !== mountSeq) {
+      if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
+      return;
+    }
     pruneDisconnectedHtmlFrames();
     const frameId = `rvf-${++rvFrameSeq}`;
     const token = rvRandToken();
     const curTheme = currentVisualTheme();
+    const instantReveal = card.dataset.rvRevealed === "1" || prefersReducedMotion();
     const iframe = document.createElement("iframe");
-    iframe.className = "rv-html-frame is-loading";
+    iframe.className = instantReveal ? "rv-html-frame is-loading is-settled" : "rv-html-frame is-loading";
     iframe.setAttribute("sandbox", HTML_SANDBOX_ATTR);
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.setAttribute("allow", "focus-without-user-activation 'none'");
     iframe.setAttribute("title", title);
     if (iframe.style) iframe.style.colorScheme = curTheme;
     const pinnedOrigin = typeof Origin === "function" ? new Origin() : null;
-    const existingSk = stage.querySelector?.(".rv-html-skeleton") || null;
+    let keptSk = false;
     for (const ch of [...(stage.children || [])]) {
-      if (ch !== existingSk) ch.remove?.();
+      if (!instantReveal && !keptSk && ch.classList?.contains("rv-html-skeleton")) { keptSk = true; continue; }
+      ch.remove?.();
     }
     stage.appendChild(iframe);
 
-    let frameArmed = prefersReducedMotion() || typeof requestAnimationFrame !== "function";
+    let frameArmed = instantReveal || typeof requestAnimationFrame !== "function";
     let pendingReveal = false;
     let revealScheduled = false;
     let revealed = false;
 
+    const removeAllSkels = () => {
+      for (const ch of [...(stage.children || [])]) {
+        if (ch !== iframe && ch.classList?.contains("rv-html-skeleton")) ch.remove?.();
+      }
+    };
+    const settleFrame = () => {
+      clearTimeout(rec.settleTimer);
+      rec.settleTimer = 0;
+      if (card._rvMountSeq !== mountSeq || !iframe.isConnected) return;
+      iframe.classList.add("is-settled");
+      removeAllSkels();
+    };
     const finishReveal = () => {
-      if (revealed) return;
+      if (revealed || card._rvMountSeq !== mountSeq) return;
       if (!card.isConnected || !iframe.isConnected) return;
       revealed = true;
       clearTimeout(rec.revealFallbackTimer);
@@ -56975,11 +57115,24 @@
       card.classList.add("is-ready");
       iframe.classList.remove("is-loading");
       iframe.classList.add("is-loaded");
+      if (instantReveal) {
+        settleFrame();
+        return;
+      }
       const sk = stage.querySelector?.(".rv-html-skeleton");
       if (sk) fadeOutAndRemoveEl(sk, 220);
+      if (typeof iframe.addEventListener === "function") {
+        const onEnd = (ev) => {
+          if (ev && ev.target !== iframe) return;
+          iframe.removeEventListener?.("transitionend", onEnd);
+          settleFrame();
+        };
+        iframe.addEventListener("transitionend", onEnd);
+      }
+      rec.settleTimer = setTimeout(settleFrame, 260);
     };
     const triggerReveal = () => {
-      if (revealed || revealScheduled) return;
+      if (revealed || revealScheduled || card._rvMountSeq !== mountSeq) return;
       revealScheduled = true;
       clearTimeout(rec.revealFallbackTimer);
       rec.revealFallbackTimer = 0;
@@ -56992,27 +57145,35 @@
       scheduleRichReveal(card, finishReveal);
     };
     const rec = {
-      iframe, card, stage, hash, token,
+      frameId, iframe, card, stage, hash, token,
       pinnedOrigin, originPinned: false,
       updates: 0, lastH: prevH || 0,
       revealed: false,
       triggerReveal,
       heightRevealTimer: 0,
       revealFallbackTimer: 0,
+      settleTimer: 0,
+      raf1: 0,
+      raf2: 0,
     };
     htmlCardFrames.set(frameId, rec);
+    htmlCardByEl?.set(card, rec);
     if (!frameArmed) {
-      requestAnimationFrame(() => {
+      rec.raf1 = requestAnimationFrame(() => {
+        rec.raf1 = 0;
+        if (card._rvMountSeq !== mountSeq) return;
         frameArmed = true;
         if (pendingReveal && !revealed && card.isConnected) {
           pendingReveal = false;
-          requestAnimationFrame(() => {
-            if (!revealed && card.isConnected) scheduleRichReveal(card, finishReveal);
+          rec.raf2 = requestAnimationFrame(() => {
+            rec.raf2 = 0;
+            if (!revealed && card._rvMountSeq === mountSeq && card.isConnected) scheduleRichReveal(card, finishReveal);
           });
         }
       });
     }
     iframe.addEventListener?.("load", () => {
+      if (card._rvMountSeq !== mountSeq || !iframe.isConnected) return;
       const liveTheme = currentVisualTheme();
       if (iframe.style) iframe.style.colorScheme = liveTheme;
       try { iframe.contentWindow?.postMessage({ type: "collie-theme", theme: liveTheme }, "*"); } catch {}
@@ -57074,7 +57235,6 @@
       }
     }
     if (!rec || !rec.iframe?.isConnected || !rec.iframe.contentWindow || ev.source !== rec.iframe.contentWindow) return;
-    // Pin and verify opaque sandbox origin via Origin API when supported (prevents "null" === "null" spoofing).
     if (typeof Origin === "function" && typeof Origin.from === "function") {
       try {
         const senderOrigin = Origin.from(ev);
@@ -57085,7 +57245,6 @@
           return;
         }
       } catch {
-        // Synthetic MessageEvent in tests lacks browser-internal origin; event.source already matched rec.iframe.contentWindow.
       }
     }
     if (isCardTap) {
@@ -57098,6 +57257,7 @@
     }
     const rawH = Number(data.height);
     if (!Number.isFinite(rawH) || rawH <= 0) return;
+    if (rec.stage?.hidden || rec.card?.dataset?.rvMode === "source" || rec.card?.closest?.(".is-parked, .is-layout-parked")) return;
     if (!rec.revealed && !rec.heightRevealTimer && typeof rec.triggerReveal === "function") {
       rec.heightRevealTimer = setTimeout(() => {
         rec.heightRevealTimer = 0;
@@ -57170,6 +57330,12 @@
     if (stage) stage.hidden = showSource;
     if (srcEl) srcEl.hidden = !showSource;
     if (!showSource && isDiagram) syncRichStageScroll(card);
+    if (!showSource && (kind === "html-file" || kind === "html-code")) {
+      const f = stage?.querySelector?.("iframe");
+      if (f?.contentWindow) {
+        try { f.contentWindow.postMessage({ type: "collie-theme", theme: currentVisualTheme() }, "*"); } catch {}
+      }
+    }
     const btn = card.querySelector?.('[data-rv-toggle="source"]');
     if (btn) {
       btn.setAttribute("aria-pressed", showSource ? "true" : "false");
@@ -57255,9 +57421,13 @@
           continue;
         }
       } else if (kind === "html-file" || kind === "html-code") {
+        const st = card.querySelector?.("[data-rv-stage]");
+        if (card.dataset.rvMountedHash === hash && st?.querySelector?.("iframe")) {
+          card.dataset.rvWatched = "1";
+          continue;
+        }
         const hk = rvHeightKey(card);
         const prevH = hk ? rvHeightCache.get(hk) : 0;
-        const st = card.querySelector?.("[data-rv-stage]");
         if (prevH && st && !st.style.height) st.style.height = prevH + "px";
       }
       if (card.dataset.rvWatched === "1") continue;
@@ -57288,10 +57458,32 @@
       } catch {}
     }
   }
+  function syncHtmlCardsOnShow(root) {
+    pruneDisconnectedHtmlFrames();
+    const liveTheme = currentVisualTheme();
+    for (const rec of htmlCardFrames.values()) {
+      if (root && rec.card && typeof root.contains === "function" && !root.contains(rec.card)) continue;
+      if (rec.iframe?.style) rec.iframe.style.colorScheme = liveTheme;
+      if (rec.revealed && rec.stage) {
+        for (const ch of [...(rec.stage.children || [])]) {
+          if (ch !== rec.iframe && ch.classList?.contains("rv-html-skeleton")) ch.remove?.();
+        }
+        rec.iframe?.classList?.add("is-settled");
+      }
+      if (!rec.stage?.hidden && rec.card?.dataset?.rvMode !== "source") {
+        try { rec.iframe?.contentWindow?.postMessage({ type: "collie-theme", theme: liveTheme }, "*"); } catch {}
+      }
+    }
+  }
   function onRichVisualViewportChange() {
     const nextLayout = mermaidLayoutKey();
     for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
       if (card.dataset?.rvLayout !== nextLayout) renderMermaidCard(card, { force: true, noReveal: true });
+    }
+    pruneDisconnectedHtmlFrames();
+    for (const rec of htmlCardFrames.values()) {
+      const maxH = rvHeightMax(rec.card);
+      if (rec.lastH > maxH) applyHtmlCardHeight(rec, maxH, { skipStick: true });
     }
   }
   if (typeof addEventListener === "function") {
@@ -57749,7 +57941,6 @@
           }
           return keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${applyInlineStyle(l)}</a>`);
         })
-        // Local Markdown links (file://, relative, or sub/file.md#L10)
         .replace(/\[([^\]\n]+)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, label, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });
           if (!parsed) return full;
@@ -57763,7 +57954,6 @@
           }
           return keep(`<a ${fileLinkAttrs(resolved, ep, ep)}${rawAttr}${lineAttr}>${applyInlineStyle(label)}</a>`);
         })
-        // Safe whitelist <br> / <br/> / <br /> (already HTML-escaped, zero attributes allowed)
         .replace(MD_BR_RE, () => keep("<br>"))
         .replace(URL_RE, (m) => {
           const hit = linkifyUrlMatch(m);
@@ -57847,7 +58037,6 @@
       for (let li = 0; li < lines.length; li++) {
         const line = lines[li];
         let m;
-        // Safe whitelist <details>/<summary> (already HTML-escaped, zero extra attributes)
         if (depth < 2 && (m = line.match(DETAILS_INLINE_RE))) {
           flushPara(); flushList(); flushGallery();
           const isOpen = !!m[1];
@@ -57899,7 +58088,6 @@
             continue;
           }
         }
-        // Standalone Markdown image lines -> unified adaptive .md-gallery
         const imgItems = parseImageOnlyLine(line, basePath);
         if (imgItems) {
           flushPara(); flushList();
@@ -57974,7 +58162,6 @@
         if ((m = line.match(/^\s*[-*•]\s+(.*)$/)) || (m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
           const tag = /^\s*\d/.test(line) ? "ol" : "ul";
           flushPara();
-          // "2." after a few bullets carries on the numbering, as the agent wrote it.
           if (!list || list.kind !== tag) { flushList(); list = { kind: tag, tag, items: [], start: parseInt(line) || 1 }; }
           list.items.push(m[1]);
           continue;
@@ -58041,7 +58228,6 @@
     return !!parseHtmlCardInfo(info);
   }
 
-  // Split streaming Markdown at safe blank-line boundaries outside fences/math/tables/<details>.
   function splitSafeMarkdownStream(rawSrc) {
     const normalized = String(rawSrc || "").replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
     const lines = normalized.split("\n");
@@ -58217,7 +58403,6 @@
       rPrefix++;
     }
     let startRow = rPrefix;
-    // Patch trailing growing row cell-by-cell so earlier cells stay untouched.
     if (rPrefix < curRows.length && rPrefix < nextRows.length) {
       const cRow = curRows[rPrefix];
       const nRow = nextRows[rPrefix];
@@ -58326,11 +58511,9 @@
     const delta = nextText.slice(prevText.length);
     if (!delta) return false;
 
-    // Fast path 1: active unclosed fenced code block -> append straight to <code> tail TextNode.
     if (openFence) {
       if (openFence.indent > 0 || openFence.bodyStartAbs > prevText.length) return false;
       if (lastBlock.getAttribute?.("data-stream-open-fence") !== "1") return false;
-      // If delta includes fence characters, let full tail parser handle possible closing fence.
       if (delta.includes(openFence.ch)) return false;
       const codeEl = lastBlock.querySelector?.("pre > code") || lastBlock.querySelector?.("code");
       if (!codeEl || !codeEl.childNodes) return false;
@@ -58358,7 +58541,6 @@
       return true;
     }
 
-    // Fast path 2: plain prose inside <p>, <li>, <h2..h4>, or <blockquote><p> with live tail TextNode.
     if (!STREAM_SAFE_PLAIN_RE.test(delta)) return false;
     const nlIdx = prevText.lastIndexOf("\n");
     const curLine = nlIdx >= 0 ? prevText.slice(nlIdx + 1) : prevText;
@@ -58415,7 +58597,20 @@
     }
   }
 
-  // Reconcile assistantEl.children[fromIdx..] in place, keeping prefix frozen.
+  function patchHtmlCardInPlace(curBlock, nextBlock) {
+    if (!curBlock || !nextBlock) return false;
+    if (!curBlock.classList?.contains?.("rv-html-card") || !nextBlock.classList?.contains?.("rv-html-card")) return false;
+    const kind = curBlock.dataset?.rvKind || "";
+    const hash = curBlock.dataset?.rvHash || "";
+    if (!kind || !hash || kind !== (nextBlock.dataset?.rvKind || "") || hash !== (nextBlock.dataset?.rvHash || "")) return false;
+    const nt = nextBlock.dataset?.rvTitle;
+    if (nt !== undefined && curBlock.dataset?.rvTitle !== nt) curBlock.dataset.rvTitle = nt;
+    const nal = nextBlock.getAttribute?.("aria-label");
+    if (nal && curBlock.getAttribute?.("aria-label") !== nal) curBlock.setAttribute("aria-label", nal);
+    curBlock._rawOuterHtml = nextBlock.outerHTML;
+    return true;
+  }
+
   function patchAssistantBlocksFrom(curEl, fromIdx, nextSlice, dirtyNodes = null, animateNew = false) {
     if (!curEl || !curEl.children || typeof curEl.appendChild !== "function") return false;
     const allCurKids = Array.from(curEl.children);
@@ -58425,6 +58620,10 @@
     const minLen = Math.min(prevLen, nextKids.length);
     let prefix = 0;
     while (prefix < minLen) {
+      if (patchHtmlCardInPlace(curKids[prefix], nextKids[prefix])) {
+        prefix++;
+        continue;
+      }
       const curRaw = curKids[prefix]._rawOuterHtml !== undefined
         ? curKids[prefix]._rawOuterHtml
         : curKids[prefix].outerHTML;
@@ -58481,10 +58680,13 @@
         startIdx = prefix + 1;
       } else if (patchCodeBlockInPlace(curBlk, nextBlk, dirtyNodes)) {
         startIdx = prefix + 1;
+      } else if (patchHtmlCardInPlace(curBlk, nextBlk)) {
+        startIdx = prefix + 1;
       }
     }
 
     for (let i = prevLen - 1; i >= startIdx; i--) {
+      disposeHtmlCardsIn(curKids[i]);
       curKids[i].remove?.();
     }
     for (let i = startIdx; i < nextKids.length; i++) {
@@ -58506,7 +58708,6 @@
     assistantEl._streamFrozenChildCount = 0;
   }
 
-  // Commit streaming Markdown: O(1) tail TextNode, frozenPrefix+activeTail, or final cached HTML.
   function commitAssistantStreamText(assistantEl, nextText, opts = null) {
     if (!assistantEl) return { changed: false, fastPath: false };
     const text = String(nextText || "");
@@ -58524,6 +58725,7 @@
         patchAssistantBlocksFrom(assistantEl, 0, nextNodes, dirtyNodes, false);
         assistantEl._rawInnerHtml = finalHtml;
       } else if (assistantEl.innerHTML !== finalHtml) {
+        disposeHtmlCardsIn(assistantEl);
         assistantEl.innerHTML = finalHtml;
         stampAssistantRawBlocks(assistantEl);
         dirtyNodes?.push(assistantEl);
@@ -58541,7 +58743,6 @@
     const prevFrozenLen = assistantEl._streamFrozenLen || 0;
     const prevFrozenCount = assistantEl._streamFrozenChildCount || 0;
 
-    // Tier 1: Zero-layout-jitter tail TextNode fast path when frozen boundary didn't move.
     if (prevText.length > 0 && split.splitAt === prevFrozenLen && text.startsWith(prevText)) {
       if (tryAppendPlainTailTextNode(assistantEl, prevText, text, split.openFence)) {
         assistantEl._streamCommittedText = text;
@@ -58585,6 +58786,7 @@
       } else {
         const fullHtml = (split.frozenPrefix.trim() ? md(split.frozenPrefix, baseOpts) : "")
           + (split.activeTail.trim() ? md(split.activeTail, tailOpts) : "");
+        disposeHtmlCardsIn(assistantEl);
         assistantEl.innerHTML = fullHtml;
         stampAssistantRawBlocks(assistantEl);
         dirtyNodes?.push(assistantEl);
@@ -58598,6 +58800,7 @@
       if (tailNodes.length && assistantEl.children && typeof assistantEl.appendChild === "function") {
         patchAssistantBlocksFrom(assistantEl, 0, tailNodes, dirtyNodes, animateNew);
       } else if (assistantEl.innerHTML !== tailHtml) {
+        disposeHtmlCardsIn(assistantEl);
         assistantEl.innerHTML = tailHtml;
         stampAssistantRawBlocks(assistantEl);
         dirtyNodes?.push(assistantEl);
