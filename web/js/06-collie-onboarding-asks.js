@@ -2924,10 +2924,12 @@
   }
   function effortsFor(info, kind, model) {
     if (kind === "cursor" || kind === "cursor-agent") return [];
-    if ((kind === "agy" || kind === "antigravity") && model && agyRejectsEffort(model)) return [];
-    if ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && model && PI_THINKING_SUFFIX_RE.test(model.trim())) return [];
-    const m = (info?.models || []).find((x) => x.id === model);
-    if (m && Array.isArray(m.efforts)) return m.efforts;
+    const sel = String(model || "").trim();
+    if ((kind === "agy" || kind === "antigravity") && sel && agyRejectsEffort(sel)) return [];
+    if ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && sel && PI_THINKING_SUFFIX_RE.test(sel)) return [];
+    const id = sel || String(info?.default || "").trim();
+    const m = id && Array.isArray(info?.models) ? info.models.find((x) => x?.id === id) : null;
+    if (m && Array.isArray(m.efforts) && (sel || m.efforts.length)) return m.efforts;
     return Array.isArray(info?.efforts) ? info.efforts : [];
   }
   function defaultModelName(info) {
