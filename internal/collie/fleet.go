@@ -178,11 +178,50 @@ func (h *Herdr) Remember(pane, name string) {
 		return
 	}
 	h.mu.Lock()
+	if isHubSystemName(name) && isHubLocalPane(pane) {
+		for p, n := range h.named {
+			if p != pane && n == name && isHubLocalPane(p) {
+				delete(h.named, p)
+			}
+		}
+	}
 	h.named[pane] = name
 	if !isHubSystemName(name) || isHubLocalPane(pane) {
 		h.names[name] = pane
 	}
 	h.persistNamesLocked()
+	h.mu.Unlock()
+}
+
+// ForgetPane clears cached name mappings for a single pane without disturbing
+// any newer canonical pane that now owns the same agent name.
+func (h *Herdr) ForgetPane(pane string) {
+	if h == nil || pane == "" {
+		return
+	}
+	local, _ := split(pane)
+	h.mu.Lock()
+	changed := false
+	for _, p := range []string{pane, local} {
+		if p == "" {
+			continue
+		}
+		if name, ok := h.named[p]; ok {
+			delete(h.named, p)
+			changed = true
+			if cur, exists := h.names[name]; exists && (cur == pane || cur == local) {
+				delete(h.names, name)
+			}
+		}
+	}
+	for name, cur := range h.names {
+		if cur == pane || (local != "" && cur == local) {
+			delete(h.names, name)
+		}
+	}
+	if changed {
+		h.persistNamesLocked()
+	}
 	h.mu.Unlock()
 }
 

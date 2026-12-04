@@ -73,6 +73,8 @@ type Super struct {
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun                  *[2]string
 	routerLaunch               *routerLaunchConfig
+	routerCanonical            *routerCanonicalState
+	routerCanonicalLoaded      bool
 	handover                   *handover            // set while the router writes its memory before a fresh session
 	dream                      *dreamRun            // set while Collie sleeps and a dream session tidies its memory
 	activeDreamPending         bool                 // persisted active_dream marker waiting for restart cleanup
@@ -101,6 +103,8 @@ type Super struct {
 	bypassRelaunchAt           map[string]time.Time // target (router or worker name) → last bypass self-heal relaunch
 	bypassRelaunching          map[string]bool      // worker name → in-flight lossless bypass relaunch (shields missing-pane check)
 	routerNeedsBypassRelaunch  bool                 // router pane missing bypass/model flags; heal once idle
+	routerBypassPane           string               // pane ID tied to routerNeedsBypassRelaunch
+	routerBypassSession        string               // session ID tied to routerNeedsBypassRelaunch
 	workerNeedsBypassRelaunch  map[string]bool      // worker name → pane missing bypass flags; heal once idle
 	routerDelivering           map[string]bool      // trigger IDs currently mid-flight in deliverWithLive for router
 	lastScreen                 map[string]screenMark
@@ -223,6 +227,16 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, err
 	}
 	_, sp.activeDreamPending = sp.loadActiveDream()
+	if hm, ok := sp.loadActiveHandover(); ok {
+		sp.handover = &handover{
+			at:      hm.At,
+			kind:    hm.Kind,
+			session: hm.Session,
+			pane:    hm.Pane,
+			pct:     hm.Pct,
+			worked:  hm.Worked,
+		}
+	}
 	sec, err := openSecretStore(dir)
 	if err != nil {
 		return nil, err

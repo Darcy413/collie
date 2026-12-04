@@ -19,7 +19,7 @@ import (
 // open tasks, and what it recently said. Individual notes and task files are
 // read on demand.
 
-const memoryLayout = `memory/
+const memoryLayout = `router/memory/
   instructions.md   standing rules & preferences. Read every session.
   notes/index.md    one line per active notes/<topic>.md. Read every session.
   notes/<topic>.md  on-demand card (projects, people, how-tos, machines/agents); date facts "(as of MM-DD)".
@@ -45,6 +45,49 @@ const (
 )
 
 func (sp *Super) memDir() string { return filepath.Join(sp.routerDir(), "memory") }
+
+// resolvedRouterDir returns the cleaned, symlink-resolved path of the router
+// working directory when sp.dir is configured, or "" when sp.dir is empty.
+func (sp *Super) resolvedRouterDir() string {
+	if sp == nil || strings.TrimSpace(sp.dir) == "" {
+		return ""
+	}
+	rdir := filepath.Clean(sp.routerDir())
+	if res, err := filepath.EvalSymlinks(rdir); err == nil && strings.TrimSpace(res) != "" {
+		return filepath.Clean(res)
+	}
+	if res, err := filepath.EvalSymlinks(filepath.Clean(sp.dir)); err == nil && strings.TrimSpace(res) != "" {
+		return filepath.Join(filepath.Clean(res), "router")
+	}
+	return rdir
+}
+
+// resolvedMemDir returns the cleaned, symlink-resolved path of the router's
+// memory directory (<routerDir>/memory), or "" when sp.dir is empty.
+func (sp *Super) resolvedMemDir() string {
+	rdir := sp.resolvedRouterDir()
+	if rdir == "" {
+		return ""
+	}
+	mdir := filepath.Join(rdir, "memory")
+	if res, err := filepath.EvalSymlinks(mdir); err == nil && strings.TrimSpace(res) != "" {
+		return filepath.Clean(res)
+	}
+	return mdir
+}
+
+// routerMemDisplayDir returns a compact, host-generic display path for
+// ROUTER.md (e.g. "~/.collie/router/memory" or "router/memory").
+func (sp *Super) routerMemDisplayDir() string {
+	if sp == nil || strings.TrimSpace(sp.dir) == "" {
+		return "router/memory"
+	}
+	m := filepath.ToSlash(filepath.Clean(sp.memDir()))
+	if sp.s != nil && strings.TrimSpace(sp.s.home) != "" {
+		m = sp.s.tilde(m)
+	}
+	return m
+}
 
 // ensureMemory creates the skeleton (keeping whatever is there) and refreshes messages.md.
 func (sp *Super) ensureMemory() {
@@ -935,9 +978,12 @@ type routerUnflushedPrev struct {
 	Transcript string
 }
 
-func (p *routerUnflushedPrev) startNote() string {
+func (p *routerUnflushedPrev) startNote(memPrefix string) string {
 	if p == nil {
 		return ""
+	}
+	if strings.TrimSpace(memPrefix) == "" {
+		memPrefix = "memory"
 	}
 	var refs []string
 	if p.HistoryRef != "" {
@@ -954,10 +1000,11 @@ func (p *routerUnflushedPrev) startNote() string {
 	if len(refs) == 0 {
 		return ""
 	}
+	msgPath := memPrefix + "/messages.md"
 	if p.Transcript != "" {
-		return fmt.Sprintf("Previous session was rotated lightly after idle cache expiry without a memory flush (%s). If the incoming message references recent details missing from memory/messages.md, read the tail of that transcript first.\n", strings.Join(refs, ", "))
+		return fmt.Sprintf("Previous session was rotated lightly after idle cache expiry without a memory flush (%s). If the incoming message references recent details missing from %s, read the tail of that transcript first.\n", strings.Join(refs, ", "), msgPath)
 	}
-	return fmt.Sprintf("Previous session was rotated lightly after idle cache expiry without a memory flush (%s). If the incoming message references recent details missing from memory/messages.md, check that session's history first.\n", strings.Join(refs, ", "))
+	return fmt.Sprintf("Previous session was rotated lightly after idle cache expiry without a memory flush (%s). If the incoming message references recent details missing from %s, check that session's history first.\n", strings.Join(refs, ", "), msgPath)
 }
 
 // sessionStart is the preamble of a fresh session's first prompt.
@@ -973,19 +1020,35 @@ func (sp *Super) sessionStart() string {
 	}
 	sp.mu.Unlock()
 
+	rdir := sp.resolvedRouterDir()
+	mdir := sp.resolvedMemDir()
+	routerDocPath := routerMasterFile
+	memPrefix := "memory"
+	if rdir != "" {
+		routerDocPath = filepath.ToSlash(filepath.Join(rdir, routerMasterFile))
+	}
+	if mdir != "" {
+		memPrefix = filepath.ToSlash(mdir)
+	}
+
 	var b strings.Builder
-	b.WriteString("[collie] Session start. If ROUTER.md is not already loaded in your project instructions, read it; then read memory/instructions.md, memory/notes/index.md, memory/tasks/index.md, memory/messages.md")
+	fmt.Fprintf(&b, "[collie] Session start. If ROUTER.md is not already loaded in your project instructions, read %s; then read %s/instructions.md, %s/notes/index.md, %s/tasks/index.md, %s/messages.md",
+		routerDocPath, memPrefix, memPrefix, memPrefix, memPrefix)
 	if rep.OpenTasks > 0 {
-		fmt.Fprintf(&b, " (%d open task(s) indexed; open individual memory/tasks/<slug>.md files only on demand)", rep.OpenTasks)
+		fmt.Fprintf(&b, " (%d open task(s) indexed; open individual %s/tasks/<slug>.md files only on demand)", rep.OpenTasks, memPrefix)
 	} else {
 		b.WriteString(" (no open tasks)")
 	}
 	b.WriteString(". Then handle the events below.\n")
-	if note := prevUnflushed.startNote(); note != "" {
+	if note := prevUnflushed.startNote(memPrefix); note != "" {
 		b.WriteString(note)
 	}
 	if sp.legacyMemory() {
-		b.WriteString("Also read memory.md. " + migrateNote + " Do that once these events are handled.\n")
+		legacyPath := "memory.md"
+		if rdir != "" {
+			legacyPath = filepath.ToSlash(filepath.Join(rdir, "memory.md"))
+		}
+		fmt.Fprintf(&b, "Also read %s. %s Do that once these events are handled.\n", legacyPath, migrateNote)
 	} else {
 		if rep.UpFrontBytes > rep.UpFrontLimit {
 			fmt.Fprintf(&b, "The up-front files (instructions.md, notes/index.md, tasks/index.md) are %s (over the ~%d KB budget; files: %s): once these events are handled, bring them to ~%d KB (detail into notes/ or notes/archive/, finished work into tasks/done/).\n",
@@ -1095,13 +1158,25 @@ func (sp *Super) memFiles() []*memFile {
 // to memory/ files and memory/ housekeeping, keeping dream-only unrestricted
 // shell inspection commands (grep/cat/find/df/git) out of the router.
 func routerMemoryRules(dir string) []string {
-	abs := "/" + strings.TrimPrefix(dir, "/") // Claude Code writes absolute paths as //path
 	var r []string
-	for _, p := range []string{"memory/**", "dreams/**", "memory.md", "memory-archive.md"} {
-		r = append(r, "Read("+p+")", "Edit("+p+")", "Write("+p+")", "Read(/"+abs+"/"+p+")", "Edit(/"+abs+"/"+p+")", "Write(/"+abs+"/"+p+")")
+	paths := []string{"memory/**", "dreams/**", "memory.md", "memory-archive.md"}
+	for _, p := range paths {
+		r = append(r, "Read("+p+")", "Edit("+p+")", "Write("+p+")")
 	}
-	r = append(r, "Read(dream/**)", "Read(/"+abs+"/dream/**)")
-	for _, base := range []string{"", dir + "/"} {
+	r = append(r, "Read(dream/**)")
+	dirs := dedupCleanPaths(dir)
+	for _, d := range dirs {
+		abs := "/" + strings.TrimPrefix(d, "/") // Claude Code writes absolute paths as //path
+		for _, p := range paths {
+			r = append(r, "Read(/"+abs+"/"+p+")", "Edit(/"+abs+"/"+p+")", "Write(/"+abs+"/"+p+")")
+		}
+		r = append(r, "Read(/"+abs+"/dream/**)")
+	}
+	bases := append([]string{""}, dirs...)
+	for i, base := range bases {
+		if i > 0 {
+			base += "/"
+		}
 		r = append(r, "Bash(mkdir -p "+base+"memory:*)", "Bash(mv "+base+"memory:*)", "Bash(rm "+base+"memory.md:*)", "Bash(rm "+base+"memory-archive.md:*)")
 	}
 	return r

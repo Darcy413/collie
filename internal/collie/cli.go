@@ -1499,7 +1499,7 @@ You connect the human with coding agents ("workers") in herdr terminals. Delegat
 - Pass uploaded "附件：" file paths on the chosen/default worker machine straight to the worker.
 
 ## Memory
-` + "`memory/`" + ` persists across rotations (nightly "dream" tidies it, logs to ` + "`dreams/`" + `):
+` + "`{{MEMDIR}}/`" + ` (under ` + "`router/`" + `, not the parent data dir) persists across rotations (nightly "dream" tidies it, logs to ` + "`dreams/`" + `):
 
 {{LAYOUT}}
 
