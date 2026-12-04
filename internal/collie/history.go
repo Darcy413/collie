@@ -368,7 +368,7 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 	list := append([]*Ended{}, history.list...)
 	history.Unlock()
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Ended.After(list[j].Ended) })
-	writeJSON(w, 200, map[string]any{"sessions": list})
+	writeJSONETag(w, r, map[string]any{"sessions": list})
 }
 
 func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {

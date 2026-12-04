@@ -53,7 +53,7 @@
     }
   }
   setInterval(() => {
-    if (view !== "collie") return;
+    if (document.hidden || view !== "collie") return;
     const needs = (state.agents || []).filter(isAgentAskVisible);
     if (!needs.length) return;
     ensureSuperAsksFresh(needs);

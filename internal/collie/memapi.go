@@ -298,17 +298,7 @@ func etagMatches(r *http.Request, etag string) bool {
 	if inm == "" {
 		return false
 	}
-	if inm == "*" {
-		return true
-	}
-	for _, part := range strings.Split(inm, ",") {
-		cand := strings.TrimSpace(part)
-		cand = strings.TrimPrefix(cand, "W/")
-		if cand == etag {
-			return true
-		}
-	}
-	return false
+	return matchesIfNoneMatch(inm, etag)
 }
 
 func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {

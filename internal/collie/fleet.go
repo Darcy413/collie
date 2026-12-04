@@ -80,6 +80,7 @@ type Herdr struct {
 
 	asks       map[string]askCheck // pane → recent look at an "idle" screen
 	lastListOK map[string]bool     // machine id → whether its herdr answered the latest list call
+	customCmd  map[string]bool     // pane → started via shell custom command / TUI plugin
 }
 
 func newHerdr(socket, hostname, home string) *Herdr {
@@ -92,7 +93,38 @@ func newHerdr(socket, hostname, home string) *Herdr {
 		runs:       map[string][2]string{},
 		asks:       map[string]askCheck{},
 		lastListOK: map[string]bool{},
+		customCmd:  map[string]bool{},
 	}
+}
+
+// MarkCustomCommand records that pane was launched via a custom shell command
+// or TUI plugin override (rather than herdr's built-in agent.start).
+func (h *Herdr) MarkCustomCommand(pane string) {
+	if h == nil || pane == "" {
+		return
+	}
+	local, _ := split(pane)
+	h.mu.Lock()
+	if h.customCmd == nil {
+		h.customCmd = map[string]bool{}
+	}
+	h.customCmd[pane] = true
+	if local != "" && local != pane {
+		h.customCmd[local] = true
+	}
+	h.mu.Unlock()
+}
+
+// IsCustomCommand reports whether pane was launched via a custom shell command
+// or TUI plugin override.
+func (h *Herdr) IsCustomCommand(pane string) bool {
+	if h == nil || pane == "" {
+		return false
+	}
+	local, _ := split(pane)
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.customCmd[pane] || (local != "" && h.customCmd[local])
 }
 
 // MachineHerdrOK reports whether machine id's herdr answered its most recent
@@ -206,6 +238,7 @@ func (h *Herdr) ForgetPane(pane string) {
 		if p == "" {
 			continue
 		}
+		delete(h.customCmd, p)
 		if name, ok := h.named[p]; ok {
 			delete(h.named, p)
 			changed = true
@@ -727,6 +760,11 @@ func (h *Herdr) fanOutWithStatus(ctx context.Context, method string) (json.RawMe
 				changed = true
 			}
 		}
+		for pane := range h.customCmd {
+			if _, ok := byMachine[machineOf(pane)]; ok && !live[pane] {
+				delete(h.customCmd, pane)
+			}
+		}
 		if changed {
 			h.persistNamesLocked()
 		}
@@ -921,13 +959,30 @@ func (h *Herdr) Prompt(ctx context.Context, target, text string) error {
 	if !info.Agent.LaunchPending && (info.Agent.Status == "working" || info.Agent.Status == "blocked") {
 		return &HerdrError{Code: "agent_blocked", Message: "agent is " + info.Agent.Status}
 	}
-	if !shouldFallbackBridgePrompt(deref(info.Agent.Agent), info.Agent.Status, info.Agent.TerminalTitle, he.Message, info.Agent.LaunchPending, info.Agent.Ready) {
+	bridgeFallback := shouldFallbackBridgePrompt(deref(info.Agent.Agent), info.Agent.Status, info.Agent.TerminalTitle, he.Message, info.Agent.LaunchPending, info.Agent.Ready)
+	customFallback := !bridgeFallback &&
+		h.IsCustomCommand(pane) &&
+		!info.Agent.LaunchPending &&
+		(info.Agent.Status == "idle" || info.Agent.Status == "done")
+	if !bridgeFallback && !customFallback {
 		return err
 	}
-	// Guard against pasting over an interactive approval/question dialog that
-	// rendered on screen before Herdr reflected blocked status.
-	if res, rerr := h.Read(ctx, pane, "detection", "text", 0); rerr == nil && screenAsks(res.Text) {
+	// Guard against pasting over an interactive approval/question dialog,
+	// active turn, bare shell, or still-booting custom TUI screen.
+	res, rerr := h.Read(ctx, pane, "detection", "text", 0)
+	if rerr == nil && screenAsks(res.Text) {
 		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
+	}
+	if customFallback {
+		if rerr != nil {
+			return err
+		}
+		if screenLooksActivelyWorking(res.Text) {
+			return &HerdrError{Code: "agent_blocked", Message: "agent is working"}
+		}
+		if screenLooksLikeBareShell(res.Text) || (!screenLooksCodexReady(res.Text) && !screenLooksIdle(res.Text)) {
+			return err
+		}
 	}
 	return h.sendBracketedPrompt(ctx, pane, text)
 }

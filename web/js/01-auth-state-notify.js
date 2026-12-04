@@ -671,11 +671,20 @@
     resumeRevalidateInFlight = (async () => {
       try {
         const reqGen = liveSuperGen;
-        const [supRes, stRes] = await Promise.allSettled([api("/api/super"), api("/api/state")]);
+        if (hydratedFromCache && !liveSuperSynced) {
+          apiEtags.delete("super");
+          apiEtags.delete("state");
+        }
+        const [supRes, stRes] = await Promise.allSettled([
+          api("/api/super", { etagKey: "super" }),
+          api("/api/state", { etagKey: "state" }),
+        ]);
         if (isLoginVisible()) return;
-        const nextState = stRes.status === "fulfilled" && stRes.value ? stRes.value : null;
-        if (supRes.status === "fulfilled" && supRes.value) {
-          const incoming = supRes.value;
+        const rawState = stRes.status === "fulfilled" ? stRes.value : null;
+        const nextState = rawState && !rawState._notModified ? rawState : null;
+        const rawSup = supRes.status === "fulfilled" ? supRes.value : null;
+        if (rawSup && !rawSup._notModified) {
+          const incoming = rawSup;
           const skipStale = liveSuperGen > reqGen && latestEntryNum(sup.entries) >= latestEntryNum(incoming.entries);
           if (!skipStale) {
             const wasCached = hydratedFromCache && !liveSuperSynced;
@@ -715,7 +724,15 @@
       try { liveEv.close(); } catch {}
       liveEv = null;
     }
-    const ev = new EventSource("/api/events");
+    const sseParams = new URLSearchParams();
+    if (liveSuperSynced) {
+      const supEtag = apiEtags.get("super");
+      if (supEtag) sseParams.set("super_etag", supEtag);
+    }
+    const stEtag = apiEtags.get("state");
+    if (stEtag && localState?.ok) sseParams.set("state_etag", stEtag);
+    const sseQS = sseParams.toString();
+    const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
     let lastSuperRaw = "", lastStateRaw = "";
     const touchSSE = () => {
       if (liveEv === ev) lastSSEActivityAt = Date.now();
@@ -723,6 +740,7 @@
     ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
       touchSSE();
+      if (e.lastEventId) apiEtags.set("super", e.lastEventId);
       if (e.data === lastSuperRaw) return;
       lastSuperRaw = e.data;
       const prevSum = JSON.stringify(sup.integrations_summary || null);
@@ -761,6 +779,7 @@
     });
     ev.addEventListener("state", (e) => {
       touchSSE();
+      if (e.lastEventId) apiEtags.set("state", e.lastEventId);
       if (e.data === lastStateRaw) return;
       lastStateRaw = e.data;
       localState = JSON.parse(e.data);
@@ -842,6 +861,10 @@
     reconnectActiveAuxStreams(evClosed || evStale || hiddenMs >= RESUME_SSE_RECYCLE_MS);
     if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
       silentRevalidateOnResume("visible");
+    }
+    if (hiddenMs >= 3000) {
+      loadExternal();
+      if (hiddenMs >= 9000) loadHistory();
     }
   });
   const bindResumeEv = (name, guard) => addEventListener(name, (ev) => {

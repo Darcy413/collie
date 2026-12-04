@@ -157,7 +157,8 @@
   }
   async function loadPeerAvatarMap() {
     try {
-      const pr = await api("/api/super/peers");
+      const pr = await api("/api/super/peers", { etagKey: "peer-avatars" });
+      if (!pr || pr._notModified) return null;
       if (seedPeerAvatarData(pr)) repaintPeerAvatarSurfaces();
       return pr;
     } catch { return null; }
@@ -1155,18 +1156,20 @@
     positionPick();
   }, { capture: true, passive: true });
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
-  const NO_SELECT_IDS = new Set(["super-thread", "td-list", "live-list", "recent-list", "attention", "shells", "crew", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "crew", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#crew,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
   let _screenSkipHost = null;
-  const isScreenDomTarget = (t) => {
+  const isNoSelectSubtree = (t) => {
     if (!t) return false;
-    if (t.id === "screen" || t.id === "log") return true;
+    if (NO_SELECT_IDS.has(t.id)) return true;
+    if (typeof t.closest === "function" && t.closest(NO_SELECT_ANCESTOR_SEL)) return true;
     const host = _screenSkipHost || (_screenSkipHost = $("#screen"));
     return !!(host && typeof host.contains === "function" && host.contains(t));
   };
   new MutationObserver((ms) => {
     for (const m of ms) {
       const t = m.target;
-      if (NO_SELECT_IDS.has(t?.id) || isScreenDomTarget(t)) continue;
+      if (isNoSelectSubtree(t)) continue;
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1) continue;
         if (n.tagName === "SELECT") enhance(n);
@@ -2531,11 +2534,20 @@
     resumeRevalidateInFlight = (async () => {
       try {
         const reqGen = liveSuperGen;
-        const [supRes, stRes] = await Promise.allSettled([api("/api/super"), api("/api/state")]);
+        if (hydratedFromCache && !liveSuperSynced) {
+          apiEtags.delete("super");
+          apiEtags.delete("state");
+        }
+        const [supRes, stRes] = await Promise.allSettled([
+          api("/api/super", { etagKey: "super" }),
+          api("/api/state", { etagKey: "state" }),
+        ]);
         if (isLoginVisible()) return;
-        const nextState = stRes.status === "fulfilled" && stRes.value ? stRes.value : null;
-        if (supRes.status === "fulfilled" && supRes.value) {
-          const incoming = supRes.value;
+        const rawState = stRes.status === "fulfilled" ? stRes.value : null;
+        const nextState = rawState && !rawState._notModified ? rawState : null;
+        const rawSup = supRes.status === "fulfilled" ? supRes.value : null;
+        if (rawSup && !rawSup._notModified) {
+          const incoming = rawSup;
           const skipStale = liveSuperGen > reqGen && latestEntryNum(sup.entries) >= latestEntryNum(incoming.entries);
           if (!skipStale) {
             const wasCached = hydratedFromCache && !liveSuperSynced;
@@ -2575,7 +2587,15 @@
       try { liveEv.close(); } catch {}
       liveEv = null;
     }
-    const ev = new EventSource("/api/events");
+    const sseParams = new URLSearchParams();
+    if (liveSuperSynced) {
+      const supEtag = apiEtags.get("super");
+      if (supEtag) sseParams.set("super_etag", supEtag);
+    }
+    const stEtag = apiEtags.get("state");
+    if (stEtag && localState?.ok) sseParams.set("state_etag", stEtag);
+    const sseQS = sseParams.toString();
+    const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
     let lastSuperRaw = "", lastStateRaw = "";
     const touchSSE = () => {
       if (liveEv === ev) lastSSEActivityAt = Date.now();
@@ -2583,6 +2603,7 @@
     ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
       touchSSE();
+      if (e.lastEventId) apiEtags.set("super", e.lastEventId);
       if (e.data === lastSuperRaw) return;
       lastSuperRaw = e.data;
       const prevSum = JSON.stringify(sup.integrations_summary || null);
@@ -2621,6 +2642,7 @@
     });
     ev.addEventListener("state", (e) => {
       touchSSE();
+      if (e.lastEventId) apiEtags.set("state", e.lastEventId);
       if (e.data === lastStateRaw) return;
       lastStateRaw = e.data;
       localState = JSON.parse(e.data);
@@ -2702,6 +2724,10 @@
     reconnectActiveAuxStreams(evClosed || evStale || hiddenMs >= RESUME_SSE_RECYCLE_MS);
     if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
       silentRevalidateOnResume("visible");
+    }
+    if (hiddenMs >= 3000) {
+      loadExternal();
+      if (hiddenMs >= 9000) loadHistory();
     }
   });
   const bindResumeEv = (name, guard) => addEventListener(name, (ev) => {
@@ -18381,7 +18407,7 @@
     }
   }
   setInterval(() => {
-    if (view !== "collie") return;
+    if (document.hidden || view !== "collie") return;
     const needs = (state.agents || []).filter(isAgentAskVisible);
     if (!needs.length) return;
     ensureSuperAsksFresh(needs);
@@ -30927,7 +30953,7 @@
   }
 
   // ───────────────────────────── agents in other terminals (outside herdr)
-  let ext = [], extTimer, extStream = null, extCur = null, _lastExtSig = "", _lastExtRenderAt = 0;
+  let ext = [], _localExt = [], extTimer, extStream = null, extCur = null, _lastExtSig = "", _lastExtRenderAt = 0;
   function sessionListSig(list) {
     if (!list || !list.length) return "0";
     let out = String(list.length);
@@ -30947,9 +30973,23 @@
   }
   async function refreshExternal() {
     if (document.hidden && ext.length) return;
-    let nextExt;
-    try { nextExt = (await api("/api/external")).sessions || []; } catch { return; }
-    nextExt = nextExt.concat(...await fromHubs("/api/external", "ext"));
+    let localChanged = false;
+    try {
+      const r = await api("/api/external", { etagKey: "external" });
+      if (r && !r._notModified) {
+        _localExt = Array.isArray(r.sessions) ? r.sessions : [];
+        localChanged = true;
+      }
+    } catch { return; }
+    if (!localChanged && !hubs.length && _lastExtSig) {
+      const now = Date.now();
+      if (now - _lastExtRenderAt >= 30000) {
+        _lastExtRenderAt = now;
+        renderExt();
+      }
+      return;
+    }
+    const nextExt = _localExt.concat(...await fromHubs("/api/external", "ext"));
     const sig = sessionListSig(nextExt);
     const now = Date.now();
     ext = nextExt;
@@ -30976,7 +31016,7 @@
   }
 
   // ───────────────────────────── ended sessions: read them, continue them
-  let hist = [], _lastHistSig = "", _lastHistRenderAt = 0;
+  let hist = [], _localHist = [], _lastHistSig = "", _lastHistRenderAt = 0;
   let _histIndexCache = { ref: null, len: -1, byName: new Map(), routers: [] };
   function getHistIndex() {
     const arr = hist || [];
@@ -31025,14 +31065,27 @@
   };
   let _histFetchSeq = 0;
   async function loadHistory() {
+    if (document.hidden && hist.length) return;
     const mySeq = ++_histFetchSeq;
-    let nextHist;
+    let localChanged = false;
     try {
-      const r = await api("/api/history");
-      if (!Array.isArray(r?.sessions)) return;
-      nextHist = r.sessions;
+      const r = await api("/api/history", { etagKey: "history" });
+      if (r && !r._notModified) {
+        if (!Array.isArray(r?.sessions)) return;
+        _localHist = r.sessions;
+        localChanged = true;
+      }
     } catch { return; }
-    nextHist = nextHist.concat(...await fromHubs("/api/history", "hist"));
+    if (!localChanged && !hubs.length && _lastHistSig) {
+      if (mySeq !== _histFetchSeq) return;
+      const now = Date.now();
+      if (now - _lastHistRenderAt >= 30000) {
+        _lastHistRenderAt = now;
+        renderHist();
+      }
+      return;
+    }
+    const nextHist = _localHist.concat(...await fromHubs("/api/history", "hist"));
     if (mySeq !== _histFetchSeq) return;
     const sig = sessionListSig(nextHist);
     const now = Date.now();
@@ -31138,6 +31191,7 @@
         kind: h.kind, cwd: h.cwd, machine: h.machine || "", name: "", label: histName(h).slice(0, 40), args: resumeArgsFor(h.kind, h.session),
       } });
       if (r.warning) toast(r.warning);
+      apiEtags.delete("history");
       await api(`/api/history/${encodeURIComponent(h.id)}/delete`, { body: {} }).catch(() => {});
       hist = hist.filter((x) => x.id !== h.id);
       renderHist();
@@ -31151,7 +31205,7 @@
   $("#x-forget").addEventListener("click", async () => {
     const hid = extCur?.startsWith("h:") && extCur.slice(2);
     if (!hid) return;
-    try { await api(`/api/history/${encodeURIComponent(hid)}/delete`, { body: {} }); } catch (err) { toast(err.message, "attn"); return; }
+    try { apiEtags.delete("history"); await api(`/api/history/${encodeURIComponent(hid)}/delete`, { body: {} }); } catch (err) { toast(err.message, "attn"); return; }
     hist = hist.filter((x) => x.id !== hid);
     renderHist();
     if (store.get("last") === location.hash) store.set("last", "#/collie");
@@ -61675,16 +61729,18 @@
       if (autoTab === "integrations") warmAutoIntegrations();
       else if (autoTab === "settings") fetchSettingsCached().catch(() => null);
     }
-    const superP = api("/api/super").catch(() => null);
+    apiEtags.delete("super");
+    apiEtags.delete("state");
+    const superP = api("/api/super", { etagKey: "super" }).then((r) => (r && !r._notModified ? r : null)).catch(() => null);
     loadAgentPlugins("").then((rec) => {
       if ((rec?.plugins || []).length) {
         renderSide();
         renderTarget();
       }
     }).catch(() => {});
-    const stateP = api("/api/state").then((v) => {
+    const stateP = api("/api/state", { etagKey: "state" }).then((v) => {
       stateSettled = true;
-      liveSt = v || null;
+      liveSt = (v && !v._notModified) ? v : null;
       return liveSt;
     }).catch(() => {
       stateSettled = true;
@@ -61741,7 +61797,7 @@
           scheduleSnapCacheWrite();
         });
       }
-      await loadHubs();
+      loadHubs();
       checkUpdates();
       $("#login").hidden = true;
       $("#app").hidden = false;
@@ -61762,7 +61818,7 @@
     loadPeerAvatarMap();
     // The hub answers the list from its own copy, so this is cheap.
     let tick = 0;
-    extTimer = setInterval(() => { if (isLoginVisible()) return; loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
+    extTimer = setInterval(() => { if (isLoginVisible() || document.hidden) return; loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
     offerLocalApp();
     if (pendingPeerInvite) {
       const rawInv = pendingPeerInvite;

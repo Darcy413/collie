@@ -376,6 +376,9 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				return p, wsID, false, e
 			case remotePlugin != nil && remotePlugin.Protocol == "tui":
 				p, wsID, e := sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, resumeArgs(canon, resume), model, effort)
+				if p != "" {
+					sp.s.markCustomCommandPane(p)
+				}
 				return p, wsID, false, e
 			case localPlugin != nil && localPlugin.Protocol == "tui":
 				ov := applyTUIPluginEnv(localPlugin.toLaunchOverride(), localPlugin, model, effort, !ask)

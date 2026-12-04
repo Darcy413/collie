@@ -129,6 +129,11 @@ func (sp *Super) liveSnapshotWithRouters(ctx context.Context) (map[string]liveAg
 	if err != nil {
 		return nil, nil, nil, answered, false
 	}
+	m, byPane, routerCandidates := sp.liveAgentsFromList(ctx, list)
+	return m, byPane, routerCandidates, answered, true
+}
+
+func (sp *Super) liveAgentsFromList(ctx context.Context, list []Agent) (map[string]liveAgent, map[string]liveAgent, []liveAgent) {
 	sp.s.recordLiveHerdrSessions(list)
 	m := map[string]liveAgent{}
 	byPane := map[string]liveAgent{}
@@ -222,7 +227,7 @@ func (sp *Super) liveSnapshotWithRouters(ctx context.Context) (map[string]liveAg
 			sp.s.herdr.Remember(winner.Pane, routerName)
 		}
 	}
-	return m, byPane, routerCandidates, answered, true
+	return m, byPane, routerCandidates
 }
 
 // partitionRouterCandidates selects the canonical router winner among multiple
@@ -877,7 +882,7 @@ func (sp *Super) tick(parent context.Context) {
 						fin = append(fin, finished{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt, errorOnly: true})
 					}
 				}
-				if ack, ok := sp.workerPendingAck[w.Name]; ok && !paused && !a.LaunchPending && (a.Ready || a.Kind != "codex") {
+				if ack, ok := sp.workerPendingAck[w.Name]; ok && !paused && sp.agentReadyForAckLocked(w.Name, a) {
 					if sp.workerReportedSinceLocked(w, ack.deliveredAt, now) {
 						delete(sp.workerPendingAck, w.Name)
 					} else if now.Sub(ack.deliveredAt) >= sp.ackDelay() {
@@ -1071,7 +1076,7 @@ func (sp *Super) tick(parent context.Context) {
 		// questions arrive now rather than after the current step. Collie's
 		// other events (reports, timers) batch up while it works; the human's
 		// own messages don't wait.
-		if a.Kind == "" || a.Status == "blocked" || a.LaunchPending || (!a.Ready && (a.Status == "unknown" || a.Kind == "codex")) {
+		if !sp.agentReadyForDelivery(ctx, target, a) {
 			continue
 		}
 		retrying := false
@@ -1156,7 +1161,9 @@ func (sp *Super) reconcileLiveBypassFlags(ctx context.Context, live map[string]l
 			rk = kinds[eff.RouterKind]
 		}
 		needsHeal := sp.routerNeedsBypassRelaunch && (sp.routerBypassPane == "" || sp.routerBypassPane == ra.Pane)
-		if isNativeBypassCheckedKind(rk) && (needsHeal || !sp.bypassVerified[ra.Pane]) {
+		if isStandaloneCustomKind(eff.RouterKind) {
+			// Standalone plugin router is managed by its plugin manifest rather than native CLI relaunch.
+		} else if isNativeBypassCheckedKind(rk) && (needsHeal || !sp.bypassVerified[ra.Pane]) {
 			idle := (ra.Status == "idle" || ra.Status == "done") && sp.routerAskedAt.IsZero() && !sp.routerRetrying
 			sess := strings.TrimSpace(ra.Session)
 			if sess == "" && needsHeal && sp.routerBypassSession != "" {
@@ -1181,6 +1188,9 @@ func (sp *Super) reconcileLiveBypassFlags(ctx context.Context, live map[string]l
 		}
 		a, alive := live[w.Name]
 		if !alive || a.Pane == "" || a.LaunchPending {
+			continue
+		}
+		if isStandaloneCustomKind(w.Kind) {
 			continue
 		}
 		wk := kinds[a.Kind]
@@ -1285,6 +1295,164 @@ func (sp *Super) reconcileLiveBypassFlags(ctx context.Context, live map[string]l
 		}
 	}
 	return routerRelaunched
+}
+
+// isStandaloneCustomKind reports whether rawKind names a non-built-in
+// standalone agent plugin (e.g. a derived custom TUI plugin with detect_as="codex").
+func isStandaloneCustomKind(rawKind string) bool {
+	k := strings.ToLower(strings.TrimSpace(rawKind))
+	if k == "" {
+		return false
+	}
+	_, builtin := kinds[k]
+	return !builtin
+}
+
+// isCustomCodexTargetLocked reports whether target (router or worker) runs
+// Codex through a custom TUI plugin or built-in engine command override rather
+// than Herdr's native `agent.start --kind codex` path. Caller holds sp.mu.
+func (sp *Super) isCustomCodexTargetLocked(target string, a liveAgent) (custom bool, needLocalOverrideCheck bool) {
+	if sp == nil {
+		return false, false
+	}
+	if sp.s != nil && sp.s.isCustomCommandPane(a.Pane) {
+		return true, false
+	}
+	if target == routerName {
+		rk := strings.ToLower(strings.TrimSpace(sp.effectiveRouterSettingsLocked().RouterKind))
+		if isStandaloneCustomKind(rk) {
+			return true, false
+		}
+		if kinds[rk] == "codex" {
+			if ov, ok := sp.st.Settings.EngineOverrides["codex"]; ok && strings.TrimSpace(ov.Command) != "" {
+				return true, false
+			}
+			return false, true
+		}
+		return false, false
+	}
+	if w := sp.st.Workers[target]; w != nil {
+		if sp.s != nil && sp.s.isCustomCommandPane(w.PaneID) {
+			return true, false
+		}
+		if isStandaloneCustomKind(w.Kind) {
+			return true, false
+		}
+		if kinds[strings.ToLower(strings.TrimSpace(w.Kind))] == "codex" {
+			if ov, ok := sp.st.Settings.EngineOverrides["codex"]; ok && strings.TrimSpace(ov.Command) != "" {
+				return true, false
+			}
+			if w.Machine == "" && machineOf(firstNonEmpty(a.Pane, w.PaneID)) == "" {
+				return false, true
+			}
+		}
+	}
+	return false, false
+}
+
+func (sp *Super) isCustomCodexTarget(target string, a liveAgent) bool {
+	if sp == nil {
+		return false
+	}
+	sp.mu.Lock()
+	custom, checkLocal := sp.isCustomCodexTargetLocked(target, a)
+	sp.mu.Unlock()
+	if custom {
+		return true
+	}
+	if checkLocal && sp.s != nil && sp.s.localBuiltinOverridePlugin("codex") != nil {
+		return true
+	}
+	return false
+}
+
+// agentReadyForAckLocked reports whether a live agent pane is ready for
+// post-delivery consumption ACK verification. Caller holds sp.mu.
+func (sp *Super) agentReadyForAckLocked(target string, a liveAgent) bool {
+	if a.Kind == "" || a.Status == "blocked" || a.LaunchPending {
+		return false
+	}
+	if a.Ready {
+		return true
+	}
+	if a.Status == "unknown" || a.Status == "starting" || a.Status == "" {
+		return false
+	}
+	if a.Kind != "codex" {
+		return true
+	}
+	if a.Status == "done" {
+		return true
+	}
+	custom, checkLocal := sp.isCustomCodexTargetLocked(target, a)
+	if custom {
+		return true
+	}
+	if checkLocal && sp.s != nil && sp.s.localBuiltinOverridePlugin("codex") != nil {
+		return true
+	}
+	return false
+}
+
+// agentReadyForDelivery reports whether a live agent pane can safely receive a
+// queued prompt on this tick. For custom Codex TUI plugins / overrides launched
+// via shell input (HERDR_AGENT=codex), Herdr reports launch_pending=false and
+// agent_status=idle|done with interactive_ready=false; once the detection
+// screen is verified free of dialogs, auth walls, and boot banners, delivery
+// proceeds reliably without stalling on interactive_ready.
+func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liveAgent) bool {
+	if a.Kind == "" || a.Status == "blocked" || a.LaunchPending {
+		return false
+	}
+	if a.Ready {
+		return true
+	}
+	if a.Status == "unknown" || a.Status == "starting" || a.Status == "" {
+		return false
+	}
+	if a.Kind != "codex" {
+		return true
+	}
+	isCustom := sp.isCustomCodexTarget(target, a)
+	if isCustom && sp.s != nil && sp.s.herdr != nil && a.Pane != "" {
+		sp.s.herdr.MarkCustomCommand(a.Pane)
+	}
+	if isCustom && a.Status == "working" {
+		return true
+	}
+	if a.Status != "idle" && a.Status != "done" {
+		return false
+	}
+	// Check live detection screen when Herdr leaves interactive_ready=false so
+	// we never paste into a trust/approval dialog, auth wall, or booting TUI.
+	var screen string
+	var hasScreen bool
+	if a.Pane != "" && sp.s != nil && sp.s.herdr != nil {
+		rctx, rcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		rr, rerr := sp.s.herdr.Read(rctx, a.Pane, "detection", "text", 0)
+		rcancel()
+		if rerr == nil && strings.TrimSpace(rr.Text) != "" {
+			screen = rr.Text
+			hasScreen = true
+		}
+	}
+	if hasScreen {
+		if screenAsks(screen) {
+			return false
+		}
+		if _, isAuth := detectCLIAuthWall(screen); isAuth {
+			return false
+		}
+		if screenLooksCodexBooting(screen) {
+			return false
+		}
+	}
+	if isCustom || a.Status == "done" {
+		return true
+	}
+	// Native built-in Codex still in "idle" with interactive_ready=false:
+	// require positive screen confirmation of the live interactive composer.
+	return hasScreen && screenLooksCodexReady(screen)
 }
 
 // fromHuman keeps what the human said in the chat.
