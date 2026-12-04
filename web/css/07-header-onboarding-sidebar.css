@@ -45,14 +45,12 @@
   transition: color .14s ease;
 }
 #collie-head-human.is-active { color: var(--fg-2); }
-#collie-head-btn .hdr-chev {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  color: var(--fg-3);
-  opacity: .55;
-  transition: transform .18s var(--ease-out-expo);
-}
+#collie-head-model { display: inline-flex; align-items: center; min-width: 0; max-width: 176px; font-size: 12px; font-weight: 450; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .14s ease; }
+#collie-head-model[hidden] { display: none; }
+#collie-head-model::before { content: "·"; margin-right: 6px; opacity: .55; flex: none; }
+#collie-head-btn:hover #collie-head-model, #collie-head-btn[aria-expanded="true"] #collie-head-model { color: var(--fg-2); }
+#collie-head-btn .hdr-chev { flex: none; width: 12px; height: 12px; color: var(--fg-3); opacity: .72; transition: transform .18s var(--ease-out-expo), opacity .14s ease, color .14s ease; }
+#collie-head-btn:hover .hdr-chev, #collie-head-btn[aria-expanded="true"] .hdr-chev { opacity: 1; color: var(--fg-2); }
 #collie-head-btn[aria-expanded="true"] .hdr-chev { transform: rotate(180deg); }
 
 /* ── Restrained amber near-handover nudge (micro ring + label + pct) ─── */
@@ -82,7 +80,14 @@
 }
 .plan-b-nudge .nudge-pct { font-weight: 600; }
 
-/* True container-width adaptation: at 390px the nudge keeps ring + pct only. */
+/* True container-width adaptation: drop compact model label before crowding,
+   and at 390px keep status + ring/pct cleanly with zero squeeze. */
+@container collie-top (inline-size < 740px) {
+  #collie-head-btn:has(#collie-head-nudge:not([hidden])) #collie-head-model { display: none; }
+}
+@container collie-top (inline-size < 620px) {
+  #collie-head-model { display: none; }
+}
 @container collie-top (inline-size <= 430px) {
   #collie-head-btn.hdr-btn { gap: 5.5px; padding: 5px 6px; margin-left: -6px; }
   #collie-head-human { font-size: 12px; max-width: 96px; }
@@ -90,6 +95,7 @@
   .plan-b-nudge .nudge-txt { display: none; }
 }
 @media (max-width: 760px) {
+  #collie-head-model { display: none; }
   #collie-head-human { max-width: 110px; }
 }
 @media (max-width: 360px) {
@@ -708,7 +714,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .onb-shell.is-entering { animation: onb-enter .42s var(--ease-out-expo) both; }
-  .engine-row-btn, .engine-row, .model-chip, .cli-copy-btn, .alt-btn,
+  .engine-row-btn, .engine-row, .model-chip, .ready-model-chip, .ready-model-more, .cli-copy-btn, .alt-btn,
   .ready-status-btn, .cli-found-banner .btn, .onb-shell .idea-btn {
     transition: background .15s ease, border-color .15s ease, color .15s ease;
   }
@@ -806,6 +812,22 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+.ready-models-row, .ready-models { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; }
+.ready-models-row { margin: 12px auto 0; }
+.ready-models { min-width: 0; max-width: 100%; }
+.ready-model-chip { display: inline-flex; align-items: center; gap: 5px; min-block-size: 28px; max-width: 100%; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: color-mix(in srgb, var(--bg-2) 72%, transparent); color: var(--fg-2); font: inherit; font-size: 12px; font-weight: 450; line-height: 1.3; cursor: pointer; }
+.ready-model-chip:hover:not(:disabled) { background: var(--bg-2); color: var(--fg); }
+.ready-model-chip[aria-checked="true"] { background: var(--bg); border-color: color-mix(in srgb, var(--fg) 30%, var(--line)); color: var(--fg); font-weight: 550; box-shadow: var(--shadow-sm); }
+.ready-model-chip.is-saving { opacity: .65; cursor: progress; }
+.ready-model-chip:disabled { cursor: default; }
+.ready-model-chk { width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+.ready-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ready-model-rec { flex: none; font-size: 10.5px; font-weight: 500; color: var(--fg-3); }
+.ready-model-chip[aria-checked="true"] .ready-model-rec { color: var(--fg-2); }
+.ready-model-more { min-block-size: 28px; padding: 4px 8px; border: 0; border-radius: 999px; background: transparent; color: var(--fg-3); font: inherit; font-size: 11.5px; font-weight: 450; line-height: 1.3; cursor: pointer; }
+.ready-model-more:hover { background: var(--bg-2); color: var(--fg-2); }
+@media (pointer: coarse) { .ready-model-chip, .ready-model-more { min-block-size: 36px; padding-inline: 11px; } }
 
 .ready-ideas {
   margin: 24px auto 0;

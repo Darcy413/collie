@@ -1901,7 +1901,7 @@
       </section>
 
       <section class="card set-sec">
-        <header><h4>${esc(tx("set.workerTitle", "派活默认"))}</h4><p>${esc(tx("set.workerDesc", "默认兜底配置；想按任务分模型（如写文档用某模型），对话里告诉 Collie 一次即会长期记住。"))}</p></header>
+        <header><h4>${esc(tx("set.workerTitle", "派活默认"))}</h4><p>${esc(tx("set.workerDesc", "未特别指定时的默认兜底配置。"))}</p></header>
         <div class="set-grid three">
           <label>Agent<select name="worker_kind" data-title="${esc(tx("set.workerKindTitle", "派活默认用"))}">${workerKindOpts(s.worker_kind)}</select></label>
           ${modelPick("worker", s.worker_kind, s.worker_model, s.worker_effort)}
@@ -1910,6 +1910,7 @@
           ${many ? `<label>${esc(tx("set.machine", "电脑"))}<select name="worker_machine" data-title="${esc(tx("set.machineTitle", "派活默认在哪台电脑"))}">${localMs.map((m) => { const alias = String(m.alias || "").trim(); const raw = String(m.name || "").trim(); const sub = alias && raw && raw !== alias ? raw : ""; const suffix = m.local ? tx("common.hubSuffix", "（hub）") : m.online ? "" : tx("common.offlineSuffix", "（离线）"); return `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${m.id === (s.worker_machine || "") ? "selected" : ""}>${esc(machineDisplay(m))}${esc(suffix)}</option>`; }).join("")}</select></label>` : ""}
           <label class="${many ? "span2" : "span3"}">${esc(tx("set.cwd", "目录"))}<input name="worker_cwd" class="mono" value="${esc(cwdDisp)}" placeholder="${esc(tx("set.cwdPh", "~ 或输入任意目录路径"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
         </div>
+        <p class="int-set-note set-worker-chat-hint">${esc(tx("set.workerChatHint", "不同任务想用不同模型？直接在对话里告诉 Collie，说一遍就能记住。"))}</p>
       </section>
 
       ${engineOverridesSectionHTML(s)}
@@ -2078,6 +2079,7 @@
     if (t.dataset.goTab) {
       autoTab = normalizeAutoTab(t.dataset.goTab);
       store.set("autoTab", autoTab);
+      if (location.hash.startsWith("#/auto?")) replaceHash("#/auto");
       openAuto();
       // The Settings jump hint targets the advanced notification block: once the
       // Integrations tab renders, expand the <details> and hydrate its status.

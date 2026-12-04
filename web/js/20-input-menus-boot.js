@@ -1726,7 +1726,7 @@
         cacheSettingsData(res, true);
         toast(cur.paused ? tx("collie.resumedToast", "已恢复投递") : tx("collie.pausedToast", "已暂停投递"));
       }
-      if (act === "auto") location.hash = "#/auto";
+      if (act === "auto") location.hash = "#/auto?tab=settings";
       if (act === "quota") window.__collieQuota?.open?.();
     } catch (err) { toast(err.message, "attn"); }
   });
@@ -3283,7 +3283,9 @@
     const seqBeforeFetch = loginSeq;
     let stateSettled = false;
     let liveSt = null;
-    if (location.hash === "#/auto" || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) {
+    const bootAutoTab = parseAutoHashTab(location.hash);
+    if (bootAutoTab) { autoTab = bootAutoTab; store.set("autoTab", autoTab); }
+    if (location.hash === "#/auto" || location.hash.startsWith("#/auto?") || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) {
       if (autoTab === "integrations") warmAutoIntegrations();
       else if (autoTab === "settings") fetchSettingsCached().catch(() => null);
     }

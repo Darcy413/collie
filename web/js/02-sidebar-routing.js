@@ -1112,12 +1112,13 @@
   function route() {
     closePick();
     closeDirPick(false);
+    if (chpOpen) closeCollieHeadPop();
     resetWideKeyboardInsetsOnRoute();
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
     let h = location.hash;
-    let next = null, id = null;
+    let next = null, id = null, autoHashTab = "";
     if (h.startsWith("#/w/")) {
       const wName = decodeURIComponent(h.slice(4)).trim();
       const livePane = wName ? paneOf(wName) : "";
@@ -1133,7 +1134,7 @@
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
     else if (h === "#/collie") next = "collie";
-    else if (h === "#/auto") next = "auto";
+    else if (h === "#/auto" || h.startsWith("#/auto?")) { next = "auto"; autoHashTab = parseAutoHashTab(h); }
     else if (h === "#/devices") next = "devices";
     else if (h === "#/prefs") next = "prefs";
     else if (!narrow()) {
@@ -1149,9 +1150,14 @@
       if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
       else next = h.slice(2);
     }
-    if (next && next !== "file") store.set("last", h);
+    if (next && next !== "file") store.set("last", next === "auto" ? "#/auto" : h);
     if (next === view && id === (next === "ext" ? extCur : current)) {
-      if (next === "collie" && pendingOpenWorker) {
+      if (next === "auto" && autoHashTab && autoHashTab !== autoTab) {
+        if (performance.now() >= programmaticScrollUntil) captureViewScroll("auto", null, navCur);
+        autoTab = autoHashTab;
+        store.set("autoTab", autoTab);
+        openAuto(scrollByRoute.get("auto:" + autoTab) || null);
+      } else if (next === "collie" && pendingOpenWorker) {
         const wantWorker = pendingOpenWorker;
         pendingOpenWorker = null;
         openWorkerDrawer(wantWorker);
@@ -1216,6 +1222,10 @@
     // finished row the user opens transitions 刚完工未读 → 已读完工.
     if (next === "pane" && id) markHerdSeenForPane(id);
     liveRevealTarget = next === "pane" || (next === "ext" && !id.startsWith("h:")) ? id : null;
+    if (next === "auto" && autoHashTab) {
+      autoTab = autoHashTab;
+      store.set("autoTab", autoTab);
+    }
     const nextKey = routeKeyFor(next, id);
     const byIdx = wasExistingIdx ? scrollByIdx.get(navCur) : null;
     const saved = (byIdx && byIdx.routeKey === nextKey ? byIdx : null)

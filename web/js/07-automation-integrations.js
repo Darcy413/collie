@@ -1,4 +1,12 @@
   // ───────────────────────────── automation view
+  function parseAutoHashTab(h) {
+    const s = String(h || "");
+    if (!s.startsWith("#/auto?")) return "";
+    try {
+      const raw = (new URLSearchParams(s.slice(7)).get("tab") || "").trim().toLowerCase();
+      return ["memory", "timers", "inbox", "integrations", "settings", "hooks", "threads"].includes(raw) ? normalizeAutoTab(raw) : "";
+    } catch { return ""; }
+  }
   function normalizeAutoTab(t) {
     if (t === "hooks") return "integrations";
     if (t === "threads") return "inbox";
@@ -107,6 +115,7 @@
       if (!t) return;
       if (view === "auto") captureViewScroll("auto", null, navCur);
       autoTab = normalizeAutoTab(t); store.set("autoTab", autoTab);
+      if (location.hash.startsWith("#/auto?")) replaceHash("#/auto");
       btn.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       const saved = scrollByRoute.get("auto:" + autoTab) || null;
       if ((!saved || !(saved.scrollTop > 0)) && $("#auto-body").scrollTop) {

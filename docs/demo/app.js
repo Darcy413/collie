@@ -5818,12 +5818,13 @@
   function route() {
     closePick();
     closeDirPick(false);
+    if (chpOpen) closeCollieHeadPop();
     resetWideKeyboardInsetsOnRoute();
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
     let h = location.hash;
-    let next = null, id = null;
+    let next = null, id = null, autoHashTab = "";
     if (h.startsWith("#/w/")) {
       const wName = decodeURIComponent(h.slice(4)).trim();
       const livePane = wName ? paneOf(wName) : "";
@@ -5839,7 +5840,7 @@
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
     else if (h === "#/collie") next = "collie";
-    else if (h === "#/auto") next = "auto";
+    else if (h === "#/auto" || h.startsWith("#/auto?")) { next = "auto"; autoHashTab = parseAutoHashTab(h); }
     else if (h === "#/devices") next = "devices";
     else if (h === "#/prefs") next = "prefs";
     else if (!narrow()) {
@@ -5855,9 +5856,14 @@
       if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
       else next = h.slice(2);
     }
-    if (next && next !== "file") store.set("last", h);
+    if (next && next !== "file") store.set("last", next === "auto" ? "#/auto" : h);
     if (next === view && id === (next === "ext" ? extCur : current)) {
-      if (next === "collie" && pendingOpenWorker) {
+      if (next === "auto" && autoHashTab && autoHashTab !== autoTab) {
+        if (performance.now() >= programmaticScrollUntil) captureViewScroll("auto", null, navCur);
+        autoTab = autoHashTab;
+        store.set("autoTab", autoTab);
+        openAuto(scrollByRoute.get("auto:" + autoTab) || null);
+      } else if (next === "collie" && pendingOpenWorker) {
         const wantWorker = pendingOpenWorker;
         pendingOpenWorker = null;
         openWorkerDrawer(wantWorker);
@@ -5922,6 +5928,10 @@
     // finished row the user opens transitions 刚完工未读 → 已读完工.
     if (next === "pane" && id) markHerdSeenForPane(id);
     liveRevealTarget = next === "pane" || (next === "ext" && !id.startsWith("h:")) ? id : null;
+    if (next === "auto" && autoHashTab) {
+      autoTab = autoHashTab;
+      store.set("autoTab", autoTab);
+    }
     const nextKey = routeKeyFor(next, id);
     const byIdx = wasExistingIdx ? scrollByIdx.get(navCur) : null;
     const saved = (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
@@ -6076,7 +6086,6 @@
   function chpStartOptimisticHandover() {
     chpOptimisticHandover = true;
     if (chpOptimisticTimer) clearTimeout(chpOptimisticTimer);
-    // Safety net against missed handover transitions.
     chpOptimisticTimer = setTimeout(() => {
       chpOptimisticHandover = false;
       chpOptimisticTimer = 0;
@@ -6102,17 +6111,29 @@
     const handoverActive = !!(r.handover || chpOptimisticHandover);
     const busy = isRouterBusy(r);
     let text = "";
+    let pendingModelName = chpPendingModelName;
+    if (show && !pendingModelName) {
+      const setObj = (chpSettingsLoaded && chpSettingsBase) || autoCache?.settings?.data?.settings;
+      const targetModel = setObj && typeof setObj.router_model === "string" ? setObj.router_model : null;
+      if (targetModel !== null && targetModel !== (r.model || "")) {
+        const targetKind = chpKindKey(setObj.router_kind || r.kind || "claude");
+        const info = (chpModelsKind === targetKind ? chpModelsInfo : null) || modelInfoResolved[targetKind + "@"];
+        pendingModelName = targetModel === ""
+          ? tx("collie.head.modelDefault", "默认模型")
+          : ((info?.models || []).find((m) => m.id === targetModel)?.label || onbHumanModelId(targetModel));
+      }
+    }
     if (show) {
       if (handoverActive) {
-        text = tx("collie.pendingRouterHandover", "正在交接记忆，完成后自动重启应用新设置…");
-      } else if (chpPendingModelName) {
+        text = tx("collie.pendingRouterHandover", "正在交接记忆，完成后自动重启由新设置接管…");
+      } else if (pendingModelName) {
         text = busy
-          ? tx("collie.pendingRouterModelBusy", "已切换模型为 {name}（当前正在忙碌，回复结束后可交接重启）", { name: chpPendingModelName })
-          : tx("collie.pendingRouterModelIdle", "已切换模型为 {name} · 交接记忆并重启后生效", { name: chpPendingModelName });
+          ? tx("collie.pendingRouterModelBusy", "已切至 {name}（本轮回复结束后，点「交接并重启生效」由新模型接管）", { name: pendingModelName })
+          : tx("collie.pendingRouterModelIdle", "已切至 {name}，点「交接并重启生效」后新模型接管", { name: pendingModelName });
       } else {
         text = busy
-          ? tx("collie.pendingRouterBusy", "Collie 启动设置已更新（当前正在忙碌，回复结束后可交接重启）")
-          : tx("collie.pendingRouterIdle", "Collie 启动设置已更新 · 交接记忆并重启后生效");
+          ? tx("collie.pendingRouterBusy", "新配置已保存（本轮回复结束后，点「交接并重启生效」生效）")
+          : tx("collie.pendingRouterIdle", "新配置已保存，点「交接并重启生效」后新设置接管");
       }
     }
     const dotCls = handoverActive ? "working" : "blocked";
@@ -6189,6 +6210,7 @@
     el.innerHTML = parts.join(" · ");
     el.title = tx("collie.modelTitle", "Collie 自己用的模型{model}{effort}（自动化 → 设置 → Collie 自己）", { model: model ? tx("collie.modelColon", "：{model}", { model }) : "", effort: r.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: r.effort }) : "" });
     syncQuotaContext();
+    renderCollieHead();
   }
 
   const CHP_NUDGE_PCT = 75;
@@ -6204,17 +6226,15 @@
   let chpBusy = false, chpModelSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpReposRaf = 0;
-  // Installed Router-capable engines & cross-engine preview state.
   let chpEngines = null, chpEnginesLoaded = false;
-  let chpEnginePreview = "";        // web kind currently previewed ("" = live engine)
-  let chpPreviewInfo = null;        // modelsFor() catalog of the preview kind
-  let chpPreviewKind = "";         // canonical kind the preview catalog belongs to
-  let chpPreviewModel = "";        // selected preview model id ("" = engine default)
+  let chpEnginePreview = "", chpPreviewInfo = null, chpPreviewKind = "", chpPreviewModel = "";
   let chpPreviewLoading = false, chpPreviewErr = false, chpPreviewSeq = 0;
-  let chpEngineSaving = false;
-  let chpRestoringPrimary = false;
-  let chpEngineErr = "";
-  let chpEngineMenuOpen = false;
+  let chpEngineSaving = false, chpRestoringPrimary = false, chpEngineErr = "", chpEngineMenuOpen = false;
+  function chpFocusEl(el) {
+    if (el && typeof el.focus === "function" && !el.disabled) {
+      try { el.focus({ preventScroll: true }); } catch { try { el.focus(); } catch {} }
+    }
+  }
 
   const CHP_ENGINE_SHORT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor" };
 
@@ -6289,16 +6309,12 @@
     const runningModel = typeof r.model === "string" ? r.model : "";
     const runningKind = chpRouterKindKey(r.kind || "");
     const pending = !!r.pending;
-    // Live router moved away from the state observed when chpSettingsBase was
-    // synced and still disagrees with cached settings.
     if (chpSettingsRouterModel !== null && runningModel !== chpSettingsRouterModel && runningModel !== settingsModel) {
       return true;
     }
     if (chpSettingsRouterKind && runningKind && runningKind !== chpSettingsRouterKind && runningKind !== settingsKind) {
       return true;
     }
-    // A previously pending change cleared externally while cached settings
-    // still disagree with the running model.
     if (chpSettingsRouterPending === true && !pending && runningModel !== settingsModel) {
       return true;
     }
@@ -6320,7 +6336,6 @@
     const raw = (chpUseSettingsBase(r) && chpSettingsBase.router_kind) || r.kind || (chpSettingsBase && chpSettingsBase.router_kind) || "claude";
     return chpKindKey(raw);
   }
-  // Inverse of chpKindKey for Settings.RouterKind.
   const chpWebKindOf = (k) => (k === "agy" ? "antigravity" : k === "cursor-agent" ? "cursor" : (k || "claude"));
   function chpCurrentWebKind() {
     const r = sup.router || {};
@@ -6333,7 +6348,6 @@
     return (e && e.label) || CHP_ENGINE_SHORT[webKind] || webKind;
   }
 
-  // Installed engines; fail closed to empty list.
   async function ensureChpEngines(force) {
     if (chpEnginesLoaded && !force) return chpEngines;
     try {
@@ -6386,9 +6400,18 @@
     return { dot: "online", human: tx("collie.head.online", "在线"), active: false, warn, pct, handover: false };
   }
 
-  // Signature-gated header sync from renderSuper.
+  function chpHeadModelText(r) {
+    r = r || {};
+    const kind = chpRouterKindKey((chpUseSettingsBase(r) && chpSettingsBase.router_kind) || r.kind || onb.data?.current || "");
+    const info = kind ? ((chpModelsKind === kind && chpModelsInfo) || modelInfoResolved[kind + "@"] || onbModelInfo(chpWebKindOf(kind))) : null;
+    const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || info?.default || "";
+    if (!rawId) return "";
+    return info?.models?.find((m) => m?.id === rawId)?.label || onbHumanModelId(rawId);
+  }
+
   function renderCollieHead(r) {
     const btn = chpBtnEl(), dot = $("#collie-head-dot"), human = $("#collie-head-human");
+    const modelEl = $("#collie-head-model");
     const nudge = $("#collie-head-nudge"), nudgePct = $("#collie-head-nudge-pct");
     const ringFill = $("#collie-head-ring-fill"), ringSvg = $("#collie-head-ring");
     if (!btn || !dot || !human) return;
@@ -6402,12 +6425,17 @@
       chpHandoverDoneAt = Date.now();
     }
     const st = chpHeadState(r);
-    const sig = [curLang(), st.dot, st.human, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
+    const modelText = chpHeadModelText(r);
+    const sig = [curLang(), st.dot, st.human, modelText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
     if (sig !== chpSig) {
       chpSig = sig;
       dot.className = "dot sm " + st.dot;
       human.textContent = st.human;
       human.classList.toggle("is-active", !!st.active);
+      if (modelEl) {
+        modelEl.textContent = modelText;
+        modelEl.hidden = !modelText;
+      }
       if (nudge) nudge.hidden = !st.warn;
       if (nudgePct) nudgePct.textContent = st.pct + "%";
       if (ringFill) {
@@ -6434,9 +6462,7 @@
           cacheSettingsData(data);
           chpSyncSettingsBase(data.settings, routerSnap);
         }
-      } catch {
-        // Fallback to live r.model before settings load.
-      } finally {
+      } catch {} finally {
         if (seq === chpSettingsSeq) {
           chpSettingsLoading = false;
           chpSettingsInflight = null;
@@ -6474,7 +6500,6 @@
     const modelMatches = runningModel === settingsModel;
     const kindMatches = !runningKind || !settingsKind || runningKind === settingsKind;
 
-    // Live router converged onto pending settings.
     if (modelMatches && kindMatches && !pending) {
       chpSettingsRouterModel = runningModel;
       if (runningKind) chpSettingsRouterKind = runningKind;
@@ -6508,7 +6533,6 @@
     chpInvalidateSettingsCache({ stale: drifted, engines: kindChanged && !kindMatches });
     if (drifted && !wasStale) chpPopSig = "";
 
-    // Silently reconcile settings/catalog while popover is open.
     if (chpOpen && chpModelSaving === null && !chpEngineSaving) {
       if (kindChanged && !kindMatches) {
         ensureChpPopData(runningKind, { refreshSettings: true }).then(() => {
@@ -6558,7 +6582,6 @@
 
     await Promise.all([settingsTask, modelsTask]);
 
-    // Fetch real engine catalog if settings revealed another router_kind.
     const resolvedKey = chpCurrentKind();
     if (resolvedKey && resolvedKey !== chpModelsKind) {
       await ensureChpPopData(resolvedKey, { refresh: force, refreshSettings: false });
@@ -6677,21 +6700,10 @@
     }
     const modelRowsHtml = rows.map((row) => {
       const checked = !!row.checked;
-      if (preview) {
-        return `<button type="button" class="model-opt" role="radio" aria-checked="${checked ? "true" : "false"}" tabindex="${checked ? "0" : "-1"}" data-preview-model="${esc(row.id)}">
-          <span class="model-opt-txt">
-            <span class="model-opt-name">${esc(row.name)}</span>
-            ${row.sub ? `<span class="model-opt-sub">${esc(row.sub)}</span>` : ""}
-          </span>
-          <svg class="model-check" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>`;
-      }
-      const saving = chpModelSaving === row.id;
-      return `<button type="button" class="model-opt${saving ? " is-saving" : ""}" role="radio" aria-checked="${checked ? "true" : "false"}" tabindex="${checked ? "0" : "-1"}" data-pick-model="${esc(row.id)}">
-        <span class="model-opt-txt">
-          <span class="model-opt-name">${esc(row.name)}</span>
-          ${row.sub ? `<span class="model-opt-sub">${esc(row.sub)}</span>` : ""}
-        </span>
+      const saving = !preview && chpModelSaving === row.id;
+      const attr = preview ? "data-preview-model" : "data-pick-model";
+      return `<button type="button" class="model-opt${saving ? " is-saving" : ""}" role="radio" aria-checked="${checked}" tabindex="${checked ? "0" : "-1"}" ${attr}="${esc(row.id)}">
+        <span class="model-opt-txt"><span class="model-opt-name">${esc(row.name)}</span>${row.sub ? `<span class="model-opt-sub">${esc(row.sub)}</span>` : ""}</span>
         <svg class="model-check" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>`;
     }).join("");
@@ -6719,7 +6731,7 @@
           </div>
         </div>` : "";
 
-    const modelHint = r.pending
+    const modelHint = (r.pending || r.alive)
       ? tx("collie.head.modelPending", "重启后生效")
       : tx("collie.head.modelInstant", "即时生效");
     const rotateHint = rotate > 0
@@ -6869,15 +6881,9 @@
     const scrollTop = pop.scrollTop || 0;
     pop.innerHTML = chpPopHtml(r, { pct, warn, doneNow, kindKey });
     pop.scrollTop = scrollTop;
-    if (activeSel) {
-      const restored = pop.querySelector(activeSel);
-      if (restored && typeof restored.focus === "function" && !restored.disabled) {
-        try { restored.focus({ preventScroll: true }); } catch { try { restored.focus(); } catch {} }
-      }
-    }
+    if (activeSel) chpFocusEl(pop.querySelector(activeSel));
   }
 
-  // Fixed-position clamp fallback for non-anchor browsers.
   function positionChpPopJS() {
     const pop = chpPopEl(), btn = chpBtnEl();
     if (!pop || !btn || !btn.getBoundingClientRect) return;
@@ -6932,15 +6938,11 @@
     const pop = chpPopEl();
     if (!chpOpen || !pop || !pop.querySelector) return;
     if (!force && document.activeElement && pop.contains && pop.contains(document.activeElement)) return;
-    const target = pop.querySelector('.model-opt[aria-checked="true"]') || pop.querySelector("[data-handover-btn]:not([disabled])");
-    if (target && typeof target.focus === "function") {
-      try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch {} }
-    }
+    chpFocusEl(pop.querySelector('.model-opt[aria-checked="true"]') || pop.querySelector("[data-handover-btn]:not([disabled])"));
   }
 
   async function chpPickModel(id) {
     if (chpModelSaving !== null) return;
-    // Activating the checked radio row is a no-op.
     const currentChecked = chpResolvedCheckedModel(sup.router);
     if (id === currentChecked) return;
     chpModelSaving = id;
@@ -6969,8 +6971,13 @@
       if (res?.settings) cacheSettingsData(res, true);
       chpCancelSettingsRefresh();
       chpModelSaving = null;
-      const opt = ((chpModelsInfo && chpModelsInfo.models) || []).find((m) => m.id === id);
-      const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || String(id).split("/").pop();
+      const curKind = chpCurrentKind();
+      const catModels = (chpModelsInfo && chpModelsInfo.models)
+        || (modelInfoResolved[curKind + "@"] && modelInfoResolved[curKind + "@"].models)
+        || (onbModelInfo(chpCurrentWebKind()).models)
+        || [];
+      const opt = catModels.find((m) => m && m.id === id);
+      const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || onbHumanModelId(id) || String(id).split("/").pop();
       const prevRunningModel = (sup.router && typeof sup.router.model === "string") ? sup.router.model : "";
       if (sup.router) {
         if (wasFallback) {
@@ -6995,16 +7002,19 @@
       } else {
         chpSyncSettingsBase(payload, sup.router);
       }
+      if (onb.data && onbWebKind(onb.data.current) === chpCurrentWebKind()) onb.data.model = id;
       chpPopSig = "";
       renderCollieHead();
       renderCollieHeadPop();
       renderRouterPendingBars();
+      if (view === "collie" && onb.loadState === "ok" && onbPhase() === "ready") {
+        try { renderSuper({ force: true }); } catch {}
+      }
       const switchedMsg = tx("collie.head.modelSwitched", "已切换模型为 {name}", { name });
       const pendingBar = $("#collie-pending-bar");
       const vCollie = $("#v-collie");
       const pendingBarShown = !!(pendingBar && !pendingBar.hidden && vCollie && !vCollie.hidden);
       if (pendingBarShown) {
-        // Top restart bar already shows the pending switch; skip duplicate toast.
         if (typeof document.ariaNotify === "function") {
           try { document.ariaNotify(switchedMsg, { priority: "normal" }); } catch {}
         }
@@ -7049,7 +7059,6 @@
     renderRouterPendingBars();
     try {
       const res = await api("/api/super/handover", { method: "POST", body: {} });
-      // 202: stay optimistic until snapshot confirms r.handover.
       if (res && typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
       toast(tx("collie.head.handoverOk", "已开始交接：Collie 正在整理记忆，完成后自动开启新会话"));
       api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
@@ -7090,7 +7099,6 @@
   }
   function chpToggleEngineMenu() { chpSetEngineMenuOpen(!chpEngineMenuOpen); }
 
-  // Roving keyboard navigation inside engine list.
   function chpEngineMenuKey(e) {
     const pop = chpPopEl();
     const dd = e.target && e.target.closest ? e.target.closest("[data-engine-dd]") : null;
@@ -7102,21 +7110,17 @@
       e.preventDefault();
       e.stopPropagation();
       chpSetEngineMenuOpen(false);
-      if (trigger && typeof trigger.focus === "function") {
-        try { trigger.focus({ preventScroll: true }); } catch { try { trigger.focus(); } catch {} }
-      }
+      chpFocusEl(trigger);
       return true;
     }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!chpEngineMenuOpen) {
         chpSetEngineMenuOpen(true);
-        // Focus active option after list repaint.
         requestAnimationFrame(() => {
           const menu = chpPopEl() && chpPopEl().querySelector("[data-engine-dd]");
           const rows = menu ? Array.from(menu.querySelectorAll("[data-engine-opt]")) : [];
-          const target = rows.find((r) => r.getAttribute("aria-selected") === "true") || rows[0];
-          if (target) target.focus({ preventScroll: true });
+          chpFocusEl(rows.find((r) => r.getAttribute("aria-selected") === "true") || rows[0]);
         });
         return true;
       }
@@ -7124,18 +7128,16 @@
       const next = idx < 0
         ? (e.key === "ArrowDown" ? 0 : opts.length - 1)
         : (idx + (e.key === "ArrowDown" ? 1 : opts.length - 1)) % opts.length;
-      if (opts[next]) opts[next].focus({ preventScroll: true });
+      chpFocusEl(opts[next]);
       return true;
     }
     if ((e.key === "Enter" || e.key === " ") && onTrigger) {
-      // Prevent Space scroll; let native click toggle.
       if (e.key === " ") e.preventDefault();
       return false;
     }
     if (e.key === "Home" || e.key === "End") {
       e.preventDefault();
-      const target = e.key === "Home" ? opts[0] : opts[opts.length - 1];
-      if (target) target.focus({ preventScroll: true });
+      chpFocusEl(e.key === "Home" ? opts[0] : opts[opts.length - 1]);
       return true;
     }
     return false;
@@ -7202,10 +7204,7 @@
     chpPopSig = "";
     renderCollieHeadPop();
     const pop = chpPopEl();
-    const trigger = pop && pop.querySelector ? pop.querySelector("[data-engine-menu-toggle]") : null;
-    if (trigger && typeof trigger.focus === "function") {
-      try { trigger.focus({ preventScroll: true }); } catch { try { trigger.focus(); } catch {} }
-    }
+    chpFocusEl(pop?.querySelector?.("[data-engine-menu-toggle]"));
   }
 
   async function chpConfirmEngineSwitch() {
@@ -7243,7 +7242,6 @@
       chpPopSig = "";
       ensureChpEngines(true);
       if (res && res.mode === "handover") {
-        // Stay optimistic until snapshot carries r.handover.
         chpStartOptimisticHandover();
         if (typeof res.pct === "number" && sup.router) sup.router.context = res.pct;
       } else if (sup.router) {
@@ -7335,7 +7333,6 @@
       if (!supportsChpNativeAnchor() || window.innerWidth <= 430) {
         requestAnimationFrame(() => { if (chpOpen) positionChpPopJS(); });
       } else {
-        // Clamp only if anchor positioning clipped off-screen.
         const clipClampIfNeeded = () => {
           if (!chpOpen || !pop.getBoundingClientRect || pop.classList.contains("is-js-pos")) return;
           const rc = pop.getBoundingClientRect();
@@ -7363,12 +7360,11 @@
       }
     });
     pop.addEventListener("keydown", (e) => {
-      // Engine dropdown owns navigation keys while focused.
       if (chpEngineMenuKey(e)) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         closeCollieHeadPop();
-        try { btn.focus({ preventScroll: true }); } catch { try { btn.focus(); } catch {} }
+        chpFocusEl(btn);
         return;
       }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -7377,7 +7373,7 @@
       const idx = rows.indexOf(document.activeElement);
       const next = idx < 0 ? 0 : (idx + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length;
       e.preventDefault();
-      try { rows[next].focus({ preventScroll: true }); } catch { try { rows[next].focus(); } catch {} }
+      chpFocusEl(rows[next]);
       rows[next].click();
     });
 
@@ -7416,7 +7412,6 @@
       });
     }
 
-    // Delegate clicks since pop body replaces on signature change.
     document.addEventListener("click", (e) => {
       if (!e.target || !e.target.closest) return;
       if (chpEngineMenuOpen && !e.target.closest("[data-engine-dd]")) {
@@ -14273,7 +14268,7 @@
       store.set("autoTab", autoTab);
       syncAutoTabsUI(autoTab);
       if (view === "auto") loadAuto();
-      else location.hash = "#/auto";
+      else location.hash = "#/auto?tab=integrations";
     }
   });
   // Approved Style-A border-collie mark (prototype COLLIE_SVG), currentColor so
@@ -14303,6 +14298,7 @@
     launchErrSig: "",
     selectedKind: "",
     selectedModel: "",
+    readySavingModel: "",
     models: {},           // webKind -> /api/models info
     modelsLoaded: {},
     scanning: false,
@@ -14343,7 +14339,12 @@
     if (cli && cli.name) return cli.name;
     return CHP_ENGINE_SHORT[wk] || kind || "";
   }
-  function onbModelInfo(kind) { return onb.models[kind] || { models: [], default: "" }; }
+  function onbModelInfo(kind) {
+    const cur = onb.models[kind];
+    if (cur?.models?.length) return cur;
+    const cached = kind ? modelInfoResolved[chpKindKey(kind) + "@"] : null;
+    return cached?.models?.length ? cached : (cur || { models: [], default: "" });
+  }
   function onbHumanModelId(raw) {
     const id = String(raw || "").split("/").pop().replace(/_/g, "-").trim();
     if (!id) return "";
@@ -14388,10 +14389,35 @@
     return onbDefaultModelId(kind);
   }
   function onbReadyModel() {
-    const d = onb.data;
-    const kind = onbWebKind((sup.router && sup.router.kind) || d?.current || onb.selectedKind);
-    const modelId = (sup.router && sup.router.model) || d?.model || (kind ? onbDefaultModelId(kind) : "");
+    const d = onb.data, r = sup.router || {}, useSet = chpUseSettingsBase(r);
+    const kind = onbWebKind((useSet && chpSettingsBase.router_kind) || r.kind || d?.current || onb.selectedKind);
+    const defId = kind ? onbDefaultModelId(kind) : "";
+    const modelId = useSet
+      ? (chpSettingsBase.router_model || defId || r.model || d?.model || "")
+      : (r.model || d?.model || defId);
     return { kind, modelId, label: modelId ? onbModelLabel(kind, modelId) : "" };
+  }
+  function onbFastRecModel(kind, models, defId, activeId) {
+    if (models.length < 2) return { id: "", fast: false };
+    const tok = (w) => new RegExp(`(?:^|[-_/:(\\s])${w}(?:$|[-_/:)\\s])`, "i");
+    const find = (w) => models.find((m) => m && tok(w).test(`${m.id} ${m.label || ""}`));
+    const base = String(activeId || defId || "").match(/^(.+)-(?:off|minimal|low|medium|high|xhigh|max)$/i);
+    const hit = (base && models.find((m) => m?.id?.toLowerCase() === base[1].toLowerCase() + "-medium"))
+      || find("sonnet") || find("medium")
+      || (kind === "cursor" && models.find((m) => m?.id?.toLowerCase() === "auto"))
+      || find("(?:mini|flash|fast)");
+    if (hit) return { id: hit.id, fast: true };
+    return defId && models.some((m) => m?.id === defId) ? { id: defId, fast: false } : { id: "", fast: false };
+  }
+  function onbReadyQuickModels(kind, activeId) {
+    const info = onbModelInfo(kind), all = (info.models || []).filter((m) => m?.id);
+    if (all.length < 2) return { list: [], rec: { id: "", fast: false }, hasMore: false };
+    const rec = onbFastRecModel(kind, all, info.default || "", activeId);
+    if (all.length <= 4) return { list: all, rec, hasMore: false };
+    const want = new Set([activeId, rec.id, info.default].filter((id) => id && all.some((m) => m.id === id)));
+    for (const m of all) if (want.size < 4 && !/orchestrator/i.test(m.id)) want.add(m.id);
+    for (const m of all) if (want.size < 4) want.add(m.id);
+    return { list: all.filter((m) => want.has(m.id)), rec, hasMore: all.length > want.size };
   }
   function onbPhase() {
     if (onb.loadState !== "ok") return "loading";
@@ -14455,6 +14481,8 @@
       onb.guideCli,
       onb.selectedKind,
       onb.selectedModel,
+      onb.readySavingModel,
+      onbReadyModel().modelId,
       onb.data ? [onb.data.current || "", onb.data.model || "", onb.data.scanned_at || ""].join("|") : "",
       cliSig,
       engSig,
@@ -14462,6 +14490,7 @@
       errSig,
       (sup.router && sup.router.status) || "",
       sup.router && sup.router.alive ? 1 : 0,
+      sup.router && sup.router.pending ? 1 : 0,
       shouldShowMobileNudge() ? 1 : 0,
     ].join("§");
   }
@@ -14502,6 +14531,8 @@
       onb.data = d;
       onb.loadState = "ok";
       const kinds = onbEngineRows().map((e) => e.kind);
+      const curKind = onbWebKind((sup.router && sup.router.kind) || d.current);
+      if (curKind && !kinds.includes(curKind)) kinds.push(curKind);
       if (!onb.selectedKind || !kinds.includes(onb.selectedKind)) {
         const cur = onbWebKind(d.current);
         onb.selectedKind = cur && kinds.includes(cur) ? cur : (kinds[0] || "");
@@ -14538,6 +14569,21 @@
       ? tx("collie.onb.readySub", "当前使用 {model}。直接发一句话，它会理解上下文并在本机并行推进。", { model: rm.label })
       : tx("collie.onb.readySubNoModel", "已检测到本机可用引擎。直接发一句话，它会理解上下文并在本机并行推进。");
     const engName = onbEngineName(rm.kind || onb.selectedKind);
+    const quick = onbReadyQuickModels(rm.kind || onb.selectedKind, rm.modelId);
+    const busy = !!(onb.readySavingModel || chpModelSaving !== null);
+    let quickHtml = "";
+    if (quick.list.length >= 2) {
+      const hasChk = quick.list.some((m) => m.id === rm.modelId);
+      const chk = `<svg class="ready-model-chk" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>`;
+      const chips = quick.list.map((m, i) => {
+        const on = m.id === rm.modelId, isRec = quick.rec.id === m.id;
+        const recTag = isRec ? `<span class="ready-model-rec">${esc(quick.rec.fast ? tx("collie.onb.fastRecTag", "快 · 推荐") : tx("collie.onb.recPill", "推荐"))}</span>` : "";
+        const ttl = isRec && quick.rec.fast ? ` title="${esc(tx("collie.onb.fastRecTitle", "推荐快速档"))}"` : "";
+        return `<button type="button" class="ready-model-chip${onb.readySavingModel === m.id ? " is-saving" : ""}${isRec ? " is-rec" : ""}" role="radio" aria-checked="${on}" tabindex="${on || (!hasChk && !i) ? 0 : -1}" data-onb-ready-model="${esc(m.id)}"${ttl}${busy ? " disabled" : ""}>${on ? chk : ""}<span class="ready-model-name">${esc(m.label || onbHumanModelId(m.id))}</span>${recTag}</button>`;
+      }).join("");
+      const more = quick.hasMore ? `<button type="button" class="ready-model-more" data-onb-open-pop>${esc(tx("collie.onb.moreModels", "更多"))}</button>` : "";
+      quickHtml = `<div class="ready-models-row"><div class="ready-models" role="radiogroup" aria-label="${esc(tx("collie.onb.readyModelsAria", "常用模型快选"))}">${chips}</div>${more}</div>`;
+    }
     const ideas = ONB_IDEAS.map((idea) => `
           <button type="button" class="idea-btn" data-idea="${esc(tx(idea.promptKey, idea.promptZh))}">
             <span>${esc(tx(idea.labelKey, idea.labelZh))}</span>
@@ -14552,7 +14598,7 @@
             <span class="ready-switch-hint"><span>${esc(tx("collie.onb.switchHint", "换引擎"))}</span>${ONB_CHEV_SVG}</span>
           </button>
           <p class="onb-sub onb-ready-sub">${esc(sub)}</p>
-        </div>
+        </div>${quickHtml}
         <div class="ready-ideas" role="group" aria-label="${esc(tx("collie.onb.ideasAria", "一键开聊示例"))}">${ideas}
         </div>${renderMobileNudgeHtml("onb")}
       </div>
@@ -14809,12 +14855,37 @@
     } catch {}
   }
 
+  async function onbPickReadyModel(modelId) {
+    if (!modelId || onb.readySavingModel || chpModelSaving !== null) return;
+    if (modelId === onbReadyModel().modelId) return;
+    onb.readySavingModel = modelId;
+    try { renderSuper({ force: true }); } catch {}
+    try {
+      await chpPickModel(modelId);
+    } finally {
+      onb.readySavingModel = "";
+      try { renderSuper({ force: true }); } catch {}
+    }
+  }
+
   function onbEnsureBound() {
     if (onb.bound) return;
     const box = $("#super-thread");
     if (!box || typeof box.addEventListener !== "function") return;
     onb.bound = true;
     box.addEventListener("click", (e) => { void onbThreadClick(e); });
+    box.addEventListener("keydown", (e) => {
+      const chip = e.target?.closest?.(".ready-models [data-onb-ready-model]");
+      const chips = chip ? Array.from(chip.closest(".ready-models")?.querySelectorAll?.("[data-onb-ready-model]") || []) : [];
+      const i = chips.indexOf(chip);
+      if (i < 0 || chips.length < 2) return;
+      const n = e.key === "ArrowRight" || e.key === "ArrowDown" ? (i + 1) % chips.length
+        : e.key === "ArrowLeft" || e.key === "ArrowUp" ? (i - 1 + chips.length) % chips.length
+        : e.key === "Home" ? 0 : e.key === "End" ? chips.length - 1 : -1;
+      if (n < 0) return;
+      e.preventDefault();
+      chips[n].focus?.({ preventScroll: true });
+    });
     box.addEventListener("toggle", (e) => {
       const d = e.target && e.target.closest ? e.target.closest("details.tech-details") : null;
       if (d) onb.diagOpen = !!d.open;
@@ -14825,13 +14896,17 @@
     let el = null;
     try {
       el = e.target && e.target.closest ? e.target.closest(
-        "[data-onb-open-pop],[data-onb-select],[data-onb-model],[data-onb-launch],[data-onb-quick-launch],"
+        "[data-onb-open-pop],[data-onb-ready-model],[data-onb-select],[data-onb-model],[data-onb-launch],[data-onb-quick-launch],"
         + "[data-onb-copy-cli],[data-onb-guide-cli],[data-onb-goto-pick],[data-onb-rescan],[data-onb-copy-diag],"
         + "[data-onb-switch-recover],[data-onb-retry]") : null;
     } catch { el = null; }
     if (!el || el.disabled) return;
     try {
       if (el.hasAttribute("data-onb-open-pop")) { onbOpenHeadPop(); return; }
+      if (el.hasAttribute("data-onb-ready-model")) {
+        void onbPickReadyModel(el.getAttribute("data-onb-ready-model") || "");
+        return;
+      }
       if (el.hasAttribute("data-onb-select")) {
         const kind = el.getAttribute("data-onb-select");
         if (!kind || onb.launching) return;
@@ -15351,11 +15426,7 @@
           render: () => `<div class="hello">${collieAvatarImgHTML()}
           <h3>${esc(tx("collie.welcomeTitle", "一个入口，管一群 agent"))}</h3>
           <p>${esc(tx("collie.welcomeDesc", "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex、Antigravity 或 Cursor 在你的机器上并行去做，只在需要你决定或验收时出声。"))}</p>
-          <div class="ideas">
-            <button data-idea="${esc(tx("collie.idea1Text", "帮我同时做两件事：一边看当前项目最近的改动和未解决的报错，一边查一下待办里今天最紧要的事项，两路做完合一份简短结论给我。"))}">${esc(tx("collie.idea1Label", "同时查两件事，把结论合给我"))}</button>
-            <button data-idea="${esc(tx("collie.idea2Text", "帮我打开每天早上 9 点的 30 秒晨报：只汇总还在推进的事、刚做完的结论和需要我拍板的项，没事就别打扰我。"))}">${esc(tx("collie.idea2Label", "每天 9 点给我发 30 秒晨报"))}</button>
-            <button data-idea="${esc(tx("collie.idea3Text", "记住两条我的习惯，写进长期记忆：以后汇报先给结论再给细节；改完代码先自己跑验证，没把握的改动先问我再动手。"))}">${esc(tx("collie.idea3Label", "记住我的规矩，以后照着办"))}</button>
-          </div>${renderMobileNudgeHtml("onb")}</div>`,
+          <div class="ideas">${ONB_IDEAS.map((idea, i) => `<button data-idea="${esc(tx(`collie.idea${i + 1}Text`, idea.promptZh))}">${esc(tx(`collie.idea${i + 1}Label`, idea.labelZh))}</button>`).join("")}</div>${renderMobileNudgeHtml("onb")}</div>`,
         });
       } else {
         let prev = "", lastAt = 0;
@@ -17123,6 +17194,8 @@
         targetDefault = { machine: s.worker_machine || "", kind: s.worker_kind === "antigravity" ? "agy" : s.worker_kind === "oh-my-pi" ? "omp" : s.worker_kind || "claude", model: s.worker_model || "", effort: s.worker_effort || "" };
       } catch { targetDefault ||= { machine: "", kind: "claude", model: "", effort: "" }; }
     }
+    const mSel = $("#t-machine"), kSel = $("#t-kind");
+    if (!$("#t-bar") || !mSel || !kSel) { syncQuotaContext(); return; }
     // What was picked here over the defaults: picking only an agent leaves the
     // computer at its default, not unset.
     const t = targetNow();
@@ -17155,7 +17228,6 @@
     }
     _renderTargetSig = sig;
     const fill = (sel, html) => { if (sel._html !== html) { sel._html = html; sel.innerHTML = html; } };
-    const mSel = $("#t-machine"), kSel = $("#t-kind");
     fill(mSel, ms.map((m) => `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"
       data-sub="${esc(mPickSub(m))}" ${m.id === t.machine ? "selected" : ""}>${esc(machineDisplay(m))}</option>`).join(""));
     const have = ms.find((m) => m.id === t.machine)?.agents;
@@ -17186,8 +17258,9 @@
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
   let chipSeq = 0;
   async function renderModelChips() {
-    const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
     const mSel = $("#t-model"), eSel = $("#t-effort");
+    if (!mSel || !eSel) return;
+    const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
     const info = await modelsFor(t.kind, t.machine);
     if (seq !== chipSeq) return;
     const list = [...(info.models || [])];
@@ -17234,10 +17307,10 @@
       updateDispatchBar();
     }
   });
-  $("#t-machine").addEventListener("change", (e) => { pick({ machine: e.target.value }); renderTarget(); });
-  $("#t-kind").addEventListener("change", (e) => { pick({ kind: e.target.value, model: undefined, effort: undefined }); renderTarget(); });
-  $("#t-model").addEventListener("change", (e) => { pick({ model: e.target.value, effort: undefined }); renderModelChips(); });
-  $("#t-effort").addEventListener("change", (e) => { pick({ effort: e.target.value || undefined }); renderModelChips(); });
+  $("#t-machine")?.addEventListener("change", (e) => { pick({ machine: e.target.value }); renderTarget(); });
+  $("#t-kind")?.addEventListener("change", (e) => { pick({ kind: e.target.value, model: undefined, effort: undefined }); renderTarget(); });
+  $("#t-model")?.addEventListener("change", (e) => { pick({ model: e.target.value, effort: undefined }); renderModelChips(); });
+  $("#t-effort")?.addEventListener("change", (e) => { pick({ effort: e.target.value || undefined }); renderModelChips(); });
   const targetNow = () => {
     const d = targetDefault || { machine: "", kind: "claude", model: "", effort: "" };
     const t = { ...d };
@@ -18822,6 +18895,14 @@
   }
   bindPendingQueueEvents();
   // ───────────────────────────── automation view
+  function parseAutoHashTab(h) {
+    const s = String(h || "");
+    if (!s.startsWith("#/auto?")) return "";
+    try {
+      const raw = (new URLSearchParams(s.slice(7)).get("tab") || "").trim().toLowerCase();
+      return ["memory", "timers", "inbox", "integrations", "settings", "hooks", "threads"].includes(raw) ? normalizeAutoTab(raw) : "";
+    } catch { return ""; }
+  }
   function normalizeAutoTab(t) {
     if (t === "hooks") return "integrations";
     if (t === "threads") return "inbox";
@@ -18930,6 +19011,7 @@
       if (!t) return;
       if (view === "auto") captureViewScroll("auto", null, navCur);
       autoTab = normalizeAutoTab(t); store.set("autoTab", autoTab);
+      if (location.hash.startsWith("#/auto?")) replaceHash("#/auto");
       btn.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       const saved = scrollByRoute.get("auto:" + autoTab) || null;
       if ((!saved || !(saved.scrollTop > 0)) && $("#auto-body").scrollTop) {
@@ -30095,7 +30177,7 @@
       </section>
 
       <section class="card set-sec">
-        <header><h4>${esc(tx("set.workerTitle", "派活默认"))}</h4><p>${esc(tx("set.workerDesc", "默认兜底配置；想按任务分模型（如写文档用某模型），对话里告诉 Collie 一次即会长期记住。"))}</p></header>
+        <header><h4>${esc(tx("set.workerTitle", "派活默认"))}</h4><p>${esc(tx("set.workerDesc", "未特别指定时的默认兜底配置。"))}</p></header>
         <div class="set-grid three">
           <label>Agent<select name="worker_kind" data-title="${esc(tx("set.workerKindTitle", "派活默认用"))}">${workerKindOpts(s.worker_kind)}</select></label>
           ${modelPick("worker", s.worker_kind, s.worker_model, s.worker_effort)}
@@ -30104,6 +30186,7 @@
           ${many ? `<label>${esc(tx("set.machine", "电脑"))}<select name="worker_machine" data-title="${esc(tx("set.machineTitle", "派活默认在哪台电脑"))}">${localMs.map((m) => { const alias = String(m.alias || "").trim(); const raw = String(m.name || "").trim(); const sub = alias && raw && raw !== alias ? raw : ""; const suffix = m.local ? tx("common.hubSuffix", "（hub）") : m.online ? "" : tx("common.offlineSuffix", "（离线）"); return `<option value="${esc(m.id)}" data-dot="${m.local || m.online ? "online" : "offline"}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${m.id === (s.worker_machine || "") ? "selected" : ""}>${esc(machineDisplay(m))}${esc(suffix)}</option>`; }).join("")}</select></label>` : ""}
           <label class="${many ? "span2" : "span3"}">${esc(tx("set.cwd", "目录"))}<input name="worker_cwd" class="mono" value="${esc(cwdDisp)}" placeholder="${esc(tx("set.cwdPh", "~ 或输入任意目录路径"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
         </div>
+        <p class="int-set-note set-worker-chat-hint">${esc(tx("set.workerChatHint", "不同任务想用不同模型？直接在对话里告诉 Collie，说一遍就能记住。"))}</p>
       </section>
 
       ${engineOverridesSectionHTML(s)}
@@ -30272,6 +30355,7 @@
     if (t.dataset.goTab) {
       autoTab = normalizeAutoTab(t.dataset.goTab);
       store.set("autoTab", autoTab);
+      if (location.hash.startsWith("#/auto?")) replaceHash("#/auto");
       openAuto();
       // The Settings jump hint targets the advanced notification block: once the
       // Integrations tab renders, expand the <details> and hydrate its status.
@@ -32211,7 +32295,7 @@
       <div class="card"><div class="card-h">${esc(tx("prefs.auth", "登录状态"))}</div>
         ${row(esc(tx("prefs.logout", "退出登录")), esc(tx("prefs.logoutSub", "清除当前浏览器的登录凭证，下次需要重新配对或输入访问令牌")), `<button type="button" class="btn small danger-ghost" data-act="logout">${esc(tx("prefs.logout", "退出登录"))}</button>`)}
       </div>
-      <p class="panel-intro">${tx("prefs.footerHtml", 'Collie 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。')}</p>
+      <p class="panel-intro">${tx("prefs.footerHtml", 'Collie 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto?tab=settings" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。')}</p>
     </div>`;
     if (restore) restoreSimpleScroll(body, restore);
   }
@@ -60031,7 +60115,7 @@
         cacheSettingsData(res, true);
         toast(cur.paused ? tx("collie.resumedToast", "已恢复投递") : tx("collie.pausedToast", "已暂停投递"));
       }
-      if (act === "auto") location.hash = "#/auto";
+      if (act === "auto") location.hash = "#/auto?tab=settings";
       if (act === "quota") window.__collieQuota?.open?.();
     } catch (err) { toast(err.message, "attn"); }
   });
@@ -61588,7 +61672,9 @@
     const seqBeforeFetch = loginSeq;
     let stateSettled = false;
     let liveSt = null;
-    if (location.hash === "#/auto" || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) {
+    const bootAutoTab = parseAutoHashTab(location.hash);
+    if (bootAutoTab) { autoTab = bootAutoTab; store.set("autoTab", autoTab); }
+    if (location.hash === "#/auto" || location.hash.startsWith("#/auto?") || (!location.hash && !narrow() && store.get("last", "#/collie") === "#/auto")) {
       if (autoTab === "integrations") warmAutoIntegrations();
       else if (autoTab === "settings") fetchSettingsCached().catch(() => null);
     }
