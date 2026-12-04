@@ -14,7 +14,7 @@
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
 #super-thread > .event { contain: layout style paint; }
 @supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) {
-  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)) {
+  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)):not(:has(> .msg.flash)) {
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 7rem;
   }
@@ -1235,6 +1235,8 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   }
 }
 #v-collie .say, #v-collie .mine { position: relative; }
+#v-collie .say { isolation: isolate; }
+#v-collie .say > .avatar { position: relative; z-index: 1; }
 #v-collie .say:hover, #v-collie .mine:hover,
 #v-collie .say:focus-within, #v-collie .mine:focus-within { z-index: 4; }
 #v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within) { z-index: auto; }
@@ -1274,6 +1276,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   width: 2px; border-radius: 2px;
   background: color-mix(in srgb, var(--fg) 22%, transparent);
 }
+#v-collie .say.in-active-thread:has(> .msg.flash)::before { opacity: 0; }
 #v-collie .mine.in-active-thread .msg.user:not(.is-media-only) {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent);
 }
@@ -1306,6 +1309,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   opacity: 0;
   pointer-events: none;
   z-index: -1;
+}
+#v-collie .say > .msg.flash::before {
+  inset: calc(0px - var(--flash-pad-y, 8px)) calc(0px - var(--flash-pad-x, 10px)) calc(0px - var(--flash-pad-y, 8px)) calc(0px - var(--say-av, 26px) - var(--say-gap, 12px) - var(--flash-pad-x, 10px));
+  border-radius: var(--flash-radius, 12px);
 }
 #v-collie .mine .msg.user.flash::before {
   inset: -4px;
@@ -1362,6 +1369,20 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 @keyframes cm-flash-reduced {
   0%, 30% { opacity: .8; }
   100% { opacity: 0; }
+}
+@media (forced-colors: active) {
+  #v-collie .msg.flash::before,
+  #v-collie .event.flash::before {
+    background: transparent;
+    border-left-color: Highlight;
+    forced-color-adjust: none;
+  }
+  #v-collie .mine .msg.user.flash::before {
+    border-left: 0;
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .reply-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 6px; min-width: 0; max-width: 100%; overflow: visible; }
 .thumbs + .reply-opts { margin-top: 8px; }

@@ -2872,11 +2872,15 @@
         updateSuperJump();
         const landed = computeUnreadJumpTarget(sc, box)?.anchorEl || target.anchorEl;
         if (landed?.classList) {
-          const pulseCls = landed.id === "unread-sep" ? "is-pulse" : "flash";
-          landed.classList.remove(pulseCls);
-          void landed.offsetWidth;
-          landed.classList.add(pulseCls);
-          setTimeout(() => { landed.classList?.remove(pulseCls); }, 1250);
+          const isSep = landed.id === "unread-sep";
+          const pulseEl = isSep ? landed : (landed.matches?.(".say, .mine") ? (landed.querySelector?.(":scope > .msg") || landed) : landed);
+          const pulseCls = isSep ? "is-pulse" : "flash";
+          if (pulseEl?.classList) {
+            pulseEl.classList.remove(pulseCls);
+            void pulseEl.offsetWidth;
+            pulseEl.classList.add(pulseCls);
+            setTimeout(() => { pulseEl.classList?.remove(pulseCls); }, 1250);
+          }
         }
         return;
       }

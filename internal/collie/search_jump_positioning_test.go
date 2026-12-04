@@ -810,3 +810,96 @@ const centerDelta = (id) => {
 		t.Fatalf("unexpected JS test output:\n%s", string(out))
 	}
 }
+
+func TestLocateHighlightWrapsCollieAvatar(t *testing.T) {
+	t.Parallel()
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	root := filepath.Join("..", "..")
+	jsTest := `
+const fs = require("fs");
+const path = require("path");
+const assert = require("assert/strict");
+const bundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
+
+const cssTargets = [
+  ["web/app.css", bundle.readWebAppCSS(process.argv[1])],
+  ["docs/demo/app.css", fs.readFileSync(path.resolve(process.argv[1], "docs/demo/app.css"), "utf8")],
+];
+const jsTargets = [
+  ["web/app.js", bundle.readWebAppJS(process.argv[1])],
+  ["docs/demo/app.js", fs.readFileSync(path.resolve(process.argv[1], "docs/demo/app.js"), "utf8")],
+];
+
+for (const [label, css] of cssTargets) {
+  // 1) Collie row flash highlight spans across the left avatar column + gap + outer padding with rounded corners
+  const sayFlashMatch = css.match(/#v-collie\s+\.say\s*>\s*\.msg\.flash::before\s*\{([^}]*)\}/);
+  assert.ok(sayFlashMatch, label + ": must define #v-collie .say > .msg.flash::before to wrap left Collie avatar");
+  const sayFlashBody = sayFlashMatch[1];
+  assert.ok(
+    sayFlashBody.includes("var(--say-av, 26px)") &&
+      sayFlashBody.includes("var(--say-gap, 12px)") &&
+      sayFlashBody.includes("var(--flash-pad-x, 10px)") &&
+      sayFlashBody.includes("var(--flash-pad-y, 8px)"),
+    label + ": .say > .msg.flash::before must compute inset from --say-av, --say-gap, --flash-pad-x, --flash-pad-y",
+  );
+  assert.ok(sayFlashBody.includes("border-radius: var(--flash-radius, 12px);"), label + ": .say > .msg.flash::before must use --flash-radius");
+  assert.ok(
+    !/\b(?:background|border-left|margin|padding|width|height)\s*:/.test(sayFlashBody),
+    label + ": .say > .msg.flash::before must only set geometry (zero layout shift and must not override .is-flash-stuck colors): " + sayFlashBody,
+  );
+
+  // 2) Stacking context isolation & avatar elevation (WebKit/Safari GPU opacity animation safety)
+  assert.ok(css.includes("#v-collie .say { isolation: isolate; }"), label + ": #v-collie .say must isolate stacking context");
+  assert.ok(css.includes("#v-collie .say > .avatar { position: relative; z-index: 1; }"), label + ": Collie avatar must sit above z-index:-1 flash backdrop");
+
+  // 3) Avoid double-bar collision with active-thread indicator during flash
+  assert.ok(
+    css.includes("#v-collie .say.in-active-thread:has(> .msg.flash)::before { opacity: 0; }"),
+    label + ": active-thread indicator must yield while row flash is active",
+  );
+
+  // 4) Release content-visibility: auto paint containment on older rows while flashing so halo/left bar never clips
+  assert.ok(
+    css.includes("#super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)):not(:has(> .msg.flash))"),
+    label + ": older rows must exclude flashing messages from content-visibility: auto paint clipping",
+  );
+
+  // 5) Mobile breakpoint keeps flash padding within 16px .thread gutter and aligned with --say-av/--say-gap
+  const mobileFlashIdx = css.indexOf("#v-collie .say > .msg.flash::before {\n    --flash-pad-x: 9px;\n    --flash-pad-y: 7px;\n    --flash-radius: 11px;\n  }");
+  assert.ok(mobileFlashIdx > 0, label + ": must declare mobile --flash-pad-x/y/radius on #v-collie .say > .msg.flash::before");
+  const beforeMobileFlash = css.slice(0, mobileFlashIdx);
+  const lastMediaBefore = beforeMobileFlash.slice(beforeMobileFlash.lastIndexOf("@media"));
+  assert.ok(lastMediaBefore.includes("@media (max-width: 760px)"), label + ": mobile flash tokens must be scoped inside @media (max-width: 760px)");
+  assert.ok(lastMediaBefore.includes("--say-av: 22px;") && lastMediaBefore.includes("--say-gap: 8px;"), label + ": mobile flash tokens must pair with compact 22px + 8px avatar rail");
+
+  // 6) User bubble flash & stuck red pulse & forced-colors accessibility remain intact
+  assert.ok(css.includes("#v-collie .mine .msg.user.flash::before"), label + ": user bubble flash style preserved");
+  assert.ok(css.includes("#v-collie :is(.msg, .event).flash.is-flash-stuck::before"), label + ": stuck red flash style preserved");
+  assert.ok(
+    /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?#v-collie\s+\.msg\.flash::before[\s\S]*?border-left-color:\s*Highlight;/.test(css),
+    label + ": forced-colors mode must style main-chat flash highlight",
+  );
+}
+
+for (const [label, js] of jsTargets) {
+  // 7) Stage-1 unread jump resolves .say/.mine row targets to child .msg so flash highlight actually renders around avatar
+  assert.ok(
+    js.includes('const pulseEl = isSep ? landed : (landed.matches?.(".say, .mine") ? (landed.querySelector?.(":scope > .msg") || landed) : landed);'),
+    label + ": unread stage-1 arrival must target child .msg on .say/.mine rows",
+  );
+}
+
+console.log("OK: locate highlight avatar wrap contracts passed");
+`
+	cmd := exec.Command(nodeBin, "-e", jsTest, root)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("locate highlight avatar wrap test failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "OK: locate highlight avatar wrap contracts passed") {
+		t.Fatalf("unexpected test output:\n%s", string(out))
+	}
+}
