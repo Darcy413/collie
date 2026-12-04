@@ -212,24 +212,68 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
       && src.includes("#v-collie .mine:hover .msg-acts, #v-collie .mine .msg.show-time + .msg-acts, #v-collie .mine .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }"),
     name + ": visible .msg-acts states must restore visibility: visible",
   );
+  // Persistent reaction (.has-claps / .has-downvote) stays in the floating position: absolute; top: 100% slot
+  // on desktop (0px layout shift on click); only in-bar .has-copy-open:not(.has-co-check) reserves normal flow.
+  const persistentVisRule = staticRules.find(
+    (r) => r.sel.includes("#v-collie .say.has-claps .msg-acts")
+      && r.sel.includes("#v-collie .say.has-downvote .msg-acts")
+      && r.sel.includes("#v-collie .say.has-copy-open .msg-acts")
+      && !r.body.includes("max-height:"),
+  );
+  assert.ok(persistentVisRule, name + ": desktop persistent reaction visibility rule must exist");
+  assert.ok(
+    /\bopacity:\s*1\b/.test(persistentVisRule.body)
+      && /\bvisibility:\s*visible\b/.test(persistentVisRule.body)
+      && !/\bposition:\s*relative\b/.test(persistentVisRule.body)
+      && !/\bmargin(?:-top)?\s*:/.test(persistentVisRule.body),
+    name + ": desktop .has-claps/.has-downvote .msg-acts must stay out-of-flow (zero layout shift), got " + persistentVisRule.body,
+  );
+  const inFlowCopyOpenRule = staticRules.find(
+    (r) => r.sel === "#v-collie .say.has-copy-open:not(.has-co-check) .msg-acts" && /\bposition:\s*relative\b/.test(r.body),
+  );
+  assert.ok(
+    inFlowCopyOpenRule && /\bheight:\s*28px\b/.test(inFlowCopyOpenRule.body) && /\bmargin:\s*4px 0 0 -6px\b/.test(inFlowCopyOpenRule.body),
+    name + ": only non-co-check .has-copy-open .msg-acts may reserve 28px normal flow on desktop",
+  );
   const compactHoverBtnRule = staticRules.find(
-    (r) => r.sel.includes("#v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open)")
-      && r.sel.endsWith(".msg-acts button"),
+    (r) => r.sel === "#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg-acts button",
   );
   assert.ok(
     compactHoverBtnRule && /\bheight:\s*20px\b/.test(compactHoverBtnRule.body),
-    name + ": desktop hover-only .say .msg-acts buttons must fit within <=20px so children never overflow into .say.cont",
+    name + ": desktop floating .say .msg-acts buttons (including .has-claps/.has-downvote) must fit within <=20px so children never overflow into .say.cont",
+  );
+  const compactDvNoteRule = staticRules.find(
+    (r) => r.sel === "#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg-acts button.dv-note-btn",
+  );
+  assert.ok(
+    compactDvNoteRule && /\bwidth:\s*auto\b/.test(compactDvNoteRule.body),
+    name + ": compact floating .dv-note-btn must preserve width: auto so Add note label is never squashed to 24px",
   );
   assert.ok(
     staticRules.some(
-      (r) => r.sel.includes("#v-collie .viewer.chatbg:not(.is-scrolling)") && r.sel.includes("+ .say.cont::after") && /\bopacity:\s*0\b/.test(r.body),
+      (r) => r.sel.includes("#v-collie .say:is(:not(.has-copy-open), .has-co-check):is(.has-claps, .has-downvote) + .say.cont::after")
+        && r.sel.includes("#v-collie .viewer.chatbg:not(.is-scrolling)")
+        && r.sel.includes("+ .say.cont::after")
+        && /\bopacity:\s*0\b/.test(r.body),
     ),
-    name + ": non-scrolling hover on hover-only .say must yield following .say.cont::after hairline",
+    name + ": desktop floating .say (hovered non-scrolling or reacted .has-claps/.has-downvote) must yield following .say.cont::after hairline",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel === "#v-collie .thread > .say + :is(.time-sep, .day-sep)" && /margin-top:\s*calc\(22px - var\(--thread-gap\)\)/.test(r.body),
+    ),
+    name + ": desktop hover .say followed by .time-sep/.day-sep must keep 22px clearance (> 21px .msg-acts)",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel === "#v-collie .thread:not(:has(+ .working-row:not([hidden])))" && /\bpadding-bottom:\s*22px\b/.test(r.body),
+    ),
+    name + ": narrow <=760px desktop hover #v-collie .thread must keep 22px bottom clearance when working-row is hidden",
   );
 
-  // Breathing-space centering for spacious desktop hover rows (28px normal gap / 30px thinking row)
-  // and #v-collie .working-row.say desktop/mobile clearance (never intruding on compact .say.cont or <=760px).
-  const spaciousMediaIdx = src.indexOf("@media (hover: hover) and (min-width: 761px) {\n  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open)");
+  // Breathing-space centering for spacious desktop floating rows (28px normal gap / 30px thinking row),
+  // shared across un-reacted hover and persistent .has-claps/.has-downvote states so toggling causes 0px shift.
+  const spaciousMediaIdx = src.indexOf("@media (hover: hover) and (min-width: 761px) {\n  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check)");
   assert.ok(spaciousMediaIdx > 0, name + ": spacious desktop .say .msg-acts centering must be scoped to @media (hover: hover) and (min-width: 761px)");
   const spaciousProseRule = staticRules.find(
     (r) => r.sel.includes(":not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg-acts"),
@@ -252,6 +296,17 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     assert.ok(hm && Number(hm[1]) >= 24 && Number(hm[1]) <= 26 && pm && Number(pm[1]) >= 4 && Number(pm[1]) <= 6,
       name + ": trailing-capsule .msg-acts must center cleanly inside 28px/30px gaps with zero intrusion, got " + spaciousCapsuleRule.body);
   }
+  // Mobile touch @media (hover: none) must keep persistent reaction rows in-flow (34px targets > 22px mobile gap).
+  const touchStart = src.indexOf("@media (hover: none) {\n  .msg-acts, #v-collie .say .msg-acts");
+  assert.ok(touchStart > 0, name + ": @media (hover: none) touch layout block must exist");
+  const touchEnd = src.indexOf("@media (hover: none) and (prefers-reduced-motion: reduce)", touchStart);
+  const touchBlock = src.slice(touchStart, touchEnd > touchStart ? touchEnd : touchStart + 3000);
+  assert.ok(
+    touchBlock.includes("position: relative;")
+      && touchBlock.includes("#v-collie .say.has-claps .msg-acts,\n  #v-collie .say.has-downvote .msg-acts,\n  #v-collie .say.has-copy-open .msg-acts")
+      && touchBlock.includes("#v-collie .say.has-copy-open:not(.has-co-check) .msg-acts { height: auto; padding-top: 0; }"),
+    name + ": touch @media (hover: none) must keep .has-claps/.has-downvote/.has-copy-open in-flow with auto height",
+  );
   assert.ok(
     staticRules.some((r) => r.sel === "#v-collie .working-row.say" && /\bmargin-top:\s*0\b/.test(r.body))
       && staticRules.some((r) => r.sel === "#v-collie .working-row.say > .avatar" && /\bmargin-top:\s*0\b/.test(r.body)),
