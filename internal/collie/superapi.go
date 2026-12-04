@@ -230,15 +230,22 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	st := sp.st.Settings
 	eff := sp.effectiveRouterSettingsLocked()
 	v := superView{Router: routerView{Kind: eff.RouterKind, Status: "asleep"}, Paused: st.Paused}
-	if a, ok := live[routerName]; ok {
-		v.Router = routerView{Alive: true, Status: a.Status, PaneID: a.Pane, Kind: a.Kind}
+	liveRouter, routerAlive := live[routerName]
+	if routerAlive {
+		v.Router = routerView{Alive: true, Status: liveRouter.Status, PaneID: liveRouter.Pane, Kind: liveRouter.Kind}
 	} else if sp.routerLaunching {
 		v.Router.Status = "starting"
 	}
 	activeRouterKind := sp.routerActiveAgentKindLocked(v.Router.Alive, v.Router.Kind, eff)
 	effEngineOverrides := cloneEngineOverrides(eff.EngineOverrides)
+	effAskPermissions := eff.AskPermissions
 	v.Router.Context, v.Router.RotateAt, v.Router.Handover = sp.routerUsage.Pct(), sp.rotateAtLocked(), sp.handover != nil
 	v.Router.ContextUsed, v.Router.ContextWindow = sp.routerUsage.Used, sp.routerUsage.Window
+	if v.Router.ContextWindow <= 0 && routerAlive {
+		if obs := sp.routerObservedWindowLocked(liveRouter.Pane, liveRouter.Session).effectiveWindow(); obs > 0 {
+			v.Router.ContextWindow = obs
+		}
+	}
 	v.Router.Dreaming = sp.dream != nil
 	routerEff := effectiveEffort(eff.RouterKind, eff.RouterModel, eff.RouterEffort)
 	v.Router.Model, v.Router.Effort = eff.RouterModel, routerEff
@@ -371,6 +378,11 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	}
 	sp.mu.Unlock()
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
+	if v.Router.ContextWindow <= 0 {
+		if cfgWin := s.resolveConfiguredRouterWindow(activeRouterKind, v.Router.Model, effEngineOverrides, effAskPermissions).effectiveWindow(); cfgWin > 0 {
+			v.Router.ContextWindow = cfgWin
+		}
+	}
 	return v
 }
 

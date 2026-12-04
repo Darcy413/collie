@@ -31,15 +31,19 @@ type ModelOpt struct {
 	// Efforts lists the thinking efforts this model accepts independently.
 	// nil (JSON null) inherits ModelInfo.Efforts; an empty non-nil slice
 	// (JSON []) explicitly means this model does not accept --effort.
-	Efforts []string `json:"efforts"`
+	Efforts           []string `json:"efforts"`
+	ContextWindow     int      `json:"context_window,omitempty"`
+	AutoCompactWindow int      `json:"auto_compact_window,omitempty"`
 }
 
 type ModelInfo struct {
-	Kind          string     `json:"kind"`
-	Models        []ModelOpt `json:"models"`
-	Efforts       []string   `json:"efforts"`
-	Default       string     `json:"default,omitempty"` // what the agent uses when nothing is chosen
-	DefaultEffort string     `json:"default_effort,omitempty"`
+	Kind              string     `json:"kind"`
+	Models            []ModelOpt `json:"models"`
+	Efforts           []string   `json:"efforts"`
+	Default           string     `json:"default,omitempty"` // what the agent uses when nothing is chosen
+	DefaultEffort     string     `json:"default_effort,omitempty"`
+	ContextWindow     int        `json:"context_window,omitempty"`
+	AutoCompactWindow int        `json:"auto_compact_window,omitempty"`
 }
 
 var (
@@ -314,6 +318,36 @@ var modelCache = struct {
 type modelMark struct {
 	at   time.Time
 	info *ModelInfo
+}
+
+// cachedPluginModelWindow reads per-model or catalog-level context window
+// metadata from the in-memory modelCache for spec without running subprocesses.
+func cachedPluginModelWindow(spec *AgentPluginSpec, modelID string) contextWindowSpec {
+	if spec == nil {
+		return contextWindowSpec{}
+	}
+	cacheKey := "plugin:" + spec.fingerprint()
+	modelCache.Lock()
+	mk := modelCache.m[cacheKey]
+	info := mk.info
+	modelCache.Unlock()
+	if info == nil {
+		return contextWindowSpec{}
+	}
+	want := strings.TrimSpace(modelID)
+	if want == "" {
+		want = strings.TrimSpace(info.Default)
+	}
+	var out contextWindowSpec
+	if want != "" {
+		for _, m := range info.Models {
+			if strings.EqualFold(strings.TrimSpace(m.ID), want) {
+				out = sanitizeContextWindowSpec(m.ContextWindow, m.AutoCompactWindow)
+				break
+			}
+		}
+	}
+	return out.mergeFallback(sanitizeContextWindowSpec(info.ContextWindow, info.AutoCompactWindow))
 }
 
 func (s *Server) probeModels(ctx context.Context, kind string, plugin *AgentPluginSpec) *ModelInfo {

@@ -167,41 +167,43 @@ type LocalPluginPermissions struct {
 
 // LocalPluginManifest is the declarative schema loaded from ~/.collie/plugins/<id>/plugin.json.
 type LocalPluginManifest struct {
-	SchemaVersion    int                                     `json:"schema_version,omitempty"` // 0/1 = v1 (default), 2 = v2
-	ID               string                                  `json:"id"`
-	Name             string                                  `json:"name"`
-	Subtitle         string                                  `json:"subtitle,omitempty"`
-	Description      string                                  `json:"description"`
-	Kind             string                                  `json:"kind"` // "service" | "provider" | "bridge"
-	Version          string                                  `json:"version"`
-	MinCollieVersion string                                  `json:"min_collie_version,omitempty"`
-	Icon             string                                  `json:"icon,omitempty"`
-	Author           string                                  `json:"author,omitempty"`
-	License          string                                  `json:"license,omitempty"`
-	Repository       string                                  `json:"repository,omitempty"`
-	WebURL           string                                  `json:"web_url,omitempty"`
-	Keywords         []string                                `json:"keywords,omitempty"`
-	Requires         *LocalPluginRequires                    `json:"requires,omitempty"`
-	Permissions      *LocalPluginPermissions                 `json:"permissions,omitempty"`
-	Manager          string                                  `json:"manager,omitempty"`
-	StatusCmd        []string                                `json:"status_cmd,omitempty"`
-	StatusTimeoutSec int                                     `json:"status_timeout_sec,omitempty"`
-	StartCmd         []string                                `json:"start_cmd,omitempty"`
-	StopCmd          []string                                `json:"stop_cmd,omitempty"`
-	RestartCmd       []string                                `json:"restart_cmd,omitempty"`
-	DoctorCmd        []string                                `json:"doctor_cmd,omitempty"`
-	Platforms        map[string]*LocalPluginPlatformOverride `json:"platforms,omitempty"`
-	Logs             *LocalPluginLogsSpec                    `json:"logs,omitempty"`
-	ConfigFile       string                                  `json:"config_file,omitempty"`
-	ConfigSchema     []LocalPluginField                      `json:"config_schema,omitempty"`
-	ProviderFile     string                                  `json:"provider_file,omitempty"`
-	Provider         *CLIProviderSpec                        `json:"provider,omitempty"`
-	AgentFile        string                                  `json:"agent_file,omitempty"`
-	Agent            *AgentPluginSpec                        `json:"agent,omitempty"`
-	QuotaKind        string                                  `json:"quota_kind,omitempty"`
-	InstallCmd       []string                                `json:"install_cmd,omitempty"`
-	UpdateCmd        []string                                `json:"update_cmd,omitempty"`
-	UninstallCmd     []string                                `json:"uninstall_cmd,omitempty"`
+	SchemaVersion     int                                     `json:"schema_version,omitempty"` // 0/1 = v1 (default), 2 = v2
+	ID                string                                  `json:"id"`
+	Name              string                                  `json:"name"`
+	Subtitle          string                                  `json:"subtitle,omitempty"`
+	Description       string                                  `json:"description"`
+	Kind              string                                  `json:"kind"` // "service" | "provider" | "bridge"
+	Version           string                                  `json:"version"`
+	MinCollieVersion  string                                  `json:"min_collie_version,omitempty"`
+	Icon              string                                  `json:"icon,omitempty"`
+	Author            string                                  `json:"author,omitempty"`
+	License           string                                  `json:"license,omitempty"`
+	Repository        string                                  `json:"repository,omitempty"`
+	WebURL            string                                  `json:"web_url,omitempty"`
+	Keywords          []string                                `json:"keywords,omitempty"`
+	Requires          *LocalPluginRequires                    `json:"requires,omitempty"`
+	Permissions       *LocalPluginPermissions                 `json:"permissions,omitempty"`
+	Manager           string                                  `json:"manager,omitempty"`
+	StatusCmd         []string                                `json:"status_cmd,omitempty"`
+	StatusTimeoutSec  int                                     `json:"status_timeout_sec,omitempty"`
+	StartCmd          []string                                `json:"start_cmd,omitempty"`
+	StopCmd           []string                                `json:"stop_cmd,omitempty"`
+	RestartCmd        []string                                `json:"restart_cmd,omitempty"`
+	DoctorCmd         []string                                `json:"doctor_cmd,omitempty"`
+	Platforms         map[string]*LocalPluginPlatformOverride `json:"platforms,omitempty"`
+	Logs              *LocalPluginLogsSpec                    `json:"logs,omitempty"`
+	ConfigFile        string                                  `json:"config_file,omitempty"`
+	ConfigSchema      []LocalPluginField                      `json:"config_schema,omitempty"`
+	ProviderFile      string                                  `json:"provider_file,omitempty"`
+	Provider          *CLIProviderSpec                        `json:"provider,omitempty"`
+	AgentFile         string                                  `json:"agent_file,omitempty"`
+	Agent             *AgentPluginSpec                        `json:"agent,omitempty"`
+	QuotaKind         string                                  `json:"quota_kind,omitempty"`
+	ContextWindow     int                                     `json:"context_window,omitempty"`
+	AutoCompactWindow int                                     `json:"auto_compact_window,omitempty"`
+	InstallCmd        []string                                `json:"install_cmd,omitempty"`
+	UpdateCmd         []string                                `json:"update_cmd,omitempty"`
+	UninstallCmd      []string                                `json:"uninstall_cmd,omitempty"`
 }
 
 // LocalPluginMeta is written by Hub to ~/.collie/plugins/<id>/.meta.json.
@@ -536,6 +538,8 @@ type cachedPluginProbe struct {
 	quotaKind           string
 	quotaAgentKinds     []string
 	quota               *PluginQuotaPayload
+	contextWindow       int
+	autoCompactWindow   int
 }
 
 type pluginProbeFlight struct {
@@ -1188,6 +1192,9 @@ func validateLocalPluginManifest(mf *LocalPluginManifest, expectedID string) err
 	}
 	mf.QuotaKind = normalizeOptionalQuotaKind(mf.QuotaKind)
 	if err := validateOptionalQuotaKind(mf.QuotaKind); err != nil {
+		return err
+	}
+	if err := validateOptionalContextWindows(mf.ContextWindow, mf.AutoCompactWindow); err != nil {
 		return err
 	}
 
@@ -2038,15 +2045,49 @@ type PluginQuotaPayload struct {
 	Windows    []PluginQuotaWindow `json:"windows,omitempty"` // shorthand default pool
 }
 
+type statusCmdLaunchJSON struct {
+	ContextWindow          int               `json:"context_window,omitempty"`
+	ContextWindowCamel     int               `json:"contextWindow,omitempty"`
+	AutoCompactWindow      int               `json:"auto_compact_window,omitempty"`
+	AutoCompactWindowCamel int               `json:"autoCompactWindow,omitempty"`
+	Env                    map[string]string `json:"env,omitempty"`
+}
+
 type statusCmdJSON struct {
-	State     string              `json:"state"`
-	Summary   string              `json:"summary"`
-	PID       int                 `json:"pid"`
-	UptimeSec int64               `json:"uptime_sec"`
-	Version   string              `json:"version"`
-	WebURL    string              `json:"web_url,omitempty"`
-	Error     string              `json:"error"`
-	Quota     *PluginQuotaPayload `json:"quota,omitempty"`
+	State                  string               `json:"state"`
+	Summary                string               `json:"summary"`
+	PID                    int                  `json:"pid"`
+	UptimeSec              int64                `json:"uptime_sec"`
+	Version                string               `json:"version"`
+	WebURL                 string               `json:"web_url,omitempty"`
+	Error                  string               `json:"error"`
+	Quota                  *PluginQuotaPayload  `json:"quota,omitempty"`
+	ContextWindow          int                  `json:"context_window,omitempty"`
+	ContextWindowCamel     int                  `json:"contextWindow,omitempty"`
+	AutoCompactWindow      int                  `json:"auto_compact_window,omitempty"`
+	AutoCompactWindowCamel int                  `json:"autoCompactWindow,omitempty"`
+	Env                    map[string]string    `json:"env,omitempty"`
+	Launch                 *statusCmdLaunchJSON `json:"launch,omitempty"`
+}
+
+func (s *statusCmdJSON) resolvedContextWindow() contextWindowSpec {
+	if s == nil {
+		return contextWindowSpec{}
+	}
+	win := sanitizeContextWindowSpec(
+		firstPositive(s.ContextWindow, s.ContextWindowCamel),
+		firstPositive(s.AutoCompactWindow, s.AutoCompactWindowCamel),
+	)
+	if s.Launch != nil {
+		lwin := sanitizeContextWindowSpec(
+			firstPositive(s.Launch.ContextWindow, s.Launch.ContextWindowCamel),
+			firstPositive(s.Launch.AutoCompactWindow, s.Launch.AutoCompactWindowCamel),
+		)
+		lwin = lwin.mergeFallback(contextWindowFromEnvMap(s.Launch.Env))
+		win = win.mergeFallback(lwin)
+	}
+	win = win.mergeFallback(contextWindowFromEnvMap(s.Env))
+	return win
 }
 
 func firstRedactedLine(secrets *SecretStore, raw []byte, maxRunes int) string {
@@ -2428,6 +2469,10 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 		}
 		hasExplicitErrJSON := hasJSON && (strings.TrimSpace(parsed.Error) != "" || mapRawStatusState(parsed.State, "") == "error")
 		timedOut := err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timed out"))
+		var statusWin contextWindowSpec
+		if hasJSON {
+			statusWin = parsed.resolvedContextWindow()
+		}
 		return cachedPluginProbe{
 			state:              state,
 			rawState:           rawState,
@@ -2441,6 +2486,8 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 			timedOut:           timedOut,
 			hasExplicitErrJSON: hasExplicitErrJSON,
 			quota:              parsed.Quota,
+			contextWindow:      statusWin.ContextWindow,
+			autoCompactWindow:  statusWin.AutoCompactWindow,
 		}
 	}
 
@@ -4898,6 +4945,12 @@ func (m *LocalPluginManager) loadAgentSpec(it *discoveredLocalPlugin) (*AgentPlu
 		if strings.TrimSpace(spec.QuotaKind) == "" && it.manifest.QuotaKind != "" {
 			spec.QuotaKind = it.manifest.QuotaKind
 		}
+		if spec.ContextWindow == 0 && it.manifest.ContextWindow > 0 {
+			spec.ContextWindow = it.manifest.ContextWindow
+		}
+		if spec.AutoCompactWindow == 0 && it.manifest.AutoCompactWindow > 0 {
+			spec.AutoCompactWindow = it.manifest.AutoCompactWindow
+		}
 		if err := normalizeAndValidatePluginSpec(&spec); err != nil {
 			return nil, err
 		}
@@ -4915,6 +4968,15 @@ func (m *LocalPluginManager) loadAgentSpec(it *discoveredLocalPlugin) (*AgentPlu
 		}
 		if spec.QuotaKind == "" && it.manifest.QuotaKind != "" {
 			spec.QuotaKind = it.manifest.QuotaKind
+		}
+		if spec.ContextWindow == 0 && it.manifest.ContextWindow > 0 {
+			spec.ContextWindow = it.manifest.ContextWindow
+		}
+		if spec.AutoCompactWindow == 0 && it.manifest.AutoCompactWindow > 0 {
+			spec.AutoCompactWindow = it.manifest.AutoCompactWindow
+		}
+		if err := validateOptionalContextWindows(spec.ContextWindow, spec.AutoCompactWindow); err != nil {
+			return nil, err
 		}
 		if rel, rerr := filepath.Rel(canonicalPluginPath(m.collieDir), canonicalPluginPath(p)); rerr == nil && rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			spec.SourceFile = filepath.ToSlash(rel)
@@ -5203,6 +5265,45 @@ func (m *LocalPluginManager) CachedQuotaKindForAgent(agentKind string) string {
 		}
 	}
 	return ""
+}
+
+// CachedContextWindowForAgent returns the context window last reported by an
+// enabled plugin's status_cmd for agentKind from in-memory probeCache without
+// running subprocesses or touching disk.
+func (m *LocalPluginManager) CachedContextWindowForAgent(agentKind string) contextWindowSpec {
+	if m == nil {
+		return contextWindowSpec{}
+	}
+	target := normalizeKindToken(agentKind)
+	if target == "" {
+		return contextWindowSpec{}
+	}
+	_, isBuiltin := kinds[target]
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.probeCache) == 0 {
+		return contextWindowSpec{}
+	}
+	ids := make([]string, 0, len(m.probeCache))
+	for id := range m.probeCache {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		c := m.probeCache[id]
+		if !c.enabled && c.state == "disabled" {
+			continue
+		}
+		win := sanitizeContextWindowSpec(c.contextWindow, c.autoCompactWindow)
+		if win.effectiveWindow() <= 0 {
+			continue
+		}
+		if c.agentKind == target || (!isBuiltin && c.agentKind == "" && strings.ToLower(strings.TrimSpace(id)) == target) {
+			return win
+		}
+	}
+	return contextWindowSpec{}
 }
 
 func isSafePluginQuotaURL(raw string) bool {

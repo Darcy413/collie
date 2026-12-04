@@ -84,8 +84,14 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 			}
 		}
 		var explicitSess string
+		var launchWin contextWindowSpec
+		var launchWinFromProc bool
 		if paneID != "" && sp.s != nil {
 			explicitSess = sp.s.boundSessionFor(rkind, paneID)
+			he = nil
+			if err == nil || (errors.As(err, &he) && he.Code == "agent_not_ready") {
+				launchWin, launchWinFromProc = sp.resolveLaunchedRouterWindow(lctx, paneID, rkind, eff)
+			}
 		}
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
@@ -111,7 +117,21 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		sp.routerFresh = true
 		sp.routerWasAlive = true
 		if paneID != "" {
-			sp.recordCanonicalRouterLaunchLocked(paneID, rkind, explicitSess, sp.now())
+			now := sp.now()
+			persistedWin := launchWin
+			if err != nil && !launchWinFromProc {
+				persistedWin = contextWindowSpec{}
+			}
+			sp.recordCanonicalRouterLaunchWithWindowLocked(paneID, rkind, explicitSess, persistedWin, now)
+			if launchWinFromProc && launchWin.effectiveWindow() > 0 {
+				sp.routerWindowProbe = &routerWindowProbeCache{
+					paneID:  paneID,
+					session: explicitSess,
+					at:      now,
+					found:   true,
+					spec:    launchWin,
+				}
+			}
 			if !eff.AskPermissions {
 				if sp.bypassVerified == nil {
 					sp.bypassVerified = map[string]bool{}
@@ -196,13 +216,16 @@ const routerCanonicalKVKey = "router_canonical"
 
 // routerCanonicalState tracks the active canonical router pane and session
 // across Hub restarts and handovers so self-healing recovery never resurrects
-// an obsolete generation into a duplicate router pane.
+// an obsolete generation into a duplicate router pane, and resolved session
+// context windows survive Hub restarts.
 type routerCanonicalState struct {
-	PaneID     string    `json:"pane_id,omitempty"`
-	Kind       string    `json:"kind,omitempty"`
-	Session    string    `json:"session,omitempty"`
-	Generation uint64    `json:"generation,omitempty"`
-	UpdatedAt  time.Time `json:"updated_at,omitempty"`
+	PaneID            string    `json:"pane_id,omitempty"`
+	Kind              string    `json:"kind,omitempty"`
+	Session           string    `json:"session,omitempty"`
+	ContextWindow     int       `json:"context_window,omitempty"`
+	AutoCompactWindow int       `json:"auto_compact_window,omitempty"`
+	Generation        uint64    `json:"generation,omitempty"`
+	UpdatedAt         time.Time `json:"updated_at,omitempty"`
 }
 
 func (sp *Super) routerCanonicalLocked() *routerCanonicalState {
@@ -248,6 +271,10 @@ func (sp *Super) setRouterCanonicalLocked(st *routerCanonicalState) {
 }
 
 func (sp *Super) recordCanonicalRouterLaunchLocked(paneID, kind, session string, now time.Time) {
+	sp.recordCanonicalRouterLaunchWithWindowLocked(paneID, kind, session, contextWindowSpec{}, now)
+}
+
+func (sp *Super) recordCanonicalRouterLaunchWithWindowLocked(paneID, kind, session string, win contextWindowSpec, now time.Time) {
 	if sp == nil {
 		return
 	}
@@ -259,17 +286,75 @@ func (sp *Super) recordCanonicalRouterLaunchLocked(paneID, kind, session string,
 	if now.IsZero() {
 		now = time.Now()
 	}
+	win = sanitizeContextWindowSpec(win.ContextWindow, win.AutoCompactWindow)
 	var gen uint64
 	if prev := sp.routerCanonicalLocked(); prev != nil {
 		gen = prev.Generation
 	}
+	sp.routerWindowProbe = nil
 	sp.setRouterCanonicalLocked(&routerCanonicalState{
-		PaneID:     paneID,
-		Kind:       kind,
-		Session:    session,
-		Generation: gen + 1,
-		UpdatedAt:  now,
+		PaneID:            paneID,
+		Kind:              kind,
+		Session:           session,
+		ContextWindow:     win.ContextWindow,
+		AutoCompactWindow: win.AutoCompactWindow,
+		Generation:        gen + 1,
+		UpdatedAt:         now,
 	})
+}
+
+func (sp *Super) setRouterCanonicalWindowLocked(pane, kind, session string, win contextWindowSpec, now time.Time) {
+	if sp == nil {
+		return
+	}
+	win = sanitizeContextWindowSpec(win.ContextWindow, win.AutoCompactWindow)
+	if win.effectiveWindow() <= 0 {
+		return
+	}
+	pane = strings.TrimSpace(pane)
+	session = strings.TrimSpace(session)
+	if pane == "" && session == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	normKind := canonicalSessionKind(normalizeRouterLiveKind(kind))
+	cur := sp.routerCanonicalLocked()
+	if cur == nil {
+		sp.setRouterCanonicalLocked(&routerCanonicalState{
+			PaneID:            pane,
+			Kind:              normKind,
+			Session:           session,
+			ContextWindow:     win.ContextWindow,
+			AutoCompactWindow: win.AutoCompactWindow,
+			Generation:        1,
+			UpdatedAt:         now,
+		})
+		return
+	}
+	matched := (cur.PaneID != "" && pane != "" && cur.PaneID == pane) ||
+		(cur.Session != "" && session != "" && cur.Session == session)
+	if !matched {
+		return
+	}
+	if cur.ContextWindow == win.ContextWindow && cur.AutoCompactWindow == win.AutoCompactWindow {
+		return
+	}
+	next := *cur
+	if pane != "" && next.PaneID == "" {
+		next.PaneID = pane
+	}
+	if session != "" && next.Session == "" {
+		next.Session = session
+	}
+	if normKind != "" && next.Kind == "" {
+		next.Kind = normKind
+	}
+	next.ContextWindow = win.ContextWindow
+	next.AutoCompactWindow = win.AutoCompactWindow
+	next.UpdatedAt = now
+	sp.setRouterCanonicalLocked(&next)
 }
 
 func (sp *Super) observeCanonicalRouterLocked(a liveAgent, now time.Time) {
@@ -629,6 +714,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.resetRouterTurnStateLocked()
 	sp.routerLaunchAt = time.Time{}
 	sp.routerErr = nil
+	sp.routerWindowProbe = nil
 	if blocked := slices.Clone(sp.routerBlockedTriggersLocked()); len(blocked) > 0 {
 		sp.requeueTriggersForRouterLocked(blocked)
 		sp.clearBlockedTriggersLocked()
@@ -1611,6 +1697,12 @@ func (sp *Super) relaunchRouterWithFlagsResult(ctx context.Context, oldPane, can
 		return false, false, ""
 	}
 
+	var launchWin contextWindowSpec
+	var launchWinFromProc bool
+	if paneID != "" {
+		launchWin, launchWinFromProc = sp.resolveLaunchedRouterWindow(ctx, paneID, rkind, eff)
+	}
+
 	sp.mu.Lock()
 	sp.setRouterRun(runCfg)
 	sp.setRouterLaunch(launchCfg)
@@ -1624,7 +1716,17 @@ func (sp *Super) relaunchRouterWithFlagsResult(ctx context.Context, oldPane, can
 	delete(sp.bypassVerified, oldPane)
 	if paneID != "" {
 		sp.bypassVerified[paneID] = true
-		sp.recordCanonicalRouterLaunchLocked(paneID, rkind, sessionID, sp.now())
+		nowLaunch := sp.now()
+		sp.recordCanonicalRouterLaunchWithWindowLocked(paneID, rkind, sessionID, launchWin, nowLaunch)
+		if launchWinFromProc && launchWin.effectiveWindow() > 0 {
+			sp.routerWindowProbe = &routerWindowProbeCache{
+				paneID:  paneID,
+				session: sessionID,
+				at:      nowLaunch,
+				found:   true,
+				spec:    launchWin,
+			}
+		}
 	}
 	sp.mu.Unlock()
 	log.Printf("router bypass relaunch succeeded: kind=%s pane=%s->%s resumed=%v", rkind, oldPane, paneID, sessionID != "")

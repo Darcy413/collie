@@ -533,14 +533,16 @@ type Policy struct {
 }
 
 // EngineLaunchOverride customizes the launch command, static args, environment,
-// and Herdr agent-detection hint for a built-in engine (e.g. a custom wrapper
-// script or local gateway launcher).
+// Herdr agent-detection hint, quota attribution, and optional context window
+// sizing for a built-in engine (e.g. a custom wrapper script or local gateway launcher).
 type EngineLaunchOverride struct {
-	Command   string            `json:"command"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	DetectAs  string            `json:"detect_as,omitempty"`
-	QuotaKind string            `json:"quota_kind,omitempty"`
+	Command           string            `json:"command"`
+	Args              []string          `json:"args,omitempty"`
+	Env               map[string]string `json:"env,omitempty"`
+	DetectAs          string            `json:"detect_as,omitempty"`
+	QuotaKind         string            `json:"quota_kind,omitempty"`
+	ContextWindow     int               `json:"context_window,omitempty"`
+	AutoCompactWindow int               `json:"auto_compact_window,omitempty"`
 }
 
 type Settings struct {

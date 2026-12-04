@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -142,8 +140,8 @@ func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSett
 }
 
 // shouldRotateForSize reports whether a router context usage warrants automatic
-// handover under min(rotatePct%, routerRotateMaxTokens). rotatePct <= 0
-// disables automatic rotation completely.
+// handover under min(rotatePct%, routerRotateMaxTokens, autoCompactWindow).
+// rotatePct <= 0 disables automatic rotation completely.
 func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
 	if rotatePct <= 0 || u.Used <= 0 {
 		return false, ""
@@ -151,7 +149,11 @@ func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
 	if u.Pct() >= rotatePct {
 		return true, "pct"
 	}
-	if u.Used >= routerRotateMaxTokens {
+	capTokens := routerRotateMaxTokens
+	if u.AutoCompactWindow > 0 && u.AutoCompactWindow < capTokens {
+		capTokens = u.AutoCompactWindow
+	}
+	if u.Used >= capTokens {
 		return true, "tokens"
 	}
 	return false, ""
@@ -272,32 +274,12 @@ func (sp *Super) rotateAtLocked() int {
 	}
 }
 
-// claudeWindow is the context window Claude Code compacts against. Its logs
-// don't record it: a setup can say so (CLAUDE_CODE_AUTO_COMPACT_WINDOW, or
-// CLAUDE_CODE_MAX_CONTEXT_TOKENS, in settings.json's env); otherwise 1M for a
-// "[1m]" model, 200k for the rest.
+// claudeWindow returns the effective context window for native Claude Code
+// sessions. Its logs omit the window size: explicit --settings / settings.json
+// env (CLAUDE_CODE_MAX_CONTEXT_TOKENS, falling back to CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+// takes priority; otherwise 1M for a "[1m]" model and 200k for the rest.
 func (s *Server) claudeWindow(args []string) int {
-	cfg := s.readClaudeSettings()
-	for _, k := range []string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"} {
-		if n, err := strconv.Atoi(strings.TrimSpace(cfg.env(k))); err == nil && n >= 8000 {
-			return n
-		}
-	}
-	model := cfg.Model
-	for i, a := range args {
-		if a == "--model" && i+1 < len(args) {
-			model = args[i+1]
-		} else if strings.HasPrefix(a, "--model=") {
-			model = strings.TrimPrefix(a, "--model=")
-		}
-	}
-	if model == "" {
-		model = os.Getenv("ANTHROPIC_MODEL")
-	}
-	if strings.Contains(strings.ToLower(model), "[1m]") {
-		return 1000000
-	}
-	return 200000
+	return s.claudeWindowSpec(args).effectiveWindow()
 }
 
 // normalizeRouterLiveKind canonicalizes a live router agent kind reported by
@@ -335,29 +317,19 @@ func isACPBridgeRouterKind(s *Server, kind string) bool {
 }
 
 // routerWindowLocked returns the fallback context window for the configured
-// router when its transcript omits an explicit window size. Claude consults
-// ~/.claude/settings.json; Cursor and ACP bridge routers derive 1M vs 200k
-// solely from their own model selection so Claude settings never bleed across.
+// router when its transcript omits an explicit window size. Plugin/override
+// declarations, per-model windows, and native Claude settings are resolved
+// cleanly without bleeding ~/.claude/settings.json onto unrelated engines.
 func (sp *Super) routerWindowLocked() int {
 	eff := sp.effectiveRouterSettingsLocked()
-	kind := normalizeRouterLiveKind(eff.RouterKind)
+	activeKind := sp.routerActiveAgentKindLocked(false, "", eff)
+	activeModel := sp.routerActiveModelLocked(false, eff)
 	args := sp.routerArgsLocked()
-	if kind == "" || kind == "claude" {
-		return sp.s.claudeWindow(args)
+	var configured contextWindowSpec
+	if sp.s != nil {
+		configured = sp.s.resolveConfiguredRouterWindow(activeKind, activeModel, eff.EngineOverrides, eff.AskPermissions)
 	}
-	model := strings.TrimSpace(eff.RouterModel)
-	for i, a := range args {
-		if a == "--model" && i+1 < len(args) {
-			model = args[i+1]
-		} else if strings.HasPrefix(a, "--model=") {
-			model = strings.TrimPrefix(a, "--model=")
-		}
-	}
-	low := strings.ToLower(model)
-	if strings.Contains(low, "[1m]") || strings.Contains(low, "context=1m") {
-		return 1000000
-	}
-	return 200000
+	return sp.routerFallbackWindow(activeKind, activeModel, args, configured).effectiveWindow()
 }
 
 func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, queued bool) {
@@ -373,7 +345,6 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 		sp.mu.Unlock()
 		return
 	}
-	window := sp.routerWindowLocked()
 	at := sp.rotateAtLocked()
 	paused := sp.st.Settings.Paused
 	hubUpdating := sp.hubUpdating
@@ -381,9 +352,14 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	sp.mu.Unlock()
 
 	kind := normalizeRouterLiveKind(a.Kind)
-	u, sess := sp.routerContextUsage(a, window)
+	win := sp.resolveRouterWindow(ctx, a, now)
+	u, sess := sp.routerContextUsageWithSpec(a, win)
 	sp.mu.Lock()
+	usageChanged := sp.routerUsage != u
 	sp.routerUsage = u
+	if usageChanged {
+		sp.broadcastSSELocked()
+	}
 	sp.mu.Unlock()
 
 	idle := a.Status == "idle" || a.Status == "done"
@@ -479,10 +455,10 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 		sp.mu.Unlock()
 		return false
 	}
-	window := sp.routerWindowLocked()
 	sp.mu.Unlock()
 
-	u, sess, trPath := sp.routerContextUsageWithPath(a, window)
+	win := sp.resolveRouterWindow(ctx, a, now)
+	u, sess, trPath := sp.routerContextUsageWithPathSpec(a, win)
 	var claudeCfg claudeSettings
 	if kind == "claude" && u.CacheTTL <= 0 && sp.s != nil {
 		claudeCfg = sp.s.readClaudeSettings()
@@ -555,20 +531,32 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 // routerContextUsage reads the router transcript usage and backfills the
 // session id for kinds whose live agent does not report one.
 func (sp *Super) routerContextUsage(a liveAgent, window int) (u ctxUsage, sess string) {
-	u, sess, _ = sp.routerContextUsageWithPath(a, window)
+	u, sess, _ = sp.routerContextUsageWithPathSpec(a, contextWindowSpec{ContextWindow: window})
+	return u, sess
+}
+
+func (sp *Super) routerContextUsageWithSpec(a liveAgent, win contextWindowSpec) (u ctxUsage, sess string) {
+	u, sess, _ = sp.routerContextUsageWithPathSpec(a, win)
 	return u, sess
 }
 
 // routerContextUsageWithPath reads the router transcript usage, backfills the
 // session id when omitted, and returns the resolved transcript file path.
 func (sp *Super) routerContextUsageWithPath(a liveAgent, window int) (u ctxUsage, sess, trPath string) {
+	return sp.routerContextUsageWithPathSpec(a, contextWindowSpec{ContextWindow: window})
+}
+
+func (sp *Super) routerContextUsageWithPathSpec(a liveAgent, win contextWindowSpec) (u ctxUsage, sess, trPath string) {
 	kind := normalizeRouterLiveKind(a.Kind)
 	sess = a.Session
 	bridgeOrACP := isACPBridgeRouterKind(sp.s, kind)
 	if sess != "" || kind == "agy" || kind == "codex" || bridgeOrACP {
 		if path, format := sp.s.findTranscript(kind, "id", sess, a.Pane, sp.routerDir()); path != "" {
 			trPath = path
-			u = contextUsage(path, format, window)
+			u = contextUsage(path, format, win.effectiveWindow())
+			if ac := win.effectiveAutoCompact(); ac > 0 && (u.Window <= 0 || ac < u.Window) {
+				u.AutoCompactWindow = ac
+			}
 			if sess == "" {
 				switch kind {
 				case "codex":
@@ -589,7 +577,7 @@ func (sp *Super) routerContextUsageWithPath(a liveAgent, window int) (u ctxUsage
 // handoverPrompt is the memory-flush instruction delivered to the router.
 func (sp *Super) handoverPrompt(u ctxUsage) string {
 	sizeDesc := fmt.Sprintf("%d%% full", u.Pct())
-	if u.Used >= routerRotateMaxTokens {
+	if u.Used >= routerRotateMaxTokens || (u.AutoCompactWindow > 0 && u.Used >= u.AutoCompactWindow) {
 		sizeDesc = fmt.Sprintf("%d%% full (about %dK tokens)", u.Pct(), (u.Used+500)/1000)
 	}
 	memRef := "memory/"
@@ -639,7 +627,6 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 		sp.mu.Unlock()
 		return 0, ErrHandoverHubUpdating
 	}
-	window := sp.routerWindowLocked()
 	sp.mu.Unlock()
 	if !alive || isRouterDeadStatus(a.Status) {
 		return 0, ErrHandoverRouterDown
@@ -647,7 +634,8 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 	if a.Status != "idle" && a.Status != "done" {
 		return 0, ErrHandoverRouterBusy
 	}
-	u, sess := sp.routerContextUsage(a, window)
+	win := sp.resolveRouterWindow(ctx, a, sp.now())
+	u, sess := sp.routerContextUsageWithSpec(a, win)
 	kind := normalizeRouterLiveKind(a.Kind)
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router files: %v", err)
