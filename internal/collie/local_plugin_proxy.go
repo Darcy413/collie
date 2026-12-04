@@ -188,7 +188,7 @@ func (m *LocalPluginManager) resolveWebProxyTarget(ctx context.Context, id strin
 	if it.permError != "" {
 		return nil, &localPluginForbiddenError{"plugin manifest permissions are unsafe"}
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, localPluginStatusTimeout+2*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, effectiveStatusTimeout(&it.manifest)+2*time.Second)
 	defer cancel()
 	probe := m.probeOne(probeCtx, it, false)
 	webURL := m.effectiveWebURL(it, probe)

@@ -30,24 +30,28 @@ import (
 )
 
 const (
-	localPluginMaxManifestBytes   = 64 * 1024
-	localPluginMaxLogBytes        = 64 * 1024
-	localPluginDefaultLogLines    = 120
-	localPluginMaxLogLines        = 500
-	localPluginStatusTimeout      = 5 * time.Second
-	localPluginActionTimeout      = 20 * time.Second
-	localPluginLogsTimeout        = 10 * time.Second
-	localPluginInstallTimeout     = 120 * time.Second
-	localPluginBatchUpdateTimeout = 5 * time.Minute
-	localPluginProbeCacheTTL      = 45 * time.Second
-	localPluginPreviewTTL         = 5 * time.Minute
-	localPluginProbeConcurrency   = 8
-	localPluginMaxCmdArgs         = 64
-	localPluginMaxCmdArgLen       = 1024
-	localPluginMaxWebURLLen       = 2048
-	localPluginMaxPackCount       = 32
-	localPluginMaxSchemaVersion   = 2
-	localPluginBinProbeTimeout    = 3 * time.Second
+	localPluginMaxManifestBytes    = 64 * 1024
+	localPluginMaxLogBytes         = 64 * 1024
+	localPluginDefaultLogLines     = 120
+	localPluginMaxLogLines         = 500
+	localPluginStatusTimeout       = 5 * time.Second
+	localPluginMaxStatusTimeoutSec = 15
+	localPluginStatusMaxTimeout    = localPluginMaxStatusTimeoutSec * time.Second
+	localPluginSWRTimeoutThreshold = 2
+	localPluginForceRetryBackoff   = 150 * time.Millisecond
+	localPluginActionTimeout       = 20 * time.Second
+	localPluginLogsTimeout         = 10 * time.Second
+	localPluginInstallTimeout      = 120 * time.Second
+	localPluginBatchUpdateTimeout  = 5 * time.Minute
+	localPluginProbeCacheTTL       = 45 * time.Second
+	localPluginPreviewTTL          = 5 * time.Minute
+	localPluginProbeConcurrency    = 8
+	localPluginMaxCmdArgs          = 64
+	localPluginMaxCmdArgLen        = 1024
+	localPluginMaxWebURLLen        = 2048
+	localPluginMaxPackCount        = 32
+	localPluginMaxSchemaVersion    = 2
+	localPluginBinProbeTimeout     = 3 * time.Second
 )
 
 var (
@@ -181,6 +185,7 @@ type LocalPluginManifest struct {
 	Permissions      *LocalPluginPermissions                 `json:"permissions,omitempty"`
 	Manager          string                                  `json:"manager,omitempty"`
 	StatusCmd        []string                                `json:"status_cmd,omitempty"`
+	StatusTimeoutSec int                                     `json:"status_timeout_sec,omitempty"`
 	StartCmd         []string                                `json:"start_cmd,omitempty"`
 	StopCmd          []string                                `json:"stop_cmd,omitempty"`
 	RestartCmd       []string                                `json:"restart_cmd,omitempty"`
@@ -513,23 +518,26 @@ type discoveredLocalPlugin struct {
 }
 
 type cachedPluginProbe struct {
-	at        time.Time
-	state     string
-	rawState  string
-	enabled   bool
-	summary   string
-	errMsg    string
-	pid       int
-	uptimeSec int64
-	version   string
-	webURL    string
-	timedOut  bool
-	quota     *PluginQuotaPayload
+	at                  time.Time
+	state               string
+	rawState            string
+	enabled             bool
+	summary             string
+	errMsg              string
+	pid                 int
+	uptimeSec           int64
+	version             string
+	webURL              string
+	timedOut            bool
+	hasExplicitErrJSON  bool
+	consecutiveTimeouts int
+	quota               *PluginQuotaPayload
 }
 
 type pluginProbeFlight struct {
 	done   chan struct{}
 	forced bool
+	swr    bool
 	res    cachedPluginProbe
 }
 
@@ -596,21 +604,22 @@ type LocalPluginManager struct {
 	integrations *IntegrationManager
 	onChange     func()
 
-	mu             sync.Mutex
-	pluginLocks    map[string]*sync.Mutex
-	probeCache     map[string]cachedPluginProbe
-	probeFlights   map[string]*pluginProbeFlight
-	probeGen       map[string]uint64
-	globalProbeGen uint64
-	probeTTL       time.Duration
-	probeSem       chan struct{}
-	bgCtx          context.Context
-	bgCancel       context.CancelFunc
-	bgWG           sync.WaitGroup
-	previews       map[string]*pendingPluginPreview
-	batchPreviews  map[string]*pendingBatchUpdatePreview
-	lastSummary    LocalPluginsSummary
-	hasSummary     bool
+	mu                sync.Mutex
+	pluginLocks       map[string]*sync.Mutex
+	probeCache        map[string]cachedPluginProbe
+	probeFlights      map[string]*pluginProbeFlight
+	probeGen          map[string]uint64
+	globalProbeGen    uint64
+	probeTTL          time.Duration
+	probeRetryBackoff time.Duration
+	probeSem          chan struct{}
+	bgCtx             context.Context
+	bgCancel          context.CancelFunc
+	bgWG              sync.WaitGroup
+	previews          map[string]*pendingPluginPreview
+	batchPreviews     map[string]*pendingBatchUpdatePreview
+	lastSummary       LocalPluginsSummary
+	hasSummary        bool
 
 	// Optional per-manager overrides for deterministic unit tests.
 	runGitFn   func(ctx context.Context, cwd string, args ...string) (string, error)
@@ -672,6 +681,19 @@ func (m *LocalPluginManager) effectiveProbeTTL() time.Duration {
 	return localPluginProbeCacheTTL
 }
 
+func (m *LocalPluginManager) effectiveForceRetryBackoff() time.Duration {
+	m.mu.Lock()
+	d := m.probeRetryBackoff
+	m.mu.Unlock()
+	if d > 0 {
+		return d
+	}
+	if d < 0 {
+		return 0
+	}
+	return localPluginForceRetryBackoff
+}
+
 func (m *LocalPluginManager) backgroundCtxLocked() context.Context {
 	if m.bgCtx != nil {
 		return m.bgCtx
@@ -706,7 +728,7 @@ func (m *LocalPluginManager) StartWarmup(ctx context.Context) {
 	m.bgWG.Add(1)
 	go func() {
 		defer m.bgWG.Done()
-		warmCtx, warmCancel := context.WithTimeout(bgCtx, 20*time.Second)
+		warmCtx, warmCancel := context.WithTimeout(bgCtx, localPluginStatusMaxTimeout+10*time.Second)
 		defer warmCancel()
 		m.List(warmCtx, false)
 	}()
@@ -1155,6 +1177,12 @@ func validateLocalPluginManifest(mf *LocalPluginManifest, expectedID string) err
 		mf.Icon = defaultIconForKind(mf.Kind)
 	}
 
+	if mf.StatusTimeoutSec < 0 {
+		mf.StatusTimeoutSec = 0
+	} else if mf.StatusTimeoutSec > localPluginMaxStatusTimeoutSec {
+		mf.StatusTimeoutSec = localPluginMaxStatusTimeoutSec
+	}
+
 	for _, pair := range []struct {
 		name string
 		argv []string
@@ -1335,6 +1363,17 @@ func isWithinDir(target, root string) bool {
 }
 
 // ---------------------------------------------------------------- Effective manifest helpers
+
+func effectiveStatusTimeout(mf *LocalPluginManifest) time.Duration {
+	if mf == nil || mf.StatusTimeoutSec <= 0 {
+		return localPluginStatusTimeout
+	}
+	sec := mf.StatusTimeoutSec
+	if sec > localPluginMaxStatusTimeoutSec {
+		sec = localPluginMaxStatusTimeoutSec
+	}
+	return time.Duration(sec) * time.Second
+}
 
 func (m *LocalPluginManager) effectiveCommands(mf *LocalPluginManifest) (status, start, stop, restart []string, logs *LocalPluginLogsSpec) {
 	status = mf.StatusCmd
@@ -2067,6 +2106,10 @@ func (m *LocalPluginManager) waitProbeFlight(ctx context.Context, it *discovered
 	}
 }
 
+func isTransientTimeoutProbe(res cachedPluginProbe) bool {
+	return res.timedOut && res.state == "error" && !res.hasExplicitErrJSON
+}
+
 func (m *LocalPluginManager) finishProbeFlight(id string, fl *pluginProbeFlight, startGen uint64, res cachedPluginProbe, storeInCache bool) bool {
 	stateChanged := false
 	m.mu.Lock()
@@ -2074,14 +2117,38 @@ func (m *LocalPluginManager) finishProbeFlight(id string, fl *pluginProbeFlight,
 	if m.probeFlights[id] == fl {
 		delete(m.probeFlights, id)
 	}
+	finalRes := res
 	if storeInCache && m.currentProbeGenLocked(id) == startGen {
 		prev, hadPrev := m.probeCache[id]
-		if !hadPrev || prev.state != res.state {
+		if isTransientTimeoutProbe(res) {
+			if fl.swr && hadPrev && prev.state == "connected" {
+				nextCount := prev.consecutiveTimeouts + 1
+				if nextCount < localPluginSWRTimeoutThreshold {
+					// Preserve previous healthy connected cache on isolated SWR timeout
+					// so a single transient timeout does not flash the card red.
+					preserved := prev
+					preserved.at = res.at
+					preserved.consecutiveTimeouts = nextCount
+					finalRes = preserved
+					log.Printf("plugin probe transient timeout id=%s streak=%d/%d (keeping healthy cache)",
+						id, nextCount, localPluginSWRTimeoutThreshold)
+				} else {
+					finalRes.consecutiveTimeouts = nextCount
+				}
+			} else if hadPrev {
+				finalRes.consecutiveTimeouts = prev.consecutiveTimeouts + 1
+			} else {
+				finalRes.consecutiveTimeouts = 1
+			}
+		} else {
+			finalRes.consecutiveTimeouts = 0
+		}
+		if !hadPrev || prev.state != finalRes.state {
 			stateChanged = true
 		}
-		m.probeCache[id] = res
+		m.probeCache[id] = finalRes
 	}
-	fl.res = res
+	fl.res = finalRes
 	close(fl.done)
 	m.mu.Unlock()
 	return stateChanged
@@ -2099,20 +2166,41 @@ func (m *LocalPluginManager) executeProbeFlight(it *discoveredLocalPlugin, fl *p
 		runFn = m.runProbe
 	}
 
-	probeCtx, cancel := context.WithTimeout(baseCtx, localPluginStatusTimeout+2*time.Second)
-	defer cancel()
-
+	// Acquire probeSem before creating the per-probe deadline context so queued
+	// plugins never lose timeout budget while waiting on slower sibling probes.
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
-	case <-probeCtx.Done():
-		res := m.canceledProbe(probeCtx, it)
+	case <-baseCtx.Done():
+		res := m.canceledProbe(baseCtx, it)
 		res.at = time.Now()
 		m.finishProbeFlight(it.id, fl, startGen, res, false)
 		return
 	}
 
-	res := runFn(probeCtx, it)
+	statusTimeout := effectiveStatusTimeout(&it.manifest)
+	runAttempt := func() cachedPluginProbe {
+		probeCtx, cancel := context.WithTimeout(baseCtx, statusTimeout+2*time.Second)
+		defer cancel()
+		return runFn(probeCtx, it)
+	}
+
+	res := runAttempt()
+	if fl.forced && isTransientTimeoutProbe(res) && baseCtx.Err() == nil {
+		log.Printf("plugin probe retry id=%s timeout=%s attempt=1", it.id, statusTimeout)
+		if delay := m.effectiveForceRetryBackoff(); delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-baseCtx.Done():
+				timer.Stop()
+			}
+		}
+		if baseCtx.Err() == nil {
+			res = runAttempt()
+		}
+	}
+
 	// Record cache timestamp AFTER runProbe finishes so probe latency never consumes TTL.
 	res.at = time.Now()
 
@@ -2138,7 +2226,7 @@ func (m *LocalPluginManager) probeOne(ctx context.Context, it *discoveredLocalPl
 			// Stale-While-Revalidate: return cached value immediately and deduplicate
 			// background refresh per plugin ID so concurrent callers never stampede probes.
 			if m.probeFlights[it.id] == nil && m.backgroundCtxLocked().Err() == nil {
-				fl := &pluginProbeFlight{done: make(chan struct{}), forced: false}
+				fl := &pluginProbeFlight{done: make(chan struct{}), forced: false, swr: true}
 				m.probeFlights[it.id] = fl
 				startGen := m.currentProbeGenLocked(it.id)
 				m.bgWG.Add(1)
@@ -2263,7 +2351,8 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 
 	// Execute status_cmd when declared.
 	if len(statusCmd) > 0 {
-		stdout, stderr, exitCode, err := m.runPluginCmd(ctx, it, statusCmd, localPluginStatusTimeout, nil)
+		statusTimeout := effectiveStatusTimeout(&it.manifest)
+		stdout, stderr, exitCode, err := m.runPluginCmd(ctx, it, statusCmd, statusTimeout, nil)
 		trimmed := bytes.TrimSpace(stdout)
 		var parsed statusCmdJSON
 		hasJSON := false
@@ -2327,18 +2416,21 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 				webURL = clean
 			}
 		}
+		hasExplicitErrJSON := hasJSON && (strings.TrimSpace(parsed.Error) != "" || mapRawStatusState(parsed.State, "") == "error")
+		timedOut := err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timed out"))
 		return cachedPluginProbe{
-			state:     state,
-			rawState:  rawState,
-			enabled:   state == "connected" || (state == "error" && !it.meta.Disabled),
-			summary:   clipWorkerSummaryRunes(summary, 80),
-			errMsg:    errMsg,
-			pid:       parsed.PID,
-			uptimeSec: parsed.UptimeSec,
-			version:   strings.TrimSpace(parsed.Version),
-			webURL:    webURL,
-			timedOut:  err != nil && (errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timed out")),
-			quota:     parsed.Quota,
+			state:              state,
+			rawState:           rawState,
+			enabled:            state == "connected" || (state == "error" && !it.meta.Disabled),
+			summary:            clipWorkerSummaryRunes(summary, 80),
+			errMsg:             errMsg,
+			pid:                parsed.PID,
+			uptimeSec:          parsed.UptimeSec,
+			version:            strings.TrimSpace(parsed.Version),
+			webURL:             webURL,
+			timedOut:           timedOut,
+			hasExplicitErrJSON: hasExplicitErrJSON,
+			quota:              parsed.Quota,
 		}
 	}
 
