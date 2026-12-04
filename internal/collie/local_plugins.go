@@ -5430,6 +5430,12 @@ func normalizePluginQuotaPayload(defaultKind, defaultName string, raw *PluginQuo
 	status := strings.ToLower(strings.TrimSpace(raw.Status))
 	switch status {
 	case "ok", "degraded", "optin", "external", "error":
+	case "unavailable", "failed", "timeout", "unreachable":
+		if len(pools) > 0 {
+			status = "ok"
+		} else {
+			status = "error"
+		}
 	case "over", "exhausted", "limited", "rate_limited":
 		if len(pools) > 0 {
 			status = "ok"

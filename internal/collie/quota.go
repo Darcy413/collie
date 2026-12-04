@@ -1481,9 +1481,8 @@ func parseAgyUsageOutput(stdout []byte, stderr string, exitCode int, updatedAt s
 
 	if len(pools) == 0 {
 		if strings.EqualFold(env.Status, "ERROR") || exitCode != 0 {
-			base.Status = "degraded"
-			base.Plan = "API Key 模式"
-			base.Note = "未获取到订阅周期窗口"
+			base.Status = "error"
+			base.Note = "上游额度接口返回异常"
 			return base
 		}
 		base.Status = "degraded"
