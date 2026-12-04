@@ -700,6 +700,7 @@ for (const engine of ["cursor", "agy", "codex"]) {
       { kind: "assistant", turn_id: "t-1", text: "已开始排查。\n\n- 已定位要点 1\n- 新增要点 2\n\n马上给出修复方案。" },
     ],
   });
+  H.flushRAF(1);
 
   // Must stream IN PLACE with ZERO full innerHTML teardown!
   // Active working prefix-growing assistant text flows through the 60fps Streaming Pacer
@@ -750,6 +751,7 @@ for (const engine of ["cursor", "agy", "codex"]) {
       { kind: "assistant", turn_id: "t-1", text: "第一段输出。" },
     ],
   });
+  H.flushRAF(1);
   const turnNode = H.T.getThreadTurnNodes(th)[0];
   H.T.closeWorkerDrawer({ immediate: true });
 
@@ -824,6 +826,7 @@ for (const desktop of [true, false]) {
   withNewTurn.push({ kind: "user", turn_id: "lt-12", text: "Follow-up" });
   withNewTurn.push({ kind: "assistant", turn_id: "lt-12", text: "全新回合输出。" });
   es.emit("patch", { base: 0, from: withNewTurn.length - 2, msgs: withNewTurn.slice(-2) });
+  H.flushRAF(1);
   assert.equal(th._innerHTMLWrites, writesDuringChunk, label + ": new turn during chunking appends without innerHTML teardown");
   assert.equal(H.T.getThreadTurnNodes(th).length, tailTurns0.length + 1, label + ": tail grew from 6 -> 7 mounted turns");
   assert.equal(th.lastElementChild.classList.contains("is-entering"), true, label + ": newly appended turn during chunking animates .is-entering");
@@ -867,6 +870,7 @@ for (const desktop of [true, false]) {
   slidMsgs.push({ kind: "user", turn_id: "st-6", text: "U6" });
   slidMsgs.push({ kind: "assistant", turn_id: "st-6", text: "全新第 6 轮输出。" });
   es.emit("patch", { base: 4, from: 4, earlier: 2048, msgs: slidMsgs });
+  H.flushRAF(1);
 
   assert.equal(th._innerHTMLWrites, writesBefore, "forward window slide MUST NOT wipe innerHTML");
   const afterNodes = H.T.getThreadTurnNodes(th);

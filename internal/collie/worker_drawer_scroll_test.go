@@ -736,6 +736,7 @@ function makeTurnMsgs(start, count) {
   const streamA1 = createdStreams[createdStreams.length - 1];
   const msgsA = makeTurnMsgs(1, 10);
   streamA1.emit("patch", { base: 100, from: 100, msgs: msgsA, earlier: 500 });
+  flushRAF();
   const distOpenA = wd.scrollHeight - wd.scrollTop - wd.clientHeight;
   assert.ok(distOpenA <= 2, "cold open Worker A lands at bottom, distBottom=" + distOpenA);
 
@@ -817,6 +818,7 @@ function makeTurnMsgs(start, count) {
   T.openWorkerDrawer({ worker: "wk-a" });
   const liveS1 = createdStreams[createdStreams.length - 1];
   liveS1.emit("patch", { base: 100, from: 100, msgs: makeTurnMsgs(10, 6), earlier: 500 });
+  flushRAF();
   advanceTimers(1200);
 
   // Scroll up near top and load 1 page of earlier history into _older
@@ -840,6 +842,7 @@ function makeTurnMsgs(start, count) {
   const liveS2 = createdStreams[createdStreams.length - 1];
   const reconnectedLiveMsgs = makeTurnMsgs(11, 6); // turns 11..16 (turn 10 shifted from live to _older!)
   liveS2.emit("patch", { base: 102, from: 102, msgs: reconnectedLiveMsgs, earlier: 520 });
+  flushRAF();
   assert.equal(wd._older.length, 8, "applyPatch bridges 2 shifted live msgs into _older without dropping history");
   assert.equal(T.getThreadTurnNodes(wd).length, 10, "all 3 earlier + 1 shifted + 6 live turns preserved (turns 7..16)");
   const relTopAfterReconnect = anchorBeforeReconnect.getBoundingClientRect().top - wd.getBoundingClientRect().top;

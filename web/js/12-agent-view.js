@@ -639,7 +639,6 @@
     const wantRows = desiredTermRows(el, size.rows, fsChanged);
     const rowsChanged = term.rows !== wantRows;
     if (rowsChanged && !screenWriting && !screenSelecting && !term.hasSelection?.() && prevScreenLines) {
-      // Redraw against the new viewport height so buffer row addressing stays exact.
       const replay = { text: prevScreenLines.join("\n"), cols: size.cols, rows: size.rows };
       prevScreenLines = null;
       drawScreen(replay, was ? { atBottom: true } : { atBottom: false, termLine: term.buffer?.active?.viewportY || 0 });
@@ -766,7 +765,6 @@
         }
         return { kind: "noop", out: "", bufLines: screenBufLines, cursorOffBottom: prevCursorOffBottom };
       }
-      // 1b. In-place viewport-only update (e.g. TUI spinner / menu / status line).
       const vpStart = Math.max(0, N - visRows);
       if (firstDiff >= vpStart) {
         let patches = "";
@@ -1020,6 +1018,7 @@
     th.innerHTML = "";
     clearDetailLive();
     cancelThreadStreamPacer(th);
+    th._streamSeenSegs = null;
     stopStreamBottomFollow(th);
     cancelThreadScrollPin(th);
     clearEarlierLoadTimers(th);
@@ -1310,8 +1309,7 @@
       if (targetBottom <= scRect.bottom - 6) { cleanup(); return; }
       const needDelta = (targetBottom - scRect.bottom) + padBottom;
       const headRelTop = headRect.top - scRect.top;
-      // Keep the clicked fold header >= 16px below the viewport top; never scroll it off-top.
-      const maxDelta = Math.max(0, headRelTop - padTop);
+    const maxDelta = Math.max(0, headRelTop - padTop);
       const delta = Math.min(needDelta, maxDelta);
       if (delta <= 2) { cleanup(); return; }
 
@@ -1336,7 +1334,6 @@
       const step = (now) => {
         rafId = 0;
         if (cancelled || foldEl.isConnected === false || sc.isConnected === false) { cleanup(); return; }
-        // Yield immediately if user dragged scrollbar or scrolled externally.
         if (Math.abs(sc.scrollTop - lastWrittenST) > 4) { cancel(); return; }
         const curNow = typeof now === "number" ? now : (typeof performance !== "undefined" ? performance.now() : Date.now());
         const p = Math.min(1, Math.max(0, (curNow - t0) / durMs));
@@ -1634,7 +1631,6 @@
   }
 
   function applyPatch(el, p) {
-    // O(1) append-only assistant text delta fast path.
     if (p && typeof p.pos === "number" && typeof p.append_text === "string" && p.append_text.length > 0) {
       const curList = el._msgs, curBase = el._base;
       if (Array.isArray(curList) && typeof curBase === "number" && p.base === curBase) {
@@ -2281,7 +2277,7 @@
     const got = key && threadCache.get(key);
     if (got) {
       el._serverPlan = threadPlanCache.get(key) || null;
-      drawThread(got, el, undefined, { cacheKey: key });
+      drawThread(got, el, undefined, { cacheKey: key, noBirthPace: true });
       if (!el._chunking) el._renderedCacheKey = key;
       el._fresh = true;
     } else el.innerHTML = SKELETON;
@@ -4323,7 +4319,8 @@
       el._fillViewportTail = null;
       el._chunkState = null;
     };
-    const hadSkel = !!(drawOpts?.revealFromSkel && el.querySelector?.(".thread-skel"));
+    const hadSkelEl = !!el.querySelector?.(".thread-skel");
+    const hadSkel = !!(drawOpts?.revealFromSkel && hadSkelEl);
     const skelOpacity = hadSkel ? captureWdSkelOpacity(el) : "";
     const hadStartup = !!(drawOpts?.revealFromSkel && el.id === "wd-thread" && !hadSkel && !el._blocks && !wasChunking && (el.querySelector?.(".wd-startup-note") || el.querySelector?.(".wd-startup-fallback")));
     const hadStartupInitialBrief = !!(hadStartup && el.querySelector?.('.msg.user.is-task-fold[data-initial-task="1"]'));
@@ -4332,12 +4329,12 @@
     const wasStartupBriefOpen = !!el._startupBriefAutoExpanded;
     const skipSyncScroll = !!drawOpts?.skipSyncScroll;
     const rest = el._restore;
-    // Just opened: start at the latest message, unless restoring a scroll position.
     const was = skipSyncScroll ? true : (rest ? !!rest.atBottom : (el._fresh || !el.childElementCount || wasChunking || nearBottom(el)));
     if (msgs.length) el._fresh = false;
     if (!msgs.length) {
       cancelChunking();
       cancelThreadStreamPacer(el);
+      el._streamSeenSegs = null;
       stopStreamBottomFollow(el);
       stopTlLiveTicker(el);
       if (el.id === "wd-thread") {
@@ -4424,7 +4421,6 @@
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
     migrateTlStateOnPrepend(groups, tlState);
-    // Apply userPinned promotion when an active turn completes (active -> done).
     syncTlTurnTransitions(groups, tlState);
     if (!liveCtx.isLiveWorking || liveCtx.isEnded) {
       if (el._streamPacer) {
@@ -4435,7 +4431,6 @@
     } else if (tryFeedThreadStreamPacer(el, groups, msgs, liveCtx, { was, skipSyncScroll, shouldReveal, drawOpts, prevChunkState })) {
       return;
     } else if (el._streamPacer) {
-      // Structural turn/segment change while streaming: drop pacer and reconcile full DOM cleanly.
       cancelThreadStreamPacer(el);
       el._sig = "";
       el._dataSigAll = "";
@@ -4513,12 +4508,19 @@
         if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
         else stopTlLiveTicker(el);
         recordThreadStreamMeta(el, groups);
+        const didBirthPace = !skipSyncScroll && tryBirthThreadStreamPacer(el, groups, liveCtx, {
+          was,
+          skipSyncScroll,
+          noBirthPace: !!drawOpts?.noBirthPace,
+          chunkState: cs,
+          hydrateTargets,
+        });
         if (!skipSyncScroll) {
           if (promptsDirty) syncExpandedPrompts(el);
           if (hydrateTargets === null) hydrateRichContent(el);
           else if (hydrateTargets.length) hydrateRichNodes(el, hydrateTargets);
           else reconcileThreadScrollPinFor(el);
-          if (!el._skipAutoStick && was) stick(el, was, { smooth: didIncrementalAppend && !shouldReveal, streaming: didIncrementalAppend && !!liveCtx.isLiveWorking });
+          if (!el._skipAutoStick && was) stick(el, was, { smooth: didIncrementalAppend && !shouldReveal, streaming: (didIncrementalAppend || didBirthPace) && !!liveCtx.isLiveWorking });
         }
         if (cs.curStart <= 0) {
           clearTimeout(el._chunkTimer);
@@ -4952,6 +4954,13 @@
     el._turnContentKeys = turnContentKeys;
     el._last = el.lastElementChild;
     recordThreadStreamMeta(el, groups);
+    const didBirthPace = !skipSyncScroll && !didPrependPatch && !hadSkelEl && !hadColdWait && tryBirthThreadStreamPacer(el, groups, liveCtx, {
+      was,
+      skipSyncScroll,
+      didPrependPatch,
+      noBirthPace: !!drawOpts?.noBirthPace,
+      hydrateTargets,
+    });
     const reconnectAnchor = el._pendingReconnectAnchor;
     el._pendingReconnectAnchor = null;
     if (skipSyncScroll) return;
@@ -4968,7 +4977,7 @@
         restoreSimpleScroll(scroller(el), rest);
         if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
       } else if (was) {
-        stick(el, was, { smooth: didIncrementalAppend && !shouldReveal, streaming: didIncrementalAppend && !!liveCtx.isLiveWorking });
+        stick(el, was, { smooth: didIncrementalAppend && !shouldReveal, streaming: (didIncrementalAppend || didBirthPace) && !!liveCtx.isLiveWorking });
       } else if (reconnectAnchor && reconnectAnchor.anchors?.length) {
         const s = scroller(el);
         if (s) {
