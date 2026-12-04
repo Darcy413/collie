@@ -602,10 +602,7 @@
   }
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   Worker CoT v2 (Cardless + 3-Cut Subtraction), Stream De-Jitter
-   & Main Chat Natural Adoption (#t20976 / #t20989 / #t21010 / #t21066)
-   ═══════════════════════════════════════════════════════════════ */
+/* Worker CoT v2 (Cardless + 3-Cut Subtraction) */
 
 /* Part A #1: Left-aligned compact single-line dispatch strip (no ↗, no engine/timestamp noise) */
 .event.is-dispatch {

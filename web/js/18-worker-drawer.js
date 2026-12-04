@@ -1743,8 +1743,7 @@
       }
     };
     if (mobile && isWdSheetPrepping()) {
-      // Never replace Frame-0 skeleton with a transient empty startup placeholder during offscreen prep;
-      // defer empty-array mounts until the sheet settles so mature workers wait cleanly for real messages.
+      // Keep Frame-0 skeleton during offscreen prep; defer empty mounts until settled.
       if ((!msgs || !msgs.length) && wdThreadEl.querySelector?.(".thread-skel")) {
         scheduleAfterWdSlide(() => paintNow(false));
         return;
@@ -1792,8 +1791,7 @@
         }
       }, 90);
     } else {
-      // Mobile/tablet overlay keeps Frame-0 skeleton so the sheet slides in structurally framed.
-      // Avoid rewriting identical SKELETON markup (prevents pulse phase reset on follow-up loadHistory).
+      // Keep Frame-0 skeleton on mobile/tablet overlay without resetting pulse phase.
       if (!wdThreadEl.querySelector?.(".thread-skel")) {
         wdThreadEl.innerHTML = SKELETON;
       }

@@ -692,11 +692,7 @@
   border-color: var(--fg);
 }
 
-/* ─────────────────────────────────────────────────────────────────────────
-   #t16604 Style A · centered frameless onboarding (empty / not-ready chat).
-   Scoped under .onb-shell; only GPU-friendly opacity/transform motion and
-   color/background transitions. No layout reads/writes in JS.
-   ───────────────────────────────────────────────────────────────────────── */
+/* #t16604 Style A: centered frameless onboarding */
 .onb-shell {
   width: 100%;
   max-width: 472px;
@@ -1260,13 +1256,7 @@
   .onb-shell .idea-btn { padding: 7px 13px; }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   Plan A — restrained sidebar refinement (#t16992, 方案A 克制微调)
-   All rules are scoped to .side.is-plan-a so the old gene stays untouched.
-   Height budget: no rule below changes .side-foot padding-block or
-   a.foot-status min-block-size (32px desktop / 44px mobile); the footer
-   label stays a single inline line inside the existing 32/44px row.
-   ═══════════════════════════════════════════════════════════════════════ */
+/* Plan A — restrained sidebar refinement (#t16992) */
 
 /* 1) Top hierarchy: 「和 Collie 对话」 stays C-position, weight strengthened */
 .side.is-plan-a .nav-collie .name { font-weight: 600; }

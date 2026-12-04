@@ -7540,12 +7540,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 /* a ghost button's padding would set its label in from the text above it */
 .dev-row > .btn.ghost { margin-right: -13px; }
 
-/* ── Device inline rename (computers + phones/browsers on #/devices) ─────
-   The row name is itself the quiet rename trigger, in the same taste as
-   the peer inline rename: identical typography to the old <b> name, with a
-   pencil that only appears on hover / keyboard focus / coarse pointers.
-   The editor swaps in place and rides the global input skin; 16px font on
-   narrow / coarse screens keeps iOS Safari from auto-zooming on focus. */
+/* Device inline rename (computers + phones/browsers on #/devices) */
 .dev-name {
   display: inline-flex;
   align-items: center;
@@ -16461,11 +16456,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   border-color: var(--fg);
 }
 
-/* ─────────────────────────────────────────────────────────────────────────
-   #t16604 Style A · centered frameless onboarding (empty / not-ready chat).
-   Scoped under .onb-shell; only GPU-friendly opacity/transform motion and
-   color/background transitions. No layout reads/writes in JS.
-   ───────────────────────────────────────────────────────────────────────── */
+/* #t16604 Style A: centered frameless onboarding */
 .onb-shell {
   width: 100%;
   max-width: 472px;
@@ -17029,13 +17020,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .onb-shell .idea-btn { padding: 7px 13px; }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   Plan A — restrained sidebar refinement (#t16992, 方案A 克制微调)
-   All rules are scoped to .side.is-plan-a so the old gene stays untouched.
-   Height budget: no rule below changes .side-foot padding-block or
-   a.foot-status min-block-size (32px desktop / 44px mobile); the footer
-   label stays a single inline line inside the existing 32/44px row.
-   ═══════════════════════════════════════════════════════════════════════ */
+/* Plan A — restrained sidebar refinement (#t16992) */
 
 /* 1) Top hierarchy: 「和 Collie 对话」 stays C-position, weight strengthened */
 .side.is-plan-a .nav-collie .name { font-weight: 600; }
@@ -17971,10 +17956,7 @@ img.av-bitmap { object-fit: cover; }
   }
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   Worker CoT v2 (Cardless + 3-Cut Subtraction), Stream De-Jitter
-   & Main Chat Natural Adoption (#t20976 / #t20989 / #t21010 / #t21066)
-   ═══════════════════════════════════════════════════════════════ */
+/* Worker CoT v2 (Cardless + 3-Cut Subtraction) */
 
 /* Part A #1: Left-aligned compact single-line dispatch strip (no ↗, no engine/timestamp noise) */
 .event.is-dispatch {

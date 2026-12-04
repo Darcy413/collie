@@ -231,12 +231,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 /* a ghost button's padding would set its label in from the text above it */
 .dev-row > .btn.ghost { margin-right: -13px; }
 
-/* ── Device inline rename (computers + phones/browsers on #/devices) ─────
-   The row name is itself the quiet rename trigger, in the same taste as
-   the peer inline rename: identical typography to the old <b> name, with a
-   pencil that only appears on hover / keyboard focus / coarse pointers.
-   The editor swaps in place and rides the global input skin; 16px font on
-   narrow / coarse screens keeps iOS Safari from auto-zooming on focus. */
+/* Device inline rename (computers + phones/browsers on #/devices) */
 .dev-name {
   display: inline-flex;
   align-items: center;

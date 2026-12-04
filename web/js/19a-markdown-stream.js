@@ -26,9 +26,7 @@
     return !!parseHtmlCardInfo(info);
   }
 
-  // Splits streaming Markdown into an immutable frozenPrefix and a small activeTail
-  // strictly at safe blank-line (\n\n) boundaries outside unclosed fences, display math,
-  // tables, <details> blocks, and trailing standalone image galleries.
+  // Split streaming Markdown at safe blank-line boundaries outside fences/math/tables/<details>.
   function splitSafeMarkdownStream(rawSrc) {
     const normalized = String(rawSrc || "").replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
     const lines = normalized.split("\n");
@@ -494,10 +492,7 @@
     assistantEl._streamFrozenChildCount = 0;
   }
 
-  // Commits streaming assistant Markdown into assistantEl using:
-  // 1) Tier 1 O(1) tail TextNode fast path (zero Markdown parse, preserves selection)
-  // 2) Tier 2 P2 safe frozenPrefix + activeTail compilation (zero mdCache writes)
-  // 3) Settled final commit (caches final completed HTML once in mdCache)
+  // Commit streaming Markdown: O(1) tail TextNode, frozenPrefix+activeTail, or final cached HTML.
   function commitAssistantStreamText(assistantEl, nextText, opts = null) {
     if (!assistantEl) return { changed: false, fastPath: false };
     const text = String(nextText || "");

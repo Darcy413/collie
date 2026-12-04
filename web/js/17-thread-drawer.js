@@ -1678,9 +1678,7 @@
     let desktopPostBackfill = null;
     let pendingPostGlideFocus = (willDesktopGlide && focusMsgId) ? focusMsgId : "";
     let focusAlreadyAligned = false;
-    // Render the lean Frame-0 slice BEFORE starting runDesktopDrawerGlide so
-    // the 240ms GPU slide never contends with synchronous markdown/table DOM
-    // construction or a mid-glide rAF #1 focusNodeInDrawer layout read.
+    // Render Frame-0 slice before glide so GPU slide avoids mid-glide DOM/layout contention.
     if (willDesktopGlide) {
       if (tdDrawer?.style) tdDrawer.style.width = Math.round(nextW) + "px";
       renderThreadDrawer({
