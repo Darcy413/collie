@@ -123,7 +123,9 @@
 
   // A plain shell has no conversation to show, so it opens on the screen.
   // With Developer Mode off (default), agent sessions stay strictly on clean conversation mode (#t12833).
-  const isShell = () => { const v = find(current); return !!v && !v.is_agent; };
+  const isBootingPane = (paneId, v = find(paneId), w = getWorkerLookup().byPane.get(paneId)) =>
+    isBootingAgentWorker({ supW: w, livePane: v, liveAgent: v?.is_agent ? v : null });
+  const isShell = () => { const v = find(current); return !!v && !v.is_agent && !isBootingPane(current, v); };
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   let detailPeekMode = "";
   const curMode = () => {
@@ -1102,14 +1104,15 @@
         return;
       }
       if (meta && meta.structured === false && !th._msgs?.length) {
-        if (v && v.is_agent && !metaShell) {
-          const w = getWorkerLookup().byPane.get(id);
+        const w = getWorkerLookup().byPane.get(id);
+        const booting = isBootingPane(id, v, w);
+        if ((v && v.is_agent && !metaShell) || booting) {
           scheduleStartupFallback(th, {
             task: w?.task || "",
             paneId: id,
             scope: "detail",
             isAlive: alive,
-            liveAgent: v,
+            liveAgent: v || (booting ? { status: w?.status || "starting", created_at: w?.created_at } : null),
             supW: w,
           });
           renderStartupPlaceholder(th, w?.task || "");
@@ -1130,7 +1133,11 @@
       receivedPatch = true;
       showPane(JSON.parse(e.data));
     }); // an older computer
-    es.addEventListener("log", (e) => alive() && drawFallback(JSON.parse(e.data).text, { isAlive: alive, paneId: id, metaShell }));
+    es.addEventListener("log", (e) => {
+      if (!alive()) return;
+      const d = JSON.parse(e.data);
+      drawFallback(d.text, { isAlive: alive, paneId: id, metaShell, alert: d.alert, bootOnly: d.boot_only });
+    });
     es.addEventListener("live", (e) => alive() && drawLive(JSON.parse(e.data)));
     es.addEventListener("gone", () => { if (!alive()) return; flushThreadStreamPacer(th); clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
   }
@@ -2917,11 +2924,12 @@
   function renderStartupRailHtml(label, opts = null) {
     const soloCls = opts?.solo ? " is-solo" : "";
     const segAttr = opts?.segKey ? ` data-seg-key="${esc(opts.segKey)}"` : "";
+    const actHtml = opts?.actionHtml || "";
     return `<div class="wd-startup-note${soloCls} tl-rail is-startup-rail"${segAttr}>`
       + `<div class="tl-step is-static is-running is-startup-node">`
       + `<div class="tl-step-row">`
       + `<span class="tl-node" aria-hidden="true"><span class="tl-node-live"><span class="tl-node-core"></span></span></span>`
-      + `<div class="tl-main"><div class="tl-line"><span class="tl-verb wd-startup-label">${esc(label)}</span></div></div>`
+      + `<div class="tl-main"><div class="tl-line${actHtml ? " wd-startup-rail-line" : ""}"><span class="tl-verb wd-startup-label">${esc(label)}</span>${actHtml}</div></div>`
       + `</div></div></div>`;
   }
 
@@ -3403,12 +3411,25 @@
 
       const hasFinalReply = turn.replies.length > 0;
       const hasExplicitFinal = turn.replies.some((r) => r.msg?.phase === "final");
-      if (turn.status === "done" && hasFinalReply && (!isLast || (!isLiveWorking && !isWaiting) || hasExplicitFinal)) {
-        let lastReplyIdx = -1;
-        for (let si = turn.segments.length - 1; si >= 0; si--) {
-          if (turn.segments[si].kind === "reply") { lastReplyIdx = si; break; }
+      const canFoldTurn = turn.status === "done" && (
+        (!isLast || isEnded || (!isLiveWorking && !isWaiting)) || (hasFinalReply && hasExplicitFinal)
+      );
+      if (canFoldTurn) {
+        let mergeLimit = -1;
+        if (hasFinalReply) {
+          for (let si = turn.segments.length - 1; si >= 0; si--) {
+            if (turn.segments[si].kind === "reply") { mergeLimit = si; break; }
+          }
+        } else {
+          let stepSegs = 0, hasInterim = false;
+          for (let si = 0; si < turn.segments.length; si++) {
+            const k = turn.segments[si].kind;
+            if (k === "steps") stepSegs++;
+            else if (k === "interim") hasInterim = true;
+          }
+          if (hasInterim || stepSegs > 1) mergeLimit = turn.segments.length;
         }
-        if (lastReplyIdx > 0) {
+        if (mergeLimit > 0) {
           const merged = [];
           let buf = [];
           let mergedStepSeq = 0;
@@ -3421,9 +3442,9 @@
           };
           for (let si = 0; si < turn.segments.length; si++) {
             const seg = turn.segments[si];
-            if (si < lastReplyIdx && seg.kind === "steps") {
+            if (si < mergeLimit && seg.kind === "steps") {
               for (const stItem of seg.steps) buf.push(stItem);
-            } else if (si < lastReplyIdx && seg.kind === "interim") {
+            } else if (si < mergeLimit && seg.kind === "interim") {
               buf.push({ ...seg.item, asNote: true });
             } else {
               flushBuf();
@@ -4366,8 +4387,8 @@
         }
       } else if (el.id === "thread" && current) {
         const curAgent = find(current);
-        if (curAgent && curAgent.is_agent) {
-          const curW = getWorkerLookup().byPane.get(current);
+        const curW = getWorkerLookup().byPane.get(current);
+        if ((curAgent && curAgent.is_agent) || isBootingPane(current, curAgent, curW)) {
           renderStartupPlaceholder(el, curW?.task || "");
           return;
         }

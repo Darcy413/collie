@@ -2874,6 +2874,13 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   color: var(--fg-2);
   white-space: normal;
 }
+.wd-startup-rail-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
 
 .wd-startup-fallback {
   display: flex;
@@ -2898,6 +2905,16 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   color: var(--fg-2);
   font-size: 12.5px;
   line-height: 1.5;
+}
+.wd-startup-fallback > .wd-startup-note.is-delayed.is-timeout,
+.wd-startup-fallback > .wd-startup-note.is-delayed.is-alert {
+  border-color: var(--attn-line);
+  background: var(--attn-soft);
+  color: var(--fg);
+}
+.wd-startup-fallback > .wd-startup-note.is-delayed.is-alert-error {
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+  background: var(--danger-soft);
 }
 .wd-startup-msg {
   display: inline-flex;
@@ -2935,6 +2952,19 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   outline: 2px solid var(--fg);
   outline-offset: 2px;
 }
+.wd-startup-btn.is-ghost {
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-3);
+  font-weight: 450;
+}
+.wd-startup-btn.is-ghost:hover {
+  color: var(--fg);
+  background: var(--bg-2);
+  border-color: var(--line);
+}
 .wd-startup-btn-ico {
   width: 13px;
   height: 13px;
@@ -2951,6 +2981,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   font-size: 12px;
   line-height: 1.55;
 }
+.wd-startup-term.is-alert { border-color: var(--attn-line); }
+.wd-startup-term.is-alert-error { border-color: color-mix(in srgb, var(--danger) 38%, var(--line)); }
 @media (prefers-reduced-motion: no-preference) {
   .wd-startup-fallback {
     animation: fold-reveal 160ms cubic-bezier(.22, 1, .36, 1);
@@ -17115,6 +17147,7 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
   box-shadow: 0 0 0 1px var(--attn-line);
 }
 .side.is-plan-a .sub-attn { color: var(--attn); font-weight: 500; }
+.side.is-plan-a .sub-todo-ratio { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--fg-2); }
 
 /* 刚完工未读: bold name + solid dot with faint halo + cue */
 .side.is-plan-a .item.is-unread .name,

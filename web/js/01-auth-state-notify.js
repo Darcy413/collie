@@ -2630,7 +2630,7 @@
         if (subEl.innerHTML !== p.subHtml) subEl.innerHTML = p.subHtml;
       } else {
         const wantSubText = p.subText || p.sumText || p.sub;
-        if (subEl.textContent !== wantSubText) subEl.textContent = wantSubText;
+        if (subEl.textContent !== wantSubText || subEl.childElementCount) subEl.textContent = wantSubText;
       }
       const wantSubTitle = p.subTitle || p.sumFull || "";
       if (wantSubTitle) {
