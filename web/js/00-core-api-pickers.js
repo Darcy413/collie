@@ -154,7 +154,8 @@
   }
   async function loadPeerAvatarMap() {
     try {
-      const pr = await api("/api/super/peers");
+      const pr = await api("/api/super/peers", { etagKey: "peer-avatars" });
+      if (!pr || pr._notModified) return null;
       if (seedPeerAvatarData(pr)) repaintPeerAvatarSurfaces();
       return pr;
     } catch { return null; }
@@ -1152,18 +1153,20 @@
     positionPick();
   }, { capture: true, passive: true });
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
-  const NO_SELECT_IDS = new Set(["super-thread", "td-list", "live-list", "recent-list", "attention", "shells", "crew", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "crew", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#crew,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
   let _screenSkipHost = null;
-  const isScreenDomTarget = (t) => {
+  const isNoSelectSubtree = (t) => {
     if (!t) return false;
-    if (t.id === "screen" || t.id === "log") return true;
+    if (NO_SELECT_IDS.has(t.id)) return true;
+    if (typeof t.closest === "function" && t.closest(NO_SELECT_ANCESTOR_SEL)) return true;
     const host = _screenSkipHost || (_screenSkipHost = $("#screen"));
     return !!(host && typeof host.contains === "function" && host.contains(t));
   };
   new MutationObserver((ms) => {
     for (const m of ms) {
       const t = m.target;
-      if (NO_SELECT_IDS.has(t?.id) || isScreenDomTarget(t)) continue;
+      if (isNoSelectSubtree(t)) continue;
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1) continue;
         if (n.tagName === "SELECT") enhance(n);

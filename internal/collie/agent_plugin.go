@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -1032,7 +1033,43 @@ func localPluginDirForHome(home string) string {
 	return collieDir()
 }
 
+type pluginAgentIDsCacheEntry struct {
+	ids        []string
+	at         time.Time
+	pluginsMod int64
+	agentsMod  int64
+}
+
+var localPluginIDsCache = struct {
+	mu sync.Mutex
+	by map[string]pluginAgentIDsCacheEntry
+}{by: map[string]pluginAgentIDsCacheEntry{}}
+
+func dirModNano(path string) int64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return fi.ModTime().UnixNano()
+}
+
 func localPluginAgentIDs(collieHome, home string) []string {
+	key := collieHome + "\x00" + home
+	now := time.Now()
+	pMod := dirModNano(filepath.Join(collieHome, "plugins"))
+	aMod := dirModNano(filepath.Join(collieHome, "agents"))
+
+	localPluginIDsCache.mu.Lock()
+	if ent, ok := localPluginIDsCache.by[key]; ok &&
+		now.Sub(ent.at) < 5*time.Second &&
+		ent.pluginsMod == pMod &&
+		ent.agentsMod == aMod {
+		out := slices.Clone(ent.ids)
+		localPluginIDsCache.mu.Unlock()
+		return out
+	}
+	localPluginIDsCache.mu.Unlock()
+
 	cat := DiscoverAgentPlugins(collieHome)
 	var out []string
 	for _, p := range cat.Plugins {
@@ -1043,6 +1080,14 @@ func localPluginAgentIDs(collieHome, home string) []string {
 			out = append(out, p.ID)
 		}
 	}
+	localPluginIDsCache.mu.Lock()
+	localPluginIDsCache.by[key] = pluginAgentIDsCacheEntry{
+		ids:        slices.Clone(out),
+		at:         now,
+		pluginsMod: pMod,
+		agentsMod:  aMod,
+	}
+	localPluginIDsCache.mu.Unlock()
 	return out
 }
 

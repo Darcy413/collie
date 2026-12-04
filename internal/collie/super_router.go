@@ -1921,7 +1921,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 		return false
 	}
 	a, alive := live[routerName]
-	if !alive || a.Kind == "" || a.Status == "blocked" || a.LaunchPending || (!a.Ready && (a.Status == "unknown" || a.Kind == "codex")) {
+	if !alive || !sp.agentReadyForAckLocked(routerName, a) {
 		sp.mu.Unlock()
 		return false
 	}

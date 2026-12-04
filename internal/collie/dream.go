@@ -55,7 +55,10 @@ var (
 	completedSummaryRe   = regexp.MustCompile(`(?i)\bfor\s+\d+\s*[hms]\b`)
 	activeWorkingVerbRe  = regexp.MustCompile(`(?i)\b(working|thinking|pondering|running|interrupting|connecting|loading|compacting|searching|reading|writing|editing|executing|fetching)\b`)
 	idlePromptLineRe     = regexp.MustCompile(`(?i)^\s*[❯›>](?:\s*$|\s+(?:try\s+|ask\s+|type\s+|message\s+|what\s+|describe\s+|enter\s+|auto mode:))`)
-	idleFooterLineRe     = regexp.MustCompile(`(?i)\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b|\bbypass permissions on\b|\baccept edits on\b|\bplan mode on\b|\bauto mode on\b`)
+	idleFooterLineRe     = regexp.MustCompile(`(?i)\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b|\bbypass permissions on\b|\baccept edits on\b|\bplan mode on\b|\bauto mode on\b|\b\d{1,3}%\s+context\s+left\b|[·•|]\s*\d{1,3}%\s+left\b`)
+	codexPromptLineRe    = regexp.MustCompile(`^\s*›(?:\s*$|\s+\S)`)
+	codexNumberedItemRe  = regexp.MustCompile(`^\s*›\s*\d+[.)]\s`)
+	codexBootOnlyLineRe  = regexp.MustCompile(`(?i)^(?:booting|starting|loading|initializing|connecting|launching)\b`)
 )
 
 func bottomNonEmptyLines(screen string, n int) []string {
@@ -125,6 +128,51 @@ func screenLooksIdle(screen string) bool {
 	}
 	for _, l := range bottomNonEmptyLines(screen, 8) {
 		if idlePromptLineRe.MatchString(l) || idleFooterLineRe.MatchString(l) {
+			return true
+		}
+	}
+	return false
+}
+
+// screenLooksCodexReady reports whether a detection screen positively displays
+// a live, idle Codex interactive composer/footer (no dialog, no auth wall, no
+// active working spinner, no bare shell prompt).
+func screenLooksCodexReady(screen string) bool {
+	if strings.TrimSpace(screen) == "" {
+		return false
+	}
+	if screenAsks(screen) || screenLooksActivelyWorking(screen) || hasBackground(screen) || screenLooksLikeBareShell(screen) {
+		return false
+	}
+	if _, authWall := detectCLIAuthWall(screen); authWall {
+		return false
+	}
+	for _, l := range bottomNonEmptyLines(screen, 8) {
+		if idleFooterLineRe.MatchString(l) || idlePromptLineRe.MatchString(l) {
+			return true
+		}
+		if codexPromptLineRe.MatchString(l) && !codexNumberedItemRe.MatchString(l) {
+			return true
+		}
+	}
+	return false
+}
+
+// screenLooksCodexBooting reports whether a Codex detection screen still shows
+// startup/booting output (or a bare shell) without any interactive TUI composer.
+func screenLooksCodexBooting(screen string) bool {
+	if strings.TrimSpace(screen) == "" || screenLooksCodexReady(screen) {
+		return false
+	}
+	if screenLooksLikeBareShell(screen) {
+		return true
+	}
+	lines := bottomNonEmptyLines(screen, 6)
+	if len(lines) == 0 {
+		return false
+	}
+	for _, l := range lines {
+		if codexBootOnlyLineRe.MatchString(l) {
 			return true
 		}
 	}

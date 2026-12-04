@@ -3296,16 +3296,18 @@
       if (autoTab === "integrations") warmAutoIntegrations();
       else if (autoTab === "settings") fetchSettingsCached().catch(() => null);
     }
-    const superP = api("/api/super").catch(() => null);
+    apiEtags.delete("super");
+    apiEtags.delete("state");
+    const superP = api("/api/super", { etagKey: "super" }).then((r) => (r && !r._notModified ? r : null)).catch(() => null);
     loadAgentPlugins("").then((rec) => {
       if ((rec?.plugins || []).length) {
         renderSide();
         renderTarget();
       }
     }).catch(() => {});
-    const stateP = api("/api/state").then((v) => {
+    const stateP = api("/api/state", { etagKey: "state" }).then((v) => {
       stateSettled = true;
-      liveSt = v || null;
+      liveSt = (v && !v._notModified) ? v : null;
       return liveSt;
     }).catch(() => {
       stateSettled = true;
@@ -3362,7 +3364,7 @@
           scheduleSnapCacheWrite();
         });
       }
-      await loadHubs();
+      loadHubs();
       checkUpdates();
       $("#login").hidden = true;
       $("#app").hidden = false;
@@ -3383,7 +3385,7 @@
     loadPeerAvatarMap();
     // The hub answers the list from its own copy, so this is cheap.
     let tick = 0;
-    extTimer = setInterval(() => { if (isLoginVisible()) return; loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
+    extTimer = setInterval(() => { if (isLoginVisible() || document.hidden) return; loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
     offerLocalApp();
     if (pendingPeerInvite) {
       const rawInv = pendingPeerInvite;

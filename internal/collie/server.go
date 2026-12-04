@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lihuanyu0w0/collie/web"
 )
 
 type Server struct {
@@ -44,14 +46,15 @@ type Server struct {
 	publicURLs []string          // hub only: addresses given with -url, shown first
 	lanIfaces  func() []lanIface // optional override for tests; nil uses systemLanIfaces
 
-	startMu          sync.Mutex
-	started          map[string]time.Time        // pane → when Collie started an agent there (recorded before launch)
-	firstSeen        map[string]time.Time        // pane → first observation time for non-Collie panes
-	observedNames    map[string]string           // pane → latest agent name observed from herdr
-	panePrompts      map[string]string           // pane → expected initial prompt/task for concurrent disambiguation
-	paneSessions     map[string]paneBoundSession // pane → explicit session binding (--resume/--conversation/--session-id)
-	excludedSessions map[string]bool             // "kind:session_id" retired or synced exclusions
-	liveHerdrSess    map[string]livePaneSession  // local pane → explicit herdr agent_session snapshot
+	startMu            sync.Mutex
+	started            map[string]time.Time        // pane → when Collie started an agent there (recorded before launch)
+	firstSeen          map[string]time.Time        // pane → first observation time for non-Collie panes
+	observedNames      map[string]string           // pane → latest agent name observed from herdr
+	panePrompts        map[string]string           // pane → expected initial prompt/task for concurrent disambiguation
+	paneSessions       map[string]paneBoundSession // pane → explicit session binding (--resume/--conversation/--session-id)
+	excludedSessions   map[string]bool             // "kind:session_id" retired or synced exclusions
+	liveHerdrSess      map[string]livePaneSession  // local pane → explicit herdr agent_session snapshot
+	customCommandPanes map[string]bool             // pane → started via shell custom command / TUI plugin override
 
 	agyResuming sync.Map // CLI history IDs currently starting in herdr
 
@@ -75,6 +78,9 @@ type Server struct {
 	nameTakenDelay        time.Duration // optional test override (default 150ms)
 	authWatchInitialDelay time.Duration // optional test override (default 2.5s)
 	authWatchPollInterval time.Duration // optional test override (default 1.5s)
+
+	bcastMu sync.Mutex
+	bcast   *stateBroadcaster
 }
 
 func (s *Server) markStarted(pane string) {
@@ -103,6 +109,10 @@ func (s *Server) markStarted(pane string) {
 	if s.observedNames != nil {
 		delete(s.observedNames, local)
 		delete(s.observedNames, pane)
+	}
+	if s.customCommandPanes != nil {
+		delete(s.customCommandPanes, local)
+		delete(s.customCommandPanes, pane)
 	}
 	s.startMu.Unlock()
 
@@ -180,12 +190,47 @@ func (s *Server) agentCreatedAt(pane string, fallback time.Time) time.Time {
 	return fallback
 }
 
+func (s *Server) markCustomCommandPane(pane string) {
+	if s == nil || pane == "" {
+		return
+	}
+	local, _ := split(pane)
+	s.startMu.Lock()
+	if s.customCommandPanes == nil {
+		s.customCommandPanes = map[string]bool{}
+	}
+	s.customCommandPanes[pane] = true
+	if local != "" && local != pane {
+		s.customCommandPanes[local] = true
+	}
+	s.startMu.Unlock()
+	if s.herdr != nil {
+		s.herdr.MarkCustomCommand(pane)
+	}
+}
+
+func (s *Server) isCustomCommandPane(pane string) bool {
+	if s == nil || pane == "" {
+		return false
+	}
+	local, _ := split(pane)
+	s.startMu.Lock()
+	ok := s.customCommandPanes[pane] || (local != "" && s.customCommandPanes[local])
+	s.startMu.Unlock()
+	return ok
+}
+
 func (s *Server) pruneFirstSeen(alive map[string]bool, listed func(machine string) bool) {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
 	for p := range s.firstSeen {
 		if _, m := split(p); !alive[p] && listed(m) {
 			delete(s.firstSeen, p)
+		}
+	}
+	for p := range s.customCommandPanes {
+		if _, m := split(p); !alive[p] && listed(m) {
+			delete(s.customCommandPanes, p)
 		}
 	}
 }
@@ -253,7 +298,7 @@ func (s *Server) Routes() http.Handler {
 	s.superRoutes(mux)
 	s.peerRoutes(mux)
 	s.hubRoutes(mux)
-	return securityHeaders(cors(mux))
+	return securityHeaders(cors(apiGzip(mux)))
 }
 
 // machineRoutes are the endpoints about one machine's panes. The hub serves
@@ -483,20 +528,22 @@ func deref(p *string) string {
 func (s *Server) state(ctx context.Context) PaneState {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	return s.stateFromSnapshot(ctx, s.fetchHerdrSnapshot(ctx))
+}
+
+func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) PaneState {
 	lastRead := ""
 	if s.sup != nil {
 		lastRead = s.sup.LastReadEntryID()
 	}
 	machines := s.herdr.Machines()
-	ws, err := s.herdr.Workspaces(ctx)
-	if err != nil {
-		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
+	if snap.wsErr != nil {
+		return PaneState{Error: snap.wsErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
 	}
-	panes, err := s.herdr.Panes(ctx)
-	if err != nil {
-		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
+	if snap.panesErr != nil {
+		return PaneState{Error: snap.panesErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
 	}
-	agents, _ := s.herdr.Agents(ctx)
+	ws, panes, agents := snap.ws, snap.panes, snap.agents
 
 	labels := map[string]string{}
 	order := map[string]int{}
@@ -640,62 +687,60 @@ func (s *Server) state(ctx context.Context) PaneState {
 }
 
 func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.state(r.Context()))
+	writeJSONETag(w, r, s.state(r.Context()))
 }
 
 // streamState pushes the herdr session state and the super-agent view over one
-// SSE connection. Browsers allow ~6 HTTP/1.1 connections per origin, so every
-// stream a tab opens counts.
+// SSE connection using a shared snapshot broadcaster so N open tabs share a
+// single periodic fan-out and JSON marshal cycle.
 func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	sse, ok := newSSE(w)
 	if !ok {
 		return
 	}
-	var ch chan struct{}
-	if s.sup != nil {
-		c, done := s.sup.subscribe()
-		defer done()
-		ch = c
-	}
-	var qch <-chan struct{}
-	if qm := s.quotaMgr(); qm != nil {
-		c, done := qm.subscribe()
-		defer done()
-		qch = c
-	}
-	var lastState, lastSuper, lastQuota string
-	tick := time.NewTicker(1 * time.Second)
-	defer tick.Stop()
+	bc := s.broadcaster()
+	ch, unsub := bc.subscribe(s)
+	defer unsub()
+
+	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))
+	skipStateETag := strings.TrimSpace(r.URL.Query().Get("state_etag"))
+	var lastSuperETag, lastStateETag, lastQuota string
+	var lastSeq uint64
 	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
 	for {
-		// Collie's chat first: it is quick, and a message just sent should
-		// show before the slower look across every computer's sessions.
-		if s.sup != nil {
-			b, _ := json.Marshal(s.superState(r.Context()))
-			if string(b) != lastSuper {
-				lastSuper = string(b)
-				if sse.send("super", b) != nil {
-					return
-				}
-			}
-		}
-		if qm := s.quotaMgr(); qm != nil {
-			if snap, ok := qm.CachedSnapshot(); ok {
-				b, _ := json.Marshal(snap)
-				if string(b) != lastQuota {
-					lastQuota = string(b)
-					if sse.send("quota", b) != nil {
+		snap := bc.snapshot()
+		if snap.seq > 0 && snap.seq != lastSeq {
+			lastSeq = snap.seq
+			if snap.hasSuper && snap.superETag != lastSuperETag {
+				if skipSuperETag != "" && matchesIfNoneMatch(skipSuperETag, snap.superETag) {
+					lastSuperETag = snap.superETag
+					skipSuperETag = ""
+				} else {
+					skipSuperETag = ""
+					lastSuperETag = snap.superETag
+					if sse.sendWithID(snap.superETag, "super", snap.superJSON) != nil {
 						return
 					}
 				}
 			}
-		}
-		b, _ := json.Marshal(s.state(r.Context()))
-		if string(b) != lastState {
-			lastState = string(b)
-			if sse.send("state", b) != nil {
-				return
+			if snap.hasQuota && string(snap.quotaJSON) != lastQuota {
+				lastQuota = string(snap.quotaJSON)
+				if sse.send("quota", snap.quotaJSON) != nil {
+					return
+				}
+			}
+			if snap.hasState && snap.stateETag != lastStateETag {
+				if skipStateETag != "" && matchesIfNoneMatch(skipStateETag, snap.stateETag) {
+					lastStateETag = snap.stateETag
+					skipStateETag = ""
+				} else {
+					skipStateETag = ""
+					lastStateETag = snap.stateETag
+					if sse.sendWithID(snap.stateETag, "state", snap.stateJSON) != nil {
+						return
+					}
+				}
 			}
 		}
 		select {
@@ -704,8 +749,6 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		case <-beat.C:
 			sse.comment()
 		case <-ch:
-		case <-qch:
-		case <-tick.C:
 		}
 	}
 }
@@ -1293,6 +1336,7 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 		return "", "", err
 	}
 	explicitSess := s.preparePaneLaunch(ctx, machine, trustKind, paneID, name, cwd, initialPrompt, args)
+	s.markCustomCommandPane(paneID)
 
 	targetHome := s.home
 	if machine != "" {
@@ -1353,7 +1397,7 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 					return finish(true)
 				}
 				if got == "codex" || detectKind == "codex" {
-					if info.Agent.Ready || (info.Agent.Status == "idle" && !info.Agent.LaunchPending) {
+					if info.Agent.Ready || (!info.Agent.LaunchPending && (info.Agent.Status == "idle" || info.Agent.Status == "done")) {
 						return finish(false)
 					}
 				} else {
@@ -1365,6 +1409,13 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 			if rr, rerr := s.herdr.Read(ctx, paneID, "recent_unwrapped", "text", 20); rerr == nil {
 				if why := isCustomCommandFatalLine(rr.Text); why != "" {
 					return paneID, wsID, errors.New(why)
+				}
+				if wall, ok := detectCLIAuthWall(rr.Text); ok {
+					return paneID, wsID, &CLIAuthRequiredError{
+						Kind:    herdrKind,
+						Reason:  wall.Reason,
+						Waiting: wall.Waiting,
+					}
 				}
 			}
 			// Standalone custom TUI without a Herdr detection hint: settle after ~1.5s if no shell error appeared.
@@ -1626,6 +1677,7 @@ func init() {
 
 type staticAsset struct {
 	gz           []byte
+	hash         string
 	etag         string
 	gzETag       string
 	contentType  string
@@ -1682,6 +1734,7 @@ func (s *Server) static() http.Handler {
 	// by its content, cache its gzipped representation in memory, and negotiate
 	// Content-Encoding with distinct ETags for compressed vs raw responses.
 	var cache sync.Map
+	buildHash := web.AssetBuildHash(s.web)
 	loadAsset := func(p string) *staticAsset {
 		if v, ok := cache.Load(p); ok {
 			return v.(*staticAsset)
@@ -1697,6 +1750,7 @@ func (s *Server) static() http.Handler {
 			ct = http.DetectContentType(b)
 		}
 		a := &staticAsset{
+			hash:         base,
 			etag:         `"` + base + `"`,
 			gzETag:       `"` + base + `-gz"`,
 			contentType:  ct,
@@ -1731,7 +1785,9 @@ func (s *Server) static() http.Handler {
 				tag = a.gzETag
 			}
 			w.Header().Set("ETag", tag)
-			if strings.HasPrefix(p, "vendor/katex/fonts/") {
+			qv := r.URL.Query().Get("v")
+			isVersionedImmutable := p != "index.html" && qv != "" && (qv == a.hash || (buildHash != "" && qv == buildHash))
+			if strings.HasPrefix(p, "vendor/katex/fonts/") || isVersionedImmutable {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			} else {
 				w.Header().Set("Cache-Control", "no-cache")
@@ -1847,6 +1903,17 @@ func newSSE(w http.ResponseWriter) (*sseWriter, bool) {
 
 func (s *sseWriter) send(event string, data []byte) error {
 	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, data); err != nil {
+		return err
+	}
+	s.f.Flush()
+	return nil
+}
+
+func (s *sseWriter) sendWithID(id, event string, data []byte) error {
+	if id == "" {
+		return s.send(event, data)
+	}
+	if _, err := fmt.Fprintf(s.w, "id: %s\nevent: %s\ndata: %s\n\n", id, event, data); err != nil {
 		return err
 	}
 	s.f.Flush()

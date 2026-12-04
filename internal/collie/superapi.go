@@ -208,8 +208,12 @@ func slimEndedWorkerView(cp *Worker) {
 }
 
 func (s *Server) superState(ctx context.Context) superView {
+	live, _ := s.sup.liveAgents(ctx)
+	return s.superStateWithLive(live)
+}
+
+func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	sp := s.sup
-	live, _ := sp.liveAgents(ctx)
 	var pluginsSum *LocalPluginsSummary
 	if sp.plugins != nil {
 		ps := sp.plugins.Summary()
@@ -372,7 +376,7 @@ func (s *Server) superState(ctx context.Context) superView {
 }
 
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.superState(r.Context()))
+	writeJSONETag(w, r, s.superState(r.Context()))
 }
 
 func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
@@ -380,29 +384,38 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ch, done := s.sup.subscribe()
-	defer done()
-	var last string
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
-	beat := time.Now()
+	bc := s.broadcaster()
+	ch, unsub := bc.subscribe(s)
+	defer unsub()
+
+	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))
+	var lastSuperETag string
+	var lastSeq uint64
+	beat := time.NewTicker(15 * time.Second)
+	defer beat.Stop()
 	for {
-		b, _ := json.Marshal(s.superState(r.Context()))
-		if string(b) != last {
-			last = string(b)
-			if sse.send("super", b) != nil {
-				return
+		snap := bc.snapshot()
+		if snap.seq > 0 && snap.seq != lastSeq {
+			lastSeq = snap.seq
+			if snap.hasSuper && snap.superETag != lastSuperETag {
+				if skipSuperETag != "" && matchesIfNoneMatch(skipSuperETag, snap.superETag) {
+					lastSuperETag = snap.superETag
+					skipSuperETag = ""
+				} else {
+					skipSuperETag = ""
+					lastSuperETag = snap.superETag
+					if sse.sendWithID(snap.superETag, "super", snap.superJSON) != nil {
+						return
+					}
+				}
 			}
-			beat = time.Now()
-		} else if time.Since(beat) > 15*time.Second {
-			sse.comment()
-			beat = time.Now()
 		}
 		select {
 		case <-r.Context().Done():
 			return
+		case <-beat.C:
+			sse.comment()
 		case <-ch:
-		case <-tick.C:
 		}
 	}
 }
@@ -2062,8 +2075,7 @@ func writeJSONETag(w http.ResponseWriter, r *http.Request, v any) {
 		writeJSON(w, 200, v)
 		return
 	}
-	sum := sha256.Sum256(b)
-	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	etag := jsonContentETag(b)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
 	if etagMatches(r, etag) {

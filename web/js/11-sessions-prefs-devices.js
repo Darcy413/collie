@@ -1,5 +1,5 @@
   // ───────────────────────────── agents in other terminals (outside herdr)
-  let ext = [], extTimer, extStream = null, extCur = null, _lastExtSig = "", _lastExtRenderAt = 0;
+  let ext = [], _localExt = [], extTimer, extStream = null, extCur = null, _lastExtSig = "", _lastExtRenderAt = 0;
   function sessionListSig(list) {
     if (!list || !list.length) return "0";
     let out = String(list.length);
@@ -19,9 +19,23 @@
   }
   async function refreshExternal() {
     if (document.hidden && ext.length) return;
-    let nextExt;
-    try { nextExt = (await api("/api/external")).sessions || []; } catch { return; }
-    nextExt = nextExt.concat(...await fromHubs("/api/external", "ext"));
+    let localChanged = false;
+    try {
+      const r = await api("/api/external", { etagKey: "external" });
+      if (r && !r._notModified) {
+        _localExt = Array.isArray(r.sessions) ? r.sessions : [];
+        localChanged = true;
+      }
+    } catch { return; }
+    if (!localChanged && !hubs.length && _lastExtSig) {
+      const now = Date.now();
+      if (now - _lastExtRenderAt >= 30000) {
+        _lastExtRenderAt = now;
+        renderExt();
+      }
+      return;
+    }
+    const nextExt = _localExt.concat(...await fromHubs("/api/external", "ext"));
     const sig = sessionListSig(nextExt);
     const now = Date.now();
     ext = nextExt;
@@ -48,7 +62,7 @@
   }
 
   // ───────────────────────────── ended sessions: read them, continue them
-  let hist = [], _lastHistSig = "", _lastHistRenderAt = 0;
+  let hist = [], _localHist = [], _lastHistSig = "", _lastHistRenderAt = 0;
   let _histIndexCache = { ref: null, len: -1, byName: new Map(), routers: [] };
   function getHistIndex() {
     const arr = hist || [];
@@ -97,14 +111,27 @@
   };
   let _histFetchSeq = 0;
   async function loadHistory() {
+    if (document.hidden && hist.length) return;
     const mySeq = ++_histFetchSeq;
-    let nextHist;
+    let localChanged = false;
     try {
-      const r = await api("/api/history");
-      if (!Array.isArray(r?.sessions)) return;
-      nextHist = r.sessions;
+      const r = await api("/api/history", { etagKey: "history" });
+      if (r && !r._notModified) {
+        if (!Array.isArray(r?.sessions)) return;
+        _localHist = r.sessions;
+        localChanged = true;
+      }
     } catch { return; }
-    nextHist = nextHist.concat(...await fromHubs("/api/history", "hist"));
+    if (!localChanged && !hubs.length && _lastHistSig) {
+      if (mySeq !== _histFetchSeq) return;
+      const now = Date.now();
+      if (now - _lastHistRenderAt >= 30000) {
+        _lastHistRenderAt = now;
+        renderHist();
+      }
+      return;
+    }
+    const nextHist = _localHist.concat(...await fromHubs("/api/history", "hist"));
     if (mySeq !== _histFetchSeq) return;
     const sig = sessionListSig(nextHist);
     const now = Date.now();
@@ -210,6 +237,7 @@
         kind: h.kind, cwd: h.cwd, machine: h.machine || "", name: "", label: histName(h).slice(0, 40), args: resumeArgsFor(h.kind, h.session),
       } });
       if (r.warning) toast(r.warning);
+      apiEtags.delete("history");
       await api(`/api/history/${encodeURIComponent(h.id)}/delete`, { body: {} }).catch(() => {});
       hist = hist.filter((x) => x.id !== h.id);
       renderHist();
@@ -223,7 +251,7 @@
   $("#x-forget").addEventListener("click", async () => {
     const hid = extCur?.startsWith("h:") && extCur.slice(2);
     if (!hid) return;
-    try { await api(`/api/history/${encodeURIComponent(hid)}/delete`, { body: {} }); } catch (err) { toast(err.message, "attn"); return; }
+    try { apiEtags.delete("history"); await api(`/api/history/${encodeURIComponent(hid)}/delete`, { body: {} }); } catch (err) { toast(err.message, "attn"); return; }
     hist = hist.filter((x) => x.id !== hid);
     renderHist();
     if (store.get("last") === location.hash) store.set("last", "#/collie");
