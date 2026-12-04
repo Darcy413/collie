@@ -100,6 +100,12 @@ type Super struct {
 	hubUpdating                bool                 // set while Hub self-update has reserved an idle restart window
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
+	bypassVerified             map[string]bool      // pane → live process argv verified to have bypass/model flags
+	bypassRelaunchAt           map[string]time.Time // target (router or worker name) → last bypass self-heal relaunch
+	bypassRelaunching          map[string]bool      // worker name → in-flight lossless bypass relaunch (shields missing-pane check)
+	routerNeedsBypassRelaunch  bool                 // router pane missing bypass/model flags; heal once idle
+	workerNeedsBypassRelaunch  map[string]bool      // worker name → pane missing bypass flags; heal once idle
+	routerDelivering           map[string]bool      // trigger IDs currently mid-flight in deliverWithLive for router
 	lastScreen                 map[string]screenMark
 	workerWatchdog             map[string]workerWatchdogState // worker → exponential stall-reminder backoff per working turn
 	transcriptsMu              sync.Mutex
@@ -469,11 +475,11 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	sp.mu.Lock()
 	now := time.Now()
 	limit := sp.st.Settings.ReplyChars
-	re := sp.quoteLocked(reID)
+	re, effReID, reWarn := sp.resolveReplyQuoteLocked(reID, tp)
 	if re == nil && strings.TrimSpace(reID) == "" && sm.URL == "" && normalizeThreadID(thread) == mainThread {
 		re = sp.autoExternalSourceQuoteLocked(now, tp)
 	}
-	originChain := sp.originEntryChainLocked(re, reID)
+	originChain := sp.originEntryChainLocked(re, effReID)
 	reFromFeishu := false
 	for _, oid := range originChain {
 		if ref := sp.findEntryLocked(oid); ref != nil && ref.Channel == feishuKind {
@@ -482,14 +488,14 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 		}
 	}
 	if !reFromFeishu {
-		if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+		if tid := strings.TrimPrefix(strings.TrimSpace(effReID), "#"); tid != "" {
 			if trig := sp.findTriggerLocked(tid); trig != nil && (trig.Source == "webhook:"+feishuKind || (trig.Source == "chat" && trig.From == feishuKind)) {
 				reFromFeishu = true
 			}
 		}
 	}
-	externalOrigin := sp.isExternalReplyOriginLocked(thread, tp, re, reID, originChain, sm, reFromFeishu, now)
-	peerRef, suppressMention := sp.peerReplyMetaLocked(reID, re)
+	externalOrigin := sp.isExternalReplyOriginLocked(thread, tp, re, effReID, originChain, sm, reFromFeishu, now)
+	peerRef, suppressMention := sp.peerReplyMetaLocked(effReID, re)
 	e := sp.addEntryReplyWithOriginLocked("collie", thread, text, peerRef, "", re, opts, check, externalOrigin, fs...)
 	if normalizeThreadID(thread) == mainThread {
 		sp.clearRouterActivityLocked()
@@ -541,7 +547,7 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 		effectiveTopic = sp.effectiveEntryTopicDisplayLocked(e)
 	}
 	if effectiveTopic == "" {
-		if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+		if tid := strings.TrimPrefix(strings.TrimSpace(effReID), "#"); tid != "" {
 			if trig := sp.findTriggerLocked(tid); trig != nil {
 				if ttp := cleanTopic(trig.Topic); ttp != "" {
 					effectiveTopic = ttp
@@ -551,7 +557,7 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	}
 	effectiveWorkerLabel := sp.effectiveEntryWorkerLabelLocked(e)
 	if effectiveWorkerLabel == "" {
-		if tid := strings.TrimPrefix(strings.TrimSpace(reID), "#"); tid != "" {
+		if tid := strings.TrimPrefix(strings.TrimSpace(effReID), "#"); tid != "" {
 			if trig := sp.findTriggerLocked(tid); trig != nil && trig.Source == "worker" {
 				wname := strings.TrimSpace(trig.Ref)
 				if wname == "" {
@@ -617,11 +623,18 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 		}
 	}
 	var warn string
-	if strings.TrimSpace(reID) != "" && re == nil {
+	if reWarn != "" {
+		warn = reWarn
+	} else if strings.TrimSpace(reID) != "" && re == nil {
 		warn = "--re " + reID + " is not an event or message I know; the reply went out without it"
 	}
 	if n := replyLen(text); limit > 0 && n > limit {
-		warn = fmt.Sprintf("reply is %d characters; chat replies are usually ≤%d. Fine if the human asked for detail or the result needs a list; otherwise keep the next one shorter", n, limit)
+		lenWarn := fmt.Sprintf("reply is %d characters; chat replies are usually ≤%d. Fine if the human asked for detail or the result needs a list; otherwise keep the next one shorter", n, limit)
+		if warn != "" {
+			warn += "; " + lenWarn
+		} else {
+			warn = lenWarn
+		}
 	}
 	return e, warn
 }

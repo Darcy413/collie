@@ -1069,11 +1069,11 @@
 .md-table-vp.is-scroll-ready::after { transition: opacity .16s ease; }
 .md-table-vp::before {
   left: var(--sticky-col-w, 0px);
-  background: linear-gradient(to right, var(--bg), transparent);
+  background: linear-gradient(to right, var(--md-table-bg, var(--bg)), transparent);
 }
 .md-table-vp::after {
   right: 0;
-  background: linear-gradient(to left, var(--bg) 22%, transparent);
+  background: linear-gradient(to left, var(--md-table-bg, var(--bg)) 22%, transparent);
 }
 .md-table-vp.can-scroll-l::before { opacity: 1; }
 .md-table-vp.can-scroll-r::after { opacity: 1; }
@@ -1131,12 +1131,13 @@
 .md-table-vp.is-scrollable thead th:first-child,
 .md-table-vp.is-scrollable tbody th:first-child {
   position: sticky; inset-inline-start: 0; z-index: 2;
-  background: var(--bg);
+  background: transparent;
   box-shadow: none;
   transition: box-shadow .16s ease;
 }
 .md-table-vp.can-scroll-l thead th:first-child,
 .md-table-vp.can-scroll-l tbody th:first-child {
+  background: var(--md-table-bg, var(--bg));
   box-shadow: inset -1px 0 0 var(--line), 4px 0 10px -4px rgba(0, 0, 0, .06);
 }
 :root[data-theme="dark"] .md-table-vp.can-scroll-l thead th:first-child,

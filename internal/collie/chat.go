@@ -2769,8 +2769,8 @@ type Approval struct {
 }
 
 var (
-	numberedRe  = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.{1,90}?)\s*$`)
-	cursorRe    = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,90}?)\s*$`)
+	numberedRe  = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.{1,220}?)\s*$`)
+	cursorRe    = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,220}?)\s*$`)
 	hintRe      = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
 	idleBelowRe = regexp.MustCompile(`(?i)^\s*[❯›>]\s*$|\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b`)
 	frameRe     = regexp.MustCompile(`^[\s│┃|╭╮╰╯─━═┌┐└┘╌┄┈]*$`)
@@ -2832,9 +2832,14 @@ func parseApproval(screen string) Approval {
 	}
 	start := end
 	numbered := numberedRe.MatchString(lines[end])
-	// A narrow pane wraps long options onto deeper-indented lines.
+	// A narrow pane wraps long options onto deeper-indented lines (or hard-wraps
+	// at column 0 when an option carries a long command/path prefix).
 	wrapped := func(l string) bool {
 		return strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) >= 4 && !numberedRe.MatchString(l)
+	}
+	softWrapped := func(l string) bool {
+		t := strings.TrimSpace(l)
+		return t != "" && !numberedRe.MatchString(l) && !hintRe.MatchString(l) && !idleBelowRe.MatchString(l)
 	}
 	digit := func(l string) int {
 		if m := numberedRe.FindStringSubmatch(l); m != nil {
@@ -2856,6 +2861,19 @@ func parseApproval(screen string) Approval {
 		if numbered && first > 1 && wrapped(prev) {
 			start--
 			continue
+		}
+		// Hard-wrapped or 2-space-indented continuation lines between numbered
+		// options (e.g. `2. Yes, and always allow ...` wrapping onto the next
+		// line before `3. Yes, and always allow ...`).
+		if numbered && first > 1 && softWrapped(prev) {
+			j := start - 1
+			for steps := 0; steps < 4 && j > 0 && softWrapped(lines[j]); steps++ {
+				j--
+			}
+			if d := digit(lines[j]); d >= 0 && d == first-1 {
+				start--
+				continue
+			}
 		}
 		// Claude's question box sets its last options apart with a rule
 		// ("4. Type something." ── "5. Chat about this"): one menu if the
@@ -2880,6 +2898,23 @@ func parseApproval(screen string) Approval {
 	}
 	for numbered && start < end && !numberedRe.MatchString(lines[start]) {
 		start++
+	}
+	// Trailing wrapped continuation lines of the final numbered option
+	// (e.g. a wrapped path + "(Persist to settings.json)" below option 3).
+	if numbered && first == 1 {
+		for steps := 0; steps < 3 && end+1 < len(lines); steps++ {
+			next := lines[end+1]
+			if !softWrapped(next) {
+				break
+			}
+			prevLine := lines[end]
+			indented := len(next)-len(strings.TrimLeft(next, " ")) >= 2
+			hardWrap := width >= 40 && cells(strings.TrimRight(prevLine, " ")) >= width-16
+			if !indented && !hardWrap {
+				break
+			}
+			end++
+		}
 	}
 	// Cursor menus may continue below the ❯ line.
 	for !numbered && end+1 < len(lines) && strings.HasPrefix(lines[end+1], "  ") && strings.TrimSpace(lines[end+1]) != "" &&
@@ -2906,7 +2941,7 @@ func parseApproval(screen string) Approval {
 		if numbered {
 			m := numberedRe.FindStringSubmatch(l)
 			if m == nil {
-				if n := len(a.Choices); n > 0 && wrapped(l) {
+				if n := len(a.Choices); n > 0 && (wrapped(l) || softWrapped(l)) {
 					// The terminal wraps a line only when the next word does
 					// not fit; a line that would have fit explains the option.
 					c, t := &a.Choices[n-1], strings.TrimSpace(l)
@@ -2914,7 +2949,7 @@ func parseApproval(screen string) Approval {
 					switch {
 					case c.Desc != "":
 						c.Desc += " " + t
-					case cells(above)+1+cells(strings.Fields(t)[0]) <= width:
+					case wrapped(l) && cells(above)+1+cells(strings.Fields(t)[0]) <= width:
 						c.Desc = t
 					default:
 						c.Label += " " + t

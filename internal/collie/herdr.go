@@ -148,7 +148,7 @@ func isHerdrTransientDialErr(err error) bool {
 
 func isHerdrIdempotentRead(method string) bool {
 	switch method {
-	case "workspace.list", "pane.list", "agent.list", "agent.get", "pane.get", "pane.read", "pane.layout":
+	case "workspace.list", "pane.list", "agent.list", "agent.get", "pane.get", "pane.read", "pane.layout", "pane.process_info":
 		return true
 	}
 	return false
@@ -481,6 +481,21 @@ type Rect struct {
 	Height int `json:"height"`
 }
 
+type PaneProcess struct {
+	PID     int      `json:"pid"`
+	Name    string   `json:"name"`
+	Argv    []string `json:"argv"`
+	Cmdline string   `json:"cmdline"`
+	Cwd     string   `json:"cwd"`
+}
+
+type PaneProcessInfo struct {
+	PaneID              string        `json:"pane_id"`
+	ShellPID            int           `json:"shell_pid"`
+	ForegroundGroupID   int           `json:"foreground_process_group_id"`
+	ForegroundProcesses []PaneProcess `json:"foreground_processes"`
+}
+
 func (h *Herdr) Workspaces(ctx context.Context) ([]Workspace, error) {
 	var r struct {
 		Workspaces []Workspace `json:"workspaces"`
@@ -515,6 +530,14 @@ func (h *Herdr) Read(ctx context.Context, paneID, source, format string, lines i
 	}
 	err := h.Call(ctx, "pane.read", p, &r)
 	return r.Read, err
+}
+
+func (h *Herdr) ProcessInfo(ctx context.Context, paneID string) (PaneProcessInfo, error) {
+	var r struct {
+		ProcessInfo PaneProcessInfo `json:"process_info"`
+	}
+	err := h.Call(ctx, "pane.process_info", map[string]any{"pane_id": paneID}, &r)
+	return r.ProcessInfo, err
 }
 
 func (h *Herdr) PaneSize(ctx context.Context, paneID string) (Rect, error) {

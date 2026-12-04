@@ -264,6 +264,7 @@ func (sp *Super) tick(parent context.Context) {
 	} else if sp.herdrWasDown {
 		sp.herdrWasDown = false
 		sp.routerLaunchAt = time.Time{} // allow immediate router recovery after herdr restarts
+		sp.bypassVerified = nil         // re-verify live bypass/model flags on panes herdr restored
 		herdrRecovered = true
 		log.Printf("super: local herdr reconnected")
 	}
@@ -341,6 +342,9 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		}
 		if !alive {
+			if sp.bypassRelaunching[w.Name] {
+				continue
+			}
 			if w.Status != "starting" && w.Status != "failed" {
 				readyAt := sp.workerReadyAt[w.Name]
 				// Causality guard: if this live snapshot started before the worker
@@ -759,6 +763,13 @@ func (sp *Super) tick(parent context.Context) {
 		sp.ensureRouter(ctx)
 	}
 
+	if !askPermissions && !sp.handingOver() && !sp.dreaming() && !sp.isHubUpdating() {
+		if sp.reconcileLiveBypassFlags(ctx, live, localOK, now) {
+			delete(live, routerName)
+			routerAlive = false
+		}
+	}
+
 	routerStale := sp.detectRouterStaleWorking(ctx, live, now)
 	routerAckActed := sp.verifyRouterPendingAck(ctx, live, routerStale, now)
 
@@ -858,6 +869,157 @@ func (sp *Super) tick(parent context.Context) {
 	// 5. Watchdog & lossless worker hibernation GC.
 	sp.watchdogAt(ctx, live, routerAlive, routerStale, now)
 	sp.maybeRunWorkerGC(parent, live, answered, now)
+}
+
+// reconcileLiveBypassFlags inspects unverified native CLI (agy/claude/codex)
+// router and worker panes in bypass mode via herdr's pane.process_info.
+// When herdr restarted and restored a bare resume command (such as
+// `agy --conversation <id>`) without bypass/model flags, idle panes are
+// losslessly relaunched with full flags immediately while active panes are
+// flagged to self-heal as soon as their current turn settles.
+// Returns true if the router pane was relaunched during this tick.
+func (sp *Super) reconcileLiveBypassFlags(ctx context.Context, live map[string]liveAgent, localOK bool, now time.Time) bool {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil {
+		return false
+	}
+	type target struct {
+		isRouter    bool
+		name        string
+		pane        string
+		kind        string
+		status      string
+		session     string
+		wantModel   string
+		needsHeal   bool
+		canRelaunch bool
+	}
+	var checkList []target
+
+	sp.mu.Lock()
+	eff := sp.effectiveRouterSettingsLocked()
+	if eff.AskPermissions {
+		sp.mu.Unlock()
+		return false
+	}
+	if ra, ok := live[routerName]; ok && localOK && ra.Pane != "" && !sp.routerLaunching && !ra.LaunchPending {
+		rk := kinds[ra.Kind]
+		if rk == "" {
+			rk = kinds[eff.RouterKind]
+		}
+		if isNativeBypassCheckedKind(rk) && (sp.routerNeedsBypassRelaunch || !sp.bypassVerified[ra.Pane]) {
+			idle := (ra.Status == "idle" || ra.Status == "done") && sp.routerAskedAt.IsZero() && !sp.routerRetrying
+			checkList = append(checkList, target{
+				isRouter:    true,
+				name:        routerName,
+				pane:        ra.Pane,
+				kind:        rk,
+				status:      ra.Status,
+				session:     strings.TrimSpace(ra.Session),
+				wantModel:   strings.TrimSpace(eff.RouterModel),
+				needsHeal:   sp.routerNeedsBypassRelaunch,
+				canRelaunch: idle,
+			})
+		}
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Hibernating || w.Stopped || w.PaneID == "" || sp.bypassRelaunching[w.Name] {
+			continue
+		}
+		a, alive := live[w.Name]
+		if !alive || a.Pane == "" || a.LaunchPending {
+			continue
+		}
+		wk := kinds[a.Kind]
+		if wk == "" {
+			wk = kinds[w.Kind]
+		}
+		if !isNativeBypassCheckedKind(wk) {
+			continue
+		}
+		needs := sp.workerNeedsBypassRelaunch[w.Name]
+		if !needs && sp.bypassVerified[a.Pane] {
+			continue
+		}
+		sess := strings.TrimSpace(a.Session)
+		if sess == "" {
+			sess = strings.TrimSpace(w.Session)
+		}
+		idle := (a.Status == "idle" || a.Status == "done") && (w.Status == "idle" || w.Status == "done") && sess != ""
+		checkList = append(checkList, target{
+			name:        w.Name,
+			pane:        a.Pane,
+			kind:        wk,
+			status:      a.Status,
+			session:     sess,
+			needsHeal:   needs,
+			canRelaunch: idle,
+		})
+	}
+	sp.mu.Unlock()
+
+	routerRelaunched := false
+	for _, c := range checkList {
+		drifted := c.needsHeal
+		if !drifted {
+			pctx, pcancel := context.WithTimeout(ctx, 3*time.Second)
+			pi, err := sp.s.herdr.ProcessInfo(pctx, c.pane)
+			pcancel()
+			if err != nil {
+				continue
+			}
+			var matched *PaneProcess
+			for i := range pi.ForegroundProcesses {
+				if matchesNativeAgentProcess(c.kind, pi.ForegroundProcesses[i]) {
+					matched = &pi.ForegroundProcesses[i]
+					break
+				}
+			}
+			if matched == nil {
+				continue
+			}
+			argv := processArgv(*matched)
+			if len(argv) == 0 {
+				continue
+			}
+			drifted = liveArgvMissingBypass(c.kind, argv)
+			if !drifted && c.isRouter {
+				drifted = liveArgvBareRestoreMissingModel(c.kind, c.wantModel, argv)
+			}
+			if !drifted {
+				sp.mu.Lock()
+				if sp.bypassVerified == nil {
+					sp.bypassVerified = map[string]bool{}
+				}
+				sp.bypassVerified[c.pane] = true
+				sp.mu.Unlock()
+				continue
+			}
+			log.Printf("bypass self-heal: detected stripped launch flags on %s (%s, pane=%s, status=%s, argv=%q)", c.name, c.kind, c.pane, c.status, strings.Join(argv, " "))
+		}
+		if c.isRouter {
+			if c.canRelaunch {
+				if sp.relaunchRouterWithFlags(ctx, c.pane, c.kind, c.session) {
+					routerRelaunched = true
+				}
+			} else {
+				sp.mu.Lock()
+				sp.routerNeedsBypassRelaunch = true
+				sp.mu.Unlock()
+			}
+		} else {
+			if c.canRelaunch {
+				sp.relaunchWorkerWithBypass(ctx, c.name, c.pane, c.kind, c.session)
+			} else {
+				sp.mu.Lock()
+				if sp.workerNeedsBypassRelaunch == nil {
+					sp.workerNeedsBypassRelaunch = map[string]bool{}
+				}
+				sp.workerNeedsBypassRelaunch[c.name] = true
+				sp.mu.Unlock()
+			}
+		}
+	}
+	return routerRelaunched
 }
 
 // fromHuman keeps what the human said in the chat.
@@ -1402,6 +1564,28 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	}
 	bin := sp.binForTarget(target)
 	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, promptList)
+
+	if target == routerName {
+		sp.mu.Lock()
+		if sp.routerDelivering == nil {
+			sp.routerDelivering = map[string]bool{}
+		}
+		for _, t := range list {
+			if t != nil && t.ID != "" {
+				sp.routerDelivering[t.ID] = true
+			}
+		}
+		sp.mu.Unlock()
+		defer func() {
+			sp.mu.Lock()
+			for _, t := range list {
+				if t != nil && t.ID != "" {
+					delete(sp.routerDelivering, t.ID)
+				}
+			}
+			sp.mu.Unlock()
+		}()
+	}
 
 	err := sp.s.herdr.Prompt(ctx, target, prompt)
 	var he *HerdrError

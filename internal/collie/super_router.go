@@ -415,10 +415,14 @@ func (sp *Super) writeRouterFiles() error {
 		}
 	}
 	sp.routerDocChanged(dir, docBytes)
+	if err := sp.writeRouterGuardFiles(dir); err != nil {
+		log.Printf("router guard files: %v", err)
+	}
 	// Claude Code asks before every shell command; the router's whole job is
-	// running the collie CLI and keeping memory/, so allow exactly that.
+	// running the collie CLI and keeping memory/, so allow strictly that
+	// (dream-only unrestricted shell inspection lives in memoryRules/dreamArgsLocked).
 	perms, _ := json.MarshalIndent(map[string]any{"permissions": map[string]any{
-		"allow": collieAllow(sp.bin, append(memoryRules(dir),
+		"allow": collieAllow(sp.bin, append(routerMemoryRules(dir),
 			// Read-only peeks at a worker's terminal.
 			"Bash(herdr agent read:*)", "Bash(herdr agent list:*)", "Bash(herdr agent get:*)", "Bash(herdr pane read:*)")...),
 	}}, "", "  ")
@@ -430,7 +434,109 @@ func (sp *Super) writeRouterFiles() error {
 	return nil
 }
 
-const agentFatalErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|(?:please\s+)?(?:run|type|use)\s+/login\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired)\b|invalid api key|not\s+signed\s+in|not\s+logged\s+in|not\s+authenticated|\bunauthenticated\b|authentication\s+(?:required|failed|timed?\s*out)|please\s+(?:sign|log)\s*in|select\s+login\s+method|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|quota\s+(?:reached|exceeded|exhausted|limit)|exceeded\s+your(?:\s+\w+){0,2}\s+quota|\binsufficient[_\s-]+quota\b|usage\s+limit|spending\s+limit|billing\s+limit|(?:daily|weekly|monthly|5[\s-]*hour)\s+limit|limit\s+reached|hit\s+your(?:\s+\w+){0,2}\s+limit|reached\s+your(?:\s+\w+){0,2}\s+limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit\s+balance|insufficient\s+(?:balance|credits?)|out\s+of\s+credits?|unexpected status \d{3}|未登录|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|请重新登录|额度已?(?:用完|耗尽|满|不足|达到上限)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足`
+const (
+	routerAgySettingsFile    = ".agy-router-settings.json"
+	routerClaudeGuardRelPath = ".claude/router-guard.json"
+)
+
+func dedupCleanPaths(paths ...string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		p = filepath.Clean(p)
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+		if res, err := filepath.EvalSymlinks(p); err == nil {
+			res = filepath.Clean(res)
+			if res != "" && !seen[res] {
+				seen[res] = true
+				out = append(out, res)
+			}
+		}
+	}
+	return out
+}
+
+func (sp *Super) routerAgySettingsPath() string {
+	if sp == nil || sp.dir == "" {
+		return ""
+	}
+	return filepath.Join(sp.routerDir(), routerAgySettingsFile)
+}
+
+func (sp *Super) routerClaudeGuardPath() string {
+	if sp == nil || sp.dir == "" {
+		return ""
+	}
+	return filepath.Join(sp.routerDir(), routerClaudeGuardRelPath)
+}
+
+// agyRouterSettings builds session-scoped Antigravity CLI settings for the
+// router: non-workspace access is confined to ~/.collie (router/, uploads/,
+// token/addr via --add-dir and read_file/write_file grants), terminal bwrap
+// sandbox is disabled so collie CLI always reads ~/.collie/token cleanly, and
+// direct git execution is denied so coding/repo inspection stays on workers.
+func agyRouterSettings(collieRoot, routerDir, bin string) map[string]any {
+	allow := []string{"command(collie)"}
+	if b := strings.TrimSpace(bin); b != "" && b != "collie" {
+		allow = append(allow, "command("+b+")")
+	}
+	allow = append(allow, "command(herdr)")
+	for _, p := range dedupCleanPaths(collieRoot) {
+		allow = append(allow, "read_file("+p+")")
+	}
+	for _, p := range dedupCleanPaths(routerDir) {
+		allow = append(allow, "write_file("+p+")")
+	}
+	return map[string]any{
+		"allowNonWorkspaceAccess": false,
+		"enableTerminalSandbox":   false,
+		"permissions": map[string]any{
+			"allow": allow,
+			"deny":  []string{"command(git)"},
+		},
+	}
+}
+
+// claudeRouterGuardSettings builds a router-only Claude Code --settings overlay
+// (never loaded by unattended dream runs) that denies direct git and notebook
+// editing while leaving memory/, uploads/, collie CLI, and herdr peeks intact.
+func claudeRouterGuardSettings() map[string]any {
+	return map[string]any{
+		"permissions": map[string]any{
+			"deny": []string{"NotebookEdit", "Bash(git:*)"},
+		},
+	}
+}
+
+func (sp *Super) writeRouterGuardFiles(dir string) error {
+	if sp == nil || sp.dir == "" || dir == "" {
+		return nil
+	}
+	agyCfg, err := json.MarshalIndent(agyRouterSettings(sp.dir, dir, sp.bin), "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, routerAgySettingsFile), agyCfg, 0o600); err != nil {
+		return err
+	}
+	claudeCfg, err := json.MarshalIndent(claudeRouterGuardSettings(), "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, routerClaudeGuardRelPath), claudeCfg, 0o600)
+}
+
+const agentFatalErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|(?:please\s+)?(?:run|type|use)\s+/login\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired)\b|invalid api key|not\s+signed\s+in|not\s+logged\s+in|not\s+authenticated|\bunauthenticated\b|authentication\s+(?:required|failed|timed?\s*out)|please\s+(?:sign|log)\s*in|select\s+login\s+method|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|quota\s+(?:reached|exceeded|exhausted|limit)|exceeded\s+your(?:\s+\w+){0,2}\s+quota|\binsufficient[_\s-]+quota\b|usage\s+limit|spending\s+limit|billing\s+limit|(?:daily|weekly|monthly|5[\s-]*hour)\s+limit|limit\s+reached|hit\s+your(?:\s+\w+){0,2}\s+limit|reached\s+your(?:\s+\w+){0,2}\s+limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit\s+balance|insufficient\s+(?:balance|credits?)|out\s+of\s+credits?|unexpected status \d{3}|rpc error\s+-32000\b|has no llm config\b|no provider is configured\b|未登录|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|请重新登录|额度已?(?:用完|耗尽|满|不足|达到上限)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足`
 
 // agentFatalErrRe matches explicit API, auth, quota, and HTTP status failures
 // from an agent CLI regardless of line prefix.
@@ -894,8 +1000,10 @@ func collieAllow(bin string, extra ...string) []string {
 	return append(rules, extra...)
 }
 
-// routerArgsLocked: the extra launch flags plus the chosen model and effort.
-func (sp *Super) routerArgsLocked() []string {
+// routerBaseArgsLocked builds the router's base launch flags (extra args +
+// model/effort + bypass) without router-only tool/directory guardrails so
+// unattended dream sessions can inherit the base launch config cleanly.
+func (sp *Super) routerBaseArgsLocked() []string {
 	st := sp.effectiveRouterSettingsLocked()
 	if sp.s != nil {
 		if p := sp.s.localStandalonePlugin(st.RouterKind); p != nil {
@@ -905,6 +1013,145 @@ func (sp *Super) routerArgsLocked() []string {
 	}
 	args := append(append([]string{}, st.RouterArgs...), modelArgs(st.RouterKind, st.RouterModel, st.RouterEffort)...)
 	return withBypass(args, st.RouterKind, st.AskPermissions)
+}
+
+func argsHaveFlag(args []string, flag string) bool {
+	prefix := flag + "="
+	for _, a := range args {
+		if a == flag || strings.HasPrefix(a, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// routerGuardArgsLocked appends lightweight, engine-native tool/directory
+// guardrails for the router session itself (never applied to dream or workers).
+func (sp *Super) routerGuardArgsLocked(kind string, existing []string) []string {
+	if sp == nil || sp.dir == "" {
+		return nil
+	}
+	canon := kinds[strings.ToLower(strings.TrimSpace(kind))]
+	switch canon {
+	case "agy":
+		var out []string
+		for _, p := range dedupCleanPaths(sp.dir) {
+			out = append(out, "--add-dir", p)
+		}
+		if !argsHaveFlag(existing, "--settings") {
+			if p := sp.routerAgySettingsPath(); p != "" {
+				out = append(out, "--settings", p)
+			}
+		}
+		return out
+	case "claude":
+		var out []string
+		for _, p := range dedupCleanPaths(sp.dir) {
+			out = append(out, "--add-dir", p)
+		}
+		if !argsHaveFlag(existing, "--settings") {
+			if p := sp.routerClaudeGuardPath(); p != "" {
+				out = append(out, "--settings", p)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// routerArgsLocked: the extra launch flags plus the chosen model, effort,
+// bypass flag, and engine-native router tool/directory guardrails.
+func (sp *Super) routerArgsLocked() []string {
+	st := sp.effectiveRouterSettingsLocked()
+	args := sp.routerBaseArgsLocked()
+	if sp.s != nil && sp.s.localStandalonePlugin(st.RouterKind) != nil {
+		return args
+	}
+	return append(args, sp.routerGuardArgsLocked(st.RouterKind, args)...)
+}
+
+// relaunchRouterWithFlags losslessly relaunches a live router pane whose
+// process argv drifted from the configured bypass/model flags (for example
+// after herdr restarts and restores a bare `agy --conversation <id>` pane).
+func (sp *Super) relaunchRouterWithFlags(ctx context.Context, oldPane, canonKind, sessionID string) bool {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil || oldPane == "" {
+		return false
+	}
+	now := sp.now()
+	sp.mu.Lock()
+	if sp.routerLaunching || sp.handover != nil || sp.dream != nil || sp.hubUpdating {
+		sp.mu.Unlock()
+		return false
+	}
+	if sp.bypassRelaunchAt == nil {
+		sp.bypassRelaunchAt = map[string]time.Time{}
+	}
+	if last := sp.bypassRelaunchAt[routerName]; !last.IsZero() && now.Sub(last) < 45*time.Second {
+		sp.mu.Unlock()
+		return false
+	}
+	eff := sp.effectiveRouterSettingsLocked()
+	rkind := kinds[eff.RouterKind]
+	if rkind == "" {
+		rkind = canonKind
+	}
+	if !isNativeBypassCheckedKind(rkind) {
+		sp.mu.Unlock()
+		return false
+	}
+	sp.routerLaunching = true
+	sp.bypassRelaunchAt[routerName] = now
+	sp.routerNeedsBypassRelaunch = false
+	routerArgs := sp.routerArgsLocked()
+	launchCfg := routerLaunchOf(eff)
+	runCfg := [2]string{eff.RouterModel, effectiveEffort(eff.RouterKind, eff.RouterModel, eff.RouterEffort)}
+	sp.mu.Unlock()
+
+	defer func() {
+		sp.mu.Lock()
+		sp.routerLaunching = false
+		sp.mu.Unlock()
+	}()
+
+	if err := sp.writeRouterFiles(); err != nil {
+		log.Printf("router bypass relaunch: writeRouterFiles: %v", err)
+	}
+	closeCtx, closeCancel := context.WithTimeout(ctx, 8*time.Second)
+	sp.closeRouterWorkspaces(closeCtx, oldPane)
+	closeCancel()
+
+	args := append(resumeArgs(rkind, strings.TrimSpace(sessionID)), routerArgs...)
+	lctx, lcancel := context.WithTimeout(ctx, 90*time.Second)
+	paneID, _, err := sp.s.startAgent(lctx, "", rkind, routerName, sp.routerDir(), routerLabel, args)
+	lcancel()
+
+	var he *HerdrError
+	if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
+		log.Printf("router bypass relaunch failed (kind=%s session=%s): %v", rkind, sessionID, err)
+		sp.mu.Lock()
+		sp.routerNeedsBypassRelaunch = true
+		sp.mu.Unlock()
+		return false
+	}
+
+	sp.mu.Lock()
+	sp.setRouterRun(runCfg)
+	sp.setRouterLaunch(launchCfg)
+	sp.routerWasAlive = true
+	if strings.TrimSpace(sessionID) == "" {
+		sp.routerFresh = true
+	}
+	if sp.bypassVerified == nil {
+		sp.bypassVerified = map[string]bool{}
+	}
+	delete(sp.bypassVerified, oldPane)
+	if paneID != "" {
+		sp.bypassVerified[paneID] = true
+	}
+	sp.mu.Unlock()
+	log.Printf("router bypass relaunch succeeded: kind=%s pane=%s->%s resumed=%v", rkind, oldPane, paneID, strings.TrimSpace(sessionID) != "")
+	return true
 }
 
 // The model and effort the router was launched with, kept across hub restarts.
