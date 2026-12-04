@@ -130,7 +130,7 @@ func modelArgs(kind, model, effort string) []string {
 		if effort != "" {
 			a = append(a, "-c", "model_reasoning_effort="+strconvQuote(effort))
 		}
-	case "claude", "agy", "pi", "omp":
+	case "claude", "agy", "pi", "omp", windowsCodexKind:
 		if model != "" {
 			a = append(a, "--model", model)
 		}
@@ -224,6 +224,10 @@ func (s *Server) probeModels(ctx context.Context, kind string, plugin *AgentPlug
 			s.claudeModels(info)
 		case "codex":
 			s.codexModels(ctx, info)
+		case windowsCodexKind:
+			if inst, err := findWindowsCodex(s.home); err == nil {
+				info.Models = codexModelListWithEnv(ctx, inst.bin, windowsCodexEnv(os.Environ()))
+			}
 		case "agy":
 			s.agyModels(ctx, info)
 		case "doubao":
@@ -442,7 +446,12 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) {
 
 // codexModelList asks a short-lived `codex app-server` (stdio, JSON lines).
 func codexModelList(ctx context.Context, bin string) []ModelOpt {
+	return codexModelListWithEnv(ctx, bin, nil)
+}
+
+func codexModelListWithEnv(ctx context.Context, bin string, env []string) []ModelOpt {
 	cmd := exec.CommandContext(ctx, bin, "app-server")
+	cmd.Env = env
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
 	if cmd.Start() != nil {

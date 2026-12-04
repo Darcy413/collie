@@ -2439,7 +2439,7 @@
   // nothing, so until there's a title use the folder it works in.
   const autoName = (n) => {
     const s = n || "";
-    if (/^(claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi)-\d+$/.test(s)) return true;
+    if (/^(claude|codex|windows-codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi)-\d+$/.test(s)) return true;
     const m = /^([a-z0-9][a-z0-9_-]*)-\d+$/.exec(s);
     return !!(m && pluginById.has(m[1]));
   };

@@ -1787,7 +1787,7 @@
   }
   function settingsWorkerKindOptsHTML(v, machine = "") {
     const cur = v === "oh-my-pi" ? "omp" : v === "cursor-agent" ? "cursor" : v;
-    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
+    const builtins = [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["windows-codex", "Codex (Windows)", "windows-codex"], ["antigravity", "Antigravity", "agy"], ["doubao", "Doubao", "doubao"], ["cursor", "Cursor", "cursor"], ["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]];
     const plugins = standalonePluginsFor(machine || "");
     const out = builtins.map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${cur === k ? "selected" : ""}>${l}</option>`);
     for (const p of plugins) {

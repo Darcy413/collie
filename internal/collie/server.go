@@ -203,7 +203,7 @@ func resumeArgs(agent, session string) []string {
 		return []string{"resume", session}
 	case "agy":
 		return []string{"--conversation", session}
-	case "doubao", "cursor", "pi", "omp":
+	case "doubao", "cursor", "pi", "omp", windowsCodexKind:
 		return []string{"--resume", session}
 	default:
 		if pluginIDRe.MatchString(agent) && !pluginReservedID[agent] {
@@ -214,16 +214,17 @@ func resumeArgs(agent, session string) []string {
 }
 
 var kinds = map[string]string{
-	"claude":       "claude",
-	"codex":        "codex",
-	"antigravity":  "agy",
-	"agy":          "agy",
-	"doubao":       "doubao",
-	"cursor":       "cursor",
-	"cursor-agent": "cursor",
-	"pi":           "pi",
-	"omp":          "omp",
-	"oh-my-pi":     "omp",
+	"claude":         "claude",
+	"codex":          "codex",
+	"antigravity":    "agy",
+	"agy":            "agy",
+	"doubao":         "doubao",
+	"cursor":         "cursor",
+	"cursor-agent":   "cursor",
+	"pi":             "pi",
+	"omp":            "omp",
+	"oh-my-pi":       "omp",
+	windowsCodexKind: windowsCodexKind,
 }
 
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)

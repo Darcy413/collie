@@ -142,6 +142,8 @@ func explicitSessionArg(kind string, args []string) string {
 			}
 		}
 		return ""
+	case windowsCodexKind:
+		return claudeSessionArg(args) // same --resume form, separate kind/store
 	case "agy":
 		return agyConversationArg(args)
 	}
@@ -632,6 +634,10 @@ func (s *Server) findTranscriptByExplicitID(kind, id string) (path, format strin
 		root := envOr("CODEX_HOME", filepath.Join(s.home, ".codex"))
 		if m, _ := tccPermGuard.glob(filepath.Join(root, "sessions", "*", "*", "*", "rollout-*"+id+".jsonl")); len(m) > 0 {
 			return m[len(m)-1], "codex"
+		}
+	case windowsCodexKind:
+		if p := filepath.Join(s.bridgeTranscriptDir(kind), id+".jsonl"); isFile(p) {
+			return p, "codex"
 		}
 	case "agy":
 		brain := filepath.Join(s.agyCLIHome(), "brain")
