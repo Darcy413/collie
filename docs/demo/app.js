@@ -47399,7 +47399,7 @@
   const npTabsEl = $("#np-tabs"), npTabThreadsBtn = $("#np-tab-threads"), npTabNotesBtn = $("#np-tab-notes"), npTabPinsBtn = $("#np-tab-pins");
   const npSecTasksEl = $("#np-sec-tasks"), npPanelThreadsEl = $("#np-panel-threads"), npPanelTasksEl = $("#np-panel-tasks"), npPanelPinsEl = $("#np-panel-pins");
   const npTasksMoreEl = $("#np-tasks-more"), npThreadsMoreEl = $("#np-threads-more"), npPinsMoreEl = $("#np-pins-more");
-  const npExpBtn = $("#np-exp-btn"), npRefEl = $("#np-ref"), npFootEl = $("#np-summary-strip");
+  const npExpBtn = $("#np-exp-btn");
   const npSecPlansEl = $("#np-sec-plans"), npPlansCountEl = $("#np-plans-count"), npPlansMoreEl = $("#np-plans-more");
   const npPlansListEl = $("#np-plans-list"), npPlansTreeEl = $("#np-plans-tree"), npPlansGroupsEl = $("#np-plans-groups"), npPlansFootEl = $("#np-plans-foot");
   const npDateEl = $("#np-date"), npHeadEl = $("#np-head"), npBodyEl = $("#np-body");
@@ -47557,26 +47557,9 @@
       }
     }
   }
-  function renderNotebookSummaryStrip() {
-    if (!npFootEl) return;
-    const data = notebookData || {};
-    const plans = Array.isArray(data.plans) ? data.plans : [];
-    const files = Array.isArray(data.artifacts) ? data.artifacts : [];
-    const timers = Array.isArray(data.timers) ? data.timers : [];
-    const chips = [];
-    if (plans.length > 0) {
-      const done = data.okr?.counts ? (data.okr.counts.done || 0) : plans.filter((p) => p && (p.status === "done" || p.state === "done")).length;
-      chips.push(`<button type="button" class="np-chip" data-np-chip="plans">${esc(tx("notes.footGoals", "目标"))} <b>${done}/${data.okr?.counts?.total || plans.length}</b> ${esc(tx("notes.footDone", "完成"))}</button>`);
-    }
-    chips.push(`<button type="button" class="np-chip" data-np-chip="files">${esc(tx("notes.footFiles", "产物"))} <b>${files.length}</b></button>`);
-    if (timers.length > 0) {
-      chips.push(`<button type="button" class="np-chip" data-np-chip="timers" title="${esc(timers[0].text || "")}">${esc(tx("notes.footTimer", "定时"))} <b>${esc(formatNotebookTimerClock(timers[0].next_run) || String(timers.length))}</b></button>`);
-    }
-    npFootEl.innerHTML = chips.join("");
-  }
-  function syncNotebookExpanded(opts = {}) {
+  function syncNotebookExpanded() {
     if (!notesPane) return;
-    const exp = !!notesExpanded, wasExp = notesPane.classList.contains("is-expanded");
+    const exp = !!notesExpanded;
     notesPane.classList.toggle("is-expanded", exp);
     notesPane.setAttribute("data-expanded", exp ? "true" : "false");
     if (npExpBtn) {
@@ -47586,9 +47569,6 @@
       npExpBtn.setAttribute("aria-label", lbl);
       npExpBtn.setAttribute("aria-pressed", exp ? "true" : "false");
     }
-    if (npRefEl) npRefEl.hidden = exp;
-    if (npFootEl) npFootEl.hidden = !exp;
-    if (opts.animate && wasExp !== exp) gmIn(exp ? npFootEl : npRefEl, exp ? "is-strip-in" : "is-gm-item-in");
     for (const el of npSecTasksEl?.querySelectorAll?.(".np-fold-more") || []) {
       if ("inert" in el && el.inert !== !exp) el.inert = !exp;
       if (el.getAttribute?.("aria-hidden") !== (exp ? "false" : "true")) el.setAttribute?.("aria-hidden", exp ? "false" : "true");
@@ -47606,17 +47586,9 @@
   function setNotesExpanded(next) {
     const want = !!next;
     threadsExpanded = want;
-    if (!want) {
-      if (typeof notesPinManage !== "undefined") notesPinManage = false;
-      if (typeof notesPinQuery !== "undefined" && notesPinQuery) {
-        notesPinQuery = "";
-        const qEl = $("#np-pin-q");
-        if (qEl) qEl.value = "";
-      }
-    }
     const changed = want !== notesExpanded;
     notesExpanded = want;
-    syncNotebookExpanded({ animate: changed });
+    syncNotebookExpanded();
     if (typeof renderNotebookPins === "function") renderNotebookPins();
     if (changed && npBodyEl) npBodyEl.scrollTop = 0;
   }
@@ -47782,7 +47754,6 @@
         : `<li class="np-empty">${esc(tx("notes.emptyTimers", "暂无待跑定时"))}</li>`;
     }
 
-    renderNotebookSummaryStrip();
     syncNotebookExpanded();
     if (done) done();
   }
@@ -47861,7 +47832,6 @@
     notesPane.setAttribute("data-side-mode", mode);
     notesPane.setAttribute("aria-label", mode === "threads" ? tx("notes.titleThreads", "小本本 · 话题") : mode === "pins" ? tx("notes.titlePins", "小本本 · 钉住") : tx("notes.title", "小本本"));
     if (!wantOpen) {
-      if (typeof notesPinManage !== "undefined") notesPinManage = false;
       const ae = document.activeElement;
       if (ae && notesPane.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     }
@@ -47912,7 +47882,6 @@
     const mode = normalizeNotesTab(nextTab);
     if (sidePaneActiveMode === mode && notesOpen) return;
     sidePaneActiveMode = mode;
-    if (typeof notesPinManage !== "undefined") notesPinManage = false;
     if (isWideNotesViewport()) persistSidePanePref(mode);
     else sidePaneOverlay = mode;
     if (mode === "notes") loadNotebook(false);
@@ -48012,28 +47981,10 @@
     if (next) { ev.preventDefault(); next.focus?.(); }
   });
   notesPane?.addEventListener("click", (ev) => {
-    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, #np-pin-filter, #np-pin-q, [data-np-pin-manage], [data-unpin], [data-goto-pin]")) return;
+    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
     if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-read-all], [data-th-inactive-toggle]")) return;
-    const chip = ev.target.closest("[data-np-chip]");
-    if (chip) {
-      ev.preventDefault(); ev.stopPropagation();
-      const k = chip.dataset.npChip;
-      if (k) { notesFolded.delete(k); store.set("notesFold", [...notesFolded]); }
-      setNotesExpanded(false);
-      if (k && typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
-          const sec = $(`#np-sec-${k}`);
-          if (sec && npBodyEl) {
-            const top = Math.max(0, (sec.offsetTop || 0) - 8);
-            if (typeof npBodyEl.scrollTo === "function") npBodyEl.scrollTo({ top, behavior: prefersReducedMotion() ? "auto" : "smooth" });
-            else npBodyEl.scrollTop = top;
-          }
-        });
-      }
-      return;
-    }
     const foldBtn = ev.target.closest("[data-np-fold]");
     if (foldBtn) { ev.preventDefault(); ev.stopPropagation(); toggleNotebookRefFold(foldBtn.dataset.npFold); return; }
     const refMoreBtn = ev.target.closest("[data-np-ref-more]");
@@ -48091,17 +48042,6 @@
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
-    if (typeof notesPinQuery !== "undefined" && notesPinQuery) {
-      notesPinQuery = "";
-      const qEl = $("#np-pin-q"); if (qEl) qEl.value = "";
-      if (typeof renderNotebookPins === "function") renderNotebookPins();
-      return;
-    }
-    if (typeof notesPinManage !== "undefined" && notesPinManage) {
-      notesPinManage = false;
-      if (typeof renderNotebookPins === "function") renderNotebookPins();
-      return;
-    }
     if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
     else if (notesExpanded) setNotesExpanded(false);
   });
@@ -48129,10 +48069,8 @@
     if (pane && !pane.hidden) { if (desktopMode) setFileW(unifiedDrawerW()); syncFileWidenUI(); }
     if (activeWorkerKey) { if (wChanged) applyWorkerWidth(); if (curWdMode() === "screen") fitWdTerm(); }
   }, { passive: true });
-  // ───────────────────────────── Notebook Pins Tab (筛选 / 分组 / 整理 / 跳回微闪)
+  // ───────────────────────────── Notebook Pins Tab (紧凑单行 / 展开分组 / 跳回微闪)
   var NOTES_COMPACT_PINS = 5;
-  var notesPinQuery = "";
-  var notesPinManage = false;
   var notesCurPinId = "";
   var _npPinsSig = "";
   var _npPinJumpTimer = 0;
@@ -48144,31 +48082,21 @@
     const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
     const isZh = curLang() === "zh";
     if (d >= new Date(y, m, day)) return { grp: "today", when: hm };
-    if (d >= new Date(y, m, day - 1)) return { grp: "yday", when: grouped ? hm : `${tx("notes.pinYesterday", "昨天")} ${hm}` };
+    if (d >= new Date(y, m, day - 1)) return { grp: "yday", when: grouped ? hm : tx("notes.pinYesterday", "昨天") };
     if (d >= new Date(y, m, day - ((now.getDay() + 6) % 7))) {
       const wds = isZh ? ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-      return { grp: "week", when: `${wds[d.getDay()]} ${hm}` };
+      return { grp: "week", when: wds[d.getDay()] };
     }
-    const md = isZh ? `${d.getMonth() + 1}月${d.getDate()}日` : `${d.getMonth() + 1}/${d.getDate()}`;
-    return { grp: "earlier", when: d.getFullYear() === y ? md : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}` };
+    const md = `${d.getMonth() + 1}/${d.getDate()}`;
+    return { grp: "earlier", when: d.getFullYear() === y ? md : `${d.getFullYear()}/${md}` };
   }
-  function highlightPinText(raw, query) {
-    const s = String(raw || ""), q = String(query || "").trim();
-    if (!q) return esc(s);
-    const i = s.toLowerCase().indexOf(q.toLowerCase());
-    return i < 0 ? esc(s) : `${esc(s.slice(0, i))}<mark>${esc(s.slice(i, i + q.length))}</mark>${esc(s.slice(i + q.length))}`;
-  }
-  function filterNotebookPins(all, query) {
-    const q = String(query || "").trim().toLowerCase();
-    return q ? all.filter((p) => `${p.summary || ""} ${p.topic || ""} ${p.role === "user" ? "我 你 you" : "collie"}`.toLowerCase().includes(q)) : all;
-  }
-  function notebookPinRowHTML(p, grouped, query) {
+  function notebookPinRowHTML(p, grouped) {
     const sum = p.summary || tx("collie.pinnedMsg", "已钉住消息");
-    const who = p?.role === "user" ? tx("common.you", "你") : "Collie";
     const ti = pinTimeInfo(p.at, grouped);
     const topic = cleanTopicText(p.topic);
+    const tip = topic ? `${sum} · ${topic}` : sum;
     const unpinLbl = tx("collie.unpin", "取消钉住");
-    return `<div class="np-pin-row${notesCurPinId === p.id ? " is-cur" : ""}" role="listitem" tabindex="0" data-goto-pin="${esc(p.id)}" title="${esc(sum)}" aria-label="${esc(sum.slice(0, 48))}"><div class="np-pin-txt">${highlightPinText(sum, query)}</div><div class="np-pin-meta"><span>${esc(who)}</span>${ti.when ? `<span>${esc(ti.when)}</span>` : ""}${topic ? `<span class="np-pin-topic">↳ ${highlightPinText(topic, query)}</span>` : ""}</div><button type="button" class="np-pin-unpin" data-unpin="${esc(p.id)}" title="${esc(unpinLbl)}" aria-label="${esc(unpinLbl)}">${ICON_X}</button></div>`;
+    return `<div class="np-pin-row${notesCurPinId === p.id ? " is-cur" : ""}" role="listitem" tabindex="0" data-goto-pin="${esc(p.id)}" title="${esc(tip)}" aria-label="${esc(sum.slice(0, 48))}"><span class="np-pin-txt">${esc(sum)}</span>${ti.when ? `<span class="np-pin-time">${esc(ti.when)}</span>` : ""}<button type="button" class="np-pin-unpin" data-unpin="${esc(p.id)}" title="${esc(unpinLbl)}" aria-label="${esc(unpinLbl)}">${ICON_X}</button></div>`;
   }
   function syncNotebookPinCurrentMark() {
     for (const row of $("#np-pins-list")?.querySelectorAll?.(".np-pin-row") || []) {
@@ -48182,7 +48110,6 @@
     const isPins = typeof sidePaneActiveMode !== "undefined" && sidePaneActiveMode === "pins";
     const expanded = typeof notesExpanded !== "undefined" && !!notesExpanded;
     if (notesCurPinId && !all.some((p) => p.id === notesCurPinId)) notesCurPinId = "";
-    if (!total && notesPinManage) notesPinManage = false;
     const extra = Math.max(0, total - NOTES_COMPACT_PINS);
     if (typeof _npHasExtraPins !== "undefined") _npHasExtraPins = extra > 0;
     const moreEl = $("#np-pins-more");
@@ -48193,26 +48120,9 @@
       }
       moreEl.hidden = !isPins || expanded || extra <= 0;
     }
-    const manageEl = $("#np-pins-manage");
-    if (manageEl) {
-      const show = isPins && expanded && total > 0;
-      manageEl.hidden = !show;
-      const lbl = notesPinManage ? tx("notes.pinDone", "完成") : tx("notes.pinManage", "整理");
-      if (manageEl.textContent !== lbl) manageEl.textContent = lbl;
-      manageEl.setAttribute("aria-pressed", String(!!notesPinManage));
-    }
-    $("#notes-pane")?.classList?.toggle("is-pin-manage", !!(isPins && expanded && notesPinManage && total > 0));
-    const filterEl = $("#np-pin-filter"), qInput = $("#np-pin-q");
-    if (filterEl) filterEl.hidden = !(expanded && total > 0);
-    if (qInput) {
-      const ph = tx("notes.pinFilter", "筛选 {n} 条钉住", { n: total });
-      if (qInput.placeholder !== ph) qInput.placeholder = ph;
-      if (qInput.value !== notesPinQuery && document.activeElement !== qInput) qInput.value = notesPinQuery;
-    }
     const listEl = $("#np-pins-list");
     if (!listEl) return;
-    const q = expanded ? notesPinQuery.trim() : "";
-    const sig = `${curLang()}|${expanded ? 1 : 0}|${notesPinManage ? 1 : 0}|${notesCurPinId}|${q}|${dayBounds()}|${all.map((p) => `${p.id}|${p.role || ""}|${p.at || ""}|${p.summary || ""}|${p.topic || ""}`).join("\x1e")}`;
+    const sig = `${curLang()}|${expanded ? 1 : 0}|${notesCurPinId}|${dayBounds()}|${all.map((p) => `${p.id}|${p.at || ""}|${p.summary || ""}|${p.topic || ""}`).join("\x1e")}`;
     if (!opts.force && sig === _npPinsSig) return;
     _npPinsSig = sig;
     if (!total) {
@@ -48220,22 +48130,17 @@
       return;
     }
     if (!expanded) {
-      listEl.innerHTML = all.slice(0, NOTES_COMPACT_PINS).map((p) => notebookPinRowHTML(p, false, "")).join("");
-      return;
-    }
-    const matched = filterNotebookPins(all, q);
-    if (!matched.length) {
-      listEl.innerHTML = `<div class="np-empty" role="status">${esc(tx("notes.pinNoMatch", "没有包含「{q}」的钉住", { q }))}</div>`;
+      listEl.innerHTML = all.slice(0, NOTES_COMPACT_PINS).map((p) => notebookPinRowHTML(p, false)).join("");
       return;
     }
     const buckets = { today: [], yday: [], week: [], earlier: [] };
-    for (const p of matched) (buckets[pinTimeInfo(p.at, true).grp] || buckets.earlier).push(p);
+    for (const p of all) (buckets[pinTimeInfo(p.at, true).grp] || buckets.earlier).push(p);
     let html = "";
     for (const [key, label] of [["today", tx("notes.pinToday", "今天")], ["yday", tx("notes.pinYesterday", "昨天")], ["week", tx("notes.pinWeek", "本周")], ["earlier", tx("notes.pinEarlier", "更早")]]) {
       const rows = buckets[key];
       if (!rows.length) continue;
       html += `<div class="np-pin-grp"><span>${esc(label)}</span><span>${rows.length}</span></div>` +
-        rows.map((p) => notebookPinRowHTML(p, key === "today" || key === "yday", q)).join("");
+        rows.map((p) => notebookPinRowHTML(p, key === "today" || key === "yday")).join("");
     }
     listEl.innerHTML = html;
   }
@@ -48254,19 +48159,13 @@
     jumpToEntry(id);
   }
   (() => {
-    const qInput = $("#np-pin-q"), listEl = $("#np-pins-list");
-    qInput?.addEventListener("input", () => { notesPinQuery = qInput.value || ""; renderNotebookPins(); });
-    qInput?.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && notesPinQuery) { ev.preventDefault(); ev.stopPropagation(); notesPinQuery = qInput.value = ""; renderNotebookPins(); }
-    });
-    $("#np-pins-manage")?.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); notesPinManage = !notesPinManage; renderNotebookPins(); });
+    const listEl = $("#np-pins-list");
     listEl?.addEventListener("click", (ev) => {
       const unpin = ev.target.closest("[data-unpin]");
       if (unpin) { ev.preventDefault(); ev.stopPropagation(); if (notesCurPinId === unpin.dataset.unpin) notesCurPinId = ""; togglePin(unpin.dataset.unpin, false); return; }
       const row = ev.target.closest("[data-goto-pin]");
       if (!row) return;
       ev.preventDefault(); ev.stopPropagation();
-      if (notesPinManage && !isWideNotesViewport()) return;
       jumpToPinnedMessage(row.dataset.gotoPin);
     });
     listEl?.addEventListener("keydown", (ev) => {
