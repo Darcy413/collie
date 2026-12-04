@@ -96,28 +96,40 @@
     st.capStepFingerprints = nextFp;
   }
   function resolveThreadLiveContext(el) {
-    if (!el) return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+    if (!el) return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: false, liveTail: "" };
     if (el.id === "wd-thread") {
       const ctx = resolveWorkerContext();
       const activePane = ctx.liveAgent || (!ctx.past ? ctx.livePane : null);
-      if (!activePane) return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+      if (!activePane) {
+        return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: !isBootingAgentWorker(ctx), liveTail: "" };
+      }
+      if (ctx.supW?.ended) return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
       const st = resolveEffectiveWorkerStatus(ctx.supW, activePane);
+      if (st === "gone" || st === "stopped") return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
       const liveStreamWorking = wdLastLive?.status === "working";
       const isWorking = st === "working" || st === "starting" || liveStreamWorking;
       const isWaiting = !isWorking && (st === "waiting" || wdLastLive?.status === "waiting");
       const liveTail = isWorking && liveStreamWorking ? String(wdLastLive.tail || "") : "";
-      return { isWorking, isLiveWorking: isWorking, isWaiting, liveTail };
+      return { isWorking, isLiveWorking: isWorking, isWaiting, isEnded: false, liveTail };
     }
-    if (el.id === "thread" && current) {
-      const curAgent = find(current);
-      if (!curAgent) return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+    if (el.id === "x-thread") {
+      if (extCur?.startsWith("h:")) {
+        return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
+      }
+      const ex = extCur ? ext.find((x) => x.id === extCur) : null;
+      return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: !ex || !ex.live, liveTail: "" };
+    }
+    if (el.id === "thread") {
+      const curAgent = current ? find(current) : null;
+      const curW = current ? getWorkerLookup().byPane.get(current) : null;
+      if (!curAgent || curW?.ended) return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
       const liveStreamWorking = lastLive?.status === "working";
       const isWorking = curAgent.status === "working" || curAgent.status === "starting" || liveStreamWorking;
       const isWaiting = !isWorking && (curAgent.status === "waiting" || lastLive?.status === "waiting");
       const liveTail = isWorking && liveStreamWorking ? String(lastLive.tail || "") : "";
-      return { isWorking, isLiveWorking: isWorking, isWaiting, liveTail };
+      return { isWorking, isLiveWorking: isWorking, isWaiting, isEnded: false, liveTail };
     }
-    return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+    return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: false, liveTail: "" };
   }
   function syncTlTurnTransitions(turns, st) {
     const nextActive = new Set();
@@ -481,8 +493,9 @@
         text,
       };
     }
+    const isEnded = !!(liveCtx?.isEnded ?? renderOpts?.isEnded);
     if (m.kind === "thought") {
-      const running = m.status === "running" && segActive;
+      const running = !isEnded && m.status === "running" && segActive;
       const summary = String(m.summary || "").trim() || tlSummaryFromText(m.text);
       const prose = String(m.text || "").trim();
       const startedAt = Number(m.started_at) || 0;
@@ -510,7 +523,11 @@
     const v = normalizeToolView(m);
     const category = m.category || tlInferCategory(v.name, v.isSubagent);
     const error = !!(v.error || m.status === "error");
-    const running = !error && segActive && (m.status === "running" || (!segWaiting && !v.output && !m.status && !m.diff && isLastInTurn));
+    const interrupted = !error && (
+      m.status === "interrupted" || m.status === "stopped" || m.status === "canceled" ||
+      (isEnded && (m.status === "running" || (!v.output && !m.status && !m.diff)))
+    );
+    const running = !isEnded && !error && !interrupted && segActive && (m.status === "running" || (!segWaiting && !v.output && !m.status && !m.diff && isLastInTurn));
     const startedAt = Number(m.started_at) || 0;
     const durationMs = Number(m.duration_ms) || 0;
     if (running) {
@@ -532,6 +549,8 @@
     if (error) {
       const isRace = /DATA RACE/i.test(v.output || "");
       badge = { tone: "err", text: isRace ? "DATA RACE" : tx("tl.badgeErr", "异常") };
+    } else if (interrupted) {
+      badge = { tone: "neutral", text: tx("tl.badgeInterrupted", "已中断") };
     } else if (!running && category === "command" && v.output && (/\bPASS\b|^ok\s+\S+/m.test(v.output) || /^ok\b/i.test(v.output.trim()))) {
       badge = { tone: "ok", text: tx("tl.badgePass", "通过") };
     } else if (v.isSubagent && v.typeTag) {
@@ -556,6 +575,7 @@
       subagent: v.isSubagent ? v : null,
       badge,
       running,
+      interrupted,
       error,
       startedAt,
       durationMs,
@@ -647,7 +667,7 @@
       buf = [];
     };
     for (const s of steps) {
-      if (s.kind === "tool" && !s.running && !s.error && (s.category === "read" || s.category === "search")) {
+      if (s.kind === "tool" && !s.running && !s.error && !s.interrupted && (s.category === "read" || s.category === "search")) {
         buf.push(s);
       } else {
         flush();
@@ -1046,13 +1066,13 @@
     el._tlTicker = 0;
   }
   function syncTlLiveTicker(el) {
-    if (!el || document.hidden) {
+    if (!el || document.hidden || el._isEnded || !el._hasRunningStep) {
       stopTlLiveTicker(el);
       return;
     }
     if (el._tlTicker) return;
     el._tlTicker = setInterval(() => {
-      if (document.hidden || !el._hasRunningStep) {
+      if (document.hidden || el._isEnded || !el._hasRunningStep) {
         stopTlLiveTicker(el);
         return;
       }

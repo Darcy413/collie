@@ -6,7 +6,7 @@
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (!e) continue;
-      out += `|${e.id || ""}:${e.live ? 1 : 0}:${e.status || ""}:${e.title || ""}:${e.updated || e.ended || e.started || ""}`;
+      out += `|${e.id || ""}:${e.live ? 1 : 0}:${e.status || ""}:${e.label || ""}:${e.title || ""}:${e.updated || e.ended || e.started || ""}`;
     }
     return out;
   }
@@ -132,7 +132,27 @@
     const s = (Date.now() - new Date(t)) / 1000;
     return s < 90 ? tx("common.justNow", "刚刚") : s < 3600 ? tx("common.minsAgo", "{n} 分钟前", { n: Math.round(s / 60) }) : s < 86400 ? tx("common.hoursAgo", "{n} 小时前", { n: Math.round(s / 3600) }) : tx("common.daysAgo", "{n} 天前", { n: Math.round(s / 86400) });
   };
-  const histName = (h) => h.title || (h.name && !autoName(h.name) ? h.name : base(tilde(h.cwd)));
+  function isDirtyHistTitle(t) {
+    const s = cleanLabel(t);
+    if (!s) return false;
+    if (s.includes(" _bridge ") || s.endsWith(" _bridge")) return true;
+    const first = (s.split(/\s+/)[0] || "").replace(/…+$/, "");
+    if (!first) return false;
+    if (/^(?:\/|~\/)/.test(first) && !/\s/.test(s)) return true;
+    const low = first.replace(/^\/+/, "").toLowerCase();
+    if (first.includes("/") && /(?:^|\/)collie(?:\.exe)?$/.test(low)) return true;
+    if (/\/(?:\.local\/bin|usr\/local\/bin|usr\/bin)\//.test("/" + low)) return true;
+    if (/^(?:home|users|usr|opt|var|tmp|mnt|volumes|root|data\d+)\/[^/\s]+\//.test(low)) return true;
+    return false;
+  }
+  const histName = (h) => {
+    if (!h) return "";
+    const lbl = cleanLabel(h.label);
+    if (lbl) return lbl;
+    const t = cleanLabel(h.title);
+    if (t && !isDirtyHistTitle(t)) return t;
+    return (h.name && !autoName(h.name) ? h.name : base(tilde(h.cwd)));
+  };
   const histOnline = (h) => !h.machine || (state.machines || []).some((m) => m.id === h.machine && m.online);
   const renderHist = () => renderSessions();
   function renderHistHead(hid) {

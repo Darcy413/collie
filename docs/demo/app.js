@@ -30578,7 +30578,7 @@
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (!e) continue;
-      out += `|${e.id || ""}:${e.live ? 1 : 0}:${e.status || ""}:${e.title || ""}:${e.updated || e.ended || e.started || ""}`;
+      out += `|${e.id || ""}:${e.live ? 1 : 0}:${e.status || ""}:${e.label || ""}:${e.title || ""}:${e.updated || e.ended || e.started || ""}`;
     }
     return out;
   }
@@ -30704,7 +30704,27 @@
     const s = (Date.now() - new Date(t)) / 1000;
     return s < 90 ? tx("common.justNow", "刚刚") : s < 3600 ? tx("common.minsAgo", "{n} 分钟前", { n: Math.round(s / 60) }) : s < 86400 ? tx("common.hoursAgo", "{n} 小时前", { n: Math.round(s / 3600) }) : tx("common.daysAgo", "{n} 天前", { n: Math.round(s / 86400) });
   };
-  const histName = (h) => h.title || (h.name && !autoName(h.name) ? h.name : base(tilde(h.cwd)));
+  function isDirtyHistTitle(t) {
+    const s = cleanLabel(t);
+    if (!s) return false;
+    if (s.includes(" _bridge ") || s.endsWith(" _bridge")) return true;
+    const first = (s.split(/\s+/)[0] || "").replace(/…+$/, "");
+    if (!first) return false;
+    if (/^(?:\/|~\/)/.test(first) && !/\s/.test(s)) return true;
+    const low = first.replace(/^\/+/, "").toLowerCase();
+    if (first.includes("/") && /(?:^|\/)collie(?:\.exe)?$/.test(low)) return true;
+    if (/\/(?:\.local\/bin|usr\/local\/bin|usr\/bin)\//.test("/" + low)) return true;
+    if (/^(?:home|users|usr|opt|var|tmp|mnt|volumes|root|data\d+)\/[^/\s]+\//.test(low)) return true;
+    return false;
+  }
+  const histName = (h) => {
+    if (!h) return "";
+    const lbl = cleanLabel(h.label);
+    if (lbl) return lbl;
+    const t = cleanLabel(h.title);
+    if (t && !isDirtyHistTitle(t)) return t;
+    return (h.name && !autoName(h.name) ? h.name : base(tilde(h.cwd)));
+  };
   const histOnline = (h) => !h.machine || (state.machines || []).some((m) => m.id === h.machine && m.online);
   const renderHist = () => renderSessions();
   function renderHistHead(hid) {
@@ -34018,7 +34038,7 @@
     th._rawMsgsSig = "";
     th._tailCacheKey = "";
     th._tailRawSig = "";
-    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = keepTl; th._hasRunningStep = false; th._lastLiveWorking = undefined; th._lastLiveWaiting = undefined; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
+    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = keepTl; th._hasRunningStep = false; th._isEnded = false; th._lastLiveWorking = undefined; th._lastLiveWaiting = undefined; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
@@ -36195,8 +36215,9 @@
   function groupThreadMsgs(msgs, opts = null) {
     const turns = [];
     const seenTurnIds = new Map();
-    const isLiveWorking = !!(opts?.isLiveWorking ?? opts?.isWorking);
-    const isWaiting = !!opts?.isWaiting;
+    const isEnded = !!opts?.isEnded;
+    const isLiveWorking = !isEnded && !!(opts?.isLiveWorking ?? opts?.isWorking);
+    const isWaiting = !isEnded && !!opts?.isWaiting;
     const hasEarlier = !!opts?.hasEarlier;
     let cur = null;
     let seenUser = false;
@@ -36312,20 +36333,22 @@
         const isTrailingSeg = isLast && si === turn.segments.length - 1;
         let segRunning = false;
         let segPending = false;
-        for (const s of seg.steps) {
-          if (s.msg.status === "running") segRunning = true;
-        }
-        if (seg.steps.length > 0) {
-          const lastS = seg.steps[seg.steps.length - 1].msg;
-          if (lastS.status === "running" || (lastS.kind === "tool" && !lastS.output && !lastS.error && !lastS.status)) {
-            segPending = true;
+        if (!isEnded) {
+          for (const s of seg.steps) {
+            if (s.msg.status === "running") segRunning = true;
+          }
+          if (seg.steps.length > 0) {
+            const lastS = seg.steps[seg.steps.length - 1].msg;
+            if (lastS.status === "running" || (lastS.kind === "tool" && !lastS.output && !lastS.error && !lastS.status)) {
+              segPending = true;
+            }
           }
         }
-        if (isTrailingSeg && (segRunning || isLiveWorking || segPending)) {
+        if (!isEnded && isTrailingSeg && (segRunning || isLiveWorking || segPending)) {
           seg.status = "active";
           seg.waiting = false;
           anySegActive = true;
-        } else if (isLast && isWaiting && si === lastStepSegIdx) {
+        } else if (!isEnded && isLast && isWaiting && si === lastStepSegIdx) {
           seg.status = "active";
           seg.waiting = true;
           anySegActive = true;
@@ -36334,7 +36357,7 @@
           seg.waiting = false;
         }
       }
-      if (isLast && (anySegActive || ((isLiveWorking || isWaiting) && turn.replies.length === 0))) {
+      if (!isEnded && isLast && (anySegActive || ((isLiveWorking || isWaiting) && turn.replies.length === 0))) {
         turn.status = "active";
         turn.isWaiting = isWaiting;
       } else {
@@ -37409,7 +37432,7 @@
       el._startupBriefAutoExpanded = false;
       el._hasInitialTaskAtTop = false;
       el.innerHTML = `<div class="thread-empty">${empty}</div>`;
-      el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._lazyRuns = null; el._startupTermMounted = false; el._hasRunningStep = false;
+      el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._lazyRuns = null; el._startupTermMounted = false; el._hasRunningStep = false; el._isEnded = false;
       if (el.id === "wd-thread") {
         el._awaitingLoad = false;
         el.classList?.remove?.("is-switching-load");
@@ -37456,6 +37479,7 @@
     const liveCtx = resolveThreadLiveContext(el);
     el._lastLiveWorking = !!liveCtx.isLiveWorking;
     el._lastLiveWaiting = !!liveCtx.isWaiting;
+    el._isEnded = !!liveCtx.isEnded;
     const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier, fullTask });
     const hasProgress = hasTurnRealProgress(groups);
     el._hasInitialTaskAtTop = !!(groups[0]?.user?.isFirstUser);
@@ -37480,7 +37504,7 @@
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
 
-    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, awaitingFirstProgress, canAutoExpandBrief, hasRunningStep: false, hasTimedRunningStep: false };
+    const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, isEnded: !!liveCtx.isEnded, awaitingFirstProgress, canAutoExpandBrief, hasRunningStep: false, hasTimedRunningStep: false };
     // Live incremental tail patching while tail-window chunking/backfill is active:
     // keeps 60fps open glide & mobile slide intact while streaming newly arrived output in-place.
     if (prevChunkState && !el._animateEarlierPrepend && (!rest || rest.atBottom) && typeof document.createElement === "function") {
@@ -37547,8 +37571,8 @@
         cs.lastNode = el.lastElementChild;
         if (drawOpts?.cacheKey) { cs.cacheKey = drawOpts.cacheKey; el._tailCacheKey = drawOpts.cacheKey; }
         if (drawOpts?.rawSig) { cs.rawSig = drawOpts.rawSig; el._tailRawSig = drawOpts.rawSig; }
-        el._hasRunningStep = renderOpts.hasRunningStep;
-        if (renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
+        el._hasRunningStep = !liveCtx.isEnded && renderOpts.hasRunningStep;
+        if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
         else stopTlLiveTicker(el);
         if (!skipSyncScroll) {
           if (promptsDirty) syncExpandedPrompts(el);
@@ -37588,8 +37612,8 @@
       if (lastTailTurn?.classList?.contains?.("turn")) {
         for (const a of lastTailTurn.querySelectorAll?.(".msg.assistant") || []) stampAssistantRawBlocks(a);
       }
-      el._hasRunningStep = renderOpts.hasRunningStep;
-      if (renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
+      el._hasRunningStep = !liveCtx.isEnded && renderOpts.hasRunningStep;
+      if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
       else stopTlLiveTicker(el);
       if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
       if (drawOpts?.rawSig) el._tailRawSig = drawOpts.rawSig;
@@ -37783,8 +37807,8 @@
     const turnContentKeys = groups.map((g) => tlTurnContentKey(g));
     const sig = blocks.join("");
     const dataSigAll = turnDataSigs.join("\u001f");
-    el._hasRunningStep = renderOpts.hasRunningStep;
-    if (renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
+    el._hasRunningStep = !liveCtx.isEnded && renderOpts.hasRunningStep;
+    if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
     else stopTlLiveTicker(el);
     if ((sig === el._sig || (el._dataSigAll && dataSigAll === el._dataSigAll && el._turnIds?.length === turnIds.length))
         && !el._animateEarlierPrepend) {
@@ -38147,28 +38171,40 @@
     st.capStepFingerprints = nextFp;
   }
   function resolveThreadLiveContext(el) {
-    if (!el) return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+    if (!el) return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: false, liveTail: "" };
     if (el.id === "wd-thread") {
       const ctx = resolveWorkerContext();
       const activePane = ctx.liveAgent || (!ctx.past ? ctx.livePane : null);
-      if (!activePane) return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+      if (!activePane) {
+        return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: !isBootingAgentWorker(ctx), liveTail: "" };
+      }
+      if (ctx.supW?.ended) return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
       const st = resolveEffectiveWorkerStatus(ctx.supW, activePane);
+      if (st === "gone" || st === "stopped") return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
       const liveStreamWorking = wdLastLive?.status === "working";
       const isWorking = st === "working" || st === "starting" || liveStreamWorking;
       const isWaiting = !isWorking && (st === "waiting" || wdLastLive?.status === "waiting");
       const liveTail = isWorking && liveStreamWorking ? String(wdLastLive.tail || "") : "";
-      return { isWorking, isLiveWorking: isWorking, isWaiting, liveTail };
+      return { isWorking, isLiveWorking: isWorking, isWaiting, isEnded: false, liveTail };
     }
-    if (el.id === "thread" && current) {
-      const curAgent = find(current);
-      if (!curAgent) return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+    if (el.id === "x-thread") {
+      if (extCur?.startsWith("h:")) {
+        return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
+      }
+      const ex = extCur ? ext.find((x) => x.id === extCur) : null;
+      return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: !ex || !ex.live, liveTail: "" };
+    }
+    if (el.id === "thread") {
+      const curAgent = current ? find(current) : null;
+      const curW = current ? getWorkerLookup().byPane.get(current) : null;
+      if (!curAgent || curW?.ended) return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: true, liveTail: "" };
       const liveStreamWorking = lastLive?.status === "working";
       const isWorking = curAgent.status === "working" || curAgent.status === "starting" || liveStreamWorking;
       const isWaiting = !isWorking && (curAgent.status === "waiting" || lastLive?.status === "waiting");
       const liveTail = isWorking && liveStreamWorking ? String(lastLive.tail || "") : "";
-      return { isWorking, isLiveWorking: isWorking, isWaiting, liveTail };
+      return { isWorking, isLiveWorking: isWorking, isWaiting, isEnded: false, liveTail };
     }
-    return { isWorking: false, isLiveWorking: false, isWaiting: false, liveTail: "" };
+    return { isWorking: false, isLiveWorking: false, isWaiting: false, isEnded: false, liveTail: "" };
   }
   function syncTlTurnTransitions(turns, st) {
     const nextActive = new Set();
@@ -38532,8 +38568,9 @@
         text,
       };
     }
+    const isEnded = !!(liveCtx?.isEnded ?? renderOpts?.isEnded);
     if (m.kind === "thought") {
-      const running = m.status === "running" && segActive;
+      const running = !isEnded && m.status === "running" && segActive;
       const summary = String(m.summary || "").trim() || tlSummaryFromText(m.text);
       const prose = String(m.text || "").trim();
       const startedAt = Number(m.started_at) || 0;
@@ -38561,7 +38598,11 @@
     const v = normalizeToolView(m);
     const category = m.category || tlInferCategory(v.name, v.isSubagent);
     const error = !!(v.error || m.status === "error");
-    const running = !error && segActive && (m.status === "running" || (!segWaiting && !v.output && !m.status && !m.diff && isLastInTurn));
+    const interrupted = !error && (
+      m.status === "interrupted" || m.status === "stopped" || m.status === "canceled" ||
+      (isEnded && (m.status === "running" || (!v.output && !m.status && !m.diff)))
+    );
+    const running = !isEnded && !error && !interrupted && segActive && (m.status === "running" || (!segWaiting && !v.output && !m.status && !m.diff && isLastInTurn));
     const startedAt = Number(m.started_at) || 0;
     const durationMs = Number(m.duration_ms) || 0;
     if (running) {
@@ -38583,6 +38624,8 @@
     if (error) {
       const isRace = /DATA RACE/i.test(v.output || "");
       badge = { tone: "err", text: isRace ? "DATA RACE" : tx("tl.badgeErr", "异常") };
+    } else if (interrupted) {
+      badge = { tone: "neutral", text: tx("tl.badgeInterrupted", "已中断") };
     } else if (!running && category === "command" && v.output && (/\bPASS\b|^ok\s+\S+/m.test(v.output) || /^ok\b/i.test(v.output.trim()))) {
       badge = { tone: "ok", text: tx("tl.badgePass", "通过") };
     } else if (v.isSubagent && v.typeTag) {
@@ -38607,6 +38650,7 @@
       subagent: v.isSubagent ? v : null,
       badge,
       running,
+      interrupted,
       error,
       startedAt,
       durationMs,
@@ -38698,7 +38742,7 @@
       buf = [];
     };
     for (const s of steps) {
-      if (s.kind === "tool" && !s.running && !s.error && (s.category === "read" || s.category === "search")) {
+      if (s.kind === "tool" && !s.running && !s.error && !s.interrupted && (s.category === "read" || s.category === "search")) {
         buf.push(s);
       } else {
         flush();
@@ -39097,13 +39141,13 @@
     el._tlTicker = 0;
   }
   function syncTlLiveTicker(el) {
-    if (!el || document.hidden) {
+    if (!el || document.hidden || el._isEnded || !el._hasRunningStep) {
       stopTlLiveTicker(el);
       return;
     }
     if (el._tlTicker) return;
     el._tlTicker = setInterval(() => {
-      if (document.hidden || !el._hasRunningStep) {
+      if (document.hidden || el._isEnded || !el._hasRunningStep) {
         stopTlLiveTicker(el);
         return;
       }
@@ -50337,14 +50381,15 @@
       wdTodoRingArcEl.style.strokeDasharray = WD_TODO_RING_CIRC.toFixed(2);
       wdTodoRingArcEl.style.strokeDashoffset = (WD_TODO_RING_CIRC * (1 - frac)).toFixed(2);
     }
-    const sig = items.map((it) => `${it.status}:${it.title}`).join("\n");
+    const isLive = !!wdPaneId && !!find(wdPaneId);
+    const sig = (isLive ? "1|" : "0|") + items.map((it) => `${it.status}:${it.title}`).join("\n");
     if (wdTodoListEl && sig !== wdTodoListSig) {
       wdTodoListSig = sig;
       wdTodoListEl.innerHTML = items.map((it) => {
         let ico = `<span class="wd-todo-dot" aria-hidden="true"></span>`;
         if (it.status === "done") {
           ico = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4 6.6 11.4 12.6 4.8" stroke-width="1.7"/></svg>`;
-        } else if (it.status === "active") {
+        } else if (it.status === "active" && isLive) {
           ico = `<span class="tl-spin" aria-hidden="true"></span>`;
         } else if (it.status === "failed") {
           ico = `<span aria-hidden="true">!</span>`;
@@ -50892,7 +50937,7 @@
     wdThreadEl._animateEarlierPrepend = false;
     wdThreadEl._deferEarlierRowSync = false;
     const keepTl = opts?.preserveTlState ? wdThreadEl._tlState : null;
-    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = keepTl; wdThreadEl._hasRunningStep = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
+    wdThreadEl._sig = ""; wdThreadEl._dataSigAll = ""; wdThreadEl._rawMsgsSig = ""; wdThreadEl._tailRawSig = ""; wdThreadEl._tailCacheKey = ""; wdThreadEl._msgs = null; wdThreadEl._serverPlan = null; wdThreadEl._blocks = null; wdThreadEl._turnIds = null; wdThreadEl._turnDataSigs = null; wdThreadEl._turnContentKeys = null; wdThreadEl._tlState = keepTl; wdThreadEl._hasRunningStep = false; wdThreadEl._isEnded = false; wdThreadEl._lastLiveWorking = undefined; wdThreadEl._lastLiveWaiting = undefined; wdThreadEl._hasTaskBriefFold = false; wdThreadEl._taskBriefPreview = ""; wdThreadEl._lazyRuns = null; wdThreadEl._older = null; wdThreadEl._restore = null; wdThreadEl._expandedPromptKeys = null; wdThreadEl._openCompactKeys = null;
     wdThreadEl._renderedCacheKey = "";
     wdThreadEl._loadingTranscriptSession = "";
     if (!opts?.keepRenderedWorkerKey) {
@@ -51463,7 +51508,7 @@
     }
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
     const isLive = !!activePane;
-    const workerLbl = (activePane ? agentLabelOf(activePane) : "") || workerLabelOf(supW);
+    const workerLbl = (activePane ? agentLabelOf(activePane) : "") || workerLabelOf(supW) || workerLabelOf(past);
     const dispTitle = workerLbl || name || wdTaskTitle || (activePane ? title(activePane) : tx("worker.defaultTitle", "进行中任务"));
     if (isLive) {
       const becameLive = !wdWasLive;
@@ -51587,9 +51632,11 @@
       const nextLiveCtx = resolveThreadLiveContext(wdThreadEl);
       const nextLiveWorking = !!nextLiveCtx.isLiveWorking;
       const nextLiveWaiting = !!nextLiveCtx.isWaiting;
+      const nextEnded = !!nextLiveCtx.isEnded;
       const workingChanged = wdThreadEl._lastLiveWorking !== undefined && wdThreadEl._lastLiveWorking !== nextLiveWorking;
       const waitingChanged = wdThreadEl._lastLiveWaiting !== undefined && wdThreadEl._lastLiveWaiting !== nextLiveWaiting;
-      if (workingChanged || waitingChanged) {
+      const endedChanged = wdThreadEl._isEnded !== undefined && wdThreadEl._isEnded !== nextEnded;
+      if (workingChanged || waitingChanged || endedChanged) {
         const seq = wdSeq;
         const sched = typeof queueMicrotask === "function" ? queueMicrotask : (fn) => Promise.resolve().then(fn);
         sched(() => { if (activeWorkerKey && wdSeq === seq && !isWdSlidePending()) wdThreadEl._redraw?.(); });

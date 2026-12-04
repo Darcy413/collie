@@ -52,7 +52,7 @@ type Message struct {
 	TurnID     string        `json:"turn_id,omitempty"`     // turn grouping key, advances on each user message
 	StepID     string        `json:"step_id,omitempty"`     // stable disclosure key (tool_call_id / byte-offset)
 	Category   string        `json:"category,omitempty"`    // tool semantic category: read | search | edit | command | subagent | web
-	Status     string        `json:"status,omitempty"`      // running | done | error
+	Status     string        `json:"status,omitempty"`      // running | done | error | interrupted | canceled
 	Summary    string        `json:"summary,omitempty"`     // thought first-line summary / tool single-line target
 	Diff       string        `json:"diff,omitempty"`        // optional unified diff for edit tools
 	DiffStat   *DiffStat     `json:"diff_stat,omitempty"`   // {added, removed}

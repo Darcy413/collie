@@ -22,8 +22,88 @@ import (
 
 var genericTitles = map[string]bool{"": true, "claude": true, "claude code": true, "codex": true, "agy": true, "antigravity": true, "doubao": true, "cursor": true, "cursor-agent": true, "pi": true, "omp": true, "oh-my-pi": true, "bash": true, "zsh": true}
 
-// cleanTitle drops the spinner/status glyphs claude puts in front of the topic.
+// isPathLikeTerminalTitle reports whether raw looks like a filesystem path or
+// executable command line leaked as a terminal title (including clipped titles
+// whose leading slash was already stripped by an earlier cleanTitle pass).
+func isPathLikeTerminalTitle(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		return false
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return false
+	}
+	first := strings.TrimRight(fields[0], "…")
+	if first == "" {
+		return false
+	}
+	if len(fields) == 1 && (strings.HasPrefix(first, "/") || strings.HasPrefix(first, "~/")) {
+		return true
+	}
+	if !strings.Contains(first, "/") {
+		return false
+	}
+	for _, r := range first {
+		if r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-+~:@", r)) {
+			return false
+		}
+	}
+	norm := strings.TrimLeft(first, "/")
+	normLow := strings.ToLower(norm)
+	if strings.HasSuffix(normLow, "/collie") || strings.HasSuffix(normLow, "/collie.exe") ||
+		strings.Contains(normLow, "/.local/bin/") || strings.Contains(normLow, "/usr/local/bin/") ||
+		strings.Contains(normLow, "/usr/bin/") {
+		return true
+	}
+	slashes := strings.Count(norm, "/")
+	if slashes >= 2 {
+		seg0 := normLow[:strings.IndexByte(normLow, '/')]
+		switch seg0 {
+		case "home", "users", "usr", "opt", "var", "tmp", "mnt", "volumes", "root", "bin", "sbin", "etc", "private", "library", "applications":
+			return true
+		}
+		if strings.HasPrefix(seg0, "data") && len(seg0) > 4 {
+			allDigits := true
+			for i := 4; i < len(seg0); i++ {
+				if seg0[i] < '0' || seg0[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return true
+			}
+		}
+	}
+	return strings.HasPrefix(first, "/") && slashes >= 3
+}
+
+// isDirtyTerminalTitle reports whether t is a raw bridge launch command or
+// filesystem/binary path terminal title that should never be shown or persisted
+// as a session title.
+func isDirtyTerminalTitle(t string) bool {
+	raw := strings.TrimSpace(t)
+	if raw == "" {
+		return false
+	}
+	if isBridgeTerminalTitle(raw) || isPathLikeTerminalTitle(raw) {
+		return true
+	}
+	trimmed := strings.TrimSpace(strings.TrimLeftFunc(raw, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }))
+	return trimmed != "" && (isBridgeTerminalTitle(trimmed) || isPathLikeTerminalTitle(trimmed))
+}
+
+// cleanTitle drops the spinner/status glyphs claude puts in front of the topic
+// and rejects bridge launch command lines or filesystem path terminal titles.
 func cleanTitle(t string) string {
+	if isDirtyTerminalTitle(t) {
+		return ""
+	}
 	t = strings.TrimLeftFunc(t, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
 	t = strings.TrimSpace(t)
 	if genericTitles[strings.ToLower(t)] {
@@ -294,6 +374,12 @@ func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneS
 					Sessions map[string]paneSession `json:"sessions"`
 				}
 				if json.NewDecoder(resp.Body).Decode(&body) == nil && body.Sessions != nil {
+					for k, ps := range body.Sessions {
+						if isDirtyTerminalTitle(ps.Title) {
+							ps.Title = ""
+							body.Sessions[k] = ps
+						}
+					}
 					got = body.Sessions
 				}
 				resp.Body.Close()

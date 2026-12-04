@@ -784,7 +784,24 @@ func isHerdrUnsupportedPromptErr(msg string) bool {
 }
 
 func isBridgeTerminalTitle(title string) bool {
-	return strings.Contains(title, " _bridge ")
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	if strings.Contains(t, " _bridge ") || strings.HasSuffix(t, " _bridge") {
+		return true
+	}
+	fields := strings.Fields(t)
+	if len(fields) >= 2 {
+		cmd := strings.ToLower(strings.TrimLeft(fields[0], "/~"))
+		if cmd == "collie" || strings.HasSuffix(cmd, "/collie") || strings.HasSuffix(cmd, "\\collie") || strings.HasSuffix(cmd, "/collie.exe") {
+			arg := strings.TrimRight(fields[1], "….")
+			if strings.HasPrefix(arg, "_b") && strings.HasPrefix("_bridge", arg) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // shouldFallbackBridgePrompt decides whether a Herdr `agent_not_ready` error
