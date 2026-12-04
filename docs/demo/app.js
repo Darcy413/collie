@@ -13438,15 +13438,26 @@
   const ROUTER_ACT_COPY = {
     retrying: { key: "collie.banner.act.retrying", zh: "{name} 正在重试…" },
   };
-  const SUPER_WORKING_QUIPS = [
-    "在想…", "翻小本本…", "理头绪…", "摇尾巴算账…",
-    "喊狗子干活…", "整理回复…", "竖耳朵想想…", "盘一盘细节…",
-  ];
+  const SUPER_WK_QUIP_COUNT = 40;
+  let superWorkingDeck = [];
   function pickNextSuperWorkingIdx(prevIdx) {
-    const n = SUPER_WORKING_QUIPS.length;
+    const n = SUPER_WK_QUIP_COUNT;
     if (n <= 1) return 0;
-    if (prevIdx < 0 || prevIdx >= n) return Math.floor(Math.random() * n);
-    return (prevIdx + 1 + Math.floor(Math.random() * (n - 1))) % n;
+    if (!superWorkingDeck.length) {
+      for (let i = 0; i < n; i++) superWorkingDeck.push(i);
+      for (let i = n - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = superWorkingDeck[i];
+        superWorkingDeck[i] = superWorkingDeck[j];
+        superWorkingDeck[j] = tmp;
+      }
+      if (superWorkingDeck[n - 1] === prevIdx) {
+        const k = Math.floor(Math.random() * (n - 1));
+        superWorkingDeck[n - 1] = superWorkingDeck[k];
+        superWorkingDeck[k] = prevIdx;
+      }
+    }
+    return superWorkingDeck.pop();
   }
   function stopSuperWorkingRotate() {
     if (superWorkingRotateTimer) { clearTimeout(superWorkingRotateTimer); superWorkingRotateTimer = 0; }
@@ -13468,10 +13479,10 @@
       const act = ROUTER_ACT_COPY.retrying;
       return tx(act.key, act.zh, { name: identityDisplayName() });
     }
-    if (superWorkingQuipIdx < 0 || superWorkingQuipIdx >= SUPER_WORKING_QUIPS.length) {
+    if (superWorkingQuipIdx < 0 || superWorkingQuipIdx >= SUPER_WK_QUIP_COUNT) {
       superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
     }
-    return tx("collie.banner.wk." + superWorkingQuipIdx, SUPER_WORKING_QUIPS[superWorkingQuipIdx]);
+    return tx("collie.banner.wk." + superWorkingQuipIdx, "竖起耳朵琢磨…");
   }
   function resolveSuperBusy(r, allEntries, opts = {}) {
     if (hydratedFromCache && !liveSuperSynced) return null;
