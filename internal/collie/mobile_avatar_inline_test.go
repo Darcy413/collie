@@ -82,10 +82,11 @@ func TestMobileCollieAvatarInlineLayoutContract(t *testing.T) {
 		}
 
 		// 5. Assistant messages without persistent bottom controls must not reserve empty height
-		//    below the last text block (zero trailing margin before .msg-acts + absolute desktop overlay).
+		//    below the last text block (zero trailing margin before .msg-acts + compact absolute desktop overlay
+		//    strictly under the 22px .say.cont boundary).
 		for _, want := range []string{
 			".msg.assistant > :last-child:not(.msg-acts),\n.msg.assistant > :has(+ .msg-acts) { margin-bottom: 0; }",
-			"#v-collie .say .msg-acts {\n  position: absolute; left: -6px; top: 100%; height: 30px; padding-top: 2px; margin: 0; max-width: calc(100% + 6px);\n}",
+			"#v-collie .say .msg-acts {\n  position: absolute; left: -6px; top: 100%; height: 21px; padding-top: 1px; margin: 0; max-width: calc(100% + 6px);\n}",
 		} {
 			if !strings.Contains(css, want) {
 				t.Fatalf("%s missing compact bottom action-bar rule %q", rel, want)
