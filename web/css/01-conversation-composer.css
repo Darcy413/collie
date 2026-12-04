@@ -710,6 +710,14 @@
   #v-collie .say .msg-acts .t, #v-collie .mine .msg-acts .t { line-height: 1; }
   #v-collie .mine .msg-acts button { width: 24px; height: 24px; border-radius: 6px; }
 }
+@media (hover: hover) and (min-width: 761px) {
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg-acts {
+    height: 23px; padding-top: 3px;
+  }
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos) + .msg-acts) > .msg-acts {
+    height: 25px; padding-top: 5px;
+  }
+}
 /* 6 radial hairline monochrome rays (pure transform + opacity, 300ms) */
 .clap-burst {
   position: absolute;

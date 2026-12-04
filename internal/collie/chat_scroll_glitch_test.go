@@ -227,6 +227,39 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     name + ": non-scrolling hover on hover-only .say must yield following .say.cont::after hairline",
   );
 
+  // Breathing-space centering for spacious desktop hover rows (28px normal gap / 30px thinking row)
+  // and #v-collie .working-row.say desktop/mobile clearance (never intruding on compact .say.cont or <=760px).
+  const spaciousMediaIdx = src.indexOf("@media (hover: hover) and (min-width: 761px) {\n  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open)");
+  assert.ok(spaciousMediaIdx > 0, name + ": spacious desktop .say .msg-acts centering must be scoped to @media (hover: hover) and (min-width: 761px)");
+  const spaciousProseRule = staticRules.find(
+    (r) => r.sel.includes(":not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg-acts"),
+  );
+  assert.ok(spaciousProseRule, name + ": spacious desktop prose .say .msg-acts rule must exist and exclude compact following rows");
+  {
+    const hm = spaciousProseRule.body.match(/\bheight:\s*(\d+(?:\.\d+)?)px\b/);
+    const pm = spaciousProseRule.body.match(/\bpadding-top:\s*(\d+(?:\.\d+)?)px\b/);
+    assert.ok(hm && Number(hm[1]) >= 22 && Number(hm[1]) <= 24 && pm && Number(pm[1]) >= 2 && Number(pm[1]) <= 4,
+      name + ": spacious prose .msg-acts must stay strictly < 28px with unbroken padding-top bridge, got " + spaciousProseRule.body);
+  }
+  const spaciousCapsuleRule = staticRules.find(
+    (r) => r.sel.includes(":not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts")
+      && r.sel.endsWith("> .msg-acts"),
+  );
+  assert.ok(spaciousCapsuleRule, name + ": spacious desktop trailing-capsule .say .msg-acts centering rule must exist");
+  {
+    const hm = spaciousCapsuleRule.body.match(/\bheight:\s*(\d+(?:\.\d+)?)px\b/);
+    const pm = spaciousCapsuleRule.body.match(/\bpadding-top:\s*(\d+(?:\.\d+)?)px\b/);
+    assert.ok(hm && Number(hm[1]) >= 24 && Number(hm[1]) <= 26 && pm && Number(pm[1]) >= 4 && Number(pm[1]) <= 6,
+      name + ": trailing-capsule .msg-acts must center cleanly inside 28px/30px gaps with zero intrusion, got " + spaciousCapsuleRule.body);
+  }
+  assert.ok(
+    staticRules.some((r) => r.sel === "#v-collie .working-row.say" && /\bmargin-top:\s*0\b/.test(r.body))
+      && staticRules.some((r) => r.sel === "#v-collie .working-row.say > .avatar" && /\bmargin-top:\s*0\b/.test(r.body)),
+    name + ": desktop #v-collie .working-row.say must cancel -12px negative top margin (30px gap) and center its avatar",
+  );
+  const mobileWorkingIdx = src.indexOf("@media (max-width: 760px) {\n  .working-row { padding: 0 16px 18px; }\n  #v-collie .working-row.say { margin-top: 4px; }\n}");
+  assert.ok(mobileWorkingIdx > 0, name + ": mobile <=760px #v-collie .working-row.say must restore 22px rhythm (18px thread bottom + 4px margin-top)");
+
   // Active/inertial scroll freeze on .viewer.chatbg.is-scrolling
   assert.ok(
     staticRules.some(

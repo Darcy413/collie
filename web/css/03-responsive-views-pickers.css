@@ -1521,6 +1521,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @keyframes workpulse { 50% { opacity: .55; } }
 /* Collie's own: under its avatar, text lined up with its messages */
 .working-row.say { display: grid; gap: var(--say-gap, 12px); align-items: center; }
+#v-collie .working-row.say { margin-top: 0; }
+#v-collie .working-row.say > .avatar { margin-top: 0; }
 .working-row.say .wk-wrap { display: inline-block; justify-self: start; width: fit-content; white-space: nowrap; transition: opacity 160ms ease; }
 .working-row.say .wk-t { display: inline-block; justify-self: start; width: fit-content; }
 .working-row.say.working .wk-wrap.is-swap-out { opacity: 0; }
@@ -1602,6 +1604,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @media (max-width: 760px) {
   .working-row { padding: 0 16px 18px; }
+  #v-collie .working-row.say { margin-top: 4px; }
 }
 
 /* markdown tables in replies & readers: rules between rows, no grid; scroll sideways on narrow screens */
