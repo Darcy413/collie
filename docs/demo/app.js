@@ -62726,13 +62726,12 @@
       const minVisH = Math.min(200, Math.round(appH * 0.35));
       if (visH < minVisH) visH = minVisH;
     }
+    if (!isN && !zoomed && !editable && kbBlurResetTimer && !widthChanged && !modeChg && lastVHNum > 0 && visH < lastVHNum) {
+      visH = Math.min(appH, lastVHNum);
+    }
     const maxPan = !isN ? Math.max(0, appH - visH) : 0;
     const kt = (!isN && !zoomed) ? Math.min(effVTopNum, maxPan) : 0;
-    let ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
-    if (!isN && !zoomed && !editable && lastBlurAt > 0 && lastKI > 0 && ki > lastKI) {
-      ki = lastKI;
-      visH = Math.max(visH, appH - kt - ki);
-    }
+    const ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
     if (isN && !zoomed && !anyEditable && lastBlurAt > 0 && fh - nextVHNum > 40 && lastVHNum > 0 && visH < lastVHNum) {
       visH = Math.min(fh, lastVHNum);
     }

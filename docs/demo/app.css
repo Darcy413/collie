@@ -9604,6 +9604,12 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .router-pending-bar .rp-btn { min-block-size: 34px; padding: 0 12px; }
   .seg button { height: 32px; }
 }
+@media (any-pointer: coarse) {
+  /* Prevent iOS/iPadOS Safari focus auto-zoom (<16px) even when a trackpad or keyboard switches primary pointer to fine. */
+  .composer textarea,
+  .detail:not(.chat-mode) .composer textarea,
+  textarea.td-ta { font-size: 16px; }
+}
 
 /* one-click update capsule */
 .side-foot:has(.update-pill:not([hidden])) { gap: 6px; padding-left: 12px; padding-right: 12px; }
