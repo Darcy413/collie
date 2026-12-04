@@ -232,12 +232,22 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	sp.changed()
 }
 
-// deathReason picks the line that says why: "Error: …" over a stack frame
-// like "throw new Error(".
+// deathReason picks the line that says why: "Error: …" or a structured CLI
+// login/auth error over a stack frame like "throw new Error(".
 func deathReason(screen string) string {
 	var loose string
 	for _, l := range strings.Split(screen, "\n") {
 		t := strings.TrimSpace(l)
+		if t == "" {
+			continue
+		}
+		if m := matchCLIAuthBannerLine(t); m != "" {
+			return m
+		}
+		cleaned := trimWorkerErrorLine(t)
+		if cleaned != "" && workerQuotaRe.MatchString(cleaned) && workerSummaryLeadRe.MatchString(cleaned) {
+			return cleaned
+		}
 		low := strings.ToLower(t)
 		if strings.Contains(low, "error:") || strings.HasPrefix(low, "fatal") || strings.Contains(low, "panic:") ||
 			strings.Contains(low, "command not found") || strings.Contains(low, "no such file") {
@@ -750,10 +760,27 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 		}
 	}
 
-	// 2. Inspect detection screen to distinguish working/dialog, unsent composer text, or dropped brief.
+	// 2. Inspect detection screen to distinguish auth walls, fatal API errors, working/dialog, unsent composer text, or dropped brief.
 	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
 	if err != nil {
 		return
+	}
+	if wall, ok := detectCLIAuthWall(rr.Text); ok {
+		sp.failWorkerCLIAuthWall(ctx, w, wall)
+		return
+	}
+	if msg := agentStopLine(rr.Text, ""); msg != "" {
+		errInfo := classifyWorkerAPIError(msg)
+		if !errInfo.Retryable && errInfo.Message != "" {
+			sp.mu.Lock()
+			if cur := sp.st.Workers[w.Name]; cur == w && !w.Ended && !w.Stopped {
+				delete(sp.workerPendingAck, w.Name)
+				delete(sp.workerPromptAt, w.Name)
+				sp.failWorkerAPIErrorLocked(w, errInfo.Message, "", w.RetryCount)
+			}
+			sp.mu.Unlock()
+			return
+		}
 	}
 	if screenLooksActivelyWorking(rr.Text) || screenAsks(rr.Text) {
 		sp.mu.Lock()
