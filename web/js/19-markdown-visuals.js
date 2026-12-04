@@ -2358,10 +2358,12 @@
           return;
         }
         if (!hf || typeof hf.htmlText !== "string") {
-          card.classList.remove("is-pending");
-          card.classList.add("is-error");
-          stage.innerHTML = `<div class="rv-html-err">${esc(tx("rv.htmlNotFound", "未找到这个 HTML 文件，可点下方「在抽屉打开」重试。"))}</div>`;
-          stage.style.height = "auto";
+          withCollieStreamScrollAnchor(card, () => {
+            card.classList.remove("is-pending");
+            card.classList.add("is-error");
+            stage.innerHTML = `<div class="rv-html-err">${esc(tx("rv.htmlNotFound", "未找到这个 HTML 文件，可点下方「在抽屉打开」重试。"))}</div>`;
+            stage.style.height = "auto";
+          });
           delete card.dataset.rvMounting;
           return;
         }
@@ -2371,10 +2373,12 @@
           if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
           return;
         }
-        card.classList.remove("is-pending");
-        card.classList.add("is-error");
-        stage.innerHTML = `<div class="rv-html-err">${esc(err?.message || tx("rv.htmlLoadErr", "加载 HTML 预览失败"))}</div>`;
-        stage.style.height = "auto";
+        withCollieStreamScrollAnchor(card, () => {
+          card.classList.remove("is-pending");
+          card.classList.add("is-error");
+          stage.innerHTML = `<div class="rv-html-err">${esc(err?.message || tx("rv.htmlLoadErr", "加载 HTML 预览失败"))}</div>`;
+          stage.style.height = "auto";
+        });
         delete card.dataset.rvMounting;
         return;
       }
@@ -2642,34 +2646,36 @@
   }
   function setRichCardMode(card, mode) {
     if (!card) return;
-    const kind = card.dataset?.rvKind || "";
-    const isDiagram = kind === "mermaid" || kind === "svg";
-    const showSource = mode === "source";
-    card.dataset.rvMode = showSource ? "source" : (isDiagram ? "diagram" : "preview");
-    const stage = card.querySelector?.(".rv-mermaid-stage, .rv-svg-stage, .rv-html-stage");
-    const srcEl = card.querySelector?.(".rv-source");
-    if (stage) stage.hidden = showSource;
-    if (srcEl) srcEl.hidden = !showSource;
-    if (!showSource && isDiagram) syncRichStageScroll(card);
-    if (!showSource && (kind === "html-file" || kind === "html-code")) {
-      const f = stage?.querySelector?.("iframe");
-      if (f?.contentWindow) {
-        try { f.contentWindow.postMessage({ type: "collie-theme", theme: currentVisualTheme() }, "*"); } catch {}
+    withCollieStreamScrollAnchor(card, () => {
+      const kind = card.dataset?.rvKind || "";
+      const isDiagram = kind === "mermaid" || kind === "svg";
+      const showSource = mode === "source";
+      card.dataset.rvMode = showSource ? "source" : (isDiagram ? "diagram" : "preview");
+      const stage = card.querySelector?.(".rv-mermaid-stage, .rv-svg-stage, .rv-html-stage");
+      const srcEl = card.querySelector?.(".rv-source");
+      if (stage) stage.hidden = showSource;
+      if (srcEl) srcEl.hidden = !showSource;
+      if (!showSource && isDiagram) syncRichStageScroll(card);
+      if (!showSource && (kind === "html-file" || kind === "html-code")) {
+        const f = stage?.querySelector?.("iframe");
+        if (f?.contentWindow) {
+          try { f.contentWindow.postMessage({ type: "collie-theme", theme: currentVisualTheme() }, "*"); } catch {}
+        }
       }
-    }
-    const btn = card.querySelector?.('[data-rv-toggle="source"]');
-    if (btn) {
-      btn.setAttribute("aria-pressed", showSource ? "true" : "false");
-      btn.classList.toggle("on", showSource);
-      if (btn.classList?.contains("rv-ico")) {
-        btn.innerHTML = showSource ? ICON_RV_VISUAL : ICON_RV_CODE;
-      } else {
-        btn.textContent = showSource ? (isDiagram ? tx("rv.btnDiagram", "图表") : tx("rv.btnPreview", "预览")) : tx("rv.btnSource", "源码");
+      const btn = card.querySelector?.('[data-rv-toggle="source"]');
+      if (btn) {
+        btn.setAttribute("aria-pressed", showSource ? "true" : "false");
+        btn.classList.toggle("on", showSource);
+        if (btn.classList?.contains("rv-ico")) {
+          btn.innerHTML = showSource ? ICON_RV_VISUAL : ICON_RV_CODE;
+        } else {
+          btn.textContent = showSource ? (isDiagram ? tx("rv.btnDiagram", "图表") : tx("rv.btnPreview", "预览")) : tx("rv.btnSource", "源码");
+        }
+        const lbl = showSource ? (isDiagram ? tx("rv.backDiagram", "切回图表") : tx("rv.backPreview", "切回预览")) : tx("rv.viewSource", "查看源码");
+        btn.title = lbl;
+        btn.setAttribute("aria-label", lbl);
       }
-      const lbl = showSource ? (isDiagram ? tx("rv.backDiagram", "切回图表") : tx("rv.backPreview", "切回预览")) : tx("rv.viewSource", "查看源码");
-      btn.title = lbl;
-      btn.setAttribute("aria-label", lbl);
-    }
+    });
   }
   function activateRichCard(card) {
     if (!card || !card.isConnected) return;

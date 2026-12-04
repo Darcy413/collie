@@ -604,8 +604,15 @@
     const prevHydrated = hydratedFromCache && !liveSuperSynced;
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
-    const beforeScroll = (fromCacheReconcile || fromResume) && view === "collie" ? viewScroller("collie") : null;
-    const wasAtBottom = beforeScroll ? isCollieNearBottom(beforeScroll) : true;
+    const nextRawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : [];
+    const firstPrevId = sup.entries?.[0]?.id || "";
+    const maybeSpilled = !anchorWin && !!sup.entries?.length && (!firstPrevId || nextRawEntries[0]?.id !== firstPrevId);
+    const needScrollProbe = view === "collie" && (fromCacheReconcile || fromResume || maybeSpilled);
+    const layoutFrozen = vvTransitioning || isKbFlipActive() || isLayoutGliding();
+    const beforeScroll = needScrollProbe ? viewScroller("collie") : null;
+    const wasAtBottom = beforeScroll
+      ? (layoutFrozen ? collieStickBottom : (beforeScroll.clientHeight > 0 ? isCollieNearBottom(beforeScroll) : true))
+      : true;
     const prevCached = fromCacheReconcile ? chatEntries() : null;
     const prevBlockedWorkers = new Set();
     for (const pw of sup.workers || []) {
@@ -614,7 +621,29 @@
         if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
       }
     }
-    sup = normSup(rawSup, { skipSpill: prevHydrated });
+    const prevHadOlder = !anchorWin ? canLoadOlder() : false;
+    let beforeAnchor = null;
+    if (!anchorWin && !wasAtBottom && beforeScroll) {
+      if (layoutFrozen) {
+        const saved = scrollByRoute.get("collie");
+        if (saved && !saved.atBottom && saved.anchorId) beforeAnchor = saved;
+      } else if (beforeScroll.clientHeight > 0) {
+        beforeAnchor = captureCollieAnchor(beforeScroll);
+      }
+    }
+    let skipSpill = prevHydrated;
+    if (prevHydrated && !anchorWin && beforeAnchor) {
+      const keepIds = collectAnchorKeepIds(beforeAnchor);
+      const anchorMissingInNext = keepIds.length > 0 && !nextRawEntries.some((e) => e?.id === keepIds[0]);
+      if (anchorMissingInNext) {
+        const srvReadN = entryIdNum(rawSup?.last_read_entry_id);
+        const maxNextN = latestEntryNum(nextRawEntries);
+        const willAutoJumpBottom = fromCacheReconcile && !userScrolledSinceCacheHydrate && !!cachedUnreadFirstId
+          && maxNextN > 0 && srvReadN >= maxNextN;
+        if (!willAutoJumpBottom) skipSpill = false;
+      }
+    }
+    sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder });
     if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
     if (prevBlockedWorkers.size) {
       for (const nw of sup.workers || []) {
@@ -642,21 +671,27 @@
       renderSide();
       renderRouterPendingBars();
       if (view === "collie") {
-        const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
-        const uncachedFirst = unreadNow.count > 0 && !!unreadNow.firstUnreadId
-          && !prevCached?.some((e) => e?.id === unreadNow.firstUnreadId);
-        const shouldReanchorUnread = (!userScrolledSinceCacheHydrate && (
-          (unreadNow.count > 0 && (wasAtBottom || unreadNow.firstUnreadId !== cachedUnreadFirstId))
-          || (unreadNow.count === 0 && !!cachedUnreadFirstId && !wasAtBottom)
-        )) || (wasAtBottom && uncachedFirst);
-        if (shouldReanchorUnread) {
-          reanchorCollieUnread(true, true);
-        } else {
+        if (anchorWin) {
+          const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
           if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
           renderSuper({ noEnterAnim: true });
+        } else {
+          const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
+          const uncachedFirst = unreadNow.count > 0 && !!unreadNow.firstUnreadId
+            && !prevCached?.some((e) => e?.id === unreadNow.firstUnreadId);
+          const shouldReanchorUnread = (!userScrolledSinceCacheHydrate && (
+            (unreadNow.count > 0 && (wasAtBottom || unreadNow.firstUnreadId !== cachedUnreadFirstId))
+            || (unreadNow.count === 0 && !!cachedUnreadFirstId && !wasAtBottom)
+          )) || (wasAtBottom && uncachedFirst);
+          if (shouldReanchorUnread) {
+            reanchorCollieUnread(true, true);
+          } else {
+            if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
+            renderSuper({ noEnterAnim: true });
+          }
+          const sc = viewScroller("collie");
+          if (!shouldReanchorUnread && !uncachedFirst && sc && isCollieNearBottom(sc)) maybeScheduleReadAtBottom();
         }
-        const sc = viewScroller("collie");
-        if (!shouldReanchorUnread && !uncachedFirst && sc && isCollieNearBottom(sc)) maybeScheduleReadAtBottom();
       }
       cachedUnreadFirstId = "";
       userScrolledSinceCacheHydrate = false;
@@ -2455,16 +2490,61 @@
       const maybeSpilled = !firstPrevId || s.entries[0]?.id !== firstPrevId;
       if (maybeSpilled) {
         const sc = $("#super-thread")?.parentElement;
-        const keepSpilled = older.length > 0 || olderBusy || !!activeJump || !!activeThreadRoot || (view === "collie"
+        const keepSpilled = !!opts?.preserveAnchor || older.length > 0 || olderBusy || !!activeJump || !!activeThreadRoot || (view === "collie"
           ? (vvTransitioning
               ? !collieStickBottom
               : !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX))
           : scrollByRoute.get("collie")?.atBottom === false);
         if (keepSpilled) {
           const nextIds = new Set(s.entries.map((e) => e?.id));
-          const oldIds = new Set(older.map((e) => e?.id));
-          const spilled = sup.entries.filter((e) => e?.id && !nextIds.has(e.id) && !oldIds.has(e.id));
-          if (spilled.length) older = [...older, ...spilled];
+          const firstNextN = entryIdNum(s.entries[0]?.id);
+          const lastPrevN = latestEntryNum(sup.entries);
+          const hasGap = firstNextN > 0 && lastPrevN > 0 && firstNextN > lastPrevN + 1;
+          const layoutFrozen = vvTransitioning || isKbFlipActive() || isLayoutGliding();
+          let fallbackAnchor = opts?.preserveAnchor || null;
+          if (!fallbackAnchor && view === "collie") {
+            if (layoutFrozen) {
+              const saved = scrollByRoute.get("collie");
+              if (saved && !saved.atBottom && saved.anchorId) fallbackAnchor = saved;
+            } else if (sc && sc.clientHeight > 0 && !isCollieNearBottom(sc)) {
+              fallbackAnchor = captureCollieAnchor(sc);
+            }
+          }
+          const keepIds = collectAnchorKeepIds(fallbackAnchor);
+          const anchorMissingInNext = keepIds.length > 0 && !nextIds.has(keepIds[0]);
+          if (hasGap && anchorMissingInNext) {
+            const prevCombined = [];
+            const seenPrev = new Set();
+            for (const arr of [older, sup.entries]) {
+              for (let i = 0; i < arr.length; i++) {
+                const ent = arr[i];
+                if (!ent?.id || seenPrev.has(ent.id)) continue;
+                seenPrev.add(ent.id);
+                prevCombined.push(ent);
+              }
+            }
+            if (prevCombined.some((e) => e.id === keepIds[0])) {
+              const sliced = prevCombined.length > ANCHOR_WIN_MAX
+                ? sliceWindowKeepingAnchor(prevCombined, ANCHOR_WIN_TRIM_TARGET, keepIds, "tail")
+                : { entries: prevCombined, trimmedHead: false, trimmedTail: false };
+              anchorWin = {
+                entries: sliced.entries,
+                hasOlder: !!(opts?.prevHadOlder ?? (olderMore ?? sup.earlier)) || sliced.trimmedHead,
+                hasNewer: true,
+                anchorId: keepIds[0] || "",
+              };
+              older = [];
+              olderMore = anchorWin.hasOlder;
+              invalidateEntryCaches();
+            }
+          } else {
+            const oldIds = new Set(older.map((e) => e?.id));
+            const spilled = sup.entries.filter((e) => e?.id && !nextIds.has(e.id) && !oldIds.has(e.id));
+            if (spilled.length) {
+              older = [...older, ...spilled];
+              if (opts?.prevHadOlder) olderMore = true;
+            }
+          }
         }
       }
     }

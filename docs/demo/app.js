@@ -651,6 +651,7 @@
     older = [];
     olderMore = null;
     cancelOlderTrimTimer();
+    stickyRenderedQuotes.clear();
     _lastRenderedSuperEntries = null;
     superBodyKey = "";
     superSig = "";
@@ -2505,8 +2506,15 @@
     const prevHydrated = hydratedFromCache && !liveSuperSynced;
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
-    const beforeScroll = (fromCacheReconcile || fromResume) && view === "collie" ? viewScroller("collie") : null;
-    const wasAtBottom = beforeScroll ? isCollieNearBottom(beforeScroll) : true;
+    const nextRawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : [];
+    const firstPrevId = sup.entries?.[0]?.id || "";
+    const maybeSpilled = !anchorWin && !!sup.entries?.length && (!firstPrevId || nextRawEntries[0]?.id !== firstPrevId);
+    const needScrollProbe = view === "collie" && (fromCacheReconcile || fromResume || maybeSpilled);
+    const layoutFrozen = vvTransitioning || isKbFlipActive() || isLayoutGliding();
+    const beforeScroll = needScrollProbe ? viewScroller("collie") : null;
+    const wasAtBottom = beforeScroll
+      ? (layoutFrozen ? collieStickBottom : (beforeScroll.clientHeight > 0 ? isCollieNearBottom(beforeScroll) : true))
+      : true;
     const prevCached = fromCacheReconcile ? chatEntries() : null;
     const prevBlockedWorkers = new Set();
     for (const pw of sup.workers || []) {
@@ -2515,7 +2523,29 @@
         if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
       }
     }
-    sup = normSup(rawSup, { skipSpill: prevHydrated });
+    const prevHadOlder = !anchorWin ? canLoadOlder() : false;
+    let beforeAnchor = null;
+    if (!anchorWin && !wasAtBottom && beforeScroll) {
+      if (layoutFrozen) {
+        const saved = scrollByRoute.get("collie");
+        if (saved && !saved.atBottom && saved.anchorId) beforeAnchor = saved;
+      } else if (beforeScroll.clientHeight > 0) {
+        beforeAnchor = captureCollieAnchor(beforeScroll);
+      }
+    }
+    let skipSpill = prevHydrated;
+    if (prevHydrated && !anchorWin && beforeAnchor) {
+      const keepIds = collectAnchorKeepIds(beforeAnchor);
+      const anchorMissingInNext = keepIds.length > 0 && !nextRawEntries.some((e) => e?.id === keepIds[0]);
+      if (anchorMissingInNext) {
+        const srvReadN = entryIdNum(rawSup?.last_read_entry_id);
+        const maxNextN = latestEntryNum(nextRawEntries);
+        const willAutoJumpBottom = fromCacheReconcile && !userScrolledSinceCacheHydrate && !!cachedUnreadFirstId
+          && maxNextN > 0 && srvReadN >= maxNextN;
+        if (!willAutoJumpBottom) skipSpill = false;
+      }
+    }
+    sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder });
     if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
     if (prevBlockedWorkers.size) {
       for (const nw of sup.workers || []) {
@@ -2543,21 +2573,27 @@
       renderSide();
       renderRouterPendingBars();
       if (view === "collie") {
-        const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
-        const uncachedFirst = unreadNow.count > 0 && !!unreadNow.firstUnreadId
-          && !prevCached?.some((e) => e?.id === unreadNow.firstUnreadId);
-        const shouldReanchorUnread = (!userScrolledSinceCacheHydrate && (
-          (unreadNow.count > 0 && (wasAtBottom || unreadNow.firstUnreadId !== cachedUnreadFirstId))
-          || (unreadNow.count === 0 && !!cachedUnreadFirstId && !wasAtBottom)
-        )) || (wasAtBottom && uncachedFirst);
-        if (shouldReanchorUnread) {
-          reanchorCollieUnread(true, true);
-        } else {
+        if (anchorWin) {
+          const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
           if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
           renderSuper({ noEnterAnim: true });
+        } else {
+          const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
+          const uncachedFirst = unreadNow.count > 0 && !!unreadNow.firstUnreadId
+            && !prevCached?.some((e) => e?.id === unreadNow.firstUnreadId);
+          const shouldReanchorUnread = (!userScrolledSinceCacheHydrate && (
+            (unreadNow.count > 0 && (wasAtBottom || unreadNow.firstUnreadId !== cachedUnreadFirstId))
+            || (unreadNow.count === 0 && !!cachedUnreadFirstId && !wasAtBottom)
+          )) || (wasAtBottom && uncachedFirst);
+          if (shouldReanchorUnread) {
+            reanchorCollieUnread(true, true);
+          } else {
+            if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
+            renderSuper({ noEnterAnim: true });
+          }
+          const sc = viewScroller("collie");
+          if (!shouldReanchorUnread && !uncachedFirst && sc && isCollieNearBottom(sc)) maybeScheduleReadAtBottom();
         }
-        const sc = viewScroller("collie");
-        if (!shouldReanchorUnread && !uncachedFirst && sc && isCollieNearBottom(sc)) maybeScheduleReadAtBottom();
       }
       cachedUnreadFirstId = "";
       userScrolledSinceCacheHydrate = false;
@@ -4356,16 +4392,61 @@
       const maybeSpilled = !firstPrevId || s.entries[0]?.id !== firstPrevId;
       if (maybeSpilled) {
         const sc = $("#super-thread")?.parentElement;
-        const keepSpilled = older.length > 0 || olderBusy || !!activeJump || !!activeThreadRoot || (view === "collie"
+        const keepSpilled = !!opts?.preserveAnchor || older.length > 0 || olderBusy || !!activeJump || !!activeThreadRoot || (view === "collie"
           ? (vvTransitioning
               ? !collieStickBottom
               : !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX))
           : scrollByRoute.get("collie")?.atBottom === false);
         if (keepSpilled) {
           const nextIds = new Set(s.entries.map((e) => e?.id));
-          const oldIds = new Set(older.map((e) => e?.id));
-          const spilled = sup.entries.filter((e) => e?.id && !nextIds.has(e.id) && !oldIds.has(e.id));
-          if (spilled.length) older = [...older, ...spilled];
+          const firstNextN = entryIdNum(s.entries[0]?.id);
+          const lastPrevN = latestEntryNum(sup.entries);
+          const hasGap = firstNextN > 0 && lastPrevN > 0 && firstNextN > lastPrevN + 1;
+          const layoutFrozen = vvTransitioning || isKbFlipActive() || isLayoutGliding();
+          let fallbackAnchor = opts?.preserveAnchor || null;
+          if (!fallbackAnchor && view === "collie") {
+            if (layoutFrozen) {
+              const saved = scrollByRoute.get("collie");
+              if (saved && !saved.atBottom && saved.anchorId) fallbackAnchor = saved;
+            } else if (sc && sc.clientHeight > 0 && !isCollieNearBottom(sc)) {
+              fallbackAnchor = captureCollieAnchor(sc);
+            }
+          }
+          const keepIds = collectAnchorKeepIds(fallbackAnchor);
+          const anchorMissingInNext = keepIds.length > 0 && !nextIds.has(keepIds[0]);
+          if (hasGap && anchorMissingInNext) {
+            const prevCombined = [];
+            const seenPrev = new Set();
+            for (const arr of [older, sup.entries]) {
+              for (let i = 0; i < arr.length; i++) {
+                const ent = arr[i];
+                if (!ent?.id || seenPrev.has(ent.id)) continue;
+                seenPrev.add(ent.id);
+                prevCombined.push(ent);
+              }
+            }
+            if (prevCombined.some((e) => e.id === keepIds[0])) {
+              const sliced = prevCombined.length > ANCHOR_WIN_MAX
+                ? sliceWindowKeepingAnchor(prevCombined, ANCHOR_WIN_TRIM_TARGET, keepIds, "tail")
+                : { entries: prevCombined, trimmedHead: false, trimmedTail: false };
+              anchorWin = {
+                entries: sliced.entries,
+                hasOlder: !!(opts?.prevHadOlder ?? (olderMore ?? sup.earlier)) || sliced.trimmedHead,
+                hasNewer: true,
+                anchorId: keepIds[0] || "",
+              };
+              older = [];
+              olderMore = anchorWin.hasOlder;
+              invalidateEntryCaches();
+            }
+          } else {
+            const oldIds = new Set(older.map((e) => e?.id));
+            const spilled = sup.entries.filter((e) => e?.id && !nextIds.has(e.id) && !oldIds.has(e.id));
+            if (spilled.length) {
+              older = [...older, ...spilled];
+              if (opts?.prevHadOlder) olderMore = true;
+            }
+          }
         }
       }
     }
@@ -5372,6 +5453,110 @@
     }
     return null;
   }
+  const COLLIE_ANCHOR_SKIP_CLS = [
+    "msg-acts", "pin-ind", "src-badge", "re", "inplace-receipts",
+    "reply-opts", "decision-wrap", "reply-receipt", "thumbs",
+    "file-gallery-wrap", "file-gallery", "md-gallery", "att-video-wrap",
+    "artifact-chips", "uf-toggle",
+  ];
+  function isStableCollieAnchorBlock(el) {
+    if (!el || el.nodeType !== 1 || el.hidden) return false;
+    const tag = el.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE") return false;
+    const cl = el.classList;
+    if (cl && typeof cl.contains === "function") {
+      for (let i = 0; i < COLLIE_ANCHOR_SKIP_CLS.length; i++) {
+        if (cl.contains(COLLIE_ANCHOR_SKIP_CLS[i])) return false;
+      }
+      if (cl.contains("rv-card") && cl.contains("is-pending")) return false;
+    }
+    return true;
+  }
+  function collieAnchorContainerOf(msgEl) {
+    if (!msgEl || !msgEl.classList?.contains?.("msg")) return null;
+    if (msgEl.classList.contains("is-user-fold")) {
+      return msgEl.querySelector?.(":scope > .uf-body") || msgEl.querySelector?.(".uf-body") || msgEl;
+    }
+    return msgEl;
+  }
+  function pickCollieAnchorBlock(msgEl, sr, pr, efpHits) {
+    const container = collieAnchorContainerOf(msgEl);
+    if (!container || !container.children?.length) return null;
+    const inUfBody = container !== msgEl;
+    const edge = sr.top + 4;
+    const validRect = (r, outer) => !!(r && r.height > 0 && r.bottom > edge && r.top < sr.bottom - 4
+      && r.top >= outer.top - 4 && r.bottom <= outer.bottom + 4);
+    const buildBlock = (blk, path, r) => ({
+      blockEl: blk,
+      blockPath: path,
+      blockTag: blk.tagName || "",
+      blockOffset: r.top - sr.top,
+      blockScreenTop: r.top,
+      inUfBody,
+    });
+    const kids = container.children;
+    if (Array.isArray(efpHits) && efpHits.length) {
+      for (let hi = 0; hi < efpHits.length; hi++) {
+        let cur = efpHits[hi];
+        if (!cur || cur === container || (typeof container.contains === "function" && !container.contains(cur))) continue;
+        let hitLi = null;
+        while (cur && cur.parentElement && cur.parentElement !== container) {
+          if (!hitLi && cur.tagName === "LI") hitLi = cur;
+          cur = cur.parentElement;
+        }
+        if (!cur || cur.parentElement !== container || !isStableCollieAnchorBlock(cur)) continue;
+        if (typeof cur.getBoundingClientRect !== "function") continue;
+        const cr = cur.getBoundingClientRect();
+        if (!validRect(cr, pr)) continue;
+        const ci = Array.prototype.indexOf.call(kids, cur);
+        if (ci < 0) continue;
+        if ((cur.tagName === "UL" || cur.tagName === "OL") && hitLi && hitLi.parentElement === cur
+          && typeof hitLi.getBoundingClientRect === "function") {
+          const lr = hitLi.getBoundingClientRect();
+          if (validRect(lr, cr)) {
+            const li = Array.prototype.indexOf.call(cur.children || [], hitLi);
+            if (li >= 0) return buildBlock(hitLi, [ci, li], lr);
+          }
+        }
+        return buildBlock(cur, [ci], cr);
+      }
+    }
+    for (let ci = 0; ci < kids.length; ci++) {
+      const ch = kids[ci];
+      if (!isStableCollieAnchorBlock(ch) || typeof ch.getBoundingClientRect !== "function") continue;
+      const cr = ch.getBoundingClientRect();
+      if (!validRect(cr, pr)) continue;
+      if ((ch.tagName === "UL" || ch.tagName === "OL") && cr.top < edge && ch.children?.length) {
+        const lis = ch.children;
+        for (let li = 0; li < lis.length; li++) {
+          const item = lis[li];
+          if (item.tagName !== "LI" || typeof item.getBoundingClientRect !== "function") continue;
+          const lr = item.getBoundingClientRect();
+          if (validRect(lr, cr)) return buildBlock(item, [ci, li], lr);
+        }
+      }
+      return buildBlock(ch, [ci], cr);
+    }
+    return null;
+  }
+  function resolveCollieAnchorBlock(msgEl, snap) {
+    if (!msgEl || !snap || typeof snap.blockOffset !== "number") return null;
+    if (snap.blockEl && snap.blockEl.isConnected !== false && (!msgEl.contains || msgEl.contains(snap.blockEl))) {
+      return snap.blockEl;
+    }
+    if (!Array.isArray(snap.blockPath) || !snap.blockPath.length) return null;
+    const container = snap.inUfBody
+      ? (msgEl.querySelector?.(":scope > .uf-body") || msgEl.querySelector?.(".uf-body") || msgEl)
+      : msgEl;
+    let cur = container;
+    for (let i = 0; i < snap.blockPath.length; i++) {
+      const idx = snap.blockPath[i];
+      cur = cur?.children?.[idx] || null;
+      if (!cur) return null;
+    }
+    if (snap.blockTag && cur.tagName && cur.tagName !== snap.blockTag) return null;
+    return cur;
+  }
   function captureCollieAnchor(sc) {
     const box = $("#super-thread");
     if (!box || !sc || sc.clientHeight <= 0) return null;
@@ -5379,6 +5564,10 @@
     const edge = sr.top + 4;
     let pick = null;
     let pr = null;
+    let pickHits = null;
+    let msgRectReads = 0;
+    const readMsgRect = (el) => { msgRectReads++; return el.getBoundingClientRect(); };
+    const cachedNeighbors = new Map();
 
     // Hit-test viewport top so off-screen content-visibility:auto rows skip layout.
     const hasEfp = typeof document.elementsFromPoint === "function" || typeof document.elementFromPoint === "function";
@@ -5399,17 +5588,18 @@
             : [document.elementFromPoint(probeX, probeY)];
           for (let hi = 0; hi < hits.length; hi++) {
             const cand = extractCollieAnchorEl(box, hits[hi]);
-            if (cand) { pick = cand; break; }
+            if (cand) { pick = cand; pickHits = hits; break; }
           }
         }
         if (pick) {
-          pr = pick.getBoundingClientRect();
+          pr = readMsgRect(pick);
           // If the probe stepped past a compact row sitting right at the top edge, walk back.
           for (let back = 0; back < 3 && pr.top > edge; back++) {
             const prev = neighborCollieAnchor(box, pick, -1);
             if (!prev) break;
-            const prevR = prev.getBoundingClientRect();
-            if (prevR.bottom > edge) { pick = prev; pr = prevR; }
+            const prevR = readMsgRect(prev);
+            if (prev.dataset?.id) cachedNeighbors.set(prev.dataset.id, prevR);
+            if (prevR.bottom > edge) { pick = prev; pr = prevR; pickHits = null; }
             else break;
           }
           // If the hit element ended above the edge, advance to the first row crossing `edge`.
@@ -5417,20 +5607,12 @@
             const next = neighborCollieAnchor(box, pick, 1);
             if (!next) break;
             pick = next;
-            pr = next.getBoundingClientRect();
+            pr = readMsgRect(next);
+            pickHits = null;
           }
           if (pr.bottom <= edge) {
             pick = null;
             pr = null;
-          } else if (pr.top < sr.top - 4) {
-            const next = neighborCollieAnchor(box, pick, 1);
-            if (next) {
-              const nr = next.getBoundingClientRect();
-              if (nr.top >= sr.top - 4 && nr.top < sr.bottom - 24) {
-                pick = next;
-                pr = nr;
-              }
-            }
           }
         }
       }
@@ -5443,7 +5625,7 @@
       let lo = 0, hi = msgs.length - 1, pickIdx = msgs.length - 1;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        const mr = msgs[mid].getBoundingClientRect();
+        const mr = readMsgRect(msgs[mid]);
         if (mr.bottom > edge) {
           pickIdx = mid;
           hi = mid - 1;
@@ -5452,34 +5634,80 @@
         }
       }
       pick = msgs[pickIdx];
-      pr = pick.getBoundingClientRect();
-      if (pr.top < sr.top - 4 && pickIdx + 1 < msgs.length) {
-        const next = msgs[pickIdx + 1];
-        const nr = next.getBoundingClientRect();
-        if (nr.top >= sr.top - 4 && nr.top < sr.bottom - 24) {
-          pick = next;
-          pr = nr;
+      pr = readMsgRect(pick);
+    }
+
+    let blockAnc = pick && pr ? pickCollieAnchorBlock(pick, sr, pr, pickHits) : null;
+    if (pick && pr && pr.top < sr.top - 4) {
+      const sliverCutoff = sr.top + Math.min(72, Math.max(36, sr.height * 0.18));
+      if (!blockAnc || pr.bottom <= sliverCutoff) {
+        const next = neighborCollieAnchor(box, pick, 1);
+        if (next) {
+          const nr = cachedNeighbors.get(next.dataset?.id) || readMsgRect(next);
+          if (next.dataset?.id) cachedNeighbors.set(next.dataset.id, nr);
+          if (nr.top >= sr.top - 4 && nr.top < sr.bottom - 24) {
+            if (pick.dataset?.id) cachedNeighbors.set(pick.dataset.id, pr);
+            pick = next;
+            pr = nr;
+            blockAnc = pickCollieAnchorBlock(pick, sr, pr, null);
+          }
         }
       }
     }
+
     const anchorId = pick?.dataset.id || "";
     if (!anchorId || !pr) return null;
-    return { anchorId, anchorOffset: pr.top - sr.top, screenTop: pr.top };
+
+    const fallbacks = [];
+    const fallbackIds = [anchorId];
+    const seenFb = new Set([anchorId]);
+    const pushFbId = (el) => {
+      const id = el?.dataset?.id || "";
+      if (!id || seenFb.has(id)) return "";
+      seenFb.add(id);
+      fallbackIds.push(id);
+      return id;
+    };
+    const next1 = neighborCollieAnchor(box, pick, 1);
+    const prev1 = neighborCollieAnchor(box, pick, -1);
+    const next2 = next1 ? neighborCollieAnchor(box, next1, 1) : null;
+    const prev2 = prev1 ? neighborCollieAnchor(box, prev1, -1) : null;
+    for (const nb of [next1, prev1]) {
+      if (!nb) continue;
+      const id = pushFbId(nb);
+      if (!id) continue;
+      let nr = cachedNeighbors.get(id) || null;
+      if (!nr && msgRectReads < 3) nr = readMsgRect(nb);
+      if (nr) fallbacks.push({ id, offset: nr.top - sr.top, screenTop: nr.top });
+    }
+    pushFbId(next2);
+    pushFbId(prev2);
+
+    return {
+      anchorId,
+      anchorOffset: pr.top - sr.top,
+      screenTop: pr.top,
+      ...(blockAnc || null),
+      ...(fallbacks.length ? { fallbacks } : null),
+      fallbackIds,
+    };
   }
   function applyCollieAnchor(sc, snap) {
     if (!sc || !snap) return false;
     const box = $("#super-thread");
+    const applyDelta = (delta) => {
+      if (Math.abs(delta) > 0.5) {
+        markProgrammaticScroll(120);
+        sc.scrollTop += delta;
+        noteCollieProgScrollPos(sc, false);
+      }
+    };
     if (snap.unreadSep && box) {
       const sep = $("#unread-sep", box);
       if (sep) {
         const sr = sc.getBoundingClientRect();
         const mr = sep.getBoundingClientRect();
-        const delta = (mr.top - sr.top) - snap.anchorOffset;
-        if (Math.abs(delta) > 0.5) {
-          markProgrammaticScroll(120);
-          sc.scrollTop += delta;
-          noteCollieProgScrollPos(sc, false);
-        }
+        applyDelta((mr.top - sr.top) - snap.anchorOffset);
         return true;
       }
     }
@@ -5488,16 +5716,38 @@
       const el = box.querySelector(`.msg[data-id="${eid}"], .event[data-id="${eid}"]`);
       if (el) {
         const sr = sc.getBoundingClientRect();
+        const blk = resolveCollieAnchorBlock(el, snap);
+        if (blk && typeof blk.getBoundingClientRect === "function") {
+          const br = blk.getBoundingClientRect();
+          if (br && br.height > 0) {
+            const wantTop = (snap.pinScreen && typeof snap.blockScreenTop === "number")
+              ? snap.blockScreenTop
+              : (sr.top + snap.blockOffset);
+            applyDelta(br.top - wantTop);
+            return true;
+          }
+        }
         const mr = el.getBoundingClientRect();
         const wantTop = (snap.pinScreen && typeof snap.screenTop === "number")
           ? snap.screenTop
           : (sr.top + snap.anchorOffset);
-        const delta = mr.top - wantTop;
-        if (Math.abs(delta) > 0.5) {
-          markProgrammaticScroll(120);
-          sc.scrollTop += delta;
-          noteCollieProgScrollPos(sc, false);
-        }
+        applyDelta(mr.top - wantTop);
+        return true;
+      }
+    }
+    if (box && Array.isArray(snap.fallbacks) && snap.fallbacks.length) {
+      const sr = sc.getBoundingClientRect();
+      for (let i = 0; i < snap.fallbacks.length; i++) {
+        const fb = snap.fallbacks[i];
+        if (!fb?.id) continue;
+        const fid = CSS.escape(fb.id);
+        const fbEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"]`);
+        if (!fbEl) continue;
+        const mr = fbEl.getBoundingClientRect();
+        const wantTop = (snap.pinScreen && typeof fb.screenTop === "number")
+          ? fb.screenTop
+          : (sr.top + fb.offset);
+        applyDelta(mr.top - wantTop);
         return true;
       }
     }
@@ -5542,8 +5792,7 @@
       atBottom,
       scrollTop: sc.scrollTop,
       fromBottom: sc.scrollHeight - sc.scrollTop,
-      anchorId: anc?.anchorId || "",
-      anchorOffset: anc?.anchorOffset || 0,
+      ...(anc || { anchorId: "", anchorOffset: 0 }),
       ...(opts?.pinScreen && typeof anc?.screenTop === "number" ? { pinScreen: true, screenTop: anc.screenTop } : null),
     };
   }
@@ -5561,8 +5810,11 @@
     return applyCollieAnchor(sc, snap);
   }
   let syncCollieResizeBaseline = () => {};
+  let syncCollieContentAnchor = () => {};
+  let compensateCollieAsyncAnchor = () => false;
   let reanchorCollieOnViewportChange = () => {};
   let _inRenderSuper = false;
+  let _collieStreamAnchorDepth = 0;
   function preserveCollieChromeAnchor(mutateFn) {
     if (_inRenderSuper) return mutateFn();
     const sc = view === "collie" ? viewScroller("collie") : null;
@@ -5582,7 +5834,7 @@
     return res;
   }
   function withCollieStreamScrollAnchor(targetEl, mutateFn, opts = {}) {
-    if (_inRenderSuper || opts.skipCollie) return mutateFn();
+    if (_inRenderSuper || _collieStreamAnchorDepth > 0 || opts.skipCollie) return mutateFn();
     const box = $("#super-thread");
     const inSuper = view === "collie" && box
       && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
@@ -5590,40 +5842,48 @@
     if (!sc || sc.clientHeight <= 0 || isLayoutGliding()) {
       return mutateFn();
     }
-    if (collieInitialAnchor) {
+    _collieStreamAnchorDepth++;
+    try {
+      if (collieInitialAnchor) {
+        const r = mutateFn();
+        applyInitialAnchor();
+        return r;
+      }
+      if (activeJump) {
+        const r = mutateFn();
+        activeJump.scheduleRecheck?.();
+        return r;
+      }
+      if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
+        const r = mutateFn();
+        applyCollieAnchor(sc, activeCollieRestore);
+        syncCollieContentAnchor(sc, activeCollieRestore);
+        return r;
+      }
+      const af = getActiveInlineFocus();
+      const nearBottom = isCollieNearBottom(sc);
+      const stick = !opts.skipStick && nearBottom && (collieStickBottom || performance.now() < collieForceBottomUntil)
+        && !isDesktopThreadSideBySide()
+        && !(af && !af.inDrawer)
+        && !(flashEntry.until > Date.now());
+      const anc = !stick ? captureCollieAnchor(sc) : null;
       const r = mutateFn();
-      applyInitialAnchor();
+      if (stick) {
+        markProgrammaticScroll(120);
+        sc.scrollTop = sc.scrollHeight;
+        noteCollieProgScrollPos(sc, true);
+        captureViewScroll("collie", null, navCur);
+        updateSuperJump({ dist: 0 });
+        syncCollieContentAnchor(sc, null);
+      } else if (anc) {
+        applyCollieAnchor(sc, anc);
+        updateSuperJump();
+        syncCollieContentAnchor(sc, anc);
+      }
       return r;
+    } finally {
+      _collieStreamAnchorDepth--;
     }
-    if (activeJump) {
-      const r = mutateFn();
-      activeJump.scheduleRecheck?.();
-      return r;
-    }
-    if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
-      const r = mutateFn();
-      applyCollieAnchor(sc, activeCollieRestore);
-      return r;
-    }
-    const af = getActiveInlineFocus();
-    const nearBottom = isCollieNearBottom(sc);
-    const stick = !opts.skipStick && nearBottom && (collieStickBottom || performance.now() < collieForceBottomUntil)
-      && !isDesktopThreadSideBySide()
-      && !(af && !af.inDrawer)
-      && !(flashEntry.until > Date.now());
-    const anc = !stick ? captureCollieAnchor(sc) : null;
-    const r = mutateFn();
-    if (stick) {
-      markProgrammaticScroll(120);
-      sc.scrollTop = sc.scrollHeight;
-      noteCollieProgScrollPos(sc, true);
-      captureViewScroll("collie", null, navCur);
-      updateSuperJump({ dist: 0 });
-    } else if (anc) {
-      applyCollieAnchor(sc, anc);
-      updateSuperJump();
-    }
-    return r;
   }
   function cancelCollieLayoutLock() {
     const lock = collieLayoutLock;
@@ -5759,6 +6019,15 @@
         if (anc) {
           snap.anchorId = anc.anchorId;
           snap.anchorOffset = anc.anchorOffset;
+          if (typeof anc.blockOffset === "number") {
+            snap.blockPath = anc.blockPath;
+            snap.blockTag = anc.blockTag;
+            snap.blockOffset = anc.blockOffset;
+            snap.blockScreenTop = anc.blockScreenTop;
+            snap.inUfBody = !!anc.inUfBody;
+          }
+          if (anc.fallbacks) snap.fallbacks = anc.fallbacks;
+          if (anc.fallbackIds) snap.fallbackIds = anc.fallbackIds;
         }
       }
     }
@@ -7624,6 +7893,17 @@
   var pendingSays = [];
   let pendingSaySeq = 0;
   const promotedPendingKeys = new Map();
+  const stickyRenderedQuotes = new Map();
+  const STICKY_QUOTE_MAX = 600;
+  function recordStickyQuote(key, entrySig, qi) {
+    if (!key || !qi) return;
+    if (stickyRenderedQuotes.has(key)) stickyRenderedQuotes.delete(key);
+    else if (stickyRenderedQuotes.size >= STICKY_QUOTE_MAX) {
+      const oldest = stickyRenderedQuotes.keys().next().value;
+      if (oldest !== undefined) stickyRenderedQuotes.delete(oldest);
+    }
+    stickyRenderedQuotes.set(key, { entrySig, qi });
+  }
   function rememberPromotedPending(realId, localId) {
     if (!realId || !localId) return;
     if (promotedPendingKeys.size >= 64) {
@@ -7631,6 +7911,11 @@
     }
     promotedPendingKeys.set(realId, localId);
     if (superAnimatedKeys.has(localId)) markSuperAnimatedKey(realId);
+    if (stickyRenderedQuotes.has(localId)) {
+      const rec = stickyRenderedQuotes.get(localId);
+      stickyRenderedQuotes.delete(localId);
+      if (!stickyRenderedQuotes.has(realId)) stickyRenderedQuotes.set(realId, rec);
+    }
   }
   let activeThreadRoot = null;
   let activeThreadAnchor = "";
@@ -9281,27 +9566,29 @@
       videoBlobs.delete(path);
       try { URL.revokeObjectURL(cachedBlob); } catch {}
     }
-    const list = card.closest?.(".att-video-list") || null;
-    const wrap = card.closest?.("[data-video-wrap]") || null;
-    card.remove?.();
-    if (typeof document !== "undefined" && typeof document.createElement === "function") {
-      let fallbacks = wrap?.querySelector?.(".att-video-fallbacks") || null;
-      if (!fallbacks) {
-        fallbacks = document.createElement("div");
-        fallbacks.className = "msg-files att-video-fallbacks";
-        if (wrap) wrap.appendChild(fallbacks);
-        else if (list?.parentElement) list.parentElement.insertBefore(fallbacks, list.nextSibling);
+    withCollieStreamScrollAnchor(card, () => {
+      const list = card.closest?.(".att-video-list") || null;
+      const wrap = card.closest?.("[data-video-wrap]") || null;
+      card.remove?.();
+      if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        let fallbacks = wrap?.querySelector?.(".att-video-fallbacks") || null;
+        if (!fallbacks) {
+          fallbacks = document.createElement("div");
+          fallbacks.className = "msg-files att-video-fallbacks";
+          if (wrap) wrap.appendChild(fallbacks);
+          else if (list?.parentElement) list.parentElement.insertBefore(fallbacks, list.nextSibling);
+        }
+        const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
+        if (!existing.some((el) => el.dataset?.openFile === path)) {
+          fallbacks.appendChild(createArtifactChipEl(path, name, ext));
+        }
       }
-      const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
-      if (!existing.some((el) => el.dataset?.openFile === path)) {
-        fallbacks.appendChild(createArtifactChipEl(path, name, ext));
+      if (list) {
+        const rem = list.querySelectorAll?.(".att-video-card")?.length || 0;
+        if (list.dataset) list.dataset.count = String(rem);
+        if (rem === 0) list.hidden = true;
       }
-    }
-    if (list) {
-      const rem = list.querySelectorAll?.(".att-video-card")?.length || 0;
-      if (list.dataset) list.dataset.count = String(rem);
-      if (rem === 0) list.hidden = true;
-    }
+    });
   }
   function fileGallerySizeClass(n) {
     return n === 1 ? "is-1" : n === 2 ? "is-2" : n === 3 ? "is-3" : n === 4 ? "is-4" : "is-many";
@@ -9379,78 +9666,80 @@
     const ext = btn.dataset?.fileExt || (name.includes(".") ? name.split(".").pop().toLowerCase() : "img");
     markFileGalleryImgFailed(path);
 
-    const gal = btn.closest?.(".file-gallery") || null;
-    const wrap = gal?.closest?.("[data-file-gallery-wrap]") || null;
-    btn.remove?.();
+    withCollieStreamScrollAnchor(btn, () => {
+      const gal = btn.closest?.(".file-gallery") || null;
+      const wrap = gal?.closest?.("[data-file-gallery-wrap]") || null;
+      btn.remove?.();
 
-    if (typeof document !== "undefined" && typeof document.createElement === "function") {
-      let fallbacks = wrap?.querySelector?.(".file-gallery-fallbacks") || null;
-      if (!fallbacks) {
-        fallbacks = document.createElement("div");
-        fallbacks.className = "msg-files file-gallery-fallbacks";
-        if (wrap) wrap.appendChild(fallbacks);
-        else if (gal?.parentElement) gal.parentElement.insertBefore(fallbacks, gal.nextSibling);
+      if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        let fallbacks = wrap?.querySelector?.(".file-gallery-fallbacks") || null;
+        if (!fallbacks) {
+          fallbacks = document.createElement("div");
+          fallbacks.className = "msg-files file-gallery-fallbacks";
+          if (wrap) wrap.appendChild(fallbacks);
+          else if (gal?.parentElement) gal.parentElement.insertBefore(fallbacks, gal.nextSibling);
+        }
+        const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
+        if (!existing.some((el) => el.dataset?.openFile === path)) {
+          fallbacks.appendChild(createArtifactChipEl(path, name, ext));
+        }
       }
-      const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
-      if (!existing.some((el) => el.dataset?.openFile === path)) {
-        fallbacks.appendChild(createArtifactChipEl(path, name, ext));
-      }
-    }
 
-    if (!gal) return;
-    const hiddenNodes = () => [...(gal.querySelectorAll?.(".gal-hidden-item") || [])];
-    const tileNodes = () => [...(gal.querySelectorAll?.(".gal-tile") || [])];
+      if (!gal) return;
+      const hiddenNodes = () => [...(gal.querySelectorAll?.(".gal-hidden-item") || [])];
+      const tileNodes = () => [...(gal.querySelectorAll?.(".gal-tile") || [])];
 
-    if (typeof document !== "undefined" && typeof document.createElement === "function") {
-      while (tileNodes().length < MAX_INLINE_FILE_IMAGES) {
-        const nextHidden = hiddenNodes().find((el) => {
-          const hp = el.dataset?.img || "";
-          if (!hp || failedFileGalleryImgs.has(hp)) {
-            el.remove?.();
-            return false;
-          }
-          return true;
-        });
-        if (!nextHidden) break;
-        const hp = nextHidden.dataset?.img || "";
-        const hn = nextHidden.dataset?.fileName || nextHidden.dataset?.imgAlt || hp.split("/").pop() || hp;
-        const he = nextHidden.dataset?.fileExt || (hn.includes(".") ? hn.split(".").pop().toLowerCase() : "img");
-        const promoted = createPromotedFileTileEl(hp, hn, he);
-        gal.insertBefore(promoted, nextHidden);
-        nextHidden.remove?.();
-        const promotedImg = promoted.querySelector?.("img");
-        if (promotedImg) observeThumbImg(promotedImg);
+      if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        while (tileNodes().length < MAX_INLINE_FILE_IMAGES) {
+          const nextHidden = hiddenNodes().find((el) => {
+            const hp = el.dataset?.img || "";
+            if (!hp || failedFileGalleryImgs.has(hp)) {
+              el.remove?.();
+              return false;
+            }
+            return true;
+          });
+          if (!nextHidden) break;
+          const hp = nextHidden.dataset?.img || "";
+          const hn = nextHidden.dataset?.fileName || nextHidden.dataset?.imgAlt || hp.split("/").pop() || hp;
+          const he = nextHidden.dataset?.fileExt || (hn.includes(".") ? hn.split(".").pop().toLowerCase() : "img");
+          const promoted = createPromotedFileTileEl(hp, hn, he);
+          gal.insertBefore(promoted, nextHidden);
+          nextHidden.remove?.();
+          const promotedImg = promoted.querySelector?.("img");
+          if (promotedImg) observeThumbImg(promotedImg);
+        }
       }
-    }
 
-    const tiles = tileNodes();
-    const hidden = hiddenNodes();
-    for (const t of tiles) {
-      t.querySelector?.(".gal-more")?.remove?.();
-      const tn = t.dataset?.fileName || t.dataset?.imgAlt || (t.dataset?.img || "").split("/").pop() || "";
-      if (tn) t.setAttribute?.("aria-label", tx("file.viewImgTip", "查看大图 {name}", { name: tn }));
-    }
-    const total = tiles.length + hidden.length;
-    if (tiles.length === 0) {
-      gal.hidden = true;
-      if (gal.dataset) gal.dataset.count = "0";
-    } else {
-      gal.hidden = false;
-      if (gal.dataset) gal.dataset.count = String(total);
-      gal.setAttribute?.("aria-label", tx("md.galleryAria", "图片画廊（{n} 张）", { n: total }));
-      gal.classList?.remove("is-1", "is-2", "is-3", "is-4", "is-many");
-      gal.classList?.add(fileGallerySizeClass(total));
-      if (hidden.length > 0 && typeof document !== "undefined" && typeof document.createElement === "function") {
-        const lastTile = tiles[tiles.length - 1];
-        const more = document.createElement("span");
-        more.className = "gal-more";
-        more.setAttribute("aria-hidden", "true");
-        more.textContent = `+${hidden.length}`;
-        lastTile.appendChild(more);
-        const ln = lastTile.dataset?.fileName || lastTile.dataset?.imgAlt || "";
-        lastTile.setAttribute?.("aria-label", tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: ln, total, more: hidden.length }));
+      const tiles = tileNodes();
+      const hidden = hiddenNodes();
+      for (const t of tiles) {
+        t.querySelector?.(".gal-more")?.remove?.();
+        const tn = t.dataset?.fileName || t.dataset?.imgAlt || (t.dataset?.img || "").split("/").pop() || "";
+        if (tn) t.setAttribute?.("aria-label", tx("file.viewImgTip", "查看大图 {name}", { name: tn }));
       }
-    }
+      const total = tiles.length + hidden.length;
+      if (tiles.length === 0) {
+        gal.hidden = true;
+        if (gal.dataset) gal.dataset.count = "0";
+      } else {
+        gal.hidden = false;
+        if (gal.dataset) gal.dataset.count = String(total);
+        gal.setAttribute?.("aria-label", tx("md.galleryAria", "图片画廊（{n} 张）", { n: total }));
+        gal.classList?.remove("is-1", "is-2", "is-3", "is-4", "is-many");
+        gal.classList?.add(fileGallerySizeClass(total));
+        if (hidden.length > 0 && typeof document !== "undefined" && typeof document.createElement === "function") {
+          const lastTile = tiles[tiles.length - 1];
+          const more = document.createElement("span");
+          more.className = "gal-more";
+          more.setAttribute("aria-hidden", "true");
+          more.textContent = `+${hidden.length}`;
+          lastTile.appendChild(more);
+          const ln = lastTile.dataset?.fileName || lastTile.dataset?.imgAlt || "";
+          lastTile.setAttribute?.("aria-label", tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: ln, total, more: hidden.length }));
+        }
+      }
+    });
   }
   function entryArtifactsSig(e) {
     const items = extractEntryArtifacts(e);
@@ -11280,7 +11569,56 @@
   }
   const canLoadOlder = () => (anchorWin ? !!anchorWin.hasOlder : (olderMore ?? !!sup.earlier));
   const canLoadNewer = () => !!(anchorWin && anchorWin.hasNewer);
-  function tryReattachAnchorEntries(entries, hasOlder, hasNewer, mustKeepId = "") {
+  function collectAnchorKeepIds(snap) {
+    const out = [];
+    const seen = new Set();
+    const push = (id) => {
+      if (typeof id !== "string" || !id || seen.has(id)) return;
+      seen.add(id);
+      out.push(id);
+    };
+    if (snap) {
+      push(snap.anchorId);
+      if (Array.isArray(snap.fallbackIds)) {
+        for (let i = 0; i < snap.fallbackIds.length; i++) push(snap.fallbackIds[i]);
+      }
+      if (Array.isArray(snap.fallbacks)) {
+        for (let i = 0; i < snap.fallbacks.length; i++) push(snap.fallbacks[i]?.id);
+      }
+    }
+    return out;
+  }
+  function sliceWindowKeepingAnchor(entries, targetLen, keepIds, preferEnd = "head") {
+    const n = entries.length;
+    if (n <= targetLen) return { entries, trimmedHead: false, trimmedTail: false };
+    let start = preferEnd === "tail" ? (n - targetLen) : 0;
+    let end = start + targetLen;
+    const ids = Array.isArray(keepIds) ? keepIds : (keepIds ? [keepIds] : []);
+    let anchorIdx = -1;
+    for (let k = 0; k < ids.length && anchorIdx < 0; k++) {
+      const want = ids[k];
+      if (!want) continue;
+      for (let i = 0; i < n; i++) {
+        if (entries[i]?.id === want) { anchorIdx = i; break; }
+      }
+    }
+    if (anchorIdx >= 0) {
+      const pad = Math.min(20, Math.floor(targetLen / 8));
+      if (anchorIdx + pad >= end) {
+        end = Math.min(n, Math.max(targetLen, anchorIdx + pad + 1));
+        start = Math.max(0, end - targetLen);
+      } else if (anchorIdx - pad < start) {
+        start = Math.max(0, Math.min(n - targetLen, anchorIdx - pad));
+        end = Math.min(n, start + targetLen);
+      }
+    }
+    return {
+      entries: entries.slice(start, end),
+      trimmedHead: start > 0,
+      trimmedTail: end < n,
+    };
+  }
+  function tryReattachAnchorEntries(entries, hasOlder, hasNewer, mustKeep = "") {
     const supArr = sup.entries || [];
     const firstSupN = supArr.length ? entryIdNum(supArr[0]?.id) : 0;
     const lastWinN = entries.length ? entryIdNum(entries[entries.length - 1]?.id) : 0;
@@ -11292,7 +11630,16 @@
     if (oldTail.length + supArr.length > ANCHOR_WIN_MAX) {
       const keepOld = Math.max(0, ANCHOR_WIN_TRIM_TARGET - supArr.length);
       const sliced = keepOld > 0 ? oldTail.slice(oldTail.length - keepOld) : [];
-      if (mustKeepId && !supIds.has(mustKeepId) && !sliced.some((e) => e?.id === mustKeepId)) {
+      const keepList = Array.isArray(mustKeep) ? mustKeep : (mustKeep ? [mustKeep] : []);
+      let primaryKeep = "";
+      for (let i = 0; i < keepList.length; i++) {
+        const kid = keepList[i];
+        if (kid && (supIds.has(kid) || entries.some((e) => e?.id === kid))) {
+          primaryKeep = kid;
+          break;
+        }
+      }
+      if (primaryKeep && !supIds.has(primaryKeep) && !sliced.some((e) => e?.id === primaryKeep)) {
         return false;
       }
       oldTail = sliced;
@@ -11321,7 +11668,7 @@
     newerShowRow = true;
     const anc = keepPos && scroller ? captureCollieAnchor(scroller) : null;
     const snap = keepPos && scroller
-      ? (collieLayoutLock?.snap || { atBottom: false, scrollTop: scroller.scrollTop, anchorId: anc?.anchorId || "", anchorOffset: anc?.anchorOffset || 0 })
+      ? (collieLayoutLock?.snap || { atBottom: false, scrollTop: scroller.scrollTop, ...(anc || { anchorId: "", anchorOffset: 0 }) })
       : null;
     renderSuper(snap ? { restore: snap, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
@@ -11353,17 +11700,18 @@
       const batch = r.entries || [];
       if (inAnchor && !anchorWin) {
       } else {
-        const hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
+        let hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
         if (keepPos && scroller) {
           const pos = captureColliePos(scroller);
           const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
           finalSnap = collieLayoutLock?.snap || {
             ...pos,
             atBottom: false,
-            ...(anc ? { anchorId: anc.anchorId, anchorOffset: anc.anchorOffset } : null),
+            ...(anc || null),
             useFromBottom: true,
           };
         }
+        const keepIds = collectAnchorKeepIds(finalSnap);
         if (anchorWin) {
           if (batch.length) {
             const seen = new Set(anchorWin.entries.map((x) => x?.id));
@@ -11371,9 +11719,13 @@
             if (fresh.length) {
               let next = [...fresh, ...anchorWin.entries];
               if (next.length > ANCHOR_WIN_MAX) {
-                next = next.slice(0, ANCHOR_WIN_TRIM_TARGET);
-                anchorWin.hasNewer = true;
-                trimmedBottom = true;
+                const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+                next = sliced.entries;
+                if (sliced.trimmedTail) {
+                  anchorWin.hasNewer = true;
+                  trimmedBottom = true;
+                }
+                if (sliced.trimmedHead) hasMoreOlder = true;
               }
               anchorWin.entries = next;
               added = true;
@@ -11394,14 +11746,22 @@
           olderMore = hasMoreOlder;
           if (!untilId && added && (older.length + (sup.entries?.length || 0)) > ANCHOR_WIN_MAX) {
             const combined = liveChatEntries().filter((e) => e?.id);
-            anchorWin = {
-              entries: combined.slice(0, ANCHOR_WIN_TRIM_TARGET),
-              hasOlder: !!olderMore,
-              hasNewer: true,
-              anchorId: "",
-            };
-            older = [];
-            trimmedBottom = true;
+            const sliced = sliceWindowKeepingAnchor(combined, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+            if (sliced.trimmedTail) {
+              anchorWin = {
+                entries: sliced.entries,
+                hasOlder: !!olderMore || sliced.trimmedHead,
+                hasNewer: true,
+                anchorId: keepIds[0] || "",
+              };
+              older = [];
+              olderMore = anchorWin.hasOlder;
+              trimmedBottom = true;
+            } else if (sliced.trimmedHead) {
+              const supIds = new Set((sup.entries || []).map((e) => e?.id).filter(Boolean));
+              older = sliced.entries.filter((e) => e?.id && !supIds.has(e.id));
+              olderMore = true;
+            }
           }
           invalidateEntryCaches();
         }
@@ -11460,24 +11820,27 @@
           finalSnap = collieLayoutLock?.snap || {
             atBottom: false,
             scrollTop: scroller.scrollTop,
-            anchorId: anc?.anchorId || "",
-            anchorOffset: anc?.anchorOffset || 0,
+            ...(anc || { anchorId: "", anchorOffset: 0 }),
           };
         }
+        const keepIds = collectAnchorKeepIds(finalSnap);
         const seen = new Set(anchorWin.entries.map((x) => x?.id));
         const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
         let next = fresh.length ? [...anchorWin.entries, ...fresh] : anchorWin.entries;
         if (fresh.length) added = true;
-        if (tryReattachAnchorEntries(next, !!anchorWin.hasOlder, hasMoreNewer)) {
+        if (tryReattachAnchorEntries(next, !!anchorWin.hasOlder, hasMoreNewer, keepIds)) {
           reattached = true;
           added = true;
         } else {
+          let nextHasNewer = hasMoreNewer;
           if (next.length > ANCHOR_WIN_MAX) {
-            next = next.slice(next.length - ANCHOR_WIN_TRIM_TARGET);
-            anchorWin.hasOlder = true;
+            const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "tail");
+            next = sliced.entries;
+            if (sliced.trimmedHead) anchorWin.hasOlder = true;
+            if (sliced.trimmedTail) nextHasNewer = true;
           }
           anchorWin.entries = next;
-          anchorWin.hasNewer = hasMoreNewer;
+          anchorWin.hasNewer = nextHasNewer;
           invalidateEntryCaches();
         }
       }
@@ -12086,6 +12449,7 @@
       noteCollieProgScrollPos(sc, nearBot);
       updateSuperJump();
       captureViewScroll("collie", null, navCur);
+      syncCollieResizeBaseline();
     }
     return true;
   }
@@ -12728,14 +13092,93 @@
     _superPatchTpl.innerHTML = html;
     return _superPatchTpl.content.firstElementChild;
   }
+  function findDirectQuoteEl(hostEl) {
+    if (!hostEl) return null;
+    for (let ch = hostEl.firstElementChild; ch; ch = ch.nextElementSibling) {
+      if (ch.classList?.contains?.("re")) return ch;
+    }
+    return null;
+  }
+  function findQuoteInsertBefore(hostEl) {
+    if (!hostEl) return null;
+    for (let ch = hostEl.firstElementChild; ch; ch = ch.nextElementSibling) {
+      if (ch.classList?.contains?.("pin-ind") || ch.classList?.contains?.("src-badge")) continue;
+      return ch;
+    }
+    return null;
+  }
+  function patchQuoteNodeInPlace(hostEl, item, onBeforeMutate) {
+    if (!hostEl || !item) return { layoutChanged: false };
+    const oldRe = findDirectQuoteEl(hostEl);
+    const wantQuote = !!item.hasQuote;
+    if (!wantQuote) {
+      if (oldRe && oldRe.parentNode === hostEl) {
+        if (typeof onBeforeMutate === "function") onBeforeMutate();
+        hostEl.removeChild(oldRe);
+        return { layoutChanged: true };
+      }
+      return { layoutChanged: false };
+    }
+    const quoteHtml = typeof item.renderQuote === "function" ? item.renderQuote() : "";
+    const freshRe = quoteHtml ? parseSuperNode(quoteHtml) : null;
+    if (!freshRe) {
+      if (oldRe && oldRe.parentNode === hostEl) {
+        if (typeof onBeforeMutate === "function") onBeforeMutate();
+        hostEl.removeChild(oldRe);
+        return { layoutChanged: true };
+      }
+      return { layoutChanged: false };
+    }
+    if (oldRe && oldRe.parentNode === hostEl) {
+      if (oldRe.tagName === freshRe.tagName
+        && oldRe.tagName === "BUTTON"
+        && oldRe.dataset?.openThread === freshRe.dataset?.openThread) {
+        const oldTopic = oldRe.querySelector?.(".re-topic")?.textContent || "";
+        const newTopic = freshRe.querySelector?.(".re-topic")?.textContent || "";
+        const oldSnip = oldRe.querySelector?.(".re-snip")?.textContent || "";
+        const newSnip = freshRe.querySelector?.(".re-snip")?.textContent || "";
+        if (oldTopic === newTopic && oldSnip === newSnip) {
+          const nextFocus = freshRe.dataset?.focusMsg || "";
+          if (nextFocus && oldRe.dataset) oldRe.dataset.focusMsg = nextFocus;
+          const nextGoto = freshRe.dataset?.goto || "";
+          if (oldRe.dataset) {
+            if (nextGoto) oldRe.dataset.goto = nextGoto;
+            else delete oldRe.dataset.goto;
+          }
+          const nextTitle = freshRe.getAttribute?.("title") || "";
+          if (nextTitle && oldRe.getAttribute?.("title") !== nextTitle) oldRe.setAttribute("title", nextTitle);
+          const oldTail = oldRe.querySelector?.(".re-tail");
+          const newTail = freshRe.querySelector?.(".re-tail");
+          if (oldTail && newTail) {
+            if (oldTail.innerHTML !== newTail.innerHTML) oldTail.innerHTML = newTail.innerHTML;
+          } else if (oldTail && !newTail && oldTail.parentNode === oldRe) {
+            oldRe.removeChild(oldTail);
+          } else if (!oldTail && newTail) {
+            oldRe.appendChild(newTail);
+          }
+          return { layoutChanged: false };
+        }
+      }
+      if (typeof onBeforeMutate === "function") onBeforeMutate();
+      hostEl.replaceChild(freshRe, oldRe);
+      return { layoutChanged: true };
+    }
+    if (typeof onBeforeMutate === "function") onBeforeMutate();
+    const refEl = findQuoteInsertBefore(hostEl);
+    if (refEl && refEl.parentNode === hostEl) hostEl.insertBefore(freshRe, refEl);
+    else hostEl.insertBefore(freshRe, hostEl.firstChild);
+    return { layoutChanged: true };
+  }
   function promoteUserNodeInPlace(el, item, onBeforeMutate) {
     const msgEl = el.querySelector?.(".msg.user");
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const hasMedia = el.classList?.contains("has-media");
-    const hasQuote = el.classList?.contains("has-quote");
+    const prevHasQuote = !!el.classList?.contains("has-quote");
+    const hasQuote = item.hasQuote !== undefined ? !!item.hasQuote : prevHasQuote;
     const isMediaOnly = el.classList?.contains("is-media-only");
-    if (prevPinned !== !!item.pinned && typeof onBeforeMutate === "function") onBeforeMutate();
+    const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
+    if ((prevPinned !== !!item.pinned || prevHasQuote !== hasQuote) && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
@@ -12752,12 +13195,17 @@
         }
       }
     }
+    let layoutChanged = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote;
+    if (quoteChanged) {
+      const qRes = patchQuoteNodeInPlace(el, item, onBeforeMutate);
+      if (qRes.layoutChanged) layoutChanged = true;
+      el._collieQuoteSig = item.quoteSig;
+    }
     const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
     if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;
     const nextTitle = item.at ? fullTime(item.at) : "";
     if (nextTitle) msgEl.setAttribute("title", nextTitle);
     else msgEl.removeAttribute("title");
-    let layoutChanged = prevPinned !== !!item.pinned;
     const curPin = el.querySelector?.(":scope > .pin-ind") || el.querySelector?.(".pin-ind");
     if (item.pinned && !curPin) {
       const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
@@ -12977,6 +13425,9 @@
 
     const liveAnchorKey = (node, isLive) => {
       if (!node || node.nodeType !== 1) return "";
+      if (node.classList?.contains?.("re")) {
+        return "re:" + (node.outerHTML || "");
+      }
       if (node.hasAttribute?.("data-file-gallery-wrap") && node.dataset?.gallerySig) {
         return "gal:" + node.dataset.gallerySig;
       }
@@ -13083,6 +13534,7 @@
     el._collieKey = item.key;
     el._collieSig = item.sig;
     if (item.msgSig !== undefined) el._collieMsgSig = item.msgSig;
+    if (item.quoteSig !== undefined) el._collieQuoteSig = item.quoteSig;
     if (item.optsHtml !== undefined) el._collieOptsHtml = item.optsHtml;
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
@@ -13094,9 +13546,11 @@
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevCont = !!el.classList?.contains("cont");
+    const prevHasQuote = !!el.classList?.contains("has-quote");
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
-    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont
+    const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
+    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasQuote !== !!item.hasQuote
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
@@ -13123,7 +13577,7 @@
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
-    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
+    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasQuote !== !!item.hasQuote || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
     const curPin = msgEl.querySelector?.(":scope > .pin-ind") || msgEl.querySelector?.(".pin-ind");
     if (item.pinned && !curPin) {
       const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
@@ -13132,6 +13586,11 @@
     } else if (!item.pinned && curPin && curPin.parentNode === msgEl) {
       msgEl.removeChild(curPin);
       layoutChanged = true;
+    }
+    if (quoteChanged) {
+      const qRes = patchQuoteNodeInPlace(msgEl, item, onBeforeMutate);
+      if (qRes.layoutChanged) layoutChanged = true;
+      el._collieQuoteSig = item.quoteSig;
     }
     const oldFoot = findCollieFootEl(msgEl);
     const optsChanged = item.optsSig !== undefined
@@ -13664,6 +14123,7 @@
         el._collieKey = it.key;
         el._collieSig = it.sig;
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
+        if (it.quoteSig !== undefined) el._collieQuoteSig = it.quoteSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
@@ -13749,6 +14209,7 @@
         el._collieKey = it.key;
         el._collieSig = it.sig;
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
+        if (it.quoteSig !== undefined) el._collieQuoteSig = it.quoteSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
@@ -13828,6 +14289,7 @@
             fresh._collieKey = it.key;
             fresh._collieSig = it.sig;
             if (it.msgSig !== undefined) fresh._collieMsgSig = it.msgSig;
+            if (it.quoteSig !== undefined) fresh._collieQuoteSig = it.quoteSig;
             if (it.optsHtml !== undefined) fresh._collieOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
@@ -15498,9 +15960,11 @@
       setCollieBottomStick(false);
       collieForceBottomUntil = 0;
     }
-    const jumping = !!activeJump || flashEntry.until > Date.now();
-    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJump && !anchorWin && view === "collie";
-    const needLiveAnchor = !atBottom && !holdRestore && !jumping && !shouldApplyUnreadAnchor && collieInitialAnchor?.mode !== "unread" && collieInitialAnchor?.mode !== "unread-auto";
+    const activeJumping = !!activeJump;
+    const flashHighlighting = flashEntry.until > Date.now();
+    const suppressAutoBottom = activeJumping || flashHighlighting;
+    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !anchorWin && view === "collie";
+    const needLiveAnchor = (!atBottom || flashHighlighting) && !forceBottom && !holdRestore && !activeJumping && !shouldApplyUnreadAnchor && collieInitialAnchor?.mode !== "unread" && collieInitialAnchor?.mode !== "unread-auto";
     let liveAnchor = null;
     let liveAnchorCaptured = false;
     const ensureLiveAnchor = () => {
@@ -15739,6 +16203,7 @@
       if (olderShowRow) {
         items.push({ key: "__earlier__", sig: "earlier|" + curLang(), render: () => earlierRowHTML("loading") });
       }
+      if (isEmptyChat) stickyRenderedQuotes.clear();
       if (onbActiveNow) {
         items.push({
           key: "__onboarding__",
@@ -15757,8 +16222,10 @@
       } else {
         let prev = "", lastAt = 0;
         let prevCollieInfo = null;
+        let unreadSepBefore = false;
         let lastUser = "", sinceUser = 0, lastEvent = "", lastEventId = "", lastCollie = "", sinceCollie = 0;
         let lastTalkRoot = "", sepSinceTalk = false;
+        const renderedVisibleKeys = new Set();
         const threadInfo = curThreadInfo;
         const actionPendIds = new Set(pendList.map((p) => p.id));
         const pinIds = new Set(pinList.map((p) => p.id));
@@ -15775,38 +16242,10 @@
           }
           return "";
         };
-        const analyzeQuote = (e, idx, afterTimeSep) => {
-          const k = entryKey(e);
-          const tr = k ? (threadInfo.allMsgToRoot.get(k) || "") : "";
-          const trTh = tr ? threadInfo.allThreads.get(tr) : null;
-          let q = e.re;
-          if (!q) {
-            if (!trTh || !trTh.topic || trTh.totalCount < 2) return null;
-            const allowSep = afterTimeSep && e.role !== "user";
-            if (!allowSep && lastTalkRoot === tr) return null;
-            const pos = trTh.list.indexOf(e);
-            if (pos <= 0) return null;
-            const prevInTh = trTh.list[pos - 1];
-            if (!prevInTh) return null;
-            const prevKey = entryKey(prevInTh);
-            if (!allowSep && ((prevKey && prevKey === lastUser && !sinceUser) || (prevKey && prevKey === lastCollie && !sinceCollie))) return null;
-            q = {
-              entry: prevInTh.id || prevKey,
-              who: threadWhoLabel(prevInTh),
-              text: threadEntryPlainText(prevInTh) || String(prevInTh.text || ""),
-            };
-          } else {
-            if (e.role === "user" && q.entry && ((q.entry === lastCollie && !sinceCollie) || (q.entry === lastUser && !sinceUser))) return null;
-            if (!afterTimeSep) {
-              if (q.entry && q.entry === lastUser && !sinceUser) return null;
-              if (e.role === "collie" && q.entry && q.entry === lastUser && prev === "collie" && prevCollieInfo?.re?.entry === q.entry) return null;
-              if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
-              if (q.entry && q.entry === lastEventId) return null;
-              if (!q.entry && q.worker && q.worker === lastEvent) return null;
-            }
-          }
+        const buildQuoteInfo = (q, k, idx, tr, trTh) => {
           const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
-          const isWorkerQuote = !!(q.worker || threadInfo.workerReportOf?.has(k) || (targetId && threadInfo.byId.get(targetId)?.role === "event"));
+          const isWorkerQuote = !!(q.worker || threadInfo.workerReportOf?.has(k) || knownThreadInfo.workerReportOf?.has(k)
+            || (targetId && (threadInfo.byId.get(targetId)?.role === "event" || knownThreadInfo.byId.get(targetId)?.role === "event")));
           const openRoot = !isWorkerQuote && trTh && trTh.totalCount >= 2 ? tr : "";
           const topicTitle = openRoot ? (trTh.title || "").trim() : "";
           const totalCount = openRoot ? trTh.totalCount : 0;
@@ -15814,6 +16253,7 @@
           return {
             q,
             targetId,
+            isWorkerQuote,
             openRoot,
             topicTitle,
             totalCount,
@@ -15821,6 +16261,65 @@
             fullTitle: openRoot ? (trTh.fullTitle || "") : "",
             sig: `${targetId}|${openRoot}|${topicTitle}|${totalCount}|${hasExplicitTopic ? 1 : 0}|${q.who || ""}|${q.worker || ""}|${q.text || ""}`,
           };
+        };
+        const analyzeQuote = (e, idx, afterTimeSep) => {
+          const k = entryKey(e);
+          const tr = k ? (threadInfo.allMsgToRoot.get(k) || "") : "";
+          const trTh = tr ? threadInfo.allThreads.get(tr) : null;
+          const knownTr = k && knownThreadInfo !== threadInfo ? (knownThreadInfo.allMsgToRoot.get(k) || "") : "";
+          const knownTh = knownTr ? knownThreadInfo.allThreads.get(knownTr) : null;
+          const useKnown = !!(knownTh && knownTh.totalCount > (trTh?.totalCount || 0));
+          const effectiveTr = useKnown ? knownTr : tr;
+          const effectiveTh = useKnown ? knownTh : trTh;
+          const quoteEntrySig = `${e.role || ""}|${e.at || ""}|${e.re?.entry || ""}|${e.re?.worker || ""}|${e.re?.who || ""}|${e.re?.text || ""}|${e.topic || ""}`;
+          const retainSticky = () => {
+            const sticky = k ? stickyRenderedQuotes.get(k) : null;
+            if (!sticky || sticky.entrySig !== quoteEntrySig || !sticky.qi) return null;
+            const prevQi = sticky.qi;
+            if (!prevQi.isWorkerQuote && effectiveTh && effectiveTh.totalCount >= 2) {
+              const nextQi = buildQuoteInfo(prevQi.q, k, idx, effectiveTr, effectiveTh);
+              recordStickyQuote(k, quoteEntrySig, nextQi);
+              return nextQi;
+            }
+            return prevQi;
+          };
+          let q = e.re;
+          if (!q) {
+            const synTh = (trTh && trTh.topic && trTh.totalCount >= 2) ? trTh
+              : (knownTh && knownTh.topic && knownTh.totalCount >= 2) ? knownTh : null;
+            const synTr = synTh === knownTh ? knownTr : tr;
+            if (!synTh) return retainSticky();
+            const allowSep = afterTimeSep && e.role !== "user";
+            if (!allowSep && (lastTalkRoot === tr || (synTr && lastTalkRoot === synTr))) return retainSticky();
+            let pos = synTh.list.indexOf(e);
+            if (pos < 0 && k) pos = synTh.list.findIndex((x) => entryKey(x) === k);
+            const prevInTh = pos > 0 ? synTh.list[pos - 1] : (pos === 0 && synTh.missingRoot ? synTh.missingRoot : null);
+            if (!prevInTh) return retainSticky();
+            const prevKey = prevInTh.missing ? (prevInTh.id || "") : entryKey(prevInTh);
+            const prevVisible = !!(prevKey && renderedVisibleKeys.has(prevKey));
+            if (!allowSep && prevVisible && ((prevKey === lastUser && !sinceUser) || (prevKey === lastCollie && !sinceCollie))) return retainSticky();
+            q = prevInTh.missing
+              ? { entry: prevInTh.id || "", who: prevInTh.who || tx("collie.historyMsg", "历史消息"), text: String(prevInTh.text || "") }
+              : {
+                  entry: prevInTh.id || prevKey,
+                  who: threadWhoLabel(prevInTh),
+                  text: threadEntryPlainText(prevInTh) || String(prevInTh.text || ""),
+                };
+          } else {
+            const targetVisible = !!(q.entry && renderedVisibleKeys.has(q.entry));
+            const workerTargetVisible = !!(!q.entry && q.worker && q.worker === lastEvent && lastEventId && renderedVisibleKeys.has(lastEventId));
+            if (targetVisible && e.role === "user" && q.entry && ((q.entry === lastCollie && !sinceCollie) || (q.entry === lastUser && !sinceUser))) return retainSticky();
+            if (!afterTimeSep) {
+              if (targetVisible && q.entry && q.entry === lastUser && !sinceUser) return retainSticky();
+              if (targetVisible && e.role === "collie" && q.entry && q.entry === lastUser && prev === "collie" && prevCollieInfo?.re?.entry === q.entry) return retainSticky();
+              if (targetVisible && q.entry && q.entry === lastCollie && !sinceCollie) return retainSticky();
+              if (targetVisible && q.entry && q.entry === lastEventId) return retainSticky();
+              if (workerTargetVisible) return retainSticky();
+            }
+          }
+          const qi = buildQuoteInfo(q, k, idx, effectiveTr || tr, effectiveTh || trTh);
+          if (k) recordStickyQuote(k, quoteEntrySig, qi);
+          return qi;
         };
         const renderQuoteHtml = (qi, e) => {
           if (!qi) return "";
@@ -15905,8 +16404,7 @@
               sig: `unread:${curLang()}:${uId}`,
               render: () => `<div class="unread-sep" id="unread-sep" data-first-unread="${esc(uId)}" role="separator" aria-label="${esc(tx("collie.unreadSep", "以下为未读消息"))}"><span>${esc(tx("collie.unreadSep", "以下为未读消息"))}</span></div>`,
             });
-            prev = "";
-            prevCollieInfo = null;
+            unreadSepBefore = true;
           }
           const at = +new Date(e.at) || 0;
           const talk = e.role === "user" || e.role === "collie";
@@ -15956,7 +16454,8 @@
           const boundary = e.role === "collie"
             ? collieGroupBoundary(prevCollieInfo, curCollieInfo)
             : { join: false, reason: "not-collie" };
-          const cont = e.role === "collie" && prev === "collie" && boundary.join;
+          const cont = !unreadSepBefore && e.role === "collie" && prev === "collie" && boundary.join;
+          unreadSepBefore = false;
           prev = e.role;
           if (e.role === "collie") {
             prevCollieInfo = {
@@ -15977,14 +16476,18 @@
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
             const isPinned = !!(e.id && pinIds.has(e.id));
-            const msgSig = `u:${curLang()}:${qSig}|${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|${eRoot}|${curDayStamp}|${msgSig}`;
+            const msgSig = `u:${curLang()}:${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
+            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|${eRoot}|${curDayStamp}|q:${qSig}|${msgSig}`;
+            const renderQuote = () => renderQuoteHtml(qi, e);
             const renderFoot = () => mineActs(e, at, isPinned, eRoot);
             items.push({
               key: eKey,
               role: "user",
               sig,
               msgSig,
+              quoteSig: qSig,
+              hasQuote: !!qi,
+              renderQuote,
               canPromoteInPlace: true,
               entryId: e.id || "",
               pinned: isPinned,
@@ -15996,7 +16499,7 @@
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
                 const parts = parseUserParts(e.text);
-                const quoteHtml = renderQuoteHtml(qi, e);
+                const quoteHtml = renderQuote();
                 const mediaHtml = renderUserAttachments(parts);
                 const idTitleAttrs = `data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}`;
                 const quoteCls = quoteHtml ? " has-quote" : "";
@@ -16007,6 +16510,8 @@
                 return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
+            renderedVisibleKeys.add(eKey);
+            if (e.id) renderedVisibleKeys.add(e.id);
             lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++; lastTalkRoot = eRoot; sepSinceTalk = false;
           } else if (e.role === "collie") {
             const qSig = qi ? qi.sig : "";
@@ -16025,14 +16530,17 @@
             const downvoted = effectiveDownvoted(e.id, e);
             const dvNote = downvoted && isDownvoteNoteActive(e.id);
             const isPinned = !!(e.id && pinIds.has(e.id));
-            const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${srcSig}|${artifactsSig}|${e.text || ""}`;
+            const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const renderQuote = () => renderQuoteHtml(qi, e);
             const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote);
             items.push({
               key: eKey,
               role: "collie",
               sig,
               msgSig,
+              quoteSig: qSig,
+              renderQuote,
               optsSig,
               renderOpts,
               inPlaceHtml,
@@ -16056,15 +16564,19 @@
                 const pinBadge = isPinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
-                const quoteHtml = renderQuoteHtml(qi, e);
+                const quoteHtml = renderQuote();
                 const artifactsHtml = renderEntryArtifacts(e, "");
                 const optsHtml = renderOpts();
                 const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
                 return `<div class="say${cont ? " cont" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
+            renderedVisibleKeys.add(eKey);
+            if (e.id) renderedVisibleKeys.add(e.id);
             sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0; lastTalkRoot = eRoot; sepSinceTalk = false;
           } else {
+            renderedVisibleKeys.add(eKey);
+            if (e.id) renderedVisibleKeys.add(e.id);
             lastEvent = e.ref || "";
             lastEventId = e.id || "";
             const hid = e.ref?.startsWith("h:") ? e.ref.slice(2)
@@ -16231,7 +16743,7 @@
       if (canPatchSuperDom(box)) {
         const collieEl = $("#v-collie");
         const collieVisible = view === "collie" && !document.hidden && !collieEl?.classList?.contains("is-parked");
-        const allowEnterAnim = !force && !wantUnreadAnchor && !restore && !olderBusy && !jumping && !opts?.noEnterAnim
+        const allowEnterAnim = !force && !wantUnreadAnchor && !restore && !olderBusy && !suppressAutoBottom && !opts?.noEnterAnim
           && !shouldApplyUnreadAnchor && !drawerFreezeMain && collieVisible && atBottom
           && !(collieInitialAnchor?.mode === "unread")
           && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom);
@@ -16358,6 +16870,7 @@
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
       noteCollieProgScrollPos(scroller, true);
+      syncCollieContentAnchor(scroller, null);
       const set = scroller.scrollTop;
       if (typeof requestAnimationFrame === "function") {
         if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
@@ -16379,7 +16892,7 @@
       updateSuperJump();
       return;
     }
-    if (!forceBottom && !holdRestore && !jumping && !olderBusy
+    if (!forceBottom && !holdRestore && !activeJumping && !olderBusy
       && (collieInitialAnchor?.mode === "unread" || collieInitialAnchor?.mode === "unread-auto")
       && performance.now() <= collieInitialAnchor.until) {
       applyInitialAnchor();
@@ -16394,6 +16907,7 @@
       if (opts?.once) {
         activeCollieRestore = null;
         applyCollieAnchor(scroller, holdRestore);
+        syncCollieContentAnchor(scroller, holdRestore);
         updateSuperJump();
         return;
       }
@@ -16403,18 +16917,20 @@
         return;
       }
       applyCollieAnchor(scroller, holdRestore);
+      syncCollieContentAnchor(scroller, holdRestore);
       updateSuperJump();
       if (typeof requestAnimationFrame === "function") {
         collieRestoreRAF = requestAnimationFrame(() => {
           if (view !== "collie" || !activeCollieRestore) return;
           applyCollieAnchor(scroller, activeCollieRestore);
+          syncCollieContentAnchor(scroller, activeCollieRestore);
           captureViewScroll("collie", null, navCur);
           updateSuperJump();
         });
       }
       return;
     }
-    if ((atBottom && !jumping) || forceBottom) {
+    if ((atBottom && !suppressAutoBottom) || forceBottom) {
       if (isMainOverlayBlocked() && !forceBottom && (sessionUnreadMarkerId || computeUnreadInfo(allEntries, readCursorId).count > 0)) {
         pendingUnreadAnchorOnVisible = true;
         cancelInitialAnchor();
@@ -16490,6 +17006,7 @@
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
       noteCollieProgScrollPos(scroller, true);
+      syncCollieContentAnchor(scroller, null);
       const set = scroller.scrollTop;
       if (typeof requestAnimationFrame === "function") {
         if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
@@ -16525,12 +17042,15 @@
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
       if (activeJump?.phase === "settling") {
         activeJump.scheduleRecheck?.();
-      } else if (!jumping && liveAnchor) {
+      } else if (!activeJumping && liveAnchor) {
         const anchorSnap = (crewChanged || topBarChanged)
           ? { ...liveAnchor, pinScreen: true, scrollTop: prevScrollTop }
           : { ...liveAnchor, scrollTop: prevScrollTop };
         applyCollieAnchor(scroller, anchorSnap);
         if (crewChanged || topBarChanged) syncCollieResizeBaseline();
+        else syncCollieContentAnchor(scroller, anchorSnap);
+      } else if (!activeJumping) {
+        syncCollieContentAnchor(scroller);
       }
     }
     updateSuperJump();
@@ -16564,60 +17084,23 @@
   {
     const box = $("#super-thread");
     const sc = box?.parentElement;
-    box?.addEventListener("load", (e) => {
-      if (e.target?.tagName !== "IMG") return;
-      const p = e.target.parentElement?.dataset?.img;
-      if (p && e.target.naturalWidth > 0 && e.target.naturalHeight > 0 && !thumbDims.has(p)) {
-        const w = e.target.naturalWidth, h = e.target.naturalHeight;
-        thumbDims.set(p, { w, h });
-        invalidateMdCacheForImage(p);
-        withCollieStreamScrollAnchor(box, () => {
-          for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-            if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")
-              && !el.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)")) {
-              el.width = w;
-              el.height = h;
-            }
-          }
-        });
-      }
-      const inFixedGrid = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)");
-      if (collieInitialAnchor) applyInitialAnchor();
-      else if (!inFixedGrid && sc && sc.clientHeight > 0) {
-        if (collieStickBottom || performance.now() < collieForceBottomUntil) {
-          snapCollieStickBottom(sc);
-        } else if (!collieScrolling && !activeJump && !collieLayoutLock && collieResizeAnchor) {
-          const ir = typeof e.target.getBoundingClientRect === "function" ? e.target.getBoundingClientRect() : null;
-          const sr = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect() : null;
-          if (ir && sr && ir.bottom <= sr.top + 4) {
-            applyCollieAnchor(sc, collieResizeAnchor);
-            updateSuperJump();
-          }
-        }
-      }
-    }, true);
-    box?.addEventListener("error", (e) => {
-      if (e.target?.tagName === "IMG") {
-        if (collieInitialAnchor) applyInitialAnchor();
-        else if (sc && sc.clientHeight > 0 && (collieStickBottom || performance.now() < collieForceBottomUntil)) {
-          snapCollieStickBottom(sc);
-        }
-      }
-    }, true);
     let collieResizeW = sc?.clientWidth || 0;
     let collieResizeH = sc?.clientHeight || 0;
     let collieResizeTop = typeof sc?.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
+    let collieContentH = box?.offsetHeight || 0;
     let collieResizeAnchor = null;
+    let collieTouchActive = false;
     let collieResizeGraceUntil = 0;
     let collieWidthResizeUntil = 0;
     let collieResizeAnchorTimer = 0;
     let collieResizeRestoreRAF = 0;
     let collieResizeSettleTimer = 0;
     let lastMidAnchorAt = 0;
+    const measureCollieContentH = () => (box ? (box.offsetHeight || 0) : 0);
     const captureCollieResizeMidAnchor = () => {
       collieResizeAnchorTimer = 0;
       if (view !== "collie" || !sc || sc.clientHeight <= 0) return;
-      if (isCollieNearBottom(sc)) {
+      if (!anchorWin && isCollieNearBottom(sc)) {
         collieResizeWasBottom = true;
         collieResizeAnchor = null;
         return;
@@ -16625,6 +17108,123 @@
       collieResizeWasBottom = false;
       collieResizeAnchor = captureCollieAnchor(sc);
     };
+    syncCollieContentAnchor = (scrollerEl = sc, snap = null) => {
+      if (!sc || (scrollerEl && scrollerEl !== sc)) return;
+      if (collieResizeW === 0 && collieResizeH === 0 && sc.clientWidth > 0 && sc.clientHeight > 0) {
+        collieResizeW = sc.clientWidth;
+        collieResizeH = sc.clientHeight;
+        if (typeof sc.getBoundingClientRect === "function") collieResizeTop = sc.getBoundingClientRect().top;
+      }
+      const h = measureCollieContentH();
+      if (h > 0) collieContentH = h;
+      if (view !== "collie" || sc.clientHeight <= 0) return;
+      if (snap === null && !anchorWin && isCollieNearBottom(sc) && collieStickBottom) {
+        collieResizeWasBottom = true;
+        collieResizeAnchor = null;
+      } else if (snap && !snap.atBottom && snap.anchorId) {
+        collieResizeWasBottom = false;
+        collieResizeAnchor = { ...snap, scrollTop: sc.scrollTop };
+      } else if (!collieStickBottom && !collieScrolling && !collieTouchActive) {
+        collieResizeWasBottom = false;
+        collieResizeAnchor = captureCollieAnchor(sc);
+      }
+    };
+    compensateCollieAsyncAnchor = (targetEl = null, opts = null) => {
+      if (!sc || !box || view !== "collie" || sc.clientHeight <= 0) return false;
+      if (targetEl && targetEl !== box && targetEl !== sc
+        && !(box.contains?.(targetEl) || targetEl.closest?.("#super-thread"))) {
+        return false;
+      }
+      if (_inRenderSuper || _collieStreamAnchorDepth > 0) return false;
+      if (isLayoutGliding() || isKbFlipActive() || vvTransitioning) return false;
+      if (collieInitialAnchor || activeJump || collieLayoutLock || olderBusy || newerBusy || collieRevealScrollActive) return false;
+      if (collieScrolling || collieTouchActive || sc._foldRevealDriving) return false;
+      if (collieResizeW > 0 && collieResizeH > 0 && (sc.clientWidth !== collieResizeW || sc.clientHeight !== collieResizeH)) return false;
+      const h = opts?.contentH || measureCollieContentH();
+      if (h > 0) collieContentH = h;
+      if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
+        const prevST = sc.scrollTop;
+        const ok = applyCollieAnchor(sc, activeCollieRestore);
+        if (Math.abs(sc.scrollTop - prevST) > 0.5) updateSuperJump();
+        return ok;
+      }
+      if (collieStickBottom || performance.now() < collieForceBottomUntil) {
+        if (!isMainOverlayBlocked() && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 1) {
+          snapCollieStickBottom(sc);
+          return true;
+        }
+        return false;
+      }
+      if (!collieResizeAnchor) {
+        captureCollieResizeMidAnchor();
+        return false;
+      }
+      const prevST = sc.scrollTop;
+      const ok = applyCollieAnchor(sc, collieResizeAnchor);
+      if (ok) collieResizeAnchor.scrollTop = sc.scrollTop;
+      if (Math.abs(sc.scrollTop - prevST) > 0.5) updateSuperJump();
+      return ok;
+    };
+    const handleCollieContentResize = (entries) => {
+      if (!box || !sc || view !== "collie") return;
+      const cr = Array.isArray(entries) && entries[0]?.contentRect ? entries[0].contentRect : null;
+      const h = cr ? cr.height : measureCollieContentH();
+      if (h <= 0) return;
+      if (collieContentH <= 0) {
+        collieContentH = h;
+        if (!collieResizeAnchor && !collieStickBottom && sc.clientHeight > 0 && !isCollieNearBottom(sc)) {
+          captureCollieResizeMidAnchor();
+        }
+        return;
+      }
+      if (Math.abs(h - collieContentH) <= 0.5) return;
+      collieContentH = h;
+      compensateCollieAsyncAnchor(box, { contentH: h });
+    };
+    box?.addEventListener("load", (e) => {
+      if (e.target?.tagName !== "IMG") return;
+      const p = e.target.parentElement?.dataset?.img;
+      const inFixedGrid = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)");
+      if (p && e.target.naturalWidth > 0 && e.target.naturalHeight > 0 && !thumbDims.has(p)) {
+        const w = e.target.naturalWidth, h = e.target.naturalHeight;
+        thumbDims.set(p, { w, h });
+        invalidateMdCacheForImage(p);
+        const stampDims = () => {
+          for (const el of document.querySelectorAll(".thumb[data-img] img")) {
+            if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")
+              && !el.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)")) {
+              el.width = w;
+              el.height = h;
+            }
+          }
+        };
+        if (!collieInitialAnchor && !inFixedGrid && !collieStickBottom && collieResizeAnchor) {
+          stampDims();
+        } else {
+          withCollieStreamScrollAnchor(box, stampDims);
+        }
+      }
+      if (collieInitialAnchor) applyInitialAnchor();
+      else if (!inFixedGrid && sc && sc.clientHeight > 0) {
+        if (collieStickBottom || performance.now() < collieForceBottomUntil) {
+          snapCollieStickBottom(sc);
+        } else {
+          compensateCollieAsyncAnchor(e.target);
+        }
+      }
+    }, true);
+    box?.addEventListener("error", (e) => {
+      if (e.target?.tagName === "IMG") {
+        if (collieInitialAnchor) applyInitialAnchor();
+        else if (sc && sc.clientHeight > 0) {
+          if (collieStickBottom || performance.now() < collieForceBottomUntil) {
+            snapCollieStickBottom(sc);
+          } else {
+            compensateCollieAsyncAnchor(e.target);
+          }
+        }
+      }
+    }, true);
     const handleCollieScrollResize = (entries, forceWidth = false) => {
       if (isLayoutGliding()) return;
       if (!sc || view !== "collie") return;
@@ -16744,8 +17344,10 @@
         collieResizeH = h;
         if (typeof sc.getBoundingClientRect === "function") collieResizeTop = sc.getBoundingClientRect().top;
       }
+      const chNow = measureCollieContentH();
+      if (chNow > 0) collieContentH = chNow;
       if (view === "collie" && h > 0) {
-        if (isCollieNearBottom(sc) && collieStickBottom) {
+        if (!anchorWin && isCollieNearBottom(sc) && collieStickBottom) {
           collieResizeWasBottom = true;
           collieResizeAnchor = null;
         } else {
@@ -16759,6 +17361,9 @@
     } else {
       addEventListener("resize", () => handleCollieScrollResize(), { passive: true });
     }
+    if (box && typeof ResizeObserver === "function") {
+      new ResizeObserver(handleCollieContentResize).observe(box);
+    }
     const unstickOnUp = () => {
       cancelOlderTrimTimer();
       if (superScrollRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(superScrollRAF); superScrollRAF = 0; }
@@ -16770,18 +17375,23 @@
     };
     sc?.addEventListener("wheel", (e) => { if (e.deltaY < 0) unstickOnUp(); }, { passive: true });
     let touchStartY = 0;
-    sc?.addEventListener("touchstart", (e) => { touchStartY = e.touches?.[0]?.clientY || 0; }, { passive: true });
+    sc?.addEventListener("touchstart", (e) => {
+      collieTouchActive = true;
+      touchStartY = e.touches?.[0]?.clientY || 0;
+    }, { passive: true });
     sc?.addEventListener("touchmove", (e) => {
       const y = e.touches?.[0]?.clientY || 0;
       if (touchStartY && y > touchStartY + 6) unstickOnUp();
     }, { passive: true });
     sc?.addEventListener("touchend", () => {
+      collieTouchActive = false;
       const now = performance.now();
       if (now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil) {
         if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
         captureCollieResizeMidAnchor();
       }
     }, { passive: true });
+    sc?.addEventListener("touchcancel", () => { collieTouchActive = false; }, { passive: true });
     let superJumpScrollRAF = 0;
     let superJumpScrollSawUser = false;
     const prefetchEdgePx = (maxRange) => Math.min(
@@ -35014,7 +35624,10 @@
       sc.removeEventListener?.("touchmove", onUserInterrupt);
       sc.removeEventListener?.("pointerdown", onUserInterrupt);
       if (typeof window !== "undefined") window.removeEventListener?.("keydown", onKeyInterrupt);
-      if (sc._foldRevealCancel === cancel) sc._foldRevealCancel = null;
+      if (sc._foldRevealCancel === cancel) {
+        sc._foldRevealCancel = null;
+        sc._foldRevealDriving = false;
+      }
     };
     const cancel = () => {
       if (cancelled) return;
@@ -35050,6 +35663,7 @@
       if (sc._foldRevealCancel === cancel) sc._foldRevealCancel = null;
       cancelThreadScrollPin(threadEl);
       sc._foldRevealCancel = cancel;
+      sc._foldRevealDriving = true;
       const startST = sc.scrollTop;
       const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (reduced) {
@@ -35058,6 +35672,7 @@
         markProgrammaticScroll(80);
         sc.scrollTop = nextST;
         if (threadEl.id === "wd-thread") threadEl._trackedAtBottom = nearBottom(threadEl);
+        if (threadEl.id === "super-thread") syncCollieResizeBaseline();
         cleanup();
         return;
       }
@@ -35082,6 +35697,7 @@
           rafId = schedFrame(step);
         } else {
           if (threadEl.id === "wd-thread") threadEl._trackedAtBottom = nearBottom(threadEl);
+          if (threadEl.id === "super-thread") syncCollieResizeBaseline();
           cleanup();
         }
       };
@@ -42992,6 +43608,7 @@
     if (!img) return;
     if (key) decodedThumbs.add(key);
     img.classList?.remove("is-img-loading");
+    if (img.closest?.("#super-thread")) compensateCollieAsyncAnchor(img);
   }
   function watchImgDecode(img, key = "") {
     if (!img) return;
@@ -43076,9 +43693,11 @@
     if (!p) return;
     if (thumbs.get(p)) {
       touchThumbLRU(p);
-      applyThumbSrc(img, thumbs.get(p), p);
-      const dim = thumbDims.get(p);
-      if (dim) { img.width = dim.w; img.height = dim.h; }
+      withCollieStreamScrollAnchor(img, () => {
+        applyThumbSrc(img, thumbs.get(p), p);
+        const dim = thumbDims.get(p);
+        if (dim) { img.width = dim.w; img.height = dim.h; }
+      });
       return;
     }
     if (thumbs.has(p)) return; // on its way; it fills every copy when it lands
@@ -43092,12 +43711,14 @@
       clearFileGalleryImgFailed(p);
       thumbMeta.set(p, { size: f.size, machine: f.machine, path: f.path });
       invalidateMdCacheForImage(p);
-      for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-        if (el.parentElement.dataset.img === p) {
-          applyThumbSrc(el, u, p);
-          el.parentElement.classList.remove("broken");
+      withCollieStreamScrollAnchor($("#super-thread"), () => {
+        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
+          if (el.parentElement.dataset.img === p) {
+            applyThumbSrc(el, u, p);
+            el.parentElement.classList.remove("broken");
+          }
         }
-      }
+      });
       evictThumbsLRU();
     } catch {
       thumbs.delete(p);
@@ -43108,12 +43729,14 @@
           if (el.dataset?.img === p) affected.add(el);
         }
       }
-      for (const btn of affected) {
-        const innerImg = btn.querySelector?.("img");
-        innerImg?.classList?.remove("is-img-loading");
-        if (btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
-        else btn.classList?.add("broken");
-      }
+      withCollieStreamScrollAnchor($("#super-thread"), () => {
+        for (const btn of affected) {
+          const innerImg = btn.querySelector?.("img");
+          innerImg?.classList?.remove("is-img-loading");
+          if (btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
+          else btn.classList?.add("broken");
+        }
+      });
       if (collieInitialAnchor) applyInitialAnchor();
     }
   }
@@ -43453,8 +44076,12 @@
     if (!matchMedia("(hover: none)").matches) return;
     const m = e.target.closest("#v-collie .msg[data-time], #v-collie .say .msg, #v-collie .mine .msg");
     if (m && e.target.closest("a, button, summary, details, input, textarea, label, video, .att-video-card, .reply-inline, .thumb, img, .rv-card, .md-table-card, .md-code")) return;
-    for (const x of document.querySelectorAll("#v-collie .msg.show-time")) if (x !== m) x.classList.remove("show-time");
-    m?.classList.toggle("show-time");
+    const openMsgs = [...document.querySelectorAll("#v-collie .msg.show-time")];
+    if (!m && !openMsgs.length) return;
+    withCollieStreamScrollAnchor($("#super-thread"), () => {
+      for (const x of openMsgs) if (x !== m) x.classList.remove("show-time");
+      m?.classList.toggle("show-time");
+    });
   });
   // Viewport-aware thumbnail lazy loading via IntersectionObserver (replaces global MutationObserver).
   // Observe the visible .thumb button (not the inner <img>, which is display:none before src is set).
@@ -43507,9 +44134,11 @@
     }
     if (thumbs.get(p)) {
       touchThumbLRU(p);
-      applyThumbSrc(img, thumbs.get(p), p);
-      const dim = thumbDims.get(p);
-      if (dim) { img.width = dim.w; img.height = dim.h; }
+      withCollieStreamScrollAnchor(img, () => {
+        applyThumbSrc(img, thumbs.get(p), p);
+        const dim = thumbDims.get(p);
+        if (dim) { img.width = dim.w; img.height = dim.h; }
+      });
       return;
     }
     if (img.dataset?.asked) return;
@@ -43577,7 +44206,9 @@
           if (el.dataset?.img === p) affected.add(el);
         }
       }
-      for (const tile of affected) degradeFileGalleryTile(tile);
+      withCollieStreamScrollAnchor($("#super-thread"), () => {
+        for (const tile of affected) degradeFileGalleryTile(tile);
+      });
       if (collieInitialAnchor) applyInitialAnchor();
     }
   }, true);
@@ -43688,7 +44319,9 @@
         if (el.dataset?.videoCard === p) affected.add(el);
       }
     }
-    for (const c of affected) degradeVideoCard(c);
+    withCollieStreamScrollAnchor($("#super-thread"), () => {
+      for (const c of affected) degradeVideoCard(c);
+    });
     if (collieInitialAnchor) applyInitialAnchor();
   }, true);
 
@@ -44124,7 +44757,11 @@
     if (foldBtn) {
       ev.preventDefault();
       const block = foldBtn.closest?.(".md-code[data-foldable]");
-      if (block) setCodeBlockExpanded(block, block.classList.contains("is-collapsed"), true);
+      if (block) {
+        withCollieStreamScrollAnchor(block, () => {
+          setCodeBlockExpanded(block, block.classList.contains("is-collapsed"), true);
+        });
+      }
       return;
     }
     const copyCodeBtn = ev.target?.closest?.("[data-copy-code]");
@@ -44188,7 +44825,9 @@
   document.addEventListener("beforematch", (ev) => {
     const block = ev.target?.closest?.(".md-code[data-foldable]");
     if (block && block.classList?.contains("is-collapsed")) {
-      setCodeBlockExpanded(block, true, true);
+      withCollieStreamScrollAnchor(block, () => {
+        setCodeBlockExpanded(block, true, true);
+      });
     }
   });
   document.addEventListener("toggle", (ev) => {
@@ -44196,6 +44835,7 @@
     if (!det || det.tagName !== "DETAILS" || !det.classList?.contains("md-fold")) return;
     const k = getRichBlockKey(det, "details", "details.md-fold");
     if (k) setRichUiState(k, !!det.open);
+    if (det.closest?.("#super-thread")) compensateCollieAsyncAnchor(det);
     if (det.open) {
       hydrateRichContent(det);
       if (!det._programmaticToggle) {
@@ -57459,10 +58099,12 @@
           return;
         }
         if (!hf || typeof hf.htmlText !== "string") {
-          card.classList.remove("is-pending");
-          card.classList.add("is-error");
-          stage.innerHTML = `<div class="rv-html-err">${esc(tx("rv.htmlNotFound", "未找到这个 HTML 文件，可点下方「在抽屉打开」重试。"))}</div>`;
-          stage.style.height = "auto";
+          withCollieStreamScrollAnchor(card, () => {
+            card.classList.remove("is-pending");
+            card.classList.add("is-error");
+            stage.innerHTML = `<div class="rv-html-err">${esc(tx("rv.htmlNotFound", "未找到这个 HTML 文件，可点下方「在抽屉打开」重试。"))}</div>`;
+            stage.style.height = "auto";
+          });
           delete card.dataset.rvMounting;
           return;
         }
@@ -57472,10 +58114,12 @@
           if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
           return;
         }
-        card.classList.remove("is-pending");
-        card.classList.add("is-error");
-        stage.innerHTML = `<div class="rv-html-err">${esc(err?.message || tx("rv.htmlLoadErr", "加载 HTML 预览失败"))}</div>`;
-        stage.style.height = "auto";
+        withCollieStreamScrollAnchor(card, () => {
+          card.classList.remove("is-pending");
+          card.classList.add("is-error");
+          stage.innerHTML = `<div class="rv-html-err">${esc(err?.message || tx("rv.htmlLoadErr", "加载 HTML 预览失败"))}</div>`;
+          stage.style.height = "auto";
+        });
         delete card.dataset.rvMounting;
         return;
       }
@@ -57743,34 +58387,36 @@
   }
   function setRichCardMode(card, mode) {
     if (!card) return;
-    const kind = card.dataset?.rvKind || "";
-    const isDiagram = kind === "mermaid" || kind === "svg";
-    const showSource = mode === "source";
-    card.dataset.rvMode = showSource ? "source" : (isDiagram ? "diagram" : "preview");
-    const stage = card.querySelector?.(".rv-mermaid-stage, .rv-svg-stage, .rv-html-stage");
-    const srcEl = card.querySelector?.(".rv-source");
-    if (stage) stage.hidden = showSource;
-    if (srcEl) srcEl.hidden = !showSource;
-    if (!showSource && isDiagram) syncRichStageScroll(card);
-    if (!showSource && (kind === "html-file" || kind === "html-code")) {
-      const f = stage?.querySelector?.("iframe");
-      if (f?.contentWindow) {
-        try { f.contentWindow.postMessage({ type: "collie-theme", theme: currentVisualTheme() }, "*"); } catch {}
+    withCollieStreamScrollAnchor(card, () => {
+      const kind = card.dataset?.rvKind || "";
+      const isDiagram = kind === "mermaid" || kind === "svg";
+      const showSource = mode === "source";
+      card.dataset.rvMode = showSource ? "source" : (isDiagram ? "diagram" : "preview");
+      const stage = card.querySelector?.(".rv-mermaid-stage, .rv-svg-stage, .rv-html-stage");
+      const srcEl = card.querySelector?.(".rv-source");
+      if (stage) stage.hidden = showSource;
+      if (srcEl) srcEl.hidden = !showSource;
+      if (!showSource && isDiagram) syncRichStageScroll(card);
+      if (!showSource && (kind === "html-file" || kind === "html-code")) {
+        const f = stage?.querySelector?.("iframe");
+        if (f?.contentWindow) {
+          try { f.contentWindow.postMessage({ type: "collie-theme", theme: currentVisualTheme() }, "*"); } catch {}
+        }
       }
-    }
-    const btn = card.querySelector?.('[data-rv-toggle="source"]');
-    if (btn) {
-      btn.setAttribute("aria-pressed", showSource ? "true" : "false");
-      btn.classList.toggle("on", showSource);
-      if (btn.classList?.contains("rv-ico")) {
-        btn.innerHTML = showSource ? ICON_RV_VISUAL : ICON_RV_CODE;
-      } else {
-        btn.textContent = showSource ? (isDiagram ? tx("rv.btnDiagram", "图表") : tx("rv.btnPreview", "预览")) : tx("rv.btnSource", "源码");
+      const btn = card.querySelector?.('[data-rv-toggle="source"]');
+      if (btn) {
+        btn.setAttribute("aria-pressed", showSource ? "true" : "false");
+        btn.classList.toggle("on", showSource);
+        if (btn.classList?.contains("rv-ico")) {
+          btn.innerHTML = showSource ? ICON_RV_VISUAL : ICON_RV_CODE;
+        } else {
+          btn.textContent = showSource ? (isDiagram ? tx("rv.btnDiagram", "图表") : tx("rv.btnPreview", "预览")) : tx("rv.btnSource", "源码");
+        }
+        const lbl = showSource ? (isDiagram ? tx("rv.backDiagram", "切回图表") : tx("rv.backPreview", "切回预览")) : tx("rv.viewSource", "查看源码");
+        btn.title = lbl;
+        btn.setAttribute("aria-label", lbl);
       }
-      const lbl = showSource ? (isDiagram ? tx("rv.backDiagram", "切回图表") : tx("rv.backPreview", "切回预览")) : tx("rv.viewSource", "查看源码");
-      btn.title = lbl;
-      btn.setAttribute("aria-label", lbl);
-    }
+    });
   }
   function activateRichCard(card) {
     if (!card || !card.isConnected) return;

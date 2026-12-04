@@ -1740,6 +1740,7 @@
     if (!img) return;
     if (key) decodedThumbs.add(key);
     img.classList?.remove("is-img-loading");
+    if (img.closest?.("#super-thread")) compensateCollieAsyncAnchor(img);
   }
   function watchImgDecode(img, key = "") {
     if (!img) return;
@@ -1824,9 +1825,11 @@
     if (!p) return;
     if (thumbs.get(p)) {
       touchThumbLRU(p);
-      applyThumbSrc(img, thumbs.get(p), p);
-      const dim = thumbDims.get(p);
-      if (dim) { img.width = dim.w; img.height = dim.h; }
+      withCollieStreamScrollAnchor(img, () => {
+        applyThumbSrc(img, thumbs.get(p), p);
+        const dim = thumbDims.get(p);
+        if (dim) { img.width = dim.w; img.height = dim.h; }
+      });
       return;
     }
     if (thumbs.has(p)) return; // on its way; it fills every copy when it lands
@@ -1840,12 +1843,14 @@
       clearFileGalleryImgFailed(p);
       thumbMeta.set(p, { size: f.size, machine: f.machine, path: f.path });
       invalidateMdCacheForImage(p);
-      for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-        if (el.parentElement.dataset.img === p) {
-          applyThumbSrc(el, u, p);
-          el.parentElement.classList.remove("broken");
+      withCollieStreamScrollAnchor($("#super-thread"), () => {
+        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
+          if (el.parentElement.dataset.img === p) {
+            applyThumbSrc(el, u, p);
+            el.parentElement.classList.remove("broken");
+          }
         }
-      }
+      });
       evictThumbsLRU();
     } catch {
       thumbs.delete(p);
@@ -1856,12 +1861,14 @@
           if (el.dataset?.img === p) affected.add(el);
         }
       }
-      for (const btn of affected) {
-        const innerImg = btn.querySelector?.("img");
-        innerImg?.classList?.remove("is-img-loading");
-        if (btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
-        else btn.classList?.add("broken");
-      }
+      withCollieStreamScrollAnchor($("#super-thread"), () => {
+        for (const btn of affected) {
+          const innerImg = btn.querySelector?.("img");
+          innerImg?.classList?.remove("is-img-loading");
+          if (btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
+          else btn.classList?.add("broken");
+        }
+      });
       if (collieInitialAnchor) applyInitialAnchor();
     }
   }
@@ -2201,8 +2208,12 @@
     if (!matchMedia("(hover: none)").matches) return;
     const m = e.target.closest("#v-collie .msg[data-time], #v-collie .say .msg, #v-collie .mine .msg");
     if (m && e.target.closest("a, button, summary, details, input, textarea, label, video, .att-video-card, .reply-inline, .thumb, img, .rv-card, .md-table-card, .md-code")) return;
-    for (const x of document.querySelectorAll("#v-collie .msg.show-time")) if (x !== m) x.classList.remove("show-time");
-    m?.classList.toggle("show-time");
+    const openMsgs = [...document.querySelectorAll("#v-collie .msg.show-time")];
+    if (!m && !openMsgs.length) return;
+    withCollieStreamScrollAnchor($("#super-thread"), () => {
+      for (const x of openMsgs) if (x !== m) x.classList.remove("show-time");
+      m?.classList.toggle("show-time");
+    });
   });
   // Viewport-aware thumbnail lazy loading via IntersectionObserver (replaces global MutationObserver).
   // Observe the visible .thumb button (not the inner <img>, which is display:none before src is set).
@@ -2255,9 +2266,11 @@
     }
     if (thumbs.get(p)) {
       touchThumbLRU(p);
-      applyThumbSrc(img, thumbs.get(p), p);
-      const dim = thumbDims.get(p);
-      if (dim) { img.width = dim.w; img.height = dim.h; }
+      withCollieStreamScrollAnchor(img, () => {
+        applyThumbSrc(img, thumbs.get(p), p);
+        const dim = thumbDims.get(p);
+        if (dim) { img.width = dim.w; img.height = dim.h; }
+      });
       return;
     }
     if (img.dataset?.asked) return;
@@ -2325,7 +2338,9 @@
           if (el.dataset?.img === p) affected.add(el);
         }
       }
-      for (const tile of affected) degradeFileGalleryTile(tile);
+      withCollieStreamScrollAnchor($("#super-thread"), () => {
+        for (const tile of affected) degradeFileGalleryTile(tile);
+      });
       if (collieInitialAnchor) applyInitialAnchor();
     }
   }, true);
@@ -2436,7 +2451,9 @@
         if (el.dataset?.videoCard === p) affected.add(el);
       }
     }
-    for (const c of affected) degradeVideoCard(c);
+    withCollieStreamScrollAnchor($("#super-thread"), () => {
+      for (const c of affected) degradeVideoCard(c);
+    });
     if (collieInitialAnchor) applyInitialAnchor();
   }, true);
 
@@ -2872,7 +2889,11 @@
     if (foldBtn) {
       ev.preventDefault();
       const block = foldBtn.closest?.(".md-code[data-foldable]");
-      if (block) setCodeBlockExpanded(block, block.classList.contains("is-collapsed"), true);
+      if (block) {
+        withCollieStreamScrollAnchor(block, () => {
+          setCodeBlockExpanded(block, block.classList.contains("is-collapsed"), true);
+        });
+      }
       return;
     }
     const copyCodeBtn = ev.target?.closest?.("[data-copy-code]");
@@ -2936,7 +2957,9 @@
   document.addEventListener("beforematch", (ev) => {
     const block = ev.target?.closest?.(".md-code[data-foldable]");
     if (block && block.classList?.contains("is-collapsed")) {
-      setCodeBlockExpanded(block, true, true);
+      withCollieStreamScrollAnchor(block, () => {
+        setCodeBlockExpanded(block, true, true);
+      });
     }
   });
   document.addEventListener("toggle", (ev) => {
@@ -2944,6 +2967,7 @@
     if (!det || det.tagName !== "DETAILS" || !det.classList?.contains("md-fold")) return;
     const k = getRichBlockKey(det, "details", "details.md-fold");
     if (k) setRichUiState(k, !!det.open);
+    if (det.closest?.("#super-thread")) compensateCollieAsyncAnchor(det);
     if (det.open) {
       hydrateRichContent(det);
       if (!det._programmaticToggle) {

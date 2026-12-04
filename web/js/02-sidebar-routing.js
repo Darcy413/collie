@@ -556,6 +556,110 @@
     }
     return null;
   }
+  const COLLIE_ANCHOR_SKIP_CLS = [
+    "msg-acts", "pin-ind", "src-badge", "re", "inplace-receipts",
+    "reply-opts", "decision-wrap", "reply-receipt", "thumbs",
+    "file-gallery-wrap", "file-gallery", "md-gallery", "att-video-wrap",
+    "artifact-chips", "uf-toggle",
+  ];
+  function isStableCollieAnchorBlock(el) {
+    if (!el || el.nodeType !== 1 || el.hidden) return false;
+    const tag = el.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE") return false;
+    const cl = el.classList;
+    if (cl && typeof cl.contains === "function") {
+      for (let i = 0; i < COLLIE_ANCHOR_SKIP_CLS.length; i++) {
+        if (cl.contains(COLLIE_ANCHOR_SKIP_CLS[i])) return false;
+      }
+      if (cl.contains("rv-card") && cl.contains("is-pending")) return false;
+    }
+    return true;
+  }
+  function collieAnchorContainerOf(msgEl) {
+    if (!msgEl || !msgEl.classList?.contains?.("msg")) return null;
+    if (msgEl.classList.contains("is-user-fold")) {
+      return msgEl.querySelector?.(":scope > .uf-body") || msgEl.querySelector?.(".uf-body") || msgEl;
+    }
+    return msgEl;
+  }
+  function pickCollieAnchorBlock(msgEl, sr, pr, efpHits) {
+    const container = collieAnchorContainerOf(msgEl);
+    if (!container || !container.children?.length) return null;
+    const inUfBody = container !== msgEl;
+    const edge = sr.top + 4;
+    const validRect = (r, outer) => !!(r && r.height > 0 && r.bottom > edge && r.top < sr.bottom - 4
+      && r.top >= outer.top - 4 && r.bottom <= outer.bottom + 4);
+    const buildBlock = (blk, path, r) => ({
+      blockEl: blk,
+      blockPath: path,
+      blockTag: blk.tagName || "",
+      blockOffset: r.top - sr.top,
+      blockScreenTop: r.top,
+      inUfBody,
+    });
+    const kids = container.children;
+    if (Array.isArray(efpHits) && efpHits.length) {
+      for (let hi = 0; hi < efpHits.length; hi++) {
+        let cur = efpHits[hi];
+        if (!cur || cur === container || (typeof container.contains === "function" && !container.contains(cur))) continue;
+        let hitLi = null;
+        while (cur && cur.parentElement && cur.parentElement !== container) {
+          if (!hitLi && cur.tagName === "LI") hitLi = cur;
+          cur = cur.parentElement;
+        }
+        if (!cur || cur.parentElement !== container || !isStableCollieAnchorBlock(cur)) continue;
+        if (typeof cur.getBoundingClientRect !== "function") continue;
+        const cr = cur.getBoundingClientRect();
+        if (!validRect(cr, pr)) continue;
+        const ci = Array.prototype.indexOf.call(kids, cur);
+        if (ci < 0) continue;
+        if ((cur.tagName === "UL" || cur.tagName === "OL") && hitLi && hitLi.parentElement === cur
+          && typeof hitLi.getBoundingClientRect === "function") {
+          const lr = hitLi.getBoundingClientRect();
+          if (validRect(lr, cr)) {
+            const li = Array.prototype.indexOf.call(cur.children || [], hitLi);
+            if (li >= 0) return buildBlock(hitLi, [ci, li], lr);
+          }
+        }
+        return buildBlock(cur, [ci], cr);
+      }
+    }
+    for (let ci = 0; ci < kids.length; ci++) {
+      const ch = kids[ci];
+      if (!isStableCollieAnchorBlock(ch) || typeof ch.getBoundingClientRect !== "function") continue;
+      const cr = ch.getBoundingClientRect();
+      if (!validRect(cr, pr)) continue;
+      if ((ch.tagName === "UL" || ch.tagName === "OL") && cr.top < edge && ch.children?.length) {
+        const lis = ch.children;
+        for (let li = 0; li < lis.length; li++) {
+          const item = lis[li];
+          if (item.tagName !== "LI" || typeof item.getBoundingClientRect !== "function") continue;
+          const lr = item.getBoundingClientRect();
+          if (validRect(lr, cr)) return buildBlock(item, [ci, li], lr);
+        }
+      }
+      return buildBlock(ch, [ci], cr);
+    }
+    return null;
+  }
+  function resolveCollieAnchorBlock(msgEl, snap) {
+    if (!msgEl || !snap || typeof snap.blockOffset !== "number") return null;
+    if (snap.blockEl && snap.blockEl.isConnected !== false && (!msgEl.contains || msgEl.contains(snap.blockEl))) {
+      return snap.blockEl;
+    }
+    if (!Array.isArray(snap.blockPath) || !snap.blockPath.length) return null;
+    const container = snap.inUfBody
+      ? (msgEl.querySelector?.(":scope > .uf-body") || msgEl.querySelector?.(".uf-body") || msgEl)
+      : msgEl;
+    let cur = container;
+    for (let i = 0; i < snap.blockPath.length; i++) {
+      const idx = snap.blockPath[i];
+      cur = cur?.children?.[idx] || null;
+      if (!cur) return null;
+    }
+    if (snap.blockTag && cur.tagName && cur.tagName !== snap.blockTag) return null;
+    return cur;
+  }
   function captureCollieAnchor(sc) {
     const box = $("#super-thread");
     if (!box || !sc || sc.clientHeight <= 0) return null;
@@ -563,6 +667,10 @@
     const edge = sr.top + 4;
     let pick = null;
     let pr = null;
+    let pickHits = null;
+    let msgRectReads = 0;
+    const readMsgRect = (el) => { msgRectReads++; return el.getBoundingClientRect(); };
+    const cachedNeighbors = new Map();
 
     // Hit-test viewport top so off-screen content-visibility:auto rows skip layout.
     const hasEfp = typeof document.elementsFromPoint === "function" || typeof document.elementFromPoint === "function";
@@ -583,17 +691,18 @@
             : [document.elementFromPoint(probeX, probeY)];
           for (let hi = 0; hi < hits.length; hi++) {
             const cand = extractCollieAnchorEl(box, hits[hi]);
-            if (cand) { pick = cand; break; }
+            if (cand) { pick = cand; pickHits = hits; break; }
           }
         }
         if (pick) {
-          pr = pick.getBoundingClientRect();
+          pr = readMsgRect(pick);
           // If the probe stepped past a compact row sitting right at the top edge, walk back.
           for (let back = 0; back < 3 && pr.top > edge; back++) {
             const prev = neighborCollieAnchor(box, pick, -1);
             if (!prev) break;
-            const prevR = prev.getBoundingClientRect();
-            if (prevR.bottom > edge) { pick = prev; pr = prevR; }
+            const prevR = readMsgRect(prev);
+            if (prev.dataset?.id) cachedNeighbors.set(prev.dataset.id, prevR);
+            if (prevR.bottom > edge) { pick = prev; pr = prevR; pickHits = null; }
             else break;
           }
           // If the hit element ended above the edge, advance to the first row crossing `edge`.
@@ -601,20 +710,12 @@
             const next = neighborCollieAnchor(box, pick, 1);
             if (!next) break;
             pick = next;
-            pr = next.getBoundingClientRect();
+            pr = readMsgRect(next);
+            pickHits = null;
           }
           if (pr.bottom <= edge) {
             pick = null;
             pr = null;
-          } else if (pr.top < sr.top - 4) {
-            const next = neighborCollieAnchor(box, pick, 1);
-            if (next) {
-              const nr = next.getBoundingClientRect();
-              if (nr.top >= sr.top - 4 && nr.top < sr.bottom - 24) {
-                pick = next;
-                pr = nr;
-              }
-            }
           }
         }
       }
@@ -627,7 +728,7 @@
       let lo = 0, hi = msgs.length - 1, pickIdx = msgs.length - 1;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        const mr = msgs[mid].getBoundingClientRect();
+        const mr = readMsgRect(msgs[mid]);
         if (mr.bottom > edge) {
           pickIdx = mid;
           hi = mid - 1;
@@ -636,34 +737,80 @@
         }
       }
       pick = msgs[pickIdx];
-      pr = pick.getBoundingClientRect();
-      if (pr.top < sr.top - 4 && pickIdx + 1 < msgs.length) {
-        const next = msgs[pickIdx + 1];
-        const nr = next.getBoundingClientRect();
-        if (nr.top >= sr.top - 4 && nr.top < sr.bottom - 24) {
-          pick = next;
-          pr = nr;
+      pr = readMsgRect(pick);
+    }
+
+    let blockAnc = pick && pr ? pickCollieAnchorBlock(pick, sr, pr, pickHits) : null;
+    if (pick && pr && pr.top < sr.top - 4) {
+      const sliverCutoff = sr.top + Math.min(72, Math.max(36, sr.height * 0.18));
+      if (!blockAnc || pr.bottom <= sliverCutoff) {
+        const next = neighborCollieAnchor(box, pick, 1);
+        if (next) {
+          const nr = cachedNeighbors.get(next.dataset?.id) || readMsgRect(next);
+          if (next.dataset?.id) cachedNeighbors.set(next.dataset.id, nr);
+          if (nr.top >= sr.top - 4 && nr.top < sr.bottom - 24) {
+            if (pick.dataset?.id) cachedNeighbors.set(pick.dataset.id, pr);
+            pick = next;
+            pr = nr;
+            blockAnc = pickCollieAnchorBlock(pick, sr, pr, null);
+          }
         }
       }
     }
+
     const anchorId = pick?.dataset.id || "";
     if (!anchorId || !pr) return null;
-    return { anchorId, anchorOffset: pr.top - sr.top, screenTop: pr.top };
+
+    const fallbacks = [];
+    const fallbackIds = [anchorId];
+    const seenFb = new Set([anchorId]);
+    const pushFbId = (el) => {
+      const id = el?.dataset?.id || "";
+      if (!id || seenFb.has(id)) return "";
+      seenFb.add(id);
+      fallbackIds.push(id);
+      return id;
+    };
+    const next1 = neighborCollieAnchor(box, pick, 1);
+    const prev1 = neighborCollieAnchor(box, pick, -1);
+    const next2 = next1 ? neighborCollieAnchor(box, next1, 1) : null;
+    const prev2 = prev1 ? neighborCollieAnchor(box, prev1, -1) : null;
+    for (const nb of [next1, prev1]) {
+      if (!nb) continue;
+      const id = pushFbId(nb);
+      if (!id) continue;
+      let nr = cachedNeighbors.get(id) || null;
+      if (!nr && msgRectReads < 3) nr = readMsgRect(nb);
+      if (nr) fallbacks.push({ id, offset: nr.top - sr.top, screenTop: nr.top });
+    }
+    pushFbId(next2);
+    pushFbId(prev2);
+
+    return {
+      anchorId,
+      anchorOffset: pr.top - sr.top,
+      screenTop: pr.top,
+      ...(blockAnc || null),
+      ...(fallbacks.length ? { fallbacks } : null),
+      fallbackIds,
+    };
   }
   function applyCollieAnchor(sc, snap) {
     if (!sc || !snap) return false;
     const box = $("#super-thread");
+    const applyDelta = (delta) => {
+      if (Math.abs(delta) > 0.5) {
+        markProgrammaticScroll(120);
+        sc.scrollTop += delta;
+        noteCollieProgScrollPos(sc, false);
+      }
+    };
     if (snap.unreadSep && box) {
       const sep = $("#unread-sep", box);
       if (sep) {
         const sr = sc.getBoundingClientRect();
         const mr = sep.getBoundingClientRect();
-        const delta = (mr.top - sr.top) - snap.anchorOffset;
-        if (Math.abs(delta) > 0.5) {
-          markProgrammaticScroll(120);
-          sc.scrollTop += delta;
-          noteCollieProgScrollPos(sc, false);
-        }
+        applyDelta((mr.top - sr.top) - snap.anchorOffset);
         return true;
       }
     }
@@ -672,16 +819,38 @@
       const el = box.querySelector(`.msg[data-id="${eid}"], .event[data-id="${eid}"]`);
       if (el) {
         const sr = sc.getBoundingClientRect();
+        const blk = resolveCollieAnchorBlock(el, snap);
+        if (blk && typeof blk.getBoundingClientRect === "function") {
+          const br = blk.getBoundingClientRect();
+          if (br && br.height > 0) {
+            const wantTop = (snap.pinScreen && typeof snap.blockScreenTop === "number")
+              ? snap.blockScreenTop
+              : (sr.top + snap.blockOffset);
+            applyDelta(br.top - wantTop);
+            return true;
+          }
+        }
         const mr = el.getBoundingClientRect();
         const wantTop = (snap.pinScreen && typeof snap.screenTop === "number")
           ? snap.screenTop
           : (sr.top + snap.anchorOffset);
-        const delta = mr.top - wantTop;
-        if (Math.abs(delta) > 0.5) {
-          markProgrammaticScroll(120);
-          sc.scrollTop += delta;
-          noteCollieProgScrollPos(sc, false);
-        }
+        applyDelta(mr.top - wantTop);
+        return true;
+      }
+    }
+    if (box && Array.isArray(snap.fallbacks) && snap.fallbacks.length) {
+      const sr = sc.getBoundingClientRect();
+      for (let i = 0; i < snap.fallbacks.length; i++) {
+        const fb = snap.fallbacks[i];
+        if (!fb?.id) continue;
+        const fid = CSS.escape(fb.id);
+        const fbEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"]`);
+        if (!fbEl) continue;
+        const mr = fbEl.getBoundingClientRect();
+        const wantTop = (snap.pinScreen && typeof fb.screenTop === "number")
+          ? fb.screenTop
+          : (sr.top + fb.offset);
+        applyDelta(mr.top - wantTop);
         return true;
       }
     }
@@ -726,8 +895,7 @@
       atBottom,
       scrollTop: sc.scrollTop,
       fromBottom: sc.scrollHeight - sc.scrollTop,
-      anchorId: anc?.anchorId || "",
-      anchorOffset: anc?.anchorOffset || 0,
+      ...(anc || { anchorId: "", anchorOffset: 0 }),
       ...(opts?.pinScreen && typeof anc?.screenTop === "number" ? { pinScreen: true, screenTop: anc.screenTop } : null),
     };
   }
@@ -745,8 +913,11 @@
     return applyCollieAnchor(sc, snap);
   }
   let syncCollieResizeBaseline = () => {};
+  let syncCollieContentAnchor = () => {};
+  let compensateCollieAsyncAnchor = () => false;
   let reanchorCollieOnViewportChange = () => {};
   let _inRenderSuper = false;
+  let _collieStreamAnchorDepth = 0;
   function preserveCollieChromeAnchor(mutateFn) {
     if (_inRenderSuper) return mutateFn();
     const sc = view === "collie" ? viewScroller("collie") : null;
@@ -766,7 +937,7 @@
     return res;
   }
   function withCollieStreamScrollAnchor(targetEl, mutateFn, opts = {}) {
-    if (_inRenderSuper || opts.skipCollie) return mutateFn();
+    if (_inRenderSuper || _collieStreamAnchorDepth > 0 || opts.skipCollie) return mutateFn();
     const box = $("#super-thread");
     const inSuper = view === "collie" && box
       && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
@@ -774,40 +945,48 @@
     if (!sc || sc.clientHeight <= 0 || isLayoutGliding()) {
       return mutateFn();
     }
-    if (collieInitialAnchor) {
+    _collieStreamAnchorDepth++;
+    try {
+      if (collieInitialAnchor) {
+        const r = mutateFn();
+        applyInitialAnchor();
+        return r;
+      }
+      if (activeJump) {
+        const r = mutateFn();
+        activeJump.scheduleRecheck?.();
+        return r;
+      }
+      if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
+        const r = mutateFn();
+        applyCollieAnchor(sc, activeCollieRestore);
+        syncCollieContentAnchor(sc, activeCollieRestore);
+        return r;
+      }
+      const af = getActiveInlineFocus();
+      const nearBottom = isCollieNearBottom(sc);
+      const stick = !opts.skipStick && nearBottom && (collieStickBottom || performance.now() < collieForceBottomUntil)
+        && !isDesktopThreadSideBySide()
+        && !(af && !af.inDrawer)
+        && !(flashEntry.until > Date.now());
+      const anc = !stick ? captureCollieAnchor(sc) : null;
       const r = mutateFn();
-      applyInitialAnchor();
+      if (stick) {
+        markProgrammaticScroll(120);
+        sc.scrollTop = sc.scrollHeight;
+        noteCollieProgScrollPos(sc, true);
+        captureViewScroll("collie", null, navCur);
+        updateSuperJump({ dist: 0 });
+        syncCollieContentAnchor(sc, null);
+      } else if (anc) {
+        applyCollieAnchor(sc, anc);
+        updateSuperJump();
+        syncCollieContentAnchor(sc, anc);
+      }
       return r;
+    } finally {
+      _collieStreamAnchorDepth--;
     }
-    if (activeJump) {
-      const r = mutateFn();
-      activeJump.scheduleRecheck?.();
-      return r;
-    }
-    if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
-      const r = mutateFn();
-      applyCollieAnchor(sc, activeCollieRestore);
-      return r;
-    }
-    const af = getActiveInlineFocus();
-    const nearBottom = isCollieNearBottom(sc);
-    const stick = !opts.skipStick && nearBottom && (collieStickBottom || performance.now() < collieForceBottomUntil)
-      && !isDesktopThreadSideBySide()
-      && !(af && !af.inDrawer)
-      && !(flashEntry.until > Date.now());
-    const anc = !stick ? captureCollieAnchor(sc) : null;
-    const r = mutateFn();
-    if (stick) {
-      markProgrammaticScroll(120);
-      sc.scrollTop = sc.scrollHeight;
-      noteCollieProgScrollPos(sc, true);
-      captureViewScroll("collie", null, navCur);
-      updateSuperJump({ dist: 0 });
-    } else if (anc) {
-      applyCollieAnchor(sc, anc);
-      updateSuperJump();
-    }
-    return r;
   }
   function cancelCollieLayoutLock() {
     const lock = collieLayoutLock;
@@ -943,6 +1122,15 @@
         if (anc) {
           snap.anchorId = anc.anchorId;
           snap.anchorOffset = anc.anchorOffset;
+          if (typeof anc.blockOffset === "number") {
+            snap.blockPath = anc.blockPath;
+            snap.blockTag = anc.blockTag;
+            snap.blockOffset = anc.blockOffset;
+            snap.blockScreenTop = anc.blockScreenTop;
+            snap.inUfBody = !!anc.inUfBody;
+          }
+          if (anc.fallbacks) snap.fallbacks = anc.fallbacks;
+          if (anc.fallbackIds) snap.fallbackIds = anc.fallbackIds;
         }
       }
     }

@@ -619,14 +619,93 @@
     _superPatchTpl.innerHTML = html;
     return _superPatchTpl.content.firstElementChild;
   }
+  function findDirectQuoteEl(hostEl) {
+    if (!hostEl) return null;
+    for (let ch = hostEl.firstElementChild; ch; ch = ch.nextElementSibling) {
+      if (ch.classList?.contains?.("re")) return ch;
+    }
+    return null;
+  }
+  function findQuoteInsertBefore(hostEl) {
+    if (!hostEl) return null;
+    for (let ch = hostEl.firstElementChild; ch; ch = ch.nextElementSibling) {
+      if (ch.classList?.contains?.("pin-ind") || ch.classList?.contains?.("src-badge")) continue;
+      return ch;
+    }
+    return null;
+  }
+  function patchQuoteNodeInPlace(hostEl, item, onBeforeMutate) {
+    if (!hostEl || !item) return { layoutChanged: false };
+    const oldRe = findDirectQuoteEl(hostEl);
+    const wantQuote = !!item.hasQuote;
+    if (!wantQuote) {
+      if (oldRe && oldRe.parentNode === hostEl) {
+        if (typeof onBeforeMutate === "function") onBeforeMutate();
+        hostEl.removeChild(oldRe);
+        return { layoutChanged: true };
+      }
+      return { layoutChanged: false };
+    }
+    const quoteHtml = typeof item.renderQuote === "function" ? item.renderQuote() : "";
+    const freshRe = quoteHtml ? parseSuperNode(quoteHtml) : null;
+    if (!freshRe) {
+      if (oldRe && oldRe.parentNode === hostEl) {
+        if (typeof onBeforeMutate === "function") onBeforeMutate();
+        hostEl.removeChild(oldRe);
+        return { layoutChanged: true };
+      }
+      return { layoutChanged: false };
+    }
+    if (oldRe && oldRe.parentNode === hostEl) {
+      if (oldRe.tagName === freshRe.tagName
+        && oldRe.tagName === "BUTTON"
+        && oldRe.dataset?.openThread === freshRe.dataset?.openThread) {
+        const oldTopic = oldRe.querySelector?.(".re-topic")?.textContent || "";
+        const newTopic = freshRe.querySelector?.(".re-topic")?.textContent || "";
+        const oldSnip = oldRe.querySelector?.(".re-snip")?.textContent || "";
+        const newSnip = freshRe.querySelector?.(".re-snip")?.textContent || "";
+        if (oldTopic === newTopic && oldSnip === newSnip) {
+          const nextFocus = freshRe.dataset?.focusMsg || "";
+          if (nextFocus && oldRe.dataset) oldRe.dataset.focusMsg = nextFocus;
+          const nextGoto = freshRe.dataset?.goto || "";
+          if (oldRe.dataset) {
+            if (nextGoto) oldRe.dataset.goto = nextGoto;
+            else delete oldRe.dataset.goto;
+          }
+          const nextTitle = freshRe.getAttribute?.("title") || "";
+          if (nextTitle && oldRe.getAttribute?.("title") !== nextTitle) oldRe.setAttribute("title", nextTitle);
+          const oldTail = oldRe.querySelector?.(".re-tail");
+          const newTail = freshRe.querySelector?.(".re-tail");
+          if (oldTail && newTail) {
+            if (oldTail.innerHTML !== newTail.innerHTML) oldTail.innerHTML = newTail.innerHTML;
+          } else if (oldTail && !newTail && oldTail.parentNode === oldRe) {
+            oldRe.removeChild(oldTail);
+          } else if (!oldTail && newTail) {
+            oldRe.appendChild(newTail);
+          }
+          return { layoutChanged: false };
+        }
+      }
+      if (typeof onBeforeMutate === "function") onBeforeMutate();
+      hostEl.replaceChild(freshRe, oldRe);
+      return { layoutChanged: true };
+    }
+    if (typeof onBeforeMutate === "function") onBeforeMutate();
+    const refEl = findQuoteInsertBefore(hostEl);
+    if (refEl && refEl.parentNode === hostEl) hostEl.insertBefore(freshRe, refEl);
+    else hostEl.insertBefore(freshRe, hostEl.firstChild);
+    return { layoutChanged: true };
+  }
   function promoteUserNodeInPlace(el, item, onBeforeMutate) {
     const msgEl = el.querySelector?.(".msg.user");
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const hasMedia = el.classList?.contains("has-media");
-    const hasQuote = el.classList?.contains("has-quote");
+    const prevHasQuote = !!el.classList?.contains("has-quote");
+    const hasQuote = item.hasQuote !== undefined ? !!item.hasQuote : prevHasQuote;
     const isMediaOnly = el.classList?.contains("is-media-only");
-    if (prevPinned !== !!item.pinned && typeof onBeforeMutate === "function") onBeforeMutate();
+    const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
+    if ((prevPinned !== !!item.pinned || prevHasQuote !== hasQuote) && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
@@ -643,12 +722,17 @@
         }
       }
     }
+    let layoutChanged = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote;
+    if (quoteChanged) {
+      const qRes = patchQuoteNodeInPlace(el, item, onBeforeMutate);
+      if (qRes.layoutChanged) layoutChanged = true;
+      el._collieQuoteSig = item.quoteSig;
+    }
     const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
     if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;
     const nextTitle = item.at ? fullTime(item.at) : "";
     if (nextTitle) msgEl.setAttribute("title", nextTitle);
     else msgEl.removeAttribute("title");
-    let layoutChanged = prevPinned !== !!item.pinned;
     const curPin = el.querySelector?.(":scope > .pin-ind") || el.querySelector?.(".pin-ind");
     if (item.pinned && !curPin) {
       const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
@@ -868,6 +952,9 @@
 
     const liveAnchorKey = (node, isLive) => {
       if (!node || node.nodeType !== 1) return "";
+      if (node.classList?.contains?.("re")) {
+        return "re:" + (node.outerHTML || "");
+      }
       if (node.hasAttribute?.("data-file-gallery-wrap") && node.dataset?.gallerySig) {
         return "gal:" + node.dataset.gallerySig;
       }
@@ -974,6 +1061,7 @@
     el._collieKey = item.key;
     el._collieSig = item.sig;
     if (item.msgSig !== undefined) el._collieMsgSig = item.msgSig;
+    if (item.quoteSig !== undefined) el._collieQuoteSig = item.quoteSig;
     if (item.optsHtml !== undefined) el._collieOptsHtml = item.optsHtml;
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
@@ -985,9 +1073,11 @@
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevCont = !!el.classList?.contains("cont");
+    const prevHasQuote = !!el.classList?.contains("has-quote");
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
-    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont
+    const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
+    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasQuote !== !!item.hasQuote
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
@@ -1014,7 +1104,7 @@
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
-    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
+    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasQuote !== !!item.hasQuote || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
     const curPin = msgEl.querySelector?.(":scope > .pin-ind") || msgEl.querySelector?.(".pin-ind");
     if (item.pinned && !curPin) {
       const pinEl = parseSuperNode(`<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>`);
@@ -1023,6 +1113,11 @@
     } else if (!item.pinned && curPin && curPin.parentNode === msgEl) {
       msgEl.removeChild(curPin);
       layoutChanged = true;
+    }
+    if (quoteChanged) {
+      const qRes = patchQuoteNodeInPlace(msgEl, item, onBeforeMutate);
+      if (qRes.layoutChanged) layoutChanged = true;
+      el._collieQuoteSig = item.quoteSig;
     }
     const oldFoot = findCollieFootEl(msgEl);
     const optsChanged = item.optsSig !== undefined
@@ -1555,6 +1650,7 @@
         el._collieKey = it.key;
         el._collieSig = it.sig;
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
+        if (it.quoteSig !== undefined) el._collieQuoteSig = it.quoteSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
@@ -1640,6 +1736,7 @@
         el._collieKey = it.key;
         el._collieSig = it.sig;
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
+        if (it.quoteSig !== undefined) el._collieQuoteSig = it.quoteSig;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
@@ -1719,6 +1816,7 @@
             fresh._collieKey = it.key;
             fresh._collieSig = it.sig;
             if (it.msgSig !== undefined) fresh._collieMsgSig = it.msgSig;
+            if (it.quoteSig !== undefined) fresh._collieQuoteSig = it.quoteSig;
             if (it.optsHtml !== undefined) fresh._collieOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;

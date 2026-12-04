@@ -1280,7 +1280,10 @@
       sc.removeEventListener?.("touchmove", onUserInterrupt);
       sc.removeEventListener?.("pointerdown", onUserInterrupt);
       if (typeof window !== "undefined") window.removeEventListener?.("keydown", onKeyInterrupt);
-      if (sc._foldRevealCancel === cancel) sc._foldRevealCancel = null;
+      if (sc._foldRevealCancel === cancel) {
+        sc._foldRevealCancel = null;
+        sc._foldRevealDriving = false;
+      }
     };
     const cancel = () => {
       if (cancelled) return;
@@ -1316,6 +1319,7 @@
       if (sc._foldRevealCancel === cancel) sc._foldRevealCancel = null;
       cancelThreadScrollPin(threadEl);
       sc._foldRevealCancel = cancel;
+      sc._foldRevealDriving = true;
       const startST = sc.scrollTop;
       const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (reduced) {
@@ -1324,6 +1328,7 @@
         markProgrammaticScroll(80);
         sc.scrollTop = nextST;
         if (threadEl.id === "wd-thread") threadEl._trackedAtBottom = nearBottom(threadEl);
+        if (threadEl.id === "super-thread") syncCollieResizeBaseline();
         cleanup();
         return;
       }
@@ -1348,6 +1353,7 @@
           rafId = schedFrame(step);
         } else {
           if (threadEl.id === "wd-thread") threadEl._trackedAtBottom = nearBottom(threadEl);
+          if (threadEl.id === "super-thread") syncCollieResizeBaseline();
           cleanup();
         }
       };

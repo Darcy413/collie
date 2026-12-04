@@ -49,6 +49,17 @@
   var pendingSays = [];
   let pendingSaySeq = 0;
   const promotedPendingKeys = new Map();
+  const stickyRenderedQuotes = new Map();
+  const STICKY_QUOTE_MAX = 600;
+  function recordStickyQuote(key, entrySig, qi) {
+    if (!key || !qi) return;
+    if (stickyRenderedQuotes.has(key)) stickyRenderedQuotes.delete(key);
+    else if (stickyRenderedQuotes.size >= STICKY_QUOTE_MAX) {
+      const oldest = stickyRenderedQuotes.keys().next().value;
+      if (oldest !== undefined) stickyRenderedQuotes.delete(oldest);
+    }
+    stickyRenderedQuotes.set(key, { entrySig, qi });
+  }
   function rememberPromotedPending(realId, localId) {
     if (!realId || !localId) return;
     if (promotedPendingKeys.size >= 64) {
@@ -56,6 +67,11 @@
     }
     promotedPendingKeys.set(realId, localId);
     if (superAnimatedKeys.has(localId)) markSuperAnimatedKey(realId);
+    if (stickyRenderedQuotes.has(localId)) {
+      const rec = stickyRenderedQuotes.get(localId);
+      stickyRenderedQuotes.delete(localId);
+      if (!stickyRenderedQuotes.has(realId)) stickyRenderedQuotes.set(realId, rec);
+    }
   }
   let activeThreadRoot = null;
   let activeThreadAnchor = "";
@@ -1706,27 +1722,29 @@
       videoBlobs.delete(path);
       try { URL.revokeObjectURL(cachedBlob); } catch {}
     }
-    const list = card.closest?.(".att-video-list") || null;
-    const wrap = card.closest?.("[data-video-wrap]") || null;
-    card.remove?.();
-    if (typeof document !== "undefined" && typeof document.createElement === "function") {
-      let fallbacks = wrap?.querySelector?.(".att-video-fallbacks") || null;
-      if (!fallbacks) {
-        fallbacks = document.createElement("div");
-        fallbacks.className = "msg-files att-video-fallbacks";
-        if (wrap) wrap.appendChild(fallbacks);
-        else if (list?.parentElement) list.parentElement.insertBefore(fallbacks, list.nextSibling);
+    withCollieStreamScrollAnchor(card, () => {
+      const list = card.closest?.(".att-video-list") || null;
+      const wrap = card.closest?.("[data-video-wrap]") || null;
+      card.remove?.();
+      if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        let fallbacks = wrap?.querySelector?.(".att-video-fallbacks") || null;
+        if (!fallbacks) {
+          fallbacks = document.createElement("div");
+          fallbacks.className = "msg-files att-video-fallbacks";
+          if (wrap) wrap.appendChild(fallbacks);
+          else if (list?.parentElement) list.parentElement.insertBefore(fallbacks, list.nextSibling);
+        }
+        const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
+        if (!existing.some((el) => el.dataset?.openFile === path)) {
+          fallbacks.appendChild(createArtifactChipEl(path, name, ext));
+        }
       }
-      const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
-      if (!existing.some((el) => el.dataset?.openFile === path)) {
-        fallbacks.appendChild(createArtifactChipEl(path, name, ext));
+      if (list) {
+        const rem = list.querySelectorAll?.(".att-video-card")?.length || 0;
+        if (list.dataset) list.dataset.count = String(rem);
+        if (rem === 0) list.hidden = true;
       }
-    }
-    if (list) {
-      const rem = list.querySelectorAll?.(".att-video-card")?.length || 0;
-      if (list.dataset) list.dataset.count = String(rem);
-      if (rem === 0) list.hidden = true;
-    }
+    });
   }
   function fileGallerySizeClass(n) {
     return n === 1 ? "is-1" : n === 2 ? "is-2" : n === 3 ? "is-3" : n === 4 ? "is-4" : "is-many";
@@ -1804,78 +1822,80 @@
     const ext = btn.dataset?.fileExt || (name.includes(".") ? name.split(".").pop().toLowerCase() : "img");
     markFileGalleryImgFailed(path);
 
-    const gal = btn.closest?.(".file-gallery") || null;
-    const wrap = gal?.closest?.("[data-file-gallery-wrap]") || null;
-    btn.remove?.();
+    withCollieStreamScrollAnchor(btn, () => {
+      const gal = btn.closest?.(".file-gallery") || null;
+      const wrap = gal?.closest?.("[data-file-gallery-wrap]") || null;
+      btn.remove?.();
 
-    if (typeof document !== "undefined" && typeof document.createElement === "function") {
-      let fallbacks = wrap?.querySelector?.(".file-gallery-fallbacks") || null;
-      if (!fallbacks) {
-        fallbacks = document.createElement("div");
-        fallbacks.className = "msg-files file-gallery-fallbacks";
-        if (wrap) wrap.appendChild(fallbacks);
-        else if (gal?.parentElement) gal.parentElement.insertBefore(fallbacks, gal.nextSibling);
+      if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        let fallbacks = wrap?.querySelector?.(".file-gallery-fallbacks") || null;
+        if (!fallbacks) {
+          fallbacks = document.createElement("div");
+          fallbacks.className = "msg-files file-gallery-fallbacks";
+          if (wrap) wrap.appendChild(fallbacks);
+          else if (gal?.parentElement) gal.parentElement.insertBefore(fallbacks, gal.nextSibling);
+        }
+        const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
+        if (!existing.some((el) => el.dataset?.openFile === path)) {
+          fallbacks.appendChild(createArtifactChipEl(path, name, ext));
+        }
       }
-      const existing = [...(fallbacks.querySelectorAll?.(".snap-chip[data-open-file]") || [])];
-      if (!existing.some((el) => el.dataset?.openFile === path)) {
-        fallbacks.appendChild(createArtifactChipEl(path, name, ext));
-      }
-    }
 
-    if (!gal) return;
-    const hiddenNodes = () => [...(gal.querySelectorAll?.(".gal-hidden-item") || [])];
-    const tileNodes = () => [...(gal.querySelectorAll?.(".gal-tile") || [])];
+      if (!gal) return;
+      const hiddenNodes = () => [...(gal.querySelectorAll?.(".gal-hidden-item") || [])];
+      const tileNodes = () => [...(gal.querySelectorAll?.(".gal-tile") || [])];
 
-    if (typeof document !== "undefined" && typeof document.createElement === "function") {
-      while (tileNodes().length < MAX_INLINE_FILE_IMAGES) {
-        const nextHidden = hiddenNodes().find((el) => {
-          const hp = el.dataset?.img || "";
-          if (!hp || failedFileGalleryImgs.has(hp)) {
-            el.remove?.();
-            return false;
-          }
-          return true;
-        });
-        if (!nextHidden) break;
-        const hp = nextHidden.dataset?.img || "";
-        const hn = nextHidden.dataset?.fileName || nextHidden.dataset?.imgAlt || hp.split("/").pop() || hp;
-        const he = nextHidden.dataset?.fileExt || (hn.includes(".") ? hn.split(".").pop().toLowerCase() : "img");
-        const promoted = createPromotedFileTileEl(hp, hn, he);
-        gal.insertBefore(promoted, nextHidden);
-        nextHidden.remove?.();
-        const promotedImg = promoted.querySelector?.("img");
-        if (promotedImg) observeThumbImg(promotedImg);
+      if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        while (tileNodes().length < MAX_INLINE_FILE_IMAGES) {
+          const nextHidden = hiddenNodes().find((el) => {
+            const hp = el.dataset?.img || "";
+            if (!hp || failedFileGalleryImgs.has(hp)) {
+              el.remove?.();
+              return false;
+            }
+            return true;
+          });
+          if (!nextHidden) break;
+          const hp = nextHidden.dataset?.img || "";
+          const hn = nextHidden.dataset?.fileName || nextHidden.dataset?.imgAlt || hp.split("/").pop() || hp;
+          const he = nextHidden.dataset?.fileExt || (hn.includes(".") ? hn.split(".").pop().toLowerCase() : "img");
+          const promoted = createPromotedFileTileEl(hp, hn, he);
+          gal.insertBefore(promoted, nextHidden);
+          nextHidden.remove?.();
+          const promotedImg = promoted.querySelector?.("img");
+          if (promotedImg) observeThumbImg(promotedImg);
+        }
       }
-    }
 
-    const tiles = tileNodes();
-    const hidden = hiddenNodes();
-    for (const t of tiles) {
-      t.querySelector?.(".gal-more")?.remove?.();
-      const tn = t.dataset?.fileName || t.dataset?.imgAlt || (t.dataset?.img || "").split("/").pop() || "";
-      if (tn) t.setAttribute?.("aria-label", tx("file.viewImgTip", "查看大图 {name}", { name: tn }));
-    }
-    const total = tiles.length + hidden.length;
-    if (tiles.length === 0) {
-      gal.hidden = true;
-      if (gal.dataset) gal.dataset.count = "0";
-    } else {
-      gal.hidden = false;
-      if (gal.dataset) gal.dataset.count = String(total);
-      gal.setAttribute?.("aria-label", tx("md.galleryAria", "图片画廊（{n} 张）", { n: total }));
-      gal.classList?.remove("is-1", "is-2", "is-3", "is-4", "is-many");
-      gal.classList?.add(fileGallerySizeClass(total));
-      if (hidden.length > 0 && typeof document !== "undefined" && typeof document.createElement === "function") {
-        const lastTile = tiles[tiles.length - 1];
-        const more = document.createElement("span");
-        more.className = "gal-more";
-        more.setAttribute("aria-hidden", "true");
-        more.textContent = `+${hidden.length}`;
-        lastTile.appendChild(more);
-        const ln = lastTile.dataset?.fileName || lastTile.dataset?.imgAlt || "";
-        lastTile.setAttribute?.("aria-label", tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: ln, total, more: hidden.length }));
+      const tiles = tileNodes();
+      const hidden = hiddenNodes();
+      for (const t of tiles) {
+        t.querySelector?.(".gal-more")?.remove?.();
+        const tn = t.dataset?.fileName || t.dataset?.imgAlt || (t.dataset?.img || "").split("/").pop() || "";
+        if (tn) t.setAttribute?.("aria-label", tx("file.viewImgTip", "查看大图 {name}", { name: tn }));
       }
-    }
+      const total = tiles.length + hidden.length;
+      if (tiles.length === 0) {
+        gal.hidden = true;
+        if (gal.dataset) gal.dataset.count = "0";
+      } else {
+        gal.hidden = false;
+        if (gal.dataset) gal.dataset.count = String(total);
+        gal.setAttribute?.("aria-label", tx("md.galleryAria", "图片画廊（{n} 张）", { n: total }));
+        gal.classList?.remove("is-1", "is-2", "is-3", "is-4", "is-many");
+        gal.classList?.add(fileGallerySizeClass(total));
+        if (hidden.length > 0 && typeof document !== "undefined" && typeof document.createElement === "function") {
+          const lastTile = tiles[tiles.length - 1];
+          const more = document.createElement("span");
+          more.className = "gal-more";
+          more.setAttribute("aria-hidden", "true");
+          more.textContent = `+${hidden.length}`;
+          lastTile.appendChild(more);
+          const ln = lastTile.dataset?.fileName || lastTile.dataset?.imgAlt || "";
+          lastTile.setAttribute?.("aria-label", tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: ln, total, more: hidden.length }));
+        }
+      }
+    });
   }
   function entryArtifactsSig(e) {
     const items = extractEntryArtifacts(e);
@@ -3705,7 +3725,56 @@
   }
   const canLoadOlder = () => (anchorWin ? !!anchorWin.hasOlder : (olderMore ?? !!sup.earlier));
   const canLoadNewer = () => !!(anchorWin && anchorWin.hasNewer);
-  function tryReattachAnchorEntries(entries, hasOlder, hasNewer, mustKeepId = "") {
+  function collectAnchorKeepIds(snap) {
+    const out = [];
+    const seen = new Set();
+    const push = (id) => {
+      if (typeof id !== "string" || !id || seen.has(id)) return;
+      seen.add(id);
+      out.push(id);
+    };
+    if (snap) {
+      push(snap.anchorId);
+      if (Array.isArray(snap.fallbackIds)) {
+        for (let i = 0; i < snap.fallbackIds.length; i++) push(snap.fallbackIds[i]);
+      }
+      if (Array.isArray(snap.fallbacks)) {
+        for (let i = 0; i < snap.fallbacks.length; i++) push(snap.fallbacks[i]?.id);
+      }
+    }
+    return out;
+  }
+  function sliceWindowKeepingAnchor(entries, targetLen, keepIds, preferEnd = "head") {
+    const n = entries.length;
+    if (n <= targetLen) return { entries, trimmedHead: false, trimmedTail: false };
+    let start = preferEnd === "tail" ? (n - targetLen) : 0;
+    let end = start + targetLen;
+    const ids = Array.isArray(keepIds) ? keepIds : (keepIds ? [keepIds] : []);
+    let anchorIdx = -1;
+    for (let k = 0; k < ids.length && anchorIdx < 0; k++) {
+      const want = ids[k];
+      if (!want) continue;
+      for (let i = 0; i < n; i++) {
+        if (entries[i]?.id === want) { anchorIdx = i; break; }
+      }
+    }
+    if (anchorIdx >= 0) {
+      const pad = Math.min(20, Math.floor(targetLen / 8));
+      if (anchorIdx + pad >= end) {
+        end = Math.min(n, Math.max(targetLen, anchorIdx + pad + 1));
+        start = Math.max(0, end - targetLen);
+      } else if (anchorIdx - pad < start) {
+        start = Math.max(0, Math.min(n - targetLen, anchorIdx - pad));
+        end = Math.min(n, start + targetLen);
+      }
+    }
+    return {
+      entries: entries.slice(start, end),
+      trimmedHead: start > 0,
+      trimmedTail: end < n,
+    };
+  }
+  function tryReattachAnchorEntries(entries, hasOlder, hasNewer, mustKeep = "") {
     const supArr = sup.entries || [];
     const firstSupN = supArr.length ? entryIdNum(supArr[0]?.id) : 0;
     const lastWinN = entries.length ? entryIdNum(entries[entries.length - 1]?.id) : 0;
@@ -3717,7 +3786,16 @@
     if (oldTail.length + supArr.length > ANCHOR_WIN_MAX) {
       const keepOld = Math.max(0, ANCHOR_WIN_TRIM_TARGET - supArr.length);
       const sliced = keepOld > 0 ? oldTail.slice(oldTail.length - keepOld) : [];
-      if (mustKeepId && !supIds.has(mustKeepId) && !sliced.some((e) => e?.id === mustKeepId)) {
+      const keepList = Array.isArray(mustKeep) ? mustKeep : (mustKeep ? [mustKeep] : []);
+      let primaryKeep = "";
+      for (let i = 0; i < keepList.length; i++) {
+        const kid = keepList[i];
+        if (kid && (supIds.has(kid) || entries.some((e) => e?.id === kid))) {
+          primaryKeep = kid;
+          break;
+        }
+      }
+      if (primaryKeep && !supIds.has(primaryKeep) && !sliced.some((e) => e?.id === primaryKeep)) {
         return false;
       }
       oldTail = sliced;
@@ -3746,7 +3824,7 @@
     newerShowRow = true;
     const anc = keepPos && scroller ? captureCollieAnchor(scroller) : null;
     const snap = keepPos && scroller
-      ? (collieLayoutLock?.snap || { atBottom: false, scrollTop: scroller.scrollTop, anchorId: anc?.anchorId || "", anchorOffset: anc?.anchorOffset || 0 })
+      ? (collieLayoutLock?.snap || { atBottom: false, scrollTop: scroller.scrollTop, ...(anc || { anchorId: "", anchorOffset: 0 }) })
       : null;
     renderSuper(snap ? { restore: snap, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
@@ -3778,17 +3856,18 @@
       const batch = r.entries || [];
       if (inAnchor && !anchorWin) {
       } else {
-        const hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
+        let hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
         if (keepPos && scroller) {
           const pos = captureColliePos(scroller);
           const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
           finalSnap = collieLayoutLock?.snap || {
             ...pos,
             atBottom: false,
-            ...(anc ? { anchorId: anc.anchorId, anchorOffset: anc.anchorOffset } : null),
+            ...(anc || null),
             useFromBottom: true,
           };
         }
+        const keepIds = collectAnchorKeepIds(finalSnap);
         if (anchorWin) {
           if (batch.length) {
             const seen = new Set(anchorWin.entries.map((x) => x?.id));
@@ -3796,9 +3875,13 @@
             if (fresh.length) {
               let next = [...fresh, ...anchorWin.entries];
               if (next.length > ANCHOR_WIN_MAX) {
-                next = next.slice(0, ANCHOR_WIN_TRIM_TARGET);
-                anchorWin.hasNewer = true;
-                trimmedBottom = true;
+                const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+                next = sliced.entries;
+                if (sliced.trimmedTail) {
+                  anchorWin.hasNewer = true;
+                  trimmedBottom = true;
+                }
+                if (sliced.trimmedHead) hasMoreOlder = true;
               }
               anchorWin.entries = next;
               added = true;
@@ -3819,14 +3902,22 @@
           olderMore = hasMoreOlder;
           if (!untilId && added && (older.length + (sup.entries?.length || 0)) > ANCHOR_WIN_MAX) {
             const combined = liveChatEntries().filter((e) => e?.id);
-            anchorWin = {
-              entries: combined.slice(0, ANCHOR_WIN_TRIM_TARGET),
-              hasOlder: !!olderMore,
-              hasNewer: true,
-              anchorId: "",
-            };
-            older = [];
-            trimmedBottom = true;
+            const sliced = sliceWindowKeepingAnchor(combined, ANCHOR_WIN_TRIM_TARGET, keepIds, "head");
+            if (sliced.trimmedTail) {
+              anchorWin = {
+                entries: sliced.entries,
+                hasOlder: !!olderMore || sliced.trimmedHead,
+                hasNewer: true,
+                anchorId: keepIds[0] || "",
+              };
+              older = [];
+              olderMore = anchorWin.hasOlder;
+              trimmedBottom = true;
+            } else if (sliced.trimmedHead) {
+              const supIds = new Set((sup.entries || []).map((e) => e?.id).filter(Boolean));
+              older = sliced.entries.filter((e) => e?.id && !supIds.has(e.id));
+              olderMore = true;
+            }
           }
           invalidateEntryCaches();
         }
@@ -3885,24 +3976,27 @@
           finalSnap = collieLayoutLock?.snap || {
             atBottom: false,
             scrollTop: scroller.scrollTop,
-            anchorId: anc?.anchorId || "",
-            anchorOffset: anc?.anchorOffset || 0,
+            ...(anc || { anchorId: "", anchorOffset: 0 }),
           };
         }
+        const keepIds = collectAnchorKeepIds(finalSnap);
         const seen = new Set(anchorWin.entries.map((x) => x?.id));
         const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
         let next = fresh.length ? [...anchorWin.entries, ...fresh] : anchorWin.entries;
         if (fresh.length) added = true;
-        if (tryReattachAnchorEntries(next, !!anchorWin.hasOlder, hasMoreNewer)) {
+        if (tryReattachAnchorEntries(next, !!anchorWin.hasOlder, hasMoreNewer, keepIds)) {
           reattached = true;
           added = true;
         } else {
+          let nextHasNewer = hasMoreNewer;
           if (next.length > ANCHOR_WIN_MAX) {
-            next = next.slice(next.length - ANCHOR_WIN_TRIM_TARGET);
-            anchorWin.hasOlder = true;
+            const sliced = sliceWindowKeepingAnchor(next, ANCHOR_WIN_TRIM_TARGET, keepIds, "tail");
+            next = sliced.entries;
+            if (sliced.trimmedHead) anchorWin.hasOlder = true;
+            if (sliced.trimmedTail) nextHasNewer = true;
           }
           anchorWin.entries = next;
-          anchorWin.hasNewer = hasMoreNewer;
+          anchorWin.hasNewer = nextHasNewer;
           invalidateEntryCaches();
         }
       }
@@ -4511,6 +4605,7 @@
       noteCollieProgScrollPos(sc, nearBot);
       updateSuperJump();
       captureViewScroll("collie", null, navCur);
+      syncCollieResizeBaseline();
     }
     return true;
   }

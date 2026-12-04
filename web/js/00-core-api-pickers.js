@@ -648,6 +648,7 @@
     older = [];
     olderMore = null;
     cancelOlderTrimTimer();
+    stickyRenderedQuotes.clear();
     _lastRenderedSuperEntries = null;
     superBodyKey = "";
     superSig = "";
