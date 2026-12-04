@@ -379,6 +379,55 @@ function runSuite(label, src) {
   assert.equal(foldTimersMore.inert, true);
   assert.equal((getEl("#np-pins-list").innerHTML.match(/class="np-pin-row/g) || []).length, 5, label + ": desktop compact pins caps at 5 rows");
 
+  // ─── 2a-2. Wide desktop (1440px) expand: opens ALL upper tabs & lower reference sections in one shot, hides all +N pills, keeps manual fold & GPU morph ───
+  T.setNotesExpanded(true);
+  assert.equal(notesPane.classList.contains("is-np-morph"), true, label + ": desktop expand runs pure-GPU morph");
+  drainRAF();
+  assert.equal(notesPane.classList.contains("is-expanded"), true, label + ": desktop expanded sets .is-expanded");
+  assert.equal(npExpBtn.hidden, false, label + ": desktop expanded keeps header shrink button");
+  assert.equal(npExpBtn.getAttribute("aria-pressed"), "true");
+  for (const pillSel of ["#np-threads-more", "#np-tasks-more", "#np-pins-more", "#np-plans-more", "#np-files-more", "#np-timers-more"]) {
+    const p = getEl(pillSel);
+    assert.equal(p.hidden, true, label + " desktop-expanded: " + pillSel + " hidden");
+    assert.equal(p.tabIndex, -1, label + " desktop-expanded: " + pillSel + " unfocusable");
+    assert.equal(p.getAttribute("aria-hidden"), "true", label + " desktop-expanded: " + pillSel + " aria-hidden");
+  }
+  assert.equal(foldTasksMore.inert, false, label + ": desktop expanded tasks/threads fold accessible");
+  assert.equal(npSecPlans.classList.contains("is-ref-open"), true, label + ": desktop expanded opens Goals");
+  assert.equal(getEl("#np-plans-list").hidden, true, label + ": desktop expanded hides compact Goals list");
+  assert.equal(getEl("#np-plans-tree").hidden, false, label + ": desktop expanded shows full OKR Goals tree");
+  assert.equal(npSecFiles.classList.contains("is-ref-open"), true, label + ": desktop expanded opens Files");
+  assert.equal(foldFilesMore.inert, false, label + ": desktop expanded extra Files accessible");
+  assert.equal(npSecTimers.classList.contains("is-ref-open"), true, label + ": desktop expanded opens Timers");
+  assert.equal(foldTimersMore.inert, false, label + ": desktop expanded extra Timers accessible");
+  assert.equal((getEl("#np-pins-list").innerHTML.match(/class="np-pin-row/g) || []).length, 7, label + ": desktop expanded renders all 7 pins grouped");
+  assert.ok(getEl("#np-pins-list").innerHTML.includes("np-pin-grp"), label + ": desktop expanded pins grouped by date");
+  // Manual heading fold still works in desktop expanded mode; unfolding restores full expanded view without +N
+  T.toggleNotebookRefFold("files");
+  drainRAF();
+  assert.equal(npSecFiles.classList.contains("is-folded"), true, label + ": desktop expanded allows manual Files fold");
+  assert.equal(foldFilesMore.inert, true);
+  T.toggleNotebookRefFold("files");
+  drainRAF();
+  assert.equal(npSecFiles.classList.contains("is-folded"), false);
+  assert.equal(npSecFiles.classList.contains("is-ref-open"), true);
+  assert.equal(foldFilesMore.inert, false);
+  assert.equal(getEl("#np-files-more").hidden, true);
+  // Collapsing back restores desktop compact truncation & +N pills cleanly
+  T.setNotesExpanded(false);
+  assert.equal(notesPane.classList.contains("is-np-morph"), true, label + ": desktop collapse runs pure-GPU morph");
+  assert.equal(notesPane.classList.contains("is-np-folding"), true, label + ": desktop collapse holds .is-np-folding");
+  drainRAF();
+  assert.equal(notesPane.classList.contains("is-expanded"), false, label + ": desktop collapses cleanly back to compact");
+  assert.equal(getEl("#np-plans-list").hidden, false);
+  assert.equal(getEl("#np-plans-tree").hidden, true);
+  assert.equal(getEl("#np-plans-more").hidden, false);
+  assert.equal(getEl("#np-files-more").hidden, false);
+  assert.equal(getEl("#np-timers-more").hidden, false);
+  assert.equal(foldFilesMore.inert, true);
+  assert.equal(foldTimersMore.inert, true);
+  assert.equal((getEl("#np-pins-list").innerHTML.match(/class="np-pin-row/g) || []).length, 5, label + ": desktop collapse reverts pins to 5 compact rows");
+
   // ─── 2b. Drawer mode across narrow desktop (1200px), touch 13" iPad (1366px), and mobile (390px) ───
   for (const tc of [
     { name: "narrow-1200", w: 1200, touch: false },
@@ -499,8 +548,11 @@ function runSuite(label, src) {
   assert.equal(notesPane.classList.contains("is-expanded"), true);
   assert.equal(npExpBtn.hidden, false);
   assert.equal(npExpBtn.getAttribute("aria-pressed"), "true");
-  assert.equal(getEl("#np-plans-list").hidden, false, label + ": desktop lower Goals keeps independent compact state");
-  assert.equal(getEl("#np-plans-more").hidden, false);
+  assert.equal(getEl("#np-plans-list").hidden, true, label + ": desktop expanded keeps full OKR Goals tree open");
+  assert.equal(getEl("#np-plans-tree").hidden, false);
+  assert.equal(getEl("#np-plans-more").hidden, true);
+  assert.equal(getEl("#np-files-more").hidden, true);
+  assert.equal(getEl("#np-timers-more").hidden, true);
   assert.equal(notesPane.hasAttribute("role"), false);
 
   // Collapse on desktop, open drawer at 1100px with scrolled body, widen back -> resets scrollTop & restores compact

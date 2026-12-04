@@ -62,6 +62,7 @@ for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
     label + ": ::after bottom rounded 1px cap uses border-box sizing synced to --np-cap-y",
   );
   assert.ok(src.includes(".notepane.is-np-folding .np-sec-primary .np-fold"), label + ": supports collapse fold hold");
+  assert.ok(src.includes(".notepane.is-np-folding .np-ref-sec:not(.is-folded) .np-fold"), label + ": supports lower reference collapse fold hold");
   assert.ok(src.includes(".np-th-sec-inactive.is-np-folding .np-th-inactive-body"), label + ": supports history threads collapse fold hold");
   assert.ok(src.includes(".np-th-inactive-body-inner > .np-th-sublist { padding-top: 3px; }"), label + ": moves history sublist top padding to inner sublist to avoid collapse jump");
   assert.ok(src.includes("@keyframes np-reveal"), label + ": defines pure-GPU np-reveal entrance");

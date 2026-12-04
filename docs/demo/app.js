@@ -47601,14 +47601,14 @@
     return () => { if (!b) return; for (const [e, h] of w || []) if (!e.hidden && e.innerHTML !== h) gmIn(e, "is-gm-swap"); gmFlip(b, npBodyEl, 190); };
   };
   function syncNotebookRefSections() {
-    const drawer = isNotesDrawerMode();
+    const allOpen = isNotebookExpanded();
     for (const [key, sec, moreBtn, total, titleKey, titleDef] of [
       ["plans", npSecPlansEl, npPlansMoreEl, (notebookData?.plans || []).length, "notes.morePlansTitle", "展开查看全部 {n} 项目标"],
       ["files", $("#np-sec-files"), $("#np-files-more"), (notebookData?.artifacts || []).length, "notes.moreFilesTitle", "展开查看全部 {n} 个产物"],
       ["timers", $("#np-sec-timers"), $("#np-timers-more"), (notebookData?.timers || []).length, "notes.moreTimersTitle", "展开查看全部 {n} 条定时"],
     ]) {
       if (!sec) continue;
-      const folded = notesFolded.has(key), refOpen = drawer || notesRefExpanded.has(key);
+      const folded = notesFolded.has(key), refOpen = allOpen || notesRefExpanded.has(key);
       sec.classList.toggle("is-folded", folded);
       sec.classList.toggle("is-ref-open", refOpen && !folded);
       sec.querySelector?.(`[data-np-fold="${key}"]`)?.setAttribute("aria-expanded", folded ? "false" : "true");
@@ -47619,7 +47619,7 @@
       }
       const rem = _npRefExtras[key] || 0;
       if (moreBtn) {
-        const hideMore = drawer || folded || rem <= 0;
+        const hideMore = allOpen || folded || rem <= 0;
         moreBtn.hidden = hideMore;
         moreBtn.tabIndex = hideMore ? -1 : 0;
         moreBtn.setAttribute("aria-hidden", hideMore ? "true" : "false");
@@ -47687,14 +47687,19 @@
       if (typeof renderNotebookPins === "function") renderNotebookPins();
       return;
     }
+    const hadPlansOpen = notesRefExpanded.has("plans");
+    if (!want) notesRefExpanded.clear();
+    const plansSwap = npSecPlansEl && !npSecPlansEl.hidden && !notesFolded.has("plans") && (want ? !hadPlansOpen : true);
     runNotebookMorph(() => {
       syncNotebookExpanded();
       if (typeof renderNotebookPins === "function") renderNotebookPins();
     }, {
       isCollapse: !want,
       resetScrollTop: true,
-      collapseHold: !want && sidePaneActiveMode !== "pins" ? notesPane : null,
+      collapseHold: !want ? notesPane : null,
       revealNewPins: want && sidePaneActiveMode === "pins",
+      revealEl: plansSwap ? (want ? npPlansTreeEl : npPlansListEl) : null,
+      revealCls: want ? "is-np-reveal" : "is-gm-swap",
     });
   }
   function toggleNotebookRefFold(key) {
@@ -47712,7 +47717,7 @@
     });
   }
   function toggleNotebookRefExpand(key) {
-    if (!NOTES_REF_KEYS.includes(key) || isNotesDrawerMode()) return;
+    if (!NOTES_REF_KEYS.includes(key) || isNotebookExpanded()) return;
     const sec = key === "plans" ? npSecPlansEl : $(`#np-sec-${key}`);
     const willOpen = !notesRefExpanded.has(key);
     runNotebookMorph(() => {
