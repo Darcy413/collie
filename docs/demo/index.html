@@ -216,27 +216,20 @@
       <header class="d-head">
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title chp-title">
-          <button type="button" class="hdr-btn plan-b-btn" id="collie-head-btn"
-                  popovertarget="collie-head-pop" aria-haspopup="dialog" aria-expanded="false"
-                  aria-controls="collie-head-pop" data-i18n-aria="collie.head.popAria"
-                  data-i18n-title="collie.head.popTitle" title="切换模型、引擎与查看上下文"
-                  aria-label="Collie 模型与上下文">
-            <span class="plan-title">Collie</span>
-            <span class="dot sm online" id="collie-head-dot" aria-hidden="true"></span>
-            <span class="plan-b-human" id="collie-head-human">在线</span>
-            <span class="plan-b-model" id="collie-head-model" hidden></span>
-            <span class="plan-b-nudge" id="collie-head-nudge" hidden>
-              <svg class="c-ring-svg" id="collie-head-ring" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
-                <circle class="c-ring-track" cx="8" cy="8" r="6"></circle>
-                <circle class="c-ring-fill" id="collie-head-ring-fill" cx="8" cy="8" r="6"
-                        stroke-dasharray="37.7" stroke-dashoffset="8.29"></circle>
-              </svg>
-              <span class="nudge-txt" data-i18n="collie.head.nudge">临近交接</span>
-              <span class="nudge-pct" id="collie-head-nudge-pct">78%</span>
+          <button type="button" class="hdr-btn chp-two-line" id="collie-head-btn" popovertarget="collie-head-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="collie-head-pop" data-i18n-aria="collie.head.popAria" data-i18n-title="collie.head.popTitle" title="切换模型、引擎与查看上下文" aria-label="Collie 模型与上下文">
+            <span class="chp-top">
+              <span class="plan-title">Collie</span>
+              <span class="chp-dot-slot" aria-hidden="true"><span class="dot sm online" id="collie-head-dot"></span></span>
+              <span class="chp-state" id="collie-head-human"></span>
+              <span class="chp-warn" id="collie-head-nudge" hidden>
+                <svg class="c-ring-svg" id="collie-head-ring" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle class="c-ring-track" cx="8" cy="8" r="6"></circle><circle class="c-ring-fill" id="collie-head-ring-fill" cx="8" cy="8" r="6" stroke-dasharray="37.7" stroke-dashoffset="8.29"></circle></svg>
+                <span class="nudge-pct" id="collie-head-nudge-pct">78%</span>
+              </span>
             </span>
-            <svg class="hdr-chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+            <span class="chp-sub">
+              <span class="chp-model" id="collie-head-model" hidden></span>
+              <svg class="hdr-chev" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
           </button>
           <div class="d-meta chp-legacy" hidden aria-hidden="true">
             <div class="d-name">Collie <span class="kind" id="router-kind"></span></div>

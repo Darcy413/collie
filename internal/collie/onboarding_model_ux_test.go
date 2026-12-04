@@ -93,9 +93,9 @@ for (const [name, js] of [["web/app.js", webJS], ["docs/demo/app.js", demoJS]]) 
 for (const [name, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoCSS]]) {
   for (const needle of [
     "#collie-head-model",
-    "@container collie-top (inline-size < 620px)",
-    "@container collie-top (inline-size < 740px)",
-    "#collie-head-btn:has(#collie-head-nudge:not([hidden])) #collie-head-model { display: none; }",
+    ".chp-top",
+    ".chp-sub",
+    ".chp-dot-slot",
     ".ready-models-row",
     ".ready-model-chip",
     '.ready-model-chip[aria-checked="true"]',
@@ -104,6 +104,7 @@ for (const [name, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoCS
   ]) {
     assert.ok(css.includes(needle), name + " missing " + needle);
   }
+  assert.ok(!css.includes("#collie-head-model { display: none; }"), name + " must keep #collie-head-model visible on Row 2 across narrow viewports");
 }
 for (const [name, html] of [["web/index.html", webHTML], ["docs/demo/index.html", demoHTML]]) {
   assert.ok(html.includes('id="collie-head-model"'), name + " missing #collie-head-model");
