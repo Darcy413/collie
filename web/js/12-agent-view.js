@@ -28,8 +28,6 @@
     st.className = "status " + stVal;
     st.title = stErr;
     st.innerHTML = `<span class="dot ${esc(stVal)}" aria-hidden="true"></span>${esc(STATUS_LABEL[stVal] || stVal)}`;
-    // With more than one computer, say which one it runs on; its own home
-    // folder shortens to ~ (big Linux boxes keep homes outside /home).
     const ms = state.machines || [];
     const home = ms.find((m) => m.id === (v.machine || ""))?.home;
     const cwd = home && (v.cwd || "").startsWith(home) ? "~" + v.cwd.slice(home.length) : tilde(v.cwd);
@@ -37,8 +35,6 @@
     const dh = $("#d-handoff");
     if (dh) dh.hidden = !(v.is_agent && !isCollieOwned(v) && v.name !== ROUTER && stVal !== "gone");
     renderWorkerModel(v);
-    // The pane may have shown up before the page knew what it is (a fresh
-    // terminal): once it does, switch to the view that fits.
     if (view === "pane" && $("#viewer").dataset.mode && $("#viewer").dataset.mode !== curMode()) { closeStream(); resetChat(); resetScreen(); openStream(); }
     $("#input").placeholder = v.name === ROUTER ? tx("detail.inputRouterPh", "直接在 Collie 的终端里输入…") : v.is_agent ? tx("detail.inputKindPh", "给 {kind} 发消息…", { kind: KIND_LABEL[v.kind] || v.kind }) : tx("detail.inputShellPh", "输入命令…");
     syncQuotaContext();
@@ -55,8 +51,6 @@
     });
   });
 
-  // What model an agent was started with, recorded when Collie (the launcher
-  // or a spawn) started it. Agents started by hand elsewhere show nothing.
   function clearDetailModel(resetKey = false) {
     const el = $("#d-model");
     if (!el) return;
@@ -121,8 +115,6 @@
   let screenSelecting = false;
   let screenCursorOffBottom = false;
 
-  // A plain shell has no conversation to show, so it opens on the screen.
-  // With Developer Mode off (default), agent sessions stay strictly on clean conversation mode (#t12833).
   const isBootingPane = (paneId, v = find(paneId), w = getWorkerLookup().byPane.get(paneId)) =>
     isBootingAgentWorker({ supW: w, livePane: v, liveAgent: v?.is_agent ? v : null });
   const isShell = () => { const v = find(current); return !!v && !v.is_agent && !isBootingPane(current, v); };
@@ -519,15 +511,11 @@
         },
       },
     });
-    // Vertical wheel scrolls xterm's native scrollback buffer; horizontal wheel pans #screen;
-    // never translate wheel into Up/Down arrow keys when buffer has no scrollback.
     term.attachCustomWheelEventHandler((e) => {
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return false;
       if (!term?.buffer?.active?.baseY) return false;
       return true;
     });
-    // Mobile 2D touch pan: let horizontal swipes scroll #screen horizontally without xterm
-    // calling preventDefault(), while vertical swipes scroll xterm's scrollback buffer.
     let touchStartX = 0, touchStartY = 0, touchAxis = "";
     el.addEventListener("touchstart", (e) => {
       if (e.touches.length !== 1) return;
@@ -547,8 +535,6 @@
     term.open(el);
     term.onData(typeIntoPane);
     term.onScroll(handleScreenScrollChange);
-    // xterm's Viewport._handleScroll sets suppressScrollEvent=true on native wheel/scrollbar scroll,
-    // so listen passively on .xterm-viewport as well (reads only pure-JS buffer.baseY/viewportY).
     el.querySelector(".xterm-viewport")?.addEventListener("scroll", handleScreenScrollChange, { passive: true });
     bindTermUX(term, el, {
       setSelecting: (v) => { screenSelecting = v; },
@@ -561,8 +547,6 @@
         }
       },
     });
-    // The terminal is the input: tap or click it and type. (A drag that
-    // selected text, or scrolled the screen sideways, isn't a tap.)
     el.addEventListener("click", () => { if (!term.hasSelection()) term.focus(); });
     term.textarea?.setAttribute("enterkeyhint", "enter");
     term.textarea?.addEventListener("focus", () => $("#viewer").classList.add("typing"));
@@ -958,8 +942,6 @@
     term.write(delta.out, () => {
       if (seq !== screenSeq) return;
       screenWriting = false;
-      // Zero-reflow scroll sync: uses pure-JS xterm buffer viewportY/baseY instead of
-      // synchronous DOM `scrollHeight` reads inside the write callback and rAF.
       applyScroll();
       if (screenQueuedFrame) {
         const nextF = screenQueuedFrame;
@@ -1209,8 +1191,6 @@
       }
       if (pin.mode === "anchor") {
         if (Math.abs(st - pin.lastWrittenST) <= 4) return;
-        // Distinguish real user scrolling from native browser overflow-anchor shift:
-        // if the resolved anchor still sits at its target viewport relTop, browser anchored it.
         const resolved = resolvePrependAnchor(el, sc, pin.anchors);
         if (resolved && typeof resolved.node.getBoundingClientRect === "function" && typeof sc.getBoundingClientRect === "function") {
           const curRelTop = resolved.node.getBoundingClientRect().top - sc.getBoundingClientRect().top;
@@ -1912,8 +1892,6 @@
           if (primaryOut.length === 0 && expCapOut.length === 0 && cr.bottom <= scTop + 0.5 && j < kids.length - 1) continue;
           const isExpCap = !!(ch.classList?.contains?.("tl-capsule") && ch.classList?.contains?.("is-expanded"));
           if (isExpCap) {
-            // Capture the first visible steps inside an expanded capsule so prepending
-            // older steps into the same capsule anchors to the reader's step with 0px drift.
             const railKids = ch.querySelector?.(".tl-rail-inner")?.children;
             if (railKids && railKids.length) {
               let capturedSteps = 0;
@@ -2028,8 +2006,6 @@
     el._loadMore = url && (() => { el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); });
   }
 
-  // Scrolled to the top of a conversation: fetch the page before the oldest
-  // message shown, keeping the reader's place with 0px anchor drift.
   async function loadEarlier(el, opts = null) {
     if (!el || el._loadingEarlier || !el._earlierURL) return;
     const cursor = earlierCursor(el);
@@ -2199,8 +2175,6 @@
       if (existingRow) {
         const addedTurns = getThreadTurnNodes(el).length - prevTurnCount;
         if (addedTurns >= 1) {
-          // Removing the top slot during the DOM write phase before the single
-          // anchor measurement combines prepended height and row removal into one layout.
           syncEarlierRow(el, "none");
         } else {
           deferRowCheckToRead = true;
@@ -2265,8 +2239,6 @@
         }
       }
       if (s.style) s.style.overflowAnchor = prevOA;
-      // Arm bounded anchor re-alignment for late layout shifts (rich content,
-      // code blocks, images, fold transitions, SSE redraws); cancels immediately on user scroll.
       armThreadAnchorPin(el, {
         anchors,
         lastWrittenST: s.scrollTop,
@@ -2690,8 +2662,6 @@
       body = body.replace(/^  /gm, "").trim();
     }
 
-    // Light Worker follow-up batches (legacy "[collie] Follow-up …" and new
-    // bracket-free "Follow-up (ref #t…):" / "Follow-ups (N):" formats).
     if (WORKER_FOLLOW_WRAP_RE.test(body)) {
       isWorkerFollow = true;
       isEventEnvelope = true;
@@ -2727,8 +2697,6 @@
       body = body.replace(WORKER_BRIEF_FOOT_RE, "").trim();
     }
 
-    // New task-first brief: remove the trailing collaboration footer before the
-    // spill-tail detection so an oversized brief still restores fullTask.
     const newFootM = WORKER_BRIEF_FOOT_NEW_RE.exec(body);
     if (newFootM) {
       isTaskBrief = true;
@@ -3714,8 +3682,6 @@
     el.classList.remove("is-switching-load");
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) return;
-    // Measure visible stagger targets BEFORE appending .wd-skel-veil so getBoundingClientRect()
-    // reuses the clean layout committed by stick() instead of forcing a second full layout pass.
     const { lastTarget, settleMs } = applyWdRevealStagger(el, "reveal");
     if (opts?.fromSkel) spawnWdSkelVeil(el, opts.skelOpacity || "");
     el._revealBackfillDelay = Math.max(220, Math.min(320, settleMs));
@@ -4057,8 +4023,6 @@
         }
       }
     }
-    // Reconcile the 3-row micro-viewport by data-step-id so existing rows never replay enter motion,
-    // and keep the last live rows inside .tl-ticker-clip while is-live -> is-done collapses smoothly.
     const curVp = curCap.querySelector(":scope > .tl-ticker-shell .tl-ticker-viewport");
     const nextVp = nextCap.querySelector(":scope > .tl-ticker-shell .tl-ticker-viewport");
     if (curVp && nextVp && curVp.dataset && nextVp.dataset && nextVp.dataset.toggleCapsule !== undefined) {
@@ -4202,8 +4166,6 @@
           if (nextChild.dataset.compactKey !== undefined) curChild.dataset.compactKey = nextChild.dataset.compactKey;
         }
         if (k === "u") {
-          // Keep user bubble / folded task brief untouched unless prompt key actually changed,
-          // except smoothly auto-collapsing the startup-open task brief when first progress arrives.
           const curPk = curChild.dataset?.promptKey || curChild.querySelector?.("[data-prompt-key]")?.dataset?.promptKey || "";
           const nextPk = nextChild.dataset?.promptKey || nextChild.querySelector?.("[data-prompt-key]")?.dataset?.promptKey || "";
           if (curPk && curPk === nextPk) {
@@ -4461,8 +4423,6 @@
     el._startupBriefAutoExpanded = !!(canAutoExpandBrief && groups[0]?.user?.isFirstUser);
     const tlState = ensureTlState(el);
     const foldEnabled = prefs.fold();
-    // Preserve capsule open/closed/pinned state when loadEarlier shifts a prefix turn's ID
-    // (e.g. openTail() "turn-0" -> real byte-offset "turn-128") or renumbers segments.
     migrateTlStateOnPrepend(groups, tlState);
     // Apply userPinned promotion when an active turn completes (active -> done).
     syncTlTurnTransitions(groups, tlState);
@@ -4485,8 +4445,6 @@
     bindLazyToolRuns(el);
 
     const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, isEnded: !!liveCtx.isEnded, awaitingFirstProgress, canAutoExpandBrief, hasRunningStep: false, hasTimedRunningStep: false };
-    // Live incremental tail patching while tail-window chunking/backfill is active:
-    // keeps 60fps open glide & mobile slide intact while streaming newly arrived output in-place.
     if (prevChunkState && !el._animateEarlierPrepend && (!rest || rest.atBottom) && typeof document.createElement === "function") {
       const cs = prevChunkState;
       const mountedOldIds = cs.turnIds.slice(cs.curStart);
@@ -4671,8 +4629,6 @@
       };
       el._fillViewportTail = fillViewportTail;
       if (!skipSyncScroll) {
-        // Batch DOM writes (prompt state + rich hydration) BEFORE the first layout read
-        // inside fillViewportTail()/stick() to eliminate redundant forced synchronous layouts.
         syncExpandedPrompts(el);
         hydrateRichContent(el, { skipScrollPin: true });
         const didFill = fillViewportTail();
@@ -4680,8 +4636,6 @@
           syncExpandedPrompts(el);
           hydrateRichContent(el, { skipScrollPin: true });
         }
-        // ALWAYS commit bottom scroll position BEFORE starting the reveal animation
-        // so the viewport is 100% positioned (0px jump) on the very first visible frame.
         stick(el, true);
       }
       if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel, skelOpacity });
@@ -4690,8 +4644,6 @@
       const prependNext = () => {
         el._chunkTimer = 0;
         if (el._chunkState !== cs || (drawOpts?.isAlive && !drawOpts.isAlive())) { cancelChunking(); return; }
-        // Never mutate scrollTop or prepend above the viewport while the user's finger is touching
-        // the scroller (prevents iOS WebKit ScrollingTree scroll-offset fights & jumps).
         if (el._wdTouchActive) {
           el._chunkTimer = setTimeout(prependNext, 120);
           return;
@@ -4705,8 +4657,6 @@
         const chunkHtml = cs.blocks.slice(nextStart, cs.curStart).join("");
         const scEl = scroller(el);
         const distBot = scEl ? (scEl.scrollHeight - scEl.scrollTop - scEl.clientHeight) : 0;
-        // Strict bottom check (<=2px): if the user already nudged upward (even 10-50px),
-        // preserve their exact visual anchor instead of yanking them back to bottom.
         const atBottom = !scEl || (el._trackedAtBottom !== false && distBot <= 2);
         const prevSH = scEl ? scEl.scrollHeight : 0;
         const prevST = scEl ? scEl.scrollTop : 0;
@@ -4926,8 +4876,6 @@
           }
         }
       } else if (el._animateEarlierPrepend && oldKeys.length === 1 && turnNodes[0]) {
-        // Single coarse turn prepend: keep turnNodes[0] and its surviving inner
-        // [data-anchor-key] blocks alive in place instead of tearing down innerHTML.
         const lastNext = parseHtmlNodes(blocks[blocks.length - 1])?.[0];
         const curTurn = turnNodes[0];
         const curKids = curTurn.children ? Array.from(curTurn.children) : [];
@@ -5052,8 +5000,6 @@
       }
     }
     if (shouldReveal) triggerWdContentReveal(el, { fromSkel: hadSkel, skelOpacity });
-    // Too short to scroll, with more before it: there is no top to scroll
-    // to, so bring the earlier page in now (coalesced per generation).
     scheduleAutoLoadEarlier(el);
   }
 
