@@ -290,9 +290,15 @@
     }
     const st = (r && r.status) || "idle";
     if (st === "working" || st === "waiting") {
+      if (r && r.turn_kind === "background") {
+        return { dot: "working", human: tx("collie.head.background", "后台处理中"), active: false, warn: false, pct, handover: false };
+      }
       return { dot: "working", human: tx("collie.head.thinking", "在想…"), active: true, warn: false, pct, handover: false };
     }
     if (st === "starting" || st === "dreaming") {
+      if (st === "starting" && r && r.turn_kind === "background") {
+        return { dot: collieDot(st), human: tx("collie.head.background", "后台处理中"), active: false, warn: false, pct, handover: false };
+      }
       return { dot: collieDot(st), human: collieStatus(st), active: true, warn: false, pct, handover: false };
     }
     if (st === "blocked") {

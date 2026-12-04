@@ -342,6 +342,165 @@ func TestRouterThinkingTimingQueuedVsActiveAndReplied(t *testing.T) {
 	})
 }
 
+func TestRouterStandaloneBackgroundOverwriteAndBridging(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("unmatched chat turn overwritten by standalone background batch on idle/done/stale once ACK converged", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			liveStatus  string
+			routerStale bool
+		}{
+			{name: "idle", liveStatus: "idle", routerStale: false},
+			{name: "done", liveStatus: "done", routerStale: false},
+			{name: "stale_working", liveStatus: "working", routerStale: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, sp, mock, logPath := newRouterAckTestEnv(t, "claude", "idle", "❯ \n", true)
+				mock.onPrompt = func(_ int, _, text string) {
+					appendRouterUserLog(t, logPath, text, time.Now())
+				}
+
+				// Seed an unmatched prior chat turn whose delivery ACK already converged.
+				sp.mu.Lock()
+				eOld := sp.addEntryLocked("user", mainThread, "之前的未匹配消息", "", "")
+				eOld.At = time.Now().Add(-3 * time.Second)
+				tChat := sp.ingestLocked("chat", mainThread, "you", eOld.Text, "", "", eOld.ID)
+				tChat.Status = "delivered"
+				tChat.At = eOld.At
+				sp.routerAskedAt = time.Now().Add(-2 * time.Second) // <4s so routerSettled would not clear before deliver
+				sp.routerAskedChat = true
+				sp.routerTurnTriggers = []string{tChat.ID}
+				sp.routerPendingAck = nil
+
+				// Enqueue a standalone background worker report.
+				tBg := sp.ingestLocked("worker", mainThread, "wk-audit", "report from wk-audit:\nall green", "", routerName, "wk-audit")
+				sp.mu.Unlock()
+
+				liveBefore := liveAgent{Name: routerName, Pane: "r1:p1", Kind: "claude", Status: tc.liveStatus, Session: mock.session}
+				sp.deliverWithLive(ctx, routerName, []*Trigger{tBg}, &liveBefore, tc.routerStale)
+
+				sp.mu.Lock()
+				askedChat := sp.routerAskedChat
+				turnTrigs := append([]string(nil), sp.routerTurnTriggers...)
+				ackLen := len(sp.routerPendingAck)
+				sp.mu.Unlock()
+
+				if askedChat {
+					t.Fatalf("%s: standalone background batch leaked prior chat attribution (routerAskedChat=true, triggers=%v)", tc.name, turnTrigs)
+				}
+				if len(turnTrigs) != 1 || turnTrigs[0] != tBg.ID {
+					t.Fatalf("%s: routerTurnTriggers = %v, want [%s]", tc.name, turnTrigs, tBg.ID)
+				}
+				if ackLen != 1 {
+					t.Fatalf("%s: expected new batch tracked in routerPendingAck (len=1), got %d", tc.name, ackLen)
+				}
+
+				liveWorking := map[string]liveAgent{
+					routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "working"},
+				}
+				v := srv.superStateWithLive(liveWorking)
+				if v.Router.TurnKind != "background" || v.Router.Replied || v.Router.QueuedChat {
+					t.Fatalf("%s: working view after standalone bg batch = turn_kind:%q replied:%v queued_chat:%v, want background/false/false",
+						tc.name, v.Router.TurnKind, v.Router.Replied, v.Router.QueuedChat)
+				}
+			})
+		}
+	})
+
+	t.Run("pending ACK bridge preserved when previous chat batch has not converged yet", func(t *testing.T) {
+		srv, sp, mock, logPath := newRouterAckTestEnv(t, "claude", "idle", "❯ \n", true)
+		mock.onPrompt = func(_ int, _, text string) {
+			appendRouterUserLog(t, logPath, text, time.Now())
+		}
+
+		sp.mu.Lock()
+		eChat := sp.addEntryLocked("user", mainThread, "帮我看下构建", "", "")
+		tChat := sp.ingestLocked("chat", mainThread, "you", eChat.Text, "", "", eChat.ID)
+		tChat.Status = "delivered"
+		sp.routerAskedAt = time.Now().Add(-500 * time.Millisecond)
+		sp.routerAskedChat = true
+		sp.routerTurnTriggers = []string{tChat.ID}
+		sp.routerPendingAck = []pendingRouterDelivery{{
+			seq:         1,
+			deliveredAt: sp.routerAskedAt,
+			paneID:      "r1:p1",
+			triggerIDs:  []string{tChat.ID},
+		}}
+		tBg := sp.ingestLocked("worker", mainThread, "wk-bg", "report from wk-bg:\nok", "", routerName, "wk-bg")
+		sp.mu.Unlock()
+
+		liveIdle := liveAgent{Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "idle", Session: mock.session}
+		sp.deliverWithLive(ctx, routerName, []*Trigger{tBg}, &liveIdle, false)
+
+		sp.mu.Lock()
+		askedChat := sp.routerAskedChat
+		turnTrigs := append([]string(nil), sp.routerTurnTriggers...)
+		ackLen := len(sp.routerPendingAck)
+		sp.mu.Unlock()
+
+		if !askedChat || ackLen != 2 || len(turnTrigs) != 2 {
+			t.Fatalf("pending ACK bridge must keep prior chat turn & ACK queue intact: askedChat=%v ackLen=%d trigs=%v", askedChat, ackLen, turnTrigs)
+		}
+		v := srv.superStateWithLive(map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "working"},
+		})
+		if v.Router.TurnKind != "chat" || v.Router.Replied {
+			t.Fatalf("working view with unacked chat batch = %+v, want turn_kind=chat replied=false", v.Router)
+		}
+	})
+
+	t.Run("background turn plus queued human chat promotes to real chat on mid-turn delivery", func(t *testing.T) {
+		srv, sp, mock, logPath := newRouterAckTestEnv(t, "claude", "idle", "❯ \n", true)
+		mock.onPrompt = func(_ int, _, text string) {
+			appendRouterUserLog(t, logPath, text, time.Now())
+		}
+
+		// 1) Deliver standalone background batch while idle.
+		tBg := sp.Ingest("worker", mainThread, "wk-scan", "report from wk-scan:\nready", "", routerName, "wk-scan")
+		sp.tick(ctx)
+		mock.setStatusScreen("working", "✻ Working…")
+		sp.tick(ctx) // confirms background ACK via transcript-id
+
+		vBg := srv.superStateWithLive(map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "working"},
+		})
+		if vBg.Router.TurnKind != "background" || vBg.Router.QueuedChat {
+			t.Fatalf("pure background turn = %+v, want turn_kind=background queued_chat=false", vBg.Router)
+		}
+
+		// 2) Human sends a chat message while background turn is working -> queued_chat=true, TurnKind stays background.
+		sp.mu.Lock()
+		eU := sp.addEntryLocked("user", mainThread, "现在状态怎么样？", "", "")
+		tU := sp.ingestLocked("chat", mainThread, "you", eU.Text, "", "", eU.ID)
+		sp.mu.Unlock()
+
+		vQueued := srv.superStateWithLive(map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "working"},
+		})
+		if vQueued.Router.TurnKind != "background" || !vQueued.Router.QueuedChat {
+			t.Fatalf("bg turn with queued chat = %+v, want turn_kind=background queued_chat=true", vQueued.Router)
+		}
+
+		// 3) Deliver human chat mid-turn -> promotes active turn to real TurnKind="chat" and keeps both triggers.
+		liveWorking := liveAgent{Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "working", Session: mock.session}
+		sp.deliverWithLive(ctx, routerName, []*Trigger{tU}, &liveWorking, false)
+
+		vChat := srv.superStateWithLive(map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "working"},
+		})
+		if vChat.Router.TurnKind != "chat" || vChat.Router.Replied || vChat.Router.QueuedChat {
+			t.Fatalf("after mid-turn chat delivery = %+v, want turn_kind=chat replied=false queued_chat=false", vChat.Router)
+		}
+		sp.mu.Lock()
+		trigs := append([]string(nil), sp.routerTurnTriggers...)
+		sp.mu.Unlock()
+		if len(trigs) != 2 || trigs[0] != tBg.ID || trigs[1] != tU.ID {
+			t.Fatalf("mid-turn delivery should keep bg+chat triggers, got %v", trigs)
+		}
+	})
+}
+
 func TestThinkingTimingAndConfirmClearJS(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("node"); err != nil {
@@ -650,6 +809,7 @@ async function runSuite(label, appSrc) {
     "  setState: (st) => { localState = st; state = mergedState(); },",
     "  setView: (v) => { view = v; },",
     "  renderSuper, renderSide, renderPendingBar, syncNavPendingBadge,",
+    "  chpHeadState, renderCollieHead,",
     "  sendSuper, toast, dismissBlockedToast, notifyTransitions,",
     "  loadSuperAsk, blockedAskPendingItems, unifiedPendingCount, syncSuperAskFromLive,",
     "  getPendingSays: () => pendingSays,",
@@ -883,6 +1043,131 @@ async function runSuite(label, appSrc) {
     machines: [],
   });
   assert.equal(T.blockedAskPendingItems().length, 1, label + ": fresh blocked transition after unblock shows approval item again");
+
+  // ── Scenario E: No trailing-user inference on empty/unknown turn_kind + neutral background header copy ──
+  const entriesTrailingUser = [
+    ...entriesU2Done,
+    { id: "e200", role: "user", text: "历史上未回复的最后一条消息", at: new Date(fakeNow + 100).toISOString() },
+  ];
+  T.setSup({ router: { alive: true, status: "idle" }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  T.renderSuper({ immediate: true });
+  assert.equal(wkEl.hidden, true, label + ": idle with trailing user starts hidden");
+
+  // E1: working + empty/unknown turn_kind with trailing user MUST NEVER light up #super-working!
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(250);
+  assert.equal(wkEl.hidden, true, label + ": empty turn_kind + trailing user must NOT light up #super-working");
+
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "mystery", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(250);
+  assert.equal(wkEl.hidden, true, label + ": unknown turn_kind + trailing user must NOT light up #super-working");
+
+  T.applyLiveSuper({ router: { alive: false, status: "starting", turn_kind: "", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(250);
+  assert.equal(wkEl.hidden, true, label + ": starting with unknown turn_kind and no queued_chat/local send stays silent");
+
+  // E2: Already-mounted working bubble tolerates brief unknown turn_kind up to 350ms, then hides; explicit background hides at 0ms!
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "chat", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(180);
+  assert.equal(wkEl.hidden, false, label + ": real working+chat mounts #super-working");
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(200);
+  assert.equal(wkEl.hidden, false, label + ": already-mounted working bubble holds during 350ms anti-flicker on unknown turn_kind");
+  advanceMs(160);
+  assert.equal(wkEl.hidden, true, label + ": already-mounted working bubble hides once 350ms anti-flicker expires");
+
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "chat", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(180);
+  assert.equal(wkEl.hidden, false, label + ": remounted working+chat before explicit background check");
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "background", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, true, label + ": explicit background with no human waiting hides #super-working immediately (0ms)");
+
+  // E3: Pure background turn shows neutral copy in header & sidebar in both ZH and EN while bottom-left stays silent.
+  sandbox.CollieI18n.setLang("zh");
+  assert.equal(T.chpHeadState({ alive: true, status: "working", turn_kind: "background" }).human, "后台处理中", label + ": ZH header working+background uses neutral label");
+  assert.equal(T.chpHeadState({ alive: true, status: "waiting", turn_kind: "background" }).human, "后台处理中", label + ": ZH header waiting+background uses neutral label");
+  assert.equal(T.chpHeadState({ alive: false, status: "starting", turn_kind: "background" }).human, "后台处理中", label + ": ZH header starting+background uses neutral label");
+  assert.equal(T.chpHeadState({ alive: true, status: "working", turn_kind: "chat" }).human, "在想…", label + ": ZH header working+chat keeps 在想…");
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "background", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  T.renderSide();
+  assert.equal(wkEl.hidden, true, label + ": ZH pure background keeps #super-working silent");
+  assert.ok(getEl("#router-status").textContent.includes("后台处理中"), label + ": ZH #router-status shows neutral background label");
+  assert.ok(getEl("#nav-collie-sub").textContent.includes("后台处理中"), label + ": ZH #nav-collie-sub shows neutral background label");
+
+  sandbox.CollieI18n.setLang("en");
+  assert.equal(T.chpHeadState({ alive: true, status: "working", turn_kind: "background" }).human, "Background", label + ": EN header working+background uses neutral label");
+  assert.equal(T.chpHeadState({ alive: true, status: "working", turn_kind: "chat" }).human, "Thinking…", label + ": EN header working+chat keeps Thinking…");
+  T.renderSuper({ immediate: true });
+  T.renderSide();
+  assert.ok(getEl("#router-status").textContent.includes("Background"), label + ": EN #router-status shows neutral background label");
+  assert.ok(getEl("#nav-collie-sub").textContent.includes("Background"), label + ": EN #nav-collie-sub shows neutral background label");
+  sandbox.CollieI18n.setLang("zh");
+
+  // ── Scenario F: Option click (pick: true) & consecutive rapid sends keep 0ms continuous handoff ──
+  const optEntry = { id: "e210", role: "collie", text: "请选择方案：", options: ["方案 A", "方案 B"], at: new Date(fakeNow + 200).toISOString() };
+  const entriesWithOpt = [...entriesTrailingUser, optEntry];
+  T.setSup({ router: { alive: true, status: "idle" }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
+  T.renderSuper({ immediate: true });
+  assert.equal(wkEl.hidden, true, label + ": idle option card starts with #super-working hidden");
+
+  let resolvePick;
+  sayDeferred = {
+    promise: new Promise((res) => {
+      resolvePick = () => res({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ entry: "e210", trigger: "t210" }), text: async () => '{"entry":"e210","trigger":"t210"}' });
+    }),
+  };
+  const pickP = T.sendSuper("方案 A", { entry: "e210", who: "Collie", text: "请选择方案：" }, false, "cid-pick-1", { pick: true });
+  assert.equal(wkEl.hidden, false, label + ": option click mounts #super-working at 0ms");
+  assert.equal(wkEl.textContent, "已收到，马上看…", label + ": option click shows received copy immediately");
+  resolvePick();
+  await pickP;
+  // Intermediate SSE before queued_chat flips true still has e210 in entries -> isPick guard must NOT drop #super-working!
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: false }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, false, label + ": option click survives intermediate SSE referencing existing option entry");
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: true }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, false, label + ": option click hands off seamlessly to server queued_chat");
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "chat", queued_chat: false }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
+  advanceMs(180);
+  assert.ok(zhQuips.has(wkEl.textContent), label + ": option click promotes to playful thinking copy");
+  const entriesAfterPick = [...entriesWithOpt, { id: "e211", role: "collie", text: "好的，执行方案 A。", at: new Date(fakeNow + 300).toISOString() }];
+  T.applyLiveSuper({ router: { alive: true, status: "working", replied: true, queued_chat: false }, entries: entriesAfterPick, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, true, label + ": option click hides immediately on Collie reply");
+
+  // Consecutive rapid sends (U1 + U2 while idle) keep 0ms continuity across first POST ack and SSE.
+  T.setSup({ router: { alive: true, status: "idle" }, entries: entriesAfterPick, workers: [], pending: [], pinned: [] });
+  T.renderSuper({ immediate: true });
+  let resolveRapid1, resolveRapid2;
+  sayDeferred = {
+    promise: new Promise((res) => {
+      resolveRapid1 = () => res({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ entry: "e220", trigger: "t220" }), text: async () => '{"entry":"e220","trigger":"t220"}' });
+    }),
+  };
+  const rapidP1 = T.sendSuper("第一条连发", null, false, "cid-rapid-1");
+  assert.equal(wkEl.hidden, false, label + ": rapid send #1 mounts at 0ms");
+  assert.equal(wkEl.textContent, "已收到，马上看…", label + ": rapid send #1 shows received copy");
+  sayDeferred = {
+    promise: new Promise((res) => {
+      resolveRapid2 = () => res({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ entry: "e221", trigger: "t221" }), text: async () => '{"entry":"e221","trigger":"t221"}' });
+    }),
+  };
+  const rapidP2 = T.sendSuper("第二条连发", null, false, "cid-rapid-2");
+  assert.equal(wkEl.hidden, false, label + ": rapid send #2 keeps #super-working steady at 0ms");
+  resolveRapid1();
+  await rapidP1;
+  const entriesAfterRapid1 = [...entriesAfterPick, { id: "e220", role: "user", text: "第一条连发", client_msg_id: "cid-rapid-1", at: new Date(fakeNow + 400).toISOString() }];
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: false }, entries: entriesAfterRapid1, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, false, label + ": rapid send #2 keeps #super-working visible while #1 SSE lands");
+  resolveRapid2();
+  await rapidP2;
+  const entriesAfterRapid2 = [...entriesAfterRapid1, { id: "e221", role: "user", text: "第二条连发", client_msg_id: "cid-rapid-2", at: new Date(fakeNow + 410).toISOString() }];
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: true }, entries: entriesAfterRapid2, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, false, label + ": rapid send batch seamlessly bridged by queued_chat");
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "chat", queued_chat: false }, entries: entriesAfterRapid2, workers: [], pending: [], pinned: [] });
+  advanceMs(180);
+  assert.ok(zhQuips.has(wkEl.textContent), label + ": rapid send batch promotes to rotating thinking quips");
+  const entriesRapidDone = [...entriesAfterRapid2, { id: "e222", role: "collie", text: "两条都已处理完成。", at: new Date(fakeNow + 500).toISOString() }];
+  T.applyLiveSuper({ router: { alive: true, status: "working", replied: true, queued_chat: false }, entries: entriesRapidDone, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, true, label + ": rapid send batch hides immediately on reply");
 }
 
 (async () => {

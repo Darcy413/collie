@@ -1949,7 +1949,7 @@
     if (!superLocalSend) return;
     if (nextSup?.paused) { clearSuperLocalSend(); return; }
     const r = nextSup?.router || {};
-    if (r.queued_chat || r.status === "starting" || (r.status === "working" && r.turn_kind === "chat" && !r.replied) || r.status === "blocked" || r.status === "dreaming") {
+    if (r.queued_chat || (r.status === "working" && r.turn_kind === "chat" && !r.replied) || r.status === "blocked" || r.status === "dreaming") {
       clearSuperLocalSend();
       return;
     }
@@ -1963,18 +1963,8 @@
       clearSuperLocalSend();
     }
   }
-  function isWaitingCollieReply(r, allEntries) {
-    if (r?.replied) return false;
-    if (r?.turn_kind === "chat") return true;
-    if (r?.turn_kind === "background") return false;
-    if (pendingSays.length > 0) return true;
-    for (let i = (allEntries?.length || 0) - 1; i >= 0; i--) {
-      const e = allEntries[i];
-      if (!e) continue;
-      if (e.role === "user") return true;
-      if (e.role === "collie") return false;
-    }
-    return false;
+  function isWaitingCollieReply(r) {
+    return !!(r && !r.replied && r.turn_kind === "chat");
   }
   function latestCollieEntryId(allEntries) {
     for (let i = (allEntries?.length || 0) - 1; i >= 0; i--) {
@@ -2039,12 +2029,11 @@
     if (collieId) superLastCollieId = collieId;
     const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
     const persistentState = r.status === "blocked" || r.status === "dreaming";
-    const waiting = isWaitingCollieReply(r, allEntries);
+    const chatTurn = isWaitingCollieReply(r);
     const localSendActive = !sup.paused && !authBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
     const serverQueuedChat = !sup.paused && !authBlocked && !!r.queued_chat;
-    const activeWorking = !authBlocked && !r.replied && r.status === "working" && waiting;
-    const activeStarting = !authBlocked && !r.replied && r.status === "starting" && (waiting || serverQueuedChat || localSendActive);
-    const queuedWaiting = !persistentState && !activeWorking && (activeStarting || serverQueuedChat || localSendActive);
+    const activeWorking = !authBlocked && !r.replied && r.status === "working" && chatTurn;
+    const queuedWaiting = !persistentState && !activeWorking && (serverQueuedChat || localSendActive);
     const retrying = activeWorking && isSuperWorkingRetrying(r);
 
     if (persistentState) {
@@ -2104,8 +2093,19 @@
       stopSuperWorkingRotate();
       return null;
     }
-    const wasQueuedOnly = superBusyShown.phase === "queued" || superBusyShown.phase === "waking";
-    const hideNow = !!r.replied || gotNewCollieReply || r.turn_kind === "background" || !waiting || wasQueuedOnly || !!sup.paused || authBlocked || opts.immediate || opts.busyTimer;
+    const wasWorking = superBusyShown.phase === "working";
+    const unknownTurnKind = !r.turn_kind || (r.turn_kind !== "chat" && r.turn_kind !== "background");
+    const terminalStatus = r.status === "asleep" || r.status === "failed";
+    const hideNow = !!r.replied
+      || gotNewCollieReply
+      || r.turn_kind === "background"
+      || !wasWorking
+      || !unknownTurnKind
+      || terminalStatus
+      || !!sup.paused
+      || authBlocked
+      || opts.immediate
+      || opts.busyTimer;
     if (hideNow) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       superBusyShown = null;

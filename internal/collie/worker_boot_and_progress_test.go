@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -286,6 +287,90 @@ func TestTranscriptTodoProgressAcrossFormatsAndCache(t *testing.T) {
 	if gotNone := transcriptTodoProgress(noTodoPath, "claude"); gotNone != nil {
 		t.Fatalf("plain transcript todo = %+v, want nil", gotNone)
 	}
+}
+
+func TestFindLatestPlanBeforeOversizedSingleLine(t *testing.T) {
+	t.Parallel()
+
+	runWithDeadline := func(t *testing.T, fn func() *TodoProgress) *TodoProgress {
+		t.Helper()
+		ch := make(chan *TodoProgress, 1)
+		go func() { ch <- fn() }()
+		select {
+		case got := <-ch:
+			return got
+		case <-time.After(5 * time.Second):
+			t.Fatal("findLatestPlanBefore/transcriptTodoProgress hung (infinite loop on >512 KiB single line)")
+			return nil
+		}
+	}
+
+	t.Run("recovers latest plan before a 600 KiB single line near file start", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "near-start.jsonl")
+		plan1 := `{"type":"PLANNER_RESPONSE","created_at":"2026-12-05T01:00:00Z","tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"Step 1","status":"in_progress"},{"title":"Step 2","status":"pending"},{"title":"Step 3","status":"pending"}]}}]}` + "\n"
+		plan2 := `{"type":"PLANNER_RESPONSE","created_at":"2026-12-05T01:05:00Z","tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"Step 1","status":"done"},{"title":"Step 2","status":"in_progress"},{"title":"Step 3","status":"pending"}]}}]}` + "\n"
+		hugeLine := `{"type":"TOOL_RESULT","payload":"` + strings.Repeat("x", 600<<10) + `"}` + "\n"
+		if err := os.WriteFile(path, []byte(plan1+plan2+hugeLine), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := runWithDeadline(t, func() *TodoProgress {
+			return transcriptTodoProgress(path, "agy")
+		})
+		if got == nil || got.Done != 1 || got.Total != 3 || got.Step != 2 || got.Current != "Step 2" {
+			t.Fatalf("got = %+v, want done=1 total=3 step=2 current=Step 2", got)
+		}
+	})
+
+	t.Run("recovers latest plan across multiple chunks and consecutive >512 KiB lines with start>0", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "mid-file.jsonl")
+		var b strings.Builder
+		pad := strings.Repeat("p", 32<<10)
+		// Write ~1.5 MiB prefix so even after expanding to 1 MiB, start remains > 0.
+		for i := 0; i < 48; i++ {
+			b.WriteString(`{"type":"assistant","message":{"id":"p` + fmt.Sprint(i) + `","content":[{"type":"text","text":"` + pad + `"}]}}` + "\n")
+		}
+		b.WriteString(`{"type":"assistant","message":{"id":"plan-old","content":[{"type":"tool_use","id":"tu1","name":"TodoWrite","input":{"todos":[{"content":"S1","status":"in_progress"},{"content":"S2","status":"pending"},{"content":"S3","status":"pending"},{"content":"S4","status":"pending"}]}}]}}` + "\n")
+		b.WriteString(`{"type":"assistant","message":{"id":"plan-new","content":[{"type":"tool_use","id":"tu2","name":"TodoWrite","input":{"todos":[{"content":"S1","status":"completed"},{"content":"S2","status":"completed"},{"content":"S3","status":"in_progress"},{"content":"S4","status":"pending"}]}}]}}` + "\n")
+		// Follow with two >512 KiB single lines (600 KiB and 700 KiB), each ending with '\n'.
+		b.WriteString(`{"type":"user","message":{"role":"user","content":"` + strings.Repeat("a", 600<<10) + `"}}` + "\n")
+		b.WriteString(`{"type":"user","message":{"role":"user","content":"` + strings.Repeat("b", 700<<10) + `"}}` + "\n")
+		if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := runWithDeadline(t, func() *TodoProgress {
+			return transcriptTodoProgress(path, "claude")
+		})
+		if got == nil || got.Done != 2 || got.Total != 4 || got.Step != 3 || got.Current != "S3" {
+			t.Fatalf("got = %+v, want done=2 total=4 step=3 current=S3", got)
+		}
+	})
+
+	t.Run("exits cleanly when a single line exceeds 16 MiB cap", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "over-16m.jsonl")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"Early","status":"in_progress"}]}}]}` + "\n")
+		_, _ = f.WriteString(`{"type":"TOOL_RESULT","payload":"`)
+		chunk := bytes.Repeat([]byte("z"), 1<<20)
+		for i := 0; i < 17; i++ {
+			_, _ = f.Write(chunk)
+		}
+		_, _ = f.WriteString(`"}` + "\n")
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got := runWithDeadline(t, func() *TodoProgress {
+			return transcriptTodoProgress(path, "agy")
+		})
+		if got != nil {
+			t.Fatalf("expected nil when trailing single line exceeds 16 MiB maxLineChunk cap, got %+v", got)
+		}
+	})
 }
 
 func TestStateExposesTodoOnlyForWorkingNonRouterWorkers(t *testing.T) {

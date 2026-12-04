@@ -5298,7 +5298,10 @@
     const r = sup.router || {};
     const active = sup.workers.filter((w) => !w.ended);
     const running = active.filter(workerBusy).length;
-    setText($("#nav-collie-sub"), collieStatus(r.status) + (running ? tx("side.runningTasks", " · {n} 个任务在跑", { n: running }) : active.length ? tx("side.dispatchedTasks", " · 派出 {n} 个", { n: active.length }) : ""));
+    const navStText = r.turn_kind === "background" && (r.status === "working" || r.status === "waiting" || r.status === "starting")
+      ? tx("collie.head.background", "后台处理中")
+      : collieStatus(r.status);
+    setText($("#nav-collie-sub"), navStText + (running ? tx("side.runningTasks", " · {n} 个任务在跑", { n: running }) : active.length ? tx("side.dispatchedTasks", " · 派出 {n} 个", { n: active.length }) : ""));
     const intErr = Math.max(0, Number(sup.integrations_summary?.error) || 0) + Math.max(0, Number(sup.plugins_summary?.error) || 0);
     const autoSub = formatAutoNavSub(sup);
     const autoSubEl = $("#nav-auto-sub");
@@ -6756,9 +6759,15 @@
     }
     const st = (r && r.status) || "idle";
     if (st === "working" || st === "waiting") {
+      if (r && r.turn_kind === "background") {
+        return { dot: "working", human: tx("collie.head.background", "后台处理中"), active: false, warn: false, pct, handover: false };
+      }
       return { dot: "working", human: tx("collie.head.thinking", "在想…"), active: true, warn: false, pct, handover: false };
     }
     if (st === "starting" || st === "dreaming") {
+      if (st === "starting" && r && r.turn_kind === "background") {
+        return { dot: collieDot(st), human: tx("collie.head.background", "后台处理中"), active: false, warn: false, pct, handover: false };
+      }
       return { dot: collieDot(st), human: collieStatus(st), active: true, warn: false, pct, handover: false };
     }
     if (st === "blocked") {
@@ -14439,7 +14448,7 @@
     if (!superLocalSend) return;
     if (nextSup?.paused) { clearSuperLocalSend(); return; }
     const r = nextSup?.router || {};
-    if (r.queued_chat || r.status === "starting" || (r.status === "working" && r.turn_kind === "chat" && !r.replied) || r.status === "blocked" || r.status === "dreaming") {
+    if (r.queued_chat || (r.status === "working" && r.turn_kind === "chat" && !r.replied) || r.status === "blocked" || r.status === "dreaming") {
       clearSuperLocalSend();
       return;
     }
@@ -14453,18 +14462,8 @@
       clearSuperLocalSend();
     }
   }
-  function isWaitingCollieReply(r, allEntries) {
-    if (r?.replied) return false;
-    if (r?.turn_kind === "chat") return true;
-    if (r?.turn_kind === "background") return false;
-    if (pendingSays.length > 0) return true;
-    for (let i = (allEntries?.length || 0) - 1; i >= 0; i--) {
-      const e = allEntries[i];
-      if (!e) continue;
-      if (e.role === "user") return true;
-      if (e.role === "collie") return false;
-    }
-    return false;
+  function isWaitingCollieReply(r) {
+    return !!(r && !r.replied && r.turn_kind === "chat");
   }
   function latestCollieEntryId(allEntries) {
     for (let i = (allEntries?.length || 0) - 1; i >= 0; i--) {
@@ -14529,12 +14528,11 @@
     if (collieId) superLastCollieId = collieId;
     const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
     const persistentState = r.status === "blocked" || r.status === "dreaming";
-    const waiting = isWaitingCollieReply(r, allEntries);
+    const chatTurn = isWaitingCollieReply(r);
     const localSendActive = !sup.paused && !authBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
     const serverQueuedChat = !sup.paused && !authBlocked && !!r.queued_chat;
-    const activeWorking = !authBlocked && !r.replied && r.status === "working" && waiting;
-    const activeStarting = !authBlocked && !r.replied && r.status === "starting" && (waiting || serverQueuedChat || localSendActive);
-    const queuedWaiting = !persistentState && !activeWorking && (activeStarting || serverQueuedChat || localSendActive);
+    const activeWorking = !authBlocked && !r.replied && r.status === "working" && chatTurn;
+    const queuedWaiting = !persistentState && !activeWorking && (serverQueuedChat || localSendActive);
     const retrying = activeWorking && isSuperWorkingRetrying(r);
 
     if (persistentState) {
@@ -14594,8 +14592,19 @@
       stopSuperWorkingRotate();
       return null;
     }
-    const wasQueuedOnly = superBusyShown.phase === "queued" || superBusyShown.phase === "waking";
-    const hideNow = !!r.replied || gotNewCollieReply || r.turn_kind === "background" || !waiting || wasQueuedOnly || !!sup.paused || authBlocked || opts.immediate || opts.busyTimer;
+    const wasWorking = superBusyShown.phase === "working";
+    const unknownTurnKind = !r.turn_kind || (r.turn_kind !== "chat" && r.turn_kind !== "background");
+    const terminalStatus = r.status === "asleep" || r.status === "failed";
+    const hideNow = !!r.replied
+      || gotNewCollieReply
+      || r.turn_kind === "background"
+      || !wasWorking
+      || !unknownTurnKind
+      || terminalStatus
+      || !!sup.paused
+      || authBlocked
+      || opts.immediate
+      || opts.busyTimer;
     if (hideNow) {
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       superBusyShown = null;
@@ -16005,7 +16014,12 @@
     const st = $("#router-status");
     const stCls = "status " + collieDot(r.status);
     if (st.className !== stCls) st.className = stCls;
-    setHTML(st, `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.replied ? tx("collie.st.wrapping", "在收尾") : collieStatus(r.status))}`);
+    const stText = r.replied
+      ? tx("collie.st.wrapping", "在收尾")
+      : (r.turn_kind === "background" && (r.status === "working" || r.status === "waiting" || r.status === "starting")
+        ? tx("collie.head.background", "后台处理中")
+        : collieStatus(r.status));
+    setHTML(st, `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(stText)}`);
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
     const busyInfo = (drawerSideBySide || anchorWin) ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;

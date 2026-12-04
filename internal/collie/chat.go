@@ -280,8 +280,8 @@ func findLatestPlanBefore(path, format string, before int64) *Message {
 			start = minStart
 		}
 		buf := make([]byte, end-start)
-		n, rerr := f.ReadAt(buf, start)
-		if n <= 0 && rerr != nil {
+		n, _ := f.ReadAt(buf, start)
+		if n <= 0 {
 			break
 		}
 		buf = buf[:n]
@@ -289,7 +289,7 @@ func findLatestPlanBefore(path, format string, before int64) *Message {
 		var nextEnd int64
 		if start > 0 {
 			nl := bytes.IndexByte(buf, '\n')
-			if nl < 0 {
+			if nl < 0 || nl == len(buf)-1 || start+int64(nl)+1 >= end {
 				if start == minStart || chunkSize >= maxLineChunk {
 					break
 				}

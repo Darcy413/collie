@@ -1936,6 +1936,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	promptList := list
 	var routerPane, routerKind, routerSession, routerDir string
 	var wasMidTurn bool
+	var freshRouterTurnBoundary bool
 	if target == routerName {
 		promptList = make([]*Trigger, len(list))
 		for i, t := range list {
@@ -1962,6 +1963,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			}
 			routerSession = routerLive.Session
 			wasMidTurn = routerLive.Status == "working" && !routerStale
+			freshRouterTurnBoundary = !wasMidTurn && (routerLive.Status == "idle" || routerLive.Status == "done" || routerStale)
 		}
 		routerKind = normalizeRouterLiveKind(routerKind)
 	}
@@ -2032,6 +2034,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 				log.Printf("deliver to %s: recovered from stale working status on %s via direct dispatch", target, pane)
 				routerPane = pane
 				wasMidTurn = false
+				freshRouterTurnBoundary = true
 				err = nil
 			} else {
 				err = err2
@@ -2068,7 +2071,8 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 				hasChat = true
 			}
 		}
-		if sp.routerAskedAt.IsZero() {
+		startNewTurn := sp.routerAskedAt.IsZero() || (freshRouterTurnBoundary && len(sp.routerPendingAck) == 0)
+		if startNewTurn {
 			sp.routerAskedAt = now // a message mid-turn keeps the turn's start
 			sp.routerAskedChat = hasChat
 			sp.routerTurnTriggers = deliveredIDs
