@@ -296,16 +296,49 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     assert.ok(hm && Number(hm[1]) >= 24 && Number(hm[1]) <= 26 && pm && Number(pm[1]) >= 4 && Number(pm[1]) <= 6,
       name + ": trailing-capsule .msg-acts must center cleanly inside 28px/30px gaps with zero intrusion, got " + spaciousCapsuleRule.body);
   }
-  // Mobile touch @media (hover: none) must keep persistent reaction rows in-flow (34px targets > 22px mobile gap).
-  const touchStart = src.indexOf("@media (hover: none) {\n  .msg-acts, #v-collie .say .msg-acts");
-  assert.ok(touchStart > 0, name + ": @media (hover: none) touch layout block must exist");
-  const touchEnd = src.indexOf("@media (hover: none) and (prefers-reduced-motion: reduce)", touchStart);
-  const touchBlock = src.slice(touchStart, touchEnd > touchStart ? touchEnd : touchStart + 3000);
+  // Mobile/iPad touch @media (hover: none) keeps floating .msg-acts in the whitespace band below
+  // the message (0px layout shift on tap/like/downvote, zero text penetration/clipping, pure GPU
+  // horizontal optical reveal opted in under prefers-reduced-motion: no-preference).
+  const touchStart = src.indexOf("@media (hover: none) {\n  /* Keep touch .msg-acts strictly in the whitespace band below the message:");
+  assert.ok(touchStart > 0, name + ": @media (hover: none) touch floating layout block must exist");
+  const touchMotionStart = src.indexOf("@media (hover: none) and (prefers-reduced-motion: no-preference)", touchStart);
+  assert.ok(touchMotionStart > touchStart, name + ": @media (hover: none) and (prefers-reduced-motion: no-preference) opt-in motion block must exist");
+  const touchEnd = src.indexOf("#v-collie .say, #v-collie .mine { position: relative; }", touchMotionStart);
+  const touchBlock = src.slice(touchStart, touchEnd > touchMotionStart ? touchEnd : touchMotionStart + 3500);
+  const touchLayoutBlock = src.slice(touchStart, touchMotionStart);
+  const touchMotionBlock = src.slice(touchMotionStart, touchEnd > touchMotionStart ? touchEnd : touchMotionStart + 2500);
   assert.ok(
-    touchBlock.includes("position: relative;")
-      && touchBlock.includes("#v-collie .say.has-claps .msg-acts,\n  #v-collie .say.has-downvote .msg-acts,\n  #v-collie .say.has-copy-open .msg-acts")
-      && touchBlock.includes("#v-collie .say.has-copy-open:not(.has-co-check) .msg-acts { height: auto; padding-top: 0; }"),
-    name + ": touch @media (hover: none) must keep .has-claps/.has-downvote/.has-copy-open in-flow with auto height",
+    touchLayoutBlock.includes("#v-collie .say .msg-acts,\n  #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg-acts {")
+      && touchLayoutBlock.includes("position: absolute;")
+      && touchLayoutBlock.includes("top: 100%;")
+      && touchLayoutBlock.includes("#v-collie .mine .msg-acts {")
+      && touchLayoutBlock.includes("#v-collie .say.has-copy-open:not(.has-co-check) .msg-acts {\n    position: relative;")
+      && touchLayoutBlock.includes("#v-collie .say.has-claps .msg-acts,\n  #v-collie .say.has-downvote .msg-acts,\n  #v-collie .say.has-copy-open:not(.has-co-check) .msg-acts")
+      && touchLayoutBlock.includes("#v-collie .say:is(:not(.has-copy-open), .has-co-check):has(> .msg.show-time) + .say.cont::after")
+      && touchLayoutBlock.includes("#v-collie .thread { --thread-gap: 26px; }")
+      && touchLayoutBlock.includes("#v-collie .thread:not(:has(+ .working-row:not([hidden]))) { padding-bottom: 30px; }"),
+    name + ": touch @media (hover: none) must keep floating .say/.mine .msg-acts out-of-flow with breathing clearance and reserve flow only for in-bar .has-copy-open",
+  );
+  assert.ok(
+    !touchBlock.includes("max-height:")
+      && !touchBlock.includes("translateY(")
+      && !touchBlock.includes("overflow: hidden"),
+    name + ": touch @media (hover: none) .msg-acts must never animate max-height/translateY or clip icons out of text",
+  );
+  assert.ok(
+    touchMotionBlock.includes("transform: translateX(-4px);")
+      && touchMotionBlock.includes("transform: translateX(4px);")
+      && !/margin-top\s+\d+ms/.test(touchMotionBlock),
+    name + ": touch reveal must use horizontal-only pure GPU transform/opacity inside prefers-reduced-motion: no-preference",
+  );
+  const coarseIdx = src.indexOf("@media (pointer: coarse) {\n  .msg-acts { gap: 4px; }");
+  assert.ok(coarseIdx > 0, name + ": @media (pointer: coarse) compact .msg-acts sizing block must exist");
+  const coarseBlock = src.slice(coarseIdx, coarseIdx + 1200);
+  assert.ok(
+    coarseBlock.includes(".msg-acts button::after {")
+      && coarseBlock.includes("inset: -7px -2px;")
+      && coarseBlock.includes("-webkit-tap-highlight-color: transparent;"),
+    name + ": coarse-pointer .msg-acts buttons must provide invisible >=32x36px ::after touch hitboxes without bloated visual height",
   );
   assert.ok(
     staticRules.some((r) => r.sel === "#v-collie .working-row.say" && /\bmargin-top:\s*0\b/.test(r.body))
@@ -410,6 +443,10 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
     src.includes('classList?.add("is-collie-gliding")')
       && src.includes('classList?.remove("is-collie-gliding")'),
     name + ": must manage transient .is-collie-gliding promotion during rAF glides and clean up on settle",
+  );
+  assert.ok(
+    src.includes('if (e.target.closest("#v-collie .msg-acts button")) return;'),
+    name + ": touch .show-time click handler must ignore taps inside #v-collie .msg-acts buttons (including .mine sibling actions)",
   );
 }
 
