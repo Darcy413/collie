@@ -2245,6 +2245,10 @@
   let collieTouchActive = false;
   let collieTouchMomentum = false;
   let pendingOlderCommit = null;
+  let pendingOlderRetryTimer = 0;
+  let olderCommitChainLatch = false;
+  let olderCommitTop = 0;
+  let olderRecheckRAF = 0;
   let onCollieUserScrollSettled = () => {};
   let collieScrollEndTimer = 0;
   let collieScrollCapTimer = 0;
@@ -2311,19 +2315,49 @@
       root.classList.toggle("is-idle", idle);
     }
   }
+  function clearPendingOlderRetry() {
+    if (pendingOlderRetryTimer) { clearTimeout(pendingOlderRetryTimer); pendingOlderRetryTimer = 0; }
+  }
+  function cancelOlderRecheckRAF() {
+    if (olderRecheckRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(olderRecheckRAF);
+    olderRecheckRAF = 0;
+  }
+  function schedulePendingOlderRetry(delayMs = 80) {
+    clearPendingOlderRetry();
+    pendingOlderRetryTimer = setTimeout(() => {
+      pendingOlderRetryTimer = 0;
+      if (view !== "collie" || !pendingOlderCommit) return;
+      if (collieTouchActive || collieScrolling) return;
+      const sc = typeof viewScroller === "function" ? viewScroller("collie") : ($("#super-thread")?.parentElement || null);
+      if (sc && sc.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+        return;
+      }
+      if (typeof flushPendingOlderBatch === "function") flushPendingOlderBatch();
+    }, delayMs);
+  }
   function endCollieUserScroll(dropDeferred = false) {
     if (collieScrollEndTimer) { clearTimeout(collieScrollEndTimer); collieScrollEndTimer = 0; }
     if (collieScrollCapTimer) { clearTimeout(collieScrollCapTimer); collieScrollCapTimer = 0; }
     collieScrolling = false;
-    collieTouchMomentum = false;
+    const sc = typeof viewScroller === "function" ? viewScroller("collie") : ($("#super-thread")?.parentElement || null);
     if (dropDeferred) {
+      collieTouchMomentum = false;
+      clearPendingOlderRetry();
+      cancelOlderRecheckRAF();
       deferredScrollMask = 0;
       pendingOlderCommit = null;
+      olderCommitChainLatch = false;
       return;
     }
+    if (!sc || sc.scrollTop >= 0) collieTouchMomentum = false;
     if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
     if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
-      flushPendingOlderBatch();
+      if (sc && sc.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+      } else {
+        flushPendingOlderBatch();
+      }
     }
     if (deferredScrollMask) {
       const pending = deferredScrollMask;
@@ -2345,6 +2379,7 @@
     activeCollieRestore = null;
     cancelInitialAnchor();
     if (nearB) {
+      olderCommitChainLatch = false;
       if (collieScrolling) endCollieUserScroll(false);
       return true;
     }
@@ -5419,9 +5454,9 @@
           return true;
         }
         const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
-        if (!activeJump && (
+        if (!activeJump && curTop >= 0 && (
           (collieProgScrollExpect.atBottom && !isCollieNearBottom(sc) && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX)
-          || Math.abs(curTop - collieProgScrollExpect.top) > 16
+          || (!collieProgScrollExpect.atBottom && Math.abs(curTop - collieProgScrollExpect.top) > 16)
         )) {
           // User actively scrolled away from the programmatic scroll target.
           collieProgScrollExpect = null;
@@ -11404,6 +11439,8 @@
     const wasStick = collieStickBottom;
     older = keepOlder > 0 ? oldUnique.slice(oldUnique.length - keepOlder) : [];
     olderMore = true;
+    olderCommitChainLatch = false;
+    cancelOlderRecheckRAF();
     tdEntries = [];
     _chatEntriesCache = null;
     _knownEntriesCache = null;
@@ -11701,9 +11738,9 @@
     return true;
   }
   function showOlderRowIfAtTop(keepPos = true) {
-    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive) return;
+    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive || (collieTouchMomentum && collieScrolling)) return;
     const scroller = $("#super-thread")?.parentElement || null;
-    if (scroller && scroller.scrollTop > 80) return;
+    if (scroller && (scroller.scrollTop < 0 || scroller.scrollTop > 80)) return;
     olderShowRow = true;
     const snap = keepPos && scroller
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
@@ -11790,10 +11827,12 @@
     if (!finalSnap && keepPos && scroller) {
       finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
     }
+    const preST = scroller ? scroller.scrollTop : 0;
     if (added) {
       clearScrollReadTimer();
       olderGuardUntil = performance.now() + 800;
       collieScrollDir = -1;
+      olderCommitChainLatch = true;
     }
     if (!bgFetch || added) {
       // Only play the top-edge entrance reveal when the user paused at the top
@@ -11802,11 +11841,40 @@
       const earlierPrepend = added && !bgFetch && !!hadRow;
       renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
     }
-    if (scroller) collieLastST = scroller.scrollTop;
+    if (scroller) {
+      collieLastST = scroller.scrollTop;
+      if (added) {
+        olderCommitTop = scroller.scrollTop;
+        if (finalSnap && (p.fromTouch || preST <= 80) && typeof requestAnimationFrame === "function") {
+          cancelOlderRecheckRAF();
+          const recheckSnap = finalSnap;
+          olderRecheckRAF = requestAnimationFrame(() => {
+            olderRecheckRAF = 0;
+            if (view !== "collie" || collieTouchActive || activeJump || collieStickBottom || !scroller || scroller.clientHeight <= 0) return;
+            applyCollieAnchor(scroller, recheckSnap);
+            syncCollieContentAnchor(scroller, recheckSnap);
+            collieLastST = scroller.scrollTop;
+            olderCommitTop = scroller.scrollTop;
+            updateSuperJump();
+          });
+        }
+      }
+    }
     return added;
   }
-  function flushPendingOlderBatch() {
+  function flushPendingOlderBatch(opts = null) {
+    clearPendingOlderRetry();
     if (!pendingOlderCommit || view !== "collie") return false;
+    const force = !!opts?.force;
+    const sc = $("#super-thread")?.parentElement || null;
+    if (!force) {
+      if (collieTouchActive || (collieTouchMomentum && collieScrolling)) return false;
+      if (sc && sc.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+        return false;
+      }
+      collieTouchMomentum = false;
+    }
     const p = pendingOlderCommit;
     pendingOlderCommit = null;
     return commitOlderBatch(p);
@@ -11826,12 +11894,13 @@
     cancelOlderTrimTimer();
     if (pendingOlderCommit) {
       if (!untilId && keepPos) return false;
-      flushPendingOlderBatch();
+      flushPendingOlderBatch({ force: true });
     }
     const curList = chatEntries();
     const first = curList.find((e) => e?.id);
     if (olderBusy || newerBusy || !first) return false;
     const scroller = $("#super-thread")?.parentElement || null;
+    const fromTouchStart = !!(collieTouchActive || collieTouchMomentum);
     const bgFetch = !!(keepPos && untilId);
     const inAnchor = !!anchorWin;
     olderBusy = true;
@@ -11866,13 +11935,17 @@
       if (hadRow) renderSuper({ noEnterAnim: true });
       return false;
     }
-    const payload = { batch, hasMoreOlder, inAnchor, keepPos, bgFetch, untilId, hadRow };
-    // Avoid prepending DOM nodes mid-touch-drag or mid-touch-momentum well above
-    // the top edge; stash and commit cleanly once touch ends/settles or nears top.
     const liveScroller = $("#super-thread")?.parentElement || scroller;
-    if (!untilId && keepPos && !hadRow && liveScroller
-      && (collieTouchActive || (collieTouchMomentum && collieScrolling && liveScroller.scrollTop > 40))) {
+    const fromTouch = fromTouchStart || !!(collieTouchActive || collieTouchMomentum);
+    const payload = { batch, hasMoreOlder, inAnchor, keepPos, bgFetch, untilId, hadRow, fromTouch };
+    // Never prepend DOM nodes mid-rubber-band (scrollTop < 0), mid-touch-drag,
+    // or mid-touch-momentum; stash and commit cleanly once settled at scrollTop >= 0.
+    if (!untilId && keepPos && liveScroller
+      && (liveScroller.scrollTop < 0 || collieTouchActive || (collieTouchMomentum && collieScrolling))) {
       pendingOlderCommit = payload;
+      if (!collieTouchActive && !collieScrolling && liveScroller.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+      }
       return false;
     }
     return commitOlderBatch(payload);
@@ -11950,7 +12023,10 @@
       if (isCanceled?.()) return false;
     }
     if (isCanceled?.()) return false;
+    clearPendingOlderRetry();
+    cancelOlderRecheckRAF();
     pendingOlderCommit = null;
+    olderCommitChainLatch = false;
     olderBusy = true;
     olderBgFetch = true;
     let ok = false;
@@ -17095,6 +17171,8 @@
         }
       }
       cancelCollieRevealScroll();
+      cancelOlderRecheckRAF();
+      olderCommitChainLatch = false;
       setCollieBottomStick(true);
       activeCollieRestore = null;
       updateSuperJump({ dist: 0 });
@@ -17192,7 +17270,7 @@
     const measureCollieContentH = () => (box ? (box.offsetHeight || 0) : 0);
     const captureCollieResizeMidAnchor = () => {
       collieResizeAnchorTimer = 0;
-      if (view !== "collie" || !sc || sc.clientHeight <= 0) return;
+      if (view !== "collie" || !sc || sc.clientHeight <= 0 || sc.scrollTop < 0) return;
       if (!anchorWin && isCollieNearBottom(sc)) {
         collieResizeWasBottom = true;
         collieResizeAnchor = null;
@@ -17202,7 +17280,7 @@
       collieResizeAnchor = captureCollieAnchor(sc);
     };
     onCollieUserScrollSettled = () => {
-      if (!sc || view !== "collie" || sc.clientHeight <= 0) return;
+      if (!sc || view !== "collie" || sc.clientHeight <= 0 || sc.scrollTop < 0) return;
       const now = performance.now();
       if (now < programmaticScrollUntil || now < collieResizeGraceUntil || now < collieWidthResizeUntil) return;
       if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
@@ -17489,13 +17567,13 @@
     }, { passive: true });
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
-      if (!collieScrolling) collieTouchMomentum = false;
+      if (!collieScrolling && (!sc || sc.scrollTop >= 0)) collieTouchMomentum = false;
       const now = performance.now();
       if (now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil) {
         if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
-        captureCollieResizeMidAnchor();
+        if (!sc || sc.scrollTop >= 0) captureCollieResizeMidAnchor();
       }
-      if (pendingOlderCommit && (!collieScrolling || (sc && sc.scrollTop <= 40))) {
+      if (pendingOlderCommit && !collieScrolling) {
         flushPendingOlderBatch();
       }
       if (!collieScrolling && deferredScrollMask && view === "collie") {
@@ -17506,7 +17584,7 @@
     }, { passive: true });
     sc?.addEventListener("touchcancel", () => {
       collieTouchActive = false;
-      collieTouchMomentum = false;
+      if (!sc || sc.scrollTop >= 0) collieTouchMomentum = false;
       if (pendingOlderCommit && !collieScrolling) flushPendingOlderBatch();
       if (!collieScrolling && deferredScrollMask && view === "collie") {
         const pending = deferredScrollMask;
@@ -17520,19 +17598,25 @@
       Math.max(480, Math.round(sc.clientHeight * 1.1)),
       Math.max(40, Math.floor(maxRange * 0.45)),
     );
-    const maybePrefetchOlder = () => {
-      if (view !== "collie" || activeJump || !sc || performance.now() < programmaticScrollUntil) return;
-      if (pendingOlderCommit) {
-        if (!collieTouchActive && sc.scrollTop <= 40) flushPendingOlderBatch();
-        return;
-      }
+    const maybePrefetchOlder = (opts = null) => {
+      if (view !== "collie" || activeJump || !sc || sc.scrollTop < 0 || performance.now() < programmaticScrollUntil) return;
+      if (pendingOlderCommit) return;
       if (olderBusy) {
-        if (!olderShowRow && !olderBgFetch && !collieTouchActive && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
+        if (!olderShowRow && !olderBgFetch && !collieTouchActive && !(collieTouchMomentum && collieScrolling) && sc.scrollTop <= 60) {
+          showOlderRowIfAtTop(true);
+        }
         return;
       }
       if (!canLoadOlder()) return;
       const maxRange = sc.scrollHeight - sc.clientHeight;
-      if (maxRange > 100 && sc.scrollTop < prefetchEdgePx(maxRange)) loadOlder();
+      const edgePx = prefetchEdgePx(maxRange);
+      if (olderCommitChainLatch) {
+        if (opts?.fromUserScroll && maxRange > 100 && sc.scrollTop >= edgePx && Math.abs(sc.scrollTop - olderCommitTop) > 16) {
+          olderCommitChainLatch = false;
+        }
+        return;
+      }
+      if (maxRange > 100 && sc.scrollTop < edgePx) loadOlder();
     };
     const maybePrefetchNewer = () => {
       if (view !== "collie" || activeJump || !sc || !anchorWin || performance.now() < programmaticScrollUntil) return;
@@ -17584,7 +17668,7 @@
           if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
           maybeScheduleReadAtBottom();
           scheduleScrollReadCheck(260);
-          maybePrefetchOlder();
+          maybePrefetchOlder({ fromUserScroll: true });
           maybePrefetchNewer();
           if (!anchorWin && older.length) {
             if (!isCollieNearBottom(sc)) cancelOlderTrimTimer();
@@ -17618,6 +17702,8 @@
     }
     const clearCollieAuto = (markHydrate, clearKb) => {
       cancelCollieRevealScroll();
+      cancelOlderRecheckRAF();
+      olderCommitChainLatch = false;
       if (clearKb && isKbFlipActive()) clearKbFlip({ flushVH: true });
       collieProgScrollExpect = null;
       if (markHydrate && hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
@@ -17647,7 +17733,7 @@
       if (activeJump || superJumpHiding) abortJumpOnUserScroll();
     }, { passive: true });
     const onScrollKey = (e) => {
-      if (!collieRevealScrollActive && !collieInitialAnchor && !activeCollieRestore && !activeJump && !superJumpHiding && !(hydratedFromCache && !liveSuperSynced)) return;
+      if (!collieRevealScrollActive && !collieInitialAnchor && !activeCollieRestore && !activeJump && !superJumpHiding && !(hydratedFromCache && !liveSuperSynced) && !olderRecheckRAF && !olderCommitChainLatch) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
@@ -17801,6 +17887,8 @@
         return;
       }
 
+      cancelOlderRecheckRAF();
+      olderCommitChainLatch = false;
       setCollieBottomStick(true);
       collieForceBottomUntil = 0;
       superJumpHiding = true;

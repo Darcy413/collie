@@ -343,6 +343,10 @@
   let collieTouchActive = false;
   let collieTouchMomentum = false;
   let pendingOlderCommit = null;
+  let pendingOlderRetryTimer = 0;
+  let olderCommitChainLatch = false;
+  let olderCommitTop = 0;
+  let olderRecheckRAF = 0;
   let onCollieUserScrollSettled = () => {};
   let collieScrollEndTimer = 0;
   let collieScrollCapTimer = 0;
@@ -409,19 +413,49 @@
       root.classList.toggle("is-idle", idle);
     }
   }
+  function clearPendingOlderRetry() {
+    if (pendingOlderRetryTimer) { clearTimeout(pendingOlderRetryTimer); pendingOlderRetryTimer = 0; }
+  }
+  function cancelOlderRecheckRAF() {
+    if (olderRecheckRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(olderRecheckRAF);
+    olderRecheckRAF = 0;
+  }
+  function schedulePendingOlderRetry(delayMs = 80) {
+    clearPendingOlderRetry();
+    pendingOlderRetryTimer = setTimeout(() => {
+      pendingOlderRetryTimer = 0;
+      if (view !== "collie" || !pendingOlderCommit) return;
+      if (collieTouchActive || collieScrolling) return;
+      const sc = typeof viewScroller === "function" ? viewScroller("collie") : ($("#super-thread")?.parentElement || null);
+      if (sc && sc.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+        return;
+      }
+      if (typeof flushPendingOlderBatch === "function") flushPendingOlderBatch();
+    }, delayMs);
+  }
   function endCollieUserScroll(dropDeferred = false) {
     if (collieScrollEndTimer) { clearTimeout(collieScrollEndTimer); collieScrollEndTimer = 0; }
     if (collieScrollCapTimer) { clearTimeout(collieScrollCapTimer); collieScrollCapTimer = 0; }
     collieScrolling = false;
-    collieTouchMomentum = false;
+    const sc = typeof viewScroller === "function" ? viewScroller("collie") : ($("#super-thread")?.parentElement || null);
     if (dropDeferred) {
+      collieTouchMomentum = false;
+      clearPendingOlderRetry();
+      cancelOlderRecheckRAF();
       deferredScrollMask = 0;
       pendingOlderCommit = null;
+      olderCommitChainLatch = false;
       return;
     }
+    if (!sc || sc.scrollTop >= 0) collieTouchMomentum = false;
     if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
     if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
-      flushPendingOlderBatch();
+      if (sc && sc.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+      } else {
+        flushPendingOlderBatch();
+      }
     }
     if (deferredScrollMask) {
       const pending = deferredScrollMask;
@@ -443,6 +477,7 @@
     activeCollieRestore = null;
     cancelInitialAnchor();
     if (nearB) {
+      olderCommitChainLatch = false;
       if (collieScrolling) endCollieUserScroll(false);
       return true;
     }

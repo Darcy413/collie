@@ -493,9 +493,9 @@
           return true;
         }
         const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
-        if (!activeJump && (
+        if (!activeJump && curTop >= 0 && (
           (collieProgScrollExpect.atBottom && !isCollieNearBottom(sc) && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX)
-          || Math.abs(curTop - collieProgScrollExpect.top) > 16
+          || (!collieProgScrollExpect.atBottom && Math.abs(curTop - collieProgScrollExpect.top) > 16)
         )) {
           // User actively scrolled away from the programmatic scroll target.
           collieProgScrollExpect = null;

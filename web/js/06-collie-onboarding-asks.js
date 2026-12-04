@@ -2211,6 +2211,8 @@
         }
       }
       cancelCollieRevealScroll();
+      cancelOlderRecheckRAF();
+      olderCommitChainLatch = false;
       setCollieBottomStick(true);
       activeCollieRestore = null;
       updateSuperJump({ dist: 0 });
@@ -2308,7 +2310,7 @@
     const measureCollieContentH = () => (box ? (box.offsetHeight || 0) : 0);
     const captureCollieResizeMidAnchor = () => {
       collieResizeAnchorTimer = 0;
-      if (view !== "collie" || !sc || sc.clientHeight <= 0) return;
+      if (view !== "collie" || !sc || sc.clientHeight <= 0 || sc.scrollTop < 0) return;
       if (!anchorWin && isCollieNearBottom(sc)) {
         collieResizeWasBottom = true;
         collieResizeAnchor = null;
@@ -2318,7 +2320,7 @@
       collieResizeAnchor = captureCollieAnchor(sc);
     };
     onCollieUserScrollSettled = () => {
-      if (!sc || view !== "collie" || sc.clientHeight <= 0) return;
+      if (!sc || view !== "collie" || sc.clientHeight <= 0 || sc.scrollTop < 0) return;
       const now = performance.now();
       if (now < programmaticScrollUntil || now < collieResizeGraceUntil || now < collieWidthResizeUntil) return;
       if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
@@ -2605,13 +2607,13 @@
     }, { passive: true });
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
-      if (!collieScrolling) collieTouchMomentum = false;
+      if (!collieScrolling && (!sc || sc.scrollTop >= 0)) collieTouchMomentum = false;
       const now = performance.now();
       if (now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil) {
         if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
-        captureCollieResizeMidAnchor();
+        if (!sc || sc.scrollTop >= 0) captureCollieResizeMidAnchor();
       }
-      if (pendingOlderCommit && (!collieScrolling || (sc && sc.scrollTop <= 40))) {
+      if (pendingOlderCommit && !collieScrolling) {
         flushPendingOlderBatch();
       }
       if (!collieScrolling && deferredScrollMask && view === "collie") {
@@ -2622,7 +2624,7 @@
     }, { passive: true });
     sc?.addEventListener("touchcancel", () => {
       collieTouchActive = false;
-      collieTouchMomentum = false;
+      if (!sc || sc.scrollTop >= 0) collieTouchMomentum = false;
       if (pendingOlderCommit && !collieScrolling) flushPendingOlderBatch();
       if (!collieScrolling && deferredScrollMask && view === "collie") {
         const pending = deferredScrollMask;
@@ -2636,19 +2638,25 @@
       Math.max(480, Math.round(sc.clientHeight * 1.1)),
       Math.max(40, Math.floor(maxRange * 0.45)),
     );
-    const maybePrefetchOlder = () => {
-      if (view !== "collie" || activeJump || !sc || performance.now() < programmaticScrollUntil) return;
-      if (pendingOlderCommit) {
-        if (!collieTouchActive && sc.scrollTop <= 40) flushPendingOlderBatch();
-        return;
-      }
+    const maybePrefetchOlder = (opts = null) => {
+      if (view !== "collie" || activeJump || !sc || sc.scrollTop < 0 || performance.now() < programmaticScrollUntil) return;
+      if (pendingOlderCommit) return;
       if (olderBusy) {
-        if (!olderShowRow && !olderBgFetch && !collieTouchActive && sc.scrollTop <= 60) showOlderRowIfAtTop(true);
+        if (!olderShowRow && !olderBgFetch && !collieTouchActive && !(collieTouchMomentum && collieScrolling) && sc.scrollTop <= 60) {
+          showOlderRowIfAtTop(true);
+        }
         return;
       }
       if (!canLoadOlder()) return;
       const maxRange = sc.scrollHeight - sc.clientHeight;
-      if (maxRange > 100 && sc.scrollTop < prefetchEdgePx(maxRange)) loadOlder();
+      const edgePx = prefetchEdgePx(maxRange);
+      if (olderCommitChainLatch) {
+        if (opts?.fromUserScroll && maxRange > 100 && sc.scrollTop >= edgePx && Math.abs(sc.scrollTop - olderCommitTop) > 16) {
+          olderCommitChainLatch = false;
+        }
+        return;
+      }
+      if (maxRange > 100 && sc.scrollTop < edgePx) loadOlder();
     };
     const maybePrefetchNewer = () => {
       if (view !== "collie" || activeJump || !sc || !anchorWin || performance.now() < programmaticScrollUntil) return;
@@ -2700,7 +2708,7 @@
           if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
           maybeScheduleReadAtBottom();
           scheduleScrollReadCheck(260);
-          maybePrefetchOlder();
+          maybePrefetchOlder({ fromUserScroll: true });
           maybePrefetchNewer();
           if (!anchorWin && older.length) {
             if (!isCollieNearBottom(sc)) cancelOlderTrimTimer();
@@ -2734,6 +2742,8 @@
     }
     const clearCollieAuto = (markHydrate, clearKb) => {
       cancelCollieRevealScroll();
+      cancelOlderRecheckRAF();
+      olderCommitChainLatch = false;
       if (clearKb && isKbFlipActive()) clearKbFlip({ flushVH: true });
       collieProgScrollExpect = null;
       if (markHydrate && hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
@@ -2763,7 +2773,7 @@
       if (activeJump || superJumpHiding) abortJumpOnUserScroll();
     }, { passive: true });
     const onScrollKey = (e) => {
-      if (!collieRevealScrollActive && !collieInitialAnchor && !activeCollieRestore && !activeJump && !superJumpHiding && !(hydratedFromCache && !liveSuperSynced)) return;
+      if (!collieRevealScrollActive && !collieInitialAnchor && !activeCollieRestore && !activeJump && !superJumpHiding && !(hydratedFromCache && !liveSuperSynced) && !olderRecheckRAF && !olderCommitChainLatch) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
@@ -2917,6 +2927,8 @@
         return;
       }
 
+      cancelOlderRecheckRAF();
+      olderCommitChainLatch = false;
       setCollieBottomStick(true);
       collieForceBottomUntil = 0;
       superJumpHiding = true;

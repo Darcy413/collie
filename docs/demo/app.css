@@ -1221,7 +1221,7 @@ html.is-idle .working-row .wk-t {
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
 #super-thread > .event { contain: layout style paint; }
-@supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) {
+@supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first)) {
   #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)):not(:has(> .msg.flash)) {
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 7rem;
@@ -5907,7 +5907,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   border-radius: 10px; cursor: pointer; transition: background .16s;
   contain: layout style;
 }
-@supports (content-visibility: auto) {
+@supports (content-visibility: auto) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first)) {
   #td-list > .td-node:nth-last-child(n+31),
   #td-list > .td-node:nth-last-child(n+9) {
     content-visibility: auto;
@@ -6291,7 +6291,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
       content-visibility: visible;
     }
   }
-  @supports (content-visibility: auto) {
+  @supports (content-visibility: auto) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first)) {
     #td-list > .td-node:nth-last-child(n+6) {
       content-visibility: auto;
       contain-intrinsic-size: auto none auto 5.5rem;

@@ -3512,6 +3512,8 @@
     const wasStick = collieStickBottom;
     older = keepOlder > 0 ? oldUnique.slice(oldUnique.length - keepOlder) : [];
     olderMore = true;
+    olderCommitChainLatch = false;
+    cancelOlderRecheckRAF();
     tdEntries = [];
     _chatEntriesCache = null;
     _knownEntriesCache = null;
@@ -3809,9 +3811,9 @@
     return true;
   }
   function showOlderRowIfAtTop(keepPos = true) {
-    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive) return;
+    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive || (collieTouchMomentum && collieScrolling)) return;
     const scroller = $("#super-thread")?.parentElement || null;
-    if (scroller && scroller.scrollTop > 80) return;
+    if (scroller && (scroller.scrollTop < 0 || scroller.scrollTop > 80)) return;
     olderShowRow = true;
     const snap = keepPos && scroller
       ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
@@ -3898,10 +3900,12 @@
     if (!finalSnap && keepPos && scroller) {
       finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
     }
+    const preST = scroller ? scroller.scrollTop : 0;
     if (added) {
       clearScrollReadTimer();
       olderGuardUntil = performance.now() + 800;
       collieScrollDir = -1;
+      olderCommitChainLatch = true;
     }
     if (!bgFetch || added) {
       // Only play the top-edge entrance reveal when the user paused at the top
@@ -3910,11 +3914,40 @@
       const earlierPrepend = added && !bgFetch && !!hadRow;
       renderSuper(finalSnap ? { restore: finalSnap, once: true, earlierPrepend } : { noEnterAnim: true, earlierPrepend });
     }
-    if (scroller) collieLastST = scroller.scrollTop;
+    if (scroller) {
+      collieLastST = scroller.scrollTop;
+      if (added) {
+        olderCommitTop = scroller.scrollTop;
+        if (finalSnap && (p.fromTouch || preST <= 80) && typeof requestAnimationFrame === "function") {
+          cancelOlderRecheckRAF();
+          const recheckSnap = finalSnap;
+          olderRecheckRAF = requestAnimationFrame(() => {
+            olderRecheckRAF = 0;
+            if (view !== "collie" || collieTouchActive || activeJump || collieStickBottom || !scroller || scroller.clientHeight <= 0) return;
+            applyCollieAnchor(scroller, recheckSnap);
+            syncCollieContentAnchor(scroller, recheckSnap);
+            collieLastST = scroller.scrollTop;
+            olderCommitTop = scroller.scrollTop;
+            updateSuperJump();
+          });
+        }
+      }
+    }
     return added;
   }
-  function flushPendingOlderBatch() {
+  function flushPendingOlderBatch(opts = null) {
+    clearPendingOlderRetry();
     if (!pendingOlderCommit || view !== "collie") return false;
+    const force = !!opts?.force;
+    const sc = $("#super-thread")?.parentElement || null;
+    if (!force) {
+      if (collieTouchActive || (collieTouchMomentum && collieScrolling)) return false;
+      if (sc && sc.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+        return false;
+      }
+      collieTouchMomentum = false;
+    }
     const p = pendingOlderCommit;
     pendingOlderCommit = null;
     return commitOlderBatch(p);
@@ -3934,12 +3967,13 @@
     cancelOlderTrimTimer();
     if (pendingOlderCommit) {
       if (!untilId && keepPos) return false;
-      flushPendingOlderBatch();
+      flushPendingOlderBatch({ force: true });
     }
     const curList = chatEntries();
     const first = curList.find((e) => e?.id);
     if (olderBusy || newerBusy || !first) return false;
     const scroller = $("#super-thread")?.parentElement || null;
+    const fromTouchStart = !!(collieTouchActive || collieTouchMomentum);
     const bgFetch = !!(keepPos && untilId);
     const inAnchor = !!anchorWin;
     olderBusy = true;
@@ -3974,13 +4008,17 @@
       if (hadRow) renderSuper({ noEnterAnim: true });
       return false;
     }
-    const payload = { batch, hasMoreOlder, inAnchor, keepPos, bgFetch, untilId, hadRow };
-    // Avoid prepending DOM nodes mid-touch-drag or mid-touch-momentum well above
-    // the top edge; stash and commit cleanly once touch ends/settles or nears top.
     const liveScroller = $("#super-thread")?.parentElement || scroller;
-    if (!untilId && keepPos && !hadRow && liveScroller
-      && (collieTouchActive || (collieTouchMomentum && collieScrolling && liveScroller.scrollTop > 40))) {
+    const fromTouch = fromTouchStart || !!(collieTouchActive || collieTouchMomentum);
+    const payload = { batch, hasMoreOlder, inAnchor, keepPos, bgFetch, untilId, hadRow, fromTouch };
+    // Never prepend DOM nodes mid-rubber-band (scrollTop < 0), mid-touch-drag,
+    // or mid-touch-momentum; stash and commit cleanly once settled at scrollTop >= 0.
+    if (!untilId && keepPos && liveScroller
+      && (liveScroller.scrollTop < 0 || collieTouchActive || (collieTouchMomentum && collieScrolling))) {
       pendingOlderCommit = payload;
+      if (!collieTouchActive && !collieScrolling && liveScroller.scrollTop < 0) {
+        schedulePendingOlderRetry(80);
+      }
       return false;
     }
     return commitOlderBatch(payload);
@@ -4058,7 +4096,10 @@
       if (isCanceled?.()) return false;
     }
     if (isCanceled?.()) return false;
+    clearPendingOlderRetry();
+    cancelOlderRecheckRAF();
     pendingOlderCommit = null;
+    olderCommitChainLatch = false;
     olderBusy = true;
     olderBgFetch = true;
     let ok = false;

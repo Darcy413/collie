@@ -552,9 +552,19 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const webCSS = webBundle.readWebAppCSS();
 const demoCSS = fs.readFileSync("docs/demo/app.css", "utf8");
 
-// CSS still keeps #super-thread > .is-earlier-entering for explicit pause-at-top loading rows.
+// CSS contracts: preserve .is-earlier-entering and exclude WebKit/Safari (including iPadOS 26)
+// from content-visibility: auto on #super-thread and #td-list while keeping Chromium enabled.
 for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoCSS]]) {
   assert.ok(css.includes("#super-thread > .is-earlier-entering"), label + ": preserves #super-thread > .is-earlier-entering rule");
+  assert.ok(
+    css.includes("@supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first))"),
+    label + ": #super-thread content-visibility: auto must exclude Safari/WebKit via -webkit-touch-callout and hanging-punctuation",
+  );
+  assert.ok(
+    css.includes("@supports (content-visibility: auto) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first)) {\n  #td-list > .td-node:nth-last-child(n+31),")
+      && css.includes("@supports (content-visibility: auto) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first)) {\n    #td-list > .td-node:nth-last-child(n+6) {"),
+    label + ": #td-list content-visibility: auto must exclude Safari/WebKit in both desktop and mobile rules",
+  );
 }
 
 (async () => {
@@ -562,6 +572,10 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
   // Static contract guards
   assert.equal(appSrc.includes("now - lastMidAnchorAt >= 48"), false, label + ": 48ms sync captureCollieAnchor inside scroll handler must be removed");
   assert.ok(appSrc.includes("Math.abs(curTop - collieProgScrollExpect.top) > 16"), label + ": non-bottom programmatic scroll escape (>16px) present");
+  assert.ok(appSrc.includes("if (!activeJump && curTop >= 0 && ("), label + ": programmatic scroll escape must require curTop >= 0 to ignore top rubber-band");
+  assert.equal(appSrc.includes("liveScroller.scrollTop > 40"), false, label + ": loadOlder must not have scrollTop > 40 momentum bypass loophole");
+  assert.equal(appSrc.includes("sc.scrollTop <= 40) flushPendingOlderBatch"), false, label + ": maybePrefetchOlder must not force-flush pendingOlderCommit at scrollTop <= 40");
+  assert.equal(appSrc.includes("(!collieScrolling || (sc && sc.scrollTop <= 40))"), false, label + ": touchend must not force-flush pendingOlderCommit during momentum at scrollTop <= 40");
   assert.ok(appSrc.includes("const earlierPrepend = added && !bgFetch && !!hadRow;"), label + ": silent prefetch disables earlierPrepend flash");
   assert.ok(appSrc.includes("if (collieScrolling || collieTouchActive) {\n        scheduleSuperWorkingRotate(320);"), label + ": working rotate defers while scrolling/touching");
 
@@ -749,6 +763,7 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
       addEventListener() {}, removeEventListener() {},
     },
     addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
+    onscrollend: null,
   };
   sandbox.window = sandbox; sandbox.self = sandbox; sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
@@ -757,9 +772,10 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
   const marker = "boot();";
   const idx = appSrc.lastIndexOf(marker);
   assert.ok(idx > 0, label + ": boot() marker found");
+  let onEarlierRender = null;
   const patched = appSrc.slice(0, idx) +
     "const __origRenderSuper = renderSuper;\n" +
-    "renderSuper = function(opts) { renderSuperCalls.push(opts || {}); return __origRenderSuper.apply(this, arguments); };\n" +
+    "renderSuper = function(opts) { renderSuperCalls.push(opts || {}); if (opts && Object.prototype.hasOwnProperty.call(opts, 'earlierPrepend') && typeof __onEarlierRender === 'function') __onEarlierRender(opts); return __origRenderSuper.apply(this, arguments); };\n" +
     "window.__FIX5 = {\n" +
     "  setViewCollie: () => {\n" +
     "    view = 'collie';\n" +
@@ -774,10 +790,12 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
     "  scheduleLiveSuper: () => scheduleLiveUpdates(LIVE_SUPER),\n" +
     "  startWorkingRotate: () => { superBusyShown = { text: 'thinking', cls: 'working-row say working', rotating: true, phase: 'working' }; superWorkingTurnActive = true; scheduleSuperWorkingRotate(); },\n" +
     "  endScroll: () => endCollieUserScroll(false),\n" +
-    "  getState: () => ({ touch: collieTouchActive, momentum: collieTouchMomentum, scrolling: collieScrolling, pendingOlder: !!pendingOlderCommit, olderLen: older.length, olderShowRow, deferredScrollMask, progUntil: programmaticScrollUntil }),\n" +
+    "  setOlderMore: (v) => { olderMore = !!v; },\n" +
+    "  getState: () => ({ touch: collieTouchActive, momentum: collieTouchMomentum, scrolling: collieScrolling, pendingOlder: !!pendingOlderCommit, olderLen: older.length, olderShowRow, deferredScrollMask, progUntil: programmaticScrollUntil, chainLatch: olderCommitChainLatch }),\n" +
     "};\n" +
     appSrc.slice(idx + marker.length);
   sandbox.renderSuperCalls = renderSuperCalls;
+  sandbox.__onEarlierRender = (opts) => { if (onEarlierRender) onEarlierRender(opts); };
   sandbox.__testScroller = scroller;
   sandbox.__testSuperThread = superThread;
   vm.runInContext(patched, ctx);
@@ -874,6 +892,115 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
   const topCommitCall = renderSuperCalls.find((o) => o && Object.prototype.hasOwnProperty.call(o, "earlierPrepend"));
   assert.ok(topCommitCall, label + ": pause-at-top commit triggers renderSuper");
   assert.equal(topCommitCall.earlierPrepend, true, label + ": pause-at-top with visible loading row keeps earlierPrepend=true");
+
+  // 5) Negative top rubber-band (scrollTop = -60) must NOT break programmaticScrollUntil
+  F.markNonBottomProg(2000);
+  scroller.scrollTop = -60;
+  assert.equal(F.consumeProg(), true, label + ": negative rubber-band scrollTop=-60 stays programmatic");
+  assert.ok(F.getState().progUntil > fakeNow, label + ": programmaticScrollUntil preserved on negative rubber-band");
+  advanceTimers(150);
+
+  // 6) iPadOS 26 rubber-band overscroll (scrollTop = -60):
+  //    - During momentum hitting scrollTop = 30 -> 0 -> -60, pendingOlderCommit stays deferred and 0 earlier-row inserted.
+  //    - While scrollTop < 0, endCollieUserScroll defers commit via ~80ms retry without mutating DOM.
+  //    - Once rebounded to scrollTop = 0 and settled, commits ONCE with exact 0px anchor drift.
+  //    - 1-frame rAF recheck heals compositor snap-back to scrollTop = 0 back to exact anchor.
+  //    - System forcing scrollTop = 0 after commit with NO new user gesture must NOT self-excite a 2nd loadOlder().
+  F.setOlderMore(true);
+  F.endScroll();
+  flushRAF();
+  anchorDocY = 120;
+  scroller.scrollHeight = 6000;
+  scroller.scrollTop = 260;
+  const olderBeforeRB = F.getState().olderLen;
+  const fetchesBeforeRB = earlierFetchCalls;
+
+  // Flick upward via touchstart -> scroll -> touchend, coasting into top rubber-band (-60)
+  scroller.dispatch("touchstart", { touches: [{ clientY: 600 }] });
+  scroller.scrollTop = 180;
+  scroller.dispatch("scroll");
+  flushRAF();
+  assert.equal(earlierFetchCalls, fetchesBeforeRB + 1, label + ": upward touch flick prefetches 1 page");
+  scroller.dispatch("touchend");
+
+  // Coast through 30 -> 0 -> -60 while fetch is in flight; showOlderRowIfAtTop must stay blocked!
+  scroller.scrollTop = 30;
+  scroller.dispatch("scroll");
+  flushRAF();
+  scroller.scrollTop = -60;
+  scroller.dispatch("scroll");
+  flushRAF();
+  advanceTimers(120); // olderRowTimer fires during rubber-band/momentum -> must NOT show loading row
+  assert.equal(F.getState().olderShowRow, false, label + ": earlier-row suppressed during momentum & scrollTop=-60 rubber-band");
+
+  // Fetch resolves while in rubber-band (scrollTop = -60) -> stashed in pendingOlderCommit, 0 DOM mutation!
+  earlierResolve({ entries: [{ id: "e4", role: "user", text: "old 4" }, { id: "e5", role: "collie", text: "old 5" }], has_older: true });
+  for (let k = 0; k < 8; k++) await Promise.resolve();
+  assert.equal(F.getState().pendingOlder, true, label + ": batch stays deferred in pendingOlderCommit at scrollTop=-60");
+  assert.equal(F.getState().olderLen, olderBeforeRB, label + ": older[] untouched while scrollTop=-60");
+
+  // Even if touchend/scroll/scrollend/endCollieUserScroll fire while scrollTop < 0, commit MUST stay deferred!
+  scroller.dispatch("scroll");
+  flushRAF();
+  scroller.dispatch("scrollend");
+  advanceTimers(200); // endCollieUserScroll fires while still at scrollTop=-60 -> schedules 80ms retry
+  assert.equal(F.getState().pendingOlder, true, label + ": endCollieUserScroll defers commit while scrollTop=-60");
+  assert.equal(F.getState().olderLen, olderBeforeRB, label + ": 0 rows inserted while still at scrollTop=-60");
+
+  // Still rebounding at scrollTop=-20 after 85ms -> retry defers again, still 0 commit
+  scroller.scrollTop = -20;
+  advanceTimers(85);
+  assert.equal(F.getState().pendingOlder, true, label + ": 80ms retry stays deferred while scrollTop=-20");
+  assert.equal(F.getState().olderLen, olderBeforeRB, label + ": 0 rows inserted while scrollTop=-20");
+
+  // Rubber-band finishes back to scrollTop = 0 and stops -> single commit with exact 0px anchor drift!
+  scroller.scrollTop = 0;
+  const anchorTopBeforeCommit = msgAnchor.getBoundingClientRect().top; // 60 + 120 = 180
+  let earlierCommitCount = 0;
+  onEarlierRender = () => {
+    earlierCommitCount++;
+    anchorDocY += 2400;
+    scroller.scrollHeight += 2400;
+  };
+  advanceTimers(90);
+  onEarlierRender = null;
+  assert.equal(earlierCommitCount, 1, label + ": pendingOlderCommit commits exactly once after rebounding to 0");
+  assert.equal(F.getState().pendingOlder, false, label + ": pendingOlderCommit cleared after commit");
+  assert.equal(F.getState().olderLen, olderBeforeRB + 2, label + ": 2 older entries committed once settled at 0");
+  assert.equal(scroller.scrollTop, 2400, label + ": scrollTop compensated exact +2400px prepended height");
+  assert.equal(msgAnchor.getBoundingClientRect().top, anchorTopBeforeCommit, label + ": anchor offset drift is 0px after commit");
+  assert.equal(F.getState().chainLatch, true, label + ": anti-chain cooldown latch armed after commit");
+
+  // 7) 1-frame rAF recheck heals iOS compositor snapping scrollTop back to 0,
+  //    AND forcing scrollTop = 0 without a new user gesture must NOT self-excite a 2nd loadOlder()!
+  const fetchesAfterCommit = earlierFetchCalls;
+  scroller.scrollTop = 0;
+  scroller.dispatch("scroll");
+  flushRAF();
+  assert.equal(scroller.scrollTop, 2400, label + ": 1-frame rAF recheck restores scrollTop=2400 after compositor reset to 0");
+  assert.equal(msgAnchor.getBoundingClientRect().top, anchorTopBeforeCommit, label + ": anchor drift remains 0px after rAF recheck");
+  assert.equal(earlierFetchCalls, fetchesAfterCommit, label + ": no 2nd loadOlder during immediate compositor bounce");
+
+  // Even after programmaticScrollUntil expires, if system slams scrollTop=0 with no new user gesture, still 0 self-excitation!
+  advanceTimers(200);
+  scroller.scrollTop = 0;
+  scroller.dispatch("scroll");
+  flushRAF();
+  scroller.dispatch("scrollend");
+  advanceTimers(120);
+  assert.equal(earlierFetchCalls, fetchesAfterCommit, label + ": system resetting scrollTop=0 after commit must NOT self-excite 2nd loadOlder");
+
+  // A genuine new user gesture (touchstart) unlocks the anti-chain latch and fetches normally!
+  scroller.dispatch("touchstart", { touches: [{ clientY: 500 }] });
+  assert.equal(F.getState().chainLatch, false, label + ": new user touchstart clears anti-chain latch");
+  scroller.scrollTop = 100;
+  scroller.dispatch("scroll");
+  flushRAF();
+  assert.equal(earlierFetchCalls, fetchesAfterCommit + 1, label + ": genuine new user gesture triggers next loadOlder cleanly");
+  earlierResolve({ entries: [], has_older: false });
+  for (let k = 0; k < 8; k++) await Promise.resolve();
+  scroller.dispatch("touchend");
+  F.endScroll();
 }
 
 console.log("IPAD_MAIN_CHAT_UPWARD_SCROLL_OK");
@@ -889,4 +1016,3 @@ console.log("IPAD_MAIN_CHAT_UPWARD_SCROLL_OK");
 		t.Fatalf("missing completion marker:\n%s", string(out))
 	}
 }
-
