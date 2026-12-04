@@ -1916,6 +1916,14 @@ html.is-idle .working-row .wk-t {
   #v-collie .say .msg-acts .t, #v-collie .mine .msg-acts .t { line-height: 1; }
   #v-collie .mine .msg-acts button { width: 24px; height: 24px; border-radius: 6px; }
 }
+@media (hover: hover) and (min-width: 761px) {
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg-acts {
+    height: 23px; padding-top: 3px;
+  }
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos) + .msg-acts) > .msg-acts {
+    height: 25px; padding-top: 5px;
+  }
+}
 /* 6 radial hairline monochrome rays (pure transform + opacity, 300ms) */
 .clap-burst {
   position: absolute;
@@ -8893,6 +8901,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 @keyframes workpulse { 50% { opacity: .55; } }
 /* Collie's own: under its avatar, text lined up with its messages */
 .working-row.say { display: grid; gap: var(--say-gap, 12px); align-items: center; }
+#v-collie .working-row.say { margin-top: 0; }
+#v-collie .working-row.say > .avatar { margin-top: 0; }
 .working-row.say .wk-wrap { display: inline-block; justify-self: start; width: fit-content; white-space: nowrap; transition: opacity 160ms ease; }
 .working-row.say .wk-t { display: inline-block; justify-self: start; width: fit-content; }
 .working-row.say.working .wk-wrap.is-swap-out { opacity: 0; }
@@ -8974,6 +8984,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @media (max-width: 760px) {
   .working-row { padding: 0 16px 18px; }
+  #v-collie .working-row.say { margin-top: 4px; }
 }
 
 /* markdown tables in replies & readers: rules between rows, no grid; scroll sideways on narrow screens */
