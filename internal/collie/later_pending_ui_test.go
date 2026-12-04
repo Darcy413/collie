@@ -91,6 +91,11 @@ class DomNode {
   constructor(tag = "div", id = "") {
     this.tagName = tag.toUpperCase();
     this.id = id;
+    Object.defineProperties(this, {
+      parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+      _collieNodes: { value: null, writable: true, configurable: true, enumerable: false },
+    });
+    this[Symbol.for("nodejs.util.inspect.custom")] = () => "<DomNode " + (this.tagName || "") + "#" + (this.id || "") + ">";
     this.style = { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" };
     this.dataset = {};
     this.attributes = new Map();

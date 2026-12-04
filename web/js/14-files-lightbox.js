@@ -2196,17 +2196,6 @@
     if (!a) return;
     e.preventDefault();
     const opts = e.detail === 0 && a.matches(":focus-visible") ? { focus: true } : undefined;
-    if (a.dataset.threadRoot && !a.closest("#thread-drawer")) {
-      const rootId = a.dataset.threadRoot;
-      const targetId = a.dataset.goto || "";
-      const msgId = a.closest(".msg[data-id]")?.dataset.id || a.closest(".mine")?.querySelector(".msg[data-id]")?.dataset.id || targetId;
-      if (activeThreadRoot === rootId) {
-        if (targetId) jumpToEntry(targetId, opts);
-      } else {
-        openThreadDrawer(rootId, targetId || msgId, msgId);
-      }
-      return;
-    }
     if (a.dataset.goto) jumpToEntry(a.dataset.goto, opts);
     else if (a.dataset.gotoWorker) jumpToWorkerEvent(a.dataset.gotoWorker, a.dataset.before || "", opts);
   });

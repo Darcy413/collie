@@ -69,8 +69,7 @@
   let tdForceScroll = false;
   const tdRootFetchTried = new Set();
   const ICON_TOPIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 11a2 2 0 0 1-2 2H7l-3.5 3V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M15.5 8.5h3a2 2 0 0 1 2 2V20L17 17h-6.5a2 2 0 0 1-2-2v-2"/></svg>`;
-  const ICON_THREAD_BRANCH = `<svg class="te-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v9a4 4 0 0 0 4 4h8"/><path d="M14 14l4 4-4 4"/></svg>`;
-  const ICON_THREAD_CHEV = `<svg class="te-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
+  const ICON_RE_CHEV = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
   const ICON_TD_REPLY = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`;
   const ICON_TD_LOCATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>`;
   const ICON_TD_USER = `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.2 24.4c.4-6.8 5.2-11.2 14.4-11.4 7.2-.2 12.2 2.5 13.8 8.3"/><path d="M18.2 24.4c9.2-3.2 22.2-4.2 35-2.4"/><path d="M43.2 21.5c.2 2.4.8 4.2 3.6 7.4.6.7.1 1.7-.9 2l-2 .5c.2 2.8-.8 5.2-3.6 6.4-2.8 1.2-6.4 1-9.2-.3"/><path d="M20.2 24c-1.6 3.8-1.2 7.8 1.8 10.4"/><path d="M24.2 35.2c.2 2.4-.2 4.6-.8 6.4-5.4 2-9.2 5.8-10.9 11.9"/><path d="M23.4 41.6c4.2 3.6 10.2 3.8 15.2.6 4.6 2.1 8.5 5.6 10.9 11.3"/></g><circle cx="39.4" cy="27.2" r="1.45" fill="currentColor" stroke="none"/></svg>`;
@@ -90,11 +89,11 @@
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
   // prev/cur are plain descriptors: { role, key, at, re, hasDecisionCard,
-  // quoteVisible, hasThreadEntry, hasSourceBadge }. Returns { join: boolean, reason: string }.
+  // quoteVisible, threadRoot, hasSourceBadge }. Returns { join: boolean, reason: string }.
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
-    if (prev.hasThreadEntry) return { join: false, reason: "thread-entry" };
+    if (prev.threadRoot && prev.threadRoot !== (cur.threadRoot || "")) return { join: false, reason: "thread-boundary" };
     if (cur.hasDecisionCard) return { join: false, reason: "decision-card-current" };
     if (prev.hasDecisionCard) return { join: false, reason: "decision-card-prev" };
     if (cur.hasSourceBadge) return { join: false, reason: "source-badge" };
@@ -3102,20 +3101,7 @@
       const mapped = allMsgToRoot.get(rId);
       if (mapped && mapped !== rId) originRootByPeerThread.set(pKey, mapped);
     }
-    // Show thread entry pill at the end of each contiguous run.
-    const showEntryOn = new Set();
-    const visibleTalk = [];
-    for (const m of entries) {
-      if (m && (m.role === "user" || m.role === "collie") && !m.in_place) visibleTalk.push(m);
-    }
-    for (let i = 0; i < visibleTalk.length; i++) {
-      const k = entryKey(visibleTalk[i]);
-      const r = msgToRoot.get(k);
-      if (!r) continue;
-      const nextR = i + 1 < visibleTalk.length ? msgToRoot.get(entryKey(visibleTalk[i + 1])) : null;
-      if (nextR !== r) showEntryOn.add(k);
-    }
-    const out = { byId, threads, allThreads, msgToRoot, allMsgToRoot, showEntryOn, parentOf, workerReportOf, originRootByWorker, originRootByPeerThread };
+    const out = { byId, threads, allThreads, msgToRoot, allMsgToRoot, parentOf, workerReportOf, originRootByWorker, originRootByPeerThread };
     _replyThreadsCache = { key: cacheKey, val: out };
     return out;
   }

@@ -7557,8 +7557,7 @@
   let tdForceScroll = false;
   const tdRootFetchTried = new Set();
   const ICON_TOPIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 11a2 2 0 0 1-2 2H7l-3.5 3V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M15.5 8.5h3a2 2 0 0 1 2 2V20L17 17h-6.5a2 2 0 0 1-2-2v-2"/></svg>`;
-  const ICON_THREAD_BRANCH = `<svg class="te-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v9a4 4 0 0 0 4 4h8"/><path d="M14 14l4 4-4 4"/></svg>`;
-  const ICON_THREAD_CHEV = `<svg class="te-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
+  const ICON_RE_CHEV = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
   const ICON_TD_REPLY = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`;
   const ICON_TD_LOCATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>`;
   const ICON_TD_USER = `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.2 24.4c.4-6.8 5.2-11.2 14.4-11.4 7.2-.2 12.2 2.5 13.8 8.3"/><path d="M18.2 24.4c9.2-3.2 22.2-4.2 35-2.4"/><path d="M43.2 21.5c.2 2.4.8 4.2 3.6 7.4.6.7.1 1.7-.9 2l-2 .5c.2 2.8-.8 5.2-3.6 6.4-2.8 1.2-6.4 1-9.2-.3"/><path d="M20.2 24c-1.6 3.8-1.2 7.8 1.8 10.4"/><path d="M24.2 35.2c.2 2.4-.2 4.6-.8 6.4-5.4 2-9.2 5.8-10.9 11.9"/><path d="M23.4 41.6c4.2 3.6 10.2 3.8 15.2.6 4.6 2.1 8.5 5.6 10.9 11.3"/></g><circle cx="39.4" cy="27.2" r="1.45" fill="currentColor" stroke="none"/></svg>`;
@@ -7578,11 +7577,11 @@
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
   // prev/cur are plain descriptors: { role, key, at, re, hasDecisionCard,
-  // quoteVisible, hasThreadEntry, hasSourceBadge }. Returns { join: boolean, reason: string }.
+  // quoteVisible, threadRoot, hasSourceBadge }. Returns { join: boolean, reason: string }.
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
-    if (prev.hasThreadEntry) return { join: false, reason: "thread-entry" };
+    if (prev.threadRoot && prev.threadRoot !== (cur.threadRoot || "")) return { join: false, reason: "thread-boundary" };
     if (cur.hasDecisionCard) return { join: false, reason: "decision-card-current" };
     if (prev.hasDecisionCard) return { join: false, reason: "decision-card-prev" };
     if (cur.hasSourceBadge) return { join: false, reason: "source-badge" };
@@ -10590,20 +10589,7 @@
       const mapped = allMsgToRoot.get(rId);
       if (mapped && mapped !== rId) originRootByPeerThread.set(pKey, mapped);
     }
-    // Show thread entry pill at the end of each contiguous run.
-    const showEntryOn = new Set();
-    const visibleTalk = [];
-    for (const m of entries) {
-      if (m && (m.role === "user" || m.role === "collie") && !m.in_place) visibleTalk.push(m);
-    }
-    for (let i = 0; i < visibleTalk.length; i++) {
-      const k = entryKey(visibleTalk[i]);
-      const r = msgToRoot.get(k);
-      if (!r) continue;
-      const nextR = i + 1 < visibleTalk.length ? msgToRoot.get(entryKey(visibleTalk[i + 1])) : null;
-      if (nextR !== r) showEntryOn.add(k);
-    }
-    const out = { byId, threads, allThreads, msgToRoot, allMsgToRoot, showEntryOn, parentOf, workerReportOf, originRootByWorker, originRootByPeerThread };
+    const out = { byId, threads, allThreads, msgToRoot, allMsgToRoot, parentOf, workerReportOf, originRootByWorker, originRootByPeerThread };
     _replyThreadsCache = { key: cacheKey, val: out };
     return out;
   }
@@ -12279,6 +12265,8 @@
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
     if (msgEl.dataset.id !== (item.entryId || "")) msgEl.dataset.id = item.entryId || "";
+    const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
+    if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;
     const nextTitle = item.at ? fullTime(item.at) : "";
     if (nextTitle) msgEl.setAttribute("title", nextTitle);
     else msgEl.removeAttribute("title");
@@ -12292,16 +12280,24 @@
       el.removeChild(curPin);
       layoutChanged = true;
     }
-    const oldFoot = el.querySelector?.(":scope > .msg-foot, :scope > .msg-acts")
-      || (msgEl.nextElementSibling && (msgEl.nextElementSibling.classList?.contains("msg-foot") || msgEl.nextElementSibling.classList?.contains("msg-acts")) ? msgEl.nextElementSibling : null);
-    const curEntry = oldFoot?.querySelector?.(".thread-entry");
-    const curCount = curEntry?.querySelector?.(".te-count");
-    if (!layoutChanged && item.teRoot && item.teCount > 0 && curEntry && curCount
-      && curEntry.dataset?.openThread === item.teRoot && curEntry.dataset?.focusMsg === item.key
-      && el._collieEntryId === (item.entryId || "")) {
-      const nextLbl = tx("collie.repliesCount", "{n} 条回复", { n: item.teCount });
-      if (curCount.textContent !== nextLbl) curCount.textContent = nextLbl;
-      const pinBtn = oldFoot?.querySelector?.(".pin-btn[data-pin]");
+    const oldActs = el.querySelector?.(":scope > .msg-acts")
+      || (msgEl.nextElementSibling?.classList?.contains("msg-acts") ? msgEl.nextElementSibling : null);
+    if (oldActs && oldActs.parentNode === el && el._collieEntryId === (item.entryId || "") && item.entryId) {
+      const wantFocusRoot = item.rootId || "";
+      const oldFocusBtn = oldActs.querySelector?.(".focus-btn");
+      const copyBtn = oldActs.querySelector?.("[data-copy]");
+      if (!wantFocusRoot) {
+        if (oldFocusBtn && oldFocusBtn.parentNode === oldActs) oldActs.removeChild(oldFocusBtn);
+      } else if (oldFocusBtn && oldFocusBtn.parentNode === oldActs) {
+        if (oldFocusBtn.dataset) {
+          if (oldFocusBtn.dataset.openThread !== wantFocusRoot) oldFocusBtn.dataset.openThread = wantFocusRoot;
+          if (oldFocusBtn.dataset.focusMsg !== item.entryId) oldFocusBtn.dataset.focusMsg = item.entryId;
+        }
+      } else {
+        const nextFocusBtn = parseSuperNode(focusActBtn(item.entryId, wantFocusRoot));
+        if (nextFocusBtn) oldActs.insertBefore(nextFocusBtn, copyBtn || null);
+      }
+      const pinBtn = oldActs.querySelector?.(".pin-btn[data-pin]");
       if (pinBtn) {
         const wantPin = !!item.pinned;
         pinBtn.classList?.toggle?.("on", wantPin);
@@ -12317,12 +12313,12 @@
       if (footHtml) {
         const newFoot = parseSuperNode(footHtml);
         if (newFoot) {
-          if (oldFoot && oldFoot.parentNode === el) el.replaceChild(newFoot, oldFoot);
+          if (oldActs && oldActs.parentNode === el) el.replaceChild(newFoot, oldActs);
           else el.appendChild(newFoot);
         }
-        if (!oldFoot || oldFoot.className !== newFoot?.className) layoutChanged = true;
-      } else if (oldFoot && oldFoot.parentNode === el) {
-        el.removeChild(oldFoot);
+        if (!oldActs || oldActs.className !== newFoot?.className) layoutChanged = true;
+      } else if (oldActs && oldActs.parentNode === el) {
+        el.removeChild(oldActs);
         layoutChanged = true;
       }
     }
@@ -12331,16 +12327,11 @@
     el._collieEntryId = item.entryId || "";
     return { layoutChanged };
   }
-  function renderSuperThreadEntryBtn(eKey, rootId, replyCount) {
-    if (!rootId || !replyCount) return "";
-    return `<button type="button" class="thread-entry" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(eKey)}" aria-expanded="false">` +
-      `${ICON_THREAD_BRANCH}<span class="te-count">${esc(tx("collie.repliesCount", "{n} 条回复", { n: replyCount }))}</span>${ICON_THREAD_CHEV}</button>`;
-  }
   function findCollieFootEl(msgEl) {
     if (!msgEl) return null;
     const lastCh = msgEl.lastElementChild;
-    if (lastCh && (lastCh.classList?.contains("msg-foot") || lastCh.classList?.contains("msg-acts"))) return lastCh;
-    const found = msgEl.querySelector?.(":scope > .msg-foot, :scope > .msg-acts") || null;
+    if (lastCh && lastCh.classList?.contains("msg-acts")) return lastCh;
+    const found = msgEl.querySelector?.(":scope > .msg-acts") || null;
     return found && found.parentNode === msgEl ? found : null;
   }
   function patchCollieActsInPlace(actsEl, item) {
@@ -12391,8 +12382,7 @@
       reBtn.setAttribute?.("aria-label", reLbl);
     }
 
-    const wantHasEntry = !!(item.teRoot && item.teCount > 0);
-    const wantFocusRoot = wantHasEntry ? "" : (item.rootId || "");
+    const wantFocusRoot = item.rootId || "";
     const oldFocusBtn = actsEl.querySelector?.(".focus-btn");
     const oldPinBtn = actsEl.querySelector?.(".pin-btn[data-pin]");
     const oldTimeRef = actsEl.querySelector?.(".t");
@@ -12443,49 +12433,9 @@
     return true;
   }
   function patchCollieFootInPlace(msgEl, oldFoot, item) {
-    const wantHasEntry = !!(item.teRoot && item.teCount > 0);
-    if (oldFoot && oldFoot.parentNode === msgEl && item.entryId) {
-      const oldIsWrap = !!oldFoot.classList?.contains?.("msg-foot");
-      const oldActs = oldIsWrap
-        ? (oldFoot.querySelector?.(":scope > .msg-acts") || oldFoot.querySelector?.(".msg-acts"))
-        : (oldFoot.classList?.contains?.("msg-acts") ? oldFoot : null);
-      if (oldActs && (oldIsWrap ? oldActs.parentNode === oldFoot : oldActs === oldFoot) && patchCollieActsInPlace(oldActs, item)) {
-        if (wantHasEntry) {
-          if (oldIsWrap) {
-            const curEntry = oldFoot.querySelector?.(":scope > .thread-entry") || oldFoot.querySelector?.(".thread-entry");
-            const nextLbl = tx("collie.repliesCount", "{n} 条回复", { n: item.teCount });
-            if (curEntry && curEntry.parentNode === oldFoot) {
-              if (curEntry.dataset) {
-                if (curEntry.dataset.openThread !== item.teRoot) curEntry.dataset.openThread = item.teRoot;
-                if (curEntry.dataset.focusMsg !== item.key) curEntry.dataset.focusMsg = item.key;
-              }
-              const curCount = curEntry.querySelector?.(".te-count");
-              if (curCount && curCount.textContent !== nextLbl) curCount.textContent = nextLbl;
-              return { layoutChanged: false };
-            }
-            const entryBtnEl = parseSuperNode(renderSuperThreadEntryBtn(item.key, item.teRoot, item.teCount));
-            if (entryBtnEl) {
-              oldFoot.insertBefore(entryBtnEl, oldActs);
-              return { layoutChanged: true };
-            }
-          } else {
-            const wrap = document.createElement("div");
-            wrap.className = "msg-foot";
-            const entryBtnEl = parseSuperNode(renderSuperThreadEntryBtn(item.key, item.teRoot, item.teCount));
-            if (entryBtnEl) {
-              wrap.appendChild(entryBtnEl);
-              msgEl.insertBefore(wrap, oldActs);
-              wrap.appendChild(oldActs);
-              return { layoutChanged: true };
-            }
-          }
-        } else {
-          if (!oldIsWrap) return { layoutChanged: false };
-          msgEl.insertBefore(oldActs, oldFoot);
-          msgEl.removeChild(oldFoot);
-          return { layoutChanged: true };
-        }
-      }
+    if (oldFoot && oldFoot.parentNode === msgEl && item.entryId
+      && oldFoot.classList?.contains?.("msg-acts") && patchCollieActsInPlace(oldFoot, item)) {
+      return { layoutChanged: false };
     }
     const footHtml = item.renderFoot ? item.renderFoot() : "";
     if (footHtml) {
@@ -12646,7 +12596,7 @@
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
+    const nextCls = `say${item.cont ? " cont" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -12836,7 +12786,7 @@
     return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt"));
   }
   function isFooterRevealBlock(el) {
-    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts"));
+    return !!el?.classList?.contains("inplace-receipts");
   }
   function isChromeRevealBlock(el) {
     return !!(el?.classList?.contains("pin-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
@@ -15053,6 +15003,7 @@
         let prev = "", lastAt = 0;
         let prevCollieInfo = null;
         let lastUser = "", sinceUser = 0, lastEvent = "", lastEventId = "", lastCollie = "", sinceCollie = 0;
+        let lastTalkRoot = "", sepSinceTalk = false;
         const threadInfo = curThreadInfo;
         const actionPendIds = new Set(pendList.map((p) => p.id));
         const pinIds = new Set(pinList.map((p) => p.id));
@@ -15069,35 +15020,85 @@
           }
           return "";
         };
-        const analyzeQuote = (e, idx) => {
-          const q = e.re;
-          if (!q) return null;
-          if (q.entry && q.entry === lastUser && !sinceUser) return null;
-          if (e.role === "collie" && q.entry && q.entry === lastUser && prev === "collie" && prevCollieInfo?.re?.entry === q.entry) return null;
-          if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
-          if (q.entry && q.entry === lastEventId) return null;
-          if (!q.entry && q.worker && q.worker === lastEvent) return null;
+        const analyzeQuote = (e, idx, afterTimeSep) => {
           const k = entryKey(e);
-          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
-          const tr = threadInfo.allMsgToRoot.get(k) || "";
+          const tr = k ? (threadInfo.allMsgToRoot.get(k) || "") : "";
           const trTh = tr ? threadInfo.allThreads.get(tr) : null;
+          let q = e.re;
+          if (!q) {
+            if (!trTh || !trTh.topic || trTh.totalCount < 2) return null;
+            const allowSep = afterTimeSep && e.role !== "user";
+            if (!allowSep && lastTalkRoot === tr) return null;
+            const pos = trTh.list.indexOf(e);
+            if (pos <= 0) return null;
+            const prevInTh = trTh.list[pos - 1];
+            if (!prevInTh) return null;
+            const prevKey = entryKey(prevInTh);
+            if (!allowSep && ((prevKey && prevKey === lastUser && !sinceUser) || (prevKey && prevKey === lastCollie && !sinceCollie))) return null;
+            q = {
+              entry: prevInTh.id || prevKey,
+              who: threadWhoLabel(prevInTh),
+              text: threadEntryPlainText(prevInTh) || String(prevInTh.text || ""),
+            };
+          } else {
+            if (e.role === "user" && q.entry && ((q.entry === lastCollie && !sinceCollie) || (q.entry === lastUser && !sinceUser))) return null;
+            if (!afterTimeSep) {
+              if (q.entry && q.entry === lastUser && !sinceUser) return null;
+              if (e.role === "collie" && q.entry && q.entry === lastUser && prev === "collie" && prevCollieInfo?.re?.entry === q.entry) return null;
+              if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
+              if (q.entry && q.entry === lastEventId) return null;
+              if (!q.entry && q.worker && q.worker === lastEvent) return null;
+            }
+          }
+          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
           const isWorkerQuote = !!(q.worker || threadInfo.workerReportOf?.has(k) || (targetId && threadInfo.byId.get(targetId)?.role === "event"));
           const openRoot = !isWorkerQuote && trTh && trTh.totalCount >= 2 ? tr : "";
-          return { q, targetId, openRoot, sig: `${targetId}|${openRoot}|${q.who || ""}|${q.worker || ""}|${q.text || ""}` };
+          const topicTitle = openRoot ? (trTh.title || "").trim() : "";
+          const totalCount = openRoot ? trTh.totalCount : 0;
+          const hasExplicitTopic = !!(openRoot && trTh.topic);
+          return {
+            q,
+            targetId,
+            openRoot,
+            topicTitle,
+            totalCount,
+            hasExplicitTopic,
+            fullTitle: openRoot ? (trTh.fullTitle || "") : "",
+            sig: `${targetId}|${openRoot}|${topicTitle}|${totalCount}|${hasExplicitTopic ? 1 : 0}|${q.who || ""}|${q.worker || ""}|${q.text || ""}`,
+          };
         };
         const renderQuoteHtml = (qi, e) => {
           if (!qi) return "";
-          const { q, targetId, openRoot } = qi;
-          const body = `<span class="re-who">${esc(q.who)}</span>${esc(plainLine(q.text))}`;
+          const { q, targetId, openRoot, topicTitle, totalCount, hasExplicitTopic, fullTitle } = qi;
+          const eKey = entryKey(e);
+          const snip = plainLine(q.text || "");
+          if (openRoot) {
+            const title = topicTitle || (q.who || "").trim();
+            const redundant = !!(title && snip && (
+              isThreadPreviewRedundant(snip, title, fullTitle) ||
+              (!hasExplicitTopic && normalizeThreadCompareText(snip).startsWith(normalizeThreadCompareText(title)))
+            ));
+            const showBoth = !!(title && snip && !redundant);
+            const body = showBoth
+              ? `<span class="re-topic">${esc(title)}</span><span class="re-snip">${esc(snip)}</span>`
+              : `<span class="re-topic">${esc(snip || title)}</span>`;
+            const tail = totalCount >= 2 ? `<span class="re-tail" aria-hidden="true">${totalCount}${ICON_RE_CHEV}</span>` : "";
+            const tip = showBoth ? `${title} · ${snip}` : (q.text || title);
+            const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
+            return `<button type="button" class="re" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${tail}</button>`;
+          }
+          const who = (q.who || "").trim();
+          const body = who && snip
+            ? `<span class="re-who">${esc(who)}</span><span class="re-snip">${esc(snip)}</span>`
+            : `<span class="${who ? "re-who" : "re-snip"}">${esc(who || snip)}</span>`;
           if (targetId) {
-            return `<a class="re" href="#" data-goto="${esc(targetId)}"${openRoot ? ` data-thread-root="${esc(openRoot)}"` : ""} title="${esc(q.text)}">${body}</a>`;
+            return `<a class="re" href="#" data-goto="${esc(targetId)}" title="${esc(q.text || who)}">${body}</a>`;
           }
           if (q.worker) {
-            return `<a class="re" href="#" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(q.text)}">${body}</a>`;
+            return `<a class="re" href="#" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(q.text || who)}">${body}</a>`;
           }
-          return `<div class="re" title="${esc(q.text)}">${body}</div>`;
+          return `<div class="re" title="${esc(q.text || who)}">${body}</div>`;
         };
-        const renderThreadEntryBtn = renderSuperThreadEntryBtn;
         const inPlaceByTarget = new Map();
         for (let ii = 0; ii < allEntries.length; ii++) {
           const x = allEntries[ii];
@@ -15167,7 +15168,9 @@
             });
             prev = "";
             prevCollieInfo = null;
+            sepSinceTalk = true;
           } else if (at && talk && (!lastAt || at - lastAt > 10 * 60e3)) {
+            const hadLastAt = !!lastAt;
             const tLabel = sepTime(at);
             items.push({
               key: "__tsep:" + eKey,
@@ -15176,13 +15179,12 @@
             });
             prev = "";
             prevCollieInfo = null;
+            if (hadLastAt) sepSinceTalk = true;
           }
           if (at) lastAt = at;
           const eRoot = eKey ? (threadInfo.allMsgToRoot.get(eKey) || "") : "";
-          const showEntry = !!(eKey && threadInfo.showEntryOn.has(eKey));
-          const teRoot = showEntry ? (threadInfo.msgToRoot.get(eKey) || "") : "";
-          const teCount = teRoot ? (threadInfo.threads.get(teRoot)?.replyCount || 0) : 0;
-          const qi = (e.role === "user" || e.role === "collie") ? analyzeQuote(e, ei) : null;
+          const eThreadRoot = eKey ? (threadInfo.msgToRoot.get(eKey) || "") : "";
+          const qi = talk ? analyzeQuote(e, ei, sepSinceTalk) : null;
           const hasDecisionCard = e.role === "collie" &&
             ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
           const hasSourceBadge = !!cleanSourceBadgeLabel(e.source_label);
@@ -15194,6 +15196,7 @@
             hasDecisionCard,
             hasSourceBadge,
             quoteVisible: !!qi,
+            threadRoot: eThreadRoot,
           } : null;
           const boundary = e.role === "collie"
             ? collieGroupBoundary(prevCollieInfo, curCollieInfo)
@@ -15207,7 +15210,7 @@
               at,
               re: e.re || null,
               hasDecisionCard,
-              hasThreadEntry: !!(teRoot && teCount > 0),
+              threadRoot: eThreadRoot,
             };
           } else {
             prevCollieInfo = null;
@@ -15220,12 +15223,8 @@
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
             const isPinned = !!(e.id && pinIds.has(e.id));
             const msgSig = `u:${curLang()}:${qSig}|${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|${curDayStamp}|${msgSig}`;
-            const renderFoot = () => {
-              const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = mineActs(e, at, isPinned, entryBtn ? "" : eRoot);
-              return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
-            };
+            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|${eRoot}|${curDayStamp}|${msgSig}`;
+            const renderFoot = () => mineActs(e, at, isPinned, eRoot);
             items.push({
               key: eKey,
               role: "user",
@@ -15235,8 +15234,6 @@
               entryId: e.id || "",
               pinned: isPinned,
               rootId: eRoot,
-              teRoot,
-              teCount,
               at,
               renderFoot,
               render: () => {
@@ -15255,7 +15252,7 @@
                 return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
-            lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++;
+            lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++; lastTalkRoot = eRoot; sepSinceTalk = false;
           } else if (e.role === "collie") {
             const qSig = qi ? qi.sig : "";
             const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
@@ -15274,12 +15271,8 @@
             const dvNote = downvoted && isDownvoteNoteActive(e.id);
             const isPinned = !!(e.id && pinIds.has(e.id));
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
-            const renderFoot = () => {
-              const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = msgActs(e, at, isPinned, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget, downvoted, dvNote);
-              return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
-            };
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote);
             items.push({
               key: eKey,
               role: "collie",
@@ -15292,6 +15285,7 @@
               entryId: e.id || "",
               at,
               cont,
+              hasQuote: !!qi,
               pinned: isPinned,
               claps,
               downvoted,
@@ -15302,20 +15296,19 @@
               copyOpenUsed,
               hasCoCheck,
               rootId: eRoot,
-              teRoot,
-              teCount,
               renderFoot,
               render: () => {
                 const pinBadge = isPinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
+                const quoteHtml = renderQuoteHtml(qi, e);
                 const artifactsHtml = renderEntryArtifacts(e, "");
                 const optsHtml = renderOpts();
                 const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-                return `<div class="say${cont ? " cont" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
-            sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
+            sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0; lastTalkRoot = eRoot; sepSinceTalk = false;
           } else {
             lastEvent = e.ref || "";
             lastEventId = e.id || "";
@@ -42501,17 +42494,6 @@
     if (!a) return;
     e.preventDefault();
     const opts = e.detail === 0 && a.matches(":focus-visible") ? { focus: true } : undefined;
-    if (a.dataset.threadRoot && !a.closest("#thread-drawer")) {
-      const rootId = a.dataset.threadRoot;
-      const targetId = a.dataset.goto || "";
-      const msgId = a.closest(".msg[data-id]")?.dataset.id || a.closest(".mine")?.querySelector(".msg[data-id]")?.dataset.id || targetId;
-      if (activeThreadRoot === rootId) {
-        if (targetId) jumpToEntry(targetId, opts);
-      } else {
-        openThreadDrawer(rootId, targetId || msgId, msgId);
-      }
-      return;
-    }
     if (a.dataset.goto) jumpToEntry(a.dataset.goto, opts);
     else if (a.dataset.gotoWorker) jumpToWorkerEvent(a.dataset.gotoWorker, a.dataset.before || "", opts);
   });
@@ -48233,7 +48215,7 @@
         for (const el of box.querySelectorAll(".in-active-thread")) {
           if (!curRoot || el.dataset.threadRoot !== curRoot) el.classList.remove("in-active-thread");
         }
-        for (const btn of box.querySelectorAll(".thread-entry.active, .focus-btn.active")) {
+        for (const btn of box.querySelectorAll(".re[data-open-thread].active, .focus-btn.active")) {
           if (!curRoot || btn.dataset.openThread !== curRoot) {
             btn.classList.remove("active");
             btn.setAttribute("aria-expanded", "false");
@@ -48245,7 +48227,7 @@
         for (const el of box.querySelectorAll(`.say[data-thread-root="${escRoot}"], .mine[data-thread-root="${escRoot}"]`)) {
           el.classList.add("in-active-thread");
         }
-        for (const btn of box.querySelectorAll(`.thread-entry[data-open-thread="${escRoot}"], .focus-btn[data-open-thread="${escRoot}"]`)) {
+        for (const btn of box.querySelectorAll(`.re[data-open-thread="${escRoot}"], .focus-btn[data-open-thread="${escRoot}"]`)) {
           btn.classList.add("active");
           btn.setAttribute("aria-expanded", "true");
         }

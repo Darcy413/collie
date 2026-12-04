@@ -632,6 +632,8 @@
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
     if (msgEl.dataset.id !== (item.entryId || "")) msgEl.dataset.id = item.entryId || "";
+    const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
+    if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;
     const nextTitle = item.at ? fullTime(item.at) : "";
     if (nextTitle) msgEl.setAttribute("title", nextTitle);
     else msgEl.removeAttribute("title");
@@ -645,16 +647,24 @@
       el.removeChild(curPin);
       layoutChanged = true;
     }
-    const oldFoot = el.querySelector?.(":scope > .msg-foot, :scope > .msg-acts")
-      || (msgEl.nextElementSibling && (msgEl.nextElementSibling.classList?.contains("msg-foot") || msgEl.nextElementSibling.classList?.contains("msg-acts")) ? msgEl.nextElementSibling : null);
-    const curEntry = oldFoot?.querySelector?.(".thread-entry");
-    const curCount = curEntry?.querySelector?.(".te-count");
-    if (!layoutChanged && item.teRoot && item.teCount > 0 && curEntry && curCount
-      && curEntry.dataset?.openThread === item.teRoot && curEntry.dataset?.focusMsg === item.key
-      && el._collieEntryId === (item.entryId || "")) {
-      const nextLbl = tx("collie.repliesCount", "{n} 条回复", { n: item.teCount });
-      if (curCount.textContent !== nextLbl) curCount.textContent = nextLbl;
-      const pinBtn = oldFoot?.querySelector?.(".pin-btn[data-pin]");
+    const oldActs = el.querySelector?.(":scope > .msg-acts")
+      || (msgEl.nextElementSibling?.classList?.contains("msg-acts") ? msgEl.nextElementSibling : null);
+    if (oldActs && oldActs.parentNode === el && el._collieEntryId === (item.entryId || "") && item.entryId) {
+      const wantFocusRoot = item.rootId || "";
+      const oldFocusBtn = oldActs.querySelector?.(".focus-btn");
+      const copyBtn = oldActs.querySelector?.("[data-copy]");
+      if (!wantFocusRoot) {
+        if (oldFocusBtn && oldFocusBtn.parentNode === oldActs) oldActs.removeChild(oldFocusBtn);
+      } else if (oldFocusBtn && oldFocusBtn.parentNode === oldActs) {
+        if (oldFocusBtn.dataset) {
+          if (oldFocusBtn.dataset.openThread !== wantFocusRoot) oldFocusBtn.dataset.openThread = wantFocusRoot;
+          if (oldFocusBtn.dataset.focusMsg !== item.entryId) oldFocusBtn.dataset.focusMsg = item.entryId;
+        }
+      } else {
+        const nextFocusBtn = parseSuperNode(focusActBtn(item.entryId, wantFocusRoot));
+        if (nextFocusBtn) oldActs.insertBefore(nextFocusBtn, copyBtn || null);
+      }
+      const pinBtn = oldActs.querySelector?.(".pin-btn[data-pin]");
       if (pinBtn) {
         const wantPin = !!item.pinned;
         pinBtn.classList?.toggle?.("on", wantPin);
@@ -670,12 +680,12 @@
       if (footHtml) {
         const newFoot = parseSuperNode(footHtml);
         if (newFoot) {
-          if (oldFoot && oldFoot.parentNode === el) el.replaceChild(newFoot, oldFoot);
+          if (oldActs && oldActs.parentNode === el) el.replaceChild(newFoot, oldActs);
           else el.appendChild(newFoot);
         }
-        if (!oldFoot || oldFoot.className !== newFoot?.className) layoutChanged = true;
-      } else if (oldFoot && oldFoot.parentNode === el) {
-        el.removeChild(oldFoot);
+        if (!oldActs || oldActs.className !== newFoot?.className) layoutChanged = true;
+      } else if (oldActs && oldActs.parentNode === el) {
+        el.removeChild(oldActs);
         layoutChanged = true;
       }
     }
@@ -684,16 +694,11 @@
     el._collieEntryId = item.entryId || "";
     return { layoutChanged };
   }
-  function renderSuperThreadEntryBtn(eKey, rootId, replyCount) {
-    if (!rootId || !replyCount) return "";
-    return `<button type="button" class="thread-entry" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(eKey)}" aria-expanded="false">` +
-      `${ICON_THREAD_BRANCH}<span class="te-count">${esc(tx("collie.repliesCount", "{n} 条回复", { n: replyCount }))}</span>${ICON_THREAD_CHEV}</button>`;
-  }
   function findCollieFootEl(msgEl) {
     if (!msgEl) return null;
     const lastCh = msgEl.lastElementChild;
-    if (lastCh && (lastCh.classList?.contains("msg-foot") || lastCh.classList?.contains("msg-acts"))) return lastCh;
-    const found = msgEl.querySelector?.(":scope > .msg-foot, :scope > .msg-acts") || null;
+    if (lastCh && lastCh.classList?.contains("msg-acts")) return lastCh;
+    const found = msgEl.querySelector?.(":scope > .msg-acts") || null;
     return found && found.parentNode === msgEl ? found : null;
   }
   function patchCollieActsInPlace(actsEl, item) {
@@ -744,8 +749,7 @@
       reBtn.setAttribute?.("aria-label", reLbl);
     }
 
-    const wantHasEntry = !!(item.teRoot && item.teCount > 0);
-    const wantFocusRoot = wantHasEntry ? "" : (item.rootId || "");
+    const wantFocusRoot = item.rootId || "";
     const oldFocusBtn = actsEl.querySelector?.(".focus-btn");
     const oldPinBtn = actsEl.querySelector?.(".pin-btn[data-pin]");
     const oldTimeRef = actsEl.querySelector?.(".t");
@@ -796,49 +800,9 @@
     return true;
   }
   function patchCollieFootInPlace(msgEl, oldFoot, item) {
-    const wantHasEntry = !!(item.teRoot && item.teCount > 0);
-    if (oldFoot && oldFoot.parentNode === msgEl && item.entryId) {
-      const oldIsWrap = !!oldFoot.classList?.contains?.("msg-foot");
-      const oldActs = oldIsWrap
-        ? (oldFoot.querySelector?.(":scope > .msg-acts") || oldFoot.querySelector?.(".msg-acts"))
-        : (oldFoot.classList?.contains?.("msg-acts") ? oldFoot : null);
-      if (oldActs && (oldIsWrap ? oldActs.parentNode === oldFoot : oldActs === oldFoot) && patchCollieActsInPlace(oldActs, item)) {
-        if (wantHasEntry) {
-          if (oldIsWrap) {
-            const curEntry = oldFoot.querySelector?.(":scope > .thread-entry") || oldFoot.querySelector?.(".thread-entry");
-            const nextLbl = tx("collie.repliesCount", "{n} 条回复", { n: item.teCount });
-            if (curEntry && curEntry.parentNode === oldFoot) {
-              if (curEntry.dataset) {
-                if (curEntry.dataset.openThread !== item.teRoot) curEntry.dataset.openThread = item.teRoot;
-                if (curEntry.dataset.focusMsg !== item.key) curEntry.dataset.focusMsg = item.key;
-              }
-              const curCount = curEntry.querySelector?.(".te-count");
-              if (curCount && curCount.textContent !== nextLbl) curCount.textContent = nextLbl;
-              return { layoutChanged: false };
-            }
-            const entryBtnEl = parseSuperNode(renderSuperThreadEntryBtn(item.key, item.teRoot, item.teCount));
-            if (entryBtnEl) {
-              oldFoot.insertBefore(entryBtnEl, oldActs);
-              return { layoutChanged: true };
-            }
-          } else {
-            const wrap = document.createElement("div");
-            wrap.className = "msg-foot";
-            const entryBtnEl = parseSuperNode(renderSuperThreadEntryBtn(item.key, item.teRoot, item.teCount));
-            if (entryBtnEl) {
-              wrap.appendChild(entryBtnEl);
-              msgEl.insertBefore(wrap, oldActs);
-              wrap.appendChild(oldActs);
-              return { layoutChanged: true };
-            }
-          }
-        } else {
-          if (!oldIsWrap) return { layoutChanged: false };
-          msgEl.insertBefore(oldActs, oldFoot);
-          msgEl.removeChild(oldFoot);
-          return { layoutChanged: true };
-        }
-      }
+    if (oldFoot && oldFoot.parentNode === msgEl && item.entryId
+      && oldFoot.classList?.contains?.("msg-acts") && patchCollieActsInPlace(oldFoot, item)) {
+      return { layoutChanged: false };
     }
     const footHtml = item.renderFoot ? item.renderFoot() : "";
     if (footHtml) {
@@ -999,7 +963,7 @@
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
+    const nextCls = `say${item.cont ? " cont" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -1189,7 +1153,7 @@
     return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt"));
   }
   function isFooterRevealBlock(el) {
-    return !!(el?.classList?.contains("msg-foot") || el?.classList?.contains("inplace-receipts"));
+    return !!el?.classList?.contains("inplace-receipts");
   }
   function isChromeRevealBlock(el) {
     return !!(el?.classList?.contains("pin-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));

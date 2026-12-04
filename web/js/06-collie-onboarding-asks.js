@@ -1331,6 +1331,7 @@
         let prev = "", lastAt = 0;
         let prevCollieInfo = null;
         let lastUser = "", sinceUser = 0, lastEvent = "", lastEventId = "", lastCollie = "", sinceCollie = 0;
+        let lastTalkRoot = "", sepSinceTalk = false;
         const threadInfo = curThreadInfo;
         const actionPendIds = new Set(pendList.map((p) => p.id));
         const pinIds = new Set(pinList.map((p) => p.id));
@@ -1347,35 +1348,85 @@
           }
           return "";
         };
-        const analyzeQuote = (e, idx) => {
-          const q = e.re;
-          if (!q) return null;
-          if (q.entry && q.entry === lastUser && !sinceUser) return null;
-          if (e.role === "collie" && q.entry && q.entry === lastUser && prev === "collie" && prevCollieInfo?.re?.entry === q.entry) return null;
-          if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
-          if (q.entry && q.entry === lastEventId) return null;
-          if (!q.entry && q.worker && q.worker === lastEvent) return null;
+        const analyzeQuote = (e, idx, afterTimeSep) => {
           const k = entryKey(e);
-          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
-          const tr = threadInfo.allMsgToRoot.get(k) || "";
+          const tr = k ? (threadInfo.allMsgToRoot.get(k) || "") : "";
           const trTh = tr ? threadInfo.allThreads.get(tr) : null;
+          let q = e.re;
+          if (!q) {
+            if (!trTh || !trTh.topic || trTh.totalCount < 2) return null;
+            const allowSep = afterTimeSep && e.role !== "user";
+            if (!allowSep && lastTalkRoot === tr) return null;
+            const pos = trTh.list.indexOf(e);
+            if (pos <= 0) return null;
+            const prevInTh = trTh.list[pos - 1];
+            if (!prevInTh) return null;
+            const prevKey = entryKey(prevInTh);
+            if (!allowSep && ((prevKey && prevKey === lastUser && !sinceUser) || (prevKey && prevKey === lastCollie && !sinceCollie))) return null;
+            q = {
+              entry: prevInTh.id || prevKey,
+              who: threadWhoLabel(prevInTh),
+              text: threadEntryPlainText(prevInTh) || String(prevInTh.text || ""),
+            };
+          } else {
+            if (e.role === "user" && q.entry && ((q.entry === lastCollie && !sinceCollie) || (q.entry === lastUser && !sinceUser))) return null;
+            if (!afterTimeSep) {
+              if (q.entry && q.entry === lastUser && !sinceUser) return null;
+              if (e.role === "collie" && q.entry && q.entry === lastUser && prev === "collie" && prevCollieInfo?.re?.entry === q.entry) return null;
+              if (q.entry && q.entry === lastCollie && !sinceCollie) return null;
+              if (q.entry && q.entry === lastEventId) return null;
+              if (!q.entry && q.worker && q.worker === lastEvent) return null;
+            }
+          }
+          const targetId = q.entry || (q.worker ? findWorkerEventBefore(q.worker, idx) : "");
           const isWorkerQuote = !!(q.worker || threadInfo.workerReportOf?.has(k) || (targetId && threadInfo.byId.get(targetId)?.role === "event"));
           const openRoot = !isWorkerQuote && trTh && trTh.totalCount >= 2 ? tr : "";
-          return { q, targetId, openRoot, sig: `${targetId}|${openRoot}|${q.who || ""}|${q.worker || ""}|${q.text || ""}` };
+          const topicTitle = openRoot ? (trTh.title || "").trim() : "";
+          const totalCount = openRoot ? trTh.totalCount : 0;
+          const hasExplicitTopic = !!(openRoot && trTh.topic);
+          return {
+            q,
+            targetId,
+            openRoot,
+            topicTitle,
+            totalCount,
+            hasExplicitTopic,
+            fullTitle: openRoot ? (trTh.fullTitle || "") : "",
+            sig: `${targetId}|${openRoot}|${topicTitle}|${totalCount}|${hasExplicitTopic ? 1 : 0}|${q.who || ""}|${q.worker || ""}|${q.text || ""}`,
+          };
         };
         const renderQuoteHtml = (qi, e) => {
           if (!qi) return "";
-          const { q, targetId, openRoot } = qi;
-          const body = `<span class="re-who">${esc(q.who)}</span>${esc(plainLine(q.text))}`;
+          const { q, targetId, openRoot, topicTitle, totalCount, hasExplicitTopic, fullTitle } = qi;
+          const eKey = entryKey(e);
+          const snip = plainLine(q.text || "");
+          if (openRoot) {
+            const title = topicTitle || (q.who || "").trim();
+            const redundant = !!(title && snip && (
+              isThreadPreviewRedundant(snip, title, fullTitle) ||
+              (!hasExplicitTopic && normalizeThreadCompareText(snip).startsWith(normalizeThreadCompareText(title)))
+            ));
+            const showBoth = !!(title && snip && !redundant);
+            const body = showBoth
+              ? `<span class="re-topic">${esc(title)}</span><span class="re-snip">${esc(snip)}</span>`
+              : `<span class="re-topic">${esc(snip || title)}</span>`;
+            const tail = totalCount >= 2 ? `<span class="re-tail" aria-hidden="true">${totalCount}${ICON_RE_CHEV}</span>` : "";
+            const tip = showBoth ? `${title} · ${snip}` : (q.text || title);
+            const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
+            return `<button type="button" class="re" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${tail}</button>`;
+          }
+          const who = (q.who || "").trim();
+          const body = who && snip
+            ? `<span class="re-who">${esc(who)}</span><span class="re-snip">${esc(snip)}</span>`
+            : `<span class="${who ? "re-who" : "re-snip"}">${esc(who || snip)}</span>`;
           if (targetId) {
-            return `<a class="re" href="#" data-goto="${esc(targetId)}"${openRoot ? ` data-thread-root="${esc(openRoot)}"` : ""} title="${esc(q.text)}">${body}</a>`;
+            return `<a class="re" href="#" data-goto="${esc(targetId)}" title="${esc(q.text || who)}">${body}</a>`;
           }
           if (q.worker) {
-            return `<a class="re" href="#" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(q.text)}">${body}</a>`;
+            return `<a class="re" href="#" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(q.text || who)}">${body}</a>`;
           }
-          return `<div class="re" title="${esc(q.text)}">${body}</div>`;
+          return `<div class="re" title="${esc(q.text || who)}">${body}</div>`;
         };
-        const renderThreadEntryBtn = renderSuperThreadEntryBtn;
         const inPlaceByTarget = new Map();
         for (let ii = 0; ii < allEntries.length; ii++) {
           const x = allEntries[ii];
@@ -1445,7 +1496,9 @@
             });
             prev = "";
             prevCollieInfo = null;
+            sepSinceTalk = true;
           } else if (at && talk && (!lastAt || at - lastAt > 10 * 60e3)) {
+            const hadLastAt = !!lastAt;
             const tLabel = sepTime(at);
             items.push({
               key: "__tsep:" + eKey,
@@ -1454,13 +1507,12 @@
             });
             prev = "";
             prevCollieInfo = null;
+            if (hadLastAt) sepSinceTalk = true;
           }
           if (at) lastAt = at;
           const eRoot = eKey ? (threadInfo.allMsgToRoot.get(eKey) || "") : "";
-          const showEntry = !!(eKey && threadInfo.showEntryOn.has(eKey));
-          const teRoot = showEntry ? (threadInfo.msgToRoot.get(eKey) || "") : "";
-          const teCount = teRoot ? (threadInfo.threads.get(teRoot)?.replyCount || 0) : 0;
-          const qi = (e.role === "user" || e.role === "collie") ? analyzeQuote(e, ei) : null;
+          const eThreadRoot = eKey ? (threadInfo.msgToRoot.get(eKey) || "") : "";
+          const qi = talk ? analyzeQuote(e, ei, sepSinceTalk) : null;
           const hasDecisionCard = e.role === "collie" &&
             ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
           const hasSourceBadge = !!cleanSourceBadgeLabel(e.source_label);
@@ -1472,6 +1524,7 @@
             hasDecisionCard,
             hasSourceBadge,
             quoteVisible: !!qi,
+            threadRoot: eThreadRoot,
           } : null;
           const boundary = e.role === "collie"
             ? collieGroupBoundary(prevCollieInfo, curCollieInfo)
@@ -1485,7 +1538,7 @@
               at,
               re: e.re || null,
               hasDecisionCard,
-              hasThreadEntry: !!(teRoot && teCount > 0),
+              threadRoot: eThreadRoot,
             };
           } else {
             prevCollieInfo = null;
@@ -1498,12 +1551,8 @@
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
             const isPinned = !!(e.id && pinIds.has(e.id));
             const msgSig = `u:${curLang()}:${qSig}|${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|${curDayStamp}|${msgSig}`;
-            const renderFoot = () => {
-              const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = mineActs(e, at, isPinned, entryBtn ? "" : eRoot);
-              return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
-            };
+            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|${eRoot}|${curDayStamp}|${msgSig}`;
+            const renderFoot = () => mineActs(e, at, isPinned, eRoot);
             items.push({
               key: eKey,
               role: "user",
@@ -1513,8 +1562,6 @@
               entryId: e.id || "",
               pinned: isPinned,
               rootId: eRoot,
-              teRoot,
-              teCount,
               at,
               renderFoot,
               render: () => {
@@ -1533,7 +1580,7 @@
                 return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="msg user" ${idTitleAttrs}>${parts.textHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
-            lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++;
+            lastUser = eKey; sinceUser = 0; lastEvent = ""; lastEventId = ""; sinceCollie++; lastTalkRoot = eRoot; sepSinceTalk = false;
           } else if (e.role === "collie") {
             const qSig = qi ? qi.sig : "";
             const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
@@ -1552,12 +1599,8 @@
             const dvNote = downvoted && isDownvoteNoteActive(e.id);
             const isPinned = !!(e.id && pinIds.has(e.id));
             const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${qSig}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|${teRoot}:${teCount}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
-            const renderFoot = () => {
-              const entryBtn = renderThreadEntryBtn(eKey, teRoot, teCount);
-              const acts = msgActs(e, at, isPinned, entryBtn ? "" : eRoot, claps, actsCopyOpenTarget, downvoted, dvNote);
-              return entryBtn ? `<div class="msg-foot">${entryBtn}${acts}</div>` : acts;
-            };
+            const sig = `${msgSig}|${curDayStamp}|${cont ? 1 : 0}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+            const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote);
             items.push({
               key: eKey,
               role: "collie",
@@ -1570,6 +1613,7 @@
               entryId: e.id || "",
               at,
               cont,
+              hasQuote: !!qi,
               pinned: isPinned,
               claps,
               downvoted,
@@ -1580,20 +1624,19 @@
               copyOpenUsed,
               hasCoCheck,
               rootId: eRoot,
-              teRoot,
-              teCount,
               renderFoot,
               render: () => {
                 const pinBadge = isPinned ? `<div class="pin-ind">${ICON_PIN}<span>${esc(tx("collie.pinned", "已钉住"))}</span></div>` : "";
                 const srcBadgeHtml = renderSourceBadgeHtml(e);
                 const rootAttr = eRoot ? ` data-thread-root="${esc(eRoot)}"` : "";
+                const quoteHtml = renderQuoteHtml(qi, e);
                 const artifactsHtml = renderEntryArtifacts(e, "");
                 const optsHtml = renderOpts();
                 const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-                return `<div class="say${cont ? " cont" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${renderQuoteHtml(qi, e)}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+                return `<div class="say${cont ? " cont" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}"${rootAttr}><span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${pinBadge}${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
               },
             });
-            sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0;
+            sinceUser++; lastEvent = ""; lastEventId = ""; lastCollie = eKey; sinceCollie = 0; lastTalkRoot = eRoot; sepSinceTalk = false;
           } else {
             lastEvent = e.ref || "";
             lastEventId = e.id || "";

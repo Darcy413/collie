@@ -1981,7 +1981,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .wd-thread > .thread-skel,
   .wd-thread .thread-skel .sk,
   .wd-skel-veil,
-  .thread-entry, .thread-entry .te-chev, .td-worker, .td-cbox, .td-text .att a {
+  .td-worker, .td-cbox, .td-text .att a {
     transition: none !important;
     animation: none !important;
   }

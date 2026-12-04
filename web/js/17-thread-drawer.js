@@ -29,7 +29,7 @@
         for (const el of box.querySelectorAll(".in-active-thread")) {
           if (!curRoot || el.dataset.threadRoot !== curRoot) el.classList.remove("in-active-thread");
         }
-        for (const btn of box.querySelectorAll(".thread-entry.active, .focus-btn.active")) {
+        for (const btn of box.querySelectorAll(".re[data-open-thread].active, .focus-btn.active")) {
           if (!curRoot || btn.dataset.openThread !== curRoot) {
             btn.classList.remove("active");
             btn.setAttribute("aria-expanded", "false");
@@ -41,7 +41,7 @@
         for (const el of box.querySelectorAll(`.say[data-thread-root="${escRoot}"], .mine[data-thread-root="${escRoot}"]`)) {
           el.classList.add("in-active-thread");
         }
-        for (const btn of box.querySelectorAll(`.thread-entry[data-open-thread="${escRoot}"], .focus-btn[data-open-thread="${escRoot}"]`)) {
+        for (const btn of box.querySelectorAll(`.re[data-open-thread="${escRoot}"], .focus-btn[data-open-thread="${escRoot}"]`)) {
           btn.classList.add("active");
           btn.setAttribute("aria-expanded", "true");
         }

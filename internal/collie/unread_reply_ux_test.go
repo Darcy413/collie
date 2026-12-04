@@ -564,7 +564,7 @@ const mkEntry = (num, role, text, extra = {}) => ({
   const beforeScroll = scroller.scrollTop;
   const mineCountBefore = (threadBox.innerHTML.match(/class="mine/g) || []).length;
 
-  // B1) Non-bottom custom supplement on decision card e5 -> in_place=true, 0px drift, 0 stray bottom bubble, ↳ 1 条回复
+  // B1) Non-bottom custom supplement on decision card e5 -> in_place=true, 0px drift, 0 stray bottom bubble, no redundant ↳ N 条回复 bar
   await T.submitInlineDecision("e5", "先合入主分支，顺便更新说明");
   const sayInPlaceReq = fetchCalls.find((c) => c.url.includes("/api/super/say") && c.body?.re === "e5");
   assert.ok(sayInPlaceReq, "must POST /api/super/say for e5 supplement");
@@ -574,7 +574,7 @@ const mkEntry = (num, role, text, extra = {}) => ({
   const mineCountAfter = (threadBox.innerHTML.match(/class="mine/g) || []).length;
   assert.equal(mineCountAfter, mineCountBefore, "in-place supplement must emit ZERO stray .mine bubbles at main bottom");
   assert.ok(threadBox.innerHTML.includes("先合入主分支，顺便更新说明"), "in-place receipt shows concise summary right under e5");
-  assert.ok(threadBox.innerHTML.includes("1 条回复"), "in-place reply immediately surfaces ↳ 1 条回复 thread pill on e5");
+  assert.ok(!threadBox.innerHTML.includes("thread-entry") && threadBox.innerHTML.includes('class="focus-btn" data-open-thread="e5"'), "Plan A omits bottom ↳ N 条回复 pill and keeps focus-btn for e5");
 
   // B2) Non-bottom direct quote on non-decision message e6 via #super-composer -> in_place=true, 0px drift, .inplace-receipt
   fetchCalls.length = 0;
