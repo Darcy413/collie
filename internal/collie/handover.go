@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -167,12 +168,90 @@ func shouldRotateIdleColdCache(kind string, u ctxUsage, rotatePct int, idleDur t
 	return idleDur >= p.ttl && u.Used >= p.minTokens
 }
 
+const activeHandoverKVKey = "active_handover"
+
+type activeHandoverMarker struct {
+	At      time.Time `json:"at"`
+	Kind    string    `json:"kind,omitempty"`
+	Session string    `json:"session,omitempty"`
+	Pane    string    `json:"pane,omitempty"`
+	Pct     int       `json:"pct,omitempty"`
+	Worked  bool      `json:"worked,omitempty"`
+}
+
 type handover struct {
 	at      time.Time
 	kind    string
 	session string
+	pane    string
 	pct     int
 	worked  bool // the router picked up the flush prompt
+}
+
+func (sp *Super) setActiveHandover(h *handover) {
+	if sp == nil || sp.db == nil || h == nil {
+		return
+	}
+	m := activeHandoverMarker{
+		At:      h.at,
+		Kind:    h.kind,
+		Session: strings.TrimSpace(h.session),
+		Pane:    strings.TrimSpace(h.pane),
+		Pct:     h.pct,
+		Worked:  h.worked,
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, activeHandoverKVKey, string(b))
+}
+
+func (sp *Super) clearActiveHandover() {
+	if sp == nil || sp.db == nil {
+		return
+	}
+	sp.db.Exec(`DELETE FROM kv WHERE k=?`, activeHandoverKVKey)
+}
+
+func (sp *Super) loadActiveHandover() (activeHandoverMarker, bool) {
+	if sp == nil || sp.db == nil {
+		return activeHandoverMarker{}, false
+	}
+	var raw string
+	if sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, activeHandoverKVKey).Scan(&raw) != nil || strings.TrimSpace(raw) == "" {
+		return activeHandoverMarker{}, false
+	}
+	var m activeHandoverMarker
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return activeHandoverMarker{}, false
+	}
+	if m.Session == "" && m.Pane == "" {
+		return activeHandoverMarker{}, false
+	}
+	if m.At.IsZero() {
+		m.At = time.Now()
+	}
+	return m, true
+}
+
+func (h *handover) matchesPaneOrSession(pane, kind, session string) bool {
+	if h == nil {
+		return false
+	}
+	pane = strings.TrimSpace(pane)
+	session = strings.TrimSpace(session)
+	if session != "" && strings.TrimSpace(h.session) != "" && session == strings.TrimSpace(h.session) {
+		if kind == "" || h.kind == "" || canonicalSessionKind(normalizeRouterLiveKind(kind)) == canonicalSessionKind(normalizeRouterLiveKind(h.kind)) {
+			return true
+		}
+	}
+	if pane != "" && strings.TrimSpace(h.pane) != "" && pane == strings.TrimSpace(h.pane) {
+		if session == "" || strings.TrimSpace(h.session) == "" || session == strings.TrimSpace(h.session) {
+			return true
+		}
+	}
+	return false
 }
 
 func (sp *Super) handingOver() bool {
@@ -309,12 +388,27 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 
 	idle := a.Status == "idle" || a.Status == "done"
 	if h != nil {
+		// If a newer canonical router has already replaced the handover pane/session
+		// (for example across a hub restart right after handover), retire the stale
+		// handover marker without restarting the healthy canonical router.
+		if !h.matchesPaneOrSession(a.Pane, kind, sess) &&
+			((h.pane != "" && a.Pane != "" && a.Pane != h.pane) || (h.session != "" && sess != "" && sess != h.session)) &&
+			!sp.isEndedRouterSession(kind, sess) {
+			sp.retireSupersededHandover(ctx, h, a, now)
+			return
+		}
+		var persistWorked *handover
 		sp.mu.Lock()
-		if a.Status == "working" {
+		if a.Status == "working" && !h.worked {
 			h.worked = true
+			cp := *h
+			persistWorked = &cp
 		}
 		worked := h.worked
 		sp.mu.Unlock()
+		if persistWorked != nil {
+			sp.setActiveHandover(persistWorked)
+		}
 		wait := now.Sub(h.at)
 		if (worked && idle && wait > 5*time.Second) || (!worked && idle && wait > 90*time.Second) || wait > 5*time.Minute {
 			sp.finishHandover(ctx, h)
@@ -335,8 +429,9 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 		log.Printf("handover prompt: %v", err)
 		return
 	}
+	hNew := &handover{at: now, kind: kind, session: sess, pane: a.Pane, pct: u.Pct()}
 	sp.mu.Lock()
-	sp.handover = &handover{at: now, kind: kind, session: sess, pct: u.Pct()}
+	sp.handover = hNew
 	sp.routerIdleSince = time.Time{}
 	notice := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
 	if reason == "tokens" && u.Pct() < at {
@@ -344,6 +439,7 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	}
 	sp.addEntryLocked("event", mainThread, notice, "", "info")
 	sp.mu.Unlock()
+	sp.setActiveHandover(hNew)
 }
 
 // maybeRotateIdleColdRouter checks whether an idle router about to be woken
@@ -496,12 +592,16 @@ func (sp *Super) handoverPrompt(u ctxUsage) string {
 	if u.Used >= routerRotateMaxTokens {
 		sizeDesc = fmt.Sprintf("%d%% full (about %dK tokens)", u.Pct(), (u.Used+500)/1000)
 	}
-	return fmt.Sprintf(`[collie] Handover. Your context window is %s, so Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
+	memRef := "memory/"
+	if mdir := sp.resolvedMemDir(); mdir != "" {
+		memRef = filepath.ToSlash(mdir) + "/"
+	}
+	return fmt.Sprintf(`[collie] Handover. Your context window is %s, so Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except %s (layout in ROUTER.md), so bring it up to date now:
 - instructions.md: every standing instruction or preference the human gave; merge duplicates.
 - tasks/: skip one-off single-worker jobs (%s list is the live source of truth); keep only ≤1 KB pointer files (goal, worker/timer pointers, next step) for multi-step work or items waiting on the human, external replies, or a timer. Put umbrella plans/queues in notes/<topic>.md or okr.md, and move finished ones to tasks/done/ (the hub maintains tasks/index.md automatically).
 - notes/: what you learned that will matter later; keep notes/index.md in step.
 Keep the up-front files (instructions.md, notes/index.md, tasks/index.md) under ~%d KB together, and keep open tasks ≤1.5 KB and main notes ≤10 KB.%s
-This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, sizeDesc, sp.cliBin(), upFrontBudget/1024, func() string {
+This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, sizeDesc, memRef, sp.cliBin(), upFrontBudget/1024, func() string {
 		if sp.legacyMemory() {
 			return "\n" + migrateNote
 		}
@@ -556,11 +656,59 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 		log.Printf("manual handover prompt: %v", err)
 		return 0, fmt.Errorf("deliver handover prompt: %w", err)
 	}
+	hNew := &handover{at: time.Now(), kind: kind, session: sess, pane: a.Pane, pct: u.Pct()}
 	sp.mu.Lock()
-	sp.handover = &handover{at: time.Now(), kind: kind, session: sess, pct: u.Pct()}
+	sp.handover = hNew
 	sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct()), "", "info")
 	sp.mu.Unlock()
+	sp.setActiveHandover(hNew)
 	return u.Pct(), nil
+}
+
+// retireSupersededHandover archives an obsolete handover marker when a newer
+// canonical router is already running (e.g. after a hub restart mid-handover),
+// closes only the old handover pane if it still lingers, and leaves the newer
+// canonical router untouched.
+func (sp *Super) retireSupersededHandover(ctx context.Context, h *handover, canonical liveAgent, now time.Time) {
+	if sp == nil || h == nil {
+		return
+	}
+	if h.session != "" && sp.s != nil && !sp.isEndedRouterSession(h.kind, h.session) {
+		endedAt := now
+		if endedAt.IsZero() {
+			endedAt = time.Now()
+		}
+		hAt := h.at
+		if hAt.IsZero() {
+			hAt = endedAt
+		}
+		sp.s.remember(&Ended{
+			Kind:    h.kind,
+			Cwd:     sp.routerDir(),
+			Name:    routerName,
+			Session: h.session,
+			Ended:   endedAt,
+			Title:   "Collie · 交接前的会话（" + hAt.Format("01-02 15:04") + "）",
+		})
+	}
+	if h.pane != "" && h.pane != canonical.Pane {
+		sp.closeRouterPaneOnly(ctx, h.pane, canonical.Pane)
+	}
+	if canonical.Pane != "" && sp.s != nil && sp.s.herdr != nil {
+		sp.s.herdr.Remember(canonical.Pane, routerName)
+	}
+	sp.mu.Lock()
+	if sp.handover == h || (sp.handover != nil && sp.handover.matchesPaneOrSession(h.pane, h.kind, h.session)) {
+		sp.handover = nil
+	}
+	sp.routerUsage = ctxUsage{}
+	sp.routerPrevUnflushed = nil
+	if canonical.Pane != "" {
+		sp.observeCanonicalRouterLocked(canonical, now)
+	}
+	sp.mu.Unlock()
+	sp.clearActiveHandover()
+	log.Printf("handover: retired superseded handover pane=%s session=%s in favor of canonical pane=%s session=%s", h.pane, h.session, canonical.Pane, canonical.Session)
 }
 
 func (sp *Super) finishHandover(ctx context.Context, h *handover) {
@@ -568,11 +716,20 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	audit := sp.auditMemoryBudget()
 	log.Printf("handover memory audit: %s", audit.dreamStatsLine())
 
-	e := &Ended{
-		Kind: h.kind, Cwd: sp.routerDir(), Name: routerName, Session: h.session, Ended: time.Now(),
-		Title: "Collie · 交接前的会话（" + h.at.Format("01-02 15:04") + "）",
+	var histRef string
+	if h != nil && h.session != "" && sp.s != nil {
+		e := &Ended{
+			Kind: h.kind, Cwd: sp.routerDir(), Name: routerName, Session: h.session, Ended: time.Now(),
+			Title: "Collie · 交接前的会话（" + h.at.Format("01-02 15:04") + "）",
+		}
+		sp.s.remember(e)
+		if e.ID != "" {
+			histRef = "h:" + e.ID
+		}
 	}
-	sp.s.remember(e)
+	if h != nil && h.pane != "" {
+		sp.closeRouterPaneOnly(ctx, h.pane, "")
+	}
 	if err := sp.RestartRouter(ctx); err != nil {
 		log.Printf("handover restart: %v", err)
 	}
@@ -586,6 +743,7 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
 	sp.routerPrevUnflushed = nil
-	sp.addEntryLocked("event", mainThread, msg, "h:"+e.ID, "info")
+	sp.addEntryLocked("event", mainThread, msg, histRef, "info")
 	sp.mu.Unlock()
+	sp.clearActiveHandover()
 }

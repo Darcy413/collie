@@ -83,6 +83,10 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 				}
 			}
 		}
+		var explicitSess string
+		if paneID != "" && sp.s != nil {
+			explicitSess = sp.s.boundSessionFor(rkind, paneID)
+		}
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		he = nil
@@ -106,6 +110,15 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		sp.routerErr = nil
 		sp.routerFresh = true
 		sp.routerWasAlive = true
+		if paneID != "" {
+			sp.recordCanonicalRouterLaunchLocked(paneID, rkind, explicitSess, sp.now())
+			if !eff.AskPermissions {
+				if sp.bypassVerified == nil {
+					sp.bypassVerified = map[string]bool{}
+				}
+				sp.bypassVerified[paneID] = true
+			}
+		}
 		sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
 	}()
 }
@@ -172,7 +185,405 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerIdleCheckedAt = time.Time{}
 	sp.routerStaleWorking = false
 	sp.routerIdleSince = time.Time{}
+	sp.routerNeedsBypassRelaunch = false
+	sp.routerBypassPane = ""
+	sp.routerBypassSession = ""
 	delete(sp.lastScreen, routerName)
+}
+
+const routerCanonicalKVKey = "router_canonical"
+
+// routerCanonicalState tracks the active canonical router pane and session
+// across Hub restarts and handovers so self-healing recovery never resurrects
+// an obsolete generation into a duplicate router pane.
+type routerCanonicalState struct {
+	PaneID     string    `json:"pane_id,omitempty"`
+	Kind       string    `json:"kind,omitempty"`
+	Session    string    `json:"session,omitempty"`
+	Generation uint64    `json:"generation,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at,omitempty"`
+}
+
+func (sp *Super) routerCanonicalLocked() *routerCanonicalState {
+	if sp == nil {
+		return nil
+	}
+	if !sp.routerCanonicalLoaded && sp.db != nil {
+		sp.routerCanonicalLoaded = true
+		var raw string
+		var st routerCanonicalState
+		if sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, routerCanonicalKVKey).Scan(&raw) == nil &&
+			json.Unmarshal([]byte(raw), &st) == nil &&
+			(st.PaneID != "" || st.Session != "") {
+			st.Kind = canonicalSessionKind(normalizeRouterLiveKind(st.Kind))
+			sp.routerCanonical = &st
+		}
+	}
+	return sp.routerCanonical
+}
+
+func (sp *Super) setRouterCanonicalLocked(st *routerCanonicalState) {
+	if sp == nil {
+		return
+	}
+	sp.routerCanonicalLoaded = true
+	if st == nil || (strings.TrimSpace(st.PaneID) == "" && strings.TrimSpace(st.Session) == "") {
+		sp.routerCanonical = nil
+		if sp.db != nil {
+			sp.db.Exec(`DELETE FROM kv WHERE k=?`, routerCanonicalKVKey)
+		}
+		return
+	}
+	cp := *st
+	cp.PaneID = strings.TrimSpace(cp.PaneID)
+	cp.Kind = canonicalSessionKind(normalizeRouterLiveKind(cp.Kind))
+	cp.Session = strings.TrimSpace(cp.Session)
+	sp.routerCanonical = &cp
+	if sp.db != nil {
+		if b, err := json.Marshal(&cp); err == nil {
+			sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, routerCanonicalKVKey, string(b))
+		}
+	}
+}
+
+func (sp *Super) recordCanonicalRouterLaunchLocked(paneID, kind, session string, now time.Time) {
+	if sp == nil {
+		return
+	}
+	paneID = strings.TrimSpace(paneID)
+	session = strings.TrimSpace(session)
+	if paneID == "" && session == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var gen uint64
+	if prev := sp.routerCanonicalLocked(); prev != nil {
+		gen = prev.Generation
+	}
+	sp.setRouterCanonicalLocked(&routerCanonicalState{
+		PaneID:     paneID,
+		Kind:       kind,
+		Session:    session,
+		Generation: gen + 1,
+		UpdatedAt:  now,
+	})
+}
+
+func (sp *Super) observeCanonicalRouterLocked(a liveAgent, now time.Time) {
+	if sp == nil || strings.TrimSpace(a.Pane) == "" {
+		return
+	}
+	pane := strings.TrimSpace(a.Pane)
+	kind := canonicalSessionKind(normalizeRouterLiveKind(a.Kind))
+	sess := strings.TrimSpace(a.Session)
+	cur := sp.routerCanonicalLocked()
+	if cur == nil {
+		sp.setRouterCanonicalLocked(&routerCanonicalState{
+			PaneID:     pane,
+			Kind:       kind,
+			Session:    sess,
+			Generation: 1,
+			UpdatedAt:  now,
+		})
+		return
+	}
+	if cur.PaneID == pane {
+		if (sess != "" && cur.Session != sess) || (kind != "" && cur.Kind != kind) {
+			next := *cur
+			if kind != "" {
+				next.Kind = kind
+			}
+			if sess != "" {
+				next.Session = sess
+			}
+			next.UpdatedAt = now
+			sp.setRouterCanonicalLocked(&next)
+		}
+		return
+	}
+	if sess != "" && cur.Session != "" && cur.Session == sess {
+		// Same canonical session restored under a new pane ID after herdr restart.
+		next := *cur
+		next.PaneID = pane
+		if kind != "" {
+			next.Kind = kind
+		}
+		next.UpdatedAt = now
+		sp.setRouterCanonicalLocked(&next)
+	}
+}
+
+// isEndedRouterSession reports whether (kind, session) was already archived as
+// a retired local router session (e.g. completed handover, idle rotation,
+// fallback switch, or dream). Must be called WITHOUT holding sp.mu.
+func (sp *Super) isEndedRouterSession(kind, session string) bool {
+	if sp == nil {
+		return false
+	}
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return false
+	}
+	kind = canonicalSessionKind(normalizeRouterLiveKind(kind))
+	matches := func(e *Ended) bool {
+		if e == nil || e.Name != routerName || e.Machine != "" || strings.TrimSpace(e.Session) != session {
+			return false
+		}
+		if kind != "" && e.Kind != "" && canonicalSessionKind(normalizeRouterLiveKind(e.Kind)) != kind {
+			return false
+		}
+		return true
+	}
+	if sp.db != nil {
+		var raw string
+		if sp.db.QueryRow(`SELECT v FROM kv WHERE k='ended_sessions'`).Scan(&raw) == nil && strings.TrimSpace(raw) != "" {
+			var list []*Ended
+			if json.Unmarshal([]byte(raw), &list) == nil {
+				for _, e := range list {
+					if matches(e) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	rdir := ""
+	if sp.dir != "" {
+		rdir = sp.routerDir()
+	}
+	history.Lock()
+	defer history.Unlock()
+	if sp.s != nil {
+		sp.s.loadHistory()
+	}
+	for _, e := range history.list {
+		if !matches(e) {
+			continue
+		}
+		if rdir != "" && e.Cwd != "" && !sameCleanPath(e.Cwd, rdir) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (sp *Super) workspaceOfPane(ctx context.Context, paneID string) string {
+	paneID = strings.TrimSpace(paneID)
+	if paneID == "" {
+		return ""
+	}
+	if sp != nil && sp.s != nil && sp.s.herdr != nil {
+		var p Pane
+		if err := sp.s.herdr.Call(ctx, "pane.get", map[string]any{"pane_id": paneID}, &struct {
+			Pane *Pane `json:"pane"`
+		}{&p}); err == nil && strings.TrimSpace(p.WorkspaceID) != "" {
+			return strings.TrimSpace(p.WorkspaceID)
+		}
+	}
+	local, machine := split(paneID)
+	if ws, _, ok := strings.Cut(local, ":"); ok && ws != "" {
+		return join(ws, machine)
+	}
+	return ""
+}
+
+func (sp *Super) clearRouterBypassState(paneID string) {
+	if sp == nil {
+		return
+	}
+	paneID = strings.TrimSpace(paneID)
+	sp.mu.Lock()
+	if paneID != "" && sp.bypassVerified != nil {
+		delete(sp.bypassVerified, paneID)
+	}
+	if paneID == "" || sp.routerBypassPane == "" || sp.routerBypassPane == paneID {
+		sp.routerNeedsBypassRelaunch = false
+		sp.routerBypassPane = ""
+		sp.routerBypassSession = ""
+	}
+	sp.mu.Unlock()
+}
+
+// closeRouterPaneOnly closes ONLY obsoletePane's workspace without closing
+// keepPane or unrelated router workspaces, and cleans up stale state bound to
+// obsoletePane.
+func (sp *Super) closeRouterPaneOnly(ctx context.Context, obsoletePane, keepPane string) {
+	if sp == nil {
+		return
+	}
+	obsoletePane = strings.TrimSpace(obsoletePane)
+	keepPane = strings.TrimSpace(keepPane)
+	if obsoletePane == "" || obsoletePane == keepPane {
+		return
+	}
+	if sp.s != nil && sp.s.herdr != nil {
+		closeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		obsWS := sp.workspaceOfPane(closeCtx, obsoletePane)
+		keepWS := ""
+		if keepPane != "" {
+			keepWS = sp.workspaceOfPane(closeCtx, keepPane)
+		}
+		if obsWS != "" && (keepWS == "" || obsWS != keepWS) {
+			sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": obsWS}, nil)
+		}
+		sp.s.herdr.ForgetPane(obsoletePane)
+	}
+	sp.clearRouterBypassState(obsoletePane)
+}
+
+func (sp *Super) liveLocalRouterAgents(ctx context.Context) ([]liveAgent, bool) {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil {
+		return nil, false
+	}
+	_, _, candidates, answered, ok := sp.liveSnapshotWithRouters(ctx)
+	if !ok || !answered[""] {
+		return nil, false
+	}
+	return candidates, true
+}
+
+// checkRouterSessionObsolete verifies before any router self-heal/resurrection
+// whether (oldPane, kind, sessionID) has already completed handover, is part
+// of an active/persisted handover, or has been superseded by a newer canonical
+// router. Must be called WITHOUT holding sp.mu.
+func (sp *Super) checkRouterSessionObsolete(ctx context.Context, oldPane, kind, sessionID string) (obsolete bool, reason string, keepPane string) {
+	if sp == nil {
+		return false, "", ""
+	}
+	oldPane = strings.TrimSpace(oldPane)
+	sessionID = strings.TrimSpace(sessionID)
+	canonKind := canonicalSessionKind(normalizeRouterLiveKind(kind))
+
+	sp.mu.Lock()
+	var hCopy *handover
+	if sp.handover != nil {
+		cp := *sp.handover
+		hCopy = &cp
+	}
+	var canonCopy *routerCanonicalState
+	if c := sp.routerCanonicalLocked(); c != nil {
+		cp := *c
+		canonCopy = &cp
+	}
+	verified := make(map[string]bool, len(sp.bypassVerified))
+	for k, v := range sp.bypassVerified {
+		verified[k] = v
+	}
+	sp.mu.Unlock()
+
+	if hCopy == nil {
+		if hm, ok := sp.loadActiveHandover(); ok {
+			hCopy = &handover{
+				at:      hm.At,
+				kind:    hm.Kind,
+				session: hm.Session,
+				pane:    hm.Pane,
+				pct:     hm.Pct,
+				worked:  hm.Worked,
+			}
+		}
+	}
+
+	liveRouters, liveOK := sp.liveLocalRouterAgents(ctx)
+	findBestKeep := func() string {
+		var best string
+		bestScore := -1
+		for _, a := range liveRouters {
+			if a.Pane == "" || a.Pane == oldPane {
+				continue
+			}
+			if a.Session != "" && sp.isEndedRouterSession(a.Kind, a.Session) {
+				continue
+			}
+			if hCopy != nil && hCopy.matchesPaneOrSession(a.Pane, a.Kind, a.Session) {
+				continue
+			}
+			score := 1
+			if canonCopy != nil {
+				if canonCopy.PaneID != "" && a.Pane == canonCopy.PaneID {
+					score += 200
+				}
+				if canonCopy.Session != "" && a.Session != "" && a.Session == canonCopy.Session {
+					score += 150
+				}
+			}
+			if verified[a.Pane] {
+				score += 50
+			}
+			if a.Ready {
+				score += 10
+			}
+			if score > bestScore {
+				bestScore = score
+				best = a.Pane
+			}
+		}
+		return best
+	}
+
+	// 1. Session already archived as a completed handover / rotated router.
+	if sessionID != "" && sp.isEndedRouterSession(canonKind, sessionID) {
+		return true, "session_ended_handover", findBestKeep()
+	}
+
+	// 2. Session or pane matches an in-flight or persisted handover across Hub restart.
+	if hCopy != nil && hCopy.matchesPaneOrSession(oldPane, canonKind, sessionID) {
+		return true, "handover_in_progress", findBestKeep()
+	}
+
+	// 3. Superseded by persisted/in-memory canonical router state.
+	if canonCopy != nil {
+		if canonCopy.Session != "" && sessionID != "" && canonCopy.Session != sessionID {
+			return true, "superseded_by_canonical_session", findBestKeep()
+		}
+		if canonCopy.PaneID != "" && oldPane != "" && canonCopy.PaneID != oldPane {
+			for _, a := range liveRouters {
+				if a.Pane == canonCopy.PaneID && (a.Session == "" || !sp.isEndedRouterSession(a.Kind, a.Session)) {
+					return true, "superseded_by_canonical_pane", canonCopy.PaneID
+				}
+			}
+		}
+	}
+
+	// 4. Fresh live herdr verification guards against TOCTOU races and dual routers.
+	if liveOK {
+		var oldLive *liveAgent
+		for i := range liveRouters {
+			if liveRouters[i].Pane == oldPane {
+				cp := liveRouters[i]
+				oldLive = &cp
+				break
+			}
+		}
+		if oldLive == nil {
+			return true, "pane_no_longer_live", findBestKeep()
+		}
+		liveSess := strings.TrimSpace(oldLive.Session)
+		if liveSess != "" && sp.isEndedRouterSession(firstNonEmpty(oldLive.Kind, canonKind), liveSess) {
+			return true, "session_ended_handover", findBestKeep()
+		}
+		if sessionID != "" && liveSess != "" && liveSess != sessionID {
+			return true, "session_changed", oldPane
+		}
+		if keep := findBestKeep(); keep != "" {
+			for _, a := range liveRouters {
+				if a.Pane != keep {
+					continue
+				}
+				if (canonCopy != nil && (a.Pane == canonCopy.PaneID || (canonCopy.Session != "" && a.Session == canonCopy.Session))) ||
+					(a.Session != "" && sessionID != "" && a.Session != sessionID) ||
+					verified[a.Pane] {
+					return true, "superseded_by_live_canonical", keep
+				}
+			}
+		}
+	}
+
+	return false, "", ""
 }
 
 func (sp *Super) closeRouterWorkspaces(ctx context.Context, paneID string) {
@@ -396,6 +807,7 @@ func (sp *Super) writeRouterFiles() error {
 	layout := "   " + strings.ReplaceAll(memoryLayout, "\n", "\n   ")
 	doc := strings.NewReplacer(
 		"{{LAYOUT}}", layout,
+		"{{MEMDIR}}", sp.routerMemDisplayDir(),
 		"{{BIN}}", bin,
 		"{{WORDS}}", fmt.Sprint(words),
 		"{{WKIND}}", wkind,
@@ -1072,22 +1484,30 @@ func (sp *Super) routerArgsLocked() []string {
 // relaunchRouterWithFlags losslessly relaunches a live router pane whose
 // process argv drifted from the configured bypass/model flags (for example
 // after herdr restarts and restores a bare `agy --conversation <id>` pane).
+// Before resurrecting oldPane/sessionID, it verifies that the session has not
+// completed handover or been superseded by a newer canonical router.
 func (sp *Super) relaunchRouterWithFlags(ctx context.Context, oldPane, canonKind, sessionID string) bool {
+	relaunched, _, _ := sp.relaunchRouterWithFlagsResult(ctx, oldPane, canonKind, sessionID)
+	return relaunched
+}
+
+func (sp *Super) relaunchRouterWithFlagsResult(ctx context.Context, oldPane, canonKind, sessionID string) (relaunched bool, retired bool, keepPane string) {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil || oldPane == "" {
-		return false
+		return false, false, ""
 	}
 	now := sp.now()
 	sp.mu.Lock()
 	if sp.routerLaunching || sp.handover != nil || sp.dream != nil || sp.hubUpdating {
 		sp.mu.Unlock()
-		return false
+		return false, false, ""
 	}
 	if sp.bypassRelaunchAt == nil {
 		sp.bypassRelaunchAt = map[string]time.Time{}
 	}
-	if last := sp.bypassRelaunchAt[routerName]; !last.IsZero() && now.Sub(last) < 45*time.Second {
+	prevRelaunchAt := sp.bypassRelaunchAt[routerName]
+	if !prevRelaunchAt.IsZero() && now.Sub(prevRelaunchAt) < 45*time.Second {
 		sp.mu.Unlock()
-		return false
+		return false, false, ""
 	}
 	eff := sp.effectiveRouterSettingsLocked()
 	rkind := kinds[eff.RouterKind]
@@ -1096,11 +1516,13 @@ func (sp *Super) relaunchRouterWithFlags(ctx context.Context, oldPane, canonKind
 	}
 	if !isNativeBypassCheckedKind(rkind) {
 		sp.mu.Unlock()
-		return false
+		return false, false, ""
 	}
 	sp.routerLaunching = true
 	sp.bypassRelaunchAt[routerName] = now
 	sp.routerNeedsBypassRelaunch = false
+	sp.routerBypassPane = ""
+	sp.routerBypassSession = ""
 	routerArgs := sp.routerArgsLocked()
 	launchCfg := routerLaunchOf(eff)
 	runCfg := [2]string{eff.RouterModel, effectiveEffort(eff.RouterKind, eff.RouterModel, eff.RouterEffort)}
@@ -1112,14 +1534,67 @@ func (sp *Super) relaunchRouterWithFlags(ctx context.Context, oldPane, canonKind
 		sp.mu.Unlock()
 	}()
 
+	sessionID = strings.TrimSpace(sessionID)
+	if obsolete, reason, keep := sp.checkRouterSessionObsolete(ctx, oldPane, rkind, sessionID); obsolete {
+		log.Printf("router bypass self-heal skipped (obsolete=%s): pane=%s kind=%s session=%s keep=%s", reason, oldPane, rkind, sessionID, keep)
+		retiredOld := false
+		switch reason {
+		case "pane_no_longer_live":
+			if oldPane != keep {
+				sp.s.herdr.ForgetPane(oldPane)
+			}
+			sp.clearRouterBypassState(oldPane)
+			retiredOld = true
+		case "session_changed":
+			sp.clearRouterBypassState(oldPane)
+		case "handover_in_progress":
+			// Handover is still finishing or waiting to retire cleanly; clear stale
+			// bypass self-heal flags without killing a pane that may still be flushing
+			// memory unless a newer canonical router already replaced it.
+			if keep != "" && keep != oldPane {
+				sp.closeRouterPaneOnly(ctx, oldPane, keep)
+				retiredOld = true
+			} else {
+				sp.clearRouterBypassState(oldPane)
+			}
+		default:
+			if oldPane != keep {
+				sp.closeRouterPaneOnly(ctx, oldPane, keep)
+				retiredOld = true
+			} else {
+				sp.clearRouterBypassState(oldPane)
+			}
+		}
+		if keep != "" {
+			sp.s.herdr.Remember(keep, routerName)
+		}
+		sp.mu.Lock()
+		if sp.bypassRelaunchAt != nil && sp.bypassRelaunchAt[routerName].Equal(now) {
+			if prevRelaunchAt.IsZero() {
+				delete(sp.bypassRelaunchAt, routerName)
+			} else {
+				sp.bypassRelaunchAt[routerName] = prevRelaunchAt
+			}
+		}
+		sp.mu.Unlock()
+		return false, retiredOld, keep
+	}
+
+	sp.mu.Lock()
+	if sp.handover != nil || sp.dream != nil || sp.hubUpdating {
+		sp.mu.Unlock()
+		return false, false, ""
+	}
+	sp.mu.Unlock()
+
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router bypass relaunch: writeRouterFiles: %v", err)
 	}
 	closeCtx, closeCancel := context.WithTimeout(ctx, 8*time.Second)
-	sp.closeRouterWorkspaces(closeCtx, oldPane)
+	sp.closeRouterPaneOnly(closeCtx, oldPane, "")
 	closeCancel()
 
-	args := append(resumeArgs(rkind, strings.TrimSpace(sessionID)), routerArgs...)
+	args := append(resumeArgs(rkind, sessionID), routerArgs...)
 	lctx, lcancel := context.WithTimeout(ctx, 90*time.Second)
 	paneID, _, err := sp.s.startAgent(lctx, "", rkind, routerName, sp.routerDir(), routerLabel, args)
 	lcancel()
@@ -1129,15 +1604,17 @@ func (sp *Super) relaunchRouterWithFlags(ctx context.Context, oldPane, canonKind
 		log.Printf("router bypass relaunch failed (kind=%s session=%s): %v", rkind, sessionID, err)
 		sp.mu.Lock()
 		sp.routerNeedsBypassRelaunch = true
+		sp.routerBypassPane = oldPane
+		sp.routerBypassSession = sessionID
 		sp.mu.Unlock()
-		return false
+		return false, false, ""
 	}
 
 	sp.mu.Lock()
 	sp.setRouterRun(runCfg)
 	sp.setRouterLaunch(launchCfg)
 	sp.routerWasAlive = true
-	if strings.TrimSpace(sessionID) == "" {
+	if sessionID == "" {
 		sp.routerFresh = true
 	}
 	if sp.bypassVerified == nil {
@@ -1146,10 +1623,11 @@ func (sp *Super) relaunchRouterWithFlags(ctx context.Context, oldPane, canonKind
 	delete(sp.bypassVerified, oldPane)
 	if paneID != "" {
 		sp.bypassVerified[paneID] = true
+		sp.recordCanonicalRouterLaunchLocked(paneID, rkind, sessionID, sp.now())
 	}
 	sp.mu.Unlock()
-	log.Printf("router bypass relaunch succeeded: kind=%s pane=%s->%s resumed=%v", rkind, oldPane, paneID, strings.TrimSpace(sessionID) != "")
-	return true
+	log.Printf("router bypass relaunch succeeded: kind=%s pane=%s->%s resumed=%v", rkind, oldPane, paneID, sessionID != "")
+	return true, false, paneID
 }
 
 // The model and effort the router was launched with, kept across hub restarts.

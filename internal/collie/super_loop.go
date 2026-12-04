@@ -117,16 +117,22 @@ func (sp *Super) liveAgentsWithStatus(ctx context.Context) (map[string]liveAgent
 }
 
 func (sp *Super) liveSnapshot(ctx context.Context) (map[string]liveAgent, map[string]liveAgent, map[string]bool, bool) {
+	live, byPane, _, answered, ok := sp.liveSnapshotWithRouters(ctx)
+	return live, byPane, answered, ok
+}
+
+func (sp *Super) liveSnapshotWithRouters(ctx context.Context) (map[string]liveAgent, map[string]liveAgent, []liveAgent, map[string]bool, bool) {
 	if sp.s == nil || sp.s.herdr == nil {
-		return nil, nil, nil, false
+		return nil, nil, nil, nil, false
 	}
 	list, answered, err := sp.s.herdr.AgentsWithStatus(ctx)
 	if err != nil {
-		return nil, nil, answered, false
+		return nil, nil, nil, answered, false
 	}
 	sp.s.recordLiveHerdrSessions(list)
 	m := map[string]liveAgent{}
 	byPane := map[string]liveAgent{}
+	var routerCandidates []liveAgent
 	var byMachine map[string]map[string]paneSession
 	for _, a := range list {
 		name := ""
@@ -198,19 +204,256 @@ func (sp *Super) liveSnapshot(ctx context.Context) (map[string]liveAgent, map[st
 				}
 			}
 		}
-		m[name] = la
+		if name == routerName {
+			routerCandidates = append(routerCandidates, la)
+		} else {
+			m[name] = la
+		}
 		if a.PaneID != "" {
 			byPane[a.PaneID] = la
 		}
 	}
-	return m, byPane, answered, true
+	if len(routerCandidates) == 1 {
+		m[routerName] = routerCandidates[0]
+	} else if len(routerCandidates) > 1 {
+		winner, _ := sp.partitionRouterCandidates(routerCandidates)
+		if winner.Pane != "" {
+			m[routerName] = winner
+			sp.s.herdr.Remember(winner.Pane, routerName)
+		}
+	}
+	return m, byPane, routerCandidates, answered, true
+}
+
+// partitionRouterCandidates selects the canonical router winner among multiple
+// local router panes, demoting already-handed-over and stale handover panes so
+// duplicate router panes never hijack routing. Must be called WITHOUT sp.mu.
+func (sp *Super) partitionRouterCandidates(candidates []liveAgent) (winner liveAgent, obsolete []liveAgent) {
+	if len(candidates) == 0 {
+		return liveAgent{}, nil
+	}
+	ended := make([]bool, len(candidates))
+	for i, c := range candidates {
+		if c.Session != "" && sp.isEndedRouterSession(c.Kind, c.Session) {
+			ended[i] = true
+		}
+	}
+
+	sp.mu.Lock()
+	var hCopy *handover
+	if sp.handover != nil {
+		cp := *sp.handover
+		hCopy = &cp
+	}
+	var canonCopy *routerCanonicalState
+	if c := sp.routerCanonicalLocked(); c != nil {
+		cp := *c
+		canonCopy = &cp
+	}
+	verified := make(map[string]bool, len(sp.bypassVerified))
+	for k, v := range sp.bypassVerified {
+		verified[k] = v
+	}
+	sp.mu.Unlock()
+
+	if hCopy == nil {
+		if hm, ok := sp.loadActiveHandover(); ok {
+			hCopy = &handover{
+				at:      hm.At,
+				kind:    hm.Kind,
+				session: hm.Session,
+				pane:    hm.Pane,
+				pct:     hm.Pct,
+				worked:  hm.Worked,
+			}
+		}
+	}
+
+	bestIdx := -1
+	bestScore := -1
+	for i, c := range candidates {
+		if ended[i] {
+			continue
+		}
+		score := 1000
+		if hCopy == nil || !hCopy.matchesPaneOrSession(c.Pane, c.Kind, c.Session) {
+			score += 500
+		}
+		if canonCopy != nil {
+			if canonCopy.PaneID != "" && c.Pane == canonCopy.PaneID {
+				score += 200
+			}
+			if canonCopy.Session != "" && c.Session != "" && c.Session == canonCopy.Session {
+				score += 150
+			}
+		}
+		if verified[c.Pane] {
+			score += 80
+		}
+		if c.Ready {
+			score += 20
+		}
+		if c.Status != "" && c.Status != "unknown" {
+			score += 10
+		}
+		score += i
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+
+	if bestIdx >= 0 {
+		winner = candidates[bestIdx]
+	}
+	for i, c := range candidates {
+		if i == bestIdx {
+			continue
+		}
+		obsolete = append(obsolete, c)
+	}
+	return winner, obsolete
+}
+
+// reconcileRouterHandoverAndDuplicates resolves duplicate local router panes,
+// cleans up obsolete handover markers across Hub restarts, and keeps persisted
+// canonical router state aligned with the active healthy router.
+func (sp *Super) reconcileRouterHandoverAndDuplicates(ctx context.Context, live map[string]liveAgent, routerCandidates []liveAgent, localOK bool, now time.Time) {
+	if sp == nil || !localOK {
+		return
+	}
+	if len(routerCandidates) > 1 {
+		winner, obsolete := sp.partitionRouterCandidates(routerCandidates)
+		if winner.Pane != "" {
+			live[routerName] = winner
+			if sp.s != nil && sp.s.herdr != nil {
+				sp.s.herdr.Remember(winner.Pane, routerName)
+			}
+		} else {
+			delete(live, routerName)
+		}
+		for _, dup := range obsolete {
+			if dup.Pane == "" || dup.Pane == winner.Pane {
+				continue
+			}
+			sp.closeRouterPaneOnly(ctx, dup.Pane, winner.Pane)
+			log.Printf("router dedup: retired obsolete duplicate router pane=%s session=%s (canonical pane=%s session=%s)", dup.Pane, dup.Session, winner.Pane, winner.Session)
+		}
+	}
+
+	sp.mu.Lock()
+	var hCopy *handover
+	if sp.handover != nil {
+		cp := *sp.handover
+		hCopy = &cp
+	}
+	launching := sp.routerLaunching
+	dreaming := sp.dream != nil
+	fresh := sp.routerFresh
+	var canonCopy *routerCanonicalState
+	if c := sp.routerCanonicalLocked(); c != nil {
+		cp := *c
+		canonCopy = &cp
+	}
+	sp.mu.Unlock()
+
+	// Pick up a persisted active_handover marker if present in SQLite (e.g. after Hub restart).
+	if hCopy == nil {
+		if hm, ok := sp.loadActiveHandover(); ok {
+			restored := &handover{
+				at:      hm.At,
+				kind:    hm.Kind,
+				session: hm.Session,
+				pane:    hm.Pane,
+				pct:     hm.Pct,
+				worked:  hm.Worked,
+			}
+			if ra, alive := live[routerName]; alive && !restored.matchesPaneOrSession(ra.Pane, ra.Kind, ra.Session) && !sp.isEndedRouterSession(ra.Kind, ra.Session) {
+				sp.retireSupersededHandover(ctx, restored, ra, now)
+				return
+			}
+			sp.mu.Lock()
+			if sp.handover == nil {
+				sp.handover = restored
+			}
+			cp := *sp.handover
+			hCopy = &cp
+			sp.mu.Unlock()
+		}
+	}
+
+	ra, alive := live[routerName]
+	if hCopy != nil {
+		if alive {
+			if !hCopy.matchesPaneOrSession(ra.Pane, ra.Kind, ra.Session) &&
+				((hCopy.pane != "" && ra.Pane != "" && ra.Pane != hCopy.pane) || (hCopy.session != "" && ra.Session != "" && ra.Session != hCopy.session)) &&
+				!sp.isEndedRouterSession(ra.Kind, ra.Session) {
+				sp.retireSupersededHandover(ctx, hCopy, ra, now)
+			}
+		} else if !launching && !dreaming {
+			// The old router pane undergoing handover is already gone (e.g. closed
+			// during a Hub restart): archive its session and clear the handover guard
+			// so a fresh canonical router can launch cleanly without wedging.
+			if hCopy.session != "" && sp.s != nil && !sp.isEndedRouterSession(hCopy.kind, hCopy.session) {
+				endedAt := now
+				if endedAt.IsZero() {
+					endedAt = time.Now()
+				}
+				hAt := hCopy.at
+				if hAt.IsZero() {
+					hAt = endedAt
+				}
+				sp.s.remember(&Ended{
+					Kind:    hCopy.kind,
+					Cwd:     sp.routerDir(),
+					Name:    routerName,
+					Session: hCopy.session,
+					Ended:   endedAt,
+					Title:   "Collie · 交接前的会话（" + hAt.Format("01-02 15:04") + "）",
+				})
+			}
+			if hCopy.pane != "" {
+				sp.closeRouterPaneOnly(ctx, hCopy.pane, "")
+			}
+			sp.mu.Lock()
+			if sp.handover != nil && sp.handover.matchesPaneOrSession(hCopy.pane, hCopy.kind, hCopy.session) {
+				sp.handover = nil
+			}
+			sp.routerUsage = ctxUsage{}
+			sp.routerPrevUnflushed = nil
+			sp.routerLaunchAt = time.Time{}
+			sp.mu.Unlock()
+			sp.clearActiveHandover()
+			log.Printf("handover: cleared orphaned handover for gone pane=%s session=%s", hCopy.pane, hCopy.session)
+		}
+		return
+	}
+
+	if alive && !fresh && ra.Session != "" && sp.isEndedRouterSession(ra.Kind, ra.Session) && canonCopy != nil &&
+		((canonCopy.Session != "" && canonCopy.Session != ra.Session) || (canonCopy.PaneID != "" && canonCopy.PaneID != ra.Pane)) {
+		// An already-handed-over router pane superseded by a newer canonical router
+		// reappeared alone (e.g. herdr restored an old pane after restart): retire it
+		// so a fresh canonical session starts instead of resurrecting the old one.
+		sp.closeRouterPaneOnly(ctx, ra.Pane, "")
+		delete(live, routerName)
+		log.Printf("router recovery: retired superseded ended router pane=%s session=%s (canonical pane=%s session=%s)", ra.Pane, ra.Session, canonCopy.PaneID, canonCopy.Session)
+		return
+	}
+
+	if alive && !launching {
+		sp.mu.Lock()
+		if !sp.routerLaunching && sp.handover == nil {
+			sp.observeCanonicalRouterLocked(ra, now)
+		}
+		sp.mu.Unlock()
+	}
 }
 
 func (sp *Super) tick(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	snapAt := sp.now()
-	live, liveByPane, answered, ok := sp.liveSnapshot(ctx)
+	live, liveByPane, routerCandidates, answered, ok := sp.liveSnapshotWithRouters(ctx)
 	if !ok {
 		sp.mu.Lock()
 		sp.herdrWasDown = true
@@ -219,6 +462,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	now := sp.now()
 	localOK := answered[""]
+	sp.reconcileRouterHandoverAndDuplicates(ctx, live, routerCandidates, localOK, now)
 
 	type finished struct {
 		w             *Worker
@@ -901,21 +1145,32 @@ func (sp *Super) reconcileLiveBypassFlags(ctx context.Context, live map[string]l
 		return false
 	}
 	if ra, ok := live[routerName]; ok && localOK && ra.Pane != "" && !sp.routerLaunching && !ra.LaunchPending {
+		if sp.routerNeedsBypassRelaunch && sp.routerBypassPane != "" && sp.routerBypassPane != ra.Pane {
+			// A newer router pane already replaced the pane that needed bypass self-heal.
+			sp.routerNeedsBypassRelaunch = false
+			sp.routerBypassPane = ""
+			sp.routerBypassSession = ""
+		}
 		rk := kinds[ra.Kind]
 		if rk == "" {
 			rk = kinds[eff.RouterKind]
 		}
-		if isNativeBypassCheckedKind(rk) && (sp.routerNeedsBypassRelaunch || !sp.bypassVerified[ra.Pane]) {
+		needsHeal := sp.routerNeedsBypassRelaunch && (sp.routerBypassPane == "" || sp.routerBypassPane == ra.Pane)
+		if isNativeBypassCheckedKind(rk) && (needsHeal || !sp.bypassVerified[ra.Pane]) {
 			idle := (ra.Status == "idle" || ra.Status == "done") && sp.routerAskedAt.IsZero() && !sp.routerRetrying
+			sess := strings.TrimSpace(ra.Session)
+			if sess == "" && needsHeal && sp.routerBypassSession != "" {
+				sess = sp.routerBypassSession
+			}
 			checkList = append(checkList, target{
 				isRouter:    true,
 				name:        routerName,
 				pane:        ra.Pane,
 				kind:        rk,
 				status:      ra.Status,
-				session:     strings.TrimSpace(ra.Session),
+				session:     sess,
 				wantModel:   strings.TrimSpace(eff.RouterModel),
-				needsHeal:   sp.routerNeedsBypassRelaunch,
+				needsHeal:   needsHeal,
 				canRelaunch: idle,
 			})
 		}
@@ -980,6 +1235,9 @@ func (sp *Super) reconcileLiveBypassFlags(ctx context.Context, live map[string]l
 			if len(argv) == 0 {
 				continue
 			}
+			if c.session == "" {
+				c.session = explicitSessionArg(c.kind, argv)
+			}
 			drifted = liveArgvMissingBypass(c.kind, argv)
 			if !drifted && c.isRouter {
 				drifted = liveArgvBareRestoreMissingModel(c.kind, c.wantModel, argv)
@@ -997,12 +1255,20 @@ func (sp *Super) reconcileLiveBypassFlags(ctx context.Context, live map[string]l
 		}
 		if c.isRouter {
 			if c.canRelaunch {
-				if sp.relaunchRouterWithFlags(ctx, c.pane, c.kind, c.session) {
+				relaunched, retired, keep := sp.relaunchRouterWithFlagsResult(ctx, c.pane, c.kind, c.session)
+				if relaunched || (retired && (keep == "" || live[routerName].Pane == c.pane)) {
 					routerRelaunched = true
 				}
 			} else {
+				if obsolete, reason, keep := sp.checkRouterSessionObsolete(ctx, c.pane, c.kind, c.session); obsolete {
+					log.Printf("bypass self-heal: skipped deferring obsolete router (%s): pane=%s session=%s keep=%s", reason, c.pane, c.session, keep)
+					sp.clearRouterBypassState(c.pane)
+					continue
+				}
 				sp.mu.Lock()
 				sp.routerNeedsBypassRelaunch = true
+				sp.routerBypassPane = c.pane
+				sp.routerBypassSession = c.session
 				sp.mu.Unlock()
 			}
 		} else {
