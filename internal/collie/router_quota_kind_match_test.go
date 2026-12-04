@@ -679,6 +679,14 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
         updated_at: "2026-12-05T00:59:00Z",
         note: "上游无周期额度",
       },
+      {
+        kind: "err-gw", name: "Error Gateway", status: "error", source: "plugin",
+        agent_kinds: ["err-proxy"],
+        updated_at: "2026-12-05T00:59:00Z",
+        note: "HTTP 503 Service Unavailable",
+        link_text: "控制台 ↗",
+        link_url: "https://console.example.com/quota",
+      },
     ],
   };
 
@@ -731,18 +739,37 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "0");
   assert.strictEqual(getEl("#menu-quota-sub").textContent, "未接入");
 
-  // Scenario 3b: Upstream gateway plugin reporting degraded status stays dashed unknown ring.
+  // Scenario 3b: Upstream gateway plugin reporting degraded status (no rolling quota) stays dashed unknown ring without saying 无额度.
   curRouter = { alive: true, kind: "claude", quota_kind: "degraded-gw", model: "sonnet" };
   Q.onContextChange();
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), true, label + ": degraded upstream must render dashed ring");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unavailable"), false, label + ": non-rolling degraded upstream must not use error-muted class");
   assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "0");
-  assert.strictEqual(getEl("#menu-quota-sub").textContent, "无额度");
+  assert.strictEqual(getEl("#menu-quota-sub").textContent, "无周期额度");
 
   const sumDegAssoc = Q.summarizeQuota(snap, nowMs, { kind: "degraded-proxy", model: "sonnet", source: "router" });
   assert.strictEqual(sumDegAssoc.known, false, label + ": degraded agent_kinds association must stay unknown");
   assert.strictEqual(sumDegAssoc.level, "unknown");
-  assert.strictEqual(sumDegAssoc.shortLabel, "无额度");
-  assert.ok(sumDegAssoc.tooltip.includes("Degraded Gateway"), label + ": tooltip should name matched degraded provider");
+  assert.strictEqual(sumDegAssoc.muted, false);
+  assert.strictEqual(sumDegAssoc.shortLabel, "无周期额度");
+  assert.ok(sumDegAssoc.tooltip.includes("Degraded Gateway") && !sumDegAssoc.tooltip.includes("无额度"), label + ": tooltip should name matched degraded provider without saying 无额度");
+
+  // Scenario 3c: Upstream gateway plugin returning status=error (e.g. HTTP 503) renders muted dashed ring & calm unavailable copy.
+  curRouter = { alive: true, kind: "claude", quota_kind: "err-gw", model: "sonnet" };
+  Q.onContextChange();
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), true, label + ": error upstream must render dashed ring");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unavailable"), true, label + ": error upstream must render muted unavailable ring");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-exhausted"), false, label + ": error upstream must never look exhausted");
+  assert.strictEqual(getEl("#menu-quota-sub").textContent, "暂未获取");
+  assert.strictEqual(getEl("#menu-quota-sub").classList.contains("is-muted"), true);
+  assert.ok(getEl("#nav-quota").title.includes("Error Gateway 暂未获取到额度") && !getEl("#nav-quota").title.includes("无额度") && !getEl("#nav-quota").title.includes("0%"));
+
+  const sumErrAssoc = Q.summarizeQuota(snap, nowMs, { kind: "err-proxy", model: "sonnet", source: "router" });
+  assert.strictEqual(sumErrAssoc.known, false, label + ": error agent_kinds association must stay unknown");
+  assert.strictEqual(sumErrAssoc.level, "unknown");
+  assert.strictEqual(sumErrAssoc.muted, true);
+  assert.strictEqual(sumErrAssoc.unavailableKind, "error");
+  assert.strictEqual(sumErrAssoc.shortLabel, "暂未获取");
 }
 
 runSuite("web", ...files[0]);
