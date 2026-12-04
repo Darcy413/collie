@@ -18,6 +18,14 @@ import (
 //  3. Main-thread scrollbar-color CSS transition repaint storm on long scrollers (.viewer.chatbg,
 //     .wd-thread, .td-body, .fv-body) when .is-scrolling toggles mid-scroll.
 //  4. Transparent desktop #v-collie .composer seam below .viewer.chatbg.
+//  5. Resting 3D transforms on #v-collie .re-tail and other main-chat message descendants
+//     (which promoted per-message GPU layers and triggered Overlap layer cascades).
+//  6. Desktop hover .say .msg-acts vertical intrusion into the following row (including the
+//     22px .say.cont gap), resting z-index: 1 without visibility: hidden, and mid-scroll hover
+//     stacking-context / transition churn on .viewer.chatbg.is-scrolling.
+//  7. Rich-card compositing amplifiers: resting translate3d on .rv-html-frame & .rv-scroll-cue,
+//     missing contain: layout style paint on .rv-html-stage, and off-screen / mid-scroll
+//     skeleton sweep & breathe animations inside #super-thread.
 func TestWebMainChatUpwardScrollGlitchRegression(t *testing.T) {
 	t.Parallel()
 	nodeBin, err := exec.LookPath("node")
@@ -36,6 +44,44 @@ const cssSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebA
 const appSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppJS(rootDir);
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+
+// Helper: strip CSS comments and @keyframes blocks (brace-balanced) so static-rule
+// audits only inspect resting/interactive element declarations, never transient keyframes.
+function stripCommentsAndKeyframes(css) {
+  const s = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    if (s.startsWith("@keyframes ", i)) {
+      let j = s.indexOf("{", i);
+      if (j < 0) break;
+      let depth = 1;
+      j++;
+      while (j < s.length && depth > 0) {
+        if (s[j] === "{") depth++;
+        else if (s[j] === "}") depth--;
+        j++;
+      }
+      i = j;
+      continue;
+    }
+    out += s[i++];
+  }
+  return out;
+}
+
+function collectCssRules(cssWithoutKeyframes) {
+  const rules = [];
+  const re = /([^{};@]+)\{([^{}]+)\}/g;
+  let m;
+  while ((m = re.exec(cssWithoutKeyframes)) !== null) {
+    rules.push({
+      sel: m[1].trim().replace(/\s+/g, " "),
+      body: m[2].trim().replace(/\s+/g, " "),
+    });
+  }
+  return rules;
+}
 
 // ─── 1. Static CSS & docs/demo Zero-Drift Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -105,6 +151,169 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(
     src.includes("#v-collie .composer { background: var(--bg); z-index: 4; }"),
     name + ": #v-collie .composer must stay opaque (background: var(--bg); z-index: 4) on all viewports",
+  );
+
+  // ── P0-1: Zero resting 3D transforms on .re-tail and main-chat message descendants ──
+  const staticRules = collectCssRules(stripCommentsAndKeyframes(src));
+  const reTailRules = staticRules.filter((r) => r.sel.includes(".re-tail"));
+  assert.ok(reTailRules.length >= 6, name + ": must include .re-tail layout/motion rules");
+  for (const r of reTailRules) {
+    assert.ok(
+      !/(?:translate3d|translateZ|matrix3d)\s*\(/i.test(r.body),
+      name + ": .re-tail rule must use 2D translate instead of 3D transform: " + r.sel + " => " + r.body,
+    );
+  }
+  assert.ok(
+    reTailRules.some((r) => r.sel === "#v-collie .re-tail" && /transform:\s*translateX\(-3px\)/.test(r.body))
+      && reTailRules.some((r) => r.sel === "#v-collie .mine > .re .re-tail" && /transform:\s*translateY\(-50%\)/.test(r.body)),
+    name + ": .re-tail must use 2D translateX/translateY offsets",
+  );
+
+  const mainMsgDescendantRe = /(?:#super-thread|\.(?:say|mine|msg|msg-acts|re|re-tail|clap-float|clap-ico|dv-ico|rv-html-frame|rv-scroll-cue|rv-mermaid-skeleton|rv-html-skeleton|gal-tile)\b)/;
+  for (const r of staticRules) {
+    if (!/(?:translate3d|translateZ|matrix3d)\s*\(/i.test(r.body)) continue;
+    if (!mainMsgDescendantRe.test(r.sel)) continue;
+    // Allow only transient outer container glide rules or non-resting :hover/:active states.
+    if (/\.is-collie-gliding\b|#v-collie\.has-notes\b|:hover\b|:active\b/.test(r.sel)) continue;
+    assert.fail(
+      name + ": resting main-chat message descendant must not declare 3D transform: " + r.sel + " => " + r.body,
+    );
+  }
+  const clapFloatRule = staticRules.find((r) => r.sel === ".clap-float");
+  assert.ok(
+    clapFloatRule && /transform:\s*translateX\(-50%\)/.test(clapFloatRule.body),
+    name + ": .clap-float resting offset must stay 2D translateX(-50%)",
+  );
+
+  // ── P0-2: Compact non-intruding .say .msg-acts, visibility: hidden, no resting z-index: 1, scroll freeze ──
+  const msgActsBase = staticRules.find((r) => r.sel === ".msg-acts");
+  assert.ok(msgActsBase, name + ": base .msg-acts rule must exist");
+  assert.ok(
+    /\bvisibility:\s*hidden\b/.test(msgActsBase.body) && !/\bz-index\s*:/.test(msgActsBase.body),
+    name + ": resting .msg-acts must set visibility: hidden and omit resting z-index: 1",
+  );
+
+  const sayMsgActsRules = [
+    staticRules.find((r) => r.sel === "#v-collie .say .msg-acts"),
+    staticRules.find((r) => r.sel === "#v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg-acts"),
+  ];
+  for (const r of sayMsgActsRules) {
+    assert.ok(r, name + ": desktop hover .say .msg-acts rule must exist");
+    assert.ok(/\bposition:\s*absolute\b/.test(r.body) && /\btop:\s*100%(?:;|\s|$)/.test(r.body), name + ": " + r.sel + " must float at top: 100%");
+    const hm = r.body.match(/\bheight:\s*(\d+(?:\.\d+)?)px\b/);
+    assert.ok(hm && Number(hm[1]) <= 21, name + ": " + r.sel + " height must stay < 22px (.say.cont gap), got " + (hm ? hm[0] : r.body));
+  }
+  assert.ok(
+    /\bvisibility:\s*hidden\b/.test(sayMsgActsRules[1].body),
+    name + ": has-co-check hover-only .msg-acts must reset visibility: hidden",
+  );
+  assert.ok(
+    src.includes("#v-collie .say:hover .msg-acts, #v-collie .msg.show-time .msg-acts, #v-collie .say .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }")
+      && src.includes("#v-collie .mine:hover .msg-acts, #v-collie .mine .msg.show-time + .msg-acts, #v-collie .mine .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }"),
+    name + ": visible .msg-acts states must restore visibility: visible",
+  );
+  const compactHoverBtnRule = staticRules.find(
+    (r) => r.sel.includes("#v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open)")
+      && r.sel.endsWith(".msg-acts button"),
+  );
+  assert.ok(
+    compactHoverBtnRule && /\bheight:\s*20px\b/.test(compactHoverBtnRule.body),
+    name + ": desktop hover-only .say .msg-acts buttons must fit within <=20px so children never overflow into .say.cont",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel.includes("#v-collie .viewer.chatbg:not(.is-scrolling)") && r.sel.includes("+ .say.cont::after") && /\bopacity:\s*0\b/.test(r.body),
+    ),
+    name + ": non-scrolling hover on hover-only .say must yield following .say.cont::after hairline",
+  );
+
+  // Active/inertial scroll freeze on .viewer.chatbg.is-scrolling
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel.includes("#v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within)")
+        && /\bz-index:\s*auto\b/.test(r.body),
+    ),
+    name + ": .viewer.chatbg.is-scrolling must freeze .say:hover/.mine:hover z-index elevation",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel.includes("#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail)")
+        && /transition:\s*none\s*!important/.test(r.body),
+    ),
+    name + ": .viewer.chatbg.is-scrolling must freeze .msg-acts and .re-tail transitions",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel.includes("#v-collie .viewer.chatbg.is-scrolling .say:is(:not(.has-claps, .has-downvote, .has-copy-open)")
+        && /\bopacity:\s*0\b/.test(r.body) && /\bvisibility:\s*hidden\b/.test(r.body),
+    ),
+    name + ": .viewer.chatbg.is-scrolling must suppress hover-only .msg-acts reveal",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel.includes("#v-collie .viewer.chatbg.is-scrolling :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail")
+        && /\bopacity:\s*0\b/.test(r.body),
+    ),
+    name + ": .viewer.chatbg.is-scrolling must suppress hover-only .re-tail reveal",
+  );
+
+  // ── P1-3: Rich content cards (.rv-html-frame, .rv-html-stage, skeletons, .rv-scroll-cue) ──
+  const htmlStageRule = staticRules.find((r) => r.sel === ".rv-html-stage");
+  assert.ok(
+    htmlStageRule && /\bcontain:\s*layout style paint\b/.test(htmlStageRule.body),
+    name + ": .rv-html-stage must declare contain: layout style paint",
+  );
+  const htmlFrameRules = staticRules.filter((r) => r.sel === ".rv-html-frame");
+  assert.ok(htmlFrameRules.length >= 1, name + ": .rv-html-frame base rule must exist");
+  for (const r of htmlFrameRules) {
+    assert.ok(
+      !/\btransform\s*:/.test(r.body),
+      name + ": loaded .rv-html-frame must not keep resting transform (" + r.body + ")",
+    );
+  }
+  const htmlFrameLoadingRules = staticRules.filter((r) => r.sel === ".rv-html-frame.is-loading");
+  assert.ok(
+    htmlFrameLoadingRules.some((r) => /transform:\s*translateY\(6px\)/.test(r.body))
+      && htmlFrameLoadingRules.every((r) => !/translate3d/i.test(r.body)),
+    name + ": .rv-html-frame.is-loading must enter via 2D translateY(6px) without translate3d",
+  );
+
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel.includes("#super-thread :is(.rv-card.is-pending:not([data-rv-mounting], [data-rv-mounted-hash], [data-rv-rendering]), .is-layout-parked, .rv-card.is-offscreen) :is(.rv-mermaid-skeleton, .rv-html-skeleton)::after")
+        && /\bcontent:\s*none\b/.test(r.body) && /\banimation:\s*none\b/.test(r.body),
+    ) && staticRules.some(
+      (r) => r.sel.includes("#super-thread :is(.rv-card.is-pending:not([data-rv-mounting], [data-rv-mounted-hash], [data-rv-rendering]), .is-layout-parked, .rv-card.is-offscreen) :is(.rv-mermaid-skeleton, .rv-html-skeleton) > span")
+        && /\banimation:\s*none\b/.test(r.body),
+    ),
+    name + ": off-screen pending rich skeletons in #super-thread must suppress sweep and breathe animations",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel.includes("#v-collie .viewer.chatbg.is-scrolling #super-thread :is(.rv-mermaid-skeleton, .rv-html-skeleton)::after")
+        && r.sel.includes("#v-collie .viewer.chatbg.is-scrolling #super-thread :is(.rv-mermaid-skeleton, .rv-html-skeleton) > span")
+        && /\banimation:\s*none\b/.test(r.body),
+    ),
+    name + ": active scrolling in #super-thread must pause rich skeleton sweep and breathe animations",
+  );
+
+  const scrollCueRules = staticRules.filter((r) => r.sel.includes(".rv-scroll-cue") && !r.sel.includes("svg"));
+  assert.ok(scrollCueRules.length >= 3, name + ": .rv-scroll-cue rules must exist");
+  for (const r of scrollCueRules) {
+    assert.ok(
+      !/(?:translate3d|translateZ|matrix3d)\s*\(/i.test(r.body),
+      name + ": .rv-scroll-cue must use 2D translate instead of 3D transform: " + r.sel + " => " + r.body,
+    );
+  }
+  const scrollCueBase = staticRules.find((r) => r.sel === ".rv-scroll-cue" && r.body.includes("position: absolute"));
+  assert.ok(
+    scrollCueBase && /\bvisibility:\s*hidden\b/.test(scrollCueBase.body) && /transform:\s*translate\(4px,\s*-50%\)/.test(scrollCueBase.body),
+    name + ": resting .rv-scroll-cue must stay visibility: hidden with 2D translate(4px, -50%)",
+  );
+  const scrollCueVis = staticRules.find((r) => r.sel.includes(".can-scroll-r:not([data-rv-mode=\"source\"]) > .rv-scroll-cue"));
+  assert.ok(
+    scrollCueVis && /\bvisibility:\s*visible\b/.test(scrollCueVis.body) && /transform:\s*translate\(0,\s*-50%\)/.test(scrollCueVis.body),
+    name + ": active .can-scroll-r > .rv-scroll-cue must reveal with visibility: visible and 2D translate(0, -50%)",
   );
 }
 
@@ -177,6 +386,7 @@ for (const s of ["#app", ".side", ".main", "#v-collie", "#super-thread", "#super
 getEl(".side").offsetWidth = 300;
 getEl(".side").clientWidth = 300;
 const colEl = getEl("#v-collie");
+const docListeners = new Map();
 const doc = {
   documentElement: makeEl("html", "HTML"),
   body: makeEl("body", "BODY"),
@@ -185,7 +395,19 @@ const doc = {
   querySelectorAll: () => [],
   getElementById: (id) => getEl("#" + id),
   createElement: (t) => makeEl("", t.toUpperCase()),
-  addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  },
+  removeEventListener(type, fn) {
+    const arr = docListeners.get(type);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  },
+  dispatchEvent(ev) {
+    for (const fn of (docListeners.get(ev?.type) || []).slice()) fn(ev);
+  },
 };
 const ctx = {
   console, Math, Date, JSON, Set, Map, WeakMap, WeakSet, Array, Object, String, Number, Boolean, RegExp, Error, Promise, URL, URLSearchParams,
@@ -215,6 +437,7 @@ const ctx = {
   MutationObserver: class { observe() {} disconnect() {} },
   CSS: { escape: (s) => String(s), supports: () => true },
   Event: class { constructor(t) { this.type = t; } },
+  Element: class {},
   HTMLElement: { prototype: {} },
   HTMLDialogElement: { prototype: {} },
 };
@@ -228,6 +451,15 @@ function stepRAF(dt) {
   nowMs += dt;
   const batch = rafs.splice(0);
   for (const r of batch) r.fn(nowMs);
+}
+function advanceTimers(dt) {
+  nowMs += dt;
+  for (const [id, entry] of [...timers.entries()]) {
+    if (entry.due <= nowMs) {
+      timers.delete(id);
+      entry.fn();
+    }
+  }
 }
 
 T.setView("collie");
@@ -255,6 +487,19 @@ T.runDesktopDrawerGlide({ kind: "open", drawerEl: drawer, fromW: 0, toW: 480 });
 assert.equal(colEl.classList.contains("is-collie-gliding"), true, "drawer open glide adds .is-collie-gliding");
 T.finishDrawerGlide(true);
 assert.equal(colEl.classList.contains("is-collie-gliding"), false, "finishDrawerGlide clears .is-collie-gliding");
+
+// ─── 3. Runtime VM Verification: .viewer.chatbg.is-scrolling lifecycle ───
+const viewerEl = makeEl("collie-viewer");
+viewerEl.classList.add("viewer", "chatbg");
+viewerEl.scrollHeight = 4000;
+viewerEl.clientHeight = 700;
+doc.dispatchEvent({ type: "wheel", target: viewerEl });
+doc.dispatchEvent({ type: "scroll", target: viewerEl });
+assert.equal(viewerEl.classList.contains("is-scrolling"), true, "user wheel+scroll marks .viewer.chatbg.is-scrolling");
+advanceTimers(400);
+assert.equal(viewerEl.classList.contains("is-scrolling"), true, ".is-scrolling remains active during inertial coast");
+advanceTimers(500);
+assert.equal(viewerEl.classList.contains("is-scrolling"), false, ".is-scrolling clears cleanly once scroll settles");
 
 console.log("OK: main chat upward-scroll glitch regression verified");
 `

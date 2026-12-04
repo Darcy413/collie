@@ -963,11 +963,10 @@
     inset: 0;
     pointer-events: none;
     background: linear-gradient(100deg, transparent 18%, var(--rv-skel-sheen, rgba(255, 255, 255, .58)) 50%, transparent 82%);
-    transform: translate3d(-100%, 0, 0);
+    transform: translateX(-100%);
     animation: rv-skel-sweep 1.85s cubic-bezier(.4, 0, .2, 1) infinite;
   }
-  /* Keep off-screen unloaded gallery tiles & active-scroll spinners inside #super-thread from
-     promoting GPU layers or cascading Overlap compositing layers across subsequent div.say rows. */
+  /* Suppress off-screen & scrolling skeleton/spinner layers in #super-thread */
   #super-thread .gal-tile:has(img:not([src])):not(.broken)::after {
     content: none;
     animation: none;
@@ -1590,8 +1589,9 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   border: 1px solid var(--line-2);
   box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
   opacity: 0;
-  transform: translate3d(4px, -50%, 0);
-  transition: opacity .18s ease, transform .18s ease;
+  visibility: hidden;
+  transform: translate(4px, -50%);
+  transition: opacity .18s ease, transform .18s ease, visibility 0ms linear .18s;
 }
 .rv-scroll-cue svg {
   width: 11px;
@@ -1627,7 +1627,9 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
 .rv-mermaid.can-scroll-r:not([data-rv-mode="source"]) > .rv-scroll-cue,
 .rv-svg.can-scroll-r:not([data-rv-mode="source"]) > .rv-scroll-cue {
   opacity: 1;
-  transform: translate3d(0, -50%, 0);
+  visibility: visible;
+  transform: translate(0, -50%);
+  transition: opacity .18s ease, transform .18s ease, visibility 0ms linear 0ms;
 }
 @supports (animation-timeline: scroll(self inline)) and (mask-composite: subtract) and (mask-clip: no-clip) {
   .rv-card:not(.is-painted-fit):not([data-rv-light-canvas="1"]) .rv-mermaid-stage,
@@ -1673,7 +1675,7 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
     transition: none;
   }
   .rv-scroll-cue {
-    transform: translate3d(0, -50%, 0);
+    transform: translateY(-50%);
   }
 }
 .rv-mermaid-stage, .rv-svg-stage {
@@ -1805,7 +1807,7 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
     inset: 0;
     pointer-events: none;
     background: linear-gradient(100deg, transparent 18%, var(--rv-skel-sheen) 50%, transparent 82%);
-    transform: translate3d(-100%, 0, 0);
+    transform: translateX(-100%);
     animation: rv-skel-sweep 1.85s cubic-bezier(.4, 0, .2, 1) infinite;
   }
   .rv-mermaid-skeleton > span,
@@ -1819,10 +1821,22 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   .rv-html-stage > .rv-html-skeleton.is-fading > span {
     animation-play-state: paused;
   }
+  /* Pause off-screen & scrolling rich skeletons in #super-thread */
+  #super-thread :is(.rv-card.is-pending:not([data-rv-mounting], [data-rv-mounted-hash], [data-rv-rendering]), .is-layout-parked, .rv-card.is-offscreen) :is(.rv-mermaid-skeleton, .rv-html-skeleton)::after {
+    content: none;
+    animation: none;
+  }
+  #super-thread :is(.rv-card.is-pending:not([data-rv-mounting], [data-rv-mounted-hash], [data-rv-rendering]), .is-layout-parked, .rv-card.is-offscreen) :is(.rv-mermaid-skeleton, .rv-html-skeleton) > span {
+    animation: none;
+  }
+  #v-collie .viewer.chatbg.is-scrolling #super-thread :is(.rv-mermaid-skeleton, .rv-html-skeleton)::after,
+  #v-collie .viewer.chatbg.is-scrolling #super-thread :is(.rv-mermaid-skeleton, .rv-html-skeleton) > span {
+    animation: none;
+  }
   .rv-card.is-rv-pre-reveal > .rv-mermaid-stage > svg,
   .rv-card.is-rv-pre-reveal > .rv-svg-stage > svg {
     opacity: 0;
-    transform: translate3d(0, 6px, 0);
+    transform: translateY(6px);
   }
   .rv-card.is-rv-revealing > .rv-mermaid-stage > svg,
   .rv-card.is-rv-revealing > .rv-svg-stage > svg {
@@ -1860,6 +1874,7 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   background: transparent;
   border-radius: 8px;
   overflow: hidden;
+  contain: layout style paint;
 }
 .rv-html-card.is-error .rv-html-stage {
   height: auto; min-height: 0;
@@ -1868,7 +1883,6 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   display: block; width: 100%; height: 100%; min-width: 0; max-width: 100%;
   border: 0; background: transparent;
   opacity: 1;
-  transform: translate3d(0, 0, 0);
 }
 .rv-html-frame.is-loading {
   opacity: 0;
@@ -1878,7 +1892,7 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
     transition: opacity 220ms var(--ease-out-expo), transform 220ms var(--ease-out-expo);
   }
   .rv-html-frame.is-loading {
-    transform: translate3d(0, 6px, 0);
+    transform: translateY(6px);
   }
 }
 .rv-html-err {
@@ -2341,19 +2355,16 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .msg.assistant ul:not([class]) ul:not([class]) > li::before { background: transparent; border: 1.5px solid CanvasText; box-shadow: none; }
 }
 
-/* ─── Main Chat Micro-Motion (Feel A Ink Feather: 0-Displacement GPU Feathered Mask + User Lift + Decision Convergence) ─── */
+/* ─── Main Chat Micro-Motion ─── */
 @media (prefers-reduced-motion: no-preference) {
-  /* 1) Outgoing user bubble: 180ms soft lift from composer (final layout height, zero scrollbar jitter) */
   #v-collie .mine[data-enter="user"] > :is(.src-badge, .re, .mine-media, .mine-videos, .att, .msg.user) {
     transform-origin: bottom right;
     animation: cm-user-in 180ms var(--ease-send) both;
   }
 
-  /* 2) Collie reply Ink Feather (final DOM once, pure GPU opacity + mask-position, 0 displacement, 0 filter:blur) */
   #v-collie .say[data-enter]:not(.cont) .avatar {
     animation: cm-fade-in 280ms var(--ease-ink) both;
   }
-  /* Diagonal multi-line ink wash (156deg, 300% x 300% guarantees 33.3% opaque / 66.7% clear for any aspect ratio) */
   #v-collie .say[data-enter="collie-short"] .msg.assistant > :where(:not(.msg-acts)),
   #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])) {
     -webkit-mask-image: linear-gradient(
@@ -2381,17 +2392,14 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     -webkit-mask-repeat: no-repeat;
     mask-repeat: no-repeat;
   }
-  /* Short reply (<=1 block & <=120 chars): calm 680-750ms ink feather sweep */
   #v-collie .say[data-enter="collie-short"] .msg.assistant > :where(:not(.msg-acts)) {
     animation: cm-ink-block var(--cm-dur, 720ms) var(--ease-ink) both;
   }
-  /* Multi-block reply: sequential ink feather across paragraphs (560-600ms/unit), total window hard-capped <=1560ms */
   #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])) {
     --cm-step: 135ms;
     animation: cm-ink-block var(--cm-dur, 600ms) var(--ease-ink) both;
     animation-delay: var(--cm-delay, calc(var(--sibling-index, 0) * var(--cm-step)));
   }
-  /* List items (first 8 ul/ol > li): 104deg horizontal-slant ink wash sweeping inner ::before bullet/numeral alongside first char */
   #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li {
     --cm-step: 135ms;
     -webkit-mask-image: linear-gradient(
@@ -2421,13 +2429,11 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     animation: cm-ink-line var(--cm-dur, 560ms) var(--ease-ink) both;
     animation-delay: var(--cm-delay, calc(var(--sibling-index, 0) * var(--cm-step)));
   }
-  /* Gate sibling-index() in @supports with a literal time unit (never var() in @supports) */
   @supports (animation-delay: calc(sibling-index() * 0.1s)) {
     #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])) {
       animation-delay: var(--cm-delay, calc((sibling-index() - 1) * var(--cm-step)));
     }
   }
-  /* Hard cap fallback when JS --cm-delay is absent so long replies and 9th+ list items stay inside 1560ms window */
   #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])):nth-child(n + 16),
   #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li:nth-child(n + 9) {
     animation-delay: var(--cm-delay, 960ms);
@@ -2446,13 +2452,11 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     animation-duration: 280ms;
     animation-timing-function: var(--ease-ink);
   }
-  /* --opt / --check interactive zones stay locked in final layout, always clickable, 0-displacement fade, delay hard-capped <=240ms */
   #v-collie .say[data-enter="collie"] .msg.assistant > :is(.decision-wrap, .reply-opts):not(.msg-acts) {
     animation-duration: 260ms;
     animation-delay: min(var(--cm-delay, 180ms), 240ms);
   }
 
-  /* 3) Quick-decision convergence (--opt press -> unselected fade-shrink -> receipt emerge + checkmark draw) */
   .reply-opts.is-settling .reply-opt.is-chosen {
     opacity: 1;
     animation: cm-opt-tap 110ms var(--ease-out-expo) forwards;
