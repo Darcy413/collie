@@ -29,11 +29,15 @@ const demoHtmlSrc = fs.readFileSync(path.resolve("docs/demo/index.html"), "utf8"
 const i18nSrc = fs.readFileSync(path.resolve("web/i18n.js"), "utf8");
 const demoI18nSrc = fs.readFileSync(path.resolve("docs/demo/i18n.js"), "utf8");
 
-// 1) CSS contracts for filled brand SVGs and icon containers across web & demo
+// 1) CSS contracts for balanced engine SVGs, restrained sidebar glyph weight, and icon containers across web & demo
 for (const [name, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   for (const tok of [
     "svg.eng-fill { fill: currentColor; stroke: none; }",
-    ".item .glyph svg { width: 18px; height: 18px; display: block; }",
+    ".item .glyph { width: 26px; height: 22px; display: grid; place-items: center; color: var(--fg-3); transition: color .14s ease, opacity .14s ease; }",
+    ".item .glyph svg { width: 15px; height: 15px; display: block; opacity: .88; transition: opacity .14s ease; }",
+    ".item:hover .glyph, .item.active .glyph { color: var(--fg-2); }",
+    ".item:hover .glyph svg, .item.active .glyph svg { opacity: 1; }",
+    ".side.is-plan-a #recent-list .glyph svg { width: 14px; height: 14px; }",
     ".kind-card .kind-ico { display: grid; place-items: center; width: 26px; height: 26px; margin-bottom: 3px; }",
     ".kind-card .kind-ico svg { margin-bottom: 0; }",
     ".pick .pi svg, .pick-pop .pi svg { width: 15px; height: 15px; display: block; }",
@@ -97,16 +101,18 @@ const env = vm.runInNewContext(
   "})"
 )(esc);
 
-// Filled brand glyphs
-for (const k of ["claude", "codex", "agy", "doubao", "cursor"]) {
+// Airy open-line filled brand glyphs (radial starburst / hollow interlocking knot)
+for (const k of ["claude", "codex"]) {
   const svg = env.engineGlyph(k);
   assert.ok(svg.startsWith('<svg class="eng-fill" viewBox="-1.5 -1.5 27 27" fill-rule="evenodd" aria-hidden="true" focusable="false">'), k + " must use eng-fill brand SVG wrapper");
   assert.ok(svg.includes("<path ") && svg.endsWith("</svg>"), k + " must contain valid path markup");
 }
-// Stroke glyphs
-for (const k of ["pi", "omp", "agent", "plugin", "code", "spark", "shell"]) {
+// Fine-stroke hollow glyphs (including Antigravity arch, Doubao folded ribbon, and Cursor isometric cube)
+for (const k of ["agy", "doubao", "cursor", "pi", "omp", "agent", "plugin", "code", "spark", "shell"]) {
   const svg = env.engineGlyph(k);
-  assert.ok(svg.startsWith('<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">'), k + " must use 24x24 stroke SVG wrapper");
+  assert.ok(svg.startsWith('<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">'), k + " must use 24x24 fine-stroke SVG wrapper");
+  assert.ok(!svg.includes("eng-fill"), k + " must stay light hollow stroke rather than heavy solid fill");
+  assert.ok(svg.includes("<path ") || svg.includes("<rect ") || svg.includes("<circle "), k + " must contain valid vector markup");
 }
 // Aliases & case/whitespace normalization
 assert.equal(env.engineGlyph("antigravity"), env.engineGlyph("agy"), "antigravity alias");

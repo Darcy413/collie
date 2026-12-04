@@ -511,6 +511,7 @@ select.picked { display: none !important; }
 /* ended sessions in the sidebar read quieter */
 .item.ended .name { color: var(--fg-2); }
 .item.ended .glyph { opacity: .7; }
+.item.ended:hover .glyph, .item.ended.active .glyph { opacity: .92; }
 .kind:empty { display: none; }
 
 /* a terminal takes a plain command line: one full-width row, monospace */
