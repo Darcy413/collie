@@ -51,18 +51,26 @@ assert.ok(appSrc.indexOf("<img src=\"/icon.svg\" alt=\"\">") !== -1, "avatar img
 
 // 2) Static CSS contracts: same-run cont rhythm and the trailing gap after a
 //    message stay pure whitespace (no divider line); the row itself stays
-//    frameless. Both gaps clear the floating reaction bar while the bar keeps
-//    hugging its own body text.
-assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(36px - var(--thread-gap)); }") !== -1, "cont boundary must leave room below the floating action bar (36px effective)");
-assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(38px - var(--thread-gap)); }") === -1, "non-cont breathing gap belongs to the sibling rule, not the cont rule");
-assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }") === -1, "old cramped 20px cont rhythm must be gone");
-assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(22px - var(--thread-gap)); }") === -1, "old 22px cont rhythm must be gone");
-assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(10px - var(--thread-gap)); }") === -1, "old 10px cont rhythm must be gone");
+//    frameless. Continuation spacing stays tighter than speaker turns (25px <
+//    28px/26px human→Collie < 34px Collie→human) and stays scoped to #v-collie.
+assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont { margin-top: calc(25px - var(--thread-gap)); }") !== -1, "cont boundary must be scoped to #v-collie with a calibrated 25px effective gap");
+assert.ok(!/(?:^|\n)\.thread > \.say\.cont\s*\{/.test(cssSrc), ".thread > .say.cont must not leak outside #v-collie scope");
+assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(36px - var(--thread-gap)); }") === -1, "inverted 36px cont rhythm must be gone");
+assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(38px - var(--thread-gap)); }") === -1, "non-cont breathing gap belongs to the sibling rule, not the cont rule");
+assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(20px - var(--thread-gap)); }") === -1, "old cramped 20px cont rhythm must be gone");
+assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(22px - var(--thread-gap)); }") === -1, "old 22px cont rhythm must be gone");
+assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(10px - var(--thread-gap)); }") === -1, "old 10px cont rhythm must be gone");
 assert.ok(
   cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),") !== -1
-  && cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(38px - var(--thread-gap)); }") !== -1,
-  "next message row after a Collie reply must keep a 38px effective band below the floating action bar",
+  && cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(34px - var(--thread-gap)); }") !== -1,
+  "next message row after a Collie reply must keep a 34px effective band below the floating action bar (wider than 25px cont)",
 );
+const contGapMatch = cssSrc.match(/#v-collie \.thread > \.say\.cont \{ margin-top: calc\((\d+)px - var\(--thread-gap\)\); \}/);
+const turnGapMatch = cssSrc.match(/#v-collie \.thread > \.say:not\(\.working-row\) \+ \.mine \{ margin-top: calc\((\d+)px - var\(--thread-gap\)\); \}/);
+assert.ok(contGapMatch && turnGapMatch, "must parse cont and turn gap values");
+assert.ok(Number(contGapMatch[1]) >= 24 && Number(contGapMatch[1]) <= 26, "cont gap must stay in 24-26px, got " + contGapMatch[1]);
+assert.ok(Number(turnGapMatch[1]) >= 32 && Number(turnGapMatch[1]) <= 34, "turn gap must stay in 32-34px, got " + turnGapMatch[1]);
+assert.ok(Number(contGapMatch[1]) < Number(turnGapMatch[1]), "speaker turn gap must exceed same-run continuation gap");
 assert.ok(cssSrc.indexOf(".say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }") !== -1, ".say.cont .avatar must keep grid gutter while hiding duplicate avatar");
 assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont::after") === -1, "consecutive Collie rows must not draw a 1px hairline divider");
 assert.ok(!/\.say\.cont::after/.test(cssSrc), "no .say.cont::after hover/transition divider rules may remain");

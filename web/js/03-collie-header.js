@@ -380,6 +380,11 @@
     if (!eff || eff === "default") return "";
     return eff;
   }
+  function chpHeadEffortLabel(rawEffort) {
+    const eff = String(rawEffort || "").trim().toLowerCase();
+    if (!eff || eff === "default") return "";
+    return EFFORT_LABEL[eff] || eff;
+  }
   function chpPendingTargetName(r) {
     if (chpPendingModelName) return chpPendingModelName;
     const setObj = (chpSettingsLoaded && chpSettingsBase) || autoCache?.settings?.data?.settings;
@@ -430,8 +435,13 @@
     const modelText = chpHeadModelText(r);
     const engHtml = modelText ? chpHeadEngineGlyph(r) : "";
     const rawEffort = modelText ? chpHeadEffort(r) : "";
-    const effortInLabel = rawEffort && new RegExp("\\(" + rawEffort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\)\\s*$", "i").test(modelText);
-    const effortText = rawEffort && !effortInLabel ? `· ${rawEffort}` : "";
+    const effortLabel = rawEffort ? chpHeadEffortLabel(rawEffort) : "";
+    const effortEscRe = (s) => new RegExp("\\(" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\)\\s*$", "i");
+    const effortInLabel = rawEffort && (
+      effortEscRe(rawEffort).test(modelText)
+      || (effortLabel && effortLabel !== rawEffort && effortEscRe(effortLabel).test(modelText))
+    );
+    const effortText = effortLabel && !effortInLabel ? `· ${effortLabel}` : "";
     const dotCls = st.warn ? "warn" : st.dot;
     const sig = [curLang(), dotCls, barText, engHtml, modelText, effortText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
     if (sig !== chpSig) {

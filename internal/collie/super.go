@@ -32,6 +32,9 @@ type Super struct {
 	memMeta            map[string]memMetaEntry
 	memGen             atomic.Uint64
 	searchSyncMu       sync.Mutex
+	walCheckpointMu    sync.Mutex
+	lastWALPassive     time.Time
+	lastWALTruncate    time.Time
 	searchBackfillOnce sync.Once
 	searchBackfillDone chan struct{}
 	searchStop         chan struct{} // closed on shutdown to abort a running backfill

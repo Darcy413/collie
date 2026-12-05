@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Doc kinds stored in search_docs.kind.
@@ -25,7 +26,41 @@ const (
 	searchKindMemory = "memory"
 	searchKindDream  = "dream"
 	searchKindFile   = "file"
+
+	// Cap indexed body text for gone history workers so large historical fleets
+	// cannot bloat search_docs or the FTS5 inverted index.
+	searchGoneWorkerMaxBodyBytes = 4096
 )
+
+func isGoneWorkerStatus(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "gone")
+}
+
+func searchRouteStatus(routeJSON string) string {
+	if strings.TrimSpace(routeJSON) == "" {
+		return ""
+	}
+	var route struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(routeJSON), &route); err != nil {
+		return ""
+	}
+	return route.Status
+}
+
+// truncateUTF8Bytes clips s to at most maxBytes bytes without splitting a
+// multi-byte UTF-8 rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
 
 // searchDoc is one indexed unit. title/meta/body are the raw text kept for
 // snippets; the FTS table stores their tokenized forms.
@@ -197,6 +232,9 @@ func searchDocForWorker(w *Worker) searchDoc {
 	body := strings.Join(searchNonEmpty([]string{
 		w.Name, w.Label, w.Topic, w.Task, w.Note, w.LastReport, w.LastError, w.Cwd, w.Model, w.Kind,
 	}), "\n")
+	if isGoneWorkerStatus(w.Status) {
+		body = truncateUTF8Bytes(body, searchGoneWorkerMaxBodyBytes)
+	}
 	title := strings.TrimSpace(w.Label)
 	if title == "" {
 		title = w.Name
@@ -1046,6 +1084,7 @@ func (sp *Super) runSearchBackfill() {
 		log.Printf("search: backfill marker: %v", err)
 		return
 	}
+	_, _ = walCheckpoint(sp.db, "TRUNCATE")
 	log.Printf("search: background index backfill complete")
 }
 

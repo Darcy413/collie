@@ -25,6 +25,8 @@ type memFile struct {
 	Text        string    `json:"text"`
 	Title       string    `json:"title,omitempty"`
 	Preview     string    `json:"preview,omitempty"`
+	Snippet     string    `json:"snippet,omitempty"`
+	Hits        int       `json:"hits,omitempty"`
 	SummaryOnly bool      `json:"summary_only,omitempty"`
 	Size        int64     `json:"size"`
 	Mod         time.Time `json:"mod"`
@@ -625,6 +627,15 @@ func formatDreamStampGo(name string) string {
 	return base
 }
 
+func parseBoolQueryParam(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) superMemorySearch(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -635,7 +646,8 @@ func (s *Server) superMemorySearch(w http.ResponseWriter, r *http.Request) {
 	if limit > 200 {
 		limit = 200
 	}
-	outFiles, outDreams, totalFiles, totalHits, truncated := sp.memorySearchFTS(q, limit)
+	includeText := parseBoolQueryParam(r.URL.Query().Get("include_text")) || parseBoolQueryParam(r.URL.Query().Get("full"))
+	outFiles, outDreams, totalFiles, totalHits, truncated := sp.memorySearchFTS(q, limit, includeText)
 	writeJSON(w, 200, map[string]any{
 		"query":       q,
 		"files":       outFiles,
@@ -649,8 +661,10 @@ func (s *Server) superMemorySearch(w http.ResponseWriter, r *http.Request) {
 // memorySearchFTS serves the legacy memory/search response shape from the
 // unified FTS5 index: active notes/instructions first, then dreams, then the
 // newest archived tasks. File bodies come from the index, so no disk walk runs
-// on the request path beyond the watermark stat reconciliation.
-func (sp *Super) memorySearchFTS(q string, limit int) (outFiles, outDreams []*memFile, totalFiles, totalHits int, truncated bool) {
+// on the request path beyond the watermark stat reconciliation. By default only
+// compact snippets are returned (SummaryOnly=true, Text=""); callers can opt in
+// to full file bodies via includeText=true (?include_text=1 or ?full=1).
+func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFiles, outDreams []*memFile, totalFiles, totalHits int, truncated bool) {
 	outFiles, outDreams = []*memFile{}, []*memFile{}
 	if q == "" {
 		return
@@ -711,12 +725,26 @@ func (sp *Super) memorySearchFTS(q string, limit int) (outFiles, outDreams []*me
 		if rel == "" {
 			rel = strings.TrimPrefix(strings.TrimPrefix(r.docID, "memory:"), "dream:")
 		}
+		low := strings.ToLower(r.body)
+		hits := 0
+		for _, term := range terms {
+			hits += strings.Count(low, strings.ToLower(string(term)))
+		}
+		if hits < 1 {
+			hits = 1
+		}
+		snippet := bodySearchSnippet(r.body, terms)
 		f := &memFile{
-			Text:    r.body,
-			Title:   r.title,
-			Preview: bodySearchSnippet(r.body, terms),
-			Size:    int64(len(r.body)),
-			Mod:     time.UnixMilli(r.ts),
+			Title:       r.title,
+			Preview:     snippet,
+			Snippet:     snippet,
+			Hits:        hits,
+			SummaryOnly: !includeText,
+			Size:        int64(len(r.body)),
+			Mod:         time.UnixMilli(r.ts),
+		}
+		if includeText {
+			f.Text = r.body
 		}
 		if r.kind == searchKindDream {
 			f.Name = filepath.Base(rel)
@@ -732,14 +760,6 @@ func (sp *Super) memorySearchFTS(q string, limit int) (outFiles, outDreams []*me
 			} else {
 				active = append(active, f)
 			}
-		}
-		low := strings.ToLower(f.Text)
-		hits := 0
-		for _, term := range terms {
-			hits += strings.Count(low, strings.ToLower(string(term)))
-		}
-		if hits < 1 {
-			hits = 1
 		}
 		totalHits += hits
 	}

@@ -439,7 +439,27 @@ for (const bundlePath of ["web/app.js", "docs/demo/app.js"]) {
   assert.equal(getEl("#collie-head-eng").hidden, false, bundlePath + ": engine icon visible on Row 2");
   assert.equal(getEl("#collie-head-eng").innerHTML, T.engineGlyph("claude-custom"), bundlePath + ": engine icon uses plugin glyph mapping");
   assert.equal(getEl("#collie-head-effort").hidden, false, bundlePath + ": explicit effort visible inline");
-  assert.equal(getEl("#collie-head-effort").textContent, "· high", bundlePath + ": explicit effort renders lightly as · high");
+  assert.equal(getEl("#collie-head-effort").textContent, "· 高", bundlePath + ": explicit high effort uses localized zh label · 高");
+
+  // Medium effort renders localized · 中 in zh and · Medium in en (never bare lowercase · medium)
+  T.setSup({
+    router: { alive: true, kind: "claude", model: "gateway:42:model-omega-261118", effort: "medium", status: "idle", context: 22 },
+    workers: [],
+  });
+  T.setSettings({ router_kind: "claude-custom", router_model: "gateway:42:model-omega-261118", router_effort: "medium" });
+  T.renderCollieHead();
+  assert.equal(getEl("#collie-head-effort").hidden, false, bundlePath + ": medium effort visible inline");
+  assert.equal(getEl("#collie-head-effort").textContent, "· 中", bundlePath + ": medium effort uses localized zh label · 中");
+  I.setLang("en");
+  T.renderCollieHead();
+  assert.equal(getEl("#collie-head-effort").textContent, "· Medium", bundlePath + ": medium effort uses localized en label · Medium");
+  I.setLang("zh");
+  T.setSup({
+    router: { alive: true, kind: "claude", model: "gateway:42:model-omega-261118", effort: "high", status: "idle", context: 22 },
+    workers: [],
+  });
+  T.setSettings({ router_kind: "claude-custom", router_model: "gateway:42:model-omega-261118", router_effort: "high" });
+  T.renderCollieHead();
 
   // Re-rendering before/after warmup must not loop /api/models fetches for the same kind+rawId
   const warmCount1 = modelFetchUrls.length;

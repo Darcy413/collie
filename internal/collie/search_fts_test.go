@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func searchGET(t *testing.T, call func(string, string, any) *httptest.ResponseRecorder, raw string) SearchResult {
@@ -1011,5 +1012,219 @@ func TestSearchSkipsEventRoleEntries(t *testing.T) {
 	}
 	if r := searchGET(t, call, "q=userneedle"); r.Total != 1 || r.Results[0].ID != user.ID {
 		t.Fatalf("user entry search = %+v", r)
+	}
+}
+
+func TestSearchFTSContentlessSchemaAndLegacyMigration(t *testing.T) {
+	t.Parallel()
+
+	// 1) Fresh DB creates contentless search_fts with no search_fts_content shadow table.
+	freshPath := filepath.Join(t.TempDir(), "fresh.db")
+	freshDB, err := openDB(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer freshDB.Close()
+
+	var createSQL string
+	if err := freshDB.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='search_fts'`).Scan(&createSQL); err != nil {
+		t.Fatal(err)
+	}
+	if !isContentlessSearchFTS(createSQL) {
+		t.Fatalf("fresh search_fts schema not contentless: %s", createSQL)
+	}
+	var shadowCnt int
+	if err := freshDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='search_fts_content'`).Scan(&shadowCnt); err != nil {
+		t.Fatal(err)
+	}
+	if shadowCnt != 0 {
+		t.Fatalf("fresh DB must not create search_fts_content shadow table, got count=%d", shadowCnt)
+	}
+
+	// 2) Legacy DB with content-storing search_fts migrates smoothly on openDB.
+	legacyPath := filepath.Join(t.TempDir(), "legacy_fts.db")
+	raw, err := sql.Open("sqlite", "file:"+legacyPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE search_docs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			doc_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+			meta TEXT NOT NULL DEFAULT '', route_json TEXT NOT NULL DEFAULT '{}',
+			ts INTEGER NOT NULL DEFAULT 0, boost REAL NOT NULL DEFAULT 0,
+			hash TEXT NOT NULL DEFAULT '')`,
+		`CREATE VIRTUAL TABLE search_fts USING fts5(
+			doc_id UNINDEXED, kind UNINDEXED, title, meta, body,
+			tokenize='unicode61 remove_diacritics 2')`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='search_fts_content'`).Scan(&shadowCnt); err != nil || shadowCnt != 1 {
+		t.Fatalf("legacy setup expected search_fts_content shadow table, count=%d err=%v", shadowCnt, err)
+	}
+
+	bigGoneBody := "goneheadtoken " + strings.Repeat("历史记录", 1100) + " gonetailtoken"
+	bigLiveBody := "liveheadtoken " + strings.Repeat("进行中任务", 1100) + " livetailtoken"
+	legacyDocs := []struct {
+		id    int64
+		docID string
+		kind  string
+		title string
+		body  string
+		route string
+	}{
+		{1, "entry:e1", searchKindEntry, "迁移标题", "示例迁移正文 migrateentrytoken", `{"scope":"chat","thread":"chat:main","role":"collie","n":1}`},
+		{2, "worker:w-gone", searchKindWorker, "历史工人", bigGoneBody, `{"scope":"worker","worker":"w-gone","status":"gone","thread":"chat:main"}`},
+		{3, "worker:w-live", searchKindWorker, "活跃工人", bigLiveBody, `{"scope":"worker","worker":"w-live","status":"working","thread":"chat:main"}`},
+	}
+	for _, d := range legacyDocs {
+		if _, err := raw.Exec(`INSERT INTO search_docs(id,doc_id,kind,title,body,meta,route_json,ts,boost,hash) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			d.id, d.docID, d.kind, d.title, d.body, "", d.route, time.Now().UnixMilli(), 0.1, "legacyhash"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`INSERT INTO search_fts(rowid,doc_id,kind,title,meta,body) VALUES(?,?,?,?,?,?)`,
+			d.id, d.docID, d.kind, searchIndexText(d.title), "", searchIndexText(d.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := openDB(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='search_fts'`).Scan(&createSQL); err != nil {
+		t.Fatal(err)
+	}
+	if !isContentlessSearchFTS(createSQL) {
+		t.Fatalf("migrated search_fts schema not contentless: %s", createSQL)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='search_fts_content'`).Scan(&shadowCnt); err != nil {
+		t.Fatal(err)
+	}
+	if shadowCnt != 0 {
+		t.Fatalf("migrated DB must drop search_fts_content, got count=%d", shadowCnt)
+	}
+	if _, err := db.Exec(`INSERT INTO search_fts(search_fts) VALUES('integrity-check')`); err != nil {
+		t.Fatalf("contentless FTS integrity-check failed: %v", err)
+	}
+
+	// Verify existing docs remain searchable with rowid alignment, gone worker trimmed to <= 4 KB,
+	// and live worker kept intact.
+	var hits int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'migrateentrytoken'`).Scan(&hits); err != nil || hits != 1 {
+		t.Fatalf("migrated entry search = %d err=%v", hits, err)
+	}
+	cjkMatch, _ := buildFTSQuery("示例迁移")
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?`, cjkMatch).Scan(&hits); err != nil || hits != 1 {
+		t.Fatalf("migrated CJK search (%q) = %d err=%v", cjkMatch, hits, err)
+	}
+	var goneStored, liveStored string
+	if err := db.QueryRow(`SELECT body FROM search_docs WHERE doc_id='worker:w-gone'`).Scan(&goneStored); err != nil {
+		t.Fatal(err)
+	}
+	if len(goneStored) > searchGoneWorkerMaxBodyBytes || !utf8.ValidString(goneStored) {
+		t.Fatalf("migrated gone worker body len=%d validUTF8=%v, want <= %d valid UTF-8", len(goneStored), utf8.ValidString(goneStored), searchGoneWorkerMaxBodyBytes)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'goneheadtoken'`).Scan(&hits); err != nil || hits != 1 {
+		t.Fatalf("gone worker head token = %d err=%v", hits, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'gonetailtoken'`).Scan(&hits); err != nil || hits != 0 {
+		t.Fatalf("gone worker tail past 4KB must not be indexed, got %d err=%v", hits, err)
+	}
+	if err := db.QueryRow(`SELECT body FROM search_docs WHERE doc_id='worker:w-live'`).Scan(&liveStored); err != nil {
+		t.Fatal(err)
+	}
+	if len(liveStored) != len(bigLiveBody) {
+		t.Fatalf("live worker body was unexpectedly truncated: got %d want %d", len(liveStored), len(bigLiveBody))
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'livetailtoken'`).Scan(&hits); err != nil || hits != 1 {
+		t.Fatalf("live worker tail token = %d err=%v", hits, err)
+	}
+
+	// Verify update & delete work cleanly on contentless_delete=1 FTS5.
+	if err := upsertSearchDoc(db, searchDoc{
+		DocID: "entry:e1", Kind: searchKindEntry, Title: "更新标题", Body: "replacedtoken only", Hash: "h2",
+	}); err != nil {
+		t.Fatalf("upsert on contentless FTS: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'migrateentrytoken'`).Scan(&hits); err != nil || hits != 0 {
+		t.Fatalf("old token survived update: hits=%d err=%v", hits, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'replacedtoken'`).Scan(&hits); err != nil || hits != 1 {
+		t.Fatalf("new token missing after update: hits=%d err=%v", hits, err)
+	}
+	if err := deleteSearchDoc(db, "entry:e1"); err != nil {
+		t.Fatalf("delete on contentless FTS: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'replacedtoken'`).Scan(&hits); err != nil || hits != 0 {
+		t.Fatalf("deleted doc token survived delete: hits=%d err=%v", hits, err)
+	}
+}
+
+func TestSearchFTSGoneWorkerBodyTruncatedTo4KB(t *testing.T) {
+	t.Parallel()
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Now()
+	gone := &Worker{
+		Name:       "w-gone-big",
+		Label:      "历史归档任务",
+		Kind:       "claude",
+		Status:     "gone",
+		Ended:      true,
+		Task:       "goneprefix99 " + strings.Repeat("历史详情段落", 900),
+		LastReport: "gonereporttail99 " + strings.Repeat("z", 4096),
+		CreatedAt:  now.Add(-48 * time.Hour),
+		ReportAt:   now.Add(-47 * time.Hour),
+		Thread:     mainThread,
+	}
+	active := &Worker{
+		Name:       "w-active-big",
+		Label:      "运行中任务",
+		Kind:       "claude",
+		Status:     "working",
+		Task:       "activeprefix99 " + strings.Repeat("运行详情", 900),
+		LastReport: "activereporttail99",
+		CreatedAt:  now.Add(-time.Hour),
+		ReportAt:   now,
+		Thread:     mainThread,
+	}
+	sp.mu.Lock()
+	sp.st.Workers[gone.Name] = gone
+	sp.st.Workers[active.Name] = active
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	var goneBody, activeBody string
+	if err := db.QueryRow(`SELECT body FROM search_docs WHERE doc_id='worker:w-gone-big'`).Scan(&goneBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(goneBody) > searchGoneWorkerMaxBodyBytes || !utf8.ValidString(goneBody) {
+		t.Fatalf("gone worker stored body len=%d validUTF8=%v, want <= %d", len(goneBody), utf8.ValidString(goneBody), searchGoneWorkerMaxBodyBytes)
+	}
+	if err := db.QueryRow(`SELECT body FROM search_docs WHERE doc_id='worker:w-active-big'`).Scan(&activeBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(activeBody) <= searchGoneWorkerMaxBodyBytes {
+		t.Fatalf("active worker body unexpectedly truncated to %d bytes", len(activeBody))
+	}
+
+	if r := searchGET(t, call, "scope=worker&q=goneprefix99"); r.Total != 1 || r.Results[0].ID != gone.Name {
+		t.Fatalf("gone worker prefix search = %+v", r)
+	}
+	if r := searchGET(t, call, "scope=worker&q=gonereporttail99"); r.Total != 0 {
+		t.Fatalf("gone worker tail past 4KB must not be indexed: %+v", r)
+	}
+	if r := searchGET(t, call, "scope=worker&q=activereporttail99"); r.Total != 1 || r.Results[0].ID != active.Name {
+		t.Fatalf("active worker tail search = %+v", r)
 	}
 }

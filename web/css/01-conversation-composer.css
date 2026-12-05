@@ -1778,13 +1778,13 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar img { display: block; width: 20px; height: 20px; }
 
 /* The floating reaction bar sits in the whitespace below its own message.
-   Keep it tight to that body, but start the next message row far enough below
-   the bar that 👍/👎 and the quote/continuation rows never look glued
-   together. Margins are static, so desktop hover reveals the bar without any
-   layout shift. */
-.thread > .say.cont { margin-top: calc(36px - var(--thread-gap)); }
+   Keep consecutive Collie continuations tighter than speaker turns (25px vs
+   28px/26px human→Collie and 34px Collie→human/new group) while still leaving
+   clear breathing room under the 21–25px floating bar. Margins are static, so
+   desktop hover reveals the bar without any layout shift. */
+#v-collie .thread > .say.cont { margin-top: calc(25px - var(--thread-gap)); }
 #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),
-#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(38px - var(--thread-gap)); }
+#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(34px - var(--thread-gap)); }
 .say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
 /* consecutive human bubbles: compress the gap inside one burst (12px effective) */
 #super-thread > .mine + .mine { margin-top: calc(12px - var(--thread-gap)); }

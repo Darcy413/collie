@@ -36,6 +36,8 @@ func (sp *Super) Run(ctx context.Context) {
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)
 	defer save.Stop()
+	walTick := time.NewTicker(walPassiveInterval)
+	defer walTick.Stop()
 	runTick := func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -66,10 +68,15 @@ func (sp *Super) Run(ctx context.Context) {
 				sp.plugins.Stop(2 * time.Second)
 			}
 			sp.flush()
+			if sp.db != nil {
+				_, _ = walCheckpoint(sp.db, "TRUNCATE")
+			}
 			return
 		case <-save.C:
 			sp.flush()
 			sp.sendNotifications()
+		case <-walTick.C:
+			sp.maybeCheckpointWAL(sp.now())
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

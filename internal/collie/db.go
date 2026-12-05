@@ -3,7 +3,10 @@ package collie
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -170,6 +173,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
     title,
     meta,
     body,
+    content='',
+    contentless_delete=1,
     tokenize='unicode61 remove_diacritics 2'
 );
 CREATE TABLE IF NOT EXISTS search_files (
@@ -313,6 +318,9 @@ func migrateDB(db *sql.DB) error {
 	if err := migrateSearchDocsRowID(db); err != nil {
 		return err
 	}
+	if err := migrateSearchFTSContentless(db); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -358,6 +366,234 @@ func migrateSearchDocsRowID(db *sql.DB) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func isContentlessSearchFTS(createSQL string) bool {
+	low := strings.ToLower(strings.ReplaceAll(createSQL, " ", ""))
+	hasContentless := strings.Contains(low, "content=''") || strings.Contains(low, `content=""`)
+	return hasContentless && strings.Contains(low, "contentless_delete=1")
+}
+
+// migrateSearchFTSContentless upgrades legacy content-storing search_fts tables
+// (which duplicated every tokenized document body inside search_fts_content) to
+// a contentless FTS5 index (content=”, contentless_delete=1) and repopulates
+// the inverted index from search_docs while keeping rowid alignment intact.
+// Existing gone-worker rows above the 4 KB cap are trimmed in the same pass.
+func migrateSearchFTSContentless(db *sql.DB) error {
+	var createSQL string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='search_fts'`).Scan(&createSQL)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil && isContentlessSearchFTS(createSQL) {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS search_fts`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE VIRTUAL TABLE search_fts USING fts5(
+		doc_id UNINDEXED,
+		kind UNINDEXED,
+		title,
+		meta,
+		body,
+		content='',
+		contentless_delete=1,
+		tokenize='unicode61 remove_diacritics 2'
+	)`); err != nil {
+		return err
+	}
+
+	insStmt, err := tx.Prepare(`INSERT INTO search_fts(rowid,doc_id,kind,title,meta,body) VALUES(?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer insStmt.Close()
+
+	updStmt, err := tx.Prepare(`UPDATE search_docs SET body=?, hash=? WHERE id=?`)
+	if err != nil {
+		return err
+	}
+	defer updStmt.Close()
+
+	type docRow struct {
+		id        int64
+		docID     string
+		kind      string
+		title     string
+		meta      string
+		body      string
+		routeJSON string
+		ts        int64
+		boost     float64
+	}
+	var lastID int64
+	for {
+		rows, err := tx.Query(`SELECT id, doc_id, kind, title, meta, body, route_json, ts, boost
+			FROM search_docs WHERE id > ? ORDER BY id ASC LIMIT 500`, lastID)
+		if err != nil {
+			return err
+		}
+		batch := make([]docRow, 0, 500)
+		for rows.Next() {
+			var r docRow
+			if err := rows.Scan(&r.id, &r.docID, &r.kind, &r.title, &r.meta, &r.body, &r.routeJSON, &r.ts, &r.boost); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, r)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(batch) == 0 {
+			break
+		}
+		for _, r := range batch {
+			lastID = r.id
+			body := r.body
+			if r.kind == searchKindWorker && len(body) > searchGoneWorkerMaxBodyBytes && isGoneWorkerStatus(searchRouteStatus(r.routeJSON)) {
+				body = truncateUTF8Bytes(body, searchGoneWorkerMaxBodyBytes)
+				updated := searchDoc{
+					DocID:     r.docID,
+					Kind:      r.kind,
+					Title:     r.title,
+					Body:      body,
+					Meta:      r.meta,
+					RouteJSON: r.routeJSON,
+					TS:        r.ts,
+					Boost:     r.boost,
+				}.withHash()
+				if _, err := updStmt.Exec(body, updated.Hash, r.id); err != nil {
+					return err
+				}
+			}
+			if _, err := insStmt.Exec(r.id, r.docID, r.kind, searchIndexText(r.title), searchIndexText(r.meta), searchIndexText(body)); err != nil {
+				return err
+			}
+		}
+	}
+	_ = insStmt.Close()
+	_ = updStmt.Close()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Reclaim WAL frames produced by the one-time FTS5 rebuild immediately.
+	_, _ = walCheckpoint(db, "TRUNCATE")
+	return nil
+}
+
+type walCheckpointResult struct {
+	Busy         int
+	Log          int
+	Checkpointed int
+}
+
+const (
+	walPassiveInterval     = 5 * time.Minute
+	walTruncateInterval    = 30 * time.Minute
+	walTruncateMinBytes    = 4 << 20  // 4 MiB: skip low-frequency TRUNCATE when WAL is small
+	walTruncateUrgentBytes = 16 << 20 // 16 MiB: eligible for idle TRUNCATE on passive tick
+)
+
+func walCheckpoint(db *sql.DB, mode string) (walCheckpointResult, error) {
+	if db == nil {
+		return walCheckpointResult{}, nil
+	}
+	switch mode {
+	case "PASSIVE", "FULL", "RESTART", "TRUNCATE":
+	default:
+		return walCheckpointResult{}, fmt.Errorf("invalid wal_checkpoint mode: %q", mode)
+	}
+	var res walCheckpointResult
+	if err := db.QueryRow(`PRAGMA wal_checkpoint(`+mode+`)`).Scan(&res.Busy, &res.Log, &res.Checkpointed); err != nil {
+		return walCheckpointResult{}, err
+	}
+	return res, nil
+}
+
+func walFileSize(dbPath string) int64 {
+	if dbPath == "" {
+		return 0
+	}
+	fi, err := os.Stat(dbPath + "-wal")
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+func (sp *Super) searchBackfillIdle() bool {
+	if sp == nil || sp.searchBackfillDone == nil {
+		return true
+	}
+	select {
+	case <-sp.searchBackfillDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// maybeCheckpointWAL runs periodic lightweight PASSIVE checkpoints and low-frequency
+// idle TRUNCATE checkpoints so herd.db-wal cannot stay bloated indefinitely.
+func (sp *Super) maybeCheckpointWAL(now time.Time) (string, walCheckpointResult, bool) {
+	return sp.maybeCheckpointWALWith(now, walTruncateMinBytes, walTruncateUrgentBytes)
+}
+
+func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentTruncateBytes int64) (string, walCheckpointResult, bool) {
+	if sp == nil || sp.db == nil {
+		return "", walCheckpointResult{}, false
+	}
+	sp.walCheckpointMu.Lock()
+	defer sp.walCheckpointMu.Unlock()
+
+	dbPath := ""
+	if sp.dir != "" {
+		dbPath = filepath.Join(sp.dir, "herd.db")
+	}
+	walBytes := walFileSize(dbPath)
+
+	sp.mu.Lock()
+	idle := !sp.dirty && !sp.routerLaunching && sp.handover == nil && sp.dream == nil && sp.searchBackfillIdle()
+	lastPassive := sp.lastWALPassive
+	lastTruncate := sp.lastWALTruncate
+	sp.mu.Unlock()
+
+	mode := ""
+	switch {
+	case idle && now.Sub(lastTruncate) >= walTruncateInterval && (walBytes >= minTruncateBytes || dbPath == ""):
+		mode = "TRUNCATE"
+	case idle && walBytes >= urgentTruncateBytes && now.Sub(lastTruncate) >= walPassiveInterval:
+		mode = "TRUNCATE"
+	case now.Sub(lastPassive) >= walPassiveInterval && (walBytes > 0 || dbPath == ""):
+		mode = "PASSIVE"
+	default:
+		return "", walCheckpointResult{}, false
+	}
+
+	res, err := walCheckpoint(sp.db, mode)
+	if err != nil {
+		log.Printf("db: wal_checkpoint(%s): %v", mode, err)
+		return mode, res, false
+	}
+
+	sp.mu.Lock()
+	sp.lastWALPassive = now
+	if mode == "TRUNCATE" && res.Busy == 0 {
+		sp.lastWALTruncate = now
+	}
+	sp.mu.Unlock()
+	return mode, res, true
 }
 
 func tableHasColumn(db *sql.DB, table, col string) (bool, error) {
@@ -482,6 +718,26 @@ func loadEntryRows(db *sql.DB, q string, into func(*Entry), args ...any) error {
 		var data, colSourceLabel, colSourceURL string
 		var colClaps, colDownvoted, colSourceHandoff int
 		if err := rows.Scan(&data, &colClaps, &colDownvoted, &colSourceLabel, &colSourceURL, &colSourceHandoff); err != nil {
+			return err
+		}
+		if v, ok := hydrateEntryRow(data, colClaps, colDownvoted, colSourceLabel, colSourceURL, colSourceHandoff); ok {
+			into(v)
+		}
+	}
+	return rows.Err()
+}
+
+func loadEntryRowsWithN(db *sql.DB, q string, into func(*Entry), args ...any) error {
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data, colSourceLabel, colSourceURL string
+		var colClaps, colDownvoted, colSourceHandoff int
+		var n int64
+		if err := rows.Scan(&data, &colClaps, &colDownvoted, &colSourceLabel, &colSourceURL, &colSourceHandoff, &n); err != nil {
 			return err
 		}
 		if v, ok := hydrateEntryRow(data, colClaps, colDownvoted, colSourceLabel, colSourceURL, colSourceHandoff); ok {
@@ -1269,6 +1525,62 @@ func threadHistory(db *sql.DB, thread string, before int64, limit int) []*Trigge
 	return out
 }
 
+const entryHistoryCols = `data, claps, downvoted, source_label, source_url, source_handoff, n`
+
+func entryHistoryQuery(thread string, before int64, limit int) (string, []any) {
+	if thread == mainThread {
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n < ? ` +
+			`UNION ALL ` +
+			`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' AND n < ? ` +
+			`ORDER BY n DESC LIMIT ?`, []any{mainThread, before, before, limit}
+	}
+	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n < ? ORDER BY n DESC LIMIT ?`,
+		[]any{thread, before, limit}
+}
+
+func entryHistoryUntilQuery(thread string, before, until int64, limit int) (string, []any) {
+	if thread == mainThread {
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n < ? AND n >= ? ` +
+			`UNION ALL ` +
+			`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' AND n < ? AND n >= ? ` +
+			`ORDER BY n DESC LIMIT ?`, []any{mainThread, before, until, before, until, limit}
+	}
+	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n < ? AND n >= ? ORDER BY n DESC LIMIT ?`,
+		[]any{thread, before, until, limit}
+}
+
+func entryHistoryAfterQuery(thread string, after int64, limit int) (string, []any) {
+	if thread == mainThread {
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n > ? ` +
+			`UNION ALL ` +
+			`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' AND n > ? ` +
+			`ORDER BY n ASC LIMIT ?`, []any{mainThread, after, after, limit}
+	}
+	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n > ? ORDER BY n ASC LIMIT ?`,
+		[]any{thread, after, limit}
+}
+
+func entryHistoryFromQuery(thread string, from int64, limit int) (string, []any) {
+	if thread == mainThread {
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n >= ? ` +
+			`UNION ALL ` +
+			`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' AND n >= ? ` +
+			`ORDER BY n ASC LIMIT ?`, []any{mainThread, from, from, limit}
+	}
+	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n >= ? ORDER BY n ASC LIMIT ?`,
+		[]any{thread, from, limit}
+}
+
+func threadEntriesQuery(thread string) (string, []any) {
+	if thread == mainThread {
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? ` +
+			`UNION ALL ` +
+			`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' ` +
+			`ORDER BY n DESC`, []any{mainThread}
+	}
+	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? ORDER BY n DESC`, []any{thread}
+}
+
 // entryHistory reads a thread's chat from before entry number `before`,
 // newest first, straight from the DB (memory keeps only the recent ones).
 func entryHistory(db *sql.DB, thread string, before int64, limit int) []*Entry {
@@ -1276,8 +1588,8 @@ func entryHistory(db *sql.DB, thread string, before int64, limit int) []*Entry {
 		return nil
 	}
 	var out []*Entry
-	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n < ? ORDER BY n DESC LIMIT ?`,
-		func(e *Entry) { out = append(out, e) }, thread, thread, before, limit)
+	q, args := entryHistoryQuery(thread, before, limit)
+	loadEntryRowsWithN(db, q, func(e *Entry) { out = append(out, e) }, args...)
 	return out
 }
 
@@ -1288,8 +1600,8 @@ func entryHistoryUntil(db *sql.DB, thread string, before, until int64, pad, maxR
 		return nil, false
 	}
 	var out []*Entry
-	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n < ? AND n >= ? ORDER BY n DESC LIMIT ?`,
-		func(e *Entry) { out = append(out, e) }, thread, thread, before, until, maxRows+1)
+	q, args := entryHistoryUntilQuery(thread, before, until, maxRows+1)
+	loadEntryRowsWithN(db, q, func(e *Entry) { out = append(out, e) }, args...)
 	if len(out) > maxRows {
 		return out[:maxRows], true
 	}
@@ -1312,8 +1624,8 @@ func entryHistoryAfter(db *sql.DB, thread string, after int64, limit int) ([]*En
 		return nil, false
 	}
 	var out []*Entry
-	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n > ? ORDER BY n ASC LIMIT ?`,
-		func(e *Entry) { out = append(out, e) }, thread, thread, after, limit+1)
+	q, args := entryHistoryAfterQuery(thread, after, limit+1)
+	loadEntryRowsWithN(db, q, func(e *Entry) { out = append(out, e) }, args...)
 	hasNewer := len(out) > limit
 	if hasNewer {
 		out = out[:limit]
@@ -1338,8 +1650,8 @@ func entryHistoryWindow(db *sql.DB, thread string, anchor int64, win int) (entri
 		older[i], older[j] = older[j], older[i]
 	}
 	var newer []*Entry
-	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n >= ? ORDER BY n ASC LIMIT ?`,
-		func(e *Entry) { newer = append(newer, e) }, thread, thread, anchor, win+2)
+	q, args := entryHistoryFromQuery(thread, anchor, win+2)
+	loadEntryRowsWithN(db, q, func(e *Entry) { newer = append(newer, e) }, args...)
 	wantNewer := win
 	if len(newer) > 0 && idNum(newer[0].ID) == anchor {
 		wantNewer = win + 1
@@ -1360,8 +1672,8 @@ func threadEntries(db *sql.DB, thread string) []*Entry {
 		return nil
 	}
 	var out []*Entry
-	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) ORDER BY n DESC`,
-		func(e *Entry) { out = append(out, e) }, thread, thread)
+	q, args := threadEntriesQuery(thread)
+	loadEntryRowsWithN(db, q, func(e *Entry) { out = append(out, e) }, args...)
 	return out
 }
 
