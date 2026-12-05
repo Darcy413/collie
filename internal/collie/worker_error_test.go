@@ -1367,7 +1367,7 @@ func TestDetectWorkerHardQuotaScreen(t *testing.T) {
 		wantLine string
 	}{
 		{
-			name:     "token plan zh while retrying",
+			name:     "model plan zh while retrying",
 			screen:   "⎿ API Error: 429 已达到 模型套餐 用量上限\nRetrying… attempt 2/10",
 			wantLine: "API Error: 429 已达到 模型套餐 用量上限",
 		},
