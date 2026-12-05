@@ -117,22 +117,18 @@
     return !!e && e.role === "collie" &&
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
+  function collieSenderKey(e) {
+    if (e && e.tone === "peer-note") {
+      const m = /^peer:([^:]+):/.exec(String(e.ref || ""));
+      if (m) return "peer:" + m[1];
+    }
+    return "collie";
+  }
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
-    if (prev.threadRoot && prev.threadRoot !== (cur.threadRoot || "")) return { join: false, reason: "thread-boundary" };
-    if (cur.hasDecisionCard) return { join: false, reason: "decision-card-current" };
-    if (prev.hasDecisionCard) return { join: false, reason: "decision-card-prev" };
-    if (cur.hasSourceBadge) return { join: false, reason: "source-badge" };
-    if (cur.quoteVisible) return { join: false, reason: "quote-bar" };
-    const curTarget = collieQuoteTargetKey(cur.re);
-    const prevTarget = collieQuoteTargetKey(prev.re);
-    const redundantSelfQuote = !!cur.re && !!cur.re.entry && cur.re.entry === prev.key;
-    if (!redundantSelfQuote) {
-      if (curTarget && prevTarget && curTarget !== prevTarget) {
-        return { join: false, reason: "reply-target" };
-      }
-      if (curTarget && !prevTarget) return { join: false, reason: "reply-target" };
+    if ((prev.senderKey || "collie") !== (cur.senderKey || "collie")) {
+      return { join: false, reason: "sender-change" };
     }
     const gap = (cur.at || 0) - (prev.at || 0);
     if (cur.at && prev.at && gap > COLLIE_CONT_MAX_GAP_MS) {

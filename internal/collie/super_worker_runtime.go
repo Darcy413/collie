@@ -31,18 +31,21 @@ func (b workerTurnBaseline) active() bool {
 }
 
 type pendingWorkerDelivery struct {
-	deliveredAt time.Time
-	prompt      string
-	paneID      string
-	preUserCnt  int
-	attempts    int
-	enterSent   bool
+	deliveredAt     time.Time
+	prompt          string
+	paneID          string
+	preUserCnt      int
+	triggerIDs      []string
+	attempts        int
+	enterSent       bool
+	emptyGraceUntil time.Time
 }
 
 const (
-	defaultWorkerAckDelay     = 5 * time.Second
-	defaultWorkerFlushGrace   = 350 * time.Millisecond
-	defaultBypassBlockedGrace = 28 * time.Second
+	defaultWorkerAckDelay      = 5 * time.Second
+	defaultWorkerAckEmptyGrace = 14 * time.Second
+	defaultWorkerFlushGrace    = 350 * time.Millisecond
+	defaultBypassBlockedGrace  = 28 * time.Second
 )
 
 func (sp *Super) bypassBlockedGrace() time.Duration {
@@ -205,6 +208,16 @@ func (sp *Super) ackDelay() time.Duration {
 		return sp.workerAckDelay
 	}
 	return defaultWorkerAckDelay
+}
+
+func (sp *Super) ackEmptyGrace() time.Duration {
+	if sp != nil && sp.workerAckEmptyGrace > 0 {
+		return sp.workerAckEmptyGrace
+	}
+	if sp != nil && sp.workerAckEmptyGrace < 0 {
+		return 0
+	}
+	return defaultWorkerAckEmptyGrace
 }
 
 func (sp *Super) flushGrace() time.Duration {
@@ -426,10 +439,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		if !askNow && !surfaceNow {
 			note = fmt.Sprintf("bypass mode: routed to you silently first — handle routine prompts via `%s answer %s <choice>` so the human is not interrupted; if unresolved after %ds it will surface as a card", sp.cliBin(), w.Name, int(sp.bypassBlockedGrace().Seconds()))
 		}
-		sp.ingestLocked("worker", w.Thread, w.Name,
+		t := sp.ingestLocked("worker", w.Thread, w.Name,
 			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (%s). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, note, summary, choices, sp.cliBin(), w.Name), "", "", w.Name)
 		if surfaceNow {
-			sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
+			e := sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
+			if t != nil && e != nil {
+				t.Entry = e.ID
+			}
 		}
 		return
 	}
@@ -459,26 +475,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		return
 	}
 	if errInfo.Message != "" {
-		delete(sp.workerBgCheckAt, w.Name)
-		delete(sp.workerPendingAck, w.Name)
 		// Its agent stopped on a model API error (outage, rate limit, auth,
 		// quota, region drift, invalid model...): the turn ended, the work did not.
-		waits := sp.retryWaits()
-		if errInfo.Region {
-			waits = sp.regionRetryWaits()
-		}
-		if errInfo.Retryable && !sp.st.Settings.Paused && w.RetryCount < len(waits) {
-			wait := waits[w.RetryCount]
-			w.RetryCount++
-			w.Status = "retrying"
-			w.LastError = errInfo.Message
-			w.IdleSince = nil
-			sp.scheduleWorkerRetryLocked(w.Name, wait, errInfo.Message)
-			sp.changed()
-			log.Printf("worker %s: transient API error (%s); scheduling retry %d/%d in %s", w.Name, errInfo.Message, w.RetryCount, len(waits), wait)
-			return
-		}
-		sp.failWorkerAPIErrorLocked(w, errInfo.Message, summary, w.RetryCount)
+		sp.handleWorkerAPIErrorLocked(w, errInfo, summary)
 		return
 	}
 	if errorOnly {
@@ -524,9 +523,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	w.IdleSince = &t
 	sp.changed()
 	if foundNew {
-		sp.ingestLocked("worker", w.Thread, w.Name,
-			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, summary), "", "", w.Name)
-		sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+		sp.ingestWorkerEventLocked(w.Thread, w.Name,
+			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, summary), w.Name+" 完成了一轮", "done")
 	} else {
 		log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
 	}
@@ -593,19 +591,26 @@ func selectAssistantAfterBaseline(msgs []*Message, base workerTurnBaseline) (tex
 	return "", "", 0, false
 }
 
-func (sp *Super) captureLocalWorkerBaseline(ctx context.Context, w *Worker) workerTurnBaseline {
+type workerTranscriptSnap struct {
+	hasTranscript bool
+	userCount     int
+	recentUsers   []routerUserMsg
+}
+
+func (sp *Super) readLocalWorkerTranscriptSnap(ctx context.Context, w *Worker) (workerTurnBaseline, workerTranscriptSnap) {
 	var base workerTurnBaseline
+	var snap workerTranscriptSnap
 	if sp == nil || w == nil || w.PaneID == "" || sp.s == nil || sp.s.herdr == nil {
-		return base
+		return base, snap
 	}
 	if _, machine := split(w.PaneID); machine != "" {
-		return base
+		return base, snap
 	}
 	var info struct {
 		Agent agentDetail `json:"agent"`
 	}
 	if sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": w.PaneID}, &info) != nil {
-		return base
+		return base, snap
 	}
 	if info.Agent.Session == nil && w.Session != "" {
 		info.Agent.Session = &struct {
@@ -620,14 +625,18 @@ func (sp *Super) captureLocalWorkerBaseline(ctx context.Context, w *Worker) work
 	}
 	tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts)
 	if tr == nil {
-		return base
+		return base, snap
 	}
 	tr.update()
 	msgs := tr.view()
 	base.msgCount = len(msgs)
+	inViewUsers := 0
 	for _, m := range msgs {
+		if m == nil {
+			continue
+		}
 		if m.Kind == "user" {
-			base.userCount++
+			inViewUsers++
 		}
 		if m.TurnID != "" {
 			base.lastTurnID = m.TurnID
@@ -636,7 +645,65 @@ func (sp *Super) captureLocalWorkerBaseline(ctx context.Context, w *Worker) work
 			base.lastAssistantAt = m.StartedAt
 		}
 	}
+	totalUsers := tr.userCount
+	if totalUsers < inViewUsers {
+		totalUsers = inViewUsers
+	}
+	base.userCount = totalUsers
+	recent := make([]routerUserMsg, 0, inViewUsers)
+	seq := totalUsers - inViewUsers
+	for _, m := range msgs {
+		if m != nil && m.Kind == "user" {
+			seq++
+			recent = append(recent, routerUserMsg{seq: seq, text: m.Text, startedAt: m.StartedAt})
+		}
+	}
+	snap = workerTranscriptSnap{
+		hasTranscript: true,
+		userCount:     totalUsers,
+		recentUsers:   recent,
+	}
+	return base, snap
+}
+
+func (sp *Super) captureLocalWorkerBaseline(ctx context.Context, w *Worker) workerTurnBaseline {
+	base, _ := sp.readLocalWorkerTranscriptSnap(ctx, w)
 	return base
+}
+
+// workerSnapConfirmsAck reports whether a worker's local transcript snapshot
+// proves that ack's prompt was consumed. Trigger-ID content matching
+// (userMsgMatchesAnyTrigger, matching "ref #t..." carried by follow-ups) is
+// checked first so a skewed count or shifted tail window still confirms
+// consumption; monotonic userCount growth is checked second while skipping
+// messages that clearly belong to another Collie trigger batch.
+func workerSnapConfirmsAck(snap workerTranscriptSnap, ack pendingWorkerDelivery) (string, bool) {
+	if !snap.hasTranscript {
+		return "", false
+	}
+	if len(ack.triggerIDs) > 0 {
+		for i := len(snap.recentUsers) - 1; i >= 0; i-- {
+			if userMsgMatchesAnyTrigger(snap.recentUsers[i].text, ack.triggerIDs) {
+				return "transcript-id", true
+			}
+		}
+	}
+	if snap.userCount > ack.preUserCnt {
+		promptCarriesTriggerID := len(ack.triggerIDs) > 0 && userMsgMatchesAnyTrigger(ack.prompt, ack.triggerIDs)
+		if !promptCarriesTriggerID || len(snap.recentUsers) == 0 {
+			return "transcript-count", true
+		}
+		for i := len(snap.recentUsers) - 1; i >= 0; i-- {
+			u := snap.recentUsers[i]
+			if u.seq <= ack.preUserCnt {
+				break
+			}
+			if !looksLikeOtherCollieBatch(u.text, ack.triggerIDs) {
+				return "transcript-count", true
+			}
+		}
+	}
+	return "", false
 }
 
 func (sp *Super) lastAssistant(ctx context.Context, w *Worker) string {
@@ -817,10 +884,27 @@ func screenHasUnsentPrompt(screen, prompt string) bool {
 	return false
 }
 
+// clearWorkerPendingAckLocked removes the pending ack for name only if it still
+// belongs to the delivery identified by deliveredAt, so a slower verification
+// pass can never clear a newer delivery's ack.
+func (sp *Super) clearWorkerPendingAckLocked(name string, deliveredAt time.Time) {
+	cur, ok := sp.workerPendingAck[name]
+	if !ok {
+		return
+	}
+	if !deliveredAt.IsZero() && !cur.deliveredAt.Equal(deliveredAt) {
+		return
+	}
+	delete(sp.workerPendingAck, name)
+}
+
 // verifyWorkerPendingAck checks whether a delivered prompt was actually picked
-// up by the worker. If Enter was swallowed it sends a single Enter; if the
-// prompt was dropped at an empty composer it retries up to 2 times; otherwise
-// it alerts the router instead of silently dropping work.
+// up by the worker. Consumption is confirmed via transcript content matching
+// (trigger IDs) or monotonic user count; if Enter was swallowed it sends a
+// single Enter; if the composer is already empty it grants a short grace window
+// (~14s) for delayed transcript flush / mid-turn transitions and re-checks the
+// transcript once more right before re-delivering (up to 2 times); otherwise it
+// alerts the router instead of silently dropping work.
 func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pendingWorkerDelivery, a liveAgent) {
 	if sp == nil || w == nil || sp.s == nil || sp.s.herdr == nil {
 		return
@@ -835,26 +919,32 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 	if pane == "" {
 		return
 	}
-	// 1. Local transcript check: if user message count grew, the agent received it.
-	if _, machine := split(pane); machine == "" {
-		curBase := sp.captureLocalWorkerBaseline(ctx, w)
-		if curBase.userCount > ack.preUserCnt {
-			sp.mu.Lock()
-			delete(sp.workerPendingAck, w.Name)
-			sp.mu.Unlock()
-			return
+	now := sp.now()
+	_, machine := split(pane)
+	isLocal := machine == ""
+
+	checkConsumed := func() (string, bool) {
+		if isLocal {
+			_, snap := sp.readLocalWorkerTranscriptSnap(ctx, w)
+			return workerSnapConfirmsAck(snap, ack)
 		}
-	} else {
 		// Remote worker: if a post-baseline assistant message already arrived, it was consumed.
 		sp.mu.Lock()
 		base := sp.workerBaseline[w.Name]
 		sp.mu.Unlock()
 		if _, found, _, _ := sp.lastAssistantWithBaseline(ctx, w, base, false); found {
-			sp.mu.Lock()
-			delete(sp.workerPendingAck, w.Name)
-			sp.mu.Unlock()
-			return
+			return "remote-assistant", true
 		}
+		return "", false
+	}
+
+	// 1. Transcript consumption check (trigger ID content match first, then userCount).
+	if reason, ok := checkConsumed(); ok {
+		log.Printf("worker %s: delivery acked (%s): triggers=%v pane=%s attempt=%d", w.Name, reason, ack.triggerIDs, pane, ack.attempts)
+		sp.mu.Lock()
+		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
+		sp.mu.Unlock()
+		return
 	}
 
 	// 2. Inspect detection screen to distinguish auth walls, fatal API errors, working/dialog, unsent composer text, or dropped brief.
@@ -866,14 +956,37 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 		sp.failWorkerCLIAuthWall(ctx, w, wall)
 		return
 	}
+	hasUnsent := screenHasUnsentPrompt(rr.Text, ack.prompt)
+	// If the composer still visibly holds our prompt, press Enter before treating
+	// any error line in the scrollback as this delivery's outcome: a retryable
+	// stop line may just be an earlier turn's error that has not scrolled away.
+	sendEnterIfUnsent := func() bool {
+		if !hasUnsent || ack.enterSent {
+			return false
+		}
+		if e := sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"enter"}}, nil); e != nil {
+			return false
+		}
+		log.Printf("worker %s: detected unsent prompt in composer on %s; sent enter", w.Name, pane)
+		sp.mu.Lock()
+		if cur, ok := sp.workerPendingAck[w.Name]; ok && cur.deliveredAt.Equal(ack.deliveredAt) {
+			cur.enterSent = true
+			cur.deliveredAt = now
+			cur.emptyGraceUntil = time.Time{}
+			sp.workerPendingAck[w.Name] = cur
+		}
+		sp.mu.Unlock()
+		return true
+	}
 	if msg := agentStopLine(rr.Text, ""); msg != "" {
 		errInfo := classifyWorkerAPIError(msg)
-		if !errInfo.Retryable && errInfo.Message != "" {
+		if errInfo.Message != "" {
+			if errInfo.Retryable && sendEnterIfUnsent() {
+				return
+			}
 			sp.mu.Lock()
 			if cur := sp.st.Workers[w.Name]; cur == w && !w.Ended && !w.Stopped {
-				delete(sp.workerPendingAck, w.Name)
-				delete(sp.workerPromptAt, w.Name)
-				sp.failWorkerAPIErrorLocked(w, errInfo.Message, "", w.RetryCount)
+				sp.handleWorkerAPIErrorLocked(w, errInfo, "")
 			}
 			sp.mu.Unlock()
 			return
@@ -881,50 +994,78 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 	}
 	if screenLooksActivelyWorking(rr.Text) || screenAsks(rr.Text) {
 		sp.mu.Lock()
-		delete(sp.workerPendingAck, w.Name)
+		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
 		sp.mu.Unlock()
 		return
 	}
-	if screenHasUnsentPrompt(rr.Text, ack.prompt) && !ack.enterSent {
-		if e := sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"enter"}}, nil); e == nil {
-			log.Printf("worker %s: detected unsent prompt in composer on %s; sent enter", w.Name, pane)
-			sp.mu.Lock()
-			if cur, ok := sp.workerPendingAck[w.Name]; ok {
-				cur.enterSent = true
-				cur.deliveredAt = time.Now()
-				sp.workerPendingAck[w.Name] = cur
+	if sendEnterIfUnsent() {
+		return
+	}
+
+	// 3. Ambiguous empty-composer mid-turn window: when the composer has already
+	// cleared (!hasUnsent), keep ack armed for a grace window (~14s) so delayed
+	// transcript writes can confirm consumption before we re-deliver.
+	if !hasUnsent {
+		if grace := sp.ackEmptyGrace(); grace > 0 {
+			if ack.emptyGraceUntil.IsZero() {
+				until := now.Add(grace)
+				log.Printf("worker %s: composer empty without transcript confirmation yet; deferring re-delivery for %s (triggers=%v)",
+					w.Name, grace, ack.triggerIDs)
+				sp.mu.Lock()
+				if cur, ok := sp.workerPendingAck[w.Name]; ok && cur.deliveredAt.Equal(ack.deliveredAt) {
+					cur.emptyGraceUntil = until
+					sp.workerPendingAck[w.Name] = cur
+				}
+				sp.mu.Unlock()
+				return
 			}
-			sp.mu.Unlock()
-			return
+			if now.Before(ack.emptyGraceUntil) {
+				return
+			}
 		}
 	}
+
+	// 4. Final transcript refresh right before re-delivering via herdr.Prompt.
+	if reason, ok := checkConsumed(); ok {
+		log.Printf("worker %s: delivery acked before retry (%s): triggers=%v pane=%s attempt=%d", w.Name, reason, ack.triggerIDs, pane, ack.attempts)
+		sp.mu.Lock()
+		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
+		sp.mu.Unlock()
+		return
+	}
+
 	if ack.attempts < 2 {
 		if e := sp.s.herdr.Prompt(ctx, w.Name, ack.prompt); e == nil {
-			now := time.Now()
-			log.Printf("worker %s: prompt appeared unconsumed after %s; re-delivered (attempt %d/2)", w.Name, sp.ackDelay(), ack.attempts+1)
+			retryAt := sp.now()
+			log.Printf("worker %s: prompt appeared unconsumed after %s; re-delivered (attempt %d/2)", w.Name, retryAt.Sub(ack.deliveredAt).Round(time.Millisecond), ack.attempts+1)
 			sp.mu.Lock()
-			if cur, ok := sp.workerPendingAck[w.Name]; ok {
+			if cur, ok := sp.workerPendingAck[w.Name]; ok && cur.deliveredAt.Equal(ack.deliveredAt) {
 				cur.attempts++
 				cur.enterSent = false
-				cur.deliveredAt = now
+				cur.emptyGraceUntil = time.Time{}
+				cur.deliveredAt = retryAt
 				sp.workerPendingAck[w.Name] = cur
 			}
 			if b, ok := sp.workerBaseline[w.Name]; ok {
-				b.deliveredAt = now
+				b.deliveredAt = retryAt
 				sp.workerBaseline[w.Name] = b
 			}
-			sp.workerPromptAt[w.Name] = now
+			sp.workerPromptAt[w.Name] = retryAt
 			sp.mu.Unlock()
 			return
 		}
 	}
-	// Retries exhausted without confirmation: surface a clear alert to the router.
+	// Retries exhausted without confirmation: surface a clear alert to the
+	// router. Only do this while this delivery is still the pending ack; a newer
+	// delivery must never be cleared or reported by a slower pass.
 	sp.mu.Lock()
-	delete(sp.workerPendingAck, w.Name)
-	if cur := sp.st.Workers[w.Name]; cur == w && !w.Ended && !w.Stopped {
-		log.Printf("worker %s: prompt still unconsumed after retries on %s", w.Name, pane)
-		sp.ingestLocked("worker", w.Thread, w.Name,
-			fmt.Sprintf("worker %s did not appear to start after delivering its prompt (retried %d times); inspect its terminal or resend.", w.Name, ack.attempts), "", "", w.Name)
+	if curAck, ok := sp.workerPendingAck[w.Name]; ok && curAck.deliveredAt.Equal(ack.deliveredAt) {
+		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
+		if cur := sp.st.Workers[w.Name]; cur == w && !w.Ended && !w.Stopped {
+			log.Printf("worker %s: prompt still unconsumed after retries on %s", w.Name, pane)
+			sp.ingestLocked("worker", w.Thread, w.Name,
+				fmt.Sprintf("worker %s did not appear to start after delivering its prompt (retried %d times); inspect its terminal or resend.", w.Name, ack.attempts), "", "", w.Name)
+		}
 	}
 	sp.mu.Unlock()
 }

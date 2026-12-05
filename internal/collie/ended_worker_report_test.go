@@ -778,7 +778,7 @@ const FULL_ERR = "Error prefix: " + "e".repeat(260) + " FULL_ERROR_TAIL_VERIFIED
     H.T.closeWorkerDrawer({ immediate: true });
   }
 
-  // ─── Case 7: Stale concurrent loadHistory() response never overwrites newer loadHistory() ───
+  // ─── Case 7: loadHistory() deduplicates concurrent calls by default & force-refresh guards stale responses ───
   {
     const H = createHarness();
     H.T.setView("collie");
@@ -794,8 +794,14 @@ const FULL_ERR = "Error prefix: " + "e".repeat(260) + " FULL_ERROR_TAIL_VERIFIED
       }
       return Promise.resolve(H.mkResp({ ok: true }));
     });
+    // Default concurrent calls share the single in-flight request (like loadExternal).
     const p1 = H.T.loadHistory();
-    const p2 = H.T.loadHistory();
+    const p1Dup = H.T.loadHistory();
+    assert.equal(callIdx, 1, "concurrent loadHistory() calls must share one in-flight fetch");
+    assert.equal(p1, p1Dup, "concurrent loadHistory() must return the same in-flight promise");
+    // Forced concurrent refresh still preserves sequence ordering so stale first response never clobbers newer hist.
+    const p2 = H.T.loadHistory({ force: true });
+    assert.equal(callIdx, 2, "forced loadHistory({ force: true }) starts a fresh request");
     resolveSecond(H.mkResp({ sessions: [{ id: "h-fresh", name: "wk-new", kind: "claude", session: "s-fresh", cwd: "/tmp" }] }));
     await p2;
     assert.equal(H.T.getHist().length, 1);

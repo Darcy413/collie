@@ -886,7 +886,7 @@ function makeEntries(from, to) {
     const sepNode = box.children.find((c) => c.id === "unread-sep");
     assert.ok(sepNode && sepNode.dataset.firstUnread === "e146", "#unread-sep must anchor at first new unread e146");
 
-    // Verify iOS visibilitychange background -> flush snapshot synchronously, foreground -> keep DOM + reconnect SSE + catch-up e148.
+    // Verify iOS visibilitychange background -> flush snapshot synchronously, foreground -> keep DOM + reconnect SSE + catch-up e148. A healthy stream is now reused for hides under 60s, so hide for >=60s to exercise recycle.
     h.setHidden(true);
     h.doc.dispatchDoc("visibilitychange");
     const flushedSnap = h.C.read({ origin: "http://127.0.0.1:7788", token: "tok-alpha", storage: h.storage });
@@ -899,13 +899,13 @@ function makeEntries(from, to) {
       if (url === "/api/state") return Promise.resolve(mkRes(200, { ok: true, agents: [], shells: [], machines: [{ id: "", name: "hub", local: true, online: true }], last_read_entry_id: "e145" }));
       return Promise.resolve(mkRes(200, { ok: true }));
     });
-    h.advanceMs(6000);
+    h.advanceMs(61000);
     h.setHidden(false);
     h.doc.dispatchDoc("visibilitychange");
     await new Promise((r) => setTimeout(r, 30));
 
     assert.equal(h.getEl("#app").hidden, false, "foreground resume keeps #app visible (0 white screen)");
-    assert.ok(h.esInstances.length > esCountBefore, "foreground resume after >5s hidden recycles stale SSE connection");
+    assert.ok(h.esInstances.length > esCountBefore, "foreground resume after >=60s hidden recycles stale SSE connection");
     const afterResumeIds = box.children.filter((c) => c._entryId).map((c) => c._entryId);
     assert.equal(afterResumeIds[afterResumeIds.length - 1], "e148", "foreground resume incrementally pulls new entry e148");
     assert.equal(new Set(afterResumeIds).size, afterResumeIds.length, "0 duplicate bubbles after resume catch-up");

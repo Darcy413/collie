@@ -617,7 +617,7 @@
   let lastResumeRevalidateAt = 0;
   let resumeRevalidateInFlight = null;
   const RESUME_REVALIDATE_MS = 1500;
-  const RESUME_SSE_RECYCLE_MS = 5000;
+  const RESUME_SSE_RECYCLE_MS = 60000;
   function snapCacheOpts() {
     return { origin: location.origin, token: authBackup.get() };
   }

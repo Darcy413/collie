@@ -1262,14 +1262,16 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 		"KaTeX math",
 		"code blocks",
 		"prefer one clear diagram over prose",
-		"`mermaid` (flow/sequence/state)",
-		"`svg` (custom/live, `--collie-*` + pure-CSS motion, script-free)",
+		"`svg` (accurate `viewBox` fitting width, script-free; prefer restrained low-saturation `--collie-*` semantic hues for module layers, with optional lightweight pure-CSS flow motion for data flows, working in both light and dark modes)",
 		"`html-card`",
 		"share files/heavy charts via `--file PATH` as clean tappable file cards",
 	} {
 		if !strings.Contains(normalizedTalking, want) {
 			t.Fatalf("ROUTER.md Talking to the human section missing %q:\n%s", want, talkingSection)
 		}
+	}
+	if strings.Contains(strings.ToLower(routerStr), "mermaid") {
+		t.Fatalf("ROUTER.md must no longer recommend mermaid (prefer svg or html-card while frontend keeps legacy mermaid rendering):\n%s", routerStr)
 	}
 	if strings.Contains(talkingSection, "Use them only when") {
 		t.Fatalf("ROUTER.md should use intuitive scenario guidance instead of discouraging 'Use them only when':\n%s", talkingSection)

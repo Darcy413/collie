@@ -131,9 +131,9 @@
   // syncWdStatusLine also drops it when the name merely repeats the engine label.
   function wdHeaderModelName(disp) {
     if (!disp || !disp.model) return "";
-    let name = String(disp.modelMain || "").trim();
-    if (disp.own) name = name.split(tx("common.defaultParen", "（默认）"))[0].trim();
-    return name;
+    // Keep the （默认） suffix so the header states whether the worker runs the
+    // catalog default rather than a model explicitly picked for it.
+    return String(disp.modelMain || "").trim();
   }
   function wdShortErrText(err) {
     const first = String(err || "").split(/\r?\n/)[0].replace(/\s+/g, " ").trim();
@@ -1467,10 +1467,20 @@
     syncWdMoreMenuInfo();
     syncWdStatusLine();
   }
+  function pickWdRun(v, supW) {
+    const paneRun = Array.isArray(v?.run) ? v.run : null;
+    const workerRun = Array.isArray(supW?.run) ? supW.run : null;
+    if (paneRun && paneRun.length) return paneRun;
+    if (workerRun && workerRun.length) return workerRun;
+    return paneRun || workerRun || undefined;
+  }
   async function renderWdModel(v, supW) {
-    const run = v?.run || supW?.run;
-    const kind = normModelKind(v?.run ? v.kind : supW?.kind);
-    const machine = v?.run ? v.machine : supW?.machine;
+    const run = pickWdRun(v, supW);
+    // Same rule as the header label: a matched Collie worker's kind is the
+    // engine it was launched with. Its model catalog (and cache key) must use
+    // that plugin kind, not the underlying CLI kind reported on the pane.
+    const kind = normModelKind(supW?.kind || v?.kind);
+    const machine = v?.machine ?? supW?.machine ?? "";
     const key = run ? [v?.pane_id || supW?.name || "", kind, machine, ...run].join("|") : "";
     if (wdModelKey === key) return;
     wdModelKey = key;
@@ -1479,10 +1489,14 @@
       clearWdModelDisplay(true);
       return;
     }
+    // A plugin catalog that does not list this kind's models gets no model
+    // segment at all (rather than borrowing another engine's default).
+    const catalogMissing = (info) => !run[0] && !info?.default && !hasModelCatalog(info);
     const isPeer = !!(v?.pane_id && hubOf(v.pane_id));
     const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
     if (cachedInfo) {
-      applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo));
+      if (catalogMissing(cachedInfo)) clearWdModelDisplay(true);
+      else applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo));
       syncQuotaContext();
       return;
     }
@@ -1493,7 +1507,11 @@
     }
     const info = await modelsFor(kind, machine || "").catch(() => ({}));
     if (!activeWorkerKey || wdModelKey !== key) return;
-    applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
+    if (catalogMissing(info)) {
+      clearWdModelDisplay(true);
+    } else {
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
+    }
     syncQuotaContext();
   }
   function isSameBriefText(a, b) {
@@ -1539,7 +1557,10 @@
     if (livePaneId && livePaneId !== wdPaneId) wdPaneId = livePaneId;
     if (past?.id) wdHistId = past.id;
     const activePane = liveAgent || (!past ? livePane : null);
-    const kind = activePane?.kind || supW?.kind || past?.kind || "";
+    // A matched Collie worker keeps the engine it was launched with; compatible
+    // CLI plugin workers (minimax-claude/deepseek-claude) surface the underlying
+    // CLI kind (claude) on the pane, which must not relabel the engine.
+    const kind = supW?.kind || activePane?.kind || past?.kind || "";
     let status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
     if (!liveAgent && (status === "shell" || status === "starting") && wdLastLive?.status && wdLastLive.status !== "shell") {
       status = normalizeAskSilencedStatus(wdLastLive.status, wdLastLive.ask_silenced, supW?.status === "starting" ? "starting" : "working");
@@ -1584,7 +1605,7 @@
       setText(wdTitleEl, dispTitle);
       if (wdTitleEl.title !== fullTip) wdTitleEl.title = fullTip;
     }
-    const kl = kind ? (KIND_LABEL[kind] || kind) : "";
+    const kl = kind ? (pluginLabelOf(kind) || kind) : "";
     if (wdKindEl) {
       setText(wdKindEl, kl);
       if (wdKindEl.hidden !== !kl) wdKindEl.hidden = !kl;

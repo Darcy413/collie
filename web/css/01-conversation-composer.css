@@ -1790,7 +1790,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar img { display: block; width: 20px; height: 20px; }
 
 .thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }
-.say.cont .avatar { border-color: transparent; background: none; }
+.say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
 #v-collie .thread > .say.cont::after {
   content: "";
   position: absolute;

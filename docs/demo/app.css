@@ -673,7 +673,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .sr-agent:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent); outline-offset: -1px; color: var(--fg); }
   .sr-agent.active { background: var(--bg); border-color: var(--line); color: var(--fg); }
   .sr-agent.is-blocked { background: var(--attn-soft); color: var(--fg); }
-  .sr-agent.is-error { background: var(--danger-soft); color: var(--danger); }
+  .sr-agent.is-error { background: transparent; color: var(--fg-2); }
   .sr-agent.is-retrying { background: var(--attn-soft); color: var(--attn); }
   .sr-mono {
     font: 550 11.5px/1 var(--sans); letter-spacing: -.01em;
@@ -2994,7 +2994,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar img { display: block; width: 20px; height: 20px; }
 
 .thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }
-.say.cont .avatar { border-color: transparent; background: none; }
+.say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
 #v-collie .thread > .say.cont::after {
   content: "";
   position: absolute;
@@ -9603,8 +9603,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   width: 13px; height: 13px; stroke-width: 1.85;
   fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round;
 }
-.item.is-error { background: color-mix(in oklab, var(--danger-soft) 84%, transparent); }
-.item.is-error:hover { background: var(--danger-soft); }
+.item.is-error { background: transparent; }
+.item.is-error:hover { background: var(--bg-3); }
+.item.is-error.active { background: var(--bg); }
 .item.is-retrying { background: color-mix(in oklab, var(--attn-soft) 72%, transparent); }
 .item.is-retrying:hover { background: var(--attn-soft); }
 .item .name:has(.by-collie),
@@ -9618,9 +9619,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   white-space: nowrap;
 }
 .item .name .item-st-badge.is-error {
-  color: var(--danger);
-  background: var(--danger-soft);
-  border: 1px solid color-mix(in oklab, var(--danger) 36%, transparent);
+  color: var(--fg-3);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
 }
 .item .name .item-st-badge.is-retrying {
   color: var(--attn);
@@ -16360,9 +16361,15 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 .chp-warn .c-ring-track { fill: none; stroke: var(--line-2); stroke-width: 2; }
 .chp-warn .c-ring-fill { fill: none; stroke: var(--attn); stroke-width: 2; stroke-linecap: round; transition: stroke-dashoffset .3s var(--ease-out-expo); }
 .chp-sub { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 15px; font-size: 11.5px; font-weight: 450; color: var(--fg-3); transition: color .14s ease-out; }
+.chp-eng { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex: none; opacity: .52; transition: opacity .14s ease-out; }
+.chp-eng[hidden] { display: none; }
+.chp-eng svg { width: 12px; height: 12px; display: block; }
 #collie-head-model { min-width: 0; }
+.chp-effort { flex: none; white-space: nowrap; font-weight: 400; color: var(--fg-3); opacity: .76; }
+.chp-effort[hidden] { display: none; }
 #collie-head-btn .hdr-chev { flex: none; width: 10.5px; height: 10.5px; color: var(--fg-3); opacity: .72; transition: transform .18s var(--ease-out-expo), opacity .14s ease-out, color .14s ease-out; }
 #collie-head-btn:hover .chp-sub, #collie-head-btn[aria-expanded="true"] .chp-sub { color: var(--fg-2); }
+#collie-head-btn:hover .chp-eng, #collie-head-btn[aria-expanded="true"] .chp-eng { opacity: .8; }
 #collie-head-btn:hover .hdr-chev, #collie-head-btn[aria-expanded="true"] .hdr-chev { opacity: 1; color: var(--fg-2); }
 #collie-head-btn[aria-expanded="true"] .hdr-chev { transform: rotate(180deg); }
 @container collie-top (inline-size <= 430px) {
@@ -16373,7 +16380,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .chp-sub { font-size: 11px; min-height: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #collie-head-btn, .chp-sub, #collie-head-btn .hdr-chev, .chp-warn .c-ring-fill { transition: none; }
+  #collie-head-btn, .chp-sub, .chp-eng, #collie-head-btn .hdr-chev, .chp-warn .c-ring-fill { transition: none; }
   #collie-head-btn:active { scale: none; }
 }
 @media (forced-colors: active) {

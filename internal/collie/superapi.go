@@ -2117,15 +2117,37 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	code, res := s.stopWorker(r.Context(), body.Worker, body.Force)
+	writeJSON(w, code, res)
+}
+
+// stopWorkerGuard is an optional atomic precondition evaluated under sp.mu
+// immediately before a stop is applied. It lets a caller that decided to stop a
+// worker outside the lock (e.g. superseded-error cleanup) re-check the worker's
+// identity and state so a concurrent revive, replacement, or state change does
+// not get killed by a stale decision (TOCTOU).
+type stopWorkerGuard func(wk *Worker) bool
+
+func (s *Server) stopWorker(ctx context.Context, workerName string, force bool) (int, map[string]any) {
+	return s.stopWorkerGuarded(ctx, workerName, force, nil)
+}
+
+func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force bool, guard stopWorkerGuard) (int, map[string]any) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sp := s.sup
 	cfg := stopTimingsFor(sp)
 	now := time.Now()
 	sp.mu.Lock()
-	wk := sp.st.Workers[body.Worker]
+	wk := sp.st.Workers[workerName]
 	if wk == nil {
 		sp.mu.Unlock()
-		writeJSON(w, 404, map[string]any{"error": "unknown worker"})
-		return
+		return 404, map[string]any{"error": "unknown worker"}
+	}
+	if guard != nil && !guard(wk) {
+		sp.mu.Unlock()
+		return 409, map[string]any{"error": "worker state changed before stop", "skipped": true}
 	}
 	prevStopped := wk.Stopped
 	prevEnded := wk.Ended
@@ -2141,7 +2163,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	wkCopy := *wk
 	wkCopy.WorkspaceHistory = append([]string(nil), wk.WorkspaceHistory...)
 	subs := sp.workerSubscribersLocked(wk.Name)
-	shouldDrain := !body.Force &&
+	shouldDrain := !force &&
 		wkCopy.PaneID != "" &&
 		!prevStopped &&
 		!prevEnded &&
@@ -2194,15 +2216,15 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		existing := stopDrainGuard.m[key]
 		if existing != nil {
 			stopDrainGuard.Unlock()
-			if body.Force {
+			if force {
 				existing.cancel()
 			}
 			select {
 			case <-existing.done:
-			case <-r.Context().Done():
+			case <-ctx.Done():
 			}
 		} else if shouldDrain {
-			drainCtx, drainCancel = context.WithCancel(r.Context())
+			drainCtx, drainCancel = context.WithCancel(ctx)
 			entry := &stopDrainEntry{done: make(chan struct{}), cancel: drainCancel}
 			stopDrainGuard.m[key] = entry
 			stopDrainGuard.Unlock()
@@ -2223,7 +2245,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	if wkCopy.Session == "" && wkCopy.PaneID != "" && !prevStopped {
 		// herdr does not always know (Antigravity, or Codex without hook): ask the pane's machine.
 		local, m := split(wkCopy.PaneID)
-		sess := s.titlesFor(m, r.Context())[local].Session
+		sess := s.titlesFor(m, ctx)[local].Session
 		if sess == "" && m == "" && kinds[wkCopy.Kind] == "claude" {
 			if p, _ := s.findTranscript("claude", "", "", local, wkCopy.Cwd); p != "" {
 				sess = claudeSessionID(p)
@@ -2244,14 +2266,14 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		if sess != "" {
 			wkCopy.Session = sess
 			sp.mu.Lock()
-			if cur := sp.st.Workers[body.Worker]; cur != nil && cur.CreatedAt.Equal(createdAt) {
+			if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) {
 				cur.Session = sess
 				sp.changed()
 			}
 			sp.mu.Unlock()
 		}
 	}
-	needInterrupt := wkCopy.PaneID != "" && !prevEnded && prevStatus != "failed" && prevStatus != "gone"
+	needInterrupt := wkCopy.PaneID != "" && !prevEnded && prevStatus != "failed" && prevStatus != "gone" && prevStatus != "error"
 	if shouldDrain && needInterrupt && drainCtx != nil {
 		prevSess := wkCopy.Session
 		if !s.waitForPostReportDrain(drainCtx, sp, &wkCopy, cfg) {
@@ -2259,14 +2281,14 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		}
 		if wkCopy.Session != "" && wkCopy.Session != prevSess {
 			sp.mu.Lock()
-			if cur := sp.st.Workers[body.Worker]; cur != nil && cur.CreatedAt.Equal(createdAt) && cur.Session == "" {
+			if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) && cur.Session == "" {
 				cur.Session = wkCopy.Session
 				sp.changed()
 			}
 			sp.mu.Unlock()
 		}
 	}
-	stopCtx := r.Context()
+	stopCtx := ctx
 	var stopCancel context.CancelFunc
 	if stopCtx.Err() != nil {
 		stopCtx, stopCancel = context.WithTimeout(context.Background(), 5*time.Second)
@@ -2343,7 +2365,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(failedCloseWS) > 0 {
 		sp.mu.Lock()
-		if cur := sp.st.Workers[body.Worker]; cur != nil && cur.CreatedAt.Equal(createdAt) {
+		if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) {
 			if sp.gc.recentlyClosed != nil {
 				delete(sp.gc.recentlyClosed, wkCopy.PaneID)
 				for _, wsID := range failedCloseWS {
@@ -2393,11 +2415,10 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		if errors.As(firstCloseErr, &he) {
 			code = http.StatusConflict
 		}
-		writeJSON(w, code, map[string]any{
+		return code, map[string]any{
 			"error":             fmt.Sprintf("close workspace failed (%s)", strings.Join(failedCloseErrs, "; ")),
 			"failed_workspaces": failedCloseWS,
-		})
-		return
+		}
 	}
 	closeAt := time.Now()
 	if wkCopy.Session != "" && !prevStopped {
@@ -2408,7 +2429,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	}
 	sp.forgetWorkerTranscripts(wkCopy.Name)
 	sp.mu.Lock()
-	if cur := sp.st.Workers[body.Worker]; cur != nil && cur.CreatedAt.Equal(createdAt) {
+	if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) {
 		sp.cancelWorkerRetryLocked(cur.Name)
 		delete(sp.noAgent, cur.Name)
 		delete(sp.workerBgCheckAt, cur.Name)
@@ -2437,7 +2458,112 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sp.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"ok": true})
+	return 200, map[string]any{"ok": true}
+}
+
+// supersededErrorStopGuard builds the atomic precondition used right before
+// stopping an error worker captured in an earlier superseded-cleanup snapshot.
+// It runs under sp.mu and rejects a worker that was revived (Ended/Stopped
+// cleared, status changed), replaced (different pointer or CreatedAt), moved to
+// another topic, or whose fresh relay worker has itself gone away.
+func supersededErrorStopGuard(sp *Super, target *Worker, createdAt time.Time, topicKey, newName string, newW *Worker) stopWorkerGuard {
+	return func(wk *Worker) bool {
+		if wk != target || !wk.CreatedAt.Equal(createdAt) {
+			return false
+		}
+		if wk.Ended || wk.Stopped || wk.Status != "error" {
+			return false
+		}
+		if normalizeTopicKey(wk.Topic) != topicKey {
+			return false
+		}
+		curNew := sp.st.Workers[newName]
+		if curNew != newW || curNew.Stopped || curNew.Ended {
+			return false
+		}
+		return true
+	}
+}
+
+// cleanupSupersededErrorWorkers deterministically stops lingering terminal
+// "error" workers on the same normalized topic when the router spawns a fresh
+// relay worker to carry on that topic, preventing stale error panes from
+// hanging around if the router omitted an explicit `collie stop`.
+func (s *Server) cleanupSupersededErrorWorkers(ctx context.Context, newW *Worker) []string {
+	if s == nil || s.sup == nil || newW == nil {
+		return nil
+	}
+	sp := s.sup
+	type supersededTarget struct {
+		name      string
+		worker    *Worker
+		createdAt time.Time
+	}
+	sp.mu.Lock()
+	cur := sp.st.Workers[newW.Name]
+	if cur != newW || cur.Stopped || cur.Ended {
+		sp.mu.Unlock()
+		return nil
+	}
+	if cur.CreatedBy != "" && cur.CreatedBy != routerName {
+		sp.mu.Unlock()
+		return nil
+	}
+	topicKey := normalizeTopicKey(cur.Topic)
+	if topicKey == "" {
+		sp.mu.Unlock()
+		return nil
+	}
+	newName := cur.Name
+	newCreated := cur.CreatedAt
+	newPane := cur.PaneID
+	newWS := cur.WorkspaceID
+	var targets []supersededTarget
+	for _, w := range sp.st.Workers {
+		if w == nil || w == cur || w.Name == newName || w.Name == routerName {
+			continue
+		}
+		if w.Ended || w.Stopped || w.Status != "error" {
+			continue
+		}
+		if normalizeTopicKey(w.Topic) != topicKey {
+			continue
+		}
+		if !newCreated.IsZero() && !w.CreatedAt.IsZero() && w.CreatedAt.After(newCreated) {
+			continue
+		}
+		if (newPane != "" && w.PaneID != "" && w.PaneID == newPane) ||
+			(newWS != "" && w.WorkspaceID != "" && w.WorkspaceID == newWS) {
+			continue
+		}
+		targets = append(targets, supersededTarget{name: w.Name, worker: w, createdAt: w.CreatedAt})
+	}
+	sp.mu.Unlock()
+	if len(targets) == 0 {
+		return nil
+	}
+	slices.SortFunc(targets, func(a, b supersededTarget) int { return strings.Compare(a.name, b.name) })
+	var stopped []string
+	for _, tgt := range targets {
+		// Re-check the snapshot atomically under sp.mu right before stopping: if
+		// the worker was revived, replaced, or the fresh relay worker went away
+		// while we were scanning, leave it alone instead of killing live work.
+		guard := supersededErrorStopGuard(sp, tgt.worker, tgt.createdAt, topicKey, newName, newW)
+		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		code, res := s.stopWorkerGuarded(stopCtx, tgt.name, true, guard)
+		cancel()
+		if code == 200 {
+			stopped = append(stopped, tgt.name)
+			log.Printf("spawn %s: auto-stopped superseded same-topic error worker %s (topic=%q)", newName, tgt.name, topicKey)
+			continue
+		}
+		if skipped, _ := res["skipped"].(bool); skipped {
+			log.Printf("spawn %s: skipped superseded error worker %s (state changed since snapshot)", newName, tgt.name)
+			continue
+		}
+		log.Printf("spawn %s: auto-stop superseded error worker %s failed (status=%d): %v", newName, tgt.name, code, res["error"])
+	}
+	return stopped
 }
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {

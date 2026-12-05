@@ -1,17 +1,23 @@
 package collie
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 )
 
-// TestSidebarErrorWorkerRetire locks the 工作中 auto-retirement of stopped
-// error workers: a worker whose last turn died on an API error (pane idle,
-// worker status "error") leaves 工作中 once a human has read it in the drawer
-// or once a newer worker on the same topic has taken over, and stays
-// reviewable as a red row under 散养的. "retrying" is not terminal and keeps
-// its row.
+// TestSidebarErrorWorkerRetire locks the quiet terminal-error sidebar behavior:
+//   - a worker whose last turn died on a terminal API error (status "error")
+//     immediately drops quietly out of 工作中 into 散养的 without waiting to be
+//     read or superseded (except when its pane or worker drawer is currently open);
+//   - the card under 散养的 renders as a calm neutral row (no red wash, no glaring
+//     red error subline) with a small red dot, gentle gray badge, concise prompt
+//     ("已中断，点开查看" / "Interrupted · click to view"), and full last_error
+//     preserved in tooltips and drawer/timeline;
+//   - "retrying" is NOT terminal and stays in 工作中.
 func TestSidebarErrorWorkerRetire(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node not installed")
@@ -22,8 +28,11 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
+const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
 function makeClassList() {
   const set = new Set();
@@ -158,6 +167,7 @@ const ctx = {
 ctx.window = ctx;
 ctx.globalThis = ctx;
 
+vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const hook = [
   "  globalThis.__T = {",
@@ -174,17 +184,17 @@ const hook = [
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
 const T = ctx.__T;
+const I = ctx.CollieI18n;
 
 const hrefIds = (html) => [...String(html || "").matchAll(/href="#\/[pxh]\/([^"]+)"/g)].map((m) => decodeURIComponent(m[1]));
 const rowOf = (html, pane) => String(html || "").match(new RegExp("<li[^>]*>(?:(?!</li>)[\\s\\S])*" + pane.replace(":", "%3A") + "(?:(?!</li>)[\\s\\S])*</li>"))?.[0] || "";
 
 const base = Date.parse("2026-12-05T10:00:00Z");
 const ts = (min) => new Date(base + min * 60000).toISOString();
-const ERR = "exceeded retry limit, last status: 429";
+const ERR = "exceeded retry limit, last status: 429 Too Many Requests";
 
-// Stopped error worker: pane already idle, worker record still says error.
-const errAgent = { pane_id: "w2:p1", name: "wk-err", kind: "codex", status: "idle", is_agent: true, cwd: "/tmp/api", created_at: ts(10), topic: "写 token" };
-const errWorker = { name: "wk-err", kind: "codex", pane_id: "w2:p1", status: "error", ended: false, created_at: ts(10), topic: "写 token", last_error: ERR, task: "签发写 token" };
+const errAgent = { pane_id: "w2:p1", name: "wk-err", kind: "codex", status: "idle", is_agent: true, cwd: "/tmp/api", created_at: ts(10), topic: "issue token" };
+const errWorker = { name: "wk-err", kind: "codex", pane_id: "w2:p1", status: "error", ended: false, created_at: ts(10), topic: "issue token", last_error: ERR, task: "issue write token" };
 const routerAgent = { pane_id: "w1:p1", name: "collie", kind: "claude", status: "idle", is_agent: true, cwd: "/tmp/router" };
 const machines = [{ id: "", name: "devbox", local: true, online: true }];
 
@@ -196,72 +206,63 @@ const render = (agents, workers) => {
   return { live: getEl("#live-list").innerHTML, recent: getEl("#recent-list").innerHTML, rail: getEl("#rail-live").innerHTML };
 };
 
-// ── 1) Unread stopped error with no successor stays in 工作中 as a red row ──
+// ── 1) Terminal error worker drops straight & quietly into 散养的 (even unread, no successor) ──
 let r = render([routerAgent, errAgent], [errWorker]);
-assert.deepEqual(hrefIds(r.live), ["w2:p1"], "unread stopped error worker stays in 工作中");
-assert.ok(rowOf(r.live, "w2:p1").includes("item-st-badge is-error") && rowOf(r.live, "w2:p1").includes(ERR), "error row keeps red badge + last_error: " + rowOf(r.live, "w2:p1"));
-assert.ok(!hrefIds(r.recent).includes("w2:p1"), "unretired error worker is not duplicated under 散养的");
+assert.deepEqual(hrefIds(r.live), [], "terminal error worker leaves 工作中 immediately");
+assert.deepEqual(hrefIds(r.rail), [], "terminal error worker leaves the icon rail too");
+assert.deepEqual(hrefIds(r.recent), ["w2:p1"], "terminal error worker lands quietly under 散养的");
 
-// ── 2) "retrying" is still running: never retires, even after being read ──
+const quietRow = rowOf(r.recent, "w2:p1");
+assert.ok(quietRow.includes("item-st-badge is-error"), "row keeps gentle status badge: " + quietRow);
+assert.ok(quietRow.includes('class="dot error"'), "row keeps small red dot indicator: " + quietRow);
+assert.ok(!quietRow.includes("is-err-danger"), "row drops glaring red error subline class: " + quietRow);
+assert.ok(quietRow.includes('<div class="sub" title="' + ERR + '">已中断，点开查看</div>'), "subline shows concise prompt while preserving full last_error in tooltip: " + quietRow);
+assert.ok(quietRow.includes('title="') && quietRow.includes(ERR), "card/dot tooltips preserve full last_error");
+
+// English locale parity for concise interrupted subline
+I.setLang("en");
+r = render([routerAgent, errAgent], [errWorker]);
+assert.ok(rowOf(r.recent, "w2:p1").includes(">Interrupted · click to view</div>"), "EN subline shows concise interrupted prompt");
+I.setLang("zh");
+
+// ── 2) "retrying" is still running: stays in 工作中 (even after being read) ──
 const retryAgent = { ...errAgent, pane_id: "w3:p1", name: "wk-retry", created_at: ts(11) };
 const retryWorker = { ...errWorker, name: "wk-retry", pane_id: "w3:p1", status: "retrying", created_at: ts(11) };
 r = render([routerAgent, errAgent, retryAgent], [errWorker, retryWorker]);
 T.markHerdSeenForPane("w3:p1");
 T.renderSide();
-assert.ok(hrefIds(getEl("#live-list").innerHTML).includes("w3:p1"), "retrying worker keeps its row even after being read");
+assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), ["w3:p1"], "retrying worker stays in 工作中 while terminal error stays in 散养的");
+assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), ["w3:p1"], "retrying worker stays in icon rail");
+assert.ok(rowOf(getEl("#live-list").innerHTML, "w3:p1").includes("sub is-err") && rowOf(getEl("#live-list").innerHTML, "w3:p1").includes(ERR), "retrying row still surfaces retry reason");
 
-// ── 3) Human opened the drawer for the error state -> retires, red row lands under 散养的 ──
-T.openWorkerDrawer({ worker: "wk-err", immediate: true });
-T.closeWorkerDrawer({ immediate: true });
-T.renderSide();
-assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), ["w3:p1"], "read stopped error worker retires from 工作中 while the retrying one stays");
-assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), ["w3:p1"], "read stopped error worker retires from the icon rail too");
-const seenRecent = rowOf(getEl("#recent-list").innerHTML, "w2:p1");
-assert.ok(seenRecent, "retired error worker stays reviewable under 散养的");
-assert.ok(seenRecent.includes("item-st-badge is-error") && seenRecent.includes(ERR), "retired row keeps red badge + last_error instead of being swallowed: " + seenRecent);
-
-// A fresh pane reused for a new worker must not inherit the old seen signature.
-r = render([routerAgent, { ...errAgent, created_at: ts(40), status: "idle" }], [{ ...errWorker, created_at: ts(40) }]);
-assert.deepEqual(hrefIds(r.live), ["w2:p1"], "a newly spawned worker on the same pane is unread again");
-
-// ── 4) Newer same-topic worker running -> 接棒, old error row retires without being read ──
-// Forget the drawer read from step 3 so every takeover case below stands on its own.
-storage.clear();
-const succAgent = (over = {}) => ({ pane_id: "w4:p1", name: "wk-succ", kind: "claude", status: "working", is_agent: true, cwd: "/tmp/api", created_at: ts(20), topic: "写 token", ...over });
-const succWorker = (over = {}) => ({ name: "wk-succ", kind: "claude", pane_id: "w4:p1", status: "working", ended: false, created_at: ts(20), topic: "写 token", task: "改派 claude 签发写 token", ...over });
-
-r = render([routerAgent, errAgent, succAgent()], [errWorker, succWorker()]);
-assert.deepEqual(hrefIds(r.live), ["w4:p1"], "running same-topic successor takes over; old error row retires");
-assert.ok(rowOf(r.recent, "w2:p1").includes(ERR), "superseded error row keeps its last_error under 散养的");
-
-// ── 5) Newer same-topic worker already finished -> still a takeover ──
-r = render([routerAgent, errAgent, succAgent({ status: "done" })], [errWorker, succWorker({ status: "done" })]);
-assert.deepEqual(hrefIds(r.live), ["w4:p1"], "finished same-topic successor also retires the old error row");
-
-// ── 6) Guards: older / other-topic / itself-failed / ended successors do NOT retire ──
-r = render([routerAgent, errAgent, succAgent({ created_at: ts(5) })], [errWorker, succWorker({ created_at: ts(5) })]);
-assert.ok(hrefIds(r.live).includes("w2:p1"), "an OLDER same-topic worker is not a takeover");
-
-r = render([routerAgent, errAgent, succAgent({ topic: "另一个话题" })], [errWorker, succWorker({ topic: "另一个话题" })]);
-assert.ok(hrefIds(r.live).includes("w2:p1"), "a newer worker on another topic is not a takeover");
-
-r = render([routerAgent, errAgent, succAgent({ status: "idle" })], [errWorker, succWorker({ status: "error", last_error: "boom" })]);
-assert.ok(hrefIds(r.live).includes("w2:p1"), "a newer same-topic worker that also died on an error is not a takeover");
-
-r = render([routerAgent, errAgent], [errWorker, succWorker({ ended: true, status: "gone", pane_id: "" })]);
-assert.ok(hrefIds(r.live).includes("w2:p1"), "an ended (gone) same-topic worker is neither running nor finished");
-
-// ── 7) The row being looked at right now never retires ──
+// ── 3) Exceptions: currently open pane or worker drawer keeps its row in 工作中 until closed ──
 T.setView("pane", "w2:p1");
-T.markHerdSeenForPane("w2:p1");
 T.renderSide();
-assert.ok(hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "the pane currently open stays in 工作中");
+assert.ok(hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "currently open error pane stays in 工作中");
+assert.ok(!hrefIds(getEl("#recent-list").innerHTML).includes("w2:p1"), "currently open error pane is not duplicated under 散养的");
 T.setView("collie", null);
 
-// ── 8) Generated demo bundle carries the same logic ──
-assert.ok(demoAppSrc.includes("shouldRetireErrorWorker") && demoAppSrc.includes("ERR_TAKEOVER_STATUS"), "docs/demo/app.js synced with error retirement");
+T.openWorkerDrawer({ worker: "wk-err", immediate: true });
+T.renderSide();
+assert.ok(hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "error worker stays in 工作中 while its drawer is open");
+T.closeWorkerDrawer({ immediate: true });
+T.renderSide();
+assert.ok(!hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "error worker returns quietly to 散养的 after drawer closes");
+assert.ok(hrefIds(getEl("#recent-list").innerHTML).includes("w2:p1"), "error worker stays reviewable under 散养的 after drawer closes");
 
-console.log("OK: stopped error workers retire from 工作中 once read or superseded, and stay reviewable under 散养的");
+// ── 4) CSS + generated docs/demo bundles stay synced (no red row wash, calm gray badge) ──
+for (const [name, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
+  const errRow = css.match(/\.item\.is-error\s*\{([^}]*)\}/);
+  const errHover = css.match(/\.item\.is-error:hover\s*\{([^}]*)\}/);
+  const errBadge = css.match(/\.item \.name \.item-st-badge\.is-error\s*\{([^}]*)\}/);
+  assert.ok(errRow && errRow[1].includes("background: transparent") && !errRow[1].includes("danger-soft"), name + ": .item.is-error must be neutral");
+  assert.ok(errHover && errHover[1].includes("var(--bg-3)") && !errHover[1].includes("danger-soft"), name + ": .item.is-error:hover must be neutral");
+  assert.ok(errBadge && errBadge[1].includes("var(--fg-3)") && errBadge[1].includes("var(--bg-2)") && !errBadge[1].includes("danger"), name + ": .item-st-badge.is-error must be gentle gray");
+}
+assert.ok(demoAppSrc.includes("shouldRetireErrorWorker") && demoAppSrc.includes("side.errInterruptedSub"), "docs/demo/app.js synced with quiet error retirement");
+assert.ok(!demoAppSrc.includes("ERR_TAKEOVER_STATUS"), "obsolete ERR_TAKEOVER_STATUS removed from docs/demo/app.js");
+
+console.log("OK: terminal error cards quietly drop into 散养的 with neutral styling while retrying/open items stay in 工作中");
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")
@@ -270,4 +271,194 @@ console.log("OK: stopped error workers retire from 工作中 once read or supers
 		t.Fatalf("sidebar error worker retire test failed: %v\n%s", err, string(out))
 	}
 	t.Logf("%s", string(out))
+}
+
+// TestSuperSpawnAutoStopsSameTopicErrorWorkers verifies that when the router
+// spawns a new relay worker on the same normalized topic, lingering terminal
+// "error" workers on that topic are deterministically auto-stopped while
+// unrelated topics, non-error workers, untagged spawns, non-router spawns, and
+// failed spawns are left untouched.
+func TestSuperSpawnAutoStopsSameTopicErrorWorkers(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+
+	t.Run("stops_same_normalized_topic_error_workers_only", func(t *testing.T) {
+		t.Parallel()
+		mock := &livenessMockHerdr{
+			panes: []livenessMockPane{
+				{name: "wk-err-1", paneID: "ws-err-1:p1", wsID: "ws-err-1", kind: "codex", status: "idle", cwd: "/tmp/repo"},
+				{name: "wk-err-2", paneID: "ws-err-2:p1", wsID: "ws-err-2", kind: "codex", status: "idle", cwd: "/tmp/repo"},
+				{name: "wk-other-topic", paneID: "ws-other:p1", wsID: "ws-other", kind: "codex", status: "idle", cwd: "/tmp/repo"},
+				{name: "wk-retrying", paneID: "ws-retry:p1", wsID: "ws-retry", kind: "codex", status: "idle", cwd: "/tmp/repo"},
+				{name: "wk-working", paneID: "ws-work:p1", wsID: "ws-work", kind: "claude", status: "working", cwd: "/tmp/repo"},
+			},
+		}
+		srv, sp := newLivenessTestEnv(t, mock)
+		sp.mu.Lock()
+		sp.st.Workers["wk-err-1"] = &Worker{
+			Name: "wk-err-1", Kind: "codex", Cwd: srv.home, Thread: mainThread,
+			PaneID: "ws-err-1:p1", WorkspaceID: "ws-err-1", Topic: "Write Token",
+			CreatedBy: routerName, CreatedAt: now.Add(-5 * time.Minute),
+			Status: "error", LastError: "exceeded retry limit, last status: 429 Too Many Requests",
+		}
+		sp.st.Workers["wk-err-2"] = &Worker{
+			Name: "wk-err-2", Kind: "codex", Cwd: srv.home, Thread: mainThread,
+			PaneID: "ws-err-2:p1", WorkspaceID: "ws-err-2", Topic: "  write   token ",
+			CreatedBy: routerName, CreatedAt: now.Add(-3 * time.Minute),
+			Status: "error", LastError: "API Error: 503",
+		}
+		sp.st.Workers["wk-other-topic"] = &Worker{
+			Name: "wk-other-topic", Kind: "codex", Cwd: srv.home, Thread: mainThread,
+			PaneID: "ws-other:p1", WorkspaceID: "ws-other", Topic: "Other Topic",
+			CreatedBy: routerName, CreatedAt: now.Add(-4 * time.Minute),
+			Status: "error", LastError: "API Error: 503",
+		}
+		sp.st.Workers["wk-retrying"] = &Worker{
+			Name: "wk-retrying", Kind: "codex", Cwd: srv.home, Thread: mainThread,
+			PaneID: "ws-retry:p1", WorkspaceID: "ws-retry", Topic: "write token",
+			CreatedBy: routerName, CreatedAt: now.Add(-2 * time.Minute),
+			Status: "retrying", LastError: "429 Too Many Requests",
+		}
+		sp.st.Workers["wk-working"] = &Worker{
+			Name: "wk-working", Kind: "claude", Cwd: srv.home, Thread: mainThread,
+			PaneID: "ws-work:p1", WorkspaceID: "ws-work", Topic: "write token",
+			CreatedBy: routerName, CreatedAt: now.Add(-1 * time.Minute),
+			Status: "working",
+		}
+		sp.mu.Unlock()
+
+		rec := callSuperSpawn(t, srv, map[string]any{
+			"name":  "wk-relay",
+			"kind":  "claude",
+			"cwd":   srv.home,
+			"task":  "take over write token implementation",
+			"topic": "  WRITE   token  ",
+		})
+		if rec.Code != 202 {
+			t.Fatalf("relay superSpawn status=%d body=%s, want 202", rec.Code, rec.Body.String())
+		}
+
+		// Cleanup now runs asynchronously after the spawn is acknowledged and its
+		// brief delivered, so wait for it instead of assuming it finished inline.
+		waitUntil(t, 5*time.Second, "superseded same-topic error workers auto-stopped", func() bool {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			for _, name := range []string{"wk-err-1", "wk-err-2"} {
+				w := sp.st.Workers[name]
+				if w == nil || !w.Stopped || !w.Ended || w.Status != "gone" || w.PaneID != "" || w.WorkspaceID != "" {
+					return false
+				}
+			}
+			return true
+		})
+
+		sp.mu.Lock()
+		for _, stoppedName := range []string{"wk-err-1", "wk-err-2"} {
+			w := sp.st.Workers[stoppedName]
+			if !w.Stopped || !w.Ended || w.Status != "gone" || w.PaneID != "" || w.WorkspaceID != "" {
+				sp.mu.Unlock()
+				t.Fatalf("old same-topic error worker %s must be auto-stopped, got %+v", stoppedName, w)
+			}
+		}
+		for _, keptName := range []string{"wk-other-topic", "wk-retrying", "wk-working", "wk-relay"} {
+			w := sp.st.Workers[keptName]
+			if w == nil || w.Stopped || w.Ended {
+				sp.mu.Unlock()
+				t.Fatalf("worker %s must remain untouched, got %+v", keptName, w)
+			}
+		}
+		sp.mu.Unlock()
+
+		mock.mu.Lock()
+		closed := append([]string(nil), mock.closedWS...)
+		mock.mu.Unlock()
+		if !slices.Contains(closed, "ws-err-1") || !slices.Contains(closed, "ws-err-2") {
+			t.Fatalf("expected ws-err-1 and ws-err-2 closed via workspace.close, got %v", closed)
+		}
+		for _, keptWS := range []string{"ws-other", "ws-retry", "ws-work"} {
+			if slices.Contains(closed, keptWS) {
+				t.Fatalf("unexpected workspace.close for %s: %v", keptWS, closed)
+			}
+		}
+	})
+
+	t.Run("guards_untagged_failed_and_non_router_spawns", func(t *testing.T) {
+		t.Parallel()
+		failStart := false
+		mock := &livenessMockHerdr{
+			panes: []livenessMockPane{
+				{name: "wk-untagged-err", paneID: "ws-u:p1", wsID: "ws-u", kind: "codex", status: "idle", cwd: "/tmp/repo"},
+				{name: "wk-topic-err", paneID: "ws-t:p1", wsID: "ws-t", kind: "codex", status: "idle", cwd: "/tmp/repo"},
+			},
+			onAgentStart: func(m *livenessMockHerdr, params map[string]any) (any, error) {
+				if failStart {
+					// Non-HerdrError breaks out of startAgentWithAnchor's retry loop
+					// immediately, so the spawn handler can report the 502 within its
+					// wait window (a retryable HerdrError would keep retrying past it).
+					return nil, fmt.Errorf("boom")
+				}
+				pid, _ := params["pane_id"].(string)
+				name, _ := params["name"].(string)
+				kind, _ := params["kind"].(string)
+				m.mu.Lock()
+				for i := range m.panes {
+					if m.panes[i].paneID == pid {
+						m.panes[i].name = name
+						m.panes[i].kind = kind
+						m.panes[i].status = "idle"
+					}
+				}
+				m.mu.Unlock()
+				return map[string]any{"ok": true}, nil
+			},
+		}
+		srv, sp := newLivenessTestEnv(t, mock)
+		sp.mu.Lock()
+		sp.st.Workers["wk-untagged-err"] = &Worker{
+			Name: "wk-untagged-err", Kind: "codex", Cwd: srv.home, Thread: mainThread,
+			PaneID: "ws-u:p1", WorkspaceID: "ws-u", Topic: "",
+			CreatedBy: routerName, CreatedAt: now.Add(-5 * time.Minute), Status: "error", LastError: "boom",
+		}
+		sp.st.Workers["wk-topic-err"] = &Worker{
+			Name: "wk-topic-err", Kind: "codex", Cwd: srv.home, Thread: mainThread,
+			PaneID: "ws-t:p1", WorkspaceID: "ws-t", Topic: "deploy fix",
+			CreatedBy: routerName, CreatedAt: now.Add(-5 * time.Minute), Status: "error", LastError: "boom",
+		}
+		sp.mu.Unlock()
+
+		// 1) Untagged spawn must NOT stop untagged error worker.
+		rec1 := callSuperSpawn(t, srv, map[string]any{
+			"name": "wk-untagged-new", "kind": "claude", "cwd": srv.home, "task": "unrelated task",
+		})
+		if rec1.Code != 202 {
+			t.Fatalf("untagged spawn status=%d body=%s", rec1.Code, rec1.Body.String())
+		}
+
+		// 2) Non-router spawn on same topic must NOT stop router's error worker.
+		rec2 := callSuperSpawn(t, srv, map[string]any{
+			"name": "wk-sub", "kind": "claude", "cwd": srv.home, "task": "helper", "topic": "deploy fix", "by": "helper-owner",
+		})
+		if rec2.Code != 202 {
+			t.Fatalf("non-router spawn status=%d body=%s", rec2.Code, rec2.Body.String())
+		}
+
+		// 3) Failed router spawn on same topic must NOT stop the old error worker.
+		failStart = true
+		rec3 := callSuperSpawn(t, srv, map[string]any{
+			"name": "wk-relay-fail", "kind": "claude", "cwd": srv.home, "task": "retry deploy fix", "topic": "deploy fix",
+		})
+		if rec3.Code != 502 {
+			t.Fatalf("failed relay spawn status=%d body=%s, want 502", rec3.Code, rec3.Body.String())
+		}
+
+		sp.mu.Lock()
+		for _, name := range []string{"wk-untagged-err", "wk-topic-err"} {
+			w := sp.st.Workers[name]
+			if w.Stopped || w.Ended || w.Status != "error" {
+				sp.mu.Unlock()
+				t.Fatalf("guard violated: worker %s should still be untouched error, got %+v", name, w)
+			}
+		}
+		sp.mu.Unlock()
+	})
 }

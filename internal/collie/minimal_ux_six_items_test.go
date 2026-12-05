@@ -543,7 +543,58 @@ assert.equal(wdStatusTxt(), "出错 · API Error: 400 bad request · Codex", "It
 assert.ok(getEl("#wd-status").title.includes("second line detail"), "Item 4: full error stays in the tooltip: " + getEl("#wd-status").title);
 T.closeWorkerDrawer({ immediate: true });
 
-console.log("ALL_MINIMAL_UX_SIX_ITEMS_AND_HOVER_FIX_CONTRACTS_OK");
+// Item 7: compatible CLI plugin workers (pane reports kind=claude, Collie worker
+// kind=minimax-claude, empty run) must keep their own engine label and query
+// their own model catalog — never borrow the plain Claude kind/default model.
+const modelCalls = [];
+const origFetch = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  modelCalls.push(String(url));
+  if (String(url).includes("/api/models")) {
+    return { ok: true, status: 200, json: async () => ({ kind: "minimax-claude", models: [{ id: "minimax-m1", label: "MiniMax M1" }], default: "minimax-m1" }) };
+  }
+  return origFetch(url, opts);
+};
+T.setState({
+  agents: [{ pane_id: "w9:p1", name: "wk-plugin", label: "插件引擎", kind: "claude", status: "working", is_agent: true, created_at: tNow, run: [] }],
+  shells: [],
+  machines: [{ id: "", name: "hub", local: true, online: true }],
+});
+T.setSup({
+  router: { status: "idle", alive: true },
+  workers: [{ name: "wk-plugin", label: "插件引擎", pane_id: "w9:p1", kind: "minimax-claude", status: "working", ended: false, created_at: tNow, run: [] }],
+  entries: [],
+});
+T.openWorkerDrawer({ worker: "wk-plugin", immediate: true });
+assert.equal(wdStatusTxt(), "工作中 · Minimax-claude", "Item 7: header engine keeps the plugin worker kind, not the pane's claude kind: " + getEl("#wd-status").innerHTML);
+assert.ok(!/(^|· )Claude( ·|$)/.test(wdStatusTxt()), "Item 7: header must not relabel the plugin worker as Claude: " + wdStatusTxt());
+
+let item7Guard = null;
+const item7Done = (async () => {
+  // renderWdModel resolves the catalog asynchronously via microtasks only.
+  for (let i = 0; i < 200 && !getEl("#wd-model").textContent; i++) await Promise.resolve();
+  const modelUrl = modelCalls.find((u) => u.includes("/api/models")) || "";
+  assert.ok(modelUrl.includes("kind=minimax-claude"), "Item 7: model catalog lookup must use the worker kind: " + modelUrl);
+  assert.ok(!/[?&]kind=claude(&|$)/.test(modelUrl), "Item 7: model catalog lookup must not fall back to kind=claude: " + modelUrl);
+  const modelTxt = getEl("#wd-model").textContent;
+  assert.ok(modelTxt.includes("MiniMax M1"), "Item 7: plugin default model comes from its own catalog: " + modelTxt);
+  assert.ok(!modelTxt.includes("默认模型") && !/sonnet|opus/i.test(modelTxt), "Item 7: must not surface a borrowed Claude default model: " + modelTxt);
+  assert.equal(wdStatusTxt(), "工作中 · Minimax-claude · MiniMax M1（默认）", "Item 7: header second line uses plugin engine + plugin default model: " + getEl("#wd-status").innerHTML);
+  T.closeWorkerDrawer({ immediate: true });
+  console.log("ALL_MINIMAL_UX_SIX_ITEMS_AND_HOVER_FIX_CONTRACTS_OK");
+})()
+  .then(() => {
+    if (item7Guard) clearTimeout(item7Guard);
+  })
+  .catch((e) => {
+    if (item7Guard) clearTimeout(item7Guard);
+    console.error(e && e.stack ? e.stack : String(e));
+    process.exitCode = 1;
+  });
+item7Guard = setTimeout(() => {
+  console.error("Item 7 assertions never settled (item7Done did not resolve)");
+  process.exitCode = 1;
+}, 5000);
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")

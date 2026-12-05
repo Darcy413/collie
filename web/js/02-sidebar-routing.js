@@ -46,9 +46,13 @@
     let subCls = sumText ? "sub item-sum" : "sub";
     let subText = sumText || sub;
     let subTitle = sumFull || "";
-    if (effStatus === "error" || effStatus === "retrying") {
+    if (effStatus === "error") {
+      subCls = "sub";
+      subText = tx("side.errInterruptedSub", "已中断，点开查看");
+      subTitle = lastErr || subText;
+    } else if (effStatus === "retrying") {
       if (lastErr) {
-        subCls = effStatus === "error" ? "sub is-err-danger" : "sub is-err";
+        subCls = "sub is-err";
         subText = lastErr;
         subTitle = lastErr;
       }
@@ -78,7 +82,7 @@
         ? `<div class="${subCls}" title="${esc(subTitle)}">${esc(subText)}</div>`
         : `<div class="${subCls}">${esc(subText)}</div>`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
-    const itemCls = `item${sumText || lastErr || todoInfo ? " has-sum" : ""}${herdCls}`;
+    const itemCls = `item${sumText || effStatus === "error" || lastErr || todoInfo ? " has-sum" : ""}${herdCls}`;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";

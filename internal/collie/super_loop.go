@@ -566,8 +566,7 @@ func (sp *Super) tick(parent context.Context) {
 				}
 				sp.workerSeenLive[w.Name] = true
 				delete(sp.workerMissed, w.Name)
-				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
-				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
+				sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), w.Name+" 回来了（herdr 恢复了它的窗格）", "info")
 				if a.Status == "blocked" {
 					blockedAuthWorkers = append(blockedAuthWorkers, w)
 					if sp.workerBlockedAt == nil {
@@ -646,8 +645,7 @@ func (sp *Super) tick(parent context.Context) {
 				if strings.TrimSpace(w.Session) != "" {
 					goneArchives = append(goneArchives, goneArchive{wk: *w, subs: sp.workerSubscribersLocked(w.Name)})
 				}
-				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "", "", w.Name)
-				sp.addEntryLocked("event", w.Thread, w.Name+" 已退出", w.Name, "info")
+				sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), w.Name+" 已退出", "info")
 			}
 			continue
 		}
@@ -741,10 +739,7 @@ func (sp *Super) tick(parent context.Context) {
 						}
 					} else if sentAt.IsZero() && !sp.workerRetryInFlight[w.Name] && sp.workerRetryTimers[w.Name] == nil && !paused {
 						// Orphaned "retrying" restored across a hub restart: resume backoff or fail cleanly.
-						waits := sp.retryWaits()
-						if isRegionRestrictedError(w.LastError) {
-							waits = sp.regionRetryWaits()
-						}
+						waits := sp.workerRetryWaitsFor(classifyWorkerAPIError(w.LastError))
 						if w.RetryCount > 0 && w.RetryCount <= len(waits) {
 							sp.scheduleWorkerRetryLocked(w.Name, waits[w.RetryCount-1], w.LastError)
 						} else {
@@ -2196,12 +2191,19 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			w.LastError = ""
 			w.RetryCount = 0
 		}
+		deliveredIDs := make([]string, 0, len(list))
+		for _, t := range list {
+			if t != nil && t.ID != "" {
+				deliveredIDs = append(deliveredIDs, t.ID)
+			}
+		}
 		sp.recordWorkerPromptLocked(target, prompt)
 		sp.workerPendingAck[target] = pendingWorkerDelivery{
 			deliveredAt: now,
 			prompt:      prompt,
 			paneID:      paneID,
 			preUserCnt:  preBase.userCount,
+			triggerIDs:  deliveredIDs,
 		}
 	}
 	for _, t := range list {
@@ -2274,6 +2276,14 @@ func (sp *Super) watchdogAt(ctx context.Context, live map[string]liveAgent, rout
 		if wall, ok := detectCLIAuthWallEx(res.Text, sp.workerAuthDetectOptions(w)); ok {
 			if sp.confirmAuthWall(w.Name, a.Pane, wall, now) {
 				sp.failWorkerCLIAuthWall(ctx, w, wall)
+			}
+			continue
+		}
+		if msg, ok := detectWorkerHardQuotaScreen(res.Text, w.Task); ok {
+			// Hard quota exhaustion cannot be fixed by the CLI's built-in retries;
+			// abort early so the Router can switch to a backup engine.
+			if sp.confirmAuthWall(w.Name, a.Pane, cliAuthWall{Rule: workerHardQuotaRule, Reason: msg}, now) {
+				sp.failWorkerHardQuota(ctx, w, msg)
 			}
 			continue
 		}

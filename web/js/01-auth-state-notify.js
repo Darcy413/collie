@@ -648,7 +648,17 @@
     if (clearMarker) sessionUnreadMarkerId = "";
     renderSuper(noAnim ? { unreadAnchor: true, noEnterAnim: true } : { unreadAnchor: true });
   }
-  function resumeStream(reason) {
+  function isMainSSEHealthy(now = Date.now()) {
+    if (!liveEv || liveEv.readyState !== esOpenState()) return false;
+    if (lastSSEActivityAt > 0 && (now - lastSSEActivityAt) > SSE_ZOMBIE_MS) return false;
+    return true;
+  }
+  function resumeStream(reason, opts = {}) {
+    const force = !!opts?.force || reason === "watchdog" || reason === "pageshow" || reason === "online";
+    if (!force && isMainSSEHealthy()) {
+      reconnectActiveAuxStreams(false);
+      return;
+    }
     armResumeAnchor();
     connect();
     reconnectActiveAuxStreams(true);
@@ -818,7 +828,7 @@
   }
   var lastSSEActivityAt = 0, lastFocusProbeAt = 0, sseWatchdogTimer = 0;
   const SSE_ZOMBIE_MS = 35000;
-  const SSE_FOCUS_STALE_MS = 20000;
+  const SSE_FOCUS_STALE_MS = 35000;
   const SSE_FOCUS_THROTTLE_MS = 3000;
   function ensureSSEWatchdog() {
     if (sseWatchdogTimer) return;
@@ -964,18 +974,18 @@
       cancelSessionAutoRecover();
       scheduleSessionAutoRecover();
     }
-    const evClosed = !liveEv || liveEv.readyState === esClosedState();
-    const quietMs = lastSSEActivityAt > 0 ? (Date.now() - lastSSEActivityAt) : 0;
-    const evStale = hiddenMs >= RESUME_SSE_RECYCLE_MS || quietMs >= SSE_FOCUS_STALE_MS || liveEv?.readyState !== esOpenState();
-    if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS) armResumeAnchor();
-    if (evClosed || evStale) connect();
-    reconnectActiveAuxStreams(evClosed || evStale || hiddenMs >= RESUME_SSE_RECYCLE_MS);
-    if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
+    const now = Date.now();
+    const evHealthy = isMainSSEHealthy(now);
+    const needReconnect = !evHealthy || hiddenMs >= RESUME_SSE_RECYCLE_MS;
+    if (needReconnect || hiddenMs >= RESUME_REVALIDATE_MS) armResumeAnchor();
+    if (needReconnect) connect();
+    reconnectActiveAuxStreams(needReconnect);
+    if (needReconnect || (hydratedFromCache && !liveSuperSynced)) {
       silentRevalidateOnResume("visible");
     }
     if (hiddenMs >= 3000) {
-      loadExternal();
-      if (hiddenMs >= 9000) loadHistory();
+      loadExternal({ minIntervalMs: 3000 });
+      if (hiddenMs >= 9000) loadHistory({ minIntervalMs: 9000 });
     }
   });
   const bindResumeEv = (name, guard) => addEventListener(name, (ev) => {
@@ -983,7 +993,7 @@
     if (isLoginVisible()) { trySelfHealFromLogin(); return; }
     if (!$("#login")?.hidden) return;
     if (offlineBootPending) { cancelBootRetry(); boot(); return; }
-    if (booted && !cachePreAuth) resumeStream(name);
+    if (booted && !cachePreAuth) resumeStream(name, { force: true });
   });
   bindResumeEv("pageshow", (ev) => !!ev?.persisted);
   bindResumeEv("online");
@@ -992,9 +1002,7 @@
     const now = Date.now();
     if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
     lastFocusProbeAt = now;
-    const evDead = !liveEv || liveEv.readyState !== esOpenState();
-    const evQuiet = lastSSEActivityAt > 0 && (now - lastSSEActivityAt) > SSE_FOCUS_STALE_MS;
-    if (evDead || evQuiet) resumeStream("focus");
+    if (!isMainSSEHealthy(now)) resumeStream("focus");
   });
   syncAnimPowerState();
 
@@ -1174,8 +1182,17 @@
   }
 
   // Tell the hub a page of Collie is in front of you: it holds back
-  // notifications while you can see them here.
-  const seen = () => { if (!document.hidden && document.hasFocus() && !isLoginVisible() && booted && !cachePreAuth) api("/api/super/seen", { body: { url: location.origin } }).catch(() => {}); };
+  // notifications while you can see them here. Throttled across rapid focus/
+  // visibilitychange bursts (server holds seenAt for 75s; 30s interval still refreshes).
+  const SEEN_THROTTLE_MS = 20000;
+  let lastSeenSentAt = 0;
+  const seen = () => {
+    if (document.hidden || !document.hasFocus() || isLoginVisible() || !booted || cachePreAuth) return;
+    const now = Date.now();
+    if (lastSeenSentAt > 0 && (now - lastSeenSentAt) < SEEN_THROTTLE_MS) return;
+    lastSeenSentAt = now;
+    api("/api/super/seen", { body: { url: location.origin } }).catch(() => {});
+  };
   setInterval(seen, 30e3);
   document.addEventListener("visibilitychange", seen);
   addEventListener("focus", seen);

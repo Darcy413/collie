@@ -10,8 +10,11 @@
     }
     return out;
   }
-  let externalLoad = null;
-  function loadExternal() {
+  let externalLoad = null, _lastExtOkAt = 0;
+  function loadExternal(opts = {}) {
+    if (opts?.minIntervalMs > 0 && _lastExtOkAt > 0 && (Date.now() - _lastExtOkAt) < opts.minIntervalMs) {
+      return externalLoad || Promise.resolve();
+    }
     if (!externalLoad) {
       externalLoad = refreshExternal().finally(() => { externalLoad = null; });
     }
@@ -22,6 +25,7 @@
     let localChanged = false;
     try {
       const r = await api("/api/external", { etagKey: "external" });
+      _lastExtOkAt = Date.now();
       if (r && !r._notModified) {
         _localExt = Array.isArray(r.sessions) ? r.sessions : [];
         localChanged = true;
@@ -109,8 +113,20 @@
     }
     return best;
   };
-  let _histFetchSeq = 0;
-  async function loadHistory() {
+  let _histFetchSeq = 0, historyLoad = null, _lastHistOkAt = 0;
+  function loadHistory(opts = {}) {
+    if (opts?.minIntervalMs > 0 && _lastHistOkAt > 0 && (Date.now() - _lastHistOkAt) < opts.minIntervalMs) {
+      return historyLoad || Promise.resolve();
+    }
+    if (opts?.force || !historyLoad) {
+      const req = refreshHistory().finally(() => {
+        if (historyLoad === req) historyLoad = null;
+      });
+      historyLoad = req;
+    }
+    return historyLoad;
+  }
+  async function refreshHistory() {
     if (document.hidden && hist.length) return;
     const mySeq = ++_histFetchSeq;
     let localChanged = false;
@@ -121,6 +137,7 @@
         _localHist = r.sessions;
         localChanged = true;
       }
+      _lastHistOkAt = Date.now();
     } catch { return; }
     if (!localChanged && !hubs.length && _lastHistSig) {
       if (mySeq !== _histFetchSeq) return;
@@ -742,35 +759,17 @@
       if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
       return herdStateOf(a) === "read-done";
     };
-    // A worker whose last turn died on an API error has stopped for good: its
-    // pane sits idle while the red row would otherwise hang in 工作中 forever.
-    // It retires once a human has read it in the drawer, or once a newer worker
-    // on the same topic has taken over (running or already finished) — and then
-    // stays visible as a red row under 散养的 instead of being swallowed.
-    // "retrying" is NOT terminal, so it keeps its row.
-    const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
-    const errTopicKeyOf = (a) => normalizeTopicKey(findWorkerForAgent(a)?.topic || a?.topic || "");
-    const hasNewerSameTopicTakeover = (a) => {
-      const key = errTopicKeyOf(a);
-      if (!key) return false;
-      const mine = liveCreatedMs(a);
-      for (const w of (sup.workers || [])) {
-        if (!w || w.ended || w.name === ROUTER) continue;
-        if ((w.name && w.name === a.name) || (w.pane_id && w.pane_id === a.pane_id)) continue;
-        if (normalizeTopicKey(w.topic) !== key) continue;
-        if ((parseCreatedMs(w.created_at) || 0) <= mine) continue;
-        if (ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) return true;
-      }
-      return false;
-    };
+    // A worker whose last turn died on an API error has stopped for good:
+    // quietly drop it straight from 工作中 into 散养的 (keeping only the pane
+    // or worker drawer currently open in front of the user). "retrying" is NOT
+    // terminal, so it keeps its active row in 工作中.
     const shouldRetireErrorWorker = (a) => {
       if (!a || a.name === ROUTER) return false;
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
-      if (herdSeenMap()[herdPaneKey(a)] === herdSigOf(a)) return true;
-      return hasNewerSameTopicTakeover(a);
+      return true;
     };
     const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
     const retiredErrPanes = state.agents.filter((a) => shouldRetireErrorWorker(a));
@@ -865,7 +864,7 @@
     // Recent sessions newest first (excluding Collie's own).
     const agyHistory = new Set(visibleExt.filter((e) => e.app === "Antigravity CLI").map(sessionKey).filter(Boolean));
     const recent = [
-      // Retired error workers stay reviewable here (red badge + last_error intact).
+      // Retired error workers stay quietly reviewable here (neutral row + small red dot + full error in tooltip/drawer).
       ...retiredErrPanes.map((a) => ({ id: "p:" + a.pane_id, t: liveCreatedMs(a) || 0, html: itemSpec(a, wtMap, entries).html })),
       ...visibleExt.filter((e) => !going(e)).map((e) => ({ id: e.id, t: +new Date(e.updated || e.started) || 0, html: extRow(e) })),
       ...hist.filter((h) => !isCollieHist(h) && !(h.kind === "agy" && agyHistory.has(sessionKey(h)))).map((h) => ({ id: "h:" + h.id, t: +new Date(h.ended) || 0, html: histRow(h) })),

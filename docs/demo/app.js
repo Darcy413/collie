@@ -620,7 +620,7 @@
   let lastResumeRevalidateAt = 0;
   let resumeRevalidateInFlight = null;
   const RESUME_REVALIDATE_MS = 1500;
-  const RESUME_SSE_RECYCLE_MS = 5000;
+  const RESUME_SSE_RECYCLE_MS = 60000;
   function snapCacheOpts() {
     return { origin: location.origin, token: authBackup.get() };
   }
@@ -2550,7 +2550,17 @@
     if (clearMarker) sessionUnreadMarkerId = "";
     renderSuper(noAnim ? { unreadAnchor: true, noEnterAnim: true } : { unreadAnchor: true });
   }
-  function resumeStream(reason) {
+  function isMainSSEHealthy(now = Date.now()) {
+    if (!liveEv || liveEv.readyState !== esOpenState()) return false;
+    if (lastSSEActivityAt > 0 && (now - lastSSEActivityAt) > SSE_ZOMBIE_MS) return false;
+    return true;
+  }
+  function resumeStream(reason, opts = {}) {
+    const force = !!opts?.force || reason === "watchdog" || reason === "pageshow" || reason === "online";
+    if (!force && isMainSSEHealthy()) {
+      reconnectActiveAuxStreams(false);
+      return;
+    }
     armResumeAnchor();
     connect();
     reconnectActiveAuxStreams(true);
@@ -2720,7 +2730,7 @@
   }
   var lastSSEActivityAt = 0, lastFocusProbeAt = 0, sseWatchdogTimer = 0;
   const SSE_ZOMBIE_MS = 35000;
-  const SSE_FOCUS_STALE_MS = 20000;
+  const SSE_FOCUS_STALE_MS = 35000;
   const SSE_FOCUS_THROTTLE_MS = 3000;
   function ensureSSEWatchdog() {
     if (sseWatchdogTimer) return;
@@ -2866,18 +2876,18 @@
       cancelSessionAutoRecover();
       scheduleSessionAutoRecover();
     }
-    const evClosed = !liveEv || liveEv.readyState === esClosedState();
-    const quietMs = lastSSEActivityAt > 0 ? (Date.now() - lastSSEActivityAt) : 0;
-    const evStale = hiddenMs >= RESUME_SSE_RECYCLE_MS || quietMs >= SSE_FOCUS_STALE_MS || liveEv?.readyState !== esOpenState();
-    if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS) armResumeAnchor();
-    if (evClosed || evStale) connect();
-    reconnectActiveAuxStreams(evClosed || evStale || hiddenMs >= RESUME_SSE_RECYCLE_MS);
-    if (evClosed || evStale || hiddenMs >= RESUME_REVALIDATE_MS || (hydratedFromCache && !liveSuperSynced)) {
+    const now = Date.now();
+    const evHealthy = isMainSSEHealthy(now);
+    const needReconnect = !evHealthy || hiddenMs >= RESUME_SSE_RECYCLE_MS;
+    if (needReconnect || hiddenMs >= RESUME_REVALIDATE_MS) armResumeAnchor();
+    if (needReconnect) connect();
+    reconnectActiveAuxStreams(needReconnect);
+    if (needReconnect || (hydratedFromCache && !liveSuperSynced)) {
       silentRevalidateOnResume("visible");
     }
     if (hiddenMs >= 3000) {
-      loadExternal();
-      if (hiddenMs >= 9000) loadHistory();
+      loadExternal({ minIntervalMs: 3000 });
+      if (hiddenMs >= 9000) loadHistory({ minIntervalMs: 9000 });
     }
   });
   const bindResumeEv = (name, guard) => addEventListener(name, (ev) => {
@@ -2885,7 +2895,7 @@
     if (isLoginVisible()) { trySelfHealFromLogin(); return; }
     if (!$("#login")?.hidden) return;
     if (offlineBootPending) { cancelBootRetry(); boot(); return; }
-    if (booted && !cachePreAuth) resumeStream(name);
+    if (booted && !cachePreAuth) resumeStream(name, { force: true });
   });
   bindResumeEv("pageshow", (ev) => !!ev?.persisted);
   bindResumeEv("online");
@@ -2894,9 +2904,7 @@
     const now = Date.now();
     if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
     lastFocusProbeAt = now;
-    const evDead = !liveEv || liveEv.readyState !== esOpenState();
-    const evQuiet = lastSSEActivityAt > 0 && (now - lastSSEActivityAt) > SSE_FOCUS_STALE_MS;
-    if (evDead || evQuiet) resumeStream("focus");
+    if (!isMainSSEHealthy(now)) resumeStream("focus");
   });
   syncAnimPowerState();
 
@@ -3076,8 +3084,17 @@
   }
 
   // Tell the hub a page of Collie is in front of you: it holds back
-  // notifications while you can see them here.
-  const seen = () => { if (!document.hidden && document.hasFocus() && !isLoginVisible() && booted && !cachePreAuth) api("/api/super/seen", { body: { url: location.origin } }).catch(() => {}); };
+  // notifications while you can see them here. Throttled across rapid focus/
+  // visibilitychange bursts (server holds seenAt for 75s; 30s interval still refreshes).
+  const SEEN_THROTTLE_MS = 20000;
+  let lastSeenSentAt = 0;
+  const seen = () => {
+    if (document.hidden || !document.hasFocus() || isLoginVisible() || !booted || cachePreAuth) return;
+    const now = Date.now();
+    if (lastSeenSentAt > 0 && (now - lastSeenSentAt) < SEEN_THROTTLE_MS) return;
+    lastSeenSentAt = now;
+    api("/api/super/seen", { body: { url: location.origin } }).catch(() => {});
+  };
   setInterval(seen, 30e3);
   document.addEventListener("visibilitychange", seen);
   addEventListener("focus", seen);
@@ -5007,9 +5024,13 @@
     let subCls = sumText ? "sub item-sum" : "sub";
     let subText = sumText || sub;
     let subTitle = sumFull || "";
-    if (effStatus === "error" || effStatus === "retrying") {
+    if (effStatus === "error") {
+      subCls = "sub";
+      subText = tx("side.errInterruptedSub", "已中断，点开查看");
+      subTitle = lastErr || subText;
+    } else if (effStatus === "retrying") {
       if (lastErr) {
-        subCls = effStatus === "error" ? "sub is-err-danger" : "sub is-err";
+        subCls = "sub is-err";
         subText = lastErr;
         subTitle = lastErr;
       }
@@ -5039,7 +5060,7 @@
         ? `<div class="${subCls}" title="${esc(subTitle)}">${esc(subText)}</div>`
         : `<div class="${subCls}">${esc(subText)}</div>`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
-    const itemCls = `item${sumText || lastErr || todoInfo ? " has-sum" : ""}${herdCls}`;
+    const itemCls = `item${sumText || effStatus === "error" || lastErr || todoInfo ? " has-sum" : ""}${herdCls}`;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";
@@ -6803,15 +6824,87 @@
     return { dot: "online", human: tx("collie.head.online", "在线"), idle: true, active: false, warn, pct, handover: false };
   }
 
+  const chpWarmCatalogKeys = new Set();
+  function chpCandidateKinds(r, primaryKind = "") {
+    const setObj = (chpSettingsLoaded && chpSettingsBase) || autoCache?.settings?.data?.settings || null;
+    const preferSet = !!(setObj?.router_kind) && !r?.fallback_active && (!chpSettingsLoaded || !chpSettingsDrifted(r));
+    const raw = preferSet
+      ? [primaryKind, setObj.router_kind, r?.kind || "", onb.data?.current || ""]
+      : [primaryKind, r?.kind || "", setObj?.router_kind || "", onb.data?.current || ""];
+    const out = [];
+    for (const k of raw) {
+      const nk = chpRouterKindKey(k);
+      if (nk && !out.includes(nk)) out.push(nk);
+    }
+    return out;
+  }
+  function chpCatalogForKind(k) {
+    if (!k) return null;
+    const nk = typeof normModelKind === "function" ? normModelKind(k) : k;
+    for (const info of [
+      chpModelsKind === k ? chpModelsInfo : null,
+      chpModelsKind === nk ? chpModelsInfo : null,
+      modelInfoResolved[k + "@"],
+      modelInfoResolved[nk + "@"],
+      onbModelInfo(chpWebKindOf(k)),
+    ]) {
+      if (info && Array.isArray(info.models) && info.models.length) return info;
+    }
+    return null;
+  }
+  function chpResolveModelLabel(rawId, r, opts = {}) {
+    const id = String(rawId || "").trim();
+    if (!id) return "";
+    const kinds = chpCandidateKinds(r, opts.primaryKind || "");
+    for (const k of kinds) {
+      const hit = chpCatalogForKind(k)?.models?.find((m) => m && m.id === id && m.label);
+      if (hit) return hit.label;
+    }
+    for (const info of Object.values(modelInfoResolved)) {
+      const hit = info?.models?.find((m) => m && m.id === id && m.label);
+      if (hit) return hit.label;
+    }
+    if (!cachePreAuth && typeof modelsFor === "function") {
+      for (const k of kinds) {
+        const nk = typeof normModelKind === "function" ? normModelKind(k) : k;
+        if (hasModelCatalog(modelInfoResolved[nk + "@"])) continue;
+        const warmKey = `${nk}|${id}`;
+        if (chpWarmCatalogKeys.has(warmKey)) continue;
+        chpWarmCatalogKeys.add(warmKey);
+        modelsFor(nk, "").then((info) => {
+          if (hasModelCatalog(info)) renderCollieHead();
+        }).catch(() => {});
+      }
+    }
+    return onbHumanModelId(id);
+  }
+  function chpHeadEngineGlyph(r) {
+    const kinds = chpCandidateKinds(r);
+    if (!kinds.length) return "";
+    for (const k of kinds) {
+      const raw = String(k || "").trim().toLowerCase();
+      const alias = KIND_GLYPH_ALIAS[raw] || raw;
+      if ((alias && GLYPHS[alias]) || (raw && pluginById.has(raw))) return engineGlyph(k);
+    }
+    return engineGlyph(kinds[0]);
+  }
+  function chpHeadEffort(r) {
+    r = r || {};
+    if (r.alive && r.pending) return "";
+    const raw = r.alive
+      ? (typeof r.effort === "string" ? r.effort : (chpUseSettingsBase(r) ? chpSettingsBase.router_effort : ""))
+      : ((chpUseSettingsBase(r) && typeof chpSettingsBase.router_effort === "string" ? chpSettingsBase.router_effort : "") || r.effort || "");
+    const eff = String(raw || "").trim().toLowerCase();
+    if (!eff || eff === "default") return "";
+    return eff;
+  }
   function chpPendingTargetName(r) {
     if (chpPendingModelName) return chpPendingModelName;
     const setObj = (chpSettingsLoaded && chpSettingsBase) || autoCache?.settings?.data?.settings;
     const targetModel = setObj && typeof setObj.router_model === "string" ? setObj.router_model : null;
     if (targetModel === null || targetModel === (r?.model || "")) return "";
     if (targetModel === "") return tx("collie.head.modelDefault", "默认模型");
-    const targetKind = chpKindKey(setObj.router_kind || r?.kind || "claude");
-    const info = (chpModelsKind === targetKind ? chpModelsInfo : null) || modelInfoResolved[targetKind + "@"];
-    return (info?.models || []).find((m) => m && m.id === targetModel)?.label || onbHumanModelId(targetModel);
+    return chpResolveModelLabel(targetModel, r, { primaryKind: setObj.router_kind || r?.kind || "claude" });
   }
   function chpHeadModelText(r) {
     r = r || {};
@@ -6823,16 +6916,21 @@
           : tx("collie.head.modelPendingSub", "已选 {name} · 空闲后生效", { name: pendingName });
       }
     }
-    const kind = chpRouterKindKey((chpUseSettingsBase(r) && chpSettingsBase.router_kind) || r.kind || onb.data?.current || "");
-    const info = kind ? ((chpModelsKind === kind && chpModelsInfo) || modelInfoResolved[kind + "@"] || onbModelInfo(chpWebKindOf(kind))) : null;
-    const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || info?.default || "";
-    if (!rawId) return kind ? tx("collie.head.modelDefault", "默认模型") : "";
-    return info?.models?.find((m) => m?.id === rawId)?.label || onbHumanModelId(rawId);
+    const kinds = chpCandidateKinds(r);
+    const primaryKind = kinds[0] || "";
+    let defId = "";
+    for (const k of kinds) {
+      const info = chpCatalogForKind(k);
+      if (info?.default) { defId = info.default; break; }
+    }
+    const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || defId || "";
+    if (!rawId) return primaryKind ? tx("collie.head.modelDefault", "默认模型") : "";
+    return chpResolveModelLabel(rawId, r, { primaryKind });
   }
 
   function renderCollieHead(r) {
     const btn = chpBtnEl(), dot = $("#collie-head-dot"), human = $("#collie-head-human");
-    const modelEl = $("#collie-head-model");
+    const engEl = $("#collie-head-eng"), modelEl = $("#collie-head-model"), effortEl = $("#collie-head-effort");
     const nudge = $("#collie-head-nudge"), nudgePct = $("#collie-head-nudge-pct");
     const ringFill = $("#collie-head-ring-fill"), ringSvg = $("#collie-head-ring");
     if (!btn || !dot || !human) return;
@@ -6848,16 +6946,32 @@
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
     const modelText = chpHeadModelText(r);
+    const engHtml = modelText ? chpHeadEngineGlyph(r) : "";
+    const rawEffort = modelText ? chpHeadEffort(r) : "";
+    const effortInLabel = rawEffort && new RegExp("\\(" + rawEffort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\)\\s*$", "i").test(modelText);
+    const effortText = rawEffort && !effortInLabel ? `· ${rawEffort}` : "";
     const dotCls = st.warn ? "warn" : st.dot;
-    const sig = [curLang(), dotCls, barText, modelText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
+    const sig = [curLang(), dotCls, barText, engHtml, modelText, effortText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
     if (sig !== chpSig) {
       chpSig = sig;
       dot.className = "dot sm " + dotCls;
       human.textContent = barText;
       human.classList.toggle("is-active", !!st.active);
+      if (engEl) {
+        if (engHtml) {
+          if (engEl.innerHTML !== engHtml) engEl.innerHTML = engHtml;
+          engEl.hidden = false;
+        } else {
+          engEl.hidden = true;
+        }
+      }
       if (modelEl) {
         modelEl.textContent = modelText;
         modelEl.hidden = !modelText;
+      }
+      if (effortEl) {
+        effortEl.textContent = effortText;
+        effortEl.hidden = !effortText;
       }
       if (nudge) nudge.hidden = !st.warn;
       if (nudgePct) nudgePct.textContent = st.pct + "%";
@@ -8079,22 +8193,18 @@
     return !!e && e.role === "collie" &&
       ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
   }
+  function collieSenderKey(e) {
+    if (e && e.tone === "peer-note") {
+      const m = /^peer:([^:]+):/.exec(String(e.ref || ""));
+      if (m) return "peer:" + m[1];
+    }
+    return "collie";
+  }
   function collieGroupBoundary(prev, cur) {
     if (!cur || cur.role !== "collie") return { join: false, reason: "not-collie" };
     if (!prev || prev.role !== "collie") return { join: false, reason: "not-consecutive" };
-    if (prev.threadRoot && prev.threadRoot !== (cur.threadRoot || "")) return { join: false, reason: "thread-boundary" };
-    if (cur.hasDecisionCard) return { join: false, reason: "decision-card-current" };
-    if (prev.hasDecisionCard) return { join: false, reason: "decision-card-prev" };
-    if (cur.hasSourceBadge) return { join: false, reason: "source-badge" };
-    if (cur.quoteVisible) return { join: false, reason: "quote-bar" };
-    const curTarget = collieQuoteTargetKey(cur.re);
-    const prevTarget = collieQuoteTargetKey(prev.re);
-    const redundantSelfQuote = !!cur.re && !!cur.re.entry && cur.re.entry === prev.key;
-    if (!redundantSelfQuote) {
-      if (curTarget && prevTarget && curTarget !== prevTarget) {
-        return { join: false, reason: "reply-target" };
-      }
-      if (curTarget && !prevTarget) return { join: false, reason: "reply-target" };
+    if ((prev.senderKey || "collie") !== (cur.senderKey || "collie")) {
+      return { join: false, reason: "sender-change" };
     }
     const gap = (cur.at || 0) - (prev.at || 0);
     if (cur.at && prev.at && gap > COLLIE_CONT_MAX_GAP_MS) {
@@ -15546,7 +15656,10 @@
     return cached?.models?.length ? cached : (cur || { models: [], default: "" });
   }
   function onbHumanModelId(raw) {
-    const id = String(raw || "").split("/").pop().replace(/_/g, "-").trim();
+    // Strip generic provider/namespace prefixes (e.g. "gateway:42:model-id") before formatting.
+    const tail = String(raw || "").split("/").pop().trim();
+    const stripped = tail.replace(/^(?:[a-z0-9][a-z0-9._-]*:\d+:)+/i, "").trim() || tail;
+    const id = stripped.replace(/_/g, "-").trim();
     if (!id) return "";
     const EFFORT_WORDS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
     const ACRONYM = { gpt: "GPT", xhigh: "XHigh" };
@@ -16913,11 +17026,13 @@
           const hasDecisionCard = e.role === "collie" &&
             ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
           const hasSourceBadge = !!cleanSourceBadgeLabel(e.source_label);
+          const curSenderKey = e.role === "collie" ? collieSenderKey(e) : "";
           const curCollieInfo = e.role === "collie" ? {
             role: "collie",
             key: eKey,
             at,
             re: e.re || null,
+            senderKey: curSenderKey,
             hasDecisionCard,
             hasSourceBadge,
             quoteVisible: !!qi,
@@ -16935,6 +17050,7 @@
               key: eKey,
               at,
               re: e.re || null,
+              senderKey: curSenderKey,
               hasDecisionCard,
               threadRoot: eThreadRoot,
             };
@@ -32559,8 +32675,11 @@
     }
     return out;
   }
-  let externalLoad = null;
-  function loadExternal() {
+  let externalLoad = null, _lastExtOkAt = 0;
+  function loadExternal(opts = {}) {
+    if (opts?.minIntervalMs > 0 && _lastExtOkAt > 0 && (Date.now() - _lastExtOkAt) < opts.minIntervalMs) {
+      return externalLoad || Promise.resolve();
+    }
     if (!externalLoad) {
       externalLoad = refreshExternal().finally(() => { externalLoad = null; });
     }
@@ -32571,6 +32690,7 @@
     let localChanged = false;
     try {
       const r = await api("/api/external", { etagKey: "external" });
+      _lastExtOkAt = Date.now();
       if (r && !r._notModified) {
         _localExt = Array.isArray(r.sessions) ? r.sessions : [];
         localChanged = true;
@@ -32658,8 +32778,20 @@
     }
     return best;
   };
-  let _histFetchSeq = 0;
-  async function loadHistory() {
+  let _histFetchSeq = 0, historyLoad = null, _lastHistOkAt = 0;
+  function loadHistory(opts = {}) {
+    if (opts?.minIntervalMs > 0 && _lastHistOkAt > 0 && (Date.now() - _lastHistOkAt) < opts.minIntervalMs) {
+      return historyLoad || Promise.resolve();
+    }
+    if (opts?.force || !historyLoad) {
+      const req = refreshHistory().finally(() => {
+        if (historyLoad === req) historyLoad = null;
+      });
+      historyLoad = req;
+    }
+    return historyLoad;
+  }
+  async function refreshHistory() {
     if (document.hidden && hist.length) return;
     const mySeq = ++_histFetchSeq;
     let localChanged = false;
@@ -32670,6 +32802,7 @@
         _localHist = r.sessions;
         localChanged = true;
       }
+      _lastHistOkAt = Date.now();
     } catch { return; }
     if (!localChanged && !hubs.length && _lastHistSig) {
       if (mySeq !== _histFetchSeq) return;
@@ -33291,35 +33424,17 @@
       if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
       return herdStateOf(a) === "read-done";
     };
-    // A worker whose last turn died on an API error has stopped for good: its
-    // pane sits idle while the red row would otherwise hang in 工作中 forever.
-    // It retires once a human has read it in the drawer, or once a newer worker
-    // on the same topic has taken over (running or already finished) — and then
-    // stays visible as a red row under 散养的 instead of being swallowed.
-    // "retrying" is NOT terminal, so it keeps its row.
-    const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
-    const errTopicKeyOf = (a) => normalizeTopicKey(findWorkerForAgent(a)?.topic || a?.topic || "");
-    const hasNewerSameTopicTakeover = (a) => {
-      const key = errTopicKeyOf(a);
-      if (!key) return false;
-      const mine = liveCreatedMs(a);
-      for (const w of (sup.workers || [])) {
-        if (!w || w.ended || w.name === ROUTER) continue;
-        if ((w.name && w.name === a.name) || (w.pane_id && w.pane_id === a.pane_id)) continue;
-        if (normalizeTopicKey(w.topic) !== key) continue;
-        if ((parseCreatedMs(w.created_at) || 0) <= mine) continue;
-        if (ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) return true;
-      }
-      return false;
-    };
+    // A worker whose last turn died on an API error has stopped for good:
+    // quietly drop it straight from 工作中 into 散养的 (keeping only the pane
+    // or worker drawer currently open in front of the user). "retrying" is NOT
+    // terminal, so it keeps its active row in 工作中.
     const shouldRetireErrorWorker = (a) => {
       if (!a || a.name === ROUTER) return false;
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
-      if (herdSeenMap()[herdPaneKey(a)] === herdSigOf(a)) return true;
-      return hasNewerSameTopicTakeover(a);
+      return true;
     };
     const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
     const retiredErrPanes = state.agents.filter((a) => shouldRetireErrorWorker(a));
@@ -33414,7 +33529,7 @@
     // Recent sessions newest first (excluding Collie's own).
     const agyHistory = new Set(visibleExt.filter((e) => e.app === "Antigravity CLI").map(sessionKey).filter(Boolean));
     const recent = [
-      // Retired error workers stay reviewable here (red badge + last_error intact).
+      // Retired error workers stay quietly reviewable here (neutral row + small red dot + full error in tooltip/drawer).
       ...retiredErrPanes.map((a) => ({ id: "p:" + a.pane_id, t: liveCreatedMs(a) || 0, html: itemSpec(a, wtMap, entries).html })),
       ...visibleExt.filter((e) => !going(e)).map((e) => ({ id: e.id, t: +new Date(e.updated || e.started) || 0, html: extRow(e) })),
       ...hist.filter((h) => !isCollieHist(h) && !(h.kind === "agy" && agyHistory.has(sessionKey(h)))).map((h) => ({ id: "h:" + h.id, t: +new Date(h.ended) || 0, html: histRow(h) })),
@@ -38518,6 +38633,31 @@
     if (!m) return false;
     return m.kind === "compaction" || (m.kind === "user" && isClaudeCompactContinuationText(m.text));
   }
+  function userTurnDedupKey(m) {
+    if (!m || m.kind !== "user") return "";
+    const parts = parseUserParts(m.text || "");
+    const env = parseWorkerPromptEnvelope(parts.bodyRaw || m.text || "");
+    const body = String(env.body || parts.bodyRaw || "")
+      .replace(/\r\n/g, "\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    const atts = [...(parts.imgs || []), ...(parts.videos || []), ...(parts.files || [])]
+      .map((p) => String(p || "").trim().toLowerCase())
+      .filter(Boolean);
+    if (!body && !atts.length) return "";
+    return atts.length ? `${body}\n@@att:${atts.join("|")}` : body;
+  }
+  function turnHasAssistantOrTool(turn) {
+    if (!turn || !Array.isArray(turn.rawItems)) return false;
+    for (const it of turn.rawItems) {
+      const k = it?.msg?.kind;
+      if (k === "tool" || k === "ask" || k === "compaction") return true;
+      if (k === "assistant" && String(it.msg.text || "").trim()) return true;
+    }
+    return false;
+  }
   function groupThreadMsgs(msgs, opts = null) {
     const turns = [];
     const seenTurnIds = new Map();
@@ -38560,6 +38700,16 @@
         continue;
       }
       if (m.kind === "user") {
+        // Fold adjacent orphan duplicate user turns (e.g. a watchdog retry with
+        // identical normalized body and no intervening assistant/tool output)
+        // while leaving genuine repeated instructions intact.
+        if (cur && cur.user && !turnHasAssistantOrTool(cur)) {
+          const prevKey = userTurnDedupKey(cur.user.msg);
+          const nextKey = userTurnDedupKey(m);
+          if (prevKey && prevKey === nextKey) {
+            continue;
+          }
+        }
         const isFirstUser = !seenUser && (
           !hasEarlier ||
           isExplicitTaskBriefText(m.text) ||
@@ -53522,9 +53672,9 @@
   // syncWdStatusLine also drops it when the name merely repeats the engine label.
   function wdHeaderModelName(disp) {
     if (!disp || !disp.model) return "";
-    let name = String(disp.modelMain || "").trim();
-    if (disp.own) name = name.split(tx("common.defaultParen", "（默认）"))[0].trim();
-    return name;
+    // Keep the （默认） suffix so the header states whether the worker runs the
+    // catalog default rather than a model explicitly picked for it.
+    return String(disp.modelMain || "").trim();
   }
   function wdShortErrText(err) {
     const first = String(err || "").split(/\r?\n/)[0].replace(/\s+/g, " ").trim();
@@ -54858,10 +55008,20 @@
     syncWdMoreMenuInfo();
     syncWdStatusLine();
   }
+  function pickWdRun(v, supW) {
+    const paneRun = Array.isArray(v?.run) ? v.run : null;
+    const workerRun = Array.isArray(supW?.run) ? supW.run : null;
+    if (paneRun && paneRun.length) return paneRun;
+    if (workerRun && workerRun.length) return workerRun;
+    return paneRun || workerRun || undefined;
+  }
   async function renderWdModel(v, supW) {
-    const run = v?.run || supW?.run;
-    const kind = normModelKind(v?.run ? v.kind : supW?.kind);
-    const machine = v?.run ? v.machine : supW?.machine;
+    const run = pickWdRun(v, supW);
+    // Same rule as the header label: a matched Collie worker's kind is the
+    // engine it was launched with. Its model catalog (and cache key) must use
+    // that plugin kind, not the underlying CLI kind reported on the pane.
+    const kind = normModelKind(supW?.kind || v?.kind);
+    const machine = v?.machine ?? supW?.machine ?? "";
     const key = run ? [v?.pane_id || supW?.name || "", kind, machine, ...run].join("|") : "";
     if (wdModelKey === key) return;
     wdModelKey = key;
@@ -54870,10 +55030,14 @@
       clearWdModelDisplay(true);
       return;
     }
+    // A plugin catalog that does not list this kind's models gets no model
+    // segment at all (rather than borrowing another engine's default).
+    const catalogMissing = (info) => !run[0] && !info?.default && !hasModelCatalog(info);
     const isPeer = !!(v?.pane_id && hubOf(v.pane_id));
     const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
     if (cachedInfo) {
-      applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo));
+      if (catalogMissing(cachedInfo)) clearWdModelDisplay(true);
+      else applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo));
       syncQuotaContext();
       return;
     }
@@ -54884,7 +55048,11 @@
     }
     const info = await modelsFor(kind, machine || "").catch(() => ({}));
     if (!activeWorkerKey || wdModelKey !== key) return;
-    applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
+    if (catalogMissing(info)) {
+      clearWdModelDisplay(true);
+    } else {
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
+    }
     syncQuotaContext();
   }
   function isSameBriefText(a, b) {
@@ -54930,7 +55098,10 @@
     if (livePaneId && livePaneId !== wdPaneId) wdPaneId = livePaneId;
     if (past?.id) wdHistId = past.id;
     const activePane = liveAgent || (!past ? livePane : null);
-    const kind = activePane?.kind || supW?.kind || past?.kind || "";
+    // A matched Collie worker keeps the engine it was launched with; compatible
+    // CLI plugin workers (minimax-claude/deepseek-claude) surface the underlying
+    // CLI kind (claude) on the pane, which must not relabel the engine.
+    const kind = supW?.kind || activePane?.kind || past?.kind || "";
     let status = resolveEffectiveWorkerStatus(supW, activePane) || "gone";
     if (!liveAgent && (status === "shell" || status === "starting") && wdLastLive?.status && wdLastLive.status !== "shell") {
       status = normalizeAskSilencedStatus(wdLastLive.status, wdLastLive.ask_silenced, supW?.status === "starting" ? "starting" : "working");
@@ -54975,7 +55146,7 @@
       setText(wdTitleEl, dispTitle);
       if (wdTitleEl.title !== fullTip) wdTitleEl.title = fullTip;
     }
-    const kl = kind ? (KIND_LABEL[kind] || kind) : "";
+    const kl = kind ? (pluginLabelOf(kind) || kind) : "";
     if (wdKindEl) {
       setText(wdKindEl, kl);
       if (wdKindEl.hidden !== !kl) wdKindEl.hidden = !kl;

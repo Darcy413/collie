@@ -3311,6 +3311,31 @@
     if (!m) return false;
     return m.kind === "compaction" || (m.kind === "user" && isClaudeCompactContinuationText(m.text));
   }
+  function userTurnDedupKey(m) {
+    if (!m || m.kind !== "user") return "";
+    const parts = parseUserParts(m.text || "");
+    const env = parseWorkerPromptEnvelope(parts.bodyRaw || m.text || "");
+    const body = String(env.body || parts.bodyRaw || "")
+      .replace(/\r\n/g, "\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    const atts = [...(parts.imgs || []), ...(parts.videos || []), ...(parts.files || [])]
+      .map((p) => String(p || "").trim().toLowerCase())
+      .filter(Boolean);
+    if (!body && !atts.length) return "";
+    return atts.length ? `${body}\n@@att:${atts.join("|")}` : body;
+  }
+  function turnHasAssistantOrTool(turn) {
+    if (!turn || !Array.isArray(turn.rawItems)) return false;
+    for (const it of turn.rawItems) {
+      const k = it?.msg?.kind;
+      if (k === "tool" || k === "ask" || k === "compaction") return true;
+      if (k === "assistant" && String(it.msg.text || "").trim()) return true;
+    }
+    return false;
+  }
   function groupThreadMsgs(msgs, opts = null) {
     const turns = [];
     const seenTurnIds = new Map();
@@ -3353,6 +3378,16 @@
         continue;
       }
       if (m.kind === "user") {
+        // Fold adjacent orphan duplicate user turns (e.g. a watchdog retry with
+        // identical normalized body and no intervening assistant/tool output)
+        // while leaving genuine repeated instructions intact.
+        if (cur && cur.user && !turnHasAssistantOrTool(cur)) {
+          const prevKey = userTurnDedupKey(cur.user.msg);
+          const nextKey = userTurnDedupKey(m);
+          if (prevKey && prevKey === nextKey) {
+            continue;
+          }
+        }
         const isFirstUser = !seenUser && (
           !hasEarlier ||
           isExplicitTaskBriefText(m.text) ||

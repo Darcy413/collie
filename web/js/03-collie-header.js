@@ -295,15 +295,87 @@
     return { dot: "online", human: tx("collie.head.online", "在线"), idle: true, active: false, warn, pct, handover: false };
   }
 
+  const chpWarmCatalogKeys = new Set();
+  function chpCandidateKinds(r, primaryKind = "") {
+    const setObj = (chpSettingsLoaded && chpSettingsBase) || autoCache?.settings?.data?.settings || null;
+    const preferSet = !!(setObj?.router_kind) && !r?.fallback_active && (!chpSettingsLoaded || !chpSettingsDrifted(r));
+    const raw = preferSet
+      ? [primaryKind, setObj.router_kind, r?.kind || "", onb.data?.current || ""]
+      : [primaryKind, r?.kind || "", setObj?.router_kind || "", onb.data?.current || ""];
+    const out = [];
+    for (const k of raw) {
+      const nk = chpRouterKindKey(k);
+      if (nk && !out.includes(nk)) out.push(nk);
+    }
+    return out;
+  }
+  function chpCatalogForKind(k) {
+    if (!k) return null;
+    const nk = typeof normModelKind === "function" ? normModelKind(k) : k;
+    for (const info of [
+      chpModelsKind === k ? chpModelsInfo : null,
+      chpModelsKind === nk ? chpModelsInfo : null,
+      modelInfoResolved[k + "@"],
+      modelInfoResolved[nk + "@"],
+      onbModelInfo(chpWebKindOf(k)),
+    ]) {
+      if (info && Array.isArray(info.models) && info.models.length) return info;
+    }
+    return null;
+  }
+  function chpResolveModelLabel(rawId, r, opts = {}) {
+    const id = String(rawId || "").trim();
+    if (!id) return "";
+    const kinds = chpCandidateKinds(r, opts.primaryKind || "");
+    for (const k of kinds) {
+      const hit = chpCatalogForKind(k)?.models?.find((m) => m && m.id === id && m.label);
+      if (hit) return hit.label;
+    }
+    for (const info of Object.values(modelInfoResolved)) {
+      const hit = info?.models?.find((m) => m && m.id === id && m.label);
+      if (hit) return hit.label;
+    }
+    if (!cachePreAuth && typeof modelsFor === "function") {
+      for (const k of kinds) {
+        const nk = typeof normModelKind === "function" ? normModelKind(k) : k;
+        if (hasModelCatalog(modelInfoResolved[nk + "@"])) continue;
+        const warmKey = `${nk}|${id}`;
+        if (chpWarmCatalogKeys.has(warmKey)) continue;
+        chpWarmCatalogKeys.add(warmKey);
+        modelsFor(nk, "").then((info) => {
+          if (hasModelCatalog(info)) renderCollieHead();
+        }).catch(() => {});
+      }
+    }
+    return onbHumanModelId(id);
+  }
+  function chpHeadEngineGlyph(r) {
+    const kinds = chpCandidateKinds(r);
+    if (!kinds.length) return "";
+    for (const k of kinds) {
+      const raw = String(k || "").trim().toLowerCase();
+      const alias = KIND_GLYPH_ALIAS[raw] || raw;
+      if ((alias && GLYPHS[alias]) || (raw && pluginById.has(raw))) return engineGlyph(k);
+    }
+    return engineGlyph(kinds[0]);
+  }
+  function chpHeadEffort(r) {
+    r = r || {};
+    if (r.alive && r.pending) return "";
+    const raw = r.alive
+      ? (typeof r.effort === "string" ? r.effort : (chpUseSettingsBase(r) ? chpSettingsBase.router_effort : ""))
+      : ((chpUseSettingsBase(r) && typeof chpSettingsBase.router_effort === "string" ? chpSettingsBase.router_effort : "") || r.effort || "");
+    const eff = String(raw || "").trim().toLowerCase();
+    if (!eff || eff === "default") return "";
+    return eff;
+  }
   function chpPendingTargetName(r) {
     if (chpPendingModelName) return chpPendingModelName;
     const setObj = (chpSettingsLoaded && chpSettingsBase) || autoCache?.settings?.data?.settings;
     const targetModel = setObj && typeof setObj.router_model === "string" ? setObj.router_model : null;
     if (targetModel === null || targetModel === (r?.model || "")) return "";
     if (targetModel === "") return tx("collie.head.modelDefault", "默认模型");
-    const targetKind = chpKindKey(setObj.router_kind || r?.kind || "claude");
-    const info = (chpModelsKind === targetKind ? chpModelsInfo : null) || modelInfoResolved[targetKind + "@"];
-    return (info?.models || []).find((m) => m && m.id === targetModel)?.label || onbHumanModelId(targetModel);
+    return chpResolveModelLabel(targetModel, r, { primaryKind: setObj.router_kind || r?.kind || "claude" });
   }
   function chpHeadModelText(r) {
     r = r || {};
@@ -315,16 +387,21 @@
           : tx("collie.head.modelPendingSub", "已选 {name} · 空闲后生效", { name: pendingName });
       }
     }
-    const kind = chpRouterKindKey((chpUseSettingsBase(r) && chpSettingsBase.router_kind) || r.kind || onb.data?.current || "");
-    const info = kind ? ((chpModelsKind === kind && chpModelsInfo) || modelInfoResolved[kind + "@"] || onbModelInfo(chpWebKindOf(kind))) : null;
-    const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || info?.default || "";
-    if (!rawId) return kind ? tx("collie.head.modelDefault", "默认模型") : "";
-    return info?.models?.find((m) => m?.id === rawId)?.label || onbHumanModelId(rawId);
+    const kinds = chpCandidateKinds(r);
+    const primaryKind = kinds[0] || "";
+    let defId = "";
+    for (const k of kinds) {
+      const info = chpCatalogForKind(k);
+      if (info?.default) { defId = info.default; break; }
+    }
+    const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || defId || "";
+    if (!rawId) return primaryKind ? tx("collie.head.modelDefault", "默认模型") : "";
+    return chpResolveModelLabel(rawId, r, { primaryKind });
   }
 
   function renderCollieHead(r) {
     const btn = chpBtnEl(), dot = $("#collie-head-dot"), human = $("#collie-head-human");
-    const modelEl = $("#collie-head-model");
+    const engEl = $("#collie-head-eng"), modelEl = $("#collie-head-model"), effortEl = $("#collie-head-effort");
     const nudge = $("#collie-head-nudge"), nudgePct = $("#collie-head-nudge-pct");
     const ringFill = $("#collie-head-ring-fill"), ringSvg = $("#collie-head-ring");
     if (!btn || !dot || !human) return;
@@ -340,16 +417,32 @@
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
     const modelText = chpHeadModelText(r);
+    const engHtml = modelText ? chpHeadEngineGlyph(r) : "";
+    const rawEffort = modelText ? chpHeadEffort(r) : "";
+    const effortInLabel = rawEffort && new RegExp("\\(" + rawEffort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\)\\s*$", "i").test(modelText);
+    const effortText = rawEffort && !effortInLabel ? `· ${rawEffort}` : "";
     const dotCls = st.warn ? "warn" : st.dot;
-    const sig = [curLang(), dotCls, barText, modelText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
+    const sig = [curLang(), dotCls, barText, engHtml, modelText, effortText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
     if (sig !== chpSig) {
       chpSig = sig;
       dot.className = "dot sm " + dotCls;
       human.textContent = barText;
       human.classList.toggle("is-active", !!st.active);
+      if (engEl) {
+        if (engHtml) {
+          if (engEl.innerHTML !== engHtml) engEl.innerHTML = engHtml;
+          engEl.hidden = false;
+        } else {
+          engEl.hidden = true;
+        }
+      }
       if (modelEl) {
         modelEl.textContent = modelText;
         modelEl.hidden = !modelText;
+      }
+      if (effortEl) {
+        effortEl.textContent = effortText;
+        effortEl.hidden = !effortText;
       }
       if (nudge) nudge.hidden = !st.warn;
       if (nudgePct) nudgePct.textContent = st.pct + "%";

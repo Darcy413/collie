@@ -5606,7 +5606,7 @@ func buildFeishuEntryCardWithMention(e *Entry, link, resolvedSummary, mentionOpe
 	}
 
 	var els []any
-	bodyText := clip(sanitizeFeishuCardText(e.Text), 3500)
+	bodyText := clipFeishuCardMarkdown(sanitizeFeishuCardText(e.Text), 3500)
 	if mentionTag != "" {
 		bodyText = prependFeishuMention(bodyText, mentionTag)
 	}
@@ -5745,7 +5745,7 @@ func buildFeishuTestCard(link string) map[string]any {
 func buildFeishuNoticeCard(title, template, markdownBody, link string) map[string]any {
 	link = larkJumpURL(link)
 	els := []any{
-		map[string]any{"tag": "markdown", "content": markdownBody},
+		map[string]any{"tag": "markdown", "content": clipFeishuCardMarkdown(sanitizeFeishuCardText(markdownBody), 3500)},
 	}
 	if link != "" {
 		els = append(els, map[string]any{

@@ -1966,8 +1966,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   width: 13px; height: 13px; stroke-width: 1.85;
   fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round;
 }
-.item.is-error { background: color-mix(in oklab, var(--danger-soft) 84%, transparent); }
-.item.is-error:hover { background: var(--danger-soft); }
+.item.is-error { background: transparent; }
+.item.is-error:hover { background: var(--bg-3); }
+.item.is-error.active { background: var(--bg); }
 .item.is-retrying { background: color-mix(in oklab, var(--attn-soft) 72%, transparent); }
 .item.is-retrying:hover { background: var(--attn-soft); }
 .item .name:has(.by-collie),
@@ -1981,9 +1982,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   white-space: nowrap;
 }
 .item .name .item-st-badge.is-error {
-  color: var(--danger);
-  background: var(--danger-soft);
-  border: 1px solid color-mix(in oklab, var(--danger) 36%, transparent);
+  color: var(--fg-3);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
 }
 .item .name .item-st-badge.is-retrying {
   color: var(--attn);

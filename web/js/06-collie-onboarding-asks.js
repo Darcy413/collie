@@ -368,7 +368,10 @@
     return cached?.models?.length ? cached : (cur || { models: [], default: "" });
   }
   function onbHumanModelId(raw) {
-    const id = String(raw || "").split("/").pop().replace(/_/g, "-").trim();
+    // Strip generic provider/namespace prefixes (e.g. "gateway:42:model-id") before formatting.
+    const tail = String(raw || "").split("/").pop().trim();
+    const stripped = tail.replace(/^(?:[a-z0-9][a-z0-9._-]*:\d+:)+/i, "").trim() || tail;
+    const id = stripped.replace(/_/g, "-").trim();
     if (!id) return "";
     const EFFORT_WORDS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
     const ACRONYM = { gpt: "GPT", xhigh: "XHigh" };
@@ -1735,11 +1738,13 @@
           const hasDecisionCard = e.role === "collie" &&
             ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
           const hasSourceBadge = !!cleanSourceBadgeLabel(e.source_label);
+          const curSenderKey = e.role === "collie" ? collieSenderKey(e) : "";
           const curCollieInfo = e.role === "collie" ? {
             role: "collie",
             key: eKey,
             at,
             re: e.re || null,
+            senderKey: curSenderKey,
             hasDecisionCard,
             hasSourceBadge,
             quoteVisible: !!qi,
@@ -1757,6 +1762,7 @@
               key: eKey,
               at,
               re: e.re || null,
+              senderKey: curSenderKey,
               hasDecisionCard,
               threadRoot: eThreadRoot,
             };

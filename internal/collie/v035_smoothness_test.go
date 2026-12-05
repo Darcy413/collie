@@ -295,13 +295,11 @@ assert.ok(imgStart >= 0, "Item 7: media-only quoted user message has .mine.is-me
 const imgSlice = html.slice(imgStart, html.indexOf('data-id="u_img"') + 60);
 assert.ok(imgSlice.indexOf('<button type="button" class="re"') < imgSlice.indexOf('<div class="msg user is-media-only"'), "Item 7: quote sits ABOVE .msg.user.is-media-only");
 
-// Item 9 assertions:
-// a2b follows same-topic a2 (no thread boundary, no new quote) -> MUST merge (.say cont)
+// Item 9 assertions: consecutive Collie replies within 10m (including cross-topic / quoted)
+// hide duplicate avatars via .say.cont and keep left alignment + subtle 1px body hairline.
 assert.ok(/<div class="say cont"[^>]*><span class="avatar"><\/span><div class="msg assistant" data-id="a2b"/.test(html), "Item 9: same-topic follow-up a2b merges with .say.cont and hides avatar");
-// s1 follows a4 (which ends multi-message thread a1) -> MUST break merge (standalone .say with avatar)
-assert.ok(/<div class="say"[^>]*><span class="avatar"><img src="\/icon\.svg" alt=""><\/span><div class="msg assistant" data-id="s1"/.test(html), "Item 9: message s1 after thread-ending a4 breaks merge and shows Collie avatar");
-// b1 follows s1 with a cross-topic quote to b0 -> MUST break merge (.say.has-quote with avatar aligned to body)
-assert.ok(/<div class="say has-quote"[^>]*><span class="avatar"><img src="\/icon\.svg" alt=""><\/span><div class="msg assistant" data-id="b1"/.test(html), "Item 9: cross-topic quoted b1 breaks merge and carries .say.has-quote");
+assert.ok(/<div class="say cont"[^>]*><span class="avatar"><\/span><div class="msg assistant" data-id="s1"/.test(html), "Item 9: consecutive Collie message s1 after a4 hides duplicate avatar with .say.cont");
+assert.ok(/<div class="say cont has-quote"[^>]*><span class="avatar"><\/span><div class="msg assistant" data-id="b1"/.test(html), "Item 9: cross-topic quoted b1 keeps .say.cont.has-quote (hidden avatar + hairline + left-aligned quote bar)");
 
 // 2d) Item 6: threads card expands without rebuilding #collie-threads-list innerHTML
 const thListEl = getEl("#collie-threads-list");

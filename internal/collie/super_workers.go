@@ -545,6 +545,18 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		// The task brief is delivered like any other trigger, so it waits
 		// politely if the worker is stuck on a startup dialog.
 		sp.Ingest("system", thread, routerName, workerBrief(bin, w), "", name, name)
+		if sp.s != nil {
+			// Stale same-topic error workers are cleaned up only after the spawn
+			// has been acknowledged and its brief delivered, and off the spawn
+			// path entirely, so stopping stale panes never delays `collie spawn`
+			// returning. Use a fresh context: this goroutine's 2-minute spawn ctx
+			// is cancelled as soon as it returns.
+			go func() {
+				cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer ccancel()
+				sp.s.cleanupSupersededErrorWorkers(cctx, w)
+			}()
+		}
 	}()
 	return w, started, nil
 }

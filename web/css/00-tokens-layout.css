@@ -673,7 +673,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .sr-agent:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent); outline-offset: -1px; color: var(--fg); }
   .sr-agent.active { background: var(--bg); border-color: var(--line); color: var(--fg); }
   .sr-agent.is-blocked { background: var(--attn-soft); color: var(--fg); }
-  .sr-agent.is-error { background: var(--danger-soft); color: var(--danger); }
+  .sr-agent.is-error { background: transparent; color: var(--fg-2); }
   .sr-agent.is-retrying { background: var(--attn-soft); color: var(--attn); }
   .sr-mono {
     font: 550 11.5px/1 var(--sans); letter-spacing: -.01em;

@@ -131,10 +131,12 @@ type Super struct {
 	workerSeenLive             map[string]bool                  // worker → observed alive in at least one live snapshot
 	workerMissed               map[string]int                   // worker → consecutive ticks absent from live snapshot
 	workerRetryWaits           []time.Duration                  // optional test override for worker API error retry backoff
+	workerRateLimitRetryWaits  []time.Duration                  // optional test override for worker 429/rate-limit retry backoff
 	workerRegionRetryWaits     []time.Duration                  // optional test override for worker region-restricted 400 retry backoff
 	workerFastSettleDelay      time.Duration                    // optional test override for fast-settle detection delay
 	workerBgRecheckInterval    time.Duration                    // optional test override for waiting-worker background recheck interval
 	workerAckDelay             time.Duration                    // optional test override for post-delivery consumption check delay
+	workerAckEmptyGrace        time.Duration                    // optional test override for empty-composer grace before re-delivery (<0 disables)
 	workerFlushGrace           time.Duration                    // optional test override for transcript flush grace re-check
 	bypassBlockedGraceOverride time.Duration                    // optional test override for bypass-mode worker blocked silence window
 	authWallConfirmDelay       time.Duration                    // optional test override for double-tick auth-wall re-scan confirmation (default 2.5s; <0 disables)
@@ -1097,6 +1099,19 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 		sp.scheduleRouterDebounceWakeLocked(routerDebounceBackground, t.At)
 	}
 	sp.changed()
+	return t
+}
+
+// ingestWorkerEventLocked queues a worker trigger and records the hidden
+// timeline row it stands for, linking t.Entry back to that row. Without this
+// link, --re dereferencing cannot tell that a trigger represents an invisible
+// chatter/error/exit row once the worker also has a visible spawn row.
+func (sp *Super) ingestWorkerEventLocked(thread, name, text, entryText, tone string) *Trigger {
+	t := sp.ingestLocked("worker", thread, name, text, "", "", name)
+	e := sp.addEntryLocked("event", thread, entryText, name, tone)
+	if t != nil && e != nil {
+		t.Entry = e.ID
+	}
 	return t
 }
 
