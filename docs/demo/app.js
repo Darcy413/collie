@@ -6638,7 +6638,7 @@
   let chpSettingsStale = false, chpSettingsDirty = false, chpSettingsSeq = 0, chpSettingsInflight = null;
   let chpSettingsRouterModel = null, chpSettingsRouterKind = null, chpSettingsRouterPending = null;
   let chpSettingsHandledKey = "";
-  let chpBusy = false, chpModelSaving = null;
+  let chpBusy = false, chpModelSaving = null, chpEffortSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpReposRaf = 0;
   let chpEngines = null, chpEnginesLoaded = false;
@@ -6745,6 +6745,17 @@
       return typeof chpSettingsBase.router_model === "string" ? chpSettingsBase.router_model : "";
     }
     return typeof r.model === "string" ? r.model : "";
+  }
+  // Thinking effort picked in the header popover: saved settings win (an empty
+  // string means 默认), the live router value is only the fallback before the
+  // first /api/super/settings refresh or when the settings snapshot drifted.
+  function chpResolvedEffort(r = sup.router) {
+    r = r || {};
+    if (chpUseSettingsBase(r) && chpSettingsBase && typeof chpSettingsBase.router_effort === "string") {
+      return chpSettingsBase.router_effort.trim().toLowerCase();
+    }
+    const raw = ((chpSettingsBase && chpSettingsBase.router_effort) || r.effort || "");
+    return String(raw || "").trim().toLowerCase();
   }
   function chpCurrentKind() {
     const r = sup.router || {};
@@ -7247,6 +7258,26 @@
       </button>`;
     }).join("");
 
+    // Thinking effort: a compact segmented control under the model list. It is
+    // skipped entirely when the selected engine/model exposes no effort levels
+    // (cursor, effort-suffixed agy/pi models, or a catalog without efforts).
+    const effortChoices = preview ? [] : (typeof effortsFor === "function" ? effortsFor(info, kindKey, checkedId) : []);
+    const curEffort = chpResolvedEffort(r);
+    const pickedEffort = effortChoices.includes(curEffort) ? curEffort : "";
+    const effortHtml = effortChoices.length === 0 ? "" : (() => {
+      const opts = [["", tx("common.default", "默认")], ...effortChoices.map((e) => [e, EFFORT_LABEL[e] || e])];
+      const btns = opts.map(([val, label]) => {
+        const checked = val === pickedEffort;
+        const saving = chpEffortSaving === val;
+        return `<button type="button" class="eff-opt${saving ? " is-saving" : ""}" aria-pressed="${checked}" data-pick-effort="${esc(val)}">${esc(label)}</button>`;
+      }).join("");
+      return `
+      <div class="pop-sec pop-sec-effort">
+        <div class="pop-sec-label"><span>${esc(tx("effort.title", "思考强度"))}</span></div>
+        <div class="eff-seg" role="group" aria-label="${esc(tx("effort.title", "思考强度"))}">${btns}</div>
+      </div>`;
+    })();
+
     const engineList = Array.isArray(chpEngines) ? chpEngines : [];
     const engineSlotHtml = chpEngineDropdownHtml({
       engines: engineList,
@@ -7369,6 +7400,7 @@
         </div>
         ${modelStateHtml}
       </div>
+      ${effortHtml}
       <div class="pop-sec pop-sec-ctx">
         <div class="pop-sec-label">
           <span>${esc(tx("collie.head.ctxSection", "当前会话上下文"))}</span>
@@ -7407,12 +7439,15 @@
       r.rotate_at || 0, r.handover ? 1 : 0, r.status || "", r.alive ? 1 : 0,
       r.fallback_active ? 1 : 0, r.primary_kind || "", r.primary_model || "", chpRestoringPrimary ? 1 : 0,
       chpBusy ? 1 : 0, chpModelSaving === null ? "" : chpModelSaving,
+      chpEffortSaving === null ? "" : chpEffortSaving,
       chpOptimisticHandover ? 1 : 0, doneNow ? 1 : 0,
       chpSettingsLoaded ? 1 : 0, (chpSettingsBase && chpSettingsBase.router_model) || "",
+      (chpSettingsBase && chpSettingsBase.router_effort) || "", r.effort || "",
       chpUseSettingsBase(r) ? 1 : 0, chpResolvedCheckedModel(r),
       chpModelsLoading ? 1 : 0, chpModelsErr ? 1 : 0,
       (chpModelsInfo && chpModelsInfo.default) || "",
-      ((chpModelsInfo && chpModelsInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
+      ((chpModelsInfo && chpModelsInfo.efforts) || []).join(","),
+      ((chpModelsInfo && chpModelsInfo.models) || []).map((m) => m.id + ":" + (m.label || "") + ":" + ((m.efforts || []).join("/"))).join(","),
       chpEnginesLoaded ? 1 : 0,
       (chpEngines || []).map((e) => e.kind + (e.installed ? "1" : "0")).join(","),
       chpEngineMenuOpen ? 1 : 0,
@@ -7434,6 +7469,8 @@
     if (activeEl && activeEl.closest && pop.contains && pop.contains(activeEl)) {
       if (activeEl.dataset && activeEl.dataset.pickModel !== undefined) {
         activeSel = `[data-pick-model="${chpCssEsc(activeEl.dataset.pickModel)}"]`;
+      } else if (activeEl.dataset && activeEl.dataset.pickEffort !== undefined) {
+        activeSel = `[data-pick-effort="${chpCssEsc(activeEl.dataset.pickEffort)}"]`;
       } else if (activeEl.dataset && activeEl.dataset.previewModel !== undefined) {
         activeSel = `[data-preview-model="${chpCssEsc(activeEl.dataset.previewModel)}"]`;
       } else if (activeEl.dataset && activeEl.dataset.engineMenuToggle !== undefined) {
@@ -7593,6 +7630,61 @@
       chpPopSig = "";
       renderCollieHeadPop();
       toast(tx("collie.head.modelSwitchFailed", "模型切换失败，请稍后重试") + "：" + ((err && err.message) || ""), "attn");
+    }
+  }
+
+  async function chpPickEffort(effort) {
+    if (chpEffortSaving !== null) return;
+    const next = String(effort || "").trim().toLowerCase();
+    if (next === chpResolvedEffort(sup.router)) return;
+    chpEffortSaving = next;
+    chpPopSig = "";
+    renderCollieHeadPop();
+    try {
+      if (!chpSettingsBase || chpSettingsDirty || chpSettingsDrifted(sup.router)) {
+        chpCancelSettingsRefresh();
+        const data = await api("/api/super/settings");
+        if (data && data.settings && typeof data.settings === "object") {
+          chpSyncSettingsBase(data.settings, sup.router);
+        }
+      }
+      chpCancelSettingsRefresh();
+      const payload = { ...(chpSettingsBase || {}), router_effort: next };
+      const res = await api("/api/super/settings", { body: { settings: payload } });
+      if (res?.settings) cacheSettingsData(res, true);
+      chpCancelSettingsRefresh();
+      chpEffortSaving = null;
+      if (res && res.settings && typeof res.settings === "object") {
+        chpSyncSettingsBase(res.settings, sup.router);
+      } else {
+        chpSyncSettingsBase(payload, sup.router);
+      }
+      const runningEffort = String((sup.router && typeof sup.router.effort === "string" && sup.router.effort) || "").trim().toLowerCase();
+      if (sup.router) {
+        if (sup.router.alive && next !== runningEffort) {
+          // A live router keeps its launch args until the next idle handover.
+          sup.router.pending = true;
+          chpPendingModelName = "";
+        } else if (!sup.router.alive) {
+          sup.router.effort = next;
+          sup.router.pending = false;
+        }
+      }
+      chpPopSig = "";
+      renderCollieHead();
+      renderCollieHeadPop();
+      renderRouterPendingBars();
+      syncQuotaContext();
+      const label = next ? (EFFORT_LABEL[next] || next) : tx("common.default", "默认");
+      toast((sup.router && sup.router.alive)
+        ? tx("collie.head.effortSwitchedAuto", "思考强度已设为 {name}，本轮空闲后自动生效", { name: label })
+        : tx("collie.head.effortSwitched", "思考强度已设为 {name}", { name: label }));
+      api("/api/super").then((d) => applyLiveSuper(d)).catch(() => {});
+    } catch (err) {
+      chpEffortSaving = null;
+      chpPopSig = "";
+      renderCollieHeadPop();
+      toast(tx("collie.head.effortSwitchFailed", "思考强度切换失败，请稍后重试") + "：" + ((err && err.message) || ""), "attn");
     }
   }
 
@@ -8019,6 +8111,8 @@
       }
       const restoreBtn = e.target.closest("[data-restore-primary]");
       if (restoreBtn && pop.contains(restoreBtn) && !restoreBtn.disabled) { chpRestorePrimary(); return; }
+      const pickEff = e.target.closest("[data-pick-effort]");
+      if (pickEff && pop.contains(pickEff)) { chpPickEffort(pickEff.dataset.pickEffort || ""); return; }
       const pick = e.target.closest("[data-pick-model]");
       if (pick && pop.contains(pick)) { chpPickModel(pick.dataset.pickModel || ""); return; }
       const ho = e.target.closest("[data-handover-btn]");
