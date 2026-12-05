@@ -49,11 +49,20 @@ assert.ok(appSrc.indexOf("prevCollieHasEntry") === -1, "old prevCollieHasEntry g
 assert.ok(appSrc.indexOf("cont ? \"\" :") !== -1, "avatar must still be gated on cont");
 assert.ok(appSrc.indexOf("<img src=\"/icon.svg\" alt=\"\">") !== -1, "avatar img markup must remain");
 
-// 2) Static CSS contracts: same-run cont rhythm is wider than a paragraph and
-//    stays pure whitespace (no divider line); the row itself stays frameless.
-assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }") !== -1, "cont boundary rhythm must be 20px effective");
+// 2) Static CSS contracts: same-run cont rhythm and the trailing gap after a
+//    message stay pure whitespace (no divider line); the row itself stays
+//    frameless. Both gaps clear the floating reaction bar while the bar keeps
+//    hugging its own body text.
+assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(36px - var(--thread-gap)); }") !== -1, "cont boundary must leave room below the floating action bar (36px effective)");
+assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(38px - var(--thread-gap)); }") === -1, "non-cont breathing gap belongs to the sibling rule, not the cont rule");
+assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }") === -1, "old cramped 20px cont rhythm must be gone");
 assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(22px - var(--thread-gap)); }") === -1, "old 22px cont rhythm must be gone");
 assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(10px - var(--thread-gap)); }") === -1, "old 10px cont rhythm must be gone");
+assert.ok(
+  cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),") !== -1
+  && cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(38px - var(--thread-gap)); }") !== -1,
+  "next message row after a Collie reply must keep a 38px effective band below the floating action bar",
+);
 assert.ok(cssSrc.indexOf(".say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }") !== -1, ".say.cont .avatar must keep grid gutter while hiding duplicate avatar");
 assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont::after") === -1, "consecutive Collie rows must not draw a 1px hairline divider");
 assert.ok(!/\.say\.cont::after/.test(cssSrc), "no .say.cont::after hover/transition divider rules may remain");

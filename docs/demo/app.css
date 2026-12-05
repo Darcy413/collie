@@ -2981,7 +2981,14 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar { width: var(--say-av, 26px); height: var(--say-av, 26px); border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; background: var(--bg); margin-top: 2px; }
 .avatar img { display: block; width: 20px; height: 20px; }
 
-.thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }
+/* The floating reaction bar sits in the whitespace below its own message.
+   Keep it tight to that body, but start the next message row far enough below
+   the bar that 👍/👎 and the quote/continuation rows never look glued
+   together. Margins are static, so desktop hover reveals the bar without any
+   layout shift. */
+.thread > .say.cont { margin-top: calc(36px - var(--thread-gap)); }
+#v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),
+#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(38px - var(--thread-gap)); }
 .say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
 /* consecutive human bubbles: compress the gap inside one burst (12px effective) */
 #super-thread > .mine + .mine { margin-top: calc(12px - var(--thread-gap)); }
