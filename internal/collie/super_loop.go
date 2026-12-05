@@ -426,6 +426,7 @@ func (sp *Super) reconcileRouterHandoverAndDuplicates(ctx context.Context, live 
 			}
 			sp.routerUsage = ctxUsage{}
 			sp.routerPrevUnflushed = nil
+			sp.resetRouterBaselineLocked(true)
 			sp.routerLaunchAt = time.Time{}
 			sp.mu.Unlock()
 			sp.clearActiveHandover()
@@ -2060,6 +2061,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	if fresh {
 		sp.routerFresh = false
 		sp.routerPrevUnflushed = nil
+		sp.resetRouterBaselineLocked(true)
 	}
 	if target == routerName {
 		now := sp.now()

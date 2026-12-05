@@ -20,11 +20,15 @@ import (
 func (sp *Super) routerDir() string { return filepath.Join(sp.dir, "router") }
 
 func (sp *Super) ensureRouter(ctx context.Context) {
+	sp.ensureRouterOpts(ctx, false)
+}
+
+func (sp *Super) ensureRouterOpts(ctx context.Context, silent bool) {
 	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}
 	sp.mu.Lock()
-	if sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second {
+	if sp.routerLaunching || sp.hubUpdating || sp.hubRestartWaiters > 0 || time.Since(sp.routerLaunchAt) < 45*time.Second {
 		sp.mu.Unlock()
 		return
 	}
@@ -113,6 +117,7 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 			return
 		}
 		sp.resetRouterTurnStateLocked()
+		sp.resetRouterBaselineLocked(true)
 		sp.routerErr = nil
 		sp.routerFresh = true
 		sp.routerWasAlive = true
@@ -139,7 +144,12 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 				sp.bypassVerified[paneID] = true
 			}
 		}
-		sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
+		if !silent {
+			sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
+		} else {
+			sp.changed()
+			log.Printf("router woken silently (%s, pane=%s)", kind, paneID)
+		}
 	}()
 }
 
@@ -703,6 +713,10 @@ func (sp *Super) closeStaleRouterWorkspaces(ctx context.Context) {
 }
 
 func (sp *Super) RestartRouter(ctx context.Context) error {
+	return sp.restartRouter(ctx, false)
+}
+
+func (sp *Super) restartRouter(ctx context.Context, silent bool) error {
 	var routerPane string
 	if live, ok := sp.liveAgents(ctx); ok {
 		if a, ok := live[routerName]; ok {
@@ -712,6 +726,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.closeRouterWorkspaces(ctx, routerPane)
 	sp.mu.Lock()
 	sp.resetRouterTurnStateLocked()
+	sp.resetRouterBaselineLocked(true)
 	sp.routerLaunchAt = time.Time{}
 	sp.routerErr = nil
 	sp.routerWindowProbe = nil
@@ -721,7 +736,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	}
 	sp.changed()
 	sp.mu.Unlock()
-	sp.ensureRouter(ctx)
+	sp.ensureRouterOpts(ctx, silent)
 	return nil
 }
 
@@ -1709,6 +1724,7 @@ func (sp *Super) relaunchRouterWithFlagsResult(ctx context.Context, oldPane, can
 	sp.routerWasAlive = true
 	if sessionID == "" {
 		sp.routerFresh = true
+		sp.resetRouterBaselineLocked(true)
 	}
 	if sp.bypassVerified == nil {
 		sp.bypassVerified = map[string]bool{}

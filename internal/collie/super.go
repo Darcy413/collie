@@ -90,6 +90,9 @@ type Super struct {
 	routerStaleWorking         bool                 // router is verified idle despite herdr reporting "working"
 	nowFn                      func() time.Time     // optional deterministic test clock (defaults to time.Now)
 	routerIdleSince            time.Time            // when alive router entered continuous idle/done state (Prompt Cache TTL)
+	routerBaselineTokens       int                  // first non-zero context usage observed in a freshly started router session (0 when adopted/unsampled)
+	routerBaselineKey          string               // session or pane identity bound to routerBaselineTokens
+	routerBaselineArmed        bool                 // true after Hub launches/rotates a fresh router session until its first non-zero usage is sampled
 	routerPrevUnflushed        *routerUnflushedPrev // one-shot pointer to the session rotated lightly without a memory flush
 	routerDebounceDisabled     bool                 // optional test override to bypass router delivery debounce
 	webTypingUntil             time.Time            // deadline until which Web UI reports active typing/upload
@@ -99,6 +102,7 @@ type Super struct {
 	routineDates               map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
 	proactiveState             *routineState        // cached multi-run daytime state for proactive_checkin
 	hubUpdating                bool                 // set while Hub self-update has reserved an idle restart window
+	hubRestartWaiters          int                  // count of Hub self-update restart paths currently waiting for an active dream to finish
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
 	bypassVerified             map[string]bool      // pane → live process argv verified to have bypass/model flags

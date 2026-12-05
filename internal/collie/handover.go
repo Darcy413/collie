@@ -39,8 +39,12 @@ const (
 	// expires within minutes (such as 5-minute Anthropic API/Bedrock/Vertex
 	// caches, OpenAI Codex default 5–10m caches, or unrecognized engines
 	// without verified long-cache retention).
-	routerIdleDefaultCacheTTL          = 5 * time.Minute
-	routerIdleDefaultCacheRotateTokens = 48000
+	routerIdleDefaultCacheTTL              = 5 * time.Minute
+	routerIdleDefaultCacheRotateTokens     = 48000
+	routerIdleClaudeShortCacheRotateTokens = 80000
+	// Minimum context growth above a freshly sampled startup baseline before
+	// idle cold-cache rotation triggers (effectiveMin = max(floor, baseline+30K, baseline*1.5)).
+	routerIdleBaselineMinGrowthTokens = 30000
 
 	// Long-TTL prompt-cache profile for engines with verified ~1h+ prompt
 	// cache retention (Antigravity/Gemini, and Claude Code sessions observed
@@ -114,23 +118,58 @@ func idleColdCacheMinTTLForKind(kind string) time.Duration {
 	return routerIdleDefaultCacheTTL
 }
 
+// idleColdCacheFloorTokens returns the fallback floor token threshold for an
+// idle cold-cache policy when a session's startup baseline has not been
+// sampled (e.g. Hub restarted and adopted an already-running session) or is
+// small: 100K for long-TTL (>= 60m), 80K for short-TTL Claude sessions, and
+// 48K for all other short-TTL engines.
+func idleColdCacheFloorTokens(kind string, ttl time.Duration) int {
+	if ttl >= routerIdleLongCacheTTL {
+		return routerIdleLongCacheRotateTokens
+	}
+	if normalizeRouterLiveKind(strings.ToLower(strings.TrimSpace(kind))) == "claude" {
+		return routerIdleClaudeShortCacheRotateTokens
+	}
+	return routerIdleDefaultCacheRotateTokens
+}
+
+// effectiveIdleColdCacheMinTokens computes the adaptive context-size threshold
+// for idle cold-cache rotation from the policy floor and the session's first
+// observed non-zero startup baseline:
+//
+//	effectiveMin = max(floorMin, baselineTokens + 30000, baselineTokens * 3 / 2)
+//
+// When baselineTokens <= 0 (e.g. after a Hub restart adopts an existing
+// session without observing its first turn), it falls back cleanly to floorMin.
+func effectiveIdleColdCacheMinTokens(floorMin, baselineTokens int) int {
+	eff := floorMin
+	if baselineTokens > 0 {
+		if byGrowth := baselineTokens + routerIdleBaselineMinGrowthTokens; byGrowth > eff {
+			eff = byGrowth
+		}
+		if byRatio := baselineTokens * 3 / 2; byRatio > eff {
+			eff = byRatio
+		}
+	}
+	return eff
+}
+
 // idleColdCachePolicyForSession resolves the idle cold-cache rotation policy
-// for a router session.
+// (TTL and floor token threshold) for a router session.
 //   - declaredTTL > 0 (from an agent plugin manifest `cache_ttl` or override):
-//     takes precedence over heuristic defaults (using 100K minTokens when
-//     declaredTTL >= 60m, otherwise 48K).
+//     takes precedence over heuristic defaults (100K floor when declaredTTL >= 60m,
+//     80K floor for Claude sessions, otherwise 48K).
 //   - antigravity (agy): always uses the 60m / 100K long-cache profile.
 //   - claude: checks observed transcript cache TTL first (subscription Claude
 //     Code logs ephemeral_1h_input_tokens), then explicit settings/env, falling
-//     back to the 5m / 48K default (API key / Bedrock / Vertex).
+//     back to the 5m / 80K short-TTL Claude floor (API key / Bedrock / Vertex).
 //   - codex and all other engines: use the conservative 5m / 48K default.
 func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSettings, declaredTTL time.Duration) idleColdCachePolicy {
 	if declaredTTL > 0 {
-		minTokens := routerIdleDefaultCacheRotateTokens
-		if declaredTTL >= routerIdleLongCacheTTL {
-			minTokens = routerIdleLongCacheRotateTokens
+		return idleColdCachePolicy{
+			ttl:       declaredTTL,
+			minTokens: idleColdCacheFloorTokens(kind, declaredTTL),
 		}
-		return idleColdCachePolicy{ttl: declaredTTL, minTokens: minTokens}
 	}
 	switch normalizeRouterLiveKind(strings.ToLower(strings.TrimSpace(kind))) {
 	case "agy":
@@ -143,7 +182,13 @@ func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSett
 		if ttl >= routerIdleLongCacheTTL {
 			return longIdleColdCachePolicy
 		}
-		return defaultIdleColdCachePolicy
+		if ttl <= 0 {
+			ttl = routerIdleDefaultCacheTTL
+		}
+		return idleColdCachePolicy{
+			ttl:       ttl,
+			minTokens: routerIdleClaudeShortCacheRotateTokens,
+		}
 	default:
 		return defaultIdleColdCachePolicy
 	}
@@ -170,14 +215,76 @@ func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
 }
 
 // shouldRotateIdleColdCache reports whether an idle router session has crossed
-// its engine-specific prompt-cache TTL while holding a heavy context, so a
-// lightweight pre-wake rotation avoids paying full cold-cache recomputation.
+// its engine-specific prompt-cache TTL while holding a heavy context (using
+// the policy floor without a sampled startup baseline).
 func shouldRotateIdleColdCache(kind string, u ctxUsage, rotatePct int, idleDur time.Duration, claudeCfg claudeSettings, declaredTTL time.Duration) bool {
+	return shouldRotateIdleColdCacheWithBaseline(kind, u, rotatePct, idleDur, claudeCfg, declaredTTL, 0)
+}
+
+// shouldRotateIdleColdCacheWithBaseline reports whether an idle router session
+// has crossed its engine-specific prompt-cache TTL and grown substantially
+// beyond its sampled startup baseline (or fallback floor when baselineTokens==0).
+func shouldRotateIdleColdCacheWithBaseline(kind string, u ctxUsage, rotatePct int, idleDur time.Duration, claudeCfg claudeSettings, declaredTTL time.Duration, baselineTokens int) bool {
 	if rotatePct <= 0 {
 		return false
 	}
 	p := idleColdCachePolicyForSession(kind, u, claudeCfg, declaredTTL)
-	return idleDur >= p.ttl && u.Used >= p.minTokens
+	minTokens := effectiveIdleColdCacheMinTokens(p.minTokens, baselineTokens)
+	return idleDur >= p.ttl && u.Used >= minTokens
+}
+
+func (sp *Super) resetRouterBaselineLocked(arm bool) {
+	if sp == nil {
+		return
+	}
+	sp.routerBaselineTokens = 0
+	sp.routerBaselineKey = ""
+	sp.routerBaselineArmed = arm
+}
+
+func routerBaselineIdentity(sess, pane string) string {
+	if s := strings.TrimSpace(sess); s != "" {
+		return "s:" + s
+	}
+	if p := strings.TrimSpace(pane); p != "" {
+		return "p:" + p
+	}
+	return ""
+}
+
+// observeRouterBaselineLocked samples the first non-zero context usage of a
+// freshly launched/rotated router session as its startup baseline. Sessions
+// adopted across a Hub restart keep routerBaselineTokens==0 (falling back to
+// policy floorMin) unless the underlying session ID visibly rotates later.
+func (sp *Super) observeRouterBaselineLocked(sess, pane string, used int, ended bool) {
+	if sp == nil || sp.routerLaunching || sp.handover != nil || sp.dream != nil || ended {
+		return
+	}
+	key := routerBaselineIdentity(sess, pane)
+	if prev := sp.routerBaselineKey; prev != "" && key != "" && prev != key {
+		sameKind := (strings.HasPrefix(prev, "s:") && strings.HasPrefix(key, "s:")) ||
+			(strings.HasPrefix(prev, "p:") && strings.HasPrefix(key, "p:"))
+		if sameKind {
+			sp.routerBaselineTokens = 0
+			sp.routerBaselineKey = ""
+			sp.routerBaselineArmed = true
+		} else if strings.HasPrefix(prev, "p:") && strings.HasPrefix(key, "s:") {
+			// Session ID became known for the same pane: upgrade identity without resetting.
+			sp.routerBaselineKey = key
+		}
+	}
+	if used <= 0 {
+		return
+	}
+	if sp.routerBaselineArmed {
+		sp.routerBaselineTokens = used
+		sp.routerBaselineKey = key
+		sp.routerBaselineArmed = false
+		return
+	}
+	if sp.routerBaselineKey == "" && key != "" {
+		sp.routerBaselineKey = key
+	}
 }
 
 const activeHandoverKVKey = "active_handover"
@@ -357,14 +464,16 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	}
 	at := sp.rotateAtLocked()
 	paused := sp.st.Settings.Paused
-	hubUpdating := sp.hubUpdating
+	hubUpdating := sp.hubUpdating || sp.hubRestartWaiters > 0
 	launched, asked := sp.routerLaunchAt, sp.routerAskedAt
 	sp.mu.Unlock()
 
 	kind := normalizeRouterLiveKind(a.Kind)
 	win := sp.resolveRouterWindow(ctx, a, now)
 	u, sess := sp.routerContextUsageWithSpec(a, win)
+	endedSess := sess != "" && sp.isEndedRouterSession(kind, sess)
 	sp.mu.Lock()
+	sp.observeRouterBaselineLocked(sess, a.Pane, u.Used, endedSess)
 	usageChanged := sp.routerUsage != u
 	sp.routerUsage = u
 	if usageChanged {
@@ -449,7 +558,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	sp.mu.Lock()
 	routerKind := sp.st.Settings.RouterKind
 	at := sp.rotateAtLocked()
-	if at <= 0 || sp.st.Settings.Paused || sp.hubUpdating || sp.handover != nil || sp.dream != nil ||
+	if at <= 0 || sp.st.Settings.Paused || sp.hubUpdating || sp.hubRestartWaiters > 0 || sp.handover != nil || sp.dream != nil ||
 		sp.routerLaunching || sp.routerRetrying || !sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 {
 		sp.mu.Unlock()
 		return false
@@ -481,12 +590,16 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	if declaredTTL <= 0 && kind == "claude" && u.CacheTTL <= 0 && sp.s != nil {
 		claudeCfg = sp.s.readClaudeSettings()
 	}
+	endedSess := sess != "" && sp.isEndedRouterSession(kind, sess)
 	policy := idleColdCachePolicyForSession(kind, u, claudeCfg, declaredTTL)
 	sp.mu.Lock()
+	sp.observeRouterBaselineLocked(sess, a.Pane, u.Used, endedSess)
+	baseline := sp.routerBaselineTokens
+	effectiveMin := effectiveIdleColdCacheMinTokens(policy.minTokens, baseline)
 	sp.routerUsage = u
 	if (!launched.IsZero() && now.Sub(launched) < policy.ttl) ||
-		!shouldRotateIdleColdCache(kind, u, at, idleDur, claudeCfg, declaredTTL) ||
-		sp.st.Settings.Paused || sp.hubUpdating || sp.handover != nil || sp.dream != nil || sp.routerLaunching {
+		!shouldRotateIdleColdCacheWithBaseline(kind, u, at, idleDur, claudeCfg, declaredTTL, baseline) ||
+		sp.st.Settings.Paused || sp.hubUpdating || sp.hubRestartWaiters > 0 || sp.handover != nil || sp.dream != nil || sp.routerLaunching {
 		sp.mu.Unlock()
 		return false
 	}
@@ -521,7 +634,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 		sp.routerPrevUnflushed = prevPtr
 		sp.mu.Unlock()
 	}
-	if err := sp.RestartRouter(ctx); err != nil {
+	if err := sp.restartRouter(ctx, true); err != nil {
 		if prevPtr != nil {
 			sp.mu.Lock()
 			if sp.routerPrevUnflushed == prevPtr {
@@ -535,14 +648,9 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	sp.mu.Lock()
 	sp.routerUsage = ctxUsage{}
 	sp.routerIdleSince = time.Time{}
-	tokK := (u.Used + 500) / 1000
-	msg := fmt.Sprintf("Collie 空闲超过 %d 分钟且上下文较重（约 %dK tokens），已轻量切换新会话以避免缓存失效重算", int(idleDur.Minutes()), tokK)
-	if ref != "" {
-		msg += "，点此翻看之前的对话"
-	}
-	sp.addEntryLocked("event", mainThread, msg, ref, "info")
+	sp.changed()
 	sp.mu.Unlock()
-	log.Printf("router idle cold-cache rotate: kind=%s idle=%s ttl=%s declared=%s cache_ttl=%s used=%d min=%d (%d%%) session=%s", kind, idleDur.Round(time.Second), policy.ttl, declaredTTL, u.CacheTTL, u.Used, policy.minTokens, u.Pct(), sess)
+	log.Printf("router idle cold-cache rotate: kind=%s idle=%s ttl=%s declared=%s cache_ttl=%s used=%d baseline=%d floor=%d min=%d (%d%%) session=%s ref=%s", kind, idleDur.Round(time.Second), policy.ttl, declaredTTL, u.CacheTTL, u.Used, baseline, policy.minTokens, effectiveMin, u.Pct(), sess, ref)
 	return true
 }
 
@@ -641,7 +749,7 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 	case sp.dream != nil:
 		sp.mu.Unlock()
 		return 0, ErrHandoverInProgress
-	case sp.hubUpdating:
+	case sp.hubUpdating || sp.hubRestartWaiters > 0:
 		sp.mu.Unlock()
 		return 0, ErrHandoverHubUpdating
 	}
@@ -709,6 +817,7 @@ func (sp *Super) retireSupersededHandover(ctx context.Context, h *handover, cano
 	}
 	sp.routerUsage = ctxUsage{}
 	sp.routerPrevUnflushed = nil
+	sp.resetRouterBaselineLocked(false)
 	if canonical.Pane != "" {
 		sp.observeCanonicalRouterLocked(canonical, now)
 	}
@@ -749,6 +858,7 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
 	sp.routerPrevUnflushed = nil
+	sp.resetRouterBaselineLocked(true)
 	sp.addEntryLocked("event", mainThread, msg, histRef, "info")
 	sp.mu.Unlock()
 	sp.clearActiveHandover()

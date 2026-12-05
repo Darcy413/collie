@@ -381,6 +381,27 @@ func (sp *Super) dreaming() bool {
 	return sp.dream != nil
 }
 
+// dreamInProgress reports whether a live dream session is currently running
+// (in-memory sp.dream, or an active_dream SQLite marker that is not merely an
+// orphan left over from a prior Hub crash awaiting startup recovery).
+func (sp *Super) dreamInProgress() bool {
+	if sp == nil {
+		return false
+	}
+	sp.mu.Lock()
+	inMem := sp.dream != nil
+	pendingRecovery := sp.activeDreamPending
+	sp.mu.Unlock()
+	if inMem {
+		return true
+	}
+	if pendingRecovery {
+		return false
+	}
+	_, active := sp.loadActiveDream()
+	return active
+}
+
 func (sp *Super) lastDream() time.Time {
 	if sp.db == nil {
 		return time.Time{}
@@ -581,7 +602,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 	}
 	routerBusy := alive && a.Status != "idle" && a.Status != "done" && !(a.Status == "working" && routerStale)
 	askedBusy := (!sp.routerAskedAt.IsZero() && !routerStale) || sp.routerRetrying
-	busy := sp.handover != nil || sp.hubUpdating || sp.st.Settings.Paused || queued || askedBusy || routerBusy
+	busy := sp.handover != nil || sp.hubUpdating || sp.hubRestartWaiters > 0 || sp.st.Settings.Paused || queued || askedBusy || routerBusy
 	happened := sp.somethingHappenedLocked(sp.lastDream())
 	sp.mu.Unlock()
 	if busy {
@@ -601,7 +622,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 // StartDream puts Collie to sleep and starts the dream session.
 func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	sp.mu.Lock()
-	if sp.hubUpdating {
+	if sp.hubUpdating || sp.hubRestartWaiters > 0 {
 		sp.mu.Unlock()
 		return errors.New("Hub 正在更新重启，请稍后再整理记忆")
 	}
@@ -638,6 +659,8 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			sp.dream = nil
 			sp.routerLaunchAt = time.Time{}
 			sp.resetRouterTurnStateLocked()
+			sp.resetRouterBaselineLocked(true)
+			skipEnsureRouter := sp.hubUpdating || sp.hubRestartWaiters > 0
 			if reason == "nightly" && isDreamRetryableStartErr(err) {
 				nowFail := time.Now()
 				today := nowFail.Format("2006-01-02")
@@ -671,7 +694,9 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 				}
 				sp.setLastDreamOutcome("failed")
 			}
-			sp.ensureRouter(context.Background())
+			if !skipEnsureRouter {
+				sp.ensureRouter(context.Background())
+			}
 		}
 		// Collie's current session ends here; its log is part of what gets reviewed.
 		var routerPane string
@@ -697,6 +722,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 		sp.closeDreamWorkspaces(bg)
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
+		sp.resetRouterBaselineLocked(true)
 		sp.mu.Unlock()
 		if err := sp.writeRouterFiles(); err != nil {
 			log.Printf("router files: %v", err)
@@ -971,6 +997,8 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 		sp.routerPrevUnflushed = nil
 	}
 	sp.resetRouterTurnStateLocked()
+	sp.resetRouterBaselineLocked(true)
+	skipEnsureRouter := sp.hubUpdating || sp.hubRestartWaiters > 0
 	// Dreaming is strictly silent: never emit proactive "collie" messages or
 	// push Feishu/Lark/webhook notifications that could wake the human. Any
 	// skill candidates, skill fixes, or flagged anomalies stay recorded in
@@ -984,7 +1012,9 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 		sp.addSilentEntryLocked("event", mainThread, "Collie 醒了，记忆整理好了", "", "info")
 	}
 	sp.mu.Unlock()
-	sp.ensureRouter(ctx)
+	if !skipEnsureRouter {
+		sp.ensureRouter(ctx)
+	}
 }
 
 // dreamSummary is the journal's first line of prose.
