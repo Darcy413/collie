@@ -251,15 +251,6 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   );
   assert.ok(
     staticRules.some(
-      (r) => r.sel.includes("#v-collie .say:is(:not(.has-copy-open), .has-co-check):is(.has-claps, .has-downvote) + .say.cont::after")
-        && r.sel.includes("#v-collie .viewer.chatbg:not(.is-scrolling)")
-        && r.sel.includes("+ .say.cont::after")
-        && /\bopacity:\s*0\b/.test(r.body),
-    ),
-    name + ": desktop floating .say (hovered non-scrolling or reacted .has-claps/.has-downvote) must yield following .say.cont::after hairline",
-  );
-  assert.ok(
-    staticRules.some(
       (r) => r.sel === "#v-collie .thread > .say + :is(.time-sep, .day-sep)" && /margin-top:\s*calc\(22px - var\(--thread-gap\)\)/.test(r.body),
     ),
     name + ": desktop hover .say followed by .time-sep/.day-sep must keep 22px clearance (> 21px .msg-acts)",
@@ -314,7 +305,6 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
       && touchLayoutBlock.includes("#v-collie .mine .msg-acts {")
       && touchLayoutBlock.includes("#v-collie .say.has-copy-open:not(.has-co-check) .msg-acts {\n    position: relative;")
       && touchLayoutBlock.includes("#v-collie .say.has-claps .msg-acts,\n  #v-collie .say.has-downvote .msg-acts,\n  #v-collie .say.has-copy-open:not(.has-co-check) .msg-acts")
-      && touchLayoutBlock.includes("#v-collie .say:is(:not(.has-copy-open), .has-co-check):has(> .msg.show-time) + .say.cont::after")
       && touchLayoutBlock.includes("#v-collie .thread { --thread-gap: 26px; }")
       && touchLayoutBlock.includes("#v-collie .thread:not(:has(+ .working-row:not([hidden]))) { padding-bottom: 30px; }"),
     name + ": touch @media (hover: none) must keep floating .say/.mine .msg-acts out-of-flow with breathing clearance and reserve flow only for in-bar .has-copy-open",

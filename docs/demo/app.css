@@ -2497,11 +2497,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   #v-collie .say:is(.has-claps, .has-downvote) { z-index: 2; }
   #v-collie .say:has(> .msg.show-time),
   #v-collie .mine:has(> .msg.show-time) { z-index: 4; }
-  #v-collie .say:is(:not(.has-copy-open), .has-co-check):is(.has-claps, .has-downvote) + .say.cont::after,
-  #v-collie .say:is(:not(.has-copy-open), .has-co-check):has(> .msg.show-time) + .say.cont::after,
-  #v-collie .say:is(:not(.has-copy-open), .has-co-check):has(.msg-acts :focus-visible) + .say.cont::after {
-    opacity: 0;
-  }
   #v-collie .thread > :is(.say, .mine) + :is(.time-sep, .day-sep) {
     margin-top: calc(26px - var(--thread-gap));
   }
@@ -2601,9 +2596,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
       color .14s ease,
       background-color .14s ease;
   }
-  #v-collie .say + .say.cont::after {
-    transition: opacity 140ms ease;
-  }
 }
 #v-collie .say, #v-collie .mine { position: relative; }
 #v-collie .say { isolation: isolate; }
@@ -2627,10 +2619,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   }
   #v-collie .viewer.chatbg.is-scrolling .say.has-downvote:not(.has-claps):hover .msg:not(.show-time) .msg-acts:not(:has(:focus-visible)) > .clap-btn {
     opacity: 0; pointer-events: none; width: 0; min-width: 0; padding-inline: 0; margin-inline-end: -2px; overflow: clip;
-  }
-  #v-collie .say:is(:not(.has-copy-open), .has-co-check):is(.has-claps, .has-downvote) + .say.cont::after,
-  #v-collie .viewer.chatbg:not(.is-scrolling) .say:is(:not(.has-copy-open), .has-co-check):is(:hover, :focus-within) + .say.cont::after {
-    opacity: 0;
   }
 }
 @media (hover: hover) and (min-width: 761px) {
@@ -2995,16 +2983,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 
 .thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }
 .say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
-#v-collie .thread > .say.cont::after {
-  content: "";
-  position: absolute;
-  top: -10px;
-  left: calc(var(--say-av, 26px) + var(--say-gap, 12px));
-  right: 0;
-  height: 1px;
-  background: color-mix(in srgb, var(--line-2) 72%, var(--bg));
-  pointer-events: none;
-}
 /* consecutive human bubbles: compress the gap inside one burst (12px effective) */
 #super-thread > .mine + .mine { margin-top: calc(12px - var(--thread-gap)); }
 

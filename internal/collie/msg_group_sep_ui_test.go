@@ -15,7 +15,7 @@ import (
 //     Collie avatar;
 //   - subsequent consecutive Collie rows hide the duplicate avatar while keeping
 //     identical left gutter alignment for body text and quote bars, separated by
-//     a subtle 1px body-column hairline with breathing room;
+//     clean whitespace only (no divider line) with breathing room;
 //   - gaps > 10 minutes, non-Collie rows, and peer-note sender switches start a
 //     fresh group with a visible avatar.
 //
@@ -50,18 +50,16 @@ assert.ok(appSrc.indexOf("cont ? \"\" :") !== -1, "avatar must still be gated on
 assert.ok(appSrc.indexOf("<img src=\"/icon.svg\" alt=\"\">") !== -1, "avatar img markup must remain");
 
 // 2) Static CSS contracts: same-run cont rhythm is wider than a paragraph and
-//    gets a restrained theme-adaptive hairline; the row itself stays frameless.
+//    stays pure whitespace (no divider line); the row itself stays frameless.
 assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(20px - var(--thread-gap)); }") !== -1, "cont boundary rhythm must be 20px effective");
 assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(22px - var(--thread-gap)); }") === -1, "old 22px cont rhythm must be gone");
 assert.ok(cssSrc.indexOf(".thread > .say.cont { margin-top: calc(10px - var(--thread-gap)); }") === -1, "old 10px cont rhythm must be gone");
 assert.ok(cssSrc.indexOf(".say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }") !== -1, ".say.cont .avatar must keep grid gutter while hiding duplicate avatar");
-assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont::after {") !== -1, "cont hairline rule missing");
-const hairIdx = cssSrc.indexOf("#v-collie .thread > .say.cont::after {");
-const hairBlock = cssSrc.slice(hairIdx, cssSrc.indexOf("}", hairIdx));
-assert.ok(hairBlock.indexOf("top: -10px;") !== -1, "hairline must sit at the midpoint of the 20px rhythm");
-assert.ok(hairBlock.indexOf("left: calc(var(--say-av, 26px) + var(--say-gap, 12px));") !== -1, "hairline must align to the message column");
-assert.ok(hairBlock.indexOf("color-mix(in srgb, var(--line-2) 72%, var(--bg))") !== -1, "hairline must use a theme-adaptive restrained mix");
-assert.ok(hairBlock.indexOf("pointer-events: none;") !== -1, "hairline must not intercept pointer events");
+assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont::after") === -1, "consecutive Collie rows must not draw a 1px hairline divider");
+assert.ok(!/\.say\.cont::after/.test(cssSrc), "no .say.cont::after hover/transition divider rules may remain");
+// Unread and day separators are distinct affordances and must survive untouched.
+assert.ok(cssSrc.indexOf(".unread-sep") !== -1, "unread separator styles must remain");
+assert.ok(cssSrc.indexOf(".day-sep") !== -1, "day separator styles must remain");
 
 // 2a) Spacing calibration: consecutive human bubbles compress inside one burst,
 //     and the time separator keeps 10px below its line on desktop and mobile.
@@ -121,10 +119,10 @@ const cases = [
   { name: "plain same-run supplements join", prev: plainPrev, cur: plainCur(), join: true, reason: "same-run" },
   { name: "current --opt/--check decision card still groups consecutive Collie avatar", prev: plainPrev, cur: plainCur({ hasDecisionCard: true }), join: true, reason: "same-run" },
   { name: "previous decision card still groups consecutive Collie avatar", prev: Object.assign({}, plainPrev, { hasDecisionCard: true }), cur: plainCur(), join: true, reason: "same-run" },
-  { name: "rendered quote bar on later consecutive Collie row still groups with hairline", prev: plainPrev, cur: plainCur({ re: { entry: "u9" }, quoteVisible: true }), join: true, reason: "same-run" },
-  { name: "cross-topic / different reply_to entry targets still group with hairline", prev: Object.assign({}, plainPrev, { re: { entry: "u1" } }), cur: plainCur({ re: { entry: "u2" } }), join: true, reason: "same-run" },
-  { name: "different worker reply targets still group with hairline", prev: Object.assign({}, plainPrev, { re: { worker: "worker-a" } }), cur: plainCur({ re: { worker: "worker-b" } }), join: true, reason: "same-run" },
-  { name: "source badge on consecutive Collie row still groups with hairline", prev: plainPrev, cur: plainCur({ hasSourceBadge: true }), join: true, reason: "same-run" },
+  { name: "rendered quote bar on later consecutive Collie row still groups", prev: plainPrev, cur: plainCur({ re: { entry: "u9" }, quoteVisible: true }), join: true, reason: "same-run" },
+  { name: "cross-topic / different reply_to entry targets still group", prev: Object.assign({}, plainPrev, { re: { entry: "u1" } }), cur: plainCur({ re: { entry: "u2" } }), join: true, reason: "same-run" },
+  { name: "different worker reply targets still group", prev: Object.assign({}, plainPrev, { re: { worker: "worker-a" } }), cur: plainCur({ re: { worker: "worker-b" } }), join: true, reason: "same-run" },
+  { name: "source badge on consecutive Collie row still groups", prev: plainPrev, cur: plainCur({ hasSourceBadge: true }), join: true, reason: "same-run" },
   { name: "previous row ending a multi-message thread still groups consecutive Collie", prev: Object.assign({}, plainPrev, { threadRoot: "t1" }), cur: plainCur(), join: true, reason: "same-run" },
   { name: "consecutive rows inside same multi-message thread join", prev: Object.assign({}, plainPrev, { threadRoot: "t1" }), cur: plainCur({ threadRoot: "t1" }), join: true, reason: "same-run" },
   { name: "gap beyond 10 minutes splits", prev: plainPrev, cur: plainCur({ at: T0 + 11 * 60000 }), join: false, reason: "time-gap" },
