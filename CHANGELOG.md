@@ -4,6 +4,24 @@ All notable changes to Collie are documented in this file. Each release includes
 
 ---
 
+## v0.4.1 (2026-12-05)
+
+### Highlights
+
+- **Engine-Agnostic Adaptive Idle Cold-Cache Baseline & Silent Rotation (`internal/collie/{handover.go,super.go,super_router.go,super_loop.go,dream.go,router_token_burn_test.go}`)**:
+  - Sampled each freshly launched or rotated Router session's first non-zero context usage as `baselineTokens` (resetting and re-arming cleanly on session rotation, and falling back to policy floor thresholds when adopting an existing session across a Hub restart: `80K` for short-TTL Claude sessions, `48K` for other short-TTL engines, and `100K` for long-TTL `>= 60m` sessions).
+  - Triggered idle cold-cache rotation past the engine/declared prompt-cache TTL only after substantial net context growth beyond the startup baseline (`effectiveMin = max(floorMin, baselineTokens + 30000, baselineTokens * 3 / 2)`), eliminating cold-cache churn right after startup across lightweight and heavy-MCP engines alike while preserving declared `cache_ttl` and capacity handover behavior.
+  - Made routine idle cold-cache rotation silent in `chat:main` (omitting grey `event`/`info` notice entries on the success path) while retaining backend logs, unflushed session archiving, one-shot startup transcript pointers, and error notices on restart failure.
+- **Hub Self-Update Dream Deferral Before Restart (`internal/collie/{updates.go,dream.go,super.go,super_router.go,updates_test.go}`)**:
+  - Coordinated Hub self-update reservation and pre-`exec` restart with live dream state (`sp.dream` / `active_dream`), gracefully waiting up to 3 minutes (with `context` cancellation support and non-deadlocking timeout bounds) for an in-progress dream to finalize `dreams/` journals and clear `active_dream` before restarting.
+  - Suppressed redundant Router launches at dream finalization while a Hub self-update restart is waiting and flushed dirty SQLite state prior to `syscall.Exec`.
+
+### Client / API Changes
+
+- None (pure backend runtime hardening; no HTTP API, SSE, JSON schema, or CLI contract changes).
+
+---
+
 ## v0.4.0 (2026-12-05)
 
 ### Highlights
