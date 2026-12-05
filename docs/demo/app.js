@@ -2087,6 +2087,19 @@
     syncLoginTip();
     setTimeout(() => $("#login-token")?.focus(), 50);
   }
+  function isNativeEscapeRequested() {
+    const q = new URLSearchParams(location.search || "");
+    if (!q.has("native")) return false;
+    const v = String(q.get("native") || "").trim().toLowerCase();
+    return v !== "0" && v !== "false" && v !== "no";
+  }
+  function maybeRedirectToDefaultPlugin(redirectPath) {
+    if (location.pathname !== "/" || isNativeEscapeRequested() || pendingPeerInvite) return false;
+    const safe = parseSafePluginProxyUrl(redirectPath);
+    if (!safe) return false;
+    location.replace(safe + (location.search || "") + (location.hash || ""));
+    return true;
+  }
   async function login(token) {
     const tok = String(token || "").trim();
     const prevTok = authBackup.get();
@@ -2097,8 +2110,10 @@
       body: JSON.stringify({ token: tok }),
     });
     if (!res.ok) throw new Error("bad token");
+    const data = await res.json().catch(() => ({}));
     if (prevTok !== tok) clearSnapCache();
     authBackup.set(tok);
+    return data?.redirect || "";
   }
   // A name the hub shows in its device list, e.g. "iPhone · Safari".
   function deviceName() {
@@ -2123,6 +2138,7 @@
       authBackup.set(data.token);
       store.set("nudge.phonePaired", true);
     }
+    return data?.redirect || "";
   }
   $("#login-token")?.addEventListener("input", () => {
     $("#login-token").removeAttribute("aria-invalid");
@@ -2138,9 +2154,10 @@
     const isPair = /^[A-Z2-7]{8}$/i.test(v);
     if (btn) btn.disabled = true;
     try {
-      if (isPair) await pair(v); else await login(v);
+      const redir = isPair ? await pair(v) : await login(v);
       loginPairFailed = false;
       input.value = "";
+      if (maybeRedirectToDefaultPlugin(redir)) return;
       await boot();
     } catch (err) {
       if (isPair) {
@@ -23004,11 +23021,40 @@
       ["plg.metaManager", esc(p.manager || "-"), 1],
     ].map(([k, v, m]) => `<div class="plg-meta-row"><dt>${esc(tx(k))}</dt><dd${m ? ' class="mono"' : ""}>${v}</dd></div>`).join("");
 
+    const autoStartCtrl = (!p.readonly && p.kind === "service" && caps.start)
+      ? `<label class="plg-autostart-toggle"><input type="checkbox" id="plg-autostart-chk" ${p.auto_start ? "checked" : ""} ${d.busy ? "disabled" : ""}> <span>${esc(tx("plg.autoStartLabel", "随 Hub 启动自动拉起服务"))}</span></label>`
+      : "";
     const body = $("#int-modal-body"), idEnc = encodeURIComponent(p.id);
-    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-overview">${plgAlert(p.state === "error" ? (p.error || p.summary) : "", tx("plg.errBanner"))}${plgAlert(p.duplicate_warning, tx("plg.dupBanner"), "status")}<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secControl"))}</h3><div class="plg-ctrl-row">${btns.join("")}</div>${p.summary ? `<p class="int-field-help">${esc(tx("plg.curSummary", "", { summary: p.summary }))}</p>` : ""}</section><section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secInfo"))}</h3><dl class="plg-meta-list">${meta}</dl></section>${maint}</div>`;
+    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-overview">${plgAlert(p.state === "error" ? (p.error || p.summary) : "", tx("plg.errBanner"))}${plgAlert(p.duplicate_warning, tx("plg.dupBanner"), "status")}<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secControl"))}</h3><div class="plg-ctrl-row">${btns.join("")}</div>${autoStartCtrl}${p.summary ? `<p class="int-field-help">${esc(tx("plg.curSummary", "", { summary: p.summary }))}</p>` : ""}</section><section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secInfo"))}</h3><dl class="plg-meta-list">${meta}</dl></section>${maint}</div>`;
     $("#int-modal-foot").innerHTML = `<span class="int-field-help mono">${esc(p.id)}</span><div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-done-btn">${esc(tx("plg.done"))}</button></div>`;
     $("#plg-done-btn").onclick = () => closeIntModal("cancel");
-    body.onchange = (ev) => { if (ev.target.id === "plg-keep-cfg") d.keep = !!ev.target.checked; };
+    body.onchange = async (ev) => {
+      if (ev.target.id === "plg-keep-cfg") {
+        d.keep = !!ev.target.checked;
+        return;
+      }
+      if (ev.target.id === "plg-autostart-chk") {
+        const nextVal = !!ev.target.checked;
+        d.busy = "autostart";
+        renderPluginModal();
+        try {
+          const res = await api(`/api/super/plugins/${idEnc}/autostart`, { body: { auto_start: nextVal } });
+          if (res?.plugin) {
+            d.p = res.plugin;
+            if (pluginsPayload?.plugins) {
+              const i = pluginsPayload.plugins.findIndex((x) => x.id === p.id);
+              if (i >= 0) pluginsPayload.plugins[i] = res.plugin;
+            }
+          }
+          toast(tx(nextVal ? "plg.autoStartOnToast" : "plg.autoStartOffToast", "", { name: p.name }));
+        } catch (err) {
+          toast(err.message || tx("common.loadFailed"), "attn");
+        } finally {
+          d.busy = "";
+          if (isPlgModal("plugin", d)) renderPluginModal();
+        }
+      }
+    };
     body.onclick = async (ev) => {
       const b = ev.target.closest("button");
       if (!b || b.disabled) return;
@@ -31419,6 +31465,7 @@
         notify_webhook: String(base.notify_webhook || ""),
         always_notify: !!base.always_notify,
         notify_level: form.notify_level ? form.notify_level.value : (base.notify_level || "quiet"),
+        default_web_plugin: form.default_web_plugin ? form.default_web_plugin.value : (base.default_web_plugin || ""),
         paused: form.paused ? form.paused.checked : !!base.paused,
         ask_permissions: form.bypass ? !form.bypass.checked : !!base.ask_permissions,
       };
@@ -31549,8 +31596,18 @@
       saver.flush();
     });
 
-    for (const name of ["rotate_pct", "dream_at", "notify_level", "bypass", "paused"]) {
+    for (const name of ["rotate_pct", "dream_at", "notify_level", "default_web_plugin", "bypass", "paused"]) {
       form[name]?.addEventListener("change", () => saver.flush());
+    }
+    if (form.default_web_plugin && !pluginsPayload && typeof fetchAutoPlugins === "function") {
+      fetchAutoPlugins().then((plg) => {
+        if (!form.isConnected || !form.default_web_plugin || !Array.isArray(plg?.plugins)) return;
+        if (pickOpen === form.default_web_plugin) return;
+        const cur = form.default_web_plugin.value;
+        form.default_web_plugin.innerHTML = settingsDefaultWebPluginOptsHTML(cur);
+        form.default_web_plugin.value = cur;
+        syncPick(form.default_web_plugin);
+      }).catch(() => {});
     }
     // Auto-save text/number inputs (500ms debounce or blur/Enter).
     for (const name of ["router_args", "worker_cwd", "reply_chars", "stall_minutes"]) {
@@ -31650,6 +31707,31 @@
     ["mon", "timer.weekdayMon", "周一"], ["tue", "timer.weekdayTue", "周二"], ["wed", "timer.weekdayWed", "周三"],
     ["thu", "timer.weekdayThu", "周四"], ["fri", "timer.weekdayFri", "周五"], ["sat", "timer.weekdaySat", "周六"], ["sun", "timer.weekdaySun", "周日"],
   ];
+
+  function isEligibleDefaultWebPlugin(p) {
+    if (!p || p.readonly || !p.id) return false;
+    if (parseSafePluginProxyUrl(p.web_proxy_url)) return true;
+    return p.kind === "service" && !p.web_url && Array.isArray(p.commands?.status_cmd) && p.commands.status_cmd.length > 0;
+  }
+
+  function settingsDefaultWebPluginOptsHTML(curVal) {
+    const cur = String(curVal || "").trim().toLowerCase();
+    const list = Array.isArray(pluginsPayload?.plugins) ? pluginsPayload.plugins.filter(isEligibleDefaultWebPlugin) : [];
+    const opts = [`<option value="" ${!cur ? "selected" : ""}>${esc(tx("set.defaultWebPluginNative", "原生 Collie 界面（默认）"))}</option>`];
+    let seenCur = !cur;
+    for (const p of list) {
+      if (p.id === cur) seenCur = true;
+      const proxyPath = parseSafePluginProxyUrl(p.web_proxy_url);
+      const stLbl = pluginStateLabel(p);
+      const sub = proxyPath ? `${stLbl} · ${proxyPath}` : stLbl;
+      const label = p.name && p.name !== p.id ? `${p.name} (${p.id})` : p.id;
+      opts.push(`<option value="${esc(p.id)}" data-sub="${esc(sub)}" ${p.id === cur ? "selected" : ""}>${esc(label)}</option>`);
+    }
+    if (!seenCur && cur) {
+      opts.push(`<option value="${esc(cur)}" selected>${esc(tx("set.defaultWebPluginUnavailable", "{id}（当前不可用）", { id: cur }))}</option>`);
+    }
+    return opts.join("");
+  }
 
   function settingsRouterKindOptsHTML(v) {
     const cur = v === "cursor-agent" ? "cursor" : v;
@@ -31821,6 +31903,7 @@
         <div class="set-grid">
           <label>${esc(tx("set.replyChars", "聊天回复长度"))}<input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"><small>${esc(tx("set.replyCharsHelp", "平时每条回复的大致字数，要求详述时会自动写长"))}</small></label>
           <label>${esc(tx("set.stallMins", "多久没进展算卡住"))}<input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"><small>${esc(tx("set.stallMinsHelp", "分钟；0 表示不检查"))}</small></label>
+          <label class="span2">${esc(tx("set.defaultWebPluginLabel", "默认 Web 插件首页"))}<select name="default_web_plugin" data-title="${esc(tx("set.defaultWebPluginLabel", "默认 Web 插件首页"))}">${settingsDefaultWebPluginOptsHTML(s.default_web_plugin)}</select><small>${tx("set.defaultWebPluginHelpHtml", "已登录访问 <code>/</code> 时自动跳转至所选插件；选为默认首页会在 Hub 启动时自动拉起该服务；插件停止或不可达时自动回退原生界面，随时可访问 <code>/?native=1</code> 直达原生首页。")}</small></label>
         </div>
         <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}> ${esc(tx("set.bypassLabel", "跳过权限确认：自动执行命令与改文件（新会话与新派 agent 生效）"))}</label>
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> ${esc(tx("set.pausedLabel", "暂停投递：事件照收，先不交给 agent"))}</label>
@@ -64207,7 +64290,8 @@
     if (hasAuthParam) {
       const isAccountSwitch = !!(code || (t && t.trim() !== authBackup.get()));
       if (isAccountSwitch) clearSnapCache();
-      try { if (code) await pair(code); else await login(t); }
+      let authRedirect = "";
+      try { authRedirect = (code ? await pair(code) : await login(t)) || ""; }
       catch (err) {
         if (code) {
           loginPairFailed = true;
@@ -64217,6 +64301,7 @@
       q.delete("t"); q.delete("pair");
       const rest = q.toString();
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+      if (maybeRedirectToDefaultPlugin(authRedirect)) return;
     }
 
     try { await api("/api/session"); } catch (err) {

@@ -743,7 +743,7 @@
     bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
     settings: {
-      router_kind: "claude", router_model: "sonnet", router_fallback_kind: "", router_fallback_model: "", worker_model: "", worker_effort: "", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false,
+      router_kind: "claude", router_model: "sonnet", router_fallback_kind: "", router_fallback_model: "", worker_model: "", worker_effort: "", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", default_web_plugin: "", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false,
       morning_brief: { enabled: false, at: "09:00" },
       weekly_review: { enabled: false, day: "mon", at: "09:00" },
       stale_follow: { enabled: false, at: "17:30" },
@@ -1694,6 +1694,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       item._logs.push(`${new Date().toISOString()} INFO action=${act} ok`);
       pushAll();
       return json({ ok: true, plugin: demoPluginView(item), output: "ok" });
+    }
+    const plugAutoM = /^\/api\/super\/plugins\/([^/]+)\/autostart$/.exec(p);
+    if (plugAutoM && method === "POST") {
+      const pid = decodeURIComponent(plugAutoM[1]);
+      const item = demoPlugins.find((x) => x.id === pid);
+      if (!item) return json({ error: "unknown plugin" }, 404);
+      item.auto_start = !!body.auto_start;
+      pushAll();
+      return json({ ok: true, plugin: demoPluginView(item) });
     }
     const plugCfgM = /^\/api\/super\/plugins\/([^/]+)\/config$/.exec(p);
     if (plugCfgM) {

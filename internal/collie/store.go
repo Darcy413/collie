@@ -602,6 +602,9 @@ type Settings struct {
 	// Soft cap of live managed workers per machine before LRU hibernation kicks
 	// in for idle workers (>=15m): 0 means default (6), -1 disables cap LRU.
 	WorkerMaxLivePerMachine int `json:"worker_max_live_per_machine,omitempty"`
+	// Optional local loopback web plugin ID to redirect authenticated `/`
+	// navigations to (`/plugins/<id>/`). Empty (default) serves native `/`.
+	DefaultWebPlugin string `json:"default_web_plugin,omitempty"`
 }
 
 type State struct {

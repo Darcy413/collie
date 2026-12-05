@@ -3159,7 +3159,8 @@
     if (hasAuthParam) {
       const isAccountSwitch = !!(code || (t && t.trim() !== authBackup.get()));
       if (isAccountSwitch) clearSnapCache();
-      try { if (code) await pair(code); else await login(t); }
+      let authRedirect = "";
+      try { authRedirect = (code ? await pair(code) : await login(t)) || ""; }
       catch (err) {
         if (code) {
           loginPairFailed = true;
@@ -3169,6 +3170,7 @@
       q.delete("t"); q.delete("pair");
       const rest = q.toString();
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+      if (maybeRedirectToDefaultPlugin(authRedirect)) return;
     }
 
     try { await api("/api/session"); } catch (err) {

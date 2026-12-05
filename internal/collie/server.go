@@ -411,7 +411,7 @@ var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /", s.static())
+	mux.Handle("GET /", s.rootHandler(s.static()))
 	mux.HandleFunc("GET /custom.css", s.customCSS)
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		mux.Handle(m+" /api/", s.auth(http.NotFoundHandler()))
@@ -595,7 +595,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setTokenCookie(w, r, tok)
-	writeJSON(w, 200, map[string]any{"ok": true})
+	resp := map[string]any{"ok": true}
+	if redir := s.resolveDefaultWebPluginRedirect(r.Context()); redir != "" {
+		resp["redirect"] = redir
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {

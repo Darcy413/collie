@@ -2922,6 +2922,28 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp := s.sup
+	if body.Settings != nil {
+		wantDefaultWeb := strings.ToLower(strings.TrimSpace(body.Settings.DefaultWebPlugin))
+		body.Settings.DefaultWebPlugin = wantDefaultWeb
+		if wantDefaultWeb != "" {
+			if err := validateLocalPluginID(wantDefaultWeb); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": "invalid default_web_plugin: " + err.Error(),
+					"code":  "invalid_default_web_plugin",
+				})
+				return
+			}
+			if wantDefaultWeb != sp.defaultWebPlugin() && sp.plugins != nil {
+				if err := sp.plugins.ValidateDefaultWebPlugin(wantDefaultWeb); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{
+						"error": err.Error(),
+						"code":  "invalid_default_web_plugin",
+					})
+					return
+				}
+			}
+		}
+	}
 	var resolvedSwitchIDs []string
 	var resolvedSwitchSummary string
 	var syncMgr *IntegrationManager

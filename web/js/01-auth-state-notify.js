@@ -185,6 +185,19 @@
     syncLoginTip();
     setTimeout(() => $("#login-token")?.focus(), 50);
   }
+  function isNativeEscapeRequested() {
+    const q = new URLSearchParams(location.search || "");
+    if (!q.has("native")) return false;
+    const v = String(q.get("native") || "").trim().toLowerCase();
+    return v !== "0" && v !== "false" && v !== "no";
+  }
+  function maybeRedirectToDefaultPlugin(redirectPath) {
+    if (location.pathname !== "/" || isNativeEscapeRequested() || pendingPeerInvite) return false;
+    const safe = parseSafePluginProxyUrl(redirectPath);
+    if (!safe) return false;
+    location.replace(safe + (location.search || "") + (location.hash || ""));
+    return true;
+  }
   async function login(token) {
     const tok = String(token || "").trim();
     const prevTok = authBackup.get();
@@ -195,8 +208,10 @@
       body: JSON.stringify({ token: tok }),
     });
     if (!res.ok) throw new Error("bad token");
+    const data = await res.json().catch(() => ({}));
     if (prevTok !== tok) clearSnapCache();
     authBackup.set(tok);
+    return data?.redirect || "";
   }
   // A name the hub shows in its device list, e.g. "iPhone · Safari".
   function deviceName() {
@@ -221,6 +236,7 @@
       authBackup.set(data.token);
       store.set("nudge.phonePaired", true);
     }
+    return data?.redirect || "";
   }
   $("#login-token")?.addEventListener("input", () => {
     $("#login-token").removeAttribute("aria-invalid");
@@ -236,9 +252,10 @@
     const isPair = /^[A-Z2-7]{8}$/i.test(v);
     if (btn) btn.disabled = true;
     try {
-      if (isPair) await pair(v); else await login(v);
+      const redir = isPair ? await pair(v) : await login(v);
       loginPairFailed = false;
       input.value = "";
+      if (maybeRedirectToDefaultPlugin(redir)) return;
       await boot();
     } catch (err) {
       if (isPair) {

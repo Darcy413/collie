@@ -421,6 +421,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		sp.changed()
 		sp.mu.Unlock()
 	})
+	sp.plugins.defaultWebPluginFn = sp.defaultWebPlugin
 	// #t17087: collapse duplicate open option groups already in the loaded
 	// state (stacks accumulated before this feature or cards written through
 	// direct entry paths) so the first snapshot after upgrade is clean.
@@ -1216,4 +1217,16 @@ func (sp *Super) settings() Settings {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	return sp.st.Settings
+}
+
+func (sp *Super) defaultWebPlugin() string {
+	if sp == nil {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(sp.st.Settings.DefaultWebPlugin))
 }

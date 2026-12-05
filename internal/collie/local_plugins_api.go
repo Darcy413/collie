@@ -19,6 +19,7 @@ func (s *Server) localPluginRoutes(mux *http.ServeMux) {
 	api("POST /api/super/plugins/install", s.superPluginsInstallConfirm)
 	api("POST /api/super/plugins/update", s.superPluginsUpdateAll)
 	api("POST /api/super/plugins/{id}/action", s.superPluginAction)
+	api("POST /api/super/plugins/{id}/autostart", s.superPluginAutoStart)
 	api("GET /api/super/plugins/{id}/config", s.superPluginGetConfig)
 	api("POST /api/super/plugins/{id}/config", s.superPluginSaveConfig)
 	api("GET /api/super/plugins/{id}/logs", s.superPluginLogs)
@@ -99,6 +100,31 @@ func (s *Server) superPluginAction(w http.ResponseWriter, r *http.Request) {
 		"ok":     true,
 		"plugin": view,
 		"output": out,
+	})
+}
+
+func (s *Server) superPluginAutoStart(w http.ResponseWriter, r *http.Request) {
+	if s.sup == nil || s.sup.plugins == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "plugins manager not ready"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		AutoStart bool `json:"auto_start"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), localPluginStatusMaxTimeout+5*time.Second)
+	defer cancel()
+	view, err := s.sup.plugins.SetAutoStart(ctx, id, body.AutoStart)
+	if err != nil {
+		s.writeLocalPluginError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"plugin": view,
 	})
 }
 
@@ -276,6 +302,12 @@ func (s *Server) superPluginDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeLocalPluginError(w, err)
 		return
 	}
+	s.sup.mu.Lock()
+	if strings.EqualFold(strings.TrimSpace(s.sup.st.Settings.DefaultWebPlugin), id) {
+		s.sup.st.Settings.DefaultWebPlugin = ""
+		s.sup.changed()
+	}
+	s.sup.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"id":          id,

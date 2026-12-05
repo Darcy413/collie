@@ -2552,11 +2552,40 @@
       ["plg.metaManager", esc(p.manager || "-"), 1],
     ].map(([k, v, m]) => `<div class="plg-meta-row"><dt>${esc(tx(k))}</dt><dd${m ? ' class="mono"' : ""}>${v}</dd></div>`).join("");
 
+    const autoStartCtrl = (!p.readonly && p.kind === "service" && caps.start)
+      ? `<label class="plg-autostart-toggle"><input type="checkbox" id="plg-autostart-chk" ${p.auto_start ? "checked" : ""} ${d.busy ? "disabled" : ""}> <span>${esc(tx("plg.autoStartLabel", "随 Hub 启动自动拉起服务"))}</span></label>`
+      : "";
     const body = $("#int-modal-body"), idEnc = encodeURIComponent(p.id);
-    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-overview">${plgAlert(p.state === "error" ? (p.error || p.summary) : "", tx("plg.errBanner"))}${plgAlert(p.duplicate_warning, tx("plg.dupBanner"), "status")}<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secControl"))}</h3><div class="plg-ctrl-row">${btns.join("")}</div>${p.summary ? `<p class="int-field-help">${esc(tx("plg.curSummary", "", { summary: p.summary }))}</p>` : ""}</section><section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secInfo"))}</h3><dl class="plg-meta-list">${meta}</dl></section>${maint}</div>`;
+    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-overview">${plgAlert(p.state === "error" ? (p.error || p.summary) : "", tx("plg.errBanner"))}${plgAlert(p.duplicate_warning, tx("plg.dupBanner"), "status")}<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secControl"))}</h3><div class="plg-ctrl-row">${btns.join("")}</div>${autoStartCtrl}${p.summary ? `<p class="int-field-help">${esc(tx("plg.curSummary", "", { summary: p.summary }))}</p>` : ""}</section><section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secInfo"))}</h3><dl class="plg-meta-list">${meta}</dl></section>${maint}</div>`;
     $("#int-modal-foot").innerHTML = `<span class="int-field-help mono">${esc(p.id)}</span><div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-done-btn">${esc(tx("plg.done"))}</button></div>`;
     $("#plg-done-btn").onclick = () => closeIntModal("cancel");
-    body.onchange = (ev) => { if (ev.target.id === "plg-keep-cfg") d.keep = !!ev.target.checked; };
+    body.onchange = async (ev) => {
+      if (ev.target.id === "plg-keep-cfg") {
+        d.keep = !!ev.target.checked;
+        return;
+      }
+      if (ev.target.id === "plg-autostart-chk") {
+        const nextVal = !!ev.target.checked;
+        d.busy = "autostart";
+        renderPluginModal();
+        try {
+          const res = await api(`/api/super/plugins/${idEnc}/autostart`, { body: { auto_start: nextVal } });
+          if (res?.plugin) {
+            d.p = res.plugin;
+            if (pluginsPayload?.plugins) {
+              const i = pluginsPayload.plugins.findIndex((x) => x.id === p.id);
+              if (i >= 0) pluginsPayload.plugins[i] = res.plugin;
+            }
+          }
+          toast(tx(nextVal ? "plg.autoStartOnToast" : "plg.autoStartOffToast", "", { name: p.name }));
+        } catch (err) {
+          toast(err.message || tx("common.loadFailed"), "attn");
+        } finally {
+          d.busy = "";
+          if (isPlgModal("plugin", d)) renderPluginModal();
+        }
+      }
+    };
     body.onclick = async (ev) => {
       const b = ev.target.closest("button");
       if (!b || b.disabled) return;
