@@ -624,7 +624,7 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, peerCommandText, extractPeerInviteCode, parsePeerInviteClient, integrationsHTML, copyMyPeerInviteForRepair, openPeerModal, openPeerHistoryModal, populatePeerActionPopover, getDraft: () => intModalDraft, openPeerCardForRepair };\n})();"
+  "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, peerCommandText, extractPeerInviteCode, parsePeerInviteClient, integrationsHTML, copyMyPeerInviteForRepair, openPeerModal, openPeerHistoryModal, populatePeerActionPopover, getDraft: () => intModalDraft, openPeerCardForRepair, peerErrorText, peerAddrsLoopbackOnly };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__T;
@@ -692,9 +692,20 @@ T.setPeers(mockPeers);
   assert.equal(getEl("#peer-adv-details").open, true, "advanced details expanded to expose code/command/reset immediately");
   assert.equal(getEl("#peer-adv-cmd").textContent, "帮我加这个好狗友：" + canonicalV2);
 
-  // 7) English parity for command text
+  // 7) Loopback-only cards are detected and backend error codes map to clear,
+  //    localized guidance (never the misleading self-add message).
+  assert.equal(T.peerAddrsLoopbackOnly(["http://127.0.0.1:7788", "http://localhost:7788"]), true);
+  assert.equal(T.peerAddrsLoopbackOnly(["http://127.0.0.1:7788", "http://198.51.100.30:7788"]), false);
+  assert.ok(T.peerErrorText({ code: "peer_loopback_only_generate", message: "raw" }).startsWith("当前 Hub 只有回环地址"));
+  assert.ok(T.peerErrorText({ code: "peer_loopback_card", message: "raw" }).startsWith("这张名片只包含本机回环地址"));
+  assert.ok(!T.peerErrorText({ code: "peer_loopback_card", message: "raw" }).includes("不能添加自己的 Collie"));
+  assert.equal(T.peerErrorText({ message: "其他错误" }), "其他错误", "unknown errors keep the server message");
+
+  // 8) English parity for command text + loopback guidance
   ctx.CollieI18n.setLang("en");
   assert.equal(T.peerCommandText({ invite_code: canonicalV2 }), "Add this Collie pal for me: " + canonicalV2);
+  assert.ok(T.peerErrorText({ code: "peer_loopback_only_generate", message: "raw" }).includes("only has loopback addresses"));
+  assert.ok(T.peerErrorText({ code: "peer_loopback_card", message: "raw" }).includes("connects back to your own Collie"));
 
   console.log("OK: all v0.3.36 web peer revoked repair & command contracts passed");
 })().catch((e) => { console.error(e); process.exit(1); });

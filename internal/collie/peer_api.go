@@ -153,7 +153,11 @@ func (s *Server) peerPairAccept(w http.ResponseWriter, r *http.Request) {
 		if code == http.StatusUnauthorized && pairFailDelay > 0 {
 			time.Sleep(pairFailDelay)
 		}
-		writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+		body := map[string]any{"ok": false, "error": err.Error()}
+		if c := peerErrorCode(err); c != "" {
+			body["code"] = c
+		}
+		writeJSON(w, code, body)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -336,7 +340,7 @@ func (s *Server) superPeersInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.sup.peers.CreateInviteWithReset(body.Mode, s.peerAddrs(r), body.Reset)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writePeerErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -350,6 +354,16 @@ func peerUpstreamHTTPStatus(code int) int {
 		return http.StatusBadGateway
 	}
 	return code
+}
+
+// writePeerErrorJSON serializes a peer error, including its stable code when
+// present, so the web UI can localize guidance (e.g. loopback-only cards).
+func writePeerErrorJSON(w http.ResponseWriter, code int, err error) {
+	body := map[string]any{"error": err.Error()}
+	if c := peerErrorCode(err); c != "" {
+		body["code"] = c
+	}
+	writeJSON(w, code, body)
 }
 
 func (s *Server) superPeersPair(w http.ResponseWriter, r *http.Request) {
@@ -369,7 +383,7 @@ func (s *Server) superPeersPair(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	view, code, err := s.sup.peers.PairWithInvite(ctx, body.InviteCode, body.Name, body.Mode, s.peerAddrs(r))
 	if err != nil {
-		writeJSON(w, peerUpstreamHTTPStatus(code), map[string]any{"error": err.Error()})
+		writePeerErrorJSON(w, peerUpstreamHTTPStatus(code), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

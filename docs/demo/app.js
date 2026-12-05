@@ -24787,6 +24787,8 @@
   function getUsableCachedPeerInvite(draft, data) {
     const cand = draft?.invite || cachedPeerInvite;
     if (!cand?.invite_code) return null;
+    // Never reuse a card cached before loopback-only generation was blocked.
+    if (peerAddrsLoopbackOnly(cand.addrs)) return null;
     if (data?.hub_id && cand.hub_id && cand.hub_id !== data.hub_id) return null;
     if (data?.hub_name && cand.hub_name && cand.hub_name !== data.hub_name) return null;
     return cand;
@@ -24935,11 +24937,12 @@
     const cacheKey = `${hubNameKey}|${d.genMode}`;
     if (!reset) {
       const cached = d.invitesByMode?.[cacheKey];
-      if (cached && cached.mode === d.genMode) {
+      if (cached && cached.mode === d.genMode && !peerAddrsLoopbackOnly(cached.addrs)) {
         d.inviteSeq++;
         d.invite = cached;
         d.inviteLoading = false;
         d.inviteErr = "";
+        d.inviteErrCode = "";
         patchPeerQRCard();
         return true;
       }
@@ -24947,6 +24950,7 @@
     const seq = ++d.inviteSeq;
     d.inviteLoading = true;
     d.inviteErr = "";
+    d.inviteErrCode = "";
     patchPeerQRCard();
     try {
       const inv = await api("/api/super/peers/invite", { body: { reset: !!reset } });
@@ -24965,13 +24969,18 @@
       cachedPeerInvite = inv;
       d.inviteLoading = false;
       d.inviteErr = "";
+      d.inviteErrCode = "";
       patchPeerQRCard();
       if (reset) toast(tx("peer.resetToast", "已重置名片密钥，旧链接已失效"));
       return true;
     } catch (err) {
       if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
       d.inviteLoading = false;
-      d.inviteErr = err.message;
+      // Drop any stale card so a rejected loopback-only generation can never
+      // leave an old unshareable QR/link on screen.
+      d.invite = null;
+      d.inviteErrCode = String(err?.code || "");
+      d.inviteErr = peerErrorText(err);
       patchPeerQRCard();
       return false;
     }
@@ -24998,6 +25007,12 @@
       return;
     }
     let inv = getUsableCachedPeerInvite(draft, data);
+    // Without a usable cached card, a loopback-only Hub cannot produce one.
+    // Surface the configuration guidance instead of hitting the API.
+    if (!inv?.invite_code && peerAddrsLoopbackOnly(data?.addrs)) {
+      toast(tx("peer.loopbackOnlyGenErr", "当前 Hub 只有回环地址，无法生成可跨机使用的名片。请先配置可达的局域网或公网地址后再试。"), "attn");
+      return;
+    }
     let fetched = false;
     try {
       if (!inv?.invite_code) {
@@ -25037,7 +25052,7 @@
         if (prevLabel) setBtnLabel(prevLabel);
       }, 1800);
     } catch (err) {
-      toast(err?.message || tx("common.copyFailed", "复制失败"), "attn");
+      toast(peerErrorText(err) || tx("common.copyFailed", "复制失败"), "attn");
     } finally {
       if (fetched && btnEl?.isConnected) btnEl.disabled = false;
     }
@@ -26078,6 +26093,7 @@
       inviteSeq: 0,
       inviteLoading: false,
       inviteErr: "",
+      inviteErrCode: "",
       resetConfirm: false,
       pasteRaw,
       fromInviteLink: !!pasteRaw,
@@ -26847,11 +26863,37 @@
     }
   }
 
+  // A card whose every target is loopback can only reach this same machine,
+  // so it is useless across devices (and is now refused by the Hub).
+  function peerAddrsLoopbackOnly(addrs) {
+    const list = Array.isArray(addrs) ? addrs.filter((a) => String(a || "").trim()) : [];
+    return list.length > 0 && list.every((a) => isPeerLoopbackAddr(a));
+  }
+
+  function peerCardLoopbackOnly(d) {
+    const addrs = (d?.invite?.addrs?.length ? d.invite.addrs : d?.data?.addrs) || [];
+    return peerAddrsLoopbackOnly(addrs);
+  }
+
+  // Stable backend error codes (peer_loopback_only_generate / peer_loopback_card)
+  // let the UI show localized guidance instead of the raw Chinese message.
+  function peerErrorText(err) {
+    const code = String(err?.code || "");
+    if (code === "peer_loopback_only_generate") return tx("peer.loopbackOnlyGenErr", err?.message || "");
+    if (code === "peer_loopback_card") return tx("peer.loopbackCardErr", err?.message || "");
+    return err?.message || "";
+  }
+
   function patchPeerQRCard() {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !intModal) return;
     const data = d.data || { hub_id: "", hub_name: tx("peer.myCollie", "我的 Collie"), addrs: [] };
-    const inv = d.invite;
+    // Treat a cached loopback-only card as no card at all: it can never pair
+    // across devices, so never render its QR/link.
+    const inv = d.invite && !peerAddrsLoopbackOnly(d.invite.addrs) ? d.invite : null;
+    const addrsList = (inv?.addrs?.length ? inv.addrs : data.addrs) || [];
+    const hasCardAddrsLoaded = !!(inv || Array.isArray(data.addrs));
+    const loopbackOnlyCard = !d.inviteLoading && hasCardAddrsLoaded && peerAddrsLoopbackOnly(addrsList);
     const plate = $("#peer-qr-plate");
     const qrTarget = peerInviteJoinURL(inv) || inv?.invite_code || "";
     const qrSrc = qrTarget ? `demo-qr.png?text=${encodeURIComponent(qrTarget)}` : "";
@@ -26870,7 +26912,10 @@
         if (d.inviteLoading) {
           plate.innerHTML = `<span class="int-spinner" aria-label="${esc(tx("peer.qrLoadingAria", "正在加载二维码"))}"></span>`;
         } else {
-          plate.innerHTML = `<div class="pm-qr-fallback"><span>${esc(d.inviteErr ? tx("common.loadFailed", "加载失败") : tx("peer.qrWaiting", "等待加载"))}</span><button type="button" class="btn xs" id="peer-invite-retry">${esc(tx("common.retry", "重试"))}</button></div>`;
+          const plateMsg = loopbackOnlyCard || d.inviteErrCode === "peer_loopback_only_generate"
+            ? tx("peer.qrLoopbackOnly", "仅检测到回环地址")
+            : (d.inviteErr ? tx("common.loadFailed", "加载失败") : tx("peer.qrWaiting", "等待加载"));
+          plate.innerHTML = `<div class="pm-qr-fallback"><span>${esc(plateMsg)}</span><button type="button" class="btn xs" id="peer-invite-retry">${esc(tx("common.retry", "重试"))}</button></div>`;
           $("#peer-invite-retry", plate)?.addEventListener("click", () => ensurePeerInvite(false));
         }
       }
@@ -26894,10 +26939,8 @@
       if (bioInp && bioInp.value !== displayBio) bioInp.value = displayBio;
     }
 
-    const addrsList = (inv?.addrs?.length ? inv.addrs : data.addrs) || [];
-    const hasCardAddrsLoaded = !!(inv || Array.isArray(data.addrs));
-    const loopbackOnlyHint = !d.inviteErr && !d.inviteLoading && hasCardAddrsLoaded && !addrsList.some((a) => !isPeerLoopbackAddr(a))
-      ? tx("peer.cardLoopbackHint", "当前设备暂无法被直接连入，请切到「添加狗友」扫码或粘贴对方名片")
+    const loopbackOnlyHint = loopbackOnlyCard && !d.inviteErr
+      ? tx("peer.cardLoopbackHint", "当前 Hub 只有回环地址，无法生成可跨机使用的名片。请先配置可达的局域网或公网地址后再分享。")
       : "";
 
     const errEl = $("#peer-card-err");
@@ -26909,7 +26952,7 @@
     }
 
     const copyBtn = $("#peer-copy-invite");
-    if (copyBtn) copyBtn.disabled = !inv?.invite_code;
+    if (copyBtn) copyBtn.disabled = !inv?.invite_code || loopbackOnlyCard;
 
     setText($("#peer-default-mode-label"), peerModeInfo(d.genMode).label);
 
@@ -26935,8 +26978,8 @@
     const resetAsk = $("#peer-reset-ask");
     const resetDo = $("#peer-reset-do");
     const resetConfirm = $("#peer-reset-confirm");
-    if (resetAsk) resetAsk.disabled = !!d.inviteLoading;
-    if (resetDo) resetDo.disabled = !!d.inviteLoading;
+    if (resetAsk) resetAsk.disabled = !!d.inviteLoading || loopbackOnlyCard;
+    if (resetDo) resetDo.disabled = !!d.inviteLoading || loopbackOnlyCard;
     if (resetConfirm) resetConfirm.hidden = !d.resetConfirm;
   }
 
@@ -28185,8 +28228,15 @@
       d.bioBlurTimer = setTimeout(() => { commitPeerBio(true); }, 80);
     });
 
+    const guardLoopbackCard = () => {
+      if (!peerCardLoopbackOnly(d)) return false;
+      toast(tx("peer.loopbackOnlyGenErr", "当前 Hub 只有回环地址，无法生成可跨机使用的名片。请先配置可达的局域网或公网地址后再试。"), "attn");
+      return true;
+    };
+
     // Primary CTA: copy invite link
     $("#peer-copy-invite")?.addEventListener("click", async () => {
+      if (guardLoopbackCard()) return;
       if (!d.invite?.invite_code) return;
       if (d.data?.name_auto === true) {
         openNameEditor();
@@ -28217,12 +28267,14 @@
 
     // Advanced details copy & two-step reset card confirmation
     $("#peer-adv-copy-addrs")?.addEventListener("click", async () => {
+      if (guardLoopbackCard()) return;
       const addrs = (d.invite?.addrs?.length ? d.invite.addrs : d.data?.addrs) || [];
       if (!addrs.length) return;
       const ok = await copyText(addrs.map((a) => String(a).replace(/^https?:\/\//, "")).join(" · "));
       toast(ok ? tx("peer.copiedAddrs", "已复制直连地址") : tx("common.copyFailed", "复制失败"), ok ? undefined : "attn");
     });
     $("#peer-adv-copy-code")?.addEventListener("click", async () => {
+      if (guardLoopbackCard()) return;
       if (!d.invite?.invite_code) return;
       if (d.data?.name_auto === true) {
         openNameEditor();
@@ -28234,6 +28286,7 @@
       toast(ok ? tx("peer.copiedCode", "已复制邀请码") : tx("common.copyFailed", "复制失败"), ok ? undefined : "attn");
     });
     $("#peer-adv-copy-cmd")?.addEventListener("click", async () => {
+      if (guardLoopbackCard()) return;
       const cmdTxt = peerCommandText(d.invite);
       if (!cmdTxt) return;
       if (d.data?.name_auto === true) {
@@ -28254,6 +28307,7 @@
       patchPeerQRCard();
     });
     $("#peer-reset-do")?.addEventListener("click", () => {
+      if (guardLoopbackCard()) return;
       ensurePeerInvite(true);
     });
 
@@ -28383,7 +28437,7 @@
       } catch (err) {
         if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
         d.pairing = false;
-        d.pairErr = err.message;
+        d.pairErr = peerErrorText(err) || err.message;
         patchPeerScanPanel();
       }
     });
