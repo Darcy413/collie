@@ -738,7 +738,7 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   Q.onContextChange();
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), true, label + ": untracked proxy must render dashed ring");
   assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "0");
-  assert.strictEqual(getEl("#menu-quota-sub").textContent, "未接入");
+  assert.strictEqual(getEl("#chp-quota-sub").textContent, "未接入");
 
   // Scenario 3b: Upstream gateway plugin reporting degraded status (no rolling quota) stays dashed unknown ring without saying 无额度.
   curRouter = { alive: true, kind: "claude", quota_kind: "degraded-gw", model: "sonnet" };
@@ -746,7 +746,7 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), true, label + ": degraded upstream must render dashed ring");
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unavailable"), false, label + ": non-rolling degraded upstream must not use error-muted class");
   assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "0");
-  assert.strictEqual(getEl("#menu-quota-sub").textContent, "无周期额度");
+  assert.strictEqual(getEl("#chp-quota-sub").textContent, "无周期额度");
 
   const sumDegAssoc = Q.summarizeQuota(snap, nowMs, { kind: "degraded-proxy", model: "sonnet", source: "router" });
   assert.strictEqual(sumDegAssoc.known, false, label + ": degraded agent_kinds association must stay unknown");
@@ -761,8 +761,8 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), true, label + ": error upstream must render dashed ring");
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unavailable"), true, label + ": error upstream must render muted unavailable ring");
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-exhausted"), false, label + ": error upstream must never look exhausted");
-  assert.strictEqual(getEl("#menu-quota-sub").textContent, "暂未获取");
-  assert.strictEqual(getEl("#menu-quota-sub").classList.contains("is-muted"), true);
+  assert.strictEqual(getEl("#chp-quota-sub").textContent, "暂未获取");
+  assert.strictEqual(getEl("#chp-quota-sub").classList.contains("is-muted"), true);
   assert.ok(getEl("#nav-quota").title.includes("Error Gateway 暂未获取到额度") && !getEl("#nav-quota").title.includes("无额度") && !getEl("#nav-quota").title.includes("0%"));
 
   const sumErrAssoc = Q.summarizeQuota(snap, nowMs, { kind: "err-proxy", model: "sonnet", source: "router" });

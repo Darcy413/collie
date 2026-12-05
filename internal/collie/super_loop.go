@@ -494,9 +494,10 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	var fin []finished
 	var goneArchives []goneArchive
-	var noAgentChecks []noAgentCheck // candidate no-agent timeouts awaiting liveness cross-check
-	var trustWorkers []*Worker       // bypass-mode workers sitting on a blocked screen (may be folder trust)
-	var blockedAuthWorkers []*Worker // blocked workers to inspect for underlying CLI sign-in walls
+	var noAgentChecks []noAgentCheck    // candidate no-agent timeouts awaiting liveness cross-check
+	var trustWorkers []*Worker          // bypass-mode workers sitting on a blocked screen (may be folder trust)
+	var blockedAuthWorkers []*Worker    // blocked workers to inspect for underlying CLI sign-in walls & screen activity
+	var blockedSurfaceWorkers []*Worker // bypass-mode blocked workers checked for grace surfacing after screen activity read
 	var reconcile []gcReconcile
 	var pendingAcks []ackCheck
 	var rememberPanes [][2]string
@@ -568,10 +569,17 @@ func (sp *Super) tick(parent context.Context) {
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
 				if a.Status == "blocked" {
+					blockedAuthWorkers = append(blockedAuthWorkers, w)
+					if sp.workerBlockedAt == nil {
+						sp.workerBlockedAt = map[string]time.Time{}
+					}
+					if sp.workerBlockedAt[w.Name].IsZero() {
+						sp.workerBlockedAt[w.Name] = now
+					}
 					if !askPermissions {
 						trustWorkers = append(trustWorkers, w)
-					}
-					if sp.markWorkerBlockedLocked(w.Name, now, askPermissions) {
+						blockedSurfaceWorkers = append(blockedSurfaceWorkers, w)
+					} else if sp.markWorkerBlockedLocked(w.Name, now, askPermissions) {
 						sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
 					}
 				} else {
@@ -874,13 +882,19 @@ func (sp *Super) tick(parent context.Context) {
 			if a.Status == "blocked" {
 				w.PaneID = a.Pane
 				blockedAuthWorkers = append(blockedAuthWorkers, w)
+				if sp.workerBlockedAt == nil {
+					sp.workerBlockedAt = map[string]time.Time{}
+				}
+				if sp.workerBlockedAt[w.Name].IsZero() {
+					sp.workerBlockedAt[w.Name] = now
+				}
 				if !askPermissions {
 					// A worker that started or recovered directly in "blocked" (e.g.
 					// agent_not_ready on folder trust or herdr pane restore) did not
 					// transition status; still check folder trust proactively.
 					trustWorkers = append(trustWorkers, w)
-				}
-				if sp.markWorkerBlockedLocked(w.Name, now, askPermissions) {
+					blockedSurfaceWorkers = append(blockedSurfaceWorkers, w)
+				} else if sp.markWorkerBlockedLocked(w.Name, now, askPermissions) {
 					sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
 					sp.changed()
 				}
@@ -993,6 +1007,11 @@ func (sp *Super) tick(parent context.Context) {
 				authStoppedWorkers[w.Name] = true
 			} else {
 				sp.clearAuthWallPending(w.Name)
+				sp.mu.Lock()
+				if cur := sp.st.Workers[w.Name]; cur == w && !w.Stopped && !w.Ended && w.Status == "blocked" {
+					sp.observeWorkerBlockedScreenLocked(w.Name, w.PaneID, rr, now)
+				}
+				sp.mu.Unlock()
 			}
 		}
 	}
@@ -1006,6 +1025,19 @@ func (sp *Super) tick(parent context.Context) {
 			sp.mu.Unlock()
 			log.Printf("worker %s: trusted its folder %s", w.Name, w.Cwd)
 		}
+	}
+	for _, w := range blockedSurfaceWorkers {
+		if authStoppedWorkers[w.Name] {
+			continue
+		}
+		sp.mu.Lock()
+		if cur := sp.st.Workers[w.Name]; cur == w && !w.Stopped && !w.Ended && w.Status == "blocked" {
+			if sp.markWorkerBlockedLocked(w.Name, now, sp.st.Settings.AskPermissions) {
+				sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
+				sp.changed()
+			}
+		}
+		sp.mu.Unlock()
 	}
 
 	// Worker completion summaries need file/screen IO: do it outside the lock.
@@ -2103,6 +2135,9 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 				hasChat = true
 			}
 		}
+		if hasChat {
+			sp.routerSilentAck = nil
+		}
 		startNewTurn := sp.routerAskedAt.IsZero() || (freshRouterTurnBoundary && len(sp.routerPendingAck) == 0)
 		if startNewTurn {
 			sp.routerAskedAt = now // a message mid-turn keeps the turn's start
@@ -2344,7 +2379,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		return
 	}
 	sp.routerNudged = true
-	sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
+	sp.addSilentEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
 	sp.mu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

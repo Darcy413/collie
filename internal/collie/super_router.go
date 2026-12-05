@@ -1167,6 +1167,14 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 	wasChat := sp.routerAskedChat
+	turnTriggers := append([]string(nil), sp.routerTurnTriggers...)
+	var deliverAfter map[string]int64
+	if len(sp.routerTurnDeliverAfter) > 0 {
+		deliverAfter = make(map[string]int64, len(sp.routerTurnDeliverAfter))
+		for k, v := range sp.routerTurnDeliverAfter {
+			deliverAfter[k] = v
+		}
+	}
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
@@ -1244,11 +1252,24 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 	sp.mu.Lock()
+	now := sp.now()
 	sp.routerRetries = 0 // a quiet turn, no error: it is working again
 	sp.cancelRouterRetryLocked()
 	sp.routerErr = nil
-	sp.routerIdleSince = sp.now()
+	sp.routerIdleSince = now
 	sp.clearBlockedTriggersLocked()
+	if sp.routerAskedAt.IsZero() && !sp.hasCollieReplySinceLocked(asked) {
+		ackEntries := sp.markSilentAckTriggersLocked(turnTriggers, asked, deliverAfter)
+		if len(ackEntries) > 0 || (wasChat && len(turnTriggers) == 0) {
+			sp.routerSilentAckSeq++
+			sp.routerSilentAck = &routerSilentAckState{
+				Seq:     sp.routerSilentAckSeq,
+				Entries: ackEntries,
+				At:      now,
+			}
+			sp.changed()
+		}
+	}
 	sp.mu.Unlock()
 }
 

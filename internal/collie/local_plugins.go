@@ -1385,23 +1385,51 @@ func checkSafeFilePerms(path string) error {
 	return nil
 }
 
+// evalSymlinksLoose resolves symlinks for p even when one or more trailing
+// path segments do not exist yet. It walks upward with os.Lstat to find the
+// nearest existing ancestor, resolves symlinks on that ancestor, and rejoins
+// the missing tail segments. If symlink resolution fails (for example, on a
+// broken symlink), it falls back to filepath.Clean(p) so containment checks
+// remain fail-closed.
+func evalSymlinksLoose(p string) string {
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	cur := clean
+	var missingRev []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		missingRev = append(missingRev, filepath.Base(cur))
+		cur = parent
+	}
+	realAnc, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return clean
+	}
+	if len(missingRev) == 0 {
+		return filepath.Clean(realAnc)
+	}
+	parts := make([]string, 0, 1+len(missingRev))
+	parts = append(parts, realAnc)
+	for i := len(missingRev) - 1; i >= 0; i-- {
+		parts = append(parts, missingRev[i])
+	}
+	return filepath.Join(parts...)
+}
+
 func isWithinDir(target, root string) bool {
 	if root == "" || target == "" {
 		return false
 	}
-	rClean := filepath.Clean(root)
-	tClean := filepath.Clean(target)
-	if rEval, err := filepath.EvalSymlinks(rClean); err == nil {
-		rClean = rEval
-	}
-	if tEval, err := filepath.EvalSymlinks(tClean); err == nil {
-		tClean = tEval
-	} else {
-		// Target file may not exist yet: resolve parent directory if possible.
-		if pEval, err := filepath.EvalSymlinks(filepath.Dir(tClean)); err == nil {
-			tClean = filepath.Join(pEval, filepath.Base(tClean))
-		}
-	}
+	rClean := evalSymlinksLoose(root)
+	tClean := evalSymlinksLoose(target)
 	rel, err := filepath.Rel(rClean, tClean)
 	if err != nil {
 		return false
@@ -1475,14 +1503,7 @@ func canonicalPluginPath(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
-	clean := filepath.Clean(p)
-	if eval, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(eval)
-	}
-	if pEval, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		return filepath.Clean(filepath.Join(pEval, filepath.Base(clean)))
-	}
-	return clean
+	return evalSymlinksLoose(p)
 }
 
 func sameLocalPluginFile(a, b string) bool {

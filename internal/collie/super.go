@@ -47,6 +47,8 @@ type Super struct {
 	routerAskedChat        bool                    // whether the active router turn includes a human chat trigger
 	routerTurnTriggers     []string                // trigger IDs delivered to the router in the active/latest turn
 	routerTurnDeliverAfter map[string]int64        // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
+	routerSilentAckSeq     uint64                  // monotonic counter for live silent-ack flashes
+	routerSilentAck        *routerSilentAckState   // ephemeral silent-ack signal emitted when a human chat turn finishes cleanly without a reply
 	routerPendingAck       []pendingRouterDelivery // post-delivery consumption verification queue for the router
 	routerAckSeq           uint64                  // monotonic id generator for pendingRouterDelivery entries
 	routerAckDelay         time.Duration           // optional test override for router post-delivery ack delay
@@ -80,6 +82,7 @@ type Super struct {
 	routerCanonicalLoaded      bool
 	routerWindowProbe          *routerWindowProbeCache
 	handover                   *handover            // set while the router writes its memory before a fresh session
+	pendingHandoverRetryAfter  time.Time            // backoff gate before retrying auto-handover for pending router config
 	dream                      *dreamRun            // set while Collie sleeps and a dream session tidies its memory
 	activeDreamPending         bool                 // persisted active_dream marker waiting for restart cleanup
 	dreamRetryAfter            time.Time            // backoff gate before retrying a deferred nightly dream
@@ -139,6 +142,7 @@ type Super struct {
 	workerLastPrompts          map[string][]string              // worker name → recent prompts delivered (for auth-wall self-trigger exclusion)
 	workerBlockedAt            map[string]time.Time             // worker → when current blocked dialog was first seen
 	workerBlockedSurfaced      map[string]bool                  // worker → whether current blocked dialog has surfaced to the human
+	workerBlockedActivity      map[string]workerBlockedActivity // worker → screen/revision activity baseline while blocked
 	workerRetryGen             map[string]uint64                // worker → monotonic retry generation token
 	workerRetryTimers          map[string]*time.Timer           // worker → active backoff retry timer
 	workerRetryInFlight        map[string]bool                  // worker → retry prompt delivery in progress / just sent
@@ -182,6 +186,13 @@ type workerWatchdogState struct {
 	turnAt      time.Time
 	alerts      int
 	lastAlertAt time.Time
+}
+
+type workerBlockedActivity struct {
+	paneID       string
+	revision     uint64
+	hash         string
+	lastActiveAt time.Time
 }
 
 const (
@@ -351,25 +362,26 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	bin = stableBin(bin, dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
-		subs:                map[chan struct{}]bool{},
-		lastScreen:          map[string]screenMark{},
-		workerWatchdog:      map[string]workerWatchdogState{},
-		routerWakeCh:        make(chan struct{}, 1),
-		transcripts:         map[string]*transcript{},
-		noAgent:             map[string]time.Time{},
-		workerReadyAt:       map[string]time.Time{},
-		workerSeenLive:      map[string]bool{},
-		workerMissed:        map[string]int{},
-		workerRetryGen:      map[string]uint64{},
-		workerRetryTimers:   map[string]*time.Timer{},
-		workerRetryInFlight: map[string]bool{},
-		workerRetrySentAt:   map[string]time.Time{},
-		workerTurnAt:        map[string]time.Time{},
-		workerPromptAt:      map[string]time.Time{},
-		workerBaseline:      map[string]workerTurnBaseline{},
-		workerPendingAck:    map[string]pendingWorkerDelivery{},
-		sayDedup:            map[string]sayReceipt{},
-		gc:                  workerGCState{startedAt: time.Now()},
+		subs:                  map[chan struct{}]bool{},
+		lastScreen:            map[string]screenMark{},
+		workerWatchdog:        map[string]workerWatchdogState{},
+		routerWakeCh:          make(chan struct{}, 1),
+		transcripts:           map[string]*transcript{},
+		noAgent:               map[string]time.Time{},
+		workerReadyAt:         map[string]time.Time{},
+		workerSeenLive:        map[string]bool{},
+		workerMissed:          map[string]int{},
+		workerRetryGen:        map[string]uint64{},
+		workerRetryTimers:     map[string]*time.Timer{},
+		workerRetryInFlight:   map[string]bool{},
+		workerRetrySentAt:     map[string]time.Time{},
+		workerTurnAt:          map[string]time.Time{},
+		workerPromptAt:        map[string]time.Time{},
+		workerBlockedActivity: map[string]workerBlockedActivity{},
+		workerBaseline:        map[string]workerTurnBaseline{},
+		workerPendingAck:      map[string]pendingWorkerDelivery{},
+		sayDedup:              map[string]sayReceipt{},
+		gc:                    workerGCState{startedAt: time.Now()},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {
@@ -663,6 +675,13 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	e := sp.addEntryReplyWithOriginLocked("collie", thread, text, peerRef, "", re, opts, check, externalOrigin, fs...)
 	sp.routerErr = nil
 	sp.routerRetries = 0
+	sp.routerSilentAck = nil
+	if re != nil && strings.TrimSpace(re.Entry) != "" {
+		if ref := sp.findEntryLocked(strings.TrimSpace(re.Entry)); ref != nil && ref.SilentAck {
+			ref.SilentAck = false
+			sp.persistEntryMutationLocked(ref)
+		}
+	}
 	sp.cancelRouterRetryLocked()
 	sp.clearBlockedTriggersLocked()
 	e.feishuOriginChain = originChain

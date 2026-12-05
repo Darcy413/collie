@@ -1200,7 +1200,9 @@
       return liveAnchor;
     };
     const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
-    const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "";
+    const wasWorking = !wk.hidden && !wk.classList?.contains?.("is-ack-leaving");
+    const wasSilentAck = !wk.hidden && !!wk.classList?.contains?.("is-ack-flash");
+    const prevBusy = wasWorking ? wk.textContent : "";
     const r = sup.router || {};
     const allEntries = chatEntries();
     reconcileStaleReplyTo(allEntries);
@@ -1225,16 +1227,40 @@
     const busyChanged = (busy || "") !== prevBusy;
     if (busyChanged) ensureLiveAnchor();
     st.hidden = !!busy;
+    let keepWkLeaving = false;
     if (busy) {
+      if (superSilentAckLeaveTimer) { clearTimeout(superSilentAckLeaveTimer); superSilentAckLeaveTimer = 0; }
+      cancelSuperSilentAckCollapse(wk);
+      const isSilentAckFlash = busyInfo.phase === "silent-ack";
       if (wk.className !== busyInfo.cls) wk.className = busyInfo.cls;
       if (wk.getAttribute?.("role") !== "status") {
         wk.setAttribute?.("role", "status");
         wk.setAttribute?.("aria-live", "polite");
         wk.setAttribute?.("aria-atomic", "true");
       }
+      const syncSilentAckPaw = (wrapEl) => {
+        if (!wrapEl) return;
+        const curPaw = wrapEl.querySelector?.(".ack-paw");
+        if (isSilentAckFlash) {
+          if (!curPaw) {
+            const pawNode = parseSuperNode(ICON_SILENT_PAW);
+            const textNode = wrapEl.querySelector?.(".wk-t");
+            if (pawNode) {
+              if (textNode && textNode.parentNode === wrapEl) wrapEl.insertBefore(pawNode, textNode);
+              else wrapEl.insertBefore(pawNode, wrapEl.firstElementChild || null);
+            }
+          }
+        } else if (curPaw && curPaw.parentNode === wrapEl) {
+          wrapEl.removeChild(curPaw);
+        }
+      };
       const effectivePrev = wk._swapTargetText || prevBusy;
+      const curTextEl = wasWorking ? wk.querySelector?.(".wk-t") : null;
+      if (curTextEl) {
+        const swapTarget = curTextEl.parentElement?.classList?.contains?.("wk-wrap") ? curTextEl.parentElement : curTextEl;
+        syncSilentAckPaw(swapTarget);
+      }
       if (busy !== effectivePrev) {
-        const curTextEl = wasWorking ? wk.querySelector?.(".wk-t") : null;
         if (curTextEl) {
           const swapTarget = curTextEl.parentElement?.classList?.contains?.("wk-wrap") ? curTextEl.parentElement : curTextEl;
           if (wk._swapRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(wk._swapRAF); wk._swapRAF = 0; }
@@ -1278,7 +1304,7 @@
           }
         } else {
           wk._swapTargetText = "";
-          wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap"><span class="wk-t">${esc(busy)}</span></span>`;
+          wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap">${isSilentAckFlash ? ICON_SILENT_PAW : ""}<span class="wk-t">${esc(busy)}</span></span>`;
         }
       }
       if (!wasWorking && view === "collie" && !document.hidden && !prefersReducedMotion()) {
@@ -1301,8 +1327,38 @@
       if (wk.dataset) delete wk.dataset.entering;
       wk.querySelector?.(".wk-wrap.is-swap")?.classList?.remove("is-swap");
       wk.querySelector?.(".wk-wrap.is-swap-out")?.classList?.remove("is-swap-out");
+      if (superSilentAckCollapsing) {
+        // A smooth row collapse is already running: keep the row mounted until it lands.
+        keepWkLeaving = true;
+      } else if (opts?.silentAckDone && wasSilentAck && view === "collie" && !document.hidden && !prefersReducedMotion()) {
+        keepWkLeaving = true;
+        wk.classList?.add("is-ack-leaving");
+        if (superSilentAckLeaveTimer) clearTimeout(superSilentAckLeaveTimer);
+        superSilentAckLeaveTimer = setTimeout(() => {
+          superSilentAckLeaveTimer = 0;
+          // Collapse the row box smoothly instead of hard-hiding it: a single-frame
+          // hidden=true drops the whole row height (and shifts the pinned transcript).
+          superSilentAckCollapsing = true;
+          wk.style?.setProperty?.("--ack-collapse-h", Math.max(0, Number(wk.offsetHeight) || 0) + "px");
+          wk.classList?.add("is-ack-collapsing");
+          void wk.offsetHeight; // flush the starting height so the transition has a from-value
+          wk.classList?.add("is-ack-collapsed");
+          if (superSilentAckCollapseTimer) clearTimeout(superSilentAckCollapseTimer);
+          superSilentAckCollapseTimer = setTimeout(() => {
+            superSilentAckCollapseTimer = 0;
+            superSilentAckCollapsing = false;
+            wk.classList?.remove("is-ack-leaving", "is-ack-flash", "is-ack-collapsing", "is-ack-collapsed");
+            wk.style?.removeProperty?.("--ack-collapse-h");
+            wk.querySelector?.(".ack-paw")?.remove?.();
+            wk.hidden = true;
+          }, SUPER_SILENT_ACK_COLLAPSE_MS + 20);
+        }, SUPER_SILENT_ACK_LEAVE_MS);
+      } else {
+        if (superSilentAckLeaveTimer) { clearTimeout(superSilentAckLeaveTimer); superSilentAckLeaveTimer = 0; }
+        wk.classList?.remove("is-ack-leaving", "is-ack-flash");
+      }
     }
-    wk.hidden = !busy;
+    wk.hidden = !busy && !keepWkLeaving;
     setText($("#router-queue"), sup.paused ? tx("collie.paused", "已暂停投递") : routerQueued() ? tx("collie.queued", "{n} 条排队中", { n: routerQueued() }) : "");
     const cx = $("#router-ctx");
     setText(cx, r.handover ? tx("collie.handover", "正在交接记忆…") : r.alive && r.context ? tx("collie.ctx", "上下文 {pct}%", { pct: r.context }) : "");
@@ -1316,15 +1372,11 @@
     const pauseLabel = sup.paused ? tx("collie.menuResume", "恢复投递") : tx("collie.menuPause", "暂停投递");
     $$('[data-act="pause"]').forEach((b) => setText(b, pauseLabel));
 
-    const active = sup.workers.filter((w) => !w.ended);
+    const crewChanged = false;
     if (view === "collie" && !cachePreAuth) renderTarget();
-    const prevCrewScroll = crew.scrollLeft || 0;
-    const crewChanged = patchCrewStrip(crew, active, ensureLiveAnchor);
-    if (crewChanged) {
-      if (prevCrewScroll > 0) crew.scrollLeft = prevCrewScroll;
-      syncCrewCompact(crew);
-      crew._syncScrollFade?.();
-      syncCollieTopHeight();
+    if (crew) {
+      crew.hidden = true;
+      if (crew.innerHTML) crew.innerHTML = "";
     }
 
     const isEmptyChat = !allEntries.length && !sup.entries.length && !pendingSays.length;
@@ -1468,8 +1520,7 @@
           for (let j = idx - 1; j >= 0; j--) {
             const p = allEntries[j];
             if (p.role !== "event" || p.ref !== worker || !p.id) continue;
-            if (p.ref === ROUTER && p.tone === "info") continue;
-            if (workerChatter(p)) continue;
+            if (isHiddenSuperEntry(p)) continue;
             return p.id;
           }
           return "";
@@ -1538,6 +1589,9 @@
                   text: threadEntryPlainText(prevInTh) || String(prevInTh.text || ""),
                 };
           } else {
+            const qEnt = q.entry ? (entryById.get(q.entry) || threadInfo.byId.get(q.entry) || knownThreadInfo.byId.get(q.entry)) : null;
+            // Suppress redundant raw worker-report top quote bars now that worker reports are hidden from main chat.
+            if (e.role === "collie" && qEnt && workerReportEvent(qEnt)) return null;
             const targetVisible = !!(q.entry && renderedVisibleKeys.has(q.entry));
             const workerTargetVisible = !!(!q.entry && q.worker && q.worker === lastEvent && lastEventId && renderedVisibleKeys.has(lastEventId));
             if (targetVisible && e.role === "user" && q.entry && ((q.entry === lastCollie && !sinceCollie) || (q.entry === lastUser && !sinceUser))) return retainSticky();
@@ -1578,10 +1632,17 @@
             ? `<span class="re-who">${esc(who)}</span><span class="re-snip">${esc(snip)}</span>`
             : `<span class="${who ? "re-who" : "re-snip"}">${esc(who || snip)}</span>`;
           if (targetId) {
+            const targetEnt = entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId);
+            if (targetEnt && isHiddenSuperEntry(targetEnt)) {
+              const wName = q.worker || (targetEnt.ref && targetEnt.ref !== ROUTER && !isPeerEventRef(targetEnt.ref) ? targetEnt.ref : "");
+              if (wName) {
+                return `<a class="re" href="#/w/${encodeURIComponent(wName)}" data-open-worker="${esc(wName)}" title="${esc(q.text || who)}">${body}</a>`;
+              }
+            }
             return `<a class="re" href="#" data-goto="${esc(targetId)}" title="${esc(q.text || who)}">${body}</a>`;
           }
           if (q.worker) {
-            return `<a class="re" href="#" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(q.text || who)}">${body}</a>`;
+            return `<a class="re" href="#/w/${encodeURIComponent(q.worker)}" data-open-worker="${esc(q.worker)}" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(q.text || who)}">${body}</a>`;
           }
           return `<div class="re" title="${esc(q.text || who)}">${body}</div>`;
         };
@@ -1709,8 +1770,9 @@
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
             const isPinned = !!(e.id && pinIds.has(e.id));
+            const isSilentAck = !!e.silent_ack;
             const msgSig = `u:${curLang()}:${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|${eRoot}|${curDayStamp}|q:${qSig}|${msgSig}`;
+            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|sa:${isSilentAck ? 1 : 0}|${eRoot}|${curDayStamp}|q:${qSig}|${msgSig}`;
             const renderQuote = () => renderQuoteHtml(qi, e);
             const renderFoot = () => mineActs(e, at, isPinned, eRoot);
             items.push({
@@ -1724,6 +1786,7 @@
               canPromoteInPlace: true,
               entryId: e.id || "",
               pinned: isPinned,
+              silentAck: isSilentAck,
               rootId: eRoot,
               at,
               renderFoot,
@@ -1737,10 +1800,12 @@
                 const idTitleAttrs = `data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}`;
                 const quoteCls = quoteHtml ? " has-quote" : "";
                 const pinCls = isPinned ? " is-pinned" : "";
+                const ackCls = isSilentAck ? " has-silent-ack" : "";
+                const silentAckHtml = isSilentAck ? renderSilentAckSlotHtml(e.id || "", { entering: isSilentAckEntering(e.id || "") }) : "";
                 if (mediaHtml && !parts.hasBubbleContent) {
-                  return `<div class="mine is-media-only${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${inPlaceHtml}${renderFoot()}</div>`;
+                  return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${silentAckHtml}${inPlaceHtml}${renderFoot()}</div>`;
                 }
-                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${inPlaceHtml}${renderFoot()}</div>`;
+                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${silentAckHtml}${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
             renderedVisibleKeys.add(eKey);
@@ -3609,6 +3674,24 @@
     }
   });
   document.addEventListener("click", (ev) => {
+    const ackBtn = ev.target?.closest?.("button.silent-ack");
+    if (ackBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const on = ackBtn.classList.toggle("is-revealed");
+      ackBtn.setAttribute?.("aria-expanded", on ? "true" : "false");
+      for (const other of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
+        if (other !== ackBtn) {
+          other.classList.remove("is-revealed");
+          other.setAttribute?.("aria-expanded", "false");
+        }
+      }
+      return;
+    }
+    for (const openAck of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
+      openAck.classList.remove("is-revealed");
+      openAck.setAttribute?.("aria-expanded", "false");
+    }
     const b = ev.target?.closest?.(".re-btn[data-re]");
     if (!b) return;
     const threadBox = $("#super-thread");
