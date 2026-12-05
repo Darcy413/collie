@@ -648,41 +648,42 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   vm.runInContext(quotaSrc, qCtx);
   const Q = qCtx.window.__collieQuota;
 
-  const nowMs = Date.parse("2026-12-05T01:00:00Z");
+  const nowMs = Date.now();
+  const iso = (deltaMs) => new Date(nowMs + deltaMs).toISOString();
   const snap = {
-    updated_at: "2026-12-05T00:59:00Z",
+    updated_at: iso(-60 * 1000),
     agents: [
       {
-        kind: "agy", name: "Antigravity", plan: "Pro", status: "ok", updated_at: "2026-12-05T00:59:00Z",
-        pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 80, resets_at: "2026-12-05T04:00:00Z" }] }],
+        kind: "agy", name: "Antigravity", plan: "Pro", status: "ok", updated_at: iso(-60 * 1000),
+        pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 80, resets_at: iso(3 * 3600 * 1000) }] }],
       },
       {
-        kind: "claude", name: "Claude Code", plan: "API / 网关模式", status: "degraded", updated_at: "2026-12-05T00:59:00Z",
+        kind: "claude", name: "Claude Code", plan: "API / 网关模式", status: "degraded", updated_at: iso(-60 * 1000),
         note: "当前走 API 通道，无订阅周期窗口",
       },
       {
-        kind: "self-claude-proxy", name: "Self Proxy", plan: "Proxy Plan", status: "ok", source: "plugin", updated_at: "2026-12-05T00:59:00Z",
-        pools: [{ group: "", windows: [{ id: "5h", label: "5h", remaining_pct: 78, resets_at: "2026-12-05T05:00:00Z" }] }],
+        kind: "self-claude-proxy", name: "Self Proxy", plan: "Proxy Plan", status: "ok", source: "plugin", updated_at: iso(-60 * 1000),
+        pools: [{ group: "", windows: [{ id: "5h", label: "5h", remaining_pct: 78, resets_at: iso(4 * 3600 * 1000) }] }],
       },
       {
         kind: "shared-gw", name: "Shared Gateway", plan: "Gateway Pool", status: "ok", source: "plugin",
         agent_kinds: ["gw-claude-proxy", "gw-codex-proxy"],
-        updated_at: "2026-12-05T00:59:00Z",
+        updated_at: iso(-60 * 1000),
         pools: [
-          { group: "Model Alpha", models: ["model-alpha"], windows: [{ id: "daily-a", label: "日限额", remaining_pct: 85, resets_at: "2026-12-05T16:00:00Z" }] },
-          { group: "Model Beta", models: ["model-beta"], windows: [{ id: "daily-b", label: "日限额", remaining_pct: 18, resets_at: "2026-12-05T16:00:00Z" }] },
+          { group: "Model Alpha", models: ["model-alpha"], windows: [{ id: "daily-a", label: "日限额", remaining_pct: 85, resets_at: iso(15 * 3600 * 1000) }] },
+          { group: "Model Beta", models: ["model-beta"], windows: [{ id: "daily-b", label: "日限额", remaining_pct: 18, resets_at: iso(15 * 3600 * 1000) }] },
         ],
       },
       {
         kind: "degraded-gw", name: "Degraded Gateway", plan: "Pay-as-you-go", status: "degraded", source: "plugin",
         agent_kinds: ["degraded-proxy"],
-        updated_at: "2026-12-05T00:59:00Z",
+        updated_at: iso(-60 * 1000),
         note: "上游无周期额度",
       },
       {
         kind: "err-gw", name: "Error Gateway", status: "error", source: "plugin",
         agent_kinds: ["err-proxy"],
-        updated_at: "2026-12-05T00:59:00Z",
+        updated_at: iso(-60 * 1000),
         note: "HTTP 503 Service Unavailable",
         link_text: "控制台 ↗",
         link_url: "https://console.example.com/quota",

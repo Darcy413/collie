@@ -6846,6 +6846,9 @@
     if (!alive && r && r.error && r.error.code === "auth") {
       return { dot: "blocked", human: tx("collie.head.cliAuthNeeded", "底层引擎待登录"), active: false, warn: false, pct, handover: false };
     }
+    if (r && r.error && r.error.code === "region") {
+      return { dot: "blocked", human: tx("collie.head.regionBlocked", "地区受限"), active: false, warn: false, pct, handover: false };
+    }
     if (!alive) {
       return { dot: "asleep", human: tx("collie.head.asleep", "休眠中"), active: false, warn: false, pct, handover: false };
     }
@@ -9438,7 +9441,7 @@
           : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已文字回复") : tx("collie.receiptPicked", "已选：");
         const rawVal = isSuperseded ? ""
           : isDismissed ? tx("collie.receiptDismissedVal", "暂不处理")
-          : isInPlaceCustom ? plainLine(res.text || "") : isCustom ? "" : (res.text || "");
+          : isInPlaceCustom ? receiptSummaryText(res.text) : isCustom ? "" : (res.text || "");
         const val = (e.tone === "quota-switch" && curLang() === "en" && rawVal && !isDismissed && !isSuperseded && !isCustom) ? locEv(rawVal) : rawVal;
         const atStr = res.at ? hhmm(res.at) : "";
         const origHtml = optList.map((o) => {
@@ -9454,7 +9457,8 @@
         const settleRequested = !isDismissed && !isSuperseded && justSettledDecisions.has(e.id);
         const justSettled = settleRequested && !receiptAnimSeen.has(e.id);
         if (justSettled) markReceiptAnimSeen(e.id);
-        const noteHtml = isInPlaceCustom && res.text ? `<div class="rr-custom-note">${esc(res.text)}</div>` : "";
+        const notePlain = isInPlaceCustom && res.text ? threadEntryPlainText({ role: "user", text: res.text }).trim() : "";
+        const noteHtml = notePlain ? `<div class="rr-custom-note">${esc(notePlain)}</div>` : "";
         const stateClass = isSuperseded ? " is-superseded" : isDismissed ? " is-dismissed" : isCustom ? " is-replied" : "";
         return `<details class="reply-receipt${stateClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${justSettled ? ' data-just-settled="1"' : ""}><summary>${ICON_RECEIPT_CHK}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
       }
@@ -9908,6 +9912,9 @@
       t = split.paths.length ? (split.body.trim() || tx("collie.attachMsg", "附件消息")) : split.body;
     }
     return t;
+  }
+  function receiptSummaryText(text) {
+    return plainLine(threadEntryPlainText({ role: "user", text: String(text || "") }));
   }
   function stripThreadMarkdownLine(raw) {
     return String(raw || "")
@@ -14667,11 +14674,13 @@
     const gotNewCollieReply = !!(collieId && superLastCollieId && collieId !== superLastCollieId);
     if (collieId) superLastCollieId = collieId;
     const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
+    const regionBlocked = !!(r.status !== "starting" && r.status !== "working" && r.error?.code === "region");
+    const errBlocked = authBlocked || regionBlocked;
     const persistentState = r.status === "blocked" || r.status === "dreaming";
     const chatTurn = isWaitingCollieReply(r);
-    const localSendActive = !sup.paused && !authBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
-    const serverQueuedChat = !sup.paused && !authBlocked && !!r.queued_chat;
-    const activeWorking = !authBlocked && !r.replied && r.status === "working" && chatTurn;
+    const localSendActive = !sup.paused && !errBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
+    const serverQueuedChat = !sup.paused && !errBlocked && !!r.queued_chat;
+    const activeWorking = !errBlocked && !r.replied && r.status === "working" && chatTurn;
     const queuedWaiting = !persistentState && !activeWorking && (serverQueuedChat || localSendActive);
     const retrying = activeWorking && isSuperWorkingRetrying(r);
 
@@ -14958,10 +14967,11 @@
     return true;
   }
 
-  const ONB_CODES = ["not_installed", "auth", "rate", "quota", "network", "launch_failed", "unknown"];
+  const ONB_CODES = ["not_installed", "auth", "region", "rate", "quota", "network", "launch_failed", "unknown"];
   const ONB_BADGE = {
     not_installed: { key: "collie.onb.failBadge.not_installed", zh: "引擎未安装" },
     auth: { key: "collie.onb.failBadge.auth", zh: "凭据已过期" },
+    region: { key: "collie.onb.failBadge.region", zh: "当前地区不支持" },
     rate: { key: "collie.onb.failBadge.rate", zh: "额度暂受限" },
     quota: { key: "collie.onb.failBadge.quota", zh: "额度不足" },
     network: { key: "collie.onb.failBadge.network", zh: "网络连接异常" },
@@ -14971,6 +14981,7 @@
   const ONB_TITLE = {
     not_installed: { key: "collie.onb.failTitle.not_installed", zh: "没有找到可用的引擎" },
     auth: { key: "collie.onb.failTitle.auth", zh: "{engine} 登录态已过期" },
+    region: { key: "collie.onb.failTitle.region", zh: "{engine} 不支持当前网络地区" },
     rate: { key: "collie.onb.failTitle.rate", zh: "{engine} 当前触发频率限制" },
     quota: { key: "collie.onb.failTitle.quota", zh: "{engine} 额度已用完" },
     network: { key: "collie.onb.failTitle.network", zh: "{engine} 连接网络失败" },
@@ -14980,6 +14991,7 @@
   const ONB_HUMAN = {
     not_installed: { key: "collie.onb.failHuman.not_installed", zh: "没有在本机找到 {engine} 的可执行文件。请先安装该引擎并完成登录，或一键切换到其他已安装引擎。" },
     auth: { key: "collie.onb.failHuman.auth", zh: "你已登录 Collie，但底层 {engine} CLI 的本机登录凭据已失效，暂时无法建立对话。你可以先一键切到其他已就绪引擎，或在终端重新登录后重试。" },
+    region: { key: "collie.onb.failHuman.region", zh: "当前网络出口落在了该引擎不支持的地区（常见为代理节点波动）。可切换代理节点后重试，或直接切换到其他已装引擎。" },
     rate: { key: "collie.onb.failHuman.rate", zh: "上游接口返回了临时限流，预计几分钟后自动恢复。你可以先切到本机已就绪的其他引擎继续对话。" },
     quota: { key: "collie.onb.failHuman.quota", zh: "{engine} 账户额度或余额已用完，暂时无法发起请求。请在对应账户补充额度后重试，或切换到其他已装引擎。" },
     network: { key: "collie.onb.failHuman.network", zh: "{engine} 无法连接到网络服务，可能是网络、代理或 DNS 问题。检查网络后重试，或切换到其他已装引擎。" },
@@ -14987,6 +14999,7 @@
     unknown: { key: "collie.onb.failHuman.unknown", zh: "{engine} 启动时遇到未预期的问题。展开技术细节查看诊断，或重试启动、切换其他已装引擎。" },
   };
   const ONB_HINT = {
+    region: { key: "collie.onb.hint.region", zh: "切换代理节点到受支持地区后点击重试，或切换其他引擎。" },
     rate: { key: "collie.onb.hint.rate", zh: "等待几分钟后点击重试。" },
     quota: { key: "collie.onb.hint.quota", zh: "在对应 CLI 账户中补充额度后重试。" },
     network: { key: "collie.onb.hint.network", zh: "检查网络或代理设置后重试。" },
@@ -15047,6 +15060,21 @@
     const retryBtn = `<button type="button" class="ask-login-retry" data-act="login-retry"><svg class="ask-login-retry-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="ask-login-retry-label">${esc(tx("collie.askLoginRetry", "我已登录，重试"))}</span></button>`;
     const switchBtn = `<button type="button" class="ra-switch" data-act="open-engine-pop">${esc(tx("collie.authNotice.switchEngine", "切换引擎"))}</button>`;
     return `<div class="router-auth-note" role="note" data-router-auth-code="auth" data-router-auth-kind="${esc(meta.wk)}"><div class="ra-main"><div class="ra-title"><span class="dot blocked" aria-hidden="true"></span><span>${esc(titleText)}</span></div><div class="ra-step">${stepHTML}</div></div><div class="ra-actions">${retryBtn}${switchBtn}</div></div>`;
+  }
+  function routerRegionNoticeError(r) {
+    if (!r || r.status === "starting" || r.status === "working") return null;
+    if (!r.error || r.error.code !== "region") return null;
+    return r.error;
+  }
+  function renderRouterRegionNotice(r) {
+    const err = routerRegionNoticeError(r);
+    if (!err) return "";
+    const meta = cliAuthMeta(err.kind || r.kind, err.login_cmd);
+    const titleText = tx("collie.regionNotice.title", "当前网络出口落在了该引擎不支持的地区（常见为代理节点波动）");
+    const stepText = tx("collie.regionNotice.step", "已自动重试 1 次仍未恢复。可切换代理节点后点「重试」，或直接「切换其他引擎」（排队中的消息不会丢）。");
+    const retryBtn = `<button type="button" class="ask-login-retry" data-act="region-retry"><svg class="ask-login-retry-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="ask-login-retry-label">${esc(tx("collie.regionNotice.retry", "重试"))}</span></button>`;
+    const switchBtn = `<button type="button" class="ra-switch" data-act="open-engine-pop">${esc(tx("collie.regionNotice.switchEngine", "切换其他引擎"))}</button>`;
+    return `<div class="router-auth-note router-region-note" role="note" data-router-auth-code="region" data-router-auth-kind="${esc(meta.wk)}"><div class="ra-main"><div class="ra-title"><span class="dot blocked" aria-hidden="true"></span><span>${esc(titleText)}</span></div><div class="ra-step">${esc(stepText)}</div></div><div class="ra-actions">${retryBtn}${switchBtn}</div></div>`;
   }
   const ONB_COMPOSER_PH = {
     pick: { key: "collie.onb.composer.pick", zh: "选好引擎并启动后，即可在这里直接对话…" },
@@ -16314,6 +16342,7 @@
     unreadSepDirty = false;
     const openFilePathNow = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
     const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
+    const routerRegionErr = !onbActiveNow && !routerAuthErr ? routerRegionNoticeError(r) : null;
     const nextBodyKey = [
       curLang(),
       isEmptyChat ? "E" : "L",
@@ -16337,6 +16366,7 @@
       superAsksGen,
       onbActiveNow ? onbBodyPart() : "onb-off",
       routerAuthErr ? `${routerAuthErr.code}:${routerAuthErr.reason || ""}:${routerAuthErr.kind || ""}:${routerAuthErr.login_cmd || ""}:${routerAuthErr.at || ""}` : "",
+      routerRegionErr ? `${routerRegionErr.code}:${routerRegionErr.kind || ""}:${routerRegionErr.at || ""}` : "",
       shouldShowMobileNudge() ? 1 : 0,
       morningNudge.status || "",
     ].join("|");
@@ -16540,9 +16570,10 @@
           if (e.role === "collie" && Array.isArray(e.options) && e.options.length > 0) {
             const localPick = pickedReplyOpts.get(e.id);
             const pickText = (localPick?.inPlace ? localPick.text : e.pick?.in_place ? e.pick.text : "").trim();
+            const pickNorm = receiptSummaryText(pickText);
             let skipped = false;
             shown = list.filter((r) => {
-              if (!skipped && pickText && (threadEntryPlainText(r).trim() || String(r.text || "").trim()) === pickText) {
+              if (!skipped && pickNorm && receiptSummaryText(r.text) === pickNorm) {
                 skipped = true;
                 return false;
               }
@@ -16902,6 +16933,9 @@
         if (routerAuthErr) {
           const authSig = `ra|${curLang()}|${routerAuthErr.code}|${routerAuthErr.reason || ""}|${routerAuthErr.kind || ""}|${routerAuthErr.login_cmd || ""}`;
           items.push({ key: "__router_auth__", sig: authSig, render: () => renderRouterAuthNotice(r) });
+        } else if (routerRegionErr) {
+          const regionSig = `rr|${curLang()}|${routerRegionErr.code}|${routerRegionErr.kind || ""}`;
+          items.push({ key: "__router_region__", sig: regionSig, render: () => renderRouterRegionNotice(r) });
         }
       } else if (newerShowRow) {
         items.push({ key: "__newer__", sig: "newer|" + curLang(), render: () => earlierRowHTML("loading") });
@@ -61813,6 +61847,32 @@
         try {
           await api("/api/super/router/restart", { method: "POST", body: {} });
           toast(tx("collie.askLoginRetryDone", "已触发重启：卡住的登录进程将被结束并重拉，新进程读取最新登录态"));
+          api("/api/super").then((d) => {
+            sup = normSup(d);
+            renderSide();
+            renderRouterPendingBars();
+            if (view === "collie") renderSuper();
+          }).catch(() => {});
+          const retryCard = btn.closest(".ask, .ask-card, .router-auth-note");
+          if (retryCard) retryCard.dataset.loginRetried = "1";
+        } catch (err) {
+          toast(err.message, "attn");
+          if (retryLabel) retryLabel.textContent = retryIdleLabel;
+          btn.dataset.busy = "";
+          btn.disabled = false;
+        }
+        return;
+      }
+      if (act === "region-retry") {
+        if (btn.dataset.busy === "1") return;
+        btn.dataset.busy = "1";
+        btn.disabled = true;
+        const retryLabel = btn.querySelector(".ask-login-retry-label");
+        const retryIdleLabel = retryLabel ? retryLabel.textContent : "";
+        if (retryLabel) retryLabel.textContent = tx("collie.regionNotice.retryBusy", "正在重试…");
+        try {
+          await api("/api/super/router/restart", { method: "POST", body: {} });
+          toast(tx("collie.regionNotice.retryDone", "已触发重试，排队中的消息将重新投递"));
           api("/api/super").then((d) => {
             sup = normSup(d);
             renderSide();

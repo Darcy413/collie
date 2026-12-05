@@ -1511,7 +1511,7 @@
           : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已文字回复") : tx("collie.receiptPicked", "已选：");
         const rawVal = isSuperseded ? ""
           : isDismissed ? tx("collie.receiptDismissedVal", "暂不处理")
-          : isInPlaceCustom ? plainLine(res.text || "") : isCustom ? "" : (res.text || "");
+          : isInPlaceCustom ? receiptSummaryText(res.text) : isCustom ? "" : (res.text || "");
         const val = (e.tone === "quota-switch" && curLang() === "en" && rawVal && !isDismissed && !isSuperseded && !isCustom) ? locEv(rawVal) : rawVal;
         const atStr = res.at ? hhmm(res.at) : "";
         const origHtml = optList.map((o) => {
@@ -1527,7 +1527,8 @@
         const settleRequested = !isDismissed && !isSuperseded && justSettledDecisions.has(e.id);
         const justSettled = settleRequested && !receiptAnimSeen.has(e.id);
         if (justSettled) markReceiptAnimSeen(e.id);
-        const noteHtml = isInPlaceCustom && res.text ? `<div class="rr-custom-note">${esc(res.text)}</div>` : "";
+        const notePlain = isInPlaceCustom && res.text ? threadEntryPlainText({ role: "user", text: res.text }).trim() : "";
+        const noteHtml = notePlain ? `<div class="rr-custom-note">${esc(notePlain)}</div>` : "";
         const stateClass = isSuperseded ? " is-superseded" : isDismissed ? " is-dismissed" : isCustom ? " is-replied" : "";
         return `<details class="reply-receipt${stateClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${justSettled ? ' data-just-settled="1"' : ""}><summary>${ICON_RECEIPT_CHK}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
       }
@@ -1981,6 +1982,9 @@
       t = split.paths.length ? (split.body.trim() || tx("collie.attachMsg", "附件消息")) : split.body;
     }
     return t;
+  }
+  function receiptSummaryText(text) {
+    return plainLine(threadEntryPlainText({ role: "user", text: String(text || "") }));
   }
   function stripThreadMarkdownLine(raw) {
     return String(raw || "")

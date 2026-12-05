@@ -331,7 +331,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		if w.PaneID != "" && sp.s != nil && sp.s.herdr != nil {
 			if res, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0); err == nil {
 				screenText = res.Text
-				if wall, ok := detectCLIAuthWall(screenText); ok {
+				if wall, ok := detectCLIAuthWallEx(screenText, sp.workerAuthDetectOptions(w)); ok {
 					sp.failWorkerCLIAuthWall(ctx, w, wall)
 					return
 				}
@@ -391,8 +391,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		delete(sp.workerBgCheckAt, w.Name)
 		delete(sp.workerPendingAck, w.Name)
 		// Its agent stopped on a model API error (outage, rate limit, auth,
-		// quota, invalid model...): the turn ended, the work did not.
+		// quota, region drift, invalid model...): the turn ended, the work did not.
 		waits := sp.retryWaits()
+		if errInfo.Region {
+			waits = sp.regionRetryWaits()
+		}
 		if errInfo.Retryable && !sp.st.Settings.Paused && w.RetryCount < len(waits) {
 			wait := waits[w.RetryCount]
 			w.RetryCount++
@@ -788,7 +791,7 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 	if err != nil {
 		return
 	}
-	if wall, ok := detectCLIAuthWall(rr.Text); ok {
+	if wall, ok := detectCLIAuthWallEx(rr.Text, sp.workerAuthDetectOptions(w, ack.prompt)); ok {
 		sp.failWorkerCLIAuthWall(ctx, w, wall)
 		return
 	}

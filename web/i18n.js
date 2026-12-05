@@ -410,6 +410,7 @@
       "collie.head.paused": "已暂停",
       "collie.head.asleep": "休眠中",
       "collie.head.cliAuthNeeded": "底层引擎待登录",
+      "collie.head.regionBlocked": "地区受限",
       "collie.head.nudge": "临近交接",
       "collie.head.popAria": "Collie 模型与上下文",
       "collie.head.popTitle": "切换模型、引擎与查看上下文",
@@ -528,6 +529,7 @@
       "collie.onb.failBadge.not_installed": "引擎未安装",
       "collie.onb.failBadge.auth": "凭据已过期",
       "collie.onb.failBadge.authNotSignedIn": "底层引擎未登录",
+      "collie.onb.failBadge.region": "当前地区不支持",
       "collie.onb.failBadge.rate": "额度暂受限",
       "collie.onb.failBadge.quota": "额度不足",
       "collie.onb.failBadge.network": "网络连接异常",
@@ -536,6 +538,7 @@
       "collie.onb.failTitle.not_installed": "没有找到可用的引擎",
       "collie.onb.failTitle.auth": "{engine} 登录态已过期",
       "collie.onb.failTitle.authNotSignedIn": "底层 {engine} CLI 尚未登录",
+      "collie.onb.failTitle.region": "{engine} 不支持当前网络地区",
       "collie.onb.failTitle.rate": "{engine} 当前触发频率限制",
       "collie.onb.failTitle.quota": "{engine} 额度已用完",
       "collie.onb.failTitle.network": "{engine} 连接网络失败",
@@ -545,6 +548,7 @@
       "collie.onb.failHuman.not_installed": "没有在本机找到 {engine} 的可执行文件。请先安装该引擎并完成登录，或一键切换到其他已安装引擎。",
       "collie.onb.failHuman.auth": "你已登录 Collie，但底层 {engine} CLI 的本机登录凭据已失效，暂时无法建立对话。你可以先一键切到其他已就绪引擎，或在终端重新登录后重试。",
       "collie.onb.failHuman.authNotSignedIn": "你已登录 Collie，但底层 {engine} CLI（{bin}）还未在终端登录。请先在本机终端运行 {cmd} 完成登录，再点击下方重试，或直接一键切到其他已就绪引擎。",
+      "collie.onb.failHuman.region": "当前网络出口落在了该引擎不支持的地区（常见为代理节点波动）。可切换代理节点后重试，或直接切换到其他已装引擎。",
       "collie.onb.failHuman.rate": "上游接口返回了临时限流，预计几分钟后自动恢复。你可以先切到本机已就绪的其他引擎继续对话。",
       "collie.onb.failHuman.quota": "{engine} 账户额度或余额已用完，暂时无法发起请求。请在对应账户补充额度后重试，或切换到其他已装引擎。",
       "collie.onb.failHuman.network": "{engine} 无法连接到网络服务，可能是网络、代理或 DNS 问题。检查网络后重试，或切换到其他已装引擎。",
@@ -552,6 +556,7 @@
       "collie.onb.failHuman.unknown": "{engine} 启动时遇到未预期的问题。展开技术细节查看诊断，或重试启动、切换其他已装引擎。",
       "collie.onb.techDetails": "查看技术细节",
       "collie.onb.techHint": "建议处理：",
+      "collie.onb.hint.region": "切换代理节点到受支持地区后点击重试，或切换其他引擎。",
       "collie.onb.hint.rate": "等待几分钟后点击重试。",
       "collie.onb.hint.quota": "在对应 CLI 账户中补充额度后重试。",
       "collie.onb.hint.network": "检查网络或代理设置后重试。",
@@ -669,6 +674,12 @@
       "collie.authNotice.step": "请先在电脑终端运行 {cmd} 完成登录，再点「我已登录，重试」（排队中的消息不会丢）。",
       "collie.authNotice.copyAria": "复制终端登录命令 {cmd}",
       "collie.authNotice.switchEngine": "切换引擎",
+      "collie.regionNotice.title": "当前网络出口落在了该引擎不支持的地区（常见为代理节点波动）",
+      "collie.regionNotice.step": "已自动重试 1 次仍未恢复。可切换代理节点后点「重试」，或直接「切换其他引擎」（排队中的消息不会丢）。",
+      "collie.regionNotice.retry": "重试",
+      "collie.regionNotice.retryBusy": "正在重试…",
+      "collie.regionNotice.retryDone": "已触发重试，排队中的消息将重新投递",
+      "collie.regionNotice.switchEngine": "切换其他引擎",
       "collie.dispatchTitle": "按记忆偏好优先；点击可临时指定本次派活目标",
       "collie.dispatchDefault": "派活 · 默认",
       "collie.dispatchReset": "恢复默认",
@@ -2971,6 +2982,7 @@
       "collie.head.paused": "Paused",
       "collie.head.asleep": "Asleep",
       "collie.head.cliAuthNeeded": "CLI sign-in needed",
+      "collie.head.regionBlocked": "Region restricted",
       "collie.head.nudge": "Near handover",
       "collie.head.popAria": "Collie model & context",
       "collie.head.popTitle": "Switch model, engine & view context",
@@ -3090,6 +3102,7 @@
       "collie.onb.failBadge.not_installed": "Engine not installed",
       "collie.onb.failBadge.auth": "Credentials expired",
       "collie.onb.failBadge.authNotSignedIn": "CLI not signed in",
+      "collie.onb.failBadge.region": "Region unsupported",
       "collie.onb.failBadge.rate": "Rate limited",
       "collie.onb.failBadge.quota": "Quota used up",
       "collie.onb.failBadge.network": "Network error",
@@ -3098,6 +3111,7 @@
       "collie.onb.failTitle.not_installed": "No usable engine found",
       "collie.onb.failTitle.auth": "{engine} sign-in has expired",
       "collie.onb.failTitle.authNotSignedIn": "Underlying {engine} CLI isn't signed in",
+      "collie.onb.failTitle.region": "{engine} is unavailable in this region",
       "collie.onb.failTitle.rate": "{engine} is rate-limited right now",
       "collie.onb.failTitle.quota": "{engine} quota is exhausted",
       "collie.onb.failTitle.network": "{engine} cannot reach the network",
@@ -3107,6 +3121,7 @@
       "collie.onb.failHuman.not_installed": "The {engine} executable was not found on this machine. Install the engine and sign in, or switch to another installed engine in one click.",
       "collie.onb.failHuman.auth": "You're signed in to Collie, but the local sign-in credentials for the underlying {engine} CLI have expired. Switch to another ready engine in one click, or sign in again in a terminal and retry.",
       "collie.onb.failHuman.authNotSignedIn": "You're already signed in to Collie, but the underlying {engine} CLI ({bin}) isn't signed in yet. Run {cmd} in your terminal to sign in, then retry below or switch to another ready engine.",
+      "collie.onb.failHuman.region": "Your current network egress is in a region unsupported by this engine (often caused by proxy node drift). Switch your proxy node and retry, or switch to another installed engine.",
       "collie.onb.failHuman.rate": "The upstream API returned a temporary rate limit; it should recover in a few minutes. You can switch to another ready local engine to keep chatting.",
       "collie.onb.failHuman.quota": "The {engine} account quota or balance is exhausted, so requests can't go through. Top up the account and retry, or switch to another installed engine.",
       "collie.onb.failHuman.network": "{engine} cannot reach its network service — check your network, proxy or DNS, then retry, or switch to another installed engine.",
@@ -3114,6 +3129,7 @@
       "collie.onb.failHuman.unknown": "Something unexpected went wrong while starting {engine}. Expand technical details for diagnostics, or retry / switch to another installed engine.",
       "collie.onb.techDetails": "Technical details",
       "collie.onb.techHint": "Suggested fix:",
+      "collie.onb.hint.region": "Switch your proxy node to a supported region and retry, or switch engines.",
       "collie.onb.hint.rate": "Wait a few minutes, then click retry.",
       "collie.onb.hint.quota": "Top up the engine account quota, then retry.",
       "collie.onb.hint.network": "Check your network or proxy settings, then retry.",
@@ -3231,6 +3247,12 @@
       "collie.authNotice.step": "Run {cmd} in your computer's terminal to sign in, then click \"Signed in — Retry\" (queued messages are kept).",
       "collie.authNotice.copyAria": "Copy terminal sign-in command {cmd}",
       "collie.authNotice.switchEngine": "Switch engine",
+      "collie.regionNotice.title": "Current network egress is in a region unsupported by this engine (often due to proxy node drift)",
+      "collie.regionNotice.step": "Automatic retry did not recover. Switch your proxy node and click \"Retry\", or switch to another engine (queued messages are kept).",
+      "collie.regionNotice.retry": "Retry",
+      "collie.regionNotice.retryBusy": "Retrying…",
+      "collie.regionNotice.retryDone": "Retry triggered — queued messages will be re-delivered.",
+      "collie.regionNotice.switchEngine": "Switch engine",
       "collie.dispatchTitle": "Uses memory preferences first; click to override for this message",
       "collie.dispatchDefault": "Dispatch · Auto",
       "collie.dispatchReset": "Reset",
@@ -5444,6 +5466,12 @@
     }
     if (raw === "Collie 当前会话上下文超出模型限制，可以发起交接或重启会话后再试") {
       return "Collie's session context exceeded the model limit — hand over memory or restart the session and try again.";
+    }
+    if ((m = raw.match(/^当前网络出口落在了该引擎不支持的地区（常见为代理节点波动），自动重试 (\d+) 次后仍未恢复；可点击下方「重试」或「切换其他引擎」（排队消息不会丢）$/))) {
+      return `Current network egress is in a region unsupported by this engine (often due to proxy node drift) and did not recover after ${m[1]} automatic retry — click "Retry" or "Switch engine" below (queued messages are kept).`;
+    }
+    if (raw === "当前网络出口落在了该引擎不支持的地区（常见为代理节点波动）；可切换代理后点「重试」，或「切换其他引擎」（排队消息不会丢）") {
+      return 'Current network egress is in a region unsupported by this engine (often due to proxy node drift) — switch your proxy and click "Retry", or switch engines (queued messages are kept).';
     }
     if (raw === "Collie 当前模型服务在当前网络地区不可用，请检查代理，或在 自动化 → 设置 里更换引擎") {
       return "Collie's model service is unavailable in this region/network — check your proxy or switch engines in Automation → Settings.";

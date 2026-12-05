@@ -1703,6 +1703,32 @@
         }
         return;
       }
+      if (act === "region-retry") {
+        if (btn.dataset.busy === "1") return;
+        btn.dataset.busy = "1";
+        btn.disabled = true;
+        const retryLabel = btn.querySelector(".ask-login-retry-label");
+        const retryIdleLabel = retryLabel ? retryLabel.textContent : "";
+        if (retryLabel) retryLabel.textContent = tx("collie.regionNotice.retryBusy", "正在重试…");
+        try {
+          await api("/api/super/router/restart", { method: "POST", body: {} });
+          toast(tx("collie.regionNotice.retryDone", "已触发重试，排队中的消息将重新投递"));
+          api("/api/super").then((d) => {
+            sup = normSup(d);
+            renderSide();
+            renderRouterPendingBars();
+            if (view === "collie") renderSuper();
+          }).catch(() => {});
+          const retryCard = btn.closest(".ask, .ask-card, .router-auth-note");
+          if (retryCard) retryCard.dataset.loginRetried = "1";
+        } catch (err) {
+          toast(err.message, "attn");
+          if (retryLabel) retryLabel.textContent = retryIdleLabel;
+          btn.dataset.busy = "";
+          btn.disabled = false;
+        }
+        return;
+      }
       if (act === "open-engine-pop") {
         onbOpenHeadPop();
         return;

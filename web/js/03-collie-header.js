@@ -319,6 +319,9 @@
     if (!alive && r && r.error && r.error.code === "auth") {
       return { dot: "blocked", human: tx("collie.head.cliAuthNeeded", "底层引擎待登录"), active: false, warn: false, pct, handover: false };
     }
+    if (r && r.error && r.error.code === "region") {
+      return { dot: "blocked", human: tx("collie.head.regionBlocked", "地区受限"), active: false, warn: false, pct, handover: false };
+    }
     if (!alive) {
       return { dot: "asleep", human: tx("collie.head.asleep", "休眠中"), active: false, warn: false, pct, handover: false };
     }

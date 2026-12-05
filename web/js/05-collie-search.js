@@ -2032,11 +2032,13 @@
     const gotNewCollieReply = !!(collieId && superLastCollieId && collieId !== superLastCollieId);
     if (collieId) superLastCollieId = collieId;
     const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
+    const regionBlocked = !!(r.status !== "starting" && r.status !== "working" && r.error?.code === "region");
+    const errBlocked = authBlocked || regionBlocked;
     const persistentState = r.status === "blocked" || r.status === "dreaming";
     const chatTurn = isWaitingCollieReply(r);
-    const localSendActive = !sup.paused && !authBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
-    const serverQueuedChat = !sup.paused && !authBlocked && !!r.queued_chat;
-    const activeWorking = !authBlocked && !r.replied && r.status === "working" && chatTurn;
+    const localSendActive = !sup.paused && !errBlocked && (pendingSays.length > 0 || hasLocalPendingSend(allEntries));
+    const serverQueuedChat = !sup.paused && !errBlocked && !!r.queued_chat;
+    const activeWorking = !errBlocked && !r.replied && r.status === "working" && chatTurn;
     const queuedWaiting = !persistentState && !activeWorking && (serverQueuedChat || localSendActive);
     const retrying = activeWorking && isSuperWorkingRetrying(r);
 

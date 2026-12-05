@@ -1387,6 +1387,7 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 		return paneID, wsID, false, &CLIAuthRequiredError{
 			Kind:    herdrKind,
 			Reason:  foundAuth.Reason,
+			Rule:    foundAuth.Rule,
 			Waiting: foundAuth.Waiting,
 		}
 	}
@@ -1425,6 +1426,7 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 				return paneID, wsID, false, &CLIAuthRequiredError{
 					Kind:    herdrKind,
 					Reason:  wall.Reason,
+					Rule:    wall.Rule,
 					Waiting: wall.Waiting,
 				}
 			}
@@ -1565,6 +1567,7 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 					return paneID, wsID, &CLIAuthRequiredError{
 						Kind:    herdrKind,
 						Reason:  wall.Reason,
+						Rule:    wall.Rule,
 						Waiting: wall.Waiting,
 					}
 				}
