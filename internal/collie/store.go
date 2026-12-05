@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -485,26 +486,34 @@ func cleanSourceContext(s string) string {
 	return s
 }
 
-// SearchHit is one matched user/collie message in a conversation search.
+// SearchHit is one matched item in a conversation, worker, topic, memory or
+// file search. Entry hits keep their original fields for backward compatibility.
 type SearchHit struct {
-	ID            string    `json:"id"`
-	Role          string    `json:"role"`
-	At            time.Time `json:"at"`
-	Snippet       string    `json:"snippet"`
-	Topic         string    `json:"topic,omitempty"`
-	InPlace       bool      `json:"in_place,omitempty"`
-	TargetID      string    `json:"target_id,omitempty"`
-	SourceLabel   string    `json:"source_label,omitempty"`
-	SourceURL     string    `json:"source_url,omitempty"`
-	SourceHandoff bool      `json:"source_handoff,omitempty"`
+	ID            string          `json:"id"`
+	Role          string          `json:"role"`
+	At            time.Time       `json:"at"`
+	Snippet       string          `json:"snippet"`
+	Topic         string          `json:"topic,omitempty"`
+	InPlace       bool            `json:"in_place,omitempty"`
+	TargetID      string          `json:"target_id,omitempty"`
+	SourceLabel   string          `json:"source_label,omitempty"`
+	SourceURL     string          `json:"source_url,omitempty"`
+	SourceHandoff bool            `json:"source_handoff,omitempty"`
+	Kind          string          `json:"kind,omitempty"`
+	Title         string          `json:"title,omitempty"`
+	Thread        string          `json:"thread,omitempty"`
+	Route         json.RawMessage `json:"route,omitempty"`
+	Score         float64         `json:"score,omitempty"`
 }
 
 // SearchResult is the response payload of GET /api/super/search.
 type SearchResult struct {
-	Query   string      `json:"query"`
-	Results []SearchHit `json:"results"`
-	Total   int         `json:"total"`
-	HasMore bool        `json:"has_more"`
+	Query      string      `json:"query"`
+	Results    []SearchHit `json:"results"`
+	Total      int         `json:"total"`
+	HasMore    bool        `json:"has_more"`
+	Scope      string      `json:"scope,omitempty"`
+	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
 // A Quote is what a reply answers: a message of yours, a worker report/event, or a timer.

@@ -3019,17 +3019,21 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// superSearch searches full chat:main history for user/collie messages.
+// superSearch searches the unified FTS5 index. scope defaults to chat for
+// backward compatibility; worker/topic/memory/file/all widen the dimension.
 func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
-	thread := r.URL.Query().Get("thread")
+	query := r.URL.Query()
+	q := query.Get("q")
+	thread := query.Get("thread")
+	scope := query.Get("scope")
+	cursor := query.Get("cursor")
 	limit := defaultSearchLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	writeJSON(w, 200, s.sup.Search(thread, q, limit))
+	writeJSON(w, 200, s.sup.SearchScoped(thread, q, limit, scope, cursor))
 }
 
 // superLark says whom the hub's lark-cli would write to.

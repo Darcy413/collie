@@ -50,6 +50,9 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.stopRouterDebounceTimer()
 			sp.cancelAllWorkerRetries()
 			sp.cancelRouterRetry()
+			// Abort a running index backfill so shutdown never waits on it and a
+			// half-built index is never marked complete.
+			sp.stopSearchBackfill()
 			if sp.feishuOnboard != nil {
 				sp.feishuOnboard.Close()
 			}

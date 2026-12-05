@@ -150,6 +150,35 @@ CREATE TABLE IF NOT EXISTS approval_tokens (
 );
 CREATE INDEX IF NOT EXISTS approval_tokens_entry ON approval_tokens(entry_id);
 CREATE INDEX IF NOT EXISTS approval_tokens_status_exp ON approval_tokens(status, expires_at);
+CREATE TABLE IF NOT EXISTS search_docs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id     TEXT NOT NULL UNIQUE,
+    kind       TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL DEFAULT '',
+    meta       TEXT NOT NULL DEFAULT '',
+    route_json TEXT NOT NULL DEFAULT '{}',
+    ts         INTEGER NOT NULL DEFAULT 0,
+    boost      REAL NOT NULL DEFAULT 0,
+    hash       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS search_docs_kind ON search_docs(kind);
+CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs(ts);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+    doc_id UNINDEXED,
+    kind UNINDEXED,
+    title,
+    meta,
+    body,
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS search_files (
+    rel      TEXT PRIMARY KEY,
+    size     INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    hash     TEXT NOT NULL DEFAULT '',
+    doc_id   TEXT NOT NULL DEFAULT ''
+);
 `
 
 func openDB(path string) (*sql.DB, error) {
@@ -281,7 +310,54 @@ func migrateDB(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS peer_messages_entry ON peer_messages(peer_id, entry_id) WHERE entry_id != ''`); err != nil {
 		return err
 	}
+	if err := migrateSearchDocsRowID(db); err != nil {
+		return err
+	}
 	return nil
+}
+
+// migrateSearchDocsRowID upgrades the original search_docs table (doc_id TEXT
+// PRIMARY KEY, implicit rowid) to an explicit INTEGER PRIMARY KEY so its rowid
+// is stable across VACUUM. Existing ids are preserved verbatim because
+// search_fts rows were written against those same rowids.
+func migrateSearchDocsRowID(db *sql.DB) error {
+	hasID, err := tableHasColumn(db, "search_docs", "id")
+	if err != nil {
+		return err
+	}
+	if hasID {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`ALTER TABLE search_docs RENAME TO search_docs_legacy`,
+		`CREATE TABLE search_docs (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			doc_id     TEXT NOT NULL UNIQUE,
+			kind       TEXT NOT NULL,
+			title      TEXT NOT NULL DEFAULT '',
+			body       TEXT NOT NULL DEFAULT '',
+			meta       TEXT NOT NULL DEFAULT '',
+			route_json TEXT NOT NULL DEFAULT '{}',
+			ts         INTEGER NOT NULL DEFAULT 0,
+			boost      REAL NOT NULL DEFAULT 0,
+			hash       TEXT NOT NULL DEFAULT ''
+		)`,
+		`INSERT INTO search_docs(id,doc_id,kind,title,body,meta,route_json,ts,boost,hash)
+			SELECT rowid,doc_id,kind,title,body,meta,route_json,ts,boost,hash FROM search_docs_legacy`,
+		`DROP TABLE search_docs_legacy`,
+		`CREATE INDEX IF NOT EXISTS search_docs_kind ON search_docs(kind)`,
+		`CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs(ts)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func tableHasColumn(db *sql.DB, table, col string) (bool, error) {
@@ -423,6 +499,13 @@ func boolToInt(b bool) int {
 }
 
 func upsertEntryClaps(db *sql.DB, e *Entry) error {
+	return upsertEntryClapsPinned(db, e, nil)
+}
+
+// upsertEntryClapsPinned persists a single entry mutation and refreshes its
+// search document. pinned carries the caller's current pin set so the indexed
+// boost keeps its +0.35 instead of being reset by every clap/downvote/pick.
+func upsertEntryClapsPinned(db *sql.DB, e *Entry, pinned map[string]bool) error {
 	if db == nil || e == nil || e.ID == "" {
 		return nil
 	}
@@ -435,12 +518,27 @@ func upsertEntryClaps(db *sql.DB, e *Entry) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(
+	// Keep the entry row and its search document in one transaction so a
+	// clap/pick/downvote never leaves the index describing the old content.
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(
 		`INSERT INTO entries(id,n,at,thread,data,claps,downvoted,source_label,source_url,source_handoff) VALUES(?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET data=excluded.data, claps=excluded.claps, downvoted=excluded.downvoted, source_label=excluded.source_label, source_url=excluded.source_url, source_handoff=excluded.source_handoff`,
 		cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, string(b), cp.Claps, boolToInt(cp.Downvoted), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff),
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	// role=event rows are timeline chrome, never searchable content.
+	if searchEntryIndexable(&cp) {
+		if err := upsertSearchDoc(tx, searchDocForEntry(&cp, pinned)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // upsertEntryData persists a single Entry update (such as Pick on an off-window
@@ -754,6 +852,9 @@ type flushCache struct {
 	workers  map[string]string
 	entries  map[string]string
 	timers   map[string]string
+	// search maps search doc IDs to their indexed content hash, letting both
+	// saveStateCached and the search path skip unchanged documents.
+	search map[string]string
 }
 
 func newFlushCache() *flushCache {
@@ -764,6 +865,7 @@ func newFlushCache() *flushCache {
 		workers:  map[string]string{},
 		entries:  map[string]string{},
 		timers:   map[string]string{},
+		search:   map[string]string{},
 	}
 }
 
@@ -816,6 +918,42 @@ func (c *flushCache) prune(st *State) {
 		}
 		c.timers = keep
 	}
+	// search hashes outlive their documents when history is trimmed; rebuild the
+	// keep set from the live working set so the cache stays proportional to it.
+	// Memory/dream hashes live in search_files watermarks, not this map, and
+	// dropped file hashes only cost one redundant idempotent re-index.
+	if limit := 3*len(st.Entries) + len(st.Workers) + len(st.Threads) + 512; len(c.search) > limit {
+		keep := make(map[string]string, limit)
+		keepDoc := func(id string) {
+			if raw, ok := c.search[id]; ok {
+				keep[id] = raw
+			}
+		}
+		for _, e := range st.Entries {
+			if e == nil {
+				continue
+			}
+			keepDoc("entry:" + e.ID)
+			for _, fd := range searchDocsForEntryFiles(e) {
+				keepDoc(fd.DocID)
+			}
+			if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
+				keepDoc("topic:" + key)
+			}
+		}
+		for name, w := range st.Workers {
+			keepDoc("worker:" + name)
+			if w != nil {
+				if key := strings.ToLower(cleanTopic(w.Topic)); key != "" {
+					keepDoc("topic:" + key)
+				}
+			}
+		}
+		for id := range st.Threads {
+			keepDoc("topic:thread:" + id)
+		}
+		c.search = keep
+	}
 }
 
 // saveState upserts the in-memory working set in one transaction.
@@ -831,7 +969,14 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 	defer tx.Rollback()
 	js := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-	var nextKV, nextTriggers, nextThreads, nextWorkers, nextEntries, nextTimers map[string]string
+	pinnedSet := make(map[string]bool, len(st.Pinned))
+	for _, id := range st.Pinned {
+		if id != "" {
+			pinnedSet[id] = true
+		}
+	}
+
+	var nextKV, nextTriggers, nextThreads, nextWorkers, nextEntries, nextTimers, nextSearch map[string]string
 	if cache != nil {
 		nextKV = map[string]string{}
 		nextTriggers = map[string]string{}
@@ -839,6 +984,7 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 		nextWorkers = map[string]string{}
 		nextEntries = map[string]string{}
 		nextTimers = map[string]string{}
+		nextSearch = map[string]string{}
 	}
 
 	var kvStmt, trigStmt, threadStmt, workerStmt, entryStmt, timerStmt, delTimerStmt *sql.Stmt
@@ -904,6 +1050,20 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 	putKV("pending_ids", js(pendingIDs))
 	putKV("last_read_entry_id", st.LastReadEntryID)
 
+	// Aggregate entry/worker topic titles into topic docs before the per-row
+	// loops so scope=topic spans the full historical topic vocabulary.
+	for _, d := range searchDocsForTopics(st) {
+		if cache != nil && cache.search[d.DocID] == d.Hash {
+			continue
+		}
+		if err = upsertSearchDoc(tx, d); err != nil {
+			break
+		}
+		if nextSearch != nil {
+			nextSearch[d.DocID] = d.Hash
+		}
+	}
+
 	for _, t := range st.Triggers {
 		if err != nil {
 			break
@@ -938,8 +1098,17 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 				break
 			}
 		}
-		if _, err = threadStmt.Exec(th.ID, th.LastAt.Unix(), raw); err == nil && nextThreads != nil {
-			nextThreads[th.ID] = raw
+		if _, err = threadStmt.Exec(th.ID, th.LastAt.Unix(), raw); err == nil {
+			if nextThreads != nil {
+				nextThreads[th.ID] = raw
+			}
+			doc := searchDocForThread(th)
+			if ierr := upsertSearchDoc(tx, doc); ierr != nil {
+				err = ierr
+				break
+			} else if nextSearch != nil {
+				nextSearch[doc.DocID] = doc.Hash
+			}
 		}
 	}
 
@@ -959,8 +1128,17 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 				break
 			}
 		}
-		if _, err = workerStmt.Exec(cp.Name, cp.CreatedAt.Unix(), cp.Label, cp.OriginEntry, raw); err == nil && nextWorkers != nil {
-			nextWorkers[w.Name] = raw
+		if _, err = workerStmt.Exec(cp.Name, cp.CreatedAt.Unix(), cp.Label, cp.OriginEntry, raw); err == nil {
+			if nextWorkers != nil {
+				nextWorkers[w.Name] = raw
+			}
+			doc := searchDocForWorker(&cp)
+			if ierr := upsertSearchDoc(tx, doc); ierr != nil {
+				err = ierr
+				break
+			} else if nextSearch != nil {
+				nextSearch[doc.DocID] = doc.Hash
+			}
 		}
 	}
 
@@ -983,8 +1161,31 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 				break
 			}
 		}
-		if _, err = entryStmt.Exec(cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, raw, cp.Claps, boolToInt(cp.Downvoted), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff)); err == nil && nextEntries != nil {
-			nextEntries[e.ID] = raw
+		if _, err = entryStmt.Exec(cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, raw, cp.Claps, boolToInt(cp.Downvoted), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff)); err == nil {
+			if nextEntries != nil {
+				nextEntries[e.ID] = raw
+			}
+			// role=event rows are timeline chrome, never searchable content.
+			if searchEntryIndexable(&cp) {
+				doc := searchDocForEntry(&cp, pinnedSet)
+				if ierr := upsertSearchDoc(tx, doc); ierr != nil {
+					err = ierr
+					break
+				} else if nextSearch != nil {
+					nextSearch[doc.DocID] = doc.Hash
+				}
+				for _, fd := range searchDocsForEntryFiles(&cp) {
+					if ierr := upsertSearchDoc(tx, fd); ierr != nil {
+						err = ierr
+						break
+					} else if nextSearch != nil {
+						nextSearch[fd.DocID] = fd.Hash
+					}
+				}
+			}
+			if err != nil {
+				break
+			}
 		}
 	}
 
@@ -1045,6 +1246,12 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 		}
 		for k, v := range nextTimers {
 			cache.timers[k] = v
+		}
+		if cache.search == nil {
+			cache.search = map[string]string{}
+		}
+		for k, v := range nextSearch {
+			cache.search[k] = v
 		}
 		for _, id := range deletedTimers {
 			delete(cache.timers, id)

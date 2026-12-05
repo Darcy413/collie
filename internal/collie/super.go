@@ -26,16 +26,22 @@ type Super struct {
 	bin string
 	dir string // ~/.config/collie
 
-	mu            sync.Mutex
-	memIOMu       sync.Mutex
-	memMetaMu     sync.Mutex
-	memMeta       map[string]memMetaEntry
-	memGen        atomic.Uint64
-	st            *State
-	saved         *flushCache
-	dirty         bool
-	deletedTimers []string
-	subs          map[chan struct{}]bool
+	mu                 sync.Mutex
+	memIOMu            sync.Mutex
+	memMetaMu          sync.Mutex
+	memMeta            map[string]memMetaEntry
+	memGen             atomic.Uint64
+	searchSyncMu       sync.Mutex
+	searchBackfillOnce sync.Once
+	searchBackfillDone chan struct{}
+	searchStop         chan struct{} // closed on shutdown to abort a running backfill
+	searchStopOnce     sync.Once
+	searchHashesInit   bool
+	st                 *State
+	saved              *flushCache
+	dirty              bool
+	deletedTimers      []string
+	subs               map[chan struct{}]bool
 
 	routerLaunching        bool
 	rereadTrig             *Trigger // the pending "re-read ROUTER.md", if any
@@ -382,6 +388,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		workerBlockedActivity: map[string]workerBlockedActivity{},
 		workerBaseline:        map[string]workerTurnBaseline{},
 		workerPendingAck:      map[string]pendingWorkerDelivery{},
+		searchStop:            make(chan struct{}),
 		sayDedup:              map[string]sayReceipt{},
 		gc:                    workerGCState{startedAt: time.Now()},
 	}
@@ -439,6 +446,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 			}
 		}
 	}
+	// First boot after the FTS5 upgrade builds the unified index in the
+	// background (500 rows/batch, 10ms yield) so startup never blocks on it.
+	sp.startSearchBackfill()
 	return sp, nil
 }
 

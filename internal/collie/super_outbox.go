@@ -446,7 +446,7 @@ func (sp *Super) persistEntryMutationLocked(e *Entry) {
 		}
 	}
 	if !inMem && sp.db != nil {
-		if err := upsertEntryData(sp.db, &cp); err != nil {
+		if err := upsertEntryClapsPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
 			log.Printf("persist off-window entry %s: %v", e.ID, err)
 		}
 	}
@@ -491,6 +491,7 @@ func (sp *Super) Pin(id string, pinned bool) error {
 	sp.mu.Lock()
 	idx := slices.Index(sp.st.Pinned, id)
 	changed := false
+	refreshIDs := []string{id}
 	if pinned {
 		if idx < 0 {
 			e := sp.entryByIDCachedLocked(id)
@@ -504,6 +505,8 @@ func (sp *Super) Pin(id string, pinned bool) error {
 				sp.st.Pinned = append([]string(nil), sp.st.Pinned[n-maxPinned:]...)
 				for _, drop := range dropped {
 					sp.pruneEntryCacheIfUnusedLocked(drop)
+					// The lost +0.35 boost must leave the index too.
+					refreshIDs = append(refreshIDs, drop)
 				}
 			}
 			changed = true
@@ -520,6 +523,11 @@ func (sp *Super) Pin(id string, pinned bool) error {
 	sp.mu.Unlock()
 	if changed && hasDB {
 		sp.flush()
+		// flush skips unchanged entry rows, so pin changes never reach the index
+		// without this explicit refresh.
+		for _, rid := range refreshIDs {
+			sp.refreshEntrySearchDoc(rid)
+		}
 	}
 	return nil
 }
@@ -677,7 +685,7 @@ func (sp *Super) ClapEntry(entryID string, delta int, setVal *int) (int, bool, e
 	cp.Claps = next
 	cp.Downvoted = nextDownvoted
 	if sp.db != nil {
-		if err := upsertEntryClaps(sp.db, &cp); err != nil {
+		if err := upsertEntryClapsPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
 			return cur, false, err
 		}
 	} else {
@@ -747,7 +755,7 @@ func (sp *Super) DownvoteEntry(entryID string, setVal *bool) (bool, int, bool, e
 	cp.Downvoted = next
 	cp.Claps = nextClaps
 	if sp.db != nil {
-		if err := upsertEntryClaps(sp.db, &cp); err != nil {
+		if err := upsertEntryClapsPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
 			return cur, curClaps, false, err
 		}
 	} else {
@@ -921,13 +929,6 @@ func entryInThread(e *Entry, thread string) bool {
 	return e.Thread == thread
 }
 
-func searchableEntry(e *Entry, thread string) bool {
-	if e == nil || e.ID == "" || (e.Role != "user" && e.Role != "collie") {
-		return false
-	}
-	return entryInThread(e, thread)
-}
-
 // isHiddenMainEntry mirrors the frontend's isHiddenSuperEntry so main-chat
 // search never returns an un-jumpable hidden target.
 func isHiddenMainEntry(e *Entry) bool {
@@ -950,42 +951,6 @@ func isHiddenMainEntry(e *Entry) bool {
 		return true
 	}
 	return false
-}
-
-// resolveSearchTarget maps a matched entry to the visible DOM entry ID it
-// renders under in chat:main. Normal entries map to themselves; hidden in_place
-// user replies walk re.entry until reaching their visible parent bubble.
-func resolveSearchTarget(e *Entry, byID map[string]*Entry, thread string) (string, bool) {
-	if e == nil || e.ID == "" {
-		return "", false
-	}
-	if thread != mainThread {
-		return e.ID, true
-	}
-	if !isHiddenMainEntry(e) {
-		return e.ID, true
-	}
-	if e.Role != "user" || !e.InPlace || e.Re == nil || e.Re.Entry == "" {
-		return "", false
-	}
-	seen := map[string]bool{e.ID: true}
-	cur := e.Re.Entry
-	for cur != "" && !seen[cur] {
-		seen[cur] = true
-		parent := byID[cur]
-		if parent == nil || !entryInThread(parent, thread) {
-			return "", false
-		}
-		if !isHiddenMainEntry(parent) {
-			return parent.ID, true
-		}
-		if parent.Role == "user" && parent.InPlace && parent.Re != nil && parent.Re.Entry != "" {
-			cur = parent.Re.Entry
-			continue
-		}
-		return "", false
-	}
-	return "", false
 }
 
 func toLowerRunes(s string) []rune {
@@ -1120,148 +1085,6 @@ func matchTermsSnippet(text string, terms [][]rune) (string, bool) {
 		out = strings.TrimRight(out, " ") + "…"
 	}
 	return out, true
-}
-
-// Search queries full conversation history across in-memory and SQLite entries
-// for case-insensitive multi-term AND matches on user/collie messages.
-func (sp *Super) Search(thread, query string, limit int) SearchResult {
-	if thread = strings.TrimSpace(thread); thread == "" {
-		thread = mainThread
-	}
-	if limit <= 0 {
-		limit = defaultSearchLimit
-	} else if limit > maxSearchLimit {
-		limit = maxSearchLimit
-	}
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return SearchResult{Query: "", Results: []SearchHit{}}
-	}
-	fields := strings.Fields(q)
-	terms := make([][]rune, 0, len(fields))
-	seenTerms := map[string]bool{}
-	for _, f := range fields {
-		lr := toLowerRunes(f)
-		key := string(lr)
-		if key != "" && !seenTerms[key] {
-			seenTerms[key] = true
-			terms = append(terms, lr)
-		}
-	}
-	if len(terms) == 0 {
-		return SearchResult{Query: "", Results: []SearchHit{}}
-	}
-
-	if sp.db != nil {
-		sp.flush()
-	}
-	sp.mu.Lock()
-	mem := make([]*Entry, len(sp.st.Entries))
-	for i, e := range sp.st.Entries {
-		if e != nil {
-			cp := *e
-			mem[i] = &cp
-		}
-	}
-	sp.mu.Unlock()
-
-	seenID := make(map[string]bool, len(mem))
-	allByID := make(map[string]*Entry, len(mem))
-	var candidates []*Entry
-	for i := len(mem) - 1; i >= 0; i-- {
-		e := mem[i]
-		if e == nil || e.ID == "" || seenID[e.ID] {
-			continue
-		}
-		seenID[e.ID] = true
-		if entryInThread(e, thread) {
-			allByID[e.ID] = e
-			if searchableEntry(e, thread) {
-				candidates = append(candidates, e)
-			}
-		}
-	}
-	if sp.db != nil {
-		for _, e := range threadEntries(sp.db, thread) {
-			if e == nil || e.ID == "" || seenID[e.ID] {
-				continue
-			}
-			seenID[e.ID] = true
-			if entryInThread(e, thread) {
-				allByID[e.ID] = e
-				if searchableEntry(e, thread) {
-					candidates = append(candidates, e)
-				}
-			}
-		}
-	}
-
-	type hitPair struct {
-		e        *Entry
-		snippet  string
-		targetID string
-	}
-	var hits []hitPair
-	for _, e := range candidates {
-		targetID, okTarget := resolveSearchTarget(e, allByID, thread)
-		if !okTarget {
-			continue
-		}
-		clean := cleanSearchText(e, false)
-		snip, ok := matchTermsSnippet(clean, terms)
-		if !ok {
-			full := cleanSearchText(e, true)
-			if full != clean {
-				snip, ok = matchTermsSnippet(full, terms)
-			}
-		}
-		if ok {
-			hits = append(hits, hitPair{e: e, snippet: snip, targetID: targetID})
-		}
-	}
-	sort.Slice(hits, func(i, j int) bool {
-		ai, aj := hits[i].e.At, hits[j].e.At
-		if !ai.Equal(aj) {
-			return ai.After(aj)
-		}
-		return idNum(hits[i].e.ID) > idNum(hits[j].e.ID)
-	})
-	total := len(hits)
-	hasMore := total > limit
-	if hasMore {
-		hits = hits[:limit]
-	}
-	res := make([]SearchHit, len(hits))
-	for i, h := range hits {
-		sm := cleanSourceMeta(SourceMeta{Label: h.e.SourceLabel, URL: h.e.SourceURL, Handoff: h.e.SourceHandoff})
-		topic := strings.TrimSpace(h.e.Topic)
-		if topic == "" && h.targetID != "" && h.targetID != h.e.ID {
-			if parent, ok := allByID[h.targetID]; ok {
-				topic = strings.TrimSpace(parent.Topic)
-			}
-		}
-		hit := SearchHit{
-			ID:            h.e.ID,
-			Role:          h.e.Role,
-			At:            h.e.At,
-			Snippet:       h.snippet,
-			Topic:         topic,
-			SourceLabel:   sm.Label,
-			SourceURL:     sm.URL,
-			SourceHandoff: sm.Handoff,
-		}
-		if h.e.InPlace && h.targetID != "" && h.targetID != h.e.ID {
-			hit.InPlace = true
-			hit.TargetID = h.targetID
-		}
-		res[i] = hit
-	}
-	return SearchResult{
-		Query:   q,
-		Results: res,
-		Total:   total,
-		HasMore: hasMore,
-	}
 }
 
 // ---------------------------------------------------------------- recall
