@@ -37978,6 +37978,12 @@
   let screenBufLines = 0;
   let screenSelecting = false;
   let screenCursorOffBottom = false;
+  let chatPatchDrawRAF = 0;
+  let chatPatchDrawPending = false;
+  let chatPatchDrawMsgs = null;
+  let chatPatchDrawFlush = null;
+  let _tlStateSigSeq = 0;
+  const SYNTH_STEP_ID_RE = /^(.*):s\d+:[^:]*:[0-9a-f]+$/;
 
   const isKnownAgentPane = (paneId, v = find(paneId), w = findWorkerForPane(paneId, v)) =>
     !!((v && v.is_agent) || isActiveWorker(w));
@@ -38558,6 +38564,8 @@
     applyMode();
     const m = curMode();
     if (m === "chat") return openChat(id, restore);
+    cancelChatPatchDraw();
+    chatPatchDrawFlush = null;
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
     if (stream) { try { stream.close(); } catch {} stream = null; }
     if (m === "screen") {
@@ -38588,7 +38596,25 @@
     });
     es.addEventListener("gone", () => { if (stream !== es) return; clearDetailLive(); $("#gone").hidden = false; closeStream(); });
   }
+  function cancelChatPatchDraw() {
+    if (chatPatchDrawRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(chatPatchDrawRAF);
+    }
+    chatPatchDrawRAF = 0;
+    chatPatchDrawPending = false;
+    chatPatchDrawMsgs = null;
+  }
+  function flushChatPatchDraw() {
+    const had = chatPatchDrawPending;
+    const msgs = chatPatchDrawMsgs;
+    const fn = chatPatchDrawFlush;
+    cancelChatPatchDraw();
+    if (!had || typeof fn !== "function") return;
+    fn(msgs);
+  }
   function closeStream() {
+    cancelChatPatchDraw();
+    chatPatchDrawFlush = null;
     clearStartupFallback($("#thread"));
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
     streamRetryAttempt = 0;
@@ -38870,6 +38896,7 @@
     $("#thread")?.classList?.remove("asking");
   }
   function resetChat(opts = null) {
+    cancelChatPatchDraw();
     const th = $("#thread");
     clearStartupFallback(th);
     stopTlLiveTicker(th);
@@ -38904,9 +38931,11 @@
     th._rawMsgsSig = "";
     th._tailCacheKey = "";
     th._tailRawSig = "";
-    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnContentKeys = null; th._tlState = keepTl; th._hasRunningStep = false; th._isEnded = false; th._lastLiveWorking = undefined; th._lastLiveWaiting = undefined; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
+    th._sig = ""; th._dataSigAll = ""; th._msgs = null; th._blocks = null; th._turnIds = null; th._turnDataSigs = null; th._turnRunFlags = null; th._turnContentKeys = null; th._tlState = keepTl; th._hasRunningStep = false; th._isEnded = false; th._lastLiveWorking = undefined; th._lastLiveWaiting = undefined; th._older = null; th._restore = null; th._expandedPromptKeys = null; th._openCompactKeys = null; showRaw = false;
   }
   function openChat(id, restore = null) {
+    cancelChatPatchDraw();
+    chatPatchDrawFlush = null;
     if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = 0; }
     if (stream) { try { stream.close(); } catch {} stream = null; }
     const cacheKey = "p:" + id;
@@ -38918,6 +38947,7 @@
     let receivedPatch = false;
     es.addEventListener("reset", () => {
       if (!alive()) return;
+      cancelChatPatchDraw();
       if (!receivedPatch && ((th._renderedCacheKey === cacheKey && !!(th._blocks || th._sig)) || (th._tailCacheKey === cacheKey && !!th._chunking))) {
         th._msgs = null;
         th._base = undefined;
@@ -38939,6 +38969,31 @@
       if (th._older && th._older.length) keepThreadEarlier(cacheKey, msgs, earlierCursor(th));
       drawThread(msgs, th, undefined, { cacheKey });
       if (!th._chunking) th._renderedCacheKey = cacheKey;
+    };
+    chatPatchDrawFlush = (explicitMsgs) => {
+      if (!alive()) return;
+      showPane(explicitMsgs !== null ? explicitMsgs : threadMsgs(th));
+    };
+    const scheduleShowPane = (explicitMsgs = null) => {
+      chatPatchDrawPending = true;
+      chatPatchDrawMsgs = explicitMsgs;
+      if (typeof requestAnimationFrame !== "function" || (typeof document !== "undefined" && document.hidden)) {
+        flushChatPatchDraw();
+        return;
+      }
+      if (chatPatchDrawRAF) return;
+      let ranSync = false;
+      const rafId = requestAnimationFrame(() => {
+        ranSync = true;
+        chatPatchDrawRAF = 0;
+        flushChatPatchDraw();
+      });
+      if (ranSync) return;
+      if (!rafId) {
+        flushChatPatchDraw();
+        return;
+      }
+      chatPatchDrawRAF = rafId;
     };
     let metaAgent = false;
     es.addEventListener("meta", (e) => {
@@ -38969,20 +39024,26 @@
     es.addEventListener("patch", (e) => {
       if (!alive()) return;
       receivedPatch = true;
-      showPane(applyPatch(th, JSON.parse(e.data)));
+      applyPatch(th, JSON.parse(e.data));
+      scheduleShowPane(null);
     });
     es.addEventListener("messages", (e) => {
       if (!alive()) return;
       receivedPatch = true;
-      showPane(JSON.parse(e.data));
+      scheduleShowPane(JSON.parse(e.data));
     }); // an older computer
     es.addEventListener("log", (e) => {
       if (!alive()) return;
       const d = JSON.parse(e.data);
       drawFallback(d.text, { isAlive: alive, paneId: id, metaAgent, alert: d.alert, bootOnly: d.boot_only });
     });
-    es.addEventListener("live", (e) => alive() && drawLive(JSON.parse(e.data)));
-    es.addEventListener("gone", () => { if (!alive()) return; flushThreadStreamPacer(th); clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
+    es.addEventListener("live", (e) => {
+      if (!alive()) return;
+      const lv = JSON.parse(e.data);
+      if (lv && lv.status !== "working" && chatPatchDrawPending) flushChatPatchDraw();
+      drawLive(lv);
+    });
+    es.addEventListener("gone", () => { if (!alive()) return; flushChatPatchDraw(); flushThreadStreamPacer(th); clearStartupFallback(th); clearDetailLive(); $("#gone").hidden = false; closeStream(); });
   }
   // Threads on a .viewer.chatbg scroll the viewer around them.
   const scroller = (el) => el.closest(".viewer.chatbg") || el;
@@ -40222,7 +40283,7 @@
   }
   const SKELETON = `<div class="thread-skel" aria-label="Loading">${["user", "a", "a short", "tools", "user short", "a", "a short"].map((c) => `<div class="sk ${c}"></div>`).join("")}</div>`;
   function primeThread(el, key) {
-    el._sig = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._renderedCacheKey = ""; el._fresh = true;
+    el._sig = ""; el._dataSigAll = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnRunFlags = null; el._turnContentKeys = null; el._renderedCacheKey = ""; el._fresh = true;
     const ec = getThreadEarlierCache(key);
     const got = (ec?.msgs?.length ? ec.msgs : null) || (key && threadCache.get(key));
     if (got) {
@@ -42003,7 +42064,7 @@
               curBody.innerHTML = nextBody.innerHTML;
               dirtyNodes?.push(curBody);
             }
-            if (curOpen && !curClosing && !curDet.open) {
+            if ((curOpen || nextDet.open) && !curClosing && !curDet.open) {
               curDet._programmaticToggle = true;
               curDet.open = true;
               queueMicrotask(() => { curDet._programmaticToggle = false; });
@@ -42301,7 +42362,11 @@
                 curFold.classList.remove("is-expanded");
                 curFold.querySelector?.(".wd-task-fold-head")?.setAttribute?.("aria-expanded", "false");
                 clearStartupCapAfterCollapse(el, curFold);
+              } else if (!curExp && nextExp && patchDirty) {
+                patchDirty.promptChanged = true;
               }
+            } else if (patchDirty && el?._expandedPromptKeys?.has?.(curPk) && !curChild.classList?.contains?.("is-expanded")) {
+              patchDirty.promptChanged = true;
             }
             continue;
           }
@@ -42449,6 +42514,249 @@
     return false;
   }
 
+  function buildThreadSigContext(el, groups, msgs, opts) {
+    const { fullTask, cwd, home, tlState, foldEnabled, liveCtx, awaitingFirstProgress, canAutoExpandBrief } = opts;
+    if (tlState && !tlState._sigId) tlState._sigId = ++_tlStateSigSeq;
+    const lang = typeof curLang === "function" ? curLang() : "";
+    const extKey = el?.id === "x-thread" ? (extCur || "") : "";
+    const renderCtxSig = [
+      el?.id || "",
+      extKey,
+      lang,
+      foldEnabled ? "1" : "0",
+      liveCtx?.isEnded ? "1" : "0",
+      cwd || "",
+      home || "",
+      tlState?._sigId || 0,
+    ].join("\u001e");
+
+    let lastRealUserIdx = -1;
+    let hasWrapUpAsk = false;
+    for (let i = 0; i < groups.length; i++) {
+      const asks = groups[i]?.asks;
+      if (!asks || !asks.length) continue;
+      for (let j = 0; j < asks.length; j++) {
+        if (asks[j]?.msg?.name === "wrap_up") { hasWrapUpAsk = true; break; }
+      }
+      if (hasWrapUpAsk) break;
+    }
+    if (hasWrapUpAsk && Array.isArray(msgs)) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m && m.kind === "user" && !isCompactContinuationMsg(m) && !isSystemRetryMsg(m)) {
+          lastRealUserIdx = i;
+          break;
+        }
+      }
+    }
+
+    let openStepByTurn = null;
+    const openStepIds = tlState?.openStepIds;
+    if (openStepIds && openStepIds.size > 0) {
+      for (const sid of openStepIds) {
+        const m = SYNTH_STEP_ID_RE.exec(String(sid));
+        if (m) {
+          if (!openStepByTurn) openStepByTurn = new Map();
+          let arr = openStepByTurn.get(m[1]);
+          if (!arr) { arr = []; openStepByTurn.set(m[1], arr); }
+          arr.push(sid);
+        }
+      }
+    }
+
+    let openGroupByTurn = null;
+    let openGroupByStepId = null;
+    const openGroupIds = tlState?.openGroupIds;
+    if (openGroupIds && openGroupIds.size > 0) {
+      for (const gid of openGroupIds) {
+        const s = String(gid);
+        if (!s.startsWith("grp:")) continue;
+        const lastColon = s.lastIndexOf(":");
+        if (lastColon <= 4) continue;
+        const baseSid = s.slice(4, lastColon);
+        if (!openGroupByStepId) openGroupByStepId = new Map();
+        let bySid = openGroupByStepId.get(baseSid);
+        if (!bySid) { bySid = []; openGroupByStepId.set(baseSid, bySid); }
+        bySid.push(s);
+        const m = SYNTH_STEP_ID_RE.exec(baseSid);
+        if (m) {
+          if (!openGroupByTurn) openGroupByTurn = new Map();
+          let arr = openGroupByTurn.get(m[1]);
+          if (!arr) { arr = []; openGroupByTurn.set(m[1], arr); }
+          arr.push(s);
+        }
+      }
+    }
+
+    let expandedPromptByIdx = null;
+    const expPrompts = el?._expandedPromptKeys;
+    if (expPrompts && expPrompts.size > 0) {
+      expandedPromptByIdx = new Map();
+      for (const k of expPrompts) {
+        const s = String(k);
+        const colon = s.indexOf(":");
+        const idx = colon > 0 ? Number(s.slice(0, colon)) : -1;
+        let arr = expandedPromptByIdx.get(idx);
+        if (!arr) { arr = []; expandedPromptByIdx.set(idx, arr); }
+        arr.push(s);
+      }
+    }
+
+    let firstUserTurnId = "";
+    for (let i = 0; i < groups.length; i++) {
+      if (groups[i]?.user) { firstUserTurnId = groups[i].id; break; }
+    }
+    const fullTaskSig = fullTask ? `${fullTask.length}:${tlHash32(fullTask)}` : "";
+    return {
+      renderCtxSig,
+      tlState,
+      liveCtx,
+      awaitingFirstProgress: !!awaitingFirstProgress,
+      canAutoExpandBrief: !!canAutoExpandBrief,
+      fullTaskSig,
+      firstUserTurnId,
+      taskBriefManualState: el?._taskBriefManualState || "",
+      openCompactKeys: el?._openCompactKeys || null,
+      lastRealUserIdx,
+      openStepIds: openStepIds && openStepIds.size > 0 ? openStepIds : null,
+      openStepByTurn,
+      openGroupByTurn,
+      openGroupByStepId,
+      expandedPromptByIdx,
+    };
+  }
+
+  function buildTurnRenderSig(turn, sigCtx) {
+    const {
+      renderCtxSig,
+      tlState,
+      liveCtx,
+      awaitingFirstProgress,
+      canAutoExpandBrief,
+      fullTaskSig,
+      firstUserTurnId,
+      taskBriefManualState,
+      openCompactKeys,
+      lastRealUserIdx,
+      openStepIds,
+      openStepByTurn,
+      openGroupByTurn,
+      openGroupByStepId,
+      expandedPromptByIdx,
+    } = sigCtx;
+    const parts = [renderCtxSig, tlTurnDataSig(turn), turn.isLastTurn ? "L1" : "L0"];
+    let hasActiveSteps = false;
+    let stepSegCount = 0;
+    let compactSeq = 0;
+    const segs = turn.segments || [];
+    for (let si = 0; si < segs.length; si++) {
+      const seg = segs[si];
+      if (seg.kind === "steps") {
+        if (seg.status === "active") hasActiveSteps = true;
+        const segKey = seg.segKey || (stepSegCount === 0 ? turn.id : `${turn.id}:seg${stepSegCount}`);
+        stepSegCount++;
+        const capState = tlState?.openTurnIds?.has?.(segKey)
+          ? "o"
+          : (tlState?.closedTurnIds?.has?.(segKey) ? "c" : "");
+        let noteCount = 0;
+        if (Array.isArray(seg.steps)) {
+          for (let j = 0; j < seg.steps.length; j++) {
+            if (seg.steps[j]?.asNote) noteCount++;
+          }
+        }
+        if (capState || noteCount) parts.push(`s${si}:${capState}:${noteCount}`);
+      } else if (seg.kind === "compaction") {
+        const ck = `${turn.id}:cmp:${compactSeq++}`;
+        if (openCompactKeys?.has?.(ck)) parts.push(`cm:${ck}`);
+      } else if (seg.kind === "ask" && seg.item?.msg?.name === "wrap_up") {
+        parts.push(`wu:${seg.item.index < lastRealUserIdx ? "1" : "0"}`);
+      }
+    }
+    if (turn.isLastTurn) {
+      parts.push(
+        awaitingFirstProgress ? "B1" : "B0",
+        liveCtx?.isLiveWorking ? "W1" : "W0",
+        liveCtx?.isRetrying ? "R1" : "R0"
+      );
+      if (hasActiveSteps && liveCtx?.liveTail) parts.push(`lt:${liveCtx.liveTail}`);
+    }
+    if (turn.user) {
+      if (turn.id === firstUserTurnId) {
+        parts.push(canAutoExpandBrief ? "A1" : "A0", `mb:${taskBriefManualState}`, `ft:${fullTaskSig}`);
+      }
+      if (expandedPromptByIdx) {
+        const pks = expandedPromptByIdx.get(turn.user.index);
+        if (pks && pks.length) {
+          parts.push("ep:" + (pks.length > 1 ? pks.slice().sort().join(",") : pks[0]));
+        }
+      }
+    }
+    if (typeof msgContentFingerprint === "function") {
+      let fpH1 = 2166136261;
+      let fpH2 = 5381;
+      const foldStr = (str) => {
+        for (let i = 0; i < str.length; i++) {
+          const c = str.charCodeAt(i);
+          fpH1 = Math.imul(fpH1 ^ c, 16777619) >>> 0;
+          fpH2 = (Math.imul(fpH2, 33) ^ c) >>> 0;
+        }
+        fpH1 = Math.imul(fpH1 ^ 31, 16777619) >>> 0;
+        fpH2 = (Math.imul(fpH2, 33) ^ 31) >>> 0;
+      };
+      if (turn.user?.msg) foldStr(msgContentFingerprint(turn.user.msg));
+      const rawItems = turn.rawItems || [];
+      for (let i = 0; i < rawItems.length; i++) {
+        const it = rawItems[i];
+        if (it?.msg) foldStr(msgContentFingerprint(it.msg));
+      }
+      parts.push(`fp:${fpH1.toString(16)}:${fpH2.toString(16)}`);
+    }
+    if (openStepIds || openGroupByTurn || openGroupByStepId) {
+      let stepHits = null;
+      let groupHits = null;
+      const addStep = (v) => { if (!stepHits) stepHits = new Set(); stepHits.add(v); };
+      const addGroup = (v) => { if (!groupHits) groupHits = new Set(); groupHits.add(v); };
+      const synSteps = openStepByTurn?.get(turn.id);
+      if (synSteps) for (let i = 0; i < synSteps.length; i++) addStep(synSteps[i]);
+      const synGroups = openGroupByTurn?.get(turn.id);
+      if (synGroups) for (let i = 0; i < synGroups.length; i++) addGroup(synGroups[i]);
+      const rawItems = turn.rawItems || [];
+      for (let i = 0; i < rawItems.length; i++) {
+        const sid = rawItems[i]?.msg?.step_id;
+        if (!sid) continue;
+        if (openStepIds?.has(sid)) addStep(sid);
+        const gArr = openGroupByStepId?.get(sid);
+        if (gArr) for (let j = 0; j < gArr.length; j++) addGroup(gArr[j]);
+      }
+      if (stepHits) parts.push("os:" + Array.from(stepHits).sort().join(","));
+      if (groupHits) parts.push("og:" + Array.from(groupHits).sort().join(","));
+    }
+    return parts.join("\u001d");
+  }
+
+  function renderTurnBlockWithFlags(turn, msgs, el, renderOpts) {
+    renderOpts.hasRunningStep = false;
+    renderOpts.hasTimedRunningStep = false;
+    const html = renderTurnBlock(turn, msgs, el, renderOpts);
+    const flags = (renderOpts.hasRunningStep ? 1 : 0) | (renderOpts.hasTimedRunningStep ? 2 : 0);
+    return { html, flags };
+  }
+
+  function syncThreadRunFlags(el, runFlags, startIdx, isEnded) {
+    let anyRunning = false;
+    let anyTimed = false;
+    if (!isEnded && Array.isArray(runFlags)) {
+      for (let i = startIdx; i < runFlags.length; i++) {
+        const f = runFlags[i] || 0;
+        if (f & 1) anyRunning = true;
+        if (f & 2) anyTimed = true;
+      }
+    }
+    el._hasRunningStep = anyRunning;
+    if (anyTimed) syncTlLiveTicker(el);
+    else stopTlLiveTicker(el);
+  }
+
   function drawThread(msgs, el = $("#thread"), empty = tx("detail.emptyThread", "还没有对话。发一条消息开始吧。"), drawOpts = null) {
     const wasChunking = !!el._chunking;
     const wasBackfilling = !!el._backfilling;
@@ -42500,7 +42808,7 @@
       el._startupBriefAutoExpanded = false;
       el._hasInitialTaskAtTop = false;
       el.innerHTML = `<div class="thread-empty">${empty}</div>`;
-      el._sig = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnContentKeys = null; el._lazyRuns = null; el._hasRunningStep = false; el._isEnded = false;
+      el._sig = ""; el._dataSigAll = ""; el._rawMsgsSig = ""; el._tailRawSig = ""; el._tailCacheKey = ""; el._blocks = null; el._turnIds = null; el._turnDataSigs = null; el._turnRunFlags = null; el._turnContentKeys = null; el._lazyRuns = null; el._hasRunningStep = false; el._isEnded = false;
       if (el.id === "wd-thread") {
         el._awaitingLoad = false;
         el.classList?.remove?.("is-switching-load");
@@ -42570,6 +42878,8 @@
         cancelThreadStreamPacer(el);
         el._sig = "";
         el._dataSigAll = "";
+        if (el._turnDataSigs?.length) el._turnDataSigs[el._turnDataSigs.length - 1] = "";
+        if (prevChunkState?.turnDataSigs?.length) prevChunkState.turnDataSigs[prevChunkState.turnDataSigs.length - 1] = "";
       }
     } else if (tryFeedThreadStreamPacer(el, groups, msgs, liveCtx, { was, skipSyncScroll, shouldReveal, drawOpts, prevChunkState })) {
       return;
@@ -42577,16 +42887,22 @@
       cancelThreadStreamPacer(el);
       el._sig = "";
       el._dataSigAll = "";
+      if (el._turnDataSigs?.length) el._turnDataSigs[el._turnDataSigs.length - 1] = "";
+      if (prevChunkState?.turnDataSigs?.length) prevChunkState.turnDataSigs[prevChunkState.turnDataSigs.length - 1] = "";
     }
     const lazyRuns = new Map();
     el._lazyRuns = lazyRuns;
     bindLazyToolRuns(el);
 
     const renderOpts = { fullTask, cwd: workerCwd, home: workerHome, tlState, foldEnabled, liveCtx, isEnded: !!liveCtx.isEnded, awaitingFirstProgress, canAutoExpandBrief, hasRunningStep: false, hasTimedRunningStep: false };
+    const sigCtx = buildThreadSigContext(el, groups, msgs, renderOpts);
     if (prevChunkState && !el._animateEarlierPrepend && (!rest || rest.atBottom) && typeof document.createElement === "function") {
       const cs = prevChunkState;
       const mountedOldIds = cs.turnIds.slice(cs.curStart);
       const mountedOldSigs = cs.turnDataSigs.slice(cs.curStart);
+      const mountedOldBlocks = cs.blocks.slice(cs.curStart);
+      const mountedOldRunFlags = cs.turnRunFlags ? cs.turnRunFlags.slice(cs.curStart) : null;
+      const mountedOldContentKeys = cs.turnContentKeys ? cs.turnContentKeys.slice(cs.curStart) : null;
       const curTurnNodes = getThreadTurnNodes(el);
       const domMatchesTail = !!(
         mountedOldIds.length > 0 &&
@@ -42601,10 +42917,11 @@
         const overlap = mountedOldIds.length - dropHead;
         const nextBlocks = new Array(groups.length);
         const nextDataSigs = new Array(groups.length);
-        const nextContentKeys = groups.map((g) => tlTurnContentKey(g));
+        const nextRunFlags = new Array(groups.length);
+        const nextContentKeys = new Array(groups.length);
+        for (let gi = 0; gi < newCurStart; gi++) nextContentKeys[gi] = tlTurnContentKey(groups[gi]);
         for (let gi = newCurStart; gi < groups.length; gi++) {
-          nextBlocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
-          nextDataSigs[gi] = tlTurnDataSig(groups[gi]) + (awaitingFirstProgress && groups[gi].isLastTurn ? "|boot" : "");
+          nextDataSigs[gi] = buildTurnRenderSig(groups[gi], sigCtx);
         }
         for (let d = 0; d < dropHead; d++) curTurnNodes[d].remove?.();
         let didIncrementalAppend = false;
@@ -42615,7 +42932,22 @@
           const oldTailIdx = dropHead + k;
           const newIdx = newCurStart + k;
           const idChanged = mountedOldIds[oldTailIdx] !== nextTurnIds[newIdx];
-          if (!idChanged && mountedOldSigs[oldTailIdx] === nextDataSigs[newIdx]) continue;
+          const canReuse = !idChanged
+            && mountedOldSigs[oldTailIdx] === nextDataSigs[newIdx]
+            && mountedOldBlocks[oldTailIdx] !== undefined
+            && mountedOldRunFlags && mountedOldRunFlags[oldTailIdx] !== undefined;
+          if (canReuse) {
+            nextBlocks[newIdx] = mountedOldBlocks[oldTailIdx];
+            nextRunFlags[newIdx] = mountedOldRunFlags[oldTailIdx];
+            nextContentKeys[newIdx] = (mountedOldContentKeys && mountedOldContentKeys[oldTailIdx] !== undefined)
+              ? mountedOldContentKeys[oldTailIdx]
+              : tlTurnContentKey(groups[newIdx]);
+            continue;
+          }
+          const rendered = renderTurnBlockWithFlags(groups[newIdx], msgs, el, renderOpts);
+          nextBlocks[newIdx] = rendered.html;
+          nextRunFlags[newIdx] = rendered.flags;
+          nextContentKeys[newIdx] = tlTurnContentKey(groups[newIdx]);
           const nextNode = parseHtmlNodes(nextBlocks[newIdx])?.[0];
           const curNode = curTurnNodes[oldTailIdx];
           if (nextNode && curNode) {
@@ -42632,6 +42964,12 @@
         }
         if (patchDirty.promptChanged) promptsDirty = true;
         if (groups.length > newCurStart + overlap) {
+          for (let gi = newCurStart + overlap; gi < groups.length; gi++) {
+            const rendered = renderTurnBlockWithFlags(groups[gi], msgs, el, renderOpts);
+            nextBlocks[gi] = rendered.html;
+            nextRunFlags[gi] = rendered.flags;
+            nextContentKeys[gi] = tlTurnContentKey(groups[gi]);
+          }
           didIncrementalAppend = true;
           if (!appendStreamTurns(el, nextBlocks.slice(newCurStart + overlap), hydrateTargets)) hydrateTargets = null;
           promptsDirty = true;
@@ -42642,14 +42980,14 @@
         cs.blocks = nextBlocks;
         cs.turnIds = nextTurnIds;
         cs.turnDataSigs = nextDataSigs;
+        cs.turnRunFlags = nextRunFlags;
         cs.turnContentKeys = nextContentKeys;
         cs.renderOpts = renderOpts;
+        cs.sigCtx = sigCtx;
         cs.lastNode = el.lastElementChild;
         if (drawOpts?.cacheKey) { cs.cacheKey = drawOpts.cacheKey; el._tailCacheKey = drawOpts.cacheKey; }
         if (drawOpts?.rawSig) { cs.rawSig = drawOpts.rawSig; el._tailRawSig = drawOpts.rawSig; }
-        el._hasRunningStep = !liveCtx.isEnded && renderOpts.hasRunningStep;
-        if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
-        else stopTlLiveTicker(el);
+        syncThreadRunFlags(el, nextRunFlags, newCurStart, !!liveCtx.isEnded);
         recordThreadStreamMeta(el, groups);
         const didBirthPace = !skipSyncScroll && tryBirthThreadStreamPacer(el, groups, liveCtx, {
           was,
@@ -42684,21 +43022,22 @@
       const blocks = new Array(groups.length);
       const turnIds = groups.map((g) => g.id);
       const turnDataSigs = new Array(groups.length);
+      const turnRunFlags = new Array(groups.length);
       const turnContentKeys = groups.map((g) => tlTurnContentKey(g));
       const tailCount = Math.min(groups.length, useTailWindow ? wantTailGroups : 12);
       const tailStart = Math.max(0, groups.length - tailCount);
       for (let gi = tailStart; gi < groups.length; gi++) {
-        blocks[gi] = renderTurnBlock(groups[gi], msgs, el, renderOpts);
-        turnDataSigs[gi] = tlTurnDataSig(groups[gi]) + (awaitingFirstProgress && groups[gi].isLastTurn ? "|boot" : "");
+        const rendered = renderTurnBlockWithFlags(groups[gi], msgs, el, renderOpts);
+        blocks[gi] = rendered.html;
+        turnDataSigs[gi] = buildTurnRenderSig(groups[gi], sigCtx);
+        turnRunFlags[gi] = rendered.flags;
       }
       el.innerHTML = blocks.slice(tailStart).join("");
       const lastTailTurn = el.lastElementChild;
       if (lastTailTurn?.classList?.contains?.("turn")) {
         for (const a of lastTailTurn.querySelectorAll?.(".msg.assistant") || []) stampAssistantRawBlocks(a);
       }
-      el._hasRunningStep = !liveCtx.isEnded && renderOpts.hasRunningStep;
-      if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
-      else stopTlLiveTicker(el);
+      syncThreadRunFlags(el, turnRunFlags, tailStart, !!liveCtx.isEnded);
       if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
       if (drawOpts?.rawSig) el._tailRawSig = drawOpts.rawSig;
       const cs = {
@@ -42709,8 +43048,10 @@
         blocks,
         turnIds,
         turnDataSigs,
+        turnRunFlags,
         turnContentKeys,
         renderOpts,
+        sigCtx,
         cacheKey: drawOpts?.cacheKey || "",
         rawSig: drawOpts?.rawSig || "",
         lastNode: el.lastElementChild,
@@ -42723,11 +43064,13 @@
         el._fillViewportTail = null;
         el._chunkState = null;
         const tailStreamDirty = !!el._streamPacer?.active || cs.turnDataSigs[cs.turnDataSigs.length - 1] === "";
-        el._sig = tailStreamDirty ? "" : cs.blocks.join("");
-        el._dataSigAll = tailStreamDirty ? "" : cs.turnDataSigs.join("\u001f");
+        const finishDataSigAll = tailStreamDirty ? "" : cs.turnDataSigs.join("\u001f");
+        el._sig = tailStreamDirty ? "" : ("t:" + finishDataSigAll);
+        el._dataSigAll = finishDataSigAll;
         el._blocks = cs.blocks;
         el._turnIds = cs.turnIds;
         el._turnDataSigs = cs.turnDataSigs;
+        el._turnRunFlags = cs.turnRunFlags;
         el._turnContentKeys = cs.turnContentKeys;
         el._last = el.lastElementChild;
         if (!opts?.skipEarlierRowSync) {
@@ -42759,8 +43102,10 @@
         while (cs.curStart > 0 && scEl.scrollHeight <= scEl.clientHeight + 24 && guard++ < maxGuard) {
           const nextStart = Math.max(0, cs.curStart - wdStep);
           for (let gi = nextStart; gi < cs.curStart; gi++) {
-            cs.blocks[gi] = renderTurnBlock(cs.groups[gi], cs.msgs, el, cs.renderOpts);
-            cs.turnDataSigs[gi] = tlTurnDataSig(cs.groups[gi]);
+            const rendered = renderTurnBlockWithFlags(cs.groups[gi], cs.msgs, el, cs.renderOpts);
+            cs.blocks[gi] = rendered.html;
+            cs.turnDataSigs[gi] = buildTurnRenderSig(cs.groups[gi], cs.sigCtx);
+            cs.turnRunFlags[gi] = rendered.flags;
           }
           el.insertAdjacentHTML("afterbegin", cs.blocks.slice(nextStart, cs.curStart).join(""));
           cs.curStart = nextStart;
@@ -42796,8 +43141,10 @@
         el._backfilling = true;
         const nextStart = Math.max(0, cs.curStart - wdStep);
         for (let gi = nextStart; gi < cs.curStart; gi++) {
-          cs.blocks[gi] = renderTurnBlock(cs.groups[gi], cs.msgs, el, cs.renderOpts);
-          cs.turnDataSigs[gi] = tlTurnDataSig(cs.groups[gi]);
+          const rendered = renderTurnBlockWithFlags(cs.groups[gi], cs.msgs, el, cs.renderOpts);
+          cs.blocks[gi] = rendered.html;
+          cs.turnDataSigs[gi] = buildTurnRenderSig(cs.groups[gi], cs.sigCtx);
+          cs.turnRunFlags[gi] = rendered.flags;
         }
         const chunkHtml = cs.blocks.slice(nextStart, cs.curStart).join("");
         const scEl = scroller(el);
@@ -42879,44 +43226,70 @@
       return;
     }
 
-    const blocks = groups.map((g) => renderTurnBlock(g, msgs, el, renderOpts));
     const turnIds = groups.map((g) => g.id);
-    const turnDataSigs = groups.map((g) => tlTurnDataSig(g) + (awaitingFirstProgress && g.isLastTurn ? "|boot" : ""));
-    const turnContentKeys = groups.map((g) => tlTurnContentKey(g));
-    const sig = blocks.join("");
+    const turnDataSigs = groups.map((g) => buildTurnRenderSig(g, sigCtx));
     const dataSigAll = turnDataSigs.join("\u001f");
-    el._hasRunningStep = !liveCtx.isEnded && renderOpts.hasRunningStep;
-    if (!liveCtx.isEnded && renderOpts.hasTimedRunningStep) syncTlLiveTicker(el);
-    else stopTlLiveTicker(el);
-    if ((sig === el._sig || (el._dataSigAll && dataSigAll === el._dataSigAll && el._turnIds?.length === turnIds.length))
-        && !el._animateEarlierPrepend) {
-      el._sig = sig;
-      el._blocks = blocks;
-      el._turnContentKeys = turnContentKeys;
-      if (!el._deferEarlierRowSync) syncEarlierRowPreservingScroll(el, desiredEarlierRowState(el), { skipSyncScroll });
-      return;
-    }
     const old = el._blocks;
     const oldIds = el._turnIds;
     const oldDataSigs = el._turnDataSigs;
+    const oldRunFlags = el._turnRunFlags;
     const oldKeys = el._turnContentKeys;
-    el._sig = sig;
-    el._dataSigAll = dataSigAll;
-    if (drawOpts?.rawSig) { el._rawMsgsSig = drawOpts.rawSig; el._tailRawSig = drawOpts.rawSig; }
-    if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
     const turnNodes = getThreadTurnNodes(el);
     const domMatchesOld = !!(
       old && oldIds && oldDataSigs &&
       turnNodes.length === old.length &&
       (old.length === 0 || turnNodes[old.length - 1] === el._last)
     );
+    if (
+      !el._animateEarlierPrepend &&
+      el._sig &&
+      el._dataSigAll &&
+      dataSigAll === el._dataSigAll &&
+      old?.length === turnIds.length &&
+      oldIds?.length === turnIds.length &&
+      oldRunFlags?.length === turnIds.length &&
+      (!el.children || domMatchesOld)
+    ) {
+      syncThreadRunFlags(el, oldRunFlags, 0, !!liveCtx.isEnded);
+      if (drawOpts?.rawSig) { el._rawMsgsSig = drawOpts.rawSig; el._tailRawSig = drawOpts.rawSig; }
+      if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
+      if (!el._deferEarlierRowSync) syncEarlierRowPreservingScroll(el, desiredEarlierRowState(el), { skipSyncScroll });
+      return;
+    }
+    const forceRepaintAll = !el._sig && !!el._dataSigAll;
+    const tailPacerDirty = !el._sig && !el._dataSigAll;
+    const blocks = new Array(groups.length);
+    const turnRunFlags = new Array(groups.length);
+    const renderAt = (gi) => {
+      if (blocks[gi] !== undefined) return blocks[gi];
+      const rendered = renderTurnBlockWithFlags(groups[gi], msgs, el, renderOpts);
+      blocks[gi] = rendered.html;
+      turnRunFlags[gi] = rendered.flags;
+      return blocks[gi];
+    };
+    const reuseOldAt = (gi, oldIdx) => {
+      blocks[gi] = old[oldIdx];
+      turnRunFlags[gi] = oldRunFlags[oldIdx];
+    };
+    const canReuseOldAt = (gi, oldIdx) => !!(
+      !forceRepaintAll &&
+      old && oldDataSigs && oldRunFlags &&
+      old[oldIdx] !== undefined &&
+      oldRunFlags[oldIdx] !== undefined &&
+      oldDataSigs[oldIdx] === turnDataSigs[gi] &&
+      !(tailPacerDirty && oldIdx === old.length - 1)
+    );
+    if (drawOpts?.rawSig) { el._rawMsgsSig = drawOpts.rawSig; el._tailRawSig = drawOpts.rawSig; }
+    if (drawOpts?.cacheKey) el._tailCacheKey = drawOpts.cacheKey;
     const fwdAlign = (!el._animateEarlierPrepend && domMatchesOld) ? alignForwardTurnOverlap(oldIds, turnIds, false) : null;
     const canPatchInPlace = !!fwdAlign;
+    let turnContentKeys = null;
     let didIncrementalAppend = false;
     let didPrependPatch = false;
     let hydrateTargets = null; // null => full container hydrateRichContent(el)
     let promptsDirty = true;
     if (canPatchInPlace && typeof document.createElement === "function") {
+      turnContentKeys = new Array(groups.length);
       const dropHead = fwdAlign.dropHead;
       const overlap = old.length - dropHead;
       if (dropHead > 0 && !was && !el._pendingReconnectAnchor) {
@@ -42932,7 +43305,13 @@
       for (let k = 0; k < overlap; k++) {
         const oldIdx = dropHead + k;
         const idChanged = oldIds[oldIdx] !== turnIds[k];
-        if (!idChanged && oldDataSigs[oldIdx] === turnDataSigs[k]) continue;
+        if (!idChanged && canReuseOldAt(k, oldIdx)) {
+          reuseOldAt(k, oldIdx);
+          turnContentKeys[k] = (oldKeys && oldKeys[oldIdx] !== undefined) ? oldKeys[oldIdx] : tlTurnContentKey(groups[k]);
+          continue;
+        }
+        renderAt(k);
+        turnContentKeys[k] = tlTurnContentKey(groups[k]);
         const nextNodes = parseHtmlNodes(blocks[k]);
         const nextNode = nextNodes?.[0];
         if (nextNode && turnNodes[oldIdx]) {
@@ -42948,13 +43327,18 @@
         }
       }
       if (patchDirty.promptChanged) promptsDirty = true;
-      if (blocks.length > overlap) {
+      if (groups.length > overlap) {
+        for (let gi = overlap; gi < groups.length; gi++) {
+          renderAt(gi);
+          turnContentKeys[gi] = tlTurnContentKey(groups[gi]);
+        }
         didIncrementalAppend = true;
         if (!appendStreamTurns(el, blocks.slice(overlap), hydrateTargets)) hydrateTargets = null;
         promptsDirty = true;
       }
       if (!el._deferEarlierRowSync) syncEarlierRowPreservingScroll(el, desiredEarlierRowState(el), { skipSyncScroll });
-    } else if (domMatchesOld && oldKeys && old.length > 0 && blocks.length >= old.length && typeof el.insertBefore === "function") {
+    } else if (domMatchesOld && oldKeys && old.length > 0 && groups.length >= old.length && typeof el.insertBefore === "function") {
+      turnContentKeys = groups.map((g) => tlTurnContentKey(g));
       let suffixMatched = 0;
       let oi = oldKeys.length - 1;
       let ni = turnContentKeys.length - 1;
@@ -42977,6 +43361,7 @@
       const oldPrefixLen = oldKeys.length - suffixMatched - (tailPatched ? 1 : 0);
       const newPrefixLen = turnContentKeys.length - suffixMatched - (tailPatched ? 1 : 0);
       if (suffixMatched > 0 && newPrefixLen > oldPrefixLen && oldPrefixLen <= 1) {
+        for (let gi = 0; gi < newPrefixLen; gi++) renderAt(gi);
         const newPrefixNodes = parseHtmlNodes(blocks.slice(0, newPrefixLen).join(""));
         if (newPrefixNodes && newPrefixNodes.length) {
           didPrependPatch = true;
@@ -42998,6 +43383,11 @@
             const oldIdx = oldPrefixLen + s;
             const newIdx = newPrefixLen + s;
             const curNode = turnNodes[oldIdx];
+            if (oldIds[oldIdx] === turnIds[newIdx] && canReuseOldAt(newIdx, oldIdx)) {
+              reuseOldAt(newIdx, oldIdx);
+              continue;
+            }
+            renderAt(newIdx);
             if (!curNode || old[oldIdx] === blocks[newIdx]) continue;
             const nextNode = parseHtmlNodes(blocks[newIdx])?.[0];
             if (nextNode) {
@@ -43008,6 +43398,7 @@
             }
           }
           if (tailPatched) {
+            renderAt(groups.length - 1);
             const lastCur = turnNodes[oldKeys.length - 1];
             const lastNext = parseHtmlNodes(blocks[blocks.length - 1])?.[0];
             if (lastCur && lastNext) {
@@ -43021,6 +43412,7 @@
           }
         }
       } else if (el._animateEarlierPrepend && oldKeys.length === 1 && turnNodes[0]) {
+        for (let gi = 0; gi < groups.length; gi++) renderAt(gi);
         const lastNext = parseHtmlNodes(blocks[blocks.length - 1])?.[0];
         const curTurn = turnNodes[0];
         const curKids = curTurn.children ? Array.from(curTurn.children) : [];
@@ -43056,6 +43448,7 @@
       }
     }
     if (!canPatchInPlace && !didPrependPatch) {
+      if (!turnContentKeys) turnContentKeys = groups.map((g) => tlTurnContentKey(g));
       if (el._animateEarlierPrepend && oldKeys?.length && turnNodes[0]) {
         const oldFirstIdxInNew = turnContentKeys.length - oldKeys.length;
         if (oldFirstIdxInNew < 0 || oldKeys[0] !== turnContentKeys[oldFirstIdxInNew]) {
@@ -43067,17 +43460,23 @@
       }
       if (old && turnNodes.length === old.length && (old.length === 0 || turnNodes[old.length - 1] === el._last)) {
         let k = 0;
+        while (k < old.length && k < groups.length && oldIds?.[k] === turnIds[k] && canReuseOldAt(k, k)) {
+          reuseOldAt(k, k);
+          k++;
+        }
+        for (let i = k; i < groups.length; i++) renderAt(i);
         while (k < old.length && k < blocks.length && old[k] === blocks[k]) k++;
         for (let i = turnNodes.length - 1; i >= k; i--) turnNodes[i].remove?.();
         el.insertAdjacentHTML("beforeend", blocks.slice(k).join(""));
         if (!el._deferEarlierRowSync) syncEarlierRowPreservingScroll(el, desiredEarlierRowState(el), { skipSyncScroll });
       } else {
+        for (let i = 0; i < groups.length; i++) renderAt(i);
         const curRow = findEarlierRow(el);
         const earlierState = el._deferEarlierRowSync
           ? (curRow ? (curRow.classList?.contains?.("is-loading") ? "loading" : curRow.classList?.contains?.("is-leaving") ? "leaving" : "idle") : desiredEarlierRowState(el))
           : desiredEarlierRowState(el);
         const earlierHtml = earlierState !== "none" ? earlierRowHTML(earlierState) : "";
-        el.innerHTML = earlierHtml + sig;
+        el.innerHTML = earlierHtml + blocks.join("");
       }
       const isEarlyFirstStep = !hasEarlier
         && groups.length === 1
@@ -43094,9 +43493,13 @@
         for (const a of lastTurn.querySelectorAll?.(".msg.assistant") || []) stampAssistantRawBlocks(a);
       }
     }
+    syncThreadRunFlags(el, turnRunFlags, 0, !!liveCtx.isEnded);
+    el._sig = "t:" + dataSigAll;
+    el._dataSigAll = dataSigAll;
     el._blocks = blocks;
     el._turnIds = turnIds;
     el._turnDataSigs = turnDataSigs;
+    el._turnRunFlags = turnRunFlags;
     el._turnContentKeys = turnContentKeys;
     el._last = el.lastElementChild;
     recordThreadStreamMeta(el, groups);
