@@ -1432,7 +1432,55 @@ assert.ok(appSrc.includes('const copyOpenTarget = m.role === "collie" ? resolveC
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts"), "CSS must persistently show .msg-acts for has-copy-open");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts > .copy-open-btn"), "CSS must keep copy-open-btn visible while sibling actions stay hidden at rest");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg:not(.show-time) .msg-acts > .copy-open-btn"), "touch @media (hover: none) must keep copy-open-btn persistently visible");
-assert.ok(!/\.msg-acts\s*\{[^}]*transition:\s*opacity/.test(cssSrc), ".msg-acts itself must not animate opacity transition");
+// Desktop .msg-acts transition gate: pure opacity/visibility only, strictly inside
+// @media (hover: hover) and (prefers-reduced-motion: no-preference), frozen by .is-scrolling.
+{
+  const stripCss = cssSrc.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [];
+  (function walk(str, media) {
+    let i = 0;
+    while (i < str.length) {
+      while (i < str.length && /\s/.test(str[i])) i++;
+      if (i >= str.length) break;
+      const brace = str.indexOf("{", i);
+      const semi = str.indexOf(";", i);
+      if (str[i] === "@" && semi >= 0 && (brace < 0 || semi < brace)) { i = semi + 1; continue; }
+      if (brace < 0) break;
+      const head = str.slice(i, brace).trim().replace(/\s+/g, " ");
+      let depth = 1, j = brace + 1;
+      while (j < str.length && depth > 0) { if (str[j] === "{") depth++; else if (str[j] === "}") depth--; j++; }
+      const inner = str.slice(brace + 1, j - 1);
+      if (head.startsWith("@media ")) walk(inner, media ? media + " & " + head : head);
+      else if (head.startsWith("@supports ")) walk(inner, media);
+      else if (!head.startsWith("@")) rules.push({ media, sel: head, body: inner.trim().replace(/\s+/g, " ") });
+      i = j;
+    }
+  })(stripCss, "");
+  const splitTop = (val) => {
+    const out = []; let cur = "", p = 0;
+    for (const ch of val) { if (ch === "(") p++; else if (ch === ")") p--; if (ch === "," && p === 0) { out.push(cur.trim()); cur = ""; } else cur += ch; }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+  let desktopFadeRules = 0;
+  for (const r of rules) {
+    const isMsgActsBar = r.sel.split(",").some((s) => /\.msg-acts(?::[a-z-]+(?:\([^)]*\))?)*\s*$/.test(s.trim()));
+    if (!isMsgActsBar || !/\btransition\s*:/.test(r.body)) continue;
+    if (r.sel.includes(".is-scrolling") || r.media.includes("hover: none")) continue;
+    assert.ok(
+      r.media.includes("hover: hover") && r.media.includes("prefers-reduced-motion: no-preference"),
+      "desktop .msg-acts transition must be gated to hover: hover + prefers-reduced-motion: no-preference: " + r.media + " :: " + r.sel,
+    );
+    const props = splitTop(r.body.match(/\btransition\s*:\s*([^;]+)/)[1]).map((part) => part.split(/\s+/)[0]);
+    assert.ok(props.length > 0 && props.every((p) => p === "opacity" || p === "visibility"), "desktop .msg-acts transition must only animate opacity/visibility, got " + props.join(", "));
+    desktopFadeRules++;
+  }
+  assert.ok(desktopFadeRules >= 2, "desktop .msg-acts soft fade-in/out rules must exist");
+  assert.ok(
+    cssSrc.includes("#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }"),
+    ".is-scrolling must freeze .msg-acts transitions",
+  );
+}
 
 // 4d) Explicit opt-out: hide copy-and-open ONLY when entry.no_copy_open === true (no frontend body guessing).
 assert.ok(!appSrc.includes("bodyHtmlHasWorkerChip"), "frontend must not guess via bodyHtmlHasWorkerChip");

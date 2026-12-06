@@ -241,14 +241,14 @@
 .inplace-receipt .rr-ico {
   width: 13px; height: 13px; padding: 0; border-radius: 0; flex: none; display: block;
   background: transparent;
-  fill: var(--ok);
+  fill: var(--ok-muted);
   stroke: none;
   opacity: .88;
   transition: fill .14s ease, opacity .18s ease;
 }
 .inplace-receipt.is-queued .rr-ico { opacity: .66; }
 .inplace-receipt:hover .rr-ico {
-  fill: var(--ok);
+  fill: var(--ok-muted);
   opacity: 1;
 }
 .inplace-receipt .ir-val {
@@ -482,7 +482,7 @@
 .silent-ack-slot.is-corner-paw {
   --paw-rest-op: .38;
   position: absolute;
-  top: calc(100% + 5px);
+  top: calc(100% + 8px);
   right: 4px;
   z-index: 4;
   display: inline-flex;
@@ -1043,7 +1043,7 @@ html.is-idle .inplace-receipt .rr-ico {
 .reply-receipt .rr-ico {
   width: 13px; height: 13px; padding: 0; border-radius: 0; flex: none; display: block;
   background: transparent;
-  fill: var(--ok);
+  fill: var(--ok-muted);
   stroke: none;
   opacity: .88;
   transition: fill .14s ease, opacity .18s ease;
@@ -1053,7 +1053,7 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .reply-receipt > summary:hover .rr-ico,
 .reply-receipt[open] > summary .rr-ico {
-  fill: var(--ok);
+  fill: var(--ok-muted);
   opacity: 1;
 }
 .reply-receipt.is-dismissed .rr-ico,
@@ -1113,6 +1113,9 @@ html.is-idle .inplace-receipt .rr-ico {
   font-weight: 500; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   transition: color .14s ease;
+}
+.reply-receipt:not(.is-dismissed):not(.is-superseded):not(.is-replied) > summary > .rr-lbl:lang(zh) + .rr-val {
+  margin-inline-start: -4px;
 }
 .reply-receipt:is(.is-dismissed, .is-superseded) .rr-val {
   color: var(--fg-2); font-weight: 450;

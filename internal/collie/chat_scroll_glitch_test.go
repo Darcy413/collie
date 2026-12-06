@@ -101,10 +101,68 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     !/details\.md-fold\s*>\s*summary::before\s*\{[^}]*will-change:/m.test(src),
     name + ": details.md-fold > summary::before must not declare resting will-change",
   );
-  assert.ok(
-    !/#v-collie\s+\.say:is\(\.has-claps,\s*\.has-downvote,\s*\.has-copy-open\)\s+\.msg-acts\s*>\s*:not\(\.dv-note-btn\)\s*\{[^}]*transition:\s*opacity/m.test(src),
-    name + ": .msg-acts siblings must not run opacity transitions on scroll hover",
-  );
+  // Desktop .msg-acts & reacted-row sibling fade transitions: pure opacity/visibility (plus button color/bg
+  // on siblings), strictly gated to @media (hover: hover) and (prefers-reduced-motion: no-preference),
+  // zero resting will-change/translate3d, placed before .clap-btn so its width transition stays intact,
+  // and frozen by .viewer.chatbg.is-scrolling { transition: none !important; }.
+  {
+    const stripCss = src.replace(/\/\*[\s\S]*?\*\//g, "");
+    const scopedRules = [];
+    (function walk(str, media) {
+      let i = 0;
+      while (i < str.length) {
+        while (i < str.length && /\s/.test(str[i])) i++;
+        if (i >= str.length) break;
+        const brace = str.indexOf("{", i);
+        const semi = str.indexOf(";", i);
+        if (str[i] === "@" && semi >= 0 && (brace < 0 || semi < brace)) { i = semi + 1; continue; }
+        if (brace < 0) break;
+        const head = str.slice(i, brace).trim().replace(/\s+/g, " ");
+        let depth = 1, j = brace + 1;
+        while (j < str.length && depth > 0) { if (str[j] === "{") depth++; else if (str[j] === "}") depth--; j++; }
+        const inner = str.slice(brace + 1, j - 1);
+        if (head.startsWith("@media ")) walk(inner, media ? media + " & " + head : head);
+        else if (head.startsWith("@supports ")) walk(inner, media);
+        else if (!head.startsWith("@")) scopedRules.push({ media, sel: head, body: inner.trim().replace(/\s+/g, " ") });
+        i = j;
+      }
+    })(stripCss, "");
+    const splitTop = (val) => {
+      const out = []; let cur = "", p = 0;
+      for (const ch of val) { if (ch === "(") p++; else if (ch === ")") p--; if (ch === "," && p === 0) { out.push(cur.trim()); cur = ""; } else cur += ch; }
+      if (cur.trim()) out.push(cur.trim());
+      return out;
+    };
+    const isDesktopMotion = (m) => m.includes("hover: hover") && m.includes("prefers-reduced-motion: no-preference");
+    let desktopBarRest = false, desktopBarShow = false, desktopSibRestIdx = -1, desktopSibHoverIdx = -1, desktopClapIdx = -1;
+    scopedRules.forEach((r, idx) => {
+      if (r.sel.includes(".is-scrolling") || r.media.includes("hover: none")) return;
+      const hasTrans = /\btransition\s*:/.test(r.body);
+      const isBar = r.sel.split(",").some((s) => /\.msg-acts(?::[a-z-]+(?:\([^)]*\))?)*\s*$/.test(s.trim()));
+      const isReactedSib = r.sel.includes(".say:is(.has-claps, .has-downvote, .has-copy-open)") && r.sel.includes(".msg-acts > :not(.dv-note-btn)");
+      if (isBar && hasTrans) {
+        assert.ok(isDesktopMotion(r.media), name + ": desktop .msg-acts transition must stay inside @media (hover: hover) and (prefers-reduced-motion: no-preference): " + r.media + " :: " + r.sel);
+        assert.ok(!/\bwill-change\s*:|translate3d\s*\(/i.test(r.body), name + ": desktop .msg-acts must not declare will-change or translate3d: " + r.body);
+        const props = splitTop(r.body.match(/\btransition\s*:\s*([^;]+)/)[1]).map((part) => part.split(/\s+/)[0]);
+        assert.ok(props.length > 0 && props.every((p) => p === "opacity" || p === "visibility"), name + ": desktop .msg-acts transition may only use opacity/visibility, got " + props.join(", "));
+        if (r.body.includes("opacity 110ms ease-out") && r.body.includes("visibility 0ms linear 110ms")) desktopBarRest = true;
+        if (r.body.includes("opacity 150ms ease-out") && r.body.includes("visibility 0ms linear 0ms")) desktopBarShow = true;
+      }
+      if (isReactedSib && hasTrans) {
+        assert.ok(isDesktopMotion(r.media), name + ": reacted-row .msg-acts sibling transition must stay inside @media (hover: hover) and (prefers-reduced-motion: no-preference): " + r.media + " :: " + r.sel);
+        assert.ok(r.sel.includes(":not(.dv-note-btn):not(.copy-open-btn)"), name + ": reacted-row sibling fade must exclude .dv-note-btn and .copy-open-btn");
+        const props = splitTop(r.body.match(/\btransition\s*:\s*([^;]+)/)[1]).map((part) => part.split(/\s+/)[0]);
+        assert.ok(props.every((p) => p === "opacity" || p === "background-color" || p === "color"), name + ": reacted-row sibling fade must only transition opacity/background-color/color, got " + props.join(", "));
+        if (r.body.includes("opacity 110ms ease-out")) desktopSibRestIdx = idx;
+        if (r.body.includes("opacity 140ms ease-out")) desktopSibHoverIdx = idx;
+      }
+      if (isDesktopMotion(r.media) && r.sel.includes(".say.has-downvote:not(.has-claps)") && r.sel.includes(".msg-acts > .clap-btn") && r.body.includes("width .16s")) {
+        desktopClapIdx = idx;
+      }
+    });
+    assert.ok(desktopBarRest && desktopBarShow, name + ": desktop .msg-acts must define 110ms fade-out (with 110ms delayed visibility) and 150ms fade-in");
+    assert.ok(desktopSibRestIdx >= 0 && desktopSibHoverIdx >= 0 && desktopClapIdx > desktopSibHoverIdx, name + ": reacted-row sibling fade rules must precede .clap-btn width transition rule");
+  }
 
   // Desktop >=1001px scroller stays on a single opaque OverflowScrolling layer at rest.
   const dockedIdx = src.indexOf("@media (min-width: 1001px) {\n  #v-collie .viewer.chatbg {");
