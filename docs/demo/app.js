@@ -21968,13 +21968,13 @@
   }
 
   // Clicking 自动化 while integrations or local plugins have errors jumps straight to 接入,
-  // and keeps visible Automation focused on its 3 pure tabs (memory · timers · integrations).
+  // and resets migrated/removed tabs (such as legacy "settings") back to memory.
   const jumpAutoIntegrationsOnErr = () => {
     if (((sup.integrations_summary?.error || 0) + (sup.plugins_summary?.error || 0)) > 0) {
       autoTab = "integrations"; store.set("autoTab", autoTab);
       scrollByRoute.delete("auto:integrations");
       if (view === "auto") { markProgrammaticScroll(); $("#auto-body").scrollTop = 0; openAuto(); }
-    } else if (autoTab === "settings" || autoTab === "inbox") {
+    } else if (!["memory", "timers", "inbox", "integrations"].includes(autoTab)) {
       autoTab = "memory"; store.set("autoTab", autoTab);
     }
   };
