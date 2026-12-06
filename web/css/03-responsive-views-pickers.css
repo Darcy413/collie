@@ -2063,9 +2063,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   transition: scrollbar-color .22s ease;
 }
 .is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
-.side-scroll { scrollbar-color: transparent transparent; }
-.side-scroll:hover, .side-scroll.is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
-:is(.fv-body, .td-body, .wd-thread, .sheet-body, .dp-body, .np-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):is(:hover, .is-scrolling) {
+:is(.fv-body, .td-body, .sheet-body, .dp-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):is(:hover, .is-scrolling) {
   scrollbar-color: var(--scroll-thumb) transparent;
 }
 @media (prefers-contrast: more) {
@@ -2078,12 +2076,34 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   ::-webkit-scrollbar-corner { background: transparent; }
   ::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
   .is-scrolling::-webkit-scrollbar-thumb,
-  :is(.side-scroll, .fv-body, .td-body, .wd-thread, .sheet-body, .dp-body, .np-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):hover::-webkit-scrollbar-thumb {
+  :is(.fv-body, .td-body, .sheet-body, .dp-body, .mc-body, .mem-io-body, .tm-sheet-body, .int-sheet-body, .chp-pop, .model-list, .chp-eng-menu):hover::-webkit-scrollbar-thumb {
     background: var(--scroll-thumb);
   }
 }
 .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: stable both-edges; }
 @media (max-width: 760px) { .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: auto; } }
+/* Visually hide scrollbars on main chat, Worker drawer/fullscreen chat, sidebar Worker list, and notebook floating card while preserving normal wheel/touch/keyboard scrolling. */
+.viewer.chatbg,
+#thread,
+#wd-thread,
+.wd-skel-veil,
+.side-scroll,
+.np-body {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+@supports not (scrollbar-width: none) {
+  .viewer.chatbg::-webkit-scrollbar,
+  #thread::-webkit-scrollbar,
+  #wd-thread::-webkit-scrollbar,
+  .wd-skel-veil::-webkit-scrollbar,
+  .side-scroll::-webkit-scrollbar,
+  .np-body::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
 
 /* a question to you inside a session's thread */
 .ask-card { margin: 10px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; display: grid; gap: 8px; }

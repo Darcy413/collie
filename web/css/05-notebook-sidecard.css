@@ -52,11 +52,13 @@
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 5px 13px 11px;
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   opacity: 1; transform: translate3d(0, 0, 0);
 }
-.np-body:hover { scrollbar-color: var(--scroll-thumb) transparent; }
+@supports not (scrollbar-width: none) {
+  .np-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
+}
 .notepane.is-hidden .np-body { opacity: 0; transform: translate3d(0, -2px, 0); }
 @media (prefers-reduced-motion: no-preference) {
   /* Pure GPU compositor transitions (transform / opacity / clip-path only, 0 per-frame layout reflow) */
