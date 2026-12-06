@@ -190,12 +190,16 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// Fluid Reveal v2 + tall-reply smart scroll + semantic waiting micro-status,
 	// ~822.6 KB gzipped across the five first-screen assets), remained within
 	// 860 KB in v0.4.0 (~845.0 KB gzipped across the five assets with served
-	// /app.js comment stripping), and was raised to 880 KB after long-turn
+	// /app.js comment stripping), was raised to 880 KB after long-turn
 	// earlier-prefix caching, silent-ack monochrome paw micro-confirmation,
 	// bare known-worker chip linkification, and terminal earlier-load 404
-	// handling landed (~862.6 KB gzipped across the five assets); it still
-	// rejects any accidental vendor/eager asset regression.
-	const maxBudgetBytes = 880 * 1024
+	// handling landed (~862.6 KB gzipped across the five assets), and to
+	// 900 KB after the worker drawer linked-topics header + unified engine
+	// icon & friendly model badge, unread-preserving send + return-to-unread
+	// jump pill, and quiet auto-retry timeline notice batches landed together
+	// (~883.6 KB gzipped across the five assets); it still rejects any
+	// accidental vendor/eager asset regression.
+	const maxBudgetBytes = 900 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
 	}
