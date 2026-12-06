@@ -152,7 +152,13 @@ for (const sample of ["", "abc", "http://127.0.0.1:7788", "tok-secret-99887766",
     pending: [{ id: "e70", at: entries[69].at, summary: "确认方案", options: ["好", "先等等"] }],
     pinned: [{ id: "e68", at: entries[67].at, role: "collie", summary: "关键结论" }],
     last_read_entry_id: "e69",
-    workers: [{ name: "w-demo", label: "跑测试", kind: "codex", status: "working", pane_id: "w2:p1" }],
+    workers: [
+      { name: "w-demo", label: "跑测试", kind: "codex", status: "working", pane_id: "w2:p1" },
+      ...Array.from({ length: 45 }, (_, i) => ({
+        name: "ended-" + i, session: "s" + i, status: "gone",
+        ended_at: entries[44 - i].at, created_at: entries[0].at, ended: true,
+      })),
+    ],
     queued: 1,
   };
   const state = {
@@ -182,6 +188,10 @@ for (const sample of ["", "abc", "http://127.0.0.1:7788", "tok-secret-99887766",
   assert.equal(snap.sup.pinned.length, 1);
   assert.equal(snap.sup.last_read_entry_id, "e69");
   assert.equal(snap.state.agents.length, 1);
+  assert.equal(snap.sup.workers[0].name, "w-demo");
+  assert.equal(snap.sup.workers[1].session, "s0", "retain most recently ended session when cache is capped");
+  assert.equal(snap.sup.workers[1].ended_at, entries[44].at);
+  assert.ok(!snap.sup.workers.some(w => w.name === "ended-44"));
 }
 
 // 2c) Strict 200 KB UTF-8 cap: huge Chinese messages auto-trim oldest entries & clip oversized single message.

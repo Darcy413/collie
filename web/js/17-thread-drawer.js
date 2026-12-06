@@ -831,7 +831,7 @@
         : resolveEffectiveWorkerStatus(w, live);
       const lastError = (status === "error" || status === "retrying") ? effectiveAgentLastError(live, w) : "";
       const pane = !ended ? (live?.pane_id || w?.pane_id || "") : "";
-      const past = !pane ? (workerHist(name, w?.created_at || 0) || histByName.get(name)?.[0]?.h || null) : null;
+      const past = !pane ? ((w ? archiveForWorker(w) : workerHist(name, 0)) || (!w?.session ? histByName.get(name)?.[0]?.h : null) || null) : null;
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
       const kind = live?.kind || w?.kind || past?.kind || "";
       const lastActive = Math.max(
