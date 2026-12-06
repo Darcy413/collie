@@ -1533,11 +1533,13 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
 	sp.cancelWorkerRetryLocked(name)
+	sp.cancelWorkerSpawnLocked(name)
 	delete(sp.workerBgCheckAt, name)
 	delete(sp.workerPendingAck, name)
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerLastPrompts, name)
 	delete(sp.authWallPending, name)
+	delete(sp.workerStartupWarned, name)
 	delete(sp.lastScreen, name)
 	delete(sp.workerReportState, name)
 	delete(sp.workerStaleWorking, name)
@@ -1602,11 +1604,13 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
 	sp.cancelWorkerRetryLocked(name)
+	sp.cancelWorkerSpawnLocked(name)
 	delete(sp.workerBgCheckAt, name)
 	delete(sp.workerPendingAck, name)
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerLastPrompts, name)
 	delete(sp.authWallPending, name)
+	delete(sp.workerStartupWarned, name)
 	delete(sp.lastScreen, name)
 	delete(sp.workerReportState, name)
 	delete(sp.workerStaleWorking, name)

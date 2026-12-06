@@ -1455,6 +1455,9 @@ func (s *Server) launchRemoteNodeAgent(ctx context.Context, machine, kind, name,
 	if paneID != "" && name != "" && s.herdr != nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted) {
 		s.herdr.Remember(paneID, name)
 	}
+	if paneID != "" || wsID != "" {
+		notifyWorkspaceCreated(ctx, paneID, wsID)
+	}
 	if resp.StatusCode == http.StatusAccepted {
 		return paneID, wsID, &HerdrError{Code: "agent_not_ready", Message: orStr(out.Warning, kind+" blocked on startup")}
 	}

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -243,6 +244,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		sp.bindEntryTopicLocked(originEntry, topic)
 	}
 	sp.cancelWorkerRetryLocked(name)
+	sp.cancelWorkerSpawnLocked(name)
 	delete(sp.workerTurnAt, name)
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerBgCheckAt, name)
@@ -250,6 +252,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	delete(sp.workerReadyAt, name)
 	delete(sp.workerSeenLive, name)
 	delete(sp.workerMissed, name)
+	delete(sp.workerStartupWarned, name)
 	sp.st.Workers[name] = w
 	if explicitOrigin == "" && (by == "" || by == routerName) {
 		if trig := sp.uniqueRunningTimerTurnTriggerLocked(); trig != nil {
@@ -352,9 +355,68 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			return false
 		}
 	}
+	spawnCtx, spawnCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	sp.mu.Lock()
+	if cur := sp.st.Workers[name]; cur == w && !w.Stopped && !w.Ended {
+		sp.registerWorkerSpawnLocked(w, spawnCancel)
+	} else {
+		spawnCancel()
+	}
+	sp.mu.Unlock()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
+		defer func() {
+			spawnCancel()
+			sp.mu.Lock()
+			sp.clearWorkerSpawnLocked(w)
+			sp.mu.Unlock()
+		}()
+		if spawnCtx.Err() != nil {
+			tell(errors.New("worker stopped"))
+			return
+		}
+		var createdMu sync.Mutex
+		var createdPane, createdWS string
+		ctx := withWorkspaceCreatedCallback(spawnCtx, func(pID, wID string) {
+			createdMu.Lock()
+			if pID != "" {
+				createdPane = pID
+			}
+			if wID != "" {
+				createdWS = wID
+			}
+			createdMu.Unlock()
+
+			sp.mu.Lock()
+			cur := sp.st.Workers[name]
+			stoppedOrGone := cur != w || w.Stopped || w.Ended
+			if !stoppedOrGone {
+				if pID != "" {
+					w.PaneID = pID
+				}
+				if wID != "" {
+					w.WorkspaceID = wID
+					w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, wID)
+				}
+				sp.changedLocked()
+			}
+			hasDB := sp.db != nil
+			sp.mu.Unlock()
+
+			if stoppedOrGone {
+				if wID != "" && wID != prevWS && sp.s != nil && sp.s.herdr != nil {
+					closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": wID}, nil)
+					closeCancel()
+				}
+				if pID != "" && pID != prevPane && sp.s != nil && sp.s.herdr != nil {
+					sp.s.herdr.ForgetPane(pID)
+				}
+				return
+			}
+			if hasDB {
+				sp.flush()
+			}
+		})
 		bin := sp.bin
 		if !m.Local && m.Bin != "" {
 			bin = m.Bin
@@ -402,15 +464,37 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			}
 		}
 		pane, ws, rebound, err = launchIn(dir)
+		createdMu.Lock()
+		if pane == "" {
+			pane = createdPane
+		}
+		if ws == "" {
+			ws = createdWS
+		}
+		createdMu.Unlock()
 		if err != nil && !m.Local && isMissingDirErr(err) && m.Home != "" && dir != m.Home {
 			if ws != "" && ws != prevWS && sp.s != nil && sp.s.herdr != nil {
 				closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
 				closeCancel()
+				if pane != "" && pane != prevPane {
+					sp.s.herdr.ForgetPane(pane)
+				}
 			}
+			createdMu.Lock()
+			createdPane, createdWS = "", ""
+			createdMu.Unlock()
 			origDir := dir
 			dir = m.Home
 			pane, ws, rebound, err = launchIn(dir)
+			createdMu.Lock()
+			if pane == "" {
+				pane = createdPane
+			}
+			if ws == "" {
+				ws = createdWS
+			}
+			createdMu.Unlock()
 			var retryHE *HerdrError
 			if err == nil || (errors.As(err, &retryHE) && retryHE.Code == "agent_not_ready") {
 				fbNote := fmt.Sprintf("目录 %s 在 %s 上不存在，已自动回退到家目录 %s", origDir, m.Name, dir)
@@ -439,41 +523,75 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			}
 		}
 		isCLIAuthErr := errors.As(err, &authErr)
+
+		// Re-check worker state before tearing down the workspace: if the
+		// startup watchdog already escalated a live dialog to "blocked" and
+		// cancelled spawnCtx, keep the workspace open and proceed to brief queuing.
+		sp.mu.Lock()
+		curPre := sp.st.Workers[name]
+		alreadyBlocked := curPre == w && !w.Stopped && !w.Ended && w.Status == "blocked"
+		alreadyStoppedOrEnded := curPre != w || w.Stopped || w.Ended
+		if alreadyBlocked && err != nil && !isCLIAuthErr {
+			blocked = true
+		}
+		sp.mu.Unlock()
+
 		if pane != "" && (err == nil || blocked) {
 			sp.s.herdr.RememberRun(pane, model, effort)
 		}
 		closedFailedWS := false
-		if err != nil && !blocked && ws != "" && ws != prevWS && sp.s != nil && sp.s.herdr != nil {
+		if err != nil && !blocked && !alreadyStoppedOrEnded && ws != "" && ws != prevWS && sp.s != nil && sp.s.herdr != nil {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			cerr := sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
 			closeCancel()
 			if cerr == nil || isHerdrNotFoundErr(cerr) {
 				closedFailedWS = true
+				if pane != "" && pane != prevPane {
+					sp.s.herdr.ForgetPane(pane)
+				}
 			} else {
 				log.Printf("spawn %s: cleanup failed workspace %s: %v", name, ws, cerr)
 			}
 		}
 		sp.mu.Lock()
-		if cur := sp.st.Workers[name]; cur != w || w.Stopped {
-			stopped := w.Stopped
+		if cur := sp.st.Workers[name]; cur != w || w.Stopped || w.Ended {
+			stopped := cur == w && w.Stopped
 			sp.mu.Unlock()
-			if ws != "" && !closedFailedWS && (!rebound || stopped) && sp.s != nil && sp.s.herdr != nil {
-				sp.s.herdr.Call(context.Background(), "workspace.close", map[string]any{"workspace_id": ws}, nil)
+			if ws != "" && ws != prevWS && !closedFailedWS && (!rebound || stopped) && sp.s != nil && sp.s.herdr != nil {
+				closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
+				closeCancel()
+				if pane != "" && pane != prevPane {
+					sp.s.herdr.ForgetPane(pane)
+				}
 			}
 			tell(errors.New("worker stopped"))
 			return
 		}
+		delete(sp.workerStartupWarned, w.Name)
 		if err != nil && !blocked {
 			// Preserve the prior pane/workspace anchor when a spawn/resume fails
 			// so a follow-up stop or resume never loses track of the original pane.
+			// If cleanup failed to close the new workspace, retain its pane/ws so
+			// follow-up stop/GC can still clean it up; if cleanup succeeded, clear
+			// the early-bound IDs so we don't keep pointers to a closed workspace.
 			if prevPane != "" || prevWS != "" {
 				w.PaneID, w.WorkspaceID = prevPane, prevWS
-				if ws != "" && !closedFailedWS {
-					w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+				if ws != "" && ws != prevWS {
+					if closedFailedWS {
+						w.WorkspaceHistory = remove(w.WorkspaceHistory, ws)
+					} else {
+						w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+					}
 				}
 			} else if !closedFailedWS {
 				w.PaneID, w.WorkspaceID = pane, ws
 				w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+			} else {
+				w.PaneID, w.WorkspaceID = "", ""
+				if ws != "" {
+					w.WorkspaceHistory = remove(w.WorkspaceHistory, ws)
+				}
 			}
 			errText := err.Error()
 			if isCLIAuthErr {
@@ -499,8 +617,13 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			}
 			return
 		}
-		w.PaneID, w.WorkspaceID = pane, ws
-		w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+		if pane != "" {
+			w.PaneID = pane
+		}
+		if ws != "" {
+			w.WorkspaceID = ws
+			w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, ws)
+		}
 		if rebound {
 			if w.Session == "" && prevSess != "" {
 				w.Session = prevSess
@@ -529,7 +652,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			resumeBase := sp.captureLocalWorkerBaseline(ctx, &cp)
 			resumeBase.resumed = true
 			sp.mu.Lock()
-			if cur := sp.st.Workers[name]; cur != w || w.Stopped {
+			if cur := sp.st.Workers[name]; cur != w || w.Stopped || w.Ended {
 				sp.mu.Unlock()
 				tell(errors.New("worker stopped"))
 				return

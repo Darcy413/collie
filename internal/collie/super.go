@@ -171,7 +171,75 @@ type workerRuntime struct {
 	workerPendingAck           map[string]pendingWorkerDelivery  // worker → post-delivery consumption verification state
 	workerReportState          map[string]workerReportTrack      // worker → post-report activity tracker for automatic mid-turn vs closing detection
 	workerStaleWorking         map[string]workerStaleWorkingMark // worker → stale herdr "working" status override after mid-response API error
+	workerSpawnCancels         map[string]workerSpawnHandle      // worker → in-flight SpawnWithTopic cancellation handle
+	workerStartupWarned        map[string]time.Time              // worker → when startup watchdog warning was emitted (dedup)
+	workerStartupSoftTimeout   time.Duration                     // optional test override for startup watchdog soft threshold
+	workerStartupHardTimeout   time.Duration                     // optional test override for startup watchdog hard threshold
+	startingRecoveryPending    bool                              // DB-loaded starting workers waiting for herdr/node to answer
 	gc                         workerGCState
+}
+
+type workerSpawnHandle struct {
+	w      *Worker
+	cancel context.CancelFunc
+}
+
+const (
+	defaultWorkerStartupSoftTimeout = 75 * time.Second
+	defaultWorkerStartupHardTimeout = 3 * time.Minute
+)
+
+func (sp *Super) startupSoftTimeout() time.Duration {
+	if sp != nil && sp.workerStartupSoftTimeout > 0 {
+		return sp.workerStartupSoftTimeout
+	}
+	return defaultWorkerStartupSoftTimeout
+}
+
+func (sp *Super) startupHardTimeout() time.Duration {
+	if sp != nil && sp.workerStartupHardTimeout > 0 {
+		return sp.workerStartupHardTimeout
+	}
+	return defaultWorkerStartupHardTimeout
+}
+
+func (sp *Super) registerWorkerSpawnLocked(w *Worker, cancel context.CancelFunc) {
+	if sp == nil || w == nil || w.Name == "" || cancel == nil {
+		return
+	}
+	if sp.workerSpawnCancels == nil {
+		sp.workerSpawnCancels = map[string]workerSpawnHandle{}
+	}
+	sp.workerSpawnCancels[w.Name] = workerSpawnHandle{w: w, cancel: cancel}
+}
+
+func (sp *Super) clearWorkerSpawnLocked(w *Worker) {
+	if sp == nil || w == nil || w.Name == "" {
+		return
+	}
+	if cur, ok := sp.workerSpawnCancels[w.Name]; ok && cur.w == w {
+		delete(sp.workerSpawnCancels, w.Name)
+	}
+}
+
+func (sp *Super) cancelWorkerSpawnLocked(name string) {
+	if sp == nil || name == "" {
+		return
+	}
+	if cur, ok := sp.workerSpawnCancels[name]; ok {
+		delete(sp.workerSpawnCancels, name)
+		if cur.cancel != nil {
+			cur.cancel()
+		}
+	}
+}
+
+func (sp *Super) isWorkerSpawningLocked(w *Worker) bool {
+	if sp == nil || w == nil || w.Name == "" {
+		return false
+	}
+	cur, ok := sp.workerSpawnCancels[w.Name]
+	return ok && cur.w == w
 }
 
 // dreamHandover tracks memory handover, nightly/manual dream consolidation,

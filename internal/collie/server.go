@@ -1248,6 +1248,27 @@ func (s *Server) preparePaneLaunch(ctx context.Context, machine, kind, paneID, n
 	return explicitSess
 }
 
+type workspaceCreatedCtxKey struct{}
+
+// withWorkspaceCreatedCallback attaches a hook invoked immediately after
+// CreateWorkspace returns a pane and workspace ID, before readiness polling
+// begins, so callers can persist IDs and react to concurrent stops right away.
+func withWorkspaceCreatedCallback(ctx context.Context, fn func(paneID, wsID string)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, workspaceCreatedCtxKey{}, fn)
+}
+
+func notifyWorkspaceCreated(ctx context.Context, paneID, wsID string) {
+	if ctx == nil || (paneID == "" && wsID == "") {
+		return
+	}
+	if fn, ok := ctx.Value(workspaceCreatedCtxKey{}).(func(paneID, wsID string)); ok && fn != nil {
+		fn(paneID, wsID)
+	}
+}
+
 // startAgent creates a workspace in cwd and starts a herdr agent in its pane.
 // An "agent_not_ready" error means the agent is up but sitting on a dialog.
 func (s *Server) startAgent(ctx context.Context, machine, herdrKind, name, cwd, label string, args []string) (paneID, wsID string, err error) {
@@ -1296,6 +1317,13 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 	wsID, paneID, err = s.herdr.CreateWorkspace(ctx, machine, cwd, label)
 	if err != nil {
 		return "", "", false, err
+	}
+	if name != "" && paneID != "" {
+		s.herdr.Remember(paneID, name)
+	}
+	notifyWorkspaceCreated(ctx, paneID, wsID)
+	if ctx.Err() != nil {
+		return paneID, wsID, false, ctx.Err()
 	}
 	explicitSess := s.preparePaneLaunch(ctx, machine, herdrKind, paneID, name, cwd, initialPrompt, launchArgs)
 	// A brand-new shell needs a moment to reach its prompt; retry until herdr
@@ -1389,7 +1417,11 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 				}
 				closeCancel()
 			}
+			if paneID != "" && paneID != rPane {
+				s.herdr.ForgetPane(paneID)
+			}
 			s.herdr.Remember(rPane, name)
+			notifyWorkspaceCreated(ctx, rPane, rWS)
 			return rPane, rWS, true, nil
 		} else if retryStart {
 			delay := s.nameTakenDelay
@@ -1476,6 +1508,13 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 	if err != nil {
 		return "", "", err
 	}
+	if name != "" && paneID != "" {
+		s.herdr.Remember(paneID, name)
+	}
+	notifyWorkspaceCreated(ctx, paneID, wsID)
+	if ctx.Err() != nil {
+		return paneID, wsID, ctx.Err()
+	}
 	explicitSess := s.preparePaneLaunch(ctx, machine, trustKind, paneID, name, cwd, initialPrompt, args)
 	s.markCustomCommandPane(paneID)
 
@@ -1490,7 +1529,11 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 	cmdLine := buildCustomCommandLine(ov, herdrKind, args, targetHome)
 
 	// Wait briefly for the shell PTY to initialize, then submit the launch command.
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+		return paneID, wsID, ctx.Err()
+	case <-time.After(150 * time.Millisecond):
+	}
 	sendErr := s.herdr.Call(ctx, "pane.send_input", map[string]any{
 		"pane_id": paneID,
 		"text":    cmdLine,
@@ -1593,6 +1636,13 @@ func (s *Server) startBridgeAgent(ctx context.Context, machine, kind, name, cwd,
 	if err != nil {
 		return "", "", err
 	}
+	if name != "" && paneID != "" {
+		s.herdr.Remember(paneID, name)
+	}
+	notifyWorkspaceCreated(ctx, paneID, wsID)
+	if ctx.Err() != nil {
+		return paneID, wsID, ctx.Err()
+	}
 	s.preparePaneLaunch(ctx, machine, kind, paneID, name, cwd, "", args)
 	cmdArgs := []string{s.collieBinFor(machine), "_bridge", kind, "--name", name}
 	if machine == "" {
@@ -1610,7 +1660,11 @@ func (s *Server) startBridgeAgent(ctx context.Context, machine, kind, name, cwd,
 	cmdLine := strings.Join(quoted, " ")
 
 	// Wait briefly for the shell PTY to initialize, then launch the bridge.
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+		return paneID, wsID, ctx.Err()
+	case <-time.After(150 * time.Millisecond):
+	}
 	sendErr := s.herdr.Call(ctx, "pane.send_input", map[string]any{
 		"pane_id": paneID,
 		"text":    cmdLine,

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1951,13 +1953,40 @@ func isClaudeSecurityNotesScreen(screen string) bool {
 	return !a.idleBelow && a.after <= maxBelowMenu && isSingleEnterContinueChoice(a)
 }
 
+func (sp *Super) isRouterOwnDir(dir string) bool {
+	if sp == nil || strings.TrimSpace(dir) == "" || strings.TrimSpace(sp.dir) == "" {
+		return false
+	}
+	cleanDir := filepath.Clean(dir)
+	if cleanDir == filepath.Clean(sp.routerDir()) {
+		return true
+	}
+	if rr := sp.resolvedRouterDir(); rr != "" {
+		if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil && filepath.Clean(resolved) == rr {
+			return true
+		}
+	}
+	return false
+}
+
 // answerTrust picks "Yes, I trust this folder" / "Trust and continue" when
 // pane shows a folder-trust dialog for dir, the folder Collie started that
 // agent in. Under bypass mode, it also safely dismisses Codex's "Hooks need
 // review" startup prompt by picking "Continue without trusting" (or Esc skip),
 // never trusting unreviewed hooks and never entering the "Review hooks" submenu.
+// When AskPermissions is enabled, non-router directories are strictly refused
+// so Collie never sends keys on behalf of the human.
 func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil || pane == "" {
+		return false
+	}
+	isRouterDir := sp.isRouterOwnDir(dir)
 	sp.mu.Lock()
+	ask := sp.st != nil && sp.st.Settings.AskPermissions
+	if ask && !isRouterDir {
+		sp.mu.Unlock()
+		return false
+	}
 	if sp.lastTrust == nil {
 		sp.lastTrust = map[string]time.Time{}
 	}
@@ -1966,17 +1995,16 @@ func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
 		return false
 	}
 	sp.lastTrust[pane] = time.Now()
-	ask := sp.st != nil && sp.st.Settings.AskPermissions
 	sp.mu.Unlock()
 
 	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
 	if err != nil {
 		return false
 	}
-	if (!ask || (dir != "" && dir == sp.routerDir())) && isClaudeSecurityNotesScreen(rr.Text) {
+	if (!ask || isRouterDir) && isClaudeSecurityNotesScreen(rr.Text) {
 		return sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"enter"}}, nil) == nil
 	}
-	if trustDialogFor(rr.Text, dir, sp.s.tilde(dir)) {
+	if (!ask || isRouterDir) && screenAsks(rr.Text) && trustDialogFor(rr.Text, dir, sp.s.tilde(dir)) {
 		for _, c := range parseApproval(rr.Text).Choices {
 			if isTrustChoice(c.Label) {
 				return sp.choose(ctx, pane, c) == nil
@@ -2039,15 +2067,146 @@ func pickChoice(a Approval, want string) (Choice, bool) {
 	return Choice{}, false
 }
 
-// trustDialogFor: the screen asks whether to trust a folder, and names dir
-// (as given, with ~, or by its last part: the screen may show the path a
-// symlink resolves to).
-func trustDialogFor(screen, dir, tilde string) bool {
-	if !strings.Contains(strings.ToLower(screen), "trust") || dir == "" {
-		return false
-	}
-	if strings.Contains(screen, dir) || strings.Contains(screen, tilde) {
+func isPathContByte(b byte, allowUpperBoundary bool) bool {
+	if !allowUpperBoundary && b >= 'A' && b <= 'Z' {
 		return true
 	}
-	return regexp.MustCompile(`(?m)/` + regexp.QuoteMeta(path.Base(dir)) + `/?\s*$`).MatchString(screen)
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '/'
+}
+
+func containsTrustPath(text, cand string, allowUpperBoundary bool) bool {
+	cand = strings.TrimRight(strings.TrimSpace(cand), "/")
+	if cand == "" || cand == "~" {
+		return false
+	}
+	off := 0
+	for {
+		idx := strings.Index(text[off:], cand)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		end := pos + len(cand)
+		prevOK := pos == 0 || !isPathContByte(text[pos-1], false)
+		nextOK := end == len(text) || !isPathContByte(text[end], allowUpperBoundary)
+		if !nextOK && text[end] == '/' {
+			nextOK = end+1 == len(text) || !isPathContByte(text[end+1], allowUpperBoundary)
+		}
+		if prevOK && nextOK {
+			return true
+		}
+		off = pos + 1
+	}
+}
+
+// trustDialogFor: the screen asks whether to trust a folder, and names dir
+// (as given, symlink-resolved, with ~, line-wrapped across a narrow terminal,
+// or by its last segment when a symlink prefix differs).
+func trustDialogFor(screen, dir, tilde string) bool {
+	if !strings.Contains(strings.ToLower(screen), "trust") || strings.TrimSpace(dir) == "" {
+		return false
+	}
+	cleanDir := filepath.Clean(dir)
+	var exactCands []string
+	var bases []string
+	addCand := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "~" || p == "/" {
+			return
+		}
+		if !slices.Contains(exactCands, p) {
+			exactCands = append(exactCands, p)
+		}
+		if b := path.Base(filepath.ToSlash(p)); b != "" && b != "." && b != "/" && b != "~" && !slices.Contains(bases, b) {
+			bases = append(bases, b)
+		}
+	}
+	addCand(cleanDir)
+	if tilde != "" && tilde != "~" {
+		addCand(tilde)
+	}
+	if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil && resolved != "" {
+		addCand(filepath.Clean(resolved))
+	}
+	for _, cand := range exactCands {
+		if containsTrustPath(screen, cand, false) {
+			return true
+		}
+	}
+
+	rawLines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	norm := make([]string, len(rawLines))
+	for i, l := range rawLines {
+		norm[i] = strings.TrimSpace(strings.Trim(strings.TrimSpace(l), "│┃|"))
+	}
+
+	// Join contiguous non-frame paragraphs without newlines so narrow-terminal
+	// hard-wrapped paths (including paths with spaces) still match exact candidates.
+	var para strings.Builder
+	checkPara := func() bool {
+		if para.Len() == 0 {
+			return false
+		}
+		s := para.String()
+		para.Reset()
+		for _, cand := range exactCands {
+			if containsTrustPath(s, cand, true) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, l := range norm {
+		if l == "" || frameRe.MatchString(l) || ruleRe.MatchString(l) {
+			if checkPara() {
+				return true
+			}
+			continue
+		}
+		para.WriteString(l)
+	}
+	if checkPara() {
+		return true
+	}
+
+	// Progressive path-line joiner handles wrapped symlinked paths where the
+	// prefix differs (e.g. remote host or mock path) and only /<base> matches.
+	for i, l := range norm {
+		if !strings.HasPrefix(l, "/") && !strings.HasPrefix(l, "~/") {
+			continue
+		}
+		joined := l
+		for step := 0; step < 4; step++ {
+			trimmed := strings.TrimRight(joined, "/")
+			for _, cand := range exactCands {
+				if trimmed == strings.TrimRight(cand, "/") {
+					return true
+				}
+			}
+			for _, base := range bases {
+				if strings.HasSuffix(trimmed, "/"+base) {
+					return true
+				}
+			}
+			if i+step+1 >= len(norm) {
+				break
+			}
+			next := norm[i+step+1]
+			if next == "" || frameRe.MatchString(next) || ruleRe.MatchString(next) ||
+				cursorRe.MatchString(next) || numberedRe.MatchString(next) ||
+				hintRe.MatchString(next) || strings.ContainsAny(next, " \t") {
+				break
+			}
+			joined += next
+		}
+	}
+
+	normText := strings.Join(norm, "\n")
+	for _, base := range bases {
+		re := regexp.MustCompile(`(?m)/` + regexp.QuoteMeta(base) + `/?\s*$`)
+		if re.MatchString(screen) || re.MatchString(normText) {
+			return true
+		}
+	}
+	return false
 }

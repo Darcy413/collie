@@ -307,12 +307,14 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 	wk.IdleSince = nil
 	wk.Status = "gone"
 	sp.cancelWorkerRetryLocked(wk.Name)
+	sp.cancelWorkerSpawnLocked(wk.Name)
 	delete(sp.noAgent, wk.Name)
 	delete(sp.workerBgCheckAt, wk.Name)
 	delete(sp.workerReadyAt, wk.Name)
 	delete(sp.workerSeenLive, wk.Name)
 	delete(sp.workerMissed, wk.Name)
 	delete(sp.workerReportState, wk.Name)
+	delete(sp.workerStartupWarned, wk.Name)
 	sp.clearWorkerBlockedLocked(wk.Name)
 	if wkCopy.PaneID != "" {
 		sp.recordRecentlyClosedPaneLocked(wkCopy.PaneID, now)
@@ -489,6 +491,71 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				wsToPane[cand.WorkspaceID] = cand.PaneID
 			}
 		}
+		if (len(closeWS) == 0 || prevStatus == "starting" || wkCopy.WorkspaceID == "") && !isHubSystemName(wkCopy.Name) {
+			if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+				return 200, map[string]any{"ok": true, "superseded": true}
+			}
+			wkMachine := workerMachineID(&wkCopy)
+			if wss, err := s.herdr.Workspaces(stopCtx); err == nil {
+				otherActiveWS := map[string]bool{}
+				otherActivePane := map[string]bool{}
+				sp.mu.Lock()
+				if _, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); !ok {
+					sp.mu.Unlock()
+					return 200, map[string]any{"ok": true, "superseded": true}
+				}
+				for _, ow := range sp.st.Workers {
+					if ow == nil || ow.Name == wkCopy.Name || ow.Ended || ow.Stopped {
+						continue
+					}
+					if ow.WorkspaceID != "" {
+						otherActiveWS[ow.WorkspaceID] = true
+					}
+					if ow.PaneID != "" {
+						otherActivePane[ow.PaneID] = true
+					}
+				}
+				sp.mu.Unlock()
+
+				var machinePanes []Pane
+				if ps, perr := s.herdr.PanesOnMachine(stopCtx, wkMachine); perr == nil {
+					machinePanes = ps
+				}
+				for _, ws := range wss {
+					if ws.ID == "" || ws.Label != wkCopy.Name || machineOf(ws.ID) != wkMachine {
+						continue
+					}
+					if otherActiveWS[ws.ID] {
+						continue
+					}
+					if owner := wsOwner[ws.ID]; owner != "" && owner != wkCopy.Name {
+						continue
+					}
+					ownedByOtherPane := false
+					var wsPanes []string
+					for _, p := range machinePanes {
+						if p.WorkspaceID != ws.ID {
+							continue
+						}
+						if otherActivePane[p.ID] {
+							ownedByOtherPane = true
+							break
+						}
+						wsPanes = append(wsPanes, p.ID)
+					}
+					if ownedByOtherPane {
+						continue
+					}
+					closeWS = appendUniqueWorkspace(closeWS, ws.ID)
+					for _, pid := range wsPanes {
+						closedPanes = appendUniqueWorkspace(closedPanes, pid)
+						if wsToPane[ws.ID] == "" {
+							wsToPane[ws.ID] = pid
+						}
+					}
+				}
+			}
+		}
 	}
 	var failedCloseWS []string
 	var failedCloseErrs []string
@@ -573,8 +640,10 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 	cur, sameGen := sp.workerMatchesGenerationLocked(workerName, wk, createdAt)
 	if sameGen {
 		sp.cancelWorkerRetryLocked(cur.Name)
+		sp.cancelWorkerSpawnLocked(cur.Name)
 		delete(sp.noAgent, cur.Name)
 		delete(sp.workerBgCheckAt, cur.Name)
+		delete(sp.workerStartupWarned, cur.Name)
 		sp.clearWorkerBlockedLocked(cur.Name)
 		for _, pid := range closedPanes {
 			sp.recordRecentlyClosedPaneLocked(pid, closeAt)
