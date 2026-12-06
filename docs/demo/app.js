@@ -11338,8 +11338,6 @@
     en: "Your call",
   });
   const DELEGATE_OPT_DUP_RE = /(?:就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\b(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))\b)/i;
-  const DELEGATE_HIGH_RISK_PROSE_RE = /(?:发群|群发|发到(?:群|飞书|slack|github|gitlab|邮件|频道)|发给(?:对方|群|大家|全员|团队|用户|客户|同事|外部|作者|好友|联系人)|外发|对外发[送布]|群公告|推群|推送到群|回复群|回复对方|发邮件|发送邮件|发表评论|发评论|发信|确认发[送布出]?|立即发[送布出信]|直接发[送布出]|发送草稿|发版|正式发[版布]|打\s*tag|创建\s*release|推(?:送到?)?\s*(?:github|远程|远端|origin|main|master|线上)|强推|强制推送|上线|部署到?(?:线上|生产)|热替|删除|删库|删表|强删|清空|清除全部|覆盖|覆写|销毁|抹除|擦除|卸载|合并|合入\s*(?:main|master|主干|主分支)|强制重置|回滚线上|停服|下线|注销|吊销|撤销权限|付款|支付|转账|扣款|打款|下单|购买|充值|退款|提现|结算|签约|批准|审批通过|\b(?:confirm\s+(?:send|sending|delete|deletion|merge|publish|release|payment|purchase|transfer|overwrite|deploy)|send\s+(?:now|draft|email|mail|message|reply|to\s+group|externally)|post\s+(?:comment|reply|notice|announcement)|broadcast|notify\s+(?:group|team|all|users|customers)|release|deploy(?:\s+to\s+prod(?:uction)?)?|ship\s+to\s+prod|force[\s-]?push|git\s+push|push\s+(?:to\s+)?(?:origin|remote|main|master|github|prod(?:uction)?)|merge(?:\s+(?:pr|mr|branch|into|to|now|code))?|delete|purge|wipe|clear\s+all|erase|destroy|drop\s+(?:table|database|collection)|truncate|overwrite|hard\s+reset|rm\s+-rf|uninstall|revoke|terminate|shut\s*down|pay|payment|purchase|checkout|transfer\s+(?:funds|money)|refund|billing|approve\s+(?:send|payment|expense|access|request|release|merge)|grant\s+access|rotate\s+(?:key|secret|token))\b)/i;
-  const DELEGATE_HIGH_RISK_OPT_RE = /(?:^(?:发送|发出|发出去|发回复|回复对方|发布|上线|合并|删除|清空|覆盖|付款|支付|转账|下单|确认发送|确认删除|确认合并|确认覆盖|确认付款|确认支付|确认上线|确认发布|批准|通过审批)$|发送(?:消息|回复|邮件|草稿|评论|通知|公告)|确认(?:发送|执行|删除|合并|覆盖|付款|支付|发布|上线)|^(?:send|send\s+it|post|post\s+it|publish|merge|delete|wipe|clear|overwrite|pay|approve|confirm)$)/i;
   function delegateDecisionLabel() {
     const fallback = curLang() === "en" ? DELEGATE_DECISION_COPY.en : DELEGATE_DECISION_COPY.zh;
     return tx(DELEGATE_DECISION_COPY.key, fallback);
@@ -11363,9 +11361,6 @@
     }
     return DELEGATE_OPT_DUP_RE.test(norm);
   }
-  function stripDecisionCodeFences(raw) {
-    return String(raw || "").replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, "\n");
-  }
   function hasExternalApprovalContext(e, allEntries = null) {
     if (!e || typeof e !== "object") return false;
     if (String(e.approval_action || "").trim()) return true;
@@ -11380,18 +11375,6 @@
     }
     return false;
   }
-  function isHighRiskDecisionCard(e, optList) {
-    for (let i = 0; i < optList.length; i++) {
-      const raw = String(optList[i] || "").trim();
-      const norm = normalizeDecisionOptionText(raw);
-      if (DELEGATE_HIGH_RISK_PROSE_RE.test(raw) || DELEGATE_HIGH_RISK_OPT_RE.test(norm)) return true;
-    }
-    const topic = String(e?.topic || "").trim();
-    if (topic && DELEGATE_HIGH_RISK_PROSE_RE.test(topic)) return true;
-    const prose = stripDecisionCodeFences(e?.text || "").trim();
-    if (prose && DELEGATE_HIGH_RISK_PROSE_RE.test(prose)) return true;
-    return false;
-  }
   function shouldShowDelegateDecisionBtn(e, optList, allEntries = null) {
     if (!e || e.role !== "collie" || !e.id) return false;
     if (!Array.isArray(optList) || optList.length < 2) return false;
@@ -11399,7 +11382,6 @@
     if (e.tone === "quota-switch" || e.tone === "peer-note") return false;
     if (optList.some((o) => isDelegateDecisionOption(o))) return false;
     if (hasExternalApprovalContext(e, allEntries)) return false;
-    if (isHighRiskDecisionCard(e, optList)) return false;
     return true;
   }
   function inlinePillLayout(text) {

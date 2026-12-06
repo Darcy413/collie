@@ -186,6 +186,7 @@ for (const [label, app] of [["web/app.js", webAppSrc], ["docs/demo/app.js", demo
   assert.ok(app.includes("const DELEGATE_DECISION_COPY = Object.freeze("), label + ": single copy constant exists");
   assert.ok(app.includes('zh: "就决定交给你了"') && app.includes('en: "Your call"'), label + ": constant holds zh/en copy");
   assert.ok(app.includes("function shouldShowDelegateDecisionBtn("), label + ": eligibility helper exists");
+  assert.ok(!app.includes("DELEGATE_HIGH_RISK_PROSE_RE") && !app.includes("DELEGATE_HIGH_RISK_OPT_RE") && !app.includes("isHighRiskDecisionCard"), label + ": keyword high-risk hiding guardrail removed");
   assert.ok(app.includes('const PAW_SVG_INNER = \x60<g transform="rotate(-16 12 12)">'), label + ": shared PAW_SVG_INNER applies unified -16deg playful tilt across all UI paws");
   assert.ok(app.includes("const ICON_DELEGATE_PAW =") && app.includes('class="reply-delegate-paw"'), label + ": delegate paw icon constant exists");
   assert.ok(app.includes('class="reply-opt reply-opt-delegate"'), label + ": delegate chip uses .reply-opt.reply-opt-delegate");
@@ -434,8 +435,8 @@ async function runSuite(label, appSrc, i18nSrc) {
     assert.equal(T.shouldShowDelegateDecisionBtn(tc.e, tc.e.options, [extOriginEntry, tc.e]), false, label + ": external approval context (" + tc.name + ") must be exempt");
   }
 
-  // 5) High-risk action keywords in options / text / topic -> exempt.
-  const highRiskCards = [
+  // 5) Regular >=2-option cards with formerly filtered action keywords now uniformly show the delegate chip.
+  const keywordCards = [
     { name: "发群", e: { id: "hr1", role: "collie", text: "公告已拟好，发群吗？", options: ["发群", "先不发"] } },
     { name: "外发", e: { id: "hr2", role: "collie", text: "对外草稿就绪", options: ["外发", "取消"] } },
     { name: "发版", e: { id: "hr3", role: "collie", text: "v0.4.0 验收完成", options: ["直接发版", "先等等"] } },
@@ -450,17 +451,19 @@ async function runSuite(label, appSrc, i18nSrc) {
     { name: "EN send", e: { id: "hr12", role: "collie", text: "Draft reply ready", options: ["Send", "Cancel"] } },
     { name: "EN pay", e: { id: "hr13", role: "collie", text: "Invoice ready for checkout", options: ["Pay now", "Skip"] } },
   ];
-  for (const tc of highRiskCards) {
-    assert.equal(T.shouldShowDelegateDecisionBtn(tc.e, tc.e.options, [tc.e]), false, label + ": high-risk card (" + tc.name + ") must be exempt");
+  for (const tc of keywordCards) {
+    assert.equal(T.shouldShowDelegateDecisionBtn(tc.e, tc.e.options, [tc.e]), true, label + ": regular card with keyword (" + tc.name + ") must show delegate chip");
+    const html = T.replyOptsMarkup(tc.e, 0, [tc.e], new Set([tc.e.id]));
+    assert.ok(html.includes('class="reply-opt reply-opt-delegate"'), label + ": markup for (" + tc.name + ") renders delegate chip");
   }
 
-  // 6) Code-fence safety: harmless prose + code snippet mentioning delete stays eligible.
+  // 6) Code-fence prose stays eligible.
   const codeCard = {
     id: "ecode", role: "collie",
     text: "两种写法你更喜欢哪一种？\n" + "\x60\x60\x60js\n// delete unused key\nconst a = 1;\n\x60\x60\x60",
     options: ["写法 A", "写法 B"],
   };
-  assert.equal(T.shouldShowDelegateDecisionBtn(codeCard, codeCard.options, [codeCard]), true, label + ": code fence keywords must not falsely exempt normal prose");
+  assert.equal(T.shouldShowDelegateDecisionBtn(codeCard, codeCard.options, [codeCard]), true, label + ": code fence prose stays eligible");
 
   // 7) Click flow: sends pick=true with 「就决定交给你了」, settles receipt, clears bottom pending bar!
   const card10 = { id: "e10", role: "collie", text: "按钮间距选哪种？", at: nowIso, options: ["宽松 12px", "紧凑 8px"] };
