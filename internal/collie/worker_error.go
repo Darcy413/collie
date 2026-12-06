@@ -1260,19 +1260,21 @@ func (sp *Super) workerRetryWaitsFor(errInfo workerAPIError) []time.Duration {
 }
 
 func (sp *Super) handleWorkerAPIErrorLocked(w *Worker, errInfo workerAPIError, summary string) {
-	if w == nil || errInfo.Message == "" {
+	if w == nil || w.Ended || w.Stopped || errInfo.Message == "" {
 		return
 	}
 	delete(sp.workerBgCheckAt, w.Name)
 	delete(sp.workerPendingAck, w.Name)
 	delete(sp.workerPromptAt, w.Name)
+	delete(sp.workerStartupWarned, w.Name)
+	sp.clearWorkerBlockedLocked(w.Name)
 	waits := sp.workerRetryWaitsFor(errInfo)
 	if errInfo.Retryable && !sp.st.Settings.Paused && w.RetryCount < len(waits) {
 		wait := waits[w.RetryCount]
 		w.RetryCount++
-		w.Status = "retrying"
 		w.LastError = errInfo.Message
 		w.IdleSince = nil
+		sp.transitionWorkerStatusLocked(w, workerStatusRetrying, workerTransitionAPIErrorRetry)
 		sp.scheduleWorkerRetryLocked(w.Name, wait, errInfo.Message)
 		sp.changedLocked()
 		log.Printf("worker %s: transient API error (%s); scheduling retry %d/%d in %s", w.Name, errInfo.Message, w.RetryCount, len(waits), wait)
@@ -1466,17 +1468,22 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 // the inbox so Collie can take over, switch engines, or summarize for the human
 // in plain language — without injecting raw error cards into chat:main.
 func (sp *Super) failWorkerAPIErrorLocked(w *Worker, errMsg, summary string, retriesAttempted int) {
-	if w == nil {
+	if w == nil || w.Ended || w.Stopped {
 		return
 	}
 	sp.cancelWorkerRetryLocked(w.Name)
+	delete(sp.workerBgCheckAt, w.Name)
+	delete(sp.workerPendingAck, w.Name)
+	delete(sp.workerPromptAt, w.Name)
+	delete(sp.workerStartupWarned, w.Name)
+	sp.clearWorkerBlockedLocked(w.Name)
 	errMsg = clip(strings.TrimSpace(errMsg), 200)
 	if errMsg == "" {
 		errMsg = "model API error"
 	}
-	w.Status = "error"
 	w.LastError = errMsg
 	w.IdleSince = nil
+	sp.transitionWorkerStatusLocked(w, workerStatusError, workerTransitionAPIErrorFailed)
 
 	retryNote := ""
 	if retriesAttempted > 0 {
@@ -1532,28 +1539,18 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	}
 	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
-	sp.cancelWorkerRetryLocked(name)
-	sp.cancelWorkerSpawnLocked(name)
-	delete(sp.workerBgCheckAt, name)
-	delete(sp.workerPendingAck, name)
-	delete(sp.workerPromptAt, name)
+	sp.clearWorkerEndedRuntimeLocked(name)
 	delete(sp.workerLastPrompts, name)
-	delete(sp.authWallPending, name)
-	delete(sp.workerStartupWarned, name)
-	delete(sp.lastScreen, name)
-	delete(sp.workerReportState, name)
-	delete(sp.workerStaleWorking, name)
-	sp.clearWorkerBlockedLocked(name)
 	errMsg := formatWorkerCLIAuthError(kind)
-	w.Status = "error"
 	w.LastError = errMsg
 	w.Note = errMsg
 	if w.Session == "" {
 		w.StartupFailed = true
 	}
-	now := time.Now()
+	now := sp.now()
 	w.markEnded(now)
 	w.IdleSince = &now
+	sp.transitionWorkerStatusLocked(w, workerStatusError, workerTransitionCLIAuthWall)
 	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	sp.ingestLocked("worker", thread, name, formatWorkerCLIAuthTrigger(name, kind, rule), "", "", name)
 	sp.changedLocked()
@@ -1603,28 +1600,18 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	}
 	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
-	sp.cancelWorkerRetryLocked(name)
-	sp.cancelWorkerSpawnLocked(name)
-	delete(sp.workerBgCheckAt, name)
-	delete(sp.workerPendingAck, name)
-	delete(sp.workerPromptAt, name)
+	sp.clearWorkerEndedRuntimeLocked(name)
 	delete(sp.workerLastPrompts, name)
-	delete(sp.authWallPending, name)
-	delete(sp.workerStartupWarned, name)
-	delete(sp.lastScreen, name)
-	delete(sp.workerReportState, name)
-	delete(sp.workerStaleWorking, name)
-	sp.clearWorkerBlockedLocked(name)
 	errMsg := fmt.Sprintf("额度已耗尽：%s", clip(msg, 200))
-	w.Status = "error"
-	w.markEnded(sp.now())
+	now := sp.now()
+	w.markEnded(now)
 	w.LastError = errMsg
 	w.Note = errMsg
 	if w.Session == "" {
 		w.StartupFailed = true
 	}
-	now := time.Now()
 	w.IdleSince = &now
+	sp.transitionWorkerStatusLocked(w, workerStatusError, workerTransitionHardQuota)
 	sp.ingestLocked("worker", thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), "", "", name)
 	sp.changedLocked()
 	sp.mu.Unlock()
@@ -1766,10 +1753,12 @@ func (sp *Super) noteWorkerPrompted(paneOrName string) {
 	sp.markWorkerPostReportWorkLocked(w.Name)
 	sp.workerPromptAt[w.Name] = now
 	sp.workerTurnAt[w.Name] = now
-	if w.Status == "error" || w.Status == "retrying" || w.Status == "waiting" {
-		w.Status = "idle"
+	if w.Status == workerStatusError || w.Status == workerStatusRetrying || w.Status == workerStatusWaiting {
+		sp.clearWorkerBlockedLocked(w.Name)
+		delete(sp.workerStartupWarned, w.Name)
 		w.LastError = ""
 		w.RetryCount = 0
+		sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionManualPrompt)
 		sp.changedLocked()
 	} else if w.RetryCount > 0 || w.LastError != "" {
 		w.LastError = ""

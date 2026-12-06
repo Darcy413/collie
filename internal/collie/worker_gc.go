@@ -285,7 +285,7 @@ func (sp *Super) gcReadyLocked(now time.Time) (time.Duration, bool) {
 	if idleMin <= 0 || sp.st.Settings.Paused || sp.handover != nil || sp.dream != nil || sp.hubUpdating {
 		return 0, false
 	}
-	if !sp.gc.startedAt.IsZero() && now.Sub(sp.gc.startedAt) < gcDur(sp.gc.gracePeriod, defaultWorkerGCGracePeriod) {
+	if grace := gcDur(sp.gc.gracePeriod, defaultWorkerGCGracePeriod); grace > 0 && !sp.gc.startedAt.IsZero() && now.Sub(sp.gc.startedAt) < grace {
 		return 0, false
 	}
 	return time.Duration(idleMin) * time.Minute, true
@@ -812,7 +812,6 @@ func (sp *Super) finalizeHibernatedWorker(name string, old *Worker, createdAt ti
 		sp.mu.Unlock()
 		return false
 	}
-	sp.cancelWorkerRetryLocked(name)
 	if latest := sp.workerLastActiveLocked(w); latest.After(lastAct) {
 		lastAct = latest
 	}
@@ -821,6 +820,7 @@ func (sp *Super) finalizeHibernatedWorker(name string, old *Worker, createdAt ti
 			w.Machine = m
 		}
 	}
+	sp.clearWorkerEndedRuntimeLocked(name)
 	w.markEnded(now)
 	w.Hibernating, w.StartupFailed = false, false
 	if !lastAct.IsZero() {
@@ -829,11 +829,11 @@ func (sp *Super) finalizeHibernatedWorker(name string, old *Worker, createdAt ti
 	}
 	w.PaneID, w.WorkspaceID = "", ""
 	if fault {
-		w.Status = "failed"
+		sp.transitionWorkerStatusLocked(w, workerStatusFailed, workerTransitionGCReapFault)
 	} else if !w.ReportAt.IsZero() {
-		w.Status = "done"
+		sp.transitionWorkerStatusLocked(w, workerStatusDone, workerTransitionGCHibernated)
 	} else {
-		w.Status = "idle"
+		sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionGCHibernated)
 	}
 	for _, th := range sp.st.Threads {
 		if th != nil {

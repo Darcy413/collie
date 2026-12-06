@@ -65,7 +65,7 @@ type Worker struct {
 	// Run is the model and effort it was launched with, settings' defaults
 	// applied; "" is the agent's own default. Nil for workers from before.
 	Run        *[2]string `json:"run,omitempty"`
-	Status     string     `json:"status"` // starting | working | idle | done | blocked | error | retrying | unknown | gone | failed
+	Status     string     `json:"status"` // starting | working | idle | done | blocked | waiting | error | retrying | unknown | gone | failed
 	Note       string     `json:"note,omitempty"`
 	LastError  string     `json:"last_error,omitempty"`
 	RetryCount int        `json:"retry_count,omitempty"`
@@ -110,9 +110,9 @@ type Worker struct {
 	cwdFallbackNote string
 }
 
-// markEnded preserves the first end time across repeated stops and later cleanup.
+// markEnded preserves the first non-zero end time across repeated stops and later cleanup.
 func (w *Worker) markEnded(at time.Time) {
-	if !w.Ended {
+	if !w.Ended || w.EndedAt.IsZero() {
 		w.EndedAt = at
 	}
 	w.Ended = true

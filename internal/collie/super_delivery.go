@@ -891,11 +891,13 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		paneID := ""
 		if w := sp.st.Workers[target]; w != nil && !w.Ended {
 			paneID = w.PaneID
-			if w.Status == "error" || w.Status == "retrying" || w.Status == "waiting" {
-				w.Status = "idle"
-			}
 			w.LastError = ""
 			w.RetryCount = 0
+			if w.Status == workerStatusError || w.Status == workerStatusRetrying || w.Status == workerStatusWaiting {
+				sp.clearWorkerBlockedLocked(target)
+				delete(sp.workerStartupWarned, target)
+				sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionPromptDelivered)
+			}
 		}
 		deliveredIDs := make([]string, 0, len(list))
 		for _, t := range list {
