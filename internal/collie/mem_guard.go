@@ -1362,6 +1362,7 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 	}
 	prevStatus := w.Status
 	prevIdle := w.IdleSince
+	prevStartupFailed := w.StartupFailed
 	subs := sp.workerSubscribersLocked(w.Name)
 	if wkCopy.Session != "" && strings.TrimSpace(w.Session) == "" {
 		w.Session = wkCopy.Session
@@ -1372,13 +1373,11 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 	w.Hibernating = false
 	w.StartupFailed = false
 	w.IdleSince = nil
-	w.Status = "gone"
 	w.PaneID = ""
 	w.WorkspaceID = ""
 	w.WorkspaceHistory = remove(w.WorkspaceHistory, ws.WorkspaceID)
-	sp.cancelWorkerRetryLocked(w.Name)
-	sp.cancelWorkerSpawnLocked(w.Name)
-	sp.clearWorkerBlockedLocked(w.Name)
+	sp.clearWorkerEndedRuntimeLocked(w.Name)
+	sp.transitionWorkerStatusLocked(w, workerStatusGone, workerTransitionMemGuardStop)
 	sp.recordRecentlyClosedPaneLocked(ws.PaneID, now)
 	for _, th := range sp.st.Threads {
 		if th != nil {
@@ -1411,11 +1410,12 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 			cur.Stopped = false
 			cur.Ended = false
 			cur.EndedAt = time.Time{}
-			cur.Status = prevStatus
+			cur.StartupFailed = prevStartupFailed
 			cur.IdleSince = prevIdle
 			cur.PaneID = ws.PaneID
 			cur.WorkspaceID = ws.WorkspaceID
 			cur.WorkspaceHistory = appendUniqueWorkspace(cur.WorkspaceHistory, ws.WorkspaceID)
+			sp.transitionWorkerStatusLocked(cur, prevStatus, workerTransitionStopRollback)
 			for _, tid := range subs {
 				if th := sp.st.Threads[tid]; th != nil && !slices.Contains(th.Subscribers, cur.Name) {
 					th.Subscribers = append(th.Subscribers, cur.Name)

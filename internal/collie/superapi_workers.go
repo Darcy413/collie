@@ -184,10 +184,14 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	}
 	t := sp.ingestLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
 	sp.cancelWorkerRetryLocked(body.To)
-	if wk.Status == "retrying" || wk.Status == "error" {
-		wk.Status = "idle"
+	delete(sp.workerStaleWorking, body.To)
+	if wk.Status == workerStatusRetrying || wk.Status == workerStatusError {
+		sp.clearWorkerBlockedLocked(body.To)
+		delete(sp.workerBgCheckAt, body.To)
+		delete(sp.workerStartupWarned, body.To)
 		wk.LastError = ""
 		wk.RetryCount = 0
+		sp.transitionWorkerStatusLocked(wk, workerStatusIdle, workerTransitionManualSend)
 		sp.changedLocked()
 	}
 	sp.touchWorkerActivityLocked(body.To, time.Now(), true)
@@ -278,8 +282,17 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.Worker]
+	var paneID, workerName, workerThread string
+	var wkCreatedAt time.Time
+	valid := wk != nil && !wk.Ended && !wk.Stopped && wk.PaneID != ""
+	if valid {
+		paneID = wk.PaneID
+		workerName = wk.Name
+		workerThread = wk.Thread
+		wkCreatedAt = wk.CreatedAt
+	}
 	sp.mu.Unlock()
-	if wk == nil || wk.Ended || wk.PaneID == "" {
+	if !valid {
 		writeJSON(w, 404, map[string]any{"error": "no running worker " + body.Worker})
 		return
 	}
@@ -288,9 +301,9 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(strings.TrimSpace(body.Choice), "esc") {
 		// Always allow escaping non-standard submenus/banners (e.g. Codex hooks
 		// detail tables or startup overlays) even when screenAsks() is false.
-		err = s.herdr.Call(r.Context(), "pane.send_keys", map[string]any{"pane_id": wk.PaneID, "keys": []string{"esc"}}, nil)
+		err = s.herdr.Call(r.Context(), "pane.send_keys", map[string]any{"pane_id": paneID, "keys": []string{"esc"}}, nil)
 	} else {
-		rr, readErr := s.herdr.Read(r.Context(), wk.PaneID, "detection", "text", 0)
+		rr, readErr := s.herdr.Read(r.Context(), paneID, "detection", "text", 0)
 		if readErr != nil {
 			fail(w, readErr)
 			return
@@ -309,15 +322,17 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "no single choice matches " + strconv.Quote(body.Choice), "choices": list})
 			return
 		}
-		label, err = strings.Join(strings.Fields(c.Label), " "), sp.choose(r.Context(), wk.PaneID, c)
+		label, err = strings.Join(strings.Fields(c.Label), " "), sp.choose(r.Context(), paneID, c)
 	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	sp.mu.Lock()
-	sp.noteAnsweredLocked(wk)
-	sp.addEntryLocked("event", wk.Thread, "替 "+wk.Name+" 选了："+clip(label, 80), wk.Name, "info")
+	if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, wkCreatedAt); ok && !cur.Ended && !cur.Stopped {
+		sp.noteAnsweredLocked(cur)
+		sp.addEntryLocked("event", workerThread, "替 "+workerName+" 选了："+clip(label, 80), workerName, "info")
+	}
 	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "picked": label})
 }
