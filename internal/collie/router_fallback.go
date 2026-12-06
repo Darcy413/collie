@@ -512,6 +512,7 @@ func (sp *Super) postQuotaSwitchRecoveryCard(
 	sp.setRouterFallbackLocked(nextFB)
 	sp.recordBlockedTriggersLocked(blocked)
 	sp.markMissedChatTriggersLocked(blocked, time.Time{}, cloneDeliverAfter(sp.routerTurnDeliverAfter), "quota", now)
+	sp.settleRunningTimerTriggersLocked(blocked, timerRunStatusFailed, firstLine(rawErr), now)
 	sp.routerTurnTriggers = nil
 	sp.routerTurnDeliverAfter = nil
 	sp.clearActiveTurnCheckpointLocked()

@@ -527,16 +527,124 @@ type Quote struct {
 	SourceHandoff bool   `json:"source_handoff,omitempty"` // copied app-handoff hint from the quoted entry
 }
 
+const (
+	maxTimerRuns            = 10
+	timerRunSummaryMaxRunes = 80
+	timerRunOrphanTimeout   = 30 * time.Minute
+
+	timerRunStatusRunning    = "running"
+	timerRunStatusReplied    = "replied"
+	timerRunStatusDispatched = "dispatched"
+	timerRunStatusSilent     = "silent"
+	timerRunStatusSkipped    = "skipped"
+	timerRunStatusFailed     = "failed"
+)
+
+// TimerRun records one recent execution of a custom timer or official routine.
+type TimerRun struct {
+	TriggerID string     `json:"trigger_id,omitempty"`
+	FiredAt   time.Time  `json:"fired_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	Status    string     `json:"status"` // running | replied | dispatched | silent | skipped | failed
+	Summary   string     `json:"summary,omitempty"`
+	EntryID   string     `json:"entry_id,omitempty"`
+	Worker    string     `json:"worker,omitempty"`
+}
+
+func cloneTimerRuns(in []TimerRun) []TimerRun {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]TimerRun, len(in))
+	for i, r := range in {
+		if r.EndedAt != nil {
+			t := *r.EndedAt
+			r.EndedAt = &t
+		}
+		out[i] = r
+	}
+	return out
+}
+
+func cleanTimerRunSummary(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return ""
+	}
+	if len(s) <= timerRunSummaryMaxRunes || utf8.RuneCountInString(s) <= timerRunSummaryMaxRunes {
+		return s
+	}
+	limit := timerRunSummaryMaxRunes - 1
+	n := 0
+	for i := range s {
+		if n == limit {
+			return strings.TrimRightFunc(s[:i], unicode.IsSpace) + "…"
+		}
+		n++
+	}
+	return s
+}
+
+func prependTimerRun(runs []TimerRun, run TimerRun) []TimerRun {
+	run.Summary = cleanTimerRunSummary(run.Summary)
+	if run.EndedAt != nil {
+		t := *run.EndedAt
+		run.EndedAt = &t
+	}
+	keep := len(runs)
+	if keep >= maxTimerRuns {
+		keep = maxTimerRuns - 1
+	}
+	out := make([]TimerRun, 0, keep+1)
+	out = append(out, run)
+	for i := 0; i < keep; i++ {
+		r := runs[i]
+		if r.EndedAt != nil {
+			t := *r.EndedAt
+			r.EndedAt = &t
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func convergeOrphanTimerRuns(runs []TimerRun, now time.Time) bool {
+	changed := false
+	for i := range runs {
+		if runs[i].Status == timerRunStatusRunning && !runs[i].FiredAt.IsZero() && now.Sub(runs[i].FiredAt) > timerRunOrphanTimeout {
+			end := now
+			runs[i].Status = timerRunStatusFailed
+			runs[i].EndedAt = &end
+			changed = true
+		}
+	}
+	return changed
+}
+
 type Timer struct {
-	ID      string     `json:"id"`
-	Spec    string     `json:"spec"` // "in 30m" | "every 2h" | "daily 09:00" | "weekdays 09:00" | "weekly mon,thu 09:00" | "at 2026-11-18 09:00"
-	Thread  string     `json:"thread"`
-	Target  string     `json:"target,omitempty"` // worker name; empty = router
-	Text    string     `json:"text"`
-	NextRun time.Time  `json:"next_run"`
-	LastRun *time.Time `json:"last_run,omitempty"`
-	Enabled bool       `json:"enabled"`
-	Owner   string     `json:"owner,omitempty"`
+	ID        string     `json:"id"`
+	Spec      string     `json:"spec"` // "in 30m" | "every 2h" | "daily 09:00" | "weekdays 09:00" | "weekly mon,thu 09:00" | "at 2026-11-18 09:00"
+	Thread    string     `json:"thread"`
+	Target    string     `json:"target,omitempty"` // worker name; empty = router
+	Text      string     `json:"text"`
+	NextRun   time.Time  `json:"next_run"`
+	LastRun   *time.Time `json:"last_run,omitempty"`
+	Enabled   bool       `json:"enabled"`
+	Owner     string     `json:"owner,omitempty"`
+	FireCount int        `json:"fire_count,omitempty"`
+	Runs      []TimerRun `json:"runs,omitempty"`
 }
 
 // Policy is the deterministic fast-path filter for one trigger source.

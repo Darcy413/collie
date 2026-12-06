@@ -7238,6 +7238,8 @@
     ].join("|");
   }
 
+  let pendingJumpEntry = null;
+
   function route() {
     closePick();
     closeDirPick(false);
@@ -7296,6 +7298,10 @@
         const wantThread = pendingOpenThread;
         pendingOpenThread = null;
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+      } else if (next === "collie" && pendingJumpEntry) {
+        const wantEntry = pendingJumpEntry;
+        pendingJumpEntry = null;
+        jumpToEntry(wantEntry);
       }
       return;
     }
@@ -7389,7 +7395,9 @@
       pendingOpenWorker = null;
       const wantThread = pendingOpenThread;
       pendingOpenThread = null;
-      const savedThread = !wantThread && wasExistingIdx ? threadByIdx.get(navCur) : null;
+      const wantEntry = pendingJumpEntry;
+      pendingJumpEntry = null;
+      const savedThread = !wantThread && !wantEntry && wasExistingIdx ? threadByIdx.get(navCur) : null;
       const superEl = $("#super-thread");
       const sc = superEl?.parentElement || null;
       const needRebuild = !superBodyKey || (canPatchSuperDom(superEl) && !superEl?.firstElementChild);
@@ -7449,13 +7457,19 @@
         openWorkerDrawer(wantWorker);
       } else if (wantThread?.rootId) {
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+      } else if (wantEntry) {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => { if (view === "collie") jumpToEntry(wantEntry); });
+        } else {
+          jumpToEntry(wantEntry);
+        }
       } else if (savedThread?.rootId) {
         openThreadDrawer(savedThread.rootId, "", savedThread.anchorId || savedThread.rootId, {
           restoreScrollTop: savedThread.scrollTop,
           immediate: true,
         });
       }
-      if (!narrow() && ($("#super-search")?.hidden ?? true) && !activeThreadRoot && !activeWorkerKey && !openInlineDecisionId) $("#super-input").focus({ preventScroll: true });
+      if (!narrow() && ($("#super-search")?.hidden ?? true) && !activeThreadRoot && !activeWorkerKey && !openInlineDecisionId && !wantEntry) $("#super-input").focus({ preventScroll: true });
     }
     if (!cachePreAuth) {
       if (next === "auto") openAuto(saved);
@@ -22805,6 +22819,7 @@
   let inboxThread = "";
   let inboxRoutesOpen = false;
   const inboxExpanded = new Set();
+  const timerRunsOpen = new Set();
   let inboxLoadSeq = 0;
   let inboxPeerNames = {};
   let inboxPeersPromise = null;
@@ -23670,6 +23685,7 @@
   function computeTimersSig(c) {
     return JSON.stringify({
       t: c?.timers || [],
+      rr: c?.routineRuns || null,
       ec: c?.endedCount || 0,
       el: c?.endedList || [],
       em: !!c?.endedHasMore,
@@ -23862,6 +23878,7 @@
           const hasEndedMeta = typeof r.ended_count === "number";
           cacheObj = {
             timers: r.timers || [],
+            routineRuns: (r.routine_runs && typeof r.routine_runs === "object") ? r.routine_runs : {},
             activeCount: typeof r.active_count === "number" ? r.active_count : null,
             endedCount: hasEndedMeta ? r.ended_count : null,
             endedHasMore: hasEndedMeta ? (prevEndedList.length > 0 ? prevEndedList.length < r.ended_count : !!r.ended_has_more) : false,
@@ -23881,6 +23898,14 @@
         const endedOpen = body._renderedTab === "timers" && !!body.querySelector("details[data-ended-timers][open]");
         const liveRecFold = body._renderedTab === "timers" ? body.querySelector("#tm-rec-fold") : null;
         if (liveRecFold) recommendedFoldOpen = !!liveRecFold.open;
+        if (body._renderedTab === "timers") {
+          body.querySelectorAll?.("details[data-tm-runs-key]").forEach((d) => {
+            const rk = d.dataset?.tmRunsKey;
+            if (!rk) return;
+            if (d.open) timerRunsOpen.add(rk);
+            else timerRunsOpen.delete(rk);
+          });
+        }
         applyAutoBodyMode(body, "timers");
         body._timersSig = sig;
         body._renderedTab = "timers";
@@ -33161,11 +33186,92 @@
 
   const TIMERS_ENDED_PAGE = 40;
   let timersEndedLoading = false;
+  let activeRenderRoutineRuns = null;
+  const TIMER_RUN_STATUS_ZH = {
+    running: "运行中",
+    replied: "已汇报",
+    dispatched: "已派单",
+    silent: "静默",
+    skipped: "跳过",
+    failed: "失败",
+  };
+  function timerRunStatusLabel(st) {
+    const k = String(st || "").trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(TIMER_RUN_STATUS_ZH, k)
+      ? tx("timer.runSt." + k, TIMER_RUN_STATUS_ZH[k])
+      : (k || tx("timer.runSt.silent", "静默"));
+  }
+  function formatTimerRunClock(iso) {
+    const d = iso ? new Date(iso) : null;
+    if (!d || isNaN(d.getTime())) return "";
+    const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    return sameDay ? hm : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hm}`;
+  }
+  function renderTimerRunsHTML(runs, key) {
+    if (!Array.isArray(runs) || runs.length === 0) return "";
+    const shown = runs.slice(0, 10);
+    const latest = shown[0] || {};
+    const latestSt = String(latest.status || "silent").trim().toLowerCase();
+    const latestTime = formatTimerRunClock(latest.fired_at || latest.ended_at);
+    const latestStLbl = timerRunStatusLabel(latestSt);
+    const lastLabel = latestTime
+      ? tx("timer.runLast", "上次 {time} · {status}", { time: latestTime, status: latestStLbl })
+      : latestStLbl;
+    const isOpen = !!key && timerRunsOpen.has(key);
+    const itemsHTML = shown.map((run) => {
+      const st = String(run?.status || "silent").trim().toLowerCase();
+      const stLbl = timerRunStatusLabel(st);
+      const tm = formatTimerRunClock(run?.fired_at || run?.ended_at);
+      const entryId = String(run?.entry_id || "").trim();
+      const worker = String(run?.worker || "").trim();
+      const sumRaw = String(run?.summary || "").replace(/\s+/g, " ").trim();
+      const sumText = sumRaw || (st === "dispatched" && worker ? worker : "");
+      let linkHTML = "";
+      if (entryId) {
+        linkHTML = `<button type="button" class="tm-run-link" data-tm-jump-entry="${esc(entryId)}">${esc(tx("timer.runViewReply", "查看回复 ↗"))}</button>`;
+      } else if (worker && st !== "silent" && st !== "skipped" && st !== "failed") {
+        linkHTML = `<button type="button" class="tm-run-link" data-tm-open-worker="${esc(worker)}">${esc(tx("timer.runViewWorker", "看任务 ↗"))}</button>`;
+      }
+      return `<li class="tm-run-item">
+        <span class="tm-run-dot is-${esc(st)}" aria-hidden="true"></span>
+        <time class="tm-run-time"${run?.fired_at ? ` datetime="${esc(run.fired_at)}"` : ""}>${esc(tm)}</time>
+        <span class="tm-run-st is-${esc(st)}">${esc(stLbl)}</span>${sumText ? `
+        <span class="tm-run-sum" title="${esc(sumText)}">${esc(sumText)}</span>` : ""}${linkHTML ? `
+        ${linkHTML}` : ""}
+      </li>`;
+    }).join("");
+    return `<details class="tm-runs" data-tm-runs-key="${esc(key)}"${isOpen ? " open" : ""}>
+      <summary class="tm-runs-sum">
+        <span class="tm-run-dot is-${esc(latestSt)}" aria-hidden="true"></span>
+        <span class="tm-runs-last">${esc(lastLabel)}</span>
+        <span class="tm-runs-recent">${esc(tx("timer.runsRecent", "近 {n} 次", { n: shown.length }))}<span class="tm-runs-chev" aria-hidden="true"></span></span>
+      </summary>
+      <ul class="tm-runs-list">${itemsHTML}</ul>
+    </details>`;
+  }
+  function openEntryFromAnywhere(entryId) {
+    const eid = String(entryId || "").trim();
+    if (!eid) return;
+    if (view === "collie") {
+      jumpToEntry(eid);
+      return;
+    }
+    pendingJumpEntry = eid;
+    if (location.hash === "#/collie") {
+      route();
+    } else {
+      location.hash = "#/collie";
+      if (view !== "collie") route();
+    }
+  }
   function renderTimerRowHTML(t) {
     const meta = [
       t.enabled ? tx("timer.nextRun", "下次 {time}", { time: when(t.next_run) }) : t.last_run ? tx("timer.lastRun", "上次 {time}", { time: when(t.last_run) }) : tx("st.ended", "已结束"),
       t.owner ? (t.owner === "you" ? tx("timer.ownerYou", "你设的") : tx("timer.ownerOther", "{owner} 设的", { owner: t.owner })) : "",
     ].filter(Boolean);
+    const runsHTML = renderTimerRunsHTML(t.runs, "timer:" + t.id);
     return `<li class="tm-row${t.enabled ? "" : " is-ended"}">
       <div class="tm-row-head">
         <span class="sdot ${t.enabled ? "connected" : "disabled"}" aria-hidden="true"></span>
@@ -33176,7 +33282,7 @@
         </button>
       </div>
       <div class="tm-row-meta">${meta.map((m) => `<span>${esc(m)}</span>`).join('<span class="tm-sep" aria-hidden="true">·</span>')}</div>
-      <div class="tm-row-text">${esc(t.text)}</div>
+      <div class="tm-row-text">${esc(t.text)}</div>${runsHTML ? `\n      ${runsHTML}` : ""}
     </li>`;
   }
   function timersHTML(ts = [], opts = {}) {
@@ -33199,7 +33305,16 @@
     const endedHasMore = opts.endedHasMore || endedTotal > endedList.length;
     const hasCustomTimers = active.length > 0;
     const recOpen = typeof opts.recommendedOpen === "boolean" ? opts.recommendedOpen : recommendedFoldOpen;
-    const recSection = recommendedRoutinesHTML(opts.routines, { collapsible: hasCustomTimers, open: recOpen });
+    const prevRenderRoutineRuns = activeRenderRoutineRuns;
+    activeRenderRoutineRuns = (opts.routineRuns && typeof opts.routineRuns === "object")
+      ? opts.routineRuns
+      : (opts.routine_runs && typeof opts.routine_runs === "object" ? opts.routine_runs : null);
+    let recSection = "";
+    try {
+      recSection = recommendedRoutinesHTML(opts.routines, { collapsible: hasCustomTimers, open: recOpen });
+    } finally {
+      activeRenderRoutineRuns = prevRenderRoutineRuns;
+    }
     const customSection = `<h4 class="tm-custom-title">${esc(tx("auto.timersCustomTitle", "自定义定时"))}</h4>
       <div class="tm-bar">
         <span class="tm-bar-stat">${esc(active.length ? tx("timer.activeStat", "启用中 · {n}", { n: active.length }) : tx("timer.barTitle", "定时任务"))}</span>
@@ -33480,8 +33595,15 @@
       ? PROACTIVE_INTERVAL_HOURS
       : [...PROACTIVE_INTERVAL_HOURS, pc.interval_hours].sort((a, b) => a - b);
     const intervalOpts = intervalChoices.map((h) => `<option value="${h}"${pc.interval_hours === h ? " selected" : ""}>${esc(tx("set.proactiveEveryHours", "每 {n} 小时", { n: h }))}</option>`).join("");
+    const routineRunsMap = (opts.routineRuns && typeof opts.routineRuns === "object")
+      ? opts.routineRuns
+      : (opts.routine_runs && typeof opts.routine_runs === "object" ? opts.routine_runs : activeRenderRoutineRuns);
+    const mbRuns = renderTimerRunsHTML(routineRunsMap?.morning_brief, "routine:morning_brief");
+    const wrRuns = renderTimerRunsHTML(routineRunsMap?.weekly_review, "routine:weekly_review");
+    const sfRuns = renderTimerRunsHTML(routineRunsMap?.stale_follow, "routine:stale_follow");
+    const pcRuns = renderTimerRunsHTML(routineRunsMap?.proactive_checkin, "routine:proactive_checkin");
     const rowsHTML = `<div class="set-routines" aria-label="${esc(tx("set.routinesAria", "官方定时"))}">
-        <div class="set-routine-row${mb.enabled ? " is-on" : ""}">
+        <div class="set-routine-row${mb.enabled ? " is-on" : ""}${mbRuns ? " has-runs" : ""}">
           <div class="set-routine-copy">
             <label class="set-routine-title" for="routine-morning-enabled">${esc(tx("set.morningTitle", "每日晨报"))}</label>
             <small id="routine-morning-desc">${esc(tx("set.morningDesc", "大主线进度 + 近 24h 完工、在跑、待拍板与今日节点，无事零打扰"))}</small>
@@ -33489,9 +33611,9 @@
           <div class="set-routine-ctls">
             <input type="time" class="set-routine-time" name="morning_brief_at" value="${esc(mb.at)}" aria-label="${esc(tx("set.morningTimeAria", "每日晨报时间"))}" aria-describedby="routine-morning-desc">
             <input type="checkbox" switch class="set-switch" id="routine-morning-enabled" name="morning_brief_enabled" aria-describedby="routine-morning-desc"${mb.enabled ? " checked" : ""}>
-          </div>
+          </div>${mbRuns ? `\n          ${mbRuns}` : ""}
         </div>
-        <div class="set-routine-row${wr.enabled ? " is-on" : ""}">
+        <div class="set-routine-row${wr.enabled ? " is-on" : ""}${wrRuns ? " has-runs" : ""}">
           <div class="set-routine-copy">
             <label class="set-routine-title" for="routine-weekly-enabled">${esc(tx("set.weeklyTitle", "每周复盘"))}</label>
             <small id="routine-weekly-desc">${esc(tx("set.weeklyDesc", "汇总本周主线跃迁、超一周搁置债与下周主攻；与晨报同点自动合并为一条"))}</small>
@@ -33500,9 +33622,9 @@
             <select class="set-routine-day" name="weekly_review_day" data-pick="compact" data-title="${esc(tx("set.weeklyDayTitle", "每周复盘日期"))}" aria-label="${esc(tx("set.weeklyDayAria", "每周复盘星期"))}">${dayOpts}</select>
             <input type="time" class="set-routine-time" name="weekly_review_at" value="${esc(wr.at)}" aria-label="${esc(tx("set.weeklyTimeAria", "每周复盘时间"))}" aria-describedby="routine-weekly-desc">
             <input type="checkbox" switch class="set-switch" id="routine-weekly-enabled" name="weekly_review_enabled" aria-describedby="routine-weekly-desc"${wr.enabled ? " checked" : ""}>
-          </div>
+          </div>${wrRuns ? `\n          ${wrRuns}` : ""}
         </div>
-        <div class="set-routine-row${sf.enabled ? " is-on" : ""}">
+        <div class="set-routine-row${sf.enabled ? " is-on" : ""}${sfRuns ? " has-runs" : ""}">
           <div class="set-routine-copy">
             <label class="set-routine-title" for="routine-stale-enabled">${esc(tx("set.staleTitle", "滞留事项轻提醒"))}</label>
             <small id="routine-stale-desc">${esc(tx("set.staleDesc", "工作日检查超 24h 待拍板或超 48h 未推进任务，无滞留静默跳过"))}</small>
@@ -33511,7 +33633,7 @@
             <span class="set-routine-cadence" aria-hidden="true">${esc(tx("timer.modeWeekdays", "工作日"))}</span>
             <input type="time" class="set-routine-time" name="stale_follow_at" value="${esc(sf.at)}" aria-label="${esc(tx("set.staleTimeAria", "滞留事项轻提醒时间"))}" aria-describedby="routine-stale-desc">
             <input type="checkbox" switch class="set-switch" id="routine-stale-enabled" name="stale_follow_enabled" aria-describedby="routine-stale-desc"${sf.enabled ? " checked" : ""}>
-          </div>
+          </div>${sfRuns ? `\n          ${sfRuns}` : ""}
         </div>
         <div class="set-routine-row${pc.enabled ? " is-on" : ""} set-routine-proactive">
           <div class="set-routine-main">
@@ -33542,7 +33664,7 @@
                 <textarea class="set-routine-prompt" name="proactive_checkin_prompt" rows="3" placeholder="${esc(tx("set.proactivePromptPh", "留空使用官方默认：对照 memory/okr.md 与 memory/tasks/ 检查就绪或闲置项，并结合近期进展提炼 1–2 条高价值建议；零新增严格静默。"))}" aria-label="${esc(tx("set.proactivePromptAria", "主动参谋自定义巡盘文案"))}">${esc(pc.prompt || "")}</textarea>
               </label>
             </div>
-          </details>
+          </details>${pcRuns ? `\n          ${pcRuns}` : ""}
         </div>
       </div>`;
     if (opts.collapsible) {
@@ -34500,6 +34622,14 @@
       proactiveExtraOpen = !!d.open;
       return;
     }
+    if (d.hasAttribute("data-tm-runs-key")) {
+      const rk = d.dataset?.tmRunsKey;
+      if (rk) {
+        if (d.open) timerRunsOpen.add(rk);
+        else timerRunsOpen.delete(rk);
+      }
+      return;
+    }
     if (!d.open) return;
     if (d.classList.contains("mem-done") && d.hasAttribute("data-done-lazy")) {
       loadMoreDoneMemory(d, { reset: true });
@@ -34955,6 +35085,14 @@
         memImportFile.value = "";
         memImportFile.click();
       }
+      return;
+    }
+    if (t.dataset.tmJumpEntry) {
+      openEntryFromAnywhere(t.dataset.tmJumpEntry);
+      return;
+    }
+    if (t.dataset.tmOpenWorker) {
+      openWorkerFromAnywhere({ worker: t.dataset.tmOpenWorker });
       return;
     }
     if (t.dataset.delTimer) {

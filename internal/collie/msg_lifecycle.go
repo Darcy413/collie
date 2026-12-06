@@ -510,11 +510,13 @@ func (sp *Super) reconcileRestoredRouterTurnLocked(live map[string]liveAgent, lo
 			return
 		}
 		ids := triggerIDSlice(unanswered)
+		allTurnIDs := append([]string(nil), sp.routerTurnTriggers...)
 		asked := sp.routerAskedAt
 		da := cloneDeliverAfter(sp.routerTurnDeliverAfter)
 		sp.routerRestoredTurn = nil
 		sp.resetRouterTurnStateLocked()
 		sp.markMissedChatTriggersLocked(ids, asked, da, "restart", now)
+		sp.settleRunningTimerTriggersLocked(allTurnIDs, timerRunStatusFailed, "", now)
 		return
 	}
 	sessionChanged := cp.Session != "" && strings.TrimSpace(ra.Session) != "" && strings.TrimSpace(ra.Session) != cp.Session
@@ -522,11 +524,13 @@ func (sp *Super) reconcileRestoredRouterTurnLocked(live map[string]liveAgent, lo
 		(cp.Session == "" || strings.TrimSpace(ra.Session) == "" || strings.TrimSpace(ra.Session) != cp.Session)
 	if sessionChanged || paneChanged {
 		ids := triggerIDSlice(unanswered)
+		allTurnIDs := append([]string(nil), sp.routerTurnTriggers...)
 		asked := sp.routerAskedAt
 		da := cloneDeliverAfter(sp.routerTurnDeliverAfter)
 		sp.routerRestoredTurn = nil
 		sp.resetRouterTurnStateLocked()
 		sp.markMissedChatTriggersLocked(ids, asked, da, "restart", now)
+		sp.settleRunningTimerTriggersLocked(allTurnIDs, timerRunStatusFailed, "", now)
 		return
 	}
 	if ra.Status == "working" {
@@ -574,6 +578,7 @@ func (sp *Super) reconcileCrashedRouterTurnLocked(routerAlive, localOK bool, now
 	sp.resetRouterTurnStateLocked()
 	if len(filtered) > 0 {
 		sp.markMissedChatTriggersLocked(filtered, asked, da, "interrupted", now)
+		sp.settleRunningTimerTriggersLocked(filtered, timerRunStatusFailed, "", now)
 	}
 }
 

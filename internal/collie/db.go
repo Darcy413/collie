@@ -918,6 +918,26 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 		return nil, false, err
 	}
 	loadRows(db, `SELECT data FROM timers`, func(t *Timer) { st.Timers = append(st.Timers, t) })
+	loadNow := time.Now()
+	for _, t := range st.Timers {
+		if t != nil && convergeOrphanTimerRuns(t.Runs, loadNow) {
+			if b, merr := json.Marshal(t); merr == nil {
+				_, _ = db.Exec(`INSERT INTO timers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, t.ID, string(b))
+			}
+		}
+	}
+	for _, kind := range allOfficialRoutineKinds {
+		raw, ok := kv[routineKVPrefix+kind]
+		if !ok || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		var rs routineState
+		if json.Unmarshal([]byte(raw), &rs) == nil && convergeOrphanTimerRuns(rs.Runs, loadNow) {
+			if b, merr := json.Marshal(rs); merr == nil {
+				_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, routineKVPrefix+kind, string(b))
+			}
+		}
+	}
 
 	inMemEntries := make(map[string]*Entry, len(st.Entries))
 	for _, e := range st.Entries {

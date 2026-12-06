@@ -16,6 +16,7 @@
   let inboxThread = "";
   let inboxRoutesOpen = false;
   const inboxExpanded = new Set();
+  const timerRunsOpen = new Set();
   let inboxLoadSeq = 0;
   let inboxPeerNames = {};
   let inboxPeersPromise = null;
@@ -881,6 +882,7 @@
   function computeTimersSig(c) {
     return JSON.stringify({
       t: c?.timers || [],
+      rr: c?.routineRuns || null,
       ec: c?.endedCount || 0,
       el: c?.endedList || [],
       em: !!c?.endedHasMore,
@@ -1073,6 +1075,7 @@
           const hasEndedMeta = typeof r.ended_count === "number";
           cacheObj = {
             timers: r.timers || [],
+            routineRuns: (r.routine_runs && typeof r.routine_runs === "object") ? r.routine_runs : {},
             activeCount: typeof r.active_count === "number" ? r.active_count : null,
             endedCount: hasEndedMeta ? r.ended_count : null,
             endedHasMore: hasEndedMeta ? (prevEndedList.length > 0 ? prevEndedList.length < r.ended_count : !!r.ended_has_more) : false,
@@ -1092,6 +1095,14 @@
         const endedOpen = body._renderedTab === "timers" && !!body.querySelector("details[data-ended-timers][open]");
         const liveRecFold = body._renderedTab === "timers" ? body.querySelector("#tm-rec-fold") : null;
         if (liveRecFold) recommendedFoldOpen = !!liveRecFold.open;
+        if (body._renderedTab === "timers") {
+          body.querySelectorAll?.("details[data-tm-runs-key]").forEach((d) => {
+            const rk = d.dataset?.tmRunsKey;
+            if (!rk) return;
+            if (d.open) timerRunsOpen.add(rk);
+            else timerRunsOpen.delete(rk);
+          });
+        }
         applyAutoBodyMode(body, "timers");
         body._timersSig = sig;
         body._renderedTab = "timers";

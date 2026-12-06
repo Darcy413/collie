@@ -1205,6 +1205,16 @@
       "timer.endedLazyHint": "展开后加载已结束定时…",
       "timer.endedLoadMore": "加载更多（已显示 {shown} / {total} 个）",
       "timer.loadFailed": "加载定时失败",
+      "timer.runLast": "上次 {time} · {status}",
+      "timer.runsRecent": "近 {n} 次",
+      "timer.runSt.running": "运行中",
+      "timer.runSt.replied": "已汇报",
+      "timer.runSt.dispatched": "已派单",
+      "timer.runSt.silent": "静默",
+      "timer.runSt.skipped": "跳过",
+      "timer.runSt.failed": "失败",
+      "timer.runViewReply": "查看回复 ↗",
+      "timer.runViewWorker": "看任务 ↗",
 
       // ── Inbox
       "inbox.stQueued": "排队",
@@ -3899,6 +3909,16 @@
       "timer.endedLazyHint": "Expand to load ended timers…",
       "timer.endedLoadMore": "Load more ({shown} / {total} shown)",
       "timer.loadFailed": "Failed to load timers",
+      "timer.runLast": "Last {time} · {status}",
+      "timer.runsRecent": "Recent {n}",
+      "timer.runSt.running": "Running",
+      "timer.runSt.replied": "Replied",
+      "timer.runSt.dispatched": "Dispatched",
+      "timer.runSt.silent": "Silent",
+      "timer.runSt.skipped": "Skipped",
+      "timer.runSt.failed": "Failed",
+      "timer.runViewReply": "View reply ↗",
+      "timer.runViewWorker": "View task ↗",
 
       // ── Inbox
       "inbox.stQueued": "Queued",

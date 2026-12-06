@@ -22,15 +22,19 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 			lr := *t.LastRun
 			cp.LastRun = &lr
 		}
+		if len(t.Runs) > 0 {
+			cp.Runs = cloneTimerRuns(t.Runs)
+		}
 		all[i] = &cp
 	}
+	routineRuns := sp.routineRunsSnapshotLocked()
 	sp.mu.Unlock()
 
 	q := r.URL.Query()
 	endedOnly := q.Get("ended_only") == "1" || q.Get("ended_only") == "true"
 	rawEndedLimit := strings.TrimSpace(q.Get("ended_limit"))
 	if !endedOnly && rawEndedLimit == "" {
-		writeJSONETag(w, r, map[string]any{"timers": all})
+		writeJSONETag(w, r, map[string]any{"timers": all, "routine_runs": routineRuns})
 		return
 	}
 
@@ -85,6 +89,7 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 		"active_count":   len(active),
 		"ended_count":    len(ended),
 		"ended_has_more": hasMore,
+		"routine_runs":   routineRuns,
 	})
 }
 
