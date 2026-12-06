@@ -516,7 +516,7 @@ func (sp *Super) Pin(id string, pinned bool) error {
 		changed = true
 	}
 	if changed {
-		sp.changed()
+		sp.changedLocked()
 	}
 	hasDB := sp.db != nil
 	sp.mu.Unlock()
@@ -812,7 +812,7 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 	sp.revokeApprovalForEntryLocked(id)
 	if changed {
 		sp.dropNotifyBufLocked(map[string]bool{id: true})
-		sp.changed()
+		sp.changedLocked()
 	}
 	hasDB := sp.db != nil
 	mgr := sp.integrations

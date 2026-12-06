@@ -154,7 +154,7 @@ func TestFlushDirtyGenPreservesConcurrentWritesAndSkipsPrematureTrim(t *testing.
 		{ID: "m_early", Spec: "daily 09:00", Thread: mainThread, Text: "early", NextRun: now, Enabled: true},
 		{ID: "m_late", Spec: "daily 10:00", Thread: mainThread, Text: "late", NextRun: now, Enabled: true},
 	}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	// Persist both timers first so deleting them can be verified in SQLite.
@@ -176,7 +176,7 @@ func TestFlushDirtyGenPreservesConcurrentWritesAndSkipsPrematureTrim(t *testing.
 		{ID: "m_late", Spec: "daily 10:00", Thread: mainThread, Text: "late", NextRun: now, Enabled: true},
 	}
 	sp.deletedTimers = []string{"m_early"}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	entered := make(chan struct{})
@@ -206,7 +206,7 @@ func TestFlushDirtyGenPreservesConcurrentWritesAndSkipsPrematureTrim(t *testing.
 	)
 	sp.st.Timers = nil
 	sp.deletedTimers = append(sp.deletedTimers, "m_late")
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	close(release)
@@ -273,7 +273,7 @@ func TestFlushPreservesDirectDirtyMutationDuringInFlightWrite(t *testing.T) {
 		Session:   "sess-1",
 		CreatedAt: now,
 	}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	entered := make(chan struct{})
@@ -294,7 +294,7 @@ func TestFlushPreservesDirectDirtyMutationDuringInFlightWrite(t *testing.T) {
 	}()
 	<-entered
 
-	// Mirror super_loop.go direct sp.dirty = true (without sp.changed()).
+	// Mirror super_loop.go direct sp.dirty = true (without sp.changedLocked()).
 	idleAt := now.Add(5 * time.Second)
 	sp.mu.Lock()
 	sp.st.Workers["wk1"].Session = "sess-2"
@@ -337,7 +337,7 @@ func TestFlushSerializesConcurrentFlushesAndPreservesOrder(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Seq = 10
 	sp.st.Entries = append(sp.st.Entries, &Entry{ID: "e10", Role: "user", Thread: mainThread, Text: "v10", At: time.Now()})
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	firstEntered := make(chan struct{})
@@ -391,7 +391,7 @@ func TestFlushSerializesConcurrentFlushesAndPreservesOrder(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Seq = 20
 	sp.st.Entries = append(sp.st.Entries, &Entry{ID: "e20", Role: "collie", Thread: mainThread, Text: "v20", At: time.Now()})
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	done2 := make(chan struct{})
@@ -443,14 +443,14 @@ func TestFlushErrorKeepsDirtyAndDeletedTimers(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	sp.mu.Lock()
 	sp.st.Timers = []*Timer{{ID: "m1", Spec: "daily 09:00", Thread: mainThread, Text: "t1", NextRun: now, Enabled: true}}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
 	sp.mu.Lock()
 	sp.st.Timers = nil
 	sp.deletedTimers = []string{"m1"}
-	sp.changed()
+	sp.changedLocked()
 	sp.flushSaveFn = func(db *sql.DB, st *State, deletedTimers []string, cache *flushCache) (map[string]string, error) {
 		return nil, errors.New("injected disk busy")
 	}
@@ -539,7 +539,7 @@ func TestFlushDeepSnapshotAndConcurrentRace(t *testing.T) {
 		"claude": {Command: "custom-claude", Args: []string{"-v"}, Env: map[string]string{"A": "1"}},
 	}
 	sp.st.Settings.MorningBrief = &RoutineConfig{Enabled: true, At: "09:00"}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -584,7 +584,7 @@ func TestFlushDeepSnapshotAndConcurrentRace(t *testing.T) {
 			ov.Env["A"] = fmt.Sprintf("%d", i)
 			sp.st.Settings.EngineOverrides["claude"] = ov
 			sp.st.Settings.MorningBrief.At = fmt.Sprintf("09:%02d", i%60)
-			sp.changed()
+			sp.changedLocked()
 			sp.mu.Unlock()
 		}
 		close(stop)
@@ -647,7 +647,7 @@ func TestFlushConcurrentWithSearchSyncAndSuperState(t *testing.T) {
 			cp.Topic = fmt.Sprintf("topic-%d", i%5)
 			sp.st.Entries[len(sp.st.Entries)-1] = &cp
 			sp.st.Workers["w1"].Status = fmt.Sprintf("working-%d", i%3)
-			sp.changed()
+			sp.changedLocked()
 			sp.mu.Unlock()
 		}
 		close(stop)

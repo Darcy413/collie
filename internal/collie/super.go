@@ -512,7 +512,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.peers = newPeerManager(sp, db, sec)
 	sp.plugins = newLocalPluginManager(dir, s.home, sec, sp.integrations, func() {
 		sp.mu.Lock()
-		sp.changed()
+		sp.changedLocked()
 		sp.mu.Unlock()
 	})
 	// #t17087: collapse duplicate open option groups already in the loaded
@@ -540,7 +540,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 
 // ---------------------------------------------------------------- state plumbing
 
-func (sp *Super) changed() {
+func (sp *Super) changedLocked() {
 	sp.dirty = true
 	sp.dirtyGen++
 	sp.broadcastSSELocked()
@@ -564,6 +564,55 @@ func (sp *Super) subscribe() (chan struct{}, func()) {
 	sp.subs[ch] = true
 	sp.mu.Unlock()
 	return ch, func() { sp.mu.Lock(); delete(sp.subs, ch); sp.mu.Unlock() }
+}
+
+func cloneEntry(e *Entry) *Entry {
+	if e == nil {
+		return nil
+	}
+	ec := *e
+	if e.Re != nil {
+		re := *e.Re
+		ec.Re = &re
+	}
+	ec.Options = slices.Clone(e.Options)
+	ec.SwitchOptions = slices.Clone(e.SwitchOptions)
+	if e.Pick != nil {
+		pk := *e.Pick
+		ec.Pick = &pk
+	}
+	ec.Files = slices.Clone(e.Files)
+	ec.feishuOriginChain = nil
+	return &ec
+}
+
+func cloneWorker(w *Worker) *Worker {
+	if w == nil {
+		return nil
+	}
+	wc := *w
+	wc.WorkspaceHistory = slices.Clone(w.WorkspaceHistory)
+	if w.Run != nil {
+		r := *w.Run
+		wc.Run = &r
+	}
+	if w.IdleSince != nil {
+		ts := *w.IdleSince
+		wc.IdleSince = &ts
+	}
+	return &wc
+}
+
+func clonePolicies(ps []Policy) []Policy {
+	if ps == nil {
+		return nil
+	}
+	out := make([]Policy, len(ps))
+	for i, p := range ps {
+		p.Allow = slices.Clone(p.Allow)
+		out[i] = p
+	}
+	return out
 }
 
 func cloneStateForFlush(st *State) *State {
@@ -606,17 +655,7 @@ func cloneStateForFlush(st *State) *State {
 			if w == nil {
 				continue
 			}
-			wc := *w
-			wc.WorkspaceHistory = slices.Clone(w.WorkspaceHistory)
-			if w.Run != nil {
-				r := *w.Run
-				wc.Run = &r
-			}
-			if w.IdleSince != nil {
-				ts := *w.IdleSince
-				wc.IdleSince = &ts
-			}
-			cp.Workers[k] = &wc
+			cp.Workers[k] = cloneWorker(w)
 		}
 	}
 	if st.Entries != nil {
@@ -625,20 +664,7 @@ func cloneStateForFlush(st *State) *State {
 			if e == nil {
 				continue
 			}
-			ec := *e
-			if e.Re != nil {
-				re := *e.Re
-				ec.Re = &re
-			}
-			ec.Options = slices.Clone(e.Options)
-			ec.SwitchOptions = slices.Clone(e.SwitchOptions)
-			if e.Pick != nil {
-				pk := *e.Pick
-				ec.Pick = &pk
-			}
-			ec.Files = slices.Clone(e.Files)
-			ec.feishuOriginChain = nil
-			cp.Entries = append(cp.Entries, &ec)
+			cp.Entries = append(cp.Entries, cloneEntry(e))
 		}
 	}
 	if st.Dismissed != nil {
@@ -663,11 +689,7 @@ func cloneStateForFlush(st *State) *State {
 		}
 	}
 	if st.Policies != nil {
-		cp.Policies = make([]Policy, len(st.Policies))
-		for i, p := range st.Policies {
-			p.Allow = slices.Clone(p.Allow)
-			cp.Policies[i] = p
-		}
+		cp.Policies = clonePolicies(st.Policies)
 	}
 	return cp
 }
@@ -690,7 +712,7 @@ func timePtrEqual(a, b *time.Time) bool {
 }
 
 // stateSilentlyChangedSinceSnapshot catches rare in-place mutations that set
-// sp.dirty = true directly without bumping sp.dirtyGen via sp.changed()
+// sp.dirty = true directly without bumping sp.dirtyGen via sp.changedLocked()
 // (e.g. worker Session/IdleSince updates in super_loop.go or topic backbinding),
 // ensuring flush never drops their dirty flag or trims unflushed state.
 func stateSilentlyChangedSinceSnapshot(snap, cur *State) bool {
@@ -812,7 +834,7 @@ func (sp *Super) addEntryLocked(role, thread, text, ref, tone string) *Entry {
 func (sp *Super) addSilentEntryLocked(role, thread, text, ref, tone string) *Entry {
 	e := &Entry{ID: sp.st.nextID("e"), Role: role, Thread: thread, Text: text, At: time.Now(), Ref: ref, Tone: tone}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	return e
 }
 
@@ -846,7 +868,7 @@ func (sp *Super) addEntryReplyWithOriginLocked(role, thread, text, ref, tone str
 			sp.notifyBuf[idx].workerLabel = sp.effectiveEntryWorkerLabelLocked(e)
 		}
 	}
-	sp.changed()
+	sp.changedLocked()
 	return e
 }
 
@@ -1235,7 +1257,7 @@ func (sp *Super) IngestIntegration(source, thread, from, text, key, target, ref,
 		} else {
 			t.Status = "queued"
 		}
-		sp.changed()
+		sp.changedLocked()
 	}
 	return t
 }
@@ -1295,7 +1317,7 @@ func (sp *Super) ingestNotify(source, thread, from, text, key, ref, summary, ton
 			sp.notifyBuf[n-1].workerLabel = sp.effectiveEntryWorkerLabelLocked(e)
 		}
 	}
-	sp.changed()
+	sp.changedLocked()
 	return t
 }
 
@@ -1340,7 +1362,7 @@ func (sp *Super) IngestPeerNote(source, thread, from, triggerText, key, ref, not
 	if n := len(sp.notifyBuf); n > 0 {
 		sp.notifyBuf[n-1].entryID = e.ID
 	}
-	sp.changed()
+	sp.changedLocked()
 	return t
 }
 
@@ -1429,7 +1451,7 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 	if t.Status == "queued" && (len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) && t.Source != "chat" {
 		sp.scheduleRouterDebounceWakeLocked(routerDebounceBackground, t.At)
 	}
-	sp.changed()
+	sp.changedLocked()
 	return t
 }
 
@@ -1646,8 +1668,29 @@ func (sp *Super) markChanged() {
 		return
 	}
 	sp.mu.Lock()
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
+}
+
+func (sp *Super) workerMatchesGenerationLocked(name string, old *Worker, createdAt time.Time) (*Worker, bool) {
+	if sp == nil || sp.st == nil || name == "" || old == nil {
+		return nil, false
+	}
+	cur := sp.st.Workers[name]
+	if cur == nil || cur != old || !cur.CreatedAt.Equal(createdAt) {
+		return nil, false
+	}
+	return cur, true
+}
+
+func (sp *Super) workerMatchesGeneration(name string, old *Worker, createdAt time.Time) bool {
+	if sp == nil || name == "" || old == nil {
+		return false
+	}
+	sp.mu.Lock()
+	_, ok := sp.workerMatchesGenerationLocked(name, old, createdAt)
+	sp.mu.Unlock()
+	return ok
 }
 
 func (sp *Super) feishuOwnerDisplayName() (string, bool) {

@@ -1133,7 +1133,7 @@ func (pm *PeerManager) notifyChanged() {
 	pm.invalidateSummaryCache()
 	if pm.sp != nil {
 		pm.sp.mu.Lock()
-		pm.sp.changed()
+		pm.sp.changedLocked()
 		pm.sp.mu.Unlock()
 	}
 }

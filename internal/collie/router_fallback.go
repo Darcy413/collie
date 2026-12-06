@@ -239,7 +239,7 @@ func (sp *Super) requeueTriggersForRouterLocked(ids []string) int {
 		n++
 	}
 	if n > 0 {
-		sp.changed()
+		sp.changedLocked()
 	}
 	return n
 }
@@ -594,7 +594,7 @@ func (sp *Super) supersedeOpenSwitchCardsLocked(newEntryID string, now time.Time
 		ids = append(ids, prev.ID)
 	}
 	if len(ids) > 0 {
-		sp.changed()
+		sp.changedLocked()
 	}
 	return ids
 }
@@ -620,7 +620,7 @@ func (sp *Super) resolveOpenSwitchCardsLocked(summary string, now time.Time) []s
 		ids = append(ids, prev.ID)
 	}
 	if len(ids) > 0 {
-		sp.changed()
+		sp.changedLocked()
 	}
 	return ids
 }
@@ -713,7 +713,7 @@ func (sp *Super) ApplyQuotaSwitchRecovery(ctx context.Context, entryID string, o
 	}
 	requeued := sp.requeueTriggersForRouterLocked(blocked)
 	sp.clearBlockedTriggersLocked()
-	sp.changed()
+	sp.changedLocked()
 	mgr := sp.integrations
 	sp.mu.Unlock()
 
@@ -779,7 +779,7 @@ func (sp *Super) RestorePrimaryRouter(ctx context.Context) (kind, model string, 
 	blocked := slices.Clone(sp.routerBlockedTriggersLocked())
 	sp.requeueTriggersForRouterLocked(blocked)
 	sp.clearBlockedTriggersLocked()
-	sp.changed()
+	sp.changedLocked()
 	mgr := sp.integrations
 	sp.mu.Unlock()
 

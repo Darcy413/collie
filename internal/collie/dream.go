@@ -712,7 +712,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 					if entry != nil {
 						sp.mu.Lock()
 						entry.Ref = preDreamRef
-						sp.changed()
+						sp.changedLocked()
 						sp.mu.Unlock()
 					}
 				}

@@ -396,7 +396,7 @@ func (sp *Super) SetApprovalScope(entryID, action, target string, approveOpts []
 		if e := sp.entryByIDCachedLocked(rec.EntryID); e != nil && e.ApprovalAction != scopeLabel {
 			e.ApprovalAction = scopeLabel
 			sp.persistEntryMutationLocked(e)
-			sp.changed()
+			sp.changedLocked()
 			entryMutated = true
 		}
 	}

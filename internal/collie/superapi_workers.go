@@ -167,7 +167,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		wk.Status = "idle"
 		wk.LastError = ""
 		wk.RetryCount = 0
-		sp.changed()
+		sp.changedLocked()
 	}
 	sp.touchWorkerActivityLocked(body.To, time.Now(), true)
 	sp.mu.Unlock()
@@ -228,7 +228,7 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 	} else if !contains(th.Subscribers, body.Worker) {
 		th.Subscribers = append(th.Subscribers, body.Worker)
 	}
-	sp.changed()
+	sp.changedLocked()
 	writeJSON(w, 200, map[string]any{"thread": th.ID, "subscribers": th.Subscribers})
 }
 
@@ -333,24 +333,19 @@ func (s *Server) superWorker(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown worker"})
 		return
 	}
-	cp := *wk
-	cp.WorkspaceHistory = slices.Clone(wk.WorkspaceHistory)
-	normalizeWorkerViewMeta(&cp)
-	if wk.IdleSince != nil {
-		t := *wk.IdleSince
-		cp.IdleSince = &t
-	}
+	cp := cloneWorker(wk)
+	normalizeWorkerViewMeta(cp)
 	cp.LastReportClipped = false
 	cp.LastErrorClipped = false
 	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(sp.now())
 	cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
 	sp.mu.Unlock()
 
-	ended := s.findEndedForWorker(&cp)
+	ended := s.findEndedForWorker(cp)
 	if cp.Session == "" && ended != nil && ended.Session != "" {
 		cp.Session = ended.Session
 	}
-	resp := map[string]any{"worker": &cp}
+	resp := map[string]any{"worker": cp}
 	if ended != nil {
 		resp["history"] = ended
 	}
@@ -372,6 +367,7 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	out := make([]*Trigger, 0, len(ts))
 	for i := len(ts) - 1; i >= 0; i-- {
 		cp := *ts[i]
+		cp.Targets = slices.Clone(ts[i].Targets)
 		cp.Text = clip(cp.Text, 600)
 		out = append(out, &cp)
 	}

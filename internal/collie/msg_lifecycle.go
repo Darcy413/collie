@@ -460,7 +460,7 @@ func (sp *Super) markMissedChatTriggersLocked(triggerIDs []string, asked time.Ti
 	}
 	if len(marked) > 0 {
 		sp.saveRouterMissedEntriesLocked()
-		sp.changed()
+		sp.changedLocked()
 	}
 	return marked
 }
@@ -933,7 +933,7 @@ func (sp *Super) ResendEntry(entryID string) (triggerID string, state string, al
 	t.Topic = topic
 	sp.webTypingUntil = time.Time{}
 	paused := sp.st.Settings.Paused
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	if !paused {
 		sp.wakeRouterLoop()
@@ -1008,7 +1008,7 @@ func (sp *Super) AskReplyEntry(entryID string) (triggerID string, state string, 
 	t.Topic = cleanTopic(primary.Topic)
 	sp.webTypingUntil = time.Time{}
 	paused := sp.st.Settings.Paused
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	if !paused {
 		sp.wakeRouterLoop()

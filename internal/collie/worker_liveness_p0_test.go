@@ -674,9 +674,9 @@ func TestP02_P03_SpawnFailureReclaimsNewWS_PreservesAnchor_AndStopCleansAll(t *t
 	}
 	sp.mu.Unlock()
 
-	// Verify P0-2: `collie stop` unconditionally closes current WorkspaceID (w88),
-	// history (w87), herdr-named candidate workspace (w99), AND candidate workspace
-	// recorded in Note (w86) even when WorkspaceID != "".
+	// Verify P0-2 + generation safety: `collie stop` closes current WorkspaceID (w88),
+	// history (w87), and candidate workspace recorded in Note (w86), while skipping
+	// unknown live same-name workspace w99 that is not captured in PaneID/WorkspaceHistory/Note.
 	sp.mu.Lock()
 	sp.st.Workers["wk-conflict"].Note = "agent_name_taken: wk-conflict is already used; candidates: terminal_id=term_86 pane_id=w86:p1 workspace_id=w86 status=Unknown"
 	sp.mu.Unlock()
@@ -687,10 +687,13 @@ func TestP02_P03_SpawnFailureReclaimsNewWS_PreservesAnchor_AndStopCleansAll(t *t
 	mock.mu.Lock()
 	closedAfterStop := append([]string(nil), mock.closedWS...)
 	mock.mu.Unlock()
-	for _, wantWS := range []string{"w86", "w87", "w88", "w99"} {
+	for _, wantWS := range []string{"w86", "w87", "w88"} {
 		if !slices.Contains(closedAfterStop, wantWS) {
-			t.Fatalf("collie stop missed workspace %s; closedWS=%v", wantWS, closedAfterStop)
+			t.Fatalf("collie stop missed captured workspace %s; closedWS=%v", wantWS, closedAfterStop)
 		}
+	}
+	if slices.Contains(closedAfterStop, "w99") {
+		t.Fatalf("collie stop must not sweep unknown live same-name workspace w99; closedWS=%v", closedAfterStop)
 	}
 }
 

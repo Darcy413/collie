@@ -173,7 +173,7 @@ func (sp *Super) updateRunsForTriggerLocked(trig *Trigger, fn func(run *TimerRun
 		for i := range tm.Runs {
 			if tm.Runs[i].TriggerID == trig.ID {
 				if fn(&tm.Runs[i]) {
-					sp.changed()
+					sp.changedLocked()
 				}
 				return
 			}

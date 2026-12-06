@@ -381,7 +381,13 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 		}
 	}
 	now := sp.now()
-	v.Entries = append([]*Entry{}, es...)
+	v.Entries = make([]*Entry, 0, len(es))
+	for _, e := range es {
+		if e == nil {
+			continue
+		}
+		v.Entries = append(v.Entries, cloneEntry(e))
+	}
 	v.Pending = sp.pendingLocked(now)
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
@@ -395,11 +401,11 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	v.Workers = []*Worker{}
 	for _, w := range sp.st.Workers {
 		if !w.Ended || time.Since(w.CreatedAt) < 12*time.Hour {
-			cp := *w
-			normalizeWorkerViewMeta(&cp)
+			cp := cloneWorker(w)
+			normalizeWorkerViewMeta(cp)
 			cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
-			slimEndedWorkerView(&cp)
-			v.Workers = append(v.Workers, &cp)
+			slimEndedWorkerView(cp)
+			v.Workers = append(v.Workers, cp)
 		}
 	}
 	sort.Slice(v.Workers, func(i, j int) bool {

@@ -1274,7 +1274,7 @@ func (sp *Super) handleWorkerAPIErrorLocked(w *Worker, errInfo workerAPIError, s
 		w.LastError = errInfo.Message
 		w.IdleSince = nil
 		sp.scheduleWorkerRetryLocked(w.Name, wait, errInfo.Message)
-		sp.changed()
+		sp.changedLocked()
 		log.Printf("worker %s: transient API error (%s); scheduling retry %d/%d in %s", w.Name, errInfo.Message, w.RetryCount, len(waits), wait)
 		return
 	}
@@ -1457,7 +1457,7 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 	}
 	sp.markWorkerPostReportWorkLocked(name)
 	sp.touchWorkerActivityLocked(name, now, true)
-	sp.changed()
+	sp.changedLocked()
 }
 
 // failWorkerAPIErrorLocked transitions a worker into the explicit "error"
@@ -1514,7 +1514,7 @@ func (sp *Super) failWorkerAPIErrorLocked(w *Worker, errMsg, summary string, ret
 		}
 	}
 	sp.ingestLocked("worker", w.Thread, w.Name, body, "", "", w.Name)
-	sp.changed()
+	sp.changedLocked()
 }
 
 // failWorkerCLIAuthWall cleanly terminates a worker pane stuck on an underlying
@@ -1530,6 +1530,7 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 		sp.mu.Unlock()
 		return
 	}
+	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
 	sp.cancelWorkerRetryLocked(name)
 	delete(sp.workerBgCheckAt, name)
@@ -1553,7 +1554,7 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	w.IdleSince = &now
 	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	sp.ingestLocked("worker", thread, name, formatWorkerCLIAuthTrigger(name, kind, rule), "", "", name)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	if sp.s == nil || sp.s.herdr == nil {
@@ -1561,6 +1562,9 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if !sp.workerMatchesGeneration(name, w, createdAt) {
+		return
+	}
 	if wsID == "" && paneID != "" {
 		var p Pane
 		if err := sp.s.herdr.Call(closeCtx, "pane.get", map[string]any{"pane_id": paneID}, &struct {
@@ -1569,10 +1573,15 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 			wsID = p.WorkspaceID
 		}
 	}
+	if !sp.workerMatchesGeneration(name, w, createdAt) {
+		return
+	}
 	if wsID != "" {
 		_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil)
 	}
-	sp.s.herdr.ForgetName(name)
+	if sp.workerMatchesGeneration(name, w, createdAt) {
+		sp.s.herdr.ForgetName(name)
+	}
 	log.Printf("worker %s: stopped on underlying %s CLI sign-in wall (rule=%s)", name, kind, rule)
 }
 
@@ -1590,6 +1599,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		sp.mu.Unlock()
 		return
 	}
+	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
 	sp.cancelWorkerRetryLocked(name)
 	delete(sp.workerBgCheckAt, name)
@@ -1612,7 +1622,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	now := time.Now()
 	w.IdleSince = &now
 	sp.ingestLocked("worker", thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), "", "", name)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	if sp.s == nil || sp.s.herdr == nil {
@@ -1620,9 +1630,15 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if !sp.workerMatchesGeneration(name, w, createdAt) {
+		return
+	}
 	if paneID != "" {
 		// Interrupt the CLI's own retry loop before tearing the pane down.
 		_ = sp.s.herdr.Call(closeCtx, "pane.send_keys", map[string]any{"pane_id": paneID, "keys": []string{"esc"}}, nil)
+	}
+	if !sp.workerMatchesGeneration(name, w, createdAt) {
+		return
 	}
 	if wsID == "" && paneID != "" {
 		var p Pane
@@ -1632,10 +1648,15 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 			wsID = p.WorkspaceID
 		}
 	}
+	if !sp.workerMatchesGeneration(name, w, createdAt) {
+		return
+	}
 	if wsID != "" {
 		_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil)
 	}
-	sp.s.herdr.ForgetName(name)
+	if sp.workerMatchesGeneration(name, w, createdAt) {
+		sp.s.herdr.ForgetName(name)
+	}
 	log.Printf("worker %s: stopped on hard quota-exhausted 429 (kind=%s)", name, kind)
 }
 
@@ -1745,10 +1766,10 @@ func (sp *Super) noteWorkerPrompted(paneOrName string) {
 		w.Status = "idle"
 		w.LastError = ""
 		w.RetryCount = 0
-		sp.changed()
+		sp.changedLocked()
 	} else if w.RetryCount > 0 || w.LastError != "" {
 		w.LastError = ""
 		w.RetryCount = 0
-		sp.changed()
+		sp.changedLocked()
 	}
 }

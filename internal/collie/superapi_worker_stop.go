@@ -330,7 +330,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 			}
 		}
 	}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	var drainCtx context.Context
@@ -392,9 +392,9 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		if sess != "" {
 			wkCopy.Session = sess
 			sp.mu.Lock()
-			if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) {
+			if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); ok {
 				cur.Session = sess
-				sp.changed()
+				sp.changedLocked()
 			}
 			sp.mu.Unlock()
 		}
@@ -407,12 +407,17 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		}
 		if wkCopy.Session != "" && wkCopy.Session != prevSess {
 			sp.mu.Lock()
-			if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) && cur.Session == "" {
+			if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); ok && cur.Session == "" {
 				cur.Session = wkCopy.Session
-				sp.changed()
+				sp.changedLocked()
 			}
 			sp.mu.Unlock()
 		}
+	}
+	// Re-check worker generation under sp.mu BEFORE any destructive RPC so a
+	// fast stop -> same-name respawn never has its new generation interrupted or killed.
+	if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+		return 200, map[string]any{"ok": true, "superseded": true}
 	}
 	stopCtx := ctx
 	var stopCancel context.CancelFunc
@@ -428,6 +433,9 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		if cfg.escSettle > 0 {
 			time.Sleep(cfg.escSettle)
 		}
+		if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+			return 200, map[string]any{"ok": true, "superseded": true}
+		}
 	}
 	if kinds[wkCopy.Kind] == "codex" && wkCopy.Session != "" {
 		// Its turn runs in Codex's shared daemon and outlives the terminal.
@@ -436,6 +444,10 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		}
 	}
 	closeWS := appendUniqueWorkspace(wkCopy.WorkspaceHistory, wkCopy.WorkspaceID)
+	knownWS := make(map[string]bool, len(closeWS))
+	for _, wsID := range closeWS {
+		knownWS[wsID] = true
+	}
 	closedPanes := appendUniqueWorkspace(nil, wkCopy.PaneID)
 	wsToPane := map[string]string{}
 	if wkCopy.WorkspaceID != "" && wkCopy.PaneID != "" {
@@ -448,8 +460,15 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				if a.WorkspaceID != "" && a.Name != nil && *a.Name != "" {
 					wsOwner[a.WorkspaceID] = *a.Name
 				}
-				if (wkCopy.PaneID != "" && a.PaneID == wkCopy.PaneID) || (a.Name != nil && *a.Name == wkCopy.Name) {
+				// Only match targets captured in this generation's PaneID or
+				// WorkspaceHistory/WorkspaceID — never pull in an unknown
+				// workspace solely by Name, which could belong to a newer
+				// same-name generation spawned after this stop started.
+				if (wkCopy.PaneID != "" && a.PaneID == wkCopy.PaneID) || (a.WorkspaceID != "" && knownWS[a.WorkspaceID]) {
 					closeWS = appendUniqueWorkspace(closeWS, a.WorkspaceID)
+					if a.WorkspaceID != "" {
+						knownWS[a.WorkspaceID] = true
+					}
 					closedPanes = appendUniqueWorkspace(closedPanes, a.PaneID)
 					if a.WorkspaceID != "" && a.PaneID != "" && wsToPane[a.WorkspaceID] == "" {
 						wsToPane[a.WorkspaceID] = a.PaneID
@@ -476,6 +495,9 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 	var firstCloseErr error
 	if s.herdr != nil {
 		for _, wsID := range closeWS {
+			if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+				return 200, map[string]any{"ok": true, "superseded": true}
+			}
 			if err := s.herdr.Call(stopCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil); err != nil && !isHerdrNotFoundErr(err) {
 				log.Printf("stop %s: workspace.close %s: %v", wkCopy.Name, wsID, err)
 				failedCloseWS = append(failedCloseWS, wsID)
@@ -485,13 +507,13 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				}
 			}
 		}
-		if len(failedCloseWS) == 0 {
+		if len(failedCloseWS) == 0 && sp.workerMatchesGeneration(workerName, wk, createdAt) {
 			s.herdr.ForgetName(wkCopy.Name)
 		}
 	}
 	if len(failedCloseWS) > 0 {
 		sp.mu.Lock()
-		if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) {
+		if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); ok {
 			if sp.gc.recentlyClosed != nil {
 				delete(sp.gc.recentlyClosed, wkCopy.PaneID)
 				for _, wsID := range failedCloseWS {
@@ -533,7 +555,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 					}
 				}
 			}
-			sp.changed()
+			sp.changedLocked()
 		}
 		sp.mu.Unlock()
 		code := http.StatusBadGateway
@@ -547,15 +569,9 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		}
 	}
 	closeAt := time.Now()
-	if wkCopy.Session != "" && !prevStopped {
-		sp.archiveWorkerSession(&wkCopy, subs, "stopped", closeAt)
-		if wkCopy.Machine == "" {
-			s.excludeSession(wkCopy.Kind, wkCopy.Session)
-		}
-	}
-	sp.forgetWorkerTranscripts(wkCopy.Name)
 	sp.mu.Lock()
-	if cur := sp.st.Workers[workerName]; cur != nil && cur.CreatedAt.Equal(createdAt) {
+	cur, sameGen := sp.workerMatchesGenerationLocked(workerName, wk, createdAt)
+	if sameGen {
 		sp.cancelWorkerRetryLocked(cur.Name)
 		delete(sp.noAgent, cur.Name)
 		delete(sp.workerBgCheckAt, cur.Name)
@@ -580,10 +596,20 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		if !(prevStopped && prevEnded && prevStatus == "gone") {
 			sp.addEntryLocked("event", cur.Thread, cur.Name+" 已停止", cur.Name, "info")
 		} else {
-			sp.changed()
+			sp.changedLocked()
 		}
+		sp.forgetWorkerTranscripts(wkCopy.Name)
 	}
 	sp.mu.Unlock()
+	if !sameGen {
+		return 200, map[string]any{"ok": true, "superseded": true}
+	}
+	if wkCopy.Session != "" && !prevStopped {
+		sp.archiveWorkerSession(&wkCopy, subs, "stopped", closeAt)
+		if wkCopy.Machine == "" && !sp.hasActiveWorkerWithSession(wkCopy.Kind, wkCopy.Session, wkCopy.Machine) {
+			s.excludeSession(wkCopy.Kind, wkCopy.Session)
+		}
+	}
 	return 200, map[string]any{"ok": true}
 }
 

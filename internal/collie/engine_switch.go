@@ -351,7 +351,7 @@ func (sp *Super) applyRouterEngineSwitch(webKind, rawModel, rawEffort string, no
 	respSettings.RouterArgs = slices.Clone(respSettings.RouterArgs)
 	respSettings.EngineOverrides = cloneEngineOverrides(respSettings.EngineOverrides)
 	respSettings.MorningBrief, respSettings.WeeklyReview, respSettings.StaleFollow, respSettings.ProactiveCheckin = respSettings.effectiveRoutines()
-	sp.changed()
+	sp.changedLocked()
 	return routerEngineSwitchResult{
 		prevKind:          curKind,
 		model:             model,

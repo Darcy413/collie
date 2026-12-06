@@ -618,7 +618,7 @@ func (sp *Super) fireDueTimersLocked(now time.Time) {
 					run.Status = timerRunStatusSilent
 				}
 				t.Runs = prependTimerRun(t.Runs, run)
-				sp.changed()
+				sp.changedLocked()
 			}
 		}
 	}
@@ -660,9 +660,9 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 		return
 	}
 	if w.Hibernating {
-		if !sp.isWorkerGCClosingLocked(w.Name) {
+		if !sp.isWorkerGCClosingLocked(w) {
 			_, alive := live[w.Name]
-			plan.reconcile = append(plan.reconcile, gcReconcile{name: w.Name, alive: alive})
+			plan.reconcile = append(plan.reconcile, gcReconcile{name: w.Name, worker: w, createdAt: w.CreatedAt, alive: alive})
 		}
 		return
 	}
@@ -701,7 +701,7 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 			} else {
 				sp.clearWorkerBlockedLocked(w.Name)
 			}
-			sp.changed()
+			sp.changedLocked()
 		}
 		return
 	}
@@ -860,14 +860,14 @@ func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, pr
 		w.Status = "working"
 		w.IdleSince = nil
 		sp.noteWorkerEnteredWorkingLocked(w.Name, now)
-		sp.changed()
+		sp.changedLocked()
 	case "blocked":
 		sp.cancelWorkerRetryLocked(w.Name)
 		sp.markWorkerPostReportWorkLocked(w.Name)
 		w.Status = "blocked"
 		w.IdleSince = nil
 		sp.recordWorkerBlockedAtLocked(w.Name, now)
-		sp.changed()
+		sp.changedLocked()
 		plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: true})
 	default:
 		// Keep "error" or "retrying" sticky while herdr reports "idle"/"done"/"unknown"
@@ -902,14 +902,14 @@ func (sp *Super) reconcileWorkerWaitingLocked(w *Worker, a liveAgent, now time.T
 		w.Status = "working"
 		w.IdleSince = nil
 		sp.noteWorkerEnteredWorkingLocked(w.Name, now)
-		sp.changed()
+		sp.changedLocked()
 	case "blocked":
 		delete(sp.workerBgCheckAt, w.Name)
 		sp.markWorkerPostReportWorkLocked(w.Name)
 		w.Status = "blocked"
 		w.IdleSince = nil
 		sp.recordWorkerBlockedAtLocked(w.Name, now)
-		sp.changed()
+		sp.changedLocked()
 		plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: true})
 	case "idle", "done":
 		turnAt := sp.workerTurnAt[w.Name]
@@ -936,7 +936,7 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 			w.Status = a.Status
 			t := now
 			w.IdleSince = &t
-			sp.changed()
+			sp.changedLocked()
 			return
 		}
 		// Always defer settlement to workerSettled so model API error detection
@@ -971,7 +971,7 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 		sp.recordWorkerBlockedAtLocked(w.Name, now)
 		plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: true})
 	}
-	sp.changed()
+	sp.changedLocked()
 }
 
 func (sp *Super) reconcileWorkerSteadyStateLocked(w *Worker, a liveAgent, now time.Time, plan *tickPlan) {
@@ -998,7 +998,7 @@ func (sp *Super) reconcileWorkerSteadyStateLocked(w *Worker, a liveAgent, now ti
 			plan.blockedSurfaceWorkers = append(plan.blockedSurfaceWorkers, w)
 		} else if sp.markWorkerBlockedLocked(w.Name, now, plan.askPermissions) {
 			sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
-			sp.changed()
+			sp.changedLocked()
 		}
 	}
 	if a.Status == "idle" || a.Status == "done" {
@@ -1145,7 +1145,7 @@ func (sp *Super) processBlockedTickPanes(ctx context.Context, live map[string]li
 		if cur := sp.st.Workers[w.Name]; cur == w && !w.Stopped && !w.Ended && w.Status == "blocked" {
 			if sp.markWorkerBlockedLocked(w.Name, now, sp.st.Settings.AskPermissions) {
 				sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
-				sp.changed()
+				sp.changedLocked()
 			}
 		}
 		sp.mu.Unlock()
@@ -1161,7 +1161,7 @@ func (sp *Super) runWorkerTickIO(ctx context.Context, plan *tickPlan, now time.T
 		sp.archiveWorkerSession(&wk, ga.subs, "gone", now)
 	}
 	for _, r := range plan.reconcile {
-		sp.reconcileHibernatingWorker(ctx, r.name, r.alive, now)
+		sp.reconcileHibernatingWorker(ctx, r, now)
 	}
 	for _, f := range plan.fin {
 		sp.workerSettled(ctx, f.w, f.blocked, f.settledStatus, f.turnAt, f.errorOnly, f.fromWaiting)
@@ -1212,7 +1212,7 @@ func (sp *Super) reconcileStaleWorkingWorker(ctx context.Context, ck tickStaleWo
 		cur.Status = "working"
 		cur.IdleSince = nil
 		sp.noteWorkerEnteredWorkingLocked(cur.Name, now)
-		sp.changed()
+		sp.changedLocked()
 		return
 	}
 	if ck.prev != "retrying" {
@@ -2071,7 +2071,7 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 	for _, t := range list {
 		t.Targets = replace(t.Targets, target, routerName)
 	}
-	sp.changed()
+	sp.changedLocked()
 }
 
 func replace(list []string, from, to string) []string {
@@ -2500,7 +2500,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			t.Status = "delivered"
 		}
 	}
-	sp.changed()
+	sp.changedLocked()
 }
 
 func remove(list []string, v string) []string {

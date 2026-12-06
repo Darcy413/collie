@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 )
@@ -16,7 +15,7 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	st := sp.settingsSnapshotLocked()
-	pol := slices.Clone(sp.st.Policies)
+	pol := clonePolicies(sp.st.Policies)
 	sp.mu.Unlock()
 	writeJSONETag(w, r, map[string]any{
 		"settings": st, "policies": pol,
@@ -173,9 +172,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		sp.st.Policies = valid
 	}
-	sp.changed()
+	sp.changedLocked()
 	respSettings := sp.settingsSnapshotLocked()
-	policies := sp.st.Policies
+	policies := clonePolicies(sp.st.Policies)
 	sp.mu.Unlock()
 	if body.Settings != nil {
 		// ROUTER.md quotes some settings (reply length, where workers go).

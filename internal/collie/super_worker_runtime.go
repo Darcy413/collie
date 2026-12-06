@@ -684,7 +684,7 @@ func (sp *Super) handleNoAgentTimeout(ctx context.Context, w *Worker, a liveAgen
 			t.Status = "ignored"
 		}
 	}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.workerDead(ctx, w)
 }
@@ -723,7 +723,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 		"worker %s failed: %s isn't running in its pane (it never started, or it quit), so its task was not delivered. Last lines on its screen:\n%s\nFix the cause or tell the human; spawn a new worker to retry.",
 		w.Name, w.Kind, tail), "", "", w.Name)
-	sp.changed()
+	sp.changedLocked()
 }
 
 // deathReason picks the line that says why: "Error: …" or a structured CLI
@@ -905,7 +905,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		w.Status = "waiting"
 		w.IdleSince = nil
 		sp.workerBgCheckAt[w.Name] = now
-		sp.changed()
+		sp.changedLocked()
 		log.Printf("worker %s: turn ended with background work active; suppressing mid-turn wake", w.Name)
 		if sp.s != nil {
 			sp.s.onWorkerSettledQuota(w.Kind)
@@ -960,7 +960,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	w.Status = settledStatus
 	t := now
 	w.IdleSince = &t
-	sp.changed()
+	sp.changedLocked()
 	if suppressSettled {
 		log.Printf("worker %s: closing report already delivered for this turn; suppressing duplicate finished-a-turn", w.Name)
 	} else if foundNew {

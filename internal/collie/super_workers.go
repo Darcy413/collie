@@ -486,7 +486,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			}
 			now := time.Now()
 			w.IdleSince = &now
-			sp.changed()
+			sp.changedLocked()
 			sp.mu.Unlock()
 			if !tell(err) {
 				sp.mu.Lock()
@@ -545,7 +545,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		} else {
 			w.IdleSince = &now
 		}
-		sp.changed()
+		sp.changedLocked()
 		sp.mu.Unlock()
 		tell(nil)
 		// The task brief is delivered like any other trigger, so it waits
@@ -822,7 +822,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 		sp.workerReadyAt[name] = time.Now()
 		delete(sp.workerMissed, name)
 		sp.clearWorkerBlockedLocked(name)
-		sp.changed()
+		sp.changedLocked()
 	}
 	if sp.bypassVerified == nil {
 		sp.bypassVerified = map[string]bool{}

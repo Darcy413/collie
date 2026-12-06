@@ -316,7 +316,7 @@ func TestSmartPendingRule2AdjacentDirectReplyRecedesOnlyImmediateRecentOpt(t *te
 		Options: []string{"开启", "关闭"},
 	}
 	sp.st.Entries = append(sp.st.Entries, oldOpt)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	call("POST", "/api/super/say", map[string]any{"text": "帮我查个新问题"})

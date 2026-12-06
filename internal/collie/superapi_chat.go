@@ -253,7 +253,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		sp.untrackPendingLocked(pickTarget.ID)
 		sp.persistEntryMutationLocked(pickTarget)
 		entryID = pickTarget.ID
-		sp.changed()
+		sp.changedLocked()
 		text = "[The human picked option \"" + clip(oneLine(pickedLabel), 300) + "\" in reply to your message \"" + clip(pickTarget.Text, 240) + "\"]\n" + pickedLabel
 	} else {
 		beforeIdx := len(sp.st.Entries)

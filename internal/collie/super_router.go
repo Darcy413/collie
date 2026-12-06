@@ -44,7 +44,7 @@ func (sp *Super) ensureRouterOpts(ctx context.Context, silent bool) {
 	args := sp.routerArgsLocked()
 	sp.setRouterRun([2]string{eff.RouterModel, effectiveEffort(kind, eff.RouterModel, eff.RouterEffort)})
 	sp.setRouterLaunch(routerLaunchOf(eff))
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 
 	go func() {
@@ -149,7 +149,7 @@ func (sp *Super) ensureRouterOpts(ctx context.Context, silent bool) {
 		if !silent {
 			sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
 		} else {
-			sp.changed()
+			sp.changedLocked()
 			log.Printf("router woken silently (%s, pane=%s)", kind, paneID)
 		}
 	}()
@@ -195,7 +195,7 @@ func (sp *Super) recordRouterCLIAuthLocked(kind, detail string) {
 		sp.addEntryLocked("event", mainThread, text, routerName, "error")
 		return
 	}
-	sp.changed()
+	sp.changedLocked()
 }
 
 // handleRouterAuthWall stops a live router pane that is sitting on an
@@ -785,7 +785,7 @@ func (sp *Super) restartRouter(ctx context.Context, silent bool) error {
 		sp.markMissedChatTriggersLocked(interruptedIDs, interruptedAsked, interruptedDA, "interrupted", now)
 		sp.settleRunningTimerTriggersLocked(interruptedIDs, timerRunStatusFailed, "", now)
 	}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.ensureRouterOpts(ctx, silent)
 	return nil
@@ -1329,7 +1329,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		for i := len(sp.st.Entries) - 1; i >= 0 && i >= len(sp.st.Entries)-6; i-- {
 			if e := sp.st.Entries[i]; e.Role == "event" && e.Ref == routerName && e.Tone == "error" && e.Text == text && time.Since(e.At) < 10*time.Minute {
 				sp.routerErr = classifiedErr
-				sp.changed()
+				sp.changedLocked()
 				sp.mu.Unlock()
 				return // same failure again; one notice is enough
 			}
@@ -1391,7 +1391,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 					Entries: ackEntries,
 					At:      now,
 				}
-				sp.changed()
+				sp.changedLocked()
 			}
 		}
 	}

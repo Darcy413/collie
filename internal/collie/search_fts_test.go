@@ -57,7 +57,7 @@ func TestSearchFTSChineseMultiCharAndIdentifiers(t *testing.T) {
 		defer sp.mu.Unlock()
 		e := &Entry{ID: sp.st.nextID("e"), Role: role, Thread: mainThread, Text: text, At: base.Add(time.Duration(off) * time.Minute)}
 		sp.st.Entries = append(sp.st.Entries, e)
-		sp.changed()
+		sp.changedLocked()
 		return e.ID
 	}
 	zh := add("user", "示例文本核对完成，报告在 ~/workspace/scripts/scan_word.py", 1)
@@ -90,7 +90,7 @@ func TestSearchFTSChineseBigramFallback(t *testing.T) {
 	sp.mu.Lock()
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "示例机组任务已归档", At: time.Now()}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -108,7 +108,7 @@ func TestSearchFTSTopicScope(t *testing.T) {
 	sp.mu.Lock()
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Topic: "风格迁移专题", Text: "topic body", At: time.Now()}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -133,7 +133,7 @@ func TestSearchFTSHistoricalWorkerBeyondTwelveHours(t *testing.T) {
 	}
 	sp.mu.Lock()
 	sp.st.Workers[old.Name] = old
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -206,7 +206,7 @@ func TestSearchFTSHistoricalFileDeliverable(t *testing.T) {
 		Files:  []string{"~/code/shop-api/bench-pagination-fz33.html"},
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -254,7 +254,7 @@ func TestSearchFTSIncrementalUnflushedImmediately(t *testing.T) {
 		At:     time.Now(),
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	// Deliberately no sp.flush(): search must index the pending row itself.
 	r := searchGET(t, call, "q="+url.QueryEscape("incremental wq17"))
@@ -280,7 +280,7 @@ func TestSearchFTSRankingBM25AndBoosts(t *testing.T) {
 		})
 	}
 	sp.st.Pinned = append(sp.st.Pinned, pinned.ID)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -308,7 +308,7 @@ func TestSearchFTSRankingBM25AndBoosts(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Workers[blocked.Name] = blocked
 	sp.st.Workers[done.Name] = done
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 	wr := searchGET(t, call, "scope=worker&q=rk-worker")
@@ -323,7 +323,7 @@ func TestSearchFTSRestartPersistence(t *testing.T) {
 	sp.mu.Lock()
 	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: "persistedtoken survives restart", At: time.Now()}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 	if r := searchGET(t, call, "q=persistedtoken"); r.Total != 1 {
@@ -413,7 +413,7 @@ func TestSearchFTSPaginationCursor(t *testing.T) {
 		sp.st.Entries = append(sp.st.Entries, e)
 		ids = append(ids, e.ID)
 	}
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -496,7 +496,7 @@ func TestSearchFileHitSnippetIsPathOnly(t *testing.T) {
 		Files:  []string{"~/demo/artifact-fz77.html"},
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -568,7 +568,7 @@ func TestSearchMetaExcludesRoleTopicAndMemoryPrefix(t *testing.T) {
 		At:     time.Now(),
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -623,7 +623,7 @@ func TestSearchPaginationConsumesExactlyReturnedRows(t *testing.T) {
 	}
 	sp.st.Entries = append(sp.st.Entries, dropped)
 	sp.st.Entries = append(sp.st.Entries, keep...)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -683,7 +683,7 @@ func TestSearchScopeAllPagesPastUnjumpableRows(t *testing.T) {
 		Thread:    mainThread,
 	}
 	sp.st.Workers[w.Name] = w
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -820,7 +820,7 @@ func TestSearchUnflushedFileImmediatelySearchable(t *testing.T) {
 		Files: []string{"~/tmp/unflushed-fq42.log"},
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	// Deliberately no sp.flush().
 
@@ -840,7 +840,7 @@ func TestSearchHashCacheInitOnlyAfterSuccessfulLoad(t *testing.T) {
 		ID: sp.st.nextID("e"), Role: "user", Thread: mainThread,
 		Text: "hashinit token", At: time.Now(),
 	})
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -866,7 +866,7 @@ func TestPinClapAndBackfillPreserveBoost(t *testing.T) {
 		Text: "pinneedle neutral note", At: time.Now(),
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -972,7 +972,7 @@ func TestSearchChatBigramAndTier(t *testing.T) {
 		Text: "示例 与 例文 与 文本 的散落记录", At: time.Now(),
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -996,7 +996,7 @@ func TestSearchSkipsEventRoleEntries(t *testing.T) {
 		Text: "userneedle human question", At: time.Now(),
 	}
 	sp.st.Entries = append(sp.st.Entries, event, user)
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
@@ -1200,7 +1200,7 @@ func TestSearchFTSGoneWorkerBodyTruncatedTo4KB(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Workers[gone.Name] = gone
 	sp.st.Workers[active.Name] = active
-	sp.changed()
+	sp.changedLocked()
 	sp.mu.Unlock()
 	sp.flush()
 
