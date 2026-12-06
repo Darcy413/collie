@@ -177,7 +177,58 @@ const readmeZh = fs.readFileSync("README.zh-CN.md", "utf8");
 assert.ok(!/\.thread\s*>\s*\*\s*\+\s*\*\s*\{/.test(cssSrc), "universal adjacent-sibling .thread > * + * rule must be replaced by flex gap to prevent full-subtree recalc");
 assert.ok(cssSrc.includes("--thread-gap: 28px") && cssSrc.includes("gap: var(--thread-gap)"), ".thread must use flex gap via --thread-gap");
 assert.ok(cssSrc.includes(".viewer.chatbg") && cssSrc.includes("will-change: scroll-position"), "chat scroller must be promoted with will-change: scroll-position");
-assert.ok(!/\.msg-acts\s*\{[^}]*transition:\s*opacity/.test(cssSrc), ".msg-acts must not animate opacity transition during scroll hover");
+// Desktop .msg-acts transition gate: pure opacity/visibility only, strictly scoped inside
+// @media (hover: hover) and (prefers-reduced-motion: no-preference), zero resting will-change/translate3d,
+// and frozen by .viewer.chatbg.is-scrolling { transition: none !important; }.
+{
+  const stripCss = cssSrc.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [];
+  (function walk(str, media) {
+    let i = 0;
+    while (i < str.length) {
+      while (i < str.length && /\s/.test(str[i])) i++;
+      if (i >= str.length) break;
+      const brace = str.indexOf("{", i);
+      const semi = str.indexOf(";", i);
+      if (str[i] === "@" && semi >= 0 && (brace < 0 || semi < brace)) { i = semi + 1; continue; }
+      if (brace < 0) break;
+      const head = str.slice(i, brace).trim().replace(/\s+/g, " ");
+      let depth = 1, j = brace + 1;
+      while (j < str.length && depth > 0) { if (str[j] === "{") depth++; else if (str[j] === "}") depth--; j++; }
+      const inner = str.slice(brace + 1, j - 1);
+      if (head.startsWith("@media ")) walk(inner, media ? media + " & " + head : head);
+      else if (head.startsWith("@supports ")) walk(inner, media);
+      else if (!head.startsWith("@")) rules.push({ media, sel: head, body: inner.trim().replace(/\s+/g, " ") });
+      i = j;
+    }
+  })(stripCss, "");
+  const splitTop = (val) => {
+    const out = []; let cur = "", p = 0;
+    for (const ch of val) { if (ch === "(") p++; else if (ch === ")") p--; if (ch === "," && p === 0) { out.push(cur.trim()); cur = ""; } else cur += ch; }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+  let desktopFadeRules = 0;
+  for (const r of rules) {
+    const isMsgActsBar = r.sel.split(",").some((s) => /\.msg-acts(?::[a-z-]+(?:\([^)]*\))?)*\s*$/.test(s.trim()));
+    if (!isMsgActsBar || !/\btransition\s*:/.test(r.body)) continue;
+    if (r.sel.includes(".is-scrolling")) continue;
+    if (r.media.includes("hover: none")) continue;
+    assert.ok(
+      r.media.includes("hover: hover") && r.media.includes("prefers-reduced-motion: no-preference"),
+      "desktop .msg-acts transition must only live inside @media (hover: hover) and (prefers-reduced-motion: no-preference): " + r.media + " :: " + r.sel,
+    );
+    assert.ok(!/\bwill-change\s*:|translate3d\s*\(/i.test(r.body), "desktop .msg-acts transition rule must not introduce will-change or translate3d: " + r.body);
+    const props = splitTop(r.body.match(/\btransition\s*:\s*([^;]+)/)[1]).map((part) => part.split(/\s+/)[0]);
+    assert.ok(props.length > 0 && props.every((p) => p === "opacity" || p === "visibility"), "desktop .msg-acts transition must allow only pure opacity/visibility, got " + props.join(", "));
+    desktopFadeRules++;
+  }
+  assert.ok(desktopFadeRules >= 2, "expected desktop resting + hover/focus .msg-acts fade rules");
+  assert.ok(
+    cssSrc.includes("#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }"),
+    ".viewer.chatbg.is-scrolling must freeze .msg-acts transitions with transition: none !important",
+  );
+}
 assert.ok(cssSrc.includes(".crew.is-overflow") && cssSrc.includes(".td-workers.is-overflow"), "ScrollTimeline strip-fade mask must be gated behind .is-overflow");
 assert.ok(cssSrc.includes("html.is-bg .dot::after") && cssSrc.includes("html.is-idle .dot::after"), "idle/background animation power-saving gates must exist");
 assert.ok(!cssSrc.includes("is-scroll-paused") && !appSrc.includes("is-scroll-paused"), "main-chat scroll must NOT freeze sidebar/crew working spinners (#t13213)");

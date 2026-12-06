@@ -1517,6 +1517,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-text.td-user-text { white-space: pre-wrap; }
 .td-text > :first-child { margin-top: 0; }
 .td-text > :last-child { margin-bottom: 0; }
+.td-text > :has(+ :is(.reply-receipt, .reply-receipt-wrap)) { margin-bottom: 5px; }
 .td-text p { margin: 0 0 .65em; }
 .td-text ul, .td-text ol { margin: .3em 0 .6em; padding-left: 1.25em; }
 .td-text li { margin: .26em 0; }

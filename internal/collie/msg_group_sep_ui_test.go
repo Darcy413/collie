@@ -48,9 +48,14 @@ assert.ok(appSrc.indexOf("<img src=\"/icon.svg\" alt=\"\">") !== -1, "avatar img
 
 // 2) Static CSS contracts: same-run cont rhythm and the trailing gap after a
 //    message stay pure whitespace (no divider line); the row itself stays
-//    frameless. Continuation spacing stays tighter than speaker turns (25px <
-//    28px/26px human→Collie < 34px Collie→human) and stays scoped to #v-collie.
-assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont { margin-top: calc(25px - var(--thread-gap)); }") !== -1, "cont boundary must be scoped to #v-collie with a calibrated 25px effective gap");
+//    frameless. Intra-message prose→receipt spacing (6px) stays tighter than
+//    same-run continuation (32px) < human→Collie (34px) < Collie→human/new group (40px),
+//    and stays scoped to #v-collie.
+assert.ok(
+  cssSrc.indexOf(".msg.assistant > :has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 6px; }") !== -1,
+  "intra-message prose→receipt margin must tighten to 6px so receipt groups closely with its message",
+);
+assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont { margin-top: calc(32px - var(--thread-gap)); }") !== -1, "cont boundary must be scoped to #v-collie with a calibrated 32px effective gap");
 assert.ok(!/(?:^|\n)\.thread > \.say\.cont\s*\{/.test(cssSrc), ".thread > .say.cont must not leak outside #v-collie scope");
 assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(36px - var(--thread-gap)); }") === -1, "inverted 36px cont rhythm must be gone");
 assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(38px - var(--thread-gap)); }") === -1, "non-cont breathing gap belongs to the sibling rule, not the cont rule");
@@ -58,15 +63,21 @@ assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(20px - var(--thread-gap))
 assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(22px - var(--thread-gap)); }") === -1, "old 22px cont rhythm must be gone");
 assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(10px - var(--thread-gap)); }") === -1, "old 10px cont rhythm must be gone");
 assert.ok(
+  cssSrc.indexOf("#v-collie .thread > .mine + .say:not(.working-row) { margin-top: calc(34px - var(--thread-gap)); }") !== -1,
+  "human→Collie turn must keep a 34px effective gap below .mine .msg-acts",
+);
+assert.ok(
   cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),") !== -1
-  && cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(34px - var(--thread-gap)); }") !== -1,
-  "next message row after a Collie reply must keep a 34px effective band below the floating action bar (wider than 25px cont)",
+  && cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(40px - var(--thread-gap)); }") !== -1,
+  "next message row after a Collie reply must keep a 40px effective band below the floating action bar (wider than 32px cont)",
 );
 const contGapMatch = cssSrc.match(/#v-collie \.thread > \.say\.cont \{ margin-top: calc\((\d+)px - var\(--thread-gap\)\); \}/);
+const humanTurnMatch = cssSrc.match(/#v-collie \.thread > \.mine \+ \.say:not\(\.working-row\) \{ margin-top: calc\((\d+)px - var\(--thread-gap\)\); \}/);
 const turnGapMatch = cssSrc.match(/#v-collie \.thread > \.say:not\(\.working-row\) \+ \.mine \{ margin-top: calc\((\d+)px - var\(--thread-gap\)\); \}/);
-assert.ok(contGapMatch && turnGapMatch, "must parse cont and turn gap values");
-assert.ok(Number(contGapMatch[1]) >= 24 && Number(contGapMatch[1]) <= 26, "cont gap must stay in 24-26px, got " + contGapMatch[1]);
-assert.ok(Number(turnGapMatch[1]) >= 32 && Number(turnGapMatch[1]) <= 34, "turn gap must stay in 32-34px, got " + turnGapMatch[1]);
+assert.ok(contGapMatch && humanTurnMatch && turnGapMatch, "must parse cont, human→Collie, and Collie→human gap values");
+assert.ok(Number(contGapMatch[1]) >= 30 && Number(contGapMatch[1]) <= 34, "cont gap must stay in 30-34px, got " + contGapMatch[1]);
+assert.ok(Number(humanTurnMatch[1]) >= 32 && Number(humanTurnMatch[1]) <= 36, "human→Collie gap must stay in 32-36px, got " + humanTurnMatch[1]);
+assert.ok(Number(turnGapMatch[1]) >= 38 && Number(turnGapMatch[1]) <= 42, "turn gap must stay in 38-42px, got " + turnGapMatch[1]);
 assert.ok(Number(contGapMatch[1]) < Number(turnGapMatch[1]), "speaker turn gap must exceed same-run continuation gap");
 assert.ok(cssSrc.indexOf(".say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }") !== -1, ".say.cont .avatar must keep grid gutter while hiding duplicate avatar");
 assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont::after") === -1, "consecutive Collie rows must not draw a 1px hairline divider");

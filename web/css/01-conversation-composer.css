@@ -132,6 +132,7 @@
 .msg.assistant > :first-child { margin-top: 0; }
 .msg.assistant > :last-child:not(.msg-acts),
 .msg.assistant > :has(+ .msg-acts) { margin-bottom: 0; }
+.msg.assistant > :has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 6px; }
 .msg.assistant p { margin: 0 0 1em; }
 .msg hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
 .msg.assistant h2, .msg.assistant h3, .msg.assistant h4 { font-size: 15.5px; font-weight: 600; margin: 1.5em 0 .5em; letter-spacing: -.01em; }
@@ -764,7 +765,32 @@
   }
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn {
+  #v-collie .say .msg-acts,
+  #v-collie .mine .msg-acts {
+    transition: opacity 110ms ease-out, visibility 0ms linear 110ms;
+  }
+  #v-collie .say:hover .msg-acts,
+  #v-collie .msg.show-time .msg-acts,
+  #v-collie .say .msg-acts:focus-within,
+  #v-collie .mine:hover .msg-acts,
+  #v-collie .mine .msg.show-time + .msg-acts,
+  #v-collie .mine .msg.show-time ~ .msg-acts,
+  #v-collie .mine:has(.msg.show-time) > .msg-acts,
+  #v-collie .mine .msg-acts:focus-within {
+    transition: opacity 150ms ease-out, visibility 0ms linear 0ms;
+  }
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts > :not(.dv-note-btn):not(.copy-open-btn) {
+    transition: opacity 110ms ease-out, background-color 140ms ease, color 140ms ease;
+  }
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open):hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn):not(.copy-open-btn),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn):not(.copy-open-btn) {
+    transition: opacity 140ms ease-out, background-color 140ms ease, color 140ms ease;
+  }
+  #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn,
+  #v-collie .say.has-downvote:not(.has-claps):hover .msg-acts > .clap-btn,
+  #v-collie .say.has-downvote:not(.has-claps) .msg.show-time .msg-acts > .clap-btn,
+  #v-collie .say.has-downvote:not(.has-claps) .msg-acts:has(:focus-visible) > .clap-btn {
     transition:
       opacity .14s ease,
       width .16s var(--ease-out-expo, ease),
@@ -1807,13 +1833,15 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar img { display: block; width: 20px; height: 20px; }
 
 /* The floating reaction bar sits in the whitespace below its own message.
-   Keep consecutive Collie continuations tighter than speaker turns (25px vs
-   28px/26px human→Collie and 34px Collie→human/new group) while still leaving
-   clear breathing room under the 21–25px floating bar. Margins are static, so
-   desktop hover reveals the bar without any layout shift. */
-#v-collie .thread > .say.cont { margin-top: calc(25px - var(--thread-gap)); }
+   Keep consecutive Collie continuations tighter than speaker turns (32px vs
+   34px human→Collie and 40px Collie→human/new group) while leaving clearly
+   more breathing room below the 21–25px floating bar than intra-message
+   prose→receipt spacing (6px). Margins are static, so desktop hover reveals
+   the bar without any layout shift. */
+#v-collie .thread > .say.cont { margin-top: calc(32px - var(--thread-gap)); }
+#v-collie .thread > .mine + .say:not(.working-row) { margin-top: calc(34px - var(--thread-gap)); }
 #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),
-#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(34px - var(--thread-gap)); }
+#v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(40px - var(--thread-gap)); }
 .say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
 /* consecutive human bubbles: compress the gap inside one burst (12px effective) */
 #super-thread > .mine + .mine { margin-top: calc(12px - var(--thread-gap)); }

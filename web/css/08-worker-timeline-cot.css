@@ -1593,9 +1593,12 @@ button.event.is-dispatch:hover .dl-chev {
 .rr-inline-ok svg {
   width: 13px;
   height: 13px;
-  color: var(--ok);
+  color: var(--ok-muted);
   fill: currentColor;
   stroke: none;
+}
+@media (forced-colors: active) {
+  .rr-inline-ok svg { color: CanvasText; fill: CanvasText; }
 }
 
 /* Mobile Connect Dialog (QR Pairing + Notification Channels, zero backdrop-filter) */

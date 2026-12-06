@@ -45,7 +45,7 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   assert.ok(pawIdx >= 0, "CSS must define .silent-ack-slot.is-corner-paw");
   const pawBlock = cssSrc.slice(pawIdx, cssSrc.indexOf("}", pawIdx) + 1);
   assert.ok(pawBlock.includes("position: absolute;"), "bottom-right user paw must be position: absolute (zero flow height delta)");
-  assert.ok(pawBlock.includes("top: calc(100% + 5px);") && pawBlock.includes("right: 4px;"), "user paw must anchor at bottom-right corner of user bubble with relaxed 5px vertical / 4px right offset");
+  assert.ok(pawBlock.includes("top: calc(100% + 8px);") && pawBlock.includes("right: 4px;"), "user paw must anchor at bottom-right corner of user bubble aligned to .mine .msg-acts 14px centerline (8px vertical / 4px right offset)");
   assert.ok(pawBlock.includes("min-height: 0;"), "corner paw must not reserve vertical placeholder height");
   const wM = pawBlock.match(/width:\s*(\d+(?:\.\d+)?)px/);
   const hM = pawBlock.match(/height:\s*(\d+(?:\.\d+)?)px/);
@@ -167,14 +167,30 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     assert.ok(icoIdx >= 0, "CSS must define " + icoSel);
     const icoBlk = cssSrc.slice(icoIdx, cssSrc.indexOf("}", icoIdx) + 1);
     assert.ok(
-      icoBlk.includes("width: 13px;") && icoBlk.includes("height: 13px;") && icoBlk.includes("padding: 0;") && icoBlk.includes("border-radius: 0;") && icoBlk.includes("background: transparent;") && icoBlk.includes("fill: var(--ok);") && icoBlk.includes("stroke: none;"),
-      icoSel + " must render a bare 13px semantic-green paw without circular badge background",
+      icoBlk.includes("width: 13px;") && icoBlk.includes("height: 13px;") && icoBlk.includes("padding: 0;") && icoBlk.includes("border-radius: 0;") && icoBlk.includes("background: transparent;") && icoBlk.includes("fill: var(--ok-muted);") && icoBlk.includes("stroke: none;"),
+      icoSel + " must render a bare 13px muted sage-pine green paw without circular badge background",
     );
   }
+  assert.ok(
+    cssSrc.includes("--ok-muted: #3d7a5a;") && cssSrc.includes("--ok-muted: #65a382;"),
+    "tokens must define low-saturation sage-pine --ok-muted for light (#3d7a5a) and dark (#65a382) themes",
+  );
+  const morningIcoIdx = cssSrc.indexOf(".rr-inline-ok svg {");
+  assert.ok(morningIcoIdx >= 0, "CSS must define .rr-inline-ok svg");
+  const morningIcoBlk = cssSrc.slice(morningIcoIdx, cssSrc.indexOf("}", morningIcoIdx) + 1);
+  assert.ok(
+    morningIcoBlk.includes("color: var(--ok-muted);") && morningIcoBlk.includes("fill: currentColor;"),
+    "morning-done paw icon must reuse muted sage-pine --ok-muted token",
+  );
+  assert.ok(
+    cssSrc.includes(".reply-receipt:not(.is-dismissed):not(.is-superseded):not(.is-replied) > summary > .rr-lbl:lang(zh) + .rr-val {\n  margin-inline-start: -4px;\n}"),
+    "Chinese picked receipt must tighten full-width colon gap by 4px via :lang(zh) while preserving natural English spacing",
+  );
   assert.ok(!cssSrc.includes("--rr-ico-wash") && !cssSrc.includes("--ir-ico-wash"), "legacy circular icon wash custom properties must be removed");
   assert.ok(
-    cssSrc.includes(".reply-receipt .rr-ico,\n  .inplace-receipt .rr-ico { background: transparent; fill: CanvasText; stroke: none; opacity: 1; }"),
-    "forced-colors mode must color filled receipt paw with CanvasText",
+    cssSrc.includes(".reply-receipt .rr-ico,\n  .inplace-receipt .rr-ico { background: transparent; fill: CanvasText; stroke: none; opacity: 1; }")
+      && cssSrc.includes(".rr-inline-ok svg { color: CanvasText; fill: CanvasText; }"),
+    "forced-colors mode must color filled receipt paws with CanvasText",
   );
   // HTML preview card hover/active must never touch margin (prevents overriding last-child margin-bottom: 0)
   const rvHoverSel = ".rv-card.snap-card:hover,\n.rv-card.snap-card:has(.snap-head.is-active) {";
