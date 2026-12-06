@@ -279,6 +279,9 @@ func (b *acpBridge) startACP(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s acp: %w", b.provider.Kind(), err)
 	}
+	if !isHubSystemName(b.cfg.Name) && cmd.Process != nil {
+		bumpProcessOOMScoreAdj(cmd.Process.Pid, workerOOMScoreAdj)
+	}
 	b.cmd, b.acpIn, b.acpOut, b.acpErr = cmd, in, out, errPipe
 	go b.copyStderr()
 	return nil

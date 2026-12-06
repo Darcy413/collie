@@ -726,7 +726,7 @@ func (s *Server) cleanupSupersededErrorWorkers(ctx context.Context, newW *Worker
 		sp.mu.Unlock()
 		return nil
 	}
-	if cur.CreatedBy != "" && cur.CreatedBy != routerName {
+	if cur.CreatedBy != "" && !isRouterCreatedBy(cur.CreatedBy) {
 		sp.mu.Unlock()
 		return nil
 	}

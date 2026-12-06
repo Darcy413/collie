@@ -434,6 +434,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST /api/update/relay", s.relayUpdate)
 	mux.HandleFunc("POST /api/node/pane-context", s.handleNodePaneContext)
 	mux.HandleFunc("POST /api/node/ensure-dir", s.handleNodeEnsureDir)
+	mux.HandleFunc("GET /api/node/memory", s.handleNodeMemory)
 	return mux
 }
 
@@ -1243,6 +1244,9 @@ func (s *Server) preparePaneLaunch(ctx context.Context, machine, kind, paneID, n
 	if name != "" {
 		s.setObservedPaneName(paneID, name)
 	}
+	if machine == "" && name != "" && !isHubSystemName(name) {
+		s.raiseWorkerPaneOOMScoreAdj(ctx, paneID, name)
+	}
 	if machine != "" {
 		localPane, _ := split(paneID)
 		s.syncRemotePaneContext(ctx, machine, nodePaneContext{
@@ -1471,6 +1475,9 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 			}
 		}
 		s.herdr.Remember(paneID, name)
+		if machine == "" && name != "" && !isHubSystemName(name) {
+			s.raiseWorkerPaneOOMScoreAdj(ctx, paneID, name)
+		}
 	}
 	return paneID, wsID, false, err
 }
@@ -1568,6 +1575,9 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 			}
 		}
 		s.herdr.Remember(paneID, name)
+		if machine == "" && name != "" && !isHubSystemName(name) {
+			s.raiseWorkerPaneOOMScoreAdj(ctx, paneID, name)
+		}
 		if blocked {
 			return paneID, wsID, &HerdrError{Code: "agent_not_ready", Message: herdrKind + " custom command blocked on startup"}
 		}
@@ -1703,6 +1713,9 @@ func (s *Server) startBridgeAgent(ctx context.Context, machine, kind, name, cwd,
 			info.Agent.Agent != nil && *info.Agent.Agent == kind {
 			_ = s.herdr.Call(ctx, "agent.rename", map[string]any{"target": paneID, "name": name}, nil)
 			s.herdr.Remember(paneID, name)
+			if machine == "" && name != "" && !isHubSystemName(name) {
+				s.raiseWorkerPaneOOMScoreAdj(ctx, paneID, name)
+			}
 			if info.Agent.Status == "blocked" {
 				return paneID, wsID, &HerdrError{Code: "agent_not_ready", Message: kind + " agent blocked on startup"}
 			}

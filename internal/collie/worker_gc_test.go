@@ -843,3 +843,104 @@ func TestWorkerGCAsyncTickSurvivesPerTickCancel(t *testing.T) {
 	}
 	t.Fatal("async GC did not finalize worker in time")
 }
+
+func TestWorkerGCCreatedByNormalizationAndEmergencySweep(t *testing.T) {
+	resetHistoryForTest(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	mkTime := func(d time.Duration) *time.Time { ts := now.Add(-d); return &ts }
+
+	// 1) CreatedBy normalization covers "collie", "router", and case/whitespace
+	// variants while strictly exempting manual, adopted, cli, legacy, system, and Keep.
+	for _, tc := range []struct {
+		name      string
+		createdBy string
+		keep      bool
+		want      bool
+	}{
+		{"wk-collie", "collie", false, true},
+		{"wk-collie-mixed", " Collie ", false, true},
+		{"wk-router", "router", false, true},
+		{"wk-router-upper", " ROUTER ", false, true},
+		{"wk-keep", "collie", true, false},
+		{routerName, "collie", false, false},
+		{dreamName, "collie", false, false},
+		{"wk-you", "you", false, false},
+		{"wk-adopted", "adopted", false, false},
+		{"wk-cli", "cli", false, false},
+		{"wk-legacy-empty", "", false, false},
+	} {
+		w := &Worker{Name: tc.name, CreatedBy: tc.createdBy, Keep: tc.keep}
+		if got := isManagedWorker(w); got != tc.want {
+			t.Fatalf("isManagedWorker(%+v) = %v, want %v", w, got, tc.want)
+		}
+	}
+
+	// 2) SpawnWithTopic normalizes empty/"router"/"Collie" to canonical routerName ("collie").
+	spawnNode := &gcMockNode{}
+	_, spSpawn := newWorkerGCTestEnv(t, spawnNode, nil)
+	for i, rawBy := range []string{"", "router", " Collie "} {
+		w, started, err := spSpawn.SpawnWithTopic("claude", spSpawn.dir, "task", mainThread, fmt.Sprintf("norm-%d", i), "", rawBy, "", "", "", false, "", "", "")
+		if err != nil {
+			t.Fatalf("SpawnWithTopic(by=%q): %v", rawBy, err)
+		}
+		if w.CreatedBy != routerName {
+			t.Fatalf("SpawnWithTopic(by=%q) stored CreatedBy=%q, want %q", rawBy, w.CreatedBy, routerName)
+		}
+		if !isManagedWorker(w) {
+			t.Fatalf("spawned worker %s must satisfy isManagedWorker", w.Name)
+		}
+		<-started
+	}
+
+	// 3) Emergency sweep skips 2m activity cooldown & max-2 cap, compresses idle
+	// threshold to 2m/30s, targets only the pressured machine, and preserves every veto.
+	local := &gcMockNode{panes: []gcMockPane{
+		{name: "em-1", paneID: "w1:p1", wsID: "w1", kind: "claude", status: "idle", sess: "s1", screen: "> "},
+		{name: "em-2", paneID: "w2:p1", wsID: "w2", kind: "codex", status: "done", sess: "s2", screen: "> "},
+		{name: "em-3", paneID: "w3:p1", wsID: "w3", kind: "claude", status: "idle", sess: "s3", screen: "> "},
+		{name: "em-recent", paneID: "w4:p1", wsID: "w4", kind: "claude", status: "idle", sess: "s4", screen: "> "},
+		{name: "em-busy", paneID: "w5:p1", wsID: "w5", kind: "claude", status: "working", sess: "s5", screen: "Working"},
+		{name: "em-bg", paneID: "w6:p1", wsID: "w6", kind: "claude", status: "idle", sess: "s6", screen: "done\n1 background task\n> "},
+		{name: "em-manual", paneID: "w7:p1", wsID: "w7", kind: "claude", status: "idle", sess: "s7", screen: "> "},
+	}}
+	remote := &gcMockNode{panes: []gcMockPane{
+		{name: "rem-1", paneID: "r1:p1", wsID: "r1", kind: "claude", status: "idle", sess: "sr1", screen: "> "},
+	}}
+	_, sp := newWorkerGCTestEnv(t, local, map[string]*gcMockNode{"mac": remote})
+	// Re-enable 2m activity cooldown and mark recent activity 10s ago on em-1 to prove emergency skips it.
+	sp.gc.activityCooldown = defaultWorkerGCActivityCooldown
+	sp.gc.activity = map[string]time.Time{"em-1": now.Add(-10 * time.Second)}
+	// Wait: workerIdleLocked computes max(CreatedAt, ReportAt, gc.activity, IdleSince),
+	// so keep gc.activity old enough for idleDur >= 2m on em-2 while verifying em-1 skips cooldown when IdleSince is 3m ago!
+	sp.gc.activity = map[string]time.Time{"em-1": now.Add(-90 * time.Second)}
+	sp.st.Workers = map[string]*Worker{
+		// em-1 has activity 90s ago (within 2m cooldown!) -> wait: workerIdleLocked uses gc.activity as lastAct,
+		// so under Critical 30s threshold em-1 has idleDur=90s >= 30s yet < 2m activity cooldown!
+		"em-1":      {Name: "em-1", Kind: "claude", PaneID: "w1:p1", WorkspaceID: "w1", CreatedBy: "collie", CreatedAt: now.Add(-20 * time.Minute), Status: "idle", IdleSince: mkTime(3 * time.Minute), Session: "s1"},
+		"em-2":      {Name: "em-2", Kind: "codex", PaneID: "w2:p1", WorkspaceID: "w2", CreatedBy: " Router ", CreatedAt: now.Add(-20 * time.Minute), Status: "done", IdleSince: mkTime(3 * time.Minute), Session: "s2"},
+		"em-3":      {Name: "em-3", Kind: "claude", PaneID: "w3:p1", WorkspaceID: "w3", CreatedBy: "Collie", CreatedAt: now.Add(-20 * time.Minute), Status: "idle", IdleSince: mkTime(45 * time.Second), Session: "s3"},
+		"em-recent": {Name: "em-recent", Kind: "claude", PaneID: "w4:p1", WorkspaceID: "w4", CreatedBy: "collie", CreatedAt: now.Add(-5 * time.Minute), Status: "idle", IdleSince: mkTime(10 * time.Second), Session: "s4"},
+		"em-busy":   {Name: "em-busy", Kind: "claude", PaneID: "w5:p1", WorkspaceID: "w5", CreatedBy: "collie", CreatedAt: now.Add(-20 * time.Minute), Status: "working", Session: "s5"},
+		"em-bg":     {Name: "em-bg", Kind: "claude", PaneID: "w6:p1", WorkspaceID: "w6", CreatedBy: "collie", CreatedAt: now.Add(-20 * time.Minute), Status: "idle", IdleSince: mkTime(5 * time.Minute), Session: "s6"},
+		"em-manual": {Name: "em-manual", Kind: "claude", PaneID: "w7:p1", WorkspaceID: "w7", CreatedBy: "you", CreatedAt: now.Add(-20 * time.Minute), Status: "idle", IdleSince: mkTime(5 * time.Minute), Session: "s7"},
+		"rem-1":     {Name: "rem-1", Kind: "claude", Machine: "mac", PaneID: "r1:p1@mac", WorkspaceID: "r1@mac", CreatedBy: "collie", CreatedAt: now.Add(-20 * time.Minute), Status: "idle", IdleSince: mkTime(10 * time.Minute), Session: "sr1"},
+	}
+
+	ctx := context.Background()
+	live, answered, _ := sp.liveAgentsWithStatus(ctx)
+	// Critical emergency sweep (30s threshold) on local ("") must hibernate ALL 3 eligible (em-1, em-2, em-3) in one pass!
+	got := sp.runEmergencyWorkerGCSweep(ctx, live, answered, "", memCritIdleLimit, "test-emergency", now)
+	if got != 3 {
+		t.Fatalf("emergency sweep hibernated %d, want 3 (skipping max-2 cap and 2m cooldown)", got)
+	}
+	for _, ended := range []string{"em-1", "em-2", "em-3"} {
+		if !sp.st.Workers[ended].Ended {
+			t.Fatalf("expected %s hibernated in emergency sweep", ended)
+		}
+	}
+	for _, keep := range []string{"em-recent", "em-busy", "em-bg", "em-manual", "rem-1"} {
+		if sp.st.Workers[keep].Ended {
+			t.Fatalf("worker %s must NOT be hibernated by local emergency sweep", keep)
+		}
+	}
+}

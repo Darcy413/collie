@@ -74,6 +74,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "invalid model or effort"})
 		return
 	}
+	body.By = normalizeWorkerCreatedBy(body.By)
 	if body.By == "" {
 		body.By = routerName
 	}

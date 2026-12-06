@@ -1436,9 +1436,10 @@ func (sp *Super) finalizeTickMaintenance(parent, ctx context.Context, live map[s
 	sp.checkDream(ctx, live, hasRouterDeliveries, routerStale)
 	sp.checkRoutines(ctx, live, hasRouterDeliveries)
 
-	// Watchdog & lossless worker hibernation GC.
+	// Watchdog, lossless worker hibernation GC & host memory watermark guard.
 	sp.watchdogAt(ctx, live, plan.routerAlive, routerStale, now)
 	sp.maybeRunWorkerGC(parent, live, answered, now)
+	sp.maybeRunMemGuard(parent, live, answered, now)
 }
 
 // reconcileLiveBypassFlags inspects unverified native CLI (agy/claude/codex)

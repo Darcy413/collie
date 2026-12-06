@@ -52,6 +52,7 @@ type Super struct {
 	dreamHandover
 	deliveryQueue
 	searchSync
+	memGuard memGuardState
 
 	secrets       *SecretStore
 	integrations  *IntegrationManager

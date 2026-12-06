@@ -91,9 +91,16 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 }
 
 func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machine, model, effort string, subscribe bool, resume, explicitOrigin, explicitTopic string) (*Worker, <-chan error, error) {
+	by = normalizeWorkerCreatedBy(by)
+	if by == "" {
+		by = routerName
+	}
 	m, err := sp.s.herdr.machine(machine)
 	if err != nil {
 		return nil, nil, fmt.Errorf("machine %q is not connected", machine)
+	}
+	if memErr := sp.checkMachineMemoryForSpawn(m); memErr != nil {
+		return nil, nil, memErr
 	}
 	sp.mu.Lock()
 	if kind == "" {
@@ -254,7 +261,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	delete(sp.workerMissed, name)
 	delete(sp.workerStartupWarned, name)
 	sp.st.Workers[name] = w
-	if explicitOrigin == "" && (by == "" || by == routerName) {
+	if explicitOrigin == "" && (by == "" || isRouterCreatedBy(by)) {
 		if trig := sp.uniqueRunningTimerTurnTriggerLocked(); trig != nil {
 			sp.markTimerRunDispatchedLocked(trig, name, cleanIntentSummary(task), sp.now())
 		}

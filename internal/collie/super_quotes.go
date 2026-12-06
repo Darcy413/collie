@@ -776,7 +776,7 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time, replyTopic string)
 				return false
 			}
 		} else {
-			if w.CreatedBy != "" && w.CreatedBy != routerName {
+			if w.CreatedBy != "" && !isRouterCreatedBy(w.CreatedBy) {
 				return false
 			}
 			if wtp := cleanTopic(w.Topic); wtp != "" {

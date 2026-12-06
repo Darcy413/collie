@@ -1,12 +1,18 @@
 package collie
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -117,6 +123,7 @@ func TestBuildHerdrServerCmd(t *testing.T) {
 			"/usr/bin/systemd-run",
 			"--user", "--scope", "--collect", "--quiet",
 			"--description=herdr server",
+			"-p", "OOMPolicy=continue",
 			"-p", "MemoryHigh=178257M",
 			"-p", "MemoryMax=209715M",
 			"--",
@@ -143,6 +150,7 @@ func TestBuildHerdrServerCmd(t *testing.T) {
 			"/usr/bin/systemd-run",
 			"--user", "--scope", "--collect", "--quiet",
 			"--description=herdr server",
+			"-p", "OOMPolicy=continue",
 			"-p", "MemoryHigh=85G",
 			"-p", "MemoryMax=100G",
 			"--",
@@ -308,6 +316,7 @@ func TestStartHerdrServerSystemdScopeAndFallbacks(t *testing.T) {
 			"/usr/bin/systemd-run",
 			"--user", "--scope", "--collect", "--quiet",
 			"--description=herdr server",
+			"-p", "OOMPolicy=continue",
 			"-p", "MemoryHigh=178257M",
 			"-p", "MemoryMax=209715M",
 			"--",
@@ -315,6 +324,9 @@ func TestStartHerdrServerSystemdScopeAndFallbacks(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got.Args, wantArgs) {
 			t.Fatalf("Args = %v, want %v", got.Args, wantArgs)
+		}
+		if sum := herdrCmdMemorySummary(got); sum != "OOMPolicy=continue, MemoryHigh=178257M, MemoryMax=209715M" {
+			t.Fatalf("herdrCmdMemorySummary = %q", sum)
 		}
 	})
 
@@ -646,9 +658,17 @@ func TestCalcHerdrMemoryLimits(t *testing.T) {
 			wantHigh string
 		}{
 			{name: "zero_host", memTotal: 0, wantOK: false},
-			{name: "16g_host_disabled", memTotal: 16 * herdrGiB, wantOK: false},
-			{name: "31g_host_below_threshold", memTotal: 31 * herdrGiB, wantOK: false},
-			// 32 GiB threshold: reserve capped at 50% -> 16 GiB max, 85% = 13.6 GiB (13926M) high
+			{name: "4g_host_disabled", memTotal: 4 * herdrGiB, wantOK: false},
+			{name: "7g_host_below_threshold", memTotal: 7 * herdrGiB, wantOK: false},
+			// 8 GiB threshold: reserve = max(20%=1.6G, 2G) = 2 GiB -> 6 GiB max, 85% = 5222M high
+			{name: "8g_exact_threshold", memTotal: 8 * herdrGiB, wantOK: true, wantMax: "6G", wantHigh: "5222M"},
+			// 10 GiB: reserve = max(20%=2G, 2G) = 2 GiB -> 8 GiB max, 85% = 6963M high
+			{name: "10g_host", memTotal: 10 * herdrGiB, wantOK: true, wantMax: "8G", wantHigh: "6963M"},
+			// 16 GiB: reserve = max(20%=3.2G, 2G) = 3.2 GiB -> 12.8 GiB (13107M) max, 85% = 11140M high
+			{name: "16g_host", memTotal: 16 * herdrGiB, wantOK: true, wantMax: "13107M", wantHigh: "11140M"},
+			// 31 GiB: reserve = 20% (6.2 GiB) -> 24.8 GiB (25395M) max, 85% = 21585M high
+			{name: "31g_host", memTotal: 31 * herdrGiB, wantOK: true, wantMax: "25395M", wantHigh: "21585M"},
+			// 32 GiB large-host boundary: reserve capped at 50% -> 16 GiB max, 85% = 13.6 GiB (13926M) high
 			{name: "32g_exact_threshold", memTotal: 32 * herdrGiB, wantOK: true, wantMax: "16G", wantHigh: "13926M"},
 			// 48 GiB: reserve capped at 50% -> 24 GiB max, 85% = 20.4 GiB (20889M) high
 			{name: "48g_host", memTotal: 48 * herdrGiB, wantOK: true, wantMax: "24G", wantHigh: "20889M"},
@@ -705,7 +725,7 @@ func TestCalcHerdrMemoryLimits(t *testing.T) {
 			{name: "explicit_auto_uses_host_formula", memTotal: 128 * herdrGiB, env: "auto", wantOK: true, wantMax: "96G", wantHigh: "83558M"},
 			{name: "invalid_falls_back_to_auto_on_large_host", memTotal: 128 * herdrGiB, env: "not-a-size", wantOK: true, wantMax: "96G", wantHigh: "83558M"},
 			{name: "too_small_override_falls_back_to_auto", memTotal: 128 * herdrGiB, env: "16M", wantOK: true, wantMax: "96G", wantHigh: "83558M"},
-			{name: "invalid_on_small_host_stays_disabled", memTotal: 16 * herdrGiB, env: "bogus", wantOK: false},
+			{name: "invalid_on_small_host_stays_disabled", memTotal: 4 * herdrGiB, env: "bogus", wantOK: false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -822,4 +842,114 @@ func TestProbeHerdrSystemdUserMemoryController(t *testing.T) {
 			t.Fatal("probeHerdrSystemdUserMemoryController() = true on darwin, want false")
 		}
 	})
+}
+
+func TestBumpWorkerOOMScoreAdj(t *testing.T) {
+	origGOOS, origProc, origSelf := memGuardGOOS, memGuardProcRoot, memGuardSelfPID
+	t.Cleanup(func() {
+		memGuardGOOS, memGuardProcRoot, memGuardSelfPID = origGOOS, origProc, origSelf
+	})
+	proc := t.TempDir()
+	memGuardGOOS = "linux"
+	memGuardProcRoot = proc
+	memGuardSelfPID = func() int { return 999 }
+
+	mkProc := func(pid, ppid, adj int) {
+		t.Helper()
+		dir := filepath.Join(proc, strconv.Itoa(pid))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "status"), []byte("Name:\tproc\nPPid:\t"+strconv.Itoa(ppid)+"\nVmRSS:\t1024 kB\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "oom_score_adj"), []byte(strconv.Itoa(adj)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readAdj := func(pid int) int {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "oom_score_adj"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	// Self (999), router shell (200), worker shell (300 -> child 301 -> grandchild 302), already-high (303).
+	mkProc(999, 1, 0)
+	mkProc(200, 1, 0)
+	mkProc(300, 1, 0)
+	mkProc(301, 300, 100)
+	mkProc(302, 301, 0)
+	mkProc(303, 300, 750)
+
+	// One-way check: never touches self or PID <= 1, never lowers 750 -> 500.
+	if bumpProcessOOMScoreAdj(999, workerOOMScoreAdj) {
+		t.Fatal("must never touch current process oom_score_adj")
+	}
+	if bumpProcessOOMScoreAdj(1, workerOOMScoreAdj) {
+		t.Fatal("must never touch PID 1")
+	}
+	if bumpProcessOOMScoreAdj(303, workerOOMScoreAdj) {
+		t.Fatal("must not overwrite higher oom_score_adj downward")
+	}
+	if got := readAdj(303); got != 750 {
+		t.Fatalf("pid 303 adj = %d, want 750", got)
+	}
+
+	// Wire a tiny mock herdr returning ProcessInfo for router and worker panes.
+	conn := &herdrConn{
+		dial: func(ctx context.Context) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				defer c2.Close()
+				line, err := bufio.NewReader(c2).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var req struct {
+					ID     string         `json:"id"`
+					Params map[string]any `json:"params"`
+				}
+				_ = json.Unmarshal(line, &req)
+				pid := 0
+				switch req.Params["pane_id"] {
+				case "w-router:p1":
+					pid = 200
+				case "w-wk:p1":
+					pid = 300
+				}
+				b, _ := json.Marshal(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"process_info": map[string]any{"pane_id": req.Params["pane_id"], "shell_pid": pid}},
+				})
+				_, _ = c2.Write(append(b, '\n'))
+			}()
+			return c1, nil
+		},
+	}
+	srv := &Server{herdr: &Herdr{local: &Machine{ID: "", Local: true, Online: true, conn: conn}}}
+
+	// Router & Dream must NEVER be bumped.
+	srv.raiseWorkerPaneOOMScoreAdj(context.Background(), "w-router:p1", routerName)
+	srv.raiseWorkerPaneOOMScoreAdj(context.Background(), "w-router:p1", dreamName)
+	if got := readAdj(200); got != 0 {
+		t.Fatalf("router shell oom_score_adj = %d, want 0", got)
+	}
+
+	// Non-Router worker pane raises shell + children + grandchildren to +500, preserving 750.
+	srv.raiseWorkerPaneOOMScoreAdj(context.Background(), "w-wk:p1", "wk-1")
+	for _, pid := range []int{300, 301, 302} {
+		if got := readAdj(pid); got != workerOOMScoreAdj {
+			t.Fatalf("worker tree pid %d oom_score_adj = %d, want %d", pid, got, workerOOMScoreAdj)
+		}
+	}
+	if got := readAdj(303); got != 750 || readAdj(999) != 0 {
+		t.Fatalf("unexpected adj changes: pid303=%d self=%d", readAdj(303), readAdj(999))
+	}
 }

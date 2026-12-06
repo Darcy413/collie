@@ -59,7 +59,7 @@ func (sp *Super) resolveSpawnOriginLocked(thread, name, by, resume, explicitOrig
 	switch {
 	case explicitOrigin != "":
 		return sp.resolveExplicitOriginLocked(explicitOrigin)
-	case by == "" || by == routerName:
+	case by == "" || isRouterCreatedBy(by):
 		if captured, _ := sp.captureActiveOriginLocked(thread); captured != "" {
 			return captured
 		}
