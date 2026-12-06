@@ -582,7 +582,7 @@ func (s *Server) findTranscriptByExplicitID(kind, id string) (path, format strin
 	if s == nil || id == "" || strings.ContainsAny(id, "/*?[") {
 		return "", ""
 	}
-	kind = canonicalSessionKind(kind)
+	kind = s.resolveTranscriptKind(kind)
 	switch kind {
 	case "claude":
 		root := s.claudeConfigDir()

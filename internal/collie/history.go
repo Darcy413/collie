@@ -418,16 +418,7 @@ func settleEndedTranscriptMessages(msgs []*Message) []*Message {
 }
 
 func (s *Server) transcriptKindForHistory(kind string) string {
-	kind = canonicalSessionKind(normalizeRouterLiveKind(kind))
-	if kind == "claude" || kind == "codex" || kind == "agy" || kind == windowsCodexKind {
-		return kind
-	}
-	if p := s.localStandalonePlugin(kind); p != nil && p.Protocol == "tui" {
-		if detectAs := canonicalSessionKind(p.DetectAs); detectAs == "claude" || detectAs == "codex" || detectAs == "agy" {
-			return detectAs
-		}
-	}
-	return kind
+	return s.resolveTranscriptKind(kind)
 }
 
 // getTranscript reads a finished conversation on this machine.

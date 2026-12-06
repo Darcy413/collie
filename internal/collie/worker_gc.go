@@ -547,11 +547,36 @@ func (sp *Super) archiveWorkerSession(wk *Worker, subs []string, reason string, 
 	})
 	if machine == "" {
 		sp.s.excludeSession(kind, wk.Session)
+		if txKind := sp.s.resolveTranscriptKind(wk.Kind); txKind != "" && txKind != kind {
+			sp.s.excludeSession(txKind, wk.Session)
+		}
 	} else if key := sessionExcludeKey(kind, wk.Session); key != "" {
 		go sp.s.syncRemotePaneContext(context.Background(), machine, nodePaneContext{
 			ExcludeSessions: []string{key},
 		})
 	}
+}
+
+func (sp *Super) workerLastActiveLocked(w *Worker) time.Time {
+	if w == nil {
+		return time.Time{}
+	}
+	lastAct := w.CreatedAt
+	for _, ts := range []time.Time{
+		w.ReportAt,
+		sp.gc.activity[w.Name],
+		sp.workerTurnAt[w.Name],
+		sp.workerPromptAt[w.Name],
+		sp.lastScreen[w.Name].since,
+	} {
+		if ts.After(lastAct) {
+			lastAct = ts
+		}
+	}
+	if w.IdleSince != nil && w.IdleSince.After(lastAct) {
+		lastAct = *w.IdleSince
+	}
+	return lastAct
 }
 
 func (sp *Super) finalizeHibernatedWorker(name, reason string, fault bool, now time.Time) {
@@ -562,8 +587,15 @@ func (sp *Super) finalizeHibernatedWorker(name, reason string, fault bool, now t
 		return
 	}
 	wkCopy, subs := *w, sp.workerSubscribersLocked(name)
+	lastAct := sp.workerLastActiveLocked(w)
 	sp.recordRecentlyClosedPaneLocked(w.PaneID, now)
 	sp.mu.Unlock()
+
+	if !fault && sp.s != nil && sp.isLocalMachine(wkCopy.Machine) && (wkCopy.Session != "" || wkCopy.PaneID != "") {
+		if mtime, ok := sp.s.workerTranscriptModTime(wkCopy.Kind, wkCopy.Session, wkCopy.PaneID, "", wkCopy.Cwd); ok && mtime.After(lastAct) {
+			lastAct = mtime
+		}
+	}
 	sp.forgetWorkerTranscripts(name)
 
 	archived := !fault && strings.TrimSpace(wkCopy.Session) != ""
@@ -578,11 +610,26 @@ func (sp *Super) finalizeHibernatedWorker(name, reason string, fault bool, now t
 		return
 	}
 	sp.cancelWorkerRetryLocked(name)
-	w.Ended, w.Hibernating, w.StartupFailed, w.IdleSince = true, false, false, nil
+	if latest := sp.workerLastActiveLocked(w); latest.After(lastAct) {
+		lastAct = latest
+	}
+	if w.Machine == "" && w.PaneID != "" {
+		if m := machineOf(w.PaneID); m != "" {
+			w.Machine = m
+		}
+	}
+	w.Ended, w.Hibernating, w.StartupFailed = true, false, false
+	if !lastAct.IsZero() {
+		t := lastAct
+		w.IdleSince = &t
+	}
+	w.PaneID, w.WorkspaceID = "", ""
 	if fault {
-		w.Status, w.PaneID, w.WorkspaceID = "failed", "", ""
-	} else {
+		w.Status = "failed"
+	} else if !w.ReportAt.IsZero() {
 		w.Status = "done"
+	} else {
+		w.Status = "idle"
 	}
 	for _, th := range sp.st.Threads {
 		if th != nil {

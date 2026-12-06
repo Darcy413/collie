@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -1149,10 +1148,7 @@ func (sp *Super) workerShowSignals(w *Worker, isLocal bool, lastActive time.Time
 		titles.Unlock()
 	}
 	if isLocal && sp.s != nil && w.Kind != "" && (sess != "" || (!w.Ended && localPane != "")) {
-		txKind := kinds[w.Kind]
-		if txKind == "" {
-			txKind = w.Kind
-		}
+		txKind := sp.s.resolveTranscriptKind(w.Kind)
 		var txPath, txFormat string
 		if sess != "" {
 			txPath, txFormat = sp.s.findTranscript(txKind, "id", sess, localPane, w.Cwd)
@@ -1160,8 +1156,8 @@ func (sp *Super) workerShowSignals(w *Worker, isLocal bool, lastActive time.Time
 			txPath, txFormat = sp.s.findTranscript(txKind, "", "", localPane, w.Cwd)
 		}
 		if txPath != "" {
-			if fi, err := os.Stat(txPath); err == nil && fi.ModTime().After(lastActive) {
-				lastActive = fi.ModTime()
+			if mtime, ok := fileModTimeWithFull(txPath); ok && mtime.After(lastActive) {
+				lastActive = mtime
 			}
 			if fresh := transcriptTodoProgress(txPath, txFormat); fresh != nil {
 				todo = fresh
