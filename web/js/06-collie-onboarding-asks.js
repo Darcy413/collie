@@ -1411,10 +1411,19 @@
     const openFilePathNow = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
     const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
     const routerRegionErr = !onbActiveNow && !routerAuthErr ? routerRegionNoticeError(r) : null;
+    const mainAtBottomForMsg = !anchorWin && (forceBottom || (scroller ? isCollieNearBottom(scroller) : true));
+    lastMsgNearBottom = mainAtBottomForMsg;
+    const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !drawerSideBySide && !anchorWin);
+    const msgCtx = computeMsgStateContext(allEntries, {
+      inDrawer: false,
+      atBottom: mainAtBottomForMsg,
+      retryingInBanner,
+    });
     const nextBodyKey = [
       curLang(),
       isEmptyChat ? "E" : "L",
       entriesFingerprint(allEntries),
+      msgCtx.sig,
       sessionUnreadMarkerId || "",
       olderShowRow ? 1 : 0,
       anchorWin ? 1 : 0,
@@ -1758,9 +1767,12 @@
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
             const isPinned = !!(e.id && pinIds.has(e.id));
-            const isSilentAck = !!e.silent_ack;
+            const ms = resolveEntryMicroState(e, msgCtx);
+            const msSig = msgStateSlotSig(ms);
+            const isSilentAck = ms?.kind === "silent_ack";
+            const isMsgState = !!ms && ms.kind !== "silent_ack";
             const msgSig = `u:${curLang()}:${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|sa:${isSilentAck ? 1 : 0}|${eRoot}|${curDayStamp}|q:${qSig}|${msgSig}`;
+            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|${eRoot}|${curDayStamp}|q:${qSig}|${msgSig}`;
             const renderQuote = () => renderQuoteHtml(qi, e);
             const renderFoot = () => mineActs(e, at, isPinned, eRoot);
             items.push({
@@ -1775,6 +1787,7 @@
               entryId: e.id || "",
               pinned: isPinned,
               silentAck: isSilentAck,
+              msgState: ms,
               rootId: eRoot,
               at,
               renderFoot,
@@ -1789,11 +1802,12 @@
                 const quoteCls = quoteHtml ? " has-quote" : "";
                 const pinCls = isPinned ? " is-pinned" : "";
                 const ackCls = isSilentAck ? " has-silent-ack" : "";
-                const silentAckHtml = isSilentAck ? renderSilentAckSlotHtml(e.id || "", { entering: isSilentAckEntering(e.id || "") }) : "";
+                const msCls = isMsgState ? " has-msg-state" : "";
+                const slotHtml = ms ? renderMsgStateSlotHtml(ms, { entering: isSilentAck && isSilentAckEntering(e.id || "") }) : "";
                 if (mediaHtml && !parts.hasBubbleContent) {
-                  return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${silentAckHtml}${inPlaceHtml}${renderFoot()}</div>`;
+                  return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${slotHtml}${inPlaceHtml}${renderFoot()}</div>`;
                 }
-                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${silentAckHtml}${inPlaceHtml}${renderFoot()}</div>`;
+                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${slotHtml}${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
             renderedVisibleKeys.add(eKey);
@@ -1808,8 +1822,9 @@
             const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(e.id));
             const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(e));
             const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
-            const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
-            const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "");
+            const optsArg = hasCoCheck ? { copyOpenTarget, msgCtx } : { msgCtx };
+            const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, optsArg) : "";
+            const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, optsArg) : "");
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsSig = entryArtifactsSig(e);
             const claps = effectiveClaps(e.id, e);
@@ -3773,25 +3788,153 @@
       cancelComposerReplyTarget();
     }
   });
+  function collapseOpenSilentAcks(exceptBtn = null) {
+    for (const openAck of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
+      if (openAck === exceptBtn) continue;
+      openAck.classList.remove("is-revealed");
+      openAck.setAttribute?.("aria-expanded", "false");
+      const slot = openAck.closest?.(".silent-ack-slot");
+      if (slot) {
+        slot.classList.remove("is-revealed");
+        const askBtn = slot.querySelector?.(".ack-ask-btn");
+        if (askBtn) askBtn.setAttribute?.("tabindex", "-1");
+      }
+    }
+  }
+  function rerenderMsgStateViews() {
+    if (view === "collie") renderSuper({ noEnterAnim: true });
+    if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer();
+  }
+  async function handleResendEntry(entryId) {
+    const id = String(entryId || "").trim();
+    const key = "resend:" + id;
+    if (!id || msgActionInFlight.has(key)) return;
+    msgActionInFlight.add(key);
+    rerenderMsgStateViews();
+    try {
+      const res = await api("/api/super/resend", { body: { entry_id: id } });
+      if (!sup.msg_states || typeof sup.msg_states !== "object") sup.msg_states = {};
+      if (res?.state === "queued" || res?.state === "processing") {
+        sup.msg_states[id] = {
+          state: res.state,
+          reason: res.state === "queued" && sup.paused ? "paused" : "",
+          since: new Date().toISOString(),
+        };
+      } else {
+        sup.msg_states[id] = {
+          state: "queued",
+          reason: sup.paused ? "paused" : "",
+          since: new Date().toISOString(),
+        };
+      }
+      syncMsgStateTracking(sup, true);
+      if (!res?.already_active) {
+        toast(tx("collie.msgState.resentToast", "已重新送入队列"));
+      }
+    } catch (err) {
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+    } finally {
+      msgActionInFlight.delete(key);
+      rerenderMsgStateViews();
+    }
+  }
+  async function handleAskReplyEntry(entryId) {
+    const id = String(entryId || "").trim();
+    const key = "ask:" + id;
+    if (!id || msgActionInFlight.has(key)) return;
+    msgActionInFlight.add(key);
+    rerenderMsgStateViews();
+    try {
+      const res = await api("/api/super/ask-reply", { body: { entry_id: id } });
+      for (const e of sup.entries || []) {
+        if (e && e.id === id) { e.silent_ack = false; break; }
+      }
+      if (!sup.msg_states || typeof sup.msg_states !== "object") sup.msg_states = {};
+      sup.msg_states[id] = {
+        state: res?.state === "processing" ? "processing" : "queued",
+        reason: sup.paused ? "paused" : "",
+        since: new Date().toISOString(),
+      };
+      syncMsgStateTracking(sup, true);
+      if (!res?.already_active) {
+        toast(tx("collie.silentAck.askReplyToast", "已提醒 Collie 回复这条消息"));
+      }
+    } catch (err) {
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+    } finally {
+      msgActionInFlight.delete(key);
+      rerenderMsgStateViews();
+    }
+  }
+  async function handleResumeDelivery() {
+    if (msgResumeInFlight) return;
+    msgResumeInFlight = true;
+    rerenderMsgStateViews();
+    try {
+      const fetched = typeof fetchSettingsCached === "function"
+        ? await fetchSettingsCached().catch(() => null)
+        : null;
+      const cur = (fetched && fetched.settings) || {};
+      const res = await api("/api/super/settings", { body: { settings: { ...cur, paused: false } } });
+      if (typeof cacheSettingsData === "function") cacheSettingsData(res, true);
+      sup.paused = false;
+      if (sup.msg_states && typeof sup.msg_states === "object") {
+        for (const st of Object.values(sup.msg_states)) {
+          if (st && st.state === "queued" && st.reason === "paused") st.reason = "";
+        }
+      }
+      syncMsgStateTracking(sup, true);
+      toast(tx("collie.resumedToast", "已恢复投递"));
+    } catch (err) {
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+    } finally {
+      msgResumeInFlight = false;
+      rerenderMsgStateViews();
+    }
+  }
   document.addEventListener("click", (ev) => {
+    const resendBtn = ev.target?.closest?.("button[data-msg-resend]");
+    if (resendBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      collapseOpenSilentAcks();
+      const targetId = resendBtn.dataset?.msgResend || resendBtn.getAttribute?.("data-msg-resend") || "";
+      if (targetId) handleResendEntry(targetId);
+      return;
+    }
+    const resumeBtn = ev.target?.closest?.("button[data-msg-resume]");
+    if (resumeBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      collapseOpenSilentAcks();
+      handleResumeDelivery();
+      return;
+    }
+    const askBtn = ev.target?.closest?.("button[data-msg-ask-reply]");
+    if (askBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      collapseOpenSilentAcks();
+      const targetId = askBtn.dataset?.msgAskReply || askBtn.getAttribute?.("data-msg-ask-reply") || "";
+      if (targetId) handleAskReplyEntry(targetId);
+      return;
+    }
     const ackBtn = ev.target?.closest?.("button.silent-ack");
     if (ackBtn) {
       ev.preventDefault();
       ev.stopPropagation();
       const on = ackBtn.classList.toggle("is-revealed");
       ackBtn.setAttribute?.("aria-expanded", on ? "true" : "false");
-      for (const other of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
-        if (other !== ackBtn) {
-          other.classList.remove("is-revealed");
-          other.setAttribute?.("aria-expanded", "false");
-        }
+      const slot = ackBtn.closest?.(".silent-ack-slot");
+      if (slot) {
+        slot.classList.toggle("is-revealed", on);
+        const slotAsk = slot.querySelector?.(".ack-ask-btn");
+        if (slotAsk) slotAsk.setAttribute?.("tabindex", on ? "0" : "-1");
       }
+      collapseOpenSilentAcks(ackBtn);
       return;
     }
-    for (const openAck of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
-      openAck.classList.remove("is-revealed");
-      openAck.setAttribute?.("aria-expanded", "false");
-    }
+    collapseOpenSilentAcks();
     const b = ev.target?.closest?.(".re-btn[data-re]");
     if (!b) return;
     const threadBox = $("#super-thread");

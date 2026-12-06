@@ -997,6 +997,8 @@ func (sp *Super) routeQueuedTriggersLocked(plan *tickPlan) {
 func (sp *Super) updateRouterPresenceLocked(live map[string]liveAgent, localOK, herdrRecovered bool, now time.Time, plan *tickPlan) {
 	ra, routerAlive := live[routerName]
 	plan.routerAlive = routerAlive
+	sp.reconcileRestoredRouterTurnLocked(live, localOK, now)
+	sp.reconcileCrashedRouterTurnLocked(routerAlive, localOK, now)
 	if routerAlive {
 		sp.routerWasAlive = true
 		if ra.Status == "blocked" {
@@ -2209,16 +2211,27 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		}
 		if hasChat {
 			sp.routerSilentAck = nil
+			sp.clearMissedForTriggersLocked(deliveredIDs)
 		}
+		sp.routerRestoredTurn = nil
 		startNewTurn := sp.routerAskedAt.IsZero() || (freshRouterTurnBoundary && len(sp.routerPendingAck) == 0)
 		if startNewTurn {
 			sp.routerAskedAt = now // a message mid-turn keeps the turn's start
 			sp.routerAskedChat = hasChat
 			sp.routerTurnTriggers = deliveredIDs
 			sp.routerTurnDeliverAfter = make(map[string]int64, len(deliveredIDs))
+			sp.routerTurnPane = routerPane
+			sp.routerTurnSession = routerSession
+			sp.routerTurnPreUserCnt = preRouterUserCnt
 		} else {
 			if hasChat {
 				sp.routerAskedChat = true
+			}
+			if routerPane != "" {
+				sp.routerTurnPane = routerPane
+			}
+			if routerSession != "" {
+				sp.routerTurnSession = routerSession
 			}
 			sp.routerTurnTriggers = append(sp.routerTurnTriggers, deliveredIDs...)
 			if len(sp.routerTurnTriggers) > 40 {
@@ -2231,6 +2244,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		for _, id := range deliveredIDs {
 			sp.routerTurnDeliverAfter[id] = deliverAfterEntryNum
 		}
+		sp.saveActiveTurnCheckpointLocked()
 		sp.recordRouterPromptLocked(prompt)
 		sp.routerAckSeq++
 		sp.routerPendingAck = append(sp.routerPendingAck, pendingRouterDelivery{

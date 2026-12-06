@@ -701,14 +701,17 @@
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevSilentAck = !!el.classList?.contains("has-silent-ack");
-    const wantSilentAck = !!item.silentAck;
+    const prevMsgState = !!el.classList?.contains("has-msg-state");
+    const ms = item.msgState !== undefined ? item.msgState : (item.silentAck ? { kind: "silent_ack", entryId: item.entryId || "", reason: "", busy: false } : null);
+    const wantSilentAck = ms?.kind === "silent_ack";
+    const wantMsgState = !!ms && ms.kind !== "silent_ack";
     const hasMedia = el.classList?.contains("has-media");
     const prevHasQuote = !!el.classList?.contains("has-quote");
     const hasQuote = item.hasQuote !== undefined ? !!item.hasQuote : prevHasQuote;
     const isMediaOnly = el.classList?.contains("is-media-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
-    if ((prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck) && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}`;
+    if ((prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck || prevMsgState !== wantMsgState) && typeof onBeforeMutate === "function") onBeforeMutate();
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -724,7 +727,7 @@
         }
       }
     }
-    let layoutChanged = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck;
+    let layoutChanged = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck || prevMsgState !== wantMsgState;
     if (quoteChanged) {
       const qRes = patchQuoteNodeInPlace(el, item, onBeforeMutate);
       if (qRes.layoutChanged) layoutChanged = true;
@@ -745,31 +748,9 @@
       layoutChanged = true;
     }
     const curAckSlot = el.querySelector?.(":scope > .silent-ack-slot");
-    if (wantSilentAck) {
-      if (!curAckSlot) {
-        const ackEl = parseSuperNode(renderSilentAckSlotHtml(item.entryId || "", { entering: isSilentAckEntering(item.entryId || "") }));
-        if (ackEl) {
-          const refEl = el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
-          if (refEl && refEl.parentNode === el) el.insertBefore(ackEl, refEl);
-          else el.appendChild(ackEl);
-        }
-        layoutChanged = true;
-      } else {
-        const ackBtn = curAckSlot.querySelector?.(".silent-ack");
-        if (ackBtn) {
-          if (item.entryId && ackBtn.dataset) ackBtn.dataset.silentAck = item.entryId;
-          const noted = tx("collie.silentAck.noted", "已记下");
-          const aria = tx("collie.silentAck.aria", "Collie 已静默记下");
-          if (ackBtn.title !== noted) ackBtn.title = noted;
-          if (ackBtn.getAttribute?.("aria-label") !== aria) ackBtn.setAttribute?.("aria-label", aria);
-          const txt = ackBtn.querySelector?.(".ack-reveal-txt");
-          if (txt && txt.textContent !== noted) txt.textContent = noted;
-        }
-      }
-    } else if (curAckSlot && curAckSlot.parentNode === el) {
-      el.removeChild(curAckSlot);
-      layoutChanged = true;
-    }
+    const slotRefEl = el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
+    const slotRes = patchMsgStateSlotInPlace(el, curAckSlot, ms, slotRefEl);
+    if (slotRes.layoutChanged) layoutChanged = true;
     const oldActs = el.querySelector?.(":scope > .msg-acts")
       || (msgEl.nextElementSibling?.classList?.contains("msg-acts") ? msgEl.nextElementSibling : null);
     if (oldActs && oldActs.parentNode === el && el._collieEntryId === (item.entryId || "") && item.entryId) {

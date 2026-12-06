@@ -2455,6 +2455,10 @@
     clearSnapCache();
     resetCachedHydration();
     liveSuperSynced = false;
+    if (msgStateRevealTimer) { clearTimeout(msgStateRevealTimer); msgStateRevealTimer = 0; }
+    msgStateFirstQueued.clear();
+    msgActionInFlight.clear();
+    msgResumeInFlight = false;
     if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
     liveEvRetryAttempt = 0;
     if (liveEv) { try { liveEv.close(); } catch {} liveEv = null; }
@@ -2610,7 +2614,87 @@
     state = mergedState();
     renderSide();
   }
-  let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
+  let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0, msg_states: {} };
+  const MSG_QUEUED_REVEAL_MS = 2000;
+  const msgStateFirstQueued = new Map();
+  const msgActionInFlight = new Set();
+  let msgStateRevealTimer = 0;
+  let msgResumeInFlight = false;
+  let lastMsgNearBottom = true;
+  function msgStatesFingerprint(ms = sup.msg_states) {
+    if (!ms || typeof ms !== "object") return "0";
+    const keys = Object.keys(ms);
+    if (!keys.length) return "0";
+    keys.sort();
+    const parts = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = ms[k];
+      if (!v) continue;
+      parts.push(`${k}:${v.state || ""}:${v.reason || ""}:${v.since || ""}`);
+    }
+    return parts.join(",");
+  }
+  function isEntryCollieProcessing(entryId) {
+    if (!entryId) return false;
+    return sup.msg_states?.[entryId]?.state === "processing";
+  }
+  function hasAnyProcessingMsgState() {
+    const ms = sup.msg_states;
+    if (!ms || typeof ms !== "object") return false;
+    for (const st of Object.values(ms)) {
+      if (st && st.state === "processing") return true;
+    }
+    return false;
+  }
+  function queuedEntryElapsedMs(entryId, rawState, now = Date.now()) {
+    const tracked = msgStateFirstQueued.get(entryId);
+    if (typeof tracked === "number") return Math.max(0, now - tracked);
+    if (rawState?.since) {
+      const parsed = Date.parse(rawState.since);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.max(0, now - parsed);
+    }
+    return 0;
+  }
+  function syncMsgStateTracking(nextSup, hadSyncedBefore = false) {
+    if (msgStateRevealTimer) { clearTimeout(msgStateRevealTimer); msgStateRevealTimer = 0; }
+    const ms = nextSup?.msg_states && typeof nextSup.msg_states === "object" ? nextSup.msg_states : {};
+    const now = Date.now();
+    const activeQueued = new Set();
+    let soonestDelay = Infinity;
+    for (const [id, st] of Object.entries(ms)) {
+      if (!id || !st || st.state !== "queued") continue;
+      activeQueued.add(id);
+      if (!msgStateFirstQueued.has(id)) {
+        let firstAt = now;
+        if (!hadSyncedBefore && st.since) {
+          const parsed = Date.parse(st.since);
+          if (Number.isFinite(parsed) && parsed > 0 && (now - parsed) >= MSG_QUEUED_REVEAL_MS) {
+            firstAt = parsed;
+          }
+        }
+        msgStateFirstQueued.set(id, firstAt);
+      }
+      if (!st.reason) {
+        const elapsed = now - msgStateFirstQueued.get(id);
+        if (elapsed < MSG_QUEUED_REVEAL_MS) {
+          const rem = Math.max(40, MSG_QUEUED_REVEAL_MS - elapsed + 20);
+          if (rem < soonestDelay) soonestDelay = rem;
+        }
+      }
+    }
+    for (const id of [...msgStateFirstQueued.keys()]) {
+      if (!activeQueued.has(id)) msgStateFirstQueued.delete(id);
+    }
+    if (soonestDelay < Infinity) {
+      msgStateRevealTimer = setTimeout(() => {
+        msgStateRevealTimer = 0;
+        syncMsgStateTracking(sup, true);
+        if (view === "collie") renderSuper({ busyTimer: true });
+        if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer();
+      }, soonestDelay);
+    }
+  }
   let prevStatus = new Map();
   let prevAskVisible = new Map();
   let prevNotifyKind = new Map();
@@ -2672,6 +2756,7 @@
     const rs = sup.router?.status;
     if (rs === "working" || rs === "starting" || rs === "waiting" || rs === "dreaming") return true;
     if (sup.router?.queued_chat && !sup.paused) return true;
+    if (hasAnyProcessingMsgState()) return true;
     if ((pendingSays?.length || 0) > 0 || (typeof hasLocalPendingSend === "function" && hasLocalPendingSend())) return true;
     for (const w of sup.workers || []) {
       if (w && !w.ended && workerBusy(w)) return true;
@@ -2732,6 +2817,13 @@
       return;
     }
     if (!sc || sc.scrollTop >= 0) collieTouchMomentum = false;
+    if (sc && view === "collie") {
+      const curNear = isCollieNearBottom(sc);
+      if (curNear !== lastMsgNearBottom) {
+        lastMsgNearBottom = curNear;
+        if (hasAnyProcessingMsgState()) deferredScrollMask |= LIVE_SUPER;
+      }
+    }
     if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
     if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
       if (sc && sc.scrollTop < 0) {
@@ -2761,8 +2853,16 @@
     cancelInitialAnchor();
     if (nearB) {
       olderCommitChainLatch = false;
+      if (!lastMsgNearBottom) {
+        lastMsgNearBottom = true;
+        if (hasAnyProcessingMsgState()) scheduleLiveUpdates(LIVE_SUPER);
+      }
       if (collieScrolling) endCollieUserScroll(false);
       return true;
+    }
+    if (lastMsgNearBottom) {
+      lastMsgNearBottom = false;
+      if (hasAnyProcessingMsgState()) deferredScrollMask |= LIVE_SUPER;
     }
     collieScrolling = true;
     if (collieScrollEndTimer) clearTimeout(collieScrollEndTimer);
@@ -2996,6 +3096,7 @@
       }
     }
     sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder });
+    syncMsgStateTracking(sup, hadSyncedBefore);
     if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
     if (prevBlockedWorkers.size) {
       for (const nw of sup.workers || []) {
@@ -4828,6 +4929,7 @@
   function normSup(s, opts = null) {
     s.hasPending = Array.isArray(s.pending);
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.msg_states = (s.msg_states && typeof s.msg_states === "object" && !Array.isArray(s.msg_states)) ? s.msg_states : {};
     // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {
       const pinIds = new Set(s.pinned.map((p) => p?.id).filter(Boolean));
@@ -6652,6 +6754,7 @@
       r.effort || "",
       sup.paused ? 1 : 0,
       routerQueued() || 0,
+      msgStatesFingerprint(sup.msg_states),
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
       pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),
@@ -9883,6 +9986,8 @@
       if (!innerRes) return null;
       const oldSlot = oldOpts.querySelector?.(":scope > .silent-ack-slot");
       const newSlot = newOpts.querySelector?.(":scope > .silent-ack-slot");
+      oldOpts.classList?.toggle?.("has-silent-ack", !!newOpts.classList?.contains?.("has-silent-ack"));
+      oldOpts.classList?.toggle?.("has-msg-state", !!newOpts.classList?.contains?.("has-msg-state"));
       if (newSlot && !oldSlot) {
         oldOpts.appendChild(newSlot);
         return { layoutChanged: true };
@@ -9899,6 +10004,16 @@
           if (ar != null && ob.getAttribute?.("aria-label") !== ar) ob.setAttribute?.("aria-label", ar);
           const ot = ob.querySelector?.(".ack-reveal-txt"), nt = nb.querySelector?.(".ack-reveal-txt");
           if (ot && nt && ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
+          const oa = oldSlot.querySelector?.(".ack-ask-btn"), na = newSlot.querySelector?.(".ack-ask-btn");
+          if (oa && na) {
+            if (oa.textContent !== na.textContent) oa.textContent = na.textContent;
+            oa.disabled = !!na.disabled;
+            if (na.dataset?.msgAskReply && oa.dataset) oa.dataset.msgAskReply = na.dataset.msgAskReply;
+          } else if (na && !oa) {
+            oldOpts.replaceChild(newSlot, oldSlot);
+          }
+        } else if (oldSlot.outerHTML !== newSlot.outerHTML) {
+          oldOpts.replaceChild(newSlot, oldSlot);
         }
       }
       return innerRes;
@@ -10034,7 +10149,229 @@
     const aria = tx("collie.silentAck.aria", "Collie 已静默记下");
     const enterAttr = opts?.entering ? ' data-ack-enter="1"' : "";
     const idAttr = entryId ? ` data-silent-ack="${esc(entryId)}"` : "";
-    return `<div class="silent-ack-slot"><button type="button" class="silent-ack"${idAttr}${enterAttr} title="${esc(noted)}" aria-label="${esc(aria)}" aria-expanded="false"><span class="ack-reveal-txt">${esc(noted)}</span>${ICON_SILENT_PAW}</button></div>`;
+    const askHtml = entryId
+      ? `<span class="ack-ask-wrap"><button type="button" class="ms-act ack-ask-btn" data-msg-ask-reply="${esc(entryId)}" tabindex="-1"${opts?.asking ? " disabled" : ""}>${esc(opts?.asking ? tx("collie.silentAck.asking", "已提醒…") : tx("collie.silentAck.askReply", "让它回一句"))}</button><span class="ms-sep ack-ask-sep" aria-hidden="true">·</span></span>`
+      : "";
+    return `<div class="silent-ack-slot${entryId ? " has-ask-reply" : ""}" data-msg-state="silent_ack">${askHtml}<button type="button" class="silent-ack"${idAttr}${enterAttr} title="${esc(noted)}" aria-label="${esc(aria)}" aria-expanded="false"><span class="ack-reveal-txt">${esc(noted)}</span>${ICON_SILENT_PAW}</button></div>`;
+  }
+  function computeMsgStateContext(entries, opts = null) {
+    const inDrawer = !!opts?.inDrawer;
+    const atBottom = opts?.atBottom !== undefined ? !!opts.atBottom : true;
+    const retryingInBanner = !!opts?.retryingInBanner;
+    const msMap = sup.msg_states && typeof sup.msg_states === "object" ? sup.msg_states : {};
+    const now = Date.now();
+    const list = Array.isArray(entries) ? entries : [];
+    const collapsedSet = new Set();
+    let activeCount = 0;
+    let lastVisibleId = "";
+    let runState = "";
+    let runIds = [];
+    const flushRun = () => {
+      if (runIds.length > 1) {
+        for (let j = 0; j < runIds.length - 1; j++) collapsedSet.add(runIds[j]);
+      }
+      runState = "";
+      runIds = [];
+    };
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!e || (!inDrawer && isHiddenSuperEntry(e))) continue;
+      if (e.id) lastVisibleId = e.id;
+      const raw = e.id ? msMap[e.id] : null;
+      if (e.role === "user" && raw && (raw.state === "queued" || raw.state === "processing")) {
+        activeCount++;
+        if (raw.state === runState) {
+          runIds.push(e.id);
+        } else {
+          flushRun();
+          runState = raw.state;
+          runIds = [e.id];
+        }
+      } else {
+        flushRun();
+        if (e.role === "collie" && raw && (raw.state === "queued" || raw.state === "processing")) {
+          activeCount++;
+        }
+      }
+    }
+    flushRun();
+    const isBurst = activeCount > 1;
+    const inFlightSig = msgActionInFlight.size ? [...msgActionInFlight].sort().join(",") : "";
+    const queuedRevealBits = [];
+    for (const [id, st] of Object.entries(msMap)) {
+      if (st && st.state === "queued" && !st.reason) {
+        queuedRevealBits.push(`${id}:${queuedEntryElapsedMs(id, st, now) >= MSG_QUEUED_REVEAL_MS ? 1 : 0}`);
+      }
+    }
+    queuedRevealBits.sort();
+    return {
+      inDrawer,
+      atBottom,
+      retryingInBanner,
+      msMap,
+      now,
+      collapsedSet,
+      activeCount,
+      isBurst,
+      lastVisibleId,
+      sig: `${msgStatesFingerprint(msMap)}|ab:${atBottom ? 1 : 0}|rb:${retryingInBanner ? 1 : 0}|bu:${isBurst ? 1 : 0}|lv:${lastVisibleId}|qr:${queuedRevealBits.join(",")}|af:${inFlightSig}|rs:${msgResumeInFlight ? 1 : 0}`,
+    };
+  }
+  function resolveEntryMicroState(entry, ctx, opts = null) {
+    if (!entry || !entry.id) return null;
+    const id = entry.id;
+    const raw = ctx?.msMap ? ctx.msMap[id] : (sup.msg_states?.[id] || null);
+    if (raw && raw.state) {
+      if (raw.state === "missed") {
+        return {
+          kind: "missed",
+          entryId: id,
+          reason: raw.reason || "",
+          busy: msgActionInFlight.has("resend:" + id),
+        };
+      }
+      if (ctx?.collapsedSet?.has(id)) return null;
+      if (raw.state === "queued") {
+        const reason = raw.reason || "";
+        const inDrawer = !!ctx?.inDrawer;
+        const isBurst = !!ctx?.isBurst;
+        if (!reason && !inDrawer && !isBurst) {
+          const elapsed = queuedEntryElapsedMs(id, raw, ctx?.now || Date.now());
+          if (elapsed < MSG_QUEUED_REVEAL_MS) return null;
+        }
+        return {
+          kind: "queued",
+          entryId: id,
+          reason,
+          busy: reason === "paused" && msgResumeInFlight,
+        };
+      }
+      if (raw.state === "processing") {
+        const reason = raw.reason || "";
+        const inDrawer = !!ctx?.inDrawer;
+        const isBurst = !!ctx?.isBurst;
+        const atBottom = ctx?.atBottom !== undefined ? !!ctx.atBottom : true;
+        const isLastVisible = !ctx?.lastVisibleId || id === ctx.lastVisibleId;
+        const showProcessing = inDrawer || isBurst || !atBottom || !isLastVisible || (reason === "retrying" && !ctx?.retryingInBanner);
+        if (!showProcessing) return null;
+        return {
+          kind: "processing",
+          entryId: id,
+          reason,
+          busy: false,
+        };
+      }
+    }
+    if (entry.silent_ack && !opts?.suppressSilentAck) {
+      return {
+        kind: "silent_ack",
+        entryId: id,
+        reason: "",
+        busy: msgActionInFlight.has("ask:" + id),
+      };
+    }
+    return null;
+  }
+  function msgStateSlotSig(ms) {
+    if (!ms) return "";
+    return `${curLang()}:${ms.kind}:${ms.entryId || ""}:${ms.reason || ""}:${ms.busy ? 1 : 0}`;
+  }
+  function renderMsgStateSlotHtml(ms, opts = null) {
+    if (!ms) return "";
+    const id = ms.entryId || "";
+    if (ms.kind === "silent_ack") {
+      return renderSilentAckSlotHtml(id, { entering: !!opts?.entering, asking: !!ms.busy });
+    }
+    if (ms.kind === "queued") {
+      const reason = ms.reason || "";
+      if (reason === "paused") {
+        const lbl = tx("collie.msgState.paused", "已暂停");
+        const actLbl = ms.busy ? tx("collie.msgState.resuming", "恢复中…") : tx("collie.msgState.resume", "恢复投递");
+        return `<div class="silent-ack-slot is-msg-state" data-msg-state="queued" data-msg-reason="paused"><span class="msg-state is-queued is-paused"><span class="ms-dot" aria-hidden="true"></span><span class="ms-txt">${esc(lbl)}</span><span class="ms-sep" aria-hidden="true">·</span><button type="button" class="ms-act" data-msg-resume="1"${ms.busy ? " disabled" : ""}>${esc(actLbl)}</button></span></div>`;
+      }
+      const lbl = reason === "rotating"
+        ? tx("collie.msgState.rotating", "交接后处理")
+        : reason === "auth"
+          ? tx("collie.msgState.auth", "待登录")
+          : tx("collie.msgState.queued", "排队中");
+      const reasonAttr = reason ? ` data-msg-reason="${esc(reason)}"` : "";
+      const clsExtra = reason ? ` is-${esc(reason)}` : "";
+      return `<div class="silent-ack-slot is-msg-state" data-msg-state="queued"${reasonAttr}><span class="msg-state is-queued${clsExtra}"><span class="ms-dot" aria-hidden="true"></span><span class="ms-txt">${esc(lbl)}</span></span></div>`;
+    }
+    if (ms.kind === "processing") {
+      const retrying = ms.reason === "retrying";
+      const aria = retrying
+        ? tx("collie.msgState.retryingAria", "Collie 正在重试")
+        : tx("collie.msgState.processingAria", "Collie 正在处理");
+      if (retrying) {
+        const lbl = tx("collie.msgState.retrying", "重试中");
+        return `<div class="silent-ack-slot is-msg-state" data-msg-state="processing" data-msg-reason="retrying"><span class="msg-state is-processing is-retrying" role="status" aria-label="${esc(aria)}" title="${esc(aria)}"><span class="ms-dot is-breathing" aria-hidden="true"></span><span class="ms-txt">${esc(lbl)}</span></span></div>`;
+      }
+      return `<div class="silent-ack-slot is-msg-state" data-msg-state="processing"><span class="msg-state is-processing is-dot-only" role="status" aria-label="${esc(aria)}" title="${esc(aria)}"><span class="ms-dot is-breathing" aria-hidden="true"></span></span></div>`;
+    }
+    if (ms.kind === "missed") {
+      const lbl = tx("collie.msgState.missed", "未处理");
+      const actLbl = ms.busy ? tx("collie.msgState.resending", "重送中…") : tx("collie.msgState.resend", "重送");
+      const reasonAttr = ms.reason ? ` data-msg-reason="${esc(ms.reason)}"` : "";
+      return `<div class="silent-ack-slot is-msg-state" data-msg-state="missed"${reasonAttr}><span class="msg-state is-missed" role="status"><span class="ms-txt">${esc(lbl)}</span><span class="ms-sep" aria-hidden="true">·</span><button type="button" class="ms-act" data-msg-resend="${esc(id)}"${ms.busy ? " disabled" : ""}>${esc(actLbl)}</button></span></div>`;
+    }
+    return "";
+  }
+  function patchMsgStateSlotInPlace(hostEl, curSlot, ms, insertBeforeEl = null) {
+    if (!hostEl) return { layoutChanged: false };
+    if (!ms) {
+      if (curSlot && curSlot.parentNode === hostEl) {
+        hostEl.removeChild(curSlot);
+        return { layoutChanged: true };
+      }
+      return { layoutChanged: false };
+    }
+    const nextSig = msgStateSlotSig(ms);
+    if (curSlot && curSlot._msSig === nextSig) {
+      return { layoutChanged: false };
+    }
+    if (ms.kind === "silent_ack" && curSlot) {
+      const ackBtn = curSlot.querySelector?.(".silent-ack");
+      if (ackBtn) {
+        if (ms.entryId && ackBtn.dataset) ackBtn.dataset.silentAck = ms.entryId;
+        const noted = tx("collie.silentAck.noted", "已记下");
+        const aria = tx("collie.silentAck.aria", "Collie 已静默记下");
+        if (ackBtn.title !== noted) ackBtn.title = noted;
+        if (ackBtn.getAttribute?.("aria-label") !== aria) ackBtn.setAttribute?.("aria-label", aria);
+        const txt = ackBtn.querySelector?.(".ack-reveal-txt");
+        if (txt && txt.textContent !== noted) txt.textContent = noted;
+        const askBtn = curSlot.querySelector?.(".ack-ask-btn");
+        if (askBtn && ms.entryId) {
+          if (askBtn.dataset) askBtn.dataset.msgAskReply = ms.entryId;
+          const askLbl = ms.busy ? tx("collie.silentAck.asking", "已提醒…") : tx("collie.silentAck.askReply", "让它回一句");
+          if (askBtn.textContent !== askLbl) askBtn.textContent = askLbl;
+          askBtn.disabled = !!ms.busy;
+          curSlot._msSig = nextSig;
+          return { layoutChanged: false };
+        }
+      }
+    }
+    if (ms.kind === "processing" && !ms.reason && curSlot && curSlot.dataset?.msgState === "processing" && !curSlot.dataset?.msgReason) {
+      const span = curSlot.querySelector?.(".msg-state.is-processing.is-dot-only");
+      if (span) {
+        const aria = tx("collie.msgState.processingAria", "Collie 正在处理");
+        if (span.title !== aria) span.title = aria;
+        if (span.getAttribute?.("aria-label") !== aria) span.setAttribute?.("aria-label", aria);
+        curSlot._msSig = nextSig;
+        return { layoutChanged: false };
+      }
+    }
+    const entering = ms.kind === "silent_ack" && typeof isSilentAckEntering === "function" && isSilentAckEntering(ms.entryId || "");
+    const nextEl = parseSuperNode(renderMsgStateSlotHtml(ms, { entering }));
+    if (!nextEl) return { layoutChanged: false };
+    nextEl._msSig = nextSig;
+    if (curSlot && curSlot.parentNode === hostEl) {
+      hostEl.replaceChild(nextEl, curSlot);
+      return { layoutChanged: false };
+    }
+    if (insertBeforeEl && insertBeforeEl.parentNode === hostEl) hostEl.insertBefore(nextEl, insertBeforeEl);
+    else hostEl.appendChild(nextEl);
+    return { layoutChanged: true };
   }
   const ICON_CHECK_BOX = `<svg class="reply-ack-box" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="4.5"/></svg>`;
   const ICON_ACK_DONE = `<svg class="reply-ack-done-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
@@ -10147,8 +10484,10 @@
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
         const atStr = res.at ? hhmm(res.at) : "";
-        const hasSilentAck = !!(e.silent_ack && res.state !== "dismissed" && res.state !== "superseded");
-        return `rec|${curLang()}|${e.id}|${res.state}|${res.text || ""}|${atStr}|${res.sending ? 1 : 0}|${res.inPlace ? 1 : 0}|${e.pick?.by || ""}|sa:${hasSilentAck ? 1 : 0}|${optList.join("\x1e")}`;
+        const allowSlot = res.state !== "dismissed" && res.state !== "superseded";
+        const slotMs = allowSlot ? resolveEntryMicroState(e, opts?.msgCtx || null) : null;
+        const slotSig = msgStateSlotSig(slotMs);
+        return `rec|${curLang()}|${e.id}|${res.state}|${res.text || ""}|${atStr}|${res.sending ? 1 : 0}|${res.inPlace ? 1 : 0}|${e.pick?.by || ""}|ms:${slotSig}|${optList.join("\x1e")}`;
       }
       return "";
     }
@@ -10215,10 +10554,12 @@
         const noteHtml = notePlain ? `<div class="rr-custom-note">${esc(notePlain)}</div>` : "";
         const stateClass = isSuperseded ? " is-superseded" : isDismissed ? " is-dismissed" : isCustom ? " is-replied" : "";
         const receiptHtml = `<details class="reply-receipt${stateClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${justSettled ? ' data-just-settled="1"' : ""}><summary>${ICON_RECEIPT_CHK}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
-        const hasSilentAck = !!(e.silent_ack && !isDismissed && !isSuperseded);
-        if (hasSilentAck) {
-          const entering = typeof isSilentAckEntering === "function" && isSilentAckEntering(e.id);
-          return `<div class="reply-receipt-wrap has-silent-ack" data-entry="${esc(e.id)}">${receiptHtml}${renderSilentAckSlotHtml(e.id, { entering })}</div>`;
+        const allowSlot = !isDismissed && !isSuperseded;
+        const slotMs = allowSlot ? resolveEntryMicroState(e, opts?.msgCtx || null) : null;
+        if (slotMs) {
+          const entering = slotMs.kind === "silent_ack" && typeof isSilentAckEntering === "function" && isSilentAckEntering(e.id);
+          const wrapCls = slotMs.kind === "silent_ack" ? " has-silent-ack" : " has-msg-state";
+          return `<div class="reply-receipt-wrap${wrapCls}" data-entry="${esc(e.id)}">${receiptHtml}${renderMsgStateSlotHtml(slotMs, { entering })}</div>`;
         }
         return receiptHtml;
       }
@@ -14188,14 +14529,17 @@
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevSilentAck = !!el.classList?.contains("has-silent-ack");
-    const wantSilentAck = !!item.silentAck;
+    const prevMsgState = !!el.classList?.contains("has-msg-state");
+    const ms = item.msgState !== undefined ? item.msgState : (item.silentAck ? { kind: "silent_ack", entryId: item.entryId || "", reason: "", busy: false } : null);
+    const wantSilentAck = ms?.kind === "silent_ack";
+    const wantMsgState = !!ms && ms.kind !== "silent_ack";
     const hasMedia = el.classList?.contains("has-media");
     const prevHasQuote = !!el.classList?.contains("has-quote");
     const hasQuote = item.hasQuote !== undefined ? !!item.hasQuote : prevHasQuote;
     const isMediaOnly = el.classList?.contains("is-media-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
-    if ((prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck) && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}`;
+    if ((prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck || prevMsgState !== wantMsgState) && typeof onBeforeMutate === "function") onBeforeMutate();
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -14211,7 +14555,7 @@
         }
       }
     }
-    let layoutChanged = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck;
+    let layoutChanged = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck || prevMsgState !== wantMsgState;
     if (quoteChanged) {
       const qRes = patchQuoteNodeInPlace(el, item, onBeforeMutate);
       if (qRes.layoutChanged) layoutChanged = true;
@@ -14232,31 +14576,9 @@
       layoutChanged = true;
     }
     const curAckSlot = el.querySelector?.(":scope > .silent-ack-slot");
-    if (wantSilentAck) {
-      if (!curAckSlot) {
-        const ackEl = parseSuperNode(renderSilentAckSlotHtml(item.entryId || "", { entering: isSilentAckEntering(item.entryId || "") }));
-        if (ackEl) {
-          const refEl = el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
-          if (refEl && refEl.parentNode === el) el.insertBefore(ackEl, refEl);
-          else el.appendChild(ackEl);
-        }
-        layoutChanged = true;
-      } else {
-        const ackBtn = curAckSlot.querySelector?.(".silent-ack");
-        if (ackBtn) {
-          if (item.entryId && ackBtn.dataset) ackBtn.dataset.silentAck = item.entryId;
-          const noted = tx("collie.silentAck.noted", "已记下");
-          const aria = tx("collie.silentAck.aria", "Collie 已静默记下");
-          if (ackBtn.title !== noted) ackBtn.title = noted;
-          if (ackBtn.getAttribute?.("aria-label") !== aria) ackBtn.setAttribute?.("aria-label", aria);
-          const txt = ackBtn.querySelector?.(".ack-reveal-txt");
-          if (txt && txt.textContent !== noted) txt.textContent = noted;
-        }
-      }
-    } else if (curAckSlot && curAckSlot.parentNode === el) {
-      el.removeChild(curAckSlot);
-      layoutChanged = true;
-    }
+    const slotRefEl = el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
+    const slotRes = patchMsgStateSlotInPlace(el, curAckSlot, ms, slotRefEl);
+    if (slotRes.layoutChanged) layoutChanged = true;
     const oldActs = el.querySelector?.(":scope > .msg-acts")
       || (msgEl.nextElementSibling?.classList?.contains("msg-acts") ? msgEl.nextElementSibling : null);
     if (oldActs && oldActs.parentNode === el && el._collieEntryId === (item.entryId || "") && item.entryId) {
@@ -17332,10 +17654,19 @@
     const openFilePathNow = !$("#file-view")?.hidden ? (fvCur?.reqPath || "") : "";
     const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
     const routerRegionErr = !onbActiveNow && !routerAuthErr ? routerRegionNoticeError(r) : null;
+    const mainAtBottomForMsg = !anchorWin && (forceBottom || (scroller ? isCollieNearBottom(scroller) : true));
+    lastMsgNearBottom = mainAtBottomForMsg;
+    const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !drawerSideBySide && !anchorWin);
+    const msgCtx = computeMsgStateContext(allEntries, {
+      inDrawer: false,
+      atBottom: mainAtBottomForMsg,
+      retryingInBanner,
+    });
     const nextBodyKey = [
       curLang(),
       isEmptyChat ? "E" : "L",
       entriesFingerprint(allEntries),
+      msgCtx.sig,
       sessionUnreadMarkerId || "",
       olderShowRow ? 1 : 0,
       anchorWin ? 1 : 0,
@@ -17679,9 +18010,12 @@
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
             const isPinned = !!(e.id && pinIds.has(e.id));
-            const isSilentAck = !!e.silent_ack;
+            const ms = resolveEntryMicroState(e, msgCtx);
+            const msSig = msgStateSlotSig(ms);
+            const isSilentAck = ms?.kind === "silent_ack";
+            const isMsgState = !!ms && ms.kind !== "silent_ack";
             const msgSig = `u:${curLang()}:${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|sa:${isSilentAck ? 1 : 0}|${eRoot}|${curDayStamp}|q:${qSig}|${msgSig}`;
+            const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|${eRoot}|${curDayStamp}|q:${qSig}|${msgSig}`;
             const renderQuote = () => renderQuoteHtml(qi, e);
             const renderFoot = () => mineActs(e, at, isPinned, eRoot);
             items.push({
@@ -17696,6 +18030,7 @@
               entryId: e.id || "",
               pinned: isPinned,
               silentAck: isSilentAck,
+              msgState: ms,
               rootId: eRoot,
               at,
               renderFoot,
@@ -17710,11 +18045,12 @@
                 const quoteCls = quoteHtml ? " has-quote" : "";
                 const pinCls = isPinned ? " is-pinned" : "";
                 const ackCls = isSilentAck ? " has-silent-ack" : "";
-                const silentAckHtml = isSilentAck ? renderSilentAckSlotHtml(e.id || "", { entering: isSilentAckEntering(e.id || "") }) : "";
+                const msCls = isMsgState ? " has-msg-state" : "";
+                const slotHtml = ms ? renderMsgStateSlotHtml(ms, { entering: isSilentAck && isSilentAckEntering(e.id || "") }) : "";
                 if (mediaHtml && !parts.hasBubbleContent) {
-                  return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${silentAckHtml}${inPlaceHtml}${renderFoot()}</div>`;
+                  return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${slotHtml}${inPlaceHtml}${renderFoot()}</div>`;
                 }
-                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${silentAckHtml}${inPlaceHtml}${renderFoot()}</div>`;
+                return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${slotHtml}${inPlaceHtml}${renderFoot()}</div>`;
               },
             });
             renderedVisibleKeys.add(eKey);
@@ -17729,8 +18065,9 @@
             const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(e.id));
             const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(e));
             const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
-            const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "";
-            const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, hasCoCheck ? { copyOpenTarget } : null) : "");
+            const optsArg = hasCoCheck ? { copyOpenTarget, msgCtx } : { msgCtx };
+            const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, optsArg) : "";
+            const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, optsArg) : "");
             const inPlaceHtml = renderInPlaceReceipts(e, eKey);
             const artifactsSig = entryArtifactsSig(e);
             const claps = effectiveClaps(e.id, e);
@@ -19694,25 +20031,153 @@
       cancelComposerReplyTarget();
     }
   });
+  function collapseOpenSilentAcks(exceptBtn = null) {
+    for (const openAck of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
+      if (openAck === exceptBtn) continue;
+      openAck.classList.remove("is-revealed");
+      openAck.setAttribute?.("aria-expanded", "false");
+      const slot = openAck.closest?.(".silent-ack-slot");
+      if (slot) {
+        slot.classList.remove("is-revealed");
+        const askBtn = slot.querySelector?.(".ack-ask-btn");
+        if (askBtn) askBtn.setAttribute?.("tabindex", "-1");
+      }
+    }
+  }
+  function rerenderMsgStateViews() {
+    if (view === "collie") renderSuper({ noEnterAnim: true });
+    if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer();
+  }
+  async function handleResendEntry(entryId) {
+    const id = String(entryId || "").trim();
+    const key = "resend:" + id;
+    if (!id || msgActionInFlight.has(key)) return;
+    msgActionInFlight.add(key);
+    rerenderMsgStateViews();
+    try {
+      const res = await api("/api/super/resend", { body: { entry_id: id } });
+      if (!sup.msg_states || typeof sup.msg_states !== "object") sup.msg_states = {};
+      if (res?.state === "queued" || res?.state === "processing") {
+        sup.msg_states[id] = {
+          state: res.state,
+          reason: res.state === "queued" && sup.paused ? "paused" : "",
+          since: new Date().toISOString(),
+        };
+      } else {
+        sup.msg_states[id] = {
+          state: "queued",
+          reason: sup.paused ? "paused" : "",
+          since: new Date().toISOString(),
+        };
+      }
+      syncMsgStateTracking(sup, true);
+      if (!res?.already_active) {
+        toast(tx("collie.msgState.resentToast", "已重新送入队列"));
+      }
+    } catch (err) {
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+    } finally {
+      msgActionInFlight.delete(key);
+      rerenderMsgStateViews();
+    }
+  }
+  async function handleAskReplyEntry(entryId) {
+    const id = String(entryId || "").trim();
+    const key = "ask:" + id;
+    if (!id || msgActionInFlight.has(key)) return;
+    msgActionInFlight.add(key);
+    rerenderMsgStateViews();
+    try {
+      const res = await api("/api/super/ask-reply", { body: { entry_id: id } });
+      for (const e of sup.entries || []) {
+        if (e && e.id === id) { e.silent_ack = false; break; }
+      }
+      if (!sup.msg_states || typeof sup.msg_states !== "object") sup.msg_states = {};
+      sup.msg_states[id] = {
+        state: res?.state === "processing" ? "processing" : "queued",
+        reason: sup.paused ? "paused" : "",
+        since: new Date().toISOString(),
+      };
+      syncMsgStateTracking(sup, true);
+      if (!res?.already_active) {
+        toast(tx("collie.silentAck.askReplyToast", "已提醒 Collie 回复这条消息"));
+      }
+    } catch (err) {
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+    } finally {
+      msgActionInFlight.delete(key);
+      rerenderMsgStateViews();
+    }
+  }
+  async function handleResumeDelivery() {
+    if (msgResumeInFlight) return;
+    msgResumeInFlight = true;
+    rerenderMsgStateViews();
+    try {
+      const fetched = typeof fetchSettingsCached === "function"
+        ? await fetchSettingsCached().catch(() => null)
+        : null;
+      const cur = (fetched && fetched.settings) || {};
+      const res = await api("/api/super/settings", { body: { settings: { ...cur, paused: false } } });
+      if (typeof cacheSettingsData === "function") cacheSettingsData(res, true);
+      sup.paused = false;
+      if (sup.msg_states && typeof sup.msg_states === "object") {
+        for (const st of Object.values(sup.msg_states)) {
+          if (st && st.state === "queued" && st.reason === "paused") st.reason = "";
+        }
+      }
+      syncMsgStateTracking(sup, true);
+      toast(tx("collie.resumedToast", "已恢复投递"));
+    } catch (err) {
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+    } finally {
+      msgResumeInFlight = false;
+      rerenderMsgStateViews();
+    }
+  }
   document.addEventListener("click", (ev) => {
+    const resendBtn = ev.target?.closest?.("button[data-msg-resend]");
+    if (resendBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      collapseOpenSilentAcks();
+      const targetId = resendBtn.dataset?.msgResend || resendBtn.getAttribute?.("data-msg-resend") || "";
+      if (targetId) handleResendEntry(targetId);
+      return;
+    }
+    const resumeBtn = ev.target?.closest?.("button[data-msg-resume]");
+    if (resumeBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      collapseOpenSilentAcks();
+      handleResumeDelivery();
+      return;
+    }
+    const askBtn = ev.target?.closest?.("button[data-msg-ask-reply]");
+    if (askBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      collapseOpenSilentAcks();
+      const targetId = askBtn.dataset?.msgAskReply || askBtn.getAttribute?.("data-msg-ask-reply") || "";
+      if (targetId) handleAskReplyEntry(targetId);
+      return;
+    }
     const ackBtn = ev.target?.closest?.("button.silent-ack");
     if (ackBtn) {
       ev.preventDefault();
       ev.stopPropagation();
       const on = ackBtn.classList.toggle("is-revealed");
       ackBtn.setAttribute?.("aria-expanded", on ? "true" : "false");
-      for (const other of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
-        if (other !== ackBtn) {
-          other.classList.remove("is-revealed");
-          other.setAttribute?.("aria-expanded", "false");
-        }
+      const slot = ackBtn.closest?.(".silent-ack-slot");
+      if (slot) {
+        slot.classList.toggle("is-revealed", on);
+        const slotAsk = slot.querySelector?.(".ack-ask-btn");
+        if (slotAsk) slotAsk.setAttribute?.("tabindex", on ? "0" : "-1");
       }
+      collapseOpenSilentAcks(ackBtn);
       return;
     }
-    for (const openAck of document.querySelectorAll?.("button.silent-ack.is-revealed") || []) {
-      openAck.classList.remove("is-revealed");
-      openAck.setAttribute?.("aria-expanded", "false");
-    }
+    collapseOpenSilentAcks();
     const b = ev.target?.closest?.(".re-btn[data-re]");
     if (!b) return;
     const threadBox = $("#super-thread");
@@ -52284,6 +52749,7 @@
       h = Math.imul(h ^ (Number(t.total_count) || 0), 16777619);
       if (Array.isArray(t.pending_ids) && t.pending_ids.length) h = fnvHashStr(h, t.pending_ids.join(","));
       if (t.pending_kind) h = fnvHashStr(h, t.pending_kind);
+      if (t.router_busy) h = Math.imul(h ^ 1, 16777619);
       if (Array.isArray(t.workers) && t.workers.length) h = fnvHashStr(h, t.workers.join(","));
     }
     return `${topics.length}:${h >>> 0}`;
@@ -52352,7 +52818,7 @@
     const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
     const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
     const srvTopics = Array.isArray(sup.topics) ? sup.topics : [];
-    const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|tp:${supTopicsFingerprint(srvTopics)}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
+    const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|ms:${msgStatesFingerprint(sup.msg_states)}|tp:${supTopicsFingerprint(srvTopics)}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
     const fullInputSig = `${curLang()}|${rowsKey}|${activeThreadRoot || ""}|${dayBounds()}`;
     if (fullInputSig === _thPopInputSig) return;
     _thPopInputSig = fullInputSig;
@@ -52383,13 +52849,15 @@
         const pending = !!pendingKind;
         const hasBlockedWorker = stuckWorkers.length > 0;
         const hasActiveWorker = activeWorkers.length > 0;
-        const inProgress = hasActiveWorker || pending;
+        const hasCollieBusy = !!(th.list && th.list.some((m) => m?.id && isEntryCollieProcessing(m.id))) || !!(th.rootId && isEntryCollieProcessing(th.rootId));
+        const hasTopicLike = th.totalCount >= 2 || !!th.topic;
+        const inProgress = hasActiveWorker || pending || (hasCollieBusy && hasTopicLike);
         const cursorUnread = isTopicCursorUnread(th);
         if (cursorUnread) anyCursorUnread = true;
         const unread = cursorUnread && isTopicVisuallyUnread(th);
         const isStub = th.totalCount < 3 && !inProgress;
         if (th.totalCount < 3 && !inProgress && !unread && !th.topic) continue;
-        const tier = hasBlockedWorker ? 0 : (pending ? 1 : (unread && !isStub ? 2 : (hasActiveWorker ? 3 : (!isStub ? 4 : 5))));
+        const tier = hasBlockedWorker ? 0 : (pending ? 1 : (unread && !isStub ? 2 : ((hasActiveWorker || hasCollieBusy) ? 3 : (!isStub ? 4 : 5))));
         const urgentTargetId = hasBlockedWorker
           ? (findWorkerMsgInThread(th, stuckWorkers.map((w) => w.name), wCtx.workerByName) || pendInfo.id || entryKey(th.latest) || th.rootId)
           : (pendInfo.id || entryKey(th.latest) || th.rootId);
@@ -52406,6 +52874,7 @@
           activeWorkers,
           hasActiveWorker,
           hasBlockedWorker,
+          hasCollieBusy,
           inProgress,
         });
       }
@@ -52461,6 +52930,7 @@
           }
           const stPendingKind = (stRawKind === "opt" || stRawKind === "check") ? stRawKind : "";
           const stActiveWorkers = collectActiveTopicWorkers(st, stTk);
+          const stCollieBusy = !!st.router_busy || !!(st.root_id && isEntryCollieProcessing(st.root_id)) || !!(st.latest_id && isEntryCollieProcessing(st.latest_id));
           if (existing) {
             if (stPendingKind && (!existing.pending || (stPendingKind === "opt" && existing.pendingKind !== "opt"))) {
               existing.pending = true;
@@ -52475,11 +52945,12 @@
               existing.hasActiveWorker = existing.activeWorkers.length > 0;
               existing.hasBlockedWorker = existing.activeWorkers.some(isWorkerStuckStatus);
             }
-            existing.inProgress = existing.hasActiveWorker || existing.pending;
+            if (stCollieBusy) existing.hasCollieBusy = true;
+            existing.inProgress = existing.hasActiveWorker || existing.pending || !!existing.hasCollieBusy;
             const effTotal = Math.max(existing.th.totalCount || 0, Number(st.total_count) || 0);
             existing.hasTopic = existing.hasTopic || !!topicStr || effTotal >= 2;
             existing.isStub = effTotal < 3 && !existing.inProgress;
-            existing.tier = existing.hasBlockedWorker ? 0 : (existing.pending ? 1 : (existing.unread && !existing.isStub ? 2 : (existing.hasActiveWorker ? 3 : (!existing.isStub ? 4 : 5))));
+            existing.tier = existing.hasBlockedWorker ? 0 : (existing.pending ? 1 : (existing.unread && !existing.isStub ? 2 : ((existing.hasActiveWorker || existing.hasCollieBusy) ? 3 : (!existing.isStub ? 4 : 5))));
             if (existing.hasBlockedWorker) {
               const stNames = existing.activeWorkers.filter(isWorkerStuckStatus).map((w) => w.name);
               existing.urgentTargetId = findWorkerMsgInThread(existing.th, stNames, wCtx.workerByName) || existing.pendingTargetId || entryKey(existing.th.latest) || existing.th.rootId;
@@ -52515,13 +52986,14 @@
           const pending = !!stPendingKind;
           const hasBlockedWorker = stActiveWorkers.some(isWorkerStuckStatus);
           const hasActiveWorker = stActiveWorkers.length > 0;
-          const inProgress = hasActiveWorker || pending;
+          const hasCollieBusy = stCollieBusy;
+          const inProgress = hasActiveWorker || pending || hasCollieBusy;
           const cursorUnread = isTopicCursorUnread(th);
           if (cursorUnread) anyCursorUnread = true;
           const unread = cursorUnread && isTopicVisuallyUnread(th);
           const isStub = totalCount < 3 && !inProgress;
           if (totalCount < 3 && !inProgress && !unread && !topicStr) continue;
-          const tier = hasBlockedWorker ? 0 : (pending ? 1 : (unread && !isStub ? 2 : (hasActiveWorker ? 3 : (!isStub ? 4 : 5))));
+          const tier = hasBlockedWorker ? 0 : (pending ? 1 : (unread && !isStub ? 2 : ((hasActiveWorker || hasCollieBusy) ? 3 : (!isStub ? 4 : 5))));
           const row = {
             th,
             tier,
@@ -52535,6 +53007,7 @@
             activeWorkers: stActiveWorkers,
             hasActiveWorker,
             hasBlockedWorker,
+            hasCollieBusy,
             inProgress,
           };
           allRows.push(row);
@@ -52567,7 +53040,7 @@
     syncNotebookPendingIndicators();
     const shownActive = activeRows.slice(0, 20);
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - shownActive.length));
-    const rowSigOf = ({ th, tier, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, activeWorkers, hasBlockedWorker, inProgress }) => [
+    const rowSigOf = ({ th, tier, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, activeWorkers, hasBlockedWorker, hasCollieBusy, inProgress }) => [
       th.rootId,
       tier,
       isStub ? 1 : 0,
@@ -52584,6 +53057,7 @@
       unread ? 1 : 0,
       activeWorkers.length,
       hasBlockedWorker ? 1 : 0,
+      hasCollieBusy ? 1 : 0,
       inProgress ? 1 : 0,
     ];
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
@@ -52608,17 +53082,17 @@
       if (done) done();
       return;
     }
-    const renderRow = ({ th, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, hasBlockedWorker, inProgress }, foldPreview) => {
+    const renderRow = ({ th, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, hasBlockedWorker, hasCollieBusy, inProgress }, foldPreview) => {
       const isAct = activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
-      const dotCls = stuck ? "is-stuck" : pending ? "is-attn" : unread ? "is-unread" : inProgress ? "" : "is-idle";
+      const dotCls = stuck ? "is-stuck" : pending ? "is-attn" : hasCollieBusy ? "is-collie-busy" : unread ? "is-unread" : inProgress ? "" : "is-idle";
       const cue = notebookUrgentCue(stuck, pendingKind);
-      const srPrefix = cue ? cue.prefix : unread ? tx("notes.unreadPrefix", "未读，") : "";
+      const srPrefix = cue ? cue.prefix : hasCollieBusy ? tx("notes.collieBusyPrefix", "Collie 处理中，") : unread ? tx("notes.unreadPrefix", "未读，") : "";
       const dotHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
       const cueHtml = cue ? `<span class="th-pop-cue is-${cue.kind}" aria-hidden="true">${esc(cue.label)}</span>` : "";
       const previewInner = th.preview ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>` : "";
       const previewHtml = previewInner ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner) : "";
-      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${unread && !pending && !stuck ? " is-unread" : ""}${(inProgress || (unread && !isStub)) ? " is-active" : " is-inactive"}`;
-      return `<button type="button" class="${cls}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"${hasTopic ? ' data-th-has-topic="1"' : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
+      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${hasCollieBusy && !pending && !stuck ? " is-collie-busy" : ""}${unread && !pending && !stuck ? " is-unread" : ""}${(inProgress || (unread && !isStub)) ? " is-active" : " is-inactive"}`;
+      return `<button type="button" class="${cls}" role="listitem" data-th-pick="${esc(th.rootId)}" data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"${hasTopic ? ' data-th-has-topic="1"' : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasCollieBusy ? ' data-th-collie-busy="1"' : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}>
         <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${dotHtml}<div class="th-pop-title" title="${esc(th.fullTitle || th.title)}">${esc(th.title)}</div>${cueHtml}</div>
         ${previewHtml}
       </button>`;
@@ -53364,6 +53838,13 @@
     } else if (oldActs && oldActs.parentNode === top) {
       top.removeChild(oldActs);
     }
+    const contentEl = el.querySelector?.(".td-content");
+    if (contentEl && item.msgState !== undefined) {
+      const curSlot = contentEl.querySelector?.(":scope > .silent-ack-slot");
+      patchMsgStateSlotInPlace(contentEl, curSlot, item.msgState, null);
+      el.classList?.toggle?.("has-silent-ack", item.msgState?.kind === "silent_ack");
+      el.classList?.toggle?.("has-msg-state", !!item.msgState && item.msgState.kind !== "silent_ack");
+    }
     el._tdKey = item.key;
     el._tdSig = item.sig;
     return true;
@@ -53622,15 +54103,19 @@
       if (ek) idxByKey.set(ek, i);
     }
     const curDayStamp = dayBounds();
+    const tdSlice = th.list.slice(sliceStart, sliceEnd);
+    const tdMsgCtx = computeMsgStateContext(tdSlice, { inDrawer: true, atBottom: false });
     const sig = JSON.stringify([
       th.rootId,
       sliceStart,
       sliceEnd,
       curDayStamp,
+      curLang(),
+      tdMsgCtx.sig,
       th.missingRoot?.id || "",
       tdLoadingRoot ? 1 : 0,
       canLoadOlder() ? 1 : 0,
-      th.list.slice(sliceStart, sliceEnd).map((m) => {
+      tdSlice.map((m) => {
         const k = entryKey(m);
         const idx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
@@ -53641,7 +54126,8 @@
         const coTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const coUsed = !!(coTarget && isCopyOpenUsed(m.id));
         const hasCoCheck = !!(coTarget && isPureCheckEntry(m));
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0];
+        const tdMsSig = msgStateSlotSig(resolveEntryMicroState(m, tdMsgCtx));
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -53702,12 +54188,15 @@
           m.role, who, m.text || "", m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, copyOpenBaseSig, isRoot ? 1 : 0, isBranch ? 1 : 0,
           branchSig, rootQuoteSig, filesSig, avatarSig,
         ].join("\x1f");
-        const optsSig = entryIdx >= 0 ? replyOptsSig(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "";
-        const renderOpts = () => (entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, hasCoCheck ? { inDrawer: true, copyOpenTarget } : { inDrawer: true }) : "");
+        const tdOptsArg = hasCoCheck ? { inDrawer: true, copyOpenTarget, msgCtx: tdMsgCtx } : { inDrawer: true, msgCtx: tdMsgCtx };
+        const optsSig = entryIdx >= 0 ? replyOptsSig(m, entryIdx, allEntries, pendIds, tdOptsArg) : "";
+        const renderOpts = () => (entryIdx >= 0 ? replyOptsMarkup(m, entryIdx, allEntries, pendIds, tdOptsArg) : "");
+        const tdUserMs = m.role === "user" ? resolveEntryMicroState(m, tdMsgCtx) : null;
+        const tdUserMsSig = msgStateSlotSig(tdUserMs);
         const itemSig = [
           k, m.id || "", at ? sepTime(at) : "", msgSig,
           hasPendingOpts ? 1 : 0, pickedSig, srvPickSig, m.id && m.id === openInlineDecisionId ? 1 : 0,
-          copyOpenUsed ? 1 : 0, optsSig,
+          copyOpenUsed ? 1 : 0, optsSig, tdUserMsSig,
         ].join("\x1f");
         const renderActs = () => m.id
           ? `<div class="td-node-acts">
@@ -53726,6 +54215,7 @@
           renderOpts,
           copyOpenTarget,
           copyOpenUsed,
+          msgState: m.role === "user" ? tdUserMs : undefined,
           canPromoteInPlace: m.role === "user",
           canPatchCollieInPlace: m.role === "collie",
           renderActs,
@@ -53751,10 +54241,13 @@
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const optsHtml = m.role === "collie" ? renderOpts() : "";
+            const tdUserSlotHtml = tdUserMs ? renderMsgStateSlotHtml(tdUserMs, { entering: tdUserMs.kind === "silent_ack" && isSilentAckEntering(m.id || "") }) : "";
+            const tdAckCls = tdUserMs?.kind === "silent_ack" ? " has-silent-ack" : "";
+            const tdMsCls = tdUserMs && tdUserMs.kind !== "silent_ack" ? " has-msg-state" : "";
             const bodyHtml = m.role === "user"
               ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
               : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${optsHtml}</div>`;
-            return `<article class="td-node${isBranch ? " is-branch" : ""}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
+            return `<article class="td-node${isBranch ? " is-branch" : ""}${tdAckCls}${tdMsCls}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
           ${branchBreakHtml}
           <div class="td-rail">${avHtml}</div>
           <div class="td-content">
@@ -53767,6 +54260,7 @@
             ${srcBadgeHtml}
             ${branchRefHtml}
             ${bodyHtml}
+            ${tdUserSlotHtml}
           </div>
         </article>`;
           },

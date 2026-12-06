@@ -65,23 +65,29 @@ type routerRuntime struct {
 	rereadTrig             *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt         time.Time
 	routerFresh            bool
-	routerWasAlive         bool                  // router was observed alive; guides immediate recovery after herdr restart
-	routerAskedAt          time.Time             // last delivery to the router not yet followed by a reply or check
-	routerAskedChat        bool                  // whether the active router turn includes a human chat trigger
-	routerTurnTriggers     []string              // trigger IDs delivered to the router in the active/latest turn
-	routerTurnDeliverAfter map[string]int64      // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
-	routerSilentAckSeq     uint64                // monotonic counter for live silent-ack flashes
-	routerSilentAck        *routerSilentAckState // ephemeral silent-ack signal emitted when a human chat turn finishes cleanly without a reply
-	routerRetries          int                   // turns in a row that ended on a retryable error
-	routerRetryGen         uint64                // monotonic token guarding scheduled router retry timers
-	routerRetryTimer       *time.Timer           // pending automatic retry timer for the router
-	routerRetrying         bool                  // true while waiting on a silent automatic router retry
-	routerRetryWasChat     bool                  // whether the turn being retried was a human chat turn
-	routerRetryNextAt      time.Time             // scheduled fire time of the active router retry timer
-	routerRetryWaits       []time.Duration       // optional test override for router server-backoff waits
-	routerQuickRetryWaits  []time.Duration       // optional test override for router quick-retry waits
-	routerRegionRetryWaits []time.Duration       // optional test override for router region-restricted retry waits
-	routerLastPrompts      []string              // recent prompts delivered to router (for auth-wall self-trigger exclusion)
+	routerWasAlive         bool                        // router was observed alive; guides immediate recovery after herdr restart
+	routerAskedAt          time.Time                   // last delivery to the router not yet followed by a reply or check
+	routerAskedChat        bool                        // whether the active router turn includes a human chat trigger
+	routerTurnTriggers     []string                    // trigger IDs delivered to the router in the active/latest turn
+	routerTurnDeliverAfter map[string]int64            // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
+	routerSilentAckSeq     uint64                      // monotonic counter for live silent-ack flashes
+	routerSilentAck        *routerSilentAckState       // ephemeral silent-ack signal emitted when a human chat turn finishes cleanly without a reply
+	routerMissed           map[string]missedHumanEntry // persisted unclosed human entries whose turn errored, crashed, or dropped on restart
+	routerMissedLoaded     bool
+	routerRestoredTurn     *routerActiveTurnCheckpoint // active human turn restored from SQLite across a Hub restart, awaiting first-tick reconciliation
+	routerTurnPane         string                      // pane ID of the active router turn (for restart-drop detection)
+	routerTurnSession      string                      // session ID of the active router turn (for restart-drop detection)
+	routerTurnPreUserCnt   int                         // router transcript user message count before active turn delivery
+	routerRetries          int                         // turns in a row that ended on a retryable error
+	routerRetryGen         uint64                      // monotonic token guarding scheduled router retry timers
+	routerRetryTimer       *time.Timer                 // pending automatic retry timer for the router
+	routerRetrying         bool                        // true while waiting on a silent automatic router retry
+	routerRetryWasChat     bool                        // whether the turn being retried was a human chat turn
+	routerRetryNextAt      time.Time                   // scheduled fire time of the active router retry timer
+	routerRetryWaits       []time.Duration             // optional test override for router server-backoff waits
+	routerQuickRetryWaits  []time.Duration             // optional test override for router quick-retry waits
+	routerRegionRetryWaits []time.Duration             // optional test override for router region-restricted retry waits
+	routerLastPrompts      []string                    // recent prompts delivered to router (for auth-wall self-trigger exclusion)
 	// routerErr is the classified last hard router failure (launch failure or
 	// exhausted API-error retries), surfaced as router.error for the Style A
 	// onboarding fail state. Cleared on successful launch, recovery, restart
@@ -507,6 +513,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	// state (stacks accumulated before this feature or cards written through
 	// direct entry paths) so the first snapshot after upgrade is clean.
 	sp.mu.Lock()
+	sp.loadActiveTurnCheckpointLocked()
 	reconciledIDs := sp.reconcileDuplicateOptionsLocked(time.Now())
 	sp.mu.Unlock()
 	if len(reconciledIDs) > 0 {
@@ -769,9 +776,17 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	sp.routerRetries = 0
 	sp.routerSilentAck = nil
 	if re != nil && strings.TrimSpace(re.Entry) != "" {
-		if ref := sp.findEntryLocked(strings.TrimSpace(re.Entry)); ref != nil && ref.SilentAck {
+		reIDClean := strings.TrimSpace(re.Entry)
+		if ref := sp.findEntryLocked(reIDClean); ref != nil && ref.SilentAck {
 			ref.SilentAck = false
 			sp.persistEntryMutationLocked(ref)
+		}
+		sp.clearMissedEntryLocked(reIDClean)
+	}
+	if len(sp.routerTurnTriggers) > 0 {
+		answeredNow, _ := sp.classifyChatTriggersLocked(sp.routerTurnTriggers, sp.routerAskedAt, sp.routerTurnDeliverAfter)
+		if len(answeredNow) > 0 {
+			sp.clearMissedForTriggersLocked(triggerIDSlice(answeredNow))
 		}
 	}
 	sp.cancelRouterRetryLocked()

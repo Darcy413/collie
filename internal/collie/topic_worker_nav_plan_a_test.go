@@ -50,7 +50,7 @@ func TestSuperTopicsMultiTopicWorkerMetadata(t *testing.T) {
 		},
 	}
 
-	topics := sp.superTopicsLocked(now, 6, nil)
+	topics := sp.superTopicsLocked(now, 6, nil, nil)
 	if len(topics) < 3 {
 		t.Fatalf("expected >=3 windowed-out topics, got %d: %+v", len(topics), topics)
 	}
