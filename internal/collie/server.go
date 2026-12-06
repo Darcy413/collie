@@ -155,20 +155,10 @@ func (s *Server) startedAt(pane string) (time.Time, bool) {
 	s.startMu.Unlock()
 	// Survive hub restarts: fall back to the durable worker CreatedAt recorded
 	// in Super when the in-memory started map was cleared.
-	if machine == "" && s.sup != nil {
-		s.sup.mu.Lock()
-		for _, w := range s.sup.st.Workers {
-			if w == nil || w.Ended || w.Machine != "" || w.PaneID == "" || w.CreatedAt.IsZero() {
-				continue
-			}
-			wLocal, _ := split(w.PaneID)
-			if w.PaneID == pane || wLocal == local {
-				t := w.CreatedAt
-				s.sup.mu.Unlock()
-				return t, true
-			}
+	if machine == "" {
+		if t, ok := s.sup.localWorkerCreatedAt(pane, local); ok {
+			return t, true
 		}
-		s.sup.mu.Unlock()
 	}
 	return time.Time{}, false
 }
@@ -296,45 +286,6 @@ func (s *Server) knownLaunchedPane(pane string, now time.Time) (string, string, 
 	return "", "", false
 }
 
-type activeWorkerPaneInfo struct {
-	Name   string
-	Kind   string
-	Status string
-}
-
-func (sp *Super) activeWorkersByPane() map[string]activeWorkerPaneInfo {
-	if sp == nil {
-		return nil
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.st == nil || len(sp.st.Workers) == 0 {
-		return nil
-	}
-	out := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
-	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended || w.PaneID == "" {
-			continue
-		}
-		k := strings.TrimSpace(w.Kind)
-		if k == "" || strings.EqualFold(k, "shell") {
-			continue
-		}
-		st := strings.TrimSpace(w.Status)
-		if st == "" || st == "shell" {
-			st = "starting"
-		}
-		info := activeWorkerPaneInfo{Name: w.Name, Kind: k, Status: st}
-		out[w.PaneID] = info
-		if w.Machine == "" {
-			if local, _ := split(w.PaneID); local != "" && local != w.PaneID {
-				out[local] = info
-			}
-		}
-	}
-	return out
-}
-
 // knownAgentPane reports whether pane belongs to an active managed worker or a
 // freshly launched agent pane (even before herdr detects the CLI process).
 func (s *Server) knownAgentPane(pane string) (kind, status string, known bool) {
@@ -342,30 +293,8 @@ func (s *Server) knownAgentPane(pane string) (kind, status string, known bool) {
 		return "", "", false
 	}
 	local, machine := split(pane)
-	if s.sup != nil {
-		s.sup.mu.Lock()
-		if s.sup.st != nil {
-			for _, w := range s.sup.st.Workers {
-				if w == nil || w.Ended || w.PaneID == "" {
-					continue
-				}
-				wLocal, _ := split(w.PaneID)
-				if w.PaneID != pane && !(machine == "" && w.Machine == "" && wLocal == local) {
-					continue
-				}
-				k := strings.TrimSpace(w.Kind)
-				if k == "" || strings.EqualFold(k, "shell") {
-					continue
-				}
-				st := strings.TrimSpace(w.Status)
-				if st == "" || st == "shell" {
-					st = "starting"
-				}
-				s.sup.mu.Unlock()
-				return k, st, true
-			}
-		}
-		s.sup.mu.Unlock()
+	if k, st, ok := s.sup.knownWorkerPane(pane, local, machine); ok {
+		return k, st, true
 	}
 	return s.knownLaunchedPane(pane, time.Now())
 }
@@ -1451,8 +1380,8 @@ func (s *Server) collieBinFor(machine string) string {
 		}
 		return "collie"
 	}
-	if s.sup != nil && s.sup.bin != "" {
-		return s.sup.bin
+	if bin := s.sup.executableBin(); bin != "" {
+		return bin
 	}
 	bin, _ := os.Executable()
 	if r, err := filepath.EvalSymlinks(bin); err == nil {

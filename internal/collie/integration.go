@@ -826,11 +826,7 @@ func (m *IntegrationManager) redact(s string) string {
 }
 
 func (m *IntegrationManager) notifyChanged() {
-	if m.sp != nil {
-		m.sp.mu.Lock()
-		m.sp.changed()
-		m.sp.mu.Unlock()
-	}
+	m.sp.markChanged()
 }
 
 func (m *IntegrationManager) reportHealth(kind string, state HealthState, detail string) {

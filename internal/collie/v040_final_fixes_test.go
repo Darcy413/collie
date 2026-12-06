@@ -180,12 +180,14 @@ func TestClaudeSecurityNotesAnswerTrustAutoEnter(t *testing.T) {
 	st := defaultState(home)
 	st.Settings.AskPermissions = true
 	sp := &Super{
-		s:         s,
-		db:        db,
-		dir:       home,
-		st:        st,
-		subs:      map[chan struct{}]bool{},
-		lastTrust: map[string]time.Time{},
+		s:    s,
+		db:   db,
+		dir:  home,
+		st:   st,
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastTrust: map[string]time.Time{},
+		},
 	}
 
 	// 1. Router (via trustOwnDir) auto-presses Enter even when AskPermissions == true,

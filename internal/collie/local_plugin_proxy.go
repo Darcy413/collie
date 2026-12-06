@@ -285,7 +285,8 @@ func (s *Server) pluginProxyRedirect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pluginProxy(w http.ResponseWriter, r *http.Request) {
-	if s.sup == nil || s.sup.plugins == nil {
+	pm := s.sup.localPlugins()
+	if pm == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "plugins manager not ready"})
 		return
 	}
@@ -309,7 +310,7 @@ func (s *Server) pluginProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	target, err := s.sup.plugins.resolveWebProxyTarget(r.Context(), id)
+	target, err := pm.resolveWebProxyTarget(r.Context(), id)
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		var nf *localPluginNotFoundError

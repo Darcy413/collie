@@ -344,7 +344,7 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	// Build a fast deterministic version tag before reading deferred dream bodies.
 	h := sha256.New()
 	fmt.Fprintf(h, "v3|s=%v|d=%v|g=%d|u=%d|m=%d|dr=%v|ld=%d|nd=%d|dc=%d|ds=%s\n",
-		summaryMode, includeDone, sp.memGen.Load(), upFront, msgs, dreaming,
+		summaryMode, includeDone, sp.memoryGeneration(), upFront, msgs, dreaming,
 		lastDream.UnixNano(), nextDream.UnixNano(), doneCount, doneSig)
 	for _, f := range files {
 		fmt.Fprintf(h, "f|%s|%d|%d|%v\n", f.Name, f.Size, f.Mod.UnixNano(), f.SummaryOnly)

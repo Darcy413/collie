@@ -146,19 +146,23 @@ func TestStopWorkerFailedSuppressesRecoveryAndFalseAlert(t *testing.T) {
 		t.Fatalf("loadState failed: %v", err)
 	}
 	sp2 := &Super{
-		s:           srv,
-		db:          sp.db,
-		dir:         sp.dir,
-		bin:         "collie",
-		st:          reloaded,
-		subs:        map[chan struct{}]bool{},
-		lastScreen:  map[string]screenMark{},
-		transcripts: map[string]*transcript{},
-		noAgent:     map[string]time.Time{},
-		sayDedup:    map[string]sayReceipt{},
-		gc: workerGCState{
-			startedAt:      time.Now().Add(-10 * time.Minute),
-			recentCloseTTL: -1,
+		s:    srv,
+		db:   sp.db,
+		dir:  sp.dir,
+		bin:  "collie",
+		st:   reloaded,
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastScreen:  map[string]screenMark{},
+			transcripts: map[string]*transcript{},
+			noAgent:     map[string]time.Time{},
+			gc: workerGCState{
+				startedAt:      time.Now().Add(-10 * time.Minute),
+				recentCloseTTL: -1,
+			},
+		},
+		deliveryQueue: deliveryQueue{
+			sayDedup: map[string]sayReceipt{},
 		},
 	}
 	sp2.tick(context.Background())
