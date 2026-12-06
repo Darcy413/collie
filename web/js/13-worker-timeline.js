@@ -313,6 +313,9 @@
   function tlDoneCheckSvg() {
     return `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" opacity=".45"/><path d="M5.6 8.2l1.6 1.6 3.4-3.6"/></svg>`;
   }
+  function tlRetryResumeIconSvg() {
+    return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.6 8a4.6 4.6 0 1 1-1.35-3.25"/><path d="M11.6 2.7v2.4h-2.4"/></svg>`;
+  }
   function tlStackIconSvg() {
     return `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.2" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="11.8" r="1.2" fill="currentColor" stroke="none"/></svg>`;
   }
@@ -927,7 +930,7 @@
     if (m.name === "recap") {
       return `<div class="recap-note">${esc(m.input)}</div>`;
     }
-    const later = msgs.slice(idx + 1).some((x) => x.kind === "user");
+    const later = msgs.slice(idx + 1).some((x) => x.kind === "user" && !isCompactContinuationMsg(x) && !isSystemRetryMsg(x));
     const box = m.name === "wrap_up";
     const isAskOpen = box ? !later : !m.output;
     const opts = (m.options || []).map((o) => box && isAskOpen
@@ -982,6 +985,7 @@
     let interimSeq = 0;
     let replySeq = 0;
     let compactSeq = 0;
+    let retrySeq = 0;
     let lastStepSegIdx = -1;
     for (let si = 0; si < turn.segments.length; si++) {
       if (turn.segments[si].kind === "steps") lastStepSegIdx = si;
@@ -1036,6 +1040,11 @@
           + `<div class="compact-sep-body">${md(cm.text || "")}</div>`
           + `</details>`
         );
+      } else if (seg.kind === "retry") {
+        const rm = seg.item.msg;
+        const rtyKey = `rty:${retrySeq++}`;
+        const rtyAnchor = allocAnchorKey("rty", `${rm.started_at || 0}|${(rm.text || "").length}|${String(rm.text || "").slice(0, 96)}`);
+        partsHtml.push(renderSystemRetryNoticeHtml(rm.text || "", classifySystemRetryPromptText(rm.text || ""), ` data-seg-key="${rtyKey}" data-anchor-key="${esc(rtyAnchor)}"`));
       } else if (seg.kind === "interim" || seg.kind === "reply") {
         const isInterim = seg.kind === "interim";
         const rm = seg.item.msg;

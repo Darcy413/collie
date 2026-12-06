@@ -36,7 +36,7 @@ type DiffStat struct {
 
 // Message is one entry of the conversation view that wraps an agent terminal.
 type Message struct {
-	Kind string `json:"kind"` // user | assistant | thought | tool | ask
+	Kind string `json:"kind"` // user | assistant | thought | tool | ask | compaction | retry
 	Text string `json:"text,omitempty"`
 	Name string `json:"name,omitempty"`
 	// ask: the agent's question to the human (Claude's AskUserQuestion, or
@@ -743,6 +743,10 @@ func (t *transcript) curTurnID() string {
 
 func (t *transcript) add(m *Message) {
 	m.at = t.lineAt
+	if m.Kind == "user" && isSystemRetryPrompt(m.Text) {
+		m.Kind = "retry"
+		m.Text = strings.TrimSpace(m.Text)
+	}
 	if m.Kind == "user" {
 		t.turnID = fmt.Sprintf("turn-%d", t.lineAt)
 		t.userCount++
@@ -773,7 +777,7 @@ func (t *transcript) markTurnAssistantsInterim() {
 		if m.TurnID != tid {
 			break
 		}
-		if m.Kind == "user" || m.Kind == "compaction" {
+		if m.Kind == "user" || m.Kind == "compaction" || m.Kind == "retry" {
 			break
 		}
 		if m.Kind == "assistant" && m.Phase == "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "⚠") {
@@ -788,7 +792,7 @@ func (t *transcript) finishRunningThoughts(tsMs int64) {
 	tid := t.curTurnID()
 	for i := len(t.msgs) - 1; i >= 0; i-- {
 		m := t.msgs[i]
-		if m.TurnID != tid || m.Kind == "user" {
+		if m.TurnID != tid || m.Kind == "user" || m.Kind == "compaction" || m.Kind == "retry" {
 			break
 		}
 		if m.Kind == "thought" && m.Status == "running" {
@@ -1981,6 +1985,26 @@ func isClaudeCompactContinuation(s string) bool {
 	return strings.HasPrefix(strings.ToLower(t), prefix)
 }
 
+var (
+	systemRetryWorkerRe   = regexp.MustCompile(`(?i)^(?:\[collie\]\s+)?retrying after a temporary model interruption\s*[—–-]{1,2}\s*please continue your previous task from where you left off\.?$`)
+	systemRetryRouterRe   = regexp.MustCompile(`(?i)^\[collie\]\s+your last turn stopped after a temporary interruption\.\s+carry on with what you were doing;\s+the events you had are still yours to handle\.?$`)
+	systemRetryWatchdogRe = regexp.MustCompile(`(?i)^\[collie\]\s+your last turn stopped:\s+nothing on your screen changed for \d+\s+min,\s+so collie interrupted it\.\s+carry on with what you were doing;\s+the events you had are still yours to handle\.(?:\s+a command that hangs is a job for a worker:\s+hand it over\.?)?$`)
+)
+
+// isSystemRetryPrompt reports whether text is a Hub-injected automatic retry or
+// resume prompt (worker model-interruption retry, router temporary-interruption
+// retry, or router inactivity watchdog interrupt). Tight full-string anchoring
+// avoids false positives on genuine human messages that quote or discuss retries.
+func isSystemRetryPrompt(s string) bool {
+	norm := strings.Join(strings.Fields(s), " ")
+	if norm == "" {
+		return false
+	}
+	return systemRetryWorkerRe.MatchString(norm) ||
+		systemRetryRouterRe.MatchString(norm) ||
+		systemRetryWatchdogRe.MatchString(norm)
+}
+
 func (t *transcript) claudeLine(line []byte) bool {
 	var e struct {
 		Type             string `json:"type"`
@@ -2433,7 +2457,7 @@ func (t *transcript) agyLine(line []byte) bool {
 			// started at PLANNER_RESPONSE.created_at and has no duration yet.
 			for i := len(t.msgs) - 1; i >= 0; i-- {
 				prev := t.msgs[i]
-				if prev.TurnID != m.TurnID || prev.Kind == "user" {
+				if prev.TurnID != m.TurnID || prev.Kind == "user" || prev.Kind == "compaction" || prev.Kind == "retry" {
 					break
 				}
 				if prev.Kind == "thought" && prev.StartedAt > 0 && prev.DurationMs == 0 && startMs > prev.StartedAt {
@@ -2511,8 +2535,19 @@ func (t *transcript) acpLine(line []byte) bool {
 		if e.Text == "" {
 			return false
 		}
-		if e.ID != "" && len(t.msgs) > 0 && t.lastID == "u:"+e.ID && t.msgs[len(t.msgs)-1].Kind == "user" {
-			t.msgs[len(t.msgs)-1].Text += e.Text
+		if e.ID != "" && len(t.msgs) > 0 && t.lastID == "u:"+e.ID && (t.msgs[len(t.msgs)-1].Kind == "user" || t.msgs[len(t.msgs)-1].Kind == "retry") {
+			prev := t.msgs[len(t.msgs)-1]
+			prev.Text += e.Text
+			if isSystemRetryPrompt(prev.Text) {
+				if prev.Kind == "user" && t.userCount > 0 {
+					t.userCount--
+				}
+				prev.Kind = "retry"
+				prev.Text = strings.TrimSpace(prev.Text)
+			} else if prev.Kind == "retry" {
+				prev.Kind = "user"
+				t.userCount++
+			}
 			return true
 		}
 		if strings.TrimSpace(e.Text) == "" {
