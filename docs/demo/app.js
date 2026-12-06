@@ -64133,7 +64133,13 @@
     if (wideDismissGuard && kt > lastKT) {
       kt = lastKT;
     }
-    const ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
+    let ki = (!isN && !zoomed) ? Math.max(0, appH - visH - kt) : 0;
+    // iPadOS wide PWA: appH (layout viewport) can recover before visualViewport.height
+    // does when the keyboard dismisses. visH is held at lastVHNum above, so the raw
+    // inset would spike by the whole desync distance and squeeze #v-collie to half
+    // screen for a frame or two. The inset may recover downward during the guard
+    // window, but must never grow back up until the guard ends or focus returns.
+    if (wideDismissGuard && lastKI >= 0 && ki > lastKI) ki = lastKI;
     if (isN && !zoomed && !anyEditable && lastBlurAt > 0 && fh - nextVHNum > 40 && lastVHNum > 0 && visH < lastVHNum) {
       visH = Math.min(fh, lastVHNum);
     }
@@ -64354,12 +64360,14 @@
     if (!isKeyboardEditableEl(t)) return;
     lastBlurAt = 0;
     staleVVUntilNextFocus = false;
+    const hadWideDismissGuard = !narrow() && !!kbBlurResetTimer;
     cancelKbBlurWatchdogs();
     cancelUnfocusedViewportHeal();
     cancelMobileReturnHealTimers();
     if (activeJump && t.id !== "super-search-input") {
       cancelActiveJump();
     }
+    if (hadWideDismissGuard) scheduleSetVH();
     if (!isKbFlipActive()) return;
     if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip({ flushVH: true });
   }, true);
