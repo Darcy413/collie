@@ -196,9 +196,11 @@ func TestStaticGzipNegotiationAndBudget(t *testing.T) {
 	// 900 KB after the worker drawer linked-topics header + unified engine
 	// icon & friendly model badge, unread-preserving send + return-to-unread
 	// jump pill, and quiet auto-retry timeline notice batches landed together
-	// (~883.6 KB gzipped across the five assets); it still rejects any
-	// accidental vendor/eager asset regression.
-	const maxBudgetBytes = 900 * 1024
+	// (~883.6 KB gzipped across the five assets), and to 920 KB after
+	// subsequent main-line UI refinements plus the quota panel token-usage
+	// footer (~1.5 KB gzipped, ~902.8 KB total across the five assets); it
+	// still rejects any accidental vendor/eager asset regression.
+	const maxBudgetBytes = 920 * 1024
 	if totalGzBytes > maxBudgetBytes {
 		t.Fatalf("first-screen gzipped transfer = %d bytes (%.1f KB), exceeds %d KB budget", totalGzBytes, float64(totalGzBytes)/1024, maxBudgetBytes/1024)
 	}

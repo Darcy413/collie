@@ -882,6 +882,7 @@
       refreshing: false,
       refresh_cooldown_sec: cd,
       agents: localAgents,
+      token_usage: { today_tokens: 12400000, week_tokens: 84000000 },
     };
     if (allMachines) {
       snap.machines = [
@@ -895,6 +896,7 @@
           refreshing: false,
           refresh_cooldown_sec: cd,
           agents: localAgents,
+          token_usage: { today_tokens: 8200000, week_tokens: 58000000 },
         },
         {
           machine: machines[1]?.id || "macbook",
@@ -904,6 +906,7 @@
           updated_at: demoQuotaUpdatedAt,
           stale: false,
           refreshing: false,
+          token_usage: { today_tokens: 4200000, week_tokens: 26000000 },
           agents: [
             {
               kind: "codex",
