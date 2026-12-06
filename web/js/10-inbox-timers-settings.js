@@ -2173,6 +2173,15 @@
       openPluginInstallModal();
       return;
     }
+    if (t.hasAttribute("data-plugin-check-updates")) {
+      checkAllPluginUpdates();
+      return;
+    }
+    if (t.hasAttribute("data-plugin-update-all")) {
+      if (t.getAttribute("aria-disabled") === "true" || t.disabled) return;
+      openPluginBatchUpdateModal();
+      return;
+    }
     if (t.dataset.pluginOpen) {
       openPluginModal(t.dataset.pluginOpen, "overview");
       return;

@@ -172,6 +172,7 @@
       running: demoPlugins.filter((x) => x.state === "connected").length,
       stopped: demoPlugins.filter((x) => x.state !== "connected" && x.state !== "error").length,
       error: demoPlugins.filter((x) => x.state === "error").length,
+      update_available: demoPlugins.filter((x) => !x.readonly && x.update_available).length,
     },
   });
   let demoPeersEnabled = true;
@@ -461,6 +462,8 @@
       description: "通过本机已登录会话轮询外部聊天频道，命中前缀指令后附带前文上下文转发至 Collie 主会话。",
       kind: "service",
       version: "0.4.2",
+      latest_version: "0.5.0",
+      update_available: true,
       icon: "chat",
       enabled: true,
       state: "connected",
@@ -1717,6 +1720,70 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const item = demoPlugins.find((x) => x.id === pid);
       if (!item) return json({ error: "unknown plugin" }, 404);
       return json({ lines: item._logs || [], source: item.log_source || "stdout", truncated: false, updated_at: new Date().toISOString() });
+    }
+    if (p === "/api/super/plugins/update" && method === "POST") {
+      if (body.dry_run || !body.preview_token) {
+        const tok = "demo-batch-upd-" + Math.random().toString(36).slice(2, 10);
+        const items = demoPlugins.map((it) => {
+          if (it.update_available && it.latest_version) {
+            return {
+              id: it.id,
+              name: it.name,
+              kind: it.kind,
+              status: "update_available",
+              has_update: true,
+              current_version: it.version,
+              latest_version: it.latest_version,
+              source: it.source,
+              diff: {
+                has_changes: true,
+                requires_confirmation: false,
+                changes: [],
+              },
+            };
+          }
+          return {
+            id: it.id,
+            name: it.name,
+            kind: it.kind,
+            status: "up_to_date",
+            has_update: false,
+            current_version: it.version,
+            latest_version: it.version,
+            source: it.source,
+          };
+        });
+        const avail = items.filter((x) => x.status === "update_available").length;
+        const up = items.filter((x) => x.status === "up_to_date").length;
+        return json({
+          dry_run: true,
+          preview_token: avail > 0 ? tok : "",
+          requires_confirmation: false,
+          items,
+          errors: [],
+          summary: { total: items.length, update_available: avail, updated: 0, up_to_date: up, skipped: 0, failed: 0 },
+        });
+      }
+      const sel = new Set(Array.isArray(body.selected_ids) && body.selected_ids.length ? body.selected_ids : demoPlugins.filter((x) => x.update_available).map((x) => x.id));
+      let updated = 0, up = 0;
+      const items = demoPlugins.map((it) => {
+        if (it.update_available && sel.has(it.id)) {
+          const prev = it.version;
+          it.version = it.latest_version || it.version;
+          it.update_available = false;
+          updated++;
+          return { id: it.id, name: it.name, kind: it.kind, status: "updated", current_version: prev, latest_version: it.version, plugin: demoPluginView(it) };
+        }
+        up++;
+        return { id: it.id, name: it.name, kind: it.kind, status: "up_to_date", current_version: it.version, latest_version: it.version };
+      });
+      pushAll();
+      return json({
+        dry_run: false,
+        items,
+        errors: [],
+        summary: { total: items.length, update_available: 0, updated, up_to_date: up, skipped: 0, failed: 0 },
+      });
     }
     const plugUpdM = /^\/api\/super\/plugins\/([^/]+)\/update$/.exec(p);
     if (plugUpdM && method === "POST") {
