@@ -1,16 +1,13 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
 func TestWebWorkerDrawerCloseAnimContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -145,6 +142,8 @@ function createEnv(opts) {
       matches: () => false,
       getBoundingClientRect: () => ({ top: 0, bottom: 56, left: 0, right: el.clientWidth, width: el.clientWidth, height: 56 }),
     };
+    for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
     return el;
   }
 
@@ -537,9 +536,7 @@ for (const cfg of [
 console.log("ALL_WORKER_DRAWER_CLOSE_ANIM_CONTRACTS_OK");
 `
 	root := filepath.Join("..", "..")
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("worker drawer close anim regression test failed: %v\n%s", err, out)
 	}

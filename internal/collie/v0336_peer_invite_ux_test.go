@@ -3,7 +3,6 @@ package collie
 import (
 	"encoding/base64"
 	"encoding/json"
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -56,9 +55,7 @@ func TestV0336PeerInviteCommandExtractBackend(t *testing.T) {
 
 func TestV0336JoinPagePortForwardFallbackAndHTTPClipboard(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -153,6 +150,8 @@ function runJoin({
       setSelectionRange() {},
       remove() { const idx = body.children.indexOf(el); if (idx >= 0) body.children.splice(idx, 1); },
     };
+    for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
     return el;
   }
   const byId = new Map();
@@ -392,9 +391,7 @@ const joinLinkV2 = "https://lihuanyu0w0.github.io/collie/join/#2." + v2B64;
   console.log("OK: all v0.3.36 join page port-forwarding & HTTP clipboard contracts passed");
 })().catch((e) => { console.error(e); process.exit(1); });
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("v0.3.36 join page contracts failed: %v\n%s", err, string(out))
 	}
@@ -402,9 +399,7 @@ const joinLinkV2 = "https://lihuanyu0w0.github.io/collie/join/#2." + v2B64;
 
 func TestV0336WebPeerRevokedRepairAndCommandContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -496,6 +491,8 @@ function makeEl(id = "") {
     showModal() { el.open = true; }, close() { el.open = false; },
     getBoundingClientRect() { return { top: 0, bottom: 40, left: 0, right: 300, width: 300, height: 40 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 const bySel = new Map();
@@ -710,9 +707,7 @@ T.setPeers(mockPeers);
   console.log("OK: all v0.3.36 web peer revoked repair & command contracts passed");
 })().catch((e) => { console.error(e); process.exit(1); });
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("v0.3.36 web peer repair contracts failed: %v\n%s", err, string(out))
 	}

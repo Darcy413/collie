@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net"
 	"net/http/httptest"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -503,9 +502,7 @@ func TestRouterStandaloneBackgroundOverwriteAndBridging(t *testing.T) {
 
 func TestThinkingTimingAndConfirmClearJS(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -675,6 +672,8 @@ async function runSuite(label, appSrc) {
       scrollTo(o) { if (o && typeof o.top === "number") el.scrollTop = o.top; },
     };
     el.classList = makeClassList(el);
+    for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
     return el;
   }
 
@@ -1176,9 +1175,7 @@ async function runSuite(label, appSrc) {
   console.log("ALL THINKING TIMING & CONFIRM CLEAR JS TESTS PASSED");
 })().catch((err) => { console.error(err); process.exit(1); });
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("thinking timing & confirm clear JS test failed: %v\n%s", err, string(out))
 	}

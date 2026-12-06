@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,9 +13,7 @@ import (
 // transitions, and the existing Popover & keyboard accessibility flow stays intact.
 func TestTopbarTwoLineDecoupleContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -175,6 +172,8 @@ function makeEl(id = "", tagName = "DIV") {
     matches(sel) { return sel === ":popover-open" ? el._popoverOpen : false; },
     getBoundingClientRect() { return { top: 9, bottom: 51, left: 8, right: 192, width: 184, height: 42 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 function okJSON(data) {
@@ -488,9 +487,7 @@ for (const bundlePath of ["web/app.js", "docs/demo/app.js"]) {
 
 console.log("topbar two-line decouple contracts ok (HTML/CSS/JS across web + docs/demo)");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("topbar two-line decouple contract test failed: %v\n%s", err, string(out))
 	}

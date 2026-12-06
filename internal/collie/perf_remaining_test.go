@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -576,10 +575,7 @@ func TestStaticVersionedImmutableCacheAndPluginIDCache(t *testing.T) {
 
 func TestWebPerfFrontendGuardsNodeVM(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	jsTest := `
 const assert = require("node:assert/strict");
@@ -786,8 +782,7 @@ assert.equal(qs.get("state_etag"), 'W/"st456"');
   assert.equal(fetchCalls.length, beforeHidden, "hidden tab skips /api/history poll");
 })().catch((e) => { console.error(e); process.exit(1); });
 `
-	cmd := exec.Command(nodeBin, "-e", jsTest, root)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeScript(t, jsTest, root); err != nil {
 		t.Fatalf("Node VM perf guards test failed: %v\n%s", err, string(out))
 	}
 }

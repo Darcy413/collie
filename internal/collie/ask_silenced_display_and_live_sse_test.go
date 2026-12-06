@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -382,9 +381,7 @@ func TestAskSilencedStateSuperAndStreamChatSSE(t *testing.T) {
 
 func TestAskSilencedFrontendDisplayAndBlockedClearRegression(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not available")
-	}
+	requireNode(t)
 
 	script := `
 const fs = require("fs");
@@ -825,9 +822,7 @@ async function runSuite(label, appSrc) {
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("ask silenced display & live SSE JS test failed: %v\n%s", err, string(out))
 	}

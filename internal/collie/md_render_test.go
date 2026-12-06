@@ -4,7 +4,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -57,10 +56,7 @@ func TestWebEmbeddedKaTeXOffline(t *testing.T) {
 
 func TestMarkdownEscapingAndMathRender(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; skipping JS mdRender tests")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	jsTest := `
 const assert = require("node:assert/strict");
@@ -379,8 +375,7 @@ const stripTags = (h) => h.replace(/<[^>]+>/g, "");
 
 console.log("ALL_MD_MATH_TESTS_PASSED");
 `
-	cmd := exec.Command(nodeBin, "-e", jsTest, root)
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeScript(t, jsTest, root)
 	if err != nil {
 		t.Fatalf("node mdRender test failed: %v\n%s", err, string(out))
 	}

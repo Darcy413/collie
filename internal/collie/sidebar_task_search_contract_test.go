@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,9 +16,7 @@ import (
 //     prefixes like 等我 / blocked), handles IME/Safari 229 safely, and restores
 //     the 3-row default view on Esc or clear.
 func TestSidebarTaskSearchContract(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	readRepo := func(rel string) string {
 		b, err := readWebBundleFile(filepath.Join(root, rel))
@@ -187,6 +184,8 @@ function makeEl(rawId) {
     scrollIntoView() {},
     getBoundingClientRect() { return { top: 0, bottom: 40, left: 0, right: 300, width: 300, height: 40 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 
@@ -495,9 +494,7 @@ function buildEnv() {
 });
 `
 
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeTest(t, root, script); err != nil {
 		t.Fatalf("sidebar task search contract VM test failed: %v\n%s", err, string(out))
 	}
 }

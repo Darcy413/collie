@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1530,9 +1529,7 @@ func TestWatchdogAbortsHardQuota429(t *testing.T) {
 
 func TestWorkerErrorFrontendContract(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	for _, pair := range [][2]string{
 		{"web/app.js", "docs/demo/app.js"},
@@ -1665,9 +1662,7 @@ for (const [name, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(rpDot && rpDot[1].includes("width: 6px; height: 6px;") && rpDot[1].includes("box-shadow: none;"), name + " .router-pending-bar .dot.blocked must be 6px with no heavy halo");
 }
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("frontend contract failed: %v\n%s", err, string(out))
 	}

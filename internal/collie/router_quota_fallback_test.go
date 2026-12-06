@@ -848,7 +848,7 @@ func TestRouterQuotaFallbackFrontendI18nDemoAndCleanRoom(t *testing.T) {
 	}
 
 	// 3) Run Node.js VM tests for i18n localization + JS syntax + fallback helper logic.
-	if nodeBin, err := exec.LookPath("node"); err == nil {
+	if _, err := exec.LookPath("node"); err == nil {
 		script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -917,8 +917,7 @@ assert.ok(htmlOffEn.includes("Fallback model") && htmlOffEn.includes("Don&#39;t 
 const htmlSetEn = fb.routerFallbackFieldHTML({ router_fallback_kind: "agy", router_fallback_model: "gemini-4-neon-medium" });
 assert.ok(htmlSetEn.includes('value="antigravity|gemini-4-neon-medium"') && htmlSetEn.includes("Antigravity · gemini-4-neon-medium"), htmlSetEn);
 `
-		cmd := exec.Command(nodeBin, "-e", script, root)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := runNodeScript(t, script, root); err != nil {
 			t.Fatalf("node i18n test failed: %v\n%s", err, string(out))
 		}
 	}

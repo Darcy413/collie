@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -23,9 +22,7 @@ import (
 // in Node, mirroring the DOM-harness pattern in v0294_ui_test.go.
 func TestWebMsgGroupSepSplitRules(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -172,9 +169,7 @@ assert.strictEqual(B.collieQuoteTargetKey(null), "");
 
 console.log("msg-group-sep contract checks passed: " + cases.length + " boundary cases");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("msg-group-sep UI contract checks failed: %v\n%s", err, string(out))
 	}

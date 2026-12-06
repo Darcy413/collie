@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -713,10 +712,7 @@ func TestWorkerGCAutoSleepHumanCopy(t *testing.T) {
 
 func TestThreadDrawerNotesHandoffColorAndZeroMidGlideReflowJS(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	script := `
 const fs = require("fs");
@@ -821,6 +817,8 @@ function makeEl(id, tag = "DIV") {
   };
   el.classList = makeClassList(el);
   if (id) els.set("#" + id, el);
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 function getEl(sel) {
@@ -942,9 +940,7 @@ for (let k = 0; k < 50; k++) {
 assert.equal(T.getTdLastCount(), 45, "post-glide chunked backfill must mount all 45 messages, got " + T.getTdLastCount());
 console.log("OK: drawer color parity, #notes-pane immediate handoff, <=4 cold slice, 0 mid-glide layout reads, 45/45 backfill");
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("drawer JS/CSS regression test failed: %v\n%s", err, string(out))
 	}

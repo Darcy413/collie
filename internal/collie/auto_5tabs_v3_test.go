@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -118,10 +117,7 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 // select helpers and syncAutoTabsUI from web/app.js inside a Node VM sandbox.
 func TestAuto5TabsV3SelectorBehaviorJS(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	jsTest := `
 const path = require("node:path");
@@ -278,8 +274,7 @@ for (const b of tabBtns) {
   assert.equal(b.tabIndex, isInt ? 0 : -1);
 }
 `
-	cmd := exec.Command(nodeBin, "-e", jsTest, root)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeScript(t, jsTest, root); err != nil {
 		t.Fatalf("selector behavior contract failed: %v\n%s", err, string(out))
 	}
 }

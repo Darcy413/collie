@@ -2,7 +2,6 @@ package collie
 
 import (
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -19,9 +18,7 @@ import (
 //     preserved in tooltips and drawer/timeline;
 //   - "retrying" is NOT terminal and stays in 工作中.
 func TestSidebarErrorWorkerRetire(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 
 	script := `
 const fs = require("fs");
@@ -97,6 +94,8 @@ function makeEl(id, tag = "DIV") {
     showModal() { el.open = true; }, close() { el.open = false; },
     getBoundingClientRect() { return { top: 0, bottom: 40, left: 0, right: 300, width: 300, height: 40 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 const bySel = new Map();
@@ -264,9 +263,7 @@ assert.ok(!demoAppSrc.includes("ERR_TAKEOVER_STATUS"), "obsolete ERR_TAKEOVER_ST
 
 console.log("OK: terminal error cards quietly drop into 散养的 with neutral styling while retrying/open items stay in 工作中");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("sidebar error worker retire test failed: %v\n%s", err, string(out))
 	}

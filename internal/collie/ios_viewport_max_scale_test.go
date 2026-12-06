@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,9 +21,7 @@ func TestIOSViewportMaxScalePrePaint(t *testing.T) {
 		t.Fatalf("served web.FS index.html missing expected static viewport meta tag")
 	}
 
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not available")
-	}
+	requireNode(t)
 
 	root := filepath.Join("..", "..")
 	script := `
@@ -269,9 +266,7 @@ for (const [label, extracted] of [
 console.log("ALL IOS VIEWPORT MAX-SCALE PRE-PAINT TESTS PASSED");
 `
 
-	cmd := exec.Command("node", "-e", script, string(servedHTML))
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script, string(servedHTML))
 	if err != nil {
 		t.Fatalf("iOS viewport max-scale test failed: %v\n%s", err, string(out))
 	}
