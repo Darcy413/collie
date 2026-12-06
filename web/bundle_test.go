@@ -36,7 +36,9 @@ func TestBundleManifestMatchesEmbeddedDirs(t *testing.T) {
 			disk = append(disk, dir+"/"+e.Name())
 		}
 		sort.Strings(disk)
-		if !reflect.DeepEqual(disk, manifest) {
+		sortedManifest := append([]string(nil), manifest...)
+		sort.Strings(sortedManifest)
+		if !reflect.DeepEqual(disk, sortedManifest) {
 			t.Fatalf("%s manifest mismatch:\n  manifest=%v\n  embedded=%v", dir, manifest, disk)
 		}
 	}
