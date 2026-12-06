@@ -536,7 +536,7 @@ func TestFlushDeepSnapshotAndConcurrentRace(t *testing.T) {
 	sp.st.Policies = []Policy{{Source: "webhook:github", Action: "candidate", Allow: []string{"alice"}}}
 	sp.st.Settings.RouterArgs = []string{"--fast"}
 	sp.st.Settings.EngineOverrides = map[string]EngineLaunchOverride{
-		"claude": {Command: "claude-wrap", Args: []string{"-v"}, Env: map[string]string{"A": "1"}},
+		"claude": {Command: "custom-claude", Args: []string{"-v"}, Env: map[string]string{"A": "1"}},
 	}
 	sp.st.Settings.MorningBrief = &RoutineConfig{Enabled: true, At: "09:00"}
 	sp.changed()
