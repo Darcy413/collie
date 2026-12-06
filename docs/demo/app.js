@@ -8514,6 +8514,10 @@
   function closeCollieHeadPop() {
     chpOpen = false;
     chpEngineMenuOpen = false;
+    if (chpMaintOpen) {
+      chpMaintOpen = false;
+      chpPopSig = "";
+    }
     const btn = chpBtnEl(), pop = chpPopEl();
     if (btn) btn.setAttribute("aria-expanded", "false");
     if (pop) {
@@ -9006,6 +9010,10 @@
       if (!open) {
         pop.classList.remove("chp-fallback-open");
         chpEngineMenuOpen = false;
+        if (chpMaintOpen) {
+          chpMaintOpen = false;
+          chpPopSig = "";
+        }
       }
     });
     pop.addEventListener("keydown", (e) => {

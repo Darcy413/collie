@@ -100,8 +100,8 @@ assert.match(
 );
 assert.match(
   cssSrc,
-  /\.chp-pop \.pop-sec-models\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*display:\s*flex;\s*flex-direction:\s*column;/,
-  "model section must be the shrinkable flex middle",
+  /\.chp-pop \.pop-sec-models\s*\{[^}]*--chp-list-min:\s*46px;[^}]*--chp-extra-min:\s*0px;[^}]*--chp-state-min:\s*0px;[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*calc\(44px \+ var\(--chp-list-min\) \+ var\(--chp-extra-min\) \+ var\(--chp-state-min\)\);[^}]*display:\s*flex;\s*flex-direction:\s*column;/,
+  "model section must be a shrinkable flex middle with a content-aware min-height floor",
 );
 assert.match(
   cssSrc,
