@@ -37,10 +37,10 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   const rowBlock = cssSrc.slice(rowIdx, cssSrc.indexOf("}", rowIdx) + 1);
   assert.ok(rowBlock.includes("display: flex;"), "mine-bubble-row must use horizontal flex");
   assert.ok(rowBlock.includes("flex-wrap: nowrap;"), "mine-bubble-row must not wrap left paw onto a new line");
-  assert.ok(rowBlock.includes("align-items: flex-end;"), "mine-bubble-row must align paw near bubble bottom");
+  assert.ok(rowBlock.includes("align-items: flex-end;"), "mine-bubble-row must align paw relative to bubble bottom");
   assert.ok(rowBlock.includes("justify-content: flex-end;"), "mine-bubble-row must keep bubble right-aligned");
   const gapM = rowBlock.match(/gap:\s*(\d+(?:\.\d+)?)px/);
-  assert.ok(gapM && Number(gapM[1]) >= 6 && Number(gapM[1]) <= 8, "gap between left paw and bubble must be 6-8px");
+  assert.ok(gapM && Number(gapM[1]) === 6, "gap between left paw and bubble must be 6px");
 
   const pawIdx = cssSrc.indexOf(".silent-ack-slot.is-left-paw {");
   assert.ok(pawIdx >= 0, "CSS must define .silent-ack-slot.is-left-paw");
@@ -50,10 +50,26 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   assert.ok(pawBlock.includes("min-height: 0;"), "left paw must not reserve vertical 18-21px placeholder height");
   const wM = pawBlock.match(/width:\s*(\d+(?:\.\d+)?)px/);
   const hM = pawBlock.match(/height:\s*(\d+(?:\.\d+)?)px/);
-  assert.ok(wM && Number(wM[1]) >= 13 && Number(wM[1]) <= 14, "left paw width must be 13-14px");
-  assert.ok(hM && Number(hM[1]) >= 13 && Number(hM[1]) <= 14, "left paw height must be 13-14px");
-  const mbM = pawBlock.match(/margin:\s*0\s+0\s+(\d+(?:\.\d+)?)px\s+0/);
-  assert.ok(mbM && Number(mbM[1]) >= 4 && Number(mbM[1]) <= 6, "left paw must lift 4-6px from bubble bottom edge");
+  assert.ok(wM && Number(wM[1]) === 11, "left paw slot width must be 11px");
+  assert.ok(hM && Number(hM[1]) === 11, "left paw slot height must be 11px");
+  assert.ok(
+    pawBlock.includes("margin: 0 0 calc(4.5px + 0.8 * var(--msg-fs, 15px)) 0;"),
+    "left paw margin-bottom must align 11px SVG center to .msg.user padding-bottom (10px) + half line-height (0.8 * fs)",
+  );
+  assert.ok(
+    cssSrc.includes("@media (max-width: 760px) {\n  .silent-ack-slot.is-left-paw {\n    margin-bottom: calc(4.5px + 0.8 * var(--msg-fs-m, 15.5px));"),
+    "mobile left paw margin-bottom must track --msg-fs-m",
+  );
+  for (const sel of [
+    ".silent-ack-slot.is-left-paw .msg-state.is-queued .ms-paw {",
+    ".silent-ack-slot.is-left-paw .msg-state.is-processing .ms-paw {",
+    ".silent-ack-slot.is-left-paw .silent-ack .ack-paw {",
+  ]) {
+    const idx = cssSrc.indexOf(sel);
+    assert.ok(idx >= 0, "CSS must define " + sel);
+    const blk = cssSrc.slice(idx, cssSrc.indexOf("}", idx) + 1);
+    assert.ok(blk.includes("width: 11px;") && blk.includes("height: 11px;"), sel + " SVG must be 11px x 11px");
+  }
 
   assert.ok(
     cssSrc.includes("@media (max-width: 760px) {\n  #v-collie .mine-bubble-row > .msg.user {\n    max-width: min(calc(100% - 28px), 82%);"),
@@ -70,6 +86,10 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   const jumpBlock = cssSrc.slice(jumpIdx, cssSrc.indexOf("}", jumpIdx) + 1);
   assert.ok(jumpBlock.includes("border: 0;") && jumpBlock.includes("background: transparent;"), "cross-floor reply jump must be frameless and transparent");
   assert.ok(!jumpBlock.includes("border: 1px") && !jumpBlock.includes("box-shadow:"), "cross-floor reply jump must not introduce card border or shadow");
+  const jFsM = jumpBlock.match(/font-size:\s*(\d+(?:\.\d+)?)px/);
+  assert.ok(jFsM && Number(jFsM[1]) <= 11.5 && Number(jFsM[1]) >= 10.5, "cross-floor reply jump font-size must be softened to ~11px");
+  const jOpM = jumpBlock.match(/opacity:\s*(\.\d+|0\.\d+)/);
+  assert.ok(jOpM && Number(jOpM[1]) <= 0.8 && Number(jOpM[1]) >= 0.6, "cross-floor reply jump resting opacity must be softened half a notch");
   assert.ok(
     cssSrc.includes("#v-collie .mine > .mine-reply-jump:hover {\n  background: color-mix(in oklab, var(--fg) 6%, transparent);"),
     "cross-floor reply jump must reuse .inplace-receipt/.reply-receipt subtle hover wash",
@@ -740,29 +760,60 @@ function createEnv(opts = {}) {
   assert.equal(Boolean(mediaRow.children[1].classList.contains("is-media-only")), true, "media-only bubble sits after left paw");
 }
 
-// ─── 5. Cross-floor frameless "跳至回复 ↓" trigger matrix, in-place promotion, EN/ZH i18n, and ScrollController jump + flash ───
+// ─── 5. Cross-floor frameless "跳至回复 ↓" trigger matrix (>=3 interspersed OR explicit cross-topic), in-place promotion, EN/ZH i18n, and ScrollController jump + flash ───
 {
   const E = createEnv();
   E.T.setView("collie");
   const box = E.superThread;
   const t0 = E.isoNow();
 
+  // Case 5.1: Adjacent (0 interspersed, separated only by spawn event) -> ZERO jump
   const uAdj = { id: "u1", role: "user", text: "相邻问题", at: t0 };
   const evSpawn = { id: "ev1", role: "event", ref: "worker-a", tone: "spawn", text: "派出 worker-a", at: t0 };
   const cAdj = { id: "c1", role: "collie", text: "紧邻回复，不该挂跳至回复。", re: { entry: "u1", who: "你", text: uAdj.text }, at: t0 };
 
-  const uBurst1 = { id: "u2", role: "user", text: "跨楼层问题 A", at: t0 };
-  const uBurst2 = { id: "u3", role: "user", text: "跨楼层问题 B", at: t0 };
-  const cBurst2 = { id: "c2", role: "collie", text: "先回问题 B（紧跟 u3）。", re: { entry: "u3", who: "你", text: uBurst2.text }, at: t0 };
-  const cBurst1 = { id: "c3", role: "collie", text: "再回问题 A（穿插了 u3 和 c2）。", re: { entry: "u2", who: "你", text: uBurst1.text }, at: t0 };
+  // Case 5.2: Burst 2 user messages followed immediately by reply (1 interspersed: uBurst1 -> uBurst2 -> cBurst1) -> ZERO jump
+  const uOneGap = { id: "u1g", role: "user", text: "把小爪印收小一点", at: t0 };
+  const uOneGap2 = { id: "u1g2", role: "user", text: "用 agy", at: t0 };
+  const cOneGap = { id: "c1g", role: "collie", text: "好，收到，马上改。", re: { entry: "u1g", who: "你", text: uOneGap.text }, at: t0 };
 
-  const uInter = { id: "u4", role: "user", text: "会被别的消息穿插的问题 C", at: t0 };
-  const cOther = { id: "c4", role: "collie", text: "主动同步一条进展。", at: t0 };
+  // Case 5.3: Burst 2 user messages + 2 replies in same/no topic (2 interspersed: u2 -> u3 -> c2 -> c3) -> ZERO jump
+  const uBurst1 = { id: "u2", role: "user", text: "连发问题 A", at: t0 };
+  const uBurst2 = { id: "u3", role: "user", text: "连发问题 B", at: t0 };
+  const cBurst2 = { id: "c2", role: "collie", text: "先回问题 B（紧跟 u3）。", topic: "日常打磨", re: { entry: "u3", who: "你", text: uBurst2.text }, at: t0 };
+  const cBurst1 = { id: "c3", role: "collie", text: "再回问题 A（只夹了 2 条同话题消息）。", topic: "日常打磨", re: { entry: "u2", who: "你", text: uBurst1.text }, at: t0 };
 
-  // Step A: Before c5 arrives for u4, render everything up to cOther
+  // Case 5.4: >=3 interspersed visible talk messages (uLong -> m1, m2, m3 -> cLong) -> SHOW jump
+  const uLong = { id: "uLong", role: "user", text: "远楼层问题（中间穿插 3 条消息）", at: t0 };
+  const m1 = { id: "m1", role: "user", text: "顺手插一句 1", at: t0 };
+  const m2 = { id: "m2", role: "collie", text: "穿插回复 2", re: { entry: "m1", who: "你", text: m1.text }, at: t0 };
+  const m3 = { id: "m3", role: "collie", text: "穿插同步 3", at: t0 };
+  const cLong = { id: "cLong", role: "collie", text: "远楼层问题回复来了。", re: { entry: "uLong", who: "你", text: uLong.text }, at: t0 };
+
+  // Case 5.5: Only 1 interspersed message, BUT explicitly crosses a different topic -> SHOW jump
+  const uTopicA = { id: "uTopA", role: "user", text: "发版节奏怎么定", at: t0 };
+  const cTopicB = { id: "cTopB", role: "collie", text: "另一话题的进展同步。", topic: "监控告警", at: t0 };
+  const cTopicA = { id: "cTopA", role: "collie", text: "发版走两段式灰度。", topic: "发版计划", re: { entry: "uTopA", who: "你", text: uTopicA.text }, at: t0 };
+
+  // Case 5.6: Dynamic in-place promotion when >=3 interspersed messages precede late reply c5 for u4
+  const uInter = { id: "u4", role: "user", text: "稍后跨 3 条才回的问题 C", at: t0 };
+  const cOther1 = { id: "c4a", role: "collie", text: "主动同步进展 1。", at: t0 };
+  const uOther2 = { id: "u4b", role: "user", text: "中间插问一句", at: t0 };
+  const cOther3 = { id: "c4c", role: "collie", text: "好的收到。", re: { entry: "u4b", who: "你", text: uOther2.text }, at: t0 };
+
+  const baseEntries = [
+    uAdj, evSpawn, cAdj,
+    uOneGap, uOneGap2, cOneGap,
+    uBurst1, uBurst2, cBurst2, cBurst1,
+    uLong, m1, m2, m3, cLong,
+    uTopicA, cTopicB, cTopicA,
+    uInter, cOther1, uOther2, cOther3,
+  ];
+
+  // Step A: Before c5 arrives for u4
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
-    entries: [uAdj, evSpawn, cAdj, uBurst1, uBurst2, cBurst2, cBurst1, uInter, cOther],
+    entries: baseEntries,
     msg_states: { u4: { state: "processing", since: t0 } },
     workers: [], pending: [], pinned: [],
   });
@@ -770,21 +821,28 @@ function createEnv(opts = {}) {
 
   const mineOf = (id) => box.querySelector('.msg.user[data-id="' + id + '"]').closest(".mine");
   assert.equal(mineOf("u1").querySelector(".mine-reply-jump") === null, true, "adjacent reply separated only by spawn event has ZERO 跳至回复");
+  assert.equal(mineOf("u1g").querySelector(".mine-reply-jump") === null, true, "1 interspersed message (burst 2 msgs) has ZERO 跳至回复");
   assert.equal(mineOf("u3").querySelector(".mine-reply-jump") === null, true, "u3 immediately followed by c2 has ZERO 跳至回复");
-  const jumpU2 = mineOf("u2").querySelector("a.mine-reply-jump");
-  assert.equal(Boolean(jumpU2), true, "cross-floor u2 renders frameless a.mine-reply-jump");
-  assert.equal(jumpU2.getAttribute("data-goto"), "c3", "u2 jump link targets c3");
-  assert.equal(jumpU2.querySelector(".mrj-lbl").textContent, "跳至回复", "ZH jump label is 跳至回复");
-  assert.equal(jumpU2.querySelector(".mrj-arrow").textContent, "↓", "jump arrow is ↓");
+  assert.equal(mineOf("u2").querySelector(".mine-reply-jump") === null, true, "2 interspersed messages in same topic has ZERO 跳至回复");
+
+  const jumpLong = mineOf("uLong").querySelector("a.mine-reply-jump");
+  assert.equal(Boolean(jumpLong), true, ">=3 interspersed visible talk messages mounts frameless a.mine-reply-jump");
+  assert.equal(jumpLong.getAttribute("data-goto"), "cLong", "uLong jump link targets cLong");
+  assert.equal(jumpLong.querySelector(".mrj-lbl").textContent, "跳至回复", "ZH jump label is 跳至回复");
+  assert.equal(jumpLong.querySelector(".mrj-arrow").textContent, "↓", "jump arrow is ↓");
+
+  const jumpCrossTopic = mineOf("uTopA").querySelector("a.mine-reply-jump");
+  assert.equal(Boolean(jumpCrossTopic && jumpCrossTopic.getAttribute("data-goto") === "cTopA"), true, "1 interspersed message from a clearly different explicit topic mounts 跳至回复 targeting cTopA");
+
   assert.equal(mineOf("u4").querySelector(".mine-reply-jump") === null, true, "still-processing u4 has no jump link yet");
 
-  // Step B: c5 arrives for u4 (cross-floor across cOther) -> u4 promotes in-place without tearing down .mine/.msg.user!
+  // Step B: c5 arrives for u4 (>=3 interspersed) -> u4 promotes in-place without tearing down .mine/.msg.user!
   const u4MineBefore = mineOf("u4");
   const u4BubbleBefore = u4MineBefore.querySelector(".msg.user");
   const cInterReply = { id: "c5", role: "collie", text: "问题 C 的答复来了。", re: { entry: "u4", who: "你", text: uInter.text }, at: t0 };
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
-    entries: [uAdj, evSpawn, cAdj, uBurst1, uBurst2, cBurst2, cBurst1, uInter, cOther, cInterReply],
+    entries: [...baseEntries, cInterReply],
     msg_states: {},
     workers: [], pending: [], pinned: [],
   });
@@ -798,30 +856,30 @@ function createEnv(opts = {}) {
   // EN i18n updates label in-place
   E.ctx.CollieI18n.setLang("en");
   E.T.renderSuper({ force: true });
-  assert.equal(mineOf("u2").querySelector("a.mine-reply-jump .mrj-lbl").textContent, "Jump to reply", "EN jump label is Jump to reply");
+  assert.equal(mineOf("uLong").querySelector("a.mine-reply-jump .mrj-lbl").textContent, "Jump to reply", "EN jump label is Jump to reply");
   E.ctx.CollieI18n.setLang("zh");
   E.T.renderSuper({ force: true });
 
   // Step C: Clicking 跳至回复 ↓ uses ScrollController + smooth scrollTo + flashes target reply!
-  E.scroller._customScrollHeight = 2600;
+  E.scroller._customScrollHeight = 4200;
   E.scroller.scrollTop = 0;
   E.T.scrollCtrl().armBottomStick({ forceMs: 4000 });
   assert.equal(E.T.scrollCtrl().stickBottom, true, "precondition: bottom stick armed");
 
   E.scrollToCalls.length = 0;
-  E.clickEl(mineOf("u2").querySelector("a.mine-reply-jump"));
+  E.clickEl(mineOf("uLong").querySelector("a.mine-reply-jump"));
   await E.flushMicrotasks();
   assert.equal(E.T.scrollCtrl().stickBottom, false, "clicking 跳至回复 ↓ releases ScrollController bottom stick");
   assert.equal(E.scrollToCalls.some((c) => c.elId === "super-scroller" && c.behavior === "smooth" && c.top > 0), true, "clicking 跳至回复 ↓ smoothly scrolls main scroller to target reply");
-  const targetC3 = box.querySelector('.msg.assistant[data-id="c3"]');
-  assert.equal(targetC3.classList.contains("flash"), true, "target reply c3 receives subtle .flash highlight after smooth scroll");
+  const targetCLong = box.querySelector('.msg.assistant[data-id="cLong"]');
+  assert.equal(targetCLong.classList.contains("flash"), true, "target reply cLong receives subtle .flash highlight after smooth scroll");
 
-  // Rapid second click to c5 cancels c3 settle and flashes c5 exclusively
+  // Rapid second click to c5 cancels cLong settle and flashes c5 exclusively
   E.clickEl(mineOf("u4").querySelector("a.mine-reply-jump"));
   await E.flushMicrotasks();
   const targetC5 = box.querySelector('.msg.assistant[data-id="c5"]');
   assert.equal(targetC5.classList.contains("flash"), true, "second jump flashes c5");
-  assert.equal(targetC3.classList.contains("flash"), false, "previous flash cleared on new jump");
+  assert.equal(targetCLong.classList.contains("flash"), false, "previous flash cleared on new jump");
 
   // Flash clears automatically after timeout
   E.advance(1500);

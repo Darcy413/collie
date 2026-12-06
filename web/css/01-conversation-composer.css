@@ -485,7 +485,7 @@
   flex-wrap: nowrap;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
 }

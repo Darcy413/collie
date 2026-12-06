@@ -10917,48 +10917,53 @@
   function computeCrossFloorReplyMap(entries, knownEntries = null) {
     const out = new Map();
     const list = Array.isArray(entries) ? entries : [];
-    const userTalkIdx = new Map();
-    let talkIdx = 0;
-    for (let i = 0; i < list.length; i++) {
-      const e = list[i];
-      if (!e || isHiddenSuperEntry(e)) continue;
-      if (e.role !== "user" && e.role !== "collie") continue;
-      if (e.role === "user") {
-        if (e.id) userTalkIdx.set(e.id, talkIdx);
-      } else if (e.role === "collie" && e.id) {
-        const targetId = e.re?.entry || "";
-        if (targetId && userTalkIdx.has(targetId) && !out.has(targetId)) {
-          const uIdx = userTalkIdx.get(targetId);
-          if (talkIdx > uIdx) {
-            out.set(
-              targetId,
-              talkIdx - uIdx > 1
-                ? { replyId: e.id, snippet: plainLine(e.text || "").slice(0, 64) }
-                : null,
-            );
-          }
+    const hasKnown = Array.isArray(knownEntries) && knownEntries !== list;
+    const src = hasKnown ? knownEntries : list;
+    const byId = new Map();
+    for (const e of src) if (e?.id) byId.set(e.id, e);
+    if (hasKnown) for (const e of list) if (e?.id) byId.set(e.id, e);
+    const topicCache = new Map();
+    const topicOf = (e) => {
+      if (!e) return "";
+      if (!topicCache.has(e)) topicCache.set(e, effectiveEntryTopic(e, src, byId));
+      return topicCache.get(e);
+    };
+    const isCross = (talk, uIdx, cIdx) => {
+      const gap = cIdx - uIdx - 1;
+      if (gap <= 0) return false;
+      if (gap >= 3) return true;
+      const uT = topicOf(talk[uIdx]), cT = topicOf(talk[cIdx]);
+      if (topicsConflict(uT, cT)) return true;
+      const pT = cT || uT;
+      if (!pT) return false;
+      for (let j = uIdx + 1; j < cIdx; j++) if (topicsConflict(pT, topicOf(talk[j]))) return true;
+      return false;
+    };
+    const scan = (arr, userIdx, skipIds) => {
+      const talk = [], seenU = new Map();
+      for (const e of arr) {
+        if (!e || isHiddenSuperEntry(e) || (e.role !== "user" && e.role !== "collie")) continue;
+        const idx = talk.length;
+        talk.push(e);
+        if (e.role === "user") {
+          if (e.id) seenU.set(e.id, idx);
+        } else if (e.id && (!skipIds || !skipIds.has(e.id))) {
+          const tid = e.re?.entry || "";
+          if (!tid || out.has(tid) || (userIdx ? !userIdx.has(tid) : !seenU.has(tid))) continue;
+          const uIdx = seenU.get(tid);
+          const ok = uIdx === undefined ? !!userIdx : (idx > uIdx && isCross(talk, uIdx, idx));
+          out.set(tid, ok ? { replyId: e.id, snippet: plainLine(e.text || "").slice(0, 64) } : null);
         }
       }
-      talkIdx++;
-    }
-    if (Array.isArray(knownEntries) && knownEntries !== list && userTalkIdx.size > 0) {
+      return seenU;
+    };
+    const renderedU = scan(list, null, null);
+    if (hasKnown && renderedU.size > 0) {
       const renderedIds = new Set();
-      for (let i = 0; i < list.length; i++) {
-        if (list[i]?.id) renderedIds.add(list[i].id);
-      }
-      for (let i = 0; i < knownEntries.length; i++) {
-        const e = knownEntries[i];
-        if (!e || e.role !== "collie" || !e.id || isHiddenSuperEntry(e)) continue;
-        if (renderedIds.has(e.id)) continue;
-        const targetId = e.re?.entry || "";
-        if (targetId && userTalkIdx.has(targetId) && !out.has(targetId)) {
-          out.set(targetId, { replyId: e.id, snippet: plainLine(e.text || "").slice(0, 64) });
-        }
-      }
+      for (const e of list) if (e?.id) renderedIds.add(e.id);
+      scan(knownEntries, renderedU, renderedIds);
     }
-    for (const [k, v] of [...out.entries()]) {
-      if (!v) out.delete(k);
-    }
+    for (const [k, v] of [...out.entries()]) if (!v) out.delete(k);
     return out;
   }
   function replyJumpSig(replyJump) {

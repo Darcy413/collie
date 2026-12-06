@@ -1715,7 +1715,7 @@ html.is-idle .working-row .wk-t {
   flex-wrap: nowrap;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
 }
@@ -14296,7 +14296,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   color: var(--attn);
   text-decoration-color: currentColor;
 }
-/* User bubble left-corridor paw (zero vertical height shift) & topic drawer inline paw */
+/* User bubble left-corridor paw & topic drawer inline paw */
 .silent-ack-slot.is-left-paw {
   position: relative;
   display: inline-flex;
@@ -14305,11 +14305,16 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   align-self: flex-end;
   flex: 0 0 auto;
   flex-shrink: 0;
-  width: 14px;
-  height: 14px;
+  width: 11px;
+  height: 11px;
   min-height: 0;
-  margin: 0 0 5px 0;
+  margin: 0 0 calc(4.5px + 0.8 * var(--msg-fs, 15px)) 0;
   padding: 0;
+}
+@media (max-width: 760px) {
+  .silent-ack-slot.is-left-paw {
+    margin-bottom: calc(4.5px + 0.8 * var(--msg-fs-m, 15.5px));
+  }
 }
 .silent-ack-slot.is-td-inline {
   position: relative;
@@ -14341,15 +14346,15 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 .silent-ack-slot:is(.is-left-paw, .is-td-inline) .msg-state.is-paw-only {
   padding: 0;
-  width: 14px;
-  height: 14px;
+  width: 100%;
+  height: 100%;
   justify-content: center;
   color: var(--fg-3);
   opacity: 1;
 }
 .silent-ack-slot.is-left-paw .msg-state.is-queued .ms-paw {
-  width: 14px;
-  height: 14px;
+  width: 11px;
+  height: 11px;
   opacity: .36;
 }
 .silent-ack-slot.is-left-paw .msg-state.is-processing {
@@ -14357,8 +14362,8 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   opacity: .72;
 }
 .silent-ack-slot.is-left-paw .msg-state.is-processing .ms-paw {
-  width: 14px;
-  height: 14px;
+  width: 11px;
+  height: 11px;
   opacity: .82;
 }
 .silent-ack-slot.is-td-inline .msg-state.is-queued .ms-paw {
@@ -14377,8 +14382,8 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 }
 .silent-ack-slot:is(.is-left-paw, .is-td-inline) .silent-ack {
   position: relative;
-  width: 14px;
-  height: 14px;
+  width: 100%;
+  height: 100%;
   padding: 0;
   justify-content: center;
   opacity: .48;
@@ -14389,8 +14394,8 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   inset: -8px;
 }
 .silent-ack-slot.is-left-paw .silent-ack .ack-paw {
-  width: 14px;
-  height: 14px;
+  width: 11px;
+  height: 11px;
 }
 .silent-ack-slot.is-td-inline .silent-ack .ack-paw {
   width: 13px;
@@ -14511,18 +14516,19 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   align-self: flex-end;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2.5px;
   max-width: min(82%, 320px);
-  min-block-size: 22px;
-  margin: 3px -5px 0 0;
-  padding: 2px 7px;
+  min-block-size: 20px;
+  margin: 2px -4px 0 0;
+  padding: 1px 6px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--fg-3);
+  opacity: .72;
   font: inherit;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 11px;
+  line-height: 1.35;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
@@ -14536,19 +14542,22 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 #v-collie .mine > .mine-reply-jump:hover {
   background: color-mix(in oklab, var(--fg) 6%, transparent);
   color: var(--fg-2);
+  opacity: 1;
 }
 #v-collie .mine > .mine-reply-jump:active {
   background: color-mix(in oklab, var(--fg) 9%, transparent);
+  opacity: 1;
 }
 #v-collie .mine > .mine-reply-jump:focus-visible {
   outline: 2px solid color-mix(in oklab, var(--fg) 26%, transparent);
   outline-offset: 1px;
+  opacity: 1;
 }
 #v-collie .mine > .mine-reply-jump .mrj-arrow {
   display: inline-block;
-  font-size: 11.5px;
+  font-size: 10.5px;
   line-height: 1;
-  opacity: .84;
+  opacity: .8;
   transition: opacity .14s ease;
 }
 #v-collie .mine > .mine-reply-jump:hover .mrj-arrow {
@@ -14676,6 +14685,7 @@ html.is-idle .msg-state .ms-paw.is-breathing {
   }
   #v-collie .mine > .mine-reply-jump {
     color: LinkText;
+    opacity: 1;
   }
   #v-collie .mine > .mine-reply-jump:focus-visible {
     outline-color: Highlight;
