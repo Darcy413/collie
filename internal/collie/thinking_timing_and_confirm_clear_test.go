@@ -1102,7 +1102,7 @@ async function runSuite(label, appSrc) {
   assert.ok(getEl("#nav-collie-sub").textContent.includes("Background"), label + ": EN #nav-collie-sub shows neutral background label");
   sandbox.CollieI18n.setLang("zh");
 
-  // ── Scenario F: Option click (pick: true) & consecutive rapid sends keep 0ms continuous handoff ──
+  // ── Scenario F: Option click (pick: true) staggers #super-working behind receipt settle; consecutive rapid sends keep 0ms continuous handoff ──
   const optEntry = { id: "e210", role: "collie", text: "请选择方案：", options: ["方案 A", "方案 B"], at: new Date(fakeNow + 200).toISOString() };
   const entriesWithOpt = [...entriesTrailingUser, optEntry];
   T.setSup({ router: { alive: true, status: "idle" }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
@@ -1116,11 +1116,17 @@ async function runSuite(label, appSrc) {
     }),
   };
   const pickP = T.sendSuper("方案 A", { entry: "e210", who: "Collie", text: "请选择方案：" }, false, "cid-pick-1", { pick: true });
-  assert.equal(wkEl.hidden, false, label + ": option click mounts #super-working at 0ms");
-  assert.equal(wkEl.textContent, "已收到，马上看…", label + ": option click shows received copy immediately");
+  assert.equal(wkEl.hidden, true, label + ": option click staggers #super-working behind receipt fade-in at 0ms");
+  assert.ok(activeTimers(180).length >= 1, label + ": option click arms SUPER_BUSY_SHOW_MS stagger timer");
   resolvePick();
   await pickP;
-  // Intermediate SSE before queued_chat flips true still has e210 in entries -> isPick guard must NOT drop #super-working!
+  // Intermediate SSE before queued_chat flips true still has e210 in entries -> isPick guard must NOT drop the staggered local send!
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: false }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, true, label + ": option click keeps #super-working staggered before SUPER_BUSY_SHOW_MS");
+  advanceMs(180);
+  assert.equal(wkEl.hidden, false, label + ": option click mounts #super-working after SUPER_BUSY_SHOW_MS stagger");
+  assert.equal(wkEl.textContent, "已收到，马上看…", label + ": option click shows received copy after stagger");
+  // Subsequent intermediate SSE before queued_chat flips true still has e210 in entries -> isPick guard must NOT drop #super-working!
   T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: false }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
   assert.equal(wkEl.hidden, false, label + ": option click survives intermediate SSE referencing existing option entry");
   T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: true }, entries: entriesWithOpt, workers: [], pending: [], pinned: [] });
@@ -1131,6 +1137,23 @@ async function runSuite(label, appSrc) {
   const entriesAfterPick = [...entriesWithOpt, { id: "e211", role: "collie", text: "好的，执行方案 A。", at: new Date(fakeNow + 300).toISOString() }];
   T.applyLiveSuper({ router: { alive: true, status: "working", replied: true, queued_chat: false }, entries: entriesAfterPick, workers: [], pending: [], pinned: [] });
   assert.equal(wkEl.hidden, true, label + ": option click hides immediately on Collie reply");
+
+  // Fast SSE queued_chat=true arriving before SUPER_BUSY_SHOW_MS also stays staggered until the receipt fade-in lands.
+  const optEntry2 = { id: "e212", role: "collie", text: "第二个确认：", options: ["继续", "暂停"], at: new Date(fakeNow + 320).toISOString() };
+  const entriesWithOpt2 = [...entriesAfterPick, optEntry2];
+  T.setSup({ router: { alive: true, status: "idle" }, entries: entriesWithOpt2, workers: [], pending: [], pinned: [] });
+  T.renderSuper({ immediate: true });
+  await T.sendSuper("继续", { entry: "e212", who: "Collie", text: "第二个确认：" }, false, "cid-pick-2", { pick: true });
+  assert.equal(wkEl.hidden, true, label + ": second option click starts staggered at 0ms");
+  advanceMs(40);
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: true }, entries: entriesWithOpt2, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, true, label + ": early queued_chat SSE during pick stagger keeps #super-working hidden until timer");
+  advanceMs(140);
+  assert.equal(wkEl.hidden, false, label + ": #super-working mounts cleanly once stagger timer finishes");
+  assert.equal(wkEl.textContent, "已收到，马上看…", label + ": staggered handoff shows received copy");
+  const entriesAfterPick2 = [...entriesWithOpt2, { id: "e213", role: "collie", text: "收到，继续推进。", at: new Date(fakeNow + 520).toISOString() }];
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: false }, entries: entriesAfterPick2, workers: [], pending: [], pinned: [] });
+  assert.equal(wkEl.hidden, true, label + ": hides cleanly on second pick reply");
 
   // Consecutive rapid sends (U1 + U2 while idle) keep 0ms continuity across first POST ack and SSE.
   T.setSup({ router: { alive: true, status: "idle" }, entries: entriesAfterPick, workers: [], pending: [], pinned: [] });

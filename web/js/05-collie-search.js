@@ -1366,7 +1366,7 @@
   function captureOptCollapseFlip(box, scroller, rowEl, oldOptsEl, newOptsEl) {
     if (!box || !scroller || !rowEl || !oldOptsEl || !newOptsEl) return null;
     if (prefersReducedMotion() || document.hidden) return null;
-    if (rowEl.parentNode !== box || !rowEl.nextElementSibling) return null;
+    if (rowEl.parentNode !== box) return null;
     const isOptToReceipt = !!(
       (oldOptsEl.classList?.contains("decision-wrap") || oldOptsEl.classList?.contains("reply-opts"))
       && (newOptsEl.classList?.contains("reply-receipt") || newOptsEl.classList?.contains("reply-receipt-wrap"))
@@ -1378,24 +1378,48 @@
     const oldRect = oldOptsEl.getBoundingClientRect();
     const oldHeight = (oldRect && oldRect.height > 0) ? oldRect.height : (oldOptsEl.offsetHeight || 0);
     if (oldHeight < 20) return null;
-    const lookaheadBottom = sr.bottom + Math.max(oldHeight, 180) + 40;
+    const isBottomRow = !rowEl.nextElementSibling;
     const followers = [];
-    let sib = rowEl.nextElementSibling;
-    while (sib) {
-      if (typeof sib.getBoundingClientRect === "function") {
-        const r = sib.getBoundingClientRect();
-        if (r.top >= lookaheadBottom) break;
-        if (r.bottom > sr.top - 40) {
-          followers.push({ el: sib, beforeTop: r.top });
+    if (isBottomRow) {
+      const lookaheadTop = sr.top - Math.max(oldHeight, 180) - 40;
+      const prevRowEl = (el) => {
+        if (!el) return null;
+        if ("previousElementSibling" in el) return el.previousElementSibling;
+        const cs = box.children;
+        if (!cs || !cs.length) return null;
+        const idx = Array.prototype.indexOf.call(cs, el);
+        return idx > 0 ? cs[idx - 1] : null;
+      };
+      let cur = rowEl;
+      while (cur) {
+        if (typeof cur.getBoundingClientRect === "function") {
+          const r = cur.getBoundingClientRect();
+          if (r.bottom <= lookaheadTop) break;
+          if (r.top < sr.bottom + 40) {
+            followers.push({ el: cur, beforeTop: r.top });
+          }
         }
+        cur = prevRowEl(cur);
       }
-      sib = sib.nextElementSibling;
+    } else {
+      const lookaheadBottom = sr.bottom + Math.max(oldHeight, 180) + 40;
+      let sib = rowEl.nextElementSibling;
+      while (sib) {
+        if (typeof sib.getBoundingClientRect === "function") {
+          const r = sib.getBoundingClientRect();
+          if (r.top >= lookaheadBottom) break;
+          if (r.bottom > sr.top - 40) {
+            followers.push({ el: sib, beforeTop: r.top });
+          }
+        }
+        sib = sib.nextElementSibling;
+      }
     }
     if (!followers.length) return null;
     for (let i = 0; i < followers.length; i++) {
       if (typeof followers[i].el._cmFlipCleanup === "function") followers[i].el._cmFlipCleanup();
     }
-    return { rowEl, newOptsEl, oldHeight, followers };
+    return { rowEl, newOptsEl, oldHeight, isBottomRow, followers };
   }
   function playOptCollapseFlips(box, scroller, flips) {
     if (!box || !scroller || !flips || !flips.length) return 0;
@@ -1413,12 +1437,13 @@
       if (heightDrop < 8) continue;
       for (let j = 0; j < f.followers.length; j++) {
         const item = f.followers[j];
-        const prev = byEl.get(item.el);
-        if (prev) {
-          prev.maxDrop += heightDrop;
-        } else {
-          byEl.set(item.el, { el: item.el, beforeTop: item.beforeTop, maxDrop: heightDrop });
+        let entry = byEl.get(item.el);
+        if (!entry) {
+          entry = { el: item.el, beforeTop: item.beforeTop, maxUp: 0, maxDown: 0 };
+          byEl.set(item.el, entry);
         }
+        if (f.isBottomRow) entry.maxDown += heightDrop;
+        else entry.maxUp += heightDrop;
       }
     }
     if (!byEl.size) return 0;
@@ -1429,8 +1454,14 @@
       const r = el.getBoundingClientRect();
       if (r.bottom < sr.top - 40 || r.top > sr.bottom + 40) continue;
       const rawDy = info.beforeTop - r.top;
-      const dy = Math.min(rawDy, info.maxDrop + 8);
-      if (dy < 2) continue;
+      let dy = 0;
+      if (rawDy >= 2 && info.maxUp > 0) {
+        dy = Math.min(rawDy, info.maxUp + 8);
+      } else if (rawDy <= -2 && info.maxDown > 0) {
+        dy = Math.max(rawDy, -(info.maxDown + 8));
+      } else {
+        continue;
+      }
       active.push({ el, dy });
     }
     if (!active.length) return 0;
@@ -1912,6 +1943,7 @@
   var SUPER_LOCAL_SEND_TTL_MS = 5000;
   let superBusyShown = null;
   let superBusyShowTimer = 0;
+  let superPickBusyDefer = false;
   let superBusyHideTimer = 0;
   let superLastCollieId = "";
   const SUPER_SILENT_ACK_MS = 1200;
@@ -2119,6 +2151,7 @@
     if (persistentState) {
       clearSuperSilentAck();
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
+      superPickBusyDefer = false;
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
@@ -2134,6 +2167,7 @@
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       const alreadyWorkingPhase = superBusyShown?.phase === "working";
       if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying) {
+        superPickBusyDefer = false;
         if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
         const rotating = !retrying;
         if (rotating && !superWorkingTurnActive) {
@@ -2145,6 +2179,7 @@
       } else if (!superBusyShowTimer) {
         superBusyShowTimer = setTimeout(() => {
           superBusyShowTimer = 0;
+          superPickBusyDefer = false;
           if (view === "collie") renderSuper({ busyTimer: true });
         }, SUPER_BUSY_SHOW_MS);
       }
@@ -2154,6 +2189,26 @@
     if (queuedWaiting) {
       clearSuperSilentAck();
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
+      const deferPick = !superBusyShown
+        && !opts.immediate
+        && !opts.busyTimer
+        && !prefersReducedMotion()
+        && !document.hidden
+        && pendingSays.length === 0
+        && ((!!superLocalSend?.isPick && (Date.now() - superLocalSend.at < SUPER_BUSY_SHOW_MS))
+          || (superPickBusyDefer && !!superBusyShowTimer));
+      if (deferPick) {
+        superPickBusyDefer = true;
+        if (!superBusyShowTimer) {
+          superBusyShowTimer = setTimeout(() => {
+            superBusyShowTimer = 0;
+            superPickBusyDefer = false;
+            if (view === "collie") renderSuper({ busyTimer: true });
+          }, SUPER_BUSY_SHOW_MS);
+        }
+        return superBusyShown;
+      }
+      superPickBusyDefer = false;
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
@@ -2174,6 +2229,7 @@
       clearSuperSilentAck();
     }
     if (superSilentAckUntil > 0 && performance.now() < superSilentAckUntil && !opts.silentAckDone) {
+      superPickBusyDefer = false;
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       superWorkingTurnActive = false;
@@ -2187,6 +2243,7 @@
       return superBusyShown;
     }
 
+    superPickBusyDefer = false;
     if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
     if (!superBusyShown) {
       superWorkingTurnActive = false;

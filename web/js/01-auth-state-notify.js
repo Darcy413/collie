@@ -1416,6 +1416,7 @@
         const sel = `.reply-receipt[data-entry="${CSS.escape(id)}"]`;
         for (const el of document.querySelectorAll(sel)) {
           el.removeAttribute?.("data-just-settled");
+          el.removeAttribute?.("data-paw-breathed");
         }
       }
     }, 440);

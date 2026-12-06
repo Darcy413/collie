@@ -1172,9 +1172,15 @@
     } else {
       return null;
     }
+    const wasSending = !!oldR.classList?.contains?.("is-sending");
+    const wasProcessing = !!oldR.classList?.contains?.("is-processing");
     for (const cls of ["is-sending", "is-replied", "is-dismissed", "is-superseded", "is-processing", "is-retrying", "is-queued"]) {
       if (newR.classList.contains(cls)) oldR.classList.add(cls);
       else oldR.classList.remove(cls);
+    }
+    if (((wasSending && !newR.classList.contains("is-sending")) || (wasProcessing && !newR.classList.contains("is-processing")))
+      && oldR.getAttribute?.("data-just-settled") === "1") {
+      oldR.setAttribute?.("data-paw-breathed", "1");
     }
     for (const attr of ["data-msg-state", "data-msg-reason"]) {
       const nv = newR.getAttribute?.(attr);
