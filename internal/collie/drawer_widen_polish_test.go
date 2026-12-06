@@ -291,12 +291,10 @@ assert.equal(wdWiden.getAttribute("aria-pressed"), "true");
 const wdSummary = getEl("#wd-summary");
 assert.equal(wdSummary.hidden, true, "direct worker open hides top #wd-summary immediately (0 CLS)");
 
-// Opened from notebook with distinct parent project title -> tucked inside #wd-mp-summary while top header stays 2 lines
+// Opened from notebook with distinct parent project title -> top header stays strictly 2 lines (no redundant summary in topbar or More menu)
 T.closeWorkerDrawer({ immediate: true });
 T.openWorkerDrawer({ worker: "fix-nits", title: "Collie v0.3.33 灰度队列", note: "串行合入验收" });
 assert.equal(wdSummary.hidden, true, "top #wd-summary stays hidden to preserve minimal 2-line header");
-assert.equal(getEl("#wd-mp-summary").hidden, false, "distinct notebook parent title/note lives in #wd-mp-summary");
-assert.ok(getEl("#wd-mp-summary").textContent.includes("Collie v0.3.33 灰度队列"), "#wd-mp-summary shows distinct notebook title");
 T.closeWorkerDrawer({ immediate: true });
 T.openWorkerDrawer({ worker: "fix-nits", title: "在独立 git worktree 里修复做梦静默与 plist 误链问题" });
 assert.equal(wdSummary.hidden, true, "notebook title duplicating 任务背景 brief keeps top #wd-summary hidden");

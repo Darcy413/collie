@@ -300,20 +300,53 @@ type activeWorkerPaneInfo struct {
 	Name   string
 	Kind   string
 	Status string
+	Model  string
+	Effort string
+	Run    *[2]string
 }
 
-func (sp *Super) activeWorkersByPane() map[string]activeWorkerPaneInfo {
+func cleanEffortForView(raw string) string {
+	e := strings.TrimSpace(raw)
+	if strings.EqualFold(e, "default") {
+		return ""
+	}
+	return e
+}
+
+func resolveWorkerEffectiveRun(w *Worker) (model, effort string, run *[2]string) {
+	if w == nil {
+		return "", "", nil
+	}
+	if w.Run != nil {
+		model = strings.TrimSpace(w.Run[0])
+		effort = cleanEffortForView(w.Run[1])
+	}
+	if model == "" {
+		model = strings.TrimSpace(w.Model)
+	}
+	if effort == "" {
+		effort = cleanEffortForView(w.Effort)
+	}
+	if w.Run != nil || model != "" || effort != "" {
+		r := [2]string{model, effort}
+		run = &r
+	}
+	return model, effort, run
+}
+
+func (sp *Super) activeWorkersByPane() (map[string]activeWorkerPaneInfo, map[string]activeWorkerPaneInfo) {
 	if sp == nil {
-		return nil
+		return nil, nil
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.st == nil || len(sp.st.Workers) == 0 {
-		return nil
+		return nil, nil
 	}
-	out := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
+	byPane := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
+	byName := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
 	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended || w.PaneID == "" {
+		if w == nil || w.Ended {
 			continue
 		}
 		k := strings.TrimSpace(w.Kind)
@@ -324,15 +357,22 @@ func (sp *Super) activeWorkersByPane() map[string]activeWorkerPaneInfo {
 		if st == "" || st == "shell" {
 			st = "starting"
 		}
-		info := activeWorkerPaneInfo{Name: w.Name, Kind: k, Status: st}
-		out[w.PaneID] = info
+		model, effort, run := resolveWorkerEffectiveRun(w)
+		info := activeWorkerPaneInfo{Name: w.Name, Kind: k, Status: st, Model: model, Effort: effort, Run: run}
+		if w.Name != "" {
+			byName[w.Name] = info
+		}
+		if w.PaneID == "" {
+			continue
+		}
+		byPane[w.PaneID] = info
 		if w.Machine == "" {
 			if local, _ := split(w.PaneID); local != "" && local != w.PaneID {
-				out[local] = info
+				byPane[local] = info
 			}
 		}
 	}
-	return out
+	return byPane, byName
 }
 
 // knownAgentPane reports whether pane belongs to an active managed worker or a
@@ -641,8 +681,10 @@ type AgentView struct {
 	AskSilenced    bool          `json:"ask_silenced,omitempty"`
 	Machine        string        `json:"machine"`
 	CreatedAt      *time.Time    `json:"created_at,omitempty"`
-	Run            *[2]string    `json:"run,omitempty"`  // model, effort Collie started it with
-	Todo           *TodoProgress `json:"todo,omitempty"` // latest structured todo progress while working
+	Model          string        `json:"model,omitempty"`  // launch model ("" = agent default)
+	Effort         string        `json:"effort,omitempty"` // launch thinking effort ("" = none/default)
+	Run            *[2]string    `json:"run,omitempty"`    // model, effort Collie started it with
+	Todo           *TodoProgress `json:"todo,omitempty"`   // latest structured todo progress while working
 }
 
 type PaneState struct {
@@ -697,7 +739,7 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 	var workerCreatedByPane, workerCreatedByName map[string]time.Time
 	var workerErrByPane, workerErrByName map[string]workerStatusOverlay
 	var silencedByPane, silencedByName map[string]bool
-	var activeWorkerByPane map[string]activeWorkerPaneInfo
+	var activeWorkerByPane, activeWorkerByName map[string]activeWorkerPaneInfo
 	pollNow := time.Now()
 	if s.sup != nil {
 		pollNow = s.sup.now()
@@ -705,7 +747,7 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 		workerCreatedByPane, workerCreatedByName = s.sup.workerCreatedAt()
 		workerErrByPane, workerErrByName = s.sup.workerStatusOverrides()
 		silencedByPane, silencedByName = s.sup.workerBlockedSilencedSet(pollNow)
-		activeWorkerByPane = s.sup.activeWorkersByPane()
+		activeWorkerByPane, activeWorkerByName = s.sup.activeWorkersByPane()
 	}
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
 	for _, m := range machines {
@@ -742,14 +784,36 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session = ps.Title, ps.Session
-			if r, ok := s.herdr.Run(p.ID); ok {
-				v.Run = r // started from here
-			} else {
-				v.Run = ps.Run // started by that machine's own node
+			if r, ok := s.herdr.Run(p.ID); ok && r != nil {
+				cp := *r
+				v.Run = &cp // started from here
+			} else if ps.Run != nil {
+				cp := *ps.Run
+				v.Run = &cp // started by that machine's own node
 			}
 		}
 		if v.Name == "" {
 			v.Name = v.WorkspaceLabel
+		}
+		if v.IsAgent && v.Name != routerName {
+			if aw, ok := activeWorkerByPane[p.ID]; ok || func() bool { aw, ok = activeWorkerByName[v.Name]; return ok }() {
+				if v.Run == nil && aw.Run != nil {
+					cp := *aw.Run
+					v.Run = &cp
+				} else if v.Run != nil {
+					if strings.TrimSpace(v.Run[0]) == "" && aw.Model != "" {
+						v.Run[0] = aw.Model
+					}
+					if cleanEffortForView(v.Run[1]) == "" && aw.Effort != "" {
+						v.Run[1] = aw.Effort
+					}
+				}
+			}
+		}
+		if v.Run != nil {
+			v.Model = strings.TrimSpace(v.Run[0])
+			v.Effort = cleanEffortForView(v.Run[1])
+			v.Run[0], v.Run[1] = v.Model, v.Effort
 		}
 		if v.IsAgent && v.Name != routerName {
 			if lbl := workerLabelByPane[p.ID]; lbl != "" {

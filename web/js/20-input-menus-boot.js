@@ -1596,6 +1596,7 @@
       );
       if (drawerMatches) {
         closeWdMoreMenu({ immediate: true });
+        closeWdTopicMenu({ immediate: true });
         closeWorkerDrawer();
       }
       const detailMatches = view === "pane" && current && (
@@ -1840,7 +1841,10 @@
     const list = info.models || [];
     const def = defaultModelName(info);
     mSel.innerHTML = `<option value="" data-short="${esc(def ? tx("collie.defaultModelShort", "默认 · {name}", { name: def }) : tx("common.defaultModel", "默认模型"))}" data-sub="${esc(def ? tx("collie.nowModel", "现在是 {name}", { name: def }) : tx("collie.agentOwnSettingShort", "agent 自己的设置"))}">${esc(def ? tx("collie.defaultWithVal", "默认（{val}）", { val: def }) : tx("common.default", "默认"))}</option>` +
-      list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(m.label && m.label !== m.id ? m.id : "")}">${esc(m.label || m.id)}</option>`).join("");
+      list.map((m) => {
+        const disp = friendlyCatalogModelName(m) || m.id;
+        return `<option value="${esc(m.id)}" data-sub="${esc(disp && disp !== m.id ? m.id : "")}">${esc(disp)}</option>`;
+      }).join("");
     mSel.value = same && list.some((m) => m.id === keep.model) ? keep.model : "";
     fillLaunchEfforts(info, same ? keep.effort : "");
     syncPick(mSel);

@@ -448,6 +448,8 @@
     codex: svgF('<path d="M9.2 8.7v-2.3c0-.2.1-.3.2-.4l4.5-2.6c.6-.4 1.4-.5 2.1-.5 2.9 0 4.7 2.2 4.7 4.6 0 .2 0 .4 0 .5l-4.7-2.8a.8.8 0 00-.9 0l-6 3.5zm10.6 8.8V12.1c0-.3-.1-.6-.4-.7l-6-3.5 2-1.1a.4.4 0 01 .5 0l4.5 2.6c1.3.8 2.2 2.4 2.2 3.9 0 1.8-1.1 3.5-2.8 4.2zM7.8 12.7l-1.9-1.1c-.2-.1-.2-.2-.2-.4V5.9c0-2.5 2-4.5 4.6-4.5 1 0 1.9.3 2.7.9L8.2 5.1c-.3.2-.4.4-.4.7v6.9zM12 15.1l-2.8-1.6v-3.3L12 8.7l2.8 1.6v3.3L12 15.1zm1.8 7.2c-1 0-1.9-.3-2.7-.9l4.7-2.7c.3-.2.4-.4.4-.7v-6.9l2 1.1c.2.1.2.2.2.4v5.2c0 2.5-2 4.5-4.6 4.5zm-5.6-5.3-4.5-2.6c-1.3-.8-2.2-2.4-2.2-3.9A4.5 4.5 0 01 4.2 6.3v5.4c0 .3.1.6.4.7l5.9 3.4-1.9 1.1a.4.4 0 01-.5 0zm-.3 3.9c-2.7 0-4.7-2-4.7-4.5 0-.2 0-.4 0-.6l4.7 2.7c.3.2.6.2.9 0l6-3.4v2.3c0 .2-.1.3-.2.4l-4.5 2.6c-.6.4-1.4.5-2.1.5zm5.9 2.8a5.9 5.9 0 00 5.8-4.8C22.3 18.3 24 15.8 24 13.3c0-1.7-.7-3.3-2-4.4.1-.5.2-1 .2-1.5 0-3.4-2.8-5.9-5.9-5.9-.6 0-1.3.1-1.9.3A6 6 0 00 10.2 0a5.9 5.9 0 00-5.8 4.8C1.7 5.4 0 7.9 0 10.5c0 1.7.7 3.3 2 4.4-.1.5-.2 1-.2 1.5 0 3.4 2.8 5.9 5.9 5.9.6 0 1.3-.1 1.9-.3a6 6 0 00 4.2 1.7z"/>'),
     "windows-codex": svgF('<path d="M1.5 4.4l9.3-1.3v8.2H1.5zm10.7-1.5L22.5 1.5v9.8H12.2zM1.5 12.7h9.3v8.2l-9.3-1.3zm10.7 0h10.3v9.8l-10.3-1.4z"/>'),
     agy: svgS('<path d="M3.8 20.1c3.4-4.5 3.9-16.5 8.2-16.5s4.8 12 8.2 16.5c-4-2.8-4.7-7.3-8.2-7.3s-4.2 4.5-8.2 7.3z"/>'),
+    gemini: svgS('<path d="M12 3c.6 5.1 3.9 8.4 9 9-5.1.6-8.4 3.9-9 9-.6-5.1-3.9-8.4-9-9 5.1-.6 8.4-3.9 9-9z"/>'),
+    opencode: svgS('<path d="M8.5 5H6.5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2M15.5 5h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2M10.2 9.5L7.8 12l2.4 2.5M13.8 9.5L16.2 12l-2.4 2.5"/>'),
     doubao: svgS('<path d="M10 3.5c-3.6 0-5.8 2.8-5.8 6.7v4.1c0 3.6 2.3 6.2 5.6 6.2 2.8 0 6.2-2.1 8.4-4.4 1.8-1.9 2.1-3.8 1.2-5.2-1.8-2.6-5.7-7.4-9.4-7.4z"/><path d="M4.6 15.4c1.9-4.1 5.5-6.6 9.7-6.3 2.1.2 3.8 1 5.1 2.1M13.7 9.1c.4 3.4-.4 7.4-2.8 10.9"/>'),
     cursor: svgS('<path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><path d="M4.2 7.5h15.6L12 21v-9z"/>'),
     pi: svgS('<path d="M5 7.5h14M9 7.5v10c0 1.2-.5 2-1.7 2M15 7.5v9.2c0 1.6.8 2.8 2.2 2.8.6 0 1.1-.2 1.6-.5"/>'),
@@ -459,7 +461,7 @@
     shell: svgS('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 10l3 2.2-3 2.2M12 14.5h4.5"/>'),
     collie: '<img src="icon.svg" alt="" style="width:20px;height:20px">',
   };
-  const KIND_GLYPH_ALIAS = { antigravity: "agy", "cursor-agent": "cursor", "oh-my-pi": "omp", openai: "codex" };
+  const KIND_GLYPH_ALIAS = { antigravity: "agy", "gemini-cli": "gemini", "open-code": "opencode", "cursor-agent": "cursor", "oh-my-pi": "omp", openai: "codex" };
   function engineGlyph(kind) {
     const raw = String(kind || "").trim().toLowerCase();
     const k = KIND_GLYPH_ALIAS[raw] || raw;
@@ -467,7 +469,290 @@
     if (raw && pluginById.has(raw)) return pluginGlyph(pluginById.get(raw));
     return GLYPHS.agent;
   }
-  const KIND_LABEL = { claude: "claude", codex: "codex", "windows-codex": "windows-codex", agy: "antigravity", antigravity: "antigravity", doubao: "doubao", cursor: "cursor", pi: "pi", omp: "omp", "oh-my-pi": "omp" };
+  const KIND_LABEL = { claude: "claude", codex: "codex", "windows-codex": "windows-codex", agy: "antigravity", antigravity: "antigravity", gemini: "gemini", "gemini-cli": "gemini", opencode: "opencode", "open-code": "opencode", doubao: "doubao", cursor: "cursor", pi: "pi", omp: "omp", "oh-my-pi": "omp" };
+  const ENGINE_DISPLAY_NAME = { agy: "Antigravity", opencode: "OpenCode", omp: "Oh My Pi", "windows-codex": "Windows Codex" };
+  const MODEL_WORD_CASE = { gpt: "GPT", llm: "LLM", ai: "AI", api: "API", glm: "GLM", vlm: "VLM", vl: "VL", xl: "XL", xxl: "XXL", moe: "MoE", xhigh: "XHigh", deepseek: "DeepSeek", minimax: "MiniMax" };
+  const EFFORT_WORDS_SET = new Set(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"]);
+  function engineDisplayName(kind) {
+    const raw = String(kind || "").trim();
+    if (!raw) return "";
+    const low = raw.toLowerCase();
+    const k = KIND_GLYPH_ALIAS[low] || low;
+    if (ENGINE_DISPLAY_NAME[k]) return ENGINE_DISPLAY_NAME[k];
+    if (KIND_LABEL[k]) return k.charAt(0).toUpperCase() + k.slice(1);
+    const p = pluginById.get(raw) || pluginById.get(low);
+    if (p && p.label) return String(p.label).trim();
+    return raw.charAt(0).toUpperCase() + raw.slice(1);
+  }
+  function normalizeEffortValue(raw) {
+    const eff = String(raw || "").trim().toLowerCase();
+    if (!eff || eff === "default") return "";
+    return eff;
+  }
+  function compactEffortLabel(raw) {
+    const eff = normalizeEffortValue(raw);
+    if (!eff) return "";
+    if (typeof EFFORT_LABEL !== "undefined" && EFFORT_LABEL[eff]) return EFFORT_LABEL[eff];
+    return eff;
+  }
+  function prettifyModelTokens(tokens) {
+    return tokens.filter(Boolean).map((tok) => {
+      const low = tok.toLowerCase();
+      if (MODEL_WORD_CASE[low]) return MODEL_WORD_CASE[low];
+      if (/^[vr]\d+(?:\.\d+)*$/i.test(tok)) return tok.toUpperCase();
+      if (/^\d+(?:\.\d+)?[bm]$/i.test(tok)) return tok.toUpperCase();
+      if (/^\d+(\.\d+)*$/.test(tok)) return tok;
+      return tok.charAt(0).toUpperCase() + tok.slice(1);
+    }).join(" ");
+  }
+  function formatPublicModelSlug(slug) {
+    const low = slug.toLowerCase();
+    // Claude: claude-opus-4-6 -> Opus 4.6, claude-3-5-sonnet -> Sonnet 3.5
+    let m = low.match(/^claude-(opus|sonnet|haiku)(?:-(\d+)(?:[-.](\d+))?)?(?:-(.+))?$/);
+    if (m) {
+      const tier = m[1].charAt(0).toUpperCase() + m[1].slice(1);
+      const ver = m[2] ? (m[3] ? `${m[2]}.${m[3]}` : m[2]) : "";
+      const rest = m[4] ? prettifyModelTokens(m[4].split("-")) : "";
+      return [tier, ver, rest].filter(Boolean).join(" ");
+    }
+    m = low.match(/^claude-(\d+)(?:[-.](\d+))?-(opus|sonnet|haiku)(?:-(.+))?$/);
+    if (m) {
+      const tier = m[3].charAt(0).toUpperCase() + m[3].slice(1);
+      const ver = m[2] ? `${m[1]}.${m[2]}` : m[1];
+      const rest = m[4] ? prettifyModelTokens(m[4].split("-")) : "";
+      return [tier, ver, rest].filter(Boolean).join(" ");
+    }
+    // GPT: gpt-5.3-codex -> GPT-5.3 Codex, gpt-4o-mini -> GPT-4o Mini
+    m = low.match(/^gpt-(\d+)(?:[-.](\d+))?([a-z])?(?:-(.+))?$/);
+    if (m) {
+      const ver = m[2] ? `${m[1]}.${m[2]}` : m[1];
+      const head = `GPT-${ver}${m[3] || ""}`;
+      const rest = m[4] ? prettifyModelTokens(m[4].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    // Reasoning o-series: o1, o3, o3-mini, o4-mini
+    m = low.match(/^(o\d+)(?:-(mini|pro))?(?:-(.+))?$/);
+    if (m) {
+      const head = m[2] ? `${m[1]}-${m[2]}` : m[1];
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    // Gemini: gemini-2.5-pro -> Gemini 2.5 Pro, gemini-2-5-flash -> Gemini 2.5 Flash
+    m = low.match(/^gemini-(\d+)(?:[-.](\d+))?(?:-(.+))?$/);
+    if (m) {
+      const ver = m[2] ? `${m[1]}.${m[2]}` : m[1];
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return ["Gemini", ver, rest].filter(Boolean).join(" ");
+    }
+    // DeepSeek: deepseek-v3 -> DeepSeek V3, deepseek-r1 -> DeepSeek R1
+    m = low.match(/^deepseek-([vr]\d+)(?:[-.](\d+))?(?:-(.+))?$/);
+    if (m) {
+      const ver = (m[2] ? `${m[1]}.${m[2]}` : m[1]).toUpperCase();
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return ["DeepSeek", ver, rest].filter(Boolean).join(" ");
+    }
+    m = low.match(/^deepseek-(.+)$/);
+    if (m) {
+      return "DeepSeek " + prettifyModelTokens(m[1].split("-"));
+    }
+    // GLM: glm-4.7 / glm-4-7 -> GLM-4.7
+    m = low.match(/^glm-(\d+)(?:[-.](\d+))?(?:-(.+))?$/);
+    if (m) {
+      const head = `GLM-${m[2] ? `${m[1]}.${m[2]}` : m[1]}`;
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    // Qwen: qwen3-coder -> Qwen3 Coder, qwen2.5-coder -> Qwen2.5 Coder
+    m = low.match(/^qwen(\d+(?:\.\d+)?)?(?:-(.+))?$/);
+    if (m) {
+      const head = m[1] ? `Qwen${m[1]}` : "Qwen";
+      const rest = m[2] ? prettifyModelTokens(m[2].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    return prettifyModelTokens(slug.split("-")) || slug;
+  }
+  function catalogModelLabelOf(rawId, info, kind) {
+    if (!rawId) return "";
+    const checkList = (list) => {
+      if (!Array.isArray(list)) return "";
+      const hit = list.find((m) => m && m.id === rawId);
+      if (!hit) return "";
+      const lbl = String(hit.label || hit.displayName || hit.display_name || "").trim();
+      return lbl && lbl !== rawId ? lbl : "";
+    };
+    const fromInfo = checkList(info?.models);
+    if (fromInfo) return fromInfo;
+    if (kind) {
+      const p = pluginById.get(kind) || pluginById.get(String(kind).toLowerCase());
+      const fromPlug = checkList(p?.models);
+      if (fromPlug) return fromPlug;
+    }
+    return "";
+  }
+  function friendlyModelDisplay(rawModelId, opts = {}) {
+    const rawId = String(rawModelId || "").trim();
+    const keepEffortInName = !!opts.keepEffortInName;
+    let effort = normalizeEffortValue(opts.effort);
+    if (!rawId || rawId.toLowerCase() === "default") {
+      return { name: "", effort, rawId: "", fromCatalog: false };
+    }
+    const explicitLbl = String(opts.label || opts.displayName || opts.display_name || "").trim();
+    const catLbl = (explicitLbl && explicitLbl !== rawId ? explicitLbl : "")
+      || catalogModelLabelOf(rawId, opts.info, opts.kind);
+    if (catLbl) {
+      let name = catLbl;
+      let extractedEff = "";
+      const mParen = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
+      if (mParen) {
+        const tailEff = normalizeEffortValue(mParen[2]);
+        if (tailEff && (EFFORT_WORDS_SET.has(tailEff) || (typeof EFFORT_LABEL !== "undefined" && !!EFFORT_LABEL[tailEff]))) {
+          extractedEff = tailEff;
+          if (!keepEffortInName) name = mParen[1].trim();
+        }
+      }
+      if (!effort && extractedEff) effort = extractedEff;
+      if (!keepEffortInName && effort) {
+        const effLbl = compactEffortLabel(effort);
+        for (const w of [effort, effLbl]) {
+          if (!w) continue;
+          const escW = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const next = name.replace(new RegExp(`(?:\\s*\\(${escW}\\)|\\s+${escW})$`, "i"), "").trim();
+          if (next && next !== name) { name = next; break; }
+        }
+      }
+      return { name, effort, rawId, fromCatalog: true };
+    }
+    let s = rawId.split("/").pop().trim();
+    let embeddedEffort = "";
+    const brk = s.match(/^(.+?)\[([^\]]*)\]$/);
+    if (brk) {
+      s = brk[1].trim();
+      const em = brk[2].match(/(?:^|[,;\s])effort=([a-z0-9_-]+)/i);
+      if (em) embeddedEffort = normalizeEffortValue(em[1]);
+    }
+    const colEff = s.match(/^(.+):(off|none|minimal|low|medium|high|xhigh|max|ultra|auto)$/i);
+    if (colEff) {
+      s = colEff[1].trim();
+      if (!embeddedEffort) embeddedEffort = normalizeEffortValue(colEff[2]);
+    }
+    if (s.includes(":")) {
+      const segs = s.split(":").map((x) => x.trim()).filter(Boolean);
+      if (segs.length) s = segs[segs.length - 1];
+    }
+    s = s.replace(/_/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").trim();
+    const knownEff = effort || embeddedEffort;
+    for (let pass = 0; pass < 4; pass++) {
+      const prev = s;
+      const mEff = s.match(/^(.+)-(off|none|minimal|low|medium|high|xhigh|max|ultra)$/i);
+      if (mEff) {
+        const basePart = mEff[1].trim();
+        const tokEff = normalizeEffortValue(mEff[2]);
+        const baseTokCount = basePart.split("-").filter(Boolean).length;
+        const allowStrip = (knownEff && tokEff === knownEff)
+          || (tokEff !== "max" && (baseTokCount >= 2 || /^o\d+/i.test(basePart)))
+          || (tokEff === "max" && baseTokCount >= 3);
+        if (allowStrip && basePart) {
+          if (!embeddedEffort) embeddedEffort = tokEff;
+          s = basePart;
+          continue;
+        }
+      }
+      let next = s.replace(/-(?:20\d{2}-\d{2}-\d{2}|20\d{6}|\d{6})$/, "");
+      if (next && next !== s) { s = next; continue; }
+      next = s.replace(/-(?:preview|latest|exp|experimental)(?:-\d{2,8}(?:-\d{2})?)?$/i, "");
+      if (next && next !== s) { s = next; continue; }
+      if (s === prev) break;
+    }
+    if (!effort && embeddedEffort) effort = embeddedEffort;
+    let pretty = s ? formatPublicModelSlug(s) : rawId;
+    if (!pretty || pretty.toLowerCase() === "default") {
+      return { name: "", effort, rawId, fromCatalog: false };
+    }
+    if (keepEffortInName && embeddedEffort) {
+      const effTitle = MODEL_WORD_CASE[embeddedEffort] || (embeddedEffort.charAt(0).toUpperCase() + embeddedEffort.slice(1));
+      pretty = `${pretty} (${effTitle})`;
+    }
+    return { name: pretty, effort, rawId, fromCatalog: false };
+  }
+  function friendlyCatalogModelName(m, opts = {}) {
+    const id = typeof m === "string" ? m : String(m?.id || "");
+    const label = m && typeof m === "object" ? (m.label || m.displayName || m.display_name) : "";
+    return friendlyModelDisplay(id, { ...opts, label, keepEffortInName: opts.keepEffortInName !== false }).name || id.split("/").pop();
+  }
+  function resolveWorkerRunTuple(v, supW, past) {
+    const pickStr = (...vals) => {
+      for (const x of vals) {
+        const s = String(x || "").trim();
+        if (s) return s;
+      }
+      return "";
+    };
+    const model = pickStr(v?.run?.[0], v?.model, supW?.run?.[0], supW?.model, past?.model);
+    const effort = normalizeEffortValue(pickStr(v?.run?.[1], v?.effort, supW?.run?.[1], supW?.effort, past?.effort));
+    const hasRun = Array.isArray(v?.run) || Array.isArray(supW?.run) || !!model || !!effort;
+    return hasRun ? [model, effort] : undefined;
+  }
+  function resolveCompactModelAndEffort(opts = {}) {
+    const kind = String(opts.kind || "").trim();
+    const machine = String(opts.machine || "").trim();
+    let rawModel = String(opts.model || "").trim();
+    let rawEffort = String(opts.effort || "").trim();
+    if (!rawModel && Array.isArray(opts.run) && opts.run[0]) rawModel = String(opts.run[0]).trim();
+    if (!rawEffort && Array.isArray(opts.run) && opts.run[1]) rawEffort = String(opts.run[1]).trim();
+    if (rawModel.toLowerCase() === "default") rawModel = "";
+    let effort = normalizeEffortValue(rawEffort);
+    const info = opts.info || (
+      kind && typeof normModelKind === "function" && typeof modelInfoResolved !== "undefined"
+        ? modelInfoResolved[normModelKind(kind) + "@" + machine] || null
+        : null
+    );
+    let modelId = rawModel;
+    let isDefaultModel = false;
+    if (!modelId && opts.allowCatalogDefault !== false && info?.default) {
+      modelId = String(info.default).trim();
+      if (modelId.toLowerCase() === "default") modelId = "";
+      isDefaultModel = !!modelId;
+    }
+    if (!effort && opts.allowCatalogDefault !== false && info?.default_effort && typeof effortsFor === "function") {
+      const defEff = normalizeEffortValue(info.default_effort);
+      if (defEff && effortsFor(info, kind, modelId).includes(defEff)) effort = defEff;
+    }
+    const fm = modelId
+      ? friendlyModelDisplay(modelId, { info, kind, effort, keepEffortInName: false })
+      : { name: "", effort, rawId: "", fromCatalog: false };
+    const modelName = fm.name;
+    if (!effort && fm.effort) effort = fm.effort;
+    const engineName = engineDisplayName(kind);
+    const effortLabel = compactEffortLabel(effort);
+    return { kind, engineName, modelId, rawModelId: fm.rawId || modelId, modelName, isDefaultModel, effort, effortLabel };
+  }
+  function renderEngineModelBadge(opts = {}) {
+    const info = resolveCompactModelAndEffort(opts);
+    const { kind, engineName, rawModelId, modelName, effortLabel } = info;
+    if (!kind && !modelName && !effortLabel) {
+      return { ...info, html: "", text: "", tip: "" };
+    }
+    const cls = opts.className ? `eng-meta ${opts.className}` : "eng-meta";
+    const parts = [];
+    if (kind && !opts.omitIcon) {
+      const tipAttr = engineName ? ` title="${esc(engineName)}" aria-label="${esc(engineName)}"` : ' aria-hidden="true"';
+      const roleAttr = engineName ? ' role="img"' : "";
+      parts.push(`<span class="eng-ico"${roleAttr}${tipAttr}>${engineGlyph(kind)}</span>`);
+    }
+    if (modelName) {
+      const mTip = rawModelId && rawModelId !== modelName ? ` title="${esc(rawModelId)}"` : "";
+      parts.push(`<span class="eng-model"${mTip}>${esc(modelName)}</span>`);
+    }
+    if (effortLabel) {
+      const sep = modelName ? '<span class="eng-sep" aria-hidden="true">·</span>' : "";
+      parts.push(`${sep}<span class="eng-effort">${esc(effortLabel)}</span>`);
+    }
+    const tip = [engineName, rawModelId || modelName, effortLabel].filter(Boolean).join(" · ");
+    const tipAttr = tip ? ` title="${esc(tip)}"` : "";
+    const html = parts.length ? `<span class="${esc(cls)}" data-engine-kind="${esc(kind)}"${tipAttr}>${parts.join("")}</span>` : "";
+    const text = [modelName, effortLabel].filter(Boolean).join(" · ");
+    return { ...info, html, text, tip };
+  }
   const pluginCatalogByMachine = new Map();
   const pluginById = new Map();
   const pluginInFlight = new Map();
@@ -4719,7 +5004,10 @@
       delete a.dataset.paneId;
     }
     const glyphEl = a.querySelector(".glyph");
-    if (glyphEl && p.glyphHtml != null && glyphEl.innerHTML !== p.glyphHtml) glyphEl.innerHTML = p.glyphHtml;
+    if (glyphEl) {
+      if (p.glyphHtml != null && glyphEl.innerHTML !== p.glyphHtml) glyphEl.innerHTML = p.glyphHtml;
+      if (p.glyphTitle !== undefined && glyphEl.title !== p.glyphTitle) glyphEl.title = p.glyphTitle;
+    }
     const nameEl = a.querySelector(".name");
     if (nameEl) {
       const stBadge = nameEl.querySelector(".item-st-badge");
@@ -4994,12 +5282,27 @@
     return { text, html };
   }
   function itemSpec(v, workerThreadMap = null, allEntries = null) {
-    const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
-    const named = v.is_agent && v.name !== ROUTER && !isWorker(v.name) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
-    const sub = v.name === ROUTER ? tx("side.routerBlockedSub", "Collie 停在一个对话框上")
-      : v.is_agent ? `${named}${KIND_LABEL[v.kind] || v.kind} · ${where}${base(tilde(v.cwd))}` : where + tilde(v.cwd);
-    const label = v.is_agent ? title(v) : v.workspace_label || base(tilde(v.cwd));
     const isRealAgent = v.is_agent && v.name !== ROUTER;
+    const supW = isRealAgent ? findWorkerForAgent(v) : null;
+    const effKind = isRealAgent
+      ? ((supW?.kind && !KIND_LABEL[supW.kind] && supW.kind !== v.kind) ? supW.kind : (v.kind || supW?.kind || ""))
+      : (v.kind || "");
+    const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
+    const named = isRealAgent && !isWorker(v.name) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
+    const engBadge = isRealAgent
+      ? renderEngineModelBadge({
+        kind: effKind,
+        run: resolveWorkerRunTuple(v, supW, null),
+        machine: v.machine ?? supW?.machine ?? "",
+        omitIcon: true,
+        className: "eng-meta-sm",
+      })
+      : { html: "", text: "", tip: "", engineName: "" };
+    const locTail = `${where}${base(tilde(v.cwd))}`;
+    const subParts = [engBadge.text, locTail].filter(Boolean);
+    const sub = v.name === ROUTER ? tx("side.routerBlockedSub", "Collie 停在一个对话框上")
+      : v.is_agent ? `${named}${subParts.join(" · ") || engBadge.engineName || ""}` : where + tilde(v.cwd);
+    const label = v.is_agent ? title(v) : v.workspace_label || base(tilde(v.cwd));
     const workerLbl = isRealAgent ? agentLabelOf(v) : "";
     const hasAlias = !!(workerLbl && v.name && workerLbl !== v.name);
     const entries = isRealAgent ? (allEntries || chatEntries()) : null;
@@ -5008,13 +5311,14 @@
     const lastErr = (effStatus === "error" || effStatus === "retrying") ? effectiveAgentLastError(v) : "";
     const hasStBadge = effStatus === "error" || effStatus === "retrying";
     const stBadgeText = hasStBadge ? (STATUS_LABEL[effStatus] || effStatus) : "";
-    const sum = isRealAgent ? agentTaskSummary(v, findWorkerForAgent(v), linked, entries) : null;
+    const sum = isRealAgent ? agentTaskSummary(v, supW, linked, entries) : null;
     const sumText = sum && sum.short && !isRedundantWithLabel(sum.short, label) ? sum.short : "";
     const sumFull = sumText ? (sum.full || sumText) : "";
     const nameTip = hasAlias ? `${label} (${v.name})` : label;
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
     const todoInfo = (isRealAgent && effStatus === "working") ? formatSidebarTodo(v.todo) : null;
-    const baseCardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
+    const tipMeta = isRealAgent ? [engBadge.tip, locTail].filter(Boolean).join(" · ") : sub;
+    const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
     const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
@@ -5023,7 +5327,7 @@
     let subHtml = null; // when set, the .sub line renders this rich inner HTML
     let subCls = sumText ? "sub item-sum" : "sub";
     let subText = sumText || sub;
-    let subTitle = sumFull || "";
+    let subTitle = sumFull || (isRealAgent && !sumText ? tipMeta : "");
     if (effStatus === "error") {
       subCls = "sub";
       subText = tx("side.errInterruptedSub", "已中断，点开查看");
@@ -5053,6 +5357,10 @@
       subHtml = todoInfo.html;
       subCls = "sub item-sum is-todo";
       subTitle = todoInfo.text;
+    } else if (isRealAgent && !sumText && engBadge.html) {
+      const lead = named ? esc(named) : "";
+      const tail = locTail ? `<span class="eng-sep" aria-hidden="true"> · </span>${esc(locTail)}` : "";
+      subHtml = `${lead}${engBadge.html}${tail}`;
     }
     const line2Html = subHtml != null
       ? `<div class="${subCls}"${subTitle ? ` title="${esc(subTitle)}"` : ""}>${subHtml}</div>`
@@ -5067,9 +5375,10 @@
     const nameInner = hasStBadge
       ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="item-st-badge is-${esc(effStatus)}">${esc(stBadgeText)}</span>`
       : `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span>`;
-    const glyphHtml = glyph(v);
+    const glyphHtml = isRealAgent ? engineGlyph(effKind) : glyph(v);
+    const glyphTitle = isRealAgent ? (engBadge.engineName || "") : "";
     const card = `<a class="${itemCls}" href="${href}"${workerAttr}${paneAttr} title="${esc(cardTitle)}">
-      <span class="glyph">${glyphHtml}</span>
+      <span class="glyph"${glyphTitle ? ` title="${esc(glyphTitle)}"` : ""}>${glyphHtml}</span>
       <span class="body"><div class="name">${nameInner}</div>${line2Html}</span>
       <span class="${dotCls}" title="${esc(statusTitle)}" aria-hidden="true"></span></a>`;
     const html = `<li>${card}</li>`;
@@ -5084,7 +5393,7 @@
         isCollieWorker, hasStBadge, stBadgeText, label, nmTitle, sub, sumText, sumFull,
         subCls, subText, subTitle,
         status: effStatus || "", statusTitle,
-        dotCls, subHtml, glyphHtml,
+        dotCls, subHtml, glyphHtml, glyphTitle,
         linked: null, thTip: "", thAria: "",
         canClose: false, closeWorkerName: "", closeWsId: "", closeTip: "", closeAria: "",
       },
@@ -6620,7 +6929,10 @@
     }
     if (el._key !== key) return;
     const parts = [];
-    if (model) parts.push(esc(model.split("/").pop()) + (r.model ? "" : esc(tx("common.defaultParen", "（默认）"))));
+    if (model) {
+      const fm = friendlyModelDisplay(model, { info: r.kind ? modelInfoResolved[normModelKind(r.kind) + "@"] : null, kind: r.kind, effort: r.effort, keepEffortInName: !r.effort });
+      parts.push(esc(fm.name || model.split("/").pop()) + (r.model ? "" : esc(tx("common.defaultParen", "（默认）"))));
+    }
     if (r.effort) parts.push(esc(tx("effort.prefix", "思考 {v}", { v: EFFORT_LABEL[r.effort] || r.effort })));
     el.innerHTML = parts.join(" · ");
     el.title = tx("collie.modelTitle", "Collie 自己用的模型{model}{effort}（设置 → Collie 与派活）", { model: model ? tx("collie.modelColon", "：{model}", { model }) : "", effort: r.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: r.effort }) : "" });
@@ -6867,13 +7179,16 @@
     const id = String(rawId || "").trim();
     if (!id) return "";
     const kinds = chpCandidateKinds(r, opts.primaryKind || "");
+    const sepEffort = normalizeEffortValue(opts.effort);
+    const keepEff = !sepEffort;
     for (const k of kinds) {
-      const hit = chpCatalogForKind(k)?.models?.find((m) => m && m.id === id && m.label);
-      if (hit) return hit.label;
+      const info = chpCatalogForKind(k);
+      const hit = info?.models?.find((m) => m && m.id === id && (m.label || m.displayName || m.display_name));
+      if (hit) return friendlyModelDisplay(id, { info, kind: k, effort: sepEffort, keepEffortInName: keepEff }).name;
     }
     for (const info of Object.values(modelInfoResolved)) {
-      const hit = info?.models?.find((m) => m && m.id === id && m.label);
-      if (hit) return hit.label;
+      const hit = info?.models?.find((m) => m && m.id === id && (m.label || m.displayName || m.display_name));
+      if (hit) return friendlyModelDisplay(id, { info, effort: sepEffort, keepEffortInName: keepEff }).name;
     }
     if (!cachePreAuth && typeof modelsFor === "function") {
       for (const k of kinds) {
@@ -6887,17 +7202,21 @@
         }).catch(() => {});
       }
     }
-    return onbHumanModelId(id);
+    return friendlyModelDisplay(id, { effort: sepEffort, keepEffortInName: keepEff }).name;
   }
-  function chpHeadEngineGlyph(r) {
+  function chpHeadEngineKind(r) {
     const kinds = chpCandidateKinds(r);
     if (!kinds.length) return "";
     for (const k of kinds) {
       const raw = String(k || "").trim().toLowerCase();
       const alias = KIND_GLYPH_ALIAS[raw] || raw;
-      if ((alias && GLYPHS[alias]) || (raw && pluginById.has(raw))) return engineGlyph(k);
+      if ((alias && GLYPHS[alias]) || (raw && pluginById.has(raw))) return k;
     }
-    return engineGlyph(kinds[0]);
+    return kinds[0];
+  }
+  function chpHeadEngineGlyph(r) {
+    const k = chpHeadEngineKind(r);
+    return k ? engineGlyph(k) : "";
   }
   function chpHeadEffort(r) {
     r = r || {};
@@ -6941,7 +7260,17 @@
     }
     const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || defId || "";
     if (!rawId) return primaryKind ? tx("collie.head.modelDefault", "默认模型") : "";
-    return chpResolveModelLabel(rawId, r, { primaryKind });
+    return chpResolveModelLabel(rawId, r, { primaryKind, effort: chpHeadEffort(r) });
+  }
+  function chpHeadRawModelId(r) {
+    r = r || {};
+    const kinds = chpCandidateKinds(r);
+    let defId = "";
+    for (const k of kinds) {
+      const info = chpCatalogForKind(k);
+      if (info?.default) { defId = info.default; break; }
+    }
+    return (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || defId || "";
   }
 
   function renderCollieHead(r) {
@@ -6962,7 +7291,10 @@
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
     const modelText = chpHeadModelText(r);
-    const engHtml = modelText ? chpHeadEngineGlyph(r) : "";
+    const engKind = modelText ? chpHeadEngineKind(r) : "";
+    const engHtml = engKind ? engineGlyph(engKind) : "";
+    const engName = engKind ? engineDisplayName(engKind) : "";
+    const rawModelId = modelText ? chpHeadRawModelId(r) : "";
     const rawEffort = modelText ? chpHeadEffort(r) : "";
     const effortLabel = rawEffort ? chpHeadEffortLabel(rawEffort) : "";
     const effortEscRe = (s) => new RegExp("\\(" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\)\\s*$", "i");
@@ -6972,7 +7304,7 @@
     );
     const effortText = effortLabel && !effortInLabel ? `· ${effortLabel}` : "";
     const dotCls = st.warn ? "warn" : st.dot;
-    const sig = [curLang(), dotCls, barText, engHtml, modelText, effortText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
+    const sig = [curLang(), dotCls, barText, engHtml, engName, modelText, rawModelId, effortText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
     if (sig !== chpSig) {
       chpSig = sig;
       dot.className = "dot sm " + dotCls;
@@ -6981,13 +7313,16 @@
       if (engEl) {
         if (engHtml) {
           if (engEl.innerHTML !== engHtml) engEl.innerHTML = engHtml;
+          if (engEl.title !== engName) engEl.title = engName;
           engEl.hidden = false;
         } else {
+          engEl.title = "";
           engEl.hidden = true;
         }
       }
       if (modelEl) {
         modelEl.textContent = modelText;
+        modelEl.title = rawModelId && rawModelId !== modelText ? rawModelId : "";
         modelEl.hidden = !modelText;
       }
       if (effortEl) {
@@ -7240,10 +7575,10 @@
     }];
     for (const m of catalog) {
       if (!m || !m.id) continue;
-      const name = m.label || m.id;
+      const name = friendlyCatalogModelName(m) || m.id;
       const subParts = [];
       if (m.note) subParts.push(m.note);
-      if (m.label && m.label !== m.id) subParts.push(m.id);
+      if (name && name !== m.id) subParts.push(m.id);
       if (m.id === info.default) subParts.push(tx("common.default", "默认"));
       rows.push({
         id: m.id, name, sub: subParts.join(" · "),
@@ -7253,10 +7588,12 @@
     if (!preview) {
       const extraId = checkedId || runningModel;
       if (extraId && !catalogIds.has(extraId)) {
-        rows.push({ id: extraId, name: String(extraId).split("/").pop(), sub: extraId, checked: extraId === checkedId });
+        const extraName = friendlyCatalogModelName(extraId);
+        rows.push({ id: extraId, name: extraName, sub: extraName !== extraId ? extraId : "", checked: extraId === checkedId });
       }
     } else if (chpPreviewModel && !catalogIds.has(chpPreviewModel)) {
-      rows.push({ id: chpPreviewModel, name: String(chpPreviewModel).split("/").pop(), sub: chpPreviewModel, checked: true });
+      const prevName = friendlyCatalogModelName(chpPreviewModel);
+      rows.push({ id: chpPreviewModel, name: prevName, sub: prevName !== chpPreviewModel ? chpPreviewModel : "", checked: true });
     }
     const modelRowsHtml = rows.map((row) => {
       const checked = !!row.checked;
@@ -7596,7 +7933,8 @@
         || (onbModelInfo(chpCurrentWebKind()).models)
         || [];
       const opt = catModels.find((m) => m && m.id === id);
-      const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || onbHumanModelId(id) || String(id).split("/").pop();
+      const name = id === "" ? tx("collie.head.modelDefault", "默认模型")
+        : friendlyCatalogModelName(opt || id);
       const prevRunningModel = (sup.router && typeof sup.router.model === "string") ? sup.router.model : "";
       if (sup.router) {
         if (wasFallback) {
@@ -15242,27 +15580,34 @@
 
   function patchCrewStrip(crew, active, onBeforeMutate) {
     if (!crew) return false;
+    const abn = getAgentByName();
     const items = active.map((w) => {
       const pane = paneOf(w.name);
+      const liveA = abn.get(w.name) || (pane ? find(pane) : null);
       const disp = workerDisplayName(w);
-      const kindLbl = KIND_LABEL[w.kind] || w.kind;
+      const badge = renderEngineModelBadge({
+        kind: w.kind || liveA?.kind || "",
+        run: resolveWorkerRunTuple(liveA, w, null),
+        machine: liveA?.machine ?? w.machine ?? "",
+        className: "eng-meta-sm",
+      });
       const status = workerStatus(w);
       const stLbl = STATUS_LABEL[status] || "";
-      const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(getAgentByName().get(w.name), w) : "";
-      const metaTip = [w.name, kindLbl, stLbl].filter(Boolean).join(" · ");
+      const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(liveA, w) : "";
+      const metaTip = [w.name, badge.tip || engineDisplayName(w.kind), stLbl].filter(Boolean).join(" · ");
       const goal = w.task ? extractGoalFromTask(w.task).goal : "";
       const tipBase = goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip;
       const tip = lastErr ? `${metaTip} — ${lastErr}` : tipBase;
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : "";
-      const sig = `${w.name}|${href}|${disp}|${kindLbl}|${status}|${tip}`;
-      return { name: w.name, href, disp, kindLbl, status, tip, sig };
+      const sig = `${w.name}|${href}|${disp}|${badge.html}|${status}|${tip}`;
+      return { name: w.name, href, disp, badgeHtml: badge.html, status, tip, sig };
     });
     const crewSig = items.map((x) => x.sig).join("\n");
     const chipCls = (st) => `chip${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
     if (!canPatchSuperDom(crew)) {
       const prevCrew = crew._html ?? crew.innerHTML;
       const crewHTML = items.map((x) =>
-        `<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`
+        `<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span>${x.badgeHtml ? `<span class="k">${x.badgeHtml}</span>` : ""}</a>`
       ).join("");
       const crewWillChange = crewHTML !== prevCrew;
       if (crewWillChange && onBeforeMutate) onBeforeMutate();
@@ -15279,7 +15624,7 @@
       while (crew.firstChild) crew.removeChild(crew.firstChild);
       const frag = document.createDocumentFragment();
       for (const x of items) {
-        const el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
+        const el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${x.badgeHtml}</span></a>`);
         if (!el) continue;
         el._workerStatus = x.status;
         el._chipSig = x.sig;
@@ -15355,7 +15700,7 @@
           const nameEl = el.querySelector?.(".chip-name");
           if (nameEl && nameEl.textContent !== x.disp) nameEl.textContent = x.disp;
           const kindEl = el.querySelector?.(".k");
-          if (kindEl && kindEl.textContent !== x.kindLbl) kindEl.textContent = x.kindLbl;
+          if (kindEl && kindEl.innerHTML !== x.badgeHtml) kindEl.innerHTML = x.badgeHtml;
           el.classList?.toggle("is-blocked", x.status === "blocked");
           el.classList?.toggle("is-error", x.status === "error");
           el.classList?.toggle("is-retrying", x.status === "retrying");
@@ -15373,7 +15718,7 @@
           el._chipSig = x.sig;
         }
       } else {
-        el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
+        el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${x.badgeHtml}</span></a>`);
         if (!el) continue;
         el._workerStatus = x.status;
         el._chipSig = x.sig;
@@ -15760,34 +16105,14 @@
     return cached?.models?.length ? cached : (cur || { models: [], default: "" });
   }
   function onbHumanModelId(raw) {
-    // Strip generic provider/namespace prefixes (e.g. "gateway:42:model-id") before formatting.
-    const tail = String(raw || "").split("/").pop().trim();
-    const stripped = tail.replace(/^(?:[a-z0-9][a-z0-9._-]*:\d+:)+/i, "").trim() || tail;
-    const id = stripped.replace(/_/g, "-").trim();
-    if (!id) return "";
-    const EFFORT_WORDS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
-    const ACRONYM = { gpt: "GPT", xhigh: "XHigh" };
-    const tokens = id.split("-").filter(Boolean);
-    let effort = "";
-    if (tokens.length > 1 && EFFORT_WORDS.has(tokens[tokens.length - 1].toLowerCase())) {
-      effort = tokens.pop().toLowerCase();
-    }
-    const pretty = tokens.map((tok) => {
-      const low = tok.toLowerCase();
-      if (ACRONYM[low]) return ACRONYM[low];
-      if (/^\d+(\.\d+)*$/.test(tok)) return tok;
-      return tok.charAt(0).toUpperCase() + tok.slice(1);
-    }).join(" ");
-    if (!pretty) return id;
-    if (!effort) return pretty;
-    const effortLabel = ACRONYM[effort] || effort.charAt(0).toUpperCase() + effort.slice(1);
-    return `${pretty} (${effortLabel})`;
+    return friendlyModelDisplay(raw, { keepEffortInName: true }).name;
   }
   function onbModelLabel(kind, modelId) {
     const info = onbModelInfo(kind);
-    const m = (info.models || []).find((x) => x.id === modelId);
-    if (m && m.label) return m.label;
-    if (modelId) return onbHumanModelId(modelId);
+    if (modelId) {
+      const fm = friendlyModelDisplay(modelId, { info, kind, keepEffortInName: true });
+      if (fm.name) return fm.name;
+    }
     return defaultModelName(info) || tx("collie.onb.modelDefault", "默认模型");
   }
   function onbDefaultModelId(kind) {
@@ -15797,7 +16122,8 @@
   }
   function onbDefaultModelLabel(kind) {
     const info = onbModelInfo(kind);
-    return defaultModelName(info) || (info.models || [])[0]?.label || tx("collie.onb.modelDefault", "默认模型");
+    const m0 = (info.models || [])[0];
+    return defaultModelName(info) || (m0 ? friendlyCatalogModelName(m0) : "") || tx("collie.onb.modelDefault", "默认模型");
   }
   function onbPreferredModel(kind) {
     if (onb.selectedKind === kind && onb.selectedModel) return onb.selectedModel;
@@ -15994,7 +16320,8 @@
         const on = m.id === rm.modelId, isRec = quick.rec.id === m.id;
         const recTag = isRec ? `<span class="ready-model-rec">${esc(quick.rec.fast ? tx("collie.onb.fastRecTag", "快 · 推荐") : tx("collie.onb.recPill", "推荐"))}</span>` : "";
         const ttl = isRec && quick.rec.fast ? ` title="${esc(tx("collie.onb.fastRecTitle", "推荐快速档"))}"` : "";
-        return `<button type="button" class="ready-model-chip${onb.readySavingModel === m.id ? " is-saving" : ""}${isRec ? " is-rec" : ""}" role="radio" aria-checked="${on}" tabindex="${on || (!hasChk && !i) ? 0 : -1}" data-onb-ready-model="${esc(m.id)}"${ttl}${busy ? " disabled" : ""}>${on ? chk : ""}<span class="ready-model-name">${esc(m.label || onbHumanModelId(m.id))}</span>${recTag}</button>`;
+        const dispM = friendlyCatalogModelName(m) || m.id;
+        return `<button type="button" class="ready-model-chip${onb.readySavingModel === m.id ? " is-saving" : ""}${isRec ? " is-rec" : ""}" role="radio" aria-checked="${on}" tabindex="${on || (!hasChk && !i) ? 0 : -1}" data-onb-ready-model="${esc(m.id)}"${ttl}${busy ? " disabled" : ""}>${on ? chk : ""}<span class="ready-model-name">${esc(dispM)}</span>${recTag}</button>`;
       }).join("");
       const more = quick.hasMore ? `<button type="button" class="ready-model-more" data-onb-open-pop>${esc(tx("collie.onb.moreModels", "更多"))}</button>` : "";
       quickHtml = `<div class="ready-models-row"><div class="ready-models" role="radiogroup" aria-label="${esc(tx("collie.onb.readyModelsAria", "常用模型快选"))}">${chips}</div>${more}</div>`;
@@ -16038,7 +16365,7 @@
       const chips = selected ? `<div class="engine-models-bar" role="group" aria-label="${esc(tx("collie.onb.modelAria", "{engine} 推荐模型", { engine: eng.label || onbEngineName(kind) }))}">
             <span class="engine-models-label">${esc(tx("collie.onb.modelLabel", "模型"))}</span>
             ${models.length ? models.map((m) => `
-            <button type="button" class="model-chip" data-onb-model="${esc(kind + ":" + m.id)}" aria-pressed="${(onb.selectedModel || activeId) === m.id}">${esc(m.label || m.id)}</button>`).join("")
+            <button type="button" class="model-chip" data-onb-model="${esc(kind + ":" + m.id)}" title="${esc(m.id)}" aria-pressed="${(onb.selectedModel || activeId) === m.id}">${esc(friendlyCatalogModelName(m) || m.id)}</button>`).join("")
         : `<button type="button" class="model-chip" data-onb-model="${esc(kind + ":")}" aria-pressed="true">${esc(tx("collie.onb.modelDefault", "默认模型"))}</button>`}
           </div>` : "";
       return `
@@ -17340,9 +17667,14 @@
                 dlLabel = mSp ? mSp[1] : locEv(e.text);
               }
               const intentTip = w?.task ? extractCleanIntent(w.task, dlLabel) : "";
+              const dispBadge = renderEngineModelBadge({
+                kind: w?.kind || liveA?.kind || past?.kind || "",
+                run: resolveWorkerRunTuple(liveA, w, past),
+                machine: liveA?.machine ?? w?.machine ?? past?.machine ?? "",
+              });
               const tipParts = [
                 e.ref && dlLabel !== e.ref ? `${dlLabel} (${e.ref})` : dlLabel,
-                w?.kind ? (KIND_LABEL[w.kind] || w.kind) : "",
+                dispBadge.tip || (w?.kind ? engineDisplayName(w.kind) : ""),
                 intentTip,
                 whenStr,
               ].filter(Boolean);
@@ -18597,8 +18929,7 @@
   function defaultModelName(info) {
     const def = info?.default || "";
     if (!def) return "";
-    const m = (info?.models || []).find((x) => x.id === def);
-    return m?.label || def.split("/").pop();
+    return friendlyModelDisplay(def, { info, keepEffortInName: true }).name || def.split("/").pop();
   }
   function normModelKind(kind) {
     const k = String(kind || "").trim();
@@ -18609,18 +18940,26 @@
   }
   function formatRunModelDisplay(run, kind, info = {}) {
     let [model, effort] = run;
+    model = String(model || "").trim();
+    if (model.toLowerCase() === "default") model = "";
+    effort = normalizeEffortValue(effort);
     const own = !model;
-    if (own) model = info.default || "";
-    if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) {
-      effort = info.default_effort;
+    if (own) {
+      model = String(info.default || "").trim();
+      if (model.toLowerCase() === "default") model = "";
     }
-    let name = (info.models || []).find((m) => m.id === model)?.label || model.split("/").pop();
-    const b = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
-    if (b && EFFORT_LABEL[b[2].toLowerCase()]) { name = b[1]; effort ||= b[2].toLowerCase(); }
-    const modelMain = model ? name + (own ? tx("common.defaultParen", "（默认）") : "") : tx("common.defaultModel", "默认模型");
-    const modelEffort = effort ? tx("effort.prefix", "思考 {v}", { v: EFFORT_LABEL[effort] || effort }) : "";
-    const modelStr = modelEffort ? `${modelMain} · ${modelEffort}` : modelMain;
-    return { model, effort, own, modelMain, modelEffort, modelStr };
+    if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) {
+      effort = normalizeEffortValue(info.default_effort);
+    }
+    const fm = model ? friendlyModelDisplay(model, { info, kind, effort, keepEffortInName: false }) : { name: "", effort, rawId: "" };
+    const modelName = fm.name;
+    if (!effort && fm.effort) effort = fm.effort;
+    const effortLabel = compactEffortLabel(effort);
+    const modelMain = modelName ? modelName + (own ? tx("common.defaultParen", "（默认）") : "") : tx("common.defaultModel", "默认模型");
+    const modelEffort = effortLabel;
+    const modelStr = modelName ? (effortLabel ? `${modelName} · ${effortLabel}` : modelName) : (effortLabel || modelMain);
+    const modelTitle = [engineDisplayName(kind), model || modelName, effortLabel].filter(Boolean).join(" · ");
+    return { model, rawModel: model, effort, own, modelName, modelMain, modelEffort, modelStr, modelTitle };
   }
   const MODEL_INFO_TTL_MS = 10 * 60 * 1000;
   const modelInfo = {};
@@ -18709,7 +19048,7 @@
     const defMachineObj = ms.find((m) => m.id === d.machine);
     const defMachineName = defMachineObj ? machineDisplay(defMachineObj) : (d.machine || tx("common.localMachine", "本机"));
     const defKindLabel = pluginLabelOf(d.kind) || "Claude";
-    const defModelShort = d.model ? d.model.split("/").pop() : tx("common.defaultModel", "默认模型");
+    const defModelShort = d.model ? (friendlyModelDisplay(d.model, { kind: d.kind, keepEffortInName: true }).name || d.model.split("/").pop()) : tx("common.defaultModel", "默认模型");
     const defParts = [ms.length > 1 ? defMachineName : "", defKindLabel, defModelShort].filter(Boolean);
     const fallbackDesc = tx("collie.dispatchFallbackTip", "按记忆偏好优先，未命中时兜底：{parts}（点击可临时指定本次派活目标）", { parts: defParts.join(" · ") });
 
@@ -18935,11 +19274,14 @@
     if (seq !== chipSeq) return;
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
-    const short = (id) => id.split("/").pop();
+    const dispOf = (m) => friendlyCatalogModelName(m);
     const mark = (v, dv) => (v === dv ? tx("collie.defaultSuffixDot", " · 默认") : "");
     const defName = defaultModelName(info);
     let html = d.model ? "" : `<option value="" data-short="${esc(defName ? tx("collie.defaultModelShort", "默认 · {name}", { name: defName }) : tx("common.defaultModel", "默认模型"))}" data-sub="${esc(defName ? tx("collie.nowModelDefault", "现在是 {name} · 默认", { name: defName }) : tx("collie.agentOwnSettingDot", "agent 自己的设置 · 默认"))}">${esc(tx("common.default", "默认"))}</option>`;
-    html += list.map((m) => `<option value="${esc(m.id)}" data-short="${esc(m.label && m.label.length <= 24 ? m.label : short(m.id))}" data-sub="${esc((m.label && m.label !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("");
+    html += list.map((m) => {
+      const disp = dispOf(m);
+      return `<option value="${esc(m.id)}" data-short="${esc(disp)}" data-sub="${esc((disp !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${esc(disp)}</option>`;
+    }).join("");
     if (mSel._html !== html) { mSel._html = html; mSel.innerHTML = html; }
     mSel.value = model;
     const effs = effortsFor(info, t.kind, model);
@@ -18961,7 +19303,7 @@
     lastTargetEffState.hideEff = hideEff;
     lastTargetEffState.eff = eff;
     lastTargetEffState.defOwn = defOwn;
-    lastTargetEffState.modelLabel = model ? (pickedModelObj?.label && pickedModelObj.label.length <= 24 ? pickedModelObj.label : short(model)) : "";
+    lastTargetEffState.modelLabel = model ? dispOf(pickedModelObj || { id: model }) : "";
     updateDispatchBar();
   }
   const pick = (o) => { target = { ...(target || {}), ...o }; };
@@ -20227,9 +20569,10 @@
       const isRouterLogin = a.name === ROUTER && !!cardText && !!loginAuthHintHTML(cardText);
       const who = isRouterLogin ? `${cliAuthMeta(a.kind).engine} CLI` : title(a);
       const topic = cleanTopicText(w?.topic || a.topic);
+      const askBadge = a.name === ROUTER ? null : renderEngineModelBadge({ kind: w?.kind || a.kind || "", run: resolveWorkerRunTuple(a, w, null), machine: a.machine ?? w?.machine ?? "", omitIcon: true });
       const fallbackSub = a.name === ROUTER
         ? tx("collie.blockedRouterSub", "它停在一个对话框上，处理后才能继续")
-        : [(KIND_LABEL[a.kind] || a.kind || ""), a.cwd ? tilde(a.cwd) : ""].filter(Boolean).join(" · ");
+        : [askBadge?.text || askBadge?.engineName || "", a.cwd ? tilde(a.cwd) : ""].filter(Boolean).join(" · ");
       out.push({
         id: "ask:" + paneId,
         kind: "ask",
@@ -22406,6 +22749,7 @@
   guardPopoverClosePin($("#peer-mode-popover"));
   guardPopoverClosePin($("#peer-action-popover"));
   guardPopoverClosePin($("#wd-more-menu"));
+  guardPopoverClosePin($("#wd-topic-menu"));
   let peerPanelAnim = null;
   let peerTabResizeObserver = null;
   let peerHistoryHighlightTimer = 0;
@@ -31300,10 +31644,14 @@
     }
     const list = [...(info.models || [])];
     if (want && !list.some((m) => m.id === want)) list.unshift({ id: want });
-    const sub = (m) => [m.label && m.label !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
+    const dispOf = (m) => friendlyCatalogModelName(m) || m.id;
+    const sub = (m, disp) => [disp && disp !== m.id ? m.id : "", m.note && m.note !== m.id && !(disp && m.note.startsWith(disp)) ? m.note : ""].filter(Boolean).join(" · ");
     const defName = defaultModelName(info);
     modelSel.innerHTML = `<option value="" data-sub="${esc(defName ? tx("collie.nowModel", "现在是 {name}", { name: defName }) : tx("collie.agentOwnSetting", "用 agent 自己的设置"))}">${esc(tx("common.default", "默认"))}</option>`
-      + list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(sub(m))}" ${m.id === want ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("")
+      + list.map((m) => {
+        const disp = dispOf(m);
+        return `<option value="${esc(m.id)}" data-sub="${esc(sub(m, disp))}" ${m.id === want ? "selected" : ""}>${esc(disp)}</option>`;
+      }).join("")
       + `<option value="__custom" data-sub="${esc(tx("set.otherModelSub", "输入列表里没有的模型名"))}">${esc(tx("set.otherModel", "其他…"))}</option>`;
     modelSel.value = want || "";
     delete modelSel.dataset.value;
@@ -31378,7 +31726,8 @@
     if (!k) return tx("set.routerFallbackOff", "不自动切换（问我再切）");
     const eng = routerFallbackEngineLabel(k);
     const m = String(model || "").trim();
-    return m ? `${eng} · ${m}` : `${eng} · ${tx("set.routerFallbackDefaultModel", "默认模型")}`;
+    const dispM = m ? (typeof friendlyModelDisplay === "function" ? friendlyModelDisplay(m, { kind: k, keepEffortInName: true }).name || m : m) : "";
+    return dispM ? `${eng} · ${dispM}` : `${eng} · ${tx("set.routerFallbackDefaultModel", "默认模型")}`;
   }
   async function fillRouterFallback(form) {
     const fbSel = form && form.router_fallback;
@@ -31435,8 +31784,8 @@
       const val = encodeRouterFallback(curKind, mid);
       if (seenVals.has(val)) continue;
       seenVals.add(val);
-      const disp = (m.label && m.label !== mid) ? m.label : mid;
-      const sub = m.label && m.label !== mid ? mid : "";
+      const disp = friendlyCatalogModelName(m) || mid;
+      const sub = disp && disp !== mid ? mid : "";
       sameOpts.push(`<option value="${esc(val)}" data-glyph="${esc(curGlyph)}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${want === val ? "selected" : ""}>${esc(curEngLabel)} · ${esc(disp)}</option>`);
       if (sameOpts.length >= 6) break;
     }
@@ -32070,7 +32419,7 @@
       const hideEff = kind === "cursor" || kind === "cursor-agent" || ((kind === "antigravity" || kind === "agy") && agyRejectsEffort(model)) || ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && PI_THINKING_SUFFIX_RE.test((model || "").trim()));
       const eff = hideEff ? "" : (effort || "");
       return `
-          <label>${esc(tx("set.model", "模型"))}<select name="${who}_model" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || tx("common.default", "默认"))}</option></select></label>
+          <label>${esc(tx("set.model", "模型"))}<select name="${who}_model" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model ? (friendlyModelDisplay(model, { kind, keepEffortInName: true }).name || model) : tx("common.default", "默认"))}</option></select></label>
           <label${hideEff ? " hidden" : ""}>${esc(tx("effort.title", "思考强度"))}<select name="${who}_effort" data-pick="compact" data-title="${esc(tx("effort.title", "思考强度"))}" data-value="${esc(eff)}"${hideEff ? " hidden disabled" : ""}><option value="${esc(eff)}" selected>${esc(EFFORT_LABEL[eff] || eff || tx("common.default", "默认"))}</option></select></label>`;
     };
     const localMs = (state.machines || []).filter((m) => !m.hub);
@@ -33071,7 +33420,19 @@
     const h = hist.find((x) => x.id === hid);
     const on = h && histOnline(h);
     $("#x-name").textContent = h ? histName(h) : tx("ext.endedTitle", "已结束的会话");
-    $("#x-kind").textContent = h ? KIND_LABEL[h.kind] || h.kind : "";
+    const xKindEl = $("#x-kind");
+    if (xKindEl) {
+      if (h && h.kind) {
+        const hb = renderEngineModelBadge({ kind: h.kind, model: h.model, effort: h.effort, machine: h.machine || "", allowCatalogDefault: false, className: "eng-meta-sm" });
+        xKindEl.classList.add("is-eng-badge");
+        xKindEl.innerHTML = hb.html;
+        xKindEl.title = hb.tip || engineDisplayName(h.kind);
+      } else {
+        xKindEl.classList.remove("is-eng-badge");
+        xKindEl.textContent = "";
+        xKindEl.title = "";
+      }
+    }
     $("#x-tag").textContent = tx("st.ended", "已结束");
     $("#x-status").className = "status ended";
     $("#x-status").textContent = h ? tx("ext.endedAt", "结束于 {ago}", { ago: ago(h.ended) }) : "";
@@ -33248,7 +33609,8 @@
       const sum = a.is_agent ? agentTaskSummary(a, w, linked, entries) : { short: "", full: "" };
       const goal = w?.task ? extractGoalFromTask(w.task) : { goal: "", full: "" };
       const rawBrief = sum.full || sum.short || goal.full || goal.goal || (w?.note ? firstCleanThreadLine(w.note) : "") || (a.topic && a.topic !== a.name ? a.topic : "") || "";
-      const subFallback = [KIND_LABEL[a.kind] || a.kind || "", many && a.machine ? machineName(a.machine) : "", a.cwd ? base(tilde(a.cwd)) : ""].filter(Boolean).join(" · ");
+      const aBadge = renderEngineModelBadge({ kind: w?.kind || a.kind || "", run: resolveWorkerRunTuple(a, w, null), machine: a.machine ?? w?.machine ?? "", omitIcon: true });
+      const subFallback = [aBadge.text || aBadge.engineName || "", many && a.machine ? machineName(a.machine) : "", a.cwd ? base(tilde(a.cwd)) : ""].filter(Boolean).join(" · ");
       const briefText = rawBrief && rawBrief !== displayTitle ? rawBrief : "";
       const rawSearchBrief = [rawBrief, w?.task || "", w?.note || "", w?.last_report || "", a.topic || "", subFallback].filter(Boolean).join(" ");
       let stateBucket = "active";
@@ -33310,7 +33672,8 @@
       const timeMs = parseCreatedMs(w.ended_at || h?.ended || w.updated_at || w.created_at);
       const kind = w.kind || h?.kind || "agent";
       const machine = w.machine || h?.machine || "";
-      const subFallback = [KIND_LABEL[kind] || kind, many && machine ? machineName(machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
+      const wBadge = renderEngineModelBadge({ kind, run: resolveWorkerRunTuple(null, w, h), machine, omitIcon: true });
+      const subFallback = [wBadge.text || wBadge.engineName || "", many && machine ? machineName(machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
       const rawSearchBrief = [briefText, w.task || "", w.note || "", w.last_report || "", h?.title || "", subFallback].filter(Boolean).join(" ");
       out.push({
         key: "w:" + wKey,
@@ -33374,7 +33737,8 @@
       if (isCollieHist(h) || (h.kind === "agy" && agyHistory.has(sessionKey(h)))) continue;
       const displayTitle = histName(h);
       const timeMs = parseCreatedMs(h.ended);
-      const subText = [KIND_LABEL[h.kind] || h.kind, many && h.machine ? machineName(h.machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
+      const hBadge = renderEngineModelBadge({ kind: h.kind, model: h.model, effort: h.effort, machine: h.machine || "", omitIcon: true });
+      const subText = [hBadge.text || hBadge.engineName || "", many && h.machine ? machineName(h.machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
       const topic = cleanLabel(h.topic || "");
       const briefText = topic || subText;
       const rawSearchBrief = [topic, h.name || "", h.cwd || "", h.kind || "", subText].filter(Boolean).join(" ");
@@ -33606,18 +33970,26 @@
     const extRow = (e) => {
       const open = e.live && e.status === "idle";
       const name = extName(e);
-      const where = [e.app || KIND_LABEL[e.kind] || e.kind, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
+      const engName = engineDisplayName(e.kind);
+      const where = [e.app || engName, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
       const dot = e.live ? `<span class="dot ${esc(e.status || "unknown")}" title="${esc(EXT_STATE[e.status] || tx("ext.st.running", "正在运行"))}"></span>` : "";
       return `<li><a class="item ${e.live ? "" : "ended"}" href="#/x/${encodeURIComponent(e.id)}" title="${esc(name)}">
-        <span class="glyph">${engineGlyph(e.kind)}</span>
+        <span class="glyph"${engName ? ` title="${esc(engName)}"` : ""}>${engineGlyph(e.kind)}</span>
         <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(where)}</div></span>${dot}</a></li>`;
     };
     const histRow = (h) => {
       const name = histName(h);
-      const sub = [KIND_LABEL[h.kind] || h.kind, many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean).join(" · ");
-      return `<li><a class="item ended" href="#/h/${encodeURIComponent(h.id)}" title="${esc(name)}">
-        <span class="glyph">${engineGlyph(h.kind)}</span>
-        <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div></span></a></li>`;
+      const hBadge = renderEngineModelBadge({ kind: h.kind, model: h.model, effort: h.effort, machine: h.machine || "", omitIcon: true, className: "eng-meta-sm" });
+      const tailParts = [many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean);
+      const subParts = [hBadge.text, ...tailParts].filter(Boolean);
+      const subText = subParts.join(" · ") || hBadge.engineName || "";
+      const subHtml = hBadge.html
+        ? `${hBadge.html}${tailParts.length ? `<span class="eng-sep" aria-hidden="true"> · </span>${esc(tailParts.join(" · "))}` : ""}`
+        : esc(subText);
+      const tip = [name, hBadge.tip, ...tailParts].filter(Boolean).join(" · ");
+      return `<li><a class="item ended" href="#/h/${encodeURIComponent(h.id)}" title="${esc(tip)}">
+        <span class="glyph"${hBadge.engineName ? ` title="${esc(hBadge.engineName)}"` : ""}>${engineGlyph(h.kind)}</span>
+        <span class="body"><div class="name">${esc(name)}</div><div class="sub"${hBadge.tip ? ` title="${esc(hBadge.tip)}"` : ""}>${subHtml}</div></span></a></li>`;
     };
 
     const { sessionKey, isCollieExternal, isCollieHist } = buildCollieSessionFilter();
@@ -33919,7 +34291,13 @@
       return;
     }
     $("#x-name").textContent = extName(e);
-    $("#x-kind").textContent = KIND_LABEL[e.kind] || e.kind;
+    const xKindEl = $("#x-kind");
+    if (xKindEl) {
+      const eb = renderEngineModelBadge({ kind: e.kind, model: e.model, effort: e.effort, machine: e.machine || "", allowCatalogDefault: false, className: "eng-meta-sm" });
+      xKindEl.classList.add("is-eng-badge");
+      xKindEl.innerHTML = eb.html;
+      xKindEl.title = eb.tip || engineDisplayName(e.kind);
+    }
     $("#x-status").textContent = gone ? tx("st.gone", "已退出") : tx("ext.runningApp", "正在运行 · {app}", { app: e.app || tx("ext.otherTerm", "另一个终端") });
     $("#x-status").className = "status " + (gone ? "ended" : "unknown");
     $("#x-cwd").textContent = (e.machine ? machineName(e.machine) + " · " : "") + tilde(e.cwd);
@@ -35549,7 +35927,21 @@
       wid.textContent = hasAlias ? v.name : "";
       wid.title = hasAlias ? tx("detail.rawNameTitle", "底层名称：{name}", { name: v.name }) : "";
     }
-    $("#d-kind").textContent = isKnown && dispKind ? (KIND_LABEL[dispKind] || dispKind) : "";
+    const dKindEl = $("#d-kind");
+    if (dKindEl) {
+      if (isKnown && dispKind) {
+        const kb = renderEngineModelBadge({ kind: dispKind, allowCatalogDefault: false, className: "eng-meta-sm" });
+        dKindEl.classList.add("is-eng-badge");
+        dKindEl.innerHTML = kb.html;
+        dKindEl.title = kb.tip || engineDisplayName(dispKind);
+        dKindEl.hidden = false;
+      } else {
+        dKindEl.classList.remove("is-eng-badge");
+        dKindEl.textContent = "";
+        dKindEl.title = "";
+        dKindEl.hidden = true;
+      }
+    }
     const role = (isWorker(v.name) || isActiveWorker(curW)) ? tx("side.byCollie", "Collie 派出") : "";
     $("#d-worker").hidden = !role;
     $("#d-worker").textContent = role;
@@ -35590,22 +35982,37 @@
     el.hidden = true;
     el.textContent = "";
     el.title = "";
+    const dKindEl = $("#d-kind");
+    if (dKindEl && dKindEl.innerHTML) dKindEl.hidden = false;
   }
-  function applyDetailModelDisplay(el, disp) {
-    el.textContent = disp.modelStr;
+  function applyDetailModelDisplay(el, disp, kind = "", info = null) {
+    const badge = renderEngineModelBadge({
+      kind,
+      model: disp.rawModel || disp.model || "",
+      effort: disp.effort || "",
+      info: info || undefined,
+      allowCatalogDefault: false,
+    });
+    if (badge.html) {
+      el.innerHTML = badge.html;
+    } else {
+      el.textContent = disp.modelStr;
+    }
     el.title = tx("detail.launchModelTitle", "启动时用的模型：{model}{effort}（之后在 agent 里换过的话这里不会变）", {
-      model: disp.model || tx("collie.agentOwnSettingShort", "agent 自己的设置"),
-      effort: disp.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: disp.effort }) : "",
+      model: [engineDisplayName(kind), disp.rawModel || disp.model || tx("collie.agentOwnSettingShort", "agent 自己的设置")].filter(Boolean).join(" · "),
+      effort: disp.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: compactEffortLabel(disp.effort) }) : "",
     });
     el.hidden = false;
+    const dKindEl = $("#d-kind");
+    if (dKindEl && kind) dKindEl.hidden = true;
   }
   async function renderWorkerModel(v) {
     const el = $("#d-model");
     if (!el) return;
-    const w = !v.run && isWorker(v.name) ? sup.workers.find((x) => x.name === v.name && !x.ended) : null;
-    const run = v.run || w?.run;
-    const kind = normModelKind(v.run ? v.kind : w?.kind);
-    const machine = v.run ? v.machine : w?.machine;
+    const w = isWorker(v.name) ? sup.workers.find((x) => x.name === v.name && !x.ended) : null;
+    const run = resolveWorkerRunTuple(v, w, null);
+    const kind = normModelKind(w?.kind || v.kind);
+    const machine = v.run ? v.machine : (w?.machine ?? v.machine);
     const key = run ? [v.pane_id, kind, machine, ...run].join("|") : "";
     if (el._key === key) return;
     el._key = key;
@@ -35613,18 +36020,18 @@
     const isPeer = !!hubOf(v.pane_id);
     const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
     if (cachedInfo) {
-      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, cachedInfo));
+      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, cachedInfo), kind, cachedInfo);
       syncQuotaContext();
       return;
     }
-    if (run[0]) {
-      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, {}));
+    if (run[0] || run[1]) {
+      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, {}), kind, {});
     } else {
       clearDetailModel();
     }
     const info = await modelsFor(kind, machine || "").catch(() => ({}));
     if (el._key !== key) return;
-    applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, info));
+    applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, info), kind, info);
     syncQuotaContext();
   }
 
@@ -38155,12 +38562,13 @@
       const type = String(sub.type || "").trim();
       const title = role || type || name || "subagent";
       const typeTag = type && type !== title ? type : "";
-      const modelTag = sub.model && !/^inherit$/i.test(sub.model) ? String(sub.model).trim() : "";
+      const rawModelTag = sub.model && !/^inherit$/i.test(sub.model) ? String(sub.model).trim() : "";
+      const modelTag = rawModelTag ? (friendlyModelDisplay(rawModelTag, { keepEffortInName: true }).name || rawModelTag) : "";
       const prompt = String(sub.prompt || "").trim();
       let brief = firstToolLine(summary || prompt);
       if (brief === title) brief = "";
       const subId = String(sub.id || "").trim() || extractSubagentId(out);
-      return { isSubagent: true, title, typeTag, modelTag, brief, prompt, output: out, subId, error: !!t.error };
+      return { isSubagent: true, title, typeTag, modelTag, rawModelTag, brief, prompt, output: out, subId, error: !!t.error };
     }
     return { isSubagent: false, name, summary, detail, output: out, error: !!t.error };
   }
@@ -38181,7 +38589,7 @@
         + `<summary class="sub-sum">`
         + `<span class="sub-head"><span class="sub-dot" aria-hidden="true"></span><span class="sub-role">${esc(v.title)}</span>`
         + (v.typeTag ? `<span class="sub-tag">${esc(v.typeTag)}</span>` : "")
-        + (v.modelTag ? `<span class="sub-meta">${esc(v.modelTag)}</span>` : "")
+        + (v.modelTag ? `<span class="sub-meta"${v.rawModelTag && v.rawModelTag !== v.modelTag ? ` title="${esc(v.rawModelTag)}"` : ""}>${esc(v.modelTag)}</span>` : "")
         + (stateLabel ? `<span class="sub-state">${esc(stateLabel)}</span>` : "")
         + `</span>`
         + (v.brief ? `<span class="sub-brief">${esc(v.brief)}</span>` : "")
@@ -49951,16 +50359,17 @@
       }
     }
     const wdDr = $("#worker-drawer");
-    const wdPop = $("#wd-more-menu");
-    if (wdDr?.hidden && wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
-      try {
-        releasePopoverClosePin(wdPop);
-        wdPop._skipClosePin = true;
-        wdPop.hidePopover?.();
-      } catch {}
-      finally {
-        wdPop._skipClosePin = false;
-        wdPop.classList?.remove("is-open");
+    for (const wdPop of [$("#wd-more-menu"), $("#wd-topic-menu")]) {
+      if (wdDr?.hidden && wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
+        try {
+          releasePopoverClosePin(wdPop);
+          wdPop._skipClosePin = true;
+          wdPop.hidePopover?.();
+        } catch {}
+        finally {
+          wdPop._skipClosePin = false;
+          wdPop.classList?.remove("is-open");
+        }
       }
     }
     if (view === "collie" && colEl && !document.hidden) {
@@ -50299,7 +50708,7 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && sideOverlayOpen && !e.isComposing && e.keyCode !== 229) {
-      const pop = [$("#quota-popover"), $("#wd-more-menu")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
+      const pop = [$("#quota-popover"), $("#wd-more-menu"), $("#wd-topic-menu")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx || pop) return;
       e.preventDefault(); e.stopImmediatePropagation?.();
       setSideOverlayOpen(false, { restoreFocus: true });
@@ -52301,10 +52710,21 @@
     c.threadWorkersWeak.set(th, out);
     return out;
   }
+  function compareWorkerThreadCand(a, b) {
+    if (a.topicMatch !== b.topicMatch) return a.topicMatch ? -1 : 1;
+    if (a.lastMentionAt !== b.lastMentionAt) return b.lastMentionAt - a.lastMentionAt;
+    if (a.structured !== b.structured) return a.structured ? -1 : 1;
+    const aMulti = (a.totalCount || 0) >= 3, bMulti = (b.totalCount || 0) >= 3;
+    if (aMulti !== bMulti) return aMulti ? -1 : 1;
+    if (a.latestAt !== b.latestAt) return b.latestAt - a.latestAt;
+    return String(a.rootId || "").localeCompare(String(b.rootId || ""));
+  }
   function computeWorkerThreadMap(threadInfo = null, allEntries = null) {
     const entries = allEntries || allKnownEntries();
-    if (!entries.length) return new Map();
-    const cacheKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}`;
+    const srvTopics = Array.isArray(sup?.topics) ? sup.topics : [];
+    if (!entries.length && !srvTopics.length) return new Map();
+    const topicsSig = srvTopics.length ? srvTopics.map((t) => `${t?.root_id || ""}:${t?.total_count || 0}:${t?.latest_id || ""}`).join(",") : "";
+    const cacheKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${topicsSig}`;
     if (!threadInfo && _workerThreadMapCache.val && _workerThreadMapCache.key === cacheKey) {
       return _workerThreadMapCache.val;
     }
@@ -52315,39 +52735,87 @@
       if (!threadInfo) _workerThreadMapCache = { key: cacheKey, val: out };
       return out;
     }
+    const byWorker = new Map(); // workerName -> Map<rootId, cand>
+    const addCand = (workerName, cand) => {
+      if (!workerName || !cand?.rootId) return;
+      let m = byWorker.get(workerName);
+      if (!m) { m = new Map(); byWorker.set(workerName, m); }
+      const prev = m.get(cand.rootId);
+      if (!prev || compareWorkerThreadCand(cand, prev) < 0) m.set(cand.rootId, cand);
+    };
+    const seenTopicKeysByWorker = new Map();
+    const noteTopicKey = (workerName, tk) => {
+      if (!workerName || !tk) return;
+      let s = seenTopicKeysByWorker.get(workerName);
+      if (!s) { s = new Set(); seenTopicKeysByWorker.set(workerName, s); }
+      s.add(tk);
+    };
     for (const th of (info.allThreads || info.threads).values()) {
       const workers = extractThreadWorkers(th, info, entries, wCtx);
       if (!workers.length) continue;
       const latestAt = +new Date(th.latest?.at || 0) || 0;
       const focusId = entryKey(th.latest) || th.rootId;
+      const thTopicKey = th.topicKey || normalizeTopicKey(th.topic);
       for (const w of workers) {
         const wRec = wCtx.workerByName.get(w.name);
         const wTopicKey = normalizeTopicKey(wRec?.topic);
-        const topicMatch = !!(wTopicKey && (th.topicKey || normalizeTopicKey(th.topic)) === wTopicKey);
-        const cand = {
+        const topicMatch = !!(wTopicKey && thTopicKey === wTopicKey);
+        addCand(w.name, {
           rootId: th.rootId,
           focusId,
-          title: th.title,
+          title: th.title || cleanTopicText(th.topic) || "",
+          topic: th.topic || "",
           list: th.list,
           lastMentionAt: w.lastMentionAt || latestAt,
           structured: !!w.structured,
           topicMatch,
           totalCount: th.totalCount,
           latestAt,
-        };
-        const prev = out.get(w.name);
-        if (!prev) {
-          out.set(w.name, cand);
-          continue;
-        }
-        const better =
-          cand.topicMatch !== prev.topicMatch ? cand.topicMatch
-          : cand.lastMentionAt !== prev.lastMentionAt ? cand.lastMentionAt > prev.lastMentionAt
-          : cand.structured !== prev.structured ? cand.structured
-          : (cand.totalCount >= 3) !== (prev.totalCount >= 3) ? cand.totalCount >= 3
-          : cand.latestAt > prev.latestAt;
-        if (better) out.set(w.name, cand);
+        });
+        if (thTopicKey) noteTopicKey(w.name, thTopicKey);
       }
+    }
+    // Also fold in server-indexed older topics outside the loaded entry window.
+    for (let i = 0; i < srvTopics.length; i++) {
+      const st = srvTopics[i];
+      if (!st || !st.root_id) continue;
+      const topicStr = cleanTopicText(st.topic);
+      const totalCount = Math.max(1, Number(st.total_count) || 1);
+      if (!topicStr && totalCount < 2) continue;
+      const stTk = normalizeTopicKey(topicStr);
+      const mappedRoot = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
+      const rootId = mappedRoot || st.root_id;
+      const latestAt = +new Date(st.latest_at || 0) || 0;
+      const title = topicStr || cleanTopicText(st.title) || tx("drawer.threadTitle", "话题线");
+      const names = new Set();
+      if (Array.isArray(st.workers)) for (const wn of st.workers) if (wn && wn !== ROUTER) names.add(wn);
+      if (stTk) for (const [wn] of (wCtx.workersByTopic.get(stTk) || [])) names.add(wn);
+      if (st.root_id) for (const [wn] of (wCtx.workersByOriginEntry.get(st.root_id) || [])) names.add(wn);
+      for (const wn of names) {
+        if (!wCtx.workerByName.has(wn) && !wCtx.liveAgentByName.has(wn)) continue;
+        if (byWorker.get(wn)?.has(rootId)) continue;
+        if (stTk && seenTopicKeysByWorker.get(wn)?.has(stTk)) continue;
+        const wRec = wCtx.workerByName.get(wn);
+        const wTopicKey = normalizeTopicKey(wRec?.topic);
+        const topicMatch = !!(wTopicKey && stTk === wTopicKey);
+        addCand(wn, {
+          rootId,
+          focusId: st.latest_id || rootId,
+          title,
+          topic: topicStr,
+          list: [],
+          lastMentionAt: latestAt,
+          structured: true,
+          topicMatch,
+          totalCount,
+          latestAt,
+        });
+        if (stTk) noteTopicKey(wn, stTk);
+      }
+    }
+    for (const [wName, candByRoot] of byWorker.entries()) {
+      const threads = [...candByRoot.values()].sort(compareWorkerThreadCand);
+      if (threads.length) out.set(wName, { ...threads[0], threads });
     }
     if (!threadInfo) _workerThreadMapCache = { key: cacheKey, val: out };
     return out;
@@ -52376,8 +52844,10 @@
     tdWorkersEl.innerHTML = list.map((w) => {
       const disp = w.label || w.name;
       const stLabel = STATUS_LABEL[w.status] || (w.ended ? tx("st.stopped", "已停止") : w.status);
-      const kindLabel = KIND_LABEL[w.kind] || w.kind || "";
-      const metaTip = [w.name, kindLabel, stLabel].filter(Boolean).join(" · ");
+      const wRec = getWorkerLookup().byName.get(w.name);
+      const liveA = w.pane ? find(w.pane) : null;
+      const badge = renderEngineModelBadge({ kind: wRec?.kind || w.kind, run: resolveWorkerRunTuple(liveA, wRec, null), machine: liveA?.machine ?? wRec?.machine ?? "" });
+      const metaTip = [w.name, badge.tip || engineDisplayName(w.kind), stLabel].filter(Boolean).join(" · ");
       const goal = w.task ? extractGoalFromTask(w.task).goal : "";
       const tip = w.last_error ? `${metaTip} — ${w.last_error}` : (goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip);
       const cls = `td-worker${w.ended ? " is-ended" : ""}${w.href ? "" : " is-static"}${w.status === "error" ? " is-error" : w.status === "retrying" ? " is-retrying" : ""}`;
@@ -53758,17 +54228,17 @@
   const wdPopoutBtn = $("#wd-popout");
   const wdWidenBtn = $("#wd-widen");
   const wdCloseBtn = $("#wd-close");
+  const wdTopicBtn = $("#wd-topic-btn");
+  const wdTopicLabel = $("#wd-topic-label");
+  const wdTopicCount = $("#wd-topic-count");
+  const wdTopicMenu = $("#wd-topic-menu");
+  const wdTopicList = $("#wd-topic-list");
   const wdMoreBtn = $("#wd-more-btn");
   const wdMoreMenu = $("#wd-more-menu");
   const wdMpInfo = $("#wd-mp-info");
-  const wdMpTags = $("#wd-mp-tags");
-  const wdMpMeta = $("#wd-mp-meta");
-  const wdMpSummary = $("#wd-mp-summary");
   const wdMpCwd = $("#wd-mp-cwd");
   const wdMpCwdText = $("#wd-mp-cwd-text");
   const wdMpInfoSep = $("#wd-mp-info-sep");
-  const wdMpInterject = $("#wd-mp-interject");
-  const wdMpThread = $("#wd-mp-thread");
   const wdMpScreen = $("#wd-mp-screen");
   const wdMpScreenLabel = $("#wd-mp-screen-label");
   const wdMpLog = $("#wd-mp-log");
@@ -53863,30 +54333,23 @@
   let wdShowRaw = false;
   let wdPeekMode = "";
   let wdMoreClosedAt = 0;
+  let wdTopicClosedAt = 0;
+  let wdLinkedThreads = [];
+  let wdLinkedTopicsSig = "";
   let wdModelKey = "";
-  // Compact model name for the drawer header's second line (status · engine · model).
+  // Compact model & effort for the drawer header's second line (status · [icon] model · effort).
   let wdHeaderModel = "";
-  const WD_ENGINE_LABEL = { claude: "Claude", codex: "Codex", "windows-codex": "Windows Codex", agy: "Antigravity", antigravity: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
+  let wdHeaderRawModel = "";
+  let wdHeaderEffort = "";
+  let wdHeaderModelInfo = null;
   function wdEngineShortLabel(kind) {
-    const raw = String(kind || "").trim();
-    if (!raw) return "";
-    const k = normModelKind(raw);
-    const lbl = WD_ENGINE_LABEL[k] || WD_ENGINE_LABEL[raw] || pluginLabelOf(k) || raw;
-    return lbl ? lbl.charAt(0).toUpperCase() + lbl.slice(1) : "";
-  }
-  // Model segment is dropped when the worker has no model of its own (placeholder only);
-  // syncWdStatusLine also drops it when the name merely repeats the engine label.
-  function wdHeaderModelName(disp) {
-    if (!disp || !disp.model) return "";
-    // Keep the （默认） suffix so the header states whether the worker runs the
-    // catalog default rather than a model explicitly picked for it.
-    return String(disp.modelMain || "").trim();
+    return engineDisplayName(kind);
   }
   function wdShortErrText(err) {
     const first = String(err || "").split(/\r?\n/)[0].replace(/\s+/g, " ").trim();
     return first.length > 28 ? first.slice(0, 28).trimEnd() + "…" : first;
   }
-  const wdMoreState = { kindLabel: "", isCollieWorker: false, workerName: "", dispTitle: "", modelText: "", cwdText: "", rawCwd: "", summaryText: "" };
+  const wdMoreState = { cwdText: "", rawCwd: "" };
   let wdLastStatusCtx = null;
   let wdComposerCtrl = null;
   let wdTerm = null;
@@ -54383,93 +54846,147 @@
   function supportsWdMoreAnchor() {
     return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area: block-end");
   }
-  function isWdMoreOpen() {
-    if (!wdMoreMenu) return false;
-    return !!(wdMoreMenu.matches?.(":popover-open") || wdMoreMenu.classList?.contains(":popover-open") || wdMoreMenu.classList?.contains("is-open"));
+  function isWdPopOpen(pop) {
+    return !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open") || pop.classList?.contains("is-open")));
   }
-  function clearWdMoreInlinePos() {
-    if (!wdMoreMenu?.style) return;
-    if (wdMoreMenu._closePin) return;
-    wdMoreMenu.style.top = "";
-    wdMoreMenu.style.right = "";
-    wdMoreMenu.style.left = "";
+  function clearWdPopInlinePos(pop) {
+    if (!pop?.style || pop._closePin) return;
+    pop.style.top = ""; pop.style.right = ""; pop.style.left = "";
   }
-  function positionWdMoreMenuFallback() {
-    if (!wdMoreMenu || !wdMoreBtn) return;
-    if (supportsWdMoreAnchor()) {
-      clearWdMoreInlinePos();
-      return;
-    }
-    const tr = wdMoreBtn.getBoundingClientRect?.();
+  function positionWdPopFallback(pop, btn, estH) {
+    if (!pop || !btn) return;
+    if (supportsWdMoreAnchor()) { clearWdPopInlinePos(pop); return; }
+    const tr = btn.getBoundingClientRect?.();
     if (!tr || !tr.width) return;
-    const vw = window.innerWidth || 390;
-    const vh = window.innerHeight || 844;
-    const popH = wdMoreMenu.offsetHeight || 220;
+    const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
+    const popH = pop.offsetHeight || estH;
     const right = Math.max(12, Math.round(vw - tr.right));
     let top = Math.round(tr.bottom + 6);
-    if (top + popH > vh - 12 && tr.top - 6 - popH >= 12) {
-      top = Math.round(tr.top - 6 - popH);
-    } else {
-      top = Math.max(12, Math.min(top, vh - popH - 12));
-    }
-    wdMoreMenu.style.left = "auto";
-    wdMoreMenu.style.right = right + "px";
-    wdMoreMenu.style.top = top + "px";
+    if (top + popH > vh - 12 && tr.top - 6 - popH >= 12) top = Math.round(tr.top - 6 - popH);
+    else top = Math.max(12, Math.min(top, vh - popH - 12));
+    pop.style.left = "auto"; pop.style.right = right + "px"; pop.style.top = top + "px";
   }
-  function closeWdMoreMenu(opts = {}) {
-    if (!wdMoreMenu) return;
+  function closeWdPop(pop, opts = {}) {
+    if (!pop) return;
     const immediate = !!opts.immediate;
-    const wasOpen = isWdMoreOpen();
-    if (immediate) releasePopoverClosePin(wdMoreMenu);
+    const wasOpen = isWdPopOpen(pop);
+    if (immediate) releasePopoverClosePin(pop);
     if (wasOpen) {
-      if (immediate) {
-        wdMoreMenu._skipClosePin = true;
-      } else {
-        pinPopoverForClose(wdMoreMenu);
-      }
-      if (typeof wdMoreMenu.hidePopover === "function") {
-        try { wdMoreMenu.hidePopover(); } catch {}
-      }
-      if (immediate) {
-        wdMoreMenu._skipClosePin = false;
-        releasePopoverClosePin(wdMoreMenu);
-      }
+      if (immediate) pop._skipClosePin = true;
+      else pinPopoverForClose(pop);
+      if (typeof pop.hidePopover === "function") { try { pop.hidePopover(); } catch {} }
+      if (immediate) { pop._skipClosePin = false; releasePopoverClosePin(pop); }
     }
-    wdMoreMenu.classList?.remove("is-open");
-    clearWdMoreInlinePos();
+    pop.classList?.remove("is-open");
+    clearWdPopInlinePos(pop);
+  }
+  const isWdMoreOpen = () => isWdPopOpen(wdMoreMenu);
+  const clearWdMoreInlinePos = () => clearWdPopInlinePos(wdMoreMenu);
+  const positionWdMoreMenuFallback = () => positionWdPopFallback(wdMoreMenu, wdMoreBtn, 220);
+  function closeWdMoreMenu(opts = {}) {
+    closeWdPop(wdMoreMenu, opts);
     wdMoreBtn?.setAttribute("aria-expanded", "false");
     disarmInterrupt("worker-more");
   }
+  const isWdTopicMenuOpen = () => isWdPopOpen(wdTopicMenu);
+  const clearWdTopicInlinePos = () => clearWdPopInlinePos(wdTopicMenu);
+  const positionWdTopicMenuFallback = () => positionWdPopFallback(wdTopicMenu, wdTopicBtn, 180);
+  function closeWdTopicMenu(opts = {}) {
+    closeWdPop(wdTopicMenu, opts);
+    if (wdLinkedThreads.length >= 2) wdTopicBtn?.setAttribute("aria-expanded", "false");
+    else wdTopicBtn?.removeAttribute("aria-expanded");
+  }
+  function syncWdLinkedTopics(threads) {
+    const list = Array.isArray(threads) ? threads.filter((t) => t && t.rootId) : [];
+    wdLinkedThreads = list;
+    const fallbackLbl = tx("worker.linkedThread", "关联话题");
+    const sig = `${curLang()}|` + list.map((t) => `${t.rootId}:${t.title || ""}:${t.latestAt || 0}:${t.topicMatch ? 1 : 0}`).join("\n");
+    if (!list.length) {
+      if (isWdTopicMenuOpen()) closeWdTopicMenu({ immediate: true });
+      if (wdTopicBtn) {
+        wdTopicBtn.hidden = true;
+        wdTopicBtn.dataset.wdThread = "";
+        wdTopicBtn.removeAttribute("popovertarget");
+        wdTopicBtn.removeAttribute("aria-expanded");
+        wdTopicBtn.removeAttribute("aria-controls");
+        wdTopicBtn.title = "";
+        wdTopicBtn.removeAttribute("aria-label");
+      }
+      if (wdTopicLabel) setText(wdTopicLabel, "");
+      if (wdTopicCount) { setText(wdTopicCount, ""); wdTopicCount.hidden = true; }
+      if (wdTopicList) setHTML(wdTopicList, "");
+      wdLinkedTopicsSig = "";
+      return;
+    }
+    const primary = list[0];
+    const primaryTitle = String(primary.title || "").trim() || fallbackLbl;
+    const multi = list.length >= 2;
+    if (!multi && isWdTopicMenuOpen()) closeWdTopicMenu({ immediate: true });
+    if (wdTopicBtn) {
+      wdTopicBtn.hidden = false;
+      wdTopicBtn.dataset.wdThread = multi ? "" : primary.rootId;
+      if (multi) {
+        if (wdTopicBtn.getAttribute("popovertarget") !== "wd-topic-menu") wdTopicBtn.setAttribute("popovertarget", "wd-topic-menu");
+        if (wdTopicBtn.getAttribute("aria-controls") !== "wd-topic-menu") wdTopicBtn.setAttribute("aria-controls", "wd-topic-menu");
+        wdTopicBtn.setAttribute("aria-expanded", isWdTopicMenuOpen() ? "true" : "false");
+      } else {
+        wdTopicBtn.removeAttribute("popovertarget");
+        wdTopicBtn.removeAttribute("aria-controls");
+        wdTopicBtn.removeAttribute("aria-expanded");
+      }
+      const btnTip = multi
+        ? tx("worker.linkedTopicsTitle", "共 {n} 个关联话题：{title}", { n: list.length, title: primaryTitle })
+        : tx("worker.openLinkedTopicTitle", "打开关联话题：{title}", { title: primaryTitle });
+      if (wdTopicBtn.title !== btnTip) wdTopicBtn.title = btnTip;
+      if (wdTopicBtn.getAttribute("aria-label") !== btnTip) wdTopicBtn.setAttribute("aria-label", btnTip);
+    }
+    if (wdTopicLabel) setText(wdTopicLabel, primaryTitle);
+    if (wdTopicCount) {
+      if (multi) {
+        setText(wdTopicCount, `+${list.length - 1}`);
+        wdTopicCount.hidden = false;
+      } else {
+        setText(wdTopicCount, "");
+        wdTopicCount.hidden = true;
+      }
+    }
+    if (wdTopicList && sig !== wdLinkedTopicsSig) {
+      wdLinkedTopicsSig = sig;
+      if (multi) {
+        const html = list.map((t, idx) => {
+          const ttl = String(t.title || "").trim() || fallbackLbl;
+          const timeTxt = t.latestAt ? when(t.latestAt) : "";
+          return `<button type="button" class="wd-topic-item${idx === 0 ? " is-primary" : ""}" data-wd-thread-root="${esc(t.rootId)}" title="${esc(ttl)}"><span class="wd-topic-item-title">${esc(ttl)}</span>${timeTxt ? `<span class="wd-topic-item-meta">${esc(timeTxt)}</span>` : ""}</button>`;
+        }).join("");
+        setHTML(wdTopicList, html);
+      } else {
+        setHTML(wdTopicList, "");
+      }
+    }
+  }
+  function syncWdMoreSep() {
+    if (!wdMpInfoSep) return;
+    const hasInfo = !!wdMoreState.cwdText;
+    const hasBelow = !!(
+      (wdMpScreen && !wdMpScreen.hidden)
+      || (wdMpLog && !wdMpLog.hidden)
+      || (wdMpWiden && !wdMpWiden.hidden)
+      || (wdMpPopout && !wdMpPopout.hidden)
+      || (wdMpDangerGroup && !wdMpDangerGroup.hidden)
+    );
+    const showSep = hasInfo && hasBelow;
+    if (wdMpInfoSep.hidden !== !showSep) wdMpInfoSep.hidden = !showSep;
+  }
   function syncWdMoreMenuInfo() {
     if (!wdMoreMenu) return;
-    const tags = [];
-    if (wdMoreState.kindLabel) tags.push({ cls: "wd-mp-tag", text: wdMoreState.kindLabel });
-    if (wdMoreState.isCollieWorker) tags.push({ cls: "wd-mp-tag is-role", text: tx("side.byCollie", "Collie 派出") });
-    if (wdMoreState.workerName && wdMoreState.workerName !== wdMoreState.dispTitle) {
-      tags.push({ cls: "wd-mp-tag is-slug mono", text: wdMoreState.workerName });
-    }
-    if (wdMpTags) {
-      const tagsHtml = tags.map((t) => `<span class="${t.cls}">${esc(t.text)}</span>`).join("");
-      setHTML(wdMpTags, tagsHtml);
-      if (wdMpTags.hidden !== !tags.length) wdMpTags.hidden = !tags.length;
-    }
-    const metaStr = wdMoreState.modelText || "";
-    if (wdMpMeta) {
-      setText(wdMpMeta, metaStr);
-      if (wdMpMeta.hidden !== !metaStr) wdMpMeta.hidden = !metaStr;
-    }
-    if (wdMpSummary) {
-      setText(wdMpSummary, wdMoreState.summaryText || "");
-      if (wdMpSummary.hidden !== !wdMoreState.summaryText) wdMpSummary.hidden = !wdMoreState.summaryText;
-    }
     if (wdMpCwd && wdMpCwdText) {
       setText(wdMpCwdText, wdMoreState.cwdText || "");
       if (wdMpCwd.dataset.cwd !== (wdMoreState.rawCwd || "")) wdMpCwd.dataset.cwd = wdMoreState.rawCwd || "";
       if (wdMpCwd.hidden !== !wdMoreState.cwdText) wdMpCwd.hidden = !wdMoreState.cwdText;
     }
-    const hasInfo = !!(tags.length || metaStr || wdMoreState.summaryText || wdMoreState.cwdText);
+    const hasInfo = !!wdMoreState.cwdText;
     if (wdMpInfo && wdMpInfo.hidden !== !hasInfo) wdMpInfo.hidden = !hasInfo;
-    if (wdMpInfoSep && wdMpInfoSep.hidden !== !hasInfo) wdMpInfoSep.hidden = !hasInfo;
+    syncWdMoreSep();
   }
   function curWdMode() {
     if (!wdPaneId || !find(wdPaneId)) return "chat";
@@ -54538,9 +55055,6 @@
       wdInterruptBtn.hidden = !isLive;
       if (!isLive) disarmInterrupt("worker");
     }
-    if (wdMpInterject) {
-      wdMpInterject.hidden = !isLive;
-    }
     if (wdMpScreen) {
       const canToggleScreen = isLive && !isWdShell();
       wdMpScreen.hidden = !canToggleScreen;
@@ -54564,6 +55078,7 @@
     if (!isLive) disarmInterrupt("worker-more");
     syncWdStopUI();
     syncWorkerWidenUI();
+    syncWdMoreSep();
     if (wdBarEl) wdBarEl.hidden = !showModeBar;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-bar", !!showModeBar);
     syncWdSummaryBar();
@@ -55188,8 +55703,10 @@
       wdModelEl.textContent = "";
       wdModelEl.title = "";
     }
-    wdMoreState.modelText = "";
     wdHeaderModel = "";
+    wdHeaderRawModel = "";
+    wdHeaderEffort = "";
+    wdHeaderModelInfo = null;
     if (syncMenu) syncWdMoreMenuInfo();
     syncWdStatusLine();
   }
@@ -55198,7 +55715,7 @@
     if (wdModelEl) wdModelEl._key = "";
     clearWdModelDisplay(syncMenu);
   }
-  function applyWdModelDisplay(disp) {
+  function applyWdModelDisplay(disp, info = null) {
     if (wdModelEl) {
       if (disp.modelEffort) {
         setHTML(wdModelEl, `<span class="wd-model-name">${esc(disp.modelMain)}</span><span class="wd-model-effort"> · ${esc(disp.modelEffort)}</span>`);
@@ -55206,29 +55723,26 @@
         setText(wdModelEl, disp.modelMain);
       }
       wdModelEl._modelText = disp.modelStr;
-      wdModelEl.title = disp.modelStr;
+      wdModelEl.title = disp.modelTitle || disp.modelStr;
       wdModelEl.hidden = false;
     }
-    wdMoreState.modelText = disp.modelStr;
-    wdHeaderModel = wdHeaderModelName(disp);
-    syncWdMoreMenuInfo();
+    wdHeaderModel = disp.model ? String(disp.modelName || disp.modelMain || "").trim() : "";
+    wdHeaderRawModel = disp.rawModel || disp.model || "";
+    wdHeaderEffort = normalizeEffortValue(disp.effort);
+    wdHeaderModelInfo = info || null;
     syncWdStatusLine();
   }
-  function pickWdRun(v, supW) {
-    const paneRun = Array.isArray(v?.run) ? v.run : null;
-    const workerRun = Array.isArray(supW?.run) ? supW.run : null;
-    if (paneRun && paneRun.length) return paneRun;
-    if (workerRun && workerRun.length) return workerRun;
-    return paneRun || workerRun || undefined;
+  function pickWdRun(v, supW, past) {
+    return resolveWorkerRunTuple(v, supW, past);
   }
-  async function renderWdModel(v, supW) {
-    const run = pickWdRun(v, supW);
+  async function renderWdModel(v, supW, past = null) {
+    const run = pickWdRun(v, supW, past);
     // Same rule as the header label: a matched Collie worker's kind is the
     // engine it was launched with. Its model catalog (and cache key) must use
     // that plugin kind, not the underlying CLI kind reported on the pane.
-    const kind = normModelKind(supW?.kind || v?.kind);
-    const machine = v?.machine ?? supW?.machine ?? "";
-    const key = run ? [v?.pane_id || supW?.name || "", kind, machine, ...run].join("|") : "";
+    const kind = normModelKind(supW?.kind || v?.kind || past?.kind);
+    const machine = v?.machine ?? supW?.machine ?? past?.machine ?? "";
+    const key = run ? [v?.pane_id || supW?.name || past?.id || "", kind, machine, ...run].join("|") : "";
     if (wdModelKey === key) return;
     wdModelKey = key;
     if (wdModelEl) wdModelEl._key = key;
@@ -55238,17 +55752,17 @@
     }
     // A plugin catalog that does not list this kind's models gets no model
     // segment at all (rather than borrowing another engine's default).
-    const catalogMissing = (info) => !run[0] && !info?.default && !hasModelCatalog(info);
+    const catalogMissing = (info) => !run[0] && !run[1] && !info?.default && !hasModelCatalog(info);
     const isPeer = !!(v?.pane_id && hubOf(v.pane_id));
     const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
     if (cachedInfo) {
       if (catalogMissing(cachedInfo)) clearWdModelDisplay(true);
-      else applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo));
+      else applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo), cachedInfo);
       syncQuotaContext();
       return;
     }
-    if (run[0]) {
-      applyWdModelDisplay(formatRunModelDisplay(run, kind, {}));
+    if (run[0] || run[1]) {
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, {}), {});
     } else {
       clearWdModelDisplay(true);
     }
@@ -55257,7 +55771,7 @@
     if (catalogMissing(info)) {
       clearWdModelDisplay(true);
     } else {
-      applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, info), info);
     }
     syncQuotaContext();
   }
@@ -55280,8 +55794,8 @@
     if (wdSummaryEl && !wdSummaryEl.hidden) wdSummaryEl.hidden = true;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.remove("has-summary");
   }
-  // Header second line: `状态 · 引擎 · 模型`. Live run state / token summary belongs to the
-  // drawer footer bar, so it is never repeated here.
+  // Header second line: `状态 · [引擎图标] 模型 · 思考强度`. Live run state / token
+  // summary belongs to the drawer footer bar, so it is never repeated here.
   function syncWdStatusLine(ctx = wdLastStatusCtx) {
     if (!wdStatusEl || !ctx) return;
     const { status, isLive, lastErr, kind } = ctx;
@@ -55290,13 +55804,24 @@
     const stLabel = isLive
       ? (STATUS_LABEL[status] || status)
       : (status === "failed" ? tx("st.execFailed", "执行失败") : status === "error" ? tx("st.error", "出错") : tx("st.ended", "已结束"));
-    const engine = wdEngineShortLabel(kind);
-    const model = wdHeaderModel && wdHeaderModel.toLowerCase() !== engine.toLowerCase() ? wdHeaderModel : "";
     const showErr = !(isLive && status === "working") && !!lastErr;
-    const line = [stLabel, showErr ? wdShortErrText(lastErr) : "", engine, model].filter(Boolean).join(" · ");
-    const tip = [stLabel, showErr ? String(lastErr).replace(/\s+/g, " ").trim() : "", engine, model].filter(Boolean).join(" · ");
+    const badge = renderEngineModelBadge({
+      kind,
+      model: wdHeaderRawModel || wdHeaderModel,
+      effort: wdHeaderEffort,
+      info: wdHeaderModelInfo || undefined,
+      allowCatalogDefault: false,
+    });
+    const parts = [`<span class="wd-status-state">${esc(stLabel)}</span>`];
+    if (showErr) {
+      parts.push(`<span class="wd-status-sep" aria-hidden="true">·</span><span class="wd-status-err">${esc(wdShortErrText(lastErr))}</span>`);
+    }
+    if (badge.html) {
+      parts.push(`<span class="wd-status-sep" aria-hidden="true">·</span>${badge.html}`);
+    }
+    const tip = [stLabel, showErr ? String(lastErr).replace(/\s+/g, " ").trim() : "", badge.tip].filter(Boolean).join(" · ");
     if (wdStatusEl.title !== tip) wdStatusEl.title = tip;
-    setHTML(wdStatusEl, `<span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-status-txt">${esc(line)}</span>`);
+    setHTML(wdStatusEl, `<span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-status-txt">${parts.join("")}</span>`);
   }
   function syncWorkerDrawerMeta(opts = null) {
     if (!activeWorkerKey || !wdDrawer) return;
@@ -55379,7 +55904,7 @@
       if (wdCwdEl.title !== cwdDisp.fullTitle) wdCwdEl.title = cwdDisp.fullTitle;
       if (wdCwdEl.hidden !== !cwdDisp.label) wdCwdEl.hidden = !cwdDisp.label;
     }
-    renderWdModel(liveAgent, supW);
+    renderWdModel(liveAgent, supW, past);
     const popHref = isLive
       ? `#/p/${encodeURIComponent(activePane.pane_id)}`
       : past ? `#/h/${encodeURIComponent(past.id)}` : "";
@@ -55397,31 +55922,40 @@
       if (wdMpPopoutLabel) setText(wdMpPopoutLabel, popLabel);
     }
     const wtMap = computeWorkerThreadMap();
-    const linked = wdFromThread || (name ? wtMap.get(name)?.rootId || "" : "");
+    const mapped = name ? wtMap.get(name) : null;
+    const linkedThreads = Array.isArray(mapped?.threads) ? [...mapped.threads] : (mapped?.rootId ? [mapped] : []);
+    if (wdFromThread) {
+      const entries = allKnownEntries();
+      const tInfo = entries.length ? computeReplyThreads(entries) : null;
+      const resolvedFrom = tInfo ? resolveThread(tInfo, wdFromThread, wdFromThread) : null;
+      const fromRoot = resolvedFrom?.rootId || wdFromThread;
+      if (!linkedThreads.some((t) => t.rootId === fromRoot)) {
+        const srvHit = Array.isArray(sup?.topics) ? sup.topics.find((x) => x && (x.root_id === fromRoot || x.latest_id === fromRoot)) : null;
+        const fromTitle = resolvedFrom?.title || cleanTopicText(resolvedFrom?.topic) || cleanTopicText(srvHit?.topic) || cleanTopicText(srvHit?.title) || tx("worker.linkedThread", "关联话题");
+        const fromLatestAt = (+new Date(resolvedFrom?.latest?.at || srvHit?.latest_at || 0)) || 0;
+        linkedThreads.unshift({
+          rootId: fromRoot,
+          focusId: entryKey(resolvedFrom?.latest) || srvHit?.latest_id || fromRoot,
+          title: fromTitle,
+          topic: resolvedFrom?.topic || cleanTopicText(srvHit?.topic) || "",
+          list: resolvedFrom?.list || [],
+          lastMentionAt: fromLatestAt,
+          structured: true,
+          topicMatch: false,
+          totalCount: resolvedFrom?.totalCount || Number(srvHit?.total_count) || 1,
+          latestAt: fromLatestAt,
+        });
+      }
+    }
+    const primaryRoot = linkedThreads[0]?.rootId || "";
     if (wdThreadBtn) {
-      if (wdThreadBtn.hidden !== !linked) wdThreadBtn.hidden = !linked;
-      if (wdThreadBtn.dataset.wdThread !== linked) wdThreadBtn.dataset.wdThread = linked;
+      if (wdThreadBtn.hidden !== !primaryRoot) wdThreadBtn.hidden = !primaryRoot;
+      if (wdThreadBtn.dataset.wdThread !== primaryRoot) wdThreadBtn.dataset.wdThread = primaryRoot;
     }
-    if (wdMpThread) {
-      if (wdMpThread.hidden !== !linked) wdMpThread.hidden = !linked;
-      if (wdMpThread.dataset.wdThread !== linked) wdMpThread.dataset.wdThread = linked;
-    }
-    const sum = liveAgent ? agentTaskSummary(liveAgent, supW, null, chatEntries()) : { short: "", full: "" };
-    const noteText = (wdTaskTitle && wdTaskTitle !== name)
-      ? (wdTaskNote && !wdTaskTitle.includes(wdTaskNote) ? `${wdTaskTitle} · ${wdTaskNote}` : wdTaskTitle)
-      : (sum.full || sum.short || supW?.task || supW?.last_report || wdTaskNote || "");
-    const cleanSummary = noteText && noteText.trim() !== dispTitle.trim() ? noteText : "";
-    wdMoreState.kindLabel = kl;
-    wdMoreState.isCollieWorker = showRole;
-    wdMoreState.workerName = name;
-    wdMoreState.dispTitle = dispTitle;
+    syncWdLinkedTopics(linkedThreads);
     wdMoreState.cwdText = cwdTxt;
     wdMoreState.rawCwd = rawCwd;
-    wdMoreState.summaryText = cleanSummary;
     syncWdSummaryBar();
-    if (wdModelEl && !wdModelEl.hidden && (wdModelEl._modelText || wdModelEl.textContent)) {
-      wdMoreState.modelText = wdModelEl._modelText || wdModelEl.textContent;
-    }
     syncWdMoreMenuInfo();
     if (wdGoneEl && !wdGoneEl.hidden) wdGoneEl.hidden = true;
     applyWdModeUI();
@@ -56454,6 +56988,7 @@
       disarmInterrupt("worker");
       disarmInterrupt("worker-more");
       closeWdMoreMenu();
+      closeWdTopicMenu();
       wdPeekMode = "";
       resetWdModel();
     }
@@ -56622,6 +57157,7 @@
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
     closeWdMoreMenu({ immediate: true });
+    closeWdTopicMenu({ immediate: true });
     if (wdModelEl) wdModelEl._key = "";
     wdPeekMode = "";
     const ae = document.activeElement;
@@ -56906,6 +57442,82 @@
       openWorkerDrawerStream();
     });
     wdThreadBtn?.addEventListener("click", () => openLinkedWorkerThread(wdThreadBtn.dataset.wdThread || ""));
+    if (wdTopicBtn && wdTopicMenu) {
+      wdTopicBtn.addEventListener("click", () => {
+        if (wdLinkedThreads.length === 1) {
+          openLinkedWorkerThread(wdLinkedThreads[0].rootId);
+          return;
+        }
+        if (wdLinkedThreads.length < 2) return;
+        pinPopoverForClose(wdTopicMenu);
+        if (typeof wdTopicMenu.showPopover === "function") return;
+        const willOpen = !wdTopicMenu.classList.contains("is-open");
+        wdTopicMenu.classList.toggle("is-open", willOpen);
+        wdTopicBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+        if (willOpen) { releasePopoverClosePin(wdTopicMenu); positionWdTopicMenuFallback(); }
+        else { pinPopoverForClose(wdTopicMenu); clearWdTopicInlinePos(); }
+      });
+      wdTopicBtn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowDown" || wdLinkedThreads.length < 2) return;
+        e.preventDefault();
+        if (!isWdTopicMenuOpen()) {
+          if (typeof wdTopicMenu.showPopover === "function") {
+            try { wdTopicMenu.showPopover(); } catch {}
+          } else {
+            wdTopicMenu.classList.add("is-open");
+            wdTopicBtn.setAttribute("aria-expanded", "true");
+            releasePopoverClosePin(wdTopicMenu);
+            positionWdTopicMenuFallback();
+          }
+        }
+        wdTopicList?.querySelector?.(".wd-topic-item")?.focus?.({ preventScroll: true });
+      });
+      wdTopicMenu.addEventListener("toggle", (ev) => {
+        const isOpen = ev.newState === "open";
+        if (wdLinkedThreads.length >= 2) wdTopicBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        if (isOpen) {
+          releasePopoverClosePin(wdTopicMenu);
+          positionWdTopicMenuFallback();
+        } else {
+          if (wdDrawer.hidden || !activeWorkerKey) releasePopoverClosePin(wdTopicMenu);
+          else pinPopoverForClose(wdTopicMenu);
+          wdTopicClosedAt = performance.now();
+          clearWdTopicInlinePos();
+        }
+      });
+      wdTopicMenu.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeWdTopicMenu();
+          wdTopicBtn?.focus?.({ preventScroll: true });
+          return;
+        }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+        const items = [...(wdTopicList?.querySelectorAll?.(".wd-topic-item") || [])].filter((el) => !el.disabled);
+        if (!items.length) return;
+        const cur = items.indexOf(document.activeElement);
+        const next = e.key === "Home" ? 0
+          : e.key === "End" ? items.length - 1
+          : cur < 0 ? (e.key === "ArrowUp" ? items.length - 1 : 0)
+          : (cur + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+        e.preventDefault();
+        items[next]?.focus?.({ preventScroll: true });
+      });
+      wdTopicList?.addEventListener("click", (e) => {
+        const btn = e.target?.closest?.(".wd-topic-item[data-wd-thread-root]");
+        if (!btn) return;
+        const rootId = btn.dataset.wdThreadRoot || "";
+        closeWdTopicMenu();
+        openLinkedWorkerThread(rootId);
+      });
+      document.addEventListener("pointerdown", (e) => {
+        if (typeof wdTopicMenu.showPopover === "function" || !isWdTopicMenuOpen()) return;
+        const t = e.target;
+        if (t && (wdTopicMenu.contains?.(t) || wdTopicBtn.contains?.(t))) return;
+        closeWdTopicMenu();
+      }, true);
+    }
     wdInterruptBtn?.addEventListener("click", () => {
       if (!wdPaneId) return;
       triggerArmedInterrupt("worker", wdInterruptBtn, wdPaneId, () => {
@@ -56950,24 +57562,6 @@
         } catch {
           toast(tx("worker.moreCwdCopyFail", "复制工作目录失败"), "attn");
         }
-      });
-      wdMpInterject?.addEventListener("click", () => {
-        closeWdMoreMenu();
-        if (!wdPaneId) return;
-        setWdTodoOpen(false);
-        const wasAtBottom = wdThreadEl && nearBottom(wdThreadEl);
-        wdComposerOpen = true;
-        syncWorkerComposerUI();
-        syncWorkerSendBtn();
-        if (wasAtBottom && wdThreadEl && typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(() => { if (wdThreadEl) wdThreadEl.scrollTop = wdThreadEl.scrollHeight; });
-        }
-        wdInputEl?.focus({ preventScroll: true });
-      });
-      wdMpThread?.addEventListener("click", () => {
-        const rootId = wdMpThread.dataset.wdThread || wdThreadBtn?.dataset.wdThread || "";
-        closeWdMoreMenu();
-        openLinkedWorkerThread(rootId);
       });
       wdMpScreen?.addEventListener("click", () => {
         closeWdMoreMenu();
@@ -57196,12 +57790,18 @@
       if (e.key !== "Escape" || !activeWorkerKey || wdDrawer.hidden) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
+      if (isWdTopicMenuOpen()) {
+        e.preventDefault();
+        closeWdTopicMenu();
+        wdTopicBtn?.focus?.({ preventScroll: true });
+        return;
+      }
       if (isWdMoreOpen()) {
         e.preventDefault();
         closeWdMoreMenu();
         return;
       }
-      if (performance.now() - wdMoreClosedAt < 80) return;
+      if (performance.now() - wdMoreClosedAt < 80 || performance.now() - wdTopicClosedAt < 80) return;
       e.preventDefault();
       if (wdDockWrapEl?.classList?.contains?.("is-todo-open")) {
         const returnFocus = wdTodoSheetEl?.contains?.(document.activeElement);
@@ -63021,6 +63621,7 @@
       );
       if (drawerMatches) {
         closeWdMoreMenu({ immediate: true });
+        closeWdTopicMenu({ immediate: true });
         closeWorkerDrawer();
       }
       const detailMatches = view === "pane" && current && (
@@ -63265,7 +63866,10 @@
     const list = info.models || [];
     const def = defaultModelName(info);
     mSel.innerHTML = `<option value="" data-short="${esc(def ? tx("collie.defaultModelShort", "默认 · {name}", { name: def }) : tx("common.defaultModel", "默认模型"))}" data-sub="${esc(def ? tx("collie.nowModel", "现在是 {name}", { name: def }) : tx("collie.agentOwnSettingShort", "agent 自己的设置"))}">${esc(def ? tx("collie.defaultWithVal", "默认（{val}）", { val: def }) : tx("common.default", "默认"))}</option>` +
-      list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(m.label && m.label !== m.id ? m.id : "")}">${esc(m.label || m.id)}</option>`).join("");
+      list.map((m) => {
+        const disp = friendlyCatalogModelName(m) || m.id;
+        return `<option value="${esc(m.id)}" data-sub="${esc(disp && disp !== m.id ? m.id : "")}">${esc(disp)}</option>`;
+      }).join("");
     mSel.value = same && list.some((m) => m.id === keep.model) ? keep.model : "";
     fillLaunchEfforts(info, same ? keep.effort : "");
     syncPick(mSel);

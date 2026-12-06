@@ -1734,6 +1734,7 @@
   guardPopoverClosePin($("#peer-mode-popover"));
   guardPopoverClosePin($("#peer-action-popover"));
   guardPopoverClosePin($("#wd-more-menu"));
+  guardPopoverClosePin($("#wd-topic-menu"));
   let peerPanelAnim = null;
   let peerTabResizeObserver = null;
   let peerHistoryHighlightTimer = 0;

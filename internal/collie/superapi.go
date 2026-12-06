@@ -209,6 +209,16 @@ func clipWorkerSummaryRunes(s string, maxRunes int) string {
 	return s
 }
 
+func normalizeWorkerViewMeta(cp *Worker) {
+	if cp == nil {
+		return
+	}
+	model, effort, run := resolveWorkerEffectiveRun(cp)
+	cp.Model = model
+	cp.Effort = effort
+	cp.Run = run
+}
+
 func slimEndedWorkerView(cp *Worker) {
 	if cp == nil {
 		return
@@ -322,6 +332,7 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	for _, w := range sp.st.Workers {
 		if !w.Ended || time.Since(w.CreatedAt) < 12*time.Hour {
 			cp := *w
+			normalizeWorkerViewMeta(&cp)
 			cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
 			slimEndedWorkerView(&cp)
 			v.Workers = append(v.Workers, &cp)
@@ -2600,10 +2611,7 @@ func (s *Server) superWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	cp := *wk
 	cp.WorkspaceHistory = slices.Clone(wk.WorkspaceHistory)
-	if wk.Run != nil {
-		run := *wk.Run
-		cp.Run = &run
-	}
+	normalizeWorkerViewMeta(&cp)
 	if wk.IdleSince != nil {
 		t := *wk.IdleSince
 		cp.IdleSince = &t

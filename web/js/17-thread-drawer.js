@@ -866,10 +866,21 @@
     c.threadWorkersWeak.set(th, out);
     return out;
   }
+  function compareWorkerThreadCand(a, b) {
+    if (a.topicMatch !== b.topicMatch) return a.topicMatch ? -1 : 1;
+    if (a.lastMentionAt !== b.lastMentionAt) return b.lastMentionAt - a.lastMentionAt;
+    if (a.structured !== b.structured) return a.structured ? -1 : 1;
+    const aMulti = (a.totalCount || 0) >= 3, bMulti = (b.totalCount || 0) >= 3;
+    if (aMulti !== bMulti) return aMulti ? -1 : 1;
+    if (a.latestAt !== b.latestAt) return b.latestAt - a.latestAt;
+    return String(a.rootId || "").localeCompare(String(b.rootId || ""));
+  }
   function computeWorkerThreadMap(threadInfo = null, allEntries = null) {
     const entries = allEntries || allKnownEntries();
-    if (!entries.length) return new Map();
-    const cacheKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}`;
+    const srvTopics = Array.isArray(sup?.topics) ? sup.topics : [];
+    if (!entries.length && !srvTopics.length) return new Map();
+    const topicsSig = srvTopics.length ? srvTopics.map((t) => `${t?.root_id || ""}:${t?.total_count || 0}:${t?.latest_id || ""}`).join(",") : "";
+    const cacheKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${topicsSig}`;
     if (!threadInfo && _workerThreadMapCache.val && _workerThreadMapCache.key === cacheKey) {
       return _workerThreadMapCache.val;
     }
@@ -880,39 +891,87 @@
       if (!threadInfo) _workerThreadMapCache = { key: cacheKey, val: out };
       return out;
     }
+    const byWorker = new Map(); // workerName -> Map<rootId, cand>
+    const addCand = (workerName, cand) => {
+      if (!workerName || !cand?.rootId) return;
+      let m = byWorker.get(workerName);
+      if (!m) { m = new Map(); byWorker.set(workerName, m); }
+      const prev = m.get(cand.rootId);
+      if (!prev || compareWorkerThreadCand(cand, prev) < 0) m.set(cand.rootId, cand);
+    };
+    const seenTopicKeysByWorker = new Map();
+    const noteTopicKey = (workerName, tk) => {
+      if (!workerName || !tk) return;
+      let s = seenTopicKeysByWorker.get(workerName);
+      if (!s) { s = new Set(); seenTopicKeysByWorker.set(workerName, s); }
+      s.add(tk);
+    };
     for (const th of (info.allThreads || info.threads).values()) {
       const workers = extractThreadWorkers(th, info, entries, wCtx);
       if (!workers.length) continue;
       const latestAt = +new Date(th.latest?.at || 0) || 0;
       const focusId = entryKey(th.latest) || th.rootId;
+      const thTopicKey = th.topicKey || normalizeTopicKey(th.topic);
       for (const w of workers) {
         const wRec = wCtx.workerByName.get(w.name);
         const wTopicKey = normalizeTopicKey(wRec?.topic);
-        const topicMatch = !!(wTopicKey && (th.topicKey || normalizeTopicKey(th.topic)) === wTopicKey);
-        const cand = {
+        const topicMatch = !!(wTopicKey && thTopicKey === wTopicKey);
+        addCand(w.name, {
           rootId: th.rootId,
           focusId,
-          title: th.title,
+          title: th.title || cleanTopicText(th.topic) || "",
+          topic: th.topic || "",
           list: th.list,
           lastMentionAt: w.lastMentionAt || latestAt,
           structured: !!w.structured,
           topicMatch,
           totalCount: th.totalCount,
           latestAt,
-        };
-        const prev = out.get(w.name);
-        if (!prev) {
-          out.set(w.name, cand);
-          continue;
-        }
-        const better =
-          cand.topicMatch !== prev.topicMatch ? cand.topicMatch
-          : cand.lastMentionAt !== prev.lastMentionAt ? cand.lastMentionAt > prev.lastMentionAt
-          : cand.structured !== prev.structured ? cand.structured
-          : (cand.totalCount >= 3) !== (prev.totalCount >= 3) ? cand.totalCount >= 3
-          : cand.latestAt > prev.latestAt;
-        if (better) out.set(w.name, cand);
+        });
+        if (thTopicKey) noteTopicKey(w.name, thTopicKey);
       }
+    }
+    // Also fold in server-indexed older topics outside the loaded entry window.
+    for (let i = 0; i < srvTopics.length; i++) {
+      const st = srvTopics[i];
+      if (!st || !st.root_id) continue;
+      const topicStr = cleanTopicText(st.topic);
+      const totalCount = Math.max(1, Number(st.total_count) || 1);
+      if (!topicStr && totalCount < 2) continue;
+      const stTk = normalizeTopicKey(topicStr);
+      const mappedRoot = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
+      const rootId = mappedRoot || st.root_id;
+      const latestAt = +new Date(st.latest_at || 0) || 0;
+      const title = topicStr || cleanTopicText(st.title) || tx("drawer.threadTitle", "话题线");
+      const names = new Set();
+      if (Array.isArray(st.workers)) for (const wn of st.workers) if (wn && wn !== ROUTER) names.add(wn);
+      if (stTk) for (const [wn] of (wCtx.workersByTopic.get(stTk) || [])) names.add(wn);
+      if (st.root_id) for (const [wn] of (wCtx.workersByOriginEntry.get(st.root_id) || [])) names.add(wn);
+      for (const wn of names) {
+        if (!wCtx.workerByName.has(wn) && !wCtx.liveAgentByName.has(wn)) continue;
+        if (byWorker.get(wn)?.has(rootId)) continue;
+        if (stTk && seenTopicKeysByWorker.get(wn)?.has(stTk)) continue;
+        const wRec = wCtx.workerByName.get(wn);
+        const wTopicKey = normalizeTopicKey(wRec?.topic);
+        const topicMatch = !!(wTopicKey && stTk === wTopicKey);
+        addCand(wn, {
+          rootId,
+          focusId: st.latest_id || rootId,
+          title,
+          topic: topicStr,
+          list: [],
+          lastMentionAt: latestAt,
+          structured: true,
+          topicMatch,
+          totalCount,
+          latestAt,
+        });
+        if (stTk) noteTopicKey(wn, stTk);
+      }
+    }
+    for (const [wName, candByRoot] of byWorker.entries()) {
+      const threads = [...candByRoot.values()].sort(compareWorkerThreadCand);
+      if (threads.length) out.set(wName, { ...threads[0], threads });
     }
     if (!threadInfo) _workerThreadMapCache = { key: cacheKey, val: out };
     return out;
@@ -941,8 +1000,10 @@
     tdWorkersEl.innerHTML = list.map((w) => {
       const disp = w.label || w.name;
       const stLabel = STATUS_LABEL[w.status] || (w.ended ? tx("st.stopped", "已停止") : w.status);
-      const kindLabel = KIND_LABEL[w.kind] || w.kind || "";
-      const metaTip = [w.name, kindLabel, stLabel].filter(Boolean).join(" · ");
+      const wRec = getWorkerLookup().byName.get(w.name);
+      const liveA = w.pane ? find(w.pane) : null;
+      const badge = renderEngineModelBadge({ kind: wRec?.kind || w.kind, run: resolveWorkerRunTuple(liveA, wRec, null), machine: liveA?.machine ?? wRec?.machine ?? "" });
+      const metaTip = [w.name, badge.tip || engineDisplayName(w.kind), stLabel].filter(Boolean).join(" · ");
       const goal = w.task ? extractGoalFromTask(w.task).goal : "";
       const tip = w.last_error ? `${metaTip} — ${w.last_error}` : (goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip);
       const cls = `td-worker${w.ended ? " is-ended" : ""}${w.href ? "" : " is-static"}${w.status === "error" ? " is-error" : w.status === "retrying" ? " is-retrying" : ""}`;

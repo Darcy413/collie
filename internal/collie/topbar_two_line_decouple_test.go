@@ -404,9 +404,9 @@ for (const bundlePath of ["web/app.js", "docs/demo/app.js"]) {
   assert.equal(getEl("#collie-head-human").textContent, "Thinking…", bundlePath + ": EN working text");
   assert.equal(getEl("#collie-head-model").textContent, "Default model", bundlePath + ": EN model stays locked");
 
-  // 4) Cold-start prefix stripping, cross-kind catalog warmup (deduplicated), 12px engine icon, and explicit effort
+  // 4) Cold-start prefix & date-stamp stripping, cross-kind catalog warmup (deduplicated), 12px engine icon, and explicit effort
   I.setLang("zh");
-  assert.equal(T.onbHumanModelId("gateway:42:model-omega-261118"), "Model Omega 261118", bundlePath + ": strips generic qualified prefix");
+  assert.equal(T.onbHumanModelId("gateway:42:model-omega-261118"), "Model Omega", bundlePath + ": strips generic qualified prefix and trailing 6-digit date stamp");
   assert.equal(T.onbHumanModelId("provider/org-tier:12:model-alpha-high"), "Model Alpha (High)", bundlePath + ": strips slash + qualified prefix and formats effort");
 
   T.clearModels();
@@ -433,9 +433,10 @@ for (const bundlePath of ["web/app.js", "docs/demo/app.js"]) {
   T.setSettings({ router_kind: "claude-custom", router_model: "gateway:42:model-omega-261118", router_effort: "high" });
   T.renderCollieHead();
 
-  // Immediately on cold start (before catalog fetch resolves): never exposes "gateway:42:", shows icon + effort inline
+  // Immediately on cold start (before catalog fetch resolves): never exposes "gateway:42:" or date stamp, shows icon + effort inline
   assert.ok(!getEl("#collie-head-model").textContent.includes("gateway") && !getEl("#collie-head-model").textContent.includes(":42:"), bundlePath + ": cold start must never expose qualified prefix: " + getEl("#collie-head-model").textContent);
-  assert.equal(getEl("#collie-head-model").textContent, "Model Omega 261118", bundlePath + ": cold fallback renders clean short model name");
+  assert.equal(getEl("#collie-head-model").textContent, "Model Omega", bundlePath + ": cold fallback renders clean short model name");
+  assert.equal(getEl("#collie-head-model").title, "gateway:42:model-omega-261118", bundlePath + ": hover title preserves exact raw model ID");
   assert.equal(getEl("#collie-head-eng").hidden, false, bundlePath + ": engine icon visible on Row 2");
   assert.equal(getEl("#collie-head-eng").innerHTML, T.engineGlyph("claude-custom"), bundlePath + ": engine icon uses plugin glyph mapping");
   assert.equal(getEl("#collie-head-effort").hidden, false, bundlePath + ": explicit effort visible inline");
@@ -474,7 +475,7 @@ for (const bundlePath of ["web/app.js", "docs/demo/app.js"]) {
     workers: [],
   });
   T.renderCollieHead();
-  assert.ok(getEl("#collie-head-model").textContent.includes("Model Beta 261201") && !getEl("#collie-head-model").textContent.includes("org-tier"), bundlePath + ": pending target name strips qualified prefix");
+  assert.ok(getEl("#collie-head-model").textContent.includes("Model Beta") && !getEl("#collie-head-model").textContent.includes("org-tier") && !getEl("#collie-head-model").textContent.includes("261201"), bundlePath + ": pending target name strips qualified prefix and date stamp");
   assert.equal(getEl("#collie-head-effort").hidden, true, bundlePath + ": pending switch hides effort suffix");
 
   // Built-in engine icon + hidden effort when unset or already embedded in label

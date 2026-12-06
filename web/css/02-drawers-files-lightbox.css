@@ -717,9 +717,57 @@ body.dragging { cursor: col-resize; user-select: none; }
   overflow-wrap: anywhere; color: var(--fg-2);
 }
 
+/* Worker topbar linked-topic entry (0 hidden, 1 direct jump, 2+ popover menu) */
+.wd-topic-btn {
+  display: inline-flex; align-items: center; gap: 4.5px;
+  height: 28px; min-block-size: 28px; max-width: 156px;
+  padding: 0 8px; margin-right: 2px; border: 0; border-radius: 8px;
+  background: var(--bg-2); color: var(--fg-2);
+  font: 500 12px/1 var(--sans); letter-spacing: -.005em; white-space: nowrap;
+  min-width: 0; flex: 0 1 auto; cursor: pointer; touch-action: manipulation;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.wd-topic-btn[hidden] { display: none !important; }
+.wd-topic-btn:hover,
+.wd-topic-btn[aria-expanded="true"] { background: var(--bg-3); color: var(--fg); }
+.wd-topic-btn:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 54%, transparent); outline-offset: -2px; }
+:root[data-theme="dark"] .wd-topic-btn { background: var(--bg-3); }
+:root[data-theme="dark"] .wd-topic-btn:hover,
+:root[data-theme="dark"] .wd-topic-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--fg) 12%, var(--bg-3)); color: var(--fg); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .wd-topic-btn { background: var(--bg-3); }
+  :root:not([data-theme="light"]) .wd-topic-btn:hover,
+  :root:not([data-theme="light"]) .wd-topic-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--fg) 12%, var(--bg-3)); color: var(--fg); }
+}
+.wd-topic-ico {
+  width: 12px; height: 12px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.85;
+  stroke-linecap: round; stroke-linejoin: round; opacity: .72;
+}
+.wd-topic-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wd-topic-count { flex: none; font-size: 11px; font-weight: 550; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.wd-topic-count[hidden] { display: none !important; }
+.wd-topic-list { display: grid; gap: 2px; }
+.wd-topic-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-block-size: 34px;
+  padding: 6px 9px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--fg); text-align: left;
+  font: 500 12.5px/1.35 var(--sans); cursor: pointer; touch-action: manipulation;
+  transition: background .12s, color .12s;
+}
+.wd-topic-item:hover,
+.wd-topic-item:focus-visible { background: var(--bg-2); outline: none; }
+.wd-topic-item.is-primary .wd-topic-item-title { font-weight: 600; }
+.wd-topic-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wd-topic-item-meta { flex: none; font-size: 11px; font-weight: 450; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 1000px) and (min-width: 761px) {
+  .wd-topic-btn { max-width: 136px; }
+}
+
 /* Mobile worker overflow popover (Top-Layer popover="auto", compositor-only) */
 .wd-more-btn[aria-expanded="true"] { background: var(--bg-2); color: var(--fg); }
-.wd-more-pop[popover] {
+.wd-more-pop[popover],
+.wd-topic-pop[popover] {
   margin: 0; padding: 6px;
   min-width: 224px; max-width: min(292px, calc(100vw - 24px));
   border: 1px solid var(--line); border-radius: 13px;
@@ -728,26 +776,38 @@ body.dragging { cursor: col-resize; user-select: none; }
   box-sizing: border-box; overflow: hidden;
   contain: layout style;
 }
-:root[data-theme="dark"] .wd-more-pop[popover] {
+.wd-topic-pop[popover] {
+  min-width: 220px; max-width: min(312px, calc(100vw - 24px));
+  max-height: min(320px, calc(var(--vh, 100dvh) - 120px));
+  overflow-y: auto; overscroll-behavior: contain;
+}
+:root[data-theme="dark"] .wd-more-pop[popover],
+:root[data-theme="dark"] .wd-topic-pop[popover] {
   background: #1d1d22; border-color: rgba(255, 255, 255, .10);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .48), 0 1px 4px rgba(0, 0, 0, .28);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .wd-more-pop[popover] {
+  :root:not([data-theme="light"]) .wd-more-pop[popover],
+  :root:not([data-theme="light"]) .wd-topic-pop[popover] {
     background: #1d1d22; border-color: rgba(255, 255, 255, .10);
     box-shadow: 0 10px 30px rgba(0, 0, 0, .48), 0 1px 4px rgba(0, 0, 0, .28);
   }
 }
 .wd-more-pop[popover]::backdrop { display: none; }
+.wd-topic-pop[popover]::backdrop { display: none; }
 .wd-more-pop[popover]:is(:popover-open, .\:popover-open),
-.wd-more-pop.is-open { display: block; }
+.wd-more-pop.is-open,
+.wd-topic-pop[popover]:is(:popover-open, .\:popover-open),
+.wd-topic-pop.is-open { display: block; }
 @media (prefers-reduced-motion: no-preference) {
-  .wd-more-pop[popover] {
+  .wd-more-pop[popover],
+  .wd-topic-pop[popover] {
     opacity: 0;
     transition: opacity .12s ease, display .12s, overlay .12s;
     transition-behavior: allow-discrete;
   }
-  .wd-more-pop[popover]:is(:popover-open, .\:popover-open) {
+  .wd-more-pop[popover]:is(:popover-open, .\:popover-open),
+  .wd-topic-pop[popover]:is(:popover-open, .\:popover-open) {
     opacity: 1; transition-duration: .10s;
     will-change: opacity;
     @starting-style { opacity: 0; }
@@ -755,49 +815,36 @@ body.dragging { cursor: col-resize; user-select: none; }
 }
 @supports (position-area: block-end) {
   .workerpane:not(.is-sheet-opening):not(.is-dragging):not(.is-closing) .wd-more-btn { anchor-name: --wd-more-anchor; }
+  .workerpane:not(.is-sheet-opening):not(.is-dragging):not(.is-closing) .wd-topic-btn { anchor-name: --wd-topic-anchor; }
   .workerpane.is-sheet-closing .wd-more-btn { anchor-name: none; }
-  /* Keep anchor geometry active for the whole exit fade: the popover leaves
-     :popover-open immediately on close while the opacity transition still
-     paints it. Gating these declarations on :popover-open made the closing
-     menu collapse to the static origin (0,0) before the JS close-pin ran.
-     Mirrors the ungated .pm-pop anchor block. */
-  .wd-more-pop[popover] {
-    position-anchor: --wd-more-anchor;
+  .workerpane.is-sheet-closing .wd-topic-btn { anchor-name: none; }
+  /* Keep anchor geometry active for the whole exit fade so the popover stays pinned. */
+  .wd-more-pop[popover],
+  .wd-topic-pop[popover] {
     inset: auto; margin: 6px 0 0;
     position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }
+  .wd-more-pop[popover] { position-anchor: --wd-more-anchor; }
+  .wd-topic-pop[popover] { position-anchor: --wd-topic-anchor; }
 }
 @supports not (position-area: block-end) {
-  .wd-more-pop[popover] {
+  .wd-more-pop[popover],
+  .wd-topic-pop[popover] {
     position: fixed; inset: auto; margin: 0;
   }
 }
-.wd-mp-info { display: grid; gap: 5px; padding: 6px 9px 7px; }
+.wd-mp-info { display: grid; gap: 4px; padding: 3px 4px 4px; }
 .wd-mp-info[hidden] { display: none !important; }
-.wd-mp-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.wd-mp-tags[hidden] { display: none !important; }
-.wd-mp-tag {
-  display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
-  background: var(--bg-2); border: 1px solid var(--line); color: var(--fg-2);
-  font-size: 11px; font-weight: 500; line-height: 1.35;
-}
-.wd-mp-tag.is-role { color: var(--fg-3); }
-.wd-mp-tag.is-slug { font-size: 10.5px; color: var(--fg-3); }
-.wd-head .wd-meta #wd-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
-.wd-head .wd-meta .wd-status-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.wd-mp-meta {
-  font-size: 11.5px; line-height: 1.4; color: var(--fg-3);
-  overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
-}
-.wd-mp-meta[hidden] { display: none !important; }
-.wd-mp-summary {
-  font-size: 12px; line-height: 1.45; color: var(--fg-2);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-.wd-mp-summary[hidden] { display: none !important; }
+.wd-head .wd-meta #wd-status { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.wd-head .wd-meta .wd-status-txt { display: inline-flex; align-items: center; gap: 5px; overflow: hidden; min-width: 0; max-width: 100%; }
+.wd-head .wd-meta .wd-status-state { flex: none; white-space: nowrap; }
+.wd-head .wd-meta .wd-status-sep { flex: none; opacity: .52; }
+.wd-head .wd-meta .wd-status-err { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wd-head .wd-meta .wd-status-txt > .eng-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .wd-mp-cwd {
   display: flex; align-items: flex-start; gap: 6px; width: 100%;
-  margin-top: 2px; padding: 5px 7px; border: 0; border-radius: 7px;
+  padding: 5px 7px; border: 0; border-radius: 7px;
   background: var(--bg-2); color: var(--fg-2); text-align: left;
   font-size: 11.5px; line-height: 1.4; cursor: pointer; touch-action: manipulation;
   transition: background .12s, color .12s;
@@ -1911,6 +1958,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   }
   .wd-head .wd-meta > #wd-model .wd-model-effort { display: none; }
   .wd-head-acts { gap: 2px; }
+  .wd-topic-btn { max-width: 108px; padding: 0 7px; gap: 4px; font-size: 11.5px; }
   #wd-thread-btn, #wd-interrupt, #wd-popout { display: none !important; }
   #wd-stop-session { display: none !important; }
   .wd-bar { padding: 0 12px 0 16px; }
@@ -1952,6 +2000,8 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 @media (max-width: 480px) {
   .fv-head .fv-lang, .wd-head .wd-role { display: none; }
   .sd-act-btn, .fv-act-btn, .fv-copy-btn { min-inline-size: 32px; min-block-size: 32px; width: 32px; height: 32px; }
+  .wd-topic-btn { max-width: 90px; padding: 0 6px; }
+  .wd-head.has-back .wd-topic-btn { max-width: 78px; }
 }
 @media (max-width: 760px) and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .drawer-scrim,

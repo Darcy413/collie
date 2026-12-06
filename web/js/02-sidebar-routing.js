@@ -16,12 +16,27 @@
     return { text, html };
   }
   function itemSpec(v, workerThreadMap = null, allEntries = null) {
-    const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
-    const named = v.is_agent && v.name !== ROUTER && !isWorker(v.name) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
-    const sub = v.name === ROUTER ? tx("side.routerBlockedSub", "Collie 停在一个对话框上")
-      : v.is_agent ? `${named}${KIND_LABEL[v.kind] || v.kind} · ${where}${base(tilde(v.cwd))}` : where + tilde(v.cwd);
-    const label = v.is_agent ? title(v) : v.workspace_label || base(tilde(v.cwd));
     const isRealAgent = v.is_agent && v.name !== ROUTER;
+    const supW = isRealAgent ? findWorkerForAgent(v) : null;
+    const effKind = isRealAgent
+      ? ((supW?.kind && !KIND_LABEL[supW.kind] && supW.kind !== v.kind) ? supW.kind : (v.kind || supW?.kind || ""))
+      : (v.kind || "");
+    const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
+    const named = isRealAgent && !isWorker(v.name) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
+    const engBadge = isRealAgent
+      ? renderEngineModelBadge({
+        kind: effKind,
+        run: resolveWorkerRunTuple(v, supW, null),
+        machine: v.machine ?? supW?.machine ?? "",
+        omitIcon: true,
+        className: "eng-meta-sm",
+      })
+      : { html: "", text: "", tip: "", engineName: "" };
+    const locTail = `${where}${base(tilde(v.cwd))}`;
+    const subParts = [engBadge.text, locTail].filter(Boolean);
+    const sub = v.name === ROUTER ? tx("side.routerBlockedSub", "Collie 停在一个对话框上")
+      : v.is_agent ? `${named}${subParts.join(" · ") || engBadge.engineName || ""}` : where + tilde(v.cwd);
+    const label = v.is_agent ? title(v) : v.workspace_label || base(tilde(v.cwd));
     const workerLbl = isRealAgent ? agentLabelOf(v) : "";
     const hasAlias = !!(workerLbl && v.name && workerLbl !== v.name);
     const entries = isRealAgent ? (allEntries || chatEntries()) : null;
@@ -30,13 +45,14 @@
     const lastErr = (effStatus === "error" || effStatus === "retrying") ? effectiveAgentLastError(v) : "";
     const hasStBadge = effStatus === "error" || effStatus === "retrying";
     const stBadgeText = hasStBadge ? (STATUS_LABEL[effStatus] || effStatus) : "";
-    const sum = isRealAgent ? agentTaskSummary(v, findWorkerForAgent(v), linked, entries) : null;
+    const sum = isRealAgent ? agentTaskSummary(v, supW, linked, entries) : null;
     const sumText = sum && sum.short && !isRedundantWithLabel(sum.short, label) ? sum.short : "";
     const sumFull = sumText ? (sum.full || sumText) : "";
     const nameTip = hasAlias ? `${label} (${v.name})` : label;
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
     const todoInfo = (isRealAgent && effStatus === "working") ? formatSidebarTodo(v.todo) : null;
-    const baseCardTitle = sub && sub !== sumFull ? `${nmTitle} · ${sub}` : nmTitle;
+    const tipMeta = isRealAgent ? [engBadge.tip, locTail].filter(Boolean).join(" · ") : sub;
+    const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
     const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
@@ -45,7 +61,7 @@
     let subHtml = null; // when set, the .sub line renders this rich inner HTML
     let subCls = sumText ? "sub item-sum" : "sub";
     let subText = sumText || sub;
-    let subTitle = sumFull || "";
+    let subTitle = sumFull || (isRealAgent && !sumText ? tipMeta : "");
     if (effStatus === "error") {
       subCls = "sub";
       subText = tx("side.errInterruptedSub", "已中断，点开查看");
@@ -75,6 +91,10 @@
       subHtml = todoInfo.html;
       subCls = "sub item-sum is-todo";
       subTitle = todoInfo.text;
+    } else if (isRealAgent && !sumText && engBadge.html) {
+      const lead = named ? esc(named) : "";
+      const tail = locTail ? `<span class="eng-sep" aria-hidden="true"> · </span>${esc(locTail)}` : "";
+      subHtml = `${lead}${engBadge.html}${tail}`;
     }
     const line2Html = subHtml != null
       ? `<div class="${subCls}"${subTitle ? ` title="${esc(subTitle)}"` : ""}>${subHtml}</div>`
@@ -89,9 +109,10 @@
     const nameInner = hasStBadge
       ? `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span><span class="item-st-badge is-${esc(effStatus)}">${esc(stBadgeText)}</span>`
       : `<span class="nm" title="${esc(nmTitle)}">${esc(label)}</span>`;
-    const glyphHtml = glyph(v);
+    const glyphHtml = isRealAgent ? engineGlyph(effKind) : glyph(v);
+    const glyphTitle = isRealAgent ? (engBadge.engineName || "") : "";
     const card = `<a class="${itemCls}" href="${href}"${workerAttr}${paneAttr} title="${esc(cardTitle)}">
-      <span class="glyph">${glyphHtml}</span>
+      <span class="glyph"${glyphTitle ? ` title="${esc(glyphTitle)}"` : ""}>${glyphHtml}</span>
       <span class="body"><div class="name">${nameInner}</div>${line2Html}</span>
       <span class="${dotCls}" title="${esc(statusTitle)}" aria-hidden="true"></span></a>`;
     const html = `<li>${card}</li>`;
@@ -106,7 +127,7 @@
         isCollieWorker, hasStBadge, stBadgeText, label, nmTitle, sub, sumText, sumFull,
         subCls, subText, subTitle,
         status: effStatus || "", statusTitle,
-        dotCls, subHtml, glyphHtml,
+        dotCls, subHtml, glyphHtml, glyphTitle,
         linked: null, thTip: "", thAria: "",
         canClose: false, closeWorkerName: "", closeWsId: "", closeTip: "", closeAria: "",
       },

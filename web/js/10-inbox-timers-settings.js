@@ -1144,10 +1144,14 @@
     }
     const list = [...(info.models || [])];
     if (want && !list.some((m) => m.id === want)) list.unshift({ id: want });
-    const sub = (m) => [m.label && m.label !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
+    const dispOf = (m) => friendlyCatalogModelName(m) || m.id;
+    const sub = (m, disp) => [disp && disp !== m.id ? m.id : "", m.note && m.note !== m.id && !(disp && m.note.startsWith(disp)) ? m.note : ""].filter(Boolean).join(" · ");
     const defName = defaultModelName(info);
     modelSel.innerHTML = `<option value="" data-sub="${esc(defName ? tx("collie.nowModel", "现在是 {name}", { name: defName }) : tx("collie.agentOwnSetting", "用 agent 自己的设置"))}">${esc(tx("common.default", "默认"))}</option>`
-      + list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(sub(m))}" ${m.id === want ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("")
+      + list.map((m) => {
+        const disp = dispOf(m);
+        return `<option value="${esc(m.id)}" data-sub="${esc(sub(m, disp))}" ${m.id === want ? "selected" : ""}>${esc(disp)}</option>`;
+      }).join("")
       + `<option value="__custom" data-sub="${esc(tx("set.otherModelSub", "输入列表里没有的模型名"))}">${esc(tx("set.otherModel", "其他…"))}</option>`;
     modelSel.value = want || "";
     delete modelSel.dataset.value;
@@ -1222,7 +1226,8 @@
     if (!k) return tx("set.routerFallbackOff", "不自动切换（问我再切）");
     const eng = routerFallbackEngineLabel(k);
     const m = String(model || "").trim();
-    return m ? `${eng} · ${m}` : `${eng} · ${tx("set.routerFallbackDefaultModel", "默认模型")}`;
+    const dispM = m ? (typeof friendlyModelDisplay === "function" ? friendlyModelDisplay(m, { kind: k, keepEffortInName: true }).name || m : m) : "";
+    return dispM ? `${eng} · ${dispM}` : `${eng} · ${tx("set.routerFallbackDefaultModel", "默认模型")}`;
   }
   async function fillRouterFallback(form) {
     const fbSel = form && form.router_fallback;
@@ -1279,8 +1284,8 @@
       const val = encodeRouterFallback(curKind, mid);
       if (seenVals.has(val)) continue;
       seenVals.add(val);
-      const disp = (m.label && m.label !== mid) ? m.label : mid;
-      const sub = m.label && m.label !== mid ? mid : "";
+      const disp = friendlyCatalogModelName(m) || mid;
+      const sub = disp && disp !== mid ? mid : "";
       sameOpts.push(`<option value="${esc(val)}" data-glyph="${esc(curGlyph)}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${want === val ? "selected" : ""}>${esc(curEngLabel)} · ${esc(disp)}</option>`);
       if (sameOpts.length >= 6) break;
     }
@@ -1914,7 +1919,7 @@
       const hideEff = kind === "cursor" || kind === "cursor-agent" || ((kind === "antigravity" || kind === "agy") && agyRejectsEffort(model)) || ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && PI_THINKING_SUFFIX_RE.test((model || "").trim()));
       const eff = hideEff ? "" : (effort || "");
       return `
-          <label>${esc(tx("set.model", "模型"))}<select name="${who}_model" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || tx("common.default", "默认"))}</option></select></label>
+          <label>${esc(tx("set.model", "模型"))}<select name="${who}_model" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model ? (friendlyModelDisplay(model, { kind, keepEffortInName: true }).name || model) : tx("common.default", "默认"))}</option></select></label>
           <label${hideEff ? " hidden" : ""}>${esc(tx("effort.title", "思考强度"))}<select name="${who}_effort" data-pick="compact" data-title="${esc(tx("effort.title", "思考强度"))}" data-value="${esc(eff)}"${hideEff ? " hidden disabled" : ""}><option value="${esc(eff)}" selected>${esc(EFFORT_LABEL[eff] || eff || tx("common.default", "默认"))}</option></select></label>`;
     };
     const localMs = (state.machines || []).filter((m) => !m.hub);

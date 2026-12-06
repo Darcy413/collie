@@ -91,7 +91,10 @@
     }
     if (el._key !== key) return;
     const parts = [];
-    if (model) parts.push(esc(model.split("/").pop()) + (r.model ? "" : esc(tx("common.defaultParen", "（默认）"))));
+    if (model) {
+      const fm = friendlyModelDisplay(model, { info: r.kind ? modelInfoResolved[normModelKind(r.kind) + "@"] : null, kind: r.kind, effort: r.effort, keepEffortInName: !r.effort });
+      parts.push(esc(fm.name || model.split("/").pop()) + (r.model ? "" : esc(tx("common.defaultParen", "（默认）"))));
+    }
     if (r.effort) parts.push(esc(tx("effort.prefix", "思考 {v}", { v: EFFORT_LABEL[r.effort] || r.effort })));
     el.innerHTML = parts.join(" · ");
     el.title = tx("collie.modelTitle", "Collie 自己用的模型{model}{effort}（设置 → Collie 与派活）", { model: model ? tx("collie.modelColon", "：{model}", { model }) : "", effort: r.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: r.effort }) : "" });
@@ -338,13 +341,16 @@
     const id = String(rawId || "").trim();
     if (!id) return "";
     const kinds = chpCandidateKinds(r, opts.primaryKind || "");
+    const sepEffort = normalizeEffortValue(opts.effort);
+    const keepEff = !sepEffort;
     for (const k of kinds) {
-      const hit = chpCatalogForKind(k)?.models?.find((m) => m && m.id === id && m.label);
-      if (hit) return hit.label;
+      const info = chpCatalogForKind(k);
+      const hit = info?.models?.find((m) => m && m.id === id && (m.label || m.displayName || m.display_name));
+      if (hit) return friendlyModelDisplay(id, { info, kind: k, effort: sepEffort, keepEffortInName: keepEff }).name;
     }
     for (const info of Object.values(modelInfoResolved)) {
-      const hit = info?.models?.find((m) => m && m.id === id && m.label);
-      if (hit) return hit.label;
+      const hit = info?.models?.find((m) => m && m.id === id && (m.label || m.displayName || m.display_name));
+      if (hit) return friendlyModelDisplay(id, { info, effort: sepEffort, keepEffortInName: keepEff }).name;
     }
     if (!cachePreAuth && typeof modelsFor === "function") {
       for (const k of kinds) {
@@ -358,17 +364,21 @@
         }).catch(() => {});
       }
     }
-    return onbHumanModelId(id);
+    return friendlyModelDisplay(id, { effort: sepEffort, keepEffortInName: keepEff }).name;
   }
-  function chpHeadEngineGlyph(r) {
+  function chpHeadEngineKind(r) {
     const kinds = chpCandidateKinds(r);
     if (!kinds.length) return "";
     for (const k of kinds) {
       const raw = String(k || "").trim().toLowerCase();
       const alias = KIND_GLYPH_ALIAS[raw] || raw;
-      if ((alias && GLYPHS[alias]) || (raw && pluginById.has(raw))) return engineGlyph(k);
+      if ((alias && GLYPHS[alias]) || (raw && pluginById.has(raw))) return k;
     }
-    return engineGlyph(kinds[0]);
+    return kinds[0];
+  }
+  function chpHeadEngineGlyph(r) {
+    const k = chpHeadEngineKind(r);
+    return k ? engineGlyph(k) : "";
   }
   function chpHeadEffort(r) {
     r = r || {};
@@ -412,7 +422,17 @@
     }
     const rawId = (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || defId || "";
     if (!rawId) return primaryKind ? tx("collie.head.modelDefault", "默认模型") : "";
-    return chpResolveModelLabel(rawId, r, { primaryKind });
+    return chpResolveModelLabel(rawId, r, { primaryKind, effort: chpHeadEffort(r) });
+  }
+  function chpHeadRawModelId(r) {
+    r = r || {};
+    const kinds = chpCandidateKinds(r);
+    let defId = "";
+    for (const k of kinds) {
+      const info = chpCatalogForKind(k);
+      if (info?.default) { defId = info.default; break; }
+    }
+    return (r.alive ? r.model : (chpResolvedCheckedModel(r) || r.model)) || r.model || chpResolvedCheckedModel(r) || onb.data?.model || defId || "";
   }
 
   function renderCollieHead(r) {
@@ -433,7 +453,10 @@
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
     const modelText = chpHeadModelText(r);
-    const engHtml = modelText ? chpHeadEngineGlyph(r) : "";
+    const engKind = modelText ? chpHeadEngineKind(r) : "";
+    const engHtml = engKind ? engineGlyph(engKind) : "";
+    const engName = engKind ? engineDisplayName(engKind) : "";
+    const rawModelId = modelText ? chpHeadRawModelId(r) : "";
     const rawEffort = modelText ? chpHeadEffort(r) : "";
     const effortLabel = rawEffort ? chpHeadEffortLabel(rawEffort) : "";
     const effortEscRe = (s) => new RegExp("\\(" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\)\\s*$", "i");
@@ -443,7 +466,7 @@
     );
     const effortText = effortLabel && !effortInLabel ? `· ${effortLabel}` : "";
     const dotCls = st.warn ? "warn" : st.dot;
-    const sig = [curLang(), dotCls, barText, engHtml, modelText, effortText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
+    const sig = [curLang(), dotCls, barText, engHtml, engName, modelText, rawModelId, effortText, st.active ? 1 : 0, st.warn ? 1 : 0, st.pct, chpOpen ? 1 : 0].join("|");
     if (sig !== chpSig) {
       chpSig = sig;
       dot.className = "dot sm " + dotCls;
@@ -452,13 +475,16 @@
       if (engEl) {
         if (engHtml) {
           if (engEl.innerHTML !== engHtml) engEl.innerHTML = engHtml;
+          if (engEl.title !== engName) engEl.title = engName;
           engEl.hidden = false;
         } else {
+          engEl.title = "";
           engEl.hidden = true;
         }
       }
       if (modelEl) {
         modelEl.textContent = modelText;
+        modelEl.title = rawModelId && rawModelId !== modelText ? rawModelId : "";
         modelEl.hidden = !modelText;
       }
       if (effortEl) {
@@ -711,10 +737,10 @@
     }];
     for (const m of catalog) {
       if (!m || !m.id) continue;
-      const name = m.label || m.id;
+      const name = friendlyCatalogModelName(m) || m.id;
       const subParts = [];
       if (m.note) subParts.push(m.note);
-      if (m.label && m.label !== m.id) subParts.push(m.id);
+      if (name && name !== m.id) subParts.push(m.id);
       if (m.id === info.default) subParts.push(tx("common.default", "默认"));
       rows.push({
         id: m.id, name, sub: subParts.join(" · "),
@@ -724,10 +750,12 @@
     if (!preview) {
       const extraId = checkedId || runningModel;
       if (extraId && !catalogIds.has(extraId)) {
-        rows.push({ id: extraId, name: String(extraId).split("/").pop(), sub: extraId, checked: extraId === checkedId });
+        const extraName = friendlyCatalogModelName(extraId);
+        rows.push({ id: extraId, name: extraName, sub: extraName !== extraId ? extraId : "", checked: extraId === checkedId });
       }
     } else if (chpPreviewModel && !catalogIds.has(chpPreviewModel)) {
-      rows.push({ id: chpPreviewModel, name: String(chpPreviewModel).split("/").pop(), sub: chpPreviewModel, checked: true });
+      const prevName = friendlyCatalogModelName(chpPreviewModel);
+      rows.push({ id: chpPreviewModel, name: prevName, sub: prevName !== chpPreviewModel ? chpPreviewModel : "", checked: true });
     }
     const modelRowsHtml = rows.map((row) => {
       const checked = !!row.checked;
@@ -1067,7 +1095,8 @@
         || (onbModelInfo(chpCurrentWebKind()).models)
         || [];
       const opt = catModels.find((m) => m && m.id === id);
-      const name = id === "" ? tx("collie.head.modelDefault", "默认模型") : (opt && opt.label) || onbHumanModelId(id) || String(id).split("/").pop();
+      const name = id === "" ? tx("collie.head.modelDefault", "默认模型")
+        : friendlyCatalogModelName(opt || id);
       const prevRunningModel = (sup.router && typeof sup.router.model === "string") ? sup.router.model : "";
       if (sup.router) {
         if (wasFallback) {

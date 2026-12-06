@@ -418,6 +418,32 @@ button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 svg.eng-fill { fill: currentColor; stroke: none; }
+/* Unified monochrome engine icon + compact model + effort badge */
+.eng-meta {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-width: 0; max-width: 100%; vertical-align: baseline;
+  color: inherit; font-variant-numeric: tabular-nums;
+}
+.eng-meta > .eng-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 12.5px; height: 12.5px; flex: none;
+  color: currentColor; opacity: .78;
+  transform: translateY(-0.5px);
+}
+.eng-meta > .eng-ico svg { width: 100%; height: 100%; display: block; stroke-width: 1.85; }
+.eng-meta.eng-meta-sm { gap: 3.5px; }
+.eng-meta.eng-meta-sm > .eng-ico { width: 12px; height: 12px; }
+.eng-meta > .eng-model {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.eng-meta > .eng-sep { flex: none; opacity: .52; }
+.eng-meta > .eng-effort { flex: none; white-space: nowrap; opacity: .78; }
+.kind.is-eng-badge {
+  display: inline-flex; align-items: center; border: 0; border-radius: 0; padding: 0;
+  color: var(--fg-3); font-weight: 450; max-width: 240px; min-width: 0; overflow: hidden;
+}
+#d-model > .eng-meta { vertical-align: middle; }
+.chip .k > .eng-meta { max-width: 150px; }
 .muted { color: var(--fg-3); }
 .mono { font-family: var(--mono); }
 a { color: inherit; }

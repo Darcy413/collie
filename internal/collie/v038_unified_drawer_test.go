@@ -44,7 +44,7 @@ assert.ok(cssSrc.includes("@keyframes np-mode-enter") && cssSrc.includes(".np-se
 
 // 1d) Worker drawer ultra-slim header by default + Developer Mode toggle for frameless tabs (#t12601, #t12760, #t12833)
 assert.ok(htmlSrc.includes('id="wd-peek-foot"') && htmlSrc.includes('id="wd-interject-btn"') && htmlSrc.includes('id="wd-composer"') && htmlSrc.includes('id="wd-composer-collapse"'), "worker drawer must expose calm peek bar with on-demand 直接插话 composer");
-assert.ok(htmlSrc.includes('class="wd-mode-tabs" id="wd-mode-seg"') && htmlSrc.includes('id="wd-bar" hidden') && htmlSrc.includes('class="wd-mode-tabs d-mode-tabs" id="mode-seg"') && htmlSrc.includes('id="wd-more-btn"') && htmlSrc.includes('id="wd-mp-thread"') && htmlSrc.includes('id="wd-mp-interrupt"'), "worker drawer keeps minimal header with #wd-more-btn housing thread & interrupt actions, and mode tabs hidden by default");
+assert.ok(htmlSrc.includes('class="wd-mode-tabs" id="wd-mode-seg"') && htmlSrc.includes('id="wd-bar" hidden') && htmlSrc.includes('class="wd-mode-tabs d-mode-tabs" id="mode-seg"') && htmlSrc.includes('id="wd-topic-btn"') && htmlSrc.includes('id="wd-more-btn"') && htmlSrc.includes('id="wd-mp-interrupt"'), "worker drawer keeps minimal header with topbar #wd-topic-btn and #wd-more-btn housing interrupt actions, and mode tabs hidden by default");
 assert.ok(!/\.wd-summary-text\s*\{[^}]*background:\s*var\(--bg-2\)/.test(cssSrc), "worker drawer summary must NOT use heavy gray bordered card box");
 
 // 1e) Raycast/Linear centered command search outside #v-collie (escaping contain: strict) (#t12579)
@@ -267,7 +267,7 @@ assert.equal(getEl("#wd-peek-foot").hidden, false);
 // Seamless 3-way mutual exclusion & 100% identical unified desktop width: Worker -> Thread -> File -> Close (#t12811)
 const workerDrawerW = getEl("#app").style.getPropertyValue("--drawer-w");
 assert.ok(workerDrawerW, "worker drawer sets unified --drawer-w");
-getEl("#wd-mp-thread").dispatch("click");
+getEl("#wd-topic-btn").dispatch("click");
 assert.equal(getEl("#app").classList.contains("has-worker"), false, "switching to thread closes worker drawer");
 assert.equal(getEl("#app").classList.contains("has-thread"), true, "thread drawer opens seamlessly");
 assert.equal(getEl("#app").classList.contains("has-drawer"), true);
