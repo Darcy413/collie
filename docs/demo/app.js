@@ -22702,6 +22702,8 @@
   const PEER_OV_DEFAULT_MAX = 5;
   let peerOvExpanded = false;
   let pluginsPayload = null;
+  let plgBatchChecking = false;
+  let plgBatchPreviewCache = null; // { resp, at }
   let intModalKind = null;
   let intModalDraft = null;
   let intPairTimer = null;
@@ -22765,6 +22767,8 @@
     terminal: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>`,
     plus: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
     download: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>`,
+    refresh: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`,
+    arrowUp: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>`,
   };
   const getIntCliHintCard = () => ({
     kind: "gitforge-cli-hint",
@@ -24036,12 +24040,80 @@
       + (plg ? list.filter((x) => x.state === "error").length + errs.length : (sup.plugins_summary?.error || 0));
     return err > 0 ? tx("int.summaryErr", "已连通 {ok} 项 · {err} 项需处理", { ok, err }) : tx("int.summaryOk", "已连通 {ok} 项 · 运行正常", { ok });
   }
+  function pluginUpdateBadgeInfo(p) {
+    if (!p || p.readonly || !p.update_available) return null;
+    const curVer = plgVer(p.version);
+    const latVer = p.latest_version ? plgVer(p.latest_version) : "";
+    if (latVer && latVer !== curVer) {
+      return {
+        text: tx("plg.updateBadgeVer", "{ver} 可更新", { ver: latVer }),
+        title: tx("plg.updateBadgeTitle", "发现新版本 {latest}（当前 {cur}）", { latest: latVer, cur: curVer || "-" }),
+      };
+    }
+    return {
+      text: tx("plg.updateBadgeShort", "可更新"),
+      title: tx("plg.updateBadgeCommitTitle", "上游来源有新提交可更新"),
+    };
+  }
+  function pluginUpdateCounts(plg = pluginsPayload) {
+    const list = Array.isArray(plg?.plugins) ? plg.plugins : [];
+    const total = plg ? list.length : (Number(sup.plugins_summary?.total) || 0);
+    const updatable = list.filter((x) => x && !x.readonly && x.capabilities?.update).length;
+    const available = plg
+      ? list.filter((x) => x && !x.readonly && x.update_available).length
+      : (Number(sup.plugins_summary?.update_available) || 0);
+    return { total, updatable, available };
+  }
+  function pluginTopBarActionsHTML(plg = pluginsPayload, loading = false) {
+    const counts = pluginUpdateCounts(plg);
+    const hasPlugins = counts.total > 0;
+    const chkDisabled = plgBatchChecking || !hasPlugins || (loading && !plg);
+    const hasUpdates = counts.available > 0;
+    const updReady = hasUpdates && !plgBatchChecking;
+    const checkBtn = hasPlugins
+      ? `<button type="button" class="btn ghost small" id="btn-plugin-check-updates" data-plugin-check-updates ${chkDisabled ? "disabled" : ""}>${INT_ICONS.refresh}<span>${esc(tx(plgBatchChecking ? "plg.checkingUpdate" : "plg.checkUpdatesBtn", plgBatchChecking ? "检查中…" : "检查更新"))}</span></button>`
+      : "";
+    const updateAllBtn = hasPlugins
+      ? `<button type="button" class="btn ${updReady ? "primary" : "ghost"} small plg-batch-upd-btn${updReady ? " is-ready" : ""}" id="btn-plugin-update-all" data-plugin-update-all ${updReady ? "" : `aria-disabled="true" title="${esc(tx("plg.updateAllNoneHint", "暂无可更新插件，可先点击检查更新"))}"`}>${INT_ICONS.arrowUp}<span>${esc(hasUpdates ? tx("plg.updateAllBtnN", "一键更新 ({n})", { n: counts.available }) : tx("plg.updateAllBtn", "一键更新"))}</span></button>`
+      : "";
+    return `${checkBtn}${updateAllBtn}<button type="button" class="btn small" id="btn-open-plugin-install" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installBtn"))}</button>`;
+  }
+  function formatPluginVersionDelta(curVer, latestVer, curCommit, latestCommit) {
+    const cv = plgVer(curVer) || "-";
+    const lv = plgVer(latestVer) || cv;
+    let out = cv === lv ? cv : `${cv} → ${lv}`;
+    const cc = String(curCommit || "").trim();
+    const lc = String(latestCommit || "").trim();
+    if (lc && cc && cc !== lc && lc !== "local directory") {
+      out += ` (${cc} → ${lc})`;
+    }
+    return out;
+  }
+  function pluginDiffListHTML(diff) {
+    const changes = Array.isArray(diff?.changes) ? diff.changes : [];
+    if (!diff?.has_changes || !changes.length) return "";
+    const rows = changes.map((ch) => {
+      const sev = ch.severity === "high" ? "high" : ch.severity === "medium" ? "medium" : "info";
+      const sevLbl = tx("plg.diffSev." + sev, sev === "high" ? "高风险" : sev === "medium" ? "中风险" : "变更");
+      const beforeArr = Array.isArray(ch.before) ? ch.before.filter(Boolean) : [];
+      const afterArr = Array.isArray(ch.after) ? ch.after.filter(Boolean) : [];
+      const vals = (beforeArr.length || afterArr.length)
+        ? `<div class="plg-diff-vals">${beforeArr.length ? `<div class="plg-diff-val is-del"><span class="plg-diff-val-lbl">${esc(tx("plg.diffBefore", "变更前"))}</span><code>${esc(beforeArr.join(" "))}</code></div>` : ""}${afterArr.length ? `<div class="plg-diff-val is-add"><span class="plg-diff-val-lbl">${esc(tx("plg.diffAfter", "变更后"))}</span><code>${esc(afterArr.join(" "))}</code></div>` : ""}</div>`
+        : "";
+      return `<div class="plg-diff-row"><div class="plg-diff-head"><span class="plg-diff-sev is-${esc(sev)}">${esc(sevLbl)}</span><code class="plg-diff-field">${esc(ch.field || ch.category || "")}</code></div>${ch.summary ? `<div class="plg-diff-summary">${esc(ch.summary)}</div>` : ""}${vals}</div>`;
+    }).join("");
+    return `<div class="plg-diff-list" aria-label="${esc(tx("plg.diffAria", "清单安全差异"))}">${rows}</div>`;
+  }
   function localPluginsSectionHTML(plg = pluginsPayload, loading = false) {
     const pluginList = Array.isArray(plg?.plugins) ? plg.plugins : [];
     const pluginErrors = Array.isArray(plg?.errors) ? plg.errors : [];
     const countLabel = plg ? pluginList.length : (loading ? (sup.plugins_summary?.total ?? "…") : 0);
     const pluginCards = pluginList.length ? pluginList.map((p) => {
       const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version);
+      const updBadgeInfo = pluginUpdateBadgeInfo(p);
+      const updBadge = updBadgeInfo
+        ? `<span class="plg-upd-pill" title="${esc(updBadgeInfo.title)}"><span class="plg-upd-arrow" aria-hidden="true">↑</span><span>${esc(updBadgeInfo.text)}</span></span>`
+        : "";
       const stateLbl = pluginStateLabel(p);
       const sum = pluginCleanSummary(stateLbl, p.summary || p.legacy_source || "");
       const webHref = pluginOpenWebHref(p);
@@ -24053,7 +24125,7 @@
       const footAct = canOpenWeb
         ? `<span class="int-foot-acts"><a class="int-web-link" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>${manageAct}</span>`
         : manageAct;
-      return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(stateLbl)}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span>${footAct}</div></article>`;
+      return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}${updBadge}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(stateLbl)}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span>${footAct}</div></article>`;
     }).join("") : (loading && !plg
       ? `<article class="int-card is-empty-install" data-plugins-loading aria-busy="true"><span class="int-status is-connecting"><span class="sdot connecting" aria-hidden="true"></span>${esc(tx("common.loading", "加载中…"))}</span></article>`
       : `<article class="int-card is-empty-install"><div><h3 class="int-title" style="margin-bottom:4px">${esc(tx("plg.emptyTitle"))}</h3><p class="int-desc" style="margin:0">${esc(tx("plg.emptyDesc"))}</p></div><button type="button" class="btn small" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installFirstBtn"))}</button></article>`);
@@ -24075,6 +24147,8 @@
       return true;
     }
     sec.innerHTML = localPluginsSectionHTML(plg, loading);
+    const acts = body.querySelector?.("#int-intro-acts");
+    if (acts) acts.innerHTML = pluginTopBarActionsHTML(plg, loading);
     const stat = body.querySelector?.(".int-summary-stat");
     if (stat && intPayload) stat.textContent = integrationsSummaryText(intPayload, peersPayload, plg, loading);
     body._pluginsSig = pSig;
@@ -24166,8 +24240,8 @@
 
     return `<div class="int-intro-row">
         <span class="int-summary-stat">${esc(summaryText)}</span>
-        <div class="int-intro-acts">
-          <button type="button" class="btn small" id="btn-open-plugin-install" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installBtn"))}</button>
+        <div class="int-intro-acts" id="int-intro-acts">
+          ${pluginTopBarActionsHTML(plg, plgLoading)}
         </div>
       </div>
       <div class="int-sec-bar is-first">
@@ -25131,15 +25205,22 @@
     if (webHref && (!d.busy || d.busy === "check") && pluginCanOpenWeb(p)) btns.push(`<a class="btn small plg-web-btn" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>`);
     if (p.registered_forge && (intPayload?.integrations || []).some((x) => x.kind === p.id)) btns.push(`<button type="button" class="btn small" data-plg-open-forge>${esc(tx("plg.openForgeConfig"))}</button>`);
 
-    const upd = d.upd ? `<div class="plg-update-box" role="status"><div>${esc(d.upd.has_update ? tx("plg.updateFound", "", { latest: d.upd.latest_version, cur: d.upd.current_version }) : tx("plg.updateUpToDate", "", { cur: d.upd.current_version }))}</div>${d.upd.has_update && d.upd.preview_token ? `<button type="button" class="btn primary plg-xs" id="plg-apply-upd" ${d.updApply ? "disabled" : ""}>${esc(tx(d.updApply ? "plg.updating" : "plg.applyUpdate"))}</button>` : ""}</div>` : "";
+    const updDiff = d.upd?.diff || d.upd?.manifest?.diff || null;
+    const updDiffHTML = d.upd?.has_update ? pluginDiffListHTML(updDiff) : "";
+    const updRisk = !!(d.upd?.has_update && updDiff?.requires_confirmation);
+    const upd = d.upd
+      ? `<div class="plg-update-box${updDiffHTML || updRisk ? " has-diff" : ""}" role="status"><div class="plg-update-box-head"><div>${esc(d.upd.has_update ? tx("plg.updateFound", "", { latest: d.upd.latest_version, cur: d.upd.current_version }) : tx("plg.updateUpToDate", "", { cur: d.upd.current_version }))}</div>${d.upd.has_update && d.upd.preview_token ? `<button type="button" class="btn primary plg-xs" id="plg-apply-upd" ${d.updApply ? "disabled" : ""}>${esc(tx(d.updApply ? "plg.updating" : (updRisk ? "plg.applyRiskUpdate" : "plg.applyUpdate")))}</button>` : ""}</div>${updRisk ? `<div class="plg-diff-warn-banner"><span class="plg-diff-warn-icon" aria-hidden="true">!</span><span>${esc(tx("plg.diffReviewWarn", "本次更新修改了命令、权限或外部链接，请核对后再确认。"))}</span></div>` : ""}${updDiffHTML}</div>`
+      : (p.update_check_error ? `<p class="plg-upd-quiet-note">${esc(tx("plg.updateErrHint", "上次版本检查失败：{err}", { err: p.update_check_error }))}</p>` : "");
     const delDis = d.delBusy ? "disabled" : "";
     const delBox = d.askDel ? `<div class="plg-inline-confirm"><p>${esc(tx("plg.uninstallPrompt", "", { name: p.name, dir: p.install_dir }))}</p><label><input type="checkbox" id="plg-keep-cfg" ${d.keep ? "checked" : ""}> ${esc(tx("plg.keepConfigLabel"))}</label><div class="plg-ctrl-row"><button type="button" class="btn plg-danger-ghost small" id="plg-confirm-del" ${delDis}>${esc(tx(d.delBusy ? "plg.uninstalling" : "plg.confirmUninstall"))}</button><button type="button" class="btn ghost small" id="plg-cancel-del" ${delDis}>${esc(tx("common.cancel"))}</button></div></div>` : "";
     const maint = p.readonly
       ? `<section class="int-sec"><p class="int-field-help">${esc(tx("plg.readonlyNote"))} <code>${esc(plgPath(p))}</code></p></section>`
-      : `<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secMaint"))}</h3><div class="plg-ctrl-row">${caps.update ? `<button type="button" class="btn small" id="plg-check-upd" ${d.updChk ? "disabled" : ""}>${esc(tx(d.updChk ? "plg.checkingUpdate" : "plg.checkUpdate"))}</button>` : ""}<button type="button" class="btn plg-danger-ghost small" id="plg-ask-del" ${delDis}>${esc(tx("plg.uninstall"))}</button></div>${upd}${delBox}</section>`;
+      : `<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secMaint"))}</h3><div class="plg-ctrl-row">${caps.update ? `<button type="button" class="btn ${p.update_available && !d.upd ? "primary " : ""}small" id="plg-check-upd" ${d.updChk ? "disabled" : ""}>${esc(tx(d.updChk ? "plg.checkingUpdate" : "plg.checkUpdate"))}</button>` : ""}<button type="button" class="btn plg-danger-ghost small" id="plg-ask-del" ${delDis}>${esc(tx("plg.uninstall"))}</button></div>${upd}${delBox}</section>`;
+    const metaUpdInfo = pluginUpdateBadgeInfo(p);
+    const metaVerHtml = `${esc(p.readonly ? tx("plg.readonlyPill") : plgVer(p.version))}${metaUpdInfo ? ` <span class="plg-upd-pill" title="${esc(metaUpdInfo.title)}"><span class="plg-upd-arrow" aria-hidden="true">↑</span><span>${esc(metaUpdInfo.text)}</span></span>` : ""}`;
     const meta = [
       ["plg.metaKind", `${esc(pluginKindLabel(p.kind))} (<code class="mono">${esc(p.kind)}</code>)`, 0],
-      ["plg.metaVersion", esc(p.readonly ? tx("plg.readonlyPill") : plgVer(p.version)), 1],
+      ["plg.metaVersion", metaVerHtml, 1],
       ["plg.metaDir", esc(plgPath(p)), 1],
       ["plg.metaSource", esc(p.source || p.install_dir), 1],
       ["plg.metaManager", esc(p.manager || "-"), 1],
@@ -25183,6 +25264,7 @@
         try {
           const res = await api(`/api/super/plugins/${idEnc}/update`, { body: { preview_token: d.upd.preview_token } });
           if (!isPlgModal("plugin", d)) return;
+          plgBatchPreviewCache = null;
           d.upd = null; if (res?.plugin) d.p = res.plugin;
           toast(tx("plg.updatedToast", "", { name: p.name, ver: res?.plugin?.version || res?.latest_version || p.version }));
           await refreshPluginsData(true);
@@ -25409,6 +25491,221 @@
         } catch (err) {
           if (!isPlgModal("plugin-install", d)) return;
           d.ibusy = false; d.perr = err.message || tx("common.loadFailed"); renderPluginInstallModal();
+        }
+      };
+    }
+    body.scrollTop = keepScroll;
+    if (focusHeading) { try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {} }
+  }
+
+  function syncPluginTopBarActionsDOM() {
+    if (view !== "auto" || autoTab !== "integrations") return;
+    const acts = $("#auto-body")?.querySelector?.("#int-intro-acts");
+    if (acts) acts.innerHTML = pluginTopBarActionsHTML(pluginsPayload, !pluginsPayload && !!pluginsFetchPromise);
+  }
+
+  async function checkAllPluginUpdates() {
+    if (plgBatchChecking) return;
+    plgBatchChecking = true;
+    syncPluginTopBarActionsDOM();
+    try {
+      const res = await api("/api/super/plugins/update", { body: { dry_run: true } });
+      plgBatchPreviewCache = { resp: res, at: Date.now() };
+      await refreshPluginsData(false).catch(() => {});
+      const avail = Number(res?.summary?.update_available) || 0;
+      const failed = (Number(res?.summary?.failed) || 0) + (Array.isArray(res?.errors) ? res.errors.length : 0);
+      if (avail > 0) {
+        toast(tx("plg.checkAllFoundToast", "发现 {n} 个插件可更新", { n: avail }));
+      } else if (failed > 0) {
+        toast(tx("plg.checkAllPartialErrToast", "检查完成：暂无更新，{failed} 项检查失败", { failed }), "attn");
+      } else {
+        toast(tx("plg.checkAllUpToDateToast", "所有已托管插件均为最新版本"));
+      }
+    } catch (err) {
+      toast(err.message || tx("common.loadFailed"), "attn");
+    } finally {
+      plgBatchChecking = false;
+      syncPluginTopBarActionsDOM();
+    }
+  }
+
+  async function fetchBatchUpdatePreview(d, forceFresh = false) {
+    if (!d) return;
+    const cached = !forceFresh && plgBatchPreviewCache && (Date.now() - plgBatchPreviewCache.at < 150000) ? plgBatchPreviewCache.resp : null;
+    if (cached && cached.preview_token && (Number(cached.summary?.update_available) || 0) > 0) {
+      d.pv = cached;
+      d.sel = new Set((cached.items || []).filter((x) => x.status === "update_available").map((x) => x.id));
+      d.loading = false;
+      d.err = "";
+      renderPluginBatchUpdateModal(true);
+      return;
+    }
+    d.loading = true;
+    d.err = "";
+    d.result = null;
+    renderPluginBatchUpdateModal();
+    try {
+      const res = await api("/api/super/plugins/update", { body: { dry_run: true } });
+      plgBatchPreviewCache = { resp: res, at: Date.now() };
+      if (!isPlgModal("plugin-update-all", d)) return;
+      d.pv = res;
+      d.sel = new Set((res.items || []).filter((x) => x.status === "update_available").map((x) => x.id));
+      d.loading = false;
+      renderPluginBatchUpdateModal(true);
+      refreshPluginsData(false).catch(() => {});
+    } catch (err) {
+      if (!isPlgModal("plugin-update-all", d)) return;
+      d.loading = false;
+      d.err = err.message || tx("common.loadFailed");
+      renderPluginBatchUpdateModal();
+    }
+  }
+
+  function openPluginBatchUpdateModal() {
+    if (!intModal) return;
+    resetIntModalChrome();
+    intModal.setAttribute("data-modal-kind", "plugin-update-all");
+    clearPeerHistoryChrome();
+    const tabsEl = $("#int-modal-tabs");
+    if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
+    intModalKind = "plugin-update-all";
+    intModalDraft = { loading: true, applying: false, pv: null, result: null, err: "", sel: new Set() };
+    renderPluginBatchUpdateModal();
+    if (!intModal.open) intModal.showModal();
+    $("#int-modal-body").scrollTop = 0;
+    fetchBatchUpdatePreview(intModalDraft, false);
+  }
+
+  function renderPluginBatchUpdateModal(focusHeading = false) {
+    if (!intModal || !intModalDraft || intModalKind !== "plugin-update-all") return;
+    const d = intModalDraft, body = $("#int-modal-body");
+    const keepScroll = !focusHeading && intModal.open ? body.scrollTop : 0;
+    body.onclick = null; body.onchange = null;
+    $("#int-modal-icon").innerHTML = INT_ICONS.arrowUp;
+    $("#int-modal-state").innerHTML = "";
+    $("#int-modal-title").textContent = tx("plg.batchTitle", "更新本地插件");
+
+    if (d.loading) {
+      $("#int-modal-sub").textContent = tx("plg.batchSubLoading", "只读预检上游清单与差异，不执行任何脚本…");
+      body.innerHTML = `<div class="int-modal-loading" aria-busy="true"><span class="int-spinner" aria-hidden="true"></span><span>${esc(tx("plg.batchLoading", "正在只读预检各插件更新与权限差异…"))}</span></div>`;
+      $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-upd-cancel">${esc(tx("common.cancel"))}</button>`;
+      $("#plg-upd-cancel").onclick = () => closeIntModal("cancel");
+      return;
+    }
+
+    if (d.result) {
+      const r = d.result;
+      const rItems = Array.isArray(r.items) ? r.items : [];
+      const updatedItems = rItems.filter((x) => x.status === "updated");
+      const failedItems = rItems.filter((x) => x.status === "failed");
+      $("#int-modal-sub").textContent = tx("plg.batchSubDone", "已更新 {updated} 项 · {failed} 项失败", { updated: updatedItems.length, failed: failedItems.length });
+      const cards = [...updatedItems, ...failedItems].map((it) => {
+        const ok = it.status === "updated";
+        return `<div class="plg-audit-card"><div class="plg-audit-head"><div style="min-width:0;flex:1"><div class="plg-audit-title"><span>${esc(it.name || it.id)}</span><span class="plg-upd-result-badge ${ok ? "is-ok" : "is-err"}">${esc(tx(ok ? "plg.batchUpdatedBadge" : "plg.batchFailedBadge", ok ? "已更新" : "失败"))}</span><span class="plg-upd-ver-delta">${esc(formatPluginVersionDelta(it.current_version, it.latest_version, it.current_commit, it.latest_commit))}</span></div>${!ok && it.error ? `<p class="plg-field-err" role="alert">${esc(it.error)}</p>` : ""}</div></div></div>`;
+      }).join("");
+      const warn = failedItems.length
+        ? `<div class="int-modal-alert" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.batchResultFailedTitle", "以下插件更新失败（已保留原有版本回滚保护）："))}</strong></div></div>`
+        : "";
+      body.innerHTML = `${warn}${cards}`;
+      $("#int-modal-foot").innerHTML = `<div class="int-sheet-foot-right" style="margin-left:auto"><button type="button" class="btn primary small" id="plg-upd-close">${esc(tx("plg.done"))}</button></div>`;
+      $("#plg-upd-close").onclick = () => closeIntModal("done");
+      body.scrollTop = keepScroll;
+      if (focusHeading) { try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {} }
+      return;
+    }
+
+    const pv = d.pv || { items: [], errors: [], summary: {} };
+    const items = Array.isArray(pv.items) ? pv.items : [];
+    const pending = items.filter((x) => x.status === "update_available");
+    const failed = items.filter((x) => x.status === "failed");
+    const upToDate = items.filter((x) => x.status === "up_to_date").length;
+    const skipped = items.filter((x) => x.status === "skipped").length;
+    const otherCount = skipped + failed.length;
+    $("#int-modal-sub").textContent = otherCount > 0
+      ? tx("plg.batchSubSummaryMore", "发现 {avail} 项可更新 · {up} 项已是最新 · {other} 项跳过/失败", { avail: pending.length, up: upToDate, other: otherCount })
+      : tx("plg.batchSubSummary", "发现 {avail} 项可更新 · {up} 项已是最新", { avail: pending.length, up: upToDate });
+
+    const selectedPending = pending.filter((x) => d.sel.has(x.id));
+    const hasRiskySelected = selectedPending.some((x) => !!(x.diff?.requires_confirmation || x.manifest?.diff?.requires_confirmation));
+
+    const warnBanner = hasRiskySelected
+      ? `<div class="plg-diff-warn-banner"><span class="plg-diff-warn-icon" aria-hidden="true">!</span><span>${esc(tx("plg.batchConfirmWarn", "以下更新包含命令、权限或外部链接变更，请逐项核对差异后再手动确认。"))}</span></div>`
+      : "";
+
+    const pendingCards = pending.map((it) => {
+      const diff = it.diff || it.manifest?.diff || null;
+      const diffHTML = pluginDiffListHTML(diff);
+      const pickId = "plg-upd-pick-" + String(it.id).replace(/[^A-Za-z0-9_-]/g, "_");
+      const srcHint = [it.source || "", it.ref || ""].filter(Boolean).join(" · ");
+      const compatWarn = it.manifest?.compat && it.manifest.compat.compatible === false
+        ? `<p class="plg-field-err">${esc(tx("plg.batchCompatWarn", "兼容性提示：目标版本可能不满足当前环境前置条件，请谨慎更新。"))}</p>`
+        : "";
+      return `<div class="plg-audit-card"><div class="plg-audit-head"><input type="checkbox" id="${esc(pickId)}" data-plg-upd-pick="${esc(it.id)}" ${d.sel.has(it.id) ? "checked" : ""} ${d.applying ? "disabled" : ""} aria-label="${esc(tx("plg.batchPickAria", "选择更新 {name}", { name: it.name || it.id }))}"><div style="min-width:0;flex:1"><div class="plg-audit-title"><label class="plg-upd-pick-label" for="${esc(pickId)}"><span>${esc(it.name || it.id)}</span></label>${it.kind ? `<span class="int-kind-tag">${esc(pluginKindLabel(it.kind))}</span>` : ""}<span class="plg-upd-ver-delta">${esc(formatPluginVersionDelta(it.current_version, it.latest_version, it.current_commit, it.latest_commit))}</span></div>${srcHint ? `<p class="int-field-help mono" style="margin-top:3px;overflow-wrap:anywhere">${esc(srcHint)}</p>` : ""}${compatWarn}</div></div>${diffHTML || `<p class="plg-upd-quiet-note">${esc(tx("plg.batchNoRiskyDiff", "仅版本或代码更新，未变更声明命令、权限或外部链接。"))}</p>`}</div>`;
+    }).join("");
+
+    const failAlert = failed.length
+      ? `<div class="int-modal-alert" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.batchFailedTitle", "以下插件检查失败（其余插件可正常更新）："))}</strong><ul>${failed.map((x) => `<li><code class="mono">${esc(x.id)}</code> — ${esc(x.error || "")}</li>`).join("")}</ul></div></div>`
+      : "";
+    const emptyNote = !pending.length && !d.err
+      ? `<p class="int-field-help">${esc(tx("plg.batchEmpty", "当前所有已托管插件均为最新版本。"))}</p>`
+      : "";
+    const skipNote = (upToDate > 0 || skipped > 0) && pending.length > 0
+      ? `<p class="plg-upd-quiet-note">${esc(tx("plg.batchSkippedNote", "另有 {up} 项已是最新，{skip} 项未记录来源已跳过。", { up: upToDate, skip: skipped }))}</p>`
+      : "";
+
+    body.innerHTML = `${plgAlert(d.err)}${warnBanner}${pendingCards}${emptyNote}${failAlert}${skipNote}`;
+
+    const n = selectedPending.length;
+    const confirmLbl = d.applying
+      ? tx("plg.updating", "更新中…")
+      : (hasRiskySelected
+        ? tx("plg.batchConfirmRiskBtnN", "接受变更并更新 ({n})", { n })
+        : tx("plg.batchConfirmBtnN", "确认更新 ({n})", { n }));
+    const rightBtns = pending.length && pv.preview_token
+      ? `<button type="button" class="btn ghost small" id="plg-upd-recheck" ${d.applying ? "disabled" : ""}>${esc(tx("plg.batchRecheck", "重新预检"))}</button><button type="button" class="btn primary small" id="plg-upd-confirm" ${!n || d.applying ? "disabled" : ""}>${esc(confirmLbl)}</button>`
+      : `<button type="button" class="btn small" id="plg-upd-recheck">${esc(tx("plg.batchRecheck", "重新预检"))}</button>`;
+    $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-upd-cancel" ${d.applying ? "disabled" : ""}>${esc(tx("common.cancel"))}</button><div class="int-sheet-foot-right">${rightBtns}</div>`;
+
+    $("#plg-upd-cancel").onclick = () => closeIntModal("cancel");
+    $("#plg-upd-recheck").onclick = () => fetchBatchUpdatePreview(d, true);
+    body.onchange = (ev) => {
+      const id = ev.target?.dataset?.plgUpdPick;
+      if (!id) return;
+      ev.target.checked ? d.sel.add(id) : d.sel.delete(id);
+      renderPluginBatchUpdateModal();
+    };
+    const confirmBtn = $("#plg-upd-confirm");
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        if (d.applying || !n || !pv.preview_token) return;
+        d.applying = true;
+        d.err = "";
+        renderPluginBatchUpdateModal();
+        try {
+          const res = await api("/api/super/plugins/update", {
+            body: { preview_token: pv.preview_token, selected_ids: Array.from(d.sel) },
+          });
+          plgBatchPreviewCache = null;
+          if (!isPlgModal("plugin-update-all", d)) return;
+          d.applying = false;
+          const okCount = Number(res?.summary?.updated) || 0;
+          const failCount = Number(res?.summary?.failed) || 0;
+          if (failCount > 0) {
+            d.result = res;
+            toast(tx("plg.batchPartialToast", "已更新 {ok} 个插件，{fail} 个失败", { ok: okCount, fail: failCount }), "attn");
+            renderPluginBatchUpdateModal(true);
+            refreshPluginsData(true).catch(() => {});
+          } else {
+            toast(tx("plg.batchDoneToast", "已更新 {n} 个本地插件", { n: okCount || n }));
+            await closeIntModal("done");
+            await refreshPluginsData(true);
+          }
+        } catch (err) {
+          plgBatchPreviewCache = null;
+          if (!isPlgModal("plugin-update-all", d)) return;
+          d.applying = false;
+          d.err = err.message || tx("common.loadFailed");
+          renderPluginBatchUpdateModal();
         }
       };
     }
@@ -34226,6 +34523,15 @@
     }
     if (t.hasAttribute("data-plugin-install-open")) {
       openPluginInstallModal();
+      return;
+    }
+    if (t.hasAttribute("data-plugin-check-updates")) {
+      checkAllPluginUpdates();
+      return;
+    }
+    if (t.hasAttribute("data-plugin-update-all")) {
+      if (t.getAttribute("aria-disabled") === "true" || t.disabled) return;
+      openPluginBatchUpdateModal();
       return;
     }
     if (t.dataset.pluginOpen) {

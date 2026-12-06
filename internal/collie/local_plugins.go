@@ -291,6 +291,9 @@ type LocalPluginView struct {
 	Capabilities     LocalPluginCapabilities `json:"capabilities"`
 	ConfigSchema     []LocalPluginField      `json:"config_schema,omitempty"`
 	UpdatedAt        string                  `json:"updated_at,omitempty"`
+	LatestVersion    string                  `json:"latest_version,omitempty"`
+	UpdateAvailable  bool                    `json:"update_available,omitempty"`
+	UpdateCheckError string                  `json:"update_check_error,omitempty"`
 }
 
 type LocalPluginLoadError struct {
@@ -300,10 +303,11 @@ type LocalPluginLoadError struct {
 }
 
 type LocalPluginsSummary struct {
-	Total   int `json:"total"`
-	Running int `json:"running"`
-	Stopped int `json:"stopped"`
-	Error   int `json:"error"`
+	Total           int `json:"total"`
+	Running         int `json:"running"`
+	Stopped         int `json:"stopped"`
+	Error           int `json:"error"`
+	UpdateAvailable int `json:"update_available,omitempty"`
 }
 
 type LocalPluginsListResponse struct {
@@ -589,6 +593,7 @@ type stagedSourceResult struct {
 	source      string
 	sourceType  string
 	repoURL     string
+	repoSubpath string
 	resolvedDir string
 	tempDir     string
 	resolvedRef string
@@ -648,6 +653,21 @@ type LocalPluginManager struct {
 	lastSummary         LocalPluginsSummary
 	hasSummary          bool
 
+	// Periodic read-only update check cache & configuration.
+	updateCache         map[string]cachedPluginUpdate
+	updateCheckInFlight bool
+	updateCatalogCache  cachedPluginCatalog
+	updateCatalogURL    string
+	updateCheckInterval time.Duration
+	updateInitialDelay  time.Duration
+	updateCacheTTL      time.Duration
+	updateCheckTimeout  time.Duration
+	updateBackoffBase   time.Duration
+	updateBackoffMax    time.Duration
+	updateDisabled      bool
+	nowFn               func() time.Time
+	fetchCatalogFn      func(ctx context.Context, catalogURL string) (map[string]pluginCatalogEntry, error)
+
 	// Optional per-manager overrides for deterministic unit tests.
 	runGitFn   func(ctx context.Context, cwd string, args ...string) (string, error)
 	runProbeFn func(ctx context.Context, it *discoveredLocalPlugin) cachedPluginProbe
@@ -683,6 +703,7 @@ func newLocalPluginManager(collieDir, home string, secrets *SecretStore, integra
 		selfHealJitter: 0.25,
 		previews:       map[string]*pendingPluginPreview{},
 		batchPreviews:  map[string]*pendingBatchUpdatePreview{},
+		updateCache:    map[string]cachedPluginUpdate{},
 	}
 }
 
@@ -769,6 +790,10 @@ func (m *LocalPluginManager) StartWarmup(ctx context.Context) {
 		defer warmCancel()
 		m.List(warmCtx, false)
 	}()
+	if !m.isPeriodicUpdateDisabled() {
+		m.bgWG.Add(1)
+		go m.runPeriodicUpdateLoop(bgCtx)
+	}
 }
 
 // Stop cancels in-flight background warmup/SWR/self-heal probes and waits up to timeout.
@@ -2806,7 +2831,7 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 	hasRestart := !it.readOnly && (len(restartCmd) > 0 || (hasStart && hasStop))
 	hasToggle := !it.readOnly && (hasStart && hasStop || it.manifest.Kind != "service")
 	hasLogs := !it.readOnly && logsSpec != nil
-	_, _, _, hasUpdate := resolvePluginUpdateSource(it)
+	resolvedSrc, _, _, hasUpdate := m.resolvePluginUpdateSource(it)
 	hasConfig := !it.readOnly && len(it.manifest.ConfigSchema) > 0
 
 	cfgPath := ""
@@ -2831,6 +2856,22 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 	srcType := strings.TrimSpace(it.meta.SourceType)
 	if it.readOnly {
 		sourceDisp = it.legacySource
+	} else if hasUpdate && strings.TrimSpace(resolvedSrc) != "" {
+		effectiveSrc := strings.TrimSpace(resolvedSrc)
+		if effectiveSrc != strings.TrimSpace(it.meta.Source) {
+			srcType = inferPluginSourceType(effectiveSrc)
+		} else if srcType == "" {
+			srcType = inferPluginSourceType(effectiveSrc)
+		}
+		dispSrc := m.displaySource(effectiveSrc, srcType)
+		sourceDisp = dispSrc
+		if it.meta.Ref != "" && it.meta.Commit != "" {
+			sourceDisp = fmt.Sprintf("%s (%s@%s)", dispSrc, it.meta.Ref, it.meta.Commit)
+		} else if it.meta.Commit != "" {
+			sourceDisp = fmt.Sprintf("%s (%s)", dispSrc, it.meta.Commit)
+		} else if it.meta.Ref != "" {
+			sourceDisp = fmt.Sprintf("%s (%s)", dispSrc, it.meta.Ref)
+		}
 	} else if strings.TrimSpace(it.meta.Source) != "" {
 		if srcType == "" {
 			srcType = inferPluginSourceType(it.meta.Source)
@@ -2867,6 +2908,14 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 
 	webURL := m.effectiveWebURL(it, probe)
 	webProxyURL := pluginWebProxyURL(it.id, webURL)
+
+	var latestVer, updateCheckErr string
+	var updateAvail bool
+	if upd, ok := m.cachedUpdateFor(it); ok {
+		latestVer = upd.latestVersion
+		updateAvail = upd.updateAvailable
+		updateCheckErr = upd.errMsg
+	}
 
 	return LocalPluginView{
 		SchemaVersion:    it.manifest.SchemaVersion,
@@ -2919,8 +2968,11 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 			Uninstall: !it.readOnly,
 			Toggle:    hasToggle,
 		},
-		ConfigSchema: it.manifest.ConfigSchema,
-		UpdatedAt:    it.meta.UpdatedAt,
+		ConfigSchema:     it.manifest.ConfigSchema,
+		UpdatedAt:        it.meta.UpdatedAt,
+		LatestVersion:    latestVer,
+		UpdateAvailable:  updateAvail,
+		UpdateCheckError: updateCheckErr,
 	}
 }
 
@@ -2955,6 +3007,9 @@ func (m *LocalPluginManager) List(ctx context.Context, refresh bool) LocalPlugin
 			sum.Error++
 		default:
 			sum.Stopped++
+		}
+		if v.UpdateAvailable {
+			sum.UpdateAvailable++
 		}
 	}
 	sum.Error += len(errs)
@@ -3117,6 +3172,11 @@ func (m *LocalPluginManager) recomputeSummary(alwaysNotify bool) {
 	sum.Total = len(items)
 	m.mu.Lock()
 	for _, it := range items {
+		if !it.readOnly {
+			if upd, ok := m.updateCache[it.id]; ok && cachedUpdateMatchesInstalled(upd, it) && upd.updateAvailable {
+				sum.UpdateAvailable++
+			}
+		}
 		if it.permError != "" {
 			sum.Error++
 			continue
@@ -3793,7 +3853,31 @@ func (m *LocalPluginManager) displaySource(source, sourceType string) string {
 	return redactPluginText(m.secrets, s)
 }
 
+func inferHomeForPluginDir(it *discoveredLocalPlugin) string {
+	if it == nil || strings.TrimSpace(it.dir) == "" {
+		return ""
+	}
+	// it.dir is <collieDir>/plugins/<id>
+	collieDir := filepath.Dir(filepath.Dir(filepath.Clean(it.dir)))
+	return inferHomeForCollieDir(collieDir)
+}
+
 func resolvePluginUpdateSource(it *discoveredLocalPlugin) (source, ref, skipReason string, ok bool) {
+	return resolvePluginUpdateSourceInHome(it, inferHomeForPluginDir(it))
+}
+
+func (m *LocalPluginManager) resolvePluginUpdateSource(it *discoveredLocalPlugin) (source, ref, skipReason string, ok bool) {
+	home := ""
+	if m != nil {
+		home = m.home
+	}
+	if home == "" {
+		home = inferHomeForPluginDir(it)
+	}
+	return resolvePluginUpdateSourceInHome(it, home)
+}
+
+func resolvePluginUpdateSourceInHome(it *discoveredLocalPlugin, home string) (source, ref, skipReason string, ok bool) {
 	if it == nil {
 		return "", "", "plugin not found", false
 	}
@@ -3801,7 +3885,8 @@ func resolvePluginUpdateSource(it *discoveredLocalPlugin) (source, ref, skipReas
 		return "", "", fmt.Sprintf("read-only legacy projection (%s)", it.legacySource), false
 	}
 	src := strings.TrimSpace(it.meta.Source)
-	if !it.meta.Managed || src == "" {
+	repoFallback := sanitizePluginRepoURL(it.meta.RepoURL)
+	if !it.meta.Managed || (src == "" && repoFallback == "") {
 		if it.isSymlink {
 			return "", "", "local symlink without recorded installation source (manage manually)", false
 		}
@@ -3810,6 +3895,27 @@ func resolvePluginUpdateSource(it *discoveredLocalPlugin) (source, ref, skipReas
 	ref = strings.TrimSpace(it.meta.Ref)
 	if ref == "HEAD" {
 		ref = ""
+	}
+	if src == "" && repoFallback != "" {
+		return repoFallback, ref, "", true
+	}
+	srcType := strings.TrimSpace(it.meta.SourceType)
+	if srcType == "" {
+		srcType = inferPluginSourceType(src)
+	}
+	// When a plugin was installed from a local directory (such as a temporary
+	// clone) that no longer exists on disk, transparently fall back to its
+	// persistent remote RepoURL (paired with Meta.Subpath during staging).
+	if srcType == "local" && repoFallback != "" {
+		localPath := src
+		if localPath == "~" || strings.HasPrefix(localPath, "~/") {
+			if home != "" {
+				localPath = expandIn(home, localPath)
+			}
+		}
+		if fi, err := os.Stat(filepath.Clean(localPath)); err != nil || !fi.IsDir() {
+			return repoFallback, ref, "", true
+		}
 	}
 	return src, ref, "", true
 }
@@ -3933,6 +4039,12 @@ func (m *LocalPluginManager) stageSourceReadOnly(ctx context.Context, source, re
 			}
 			if out, cerr := runGit(ctx, norm, "remote", "get-url", "origin"); cerr == nil {
 				res.repoURL = sanitizePluginRepoURL(out)
+			}
+			if out, cerr := runGit(ctx, norm, "rev-parse", "--show-prefix"); cerr == nil {
+				pref := strings.Trim(strings.TrimSpace(out), "/")
+				if pref != "" && pref != "." && !filepath.IsAbs(pref) && !hasPathTraversalSegment(pref) {
+					res.repoSubpath = filepath.ToSlash(filepath.Clean(pref))
+				}
 			}
 		}
 		return res, nil
@@ -4137,6 +4249,44 @@ func (m *LocalPluginManager) PreviewInstall(ctx context.Context, source, ref str
 	return m.createPreview(ctx, source, ref, "", "")
 }
 
+func (m *LocalPluginManager) findStagedItemForPlugin(rootDir, pluginID, subpathHint string, scanned []*stagedPreviewItem) *stagedPreviewItem {
+	for _, st := range scanned {
+		if st != nil && st.id == pluginID {
+			return st
+		}
+	}
+	if sub := strings.TrimSpace(subpathHint); sub != "" {
+		if subItem, err := m.loadStagedSubpathManifest(rootDir, sub, pluginID); err == nil {
+			return subItem
+		}
+	}
+	// Fallback for historical installs from subdirectories of a remote repo
+	// without collie-plugins.json or recorded subpath.
+	if pluginID != "" && validateLocalPluginID(pluginID) == nil {
+		for _, cand := range []string{pluginID, filepath.Join("plugins", pluginID)} {
+			if subItem, err := m.loadStagedSubpathManifest(rootDir, cand, pluginID); err == nil {
+				return subItem
+			}
+		}
+	}
+	return nil
+}
+
+func joinRepoSubpath(prefix, sub string) string {
+	p := strings.Trim(strings.TrimSpace(prefix), "/")
+	s := strings.Trim(strings.TrimSpace(sub), "/")
+	switch {
+	case p == "" && s == "":
+		return ""
+	case p == "":
+		return filepath.ToSlash(filepath.Clean(s))
+	case s == "":
+		return filepath.ToSlash(filepath.Clean(p))
+	default:
+		return filepath.ToSlash(filepath.Clean(filepath.Join(p, s)))
+	}
+}
+
 func (m *LocalPluginManager) createPreview(ctx context.Context, source, ref, forPlugin, subpathHint string) (LocalPluginPreviewResponse, error) {
 	stagedSrc, err := m.stageSourceReadOnly(ctx, source, ref)
 	if err != nil {
@@ -4144,8 +4294,8 @@ func (m *LocalPluginManager) createPreview(ctx context.Context, source, ref, for
 	}
 	staged, scanErr := m.scanStagedManifests(stagedSrc.resolvedDir)
 	if scanErr != nil {
-		if forPlugin != "" && strings.TrimSpace(subpathHint) != "" {
-			if subItem, subErr := m.loadStagedSubpathManifest(stagedSrc.resolvedDir, subpathHint, forPlugin); subErr == nil {
+		if forPlugin != "" {
+			if subItem := m.findStagedItemForPlugin(stagedSrc.resolvedDir, forPlugin, subpathHint, nil); subItem != nil {
 				staged = []*stagedPreviewItem{subItem}
 				scanErr = nil
 			}
@@ -4156,7 +4306,7 @@ func (m *LocalPluginManager) createPreview(ctx context.Context, source, ref, for
 			}
 			return LocalPluginPreviewResponse{}, scanErr
 		}
-	} else if forPlugin != "" && strings.TrimSpace(subpathHint) != "" {
+	} else if forPlugin != "" {
 		foundTarget := false
 		for _, st := range staged {
 			if st.id == forPlugin {
@@ -4165,9 +4315,14 @@ func (m *LocalPluginManager) createPreview(ctx context.Context, source, ref, for
 			}
 		}
 		if !foundTarget {
-			if subItem, subErr := m.loadStagedSubpathManifest(stagedSrc.resolvedDir, subpathHint, forPlugin); subErr == nil {
+			if subItem := m.findStagedItemForPlugin(stagedSrc.resolvedDir, forPlugin, subpathHint, nil); subItem != nil {
 				staged = append(staged, subItem)
 			}
+		}
+	}
+	if stagedSrc.repoSubpath != "" {
+		for _, st := range staged {
+			st.subpath = joinRepoSubpath(stagedSrc.repoSubpath, st.subpath)
 		}
 	}
 
@@ -4502,13 +4657,32 @@ func (m *LocalPluginManager) installStagedItem(ctx context.Context, pv *pendingP
 		return LocalPluginView{}, "", false, err
 	}
 	cleanupStage = false
-	if oldSwap != "" {
-		_ = os.RemoveAll(oldSwap)
+	rollbackSwap := func() {
+		if oldSwap == "" {
+			return
+		}
+		failedTmp := filepath.Join(m.pluginsRoot(), fmt.Sprintf(".failed-%s-%d", st.id, time.Now().UnixNano()))
+		if rerr := os.Rename(targetDir, failedTmp); rerr == nil {
+			if backErr := os.Rename(oldSwap, targetDir); backErr == nil {
+				_ = os.RemoveAll(failedTmp)
+				oldSwap = ""
+			} else {
+				_ = os.Rename(failedTmp, targetDir)
+			}
+		}
+		if stoppedBeforeSwap && len(oldStartCmd) > 0 && existingBefore != nil {
+			_, _, _, _ = m.runPluginCmd(ctx, existingBefore, oldStartCmd, localPluginActionTimeout, nil)
+		}
+		m.invalidateCache(st.id)
 	}
 
 	// Run optional install_cmd / update_cmd lifecycle hook after landing files.
 	it, err := m.findByID(st.id)
 	if err != nil {
+		rollbackSwap()
+		if oldSwap != "" {
+			_ = os.RemoveAll(oldSwap)
+		}
 		return LocalPluginView{}, "", false, err
 	}
 	var outLines []string
@@ -4526,8 +4700,16 @@ func (m *LocalPluginManager) installStagedItem(ctx context.Context, pv *pendingP
 			if errTxt == "" {
 				errTxt = redactPluginText(m.secrets, rerr.Error())
 			}
+			rollbackSwap()
+			if oldSwap != "" {
+				_ = os.RemoveAll(oldSwap)
+			}
 			return LocalPluginView{}, redactPluginText(m.secrets, strings.Join(outLines, "\n")), false, fmt.Errorf("lifecycle hook failed: %s", errTxt)
 		}
+	}
+	if oldSwap != "" {
+		_ = os.RemoveAll(oldSwap)
+		oldSwap = ""
 	}
 
 	// Smoothly restart plugins that were running prior to the update.
@@ -4568,6 +4750,7 @@ func (m *LocalPluginManager) installStagedItem(ctx context.Context, pv *pendingP
 		if restartErr != nil {
 			m.syncProviderRegistration(it)
 			m.invalidateCache(it.id)
+			m.markPluginUpToDate(it, pv.commit)
 			probe := m.probeOne(ctx, it, true)
 			view := m.buildView(it, probe)
 			m.refreshSummaryAsync(ctx)
@@ -4578,6 +4761,7 @@ func (m *LocalPluginManager) installStagedItem(ctx context.Context, pv *pendingP
 
 	m.syncProviderRegistration(it)
 	m.invalidateCache(it.id)
+	m.markPluginUpToDate(it, pv.commit)
 	probe := m.probeOne(ctx, it, true)
 	view := m.buildView(it, probe)
 	m.refreshSummaryAsync(ctx)
@@ -4645,7 +4829,7 @@ func (m *LocalPluginManager) Update(ctx context.Context, id string, req LocalPlu
 		} else {
 			var ok bool
 			var skipReason string
-			src, ref, skipReason, ok = resolvePluginUpdateSource(it)
+			src, ref, skipReason, ok = m.resolvePluginUpdateSource(it)
 			if !ok {
 				return LocalPluginUpdateResponse{}, &localPluginBadRequestError{skipReason}
 			}
@@ -4656,6 +4840,10 @@ func (m *LocalPluginManager) Update(ctx context.Context, id string, req LocalPlu
 
 		pvResp, err := m.createPreview(ctx, src, ref, it.id, it.meta.Subpath)
 		if err != nil {
+			if strings.TrimSpace(req.Source) == "" && strings.TrimSpace(req.Ref) == "" {
+				m.recordPluginUpdateCheckError(it, err.Error())
+				m.refreshSummaryIfChanged()
+			}
 			return LocalPluginUpdateResponse{}, err
 		}
 		mf := pvResp.Plugins[0]
@@ -4670,6 +4858,10 @@ func (m *LocalPluginManager) Update(ctx context.Context, id string, req LocalPlu
 		}
 		if reqRef := strings.TrimSpace(req.Ref); reqRef != "" && pvResp.ResolvedRef != it.meta.Ref {
 			hasUpdate = true
+		}
+		if strings.TrimSpace(req.Source) == "" && strings.TrimSpace(req.Ref) == "" {
+			m.recordPluginUpdateCheckSuccess(it, mf.Version, pvResp.Commit, hasUpdate)
+			m.refreshSummaryIfChanged()
 		}
 		return LocalPluginUpdateResponse{
 			HasUpdate:      hasUpdate,
@@ -4797,11 +4989,12 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 			items[i] = base
 			continue
 		}
-		src, ref, skipReason, ok := resolvePluginUpdateSource(it)
+		src, ref, skipReason, ok := m.resolvePluginUpdateSource(it)
 		if !ok {
 			base.Status = "skipped"
 			base.SkipReason = skipReason
 			items[i] = base
+			m.clearPluginUpdateCache(it.id)
 			continue
 		}
 		srcType, normSrc, vErr := validateSourceURLOrPath(src, m.home)
@@ -4812,6 +5005,7 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 			base.Ref = ref
 			base.Error = redactPluginText(m.secrets, vErr.Error())
 			items[i] = base
+			m.recordPluginUpdateCheckError(it, base.Error)
 			continue
 		}
 		if err := validateGitRef(ref); err != nil {
@@ -4821,6 +5015,7 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 			base.Ref = ref
 			base.Error = redactPluginText(m.secrets, err.Error())
 			items[i] = base
+			m.recordPluginUpdateCheckError(it, base.Error)
 			continue
 		}
 		base.Source = m.displaySource(normSrc, srcType)
@@ -4867,6 +5062,7 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 			for _, idx := range grp.indices {
 				items[idx].Status = "failed"
 				items[idx].Error = msg
+				m.recordPluginUpdateCheckError(discovered[idx], msg)
 			}
 			continue
 		}
@@ -4874,9 +5070,10 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 		stagedSources[key] = &srcCopy
 
 		stagedList, scanErr := m.scanStagedManifests(stagedSrc.resolvedDir)
-		byID := map[string]*stagedPreviewItem{}
-		for _, st := range stagedList {
-			byID[st.id] = st
+		if stagedSrc.repoSubpath != "" {
+			for _, st := range stagedList {
+				st.subpath = joinRepoSubpath(stagedSrc.repoSubpath, st.subpath)
+			}
 		}
 
 		for _, idx := range grp.indices {
@@ -4886,11 +5083,9 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 			items[idx].Ref = stagedSrc.resolvedRef
 			items[idx].LatestCommit = stagedSrc.commit
 
-			st := byID[it.id]
-			if st == nil && strings.TrimSpace(it.meta.Subpath) != "" {
-				if subItem, subErr := m.loadStagedSubpathManifest(stagedSrc.resolvedDir, it.meta.Subpath, it.id); subErr == nil {
-					st = subItem
-				}
+			st := m.findStagedItemForPlugin(stagedSrc.resolvedDir, it.id, it.meta.Subpath, stagedList)
+			if st != nil && stagedSrc.repoSubpath != "" && !slices.Contains(stagedList, st) {
+				st.subpath = joinRepoSubpath(stagedSrc.repoSubpath, st.subpath)
 			}
 			if st == nil {
 				items[idx].Status = "failed"
@@ -4899,6 +5094,7 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 				} else {
 					items[idx].Error = fmt.Sprintf("plugin %q not found in source %s", it.id, items[idx].Source)
 				}
+				m.recordPluginUpdateCheckError(it, items[idx].Error)
 				continue
 			}
 
@@ -4910,6 +5106,7 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 			items[idx].HasUpdate = hasUpd
 			items[idx].Manifest = &mf
 			items[idx].Diff = diff
+			m.recordPluginUpdateCheckSuccess(it, mf.Version, stagedSrc.commit, hasUpd)
 			if hasUpd {
 				items[idx].Status = "update_available"
 				sourceKeyByID[it.id] = key
@@ -4925,6 +5122,7 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 	}
 
 	cleanupUnused()
+	m.refreshSummaryIfChanged()
 
 	summary := summarizeBatchUpdateItems(items)
 	var previewToken string
@@ -5134,6 +5332,7 @@ func (m *LocalPluginManager) Uninstall(ctx context.Context, id string, keepConfi
 	if m.integrations != nil && it.manifest.Kind == "provider" {
 		m.integrations.Unregister(it.id)
 	}
+	m.clearPluginUpdateCache(it.id)
 	m.invalidateCache(it.id)
 	m.refreshSummaryAsync(ctx)
 	return nil
@@ -6301,10 +6500,11 @@ func (m *LocalPluginManager) computePluginManifestDiff(oldMF, newMF *LocalPlugin
 		diff.HasChanges = true
 		switch {
 		case oldWebURL == "":
+			diff.RequiresConfirmation = true
 			diff.Changes = append(diff.Changes, LocalPluginUpdateDiffChange{
 				Category: "web_url_added",
 				Field:    "web_url",
-				Severity: "info",
+				Severity: "medium",
 				Summary:  fmt.Sprintf("added web_url: %s", newWebURL),
 				After:    []string{newWebURL},
 			})
@@ -6317,6 +6517,7 @@ func (m *LocalPluginManager) computePluginManifestDiff(oldMF, newMF *LocalPlugin
 				Before:   []string{oldWebURL},
 			})
 		default:
+			diff.RequiresConfirmation = true
 			diff.Changes = append(diff.Changes, LocalPluginUpdateDiffChange{
 				Category: "web_url_changed",
 				Field:    "web_url",
