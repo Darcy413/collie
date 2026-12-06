@@ -64,7 +64,8 @@
           } else {
             swapTarget.classList?.remove("is-swap-out");
             curTextEl.textContent = busy;
-            if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
+            const inEnterDelay = !!(wk._enterDelayUntil && performance.now() < wk._enterDelayUntil);
+            if (!inEnterDelay && view === "collie" && !document.hidden && !prefersReducedMotion()) {
               swapTarget.classList?.remove("is-swap");
               const armSwap = () => {
                 wk._swapRAF = 0;
@@ -86,24 +87,46 @@
           wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap">${isSilentAckFlash ? ICON_SILENT_PAW : ""}<span class="wk-t">${esc(busy)}</span></span>`;
         }
       }
-      if (!ctx.wasWorking && view === "collie" && !document.hidden && !prefersReducedMotion()) {
-        if (wk.dataset) wk.dataset.entering = "1";
-        if (wk._enterTimer) clearTimeout(wk._enterTimer);
-        wk._enterTimer = setTimeout(() => {
-          wk._enterTimer = 0;
-          if (wk.dataset) delete wk.dataset.entering;
-        }, 540);
+      if (!ctx.wasWorking) {
+        if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
+          const enterDelay = busyInfo.enterDelay || "";
+          wk._enterDelayUntil = enterDelay === "pick" ? performance.now() + 140 : 0;
+          if (wk.dataset) {
+            wk.dataset.entering = "1";
+            if (enterDelay) wk.dataset.enterDelay = enterDelay;
+            else delete wk.dataset.enterDelay;
+          }
+          if (wk._enterTimer) clearTimeout(wk._enterTimer);
+          wk._enterTimer = setTimeout(() => {
+            wk._enterTimer = 0;
+            wk._enterDelayUntil = 0;
+            if (wk.dataset) {
+              delete wk.dataset.entering;
+              delete wk.dataset.enterDelay;
+            }
+          }, enterDelay === "pick" ? 680 : 540);
+        } else {
+          wk._enterDelayUntil = 0;
+          if (wk.dataset) {
+            delete wk.dataset.entering;
+            delete wk.dataset.enterDelay;
+          }
+        }
       }
       if (busyInfo.rotating) scheduleSuperWorkingRotate();
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
+      wk._enterDelayUntil = 0;
       if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
       if (wk._swapOutTimer) { clearTimeout(wk._swapOutTimer); wk._swapOutTimer = 0; }
       if (wk._swapRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(wk._swapRAF); wk._swapRAF = 0; }
       wk._swapTargetText = "";
-      if (wk.dataset) delete wk.dataset.entering;
+      if (wk.dataset) {
+        delete wk.dataset.entering;
+        delete wk.dataset.enterDelay;
+      }
       wk.querySelector?.(".wk-wrap.is-swap")?.classList?.remove("is-swap");
       wk.querySelector?.(".wk-wrap.is-swap-out")?.classList?.remove("is-swap-out");
       if (superSilentAckCollapsing) {
@@ -137,7 +160,11 @@
         wk.classList?.remove("is-ack-leaving", "is-ack-flash");
       }
     }
-    wk.hidden = !busy && !keepWkLeaving;
+    const willShowWk = !!busy || keepWkLeaving;
+    if (wk.hidden && willShowWk && typeof ctx.onBeforeWorkingShow === "function") {
+      ctx.onBeforeWorkingShow();
+    }
+    wk.hidden = !willShowWk;
     return { busy, busyChanged };
   }
 
@@ -852,6 +879,7 @@
     let domMutated = false;
     let domLayoutChanged = false;
     let patchFullRebuild = true;
+    let patchAdded = 0;
     let newTailCollieEl = null;
     let pendingOptFlips = null;
     const savedInlineFocus = captureInlineInputFocus(box);
@@ -868,6 +896,7 @@
       domMutated = res.mutated;
       domLayoutChanged = res.layoutChanged;
       patchFullRebuild = !!res.fullRebuild;
+      patchAdded = res.added || 0;
       if (res.tailCollieEl) newTailCollieEl = res.tailCollieEl;
       if (res.optCollapseFlips?.length) pendingOptFlips = res.optCollapseFlips;
       if (domMutated) superDomGen++;
@@ -924,7 +953,7 @@
       if (activeThreadRoot) syncThreadDrawer();
       if (!domLayoutChanged && !needScrollWork) {
         updateSuperJump();
-        return { newTailCollieEl, pendingOptFlips, earlyReturn: true };
+        return { newTailCollieEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: true };
       }
     } else {
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
@@ -933,10 +962,10 @@
       if (activeThreadRoot) syncThreadDrawer();
       if (!needScrollWork) {
         updateSuperJump();
-        return { newTailCollieEl, pendingOptFlips, earlyReturn: true };
+        return { newTailCollieEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: true };
       }
     }
-    return { newTailCollieEl, pendingOptFlips, earlyReturn: false };
+    return { newTailCollieEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: false };
   }
 
   function applySuperUnreadAnchorScroll(scroller, box, allEntries, forceBottom) {
@@ -1226,9 +1255,24 @@
       }
     }
 
+    const wasWkHidden = !!wk.hidden;
+    const collieEl = $("#v-collie");
+    const collieVisible = view === "collie" && !document.hidden && !collieEl?.classList?.contains("is-parked");
+    const canWkEnterFlip = wasWkHidden && !force && !wantUnreadAnchor && !shouldApplyUnreadAnchor
+      && !holdRestore && !suppressAutoBottom && !drawerFreezeMain && !anchorWin && !olderBusy
+      && !opts?.noEnterAnim && collieVisible && !prefersReducedMotion()
+      && !(collieInitialAnchor?.mode === "unread")
+      && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom)
+      && (forceBottom ? isCollieNearBottom(scroller) : atBottom);
+    let wkEnterSnap = null;
+    const onBeforeWorkingShow = canWkEnterFlip
+      ? () => { wkEnterSnap = captureWorkingEnterFlip(box, scroller, wk); }
+      : null;
+
     const { busy, busyChanged, crewChanged, topBarChanged } = syncSuperChrome(r, allEntries, wk, crew, opts, {
-      drawerSideBySide, wasWorking, wasSilentAck, prevBusy, ensureLiveAnchor,
+      drawerSideBySide, wasWorking, wasSilentAck, prevBusy, ensureLiveAnchor, onBeforeWorkingShow,
     });
+    const wkMountedNow = wasWkHidden && !wk.hidden;
     const isEmptyChat = !allEntries.length && !sup.entries.length && !pendingSays.length;
     const knownEntries = allKnownEntries();
     const onbHistoryFreeNow = onbHistoryFree(allEntries);
@@ -1275,6 +1319,7 @@
     _inRenderSuper = true;
     let newTailCollieEl = null;
     let pendingOptFlips = null;
+    let wkEnterSkipped = false;
     try {
       if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
         renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
@@ -1301,6 +1346,7 @@
         });
         newTailCollieEl = patched.newTailCollieEl;
         pendingOptFlips = patched.pendingOptFlips;
+        if (patched.patchFullRebuild || patched.added > 0) wkEnterSkipped = true;
         if (patched.earlyReturn) return;
       }
       reconcileSuperScroll(scroller, box, {
@@ -1310,7 +1356,9 @@
       });
     } finally {
       if (pendingOptFlips && pendingOptFlips.length) {
-        playOptCollapseFlips(box, scroller, pendingOptFlips);
+        playOptCollapseFlips(box, scroller, pendingOptFlips, { wk, wkMountedNow });
+      } else if (wkEnterSnap && wkMountedNow && !wkEnterSkipped && !topBarChanged) {
+        playWorkingEnterFlip(box, scroller, wk, wkEnterSnap);
       }
       _inRenderSuper = prevInRenderSuper;
       if (!isEmptyChat) {

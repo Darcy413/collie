@@ -1637,6 +1637,15 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .working-row.say[data-entering="1"] > .wk-wrap {
     animation: cm-wk-in 500ms var(--ease-ink) both;
   }
+  .working-row.say[data-entering="1"][data-enter-delay="pick"] > .avatar {
+    animation-delay: 140ms;
+    animation-fill-mode: both;
+  }
+  .working-row.say[data-entering="1"][data-enter-delay="pick"] > .wk-wrap:not(.is-swap) {
+    animation-name: cm-wk-in-pick;
+    animation-delay: 140ms;
+    animation-fill-mode: both;
+  }
   .working-row.say.working .wk-wrap.is-swap {
     animation: cm-wk-swap 240ms ease-out both;
   }
@@ -1666,6 +1675,11 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @keyframes cm-wk-in {
   0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
+  28% { opacity: 1; }
+  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+}
+@keyframes cm-wk-in-pick {
+  0% { opacity: 0; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
   28% { opacity: 1; }
   100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
 }
