@@ -3858,7 +3858,7 @@
     return false;
   }
 
-  let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0, superScrollRAF = 0;
+  let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0;
   let anchorWin = null; // { entries, hasOlder, hasNewer, anchorId }
   let newerBusy = false, newerShowRow = false, newerRowTimer = 0;
   let tdEntries = [];
@@ -4793,28 +4793,10 @@
     let targetId = resolveVisibleEntryId(opts?.targetId || rawId, allKnownEntries());
     if (!targetId) return;
     const seq = ++jumpSeq;
-    cancelOlderTrimTimer();
-    cancelActiveJump();
-    cancelCollieLayoutLock();
-    cancelInitialAnchor();
-    clearKbFlip();
-    if (typeof flushParkedSuperRows === "function") flushParkedSuperRows();
-    activeCollieRestore = null;
-    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-    setCollieBottomStick(false);
-    collieForceBottomUntil = 0;
+    ScrollController.prepareForJump({ flushParked: true });
     pendingOpen = false;
     renderPendingBar();
-    if (activeWorkerKey && typeof closeWorkerDrawer === "function") {
-      closeWorkerDrawer({ immediate: true });
-    }
-    if (activeThreadRoot && !isDesktopDrawerViewport() && typeof closeThreadDrawer === "function") {
-      closeThreadDrawer({ dismissAll: true, immediate: true });
-    }
-    if (notesOpen && !isWideNotesViewport()) {
-      sidePaneOverlay = "";
-      syncNotebookVisibility();
-    }
+    drawerShell().dismissOverlaysForJump();
     activeJump = {
       seq,
       sourceId,
@@ -4884,9 +4866,7 @@
       toast(tx("collie.msgTooOld", "这条消息太早了，已经不在这里"));
       return;
     }
-    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-    setCollieBottomStick(false);
-    collieForceBottomUntil = 0;
+    ScrollController.releaseBottomStick({ cancelRAF: true });
     const box = $("#super-thread");
     const sc = box?.parentElement;
     if (!sc) { cancelActiveJump(); return; }
@@ -4936,15 +4916,7 @@
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
     const seq = ++jumpSeq;
-    cancelOlderTrimTimer();
-    cancelActiveJump();
-    cancelCollieLayoutLock();
-    cancelInitialAnchor();
-    clearKbFlip();
-    activeCollieRestore = null;
-    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-    setCollieBottomStick(false);
-    collieForceBottomUntil = 0;
+    ScrollController.prepareForJump();
     pendingOpen = false;
     renderPendingBar();
     activeJump = { seq, sourceId: "", targetId: "", phase: "loading" };

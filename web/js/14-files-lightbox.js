@@ -3741,9 +3741,9 @@
     if (el.closest?.("#thread-drawer") && activeThreadRoot) {
       return { ...extra, returnTo: captureThreadReturnTo() };
     }
-    if (el.closest?.("#notes-pane") && notesOpen) {
+    if (el.closest?.("#notes-pane") && drawerShell().isNotesOpen()) {
       const ret = captureNotesReturnTo();
-      if (!isWideNotesViewport()) sidePaneOverlay = "";
+      drawerShell().clearNotesOverlay();
       return ret ? { ...extra, returnTo: ret } : (Object.keys(extra).length ? extra : undefined);
     }
     if (el.closest?.("#worker-drawer")) {

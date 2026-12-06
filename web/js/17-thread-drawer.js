@@ -506,13 +506,13 @@
     const urgentTone = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPending === "1" ? "attn" : "");
     const hasTopic = item.dataset.thHasTopic === "1";
     if (urgentTone && !hasTopic && focusId) {
-      if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
+      DrawerShell.clearNotesOverlay({ sync: true });
       clearDrawerReturnStack({ syncHistory: false });
       jumpToNotebookEntry(focusId, urgentTone);
       return;
     }
     const ret = rootId ? captureNotesReturnTo() : null;
-    if (!isWideNotesViewport()) sidePaneOverlay = "";
+    DrawerShell.clearNotesOverlay();
     if (rootId) openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}) });
   });
 
@@ -547,7 +547,6 @@
   const threadWideW = () => drawerWideW();
   const threadMax = () => drawerMaxW();
   const threadDragMax = () => drawerDragMaxW();
-  let threadWide = drawerWide;
   function syncThreadWideUI() {
     const activeWide = !!(activeThreadRoot && drawerWide && isDesktopDrawerViewport());
     $("#app")?.classList?.toggle("thread-wide", activeWide);
@@ -1727,11 +1726,10 @@
     if (appEl.classList.contains("has-file")) closeFilePane({ immediate: true, switching: true });
     if (activeWorkerKey) closeWorkerDrawer({ immediate: true, switching: true });
     if (closingNotesOverlay) {
-      sidePaneOverlay = "";
-      syncNotebookVisibility({ immediate: true });
+      DrawerShell.clearNotesOverlay({ force: true, sync: true, immediate: true });
     }
     const closingSideOverlay = !desktopMode && sideOverlayOpen && isOverlaySidebarViewport();
-    if (closingSideOverlay) setSideOverlayOpen(false);
+    if (closingSideOverlay) DrawerShell.setSidebarOverlay(false);
     clearTimeout(tdHideTimer);
     tdHideTimer = 0;
     if (tdDrawer) tdDrawer._sdHideTimer = 0;
@@ -2013,7 +2011,7 @@
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
-      if (dismissAll && !isWideNotesViewport()) sidePaneOverlay = "";
+      if (dismissAll) DrawerShell.clearNotesOverlay();
       clearDrawerReturnStack({ syncHistory: dismissAll });
     }
     const ae = document.activeElement;
@@ -2197,7 +2195,7 @@
       [tdHandleBtn, tdHeadEl],
       () => !!activeThreadRoot,
       () => {
-        if (!isWideNotesViewport()) sidePaneOverlay = "";
+        DrawerShell.clearNotesOverlay();
         closeThreadDrawer({ dismissAll: true });
       },
       { scrollAreas: [tdBodyEl] },

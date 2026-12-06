@@ -13,13 +13,7 @@
   function pqKeepSnap(anchorEntryId = "") {
     const sc = view === "collie" ? viewScroller("collie") : null;
     if (!sc || activeThreadRoot || isCollieNearBottom(sc)) return null;
-    cancelCollieLayoutLock();
-    cancelInitialAnchor();
-    activeCollieRestore = null;
-    unreadAnchorApplied = true;
-    const snap = (anchorEntryId ? captureEntryAnchor(sc, anchorEntryId) : null) || captureColliePos(sc);
-    if (snap) snap.atBottom = false;
-    return snap;
+    return ScrollController.captureInPlaceSnap(sc, anchorEntryId);
   }
 
   function superAskVisibleSig(a) {

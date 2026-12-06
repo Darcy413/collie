@@ -1152,23 +1152,20 @@
       return f && !f.inDrawer ? f : null;
     })();
     const drawerFreezeMain = !forceBottom && (drawerSideBySide || (!restore && !!activeInlineMain));
-    const holdRestore = !forceBottom && (restore || collieLayoutLock?.snap || (activeCollieRestore && performance.now() < activeCollieRestore.until ? activeCollieRestore : null));
+    const holdRestore = !forceBottom && (restore || ScrollController.layoutLock?.snap || ScrollController.activeRestore());
     const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
-      && (collieInitialAnchor?.mode === "bottom" || (collieInitialAnchor?.mode === "unread-auto" && collieInitialAnchor.atBottom))
-      && performance.now() <= collieInitialAnchor.until;
+      && ScrollController.isBottomInitialAnchor();
     const stickBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
-      && performance.now() < collieForceBottomUntil;
+      && ScrollController.isForceBottomActive();
     const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock;
     const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
     const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom : (initialBottomLock || stickBottomLock || distBefore <= AT_BOTTOM_PX);
     if (forceBottom) {
-      setCollieBottomStick(true);
-      collieForceBottomUntil = performance.now() + 4000;
+      ScrollController.armBottomStick({ forceMs: 4000 });
     } else if (drawerFreezeMain || anchorWin) {
-      collieForceBottomUntil = 0;
+      ScrollController.clearForceBottom();
     } else if (holdRestore && !holdRestore.atBottom) {
-      setCollieBottomStick(false);
-      collieForceBottomUntil = 0;
+      ScrollController.releaseBottomStick();
     }
     const activeJumping = !!activeJump;
     const flashHighlighting = flashEntry.until > Date.now();
@@ -2682,9 +2679,7 @@
     }
     const unstickOnUp = () => {
       cancelOlderTrimTimer();
-      if (superScrollRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(superScrollRAF); superScrollRAF = 0; }
-      collieForceBottomUntil = 0;
-      setCollieBottomStick(false);
+      ScrollController.releaseBottomStick({ cancelRAF: true });
       collieWidthResizeUntil = 0;
       collieResizeGraceUntil = Math.min(collieResizeGraceUntil, performance.now() + 48);
       if (collieResizeSettleTimer) { clearTimeout(collieResizeSettleTimer); collieResizeSettleTimer = 0; }
@@ -2784,13 +2779,12 @@
       if (!isProg && now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil
         && sc.clientWidth === collieResizeW && sc.clientHeight === collieResizeH) {
         const nearB = !anchorWin && isCollieNearBottom(sc);
-        collieStickBottom = nearB;
-        collieResizeWasBottom = nearB;
+        ScrollController.setBottomStick(nearB);
         if (nearB) {
           collieResizeAnchor = null;
           if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
         } else {
-          collieForceBottomUntil = 0;
+          ScrollController.clearForceBottom();
           if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
           collieResizeAnchorTimer = setTimeout(captureCollieResizeMidAnchor, 60);
         }
@@ -2847,15 +2841,11 @@
       }, { passive: true });
     }
     const clearCollieAuto = (markHydrate, clearKb) => {
-      cancelCollieRevealScroll();
       cancelOlderRecheckRAF();
       olderCommitChainLatch = false;
       if (clearKb && isKbFlipActive()) clearKbFlip({ flushVH: true });
-      collieProgScrollExpect = null;
       if (markHydrate && hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      activeCollieRestore = null;
+      ScrollController.clearAutoOnUserGesture();
     };
     sc?.addEventListener("wheel", (e) => {
       clearCollieAuto(true, true);
@@ -2971,18 +2961,17 @@
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
       const seq = ++jumpSeq;
-      cancelCollieRevealScroll();
+      ScrollController.cancelRevealScroll();
       cancelActiveJump();
       clearScrollReadTimer();
       pendingUnreadAnchorOnVisible = false;
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      activeCollieRestore = null;
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
+      ScrollController.cancelLayoutLock();
+      ScrollController.cancelInitialAnchor();
+      ScrollController.clearRestore();
+      ScrollController.cancelSuperRAF();
 
       if (anchorWin) {
-        setCollieBottomStick(true);
-        collieForceBottomUntil = 0;
+        ScrollController.armBottomStick();
         superJumpHiding = true;
         updateSuperJump();
         try {
@@ -3055,8 +3044,7 @@
           return;
         }
         ret.returning = true;
-        setCollieBottomStick(false);
-        collieForceBottomUntil = 0;
+        ScrollController.releaseBottomStick();
         superJumpHiding = false;
         updateSuperJump();
         let res = "canceled";
@@ -3102,8 +3090,7 @@
       const box = $("#super-thread");
       const target = computeUnreadJumpTarget(sc, box);
       if (target?.isStage1) {
-        setCollieBottomStick(false);
-        collieForceBottomUntil = 0;
+        ScrollController.releaseBottomStick();
         superJumpHiding = false;
         await smartScrollCollie(sc, target.wantTop, {
           isCanceled: () => seq !== jumpSeq,
@@ -3130,8 +3117,7 @@
 
       cancelOlderRecheckRAF();
       olderCommitChainLatch = false;
-      setCollieBottomStick(true);
-      collieForceBottomUntil = 0;
+      ScrollController.armBottomStick();
       superJumpHiding = true;
       updateSuperJump();
       try {
@@ -4099,8 +4085,7 @@
       }
       if (preserveSkippedUnread && pendingReadDeferCursor) cancelPendingChatRead();
       cancelActiveJump();
-      cancelInitialAnchor();
-      activeCollieRestore = null;
+      ScrollController.cancelUnreadAnchor({ clearAllRestore: true });
       unreadAnchorApplied = true;
       if (!preserveSkippedUnread) {
         sessionUnreadMarkerId = "";
@@ -4109,8 +4094,7 @@
         sessionUnreadMarkerId = unreadBefore.firstUnreadId;
       }
     } else if (keepRestore) {
-      setCollieBottomStick(false);
-      collieForceBottomUntil = 0;
+      ScrollController.releaseBottomStick();
     }
     if (shouldCommitRead) {
       const latestBeforeSend = latestPersistedEntryId();
@@ -4222,8 +4206,8 @@
     const want = Math.max(0, Math.min(maxTop, sc.scrollTop + delta));
     if (Math.abs(want - sc.scrollTop) < 2) return;
     if (!inDrawer) {
-      if (superScrollRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(superScrollRAF); superScrollRAF = 0; }
-      if (want < maxTop - AT_BOTTOM_PX) { collieForceBottomUntil = 0; setCollieBottomStick(false); }
+      ScrollController.cancelSuperRAF();
+      if (want < maxTop - AT_BOTTOM_PX) ScrollController.releaseBottomStick();
       if (opts.instant) { markProgrammaticScroll(240); sc.scrollTop = want; updateSuperJump(); }
       else smartScrollCollie(sc, want, { markMs: 280 });
     } else if (opts.instant || prefersReducedMotion() || typeof sc.scrollTo !== "function") sc.scrollTop = want;
@@ -4289,12 +4273,7 @@
     const shouldCommitRead = nearBot || (!!opts.inDrawer && computeUnreadInfo().count === 0);
     let keepSnap = null;
     if (!opts.inDrawer && !nearBot) {
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      activeCollieRestore = null;
-      unreadAnchorApplied = true;
-      keepSnap = captureEntryAnchor(sc, id) || captureColliePos(sc);
-      if (keepSnap) keepSnap.atBottom = false;
+      keepSnap = ScrollController.captureInPlaceSnap(sc, id);
     }
     pickedReplyOpts.set(id, { state: "custom", text, at: new Date().toISOString(), sending: true, inPlace: isInPlace });
     markDecisionJustSettled(id);
@@ -4496,12 +4475,7 @@
     const shouldCommitRead = nearBot || (!!opts.inDrawer && computeUnreadInfo().count === 0);
     let keepSnap = null;
     if (!opts.inDrawer && !nearBot) {
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      activeCollieRestore = null;
-      unreadAnchorApplied = true;
-      keepSnap = captureEntryAnchor(sc, id) || captureColliePos(sc);
-      if (keepSnap) keepSnap.atBottom = false;
+      keepSnap = ScrollController.captureInPlaceSnap(sc, id);
     }
     pickedReplyOpts.set(id, { state: "picked", text, at: new Date().toISOString(), sending: true });
     markDecisionJustSettled(id);
@@ -4897,12 +4871,7 @@
       if (re?.entry) {
         inlineDecisionDrafts.delete(re.entry);
         if (!nearBot && sc) {
-          cancelCollieLayoutLock();
-          cancelInitialAnchor();
-          activeCollieRestore = null;
-          unreadAnchorApplied = true;
-          keepSnap = captureEntryAnchor(sc, re.entry) || captureColliePos(sc);
-          if (keepSnap) keepSnap.atBottom = false;
+          keepSnap = ScrollController.captureInPlaceSnap(sc, re.entry);
         }
       }
       setReply(null);

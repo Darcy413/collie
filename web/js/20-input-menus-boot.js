@@ -1589,11 +1589,7 @@
       }
       renderSide();
       if (managedWorker && view === "collie") renderSuper();
-      const drawerMatches = !!activeWorkerKey && (
-        (workerName && (activeWorkerKey === workerName || wdWorkerName === workerName)) ||
-        (targetPaneId && (activeWorkerKey === targetPaneId || wdPaneId === targetPaneId)) ||
-        (wsId && wdPaneId && !find(wdPaneId))
-      );
+      const drawerMatches = DrawerShell.matchesWorker({ worker: workerName, paneId: targetPaneId, wsId });
       if (drawerMatches) {
         closeWdMoreMenu({ immediate: true });
         closeWdTopicMenu({ immediate: true });

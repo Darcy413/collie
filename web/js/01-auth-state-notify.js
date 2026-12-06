@@ -130,7 +130,7 @@
       }
     } catch {}
     try {
-      if (activeWorkerKey && wdPaneId && !$("#worker-drawer")?.hidden) {
+      if (drawerShell().hasLiveWorkerPane() && !$("#worker-drawer")?.hidden) {
         const wClosed = !wdStream || wdStream.readyState === esClosedState();
         if (wClosed || forceRecycle) {
           openWorkerDrawerStream({ preserve: true, _isReconnect: true });
@@ -303,7 +303,7 @@
     state = m;
     renderSide();
     if (view === "pane") renderHead();
-    if (activeWorkerKey) syncWorkerDrawerMeta();
+    if (drawerShell().isWorkerOpen()) syncWorkerDrawerMeta();
   }
   function connectHub(h) {
     let r = remote.get(h.key);
@@ -557,7 +557,7 @@
   }
   function noteCollieUserScroll(sc, opts = null) {
     if (view !== "collie" || !sc) return false;
-    if (!opts?.checkedProg && consumeCollieProgrammaticScroll(sc)) return false;
+    if (!opts?.checkedProg && collieScroll().consumeProgrammatic(sc)) return false;
     const nearB = isCollieNearBottom(sc);
     if (hydratedFromCache && !liveSuperSynced) {
       if (!nearB || collieUserGestureSinceHydrate) {
@@ -566,7 +566,7 @@
         return false;
       }
     }
-    activeCollieRestore = null;
+    collieScroll().clearRestore();
     cancelInitialAnchor();
     if (nearB) {
       olderCommitChainLatch = false;
@@ -599,7 +599,7 @@
     if (mask & LIVE_PENDING_BARS) renderRouterPendingBars();
     if (mask & LIVE_UPDATE_ENTRY) renderUpdateEntry();
     if ((mask & LIVE_HEAD) && view === "pane") renderHead();
-    if ((mask & LIVE_HEAD || mask & LIVE_SIDE || mask & LIVE_SUPER) && activeWorkerKey) syncWorkerDrawerMeta();
+    if ((mask & LIVE_HEAD || mask & LIVE_SIDE || mask & LIVE_SUPER) && drawerShell().isWorkerOpen()) syncWorkerDrawerMeta();
     if ((mask & LIVE_SUPER) && view === "collie") renderSuper();
   }
   function scheduleLiveUpdates(mask) {
@@ -739,12 +739,10 @@
     if (sessionUnreadMarkerId) unreadSepDirty = true;
     sessionUnreadMarkerId = "";
     skippedUnreadReturn = null;
-    if (collieInitialAnchor?.mode === "unread" || collieInitialAnchor?.mode === "unread-auto") cancelInitialAnchor();
-    if (activeCollieRestore?.unreadSep) activeCollieRestore = null;
+    collieScroll().cancelUnreadAnchor();
   }
   function reanchorCollieUnread(noAnim, clearMarker) {
-    cancelInitialAnchor();
-    activeCollieRestore = null;
+    collieScroll().cancelUnreadAnchor({ clearAllRestore: true });
     unreadAnchorApplied = false;
     skippedUnreadReturn = null;
     if (clearMarker) sessionUnreadMarkerId = "";
@@ -777,10 +775,10 @@
     const firstPrevId = sup.entries?.[0]?.id || "";
     const maybeSpilled = !anchorWin && !!sup.entries?.length && (!firstPrevId || nextRawEntries[0]?.id !== firstPrevId);
     const needScrollProbe = view === "collie" && (fromCacheReconcile || fromResume || maybeSpilled);
-    const layoutFrozen = vvTransitioning || isKbFlipActive() || isLayoutGliding();
+    const layoutFrozen = vvTransitioning || isKbFlipActive() || drawerShell().isGliding();
     const beforeScroll = needScrollProbe ? viewScroller("collie") : null;
     const wasAtBottom = beforeScroll
-      ? (layoutFrozen ? collieStickBottom : (beforeScroll.clientHeight > 0 ? isCollieNearBottom(beforeScroll) : true))
+      ? (layoutFrozen ? collieScroll().stickBottom : (beforeScroll.clientHeight > 0 ? isCollieNearBottom(beforeScroll) : true))
       : true;
     const prevCached = fromCacheReconcile ? chatEntries() : null;
     const prevBlockedWorkers = new Set();
@@ -2430,15 +2428,10 @@
     return changed;
   }
   function isMainOverlayBlocked() {
-    if (document.hidden) return true;
-    if (view !== "collie") return false;
-    const desk = typeof isDesktopDrawerViewport === "function" ? isDesktopDrawerViewport() : true;
-    const wide = typeof isWideNotesViewport === "function" ? isWideNotesViewport() : true;
-    return (!wide && notesOpen) || (!desk && !!(activeThreadRoot || activeWorkerKey || !$("#file-view")?.hidden));
+    return drawerShell().isMainOverlayBlocked();
   }
   function isMainChatObscuredForRead(allowSide = false) {
-    return view !== "collie" || !!collieLayoutLock || isMainOverlayBlocked()
-      || (!allowSide && !!(activeThreadRoot || activeWorkerKey || !$("#file-view")?.hidden));
+    return drawerShell().isMainObscuredForRead(allowSide);
   }
   function flushPendingUnreadAnchor() {
     if (!pendingUnreadAnchorOnVisible || view !== "collie" || isMainOverlayBlocked()) return false;
@@ -2671,9 +2664,9 @@
       const maybeSpilled = !firstPrevId || s.entries[0]?.id !== firstPrevId;
       if (maybeSpilled) {
         const sc = $("#super-thread")?.parentElement;
-        const keepSpilled = !!opts?.preserveAnchor || older.length > 0 || olderBusy || !!activeJump || !!activeThreadRoot || (view === "collie"
+        const keepSpilled = !!opts?.preserveAnchor || older.length > 0 || olderBusy || !!collieScroll().activeJump || !!activeThreadRoot || (view === "collie"
           ? (vvTransitioning
-              ? !collieStickBottom
+              ? !collieScroll().stickBottom
               : !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX))
           : scrollByRoute.get("collie")?.atBottom === false);
         if (keepSpilled) {
@@ -2681,7 +2674,7 @@
           const firstNextN = entryIdNum(s.entries[0]?.id);
           const lastPrevN = latestEntryNum(sup.entries);
           const hasGap = firstNextN > 0 && lastPrevN > 0 && firstNextN > lastPrevN + 1;
-          const layoutFrozen = vvTransitioning || isKbFlipActive() || isLayoutGliding();
+          const layoutFrozen = vvTransitioning || isKbFlipActive() || drawerShell().isGliding();
           let fallbackAnchor = opts?.preserveAnchor || null;
           if (!fallbackAnchor && view === "collie") {
             if (layoutFrozen) {

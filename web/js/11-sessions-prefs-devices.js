@@ -160,7 +160,7 @@
       renderHist();
     }
     if (changed && view === "collie") renderSuper();
-    if (changed && activeWorkerKey && !wdPaneId) {
+    if (changed && drawerShell().isWorkerOpen() && !drawerShell().workerPaneId) {
       syncWorkerDrawerMeta();
       const curCtx = resolveWorkerContext();
       const target = curCtx.transcriptTarget || curCtx.past;
@@ -779,7 +779,7 @@
       if (!a || a.name === ROUTER) return false;
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (view === "pane" && current && a.pane_id === current) return false;
-      if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
+      if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
       return herdStateOf(a) === "read-done";
     };
     // A worker whose last turn died on an API error has stopped for good:
@@ -791,7 +791,7 @@
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
-      if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
+      if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
       return true;
     };
     const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
@@ -1194,13 +1194,13 @@
   $("#recent-add-btn")?.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (sideOverlayOpen) setSideOverlayOpen(false);
+    drawerShell().closeSidebarOverlay();
     openLauncher({ mode: "agent" });
   });
   $("#shell-add-btn")?.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (sideOverlayOpen) setSideOverlayOpen(false);
+    drawerShell().closeSidebarOverlay();
     openLauncher({ mode: "shell" });
   });
   $("#rail-peers")?.addEventListener("click", () => openPeerModal("auto"));

@@ -473,13 +473,11 @@
     window.__collieHideSearchPanel?.();
   }
 
-  const INITIAL_ANCHOR_MS = 2500;
-  let collieInitialAnchor = null;
   function cancelInitialAnchor() {
-    if (!collieInitialAnchor) return;
-    clearTimeout(collieInitialAnchor.timer);
-    try { collieInitialAnchor.ro?.disconnect?.(); } catch {}
-    collieInitialAnchor = null;
+    if (!ScrollController.initialAnchor) return;
+    clearTimeout(ScrollController.initialAnchor.timer);
+    try { ScrollController.initialAnchor.ro?.disconnect?.(); } catch {}
+    ScrollController.initialAnchor = null;
   }
   function hasPendingUnreadImages(box, sepEl) {
     if (!box || !sepEl || typeof box.querySelectorAll !== "function") return false;
@@ -509,17 +507,15 @@
     // completely inside the viewport, all unread messages fit in one screen.
     const fitsAtBottom = maxTop <= 0 || sepTop - UNREAD_TOP_PAD >= maxTop;
     if (fitsAtBottom) {
-      activeCollieRestore = null;
-      setCollieBottomStick(true);
-      markProgrammaticScroll(120);
-      scroller.scrollTop = scroller.scrollHeight;
-      noteCollieProgScrollPos(scroller, true);
+      ScrollController.clearRestore();
+      ScrollController.setBottomStick(true);
+      ScrollController.snapToBottom(scroller, 120);
       return { fitsAtBottom: true, wantTop: maxTop };
     }
-    markProgrammaticScroll(240);
-    setCollieBottomStick(false);
+    ScrollController.markProgrammatic(240);
+    ScrollController.setBottomStick(false);
     scroller.scrollTop = wantTop;
-    noteCollieProgScrollPos(scroller, false);
+    ScrollController.noteProgPos(scroller, false);
     return { fitsAtBottom: false, wantTop };
   }
   function applyInitialAnchor(fromResize = false) {
@@ -537,9 +533,7 @@
     collieInitialAnchor.lastH = sh;
     collieInitialAnchor.lastCH = ch;
     if (collieInitialAnchor.mode === "bottom") {
-      markProgrammaticScroll(120);
-      sc.scrollTop = sh;
-      noteCollieProgScrollPos(sc, true);
+      ScrollController.snapToBottom(sc, 120);
       const snap = { routeKey: "collie", atBottom: true, scrollTop: sc.scrollTop, anchorId: "", anchorOffset: 0, readCursorId: readCursorId || "", wasUnreadAnchor: false };
       if (typeof navCur === "number") scrollByIdx.set(navCur, snap);
       scrollByRoute.set("collie", snap);
@@ -556,7 +550,7 @@
       // late-loading images expanding below #unread-sep can flip back cleanly.
       collieInitialAnchor.mode = "unread-auto";
       collieInitialAnchor.atBottom = true;
-      activeCollieRestore = null;
+      ScrollController.clearRestore();
       const snap = { routeKey: "collie", atBottom: true, scrollTop: sc.scrollTop, anchorId: "", anchorOffset: 0, readCursorId: readCursorId || "", wasUnreadAnchor: false };
       if (typeof navCur === "number") scrollByIdx.set(navCur, snap);
       scrollByRoute.set("collie", snap);
@@ -567,14 +561,14 @@
       collieInitialAnchor.mode = "unread";
       collieInitialAnchor.atBottom = false;
       if (pendingReadDeferCursor || readSyncTimer) cancelPendingChatRead();
-      activeCollieRestore = {
+      ScrollController.setRestore({
         unreadSep: true,
         anchorId: sessionUnreadMarkerId,
         anchorOffset: UNREAD_TOP_PAD,
         atBottom: false,
         scrollTop: placed.wantTop,
         until: collieInitialAnchor.until,
-      };
+      });
       captureViewScroll("collie", null, navCur);
     }
     updateSuperJump();
@@ -2211,45 +2205,23 @@
 
   const THREAD_DESKTOP_MIN = 1280;
   const DESKTOP_DRAWER_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";
-  let collieStickBottom = true;
-  let collieResizeWasBottom = true;
-  const setCollieBottomStick = (on) => {
-    collieStickBottom = !!on;
-    collieResizeWasBottom = !!on;
-  };
-  let collieForceBottomUntil = 0;
-  let collieRevealScrollSeq = 0;
-  let collieRevealScrollActive = false;
-  function cancelCollieRevealScroll() {
-    if (!collieRevealScrollActive) return;
-    collieRevealScrollActive = false;
-    collieRevealScrollSeq++;
-    programmaticScrollUntil = 0;
-  }
-  const isDesktopThreadSideBySide = () => !!(activeThreadRoot && isDesktopDrawerViewport() && $("#app")?.classList?.contains("has-thread"));
+  const isDesktopThreadSideBySide = () => !!(activeThreadRoot && drawerShell().isDesktopViewport() && $("#app")?.classList?.contains("has-thread"));
   function snapCollieStickBottom(sc = viewScroller("collie")) {
-    if (view !== "collie" || !sc || isMainOverlayBlocked() || collieInitialAnchor || activeCollieRestore || olderBusy || activeJump) return;
+    if (view !== "collie" || !sc || isMainOverlayBlocked() || ScrollController.initialAnchor || ScrollController.restore || olderBusy || ScrollController.activeJump) return;
     if (isDesktopThreadSideBySide()) return;
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;
     if (flashEntry.until > Date.now()) return;
-    if (!collieStickBottom && performance.now() >= collieForceBottomUntil) return;
-    markProgrammaticScroll(140);
-    sc.scrollTop = sc.scrollHeight;
-    noteCollieProgScrollPos(sc, true);
-    if (typeof requestAnimationFrame === "function") {
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-      superScrollRAF = requestAnimationFrame(() => {
-        if (view !== "collie" || collieInitialAnchor || activeCollieRestore || activeJump || isDesktopThreadSideBySide()) return;
-        if (!collieStickBottom && performance.now() >= collieForceBottomUntil) return;
-        markProgrammaticScroll(120);
-        sc.scrollTop = sc.scrollHeight;
-        noteCollieProgScrollPos(sc, true);
-        captureViewScroll("collie", null, navCur);
-        updateSuperJump();
-        maybeScheduleReadAtBottom();
-      });
-    } else {
+    if (!ScrollController.isStickyBottom()) return;
+    ScrollController.snapToBottom(sc, 140);
+    if (!ScrollController.scheduleSuperRAF(() => {
+      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopThreadSideBySide()) return;
+      if (!ScrollController.isStickyBottom()) return;
+      ScrollController.snapToBottom(sc, 120);
+      captureViewScroll("collie", null, navCur);
+      updateSuperJump();
+      maybeScheduleReadAtBottom();
+    })) {
       captureViewScroll("collie", null, navCur);
       updateSuperJump();
       maybeScheduleReadAtBottom();
