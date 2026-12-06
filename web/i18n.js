@@ -2604,6 +2604,10 @@
       "quota.machineErrFallback": "节点额度读取失败",
       "quota.globalMinEngine": "最低 {kind} {pct}",
       "quota.moreOverAlerts": "其余 {n} 项已触限",
+      "quota.usageBoth": "今日 {today} · 7日 {week} tok",
+      "quota.usageToday": "今日 {today} tok",
+      "quota.usageWeek": "7日 {week} tok",
+      "quota.usageLinkTitle": "打开 {name}",
 
       // ── Worker execution timeline & CoT
       "tl.verbThought": "思考",
@@ -5253,6 +5257,10 @@
       "quota.machineErrFallback": "Failed to load node quota",
       "quota.globalMinEngine": "Min {kind} {pct}",
       "quota.moreOverAlerts": "+{n} more limit alerts",
+      "quota.usageBoth": "Today {today} · 7d {week} tok",
+      "quota.usageToday": "Today {today} tok",
+      "quota.usageWeek": "7d {week} tok",
+      "quota.usageLinkTitle": "Open {name}",
 
       // ── Worker execution timeline & CoT
       "tl.verbThought": "Thought",

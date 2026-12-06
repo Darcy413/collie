@@ -1141,8 +1141,14 @@
   </header>
   <div class="qp-body" id="qp-body"></div>
   <footer class="qp-foot">
-    <span data-i18n="quota.foot">仅读取本机官方状态，不消耗模型额度</span>
-    <span id="qp-cooldown" class="qp-cooldown"></span>
+    <div class="qp-usage-row" id="qp-usage-row" hidden>
+      <span class="qp-usage-summary" id="qp-usage-summary" hidden></span>
+      <a class="qp-usage-link" id="qp-usage-link" target="_blank" rel="noopener noreferrer" hidden><span class="qp-usage-link-name" id="qp-usage-link-name"></span><span class="qp-usage-chev" aria-hidden="true">›</span></a>
+    </div>
+    <div class="qp-foot-meta">
+      <span data-i18n="quota.foot">仅读取本机官方状态，不消耗模型额度</span>
+      <span id="qp-cooldown" class="qp-cooldown"></span>
+    </div>
   </footer>
 </div>
 <div class="visually-hidden" role="status" aria-live="polite" id="quota-live-status"></div>
