@@ -717,6 +717,37 @@
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const EXT_STATE = new Proxy(EXT_STATE_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("ext.st." + p, t[p]) : t[p]; } });
   const LIVE_BUSY_STATUS = new Set(["working", "waiting", "starting", "retrying"]);
+  const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
+  // Maintain the minimal dominating set (<= 5 entries sorted by created desc) per
+  // normalized topic so hasNewerSameTopicTakeover answers any (name, pane_id, created)
+  // exclusion query in O(1) while staying equivalent to a full scan of sup.workers.
+  function addTopicTakeoverCandidate(bucket, cand) {
+    let pos = bucket.length;
+    while (pos > 0 && bucket[pos - 1].created < cand.created) pos--;
+    bucket.splice(pos, 0, cand);
+    const k0 = bucket[0];
+    let aAlive = !!k0.name, aName = k0.name, aPane = null;
+    let bAlive = !!k0.paneId, bPane = k0.paneId, bName = null;
+    let write = 1;
+    for (let i = 1; i < bucket.length && (aAlive || bAlive); i++) {
+      const c = bucket[i];
+      const aReaches = aAlive && c.name !== aName && (aPane === null || c.paneId !== aPane);
+      const bReaches = bAlive && c.paneId !== bPane && (bName === null || c.name !== bName);
+      if (!aReaches && !bReaches) continue;
+      bucket[write++] = c;
+      if (aAlive && c.name !== aName) {
+        if (!c.paneId) aAlive = false;
+        else if (aPane === null) aPane = c.paneId;
+        else if (aPane !== c.paneId) aAlive = false;
+      }
+      if (bAlive && c.paneId !== bPane) {
+        if (!c.name) bAlive = false;
+        else if (bName === null) bName = c.name;
+        else if (bName !== c.name) bAlive = false;
+      }
+    }
+    bucket.length = write;
+  }
   const LIVE_KEY_COLLATOR = typeof Intl !== "undefined" && Intl.Collator
     ? new Intl.Collator("en", { numeric: true })
     : null;
@@ -798,18 +829,38 @@
     // closed it) or a newer same-topic worker has taken over — after which it
     // retires quietly into 散养的 so it stays reviewable without nagging.
     // "retrying" is handled automatically and keeps a calm running row in 工作中.
-    const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
     const errTopicKeyOf = (a) => normalizeTopicKey(findWorkerForAgent(a)?.topic || a?.topic || "");
+    let takeoverByTopic = null;
+    const getTakeoverByTopic = () => {
+      if (takeoverByTopic) return takeoverByTopic;
+      takeoverByTopic = new Map();
+      for (const w of (sup.workers || [])) {
+        if (!w || w.ended || w.name === ROUTER) continue;
+        const key = normalizeTopicKey(w.topic);
+        if (!key) continue;
+        if (!ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) continue;
+        const cand = {
+          created: parseCreatedMs(w.created_at) || 0,
+          name: w.name || "",
+          paneId: w.pane_id || "",
+        };
+        const bucket = takeoverByTopic.get(key);
+        if (!bucket) takeoverByTopic.set(key, [cand]);
+        else addTopicTakeoverCandidate(bucket, cand);
+      }
+      return takeoverByTopic;
+    };
     const hasNewerSameTopicTakeover = (a) => {
       const key = errTopicKeyOf(a);
       if (!key) return false;
+      const bucket = getTakeoverByTopic().get(key);
+      if (!bucket) return false;
       const mine = liveCreatedMs(a);
-      for (const w of (sup.workers || [])) {
-        if (!w || w.ended || w.name === ROUTER) continue;
-        if ((w.name && w.name === a.name) || (w.pane_id && w.pane_id === a.pane_id)) continue;
-        if (normalizeTopicKey(w.topic) !== key) continue;
-        if ((parseCreatedMs(w.created_at) || 0) <= mine) continue;
-        if (ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) return true;
+      for (let i = 0; i < bucket.length; i++) {
+        const w = bucket[i];
+        if (w.created <= mine) return false;
+        if ((w.name && w.name === a.name) || (w.paneId && w.paneId === a.pane_id)) continue;
+        return true;
       }
       return false;
     };
@@ -822,10 +873,24 @@
       if (getHerdSeen()[herdPaneKey(a)] === herdSigOf(a)) return true;
       return hasNewerSameTopicTakeover(a);
     };
-    const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
-    const activeErrPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "error" && !shouldRetireErrorWorker(a)).sort(compareLiveSession);
-    const retiredErrPanes = state.agents.filter((a) => shouldRetireErrorWorker(a));
-    const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked" && effectiveAgentStatus(a) !== "error" && !shouldRetireReadDoneWorker(a));
+    const blockedPanes = [];
+    const activeErrPanes = [];
+    const retiredErrPanes = [];
+    const panes = [];
+    for (const a of (state.agents || [])) {
+      if (!a || a.name === ROUTER) continue;
+      const st = effectiveAgentStatus(a);
+      if (st === "blocked") {
+        blockedPanes.push(a);
+      } else if (st === "error") {
+        if (shouldRetireErrorWorker(a)) retiredErrPanes.push(a);
+        else activeErrPanes.push(a);
+      } else if (!shouldRetireReadDoneWorker(a)) {
+        panes.push(a);
+      }
+    }
+    blockedPanes.sort(compareLiveSession);
+    activeErrPanes.sort(compareLiveSession);
     const live = [...panes, ...visibleExt.filter(going)].sort(compareLiveSession);
     const totalLive = live.length + blockedPanes.length + activeErrPanes.length;
     const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.pane_id ? effectiveAgentStatus(s) : s.status)).length;

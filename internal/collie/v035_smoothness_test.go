@@ -54,11 +54,9 @@ assert.ok(!/dialog\.(?:lightbox|mem-io-sheet|tm-sheet|int-sheet)::backdrop\s*\{[
 assert.ok(cssSrc.includes("#v-collie .mine > .re") && cssSrc.includes("align-self: flex-end;"), "Item 7: external right-aligned user quote bar CSS must exist");
 assert.ok(!cssSrc.includes(".msg.user .re {"), "Item 7: legacy in-bubble .msg.user .re styles must be replaced");
 
-// 8) Crew strip readability & zero hover expand
-assert.ok(cssSrc.includes(".chip {") && cssSrc.includes("flex: 0 0 auto;"), "Item 8: crew chips must use flex: 0 0 auto");
-assert.ok(cssSrc.includes("max-inline-size: 184px;"), "Item 8: crew chip names keep comfortable readable width");
-assert.ok(!cssSrc.includes(".crew.is-tight") && !cssSrc.includes("--crew-chip-max"), "Item 8: remove over-truncating .is-tight / --crew-chip-max");
-assert.ok(!cssSrc.includes(".chip:hover .chip-name") && !/\.chip\s*\{[^}]*interpolate-size/.test(cssSrc), "Item 8: remove hover width-expansion animation on crew chips");
+// 8) Deprecated #crew top strip CSS removed while preserving .td-workers and .mem-crew
+assert.ok(!cssSrc.includes(".crew {") && !cssSrc.includes(".crew.is-tight") && !cssSrc.includes("--crew-chip-max"), "Item 8: deprecated .crew / .is-tight / --crew-chip-max rules removed");
+assert.ok(cssSrc.includes(".td-workers.is-overflow") && cssSrc.includes(".mem-crew"), "Item 8: .td-workers and .mem-crew rules remain intact");
 
 // 10) De-colliding labels: left sidebar 工作中 vs notebook section-1 进行中 / 话题 + folded 历史话题
 assert.ok(htmlSrc.includes('<h2>工作中 <span class="count" id="live-count"></span></h2>'), "Item 10: left sidebar uses 工作中");

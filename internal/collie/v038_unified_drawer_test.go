@@ -57,7 +57,7 @@ assert.ok(cssSrc.includes("#v-collie .mine .msg-acts { justify-content: flex-end
 
 // 1g) Desktop 54px Icon Rail, merged Collie brand toggle, flat same-plane zero-shadow transitions, unified sidebar topic-icon alignment (#t12760, #t12764, #t12772, #t12988)
 assert.ok(htmlSrc.includes('id="side-toggle-btn"') && !htmlSrc.includes('id="side-collapse-btn"') && htmlSrc.includes('id="side-expand-btn"') && htmlSrc.includes('id="side-rail"') && htmlSrc.includes('id="rail-live"') && htmlSrc.includes('id="rail-peers"'), "desktop 54px icon rail and merged top-left Collie toggle controls must exist");
-assert.ok(cssSrc.includes("#crew { display: none !important; }"), "duplicate top #crew strip is permanently removed in favor of sidebar live list");
+assert.ok(!htmlSrc.includes('id="crew"') && !cssSrc.includes("#crew"), "duplicate top #crew strip is completely removed from HTML and CSS in favor of sidebar live list");
 assert.ok(cssSrc.includes(".app > .main { grid-column: 2; grid-row: 1; }"), "desktop .main must stay pinned to grid column 2");
 assert.ok(cssSrc.includes(".app.side-collapsed { --side-w: 54px; }") && !cssSrc.includes(".app.is-side-opening { --side-w: 54px; }") && cssSrc.includes(".app.is-side-opening > .main { overflow: visible; }"), "desktop left sidebar collapses to 54px icon rail and settles final --side-w on Frame 0 during expand (Plan A, #t22686)");
 assert.ok(cssSrc.includes(':root[data-theme="dark"] .brand img') && cssSrc.includes('.sr-brand img'), "dark mode inverts 54px icon rail Collie brand icon consistently");

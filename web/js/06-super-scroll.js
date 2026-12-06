@@ -1,18 +1,3 @@
-  function syncCrewCompact(crew) {
-    if (!crew) return;
-    const count = crew.children?.length || 0;
-    const cw = crew.clientWidth || 0;
-    crew.classList.remove("is-no-kind", "is-tight");
-    crew.style?.removeProperty?.("--crew-chip-max");
-    if (!count || cw <= 0) {
-      crew._syncScrollFade?.();
-      return;
-    }
-    if ((crew.scrollWidth || 0) > cw + 2) {
-      crew.classList.add("is-no-kind");
-    }
-    crew._syncScrollFade?.();
-  }
   $("#super-thread")._loadMore = () => canLoadOlder() && loadOlder();
   {
     const box = $("#super-thread");
@@ -546,26 +531,6 @@
         syncFade();
       }
     };
-    bindHorizontalStrip($("#crew"));
-    {
-      const crewEl = $("#crew");
-      if (crewEl) {
-        crewEl.addEventListener("click", (e) => {
-          const a = e.target.closest("a.chip[data-worker]");
-          if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-          if (view !== "collie") return;
-          e.preventDefault();
-          openWorkerDrawer({ worker: a.dataset.worker });
-        });
-        let crewFitRAF = 0;
-        const scheduleCrewFit = () => {
-          if (crewFitRAF || isLayoutGliding()) return;
-          crewFitRAF = requestAnimationFrame(() => { crewFitRAF = 0; if (!isLayoutGliding()) syncCrewCompact(crewEl); });
-        };
-        if (typeof ResizeObserver === "function") new ResizeObserver(scheduleCrewFit).observe(crewEl);
-        else addEventListener("resize", scheduleCrewFit, { passive: true });
-      }
-    }
     bindHorizontalStrip($("#td-workers"));
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {

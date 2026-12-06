@@ -537,7 +537,6 @@
   .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
-  #v-collie.has-notes #crew { margin-right: calc(var(--notes-right) + var(--notes-w) + 16px); }
   #v-collie.has-notes .thread,
   #v-collie.has-notes .working-row,
   #v-collie.has-notes .composer {

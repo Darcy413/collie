@@ -54,11 +54,10 @@ assert.ok(
   "mobile <=760px hides kind pill and router model so status and context stay clean",
 );
 
-// 1d) Crew chip spinner breathing room on mobile (including .crew.is-no-kind specificity)
+// 1d) Deprecated #crew top strip CSS removed while keeping mobile .td-workers padding
 assert.ok(
-  cssSrc.includes(".crew .chip, .crew.is-no-kind .chip { height: 27px; padding: 0 11px 0 10.5px; gap: 9px; }")
-    && cssSrc.includes(".chip > .dot.working, .chip > .dot.starting { margin-inline: 1.5px 2px; }"),
-  "mobile crew chips must leave airy clearance around spinning indicator ring",
+  !cssSrc.includes(".crew .chip") && !cssSrc.includes(".crew.is-no-kind") && cssSrc.includes(".td-workers { padding: 4px 14px 10px 16px; }"),
+  "deprecated mobile .crew chip rules removed while .td-workers mobile spacing stays intact",
 );
 
 // 1e) On 390px the option row wraps whole capsules via flex-wrap and allows

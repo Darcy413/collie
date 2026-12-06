@@ -263,10 +263,10 @@ for (const [name, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   for (const guard of [":not(:hover)", ":not(:focus-within)", ":not(.has-claps)", ":not(.has-downvote)", ":not(.has-copy-open)", ":not(.in-active-thread)", ":not(:has(> .msg.show-time))"]) {
     assert.ok(cvLine.includes(guard), name + ": #t30682 content-visibility selector must exclude " + guard + " so .msg-acts is never paint-clipped on jumped older messages");
   }
-  assert.ok(css.includes("#crew { display: none !important; }"), name + ": #crew permanently hidden");
   assert.ok(css.includes(".chp-maint-fold"), name + ": popover secondary maintenance fold styled");
   assert.ok(css.includes(".wd-topic-btn") && css.includes(".wd-status-txt"), name + ": worker drawer topbar topic entry and single-line status styled");
 }
+assert.ok(!cssSrc.includes("#crew"), "web/app.css: deprecated #crew rules removed");
 assert.ok(demoAppSrc.includes("shouldRetireReadDoneWorker") && demoAppSrc.includes("INTERNAL_MAINT_EVENT"), "docs/demo/app.js synced");
 
 // Item 4: header second line is 状态 · [引擎图标] 模型 · 思考强度 and never repeats the footer live bar
