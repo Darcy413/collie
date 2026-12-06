@@ -62,8 +62,8 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     assert.ok(blk.includes("width: 12px;") && blk.includes("height: 12px;"), sel + " SVG must be 12px x 12px");
   }
   assert.ok(
-    cssSrc.includes("#v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])) > .msg-acts {\n  padding-right: 24px;"),
-    "hover .msg-acts must yield right padding so action buttons never overlap bottom-right paw",
+    cssSrc.includes("#v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])) > .msg-acts {\n  padding-right: 34px;"),
+    "hover .msg-acts must yield 34px right padding so pin↔paw spacing matches icon-to-icon rhythm without overlap",
   );
 
   // Simplified crisp 4-toe + smooth dome palm SVG check (reused across corner paw & receipt paw)
@@ -172,8 +172,8 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     );
   }
   assert.ok(
-    cssSrc.includes("--ok-muted: #3d7a5a;") && cssSrc.includes("--ok-muted: #65a382;"),
-    "tokens must define low-saturation sage-pine --ok-muted for light (#3d7a5a) and dark (#65a382) themes",
+    cssSrc.includes("--ok-muted: #1f864f;") && cssSrc.includes("--ok-muted: #54ba83;"),
+    "tokens must define crisp restrained emerald --ok-muted for light (#1f864f) and dark (#54ba83) themes",
   );
   const morningIcoIdx = cssSrc.indexOf(".rr-inline-ok svg {");
   assert.ok(morningIcoIdx >= 0, "CSS must define .rr-inline-ok svg");

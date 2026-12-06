@@ -86,9 +86,16 @@ assert.ok(!/\.say\.cont::after/.test(cssSrc), "no .say.cont::after hover/transit
 assert.ok(cssSrc.indexOf(".unread-sep") !== -1, "unread separator styles must remain");
 assert.ok(cssSrc.indexOf(".day-sep") !== -1, "day separator styles must remain");
 
-// 2a) Spacing calibration: consecutive human bubbles compress inside one burst,
-//     and the time separator keeps 10px below its line on desktop and mobile.
-assert.ok(cssSrc.indexOf("#super-thread > .mine + .mine { margin-top: calc(12px - var(--thread-gap)); }") !== -1, "consecutive .mine bubbles must compress to a 12px effective gap");
+// 2a) Spacing calibration: consecutive human bubbles stay tighter than Collie continuations
+//     (30px < 32px) while clearing the 26px floating .mine .msg-acts bar and 20px corner paw;
+//     quoted/pinned/source-badged consecutive human rows use the full 34px band so hover actions
+//     never collide with .re; time separator keeps 10px below its line on desktop and mobile.
+assert.ok(cssSrc.indexOf("#super-thread > .mine + .mine { margin-top: calc(30px - var(--thread-gap)); }") !== -1, "consecutive .mine bubbles must keep a 30px effective gap to clear .mine .msg-acts and corner paw");
+assert.ok(
+  cssSrc.indexOf("#super-thread > .mine + .mine:is(.has-quote, .is-pinned, :has(> .re, > .pin-ind, > .src-badge)) { margin-top: calc(34px - var(--thread-gap)); }") !== -1,
+  "consecutive .mine with top quote/pin/source header must keep a 34px effective gap so hover .msg-acts never overlaps .re",
+);
+assert.ok(cssSrc.indexOf("#super-thread > .mine + .mine { margin-top: calc(12px - var(--thread-gap)); }") === -1, "old cramped 12px .mine + .mine gap that collided with .msg-acts/.re must be gone");
 assert.ok(cssSrc.indexOf(".thread > .time-sep { margin: calc(18px - var(--thread-gap)) 0 calc(10px - var(--thread-gap)); }") !== -1, "time separator must keep 10px below its line (desktop and mobile)");
 assert.ok(cssSrc.indexOf(".thread > .time-sep { margin: calc(18px - var(--thread-gap)) 0 6px; }") === -1, "old 6px time-sep bottom margin (34px effective) must be gone");
 

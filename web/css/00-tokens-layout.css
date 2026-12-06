@@ -72,7 +72,7 @@
   --pin-list-line: rgba(17, 17, 17, .09);
   --pin-list-shadow: 0 8px 26px rgba(0, 0, 0, .085), 0 1px 3px rgba(0, 0, 0, .05);
   --ok: #15803d;
-  --ok-muted: #3d7a5a;
+  --ok-muted: #1f864f;
   --ok-soft: #f2f9f4;
   --note-bar: #55554f;
   --note-soft: #f7f7f6;
@@ -218,7 +218,7 @@
     --pin-list-line: rgba(255, 255, 255, .09);
     --pin-list-shadow: 0 10px 30px rgba(0, 0, 0, .52), 0 2px 6px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .04);
     --ok: #58c285;
-    --ok-muted: #65a382;
+    --ok-muted: #54ba83;
     --ok-soft: #122019;
     --note-bar: #858580;
     --note-soft: #16161a;
@@ -311,7 +311,7 @@
   --pin-list-line: rgba(255, 255, 255, .09);
   --pin-list-shadow: 0 10px 30px rgba(0, 0, 0, .52), 0 2px 6px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .04);
   --ok: #58c285;
-  --ok-muted: #65a382;
+  --ok-muted: #54ba83;
   --ok-soft: #122019;
   --note-bar: #858580;
   --note-soft: #16161a;
