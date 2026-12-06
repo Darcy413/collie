@@ -137,36 +137,37 @@ type workerRuntime struct {
 	workerWatchdog             map[string]workerWatchdogState // worker → exponential stall-reminder backoff per working turn
 	transcriptsMu              sync.Mutex
 	transcripts                map[string]*transcript
-	noAgent                    map[string]time.Time             // worker → since when its pane has had no agent in it
-	workerReadyAt              map[string]time.Time             // worker → when startAgent finished and left "starting"
-	workerSeenLive             map[string]bool                  // worker → observed alive in at least one live snapshot
-	workerMissed               map[string]int                   // worker → consecutive ticks absent from live snapshot
-	workerRetryWaits           []time.Duration                  // optional test override for worker API error retry backoff
-	workerRateLimitRetryWaits  []time.Duration                  // optional test override for worker 429/rate-limit retry backoff
-	workerRegionRetryWaits     []time.Duration                  // optional test override for worker region-restricted 400 retry backoff
-	workerFastSettleDelay      time.Duration                    // optional test override for fast-settle detection delay
-	workerBgRecheckInterval    time.Duration                    // optional test override for waiting-worker background recheck interval
-	workerAckDelay             time.Duration                    // optional test override for post-delivery consumption check delay
-	workerAckEmptyGrace        time.Duration                    // optional test override for empty-composer grace before re-delivery (<0 disables)
-	workerFlushGrace           time.Duration                    // optional test override for transcript flush grace re-check
-	bypassBlockedGraceOverride time.Duration                    // optional test override for bypass-mode worker blocked silence window
-	workerReportCloseGrace     time.Duration                    // optional test override for no-transcript post-report closing-reply grace
-	authWallConfirmDelay       time.Duration                    // optional test override for double-tick auth-wall re-scan confirmation (default 2.5s; <0 disables)
-	authWallPending            map[string]authWallPendingHit    // target ("collie" or worker name) → first-seen unconfirmed auth-wall candidate
-	workerLastPrompts          map[string][]string              // worker name → recent prompts delivered (for auth-wall self-trigger exclusion)
-	workerBlockedAt            map[string]time.Time             // worker → when current blocked dialog was first seen
-	workerBlockedSurfaced      map[string]bool                  // worker → whether current blocked dialog has surfaced to the human
-	workerBlockedActivity      map[string]workerBlockedActivity // worker → screen/revision activity baseline while blocked
-	workerRetryGen             map[string]uint64                // worker → monotonic retry generation token
-	workerRetryTimers          map[string]*time.Timer           // worker → active backoff retry timer
-	workerRetryInFlight        map[string]bool                  // worker → retry prompt delivery in progress / just sent
-	workerRetrySentAt          map[string]time.Time             // worker → when the latest retry prompt was delivered
-	workerTurnAt               map[string]time.Time             // worker → when the current turn started
-	workerPromptAt             map[string]time.Time             // worker → when a prompt was delivered, awaiting work/settle
-	workerBgCheckAt            map[string]time.Time             // worker → when its background-task footer was last checked while waiting
-	workerBaseline             map[string]workerTurnBaseline    // worker → watermark before current turn (blocks stale resume replay)
-	workerPendingAck           map[string]pendingWorkerDelivery // worker → post-delivery consumption verification state
-	workerReportState          map[string]workerReportTrack     // worker → post-report activity tracker for automatic mid-turn vs closing detection
+	noAgent                    map[string]time.Time              // worker → since when its pane has had no agent in it
+	workerReadyAt              map[string]time.Time              // worker → when startAgent finished and left "starting"
+	workerSeenLive             map[string]bool                   // worker → observed alive in at least one live snapshot
+	workerMissed               map[string]int                    // worker → consecutive ticks absent from live snapshot
+	workerRetryWaits           []time.Duration                   // optional test override for worker API error retry backoff
+	workerRateLimitRetryWaits  []time.Duration                   // optional test override for worker 429/rate-limit retry backoff
+	workerRegionRetryWaits     []time.Duration                   // optional test override for worker region-restricted 400 retry backoff
+	workerFastSettleDelay      time.Duration                     // optional test override for fast-settle detection delay
+	workerBgRecheckInterval    time.Duration                     // optional test override for waiting-worker background recheck interval
+	workerAckDelay             time.Duration                     // optional test override for post-delivery consumption check delay
+	workerAckEmptyGrace        time.Duration                     // optional test override for empty-composer grace before re-delivery (<0 disables)
+	workerFlushGrace           time.Duration                     // optional test override for transcript flush grace re-check
+	bypassBlockedGraceOverride time.Duration                     // optional test override for bypass-mode worker blocked silence window
+	workerReportCloseGrace     time.Duration                     // optional test override for no-transcript post-report closing-reply grace
+	authWallConfirmDelay       time.Duration                     // optional test override for double-tick auth-wall re-scan confirmation (default 2.5s; <0 disables)
+	authWallPending            map[string]authWallPendingHit     // target ("collie" or worker name) → first-seen unconfirmed auth-wall candidate
+	workerLastPrompts          map[string][]string               // worker name → recent prompts delivered (for auth-wall self-trigger exclusion)
+	workerBlockedAt            map[string]time.Time              // worker → when current blocked dialog was first seen
+	workerBlockedSurfaced      map[string]bool                   // worker → whether current blocked dialog has surfaced to the human
+	workerBlockedActivity      map[string]workerBlockedActivity  // worker → screen/revision activity baseline while blocked
+	workerRetryGen             map[string]uint64                 // worker → monotonic retry generation token
+	workerRetryTimers          map[string]*time.Timer            // worker → active backoff retry timer
+	workerRetryInFlight        map[string]bool                   // worker → retry prompt delivery in progress / just sent
+	workerRetrySentAt          map[string]time.Time              // worker → when the latest retry prompt was delivered
+	workerTurnAt               map[string]time.Time              // worker → when the current turn started
+	workerPromptAt             map[string]time.Time              // worker → when a prompt was delivered, awaiting work/settle
+	workerBgCheckAt            map[string]time.Time              // worker → when its background-task footer was last checked while waiting
+	workerBaseline             map[string]workerTurnBaseline     // worker → watermark before current turn (blocks stale resume replay)
+	workerPendingAck           map[string]pendingWorkerDelivery  // worker → post-delivery consumption verification state
+	workerReportState          map[string]workerReportTrack      // worker → post-report activity tracker for automatic mid-turn vs closing detection
+	workerStaleWorking         map[string]workerStaleWorkingMark // worker → stale herdr "working" status override after mid-response API error
 	gc                         workerGCState
 }
 
@@ -446,6 +447,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		workerRuntime: workerRuntime{
 			lastScreen:            map[string]screenMark{},
 			workerWatchdog:        map[string]workerWatchdogState{},
+			workerStaleWorking:    map[string]workerStaleWorkingMark{},
 			transcripts:           map[string]*transcript{},
 			noAgent:               map[string]time.Time{},
 			workerReadyAt:         map[string]time.Time{},

@@ -491,6 +491,17 @@ type tickGoneArchive struct {
 	subs []string
 }
 
+type tickStaleWorkingCheck struct {
+	w        *Worker
+	a        liveAgent
+	mark     workerStaleWorkingMark
+	prev     string
+	sentAt   time.Time
+	inFlight bool
+	hasTimer bool
+	turnAt   time.Time
+}
+
 // tickPlan carries the immutable/owned work items computed under Super.mu during
 // Phase 1 so subsequent phases execute herdr/file I/O strictly outside the lock.
 type tickPlan struct {
@@ -502,6 +513,7 @@ type tickPlan struct {
 	blockedRouterKind     string
 	rememberPanes         [][2]string
 	fin                   []tickFinishedWorker
+	staleWorkingChecks    []tickStaleWorkingCheck
 	goneArchives          []tickGoneArchive
 	noAgentChecks         []tickNoAgentCheck
 	trustWorkers          []*Worker
@@ -648,6 +660,7 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 		delete(sp.workerWatchdog, w.Name)
 		delete(sp.lastScreen, w.Name)
 		delete(sp.workerReportState, w.Name)
+		delete(sp.workerStaleWorking, w.Name)
 		sp.clearWorkerBlockedLocked(w.Name)
 		return
 	}
@@ -710,6 +723,9 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 		return
 	}
 	delete(sp.noAgent, w.Name)
+	if a.Status != "working" {
+		delete(sp.workerStaleWorking, w.Name)
+	}
 	if a.Session != "" && a.Session != w.Session {
 		if !sp.sessionOwnedByOtherWorkerLocked(wMachine, w.Kind, a.Session, w.Name) {
 			w.Session = a.Session
@@ -780,6 +796,7 @@ func (sp *Super) reconcileMissingWorkerLocked(w *Worker, snapAt, now time.Time, 
 	delete(sp.workerWatchdog, w.Name)
 	delete(sp.lastScreen, w.Name)
 	delete(sp.workerReportState, w.Name)
+	delete(sp.workerStaleWorking, w.Name)
 	sp.clearWorkerBlockedLocked(w.Name)
 	w.Ended, w.Status = true, "gone"
 	if strings.TrimSpace(w.Session) != "" {
@@ -790,8 +807,26 @@ func (sp *Super) reconcileMissingWorkerLocked(w *Worker, snapAt, now time.Time, 
 
 func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, prev string, now time.Time, plan *tickPlan) {
 	w.PaneID = a.Pane
+	staleMark, hasStale := sp.workerStaleWorking[w.Name]
+	validStale := hasStale && (staleMark.paneID == "" || a.Pane == "" || staleMark.paneID == a.Pane)
+	if hasStale && !validStale {
+		delete(sp.workerStaleWorking, w.Name)
+	}
 	switch a.Status {
 	case "working":
+		if validStale {
+			plan.staleWorkingChecks = append(plan.staleWorkingChecks, tickStaleWorkingCheck{
+				w:        w,
+				a:        a,
+				mark:     staleMark,
+				prev:     prev,
+				sentAt:   sp.workerRetrySentAt[w.Name],
+				inFlight: sp.workerRetryInFlight[w.Name],
+				hasTimer: sp.workerRetryTimers[w.Name] != nil,
+				turnAt:   sp.workerTurnAt[w.Name],
+			})
+			return
+		}
 		if prev == "error" {
 			sp.cancelWorkerRetryLocked(w.Name)
 			w.LastError = ""
@@ -1116,11 +1151,127 @@ func (sp *Super) runWorkerTickIO(ctx context.Context, plan *tickPlan, now time.T
 	for _, f := range plan.fin {
 		sp.workerSettled(ctx, f.w, f.blocked, f.settledStatus, f.turnAt, f.errorOnly, f.fromWaiting)
 	}
+	for _, sc := range plan.staleWorkingChecks {
+		sp.reconcileStaleWorkingWorker(ctx, sc, plan.paused, now)
+	}
 	for _, ck := range plan.pendingAcks {
 		sp.verifyWorkerPendingAck(ctx, ck.w, ck.ack, ck.a)
 	}
 	for _, nc := range plan.noAgentChecks {
 		sp.handleNoAgentTimeout(ctx, nc.w, nc.a, nc.since, now)
+	}
+}
+
+// reconcileStaleWorkingWorker performs lock-free screen verification in Phase 3
+// for an error/retrying worker whose herdr pane still reports "working".
+func (sp *Super) reconcileStaleWorkingWorker(ctx context.Context, ck tickStaleWorkingCheck, paused bool, now time.Time) {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil || ck.w == nil || ck.a.Pane == "" {
+		return
+	}
+	res, err := sp.s.herdr.Read(ctx, ck.a.Pane, "detection", "text", 0)
+	if err != nil {
+		return
+	}
+	screen := res.Text
+	if screenLooksActivelyWorking(screen) {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		cur := sp.st.Workers[ck.w.Name]
+		if cur != ck.w || cur.Stopped || cur.Ended || (cur.Status != "error" && cur.Status != "retrying") {
+			return
+		}
+		delete(sp.workerStaleWorking, cur.Name)
+		if cur.Status == "error" {
+			sp.cancelWorkerRetryLocked(cur.Name)
+			cur.LastError = ""
+			cur.RetryCount = 0
+		} else if !sp.workerRetryInFlight[cur.Name] && sp.workerRetrySentAt[cur.Name].IsZero() {
+			sp.cancelWorkerRetryLocked(cur.Name)
+			cur.LastError = ""
+			cur.RetryCount = 0
+		} else {
+			delete(sp.workerRetryInFlight, cur.Name)
+			delete(sp.workerRetrySentAt, cur.Name)
+			cur.LastError = ""
+		}
+		cur.Status = "working"
+		cur.IdleSince = nil
+		sp.noteWorkerEnteredWorkingLocked(cur.Name, now)
+		sp.changed()
+		return
+	}
+	if ck.prev != "retrying" {
+		return
+	}
+	retryAt := ck.sentAt
+	if ck.mark.retriedAt.After(retryAt) {
+		retryAt = ck.mark.retriedAt
+	}
+	if retryAt.IsZero() {
+		if !ck.inFlight && !ck.hasTimer && !paused {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			cur := sp.st.Workers[ck.w.Name]
+			if cur != ck.w || cur.Stopped || cur.Ended || cur.Status != "retrying" || sp.st.Settings.Paused {
+				return
+			}
+			if !sp.workerRetrySentAt[cur.Name].IsZero() || sp.workerRetryInFlight[cur.Name] || sp.workerRetryTimers[cur.Name] != nil {
+				return
+			}
+			waits := sp.workerRetryWaitsFor(classifyWorkerAPIError(cur.LastError))
+			if cur.RetryCount > 0 && cur.RetryCount <= len(waits) {
+				sp.scheduleWorkerRetryLocked(cur.Name, waits[cur.RetryCount-1], cur.LastError)
+			} else {
+				sp.failWorkerAPIErrorLocked(cur, cur.LastError, "", cur.RetryCount)
+			}
+		}
+		return
+	}
+	elapsed := now.Sub(retryAt)
+	if elapsed < sp.fastSettleDelay() {
+		return
+	}
+	screenHash := progressHash(screen)
+	if screenLooksIdle(screen) {
+		if errInfo, isErr := sp.detectWorkerStaleAPIError(ctx, ck.w, screen, ck.a.TerminalTitle); isErr {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			cur := sp.st.Workers[ck.w.Name]
+			if cur != ck.w || cur.Stopped || cur.Ended || cur.Status != "retrying" {
+				return
+			}
+			delete(sp.workerRetryInFlight, cur.Name)
+			delete(sp.workerRetrySentAt, cur.Name)
+			sp.handleWorkerStaleWorkingErrorLocked(cur, ck.a.Pane, errInfo, screenHash, now)
+			return
+		}
+		if ck.mark.hash != "" && screenHash != ck.mark.hash {
+			sp.mu.Lock()
+			cur := sp.st.Workers[ck.w.Name]
+			if cur == ck.w && !cur.Stopped && !cur.Ended && cur.Status == "retrying" {
+				delete(sp.workerRetryInFlight, cur.Name)
+				delete(sp.workerRetrySentAt, cur.Name)
+			}
+			sp.mu.Unlock()
+			sp.workerSettled(ctx, ck.w, false, "idle", ck.turnAt, false, false)
+			return
+		}
+	}
+	if elapsed >= workerStaleRetryStuckTimeout && (ck.mark.hash == "" || screenHash == ck.mark.hash) {
+		fallbackMsg := firstNonEmpty(ck.mark.lastErr, ck.w.LastError, workerResendFallbackErrorText)
+		errInfo := classifyWorkerAPIError(fallbackMsg)
+		if errInfo.Message == "" {
+			errInfo = workerAPIError{Message: workerResendFallbackErrorText, Retryable: true}
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		cur := sp.st.Workers[ck.w.Name]
+		if cur != ck.w || cur.Stopped || cur.Ended || cur.Status != "retrying" {
+			return
+		}
+		delete(sp.workerRetryInFlight, cur.Name)
+		delete(sp.workerRetrySentAt, cur.Name)
+		sp.handleWorkerStaleWorkingErrorLocked(cur, ck.a.Pane, errInfo, screenHash, now)
 	}
 }
 
@@ -1547,6 +1698,11 @@ func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liv
 	}
 	if isCustom && a.Status == "working" {
 		return true
+	}
+	if target != routerName && a.Status == "working" {
+		if _, stale := sp.workerStalePane(target); stale {
+			return true
+		}
 	}
 	if a.Status != "idle" && a.Status != "done" {
 		return false
@@ -2186,6 +2342,15 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 				err = err2
 			}
 		}
+	} else if err != nil && target != routerName && errors.As(err, &he) && (isAgentBlockedWorkingErr(he) || he.Code == "agent_not_ready") {
+		if pane, stale := sp.workerStalePane(target); stale && pane != "" {
+			if err2 := sp.s.herdr.PromptPaneDirect(ctx, pane, prompt); err2 == nil {
+				log.Printf("deliver to %s: recovered from stale working status on %s via direct dispatch", target, pane)
+				err = nil
+			} else {
+				err = err2
+			}
+		}
 	}
 	if err != nil && errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_not_ready") {
 		return
@@ -2274,6 +2439,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		sp.touchWorkerActivityLocked(target, now, true)
 		sp.cancelWorkerRetryLocked(target)
 		sp.initWorkerRetryMapsLocked()
+		delete(sp.workerStaleWorking, target)
 		delete(sp.workerBgCheckAt, target)
 		delete(sp.workerWatchdog, target)
 		delete(sp.lastScreen, target)
@@ -2385,6 +2551,17 @@ func (sp *Super) watchdogAt(ctx context.Context, live map[string]liveAgent, rout
 			// abort early so the Router can switch to a backup engine.
 			if sp.confirmAuthWall(w.Name, a.Pane, cliAuthWall{Rule: workerHardQuotaRule, Reason: msg}, now) {
 				sp.failWorkerHardQuota(ctx, w, msg)
+			}
+			continue
+		}
+		if errInfo, ok := sp.detectWorkerStaleAPIError(ctx, w, res.Text, a.TerminalTitle); ok {
+			if sp.confirmAuthWall(w.Name, a.Pane, cliAuthWall{Rule: workerStaleAPIErrorRule, Reason: errInfo.Message}, now) {
+				screenHash := progressHash(res.Text)
+				sp.mu.Lock()
+				if cur := sp.st.Workers[w.Name]; cur == w && !w.Stopped && !w.Ended && w.Status == "working" {
+					sp.handleWorkerStaleWorkingErrorLocked(w, a.Pane, errInfo, screenHash, now)
+				}
+				sp.mu.Unlock()
 			}
 			continue
 		}

@@ -3367,6 +3367,58 @@
       + `<span class="tl-sys-text">${esc(label)}</span>`
       + `</div>`;
   }
+  const API_ERR_STREAM_RE = /(?:server\s+error\s+mid-response|the\s+response\s+above\s+may\s+be\s+incomplete|upstream\s+stream\s+error|stream\s+error\b|unexpected\s+eof|connection\s+reset)/i;
+  const API_ERR_RATE_RE = /(?:\b429\b|too\s+many\s+requests|rate[\s_-]*limit|overloaded(?:_error)?\b|\b529\b|请求频率过高|触发限流)/i;
+  const API_ERR_STANDALONE_LEAD_RE = /^(?:[⚠■✗✘⎿]\s*)?(?:api\s+error\s*[:：]|upstream\s+stream\s+error\b|stream\s+error\s*[:：]|server\s+error\s+mid-response\b)/i;
+  function classifyApiErrorMsg(m) {
+    if (!m || m.kind !== "assistant") return "";
+    const raw = String(m.text || "").trim();
+    if (!raw) return "";
+    const explicit = !!m.error;
+    if (!explicit) {
+      if (raw.length > 400 || raw.split(/\r?\n/).length > 4) return "";
+      if (!API_ERR_STANDALONE_LEAD_RE.test(raw)) return "";
+    }
+    if (API_ERR_STREAM_RE.test(raw)) return "stream";
+    if (API_ERR_RATE_RE.test(raw)) return "rate-limit";
+    return "api";
+  }
+  function isApiErrorAssistantMsg(m) {
+    return !!classifyApiErrorMsg(m);
+  }
+  function renderApiErrorNoticeHtml(rawText, errKind = "", state = "interrupted", extraAttrs = "") {
+    const full = String(rawText || "").replace(/\s+/g, " ").trim();
+    const kind = errKind || (API_ERR_STREAM_RE.test(full) ? "stream" : API_ERR_RATE_RE.test(full) ? "rate-limit" : "api");
+    const st = (state === "retrying" || state === "retried" || state === "interrupted") ? state : "interrupted";
+    let label = "";
+    if (kind === "stream") {
+      label = st === "retrying"
+        ? tx("thread.apiErrStreamRetrying", "上游流式中断，正在自动续跑…")
+        : st === "retried"
+          ? tx("thread.apiErrStreamRetried", "上游流式中断，已触发续跑")
+          : tx("thread.apiErrStreamInterrupted", "上游流式中断，回复未完成");
+    } else if (kind === "rate-limit") {
+      label = st === "retrying"
+        ? tx("thread.apiErrRateRetrying", "请求触发限流，正在自动续跑…")
+        : st === "retried"
+          ? tx("thread.apiErrRateRetried", "请求触发限流，已触发续跑")
+          : tx("thread.apiErrRateInterrupted", "请求触发限流，回复未完成");
+    } else {
+      label = st === "retrying"
+        ? tx("thread.apiErrGenericRetrying", "上游响应中断，正在自动续跑…")
+        : st === "retried"
+          ? tx("thread.apiErrGenericRetried", "上游响应中断，已触发续跑")
+          : tx("thread.apiErrGenericInterrupted", "上游响应中断，回复未完成");
+    }
+    const icoHtml = st === "retrying"
+      ? `<span class="tl-spin" aria-hidden="true"></span>`
+      : tlInterruptIconSvg();
+    const titleAttr = full ? ` title="${esc(full)}"` : "";
+    return `<div class="tl-sys-note is-api-err is-${esc(st)}" role="note" data-sys-note="api-error" data-api-err-state="${esc(st)}"${extraAttrs}${titleAttr}>`
+      + `<span class="tl-sys-ico" aria-hidden="true">${icoHtml}</span>`
+      + `<span class="tl-sys-text">${esc(label)}</span>`
+      + `</div>`;
+  }
   function userTurnDedupKey(m) {
     if (!m || m.kind !== "user") return "";
     const parts = parseUserParts(m.text || "");
@@ -3398,6 +3450,7 @@
     const isEnded = !!opts?.isEnded;
     const isLiveWorking = !isEnded && !!(opts?.isLiveWorking ?? opts?.isWorking);
     const isWaiting = !isEnded && !!opts?.isWaiting;
+    const isRetrying = !isEnded && !isLiveWorking && !!opts?.isRetrying;
     const hasEarlier = !!opts?.hasEarlier;
     let cur = null;
     let seenUser = false;
@@ -3482,11 +3535,13 @@
       };
       const isInterimAssistant = (idx) => {
         const m = raw[idx]?.msg;
-        if (!m || m.kind !== "assistant") return false;
+        if (!m || m.kind !== "assistant" || isApiErrorAssistantMsg(m)) return false;
         if (m.phase === "interim") return true;
         for (let k = idx + 1; k < raw.length; k++) {
-          const nk = raw[k]?.msg?.kind;
+          const nm = raw[k]?.msg;
+          const nk = nm?.kind;
           if (nk === "ask" || nk === "compaction" || nk === "retry") return false;
+          if (nk === "assistant" && isApiErrorAssistantMsg(nm)) return false;
           if (nk === "thought" || nk === "tool" || nk === "assistant") return true;
         }
         return false;
@@ -3509,6 +3564,15 @@
           turn.segments.push({ kind: "retry", item });
         } else if (m.kind === "assistant") {
           if (!String(m.text || "").trim()) continue;
+          if (isApiErrorAssistantMsg(m)) {
+            flushSteps();
+            if (turn.segments.length > 0) {
+              const prevSeg = turn.segments[turn.segments.length - 1];
+              if (prevSeg.kind === "steps") prevSeg.interrupted = true;
+            }
+            turn.segments.push({ kind: "api-error", item, errKind: classifyApiErrorMsg(m) });
+            continue;
+          }
           flushSteps();
           if (isInterimAssistant(j)) {
             turn.segments.push({ kind: "interim", item });
@@ -3542,6 +3606,12 @@
             }
           }
         }
+        if (!seg.interrupted && seg.steps.length > 0) {
+          const lastS = seg.steps[seg.steps.length - 1].msg;
+          if (lastS && lastS.kind === "thought" && lastS.status === "interrupted") {
+            seg.interrupted = true;
+          }
+        }
         if (!isEnded && isTrailingSeg && (segRunning || isLiveWorking || segPending)) {
           seg.status = "active";
           seg.waiting = false;
@@ -3555,6 +3625,7 @@
           seg.waiting = false;
         }
       }
+      turn.isRetrying = isLast ? isRetrying : false;
       if (!isEnded && isLast && (anySegActive || ((isLiveWorking || isWaiting) && turn.replies.length === 0))) {
         turn.status = "active";
         turn.isWaiting = isWaiting;
@@ -3586,20 +3657,26 @@
         if (mergeLimit > 0) {
           const merged = [];
           let buf = [];
+          let bufInterrupted = false;
           let mergedStepSeq = 0;
           const flushBuf = () => {
             if (!buf.length) return;
             const segKey = mergedStepSeq === 0 ? turn.id : `${turn.id}:seg${mergedStepSeq}`;
             mergedStepSeq++;
-            merged.push({ kind: "steps", segKey, steps: buf, status: "done" });
+            const outSeg = { kind: "steps", segKey, steps: buf, status: "done" };
+            if (bufInterrupted) outSeg.interrupted = true;
+            merged.push(outSeg);
             buf = [];
+            bufInterrupted = false;
           };
           for (let si = 0; si < turn.segments.length; si++) {
             const seg = turn.segments[si];
             if (si < mergeLimit && seg.kind === "steps") {
               for (const stItem of seg.steps) buf.push(stItem);
+              bufInterrupted = !!seg.interrupted;
             } else if (si < mergeLimit && seg.kind === "interim") {
               buf.push({ ...seg.item, asNote: true });
+              bufInterrupted = false;
             } else {
               flushBuf();
               if (seg.kind === "steps") {
@@ -4130,10 +4207,12 @@
     const wasLive = curCap.classList.contains("is-live");
     const nextLive = nextCap.classList.contains("is-live");
     const nextWaiting = nextCap.classList.contains("is-waiting");
+    const nextInterrupted = nextCap.classList.contains("is-interrupted");
     const nextExpanded = nextCap.classList.contains("is-expanded");
     curCap.classList.toggle("is-live", nextLive);
     curCap.classList.toggle("is-waiting", nextWaiting);
     curCap.classList.toggle("is-done", !nextLive);
+    curCap.classList.toggle("is-interrupted", nextInterrupted);
     curCap.classList.toggle("is-expanded", nextExpanded);
     const curHead = curCap.querySelector(":scope > .tl-cap-head");
     const nextHead = nextCap.querySelector(":scope > .tl-cap-head");
@@ -4429,7 +4508,14 @@
             curChild.open = true;
             queueMicrotask(() => { curChild._programmaticToggle = false; });
           }
-        } else if (k.startsWith("rty:") && curChild.classList?.contains?.("tl-sys-note") && nextChild.classList?.contains?.("tl-sys-note")) {
+        } else if ((k.startsWith("rty:") || k.startsWith("err:")) && curChild.classList?.contains?.("tl-sys-note") && nextChild.classList?.contains?.("tl-sys-note")) {
+          if (curChild.className !== nextChild.className) curChild.className = nextChild.className;
+          const nextSysNote = nextChild.getAttribute?.("data-sys-note") || "";
+          if (nextSysNote) curChild.setAttribute("data-sys-note", nextSysNote);
+          else curChild.removeAttribute?.("data-sys-note");
+          const nextErrState = nextChild.getAttribute?.("data-api-err-state") || "";
+          if (nextErrState) curChild.setAttribute("data-api-err-state", nextErrState);
+          else curChild.removeAttribute?.("data-api-err-state");
           const nextTitle = nextChild.getAttribute?.("title") || "";
           if ((curChild.getAttribute?.("title") || "") !== nextTitle) {
             if (nextTitle) curChild.setAttribute("title", nextTitle);
@@ -4629,6 +4715,7 @@
     const liveCtx = resolveThreadLiveContext(el);
     el._lastLiveWorking = !!liveCtx.isLiveWorking;
     el._lastLiveWaiting = !!liveCtx.isWaiting;
+    el._lastLiveRetrying = !!liveCtx.isRetrying;
     el._isEnded = !!liveCtx.isEnded;
     const groups = groupThreadMsgs(msgs, { ...liveCtx, hasEarlier, fullTask });
     const hasProgress = hasTurnRealProgress(groups);

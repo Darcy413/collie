@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -46,9 +47,32 @@ type workerAPIError struct {
 }
 
 type workerStatusOverlay struct {
-	Status    string
-	LastError string
+	Status          string
+	LastError       string
+	OverrideWorking bool
 }
+
+// workerStaleWorkingMark tracks a worker whose herdr pane still reports
+// "working" (for example due to a leftover Braille spinner glyph in OSC title
+// after a mid-response API error) while the live terminal screen is idle on
+// an API error or resend prompt.
+type workerStaleWorkingMark struct {
+	paneID    string
+	since     time.Time
+	retriedAt time.Time
+	hash      string
+	lastErr   string
+}
+
+const (
+	workerStaleAPIErrorRule       = "stale-working-api-error"
+	workerStaleRetryStuckTimeout  = 10 * time.Second
+	workerResendFallbackErrorText = "API Error: Server error mid-response. The response above may be incomplete."
+)
+
+// workerResendPromptRe matches Claude Code's post-error resend prompt placeholder
+// in the bottom composer area ("❯ Resend your message to try again").
+var workerResendPromptRe = regexp.MustCompile(`(?i)^\s*[❯›>]\s+resend\s+your\s+message\s+to\s+try\s+again\b`)
 
 // workerHardQuotaZh matches Chinese hard-quota exhaustion phrasing that some
 // providers attach to HTTP 429 responses (e.g. "已达到 模型套餐 用量上限").
@@ -88,12 +112,12 @@ func hardQuotaLineMatches(s string) bool {
 // Note: generic "<Service> API error: ..." lines from tool output must NOT
 // match; only standalone "API Error: ..." prefixes or HTTP-coded "API Error: 502"
 // model CLI lines qualify.
-var workerQuotaRe = regexp.MustCompile(`(?i)(usage limit|spending limit|billing limit|free trial|limit reached|hit your( \w+)? limit|reached your( \w+)? limit|quota (?:exceeded|reached|exhausted|limit)|exceeded your( current)? quota|insufficient[_\s-]+quota|resource.?exhausted|daily limit|weekly limit|monthly limit|rate[_\s-]*limit(?:ed|_error|exceeded)?\b|\bendpoint[_\s-]*rpm[_\s-]*exceeded\b|too many requests|exceeded\s+retry\s+limit\b|exceeds?\s+(?:the\s+)?context\s+window\b|context[_\s-]+(?:length|window)[_\s-]+exceeded\b|maximum\s+context\s+length\b|(?:input|prompt)\s+is\s+too\s+long\b|credit balance|insufficient (?:balance|credits?)|out of credits?|(?:please\s+)?(?:run|type|use)\s+/login\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|authentication\s+timed?\s*out\b|(?:oauth\s+)?token(?:\s+has)?\s+expired\b|(?:your\s+)?(?:login|session|credentials?)\s+(?:have\s+|has\s+)?(?:expired|timed?\s*out|reached\s+its\s+time\s+limit)\b|failed\s+to\s+authenticate\b|could\s+not\s+authenticate\b|run ['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login)['"]?|cursor login|not logged in|not signed in|please sign in|select login method|launch the cli without arguments to sign in|not authenticated|authentication required|authentication failed|unauthori[sz]ed|\bunauthenticated\b|\bpermission_denied\b|invalid api key|no api key|missing api key|api key is invalid|credentials or api key are invalid|failed to initialize session services|invalid model|unsupported model|unknown model|model not found|no models? (?:available|configured)|has no llm config\b|no provider is configured\b|rpc error\s+-32000\b|(?:\bapi error:\s*\d{3}\b|^api error\s*[:：])|upstream stream error|stream error:\s*(?:unexpected status|.+)|failed_precondition|user\s+location\s+is\s+not\s+supported|region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported|service[\s_-]+unavailable|bad[\s_-]+gateway|gateway[\s_-]+timeout|temporarily unavailable|overloaded(?:_error)?\b|connection reset(?:\s+by\s+peer)?|\beconnreset\b|unexpected status \d{3}|(?:http(?:\s+error)?\s+|status(?:\s+code)?[\s:=]+)(?:401|403|429|500|502|503|504|529)\b|\b(?:401\s+unauthorized|403\s+forbidden|429\s+too many requests|500\s+internal server error|502\s+bad gateway|503\s+service unavailable|504\s+gateway timeout|529\s+overloaded)\b|try again (?:at|in) |auth_unavailable|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|未登录|请重新登录|账号被禁用|账号异常|触发风控|内容审核|` + workerHardQuotaZh + `|额度已?(?:用完|耗尽|满)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足|登录二维码已过期|请求频率过高|触发限流|当前(?:网络出口落在了该引擎不支持的)?地区不支持|所在地区不支持)`)
+var workerQuotaRe = regexp.MustCompile(`(?i)(usage limit|spending limit|billing limit|free trial|limit reached|hit your( \w+)? limit|reached your( \w+)? limit|quota (?:exceeded|reached|exhausted|limit)|exceeded your( current)? quota|insufficient[_\s-]+quota|resource.?exhausted|daily limit|weekly limit|monthly limit|rate[_\s-]*limit(?:ed|_error|exceeded)?\b|\bendpoint[_\s-]*rpm[_\s-]*exceeded\b|too many requests|exceeded\s+retry\s+limit\b|exceeds?\s+(?:the\s+)?context\s+window\b|context[_\s-]+(?:length|window)[_\s-]+exceeded\b|maximum\s+context\s+length\b|(?:input|prompt)\s+is\s+too\s+long\b|credit balance|insufficient (?:balance|credits?)|out of credits?|(?:please\s+)?(?:run|type|use)\s+/login\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|authentication\s+timed?\s*out\b|(?:oauth\s+)?token(?:\s+has)?\s+expired\b|(?:your\s+)?(?:login|session|credentials?)\s+(?:have\s+|has\s+)?(?:expired|timed?\s*out|reached\s+its\s+time\s+limit)\b|failed\s+to\s+authenticate\b|could\s+not\s+authenticate\b|run ['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login)['"]?|cursor login|not logged in|not signed in|please sign in|select login method|launch the cli without arguments to sign in|not authenticated|authentication required|authentication failed|unauthori[sz]ed|\bunauthenticated\b|\bpermission_denied\b|invalid api key|no api key|missing api key|api key is invalid|credentials or api key are invalid|failed to initialize session services|invalid model|unsupported model|unknown model|model not found|no models? (?:available|configured)|has no llm config\b|no provider is configured\b|rpc error\s+-32000\b|(?:\bapi error:\s*\d{3}\b|^api error\s*[:：])|server\s+error\s+mid-response|upstream stream error|stream error:\s*(?:unexpected status|.+)|failed_precondition|user\s+location\s+is\s+not\s+supported|region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported|service[\s_-]+unavailable|bad[\s_-]+gateway|gateway[\s_-]+timeout|temporarily unavailable|overloaded(?:_error)?\b|connection reset(?:\s+by\s+peer)?|\beconnreset\b|unexpected status \d{3}|(?:http(?:\s+error)?\s+|status(?:\s+code)?[\s:=]+)(?:401|403|429|500|502|503|504|529)\b|\b(?:401\s+unauthorized|403\s+forbidden|429\s+too many requests|500\s+internal server error|502\s+bad gateway|503\s+service unavailable|504\s+gateway timeout|529\s+overloaded)\b|try again (?:at|in) |auth_unavailable|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|未登录|请重新登录|账号被禁用|账号异常|触发风控|内容审核|` + workerHardQuotaZh + `|额度已?(?:用完|耗尽|满)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足|登录二维码已过期|请求频率过高|触发限流|当前(?:网络出口落在了该引擎不支持的)?地区不支持|所在地区不支持)`)
 
 // workerSummaryLeadRe identifies lines in a worker's assistant transcript or
 // terminal stop area that are structured CLI/API error outputs rather than
 // normal prose or tool stdout discussing status codes or rate limits.
-var workerSummaryLeadRe = regexp.MustCompile(`(?i)^(?:api error\b|error(?:\s+from\b|\s*[:：])|fatal\s*[:：]|rpc error\b|grpc error\b|request failed\b|api request failed\b|an error occurred\b|upstream stream error\b|stream error\b|exceeded\s+retry\s+limit\b|your\s+input\s+exceeds\b|exceeds?\s+(?:the\s+)?context\s+window\b|context[_\s-]+(?:length|window)[_\s-]+exceeded\b|maximum\s+context\s+length\b|(?:input|prompt)\s+is\s+too\s+long\b|invalidparameter\b|failed_precondition\b|user\s+location\s+is\s+not\s+supported\b|region\s+is\s+not\s+supported\b|unsupported\s+region\b|resource_exhausted\b|unauthenticated\b|permission_denied\b|unavailable\b|service[\s_-]+unavailable\b|bad[\s_-]+gateway\b|gateway[\s_-]+timeout\b|too many requests\b|rate[_\s-]*limit(?:ed|_error|exceeded|\s+exceeded|\s+reached)?\b|endpoint[_\s-]*rpm[_\s-]*exceeded\b|overloaded(?:_error)?\b|connection reset\b|unexpected status\s+\d{3}\b|http(?:\s+error)?\s+(?:400|401|403|404|422|429|500|502|503|504|529)\b|status(?:\s+code)?[\s:=]+(?:400|401|403|404|422|429|500|502|503|504|529)\b|(?:401|403|429|500|502|503|504|529)\s+(?:unauthorized|forbidden|too many requests|internal server error|bad gateway|service unavailable|gateway timeout|overloaded)\b|invalid api key\b|no api key\b|missing api key\b|invalid model\b|unsupported model\b|unknown model\b|model not found\b|has no llm config\b|no provider is configured\b|authentication\s+(?:failed|required|timed?\s*out)\b|not authenticated\b|failed\s+to\s+authenticate\b|could\s+not\s+authenticate\b|not logged in\b|not signed in\b|please sign in\b|welcome to the antigravity cli\b|select login method\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|your\s+(?:login|session|token|oauth\s+token)\s+(?:has\s+)?(?:expired|timed?\s*out|reached\s+its\s+time\s+limit)\b|(?:oauth\s+)?token(?:\s+has)?\s+expired\b|(?:session|credentials?)\s+(?:have\s+|has\s+)?expired\b|(?:oauth|login)\s+error\b|unauthori[sz]ed\b|(?:third[\s-]*party\s+)?quota\s+(?:exceeded|reached|exhausted|limit)\b|insufficient[_\s-]+quota\b|exceeded your\b|usage limit\b|spending limit\b|billing limit\b|rate\s*/\s*usage\s+limit\b|you'?ve hit your\b|you have reached your\b|credit balance\b|insufficient (?:balance|credits?)\b|out of credits?\b|(?:please\s+)?(?:run|type|use)\s+/login\b|/login\s+(?:required|to\s+(?:sign\s+in|log\s*in|authenticate|continue))\b|run\s+['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login)['"]?|auth_unavailable\b|failed to (?:call|connect|initialize|stream|send|complete)\b|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|未登录|请重新登录|账号被禁用|账号异常|触发风控|内容审核|` + workerHardQuotaZh + `|额度已?(?:用完|耗尽|满)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足|登录二维码已过期|请求频率过高|触发限流|当前(?:网络出口落在了该引擎不支持的)?地区不支持|所在地区不支持)`)
+var workerSummaryLeadRe = regexp.MustCompile(`(?i)^(?:api error\b|error(?:\s+from\b|\s*[:：])|fatal\s*[:：]|rpc error\b|grpc error\b|request failed\b|api request failed\b|an error occurred\b|upstream stream error\b|stream error\b|server\s+error\s+mid-response\b|exceeded\s+retry\s+limit\b|your\s+input\s+exceeds\b|exceeds?\s+(?:the\s+)?context\s+window\b|context[_\s-]+(?:length|window)[_\s-]+exceeded\b|maximum\s+context\s+length\b|(?:input|prompt)\s+is\s+too\s+long\b|invalidparameter\b|failed_precondition\b|user\s+location\s+is\s+not\s+supported\b|region\s+is\s+not\s+supported\b|unsupported\s+region\b|resource_exhausted\b|unauthenticated\b|permission_denied\b|unavailable\b|service[\s_-]+unavailable\b|bad[\s_-]+gateway\b|gateway[\s_-]+timeout\b|too many requests\b|rate[_\s-]*limit(?:ed|_error|exceeded|\s+exceeded|\s+reached)?\b|endpoint[_\s-]*rpm[_\s-]*exceeded\b|overloaded(?:_error)?\b|connection reset\b|unexpected status\s+\d{3}\b|http(?:\s+error)?\s+(?:400|401|403|404|422|429|500|502|503|504|529)\b|status(?:\s+code)?[\s:=]+(?:400|401|403|404|422|429|500|502|503|504|529)\b|(?:401|403|429|500|502|503|504|529)\s+(?:unauthorized|forbidden|too many requests|internal server error|bad gateway|service unavailable|gateway timeout|overloaded)\b|invalid api key\b|no api key\b|missing api key\b|invalid model\b|unsupported model\b|unknown model\b|model not found\b|has no llm config\b|no provider is configured\b|authentication\s+(?:failed|required|timed?\s*out)\b|not authenticated\b|failed\s+to\s+authenticate\b|could\s+not\s+authenticate\b|not logged in\b|not signed in\b|please sign in\b|welcome to the antigravity cli\b|select login method\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|your\s+(?:login|session|token|oauth\s+token)\s+(?:has\s+)?(?:expired|timed?\s*out|reached\s+its\s+time\s+limit)\b|(?:oauth\s+)?token(?:\s+has)?\s+expired\b|(?:session|credentials?)\s+(?:have\s+|has\s+)?expired\b|(?:oauth|login)\s+error\b|unauthori[sz]ed\b|(?:third[\s-]*party\s+)?quota\s+(?:exceeded|reached|exhausted|limit)\b|insufficient[_\s-]+quota\b|exceeded your\b|usage limit\b|spending limit\b|billing limit\b|rate\s*/\s*usage\s+limit\b|you'?ve hit your\b|you have reached your\b|credit balance\b|insufficient (?:balance|credits?)\b|out of credits?\b|(?:please\s+)?(?:run|type|use)\s+/login\b|/login\s+(?:required|to\s+(?:sign\s+in|log\s*in|authenticate|continue))\b|run\s+['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login)['"]?|auth_unavailable\b|failed to (?:call|connect|initialize|stream|send|complete)\b|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|未登录|请重新登录|账号被禁用|账号异常|触发风控|内容审核|` + workerHardQuotaZh + `|额度已?(?:用完|耗尽|满)|配额(?:不足|已?用完|已?耗尽|已?满)|余额不足|登录二维码已过期|请求频率过高|触发限流|当前(?:网络出口落在了该引擎不支持的)?地区不支持|所在地区不支持)`)
 
 // workerNonRetryableRe matches permanent auth, permission, model, precondition,
 // context-window, or quota errors that should fail immediately without backoff
@@ -131,7 +155,7 @@ func isWorkerCLIAuthError(msg string) bool {
 
 // workerRetryableRe matches transient upstream, overload, rate-limit, and
 // transport errors eligible for bounded exponential-backoff retry.
-var workerRetryableRe = regexp.MustCompile(`(?i)(api error:\s*(?:429|500|502|503|504|529)\b|unexpected status\s*(?:429|500|502|503|504|529)\b|(?:http(?:\s+error)?\s+|status(?:\s+code)?[\s:=]+)(?:429|500|502|503|504|529)\b|\b(?:429|500|502|503|504|529)\b(?:\s*(?:too many requests|internal server error|bad gateway|service unavailable|gateway timeout|overloaded))?|upstream stream error|stream error|overloaded(?:_error)?\b|rate[_\s-]*limit(?:ed|_error|exceeded|\s+exceeded|\s+reached)?\b|\bendpoint[_\s-]*rpm[_\s-]*exceeded\b|too many requests|service[\s_-]+unavailable|\btemporarily unavailable\b|bad[\s_-]+gateway|gateway[\s_-]+timeout|connection reset(?:\s+by\s+peer)?|\beconnreset\b|broken pipe|unexpected eof|tls handshake timeout|deadline_exceeded|context deadline exceeded|request timed out|请求频率过高|触发限流)`)
+var workerRetryableRe = regexp.MustCompile(`(?i)(api error:\s*(?:429|500|502|503|504|529)\b|unexpected status\s*(?:429|500|502|503|504|529)\b|(?:http(?:\s+error)?\s+|status(?:\s+code)?[\s:=]+)(?:429|500|502|503|504|529)\b|\b(?:429|500|502|503|504|529)\b(?:\s*(?:too many requests|internal server error|bad gateway|service unavailable|gateway timeout|overloaded))?|upstream stream error|stream error|server\s+error\s+mid-response|the\s+response\s+above\s+may\s+be\s+incomplete|api\s+error:\s*server\s+error\b|internal\s+server\s+error|overloaded(?:_error)?\b|rate[_\s-]*limit(?:ed|_error|exceeded|\s+exceeded|\s+reached)?\b|\bendpoint[_\s-]*rpm[_\s-]*exceeded\b|too many requests|service[\s_-]+unavailable|\btemporarily unavailable\b|bad[\s_-]+gateway|gateway[\s_-]+timeout|connection reset(?:\s+by\s+peer)?|\beconnreset\b|broken pipe|unexpected eof|tls handshake timeout|deadline_exceeded|context deadline exceeded|request timed out|请求频率过高|触发限流)`)
 
 // quotaResetHint captures an extracted quota reset duration or clock time from
 // a provider error message (e.g. "Resets in 4h 12m" or "Resets at 15:00 UTC").
@@ -964,6 +988,245 @@ func (sp *Super) detectWorkerAPIError(ctx context.Context, w *Worker, summary st
 	return workerAPIError{}
 }
 
+func screenHasResendPrompt(screen string) bool {
+	for _, l := range bottomNonEmptyLines(screen, 8) {
+		if workerResendPromptRe.MatchString(l) {
+			return true
+		}
+	}
+	return false
+}
+
+// staleScreenAPIErrorLine inspects the bottom active tail of an already-idle
+// terminal screen for an API error banner, ignoring earlier turns (before
+// workerRetryMark or the last normal assistant reply bullet), tool output,
+// code/diff lines, user prompt lines, and lines echoed from the worker's task.
+func staleScreenAPIErrorLine(screen, task string) string {
+	rawLines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	anchor := 0
+	for i, l := range rawLines {
+		if strings.Contains(l, workerRetryMark) {
+			anchor = i + 1
+		}
+	}
+	infos := stitchExplicitErrorBanners(scanWorkerScreenLines(rawLines[anchor:]))
+	if len(infos) == 0 {
+		return ""
+	}
+	scanStart := 0
+	for i := len(infos) - 1; i >= 0; i-- {
+		info := infos[i]
+		if info.isTool {
+			continue
+		}
+		t := trimWorkerErrorLine(info.trimmed)
+		if (strings.HasPrefix(info.trimmed, "⏺") || strings.HasPrefix(info.trimmed, "●")) && !workerQuotaRe.MatchString(t) {
+			scanStart = i + 1
+			break
+		}
+	}
+	tail := infos[scanStart:]
+	if len(tail) > 16 {
+		tail = tail[len(tail)-16:]
+	}
+	var filtered []string
+	for _, info := range tail {
+		t := info.trimmed
+		if info.isTool || isToolOutputLine(t) || looksLikeToolJSONLine(t) ||
+			isCodeOrDiffLine(t) || isDetectorSourceOrGrepLine(t) {
+			continue
+		}
+		if strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, ">") {
+			continue
+		}
+		if workerTaskEchoLine(t, task) {
+			continue
+		}
+		filtered = append(filtered, info.raw)
+	}
+	if len(filtered) == 0 {
+		return ""
+	}
+	return agentStopLine(strings.Join(filtered, "\n"), "")
+}
+
+func (sp *Super) localWorkerTailAPIError(w *Worker) (workerAPIError, bool) {
+	if sp == nil || w == nil || sp.s == nil {
+		return workerAPIError{}, false
+	}
+	paneID := strings.TrimSpace(w.PaneID)
+	localPane, machine := split(paneID)
+	if machine != "" {
+		return workerAPIError{}, false
+	}
+	sp.mu.Lock()
+	base := sp.workerBaseline[w.Name]
+	turnAt := sp.workerTurnAt[w.Name]
+	retrySentAt := sp.workerRetrySentAt[w.Name]
+	kind, sess, cwd, name := w.Kind, w.Session, w.Cwd, w.Name
+	sp.mu.Unlock()
+
+	detail := agentDetail{}
+	if kind != "" {
+		k := kind
+		detail.Agent = &k
+	}
+	if name != "" {
+		nm := name
+		detail.Name = &nm
+	}
+	if cwd != "" {
+		c := cwd
+		detail.Cwd = &c
+	}
+	if sess != "" {
+		detail.Session = &struct {
+			Kind  string `json:"kind"`
+			Value string `json:"value"`
+		}{Kind: "id", Value: sess}
+	}
+
+	sp.transcriptsMu.Lock()
+	defer sp.transcriptsMu.Unlock()
+	if sp.transcripts == nil {
+		sp.transcripts = map[string]*transcript{}
+	}
+	tr := sp.s.transcriptFor(name, localPane, detail, sp.transcripts)
+	if tr == nil {
+		return workerAPIError{}, false
+	}
+	if tr.offset == 0 {
+		if fi, err := os.Stat(tr.path); err == nil && fi.Size() > 1<<20 {
+			tr.openTail()
+		} else {
+			tr.update()
+		}
+	} else {
+		tr.update()
+	}
+	msgs := tr.view()
+	if len(msgs) == 0 {
+		return workerAPIError{}, false
+	}
+	last := msgs[len(msgs)-1]
+	if last == nil || last.Kind != "assistant" {
+		return workerAPIError{}, false
+	}
+	if base.active() {
+		if _, _, _, fresh := selectAssistantAfterBaseline(msgs, base); !fresh {
+			return workerAPIError{}, false
+		}
+	}
+	if !retrySentAt.IsZero() && last.StartedAt > 0 && last.StartedAt < retrySentAt.UnixMilli()-1000 {
+		return workerAPIError{}, false
+	}
+	if !turnAt.IsZero() && last.StartedAt > 0 && last.StartedAt < turnAt.UnixMilli()-1000 {
+		return workerAPIError{}, false
+	}
+	errMsg := workerSummaryError(last.Text)
+	if errMsg == "" && last.Error {
+		errMsg = clip(strings.TrimSpace(last.Text), 200)
+	}
+	if errMsg == "" {
+		return workerAPIError{}, false
+	}
+	info := classifyWorkerAPIError(errMsg)
+	if info.Message == "" {
+		return workerAPIError{}, false
+	}
+	return info, true
+}
+
+// detectWorkerStaleAPIError detects a worker that herdr still reports as
+// "working" even though its live terminal screen is idle on a model API error
+// or resend prompt (zero extra I/O while the screen shows active working cues).
+func (sp *Super) detectWorkerStaleAPIError(ctx context.Context, w *Worker, screen, terminalTitle string) (workerAPIError, bool) {
+	if sp == nil || w == nil || strings.TrimSpace(screen) == "" {
+		return workerAPIError{}, false
+	}
+	if screenLooksActivelyWorking(screen) || screenAsks(screen) || hasBackground(screen) || !screenLooksIdle(screen) {
+		return workerAPIError{}, false
+	}
+	hasResend := screenHasResendPrompt(screen)
+	if msg := staleScreenAPIErrorLine(screen, w.Task); msg != "" {
+		if info := classifyWorkerAPIError(msg); info.Message != "" {
+			return info, true
+		}
+	}
+	if (hasResend || hasWorkingSpinnerTitle(terminalTitle)) && w.PaneID != "" && sp.s != nil && sp.s.herdr != nil {
+		if rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent_unwrapped", "text", 40); err == nil {
+			if msg := staleScreenAPIErrorLine(rr.Text, w.Task); msg != "" {
+				if info := classifyWorkerAPIError(msg); info.Message != "" {
+					return info, true
+				}
+			}
+		}
+	}
+	if info, ok := sp.localWorkerTailAPIError(w); ok {
+		return info, true
+	}
+	if hasResend {
+		return workerAPIError{
+			Message:   workerResendFallbackErrorText,
+			Retryable: true,
+		}, true
+	}
+	return workerAPIError{}, false
+}
+
+func (sp *Super) workerStalePane(paneOrName string) (string, bool) {
+	if sp == nil || paneOrName == "" {
+		return "", false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil || len(sp.workerStaleWorking) == 0 {
+		return "", false
+	}
+	if w := sp.st.Workers[paneOrName]; w != nil && !w.Ended {
+		if mark, ok := sp.workerStaleWorking[w.Name]; ok && (mark.paneID == "" || w.PaneID == "" || mark.paneID == w.PaneID) {
+			pane := firstNonEmpty(mark.paneID, w.PaneID)
+			return pane, pane != ""
+		}
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended {
+			continue
+		}
+		if w.PaneID == paneOrName {
+			if mark, ok := sp.workerStaleWorking[w.Name]; ok && (mark.paneID == "" || mark.paneID == w.PaneID) {
+				pane := firstNonEmpty(mark.paneID, w.PaneID)
+				return pane, pane != ""
+			}
+			break
+		}
+	}
+	return "", false
+}
+
+// handleWorkerStaleWorkingErrorLocked records the stale-working override mark
+// for w and delegates to handleWorkerAPIErrorLocked for bounded backoff retry
+// or terminal error transition + router notification. Caller holds sp.mu.
+func (sp *Super) handleWorkerStaleWorkingErrorLocked(w *Worker, paneID string, errInfo workerAPIError, screenHash string, now time.Time) {
+	if w == nil || errInfo.Message == "" {
+		return
+	}
+	sp.initWorkerRetryMapsLocked()
+	if paneID == "" {
+		paneID = w.PaneID
+	}
+	sp.workerStaleWorking[w.Name] = workerStaleWorkingMark{
+		paneID:  paneID,
+		since:   now,
+		hash:    screenHash,
+		lastErr: errInfo.Message,
+	}
+	delete(sp.workerWatchdog, w.Name)
+	delete(sp.lastScreen, w.Name)
+	delete(sp.workerReportState, w.Name)
+	sp.handleWorkerAPIErrorLocked(w, errInfo, errInfo.Message)
+}
+
 func (sp *Super) retryWaits() []time.Duration {
 	if sp != nil && len(sp.workerRetryWaits) > 0 {
 		return sp.workerRetryWaits
@@ -1062,6 +1325,9 @@ func (sp *Super) initWorkerRetryMapsLocked() {
 	if sp.workerReportState == nil {
 		sp.workerReportState = map[string]workerReportTrack{}
 	}
+	if sp.workerStaleWorking == nil {
+		sp.workerStaleWorking = map[string]workerStaleWorkingMark{}
+	}
 }
 
 func (sp *Super) cancelWorkerRetryLocked(name string) {
@@ -1126,6 +1392,11 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 	}
 	sp.workerRetryInFlight[name] = true
 	retryAttempt := w.RetryCount
+	staleMark, hasStale := sp.workerStaleWorking[name]
+	stalePane := ""
+	if hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID) {
+		stalePane = firstNonEmpty(staleMark.paneID, w.PaneID)
+	}
 	sp.mu.Unlock()
 
 	if sp.s == nil || sp.s.herdr == nil {
@@ -1134,6 +1405,21 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	err := sp.s.herdr.Prompt(ctx, name, workerRetryPrompt)
+	var directHash string
+	if err != nil && stalePane != "" {
+		var he *HerdrError
+		if errors.As(err, &he) && (isAgentBlockedWorkingErr(he) || he.Code == "agent_not_ready") {
+			if res, rerr := sp.s.herdr.Read(ctx, stalePane, "detection", "text", 0); rerr == nil {
+				directHash = progressHash(res.Text)
+			}
+			if derr := sp.s.herdr.PromptPaneDirect(ctx, stalePane, workerRetryPrompt); derr == nil {
+				log.Printf("worker %s: auto-retry #%d recovered from stale working on %s via direct dispatch", name, retryAttempt, stalePane)
+				err = nil
+			} else {
+				err = derr
+			}
+		}
+	}
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -1157,10 +1443,17 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 		sp.failWorkerAPIErrorLocked(w, errMsg, "", retryAttempt)
 		return
 	}
-	now := time.Now()
+	now := sp.now()
 	sp.initWorkerRetryMapsLocked()
 	sp.workerRetrySentAt[name] = now
 	sp.workerTurnAt[name] = now
+	if mark, ok := sp.workerStaleWorking[name]; ok {
+		mark.retriedAt = now
+		if directHash != "" {
+			mark.hash = directHash
+		}
+		sp.workerStaleWorking[name] = mark
+	}
 	sp.markWorkerPostReportWorkLocked(name)
 	sp.touchWorkerActivityLocked(name, now, true)
 	sp.changed()
@@ -1245,6 +1538,7 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
 	delete(sp.workerReportState, name)
+	delete(sp.workerStaleWorking, name)
 	sp.clearWorkerBlockedLocked(name)
 	errMsg := formatWorkerCLIAuthError(kind)
 	w.Status = "error"
@@ -1304,6 +1598,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
 	delete(sp.workerReportState, name)
+	delete(sp.workerStaleWorking, name)
 	sp.clearWorkerBlockedLocked(name)
 	errMsg := fmt.Sprintf("额度已耗尽：%s", clip(msg, 200))
 	w.Status = "error"
@@ -1370,7 +1665,9 @@ func (sp *Super) workerStatusOverrides() (byPane, byName map[string]workerStatus
 		if w == nil || w.Ended || (w.Status != "error" && w.Status != "retrying") {
 			continue
 		}
-		ov := workerStatusOverlay{Status: w.Status, LastError: w.LastError}
+		staleMark, hasStale := sp.workerStaleWorking[w.Name]
+		overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID)
+		ov := workerStatusOverlay{Status: w.Status, LastError: w.LastError, OverrideWorking: overrideWorking}
 		if w.PaneID != "" {
 			if byPane == nil {
 				byPane = map[string]workerStatusOverlay{}
@@ -1401,7 +1698,9 @@ func (sp *Super) workerStatusOverrideForPane(pane string) (workerStatusOverlay, 
 			continue
 		}
 		if w.PaneID == pane || w.Name == pane {
-			return workerStatusOverlay{Status: w.Status, LastError: w.LastError}, true
+			staleMark, hasStale := sp.workerStaleWorking[w.Name]
+			overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID || staleMark.paneID == pane)
+			return workerStatusOverlay{Status: w.Status, LastError: w.LastError, OverrideWorking: overrideWorking}, true
 		}
 	}
 	return workerStatusOverlay{}, false
@@ -1436,6 +1735,7 @@ func (sp *Super) noteWorkerPrompted(paneOrName string) {
 	}
 	sp.cancelWorkerRetryLocked(w.Name)
 	sp.initWorkerRetryMapsLocked()
+	delete(sp.workerStaleWorking, w.Name)
 	delete(sp.workerBgCheckAt, w.Name)
 	sp.markWorkerPostReportWorkLocked(w.Name)
 	sp.workerPromptAt[w.Name] = now

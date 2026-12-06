@@ -753,10 +753,12 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 		if v.IsAgent && s.waiting(p.ID, v.Status) {
 			v.Status = "waiting"
 		}
-		if v.IsAgent && v.Name != routerName && (v.Status == "idle" || v.Status == "done" || v.Status == "unknown") {
-			if ov, ok := workerErrByPane[p.ID]; ok {
-				v.Status, v.LastError = ov.Status, ov.LastError
-			} else if ov, ok := workerErrByName[v.Name]; ok {
+		if v.IsAgent && v.Name != routerName && (v.Status == "idle" || v.Status == "done" || v.Status == "unknown" || v.Status == "working") {
+			ov, ok := workerErrByPane[p.ID]
+			if !ok {
+				ov, ok = workerErrByName[v.Name]
+			}
+			if ok && (v.Status != "working" || ov.OverrideWorking) {
 				v.Status, v.LastError = ov.Status, ov.LastError
 			}
 		}
@@ -1054,8 +1056,16 @@ func (s *Server) promptAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	target := r.PathValue("target")
 	if err := s.herdr.Prompt(r.Context(), target, body.Text); err != nil {
-		fail(w, err)
-		return
+		var he *HerdrError
+		if s.sup != nil && errors.As(err, &he) && (isAgentBlockedWorkingErr(he) || he.Code == "agent_not_ready") {
+			if pane, stale := s.sup.workerStalePane(target); stale && pane != "" {
+				err = s.herdr.PromptPaneDirect(r.Context(), pane, body.Text)
+			}
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	if s.sup != nil {
 		s.sup.touchPaneActivity(target)

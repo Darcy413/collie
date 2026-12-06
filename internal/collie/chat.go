@@ -789,7 +789,7 @@ func (t *transcript) markTurnAssistantsInterim() {
 		if m.Kind == "user" || m.Kind == "compaction" || m.Kind == "retry" {
 			break
 		}
-		if m.Kind == "assistant" && m.Phase == "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "⚠") {
+		if m.Kind == "assistant" && m.Phase == "" && !m.Error && !strings.HasPrefix(strings.TrimSpace(m.Text), "⚠") {
 			m.Phase = "interim"
 		}
 	}
@@ -810,6 +810,25 @@ func (t *transcript) finishRunningThoughts(tsMs int64) {
 				if d := tsMs - m.StartedAt; d < 10*60*1000 {
 					m.DurationMs = d
 				}
+			}
+		}
+	}
+}
+
+// interruptTailThoughts marks contiguous trailing thought steps in the current
+// turn as Status="interrupted" (instead of "done") when an API error interrupts
+// the response stream mid-turn, backfilling DurationMs when timestamps exist.
+func (t *transcript) interruptTailThoughts(tsMs int64) {
+	tid := t.curTurnID()
+	for i := len(t.msgs) - 1; i >= 0; i-- {
+		m := t.msgs[i]
+		if m == nil || m.TurnID != tid || m.Kind != "thought" {
+			break
+		}
+		m.Status = "interrupted"
+		if m.DurationMs == 0 && tsMs > 0 && m.StartedAt > 0 && tsMs > m.StartedAt {
+			if d := tsMs - m.StartedAt; d < 60*60*1000 {
+				m.DurationMs = d
 			}
 		}
 	}
@@ -2016,12 +2035,13 @@ func isSystemRetryPrompt(s string) bool {
 
 func (t *transcript) claudeLine(line []byte) bool {
 	var e struct {
-		Type             string `json:"type"`
-		Timestamp        string `json:"timestamp"`
-		IsMeta           bool   `json:"isMeta"`
-		IsCompactSummary bool   `json:"isCompactSummary"`
-		Sidechain        bool   `json:"isSidechain"`
-		Message          struct {
+		Type              string `json:"type"`
+		Timestamp         string `json:"timestamp"`
+		IsMeta            bool   `json:"isMeta"`
+		IsCompactSummary  bool   `json:"isCompactSummary"`
+		IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
+		Sidechain         bool   `json:"isSidechain"`
+		Message           struct {
 			ID      string          `json:"id"`
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
@@ -2204,12 +2224,16 @@ func (t *transcript) claudeLine(line []byte) bool {
 				if strings.TrimSpace(b.Text) == "" {
 					continue
 				}
-				t.finishRunningThoughts(tsMs)
+				if e.IsAPIErrorMessage {
+					t.interruptTailThoughts(tsMs)
+				} else {
+					t.finishRunningThoughts(tsMs)
+				}
 				// Claude Code streams one API message as several entries; merge them.
-				if n := len(t.msgs); n > 0 && t.lastID == e.Message.ID && t.msgs[n-1].Kind == "assistant" {
+				if n := len(t.msgs); n > 0 && t.lastID == e.Message.ID && t.msgs[n-1].Kind == "assistant" && t.msgs[n-1].Error == e.IsAPIErrorMessage {
 					t.msgs[n-1].Text += "\n\n" + b.Text
 				} else {
-					t.add(&Message{Kind: "assistant", Text: b.Text, StartedAt: tsMs})
+					t.add(&Message{Kind: "assistant", Text: b.Text, Error: e.IsAPIErrorMessage, StartedAt: tsMs})
 				}
 				changed = true
 			case "tool_use":
@@ -3560,8 +3584,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				if status == "idle" && s.herdr.idleButAsking(ctx, id) {
 					status = "blocked"
 				}
-				if s.sup != nil && (status == "idle" || status == "done" || status == "unknown") {
-					if ov, ok := s.sup.workerStatusOverrideForPane(id); ok {
+				if s.sup != nil && (status == "idle" || status == "done" || status == "unknown" || status == "working") {
+					if ov, ok := s.sup.workerStatusOverrideForPane(id); ok && (status != "working" || ov.OverrideWorking) {
 						status = ov.Status
 					}
 				}

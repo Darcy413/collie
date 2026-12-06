@@ -669,6 +669,7 @@ func (sp *Super) handleNoAgentTimeout(ctx context.Context, w *Worker, a liveAgen
 	delete(sp.workerBaseline, w.Name)
 	delete(sp.workerPendingAck, w.Name)
 	delete(sp.workerReportState, w.Name)
+	delete(sp.workerStaleWorking, w.Name)
 	sp.clearWorkerBlockedLocked(w.Name)
 	w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
 	if w.Session == "" {
@@ -915,6 +916,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	fromWorking := prevStatus == "working"
 	suppressSettled := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
 	sp.cancelWorkerRetryLocked(w.Name)
+	delete(sp.workerStaleWorking, w.Name)
 	delete(sp.workerBgCheckAt, w.Name)
 	delete(sp.workerPendingAck, w.Name)
 	delete(sp.workerWatchdog, w.Name)
