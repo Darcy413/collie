@@ -1419,7 +1419,7 @@
   };
   const ICON_EDIT_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const ICON_RECEIPT_CHK = `<svg class="rr-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
-  const PAW_SVG_INNER = `<ellipse cx="7.2" cy="9.2" rx="1.9" ry="2.5" transform="rotate(-14 7.2 9.2)"/><ellipse cx="12" cy="7.2" rx="1.95" ry="2.6"/><ellipse cx="16.8" cy="9.2" rx="1.9" ry="2.5" transform="rotate(14 16.8 9.2)"/><path d="M12 11.7c-2.6 0-4.9 2.1-4.9 4.5 0 1.5 1.1 2.5 2.5 2.5 1 0 1.7-.4 2.4-.4s1.4.4 2.4.4c1.4 0 2.5-1 2.5-2.5 0-2.4-2.3-4.5-4.9-4.5z"/>`;
+  const PAW_SVG_INNER = `<ellipse cx="3.85" cy="10.9" rx="1.95" ry="2.7" transform="rotate(-23 3.85 10.9)"/><ellipse cx="8.85" cy="5.7" rx="2" ry="2.8" transform="rotate(-8 8.85 5.7)"/><ellipse cx="15.15" cy="5.7" rx="2" ry="2.8" transform="rotate(8 15.15 5.7)"/><ellipse cx="20.15" cy="10.9" rx="1.95" ry="2.7" transform="rotate(23 20.15 10.9)"/><path d="M12 11.55c2.3 0 3.7 1.6 4.75 3.65.9 1.75 1.35 3.1.7 4.35-.6 1.15-2 1.6-3.35 1.18-.72-.23-1.38-.4-2.1-.4s-1.38.17-2.1.4c-1.35.42-2.75-.03-3.35-1.18-.65-1.25-.2-2.6.7-4.35C8.3 13.15 9.7 11.55 12 11.55Z"/>`;
   const ICON_SILENT_PAW = `<svg class="ack-paw" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
   const ICON_MSG_PAW = `<svg class="ms-paw" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
   const ICON_MSG_PAW_BREATH = `<svg class="ms-paw is-breathing" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
@@ -1718,12 +1718,35 @@
         }
       }
     }
-    const entering = ms.kind === "silent_ack" && typeof isSilentAckEntering === "function" && isSilentAckEntering(ms.entryId || "");
+    const hadCurSlot = !!(curSlot && curSlot.parentNode === hostEl);
+    let prevPawOpacity = "";
+    if (hadCurSlot && (ms.kind === "silent_ack" || ms.kind === "queued") && !prefersReducedMotion() && !document.hidden && typeof getComputedStyle === "function") {
+      const prevVisual = curSlot.querySelector?.("svg.ms-paw") || curSlot.querySelector?.(".silent-ack");
+      if (prevVisual) {
+        const op = parseFloat(getComputedStyle(prevVisual)?.opacity);
+        if (Number.isFinite(op)) prevPawOpacity = String(op);
+      }
+    }
+    const entering = !hadCurSlot && ms.kind === "silent_ack" && typeof isSilentAckEntering === "function" && isSilentAckEntering(ms.entryId || "");
     const nextEl = parseSuperNode(renderUserLeftPawSlotHtml(ms, { entering, variant: opts?.variant }));
     if (!nextEl) return { layoutChanged: false };
+    if (!hadCurSlot && !entering) nextEl.setAttribute?.("data-paw-enter", "1");
     nextEl._msSig = nextSig;
-    if (curSlot && curSlot.parentNode === hostEl) {
+    if (hadCurSlot) {
       hostEl.replaceChild(nextEl, curSlot);
+      if (prevPawOpacity) {
+        const nextVisual = ms.kind === "silent_ack"
+          ? nextEl.querySelector?.(".silent-ack")
+          : nextEl.querySelector?.("svg.ms-paw");
+        if (nextVisual && nextVisual.style) {
+          nextVisual.style.opacity = prevPawOpacity;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (nextVisual.isConnected) nextVisual.style.opacity = "";
+            });
+          });
+        }
+      }
       return { layoutChanged: false };
     }
     if (insertBeforeEl && insertBeforeEl.parentNode === hostEl) hostEl.insertBefore(nextEl, insertBeforeEl);

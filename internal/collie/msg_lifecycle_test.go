@@ -1505,7 +1505,10 @@ function createEnv() {
 
   assert.ok(!cssSrc.includes(".msg-state .ms-dot"), "generic .ms-dot CSS must be replaced by unified .ms-paw");
   assert.ok(cssSrc.includes(".msg-state .ms-paw {") && cssSrc.includes("@keyframes ms-paw-breathe {"), "CSS must style unified monochrome .ms-paw with breathing keyframes");
-  assert.ok(/@keyframes ms-paw-breathe\s*\{[\s\S]*?opacity:[\s\S]*?transform:\s*scale\([\s\S]*?\}/.test(cssSrc), "ms-paw-breathe must animate GPU-only opacity and transform");
+  const breatheKfIdx = cssSrc.indexOf("@keyframes ms-paw-breathe {");
+  const breatheKfBlock = cssSrc.slice(breatheKfIdx, cssSrc.indexOf("\n}\n", breatheKfIdx) + 2);
+  assert.ok(/@keyframes ms-paw-breathe\s*\{[\s\S]*?opacity:\s*\.22;[\s\S]*?opacity:\s*\.62;[\s\S]*?\}/.test(breatheKfBlock), "ms-paw-breathe must smoothly breathe pure opacity (0.22 <-> 0.62)");
+  assert.ok(!breatheKfBlock.includes("transform"), "ms-paw-breathe must not apply transform/scale bounce");
   assert.ok(/@keyframes ms-paw-breathe-reduced\s*\{[\s\S]*?opacity:[\s\S]*?\}/.test(cssSrc), "reduced-motion paw animation must use gentle opacity-only fade");
   const reducedKfIdx = cssSrc.indexOf("@keyframes ms-paw-breathe-reduced {");
   const reducedKfBlock = cssSrc.slice(reducedKfIdx, cssSrc.indexOf("}\n", reducedKfIdx + 10) + 1);

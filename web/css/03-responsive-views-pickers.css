@@ -1632,8 +1632,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   animation: none;
 }
 .working-row.say.is-ack-flash .ack-paw {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   fill: currentColor;
   color: var(--fg-2);
   flex: none;
@@ -1645,15 +1645,14 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .working-row.say.is-ack-flash .ack-paw {
-    animation: cm-ack-pop 240ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) both;
+    animation: cm-ack-pop 220ms ease backwards;
   }
   .working-row.say.is-ack-leaving {
     transition: opacity 220ms ease;
   }
 }
 @keyframes cm-ack-pop {
-  from { opacity: 0; transform: scale(.82); }
-  to { opacity: 1; transform: scale(1); }
+  from { opacity: 0; }
 }
 /* Silent-ack tail: after the fade, the row box collapses smoothly (height +
    padding + margin) instead of being hard-hidden in one frame, so the transcript

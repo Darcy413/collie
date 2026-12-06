@@ -50,14 +50,14 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   assert.ok(pawBlock.includes("min-height: 0;"), "left paw must not reserve vertical 18-21px placeholder height");
   const wM = pawBlock.match(/width:\s*(\d+(?:\.\d+)?)px/);
   const hM = pawBlock.match(/height:\s*(\d+(?:\.\d+)?)px/);
-  assert.ok(wM && Number(wM[1]) === 11, "left paw slot width must be 11px");
-  assert.ok(hM && Number(hM[1]) === 11, "left paw slot height must be 11px");
+  assert.ok(wM && Number(wM[1]) === 14, "left paw slot width must be 14px");
+  assert.ok(hM && Number(hM[1]) === 14, "left paw slot height must be 14px");
   assert.ok(
-    pawBlock.includes("margin: 0 0 calc(4.5px + 0.8 * var(--msg-fs, 15px)) 0;"),
-    "left paw margin-bottom must align 11px SVG center to .msg.user padding-bottom (10px) + half line-height (0.8 * fs)",
+    pawBlock.includes("margin: 0 0 calc(3px + 0.8 * var(--msg-fs, 15px)) 0;"),
+    "left paw margin-bottom must align 14px SVG center to .msg.user padding-bottom (10px) + half line-height (0.8 * fs)",
   );
   assert.ok(
-    cssSrc.includes("@media (max-width: 760px) {\n  .silent-ack-slot.is-left-paw {\n    margin-bottom: calc(4.5px + 0.8 * var(--msg-fs-m, 15.5px));"),
+    cssSrc.includes("@media (max-width: 760px) {\n  .silent-ack-slot.is-left-paw {\n    margin-bottom: calc(3px + 0.8 * var(--msg-fs-m, 15.5px));"),
     "mobile left paw margin-bottom must track --msg-fs-m",
   );
   for (const sel of [
@@ -68,8 +68,19 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     const idx = cssSrc.indexOf(sel);
     assert.ok(idx >= 0, "CSS must define " + sel);
     const blk = cssSrc.slice(idx, cssSrc.indexOf("}", idx) + 1);
-    assert.ok(blk.includes("width: 11px;") && blk.includes("height: 11px;"), sel + " SVG must be 11px x 11px");
+    assert.ok(blk.includes("width: 14px;") && blk.includes("height: 14px;"), sel + " SVG must be 14px x 14px");
   }
+
+  // Refined 4-toe + palm SVG check
+  const pawSvgM = appSrc.match(/const PAW_SVG_INNER = \x60([^\x60]+)\x60/);
+  assert.ok(pawSvgM, "app.js must define PAW_SVG_INNER");
+  assert.equal((pawSvgM[1].match(/<ellipse\b/g) || []).length, 4, "refined paw SVG must have 4 distinct toe ellipses");
+  assert.equal((pawSvgM[1].match(/<path\b/g) || []).length, 1, "refined paw SVG must have 1 smooth palm path");
+
+  // Soft resting opacity (0.36-0.42 light/dark) and hover lift (0.72), zero transform jump
+  assert.ok(pawBlock.includes("--paw-rest-op: .38;"), "light mode resting paw opacity must be softened (~0.38)");
+  assert.ok(cssSrc.includes(':root[data-theme="dark"] .silent-ack-slot {\n  --paw-rest-op: .42;'), "dark mode resting paw opacity must stay balanced (~0.42)");
+  assert.ok(cssSrc.includes("opacity: .72;"), "hover/focus paw opacity must gently lift to 0.72");
 
   assert.ok(
     cssSrc.includes("@media (max-width: 760px) {\n  #v-collie .mine-bubble-row > .msg.user {\n    max-width: min(calc(100% - 28px), 82%);"),
@@ -77,9 +88,21 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   );
   assert.ok(
     cssSrc.includes(".silent-ack-slot:is(.is-left-paw, .is-td-inline)[data-closing]")
-      && cssSrc.includes("transform: scale(.86);"),
-    "left paw fade-out must animate opacity and GPU transform smoothly",
+      && cssSrc.includes("transition: opacity 220ms ease;")
+      && cssSrc.includes("animation-play-state: paused;"),
+    "left paw fade-out must animate pure opacity smoothly without scaling or flash",
   );
+  const ackPawIdx = cssSrc.indexOf(".silent-ack .ack-paw {");
+  const ackPawBlock = cssSrc.slice(ackPawIdx, cssSrc.indexOf("}", ackPawIdx) + 1);
+  assert.ok(!ackPawBlock.includes("transform"), ".ack-paw must not animate transform");
+  assert.ok(!cssSrc.includes(".silent-ack:hover .ack-paw"), "hovering silent-ack paw must not scale/shift .ack-paw");
+  for (const kfName of ["ms-paw-breathe", "cm-ack-fade", "cm-ack-pop"]) {
+    const kIdx = cssSrc.indexOf("@keyframes " + kfName + " {");
+    assert.ok(kIdx >= 0, "CSS must define @keyframes " + kfName);
+    const kEnd = cssSrc.indexOf("\n}\n", kIdx);
+    const kBlk = cssSrc.slice(kIdx, kEnd >= 0 ? kEnd + 2 : kIdx + 240);
+    assert.ok(!kBlk.includes("transform"), "@keyframes " + kfName + " must use pure opacity only with zero transform bounce");
+  }
 
   const jumpIdx = cssSrc.indexOf("#v-collie .mine > .mine-reply-jump {");
   assert.ok(jumpIdx >= 0, "CSS must define #v-collie .mine > .mine-reply-jump");
@@ -99,6 +122,18 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
       && cssSrc.includes("@media (prefers-color-scheme: dark)"),
     "silent-ack floating popover must style dark mode cleanly",
   );
+  // Active settled decision receipt legibility (borderless soft-tinted capsule + crisp check badge + primary fg value)
+  const rrActIdx = cssSrc.indexOf(".reply-receipt:not(.is-dismissed):not(.is-superseded) > summary {");
+  assert.ok(rrActIdx >= 0, "CSS must style active settled decision receipt summary");
+  const rrActBlk = cssSrc.slice(rrActIdx, cssSrc.indexOf("}", rrActIdx) + 1);
+  assert.ok(
+    rrActBlk.includes("border: 0;") && rrActBlk.includes("border-radius: 999px;") && rrActBlk.includes("background: color-mix(in oklab, var(--ok) var(--rr-wash), transparent);"),
+    "active settled decision receipt must use a borderless soft-tinted capsule",
+  );
+  const rrValIdx = cssSrc.indexOf(".reply-receipt .rr-val {");
+  assert.ok(rrValIdx >= 0, "CSS must define .reply-receipt .rr-val");
+  const rrValBlk = cssSrc.slice(rrValIdx, cssSrc.indexOf("}", rrValIdx) + 1);
+  assert.ok(rrValBlk.includes("color: var(--fg);"), "settled decision receipt chosen value must use primary --fg contrast");
 }
 
 // ─── 2. Runtime VM Harness (scalar/boolean assertions only; non-enumerable parentNode) ───
