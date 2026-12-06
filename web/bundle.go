@@ -45,6 +45,8 @@ var AppJSFiles = []string{
 	"js/10-inbox-timers-settings.js",
 	"js/11-sessions-prefs-devices.js",
 	"js/12-agent-view.js",
+	"js/12b-agent-chat-stream.js",
+	"js/12c-agent-thread-render.js",
 	"js/12a-stream-pacer.js",
 	"js/13-worker-timeline.js",
 	"js/14-files-lightbox.js",

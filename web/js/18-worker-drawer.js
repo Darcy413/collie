@@ -1323,12 +1323,9 @@
     }
     const visRows = desiredWdTermRows(wdScreenEl, paneRows, cellStale);
     const needResize = cols !== wdTerm.cols || visRows !== wdTerm.rows;
-    const savedBuf = screenBufLines;
-    screenBufLines = wdScreenBufLines;
     const delta = (!wdPrevScreenLines || needResize)
-      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false)
-      : computeScreenDelta(wdPrevScreenLines, lines, visRows, cols, f.cursor, wdScreenCursorOffBottom);
-    screenBufLines = savedBuf;
+      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false, wdScreenBufLines)
+      : computeScreenDelta(wdPrevScreenLines, lines, visRows, cols, f.cursor, wdScreenCursorOffBottom, wdScreenBufLines);
     if (delta.kind === "full") {
       if (wdPrevScreenLines || needResize) wdTerm.reset();
       if (needResize) wdTerm.resize(cols, visRows);
