@@ -527,7 +527,12 @@ func TestFlushDeepSnapshotAndConcurrentRace(t *testing.T) {
 	sp.st.Dismissed["e0"] = true
 	sp.st.Pinned = []string{"e1"}
 	sp.st.PendingIDs = []string{"e1"}
-	sp.st.Timers = []*Timer{{ID: "m1", Spec: "daily 09:00", Thread: mainThread, Text: "ping", NextRun: now, LastRun: &lastRun, Enabled: true}}
+	runEnd := now
+	sp.st.Timers = []*Timer{{
+		ID: "m1", Spec: "daily 09:00", Thread: mainThread, Text: "ping",
+		NextRun: now, LastRun: &lastRun, Enabled: true, FireCount: 1,
+		Runs: []TimerRun{{TriggerID: "t1", FiredAt: now, EndedAt: &runEnd, Status: timerRunStatusRunning, Summary: "init"}},
+	}}
 	sp.st.Policies = []Policy{{Source: "webhook:github", Action: "candidate", Allow: []string{"alice"}}}
 	sp.st.Settings.RouterArgs = []string{"--fast"}
 	sp.st.Settings.EngineOverrides = map[string]EngineLaunchOverride{
@@ -568,6 +573,10 @@ func TestFlushDeepSnapshotAndConcurrentRace(t *testing.T) {
 			sp.st.Pinned[0] = fmt.Sprintf("e%d", i%4+1)
 			sp.st.PendingIDs[0] = fmt.Sprintf("e%d", i%4+1)
 			*sp.st.Timers[0].LastRun = ts
+			sp.st.Timers[0].FireCount = i + 1
+			sp.st.Timers[0].Runs[0].Status = timerRunStatusReplied
+			sp.st.Timers[0].Runs[0].Summary = fmt.Sprintf("run-%d", i)
+			*sp.st.Timers[0].Runs[0].EndedAt = ts
 			sp.st.Policies[0].Allow[0] = fmt.Sprintf("u-%d", i)
 			sp.st.Settings.RouterArgs[0] = fmt.Sprintf("--arg-%d", i)
 			ov := sp.st.Settings.EngineOverrides["claude"]

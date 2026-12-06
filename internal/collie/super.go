@@ -658,6 +658,7 @@ func cloneStateForFlush(st *State) *State {
 				ts := *tm.LastRun
 				tmc.LastRun = &ts
 			}
+			tmc.Runs = cloneTimerRuns(tm.Runs)
 			cp.Timers = append(cp.Timers, &tmc)
 		}
 	}
