@@ -1258,7 +1258,7 @@
         stats.fullRebuilds++;
         stats.lastAdded = stats.lastUpdated = stats.lastRemoved = stats.lastReused = 0;
         stats.lastMs = performance.now() - t0;
-        return { mutated: true, added: 0, updated: 0, removed: 0, reused: 0, fullRebuild: true };
+        return { mutated: true, added: 0, updated: 0, removed: 0, reused: 0, fullRebuild: true, changedNodes: null };
       }
       const frag = document.createDocumentFragment();
       let parsed = null;
@@ -1285,10 +1285,11 @@
       stats.lastAdded = items.length;
       stats.lastUpdated = stats.lastRemoved = stats.lastReused = 0;
       stats.lastMs = performance.now() - t0;
-      return { mutated: true, added: items.length, updated: 0, removed: 0, reused: 0, fullRebuild: true };
+      return { mutated: true, added: items.length, updated: 0, removed: 0, reused: 0, fullRebuild: true, changedNodes: null };
     }
 
     let added = 0, updated = 0, removed = 0, reused = 0, moved = 0;
+    const changedNodes = [];
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) {
       const k = items[i].key;
@@ -1335,18 +1336,21 @@
         nodeMap.set(it.key, el);
         if (!pendingFrag) pendingFrag = document.createDocumentFragment();
         pendingFrag.appendChild(el);
+        changedNodes.push(el);
         added++;
         continue;
       }
       flushFrag();
       if (el._tdSig !== it.sig) {
         if (it.canPromoteInPlace && el._tdMsgSig && el._tdMsgSig === it.msgSig && promoteThreadDrawerNodeInPlace(el, it)) {
+          changedNodes.push(el);
           updated++;
           reused++;
         } else if (it.canPatchClapInPlace && el._tdMsgSig && el._tdMsgSig === it.msgSig && updateTdClapInPlace(el, it)) {
           updated++;
           reused++;
         } else if (it.canPatchCollieInPlace && el._tdMsgSig && el._tdMsgSig === it.msgSig && patchThreadDrawerCollieInPlace(el, it)) {
+          changedNodes.push(el);
           updated++;
           reused++;
         } else {
@@ -1364,6 +1368,7 @@
             el = fresh;
             nodeMap.set(it.key, el);
             if (wasCursor) cursor = el;
+            changedNodes.push(el);
             updated++;
           }
         }
@@ -1390,7 +1395,7 @@
     stats.lastRemoved = removed;
     stats.lastReused = reused;
     stats.lastMs = performance.now() - t0;
-    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, fullRebuild: false };
+    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, fullRebuild: false, changedNodes };
   }
 
   function renderThreadDrawer(opts = {}) {
@@ -1612,6 +1617,7 @@
         });
       }
       const savedDrawerInlineFocus = captureInlineInputFocus(tdListEl);
+      let tdChangedNodes = null;
       if (canPatchSuperDom(tdListEl)) {
         // Preserve reading scroll position if older messages were prepended while scrolled up.
         let prepAnchor = null, prepTop = 0;
@@ -1635,8 +1641,13 @@
             prepTop = curFirst.getBoundingClientRect().top;
           }
         }
-        patchThreadDrawerList(tdListEl, th.rootId, items);
-        observeRichVisuals(tdListEl);
+        const tdPatch = patchThreadDrawerList(tdListEl, th.rootId, items);
+        if (!tdPatch.fullRebuild) {
+          tdChangedNodes = tdPatch.changedNodes || [];
+          for (const node of tdChangedNodes) observeRichVisuals(node);
+        } else {
+          observeRichVisuals(tdListEl);
+        }
         if (prepAnchor && prepAnchor.isConnected && typeof prepAnchor.getBoundingClientRect === "function") {
           const delta = prepAnchor.getBoundingClientRect().top - prepTop;
           if (Math.abs(delta) > 0.5) tdBodyEl.scrollTop += delta;
@@ -1648,7 +1659,11 @@
       if (savedDrawerInlineFocus) {
         restoreInlineInputFocus(tdListEl, savedDrawerInlineFocus);
       }
-      hydrateRichContent(tdListEl);
+      if (tdChangedNodes === null) {
+        hydrateRichContent(tdListEl);
+      } else {
+        hydrateRichNodes(tdListEl, tdChangedNodes);
+      }
     }
     updateThreadTargetBanner(th, info.byId);
     syncThreadComposerHint();
