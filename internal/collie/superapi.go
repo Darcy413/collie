@@ -310,6 +310,11 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 		ps := sp.plugins.Summary()
 		pluginsSum = &ps
 	}
+	var peersSum *PeersSummary
+	if sp.peers != nil {
+		psum := sp.peers.Summary()
+		peersSum = &psum
+	}
 	sp.mu.Lock()
 	st := sp.st.Settings
 	eff := sp.effectiveRouterSettingsLocked()
@@ -416,9 +421,8 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 		sum := sp.integrations.Summary()
 		v.IntegrationsSummary = &sum
 	}
-	if sp.peers != nil {
-		psum := sp.peers.Summary()
-		v.PeersSummary = &psum
+	if peersSum != nil {
+		v.PeersSummary = peersSum
 	}
 	if pluginsSum != nil {
 		v.PluginsSummary = pluginsSum
