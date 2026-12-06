@@ -1266,7 +1266,6 @@ dialog.int-sheet[data-modal-kind="peers"] .icon-btn:focus-visible {
   flex-direction: column;
   contain: layout style;
 }
-.pm-panel[hidden] { display: none !important; }
 .pm-panel-pad {
   flex: 1 1 auto;
   display: flex;

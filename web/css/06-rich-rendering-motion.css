@@ -41,7 +41,6 @@
   font-size: 12.5px; line-height: 1; white-space: nowrap;
   transition: background .14s, border-color .14s, color .14s;
 }
-.reply-more-btn[hidden] { display: none !important; }
 .reply-more-btn svg { width: 13px; height: 13px; stroke-width: 1.8; }
 .reply-more-btn:hover, .reply-more-btn[aria-expanded="true"], .reply-more-btn.is-active-target {
   border-style: solid; border-color: var(--fg-3); background: var(--bg-2); color: var(--fg);
@@ -78,7 +77,6 @@
 }
 .reply-inline.is-multiline,
 .reply-inline.has-files { border-radius: 14px; }
-.reply-inline[hidden] { display: none !important; }
 .reply-inline:focus-within { border-color: color-mix(in srgb, var(--fg-3) 48%, var(--line-2)); }
 .ri-row {
   display: flex; align-items: flex-end; gap: 4px; min-width: 0; width: 100%;
@@ -86,7 +84,6 @@
 .ri-files {
   display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 2px 0;
 }
-.ri-files[hidden] { display: none !important; }
 .ri-file-chip {
   position: relative; display: inline-flex; align-items: center; gap: 5px;
   max-width: 150px; padding: 2px 6px 2px 3px;
@@ -608,7 +605,7 @@
   position: absolute;
   bottom: calc(100% + 6px);
   right: -2px;
-  z-index: 12;
+  z-index: var(--z-ack-pop);
   display: inline-flex;
   align-items: center;
   gap: 5px;

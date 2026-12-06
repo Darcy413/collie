@@ -65,7 +65,7 @@
   display: flex;
   flex-direction: column;
 }
-.chp-pop.chp-fallback-open { display: block; z-index: 90; }
+.chp-pop.chp-fallback-open { display: block; z-index: var(--z-header-pop); }
 
 @media (prefers-reduced-motion: no-preference) {
   @keyframes chp-pop-in {
@@ -94,14 +94,14 @@
     position: fixed;
     inset: auto;
     margin: 0;
-    z-index: 90;
+    z-index: var(--z-header-pop);
   }
 }
 .chp-pop.is-js-pos {
   position: fixed;
   inset: auto;
   margin: 0;
-  z-index: 90;
+  z-index: var(--z-header-pop);
   position-area: none;
   position-anchor: auto;
 }
