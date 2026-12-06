@@ -1,0 +1,874 @@
+package web
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLeftPawAndCrossFloorReplyJump(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	appJSPath := filepath.Join(tmpDir, "app.js")
+	appCSSPath := filepath.Join(tmpDir, "app.css")
+	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(appCSSPath, AppCSS(), 0o600); err != nil {
+		t.Fatalf("write app.css: %v", err)
+	}
+
+	script := `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const cssSrc = fs.readFileSync(process.argv[2], "utf8");
+const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
+const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
+
+// ─── 1. CSS & Geometry Contracts ───
+{
+  const rowIdx = cssSrc.indexOf("#v-collie .mine-bubble-row {");
+  assert.ok(rowIdx >= 0, "CSS must define #v-collie .mine-bubble-row");
+  const rowBlock = cssSrc.slice(rowIdx, cssSrc.indexOf("}", rowIdx) + 1);
+  assert.ok(rowBlock.includes("display: flex;"), "mine-bubble-row must use horizontal flex");
+  assert.ok(rowBlock.includes("flex-wrap: nowrap;"), "mine-bubble-row must not wrap left paw onto a new line");
+  assert.ok(rowBlock.includes("align-items: flex-end;"), "mine-bubble-row must align paw near bubble bottom");
+  assert.ok(rowBlock.includes("justify-content: flex-end;"), "mine-bubble-row must keep bubble right-aligned");
+  const gapM = rowBlock.match(/gap:\s*(\d+(?:\.\d+)?)px/);
+  assert.ok(gapM && Number(gapM[1]) >= 6 && Number(gapM[1]) <= 8, "gap between left paw and bubble must be 6-8px");
+
+  const pawIdx = cssSrc.indexOf(".silent-ack-slot.is-left-paw {");
+  assert.ok(pawIdx >= 0, "CSS must define .silent-ack-slot.is-left-paw");
+  const pawBlock = cssSrc.slice(pawIdx, cssSrc.indexOf("}", pawIdx) + 1);
+  assert.ok(pawBlock.includes("align-self: flex-end;"), "left paw must align-self: flex-end");
+  assert.ok(pawBlock.includes("flex-shrink: 0;"), "left paw must set flex-shrink: 0");
+  assert.ok(pawBlock.includes("min-height: 0;"), "left paw must not reserve vertical 18-21px placeholder height");
+  const wM = pawBlock.match(/width:\s*(\d+(?:\.\d+)?)px/);
+  const hM = pawBlock.match(/height:\s*(\d+(?:\.\d+)?)px/);
+  assert.ok(wM && Number(wM[1]) >= 13 && Number(wM[1]) <= 14, "left paw width must be 13-14px");
+  assert.ok(hM && Number(hM[1]) >= 13 && Number(hM[1]) <= 14, "left paw height must be 13-14px");
+  const mbM = pawBlock.match(/margin:\s*0\s+0\s+(\d+(?:\.\d+)?)px\s+0/);
+  assert.ok(mbM && Number(mbM[1]) >= 4 && Number(mbM[1]) <= 6, "left paw must lift 4-6px from bubble bottom edge");
+
+  assert.ok(
+    cssSrc.includes("@media (max-width: 760px) {\n  #v-collie .mine-bubble-row > .msg.user {\n    max-width: min(calc(100% - 28px), 82%);"),
+    "narrow mobile viewport must tighten user bubble max-width to guarantee zero paw wrapping",
+  );
+  assert.ok(
+    cssSrc.includes(".silent-ack-slot:is(.is-left-paw, .is-td-inline)[data-closing]")
+      && cssSrc.includes("transform: scale(.86);"),
+    "left paw fade-out must animate opacity and GPU transform smoothly",
+  );
+
+  const jumpIdx = cssSrc.indexOf("#v-collie .mine > .mine-reply-jump {");
+  assert.ok(jumpIdx >= 0, "CSS must define #v-collie .mine > .mine-reply-jump");
+  const jumpBlock = cssSrc.slice(jumpIdx, cssSrc.indexOf("}", jumpIdx) + 1);
+  assert.ok(jumpBlock.includes("border: 0;") && jumpBlock.includes("background: transparent;"), "cross-floor reply jump must be frameless and transparent");
+  assert.ok(!jumpBlock.includes("border: 1px") && !jumpBlock.includes("box-shadow:"), "cross-floor reply jump must not introduce card border or shadow");
+  assert.ok(
+    cssSrc.includes("#v-collie .mine > .mine-reply-jump:hover {\n  background: color-mix(in oklab, var(--fg) 6%, transparent);"),
+    "cross-floor reply jump must reuse .inplace-receipt/.reply-receipt subtle hover wash",
+  );
+  assert.ok(
+    cssSrc.includes(':root[data-theme="dark"] .silent-ack-slot:is(.is-left-paw, .is-td-inline) .mine-ack-pop')
+      && cssSrc.includes("@media (prefers-color-scheme: dark)"),
+    "silent-ack floating popover must style dark mode cleanly",
+  );
+}
+
+// ─── 2. Runtime VM Harness (scalar/boolean assertions only; non-enumerable parentNode) ───
+function createEnv(opts = {}) {
+  let fakeNow = Date.parse("2026-12-06T12:00:00.000Z");
+  let timerSeq = 1;
+  let rafSeq = 1;
+  const timers = new Map();
+  let rafQueue = [];
+  const docListeners = new Map();
+  const apiCalls = [];
+  const scrollToCalls = [];
+  let reducedMotion = !!opts.reducedMotion;
+  let animateLeftPawExit = !!opts.animateLeftPawExit;
+  const pendingExitResolvers = [];
+
+  function escAttr(s) {
+    return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function decodeAttr(s) {
+    return String(s || "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  }
+  function makeClassList(el) {
+    const set = new Set();
+    const sync = () => { el._className = [...set].join(" "); };
+    return {
+      _setFromString(s) { set.clear(); for (const c of String(s || "").trim().split(/\s+/)) if (c) set.add(c); sync(); },
+      add: (...cs) => { for (const c of cs) if (c) set.add(c); sync(); },
+      remove: (...cs) => { for (const c of cs) if (c) set.delete(c); sync(); },
+      toggle: (c, f) => { const on = f === undefined ? !set.has(c) : !!f; if (on) set.add(c); else set.delete(c); sync(); return on; },
+      contains: (c) => set.has(c),
+      [Symbol.iterator]: () => set.values(),
+      toString: () => [...set].join(" "),
+    };
+  }
+  function parseHtmlInto(parent, html) {
+    parent.children = [];
+    parent._textOnly = "";
+    const src = String(html || "");
+    const tokRe = /(<\/?[a-zA-Z][a-zA-Z0-9-]*(?:[^>"']|"[^"]*"|'[^']*')*\/?>)|([^<]+)/g;
+    const stack = [parent];
+    let m;
+    while ((m = tokRe.exec(src))) {
+      if (m[2] !== undefined) {
+        const cur = stack[stack.length - 1];
+        if (cur && cur.children.length === 0) cur._textOnly = (cur._textOnly || "") + m[2];
+        continue;
+      }
+      const full = m[1];
+      const hm = full.match(/^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*?)(\/?)>$/);
+      if (!hm) continue;
+      const isClose = hm[1] === "/";
+      const tag = hm[2].toUpperCase();
+      const attrStr = hm[3] || "";
+      const isSelfClose = hm[4] === "/" || tag === "IMG" || tag === "INPUT" || tag === "BR" || tag === "HR" || tag === "PATH" || tag === "ELLIPSE" || tag === "CIRCLE";
+      if (isClose) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+      const node = makeEl("", tag);
+      const attrRe = /([a-zA-Z0-9:-]+)(?:="([^"]*)")?/g;
+      let am;
+      while ((am = attrRe.exec(attrStr))) {
+        const k = am[1];
+        const v = am[2] !== undefined ? decodeAttr(am[2]) : "";
+        node.setAttribute(k, v);
+        if (k === "disabled") node.disabled = true;
+      }
+      stack[stack.length - 1].appendChild(node);
+      if (!isSelfClose) stack.push(node);
+    }
+  }
+  function matchesSimple(node, sel) {
+    if (!node || !sel) return false;
+    for (const rawPart of sel.split(",")) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      if (part.includes(":hover")) continue;
+      if (part.includes(">")) {
+        const parts = part.split(">").map((s) => s.trim()).filter(Boolean);
+        if (parts.length === 2) {
+          if (matchesSimple(node, parts[1]) && node.parentElement && matchesSimple(node.parentElement, parts[0])) return true;
+          continue;
+        }
+      }
+      if (part.includes(" ")) {
+        const tokens = part.split(/\s+/).filter(Boolean);
+        if (!matchesSimple(node, tokens[tokens.length - 1])) continue;
+        let cur = node.parentElement, ti = tokens.length - 2;
+        while (cur && ti >= 0) { if (matchesSimple(cur, tokens[ti])) ti--; cur = cur.parentElement; }
+        if (ti < 0) return true;
+        continue;
+      }
+      let ok = true, rest = part;
+      const attrs = [];
+      rest = rest.replace(/\[([^\]]+)\]/g, (_, inner) => { attrs.push(inner); return ""; });
+      const idM = rest.match(/#([a-zA-Z0-9_-]+)/);
+      if (idM) { if (node.id !== idM[1]) ok = false; rest = rest.replace(idM[0], ""); }
+      const clss = rest.match(/\.[a-zA-Z0-9_-]+/g) || [];
+      for (const cm of clss) { if (!node.classList?.contains(cm.slice(1))) ok = false; rest = rest.replace(cm, ""); }
+      if (rest && rest !== "*" && node.tagName !== rest.toUpperCase()) ok = false;
+      for (const am of attrs) {
+        const eq = am.indexOf("=");
+        if (eq >= 0) {
+          const k = am.slice(0, eq).trim();
+          const v = am.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+          if (node.getAttribute(k) !== v) ok = false;
+        } else if (!node.hasAttribute(am.trim())) ok = false;
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+  function walk(root, pred) {
+    for (const ch of root.children || []) {
+      if (pred(ch)) return ch;
+      const hit = walk(ch, pred);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  function collect(root, pred, out = []) {
+    for (const ch of root.children || []) {
+      if (pred(ch)) out.push(ch);
+      collect(ch, pred, out);
+    }
+    return out;
+  }
+  function makeEl(id = "", tagName = "DIV") {
+    const listeners = new Map(), attrs = new Map(), styles = new Map();
+    const el = {
+      id, tagName, nodeType: 1, _className: "", _textOnly: "",
+      value: "", hidden: false, disabled: false, checked: false, open: false, inert: false, tabIndex: 0,
+      title: "", href: "",
+      dataset: {}, children: [],
+      scrollTop: 0, clientHeight: 760, scrollWidth: 600, clientWidth: 600, offsetWidth: 600,
+      _customScrollHeight: null,
+      _customRect: null,
+      style: {
+        transform: "", opacity: "", transition: "", overflowAnchor: "", willChange: "", width: "", height: "",
+        setProperty(k, v) { styles.set(k, String(v)); },
+        getPropertyValue(k) { return styles.get(k) || ""; },
+        removeProperty(k) { styles.delete(k); },
+      },
+      get childNodes() { return el.children; },
+      get offsetHeight() { return 40; },
+      get scrollHeight() { return el._customScrollHeight != null ? el._customScrollHeight : Math.max(el.clientHeight, (el.children.length || 1) * 160); },
+      get isConnected() { return true; },
+      get firstElementChild() { return el.children[0] || null; },
+      get firstChild() { return el.children[0] || null; },
+      get lastElementChild() { return el.children[el.children.length - 1] || null; },
+      get nextElementSibling() {
+        const p = el.parentElement;
+        if (!p) return null;
+        const idx = p.children.indexOf(el);
+        return idx >= 0 ? (p.children[idx + 1] || null) : null;
+      },
+      get className() { return el._className; },
+      set className(v) { el.classList._setFromString(v); },
+      get textContent() {
+        if (el.children.length) return el.children.map((c) => c.textContent).join("");
+        return el._textOnly || "";
+      },
+      set textContent(v) { el.children = []; el._textOnly = String(v ?? ""); },
+      get innerHTML() {
+        if (el.children.length) return el.children.map((c) => c.outerHTML).join("");
+        return el._textOnly || "";
+      },
+      set innerHTML(v) { parseHtmlInto(el, v); },
+      get outerHTML() {
+        const tag = el.tagName.toLowerCase();
+        const parts = [];
+        if (el.id) parts.push('id="' + escAttr(el.id) + '"');
+        if (el._className) parts.push('class="' + escAttr(el._className) + '"');
+        for (const [k, v] of attrs.entries()) {
+          if (k === "id" || k === "class") continue;
+          parts.push(k + '="' + escAttr(v) + '"');
+        }
+        for (const [dk, dv] of Object.entries(el.dataset)) {
+          if (dv === undefined) continue;
+          const ak = "data-" + dk.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+          if (!attrs.has(ak)) parts.push(ak + '="' + escAttr(dv) + '"');
+        }
+        return (parts.length ? "<" + tag + " " + parts.join(" ") + ">" : "<" + tag + ">") + el.innerHTML + "</" + tag + ">";
+      },
+      get content() {
+        if (el.tagName === "TEMPLATE") return { children: el.children, childNodes: el.children, get firstElementChild() { return el.children[0] || null; } };
+        return el._metaContent || "";
+      },
+      set content(v) { el._metaContent = String(v ?? ""); },
+      appendChild(child) {
+        if (!child) return child;
+        if (child.tagName === "FRAGMENT") {
+          for (const sub of [...child.children]) el.appendChild(sub);
+          return child;
+        }
+        if (child.parentElement) child.parentElement.removeChild(child);
+        child.parentElement = el; child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (!child) return child;
+        if (child.tagName === "FRAGMENT") {
+          for (const sub of [...child.children]) el.insertBefore(sub, ref);
+          return child;
+        }
+        if (child.parentElement) child.parentElement.removeChild(child);
+        child.parentElement = el; child.parentNode = el;
+        const idx = ref ? el.children.indexOf(ref) : -1;
+        if (idx >= 0) el.children.splice(idx, 0, child);
+        else el.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = el.children.indexOf(child);
+        if (idx >= 0) { el.children.splice(idx, 1); child.parentElement = null; child.parentNode = null; }
+        return child;
+      },
+      replaceChild(next, old) {
+        const idx = el.children.indexOf(old);
+        if (idx < 0) return old;
+        if (next.parentElement) next.parentElement.removeChild(next);
+        next.parentElement = el; next.parentNode = el;
+        el.children[idx] = next;
+        old.parentElement = null; old.parentNode = null;
+        return old;
+      },
+      replaceChildren(...ns) {
+        for (const c of el.children) { c.parentElement = null; c.parentNode = null; }
+        el.children = [];
+        for (const n of ns) if (n && typeof n === "object") el.appendChild(n);
+      },
+      remove() { if (el.parentElement) el.parentElement.removeChild(el); },
+      append(...ns) { for (const n of ns) if (n && typeof n === "object") el.appendChild(n); },
+      after() {},
+      contains(target) { let cur = target; while (cur) { if (cur === el) return true; cur = cur.parentElement; } return false; },
+      setAttribute(k, v) {
+        const sv = String(v);
+        if (k === "id") { el.id = sv; return; }
+        if (k === "class") { el.className = sv; return; }
+        if (k === "title") { el.title = sv; }
+        attrs.set(k, sv);
+        if (k.startsWith("data-")) {
+          const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          el.dataset[dk] = sv;
+        }
+      },
+      getAttribute(k) {
+        if (k === "id") return el.id || null;
+        if (k === "class") return el._className || null;
+        if (k === "title") return el.title || (attrs.has(k) ? attrs.get(k) : null);
+        if (k.startsWith("data-")) {
+          const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          if (el.dataset[dk] !== undefined) return String(el.dataset[dk]);
+        }
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) { return el.getAttribute(k) !== null; },
+      removeAttribute(k) {
+        attrs.delete(k);
+        if (k === "title") el.title = "";
+        if (k.startsWith("data-")) {
+          const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          delete el.dataset[dk];
+        }
+      },
+      matches(sel) { return matchesSimple(el, sel); },
+      closest(sel) {
+        let cur = el;
+        while (cur) { if (matchesSimple(cur, sel)) return cur; cur = cur.parentElement; }
+        return null;
+      },
+      querySelector(sel) {
+        if (sel.startsWith(":scope >")) {
+          const sub = sel.split(",").map((p) => p.trim().replace(/^:scope\s*>\s*/, "")).join(", ");
+          return el.children.find((c) => matchesSimple(c, sub)) || null;
+        }
+        return walk(el, (n) => matchesSimple(n, sel));
+      },
+      querySelectorAll(sel) {
+        if (sel.startsWith(":scope >")) {
+          const sub = sel.split(",").map((p) => p.trim().replace(/^:scope\s*>\s*/, "")).join(", ");
+          return el.children.filter((c) => matchesSimple(c, sub));
+        }
+        return collect(el, (n) => matchesSimple(n, sel));
+      },
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+      removeEventListener(type, fn) { const arr = listeners.get(type); if (arr) listeners.set(type, arr.filter((f) => f !== fn)); },
+      dispatchEvent(ev) {
+        const arr = listeners.get(ev.type) || [];
+        for (const fn of [...arr]) fn(ev);
+      },
+      getAnimations() {
+        if (animateLeftPawExit && el.classList.contains("is-left-paw") && el.hasAttribute("data-closing")) {
+          let done;
+          const p = new Promise((r) => { done = r; });
+          pendingExitResolvers.push(done);
+          return [{ finished: p }];
+        }
+        return [];
+      },
+      scrollTo(arg) {
+        const top = typeof arg === "object" ? Number(arg.top) : Number(arg);
+        const behavior = typeof arg === "object" ? (arg.behavior || "auto") : "auto";
+        scrollToCalls.push({ elId: el.id, top, behavior });
+        el.scrollTop = top;
+        if (behavior === "smooth") {
+          return Promise.resolve();
+        }
+      },
+      getBoundingClientRect() {
+        if (typeof el._customRect === "function") return el._customRect();
+        if (el._customRect) return el._customRect;
+        if (el.id === "super-scroller") return { top: 0, bottom: el.clientHeight, left: 0, right: el.clientWidth, width: el.clientWidth, height: el.clientHeight };
+        if (el.classList.contains("msg") && el.dataset?.id) {
+          const row = el.closest(".say, .mine");
+          const rows = superThread.children || [];
+          const idx = rows.indexOf(row);
+          const docTop = (idx >= 0 ? idx : 0) * 180;
+          const top = docTop - scroller.scrollTop;
+          return { top, bottom: top + 60, left: 40, right: 560, width: 520, height: 60 };
+        }
+        return { top: 0, bottom: 60, left: 0, right: 600, width: 600, height: 60 };
+      },
+      focus() {}, blur() {}, scrollIntoView() {}, showModal() { el.open = true; }, close() { el.open = false; },
+    };
+    el.classList = makeClassList(el);
+    Object.defineProperties(el, {
+      parentNode: { value: null, writable: true, enumerable: false, configurable: true },
+      parentElement: { value: null, writable: true, enumerable: false, configurable: true },
+      [Symbol.for("nodejs.util.inspect.custom")]: {
+        value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + (el._className ? "." + el._className : "") + ">",
+        enumerable: false,
+        configurable: true,
+      },
+    });
+    return el;
+  }
+
+  const els = new Map();
+  const getEl = (sel) => {
+    if (!els.has(sel)) {
+      const id = sel.startsWith("#") ? sel.slice(1) : sel;
+      const tag = sel.includes("input") ? "TEXTAREA" : "DIV";
+      els.set(sel, makeEl(id, tag));
+    }
+    return els.get(sel);
+  };
+  const body = makeEl("body", "BODY");
+  const htmlEl = makeEl("html", "HTML");
+  htmlEl.appendChild(body);
+  const vCollie = getEl("#v-collie");
+  const scroller = makeEl("super-scroller", "DIV");
+  const superThread = getEl("#super-thread");
+  const superWorking = getEl("#super-working");
+  superWorking.hidden = true;
+  scroller.appendChild(superThread);
+  scroller.appendChild(superWorking);
+  vCollie.appendChild(scroller);
+  const tdDrawer = getEl("#thread-drawer");
+  const tdBody = getEl("#td-body");
+  const tdList = getEl("#td-list");
+  tdBody.appendChild(tdList);
+  tdDrawer.appendChild(tdBody);
+  body.appendChild(vCollie);
+  body.appendChild(tdDrawer);
+  for (const s of ["#app", "#login", "#super-composer", "#super-input", "#router-kind", "#router-status", "#router-queue", "#router-ctx", "#re-draft", "#crew", "#file-view", "#super-jump", "#td-title", "#td-meta", "#td-locate-root", "#td-input", "#np-threads-cnt", "#collie-threads-list"]) {
+    const e = getEl(s);
+    if (!e.parentElement) body.appendChild(e);
+  }
+  getEl("#re-draft").appendChild(makeEl("", "BUTTON"));
+  getEl("#file-view").hidden = true;
+  getEl("#login").hidden = true;
+  getEl("#app").hidden = false;
+
+  const ls = new Map([["collie.lang", JSON.stringify("zh")]]);
+  const storage = {
+    getItem(k) { return ls.has(k) ? ls.get(k) : null; },
+    setItem(k, v) { ls.set(k, String(v)); },
+    removeItem(k) { ls.delete(k); },
+  };
+  const document = {
+    head: makeEl("head", "HEAD"),
+    hidden: false, visibilityState: "visible", documentElement: htmlEl, body,
+    title: "Collie", activeElement: null,
+    getElementById(id) { return getEl("#" + id); },
+    querySelector(sel) {
+      if (sel.startsWith("#") && !sel.includes(" ") && !sel.includes("[")) return getEl(sel);
+      if (sel === "#re-draft button") return getEl("#re-draft").firstElementChild;
+      return walk(htmlEl, (n) => matchesSimple(n, sel));
+    },
+    querySelectorAll(sel) { return collect(htmlEl, (n) => matchesSimple(n, sel)); },
+    createElement(tag) { return makeEl("", tag.toUpperCase()); },
+    createDocumentFragment() { return makeEl("", "FRAGMENT"); },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+  };
+
+  function FakeDate(...args) {
+    if (!(this instanceof FakeDate)) return new Date(fakeNow).toString();
+    if (args.length === 0) return new Date(fakeNow);
+    return new Date(...args);
+  }
+  FakeDate.now = () => fakeNow;
+  FakeDate.parse = Date.parse;
+  FakeDate.UTC = Date.UTC;
+  FakeDate.prototype = Date.prototype;
+
+  const ctx = {
+    window: null, self: null, globalThis: null, document,
+    innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, scrollTo() {},
+    navigator: { userAgent: "Mozilla/5.0", language: "zh-CN", languages: ["zh-CN"] },
+    location: { hash: "#/collie", origin: "http://127.0.0.1:7788", pathname: "/", search: "", hostname: "127.0.0.1", reload() {} },
+    history: { replaceState() {}, pushState() {} },
+    localStorage: storage, sessionStorage: storage,
+    Date: FakeDate,
+    performance: { now: () => fakeNow },
+    CSS: { escape: (s) => String(s), supports: () => true },
+    URLSearchParams, URL, AbortController,
+    Event: class { constructor(t) { this.type = t; } },
+    CustomEvent: function(t, o) { this.type = t; this.detail = o?.detail; },
+    HTMLElement: { prototype: {} }, HTMLDialogElement: { prototype: {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+    EventSource: Object.assign(function() { this.readyState = 1; this.addEventListener = () => {}; this.close = () => {}; }, { OPEN: 1, CLOSED: 2 }),
+    matchMedia: (q) => ({ matches: q === "(prefers-reduced-motion: reduce)" ? reducedMotion : false, addEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    requestAnimationFrame(fn) { const id = rafSeq++; rafQueue.push({ id, fn }); return id; },
+    cancelAnimationFrame(id) { rafQueue = rafQueue.filter((r) => r.id !== id); },
+    setTimeout(fn, ms = 0) { const id = timerSeq++; timers.set(id, { fn, at: fakeNow + Math.max(0, Number(ms) || 0), interval: null }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval(fn, ms = 1000) { const id = timerSeq++; const step = Math.max(1, Number(ms) || 1000); timers.set(id, { fn, at: fakeNow + step, interval: step }); return id; },
+    clearInterval(id) { timers.delete(id); },
+    fetch: async (url, init = {}) => {
+      let body = null;
+      try { body = init.body ? JSON.parse(init.body) : null; } catch {}
+      apiCalls.push({ url, method: init.method || (init.body ? "POST" : "GET"), body });
+      const mkResp = (obj) => {
+        const raw = JSON.stringify(obj);
+        return {
+          ok: true, status: 200,
+          headers: { get: (k) => (String(k || "").toLowerCase() === "content-type" ? "application/json" : null) },
+          json: async () => obj, text: async () => raw,
+        };
+      };
+      if (url === "/api/super/ask-reply") return mkResp({ ok: true, entry_id: body?.entry_id || "", state: "queued" });
+      if (url === "/api/super/resend") return mkResp({ ok: true, entry_id: body?.entry_id || "", state: "queued" });
+      return mkResp({ ok: true });
+    },
+    confirm: () => true,
+    console,
+  };
+  ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+  ctx.window.addEventListener = () => {};
+  ctx.window.removeEventListener = () => {};
+  ctx.window.dispatchEvent = () => {};
+
+  vm.createContext(ctx);
+  vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+  vm.runInContext(cacheSrc, ctx, { filename: "web/cache.js" });
+  const marker = "  boot();\n})();";
+  const expose = [
+    "  globalThis.__T = {",
+    "    setView: (v) => { view = v; },",
+    "    setActiveThread: (r) => { activeThreadRoot = r; },",
+    "    applyLiveSuper: (s, o) => applyLiveSuper(s, o),",
+    "    renderSuper: (o) => renderSuper(o),",
+    "    renderThreadDrawer: (o) => renderThreadDrawer(o),",
+    "    promoteUserNodeInPlace: (el, it, cb) => promoteUserNodeInPlace(el, it, cb),",
+    "    alignMineAckPop: (slot) => alignMineAckPop(slot),",
+    "    scrollCtrl: () => ScrollController,",
+    "  };",
+    "})();",
+  ].join("\n");
+  assert.ok(appSrc.includes(marker), "failed to locate final boot() marker");
+  vm.runInContext(appSrc.replace(marker, expose), ctx, { filename: "app.js" });
+
+  function flushRAF() {
+    let guard = 0;
+    while (rafQueue.length && guard++ < 20) {
+      const q = rafQueue; rafQueue = [];
+      for (const r of q) r.fn(fakeNow);
+    }
+  }
+  function advance(ms) {
+    const target = fakeNow + ms;
+    while (true) {
+      let nextId = null, nextAt = target + 1;
+      for (const [id, t] of timers.entries()) {
+        if (t.at <= target && t.at < nextAt) { nextAt = t.at; nextId = id; }
+      }
+      if (nextId === null) break;
+      const t = timers.get(nextId);
+      fakeNow = t.at;
+      if (t.interval) t.at += t.interval; else timers.delete(nextId);
+      t.fn();
+      flushRAF();
+    }
+    fakeNow = target;
+    flushRAF();
+  }
+  function dispatchDoc(type, ev) {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  }
+  function clickEl(target) {
+    dispatchDoc("click", { target, detail: 1, preventDefault() {}, stopPropagation() {} });
+  }
+  async function flushMicrotasks() {
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setImmediate(r));
+      flushRAF();
+    }
+  }
+  const isoNow = () => new Date(fakeNow).toISOString();
+  return {
+    ctx, T: ctx.__T, getEl, scroller, superThread, apiCalls, scrollToCalls,
+    pendingExitResolvers, advance, flushRAF, flushMicrotasks, clickEl, dispatchDoc, isoNow,
+  };
+}
+
+(async () => {
+// ─── 3. Zero vertical placeholder / zero layoutChanged across single <-> burst & smooth fade-out on adjacent reply ───
+{
+  const E = createEnv({ animateLeftPawExit: true });
+  E.T.setView("collie");
+  const box = E.superThread;
+  const u1 = { id: "e1", role: "user", text: "第一句测试", at: E.isoNow() };
+  const u2 = { id: "e2", role: "user", text: "紧接着第二句", at: E.isoNow() };
+  const c1 = { id: "e3", role: "collie", text: "已收到第一句。", re: { entry: "e1", who: "你", text: u1.text }, at: E.isoNow() };
+
+  // Single message queued -> processing -> burst u2 queued -> u1 adjacent replied
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "idle", queued_chat: true },
+    entries: [u1],
+    msg_states: { e1: { state: "queued", since: E.isoNow() } },
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+  const mine1 = box.querySelector(".mine");
+  const row1 = mine1.querySelector(".mine-bubble-row");
+  const bubble1 = row1.querySelector(".msg.user");
+  const pawSlot1 = row1.querySelector(".silent-ack-slot.is-left-paw");
+  assert.equal(Boolean(pawSlot1 && pawSlot1.getAttribute("data-msg-state") === "queued"), true, "u1 starts with left queued paw");
+  assert.equal(mine1.querySelector(".mine-state-bar") === null, true, "u1 queued has zero below-bubble bar");
+
+  // Transition queued -> processing: verify promoteUserNodeInPlace reports layoutChanged=false
+  let mutateCalls = 0;
+  const promRes = E.T.promoteUserNodeInPlace(mine1, {
+    key: "e1", entryId: "e1", sig: "sig-proc", msgSig: mine1._collieMsgSig,
+    pinned: false, hasQuote: false, quoteSig: "", rootId: "", at: Date.parse(u1.at),
+    msgState: { kind: "processing", entryId: "e1", reason: "", busy: false },
+    replyJump: null,
+    renderFoot: () => "",
+  }, () => { mutateCalls++; });
+  assert.equal(promRes.layoutChanged, false, "queued -> processing left paw transition has layoutChanged=false");
+  assert.equal(mutateCalls, 0, "queued -> processing never triggers layout mutation anchor");
+  assert.equal(row1.querySelector(".silent-ack-slot.is-left-paw") === pawSlot1, true, "left paw DOM node updated in-place");
+  assert.equal(Boolean(pawSlot1.querySelector("svg.ms-paw.is-breathing")), true, "left paw starts breathing in-place");
+
+  // Burst: send u2 while u1 is processing -> u1 paw stays completely unchanged, u2 gets quiet left static paw
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "working", turn_kind: "chat", queued_chat: true },
+    entries: [u1, u2],
+    msg_states: {
+      e1: { state: "processing", since: E.isoNow() },
+      e2: { state: "queued", since: E.isoNow() },
+    },
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+  const mines = box.querySelectorAll(".mine");
+  assert.equal(mines.length, 2);
+  assert.equal(mines[0] === mine1, true, "burst send preserves u1 .mine in-place");
+  assert.equal(mines[0].querySelector(".msg.user") === bubble1, true, "burst send preserves u1 bubble in-place");
+  assert.equal(mines[0].querySelector(".silent-ack-slot.is-left-paw") === pawSlot1, true, "burst send keeps u1 left paw node untouched");
+  assert.equal(mines[1].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw")?.getAttribute("data-msg-state"), "queued", "u2 gets left queued paw");
+  assert.equal(box.querySelector(".mine-state-bar") === null, true, "burst processing+queued adds zero below-bubble bars");
+
+  // Adjacent reply to u1 (entries: [u1, c1]) -> left paw enters smooth fade-out (data-closing), then removes cleanly
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "idle" },
+    entries: [u1, c1],
+    msg_states: {},
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+  const closingPaw = mine1.querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw");
+  assert.equal(Boolean(closingPaw && closingPaw.hasAttribute("data-closing")), true, "replied left paw enters smooth data-closing fade-out");
+  assert.equal(mine1.querySelector(".mine-reply-jump") === null, true, "adjacent reply mounts zero jump-to-reply link");
+  // Resolve fade animation -> paw cleanly removed
+  for (const done of E.pendingExitResolvers) done();
+  await E.flushMicrotasks();
+  assert.equal(mine1.querySelector(".silent-ack-slot") === null, true, "left paw removed after fade-out completes");
+  assert.equal(mine1.querySelector(".mine-state-bar") === null, true, "replied adjacent bubble has zero below-bubble indicators");
+}
+
+// ─── 4. Silent-ack left paw popup + viewport-edge alignment + Escape dismiss + requeue + media-only ───
+{
+  const E = createEnv();
+  E.T.setView("collie");
+  const box = E.superThread;
+  const u1 = { id: "e1", role: "user", text: "记下这条即可", silent_ack: true, at: E.isoNow() };
+  const uMedia = { id: "e2", role: "user", text: "附件：\n/tmp/a1b2c3-shot.png", at: E.isoNow() };
+
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "idle" },
+    entries: [u1, uMedia],
+    msg_states: { e2: { state: "processing", since: E.isoNow() } },
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+
+  const mines = box.querySelectorAll(".mine");
+  const ackSlot = mines[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='silent_ack']");
+  assert.equal(Boolean(ackSlot), true, "silent_ack renders left paw inside .mine-bubble-row");
+  assert.equal(mines[0].querySelector(".mine-state-bar") === null, true, "silent_ack adds zero vertical bar below bubble");
+  const ackBtn = ackSlot.querySelector("button.silent-ack");
+  const pop = ackSlot.querySelector(".mine-ack-pop");
+  const askBtn = pop.querySelector("button[data-msg-ask-reply='e1']");
+  assert.equal(pop.querySelector(".ack-reveal-txt").textContent, "已记下", "popup shows 已记下");
+  assert.equal(askBtn.textContent, "让它回一句", "popup shows 让它回一句");
+  assert.equal(askBtn.getAttribute("tabindex"), "-1", "ask-reply non-focusable at rest");
+
+  // Simulate narrow/wide bubble near left edge -> alignMineAckPop flips .is-align-left
+  pop.offsetWidth = 148;
+  ackSlot._customRect = { left: 16, right: 30, top: 100, bottom: 114, width: 14, height: 14 };
+  E.clickEl(ackBtn);
+  assert.equal(ackSlot.classList.contains("is-revealed"), true, "tap reveals silent-ack popup");
+  assert.equal(ackBtn.getAttribute("aria-expanded"), "true", "aria-expanded synced to true");
+  assert.equal(askBtn.getAttribute("tabindex"), "0", "revealed ask-reply becomes focusable");
+  assert.equal(pop.classList.contains("is-align-left"), true, "near left viewport edge flips popup to left-anchored");
+
+  // Simulate short bubble near right edge -> clears .is-align-left
+  ackSlot._customRect = { left: 480, right: 494, top: 100, bottom: 114, width: 14, height: 14 };
+  E.T.alignMineAckPop(ackSlot);
+  assert.equal(pop.classList.contains("is-align-left"), false, "plenty of room on left keeps right-anchored popup");
+
+  // Escape key dismisses revealed silent-ack popup
+  E.dispatchDoc("keydown", { key: "Escape", isComposing: false, keyCode: 27 });
+  assert.equal(ackSlot.classList.contains("is-revealed"), false, "Escape dismisses revealed silent-ack popup");
+  assert.equal(ackBtn.getAttribute("aria-expanded"), "false", "Escape resets aria-expanded");
+
+  // Click 让它回一句 -> POST /api/super/ask-reply and transitions cleanly to left queued paw
+  E.clickEl(askBtn);
+  await E.flushMicrotasks();
+  assert.equal(E.apiCalls.some((c) => c.url === "/api/super/ask-reply" && c.body?.entry_id === "e1"), true, "ask-reply posts to backend");
+  assert.equal(mines[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw")?.getAttribute("data-msg-state"), "queued", "requeued silent_ack switches smoothly to left queued paw");
+  assert.equal(mines[0].querySelector(".mine-state-bar") === null, true, "requeued silent_ack still adds zero below-bubble bar");
+
+  // Media-only user bubble also wraps inside .mine-bubble-row with left paw before .msg.user.is-media-only
+  const mediaRow = mines[1].querySelector(".mine-bubble-row");
+  assert.equal(Boolean(mediaRow), true, "media-only bubble uses .mine-bubble-row");
+  assert.equal(Boolean(mediaRow.children[0].classList.contains("is-left-paw")), true, "media-only left paw sits before media bubble");
+  assert.equal(Boolean(mediaRow.children[1].classList.contains("is-media-only")), true, "media-only bubble sits after left paw");
+}
+
+// ─── 5. Cross-floor frameless "跳至回复 ↓" trigger matrix, in-place promotion, EN/ZH i18n, and ScrollController jump + flash ───
+{
+  const E = createEnv();
+  E.T.setView("collie");
+  const box = E.superThread;
+  const t0 = E.isoNow();
+
+  const uAdj = { id: "u1", role: "user", text: "相邻问题", at: t0 };
+  const evSpawn = { id: "ev1", role: "event", ref: "worker-a", tone: "spawn", text: "派出 worker-a", at: t0 };
+  const cAdj = { id: "c1", role: "collie", text: "紧邻回复，不该挂跳至回复。", re: { entry: "u1", who: "你", text: uAdj.text }, at: t0 };
+
+  const uBurst1 = { id: "u2", role: "user", text: "跨楼层问题 A", at: t0 };
+  const uBurst2 = { id: "u3", role: "user", text: "跨楼层问题 B", at: t0 };
+  const cBurst2 = { id: "c2", role: "collie", text: "先回问题 B（紧跟 u3）。", re: { entry: "u3", who: "你", text: uBurst2.text }, at: t0 };
+  const cBurst1 = { id: "c3", role: "collie", text: "再回问题 A（穿插了 u3 和 c2）。", re: { entry: "u2", who: "你", text: uBurst1.text }, at: t0 };
+
+  const uInter = { id: "u4", role: "user", text: "会被别的消息穿插的问题 C", at: t0 };
+  const cOther = { id: "c4", role: "collie", text: "主动同步一条进展。", at: t0 };
+
+  // Step A: Before c5 arrives for u4, render everything up to cOther
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "working", turn_kind: "chat" },
+    entries: [uAdj, evSpawn, cAdj, uBurst1, uBurst2, cBurst2, cBurst1, uInter, cOther],
+    msg_states: { u4: { state: "processing", since: t0 } },
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+
+  const mineOf = (id) => box.querySelector('.msg.user[data-id="' + id + '"]').closest(".mine");
+  assert.equal(mineOf("u1").querySelector(".mine-reply-jump") === null, true, "adjacent reply separated only by spawn event has ZERO 跳至回复");
+  assert.equal(mineOf("u3").querySelector(".mine-reply-jump") === null, true, "u3 immediately followed by c2 has ZERO 跳至回复");
+  const jumpU2 = mineOf("u2").querySelector("a.mine-reply-jump");
+  assert.equal(Boolean(jumpU2), true, "cross-floor u2 renders frameless a.mine-reply-jump");
+  assert.equal(jumpU2.getAttribute("data-goto"), "c3", "u2 jump link targets c3");
+  assert.equal(jumpU2.querySelector(".mrj-lbl").textContent, "跳至回复", "ZH jump label is 跳至回复");
+  assert.equal(jumpU2.querySelector(".mrj-arrow").textContent, "↓", "jump arrow is ↓");
+  assert.equal(mineOf("u4").querySelector(".mine-reply-jump") === null, true, "still-processing u4 has no jump link yet");
+
+  // Step B: c5 arrives for u4 (cross-floor across cOther) -> u4 promotes in-place without tearing down .mine/.msg.user!
+  const u4MineBefore = mineOf("u4");
+  const u4BubbleBefore = u4MineBefore.querySelector(".msg.user");
+  const cInterReply = { id: "c5", role: "collie", text: "问题 C 的答复来了。", re: { entry: "u4", who: "你", text: uInter.text }, at: t0 };
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "idle" },
+    entries: [uAdj, evSpawn, cAdj, uBurst1, uBurst2, cBurst2, cBurst1, uInter, cOther, cInterReply],
+    msg_states: {},
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+  assert.equal(mineOf("u4") === u4MineBefore, true, "u4 .mine preserved in-place when cross-floor reply arrives");
+  assert.equal(mineOf("u4").querySelector(".msg.user") === u4BubbleBefore, true, "u4 .msg.user preserved in-place");
+  assert.equal(mineOf("u4").querySelector(".silent-ack-slot") === null, true, "u4 left paw cleared on reply");
+  const jumpU4 = mineOf("u4").querySelector("a.mine-reply-jump");
+  assert.equal(Boolean(jumpU4 && jumpU4.getAttribute("data-goto") === "c5"), true, "u4 dynamically mounts 跳至回复 ↓ targeting c5");
+
+  // EN i18n updates label in-place
+  E.ctx.CollieI18n.setLang("en");
+  E.T.renderSuper({ force: true });
+  assert.equal(mineOf("u2").querySelector("a.mine-reply-jump .mrj-lbl").textContent, "Jump to reply", "EN jump label is Jump to reply");
+  E.ctx.CollieI18n.setLang("zh");
+  E.T.renderSuper({ force: true });
+
+  // Step C: Clicking 跳至回复 ↓ uses ScrollController + smooth scrollTo + flashes target reply!
+  E.scroller._customScrollHeight = 2600;
+  E.scroller.scrollTop = 0;
+  E.T.scrollCtrl().armBottomStick({ forceMs: 4000 });
+  assert.equal(E.T.scrollCtrl().stickBottom, true, "precondition: bottom stick armed");
+
+  E.scrollToCalls.length = 0;
+  E.clickEl(mineOf("u2").querySelector("a.mine-reply-jump"));
+  await E.flushMicrotasks();
+  assert.equal(E.T.scrollCtrl().stickBottom, false, "clicking 跳至回复 ↓ releases ScrollController bottom stick");
+  assert.equal(E.scrollToCalls.some((c) => c.elId === "super-scroller" && c.behavior === "smooth" && c.top > 0), true, "clicking 跳至回复 ↓ smoothly scrolls main scroller to target reply");
+  const targetC3 = box.querySelector('.msg.assistant[data-id="c3"]');
+  assert.equal(targetC3.classList.contains("flash"), true, "target reply c3 receives subtle .flash highlight after smooth scroll");
+
+  // Rapid second click to c5 cancels c3 settle and flashes c5 exclusively
+  E.clickEl(mineOf("u4").querySelector("a.mine-reply-jump"));
+  await E.flushMicrotasks();
+  const targetC5 = box.querySelector('.msg.assistant[data-id="c5"]');
+  assert.equal(targetC5.classList.contains("flash"), true, "second jump flashes c5");
+  assert.equal(targetC3.classList.contains("flash"), false, "previous flash cleared on new jump");
+
+  // Flash clears automatically after timeout
+  E.advance(1500);
+  assert.equal(targetC5.classList.contains("flash"), false, "flash highlight clears cleanly after animation window");
+}
+
+// ─── 6. Topic drawer inline paw alignment (zero below-body paw slot) ───
+{
+  const E = createEnv();
+  E.T.setView("collie");
+  const tdList = E.getEl("#td-list");
+  const t0 = E.isoNow();
+  const r1 = { id: "d1", role: "user", text: "抽屉话题起点", topic: "对齐检查", at: t0 };
+  const r2 = { id: "d2", role: "collie", text: "好的收到。", topic: "对齐检查", re: { entry: "d1", who: "你", text: r1.text }, at: t0 };
+  const r3 = { id: "d3", role: "user", text: "正在处理这条", topic: "对齐检查", re: { entry: "d2", who: "Collie", text: r2.text }, at: t0 };
+  const r4 = { id: "d4", role: "user", text: "中断了这条", topic: "对齐检查", re: { entry: "d2", who: "Collie", text: r2.text }, at: t0 };
+
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "working", turn_kind: "chat" },
+    entries: [r1, r2, r3, r4],
+    msg_states: {
+      d3: { state: "processing", since: t0 },
+      d4: { state: "missed", reason: "interrupted", since: t0 },
+    },
+    topics: [{ root_id: "d1", latest_id: "d4", latest_role: "user", latest_at: t0, topic: "对齐检查", title: "对齐检查", total_count: 4, reply_count: 3, router_busy: true }],
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+  E.T.setActiveThread("d1");
+  E.T.renderThreadDrawer({ force: true });
+
+  const tdNodes = tdList.querySelectorAll(".td-node");
+  assert.equal(tdNodes.length, 4);
+  const procTopPaw = tdNodes[2].querySelector(".td-node-top > .silent-ack-slot.is-td-inline[data-msg-state='processing']");
+  assert.equal(Boolean(procTopPaw && procTopPaw.querySelector("svg.ms-paw.is-breathing")), true, "drawer processing paw renders inline inside .td-node-top (zero vertical bounce)");
+  assert.equal(tdNodes[2].querySelector(".td-content > .silent-ack-slot") === null, true, "drawer processing adds zero below-body .silent-ack-slot");
+  const missedBar = tdNodes[3].querySelector(".td-content > .mine-state-bar");
+  assert.equal(Boolean(missedBar && missedBar.querySelector("button[data-msg-resend='d4']")), true, "drawer missed renders clickable 未处理 · 重送 below body");
+}
+
+console.log("ALL_LEFT_PAW_AND_CROSS_FLOOR_JUMP_TESTS_OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+`
+
+	out, err := runNodeScript(t, "", script, appJSPath, appCSSPath)
+	if err != nil {
+		t.Fatalf("left paw & cross-floor jump test failed: %v\n%s", err, string(out))
+	}
+	t.Log(string(out))
+}

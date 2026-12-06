@@ -1147,7 +1147,7 @@ function createEnv() {
 }
 
 (async () => {
-// ─── 1. Queued 1s debounce suppression -> >2s reveals 排队中 in-place ───
+// ─── 1. Queued plain user message shows left static pure-SVG paw immediately (zero vertical bar) ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -1166,23 +1166,25 @@ function createEnv() {
   });
   E.flushRAF();
   const mine0 = box.querySelector(".mine");
-  const bubble0 = mine0.querySelector(".msg.user");
-  assert.equal(mine0.querySelector(".silent-ack-slot"), null, "plain queued message hidden during first 2s debounce window");
-
-  E.advance(1500);
-  assert.equal(mine0.querySelector(".silent-ack-slot"), null, "plain queued message still hidden at 1.5s");
-
-  E.advance(600); // > 2000ms
-  assert.equal(box.querySelector(".mine"), mine0, ".mine preserved in-place when queued label reveals");
-  assert.equal(mine0.querySelector(".msg.user"), bubble0, ".msg.user preserved in-place");
-  const slot = mine0.querySelector(".silent-ack-slot[data-msg-state='queued']");
-  assert.ok(slot, "queued slot revealed after 2s");
-  assert.equal(slot.querySelector(".ms-txt").textContent, "排队中", "ZH queued label is 排队中");
+  const row0 = mine0.querySelector(".mine-bubble-row");
+  const bubble0 = row0.querySelector(".msg.user");
+  const slot = row0.querySelector(".silent-ack-slot.is-left-paw[data-msg-state='queued']");
+  assert.ok(slot, "plain queued message immediately shows left static paw beside bubble");
+  assert.equal(row0.children[0], slot, "left paw sits to the left of .msg.user inside .mine-bubble-row");
+  assert.equal(row0.children[1], bubble0, ".msg.user sits to the right of left paw");
+  assert.equal(slot.querySelector(".ms-txt"), null, "plain queued left paw has no noisy text label");
+  assert.equal(mine0.querySelector(".mine-state-bar"), null, "plain queued adds zero vertical bar below bubble");
+  assert.equal(slot.querySelector(".msg-state").getAttribute("title"), "排队中", "queued paw keeps ZH hover tooltip 排队中");
   assert.ok(slot.querySelector("svg.ms-paw") && !slot.querySelector("svg.ms-paw.is-breathing"), "queued paw is static monochrome SVG (not breathing)");
   assert.equal(slot.querySelector(".ms-dot"), null, "queued state uses paw SVG instead of generic dot");
+
+  E.advance(2100);
+  assert.equal(box.querySelector(".mine"), mine0, ".mine preserved in-place over time");
+  assert.equal(mine0.querySelector(".msg.user"), bubble0, ".msg.user preserved in-place");
+  assert.equal(mine0.querySelector(".mine-state-bar"), null, "still zero vertical bar below bubble after 2s");
 }
 
-// ─── 2. Immediate queued blockers (paused + 1-click resume, rotating, auth) ───
+// ─── 2. Queued blockers: paused shows left paw + below-bubble 1-click resume; rotating/auth keep left paw tooltip only ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -1199,10 +1201,11 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  const pausedSlot = box.querySelector(".mine .silent-ack-slot[data-msg-reason='paused']");
-  assert.ok(pausedSlot, "paused queued state shows immediately without 2s delay");
-  assert.equal(pausedSlot.querySelector(".ms-txt").textContent, "已暂停");
-  const resumeBtn = pausedSlot.querySelector("button[data-msg-resume]");
+  assert.ok(box.querySelector(".mine .mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-reason='paused'] svg.ms-paw"), "paused queued state keeps left static paw");
+  const pausedBar = box.querySelector(".mine .mine-state-bar[data-msg-reason='paused']");
+  assert.ok(pausedBar, "paused queued state adds clickable action bar below bubble");
+  assert.equal(pausedBar.querySelector(".ms-txt").textContent, "已暂停");
+  const resumeBtn = pausedBar.querySelector("button[data-msg-resume]");
   assert.ok(resumeBtn && resumeBtn.textContent === "恢复投递", "paused state offers 1-click 恢复投递");
 
   // Click 恢复投递 -> POST /api/super/settings with paused=false
@@ -1211,7 +1214,7 @@ function createEnv() {
   const saveCall = E.apiCalls.find((c) => c.url === "/api/super/settings" && c.method === "POST");
   assert.ok(saveCall && saveCall.body?.settings?.paused === false, "clicking 恢复投递 unpauses delivery in one step");
 
-  // Rotating & auth blockers show immediately
+  // Rotating & auth blockers keep left static paw with tooltip and zero below-bubble bar
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle", handover: true },
     entries: [e1],
@@ -1219,7 +1222,8 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.equal(box.querySelector(".mine .ms-txt").textContent, "交接后处理", "rotating shows 交接后处理 immediately");
+  assert.equal(box.querySelector(".mine .mine-bubble-row .silent-ack-slot[data-msg-reason='rotating'] .msg-state").getAttribute("title"), "交接后处理", "rotating exposes 交接后处理 on left paw tooltip");
+  assert.equal(box.querySelector(".mine .mine-state-bar"), null, "rotating adds zero vertical bar below bubble");
 
   E.T.applyLiveSuper({
     router: { alive: false, status: "asleep" },
@@ -1228,10 +1232,11 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.equal(box.querySelector(".mine .ms-txt").textContent, "待登录", "auth shows 待登录 immediately");
+  assert.equal(box.querySelector(".mine .mine-bubble-row .silent-ack-slot[data-msg-reason='auth'] .msg-state").getAttribute("title"), "待登录", "auth exposes 待登录 on left paw tooltip");
+  assert.equal(box.querySelector(".mine .mine-state-bar"), null, "auth adds zero vertical bar below bubble");
 }
 
-// ─── 3. Processing: hidden at bottom single-turn, shown on scroll-up / retrying ───
+// ─── 3. Processing: uniformly shown as left breathing paw at bottom & scrolled up; retrying updates hover tooltip only ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -1244,20 +1249,23 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.equal(box.querySelector(".mine .silent-ack-slot"), null, "single smooth main-chat processing at bottom hides bubble indicator");
+  const procSlot0 = box.querySelector(".mine .mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='processing']");
+  assert.ok(procSlot0, "single main-chat processing shows left breathing paw uniformly at bottom");
+  const pawSvg0 = procSlot0.querySelector("svg.ms-paw.is-breathing");
+  assert.ok(pawSvg0, "processing left paw breathes");
+  assert.equal(procSlot0.querySelector(".ms-dot"), null, "processing uses paw SVG instead of generic dot");
+  assert.equal(procSlot0.querySelector(".ms-txt"), null, "normal processing renders paw-only without noisy text");
+  assert.equal(box.querySelector(".mine .mine-state-bar"), null, "processing adds zero below-bubble bar");
 
-  // Simulate real user scroll up away from bottom (triggers noteCollieUserScroll -> endCollieUserScroll -> LIVE_SUPER)
+  // Scroll up away from bottom -> exact same left paw DOM node stays untouched (zero jump/toggle)
   E.scroller._customScrollHeight = 2000;
-  E.scroller.scrollTop = 100; // dist = 2000 - 100 - 760 = 1140 > AT_BOTTOM_PX
+  E.scroller.scrollTop = 100;
   E.T.noteCollieUserScroll(E.scroller);
   E.advance(200);
-  const procSlot = box.querySelector(".mine .silent-ack-slot[data-msg-state='processing']");
-  assert.ok(procSlot, "scrolled-up processing reveals breathing monochrome paw");
-  assert.ok(procSlot.querySelector("svg.ms-paw.is-breathing"), "processing paw breathes");
-  assert.equal(procSlot.querySelector(".ms-dot"), null, "processing uses paw SVG instead of generic dot");
-  assert.equal(procSlot.querySelector(".ms-txt"), null, "normal processing renders paw-only without noisy text");
+  assert.equal(box.querySelector(".mine .mine-bubble-row .silent-ack-slot"), procSlot0, "scrolling up preserves exact same processing paw node");
+  assert.equal(box.querySelector(".mine .mine-bubble-row svg.ms-paw.is-breathing"), pawSvg0, "scrolling up keeps breathing SVG untouched");
 
-  // Retrying state while scrolled up shows breathing paw + 重试中
+  // Retrying state updates hover title/aria-label in-place without adding below-bubble text
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat", activity: "retrying" },
     entries: [e1],
@@ -1265,10 +1273,12 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.ok(box.querySelector(".mine .silent-ack-slot svg.ms-paw.is-breathing"), "retrying shows breathing paw");
-  assert.equal(box.querySelector(".mine .silent-ack-slot .ms-txt").textContent, "重试中", "retrying shows 重试中");
+  assert.equal(box.querySelector(".mine .mine-bubble-row svg.ms-paw.is-breathing"), pawSvg0, "retrying preserves breathing paw SVG in-place");
+  assert.equal(box.querySelector(".mine .mine-bubble-row .msg-state.is-retrying").getAttribute("title"), "Collie 正在重试", "retrying shows hover tooltip Collie 正在重试");
+  assert.equal(box.querySelector(".mine .mine-bubble-row .ms-txt"), null, "retrying keeps pure left paw without text expansion");
+  assert.equal(box.querySelector(".mine .mine-state-bar"), null, "retrying adds zero below-bubble bar");
 
-  // Scroll back to bottom + normal processing -> indicator disappears again automatically
+  // Scroll back to bottom + normal processing -> left paw stays continuous without disappearing
   E.scroller.scrollTop = 1240;
   E.T.noteCollieUserScroll(E.scroller);
   E.T.applyLiveSuper({
@@ -1278,10 +1288,10 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.equal(box.querySelector(".mine .silent-ack-slot"), null, "scrolling back to bottom hides single processing dot again");
+  assert.equal(box.querySelector(".mine .mine-bubble-row svg.ms-paw.is-breathing"), pawSvg0, "returning to bottom keeps processing paw continuous");
 }
 
-// ─── 4. Consecutive burst collapsing (queued/processing collapse; missed never collapses) ───
+// ─── 4. Consecutive burst: zero collapsing / zero single-vs-burst vertical jump; missed stays below bubble ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -1290,7 +1300,7 @@ function createEnv() {
   const u2 = { id: "e2", role: "user", text: "第二条", at: E.isoNow() };
   const u3 = { id: "e3", role: "user", text: "第三条", at: E.isoNow() };
 
-  // 3 consecutive queued -> only u3 shows 1 排队中 immediately
+  // 3 consecutive queued -> every queued bubble keeps its own quiet left static paw (zero collapsing, zero below bar)
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle", queued_chat: true },
     entries: [u1, u2, u3],
@@ -1304,11 +1314,13 @@ function createEnv() {
   E.flushRAF();
   const mines1 = box.querySelectorAll(".mine");
   assert.equal(mines1.length, 3);
-  assert.equal(mines1[0].querySelector(".silent-ack-slot"), null, "burst queued u1 collapsed");
-  assert.equal(mines1[1].querySelector(".silent-ack-slot"), null, "burst queued u2 collapsed");
-  assert.equal(mines1[2].querySelector(".silent-ack-slot .ms-txt").textContent, "排队中", "burst queued u3 gets single 排队中 immediately");
+  for (let i = 0; i < 3; i++) {
+    const paw = mines1[i].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='queued'] svg.ms-paw");
+    assert.ok(paw && !paw.classList.contains("is-breathing"), "burst queued u" + (i + 1) + " keeps quiet left static paw");
+    assert.equal(mines1[i].querySelector(".mine-state-bar"), null, "burst queued u" + (i + 1) + " has zero below-bubble bar");
+  }
 
-  // u1 processing + [u2, u3] queued -> u1 breathing dot, u2 collapsed, u3 排队中
+  // u1 processing + [u2, u3] queued -> u1 breathing left paw, u2/u3 static left paw, zero vertical bounce
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat", queued_chat: true },
     entries: [u1, u2, u3],
@@ -1321,12 +1333,12 @@ function createEnv() {
   });
   E.flushRAF();
   const mines2 = box.querySelectorAll(".mine");
-  assert.ok(mines2[0].querySelector(".silent-ack-slot svg.ms-paw.is-breathing"), "u1 processing shows breathing paw in burst");
-  assert.equal(mines2[1].querySelector(".silent-ack-slot"), null, "u2 queued collapsed");
-  assert.equal(mines2[2].querySelector(".silent-ack-slot .ms-txt").textContent, "排队中", "u3 queued shows 排队中");
-  assert.ok(mines2[2].querySelector(".silent-ack-slot svg.ms-paw") && !mines2[2].querySelector(".silent-ack-slot svg.ms-paw.is-breathing"), "u3 queued shows static paw");
+  assert.ok(mines2[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw svg.ms-paw.is-breathing"), "u1 processing shows left breathing paw");
+  assert.ok(mines2[1].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='queued'] svg.ms-paw") && !mines2[1].querySelector("svg.ms-paw.is-breathing"), "u2 queued keeps left static paw");
+  assert.ok(mines2[2].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='queued'] svg.ms-paw") && !mines2[2].querySelector("svg.ms-paw.is-breathing"), "u3 queued keeps left static paw");
+  assert.equal(box.querySelector(".mine-state-bar"), null, "processing+queued burst adds zero below-bubble bars");
 
-  // [u1, u2] consecutive processing -> only u2 gets 1 breathing paw
+  // [u1, u2] consecutive processing -> BOTH show left breathing paw uniformly (no collapsing jump)
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
     entries: [u1, u2],
@@ -1338,10 +1350,10 @@ function createEnv() {
   });
   E.flushRAF();
   const mines3 = box.querySelectorAll(".mine");
-  assert.equal(mines3[0].querySelector(".silent-ack-slot"), null, "consecutive processing u1 collapsed");
-  assert.ok(mines3[1].querySelector(".silent-ack-slot svg.ms-paw.is-breathing"), "consecutive processing u2 gets single breathing paw");
+  assert.ok(mines3[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw svg.ms-paw.is-breathing"), "consecutive processing u1 shows left breathing paw");
+  assert.ok(mines3[1].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw svg.ms-paw.is-breathing"), "consecutive processing u2 shows left breathing paw");
 
-  // [u1, u2] missed -> NEVER collapses, both show 未处理 · 重送
+  // [u1, u2] missed -> NEVER collapses, both show orange below-bubble 未处理 · 重送 with zero left paw
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     entries: [u1, u2],
@@ -1353,8 +1365,10 @@ function createEnv() {
   });
   E.flushRAF();
   const mines4 = box.querySelectorAll(".mine");
-  assert.ok(mines4[0].querySelector("button[data-msg-resend='e1']"), "missed u1 never collapsed");
-  assert.ok(mines4[1].querySelector("button[data-msg-resend='e2']"), "missed u2 never collapsed");
+  assert.ok(mines4[0].querySelector(".mine-state-bar button[data-msg-resend='e1']"), "missed u1 shows below-bubble resend");
+  assert.ok(mines4[1].querySelector(".mine-state-bar button[data-msg-resend='e2']"), "missed u2 shows below-bubble resend");
+  assert.equal(mines4[0].querySelector(".mine-bubble-row .silent-ack-slot"), null, "missed u1 has no left paw");
+  assert.equal(mines4[1].querySelector(".mine-bubble-row .silent-ack-slot"), null, "missed u2 has no left paw");
 }
 
 // ─── 5. Missed -> 1-click in-place resend (zero duplicate bubbles) ───

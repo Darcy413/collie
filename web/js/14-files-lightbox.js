@@ -2196,7 +2196,7 @@
       openThreadDrawer(openTh.dataset.openThread, openTh.dataset.focusMsg || "", openTh.dataset.focusMsg || "");
       return;
     }
-    const a = e.target.closest("a.re[data-goto], a.re[data-goto-worker]");
+    const a = e.target.closest("a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto]");
     if (!a) return;
     e.preventDefault();
     const opts = e.detail === 0 && a.matches(":focus-visible") ? { focus: true } : undefined;

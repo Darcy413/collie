@@ -715,9 +715,9 @@ function createEnv() {
   assert.equal(mineNode0.querySelector(".msg.user"), bubbleNode0, ".msg.user bubble preserved in-place");
   assert.equal(mineNode0.classList.contains("has-silent-ack"), true, ".mine gains has-silent-ack");
   const ackBtn = mineNode0.querySelector(".silent-ack-slot button.silent-ack");
-  assert.ok(ackBtn && ackBtn.querySelector(".ack-paw"), "in-place monochrome SVG paw rendered under user bubble");
+  assert.ok(ackBtn && ackBtn.querySelector(".ack-paw"), "in-place monochrome SVG paw rendered beside user bubble");
   assert.equal(ackBtn.getAttribute("title"), "已记下", "paw tooltip shows 已记下");
-  assert.equal(ackBtn.querySelector(".ack-reveal-txt").textContent, "已记下", "hover/tap reveal text is 已记下");
+  assert.equal(mineNode0.querySelector(".silent-ack-slot .ack-reveal-txt").textContent, "已记下", "hover/tap reveal text is 已记下");
 
   // Tap toggles reveal; outside click collapses it
   E.clickEl(ackBtn);
@@ -731,7 +731,7 @@ function createEnv() {
   E.T.renderSuper({ force: true });
   assert.equal(wk.querySelector(".wk-t").textContent, "Noted", "EN silent-ack label is Noted");
   assert.equal(box.querySelector(".mine .silent-ack").getAttribute("title"), "Noted", "EN paw tooltip is Noted");
-  assert.equal(box.querySelector(".mine .silent-ack .ack-reveal-txt").textContent, "Noted", "EN paw reveal text is Noted");
+  assert.equal(box.querySelector(".mine .silent-ack-slot .ack-reveal-txt").textContent, "Noted", "EN paw reveal text is Noted");
   E.ctx.CollieI18n.setLang("zh");
   E.T.renderSuper({ force: true });
 

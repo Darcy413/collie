@@ -1561,8 +1561,10 @@
     const msSig = msgStateSlotSig(ms);
     const isSilentAck = ms?.kind === "silent_ack";
     const isMsgState = !!ms && ms.kind !== "silent_ack";
+    const replyJump = !ms && e.id && st.crossFloorReplies ? (st.crossFloorReplies.get(e.id) || null) : null;
+    const rjSig = replyJumpSig(replyJump);
     const msgSig = `u:${curLang()}:${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
+    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|rj:${rjSig}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, st.entryById, st.threadInfo, st.knownThreadInfo);
     const renderFoot = () => mineActs(e, at, isPinned, eRoot);
     return {
@@ -1578,6 +1580,7 @@
       pinned: isPinned,
       silentAck: isSilentAck,
       msgState: ms,
+      replyJump,
       rootId: eRoot,
       at,
       renderFoot,
@@ -1593,11 +1596,13 @@
         const pinCls = isPinned ? " is-pinned" : "";
         const ackCls = isSilentAck ? " has-silent-ack" : "";
         const msCls = isMsgState ? " has-msg-state" : "";
-        const slotHtml = ms ? renderMsgStateSlotHtml(ms, { entering: isSilentAck && isSilentAckEntering(e.id || "") }) : "";
+        const leftPawHtml = ms ? renderUserLeftPawSlotHtml(ms, { entering: isSilentAck && isSilentAckEntering(e.id || "") }) : "";
+        const belowBarHtml = ms ? renderUserBelowStateBarHtml(ms) : "";
+        const replyJumpHtml = replyJump ? renderUserReplyJumpHtml(replyJump) : "";
         if (mediaHtml && !parts.hasBubbleContent) {
-          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${slotHtml}${inPlaceHtml}${renderFoot()}</div>`;
+          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row">${leftPawHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div></div>${belowBarHtml}${replyJumpHtml}${inPlaceHtml}${renderFoot()}</div>`;
         }
-        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${slotHtml}${inPlaceHtml}${renderFoot()}</div>`;
+        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${leftPawHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}</div>${belowBarHtml}${replyJumpHtml}${inPlaceHtml}${renderFoot()}</div>`;
       },
     };
   }
@@ -1832,7 +1837,7 @@
   }
 
   function buildSuperThreadItems(ctx) {
-    const { r, allEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo, pendList, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr } = ctx;
+    const { r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo, pendList, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr } = ctx;
     const items = [];
     if (olderShowRow) {
       items.push({ key: "__earlier__", sig: "earlier|" + curLang(), render: () => earlierRowHTML("loading") });
@@ -1866,6 +1871,7 @@
         knownThreadInfo,
         entryById,
         inPlaceByTarget: indexSuperInPlaceReceipts(allEntries),
+        crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
         actionPendIds: new Set(pendList.map((p) => p.id)),
         pinIds: new Set(pinList.map((p) => p.id)),
         renderedVisibleKeys: new Set(),
@@ -2392,7 +2398,7 @@
         if (activeThreadRoot) syncThreadDrawer();
       } else {
         const items = buildSuperThreadItems({
-          r, allEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo,
+          r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo,
           pendList, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr,
         });
         superBodyKey = nextBodyKey;
@@ -3130,12 +3136,13 @@
         if (landed?.classList) {
           const isSep = landed.id === "unread-sep";
           const pulseEl = isSep ? landed : (landed.matches?.(".say, .mine") ? (landed.querySelector?.(":scope > .msg") || landed) : landed);
+          const resolvedPulseEl = !isSep && pulseEl === landed && landed.matches?.(".mine") ? (landed.querySelector?.(".msg") || pulseEl) : pulseEl;
           const pulseCls = isSep ? "is-pulse" : "flash";
-          if (pulseEl?.classList) {
-            pulseEl.classList.remove(pulseCls);
-            void pulseEl.offsetWidth;
-            pulseEl.classList.add(pulseCls);
-            setTimeout(() => { pulseEl.classList?.remove(pulseCls); }, 1250);
+          if (resolvedPulseEl?.classList) {
+            resolvedPulseEl.classList.remove(pulseCls);
+            void resolvedPulseEl.offsetWidth;
+            resolvedPulseEl.classList.add(pulseCls);
+            setTimeout(() => { resolvedPulseEl.classList?.remove(pulseCls); }, 1250);
           }
         }
         return;
@@ -3158,12 +3165,13 @@
         if (landed?.classList) {
           const isSep = landed.id === "unread-sep";
           const pulseEl = isSep ? landed : (landed.matches?.(".say, .mine") ? (landed.querySelector?.(":scope > .msg") || landed) : landed);
+          const resolvedPulseEl = !isSep && pulseEl === landed && landed.matches?.(".mine") ? (landed.querySelector?.(".msg") || pulseEl) : pulseEl;
           const pulseCls = isSep ? "is-pulse" : "flash";
-          if (pulseEl?.classList) {
-            pulseEl.classList.remove(pulseCls);
-            void pulseEl.offsetWidth;
-            pulseEl.classList.add(pulseCls);
-            setTimeout(() => { pulseEl.classList?.remove(pulseCls); }, 1250);
+          if (resolvedPulseEl?.classList) {
+            resolvedPulseEl.classList.remove(pulseCls);
+            void resolvedPulseEl.offsetWidth;
+            resolvedPulseEl.classList.add(pulseCls);
+            setTimeout(() => { resolvedPulseEl.classList?.remove(pulseCls); }, 1250);
           }
         }
         return;
@@ -3970,8 +3978,12 @@
         slot.classList.toggle("is-revealed", on);
         const slotAsk = slot.querySelector?.(".ack-ask-btn");
         if (slotAsk) slotAsk.setAttribute?.("tabindex", on ? "0" : "-1");
+        if (on) alignMineAckPop(slot);
       }
       collapseOpenSilentAcks(ackBtn);
+      return;
+    }
+    if (ev.target?.closest?.(".mine-ack-pop")) {
       return;
     }
     collapseOpenSilentAcks();
@@ -3992,6 +4004,30 @@
         }
       }
       setReply(e, { mode: "quote" });
+    }
+  });
+  document.addEventListener("pointerover", (ev) => {
+    const slot = ev.target?.closest?.(".silent-ack-slot.is-left-paw.has-ask-reply, .silent-ack-slot.is-td-inline.has-ask-reply");
+    if (!slot) return;
+    slot.classList?.remove?.("is-dismissed-hover");
+    alignMineAckPop(slot);
+  });
+  document.addEventListener("pointerout", (ev) => {
+    const slot = ev.target?.closest?.(".silent-ack-slot.is-dismissed-hover");
+    if (!slot) return;
+    if (ev.relatedTarget && typeof slot.contains === "function" && slot.contains(ev.relatedTarget)) return;
+    slot.classList?.remove?.("is-dismissed-hover");
+  });
+  document.addEventListener("focusin", (ev) => {
+    const slot = ev.target?.closest?.(".silent-ack-slot.is-left-paw.has-ask-reply, .silent-ack-slot.is-td-inline.has-ask-reply");
+    if (slot) alignMineAckPop(slot);
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || ev.isComposing || ev.keyCode === 229) return;
+    const openAcks = document.querySelectorAll?.("button.silent-ack.is-revealed") || [];
+    if (openAcks.length) collapseOpenSilentAcks();
+    for (const hovered of document.querySelectorAll?.(".silent-ack-slot.is-left-paw:hover, .silent-ack-slot.is-td-inline:hover") || []) {
+      hovered.classList?.add?.("is-dismissed-hover");
     }
   });
 

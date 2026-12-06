@@ -14,7 +14,7 @@
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
 #super-thread > .event { contain: layout style paint; }
 @supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first)) {
-  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)):not(:has(> .msg.flash)):not(:hover):not(:focus-within):not(.has-claps):not(.has-downvote):not(.has-copy-open):not(.in-active-thread):not(:has(> .msg.show-time)) {
+  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)):not(:has(> .msg.flash)):not(:has(.msg.flash)):not(:hover):not(:focus-within):not(.has-claps):not(.has-downvote):not(.has-copy-open):not(.in-active-thread):not(:has(> .msg.show-time)):not(:has(.msg.show-time)):not(:has(.silent-ack-slot.is-revealed)) {
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 7rem;
   }
@@ -480,10 +480,34 @@
 }
 #v-collie .say:hover .msg-acts, #v-collie .msg.show-time .msg-acts, #v-collie .say .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }
 #v-collie .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
+#v-collie .mine-bubble-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+}
+#v-collie .mine-bubble-row > .msg.user {
+  flex: 0 1 auto;
+  max-width: min(calc(100% - 28px), 84%, 620px);
+}
+#v-collie .mine-bubble-row > .msg.user.is-media-only {
+  max-width: min(calc(100% - 28px), 84%, 440px);
+}
+@media (max-width: 760px) {
+  #v-collie .mine-bubble-row > .msg.user {
+    max-width: min(calc(100% - 28px), 82%);
+  }
+  #v-collie .mine-bubble-row > .msg.user.is-media-only {
+    max-width: min(calc(100% - 28px), 84%, 340px);
+  }
+}
 #v-collie .mine .msg-acts { justify-content: flex-end; height: 26px; padding-top: 2px; margin: 0 -6px -26px 0; }
 #v-collie .mine .msg-acts .t { margin: 0 10px 0 0; }
 #v-collie .mine:hover .msg-acts, #v-collie .mine .msg.show-time + .msg-acts, #v-collie .mine .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }
-#v-collie .mine .msg.show-time ~ .msg-acts { opacity: 1; visibility: visible; pointer-events: auto; }
+#v-collie .mine .msg.show-time ~ .msg-acts, #v-collie .mine:has(.msg.show-time) > .msg-acts { opacity: 1; visibility: visible; pointer-events: auto; }
 .msg-acts button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: none; color: inherit; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
 .msg-acts button:hover { background: var(--bg-2, rgba(127,127,127,.12)); color: var(--fg); }
 .msg-acts button:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
@@ -1235,13 +1259,14 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   /* Neutralize sticky touch :hover and non-keyboard :focus-within on closed rows. */
   #v-collie .say:not(.has-claps, .has-downvote, .has-copy-open) .msg:not(.show-time) .msg-acts:not(:has(:focus-visible)),
   #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg:not(.show-time) .msg-acts:not(:has(:focus-visible)),
-  #v-collie .mine:not(:has(> .msg.show-time)) > .msg-acts:not(:has(:focus-visible)) {
+  #v-collie .mine:not(:has(.msg.show-time)) > .msg-acts:not(:has(:focus-visible)) {
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
   }
   #v-collie .say .msg.show-time .msg-acts,
   #v-collie .mine .msg.show-time ~ .msg-acts,
+  #v-collie .mine:has(.msg.show-time) > .msg-acts,
   #v-collie .say.has-copy-open.has-co-check:not(.has-claps):not(.has-downvote) .msg.show-time .msg-acts,
   #v-collie .say .msg-acts:has(:focus-visible),
   #v-collie .mine > .msg-acts:has(:focus-visible) {
