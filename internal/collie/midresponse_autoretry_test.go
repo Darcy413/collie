@@ -603,8 +603,8 @@ func TestMidResponseStaleWorkingEndToEndRecovery(t *testing.T) {
 		t.Fatalf("workerStatusOverrideForPane = (%+v, %v), want OverrideWorking=true status=retrying", ov, ok)
 	}
 	stView := s.state(context.Background())
-	if len(stView.Agents) != 1 || stView.Agents[0].Status != "retrying" {
-		t.Fatalf("/api/state agent status = %+v, want retrying", stView.Agents)
+	if len(stView.Agents) != 1 || stView.Agents[0].Status != "retrying" || stView.Agents[0].RetryCount != 1 {
+		t.Fatalf("/api/state agent status/retry_count = %+v, want retrying/1", stView.Agents)
 	}
 
 	// Wait for backoff retry timer to fire and dispatch via PromptPaneDirect fallback.

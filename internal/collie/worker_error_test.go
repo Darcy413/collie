@@ -1583,15 +1583,19 @@ for (const lang of ["zh", "en"]) {
   }
 }
 
-// 2. CSS distinct visual rules for error / retrying vs done (quiet neutral sidebar error row + small red dot + gray badge)
+// 2. CSS distinct visual rules: calm auto-retrying in sidebar, prominent terminal error in 工作中 (calmed in 散养的), amber retrying inside drawer
 for (const token of [
   ".dot.error {",
   ".dot.retrying {",
   ".status.error {",
   ".status.retrying {",
   ".sr-dot.error {",
-  ".item.is-error { background: transparent; }",
+  ".item.is-error { background: var(--danger-soft); }",
+  ".side.is-plan-a .item.is-error {",
+  ".side.is-plan-a #recent-list .item.is-error {",
   ".item .name .item-st-badge.is-error {",
+  ".wd-err-banner.is-retrying {",
+  ".wd-err-banner.is-error {",
   ".chip.is-error {",
   ".td-worker.is-error {",
   'a.worker-link[data-worker-status="error"]',
@@ -1600,10 +1604,15 @@ for (const token of [
   assert.ok(demoCssSrc.includes(token), "docs/demo/app.css out of sync for " + token);
 }
 for (const [name, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  const errRowRule = css.match(/\.item\.is-error\s*\{([^}]*)\}/);
-  assert.ok(errRowRule && !errRowRule[1].includes("danger-soft"), name + " .item.is-error must stay neutral without red background wash");
+  assert.ok(!/\.item\.is-retrying\s*\{/.test(css), name + " must not style .item.is-retrying with amber wash");
+  assert.ok(!/\.item \.name \.item-st-badge\.is-retrying\s*\{/.test(css), name + " must not style .item-st-badge.is-retrying");
+  assert.ok(!/\.sr-agent\.is-retrying\s*\{/.test(css), name + " must not style .sr-agent.is-retrying with amber wash");
+  const errRowRule = css.match(/\.side\.is-plan-a \.item\.is-error\s*\{([^}]*)\}/);
+  assert.ok(errRowRule && errRowRule[1].includes("var(--danger-soft)"), name + " active .item.is-error must highlight terminal failures");
   const errBadgeRule = css.match(/\.item \.name \.item-st-badge\.is-error\s*\{([^}]*)\}/);
-  assert.ok(errBadgeRule && errBadgeRule[1].includes("var(--fg-3)") && !errBadgeRule[1].includes("danger"), name + " .item-st-badge.is-error must use gentle neutral gray styling");
+  assert.ok(errBadgeRule && errBadgeRule[1].includes("var(--danger)"), name + " .item-st-badge.is-error must use danger accent");
+  const retiredErrRule = css.match(/\.side\.is-plan-a #recent-list \.item\.is-error\s*\{([^}]*)\}/);
+  assert.ok(retiredErrRule && retiredErrRule[1].includes("background: transparent"), name + " retired #recent-list .item.is-error must stay neutral");
 }
 
 // 3. Frontend status precedence: never let raw "done"/"idle" agent status hide worker "error"/"retrying"

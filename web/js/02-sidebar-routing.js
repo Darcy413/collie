@@ -42,36 +42,41 @@
     const entries = isRealAgent ? (allEntries || chatEntries()) : null;
     const linked = isRealAgent ? ((workerThreadMap || computeWorkerThreadMap(null, entries)).get(v.name) || null) : null;
     const effStatus = effectiveAgentStatus(v);
-    const lastErr = (effStatus === "error" || effStatus === "retrying") ? effectiveAgentLastError(v) : "";
-    const hasStBadge = effStatus === "error" || effStatus === "retrying";
+    const isTerminalErr = effStatus === "error";
+    const isAutoRetrying = effStatus === "retrying";
+    const lastErr = isTerminalErr ? effectiveAgentLastError(v, supW) : "";
+    const retryCount = isTerminalErr ? effectiveAgentRetryCount(v, supW) : 0;
+    const hasStBadge = isTerminalErr;
     const stBadgeText = hasStBadge ? (STATUS_LABEL[effStatus] || effStatus) : "";
     const sum = isRealAgent ? agentTaskSummary(v, supW, linked, entries) : null;
     const sumText = sum && sum.short && !isRedundantWithLabel(sum.short, label) ? sum.short : "";
     const sumFull = sumText ? (sum.full || sumText) : "";
     const nameTip = hasAlias ? `${label} (${v.name})` : label;
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
-    const todoInfo = (isRealAgent && effStatus === "working") ? formatSidebarTodo(v.todo) : null;
+    const todoInfo = (isRealAgent && (effStatus === "working" || isAutoRetrying)) ? formatSidebarTodo(v.todo) : null;
     const tipMeta = isRealAgent ? [engBadge.tip, locTail].filter(Boolean).join(" · ") : sub;
     const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
     const herd = herdStateOf(v, seenMap);
     const herdCls = herd ? ` is-${herd}` : "";
-    let dotCls = `dot ${effStatus || ""}`;
-    let statusTitle = lastErr ? `${STATUS_LABEL[effStatus] || effStatus}：${lastErr}` : (STATUS_LABEL[effStatus] || effStatus);
+    let dotCls = isAutoRetrying ? "dot working" : `dot ${effStatus || ""}`;
+    let statusTitle = isTerminalErr && lastErr
+      ? `${STATUS_LABEL[effStatus] || effStatus}：${lastErr}`
+      : (STATUS_LABEL[isAutoRetrying ? "working" : effStatus] || effStatus);
     let subHtml = null; // when set, the .sub line renders this rich inner HTML
     let subCls = sumText ? "sub item-sum" : "sub";
     let subText = sumText || sub;
     let subTitle = sumFull || (isRealAgent && !sumText ? tipMeta : "");
-    if (effStatus === "error") {
+    if (isTerminalErr) {
+      const errCue = retryCount > 0
+        ? (retryCount === 1
+          ? tx("side.errExhaustedSubOne", "已重试 1 次仍失败，点开查看")
+          : tx("side.errExhaustedSub", "已重试 {n} 次仍失败，点开查看", { n: retryCount }))
+        : tx("side.errInterruptedSub", "已中断，点开查看");
       subCls = "sub";
-      subText = tx("side.errInterruptedSub", "已中断，点开查看");
-      subTitle = lastErr || subText;
-    } else if (effStatus === "retrying") {
-      if (lastErr) {
-        subCls = "sub is-err";
-        subText = lastErr;
-        subTitle = lastErr;
-      }
+      subText = errCue;
+      subHtml = `<span class="sub-danger">${esc(errCue)}</span>`;
+      subTitle = lastErr || errCue;
     } else if (herd === "blocked") {
       statusTitle = tx("side.herdBlockedCue", "等你确认");
       const cue = esc(tx("side.herdBlockedCue", "等你确认"));
@@ -102,7 +107,7 @@
         ? `<div class="${subCls}" title="${esc(subTitle)}">${esc(subText)}</div>`
         : `<div class="${subCls}">${esc(subText)}</div>`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
-    const itemCls = `item${sumText || effStatus === "error" || lastErr || todoInfo ? " has-sum" : ""}${herdCls}`;
+    const itemCls = `item${sumText || isTerminalErr || todoInfo ? " has-sum" : ""}${herdCls}`;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";
@@ -220,12 +225,13 @@
   function herdSigOf(v) {
     return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
   }
-  // "" for shells/router; else error|retrying|blocked|running|unread|read-done.
+  // "" for shells/router; else error|blocked|running|unread|read-done.
+  // Auto-retrying workers stay calm ("running") in the sidebar until retries
+  // exhaust and escalate into terminal "error".
   function herdStateOf(v, seenMap = null) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
     if (st === "error") return "error";
-    if (st === "retrying") return "retrying";
     if (st === "blocked") return "blocked";
     if (st === "done") {
       const m = typeof seenMap === "function"

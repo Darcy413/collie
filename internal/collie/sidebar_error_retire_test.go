@@ -8,15 +8,19 @@ import (
 	"time"
 )
 
-// TestSidebarErrorWorkerRetire locks the quiet terminal-error sidebar behavior:
-//   - a worker whose last turn died on a terminal API error (status "error")
-//     immediately drops quietly out of 工作中 into 散养的 without waiting to be
-//     read or superseded (except when its pane or worker drawer is currently open);
-//   - the card under 散养的 renders as a calm neutral row (no red wash, no glaring
-//     red error subline) with a small red dot, gentle gray badge, concise prompt
-//     ("已中断，点开查看" / "Interrupted · click to view"), and full last_error
-//     preserved in tooltips and drawer/timeline;
-//   - "retrying" is NOT terminal and stays in 工作中.
+// TestSidebarErrorWorkerRetire locks the first-principles sidebar retry/error behavior:
+//   - auto-retrying workers ("retrying") stay completely calm in 工作中 and the
+//     collapsed icon rail: no amber row wash, no "重试中" badge, no raw English
+//     error text on line 2 or tooltip, calm monochrome running spinner & normal
+//     task summary — while clicking into the Worker drawer exposes full retry
+//     count & unclipped error diagnostics;
+//   - terminal failed workers ("error", e.g. retries exhausted or non-retryable)
+//     stay prominently surfaced in 工作中 (and the icon rail) with danger rail
+//     styling, danger badge, concise localized prompt (carrying retry count when
+//     exhausted), and red dot until a human opens & closes the drawer/pane or a
+//     newer same-topic worker takes over;
+//   - once read/superseded, terminal error workers retire quietly into 散养的
+//     where scoped CSS calms them back to neutral rows.
 func TestSidebarErrorWorkerRetire(t *testing.T) {
 	requireNode(t)
 
@@ -193,7 +197,9 @@ const ts = (min) => new Date(base + min * 60000).toISOString();
 const ERR = "exceeded retry limit, last status: 429 Too Many Requests";
 
 const errAgent = { pane_id: "w2:p1", name: "wk-err", kind: "codex", status: "idle", is_agent: true, cwd: "/tmp/api", created_at: ts(10), topic: "issue token" };
-const errWorker = { name: "wk-err", kind: "codex", pane_id: "w2:p1", status: "error", ended: false, created_at: ts(10), topic: "issue token", last_error: ERR, task: "issue write token" };
+const errWorker = { name: "wk-err", kind: "codex", pane_id: "w2:p1", status: "error", ended: false, created_at: ts(10), topic: "issue token", last_error: ERR, retry_count: 3, task: "issue write token" };
+const errNoRetryAgent = { pane_id: "w4:p1", name: "wk-err-0", kind: "claude", status: "idle", is_agent: true, cwd: "/tmp/api", created_at: ts(9), topic: "check auth" };
+const errNoRetryWorker = { name: "wk-err-0", kind: "claude", pane_id: "w4:p1", status: "error", ended: false, created_at: ts(9), topic: "check auth", last_error: "401 Unauthorized", retry_count: 0, task: "verify account" };
 const routerAgent = { pane_id: "w1:p1", name: "collie", kind: "claude", status: "idle", is_agent: true, cwd: "/tmp/router" };
 const machines = [{ id: "", name: "devbox", local: true, online: true }];
 
@@ -205,63 +211,106 @@ const render = (agents, workers) => {
   return { live: getEl("#live-list").innerHTML, recent: getEl("#recent-list").innerHTML, rail: getEl("#rail-live").innerHTML };
 };
 
-// ── 1) Terminal error worker drops straight & quietly into 散养的 (even unread, no successor) ──
-let r = render([routerAgent, errAgent], [errWorker]);
-assert.deepEqual(hrefIds(r.live), [], "terminal error worker leaves 工作中 immediately");
-assert.deepEqual(hrefIds(r.rail), [], "terminal error worker leaves the icon rail too");
-assert.deepEqual(hrefIds(r.recent), ["w2:p1"], "terminal error worker lands quietly under 散养的");
+// ── 1) Unread terminal error workers escalate prominently in 工作中 & icon rail ──
+let r = render([routerAgent, errAgent, errNoRetryAgent], [errWorker, errNoRetryWorker]);
+assert.deepEqual(hrefIds(r.live), ["w2:p1", "w4:p1"], "unread terminal error workers surface prominently in 工作中");
+assert.deepEqual(hrefIds(r.rail), ["w2:p1", "w4:p1"], "unread terminal error workers surface in collapsed icon rail");
+assert.deepEqual(hrefIds(r.recent), [], "unread terminal error workers are not buried under 散养的");
 
-const quietRow = rowOf(r.recent, "w2:p1");
-assert.ok(quietRow.includes("item-st-badge is-error"), "row keeps gentle status badge: " + quietRow);
-assert.ok(quietRow.includes('class="dot error"'), "row keeps small red dot indicator: " + quietRow);
-assert.ok(!quietRow.includes("is-err-danger"), "row drops glaring red error subline class: " + quietRow);
-assert.ok(quietRow.includes('<div class="sub" title="' + ERR + '">已中断，点开查看</div>'), "subline shows concise prompt while preserving full last_error in tooltip: " + quietRow);
-assert.ok(quietRow.includes('title="') && quietRow.includes(ERR), "card/dot tooltips preserve full last_error");
+const errRow = rowOf(r.live, "w2:p1");
+assert.ok(errRow.includes("is-error"), "terminal error row carries is-error alert class: " + errRow);
+assert.ok(errRow.includes("item-st-badge is-error"), "terminal error row shows error status badge: " + errRow);
+assert.ok(errRow.includes('class="dot error"'), "terminal error row keeps red dot indicator: " + errRow);
+assert.ok(errRow.includes('<span class="sub-danger">已重试 3 次仍失败，点开查看</span>'), "exhausted error shows concise retry-exhausted cue without dumping raw English stack in subline: " + errRow);
+assert.ok(errRow.includes('title="' + ERR + '"'), "subline tooltip preserves full last_error: " + errRow);
+assert.ok(r.rail.includes("sr-agent is-error") && r.rail.includes("sr-dot error"), "collapsed icon rail highlights unread terminal error");
 
-// English locale parity for concise interrupted subline
+const errNoRetryRow = rowOf(r.live, "w4:p1");
+assert.ok(errNoRetryRow.includes('<span class="sub-danger">已中断，点开查看</span>'), "zero-retry fatal error uses concise interrupted cue: " + errNoRetryRow);
+
+// English locale parity for error sublines
 I.setLang("en");
-r = render([routerAgent, errAgent], [errWorker]);
-assert.ok(rowOf(r.recent, "w2:p1").includes(">Interrupted · click to view</div>"), "EN subline shows concise interrupted prompt");
+r = render([routerAgent, errAgent, errNoRetryAgent], [errWorker, errNoRetryWorker]);
+assert.ok(rowOf(r.live, "w2:p1").includes(">Failed after 3 retries · click to view</span>"), "EN exhausted error subline shows retry count");
+assert.ok(rowOf(r.live, "w4:p1").includes(">Interrupted · click to view</span>"), "EN zero-retry error subline shows interrupted prompt");
 I.setLang("zh");
 
-// ── 2) "retrying" is still running: stays in 工作中 (even after being read) ──
-const retryAgent = { ...errAgent, pane_id: "w3:p1", name: "wk-retry", created_at: ts(11) };
-const retryWorker = { ...errWorker, name: "wk-retry", pane_id: "w3:p1", status: "retrying", created_at: ts(11) };
-r = render([routerAgent, errAgent, retryAgent], [errWorker, retryWorker]);
+// ── 2) Auto-retrying worker stays completely calm in 工作中 & icon rail (no amber wash, no badge, no raw English error) ──
+const retryAgent = { ...errAgent, pane_id: "w3:p1", name: "wk-retry", created_at: ts(11), topic: "issue token" };
+const retryWorker = { ...errWorker, name: "wk-retry", pane_id: "w3:p1", status: "retrying", retry_count: 1, created_at: ts(11), task: "issue write token" };
+r = render([routerAgent, retryAgent], [retryWorker]);
 T.markHerdSeenForPane("w3:p1");
 T.renderSide();
-assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), ["w3:p1"], "retrying worker stays in 工作中 while terminal error stays in 散养的");
+assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), ["w3:p1"], "retrying worker stays in 工作中");
 assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), ["w3:p1"], "retrying worker stays in icon rail");
-assert.ok(rowOf(getEl("#live-list").innerHTML, "w3:p1").includes("sub is-err") && rowOf(getEl("#live-list").innerHTML, "w3:p1").includes(ERR), "retrying row still surfaces retry reason");
 
-// ── 3) Exceptions: currently open pane or worker drawer keeps its row in 工作中 until closed ──
+const retryRow = rowOf(getEl("#live-list").innerHTML, "w3:p1");
+assert.ok(retryRow.includes("is-running") && !retryRow.includes("is-retrying"), "retrying row uses calm is-running class, not is-retrying: " + retryRow);
+assert.ok(!retryRow.includes("item-st-badge"), "retrying row must omit glaring status badge: " + retryRow);
+assert.ok(!retryRow.includes("sub is-err") && !retryRow.includes(ERR), "retrying row must not leak raw English error in sidebar line 2 or tooltip: " + retryRow);
+assert.ok(retryRow.includes('class="dot working"'), "retrying row uses calm monochrome running spinner: " + retryRow);
+assert.ok(retryRow.includes("issue write token"), "retrying row preserves normal task summary: " + retryRow);
+
+const retryRail = getEl("#rail-live").innerHTML;
+assert.ok(!retryRail.includes("is-retrying") && !retryRail.includes("sr-dot retrying") && !retryRail.includes(ERR), "collapsed icon rail keeps retrying worker completely calm: " + retryRail);
+assert.ok(retryRail.includes('class="sr-dot working"'), "collapsed icon rail uses monochrome running dot for retrying worker: " + retryRail);
+
+// Opening Worker drawer on retrying worker reveals full retry count & unclipped error diagnostics
+T.openWorkerDrawer({ worker: "wk-retry", immediate: true });
+assert.ok(getEl("#wd-status").innerHTML.includes("重试中（第 1 次）"), "worker drawer header shows retrying status & attempt count: " + getEl("#wd-status").innerHTML);
+assert.equal(getEl("#wd-err-banner").hidden, false, "worker drawer diagnostic banner opens for retrying worker");
+assert.ok(getEl("#wd-err-banner").classList.contains("is-retrying"), "diagnostic banner uses retrying tone");
+assert.ok(getEl("#wd-err-banner").innerHTML.includes("第 1 次尝试") && getEl("#wd-err-banner").innerHTML.includes(ERR), "diagnostic banner preserves full retry count & unclipped error: " + getEl("#wd-err-banner").innerHTML);
+T.closeWorkerDrawer({ immediate: true });
+assert.equal(getEl("#wd-err-banner").hidden, true, "diagnostic banner hides on drawer close");
+
+// ── 3) Read / superseded terminal error retires cleanly to 散养的 (stays in 工作中 while open) ──
+r = render([routerAgent, errAgent], [errWorker]);
+assert.deepEqual(hrefIds(r.live), ["w2:p1"], "unread error stays in 工作中");
+T.openWorkerDrawer({ worker: "wk-err", immediate: true });
+assert.ok(getEl("#wd-status").innerHTML.includes("出错（已重试 3 次）"), "worker drawer header shows error status & retry count: " + getEl("#wd-status").innerHTML);
+assert.equal(getEl("#wd-err-banner").hidden, false, "worker drawer diagnostic banner opens for terminal error worker");
+assert.ok(getEl("#wd-err-banner").classList.contains("is-error") && getEl("#wd-err-banner").innerHTML.includes("共重试 3 次") && getEl("#wd-err-banner").innerHTML.includes(ERR), "error diagnostic banner shows exhausted retry count & full error: " + getEl("#wd-err-banner").innerHTML);
+T.renderSide();
+assert.ok(hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "error worker stays in 工作中 while its drawer is open");
+T.closeWorkerDrawer({ immediate: true });
+T.renderSide();
+assert.ok(!hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "read error worker retires cleanly out of 工作中 after drawer closes");
+assert.ok(hrefIds(getEl("#recent-list").innerHTML).includes("w2:p1"), "read error worker remains reviewable under 散养的 after drawer closes");
+
+// Open pane also keeps a read error worker visible in 工作中 until navigated away
 T.setView("pane", "w2:p1");
 T.renderSide();
 assert.ok(hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "currently open error pane stays in 工作中");
 assert.ok(!hrefIds(getEl("#recent-list").innerHTML).includes("w2:p1"), "currently open error pane is not duplicated under 散养的");
 T.setView("collie", null);
-
-T.openWorkerDrawer({ worker: "wk-err", immediate: true });
 T.renderSide();
-assert.ok(hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "error worker stays in 工作中 while its drawer is open");
-T.closeWorkerDrawer({ immediate: true });
-T.renderSide();
-assert.ok(!hrefIds(getEl("#live-list").innerHTML).includes("w2:p1"), "error worker returns quietly to 散养的 after drawer closes");
-assert.ok(hrefIds(getEl("#recent-list").innerHTML).includes("w2:p1"), "error worker stays reviewable under 散养的 after drawer closes");
 
-// ── 4) CSS + generated docs/demo bundles stay synced (no red row wash, calm gray badge) ──
+// Superseded unread error worker retires immediately when a newer same-topic worker takes over
+const freshErrAgent = { pane_id: "w5:p1", name: "wk-err-old", kind: "codex", status: "idle", is_agent: true, cwd: "/tmp/api", created_at: ts(10), topic: "relay task" };
+const freshErrWorker = { name: "wk-err-old", kind: "codex", pane_id: "w5:p1", status: "error", ended: false, created_at: ts(10), topic: "relay task", last_error: ERR, retry_count: 2 };
+const relayAgent = { pane_id: "w6:p1", name: "wk-relay-new", kind: "claude", status: "working", is_agent: true, cwd: "/tmp/api", created_at: ts(12), topic: "relay task" };
+const relayWorker = { name: "wk-relay-new", kind: "claude", pane_id: "w6:p1", status: "working", ended: false, created_at: ts(12), topic: "relay task" };
+r = render([routerAgent, freshErrAgent, relayAgent], [freshErrWorker, relayWorker]);
+assert.deepEqual(hrefIds(r.live), ["w6:p1"], "superseded same-topic error retires immediately when relay worker takes over");
+assert.ok(hrefIds(r.recent).includes("w5:p1"), "superseded error stays reviewable under 散养的");
+
+// ── 4) CSS + generated docs/demo bundles stay synced ──
 for (const [name, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  const errRow = css.match(/\.item\.is-error\s*\{([^}]*)\}/);
-  const errHover = css.match(/\.item\.is-error:hover\s*\{([^}]*)\}/);
+  assert.ok(!/\.item\.is-retrying\s*\{/.test(css), name + ": .item.is-retrying amber row wash must be removed");
+  assert.ok(!/\.item \.name \.item-st-badge\.is-retrying\s*\{/.test(css), name + ": .item-st-badge.is-retrying amber badge must be removed");
+  assert.ok(!/\.sr-agent\.is-retrying\s*\{/.test(css), name + ": .sr-agent.is-retrying amber rail wash must be removed");
+  const errPlanA = css.match(/\.side\.is-plan-a \.item\.is-error\s*\{([^}]*)\}/);
+  const errPlanARecent = css.match(/\.side\.is-plan-a #recent-list \.item\.is-error\s*\{([^}]*)\}/);
   const errBadge = css.match(/\.item \.name \.item-st-badge\.is-error\s*\{([^}]*)\}/);
-  assert.ok(errRow && errRow[1].includes("background: transparent") && !errRow[1].includes("danger-soft"), name + ": .item.is-error must be neutral");
-  assert.ok(errHover && errHover[1].includes("var(--bg-3)") && !errHover[1].includes("danger-soft"), name + ": .item.is-error:hover must be neutral");
-  assert.ok(errBadge && errBadge[1].includes("var(--fg-3)") && errBadge[1].includes("var(--bg-2)") && !errBadge[1].includes("danger"), name + ": .item-st-badge.is-error must be gentle gray");
+  assert.ok(errPlanA && errPlanA[1].includes("var(--danger-soft)"), name + ": active .side.is-plan-a .item.is-error must highlight with --danger-soft");
+  assert.ok(errPlanARecent && errPlanARecent[1].includes("background: transparent"), name + ": retired #recent-list .item.is-error must calm back to transparent");
+  assert.ok(errBadge && errBadge[1].includes("var(--danger)"), name + ": active .item-st-badge.is-error must use --danger");
+  assert.ok(css.includes(".wd-err-banner.is-retrying") && css.includes(".wd-err-banner.is-error"), name + ": worker drawer diagnostic banner must style retrying and error states");
 }
-assert.ok(demoAppSrc.includes("shouldRetireErrorWorker") && demoAppSrc.includes("side.errInterruptedSub"), "docs/demo/app.js synced with quiet error retirement");
-assert.ok(!demoAppSrc.includes("ERR_TAKEOVER_STATUS"), "obsolete ERR_TAKEOVER_STATUS removed from docs/demo/app.js");
+assert.ok(demoAppSrc.includes("shouldRetireErrorWorker") && demoAppSrc.includes("side.errExhaustedSub") && demoAppSrc.includes("syncWdErrBanner"), "docs/demo/app.js synced with calm retrying & prominent error handling");
 
-console.log("OK: terminal error cards quietly drop into 散养的 with neutral styling while retrying/open items stay in 工作中");
+console.log("OK: auto-retrying stays calm in sidebar while terminal errors escalate until read/superseded, with full drawer diagnostics");
 `
 	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {

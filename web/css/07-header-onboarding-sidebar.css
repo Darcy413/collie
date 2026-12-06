@@ -1392,7 +1392,42 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
   background: var(--bg);
   box-shadow: 0 0 0 1px var(--attn-line);
 }
+.side.is-plan-a .item.is-error {
+  position: relative;
+  background: var(--danger-soft);
+  border-radius: 10px;
+  padding-left: 12px;
+}
+.side.is-plan-a .item.is-error::before {
+  content: "";
+  position: absolute; left: 3px; top: 9px; bottom: 9px;
+  width: 2.5px; border-radius: 999px;
+  background: var(--danger);
+}
+.side.is-plan-a .item.is-error:hover {
+  background: color-mix(in oklab, var(--danger) 12%, var(--bg-2));
+}
+.side.is-plan-a .item.is-error.active {
+  background: var(--bg);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--danger) 42%, var(--line));
+}
+@media (max-width: 760px) {
+  .side.is-plan-a .item.is-blocked.active {
+    background: var(--bg-2);
+    box-shadow: 0 0 0 1px var(--attn-line);
+  }
+  .side.is-plan-a .item.is-error.active {
+    background: var(--bg-2);
+    box-shadow: 0 0 0 1px color-mix(in oklab, var(--danger) 42%, var(--line));
+  }
+}
+@media (forced-colors: active) {
+  .side.is-plan-a .item.is-blocked::before,
+  .side.is-plan-a .item.is-error::before { background: CanvasText; }
+  .side.is-plan-a .item.is-error.active { outline: 1px solid Highlight; }
+}
 .side.is-plan-a .sub-attn { color: var(--attn); font-weight: 500; }
+.side.is-plan-a .sub-danger { color: var(--danger); font-weight: 500; }
 .side.is-plan-a .sub-todo-ratio { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--fg-2); }
 
 /* 刚完工未读: bold name + solid dot with faint halo + cue */
@@ -1533,6 +1568,25 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
   white-space: nowrap; user-select: none;
 }
 .side.is-plan-a #recent-list .item { padding-block: 7px; }
+.side.is-plan-a #recent-list .item.is-error {
+  background: transparent;
+  padding-left: 10px;
+}
+.side.is-plan-a #recent-list .item.is-error::before { display: none; }
+.side.is-plan-a #recent-list .item.is-error:hover { background: var(--bg-3); }
+.side.is-plan-a #recent-list .item.is-error.active {
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-sm);
+}
+.side.is-plan-a #recent-list .item.is-error .item-st-badge.is-error {
+  color: var(--fg-3);
+  background: var(--bg-2);
+  border-color: var(--line);
+}
+.side.is-plan-a #recent-list .item.is-error .sub-danger {
+  color: var(--fg-3);
+  font-weight: 400;
+}
 .side.is-plan-a #recent-list .name { font-size: 13px; color: var(--fg-2); }
 .side.is-plan-a #recent-list .sub { font-size: 11.5px; }
 .side.is-plan-a #recent-list .glyph svg { width: 14px; height: 14px; }
@@ -1569,6 +1623,7 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 }
 @media (max-width: 760px) {
   .side.is-plan-a #recent-list .item { padding-block: 9px; }
+  .side.is-plan-a #recent-list .item.is-error.active { background: var(--bg-2); }
   .side.is-plan-a .recent-head { padding: 0 4px 0 10px; }
 }
 

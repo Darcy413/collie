@@ -586,6 +586,7 @@ type AgentView struct {
 	Kind           string        `json:"kind"`
 	Status         string        `json:"status"`
 	LastError      string        `json:"last_error,omitempty"`
+	RetryCount     int           `json:"retry_count,omitempty"`
 	Cwd            string        `json:"cwd"`
 	Title          string        `json:"title"`
 	Topic          string        `json:"topic,omitempty"`   // the session's own title
@@ -759,7 +760,7 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 				ov, ok = workerErrByName[v.Name]
 			}
 			if ok && (v.Status != "working" || ov.OverrideWorking) {
-				v.Status, v.LastError = ov.Status, ov.LastError
+				v.Status, v.LastError, v.RetryCount = ov.Status, ov.LastError, ov.RetryCount
 			}
 		}
 		if v.IsAgent && v.Name != routerName && v.Status == "blocked" {

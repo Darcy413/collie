@@ -2042,11 +2042,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   width: 13px; height: 13px; stroke-width: 1.85;
   fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round;
 }
-.item.is-error { background: transparent; }
-.item.is-error:hover { background: var(--bg-3); }
-.item.is-error.active { background: var(--bg); }
-.item.is-retrying { background: color-mix(in oklab, var(--attn-soft) 72%, transparent); }
-.item.is-retrying:hover { background: var(--attn-soft); }
+.item.is-error { background: var(--danger-soft); }
+.item.is-error:hover { background: color-mix(in oklab, var(--danger) 12%, var(--bg-2)); }
+.item.is-error.active { background: var(--bg); box-shadow: 0 0 0 1px color-mix(in oklab, var(--danger) 42%, var(--line)); }
 .item .name:has(.by-collie),
 .item .name:has(.item-st-badge) { display: flex; align-items: center; }
 .item .name .nm { min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; }
@@ -2058,14 +2056,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   white-space: nowrap;
 }
 .item .name .item-st-badge.is-error {
-  color: var(--fg-3);
-  background: var(--bg-2);
-  border: 1px solid var(--line);
-}
-.item .name .item-st-badge.is-retrying {
-  color: var(--attn);
-  background: var(--attn-soft);
-  border: 1px solid color-mix(in oklab, var(--attn) 36%, transparent);
+  color: var(--danger);
+  background: color-mix(in oklab, var(--danger) 11%, var(--bg));
+  border: 1px solid color-mix(in oklab, var(--danger) 32%, transparent);
 }
 @media (forced-colors: active) {
   .item .name .item-st-badge { border: 1px solid CanvasText; }

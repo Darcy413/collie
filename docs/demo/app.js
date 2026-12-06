@@ -5347,6 +5347,12 @@
     const w = supW || (v && v.is_agent && v.name !== ROUTER ? findWorkerForAgent(v) : null);
     return String(v?.last_error || w?.last_error || "").trim();
   }
+  function effectiveAgentRetryCount(v, supW = null) {
+    const w = supW || (v && v.is_agent && v.name !== ROUTER ? findWorkerForAgent(v) : null);
+    const raw = (w && typeof w.retry_count === "number") ? w.retry_count : v?.retry_count;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
   const workerStatus = (w) => resolveEffectiveWorkerStatus(w, (!w?.ended && w?.name) ? getAgentByName().get(w.name) : null);
   const workerBusy = (w) => !w.ended && ["working", "starting", "waiting", "retrying"].includes(workerStatus(w));
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
@@ -5790,36 +5796,41 @@
     const entries = isRealAgent ? (allEntries || chatEntries()) : null;
     const linked = isRealAgent ? ((workerThreadMap || computeWorkerThreadMap(null, entries)).get(v.name) || null) : null;
     const effStatus = effectiveAgentStatus(v);
-    const lastErr = (effStatus === "error" || effStatus === "retrying") ? effectiveAgentLastError(v) : "";
-    const hasStBadge = effStatus === "error" || effStatus === "retrying";
+    const isTerminalErr = effStatus === "error";
+    const isAutoRetrying = effStatus === "retrying";
+    const lastErr = isTerminalErr ? effectiveAgentLastError(v, supW) : "";
+    const retryCount = isTerminalErr ? effectiveAgentRetryCount(v, supW) : 0;
+    const hasStBadge = isTerminalErr;
     const stBadgeText = hasStBadge ? (STATUS_LABEL[effStatus] || effStatus) : "";
     const sum = isRealAgent ? agentTaskSummary(v, supW, linked, entries) : null;
     const sumText = sum && sum.short && !isRedundantWithLabel(sum.short, label) ? sum.short : "";
     const sumFull = sumText ? (sum.full || sumText) : "";
     const nameTip = hasAlias ? `${label} (${v.name})` : label;
     const nmTitle = sumFull ? `${nameTip} — ${sumFull}` : nameTip;
-    const todoInfo = (isRealAgent && effStatus === "working") ? formatSidebarTodo(v.todo) : null;
+    const todoInfo = (isRealAgent && (effStatus === "working" || isAutoRetrying)) ? formatSidebarTodo(v.todo) : null;
     const tipMeta = isRealAgent ? [engBadge.tip, locTail].filter(Boolean).join(" · ") : sub;
     const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
     const herd = herdStateOf(v, seenMap);
     const herdCls = herd ? ` is-${herd}` : "";
-    let dotCls = `dot ${effStatus || ""}`;
-    let statusTitle = lastErr ? `${STATUS_LABEL[effStatus] || effStatus}：${lastErr}` : (STATUS_LABEL[effStatus] || effStatus);
+    let dotCls = isAutoRetrying ? "dot working" : `dot ${effStatus || ""}`;
+    let statusTitle = isTerminalErr && lastErr
+      ? `${STATUS_LABEL[effStatus] || effStatus}：${lastErr}`
+      : (STATUS_LABEL[isAutoRetrying ? "working" : effStatus] || effStatus);
     let subHtml = null; // when set, the .sub line renders this rich inner HTML
     let subCls = sumText ? "sub item-sum" : "sub";
     let subText = sumText || sub;
     let subTitle = sumFull || (isRealAgent && !sumText ? tipMeta : "");
-    if (effStatus === "error") {
+    if (isTerminalErr) {
+      const errCue = retryCount > 0
+        ? (retryCount === 1
+          ? tx("side.errExhaustedSubOne", "已重试 1 次仍失败，点开查看")
+          : tx("side.errExhaustedSub", "已重试 {n} 次仍失败，点开查看", { n: retryCount }))
+        : tx("side.errInterruptedSub", "已中断，点开查看");
       subCls = "sub";
-      subText = tx("side.errInterruptedSub", "已中断，点开查看");
-      subTitle = lastErr || subText;
-    } else if (effStatus === "retrying") {
-      if (lastErr) {
-        subCls = "sub is-err";
-        subText = lastErr;
-        subTitle = lastErr;
-      }
+      subText = errCue;
+      subHtml = `<span class="sub-danger">${esc(errCue)}</span>`;
+      subTitle = lastErr || errCue;
     } else if (herd === "blocked") {
       statusTitle = tx("side.herdBlockedCue", "等你确认");
       const cue = esc(tx("side.herdBlockedCue", "等你确认"));
@@ -5850,7 +5861,7 @@
         ? `<div class="${subCls}" title="${esc(subTitle)}">${esc(subText)}</div>`
         : `<div class="${subCls}">${esc(subText)}</div>`;
     const isCollieWorker = isCollieOwned(v) && v.name !== ROUTER;
-    const itemCls = `item${sumText || effStatus === "error" || lastErr || todoInfo ? " has-sum" : ""}${herdCls}`;
+    const itemCls = `item${sumText || isTerminalErr || todoInfo ? " has-sum" : ""}${herdCls}`;
     const href = `#/p/${encodeURIComponent(v.pane_id)}`;
     const workerAttr = isCollieWorker ? ` data-side-worker="${esc(v.name)}"` : "";
     const paneAttr = v.pane_id ? ` data-pane-id="${esc(v.pane_id)}"` : "";
@@ -5968,12 +5979,13 @@
   function herdSigOf(v) {
     return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
   }
-  // "" for shells/router; else error|retrying|blocked|running|unread|read-done.
+  // "" for shells/router; else error|blocked|running|unread|read-done.
+  // Auto-retrying workers stay calm ("running") in the sidebar until retries
+  // exhaust and escalate into terminal "error".
   function herdStateOf(v, seenMap = null) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
     if (st === "error") return "error";
-    if (st === "retrying") return "retrying";
     if (st === "blocked") return "blocked";
     if (st === "done") {
       const m = typeof seenMap === "function"
@@ -12512,6 +12524,7 @@
       h = fnvHashStr(h, w.origin_entry || "");
       h = fnvHashStr(h, w.status || "");
       h = fnvHashStr(h, w.last_error || "");
+      h = Math.imul(h ^ (Number(w.retry_count) || 0), 16777619);
       h = fnvHashStr(h, w.pane_id || "");
       h = fnvHashStr(h, w.thread || "");
       h = fnvHashStr(h, w.created_at || "");
@@ -12525,6 +12538,7 @@
       h = fnvHashStr(h, a.label || "");
       h = fnvHashStr(h, a.status || "");
       h = fnvHashStr(h, a.last_error || "");
+      h = Math.imul(h ^ (Number(a.retry_count) || 0), 16777619);
       h = fnvHashStr(h, a.pane_id || "");
       h = fnvHashStr(h, a.kind || "");
       h = fnvHashStr(h, a.topic || "");
@@ -35925,7 +35939,7 @@
         dotCls = "blocked";
         stateLabel = tx("search.taskStatusBlocked", "等我处理");
         isAttn = true;
-      } else if (effStatus === "error" || effStatus === "retrying") {
+      } else if (effStatus === "error") {
         stateBucket = "active";
         dotCls = "blocked";
         stateLabel = STATUS_LABEL[effStatus] || tx("search.taskStatusActive", "进行中");
@@ -36316,23 +36330,41 @@
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
       return herdStateOf(a, getHerdSeen) === "read-done";
     };
-    // A worker whose last turn died on an API error has stopped for good:
-    // quietly drop it straight from 工作中 into 散养的 (keeping only the pane
-    // or worker drawer currently open in front of the user). "retrying" is NOT
-    // terminal, so it keeps its active row in 工作中.
+    // A worker whose retries exhausted or hit a terminal error needs human
+    // attention in 工作中 until a human has opened/read it in the drawer (and
+    // closed it) or a newer same-topic worker has taken over — after which it
+    // retires quietly into 散养的 so it stays reviewable without nagging.
+    // "retrying" is handled automatically and keeps a calm running row in 工作中.
+    const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
+    const errTopicKeyOf = (a) => normalizeTopicKey(findWorkerForAgent(a)?.topic || a?.topic || "");
+    const hasNewerSameTopicTakeover = (a) => {
+      const key = errTopicKeyOf(a);
+      if (!key) return false;
+      const mine = liveCreatedMs(a);
+      for (const w of (sup.workers || [])) {
+        if (!w || w.ended || w.name === ROUTER) continue;
+        if ((w.name && w.name === a.name) || (w.pane_id && w.pane_id === a.pane_id)) continue;
+        if (normalizeTopicKey(w.topic) !== key) continue;
+        if ((parseCreatedMs(w.created_at) || 0) <= mine) continue;
+        if (ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) return true;
+      }
+      return false;
+    };
     const shouldRetireErrorWorker = (a) => {
       if (!a || a.name === ROUTER) return false;
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
-      return true;
+      if (getHerdSeen()[herdPaneKey(a)] === herdSigOf(a)) return true;
+      return hasNewerSameTopicTakeover(a);
     };
     const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
+    const activeErrPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "error" && !shouldRetireErrorWorker(a)).sort(compareLiveSession);
     const retiredErrPanes = state.agents.filter((a) => shouldRetireErrorWorker(a));
-    const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked" && !shouldRetireReadDoneWorker(a) && !shouldRetireErrorWorker(a));
+    const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked" && effectiveAgentStatus(a) !== "error" && !shouldRetireReadDoneWorker(a));
     const live = [...panes, ...visibleExt.filter(going)].sort(compareLiveSession);
-    const totalLive = live.length + blockedPanes.length;
+    const totalLive = live.length + blockedPanes.length + activeErrPanes.length;
     const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.pane_id ? effectiveAgentStatus(s) : s.status)).length;
     const liveCountText = !totalLive
       ? ""
@@ -36367,9 +36399,10 @@
     const streamItems = liveShown.map((s) => s.pane_id
       ? itemSpec(s, wtMap, entries, getHerdSeen)
       : (() => { const h = extRow(s); return { key: "x:" + s.id, sig: h, html: h }; })());
-    // Blocked rows stay pinned in full above the 8-row cap.
+    // Blocked & unread terminal-error rows stay pinned in full above the 8-row cap.
     const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
-    const liveItems = [...blockedItems, ...streamItems];
+    const activeErrItems = activeErrPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
+    const liveItems = [...blockedItems, ...activeErrItems, ...streamItems];
     const liveRest = Math.max(0, live.length - liveShown.length);
     if (live.length > LIVE_N) {
       const moreHtml = `<li><button type="button" class="more-row" data-act="live-more" aria-expanded="${liveAll}">${esc(liveAll ? tx("common.collapse", "收起") : tx("side.liveMore", "展开其余 {n} 个", { n: liveRest }))}</button></li>`;
@@ -36414,7 +36447,7 @@
           const dotHtml = t.stateBucket === "blocked"
             ? `<span class="dot blocked" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
             : t.stateBucket === "active"
-              ? `<span class="dot ${esc(t.effStatus || "working")}" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
+              ? `<span class="dot ${esc(t.effStatus === "retrying" ? "working" : (t.effStatus || "working"))}" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
               : (t.liveExt ? `<span class="dot ${esc(t.extStatus || "idle")}" title="${esc(EXT_STATE[t.extStatus] || tx("ext.st.running", "正在运行"))}" aria-hidden="true"></span>` : "");
           const subRaw = t.briefSnippet || t.subText || "";
           const html = `<li><a class="${itemCls}" href="${href}"${attrs} title="${esc(t.displayTitle)}">
@@ -36496,7 +36529,7 @@
     const railLiveEl = $("#rail-live");
     const railSepEl = $("#rail-live-sep");
     if (railLiveEl) {
-      const railItems = [...blockedPanes, ...live].sort(compareLiveSession).slice(0, 10);
+      const railItems = [...blockedPanes, ...activeErrPanes, ...live].sort(compareLiveSession).slice(0, 10);
       const wantSepHid = railItems.length === 0;
       if (railSepEl && railSepEl.hidden !== wantSepHid) railSepEl.hidden = wantSepHid;
       const monoOf = (str) => {
@@ -36509,12 +36542,13 @@
           const lbl = title(s);
           const isW = isCollieOwned(s) && s.name !== ROUTER;
           const st = effectiveAgentStatus(s) || "idle";
-          const stTxt = STATUS_LABEL[st] || st;
-          const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(s) : "";
-          const todoTxt = st === "working" ? (formatSidebarTodo(s.todo)?.text || "") : "";
+          const railSt = st === "retrying" ? "working" : st;
+          const stTxt = STATUS_LABEL[railSt] || railSt;
+          const lastErr = st === "error" ? effectiveAgentLastError(s) : "";
+          const todoTxt = (st === "working" || st === "retrying") ? (formatSidebarTodo(s.todo)?.text || "") : "";
           const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
-          const cls = `sr-agent${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
-          const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
+          const cls = `sr-agent${railSt === "blocked" ? " is-blocked" : railSt === "error" ? " is-error" : ""}`;
+          const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(railSt)}" aria-hidden="true"></span></a>`;
           return { key: "rp:" + s.pane_id, sig: html, html };
         }
         const lbl = extName(s);
@@ -38321,9 +38355,11 @@
     const st = $("#d-status");
     const stVal = (isKnown && !v.is_agent) ? resolveEffectiveWorkerStatus(curW, v) : effectiveAgentStatus(v);
     const stErr = (stVal === "error" || stVal === "retrying") ? effectiveAgentLastError(v, curW) : "";
+    const stRetries = (stVal === "error" || stVal === "retrying") ? effectiveAgentRetryCount(v, curW) : 0;
+    const stText = formatWorkerRetryStatusLabel(stVal, stRetries, true);
     st.className = "status " + stVal;
-    st.title = stErr;
-    st.innerHTML = `<span class="dot ${esc(stVal)}" aria-hidden="true"></span>${esc(STATUS_LABEL[stVal] || stVal)}`;
+    st.title = stErr ? `${stText}：${stErr}` : "";
+    st.innerHTML = `<span class="dot ${esc(stVal)}" aria-hidden="true"></span>${esc(stText)}`;
     const ms = state.machines || [];
     const home = ms.find((m) => m.id === (v.machine || ""))?.home;
     const cwd = home && (v.cwd || "").startsWith(home) ? "~" + v.cwd.slice(home.length) : tilde(v.cwd);
@@ -57443,6 +57479,7 @@
   const wdMetaKindEl = $("#wd-meta-kind");
   const wdRoleEl = $("#wd-role");
   const wdStatusEl = $("#wd-status");
+  const wdErrBanner = $("#wd-err-banner");
   const wdModelEl = $("#wd-model");
   const wdCwdEl = $("#wd-cwd");
   const wdPopoutBtn = $("#wd-popout");
@@ -59094,16 +59131,71 @@
     if (wdSummaryEl && !wdSummaryEl.hidden) wdSummaryEl.hidden = true;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.remove("has-summary");
   }
+  function formatWorkerRetryStatusLabel(status, retryCount, isLive) {
+    const n = Number(retryCount) || 0;
+    if (status === "retrying") {
+      return n > 0
+        ? tx("worker.statusRetryingCount", "重试中（第 {n} 次）", { n })
+        : (STATUS_LABEL.retrying || status);
+    }
+    if (status === "error") {
+      if (n > 0) {
+        return n === 1
+          ? tx("worker.statusErrorRetryOne", "出错（已重试 1 次）")
+          : tx("worker.statusErrorRetryMany", "出错（已重试 {n} 次）", { n });
+      }
+      return isLive ? (STATUS_LABEL.error || status) : tx("st.error", "出错");
+    }
+    return isLive
+      ? (STATUS_LABEL[status] || status)
+      : (status === "failed" ? tx("st.execFailed", "执行失败") : tx("st.ended", "已结束"));
+  }
+  function syncWdErrBanner(ctx = wdLastStatusCtx) {
+    if (!wdErrBanner) return;
+    if (!ctx) {
+      if (!wdErrBanner.hidden) wdErrBanner.hidden = true;
+      return;
+    }
+    const { status, lastErr, retryCount } = ctx;
+    const isErrOrRetry = status === "retrying" || status === "error";
+    const errText = String(lastErr || "").trim();
+    const n = Number(retryCount) || 0;
+    if (!isErrOrRetry || (!errText && n <= 0)) {
+      if (!wdErrBanner.hidden) wdErrBanner.hidden = true;
+      return;
+    }
+    const isRetrying = status === "retrying";
+    const wantCls = `wd-err-banner ${isRetrying ? "is-retrying" : "is-error"}`;
+    if (wdErrBanner.className !== wantCls) wdErrBanner.className = wantCls;
+    const headTitle = isRetrying
+      ? (n > 0
+        ? tx("worker.errBannerRetryingCount", "自动重试中 · 第 {n} 次尝试", { n })
+        : tx("worker.errBannerRetrying", "自动重试中"))
+      : (n > 0
+        ? (n === 1
+          ? tx("worker.errBannerExhaustedOne", "自动重试已耗尽 · 共重试 1 次")
+          : tx("worker.errBannerExhaustedMany", "自动重试已耗尽 · 共重试 {n} 次", { n }))
+        : tx("worker.errBannerError", "执行出错"));
+    const hintHtml = isRetrying
+      ? `<span class="wd-err-hint">${esc(tx("worker.errBannerRetryingHint", "系统自动兜底，无需介入"))}</span>`
+      : "";
+    const detailHtml = errText
+      ? `<div class="wd-err-detail mono">${esc(errText)}</div>`
+      : "";
+    setHTML(
+      wdErrBanner,
+      `<div class="wd-err-head"><span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-err-title">${esc(headTitle)}</span>${hintHtml}</div>${detailHtml}`
+    );
+    if (wdErrBanner.hidden) wdErrBanner.hidden = false;
+  }
   // Header second line: `状态 · [引擎图标] 模型 · 思考强度`. Live run state / token
   // summary belongs to the drawer footer bar, so it is never repeated here.
   function syncWdStatusLine(ctx = wdLastStatusCtx) {
     if (!wdStatusEl || !ctx) return;
-    const { status, isLive, lastErr, kind } = ctx;
+    const { status, isLive, lastErr, retryCount, kind } = ctx;
     const wantCls = "status " + status;
     if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
-    const stLabel = isLive
-      ? (STATUS_LABEL[status] || status)
-      : (status === "failed" ? tx("st.execFailed", "执行失败") : status === "error" ? tx("st.error", "出错") : tx("st.ended", "已结束"));
+    const stLabel = formatWorkerRetryStatusLabel(status, retryCount, isLive);
     const showErr = !(isLive && status === "working") && !!lastErr;
     const badge = renderEngineModelBadge({
       kind,
@@ -59122,6 +59214,7 @@
     const tip = [stLabel, showErr ? String(lastErr).replace(/\s+/g, " ").trim() : "", badge.tip].filter(Boolean).join(" · ");
     if (wdStatusEl.title !== tip) wdStatusEl.title = tip;
     setHTML(wdStatusEl, `<span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-status-txt">${parts.join("")}</span>`);
+    syncWdErrBanner(ctx);
   }
   function syncWorkerDrawerMeta(opts = null) {
     if (!activeWorkerKey || !wdDrawer) return;
@@ -59138,6 +59231,7 @@
       status = normalizeAskSilencedStatus(wdLastLive.status, wdLastLive.ask_silenced, supW?.status === "starting" ? "starting" : "working");
     }
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
+    const retryCount = (status === "error" || status === "retrying") ? effectiveAgentRetryCount(activePane, supW) : 0;
     const isLive = !!activePane;
     const workerLbl = (activePane ? agentLabelOf(activePane) : "") || workerLabelOf(supW) || workerLabelOf(past);
     const dispTitle = workerLbl || name || wdTaskTitle || (activePane ? title(activePane) : tx("worker.defaultTitle", "进行中任务"));
@@ -59190,7 +59284,7 @@
     if (wdRoleEl) {
       if (wdRoleEl.hidden !== !showRole) wdRoleEl.hidden = !showRole;
     }
-    wdLastStatusCtx = { status, isLive, activePane, lastErr, kind };
+    wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind };
     syncWdStatusLine(wdLastStatusCtx);
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";
     const mach = activePane?.machine ?? supW?.machine ?? past?.machine ?? "";
@@ -59532,6 +59626,14 @@
             if (curCtx.past?.id) wdHistId = curCtx.past.id;
             loadWdHistory(fastTarget, mergedW, { preserve: false, _afterHistRefresh: !needHist, _afterDetailRefresh: true });
             return;
+          }
+          if (detail?.worker && wdLastStatusCtx && (wdLastStatusCtx.status === "error" || wdLastStatusCtx.status === "retrying")) {
+            const fullErr = String(mergedW?.last_error || "").trim();
+            const fullRetries = effectiveAgentRetryCount(null, mergedW);
+            if ((fullErr && fullErr !== wdLastStatusCtx.lastErr) || fullRetries !== wdLastStatusCtx.retryCount) {
+              wdLastStatusCtx = { ...wdLastStatusCtx, lastErr: fullErr || wdLastStatusCtx.lastErr, retryCount: fullRetries || wdLastStatusCtx.retryCount };
+              syncWdStatusLine(wdLastStatusCtx);
+            }
           }
           if (detail?.worker && (String(mergedW?.last_report || "").trim() || String(mergedW?.last_error || "").trim())) {
             loadWdHistory(null, mergedW, { preserve: false, _afterHistRefresh: true, _afterDetailRefresh: true });
@@ -60578,6 +60680,7 @@
         resetWdScreen();
       }
       if (wdGoneEl) wdGoneEl.hidden = true;
+      if (wdErrBanner) wdErrBanner.hidden = true;
       wdDrawer.hidden = true;
       if ("inert" in wdDrawer) wdDrawer.inert = true;
       if (wdScrim) {

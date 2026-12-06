@@ -628,6 +628,7 @@
       h = fnvHashStr(h, w.origin_entry || "");
       h = fnvHashStr(h, w.status || "");
       h = fnvHashStr(h, w.last_error || "");
+      h = Math.imul(h ^ (Number(w.retry_count) || 0), 16777619);
       h = fnvHashStr(h, w.pane_id || "");
       h = fnvHashStr(h, w.thread || "");
       h = fnvHashStr(h, w.created_at || "");
@@ -641,6 +642,7 @@
       h = fnvHashStr(h, a.label || "");
       h = fnvHashStr(h, a.status || "");
       h = fnvHashStr(h, a.last_error || "");
+      h = Math.imul(h ^ (Number(a.retry_count) || 0), 16777619);
       h = fnvHashStr(h, a.pane_id || "");
       h = fnvHashStr(h, a.kind || "");
       h = fnvHashStr(h, a.topic || "");

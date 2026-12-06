@@ -6,6 +6,7 @@
   const wdMetaKindEl = $("#wd-meta-kind");
   const wdRoleEl = $("#wd-role");
   const wdStatusEl = $("#wd-status");
+  const wdErrBanner = $("#wd-err-banner");
   const wdModelEl = $("#wd-model");
   const wdCwdEl = $("#wd-cwd");
   const wdPopoutBtn = $("#wd-popout");
@@ -1657,16 +1658,71 @@
     if (wdSummaryEl && !wdSummaryEl.hidden) wdSummaryEl.hidden = true;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.remove("has-summary");
   }
+  function formatWorkerRetryStatusLabel(status, retryCount, isLive) {
+    const n = Number(retryCount) || 0;
+    if (status === "retrying") {
+      return n > 0
+        ? tx("worker.statusRetryingCount", "重试中（第 {n} 次）", { n })
+        : (STATUS_LABEL.retrying || status);
+    }
+    if (status === "error") {
+      if (n > 0) {
+        return n === 1
+          ? tx("worker.statusErrorRetryOne", "出错（已重试 1 次）")
+          : tx("worker.statusErrorRetryMany", "出错（已重试 {n} 次）", { n });
+      }
+      return isLive ? (STATUS_LABEL.error || status) : tx("st.error", "出错");
+    }
+    return isLive
+      ? (STATUS_LABEL[status] || status)
+      : (status === "failed" ? tx("st.execFailed", "执行失败") : tx("st.ended", "已结束"));
+  }
+  function syncWdErrBanner(ctx = wdLastStatusCtx) {
+    if (!wdErrBanner) return;
+    if (!ctx) {
+      if (!wdErrBanner.hidden) wdErrBanner.hidden = true;
+      return;
+    }
+    const { status, lastErr, retryCount } = ctx;
+    const isErrOrRetry = status === "retrying" || status === "error";
+    const errText = String(lastErr || "").trim();
+    const n = Number(retryCount) || 0;
+    if (!isErrOrRetry || (!errText && n <= 0)) {
+      if (!wdErrBanner.hidden) wdErrBanner.hidden = true;
+      return;
+    }
+    const isRetrying = status === "retrying";
+    const wantCls = `wd-err-banner ${isRetrying ? "is-retrying" : "is-error"}`;
+    if (wdErrBanner.className !== wantCls) wdErrBanner.className = wantCls;
+    const headTitle = isRetrying
+      ? (n > 0
+        ? tx("worker.errBannerRetryingCount", "自动重试中 · 第 {n} 次尝试", { n })
+        : tx("worker.errBannerRetrying", "自动重试中"))
+      : (n > 0
+        ? (n === 1
+          ? tx("worker.errBannerExhaustedOne", "自动重试已耗尽 · 共重试 1 次")
+          : tx("worker.errBannerExhaustedMany", "自动重试已耗尽 · 共重试 {n} 次", { n }))
+        : tx("worker.errBannerError", "执行出错"));
+    const hintHtml = isRetrying
+      ? `<span class="wd-err-hint">${esc(tx("worker.errBannerRetryingHint", "系统自动兜底，无需介入"))}</span>`
+      : "";
+    const detailHtml = errText
+      ? `<div class="wd-err-detail mono">${esc(errText)}</div>`
+      : "";
+    setHTML(
+      wdErrBanner,
+      `<div class="wd-err-head"><span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-err-title">${esc(headTitle)}</span>${hintHtml}</div>${detailHtml}`
+    );
+    if (wdErrBanner.hidden) wdErrBanner.hidden = false;
+  }
   // Header second line: `状态 · [引擎图标] 模型 · 思考强度`. Live run state / token
   // summary belongs to the drawer footer bar, so it is never repeated here.
   function syncWdStatusLine(ctx = wdLastStatusCtx) {
     if (!wdStatusEl || !ctx) return;
-    const { status, isLive, lastErr, kind } = ctx;
+    const { status, isLive, lastErr, retryCount, kind } = ctx;
     const wantCls = "status " + status;
     if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
-    const stLabel = isLive
-      ? (STATUS_LABEL[status] || status)
-      : (status === "failed" ? tx("st.execFailed", "执行失败") : status === "error" ? tx("st.error", "出错") : tx("st.ended", "已结束"));
+    const stLabel = formatWorkerRetryStatusLabel(status, retryCount, isLive);
     const showErr = !(isLive && status === "working") && !!lastErr;
     const badge = renderEngineModelBadge({
       kind,
@@ -1685,6 +1741,7 @@
     const tip = [stLabel, showErr ? String(lastErr).replace(/\s+/g, " ").trim() : "", badge.tip].filter(Boolean).join(" · ");
     if (wdStatusEl.title !== tip) wdStatusEl.title = tip;
     setHTML(wdStatusEl, `<span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-status-txt">${parts.join("")}</span>`);
+    syncWdErrBanner(ctx);
   }
   function syncWorkerDrawerMeta(opts = null) {
     if (!activeWorkerKey || !wdDrawer) return;
@@ -1701,6 +1758,7 @@
       status = normalizeAskSilencedStatus(wdLastLive.status, wdLastLive.ask_silenced, supW?.status === "starting" ? "starting" : "working");
     }
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
+    const retryCount = (status === "error" || status === "retrying") ? effectiveAgentRetryCount(activePane, supW) : 0;
     const isLive = !!activePane;
     const workerLbl = (activePane ? agentLabelOf(activePane) : "") || workerLabelOf(supW) || workerLabelOf(past);
     const dispTitle = workerLbl || name || wdTaskTitle || (activePane ? title(activePane) : tx("worker.defaultTitle", "进行中任务"));
@@ -1753,7 +1811,7 @@
     if (wdRoleEl) {
       if (wdRoleEl.hidden !== !showRole) wdRoleEl.hidden = !showRole;
     }
-    wdLastStatusCtx = { status, isLive, activePane, lastErr, kind };
+    wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind };
     syncWdStatusLine(wdLastStatusCtx);
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";
     const mach = activePane?.machine ?? supW?.machine ?? past?.machine ?? "";
@@ -2095,6 +2153,14 @@
             if (curCtx.past?.id) wdHistId = curCtx.past.id;
             loadWdHistory(fastTarget, mergedW, { preserve: false, _afterHistRefresh: !needHist, _afterDetailRefresh: true });
             return;
+          }
+          if (detail?.worker && wdLastStatusCtx && (wdLastStatusCtx.status === "error" || wdLastStatusCtx.status === "retrying")) {
+            const fullErr = String(mergedW?.last_error || "").trim();
+            const fullRetries = effectiveAgentRetryCount(null, mergedW);
+            if ((fullErr && fullErr !== wdLastStatusCtx.lastErr) || fullRetries !== wdLastStatusCtx.retryCount) {
+              wdLastStatusCtx = { ...wdLastStatusCtx, lastErr: fullErr || wdLastStatusCtx.lastErr, retryCount: fullRetries || wdLastStatusCtx.retryCount };
+              syncWdStatusLine(wdLastStatusCtx);
+            }
           }
           if (detail?.worker && (String(mergedW?.last_report || "").trim() || String(mergedW?.last_error || "").trim())) {
             loadWdHistory(null, mergedW, { preserve: false, _afterHistRefresh: true, _afterDetailRefresh: true });
@@ -3141,6 +3207,7 @@
         resetWdScreen();
       }
       if (wdGoneEl) wdGoneEl.hidden = true;
+      if (wdErrBanner) wdErrBanner.hidden = true;
       wdDrawer.hidden = true;
       if ("inert" in wdDrawer) wdDrawer.inert = true;
       if (wdScrim) {

@@ -402,7 +402,7 @@
         dotCls = "blocked";
         stateLabel = tx("search.taskStatusBlocked", "等我处理");
         isAttn = true;
-      } else if (effStatus === "error" || effStatus === "retrying") {
+      } else if (effStatus === "error") {
         stateBucket = "active";
         dotCls = "blocked";
         stateLabel = STATUS_LABEL[effStatus] || tx("search.taskStatusActive", "进行中");
@@ -793,23 +793,41 @@
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
       return herdStateOf(a, getHerdSeen) === "read-done";
     };
-    // A worker whose last turn died on an API error has stopped for good:
-    // quietly drop it straight from 工作中 into 散养的 (keeping only the pane
-    // or worker drawer currently open in front of the user). "retrying" is NOT
-    // terminal, so it keeps its active row in 工作中.
+    // A worker whose retries exhausted or hit a terminal error needs human
+    // attention in 工作中 until a human has opened/read it in the drawer (and
+    // closed it) or a newer same-topic worker has taken over — after which it
+    // retires quietly into 散养的 so it stays reviewable without nagging.
+    // "retrying" is handled automatically and keeps a calm running row in 工作中.
+    const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
+    const errTopicKeyOf = (a) => normalizeTopicKey(findWorkerForAgent(a)?.topic || a?.topic || "");
+    const hasNewerSameTopicTakeover = (a) => {
+      const key = errTopicKeyOf(a);
+      if (!key) return false;
+      const mine = liveCreatedMs(a);
+      for (const w of (sup.workers || [])) {
+        if (!w || w.ended || w.name === ROUTER) continue;
+        if ((w.name && w.name === a.name) || (w.pane_id && w.pane_id === a.pane_id)) continue;
+        if (normalizeTopicKey(w.topic) !== key) continue;
+        if ((parseCreatedMs(w.created_at) || 0) <= mine) continue;
+        if (ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) return true;
+      }
+      return false;
+    };
     const shouldRetireErrorWorker = (a) => {
       if (!a || a.name === ROUTER) return false;
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
-      return true;
+      if (getHerdSeen()[herdPaneKey(a)] === herdSigOf(a)) return true;
+      return hasNewerSameTopicTakeover(a);
     };
     const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
+    const activeErrPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "error" && !shouldRetireErrorWorker(a)).sort(compareLiveSession);
     const retiredErrPanes = state.agents.filter((a) => shouldRetireErrorWorker(a));
-    const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked" && !shouldRetireReadDoneWorker(a) && !shouldRetireErrorWorker(a));
+    const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked" && effectiveAgentStatus(a) !== "error" && !shouldRetireReadDoneWorker(a));
     const live = [...panes, ...visibleExt.filter(going)].sort(compareLiveSession);
-    const totalLive = live.length + blockedPanes.length;
+    const totalLive = live.length + blockedPanes.length + activeErrPanes.length;
     const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.pane_id ? effectiveAgentStatus(s) : s.status)).length;
     const liveCountText = !totalLive
       ? ""
@@ -844,9 +862,10 @@
     const streamItems = liveShown.map((s) => s.pane_id
       ? itemSpec(s, wtMap, entries, getHerdSeen)
       : (() => { const h = extRow(s); return { key: "x:" + s.id, sig: h, html: h }; })());
-    // Blocked rows stay pinned in full above the 8-row cap.
+    // Blocked & unread terminal-error rows stay pinned in full above the 8-row cap.
     const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
-    const liveItems = [...blockedItems, ...streamItems];
+    const activeErrItems = activeErrPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
+    const liveItems = [...blockedItems, ...activeErrItems, ...streamItems];
     const liveRest = Math.max(0, live.length - liveShown.length);
     if (live.length > LIVE_N) {
       const moreHtml = `<li><button type="button" class="more-row" data-act="live-more" aria-expanded="${liveAll}">${esc(liveAll ? tx("common.collapse", "收起") : tx("side.liveMore", "展开其余 {n} 个", { n: liveRest }))}</button></li>`;
@@ -891,7 +910,7 @@
           const dotHtml = t.stateBucket === "blocked"
             ? `<span class="dot blocked" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
             : t.stateBucket === "active"
-              ? `<span class="dot ${esc(t.effStatus || "working")}" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
+              ? `<span class="dot ${esc(t.effStatus === "retrying" ? "working" : (t.effStatus || "working"))}" title="${esc(t.stateLabel)}" aria-hidden="true"></span>`
               : (t.liveExt ? `<span class="dot ${esc(t.extStatus || "idle")}" title="${esc(EXT_STATE[t.extStatus] || tx("ext.st.running", "正在运行"))}" aria-hidden="true"></span>` : "");
           const subRaw = t.briefSnippet || t.subText || "";
           const html = `<li><a class="${itemCls}" href="${href}"${attrs} title="${esc(t.displayTitle)}">
@@ -973,7 +992,7 @@
     const railLiveEl = $("#rail-live");
     const railSepEl = $("#rail-live-sep");
     if (railLiveEl) {
-      const railItems = [...blockedPanes, ...live].sort(compareLiveSession).slice(0, 10);
+      const railItems = [...blockedPanes, ...activeErrPanes, ...live].sort(compareLiveSession).slice(0, 10);
       const wantSepHid = railItems.length === 0;
       if (railSepEl && railSepEl.hidden !== wantSepHid) railSepEl.hidden = wantSepHid;
       const monoOf = (str) => {
@@ -986,12 +1005,13 @@
           const lbl = title(s);
           const isW = isCollieOwned(s) && s.name !== ROUTER;
           const st = effectiveAgentStatus(s) || "idle";
-          const stTxt = STATUS_LABEL[st] || st;
-          const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(s) : "";
-          const todoTxt = st === "working" ? (formatSidebarTodo(s.todo)?.text || "") : "";
+          const railSt = st === "retrying" ? "working" : st;
+          const stTxt = STATUS_LABEL[railSt] || railSt;
+          const lastErr = st === "error" ? effectiveAgentLastError(s) : "";
+          const todoTxt = (st === "working" || st === "retrying") ? (formatSidebarTodo(s.todo)?.text || "") : "";
           const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
-          const cls = `sr-agent${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
-          const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
+          const cls = `sr-agent${railSt === "blocked" ? " is-blocked" : railSt === "error" ? " is-error" : ""}`;
+          const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(railSt)}" aria-hidden="true"></span></a>`;
           return { key: "rp:" + s.pane_id, sig: html, html };
         }
         const lbl = extName(s);

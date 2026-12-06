@@ -49,6 +49,7 @@ type workerAPIError struct {
 type workerStatusOverlay struct {
 	Status          string
 	LastError       string
+	RetryCount      int
 	OverrideWorking bool
 }
 
@@ -1667,7 +1668,7 @@ func (sp *Super) workerStatusOverrides() (byPane, byName map[string]workerStatus
 		}
 		staleMark, hasStale := sp.workerStaleWorking[w.Name]
 		overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID)
-		ov := workerStatusOverlay{Status: w.Status, LastError: w.LastError, OverrideWorking: overrideWorking}
+		ov := workerStatusOverlay{Status: w.Status, LastError: w.LastError, RetryCount: w.RetryCount, OverrideWorking: overrideWorking}
 		if w.PaneID != "" {
 			if byPane == nil {
 				byPane = map[string]workerStatusOverlay{}
@@ -1700,7 +1701,7 @@ func (sp *Super) workerStatusOverrideForPane(pane string) (workerStatusOverlay, 
 		if w.PaneID == pane || w.Name == pane {
 			staleMark, hasStale := sp.workerStaleWorking[w.Name]
 			overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID || staleMark.paneID == pane)
-			return workerStatusOverlay{Status: w.Status, LastError: w.LastError, OverrideWorking: overrideWorking}, true
+			return workerStatusOverlay{Status: w.Status, LastError: w.LastError, RetryCount: w.RetryCount, OverrideWorking: overrideWorking}, true
 		}
 	}
 	return workerStatusOverlay{}, false
