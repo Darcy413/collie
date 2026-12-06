@@ -851,6 +851,7 @@
   function applySuperThreadDomPatch(box, scroller, items, ctx) {
     let domMutated = false;
     let domLayoutChanged = false;
+    let patchFullRebuild = true;
     let newTailCollieEl = null;
     let pendingOptFlips = null;
     const savedInlineFocus = captureInlineInputFocus(box);
@@ -866,6 +867,7 @@
       const res = patchSuperThread(box, items, { onBeforeLayoutMutate: ctx.ensureLiveAnchor, allowEnterAnim, earlierPrepend, allowOptFlip, scroller });
       domMutated = res.mutated;
       domLayoutChanged = res.layoutChanged;
+      patchFullRebuild = !!res.fullRebuild;
       if (res.tailCollieEl) newTailCollieEl = res.tailCollieEl;
       if (res.optCollapseFlips?.length) pendingOptFlips = res.optCollapseFlips;
       if (domMutated) superDomGen++;
@@ -885,7 +887,27 @@
     }
     const needScrollWork = ctx.busyChanged || ctx.crewChanged || ctx.topBarChanged || ctx.shouldApplyUnreadAnchor || ctx.holdRestore || ctx.forceBottom;
     if (domMutated) {
-      hydrateRichContent(box);
+      if (!patchFullRebuild && box._collieNodes instanceof Map) {
+        const changedNodes = [];
+        for (const el of box._collieNodes.values()) {
+          if (!el || el.nodeType !== 1 || el.isConnected === false) continue;
+          if (!el._collieRichHydrated || el._collieRichHydratedSig !== el._collieSig) {
+            el._collieRichHydrated = true;
+            el._collieRichHydratedSig = el._collieSig;
+            changedNodes.push(el);
+          }
+        }
+        hydrateRichNodes(box, changedNodes);
+      } else {
+        hydrateRichContent(box);
+        if (box._collieNodes instanceof Map) {
+          for (const el of box._collieNodes.values()) {
+            if (!el || el.nodeType !== 1 || el.isConnected === false) continue;
+            el._collieRichHydrated = true;
+            el._collieRichHydratedSig = el._collieSig;
+          }
+        }
+      }
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
       syncActiveFileMarks(box, ctx.openFilePathNow);
       syncActiveThreadMarks(ctx.knownThreadInfo, { skipMenu: true });

@@ -2661,6 +2661,7 @@
     if (card) syncTablesBatch([card]);
   }
   const boundTableScrolls = new WeakSet();
+  const observedTableScrolls = new WeakSet();
   let tableRO = null;
   let _tablePending = new Set();
   let _tableBatchRAF = 0;
@@ -2701,18 +2702,33 @@
     }
     try { tableRO.observe(sc); } catch {}
   }
-  function hydrateTables(root) {
+  function tableContentSig(card, sc, tbl) {
+    const tbody = tbl?.tBodies?.[0] || tbl?.querySelector?.("tbody") || null;
+    const thead = tbl?.tHead || tbl?.querySelector?.("thead") || null;
+    const colsAttr = card.getAttribute?.("data-cols") ?? card.dataset?.cols ?? "";
+    const aria = sc.getAttribute?.("aria-label") || "";
+    const rowCount = tbody
+      ? (tbody.childElementCount ?? tbody.children?.length ?? -1)
+      : (tbl?.childElementCount ?? tbl?.children?.length ?? -1);
+    const headCols = thead?.firstElementChild?.childElementCount ?? thead?.firstElementChild?.children?.length ?? -1;
+    return `${colsAttr}|${aria}|${rowCount}|${headCols}`;
+  }
+  function hydrateTables(root, opts = null) {
     if (!root || typeof root.querySelectorAll !== "function") return;
     const cards = [];
     if (root.hasAttribute?.("data-table-card") || root.dataset?.tableCard !== undefined) cards.push(root);
     for (const c of root.querySelectorAll("[data-table-card]")) cards.push(c);
     if (!cards.length) return;
+    const forceSync = !!opts?.forceSync;
     const toSync = [];
     for (const card of cards) {
       const sc = card.querySelector?.(".md-table");
       if (!sc) continue;
+      const mobileWrapped = isMobileWrappedTable(card);
+      let newlyBound = false;
       if (!boundTableScrolls.has(sc)) {
         boundTableScrolls.add(sc);
+        newlyBound = true;
         sc.addEventListener?.("scroll", () => {
           const vp = card.querySelector?.("[data-table-vp]");
           vp?.classList?.add("is-scroll-ready");
@@ -2720,15 +2736,36 @@
           const k = getRichBlockKey(card, "table", "[data-table-card]");
           if (k) setRichUiState(k, sc.scrollLeft || 0);
         }, { passive: true });
-        if (!isMobileWrappedTable(card)) observeTableResize(sc);
       }
       if (!card._richHydrated) {
         card._richHydrated = true;
+        newlyBound = true;
         const k = getRichBlockKey(card, "table", "[data-table-card]");
         const saved = k ? richUiState.get(k) : 0;
         if (typeof saved === "number" && saved > 0) sc.scrollLeft = saved;
       }
-      if (!isMobileWrappedTable(card)) toSync.push(card);
+      if (mobileWrapped) {
+        sc._richTableSynced = false;
+        continue;
+      }
+      if (!observedTableScrolls.has(sc)) {
+        observedTableScrolls.add(sc);
+        observeTableResize(sc);
+        newlyBound = true;
+      }
+      const tbl = sc.querySelector?.("table") || null;
+      const contentSig = tableContentSig(card, sc, tbl);
+      const contentChanged = !sc._richTableSynced
+        || sc._richSyncTable !== tbl
+        || sc._richSyncSig !== contentSig
+        || sc._richSyncRawHtml !== card._rawOuterHtml;
+      if (newlyBound || contentChanged || forceSync) {
+        sc._richTableSynced = true;
+        sc._richSyncTable = tbl;
+        sc._richSyncSig = contentSig;
+        sc._richSyncRawHtml = card._rawOuterHtml;
+        toSync.push(card);
+      }
     }
     if (toSync.length) scheduleTableSync(toSync);
   }
@@ -2801,37 +2838,66 @@
     }
     try { codeRO.observe(pre); } catch {}
   }
-  function hydrateCodeBlocks(root) {
+  function codeBlockContentSig(block, pre, code) {
+    const total = block.getAttribute?.("data-total-lines") ?? block.dataset?.totalLines ?? "";
+    const openFence = block.getAttribute?.("data-stream-open-fence") || "";
+    const collapsed = block.classList?.contains?.("is-collapsed") ? "1" : "0";
+    const host = code || pre;
+    const childCount = host?.childNodes?.length ?? -1;
+    const lc = host?.lastChild || null;
+    const lastLen = lc
+      ? (typeof lc.length === "number" ? lc.length : (typeof lc.nodeValue === "string" ? lc.nodeValue.length : -1))
+      : (childCount <= 0 && typeof host?.textContent === "string" ? host.textContent.length : -1);
+    return `${total}|${openFence}|${collapsed}|${childCount}|${lastLen}`;
+  }
+  function hydrateCodeBlocks(root, opts = null) {
     if (!root || typeof root.querySelectorAll !== "function") return;
     const blocks = [];
     if (root.hasAttribute?.("data-code-block") || root.dataset?.codeBlock !== undefined) blocks.push(root);
     for (const b of root.querySelectorAll("[data-code-block]")) blocks.push(b);
     if (!blocks.length) return;
+    const forceSync = !!opts?.forceSync;
     const toSync = [];
     for (const block of blocks) {
+      if (block.hasAttribute?.("data-foldable") && !block._richHydrated) {
+        block._richHydrated = true;
+        const k = getRichBlockKey(block, "code", ".md-code[data-foldable]");
+        if (k && richUiState.has(k)) {
+          setCodeBlockExpanded(block, !!richUiState.get(k), false);
+        } else if (!SUPPORTS_UNTIL_FOUND && block.classList?.contains("is-collapsed")) {
+          const tail = block.querySelector?.(".code-tail");
+          if (tail) { tail.setAttribute?.("hidden", ""); tail.hidden = true; }
+        }
+      }
       const wrapped = isWrappedCodeBlock(block);
       const pre = block.querySelector?.(".md-code-body pre");
       if (wrapped) {
         block.classList?.remove("is-scrollable", "can-scroll-l", "can-scroll-r");
-      } else {
-        if (pre && !boundCodeScrolls.has(pre)) {
+        if (pre) pre._richCodeSynced = false;
+      } else if (pre) {
+        let newlyBound = false;
+        if (!boundCodeScrolls.has(pre)) {
           boundCodeScrolls.add(pre);
+          newlyBound = true;
           pre.addEventListener?.("scroll", () => {
             block.classList?.add("is-scroll-ready");
             syncCodeBlockScroll(block);
           }, { passive: true });
           observeCodeResize(pre);
         }
-        toSync.push(block);
-      }
-      if (!block.hasAttribute?.("data-foldable") || block._richHydrated) continue;
-      block._richHydrated = true;
-      const k = getRichBlockKey(block, "code", ".md-code[data-foldable]");
-      if (k && richUiState.has(k)) {
-        setCodeBlockExpanded(block, !!richUiState.get(k), false);
-      } else if (!SUPPORTS_UNTIL_FOUND && block.classList?.contains("is-collapsed")) {
-        const tail = block.querySelector?.(".code-tail");
-        if (tail) { tail.setAttribute?.("hidden", ""); tail.hidden = true; }
+        const code = pre.querySelector?.("code") || null;
+        const contentSig = codeBlockContentSig(block, pre, code);
+        const contentChanged = !pre._richCodeSynced
+          || pre._richSyncCode !== code
+          || pre._richSyncSig !== contentSig
+          || pre._richSyncRawHtml !== block._rawOuterHtml;
+        if (newlyBound || contentChanged || forceSync) {
+          pre._richCodeSynced = true;
+          pre._richSyncCode = code;
+          pre._richSyncSig = contentSig;
+          pre._richSyncRawHtml = block._rawOuterHtml;
+          toSync.push(block);
+        }
       }
     }
     if (toSync.length) scheduleCodeSync(toSync);
@@ -2856,9 +2922,9 @@
     if (!root || root.nodeType !== 1) return;
     observeThumbs(root);
     observeVideos(root);
-    hydrateCodeBlocks(root);
+    hydrateCodeBlocks(root, opts);
     hydrateDetails(root);
-    hydrateTables(root);
+    hydrateTables(root, opts);
     hydratePendingMath(root);
     observeRichVisuals(root);
     if (!opts?.skipScrollPin) reconcileThreadScrollPinFor(root);
@@ -2970,7 +3036,7 @@
     if (k) setRichUiState(k, !!det.open);
     if (det.closest?.("#super-thread")) compensateCollieAsyncAnchor(det);
     if (det.open) {
-      hydrateRichContent(det);
+      hydrateRichContent(det, { forceSync: true });
       if (!det._programmaticToggle) {
         const threadEl = det.closest?.(".thread");
         if (threadEl) scrollExpandedFoldIntoView(threadEl, det, det.querySelector?.("summary") || det);
