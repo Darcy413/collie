@@ -1860,44 +1860,27 @@
     else hostEl.appendChild(nextEl);
     return { layoutChanged: true };
   }
+  const CROSS_FLOOR_REPLY_GAP = 3;
+  const ICON_REPLY_JUMP_DOWN = `<svg class="mrj-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M4.5 9.25 8 12.75l3.5-3.5"/></svg>`;
   function computeCrossFloorReplyMap(entries, knownEntries = null) {
     const out = new Map();
     const list = Array.isArray(entries) ? entries : [];
     const hasKnown = Array.isArray(knownEntries) && knownEntries !== list;
-    const src = hasKnown ? knownEntries : list;
-    const byId = new Map();
-    for (const e of src) if (e?.id) byId.set(e.id, e);
-    if (hasKnown) for (const e of list) if (e?.id) byId.set(e.id, e);
-    const topicCache = new Map();
-    const topicOf = (e) => {
-      if (!e) return "";
-      if (!topicCache.has(e)) topicCache.set(e, effectiveEntryTopic(e, src, byId));
-      return topicCache.get(e);
-    };
-    const isCross = (talk, uIdx, cIdx) => {
-      const gap = cIdx - uIdx - 1;
-      if (gap <= 0) return false;
-      if (gap >= 3) return true;
-      const uT = topicOf(talk[uIdx]), cT = topicOf(talk[cIdx]);
-      if (topicsConflict(uT, cT)) return true;
-      const pT = cT || uT;
-      if (!pT) return false;
-      for (let j = uIdx + 1; j < cIdx; j++) if (topicsConflict(pT, topicOf(talk[j]))) return true;
-      return false;
-    };
-    const scan = (arr, userIdx, skipIds) => {
-      const talk = [], seenU = new Map();
+    const scan = (arr, renderedU, renderedIds) => {
+      const seenU = new Map();
+      let talkIdx = 0;
       for (const e of arr) {
         if (!e || isHiddenSuperEntry(e) || (e.role !== "user" && e.role !== "collie")) continue;
-        const idx = talk.length;
-        talk.push(e);
+        const idx = talkIdx++;
         if (e.role === "user") {
           if (e.id) seenU.set(e.id, idx);
-        } else if (e.id && (!skipIds || !skipIds.has(e.id))) {
+        } else if (e.id && (!renderedIds || !renderedIds.has(e.id))) {
           const tid = e.re?.entry || "";
-          if (!tid || out.has(tid) || (userIdx ? !userIdx.has(tid) : !seenU.has(tid))) continue;
+          if (!tid || out.has(tid) || (renderedU ? !renderedU.has(tid) : !seenU.has(tid))) continue;
           const uIdx = seenU.get(tid);
-          const ok = uIdx === undefined ? !!userIdx : (idx > uIdx && isCross(talk, uIdx, idx));
+          const ok = renderedU
+            ? (uIdx === undefined || idx > uIdx)
+            : (idx > uIdx && (idx - uIdx - 1) >= CROSS_FLOOR_REPLY_GAP);
           out.set(tid, ok ? { replyId: e.id, snippet: plainLine(e.text || "").slice(0, 64) } : null);
         }
       }
@@ -1918,10 +1901,10 @@
   }
   function renderUserReplyJumpHtml(replyJump) {
     if (!replyJump || !replyJump.replyId) return "";
-    const lbl = tx("collie.jumpToReply", "跳至回复");
+    const lbl = tx("collie.jumpToReply", "查看回复");
     const snip = (replyJump.snippet || "").trim();
-    const tip = snip ? tx("collie.jumpToReplyTitle", "跳至回复：{snip}", { snip }) : lbl;
-    return `<a class="mine-reply-jump" href="#" data-goto="${esc(replyJump.replyId)}" data-jump-reply="${esc(replyJump.replyId)}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="mrj-lbl">${esc(lbl)}</span><span class="mrj-arrow" aria-hidden="true">↓</span></a>`;
+    const tip = snip ? tx("collie.jumpToReplyTitle", "查看回复：{snip}", { snip }) : lbl;
+    return `<a class="mine-reply-jump" href="#" data-goto="${esc(replyJump.replyId)}" data-jump-reply="${esc(replyJump.replyId)}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="mrj-lbl">${esc(lbl)}</span>${ICON_REPLY_JUMP_DOWN}</a>`;
   }
   function patchUserReplyJumpInPlace(hostEl, curJump, replyJump, insertBeforeEl = null) {
     if (!hostEl) return { layoutChanged: false };
@@ -1935,9 +1918,9 @@
     const nextSig = replyJumpSig(replyJump);
     if (curJump && curJump._rjSig === nextSig) return { layoutChanged: false };
     if (curJump && curJump.parentNode === hostEl) {
-      const lbl = tx("collie.jumpToReply", "跳至回复");
+      const lbl = tx("collie.jumpToReply", "查看回复");
       const snip = (replyJump.snippet || "").trim();
-      const tip = snip ? tx("collie.jumpToReplyTitle", "跳至回复：{snip}", { snip }) : lbl;
+      const tip = snip ? tx("collie.jumpToReplyTitle", "查看回复：{snip}", { snip }) : lbl;
       if (curJump.dataset) {
         curJump.dataset.goto = replyJump.replyId;
         curJump.dataset.jumpReply = replyJump.replyId;
