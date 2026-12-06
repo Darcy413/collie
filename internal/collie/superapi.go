@@ -2188,6 +2188,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 	delete(sp.workerReadyAt, wk.Name)
 	delete(sp.workerSeenLive, wk.Name)
 	delete(sp.workerMissed, wk.Name)
+	delete(sp.workerReportState, wk.Name)
 	sp.clearWorkerBlockedLocked(wk.Name)
 	if wkCopy.PaneID != "" {
 		sp.recordRecentlyClosedPaneLocked(wkCopy.PaneID, now)

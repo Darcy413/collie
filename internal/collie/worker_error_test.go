@@ -697,24 +697,36 @@ func TestWorkerNormalReportRemainsDone(t *testing.T) {
 	}
 
 	// Worker calls `collie report` cleanly, then settles to "done" even though
-	// its screen discusses 502/429 test output.
+	// its screen discusses 502/429 test output inside a tool block before its
+	// closing reply.
 	if err := sp.Report("wk-ok", "Fixed 502 and 429 retry handling; all tests passed."); err != nil {
 		t.Fatalf("Report: %v", err)
 	}
-	mock.setPane("wk-ok", "done", "PASS TestWorker502\nAPI Error: 502 mock\n❯ ")
+	mock.setPane("wk-ok", "done", strings.Join([]string{
+		"⏺ Bash(go test ./...)",
+		"  ⎿ PASS TestWorker502",
+		"    API Error: 502 mock",
+		"● Fixed 502 and 429 retry handling; all tests passed.",
+		"❯ ",
+	}, "\n"))
 	sp.tick(ctx)
 
 	sp.mu.Lock()
 	w := sp.st.Workers["wk-ok"]
-	if w.Status != "done" || w.LastError != "" || w.RetryCount != 0 {
-		t.Fatalf("reported worker = (status=%q retry=%d last_error=%q), want done/0/empty", w.Status, w.RetryCount, w.LastError)
-	}
+	wStatus, wRetry, wErr := w.Status, w.RetryCount, w.LastError
+	var errEntries []*Entry
 	for _, e := range sp.st.Entries {
 		if e.Tone == "error" {
-			t.Fatalf("unexpected error entry after normal report: %+v", e)
+			errEntries = append(errEntries, e)
 		}
 	}
 	sp.mu.Unlock()
+	if wStatus != "done" || wErr != "" || wRetry != 0 {
+		t.Fatalf("reported worker = (status=%q retry=%d last_error=%q), want done/0/empty", wStatus, wRetry, wErr)
+	}
+	if len(errEntries) > 0 {
+		t.Fatalf("unexpected error entry after normal report: %+v", errEntries)
+	}
 
 	if mock.promptCount() != 0 {
 		t.Fatalf("reported worker triggered %d retries, want 0", mock.promptCount())
