@@ -35,7 +35,12 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Label = cleanWorkerLabel(body.Label)
-	body.Topic = cleanTopic(body.Topic)
+	topic, topicWarn, err := normalizeTopicInput(body.Topic)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	body.Topic = topic
 	session := ""
 	if body.Resume != "" {
 		old, err := s.sup.resumeFrom(body.Resume)
@@ -68,6 +73,10 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Task) == "" {
 		writeJSON(w, 400, map[string]any{"error": "task is required"})
+		return
+	}
+	if err := validateWorkerBrief(body.Task); err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
 	if !modelNameRe.MatchString(body.Model) || !modelNameRe.MatchString(body.Effort) {
@@ -139,6 +148,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if wk.OriginEntry != "" {
 		res["origin_entry"] = wk.OriginEntry
 	}
+	if topicWarn != "" {
+		res["warning"] = topicWarn
+	}
 	writeJSON(w, 202, res)
 }
 
@@ -149,6 +161,14 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		Thread string `json:"thread"`
 	}
 	if !decode(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, 400, map[string]any{"error": "text is required"})
+		return
+	}
+	if err := validateWorkerBrief(body.Text); err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
 	sp := s.sup

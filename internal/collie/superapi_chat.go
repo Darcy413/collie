@@ -429,6 +429,15 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "empty reply"})
 		return
 	}
+	if err := validateReplyCheckOptExclusion(body.Check, body.Options); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	topic, topicWarn, err := normalizeTopicInput(body.Topic)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	if strings.TrimSpace(body.ApprovalAction) != "" {
 		if _, ok := normalizeApprovalAction(body.ApprovalAction); !ok {
 			writeJSON(w, 400, map[string]any{"error": fmt.Sprintf("invalid approval_action %q (supported: feishu_reply | forge_comment | peer_send)", body.ApprovalAction)})
@@ -443,7 +452,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Label:   body.SourceLabel,
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
-	}, body.NoCopyOpen, body.Topic, body.Reversible)
+	}, body.NoCopyOpen, topic, body.Reversible)
 	if len(e.Options) > 0 && (strings.TrimSpace(body.ApprovalAction) != "" || strings.TrimSpace(body.ApprovalTarget) != "" || len(body.ApprovalOptions) > 0) {
 		_ = s.sup.SetApprovalScope(e.ID, body.ApprovalAction, body.ApprovalTarget, body.ApprovalOptions)
 	}
@@ -454,8 +463,8 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if e.Topic != "" {
 		res["topic"] = e.Topic
 	}
-	if warn != "" {
-		res["warning"] = warn
+	if mergedWarn := joinWarnings(topicWarn, warn); mergedWarn != "" {
+		res["warning"] = mergedWarn
 	}
 	writeJSON(w, 200, res)
 }
