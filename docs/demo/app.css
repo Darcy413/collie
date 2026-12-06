@@ -470,7 +470,6 @@ svg.eng-fill { fill: currentColor; stroke: none; }
   color: var(--fg-3); font-weight: 450; max-width: 240px; min-width: 0; overflow: hidden;
 }
 #d-model > .eng-meta { vertical-align: middle; }
-.chip .k > .eng-meta { max-width: 150px; }
 .muted { color: var(--fg-3); }
 .mono { font-family: var(--mono); }
 a { color: inherit; }
@@ -759,15 +758,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app.is-side-closing > .main { overflow: visible; }
   .app.is-side-opening > .main { overflow: visible; }
   .app.is-side-opening .d-head .d-title,
-  .app.is-side-closing .d-head .d-title,
-  .app.is-side-closing #crew { will-change: transform; }
-  /* Keep #crew chips visible at full opacity across collapse glide (#t21041). */
-  .app.is-side-closing #v-collie #crew .chip {
-    opacity: 1;
-    translate: 0 0;
-    scale: 1;
-    transition: none;
-  }
+  .app.is-side-closing .d-head .d-title { will-change: transform; }
   .app.is-side-opening > .side,
   .side.is-side-closing {
     display: flex !important;
@@ -818,7 +809,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .side-full { display: flex !important; }
   .brand-toggle .bt-ico { display: none; }
 }
-#crew { display: none !important; }
 @media (min-width: 761px) and (max-width: 1000px) {
   .app, .app.side-collapsed, .app.is-side-opening {
     --side-w: 54px;
@@ -3573,31 +3563,22 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .need .go { font-size: 12px; color: var(--fg-2); flex: none; margin-left: 8px; white-space: nowrap; }
 .need:hover .go { color: var(--fg); }
 
-.crew {
-  display: flex; align-items: center; gap: 6px; flex: none; min-width: 0;
-  height: var(--strip-h); padding: 0 14px;
-  overflow-x: auto; overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  border-bottom: 0;
-  scrollbar-width: none;
-  touch-action: pan-x;
-}
-.crew, .td-workers {
+.td-workers {
   --fade-size: 28px;
   --fade-dir: right;
   --fade-start-pos: 0;
   --fade-end-pos: 100%;
   scroll-padding-inline: var(--fade-size);
 }
-.crew.is-overflow, .td-workers.is-overflow {
+.td-workers.is-overflow {
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent 100%);
   mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent 100%);
   transition: --fade-start .16s ease, --fade-end .16s ease;
 }
-.crew.more-start, .td-workers.more-start { --fade-start: var(--fade-size); }
-.crew.more-end, .td-workers.more-end { --fade-end: var(--fade-size); }
+.td-workers.more-start { --fade-start: var(--fade-size); }
+.td-workers.more-end { --fade-end: var(--fade-size); }
 @supports (animation-timeline: scroll(self inline)) and (mask-composite: subtract) and (mask-clip: no-clip) {
-  .crew.is-overflow, .td-workers.is-overflow {
+  .td-workers.is-overflow {
     transition: none;
     mask:
       linear-gradient(#000, #000) no-clip subtract,
@@ -3607,7 +3588,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
     animation-timeline: scroll(self inline);
     animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
   }
-  .crew.is-overflow:dir(rtl), .td-workers.is-overflow:dir(rtl) {
+  .td-workers.is-overflow:dir(rtl) {
     --fade-dir: left;
     --fade-start-pos: 100%;
     --fade-end-pos: 0;
@@ -3822,122 +3803,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ss-clear { min-block-size: 32px; height: 32px; padding: 0 9px; font-size: 12.5px; }
   .ss-item { padding: 10px 12px; }
   .ss-foot-keys { display: none; }
-}
-.crew::-webkit-scrollbar { display: none; }
-.crew:empty { display: none; }
-@media (width > 760px) {
-  .crew .dot.working, .crew .dot.starting, .crew .dot.waiting {
-    width: 8px; height: 8px;
-    border: 0; background: var(--accent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-    animation: none;
-  }
-  .crew .dot.retrying {
-    width: 8px; height: 8px;
-    border: 0; background: var(--attn);
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--attn) 22%, transparent);
-    animation: none;
-  }
-  .crew .dot.working::after, .crew .dot.starting::after, .crew .dot.waiting::after, .crew .dot.retrying::after { content: none; animation: none; }
-}
-.chip {
-  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7.5px;
-  height: 27px; padding: 0 10.5px 0 9.5px;
-  border: 1px solid color-mix(in srgb, var(--line-2) 64%, var(--line)); border-radius: 999px;
-  font-size: 12px; line-height: 1; white-space: nowrap; text-decoration: none;
-  background: transparent; color: var(--fg-2);
-  opacity: 1; translate: 0 0; scale: 1;
-  transition: background .14s, border-color .14s, color .14s;
-}
-.chip:hover {
-  background: color-mix(in srgb, var(--bg-2) 76%, transparent);
-  border-color: var(--line-2); color: var(--fg);
-}
-.chip.is-blocked {
-  border-color: color-mix(in srgb, var(--attn) 45%, var(--line));
-  background: color-mix(in srgb, var(--attn-soft) 75%, transparent);
-}
-.chip.is-error {
-  border-color: color-mix(in oklab, var(--danger) 42%, var(--line));
-  background: color-mix(in oklab, var(--danger-soft) 82%, transparent);
-}
-.chip.is-retrying {
-  border-color: color-mix(in oklab, var(--attn) 42%, var(--line));
-  background: color-mix(in oklab, var(--attn-soft) 72%, transparent);
-}
-.crew[data-live="1"] .chip {
-  transition:
-    background .14s ease,
-    border-color .14s ease,
-    color .14s ease,
-    opacity 180ms var(--ease-out-expo),
-    translate 200ms var(--ease-out-expo),
-    scale 200ms var(--ease-out-expo);
-}
-@starting-style {
-  .crew[data-live="1"] .chip {
-    opacity: 0;
-    translate: -6px 0;
-    scale: .94;
-  }
-}
-.crew .chip[data-closing] {
-  opacity: 0;
-  translate: 0 -2px;
-  scale: .94;
-  pointer-events: none;
-  transition-duration: 150ms;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .crew .chip.ping-blocked .dot.blocked { position: relative; }
-  .crew .chip.ping-blocked .dot.blocked::before {
-    content: "";
-    position: absolute;
-    inset: -3px;
-    border-radius: 50%;
-    border: 1.5px solid var(--attn);
-    pointer-events: none;
-    animation: cm-chip-ping 480ms var(--ease-out-expo) forwards;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .crew[data-live="1"] .chip {
-    translate: 0 0;
-    scale: 1;
-    transition: background .14s ease, border-color .14s ease, color .14s ease;
-  }
-  @starting-style {
-    .crew[data-live="1"] .chip {
-      opacity: 1;
-      translate: 0 0;
-      scale: 1;
-    }
-  }
-  .crew .chip[data-closing] {
-    translate: 0 0;
-    scale: 1;
-    transition: none;
-  }
-}
-@keyframes cm-chip-ping {
-  0% { opacity: .85; transform: scale(.85); }
-  100% { opacity: 0; transform: scale(2.1); }
-}
-.chip:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: -2px; }
-.chip-name {
-  display: block; min-width: 0; color: var(--fg);
-  max-inline-size: 184px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.chip .k { color: var(--fg-3); font-family: var(--sans); font-size: 11px; flex: none; }
-.crew.is-no-kind { gap: 6px; }
-.crew.is-no-kind .chip { height: 26px; padding: 0 10px 0 9.5px; gap: 7.5px; }
-.crew.is-no-kind .chip .k { display: none; }
-@media (max-width: 760px) {
-  .crew, .crew.is-no-kind { gap: 6px; padding: 0 12px; }
-  .crew .chip, .crew.is-no-kind .chip { height: 27px; padding: 0 11px 0 10.5px; gap: 9px; }
-  .chip > .dot.working, .chip > .dot.starting { margin-inline: 1.5px 2px; }
-  .chip > .dot.retrying { margin-inline: 1.5px 2px; }
-  .chip-name { max-inline-size: 164px; }
 }
 @container collie-top (inline-size < 740px) {
   .head-text-btn { padding: 0 7px; gap: 3.5px; }
@@ -13859,7 +13724,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
-  #v-collie.has-notes #crew { margin-right: calc(var(--notes-right) + var(--notes-w) + 16px); }
   #v-collie.has-notes .thread,
   #v-collie.has-notes .working-row,
   #v-collie.has-notes .composer {

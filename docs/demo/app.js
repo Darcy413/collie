@@ -326,7 +326,7 @@
       const navIco = $("#nav-collie .nav-ico");
       if (navIco) navIco.innerHTML = collieAvatarImgHTML();
     } catch {}
-    for (const sel of ["#super-thread", "#crew", "#td-list"]) {
+    for (const sel of ["#super-thread", "#td-list"]) {
       const el = $(sel);
       if (el) { el._html = ""; el._sig = ""; }
     }
@@ -1837,8 +1837,8 @@
     positionPick();
   }, { capture: true, passive: true });
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
-  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "crew", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
-  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#crew,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
+  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
   let _screenSkipHost = null;
   const isNoSelectSubtree = (t) => {
     if (!t) return false;
@@ -2395,7 +2395,7 @@
     const vCollie = $("#v-collie");
     const collieActive = !!vCollie && !vCollie.hidden && !vCollie.classList?.contains("is-parked");
     if (collieActive) {
-      // Clear the entire Collie top chrome (header + restart bar + peer bar + crew).
+      // Clear the entire Collie top chrome (header + restart bar + peer bar).
       trackRect($("#v-collie .collie-top"));
       trackRect($("#collie-pending-bar"));
       trackRect($("#peer-req-bar"));
@@ -17200,163 +17200,6 @@
     }
   }
 
-  function patchCrewStrip(crew, active, onBeforeMutate) {
-    if (!crew) return false;
-    const abn = getAgentByName();
-    const items = active.map((w) => {
-      const pane = paneOf(w.name);
-      const liveA = abn.get(w.name) || (pane ? find(pane) : null);
-      const disp = workerDisplayName(w);
-      const badge = renderEngineModelBadge({
-        kind: w.kind || liveA?.kind || "",
-        run: resolveWorkerRunTuple(liveA, w, null),
-        machine: liveA?.machine ?? w.machine ?? "",
-        className: "eng-meta-sm",
-      });
-      const status = workerStatus(w);
-      const stLbl = STATUS_LABEL[status] || "";
-      const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(liveA, w) : "";
-      const metaTip = [w.name, badge.tip || engineDisplayName(w.kind), stLbl].filter(Boolean).join(" · ");
-      const goal = w.task ? extractGoalFromTask(w.task).goal : "";
-      const tipBase = goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip;
-      const tip = lastErr ? `${metaTip} — ${lastErr}` : tipBase;
-      const href = pane ? `#/p/${encodeURIComponent(pane)}` : "";
-      const sig = `${w.name}|${href}|${disp}|${badge.html}|${status}|${tip}`;
-      return { name: w.name, href, disp, badgeHtml: badge.html, status, tip, sig };
-    });
-    const crewSig = items.map((x) => x.sig).join("\n");
-    const chipCls = (st) => `chip${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
-    if (!canPatchSuperDom(crew)) {
-      const prevCrew = crew._html ?? crew.innerHTML;
-      const crewHTML = items.map((x) =>
-        `<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span>${x.badgeHtml ? `<span class="k">${x.badgeHtml}</span>` : ""}</a>`
-      ).join("");
-      const crewWillChange = crewHTML !== prevCrew;
-      if (crewWillChange && onBeforeMutate) onBeforeMutate();
-      return setHTML(crew, crewHTML) || crewWillChange;
-    }
-    if (crew._crewHydrated && crewSig === crew._crewSig) return false;
-    if (onBeforeMutate) onBeforeMutate();
-    let nodeMap = crew._crewNodes;
-    const isInitial = !crew._crewHydrated || !nodeMap;
-    if (isInitial) {
-      crew._crewHydrated = true;
-      nodeMap = new Map();
-      crew._crewNodes = nodeMap;
-      while (crew.firstChild) crew.removeChild(crew.firstChild);
-      const frag = document.createDocumentFragment();
-      for (const x of items) {
-        const el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${x.badgeHtml}</span></a>`);
-        if (!el) continue;
-        el._workerStatus = x.status;
-        el._chipSig = x.sig;
-        nodeMap.set(x.name, el);
-        frag.appendChild(el);
-      }
-      crew.appendChild(frag);
-      crew._crewSig = crewSig;
-      if (crew.dataset && !crew.dataset.live) {
-        if (typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(() => { if (crew.dataset) crew.dataset.live = "1"; });
-        } else {
-          crew.dataset.live = "1";
-        }
-      }
-      return true;
-    }
-    const nextNames = new Set(items.map((x) => x.name));
-    const canAnimateExit = !!crew.dataset?.live && !document.hidden && !prefersReducedMotion();
-    for (const [name, el] of [...nodeMap.entries()]) {
-      if (nextNames.has(name)) continue;
-      if (el.hasAttribute?.("data-closing")) continue;
-      if (!canAnimateExit || typeof el.getAnimations !== "function") {
-        if (el.parentNode === crew) crew.removeChild(el);
-        nodeMap.delete(name);
-        continue;
-      }
-      el.setAttribute("data-closing", "");
-      el.setAttribute("aria-hidden", "true");
-      el.tabIndex = -1;
-      const anims = el.getAnimations();
-      const finishExit = () => {
-        if (!el.hasAttribute?.("data-closing")) return;
-        preserveCollieChromeAnchor(() => {
-          if (el.parentNode === crew) crew.removeChild(el);
-          if (crew._crewNodes?.get(name) === el) crew._crewNodes.delete(name);
-          syncCrewCompact(crew);
-          crew._syncScrollFade?.();
-          syncCollieTopHeight();
-        });
-      };
-      if (!anims.length) {
-        finishExit();
-      } else {
-        Promise.race([
-          Promise.allSettled(anims.map((a) => a.finished)),
-          new Promise((r) => setTimeout(r, 240)),
-        ]).then(finishExit);
-      }
-    }
-    const nextNonClosing = (node) => {
-      let cur = node;
-      while (cur && cur.hasAttribute?.("data-closing")) cur = cur.nextElementSibling;
-      return cur;
-    };
-    let cursor = nextNonClosing(crew.firstElementChild);
-    for (const x of items) {
-      let el = nodeMap.get(x.name);
-      if (el) {
-        if (el.hasAttribute?.("data-closing")) {
-          el.removeAttribute("data-closing");
-          el.removeAttribute("aria-hidden");
-          el.removeAttribute("tabindex");
-        }
-        if (el._chipSig !== x.sig) {
-          const prevStatus = el._workerStatus || "";
-          if (x.href) el.setAttribute("href", x.href);
-          else el.removeAttribute("href");
-          if (el.title !== x.tip) el.title = x.tip;
-          const dotEl = el.querySelector?.(".dot");
-          const nextDotCls = `dot ${x.status}`;
-          if (dotEl && dotEl.className !== nextDotCls) dotEl.className = nextDotCls;
-          const nameEl = el.querySelector?.(".chip-name");
-          if (nameEl && nameEl.textContent !== x.disp) nameEl.textContent = x.disp;
-          const kindEl = el.querySelector?.(".k");
-          if (kindEl && kindEl.innerHTML !== x.badgeHtml) kindEl.innerHTML = x.badgeHtml;
-          el.classList?.toggle("is-blocked", x.status === "blocked");
-          el.classList?.toggle("is-error", x.status === "error");
-          el.classList?.toggle("is-retrying", x.status === "retrying");
-          if (x.status === "blocked" && prevStatus && prevStatus !== "blocked" && !document.hidden && !prefersReducedMotion()) {
-            el.classList?.remove("ping-blocked");
-            void el.offsetWidth;
-            el.classList?.add("ping-blocked");
-            if (el._pingTimer) clearTimeout(el._pingTimer);
-            el._pingTimer = setTimeout(() => {
-              el._pingTimer = 0;
-              el.classList?.remove("ping-blocked");
-            }, 540);
-          }
-          el._workerStatus = x.status;
-          el._chipSig = x.sig;
-        }
-      } else {
-        el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${x.badgeHtml}</span></a>`);
-        if (!el) continue;
-        el._workerStatus = x.status;
-        el._chipSig = x.sig;
-        nodeMap.set(x.name, el);
-      }
-      if (el === cursor) {
-        cursor = nextNonClosing(el.nextElementSibling);
-      } else {
-        if (cursor) crew.insertBefore(el, cursor);
-        else crew.appendChild(el);
-      }
-    }
-    crew._crewSig = crewSig;
-    return true;
-  }
-
   const ONB_CODES = ["not_installed", "auth", "region", "rate", "quota", "network", "launch_failed", "unknown"];
   const ONB_BADGE = {
     not_installed: { key: "collie.onb.failBadge.not_installed", zh: "引擎未安装" },
@@ -18667,7 +18510,7 @@
     return { busy, busyChanged };
   }
 
-  function syncSuperChrome(r, allEntries, wk, crew, opts, ctx) {
+  function syncSuperChrome(r, allEntries, wk, opts, ctx) {
     setText($("#router-kind"), KIND_LABEL[r.kind] || r.kind || "");
     const st = $("#router-status");
     const stCls = "status " + collieDot(r.status);
@@ -18692,11 +18535,7 @@
     const pauseLabel = sup.paused ? tx("collie.menuResume", "恢复投递") : tx("collie.menuPause", "暂停投递");
     $$('[data-act="pause"]').forEach((b) => setText(b, pauseLabel));
     if (view === "collie" && !cachePreAuth) renderTarget();
-    if (crew) {
-      crew.hidden = true;
-      if (crew.innerHTML) crew.innerHTML = "";
-    }
-    return { busy, busyChanged, crewChanged: false, topBarChanged };
+    return { busy, busyChanged, topBarChanged };
   }
 
   function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, { shouldApplyUnreadAnchor, atBottom }) {
@@ -19413,7 +19252,7 @@
     if (domMutated && savedInlineFocus) {
       restoreInlineInputFocus(box, savedInlineFocus);
     }
-    const needScrollWork = ctx.busyChanged || ctx.crewChanged || ctx.topBarChanged || ctx.shouldApplyUnreadAnchor || ctx.holdRestore || ctx.forceBottom;
+    const needScrollWork = ctx.busyChanged || ctx.topBarChanged || ctx.shouldApplyUnreadAnchor || ctx.holdRestore || ctx.forceBottom;
     if (domMutated) {
       if (!patchFullRebuild && box._collieNodes instanceof Map) {
         const changedNodes = [];
@@ -19686,11 +19525,11 @@
     if (activeJump?.phase === "settling") {
       activeJump.scheduleRecheck?.();
     } else if (!ctx.activeJumping && ctx.liveAnchor) {
-      const anchorSnap = (ctx.crewChanged || ctx.topBarChanged)
+      const anchorSnap = ctx.topBarChanged
         ? { ...ctx.liveAnchor, pinScreen: true, scrollTop: ctx.prevScrollTop }
         : { ...ctx.liveAnchor, scrollTop: ctx.prevScrollTop };
       applyCollieAnchor(scroller, anchorSnap);
-      if (ctx.crewChanged || ctx.topBarChanged) syncCollieResizeBaseline();
+      if (ctx.topBarChanged) syncCollieResizeBaseline();
       else syncCollieContentAnchor(scroller, anchorSnap);
     } else if (!ctx.activeJumping) {
       syncCollieContentAnchor(scroller);
@@ -19704,7 +19543,7 @@
     if (forceBottom && anchorWin) exitAnchorWindowToTail();
     const wantUnreadAnchor = !!opts?.unreadAnchor;
     const restore = opts?.restore || null;
-    const box = $("#super-thread"), wk = $("#super-working"), crew = $("#crew");
+    const box = $("#super-thread"), wk = $("#super-working");
     const scroller = box.parentElement;
     const drawerSideBySide = isDesktopThreadSideBySide();
     const activeInlineMain = (() => {
@@ -19768,7 +19607,7 @@
       ? () => { wkEnterSnap = captureWorkingEnterFlip(box, scroller, wk); }
       : null;
 
-    const { busy, busyChanged, crewChanged, topBarChanged } = syncSuperChrome(r, allEntries, wk, crew, opts, {
+    const { busy, busyChanged, topBarChanged } = syncSuperChrome(r, allEntries, wk, opts, {
       drawerSideBySide, wasWorking, wasSilentAck, prevBusy, ensureLiveAnchor, onBeforeWorkingShow,
     });
     const wkMountedNow = wasWkHidden && !wk.hidden;
@@ -19823,7 +19662,7 @@
       if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
         renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
         syncActiveFileMarks(box, openFilePathNow);
-        if (!busyChanged && !crewChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
+        if (!busyChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
           syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
           if (activeThreadRoot) syncThreadDrawer();
           updateSuperJump();
@@ -19840,7 +19679,7 @@
         _lastRenderedSuperEntries = allEntries.slice();
         const patched = applySuperThreadDomPatch(box, scroller, items, {
           opts, force, wantUnreadAnchor, restore, suppressAutoBottom, shouldApplyUnreadAnchor,
-          drawerFreezeMain, atBottom, ensureLiveAnchor, busyChanged, crewChanged, topBarChanged,
+          drawerFreezeMain, atBottom, ensureLiveAnchor, busyChanged, topBarChanged,
           holdRestore, forceBottom, knownEntries, knownThreadInfo, openFilePathNow,
         });
         newTailCollieEl = patched.newTailCollieEl;
@@ -19850,7 +19689,7 @@
       }
       reconcileSuperScroll(scroller, box, {
         opts, allEntries, forceBottom, holdRestore, atBottom, suppressAutoBottom,
-        shouldApplyUnreadAnchor, activeJumping, crewChanged, topBarChanged,
+        shouldApplyUnreadAnchor, activeJumping, topBarChanged,
         liveAnchor, prevScrollTop, newTailCollieEl,
       });
     } finally {
@@ -19870,21 +19709,6 @@
         markProgrammaticScroll();
       }
     }
-  }
-  function syncCrewCompact(crew) {
-    if (!crew) return;
-    const count = crew.children?.length || 0;
-    const cw = crew.clientWidth || 0;
-    crew.classList.remove("is-no-kind", "is-tight");
-    crew.style?.removeProperty?.("--crew-chip-max");
-    if (!count || cw <= 0) {
-      crew._syncScrollFade?.();
-      return;
-    }
-    if ((crew.scrollWidth || 0) > cw + 2) {
-      crew.classList.add("is-no-kind");
-    }
-    crew._syncScrollFade?.();
   }
   $("#super-thread")._loadMore = () => canLoadOlder() && loadOlder();
   {
@@ -20419,26 +20243,6 @@
         syncFade();
       }
     };
-    bindHorizontalStrip($("#crew"));
-    {
-      const crewEl = $("#crew");
-      if (crewEl) {
-        crewEl.addEventListener("click", (e) => {
-          const a = e.target.closest("a.chip[data-worker]");
-          if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-          if (view !== "collie") return;
-          e.preventDefault();
-          openWorkerDrawer({ worker: a.dataset.worker });
-        });
-        let crewFitRAF = 0;
-        const scheduleCrewFit = () => {
-          if (crewFitRAF || isLayoutGliding()) return;
-          crewFitRAF = requestAnimationFrame(() => { crewFitRAF = 0; if (!isLayoutGliding()) syncCrewCompact(crewEl); });
-        };
-        if (typeof ResizeObserver === "function") new ResizeObserver(scheduleCrewFit).observe(crewEl);
-        else addEventListener("resize", scheduleCrewFit, { passive: true });
-      }
-    }
     bindHorizontalStrip($("#td-workers"));
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
@@ -36316,6 +36120,37 @@
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const EXT_STATE = new Proxy(EXT_STATE_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("ext.st." + p, t[p]) : t[p]; } });
   const LIVE_BUSY_STATUS = new Set(["working", "waiting", "starting", "retrying"]);
+  const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
+  // Maintain the minimal dominating set (<= 5 entries sorted by created desc) per
+  // normalized topic so hasNewerSameTopicTakeover answers any (name, pane_id, created)
+  // exclusion query in O(1) while staying equivalent to a full scan of sup.workers.
+  function addTopicTakeoverCandidate(bucket, cand) {
+    let pos = bucket.length;
+    while (pos > 0 && bucket[pos - 1].created < cand.created) pos--;
+    bucket.splice(pos, 0, cand);
+    const k0 = bucket[0];
+    let aAlive = !!k0.name, aName = k0.name, aPane = null;
+    let bAlive = !!k0.paneId, bPane = k0.paneId, bName = null;
+    let write = 1;
+    for (let i = 1; i < bucket.length && (aAlive || bAlive); i++) {
+      const c = bucket[i];
+      const aReaches = aAlive && c.name !== aName && (aPane === null || c.paneId !== aPane);
+      const bReaches = bAlive && c.paneId !== bPane && (bName === null || c.name !== bName);
+      if (!aReaches && !bReaches) continue;
+      bucket[write++] = c;
+      if (aAlive && c.name !== aName) {
+        if (!c.paneId) aAlive = false;
+        else if (aPane === null) aPane = c.paneId;
+        else if (aPane !== c.paneId) aAlive = false;
+      }
+      if (bAlive && c.paneId !== bPane) {
+        if (!c.name) bAlive = false;
+        else if (bName === null) bName = c.name;
+        else if (bName !== c.name) bAlive = false;
+      }
+    }
+    bucket.length = write;
+  }
   const LIVE_KEY_COLLATOR = typeof Intl !== "undefined" && Intl.Collator
     ? new Intl.Collator("en", { numeric: true })
     : null;
@@ -36397,18 +36232,38 @@
     // closed it) or a newer same-topic worker has taken over — after which it
     // retires quietly into 散养的 so it stays reviewable without nagging.
     // "retrying" is handled automatically and keeps a calm running row in 工作中.
-    const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
     const errTopicKeyOf = (a) => normalizeTopicKey(findWorkerForAgent(a)?.topic || a?.topic || "");
+    let takeoverByTopic = null;
+    const getTakeoverByTopic = () => {
+      if (takeoverByTopic) return takeoverByTopic;
+      takeoverByTopic = new Map();
+      for (const w of (sup.workers || [])) {
+        if (!w || w.ended || w.name === ROUTER) continue;
+        const key = normalizeTopicKey(w.topic);
+        if (!key) continue;
+        if (!ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) continue;
+        const cand = {
+          created: parseCreatedMs(w.created_at) || 0,
+          name: w.name || "",
+          paneId: w.pane_id || "",
+        };
+        const bucket = takeoverByTopic.get(key);
+        if (!bucket) takeoverByTopic.set(key, [cand]);
+        else addTopicTakeoverCandidate(bucket, cand);
+      }
+      return takeoverByTopic;
+    };
     const hasNewerSameTopicTakeover = (a) => {
       const key = errTopicKeyOf(a);
       if (!key) return false;
+      const bucket = getTakeoverByTopic().get(key);
+      if (!bucket) return false;
       const mine = liveCreatedMs(a);
-      for (const w of (sup.workers || [])) {
-        if (!w || w.ended || w.name === ROUTER) continue;
-        if ((w.name && w.name === a.name) || (w.pane_id && w.pane_id === a.pane_id)) continue;
-        if (normalizeTopicKey(w.topic) !== key) continue;
-        if ((parseCreatedMs(w.created_at) || 0) <= mine) continue;
-        if (ERR_TAKEOVER_STATUS.has(workerStatus(w) || "")) return true;
+      for (let i = 0; i < bucket.length; i++) {
+        const w = bucket[i];
+        if (w.created <= mine) return false;
+        if ((w.name && w.name === a.name) || (w.paneId && w.paneId === a.pane_id)) continue;
+        return true;
       }
       return false;
     };
@@ -36421,10 +36276,24 @@
       if (getHerdSeen()[herdPaneKey(a)] === herdSigOf(a)) return true;
       return hasNewerSameTopicTakeover(a);
     };
-    const blockedPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked").sort(compareLiveSession);
-    const activeErrPanes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "error" && !shouldRetireErrorWorker(a)).sort(compareLiveSession);
-    const retiredErrPanes = state.agents.filter((a) => shouldRetireErrorWorker(a));
-    const panes = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) !== "blocked" && effectiveAgentStatus(a) !== "error" && !shouldRetireReadDoneWorker(a));
+    const blockedPanes = [];
+    const activeErrPanes = [];
+    const retiredErrPanes = [];
+    const panes = [];
+    for (const a of (state.agents || [])) {
+      if (!a || a.name === ROUTER) continue;
+      const st = effectiveAgentStatus(a);
+      if (st === "blocked") {
+        blockedPanes.push(a);
+      } else if (st === "error") {
+        if (shouldRetireErrorWorker(a)) retiredErrPanes.push(a);
+        else activeErrPanes.push(a);
+      } else if (!shouldRetireReadDoneWorker(a)) {
+        panes.push(a);
+      }
+    }
+    blockedPanes.sort(compareLiveSession);
+    activeErrPanes.sort(compareLiveSession);
     const live = [...panes, ...visibleExt.filter(going)].sort(compareLiveSession);
     const totalLive = live.length + blockedPanes.length + activeErrPanes.length;
     const busy = live.filter((s) => LIVE_BUSY_STATUS.has(s.pane_id ? effectiveAgentStatus(s) : s.status)).length;
@@ -39177,7 +39046,7 @@
     term?.blur();
   }
 
-  function computeScreenDelta(prevLines, lines, visRows, cols = 120, cursor = null, prevCursorOffBottom = false) {
+  function computeScreenDelta(prevLines, lines, visRows, cols = 120, cursor = null, prevCursorOffBottom = false, prevBufLines = screenBufLines) {
     const N = lines.length;
     if (!prevLines || !prevLines.length) {
       const cur = resolveScreenCursor(lines, visRows, cols, cursor, true);
@@ -39199,10 +39068,10 @@
         if (cursor && typeof cursor === "object") {
           const cur = resolveScreenCursor(lines, visRows, cols, cursor, false);
           if (cur.seq) {
-            return { kind: "patch", out: "\x1b[?25l\x1b[?7l" + cur.seq, bufLines: screenBufLines, cursorOffBottom: cur.offBottom };
+            return { kind: "patch", out: "\x1b[?25l\x1b[?7l" + cur.seq, bufLines: prevBufLines, cursorOffBottom: cur.offBottom };
           }
         }
-        return { kind: "noop", out: "", bufLines: screenBufLines, cursorOffBottom: prevCursorOffBottom };
+        return { kind: "noop", out: "", bufLines: prevBufLines, cursorOffBottom: prevCursorOffBottom };
       }
       const vpStart = Math.max(0, N - visRows);
       if (firstDiff >= vpStart) {
@@ -39219,7 +39088,7 @@
         return {
           kind: "patch",
           out: `\x1b[?25l\x1b[?7l${patches}${cur.seq}`,
-          bufLines: screenBufLines,
+          bufLines: prevBufLines,
           cursorOffBottom: cur.offBottom,
         };
       }
@@ -39242,13 +39111,13 @@
           body += "\r\n\x1b[0m" + lines.slice(M).join("\r\n\x1b[0m");
         }
         if (!body) {
-          return { kind: "noop", out: "", bufLines: screenBufLines, cursorOffBottom: prevCursorOffBottom };
+          return { kind: "noop", out: "", bufLines: prevBufLines, cursorOffBottom: prevCursorOffBottom };
         }
         const cur = resolveScreenCursor(lines, visRows, cols, cursor, true);
         return {
           kind: "append",
           out: "\x1b[?25l\x1b[?7l" + body + cur.seq,
-          bufLines: Math.min(visRows + TERM_SCROLLBACK, screenBufLines + (N - M)),
+          bufLines: Math.min(visRows + TERM_SCROLLBACK, prevBufLines + (N - M)),
           cursorOffBottom: cur.offBottom,
         };
       }
@@ -39272,12 +39141,12 @@
         if (prevCursorOffBottom) body += `\x1b[${Math.min(M, visRows)};1H`;
         if (!lastSame) body += `\r\x1b[0m\x1b[2K${lines[overlap - 1]}`;
         if (N > overlap) body += "\r\n\x1b[0m" + lines.slice(overlap).join("\r\n\x1b[0m");
-        if (!body) return { kind: "noop", out: "", bufLines: screenBufLines, cursorOffBottom: prevCursorOffBottom };
+        if (!body) return { kind: "noop", out: "", bufLines: prevBufLines, cursorOffBottom: prevCursorOffBottom };
         const cur = resolveScreenCursor(lines, visRows, cols, cursor, true);
         return {
           kind: "append",
           out: "\x1b[?25l\x1b[?7l" + body + cur.seq,
-          bufLines: Math.min(visRows + TERM_SCROLLBACK, screenBufLines + (N - overlap)),
+          bufLines: Math.min(visRows + TERM_SCROLLBACK, prevBufLines + (N - overlap)),
           cursorOffBottom: cur.offBottom,
         };
       }
@@ -39345,8 +39214,8 @@
     const visRows = desiredTermRows(el, paneRows, term.options.fontSize !== prevFs);
     const needResize = cols !== term.cols || visRows !== term.rows;
     const delta = (!prevScreenLines || needResize)
-      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false)
-      : computeScreenDelta(prevScreenLines, lines, visRows, cols, f.cursor, screenCursorOffBottom);
+      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false, screenBufLines)
+      : computeScreenDelta(prevScreenLines, lines, visRows, cols, f.cursor, screenCursorOffBottom, screenBufLines);
 
     if (delta.kind === "full") {
       if (prevScreenLines || needResize) term.reset();
@@ -40501,6 +40370,33 @@
     }
     return null;
   }
+  const earlierScrollTargets = new WeakMap();
+  function unregisterEarlierScroller(el) {
+    if (!el || !el._earlierScrollers) return;
+    for (const sc of el._earlierScrollers) {
+      if (sc && earlierScrollTargets.get(sc) === el) {
+        earlierScrollTargets.delete(sc);
+      }
+    }
+    el._earlierScrollers = null;
+  }
+  function registerEarlierScroller(el) {
+    if (!el) return;
+    unregisterEarlierScroller(el);
+    const targets = [];
+    const addTarget = (node) => {
+      if (!node || typeof node !== "object" || targets.includes(node)) return;
+      targets.push(node);
+      earlierScrollTargets.set(node, el);
+    };
+    addTarget(el);
+    if (typeof el.closest === "function") addTarget(scroller(el));
+    const parent = el.parentElement;
+    if (parent && parent !== document.body && parent !== document.documentElement) {
+      addTarget(parent);
+    }
+    el._earlierScrollers = targets;
+  }
   function resetEarlier(el, url, identityKey = null) {
     if (!el) return;
     const sameIdentity = !!(identityKey && el._earlierIdentity && el._earlierIdentity === identityKey && url);
@@ -40508,6 +40404,7 @@
       el._earlierURL = url;
       el._earlierFailed = false;
       el._loadMore = () => { if (el._earlierTerminal) return; el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); };
+      registerEarlierScroller(el);
       return;
     }
     el._earlierGen = (el._earlierGen || 0) + 1;
@@ -40522,6 +40419,8 @@
     clearEarlierLoadTimers(el);
     cancelThreadScrollPin(el);
     el._loadMore = url && (() => { if (el._earlierTerminal) return; el._earlierFailed = false; if (earlierCursor(el) > 0) loadEarlier(el); });
+    if (url) registerEarlierScroller(el);
+    else unregisterEarlierScroller(el);
   }
 
   async function loadEarlier(el, opts = null) {
@@ -40789,15 +40688,11 @@
     }
   }
   document.addEventListener("scroll", (ev) => {
-    if (performance.now() < programmaticScrollUntil) return;
     const s = ev.target;
-    if (!(s instanceof Element)) return;
-    const superBox = $("#super-thread");
-    if (superBox && superBox.parentElement === s) return;
-    const el = s._loadMore
-      ? s
-      : (s.querySelector?.(".thread") ? [...s.querySelectorAll(".thread")].find((t) => t._loadMore && (t.parentElement === s || scroller(t) === s)) : null);
-    if (!el) return;
+    if (!s || typeof s !== "object") return;
+    const el = earlierScrollTargets.get(s);
+    if (!el || !el._loadMore) return;
+    if (performance.now() < programmaticScrollUntil) return;
     if (s.scrollTop >= 40 || s.scrollHeight <= s.clientHeight + 100) return;
     el._loadMore();
   }, { capture: true, passive: true });
@@ -40947,6 +40842,7 @@
     input.value = b.dataset.text;
     form.requestSubmit();
   });
+  // ───────────────────────────── one agent: thread render & patch
   const SUBAGENT_TOOL_RE = /^(?:invoke_subagent|agent|task|spawn_agent)$/i;
   const UUID_FULL_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const SUBAGENT_ID_RE = /"(?:conversationId|agentId|conversation_id|agent_id)"\s*:\s*"([^"]+)"/;
@@ -53553,8 +53449,6 @@
     if (view === "collie") syncNotebookVisibility({ immediate: true });
     if (modeChanged && view === "collie") {
       syncCollieTopHeight();
-      const crewEl = $("#crew");
-      if (crewEl && (nextOv || sideCollapsed)) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
       reanchorCollieOnViewportChange(true);
     }
   }
@@ -53625,10 +53519,6 @@
       document.body?.classList?.toggle("side-collapsed", want);
       if (view === "collie") {
         syncCollieTopHeight();
-        if (want) {
-          const crewEl = $("#crew");
-          if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
-        }
         if (noGlideSnap) {
           applyColliePos(sc, noGlideSnap);
           syncCollieResizeBaseline();
@@ -53657,7 +53547,6 @@
     const activeViewEl = $(".view:not([hidden]):not(.is-parked)") || col;
     const headPushEls = [
       activeViewEl?.querySelector?.(".d-head .d-title"),
-      want && view === "collie" ? $("#crew") : null,
     ].filter((e) => e?.style);
     const sideFullEl = sideEl.querySelector?.(".side-full");
     const sideRailEl = sideEl.querySelector?.(".side-rail");
@@ -53785,10 +53674,6 @@
         if (_sideGlideGen !== glideGen || _sideGlideCleanup) return;
         if (view === "collie") {
           syncCollieTopHeight();
-          if (want) {
-            const crewEl = $("#crew");
-            if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
-          }
           flushPostGlideRichSync();
           if (sc) {
             scheduleUnparkSuperRows(sc);
@@ -54206,10 +54091,6 @@
     if (!notesPane) return;
     let h = typeof measuredH === "number" && measuredH > 0 ? Math.round(measuredH) : Math.round($("#v-collie .collie-top")?.offsetHeight || 0);
     if (!h) return;
-    if (isWideNotesViewport()) {
-      const crewH = Math.round($("#crew")?.offsetHeight || 0);
-      if (crewH > 0 && h > crewH) h -= crewH;
-    }
     if (h !== _lastCollieTopH) { _lastCollieTopH = h; notesPane.style.setProperty("--collie-top-h", h + "px"); }
     if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
   }
@@ -58858,12 +58739,9 @@
     }
     const visRows = desiredWdTermRows(wdScreenEl, paneRows, cellStale);
     const needResize = cols !== wdTerm.cols || visRows !== wdTerm.rows;
-    const savedBuf = screenBufLines;
-    screenBufLines = wdScreenBufLines;
     const delta = (!wdPrevScreenLines || needResize)
-      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false)
-      : computeScreenDelta(wdPrevScreenLines, lines, visRows, cols, f.cursor, wdScreenCursorOffBottom);
-    screenBufLines = savedBuf;
+      ? computeScreenDelta(null, lines, visRows, cols, f.cursor, false, wdScreenBufLines)
+      : computeScreenDelta(wdPrevScreenLines, lines, visRows, cols, f.cursor, wdScreenCursorOffBottom, wdScreenBufLines);
     if (delta.kind === "full") {
       if (wdPrevScreenLines || needResize) wdTerm.reset();
       if (needResize) wdTerm.resize(cols, visRows);
