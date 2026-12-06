@@ -1419,7 +1419,10 @@
   };
   const ICON_EDIT_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const ICON_RECEIPT_CHK = `<svg class="rr-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
-  const ICON_SILENT_PAW = `<svg class="ack-paw" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="7.2" cy="9.2" rx="1.9" ry="2.5" transform="rotate(-14 7.2 9.2)"/><ellipse cx="12" cy="7.2" rx="1.95" ry="2.6"/><ellipse cx="16.8" cy="9.2" rx="1.9" ry="2.5" transform="rotate(14 16.8 9.2)"/><path d="M12 11.7c-2.6 0-4.9 2.1-4.9 4.5 0 1.5 1.1 2.5 2.5 2.5 1 0 1.7-.4 2.4-.4s1.4.4 2.4.4c1.4 0 2.5-1 2.5-2.5 0-2.4-2.3-4.5-4.9-4.5z"/></svg>`;
+  const PAW_SVG_INNER = `<ellipse cx="7.2" cy="9.2" rx="1.9" ry="2.5" transform="rotate(-14 7.2 9.2)"/><ellipse cx="12" cy="7.2" rx="1.95" ry="2.6"/><ellipse cx="16.8" cy="9.2" rx="1.9" ry="2.5" transform="rotate(14 16.8 9.2)"/><path d="M12 11.7c-2.6 0-4.9 2.1-4.9 4.5 0 1.5 1.1 2.5 2.5 2.5 1 0 1.7-.4 2.4-.4s1.4.4 2.4.4c1.4 0 2.5-1 2.5-2.5 0-2.4-2.3-4.5-4.9-4.5z"/>`;
+  const ICON_SILENT_PAW = `<svg class="ack-paw" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
+  const ICON_MSG_PAW = `<svg class="ms-paw" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
+  const ICON_MSG_PAW_BREATH = `<svg class="ms-paw is-breathing" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
   function renderSilentAckSlotHtml(entryId = "", opts = null) {
     const noted = tx("collie.silentAck.noted", "已记下");
     const aria = tx("collie.silentAck.aria", "Collie 已静默记下");
@@ -1563,7 +1566,7 @@
       if (reason === "paused") {
         const lbl = tx("collie.msgState.paused", "已暂停");
         const actLbl = ms.busy ? tx("collie.msgState.resuming", "恢复中…") : tx("collie.msgState.resume", "恢复投递");
-        return `<div class="silent-ack-slot is-msg-state" data-msg-state="queued" data-msg-reason="paused"><span class="msg-state is-queued is-paused"><span class="ms-dot" aria-hidden="true"></span><span class="ms-txt">${esc(lbl)}</span><span class="ms-sep" aria-hidden="true">·</span><button type="button" class="ms-act" data-msg-resume="1"${ms.busy ? " disabled" : ""}>${esc(actLbl)}</button></span></div>`;
+        return `<div class="silent-ack-slot is-msg-state" data-msg-state="queued" data-msg-reason="paused"><span class="msg-state is-queued is-paused">${ICON_MSG_PAW}<span class="ms-txt">${esc(lbl)}</span><span class="ms-sep" aria-hidden="true">·</span><button type="button" class="ms-act" data-msg-resume="1"${ms.busy ? " disabled" : ""}>${esc(actLbl)}</button></span></div>`;
       }
       const lbl = reason === "rotating"
         ? tx("collie.msgState.rotating", "交接后处理")
@@ -1572,7 +1575,7 @@
           : tx("collie.msgState.queued", "排队中");
       const reasonAttr = reason ? ` data-msg-reason="${esc(reason)}"` : "";
       const clsExtra = reason ? ` is-${esc(reason)}` : "";
-      return `<div class="silent-ack-slot is-msg-state" data-msg-state="queued"${reasonAttr}><span class="msg-state is-queued${clsExtra}"><span class="ms-dot" aria-hidden="true"></span><span class="ms-txt">${esc(lbl)}</span></span></div>`;
+      return `<div class="silent-ack-slot is-msg-state" data-msg-state="queued"${reasonAttr}><span class="msg-state is-queued${clsExtra}">${ICON_MSG_PAW}<span class="ms-txt">${esc(lbl)}</span></span></div>`;
     }
     if (ms.kind === "processing") {
       const retrying = ms.reason === "retrying";
@@ -1581,9 +1584,9 @@
         : tx("collie.msgState.processingAria", "Collie 正在处理");
       if (retrying) {
         const lbl = tx("collie.msgState.retrying", "重试中");
-        return `<div class="silent-ack-slot is-msg-state" data-msg-state="processing" data-msg-reason="retrying"><span class="msg-state is-processing is-retrying" role="status" aria-label="${esc(aria)}" title="${esc(aria)}"><span class="ms-dot is-breathing" aria-hidden="true"></span><span class="ms-txt">${esc(lbl)}</span></span></div>`;
+        return `<div class="silent-ack-slot is-msg-state" data-msg-state="processing" data-msg-reason="retrying"><span class="msg-state is-processing is-retrying" role="status" aria-label="${esc(aria)}" title="${esc(aria)}">${ICON_MSG_PAW_BREATH}<span class="ms-txt">${esc(lbl)}</span></span></div>`;
       }
-      return `<div class="silent-ack-slot is-msg-state" data-msg-state="processing"><span class="msg-state is-processing is-dot-only" role="status" aria-label="${esc(aria)}" title="${esc(aria)}"><span class="ms-dot is-breathing" aria-hidden="true"></span></span></div>`;
+      return `<div class="silent-ack-slot is-msg-state" data-msg-state="processing"><span class="msg-state is-processing is-paw-only" role="status" aria-label="${esc(aria)}" title="${esc(aria)}">${ICON_MSG_PAW_BREATH}</span></div>`;
     }
     if (ms.kind === "missed") {
       const lbl = tx("collie.msgState.missed", "未处理");
@@ -1628,7 +1631,7 @@
       }
     }
     if (ms.kind === "processing" && !ms.reason && curSlot && curSlot.dataset?.msgState === "processing" && !curSlot.dataset?.msgReason) {
-      const span = curSlot.querySelector?.(".msg-state.is-processing.is-dot-only");
+      const span = curSlot.querySelector?.(".msg-state.is-processing.is-paw-only");
       if (span) {
         const aria = tx("collie.msgState.processingAria", "Collie 正在处理");
         if (span.title !== aria) span.title = aria;
