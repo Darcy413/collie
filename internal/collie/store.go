@@ -79,6 +79,7 @@ type Worker struct {
 	AskSilenced       bool      `json:"ask_silenced,omitempty"`
 	ReportAt          time.Time `json:"report_at,omitempty"`
 	Ended             bool      `json:"ended,omitempty"`
+	EndedAt           time.Time `json:"ended_at,omitzero"`
 	// Stopped records an explicit `collie stop` so herdr pane-recovery polling
 	// never resurrects the worker or fires follow-up failure alerts.
 	Stopped bool `json:"stopped,omitempty"`
@@ -106,6 +107,14 @@ type Worker struct {
 	// cwdFallbackNote holds an in-memory notice when spawn fell back to home (~)
 	// because the requested cwd did not exist and could not be created.
 	cwdFallbackNote string
+}
+
+// markEnded preserves the first end time across repeated stops and later cleanup.
+func (w *Worker) markEnded(at time.Time) {
+	if !w.Ended {
+		w.EndedAt = at
+	}
+	w.Ended = true
 }
 
 const (

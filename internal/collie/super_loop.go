@@ -561,6 +561,7 @@ func (sp *Super) tick(parent context.Context) {
 			// herdr restored its pane (a herdr restart or update): it's back.
 			if a, ok := live[w.Name]; ok && w.Status == "gone" && w.PaneID != "" && !sp.isRecentlyClosedPaneLocked(a.Pane, now) && (a.Pane == w.PaneID || machineOf(a.Pane) == wMachine) {
 				w.Ended, w.Status, w.PaneID = false, a.Status, a.Pane
+				w.EndedAt = time.Time{}
 				if sp.workerSeenLive == nil {
 					sp.workerSeenLive = map[string]bool{}
 				}
@@ -642,7 +643,8 @@ func (sp *Super) tick(parent context.Context) {
 				delete(sp.workerWatchdog, w.Name)
 				delete(sp.lastScreen, w.Name)
 				sp.clearWorkerBlockedLocked(w.Name)
-				w.Ended, w.Status = true, "gone"
+				w.markEnded(now)
+				w.Status = "gone"
 				if strings.TrimSpace(w.Session) != "" {
 					goneArchives = append(goneArchives, goneArchive{wk: *w, subs: sp.workerSubscribersLocked(w.Name)})
 				}

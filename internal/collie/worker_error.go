@@ -1003,13 +1003,13 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	sp.clearWorkerBlockedLocked(name)
 	errMsg := formatWorkerCLIAuthError(kind)
 	w.Status = "error"
-	w.Ended = true
 	w.LastError = errMsg
 	w.Note = errMsg
 	if w.Session == "" {
 		w.StartupFailed = true
 	}
 	now := time.Now()
+	w.markEnded(now)
 	w.IdleSince = &now
 	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	sp.ingestLocked("worker", thread, name, formatWorkerCLIAuthTrigger(name, kind, rule), "", "", name)
