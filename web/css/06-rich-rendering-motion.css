@@ -51,6 +51,7 @@
 }
 .reply-more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .reply-opt.reply-opt-delegate {
+  gap: 5px;
   padding: 5px 10px;
   border-color: transparent;
   background: transparent;
@@ -60,6 +61,17 @@
   line-height: 1.35;
   white-space: nowrap;
 }
+.reply-opt.reply-opt-delegate .reply-delegate-paw {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: block;
+  fill: currentColor;
+  stroke: none;
+  opacity: .84;
+  transform-origin: center;
+  transition: transform .16s ease-out, opacity .14s ease;
+}
 .reply-opt.reply-opt-delegate .reply-opt-txt {
   white-space: nowrap;
 }
@@ -68,8 +80,24 @@
   border-color: color-mix(in oklab, var(--line-2) 72%, transparent);
   color: var(--fg);
 }
+.reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw {
+  transform: rotate(3deg);
+  opacity: 1;
+}
 .reply-opt.reply-opt-delegate:not(:disabled):active {
   background: color-mix(in oklab, var(--fg) 9%, transparent);
+}
+.reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw {
+  transform: rotate(-2deg) scale(.95);
+}
+@media (prefers-reduced-motion: reduce) {
+  .reply-opt.reply-opt-delegate .reply-delegate-paw {
+    transition: none;
+  }
+  .reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw,
+  .reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw {
+    transform: none;
+  }
 }
 @media (prefers-contrast: more) {
   .reply-opt.reply-opt-delegate {
@@ -81,6 +109,10 @@
   .reply-opt.reply-opt-delegate {
     border-color: ButtonBorder;
     color: ButtonText;
+  }
+  .reply-opt.reply-opt-delegate .reply-delegate-paw {
+    fill: ButtonText;
+    opacity: 1;
   }
   .reply-opt.reply-opt-delegate:focus-visible {
     outline-color: Highlight;
@@ -212,6 +244,7 @@
 @media (pointer: coarse) {
   .reply-more-btn { min-block-size: 44px; padding: 0 13px; font-size: 13.5px; }
   .reply-opt.reply-opt-delegate { min-block-size: 44px; padding: 9px 12px; font-size: 13.5px; border-radius: 18px; }
+  .reply-opt.reply-opt-delegate .reply-delegate-paw { width: 14px; height: 14px; }
   .reply-inline {
     --ri-fs: 16px; --ri-min-h: 32px; --ri-pad: 4px 0;
     min-block-size: 44px; padding: 5px 6px 5px 14px; border-radius: 22px;

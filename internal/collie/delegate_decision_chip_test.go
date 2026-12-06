@@ -186,11 +186,15 @@ for (const [label, app] of [["web/app.js", webAppSrc], ["docs/demo/app.js", demo
   assert.ok(app.includes("const DELEGATE_DECISION_COPY = Object.freeze("), label + ": single copy constant exists");
   assert.ok(app.includes('zh: "就决定交给你了"') && app.includes('en: "Your call"'), label + ": constant holds zh/en copy");
   assert.ok(app.includes("function shouldShowDelegateDecisionBtn("), label + ": eligibility helper exists");
+  assert.ok(app.includes('const PAW_SVG_INNER = \x60<g transform="rotate(-16 12 12)">'), label + ": shared PAW_SVG_INNER applies unified -16deg playful tilt across all UI paws");
+  assert.ok(app.includes("const ICON_DELEGATE_PAW =") && app.includes('class="reply-delegate-paw"'), label + ": delegate paw icon constant exists");
   assert.ok(app.includes('class="reply-opt reply-opt-delegate"'), label + ": delegate chip uses .reply-opt.reply-opt-delegate");
 }
 for (const [label, css] of [["web/app.css", webCssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(css.includes(".reply-opt.reply-opt-delegate {"), label + ": base delegate chip style exists");
   assert.ok(css.includes("border-color: transparent;") && css.includes("background: transparent;"), label + ": muted ghost borderless rest state");
+  assert.ok(css.includes(".reply-opt.reply-opt-delegate .reply-delegate-paw") && !css.includes("transform: rotate(-16deg);"), label + ": delegate paw inherits SVG tilt without double rotation");
+  assert.ok(css.includes(".reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw") && css.includes("transform: rotate(3deg);"), label + ": tilted paw icon subtle +3deg hover straighten exists");
   assert.ok(css.includes(".reply-opt.reply-opt-delegate:not(:disabled):hover"), label + ": hover wash state exists");
   assert.ok(css.includes(".reply-opt.reply-opt-delegate { min-block-size: 44px;"), label + ": coarse pointer 44px target exists");
   assert.ok(css.includes(".reply-opt.reply-opt-delegate { border-radius: 18px; white-space: nowrap; }"), label + ": mobile nowrap rule exists");
@@ -382,6 +386,7 @@ async function runSuite(label, appSrc, i18nSrc) {
   assert.equal(T.shouldShowDelegateDecisionBtn(normalCard, normalCard.options, [normalCard]), true, label + ": normal 2-opt card eligible");
   const zhHtml = T.replyOptsMarkup(normalCard, 0, [normalCard], new Set(["e1"]));
   assert.ok(zhHtml.includes('class="reply-opt reply-opt-delegate" data-opt="就决定交给你了" data-delegate-opt="1"'), label + ": zh delegate button rendered");
+  assert.ok(zhHtml.includes('class="reply-delegate-paw"'), label + ": zh delegate button renders tilted paw SVG");
   assert.ok(zhHtml.indexOf("reply-more-btn") < zhHtml.indexOf("reply-opt-delegate"), label + ": delegate chip sits at end of option row after add-note");
 
   sandbox.CollieI18n.setLang("en");
