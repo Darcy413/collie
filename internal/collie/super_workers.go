@@ -251,6 +251,11 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	delete(sp.workerSeenLive, name)
 	delete(sp.workerMissed, name)
 	sp.st.Workers[name] = w
+	if explicitOrigin == "" && (by == "" || by == routerName) {
+		if trig := sp.uniqueRunningTimerTurnTriggerLocked(); trig != nil {
+			sp.markTimerRunDispatchedLocked(trig, name, cleanIntentSummary(task), sp.now())
+		}
+	}
 	if subscribe {
 		th := sp.threadLocked(thread)
 		if !contains(th.Subscribers, name) {

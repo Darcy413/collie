@@ -604,7 +604,22 @@ func (sp *Super) fireDueTimersLocked(now time.Time) {
 			at := now
 			t.LastRun = &at
 			t.advance(now)
-			sp.ingestLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
+			trig := sp.ingestLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
+			if trig != nil {
+				t.FireCount++
+				run := TimerRun{
+					TriggerID: trig.ID,
+					FiredAt:   at,
+					Status:    timerRunStatusRunning,
+				}
+				if trig.Status == "ignored" {
+					end := at
+					run.EndedAt = &end
+					run.Status = timerRunStatusSilent
+				}
+				t.Runs = prependTimerRun(t.Runs, run)
+				sp.changed()
+			}
 		}
 	}
 }
@@ -2164,6 +2179,9 @@ func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, word
 		if tok := strings.TrimSpace(t.ApprovalToken); tok != "" {
 			fmt.Fprintf(&b, "  [approval_token: %s — valid for one confirmed external send via --confirm=%s or --approval-token %s]\n", tok, tok, tok)
 		}
+		if timerID, rKinds := timerRunTargetsForTrigger(t); timerID != "" || len(rKinds) > 0 {
+			fmt.Fprintf(&b, "  [if replying to this scheduled check, include `--re #%s`]\n", t.ID)
+		}
 		text := formatTriggerBody(target, t, bin)
 		b.WriteString(indent(text, "  "))
 		b.WriteString("\n")
@@ -2462,6 +2480,9 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		for _, t := range list {
 			if t != nil && t.ID != "" {
 				deliveredIDs = append(deliveredIDs, t.ID)
+				if t.Source == "timer" {
+					sp.markTimerRunDispatchedLocked(t, target, firstLine(t.Text), now)
+				}
 			}
 		}
 		sp.recordWorkerPromptLocked(target, prompt)

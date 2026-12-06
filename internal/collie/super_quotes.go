@@ -597,6 +597,10 @@ func (sp *Super) quoteLocked(id string) *Quote {
 		return &Quote{Who: "你", Text: humanText(t.Text)}
 	case "timer":
 		return &Quote{Who: "定时", Text: t.Text}
+	case "system":
+		if _, rKinds := timerRunTargetsForTrigger(t); len(rKinds) > 0 {
+			return &Quote{Who: "定时", Text: routineQuoteLabel(t.Ref)}
+		}
 	case "webhook:feishu":
 		if strings.HasPrefix(strings.TrimSpace(t.Text), feishuGroupFeedbackTag) {
 			who := "群反馈"

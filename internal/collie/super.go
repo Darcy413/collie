@@ -174,17 +174,18 @@ type workerRuntime struct {
 // dreamHandover tracks memory handover, nightly/manual dream consolidation,
 // scheduled routines, and hub self-update restart window gates. Guarded by Super.mu.
 type dreamHandover struct {
-	handover                  *handover         // set while the router writes its memory before a fresh session
-	pendingHandoverRetryAfter time.Time         // backoff gate before retrying auto-handover for pending router config
-	dream                     *dreamRun         // set while Collie sleeps and a dream session tidies its memory
-	activeDreamPending        bool              // persisted active_dream marker waiting for restart cleanup
-	dreamRetryAfter           time.Time         // backoff gate before retrying a deferred nightly dream
-	dreamNightlyRetries       int               // deferred nightly dream attempts used today
-	dreamRetryDay             string            // local YYYY-MM-DD for dreamNightlyRetries
-	routineDates              map[string]string // official routine kind → last evaluated local YYYY-MM-DD
-	proactiveState            *routineState     // cached multi-run daytime state for proactive_checkin
-	hubUpdating               bool              // set while Hub self-update has reserved an idle restart window
-	hubRestartWaiters         int               // count of Hub self-update restart paths currently waiting for an active dream to finish
+	handover                  *handover                // set while the router writes its memory before a fresh session
+	pendingHandoverRetryAfter time.Time                // backoff gate before retrying auto-handover for pending router config
+	dream                     *dreamRun                // set while Collie sleeps and a dream session tidies its memory
+	activeDreamPending        bool                     // persisted active_dream marker waiting for restart cleanup
+	dreamRetryAfter           time.Time                // backoff gate before retrying a deferred nightly dream
+	dreamNightlyRetries       int                      // deferred nightly dream attempts used today
+	dreamRetryDay             string                   // local YYYY-MM-DD for dreamNightlyRetries
+	routineDates              map[string]string        // official routine kind → last evaluated local YYYY-MM-DD
+	routineStates             map[string]*routineState // official routine kind → cached routineState (incl. recent runs)
+	proactiveState            *routineState            // cached multi-run daytime state for proactive_checkin
+	hubUpdating               bool                     // set while Hub self-update has reserved an idle restart window
+	hubRestartWaiters         int                      // count of Hub self-update restart paths currently waiting for an active dream to finish
 }
 
 // deliveryQueue tracks router delivery in-flight/ack/debounce/wake state,
@@ -793,6 +794,7 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	}
 	sp.cancelRouterRetryLocked()
 	sp.clearBlockedTriggersLocked()
+	sp.attributeTimerReplyLocked(reID, effReID, e.ID, text, sp.now())
 	e.feishuOriginChain = originChain
 	e.SourceLabel = sm.Label
 	e.SourceURL = sm.URL

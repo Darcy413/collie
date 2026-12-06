@@ -1464,6 +1464,8 @@
     ].join("|");
   }
 
+  let pendingJumpEntry = null;
+
   function route() {
     closePick();
     closeDirPick(false);
@@ -1522,6 +1524,10 @@
         const wantThread = pendingOpenThread;
         pendingOpenThread = null;
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+      } else if (next === "collie" && pendingJumpEntry) {
+        const wantEntry = pendingJumpEntry;
+        pendingJumpEntry = null;
+        jumpToEntry(wantEntry);
       }
       return;
     }
@@ -1615,7 +1621,9 @@
       pendingOpenWorker = null;
       const wantThread = pendingOpenThread;
       pendingOpenThread = null;
-      const savedThread = !wantThread && wasExistingIdx ? threadByIdx.get(navCur) : null;
+      const wantEntry = pendingJumpEntry;
+      pendingJumpEntry = null;
+      const savedThread = !wantThread && !wantEntry && wasExistingIdx ? threadByIdx.get(navCur) : null;
       const superEl = $("#super-thread");
       const sc = superEl?.parentElement || null;
       const needRebuild = !superBodyKey || (canPatchSuperDom(superEl) && !superEl?.firstElementChild);
@@ -1675,13 +1683,19 @@
         openWorkerDrawer(wantWorker);
       } else if (wantThread?.rootId) {
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+      } else if (wantEntry) {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => { if (view === "collie") jumpToEntry(wantEntry); });
+        } else {
+          jumpToEntry(wantEntry);
+        }
       } else if (savedThread?.rootId) {
         openThreadDrawer(savedThread.rootId, "", savedThread.anchorId || savedThread.rootId, {
           restoreScrollTop: savedThread.scrollTop,
           immediate: true,
         });
       }
-      if (!narrow() && ($("#super-search")?.hidden ?? true) && !activeThreadRoot && !activeWorkerKey && !openInlineDecisionId) $("#super-input").focus({ preventScroll: true });
+      if (!narrow() && ($("#super-search")?.hidden ?? true) && !activeThreadRoot && !activeWorkerKey && !openInlineDecisionId && !wantEntry) $("#super-input").focus({ preventScroll: true });
     }
     if (!cachePreAuth) {
       if (next === "auto") openAuto(saved);
