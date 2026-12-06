@@ -542,6 +542,7 @@
       }
       if (Array.isArray(e.options)) h = Math.imul(h ^ (e.options.length + 53), 16777619);
       if (Array.isArray(e.switch_options)) h = Math.imul(h ^ (e.switch_options.length + 71), 16777619);
+      if (e.approval_action) h = fnvHashStr(h, e.approval_action);
       if (e.text) {
         const s = e.text, len = s.length;
         h = Math.imul(h ^ len, 16777619);

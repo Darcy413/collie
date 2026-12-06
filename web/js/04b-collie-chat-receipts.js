@@ -71,7 +71,9 @@
       const newOptText = pickedTextOf(newPicked);
       if (!oldOptText || oldOptText !== newOptText) return null;
       if (oldVal && newVal && (oldVal.textContent || "") !== (newVal.textContent || "")) return null;
-    } else if (!oldPicked && !newPicked && oldR.classList.contains("is-replied") && newR.classList.contains("is-replied")) {
+    } else if (!oldPicked && !newPicked && oldR.classList.contains("is-replied") === newR.classList.contains("is-replied")
+      && !oldR.classList.contains("is-dismissed") && !newR.classList.contains("is-dismissed")
+      && !oldR.classList.contains("is-superseded") && !newR.classList.contains("is-superseded")) {
       const ov = (oldVal?.textContent || "").trim();
       const nv = (newVal?.textContent || "").trim();
       if (!ov || ov !== nv) return null;
@@ -1020,6 +1022,76 @@
     return { state: "dismissed", text: "", at: "", sending: false, inPlace: false };
   }
   const INLINE_PILL_FIXED_W = 340;
+  const DELEGATE_DECISION_COPY = Object.freeze({
+    key: "collie.delegateDecision",
+    zh: "就决定交给你了",
+    en: "Your call",
+  });
+  const DELEGATE_OPT_DUP_RE = /(?:就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\b(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))\b)/i;
+  const DELEGATE_HIGH_RISK_PROSE_RE = /(?:发群|群发|发到(?:群|飞书|slack|github|gitlab|邮件|频道)|发给(?:对方|群|大家|全员|团队|用户|客户|同事|外部|作者|好友|联系人)|外发|对外发[送布]|群公告|推群|推送到群|回复群|回复对方|发邮件|发送邮件|发表评论|发评论|发信|确认发[送布出]?|立即发[送布出信]|直接发[送布出]|发送草稿|发版|正式发[版布]|打\s*tag|创建\s*release|推(?:送到?)?\s*(?:github|远程|远端|origin|main|master|线上)|强推|强制推送|上线|部署到?(?:线上|生产)|热替|删除|删库|删表|强删|清空|清除全部|覆盖|覆写|销毁|抹除|擦除|卸载|合并|合入\s*(?:main|master|主干|主分支)|强制重置|回滚线上|停服|下线|注销|吊销|撤销权限|付款|支付|转账|扣款|打款|下单|购买|充值|退款|提现|结算|签约|批准|审批通过|\b(?:confirm\s+(?:send|sending|delete|deletion|merge|publish|release|payment|purchase|transfer|overwrite|deploy)|send\s+(?:now|draft|email|mail|message|reply|to\s+group|externally)|post\s+(?:comment|reply|notice|announcement)|broadcast|notify\s+(?:group|team|all|users|customers)|release|deploy(?:\s+to\s+prod(?:uction)?)?|ship\s+to\s+prod|force[\s-]?push|git\s+push|push\s+(?:to\s+)?(?:origin|remote|main|master|github|prod(?:uction)?)|merge(?:\s+(?:pr|mr|branch|into|to|now|code))?|delete|purge|wipe|clear\s+all|erase|destroy|drop\s+(?:table|database|collection)|truncate|overwrite|hard\s+reset|rm\s+-rf|uninstall|revoke|terminate|shut\s*down|pay|payment|purchase|checkout|transfer\s+(?:funds|money)|refund|billing|approve\s+(?:send|payment|expense|access|request|release|merge)|grant\s+access|rotate\s+(?:key|secret|token))\b)/i;
+  const DELEGATE_HIGH_RISK_OPT_RE = /(?:^(?:发送|发出|发出去|发回复|回复对方|发布|上线|合并|删除|清空|覆盖|付款|支付|转账|下单|确认发送|确认删除|确认合并|确认覆盖|确认付款|确认支付|确认上线|确认发布|批准|通过审批)$|发送(?:消息|回复|邮件|草稿|评论|通知|公告)|确认(?:发送|执行|删除|合并|覆盖|付款|支付|发布|上线)|^(?:send|send\s+it|post|post\s+it|publish|merge|delete|wipe|clear|overwrite|pay|approve|confirm)$)/i;
+  function delegateDecisionLabel() {
+    const fallback = curLang() === "en" ? DELEGATE_DECISION_COPY.en : DELEGATE_DECISION_COPY.zh;
+    return tx(DELEGATE_DECISION_COPY.key, fallback);
+  }
+  function normalizeDecisionOptionText(raw) {
+    return String(raw || "")
+      .replace(/[*_`~]/g, "")
+      .trim()
+      .replace(/^[「『"'\[\(（【]+|[」』"'\])）】.。!！?？:：;；…~～]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+  function isDelegateDecisionOption(raw) {
+    const norm = normalizeDecisionOptionText(raw);
+    if (!norm) return false;
+    if (norm === normalizeDecisionOptionText(DELEGATE_DECISION_COPY.zh)
+      || norm === normalizeDecisionOptionText(DELEGATE_DECISION_COPY.en)
+      || norm === normalizeDecisionOptionText(delegateDecisionLabel())) {
+      return true;
+    }
+    return DELEGATE_OPT_DUP_RE.test(norm);
+  }
+  function stripDecisionCodeFences(raw) {
+    return String(raw || "").replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, "\n");
+  }
+  function hasExternalApprovalContext(e, allEntries = null) {
+    if (!e || typeof e !== "object") return false;
+    if (String(e.approval_action || "").trim()) return true;
+    if (String(e.ref || "").startsWith("peer:")) return true;
+    if (e.source_label || e.source_url || e.re?.source_label || e.re?.source_url) return true;
+    const reId = String(e.re?.entry || "").trim();
+    if (reId && Array.isArray(allEntries)) {
+      const refEntry = allEntries.find((x) => x && x.id === reId);
+      if (refEntry && (refEntry.source_label || refEntry.source_url || String(refEntry.approval_action || "").trim() || String(refEntry.ref || "").startsWith("peer:"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function isHighRiskDecisionCard(e, optList) {
+    for (let i = 0; i < optList.length; i++) {
+      const raw = String(optList[i] || "").trim();
+      const norm = normalizeDecisionOptionText(raw);
+      if (DELEGATE_HIGH_RISK_PROSE_RE.test(raw) || DELEGATE_HIGH_RISK_OPT_RE.test(norm)) return true;
+    }
+    const topic = String(e?.topic || "").trim();
+    if (topic && DELEGATE_HIGH_RISK_PROSE_RE.test(topic)) return true;
+    const prose = stripDecisionCodeFences(e?.text || "").trim();
+    if (prose && DELEGATE_HIGH_RISK_PROSE_RE.test(prose)) return true;
+    return false;
+  }
+  function shouldShowDelegateDecisionBtn(e, optList, allEntries = null) {
+    if (!e || e.role !== "collie" || !e.id) return false;
+    if (!Array.isArray(optList) || optList.length < 2) return false;
+    if (Array.isArray(e.switch_options) && e.switch_options.length > 0) return false;
+    if (e.tone === "quota-switch" || e.tone === "peer-note") return false;
+    if (optList.some((o) => isDelegateDecisionOption(o))) return false;
+    if (hasExternalApprovalContext(e, allEntries)) return false;
+    if (isHighRiskDecisionCard(e, optList)) return false;
+    return true;
+  }
   function inlinePillLayout(text) {
     const raw = String(text || "");
     const lines = raw.split("\n");
@@ -1041,6 +1113,7 @@
         && (e.pick?.state === "receded" || optimisticallyReceded(e.id, allEntries));
       if (isPending || isReceded) {
         const isSwitchCard = Array.isArray(e.switch_options) && e.switch_options.length > 0;
+        const showDelegate = !isSwitchCard && shouldShowDelegateDecisionBtn(e, optList, allEntries);
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
         const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && (inDrawer || !narrow());
@@ -1050,7 +1123,7 @@
         const filesSig = savedFiles.length
           ? savedFiles.map((f) => `${f.id || ""}:${f.uploading ? 1 : 0}:${f.pct || 0}:${f.err || ""}:${f.thumb ? 1 : 0}`).join(",")
           : "";
-        return `dec|${curLang()}|${e.id}|sw:${isSwitchCard ? 1 : 0}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
+        return `dec|${curLang()}|${e.id}|sw:${isSwitchCard ? 1 : 0}|del:${showDelegate ? 1 : 0}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -1091,8 +1164,13 @@
         const recCls = isReceded ? " is-receded" : "";
         const filesHtml = renderInlineFilesHtml(e.id);
         const canSend = !!(savedDraft.trim() || savedFiles.length);
+        const showDelegate = shouldShowDelegateDecisionBtn(e, optList, allEntries);
+        const delegateLbl = showDelegate ? delegateDecisionLabel() : "";
+        const delegateHtml = showDelegate
+          ? `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${esc(delegateLbl)}" data-delegate-opt="1"><span class="reply-opt-txt">${esc(delegateLbl)}</span></button>`
+          : "";
         return `<div class="decision-wrap${recCls}${inlineOpen ? " is-inline-open" : ""}" data-decision="${esc(e.id)}"><div class="reply-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form></div></div>`;
+          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button>${delegateHtml}<form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {

@@ -230,6 +230,10 @@ type Entry struct {
 	// Marked by Collie (--reversible) when an --opt decision is safely reversible
 	// and eligible for one-click batch "apply recommended" of its first option.
 	Reversible bool `json:"reversible,omitempty"`
+	// ApprovalAction records an explicit external-write approval scope bound via
+	// --approval-action / SetApprovalScope ("feishu_reply", "forge_comment",
+	// "peer_send", or "external" when target/options were explicitly scoped).
+	ApprovalAction string `json:"approval_action,omitempty"`
 	// External chat channel that originated this entry (e.g. "feishu"), empty for Web UI.
 	Channel string `json:"channel,omitempty"`
 	// ClientMsgID echoes the sender's idempotency token so optimistic UI entries
