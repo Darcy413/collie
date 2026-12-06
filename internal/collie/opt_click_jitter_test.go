@@ -39,6 +39,21 @@ assert.ok(/oldOpts\?\.classList\?\.contains\?\.\("reply-receipt"\) && newOpts\?\
 // is-sending is driven by renderSuper / the receipt patch.
 const manualStripCount = appSrc.split('el.classList.remove("is-sending")').length - 1;
 assert.equal(manualStripCount, 0, "A3: no manual receipt is-sending classList.remove may remain, got " + manualStripCount);
+// Paw anti-blink + tightened tap/receipt fade + static 28px pill geometry preservation:
+assert.ok(!cssSrc.includes(".reply-receipt.is-sending { opacity: .72; }"), "receipt capsule must not dim whole pill during .is-sending");
+assert.ok(!cssSrc.includes(".inplace-receipt.is-sending { opacity: .72; }"), "in-place receipt capsule must not dim whole pill during .is-sending");
+assert.ok(cssSrc.includes('.reply-receipt[data-just-settled="1"]:is(.is-queued, [data-paw-breathed="1"]):not(.is-processing):not(.is-sending) .rr-ico {\n    animation: none;\n  }'),
+  "already-breathed or queued settled receipt must suppress cm-paw-settle blink-out");
+const pawSettleKf = cssSrc.match(/@keyframes cm-paw-settle\s*\{[\s\S]*?\n\}/)?.[0] || "";
+assert.ok(pawSettleKf.includes("opacity: .35") && !pawSettleKf.includes("opacity: 0"), "cm-paw-settle must start from .35 opacity to avoid cold-start black-out");
+const optTapKf = cssSrc.match(/@keyframes cm-opt-tap\s*\{[\s\S]*?\n\}/)?.[0] || "";
+assert.ok(optTapKf.includes("opacity: 1; transform: scale(.98);") && optTapKf.includes("opacity: 0; transform: scale(.98);") && !optTapKf.includes(".965"),
+  "cm-opt-tap must fade smoothly without secondary scale(.965) rebound");
+const receiptInKf = cssSrc.match(/@keyframes cm-receipt-in\s*\{[\s\S]*?\n\}/)?.[0] || "";
+assert.ok(receiptInKf.includes("opacity: 0") && receiptInKf.includes("opacity: 1") && !receiptInKf.includes("transform"),
+  "cm-receipt-in must use pure opacity fade without vertical lift/scale bounce");
+const receiptSummaryBlock = cssSrc.match(/\.reply-receipt:not\(\.is-dismissed\):not\(\.is-superseded\)\s*>\s*summary\s*\{[\s\S]*?\}/)?.[0] || "";
+assert.ok(receiptSummaryBlock.includes("min-block-size: 28px;"), "static .reply-receipt > summary min-block-size must stay 28px untouched");
 // B2: the option row wraps whole capsules (flex-wrap) with center alignment;
 // long option labels wrap naturally inside .reply-opt / .reply-opt-txt (never
 // truncated with ellipsis on narrow phones) with 18px soft pill radius and
@@ -666,6 +681,7 @@ const LONG_OPT = "这是一个特别长的候选选项标签，用来验证胶�
   assert.equal(r1AfterLocal, r1, "A2: local state reconciliation must reuse the SAME receipt <details> node");
   assert.equal(r1AfterLocal.querySelector(".rr-ico path"), r1Path, "A2: the SVG paw path node is preserved (settle animation must not restart)");
   assert.equal(r1AfterLocal.getAttribute("data-just-settled"), "1", "A2: the existing settle hook is preserved on the reused node");
+  assert.equal(r1AfterLocal.getAttribute("data-paw-breathed"), "1", "paw anti-blink: stripping is-sending during settle marks data-paw-breathed=1");
   assert.equal(r1AfterLocal.classList.contains("is-sending"), false, "A2+A3: is-sending synced off the reused node from state");
   assert.equal(r1AfterLocal.querySelector(".rr-val").textContent, "方案甲：直接合入", "receipt value stays the picked option");
   const pickedOrig = r1AfterLocal.querySelector(".rr-orig-opt.is-picked");
@@ -699,6 +715,7 @@ const LONG_OPT = "这是一个特别长的候选选项标签，用来验证胶�
   // ─── 6. The 440ms settle timer removes the hook from the reused node (animations already finished) ───
   await wait(470);
   assert.equal(r1.getAttribute("data-just-settled"), null, "settle timer removes data-just-settled from the reused receipt");
+  assert.equal(r1.getAttribute("data-paw-breathed"), null, "settle timer also cleans up data-paw-breathed from the reused receipt");
   assert.equal(superThread.querySelector('.reply-receipt[data-entry="e201"]'), r1, "receipt node stays connected after the timer");
 
   // ─── 7. A2 helper guard branches (direct unit contract) ───

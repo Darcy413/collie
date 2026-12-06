@@ -234,7 +234,6 @@
   outline: 2px solid color-mix(in oklab, var(--fg) 30%, transparent);
   outline-offset: 1px;
 }
-.inplace-receipt.is-sending { opacity: .72; }
 .inplace-receipt .rr-ico {
   width: 13px; height: 13px; padding: 0; border-radius: 0; flex: none; display: block;
   background: transparent;
@@ -968,7 +967,6 @@ html.is-idle .inplace-receipt .rr-ico {
     --rr-wash-open: 8.5%;
   }
 }
-.reply-receipt.is-sending { opacity: .72; }
 .reply-receipt > summary {
   list-style: none; cursor: pointer; user-select: none;
   position: relative;
@@ -3329,7 +3327,7 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 
   .reply-opts.is-settling .reply-opt.is-chosen {
     opacity: 1;
-    animation: cm-opt-tap 110ms var(--ease-out-expo) forwards;
+    animation: cm-opt-tap 80ms ease-out forwards;
   }
   .reply-opts.is-settling .reply-opt.is-chosen:disabled {
     opacity: 1;
@@ -3337,17 +3335,20 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .reply-opts.is-settling .reply-opt:not(.is-chosen),
   .reply-opts.is-settling .reply-more-btn {
     opacity: 0;
-    transform: scale(.96);
-    transition: opacity 110ms ease-out, transform 110ms ease-out;
+    transform: scale(.97);
+    transition: opacity 80ms ease-out, transform 80ms ease-out;
   }
   .reply-inline:not([hidden]) {
     animation: cm-inline-open 120ms ease-out both;
   }
   .reply-receipt[data-just-settled="1"] > summary {
-    animation: cm-receipt-in 180ms var(--ease-out-expo) both;
+    animation: cm-receipt-in 160ms ease-out both;
   }
   .reply-receipt[data-just-settled="1"]:not(.is-processing):not(.is-sending) .rr-ico {
     animation: cm-paw-settle 220ms ease-out 40ms backwards;
+  }
+  .reply-receipt[data-just-settled="1"]:is(.is-queued, [data-paw-breathed="1"]):not(.is-processing):not(.is-sending) .rr-ico {
+    animation: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3379,20 +3380,19 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
 }
 @keyframes cm-opt-tap {
-  0% { transform: scale(1); }
-  45% { transform: scale(.965); }
-  100% { transform: scale(1); opacity: .9; }
+  0% { opacity: 1; transform: scale(.98); }
+  100% { opacity: 0; transform: scale(.98); }
 }
 @keyframes cm-inline-open {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 @keyframes cm-receipt-in {
-  from { opacity: 0; transform: translate3d(0, 3px, 0) scale(.985); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cm-paw-settle {
-  from { opacity: 0; }
+  from { opacity: .35; }
   to { opacity: .88; }
 }
 

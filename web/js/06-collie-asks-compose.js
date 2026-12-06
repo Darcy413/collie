@@ -1351,7 +1351,7 @@
     if (canPlayOptSettle) {
       b.classList.add("is-chosen");
       grp.classList.add("is-settling");
-      await new Promise((r) => setTimeout(r, 110));
+      await new Promise((r) => setTimeout(r, 80));
     }
     const e = findChatEntryById(id);
     const sc = viewScroller("collie");

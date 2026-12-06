@@ -1135,6 +1135,100 @@ const mkEntry = (n, role, text, extra = {}) => ({
   mockReducedMotion = false;
   mockRectOverride = null;
 
+  // 19c) Bottom multi-row option collapse (!rowEl.nextElementSibling, nearBot) ->
+  //      GPU translate3d FLIP on clicked bottom row + visible preceding siblings after snapToBottom
+  const e420 = mkEntry(420, "collie", "最底部多行决策测试，选哪条路径？", { options: ["路径一：立即发布", "路径二：灰度一天", "路径三：补充压力测试"] });
+  const entries19c = [...entries19, e420];
+  M.setSup({
+    router: { status: "idle", alive: true },
+    entries: entries19c,
+    workers: [],
+    pending: [{ id: "e420", options: e420.options }],
+    pinned: [],
+    earlier: true,
+  });
+  M.renderSuper({ noEnterAnim: true });
+  scroller.scrollHeight = 6000;
+  scroller.clientHeight = 700;
+  scroller.scrollTop = 5300; // at bottom (nearBot)
+  const row420 = superThread.querySelector('.msg[data-id="e420"]').closest(".say");
+  assert.equal(row420.nextElementSibling, null, "e420 must be the bottom-most row in #super-thread");
+  const flipLog420 = [];
+  const flipLog411b = [];
+  const hookFlipLog = (node, log) => {
+    const st = node.style;
+    let _t = "", _tr = "";
+    Object.defineProperty(st, "transform", {
+      configurable: true,
+      get() { return _t; },
+      set(v) { _t = String(v); log.push({ prop: "transform", val: _t, tr: _tr }); },
+    });
+    Object.defineProperty(st, "transition", {
+      configurable: true,
+      get() { return _tr; },
+      set(v) { _tr = String(v); },
+    });
+  };
+  hookFlipLog(row420, flipLog420);
+  hookFlipLog(row411, flipLog411b);
+  const is420Collapsed = () => !!row420.querySelector(".reply-receipt");
+  // Simulate scrollHeight shrink + browser scrollTop clamp when snapToBottom sets scrollTop = scrollHeight.
+  const orig420Replace = row420.querySelector(".msg").replaceChild.bind(row420.querySelector(".msg"));
+  row420.querySelector(".msg").replaceChild = (fresh, old) => {
+    const out = orig420Replace(fresh, old);
+    if (fresh?.classList?.contains?.("reply-receipt")) scroller.scrollHeight = 5920;
+    return out;
+  };
+  const origSTDesc = Object.getOwnPropertyDescriptor(scroller, "scrollTop");
+  let _stVal = scroller.scrollTop;
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get() { return _stVal; },
+    set(v) { _stVal = Math.max(0, Math.min(Number(v) || 0, Math.max(0, scroller.scrollHeight - scroller.clientHeight))); },
+  });
+  mockRectOverride = (node) => {
+    if (node === scroller) return { top: 56, bottom: 756, left: 0, right: 900, width: 900, height: 700 };
+    const topOff = 5300 - scroller.scrollTop; // 0 before collapse, +80 after snapToBottom clamp to 5220
+    if (node.classList?.contains("decision-wrap") && row420.contains(node)) {
+      return { top: 600 + topOff, bottom: 712 + topOff, left: 40, right: 700, width: 660, height: 112 };
+    }
+    if (node.classList?.contains("reply-receipt") && row420.contains(node)) {
+      return { top: 600 + topOff, bottom: 632 + topOff, left: 40, right: 700, width: 660, height: 32 };
+    }
+    if (node === row420 || node.dataset?.id === "e420") {
+      const h = is420Collapsed() ? 92 : 172;
+      return { top: 540 + topOff, bottom: 540 + topOff + h, left: 0, right: 900, width: 900, height: h };
+    }
+    if (node === row411) return { top: 460 + topOff, bottom: 510 + topOff, left: 0, right: 900, width: 900, height: 50 };
+    if (node === row410) return { top: 320 + topOff, bottom: 440 + topOff, left: 0, right: 900, width: 900, height: 120 };
+    return { top: -400, bottom: -360, left: 0, right: 900, width: 900, height: 40 };
+  };
+  const opt420Btn = row420.querySelector('.reply-opt[data-opt="路径一：立即发布"]');
+  assert.ok(opt420Btn, "bottom multi-row option button present");
+  await M.handleQuickOptionClick({ target: opt420Btn, preventDefault() {} });
+  assert.ok(is420Collapsed(), "bottom option card collapsed into .reply-receipt");
+  assert.equal(row420.dataset.cmFlip, "1", "bottom clicked row marked active for FLIP");
+  assert.equal(row411.dataset.cmFlip, "1", "visible preceding sibling e411 marked active for FLIP");
+  assert.ok(
+    flipLog420.some((x) => x.val === "translate3d(0, -80.00px, 0)" && x.tr === "none"),
+    "bottom FLIP must invert clicked row with translate3d(0, -80.00px, 0) and transition: none",
+  );
+  assert.ok(
+    flipLog420.some((x) => x.val === "translate3d(0, 0, 0)" && x.tr === "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "bottom FLIP must play clicked row to translate3d(0, 0, 0) over 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+  );
+  assert.ok(
+    flipLog411b.some((x) => x.val === "translate3d(0, -80.00px, 0)" && x.tr === "none")
+      && flipLog411b.some((x) => x.val === "translate3d(0, 0, 0)" && x.tr === "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "bottom FLIP must animate preceding visible sibling e411 in lockstep",
+  );
+  row420.dispatch("transitionend", { target: row420, propertyName: "transform" });
+  row411.dispatch("transitionend", { target: row411, propertyName: "transform" });
+  assert.equal(row420.dataset.cmFlip, undefined, "bottom FLIP transitionend clears data-cm-flip on clicked row");
+  assert.equal(row411.dataset.cmFlip, undefined, "bottom FLIP transitionend clears data-cm-flip on preceding row");
+  if (origSTDesc) Object.defineProperty(scroller, "scrollTop", origSTDesc);
+  mockRectOverride = null;
+
   console.log("OK: all chat motion contracts & runtime tests passed");
   process.exit(0);
 })().catch((err) => {
