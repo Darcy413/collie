@@ -577,7 +577,7 @@
       const todo = [];
       for (let i = msgs.length - 1; i >= 0 && todo.length < tailCap; i--) {
         const m = msgs[i];
-        if (m && m.kind !== "user" && m.kind !== "tool" && m.kind !== "ask" && m.kind !== "compaction" && m.text) {
+        if (m && m.kind !== "user" && m.kind !== "tool" && m.kind !== "ask" && m.kind !== "compaction" && m.kind !== "retry" && m.text) {
           const rawKey = String(m.text);
           if (!mdCache.has(rawKey)) todo.push(rawKey);
         }
@@ -944,7 +944,7 @@
     const todo = [];
     for (let i = msgs.length - 1; i >= 0; i--) {
       const m = msgs[i];
-      if (m && m.kind !== "user" && m.kind !== "tool" && m.kind !== "thought" && m.kind !== "ask" && m.kind !== "compaction" && m.text) {
+      if (m && m.kind !== "user" && m.kind !== "tool" && m.kind !== "thought" && m.kind !== "ask" && m.kind !== "compaction" && m.kind !== "retry" && m.text) {
         const rawKey = String(m.text);
         if (!mdCache.has(rawKey)) todo.push(rawKey);
       }

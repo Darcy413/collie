@@ -2862,6 +2862,10 @@
 
   function renderWorkerUserBubble(parts, el, idx, isFirstUser, fullTask, opts = null) {
     const bodyRaw = parts.bodyRaw || "";
+    const retryKind = classifySystemRetryPromptText(bodyRaw);
+    if (retryKind && !opts?.forceTaskBrief) {
+      return renderSystemRetryNoticeHtml(bodyRaw, retryKind);
+    }
     const env = parseWorkerPromptEnvelope(bodyRaw, { fullTask: isFirstUser ? fullTask : "", forceTaskBrief: !!opts?.forceTaskBrief });
     const promptKey = `${idx}:${bodyRaw.length}:${bodyRaw.slice(0, 32)}`;
     const bodyId = `wd-pb-${el.id || "th"}-${idx}`;
@@ -3341,6 +3345,35 @@
     if (!m) return false;
     return m.kind === "compaction" || (m.kind === "user" && isClaudeCompactContinuationText(m.text));
   }
+  const SYSTEM_RETRY_WORKER_RE = /^(?:\[collie\]\s+)?retrying after a temporary model interruption\s*[—–-]{1,2}\s*please continue your previous task from where you left off\.?$/i;
+  const SYSTEM_RETRY_ROUTER_RE = /^\[collie\]\s+your last turn stopped after a temporary interruption\.\s+carry on with what you were doing;\s+the events you had are still yours to handle\.?$/i;
+  const SYSTEM_RETRY_WATCHDOG_RE = /^\[collie\]\s+your last turn stopped:\s+nothing on your screen changed for \d+\s+min,\s+so collie interrupted it\.\s+carry on with what you were doing;\s+the events you had are still yours to handle\.(?:\s+a command that hangs is a job for a worker:\s+hand it over\.?)?$/i;
+  function classifySystemRetryPromptText(text) {
+    const norm = String(text || "").replace(/\s+/g, " ").trim();
+    if (!norm) return "";
+    if (SYSTEM_RETRY_WORKER_RE.test(norm) || SYSTEM_RETRY_ROUTER_RE.test(norm)) return "model";
+    if (SYSTEM_RETRY_WATCHDOG_RE.test(norm)) return "watchdog";
+    return "";
+  }
+  function isSystemRetryPromptText(text) {
+    return !!classifySystemRetryPromptText(text);
+  }
+  function isSystemRetryMsg(m) {
+    if (!m) return false;
+    return m.kind === "retry" || (m.kind === "user" && isSystemRetryPromptText(m.text));
+  }
+  function renderSystemRetryNoticeHtml(rawText, retryKind = "", extraAttrs = "") {
+    const full = String(rawText || "").replace(/\s+/g, " ").trim();
+    const kind = retryKind || classifySystemRetryPromptText(full) || "model";
+    const label = kind === "watchdog"
+      ? tx("thread.autoRetryWatchdog", "长时间无响应，已自动打断并续跑")
+      : tx("thread.autoRetryResume", "模型临时中断，已自动续跑");
+    const titleAttr = full ? ` title="${esc(full)}"` : "";
+    return `<div class="tl-sys-note is-retry" role="note" data-sys-note="retry"${extraAttrs}${titleAttr}>`
+      + `<span class="tl-sys-ico" aria-hidden="true">${tlRetryResumeIconSvg()}</span>`
+      + `<span class="tl-sys-text">${esc(label)}</span>`
+      + `</div>`;
+  }
   function userTurnDedupKey(m) {
     if (!m || m.kind !== "user") return "";
     const parts = parseUserParts(m.text || "");
@@ -3361,7 +3394,7 @@
     if (!turn || !Array.isArray(turn.rawItems)) return false;
     for (const it of turn.rawItems) {
       const k = it?.msg?.kind;
-      if (k === "tool" || k === "ask" || k === "compaction") return true;
+      if (k === "tool" || k === "ask" || k === "compaction" || k === "retry") return true;
       if (k === "assistant" && String(it.msg.text || "").trim()) return true;
     }
     return false;
@@ -3405,6 +3438,11 @@
       if (isCompactContinuationMsg(m)) {
         if (!cur) startTurn(null, -1, false);
         cur.rawItems.push({ msg: m.kind === "compaction" ? m : { ...m, kind: "compaction" }, index: i });
+        continue;
+      }
+      if (isSystemRetryMsg(m)) {
+        if (!cur) startTurn(null, -1, false);
+        cur.rawItems.push({ msg: m.kind === "retry" ? m : { ...m, kind: "retry" }, index: i });
         continue;
       }
       if (m.kind === "user") {
@@ -3455,7 +3493,7 @@
         if (m.phase === "interim") return true;
         for (let k = idx + 1; k < raw.length; k++) {
           const nk = raw[k]?.msg?.kind;
-          if (nk === "ask" || nk === "compaction") return false;
+          if (nk === "ask" || nk === "compaction" || nk === "retry") return false;
           if (nk === "thought" || nk === "tool" || nk === "assistant") return true;
         }
         return false;
@@ -3473,6 +3511,9 @@
         } else if (m.kind === "compaction") {
           flushSteps();
           turn.segments.push({ kind: "compaction", item });
+        } else if (m.kind === "retry") {
+          flushSteps();
+          turn.segments.push({ kind: "retry", item });
         } else if (m.kind === "assistant") {
           if (!String(m.text || "").trim()) continue;
           flushSteps();
@@ -3649,7 +3690,7 @@
       cl.contains("file-gallery-wrap") || cl.contains("file-gallery") || cl.contains("md-gallery") ||
       cl.contains("att-video-wrap") || cl.contains("att-video-card") || cl.contains("msg-files") ||
       cl.contains("md-callout") || cl.contains("md-fold") || cl.contains("tl-capsule") ||
-      cl.contains("ask-card") || cl.contains("compact-sep") || cl.contains("mine-group") ||
+      cl.contains("ask-card") || cl.contains("compact-sep") || cl.contains("tl-sys-note") || cl.contains("mine-group") ||
       cl.contains("termcard") || (cl.contains("msg") && cl.contains("user"))
     );
   }
@@ -4395,6 +4436,15 @@
             curChild.open = true;
             queueMicrotask(() => { curChild._programmaticToggle = false; });
           }
+        } else if (k.startsWith("rty:") && curChild.classList?.contains?.("tl-sys-note") && nextChild.classList?.contains?.("tl-sys-note")) {
+          const nextTitle = nextChild.getAttribute?.("title") || "";
+          if ((curChild.getAttribute?.("title") || "") !== nextTitle) {
+            if (nextTitle) curChild.setAttribute("title", nextTitle);
+            else curChild.removeAttribute?.("title");
+          }
+          if (curChild.innerHTML !== nextChild.innerHTML) {
+            curChild.innerHTML = nextChild.innerHTML;
+          }
         } else if ((k.startsWith("rep:") || k.startsWith("int:")) && curChild.classList?.contains?.("assistant") && nextChild.classList?.contains?.("assistant")) {
           curChild.classList.toggle("is-interim", nextChild.classList.contains("is-interim"));
           patchAssistantContentInPlace(curChild, nextChild, dirtyNodes, !!animateNew);
@@ -4568,7 +4618,7 @@
     const hasEarlier = earlierCursor(el) > 0;
     if (el.id === "wd-thread") {
       syncWorkerTodoUI(extractWorkerTodos(msgs, el._serverPlan || null));
-      const firstUserMsg = msgs.find((x) => x && x.kind === "user" && !isCompactContinuationMsg(x));
+      const firstUserMsg = msgs.find((x) => x && x.kind === "user" && !isCompactContinuationMsg(x) && !isSystemRetryMsg(x));
       if (firstUserMsg) {
         const fp = parseUserParts(firstUserMsg.text);
         const fEnv = parseWorkerPromptEnvelope(fp.bodyRaw || "", { fullTask });
