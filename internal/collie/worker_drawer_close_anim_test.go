@@ -404,15 +404,26 @@ function seedLiveWorkers(T) {
   assert.equal(wdDrawer.classList.contains("is-closing"), false, ".is-closing removed on settle");
   assert.equal(npBody.scrollTop, 144, "notes scrollTop restored after wide return");
 
-  // 3c) Esc close when opened from wide #notes-pane also glides smoothly
+  // 3c) Esc close when opened from wide #notes-pane glides smoothly & clears return stack (honest close),
+  //     while clicking #wd-return steps back and restores captured notes scrollTop.
   T.openWorkerDrawer({ worker: "wk-alpha", returnTo: { kind: "notes", tab: "notes", scrollTop: 96 } });
   for (let i = 0; i < 18; i++) stepRAF(16.67);
   ctx.document.dispatch("keydown", { key: "Escape" });
   assert.equal(wdDrawer.hidden, false, "Esc close on wide desktop must animate, not snap");
   assert.equal(wdDrawer.classList.contains("is-closing"), true);
+  assert.equal(T.getReturnStack().length, 0, "Esc close clears return stack cleanly");
   for (let i = 0; i < 20; i++) stepRAF(16.67);
   assert.equal(wdDrawer.hidden, true);
-  assert.equal(npBody.scrollTop, 96);
+  assert.equal(T.getNotesOpen(), true, "wide desktop floating notes stays restored after Esc close");
+
+  T.openWorkerDrawer({ worker: "wk-alpha", returnTo: { kind: "notes", tab: "notes", scrollTop: 96 } });
+  for (let i = 0; i < 18; i++) stepRAF(16.67);
+  getEl("#wd-return").dispatch("click");
+  assert.equal(wdDrawer.hidden, false, "wide desktop ← back to notes also glides smoothly");
+  assert.equal(wdDrawer.classList.contains("is-closing"), true);
+  for (let i = 0; i < 20; i++) stepRAF(16.67);
+  assert.equal(wdDrawer.hidden, true);
+  assert.equal(npBody.scrollTop, 96, "← back restores captured notes scrollTop");
 
   // 3d) Live Worker ends via SSE "gone" while opened from wide notes -> smooth glide + #wd-live cleared + #wd-peek-note frozen until settle
   T.openWorkerDrawer({ worker: "wk-beta", returnTo: { kind: "notes", tab: "notes", scrollTop: 50 } });

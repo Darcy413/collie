@@ -1062,10 +1062,35 @@
   let _pendingDrawerUnwindTimer = 0;
   let _notesReturnAnimTimer = 0;
 
+  function isGenericThreadTitle(raw) {
+    const s = cleanTopicText(raw);
+    return !s || s === "话题线" || s === "Thread" || s === tx("drawer.threadTitle", "话题线");
+  }
+  function resolveReturnThreadTitle(entry) {
+    if (!entry || entry.kind !== "thread") return "";
+    const explicit = cleanTopicText(entry.title);
+    if (explicit && !isGenericThreadTitle(explicit)) return explicit;
+    const eid = String(entry.entryId || "").trim();
+    const aid = String(entry.anchorId || eid).trim();
+    if (!eid && !aid) return "";
+    const entries = allKnownEntries();
+    const info = entries.length ? computeReplyThreads(entries) : null;
+    const th = info ? resolveThread(info, eid, aid) : null;
+    if (th) {
+      const liveTitle = cleanTopicText(th.title) || cleanTopicText(th.topic);
+      if (liveTitle && !isGenericThreadTitle(liveTitle)) return liveTitle;
+    }
+    const srvHit = Array.isArray(sup?.topics)
+      ? sup.topics.find((x) => x && (x.root_id === eid || x.latest_id === eid || (aid && (x.root_id === aid || x.latest_id === aid))))
+      : null;
+    const srvTitle = cleanTopicText(srvHit?.topic) || cleanTopicText(srvHit?.title);
+    if (srvTitle && !isGenericThreadTitle(srvTitle)) return srvTitle;
+    return "";
+  }
   function drawerReturnMeta(entry) {
     const kind = DRAWER_KIND_RANK[entry?.kind] !== undefined ? entry.kind : "notes";
     const label = kind === "thread"
-      ? tx("drawer.returnThread", DRAWER_RETURN_LABELS.thread)
+      ? (resolveReturnThreadTitle(entry) || tx("drawer.returnThread", DRAWER_RETURN_LABELS.thread))
       : kind === "worker"
         ? tx("drawer.returnWorker", DRAWER_RETURN_LABELS.worker)
         : tx("drawer.returnNotes", DRAWER_RETURN_LABELS.notes);
@@ -1085,11 +1110,18 @@
   }
   function captureThreadReturnTo() {
     if (!activeThreadRoot) return null;
+    const anchorId = activeThreadAnchor || activeThreadRoot;
+    let title = resolveReturnThreadTitle({ kind: "thread", entryId: activeThreadRoot, anchorId });
+    if (!title) {
+      const domTitle = cleanTopicText($("#td-title")?.textContent);
+      if (domTitle && !isGenericThreadTitle(domTitle)) title = domTitle;
+    }
     return {
       kind: "thread",
       entryId: activeThreadRoot,
-      anchorId: activeThreadAnchor || activeThreadRoot,
+      anchorId,
       scrollTop: tdBodyEl ? Math.max(0, Math.round(tdBodyEl.scrollTop || 0)) : 0,
+      ...(title ? { title } : {}),
     };
   }
   function captureWorkerReturnTo() {
@@ -1813,6 +1845,7 @@
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
+      if (dismissAll && !isWideNotesViewport()) sidePaneOverlay = "";
       clearDrawerReturnStack({ syncHistory: dismissAll });
     } else if (!switching && hadFileNav && isDrawerHistorySyncEnabled()) {
       unwindDrawerHistoryTo(drawerReturnStack.length);
@@ -1932,7 +1965,7 @@
       popFileNavStack();
       return;
     }
-    if (e.target.closest("[data-fv-close]")) closeFilePane();
+    if (e.target.closest("[data-fv-close]")) closeFilePane({ dismissAll: true });
   });
   fileScrim?.addEventListener("click", () => closeFilePane({ dismissAll: true }));
   fvWidenBtn?.addEventListener("click", (e) => {
@@ -1957,10 +1990,11 @@
     if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || pane?.hidden) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !$("#app")?.classList?.contains("has-file") || pane?.hidden) return;
     if (e.isComposing || e.keyCode === 229) return;
     if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
-    closeFilePane();
+    e.preventDefault();
+    closeFilePane({ dismissAll: true });
   });
   $("#fv-grip")?.addEventListener("pointerdown", (e) => {
     if (!isDesktopDrawerViewport()) return;

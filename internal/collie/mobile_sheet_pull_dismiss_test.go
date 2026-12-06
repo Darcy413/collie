@@ -602,7 +602,7 @@ T.syncNotebookVisibility({ immediate: true });
 const histBeforeThreadMd = histIdx;
 T.showFilePane({ returnTo: { kind: "thread", entryId: "e1", anchorId: "e2", scrollTop: 60 } });
 flushRAF(); flushRAF(); advanceTimers(400); flushRAF();
-assert.equal(getEl("#fv-return-label").textContent, "话题");
+assert.equal(getEl("#fv-return-label").textContent, "话题起点");
 fvBody.scrollTop = 0;
 nowMs += 200;
 fvBody.dispatch("touchstart", touchEv(fvBody, [[195, 200]]));

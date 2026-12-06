@@ -840,7 +840,7 @@
     setNotesExpanded(!notesExpanded);
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
     if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
     else if (notesExpanded) setNotesExpanded(false);
   });

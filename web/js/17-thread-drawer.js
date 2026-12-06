@@ -1984,6 +1984,7 @@
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
+      if (dismissAll && !isWideNotesViewport()) sidePaneOverlay = "";
       clearDrawerReturnStack({ syncHistory: dismissAll });
     }
     const ae = document.activeElement;
@@ -2159,7 +2160,7 @@
       if (activeThreadRoot) applyThreadWidth();
       else syncThreadWideUI();
     }, { passive: true });
-    tdCloseBtn?.addEventListener("click", () => closeThreadDrawer());
+    tdCloseBtn?.addEventListener("click", () => closeThreadDrawer({ dismissAll: true }));
     tdScrim?.addEventListener("click", () => closeThreadDrawer({ dismissAll: true }));
     bindDrawerSheetDrag(
       tdDrawer,
@@ -2361,11 +2362,11 @@
       grip.addEventListener("pointercancel", up, { once: true });
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || !activeThreadRoot || tdDrawer.hidden) return;
+      if (e.key !== "Escape" || e.defaultPrevented || !activeThreadRoot || tdDrawer.hidden) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
       e.preventDefault();
-      closeThreadDrawer();
+      closeThreadDrawer({ dismissAll: true });
     });
     syncThreadComposerHint();
     syncThreadSendBtn();

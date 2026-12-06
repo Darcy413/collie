@@ -49013,10 +49013,35 @@
   let _pendingDrawerUnwindTimer = 0;
   let _notesReturnAnimTimer = 0;
 
+  function isGenericThreadTitle(raw) {
+    const s = cleanTopicText(raw);
+    return !s || s === "话题线" || s === "Thread" || s === tx("drawer.threadTitle", "话题线");
+  }
+  function resolveReturnThreadTitle(entry) {
+    if (!entry || entry.kind !== "thread") return "";
+    const explicit = cleanTopicText(entry.title);
+    if (explicit && !isGenericThreadTitle(explicit)) return explicit;
+    const eid = String(entry.entryId || "").trim();
+    const aid = String(entry.anchorId || eid).trim();
+    if (!eid && !aid) return "";
+    const entries = allKnownEntries();
+    const info = entries.length ? computeReplyThreads(entries) : null;
+    const th = info ? resolveThread(info, eid, aid) : null;
+    if (th) {
+      const liveTitle = cleanTopicText(th.title) || cleanTopicText(th.topic);
+      if (liveTitle && !isGenericThreadTitle(liveTitle)) return liveTitle;
+    }
+    const srvHit = Array.isArray(sup?.topics)
+      ? sup.topics.find((x) => x && (x.root_id === eid || x.latest_id === eid || (aid && (x.root_id === aid || x.latest_id === aid))))
+      : null;
+    const srvTitle = cleanTopicText(srvHit?.topic) || cleanTopicText(srvHit?.title);
+    if (srvTitle && !isGenericThreadTitle(srvTitle)) return srvTitle;
+    return "";
+  }
   function drawerReturnMeta(entry) {
     const kind = DRAWER_KIND_RANK[entry?.kind] !== undefined ? entry.kind : "notes";
     const label = kind === "thread"
-      ? tx("drawer.returnThread", DRAWER_RETURN_LABELS.thread)
+      ? (resolveReturnThreadTitle(entry) || tx("drawer.returnThread", DRAWER_RETURN_LABELS.thread))
       : kind === "worker"
         ? tx("drawer.returnWorker", DRAWER_RETURN_LABELS.worker)
         : tx("drawer.returnNotes", DRAWER_RETURN_LABELS.notes);
@@ -49036,11 +49061,18 @@
   }
   function captureThreadReturnTo() {
     if (!activeThreadRoot) return null;
+    const anchorId = activeThreadAnchor || activeThreadRoot;
+    let title = resolveReturnThreadTitle({ kind: "thread", entryId: activeThreadRoot, anchorId });
+    if (!title) {
+      const domTitle = cleanTopicText($("#td-title")?.textContent);
+      if (domTitle && !isGenericThreadTitle(domTitle)) title = domTitle;
+    }
     return {
       kind: "thread",
       entryId: activeThreadRoot,
-      anchorId: activeThreadAnchor || activeThreadRoot,
+      anchorId,
       scrollTop: tdBodyEl ? Math.max(0, Math.round(tdBodyEl.scrollTop || 0)) : 0,
+      ...(title ? { title } : {}),
     };
   }
   function captureWorkerReturnTo() {
@@ -49764,6 +49796,7 @@
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
+      if (dismissAll && !isWideNotesViewport()) sidePaneOverlay = "";
       clearDrawerReturnStack({ syncHistory: dismissAll });
     } else if (!switching && hadFileNav && isDrawerHistorySyncEnabled()) {
       unwindDrawerHistoryTo(drawerReturnStack.length);
@@ -49883,7 +49916,7 @@
       popFileNavStack();
       return;
     }
-    if (e.target.closest("[data-fv-close]")) closeFilePane();
+    if (e.target.closest("[data-fv-close]")) closeFilePane({ dismissAll: true });
   });
   fileScrim?.addEventListener("click", () => closeFilePane({ dismissAll: true }));
   fvWidenBtn?.addEventListener("click", (e) => {
@@ -49908,10 +49941,11 @@
     if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || pane?.hidden) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !$("#app")?.classList?.contains("has-file") || pane?.hidden) return;
     if (e.isComposing || e.keyCode === 229) return;
     if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
-    closeFilePane();
+    e.preventDefault();
+    closeFilePane({ dismissAll: true });
   });
   $("#fv-grip")?.addEventListener("pointerdown", (e) => {
     if (!isDesktopDrawerViewport()) return;
@@ -51898,7 +51932,7 @@
     setNotesExpanded(!notesExpanded);
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
     if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
     else if (notesExpanded) setNotesExpanded(false);
   });
@@ -54144,6 +54178,7 @@
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
+      if (dismissAll && !isWideNotesViewport()) sidePaneOverlay = "";
       clearDrawerReturnStack({ syncHistory: dismissAll });
     }
     const ae = document.activeElement;
@@ -54319,7 +54354,7 @@
       if (activeThreadRoot) applyThreadWidth();
       else syncThreadWideUI();
     }, { passive: true });
-    tdCloseBtn?.addEventListener("click", () => closeThreadDrawer());
+    tdCloseBtn?.addEventListener("click", () => closeThreadDrawer({ dismissAll: true }));
     tdScrim?.addEventListener("click", () => closeThreadDrawer({ dismissAll: true }));
     bindDrawerSheetDrag(
       tdDrawer,
@@ -54521,11 +54556,11 @@
       grip.addEventListener("pointercancel", up, { once: true });
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || !activeThreadRoot || tdDrawer.hidden) return;
+      if (e.key !== "Escape" || e.defaultPrevented || !activeThreadRoot || tdDrawer.hidden) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
       e.preventDefault();
-      closeThreadDrawer();
+      closeThreadDrawer({ dismissAll: true });
     });
     syncThreadComposerHint();
     syncThreadSendBtn();
@@ -54652,6 +54687,8 @@
   let wdTopicClosedAt = 0;
   let wdLinkedThreads = [];
   let wdLinkedTopicsSig = "";
+  let wdTopicMode = "none"; // "none" | "direct" | "menu"
+  let wdTopicDirectRoot = "";
   let wdModelKey = "";
   // Compact model & effort for the drawer header's second line (status · [icon] model · effort).
   let wdHeaderModel = "";
@@ -55207,20 +55244,49 @@
   const isWdTopicMenuOpen = () => isWdPopOpen(wdTopicMenu);
   const clearWdTopicInlinePos = () => clearWdPopInlinePos(wdTopicMenu);
   const positionWdTopicMenuFallback = () => positionWdPopFallback(wdTopicMenu, wdTopicBtn, 180);
+  function activeWorkerSourceThread(tInfo = null) {
+    const top = peekDrawerReturn();
+    if (top?.kind !== "thread" || !top.entryId) return { rootId: "", title: "" };
+    const info = tInfo || (() => {
+      const entries = allKnownEntries();
+      return entries.length ? computeReplyThreads(entries) : null;
+    })();
+    const resolved = info ? resolveThread(info, top.entryId, top.anchorId || top.entryId) : null;
+    const rootId = resolved?.rootId || top.entryId;
+    const title = resolveReturnThreadTitle(top) || cleanTopicText(resolved?.title) || cleanTopicText(resolved?.topic) || "";
+    return { rootId, title };
+  }
   function closeWdTopicMenu(opts = {}) {
     closeWdPop(wdTopicMenu, opts);
-    if (wdLinkedThreads.length >= 2) wdTopicBtn?.setAttribute("aria-expanded", "false");
+    if (wdTopicMode === "menu") wdTopicBtn?.setAttribute("aria-expanded", "false");
     else wdTopicBtn?.removeAttribute("aria-expanded");
   }
-  function syncWdLinkedTopics(threads) {
-    const list = Array.isArray(threads) ? threads.filter((t) => t && t.rootId) : [];
+  function syncWdLinkedTopics(threads, opts = {}) {
+    const seen = new Set();
+    const list = [];
+    for (const t of Array.isArray(threads) ? threads : []) {
+      if (!t || !t.rootId || seen.has(t.rootId)) continue;
+      seen.add(t.rootId);
+      list.push(t);
+    }
     wdLinkedThreads = list;
+    const sourceRoot = String(opts?.sourceRoot || "").trim();
+    const sourceTitleHint = cleanTopicText(opts?.sourceTitle);
     const fallbackLbl = tx("worker.linkedThread", "关联话题");
-    const sig = `${curLang()}|` + list.map((t) => `${t.rootId}:${t.title || ""}:${t.latestAt || 0}:${t.topicMatch ? 1 : 0}`).join("\n");
-    if (!list.length) {
+    const wdHeadEl = wdDrawer?.querySelector?.(".wd-head");
+    const otherList = sourceRoot ? list.filter((t) => t.rootId !== sourceRoot) : list;
+    const sourceItem = sourceRoot ? (list.find((t) => t.rootId === sourceRoot) || null) : null;
+
+    // Hide the right topic capsule when there are no topics, or when drilled down
+    // from a topic drawer and the worker only belongs to that source topic.
+    if (!list.length || (sourceRoot && !otherList.length)) {
+      wdTopicMode = "none";
+      wdTopicDirectRoot = "";
       if (isWdTopicMenuOpen()) closeWdTopicMenu({ immediate: true });
+      wdHeadEl?.classList?.toggle("has-other-topics", false);
       if (wdTopicBtn) {
         wdTopicBtn.hidden = true;
+        wdTopicBtn.classList?.remove("is-other-topics");
         wdTopicBtn.dataset.wdThread = "";
         wdTopicBtn.removeAttribute("popovertarget");
         wdTopicBtn.removeAttribute("aria-expanded");
@@ -55234,12 +55300,58 @@
       wdLinkedTopicsSig = "";
       return;
     }
+
+    if (sourceRoot) {
+      wdTopicMode = "menu";
+      wdTopicDirectRoot = "";
+      const otherCount = otherList.length;
+      const pillLabel = otherCount === 1
+        ? tx("worker.otherTopicsOne", "+1 话题")
+        : tx("worker.otherTopicsMany", "+{n} 话题", { n: otherCount });
+      const btnTip = tx("worker.otherTopicsTitle", "其他关联话题（{label}）", { label: pillLabel });
+      const srcTitle = String(sourceItem?.title || sourceTitleHint || "").trim() || fallbackLbl;
+      const sig = `${curLang()}|src:${sourceRoot}:${srcTitle}|` + otherList.map((t) => `${t.rootId}:${t.title || ""}:${t.latestAt || 0}:${t.topicMatch ? 1 : 0}`).join("\n");
+      wdHeadEl?.classList?.toggle("has-other-topics", true);
+      if (wdTopicBtn) {
+        wdTopicBtn.hidden = false;
+        wdTopicBtn.classList?.add("is-other-topics");
+        wdTopicBtn.dataset.wdThread = "";
+        if (wdTopicBtn.getAttribute("popovertarget") !== "wd-topic-menu") wdTopicBtn.setAttribute("popovertarget", "wd-topic-menu");
+        if (wdTopicBtn.getAttribute("aria-controls") !== "wd-topic-menu") wdTopicBtn.setAttribute("aria-controls", "wd-topic-menu");
+        wdTopicBtn.setAttribute("aria-expanded", isWdTopicMenuOpen() ? "true" : "false");
+        if (wdTopicBtn.title !== btnTip) wdTopicBtn.title = btnTip;
+        if (wdTopicBtn.getAttribute("aria-label") !== btnTip) wdTopicBtn.setAttribute("aria-label", btnTip);
+      }
+      if (wdTopicLabel) setText(wdTopicLabel, pillLabel);
+      if (wdTopicCount) { setText(wdTopicCount, ""); wdTopicCount.hidden = true; }
+      if (wdTopicList && sig !== wdLinkedTopicsSig) {
+        wdLinkedTopicsSig = sig;
+        const primaryRoot = list[0]?.rootId || "";
+        const itemsHtml = otherList.map((t) => {
+          const ttl = String(t.title || "").trim() || fallbackLbl;
+          const timeTxt = t.latestAt ? when(t.latestAt) : "";
+          const isPrimary = t.rootId === primaryRoot;
+          return `<button type="button" class="wd-topic-item${isPrimary ? " is-primary" : ""}" data-wd-thread-root="${esc(t.rootId)}" title="${esc(ttl)}"><span class="wd-topic-item-title">${esc(ttl)}</span>${timeTxt ? `<span class="wd-topic-item-meta">${esc(timeTxt)}</span>` : ""}</button>`;
+        }).join("");
+        const srcTag = tx("worker.sourceTopicTag", "来源话题");
+        const srcFullTip = tx("worker.sourceTopicTitle", "当前来源话题：{title}", { title: srcTitle });
+        const sourceHtml = `<hr class="wd-topic-sep" aria-hidden="true"><div class="wd-topic-source" data-wd-source-root="${esc(sourceRoot)}" title="${esc(srcFullTip)}"><span class="wd-topic-source-tag">${esc(srcTag)}</span><span class="wd-topic-source-title">${esc(srcTitle)}</span></div>`;
+        setHTML(wdTopicList, itemsHtml + sourceHtml);
+      }
+      return;
+    }
+
     const primary = list[0];
     const primaryTitle = String(primary.title || "").trim() || fallbackLbl;
     const multi = list.length >= 2;
+    wdTopicMode = multi ? "menu" : "direct";
+    wdTopicDirectRoot = multi ? "" : primary.rootId;
+    const sig = `${curLang()}|direct|` + list.map((t) => `${t.rootId}:${t.title || ""}:${t.latestAt || 0}:${t.topicMatch ? 1 : 0}`).join("\n");
+    wdHeadEl?.classList?.toggle("has-other-topics", false);
     if (!multi && isWdTopicMenuOpen()) closeWdTopicMenu({ immediate: true });
     if (wdTopicBtn) {
       wdTopicBtn.hidden = false;
+      wdTopicBtn.classList?.remove("is-other-topics");
       wdTopicBtn.dataset.wdThread = multi ? "" : primary.rootId;
       if (multi) {
         if (wdTopicBtn.getAttribute("popovertarget") !== "wd-topic-menu") wdTopicBtn.setAttribute("popovertarget", "wd-topic-menu");
@@ -56240,35 +56352,41 @@
     const wtMap = computeWorkerThreadMap();
     const mapped = name ? wtMap.get(name) : null;
     const linkedThreads = Array.isArray(mapped?.threads) ? [...mapped.threads] : (mapped?.rootId ? [mapped] : []);
-    if (wdFromThread) {
-      const entries = allKnownEntries();
-      const tInfo = entries.length ? computeReplyThreads(entries) : null;
-      const resolvedFrom = tInfo ? resolveThread(tInfo, wdFromThread, wdFromThread) : null;
-      const fromRoot = resolvedFrom?.rootId || wdFromThread;
-      if (!linkedThreads.some((t) => t.rootId === fromRoot)) {
-        const srvHit = Array.isArray(sup?.topics) ? sup.topics.find((x) => x && (x.root_id === fromRoot || x.latest_id === fromRoot)) : null;
-        const fromTitle = resolvedFrom?.title || cleanTopicText(resolvedFrom?.topic) || cleanTopicText(srvHit?.topic) || cleanTopicText(srvHit?.title) || tx("worker.linkedThread", "关联话题");
-        const fromLatestAt = (+new Date(resolvedFrom?.latest?.at || srvHit?.latest_at || 0)) || 0;
-        linkedThreads.unshift({
-          rootId: fromRoot,
-          focusId: entryKey(resolvedFrom?.latest) || srvHit?.latest_id || fromRoot,
-          title: fromTitle,
-          topic: resolvedFrom?.topic || cleanTopicText(srvHit?.topic) || "",
-          list: resolvedFrom?.list || [],
-          lastMentionAt: fromLatestAt,
-          structured: true,
-          topicMatch: false,
-          totalCount: resolvedFrom?.totalCount || Number(srvHit?.total_count) || 1,
-          latestAt: fromLatestAt,
-        });
-      }
-    }
+    const topReturn = peekDrawerReturn();
+    const needThreadInfo = !!(wdFromThread || (topReturn?.kind === "thread" && topReturn.entryId));
+    const entries = needThreadInfo ? allKnownEntries() : null;
+    const tInfo = entries?.length ? computeReplyThreads(entries) : null;
+    const source = activeWorkerSourceThread(tInfo);
+    const ensureThreadInLinked = (rawId, titleHint = "") => {
+      if (!rawId) return;
+      const resolved = tInfo ? resolveThread(tInfo, rawId, rawId) : null;
+      const rootId = resolved?.rootId || rawId;
+      if (linkedThreads.some((t) => t.rootId === rootId)) return;
+      const srvHit = Array.isArray(sup?.topics) ? sup.topics.find((x) => x && (x.root_id === rootId || x.latest_id === rootId)) : null;
+      const title = cleanTopicText(titleHint) || resolved?.title || cleanTopicText(resolved?.topic) || cleanTopicText(srvHit?.topic) || cleanTopicText(srvHit?.title) || tx("worker.linkedThread", "关联话题");
+      const latestAt = (+new Date(resolved?.latest?.at || srvHit?.latest_at || 0)) || 0;
+      linkedThreads.unshift({
+        rootId,
+        focusId: entryKey(resolved?.latest) || srvHit?.latest_id || rootId,
+        title,
+        topic: resolved?.topic || cleanTopicText(srvHit?.topic) || "",
+        list: resolved?.list || [],
+        lastMentionAt: latestAt,
+        structured: true,
+        topicMatch: false,
+        totalCount: resolved?.totalCount || Number(srvHit?.total_count) || 1,
+        latestAt,
+      });
+    };
+    if (wdFromThread) ensureThreadInLinked(wdFromThread, source.rootId ? source.title : "");
+    if (source.rootId) ensureThreadInLinked(source.rootId, source.title);
     const primaryRoot = linkedThreads[0]?.rootId || "";
     if (wdThreadBtn) {
-      if (wdThreadBtn.hidden !== !primaryRoot) wdThreadBtn.hidden = !primaryRoot;
+      const showLegacyThreadBtn = !!primaryRoot && (!source.rootId || linkedThreads.some((t) => t.rootId !== source.rootId));
+      if (wdThreadBtn.hidden !== !showLegacyThreadBtn) wdThreadBtn.hidden = !showLegacyThreadBtn;
       if (wdThreadBtn.dataset.wdThread !== primaryRoot) wdThreadBtn.dataset.wdThread = primaryRoot;
     }
-    syncWdLinkedTopics(linkedThreads);
+    syncWdLinkedTopics(linkedThreads, source.rootId ? { sourceRoot: source.rootId, sourceTitle: source.title } : {});
     wdMoreState.cwdText = cwdTxt;
     wdMoreState.rawCwd = rawCwd;
     syncWdSummaryBar();
@@ -57451,6 +57569,7 @@
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
+      if (dismissAll && !isWideNotesViewport()) sidePaneOverlay = "";
       clearDrawerReturnStack({ syncHistory: dismissAll });
     }
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
@@ -57645,7 +57764,7 @@
       wdThreadEl.addEventListener("touchend", clearWdTouch, { passive: true });
       wdThreadEl.addEventListener("touchcancel", clearWdTouch, { passive: true });
     }
-    wdCloseBtn?.addEventListener("click", () => closeWorkerDrawer());
+    wdCloseBtn?.addEventListener("click", () => closeWorkerDrawer({ dismissAll: true }));
     wdScrim?.addEventListener("click", () => closeWorkerDrawer({ dismissAll: true }));
     bindDrawerSheetDrag(
       wdDrawer,
@@ -57716,9 +57835,9 @@
       if (view === "collie") {
         const top = peekDrawerReturn();
         if (top?.kind === "thread") {
-          const info = computeReplyThreads(chatEntries());
+          const info = computeReplyThreads(allKnownEntries());
           const wantRoot = resolveThread(info, rootId, rootId)?.rootId || rootId;
-          const topRoot = resolveThread(info, top.entryId, top.entryId)?.rootId || top.entryId;
+          const topRoot = resolveThread(info, top.entryId, top.anchorId || top.entryId)?.rootId || top.entryId;
           if (wantRoot === topRoot) {
             popDrawerReturnStack();
             return;
@@ -57760,11 +57879,11 @@
     wdThreadBtn?.addEventListener("click", () => openLinkedWorkerThread(wdThreadBtn.dataset.wdThread || ""));
     if (wdTopicBtn && wdTopicMenu) {
       wdTopicBtn.addEventListener("click", () => {
-        if (wdLinkedThreads.length === 1) {
-          openLinkedWorkerThread(wdLinkedThreads[0].rootId);
+        if (wdTopicMode === "direct" && wdTopicDirectRoot) {
+          openLinkedWorkerThread(wdTopicDirectRoot);
           return;
         }
-        if (wdLinkedThreads.length < 2) return;
+        if (wdTopicMode !== "menu") return;
         pinPopoverForClose(wdTopicMenu);
         if (typeof wdTopicMenu.showPopover === "function") return;
         const willOpen = !wdTopicMenu.classList.contains("is-open");
@@ -57774,7 +57893,7 @@
         else { pinPopoverForClose(wdTopicMenu); clearWdTopicInlinePos(); }
       });
       wdTopicBtn.addEventListener("keydown", (e) => {
-        if (e.key !== "ArrowDown" || wdLinkedThreads.length < 2) return;
+        if (e.key !== "ArrowDown" || wdTopicMode !== "menu") return;
         e.preventDefault();
         if (!isWdTopicMenuOpen()) {
           if (typeof wdTopicMenu.showPopover === "function") {
@@ -57786,11 +57905,11 @@
             positionWdTopicMenuFallback();
           }
         }
-        wdTopicList?.querySelector?.(".wd-topic-item")?.focus?.({ preventScroll: true });
+        wdTopicList?.querySelector?.(".wd-topic-item[data-wd-thread-root]")?.focus?.({ preventScroll: true });
       });
       wdTopicMenu.addEventListener("toggle", (ev) => {
         const isOpen = ev.newState === "open";
-        if (wdLinkedThreads.length >= 2) wdTopicBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        if (wdTopicMode === "menu") wdTopicBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
         if (isOpen) {
           releasePopoverClosePin(wdTopicMenu);
           positionWdTopicMenuFallback();
@@ -57810,7 +57929,7 @@
           return;
         }
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-        const items = [...(wdTopicList?.querySelectorAll?.(".wd-topic-item") || [])].filter((el) => !el.disabled);
+        const items = [...(wdTopicList?.querySelectorAll?.(".wd-topic-item[data-wd-thread-root]") || [])].filter((el) => !el.disabled);
         if (!items.length) return;
         const cur = items.indexOf(document.activeElement);
         const next = e.key === "Home" ? 0
@@ -58103,7 +58222,7 @@
       grip.addEventListener("pointercancel", up, { once: true });
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || !activeWorkerKey || wdDrawer.hidden) return;
+      if (e.key !== "Escape" || e.defaultPrevented || !activeWorkerKey || wdDrawer.hidden) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
       if (isWdTopicMenuOpen()) {
@@ -58130,7 +58249,7 @@
         syncWorkerComposerUI();
         return;
       }
-      closeWorkerDrawer();
+      closeWorkerDrawer({ dismissAll: true });
     });
   }
 
@@ -65711,6 +65830,7 @@
     try { syncThreadComposerHint(); } catch {}
     try { renderNotebook(); } catch {}
     try { syncDrawerBackButtons(); } catch {}
+    if (activeWorkerKey) try { syncWorkerDrawerMeta({ skipThreadRedraw: true }); } catch {}
     try { window.__collieQuota?.onLangChange?.(); } catch {}
     try { $$("select").forEach((s) => syncPick(s)); } catch {}
     if (view === "prefs") {
