@@ -252,70 +252,182 @@ func isPlanMessage(m *Message) bool {
 	return strings.TrimSpace(m.Detail) != "" || strings.TrimSpace(m.Input) != ""
 }
 
-func chunkHasPlanMarker(b []byte) bool {
-	if len(b) == 0 {
-		return false
-	}
-	low := bytes.ToLower(b)
-	return bytes.Contains(low, []byte("update_steps")) ||
-		bytes.Contains(low, []byte("todowrite")) ||
-		bytes.Contains(low, []byte("todo_write")) ||
-		bytes.Contains(low, []byte("update_plan"))
+const (
+	planScanDefaultChunk = 512 << 10
+	planScanMaxLineChunk = 16 << 20
+	planScanMaxBackScan  = 64 << 20
+	planScanACPOverlap   = 64 << 10
+)
+
+func isACPFormat(format string) bool {
+	return format == "doubao" || format == "cursor" || format == "pi" || format == "omp" || format == "acp"
 }
 
-// findLatestPlanBefore scans backwards from `before` for the most recent
-// structured plan/todo tool call when openTail's initial byte window started
-// past the last update_steps / TodoWrite / update_plan entry.
-func findLatestPlanBefore(path, format string, before int64) *Message {
-	if before <= 0 || path == "" {
+func hasPrefixASCIIFold(b []byte, lower string) bool {
+	if len(b) < len(lower) {
+		return false
+	}
+	for i := 0; i < len(lower); i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func chunkHasPlanMarker(b []byte) bool {
+	if len(b) < len("todowrite") {
+		return false
+	}
+	last := len(b) - len("todowrite")
+	for i := 0; i <= last; i++ {
+		switch b[i] {
+		case 'u', 'U':
+			if hasPrefixASCIIFold(b[i+1:], "pdate_") {
+				rest := b[i+len("update_"):]
+				if hasPrefixASCIIFold(rest, "steps") || hasPrefixASCIIFold(rest, "plan") {
+					return true
+				}
+			}
+		case 't', 'T':
+			if hasPrefixASCIIFold(b[i+1:], "odo") {
+				rest := b[i+len("todo"):]
+				if hasPrefixASCIIFold(rest, "write") || hasPrefixASCIIFold(rest, "_write") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// findLineStartAtOrBefore locates the byte offset of the line start at or
+// immediately before anchor. It returns (offset, true) when offset starts on a
+// line boundary (0 or immediately after '\n'), or (anchor, false) if a single
+// line spans more than maxBack bytes before anchor.
+func findLineStartAtOrBefore(f *os.File, anchor, maxBack int64) (int64, bool) {
+	if anchor <= 0 {
+		return 0, true
+	}
+	floor := int64(0)
+	if anchor > maxBack {
+		floor = anchor - maxBack
+	}
+	end := anchor
+	step := int64(4 << 10)
+	var buf []byte
+	for end > floor {
+		start := end - step
+		if start < floor {
+			start = floor
+		}
+		want := int(end - start)
+		if cap(buf) < want {
+			buf = make([]byte, want)
+		} else {
+			buf = buf[:want]
+		}
+		n, _ := f.ReadAt(buf, start)
+		if n < want {
+			return anchor, false
+		}
+		if idx := bytes.LastIndexByte(buf[:n], '\n'); idx >= 0 {
+			return start + int64(idx) + 1, true
+		}
+		if start == 0 {
+			return 0, true
+		}
+		end = start
+		if step < planScanDefaultChunk {
+			step *= 4
+			if step > planScanDefaultChunk {
+				step = planScanDefaultChunk
+			}
+		}
+	}
+	return anchor, false
+}
+
+// findLatestPlanInRange scans backwards within [minStart, before) for the most
+// recent structured plan/todo tool call. When minStartAligned is true, minStart
+// is known to lie on a line boundary and is not skipped to the next '\n'.
+func findLatestPlanInRange(f *os.File, format string, minStart, before int64, minStartAligned bool) *Message {
+	if before <= 0 || minStart >= before {
 		return nil
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
+	if minStart < 0 {
+		minStart = 0
+		minStartAligned = true
 	}
-	defer f.Close()
-	const (
-		defaultChunk = 512 << 10
-		maxLineChunk = 16 << 20
-		maxBackScan  = 64 << 20
-	)
-	minStart := int64(0)
-	if before > maxBackScan {
-		minStart = before - maxBackScan
+	if before-minStart > planScanMaxBackScan {
+		minStart = before - planScanMaxBackScan
+		minStartAligned = false
 	}
-	isACP := format == "doubao" || format == "cursor" || format == "pi" || format == "omp" || format == "acp"
+	if minStart == 0 {
+		minStartAligned = true
+	}
+	isACP := isACPFormat(format)
 	end := before
-	chunkSize := int64(defaultChunk)
+	chunkSize := int64(planScanDefaultChunk)
+	var buf []byte
 	for end > minStart {
 		start := end - chunkSize
 		if start < minStart {
 			start = minStart
 		}
-		buf := make([]byte, end-start)
+		readEnd := end
+		if isACP && end < before {
+			readEnd = end + planScanACPOverlap
+			if readEnd > before {
+				readEnd = before
+			}
+		}
+		want := int(readEnd - start)
+		if cap(buf) < want {
+			buf = make([]byte, want)
+		} else {
+			buf = buf[:want]
+		}
 		n, _ := f.ReadAt(buf, start)
 		if n <= 0 {
 			break
 		}
 		buf = buf[:n]
+		coreLen := int(end - start)
+		if coreLen > len(buf) {
+			coreLen = len(buf)
+		}
 		var aligned []byte
 		var nextEnd int64
-		if start > 0 {
-			nl := bytes.IndexByte(buf, '\n')
-			if nl < 0 || nl == len(buf)-1 || start+int64(nl)+1 >= end {
-				if start == minStart || chunkSize >= maxLineChunk {
+		if start > minStart || !minStartAligned {
+			nl := bytes.IndexByte(buf[:coreLen], '\n')
+			if nl < 0 || nl == coreLen-1 || start+int64(nl)+1 >= end {
+				if start == minStart || chunkSize >= planScanMaxLineChunk {
 					break
 				}
 				chunkSize *= 2
 				continue
 			}
 			aligned = buf[nl+1:]
-			nextEnd = start + int64(nl) + 1
+			if start == minStart {
+				nextEnd = minStart
+			} else {
+				nextEnd = start + int64(nl) + 1
+			}
 		} else {
 			aligned = buf
-			nextEnd = 0
+			nextEnd = minStart
 		}
-		chunkSize = defaultChunk
+		if readEnd > end && readEnd < before {
+			if lastNL := bytes.LastIndexByte(aligned, '\n'); lastNL >= 0 {
+				aligned = aligned[:lastNL+1]
+			}
+		}
+		chunkSize = planScanDefaultChunk
 		if chunkHasPlanMarker(aligned) {
 			lines := bytes.Split(aligned, []byte{'\n'})
 			if isACP {
@@ -345,6 +457,51 @@ func findLatestPlanBefore(path, format string, before int64) *Message {
 		end = nextEnd
 	}
 	return nil
+}
+
+// findLatestPlanBefore scans backwards from `before` for the most recent
+// structured plan/todo tool call when openTail's initial byte window started
+// past the last update_steps / TodoWrite / update_plan entry.
+func findLatestPlanBefore(path, format string, before int64) *Message {
+	if before <= 0 || path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	minStart := int64(0)
+	if before > planScanMaxBackScan {
+		minStart = before - planScanMaxBackScan
+	}
+	return findLatestPlanInRange(f, format, minStart, before, minStart == 0)
+}
+
+// findLatestPlanIncremental scans only the newly appended region starting at
+// the line boundary near prevSize (plus a 64 KiB lookback for ACP tool call
+// updates that span separate JSONL lines).
+func findLatestPlanIncremental(path, format string, prevSize, before int64) (*Message, bool) {
+	if before <= 0 || path == "" {
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	anchor := prevSize
+	if isACPFormat(format) {
+		anchor -= planScanACPOverlap
+		if anchor < 0 {
+			anchor = 0
+		}
+	}
+	if before-anchor > planScanMaxBackScan {
+		return findLatestPlanInRange(f, format, before-planScanMaxBackScan, before, false), true
+	}
+	minStart, aligned := findLineStartAtOrBefore(f, anchor, planScanMaxLineChunk)
+	return findLatestPlanInRange(f, format, minStart, before, aligned), true
 }
 
 // TodoProgress summarizes an active agent's latest structured plan/todo list
@@ -486,7 +643,8 @@ func parseTodoProgressFromPlan(m *Message) *TodoProgress {
 
 // transcriptTodoProgress returns the latest structured todo/plan progress from
 // a transcript file, reusing chat.go's reverse plan scanner with a stat-keyed
-// cache so unchanged logs incur zero file reads.
+// cache so unchanged logs incur zero file reads and pure-append active logs
+// only scan newly appended bytes.
 func transcriptTodoProgress(path, format string) *TodoProgress {
 	path = resolveTranscriptPath(strings.TrimSpace(path), format)
 	if path == "" {
@@ -494,18 +652,34 @@ func transcriptTodoProgress(path, format string) *TodoProgress {
 	}
 	fi, err := os.Stat(path)
 	if err != nil || fi.IsDir() || fi.Size() <= 0 {
+		todoCache.Lock()
+		delete(todoCache.m, path)
+		todoCache.Unlock()
 		return nil
 	}
 	size, modNano := fi.Size(), fi.ModTime().UnixNano()
 	todoCache.Lock()
-	if ent, ok := todoCache.m[path]; ok && ent.size == size && ent.modNano == modNano && ent.format == format {
-		todoCache.Unlock()
+	ent, hasEnt := todoCache.m[path]
+	todoCache.Unlock()
+	if hasEnt && ent.size == size && ent.modNano == modNano && ent.format == format {
 		return cloneTodoProgress(ent.todo)
 	}
-	todoCache.Unlock()
 
-	plan := findLatestPlanBefore(path, format, size)
-	todo := parseTodoProgressFromPlan(plan)
+	var todo *TodoProgress
+	if hasEnt && ent.format == format && ent.size > 0 && ent.size < size {
+		plan, ok := findLatestPlanIncremental(path, format, ent.size, size)
+		if !ok {
+			return nil
+		}
+		if plan != nil {
+			todo = parseTodoProgressFromPlan(plan)
+		} else {
+			todo = cloneTodoProgress(ent.todo)
+		}
+	} else {
+		plan := findLatestPlanBefore(path, format, size)
+		todo = parseTodoProgressFromPlan(plan)
+	}
 
 	todoCache.Lock()
 	if len(todoCache.m) >= 128 {
