@@ -27,6 +27,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super", s.superSnapshot)
 	api("GET /api/super/events", s.superEvents)
 	api("POST /api/super/say", s.superSay)
+	api("POST /api/super/resend", s.superResend)
+	api("POST /api/super/ask-reply", s.superAskReply)
 	api("POST /api/super/reply", s.superReply)
 	api("POST /api/super/dismiss", s.superDismiss)
 	api("POST /api/super/dismiss-all", s.superDismissAll)
@@ -159,6 +161,9 @@ type superView struct {
 	Pinned []PinnedItem `json:"pinned"`
 	// Topics: compact summaries for recent chat:main topics extending before Entries[0].
 	Topics []SuperTopicView `json:"topics,omitempty"`
+	// MsgStates maps entry_id -> live lifecycle state (queued | processing | missed)
+	// for unclosed active human chat:main messages. Replied messages are omitted.
+	MsgStates map[string]MsgStateView `json:"msg_states,omitempty"`
 	// LastReadEntryID: persisted main-chat read watermark shared across devices.
 	LastReadEntryID string    `json:"last_read_entry_id,omitempty"`
 	Workers         []*Worker `json:"workers"`
@@ -323,9 +328,6 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}
 	}
-	if start > 0 {
-		v.Topics = sp.superTopicsLocked(now, start, v.Pending)
-	}
 	v.LastReadEntryID = sp.st.LastReadEntryID
 	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(now)
 	v.Workers = []*Worker{}
@@ -407,6 +409,11 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 			sa.Entries = append([]string(nil), sp.routerSilentAck.Entries...)
 		}
 		v.Router.SilentAck = &sa
+	}
+	var processingEntries map[string]bool
+	v.MsgStates, processingEntries = sp.computeMsgStatesLocked(v.Router, retrying, now)
+	if start > 0 {
+		v.Topics = sp.superTopicsLocked(now, start, v.Pending, processingEntries)
 	}
 	sp.mu.Unlock()
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
@@ -537,6 +544,9 @@ func (sp *Super) collieReplyAnswersChatTriggerLocked(
 		return ti < 0 && (who == "你" || who == "你选择了")
 	}
 	if !asked.IsZero() && !c.At.IsZero() && c.At.Before(asked) {
+		return false
+	}
+	if u != nil && cleanTopic(c.Topic) != "" && topicsConflict(c.Topic, sp.effectiveEntryTopicDisplayLocked(u)) {
 		return false
 	}
 	return true
@@ -3179,6 +3189,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 				}
 				sp.setRouterLaunch(prevLaunch)
 			}
+		}
+		if prev.Paused && !ns.Paused {
+			wakeRouter = true
 		}
 		sp.st.Settings = ns
 	}

@@ -2210,6 +2210,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const inPlace = !!body.in_place && !!body.re && !body.pick;
       return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_msg_id, !!body.pick, inPlace), ...(body.pick ? { picked: true } : {}), ...(inPlace ? { in_place: true } : {}) });
     }
+    if (p === "/api/super/resend" && method === "POST") {
+      return json({ ok: true, entry_id: body.entry_id || "", state: "queued" });
+    }
+    if (p === "/api/super/ask-reply" && method === "POST") {
+      const id = String(body.entry_id || "");
+      const ent = superEntries.find((e) => e && e.id === id);
+      if (ent && ent.silent_ack) ent.silent_ack = false;
+      return json({ ok: true, entry_id: id, state: "queued" });
+    }
     if (p.startsWith("/api/super/worker/")) {
       const wn = decodeURIComponent(p.slice("/api/super/worker/".length));
       const wk = workers.find((x) => x.name === wn);

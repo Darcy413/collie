@@ -231,6 +231,11 @@ func (sp *Super) requeueTriggersForRouterLocked(ids []string) int {
 		if !slices.Contains(t.Targets, routerName) {
 			t.Targets = append(t.Targets, routerName)
 		}
+		if t.Source == "chat" {
+			if eid := chatTriggerEntryID(t); eid != "" {
+				sp.clearMissedEntryLocked(eid)
+			}
+		}
 		n++
 	}
 	if n > 0 {
@@ -506,6 +511,10 @@ func (sp *Super) postQuotaSwitchRecoveryCard(
 	sp.mu.Lock()
 	sp.setRouterFallbackLocked(nextFB)
 	sp.recordBlockedTriggersLocked(blocked)
+	sp.markMissedChatTriggersLocked(blocked, time.Time{}, cloneDeliverAfter(sp.routerTurnDeliverAfter), "quota", now)
+	sp.routerTurnTriggers = nil
+	sp.routerTurnDeliverAfter = nil
+	sp.clearActiveTurnCheckpointLocked()
 	sp.routerErr = classifyRouterError(curKind, rawErr, 0)
 
 	// Avoid flooding if an identical unresolved recovery card was just posted

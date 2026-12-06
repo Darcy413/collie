@@ -1285,6 +1285,7 @@
       r.effort || "",
       sup.paused ? 1 : 0,
       routerQueued() || 0,
+      msgStatesFingerprint(sup.msg_states),
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
       pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),

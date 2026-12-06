@@ -172,6 +172,10 @@
     clearSnapCache();
     resetCachedHydration();
     liveSuperSynced = false;
+    if (msgStateRevealTimer) { clearTimeout(msgStateRevealTimer); msgStateRevealTimer = 0; }
+    msgStateFirstQueued.clear();
+    msgActionInFlight.clear();
+    msgResumeInFlight = false;
     if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
     liveEvRetryAttempt = 0;
     if (liveEv) { try { liveEv.close(); } catch {} liveEv = null; }
@@ -327,7 +331,87 @@
     state = mergedState();
     renderSide();
   }
-  let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
+  let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0, msg_states: {} };
+  const MSG_QUEUED_REVEAL_MS = 2000;
+  const msgStateFirstQueued = new Map();
+  const msgActionInFlight = new Set();
+  let msgStateRevealTimer = 0;
+  let msgResumeInFlight = false;
+  let lastMsgNearBottom = true;
+  function msgStatesFingerprint(ms = sup.msg_states) {
+    if (!ms || typeof ms !== "object") return "0";
+    const keys = Object.keys(ms);
+    if (!keys.length) return "0";
+    keys.sort();
+    const parts = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = ms[k];
+      if (!v) continue;
+      parts.push(`${k}:${v.state || ""}:${v.reason || ""}:${v.since || ""}`);
+    }
+    return parts.join(",");
+  }
+  function isEntryCollieProcessing(entryId) {
+    if (!entryId) return false;
+    return sup.msg_states?.[entryId]?.state === "processing";
+  }
+  function hasAnyProcessingMsgState() {
+    const ms = sup.msg_states;
+    if (!ms || typeof ms !== "object") return false;
+    for (const st of Object.values(ms)) {
+      if (st && st.state === "processing") return true;
+    }
+    return false;
+  }
+  function queuedEntryElapsedMs(entryId, rawState, now = Date.now()) {
+    const tracked = msgStateFirstQueued.get(entryId);
+    if (typeof tracked === "number") return Math.max(0, now - tracked);
+    if (rawState?.since) {
+      const parsed = Date.parse(rawState.since);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.max(0, now - parsed);
+    }
+    return 0;
+  }
+  function syncMsgStateTracking(nextSup, hadSyncedBefore = false) {
+    if (msgStateRevealTimer) { clearTimeout(msgStateRevealTimer); msgStateRevealTimer = 0; }
+    const ms = nextSup?.msg_states && typeof nextSup.msg_states === "object" ? nextSup.msg_states : {};
+    const now = Date.now();
+    const activeQueued = new Set();
+    let soonestDelay = Infinity;
+    for (const [id, st] of Object.entries(ms)) {
+      if (!id || !st || st.state !== "queued") continue;
+      activeQueued.add(id);
+      if (!msgStateFirstQueued.has(id)) {
+        let firstAt = now;
+        if (!hadSyncedBefore && st.since) {
+          const parsed = Date.parse(st.since);
+          if (Number.isFinite(parsed) && parsed > 0 && (now - parsed) >= MSG_QUEUED_REVEAL_MS) {
+            firstAt = parsed;
+          }
+        }
+        msgStateFirstQueued.set(id, firstAt);
+      }
+      if (!st.reason) {
+        const elapsed = now - msgStateFirstQueued.get(id);
+        if (elapsed < MSG_QUEUED_REVEAL_MS) {
+          const rem = Math.max(40, MSG_QUEUED_REVEAL_MS - elapsed + 20);
+          if (rem < soonestDelay) soonestDelay = rem;
+        }
+      }
+    }
+    for (const id of [...msgStateFirstQueued.keys()]) {
+      if (!activeQueued.has(id)) msgStateFirstQueued.delete(id);
+    }
+    if (soonestDelay < Infinity) {
+      msgStateRevealTimer = setTimeout(() => {
+        msgStateRevealTimer = 0;
+        syncMsgStateTracking(sup, true);
+        if (view === "collie") renderSuper({ busyTimer: true });
+        if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer();
+      }, soonestDelay);
+    }
+  }
   let prevStatus = new Map();
   let prevAskVisible = new Map();
   let prevNotifyKind = new Map();
@@ -389,6 +473,7 @@
     const rs = sup.router?.status;
     if (rs === "working" || rs === "starting" || rs === "waiting" || rs === "dreaming") return true;
     if (sup.router?.queued_chat && !sup.paused) return true;
+    if (hasAnyProcessingMsgState()) return true;
     if ((pendingSays?.length || 0) > 0 || (typeof hasLocalPendingSend === "function" && hasLocalPendingSend())) return true;
     for (const w of sup.workers || []) {
       if (w && !w.ended && workerBusy(w)) return true;
@@ -449,6 +534,13 @@
       return;
     }
     if (!sc || sc.scrollTop >= 0) collieTouchMomentum = false;
+    if (sc && view === "collie") {
+      const curNear = isCollieNearBottom(sc);
+      if (curNear !== lastMsgNearBottom) {
+        lastMsgNearBottom = curNear;
+        if (hasAnyProcessingMsgState()) deferredScrollMask |= LIVE_SUPER;
+      }
+    }
     if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
     if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
       if (sc && sc.scrollTop < 0) {
@@ -478,8 +570,16 @@
     cancelInitialAnchor();
     if (nearB) {
       olderCommitChainLatch = false;
+      if (!lastMsgNearBottom) {
+        lastMsgNearBottom = true;
+        if (hasAnyProcessingMsgState()) scheduleLiveUpdates(LIVE_SUPER);
+      }
       if (collieScrolling) endCollieUserScroll(false);
       return true;
+    }
+    if (lastMsgNearBottom) {
+      lastMsgNearBottom = false;
+      if (hasAnyProcessingMsgState()) deferredScrollMask |= LIVE_SUPER;
     }
     collieScrolling = true;
     if (collieScrollEndTimer) clearTimeout(collieScrollEndTimer);
@@ -713,6 +813,7 @@
       }
     }
     sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder });
+    syncMsgStateTracking(sup, hadSyncedBefore);
     if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
     if (prevBlockedWorkers.size) {
       for (const nw of sup.workers || []) {
@@ -2545,6 +2646,7 @@
   function normSup(s, opts = null) {
     s.hasPending = Array.isArray(s.pending);
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.msg_states = (s.msg_states && typeof s.msg_states === "object" && !Array.isArray(s.msg_states)) ? s.msg_states : {};
     // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {
       const pinIds = new Set(s.pinned.map((p) => p?.id).filter(Boolean));
