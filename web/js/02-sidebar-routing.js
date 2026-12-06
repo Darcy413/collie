@@ -1378,6 +1378,7 @@
       jumpSeq++;
       cancelActiveJump();
       activeCollieRestore = null;
+      skippedUnreadReturn = null;
       collieProgScrollExpect = null;
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
@@ -1469,6 +1470,7 @@
         scrollByRoute.delete("collie");
         if (typeof navCur === "number") scrollByIdx.delete(navCur);
         activeCollieRestore = null;
+        skippedUnreadReturn = null;
         unreadAnchorApplied = false;
         sessionUnreadMarkerId = "";
         renderSuper({ force: needRebuild, unreadAnchor: true });

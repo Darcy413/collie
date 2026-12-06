@@ -3341,43 +3341,83 @@
     const dist = typeof opts.dist === "number" ? opts.dist : (sc.scrollHeight - sc.scrollTop - sc.clientHeight);
     if (dist <= 24) superJumpHiding = false;
     const unreadCount = view === "collie" ? computeUnreadInfo().count : 0;
+    if (skippedUnreadReturn && unreadCount <= 0) skippedUnreadReturn = null;
+    const isUnreadReturn = view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin
+      && !!skippedUnreadReturn && !skippedUnreadReturn.returning && unreadCount > 0;
     const baseThreshold = narrow() ? SUPER_JUMP_DIST_MOBILE : SUPER_JUMP_DIST;
     let target = null;
     let threshold = baseThreshold;
     let unreadBelowFold = false;
-    if (view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin && unreadCount > 0 && dist > AT_BOTTOM_PX) {
+    if (!isUnreadReturn && view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin && unreadCount > 0 && dist > AT_BOTTOM_PX) {
       target = computeUnreadJumpTarget(sc, $("#super-thread"));
       unreadBelowFold = !!(target?.anchorEl && target.rawTop > sc.scrollTop + sc.clientHeight - 24);
       if (target && (!target.fitsAtBottom || unreadBelowFold)) threshold = AT_BOTTOM_PX;
     }
-    const show = view === "collie" && !pendingOpen && !superJumpHiding && (!!anchorWin || dist > threshold);
-    const stage = show && !anchorWin && target?.isStage1 ? "unread-start" : "latest";
+    const show = isUnreadReturn || (view === "collie" && !pendingOpen && !superJumpHiding && (!!anchorWin || dist > threshold));
+    const stage = isUnreadReturn ? "unread-return" : (show && !anchorWin && target?.isStage1 ? "unread-start" : "latest");
     const isStage1 = stage === "unread-start";
+    const isPill = isUnreadReturn || isStage1;
     const compactCount = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : "";
-    const badgeMode = isStage1 && compactCount ? 2 : (show && !isStage1 && unreadCount > 0 && (!!anchorWin || unreadBelowFold) && compactCount) ? 1 : 0;
+    const badgeMode = isUnreadReturn && compactCount ? 3
+      : isStage1 && compactCount ? 2
+      : (show && !isPill && unreadCount > 0 && (!!anchorWin || unreadBelowFold) && compactCount) ? 1 : 0;
     const visibleNow = !btn.hidden && !btn.hasAttribute?.("data-closing");
-    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${anchorWin ? 1 : 0}`;
+    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${anchorWin ? 1 : 0}|${curLang()}`;
     if (uiKey === _lastJumpUiKey && visibleNow === show) return;
     const unreadIncreased = show && unreadCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
     _lastJumpUiKey = uiKey;
     _prevJumpShow = show;
     _prevJumpUnread = show ? unreadCount : 0;
     btn.dataset.stage = stage;
-    const ariaText = isStage1
-      ? tx("collie.jumpUnreadStart", "跳到未读开头，{n} 条未读", { n: unreadCount })
-      : unreadCount > 0
-        ? tx("collie.jumpLatestUnread", "跳到最新，余 {n} 条未读", { n: unreadCount })
-        : tx("collie.jumpLatest", "跳到最新");
+    const ariaText = isUnreadReturn
+      ? tx("collie.jumpBackUnread", "回到未读（{n} 条）", { n: unreadCount })
+      : isStage1
+        ? tx("collie.jumpUnreadStart", "跳到未读开头，{n} 条未读", { n: unreadCount })
+        : unreadCount > 0
+          ? tx("collie.jumpLatestUnread", "跳到最新，余 {n} 条未读", { n: unreadCount })
+          : tx("collie.jumpLatest", "跳到最新");
     const badgeEl = $("#super-jump-badge", btn);
     if (badgeEl) {
-      if (badgeMode === 2) {
+      if (badgeMode === 3) {
+        const tpl = tx("collie.jumpBackUnread", "回到未读（{n} 条）");
+        const parts = tpl.split("{n}");
+        const prefix = parts[0] || "";
+        const suffix = parts.slice(1).join("{n}");
+        const wantKey = "3:" + curLang();
         if (typeof document?.createElement === "function" && typeof document?.createTextNode === "function" && typeof badgeEl.replaceChildren === "function") {
-          let numEl = badgeEl.querySelector?.(".sj-n");
+          let numEl = badgeEl.dataset?.badgeKey === wantKey ? badgeEl.querySelector?.(".sj-n") : null;
+          if (!numEl) {
+            rollCounterSlot(badgeEl, "", false);
+            numEl = document.createElement("span");
+            numEl.className = "sj-n";
+            const nodes = [];
+            if (prefix) nodes.push(document.createTextNode(prefix));
+            nodes.push(numEl);
+            if (suffix) nodes.push(document.createTextNode(suffix));
+            badgeEl.replaceChildren(...nodes);
+            if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
+          }
+          rollCounterSlot(numEl, compactCount, unreadIncreased);
+        } else {
+          const nextText = `${prefix}${compactCount}${suffix}`;
+          const nextHtml = `${esc(prefix)}<span class="sj-n">${compactCount}</span>${esc(suffix)}`;
+          if (badgeEl.textContent !== nextText || badgeEl.innerHTML !== nextHtml) {
+            badgeEl.textContent = nextText;
+            badgeEl.innerHTML = nextHtml;
+          }
+          if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
+        }
+        badgeEl.hidden = false;
+      } else if (badgeMode === 2) {
+        const wantKey = "2:" + curLang();
+        if (typeof document?.createElement === "function" && typeof document?.createTextNode === "function" && typeof badgeEl.replaceChildren === "function") {
+          let numEl = badgeEl.dataset?.badgeKey === wantKey ? badgeEl.querySelector?.(".sj-n") : null;
           if (!numEl) {
             rollCounterSlot(badgeEl, "", false);
             numEl = document.createElement("span");
             numEl.className = "sj-n";
             badgeEl.replaceChildren(numEl, document.createTextNode(tx("collie.unreadPillSuffix", " 未读")));
+            if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
           }
           rollCounterSlot(numEl, compactCount, unreadIncreased);
         } else {
@@ -3388,11 +3428,13 @@
             badgeEl.textContent = nextText;
             badgeEl.innerHTML = nextHtml;
           }
+          if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
         }
         badgeEl.hidden = false;
       } else {
         const oldNum = badgeEl.querySelector?.(".sj-n");
         if (oldNum) rollCounterSlot(oldNum, "", false);
+        if (badgeEl.dataset) delete badgeEl.dataset.badgeKey;
         if (badgeMode === 1) {
           if (oldNum) { badgeEl.textContent = ""; badgeEl.innerHTML = ""; }
           rollCounterSlot(badgeEl, compactCount, unreadIncreased);
@@ -3406,7 +3448,8 @@
         }
       }
     }
-    btn.classList.toggle("stage-unread", isStage1);
+    btn.classList.toggle("stage-unread", isPill);
+    btn.classList.toggle("stage-unread-up", isUnreadReturn);
     btn.classList.toggle("has-unread", unreadCount > 0);
     if (btn.title !== ariaText) {
       btn.title = ariaText;
@@ -3429,8 +3472,29 @@
       }, 280);
     }
   }
+  function hasReachedSkippedUnreadAnchor(sc = viewScroller("collie"), box = $("#super-thread")) {
+    if (!skippedUnreadReturn || !sc || !box || sc.clientHeight <= 0) return false;
+    if (typeof sc.getBoundingClientRect !== "function") return false;
+    const ret = skippedUnreadReturn;
+    let el = ret.anchorId ? findUnreadRowEl(box, ret.anchorId) : null;
+    if (!el) {
+      const firstLiveN = entryIdNum(liveChatEntries()[0]?.id);
+      if (ret.anchorId && firstLiveN > 0 && entryIdNum(ret.anchorId) < firstLiveN) return false;
+      if (ret.unreadFirstId && ret.unreadFirstId !== ret.anchorId) {
+        el = findUnreadRowEl(box, ret.unreadFirstId);
+      }
+      if (!el) el = $("#unread-sep", box);
+    }
+    if (!el || typeof el.getBoundingClientRect !== "function") return false;
+    const sr = sc.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    const effST = Math.min(sc.scrollTop, maxTop);
+    const visTop = sc.scrollTop + (er.top - sr.top) - effST;
+    return visTop >= -48;
+  }
   function maybeScheduleReadAtBottom(opts = {}) {
-    if (anchorWin || isMainChatObscuredForRead(true)) return;
+    if (anchorWin || isMainChatObscuredForRead(true) || skippedUnreadReturn) return;
     if ((!unreadAnchorApplied && computeUnreadInfo().count > 0) || collieInitialAnchor?.mode === "unread") return;
     const latestId = latestPersistedEntryId();
     if (!latestId) return;
@@ -3448,6 +3512,13 @@
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
     if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
     if (activeThreadRoot) return;
+    if (skippedUnreadReturn) {
+      if (!skippedUnreadReturn.returning && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
+        skippedUnreadReturn = null;
+        updateSuperJump();
+      }
+      return;
+    }
     const curN = entryIdNum(readCursorId);
     if (curN <= 0) return;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
@@ -3563,6 +3634,7 @@
   }
   function canTrimOlderAtBottom(sc = $("#super-thread")?.parentElement) {
     if (anchorWin || !older.length || view !== "collie" || !sc || !sc.isConnected || sc.clientHeight <= 0) return false;
+    if (skippedUnreadReturn) return false;
     if (olderBusy || activeJump || flashEntry.until > Date.now() || collieLayoutLock || collieInitialAnchor) return false;
     if (activeCollieRestore && performance.now() < activeCollieRestore.until) return false;
     if (collieScrolling || collieRevealScrollActive || activeThreadRoot || openInlineDecisionId || superSearchOpen) return false;
@@ -4267,12 +4339,21 @@
     }
   }
   function abortJumpOnUserScroll() {
-    if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding) {
+    const wasReturning = !!skippedUnreadReturn?.returning;
+    if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding || wasReturning) {
       const wasHiding = superJumpHiding;
       cancelActiveJump();
       jumpSeq++;
       programmaticScrollUntil = 0;
-      if (wasHiding) updateSuperJump();
+      if (wasReturning && skippedUnreadReturn) {
+        const sc = viewScroller("collie");
+        if (view === "collie" && !anchorWin && sc && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
+          skippedUnreadReturn = null;
+        } else {
+          skippedUnreadReturn.returning = false;
+        }
+      }
+      if (wasHiding || wasReturning) updateSuperJump();
     }
   }
   function measureJumpTargetTop(sc, el) {

@@ -3959,6 +3959,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   }
 }
 .super-jump.stage-unread svg { width: 14px; height: 14px; color: var(--attn); }
+.super-jump.stage-unread-up svg { transform: rotate(180deg); }
 .super-jump .sj-badge {
   position: absolute;
   top: -5px;
@@ -4066,12 +4067,12 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   100% { transform: scale(1); }
 }
 @keyframes cm-arrow-nod-a {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  45% { transform: translate3d(0, 2.5px, 0); }
+  0%, 100% { translate: 0 0; }
+  45% { translate: 0 2.5px; }
 }
 @keyframes cm-arrow-nod-b {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  45% { transform: translate3d(0, 2.5px, 0); }
+  0%, 100% { translate: 0 0; }
+  45% { translate: 0 2.5px; }
 }
 @media (pointer: coarse) {
   .super-jump::after { content: ""; position: absolute; inset: -5px; border-radius: 999px; }
