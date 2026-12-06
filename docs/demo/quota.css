@@ -138,9 +138,6 @@
 .mob-more-dot.is-danger {
   background: var(--q-danger);
 }
-.mob-more-dot[hidden] {
-  display: none !important;
-}
 @media (max-width: 760px) {
   .mob-more-dot:not([hidden]) {
     display: block;
@@ -524,10 +521,10 @@ progress.q-ring.is-unavailable {
 
 /* Fallback stacking when browser lacks native top-layer popover */
 .quota-scrim.\:popover-open {
-  z-index: 998;
+  z-index: var(--z-popover-fallback-scrim);
 }
 #quota-popover.\:popover-open {
-  z-index: 999;
+  z-index: var(--z-popover-fallback);
 }
 
 /* ─── Popover Internals ─── */
@@ -1168,11 +1165,6 @@ progress.q-bar::-moz-progress-bar {
   font-size: 11px;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
-}
-.qp-usage-row[hidden],
-.qp-usage-summary[hidden],
-.qp-usage-link[hidden] {
-  display: none !important;
 }
 .qp-usage-summary {
   min-width: 0;

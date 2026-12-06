@@ -2341,7 +2341,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 
 .super-search {
-  position: fixed; inset: 0; z-index: 60;
+  position: fixed; inset: 0; z-index: var(--z-modal);
   display: flex; align-items: flex-start; justify-content: center;
   padding: min(12vh, 96px) 16px 24px;
   background: rgba(15, 15, 18, .22);
@@ -2693,7 +2693,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   opacity: 1;
   translate: -50% 0;
   scale: 1;
-  z-index: 15;
+  z-index: var(--z-super-jump);
   width: 34px;
   height: 34px;
   padding: 0;
@@ -3035,7 +3035,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .pending-dismiss-all { transition: none; }
 }
 .pending-list {
-  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25;
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: var(--z-pending-list);
   display: flex; flex-direction: column;
   max-height: min(340px, 46vh); max-height: min(340px, 46dvh); overflow: hidden;
   contain: layout style;
@@ -3236,7 +3236,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .dispatch-pill[aria-expanded="true"] .dp-chev { transform: rotate(180deg); opacity: .95; }
 .dispatch-controls { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.dispatch-controls[hidden] { display: none !important; }
 .dispatch-reset {
   display: inline-flex; align-items: center; justify-content: center;
   min-block-size: 26px; padding: 0 8px; border-radius: 999px; flex: none;
@@ -3246,7 +3245,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .dispatch-reset:hover { background: var(--bg-2); border-color: var(--line); color: var(--fg); }
 .dispatch-reset:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -2px; }
-.dispatch-reset[hidden] { display: none !important; }
 .cbar .chips .pick.chip:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -2px; }
 @media (max-width: 760px) {
   .dispatch-pill { max-inline-size: calc(100vw - 178px); padding: 0 7px 0 9px; }

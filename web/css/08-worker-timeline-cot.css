@@ -1754,7 +1754,7 @@ button.event.is-dispatch:hover .dl-chev {
   right: auto;
   top: 0;
   left: 0;
-  z-index: 64;
+  z-index: var(--z-plus-menu);
   min-width: 244px;
   max-width: min(296px, calc(100vw - 20px));
   padding: 6px;
@@ -1835,7 +1835,7 @@ button.event.is-dispatch:hover .dl-chev {
 .boot-offline {
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  z-index: var(--z-boot-offline);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1843,7 +1843,6 @@ button.event.is-dispatch:hover .dl-chev {
   background: var(--bg);
   color: var(--fg);
 }
-.boot-offline[hidden] { display: none !important; }
 .boot-offline-card {
   max-width: 360px;
   width: 100%;

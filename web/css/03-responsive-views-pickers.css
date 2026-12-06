@@ -1,6 +1,6 @@
 /* ─── toasts ─── */
 .toasts {
-  position: fixed; z-index: 65; inset: var(--toast-top, 72px) auto auto 50%;
+  position: fixed; z-index: var(--z-toast); inset: var(--toast-top, 72px) auto auto 50%;
   transform: translateX(-50%); margin: 0; padding: 0; border: 0;
   background: transparent; color: inherit; overflow: visible; pointer-events: none;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
@@ -466,7 +466,7 @@ select.picked { display: none !important; }
 .pick.chip .pi svg { width: 14px; height: 14px; }
 
 .pick-pop {
-  position: fixed; inset: auto; z-index: 70; margin: 0;
+  position: fixed; inset: auto; z-index: var(--z-picker); margin: 0;
   width: auto; height: auto; max-width: min(360px, calc(100vw - 16px)); max-height: min(380px, calc(var(--vh) - 24px)); overflow: auto;
   padding: 5px; background: var(--bg); color: var(--fg); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow-lg);
   box-sizing: border-box; scrollbar-width: thin;
@@ -493,7 +493,7 @@ select.picked { display: none !important; }
 .po.on:hover, .po.on:focus-visible { background: var(--bg-2); }
 .po.on .ck { visibility: visible; }
 .pick-back {
-  position: fixed; inset: 0; z-index: 69;
+  position: fixed; inset: 0; z-index: var(--z-picker-scrim);
   width: 100%; height: 100%; max-width: none; max-height: none;
   margin: 0; padding: 0; border: 0; overflow: hidden;
   overscroll-behavior: contain; touch-action: none;
@@ -1474,7 +1474,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .tm-mfield { display: grid; gap: 7px; min-width: 0; }
 .tm-lab { font-size: 12px; font-weight: 600; color: var(--fg-2); line-height: 1.4; }
 .tm-when { display: flex; align-items: center; align-content: flex-start; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.tm-when > [hidden] { display: none !important; }
 .tm-every { display: inline-flex; align-items: center; gap: 6px; }
 .tm-every input { field-sizing: content; width: auto; min-inline-size: 54px; max-inline-size: 88px; }
 @supports not (field-sizing: content) { .tm-every input { width: 60px; } }
@@ -1528,7 +1527,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .more-row:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
 
 /* a newer web app is on the hub */
-#update-bar { position: fixed; z-index: 80; left: 50%; top: max(12px, env(safe-area-inset-top)); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: var(--shadow-sm, 0 2px 8px rgba(0,0,0,.15)); animation: rise .2s; }
+#update-bar { position: fixed; z-index: var(--z-update-bar); left: 50%; top: max(12px, env(safe-area-inset-top)); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: var(--shadow-sm, 0 2px 8px rgba(0,0,0,.15)); animation: rise .2s; }
 
 /* a desktop/terminal session that is still running, at the end of its thread */
 .working-row { display: flex; align-items: center; gap: 8px; margin-top: -12px; padding: 0 max(20px, calc((100% - var(--col)) / 2)) 24px; font-size: 13px; color: var(--fg-3); }
@@ -2122,7 +2121,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .collie-more-btn:hover .menu-update-dot { box-shadow: 0 0 0 1.5px var(--bg-3); }
 .menu-update-dot.is-failed { background: var(--attn); }
-.menu-update-dot[hidden] { display: none !important; }
 .menu .menu-update-btn {
   display: flex; align-items: center; gap: 7px;
   width: 100%; min-block-size: 36px; padding: 7px 10px;
