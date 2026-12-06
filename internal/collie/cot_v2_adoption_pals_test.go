@@ -152,7 +152,7 @@ func TestActivePalsStartContextAndRouterRule(t *testing.T) {
 
 	// 4) ROUTER.md Pals rule guides proactive confirmation-gated draft proposals without breaking confirmation guard.
 	doc := routerDoc
-	if !strings.Contains(doc, "proactively propose") || !strings.Contains(doc, "never `peer send --confirm` unconfirmed") {
+	if !strings.Contains(doc, "proactively propose") || !strings.Contains(doc, "--confirm=TOKEN") {
 		t.Fatalf("routerDoc must include proactive Pals proposal guidance and strict --confirm guard")
 	}
 }

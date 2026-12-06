@@ -517,10 +517,10 @@ func TestEmitHumanSourceLabelInTriggerAndRouterDoc(t *testing.T) {
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatalf("writeRouterFiles: %v", err)
 	}
-	if !strings.Contains(routerDoc, "When a message arrives from an external chat (`via …`) asking for text to send back there, reply directly with the ready-to-paste text itself.") {
+	if !strings.Contains(routerDoc, "`via …`") || !strings.Contains(routerDoc, "ready-to-paste text") {
 		t.Fatalf("routerDoc missing concise positive external-chat drafting convention")
 	}
-	if !strings.Contains(routerDoc, "Add `--check` for standalone paste-back drafts") {
+	if !strings.Contains(routerDoc, "`--check` if standalone") {
 		t.Fatalf("routerDoc missing standalone ready-to-paste --check convention")
 	}
 

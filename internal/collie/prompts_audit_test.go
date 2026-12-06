@@ -233,11 +233,11 @@ func TestWriteRouterFilesInjectsPermissionsDefaultsAndOpenSourceClean(t *testing
 	for _, want := range []string{
 		"Defaults: kind codex, cwd ~, machine macbook, model o4-mini, effort high, permissions bypass.",
 		"currently `bypass`",
-		"local hub workers only",
-		"auto-hibernated by the hub",
-		"machines, workers, threads, timers",
+		"Local hub peek",
+		"auto-hibernates",
+		"machines/workers/threads/timers",
 		"`--file PATH`",
-		"ask|assist|fyi|reply|ack",
+		"`peer`",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("ROUTER.md missing %q:\n%s", want, doc)
@@ -249,10 +249,9 @@ func TestWriteRouterFilesInjectsPermissionsDefaultsAndOpenSourceClean(t *testing
 			t.Fatalf("ROUTER.md must not contain leftover %q", bad)
 		}
 	}
-	// Size guard: rendered ROUTER.md stays under 13 KB (slimmed from ~17 KB; the
-	// #t17280 --check/--opt follow-up clarification added a compact two-case rule).
-	if len(b) > 13000 {
-		t.Fatalf("ROUTER.md size = %d bytes, expected <= 13000 bytes after slimming", len(b))
+	// Size guard: rendered ROUTER.md stays within the slimmed ~7–8 KB budget.
+	if len(b) > 8600 {
+		t.Fatalf("ROUTER.md size = %d bytes, expected <= 8600 bytes after slimming", len(b))
 	}
 
 	// 2. AskPermissions=true updates ROUTER.md permissions mode to ask-before-tool.
@@ -426,15 +425,15 @@ func TestRouterDocThinRoutingPositiveGuidance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) > 12700 {
-		t.Fatalf("ROUTER.md exceeded 12700 byte budget: %d", len(b))
+	if len(b) > 8200 {
+		t.Fatalf("ROUTER.md exceeded 8200 byte budget: %d", len(b))
 	}
 	doc := string(b)
 	for _, want := range []string{
-		"On a human message, reply or dispatch first in the same turn",
+		"on human messages, reply via `collie reply` or dispatch first",
 		"prefer over `list`",
 		"--source visible --lines 80",
-		"start from structured status, `show` (activity, progress, report)",
+		"check status/`show`/local `herdr agent read`",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("ROUTER.md missing thin-routing guidance %q:\n%s", want, doc)
