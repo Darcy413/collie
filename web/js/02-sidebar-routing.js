@@ -15,7 +15,7 @@
     const html = cur ? `<span class="sub-todo-ratio">${esc(ratio)}</span> · ${esc(cur)}` : `<span class="sub-todo-ratio">${esc(ratio)}</span>`;
     return { text, html };
   }
-  function itemSpec(v, workerThreadMap = null, allEntries = null) {
+  function itemSpec(v, workerThreadMap = null, allEntries = null, seenMap = null) {
     const isRealAgent = v.is_agent && v.name !== ROUTER;
     const supW = isRealAgent ? findWorkerForAgent(v) : null;
     const effKind = isRealAgent
@@ -54,7 +54,7 @@
     const tipMeta = isRealAgent ? [engBadge.tip, locTail].filter(Boolean).join(" · ") : sub;
     const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
-    const herd = herdStateOf(v);
+    const herd = herdStateOf(v, seenMap);
     const herdCls = herd ? ` is-${herd}` : "";
     let dotCls = `dot ${effStatus || ""}`;
     let statusTitle = lastErr ? `${STATUS_LABEL[effStatus] || effStatus}：${lastErr}` : (STATUS_LABEL[effStatus] || effStatus);
@@ -195,9 +195,24 @@
 
   const RECENT_PLAN_A_N = 3;
   const HERD_SEEN_STORE_KEY = "planAHerdSeen";
+  const HERD_SEEN_LS_KEY = "collie." + HERD_SEEN_STORE_KEY;
+  let _herdSeenRaw = null;
+  let _herdSeenCache = null;
+  function readHerdSeenCache() {
+    let raw = null;
+    try { raw = localStorage.getItem(HERD_SEEN_LS_KEY); } catch { raw = null; }
+    if (raw == null) raw = null;
+    if (_herdSeenCache && raw === _herdSeenRaw) return _herdSeenCache;
+    let parsed = null;
+    if (raw !== null) {
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
+    }
+    _herdSeenRaw = raw;
+    _herdSeenCache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    return _herdSeenCache;
+  }
   function herdSeenMap() {
-    const m = store.get(HERD_SEEN_STORE_KEY, {});
-    return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+    return { ...readHerdSeenCache() };
   }
   function herdPaneKey(v) {
     return "p:" + (v?.pane_id || v?.name || "");
@@ -206,25 +221,36 @@
     return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
   }
   // "" for shells/router; else error|retrying|blocked|running|unread|read-done.
-  function herdStateOf(v) {
+  function herdStateOf(v, seenMap = null) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
     if (st === "error") return "error";
     if (st === "retrying") return "retrying";
     if (st === "blocked") return "blocked";
     if (st === "done") {
-      return herdSeenMap()[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
+      const m = typeof seenMap === "function"
+        ? seenMap()
+        : (seenMap && typeof seenMap === "object" ? seenMap : readHerdSeenCache());
+      return m[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
     }
     if (st === "idle" || st === "gone") return "read-done";
     return "running";
   }
   function markHerdSeen(paneId, sig) {
     if (!paneId) return;
-    const m = herdSeenMap();
+    const m = readHerdSeenCache();
     const key = "p:" + paneId;
     if (m[key] === sig) return;
-    m[key] = sig;
-    store.set(HERD_SEEN_STORE_KEY, m);
+    const next = { ...m, [key]: sig };
+    try {
+      const raw = JSON.stringify(next);
+      localStorage.setItem(HERD_SEEN_LS_KEY, raw);
+      _herdSeenRaw = raw;
+      _herdSeenCache = next;
+    } catch {
+      _herdSeenRaw = null;
+      _herdSeenCache = null;
+    }
   }
   function markHerdSeenForPane(paneId) {
     const av = (state.agents || []).find((a) => a.pane_id === paneId);

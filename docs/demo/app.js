@@ -5763,7 +5763,7 @@
     const html = cur ? `<span class="sub-todo-ratio">${esc(ratio)}</span> · ${esc(cur)}` : `<span class="sub-todo-ratio">${esc(ratio)}</span>`;
     return { text, html };
   }
-  function itemSpec(v, workerThreadMap = null, allEntries = null) {
+  function itemSpec(v, workerThreadMap = null, allEntries = null, seenMap = null) {
     const isRealAgent = v.is_agent && v.name !== ROUTER;
     const supW = isRealAgent ? findWorkerForAgent(v) : null;
     const effKind = isRealAgent
@@ -5802,7 +5802,7 @@
     const tipMeta = isRealAgent ? [engBadge.tip, locTail].filter(Boolean).join(" · ") : sub;
     const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const cardTitle = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
-    const herd = herdStateOf(v);
+    const herd = herdStateOf(v, seenMap);
     const herdCls = herd ? ` is-${herd}` : "";
     let dotCls = `dot ${effStatus || ""}`;
     let statusTitle = lastErr ? `${STATUS_LABEL[effStatus] || effStatus}：${lastErr}` : (STATUS_LABEL[effStatus] || effStatus);
@@ -5943,9 +5943,24 @@
 
   const RECENT_PLAN_A_N = 3;
   const HERD_SEEN_STORE_KEY = "planAHerdSeen";
+  const HERD_SEEN_LS_KEY = "collie." + HERD_SEEN_STORE_KEY;
+  let _herdSeenRaw = null;
+  let _herdSeenCache = null;
+  function readHerdSeenCache() {
+    let raw = null;
+    try { raw = localStorage.getItem(HERD_SEEN_LS_KEY); } catch { raw = null; }
+    if (raw == null) raw = null;
+    if (_herdSeenCache && raw === _herdSeenRaw) return _herdSeenCache;
+    let parsed = null;
+    if (raw !== null) {
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
+    }
+    _herdSeenRaw = raw;
+    _herdSeenCache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    return _herdSeenCache;
+  }
   function herdSeenMap() {
-    const m = store.get(HERD_SEEN_STORE_KEY, {});
-    return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+    return { ...readHerdSeenCache() };
   }
   function herdPaneKey(v) {
     return "p:" + (v?.pane_id || v?.name || "");
@@ -5954,25 +5969,36 @@
     return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
   }
   // "" for shells/router; else error|retrying|blocked|running|unread|read-done.
-  function herdStateOf(v) {
+  function herdStateOf(v, seenMap = null) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
     if (st === "error") return "error";
     if (st === "retrying") return "retrying";
     if (st === "blocked") return "blocked";
     if (st === "done") {
-      return herdSeenMap()[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
+      const m = typeof seenMap === "function"
+        ? seenMap()
+        : (seenMap && typeof seenMap === "object" ? seenMap : readHerdSeenCache());
+      return m[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
     }
     if (st === "idle" || st === "gone") return "read-done";
     return "running";
   }
   function markHerdSeen(paneId, sig) {
     if (!paneId) return;
-    const m = herdSeenMap();
+    const m = readHerdSeenCache();
     const key = "p:" + paneId;
     if (m[key] === sig) return;
-    m[key] = sig;
-    store.set(HERD_SEEN_STORE_KEY, m);
+    const next = { ...m, [key]: sig };
+    try {
+      const raw = JSON.stringify(next);
+      localStorage.setItem(HERD_SEEN_LS_KEY, raw);
+      _herdSeenRaw = raw;
+      _herdSeenCache = next;
+    } catch {
+      _herdSeenRaw = null;
+      _herdSeenCache = null;
+    }
   }
   function markHerdSeenForPane(paneId) {
     const av = (state.agents || []).find((a) => a.pane_id === paneId);
@@ -35738,8 +35764,14 @@
   function syncRecentGroupOpen() {
     const toggleBtn = $("#recent-toggle");
     const listEl = $("#recent-list");
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(recentGroupOpen));
-    if (listEl) listEl.hidden = !(recentGroupOpen || recentFindOpen);
+    if (toggleBtn) {
+      const wantExp = String(recentGroupOpen);
+      if (toggleBtn.getAttribute("aria-expanded") !== wantExp) toggleBtn.setAttribute("aria-expanded", wantExp);
+    }
+    if (listEl) {
+      const wantHid = !(recentGroupOpen || recentFindOpen);
+      if (listEl.hidden !== wantHid) listEl.hidden = wantHid;
+    }
   }
   function setRecentGroupOpen(next, opts = {}) {
     const open = !!next;
@@ -35760,13 +35792,16 @@
     const addBtn = $("#recent-add-btn");
     const inlineEl = $("#recent-inline");
     if (!inlineEl) return;
-    if (titleEl) titleEl.hidden = recentFindOpen;
+    if (titleEl && titleEl.hidden !== recentFindOpen) titleEl.hidden = recentFindOpen;
     if (findBtn) {
-      findBtn.hidden = recentFindOpen || (!recentFindOpen && !!findBtn._emptyHidden);
-      findBtn.setAttribute("aria-expanded", String(recentFindOpen));
+      const wantFindHid = recentFindOpen || (!recentFindOpen && !!findBtn._emptyHidden);
+      if (findBtn.hidden !== wantFindHid) findBtn.hidden = wantFindHid;
+      const wantExp = String(recentFindOpen);
+      if (findBtn.getAttribute("aria-expanded") !== wantExp) findBtn.setAttribute("aria-expanded", wantExp);
     }
-    if (addBtn) addBtn.hidden = recentFindOpen;
-    inlineEl.hidden = !recentFindOpen;
+    if (addBtn && addBtn.hidden !== recentFindOpen) addBtn.hidden = recentFindOpen;
+    const wantInlineHid = !recentFindOpen;
+    if (inlineEl.hidden !== wantInlineHid) inlineEl.hidden = wantInlineHid;
   }
   function openRecentFind() {
     $("#recent-head")?.setAttribute?.("data-find-toggled", "1");
@@ -35892,6 +35927,8 @@
     const entries = allEntries || chatEntries();
     const wtMap = workerThreadMap || computeWorkerThreadMap(null, entries);
     const many = (state.machines || []).length > 1;
+    let herdSeen = null;
+    const getHerdSeen = () => (herdSeen || (herdSeen = readHerdSeenCache()));
     const extRow = (e) => {
       const open = e.live && e.status === "idle";
       const name = extName(e);
@@ -35925,7 +35962,7 @@
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
-      return herdStateOf(a) === "read-done";
+      return herdStateOf(a, getHerdSeen) === "read-done";
     };
     // A worker whose last turn died on an API error has stopped for good:
     // quietly drop it straight from 工作中 into 散养的 (keeping only the pane
@@ -35952,14 +35989,14 @@
       : busy > 0
         ? tx("side.liveBusyRatio", "{busy}/{total} 在跑", { busy, total: totalLive })
           : `${totalLive}`;
-    setText($("#live-count"), liveCountText);
 
     const liveId = (s) => (s.pane_id ? s.pane_id : s.id);
+    let shouldOpenLiveGroup = false;
     if (liveRevealTarget) {
       const idx = live.findIndex((s) => liveId(s) === liveRevealTarget);
       if (idx >= 0) {
         if (!liveGroup.open) {
-          liveGroup.open = true;
+          shouldOpenLiveGroup = true;
           store.set("liveGroupOpen", true);
         }
         if (idx >= LIVE_N && !liveAll) {
@@ -35976,10 +36013,10 @@
       if (activeItem) liveShown = [...liveShown, activeItem];
     }
     const streamItems = liveShown.map((s) => s.pane_id
-      ? itemSpec(s, wtMap, entries)
+      ? itemSpec(s, wtMap, entries, getHerdSeen)
       : (() => { const h = extRow(s); return { key: "x:" + s.id, sig: h, html: h }; })());
     // Blocked rows stay pinned in full above the 8-row cap.
-    const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries));
+    const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
     const liveItems = [...blockedItems, ...streamItems];
     const liveRest = Math.max(0, live.length - liveShown.length);
     if (live.length > LIVE_N) {
@@ -35990,65 +36027,17 @@
       const emptyHtml = `<li class="empty-hint">${esc(tx("side.liveEmpty", "目前没有运行中的任务，直接和 Collie 说就好。"))}</li>`;
       liveItems.push({ key: "__live_empty__", sig: emptyHtml, html: emptyHtml });
     }
-    const recGrp = $("#recent-group"), grpB = gmSnap([recGrp, $("#shell-group")]), wasHid = !!recGrp?.hidden;
-    patchKeyedList($("#live-list"), liveItems, 2);
-    // Active pane settles straight into read-done on completion.
-    markActiveHerdSeen();
 
-    // Collapsed 54px Icon Rail: restrained vertical monogram + status dot strip for active agents (#t12760)
-    const railLiveEl = $("#rail-live");
-    const railSepEl = $("#rail-live-sep");
-    if (railLiveEl) {
-      const blockedAgents = state.agents.filter((a) => a.name !== ROUTER && effectiveAgentStatus(a) === "blocked");
-      const railItems = [...blockedAgents, ...live].sort(compareLiveSession).slice(0, 10);
-      if (railSepEl) railSepEl.hidden = railItems.length === 0;
-      const monoOf = (str) => {
-        const s = String(str || "").replace(/^[^A-Za-z0-9\u4e00-\u9fff]+/, "").trim();
-        const ch = Array.from(s)[0] || "•";
-        return /[a-z]/.test(ch) ? ch.toUpperCase() : ch;
-      };
-      const railSpecs = railItems.map((s) => {
-        if (s.pane_id) {
-          const lbl = title(s);
-          const isW = isCollieOwned(s) && s.name !== ROUTER;
-          const st = effectiveAgentStatus(s) || "idle";
-          const stTxt = STATUS_LABEL[st] || st;
-          const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(s) : "";
-          const todoTxt = st === "working" ? (formatSidebarTodo(s.todo)?.text || "") : "";
-          const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
-          const cls = `sr-agent${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
-          const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
-          return { key: "rp:" + s.pane_id, sig: html, html };
-        }
-        const lbl = extName(s);
-        const st = s.status || "unknown";
-        const tip = `${lbl} · ${EXT_STATE[st] || tx("ext.st.running", "正在运行")}`;
-        const html = `<a class="sr-agent" role="listitem" href="#/x/${encodeURIComponent(s.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
-        return { key: "rx:" + s.id, sig: html, html };
-      });
-      patchKeyedList(railLiveEl, railSpecs, 1, $(".sr-mid"));
-    }
-
-    // Recent sessions newest first (excluding Collie's own).
-    const agyHistory = new Set(visibleExt.filter((e) => e.app === "Antigravity CLI").map(sessionKey).filter(Boolean));
-    const recent = [
-      // Retired error workers stay quietly reviewable here (neutral row + small red dot + full error in tooltip/drawer).
-      ...retiredErrPanes.map((a) => ({ id: "p:" + a.pane_id, t: liveCreatedMs(a) || 0, html: itemSpec(a, wtMap, entries).html })),
-      ...visibleExt.filter((e) => !going(e)).map((e) => ({ id: e.id, t: +new Date(e.updated || e.started) || 0, html: extRow(e) })),
-      ...hist.filter((h) => !isCollieHist(h) && !(h.kind === "agy" && agyHistory.has(sessionKey(h)))).map((h) => ({ id: "h:" + h.id, t: +new Date(h.ended) || 0, html: histRow(h) })),
-    ].sort((x, y) => y.t - x.t);
-    syncRecentFindUI();
-    const recentCntEl = $("#recent-inline-cnt");
+    // Recent sessions newest first (excluding Collie's own): sort lightweight
+    // items first and only build HTML for the rows actually shown.
     const activeRecentQuery = recentFindOpen ? recentFindQuery.trim() : "";
     let recentSpecs;
+    let recentMatchCount = 0;
+    let recentTotalCount = 0;
     if (activeRecentQuery) {
       const pool = collectSearchableTasks(wtMap, entries);
       const matches = scoreAndFilterTasks(pool, activeRecentQuery, { recentOnly: true });
-      if (recentCntEl) {
-        recentCntEl.hidden = false;
-        recentCntEl.textContent = String(matches.length);
-      }
-      $("#recent-group").hidden = false;
+      recentMatchCount = matches.length;
       if (!matches.length) {
         const emptyHtml = `<li class="empty-hint">${esc(tx("side.recentFindEmpty", "没有匹配的任务"))}<button type="button" class="recent-empty-clear" data-act="recent-find-clear">${esc(tx("side.recentFindClear", "清空"))}</button></li>`;
         recentSpecs = [{ key: "__recent_find_empty__", sig: emptyHtml, html: emptyHtml }];
@@ -36083,20 +36072,25 @@
         });
       }
     } else {
-      if (recentCntEl) {
-        recentCntEl.hidden = true;
-        recentCntEl.textContent = "";
-      }
+      const agyHistory = new Set(visibleExt.filter((e) => e.app === "Antigravity CLI").map(sessionKey).filter(Boolean));
+      const recent = [
+        // Retired error workers stay quietly reviewable here (neutral row + small red dot + full error in tooltip/drawer).
+        ...retiredErrPanes.map((a) => ({ kind: "pane", id: "p:" + a.pane_id, t: liveCreatedMs(a) || 0, raw: a })),
+        ...visibleExt.filter((e) => !going(e)).map((e) => ({ kind: "ext", id: e.id, t: +new Date(e.updated || e.started) || 0, raw: e })),
+        ...hist.filter((h) => !isCollieHist(h) && !(h.kind === "agy" && agyHistory.has(sessionKey(h)))).map((h) => ({ kind: "hist", id: "h:" + h.id, t: +new Date(h.ended) || 0, raw: h })),
+      ].sort((x, y) => y.t - x.t);
+      recentTotalCount = recent.length;
       let shown = extAll ? recent : recent.slice(0, RECENT_PLAN_A_N);
       const cur = view === "ext" && extCur && !shown.some((x) => x.id === extCur) && recent.find((x) => x.id === extCur);
       if (cur) shown = [...shown, cur];
-      const findBtn = $("#recent-find-btn");
-      if (findBtn) {
-        findBtn._emptyHidden = recent.length === 0;
-        findBtn.hidden = recentFindOpen || recent.length === 0;
-      }
-      $("#recent-group").hidden = false;
-      recentSpecs = shown.map((x) => ({ key: "rc:" + x.id, sig: x.html, html: x.html }));
+      recentSpecs = shown.map((x) => {
+        const html = x.kind === "pane"
+          ? itemSpec(x.raw, wtMap, entries).html
+          : x.kind === "ext"
+            ? extRow(x.raw)
+            : histRow(x.raw);
+        return { key: "rc:" + x.id, sig: html, html };
+      });
       const recentRest = Math.max(0, recent.length - RECENT_PLAN_A_N);
       if (recent.length > RECENT_PLAN_A_N) {
         const moreLabel = extAll
@@ -36106,8 +36100,110 @@
         recentSpecs.push({ key: "__recent_more__", sig: moreHtml, html: moreHtml });
       }
     }
-    patchKeyedList($("#recent-list"), recentSpecs, 3);
-    const lf = $("#live-list")._kF, rf = $("#recent-list")._kF;
+
+    // Compute list signatures before writing DOM; only snapshot group layout
+    // when a real list change can produce a FLIP transition (eliminates forced
+    // synchronous reflow on unchanged 1s SSE ticks).
+    const liveBox = $("#live-list");
+    const recentBox = $("#recent-list");
+    const liveFullHtml = liveItems.map((it) => it.html).join("");
+    const recentFullHtml = recentSpecs.map((it) => it.html).join("");
+    const liveChanged = !!liveBox && liveBox._html !== liveFullHtml;
+    const recentChanged = !!recentBox && recentBox._html !== recentFullHtml;
+    const recGrp = $("#recent-group");
+    const wasHid = !!recGrp?.hidden;
+    const listKeysChanged = (box, specs) => {
+      const m = box?._keyedMap;
+      if (!(m instanceof Map)) return false;
+      if (m.size !== specs.length) return true;
+      for (let i = 0; i < specs.length; i++) if (!m.has(specs[i].key)) return true;
+      return false;
+    };
+    const liveWillFlip = liveChanged && !!liveBox._kR && !liveBox.hidden;
+    const recentStructWillFlip = recentChanged && !!recentBox._kR && (recentGroupOpen || recentFindOpen) && listKeysChanged(recentBox, recentSpecs);
+    if (shouldOpenLiveGroup) liveGroup.open = true;
+    const grpB = (liveWillFlip || wasHid)
+      ? gmSnap([recGrp, $("#shell-group")])
+      : recentStructWillFlip
+        ? gmSnap([$("#shell-group")])
+        : new Map();
+
+    // Patch #live-list before writing #live-count so patchKeyedList's internal
+    // gmSnap(nodeMap.values()) also runs before any DOM mutation in renderSessions.
+    if (liveChanged) {
+      patchKeyedList(liveBox, liveItems, 2);
+    } else if (liveBox) {
+      liveBox._kF = 0;
+      if (state.ok) liveBox._kR = 1;
+    }
+    setText($("#live-count"), liveCountText);
+    // Active pane settles straight into read-done on completion.
+    markActiveHerdSeen();
+
+    // Collapsed 54px Icon Rail: restrained vertical monogram + status dot strip for active agents (#t12760)
+    const railLiveEl = $("#rail-live");
+    const railSepEl = $("#rail-live-sep");
+    if (railLiveEl) {
+      const railItems = [...blockedPanes, ...live].sort(compareLiveSession).slice(0, 10);
+      const wantSepHid = railItems.length === 0;
+      if (railSepEl && railSepEl.hidden !== wantSepHid) railSepEl.hidden = wantSepHid;
+      const monoOf = (str) => {
+        const s = String(str || "").replace(/^[^A-Za-z0-9\u4e00-\u9fff]+/, "").trim();
+        const ch = Array.from(s)[0] || "•";
+        return /[a-z]/.test(ch) ? ch.toUpperCase() : ch;
+      };
+      const railSpecs = railItems.map((s) => {
+        if (s.pane_id) {
+          const lbl = title(s);
+          const isW = isCollieOwned(s) && s.name !== ROUTER;
+          const st = effectiveAgentStatus(s) || "idle";
+          const stTxt = STATUS_LABEL[st] || st;
+          const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(s) : "";
+          const todoTxt = st === "working" ? (formatSidebarTodo(s.todo)?.text || "") : "";
+          const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
+          const cls = `sr-agent${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
+          const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
+          return { key: "rp:" + s.pane_id, sig: html, html };
+        }
+        const lbl = extName(s);
+        const st = s.status || "unknown";
+        const tip = `${lbl} · ${EXT_STATE[st] || tx("ext.st.running", "正在运行")}`;
+        const html = `<a class="sr-agent" role="listitem" href="#/x/${encodeURIComponent(s.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
+        return { key: "rx:" + s.id, sig: html, html };
+      });
+      patchKeyedList(railLiveEl, railSpecs, 1, $(".sr-mid"));
+    }
+
+    const recentCntEl = $("#recent-inline-cnt");
+    if (activeRecentQuery) {
+      syncRecentFindUI();
+      if (recentCntEl) {
+        if (recentCntEl.hidden) recentCntEl.hidden = false;
+        setText(recentCntEl, String(recentMatchCount));
+      }
+      if (recGrp && recGrp.hidden !== false) recGrp.hidden = false;
+    } else {
+      const findBtn = $("#recent-find-btn");
+      if (findBtn) findBtn._emptyHidden = recentTotalCount === 0;
+      syncRecentFindUI();
+      if (recentCntEl) {
+        if (!recentCntEl.hidden) recentCntEl.hidden = true;
+        setText(recentCntEl, "");
+      }
+      if (findBtn) {
+        const wantFindHid = recentFindOpen || recentTotalCount === 0;
+        if (findBtn.hidden !== wantFindHid) findBtn.hidden = wantFindHid;
+      }
+      if (recGrp && recGrp.hidden !== false) recGrp.hidden = false;
+    }
+
+    if (recentChanged) {
+      patchKeyedList(recentBox, recentSpecs, 3);
+    } else if (recentBox) {
+      recentBox._kF = 0;
+      if (recentSpecs.some((it) => it.key?.[0] !== "_")) recentBox._kR = 1;
+    }
+    const lf = liveBox?._kF, rf = recentBox?._kF;
     if (lf || rf || (grpB.size && wasHid !== !!recGrp?.hidden)) {
       const fl = [...grpB, ...(lf || [])];
       if (rf) for (const [e, t] of rf) fl.push([e, t, recGrp]);
