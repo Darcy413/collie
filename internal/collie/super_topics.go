@@ -597,13 +597,24 @@ func (sp *Super) isLinkedToEntryLocked(entryID, targetID string) bool {
 	cur := entryID
 	for steps := 0; steps < 8 && cur != ""; steps++ {
 		ent := sp.findEntryLocked(cur)
-		if ent == nil || ent.Re == nil || ent.Re.Entry == "" {
+		if ent == nil {
 			return false
 		}
-		if ent.Re.Entry == targetID {
+		next := ""
+		if ent.Re != nil && ent.Re.Entry != "" {
+			next = ent.Re.Entry
+		} else if ent.Role == "event" && isWorkerEntryRef(ent.Ref) && sp.st != nil {
+			if w := sp.st.Workers[ent.Ref]; w != nil {
+				next = strings.TrimSpace(w.OriginEntry)
+			}
+		}
+		if next == "" {
+			return false
+		}
+		if next == targetID {
 			return true
 		}
-		cur = ent.Re.Entry
+		cur = next
 	}
 	return false
 }

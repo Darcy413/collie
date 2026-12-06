@@ -246,6 +246,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	delete(sp.workerTurnAt, name)
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerBgCheckAt, name)
+	delete(sp.workerReportState, name)
 	delete(sp.workerReadyAt, name)
 	delete(sp.workerSeenLive, name)
 	delete(sp.workerMissed, name)
@@ -676,7 +677,7 @@ func (sp *Super) Report(name, text string) error {
 	if w == nil {
 		return fmt.Errorf("unknown worker %s", name)
 	}
-	now := time.Now()
+	now := sp.now()
 	sp.cancelWorkerRetryLocked(name)
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerBgCheckAt, name)
@@ -691,10 +692,18 @@ func (sp *Super) Report(name, text string) error {
 		t := now
 		w.IdleSince = &t
 	}
+	if sp.workerReportState == nil {
+		sp.workerReportState = map[string]workerReportTrack{}
+	}
+	sp.workerReportState[name] = workerReportTrack{
+		reportAt: now,
+		turnAt:   sp.workerTurnAt[name],
+		paneID:   w.PaneID,
+	}
 	sp.touchWorkerActivityLocked(name, now, false)
 	t := sp.ingestLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
 	e := sp.addEntryLocked("event", w.Thread, name+" 回报："+clip(text, 160), name, "done")
-	if t != nil {
+	if t != nil && e != nil {
 		t.Entry = e.ID
 	}
 	return nil

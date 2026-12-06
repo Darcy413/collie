@@ -1059,6 +1059,9 @@ func (sp *Super) initWorkerRetryMapsLocked() {
 	if sp.workerPendingAck == nil {
 		sp.workerPendingAck = map[string]pendingWorkerDelivery{}
 	}
+	if sp.workerReportState == nil {
+		sp.workerReportState = map[string]workerReportTrack{}
+	}
 }
 
 func (sp *Super) cancelWorkerRetryLocked(name string) {
@@ -1158,6 +1161,7 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 	sp.initWorkerRetryMapsLocked()
 	sp.workerRetrySentAt[name] = now
 	sp.workerTurnAt[name] = now
+	sp.markWorkerPostReportWorkLocked(name)
 	sp.touchWorkerActivityLocked(name, now, true)
 	sp.changed()
 }
@@ -1240,6 +1244,7 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	delete(sp.workerLastPrompts, name)
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
+	delete(sp.workerReportState, name)
 	sp.clearWorkerBlockedLocked(name)
 	errMsg := formatWorkerCLIAuthError(kind)
 	w.Status = "error"
@@ -1298,6 +1303,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	delete(sp.workerLastPrompts, name)
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
+	delete(sp.workerReportState, name)
 	sp.clearWorkerBlockedLocked(name)
 	errMsg := fmt.Sprintf("额度已耗尽：%s", clip(msg, 200))
 	w.Status = "error"
@@ -1431,6 +1437,7 @@ func (sp *Super) noteWorkerPrompted(paneOrName string) {
 	sp.cancelWorkerRetryLocked(w.Name)
 	sp.initWorkerRetryMapsLocked()
 	delete(sp.workerBgCheckAt, w.Name)
+	sp.markWorkerPostReportWorkLocked(w.Name)
 	sp.workerPromptAt[w.Name] = now
 	sp.workerTurnAt[w.Name] = now
 	if w.Status == "error" || w.Status == "retrying" || w.Status == "waiting" {

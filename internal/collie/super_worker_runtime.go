@@ -42,10 +42,15 @@ type pendingWorkerDelivery struct {
 }
 
 const (
-	defaultWorkerAckDelay      = 5 * time.Second
-	defaultWorkerAckEmptyGrace = 14 * time.Second
-	defaultWorkerFlushGrace    = 350 * time.Millisecond
-	defaultBypassBlockedGrace  = 28 * time.Second
+	defaultWorkerAckDelay       = 5 * time.Second
+	defaultWorkerAckEmptyGrace  = 14 * time.Second
+	defaultWorkerFlushGrace     = 350 * time.Millisecond
+	defaultBypassBlockedGrace   = 28 * time.Second
+	defaultPostReportCloseGrace = 12 * time.Second
+
+	postReportToolSkewMs     = 1500
+	postReportReportLookback = 5000
+	postReportLongToolMs     = 5000
 )
 
 func (sp *Super) bypassBlockedGrace() time.Duration {
@@ -53,6 +58,363 @@ func (sp *Super) bypassBlockedGrace() time.Duration {
 		return sp.bypassBlockedGraceOverride
 	}
 	return defaultBypassBlockedGrace
+}
+
+func (sp *Super) postReportCloseGrace() time.Duration {
+	if sp != nil && sp.workerReportCloseGrace > 0 {
+		return sp.workerReportCloseGrace
+	}
+	return defaultPostReportCloseGrace
+}
+
+var (
+	// collieReportCmdRe matches a shell invocation of `collie report` in
+	// command position (start of command, after shell operators, optional env
+	// assignments, `env ...`, `sh -c`, or WSL PowerShell bridge) so commands
+	// like `git grep "collie report"` are not mistaken for a report call.
+	collieReportCmdRe = regexp.MustCompile(
+		`(?i)(?:^|[;&|\n]\s*|\b(?:ba|z|da)?sh\s+-[a-z]*c\s+["']?|\bwsl\.exe\b[^\n]*?\s)(?:(?:env\s+)?(?:["']?[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|[^\s"']*)["']?\s+)*)["']?(?:[^\s"'` + "`" + `;&|]*[/\\])?collie(?:\.exe)?["']?(?:\s+--?[a-z0-9-]+(?:=\S+|\s+\S+)?)*\s+report(?:\s|$)`,
+	)
+	screenPlanToolRe   = regexp.MustCompile(`(?i)^[•●⏺✓✔✗✘✖]\s+(?:update_steps|todowrite|todo_write|update_plan)\s*[:(]`)
+	screenToolDigitsRe = regexp.MustCompile(`\d+`)
+)
+
+func isCollieReportTool(m *Message) bool {
+	if m == nil || m.Kind != "tool" {
+		return false
+	}
+	cat := m.Category
+	if cat == "" {
+		cat = toolCategory(m.Name, m.Subagent)
+	}
+	if cat != "" && cat != "command" {
+		return false
+	}
+	for _, s := range []string{m.Detail, m.Input, m.Summary} {
+		if s != "" && collieReportCmdRe.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// transcriptHasPostReportWork inspects a worker's parsed transcript messages to
+// determine whether substantive work happened after the latest `collie report`
+// call at reportAt. In every agent loop, a closing `collie report` is followed
+// at most by optional thinking, optional plan checklist closure, and the final
+// assistant reply — never by another substantive tool call, ask, or user turn.
+func transcriptHasPostReportWork(msgs []*Message, reportAt, turnAt time.Time) bool {
+	if len(msgs) == 0 || reportAt.IsZero() {
+		return false
+	}
+	reportMs := reportAt.UnixMilli()
+	turnMs := int64(0)
+	if !turnAt.IsZero() {
+		turnMs = turnAt.UnixMilli()
+	}
+
+	// Narrow to the active turn containing reportAt so an old `collie report`
+	// from an earlier turn cannot be matched when StartedAt is absent.
+	turnStart := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m != nil && m.Kind == "user" {
+			if m.StartedAt == 0 || m.StartedAt <= reportMs+postReportReportLookback {
+				turnStart = i + 1
+				break
+			}
+		}
+	}
+	if turnStart >= len(msgs) {
+		return false
+	}
+	turnMsgs := msgs[turnStart:]
+
+	// Locate the latest `collie report` tool call in this turn.
+	reportIdx := -1
+	for i := len(turnMsgs) - 1; i >= 0; i-- {
+		m := turnMsgs[i]
+		if !isCollieReportTool(m) {
+			continue
+		}
+		if m.StartedAt > 0 {
+			if m.StartedAt > reportMs+postReportReportLookback {
+				continue
+			}
+			if turnMs > 0 && m.StartedAt < turnMs-postReportReportLookback {
+				continue
+			}
+		}
+		reportIdx = i
+		break
+	}
+
+	if reportIdx >= 0 {
+		rep := turnMsgs[reportIdx]
+		// Compound command (e.g. `collie report "phase 1" && ./phase2.sh`) that
+		// kept running well after `collie report` executed.
+		if rep.StartedAt > 0 && rep.DurationMs > 0 && rep.StartedAt+rep.DurationMs > reportMs+postReportLongToolMs {
+			return true
+		}
+		// Any sibling parallel tool emitted earlier in the same turn that kept
+		// running well after `collie report`.
+		for _, m := range turnMsgs[:reportIdx] {
+			if m == nil || m.Kind != "tool" || isPlanToolName(m.Name) || isCollieReportTool(m) {
+				continue
+			}
+			if m.StartedAt > 0 && m.DurationMs > 0 && m.StartedAt+m.DurationMs > reportMs+postReportLongToolMs {
+				return true
+			}
+		}
+		// Any substantive tool call, interactive ask, or new user turn strictly
+		// after the `collie report` tool call proves the worker continued working.
+		for _, m := range turnMsgs[reportIdx+1:] {
+			if m == nil {
+				continue
+			}
+			switch m.Kind {
+			case "user", "ask":
+				return true
+			case "tool":
+				if !isPlanToolName(m.Name) && !isCollieReportTool(m) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Fallback when `collie report` was invoked indirectly (e.g. wrapper script,
+	// curl, or scrolled past the tail window): inspect post-report timestamps.
+	for _, m := range turnMsgs {
+		if m == nil || m.StartedAt <= 0 {
+			continue
+		}
+		switch m.Kind {
+		case "user", "ask":
+			if m.StartedAt > reportMs+postReportToolSkewMs {
+				return true
+			}
+		case "tool":
+			if isPlanToolName(m.Name) {
+				continue
+			}
+			if m.StartedAt > reportMs+postReportToolSkewMs {
+				return true
+			}
+			if m.DurationMs > 0 && m.StartedAt+m.DurationMs > reportMs+postReportLongToolMs {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func screenLineIsPlanTool(line string) bool {
+	return screenPlanToolRe.MatchString(strings.TrimSpace(line))
+}
+
+func screenLineIsCollieReport(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" {
+		return false
+	}
+	if collieReportCmdRe.MatchString(t) {
+		return true
+	}
+	if !isToolCallHeaderLine(t) {
+		return false
+	}
+	// Strip TUI tool-header wrapper (e.g. "⏺ Bash(collie report ...)",
+	// "• Ran collie report ...", "✓ Command: collie report ...").
+	body := ""
+	if idx := strings.IndexByte(t, '('); idx >= 0 {
+		body = strings.TrimSuffix(strings.TrimSpace(t[idx+1:]), ")")
+	} else if idx := strings.IndexByte(t, ':'); idx >= 0 {
+		body = strings.TrimSpace(t[idx+1:])
+	} else if strings.HasPrefix(t, "•") {
+		rest := strings.TrimSpace(strings.TrimPrefix(t, "•"))
+		if sp := strings.IndexAny(rest, " \t"); sp >= 0 {
+			body = strings.TrimSpace(rest[sp+1:])
+		}
+	}
+	return body != "" && collieReportCmdRe.MatchString(body)
+}
+
+func normalizeScreenToolHeader(line string) string {
+	return strings.TrimSpace(screenToolDigitsRe.ReplaceAllString(strings.TrimSpace(line), ""))
+}
+
+// inspectScreenPostReportTools scans a terminal screen snapshot for `collie
+// report` invocations and substantive non-plan tool headers. It returns:
+//   - sawReport: whether a `collie report` command line is visible on screen
+//   - hasToolAfter: whether any non-plan, non-report tool header appears below
+//     the latest visible `collie report` line
+//   - lastNonReportTool: normalized bottom-most non-plan, non-report tool header
+func inspectScreenPostReportTools(screen string) (sawReport, hasToolAfter bool, lastNonReportTool string) {
+	if strings.TrimSpace(screen) == "" {
+		return false, false, ""
+	}
+	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
+	lastReportIdx := -1
+	for i, raw := range lines {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if screenLineIsCollieReport(t) {
+			lastReportIdx = i
+			sawReport = true
+			continue
+		}
+		if isToolCallHeaderLine(t) && !screenLineIsPlanTool(t) {
+			lastNonReportTool = normalizeScreenToolHeader(t)
+		}
+	}
+	if lastReportIdx >= 0 {
+		for _, raw := range lines[lastReportIdx+1:] {
+			t := strings.TrimSpace(raw)
+			if t == "" {
+				continue
+			}
+			if isToolCallHeaderLine(t) && !screenLineIsCollieReport(t) && !screenLineIsPlanTool(t) {
+				hasToolAfter = true
+				break
+			}
+		}
+	}
+	return sawReport, hasToolAfter, lastNonReportTool
+}
+
+// markWorkerPostReportWorkLocked marks an active post-report tracker (or
+// persisted ReportAt) as having continued substantive lifecycle activity
+// (such as hitting a blocked dialog or pausing on active background work),
+// clearing closing-report dedup suppression for the remainder of the turn.
+func (sp *Super) markWorkerPostReportWorkLocked(name string) {
+	if sp == nil || name == "" {
+		return
+	}
+	if rt, ok := sp.workerReportState[name]; ok {
+		rt.lifecycleWorked = true
+		sp.workerReportState[name] = rt
+		return
+	}
+	if sp.st != nil {
+		if w := sp.st.Workers[name]; w != nil && !w.ReportAt.IsZero() {
+			if sp.workerReportState == nil {
+				sp.workerReportState = map[string]workerReportTrack{}
+			}
+			sp.workerReportState[name] = workerReportTrack{
+				reportAt:        w.ReportAt,
+				turnAt:          sp.workerTurnAt[name],
+				paneID:          w.PaneID,
+				lifecycleWorked: true,
+			}
+		}
+	}
+}
+
+// observeWorkerPostReportScreenLocked observes a still-working worker's live
+// terminal screen after `collie report`. Used as the automatic fallback when
+// no local transcript is available (remote workers, custom CLIs, mocks):
+// new tool headers after `collie report` or sustained screen progression clear
+// closing-report dedup suppression while ignoring brief single-shot closing
+// reply output.
+func (sp *Super) observeWorkerPostReportScreenLocked(name, paneID string, res ReadResult, now time.Time) {
+	if sp == nil || name == "" {
+		return
+	}
+	rt, ok := sp.workerReportState[name]
+	if !ok || rt.screenWorked {
+		return
+	}
+	h := progressHash(res.Text)
+	sawReport, hasToolAfter, lastTool := inspectScreenPostReportTools(res.Text)
+	if sawReport {
+		rt.sawReportOnScreen = true
+	}
+	if hasToolAfter {
+		rt.screenWorked = true
+		rt.lastHash = h
+		rt.lastRev = res.Revision
+		rt.lastTool = lastTool
+		sp.workerReportState[name] = rt
+		return
+	}
+	if !rt.screenInitialized {
+		rt.screenInitialized = true
+		rt.paneID = paneID
+		rt.lastHash = h
+		rt.lastRev = res.Revision
+		rt.lastTool = lastTool
+		sp.workerReportState[name] = rt
+		return
+	}
+	if (lastTool != "" && lastTool != rt.lastTool) || (rt.sawReportOnScreen && !sawReport && lastTool != "") {
+		rt.screenWorked = true
+		rt.lastHash = h
+		rt.lastRev = res.Revision
+		rt.lastTool = lastTool
+		sp.workerReportState[name] = rt
+		return
+	}
+	if h != rt.lastHash {
+		rt.lastHash = h
+		rt.lastRev = res.Revision
+		if lastTool != "" {
+			rt.lastTool = lastTool
+		}
+		rt.screenChanges++
+		if rt.screenChanges >= 2 || (!rt.reportAt.IsZero() && now.Sub(rt.reportAt) >= sp.postReportCloseGrace()) {
+			rt.screenWorked = true
+		}
+	}
+	sp.workerReportState[name] = rt
+}
+
+// shouldSuppressSettledByReportLocked reports whether the worker's latest
+// `collie report` genuinely closed this turn (suppressing duplicate
+// "finished a turn" notifications). When a local transcript is available,
+// transcript tool-call analysis is authoritative (so slow closing replies
+// never false-trigger); otherwise screen-level activity observed during
+// polling and settlement is consulted.
+func (sp *Super) shouldSuppressSettledByReportLocked(
+	w *Worker,
+	turnAt, checkedReportAt, now time.Time,
+	hasTranscript, txPostReportWorked, screenToolAfter bool,
+) bool {
+	if w == nil {
+		return false
+	}
+	rt, hasTrack := sp.workerReportState[w.Name]
+	if hasTrack {
+		if !turnAt.IsZero() && rt.reportAt.Before(turnAt) {
+			return false
+		}
+		// If a fresh `collie report` arrived while workerSettled was inspecting
+		// the transcript/screen outside sp.mu, those earlier checks belong to
+		// the previous report and do not invalidate the brand-new closing report.
+		if !checkedReportAt.IsZero() && rt.reportAt.After(checkedReportAt) {
+			txPostReportWorked = false
+			screenToolAfter = false
+		}
+		if rt.lifecycleWorked {
+			return false
+		}
+		if hasTranscript {
+			return !txPostReportWorked
+		}
+		return !rt.screenWorked && !screenToolAfter
+	}
+	// Fallback when no in-memory tracker exists (e.g. across Hub restart or
+	// tests stamping w.ReportAt directly).
+	if !sp.workerReportedSinceLocked(w, turnAt, now) {
+		return false
+	}
+	if hasTranscript {
+		return !txPostReportWorked
+	}
+	return !screenToolAfter
 }
 
 func (sp *Super) clearWorkerBlockedLocked(name string) {
@@ -275,6 +637,7 @@ func (sp *Super) handleNoAgentTimeout(ctx context.Context, w *Worker, a liveAgen
 	delete(sp.workerBgCheckAt, w.Name)
 	delete(sp.workerBaseline, w.Name)
 	delete(sp.workerPendingAck, w.Name)
+	delete(sp.workerReportState, w.Name)
 	sp.clearWorkerBlockedLocked(w.Name)
 	w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
 	if w.Session == "" {
@@ -359,18 +722,27 @@ func deathReason(screen string) string {
 	return loose
 }
 
+// readWorkerDetectionScreen reads the worker's live terminal detection screen.
+func (sp *Super) readWorkerDetectionScreen(ctx context.Context, w *Worker) (string, bool) {
+	if sp == nil || w == nil || w.PaneID == "" || sp.s == nil || sp.s.herdr == nil {
+		return "", false
+	}
+	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0)
+	if err != nil {
+		return "", false
+	}
+	return rr.Text, true
+}
+
 // workerHasBackgroundWork checks the worker's live terminal status footer for
 // running background tasks, shells, subagents, or timers. Fails open (false) on
 // read errors so genuine completions are never swallowed.
 func (sp *Super) workerHasBackgroundWork(ctx context.Context, w *Worker) bool {
-	if sp == nil || w == nil || w.PaneID == "" || sp.s == nil || sp.s.herdr == nil {
+	screen, ok := sp.readWorkerDetectionScreen(ctx, w)
+	if !ok {
 		return false
 	}
-	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0)
-	if err != nil {
-		return false
-	}
-	return hasBackground(rr.Text)
+	return hasBackground(screen)
 }
 
 func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, settledStatus string, turnAt time.Time, errorOnly, fromWaiting bool) {
@@ -392,7 +764,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 			sp.mu.Lock()
 			if !w.Ended && w.Status == "waiting" {
 				sp.initWorkerRetryMapsLocked()
-				sp.workerBgCheckAt[w.Name] = time.Now()
+				sp.workerBgCheckAt[w.Name] = sp.now()
 			}
 			sp.mu.Unlock()
 			return
@@ -400,8 +772,12 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	}
 	sp.mu.Lock()
 	base := sp.workerBaseline[w.Name]
+	checkedReportAt := w.ReportAt
+	if rt, ok := sp.workerReportState[w.Name]; ok && !rt.reportAt.IsZero() {
+		checkedReportAt = rt.reportAt
+	}
 	sp.mu.Unlock()
-	summary, foundNew, newTurnID, newAssistantAt := sp.lastAssistantWithBaseline(ctx, w, base, !blocked && !errorOnly)
+	summary, foundNew, newTurnID, newAssistantAt, hasTranscript, txPostReportWorked := sp.lastAssistantWithReportCheck(ctx, w, base, checkedReportAt, turnAt, !blocked && !errorOnly)
 	if blocked {
 		var screenText string
 		var readRes ReadResult
@@ -429,6 +805,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		}
 		delete(sp.workerBgCheckAt, w.Name)
 		delete(sp.workerPendingAck, w.Name)
+		sp.markWorkerPostReportWorkLocked(w.Name)
 		now := sp.now()
 		if readOK {
 			sp.observeWorkerBlockedScreenLocked(w.Name, w.PaneID, readRes, now)
@@ -451,30 +828,27 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	}
 	errInfo := sp.detectWorkerAPIError(ctx, w, summary)
 	hasBg := false
+	detectScreen := ""
+	hasDetectScreen := false
+	screenToolAfter := false
 	if !fromWaiting && errInfo.Message == "" && !errorOnly {
-		hasBg = sp.workerHasBackgroundWork(ctx, w)
+		detectScreen, hasDetectScreen = sp.readWorkerDetectionScreen(ctx, w)
+		if hasDetectScreen {
+			hasBg = hasBackground(detectScreen)
+			if !hasTranscript && !checkedReportAt.IsZero() {
+				_, screenToolAfter, _ = inspectScreenPostReportTools(detectScreen)
+			}
+		}
 	}
-	now := time.Now()
+	now := sp.now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended || (fromWaiting && w.Status != "waiting") {
 		return
 	}
-	if sp.workerReportedSinceLocked(w, turnAt, now) {
-		delete(sp.workerBgCheckAt, w.Name)
-		delete(sp.workerPendingAck, w.Name)
-		if settledStatus == "" {
-			settledStatus = "done"
-		}
-		w.Status = settledStatus
-		w.LastError = ""
-		w.RetryCount = 0
-		t := now
-		w.IdleSince = &t
-		sp.changed()
-		return
-	}
+	// Error detection always runs first and is never swallowed by `collie report`.
 	if errInfo.Message != "" {
+		delete(sp.workerReportState, w.Name)
 		// Its agent stopped on a model API error (outage, rate limit, auth,
 		// quota, region drift, invalid model...): the turn ended, the work did not.
 		sp.handleWorkerAPIErrorLocked(w, errInfo, summary)
@@ -484,6 +858,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		return
 	}
 	if hasBg {
+		sp.markWorkerPostReportWorkLocked(w.Name)
 		sp.cancelWorkerRetryLocked(w.Name)
 		sp.initWorkerRetryMapsLocked()
 		w.RetryCount = 0
@@ -498,10 +873,12 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		}
 		return
 	}
+	suppressSettled := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
 	sp.cancelWorkerRetryLocked(w.Name)
 	delete(sp.workerBgCheckAt, w.Name)
 	delete(sp.workerPendingAck, w.Name)
 	delete(sp.workerWatchdog, w.Name)
+	delete(sp.workerReportState, w.Name)
 	if foundNew {
 		sp.initWorkerRetryMapsLocked()
 		curBase := sp.workerBaseline[w.Name]
@@ -516,15 +893,28 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	w.RetryCount = 0
 	w.LastError = ""
 	if settledStatus == "" {
-		settledStatus = "idle"
+		if suppressSettled {
+			settledStatus = "done"
+		} else {
+			settledStatus = "idle"
+		}
 	}
 	w.Status = settledStatus
 	t := now
 	w.IdleSince = &t
 	sp.changed()
-	if foundNew {
+	if suppressSettled {
+		log.Printf("worker %s: closing report already delivered for this turn; suppressing duplicate finished-a-turn", w.Name)
+	} else if foundNew {
 		sp.ingestWorkerEventLocked(w.Thread, w.Name,
 			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, summary), w.Name+" 完成了一轮", "done")
+	} else if txPostReportWorked || screenToolAfter {
+		fallback := summary
+		if (fallback == "" || fallback == "(no new output captured for this turn)") && hasDetectScreen && strings.TrimSpace(detectScreen) != "" {
+			fallback = tailLines(detectScreen, 14)
+		}
+		sp.ingestWorkerEventLocked(w.Thread, w.Name,
+			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, fallback), w.Name+" 完成了一轮", "done")
 	} else {
 		log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
 	}
@@ -718,6 +1108,17 @@ func (sp *Super) lastAssistant(ctx context.Context, w *Worker) string {
 }
 
 func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base workerTurnBaseline, allowFlushRetry bool) (string, bool, string, int64) {
+	txt, ok, tid, sat, _, _ := sp.lastAssistantWithReportCheck(ctx, w, base, time.Time{}, time.Time{}, allowFlushRetry)
+	return txt, ok, tid, sat
+}
+
+func (sp *Super) lastAssistantWithReportCheck(ctx context.Context, w *Worker, base workerTurnBaseline, reportAt, turnAt time.Time, allowFlushRetry bool) (string, bool, string, int64, bool, bool) {
+	if sp == nil || w == nil || sp.s == nil || sp.s.herdr == nil {
+		if base.active() {
+			return "(no new output captured for this turn)", false, "", 0, false, false
+		}
+		return "(no output captured)", false, "", 0, false, false
+	}
 	if pane, machine := split(w.PaneID); machine != "" {
 		// Its transcript lives on that computer: ask its node.
 		if c, err := sp.s.herdr.Client(machine); err == nil {
@@ -758,7 +1159,7 @@ func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base 
 				return "", out.TurnID, out.StartedAt, false
 			}
 			if txt, tid, sat, ok := fetch(); ok {
-				return txt, true, tid, sat
+				return txt, true, tid, sat, false, false
 			}
 			if allowFlushRetry && base.active() {
 				if grace := sp.flushGrace(); grace > 0 {
@@ -766,13 +1167,13 @@ func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base 
 					case <-ctx.Done():
 					case <-time.After(grace):
 						if txt, tid, sat, ok := fetch(); ok {
-							return txt, true, tid, sat
+							return txt, true, tid, sat, false, false
 						}
 					}
 				}
 			}
 			if base.active() {
-				return "(no new output captured for this turn)", false, "", 0
+				return "(no new output captured for this turn)", false, "", 0, false, false
 			}
 		}
 	} else if w.PaneID != "" {
@@ -784,6 +1185,7 @@ func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base 
 			target = w.Name
 		}
 		hasTranscript := false
+		txPostReportWorked := false
 		if sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": target}, &info) == nil {
 			if info.Agent.Session == nil && w.Session != "" {
 				info.Agent.Session = &struct {
@@ -791,7 +1193,7 @@ func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base 
 					Value string `json:"value"`
 				}{Kind: "id", Value: w.Session}
 			}
-			readLocal := func() (string, string, int64, bool, bool) {
+			readLocal := func() (string, string, int64, bool, bool, bool) {
 				sp.transcriptsMu.Lock()
 				defer sp.transcriptsMu.Unlock()
 				if sp.transcripts == nil {
@@ -799,28 +1201,32 @@ func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base 
 				}
 				tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts)
 				if tr == nil {
-					return "", "", 0, false, false
+					return "", "", 0, false, false, false
 				}
 				tr.update()
 				msgs := tr.view()
+				worked := !reportAt.IsZero() && transcriptHasPostReportWork(msgs, reportAt, turnAt)
 				txt, tid, sat, ok := selectAssistantAfterBaseline(msgs, base)
 				if ok {
-					return clip(txt, 1200), tid, sat, true, true
+					return clip(txt, 1200), tid, sat, true, true, worked
 				}
-				return "", "", 0, false, true
+				return "", "", 0, false, true, worked
 			}
-			txt, tid, sat, ok, trFound := readLocal()
+			txt, tid, sat, ok, trFound, worked := readLocal()
 			hasTranscript = trFound
+			txPostReportWorked = worked
 			if ok {
-				return txt, true, tid, sat
+				return txt, true, tid, sat, hasTranscript, txPostReportWorked
 			}
 			if trFound && allowFlushRetry && base.active() {
 				if grace := sp.flushGrace(); grace > 0 {
 					select {
 					case <-ctx.Done():
 					case <-time.After(grace):
-						if txt2, tid2, sat2, ok2, _ := readLocal(); ok2 {
-							return txt2, true, tid2, sat2
+						txt2, tid2, sat2, ok2, _, worked2 := readLocal()
+						txPostReportWorked = worked2
+						if ok2 {
+							return txt2, true, tid2, sat2, hasTranscript, txPostReportWorked
 						}
 					}
 				}
@@ -829,16 +1235,16 @@ func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base 
 		if base.active() && (hasTranscript || base.resumed) {
 			// Do not fall back to raw terminal lines when a transcript exists or the
 			// session was resumed: the screen still holds previous-turn output.
-			return "(no new output captured for this turn)", false, "", 0
+			return "(no new output captured for this turn)", false, "", 0, hasTranscript, txPostReportWorked
 		}
 		if res, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0); err == nil {
-			return tailLines(res.Text, 14), true, "", 0
+			return tailLines(res.Text, 14), true, "", 0, hasTranscript, txPostReportWorked
 		}
 	}
 	if base.active() {
-		return "(no new output captured for this turn)", false, "", 0
+		return "(no new output captured for this turn)", false, "", 0, false, false
 	}
-	return "(no output captured)", false, "", 0
+	return "(no output captured)", false, "", 0, false, false
 }
 
 // screenHasUnsentPrompt detects whether a delivered prompt was pasted into the

@@ -613,6 +613,7 @@ func (sp *Super) noteWorkerEnteredWorkingLocked(name string, now time.Time) {
 	delete(sp.workerPendingAck, name)
 	delete(sp.workerWatchdog, name)
 	delete(sp.lastScreen, name)
+	sp.markWorkerPostReportWorkLocked(name)
 }
 
 func (sp *Super) reconcileWorkersTickLocked(live, liveByPane map[string]liveAgent, answered map[string]bool, snapAt, now time.Time, plan *tickPlan) {
@@ -646,6 +647,7 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 		delete(sp.workerMissed, w.Name)
 		delete(sp.workerWatchdog, w.Name)
 		delete(sp.lastScreen, w.Name)
+		delete(sp.workerReportState, w.Name)
 		sp.clearWorkerBlockedLocked(w.Name)
 		return
 	}
@@ -777,6 +779,7 @@ func (sp *Super) reconcileMissingWorkerLocked(w *Worker, snapAt, now time.Time, 
 	delete(sp.workerPendingAck, w.Name)
 	delete(sp.workerWatchdog, w.Name)
 	delete(sp.lastScreen, w.Name)
+	delete(sp.workerReportState, w.Name)
 	sp.clearWorkerBlockedLocked(w.Name)
 	w.Ended, w.Status = true, "gone"
 	if strings.TrimSpace(w.Session) != "" {
@@ -810,6 +813,7 @@ func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, pr
 		sp.changed()
 	case "blocked":
 		sp.cancelWorkerRetryLocked(w.Name)
+		sp.markWorkerPostReportWorkLocked(w.Name)
 		w.Status = "blocked"
 		w.IdleSince = nil
 		sp.recordWorkerBlockedAtLocked(w.Name, now)
@@ -824,16 +828,9 @@ func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, pr
 				turnAt := sp.workerTurnAt[w.Name]
 				delete(sp.workerRetrySentAt, w.Name)
 				delete(sp.workerRetryInFlight, w.Name)
-				if sp.workerReportedSinceLocked(w, turnAt, now) {
-					w.Status = a.Status
-					w.LastError = ""
-					w.RetryCount = 0
-					t := now
-					w.IdleSince = &t
-					sp.changed()
-				} else {
-					plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt})
-				}
+				// Always route through workerSettled so API error detection and
+				// post-report work verification are never bypassed by `collie report`.
+				plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt})
 			} else if sentAt.IsZero() && !sp.workerRetryInFlight[w.Name] && sp.workerRetryTimers[w.Name] == nil && !plan.paused {
 				// Orphaned "retrying" restored across a hub restart: resume backoff or fail cleanly.
 				waits := sp.workerRetryWaitsFor(classifyWorkerAPIError(w.LastError))
@@ -858,6 +855,7 @@ func (sp *Super) reconcileWorkerWaitingLocked(w *Worker, a liveAgent, now time.T
 		sp.changed()
 	case "blocked":
 		delete(sp.workerBgCheckAt, w.Name)
+		sp.markWorkerPostReportWorkLocked(w.Name)
 		w.Status = "blocked"
 		w.IdleSince = nil
 		sp.recordWorkerBlockedAtLocked(w.Name, now)
@@ -865,15 +863,7 @@ func (sp *Super) reconcileWorkerWaitingLocked(w *Worker, a liveAgent, now time.T
 		plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: true})
 	case "idle", "done":
 		turnAt := sp.workerTurnAt[w.Name]
-		if sp.workerReportedSinceLocked(w, turnAt, now) {
-			delete(sp.workerBgCheckAt, w.Name)
-			w.Status = a.Status
-			w.LastError = ""
-			w.RetryCount = 0
-			t := now
-			w.IdleSince = &t
-			sp.changed()
-		} else if lastCheck := sp.workerBgCheckAt[w.Name]; lastCheck.IsZero() || now.Sub(lastCheck) >= sp.bgRecheckInterval() {
+		if lastCheck := sp.workerBgCheckAt[w.Name]; lastCheck.IsZero() || now.Sub(lastCheck) >= sp.bgRecheckInterval() {
 			// Background task/timer may have finished without starting a new turn.
 			// Re-check the footer via workerSettled so genuine completion is never missed.
 			sp.initWorkerRetryMapsLocked()
@@ -899,18 +889,10 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 			sp.changed()
 			return
 		}
-		if sp.workerReportedSinceLocked(w, turnAt, now) {
-			w.Status = a.Status
-			w.LastError = ""
-			w.RetryCount = 0
-			t := now
-			w.IdleSince = &t
-			sp.changed()
-		} else {
-			// Defer setting w.Status until workerSettled checks for model API errors
-			// so an errored turn never flickers through "done".
-			plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt})
-		}
+		// Always defer settlement to workerSettled so model API error detection
+		// always runs (never swallowed by `collie report`) and Hub can verify
+		// whether `collie report` genuinely closed the turn or was followed by more work.
+		plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt})
 		return
 	}
 	w.Status = a.Status
@@ -926,7 +908,7 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 		if a.Status == "done" {
 			turnAt := sp.workerTurnAt[w.Name]
 			base, hasBase := sp.workerBaseline[w.Name]
-			if !(hasBase && base.resumed && base.deliveredAt.IsZero()) && !sp.workerReportedSinceLocked(w, turnAt, now) {
+			if !(hasBase && base.resumed && base.deliveredAt.IsZero()) {
 				plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt, errorOnly: true})
 			}
 		}
@@ -935,6 +917,7 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 	}
 	if a.Status == "blocked" {
 		delete(sp.workerPendingAck, w.Name)
+		sp.markWorkerPostReportWorkLocked(w.Name)
 		sp.recordWorkerBlockedAtLocked(w.Name, now)
 		plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: true})
 	}
@@ -972,9 +955,7 @@ func (sp *Super) reconcileWorkerSteadyStateLocked(w *Worker, a liveAgent, now ti
 		if asked := sp.workerPromptAt[w.Name]; !asked.IsZero() && now.Sub(asked) >= sp.fastSettleDelay() {
 			turnAt := sp.workerTurnAt[w.Name]
 			delete(sp.workerPromptAt, w.Name)
-			if !sp.workerReportedSinceLocked(w, turnAt, now) {
-				plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt, errorOnly: true})
-			}
+			plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt, errorOnly: true})
 		}
 		if ack, ok := sp.workerPendingAck[w.Name]; ok && !plan.paused && sp.agentReadyForAckLocked(w.Name, a) {
 			if sp.workerReportedSinceLocked(w, ack.deliveredAt, now) {
@@ -2273,6 +2254,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		delete(sp.workerBgCheckAt, target)
 		delete(sp.workerWatchdog, target)
 		delete(sp.lastScreen, target)
+		sp.markWorkerPostReportWorkLocked(target)
 		sp.workerPromptAt[target] = now
 		sp.workerTurnAt[target] = now
 		preBase.deliveredAt = now
@@ -2387,6 +2369,7 @@ func (sp *Super) watchdogAt(ctx context.Context, live map[string]liveAgent, rout
 		h := progressHash(res.Text)
 		var fireMins int
 		sp.mu.Lock()
+		sp.observeWorkerPostReportScreenLocked(w.Name, a.Pane, res, now)
 		if sp.lastScreen == nil {
 			sp.lastScreen = map[string]screenMark{}
 		}

@@ -144,6 +144,7 @@ type workerRuntime struct {
 	workerAckEmptyGrace        time.Duration                    // optional test override for empty-composer grace before re-delivery (<0 disables)
 	workerFlushGrace           time.Duration                    // optional test override for transcript flush grace re-check
 	bypassBlockedGraceOverride time.Duration                    // optional test override for bypass-mode worker blocked silence window
+	workerReportCloseGrace     time.Duration                    // optional test override for no-transcript post-report closing-reply grace
 	authWallConfirmDelay       time.Duration                    // optional test override for double-tick auth-wall re-scan confirmation (default 2.5s; <0 disables)
 	authWallPending            map[string]authWallPendingHit    // target ("collie" or worker name) → first-seen unconfirmed auth-wall candidate
 	workerLastPrompts          map[string][]string              // worker name → recent prompts delivered (for auth-wall self-trigger exclusion)
@@ -159,6 +160,7 @@ type workerRuntime struct {
 	workerBgCheckAt            map[string]time.Time             // worker → when its background-task footer was last checked while waiting
 	workerBaseline             map[string]workerTurnBaseline    // worker → watermark before current turn (blocks stale resume replay)
 	workerPendingAck           map[string]pendingWorkerDelivery // worker → post-delivery consumption verification state
+	workerReportState          map[string]workerReportTrack     // worker → post-report activity tracker for automatic mid-turn vs closing detection
 	gc                         workerGCState
 }
 
@@ -247,6 +249,24 @@ type workerBlockedActivity struct {
 	revision     uint64
 	hash         string
 	lastActiveAt time.Time
+}
+
+// workerReportTrack records a worker's latest `collie report` within its active
+// turn so Hub can automatically tell whether the report closed the turn (suppress
+// duplicate "finished a turn") or was merely a mid-turn progress update followed
+// by further work (clear suppression so settlement notifies normally).
+type workerReportTrack struct {
+	reportAt          time.Time // when Report() was invoked
+	turnAt            time.Time // sp.workerTurnAt[name] at the time of Report()
+	paneID            string    // worker's pane ID when tracked
+	lifecycleWorked   bool      // authoritative post-report lifecycle activity (blocked dialog, waiting bg work)
+	screenWorked      bool      // screen-level post-report work observed while no local transcript is available
+	screenInitialized bool      // true once first post-report working screen was sampled
+	sawReportOnScreen bool      // true if a `collie report` command line was observed on screen
+	lastHash          string    // latest observed progressHash while working after Report()
+	lastRev           uint64    // latest observed pane revision while working after Report()
+	lastTool          string    // bottom-most non-report tool header observed on screen
+	screenChanges     int       // distinct progressHash updates after the initial post-report working sample
 }
 
 const (
@@ -434,6 +454,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 			workerBlockedActivity: map[string]workerBlockedActivity{},
 			workerBaseline:        map[string]workerTurnBaseline{},
 			workerPendingAck:      map[string]pendingWorkerDelivery{},
+			workerReportState:     map[string]workerReportTrack{},
 			gc:                    workerGCState{startedAt: time.Now()},
 		},
 		deliveryQueue: deliveryQueue{
@@ -573,6 +594,13 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 
 func (sp *Super) addEntryReplyWithOriginLocked(role, thread, text, ref, tone string, re *Quote, opts []string, check, externalOrigin bool, files ...string) *Entry {
 	e := &Entry{ID: sp.st.nextID("e"), Role: role, Thread: thread, Text: text, At: time.Now(), Ref: ref, Tone: tone, Re: re, Options: opts, Files: files, Check: check}
+	if role == "event" && isWorkerEntryRef(ref) && sp.st != nil {
+		if w := sp.st.Workers[ref]; w != nil {
+			if tp := cleanTopic(w.Topic); tp != "" {
+				e.Topic = tp
+			}
+		}
+	}
 	sp.st.Entries = append(sp.st.Entries, e)
 	if role == "collie" && e.ID != "" && (len(cleanOptions(opts)) > 0 || check) {
 		sp.trackPendingLocked(e.ID)
