@@ -1605,83 +1605,8 @@
   let peerCopyBtnTimer = 0;
   let peerPopAnchorEl = null;
   let peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
-  const isPeerPopOpen = (pop) => !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open")));
+  const isPeerPopOpen = (pop) => isPopoverOpen(pop);
   const anyPeerPopOpen = () => isPeerPopOpen($("#peer-mode-popover")) || isPeerPopOpen($("#peer-action-popover"));
-
-  function releasePopoverClosePin(pop) {
-    const pin = pop?._closePin;
-    if (!pin) return;
-    pop._closePin = null;
-    clearTimeout(pin.timer);
-    try { pop.removeEventListener("transitionend", pin.onEnd); } catch {}
-    const s = pop.style;
-    for (const [key, value] of Object.entries(pin.prev)) {
-      try {
-        if (value === "") s.removeProperty(key);
-        else s.setProperty(key, value);
-      } catch {}
-    }
-  }
-  function pinPopoverForClose(pop) {
-    if (!pop?.style || pop._closePin || pop._skipClosePin) return;
-    let rect = null;
-    try { rect = pop.getBoundingClientRect(); } catch {}
-    const lastRect = pop._lastOpenRect;
-    const looksSnappedToOrigin = rect && rect.left <= 1 && rect.top <= 1 && lastRect && (lastRect.left > 8 || lastRect.top > 8);
-    if (!rect || (!rect.width && !rect.height) || looksSnappedToOrigin) {
-      rect = lastRect || rect;
-    }
-    if (!rect || (!rect.width && !rect.height)) return;
-    const s = pop.style;
-    const prev = {
-      position: s.getPropertyValue("position"),
-      left: s.getPropertyValue("left"),
-      top: s.getPropertyValue("top"),
-      right: s.getPropertyValue("right"),
-      bottom: s.getPropertyValue("bottom"),
-      margin: s.getPropertyValue("margin"),
-      width: s.getPropertyValue("width"),
-      "min-width": s.getPropertyValue("min-width"),
-      "max-width": s.getPropertyValue("max-width"),
-      "position-area": s.getPropertyValue("position-area"),
-      "position-anchor": s.getPropertyValue("position-anchor"),
-    };
-    s.setProperty("position", "fixed");
-    s.setProperty("left", `${Math.round(rect.left)}px`);
-    s.setProperty("top", `${Math.round(rect.top)}px`);
-    s.setProperty("right", "auto");
-    s.setProperty("bottom", "auto");
-    s.setProperty("margin", "0");
-    if (rect.width) {
-      s.setProperty("width", `${Math.round(rect.width)}px`);
-      s.setProperty("min-width", `${Math.round(rect.width)}px`);
-    }
-    s.setProperty("position-area", "none");
-    s.setProperty("position-anchor", "auto");
-    // Match the safety window to the actual (possibly slowed/tested) fade.
-    let maxDur = 160;
-    try {
-      for (const part of getComputedStyle(pop).transitionDuration.split(",")) {
-        const ms = parseFloat(part) * (part.includes("ms") ? 1 : 1000);
-        if (Number.isFinite(ms)) maxDur = Math.max(maxDur, ms);
-      }
-    } catch {}
-    const pin = { prev, timer: 0, onEnd: null };
-    pin.onEnd = (ev) => {
-      if (ev.target !== pop) return;
-      if (ev.propertyName === "display" || ev.propertyName === "overlay") {
-        releasePopoverClosePin(pop);
-      } else if (ev.propertyName === "opacity") {
-        // Clear fixed insets one frame after opacity hits 0.
-        requestAnimationFrame(() => {
-          if (pop._closePin === pin && !isPeerPopOpen(pop)) releasePopoverClosePin(pop);
-        });
-      }
-    };
-    pop.addEventListener("transitionend", pin.onEnd);
-    pin.timer = setTimeout(() => releasePopoverClosePin(pop), Math.min(2600, maxDur + 180));
-    pop._closePin = pin;
-  }
 
   function clearPeerPopAnchor() {
     if (peerPopAnchorEl) {
@@ -1720,16 +1645,6 @@
     }
     clearPeerPopAnchor();
     peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
-  }
-  // Run pinPopoverForClose() synchronously before hidePopover(), since toggle is dispatched async.
-  function guardPopoverClosePin(pop) {
-    if (!pop || pop.__closePinGuarded || typeof pop.hidePopover !== "function") return;
-    pop.__closePinGuarded = true;
-    const nativeHidePopover = pop.hidePopover;
-    pop.hidePopover = function guardedHidePopover(...args) {
-      try { pinPopoverForClose(pop); } catch {}
-      return nativeHidePopover.apply(this, args);
-    };
   }
   guardPopoverClosePin($("#peer-mode-popover"));
   guardPopoverClosePin($("#peer-action-popover"));
