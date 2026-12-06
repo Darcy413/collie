@@ -722,25 +722,30 @@
   justify-content: flex-start;
   align-self: flex-start;
 }
-/* Cross-floor frameless "跳至回复 ↓" reusing .inplace-receipt / .reply-receipt transparent weak style */
+/* Cross-floor "查看回复" borderless neutral light capsule aligned with .reply-receipt / .inplace-receipt */
 #v-collie .mine > .mine-reply-jump {
+  --mrj-wash: 4.5%;
+  --mrj-wash-hover: 7.5%;
+  --mrj-wash-active: 10.5%;
   position: relative;
   align-self: flex-end;
   display: inline-flex;
   align-items: center;
-  gap: 2.5px;
+  justify-content: center;
+  gap: 4px;
   max-width: min(82%, 320px);
-  min-block-size: 20px;
-  margin: 2px -4px 0 0;
-  padding: 1px 6px;
+  min-block-size: 24px;
+  margin: 5px 0 0;
+  padding: 2.5px 9px 2.5px 10px;
   border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--fg-3);
-  opacity: .72;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--fg) var(--mrj-wash), transparent);
+  color: var(--fg-2);
   font: inherit;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: .005em;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
@@ -749,30 +754,51 @@
   touch-action: manipulation;
   -webkit-appearance: none;
   appearance: none;
-  transition: background-color .14s ease, color .14s ease, opacity .15s ease;
+  transition: background-color .14s ease, color .14s ease;
+}
+:root[data-theme="dark"] #v-collie .mine > .mine-reply-jump {
+  --mrj-wash: 6.5%;
+  --mrj-wash-hover: 10%;
+  --mrj-wash-active: 13%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) #v-collie .mine > .mine-reply-jump {
+    --mrj-wash: 6.5%;
+    --mrj-wash-hover: 10%;
+    --mrj-wash-active: 13%;
+  }
 }
 #v-collie .mine > .mine-reply-jump:hover {
-  background: color-mix(in oklab, var(--fg) 6%, transparent);
-  color: var(--fg-2);
-  opacity: 1;
+  background: color-mix(in oklab, var(--fg) var(--mrj-wash-hover), transparent);
+  color: var(--fg);
 }
 #v-collie .mine > .mine-reply-jump:active {
-  background: color-mix(in oklab, var(--fg) 9%, transparent);
-  opacity: 1;
+  background: color-mix(in oklab, var(--fg) var(--mrj-wash-active), transparent);
+  color: var(--fg);
 }
 #v-collie .mine > .mine-reply-jump:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--fg) 26%, transparent);
-  outline-offset: 1px;
-  opacity: 1;
+  outline: 2px solid color-mix(in oklab, var(--fg) 30%, transparent);
+  outline-offset: 2px;
+  color: var(--fg);
+}
+#v-collie .mine > .mine-reply-jump .mrj-lbl {
+  line-height: 1.3;
 }
 #v-collie .mine > .mine-reply-jump .mrj-arrow {
-  display: inline-block;
-  font-size: 10.5px;
-  line-height: 1;
-  opacity: .8;
+  display: block;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: .72;
   transition: opacity .14s ease;
 }
-#v-collie .mine > .mine-reply-jump:hover .mrj-arrow {
+#v-collie .mine > .mine-reply-jump:hover .mrj-arrow,
+#v-collie .mine > .mine-reply-jump:focus-visible .mrj-arrow {
   opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -884,7 +910,9 @@
   .silent-ack, .silent-ack .ack-paw, .silent-ack .ack-reveal-txt,
   .silent-ack-slot .ack-ask-wrap,
   .silent-ack-slot:is(.is-corner-paw, .is-td-inline),
-  .msg-state .ms-paw {
+  .msg-state .ms-paw,
+  #v-collie .mine > .mine-reply-jump,
+  #v-collie .mine > .mine-reply-jump .mrj-arrow {
     transition: none;
     animation: none;
   }
@@ -917,7 +945,12 @@ html.is-idle .inplace-receipt .rr-ico {
     box-shadow: none;
   }
   #v-collie .mine > .mine-reply-jump {
+    border: 1px solid LinkText;
+    background: Canvas;
     color: LinkText;
+    opacity: 1;
+  }
+  #v-collie .mine > .mine-reply-jump .mrj-arrow {
     opacity: 1;
   }
   #v-collie .mine > .mine-reply-jump:focus-visible {
