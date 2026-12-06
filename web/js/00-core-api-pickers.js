@@ -1501,6 +1501,157 @@
     };
     overlayAnimRAF = requestAnimationFrame(tick);
   }
+  function supportsNativeAnchorPositioning(opts = {}) {
+    try {
+      if (typeof CSS === "undefined" || typeof CSS.supports !== "function") return false;
+      const hasArea = CSS.supports("position-area: block-end") || CSS.supports("position-area", "block-end");
+      if (!hasArea) return false;
+      if (opts.anchorSize) return !!CSS.supports("width: anchor-size(width)");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function setPopoverStyle(style, prop, val, cssProp = prop) {
+    if (!style) return;
+    if (val === "" || val == null) {
+      if (typeof style.removeProperty === "function") {
+        try { style.removeProperty(cssProp); } catch {}
+      }
+      try { if (style[prop]) style[prop] = ""; } catch {}
+      return;
+    }
+    const str = String(val);
+    if (typeof style.setProperty === "function") {
+      try { style.setProperty(cssProp, str); } catch {}
+    }
+    try { if (style[prop] !== str) style[prop] = str; } catch {}
+  }
+  function clearPopoverAnchorStyles(pop, props = ["left", "right", "top", "bottom", "width", "min-width", "max-width", "max-height"]) {
+    if (!pop?.style || pop._closePin) return;
+    const camelMap = { "min-width": "minWidth", "max-width": "maxWidth", "max-height": "maxHeight" };
+    for (const k of props) {
+      setPopoverStyle(pop.style, camelMap[k] || k, "", k);
+    }
+  }
+  // Unified viewport-aware floating popover anchor primitive.
+  // Keeps Top Layer / popover="auto" / <dialog> popover="manual" ownership on callers
+  // while centralizing viewport metrics, edge clamping, vertical flip, and sizing.
+  function anchorPopover(pop, anchorEl, opts = {}) {
+    if (!pop || !anchorEl) return null;
+    if (opts.checkNativeAnchor) {
+      const needSize = opts.checkNativeAnchor === "area+size";
+      if (supportsNativeAnchorPositioning({ anchorSize: needSize })) {
+        if (opts.clearOnNative) clearPopoverAnchorStyles(pop, opts.clearOnNative);
+        return { native: true };
+      }
+    }
+    const r = opts.anchorRect || (typeof anchorEl.getBoundingClientRect === "function" ? anchorEl.getBoundingClientRect() : null);
+    if (!r || (opts.requireAnchorWidth && !r.width)) return null;
+    const style = pop.style;
+    if (opts.fixed) setPopoverStyle(style, "position", "fixed");
+    const margin = opts.margin ?? 8;
+    const vMargin = opts.vMargin ?? margin;
+    const gap = opts.gap ?? 6;
+    const vv = opts.useVisualViewport ? window.visualViewport : null;
+    const fallbackVW = opts.fallbackVW ?? 1280;
+    const fallbackVH = opts.fallbackVH ?? 800;
+    const vw = opts.useVisualViewport
+      ? (document.documentElement?.clientWidth || innerWidth || fallbackVW)
+      : (window.innerWidth || document.documentElement?.clientWidth || fallbackVW);
+    const vh = opts.useVisualViewport
+      ? (vv ? vv.height : (innerHeight || fallbackVH))
+      : (window.innerHeight || document.documentElement?.clientHeight || fallbackVH);
+    const vtop = vv ? vv.offsetTop : 0;
+    const layoutH = document.documentElement?.clientHeight || innerHeight || vh;
+
+    if (opts.matchTriggerWidth) {
+      const w = Math.min(Math.round(r.width), vw - margin * 2);
+      setPopoverStyle(style, "width", `${w}px`);
+      setPopoverStyle(style, "minWidth", `${w}px`, "min-width");
+      setPopoverStyle(style, "maxWidth", `${w}px`, "max-width");
+    } else {
+      if (opts.clearWidthProps) clearPopoverAnchorStyles(pop, ["width", "min-width", "max-width"]);
+      if (opts.width != null) setPopoverStyle(style, "width", `${Math.round(opts.width)}px`);
+      if (opts.minWidth != null) setPopoverStyle(style, "minWidth", `${Math.round(opts.minWidth)}px`, "min-width");
+      if (opts.maxWidth != null) setPopoverStyle(style, "maxWidth", `${Math.round(opts.maxWidth)}px`, "max-width");
+    }
+    if (opts.resetOppositeAxis) {
+      setPopoverStyle(style, "right", "auto");
+      setPopoverStyle(style, "bottom", "auto");
+    }
+
+    if (opts.maxHeight) {
+      const below = Math.max(0, vh - (r.bottom - vtop) - vMargin);
+      const above = Math.max(0, (r.top - vtop) - vMargin);
+      const openBelow = below >= opts.maxHeight.preferBelow || below >= above;
+      const avail = Math.min(opts.maxHeight.max, Math.max(opts.maxHeight.min, (openBelow ? below : above) - gap));
+      setPopoverStyle(style, "maxHeight", `${Math.round(avail)}px`, "max-height");
+      const w = opts.width != null ? opts.width : (pop.offsetWidth || opts.estWidth || 0);
+      const h = Math.min(pop.offsetHeight || avail, avail);
+      const left = Math.min(Math.max(margin, r.left), vw - w - margin);
+      setPopoverStyle(style, "left", `${Math.round(left)}px`);
+      if (openBelow) {
+        setPopoverStyle(style, "top", `${Math.round(r.bottom + gap)}px`);
+        setPopoverStyle(style, "bottom", "auto");
+      } else if (opts.aboveMode === "bottom") {
+        setPopoverStyle(style, "top", "auto");
+        setPopoverStyle(style, "bottom", `${Math.round(layoutH - r.top + gap)}px`);
+      } else {
+        setPopoverStyle(style, "top", `${Math.max(margin, Math.round(r.top - h - gap))}px`);
+        setPopoverStyle(style, "bottom", "auto");
+      }
+      return { placement: openBelow ? "bottom" : "top", left: Math.round(left), maxHeight: Math.round(avail) };
+    }
+
+    const pr = opts.measureRect && typeof pop.getBoundingClientRect === "function" ? pop.getBoundingClientRect() : null;
+    const rawW = (pr && pr.width) || pop.offsetWidth || (opts.matchTriggerWidth ? r.width : (opts.estWidth || 0));
+    const rawH = (pr && pr.height) || pop.offsetHeight || opts.estHeight || 0;
+    const pw = opts.capWidthMargin != null ? Math.min(rawW, vw - opts.capWidthMargin) : rawW;
+    const ph = opts.capHeightMargin != null ? Math.min(rawH, vh - opts.capHeightMargin) : rawH;
+
+    let placedAbove = false;
+    let top;
+    if (opts.placement === "top") {
+      if (r.top - ph - gap < margin) {
+        top = Math.min(vh - ph - margin, r.bottom + gap);
+        placedAbove = false;
+      } else {
+        top = r.top - ph - gap;
+        placedAbove = true;
+      }
+    } else {
+      top = r.bottom + gap;
+      if (top + ph > vh - margin && r.top - gap - ph >= margin) {
+        top = r.top - ph - gap;
+        placedAbove = true;
+      } else if (opts.clampTop !== false) {
+        top = Math.max(margin, Math.min(top, vh - ph - margin));
+      }
+    }
+    if (opts.clampTop === true && opts.placement !== "top" && placedAbove) {
+      top = Math.max(margin, Math.min(top, vh - ph - margin));
+    }
+
+    if (opts.transformOrigin) {
+      setPopoverStyle(style, "transformOrigin", placedAbove ? "bottom left" : "top left", "transform-origin");
+    }
+
+    if (opts.align === "right-inset") {
+      const right = Math.max(margin, Math.round(vw - r.right));
+      setPopoverStyle(style, "left", "auto");
+      setPopoverStyle(style, "right", `${right}px`);
+      setPopoverStyle(style, "top", `${Math.round(top)}px`);
+      return { placement: placedAbove ? "top" : "bottom", right, top: Math.round(top) };
+    }
+
+    let left = opts.align === "end" ? (r.right - pw) : r.left;
+    left = Math.max(margin, Math.min(left, vw - pw - margin));
+    setPopoverStyle(style, "left", `${Math.round(left)}px`);
+    setPopoverStyle(style, "top", `${Math.round(top)}px`);
+    return { placement: placedAbove ? "top" : "bottom", left: Math.round(left), top: Math.round(top) };
+  }
+
   function anchorVisibleInViewport(el, rect) {
     if (!rect || !rect.width || !rect.height) return false;
     const vv = window.visualViewport;
@@ -1555,13 +1706,7 @@
     syncPick(sel);
   }
   function clearPickDesktopStyles() {
-    pickPop.style.left = "";
-    pickPop.style.right = "";
-    pickPop.style.top = "";
-    pickPop.style.bottom = "";
-    pickPop.style.minWidth = "";
-    pickPop.style.maxWidth = "";
-    pickPop.style.maxHeight = "";
+    clearPopoverAnchorStyles(pickPop, ["left", "right", "top", "bottom", "min-width", "max-width", "max-height"]);
   }
   function positionPick() {
     if (!pickOpen || pickPop.hidden) return;
@@ -1579,32 +1724,22 @@
       closePick(false);
       return;
     }
-    const vv = window.visualViewport;
     const vw = document.documentElement?.clientWidth || innerWidth;
-    const vh = vv ? vv.height : innerHeight;
-    const vtop = vv ? vv.offsetTop : 0;
     const rich = [...sel.options].some((o) => o.dataset.sub);
     const maxW = Math.min(360, vw - 16);
-    pickPop.style.minWidth = Math.min(Math.max(Math.round(r.width), rich ? 200 : 124), maxW) + "px";
-    pickPop.style.maxWidth = maxW + "px";
-    pickPop.style.right = "auto";
-    pickPop.style.bottom = "auto";
-    const below = Math.max(0, vh - (r.bottom - vtop) - 10);
-    const above = Math.max(0, (r.top - vtop) - 10);
     const rawH = Math.min(pickPop.scrollHeight + 10, 380);
-    const openBelow = below >= Math.min(rawH, 220) + 6 || below >= above;
-    const avail = Math.min(380, Math.max(96, (openBelow ? below : above) - 6));
-    pickPop.style.maxHeight = Math.round(avail) + "px";
-    const w = pickPop.offsetWidth, h = Math.min(pickPop.offsetHeight, avail);
-    const left = Math.min(Math.max(8, r.left), vw - w - 8);
-    pickPop.style.left = Math.round(left) + "px";
-    if (openBelow) {
-      pickPop.style.top = Math.round(r.bottom + 6) + "px";
-      pickPop.style.bottom = "auto";
-    } else {
-      pickPop.style.top = Math.max(8, Math.round(r.top - h - 6)) + "px";
-      pickPop.style.bottom = "auto";
-    }
+    anchorPopover(pickPop, sel._pick, {
+      anchorRect: r,
+      useVisualViewport: true,
+      align: "start",
+      gap: 6,
+      margin: 8,
+      vMargin: 10,
+      minWidth: Math.min(Math.max(Math.round(r.width), rich ? 200 : 124), maxW),
+      maxWidth: maxW,
+      resetOppositeAxis: true,
+      maxHeight: { min: 96, max: 380, preferBelow: Math.min(rawH, 220) + 6 },
+    });
   }
   function openPick(sel) {
     closePick();
@@ -1820,12 +1955,7 @@
   const dpSheetInput = $("#dp-sheet-input", dirPop);
 
   function clearDirDesktopStyles() {
-    dirPop.style.width = "";
-    dirPop.style.left = "";
-    dirPop.style.right = "";
-    dirPop.style.top = "";
-    dirPop.style.bottom = "";
-    dirPop.style.maxHeight = "";
+    clearPopoverAnchorStyles(dirPop, ["width", "left", "right", "top", "bottom", "max-height"]);
   }
 
   function positionDirPop() {
@@ -1843,29 +1973,20 @@
       closeDirPick(false);
       return;
     }
-    const vv = window.visualViewport;
     const vw = document.documentElement?.clientWidth || innerWidth;
-    const vh = vv ? vv.height : innerHeight;
-    const vtop = vv ? vv.offsetTop : 0;
-    const layoutH = document.documentElement?.clientHeight || innerHeight;
-    const margin = 10;
     const w = Math.min(Math.max(Math.round(anchor.width), 360), Math.min(480, vw - 16));
-    const left = Math.min(Math.max(8, anchor.left), vw - w - 8);
-    const below = Math.max(0, vh - (anchor.bottom - vtop) - margin);
-    const above = Math.max(0, (anchor.top - vtop) - margin);
-    const openBelow = below >= 260 || below >= above;
-    const avail = Math.min(440, Math.max(120, (openBelow ? below : above) - 6));
-    dirPop.style.width = w + "px";
-    dirPop.style.left = Math.round(left) + "px";
-    dirPop.style.right = "auto";
-    dirPop.style.maxHeight = Math.round(avail) + "px";
-    if (openBelow) {
-      dirPop.style.top = Math.round(anchor.bottom + 6) + "px";
-      dirPop.style.bottom = "auto";
-    } else {
-      dirPop.style.top = "auto";
-      dirPop.style.bottom = Math.round(layoutH - anchor.top + 6) + "px";
-    }
+    anchorPopover(dirPop, dirCtx.wrap, {
+      anchorRect: anchor,
+      useVisualViewport: true,
+      align: "start",
+      gap: 6,
+      margin: 8,
+      vMargin: 10,
+      width: w,
+      resetOppositeAxis: true,
+      aboveMode: "bottom",
+      maxHeight: { min: 120, max: 440, preferBelow: 260 },
+    });
   }
 
   function mergeDirShortcuts(machine, data) {

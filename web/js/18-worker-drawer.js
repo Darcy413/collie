@@ -114,7 +114,6 @@
     return Math.min(6, Math.max(WD_DESKTOP_TAIL_GROUPS, Math.ceil((vh / 900) * 3)));
   }
   let wdShowRaw = false;
-  let wdPeekMode = "";
   let wdMoreClosedAt = 0;
   let wdTopicClosedAt = 0;
   let wdLinkedThreads = [];
@@ -629,27 +628,27 @@
     return true;
   }
   function supportsWdMoreAnchor() {
-    return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area: block-end");
+    return supportsNativeAnchorPositioning();
   }
   function isWdPopOpen(pop) {
     return !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open") || pop.classList?.contains("is-open")));
   }
   function clearWdPopInlinePos(pop) {
-    if (!pop?.style || pop._closePin) return;
-    pop.style.top = ""; pop.style.right = ""; pop.style.left = "";
+    clearPopoverAnchorStyles(pop, ["top", "right", "left"]);
   }
   function positionWdPopFallback(pop, btn, estH) {
-    if (!pop || !btn) return;
-    if (supportsWdMoreAnchor()) { clearWdPopInlinePos(pop); return; }
-    const tr = btn.getBoundingClientRect?.();
-    if (!tr || !tr.width) return;
-    const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
-    const popH = pop.offsetHeight || estH;
-    const right = Math.max(12, Math.round(vw - tr.right));
-    let top = Math.round(tr.bottom + 6);
-    if (top + popH > vh - 12 && tr.top - 6 - popH >= 12) top = Math.round(tr.top - 6 - popH);
-    else top = Math.max(12, Math.min(top, vh - popH - 12));
-    pop.style.left = "auto"; pop.style.right = right + "px"; pop.style.top = top + "px";
+    anchorPopover(pop, btn, {
+      checkNativeAnchor: "area",
+      clearOnNative: ["top", "right", "left"],
+      align: "right-inset",
+      gap: 6,
+      margin: 12,
+      fallbackVW: 390,
+      fallbackVH: 844,
+      estHeight: estH,
+      requireAnchorWidth: true,
+      clampTop: true,
+    });
   }
   function closeWdPop(pop, opts = {}) {
     if (!pop) return;
@@ -1686,7 +1685,7 @@
   function syncWorkerDrawerMeta(opts = null) {
     if (!activeWorkerKey || !wdDrawer) return;
     const { supW, livePaneId, livePane, liveAgent, name, past, transcriptTarget } = resolveWorkerContext();
-    if (livePaneId && livePaneId !== wdPaneId) wdPaneId = livePaneId;
+    if (livePaneId && livePaneId !== wdPaneId) DrawerShell.setWorkerPaneId(livePaneId);
     if (past?.id) wdHistId = past.id;
     const activePane = liveAgent || (!past ? livePane : null);
     // A matched Collie worker keeps the engine it was launched with; compatible
@@ -2345,7 +2344,7 @@
     const preserve = !!opts.preserve;
     const { supW, livePaneId, livePane, liveAgent, past, transcriptTarget } = resolveWorkerContext();
     const activePane = liveAgent || (!past ? livePane : null);
-    wdPaneId = livePaneId;
+    DrawerShell.setWorkerPaneId(livePaneId);
     applyWdModeUI();
     if (!activePane || !livePaneId) {
       loadWdHistory(transcriptTarget, supW, { preserve });
@@ -2858,17 +2857,21 @@
       wdPeekMode = "";
       resetWdModel();
     }
-    activeWorkerKey = nextKey;
-    wdWorkerName = worker;
     const initSupW = worker ? getWorkerLookup().byName.get(worker) : null;
     const initPaneObj = paneHint ? find(paneHint) : null;
-    wdPaneId = initSupW?.ended
+    const initPaneId = initSupW?.ended
       ? (paneHint && initPaneObj && !initPaneObj.is_agent ? paneHint : "")
       : (paneHint || (worker ? paneOf(worker) || "" : ""));
-    wdHistId = histHint;
-    wdFromThread = opts.fromThreadRoot || "";
-    wdTaskTitle = opts.title || "";
-    wdTaskNote = opts.note || "";
+    DrawerShell.setWorkerTarget({
+      key: nextKey,
+      worker,
+      paneId: initPaneId,
+      histId: histHint,
+      fromThread: opts.fromThreadRoot || "",
+      title: opts.title || "",
+      note: opts.note || "",
+      mode: wantMode || "",
+    });
     const initCtx = resolveWorkerContext();
     const nextTargetCacheKey = initCtx.livePaneId ? ("p:" + initCtx.livePaneId) : wdTranscriptCacheKey(initCtx.transcriptTarget);
     const willReuseRendered = !!(wdThreadEl && nextTargetCacheKey && wdThreadEl._renderedCacheKey === nextTargetCacheKey && wdThreadEl._sig);
@@ -2881,16 +2884,13 @@
     if (wdLastLivePaneId) markHerdSeenForPane(wdLastLivePaneId);
     wdLastLiveTitle = "";
     if (wdGoneEl && !wdGoneEl.hidden) wdGoneEl.hidden = true;
-    if (wantMode) wdMode = wantMode;
-    wdComposerOpen = false;
     syncWorkerTodoUI(null);
     wdComposerEl?._clearFiles?.();
     if (wdInputEl) wdInputEl.value = "";
     wdSummaryEl?.classList?.remove("is-expanded");
 
     if (closingNotesOverlay) {
-      sidePaneOverlay = "";
-      syncNotebookVisibility({ immediate: true });
+      DrawerShell.clearNotesOverlay({ force: true, sync: true, immediate: true });
     }
     applyWorkerWidth(preSideW >= 0 ? preSideW : undefined);
     const nextW = _lastWorkerW || _lastDrawerW || 480;
@@ -3001,7 +3001,7 @@
       if (popDrawerReturnStack()) return;
     }
     if (!switching && (dismissAll || opts.immediate)) {
-      if (dismissAll && !isWideNotesViewport()) sidePaneOverlay = "";
+      if (dismissAll) DrawerShell.clearNotesOverlay();
       clearDrawerReturnStack({ syncHistory: dismissAll });
     }
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
@@ -3081,14 +3081,7 @@
     clearWdScrollRestore();
     const closingPaneId = wdPaneId || wdLastLivePaneId;
     if (closingPaneId) markHerdSeenForPane(closingPaneId);
-    activeWorkerKey = null;
-    wdPaneId = "";
-    wdWorkerName = "";
-    wdHistId = "";
-    wdFromThread = "";
-    wdTaskTitle = "";
-    wdTaskNote = "";
-    wdComposerOpen = false;
+    DrawerShell.clearWorkerTarget();
     if (!desktopCloseAnim && !overlayCloseAnim) {
       syncWorkerTodoUI(null);
     } else {
@@ -3204,7 +3197,7 @@
       [$("#wd-handle"), wdDrawer.querySelector(".wd-head")],
       () => !!activeWorkerKey,
       () => {
-        if (!isWideNotesViewport()) sidePaneOverlay = "";
+        DrawerShell.clearNotesOverlay();
         closeWorkerDrawer({ dismissAll: true });
       },
       {
@@ -3299,14 +3292,7 @@
       if (!b || !activeWorkerKey) return;
       const nextM = b.dataset.wdMode;
       if (!nextM || nextM === curWdMode()) return;
-      if (prefs.devMode()) {
-        wdMode = nextM;
-        store.set("wdMode", nextM);
-      } else {
-        wdPeekMode = nextM === "screen" ? "screen" : "";
-      }
-      applyWdModeUI();
-      openWorkerDrawerStream();
+      DrawerShell.switchWorkerMode(nextM);
     });
     wdThreadBtn?.addEventListener("click", () => openLinkedWorkerThread(wdThreadBtn.dataset.wdThread || ""));
     if (wdTopicBtn && wdTopicMenu) {
@@ -3433,24 +3419,12 @@
       wdMpScreen?.addEventListener("click", () => {
         closeWdMoreMenu();
         if (!activeWorkerKey || !wdPaneId || isWdShell()) return;
-        const nextM = curWdMode() === "screen" ? "chat" : "screen";
-        if (prefs.devMode()) {
-          wdMode = nextM;
-          store.set("wdMode", nextM);
-        } else {
-          wdPeekMode = nextM === "screen" ? "screen" : "";
-        }
-        applyWdModeUI();
-        openWorkerDrawerStream();
+        DrawerShell.switchWorkerMode(curWdMode() === "screen" ? "chat" : "screen");
       });
       wdMpLog?.addEventListener("click", () => {
         closeWdMoreMenu();
         if (!activeWorkerKey || !wdPaneId || !prefs.devMode()) return;
-        const nextM = curWdMode() === "log" ? "chat" : "log";
-        wdMode = nextM;
-        store.set("wdMode", nextM);
-        applyWdModeUI();
-        openWorkerDrawerStream();
+        DrawerShell.switchWorkerMode(curWdMode() === "log" ? "chat" : "log");
       });
       wdMpWiden?.addEventListener("click", (e) => {
         closeWdMoreMenu();

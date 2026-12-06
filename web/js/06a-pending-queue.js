@@ -13,13 +13,7 @@
   function pqKeepSnap(anchorEntryId = "") {
     const sc = view === "collie" ? viewScroller("collie") : null;
     if (!sc || activeThreadRoot || isCollieNearBottom(sc)) return null;
-    cancelCollieLayoutLock();
-    cancelInitialAnchor();
-    activeCollieRestore = null;
-    unreadAnchorApplied = true;
-    const snap = (anchorEntryId ? captureEntryAnchor(sc, anchorEntryId) : null) || captureColliePos(sc);
-    if (snap) snap.atBottom = false;
-    return snap;
+    return ScrollController.captureInPlaceSnap(sc, anchorEntryId);
   }
 
   function superAskVisibleSig(a) {
@@ -359,16 +353,17 @@
     if (btn) btn.setAttribute("aria-expanded", "false");
   }
   function positionPendingMoreMenuFallback(btn, menu) {
-    if (!btn || !menu || typeof btn.getBoundingClientRect !== "function") return;
-    if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area", "block-end")) return;
-    const br = btn.getBoundingClientRect();
-    const vw = typeof innerWidth === "number" ? innerWidth : 1280;
-    const vh = typeof innerHeight === "number" ? innerHeight : 800;
-    const mw = menu.offsetWidth || 136, mh = menu.offsetHeight || 40;
-    const left = Math.max(8, Math.min(vw - mw - 8, br.right - mw));
-    const top = br.top - mh - 6 < 8 ? Math.min(vh - mh - 8, br.bottom + 6) : br.top - mh - 6;
-    menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${Math.round(top)}px`;
+    anchorPopover(menu, btn, {
+      checkNativeAnchor: "area",
+      placement: "top",
+      align: "end",
+      gap: 6,
+      margin: 8,
+      fallbackVW: 1280,
+      fallbackVH: 800,
+      estWidth: 136,
+      estHeight: 40,
+    });
   }
   function syncPendingMorePopoverEvents() {
     const menu = $("#pending-more-menu");

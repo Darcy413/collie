@@ -1785,7 +1785,6 @@ var knownAuditedBootCallLateSymbols = map[string]map[string]bool{
 		"setWorkerW":      true,
 		"tdDrawer":        true,
 		"tdWidenBtn":      true,
-		"threadWide":      true,
 		"wdDrawer":        true,
 		"wdMpWiden":       true,
 		"wdMpWidenLabel":  true,
@@ -1817,11 +1816,7 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/00-core-api-pickers.js -> js/07-automation-integrations.js : intModalDraft":              true,
 	"js/00-core-api-pickers.js -> js/07-automation-integrations.js : intModalKind":               true,
 	"js/00-core-api-pickers.js -> js/11-sessions-prefs-devices.js : updateFlow":                  true,
-	"js/01-auth-state-notify.js -> js/02-sidebar-routing.js : activeCollieRestore":               true,
-	"js/01-auth-state-notify.js -> js/02-sidebar-routing.js : activeJump":                        true,
 	"js/01-auth-state-notify.js -> js/02-sidebar-routing.js : booted":                            true,
-	"js/01-auth-state-notify.js -> js/02-sidebar-routing.js : collieLayoutLock":                  true,
-	"js/01-auth-state-notify.js -> js/02-sidebar-routing.js : consumeCollieProgrammaticScroll":   true,
 	"js/01-auth-state-notify.js -> js/02-sidebar-routing.js : isCollieOwned":                     true,
 	"js/01-auth-state-notify.js -> js/02-sidebar-routing.js : scrollByRoute":                     true,
 	"js/01-auth-state-notify.js -> js/04-collie-chat.js : ANCHOR_WIN_MAX":                        true,
@@ -1835,8 +1830,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/01-auth-state-notify.js -> js/04-collie-chat.js : olderBusy":                             true,
 	"js/01-auth-state-notify.js -> js/04-collie-chat.js : olderMore":                             true,
 	"js/01-auth-state-notify.js -> js/04-collie-chat.js : setInlineDraft":                        true,
-	"js/01-auth-state-notify.js -> js/05-collie-search.js : collieInitialAnchor":                 true,
-	"js/01-auth-state-notify.js -> js/05-collie-search.js : collieStickBottom":                   true,
 	"js/01-auth-state-notify.js -> js/05-collie-search.js : superWorkingTurnActive":              true,
 	"js/01-auth-state-notify.js -> js/06-collie-onboarding-asks.js : replyTo":                    true,
 	"js/01-auth-state-notify.js -> js/06-collie-onboarding-asks.js : setReply":                   true,
@@ -1850,11 +1843,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/01-auth-state-notify.js -> js/11-sessions-prefs-devices.js : extTimer":                   true,
 	"js/01-auth-state-notify.js -> js/11-sessions-prefs-devices.js : prefs":                      true,
 	"js/01-auth-state-notify.js -> js/12-agent-view.js : stream":                                 true,
-	"js/01-auth-state-notify.js -> js/15-drawer-shell-sidebar-dock.js : activeWorkerKey":         true,
-	"js/01-auth-state-notify.js -> js/15-drawer-shell-sidebar-dock.js : isDesktopDrawerViewport": true,
-	"js/01-auth-state-notify.js -> js/15-drawer-shell-sidebar-dock.js : isLayoutGliding":         true,
-	"js/01-auth-state-notify.js -> js/15-drawer-shell-sidebar-dock.js : wdPaneId":                true,
-	"js/01-auth-state-notify.js -> js/16-notebook.js : notesOpen":                                true,
 	"js/01-auth-state-notify.js -> js/16-notebook.js : thPopList":                                true,
 	"js/01-auth-state-notify.js -> js/17-thread-drawer.js : tdDrawer":                            true,
 	"js/01-auth-state-notify.js -> js/18-worker-drawer.js : wdStream":                            true,
@@ -1873,9 +1861,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/02-sidebar-routing.js -> js/04-collie-chat.js : pickedReplyOpts":                         true,
 	"js/02-sidebar-routing.js -> js/04-collie-chat.js : routerQueued":                            true,
 	"js/02-sidebar-routing.js -> js/05-collie-search.js : closeSuperSearchFn":                    true,
-	"js/02-sidebar-routing.js -> js/05-collie-search.js : collieForceBottomUntil":                true,
-	"js/02-sidebar-routing.js -> js/05-collie-search.js : collieInitialAnchor":                   true,
-	"js/02-sidebar-routing.js -> js/05-collie-search.js : collieStickBottom":                     true,
 	"js/02-sidebar-routing.js -> js/05-collie-search.js : isDesktopThreadSideBySide":             true,
 	"js/02-sidebar-routing.js -> js/05-collie-search.js : superAsksGen":                          true,
 	"js/02-sidebar-routing.js -> js/05-collie-search.js : superBodyKey":                          true,
@@ -1907,11 +1892,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/03-collie-header.js -> js/07-automation-integrations.js : autoCache":                     true,
 	"js/03-collie-header.js -> js/11-sessions-prefs-devices.js : updateFlow":                     true,
 	"js/03-collie-header.js -> js/11-sessions-prefs-devices.js : versionInfo":                    true,
-	"js/04-collie-chat.js -> js/05-collie-search.js : collieForceBottomUntil":                    true,
-	"js/04-collie-chat.js -> js/05-collie-search.js : collieInitialAnchor":                       true,
-	"js/04-collie-chat.js -> js/05-collie-search.js : collieRevealScrollActive":                  true,
-	"js/04-collie-chat.js -> js/05-collie-search.js : collieStickBottom":                         true,
-	"js/04-collie-chat.js -> js/05-collie-search.js : setCollieBottomStick":                      true,
 	"js/04-collie-chat.js -> js/05-collie-search.js : superSearchOpen":                           true,
 	"js/04-collie-chat.js -> js/06-collie-onboarding-asks.js : replyTo":                          true,
 	"js/04-collie-chat.js -> js/11-sessions-prefs-devices.js : hist":                             true,
@@ -1927,10 +1907,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/04-collie-chat.js -> js/14-files-lightbox.js : thumbDims":                                true,
 	"js/04-collie-chat.js -> js/14-files-lightbox.js : thumbImgAttrs":                            true,
 	"js/04-collie-chat.js -> js/14-files-lightbox.js : thumbs":                                   true,
-	"js/04-collie-chat.js -> js/15-drawer-shell-sidebar-dock.js : activeWorkerKey":               true,
-	"js/04-collie-chat.js -> js/15-drawer-shell-sidebar-dock.js : isDesktopDrawerViewport":       true,
-	"js/04-collie-chat.js -> js/16-notebook.js : notesOpen":                                      true,
-	"js/04-collie-chat.js -> js/16-notebook.js : sidePaneOverlay":                                true,
 	"js/04-collie-chat.js -> js/17-thread-drawer.js : THREAD_IGNORED_WORKERS":                    true,
 	"js/04-collie-chat.js -> js/17-thread-drawer.js : escRegex":                                  true,
 	"js/04-collie-chat.js -> js/19-markdown-visuals.js : ICON_RV_DRAWER":                         true,
@@ -1940,7 +1916,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/05-collie-search.js -> js/11-sessions-prefs-devices.js : ago":                            true,
 	"js/05-collie-search.js -> js/14-files-lightbox.js : focusActBtn":                            true,
 	"js/05-collie-search.js -> js/14-files-lightbox.js : pinActBtn":                              true,
-	"js/05-collie-search.js -> js/15-drawer-shell-sidebar-dock.js : isDesktopDrawerViewport":     true,
 	"js/05-collie-search.js -> js/20-input-menus-boot.js : isTabletTouchLockEligible":            true,
 	"js/05-collie-search.js -> js/20-input-menus-boot.js : lastBaseH":                            true,
 	"js/05-collie-search.js -> js/20-input-menus-boot.js : lastVHNum":                            true,
@@ -1997,16 +1972,10 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/11-sessions-prefs-devices.js -> js/12-agent-view.js : nearBottom":                        true,
 	"js/11-sessions-prefs-devices.js -> js/12-agent-view.js : stick":                             true,
 	"js/11-sessions-prefs-devices.js -> js/12-agent-view.js : threadMsgs":                        true,
-	"js/11-sessions-prefs-devices.js -> js/15-drawer-shell-sidebar-dock.js : activeWorkerKey":    true,
-	"js/11-sessions-prefs-devices.js -> js/15-drawer-shell-sidebar-dock.js : sideOverlayOpen":    true,
-	"js/11-sessions-prefs-devices.js -> js/15-drawer-shell-sidebar-dock.js : wdPaneId":           true,
-	"js/11-sessions-prefs-devices.js -> js/15-drawer-shell-sidebar-dock.js : wdWorkerName":       true,
 	"js/11-sessions-prefs-devices.js -> js/18-worker-drawer.js : wdThreadEl":                     true,
 	"js/12-agent-view.js -> js/13-worker-timeline.js : lastLive":                                 true,
 	"js/12-agent-view.js -> js/15-drawer-shell-sidebar-dock.js : activeWorkerKey":                true,
-	"js/12-agent-view.js -> js/15-drawer-shell-sidebar-dock.js : wdMode":                         true,
 	"js/12-agent-view.js -> js/15-drawer-shell-sidebar-dock.js : wdPaneId":                       true,
-	"js/12-agent-view.js -> js/18-worker-drawer.js : wdPeekMode":                                 true,
 	"js/12-agent-view.js -> js/18-worker-drawer.js : wdTerm":                                     true,
 	"js/12-agent-view.js -> js/20-input-menus-boot.js : lastVH":                                  true,
 	"js/12-agent-view.js -> js/20-input-menus-boot.js : linkUserFiles":                           true,
@@ -2025,22 +1994,17 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/14-files-lightbox.js -> js/15-drawer-shell-sidebar-dock.js : wdPaneId":                   true,
 	"js/14-files-lightbox.js -> js/15-drawer-shell-sidebar-dock.js : wdWorkerName":               true,
 	"js/14-files-lightbox.js -> js/16-notebook.js : notebookData":                                true,
-	"js/14-files-lightbox.js -> js/16-notebook.js : notesOpen":                                   true,
-	"js/14-files-lightbox.js -> js/16-notebook.js : sidePaneOverlay":                             true,
 	"js/14-files-lightbox.js -> js/18-worker-drawer.js : wdMoreState":                            true,
 	"js/14-files-lightbox.js -> js/20-input-menus-boot.js : fmtSize":                             true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : _collieShiftCur":                  true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : _collieShiftRAF":                  true,
-	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : notesOpen":                        true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : notesPane":                        true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : notesScrim":                       true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : npBodyEl":                         true,
-	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : sidePaneOverlay":                  true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/16-notebook.js : sidePanePref":                     true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/17-thread-drawer.js : setThreadW":                  true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/17-thread-drawer.js : tdBodyEl":                    true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/17-thread-drawer.js : tdDrawer":                    true,
-	"js/15-drawer-shell-sidebar-dock.js -> js/17-thread-drawer.js : threadWide":                  true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/18-worker-drawer.js : setWorkerW":                  true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/18-worker-drawer.js : wdDrawer":                    true,
 	"js/15-drawer-shell-sidebar-dock.js -> js/18-worker-drawer.js : wdThreadEl":                  true,
@@ -2146,14 +2110,15 @@ func TestAppJSStaticTDZGuard(t *testing.T) {
 		}
 
 		// Report shrink opportunities so cleanup refactors can tighten the baseline.
-		unused := 0
+		var unusedKeys []string
 		for key := range knownCrossFileLexicalForwardRefs {
 			if _, ok := found[key]; !ok {
-				unused++
+				unusedKeys = append(unusedKeys, key)
 			}
 		}
-		if unused > 0 {
-			t.Logf("TDZ baseline shrinkable: %d previously-known cross-file forward ref(s) are no longer present", unused)
+		if len(unusedKeys) > 0 {
+			sort.Strings(unusedKeys)
+			t.Logf("TDZ baseline shrinkable: %d previously-known cross-file forward ref(s) are no longer present:\n  - %s", len(unusedKeys), strings.Join(unusedKeys, "\n  - "))
 		}
 	})
 }

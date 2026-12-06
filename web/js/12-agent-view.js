@@ -2423,15 +2423,8 @@
     if (startupTermBtn) {
       const scope = startupTermBtn.dataset?.scope || (startupTermBtn.closest?.("#worker-drawer") ? "wd" : "detail");
       if (scope === "wd") {
-        if (!activeWorkerKey || !wdPaneId || isWdShell()) return;
-        if (prefs.devMode()) {
-          wdMode = "screen";
-          store.set("wdMode", "screen");
-        } else {
-          wdPeekMode = "screen";
-        }
-        applyWdModeUI();
-        openWorkerDrawerStream();
+        if (!drawerShell().hasLiveWorkerPane() || isWdShell()) return;
+        drawerShell().switchWorkerMode("screen");
       } else if (current && !isShell()) {
         if (prefs.devMode()) {
           setMode("screen");

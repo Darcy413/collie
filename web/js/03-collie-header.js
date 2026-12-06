@@ -146,10 +146,7 @@
     return isPopoverShown(pop);
   }
   function supportsChpNativeAnchor() {
-    try {
-      return typeof CSS !== "undefined" && !!CSS.supports
-        && CSS.supports("position-area: block-end");
-    } catch { return false; }
+    return supportsNativeAnchorPositioning();
   }
   const chpKindKey = (k) => (k === "antigravity" ? "agy" : k === "cursor-agent" ? "cursor" : (k || "claude"));
   const chpRouterKindKey = (k) => (k ? chpKindKey(k) : "");
@@ -1006,24 +1003,20 @@
     const pop = chpPopEl(), btn = chpBtnEl();
     if (!pop || !btn || !btn.getBoundingClientRect) return;
     pop.classList.add("is-js-pos");
-    try { pop.style.setProperty("position", "fixed"); } catch {}
-    const rect = btn.getBoundingClientRect();
-    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 1024;
-    const vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 768;
-    const pw = Math.min(pop.offsetWidth || 296, vw - 24);
-    const ph = Math.min(pop.offsetHeight || 380, vh - 32);
-    let left = Math.round(rect.left);
-    if (left + pw > vw - 12) left = Math.round(vw - pw - 12);
-    if (left < 12) left = 12;
-    let top = Math.round(rect.bottom + 8);
-    if (top + ph > vh - 12 && rect.top - ph - 8 >= 12) {
-      top = Math.round(rect.top - ph - 8);
-      pop.style.setProperty("transform-origin", "bottom left");
-    } else {
-      pop.style.setProperty("transform-origin", "top left");
-    }
-    pop.style.setProperty("left", left + "px");
-    pop.style.setProperty("top", top + "px");
+    anchorPopover(pop, btn, {
+      fixed: true,
+      align: "start",
+      gap: 8,
+      margin: 12,
+      fallbackVW: 1024,
+      fallbackVH: 768,
+      estWidth: 296,
+      estHeight: 380,
+      capWidthMargin: 24,
+      capHeightMargin: 32,
+      clampTop: false,
+      transformOrigin: true,
+    });
   }
   function queueChpReposition() {
     if (chpReposRaf) return;
