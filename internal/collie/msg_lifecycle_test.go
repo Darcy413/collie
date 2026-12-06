@@ -1540,7 +1540,7 @@ function createEnv() {
     at: E.isoNow(),
   };
 
-  // 8a) Processing decision receipt expresses state via its own left green checkmark (is-processing), ZERO paw & ZERO wrapper
+  // 8a) Processing decision receipt expresses state via its own bare left green paw (is-processing), ZERO stacked corner paw & ZERO wrapper
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
     entries: [decEntry],
@@ -1549,9 +1549,9 @@ function createEnv() {
   });
   E.flushRAF();
   assert.equal(box.querySelector(".reply-receipt-wrap"), null, "processing decision receipt stays bare without wrapper");
-  assert.equal(box.querySelector("svg.ms-paw"), null, "decision receipt must NEVER stack a paw SVG");
+  assert.equal(box.querySelector("svg.ms-paw"), null, "decision receipt must NEVER stack a separate ms-paw SVG");
   const procRec0 = box.querySelector("details.reply-receipt.is-processing[data-msg-state='processing']");
-  assert.ok(procRec0 && procRec0.querySelector(".rr-ico"), "processing decision receipt marks itself is-processing to breathe its own left green check");
+  assert.ok(procRec0 && procRec0.querySelector(".rr-ico") && procRec0.querySelectorAll(".rr-ico ellipse").length === 4 && procRec0.querySelector(".rr-ico path"), "processing decision receipt marks itself is-processing to breathe its own bare left green paw");
 
   // 8b) Non-last processing decision receipt also stays bare with exact same DOM node preserved in-place across polls
   E.T.applyLiveSuper({
@@ -1562,7 +1562,7 @@ function createEnv() {
   });
   E.flushRAF();
   const recNode1 = box.querySelector("details.reply-receipt[data-entry='d1']");
-  assert.ok(recNode1 && recNode1.classList.contains("is-processing"), "non-last processing decision receipt breathes its own left green check");
+  assert.ok(recNode1 && recNode1.classList.contains("is-processing"), "non-last processing decision receipt breathes its own bare left green paw");
   assert.equal(box.querySelector(".reply-receipt-wrap"), null, "no wrapper or paw added beside processing decision receipt");
   assert.equal(box.querySelector("svg.ms-paw"), null, "no paw SVG stacked beside decision receipt");
 
@@ -1616,7 +1616,7 @@ function createEnv() {
   assert.equal(mSlot.querySelector("svg.ms-paw"), null, "missed state remains text-only without paw");
   assert.ok(mSlot.querySelector("button[data-msg-resend='d1']"), "missed decision receipt offers 1-click 重送");
 
-  // 8f) Silent ack on decision receipt -> bare static green-check receipt with ZERO stacked paw
+  // 8f) Silent ack on decision receipt -> bare static green-paw receipt with ZERO stacked ack-paw
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     entries: [{ ...decEntry, silent_ack: true }, laterMsg],
@@ -1625,11 +1625,11 @@ function createEnv() {
   });
   E.flushRAF();
   assert.equal(box.querySelector(".reply-receipt-wrap"), null, "silent_ack decision receipt stays bare without wrapper");
-  assert.equal(box.querySelector("svg.ack-paw"), null, "silent_ack decision receipt stacks zero paw");
+  assert.equal(box.querySelector("svg.ack-paw"), null, "silent_ack decision receipt stacks zero ack-paw");
   const ackRec = box.querySelector("details.reply-receipt[data-entry='d1']");
-  assert.ok(ackRec && !ackRec.classList.contains("is-processing") && ackRec.querySelector(".rr-ico"), "silent_ack decision receipt settles to calm static green check");
+  assert.ok(ackRec && !ackRec.classList.contains("is-processing") && ackRec.querySelector(".rr-ico"), "silent_ack decision receipt settles to calm static bare green paw");
 
-  // 8g) Replied -> bare calm static green-check receipt, zero indicators
+  // 8g) Replied -> bare calm static green-paw receipt, zero indicators
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     entries: [{ ...decEntry, silent_ack: false }, laterMsg],
@@ -1640,9 +1640,9 @@ function createEnv() {
   assert.equal(box.querySelector(".reply-receipt-wrap"), null, "replied decision receipt stays bare");
   assert.equal(box.querySelector(".silent-ack-slot"), null, "replied decision receipt has zero micro-state indicators");
   const doneRec = box.querySelector("details.reply-receipt[data-entry='d1']");
-  assert.ok(doneRec && !doneRec.classList.contains("is-processing") && !doneRec.classList.contains("is-queued"), "replied decision receipt returns to calm static green check");
+  assert.ok(doneRec && !doneRec.classList.contains("is-processing") && !doneRec.classList.contains("is-queued"), "replied decision receipt returns to calm static bare green paw");
 
-  // 8h) In-place receipt (.inplace-receipt) also breathes its own left green check while processing and settles in-place without stacking a paw
+  // 8h) In-place receipt (.inplace-receipt) also breathes its own bare left green paw while processing and settles in-place without stacking a separate paw
   const plainMsg = { id: "c10", role: "collie", text: "这是一条普通汇报。", at: E.isoNow() };
   const ipUser = { id: "u10", role: "user", text: "顺手补充一句备注", in_place: true, re: { entry: "c10", who: "Collie", text: plainMsg.text }, at: E.isoNow() };
   E.T.applyLiveSuper({
@@ -1653,8 +1653,8 @@ function createEnv() {
   });
   E.flushRAF();
   const ipBtn1 = box.querySelector("button.inplace-receipt[data-focus-msg='u10']");
-  assert.ok(ipBtn1 && ipBtn1.classList.contains("is-processing") && ipBtn1.querySelector(".rr-ico"), "processing .inplace-receipt marks is-processing to breathe its own green check");
-  assert.equal(box.querySelector(".msg.assistant svg.ms-paw"), null, "in-place receipt stacks zero paw");
+  assert.ok(ipBtn1 && ipBtn1.classList.contains("is-processing") && ipBtn1.querySelector(".rr-ico") && ipBtn1.querySelectorAll(".rr-ico ellipse").length === 4 && ipBtn1.querySelector(".rr-ico path"), "processing .inplace-receipt marks is-processing to breathe its own bare green paw");
+  assert.equal(box.querySelector(".msg.assistant svg.ms-paw"), null, "in-place receipt stacks zero ms-paw");
 
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
@@ -1665,7 +1665,7 @@ function createEnv() {
   E.flushRAF();
   const ipBtn2 = box.querySelector("button.inplace-receipt[data-focus-msg='u10']");
   assert.equal(ipBtn2, ipBtn1, "settling .inplace-receipt preserves exact DOM node in-place without replaying entrance animation");
-  assert.equal(ipBtn2.classList.contains("is-processing"), false, "settled .inplace-receipt returns to calm static green check");
+  assert.equal(ipBtn2.classList.contains("is-processing"), false, "settled .inplace-receipt returns to calm static bare green paw");
 }
 
 console.log("ALL_MSG_PENDING_STATE_VM_TESTS_OK");

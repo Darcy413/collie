@@ -277,7 +277,7 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_CHK}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
+      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
     }).join("")}</div>`;
   }
 

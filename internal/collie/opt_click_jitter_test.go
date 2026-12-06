@@ -648,7 +648,7 @@ const LONG_OPT = "这是一个特别长的候选选项标签，用来验证胶�
   assert.equal(J.receiptSeenHas("e201"), true, "A1: e201 must be recorded in receiptAnimSeen");
   assert.equal(r1.classList.contains("is-sending"), true, "A3: first receipt keeps state-driven is-sending (no manual DOM strip)");
   const r1Path = r1.querySelector(".rr-ico path");
-  assert.ok(r1Path, "receipt check SVG path exists on R1");
+  assert.ok(r1Path, "receipt paw SVG path exists on R1");
   assert.equal(sayBodies.length, 1, "exactly one pick POST sent");
   assert.equal(sayBodies[0].pick, true, "pick POST carries pick=true");
   assert.equal(sayBodies[0].text, "方案甲：直接合入", "pick POST text is the raw option value");
@@ -664,7 +664,7 @@ const LONG_OPT = "这是一个特别长的候选选项标签，用来验证胶�
   flushRAF();
   const r1AfterLocal = superThread.querySelector('.reply-receipt[data-entry="e201"]');
   assert.equal(r1AfterLocal, r1, "A2: local state reconciliation must reuse the SAME receipt <details> node");
-  assert.equal(r1AfterLocal.querySelector(".rr-ico path"), r1Path, "A2: the SVG check path node is preserved (cm-chk-draw must not restart)");
+  assert.equal(r1AfterLocal.querySelector(".rr-ico path"), r1Path, "A2: the SVG paw path node is preserved (settle animation must not restart)");
   assert.equal(r1AfterLocal.getAttribute("data-just-settled"), "1", "A2: the existing settle hook is preserved on the reused node");
   assert.equal(r1AfterLocal.classList.contains("is-sending"), false, "A2+A3: is-sending synced off the reused node from state");
   assert.equal(r1AfterLocal.querySelector(".rr-val").textContent, "方案甲：直接合入", "receipt value stays the picked option");
@@ -689,7 +689,7 @@ const LONG_OPT = "这是一个特别长的候选选项标签，用来验证胶�
   flushRAF();
   const r1AfterSSE = superThread.querySelector('.reply-receipt[data-entry="e201"]');
   assert.equal(r1AfterSSE, r1, "A2: SSE reconciliation must keep the EXACT SAME .reply-receipt node (no replaceChild)");
-  assert.equal(r1AfterSSE.querySelector(".rr-ico path"), r1Path, "A2: check path survives the SSE reconciliation");
+  assert.equal(r1AfterSSE.querySelector(".rr-ico path"), r1Path, "A2: paw path survives the SSE reconciliation");
   assert.equal(r1AfterSSE.getAttribute("data-just-settled"), "1", "A1/A2: hook attribute is not re-emitted nor stripped mid-animation");
   assert.equal(r1AfterSSE.classList.contains("is-sending"), false, "server pick receipt is not sending");
   const timeAfterSSE = r1AfterSSE.querySelector(".rr-time") ? r1AfterSSE.querySelector(".rr-time").textContent : "";

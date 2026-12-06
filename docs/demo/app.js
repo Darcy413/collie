@@ -10629,8 +10629,8 @@
     return ids.sort().join(",");
   };
   const ICON_EDIT_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-  const ICON_RECEIPT_CHK = `<svg class="rr-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
   const PAW_SVG_INNER = `<ellipse cx="4.1" cy="11.5" rx="2.1" ry="2.55" transform="rotate(-16 4.1 11.5)"/><ellipse cx="8.7" cy="6.2" rx="2.1" ry="2.65" transform="rotate(-6 8.7 6.2)"/><ellipse cx="15.3" cy="6.2" rx="2.1" ry="2.65" transform="rotate(6 15.3 6.2)"/><ellipse cx="19.9" cy="11.5" rx="2.1" ry="2.55" transform="rotate(16 19.9 11.5)"/><path d="M12 11.5c2.6 0 5.3 2.4 5.6 5.1.25 2.1-1.25 3.6-3.4 3.6h-4.4c-2.15 0-3.65-1.5-3.4-3.6.3-2.7 3-5.1 5.6-5.1Z"/>`;
+  const ICON_RECEIPT_PAW = `<svg class="rr-ico" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
   const ICON_SILENT_PAW = `<svg class="ack-paw" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
   const ICON_MSG_PAW = `<svg class="ms-paw" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
   const ICON_MSG_PAW_BREATH = `<svg class="ms-paw is-breathing" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
@@ -11403,7 +11403,7 @@
           ? (slotMs.reason === "retrying" ? tx("collie.msgState.retryingAria", "Collie 正在重试") : tx("collie.msgState.processingAria", "Collie 正在处理"))
           : slotMs?.kind === "queued" ? userQueuedStateLabel(slotMs.reason || "") : "";
         const sumTitleAttr = sumTitle ? ` title="${esc(sumTitle)}"` : "";
-        const receiptHtml = `<details class="reply-receipt${stateClass}${msClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${msAttrs}${justSettled ? ' data-just-settled="1"' : ""}><summary${sumTitleAttr}>${ICON_RECEIPT_CHK}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
+        const receiptHtml = `<details class="reply-receipt${stateClass}${msClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${msAttrs}${justSettled ? ' data-just-settled="1"' : ""}><summary${sumTitleAttr}>${ICON_RECEIPT_PAW}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
         if (receiptHasActionSlot(slotMs)) {
           return `<div class="reply-receipt-wrap has-msg-state" data-entry="${esc(e.id)}">${receiptHtml}${renderReceiptActionSlotHtml(slotMs)}</div>`;
         }
@@ -17264,7 +17264,7 @@
     const busy = morningNudge.status === "saving";
     const optsHtml = isPending
       ? `<div class="decision-wrap"><div class="reply-opts"><button type="button" class="reply-opt" data-act="morning-nudge-yes"${busy ? " disabled" : ""}><span class="reply-opt-txt">${esc(tx("nudge.morningYes", "打开 · 每天 09:00"))}</span></button><button type="button" class="reply-opt" data-act="morning-nudge-no"${busy ? " disabled" : ""}><span class="reply-opt-txt">${esc(tx("nudge.morningNo", "先不用"))}</span></button></div></div>`
-      : `<div class="reply-receipt is-morning-done"><span class="rr-inline-ok">${ICON_RECEIPT_CHK}<span>${esc(tx("nudge.morningDone", "已开启每日晨报 · 09:00"))}</span></span></div>`;
+      : `<div class="reply-receipt is-morning-done"><span class="rr-inline-ok">${ICON_RECEIPT_PAW}<span>${esc(tx("nudge.morningDone", "已开启每日晨报 · 09:00"))}</span></span></div>`;
     return {
       key: "__morning_nudge__",
       role: "collie",
@@ -18469,7 +18469,7 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_CHK}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
+      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
     }).join("")}</div>`;
   }
 

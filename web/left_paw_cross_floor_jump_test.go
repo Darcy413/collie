@@ -45,7 +45,7 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   assert.ok(pawIdx >= 0, "CSS must define .silent-ack-slot.is-corner-paw");
   const pawBlock = cssSrc.slice(pawIdx, cssSrc.indexOf("}", pawIdx) + 1);
   assert.ok(pawBlock.includes("position: absolute;"), "bottom-right user paw must be position: absolute (zero flow height delta)");
-  assert.ok(pawBlock.includes("top: calc(100% + 2px);") && pawBlock.includes("right: 2px;"), "user paw must anchor at bottom-right corner of user bubble");
+  assert.ok(pawBlock.includes("top: calc(100% + 5px);") && pawBlock.includes("right: 4px;"), "user paw must anchor at bottom-right corner of user bubble with relaxed 5px vertical / 4px right offset");
   assert.ok(pawBlock.includes("min-height: 0;"), "corner paw must not reserve vertical placeholder height");
   const wM = pawBlock.match(/width:\s*(\d+(?:\.\d+)?)px/);
   const hM = pawBlock.match(/height:\s*(\d+(?:\.\d+)?)px/);
@@ -66,11 +66,12 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     "hover .msg-acts must yield right padding so action buttons never overlap bottom-right paw",
   );
 
-  // Simplified crisp 12px 4-toe + smooth dome palm SVG check
+  // Simplified crisp 4-toe + smooth dome palm SVG check (reused across corner paw & receipt paw)
   const pawSvgM = appSrc.match(/const PAW_SVG_INNER = \x60([^\x60]+)\x60/);
   assert.ok(pawSvgM, "app.js must define PAW_SVG_INNER");
   assert.equal((pawSvgM[1].match(/<ellipse\b/g) || []).length, 4, "simplified paw SVG must have 4 distinct toe ellipses");
   assert.equal((pawSvgM[1].match(/<path\b/g) || []).length, 1, "simplified paw SVG must have 1 clean palm path");
+  assert.ok(appSrc.includes('const ICON_RECEIPT_PAW = \x60<svg class="rr-ico" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>\x60;'), "receipt icon must reuse PAW_SVG_INNER on .rr-ico");
 
   // Soft resting opacity (0.38 light / 0.42 dark) and hover lift (0.72), zero transform jump
   assert.ok(pawBlock.includes("--paw-rest-op: .38;"), "light mode resting paw opacity must be softened (~0.38)");
@@ -87,7 +88,7 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   const ackPawBlock = cssSrc.slice(ackPawIdx, cssSrc.indexOf("}", ackPawIdx) + 1);
   assert.ok(!ackPawBlock.includes("transform"), ".ack-paw must not animate transform");
   assert.ok(!cssSrc.includes(".silent-ack:hover .ack-paw"), "hovering silent-ack paw must not scale/shift .ack-paw");
-  for (const kfName of ["ms-paw-breathe", "cm-ack-fade", "cm-ack-pop", "rr-ico-breathe"]) {
+  for (const kfName of ["ms-paw-breathe", "cm-ack-fade", "cm-ack-pop", "rr-ico-breathe", "cm-paw-settle"]) {
     const kIdx = cssSrc.indexOf("@keyframes " + kfName + " {");
     assert.ok(kIdx >= 0, "CSS must define @keyframes " + kfName);
     const kEnd = cssSrc.indexOf("\n}\n", kIdx);
@@ -113,7 +114,7 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
       && cssSrc.includes("@media (prefers-color-scheme: dark)"),
     "silent-ack floating popover must style dark mode cleanly",
   );
-  // Restrained neutral gray settled decision receipt capsule + sole left green check accent
+  // Restrained neutral gray settled decision receipt capsule + bare 13px green paw accent
   const rrActIdx = cssSrc.indexOf(".reply-receipt:not(.is-dismissed):not(.is-superseded) > summary {");
   assert.ok(rrActIdx >= 0, "CSS must style active settled decision receipt summary");
   const rrActBlk = cssSrc.slice(rrActIdx, cssSrc.indexOf("}", rrActIdx) + 1);
@@ -140,10 +141,26 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   assert.ok(irValIdx >= 0, "CSS must define .inplace-receipt .ir-val");
   const irValBlk = cssSrc.slice(irValIdx, cssSrc.indexOf("}", irValIdx) + 1);
   assert.ok(irValBlk.includes("color-mix(in oklab, var(--fg) 76%, var(--fg-2))") && irValBlk.includes("font-weight: 500;"), "inplace receipt value must match restrained sub-primary gray and medium weight");
-  const rrIcoIdx = cssSrc.indexOf(".reply-receipt .rr-ico {");
-  assert.ok(rrIcoIdx >= 0, "CSS must define .reply-receipt .rr-ico");
-  const rrIcoBlk = cssSrc.slice(rrIcoIdx, cssSrc.indexOf("}", rrIcoIdx) + 1);
-  assert.ok(rrIcoBlk.includes("stroke: var(--ok);"), "left green checkmark must remain the sole semantic accent");
+  for (const icoSel of [".reply-receipt .rr-ico {", ".inplace-receipt .rr-ico {"]) {
+    const icoIdx = cssSrc.indexOf(icoSel);
+    assert.ok(icoIdx >= 0, "CSS must define " + icoSel);
+    const icoBlk = cssSrc.slice(icoIdx, cssSrc.indexOf("}", icoIdx) + 1);
+    assert.ok(
+      icoBlk.includes("width: 13px;") && icoBlk.includes("height: 13px;") && icoBlk.includes("padding: 0;") && icoBlk.includes("border-radius: 0;") && icoBlk.includes("background: transparent;") && icoBlk.includes("fill: var(--ok);") && icoBlk.includes("stroke: none;"),
+      icoSel + " must render a bare 13px semantic-green paw without circular badge background",
+    );
+  }
+  assert.ok(!cssSrc.includes("--rr-ico-wash") && !cssSrc.includes("--ir-ico-wash"), "legacy circular icon wash custom properties must be removed");
+  assert.ok(
+    cssSrc.includes(".reply-receipt .rr-ico,\n  .inplace-receipt .rr-ico { background: transparent; fill: CanvasText; stroke: none; opacity: 1; }"),
+    "forced-colors mode must color filled receipt paw with CanvasText",
+  );
+  // HTML preview card hover/active must never touch margin (prevents overriding last-child margin-bottom: 0)
+  const rvHoverSel = ".rv-card.snap-card:hover,\n.rv-card.snap-card:has(.snap-head.is-active) {";
+  const rvHoverIdx = cssSrc.indexOf(rvHoverSel);
+  assert.ok(rvHoverIdx >= 0, "CSS must split .rv-card.snap-card hover/active into its own rule");
+  const rvHoverBlk = cssSrc.slice(rvHoverIdx, cssSrc.indexOf("}", rvHoverIdx) + 1);
+  assert.ok(rvHoverBlk.includes("border-color: transparent;") && !rvHoverBlk.includes("margin"), ".rv-card.snap-card hover/active must only keep border-color: transparent without overriding margin");
 }
 
 // ─── 2. Runtime VM Harness (scalar/boolean assertions only; non-enumerable parentNode) ───

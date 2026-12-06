@@ -195,11 +195,9 @@
   --ir-wash: 4.5%;
   --ir-wash-hover: 7.5%;
   --ir-wash-active: 10.5%;
-  --ir-ico-wash: 13%;
-  --ir-ico-wash-hover: 19%;
   position: relative;
   display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
-  min-block-size: 28px; padding: 4px 11px 4px 7px;
+  min-block-size: 28px; padding: 4px 11px 4px 9px;
   margin-inline-start: 0;
   border: 0; border-radius: 999px;
   background: transparent; color: var(--fg-2);
@@ -211,16 +209,12 @@
   --ir-wash: 6.5%;
   --ir-wash-hover: 10%;
   --ir-wash-active: 13%;
-  --ir-ico-wash: 18%;
-  --ir-ico-wash-hover: 24%;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .inplace-receipt {
     --ir-wash: 6.5%;
     --ir-wash-hover: 10%;
     --ir-wash-active: 13%;
-    --ir-ico-wash: 18%;
-    --ir-ico-wash-hover: 24%;
   }
 }
 .inplace-receipts > .inplace-receipt {
@@ -245,16 +239,16 @@
 }
 .inplace-receipt.is-sending { opacity: .72; }
 .inplace-receipt .rr-ico {
-  width: 16px; height: 16px; padding: 2.5px; border-radius: 999px; flex: none;
-  background: color-mix(in oklab, var(--ok) var(--ir-ico-wash), transparent);
-  stroke: var(--ok);
-  stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; fill: none; opacity: 1;
-  transition: background-color .14s ease, stroke .14s ease, opacity .18s ease;
+  width: 13px; height: 13px; padding: 0; border-radius: 0; flex: none; display: block;
+  background: transparent;
+  fill: var(--ok);
+  stroke: none;
+  opacity: .88;
+  transition: fill .14s ease, opacity .18s ease;
 }
-.inplace-receipt.is-queued .rr-ico { opacity: .72; }
+.inplace-receipt.is-queued .rr-ico { opacity: .66; }
 .inplace-receipt:hover .rr-ico {
-  background: color-mix(in oklab, var(--ok) var(--ir-ico-wash-hover), transparent);
-  stroke: var(--ok);
+  fill: var(--ok);
   opacity: 1;
 }
 .inplace-receipt .ir-val {
@@ -488,8 +482,8 @@
 .silent-ack-slot.is-corner-paw {
   --paw-rest-op: .38;
   position: absolute;
-  top: calc(100% + 2px);
-  right: 2px;
+  top: calc(100% + 5px);
+  right: 4px;
   z-index: 4;
   display: inline-flex;
   align-items: center;
@@ -929,16 +923,12 @@ html.is-idle .inplace-receipt .rr-ico {
   --rr-wash-hover: 7.5%;
   --rr-wash-active: 10.5%;
   --rr-wash-open: 6.5%;
-  --rr-ico-wash: 13%;
-  --rr-ico-wash-hover: 19%;
 }
 :root[data-theme="dark"] .reply-receipt {
   --rr-wash: 6.5%;
   --rr-wash-hover: 10%;
   --rr-wash-active: 13%;
   --rr-wash-open: 8.5%;
-  --rr-ico-wash: 18%;
-  --rr-ico-wash-hover: 24%;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .reply-receipt {
@@ -946,8 +936,6 @@ html.is-idle .inplace-receipt .rr-ico {
     --rr-wash-hover: 10%;
     --rr-wash-active: 13%;
     --rr-wash-open: 8.5%;
-    --rr-ico-wash: 18%;
-    --rr-ico-wash-hover: 24%;
   }
 }
 .reply-receipt.is-sending { opacity: .72; }
@@ -967,7 +955,7 @@ html.is-idle .inplace-receipt .rr-ico {
   gap: 6px;
   max-width: 100%;
   min-block-size: 28px;
-  padding: 4px 11px 4px 7px;
+  padding: 4px 11px 4px 9px;
   margin-inline-start: 0;
   border: 0;
   border-radius: 999px;
@@ -1020,33 +1008,33 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .reply-receipt[open] > summary::after { rotate: 0deg; }
 .reply-receipt .rr-ico {
-  width: 16px; height: 16px; padding: 2.5px; border-radius: 999px; flex: none;
-  background: color-mix(in oklab, var(--ok) var(--rr-ico-wash), transparent);
-  stroke: var(--ok);
-  stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; fill: none; opacity: 1;
-  transition: background-color .14s ease, stroke .14s ease, opacity .18s ease;
+  width: 13px; height: 13px; padding: 0; border-radius: 0; flex: none; display: block;
+  background: transparent;
+  fill: var(--ok);
+  stroke: none;
+  opacity: .88;
+  transition: fill .14s ease, opacity .18s ease;
 }
 .reply-receipt.is-queued:not(.is-dismissed):not(.is-superseded) .rr-ico {
-  opacity: .72;
+  opacity: .66;
 }
 .reply-receipt > summary:hover .rr-ico,
 .reply-receipt[open] > summary .rr-ico {
-  background: color-mix(in oklab, var(--ok) var(--rr-ico-wash-hover), transparent);
-  stroke: var(--ok);
+  fill: var(--ok);
   opacity: 1;
 }
 .reply-receipt.is-dismissed .rr-ico,
 .reply-receipt.is-superseded .rr-ico {
   width: 12px; height: 12px; padding: 0; border-radius: 0;
   background: transparent;
-  stroke: var(--fg-3); stroke-width: 2.15; opacity: .72;
+  fill: var(--fg-3); stroke: none; opacity: .68;
 }
 .reply-receipt.is-dismissed > summary:hover .rr-ico,
 .reply-receipt.is-dismissed[open] > summary .rr-ico,
 .reply-receipt.is-superseded > summary:hover .rr-ico,
 .reply-receipt.is-superseded[open] > summary .rr-ico {
   background: transparent;
-  stroke: var(--fg-2); opacity: .9;
+  fill: var(--fg-2); stroke: none; opacity: .88;
 }
 /* #t17087: auto-superseded duplicate cards read as quiet, dead receipts with
    a one-tap jump to the newer live prompt. */
@@ -1148,7 +1136,7 @@ html.is-idle .inplace-receipt .rr-ico {
   .reply-receipt > summary,
   .inplace-receipt { color: CanvasText; background: transparent; }
   .reply-receipt .rr-ico,
-  .inplace-receipt .rr-ico { background: transparent; stroke: CanvasText; opacity: 1; }
+  .inplace-receipt .rr-ico { background: transparent; fill: CanvasText; stroke: none; opacity: 1; }
   .reply-receipt > summary::after { background-color: CanvasText; opacity: 1; forced-color-adjust: none; }
   .reply-receipt > summary:focus-visible,
   .inplace-receipt:focus-visible,
@@ -2289,15 +2277,17 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   overflow: visible;
   max-width: 100%;
 }
-.rv-card.snap-card,
-.rv-card.snap-card:hover,
-.rv-card.snap-card:has(.snap-head.is-active) {
+.rv-card.snap-card {
   margin: 10px 0 14px;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
   overflow: visible;
+}
+.rv-card.snap-card:hover,
+.rv-card.snap-card:has(.snap-head.is-active) {
+  border-color: transparent;
 }
 
 .rv-float-acts {
@@ -3323,10 +3313,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   .reply-receipt[data-just-settled="1"] > summary {
     animation: cm-receipt-in 180ms var(--ease-out-expo) both;
   }
-  .reply-receipt[data-just-settled="1"] .rr-ico path {
-    stroke-dasharray: 26;
-    stroke-dashoffset: 26;
-    animation: cm-chk-draw 220ms ease-out 40ms forwards;
+  .reply-receipt[data-just-settled="1"]:not(.is-processing):not(.is-sending) .rr-ico {
+    animation: cm-paw-settle 220ms ease-out 40ms backwards;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3370,8 +3358,9 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   from { opacity: 0; transform: translate3d(0, 3px, 0) scale(.985); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
-@keyframes cm-chk-draw {
-  to { stroke-dashoffset: 0; }
+@keyframes cm-paw-settle {
+  from { opacity: 0; }
+  to { opacity: .88; }
 }
 
 .side :is(.item,.nav-item,.more-row,.name,.sub,.dot,.sr-dot,.item-st-badge,.count),.tabs button,.sdot,.int-status-txt,.np-dot,.th-pop-dot{transition:color .16s,opacity .16s,background-color .16s,box-shadow .16s}

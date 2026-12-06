@@ -1594,6 +1594,8 @@ button.event.is-dispatch:hover .dl-chev {
   width: 13px;
   height: 13px;
   color: var(--ok);
+  fill: currentColor;
+  stroke: none;
 }
 
 /* Mobile Connect Dialog (QR Pairing + Notification Channels, zero backdrop-filter) */

@@ -81,7 +81,7 @@ assert.ok(cssSrc.includes("@starting-style") && cssSrc.includes(".super-jump:whe
 assert.ok(cssSrc.includes("cm-badge-pop-a") && cssSrc.includes("cm-arrow-nod-a"), "#super-jump must include unread nudge bounce and arrow nod");
 
 // 1e) Decision convergence, #crew enter/exit/ping, clap odometer roll, and reduced-motion hygiene
-assert.ok(cssSrc.includes(".reply-opts.is-settling .reply-opt.is-chosen") && cssSrc.includes(".reply-receipt[data-just-settled=\"1\"] .rr-ico path") && cssSrc.includes("cm-chk-draw"), "decision convergence and checkmark draw styles must exist");
+assert.ok(cssSrc.includes(".reply-opts.is-settling .reply-opt.is-chosen") && cssSrc.includes(".reply-receipt[data-just-settled=\"1\"]:not(.is-processing):not(.is-sending) .rr-ico") && cssSrc.includes("cm-paw-settle"), "decision convergence and receipt paw settle styles must exist");
 assert.ok(cssSrc.includes(".crew[data-live=\"1\"] .chip") && cssSrc.includes(".crew .chip[data-closing]") && cssSrc.includes("cm-chip-ping"), "#crew keyed enter/exit and single-shot blocked ping styles must exist");
 assert.ok(cssSrc.includes("cm-num-in-a") && cssSrc.includes("cm-num-out-a") && cssSrc.includes("content: attr(data-prev);"), "clap and unread odometer roll styles must exist");
 assert.ok(!/\*\s*\{[^}]*animation-duration:\s*0\.01ms\s*!important/.test(cssSrc), "must never use blunt global * { animation-duration: 0.01ms !important }");
@@ -860,7 +860,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   await optP;
   const receiptEl = superThread.querySelector('.reply-receipt[data-entry="e4"]');
   assert.ok(receiptEl, "decision settled to .reply-receipt");
-  assert.equal(receiptEl.getAttribute("data-just-settled"), "1", "newly settled receipt carries data-just-settled=1 for emerge + checkmark draw");
+  assert.equal(receiptEl.getAttribute("data-just-settled"), "1", "newly settled receipt carries data-just-settled=1 for emerge + paw settle");
 
   // 14) Duplicate top #crew strip stays hidden/empty (no duplicate running-task strip above main chat)
   const crewEl = getEl("#crew");

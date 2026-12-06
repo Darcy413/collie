@@ -789,7 +789,7 @@ function createEnv() {
   assert.equal(box.querySelector("details.reply-receipt ~ .silent-ack-slot"), null, "zero silent-ack paw stacked beside picked receipt");
   assert.equal(box.querySelector(".msg.assistant svg.ack-paw"), null, "zero ack-paw SVG inside decision message");
   const settledRec = box.querySelector("details.reply-receipt");
-  assert.ok(settledRec && settledRec.querySelector(".rr-ico"), "picked option receipt uses its own static left green checkmark");
+  assert.ok(settledRec && settledRec.querySelector(".rr-ico") && settledRec.querySelectorAll(".rr-ico ellipse").length === 4 && settledRec.querySelector(".rr-ico path"), "picked option receipt uses its own static bare left green paw");
 }
 
 // ─── Case 3: Pure background event emits zero paw & keeps #super-working silent ───
