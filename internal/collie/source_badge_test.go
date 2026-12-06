@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -817,9 +816,7 @@ func TestParseSayAndReplySourceFlags(t *testing.T) {
 
 func TestSourceBadgeWebContract(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -1501,9 +1498,7 @@ assert.strictEqual(compacted.sup.entries[4].no_copy_open, true, "snapshot cache 
 assert.strictEqual(compacted.sup.entries[0].no_copy_open, undefined, "snapshot cache must omit falsy no_copy_open");
 console.log("source-badge web contract ok");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("node web contract test failed: %v\n%s", err, out)
 	}
@@ -1605,10 +1600,7 @@ func TestReplyNoCopyOpenCLIApiDBAndRouterDoc(t *testing.T) {
 
 func TestWebCopyOpenExplicitNoCopyOpenRuntime(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -1710,9 +1702,7 @@ const nonStrict = { id: "e4", role: "collie", re: { entry: "e1" }, no_copy_open:
 assert.ok(T.resolveCopyOpenTarget(nonStrict, byId), "only strict no_copy_open === true hides copy-open");
 console.log("copy-open explicit no_copy_open runtime ok");
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("node copy-open explicit runtime test failed: %v\n%s", err, out)
 	}
@@ -2446,10 +2436,7 @@ func TestReplyAutoAttachExternalSourceRaceAndTopicGuards(t *testing.T) {
 
 func TestWebAutoSourceReplyQuoteSuppressionAndNoCopyOpen(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -2627,9 +2614,7 @@ assert.ok(!m6.includes('data-copy-open="e6"'), "reply to non-external earlier me
 
 console.log("web auto-source reply quote suppression & no-copy-open ok");
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("node web auto-source reply test failed: %v\n%s", err, out)
 	}
@@ -2637,10 +2622,7 @@ console.log("web auto-source reply quote suppression & no-copy-open ok");
 
 func TestSourceBadgeCopyOpenAutoCheckContract(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -3451,9 +3433,7 @@ const flushMicrotasks = async () => { for (let i = 0; i < 6; i++) await Promise.
   process.exit(1);
 });
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("node copy-open auto-check test failed: %v\n%s", err, out)
 	}

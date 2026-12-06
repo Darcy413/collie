@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -195,9 +194,7 @@ func TestSeamlessModelSwitchAutoHandover(t *testing.T) {
 // bug fix #t30682 across web/, docs/demo/, and runtime VM behavior.
 func TestWebMinimalUXSixItemsAndHoverActionBarFix(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -337,6 +334,8 @@ function makeEl(id = "", tagName = "DIV") {
     showModal() { el.open = true; }, close() { el.open = false; },
     getBoundingClientRect: () => ({ top: 10, bottom: 46, left: 10, right: 200, width: 190, height: 36 }),
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 const bySel = new Map();
@@ -598,9 +597,7 @@ item7Guard = setTimeout(() => {
   process.exitCode = 1;
 }, 5000);
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("minimal UX 6 items + #t30682 contract failed: %v\n%s", err, string(out))
 	}

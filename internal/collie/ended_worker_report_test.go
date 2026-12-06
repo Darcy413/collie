@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -249,9 +248,7 @@ func TestEndedRememberPreservesIDAndClaudeTranscriptLookup(t *testing.T) {
 
 func TestEndedWorkerDrawerFullReportAndTranscriptUpgrade(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 
 	script := `
 const fs = require("fs");
@@ -342,6 +339,8 @@ function createHarness() {
     };
     el.classList = makeClassList(el);
     if (id) byId.set(id, el);
+    for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
     return el;
   };
   const getEl = (sel) => {
@@ -816,9 +815,7 @@ const FULL_ERR = "Error prefix: " + "e".repeat(260) + " FULL_ERROR_TAIL_VERIFIED
 })();
 `
 
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("ended worker drawer regression test failed: %v\n%s", err, string(out))
 	}

@@ -1,17 +1,13 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
 func TestEngineBrandSVGGlyphsAndUnifiedHelper(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	script := `
 const fs = require("fs");
@@ -151,9 +147,7 @@ const staticHtml = env.chpEngineDropdownHtml({
 assert.ok(staticHtml.includes('class="pop-id-engine chp-engine-static"'), "single-engine static pill class");
 assert.ok(staticHtml.includes('<span class="chp-eng-ico" aria-hidden="true">' + env.engineGlyph("codex") + '</span>引擎 · Codex'), "single-engine static pill embeds codex SVG");
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeTest(t, root, script); err != nil {
 		t.Fatalf("engine brand SVG & unified helper test failed: %v\n%s", err, string(out))
 	}
 }
@@ -185,10 +179,7 @@ func TestSilentAutoHibernationFrontendAndQuoteFilter(t *testing.T) {
 	}
 
 	// 2) Frontend web/app.js & docs/demo/app.js hide legacy auto-hibernation chatter from chat:main and unread count.
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	script := `
 const fs = require("fs");
@@ -226,9 +217,7 @@ for (const [name, src] of [
   }
 }
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeTest(t, root, script); err != nil {
 		t.Fatalf("frontend auto-hibernation filter test failed: %v\n%s", err, string(out))
 	}
 }

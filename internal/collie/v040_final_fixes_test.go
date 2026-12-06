@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -228,9 +227,7 @@ func TestClaudeSecurityNotesAnswerTrustAutoEnter(t *testing.T) {
 
 func TestReadDialogFiltersBlockArtLogoJS(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not available")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	script := `
 const fs = require("fs");
@@ -284,9 +281,7 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
 }
 console.log("READ_DIALOG_BLOCK_ART_OK");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("readDialog JS test failed: %v\n%s", err, string(out))
 	}
@@ -575,9 +570,7 @@ func TestClaudeBackgroundShellKeepsWorkingStatus(t *testing.T) {
 
 func TestIPadMainChatUpwardScrollNoFlickerJS(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not available")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	script := `
 const fs = require("fs");
@@ -1045,9 +1038,7 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
 console.log("IPAD_MAIN_CHAT_UPWARD_SCROLL_OK");
 })().catch((e) => { console.error(e); process.exit(1); });
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("iPad main chat upward scroll test failed: %v\n%s", err, string(out))
 	}

@@ -1,16 +1,13 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
 func TestWebV035SmoothnessAndLayoutContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -132,6 +129,8 @@ function makeEl(id = "", tagName = "DIV") {
       return i >= 0 ? (el.parentNode.children[i + 1] || null) : null;
     },
   });
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 const bySel = new Map();
@@ -345,9 +344,7 @@ assert.equal(replaceChildCalls, 0, "P0-3: in-place event update performs 0 repla
 
 console.log("OK: all v0.3.5 smoothness & layout contracts passed");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("v0.3.5 smoothness checks failed: %v\n%s", err, string(out))
 	}

@@ -1,16 +1,13 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
 func TestWebDrawerWidenAndWorkerDrawerPolish(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -101,6 +98,8 @@ function makeEl(id = "", tagName = "DIV") {
     remove: () => {},
     getBoundingClientRect: () => ({ top: 0, bottom: 40, left: 0, right: 300, width: 300, height: 40 }),
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 
@@ -417,9 +416,7 @@ assert.ok(!wdThread.innerHTML.includes("termcard"), "zero terminal artifacts aft
 T.closeWorkerDrawer({ immediate: true });
 assert.equal(wdViewer.dataset.mode, "chat", "closing drawer resets #wd-viewer cleanly to chat mode");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeTest(t, filepath.Join("..", ".."), script); err != nil {
 		t.Fatalf("drawer widen & worker drawer polish contract test failed: %v\n%s", err, out)
 	}
 }

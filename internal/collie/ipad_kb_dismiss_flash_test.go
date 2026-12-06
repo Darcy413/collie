@@ -2,7 +2,6 @@ package collie
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,9 +9,7 @@ import (
 
 func TestIPadKeyboardDismissFlashAndCoarseInputFont(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not available")
-	}
+	requireNode(t)
 
 	root := filepath.Join("..", "..")
 	demoCSS, err := os.ReadFile(filepath.Join(root, "docs", "demo", "app.css"))
@@ -689,9 +686,7 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
 console.log("ALL IPAD KB DISMISS FLASH & COARSE 16PX TESTS PASSED");
 `
 
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("iPad keyboard dismiss flash test failed: %v\n%s", err, string(out))
 	}

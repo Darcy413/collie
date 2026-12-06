@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -850,12 +849,8 @@ func TestAuthSaveConcurrencyRaceAndIdentityBearerFallback(t *testing.T) {
 
 func TestWebAuthResilienceAndSSEReconnectContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
-	cmd := exec.Command("node", "-e", webAuthResilienceScript)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	requireNode(t)
+	out, err := runNodeTest(t, filepath.Join("..", ".."), webAuthResilienceScript)
 	if err != nil {
 		t.Fatalf("web auth resilience & SSE contract failed: %v\n%s", err, string(out))
 	}
@@ -914,6 +909,8 @@ function makeEl(id = "") {
     remove() { el.removed = true; }, focus() {}, select() {}, click() {},
     getBoundingClientRect() { return { top: 0, bottom: 20, left: 0, right: 100, width: 100, height: 20 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 const bySel = new Map();

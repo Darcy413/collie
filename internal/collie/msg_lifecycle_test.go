@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -663,9 +662,7 @@ func TestMsgLifecycleAskReplyAndUnpauseWake(t *testing.T) {
 
 func TestWebMsgPendingStateMicroIndicators(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 
 	script := `
 const fs = require("fs");
@@ -962,6 +959,11 @@ function createEnv() {
       focus() {}, blur() {}, scrollIntoView() {}, showModal() { el.open = true; }, close() { el.open = false; },
     };
     el.classList = makeClassList(el);
+    Object.defineProperties(el, {
+      parentNode: { value: null, writable: true, enumerable: false, configurable: true },
+      parentElement: { value: null, writable: true, enumerable: false, configurable: true },
+      [Symbol.for("nodejs.util.inspect.custom")]: { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + (el._className ? "." + el._className : "") + ">", enumerable: false, configurable: true },
+    });
     return el;
   }
 
@@ -1625,9 +1627,7 @@ console.log("ALL_MSG_PENDING_STATE_VM_TESTS_OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("msg pending state VM test failed: %v\n%s", err, string(out))
 	}

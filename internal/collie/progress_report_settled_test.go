@@ -1077,8 +1077,7 @@ func TestWorkerEventEntriesInheritWorkerTopicAndPreserveFrontendHideRules(t *tes
 
 	// Verify frontend hiding rules in web/js/04-collie-chat.js keep report/turn
 	// events with Topic hidden while keeping spawn events visible.
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
+	if _, err := exec.LookPath("node"); err != nil {
 		return
 	}
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
@@ -1103,8 +1102,7 @@ assert.strictEqual(isHiddenSuperEntry(eSpawn), false, "spawn event with topic mu
 assert.strictEqual(isHiddenSuperEntry(eDone), true, "done report event with topic must stay hidden");
 assert.strictEqual(isHiddenSuperEntry(eTurn), true, "finished-turn chatter with topic must stay hidden");
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeScript(t, script); err != nil {
 		t.Fatalf("frontend event hide check failed: %v\n%s", err, string(out))
 	}
 }

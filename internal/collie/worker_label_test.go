@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -536,9 +535,7 @@ func TestWorkerLabelSpawnResumeStateListShowAndRouterDoc(t *testing.T) {
 
 func TestWebWorkerLabelUIContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -595,6 +592,8 @@ function makeEl(id = "") {
     showModal() { el.open = true; }, close() { el.open = false; },
     getBoundingClientRect() { return { top: 0, bottom: 40, left: 0, right: 300, width: 300, height: 40 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 const bySel = new Map();
@@ -742,9 +741,7 @@ assert.ok(tdHtml.includes('data-td-worker="fix-pagination"'), "thread drawer pil
 assert.ok(tdHtml.includes('<span class="td-worker-name">修分页单测</span>'), "thread drawer pill must display label");
 assert.ok(tdHtml.includes('title="fix-pagination · Codex · 工作中 — 修复 TestOrdersPagination 偶发失败"'), "thread drawer pill title must expose ASCII name + engine + task summary, got: " + tdHtml);
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("node UI contract test failed: %v\n%s", err, out)
 	}

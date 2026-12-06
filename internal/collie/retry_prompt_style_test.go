@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,10 +167,7 @@ func TestSystemRetryPromptBackendClassification(t *testing.T) {
 
 func TestWebSystemRetryPromptNoticeRenderingAndContracts(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	jsTest := `
 const fs = require("fs");
@@ -387,8 +383,7 @@ assert.ok(wdEl.innerHTML.includes('class="ask-card open"'), "system retry must n
 
 console.log("OK: system retry prompt notice verified");
 `
-	cmd := exec.Command(nodeBin, "-e", jsTest, root)
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeScript(t, jsTest, root)
 	if err != nil {
 		t.Fatalf("system retry prompt notice UI test failed: %v\n%s", err, string(out))
 	}

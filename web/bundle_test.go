@@ -53,14 +53,9 @@ func TestBundleManifestMatchesEmbeddedDirs(t *testing.T) {
 
 func TestBundleModulesValidJSAndSyncWithNodeHelper(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
 	// 1. Every individual web/js/*.js module must pass `node --check` and strict parse.
 	for _, rel := range AppJSFiles {
-		cmd := exec.Command(nodeBin, "--check", rel)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := runNodeCheck(t, "", rel); err != nil {
 			t.Fatalf("node --check web/%s failed: %v\n%s", rel, err, string(out))
 		}
 	}
@@ -69,8 +64,7 @@ func TestBundleModulesValidJSAndSyncWithNodeHelper(t *testing.T) {
 	checkSync := func(fnName string, want []byte) {
 		t.Helper()
 		script := `const b = require(process.argv[1]); process.stdout.write(b[process.argv[2]](process.argv[3]));`
-		cmd := exec.Command(nodeBin, "-e", script, filepath.Join(repoRoot, "scripts", "web-bundle.cjs"), fnName, repoRoot)
-		got, err := cmd.Output()
+		got, err := runNodeScriptOutput(t, "", script, filepath.Join(repoRoot, "scripts", "web-bundle.cjs"), fnName, repoRoot)
 		if err != nil {
 			t.Fatalf("scripts/web-bundle.cjs %s failed: %v", fnName, err)
 		}
@@ -93,7 +87,7 @@ func TestBundleModulesValidJSAndSyncWithNodeHelper(t *testing.T) {
 	if err := os.WriteFile(tmpJS, servedJS, 0o600); err != nil {
 		t.Fatalf("write served-app.js: %v", err)
 	}
-	if out, err := exec.Command(nodeBin, "--check", tmpJS).CombinedOutput(); err != nil {
+	if out, err := runNodeCheck(t, "", tmpJS); err != nil {
 		t.Fatalf("node --check served app.js failed: %v\n%s", err, string(out))
 	}
 }

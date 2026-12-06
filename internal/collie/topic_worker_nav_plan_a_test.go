@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -86,9 +85,7 @@ func TestSuperTopicsMultiTopicWorkerMetadata(t *testing.T) {
 
 func TestWebTopicWorkerNavPlanA(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -353,6 +350,8 @@ function createHarness(bundleName, src) {
       getBoundingClientRect() { return { top: 48, bottom: 80, left: 0, right: 390, width: 390, height: 32 }; },
     };
     el.classList = makeClassList(el);
+    for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
     return el;
   }
 
@@ -862,9 +861,7 @@ for (const [bundleName, bundleSrc] of [["web/app.js", webAppSrc], ["docs/demo/ap
 
 console.log("ALL_TOPIC_WORKER_NAV_PLAN_A_TESTS_OK");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("topic-worker nav Plan A test failed: %v\n%s", err, out)
 	}

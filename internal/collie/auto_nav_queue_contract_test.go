@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,9 +20,7 @@ import (
 //     without timer noise, with queued count surfaced in tooltip), and zh/en
 //     runtime parity.
 func TestAutoNavQueueInPlaceContract(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	readRepo := func(rel string) string {
 		b, err := readWebBundleFile(filepath.Join(root, rel))
@@ -156,6 +153,8 @@ function makeEl(id) {
     append() {}, remove() {}, after() {}, focus() {}, click() { this.dispatch("click"); }, scrollIntoView() {},
     getBoundingClientRect() { return { top: 0, bottom: 34, left: 0, right: 260, width: 260, height: 34 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 
@@ -523,9 +522,7 @@ assert.equal(navAuto.title, "Automation · Manage memory, timers & integrations"
 
 console.log("OK: auto nav quiet-by-default & actionable states contract (zh/en, 4 states, empty container collapsed) passed");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("auto nav queue VM contract failed: %v\n%s", err, string(out))
 	}

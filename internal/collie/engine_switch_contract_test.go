@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,9 +15,7 @@ import (
 // current/preview states) that the browser matrix then exercises end to end.
 func TestWebEngineSwitchContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("fs");
 const vm = require("vm");
@@ -381,9 +378,7 @@ assert.ok(apiGo.includes("writeHandoverError(w, err)"), "legacy superHandover mu
 
 console.log("engine dropdown contract ok (" + NEW_KEYS.length + " i18n keys, extracted renderer cases 0/1/3/5, ring + routes)");
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("engine switch frontend contract failed: %v\n%s", err, string(out))
 	}

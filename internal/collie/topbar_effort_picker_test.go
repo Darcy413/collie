@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,9 +12,7 @@ import (
 // router_effort as pressed, and saves picks through POST /api/super/settings.
 func TestTopbarEffortPickerContracts(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	script := `
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -83,6 +80,8 @@ function makeEl(id = "", tagName = "DIV") {
     matches(sel) { return sel === ":popover-open" ? el._popoverOpen : false; },
     getBoundingClientRect() { return { top: 9, bottom: 51, left: 8, right: 192, width: 184, height: 42 }; },
   };
+  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
 function okJSON(data) {
@@ -285,9 +284,7 @@ assert.ok(!pop.innerHTML.includes("data-pick-effort"), "effort-suffixed agy mode
   (err) => { console.error(err); process.exit(1); },
 );
 `
-	cmd := exec.Command("node", "-e", script)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("topbar effort picker contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

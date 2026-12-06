@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,10 +27,7 @@ import (
 //     skeleton sweep & breathe animations inside #super-thread.
 func TestWebMainChatUpwardScrollGlitchRegression(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	jsTest := `
 const fs = require("fs");
@@ -459,7 +455,7 @@ const timers = new Map();
 
 function makeEl(id = "", tagName = "DIV") {
   const styles = new Map(), attrs = new Map();
-  return {
+  const el = {
     id, tagName, localName: tagName.toLowerCase(), nodeType: 1,
     hidden: false, inert: false, disabled: false, value: "", textContent: "", innerHTML: "",
     scrollTop: 0, scrollHeight: 4000, clientHeight: 700, scrollWidth: 1140, clientWidth: 1140,
@@ -482,6 +478,12 @@ function makeEl(id = "", tagName = "DIV") {
     append() {}, appendChild(c) { return c; }, removeChild() {},
     getBoundingClientRect() { return { top: 0, left: 0, right: 1140, bottom: 700, width: 1140, height: 700 }; },
   };
+  Object.defineProperties(el, {
+    parentNode: { value: null, writable: true, enumerable: false, configurable: true },
+    parentElement: { value: null, writable: true, enumerable: false, configurable: true },
+    [Symbol.for("nodejs.util.inspect.custom")]: { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true },
+  });
+  return el;
 }
 
 const bySel = new Map();
@@ -618,8 +620,7 @@ assert.equal(viewerEl.classList.contains("is-scrolling"), false, ".is-scrolling 
 
 console.log("OK: main chat upward-scroll glitch regression verified");
 `
-	cmd := exec.Command(nodeBin, "-e", jsTest, root)
-	out, err := cmd.CombinedOutput()
+	out, err := runNodeScript(t, jsTest, root)
 	if err != nil {
 		t.Fatalf("main chat upward scroll glitch test failed: %v\n%s", err, string(out))
 	}

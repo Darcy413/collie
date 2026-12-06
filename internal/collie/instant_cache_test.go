@@ -2,7 +2,6 @@ package collie
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,9 +51,7 @@ func TestInstantPaintCacheContractsAndRuntime(t *testing.T) {
 		t.Fatalf("docs/demo/index.html must include cache.js and demo.js")
 	}
 
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed; skipping JS instant cache runtime tests")
-	}
+	requireNode(t)
 
 	// 2. Unit tests for web/cache.js (SHA-256, 200KB cap & trimming, QuotaExceededError,
 	//    origin/token isolation, schema mismatch invalidation, debounce/flush/cancel).
@@ -310,8 +307,7 @@ for (const sample of ["", "abc", "http://127.0.0.1:7788", "tok-secret-99887766",
   assert.equal(C.read({ origin: "http://127.0.0.1:7788", token: "tok-deb", storage: st }), null);
 }
 `
-	cmd1 := exec.Command("node", "-e", cacheUnitScript, filepath.Join(root, "web", "cache.js"))
-	if out, err := cmd1.CombinedOutput(); err != nil {
+	if out, err := runNodeScript(t, cacheUnitScript, filepath.Join(root, "web", "cache.js")); err != nil {
 		t.Fatalf("web/cache.js unit tests failed: %v\n%s", err, out)
 	}
 
@@ -533,6 +529,8 @@ function createDomHarness({ origin = "http://127.0.0.1:7788", hash = "#/collie",
     if (node.tagName === "TEMPLATE") {
       node.content = { children: [], get firstElementChild() { return this.children[0] || null; } };
     }
+    for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(node, _k, Object.prototype.hasOwnProperty.call(node, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(node, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (node.tagName || "") + (node.id ? "#" + node.id : "") + ">", enumerable: false, configurable: true });
     return node;
   }
 
@@ -1000,8 +998,7 @@ function makeEntries(from, to) {
   }
 })().catch((err) => { console.error(err); process.exit(1); });
 `
-	cmd2 := exec.Command("node", "-e", appIntegScript, filepath.Join(root, "web", "cache.js"), filepath.Join(root, "web", "app.js"))
-	if out, err := cmd2.CombinedOutput(); err != nil {
+	if out, err := runNodeScript(t, appIntegScript, filepath.Join(root, "web", "cache.js"), filepath.Join(root, "web", "app.js")); err != nil {
 		t.Fatalf("integrated instant cache runtime tests failed: %v\n%s", err, out)
 	}
 }

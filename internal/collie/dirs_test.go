@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -415,10 +414,7 @@ func TestRouterPendingTracksAllLaunchSettings(t *testing.T) {
 
 func TestWebDirPickerAutoSaveAndFooterContracts(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; skipping JS unit tests")
-	}
+	requireNode(t)
 	root := filepath.Join("..", "..")
 	jsTest := `
 const assert = require("node:assert/strict");
@@ -547,8 +543,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(buildDirBreadcrumbs("/var/log"))), [
   { label: "log", path: "/var/log" },
 ]);
 `
-	cmd := exec.Command(nodeBin, "-e", jsTest, root)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeScript(t, jsTest, root); err != nil {
 		t.Fatalf("JS dir picker & UI contract test failed: %v\n%s", err, out)
 	}
 }
