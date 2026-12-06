@@ -1283,7 +1283,13 @@ func TestWorkerLifecyclePropertyKnownBugWitnesses(t *testing.T) {
 		}
 	})
 
-	t.Run("witness_stopWorker_leaves_pendingAck_and_watchdog_until_tick", func(t *testing.T) {
+	t.Run("regression_stopWorker_clears_transient_side_tables_immediately", func(t *testing.T) {
+		// Previously a known-bug witness (superapi_worker_stop.go:309-318) before
+		// clearWorkerEndedRuntimeLocked was wired into stopWorker. Now asserted as
+		// a positive regression guard: transient runtime side-tables must be
+		// cleared immediately on stop without waiting for tick(), while
+		// workerTurnAt is intentionally retained for `collie show` last-active
+		// reporting until respawn.
 		srv, sp, _, _, clk, dir := newWLPropEnv(t)
 		ctx := context.Background()
 
@@ -1315,9 +1321,12 @@ func TestWorkerLifecyclePropertyKnownBugWitnesses(t *testing.T) {
 		_, hasWD := sp.workerWatchdog[w.Name]
 		_, hasLS := sp.lastScreen[w.Name]
 		sp.mu.Unlock()
-		if hasAck || hasPromptAt || hasTurnAt || hasWD || hasLS {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (superapi_worker_stop.go:309-318): stopWorker leaves runtime side-table entries behind (pendingAck=%v promptAt=%v turnAt=%v watchdog=%v lastScreen=%v)",
-				hasAck, hasPromptAt, hasTurnAt, hasWD, hasLS)
+		if hasAck || hasPromptAt || hasWD || hasLS {
+			t.Fatalf("stopWorker left transient runtime side-table entries behind (pendingAck=%v promptAt=%v watchdog=%v lastScreen=%v)",
+				hasAck, hasPromptAt, hasWD, hasLS)
+		}
+		if !hasTurnAt {
+			t.Fatalf("stopWorker unexpectedly cleared workerTurnAt (retained for collie show last-active until respawn)")
 		}
 	})
 
