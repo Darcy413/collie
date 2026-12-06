@@ -61,46 +61,52 @@ func newQuotaFallbackTestEnv(t *testing.T, routerScreen string) (*Server, *Super
 		engineLookup: engineTestLookup("agy", "claude", "codex"),
 	}
 	sp := &Super{
-		s:                      srv,
-		db:                     db,
-		bin:                    "collie",
-		dir:                    dir,
-		st:                     defaultState(dir),
-		subs:                   map[chan struct{}]bool{},
-		lastScreen:             map[string]screenMark{},
-		routerDebounceDisabled: true, // quota/retry tests drive immediate synchronous tick() steps
-		quotaModelProbe: func(_ context.Context, canonKind string) *ModelInfo {
-			switch canonKind {
-			case "agy":
-				return &ModelInfo{
-					Kind:    "agy",
-					Default: "gemini-4-neon-medium",
-					Models: []ModelOpt{
-						{ID: "claude-opus-4-6-thinking", Label: "Claude Opus 4.6 (Thinking)"},
-						{ID: "gemini-4-neon-medium", Label: "Gemini 4 Neon (Medium)"},
-						{ID: "gemini-3-flash", Label: "Gemini 3 Flash"},
-					},
+		s:    srv,
+		db:   db,
+		bin:  "collie",
+		dir:  dir,
+		st:   defaultState(dir),
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastScreen: map[string]screenMark{},
+		},
+		deliveryQueue: deliveryQueue{
+			routerDebounceDisabled: true, // quota/retry tests drive immediate synchronous tick() steps
+		},
+		routerRuntime: routerRuntime{
+			quotaModelProbe: func(_ context.Context, canonKind string) *ModelInfo {
+				switch canonKind {
+				case "agy":
+					return &ModelInfo{
+						Kind:    "agy",
+						Default: "gemini-4-neon-medium",
+						Models: []ModelOpt{
+							{ID: "claude-opus-4-6-thinking", Label: "Claude Opus 4.6 (Thinking)"},
+							{ID: "gemini-4-neon-medium", Label: "Gemini 4 Neon (Medium)"},
+							{ID: "gemini-3-flash", Label: "Gemini 3 Flash"},
+						},
+					}
+				case "claude":
+					return &ModelInfo{
+						Kind:    "claude",
+						Default: "sonnet",
+						Models: []ModelOpt{
+							{ID: "sonnet", Label: "Sonnet"},
+							{ID: "haiku", Label: "Haiku"},
+						},
+					}
+				case "codex":
+					return &ModelInfo{
+						Kind:    "codex",
+						Default: "gpt-5.4",
+						Models: []ModelOpt{
+							{ID: "gpt-5.4", Label: "GPT-5.4"},
+						},
+					}
+				default:
+					return &ModelInfo{Kind: canonKind}
 				}
-			case "claude":
-				return &ModelInfo{
-					Kind:    "claude",
-					Default: "sonnet",
-					Models: []ModelOpt{
-						{ID: "sonnet", Label: "Sonnet"},
-						{ID: "haiku", Label: "Haiku"},
-					},
-				}
-			case "codex":
-				return &ModelInfo{
-					Kind:    "codex",
-					Default: "gpt-5.4",
-					Models: []ModelOpt{
-						{ID: "gpt-5.4", Label: "GPT-5.4"},
-					},
-				}
-			default:
-				return &ModelInfo{Kind: canonKind}
-			}
+			},
 		},
 	}
 	srv.sup = sp

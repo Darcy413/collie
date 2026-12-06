@@ -156,12 +156,14 @@ func TestAskSilencedStateSuperAndStreamChatSSE(t *testing.T) {
 			CreatedAt: curNow.Add(-2 * time.Second),
 		}
 		sp := &Super{
-			dir:                        dir,
-			st:                         st,
-			subs:                       map[chan struct{}]bool{},
-			nowFn:                      getNow,
-			bypassBlockedGraceOverride: 28 * time.Second,
-			workerBlockedAt:            map[string]time.Time{"wk-codex": curNow},
+			dir:   dir,
+			st:    st,
+			subs:  map[chan struct{}]bool{},
+			nowFn: getNow,
+			workerRuntime: workerRuntime{
+				bypassBlockedGraceOverride: 28 * time.Second,
+				workerBlockedAt:            map[string]time.Time{"wk-codex": curNow},
+			},
 		}
 		srv := &Server{herdr: h, home: dir, sup: sp}
 		sp.s = srv
@@ -340,10 +342,12 @@ func TestAskSilencedStateSuperAndStreamChatSSE(t *testing.T) {
 			CreatedAt: now,
 		}
 		sp := &Super{
-			dir:             dir,
-			st:              st,
-			subs:            map[chan struct{}]bool{},
-			workerBlockedAt: map[string]time.Time{"wk-confirm": now},
+			dir:  dir,
+			st:   st,
+			subs: map[chan struct{}]bool{},
+			workerRuntime: workerRuntime{
+				workerBlockedAt: map[string]time.Time{"wk-confirm": now},
+			},
 		}
 		srv := &Server{herdr: h, home: dir, sup: sp}
 		sp.s = srv

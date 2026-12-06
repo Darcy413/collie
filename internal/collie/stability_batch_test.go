@@ -162,16 +162,22 @@ func newStabilitySuperEnv(t *testing.T, mock *stabilityMockHerdr) (*Server, *Sup
 	st.Settings.WorkerIdleGCMinutes = -1
 	st.Settings.StallMinutes = 0
 	sp := &Super{
-		s:               s,
-		db:              db,
-		dir:             home,
-		st:              st,
-		subs:            map[chan struct{}]bool{},
-		routerLaunching: true,
-		lastScreen:      map[string]screenMark{},
-		transcripts:     map[string]*transcript{},
-		noAgent:         map[string]time.Time{},
-		sayDedup:        map[string]sayReceipt{},
+		s:    s,
+		db:   db,
+		dir:  home,
+		st:   st,
+		subs: map[chan struct{}]bool{},
+		routerRuntime: routerRuntime{
+			routerLaunching: true,
+		},
+		workerRuntime: workerRuntime{
+			lastScreen:  map[string]screenMark{},
+			transcripts: map[string]*transcript{},
+			noAgent:     map[string]time.Time{},
+		},
+		deliveryQueue: deliveryQueue{
+			sayDedup: map[string]sayReceipt{},
+		},
 	}
 	s.sup = sp
 	return s, sp

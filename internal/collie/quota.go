@@ -306,8 +306,8 @@ func (s *Server) quotaMgr() *quotaManager {
 				dir = s.collieDataDir()
 			}
 			s.quota = newQuotaManager(s.home, dir)
-			if s.sup != nil && s.sup.plugins != nil {
-				s.quota.pluginMgr = s.sup.plugins
+			if pm := s.sup.localPlugins(); pm != nil {
+				s.quota.pluginMgr = pm
 			}
 		}
 	})

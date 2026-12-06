@@ -234,18 +234,22 @@ func newLivenessTestEnv(t *testing.T, mock *livenessMockHerdr) (*Server, *Super)
 		auths: newAuth(db, "test-tok"),
 	}
 	sp := &Super{
-		s:           srv,
-		db:          db,
-		dir:         dir,
-		bin:         "collie",
-		st:          st,
-		subs:        map[chan struct{}]bool{},
-		lastScreen:  map[string]screenMark{},
-		transcripts: map[string]*transcript{},
-		noAgent:     map[string]time.Time{},
-		sayDedup:    map[string]sayReceipt{},
-		gc: workerGCState{
-			startedAt: time.Now().Add(-10 * time.Minute),
+		s:    srv,
+		db:   db,
+		dir:  dir,
+		bin:  "collie",
+		st:   st,
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastScreen:  map[string]screenMark{},
+			transcripts: map[string]*transcript{},
+			noAgent:     map[string]time.Time{},
+			gc: workerGCState{
+				startedAt: time.Now().Add(-10 * time.Minute),
+			},
+		},
+		deliveryQueue: deliveryQueue{
+			sayDedup: map[string]sayReceipt{},
 		},
 	}
 	srv.sup = sp

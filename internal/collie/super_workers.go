@@ -886,3 +886,287 @@ func (sp *Super) workerCreatedAt() (byPane, byName map[string]time.Time) {
 	}
 	return byPane, byName
 }
+
+type activeWorkerPaneInfo struct {
+	Name   string
+	Kind   string
+	Status string
+}
+
+type workerSessionRef struct {
+	Kind    string
+	Session string
+}
+
+type workerMachineSessionKey struct {
+	machine string
+	session string
+}
+
+type workerDirRecord struct {
+	dir string
+	at  time.Time
+}
+
+func (sp *Super) activeWorkersByPane() map[string]activeWorkerPaneInfo {
+	if sp == nil {
+		return nil
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil || len(sp.st.Workers) == 0 {
+		return nil
+	}
+	out := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.PaneID == "" {
+			continue
+		}
+		k := strings.TrimSpace(w.Kind)
+		if k == "" || strings.EqualFold(k, "shell") {
+			continue
+		}
+		st := strings.TrimSpace(w.Status)
+		if st == "" || st == "shell" {
+			st = "starting"
+		}
+		info := activeWorkerPaneInfo{Name: w.Name, Kind: k, Status: st}
+		out[w.PaneID] = info
+		if w.Machine == "" {
+			if local, _ := split(w.PaneID); local != "" && local != w.PaneID {
+				out[local] = info
+			}
+		}
+	}
+	return out
+}
+
+func (sp *Super) localWorkerCreatedAt(pane, local string) (time.Time, bool) {
+	if sp == nil {
+		return time.Time{}, false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return time.Time{}, false
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Machine != "" || w.PaneID == "" || w.CreatedAt.IsZero() {
+			continue
+		}
+		wLocal, _ := split(w.PaneID)
+		if w.PaneID == pane || wLocal == local {
+			return w.CreatedAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (sp *Super) knownWorkerPane(pane, local, machine string) (kind, status string, ok bool) {
+	if sp == nil {
+		return "", "", false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return "", "", false
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.PaneID == "" {
+			continue
+		}
+		wLocal, _ := split(w.PaneID)
+		if w.PaneID != pane && !(machine == "" && w.Machine == "" && wLocal == local) {
+			continue
+		}
+		k := strings.TrimSpace(w.Kind)
+		if k == "" || strings.EqualFold(k, "shell") {
+			continue
+		}
+		st := strings.TrimSpace(w.Status)
+		if st == "" || st == "shell" {
+			st = "starting"
+		}
+		return k, st, true
+	}
+	return "", "", false
+}
+
+func (sp *Super) localWorkerSessionForPane(pane, local, kind string) string {
+	if sp == nil {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return ""
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Session == "" || w.Machine != "" || w.PaneID == "" {
+			continue
+		}
+		wLocal, _ := split(w.PaneID)
+		if (w.PaneID == pane || wLocal == local) && canonicalSessionKind(w.Kind) == kind {
+			return w.Session
+		}
+	}
+	return ""
+}
+
+func (sp *Super) localWorkerInitialTask(pane, local, wantName string) string {
+	if sp == nil {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return ""
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Machine != "" || strings.TrimSpace(w.Task) == "" {
+			continue
+		}
+		// Resumed workers keep an earlier conversation whose first user
+		// message is unrelated to the follow-up task.
+		if w.Session != "" {
+			continue
+		}
+		wLocal, _ := split(w.PaneID)
+		if (w.PaneID != "" && (w.PaneID == pane || wLocal == local)) || (wantName != "" && w.Name == wantName) {
+			return w.Task
+		}
+	}
+	return ""
+}
+
+func (sp *Super) appendLocalWorkerClaimedSessions(out map[string]bool, kind, excludePane, excludeLocal string) {
+	if sp == nil || out == nil {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Session == "" || w.Machine != "" {
+			continue
+		}
+		if canonicalSessionKind(w.Kind) != kind {
+			continue
+		}
+		if !w.Ended && w.PaneID != "" {
+			wLocal, _ := split(w.PaneID)
+			if w.PaneID == excludePane || wLocal == excludeLocal {
+				continue
+			}
+		}
+		out[w.Session] = true
+	}
+}
+
+func (sp *Super) workerSessionsForMachine(machine string) []workerSessionRef {
+	if sp == nil || machine == "" {
+		return nil
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return nil
+	}
+	var out []workerSessionRef
+	for _, w := range sp.st.Workers {
+		if w != nil && w.Machine == machine && w.Session != "" {
+			out = append(out, workerSessionRef{Kind: w.Kind, Session: w.Session})
+		}
+	}
+	return out
+}
+
+func (sp *Super) activeWorkerPaneContexts(machine string) []nodePaneContext {
+	if sp == nil || machine == "" {
+		return nil
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return nil
+	}
+	var out []nodePaneContext
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Machine != machine || w.PaneID == "" {
+			continue
+		}
+		local, _ := split(w.PaneID)
+		pc := nodePaneContext{
+			PaneID:          local,
+			Name:            w.Name,
+			Kind:            canonicalSessionKind(w.Kind),
+			Cwd:             w.Cwd,
+			ExplicitSession: w.Session,
+		}
+		if w.Session == "" && strings.TrimSpace(w.Task) != "" {
+			pc.Prompt = w.Task
+		}
+		out = append(out, pc)
+	}
+	return out
+}
+
+func (sp *Super) recentWorkerDirs(machine string) []workerDirRecord {
+	if sp == nil {
+		return nil
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return nil
+	}
+	var out []workerDirRecord
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Machine != machine || strings.TrimSpace(w.Cwd) == "" {
+			continue
+		}
+		at := w.CreatedAt
+		if w.ReportAt.After(at) {
+			at = w.ReportAt
+		}
+		out = append(out, workerDirRecord{dir: w.Cwd, at: at})
+	}
+	st := sp.st.Settings
+	if st.WorkerMachine == machine && strings.TrimSpace(st.WorkerCwd) != "" {
+		out = append(out, workerDirRecord{dir: st.WorkerCwd})
+	}
+	return out
+}
+
+func (sp *Super) ownedWorkerSessions() (workerNames map[string]bool, sessions map[workerMachineSessionKey]bool) {
+	workerNames = map[string]bool{}
+	sessions = map[workerMachineSessionKey]bool{}
+	if sp == nil {
+		return workerNames, sessions
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return workerNames, sessions
+	}
+	for name, w := range sp.st.Workers {
+		workerNames[name] = true
+		if w != nil && w.Session != "" {
+			sessions[workerMachineSessionKey{machine: w.Machine, session: w.Session}] = true
+		}
+	}
+	return workerNames, sessions
+}
+
+func (sp *Super) storedWorkerLabel(name string) (string, bool) {
+	if sp == nil || sp.db == nil || name == "" {
+		return "", false
+	}
+	var wLabel string
+	if err := sp.db.QueryRow(`SELECT label FROM workers WHERE name=?`, name).Scan(&wLabel); err != nil {
+		return "", false
+	}
+	return wLabel, true
+}

@@ -118,11 +118,13 @@ func TestBatch3BypassBlockedSilenceWindowAndEscalation(t *testing.T) {
 	h := newHerdr("", "hub", dir)
 	srv := &Server{herdr: h, home: dir}
 	sp := &Super{
-		s:                          srv,
-		dir:                        dir,
-		st:                         defaultState(dir),
-		subs:                       map[chan struct{}]bool{},
-		bypassBlockedGraceOverride: 120 * time.Millisecond,
+		s:    srv,
+		dir:  dir,
+		st:   defaultState(dir),
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			bypassBlockedGraceOverride: 120 * time.Millisecond,
+		},
 	}
 	srv.sup = sp
 

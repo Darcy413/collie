@@ -348,9 +348,15 @@ func TestLiveProcessBypassAndModelSelfHeal(t *testing.T) {
 	}
 	sp := &Super{
 		s: srv, dir: dir, bin: "collie", st: st,
-		subs: map[chan struct{}]bool{}, lastScreen: map[string]screenMark{},
-		transcripts: map[string]*transcript{}, noAgent: map[string]time.Time{},
-		sayDedup: map[string]sayReceipt{},
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastScreen:  map[string]screenMark{},
+			transcripts: map[string]*transcript{},
+			noAgent:     map[string]time.Time{},
+		},
+		deliveryQueue: deliveryQueue{
+			sayDedup: map[string]sayReceipt{},
+		},
 	}
 	srv.sup = sp
 

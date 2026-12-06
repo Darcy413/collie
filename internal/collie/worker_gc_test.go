@@ -255,21 +255,25 @@ func newWorkerGCTestEnv(t *testing.T, localNode *gcMockNode, remotes map[string]
 		auths: newAuth(db, "test-tok"),
 	}
 	sp := &Super{
-		s:           srv,
-		db:          db,
-		dir:         dir,
-		bin:         "collie",
-		st:          st,
-		subs:        map[chan struct{}]bool{},
-		lastScreen:  map[string]screenMark{},
-		transcripts: map[string]*transcript{},
-		noAgent:     map[string]time.Time{},
-		sayDedup:    map[string]sayReceipt{},
-		gc: workerGCState{
-			startedAt:        time.Now().Add(-10 * time.Minute),
-			gracePeriod:      -1,
-			activityCooldown: -1,
-			interval:         -1,
+		s:    srv,
+		db:   db,
+		dir:  dir,
+		bin:  "collie",
+		st:   st,
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastScreen:  map[string]screenMark{},
+			transcripts: map[string]*transcript{},
+			noAgent:     map[string]time.Time{},
+			gc: workerGCState{
+				startedAt:        time.Now().Add(-10 * time.Minute),
+				gracePeriod:      -1,
+				activityCooldown: -1,
+				interval:         -1,
+			},
+		},
+		deliveryQueue: deliveryQueue{
+			sayDedup: map[string]sayReceipt{},
 		},
 	}
 	srv.sup = sp

@@ -239,20 +239,26 @@ func newWorkerErrTestEnv(t *testing.T, panes []workerErrMockPane) (*Server, *Sup
 	st.Settings.WorkerIdleGCMinutes = -1
 	st.Settings.StallMinutes = 0
 	sp := &Super{
-		s:                         s,
-		db:                        db,
-		dir:                       home,
-		st:                        st,
-		subs:                      map[chan struct{}]bool{},
-		routerLaunching:           true, // keep router triggers queued without spawning a real router binary
-		routerDebounceDisabled:    true, // unit tests in this fixture drive synchronous tick() steps directly
-		lastScreen:                map[string]screenMark{},
-		transcripts:               map[string]*transcript{},
-		noAgent:                   map[string]time.Time{},
-		sayDedup:                  map[string]sayReceipt{},
-		workerRetryWaits:          []time.Duration{25 * time.Millisecond, 40 * time.Millisecond},
-		workerRateLimitRetryWaits: []time.Duration{30 * time.Millisecond, 45 * time.Millisecond, 60 * time.Millisecond},
-		workerFastSettleDelay:     20 * time.Millisecond,
+		s:    s,
+		db:   db,
+		dir:  home,
+		st:   st,
+		subs: map[chan struct{}]bool{},
+		routerRuntime: routerRuntime{
+			routerLaunching: true, // keep router triggers queued without spawning a real router binary
+		},
+		deliveryQueue: deliveryQueue{
+			routerDebounceDisabled: true, // unit tests in this fixture drive synchronous tick() steps directly
+			sayDedup:               map[string]sayReceipt{},
+		},
+		workerRuntime: workerRuntime{
+			lastScreen:                map[string]screenMark{},
+			transcripts:               map[string]*transcript{},
+			noAgent:                   map[string]time.Time{},
+			workerRetryWaits:          []time.Duration{25 * time.Millisecond, 40 * time.Millisecond},
+			workerRateLimitRetryWaits: []time.Duration{30 * time.Millisecond, 45 * time.Millisecond, 60 * time.Millisecond},
+			workerFastSettleDelay:     20 * time.Millisecond,
+		},
 	}
 	s.sup = sp
 	t.Cleanup(func() {

@@ -444,14 +444,18 @@ func newCLIAuthTestSuper(t *testing.T, mock *cliAuthMockHerdr, kind string) (*Se
 	st.Settings.RouterKind = kind
 	st.Settings.WorkerKind = kind
 	sp := &Super{
-		s:                      srv,
-		db:                     db,
-		bin:                    "collie",
-		dir:                    dir,
-		st:                     st,
-		subs:                   map[chan struct{}]bool{},
-		lastScreen:             map[string]screenMark{},
-		routerDebounceDisabled: true, // auth-wall recovery tests drive immediate synchronous tick() steps
+		s:    srv,
+		db:   db,
+		bin:  "collie",
+		dir:  dir,
+		st:   st,
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastScreen: map[string]screenMark{},
+		},
+		deliveryQueue: deliveryQueue{
+			routerDebounceDisabled: true, // auth-wall recovery tests drive immediate synchronous tick() steps
+		},
 	}
 	srv.sup = sp
 	t.Cleanup(sp.cancelRouterRetry)

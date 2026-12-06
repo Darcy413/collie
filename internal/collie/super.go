@@ -20,57 +20,68 @@ import (
 // Worker sessions (other herdr agents) that do it. Everything that reaches the
 // system is a Trigger in a durable inbox; Collie filters, routes, batches and
 // delivers triggers whenever the target session is free.
+//
+// Runtime state is organized into five embedded subdomains by lifecycle and
+// lock responsibility:
+//   - routerRuntime: resident router lifecycle, turns, retries, context window, and bypass self-heal
+//   - workerRuntime: worker liveness, turn/ack/blocked tracking, retry backoff, transcripts, and GC
+//   - dreamHandover: handover, nightly/manual dream, routines, and hub self-update restart gates
+//   - deliveryQueue: router delivery/debounce/ack queue, say-dedup, approval tokens, outbox, and presence
+//   - searchSync:    memory I/O locks, metadata cache, FTS5 search backfill/sync, and WAL checkpointing
 type Super struct {
 	s   *Server
 	db  *sql.DB
 	bin string
 	dir string // ~/.config/collie
 
-	mu                 sync.Mutex
-	memIOMu            sync.Mutex
-	memMetaMu          sync.Mutex
-	memMeta            map[string]memMetaEntry
-	memGen             atomic.Uint64
-	searchSyncMu       sync.Mutex
-	walCheckpointMu    sync.Mutex
-	lastWALPassive     time.Time
-	lastWALTruncate    time.Time
-	searchBackfillOnce sync.Once
-	searchBackfillDone chan struct{}
-	searchStop         chan struct{} // closed on shutdown to abort a running backfill
-	searchStopOnce     sync.Once
-	searchHashesInit   bool
-	st                 *State
-	saved              *flushCache
-	dirty              bool
-	deletedTimers      []string
-	subs               map[chan struct{}]bool
+	mu            sync.Mutex
+	st            *State
+	saved         *flushCache
+	dirty         bool
+	deletedTimers []string
+	subs          map[chan struct{}]bool
+	nowFn         func() time.Time // optional deterministic test clock (defaults to time.Now)
+	herdrWasDown  bool             // local herdr was unreachable on a prior tick
 
+	routerRuntime
+	workerRuntime
+	dreamHandover
+	deliveryQueue
+	searchSync
+
+	secrets       *SecretStore
+	integrations  *IntegrationManager
+	feishu        *FeishuAdapter
+	feishuOnboard *feishuOnboarder
+	peers         *PeerManager
+	plugins       *LocalPluginManager
+}
+
+// routerRuntime holds the resident router's in-memory session lifecycle,
+// turn/retry state, stale-working & idle/cache-TTL tracking, context-window
+// probes, quota fallback, and bypass self-heal flags. Guarded by Super.mu.
+type routerRuntime struct {
 	routerLaunching        bool
 	rereadTrig             *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt         time.Time
 	routerFresh            bool
-	routerWasAlive         bool                    // router was observed alive; guides immediate recovery after herdr restart
-	herdrWasDown           bool                    // local herdr was unreachable on a prior tick
-	routerAskedAt          time.Time               // last delivery to the router not yet followed by a reply or check
-	routerAskedChat        bool                    // whether the active router turn includes a human chat trigger
-	routerTurnTriggers     []string                // trigger IDs delivered to the router in the active/latest turn
-	routerTurnDeliverAfter map[string]int64        // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
-	routerSilentAckSeq     uint64                  // monotonic counter for live silent-ack flashes
-	routerSilentAck        *routerSilentAckState   // ephemeral silent-ack signal emitted when a human chat turn finishes cleanly without a reply
-	routerPendingAck       []pendingRouterDelivery // post-delivery consumption verification queue for the router
-	routerAckSeq           uint64                  // monotonic id generator for pendingRouterDelivery entries
-	routerAckDelay         time.Duration           // optional test override for router post-delivery ack delay
-	routerRetries          int                     // turns in a row that ended on a retryable error
-	routerRetryGen         uint64                  // monotonic token guarding scheduled router retry timers
-	routerRetryTimer       *time.Timer             // pending automatic retry timer for the router
-	routerRetrying         bool                    // true while waiting on a silent automatic router retry
-	routerRetryWasChat     bool                    // whether the turn being retried was a human chat turn
-	routerRetryNextAt      time.Time               // scheduled fire time of the active router retry timer
-	routerRetryWaits       []time.Duration         // optional test override for router server-backoff waits
-	routerQuickRetryWaits  []time.Duration         // optional test override for router quick-retry waits
-	routerRegionRetryWaits []time.Duration         // optional test override for router region-restricted retry waits
-	routerLastPrompts      []string                // recent prompts delivered to router (for auth-wall self-trigger exclusion)
+	routerWasAlive         bool                  // router was observed alive; guides immediate recovery after herdr restart
+	routerAskedAt          time.Time             // last delivery to the router not yet followed by a reply or check
+	routerAskedChat        bool                  // whether the active router turn includes a human chat trigger
+	routerTurnTriggers     []string              // trigger IDs delivered to the router in the active/latest turn
+	routerTurnDeliverAfter map[string]int64      // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
+	routerSilentAckSeq     uint64                // monotonic counter for live silent-ack flashes
+	routerSilentAck        *routerSilentAckState // ephemeral silent-ack signal emitted when a human chat turn finishes cleanly without a reply
+	routerRetries          int                   // turns in a row that ended on a retryable error
+	routerRetryGen         uint64                // monotonic token guarding scheduled router retry timers
+	routerRetryTimer       *time.Timer           // pending automatic retry timer for the router
+	routerRetrying         bool                  // true while waiting on a silent automatic router retry
+	routerRetryWasChat     bool                  // whether the turn being retried was a human chat turn
+	routerRetryNextAt      time.Time             // scheduled fire time of the active router retry timer
+	routerRetryWaits       []time.Duration       // optional test override for router server-backoff waits
+	routerQuickRetryWaits  []time.Duration       // optional test override for router quick-retry waits
+	routerRegionRetryWaits []time.Duration       // optional test override for router region-restricted retry waits
+	routerLastPrompts      []string              // recent prompts delivered to router (for auth-wall self-trigger exclusion)
 	// routerErr is the classified last hard router failure (launch failure or
 	// exhausted API-error retries), surfaced as router.error for the Style A
 	// onboarding fail state. Cleared on successful launch, recovery, restart
@@ -85,56 +96,41 @@ type Super struct {
 	routerNudged          bool // the watchdog interrupted this turn once already
 	routerUsage           ctxUsage
 	// The model and effort the running router was launched with (unknown after a hub restart).
-	routerRun                  *[2]string
-	routerLaunch               *routerLaunchConfig
-	routerCanonical            *routerCanonicalState
-	routerCanonicalLoaded      bool
-	routerWindowProbe          *routerWindowProbeCache
-	handover                   *handover            // set while the router writes its memory before a fresh session
-	pendingHandoverRetryAfter  time.Time            // backoff gate before retrying auto-handover for pending router config
-	dream                      *dreamRun            // set while Collie sleeps and a dream session tidies its memory
-	activeDreamPending         bool                 // persisted active_dream marker waiting for restart cleanup
-	dreamRetryAfter            time.Time            // backoff gate before retrying a deferred nightly dream
-	dreamNightlyRetries        int                  // deferred nightly dream attempts used today
-	dreamRetryDay              string               // local YYYY-MM-DD for dreamNightlyRetries
-	routerWorkingSince         time.Time            // when router was first seen continuously "working"
-	routerWorkingPane          string               // pane id tied to routerWorkingSince
-	routerIdleScreen           screenMark           // static idle-looking screen observed while router reports "working"
-	routerIdleCheckedAt        time.Time            // throttle pane.read checks during stale-working detection
-	routerStaleWorking         bool                 // router is verified idle despite herdr reporting "working"
-	nowFn                      func() time.Time     // optional deterministic test clock (defaults to time.Now)
-	routerIdleSince            time.Time            // when alive router entered continuous idle/done state (Prompt Cache TTL)
-	routerBaselineTokens       int                  // first non-zero context usage observed in a freshly started router session (0 when adopted/unsampled)
-	routerBaselineKey          string               // session or pane identity bound to routerBaselineTokens
-	routerBaselineArmed        bool                 // true after Hub launches/rotates a fresh router session until its first non-zero usage is sampled
-	routerPrevUnflushed        *routerUnflushedPrev // one-shot pointer to the session rotated lightly without a memory flush
-	routerDebounceDisabled     bool                 // optional test override to bypass router delivery debounce
-	webTypingUntil             time.Time            // deadline until which Web UI reports active typing/upload
-	routerWakeCh               chan struct{}        // non-blocking wake signal for Run() on immediate/debounce-due delivery
-	routerDebounceTimer        *time.Timer          // one-shot wake timer aligned to the next router debounce deadline
-	routerDebounceDueAt        time.Time            // scheduled fire time of routerDebounceTimer
-	routineDates               map[string]string    // official routine kind → last evaluated local YYYY-MM-DD
-	proactiveState             *routineState        // cached multi-run daytime state for proactive_checkin
-	hubUpdating                bool                 // set while Hub self-update has reserved an idle restart window
-	hubRestartWaiters          int                  // count of Hub self-update restart paths currently waiting for an active dream to finish
+	routerRun                 *[2]string
+	routerLaunch              *routerLaunchConfig
+	routerCanonical           *routerCanonicalState
+	routerCanonicalLoaded     bool
+	routerWindowProbe         *routerWindowProbeCache
+	routerWorkingSince        time.Time            // when router was first seen continuously "working"
+	routerWorkingPane         string               // pane id tied to routerWorkingSince
+	routerIdleScreen          screenMark           // static idle-looking screen observed while router reports "working"
+	routerIdleCheckedAt       time.Time            // throttle pane.read checks during stale-working detection
+	routerStaleWorking        bool                 // router is verified idle despite herdr reporting "working"
+	routerIdleSince           time.Time            // when alive router entered continuous idle/done state (Prompt Cache TTL)
+	routerBaselineTokens      int                  // first non-zero context usage observed in a freshly started router session (0 when adopted/unsampled)
+	routerBaselineKey         string               // session or pane identity bound to routerBaselineTokens
+	routerBaselineArmed       bool                 // true after Hub launches/rotates a fresh router session until its first non-zero usage is sampled
+	routerPrevUnflushed       *routerUnflushedPrev // one-shot pointer to the session rotated lightly without a memory flush
+	routerNeedsBypassRelaunch bool                 // router pane missing bypass/model flags; heal once idle
+	routerBypassPane          string               // pane ID tied to routerNeedsBypassRelaunch
+	routerBypassSession       string               // session ID tied to routerNeedsBypassRelaunch
+}
+
+// workerRuntime holds per-worker and pane-level liveness, turn/prompt/ack
+// watermarks, blocked-dialog & auth-wall guards, bypass self-heal tracking,
+// retry backoff timers, transcript caches, and hibernation GC state.
+// Guarded by Super.mu except transcripts (guarded by transcriptsMu).
+type workerRuntime struct {
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
 	bypassVerified             map[string]bool      // pane → live process argv verified to have bypass/model flags
 	bypassRelaunchAt           map[string]time.Time // target (router or worker name) → last bypass self-heal relaunch
 	bypassRelaunching          map[string]bool      // worker name → in-flight lossless bypass relaunch (shields missing-pane check)
-	routerNeedsBypassRelaunch  bool                 // router pane missing bypass/model flags; heal once idle
-	routerBypassPane           string               // pane ID tied to routerNeedsBypassRelaunch
-	routerBypassSession        string               // session ID tied to routerNeedsBypassRelaunch
 	workerNeedsBypassRelaunch  map[string]bool      // worker name → pane missing bypass flags; heal once idle
-	routerDelivering           map[string]bool      // trigger IDs currently mid-flight in deliverWithLive for router
 	lastScreen                 map[string]screenMark
 	workerWatchdog             map[string]workerWatchdogState // worker → exponential stall-reminder backoff per working turn
 	transcriptsMu              sync.Mutex
 	transcripts                map[string]*transcript
-	msgWriteMu                 sync.Mutex
-	taskIndexWriteMu           sync.Mutex
-	approvalTokens             map[string]*approvalToken
-	approvalLoaded             bool
 	noAgent                    map[string]time.Time             // worker → since when its pane has had no agent in it
 	workerReadyAt              map[string]time.Time             // worker → when startAgent finished and left "starting"
 	workerSeenLive             map[string]bool                  // worker → observed alive in at least one live snapshot
@@ -163,20 +159,67 @@ type Super struct {
 	workerBgCheckAt            map[string]time.Time             // worker → when its background-task footer was last checked while waiting
 	workerBaseline             map[string]workerTurnBaseline    // worker → watermark before current turn (blocks stale resume replay)
 	workerPendingAck           map[string]pendingWorkerDelivery // worker → post-delivery consumption verification state
-	entryCache                 map[string]*Entry                // older later/pending entries resolved from SQLite
-	sayDedup                   map[string]sayReceipt            // client_msg_id → recent /api/super/say receipt
-	notifyBuf                  []notice
-	notifyAt                   time.Time
-	seenAt                     time.Time // when a page of Collie was last open in front of you
-	seenURL                    string    // where that page was, for the link in a notification
+	gc                         workerGCState
+}
 
-	secrets       *SecretStore
-	integrations  *IntegrationManager
-	feishu        *FeishuAdapter
-	feishuOnboard *feishuOnboarder
-	peers         *PeerManager
-	plugins       *LocalPluginManager
-	gc            workerGCState
+// dreamHandover tracks memory handover, nightly/manual dream consolidation,
+// scheduled routines, and hub self-update restart window gates. Guarded by Super.mu.
+type dreamHandover struct {
+	handover                  *handover         // set while the router writes its memory before a fresh session
+	pendingHandoverRetryAfter time.Time         // backoff gate before retrying auto-handover for pending router config
+	dream                     *dreamRun         // set while Collie sleeps and a dream session tidies its memory
+	activeDreamPending        bool              // persisted active_dream marker waiting for restart cleanup
+	dreamRetryAfter           time.Time         // backoff gate before retrying a deferred nightly dream
+	dreamNightlyRetries       int               // deferred nightly dream attempts used today
+	dreamRetryDay             string            // local YYYY-MM-DD for dreamNightlyRetries
+	routineDates              map[string]string // official routine kind → last evaluated local YYYY-MM-DD
+	proactiveState            *routineState     // cached multi-run daytime state for proactive_checkin
+	hubUpdating               bool              // set while Hub self-update has reserved an idle restart window
+	hubRestartWaiters         int               // count of Hub self-update restart paths currently waiting for an active dream to finish
+}
+
+// deliveryQueue tracks router delivery in-flight/ack/debounce/wake state,
+// /say deduplication, approval tokens, entry cache, away notification outbox,
+// and browser presence. Guarded by Super.mu.
+type deliveryQueue struct {
+	routerDelivering       map[string]bool         // trigger IDs currently mid-flight in deliverWithLive for router
+	routerPendingAck       []pendingRouterDelivery // post-delivery consumption verification queue for the router
+	routerAckSeq           uint64                  // monotonic id generator for pendingRouterDelivery entries
+	routerAckDelay         time.Duration           // optional test override for router post-delivery ack delay
+	routerDebounceDisabled bool                    // optional test override to bypass router delivery debounce
+	webTypingUntil         time.Time               // deadline until which Web UI reports active typing/upload
+	routerWakeCh           chan struct{}           // non-blocking wake signal for Run() on immediate/debounce-due delivery
+	routerDebounceTimer    *time.Timer             // one-shot wake timer aligned to the next router debounce deadline
+	routerDebounceDueAt    time.Time               // scheduled fire time of routerDebounceTimer
+	entryCache             map[string]*Entry       // older later/pending entries resolved from SQLite
+	sayDedup               map[string]sayReceipt   // client_msg_id → recent /api/super/say receipt
+	approvalTokens         map[string]*approvalToken
+	approvalLoaded         bool
+	notifyBuf              []notice
+	notifyAt               time.Time
+	seenAt                 time.Time // when a page of Collie was last open in front of you
+	seenURL                string    // where that page was, for the link in a notification
+}
+
+// searchSync isolates memory file I/O locks, memory metadata caching, FTS5
+// search backfill/synchronization, and SQLite WAL checkpoint scheduling so
+// heavy I/O never contends with Super.mu.
+type searchSync struct {
+	memIOMu            sync.Mutex
+	memMetaMu          sync.Mutex
+	memMeta            map[string]memMetaEntry
+	memGen             atomic.Uint64
+	msgWriteMu         sync.Mutex
+	taskIndexWriteMu   sync.Mutex
+	searchSyncMu       sync.Mutex
+	walCheckpointMu    sync.Mutex
+	lastWALPassive     time.Time
+	lastWALTruncate    time.Time
+	searchBackfillOnce sync.Once
+	searchBackfillDone chan struct{}
+	searchStop         chan struct{} // closed on shutdown to abort a running backfill
+	searchStopOnce     sync.Once
+	searchHashesInit   bool
 }
 
 type sayReceipt struct {
@@ -373,27 +416,33 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	bin = stableBin(bin, dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
-		subs:                  map[chan struct{}]bool{},
-		lastScreen:            map[string]screenMark{},
-		workerWatchdog:        map[string]workerWatchdogState{},
-		routerWakeCh:          make(chan struct{}, 1),
-		transcripts:           map[string]*transcript{},
-		noAgent:               map[string]time.Time{},
-		workerReadyAt:         map[string]time.Time{},
-		workerSeenLive:        map[string]bool{},
-		workerMissed:          map[string]int{},
-		workerRetryGen:        map[string]uint64{},
-		workerRetryTimers:     map[string]*time.Timer{},
-		workerRetryInFlight:   map[string]bool{},
-		workerRetrySentAt:     map[string]time.Time{},
-		workerTurnAt:          map[string]time.Time{},
-		workerPromptAt:        map[string]time.Time{},
-		workerBlockedActivity: map[string]workerBlockedActivity{},
-		workerBaseline:        map[string]workerTurnBaseline{},
-		workerPendingAck:      map[string]pendingWorkerDelivery{},
-		searchStop:            make(chan struct{}),
-		sayDedup:              map[string]sayReceipt{},
-		gc:                    workerGCState{startedAt: time.Now()},
+		subs: map[chan struct{}]bool{},
+		workerRuntime: workerRuntime{
+			lastScreen:            map[string]screenMark{},
+			workerWatchdog:        map[string]workerWatchdogState{},
+			transcripts:           map[string]*transcript{},
+			noAgent:               map[string]time.Time{},
+			workerReadyAt:         map[string]time.Time{},
+			workerSeenLive:        map[string]bool{},
+			workerMissed:          map[string]int{},
+			workerRetryGen:        map[string]uint64{},
+			workerRetryTimers:     map[string]*time.Timer{},
+			workerRetryInFlight:   map[string]bool{},
+			workerRetrySentAt:     map[string]time.Time{},
+			workerTurnAt:          map[string]time.Time{},
+			workerPromptAt:        map[string]time.Time{},
+			workerBlockedActivity: map[string]workerBlockedActivity{},
+			workerBaseline:        map[string]workerTurnBaseline{},
+			workerPendingAck:      map[string]pendingWorkerDelivery{},
+			gc:                    workerGCState{startedAt: time.Now()},
+		},
+		deliveryQueue: deliveryQueue{
+			routerWakeCh: make(chan struct{}, 1),
+			sayDedup:     map[string]sayReceipt{},
+		},
+		searchSync: searchSync{
+			searchStop: make(chan struct{}),
+		},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {
@@ -1244,4 +1293,173 @@ func (sp *Super) settings() Settings {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	return sp.st.Settings
+}
+
+// ---------------------------------------------------------------- narrow cross-file accessors
+
+func (sp *Super) dataDir() string {
+	if sp == nil {
+		return ""
+	}
+	return sp.dir
+}
+
+func (sp *Super) executableBin() string {
+	if sp == nil {
+		return ""
+	}
+	return sp.bin
+}
+
+func (sp *Super) hasDB() bool {
+	return sp != nil && sp.db != nil
+}
+
+func (sp *Super) loadKV(key string) (string, bool) {
+	if sp == nil || sp.db == nil || key == "" {
+		return "", false
+	}
+	var raw string
+	if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, key).Scan(&raw); err != nil {
+		return "", false
+	}
+	return raw, true
+}
+
+func (sp *Super) saveKV(key, val string) error {
+	if sp == nil || sp.db == nil {
+		return fmt.Errorf("kv store unavailable")
+	}
+	_, err := sp.db.Exec(
+		`INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+		key, val,
+	)
+	return err
+}
+
+func (sp *Super) peerManager() *PeerManager {
+	if sp == nil {
+		return nil
+	}
+	return sp.peers
+}
+
+func (sp *Super) localPlugins() *LocalPluginManager {
+	if sp == nil {
+		return nil
+	}
+	return sp.plugins
+}
+
+func (sp *Super) secretStore() *SecretStore {
+	if sp == nil {
+		return nil
+	}
+	return sp.secrets
+}
+
+func (sp *Super) redactSecret(s string) string {
+	if sp == nil || sp.secrets == nil {
+		return s
+	}
+	return sp.secrets.Redact(s)
+}
+
+func (sp *Super) memoryGeneration() uint64 {
+	if sp == nil {
+		return 0
+	}
+	return sp.memGen.Load()
+}
+
+func (sp *Super) markChanged() {
+	if sp == nil {
+		return
+	}
+	sp.mu.Lock()
+	sp.changed()
+	sp.mu.Unlock()
+}
+
+func (sp *Super) feishuOwnerDisplayName() (string, bool) {
+	if sp == nil || sp.feishu == nil {
+		return "", false
+	}
+	return sp.feishu.ownerDisplayName(), true
+}
+
+func (sp *Super) effectiveRouterKind() string {
+	if sp == nil {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.effectiveRouterSettingsLocked().RouterKind
+}
+
+func (sp *Super) engineOverride(canonKind string) (EngineLaunchOverride, bool) {
+	if sp == nil {
+		return EngineLaunchOverride{}, false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return EngineLaunchOverride{}, false
+	}
+	raw, exists := sp.st.Settings.EngineOverrides[canonKind]
+	if !exists || strings.TrimSpace(raw.Command) == "" {
+		return EngineLaunchOverride{}, false
+	}
+	return EngineLaunchOverride{
+		Command:           raw.Command,
+		Args:              slices.Clone(raw.Args),
+		Env:               cloneStringMap(raw.Env),
+		DetectAs:          raw.DetectAs,
+		QuotaKind:         raw.QuotaKind,
+		ContextWindow:     raw.ContextWindow,
+		AutoCompactWindow: raw.AutoCompactWindow,
+		CacheTTL:          raw.CacheTTL,
+	}, true
+}
+
+func (sp *Super) activeThreadSubscribers(thread string) []string {
+	if sp == nil || thread == "" {
+		return nil
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return nil
+	}
+	th := sp.st.Threads[thread]
+	if th == nil || len(th.Subscribers) == 0 {
+		return nil
+	}
+	var active []string
+	for _, sub := range th.Subscribers {
+		if w := sp.st.Workers[sub]; w != nil && !w.Ended {
+			active = append(active, sub)
+		}
+	}
+	return active
+}
+
+func (sp *Super) notebookSnapshot(now time.Time) (entries []*Entry, pending []PendingItem, workers []*Worker, timers []*Timer, memDir string) {
+	if sp == nil {
+		return nil, nil, nil, nil, ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st != nil {
+		entries = append([]*Entry(nil), sp.st.Entries...)
+		pending = sp.pendingLocked(now)
+		workers = make([]*Worker, 0, len(sp.st.Workers))
+		for _, wk := range sp.st.Workers {
+			cp := *wk
+			workers = append(workers, &cp)
+		}
+		timers = sortedTimers(sp.st.Timers)
+	}
+	memDir = sp.memDir()
+	return entries, pending, workers, timers, memDir
 }
