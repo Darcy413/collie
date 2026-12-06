@@ -2724,16 +2724,17 @@
       }
     }
     const wdDr = $("#worker-drawer");
-    const wdPop = $("#wd-more-menu");
-    if (wdDr?.hidden && wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
-      try {
-        releasePopoverClosePin(wdPop);
-        wdPop._skipClosePin = true;
-        wdPop.hidePopover?.();
-      } catch {}
-      finally {
-        wdPop._skipClosePin = false;
-        wdPop.classList?.remove("is-open");
+    for (const wdPop of [$("#wd-more-menu"), $("#wd-topic-menu")]) {
+      if (wdDr?.hidden && wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
+        try {
+          releasePopoverClosePin(wdPop);
+          wdPop._skipClosePin = true;
+          wdPop.hidePopover?.();
+        } catch {}
+        finally {
+          wdPop._skipClosePin = false;
+          wdPop.classList?.remove("is-open");
+        }
       }
     }
     if (view === "collie" && colEl && !document.hidden) {
@@ -3072,7 +3073,7 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && sideOverlayOpen && !e.isComposing && e.keyCode !== 229) {
-      const pop = [$("#quota-popover"), $("#wd-more-menu")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
+      const pop = [$("#quota-popover"), $("#wd-more-menu"), $("#wd-topic-menu")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx || pop) return;
       e.preventDefault(); e.stopImmediatePropagation?.();
       setSideOverlayOpen(false, { restoreFocus: true });

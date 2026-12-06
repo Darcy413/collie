@@ -353,11 +353,11 @@ for (const w of [390, 768]) {
   const modEv = getEl("#auto-body").dispatch("click", { target: memEnded, button: 0, metaKey: true });
   assert.equal(modEv.defaultPrevented, false, "Cmd+Click leaves native link behavior alone");
 
-  // Clicking #wd-mp-thread while drawer is open over #/auto cleanly routes to #/collie + opens #thread-drawer
-  getEl("#wd-mp-thread").dataset.wdThread = "e1";
-  getEl("#wd-mp-thread").dispatch("click");
-  assert.equal(T.getView(), "collie", "#wd-mp-thread from #/auto transitions to #/collie");
-  assert.equal(T.getActiveThreadRoot(), "e1", "#wd-mp-thread opens linked thread drawer");
+  // Clicking topbar #wd-topic-btn while drawer is open over #/auto cleanly routes to #/collie + opens #thread-drawer
+  T.openWorkerDrawer({ worker: "done-worker", histId: "h-ended-1", fromThreadRoot: "e1", immediate: true });
+  getEl("#wd-topic-btn").dispatch("click");
+  assert.equal(T.getView(), "collie", "#wd-topic-btn from #/auto transitions to #/collie");
+  assert.equal(T.getActiveThreadRoot(), "e1", "#wd-topic-btn opens linked thread drawer");
   T.closeThreadDrawer({ immediate: true });
 }
 

@@ -338,7 +338,16 @@ func (s *Server) watchEndings(ctx context.Context) {
 					title = old.Title
 				}
 			}
-			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: title, Name: a.Name, Label: label, Session: a.Session}}
+			model, effort := strings.TrimSpace(a.Model), cleanEffortForView(a.Effort)
+			if a.Run != nil {
+				if model == "" {
+					model = strings.TrimSpace(a.Run[0])
+				}
+				if effort == "" {
+					effort = cleanEffortForView(a.Run[1])
+				}
+			}
+			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: title, Name: a.Name, Label: label, Model: model, Effort: effort, Session: a.Session}}
 			s.forgetSession(kind, a.Machine, a.Session)
 		}
 		for id, p := range prev {

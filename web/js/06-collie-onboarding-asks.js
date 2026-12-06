@@ -368,34 +368,14 @@
     return cached?.models?.length ? cached : (cur || { models: [], default: "" });
   }
   function onbHumanModelId(raw) {
-    // Strip generic provider/namespace prefixes (e.g. "gateway:42:model-id") before formatting.
-    const tail = String(raw || "").split("/").pop().trim();
-    const stripped = tail.replace(/^(?:[a-z0-9][a-z0-9._-]*:\d+:)+/i, "").trim() || tail;
-    const id = stripped.replace(/_/g, "-").trim();
-    if (!id) return "";
-    const EFFORT_WORDS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
-    const ACRONYM = { gpt: "GPT", xhigh: "XHigh" };
-    const tokens = id.split("-").filter(Boolean);
-    let effort = "";
-    if (tokens.length > 1 && EFFORT_WORDS.has(tokens[tokens.length - 1].toLowerCase())) {
-      effort = tokens.pop().toLowerCase();
-    }
-    const pretty = tokens.map((tok) => {
-      const low = tok.toLowerCase();
-      if (ACRONYM[low]) return ACRONYM[low];
-      if (/^\d+(\.\d+)*$/.test(tok)) return tok;
-      return tok.charAt(0).toUpperCase() + tok.slice(1);
-    }).join(" ");
-    if (!pretty) return id;
-    if (!effort) return pretty;
-    const effortLabel = ACRONYM[effort] || effort.charAt(0).toUpperCase() + effort.slice(1);
-    return `${pretty} (${effortLabel})`;
+    return friendlyModelDisplay(raw, { keepEffortInName: true }).name;
   }
   function onbModelLabel(kind, modelId) {
     const info = onbModelInfo(kind);
-    const m = (info.models || []).find((x) => x.id === modelId);
-    if (m && m.label) return m.label;
-    if (modelId) return onbHumanModelId(modelId);
+    if (modelId) {
+      const fm = friendlyModelDisplay(modelId, { info, kind, keepEffortInName: true });
+      if (fm.name) return fm.name;
+    }
     return defaultModelName(info) || tx("collie.onb.modelDefault", "默认模型");
   }
   function onbDefaultModelId(kind) {
@@ -405,7 +385,8 @@
   }
   function onbDefaultModelLabel(kind) {
     const info = onbModelInfo(kind);
-    return defaultModelName(info) || (info.models || [])[0]?.label || tx("collie.onb.modelDefault", "默认模型");
+    const m0 = (info.models || [])[0];
+    return defaultModelName(info) || (m0 ? friendlyCatalogModelName(m0) : "") || tx("collie.onb.modelDefault", "默认模型");
   }
   function onbPreferredModel(kind) {
     if (onb.selectedKind === kind && onb.selectedModel) return onb.selectedModel;
@@ -602,7 +583,8 @@
         const on = m.id === rm.modelId, isRec = quick.rec.id === m.id;
         const recTag = isRec ? `<span class="ready-model-rec">${esc(quick.rec.fast ? tx("collie.onb.fastRecTag", "快 · 推荐") : tx("collie.onb.recPill", "推荐"))}</span>` : "";
         const ttl = isRec && quick.rec.fast ? ` title="${esc(tx("collie.onb.fastRecTitle", "推荐快速档"))}"` : "";
-        return `<button type="button" class="ready-model-chip${onb.readySavingModel === m.id ? " is-saving" : ""}${isRec ? " is-rec" : ""}" role="radio" aria-checked="${on}" tabindex="${on || (!hasChk && !i) ? 0 : -1}" data-onb-ready-model="${esc(m.id)}"${ttl}${busy ? " disabled" : ""}>${on ? chk : ""}<span class="ready-model-name">${esc(m.label || onbHumanModelId(m.id))}</span>${recTag}</button>`;
+        const dispM = friendlyCatalogModelName(m) || m.id;
+        return `<button type="button" class="ready-model-chip${onb.readySavingModel === m.id ? " is-saving" : ""}${isRec ? " is-rec" : ""}" role="radio" aria-checked="${on}" tabindex="${on || (!hasChk && !i) ? 0 : -1}" data-onb-ready-model="${esc(m.id)}"${ttl}${busy ? " disabled" : ""}>${on ? chk : ""}<span class="ready-model-name">${esc(dispM)}</span>${recTag}</button>`;
       }).join("");
       const more = quick.hasMore ? `<button type="button" class="ready-model-more" data-onb-open-pop>${esc(tx("collie.onb.moreModels", "更多"))}</button>` : "";
       quickHtml = `<div class="ready-models-row"><div class="ready-models" role="radiogroup" aria-label="${esc(tx("collie.onb.readyModelsAria", "常用模型快选"))}">${chips}</div>${more}</div>`;
@@ -646,7 +628,7 @@
       const chips = selected ? `<div class="engine-models-bar" role="group" aria-label="${esc(tx("collie.onb.modelAria", "{engine} 推荐模型", { engine: eng.label || onbEngineName(kind) }))}">
             <span class="engine-models-label">${esc(tx("collie.onb.modelLabel", "模型"))}</span>
             ${models.length ? models.map((m) => `
-            <button type="button" class="model-chip" data-onb-model="${esc(kind + ":" + m.id)}" aria-pressed="${(onb.selectedModel || activeId) === m.id}">${esc(m.label || m.id)}</button>`).join("")
+            <button type="button" class="model-chip" data-onb-model="${esc(kind + ":" + m.id)}" title="${esc(m.id)}" aria-pressed="${(onb.selectedModel || activeId) === m.id}">${esc(friendlyCatalogModelName(m) || m.id)}</button>`).join("")
         : `<button type="button" class="model-chip" data-onb-model="${esc(kind + ":")}" aria-pressed="true">${esc(tx("collie.onb.modelDefault", "默认模型"))}</button>`}
           </div>` : "";
       return `
@@ -1948,9 +1930,14 @@
                 dlLabel = mSp ? mSp[1] : locEv(e.text);
               }
               const intentTip = w?.task ? extractCleanIntent(w.task, dlLabel) : "";
+              const dispBadge = renderEngineModelBadge({
+                kind: w?.kind || liveA?.kind || past?.kind || "",
+                run: resolveWorkerRunTuple(liveA, w, past),
+                machine: liveA?.machine ?? w?.machine ?? past?.machine ?? "",
+              });
               const tipParts = [
                 e.ref && dlLabel !== e.ref ? `${dlLabel} (${e.ref})` : dlLabel,
-                w?.kind ? (KIND_LABEL[w.kind] || w.kind) : "",
+                dispBadge.tip || (w?.kind ? engineDisplayName(w.kind) : ""),
                 intentTip,
                 whenStr,
               ].filter(Boolean);
@@ -3184,8 +3171,6 @@
     if (idea) { $("#super-input").value = idea; grow($("#super-input")); $("#super-input").focus(); }
   });
 
-  const EFFORT_ZH = { off: "关闭", none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", auto: "自动" };
-  const EFFORT_LABEL = new Proxy(EFFORT_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("effort." + p, t[p]) : t[p]; } });
   const AGY_EFFORT_RE = /-(low|medium|high|xhigh|max)$/i;
   const PI_THINKING_SUFFIX_RE = /:(off|minimal|low|medium|high|xhigh|max|auto)$/i;
   function agyRejectsEffort(model) {
@@ -3205,8 +3190,7 @@
   function defaultModelName(info) {
     const def = info?.default || "";
     if (!def) return "";
-    const m = (info?.models || []).find((x) => x.id === def);
-    return m?.label || def.split("/").pop();
+    return friendlyModelDisplay(def, { info, keepEffortInName: true }).name || def.split("/").pop();
   }
   function normModelKind(kind) {
     const k = String(kind || "").trim();
@@ -3217,23 +3201,27 @@
   }
   function formatRunModelDisplay(run, kind, info = {}) {
     let [model, effort] = run;
+    model = String(model || "").trim();
+    if (model.toLowerCase() === "default") model = "";
+    effort = normalizeEffortValue(effort);
     const own = !model;
-    if (own) model = info.default || "";
-    if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) {
-      effort = info.default_effort;
+    if (own) {
+      model = String(info.default || "").trim();
+      if (model.toLowerCase() === "default") model = "";
     }
-    let name = (info.models || []).find((m) => m.id === model)?.label || model.split("/").pop();
-    const b = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
-    if (b && EFFORT_LABEL[b[2].toLowerCase()]) { name = b[1]; effort ||= b[2].toLowerCase(); }
-    const modelMain = model ? name + (own ? tx("common.defaultParen", "（默认）") : "") : tx("common.defaultModel", "默认模型");
-    const modelEffort = effort ? tx("effort.prefix", "思考 {v}", { v: EFFORT_LABEL[effort] || effort }) : "";
-    const modelStr = modelEffort ? `${modelMain} · ${modelEffort}` : modelMain;
-    return { model, effort, own, modelMain, modelEffort, modelStr };
+    if (!effort && info.default_effort && effortsFor(info, kind, model).includes(info.default_effort)) {
+      effort = normalizeEffortValue(info.default_effort);
+    }
+    const fm = model ? friendlyModelDisplay(model, { info, kind, effort, keepEffortInName: false }) : { name: "", effort, rawId: "" };
+    const modelName = fm.name;
+    if (!effort && fm.effort) effort = fm.effort;
+    const effortLabel = compactEffortLabel(effort);
+    const modelMain = modelName ? modelName + (own ? tx("common.defaultParen", "（默认）") : "") : tx("common.defaultModel", "默认模型");
+    const modelEffort = effortLabel;
+    const modelStr = modelName ? (effortLabel ? `${modelName} · ${effortLabel}` : modelName) : (effortLabel || modelMain);
+    const modelTitle = [engineDisplayName(kind), model || modelName, effortLabel].filter(Boolean).join(" · ");
+    return { model, rawModel: model, effort, own, modelName, modelMain, modelEffort, modelStr, modelTitle };
   }
-  const MODEL_INFO_TTL_MS = 10 * 60 * 1000;
-  const modelInfo = {};
-  const modelInfoResolved = {};
-  const modelInfoAt = {};
   function emptyModelInfo(kind) {
     const k = normModelKind(kind);
     return {
@@ -3317,7 +3305,7 @@
     const defMachineObj = ms.find((m) => m.id === d.machine);
     const defMachineName = defMachineObj ? machineDisplay(defMachineObj) : (d.machine || tx("common.localMachine", "本机"));
     const defKindLabel = pluginLabelOf(d.kind) || "Claude";
-    const defModelShort = d.model ? d.model.split("/").pop() : tx("common.defaultModel", "默认模型");
+    const defModelShort = d.model ? (friendlyModelDisplay(d.model, { kind: d.kind, keepEffortInName: true }).name || d.model.split("/").pop()) : tx("common.defaultModel", "默认模型");
     const defParts = [ms.length > 1 ? defMachineName : "", defKindLabel, defModelShort].filter(Boolean);
     const fallbackDesc = tx("collie.dispatchFallbackTip", "按记忆偏好优先，未命中时兜底：{parts}（点击可临时指定本次派活目标）", { parts: defParts.join(" · ") });
 
@@ -3543,11 +3531,14 @@
     if (seq !== chipSeq) return;
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
-    const short = (id) => id.split("/").pop();
+    const dispOf = (m) => friendlyCatalogModelName(m);
     const mark = (v, dv) => (v === dv ? tx("collie.defaultSuffixDot", " · 默认") : "");
     const defName = defaultModelName(info);
     let html = d.model ? "" : `<option value="" data-short="${esc(defName ? tx("collie.defaultModelShort", "默认 · {name}", { name: defName }) : tx("common.defaultModel", "默认模型"))}" data-sub="${esc(defName ? tx("collie.nowModelDefault", "现在是 {name} · 默认", { name: defName }) : tx("collie.agentOwnSettingDot", "agent 自己的设置 · 默认"))}">${esc(tx("common.default", "默认"))}</option>`;
-    html += list.map((m) => `<option value="${esc(m.id)}" data-short="${esc(m.label && m.label.length <= 24 ? m.label : short(m.id))}" data-sub="${esc((m.label && m.label !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("");
+    html += list.map((m) => {
+      const disp = dispOf(m);
+      return `<option value="${esc(m.id)}" data-short="${esc(disp)}" data-sub="${esc((disp !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${esc(disp)}</option>`;
+    }).join("");
     if (mSel._html !== html) { mSel._html = html; mSel.innerHTML = html; }
     mSel.value = model;
     const effs = effortsFor(info, t.kind, model);
@@ -3569,7 +3560,7 @@
     lastTargetEffState.hideEff = hideEff;
     lastTargetEffState.eff = eff;
     lastTargetEffState.defOwn = defOwn;
-    lastTargetEffState.modelLabel = model ? (pickedModelObj?.label && pickedModelObj.label.length <= 24 ? pickedModelObj.label : short(model)) : "";
+    lastTargetEffState.modelLabel = model ? dispOf(pickedModelObj || { id: model }) : "";
     updateDispatchBar();
   }
   const pick = (o) => { target = { ...(target || {}), ...o }; };

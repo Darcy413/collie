@@ -1903,8 +1903,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/02-sidebar-routing.js -> js/16-notebook.js : _lastCollieTopH":                            true,
 	"js/03-collie-header.js -> js/05-collie-search.js : closeSuperSearchFn":                      true,
 	"js/03-collie-header.js -> js/05-collie-search.js : superSearchOpen":                         true,
-	"js/03-collie-header.js -> js/06-collie-onboarding-asks.js : EFFORT_LABEL":                   true,
-	"js/03-collie-header.js -> js/06-collie-onboarding-asks.js : modelInfoResolved":              true,
 	"js/03-collie-header.js -> js/06-collie-onboarding-asks.js : onb":                            true,
 	"js/03-collie-header.js -> js/07-automation-integrations.js : autoCache":                     true,
 	"js/03-collie-header.js -> js/11-sessions-prefs-devices.js : updateFlow":                     true,

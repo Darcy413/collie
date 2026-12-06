@@ -75,8 +75,8 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
     "glyphHtml: engineGlyph(kind),",
     "glyphHtml: engineGlyph(e.kind),",
     "glyphHtml: engineGlyph(h.kind),",
-    '<span class="glyph">${engineGlyph(e.kind)}</span>',
-    '<span class="glyph">${engineGlyph(h.kind)}</span>',
+    ">${engineGlyph(e.kind)}</span>",
+    ">${engineGlyph(h.kind)}</span>",
     'const optIcon = (o) => o.dataset.glyph ?',
     '<span class="pi" aria-hidden="true">${engineGlyph(o.dataset.glyph)}</span>',
   ]) {

@@ -11,17 +11,17 @@
   const wdPopoutBtn = $("#wd-popout");
   const wdWidenBtn = $("#wd-widen");
   const wdCloseBtn = $("#wd-close");
+  const wdTopicBtn = $("#wd-topic-btn");
+  const wdTopicLabel = $("#wd-topic-label");
+  const wdTopicCount = $("#wd-topic-count");
+  const wdTopicMenu = $("#wd-topic-menu");
+  const wdTopicList = $("#wd-topic-list");
   const wdMoreBtn = $("#wd-more-btn");
   const wdMoreMenu = $("#wd-more-menu");
   const wdMpInfo = $("#wd-mp-info");
-  const wdMpTags = $("#wd-mp-tags");
-  const wdMpMeta = $("#wd-mp-meta");
-  const wdMpSummary = $("#wd-mp-summary");
   const wdMpCwd = $("#wd-mp-cwd");
   const wdMpCwdText = $("#wd-mp-cwd-text");
   const wdMpInfoSep = $("#wd-mp-info-sep");
-  const wdMpInterject = $("#wd-mp-interject");
-  const wdMpThread = $("#wd-mp-thread");
   const wdMpScreen = $("#wd-mp-screen");
   const wdMpScreenLabel = $("#wd-mp-screen-label");
   const wdMpLog = $("#wd-mp-log");
@@ -116,30 +116,23 @@
   let wdShowRaw = false;
   let wdPeekMode = "";
   let wdMoreClosedAt = 0;
+  let wdTopicClosedAt = 0;
+  let wdLinkedThreads = [];
+  let wdLinkedTopicsSig = "";
   let wdModelKey = "";
-  // Compact model name for the drawer header's second line (status · engine · model).
+  // Compact model & effort for the drawer header's second line (status · [icon] model · effort).
   let wdHeaderModel = "";
-  const WD_ENGINE_LABEL = { claude: "Claude", codex: "Codex", "windows-codex": "Windows Codex", agy: "Antigravity", antigravity: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
+  let wdHeaderRawModel = "";
+  let wdHeaderEffort = "";
+  let wdHeaderModelInfo = null;
   function wdEngineShortLabel(kind) {
-    const raw = String(kind || "").trim();
-    if (!raw) return "";
-    const k = normModelKind(raw);
-    const lbl = WD_ENGINE_LABEL[k] || WD_ENGINE_LABEL[raw] || pluginLabelOf(k) || raw;
-    return lbl ? lbl.charAt(0).toUpperCase() + lbl.slice(1) : "";
-  }
-  // Model segment is dropped when the worker has no model of its own (placeholder only);
-  // syncWdStatusLine also drops it when the name merely repeats the engine label.
-  function wdHeaderModelName(disp) {
-    if (!disp || !disp.model) return "";
-    // Keep the （默认） suffix so the header states whether the worker runs the
-    // catalog default rather than a model explicitly picked for it.
-    return String(disp.modelMain || "").trim();
+    return engineDisplayName(kind);
   }
   function wdShortErrText(err) {
     const first = String(err || "").split(/\r?\n/)[0].replace(/\s+/g, " ").trim();
     return first.length > 28 ? first.slice(0, 28).trimEnd() + "…" : first;
   }
-  const wdMoreState = { kindLabel: "", isCollieWorker: false, workerName: "", dispTitle: "", modelText: "", cwdText: "", rawCwd: "", summaryText: "" };
+  const wdMoreState = { cwdText: "", rawCwd: "" };
   let wdLastStatusCtx = null;
   let wdComposerCtrl = null;
   let wdTerm = null;
@@ -636,93 +629,147 @@
   function supportsWdMoreAnchor() {
     return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area: block-end");
   }
-  function isWdMoreOpen() {
-    if (!wdMoreMenu) return false;
-    return !!(wdMoreMenu.matches?.(":popover-open") || wdMoreMenu.classList?.contains(":popover-open") || wdMoreMenu.classList?.contains("is-open"));
+  function isWdPopOpen(pop) {
+    return !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open") || pop.classList?.contains("is-open")));
   }
-  function clearWdMoreInlinePos() {
-    if (!wdMoreMenu?.style) return;
-    if (wdMoreMenu._closePin) return;
-    wdMoreMenu.style.top = "";
-    wdMoreMenu.style.right = "";
-    wdMoreMenu.style.left = "";
+  function clearWdPopInlinePos(pop) {
+    if (!pop?.style || pop._closePin) return;
+    pop.style.top = ""; pop.style.right = ""; pop.style.left = "";
   }
-  function positionWdMoreMenuFallback() {
-    if (!wdMoreMenu || !wdMoreBtn) return;
-    if (supportsWdMoreAnchor()) {
-      clearWdMoreInlinePos();
-      return;
-    }
-    const tr = wdMoreBtn.getBoundingClientRect?.();
+  function positionWdPopFallback(pop, btn, estH) {
+    if (!pop || !btn) return;
+    if (supportsWdMoreAnchor()) { clearWdPopInlinePos(pop); return; }
+    const tr = btn.getBoundingClientRect?.();
     if (!tr || !tr.width) return;
-    const vw = window.innerWidth || 390;
-    const vh = window.innerHeight || 844;
-    const popH = wdMoreMenu.offsetHeight || 220;
+    const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
+    const popH = pop.offsetHeight || estH;
     const right = Math.max(12, Math.round(vw - tr.right));
     let top = Math.round(tr.bottom + 6);
-    if (top + popH > vh - 12 && tr.top - 6 - popH >= 12) {
-      top = Math.round(tr.top - 6 - popH);
-    } else {
-      top = Math.max(12, Math.min(top, vh - popH - 12));
-    }
-    wdMoreMenu.style.left = "auto";
-    wdMoreMenu.style.right = right + "px";
-    wdMoreMenu.style.top = top + "px";
+    if (top + popH > vh - 12 && tr.top - 6 - popH >= 12) top = Math.round(tr.top - 6 - popH);
+    else top = Math.max(12, Math.min(top, vh - popH - 12));
+    pop.style.left = "auto"; pop.style.right = right + "px"; pop.style.top = top + "px";
   }
-  function closeWdMoreMenu(opts = {}) {
-    if (!wdMoreMenu) return;
+  function closeWdPop(pop, opts = {}) {
+    if (!pop) return;
     const immediate = !!opts.immediate;
-    const wasOpen = isWdMoreOpen();
-    if (immediate) releasePopoverClosePin(wdMoreMenu);
+    const wasOpen = isWdPopOpen(pop);
+    if (immediate) releasePopoverClosePin(pop);
     if (wasOpen) {
-      if (immediate) {
-        wdMoreMenu._skipClosePin = true;
-      } else {
-        pinPopoverForClose(wdMoreMenu);
-      }
-      if (typeof wdMoreMenu.hidePopover === "function") {
-        try { wdMoreMenu.hidePopover(); } catch {}
-      }
-      if (immediate) {
-        wdMoreMenu._skipClosePin = false;
-        releasePopoverClosePin(wdMoreMenu);
-      }
+      if (immediate) pop._skipClosePin = true;
+      else pinPopoverForClose(pop);
+      if (typeof pop.hidePopover === "function") { try { pop.hidePopover(); } catch {} }
+      if (immediate) { pop._skipClosePin = false; releasePopoverClosePin(pop); }
     }
-    wdMoreMenu.classList?.remove("is-open");
-    clearWdMoreInlinePos();
+    pop.classList?.remove("is-open");
+    clearWdPopInlinePos(pop);
+  }
+  const isWdMoreOpen = () => isWdPopOpen(wdMoreMenu);
+  const clearWdMoreInlinePos = () => clearWdPopInlinePos(wdMoreMenu);
+  const positionWdMoreMenuFallback = () => positionWdPopFallback(wdMoreMenu, wdMoreBtn, 220);
+  function closeWdMoreMenu(opts = {}) {
+    closeWdPop(wdMoreMenu, opts);
     wdMoreBtn?.setAttribute("aria-expanded", "false");
     disarmInterrupt("worker-more");
   }
+  const isWdTopicMenuOpen = () => isWdPopOpen(wdTopicMenu);
+  const clearWdTopicInlinePos = () => clearWdPopInlinePos(wdTopicMenu);
+  const positionWdTopicMenuFallback = () => positionWdPopFallback(wdTopicMenu, wdTopicBtn, 180);
+  function closeWdTopicMenu(opts = {}) {
+    closeWdPop(wdTopicMenu, opts);
+    if (wdLinkedThreads.length >= 2) wdTopicBtn?.setAttribute("aria-expanded", "false");
+    else wdTopicBtn?.removeAttribute("aria-expanded");
+  }
+  function syncWdLinkedTopics(threads) {
+    const list = Array.isArray(threads) ? threads.filter((t) => t && t.rootId) : [];
+    wdLinkedThreads = list;
+    const fallbackLbl = tx("worker.linkedThread", "关联话题");
+    const sig = `${curLang()}|` + list.map((t) => `${t.rootId}:${t.title || ""}:${t.latestAt || 0}:${t.topicMatch ? 1 : 0}`).join("\n");
+    if (!list.length) {
+      if (isWdTopicMenuOpen()) closeWdTopicMenu({ immediate: true });
+      if (wdTopicBtn) {
+        wdTopicBtn.hidden = true;
+        wdTopicBtn.dataset.wdThread = "";
+        wdTopicBtn.removeAttribute("popovertarget");
+        wdTopicBtn.removeAttribute("aria-expanded");
+        wdTopicBtn.removeAttribute("aria-controls");
+        wdTopicBtn.title = "";
+        wdTopicBtn.removeAttribute("aria-label");
+      }
+      if (wdTopicLabel) setText(wdTopicLabel, "");
+      if (wdTopicCount) { setText(wdTopicCount, ""); wdTopicCount.hidden = true; }
+      if (wdTopicList) setHTML(wdTopicList, "");
+      wdLinkedTopicsSig = "";
+      return;
+    }
+    const primary = list[0];
+    const primaryTitle = String(primary.title || "").trim() || fallbackLbl;
+    const multi = list.length >= 2;
+    if (!multi && isWdTopicMenuOpen()) closeWdTopicMenu({ immediate: true });
+    if (wdTopicBtn) {
+      wdTopicBtn.hidden = false;
+      wdTopicBtn.dataset.wdThread = multi ? "" : primary.rootId;
+      if (multi) {
+        if (wdTopicBtn.getAttribute("popovertarget") !== "wd-topic-menu") wdTopicBtn.setAttribute("popovertarget", "wd-topic-menu");
+        if (wdTopicBtn.getAttribute("aria-controls") !== "wd-topic-menu") wdTopicBtn.setAttribute("aria-controls", "wd-topic-menu");
+        wdTopicBtn.setAttribute("aria-expanded", isWdTopicMenuOpen() ? "true" : "false");
+      } else {
+        wdTopicBtn.removeAttribute("popovertarget");
+        wdTopicBtn.removeAttribute("aria-controls");
+        wdTopicBtn.removeAttribute("aria-expanded");
+      }
+      const btnTip = multi
+        ? tx("worker.linkedTopicsTitle", "共 {n} 个关联话题：{title}", { n: list.length, title: primaryTitle })
+        : tx("worker.openLinkedTopicTitle", "打开关联话题：{title}", { title: primaryTitle });
+      if (wdTopicBtn.title !== btnTip) wdTopicBtn.title = btnTip;
+      if (wdTopicBtn.getAttribute("aria-label") !== btnTip) wdTopicBtn.setAttribute("aria-label", btnTip);
+    }
+    if (wdTopicLabel) setText(wdTopicLabel, primaryTitle);
+    if (wdTopicCount) {
+      if (multi) {
+        setText(wdTopicCount, `+${list.length - 1}`);
+        wdTopicCount.hidden = false;
+      } else {
+        setText(wdTopicCount, "");
+        wdTopicCount.hidden = true;
+      }
+    }
+    if (wdTopicList && sig !== wdLinkedTopicsSig) {
+      wdLinkedTopicsSig = sig;
+      if (multi) {
+        const html = list.map((t, idx) => {
+          const ttl = String(t.title || "").trim() || fallbackLbl;
+          const timeTxt = t.latestAt ? when(t.latestAt) : "";
+          return `<button type="button" class="wd-topic-item${idx === 0 ? " is-primary" : ""}" data-wd-thread-root="${esc(t.rootId)}" title="${esc(ttl)}"><span class="wd-topic-item-title">${esc(ttl)}</span>${timeTxt ? `<span class="wd-topic-item-meta">${esc(timeTxt)}</span>` : ""}</button>`;
+        }).join("");
+        setHTML(wdTopicList, html);
+      } else {
+        setHTML(wdTopicList, "");
+      }
+    }
+  }
+  function syncWdMoreSep() {
+    if (!wdMpInfoSep) return;
+    const hasInfo = !!wdMoreState.cwdText;
+    const hasBelow = !!(
+      (wdMpScreen && !wdMpScreen.hidden)
+      || (wdMpLog && !wdMpLog.hidden)
+      || (wdMpWiden && !wdMpWiden.hidden)
+      || (wdMpPopout && !wdMpPopout.hidden)
+      || (wdMpDangerGroup && !wdMpDangerGroup.hidden)
+    );
+    const showSep = hasInfo && hasBelow;
+    if (wdMpInfoSep.hidden !== !showSep) wdMpInfoSep.hidden = !showSep;
+  }
   function syncWdMoreMenuInfo() {
     if (!wdMoreMenu) return;
-    const tags = [];
-    if (wdMoreState.kindLabel) tags.push({ cls: "wd-mp-tag", text: wdMoreState.kindLabel });
-    if (wdMoreState.isCollieWorker) tags.push({ cls: "wd-mp-tag is-role", text: tx("side.byCollie", "Collie 派出") });
-    if (wdMoreState.workerName && wdMoreState.workerName !== wdMoreState.dispTitle) {
-      tags.push({ cls: "wd-mp-tag is-slug mono", text: wdMoreState.workerName });
-    }
-    if (wdMpTags) {
-      const tagsHtml = tags.map((t) => `<span class="${t.cls}">${esc(t.text)}</span>`).join("");
-      setHTML(wdMpTags, tagsHtml);
-      if (wdMpTags.hidden !== !tags.length) wdMpTags.hidden = !tags.length;
-    }
-    const metaStr = wdMoreState.modelText || "";
-    if (wdMpMeta) {
-      setText(wdMpMeta, metaStr);
-      if (wdMpMeta.hidden !== !metaStr) wdMpMeta.hidden = !metaStr;
-    }
-    if (wdMpSummary) {
-      setText(wdMpSummary, wdMoreState.summaryText || "");
-      if (wdMpSummary.hidden !== !wdMoreState.summaryText) wdMpSummary.hidden = !wdMoreState.summaryText;
-    }
     if (wdMpCwd && wdMpCwdText) {
       setText(wdMpCwdText, wdMoreState.cwdText || "");
       if (wdMpCwd.dataset.cwd !== (wdMoreState.rawCwd || "")) wdMpCwd.dataset.cwd = wdMoreState.rawCwd || "";
       if (wdMpCwd.hidden !== !wdMoreState.cwdText) wdMpCwd.hidden = !wdMoreState.cwdText;
     }
-    const hasInfo = !!(tags.length || metaStr || wdMoreState.summaryText || wdMoreState.cwdText);
+    const hasInfo = !!wdMoreState.cwdText;
     if (wdMpInfo && wdMpInfo.hidden !== !hasInfo) wdMpInfo.hidden = !hasInfo;
-    if (wdMpInfoSep && wdMpInfoSep.hidden !== !hasInfo) wdMpInfoSep.hidden = !hasInfo;
+    syncWdMoreSep();
   }
   function curWdMode() {
     if (!wdPaneId || !find(wdPaneId)) return "chat";
@@ -791,9 +838,6 @@
       wdInterruptBtn.hidden = !isLive;
       if (!isLive) disarmInterrupt("worker");
     }
-    if (wdMpInterject) {
-      wdMpInterject.hidden = !isLive;
-    }
     if (wdMpScreen) {
       const canToggleScreen = isLive && !isWdShell();
       wdMpScreen.hidden = !canToggleScreen;
@@ -817,6 +861,7 @@
     if (!isLive) disarmInterrupt("worker-more");
     syncWdStopUI();
     syncWorkerWidenUI();
+    syncWdMoreSep();
     if (wdBarEl) wdBarEl.hidden = !showModeBar;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.toggle("has-bar", !!showModeBar);
     syncWdSummaryBar();
@@ -1441,8 +1486,10 @@
       wdModelEl.textContent = "";
       wdModelEl.title = "";
     }
-    wdMoreState.modelText = "";
     wdHeaderModel = "";
+    wdHeaderRawModel = "";
+    wdHeaderEffort = "";
+    wdHeaderModelInfo = null;
     if (syncMenu) syncWdMoreMenuInfo();
     syncWdStatusLine();
   }
@@ -1451,7 +1498,7 @@
     if (wdModelEl) wdModelEl._key = "";
     clearWdModelDisplay(syncMenu);
   }
-  function applyWdModelDisplay(disp) {
+  function applyWdModelDisplay(disp, info = null) {
     if (wdModelEl) {
       if (disp.modelEffort) {
         setHTML(wdModelEl, `<span class="wd-model-name">${esc(disp.modelMain)}</span><span class="wd-model-effort"> · ${esc(disp.modelEffort)}</span>`);
@@ -1459,29 +1506,26 @@
         setText(wdModelEl, disp.modelMain);
       }
       wdModelEl._modelText = disp.modelStr;
-      wdModelEl.title = disp.modelStr;
+      wdModelEl.title = disp.modelTitle || disp.modelStr;
       wdModelEl.hidden = false;
     }
-    wdMoreState.modelText = disp.modelStr;
-    wdHeaderModel = wdHeaderModelName(disp);
-    syncWdMoreMenuInfo();
+    wdHeaderModel = disp.model ? String(disp.modelName || disp.modelMain || "").trim() : "";
+    wdHeaderRawModel = disp.rawModel || disp.model || "";
+    wdHeaderEffort = normalizeEffortValue(disp.effort);
+    wdHeaderModelInfo = info || null;
     syncWdStatusLine();
   }
-  function pickWdRun(v, supW) {
-    const paneRun = Array.isArray(v?.run) ? v.run : null;
-    const workerRun = Array.isArray(supW?.run) ? supW.run : null;
-    if (paneRun && paneRun.length) return paneRun;
-    if (workerRun && workerRun.length) return workerRun;
-    return paneRun || workerRun || undefined;
+  function pickWdRun(v, supW, past) {
+    return resolveWorkerRunTuple(v, supW, past);
   }
-  async function renderWdModel(v, supW) {
-    const run = pickWdRun(v, supW);
+  async function renderWdModel(v, supW, past = null) {
+    const run = pickWdRun(v, supW, past);
     // Same rule as the header label: a matched Collie worker's kind is the
     // engine it was launched with. Its model catalog (and cache key) must use
     // that plugin kind, not the underlying CLI kind reported on the pane.
-    const kind = normModelKind(supW?.kind || v?.kind);
-    const machine = v?.machine ?? supW?.machine ?? "";
-    const key = run ? [v?.pane_id || supW?.name || "", kind, machine, ...run].join("|") : "";
+    const kind = normModelKind(supW?.kind || v?.kind || past?.kind);
+    const machine = v?.machine ?? supW?.machine ?? past?.machine ?? "";
+    const key = run ? [v?.pane_id || supW?.name || past?.id || "", kind, machine, ...run].join("|") : "";
     if (wdModelKey === key) return;
     wdModelKey = key;
     if (wdModelEl) wdModelEl._key = key;
@@ -1491,17 +1535,17 @@
     }
     // A plugin catalog that does not list this kind's models gets no model
     // segment at all (rather than borrowing another engine's default).
-    const catalogMissing = (info) => !run[0] && !info?.default && !hasModelCatalog(info);
+    const catalogMissing = (info) => !run[0] && !run[1] && !info?.default && !hasModelCatalog(info);
     const isPeer = !!(v?.pane_id && hubOf(v.pane_id));
     const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
     if (cachedInfo) {
       if (catalogMissing(cachedInfo)) clearWdModelDisplay(true);
-      else applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo));
+      else applyWdModelDisplay(formatRunModelDisplay(run, kind, cachedInfo), cachedInfo);
       syncQuotaContext();
       return;
     }
-    if (run[0]) {
-      applyWdModelDisplay(formatRunModelDisplay(run, kind, {}));
+    if (run[0] || run[1]) {
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, {}), {});
     } else {
       clearWdModelDisplay(true);
     }
@@ -1510,7 +1554,7 @@
     if (catalogMissing(info)) {
       clearWdModelDisplay(true);
     } else {
-      applyWdModelDisplay(formatRunModelDisplay(run, kind, info));
+      applyWdModelDisplay(formatRunModelDisplay(run, kind, info), info);
     }
     syncQuotaContext();
   }
@@ -1533,8 +1577,8 @@
     if (wdSummaryEl && !wdSummaryEl.hidden) wdSummaryEl.hidden = true;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.remove("has-summary");
   }
-  // Header second line: `状态 · 引擎 · 模型`. Live run state / token summary belongs to the
-  // drawer footer bar, so it is never repeated here.
+  // Header second line: `状态 · [引擎图标] 模型 · 思考强度`. Live run state / token
+  // summary belongs to the drawer footer bar, so it is never repeated here.
   function syncWdStatusLine(ctx = wdLastStatusCtx) {
     if (!wdStatusEl || !ctx) return;
     const { status, isLive, lastErr, kind } = ctx;
@@ -1543,13 +1587,24 @@
     const stLabel = isLive
       ? (STATUS_LABEL[status] || status)
       : (status === "failed" ? tx("st.execFailed", "执行失败") : status === "error" ? tx("st.error", "出错") : tx("st.ended", "已结束"));
-    const engine = wdEngineShortLabel(kind);
-    const model = wdHeaderModel && wdHeaderModel.toLowerCase() !== engine.toLowerCase() ? wdHeaderModel : "";
     const showErr = !(isLive && status === "working") && !!lastErr;
-    const line = [stLabel, showErr ? wdShortErrText(lastErr) : "", engine, model].filter(Boolean).join(" · ");
-    const tip = [stLabel, showErr ? String(lastErr).replace(/\s+/g, " ").trim() : "", engine, model].filter(Boolean).join(" · ");
+    const badge = renderEngineModelBadge({
+      kind,
+      model: wdHeaderRawModel || wdHeaderModel,
+      effort: wdHeaderEffort,
+      info: wdHeaderModelInfo || undefined,
+      allowCatalogDefault: false,
+    });
+    const parts = [`<span class="wd-status-state">${esc(stLabel)}</span>`];
+    if (showErr) {
+      parts.push(`<span class="wd-status-sep" aria-hidden="true">·</span><span class="wd-status-err">${esc(wdShortErrText(lastErr))}</span>`);
+    }
+    if (badge.html) {
+      parts.push(`<span class="wd-status-sep" aria-hidden="true">·</span>${badge.html}`);
+    }
+    const tip = [stLabel, showErr ? String(lastErr).replace(/\s+/g, " ").trim() : "", badge.tip].filter(Boolean).join(" · ");
     if (wdStatusEl.title !== tip) wdStatusEl.title = tip;
-    setHTML(wdStatusEl, `<span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-status-txt">${esc(line)}</span>`);
+    setHTML(wdStatusEl, `<span class="dot ${esc(status)}" aria-hidden="true"></span><span class="wd-status-txt">${parts.join("")}</span>`);
   }
   function syncWorkerDrawerMeta(opts = null) {
     if (!activeWorkerKey || !wdDrawer) return;
@@ -1632,7 +1687,7 @@
       if (wdCwdEl.title !== cwdDisp.fullTitle) wdCwdEl.title = cwdDisp.fullTitle;
       if (wdCwdEl.hidden !== !cwdDisp.label) wdCwdEl.hidden = !cwdDisp.label;
     }
-    renderWdModel(liveAgent, supW);
+    renderWdModel(liveAgent, supW, past);
     const popHref = isLive
       ? `#/p/${encodeURIComponent(activePane.pane_id)}`
       : past ? `#/h/${encodeURIComponent(past.id)}` : "";
@@ -1650,31 +1705,40 @@
       if (wdMpPopoutLabel) setText(wdMpPopoutLabel, popLabel);
     }
     const wtMap = computeWorkerThreadMap();
-    const linked = wdFromThread || (name ? wtMap.get(name)?.rootId || "" : "");
+    const mapped = name ? wtMap.get(name) : null;
+    const linkedThreads = Array.isArray(mapped?.threads) ? [...mapped.threads] : (mapped?.rootId ? [mapped] : []);
+    if (wdFromThread) {
+      const entries = allKnownEntries();
+      const tInfo = entries.length ? computeReplyThreads(entries) : null;
+      const resolvedFrom = tInfo ? resolveThread(tInfo, wdFromThread, wdFromThread) : null;
+      const fromRoot = resolvedFrom?.rootId || wdFromThread;
+      if (!linkedThreads.some((t) => t.rootId === fromRoot)) {
+        const srvHit = Array.isArray(sup?.topics) ? sup.topics.find((x) => x && (x.root_id === fromRoot || x.latest_id === fromRoot)) : null;
+        const fromTitle = resolvedFrom?.title || cleanTopicText(resolvedFrom?.topic) || cleanTopicText(srvHit?.topic) || cleanTopicText(srvHit?.title) || tx("worker.linkedThread", "关联话题");
+        const fromLatestAt = (+new Date(resolvedFrom?.latest?.at || srvHit?.latest_at || 0)) || 0;
+        linkedThreads.unshift({
+          rootId: fromRoot,
+          focusId: entryKey(resolvedFrom?.latest) || srvHit?.latest_id || fromRoot,
+          title: fromTitle,
+          topic: resolvedFrom?.topic || cleanTopicText(srvHit?.topic) || "",
+          list: resolvedFrom?.list || [],
+          lastMentionAt: fromLatestAt,
+          structured: true,
+          topicMatch: false,
+          totalCount: resolvedFrom?.totalCount || Number(srvHit?.total_count) || 1,
+          latestAt: fromLatestAt,
+        });
+      }
+    }
+    const primaryRoot = linkedThreads[0]?.rootId || "";
     if (wdThreadBtn) {
-      if (wdThreadBtn.hidden !== !linked) wdThreadBtn.hidden = !linked;
-      if (wdThreadBtn.dataset.wdThread !== linked) wdThreadBtn.dataset.wdThread = linked;
+      if (wdThreadBtn.hidden !== !primaryRoot) wdThreadBtn.hidden = !primaryRoot;
+      if (wdThreadBtn.dataset.wdThread !== primaryRoot) wdThreadBtn.dataset.wdThread = primaryRoot;
     }
-    if (wdMpThread) {
-      if (wdMpThread.hidden !== !linked) wdMpThread.hidden = !linked;
-      if (wdMpThread.dataset.wdThread !== linked) wdMpThread.dataset.wdThread = linked;
-    }
-    const sum = liveAgent ? agentTaskSummary(liveAgent, supW, null, chatEntries()) : { short: "", full: "" };
-    const noteText = (wdTaskTitle && wdTaskTitle !== name)
-      ? (wdTaskNote && !wdTaskTitle.includes(wdTaskNote) ? `${wdTaskTitle} · ${wdTaskNote}` : wdTaskTitle)
-      : (sum.full || sum.short || supW?.task || supW?.last_report || wdTaskNote || "");
-    const cleanSummary = noteText && noteText.trim() !== dispTitle.trim() ? noteText : "";
-    wdMoreState.kindLabel = kl;
-    wdMoreState.isCollieWorker = showRole;
-    wdMoreState.workerName = name;
-    wdMoreState.dispTitle = dispTitle;
+    syncWdLinkedTopics(linkedThreads);
     wdMoreState.cwdText = cwdTxt;
     wdMoreState.rawCwd = rawCwd;
-    wdMoreState.summaryText = cleanSummary;
     syncWdSummaryBar();
-    if (wdModelEl && !wdModelEl.hidden && (wdModelEl._modelText || wdModelEl.textContent)) {
-      wdMoreState.modelText = wdModelEl._modelText || wdModelEl.textContent;
-    }
     syncWdMoreMenuInfo();
     if (wdGoneEl && !wdGoneEl.hidden) wdGoneEl.hidden = true;
     applyWdModeUI();
@@ -2707,6 +2771,7 @@
       disarmInterrupt("worker");
       disarmInterrupt("worker-more");
       closeWdMoreMenu();
+      closeWdTopicMenu();
       wdPeekMode = "";
       resetWdModel();
     }
@@ -2875,6 +2940,7 @@
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
     closeWdMoreMenu({ immediate: true });
+    closeWdTopicMenu({ immediate: true });
     if (wdModelEl) wdModelEl._key = "";
     wdPeekMode = "";
     const ae = document.activeElement;
@@ -3159,6 +3225,82 @@
       openWorkerDrawerStream();
     });
     wdThreadBtn?.addEventListener("click", () => openLinkedWorkerThread(wdThreadBtn.dataset.wdThread || ""));
+    if (wdTopicBtn && wdTopicMenu) {
+      wdTopicBtn.addEventListener("click", () => {
+        if (wdLinkedThreads.length === 1) {
+          openLinkedWorkerThread(wdLinkedThreads[0].rootId);
+          return;
+        }
+        if (wdLinkedThreads.length < 2) return;
+        pinPopoverForClose(wdTopicMenu);
+        if (typeof wdTopicMenu.showPopover === "function") return;
+        const willOpen = !wdTopicMenu.classList.contains("is-open");
+        wdTopicMenu.classList.toggle("is-open", willOpen);
+        wdTopicBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+        if (willOpen) { releasePopoverClosePin(wdTopicMenu); positionWdTopicMenuFallback(); }
+        else { pinPopoverForClose(wdTopicMenu); clearWdTopicInlinePos(); }
+      });
+      wdTopicBtn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowDown" || wdLinkedThreads.length < 2) return;
+        e.preventDefault();
+        if (!isWdTopicMenuOpen()) {
+          if (typeof wdTopicMenu.showPopover === "function") {
+            try { wdTopicMenu.showPopover(); } catch {}
+          } else {
+            wdTopicMenu.classList.add("is-open");
+            wdTopicBtn.setAttribute("aria-expanded", "true");
+            releasePopoverClosePin(wdTopicMenu);
+            positionWdTopicMenuFallback();
+          }
+        }
+        wdTopicList?.querySelector?.(".wd-topic-item")?.focus?.({ preventScroll: true });
+      });
+      wdTopicMenu.addEventListener("toggle", (ev) => {
+        const isOpen = ev.newState === "open";
+        if (wdLinkedThreads.length >= 2) wdTopicBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        if (isOpen) {
+          releasePopoverClosePin(wdTopicMenu);
+          positionWdTopicMenuFallback();
+        } else {
+          if (wdDrawer.hidden || !activeWorkerKey) releasePopoverClosePin(wdTopicMenu);
+          else pinPopoverForClose(wdTopicMenu);
+          wdTopicClosedAt = performance.now();
+          clearWdTopicInlinePos();
+        }
+      });
+      wdTopicMenu.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeWdTopicMenu();
+          wdTopicBtn?.focus?.({ preventScroll: true });
+          return;
+        }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+        const items = [...(wdTopicList?.querySelectorAll?.(".wd-topic-item") || [])].filter((el) => !el.disabled);
+        if (!items.length) return;
+        const cur = items.indexOf(document.activeElement);
+        const next = e.key === "Home" ? 0
+          : e.key === "End" ? items.length - 1
+          : cur < 0 ? (e.key === "ArrowUp" ? items.length - 1 : 0)
+          : (cur + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+        e.preventDefault();
+        items[next]?.focus?.({ preventScroll: true });
+      });
+      wdTopicList?.addEventListener("click", (e) => {
+        const btn = e.target?.closest?.(".wd-topic-item[data-wd-thread-root]");
+        if (!btn) return;
+        const rootId = btn.dataset.wdThreadRoot || "";
+        closeWdTopicMenu();
+        openLinkedWorkerThread(rootId);
+      });
+      document.addEventListener("pointerdown", (e) => {
+        if (typeof wdTopicMenu.showPopover === "function" || !isWdTopicMenuOpen()) return;
+        const t = e.target;
+        if (t && (wdTopicMenu.contains?.(t) || wdTopicBtn.contains?.(t))) return;
+        closeWdTopicMenu();
+      }, true);
+    }
     wdInterruptBtn?.addEventListener("click", () => {
       if (!wdPaneId) return;
       triggerArmedInterrupt("worker", wdInterruptBtn, wdPaneId, () => {
@@ -3203,24 +3345,6 @@
         } catch {
           toast(tx("worker.moreCwdCopyFail", "复制工作目录失败"), "attn");
         }
-      });
-      wdMpInterject?.addEventListener("click", () => {
-        closeWdMoreMenu();
-        if (!wdPaneId) return;
-        setWdTodoOpen(false);
-        const wasAtBottom = wdThreadEl && nearBottom(wdThreadEl);
-        wdComposerOpen = true;
-        syncWorkerComposerUI();
-        syncWorkerSendBtn();
-        if (wasAtBottom && wdThreadEl && typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(() => { if (wdThreadEl) wdThreadEl.scrollTop = wdThreadEl.scrollHeight; });
-        }
-        wdInputEl?.focus({ preventScroll: true });
-      });
-      wdMpThread?.addEventListener("click", () => {
-        const rootId = wdMpThread.dataset.wdThread || wdThreadBtn?.dataset.wdThread || "";
-        closeWdMoreMenu();
-        openLinkedWorkerThread(rootId);
       });
       wdMpScreen?.addEventListener("click", () => {
         closeWdMoreMenu();
@@ -3449,12 +3573,18 @@
       if (e.key !== "Escape" || !activeWorkerKey || wdDrawer.hidden) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
+      if (isWdTopicMenuOpen()) {
+        e.preventDefault();
+        closeWdTopicMenu();
+        wdTopicBtn?.focus?.({ preventScroll: true });
+        return;
+      }
       if (isWdMoreOpen()) {
         e.preventDefault();
         closeWdMoreMenu();
         return;
       }
-      if (performance.now() - wdMoreClosedAt < 80) return;
+      if (performance.now() - wdMoreClosedAt < 80 || performance.now() - wdTopicClosedAt < 80) return;
       e.preventDefault();
       if (wdDockWrapEl?.classList?.contains?.("is-todo-open")) {
         const returnFocus = wdTodoSheetEl?.contains?.(document.activeElement);

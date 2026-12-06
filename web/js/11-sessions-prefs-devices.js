@@ -200,7 +200,19 @@
     const h = hist.find((x) => x.id === hid);
     const on = h && histOnline(h);
     $("#x-name").textContent = h ? histName(h) : tx("ext.endedTitle", "已结束的会话");
-    $("#x-kind").textContent = h ? KIND_LABEL[h.kind] || h.kind : "";
+    const xKindEl = $("#x-kind");
+    if (xKindEl) {
+      if (h && h.kind) {
+        const hb = renderEngineModelBadge({ kind: h.kind, model: h.model, effort: h.effort, machine: h.machine || "", allowCatalogDefault: false, className: "eng-meta-sm" });
+        xKindEl.classList.add("is-eng-badge");
+        xKindEl.innerHTML = hb.html;
+        xKindEl.title = hb.tip || engineDisplayName(h.kind);
+      } else {
+        xKindEl.classList.remove("is-eng-badge");
+        xKindEl.textContent = "";
+        xKindEl.title = "";
+      }
+    }
     $("#x-tag").textContent = tx("st.ended", "已结束");
     $("#x-status").className = "status ended";
     $("#x-status").textContent = h ? tx("ext.endedAt", "结束于 {ago}", { ago: ago(h.ended) }) : "";
@@ -377,7 +389,8 @@
       const sum = a.is_agent ? agentTaskSummary(a, w, linked, entries) : { short: "", full: "" };
       const goal = w?.task ? extractGoalFromTask(w.task) : { goal: "", full: "" };
       const rawBrief = sum.full || sum.short || goal.full || goal.goal || (w?.note ? firstCleanThreadLine(w.note) : "") || (a.topic && a.topic !== a.name ? a.topic : "") || "";
-      const subFallback = [KIND_LABEL[a.kind] || a.kind || "", many && a.machine ? machineName(a.machine) : "", a.cwd ? base(tilde(a.cwd)) : ""].filter(Boolean).join(" · ");
+      const aBadge = renderEngineModelBadge({ kind: w?.kind || a.kind || "", run: resolveWorkerRunTuple(a, w, null), machine: a.machine ?? w?.machine ?? "", omitIcon: true });
+      const subFallback = [aBadge.text || aBadge.engineName || "", many && a.machine ? machineName(a.machine) : "", a.cwd ? base(tilde(a.cwd)) : ""].filter(Boolean).join(" · ");
       const briefText = rawBrief && rawBrief !== displayTitle ? rawBrief : "";
       const rawSearchBrief = [rawBrief, w?.task || "", w?.note || "", w?.last_report || "", a.topic || "", subFallback].filter(Boolean).join(" ");
       let stateBucket = "active";
@@ -439,7 +452,8 @@
       const timeMs = parseCreatedMs(w.ended_at || h?.ended || w.updated_at || w.created_at);
       const kind = w.kind || h?.kind || "agent";
       const machine = w.machine || h?.machine || "";
-      const subFallback = [KIND_LABEL[kind] || kind, many && machine ? machineName(machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
+      const wBadge = renderEngineModelBadge({ kind, run: resolveWorkerRunTuple(null, w, h), machine, omitIcon: true });
+      const subFallback = [wBadge.text || wBadge.engineName || "", many && machine ? machineName(machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
       const rawSearchBrief = [briefText, w.task || "", w.note || "", w.last_report || "", h?.title || "", subFallback].filter(Boolean).join(" ");
       out.push({
         key: "w:" + wKey,
@@ -503,7 +517,8 @@
       if (isCollieHist(h) || (h.kind === "agy" && agyHistory.has(sessionKey(h)))) continue;
       const displayTitle = histName(h);
       const timeMs = parseCreatedMs(h.ended);
-      const subText = [KIND_LABEL[h.kind] || h.kind, many && h.machine ? machineName(h.machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
+      const hBadge = renderEngineModelBadge({ kind: h.kind, model: h.model, effort: h.effort, machine: h.machine || "", omitIcon: true });
+      const subText = [hBadge.text || hBadge.engineName || "", many && h.machine ? machineName(h.machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
       const topic = cleanLabel(h.topic || "");
       const briefText = topic || subText;
       const rawSearchBrief = [topic, h.name || "", h.cwd || "", h.kind || "", subText].filter(Boolean).join(" ");
@@ -735,18 +750,26 @@
     const extRow = (e) => {
       const open = e.live && e.status === "idle";
       const name = extName(e);
-      const where = [e.app || KIND_LABEL[e.kind] || e.kind, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
+      const engName = engineDisplayName(e.kind);
+      const where = [e.app || engName, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
       const dot = e.live ? `<span class="dot ${esc(e.status || "unknown")}" title="${esc(EXT_STATE[e.status] || tx("ext.st.running", "正在运行"))}"></span>` : "";
       return `<li><a class="item ${e.live ? "" : "ended"}" href="#/x/${encodeURIComponent(e.id)}" title="${esc(name)}">
-        <span class="glyph">${engineGlyph(e.kind)}</span>
+        <span class="glyph"${engName ? ` title="${esc(engName)}"` : ""}>${engineGlyph(e.kind)}</span>
         <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(where)}</div></span>${dot}</a></li>`;
     };
     const histRow = (h) => {
       const name = histName(h);
-      const sub = [KIND_LABEL[h.kind] || h.kind, many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean).join(" · ");
-      return `<li><a class="item ended" href="#/h/${encodeURIComponent(h.id)}" title="${esc(name)}">
-        <span class="glyph">${engineGlyph(h.kind)}</span>
-        <span class="body"><div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div></span></a></li>`;
+      const hBadge = renderEngineModelBadge({ kind: h.kind, model: h.model, effort: h.effort, machine: h.machine || "", omitIcon: true, className: "eng-meta-sm" });
+      const tailParts = [many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean);
+      const subParts = [hBadge.text, ...tailParts].filter(Boolean);
+      const subText = subParts.join(" · ") || hBadge.engineName || "";
+      const subHtml = hBadge.html
+        ? `${hBadge.html}${tailParts.length ? `<span class="eng-sep" aria-hidden="true"> · </span>${esc(tailParts.join(" · "))}` : ""}`
+        : esc(subText);
+      const tip = [name, hBadge.tip, ...tailParts].filter(Boolean).join(" · ");
+      return `<li><a class="item ended" href="#/h/${encodeURIComponent(h.id)}" title="${esc(tip)}">
+        <span class="glyph"${hBadge.engineName ? ` title="${esc(hBadge.engineName)}"` : ""}>${engineGlyph(h.kind)}</span>
+        <span class="body"><div class="name">${esc(name)}</div><div class="sub"${hBadge.tip ? ` title="${esc(hBadge.tip)}"` : ""}>${subHtml}</div></span></a></li>`;
     };
 
     const { sessionKey, isCollieExternal, isCollieHist } = buildCollieSessionFilter();
@@ -1048,7 +1071,13 @@
       return;
     }
     $("#x-name").textContent = extName(e);
-    $("#x-kind").textContent = KIND_LABEL[e.kind] || e.kind;
+    const xKindEl = $("#x-kind");
+    if (xKindEl) {
+      const eb = renderEngineModelBadge({ kind: e.kind, model: e.model, effort: e.effort, machine: e.machine || "", allowCatalogDefault: false, className: "eng-meta-sm" });
+      xKindEl.classList.add("is-eng-badge");
+      xKindEl.innerHTML = eb.html;
+      xKindEl.title = eb.tip || engineDisplayName(e.kind);
+    }
     $("#x-status").textContent = gone ? tx("st.gone", "已退出") : tx("ext.runningApp", "正在运行 · {app}", { app: e.app || tx("ext.otherTerm", "另一个终端") });
     $("#x-status").className = "status " + (gone ? "ended" : "unknown");
     $("#x-cwd").textContent = (e.machine ? machineName(e.machine) + " · " : "") + tilde(e.cwd);

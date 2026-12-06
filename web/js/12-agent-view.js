@@ -21,7 +21,21 @@
       wid.textContent = hasAlias ? v.name : "";
       wid.title = hasAlias ? tx("detail.rawNameTitle", "底层名称：{name}", { name: v.name }) : "";
     }
-    $("#d-kind").textContent = isKnown && dispKind ? (KIND_LABEL[dispKind] || dispKind) : "";
+    const dKindEl = $("#d-kind");
+    if (dKindEl) {
+      if (isKnown && dispKind) {
+        const kb = renderEngineModelBadge({ kind: dispKind, allowCatalogDefault: false, className: "eng-meta-sm" });
+        dKindEl.classList.add("is-eng-badge");
+        dKindEl.innerHTML = kb.html;
+        dKindEl.title = kb.tip || engineDisplayName(dispKind);
+        dKindEl.hidden = false;
+      } else {
+        dKindEl.classList.remove("is-eng-badge");
+        dKindEl.textContent = "";
+        dKindEl.title = "";
+        dKindEl.hidden = true;
+      }
+    }
     const role = (isWorker(v.name) || isActiveWorker(curW)) ? tx("side.byCollie", "Collie 派出") : "";
     $("#d-worker").hidden = !role;
     $("#d-worker").textContent = role;
@@ -62,22 +76,37 @@
     el.hidden = true;
     el.textContent = "";
     el.title = "";
+    const dKindEl = $("#d-kind");
+    if (dKindEl && dKindEl.innerHTML) dKindEl.hidden = false;
   }
-  function applyDetailModelDisplay(el, disp) {
-    el.textContent = disp.modelStr;
+  function applyDetailModelDisplay(el, disp, kind = "", info = null) {
+    const badge = renderEngineModelBadge({
+      kind,
+      model: disp.rawModel || disp.model || "",
+      effort: disp.effort || "",
+      info: info || undefined,
+      allowCatalogDefault: false,
+    });
+    if (badge.html) {
+      el.innerHTML = badge.html;
+    } else {
+      el.textContent = disp.modelStr;
+    }
     el.title = tx("detail.launchModelTitle", "启动时用的模型：{model}{effort}（之后在 agent 里换过的话这里不会变）", {
-      model: disp.model || tx("collie.agentOwnSettingShort", "agent 自己的设置"),
-      effort: disp.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: disp.effort }) : "",
+      model: [engineDisplayName(kind), disp.rawModel || disp.model || tx("collie.agentOwnSettingShort", "agent 自己的设置")].filter(Boolean).join(" · "),
+      effort: disp.effort ? tx("collie.effortComma", "，思考强度 {effort}", { effort: compactEffortLabel(disp.effort) }) : "",
     });
     el.hidden = false;
+    const dKindEl = $("#d-kind");
+    if (dKindEl && kind) dKindEl.hidden = true;
   }
   async function renderWorkerModel(v) {
     const el = $("#d-model");
     if (!el) return;
-    const w = !v.run && isWorker(v.name) ? sup.workers.find((x) => x.name === v.name && !x.ended) : null;
-    const run = v.run || w?.run;
-    const kind = normModelKind(v.run ? v.kind : w?.kind);
-    const machine = v.run ? v.machine : w?.machine;
+    const w = isWorker(v.name) ? sup.workers.find((x) => x.name === v.name && !x.ended) : null;
+    const run = resolveWorkerRunTuple(v, w, null);
+    const kind = normModelKind(w?.kind || v.kind);
+    const machine = v.run ? v.machine : (w?.machine ?? v.machine);
     const key = run ? [v.pane_id, kind, machine, ...run].join("|") : "";
     if (el._key === key) return;
     el._key = key;
@@ -85,18 +114,18 @@
     const isPeer = !!hubOf(v.pane_id);
     const cachedInfo = isPeer ? {} : modelInfoResolved[kind + "@" + (machine || "")];
     if (cachedInfo) {
-      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, cachedInfo));
+      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, cachedInfo), kind, cachedInfo);
       syncQuotaContext();
       return;
     }
-    if (run[0]) {
-      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, {}));
+    if (run[0] || run[1]) {
+      applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, {}), kind, {});
     } else {
       clearDetailModel();
     }
     const info = await modelsFor(kind, machine || "").catch(() => ({}));
     if (el._key !== key) return;
-    applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, info));
+    applyDetailModelDisplay(el, formatRunModelDisplay(run, kind, info), kind, info);
     syncQuotaContext();
   }
 
@@ -2627,12 +2656,13 @@
       const type = String(sub.type || "").trim();
       const title = role || type || name || "subagent";
       const typeTag = type && type !== title ? type : "";
-      const modelTag = sub.model && !/^inherit$/i.test(sub.model) ? String(sub.model).trim() : "";
+      const rawModelTag = sub.model && !/^inherit$/i.test(sub.model) ? String(sub.model).trim() : "";
+      const modelTag = rawModelTag ? (friendlyModelDisplay(rawModelTag, { keepEffortInName: true }).name || rawModelTag) : "";
       const prompt = String(sub.prompt || "").trim();
       let brief = firstToolLine(summary || prompt);
       if (brief === title) brief = "";
       const subId = String(sub.id || "").trim() || extractSubagentId(out);
-      return { isSubagent: true, title, typeTag, modelTag, brief, prompt, output: out, subId, error: !!t.error };
+      return { isSubagent: true, title, typeTag, modelTag, rawModelTag, brief, prompt, output: out, subId, error: !!t.error };
     }
     return { isSubagent: false, name, summary, detail, output: out, error: !!t.error };
   }
@@ -2653,7 +2683,7 @@
         + `<summary class="sub-sum">`
         + `<span class="sub-head"><span class="sub-dot" aria-hidden="true"></span><span class="sub-role">${esc(v.title)}</span>`
         + (v.typeTag ? `<span class="sub-tag">${esc(v.typeTag)}</span>` : "")
-        + (v.modelTag ? `<span class="sub-meta">${esc(v.modelTag)}</span>` : "")
+        + (v.modelTag ? `<span class="sub-meta"${v.rawModelTag && v.rawModelTag !== v.modelTag ? ` title="${esc(v.rawModelTag)}"` : ""}>${esc(v.modelTag)}</span>` : "")
         + (stateLabel ? `<span class="sub-state">${esc(stateLabel)}</span>` : "")
         + `</span>`
         + (v.brief ? `<span class="sub-brief">${esc(v.brief)}</span>` : "")

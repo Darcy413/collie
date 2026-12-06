@@ -445,6 +445,8 @@
     codex: svgF('<path d="M9.2 8.7v-2.3c0-.2.1-.3.2-.4l4.5-2.6c.6-.4 1.4-.5 2.1-.5 2.9 0 4.7 2.2 4.7 4.6 0 .2 0 .4 0 .5l-4.7-2.8a.8.8 0 00-.9 0l-6 3.5zm10.6 8.8V12.1c0-.3-.1-.6-.4-.7l-6-3.5 2-1.1a.4.4 0 01 .5 0l4.5 2.6c1.3.8 2.2 2.4 2.2 3.9 0 1.8-1.1 3.5-2.8 4.2zM7.8 12.7l-1.9-1.1c-.2-.1-.2-.2-.2-.4V5.9c0-2.5 2-4.5 4.6-4.5 1 0 1.9.3 2.7.9L8.2 5.1c-.3.2-.4.4-.4.7v6.9zM12 15.1l-2.8-1.6v-3.3L12 8.7l2.8 1.6v3.3L12 15.1zm1.8 7.2c-1 0-1.9-.3-2.7-.9l4.7-2.7c.3-.2.4-.4.4-.7v-6.9l2 1.1c.2.1.2.2.2.4v5.2c0 2.5-2 4.5-4.6 4.5zm-5.6-5.3-4.5-2.6c-1.3-.8-2.2-2.4-2.2-3.9A4.5 4.5 0 01 4.2 6.3v5.4c0 .3.1.6.4.7l5.9 3.4-1.9 1.1a.4.4 0 01-.5 0zm-.3 3.9c-2.7 0-4.7-2-4.7-4.5 0-.2 0-.4 0-.6l4.7 2.7c.3.2.6.2.9 0l6-3.4v2.3c0 .2-.1.3-.2.4l-4.5 2.6c-.6.4-1.4.5-2.1.5zm5.9 2.8a5.9 5.9 0 00 5.8-4.8C22.3 18.3 24 15.8 24 13.3c0-1.7-.7-3.3-2-4.4.1-.5.2-1 .2-1.5 0-3.4-2.8-5.9-5.9-5.9-.6 0-1.3.1-1.9.3A6 6 0 00 10.2 0a5.9 5.9 0 00-5.8 4.8C1.7 5.4 0 7.9 0 10.5c0 1.7.7 3.3 2 4.4-.1.5-.2 1-.2 1.5 0 3.4 2.8 5.9 5.9 5.9.6 0 1.3-.1 1.9-.3a6 6 0 00 4.2 1.7z"/>'),
     "windows-codex": svgF('<path d="M1.5 4.4l9.3-1.3v8.2H1.5zm10.7-1.5L22.5 1.5v9.8H12.2zM1.5 12.7h9.3v8.2l-9.3-1.3zm10.7 0h10.3v9.8l-10.3-1.4z"/>'),
     agy: svgS('<path d="M3.8 20.1c3.4-4.5 3.9-16.5 8.2-16.5s4.8 12 8.2 16.5c-4-2.8-4.7-7.3-8.2-7.3s-4.2 4.5-8.2 7.3z"/>'),
+    gemini: svgS('<path d="M12 3c.6 5.1 3.9 8.4 9 9-5.1.6-8.4 3.9-9 9-.6-5.1-3.9-8.4-9-9 5.1-.6 8.4-3.9 9-9z"/>'),
+    opencode: svgS('<path d="M8.5 5H6.5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2M15.5 5h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2M10.2 9.5L7.8 12l2.4 2.5M13.8 9.5L16.2 12l-2.4 2.5"/>'),
     doubao: svgS('<path d="M10 3.5c-3.6 0-5.8 2.8-5.8 6.7v4.1c0 3.6 2.3 6.2 5.6 6.2 2.8 0 6.2-2.1 8.4-4.4 1.8-1.9 2.1-3.8 1.2-5.2-1.8-2.6-5.7-7.4-9.4-7.4z"/><path d="M4.6 15.4c1.9-4.1 5.5-6.6 9.7-6.3 2.1.2 3.8 1 5.1 2.1M13.7 9.1c.4 3.4-.4 7.4-2.8 10.9"/>'),
     cursor: svgS('<path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><path d="M4.2 7.5h15.6L12 21v-9z"/>'),
     pi: svgS('<path d="M5 7.5h14M9 7.5v10c0 1.2-.5 2-1.7 2M15 7.5v9.2c0 1.6.8 2.8 2.2 2.8.6 0 1.1-.2 1.6-.5"/>'),
@@ -456,7 +458,7 @@
     shell: svgS('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 10l3 2.2-3 2.2M12 14.5h4.5"/>'),
     collie: '<img src="/icon.svg" alt="" style="width:20px;height:20px">',
   };
-  const KIND_GLYPH_ALIAS = { antigravity: "agy", "cursor-agent": "cursor", "oh-my-pi": "omp", openai: "codex" };
+  const KIND_GLYPH_ALIAS = { antigravity: "agy", "gemini-cli": "gemini", "open-code": "opencode", "cursor-agent": "cursor", "oh-my-pi": "omp", openai: "codex" };
   function engineGlyph(kind) {
     const raw = String(kind || "").trim().toLowerCase();
     const k = KIND_GLYPH_ALIAS[raw] || raw;
@@ -464,7 +466,296 @@
     if (raw && pluginById.has(raw)) return pluginGlyph(pluginById.get(raw));
     return GLYPHS.agent;
   }
-  const KIND_LABEL = { claude: "claude", codex: "codex", "windows-codex": "windows-codex", agy: "antigravity", antigravity: "antigravity", doubao: "doubao", cursor: "cursor", pi: "pi", omp: "omp", "oh-my-pi": "omp" };
+  const KIND_LABEL = { claude: "claude", codex: "codex", "windows-codex": "windows-codex", agy: "antigravity", antigravity: "antigravity", gemini: "gemini", "gemini-cli": "gemini", opencode: "opencode", "open-code": "opencode", doubao: "doubao", cursor: "cursor", pi: "pi", omp: "omp", "oh-my-pi": "omp" };
+  const ENGINE_DISPLAY_NAME = { agy: "Antigravity", opencode: "OpenCode", omp: "Oh My Pi", "windows-codex": "Windows Codex" };
+  const MODEL_WORD_CASE = { gpt: "GPT", llm: "LLM", ai: "AI", api: "API", glm: "GLM", vlm: "VLM", vl: "VL", xl: "XL", xxl: "XXL", moe: "MoE", xhigh: "XHigh", deepseek: "DeepSeek", minimax: "MiniMax" };
+  const EFFORT_WORDS_SET = new Set(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"]);
+  const EFFORT_ZH = { off: "关闭", none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", auto: "自动" };
+  const EFFORT_LABEL = new Proxy(EFFORT_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("effort." + p, t[p]) : t[p]; } });
+  const MODEL_INFO_TTL_MS = 10 * 60 * 1000;
+  const modelInfo = {};
+  const modelInfoResolved = {};
+  const modelInfoAt = {};
+  function engineDisplayName(kind) {
+    const raw = String(kind || "").trim();
+    if (!raw) return "";
+    const low = raw.toLowerCase();
+    const k = KIND_GLYPH_ALIAS[low] || low;
+    if (ENGINE_DISPLAY_NAME[k]) return ENGINE_DISPLAY_NAME[k];
+    if (KIND_LABEL[k]) return k.charAt(0).toUpperCase() + k.slice(1);
+    const p = pluginById.get(raw) || pluginById.get(low);
+    if (p && p.label) return String(p.label).trim();
+    return raw.charAt(0).toUpperCase() + raw.slice(1);
+  }
+  function normalizeEffortValue(raw) {
+    const eff = String(raw || "").trim().toLowerCase();
+    if (!eff || eff === "default") return "";
+    return eff;
+  }
+  function compactEffortLabel(raw) {
+    const eff = normalizeEffortValue(raw);
+    if (!eff) return "";
+    if (typeof EFFORT_LABEL !== "undefined" && EFFORT_LABEL[eff]) return EFFORT_LABEL[eff];
+    return eff;
+  }
+  function prettifyModelTokens(tokens) {
+    return tokens.filter(Boolean).map((tok) => {
+      const low = tok.toLowerCase();
+      if (MODEL_WORD_CASE[low]) return MODEL_WORD_CASE[low];
+      if (/^[vr]\d+(?:\.\d+)*$/i.test(tok)) return tok.toUpperCase();
+      if (/^\d+(?:\.\d+)?[bm]$/i.test(tok)) return tok.toUpperCase();
+      if (/^\d+(\.\d+)*$/.test(tok)) return tok;
+      return tok.charAt(0).toUpperCase() + tok.slice(1);
+    }).join(" ");
+  }
+  function formatPublicModelSlug(slug) {
+    const low = slug.toLowerCase();
+    // Claude: claude-opus-4-6 -> Opus 4.6, claude-3-5-sonnet -> Sonnet 3.5
+    let m = low.match(/^claude-(opus|sonnet|haiku)(?:-(\d+)(?:[-.](\d+))?)?(?:-(.+))?$/);
+    if (m) {
+      const tier = m[1].charAt(0).toUpperCase() + m[1].slice(1);
+      const ver = m[2] ? (m[3] ? `${m[2]}.${m[3]}` : m[2]) : "";
+      const rest = m[4] ? prettifyModelTokens(m[4].split("-")) : "";
+      return [tier, ver, rest].filter(Boolean).join(" ");
+    }
+    m = low.match(/^claude-(\d+)(?:[-.](\d+))?-(opus|sonnet|haiku)(?:-(.+))?$/);
+    if (m) {
+      const tier = m[3].charAt(0).toUpperCase() + m[3].slice(1);
+      const ver = m[2] ? `${m[1]}.${m[2]}` : m[1];
+      const rest = m[4] ? prettifyModelTokens(m[4].split("-")) : "";
+      return [tier, ver, rest].filter(Boolean).join(" ");
+    }
+    // GPT: gpt-5.3-codex -> GPT-5.3 Codex, gpt-4o-mini -> GPT-4o Mini
+    m = low.match(/^gpt-(\d+)(?:[-.](\d+))?([a-z])?(?:-(.+))?$/);
+    if (m) {
+      const ver = m[2] ? `${m[1]}.${m[2]}` : m[1];
+      const head = `GPT-${ver}${m[3] || ""}`;
+      const rest = m[4] ? prettifyModelTokens(m[4].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    // Reasoning o-series: o1, o3, o3-mini, o4-mini
+    m = low.match(/^(o\d+)(?:-(mini|pro))?(?:-(.+))?$/);
+    if (m) {
+      const head = m[2] ? `${m[1]}-${m[2]}` : m[1];
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    // Gemini: gemini-2.5-pro -> Gemini 2.5 Pro, gemini-2-5-flash -> Gemini 2.5 Flash
+    m = low.match(/^gemini-(\d+)(?:[-.](\d+))?(?:-(.+))?$/);
+    if (m) {
+      const ver = m[2] ? `${m[1]}.${m[2]}` : m[1];
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return ["Gemini", ver, rest].filter(Boolean).join(" ");
+    }
+    // DeepSeek: deepseek-v3 -> DeepSeek V3, deepseek-r1 -> DeepSeek R1
+    m = low.match(/^deepseek-([vr]\d+)(?:[-.](\d+))?(?:-(.+))?$/);
+    if (m) {
+      const ver = (m[2] ? `${m[1]}.${m[2]}` : m[1]).toUpperCase();
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return ["DeepSeek", ver, rest].filter(Boolean).join(" ");
+    }
+    m = low.match(/^deepseek-(.+)$/);
+    if (m) {
+      return "DeepSeek " + prettifyModelTokens(m[1].split("-"));
+    }
+    // GLM: glm-4.7 / glm-4-7 -> GLM-4.7
+    m = low.match(/^glm-(\d+)(?:[-.](\d+))?(?:-(.+))?$/);
+    if (m) {
+      const head = `GLM-${m[2] ? `${m[1]}.${m[2]}` : m[1]}`;
+      const rest = m[3] ? prettifyModelTokens(m[3].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    // Qwen: qwen3-coder -> Qwen3 Coder, qwen2.5-coder -> Qwen2.5 Coder
+    m = low.match(/^qwen(\d+(?:\.\d+)?)?(?:-(.+))?$/);
+    if (m) {
+      const head = m[1] ? `Qwen${m[1]}` : "Qwen";
+      const rest = m[2] ? prettifyModelTokens(m[2].split("-")) : "";
+      return rest ? `${head} ${rest}` : head;
+    }
+    return prettifyModelTokens(slug.split("-")) || slug;
+  }
+  function catalogModelLabelOf(rawId, info, kind) {
+    if (!rawId) return "";
+    const checkList = (list) => {
+      if (!Array.isArray(list)) return "";
+      const hit = list.find((m) => m && m.id === rawId);
+      if (!hit) return "";
+      const lbl = String(hit.label || hit.displayName || hit.display_name || "").trim();
+      return lbl && lbl !== rawId ? lbl : "";
+    };
+    const fromInfo = checkList(info?.models);
+    if (fromInfo) return fromInfo;
+    if (kind) {
+      const p = pluginById.get(kind) || pluginById.get(String(kind).toLowerCase());
+      const fromPlug = checkList(p?.models);
+      if (fromPlug) return fromPlug;
+    }
+    return "";
+  }
+  function friendlyModelDisplay(rawModelId, opts = {}) {
+    const rawId = String(rawModelId || "").trim();
+    const keepEffortInName = !!opts.keepEffortInName;
+    let effort = normalizeEffortValue(opts.effort);
+    if (!rawId || rawId.toLowerCase() === "default") {
+      return { name: "", effort, rawId: "", fromCatalog: false };
+    }
+    const explicitLbl = String(opts.label || opts.displayName || opts.display_name || "").trim();
+    const catLbl = (explicitLbl && explicitLbl !== rawId ? explicitLbl : "")
+      || catalogModelLabelOf(rawId, opts.info, opts.kind);
+    if (catLbl) {
+      let name = catLbl;
+      let extractedEff = "";
+      const mParen = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
+      if (mParen) {
+        const tailEff = normalizeEffortValue(mParen[2]);
+        if (tailEff && (EFFORT_WORDS_SET.has(tailEff) || (typeof EFFORT_LABEL !== "undefined" && !!EFFORT_LABEL[tailEff]))) {
+          extractedEff = tailEff;
+          if (!keepEffortInName) name = mParen[1].trim();
+        }
+      }
+      if (!effort && extractedEff) effort = extractedEff;
+      if (!keepEffortInName && effort) {
+        const effLbl = compactEffortLabel(effort);
+        for (const w of [effort, effLbl]) {
+          if (!w) continue;
+          const escW = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const next = name.replace(new RegExp(`(?:\\s*\\(${escW}\\)|\\s+${escW})$`, "i"), "").trim();
+          if (next && next !== name) { name = next; break; }
+        }
+      }
+      return { name, effort, rawId, fromCatalog: true };
+    }
+    let s = rawId.split("/").pop().trim();
+    let embeddedEffort = "";
+    const brk = s.match(/^(.+?)\[([^\]]*)\]$/);
+    if (brk) {
+      s = brk[1].trim();
+      const em = brk[2].match(/(?:^|[,;\s])effort=([a-z0-9_-]+)/i);
+      if (em) embeddedEffort = normalizeEffortValue(em[1]);
+    }
+    const colEff = s.match(/^(.+):(off|none|minimal|low|medium|high|xhigh|max|ultra|auto)$/i);
+    if (colEff) {
+      s = colEff[1].trim();
+      if (!embeddedEffort) embeddedEffort = normalizeEffortValue(colEff[2]);
+    }
+    if (s.includes(":")) {
+      const segs = s.split(":").map((x) => x.trim()).filter(Boolean);
+      if (segs.length) s = segs[segs.length - 1];
+    }
+    s = s.replace(/_/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").trim();
+    const knownEff = effort || embeddedEffort;
+    for (let pass = 0; pass < 4; pass++) {
+      const prev = s;
+      const mEff = s.match(/^(.+)-(off|none|minimal|low|medium|high|xhigh|max|ultra)$/i);
+      if (mEff) {
+        const basePart = mEff[1].trim();
+        const tokEff = normalizeEffortValue(mEff[2]);
+        const baseTokCount = basePart.split("-").filter(Boolean).length;
+        const allowStrip = (knownEff && tokEff === knownEff)
+          || (tokEff !== "max" && (baseTokCount >= 2 || /^o\d+/i.test(basePart)))
+          || (tokEff === "max" && baseTokCount >= 3);
+        if (allowStrip && basePart) {
+          if (!embeddedEffort) embeddedEffort = tokEff;
+          s = basePart;
+          continue;
+        }
+      }
+      let next = s.replace(/-(?:20\d{2}-\d{2}-\d{2}|20\d{6}|\d{6})$/, "");
+      if (next && next !== s) { s = next; continue; }
+      next = s.replace(/-(?:preview|latest|exp|experimental)(?:-\d{2,8}(?:-\d{2})?)?$/i, "");
+      if (next && next !== s) { s = next; continue; }
+      if (s === prev) break;
+    }
+    if (!effort && embeddedEffort) effort = embeddedEffort;
+    let pretty = s ? formatPublicModelSlug(s) : rawId;
+    if (!pretty || pretty.toLowerCase() === "default") {
+      return { name: "", effort, rawId, fromCatalog: false };
+    }
+    if (keepEffortInName && embeddedEffort) {
+      const effTitle = MODEL_WORD_CASE[embeddedEffort] || (embeddedEffort.charAt(0).toUpperCase() + embeddedEffort.slice(1));
+      pretty = `${pretty} (${effTitle})`;
+    }
+    return { name: pretty, effort, rawId, fromCatalog: false };
+  }
+  function friendlyCatalogModelName(m, opts = {}) {
+    const id = typeof m === "string" ? m : String(m?.id || "");
+    const label = m && typeof m === "object" ? (m.label || m.displayName || m.display_name) : "";
+    return friendlyModelDisplay(id, { ...opts, label, keepEffortInName: opts.keepEffortInName !== false }).name || id.split("/").pop();
+  }
+  function resolveWorkerRunTuple(v, supW, past) {
+    const pickStr = (...vals) => {
+      for (const x of vals) {
+        const s = String(x || "").trim();
+        if (s) return s;
+      }
+      return "";
+    };
+    const model = pickStr(v?.run?.[0], v?.model, supW?.run?.[0], supW?.model, past?.model);
+    const effort = normalizeEffortValue(pickStr(v?.run?.[1], v?.effort, supW?.run?.[1], supW?.effort, past?.effort));
+    const hasRun = Array.isArray(v?.run) || Array.isArray(supW?.run) || !!model || !!effort;
+    return hasRun ? [model, effort] : undefined;
+  }
+  function resolveCompactModelAndEffort(opts = {}) {
+    const kind = String(opts.kind || "").trim();
+    const machine = String(opts.machine || "").trim();
+    let rawModel = String(opts.model || "").trim();
+    let rawEffort = String(opts.effort || "").trim();
+    if (!rawModel && Array.isArray(opts.run) && opts.run[0]) rawModel = String(opts.run[0]).trim();
+    if (!rawEffort && Array.isArray(opts.run) && opts.run[1]) rawEffort = String(opts.run[1]).trim();
+    if (rawModel.toLowerCase() === "default") rawModel = "";
+    let effort = normalizeEffortValue(rawEffort);
+    const info = opts.info || (
+      kind && typeof normModelKind === "function" && typeof modelInfoResolved !== "undefined"
+        ? modelInfoResolved[normModelKind(kind) + "@" + machine] || null
+        : null
+    );
+    let modelId = rawModel;
+    let isDefaultModel = false;
+    if (!modelId && opts.allowCatalogDefault !== false && info?.default) {
+      modelId = String(info.default).trim();
+      if (modelId.toLowerCase() === "default") modelId = "";
+      isDefaultModel = !!modelId;
+    }
+    if (!effort && opts.allowCatalogDefault !== false && info?.default_effort && typeof effortsFor === "function") {
+      const defEff = normalizeEffortValue(info.default_effort);
+      if (defEff && effortsFor(info, kind, modelId).includes(defEff)) effort = defEff;
+    }
+    const fm = modelId
+      ? friendlyModelDisplay(modelId, { info, kind, effort, keepEffortInName: false })
+      : { name: "", effort, rawId: "", fromCatalog: false };
+    const modelName = fm.name;
+    if (!effort && fm.effort) effort = fm.effort;
+    const engineName = engineDisplayName(kind);
+    const effortLabel = compactEffortLabel(effort);
+    return { kind, engineName, modelId, rawModelId: fm.rawId || modelId, modelName, isDefaultModel, effort, effortLabel };
+  }
+  function renderEngineModelBadge(opts = {}) {
+    const info = resolveCompactModelAndEffort(opts);
+    const { kind, engineName, rawModelId, modelName, effortLabel } = info;
+    if (!kind && !modelName && !effortLabel) {
+      return { ...info, html: "", text: "", tip: "" };
+    }
+    const cls = opts.className ? `eng-meta ${opts.className}` : "eng-meta";
+    const parts = [];
+    if (kind && !opts.omitIcon) {
+      const tipAttr = engineName ? ` title="${esc(engineName)}" aria-label="${esc(engineName)}"` : ' aria-hidden="true"';
+      const roleAttr = engineName ? ' role="img"' : "";
+      parts.push(`<span class="eng-ico"${roleAttr}${tipAttr}>${engineGlyph(kind)}</span>`);
+    }
+    if (modelName) {
+      const mTip = rawModelId && rawModelId !== modelName ? ` title="${esc(rawModelId)}"` : "";
+      parts.push(`<span class="eng-model"${mTip}>${esc(modelName)}</span>`);
+    }
+    if (effortLabel) {
+      const sep = modelName ? '<span class="eng-sep" aria-hidden="true">·</span>' : "";
+      parts.push(`${sep}<span class="eng-effort">${esc(effortLabel)}</span>`);
+    }
+    const tip = [engineName, rawModelId || modelName, effortLabel].filter(Boolean).join(" · ");
+    const tipAttr = tip ? ` title="${esc(tip)}"` : "";
+    const html = parts.length ? `<span class="${esc(cls)}" data-engine-kind="${esc(kind)}"${tipAttr}>${parts.join("")}</span>` : "";
+    const text = [modelName, effortLabel].filter(Boolean).join(" · ");
+    return { ...info, html, text, tip };
+  }
   const pluginCatalogByMachine = new Map();
   const pluginById = new Map();
   const pluginInFlight = new Map();

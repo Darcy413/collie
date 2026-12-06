@@ -2277,27 +2277,34 @@
 
   function patchCrewStrip(crew, active, onBeforeMutate) {
     if (!crew) return false;
+    const abn = getAgentByName();
     const items = active.map((w) => {
       const pane = paneOf(w.name);
+      const liveA = abn.get(w.name) || (pane ? find(pane) : null);
       const disp = workerDisplayName(w);
-      const kindLbl = KIND_LABEL[w.kind] || w.kind;
+      const badge = renderEngineModelBadge({
+        kind: w.kind || liveA?.kind || "",
+        run: resolveWorkerRunTuple(liveA, w, null),
+        machine: liveA?.machine ?? w.machine ?? "",
+        className: "eng-meta-sm",
+      });
       const status = workerStatus(w);
       const stLbl = STATUS_LABEL[status] || "";
-      const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(getAgentByName().get(w.name), w) : "";
-      const metaTip = [w.name, kindLbl, stLbl].filter(Boolean).join(" · ");
+      const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(liveA, w) : "";
+      const metaTip = [w.name, badge.tip || engineDisplayName(w.kind), stLbl].filter(Boolean).join(" · ");
       const goal = w.task ? extractGoalFromTask(w.task).goal : "";
       const tipBase = goal && goal !== disp && goal !== w.name ? `${metaTip} — ${goal}` : metaTip;
       const tip = lastErr ? `${metaTip} — ${lastErr}` : tipBase;
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : "";
-      const sig = `${w.name}|${href}|${disp}|${kindLbl}|${status}|${tip}`;
-      return { name: w.name, href, disp, kindLbl, status, tip, sig };
+      const sig = `${w.name}|${href}|${disp}|${badge.html}|${status}|${tip}`;
+      return { name: w.name, href, disp, badgeHtml: badge.html, status, tip, sig };
     });
     const crewSig = items.map((x) => x.sig).join("\n");
     const chipCls = (st) => `chip${st === "blocked" ? " is-blocked" : st === "error" ? " is-error" : st === "retrying" ? " is-retrying" : ""}`;
     if (!canPatchSuperDom(crew)) {
       const prevCrew = crew._html ?? crew.innerHTML;
       const crewHTML = items.map((x) =>
-        `<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`
+        `<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span>${x.badgeHtml ? `<span class="k">${x.badgeHtml}</span>` : ""}</a>`
       ).join("");
       const crewWillChange = crewHTML !== prevCrew;
       if (crewWillChange && onBeforeMutate) onBeforeMutate();
@@ -2314,7 +2321,7 @@
       while (crew.firstChild) crew.removeChild(crew.firstChild);
       const frag = document.createDocumentFragment();
       for (const x of items) {
-        const el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
+        const el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${x.badgeHtml}</span></a>`);
         if (!el) continue;
         el._workerStatus = x.status;
         el._chipSig = x.sig;
@@ -2390,7 +2397,7 @@
           const nameEl = el.querySelector?.(".chip-name");
           if (nameEl && nameEl.textContent !== x.disp) nameEl.textContent = x.disp;
           const kindEl = el.querySelector?.(".k");
-          if (kindEl && kindEl.textContent !== x.kindLbl) kindEl.textContent = x.kindLbl;
+          if (kindEl && kindEl.innerHTML !== x.badgeHtml) kindEl.innerHTML = x.badgeHtml;
           el.classList?.toggle("is-blocked", x.status === "blocked");
           el.classList?.toggle("is-error", x.status === "error");
           el.classList?.toggle("is-retrying", x.status === "retrying");
@@ -2408,7 +2415,7 @@
           el._chipSig = x.sig;
         }
       } else {
-        el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${esc(x.kindLbl)}</span></a>`);
+        el = parseSuperNode(`<a class="${chipCls(x.status)}" ${x.href ? `href="${x.href}"` : ""} data-worker="${esc(x.name)}" title="${esc(x.tip)}"><span class="dot ${esc(x.status)}" aria-hidden="true"></span><span class="chip-name">${esc(x.disp)}</span><span class="k">${x.badgeHtml}</span></a>`);
         if (!el) continue;
         el._workerStatus = x.status;
         el._chipSig = x.sig;

@@ -740,7 +740,7 @@ T.renderThreadWorkers(th, info, threadEntries, true);
 const tdHtml = getEl("#td-workers").innerHTML;
 assert.ok(tdHtml.includes('data-td-worker="fix-pagination"'), "thread drawer pill must preserve ASCII data-td-worker");
 assert.ok(tdHtml.includes('<span class="td-worker-name">修分页单测</span>'), "thread drawer pill must display label");
-assert.ok(tdHtml.includes('title="fix-pagination · codex · 工作中 — 修复 TestOrdersPagination 偶发失败"'), "thread drawer pill title must expose ASCII name + task summary, got: " + tdHtml);
+assert.ok(tdHtml.includes('title="fix-pagination · Codex · 工作中 — 修复 TestOrdersPagination 偶发失败"'), "thread drawer pill title must expose ASCII name + engine + task summary, got: " + tdHtml);
 `
 	cmd := exec.Command("node", "-e", script)
 	cmd.Dir = filepath.Join("..", "..")

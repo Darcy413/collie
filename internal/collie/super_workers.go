@@ -900,6 +900,38 @@ type activeWorkerPaneInfo struct {
 	Name   string
 	Kind   string
 	Status string
+	Model  string
+	Effort string
+	Run    *[2]string
+}
+
+func cleanEffortForView(raw string) string {
+	e := strings.TrimSpace(raw)
+	if strings.EqualFold(e, "default") {
+		return ""
+	}
+	return e
+}
+
+func resolveWorkerEffectiveRun(w *Worker) (model, effort string, run *[2]string) {
+	if w == nil {
+		return "", "", nil
+	}
+	if w.Run != nil {
+		model = strings.TrimSpace(w.Run[0])
+		effort = cleanEffortForView(w.Run[1])
+	}
+	if model == "" {
+		model = strings.TrimSpace(w.Model)
+	}
+	if effort == "" {
+		effort = cleanEffortForView(w.Effort)
+	}
+	if w.Run != nil || model != "" || effort != "" {
+		r := [2]string{model, effort}
+		run = &r
+	}
+	return model, effort, run
 }
 
 type workerSessionRef struct {
@@ -917,18 +949,19 @@ type workerDirRecord struct {
 	at  time.Time
 }
 
-func (sp *Super) activeWorkersByPane() map[string]activeWorkerPaneInfo {
+func (sp *Super) activeWorkersByPane() (map[string]activeWorkerPaneInfo, map[string]activeWorkerPaneInfo) {
 	if sp == nil {
-		return nil
+		return nil, nil
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.st == nil || len(sp.st.Workers) == 0 {
-		return nil
+		return nil, nil
 	}
-	out := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
+	byPane := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
+	byName := make(map[string]activeWorkerPaneInfo, len(sp.st.Workers))
 	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended || w.PaneID == "" {
+		if w == nil || w.Ended {
 			continue
 		}
 		k := strings.TrimSpace(w.Kind)
@@ -939,15 +972,22 @@ func (sp *Super) activeWorkersByPane() map[string]activeWorkerPaneInfo {
 		if st == "" || st == "shell" {
 			st = "starting"
 		}
-		info := activeWorkerPaneInfo{Name: w.Name, Kind: k, Status: st}
-		out[w.PaneID] = info
+		model, effort, run := resolveWorkerEffectiveRun(w)
+		info := activeWorkerPaneInfo{Name: w.Name, Kind: k, Status: st, Model: model, Effort: effort, Run: run}
+		if w.Name != "" {
+			byName[w.Name] = info
+		}
+		if w.PaneID == "" {
+			continue
+		}
+		byPane[w.PaneID] = info
 		if w.Machine == "" {
 			if local, _ := split(w.PaneID); local != "" && local != w.PaneID {
-				out[local] = info
+				byPane[local] = info
 			}
 		}
 	}
-	return out
+	return byPane, byName
 }
 
 func (sp *Super) localWorkerCreatedAt(pane, local string) (time.Time, bool) {

@@ -30,7 +30,7 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
   assert.ok(src.includes("function migrateTlStateOnPrepend("), name + " must define migrateTlStateOnPrepend");
   assert.ok(src.includes("function isExplicitTaskBriefText("), name + " must define isExplicitTaskBriefText");
   assert.ok(src.includes("function findNodeByStepAnchor("), name + " must define findNodeByStepAnchor");
-  assert.ok(src.includes("function syncWdSummaryBar(") && src.includes("wdMpSummary"), name + " must keep top #wd-summary hidden and render summary in #wd-mp-summary");
+  assert.ok(src.includes("function syncWdSummaryBar(") && !src.includes("wdMpSummary"), name + " must keep top #wd-summary hidden and omit redundant #wd-mp-summary from slimmed More menu");
 }
 
 function createHarness({ width = 1194, height = 834, coarse = true, hoverNone = true, reducedMotion = false } = {}) {

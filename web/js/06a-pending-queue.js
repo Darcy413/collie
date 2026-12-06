@@ -217,9 +217,10 @@
       const isRouterLogin = a.name === ROUTER && !!cardText && !!loginAuthHintHTML(cardText);
       const who = isRouterLogin ? `${cliAuthMeta(a.kind).engine} CLI` : title(a);
       const topic = cleanTopicText(w?.topic || a.topic);
+      const askBadge = a.name === ROUTER ? null : renderEngineModelBadge({ kind: w?.kind || a.kind || "", run: resolveWorkerRunTuple(a, w, null), machine: a.machine ?? w?.machine ?? "", omitIcon: true });
       const fallbackSub = a.name === ROUTER
         ? tx("collie.blockedRouterSub", "它停在一个对话框上，处理后才能继续")
-        : [(KIND_LABEL[a.kind] || a.kind || ""), a.cwd ? tilde(a.cwd) : ""].filter(Boolean).join(" · ");
+        : [askBadge?.text || askBadge?.engineName || "", a.cwd ? tilde(a.cwd) : ""].filter(Boolean).join(" · ");
       out.push({
         id: "ask:" + paneId,
         kind: "ask",

@@ -570,8 +570,10 @@ type AgentView struct {
 	AskSilenced    bool          `json:"ask_silenced,omitempty"`
 	Machine        string        `json:"machine"`
 	CreatedAt      *time.Time    `json:"created_at,omitempty"`
-	Run            *[2]string    `json:"run,omitempty"`  // model, effort Collie started it with
-	Todo           *TodoProgress `json:"todo,omitempty"` // latest structured todo progress while working
+	Model          string        `json:"model,omitempty"`  // launch model ("" = agent default)
+	Effort         string        `json:"effort,omitempty"` // launch thinking effort ("" = none/default)
+	Run            *[2]string    `json:"run,omitempty"`    // model, effort Collie started it with
+	Todo           *TodoProgress `json:"todo,omitempty"`   // latest structured todo progress while working
 }
 
 type PaneState struct {
@@ -626,7 +628,7 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 	var workerCreatedByPane, workerCreatedByName map[string]time.Time
 	var workerErrByPane, workerErrByName map[string]workerStatusOverlay
 	var silencedByPane, silencedByName map[string]bool
-	var activeWorkerByPane map[string]activeWorkerPaneInfo
+	var activeWorkerByPane, activeWorkerByName map[string]activeWorkerPaneInfo
 	pollNow := time.Now()
 	if s.sup != nil {
 		pollNow = s.sup.now()
@@ -634,7 +636,7 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 		workerCreatedByPane, workerCreatedByName = s.sup.workerCreatedAt()
 		workerErrByPane, workerErrByName = s.sup.workerStatusOverrides()
 		silencedByPane, silencedByName = s.sup.workerBlockedSilencedSet(pollNow)
-		activeWorkerByPane = s.sup.activeWorkersByPane()
+		activeWorkerByPane, activeWorkerByName = s.sup.activeWorkersByPane()
 	}
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
 	for _, m := range machines {
@@ -671,14 +673,36 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session = ps.Title, ps.Session
-			if r, ok := s.herdr.Run(p.ID); ok {
-				v.Run = r // started from here
-			} else {
-				v.Run = ps.Run // started by that machine's own node
+			if r, ok := s.herdr.Run(p.ID); ok && r != nil {
+				cp := *r
+				v.Run = &cp // started from here
+			} else if ps.Run != nil {
+				cp := *ps.Run
+				v.Run = &cp // started by that machine's own node
 			}
 		}
 		if v.Name == "" {
 			v.Name = v.WorkspaceLabel
+		}
+		if v.IsAgent && v.Name != routerName {
+			if aw, ok := activeWorkerByPane[p.ID]; ok || func() bool { aw, ok = activeWorkerByName[v.Name]; return ok }() {
+				if v.Run == nil && aw.Run != nil {
+					cp := *aw.Run
+					v.Run = &cp
+				} else if v.Run != nil {
+					if strings.TrimSpace(v.Run[0]) == "" && aw.Model != "" {
+						v.Run[0] = aw.Model
+					}
+					if cleanEffortForView(v.Run[1]) == "" && aw.Effort != "" {
+						v.Run[1] = aw.Effort
+					}
+				}
+			}
+		}
+		if v.Run != nil {
+			v.Model = strings.TrimSpace(v.Run[0])
+			v.Effort = cleanEffortForView(v.Run[1])
+			v.Run[0], v.Run[1] = v.Model, v.Effort
 		}
 		if v.IsAgent && v.Name != routerName {
 			if lbl := workerLabelByPane[p.ID]; lbl != "" {
