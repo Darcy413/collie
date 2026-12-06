@@ -693,8 +693,8 @@ func TestWorkerGCAutoSleepHumanCopy(t *testing.T) {
 	// Ended state + archive metadata preserved for resumable workers; startup fault marked failed without archive.
 	for _, name := range []string{"mem-1", "idle-1"} {
 		w := sp.st.Workers[name]
-		if w == nil || !w.Ended || w.Status != "done" || w.Hibernating {
-			t.Fatalf("worker %s state = %+v, want ended/done", name, w)
+		if w == nil || !w.Ended || w.Status != "idle" || w.Hibernating || w.PaneID != "" {
+			t.Fatalf("worker %s state = %+v, want ended/idle with cleared pane", name, w)
 		}
 		if arch := srv.findEndedByName(name); arch == nil || arch.Reason != "hibernated" || arch.Session == "" {
 			t.Fatalf("resumable worker %s missing archived hibernated session: %+v", name, arch)

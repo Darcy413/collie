@@ -336,6 +336,30 @@ var kinds = map[string]string{
 	windowsCodexKind: windowsCodexKind,
 }
 
+// resolveTranscriptKind maps an engine/worker kind to the canonical transcript
+// parser kind ("claude", "codex", "agy", windowsCodexKind, or a bridge/ACP
+// kind). Built-in aliases normalize directly; standalone TUI plugins declaring
+// a native detect_as ("claude", "codex", "agy") resolve to that native
+// transcript parser so findTranscript, collie show, liveness checks, and
+// history views share one source of truth without acquiring Super.mu.
+func (s *Server) resolveTranscriptKind(kind string) string {
+	kind = canonicalSessionKind(normalizeRouterLiveKind(kind))
+	if kind == "" {
+		return ""
+	}
+	if kind == "claude" || kind == "codex" || kind == "agy" || kind == windowsCodexKind {
+		return kind
+	}
+	if s != nil {
+		if p := s.localStandalonePlugin(kind); p != nil && p.Protocol == "tui" {
+			if detectAs := canonicalSessionKind(p.DetectAs); detectAs == "claude" || detectAs == "codex" || detectAs == "agy" {
+				return detectAs
+			}
+		}
+	}
+	return kind
+}
+
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 func (s *Server) Routes() http.Handler {

@@ -64,21 +64,30 @@ type Message struct {
 
 // transcript incrementally parses an agent's JSONL session log.
 type transcript struct {
-	path      string
-	format    string // claude | codex | agy | acp
-	offset    int64
-	msgs      []*Message
-	tools     map[string]*Message
-	pending   []*Message // agy: tool calls waiting for their output, in order
-	lastID    string
-	turnID    string   // current turn_id (immutable byte-offset key of the turn's user line)
-	lastPlan  *Message // latest update_steps / TodoWrite / update_plan tool call across the full log
-	dropped   int      // messages trimmed off the front, so positions stay stable
-	userCount int      // monotonic total user messages parsed in this transcript
-	partial   bool     // offset may be mid-line: skip to the next line first
-	began     int64    // where reading started (0: the top of the log)
-	lineAt    int64    // where the line being parsed starts
-	limit     int64    // stop reading here (0: at the end)
+	path               string
+	format             string // claude | codex | agy | acp
+	offset             int64
+	msgs               []*Message
+	tools              map[string]*Message
+	pending            []*Message // agy: tool calls waiting for their output, in order
+	lastID             string
+	turnID             string   // current turn_id (immutable byte-offset key of the turn's user line)
+	lastPlan           *Message // latest update_steps / TodoWrite / update_plan tool call across the full log
+	dropped            int      // messages trimmed off the front, so positions stay stable
+	userCount          int      // monotonic total user messages parsed in this transcript
+	rawAssistantCount  int      // monotonic count of raw assistant/reasoning/tool records parsed
+	lastRawAssistantAt int64    // latest Unix ms timestamp of any raw assistant record
+	partial            bool     // offset may be mid-line: skip to the next line first
+	began              int64    // where reading started (0: the top of the log)
+	lineAt             int64    // where the line being parsed starts
+	limit              int64    // stop reading here (0: at the end)
+}
+
+func (t *transcript) noteRawAssistant(tsMs int64) {
+	t.rawAssistantCount++
+	if tsMs > t.lastRawAssistantAt {
+		t.lastRawAssistantAt = tsMs
+	}
 }
 
 const (
@@ -2057,6 +2066,9 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return true
 	}
 	if len(e.Message.Content) == 0 {
+		if e.Type == "assistant" {
+			t.noteRawAssistant(tsMs)
+		}
 		return false
 	}
 	if e.IsMeta && !e.IsCompactSummary {
@@ -2144,6 +2156,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		}
 		return changed
 	case "assistant":
+		t.noteRawAssistant(tsMs)
 		var blocks []struct {
 			Type     string          `json:"type"`
 			Text     string          `json:"text"`
@@ -2283,6 +2296,7 @@ func (t *transcript) codexLine(line []byte) bool {
 	}
 	switch p.Type {
 	case "reasoning":
+		t.noteRawAssistant(tsMs)
 		var parts []string
 		for _, s := range p.Summary {
 			if txt := strings.TrimSpace(s.Text); txt != "" {
@@ -2311,6 +2325,9 @@ func (t *transcript) codexLine(line []byte) bool {
 		if p.Role != "user" && p.Role != "assistant" {
 			return false
 		}
+		if p.Role == "assistant" {
+			t.noteRawAssistant(tsMs)
+		}
 		var blocks []struct {
 			Text string `json:"text"`
 		}
@@ -2330,6 +2347,7 @@ func (t *transcript) codexLine(line []byte) bool {
 		t.add(&Message{Kind: p.Role, Text: strings.Join(parts, "\n\n"), StartedAt: tsMs})
 		return true
 	case "function_call", "custom_tool_call", "local_shell_call":
+		t.noteRawAssistant(tsMs)
 		args := p.Arguments
 		if len(args) == 0 {
 			args = p.Input
@@ -2406,6 +2424,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		t.add(&Message{Kind: "user", Text: text, StartedAt: tsMs})
 		return true
 	case "PLANNER_RESPONSE":
+		t.noteRawAssistant(tsMs)
 		changed := false
 		th := strings.TrimSpace(orStr(e.Thinking, e.Thought))
 		if th != "" {
@@ -2562,6 +2581,7 @@ func (t *transcript) acpLine(line []byte) bool {
 		}
 		return true
 	case "thought_chunk", "thought":
+		t.noteRawAssistant(e.TS)
 		if e.Text == "" {
 			return false
 		}
@@ -2604,6 +2624,7 @@ func (t *transcript) acpLine(line []byte) bool {
 		t.lastID = thKey
 		return true
 	case "assistant_chunk", "assistant":
+		t.noteRawAssistant(e.TS)
 		if e.Text == "" {
 			return false
 		}
@@ -2616,6 +2637,7 @@ func (t *transcript) acpLine(line []byte) bool {
 		t.lastID = e.ID
 		return true
 	case "tool":
+		t.noteRawAssistant(e.TS)
 		t.finishRunningThoughts(e.TS)
 		t.markTurnAssistantsInterim()
 		var m *Message
@@ -2738,7 +2760,7 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 			s.observePaneName(pane, nm)
 		}
 	}
-	kind := deref(a.Agent)
+	kind := s.resolveTranscriptKind(deref(a.Agent))
 	sessKind, value := "", ""
 	if a.Session != nil {
 		sessKind, value = a.Session.Kind, a.Session.Value
@@ -2763,6 +2785,7 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 }
 
 func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, format string) {
+	kind = s.resolveTranscriptKind(kind)
 	format = kind
 	if kind == windowsCodexKind {
 		format = "codex"
@@ -3729,11 +3752,31 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			base.lastAssistantAt = ms
 		}
 	}
+	if rawActAt := strings.TrimSpace(r.URL.Query().Get("after_activity_ms")); rawActAt != "" {
+		if ms, err := strconv.ParseInt(rawActAt, 10, 64); err == nil && ms > 0 {
+			base.lastActivityAt = ms
+		}
+	}
+	if rawCnt := strings.TrimSpace(r.URL.Query().Get("after_count")); rawCnt != "" {
+		if n, err := strconv.Atoi(rawCnt); err == nil && n > 0 {
+			base.msgCount = n
+		}
+	}
+	if rawRawCnt := strings.TrimSpace(r.URL.Query().Get("after_raw_assistant")); rawRawCnt != "" {
+		if n, err := strconv.Atoi(rawRawCnt); err == nil && n > 0 {
+			base.rawAssistantCount = n
+		}
+	}
 
 	var info struct {
 		Agent agentDetail `json:"agent"`
 	}
 	if s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &info) == nil {
+		if info.Agent.Agent == nil || strings.TrimSpace(*info.Agent.Agent) == "" {
+			if hintKind := strings.TrimSpace(r.URL.Query().Get("kind")); hintKind != "" {
+				info.Agent.Agent = &hintKind
+			}
+		}
 		if info.Agent.Session == nil {
 			if hint := strings.TrimSpace(r.URL.Query().Get("session")); hint != "" && !strings.ContainsAny(hint, "/*?[") {
 				info.Agent.Session = &struct {
@@ -3747,14 +3790,35 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			msgs := tr.view()
 			if text, turnID, startedAt, ok := selectAssistantAfterBaseline(msgs, base); ok {
 				writeJSON(w, 200, map[string]any{
-					"text":       text,
-					"turn_id":    turnID,
-					"started_at": startedAt,
+					"text":                text,
+					"turn_id":             turnID,
+					"started_at":          startedAt,
+					"has_transcript":      true,
+					"msg_count":           len(msgs),
+					"user_count":          tr.userCount,
+					"raw_assistant_count": tr.rawAssistantCount,
 				})
 				return
 			}
 			if base.active() {
-				writeJSON(w, 200, map[string]any{"text": "", "stale": true})
+				act := selectTurnActivityAfterBaseline(msgs, tr, base)
+				writeJSON(w, 200, map[string]any{
+					"text":                "",
+					"stale":               true,
+					"has_transcript":      true,
+					"has_activity":        act.hasActivity,
+					"has_user_turn":       act.hasUserTurn,
+					"thought_count":       act.thoughts,
+					"tool_count":          act.tools,
+					"ask_count":           act.asks,
+					"raw_assistant":       act.rawAssistant,
+					"last_tool":           act.lastTool,
+					"activity_at":         act.latestAt,
+					"activity_turn_id":    act.latestTurnID,
+					"msg_count":           act.msgCount,
+					"user_count":          act.userCount,
+					"raw_assistant_count": act.rawAssistantCount,
+				})
 				return
 			}
 		}

@@ -2268,15 +2268,16 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		// herdr does not always know (Antigravity, or Codex without hook): ask the pane's machine.
 		local, m := split(wkCopy.PaneID)
 		sess := s.titlesFor(m, ctx)[local].Session
-		if sess == "" && m == "" && kinds[wkCopy.Kind] == "claude" {
+		txKind := s.resolveTranscriptKind(wkCopy.Kind)
+		if sess == "" && m == "" && txKind == "claude" {
 			if p, _ := s.findTranscript("claude", "", "", local, wkCopy.Cwd); p != "" {
 				sess = claudeSessionID(p)
 			}
-		} else if sess == "" && m == "" && kinds[wkCopy.Kind] == "codex" {
+		} else if sess == "" && m == "" && txKind == "codex" {
 			if p, _ := s.findTranscript("codex", "", "", local, wkCopy.Cwd); p != "" {
 				sess = codexSessionID(p)
 			}
-		} else if sess == "" && m == "" && kinds[wkCopy.Kind] == "agy" {
+		} else if sess == "" && m == "" && txKind == "agy" {
 			if p, _ := s.findTranscript("agy", "", "", local, wkCopy.Cwd); p != "" {
 				sess = agySessionIDFromPath(p)
 			}

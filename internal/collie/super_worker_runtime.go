@@ -18,16 +18,47 @@ import (
 // turn so lastAssistant() and remote /api/panes/{id}/last never regurgitate a
 // previous turn's final reply on resume or brief-drop.
 type workerTurnBaseline struct {
-	deliveredAt     time.Time
-	lastTurnID      string
-	lastAssistantAt int64
-	msgCount        int
-	userCount       int
-	resumed         bool
+	deliveredAt       time.Time
+	lastTurnID        string
+	lastAssistantAt   int64
+	lastActivityAt    int64
+	msgCount          int
+	userCount         int
+	rawAssistantCount int
+	emptyAlerted      bool
+	resumed           bool
 }
 
 func (b workerTurnBaseline) active() bool {
-	return !b.deliveredAt.IsZero() || b.lastTurnID != "" || b.lastAssistantAt > 0 || b.msgCount > 0 || b.resumed
+	return !b.deliveredAt.IsZero() || b.lastTurnID != "" || b.lastAssistantAt > 0 || b.lastActivityAt > 0 || b.msgCount > 0 || b.rawAssistantCount > 0 || b.resumed
+}
+
+// workerTurnActivity summarizes non-text transcript activity produced strictly
+// after a worker's turn baseline (e.g. thinking or tool calls that ended with
+// zero visible assistant text output).
+type workerTurnActivity struct {
+	hasActivity       bool
+	hasUserTurn       bool
+	thoughts          int
+	tools             int
+	asks              int
+	rawAssistant      bool
+	lastTool          string
+	latestTurnID      string
+	latestAt          int64
+	msgCount          int
+	userCount         int
+	rawAssistantCount int
+}
+
+type workerTurnOutcome struct {
+	summary            string
+	foundNew           bool
+	newTurnID          string
+	newAssistantAt     int64
+	hasTranscript      bool
+	txPostReportWorked bool
+	activity           workerTurnActivity
 }
 
 type pendingWorkerDelivery struct {
@@ -777,7 +808,14 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		checkedReportAt = rt.reportAt
 	}
 	sp.mu.Unlock()
-	summary, foundNew, newTurnID, newAssistantAt, hasTranscript, txPostReportWorked := sp.lastAssistantWithReportCheck(ctx, w, base, checkedReportAt, turnAt, !blocked && !errorOnly)
+	outcome := sp.inspectWorkerTurnOutcome(ctx, w, base, checkedReportAt, turnAt, !blocked && !errorOnly)
+	summary := outcome.summary
+	foundNew := outcome.foundNew
+	newTurnID := outcome.newTurnID
+	newAssistantAt := outcome.newAssistantAt
+	hasTranscript := outcome.hasTranscript
+	txPostReportWorked := outcome.txPostReportWorked
+	turnAct := outcome.activity
 	if blocked {
 		var screenText string
 		var readRes ReadResult
@@ -873,21 +911,39 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		}
 		return
 	}
+	prevStatus := w.Status
+	fromWorking := prevStatus == "working"
 	suppressSettled := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
 	sp.cancelWorkerRetryLocked(w.Name)
 	delete(sp.workerBgCheckAt, w.Name)
 	delete(sp.workerPendingAck, w.Name)
 	delete(sp.workerWatchdog, w.Name)
 	delete(sp.workerReportState, w.Name)
+	curBase := sp.workerBaseline[w.Name]
 	if foundNew {
 		sp.initWorkerRetryMapsLocked()
-		curBase := sp.workerBaseline[w.Name]
 		if newTurnID != "" {
 			curBase.lastTurnID = newTurnID
 		}
 		if newAssistantAt > curBase.lastAssistantAt {
 			curBase.lastAssistantAt = newAssistantAt
 		}
+		if turnAct.latestAt > curBase.lastActivityAt {
+			curBase.lastActivityAt = turnAct.latestAt
+		}
+		if newAssistantAt > curBase.lastActivityAt {
+			curBase.lastActivityAt = newAssistantAt
+		}
+		if turnAct.msgCount > curBase.msgCount {
+			curBase.msgCount = turnAct.msgCount
+		}
+		if turnAct.userCount > curBase.userCount {
+			curBase.userCount = turnAct.userCount
+		}
+		if turnAct.rawAssistantCount > curBase.rawAssistantCount {
+			curBase.rawAssistantCount = turnAct.rawAssistantCount
+		}
+		curBase.emptyAlerted = false
 		sp.workerBaseline[w.Name] = curBase
 	}
 	w.RetryCount = 0
@@ -915,6 +971,32 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		}
 		sp.ingestWorkerEventLocked(w.Thread, w.Name,
 			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, fallback), w.Name+" 完成了一轮", "done")
+	} else if shouldAlertEmptyTurn(turnAct, fromWorking, hasTranscript, w.ReportAt, turnAt, curBase) {
+		sp.initWorkerRetryMapsLocked()
+		if turnAct.latestTurnID != "" {
+			curBase.lastTurnID = turnAct.latestTurnID
+		}
+		if turnAct.latestAt > curBase.lastActivityAt {
+			curBase.lastActivityAt = turnAct.latestAt
+		}
+		if turnAct.msgCount > curBase.msgCount {
+			curBase.msgCount = turnAct.msgCount
+		}
+		if turnAct.userCount > curBase.userCount {
+			curBase.userCount = turnAct.userCount
+		}
+		if turnAct.rawAssistantCount > curBase.rawAssistantCount {
+			curBase.rawAssistantCount = turnAct.rawAssistantCount
+		}
+		curBase.emptyAlerted = true
+		sp.workerBaseline[w.Name] = curBase
+		detail := formatWorkerEmptyTurnActivity(turnAct, hasTranscript)
+		log.Printf("worker %s: abnormal empty-output settle (%s); alerting router", w.Name, detail)
+		bin := sp.cliBin()
+		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
+			"worker %s settled with no visible assistant text output and no `collie report` (%s). The model may have exhausted its thinking/output limit or returned an empty reply. Inspect via `%s show %s` or its terminal, then send a follow-up to continue or wrap up.",
+			w.Name, detail, bin, w.Name,
+		), "", "", w.Name)
 	} else {
 		log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
 	}
@@ -981,6 +1063,159 @@ func selectAssistantAfterBaseline(msgs []*Message, base workerTurnBaseline) (tex
 	return "", "", 0, false
 }
 
+// selectTurnActivityAfterBaseline inspects transcript messages and raw
+// assistant counters strictly after base to detect turns that did substantive
+// work (thinking, tool calls, interactive asks, or empty/redacted assistant
+// records) without producing any visible assistant text message.
+func selectTurnActivityAfterBaseline(msgs []*Message, tr *transcript, base workerTurnBaseline) workerTurnActivity {
+	act := workerTurnActivity{
+		msgCount: len(msgs),
+	}
+	if tr != nil {
+		act.userCount = tr.userCount
+		act.rawAssistantCount = tr.rawAssistantCount
+	}
+	sinceMs := int64(0)
+	if !base.deliveredAt.IsZero() {
+		sinceMs = base.deliveredAt.UnixMilli() - 1000
+	}
+	watermarkAt := base.lastAssistantAt
+	if base.lastActivityAt > watermarkAt {
+		watermarkAt = base.lastActivityAt
+	}
+	for i, m := range msgs {
+		if m == nil {
+			continue
+		}
+		if m.Kind != "thought" && m.Kind != "tool" && m.Kind != "ask" && m.Kind != "user" {
+			continue
+		}
+		if base.active() {
+			if base.msgCount > 0 && i < base.msgCount {
+				continue
+			}
+			if watermarkAt > 0 && m.StartedAt > 0 && m.StartedAt <= watermarkAt {
+				continue
+			}
+			if base.lastTurnID != "" && m.TurnID != "" && m.TurnID == base.lastTurnID {
+				sameTurnFresh := (base.msgCount > 0 && i >= base.msgCount) ||
+					(m.StartedAt > 0 && (sinceMs == 0 || m.StartedAt >= sinceMs) && (watermarkAt == 0 || m.StartedAt > watermarkAt))
+				if !sameTurnFresh {
+					continue
+				}
+			}
+			if m.StartedAt > 0 && sinceMs > 0 && m.StartedAt < sinceMs {
+				continue
+			}
+			if m.StartedAt == 0 {
+				structural := (base.msgCount > 0 && i >= base.msgCount) ||
+					(base.lastTurnID != "" && m.TurnID != "" && m.TurnID != base.lastTurnID) ||
+					(sinceMs == 0 && base.lastTurnID == "" && base.msgCount == 0 && !base.resumed)
+				if !structural {
+					continue
+				}
+			}
+		}
+		if m.TurnID != "" {
+			act.latestTurnID = m.TurnID
+		}
+		if m.StartedAt > act.latestAt {
+			act.latestAt = m.StartedAt
+		}
+		switch m.Kind {
+		case "thought":
+			act.thoughts++
+			act.hasActivity = true
+		case "tool":
+			act.tools++
+			act.hasActivity = true
+			if nm := strings.TrimSpace(m.Name); nm != "" {
+				act.lastTool = nm
+			}
+		case "ask":
+			act.asks++
+			act.hasActivity = true
+		case "user":
+			act.hasUserTurn = true
+		}
+	}
+	if tr != nil && tr.rawAssistantCount > 0 {
+		rawNew := false
+		if !base.active() {
+			rawNew = true
+		} else if base.rawAssistantCount > 0 && tr.rawAssistantCount > base.rawAssistantCount {
+			if tr.lastRawAssistantAt == 0 || (tr.lastRawAssistantAt > watermarkAt && (sinceMs == 0 || tr.lastRawAssistantAt >= sinceMs)) {
+				rawNew = true
+			}
+		} else if base.rawAssistantCount == 0 && tr.lastRawAssistantAt > 0 && tr.lastRawAssistantAt > watermarkAt && (sinceMs == 0 || tr.lastRawAssistantAt >= sinceMs) {
+			rawNew = true
+		}
+		if rawNew {
+			act.rawAssistant = true
+			act.hasActivity = true
+			if tr.lastRawAssistantAt > act.latestAt {
+				act.latestAt = tr.lastRawAssistantAt
+			}
+		}
+	}
+	return act
+}
+
+func shouldAlertEmptyTurn(act workerTurnActivity, fromWorking, hasTranscript bool, reportAt, turnAt time.Time, base workerTurnBaseline) bool {
+	if act.hasActivity {
+		return true
+	}
+	if !fromWorking || !reportAt.IsZero() || base.emptyAlerted {
+		return false
+	}
+	if act.hasUserTurn {
+		return true
+	}
+	return !hasTranscript && (!turnAt.IsZero() || !base.deliveredAt.IsZero())
+}
+
+func formatWorkerEmptyTurnActivity(act workerTurnActivity, hasTranscript bool) string {
+	var parts []string
+	if act.thoughts > 0 {
+		unit := "thought block"
+		if act.thoughts > 1 {
+			unit = "thought blocks"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", act.thoughts, unit))
+	}
+	if act.tools > 0 {
+		unit := "tool call"
+		if act.tools > 1 {
+			unit = "tool calls"
+		}
+		s := fmt.Sprintf("%d %s", act.tools, unit)
+		if act.lastTool != "" {
+			s += fmt.Sprintf(" (last: %s)", clip(act.lastTool, 40))
+		}
+		parts = append(parts, s)
+	}
+	if act.asks > 0 {
+		unit := "prompt"
+		if act.asks > 1 {
+			unit = "prompts"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", act.asks, unit))
+	}
+	if len(parts) > 0 {
+		return "transcript recorded " + strings.Join(parts, ", ") + " after baseline"
+	}
+	if act.rawAssistant {
+		return "transcript recorded an assistant response with no visible text after baseline"
+	}
+	if act.hasUserTurn {
+		return "prompt was consumed in transcript but the turn ended with no assistant output"
+	}
+	if !hasTranscript {
+		return "settled from working without a readable transcript or report"
+	}
+	return "settled from working without visible output"
+}
+
 type workerTranscriptSnap struct {
 	hasTranscript bool
 	userCount     int
@@ -1002,6 +1237,10 @@ func (sp *Super) readLocalWorkerTranscriptSnap(ctx context.Context, w *Worker) (
 	if sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": w.PaneID}, &info) != nil {
 		return base, snap
 	}
+	if (info.Agent.Agent == nil || strings.TrimSpace(*info.Agent.Agent) == "") && w.Kind != "" {
+		k := w.Kind
+		info.Agent.Agent = &k
+	}
 	if info.Agent.Session == nil && w.Session != "" {
 		info.Agent.Session = &struct {
 			Kind  string `json:"kind"`
@@ -1020,6 +1259,10 @@ func (sp *Super) readLocalWorkerTranscriptSnap(ctx context.Context, w *Worker) (
 	tr.update()
 	msgs := tr.view()
 	base.msgCount = len(msgs)
+	base.rawAssistantCount = tr.rawAssistantCount
+	if tr.lastRawAssistantAt > base.lastActivityAt {
+		base.lastActivityAt = tr.lastRawAssistantAt
+	}
 	inViewUsers := 0
 	for _, m := range msgs {
 		if m == nil {
@@ -1033,6 +1276,9 @@ func (sp *Super) readLocalWorkerTranscriptSnap(ctx context.Context, w *Worker) (
 		}
 		if m.Kind == "assistant" && m.StartedAt > base.lastAssistantAt {
 			base.lastAssistantAt = m.StartedAt
+		}
+		if (m.Kind == "assistant" || m.Kind == "thought" || m.Kind == "tool" || m.Kind == "ask") && m.StartedAt > base.lastActivityAt {
+			base.lastActivityAt = m.StartedAt
 		}
 	}
 	totalUsers := tr.userCount
@@ -1113,16 +1359,24 @@ func (sp *Super) lastAssistantWithBaseline(ctx context.Context, w *Worker, base 
 }
 
 func (sp *Super) lastAssistantWithReportCheck(ctx context.Context, w *Worker, base workerTurnBaseline, reportAt, turnAt time.Time, allowFlushRetry bool) (string, bool, string, int64, bool, bool) {
+	out := sp.inspectWorkerTurnOutcome(ctx, w, base, reportAt, turnAt, allowFlushRetry)
+	return out.summary, out.foundNew, out.newTurnID, out.newAssistantAt, out.hasTranscript, out.txPostReportWorked
+}
+
+func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base workerTurnBaseline, reportAt, turnAt time.Time, allowFlushRetry bool) workerTurnOutcome {
 	if sp == nil || w == nil || sp.s == nil || sp.s.herdr == nil {
 		if base.active() {
-			return "(no new output captured for this turn)", false, "", 0, false, false
+			return workerTurnOutcome{summary: "(no new output captured for this turn)"}
 		}
-		return "(no output captured)", false, "", 0, false, false
+		return workerTurnOutcome{summary: "(no output captured)"}
 	}
 	if pane, machine := split(w.PaneID); machine != "" {
 		// Its transcript lives on that computer: ask its node.
 		if c, err := sp.s.herdr.Client(machine); err == nil {
 			q := url.Values{}
+			if k := strings.TrimSpace(w.Kind); k != "" {
+				q.Set("kind", k)
+			}
 			if sess := strings.TrimSpace(w.Session); sess != "" {
 				q.Set("session", sess)
 			}
@@ -1135,45 +1389,90 @@ func (sp *Super) lastAssistantWithReportCheck(ctx context.Context, w *Worker, ba
 			if base.lastAssistantAt > 0 {
 				q.Set("after_ms", strconv.FormatInt(base.lastAssistantAt, 10))
 			}
+			if base.lastActivityAt > 0 {
+				q.Set("after_activity_ms", strconv.FormatInt(base.lastActivityAt, 10))
+			}
+			if base.msgCount > 0 {
+				q.Set("after_count", strconv.Itoa(base.msgCount))
+			}
+			if base.rawAssistantCount > 0 {
+				q.Set("after_raw_assistant", strconv.Itoa(base.rawAssistantCount))
+			}
 			u := "http://node/api/panes/" + url.PathEscape(pane) + "/last"
 			if enc := q.Encode(); enc != "" {
 				u += "?" + enc
 			}
-			fetch := func() (string, string, int64, bool) {
+			fetch := func() workerTurnOutcome {
 				req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 				resp, err := c.Do(req)
 				if err != nil {
-					return "", "", 0, false
+					return workerTurnOutcome{}
 				}
 				var out struct {
-					Text      string `json:"text"`
-					TurnID    string `json:"turn_id"`
-					StartedAt int64  `json:"started_at"`
-					Stale     bool   `json:"stale"`
+					Text              string `json:"text"`
+					TurnID            string `json:"turn_id"`
+					StartedAt         int64  `json:"started_at"`
+					Stale             bool   `json:"stale"`
+					HasTranscript     bool   `json:"has_transcript"`
+					HasActivity       bool   `json:"has_activity"`
+					HasUserTurn       bool   `json:"has_user_turn"`
+					ThoughtCount      int    `json:"thought_count"`
+					ToolCount         int    `json:"tool_count"`
+					AskCount          int    `json:"ask_count"`
+					RawAssistant      bool   `json:"raw_assistant"`
+					LastTool          string `json:"last_tool"`
+					ActivityAt        int64  `json:"activity_at"`
+					ActivityTurnID    string `json:"activity_turn_id"`
+					MsgCount          int    `json:"msg_count"`
+					UserCount         int    `json:"user_count"`
+					RawAssistantCount int    `json:"raw_assistant_count"`
 				}
 				_ = json.NewDecoder(resp.Body).Decode(&out)
 				resp.Body.Close()
-				if out.Text != "" {
-					return clip(out.Text, 1200), out.TurnID, out.StartedAt, true
+				res := workerTurnOutcome{
+					newTurnID:      out.TurnID,
+					newAssistantAt: out.StartedAt,
+					hasTranscript:  out.HasTranscript,
+					activity: workerTurnActivity{
+						hasActivity:       out.HasActivity,
+						hasUserTurn:       out.HasUserTurn,
+						thoughts:          out.ThoughtCount,
+						tools:             out.ToolCount,
+						asks:              out.AskCount,
+						rawAssistant:      out.RawAssistant,
+						lastTool:          out.LastTool,
+						latestTurnID:      out.ActivityTurnID,
+						latestAt:          out.ActivityAt,
+						msgCount:          out.MsgCount,
+						userCount:         out.UserCount,
+						rawAssistantCount: out.RawAssistantCount,
+					},
 				}
-				return "", out.TurnID, out.StartedAt, false
+				if out.Text != "" {
+					res.summary = clip(out.Text, 1200)
+					res.foundNew = true
+				}
+				return res
 			}
-			if txt, tid, sat, ok := fetch(); ok {
-				return txt, true, tid, sat, false, false
+			res := fetch()
+			if res.foundNew {
+				return res
 			}
 			if allowFlushRetry && base.active() {
 				if grace := sp.flushGrace(); grace > 0 {
 					select {
 					case <-ctx.Done():
 					case <-time.After(grace):
-						if txt, tid, sat, ok := fetch(); ok {
-							return txt, true, tid, sat, false, false
+						res = fetch()
+						if res.foundNew {
+							return res
 						}
 					}
 				}
 			}
 			if base.active() {
-				return "(no new output captured for this turn)", false, "", 0, false, false
+				res.summary = "(no new output captured for this turn)"
+				return res
 			}
 		}
 	} else if w.PaneID != "" {
@@ -1184,16 +1483,19 @@ func (sp *Super) lastAssistantWithReportCheck(ctx context.Context, w *Worker, ba
 		if target == "" {
 			target = w.Name
 		}
-		hasTranscript := false
-		txPostReportWorked := false
+		var lastRes workerTurnOutcome
 		if sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": target}, &info) == nil {
+			if (info.Agent.Agent == nil || strings.TrimSpace(*info.Agent.Agent) == "") && w.Kind != "" {
+				k := w.Kind
+				info.Agent.Agent = &k
+			}
 			if info.Agent.Session == nil && w.Session != "" {
 				info.Agent.Session = &struct {
 					Kind  string `json:"kind"`
 					Value string `json:"value"`
 				}{Kind: "id", Value: w.Session}
 			}
-			readLocal := func() (string, string, int64, bool, bool, bool) {
+			readLocal := func() workerTurnOutcome {
 				sp.transcriptsMu.Lock()
 				defer sp.transcriptsMu.Unlock()
 				if sp.transcripts == nil {
@@ -1201,50 +1503,59 @@ func (sp *Super) lastAssistantWithReportCheck(ctx context.Context, w *Worker, ba
 				}
 				tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts)
 				if tr == nil {
-					return "", "", 0, false, false, false
+					return workerTurnOutcome{}
 				}
 				tr.update()
 				msgs := tr.view()
 				worked := !reportAt.IsZero() && transcriptHasPostReportWork(msgs, reportAt, turnAt)
+				act := selectTurnActivityAfterBaseline(msgs, tr, base)
 				txt, tid, sat, ok := selectAssistantAfterBaseline(msgs, base)
-				if ok {
-					return clip(txt, 1200), tid, sat, true, true, worked
+				res := workerTurnOutcome{
+					hasTranscript:      true,
+					txPostReportWorked: worked,
+					activity:           act,
 				}
-				return "", "", 0, false, true, worked
+				if ok {
+					res.summary = clip(txt, 1200)
+					res.foundNew = true
+					res.newTurnID = tid
+					res.newAssistantAt = sat
+				}
+				return res
 			}
-			txt, tid, sat, ok, trFound, worked := readLocal()
-			hasTranscript = trFound
-			txPostReportWorked = worked
-			if ok {
-				return txt, true, tid, sat, hasTranscript, txPostReportWorked
+			lastRes = readLocal()
+			if lastRes.foundNew {
+				return lastRes
 			}
-			if trFound && allowFlushRetry && base.active() {
+			if lastRes.hasTranscript && allowFlushRetry && base.active() {
 				if grace := sp.flushGrace(); grace > 0 {
 					select {
 					case <-ctx.Done():
 					case <-time.After(grace):
-						txt2, tid2, sat2, ok2, _, worked2 := readLocal()
-						txPostReportWorked = worked2
-						if ok2 {
-							return txt2, true, tid2, sat2, hasTranscript, txPostReportWorked
+						lastRes = readLocal()
+						if lastRes.foundNew {
+							return lastRes
 						}
 					}
 				}
 			}
 		}
-		if base.active() && (hasTranscript || base.resumed) {
+		if base.active() && (lastRes.hasTranscript || base.resumed) {
 			// Do not fall back to raw terminal lines when a transcript exists or the
 			// session was resumed: the screen still holds previous-turn output.
-			return "(no new output captured for this turn)", false, "", 0, hasTranscript, txPostReportWorked
+			lastRes.summary = "(no new output captured for this turn)"
+			return lastRes
 		}
 		if res, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0); err == nil {
-			return tailLines(res.Text, 14), true, "", 0, hasTranscript, txPostReportWorked
+			lastRes.summary = tailLines(res.Text, 14)
+			lastRes.foundNew = true
+			return lastRes
 		}
 	}
 	if base.active() {
-		return "(no new output captured for this turn)", false, "", 0, false, false
+		return workerTurnOutcome{summary: "(no new output captured for this turn)"}
 	}
-	return "(no output captured)", false, "", 0, false, false
+	return workerTurnOutcome{summary: "(no output captured)"}
 }
 
 // screenHasUnsentPrompt detects whether a delivered prompt was pasted into the

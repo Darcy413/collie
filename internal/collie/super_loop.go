@@ -2128,6 +2128,15 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		if preBase.lastAssistantAt == 0 && prevBase.lastAssistantAt > 0 {
 			preBase.lastAssistantAt = prevBase.lastAssistantAt
 		}
+		if preBase.lastActivityAt == 0 && prevBase.lastActivityAt > 0 {
+			preBase.lastActivityAt = prevBase.lastActivityAt
+		}
+		if preBase.msgCount == 0 && prevBase.msgCount > 0 {
+			preBase.msgCount = prevBase.msgCount
+		}
+		if preBase.rawAssistantCount == 0 && prevBase.rawAssistantCount > 0 {
+			preBase.rawAssistantCount = prevBase.rawAssistantCount
+		}
 	}
 
 	preamble := ""
