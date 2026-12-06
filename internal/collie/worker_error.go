@@ -1546,13 +1546,13 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	sp.clearWorkerBlockedLocked(name)
 	errMsg := formatWorkerCLIAuthError(kind)
 	w.Status = "error"
-	w.Ended = true
 	w.LastError = errMsg
 	w.Note = errMsg
 	if w.Session == "" {
 		w.StartupFailed = true
 	}
 	now := time.Now()
+	w.markEnded(now)
 	w.IdleSince = &now
 	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	sp.ingestLocked("worker", thread, name, formatWorkerCLIAuthTrigger(name, kind, rule), "", "", name)
@@ -1617,7 +1617,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	sp.clearWorkerBlockedLocked(name)
 	errMsg := fmt.Sprintf("额度已耗尽：%s", clip(msg, 200))
 	w.Status = "error"
-	w.Ended = true
+	w.markEnded(sp.now())
 	w.LastError = errMsg
 	w.Note = errMsg
 	if w.Session == "" {

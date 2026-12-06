@@ -301,7 +301,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 	// herdr RPC so a concurrent tick() / workerDead() / workerSettled() cannot
 	// resurrect the worker or emit a duplicate failure alert.
 	wk.Stopped = true
-	wk.Ended = true
+	wk.markEnded(now)
 	wk.Hibernating = false
 	wk.StartupFailed = false
 	wk.IdleSince = nil
@@ -590,7 +590,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				}
 			}
 			cur.Stopped = prevStopped
-			cur.Ended = prevEnded
+			cur.Ended, cur.EndedAt = prevEnded, wkCopy.EndedAt
 			cur.Hibernating = prevHibernating
 			cur.StartupFailed = prevStartupFailed
 			cur.Status = prevStatus
@@ -649,7 +649,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 			sp.recordRecentlyClosedPaneLocked(pid, closeAt)
 		}
 		cur.Stopped = true
-		cur.Ended = true
+		cur.markEnded(closeAt)
 		cur.Hibernating = false
 		cur.StartupFailed = false
 		cur.IdleSince = nil

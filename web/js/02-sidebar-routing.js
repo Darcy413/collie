@@ -1511,7 +1511,8 @@
     if (h.startsWith("#/w/")) {
       const wName = decodeURIComponent(h.slice(4)).trim();
       const livePane = wName ? paneOf(wName) : "";
-      const pastH = !livePane && wName ? (workerHist(wName, 0) || getHistIndex().byName.get(wName)?.[0]?.h || null) : null;
+      const supW = wName ? getWorkerLookup().byName.get(wName) : null;
+      const pastH = !livePane && wName ? ((supW ? archiveForWorker(supW) : workerHist(wName, 0)) || (!supW?.session ? getHistIndex().byName.get(wName)?.[0]?.h : null) || null) : null;
       next = "collie";
       h = "#/collie";
       replaceHash(h);

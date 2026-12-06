@@ -12,6 +12,8 @@
   let wdPaneId = "";
   let wdWorkerName = "";
   let wdHistId = "";
+  let wdArchiveOnly = false;
+  function activeArchiveHistId() { return wdArchiveOnly ? wdHistId : ""; }
   let wdFromThread = "";
   let wdTaskTitle = "";
   let wdTaskNote = "";
@@ -1136,6 +1138,7 @@
       worker: wdWorkerName || "",
       paneId: wdPaneId || "",
       histId: wdHistId || "",
+      ...(wdArchiveOnly ? { archiveOnly: true } : {}),
       fromThreadRoot: wdFromThread || "",
       title: wdTaskTitle || "",
       note: wdTaskNote || "",
@@ -1359,6 +1362,7 @@
         worker: entry.worker || "",
         paneId: entry.paneId || "",
         histId: entry.histId || "",
+        archiveOnly: !!entry.archiveOnly,
         fromThreadRoot: entry.fromThreadRoot || "",
         title: entry.title || "",
         note: entry.note || "",
@@ -3132,15 +3136,16 @@
     isWorkerOpen() { return !!activeWorkerKey; },
     hasLiveWorkerPane() { return !!(activeWorkerKey && wdPaneId); },
     matchesWorker({ worker = "", paneId = "", wsId = "" } = {}) {
-      if (!activeWorkerKey) return false;
+      if (!activeWorkerKey || wdArchiveOnly) return false;
       if (worker && (activeWorkerKey === worker || wdWorkerName === worker)) return true;
       if (paneId && (activeWorkerKey === paneId || wdPaneId === paneId)) return true;
       if (wsId && wdPaneId && typeof find === "function" && !find(wdPaneId)) return true;
       return false;
     },
-    setWorkerTarget({ key, worker = "", paneId = "", histId = "", fromThread = "", title = "", note = "", mode = "" } = {}) {
+    setWorkerTarget({ key, worker = "", paneId = "", histId = "", archiveOnly = false, fromThread = "", title = "", note = "", mode = "" } = {}) {
       activeWorkerKey = key ?? null;
       wdWorkerName = worker;
+      wdArchiveOnly = !!archiveOnly;
       wdPaneId = paneId;
       wdHistId = histId;
       wdFromThread = fromThread;
@@ -3155,6 +3160,7 @@
       wdPaneId = "";
       wdWorkerName = "";
       wdHistId = "";
+      wdArchiveOnly = false;
       wdFromThread = "";
       wdTaskTitle = "";
       wdTaskNote = "";

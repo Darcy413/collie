@@ -403,8 +403,8 @@ func TestWorkerGCIdleTimeoutScopeAndMaxPerCycle(t *testing.T) {
 	if got := sp.runWorkerGCSweep(ctx, live, answered, now); got != 2 {
 		t.Fatalf("cycle 1 hibernated %d, want 2", got)
 	}
-	if !sp.st.Workers["wk-old-1"].Ended || sp.st.Workers["wk-old-1"].Status != "idle" || sp.st.Workers["wk-old-1"].Hibernating || sp.st.Workers["wk-old-1"].PaneID != "" {
-		t.Fatalf("wk-old-1 bad state (unreported must not become done, pane cleared): %+v", sp.st.Workers["wk-old-1"])
+	if !sp.st.Workers["wk-old-1"].Ended || !sp.st.Workers["wk-old-1"].EndedAt.Equal(now) || sp.st.Workers["wk-old-1"].Status != "idle" || sp.st.Workers["wk-old-1"].Hibernating || sp.st.Workers["wk-old-1"].PaneID != "" {
+		t.Fatalf("wk-old-1 bad state (unreported must not become done, EndedAt recorded, pane cleared): %+v", sp.st.Workers["wk-old-1"])
 	}
 	if !sp.st.Workers["wk-old-2"].Ended || sp.st.Workers["wk-old-2"].Status != "done" || sp.st.Workers["wk-old-2"].PaneID != "" || sp.st.Workers["wk-old-3"].Ended {
 		t.Fatalf("cycle 1 cap/reported status violated: old2=%+v old3.Ended=%v", sp.st.Workers["wk-old-2"], sp.st.Workers["wk-old-3"].Ended)

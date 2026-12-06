@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -210,6 +211,7 @@ type LocalPluginMeta struct {
 	InstalledAt    string `json:"installed_at,omitempty"`
 	UpdatedAt      string `json:"updated_at,omitempty"`
 	Disabled       bool   `json:"disabled,omitempty"`
+	AutoStart      bool   `json:"auto_start,omitempty"`
 }
 
 type localPluginPackManifest struct {
@@ -250,6 +252,7 @@ type LocalPluginView struct {
 	Permissions      *LocalPluginPermissions `json:"permissions,omitempty"`
 	Commands         map[string][]string     `json:"commands,omitempty"`
 	Enabled          bool                    `json:"enabled"`
+	AutoStart        bool                    `json:"auto_start,omitempty"`
 	State            string                  `json:"state"` // connected | connecting | disabled | error | unconfigured
 	RawState         string                  `json:"raw_state,omitempty"`
 	Summary          string                  `json:"summary"`
@@ -650,6 +653,9 @@ type LocalPluginManager struct {
 	nowFn               func() time.Time
 	fetchCatalogFn      func(ctx context.Context, catalogURL string) (map[string]pluginCatalogEntry, error)
 
+	// Optional callback returning the configured default_web_plugin ID (if any).
+	defaultWebPluginFn func() string
+
 	// Optional per-manager overrides for deterministic unit tests.
 	runGitFn   func(ctx context.Context, cwd string, args ...string) (string, error)
 	runProbeFn func(ctx context.Context, it *discoveredLocalPlugin) cachedPluginProbe
@@ -744,8 +750,9 @@ func (m *LocalPluginManager) currentProbeGenLocked(id string) uint64 {
 	return m.globalProbeGen + m.probeGen[id]
 }
 
-// StartWarmup binds the Hub lifecycle context for async SWR refreshes and triggers
-// a single non-blocking List(bgCtx, false) warmup so the first Automation open hits hot cache.
+// StartWarmup binds the Hub lifecycle context for async SWR refreshes, warms the
+// probe cache, and asynchronously starts any opt-in auto-start service plugins
+// without blocking Hub startup or shutdown.
 func (m *LocalPluginManager) StartWarmup(ctx context.Context) {
 	if m == nil {
 		return
@@ -769,12 +776,121 @@ func (m *LocalPluginManager) StartWarmup(ctx context.Context) {
 	go func() {
 		defer m.bgWG.Done()
 		warmCtx, warmCancel := context.WithTimeout(bgCtx, localPluginStatusMaxTimeout+10*time.Second)
-		defer warmCancel()
-		m.List(warmCtx, false)
+		resp := m.List(warmCtx, false)
+		warmCancel()
+		if bgCtx.Err() != nil {
+			return
+		}
+		m.autoStartServices(bgCtx, resp.Plugins)
 	}()
 	if !m.isPeriodicUpdateDisabled() {
 		m.bgWG.Add(1)
 		go m.runPeriodicUpdateLoop(bgCtx)
+	}
+}
+
+func (m *LocalPluginManager) configuredDefaultWebPlugin() string {
+	if m == nil || m.defaultWebPluginFn == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(m.defaultWebPluginFn()))
+}
+
+func (m *LocalPluginManager) autoStartServices(ctx context.Context, probed []LocalPluginView) {
+	if m == nil || ctx.Err() != nil {
+		return
+	}
+	defaultWeb := m.configuredDefaultWebPlugin()
+	items, _ := m.discover()
+	if len(items) == 0 {
+		return
+	}
+	runningByID := make(map[string]bool, len(probed))
+	for _, v := range probed {
+		if v.State == "connected" {
+			runningByID[v.ID] = true
+		}
+	}
+	candidates := make([]*discoveredLocalPlugin, 0)
+	for _, it := range items {
+		if it.readOnly || it.permError != "" || it.meta.Disabled || it.manifest.Kind != "service" {
+			continue
+		}
+		if !it.meta.AutoStart && (defaultWeb == "" || it.id != defaultWeb) {
+			continue
+		}
+		_, startCmd, _, _, _ := m.effectiveCommands(&it.manifest)
+		if len(startCmd) == 0 {
+			continue
+		}
+		if runningByID[it.id] {
+			continue
+		}
+		candidates = append(candidates, it)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	const maxAutoStartConcurrency = 4
+	sem := make(chan struct{}, maxAutoStartConcurrency)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	startedAny := false
+
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			lk := m.lockFor(id)
+			lk.Lock()
+			defer lk.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			cur, err := m.findByID(id)
+			if err != nil || cur.readOnly || cur.permError != "" || cur.meta.Disabled || cur.manifest.Kind != "service" {
+				return
+			}
+			curDefaultWeb := m.configuredDefaultWebPlugin()
+			if !cur.meta.AutoStart && (curDefaultWeb == "" || cur.id != curDefaultWeb) {
+				return
+			}
+			_, startCmd, _, _, _ := m.effectiveCommands(&cur.manifest)
+			if len(startCmd) == 0 {
+				return
+			}
+			_, stderr, _, rerr := m.runPluginCmd(ctx, cur, startCmd, localPluginActionTimeout, nil)
+			if rerr != nil && ctx.Err() == nil {
+				errTxt := firstRedactedLine(m.secrets, stderr, 180)
+				if errTxt == "" {
+					errTxt = redactPluginText(m.secrets, rerr.Error())
+				}
+				log.Printf("plugin auto-start %s: %s", cur.id, errTxt)
+			}
+			m.invalidateCache(cur.id)
+			if ctx.Err() == nil {
+				probeCtx, probeCancel := context.WithTimeout(ctx, effectiveStatusTimeout(&cur.manifest)+2*time.Second)
+				m.probeOne(probeCtx, cur, true)
+				probeCancel()
+				mu.Lock()
+				startedAny = true
+				mu.Unlock()
+			}
+		}(cand.id)
+	}
+	wg.Wait()
+	if startedAny && ctx.Err() == nil {
+		m.refreshSummaryIfChanged()
 	}
 }
 

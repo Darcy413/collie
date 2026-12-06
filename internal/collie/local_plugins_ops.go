@@ -138,6 +138,74 @@ func (m *LocalPluginManager) Action(ctx context.Context, id, action string) (Loc
 	return view, redactPluginText(m.secrets, strings.Join(outLines, "\n")), nil
 }
 
+// ValidateDefaultWebPlugin checks that id refers to an installed, writable,
+// permission-safe plugin exposing a web UI (either via loopback web_url or
+// dynamic status_cmd web_url).
+func (m *LocalPluginManager) ValidateDefaultWebPlugin(id string) error {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if err := validateLocalPluginID(id); err != nil {
+		return &localPluginBadRequestError{"invalid default_web_plugin: " + err.Error()}
+	}
+	it, err := m.findByID(id)
+	if err != nil {
+		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q is not installed", id)}
+	}
+	if it.readOnly {
+		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q cannot be a read-only plugin", id)}
+	}
+	if it.permError != "" {
+		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q has unsafe manifest permissions", id)}
+	}
+	statusCmd, _, _, _, _ := m.effectiveCommands(&it.manifest)
+	if it.manifest.WebURL != "" {
+		if _, ok := parseLoopbackPluginWebURL(it.manifest.WebURL); !ok && len(statusCmd) == 0 {
+			return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q must expose a loopback web_url", id)}
+		}
+		return nil
+	}
+	if len(statusCmd) == 0 {
+		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q does not expose a web_url", id)}
+	}
+	return nil
+}
+
+// SetAutoStart toggles opt-in Hub-startup auto-start for a local service plugin.
+func (m *LocalPluginManager) SetAutoStart(ctx context.Context, id string, enabled bool) (LocalPluginView, error) {
+	it, err := m.findByID(id)
+	if err != nil {
+		return LocalPluginView{}, err
+	}
+	lk := m.lockFor(it.id)
+	lk.Lock()
+	defer lk.Unlock()
+
+	if it.readOnly {
+		return LocalPluginView{}, &localPluginConflictError{fmt.Sprintf("plugin %q is a read-only projection; auto_start is not supported", it.id)}
+	}
+	if it.permError != "" {
+		return LocalPluginView{}, &localPluginBadRequestError{it.permError}
+	}
+	if it.manifest.Kind != "service" {
+		return LocalPluginView{}, &localPluginBadRequestError{fmt.Sprintf("plugin %q is kind %q; auto_start is only supported for service plugins", it.id, it.manifest.Kind)}
+	}
+	_, startCmd, _, _, _ := m.effectiveCommands(&it.manifest)
+	if len(startCmd) == 0 {
+		return LocalPluginView{}, &localPluginBadRequestError{fmt.Sprintf("plugin %q does not declare start_cmd", it.id)}
+	}
+	it.meta.AutoStart = enabled
+	if enabled {
+		it.meta.Disabled = false
+	}
+	if err := writeLocalPluginMeta(it.resolvedDir, it.meta); err != nil {
+		return LocalPluginView{}, fmt.Errorf("write .meta.json: %w", err)
+	}
+	m.invalidateCache(it.id)
+	probe := m.probeOne(ctx, it, false)
+	view := m.buildView(it, probe)
+	m.refreshSummaryAsync(ctx)
+	return view, nil
+}
+
 func (m *LocalPluginManager) refreshSummaryAsync(_ context.Context) {
 	m.recomputeSummary(true)
 }

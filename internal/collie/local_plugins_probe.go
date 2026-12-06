@@ -1157,6 +1157,7 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 		Permissions:      it.manifest.Permissions,
 		Commands:         cmds,
 		Enabled:          probe.enabled,
+		AutoStart:        it.meta.AutoStart,
 		State:            orStr(probe.state, "unconfigured"),
 		RawState:         probe.rawState,
 		Summary:          probe.summary,

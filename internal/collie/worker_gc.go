@@ -663,7 +663,8 @@ func (sp *Super) finalizeHibernatedWorker(name string, old *Worker, createdAt ti
 			w.Machine = m
 		}
 	}
-	w.Ended, w.Hibernating, w.StartupFailed = true, false, false
+	w.markEnded(now)
+	w.Hibernating, w.StartupFailed = false, false
 	if !lastAct.IsZero() {
 		t := lastAct
 		w.IdleSince = &t

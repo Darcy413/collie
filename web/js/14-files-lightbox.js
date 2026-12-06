@@ -724,6 +724,12 @@
   function fileContextCwd(originEl = null) {
     if (originEl?.closest?.("#worker-drawer")) {
       if (wdMoreState?.rawCwd) return wdMoreState.rawCwd;
+      const archHistId = activeArchiveHistId();
+      if (archHistId) {
+        const h = (hist || []).find((x) => x.id === archHistId);
+        if (h?.cwd) return h.cwd;
+        return "";
+      }
       const w = wdWorkerName ? (sup.workers || []).find((x) => x.name === wdWorkerName) : null;
       const a = wdPaneId ? find(wdPaneId) : null;
       if (a?.cwd) return a.cwd;

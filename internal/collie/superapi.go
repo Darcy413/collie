@@ -289,6 +289,9 @@ func endedWorkerRefTime(cp *Worker) time.Time {
 		return time.Time{}
 	}
 	ref := cp.ReportAt
+	if cp.EndedAt.After(ref) {
+		ref = cp.EndedAt
+	}
 	if cp.IdleSince != nil && cp.IdleSince.After(ref) {
 		ref = *cp.IdleSince
 	}
@@ -421,7 +424,11 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(now)
 	v.Workers = []*Worker{}
 	for _, w := range sp.st.Workers {
-		if !w.Ended || now.Sub(w.CreatedAt) < 12*time.Hour {
+		last := w.EndedAt
+		if last.IsZero() {
+			last = w.CreatedAt // legacy worker without an end timestamp
+		}
+		if !w.Ended || now.Sub(last) < 12*time.Hour {
 			cp := cloneWorker(w)
 			normalizeWorkerViewMeta(cp)
 			cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])

@@ -61,9 +61,10 @@
       searchTotal = Number(total) || 0;
       searchHasMore = !!hasMore;
       if (queryChanged) searchTasksExpanded = false;
-      searchTasks = q ? searchTasksLocal(q) : [];
+      const isEmptyQuery = !q;
+      searchTasks = isEmptyQuery ? collectArchivedWorkerTasks() : searchTasksLocal(q);
       if (headEl) headEl.hidden = true;
-      if (!q) {
+      if (isEmptyQuery && !searchTasks.length) {
         searchFlat = [];
         if (metaEl) {
           metaEl.hidden = true;
@@ -79,7 +80,7 @@
       const chatTotal = searchTotal || searchHits.length;
       const totalCombined = searchTasks.length + chatTotal;
       const shownCombined = shownTasks.length + searchHits.length;
-      if (!shownTasks.length && !searchHits.length) {
+      if (!isEmptyQuery && !shownTasks.length && !searchHits.length) {
         if (opts.pendingRemote) return;
         searchFlat = [];
         if (metaEl) {
@@ -94,18 +95,25 @@
         return;
       }
       if (metaEl) {
-        metaEl.hidden = false;
-        const partial = !opts.pendingRemote && (searchHasMore || shownTasks.length < searchTasks.length);
-        const shownCount = opts.pendingRemote ? shownTasks.length : shownCombined;
-        const totalCount = opts.pendingRemote ? searchTasks.length : totalCombined;
-        metaEl.textContent = partial
-          ? tx("search.countMore", "{shown}/{total} 条", { shown: shownCount, total: totalCount })
-          : tx("search.countTotal", "{total} 条", { total: totalCount });
+        if (isEmptyQuery) {
+          metaEl.hidden = true;
+          metaEl.textContent = "";
+        } else {
+          metaEl.hidden = false;
+          const partial = !opts.pendingRemote && (searchHasMore || shownTasks.length < searchTasks.length);
+          const shownCount = opts.pendingRemote ? shownTasks.length : shownCombined;
+          const totalCount = opts.pendingRemote ? searchTasks.length : totalCombined;
+          metaEl.textContent = partial
+            ? tx("search.countMore", "{shown}/{total} 条", { shown: shownCount, total: totalCount })
+            : tx("search.countTotal", "{total} 条", { total: totalCount });
+        }
       }
       if (hintEl) {
-        hintEl.textContent = searchHasMore
-          ? tx("search.hintMore", "共 {total} 条命中，展示最近 {shown} 条", { total: chatTotal, shown: searchHits.length })
-          : tx("search.hintJump", "回车或点击打开任务或定位消息");
+        hintEl.textContent = isEmptyQuery
+          ? tx("search.hintArchived", "输入关键词搜索对话或任务 · 回车打开只读归档")
+          : searchHasMore
+            ? tx("search.hintMore", "共 {total} 条命中，展示最近 {shown} 条", { total: chatTotal, shown: searchHits.length })
+            : tx("search.hintJump", "回车或点击打开任务或定位消息");
       }
       searchFlat = [];
       const parts = [];
@@ -132,14 +140,18 @@
         const moreBtn = searchTasks.length > SEARCH_TASK_COLLAPSED_N
           ? `<button type="button" class="ss-group-more" data-act="ss-tasks-toggle" aria-expanded="${searchTasksExpanded}">${esc(searchTasksExpanded ? tx("search.tasksCollapse", "收起") : tx("search.tasksExpandAll", "展开全部 {n} 个", { n: searchTasks.length }))}</button>`
           : "";
-        parts.push(`<div class="ss-group-head${searchHits.length ? " has-sep" : ""}" role="presentation"><span>${esc(tx("search.groupTasks", "任务"))}</span>${moreBtn}</div>`);
+        const groupTitle = isEmptyQuery
+          ? tx("search.groupArchived", "已归档任务")
+          : tx("search.groupTasks", "任务");
+        parts.push(`<div class="ss-group-head${searchHits.length ? " has-sep" : ""}" role="presentation"><span>${esc(groupTitle)}</span>${moreBtn}</div>`);
         shownTasks.forEach((t, ti) => {
           const idx = optIdx++;
           searchFlat.push({ kind: "task", key: "t:" + t.key, task: t });
           const whenStr = t.timeMs ? ago(t.timeMs) : "";
           const snipHtml = t.briefSnippet ? `<div class="ss-snip">${highlightTermsHTML(t.briefSnippet, t.highlightQuery)}</div>` : "";
+          const stateCls = t.isAttn ? " is-attn" : t.isArchivedWorker ? " is-archived" : "";
           parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-task-idx="${ti}">
-          <div class="ss-top"><span class="ss-dot ${esc(t.dotCls)}" aria-hidden="true"></span><span class="ss-who task">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</span><span class="ss-state-txt${t.isAttn ? " is-attn" : ""}">${esc(t.stateLabel)}</span><span class="ss-when"${t.timeMs ? ` title="${esc(fullTime(t.timeMs))}"` : ""}>${esc(whenStr)}</span></div>
+          <div class="ss-top"><span class="ss-dot ${esc(t.dotCls)}" aria-hidden="true"></span><span class="ss-who task">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</span><span class="ss-state-txt${stateCls}">${esc(t.stateLabel)}</span><span class="ss-when"${t.timeMs ? ` title="${esc(fullTime(t.timeMs))}"` : ""}>${esc(whenStr)}</span></div>
           ${snipHtml}
         </button>`);
         });
@@ -154,9 +166,14 @@
       showSearchPanel();
       syncSearchActive(false);
     };
+    window.__collieRefreshSearchResults = () => {
+      if (superSearchOpen) {
+        renderSearchResults(searchQuery, searchHits, searchTotal, searchHasMore);
+      }
+    };
     window.__collieRefreshSearchLang = () => {
       syncSearchBtnTitle();
-      if (superSearchOpen && searchQuery) {
+      if (superSearchOpen) {
         renderSearchResults(searchQuery, searchHits, searchTotal, searchHasMore);
       }
     };
@@ -209,6 +226,7 @@
       if (selectExisting && !wasHidden && input.value) input.select();
       const q = input.value.trim();
       if (clearBtn) clearBtn.hidden = !input.value.length;
+      if (wasHidden) searchTasksExpanded = false;
       if (q) {
         if (q === searchQuery && (searchFlat.length || !panel.hidden)) showSearchPanel();
         else {
@@ -217,8 +235,9 @@
           runSuperSearch(q);
         }
       } else {
-        window.__collieHideSearchPanel();
+        renderSearchResults("", [], 0, false);
       }
+      ensureHistoryLoaded();
     };
     const closeSuperSearch = (refocus = false) => {
       if (!wrap || !input || !btn) return;
@@ -308,7 +327,12 @@
           markHerdSeenForPane(act.paneId);
           renderSessions();
         }
-        openWorkerFromAnywhere({ worker: act.worker || "", paneId: act.paneId || "", histId: act.histId || "" });
+        openWorkerFromAnywhere({
+          worker: act.worker || "",
+          paneId: act.paneId || "",
+          histId: act.histId || "",
+          archiveOnly: !!act.archiveOnly,
+        });
       } else if (act.kind === "pane" && act.paneId) {
         markHerdSeenForPane(act.paneId);
         renderSessions();
@@ -384,7 +408,7 @@
     input?.addEventListener("focus", () => {
       searchInputLastFocusedAt = performance.now();
       const q = input.value.trim();
-      if (q && q === searchQuery && panel.hidden) showSearchPanel();
+      if (q === searchQuery && searchFlat.length && panel.hidden) showSearchPanel();
     });
     input?.addEventListener("blur", () => {
       searchInputLastFocusedAt = performance.now();
@@ -405,12 +429,11 @@
       } else if (e.key === "Enter") {
         e.preventDefault();
         const q = input.value.trim();
-        if (!q) return;
         if (q === searchQuery && searchFlat.length) {
           const active = searchFlat[Math.max(0, searchIdx)];
           if (active?.kind === "task") selectSearchTask(active.task);
           else if (active?.kind === "hit" && active.hit?.id) selectSearchHit({ id: active.hit.id, targetId: active.hit.target_id || "" });
-        } else {
+        } else if (q) {
           clearTimeout(searchTimer);
           runSuperSearch(q);
         }

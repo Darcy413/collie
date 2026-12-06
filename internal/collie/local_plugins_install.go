@@ -917,6 +917,7 @@ func (m *LocalPluginManager) installStagedItem(ctx context.Context, pv *pendingP
 		InstalledAt:    installedAt,
 		UpdatedAt:      nowStr,
 		Disabled:       oldMeta.Disabled,
+		AutoStart:      oldMeta.AutoStart,
 	}
 	if err := writeLocalPluginMeta(stageDir, newMeta); err != nil {
 		if stoppedBeforeSwap && len(oldStartCmd) > 0 && existingBefore != nil {

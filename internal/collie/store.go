@@ -80,6 +80,7 @@ type Worker struct {
 	AskSilenced       bool      `json:"ask_silenced,omitempty"`
 	ReportAt          time.Time `json:"report_at,omitempty"`
 	Ended             bool      `json:"ended,omitempty"`
+	EndedAt           time.Time `json:"ended_at,omitzero"`
 	// Stopped records an explicit `collie stop` so herdr pane-recovery polling
 	// never resurrects the worker or fires follow-up failure alerts.
 	Stopped bool `json:"stopped,omitempty"`
@@ -107,6 +108,14 @@ type Worker struct {
 	// cwdFallbackNote holds an in-memory notice when spawn fell back to home (~)
 	// because the requested cwd did not exist and could not be created.
 	cwdFallbackNote string
+}
+
+// markEnded preserves the first end time across repeated stops and later cleanup.
+func (w *Worker) markEnded(at time.Time) {
+	if !w.Ended {
+		w.EndedAt = at
+	}
+	w.Ended = true
 }
 
 const (
@@ -723,6 +732,9 @@ type Settings struct {
 	// Soft cap of live managed workers per machine before LRU hibernation kicks
 	// in for idle workers (>=15m): 0 means default (6), -1 disables cap LRU.
 	WorkerMaxLivePerMachine int `json:"worker_max_live_per_machine,omitempty"`
+	// Optional local loopback web plugin ID to redirect authenticated `/`
+	// navigations to (`/plugins/<id>/`). Empty (default) serves native `/`.
+	DefaultWebPlugin string `json:"default_web_plugin,omitempty"`
 }
 
 type State struct {

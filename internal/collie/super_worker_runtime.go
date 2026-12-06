@@ -673,7 +673,8 @@ func (sp *Super) handleNoAgentTimeout(ctx context.Context, w *Worker, a liveAgen
 	delete(sp.workerReportState, w.Name)
 	delete(sp.workerStaleWorking, w.Name)
 	sp.clearWorkerBlockedLocked(w.Name)
-	w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
+	w.markEnded(now)
+	w.Status, w.PaneID = "failed", a.Pane
 	if w.Session == "" {
 		w.StartupFailed = true
 	}

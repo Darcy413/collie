@@ -588,7 +588,7 @@
     }
     if (!matched.length) return "";
     return `<span class="mem-crew">${matched.map((w) => {
-      const pane = !w.ended && paneOf(w.name), past = !pane && workerHist(w.name, w.created_at);
+      const pane = !w.ended && paneOf(w.name), past = !pane && archiveForWorker(w);
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : `#/w/${encodeURIComponent(w.name)}`;
       const st = workerStatus(w);
       const disp = workerDisplayName(w);
