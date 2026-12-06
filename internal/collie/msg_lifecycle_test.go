@@ -1168,11 +1168,11 @@ function createEnv() {
   const mine0 = box.querySelector(".mine");
   const row0 = mine0.querySelector(".mine-bubble-row");
   const bubble0 = row0.querySelector(".msg.user");
-  const slot = row0.querySelector(".silent-ack-slot.is-left-paw[data-msg-state='queued']");
-  assert.ok(slot, "plain queued message immediately shows left static paw beside bubble");
-  assert.equal(row0.children[0], slot, "left paw sits to the left of .msg.user inside .mine-bubble-row");
-  assert.equal(row0.children[1], bubble0, ".msg.user sits to the right of left paw");
-  assert.equal(slot.querySelector(".ms-txt"), null, "plain queued left paw has no noisy text label");
+  const slot = row0.querySelector(".silent-ack-slot.is-corner-paw[data-msg-state='queued']");
+  assert.ok(slot, "plain queued message immediately shows bottom-right static paw on user bubble");
+  assert.equal(row0.children[0], bubble0, ".msg.user sits first inside .mine-bubble-row");
+  assert.equal(row0.children[1], slot, "corner paw sits after .msg.user inside .mine-bubble-row");
+  assert.equal(slot.querySelector(".ms-txt"), null, "plain queued corner paw has no noisy text label");
   assert.equal(mine0.querySelector(".mine-state-bar"), null, "plain queued adds zero vertical bar below bubble");
   assert.equal(slot.querySelector(".msg-state").getAttribute("title"), "排队中", "queued paw keeps ZH hover tooltip 排队中");
   assert.ok(slot.querySelector("svg.ms-paw") && !slot.querySelector("svg.ms-paw.is-breathing"), "queued paw is static monochrome SVG (not breathing)");
@@ -1201,7 +1201,7 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.ok(box.querySelector(".mine .mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-reason='paused'] svg.ms-paw"), "paused queued state keeps left static paw");
+  assert.ok(box.querySelector(".mine .mine-bubble-row .silent-ack-slot.is-corner-paw[data-msg-reason='paused'] svg.ms-paw"), "paused queued state keeps bottom-right static paw");
   const pausedBar = box.querySelector(".mine .mine-state-bar[data-msg-reason='paused']");
   assert.ok(pausedBar, "paused queued state adds clickable action bar below bubble");
   assert.equal(pausedBar.querySelector(".ms-txt").textContent, "已暂停");
@@ -1249,8 +1249,8 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  const procSlot0 = box.querySelector(".mine .mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='processing']");
-  assert.ok(procSlot0, "single main-chat processing shows left breathing paw uniformly at bottom");
+  const procSlot0 = box.querySelector(".mine .mine-bubble-row .silent-ack-slot.is-corner-paw[data-msg-state='processing']");
+  assert.ok(procSlot0, "single main-chat processing shows bottom-right breathing paw uniformly at bottom");
   const pawSvg0 = procSlot0.querySelector("svg.ms-paw.is-breathing");
   assert.ok(pawSvg0, "processing left paw breathes");
   assert.equal(procSlot0.querySelector(".ms-dot"), null, "processing uses paw SVG instead of generic dot");
@@ -1315,12 +1315,12 @@ function createEnv() {
   const mines1 = box.querySelectorAll(".mine");
   assert.equal(mines1.length, 3);
   for (let i = 0; i < 3; i++) {
-    const paw = mines1[i].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='queued'] svg.ms-paw");
-    assert.ok(paw && !paw.classList.contains("is-breathing"), "burst queued u" + (i + 1) + " keeps quiet left static paw");
+    const paw = mines1[i].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw[data-msg-state='queued'] svg.ms-paw");
+    assert.ok(paw && !paw.classList.contains("is-breathing"), "burst queued u" + (i + 1) + " keeps quiet corner static paw");
     assert.equal(mines1[i].querySelector(".mine-state-bar"), null, "burst queued u" + (i + 1) + " has zero below-bubble bar");
   }
 
-  // u1 processing + [u2, u3] queued -> u1 breathing left paw, u2/u3 static left paw, zero vertical bounce
+  // u1 processing + [u2, u3] queued -> u1 breathing corner paw, u2/u3 static corner paw, zero vertical bounce
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat", queued_chat: true },
     entries: [u1, u2, u3],
@@ -1333,12 +1333,12 @@ function createEnv() {
   });
   E.flushRAF();
   const mines2 = box.querySelectorAll(".mine");
-  assert.ok(mines2[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw svg.ms-paw.is-breathing"), "u1 processing shows left breathing paw");
-  assert.ok(mines2[1].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='queued'] svg.ms-paw") && !mines2[1].querySelector("svg.ms-paw.is-breathing"), "u2 queued keeps left static paw");
-  assert.ok(mines2[2].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='queued'] svg.ms-paw") && !mines2[2].querySelector("svg.ms-paw.is-breathing"), "u3 queued keeps left static paw");
+  assert.ok(mines2[0].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw svg.ms-paw.is-breathing"), "u1 processing shows corner breathing paw");
+  assert.ok(mines2[1].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw[data-msg-state='queued'] svg.ms-paw") && !mines2[1].querySelector("svg.ms-paw.is-breathing"), "u2 queued keeps corner static paw");
+  assert.ok(mines2[2].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw[data-msg-state='queued'] svg.ms-paw") && !mines2[2].querySelector("svg.ms-paw.is-breathing"), "u3 queued keeps corner static paw");
   assert.equal(box.querySelector(".mine-state-bar"), null, "processing+queued burst adds zero below-bubble bars");
 
-  // [u1, u2] consecutive processing -> BOTH show left breathing paw uniformly (no collapsing jump)
+  // [u1, u2] consecutive processing -> BOTH show corner breathing paw uniformly (no collapsing jump)
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
     entries: [u1, u2],
@@ -1350,8 +1350,8 @@ function createEnv() {
   });
   E.flushRAF();
   const mines3 = box.querySelectorAll(".mine");
-  assert.ok(mines3[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw svg.ms-paw.is-breathing"), "consecutive processing u1 shows left breathing paw");
-  assert.ok(mines3[1].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw svg.ms-paw.is-breathing"), "consecutive processing u2 shows left breathing paw");
+  assert.ok(mines3[0].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw svg.ms-paw.is-breathing"), "consecutive processing u1 shows corner breathing paw");
+  assert.ok(mines3[1].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw svg.ms-paw.is-breathing"), "consecutive processing u2 shows corner breathing paw");
 
   // [u1, u2] missed -> NEVER collapses, both show orange below-bubble 未处理 · 重送 with zero left paw
   E.T.applyLiveSuper({
@@ -1519,7 +1519,7 @@ function createEnv() {
   assert.ok(cssSrc.indexOf("@media (forced-colors: active) {\n  .reply-receipt > summary,") > rrSummaryIdx, "forced-colors receipt rule must cascade after base .reply-receipt > summary");
 }
 
-// ─── 8. Decision receipt inline paw states (processing / retrying / queued / silent_ack / missed / replied) ───
+// ─── 8. Decision receipt self-contained green checkmark states (ZERO paw stacked on .reply-receipt / .inplace-receipt) ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -1540,7 +1540,7 @@ function createEnv() {
     at: E.isoNow(),
   };
 
-  // 8a) Only / last visible decision receipt at bottom while processing -> hidden (covered by bottom thinking bar)
+  // 8a) Processing decision receipt expresses state via its own left green checkmark (is-processing), ZERO paw & ZERO wrapper
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
     entries: [decEntry],
@@ -1548,10 +1548,12 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.equal(box.querySelector(".reply-receipt-wrap"), null, "last-visible bottom decision receipt hides duplicate processing paw");
-  assert.ok(box.querySelector("details.reply-receipt"), "bare details.reply-receipt rendered without wrapper");
+  assert.equal(box.querySelector(".reply-receipt-wrap"), null, "processing decision receipt stays bare without wrapper");
+  assert.equal(box.querySelector("svg.ms-paw"), null, "decision receipt must NEVER stack a paw SVG");
+  const procRec0 = box.querySelector("details.reply-receipt.is-processing[data-msg-state='processing']");
+  assert.ok(procRec0 && procRec0.querySelector(".rr-ico"), "processing decision receipt marks itself is-processing to breathe its own left green check");
 
-  // 8b) Earlier decision receipt followed by another message while processing -> inline breathing paw right beside receipt
+  // 8b) Non-last processing decision receipt also stays bare with exact same DOM node preserved in-place across polls
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
     entries: [decEntry, laterMsg],
@@ -1559,14 +1561,11 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  const wrap1 = box.querySelector(".reply-receipt-wrap.has-msg-state");
-  assert.ok(wrap1, "non-last processing decision receipt wraps with inline .reply-receipt-wrap.has-msg-state");
-  const slot1 = wrap1.querySelector(".silent-ack-slot[data-msg-state='processing']");
-  assert.ok(slot1 && slot1.querySelector(".msg-state.is-processing.is-paw-only svg.ms-paw.is-breathing"), "processing decision receipt renders inline breathing monochrome paw");
-  assert.equal(slot1.querySelector(".ms-dot"), null, "no generic dot under decision receipt");
+  const recNode1 = box.querySelector("details.reply-receipt[data-entry='d1']");
+  assert.ok(recNode1 && recNode1.classList.contains("is-processing"), "non-last processing decision receipt breathes its own left green check");
+  assert.equal(box.querySelector(".reply-receipt-wrap"), null, "no wrapper or paw added beside processing decision receipt");
+  assert.equal(box.querySelector("svg.ms-paw"), null, "no paw SVG stacked beside decision receipt");
 
-  // Repeated live poll preserves the exact breathing paw slot in-place (no animation restart)
-  const pawNode1 = slot1.querySelector("svg.ms-paw.is-breathing");
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
     entries: [decEntry, laterMsg],
@@ -1574,10 +1573,9 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.equal(box.querySelector(".reply-receipt-wrap .silent-ack-slot"), slot1, "repeated poll keeps processing slot DOM node in-place");
-  assert.equal(box.querySelector(".reply-receipt-wrap svg.ms-paw.is-breathing"), pawNode1, "repeated poll keeps breathing paw SVG untouched");
+  assert.equal(box.querySelector("details.reply-receipt[data-entry='d1']"), recNode1, "repeated poll keeps exact same details.reply-receipt node in-place");
 
-  // 8c) Retrying on decision receipt -> breathing paw + 重试中
+  // 8c) Retrying on decision receipt -> updates classes/tooltip in-place on the same receipt node, ZERO paw
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat", activity: "retrying" },
     entries: [decEntry, laterMsg],
@@ -1585,10 +1583,12 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.ok(box.querySelector(".reply-receipt-wrap .msg-state.is-retrying svg.ms-paw.is-breathing"), "retrying decision receipt shows breathing paw");
-  assert.equal(box.querySelector(".reply-receipt-wrap .msg-state.is-retrying .ms-txt").textContent, "重试中", "retrying decision receipt shows 重试中");
+  assert.equal(box.querySelector("details.reply-receipt[data-entry='d1']"), recNode1, "retrying preserves exact receipt node in-place");
+  assert.ok(recNode1.classList.contains("is-processing") && recNode1.classList.contains("is-retrying"), "retrying marks is-processing + is-retrying on receipt");
+  assert.equal(recNode1.querySelector("summary").getAttribute("title"), "Collie 正在重试", "retrying exposes tooltip on receipt summary");
+  assert.equal(box.querySelector("svg.ms-paw"), null, "retrying decision receipt renders zero paw");
 
-  // 8d) Queued (paused) on decision receipt -> static paw + 已暂停 · 恢复投递
+  // 8d) Queued (paused) on decision receipt -> text-only 已暂停 · 恢复投递 with ZERO paw
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     paused: true,
@@ -1598,7 +1598,8 @@ function createEnv() {
   });
   E.flushRAF();
   const qSlot = box.querySelector(".reply-receipt-wrap .silent-ack-slot[data-msg-state='queued']");
-  assert.ok(qSlot && qSlot.querySelector("svg.ms-paw") && !qSlot.querySelector("svg.ms-paw.is-breathing"), "queued decision receipt uses static non-breathing paw");
+  assert.ok(qSlot, "paused decision receipt offers inline recovery action");
+  assert.equal(qSlot.querySelector("svg.ms-paw"), null, "paused decision receipt renders zero paw SVG");
   assert.equal(qSlot.querySelector(".ms-txt").textContent, "已暂停", "paused decision receipt shows 已暂停");
   assert.equal(qSlot.querySelector("button[data-msg-resume]").textContent, "恢复投递", "paused decision receipt offers 恢复投递");
 
@@ -1615,7 +1616,7 @@ function createEnv() {
   assert.equal(mSlot.querySelector("svg.ms-paw"), null, "missed state remains text-only without paw");
   assert.ok(mSlot.querySelector("button[data-msg-resend='d1']"), "missed decision receipt offers 1-click 重送");
 
-  // 8f) Silent ack on decision receipt -> static faint paw + expandable 让它回一句
+  // 8f) Silent ack on decision receipt -> bare static green-check receipt with ZERO stacked paw
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     entries: [{ ...decEntry, silent_ack: true }, laterMsg],
@@ -1623,11 +1624,12 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  const ackWrap = box.querySelector(".reply-receipt-wrap.has-silent-ack");
-  assert.ok(ackWrap && ackWrap.querySelector("button.silent-ack svg.ack-paw"), "silent_ack decision receipt shows static faint paw");
-  assert.ok(ackWrap.querySelector("button[data-msg-ask-reply='d1']"), "silent_ack decision receipt keeps expandable 让它回一句");
+  assert.equal(box.querySelector(".reply-receipt-wrap"), null, "silent_ack decision receipt stays bare without wrapper");
+  assert.equal(box.querySelector("svg.ack-paw"), null, "silent_ack decision receipt stacks zero paw");
+  const ackRec = box.querySelector("details.reply-receipt[data-entry='d1']");
+  assert.ok(ackRec && !ackRec.classList.contains("is-processing") && ackRec.querySelector(".rr-ico"), "silent_ack decision receipt settles to calm static green check");
 
-  // 8g) Replied -> 100% zero indicator and unwrapped bare details.reply-receipt
+  // 8g) Replied -> bare calm static green-check receipt, zero indicators
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     entries: [{ ...decEntry, silent_ack: false }, laterMsg],
@@ -1635,9 +1637,35 @@ function createEnv() {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  assert.equal(box.querySelector(".reply-receipt-wrap"), null, "replied decision receipt removes wrapper cleanly");
+  assert.equal(box.querySelector(".reply-receipt-wrap"), null, "replied decision receipt stays bare");
   assert.equal(box.querySelector(".silent-ack-slot"), null, "replied decision receipt has zero micro-state indicators");
-  assert.ok(box.querySelector("details.reply-receipt"), "replied decision receipt remains intact");
+  const doneRec = box.querySelector("details.reply-receipt[data-entry='d1']");
+  assert.ok(doneRec && !doneRec.classList.contains("is-processing") && !doneRec.classList.contains("is-queued"), "replied decision receipt returns to calm static green check");
+
+  // 8h) In-place receipt (.inplace-receipt) also breathes its own left green check while processing and settles in-place without stacking a paw
+  const plainMsg = { id: "c10", role: "collie", text: "这是一条普通汇报。", at: E.isoNow() };
+  const ipUser = { id: "u10", role: "user", text: "顺手补充一句备注", in_place: true, re: { entry: "c10", who: "Collie", text: plainMsg.text }, at: E.isoNow() };
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "working", turn_kind: "chat" },
+    entries: [plainMsg, ipUser],
+    msg_states: { u10: { state: "processing", since: E.isoNow() } },
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+  const ipBtn1 = box.querySelector("button.inplace-receipt[data-focus-msg='u10']");
+  assert.ok(ipBtn1 && ipBtn1.classList.contains("is-processing") && ipBtn1.querySelector(".rr-ico"), "processing .inplace-receipt marks is-processing to breathe its own green check");
+  assert.equal(box.querySelector(".msg.assistant svg.ms-paw"), null, "in-place receipt stacks zero paw");
+
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "idle" },
+    entries: [plainMsg, ipUser],
+    msg_states: {},
+    workers: [], pending: [], pinned: [],
+  });
+  E.flushRAF();
+  const ipBtn2 = box.querySelector("button.inplace-receipt[data-focus-msg='u10']");
+  assert.equal(ipBtn2, ipBtn1, "settling .inplace-receipt preserves exact DOM node in-place without replaying entrance animation");
+  assert.equal(ipBtn2.classList.contains("is-processing"), false, "settled .inplace-receipt returns to calm static green check");
 }
 
 console.log("ALL_MSG_PENDING_STATE_VM_TESTS_OK");

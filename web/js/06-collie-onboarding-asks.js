@@ -1408,7 +1408,16 @@
       const full = threadEntryPlainText(r).trim() || plainLine(r.text || "");
       const sum = plainLine(full);
       const atStr = r.at ? hhmm(r.at) : "";
-      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_CHK}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
+      const rMs = r.id ? (sup.msg_states?.[r.id] || null) : null;
+      const rState = rMs?.state || "";
+      const rReason = rMs?.reason || "";
+      const rProcCls = rState === "processing"
+        ? (rReason === "retrying" ? " is-processing is-retrying" : " is-processing")
+        : rState === "queued" ? " is-queued" : "";
+      const rStateAttr = (rState === "processing" || rState === "queued")
+        ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
+        : "";
+      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_CHK}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
     }).join("")}</div>`;
   }
 
@@ -1596,13 +1605,13 @@
         const pinCls = isPinned ? " is-pinned" : "";
         const ackCls = isSilentAck ? " has-silent-ack" : "";
         const msCls = isMsgState ? " has-msg-state" : "";
-        const leftPawHtml = ms ? renderUserLeftPawSlotHtml(ms, { entering: isSilentAck && isSilentAckEntering(e.id || "") }) : "";
+        const cornerPawHtml = ms ? renderUserLeftPawSlotHtml(ms, { entering: isSilentAck && isSilentAckEntering(e.id || "") }) : "";
         const belowBarHtml = ms ? renderUserBelowStateBarHtml(ms) : "";
         const replyJumpHtml = replyJump ? renderUserReplyJumpHtml(replyJump) : "";
         if (mediaHtml && !parts.hasBubbleContent) {
-          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row">${leftPawHtml}<div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div></div>${belowBarHtml}${replyJumpHtml}${inPlaceHtml}${renderFoot()}</div>`;
+          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${cornerPawHtml}</div>${belowBarHtml}${replyJumpHtml}${inPlaceHtml}${renderFoot()}</div>`;
         }
-        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${leftPawHtml}${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}</div>${belowBarHtml}${replyJumpHtml}${inPlaceHtml}${renderFoot()}</div>`;
+        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${cornerPawHtml}</div>${belowBarHtml}${replyJumpHtml}${inPlaceHtml}${renderFoot()}</div>`;
       },
     };
   }
@@ -4007,7 +4016,7 @@
     }
   });
   document.addEventListener("pointerover", (ev) => {
-    const slot = ev.target?.closest?.(".silent-ack-slot.is-left-paw.has-ask-reply, .silent-ack-slot.is-td-inline.has-ask-reply");
+    const slot = ev.target?.closest?.(".silent-ack-slot.is-corner-paw.has-ask-reply, .silent-ack-slot.is-td-inline.has-ask-reply");
     if (!slot) return;
     slot.classList?.remove?.("is-dismissed-hover");
     alignMineAckPop(slot);
@@ -4019,14 +4028,14 @@
     slot.classList?.remove?.("is-dismissed-hover");
   });
   document.addEventListener("focusin", (ev) => {
-    const slot = ev.target?.closest?.(".silent-ack-slot.is-left-paw.has-ask-reply, .silent-ack-slot.is-td-inline.has-ask-reply");
+    const slot = ev.target?.closest?.(".silent-ack-slot.is-corner-paw.has-ask-reply, .silent-ack-slot.is-td-inline.has-ask-reply");
     if (slot) alignMineAckPop(slot);
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || ev.isComposing || ev.keyCode === 229) return;
     const openAcks = document.querySelectorAll?.("button.silent-ack.is-revealed") || [];
     if (openAcks.length) collapseOpenSilentAcks();
-    for (const hovered of document.querySelectorAll?.(".silent-ack-slot.is-left-paw:hover, .silent-ack-slot.is-td-inline:hover") || []) {
+    for (const hovered of document.querySelectorAll?.(".silent-ack-slot.is-corner-paw:hover, .silent-ack-slot.is-td-inline:hover") || []) {
       hovered.classList?.add?.("is-dismissed-hover");
     }
   });

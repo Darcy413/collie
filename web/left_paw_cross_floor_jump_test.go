@@ -35,68 +35,59 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   const rowIdx = cssSrc.indexOf("#v-collie .mine-bubble-row {");
   assert.ok(rowIdx >= 0, "CSS must define #v-collie .mine-bubble-row");
   const rowBlock = cssSrc.slice(rowIdx, cssSrc.indexOf("}", rowIdx) + 1);
+  assert.ok(rowBlock.includes("position: relative;"), "mine-bubble-row must establish positioning context for absolute bottom-right paw");
   assert.ok(rowBlock.includes("display: flex;"), "mine-bubble-row must use horizontal flex");
-  assert.ok(rowBlock.includes("flex-wrap: nowrap;"), "mine-bubble-row must not wrap left paw onto a new line");
-  assert.ok(rowBlock.includes("align-items: flex-end;"), "mine-bubble-row must align paw relative to bubble bottom");
+  assert.ok(rowBlock.includes("flex-wrap: nowrap;"), "mine-bubble-row must not wrap");
+  assert.ok(rowBlock.includes("align-items: flex-end;"), "mine-bubble-row must align bubble cleanly");
   assert.ok(rowBlock.includes("justify-content: flex-end;"), "mine-bubble-row must keep bubble right-aligned");
-  const gapM = rowBlock.match(/gap:\s*(\d+(?:\.\d+)?)px/);
-  assert.ok(gapM && Number(gapM[1]) === 6, "gap between left paw and bubble must be 6px");
 
-  const pawIdx = cssSrc.indexOf(".silent-ack-slot.is-left-paw {");
-  assert.ok(pawIdx >= 0, "CSS must define .silent-ack-slot.is-left-paw");
+  const pawIdx = cssSrc.indexOf(".silent-ack-slot.is-corner-paw {");
+  assert.ok(pawIdx >= 0, "CSS must define .silent-ack-slot.is-corner-paw");
   const pawBlock = cssSrc.slice(pawIdx, cssSrc.indexOf("}", pawIdx) + 1);
-  assert.ok(pawBlock.includes("align-self: flex-end;"), "left paw must align-self: flex-end");
-  assert.ok(pawBlock.includes("flex-shrink: 0;"), "left paw must set flex-shrink: 0");
-  assert.ok(pawBlock.includes("min-height: 0;"), "left paw must not reserve vertical 18-21px placeholder height");
+  assert.ok(pawBlock.includes("position: absolute;"), "bottom-right user paw must be position: absolute (zero flow height delta)");
+  assert.ok(pawBlock.includes("top: calc(100% + 2px);") && pawBlock.includes("right: 2px;"), "user paw must anchor at bottom-right corner of user bubble");
+  assert.ok(pawBlock.includes("min-height: 0;"), "corner paw must not reserve vertical placeholder height");
   const wM = pawBlock.match(/width:\s*(\d+(?:\.\d+)?)px/);
   const hM = pawBlock.match(/height:\s*(\d+(?:\.\d+)?)px/);
-  assert.ok(wM && Number(wM[1]) === 14, "left paw slot width must be 14px");
-  assert.ok(hM && Number(hM[1]) === 14, "left paw slot height must be 14px");
-  assert.ok(
-    pawBlock.includes("margin: 0 0 calc(3px + 0.8 * var(--msg-fs, 15px)) 0;"),
-    "left paw margin-bottom must align 14px SVG center to .msg.user padding-bottom (10px) + half line-height (0.8 * fs)",
-  );
-  assert.ok(
-    cssSrc.includes("@media (max-width: 760px) {\n  .silent-ack-slot.is-left-paw {\n    margin-bottom: calc(3px + 0.8 * var(--msg-fs-m, 15.5px));"),
-    "mobile left paw margin-bottom must track --msg-fs-m",
-  );
+  assert.ok(wM && Number(wM[1]) >= 11.5 && Number(wM[1]) <= 12, "corner paw slot width must be 11.5-12px");
+  assert.ok(hM && Number(hM[1]) >= 11.5 && Number(hM[1]) <= 12, "corner paw slot height must be 11.5-12px");
   for (const sel of [
-    ".silent-ack-slot.is-left-paw .msg-state.is-queued .ms-paw {",
-    ".silent-ack-slot.is-left-paw .msg-state.is-processing .ms-paw {",
-    ".silent-ack-slot.is-left-paw .silent-ack .ack-paw {",
+    ".silent-ack-slot.is-corner-paw .msg-state.is-queued .ms-paw {",
+    ".silent-ack-slot.is-corner-paw .msg-state.is-processing .ms-paw {",
+    ".silent-ack-slot.is-corner-paw .silent-ack .ack-paw {",
   ]) {
     const idx = cssSrc.indexOf(sel);
     assert.ok(idx >= 0, "CSS must define " + sel);
     const blk = cssSrc.slice(idx, cssSrc.indexOf("}", idx) + 1);
-    assert.ok(blk.includes("width: 14px;") && blk.includes("height: 14px;"), sel + " SVG must be 14px x 14px");
+    assert.ok(blk.includes("width: 12px;") && blk.includes("height: 12px;"), sel + " SVG must be 12px x 12px");
   }
+  assert.ok(
+    cssSrc.includes("#v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])) > .msg-acts {\n  padding-right: 24px;"),
+    "hover .msg-acts must yield right padding so action buttons never overlap bottom-right paw",
+  );
 
-  // Refined 4-toe + palm SVG check
+  // Simplified crisp 12px 4-toe + smooth dome palm SVG check
   const pawSvgM = appSrc.match(/const PAW_SVG_INNER = \x60([^\x60]+)\x60/);
   assert.ok(pawSvgM, "app.js must define PAW_SVG_INNER");
-  assert.equal((pawSvgM[1].match(/<ellipse\b/g) || []).length, 4, "refined paw SVG must have 4 distinct toe ellipses");
-  assert.equal((pawSvgM[1].match(/<path\b/g) || []).length, 1, "refined paw SVG must have 1 smooth palm path");
+  assert.equal((pawSvgM[1].match(/<ellipse\b/g) || []).length, 4, "simplified paw SVG must have 4 distinct toe ellipses");
+  assert.equal((pawSvgM[1].match(/<path\b/g) || []).length, 1, "simplified paw SVG must have 1 clean palm path");
 
-  // Soft resting opacity (0.36-0.42 light/dark) and hover lift (0.72), zero transform jump
+  // Soft resting opacity (0.38 light / 0.42 dark) and hover lift (0.72), zero transform jump
   assert.ok(pawBlock.includes("--paw-rest-op: .38;"), "light mode resting paw opacity must be softened (~0.38)");
   assert.ok(cssSrc.includes(':root[data-theme="dark"] .silent-ack-slot {\n  --paw-rest-op: .42;'), "dark mode resting paw opacity must stay balanced (~0.42)");
   assert.ok(cssSrc.includes("opacity: .72;"), "hover/focus paw opacity must gently lift to 0.72");
 
   assert.ok(
-    cssSrc.includes("@media (max-width: 760px) {\n  #v-collie .mine-bubble-row > .msg.user {\n    max-width: min(calc(100% - 28px), 82%);"),
-    "narrow mobile viewport must tighten user bubble max-width to guarantee zero paw wrapping",
-  );
-  assert.ok(
-    cssSrc.includes(".silent-ack-slot:is(.is-left-paw, .is-td-inline)[data-closing]")
+    cssSrc.includes(".silent-ack-slot:is(.is-corner-paw, .is-td-inline)[data-closing]")
       && cssSrc.includes("transition: opacity 220ms ease;")
       && cssSrc.includes("animation-play-state: paused;"),
-    "left paw fade-out must animate pure opacity smoothly without scaling or flash",
+    "corner paw fade-out must animate pure opacity smoothly without scaling or flash",
   );
   const ackPawIdx = cssSrc.indexOf(".silent-ack .ack-paw {");
   const ackPawBlock = cssSrc.slice(ackPawIdx, cssSrc.indexOf("}", ackPawIdx) + 1);
   assert.ok(!ackPawBlock.includes("transform"), ".ack-paw must not animate transform");
   assert.ok(!cssSrc.includes(".silent-ack:hover .ack-paw"), "hovering silent-ack paw must not scale/shift .ack-paw");
-  for (const kfName of ["ms-paw-breathe", "cm-ack-fade", "cm-ack-pop"]) {
+  for (const kfName of ["ms-paw-breathe", "cm-ack-fade", "cm-ack-pop", "rr-ico-breathe"]) {
     const kIdx = cssSrc.indexOf("@keyframes " + kfName + " {");
     assert.ok(kIdx >= 0, "CSS must define @keyframes " + kfName);
     const kEnd = cssSrc.indexOf("\n}\n", kIdx);
@@ -118,22 +109,41 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     "cross-floor reply jump must reuse .inplace-receipt/.reply-receipt subtle hover wash",
   );
   assert.ok(
-    cssSrc.includes(':root[data-theme="dark"] .silent-ack-slot:is(.is-left-paw, .is-td-inline) .mine-ack-pop')
+    cssSrc.includes(':root[data-theme="dark"] .silent-ack-slot:is(.is-corner-paw, .is-td-inline) .mine-ack-pop')
       && cssSrc.includes("@media (prefers-color-scheme: dark)"),
     "silent-ack floating popover must style dark mode cleanly",
   );
-  // Active settled decision receipt legibility (borderless soft-tinted capsule + crisp check badge + primary fg value)
+  // Restrained neutral gray settled decision receipt capsule + sole left green check accent
   const rrActIdx = cssSrc.indexOf(".reply-receipt:not(.is-dismissed):not(.is-superseded) > summary {");
   assert.ok(rrActIdx >= 0, "CSS must style active settled decision receipt summary");
   const rrActBlk = cssSrc.slice(rrActIdx, cssSrc.indexOf("}", rrActIdx) + 1);
   assert.ok(
-    rrActBlk.includes("border: 0;") && rrActBlk.includes("border-radius: 999px;") && rrActBlk.includes("background: color-mix(in oklab, var(--ok) var(--rr-wash), transparent);"),
-    "active settled decision receipt must use a borderless soft-tinted capsule",
+    rrActBlk.includes("border: 0;") && rrActBlk.includes("border-radius: 999px;") && rrActBlk.includes("background: color-mix(in oklab, var(--fg) var(--rr-wash), transparent);") && !rrActBlk.includes("var(--ok)"),
+    "active settled decision receipt must use borderless neutral light gray capsule (no green wash)",
   );
+  const irActIdx = cssSrc.indexOf(".inplace-receipts > .inplace-receipt {");
+  assert.ok(irActIdx >= 0, "CSS must style .inplace-receipts > .inplace-receipt");
+  const irActBlk = cssSrc.slice(irActIdx, cssSrc.indexOf("}", irActIdx) + 1);
+  assert.ok(
+    irActBlk.includes("background: color-mix(in oklab, var(--fg) var(--ir-wash), transparent);") && !irActBlk.includes("var(--ok)"),
+    "inplace-receipt must use neutral light gray capsule (no green wash)",
+  );
+  const rrLblIdx = cssSrc.indexOf(".reply-receipt .rr-lbl {");
+  assert.ok(rrLblIdx >= 0, "CSS must define .reply-receipt .rr-lbl");
+  const rrLblBlk = cssSrc.slice(rrLblIdx, cssSrc.indexOf("}", rrLblIdx) + 1);
+  assert.ok(!rrLblBlk.includes("var(--ok)") && rrLblBlk.includes("var(--fg-2)"), "settled decision receipt label must be muted neutral gray (not green)");
   const rrValIdx = cssSrc.indexOf(".reply-receipt .rr-val {");
   assert.ok(rrValIdx >= 0, "CSS must define .reply-receipt .rr-val");
   const rrValBlk = cssSrc.slice(rrValIdx, cssSrc.indexOf("}", rrValIdx) + 1);
-  assert.ok(rrValBlk.includes("color: var(--fg);"), "settled decision receipt chosen value must use primary --fg contrast");
+  assert.ok(rrValBlk.includes("color-mix(in oklab, var(--fg) 76%, var(--fg-2))") && rrValBlk.includes("font-weight: 500;"), "settled decision receipt chosen value must use restrained sub-primary gray and medium weight");
+  const irValIdx = cssSrc.indexOf(".inplace-receipt .ir-val {");
+  assert.ok(irValIdx >= 0, "CSS must define .inplace-receipt .ir-val");
+  const irValBlk = cssSrc.slice(irValIdx, cssSrc.indexOf("}", irValIdx) + 1);
+  assert.ok(irValBlk.includes("color-mix(in oklab, var(--fg) 76%, var(--fg-2))") && irValBlk.includes("font-weight: 500;"), "inplace receipt value must match restrained sub-primary gray and medium weight");
+  const rrIcoIdx = cssSrc.indexOf(".reply-receipt .rr-ico {");
+  assert.ok(rrIcoIdx >= 0, "CSS must define .reply-receipt .rr-ico");
+  const rrIcoBlk = cssSrc.slice(rrIcoIdx, cssSrc.indexOf("}", rrIcoIdx) + 1);
+  assert.ok(rrIcoBlk.includes("stroke: var(--ok);"), "left green checkmark must remain the sole semantic accent");
 }
 
 // ─── 2. Runtime VM Harness (scalar/boolean assertions only; non-enumerable parentNode) ───
@@ -428,7 +438,7 @@ function createEnv(opts = {}) {
         for (const fn of [...arr]) fn(ev);
       },
       getAnimations() {
-        if (animateLeftPawExit && el.classList.contains("is-left-paw") && el.hasAttribute("data-closing")) {
+        if (animateLeftPawExit && el.classList.contains("is-corner-paw") && el.hasAttribute("data-closing")) {
           let done;
           const p = new Promise((r) => { done = r; });
           pendingExitResolvers.push(done);
@@ -680,8 +690,8 @@ function createEnv(opts = {}) {
   const mine1 = box.querySelector(".mine");
   const row1 = mine1.querySelector(".mine-bubble-row");
   const bubble1 = row1.querySelector(".msg.user");
-  const pawSlot1 = row1.querySelector(".silent-ack-slot.is-left-paw");
-  assert.equal(Boolean(pawSlot1 && pawSlot1.getAttribute("data-msg-state") === "queued"), true, "u1 starts with left queued paw");
+  const pawSlot1 = row1.querySelector(".silent-ack-slot.is-corner-paw");
+  assert.equal(Boolean(pawSlot1 && pawSlot1.getAttribute("data-msg-state") === "queued"), true, "u1 starts with bottom-right queued paw");
   assert.equal(mine1.querySelector(".mine-state-bar") === null, true, "u1 queued has zero below-bubble bar");
 
   // Transition queued -> processing: verify promoteUserNodeInPlace reports layoutChanged=false
@@ -693,12 +703,12 @@ function createEnv(opts = {}) {
     replyJump: null,
     renderFoot: () => "",
   }, () => { mutateCalls++; });
-  assert.equal(promRes.layoutChanged, false, "queued -> processing left paw transition has layoutChanged=false");
+  assert.equal(promRes.layoutChanged, false, "queued -> processing corner paw transition has layoutChanged=false");
   assert.equal(mutateCalls, 0, "queued -> processing never triggers layout mutation anchor");
-  assert.equal(row1.querySelector(".silent-ack-slot.is-left-paw") === pawSlot1, true, "left paw DOM node updated in-place");
-  assert.equal(Boolean(pawSlot1.querySelector("svg.ms-paw.is-breathing")), true, "left paw starts breathing in-place");
+  assert.equal(row1.querySelector(".silent-ack-slot.is-corner-paw") === pawSlot1, true, "corner paw DOM node updated in-place");
+  assert.equal(Boolean(pawSlot1.querySelector("svg.ms-paw.is-breathing")), true, "corner paw starts breathing in-place");
 
-  // Burst: send u2 while u1 is processing -> u1 paw stays completely unchanged, u2 gets quiet left static paw
+  // Burst: send u2 while u1 is processing -> u1 paw stays completely unchanged, u2 gets quiet corner static paw
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat", queued_chat: true },
     entries: [u1, u2],
@@ -713,11 +723,11 @@ function createEnv(opts = {}) {
   assert.equal(mines.length, 2);
   assert.equal(mines[0] === mine1, true, "burst send preserves u1 .mine in-place");
   assert.equal(mines[0].querySelector(".msg.user") === bubble1, true, "burst send preserves u1 bubble in-place");
-  assert.equal(mines[0].querySelector(".silent-ack-slot.is-left-paw") === pawSlot1, true, "burst send keeps u1 left paw node untouched");
-  assert.equal(mines[1].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw")?.getAttribute("data-msg-state"), "queued", "u2 gets left queued paw");
+  assert.equal(mines[0].querySelector(".silent-ack-slot.is-corner-paw") === pawSlot1, true, "burst send keeps u1 corner paw node untouched");
+  assert.equal(mines[1].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw")?.getAttribute("data-msg-state"), "queued", "u2 gets corner queued paw");
   assert.equal(box.querySelector(".mine-state-bar") === null, true, "burst processing+queued adds zero below-bubble bars");
 
-  // Adjacent reply to u1 (entries: [u1, c1]) -> left paw enters smooth fade-out (data-closing), then removes cleanly
+  // Adjacent reply to u1 (entries: [u1, c1]) -> corner paw enters smooth fade-out (data-closing), then removes cleanly
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     entries: [u1, c1],
@@ -725,17 +735,17 @@ function createEnv(opts = {}) {
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();
-  const closingPaw = mine1.querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw");
-  assert.equal(Boolean(closingPaw && closingPaw.hasAttribute("data-closing")), true, "replied left paw enters smooth data-closing fade-out");
+  const closingPaw = mine1.querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw");
+  assert.equal(Boolean(closingPaw && closingPaw.hasAttribute("data-closing")), true, "replied corner paw enters smooth data-closing fade-out");
   assert.equal(mine1.querySelector(".mine-reply-jump") === null, true, "adjacent reply mounts zero jump-to-reply link");
   // Resolve fade animation -> paw cleanly removed
   for (const done of E.pendingExitResolvers) done();
   await E.flushMicrotasks();
-  assert.equal(mine1.querySelector(".silent-ack-slot") === null, true, "left paw removed after fade-out completes");
+  assert.equal(mine1.querySelector(".silent-ack-slot") === null, true, "corner paw removed after fade-out completes");
   assert.equal(mine1.querySelector(".mine-state-bar") === null, true, "replied adjacent bubble has zero below-bubble indicators");
 }
 
-// ─── 4. Silent-ack left paw popup + viewport-edge alignment + Escape dismiss + requeue + media-only ───
+// ─── 4. Silent-ack bottom-right paw popup + viewport-edge alignment + Escape dismiss + requeue + media-only ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -752,8 +762,8 @@ function createEnv(opts = {}) {
   E.flushRAF();
 
   const mines = box.querySelectorAll(".mine");
-  const ackSlot = mines[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw[data-msg-state='silent_ack']");
-  assert.equal(Boolean(ackSlot), true, "silent_ack renders left paw inside .mine-bubble-row");
+  const ackSlot = mines[0].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw[data-msg-state='silent_ack']");
+  assert.equal(Boolean(ackSlot), true, "silent_ack renders corner paw inside .mine-bubble-row");
   assert.equal(mines[0].querySelector(".mine-state-bar") === null, true, "silent_ack adds zero vertical bar below bubble");
   const ackBtn = ackSlot.querySelector("button.silent-ack");
   const pop = ackSlot.querySelector(".mine-ack-pop");
@@ -764,15 +774,15 @@ function createEnv(opts = {}) {
 
   // Simulate narrow/wide bubble near left edge -> alignMineAckPop flips .is-align-left
   pop.offsetWidth = 148;
-  ackSlot._customRect = { left: 16, right: 30, top: 100, bottom: 114, width: 14, height: 14 };
+  ackSlot._customRect = { left: 16, right: 28, top: 100, bottom: 112, width: 12, height: 12 };
   E.clickEl(ackBtn);
   assert.equal(ackSlot.classList.contains("is-revealed"), true, "tap reveals silent-ack popup");
   assert.equal(ackBtn.getAttribute("aria-expanded"), "true", "aria-expanded synced to true");
   assert.equal(askBtn.getAttribute("tabindex"), "0", "revealed ask-reply becomes focusable");
   assert.equal(pop.classList.contains("is-align-left"), true, "near left viewport edge flips popup to left-anchored");
 
-  // Simulate short bubble near right edge -> clears .is-align-left
-  ackSlot._customRect = { left: 480, right: 494, top: 100, bottom: 114, width: 14, height: 14 };
+  // Simulate bubble near right edge -> clears .is-align-left
+  ackSlot._customRect = { left: 480, right: 492, top: 100, bottom: 112, width: 12, height: 12 };
   E.T.alignMineAckPop(ackSlot);
   assert.equal(pop.classList.contains("is-align-left"), false, "plenty of room on left keeps right-anchored popup");
 
@@ -781,18 +791,18 @@ function createEnv(opts = {}) {
   assert.equal(ackSlot.classList.contains("is-revealed"), false, "Escape dismisses revealed silent-ack popup");
   assert.equal(ackBtn.getAttribute("aria-expanded"), "false", "Escape resets aria-expanded");
 
-  // Click 让它回一句 -> POST /api/super/ask-reply and transitions cleanly to left queued paw
+  // Click 让它回一句 -> POST /api/super/ask-reply and transitions cleanly to corner queued paw
   E.clickEl(askBtn);
   await E.flushMicrotasks();
   assert.equal(E.apiCalls.some((c) => c.url === "/api/super/ask-reply" && c.body?.entry_id === "e1"), true, "ask-reply posts to backend");
-  assert.equal(mines[0].querySelector(".mine-bubble-row .silent-ack-slot.is-left-paw")?.getAttribute("data-msg-state"), "queued", "requeued silent_ack switches smoothly to left queued paw");
+  assert.equal(mines[0].querySelector(".mine-bubble-row .silent-ack-slot.is-corner-paw")?.getAttribute("data-msg-state"), "queued", "requeued silent_ack switches smoothly to corner queued paw");
   assert.equal(mines[0].querySelector(".mine-state-bar") === null, true, "requeued silent_ack still adds zero below-bubble bar");
 
-  // Media-only user bubble also wraps inside .mine-bubble-row with left paw before .msg.user.is-media-only
+  // Media-only user bubble also wraps inside .mine-bubble-row with corner paw after .msg.user.is-media-only
   const mediaRow = mines[1].querySelector(".mine-bubble-row");
   assert.equal(Boolean(mediaRow), true, "media-only bubble uses .mine-bubble-row");
-  assert.equal(Boolean(mediaRow.children[0].classList.contains("is-left-paw")), true, "media-only left paw sits before media bubble");
-  assert.equal(Boolean(mediaRow.children[1].classList.contains("is-media-only")), true, "media-only bubble sits after left paw");
+  assert.equal(Boolean(mediaRow.children[0].classList.contains("is-media-only")), true, "media-only bubble sits first inside .mine-bubble-row");
+  assert.equal(Boolean(mediaRow.children[1].classList.contains("is-corner-paw")), true, "media-only corner paw sits after media bubble");
 }
 
 // ─── 5. Cross-floor frameless "跳至回复 ↓" trigger matrix (>=3 interspersed OR explicit cross-topic), in-place promotion, EN/ZH i18n, and ScrollController jump + flash ───

@@ -749,7 +749,7 @@
     }
     if (bubbleRow) {
       const curPawSlot = bubbleRow.querySelector?.(":scope > .silent-ack-slot");
-      patchUserLeftPawSlotInPlace(bubbleRow, curPawSlot, ms, msgEl);
+      patchUserLeftPawSlotInPlace(bubbleRow, curPawSlot, ms, null);
     }
     const barRefEl = curJump || el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
     const barRes = patchUserBelowStateBarInPlace(el, curBar, ms, barRefEl);
@@ -1171,11 +1171,19 @@
       if (item.inPlaceHtml) {
         const newInPlace = parseSuperNode(item.inPlaceHtml);
         if (newInPlace) {
-          if (oldInPlace && oldInPlace.parentNode === msgEl) msgEl.replaceChild(newInPlace, oldInPlace);
-          else if (oldFoot && oldFoot.parentNode === msgEl) msgEl.insertBefore(newInPlace, oldFoot);
-          else msgEl.appendChild(newInPlace);
+          if (oldInPlace && oldInPlace.parentNode === msgEl) {
+            if (!patchInPlaceReceiptsInPlace(oldInPlace, newInPlace)) {
+              msgEl.replaceChild(newInPlace, oldInPlace);
+              layoutChanged = true;
+            }
+          } else if (oldFoot && oldFoot.parentNode === msgEl) {
+            msgEl.insertBefore(newInPlace, oldFoot);
+            layoutChanged = true;
+          } else {
+            msgEl.appendChild(newInPlace);
+            layoutChanged = true;
+          }
         }
-        layoutChanged = true;
       } else if (oldInPlace && oldInPlace.parentNode === msgEl) {
         msgEl.removeChild(oldInPlace);
         layoutChanged = true;

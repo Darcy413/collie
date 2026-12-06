@@ -757,7 +757,7 @@ function createEnv() {
   assert.ok(box.querySelector(".mine .silent-ack .ack-paw"), "in-place paw remains permanently on user bubble");
 }
 
-// ─── Case 2: Picked option receipt silent-ack wraps receipt with monochrome paw ───
+// ─── Case 2: Picked option receipt silent-ack flashes #super-working without stacking a paw on .reply-receipt ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -785,10 +785,11 @@ function createEnv() {
   });
   assert.equal(wk.hidden, false, "#super-working shows silent-ack flash for picked option");
   assert.equal(wk.querySelector(".wk-t").textContent, "已记下", "option silent-ack shows 已记下");
-  const wrap = box.querySelector(".reply-receipt-wrap.has-silent-ack");
-  assert.ok(wrap, "picked option receipt gains .reply-receipt-wrap.has-silent-ack");
-  assert.ok(wrap.querySelector("details.reply-receipt"), "inner details.reply-receipt preserved");
-  assert.ok(wrap.querySelector(".silent-ack-slot button.silent-ack .ack-paw"), "monochrome paw anchored under picked receipt");
+  assert.equal(box.querySelector(".reply-receipt-wrap"), null, "picked option receipt does not wrap or stack a paw");
+  assert.equal(box.querySelector("details.reply-receipt ~ .silent-ack-slot"), null, "zero silent-ack paw stacked beside picked receipt");
+  assert.equal(box.querySelector(".msg.assistant svg.ack-paw"), null, "zero ack-paw SVG inside decision message");
+  const settledRec = box.querySelector("details.reply-receipt");
+  assert.ok(settledRec && settledRec.querySelector(".rr-ico"), "picked option receipt uses its own static left green checkmark");
 }
 
 // ─── Case 3: Pure background event emits zero paw & keeps #super-working silent ───

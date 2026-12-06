@@ -481,30 +481,34 @@
 #v-collie .say:hover .msg-acts, #v-collie .msg.show-time .msg-acts, #v-collie .say .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }
 #v-collie .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
 #v-collie .mine-bubble-row {
+  position: relative;
   display: flex;
   flex-wrap: nowrap;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 0;
   width: 100%;
   min-width: 0;
 }
 #v-collie .mine-bubble-row > .msg.user {
   flex: 0 1 auto;
-  max-width: min(calc(100% - 28px), 84%, 620px);
+  max-width: min(84%, 620px);
 }
 #v-collie .mine-bubble-row > .msg.user.is-media-only {
-  max-width: min(calc(100% - 28px), 84%, 440px);
+  max-width: min(84%, 440px);
 }
 @media (max-width: 760px) {
   #v-collie .mine-bubble-row > .msg.user {
-    max-width: min(calc(100% - 28px), 82%);
+    max-width: 82%;
   }
   #v-collie .mine-bubble-row > .msg.user.is-media-only {
-    max-width: min(calc(100% - 28px), 84%, 340px);
+    max-width: min(84%, 340px);
   }
 }
 #v-collie .mine .msg-acts { justify-content: flex-end; height: 26px; padding-top: 2px; margin: 0 -6px -26px 0; }
+#v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])) > .msg-acts {
+  padding-right: 24px;
+}
 #v-collie .mine .msg-acts .t { margin: 0 10px 0 0; }
 #v-collie .mine:hover .msg-acts, #v-collie .mine .msg.show-time + .msg-acts, #v-collie .mine .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }
 #v-collie .mine .msg.show-time ~ .msg-acts, #v-collie .mine:has(.msg.show-time) > .msg-acts { opacity: 1; visibility: visible; pointer-events: auto; }
