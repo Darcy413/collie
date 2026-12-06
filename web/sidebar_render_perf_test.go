@@ -223,6 +223,7 @@ function buildEnv() {
     "    setExtAll: (v) => { extAll = !!v; },\n" +
     "    setRecentFind: (open, q) => { recentFindOpen = !!open; recentFindQuery = String(q || ''); },\n" +
     "    renderSessions, renderSide, herdSeenMap, herdStateOf, herdSigOf, markHerdSeen, gmLive,\n" +
+    "    addTopicTakeoverCandidate,\n" +
     "    makeMap: (entries) => new Map(entries),\n" +
     "  };\n})();";
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
@@ -535,6 +536,132 @@ const hrefIds = (html) => Array.from(String(html || "").matchAll(/href="#\/[pxh]
   E.resetTrackers();
   T.renderSessions();
   assert.equal(stats.rectReads.length, 0, "same-key recent text update skips group gmSnap");
+}
+
+// ── 4. O(W+A) same-topic takeover index preserves all 4 invariants & avoids O(A*W) scans ──
+{
+  const E = buildEnv();
+  const { T, getEl } = E;
+
+  // 4a) Exact invariant checks: exclude self (name / pane_id), non-ended & non-router only,
+  //     exact ERR_TAKEOVER_STATUS set, and strictly newer created_at (> not >=).
+  const errA = { pane_id: "e1:p1", name: "wk-e1", kind: "codex", status: "idle", is_agent: true, cwd: "/tmp/e1", created_at: ts(10), topic: "Deploy API" };
+  const errW = { name: "wk-e1", kind: "codex", pane_id: "e1:p1", status: "error", ended: false, created_at: ts(10), topic: "Deploy API" };
+  const runCase = (extraWorkers, extraAgents = []) => {
+    T.setState({ ok: true, agents: [errA, ...extraAgents], shells: [], machines: oneMachine });
+    T.setSup({ router: { status: "idle", alive: true }, entries: [], workers: [errW, ...extraWorkers] });
+    T.setExt([]);
+    T.setHist([]);
+    T.renderSessions();
+    return {
+      live: hrefIds(getEl("#live-list").innerHTML),
+      recent: hrefIds(getEl("#recent-list").innerHTML),
+    };
+  };
+
+  // Equal timestamp (ts(10) === ts(10)): NOT strictly newer -> must stay in 工作中
+  let res = runCase([{ name: "wk-same-ts", kind: "claude", pane_id: "e2:p1", status: "working", ended: false, created_at: ts(10), topic: "deploy api" }]);
+  assert.ok(res.live.includes("e1:p1"), "equal created_at must NOT retire error worker");
+
+  // Older timestamp (ts(20) < ts(10)): NOT newer -> must stay in 工作中
+  res = runCase([{ name: "wk-older", kind: "claude", pane_id: "e2:p1", status: "working", ended: false, created_at: ts(20), topic: "deploy api" }]);
+  assert.ok(res.live.includes("e1:p1"), "older same-topic worker must NOT retire error worker");
+
+  // Ended newer worker: ignored -> must stay in 工作中
+  res = runCase([{ name: "wk-ended", kind: "claude", pane_id: "e2:p1", status: "done", ended: true, created_at: ts(2), topic: "deploy api" }]);
+  assert.ok(res.live.includes("e1:p1"), "ended newer worker must NOT retire error worker");
+
+  // Router newer worker: ignored -> must stay in 工作中
+  res = runCase([{ name: "collie", kind: "claude", pane_id: "e2:p1", status: "working", ended: false, created_at: ts(2), topic: "deploy api" }]);
+  assert.ok(res.live.includes("e1:p1"), "router worker must NOT retire error worker");
+
+  // Self excluded by matching name (even with newer duplicate record & different pane_id)
+  res = runCase([{ name: "wk-e1", kind: "claude", pane_id: "other:p9", status: "working", ended: false, created_at: ts(2), topic: "deploy api" }]);
+  assert.ok(res.live.includes("e1:p1"), "same-name worker must be excluded as self");
+
+  // Self excluded by matching pane_id (even with newer duplicate record & different name)
+  res = runCase([{ name: "wk-alias", kind: "claude", pane_id: "e1:p1", status: "working", ended: false, created_at: ts(2), topic: "deploy api" }]);
+  assert.ok(res.live.includes("e1:p1"), "same-pane_id worker must be excluded as self");
+
+  // Non-takeover statuses (error, idle, unknown, failed) must NOT retire error worker
+  for (const badSt of ["error", "idle", "unknown", "failed"]) {
+    res = runCase([{ name: "wk-bad-" + badSt, kind: "claude", pane_id: "e2:p1", status: badSt, ended: false, created_at: ts(2), topic: "deploy api" }]);
+    assert.ok(res.live.includes("e1:p1"), "disallowed takeover status " + badSt + " must NOT retire error worker");
+  }
+
+  // All 6 allowed takeover statuses must retire error worker when strictly newer + same normalized topic
+  for (const okSt of ["working", "starting", "waiting", "retrying", "blocked", "done"]) {
+    res = runCase([{ name: "wk-ok-" + okSt, kind: "claude", pane_id: "e2:p1", status: okSt, ended: false, created_at: ts(2), topic: "  DEPLOY   API " }]);
+    assert.ok(!res.live.includes("e1:p1") && res.recent.includes("e1:p1"), "allowed takeover status " + okSt + " must retire error worker to 散养的");
+  }
+
+  // Cross-collision: newest worker shares name with a, second-newest shares pane_id with a,
+  // third-newest has distinct name & pane_id -> must STILL find third-newest in O(1)!
+  res = runCase([
+    { name: "wk-e1", kind: "claude", pane_id: "x1:p1", status: "working", ended: false, created_at: ts(1), topic: "deploy api" },
+    { name: "wk-other", kind: "claude", pane_id: "e1:p1", status: "working", ended: false, created_at: ts(2), topic: "deploy api" },
+    { name: "wk-real-relay", kind: "claude", pane_id: "x3:p1", status: "working", ended: false, created_at: ts(3), topic: "deploy api" },
+  ]);
+  assert.ok(!res.live.includes("e1:p1") && res.recent.includes("e1:p1"), "cross-collision (same name + same pane_id ahead of real relay) still finds valid newer relay");
+
+  // 4b) Randomized oracle equivalence test for addTopicTakeoverCandidate:
+  //     verify bucket.length <= 5 always AND 100% agreement with brute-force scan across 200 trials.
+  let seed = 0x51a7c3;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const namePool = ["", "n1", "n2", "n3", "n4"];
+  const panePool = ["", "p1", "p2", "p3", "p4"];
+  for (let trial = 0; trial < 200; trial++) {
+    const count = 1 + Math.floor(rnd() * 14);
+    const items = [];
+    const bucket = [];
+    for (let i = 0; i < count; i++) {
+      const c = {
+        created: Math.floor(rnd() * 8) * 100,
+        name: namePool[Math.floor(rnd() * namePool.length)],
+        paneId: panePool[Math.floor(rnd() * panePool.length)],
+      };
+      items.push(c);
+      T.addTopicTakeoverCandidate(bucket, c);
+      assert.ok(bucket.length <= 5, "dominating takeover bucket must stay bounded to <= 5 entries, got " + bucket.length);
+    }
+    for (const qName of namePool) {
+      for (const qPane of panePool) {
+        for (const mine of [-1, 0, 100, 300, 500, 700]) {
+          const oracle = items.some((w) => w.created > mine && !(w.name && w.name === qName) && !(w.paneId && w.paneId === qPane));
+          let fast = false;
+          for (let i = 0; i < bucket.length; i++) {
+            const w = bucket[i];
+            if (w.created <= mine) break;
+            if ((w.name && w.name === qName) || (w.paneId && w.paneId === qPane)) continue;
+            fast = true;
+            break;
+          }
+          assert.equal(fast, oracle, "oracle mismatch on trial " + trial + " q=(" + qName + "," + qPane + "," + mine + ")");
+        }
+      }
+    }
+  }
+
+  // 4c) Linear O(W+A) scaling check: 120 unread error agents + 120 workers on the SAME topic
+  //     retires all 119 older errors and keeps only the newest error in 工作中 cleanly.
+  const manyAgents = [];
+  const manyWorkers = [];
+  for (let i = 0; i < 120; i++) {
+    const t = new Date(base + i * 1000).toISOString();
+    const isNewest = i === 119;
+    manyAgents.push({ pane_id: "m" + i + ":p1", name: "wk-m-" + i, kind: "codex", status: isNewest ? "working" : "idle", is_agent: true, cwd: "/tmp/m", created_at: t, topic: "hot topic" });
+    manyWorkers.push({ name: "wk-m-" + i, kind: "codex", pane_id: "m" + i + ":p1", status: isNewest ? "working" : "error", ended: false, created_at: t, topic: "hot topic" });
+  }
+  T.setState({ ok: true, agents: manyAgents, shells: [], machines: oneMachine });
+  T.setSup({ router: { status: "idle", alive: true }, entries: [], workers: manyWorkers });
+  T.setExt([]);
+  T.setHist([]);
+  const t0 = Date.now();
+  T.renderSessions();
+  const elapsedMs = Date.now() - t0;
+  const liveIds = hrefIds(getEl("#live-list").innerHTML);
+  assert.deepEqual(liveIds, ["m119:p1"], "119 superseded same-topic error workers retire cleanly leaving only newest relay");
+  assert.ok(elapsedMs < 2000, "120x120 same-topic renderSessions should finish well under 2s, took " + elapsedMs + "ms");
 }
 
 console.log("ALL_SIDEBAR_RENDER_PERF_TESTS_OK");

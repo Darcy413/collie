@@ -699,11 +699,11 @@ T.setSup({
   pinned: [],
 });
 
-// 1) Duplicate top #crew strip stays hidden/empty in main chat (workers live cleanly in left sidebar and dispatch bars)
+// 1) Duplicate top #crew strip is removed (workers live cleanly in left sidebar and dispatch bars)
 T.setView("collie");
 T.renderSuper({ force: true });
+assert.ok(!appSrc.includes("function patchCrewStrip") && !appSrc.includes("function syncCrewCompact"), "deprecated #crew handlers must be removed");
 assert.equal(getEl("#crew").innerHTML, "", "duplicate top #crew strip must remain empty");
-assert.equal(getEl("#crew").hidden, true, "duplicate top #crew strip stays hidden");
 
 // 2) Left sidebar worker list prioritizes label, omits redundant [Collie 派出] badge (#t20976), exposes ASCII name & task summary in title, falls back cleanly
 T.renderSide();

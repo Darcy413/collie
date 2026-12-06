@@ -323,7 +323,7 @@
       const navIco = $("#nav-collie .nav-ico");
       if (navIco) navIco.innerHTML = collieAvatarImgHTML();
     } catch {}
-    for (const sel of ["#super-thread", "#crew", "#td-list"]) {
+    for (const sel of ["#super-thread", "#td-list"]) {
       const el = $(sel);
       if (el) { el._html = ""; el._sig = ""; }
     }
@@ -1834,8 +1834,8 @@
     positionPick();
   }, { capture: true, passive: true });
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
-  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "crew", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
-  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#crew,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
+  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
   let _screenSkipHost = null;
   const isNoSelectSubtree = (t) => {
     if (!t) return false;
@@ -2392,7 +2392,7 @@
     const vCollie = $("#v-collie");
     const collieActive = !!vCollie && !vCollie.hidden && !vCollie.classList?.contains("is-parked");
     if (collieActive) {
-      // Clear the entire Collie top chrome (header + restart bar + peer bar + crew).
+      // Clear the entire Collie top chrome (header + restart bar + peer bar).
       trackRect($("#v-collie .collie-top"));
       trackRect($("#collie-pending-bar"));
       trackRect($("#peer-req-bar"));

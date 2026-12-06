@@ -37,7 +37,7 @@ assert.ok(cssSrc.includes(".side.is-side-closing .side-rail") && cssSrc.includes
 //     - Expanded .side-foot places wide left device status (flex: 1) + right peers/prefs icon buttons
 //     - 54px Rail .sr-top order: expand toggle -> 主会话 (#rail-collie + unread dot) -> + -> 自动化
 //     - 54px Rail .sr-foot order: 设备 (#rail-devices + 6px bottom-right cutout badge) -> 好友边牧 -> 偏好设置
-//     - #notes-pane anchors to viewport right via --notes-right (independent of --side-w) & excludes #crew height on >=1360px
+//     - #notes-pane anchors to viewport right via --notes-right (independent of --side-w) & deprecated #crew is removed
 const sideNavBlock = htmlSrc.match(/<nav class="side-nav"[^>]*>([\s\S]*?)<\/nav>/);
 assert.ok(sideNavBlock, ".side-nav must exist");
 const sideNavIds = [...sideNavBlock[1].matchAll(/id="(nav-collie|nav-auto)"/g)].map((m) => m[1]);
@@ -57,7 +57,7 @@ assert.deepEqual(railFootIds, ["devices", "peers", "prefs"], "54px rail footer o
 assert.match(cssSrc, /\.sr-conn-dot\s*\{[\s\S]*?position:\s*absolute;\s*right:\s*6px;\s*bottom:\s*6px;[\s\S]*?width:\s*6px;\s*height:\s*6px;[\s\S]*?box-shadow:\s*0 0 0 1\.5px var\(--bg-2\);/, "rail device online dot must be a 6px bottom-right cutout micro-badge");
 assert.ok(!appSrc.includes('$("#conn").className ='), "connect() must never overwrite #conn className and strip positioning classes");
 assert.match(cssSrc, /\.notepane\s*\{[\s\S]*?left:\s*auto;\s*right:\s*var\(--notes-right/, ".notepane must anchor from right via viewport-only --notes-right");
-assert.ok(cssSrc.includes("#crew { display: none !important; }"), "duplicate top #crew strip is permanently hidden");
+assert.ok(!htmlSrc.includes('id="crew"') && !cssSrc.includes("#crew"), "duplicate top #crew strip is removed from HTML and CSS");
 
 // 1d) Smooth GPU drawer narrow glide + containment + graceful notebook handoff (#t12980, #t13038)
 assert.ok(cssSrc.includes(".app.has-drawer.is-drawer-narrowing"), "narrowing drawer from wide to default width must use GPU staging class");
@@ -545,7 +545,7 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   //     - setConnDotState preserves base classes on #conn & #rail-conn
   //     - #rail-collie tracks active + aria-current="page" across routes
   //     - setSideCollapsed never writes inline transform/transition onto #notes-pane
-  //     - syncCollieTopHeight excludes #crew height on wide desktop (>= 1360px) so dy = 0
+  //     - syncCollieTopHeight keeps --collie-top-h stable across sidebar collapse/expand on wide desktop (>= 1360px) so dy = 0
   getEl("#conn").classList.add("conn");
   getEl("#rail-conn").classList.add("sr-conn-dot");
   T.setConnDotState(true);
@@ -573,23 +573,17 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   getEl("#notes-pane").style.transform = "";
   getEl("#notes-pane").style.transition = "";
   getEl("#v-collie .collie-top").offsetHeight = 60;
-  getEl("#crew").offsetHeight = 0;
   T.syncCollieTopHeight();
   assert.equal(getEl("#notes-pane").style.getPropertyValue("--collie-top-h"), "60px");
-  // Collapsing reveals #crew (38px) -> .collie-top becomes 98px, but --collie-top-h MUST stay 60px on >= 1360px!
+  // Collapsing/expanding sidebar keeps .collie-top at 60px (no #crew strip) and never touches #notes-pane transform
   T.setSideCollapsed(true);
   assert.equal(getEl("#notes-pane").style.transform, "", "collapse frame 0 must not write inline transform on #notes-pane");
-  getEl("#v-collie .collie-top").offsetHeight = 98;
-  getEl("#crew").offsetHeight = 38;
   stepRaf(16);
   assert.equal(getEl("#notes-pane").style.transform, "", "collapse mid-glide must not move #notes-pane");
   stepRaf(260);
-  assert.equal(getEl("#notes-pane").style.getPropertyValue("--collie-top-h"), "60px", "collapsing sidebar and revealing #crew must keep --collie-top-h fixed at 60px (dy=0)");
-  // Expanding hides #crew again -> --collie-top-h stays 60px and #notes-pane transform stays untouched
+  assert.equal(getEl("#notes-pane").style.getPropertyValue("--collie-top-h"), "60px", "collapsing sidebar must keep --collie-top-h fixed at 60px (dy=0)");
   T.setSideCollapsed(false);
   assert.equal(getEl("#notes-pane").style.transform, "", "expand frame 0 must not write inline transform on #notes-pane");
-  getEl("#v-collie .collie-top").offsetHeight = 60;
-  getEl("#crew").offsetHeight = 0;
   stepRaf(16);
   assert.equal(getEl("#notes-pane").style.transform, "", "expand mid-glide must not move #notes-pane");
   stepRaf(260);

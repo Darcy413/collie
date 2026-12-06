@@ -168,7 +168,7 @@
     return { busy, busyChanged };
   }
 
-  function syncSuperChrome(r, allEntries, wk, crew, opts, ctx) {
+  function syncSuperChrome(r, allEntries, wk, opts, ctx) {
     setText($("#router-kind"), KIND_LABEL[r.kind] || r.kind || "");
     const st = $("#router-status");
     const stCls = "status " + collieDot(r.status);
@@ -193,11 +193,7 @@
     const pauseLabel = sup.paused ? tx("collie.menuResume", "恢复投递") : tx("collie.menuPause", "暂停投递");
     $$('[data-act="pause"]').forEach((b) => setText(b, pauseLabel));
     if (view === "collie" && !cachePreAuth) renderTarget();
-    if (crew) {
-      crew.hidden = true;
-      if (crew.innerHTML) crew.innerHTML = "";
-    }
-    return { busy, busyChanged, crewChanged: false, topBarChanged };
+    return { busy, busyChanged, topBarChanged };
   }
 
   function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, { shouldApplyUnreadAnchor, atBottom }) {
@@ -914,7 +910,7 @@
     if (domMutated && savedInlineFocus) {
       restoreInlineInputFocus(box, savedInlineFocus);
     }
-    const needScrollWork = ctx.busyChanged || ctx.crewChanged || ctx.topBarChanged || ctx.shouldApplyUnreadAnchor || ctx.holdRestore || ctx.forceBottom;
+    const needScrollWork = ctx.busyChanged || ctx.topBarChanged || ctx.shouldApplyUnreadAnchor || ctx.holdRestore || ctx.forceBottom;
     if (domMutated) {
       if (!patchFullRebuild && box._collieNodes instanceof Map) {
         const changedNodes = [];
@@ -1187,11 +1183,11 @@
     if (activeJump?.phase === "settling") {
       activeJump.scheduleRecheck?.();
     } else if (!ctx.activeJumping && ctx.liveAnchor) {
-      const anchorSnap = (ctx.crewChanged || ctx.topBarChanged)
+      const anchorSnap = ctx.topBarChanged
         ? { ...ctx.liveAnchor, pinScreen: true, scrollTop: ctx.prevScrollTop }
         : { ...ctx.liveAnchor, scrollTop: ctx.prevScrollTop };
       applyCollieAnchor(scroller, anchorSnap);
-      if (ctx.crewChanged || ctx.topBarChanged) syncCollieResizeBaseline();
+      if (ctx.topBarChanged) syncCollieResizeBaseline();
       else syncCollieContentAnchor(scroller, anchorSnap);
     } else if (!ctx.activeJumping) {
       syncCollieContentAnchor(scroller);
@@ -1205,7 +1201,7 @@
     if (forceBottom && anchorWin) exitAnchorWindowToTail();
     const wantUnreadAnchor = !!opts?.unreadAnchor;
     const restore = opts?.restore || null;
-    const box = $("#super-thread"), wk = $("#super-working"), crew = $("#crew");
+    const box = $("#super-thread"), wk = $("#super-working");
     const scroller = box.parentElement;
     const drawerSideBySide = isDesktopThreadSideBySide();
     const activeInlineMain = (() => {
@@ -1269,7 +1265,7 @@
       ? () => { wkEnterSnap = captureWorkingEnterFlip(box, scroller, wk); }
       : null;
 
-    const { busy, busyChanged, crewChanged, topBarChanged } = syncSuperChrome(r, allEntries, wk, crew, opts, {
+    const { busy, busyChanged, topBarChanged } = syncSuperChrome(r, allEntries, wk, opts, {
       drawerSideBySide, wasWorking, wasSilentAck, prevBusy, ensureLiveAnchor, onBeforeWorkingShow,
     });
     const wkMountedNow = wasWkHidden && !wk.hidden;
@@ -1324,7 +1320,7 @@
       if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
         renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
         syncActiveFileMarks(box, openFilePathNow);
-        if (!busyChanged && !crewChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
+        if (!busyChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
           syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
           if (activeThreadRoot) syncThreadDrawer();
           updateSuperJump();
@@ -1341,7 +1337,7 @@
         _lastRenderedSuperEntries = allEntries.slice();
         const patched = applySuperThreadDomPatch(box, scroller, items, {
           opts, force, wantUnreadAnchor, restore, suppressAutoBottom, shouldApplyUnreadAnchor,
-          drawerFreezeMain, atBottom, ensureLiveAnchor, busyChanged, crewChanged, topBarChanged,
+          drawerFreezeMain, atBottom, ensureLiveAnchor, busyChanged, topBarChanged,
           holdRestore, forceBottom, knownEntries, knownThreadInfo, openFilePathNow,
         });
         newTailCollieEl = patched.newTailCollieEl;
@@ -1351,7 +1347,7 @@
       }
       reconcileSuperScroll(scroller, box, {
         opts, allEntries, forceBottom, holdRestore, atBottom, suppressAutoBottom,
-        shouldApplyUnreadAnchor, activeJumping, crewChanged, topBarChanged,
+        shouldApplyUnreadAnchor, activeJumping, topBarChanged,
         liveAnchor, prevScrollTop, newTailCollieEl,
       });
     } finally {

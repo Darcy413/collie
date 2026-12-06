@@ -192,10 +192,6 @@
     if (!notesPane) return;
     let h = typeof measuredH === "number" && measuredH > 0 ? Math.round(measuredH) : Math.round($("#v-collie .collie-top")?.offsetHeight || 0);
     if (!h) return;
-    if (isWideNotesViewport()) {
-      const crewH = Math.round($("#crew")?.offsetHeight || 0);
-      if (crewH > 0 && h > crewH) h -= crewH;
-    }
     if (h !== _lastCollieTopH) { _lastCollieTopH = h; notesPane.style.setProperty("--collie-top-h", h + "px"); }
     if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
   }

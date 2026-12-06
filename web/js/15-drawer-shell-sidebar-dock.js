@@ -2806,8 +2806,6 @@
     if (view === "collie") syncNotebookVisibility({ immediate: true });
     if (modeChanged && view === "collie") {
       syncCollieTopHeight();
-      const crewEl = $("#crew");
-      if (crewEl && (nextOv || sideCollapsed)) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
       reanchorCollieOnViewportChange(true);
     }
   }
@@ -2878,10 +2876,6 @@
       document.body?.classList?.toggle("side-collapsed", want);
       if (view === "collie") {
         syncCollieTopHeight();
-        if (want) {
-          const crewEl = $("#crew");
-          if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
-        }
         if (noGlideSnap) {
           applyColliePos(sc, noGlideSnap);
           syncCollieResizeBaseline();
@@ -2910,7 +2904,6 @@
     const activeViewEl = $(".view:not([hidden]):not(.is-parked)") || col;
     const headPushEls = [
       activeViewEl?.querySelector?.(".d-head .d-title"),
-      want && view === "collie" ? $("#crew") : null,
     ].filter((e) => e?.style);
     const sideFullEl = sideEl.querySelector?.(".side-full");
     const sideRailEl = sideEl.querySelector?.(".side-rail");
@@ -3038,10 +3031,6 @@
         if (_sideGlideGen !== glideGen || _sideGlideCleanup) return;
         if (view === "collie") {
           syncCollieTopHeight();
-          if (want) {
-            const crewEl = $("#crew");
-            if (crewEl) { syncCrewCompact(crewEl); crewEl._syncScrollFade?.(); }
-          }
           flushPostGlideRichSync();
           if (sc) {
             scheduleUnparkSuperRows(sc);

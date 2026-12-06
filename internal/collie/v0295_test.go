@@ -229,7 +229,7 @@ assert.ok(cssSrc.includes(".viewer.chatbg") && cssSrc.includes("will-change: scr
     ".viewer.chatbg.is-scrolling must freeze .msg-acts transitions with transition: none !important",
   );
 }
-assert.ok(cssSrc.includes(".crew.is-overflow") && cssSrc.includes(".td-workers.is-overflow"), "ScrollTimeline strip-fade mask must be gated behind .is-overflow");
+assert.ok(!cssSrc.includes(".crew.is-overflow") && cssSrc.includes(".td-workers.is-overflow"), "ScrollTimeline strip-fade mask must remain gated behind .td-workers.is-overflow (deprecated .crew removed)");
 assert.ok(cssSrc.includes("html.is-bg .dot::after") && cssSrc.includes("html.is-idle .dot::after"), "idle/background animation power-saving gates must exist");
 assert.ok(!cssSrc.includes("is-scroll-paused") && !appSrc.includes("is-scroll-paused"), "main-chat scroll must NOT freeze sidebar/crew working spinners (#t13213)");
 assert.ok(!/\.dot\.idle\s*\{[^}]*animation:/.test(cssSrc), ".dot.idle must be calm static with zero infinite animation");

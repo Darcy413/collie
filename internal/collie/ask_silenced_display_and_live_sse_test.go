@@ -653,7 +653,7 @@ async function runSuite(label, appSrc) {
     "  setView: (v, cur) => { view = v; current = cur || null; }," +
     "  setActiveWorker: (key, name, paneId) => { activeWorkerKey = key; wdWorkerName = name; wdPaneId = paneId; wdWasLive = !!paneId; }," +
     "  resolveEffectiveWorkerStatus, effectiveAgentStatus, workerStatus, workerBusy, hasActiveWork," +
-    "  workerStateFingerprint, itemSpec, herdStateOf, patchCrewStrip, renderHead, drawLive," +
+    "  workerStateFingerprint, itemSpec, herdStateOf, renderHead, drawLive," +
     "  syncWorkerDrawerMeta, renderWdPeekNote, drawWdLive, resolveThreadLiveContext," +
     "  blockedAskPendingItems, unifiedPendingCount, syncSuperAskFromLive, toast, notifyTransitions," +
     "  getSuperAsks: () => pqAsksMap()," +
@@ -662,7 +662,6 @@ async function runSuite(label, appSrc) {
   vm.runInContext(patched, ctx);
   const T = sandbox.__T;
   const toastsEl = getEl("#toasts");
-  const crewEl = getEl("#crew");
   const wdStatusEl = getEl("#wd-status");
   const wdPeekNoteEl = getEl("#wd-peek-note");
   const wdLiveEl = getEl("#wd-live");
@@ -701,11 +700,6 @@ async function runSuite(label, appSrc) {
   assert.equal(specSilenced.html.includes("等你确认"), false, label + ": sidebar item must NOT show 等你确认 during silence");
   assert.equal(specSilenced.html.includes("dot working"), true, label + ": sidebar item uses neutral working dot during silence");
 
-  T.patchCrewStrip(crewEl, [silencedWorkerBlocked]);
-  assert.equal(crewEl.innerHTML.includes("is-blocked"), false, label + ": crew pill must NOT have is-blocked during silence");
-  assert.equal(crewEl.innerHTML.includes("等你确认"), false, label + ": crew pill must NOT show 等你确认 during silence");
-  assert.equal(crewEl.innerHTML.includes("dot working"), true, label + ": crew pill renders neutral working dot during silence");
-
   // Worker drawer & pane header during silence
   T.setView("collie", null);
   T.setActiveWorker("w:wk-codex", "wk-codex", "w2:p1");
@@ -741,10 +735,6 @@ async function runSuite(label, appSrc) {
   const specEsc = T.itemSpec(escalatedAgent);
   assert.equal(specEsc.html.includes("is-blocked"), true, label + ": escalated sidebar item shows is-blocked");
   assert.equal(specEsc.html.includes("等你确认"), true, label + ": escalated sidebar item shows 等你确认");
-
-  T.patchCrewStrip(crewEl, [escalatedWorker]);
-  assert.equal(crewEl.innerHTML.includes("is-blocked"), true, label + ": escalated crew pill shows is-blocked");
-  assert.equal(crewEl.innerHTML.includes("等你确认"), true, label + ": escalated crew pill tooltip shows 等你确认");
 
   T.setView("collie", null);
   T.setActiveWorker("w:wk-codex", "wk-codex", "w2:p1");
@@ -798,10 +788,6 @@ async function runSuite(label, appSrc) {
   const specWait = T.itemSpec(waitAgent);
   assert.equal(specWait.html.includes("dot waiting"), true, label + ": sidebar renders grey waiting dot");
   assert.equal(specWait.html.includes("is-blocked"), false, label + ": waiting sidebar row is never is-blocked");
-
-  T.patchCrewStrip(crewEl, [waitWorker]);
-  assert.equal(crewEl.innerHTML.includes("dot waiting"), true, label + ": crew pill renders grey waiting dot");
-  assert.equal(crewEl.innerHTML.includes("is-blocked"), false, label + ": waiting crew pill is never is-blocked");
 
   T.setView("collie", null);
   T.setActiveWorker("w:wk-wait", "wk-wait", "w3:p1");

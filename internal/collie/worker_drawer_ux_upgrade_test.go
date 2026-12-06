@@ -569,7 +569,7 @@ function createHarness(bundlePath, src) {
     + " friendlyModelDisplay, friendlyCatalogModelName, renderEngineModelBadge, engineGlyph, engineDisplayName,"
     + " computeWorkerThreadMap, syncWorkerDrawerMeta, openWorkerDrawer, closeWorkerDrawer,"
     + " syncWdLinkedTopics, isWdTopicMenuOpen, closeWdTopicMenu,"
-    + " itemSpec, renderHistHead, renderSessions, patchCrewStrip, renderHead, renderCollieHead,"
+    + " itemSpec, renderHistHead, renderSessions, renderHead, renderCollieHead,"
     + " setState: (s) => { state = { agents: [], shells: [], machines: [], ...s }; },"
     + " setSup: (s) => { sup = normSup(s); },"
     + " setHistory: (list) => { hist = list; },"
@@ -878,7 +878,7 @@ for (const [bundleName, bundleSrc] of [["web/app.js", webAppSrc], ["docs/demo/ap
   getEl("#wd-mp-cwd").dispatch("click");
   assert.ok(copiedTexts.includes("/home/dev/work/collie"), bundleName + ": clicking #wd-mp-cwd copies raw cwd");
 
-  // ─── 6. Site-wide consistency across Worker drawer, Sidebar, #crew, Detail, History, Topbar (#t32828) ───
+  // ─── 6. Site-wide consistency across Worker drawer, Sidebar, Detail, History, Topbar (#t32828) ───
   // 6a) Worker Drawer #wd-status
   const wdStatusHtml = getEl("#wd-status").innerHTML;
   assert.ok(wdStatusHtml.includes("eng-meta") && wdStatusHtml.includes("Opus 4.6") && wdStatusHtml.includes("高"), bundleName + ": #wd-status renders icon + Opus 4.6 · 高: " + wdStatusHtml);
@@ -889,13 +889,6 @@ for (const [bundleName, bundleSrc] of [["web/app.js", webAppSrc], ["docs/demo/ap
   assert.equal(spec.patch.glyphTitle, "Claude", bundleName + ": sidebar .glyph tooltip keeps full engine name");
   assert.ok(spec.html.includes('title="Claude"') && spec.html.includes("Opus 4.6") && spec.html.includes("高") && !spec.patch.subText.includes("gateway:7:"), bundleName + ": sidebar .sub renders friendly model + effort: " + spec.html);
   assert.ok(spec.patch.cardTitle.includes("gateway:7:claude-opus-4-6-20250514"), bundleName + ": sidebar card title preserves raw model ID");
-
-  // 6c) Main session worker strip #crew
-  T.patchCrewStrip(getEl("#crew"), [
-    { pane_id: "w1:p1", name: "wk-multi", label: "多话题测试", kind: "claude", status: "working", is_agent: true, model: "gateway:7:claude-opus-4-6-20250514", effort: "high" },
-  ]);
-  const crewHtml = getEl("#crew").innerHTML;
-  assert.ok(crewHtml.includes("eng-meta") && crewHtml.includes("Opus 4.6") && crewHtml.includes("高") && crewHtml.includes("gateway:7:claude-opus-4-6-20250514"), bundleName + ": #crew renders unified icon + friendly model + effort");
 
   // 6d) Full-screen detail header (#d-kind / #d-model)
   T.setCurrent("w1:p1");

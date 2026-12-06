@@ -17,6 +17,7 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const root = process.argv[1];
+const htmlSrc = fs.readFileSync(path.join(root, "web", "index.html"), "utf8");
 const cssSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
 const demoCssSrc = fs.readFileSync(path.join(root, "docs", "demo", "app.css"), "utf8");
 const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
@@ -85,9 +86,9 @@ assert.ok(!/transition:\s*[^;]*allow-discrete/.test(jumpCssBlock), "#super-jump 
 assert.ok(cssSrc.includes("@starting-style") && cssSrc.includes(".super-jump:where([hidden], [data-closing])"), "#super-jump must provide @starting-style and [data-closing] fallback");
 assert.ok(cssSrc.includes("cm-badge-pop-a") && cssSrc.includes("cm-arrow-nod-a"), "#super-jump must include unread nudge bounce and arrow nod");
 
-// 1e) Decision convergence, #crew enter/exit/ping, clap odometer roll, and reduced-motion hygiene
+// 1e) Decision convergence, deprecated #crew removal, clap odometer roll, and reduced-motion hygiene
 assert.ok(cssSrc.includes(".reply-opts.is-settling .reply-opt.is-chosen") && cssSrc.includes(".reply-receipt[data-just-settled=\"1\"]:not(.is-processing):not(.is-sending) .rr-ico") && cssSrc.includes("cm-paw-settle"), "decision convergence and receipt paw settle styles must exist");
-assert.ok(cssSrc.includes(".crew[data-live=\"1\"] .chip") && cssSrc.includes(".crew .chip[data-closing]") && cssSrc.includes("cm-chip-ping"), "#crew keyed enter/exit and single-shot blocked ping styles must exist");
+assert.ok(!cssSrc.includes(".crew[data-live=\"1\"] .chip") && !cssSrc.includes(".crew .chip[data-closing]") && !cssSrc.includes("cm-chip-ping"), "deprecated #crew keyed enter/exit and ping styles must be removed");
 assert.ok(cssSrc.includes("cm-num-in-a") && cssSrc.includes("cm-num-out-a") && cssSrc.includes("content: attr(data-prev);"), "clap and unread odometer roll styles must exist");
 assert.ok(!/\*\s*\{[^}]*animation-duration:\s*0\.01ms\s*!important/.test(cssSrc), "must never use blunt global * { animation-duration: 0.01ms !important }");
 
@@ -876,10 +877,9 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.ok(receiptEl, "decision settled to .reply-receipt");
   assert.equal(receiptEl.getAttribute("data-just-settled"), "1", "newly settled receipt carries data-just-settled=1 for emerge + paw settle");
 
-  // 14) Duplicate top #crew strip stays hidden/empty (no duplicate running-task strip above main chat)
-  const crewEl = getEl("#crew");
-  assert.equal(crewEl.hidden, true, "duplicate #crew strip stays hidden");
-  assert.equal(crewEl.innerHTML, "", "duplicate #crew strip remains empty");
+  // 14) Duplicate top #crew strip no longer exists in HTML/CSS/JS
+  assert.ok(!htmlSrc.includes('id="crew"') && !cssSrc.includes("#crew") && !appSrc.includes("function patchCrewStrip") && !appSrc.includes("function syncCrewCompact"), "duplicate #crew strip and dead handlers are removed");
+  assert.equal(getEl("#crew").innerHTML, "", "duplicate #crew strip remains untouched/empty");
 
   // 15) Clap odometer roll keeps exact textContent and supports reduced-motion skip
   const clapBtn = superThread.querySelector('.clap-btn[data-clap="e2"]');

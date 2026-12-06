@@ -470,7 +470,6 @@ svg.eng-fill { fill: currentColor; stroke: none; }
   color: var(--fg-3); font-weight: 450; max-width: 240px; min-width: 0; overflow: hidden;
 }
 #d-model > .eng-meta { vertical-align: middle; }
-.chip .k > .eng-meta { max-width: 150px; }
 .muted { color: var(--fg-3); }
 .mono { font-family: var(--mono); }
 a { color: inherit; }
@@ -759,15 +758,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .app.is-side-closing > .main { overflow: visible; }
   .app.is-side-opening > .main { overflow: visible; }
   .app.is-side-opening .d-head .d-title,
-  .app.is-side-closing .d-head .d-title,
-  .app.is-side-closing #crew { will-change: transform; }
-  /* Keep #crew chips visible at full opacity across collapse glide (#t21041). */
-  .app.is-side-closing #v-collie #crew .chip {
-    opacity: 1;
-    translate: 0 0;
-    scale: 1;
-    transition: none;
-  }
+  .app.is-side-closing .d-head .d-title { will-change: transform; }
   .app.is-side-opening > .side,
   .side.is-side-closing {
     display: flex !important;
@@ -818,7 +809,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .side-full { display: flex !important; }
   .brand-toggle .bt-ico { display: none; }
 }
-#crew { display: none !important; }
 @media (min-width: 761px) and (max-width: 1000px) {
   .app, .app.side-collapsed, .app.is-side-opening {
     --side-w: 54px;
