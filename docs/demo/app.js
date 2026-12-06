@@ -473,6 +473,19 @@
   const ENGINE_DISPLAY_NAME = { agy: "Antigravity", opencode: "OpenCode", omp: "Oh My Pi", "windows-codex": "Windows Codex" };
   const MODEL_WORD_CASE = { gpt: "GPT", llm: "LLM", ai: "AI", api: "API", glm: "GLM", vlm: "VLM", vl: "VL", xl: "XL", xxl: "XXL", moe: "MoE", xhigh: "XHigh", deepseek: "DeepSeek", minimax: "MiniMax" };
   const EFFORT_WORDS_SET = new Set(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"]);
+  const EFFORT_MODIFIER_WORD_RE = /^(?:reasoning|thinking|think|effort|tiered)$/i;
+  const SLUG_DATE_TAIL_RE = /-(?:20\d{2}(?:-\d{2}-\d{2}|\.\d{2}\.\d{2})|20\d{6}|\d{6})$/;
+  const SLUG_STAGE_TAIL_RE = /-(?:preview|latest|exp|experimental)(?:-\d{2,8}(?:-\d{2})?)?$/i;
+  const SLUG_EFFORT_MOD_TAIL_RE = /(?:-(?:reasoning|thinking|think|effort|tiered))+$/i;
+  const SLUG_EFFORT_BEFORE_RE = /^(.+?)((?:-(?:reasoning|thinking|think|effort|tiered))*)-(off|none|minimal|low|medium|high|xhigh|max|ultra)$/i;
+  const SLUG_EFFORT_MOD_AUTO_RE = /^(.+?)(?:-(?:reasoning|thinking|think|effort|tiered))+-auto$/i;
+  const SLUG_EFFORT_AFTER_RE = /^(.+?)-(off|none|minimal|low|medium|high|xhigh|max|ultra)(?:-(?:reasoning|thinking|think|effort|tiered))+$/i;
+  const CAT_PAREN_DATE_RE = /^(?:20\d{2}[-./]\d{2}[-./]\d{2}|20\d{6}|\d{6})$/;
+  const CAT_DATE_TAIL_RE = /(?:\s*[-_]\s*|\s+)(?:20\d{2}[-./]\d{2}[-./]\d{2}|20\d{6}|\d{6})$/;
+  const CAT_STAGE_TAIL_RE = /(?:\s*[-_]\s*|\s+)(?:(?:preview|exp|experimental)[\s_-]+\d{2,8}(?:-\d{2})?|latest(?:[\s_-]+\d{2,8}(?:-\d{2})?)?)$/i;
+  const CAT_EFFORT_MOD_TAIL_RE = /(?:[\s_-]+(?:reasoning|thinking|think|effort|tiered))+$/i;
+  const CAT_EFFORT_BEFORE_RE = /^(.+?)((?:[\s_-]+(?:reasoning|thinking|think|effort|tiered))+)[\s_-]+(off|none|minimal|low|medium|high|xhigh|max|ultra|auto)$/i;
+  const CAT_EFFORT_AFTER_RE = /^(.+?)[\s_-]+(off|none|minimal|low|medium|high|xhigh|max|ultra)(?:[\s_-]+(?:reasoning|thinking|think|effort|tiered))+$/i;
   const EFFORT_ZH = { off: "关闭", none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", auto: "自动" };
   const EFFORT_LABEL = new Proxy(EFFORT_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("effort." + p, t[p]) : t[p]; } });
   const MODEL_INFO_TTL_MS = 10 * 60 * 1000;
@@ -595,6 +608,208 @@
     }
     return "";
   }
+  function formatEffortTitle(eff) {
+    if (!eff) return "";
+    return MODEL_WORD_CASE[eff] || (eff.charAt(0).toUpperCase() + eff.slice(1));
+  }
+  function parseParenEffort(inner) {
+    const cleaned = String(inner || "").trim().replace(/[:=]+/g, " ").replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+    if (!cleaned) return "";
+    const direct = normalizeEffortValue(cleaned);
+    if (direct && (EFFORT_WORDS_SET.has(direct) || (typeof EFFORT_LABEL !== "undefined" && !!EFFORT_LABEL[direct]))) {
+      return direct;
+    }
+    const toks = cleaned.split(" ").filter(Boolean);
+    if (toks.length >= 2 && toks.length <= 4) {
+      const nonMod = toks.filter((t) => !EFFORT_MODIFIER_WORD_RE.test(t));
+      if (nonMod.length === 1 && nonMod.length < toks.length) {
+        const eff = normalizeEffortValue(nonMod[0]);
+        if (eff && (EFFORT_WORDS_SET.has(eff) || (typeof EFFORT_LABEL !== "undefined" && !!EFFORT_LABEL[eff]))) {
+          return eff;
+        }
+      }
+    }
+    return "";
+  }
+  function isSlugLikeCatalogLabel(s) {
+    if (!s) return false;
+    if (/(?:^|\S)[:/]\S/.test(s)) return true;
+    if (s.includes("_")) return true;
+    if (/[a-z]/.test(s) && !/[A-Z]/.test(s)) return true;
+    if (!/\s/.test(s) && s.includes("-") && s.split("-").filter(Boolean).length >= 3) return true;
+    for (const tok of s.split(/\s+/)) {
+      if (tok.includes("-") && /[a-z]/.test(tok) && !/[A-Z]/.test(tok) && !/^o\d+-(?:mini|pro)$/.test(tok)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function normalizeModelSlug(rawText, effort, initialStrippedEffort = false) {
+    let s = String(rawText || "").trim();
+    if (/(?:^|\S)\/\S/.test(s)) s = s.split("/").pop().trim();
+    let embeddedEffort = "";
+    let strippedEffort = !!initialStrippedEffort;
+    const brk = s.match(/^(.+?)\[([^\]]*)\]$/);
+    if (brk) {
+      s = brk[1].trim();
+      const em = brk[2].match(/(?:^|[,;\s])effort=([a-z0-9_-]+)/i);
+      if (em) {
+        embeddedEffort = normalizeEffortValue(em[1]);
+        if (embeddedEffort) strippedEffort = true;
+      }
+    }
+    const colEff = s.match(/^(.+):(off|none|minimal|low|medium|high|xhigh|max|ultra|auto)$/i);
+    if (colEff) {
+      s = colEff[1].trim();
+      if (!embeddedEffort) embeddedEffort = normalizeEffortValue(colEff[2]);
+      strippedEffort = true;
+    }
+    if (s.includes(":")) {
+      const segs = s.split(":").map((x) => x.trim()).filter(Boolean);
+      if (segs.length) s = segs[segs.length - 1];
+    }
+    s = s.replace(/[\s_]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").trim();
+    const knownEff = effort || embeddedEffort;
+    for (let pass = 0; pass < 8; pass++) {
+      const prev = s;
+      const mBefore = s.match(SLUG_EFFORT_BEFORE_RE);
+      if (mBefore) {
+        const basePart = mBefore[1].trim();
+        const hasMod = !!mBefore[2];
+        const tokEff = normalizeEffortValue(mBefore[3]);
+        const baseTokCount = basePart.split("-").filter(Boolean).length;
+        const allowStrip = hasMod
+          || (knownEff && tokEff === knownEff)
+          || (tokEff !== "max" && (baseTokCount >= 2 || /^o\d+/i.test(basePart)))
+          || (tokEff === "max" && baseTokCount >= 3);
+        if (allowStrip && basePart) {
+          if (!embeddedEffort) embeddedEffort = tokEff;
+          strippedEffort = true;
+          s = basePart;
+          continue;
+        }
+      }
+      const mAuto = s.match(SLUG_EFFORT_MOD_AUTO_RE);
+      if (mAuto && mAuto[1].trim()) {
+        if (!embeddedEffort) embeddedEffort = "auto";
+        strippedEffort = true;
+        s = mAuto[1].trim();
+        continue;
+      }
+      const mAfter = s.match(SLUG_EFFORT_AFTER_RE);
+      if (mAfter && mAfter[1].trim()) {
+        const basePart = mAfter[1].trim();
+        const tokEff = normalizeEffortValue(mAfter[2]);
+        if (!embeddedEffort) embeddedEffort = tokEff;
+        strippedEffort = true;
+        s = basePart;
+        continue;
+      }
+      if (strippedEffort) {
+        const strippedMod = s.replace(SLUG_EFFORT_MOD_TAIL_RE, "").trim();
+        if (strippedMod && strippedMod !== s) { s = strippedMod; continue; }
+      }
+      let next = s.replace(SLUG_DATE_TAIL_RE, "");
+      if (next && next !== s) { s = next; continue; }
+      next = s.replace(SLUG_STAGE_TAIL_RE, "");
+      if (next && next !== s) { s = next; continue; }
+      if (s === prev) break;
+    }
+    return { slug: s, embeddedEffort, strippedEffort };
+  }
+  function cleanCatalogModelLabel(catLbl, effort, keepEffortInName) {
+    let name = String(catLbl || "").trim();
+    let extractedEff = "";
+    let strippedEffort = false;
+    for (let pass = 0; pass < 8; pass++) {
+      const prev = name;
+      const mParen = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
+      if (mParen) {
+        const inner = mParen[2].trim();
+        if (CAT_PAREN_DATE_RE.test(inner)) {
+          name = mParen[1].trim();
+          continue;
+        }
+        const tailEff = parseParenEffort(inner);
+        if (tailEff) {
+          if (!extractedEff) extractedEff = tailEff;
+          strippedEffort = true;
+          name = mParen[1].trim();
+          continue;
+        }
+      }
+      const mBrk = name.match(/^(.+?)\s*\[([^\]]*)\]$/);
+      if (mBrk) {
+        const em = mBrk[2].match(/(?:^|[,;\s])effort=([a-z0-9_-]+)/i);
+        if (em) {
+          const brkEff = normalizeEffortValue(em[1]);
+          if (brkEff) {
+            if (!extractedEff) extractedEff = brkEff;
+            strippedEffort = true;
+            name = mBrk[1].trim();
+            continue;
+          }
+        }
+      }
+      const mCol = name.match(/^(.+):(off|none|minimal|low|medium|high|xhigh|max|ultra|auto)$/i);
+      if (mCol) {
+        if (!extractedEff) extractedEff = normalizeEffortValue(mCol[2]);
+        strippedEffort = true;
+        name = mCol[1].trim();
+        continue;
+      }
+      const mBefore = name.match(CAT_EFFORT_BEFORE_RE);
+      if (mBefore && mBefore[1].trim()) {
+        if (!extractedEff) extractedEff = normalizeEffortValue(mBefore[3]);
+        strippedEffort = true;
+        name = mBefore[1].trim();
+        continue;
+      }
+      const mAfter = name.match(CAT_EFFORT_AFTER_RE);
+      if (mAfter && mAfter[1].trim()) {
+        if (!extractedEff) extractedEff = normalizeEffortValue(mAfter[2]);
+        strippedEffort = true;
+        name = mAfter[1].trim();
+        continue;
+      }
+      if (strippedEffort) {
+        const noMod = name.replace(CAT_EFFORT_MOD_TAIL_RE, "").trim();
+        if (noMod && noMod !== name) { name = noMod; continue; }
+      }
+      let next = name.replace(CAT_DATE_TAIL_RE, "").trim();
+      if (next && next !== name) { name = next; continue; }
+      next = name.replace(CAT_STAGE_TAIL_RE, "").trim();
+      if (next && next !== name) { name = next; continue; }
+      if (name === prev) break;
+    }
+    if (isSlugLikeCatalogLabel(name)) {
+      const norm = normalizeModelSlug(name, effort || extractedEff, strippedEffort);
+      if (!extractedEff && norm.embeddedEffort) extractedEff = norm.embeddedEffort;
+      if (norm.strippedEffort) strippedEffort = true;
+      name = norm.slug ? formatPublicModelSlug(norm.slug) : name;
+    }
+    const finalEffort = effort || extractedEff;
+    if (!keepEffortInName && finalEffort) {
+      const effLbl = compactEffortLabel(finalEffort);
+      for (const w of [finalEffort, effLbl]) {
+        if (!w) continue;
+        const escW = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const next = name.replace(new RegExp(`(?:\\s*\\(${escW}\\)|\\s+${escW})$`, "i"), "").trim();
+        if (next && next !== name) {
+          name = next.replace(CAT_EFFORT_MOD_TAIL_RE, "").trim() || next;
+          break;
+        }
+      }
+    }
+    if (keepEffortInName && extractedEff) {
+      const effTitle = formatEffortTitle(extractedEff);
+      const escT = effTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (!new RegExp(`\\(${escT}\\)$`, "i").test(name)) {
+        name = `${name} (${effTitle})`;
+      }
+    }
+    return { name, effort: finalEffort };
+  }
   function friendlyModelDisplay(rawModelId, opts = {}) {
     const rawId = String(rawModelId || "").trim();
     const keepEffortInName = !!opts.keepEffortInName;
@@ -606,77 +821,26 @@
     const catLbl = (explicitLbl && explicitLbl !== rawId ? explicitLbl : "")
       || catalogModelLabelOf(rawId, opts.info, opts.kind);
     if (catLbl) {
-      let name = catLbl;
-      let extractedEff = "";
-      const mParen = name.match(/^(.*\S)\s*\(([^)]+)\)$/);
-      if (mParen) {
-        const tailEff = normalizeEffortValue(mParen[2]);
-        if (tailEff && (EFFORT_WORDS_SET.has(tailEff) || (typeof EFFORT_LABEL !== "undefined" && !!EFFORT_LABEL[tailEff]))) {
-          extractedEff = tailEff;
-          if (!keepEffortInName) name = mParen[1].trim();
-        }
+      const cleaned = cleanCatalogModelLabel(catLbl, effort, keepEffortInName);
+      if (cleaned.name && cleaned.name.toLowerCase() !== "default") {
+        return { name: cleaned.name, effort: cleaned.effort, rawId, fromCatalog: true };
       }
-      if (!effort && extractedEff) effort = extractedEff;
-      if (!keepEffortInName && effort) {
-        const effLbl = compactEffortLabel(effort);
-        for (const w of [effort, effLbl]) {
-          if (!w) continue;
-          const escW = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const next = name.replace(new RegExp(`(?:\\s*\\(${escW}\\)|\\s+${escW})$`, "i"), "").trim();
-          if (next && next !== name) { name = next; break; }
-        }
+    }
+    if (rawId.includes(" ") && !isSlugLikeCatalogLabel(rawId)) {
+      const cleaned = cleanCatalogModelLabel(rawId, effort, keepEffortInName);
+      if (cleaned.name && cleaned.name.toLowerCase() !== "default") {
+        return { name: cleaned.name, effort: cleaned.effort, rawId, fromCatalog: false };
       }
-      return { name, effort, rawId, fromCatalog: true };
     }
-    let s = rawId.split("/").pop().trim();
-    let embeddedEffort = "";
-    const brk = s.match(/^(.+?)\[([^\]]*)\]$/);
-    if (brk) {
-      s = brk[1].trim();
-      const em = brk[2].match(/(?:^|[,;\s])effort=([a-z0-9_-]+)/i);
-      if (em) embeddedEffort = normalizeEffortValue(em[1]);
-    }
-    const colEff = s.match(/^(.+):(off|none|minimal|low|medium|high|xhigh|max|ultra|auto)$/i);
-    if (colEff) {
-      s = colEff[1].trim();
-      if (!embeddedEffort) embeddedEffort = normalizeEffortValue(colEff[2]);
-    }
-    if (s.includes(":")) {
-      const segs = s.split(":").map((x) => x.trim()).filter(Boolean);
-      if (segs.length) s = segs[segs.length - 1];
-    }
-    s = s.replace(/_/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").trim();
-    const knownEff = effort || embeddedEffort;
-    for (let pass = 0; pass < 4; pass++) {
-      const prev = s;
-      const mEff = s.match(/^(.+)-(off|none|minimal|low|medium|high|xhigh|max|ultra)$/i);
-      if (mEff) {
-        const basePart = mEff[1].trim();
-        const tokEff = normalizeEffortValue(mEff[2]);
-        const baseTokCount = basePart.split("-").filter(Boolean).length;
-        const allowStrip = (knownEff && tokEff === knownEff)
-          || (tokEff !== "max" && (baseTokCount >= 2 || /^o\d+/i.test(basePart)))
-          || (tokEff === "max" && baseTokCount >= 3);
-        if (allowStrip && basePart) {
-          if (!embeddedEffort) embeddedEffort = tokEff;
-          s = basePart;
-          continue;
-        }
-      }
-      let next = s.replace(/-(?:20\d{2}-\d{2}-\d{2}|20\d{6}|\d{6})$/, "");
-      if (next && next !== s) { s = next; continue; }
-      next = s.replace(/-(?:preview|latest|exp|experimental)(?:-\d{2,8}(?:-\d{2})?)?$/i, "");
-      if (next && next !== s) { s = next; continue; }
-      if (s === prev) break;
-    }
+    const norm = normalizeModelSlug(rawId, effort);
+    const embeddedEffort = norm.embeddedEffort;
     if (!effort && embeddedEffort) effort = embeddedEffort;
-    let pretty = s ? formatPublicModelSlug(s) : rawId;
+    let pretty = norm.slug ? formatPublicModelSlug(norm.slug) : rawId;
     if (!pretty || pretty.toLowerCase() === "default") {
       return { name: "", effort, rawId, fromCatalog: false };
     }
     if (keepEffortInName && embeddedEffort) {
-      const effTitle = MODEL_WORD_CASE[embeddedEffort] || (embeddedEffort.charAt(0).toUpperCase() + embeddedEffort.slice(1));
-      pretty = `${pretty} (${effTitle})`;
+      pretty = `${pretty} (${formatEffortTitle(embeddedEffort)})`;
     }
     return { name: pretty, effort, rawId, fromCatalog: false };
   }
