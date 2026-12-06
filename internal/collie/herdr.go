@@ -32,41 +32,43 @@ type herdrConn struct {
 }
 
 var (
-	herdrBootWait                   = 10 * time.Second
-	herdrReconnectWait              = 4 * time.Second
-	herdrDialPollInterval           = 200 * time.Millisecond
-	herdrRetryDelay                 = 150 * time.Millisecond
-	herdrStartCooldown              = int64(30)
-	herdrRecoveredGuard             = int64(5)
-	herdrSystemdProbeTimeout        = 2 * time.Second
-	herdrSystemdFallbackWindow      = 2 * time.Second
-	startHerdrServerFn              = startHerdrServer
-	herdrGOOS                       = runtime.GOOS
-	herdrLookPath                   = exec.LookPath
-	herdrSystemdUserReachable       = probeHerdrSystemdUserSession
-	herdrSystemdUserMemoryAvailable = probeHerdrSystemdUserMemoryController
-	herdrMemTotalBytes              = readLinuxMemTotalBytes
-	herdrGetenv                     = os.Getenv
-	herdrCgroupRoot                 = "/sys/fs/cgroup"
-	herdrProcSelfCgroupPath         = "/proc/self/cgroup"
-	herdrProcMeminfoPath            = "/proc/meminfo"
-	herdrGetUID                     = os.Getuid
-	herdrUserHomeDir                = os.UserHomeDir
-	herdrFindBin                    = findBin
-	herdrStartCmd                   = func(cmd *exec.Cmd) error { return cmd.Start() }
-	herdrWaitCmd                    = func(cmd *exec.Cmd) error { return cmd.Wait() }
+	herdrBootWait                       = 10 * time.Second
+	herdrReconnectWait                  = 4 * time.Second
+	herdrDialPollInterval               = 200 * time.Millisecond
+	herdrRetryDelay                     = 150 * time.Millisecond
+	herdrStartCooldown                  = int64(30)
+	herdrRecoveredGuard                 = int64(5)
+	herdrSystemdProbeTimeout            = 2 * time.Second
+	herdrSystemdFallbackWindow          = 2 * time.Second
+	startHerdrServerFn                  = startHerdrServer
+	herdrGOOS                           = runtime.GOOS
+	herdrLookPath                       = exec.LookPath
+	herdrSystemdUserReachable           = probeHerdrSystemdUserSession
+	herdrSystemdUserMemoryAvailable     = probeHerdrSystemdUserMemoryController
+	herdrSystemdScopeOOMPolicySupported = probeHerdrSystemdScopeOOMPolicy
+	herdrMemTotalBytes                  = readLinuxMemTotalBytes
+	herdrGetenv                         = os.Getenv
+	herdrCgroupRoot                     = "/sys/fs/cgroup"
+	herdrProcSelfCgroupPath             = "/proc/self/cgroup"
+	herdrProcMeminfoPath                = "/proc/meminfo"
+	herdrGetUID                         = os.Getuid
+	herdrUserHomeDir                    = os.UserHomeDir
+	herdrFindBin                        = findBin
+	herdrStartCmd                       = func(cmd *exec.Cmd) error { return cmd.Start() }
+	herdrWaitCmd                        = func(cmd *exec.Cmd) error { return cmd.Wait() }
 )
 
 const (
-	herdrMemoryMaxEnv           = "COLLIE_HERDR_MEMORY_MAX"
-	herdrMiB                    = uint64(1 << 20)
-	herdrGiB                    = uint64(1 << 30)
-	herdrAutoMemMinHost         = 8 * herdrGiB
-	herdrAutoMemLargeHost       = 32 * herdrGiB
-	herdrAutoMemSmallMinReserve = 2 * herdrGiB
-	herdrAutoMemMinReserve      = 32 * herdrGiB
-	herdrOverrideMinMemory      = 64 * herdrMiB
-	herdrMemoryHighPct          = 85
+	herdrMemoryMaxEnv               = "COLLIE_HERDR_MEMORY_MAX"
+	herdrMiB                        = uint64(1 << 20)
+	herdrGiB                        = uint64(1 << 30)
+	herdrAutoMemMinHost             = 8 * herdrGiB
+	herdrAutoMemLargeHost           = 32 * herdrGiB
+	herdrAutoMemSmallMinReserve     = 2 * herdrGiB
+	herdrAutoMemMinReserve          = 32 * herdrGiB
+	herdrOverrideMinMemory          = 64 * herdrMiB
+	herdrMemoryHighPct              = 85
+	herdrMinSystemdOOMPolicyVersion = 253
 )
 
 func unixDialer(socket string) func(ctx context.Context) (net.Conn, error) {
@@ -368,6 +370,61 @@ func probeHerdrSystemdUserSession() bool {
 	return exec.CommandContext(ctx, systemctl, "--user", "show-environment").Run() == nil
 }
 
+// parseSystemdMajorVersion extracts the major version number from `systemctl --version`
+// output such as "systemd 252 (252.30-1~deb12u2)" or "systemd 255.4".
+func parseSystemdMajorVersion(raw string) (int, bool) {
+	line := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	fields := strings.Fields(line)
+	for i := 0; i < len(fields)-1; i++ {
+		if !strings.EqualFold(fields[i], "systemd") {
+			continue
+		}
+		tok := strings.TrimPrefix(strings.TrimPrefix(fields[i+1], "v"), "V")
+		end := 0
+		for end < len(tok) && tok[end] >= '0' && tok[end] <= '9' {
+			end++
+		}
+		if end == 0 {
+			return 0, false
+		}
+		v, err := strconv.Atoi(tok[:end])
+		if err != nil || v <= 0 {
+			return 0, false
+		}
+		return v, true
+	}
+	return 0, false
+}
+
+// probeHerdrSystemdScopeOOMPolicy reports whether systemd is >= v253, which
+// introduced OOMPolicy= support on transient .scope units. Older versions
+// (e.g. v249/v252) reject -p OOMPolicy=continue on --scope and would fall back
+// to unguarded setsid, dropping MemoryHigh/MemoryMax isolation.
+func probeHerdrSystemdScopeOOMPolicy() bool {
+	if herdrGOOS != "linux" {
+		return false
+	}
+	systemctl, err := herdrLookPath("systemctl")
+	if err != nil || systemctl == "" {
+		return false
+	}
+	timeout := herdrSystemdProbeTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, systemctl, "--version").Output()
+	if err != nil {
+		return false
+	}
+	ver, ok := parseSystemdMajorVersion(string(out))
+	return ok && ver >= herdrMinSystemdOOMPolicyVersion
+}
+
 func herdrSystemdRunPath() string {
 	if herdrGOOS != "linux" {
 		return ""
@@ -638,11 +695,15 @@ func herdrScopeMemoryArgs() []string {
 	if !ok {
 		return nil
 	}
-	return []string{
-		"-p", "OOMPolicy=continue",
-		"-p", "MemoryHigh=" + formatSystemdMemorySize(limits.HighBytes),
-		"-p", "MemoryMax=" + formatSystemdMemorySize(limits.MaxBytes),
+	args := make([]string, 0, 6)
+	if herdrSystemdScopeOOMPolicySupported() {
+		args = append(args, "-p", "OOMPolicy=continue")
 	}
+	args = append(args,
+		"-p", "MemoryHigh="+formatSystemdMemorySize(limits.HighBytes),
+		"-p", "MemoryMax="+formatSystemdMemorySize(limits.MaxBytes),
+	)
+	return args
 }
 
 func herdrCmdMemorySummary(cmd *exec.Cmd) string {

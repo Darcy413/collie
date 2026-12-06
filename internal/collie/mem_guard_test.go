@@ -21,19 +21,24 @@ func stubMemGuardGlobals(t *testing.T) {
 	t.Helper()
 	origGOOS := memGuardGOOS
 	origProc := memGuardProcRoot
+	origCgroup := memGuardCgroupRoot
 	origEnv := memGuardGetenv
 	origReadHost := memGuardReadHostMemory
 	origReadRSS := memGuardReadTreeRSS
 	origRunCmd := memGuardRunCmd
 	origSelf := memGuardSelfPID
+	origUID := herdrGetUID
+	memGuardCgroupRoot = filepath.Join(t.TempDir(), "no-cgroup")
 	t.Cleanup(func() {
 		memGuardGOOS = origGOOS
 		memGuardProcRoot = origProc
+		memGuardCgroupRoot = origCgroup
 		memGuardGetenv = origEnv
 		memGuardReadHostMemory = origReadHost
 		memGuardReadTreeRSS = origReadRSS
 		memGuardRunCmd = origRunCmd
 		memGuardSelfPID = origSelf
+		herdrGetUID = origUID
 	})
 }
 
@@ -120,27 +125,59 @@ func TestReadHostMemoryCrossPlatform(t *testing.T) {
 
 func TestMemGuardThresholdsHysteresisAndConfirmation(t *testing.T) {
 	t.Parallel()
-	// 1) Threshold calculation across <32 GiB, >=32 GiB, and COLLIE_MEM_WARN_PCT override.
+	// 1) Threshold calculation across small (6–16 GiB), large (>=32 GiB), and COLLIE_MEM_WARN_PCT overrides.
+	// Every host size must maintain strict ordering: 0 < CritEnter < CritExit <= WarnEnter < WarnExit < Total.
+	for _, hostGiB := range []uint64{4, 6, 8, 10, 12, 13, 16, 20, 24, 32, 64, 128, 256} {
+		for _, env := range []string{"", "5%", "10%", "25%"} {
+			total := hostGiB * herdrGiB
+			th, ok := calcMemThresholds(total, env)
+			if !ok {
+				t.Fatalf("calcMemThresholds(%dG, %q) = false", hostGiB, env)
+			}
+			if !(0 < th.CritEnter && th.CritEnter < th.CritExit && th.CritExit <= th.WarnEnter && th.WarnEnter < th.WarnExit && th.WarnExit < total) {
+				t.Fatalf("ordering violated for %dG env=%q: %+v", hostGiB, env, th)
+			}
+		}
+	}
 	th16, ok := calcMemThresholds(16*herdrGiB, "")
-	if !ok || th16.WarnEnter != pctBytes(16*herdrGiB, 15.0) || th16.CritEnter != 2*herdrGiB || th16.CritExit <= th16.CritEnter {
+	if !ok || th16.WarnEnter != pctBytes(16*herdrGiB, 15.0) || th16.CritEnter != 2*herdrGiB || th16.CritExit <= th16.CritEnter || th16.CritExit > th16.WarnEnter {
 		t.Fatalf("16 GiB thresholds unexpected: %+v (ok=%v)", th16, ok)
 	}
-	// 12 GiB: 15% = 1.8 GiB < 2 GiB small-host floor -> WarnEnter = 2 GiB
+	// 12 GiB: WarnEnter=2 GiB, CritEnter strictly below WarnEnter (no overlap!).
 	th12, _ := calcMemThresholds(12*herdrGiB, "")
-	if th12.WarnEnter != 2*herdrGiB || th12.CritEnter != 2*herdrGiB {
-		t.Fatalf("12 GiB small-host floor mismatch: %+v", th12)
+	if th12.WarnEnter != 2*herdrGiB || th12.CritEnter >= th12.WarnEnter {
+		t.Fatalf("12 GiB small-host separation mismatch: %+v", th12)
 	}
-	// 20 GiB: >=20 GiB -> CritExit == exact 12%
+	// 256 GiB: exact 15% warn, 8% crit enter, 12% crit exit.
 	th256, _ := calcMemThresholds(256*herdrGiB, "")
 	if th256.WarnEnter != pctBytes(256*herdrGiB, 15.0) ||
 		th256.CritEnter != pctBytes(256*herdrGiB, 8.0) ||
 		th256.CritExit != pctBytes(256*herdrGiB, 12.0) {
 		t.Fatalf("256 GiB thresholds unexpected: %+v", th256)
 	}
-	// 32 GiB >= 32 GiB floor (4 GiB vs 15%=4.8 GiB); 24 GiB override to 25%
 	thOverride, _ := calcMemThresholds(100*herdrGiB, "25%")
 	if thOverride.WarnEnter != 25*herdrGiB {
 		t.Fatalf("COLLIE_MEM_WARN_PCT=25%% got WarnEnter=%s, want 25 GiB", formatBytesIEC(thOverride.WarnEnter))
+	}
+
+	// 16 GiB recovery from Critical at 2.6 GiB (>= CritExit 2.2G, > WarnEnter 2.4G, < WarnExit 3.04G)
+	// MUST step down into Warning rather than skipping WarnExit straight to Normal!
+	st16 := &machineMemState{}
+	t0 := time.Now()
+	s16 := func(mib uint64) HostMemorySample {
+		return HostMemorySample{TotalBytes: 16 * herdrGiB, AvailableBytes: mib * herdrMiB}
+	}
+	st16.recordSample(s16(1500), t0, "")
+	if _, lvl, _ := st16.recordSample(s16(1500), t0.Add(15*time.Second), ""); lvl != memLevelCritical {
+		t.Fatalf("16G critical setup got %s, want critical", lvl)
+	}
+	st16.recordSample(s16(2662), t0.Add(30*time.Second), "") // ~2.6 GiB
+	if _, lvl, _ := st16.recordSample(s16(2662), t0.Add(45*time.Second), ""); lvl != memLevelWarning {
+		t.Fatalf("16G recovery at 2.6 GiB skipped WarnExit hysteresis: got %s, want warning", lvl)
+	}
+	st16.recordSample(s16(3500), t0.Add(60*time.Second), "") // ~3.4 GiB >= WarnExit
+	if _, lvl, _ := st16.recordSample(s16(3500), t0.Add(75*time.Second), ""); lvl != memLevelNormal {
+		t.Fatalf("16G recovery at 3.4 GiB got %s, want normal", lvl)
 	}
 
 	// 2) State machine: 2-sample confirmation, spike rejection, Warning->Critical, and hysteresis.
@@ -597,14 +634,19 @@ func TestMemGuardProcessTreeRSSAndRunawayStop(t *testing.T) {
 		}
 
 		// Now drive host to Critical (2 samples at 3 GiB / 64 GiB):
-		// wk-big (managed, 35 GiB >= 32 GiB hard) MUST be auto-stopped & archived;
-		// wk-manual (manual CreatedBy="you") MUST remain untouched!
+		// Cycle 1 in Critical arms streak=1 (must NOT stop on single RSS cycle);
+		// Cycle 2 in Critical confirms streak=2 -> wk-big (managed) MUST be auto-stopped & archived,
+		// while wk-manual (manual CreatedBy="you") MUST remain untouched!
 		critSample := HostMemorySample{TotalBytes: 64 * herdrGiB, AvailableBytes: 3 * herdrGiB}
 		sp.memGuard.readHostFn = func() (HostMemorySample, bool) { return critSample, true }
-		sp.evaluateMachineMemory(ctx, "", "hub", live, answered, now.Add(15*time.Second))
-		sp.evaluateMachineMemory(ctx, "", "hub", live, answered, now.Add(30*time.Second))
+		sp.evaluateMachineMemory(ctx, "", "hub", live, answered, now.Add(15*time.Second)) // host crit sample 1 (still normal)
+		sp.evaluateMachineMemory(ctx, "", "hub", live, answered, now.Add(30*time.Second)) // host crit sample 2 -> Critical, RSS hard streak=1
+		if sp.st.Workers["wk-big"].Stopped {
+			t.Fatal("single RSS cycle over hard threshold must NOT stop worker yet (requires 2 consecutive cycles)")
+		}
+		sp.evaluateMachineMemory(ctx, "", "hub", live, answered, now.Add(45*time.Second)) // RSS hard streak=2 -> stop!
 		if !sp.st.Workers["wk-big"].Stopped || !sp.st.Workers["wk-big"].Ended {
-			t.Fatalf("expected runaway managed worker wk-big to be auto-stopped in Critical: %+v", sp.st.Workers["wk-big"])
+			t.Fatalf("expected runaway managed worker wk-big to be auto-stopped after 2nd RSS cycle in Critical: %+v", sp.st.Workers["wk-big"])
 		}
 		if sp.st.Workers["wk-manual"].Stopped {
 			t.Fatal("manual worker wk-manual must NOT be auto-stopped by RSS guard")
@@ -613,7 +655,7 @@ func TestMemGuardProcessTreeRSSAndRunawayStop(t *testing.T) {
 			t.Fatalf("runaway worker wk-big was not archived before stopping: %+v", e)
 		}
 
-		// Explicit COLLIE_WORKER_RSS_MAX stops runaway managed worker even while host is Normal.
+		// Explicit COLLIE_WORKER_RSS_MAX also requires 2 consecutive RSS cycles and stops even while host is Normal.
 		local2 := &gcMockNode{panes: []gcMockPane{
 			{name: "wk-cap", paneID: "w9:p1", wsID: "w9", kind: "claude", status: "working", sess: "sess-cap", screen: "Working"},
 		}}
@@ -632,9 +674,453 @@ func TestMemGuardProcessTreeRSSAndRunawayStop(t *testing.T) {
 			return ""
 		}
 		liveCap, ansCap, _ := sp2.liveAgentsWithStatus(ctx)
-		sp2.evaluateMachineMemory(ctx, "", "hub", liveCap, ansCap, now)
+		sp2.evaluateMachineMemory(ctx, "", "hub", liveCap, ansCap, now) // streak=1
+		if sp2.st.Workers["wk-cap"].Stopped {
+			t.Fatal("explicit COLLIE_WORKER_RSS_MAX must require 2 consecutive RSS cycles")
+		}
+		sp2.evaluateMachineMemory(ctx, "", "hub", liveCap, ansCap, now.Add(15*time.Second)) // streak=2
 		if !sp2.st.Workers["wk-cap"].Stopped || srv2.findEndedByName("wk-cap") == nil {
-			t.Fatalf("explicit COLLIE_WORKER_RSS_MAX did not stop & archive wk-cap: %+v", sp2.st.Workers["wk-cap"])
+			t.Fatalf("explicit COLLIE_WORKER_RSS_MAX did not stop & archive wk-cap on 2nd cycle: %+v", sp2.st.Workers["wk-cap"])
 		}
 	})
+}
+
+// TestMemGuardStaleFailureFailOpen verifies P1-1: repeated sampling failures
+// after Critical update lastAttemptAt (throttling retries) WITHOUT refreshing
+// fetchedAt, clear pending confirmation streaks, and strictly fall back to
+// fail-open Normal once staleTTL (>60s) elapses so spawns are never wedged.
+func TestMemGuardStaleFailureFailOpen(t *testing.T) {
+	resetHistoryForTest(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	_, sp := newWorkerGCTestEnv(t, &gcMockNode{}, nil)
+	sp.nowFn = func() time.Time { return now }
+
+	critSample := HostMemorySample{TotalBytes: 64 * herdrGiB, AvailableBytes: 3 * herdrGiB}
+	sp.memGuard.readHostFn = func() (HostMemorySample, bool) { return critSample, true }
+	sp.evaluateMachineMemory(context.Background(), "", "hub", nil, map[string]bool{"": true}, now)
+	sp.evaluateMachineMemory(context.Background(), "", "hub", nil, map[string]bool{"": true}, now.Add(15*time.Second))
+
+	// Confirm Critical breaker is active right after 2nd sample (fetchedAt = now+15s).
+	sp.nowFn = func() time.Time { return now.Add(20 * time.Second) }
+	if _, _, err := sp.SpawnWithTopic("claude", sp.dir, "blocked", mainThread, "wk-c1", "", routerName, "", "", "", false, "", "", ""); err == nil {
+		t.Fatal("expected spawn to be circuit-broken immediately after Critical")
+	}
+
+	// Now all subsequent probes fail every 15s (t+30s, t+45s, t+60s, t+75s, t+90s).
+	// fetchedAt MUST remain now+15s; once t > now+75s (>60s staleTTL), breaker MUST fail open!
+	sp.memGuard.readHostFn = func() (HostMemorySample, bool) { return HostMemorySample{}, false }
+	for _, off := range []time.Duration{30, 45, 60, 75} {
+		sp.evaluateMachineMemory(context.Background(), "", "hub", nil, map[string]bool{"": true}, now.Add(off*time.Second))
+	}
+	// At now+75s: age since fetchedAt (now+15s) == 60s (still <= staleTTL).
+	sp.memGuard.mu.Lock()
+	st := sp.memGuard.entryLocked("")
+	if !st.fetchedAt.Equal(now.Add(15 * time.Second)) {
+		sp.memGuard.mu.Unlock()
+		t.Fatalf("recordSampleFailure corrupted fetchedAt = %v, want %v", st.fetchedAt, now.Add(15*time.Second))
+	}
+	if !st.lastAttemptAt.Equal(now.Add(75 * time.Second)) {
+		sp.memGuard.mu.Unlock()
+		t.Fatalf("lastAttemptAt = %v, want %v", st.lastAttemptAt, now.Add(75*time.Second))
+	}
+	sp.memGuard.mu.Unlock()
+
+	// At now+80s (>60s since last successful sample): failure expires stale Critical -> fail-open!
+	sp.evaluateMachineMemory(context.Background(), "", "hub", nil, map[string]bool{"": true}, now.Add(80*time.Second))
+	sp.memGuard.mu.Lock()
+	if st.valid || st.level != memLevelNormal || st.pendingStreak != 0 {
+		sp.memGuard.mu.Unlock()
+		t.Fatalf("stale failure did not expire Critical: valid=%v level=%s streak=%d", st.valid, st.level, st.pendingStreak)
+	}
+	sp.memGuard.mu.Unlock()
+
+	sp.nowFn = func() time.Time { return now.Add(82 * time.Second) }
+	w, started, err := sp.SpawnWithTopic("claude", sp.dir, "fail-open", mainThread, "wk-open", "", routerName, "", "", "", false, "", "", "")
+	if err != nil {
+		t.Fatalf("spawn after >60s probe failures must fail open, got: %v", err)
+	}
+	if w.Name != "wk-open" {
+		t.Fatalf("unexpected worker: %+v", w)
+	}
+	<-started
+
+	// Also verify a single failure resets an unconfirmed pending streak.
+	st2 := &machineMemState{}
+	st2.recordSample(critSample, now, "")
+	if st2.pendingStreak != 1 {
+		t.Fatalf("expected pendingStreak=1, got %d", st2.pendingStreak)
+	}
+	st2.recordSampleFailure(now.Add(15*time.Second), memStaleTTL)
+	if st2.pendingStreak != 0 || st2.level != memLevelNormal {
+		t.Fatalf("failure did not clear pending streak: level=%s streak=%d", st2.level, st2.pendingStreak)
+	}
+}
+
+// TestMemGuardLocalCgroupV2ScopeLinkage verifies P1-6: when a local cgroup v2
+// memory.max budget (self or herdr server scope) is tighter than host RAM,
+// readHostMemory computes effective availability from memory.max - memory.current
+// so watermarks trip before kernel OOM-kills inside the scope; max="max" leaves
+// host RAM unchanged.
+func TestMemGuardLocalCgroupV2ScopeLinkage(t *testing.T) {
+	stubMemGuardGlobals(t)
+	proc := t.TempDir()
+	cg := t.TempDir()
+	memGuardGOOS = "linux"
+	memGuardProcRoot = proc
+	memGuardCgroupRoot = cg
+	herdrGetUID = func() int { return 1000 }
+	memGuardSelfPID = func() int { return 500 }
+
+	// 16 GiB host with 3.5 GiB host available (21.9% -> would look Normal on host alone).
+	meminfo := "MemTotal: 16777216 kB\nMemAvailable: 3670016 kB\n"
+	if err := os.WriteFile(filepath.Join(proc, "meminfo"), []byte(meminfo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cg, "cgroup.controllers"), []byte("cpu memory pids\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Self (collie-hub) is in collie-hub.service with memory.max="max".
+	selfCGDir := filepath.Join(cg, "user.slice", "user-1000.slice", "user@1000.service", "app.slice", "collie-hub.service")
+	if err := os.MkdirAll(selfCGDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(selfCGDir, "memory.max"), []byte("max\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(selfCGDir, "memory.current"), []byte("104857600\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(proc, "self"), 0o755)
+	_ = os.WriteFile(filepath.Join(proc, "self", "cgroup"), []byte("0::/user.slice/user-1000.slice/user@1000.service/app.slice/collie-hub.service\n"), 0o600)
+
+	// Without a herdr scope limit (only memory.max=max), host sample is untouched.
+	sNoLim, ok := readHostMemory()
+	if !ok || sNoLim.TotalBytes != 16*herdrGiB || sNoLim.AvailableBytes != 3584*herdrMiB || sNoLim.CgroupLimitBytes != 0 {
+		t.Fatalf("max=max cgroup should leave host sample untouched: ok=%v s=%+v", ok, sNoLim)
+	}
+
+	// Now simulate `herdr server` (PID 888) running in a transient scope with
+	// memory.max = 12.8 GiB (13107 MiB) and memory.current = 12.1 GiB (12390 MiB) -> 717 MiB headroom!
+	scopeDir := filepath.Join(cg, "user.slice", "user-1000.slice", "user@1000.service", "app.slice", "run-herdr.scope")
+	if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scopeMax := uint64(13107) * herdrMiB
+	scopeCur := uint64(12390) * herdrMiB
+	_ = os.WriteFile(filepath.Join(scopeDir, "memory.max"), []byte(strconv.FormatUint(scopeMax, 10)+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(scopeDir, "memory.current"), []byte(strconv.FormatUint(scopeCur, 10)+"\n"), 0o600)
+	herdrProcDir := filepath.Join(proc, "888")
+	_ = os.MkdirAll(herdrProcDir, 0o755)
+	_ = os.WriteFile(filepath.Join(herdrProcDir, "cmdline"), []byte("/usr/local/bin/herdr\x00server\x00"), 0o600)
+	_ = os.WriteFile(filepath.Join(herdrProcDir, "status"), []byte("Name:\therdr\nUid:\t1000\t1000\t1000\t1000\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(herdrProcDir, "cgroup"), []byte("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-herdr.scope\n"), 0o600)
+
+	sScoped, ok := readHostMemory()
+	if !ok {
+		t.Fatal("readHostMemory() = false with cgroup v2 scope")
+	}
+	wantAvail := scopeMax - scopeCur
+	if sScoped.TotalBytes != scopeMax || sScoped.AvailableBytes != wantAvail || sScoped.HostTotalBytes != 16*herdrGiB || sScoped.CgroupLimitBytes != scopeMax {
+		t.Fatalf("cgroup v2 scope linkage mismatch: %+v (want total=%d avail=%d)", sScoped, scopeMax, wantAvail)
+	}
+	// Verify this sample trips Critical in the watermark state machine!
+	th, _ := calcMemThresholds(sScoped.TotalBytes, "")
+	if cand := classifyMemCandidate(memLevelNormal, sScoped.AvailableBytes, th); cand != memLevelCritical {
+		t.Fatalf("near-full herdr scope (avail=%s / %s) classified as %s, want critical", formatBytesIEC(sScoped.AvailableBytes), formatBytesIEC(sScoped.TotalBytes), cand)
+	}
+}
+
+// TestMemGuardCrossMachineReboundPIDGuardAndRotation verifies P1-2 (no cross-machine
+// or rebound pane PID mixup, live ShellPID re-check before stop) and P2-3 (32-PID
+// rotating cursor covers >32 workers on remote nodes).
+func TestMemGuardCrossMachineReboundPIDGuardAndRotation(t *testing.T) {
+	resetHistoryForTest(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1) Cross-machine/rebound guard: if global live map has a different pane (e.g.
+	//    same-name agent on another machine), collectMachineWorkerRSS must skip it
+	//    rather than querying the wrong machine's pane or sending its PID.
+	local := &gcMockNode{panes: []gcMockPane{
+		{name: "dup-wk", paneID: "w1:p1", wsID: "w1", kind: "claude", status: "working", sess: "s1"},
+	}}
+	_, sp := newWorkerGCTestEnv(t, local, nil)
+	sp.s.herdr.local.conn = newRSSMockConn(local, map[string]int{"w1:p1": 7001})
+	sp.memGuard.readTreeRSSFn = func(pids []int) map[int]uint64 { return map[int]uint64{7001: 40 * herdrGiB} }
+	sp.st.Workers = map[string]*Worker{
+		"dup-wk": {Name: "dup-wk", Kind: "claude", PaneID: "w1:p1", WorkspaceID: "w1", CreatedBy: "collie", CreatedAt: now.Add(-5 * time.Minute), Status: "working", Session: "s1"},
+	}
+	// Global live map reports dup-wk on remote machine "mac" -> mismatch must be skipped!
+	conflictingLive := map[string]liveAgent{"dup-wk": {Name: "dup-wk", Pane: "m9:p1@mac", Status: "working"}}
+	if got := sp.collectMachineWorkerRSS(context.Background(), "", conflictingLive, now); len(got) != 0 {
+		t.Fatalf("conflicting cross-machine live entry should be skipped, got %+v", got)
+	}
+
+	// Pre-stop ShellPID drift guard: if live ShellPID changed since sampling, stopRunawayWorker must abort!
+	sp.s.herdr.local.conn = newRSSMockConn(local, map[string]int{"w1:p1": 7999})
+	wsDrift := workerRSSStat{
+		Name: "dup-wk", Machine: "", PaneID: "w1:p1", WorkspaceID: "w1",
+		Worker: sp.st.Workers["dup-wk"], CreatedAt: sp.st.Workers["dup-wk"].CreatedAt,
+		SampledAt: now, Managed: true, ShellPID: 7001, RSSBytes: 40 * herdrGiB,
+	}
+	if stopped, _ := sp.stopRunawayWorker(context.Background(), wsDrift, now); stopped {
+		t.Fatal("stopRunawayWorker must abort when live ShellPID no longer matches sampled PID")
+	}
+
+	// 2) Remote 32-PID rotation: 40 live workers on remote node "box" must all be covered across 2 cycles.
+	remote := &gcMockNode{}
+	pids := map[string]int{}
+	workers := map[string]*Worker{}
+	for i := 0; i < 40; i++ {
+		name := "rw-" + strconv.Itoa(100+i)
+		wsID := "rws-" + strconv.Itoa(i)
+		paneID := wsID + ":p1"
+		remote.panes = append(remote.panes, gcMockPane{name: name, paneID: paneID, wsID: wsID, kind: "claude", status: "working", sess: "s"})
+		pids[paneID] = 3000 + i
+		workers[name] = &Worker{
+			Name: name, Kind: "claude", Machine: "box",
+			PaneID: paneID + "@box", WorkspaceID: wsID + "@box",
+			CreatedBy: "collie", CreatedAt: now.Add(-5 * time.Minute), Status: "working", Session: "s",
+		}
+	}
+	_, spRot := newWorkerGCTestEnv(t, &gcMockNode{}, map[string]*gcMockNode{"box": remote})
+	spRot.s.herdr.remote["box"].conn = newRSSMockConn(remote, pids)
+	spRot.st.Workers = workers
+
+	stubMemGuardGlobals(t)
+	memGuardReadHostMemory = func() (HostMemorySample, bool) {
+		return HostMemorySample{TotalBytes: 64 * herdrGiB, AvailableBytes: 32 * herdrGiB}, true
+	}
+	memGuardReadTreeRSS = func(reqPIDs []int) map[int]uint64 {
+		out := map[int]uint64{}
+		for _, p := range reqPIDs {
+			out[p] = 100 * herdrMiB
+		}
+		return out
+	}
+	nodeTS := httptest.NewServer((&Server{}).NodeRoutes())
+	defer nodeTS.Close()
+	spRot.s.herdr.remote["box"].client = &http.Client{
+		Transport: memGuardRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cp := req.Clone(req.Context())
+			cp.URL.Scheme = "http"
+			cp.URL.Host = strings.TrimPrefix(nodeTS.URL, "http://")
+			return http.DefaultTransport.RoundTrip(cp)
+		}),
+	}
+
+	seen := map[string]bool{}
+	batch1 := spRot.collectMachineWorkerRSS(context.Background(), "box", nil, now)
+	batch2 := spRot.collectMachineWorkerRSS(context.Background(), "box", nil, now.Add(15*time.Second))
+	if len(batch1) != memMaxNodeQueryPIDs || len(batch2) != memMaxNodeQueryPIDs {
+		t.Fatalf("expected two rotated batches of %d, got %d and %d", memMaxNodeQueryPIDs, len(batch1), len(batch2))
+	}
+	for _, s := range append(batch1, batch2...) {
+		seen[s.Name] = true
+	}
+	if len(seen) != 40 {
+		t.Fatalf("rotating cursor covered %d/40 workers across 2 cycles, want 40", len(seen))
+	}
+}
+
+// TestMemGuardHardStopSafetyBoundariesAndArchiveWording verifies P1-3:
+// protected windows (Paused/Handover/Dream/HubUpdating), GC closing mutex,
+// split-pane workspace safety, single-workspace close (preserving WorkspaceHistory),
+// and honest alert wording when Session is empty (cannot --resume).
+func TestMemGuardHardStopSafetyBoundariesAndArchiveWording(t *testing.T) {
+	resetHistoryForTest(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1) Protected windows & GC closing mutex block stopRunawayWorker.
+	local := &gcMockNode{panes: []gcMockPane{
+		{name: "wk-prot", paneID: "w1:p1", wsID: "w1", kind: "claude", status: "working", sess: "s1"},
+	}}
+	_, sp := newWorkerGCTestEnv(t, local, nil)
+	sp.s.herdr.local.conn = newRSSMockConn(local, map[string]int{"w1:p1": 4001})
+	w := &Worker{
+		Name: "wk-prot", Kind: "claude", PaneID: "w1:p1", WorkspaceID: "w1",
+		WorkspaceHistory: []string{"ws-historical", "w1"},
+		CreatedBy:        "collie", CreatedAt: now.Add(-10 * time.Minute), Status: "working", Session: "s1",
+	}
+	sp.st.Workers = map[string]*Worker{"wk-prot": w}
+	ws := workerRSSStat{Name: "wk-prot", PaneID: "w1:p1", WorkspaceID: "w1", Worker: w, CreatedAt: w.CreatedAt, SampledAt: now, Managed: true, ShellPID: 4001, RSSBytes: 40 * herdrGiB}
+
+	// Paused
+	sp.st.Settings.Paused = true
+	if stopped, _ := sp.stopRunawayWorker(context.Background(), ws, now); stopped {
+		t.Fatal("must not stop runaway worker while Hub is Paused")
+	}
+	sp.st.Settings.Paused = false
+
+	// Handover
+	sp.handover = &handover{}
+	if stopped, _ := sp.stopRunawayWorker(context.Background(), ws, now); stopped {
+		t.Fatal("must not stop runaway worker during Handover")
+	}
+	sp.handover = nil
+
+	// Dream
+	sp.dream = &dreamRun{}
+	if stopped, _ := sp.stopRunawayWorker(context.Background(), ws, now); stopped {
+		t.Fatal("must not stop runaway worker during Dream")
+	}
+	sp.dream = nil
+
+	// HubUpdating
+	sp.hubUpdating = true
+	if stopped, _ := sp.stopRunawayWorker(context.Background(), ws, now); stopped {
+		t.Fatal("must not stop runaway worker during HubUpdating")
+	}
+	sp.hubUpdating = false
+
+	// GC closing mutex
+	sp.gc.closing = map[string]*Worker{"wk-prot": w}
+	if stopped, _ := sp.stopRunawayWorker(context.Background(), ws, now); stopped {
+		t.Fatal("must not stop runaway worker while worker_gc is already closing it")
+	}
+	sp.gc.closing = nil
+
+	// Split-pane workspace veto
+	local.panes = append(local.panes, gcMockPane{name: "user-shell", paneID: "w1:p2", wsID: "w1", kind: "", status: "idle"})
+	if stopped, _ := sp.stopRunawayWorker(context.Background(), ws, now); stopped {
+		t.Fatal("must not close a split-pane workspace shared with another pane")
+	}
+	local.panes = local.panes[:1]
+
+	// Unblocked: closes ONLY target "w1" and does NOT touch "ws-historical"!
+	stopped, archived := sp.stopRunawayWorker(context.Background(), ws, now)
+	if !stopped || !archived {
+		t.Fatalf("expected stopRunawayWorker=(true, true), got (%v, %v)", stopped, archived)
+	}
+	local.mu.Lock()
+	closed := append([]string(nil), local.closedWS...)
+	local.mu.Unlock()
+	if len(closed) != 1 || closed[0] != "w1" {
+		t.Fatalf("must close ONLY target workspace w1 (never WorkspaceHistory), closed=%v", closed)
+	}
+
+	// 2) Empty Session must NOT falsely claim archived / resumable!
+	localNoSess := &gcMockNode{panes: []gcMockPane{
+		{name: "wk-nosess", paneID: "w2:p1", wsID: "w2", kind: "claude", status: "working", sess: ""},
+	}}
+	_, spNS := newWorkerGCTestEnv(t, localNoSess, nil)
+	spNS.s.herdr.local.conn = newRSSMockConn(localNoSess, map[string]int{"w2:p1": 4002})
+	spNS.memGuard.rssNormalInt = -1
+	spNS.memGuard.readHostFn = func() (HostMemorySample, bool) {
+		return HostMemorySample{TotalBytes: 64 * herdrGiB, AvailableBytes: 40 * herdrGiB}, true
+	}
+	spNS.memGuard.readTreeRSSFn = func(pids []int) map[int]uint64 { return map[int]uint64{4002: 12 * herdrGiB} }
+	spNS.memGuard.getenvFn = func(k string) string {
+		if k == workerRSSMaxEnv {
+			return "10G"
+		}
+		return ""
+	}
+	spNS.st.Workers = map[string]*Worker{
+		"wk-nosess": {Name: "wk-nosess", Kind: "claude", PaneID: "w2:p1", WorkspaceID: "w2", CreatedBy: "collie", CreatedAt: now.Add(-5 * time.Minute), Status: "working", Session: ""},
+	}
+	liveNS, ansNS, _ := spNS.liveAgentsWithStatus(context.Background())
+	spNS.evaluateMachineMemory(context.Background(), "", "hub", liveNS, ansNS, now)
+	spNS.evaluateMachineMemory(context.Background(), "", "hub", liveNS, ansNS, now.Add(15*time.Second))
+	if !spNS.st.Workers["wk-nosess"].Stopped {
+		t.Fatal("expected sessionless runaway worker to be stopped on 2nd cycle")
+	}
+	spNS.mu.Lock()
+	var stopMsg string
+	for _, e := range spNS.st.Entries {
+		if e.Ref == memGuardRef && e.Tone == "error" {
+			stopMsg = e.Text
+		}
+	}
+	spNS.mu.Unlock()
+	if !strings.Contains(stopMsg, "Session 为空") || strings.Contains(stopMsg, "已自动归档停止") {
+		t.Fatalf("empty-session hard stop must not claim archived/resumable: %q", stopMsg)
+	}
+}
+
+// TestMemGuardP2HygieneAndRetroactiveOOMAdj covers P2-2 (memGuardRef whitelist +
+// level-transition-only Router wake), P2-4 (missing MemAvailable+MemFree fail-open),
+// and P2-5 (retroactive Linux oom_score_adj=+500 for pre-existing managed workers).
+func TestMemGuardP2HygieneAndRetroactiveOOMAdj(t *testing.T) {
+	// P2-2a: system ref whitelist
+	if isWorkerEntryRef(memGuardRef) {
+		t.Fatal("memGuardRef must NOT be treated as a worker entry ref")
+	}
+	if !isIgnoredThreadWorkerName(memGuardRef) {
+		t.Fatal("memGuardRef must be in isIgnoredThreadWorkerName")
+	}
+
+	// P2-4: missing MemAvailable AND MemFree -> strict fail-open (never 0 available).
+	if s, ok := parseLinuxMemInfo("MemTotal: 67108864 kB\nSwapTotal: 0 kB\n"); ok {
+		t.Fatalf("missing MemAvailable+MemFree must fail open, got %+v", s)
+	}
+	if s, ok := parseLinuxMemInfo("MemAvailable: 1024 kB\n"); ok {
+		t.Fatalf("missing MemTotal must fail open, got %+v", s)
+	}
+
+	// P2-2b: sustained Warning across >15m refreshes human alert WITHOUT re-waking Router.
+	now := time.Now().UTC().Truncate(time.Second)
+	_, sp := newWorkerGCTestEnv(t, &gcMockNode{}, nil)
+	warnSample := HostMemorySample{TotalBytes: 64 * herdrGiB, AvailableBytes: 7 * herdrGiB}
+	sp.memGuard.readHostFn = func() (HostMemorySample, bool) { return warnSample, true }
+	sp.evaluateMachineMemory(context.Background(), "", "hub", nil, map[string]bool{"": true}, now)
+	sp.evaluateMachineMemory(context.Background(), "", "hub", nil, map[string]bool{"": true}, now.Add(15*time.Second))
+	// 20 minutes later, still Warning (no level change): human alert repeats once, Router trigger stays 1!
+	sp.evaluateMachineMemory(context.Background(), "", "hub", nil, map[string]bool{"": true}, now.Add(20*time.Minute))
+	sp.mu.Lock()
+	entries, trigs := 0, 0
+	for _, e := range sp.st.Entries {
+		if e.Ref == memGuardRef {
+			entries++
+		}
+	}
+	for _, tr := range sp.st.Triggers {
+		if tr.From == memGuardRef {
+			trigs++
+		}
+	}
+	sp.mu.Unlock()
+	if entries != 2 || trigs != 1 {
+		t.Fatalf("sustained Warning expected 2 human alerts & 1 Router hint, got entries=%d trigs=%d", entries, trigs)
+	}
+
+	// P2-5: retroactive oom_score_adj=+500 for pre-existing local Linux managed workers only.
+	stubMemGuardGlobals(t)
+	proc := t.TempDir()
+	memGuardGOOS = "linux"
+	memGuardProcRoot = proc
+	memGuardSelfPID = func() int { return 9999 }
+	mkProc := func(pid, ppid, adj int) {
+		d := filepath.Join(proc, strconv.Itoa(pid))
+		_ = os.MkdirAll(d, 0o755)
+		_ = os.WriteFile(filepath.Join(d, "status"), []byte("Name:\tp\nPPid:\t"+strconv.Itoa(ppid)+"\nVmRSS:\t2048 kB\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(d, "oom_score_adj"), []byte(strconv.Itoa(adj)+"\n"), 0o600)
+	}
+	readAdj := func(pid int) int {
+		b, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "oom_score_adj"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return v
+	}
+	mkProc(6001, 1, 0)    // pre-existing managed worker shell
+	mkProc(6002, 6001, 0) // its child
+	mkProc(6003, 1, 0)    // pre-existing manual worker shell
+
+	local := &gcMockNode{panes: []gcMockPane{
+		{name: "wk-pre", paneID: "w1:p1", wsID: "w1", kind: "claude", status: "idle", sess: "s1"},
+		{name: "wk-man", paneID: "w2:p1", wsID: "w2", kind: "claude", status: "idle", sess: "s2"},
+	}}
+	_, spAdj := newWorkerGCTestEnv(t, local, nil)
+	spAdj.s.herdr.local.conn = newRSSMockConn(local, map[string]int{"w1:p1": 6001, "w2:p1": 6003})
+	spAdj.st.Workers = map[string]*Worker{
+		"wk-pre": {Name: "wk-pre", Kind: "claude", PaneID: "w1:p1", WorkspaceID: "w1", CreatedBy: "collie", CreatedAt: now.Add(-10 * time.Minute), Status: "idle", Session: "s1"},
+		"wk-man": {Name: "wk-man", Kind: "claude", PaneID: "w2:p1", WorkspaceID: "w2", CreatedBy: "you", CreatedAt: now.Add(-10 * time.Minute), Status: "idle", Session: "s2"},
+	}
+	stats := spAdj.collectMachineWorkerRSS(context.Background(), "", nil, now)
+	if len(stats) != 2 {
+		t.Fatalf("expected 2 RSS stats, got %d", len(stats))
+	}
+	if readAdj(6001) != workerOOMScoreAdj || readAdj(6002) != workerOOMScoreAdj {
+		t.Fatalf("pre-existing managed worker tree not retroactively raised: shell=%d child=%d", readAdj(6001), readAdj(6002))
+	}
+	if readAdj(6003) != 0 {
+		t.Fatalf("manual worker oom_score_adj must remain 0, got %d", readAdj(6003))
+	}
 }

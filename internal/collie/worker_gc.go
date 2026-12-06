@@ -291,8 +291,15 @@ func (sp *Super) gcReadyLocked(now time.Time) (time.Duration, bool) {
 	return time.Duration(idleMin) * time.Minute, true
 }
 
-func (sp *Super) emergencyGCReadyLocked() bool {
+func (sp *Super) memGuardWindowReadyLocked() bool {
 	return !sp.st.Settings.Paused && sp.handover == nil && sp.dream == nil && !sp.hubUpdating
+}
+
+func (sp *Super) emergencyGCReadyLocked() bool {
+	if sp.st.Settings.WorkerIdleGCMinutes < 0 {
+		return false
+	}
+	return sp.memGuardWindowReadyLocked()
 }
 
 func cmpCandLRU(a, b workerGCCandidate) int {
@@ -327,9 +334,6 @@ func (sp *Super) selectWorkerGCCandidatesWithOptsLocked(live map[string]liveAgen
 		}
 	}
 	faultLimit := defaultWorkerGCFaultIdle
-	if opts.emergency && idleLimit < faultLimit {
-		faultLimit = idleLimit
-	}
 	maxLive := 0
 	if !opts.emergency {
 		maxLive = gcInt(sp.st.Settings.WorkerMaxLivePerMachine, defaultWorkerGCMaxLivePerMachine)
@@ -356,8 +360,16 @@ func (sp *Super) selectWorkerGCCandidatesWithOptsLocked(live map[string]liveAgen
 		if sp.workerVetoedWithOptsLocked(w.Name, now, opts.emergency) {
 			continue
 		}
+		if sp.isWorkerSpawningLocked(w) {
+			continue
+		}
 		a, hasLive := live[w.Name]
 		if isStartupEmptyShell(w) {
+			// Emergency hibernation only reaps safely resumable idle/done workers
+			// so starting/unsettled workers still within spawn budget are never killed.
+			if opts.emergency {
+				continue
+			}
 			if hasLive && (a.Status == "working" || strings.TrimSpace(a.Session) != "") {
 				continue
 			}
@@ -548,10 +560,13 @@ func (sp *Super) reverifyCandidateLocked(cand workerGCCandidate, now time.Time) 
 		}
 	}
 	w, ok := sp.workerMatchesGenerationLocked(cand.name, cand.worker, cand.createdAt)
-	if !ok || !isManagedWorker(w) || w.Hibernating || w.Stopped || w.PaneID != cand.paneID || w.WorkspaceID != cand.workspaceID || w.PaneID == "" || w.WorkspaceID == "" || sp.workerVetoedWithOptsLocked(w.Name, now, cand.emergency) {
+	if !ok || !isManagedWorker(w) || w.Hibernating || w.Stopped || sp.isWorkerSpawningLocked(w) || w.PaneID != cand.paneID || w.WorkspaceID != cand.workspaceID || w.PaneID == "" || w.WorkspaceID == "" || sp.workerVetoedWithOptsLocked(w.Name, now, cand.emergency) {
 		return nil, false
 	}
 	if cand.fault {
+		if cand.emergency {
+			return nil, false
+		}
 		return w, isStartupEmptyShell(w)
 	}
 	if w.Ended || (w.Status != "idle" && w.Status != "done") {

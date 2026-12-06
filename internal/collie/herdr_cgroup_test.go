@@ -24,6 +24,7 @@ func stubHerdrLaunchHooks(t *testing.T) {
 	origLookPath := herdrLookPath
 	origReachable := herdrSystemdUserReachable
 	origMemAvail := herdrSystemdUserMemoryAvailable
+	origOOMPolicy := herdrSystemdScopeOOMPolicySupported
 	origMemTotal := herdrMemTotalBytes
 	origGetenv := herdrGetenv
 	origCgroupRoot := herdrCgroupRoot
@@ -40,6 +41,7 @@ func stubHerdrLaunchHooks(t *testing.T) {
 	herdrStarted.Store(0)
 	// Default to hermetic stubs so tests never depend on host cgroup or env state.
 	herdrSystemdUserMemoryAvailable = func() bool { return false }
+	herdrSystemdScopeOOMPolicySupported = func() bool { return true }
 	herdrMemTotalBytes = func() (uint64, bool) { return 0, false }
 	herdrGetenv = func(string) string { return "" }
 
@@ -48,6 +50,7 @@ func stubHerdrLaunchHooks(t *testing.T) {
 		herdrLookPath = origLookPath
 		herdrSystemdUserReachable = origReachable
 		herdrSystemdUserMemoryAvailable = origMemAvail
+		herdrSystemdScopeOOMPolicySupported = origOOMPolicy
 		herdrMemTotalBytes = origMemTotal
 		herdrGetenv = origGetenv
 		herdrCgroupRoot = origCgroupRoot
@@ -117,6 +120,7 @@ func TestBuildHerdrServerCmd(t *testing.T) {
 		stubHerdrLaunchHooks(t)
 		herdrGOOS = "linux"
 		herdrSystemdUserMemoryAvailable = func() bool { return true }
+		herdrSystemdScopeOOMPolicySupported = func() bool { return true }
 		herdrMemTotalBytes = func() (uint64, bool) { return 256 * herdrGiB, true }
 		cmd := buildHerdrServerCmd(bin, home, "/usr/bin/systemd-run")
 		wantArgs := []string{
@@ -131,6 +135,30 @@ func TestBuildHerdrServerCmd(t *testing.T) {
 		}
 		if !reflect.DeepEqual(cmd.Args, wantArgs) {
 			t.Fatalf("Args = %v, want %v", cmd.Args, wantArgs)
+		}
+	})
+
+	t.Run("systemd_user_scope_old_systemd_omits_oom_policy_but_keeps_memory_limits", func(t *testing.T) {
+		stubHerdrLaunchHooks(t)
+		herdrGOOS = "linux"
+		herdrSystemdUserMemoryAvailable = func() bool { return true }
+		herdrSystemdScopeOOMPolicySupported = func() bool { return false }
+		herdrMemTotalBytes = func() (uint64, bool) { return 256 * herdrGiB, true }
+		cmd := buildHerdrServerCmd(bin, home, "/usr/bin/systemd-run")
+		wantArgs := []string{
+			"/usr/bin/systemd-run",
+			"--user", "--scope", "--collect", "--quiet",
+			"--description=herdr server",
+			"-p", "MemoryHigh=178257M",
+			"-p", "MemoryMax=209715M",
+			"--",
+			bin, "server",
+		}
+		if !reflect.DeepEqual(cmd.Args, wantArgs) {
+			t.Fatalf("Args = %v, want %v", cmd.Args, wantArgs)
+		}
+		if sum := herdrCmdMemorySummary(cmd); sum != "MemoryHigh=178257M, MemoryMax=209715M" {
+			t.Fatalf("herdrCmdMemorySummary = %q", sum)
 		}
 	})
 
@@ -951,5 +979,57 @@ func TestBumpWorkerOOMScoreAdj(t *testing.T) {
 	}
 	if got := readAdj(303); got != 750 || readAdj(999) != 0 {
 		t.Fatalf("unexpected adj changes: pid303=%d self=%d", readAdj(303), readAdj(999))
+	}
+}
+
+func TestProbeHerdrSystemdScopeOOMPolicy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub test")
+	}
+	for _, tc := range []struct {
+		raw     string
+		wantVer int
+		wantOK  bool
+	}{
+		{"systemd 249 (249.11-0ubuntu3.12)\n+PAM", 249, true},
+		{"systemd 252 (252.30-1~deb12u2)\n+PAM", 252, true},
+		{"systemd 253 (253.5-1)\n+PAM", 253, true},
+		{"systemd 255.4 (255.4-1ubuntu8.4)", 255, true},
+		{"systemd v256\n", 256, true},
+		{"not systemd output", 0, false},
+	} {
+		got, ok := parseSystemdMajorVersion(tc.raw)
+		if ok != tc.wantOK || got != tc.wantVer {
+			t.Fatalf("parseSystemdMajorVersion(%q) = (%d, %v), want (%d, %v)", tc.raw, got, ok, tc.wantVer, tc.wantOK)
+		}
+	}
+
+	writeStub := func(t *testing.T, body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "systemctl")
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{"v249_unsupported", "systemd 249 (249.11-0ubuntu3.12)", false},
+		{"v252_unsupported", "systemd 252 (252.30-1~deb12u2)", false},
+		{"v253_supported", "systemd 253 (253.0)", true},
+		{"v255_supported", "systemd 255 (255.4)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubHerdrLaunchHooks(t)
+			herdrGOOS = "linux"
+			p := writeStub(t, "#!/bin/sh\n[ \"$1\" = \"--version\" ] && echo '"+tc.out+"' && exit 0\nexit 1\n")
+			herdrLookPath = func(file string) (string, error) { return p, nil }
+			if got := probeHerdrSystemdScopeOOMPolicy(); got != tc.want {
+				t.Fatalf("probeHerdrSystemdScopeOOMPolicy(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
 	}
 }

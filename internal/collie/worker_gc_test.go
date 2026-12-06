@@ -943,4 +943,42 @@ func TestWorkerGCCreatedByNormalizationAndEmergencySweep(t *testing.T) {
 			t.Fatalf("worker %s must NOT be hibernated by local emergency sweep", keep)
 		}
 	}
+
+	// 4) P1-4 regression: Critical 30s emergency sweep must NEVER kill a starting
+	//    worker (within 2m spawn budget, no session yet) or empty startup shell,
+	//    and must strictly respect WorkerIdleGCMinutes=-1 opt-out.
+	local3 := &gcMockNode{panes: []gcMockPane{
+		{name: "wk-starting", paneID: "ws1:p1", wsID: "ws1", kind: "", status: "idle", screen: "$ "},
+		{name: "wk-idle-optout", paneID: "ws2:p1", wsID: "ws2", kind: "claude", status: "idle", sess: "s-optout", screen: "> "},
+	}}
+	_, sp3 := newWorkerGCTestEnv(t, local3, nil)
+	startW := &Worker{Name: "wk-starting", Kind: "claude", PaneID: "ws1:p1", WorkspaceID: "ws1", CreatedBy: "collie", CreatedAt: now.Add(-45 * time.Second), Status: "starting"}
+	idleW := &Worker{Name: "wk-idle-optout", Kind: "claude", PaneID: "ws2:p1", WorkspaceID: "ws2", CreatedBy: "collie", CreatedAt: now.Add(-10 * time.Minute), Status: "idle", IdleSince: mkTime(5 * time.Minute), Session: "s-optout"}
+	sp3.st.Workers = map[string]*Worker{"wk-starting": startW, "wk-idle-optout": idleW}
+	_, spCancel := context.WithCancel(context.Background())
+	defer spCancel()
+	sp3.registerWorkerSpawnLocked(startW, spCancel)
+
+	live3, ans3, _ := sp3.liveAgentsWithStatus(ctx)
+	// First: WorkerIdleGCMinutes=-1 disables emergency hibernation completely.
+	sp3.st.Settings.WorkerIdleGCMinutes = -1
+	if got := sp3.runEmergencyWorkerGCSweep(ctx, live3, ans3, "", memCritIdleLimit, "test-crit", now); got != 0 {
+		t.Fatalf("WorkerIdleGCMinutes=-1 must disable emergency GC, got %d", got)
+	}
+	if sp3.st.Workers["wk-starting"].Ended || sp3.st.Workers["wk-idle-optout"].Ended {
+		t.Fatal("WorkerIdleGCMinutes=-1 allowed emergency GC to hibernate workers")
+	}
+
+	// Second: with GC enabled, 30s emergency sweep hibernates idleW (resumable)
+	// while leaving starting worker (45s old, no session) untouched!
+	sp3.st.Settings.WorkerIdleGCMinutes = 0
+	if got := sp3.runEmergencyWorkerGCSweep(ctx, live3, ans3, "", memCritIdleLimit, "test-crit", now); got != 1 {
+		t.Fatalf("30s emergency sweep got %d, want 1 (only resumable idle worker)", got)
+	}
+	if sp3.st.Workers["wk-starting"].Ended || sp3.st.Workers["wk-starting"].WorkspaceID == "" {
+		t.Fatalf("30s emergency sweep killed starting worker: %+v", sp3.st.Workers["wk-starting"])
+	}
+	if !sp3.st.Workers["wk-idle-optout"].Ended {
+		t.Fatal("resumable idle worker should be hibernated when GC is enabled")
+	}
 }

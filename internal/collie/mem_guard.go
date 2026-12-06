@@ -47,6 +47,7 @@ const (
 var (
 	memGuardGOOS           = runtime.GOOS
 	memGuardProcRoot       = "/proc"
+	memGuardCgroupRoot     = "/sys/fs/cgroup"
 	memGuardGetenv         = os.Getenv
 	memGuardReadHostMemory = readHostMemory
 	memGuardReadTreeRSS    = readProcessTreeRSSMap
@@ -56,16 +57,19 @@ var (
 	memGuardSelfPID = os.Getpid
 )
 
-// HostMemorySample captures a point-in-time host RAM snapshot (Linux /proc or macOS sysctl+vm_stat).
+// HostMemorySample captures a point-in-time RAM snapshot (Linux /proc + cgroup v2 scope or macOS sysctl+vm_stat).
 type HostMemorySample struct {
-	TotalBytes     uint64    `json:"total_bytes"`
-	AvailableBytes uint64    `json:"available_bytes"`
-	SwapTotalBytes uint64    `json:"swap_total_bytes,omitempty"`
-	SwapFreeBytes  uint64    `json:"swap_free_bytes,omitempty"`
-	PSISomeAvg10   float64   `json:"psi_some_avg10,omitempty"`
-	PSIFullAvg10   float64   `json:"psi_full_avg10,omitempty"`
-	SampledAt      time.Time `json:"sampled_at,omitempty"`
-	OS             string    `json:"os,omitempty"`
+	TotalBytes         uint64    `json:"total_bytes"`
+	AvailableBytes     uint64    `json:"available_bytes"`
+	HostTotalBytes     uint64    `json:"host_total_bytes,omitempty"`
+	CgroupLimitBytes   uint64    `json:"cgroup_limit_bytes,omitempty"`
+	CgroupCurrentBytes uint64    `json:"cgroup_current_bytes,omitempty"`
+	SwapTotalBytes     uint64    `json:"swap_total_bytes,omitempty"`
+	SwapFreeBytes      uint64    `json:"swap_free_bytes,omitempty"`
+	PSISomeAvg10       float64   `json:"psi_some_avg10,omitempty"`
+	PSIFullAvg10       float64   `json:"psi_full_avg10,omitempty"`
+	SampledAt          time.Time `json:"sampled_at,omitempty"`
+	OS                 string    `json:"os,omitempty"`
 }
 
 type nodeMemoryResponse struct {
@@ -97,22 +101,28 @@ type memThresholds struct {
 }
 
 type workerRSSStat struct {
-	Name, Machine string
-	Worker        *Worker
-	CreatedAt     time.Time
-	Managed       bool
-	ShellPID      int
-	RSSBytes      uint64
+	Name, Machine, PaneID, WorkspaceID string
+	Worker                             *Worker
+	CreatedAt, SampledAt               time.Time
+	Managed                            bool
+	ShellPID                           int
+	RSSBytes                           uint64
 }
 
 type machineMemState struct {
 	sample                    HostMemorySample
 	valid, refreshing         bool
-	fetchedAt, lastRSSCheck   time.Time
+	fetchedAt, lastAttemptAt  time.Time
+	lastRSSCheck              time.Time
 	level, pendingLevel       memLevel
 	pendingStreak             int
+	transitionSeq             uint64
 	lastWarnAlert, lastCritAt time.Time
 	lastRSSWarn               map[string]time.Time
+	rssHardStreak             map[string]int
+	rssCursor                 int
+	oomAdjSynced              map[string]bool
+	oomAdjLogged              bool
 }
 
 // memGuardState tracks per-machine memory samples, hysteresis state, and alert
@@ -190,7 +200,7 @@ func parseMemValueBytes(fields []string) (uint64, bool) {
 func parseLinuxMemInfo(raw string) (HostMemorySample, bool) {
 	var s HostMemorySample
 	var memFree, buffers, cached uint64
-	hasAvail := false
+	hasAvail, hasFree := false, false
 	for _, line := range strings.Split(raw, "\n") {
 		key, rest, ok := strings.Cut(line, ":")
 		if !ok {
@@ -206,7 +216,7 @@ func parseLinuxMemInfo(raw string) (HostMemorySample, bool) {
 		case "MemAvailable":
 			s.AvailableBytes, hasAvail = v, true
 		case "MemFree":
-			memFree = v
+			memFree, hasFree = v, true
 		case "Buffers":
 			buffers = v
 		case "Cached":
@@ -217,7 +227,8 @@ func parseLinuxMemInfo(raw string) (HostMemorySample, bool) {
 			s.SwapFreeBytes = v
 		}
 	}
-	if s.TotalBytes == 0 {
+	// Fail open when critical fields are missing; never treat missing values as 0 available.
+	if s.TotalBytes == 0 || (!hasAvail && !hasFree) {
 		return HostMemorySample{}, false
 	}
 	if !hasAvail {
@@ -292,8 +303,142 @@ func parseDarwinVMStat(raw string, memTotal uint64) (HostMemorySample, bool) {
 	return HostMemorySample{TotalBytes: memTotal, AvailableBytes: min((freeP+inactiveP+specP)*pageSize, memTotal)}, true
 }
 
-// readHostMemory samples host RAM across Linux (/proc/meminfo + optional PSI)
-// and macOS (sysctl + vm_stat, zero CGO).
+func readCgroupV2BudgetForRelPath(cgroupRoot, rel string) (limitBytes, currentBytes, availBytes uint64, ok bool) {
+	if cgroupRoot == "" {
+		return 0, 0, 0, false
+	}
+	curRel := strings.Trim(rel, "/")
+	for {
+		dir := cgroupRoot
+		if curRel != "" {
+			dir = filepath.Join(cgroupRoot, filepath.FromSlash(curRel))
+		}
+		if rawMax, err := os.ReadFile(filepath.Join(dir, "memory.max")); err == nil {
+			ms := strings.TrimSpace(string(rawMax))
+			if ms != "" && ms != "max" {
+				if maxB, perr := strconv.ParseUint(ms, 10, 64); perr == nil && maxB > 0 {
+					if rawCur, cerr := os.ReadFile(filepath.Join(dir, "memory.current")); cerr == nil {
+						if curB, uerr := strconv.ParseUint(strings.TrimSpace(string(rawCur)), 10, 64); uerr == nil {
+							var avail uint64
+							if maxB > curB {
+								avail = maxB - curB
+							}
+							if !ok || avail < availBytes || (avail == availBytes && maxB < limitBytes) {
+								limitBytes, currentBytes, availBytes, ok = maxB, curB, avail, true
+							}
+						}
+					}
+				}
+			}
+		}
+		if curRel == "" {
+			break
+		}
+		if idx := strings.LastIndexByte(curRel, '/'); idx >= 0 {
+			curRel = curRel[:idx]
+		} else {
+			curRel = ""
+		}
+	}
+	return limitBytes, currentBytes, availBytes, ok
+}
+
+func findLocalHerdrServerPIDs(procRoot string) []int {
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return nil
+	}
+	wantUID := strconv.Itoa(herdrGetUID())
+	selfPID := memGuardSelfPID()
+	var pids []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 1 || pid == selfPID {
+			continue
+		}
+		rawCmd, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "cmdline"))
+		if err != nil || len(rawCmd) == 0 {
+			continue
+		}
+		args := strings.Split(strings.TrimRight(string(rawCmd), "\x00"), "\x00")
+		if len(args) < 2 || filepath.Base(args[0]) != "herdr" || args[1] != "server" {
+			continue
+		}
+		if rawStatus, serr := os.ReadFile(filepath.Join(procRoot, e.Name(), "status")); serr == nil {
+			matchedUID := true
+			for _, line := range strings.Split(string(rawStatus), "\n") {
+				if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+					if f := strings.Fields(rest); len(f) > 0 && f[0] != wantUID {
+						matchedUID = false
+					}
+					break
+				}
+			}
+			if !matchedUID {
+				continue
+			}
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// applyLocalCgroupV2Limit intersects host RAM availability with any active
+// cgroup v2 memory.max budget on the current process or the local herdr server
+// scope so software watermarks trip before the kernel OOM-kills inside a scope.
+func applyLocalCgroupV2Limit(s HostMemorySample, procRoot, cgroupRoot string) HostMemorySample {
+	if s.TotalBytes == 0 || procRoot == "" || cgroupRoot == "" {
+		return s
+	}
+	if _, err := os.ReadFile(filepath.Join(cgroupRoot, "cgroup.controllers")); err != nil {
+		return s
+	}
+	seenRel := map[string]bool{}
+	var rels []string
+	addCgroupFile := func(path string) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		rel := parseUnifiedCgroupRelPath(string(raw))
+		if !seenRel[rel] {
+			seenRel[rel] = true
+			rels = append(rels, rel)
+		}
+	}
+	addCgroupFile(filepath.Join(procRoot, "self", "cgroup"))
+	for _, pid := range findLocalHerdrServerPIDs(procRoot) {
+		addCgroupFile(filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"))
+	}
+	var bestLimit, bestCur, bestAvail uint64
+	found := false
+	for _, rel := range rels {
+		lim, cur, avail, ok := readCgroupV2BudgetForRelPath(cgroupRoot, rel)
+		if !ok {
+			continue
+		}
+		if !found || avail < bestAvail || (avail == bestAvail && lim < bestLimit) {
+			bestLimit, bestCur, bestAvail, found = lim, cur, avail, true
+		}
+	}
+	if !found {
+		return s
+	}
+	s.CgroupLimitBytes = bestLimit
+	s.CgroupCurrentBytes = bestCur
+	if bestLimit < s.TotalBytes {
+		s.HostTotalBytes = s.TotalBytes
+		s.TotalBytes = bestLimit
+	}
+	s.AvailableBytes = min(min(s.AvailableBytes, bestAvail), s.TotalBytes)
+	return s
+}
+
+// readHostMemory samples host RAM across Linux (/proc/meminfo + optional PSI +
+// cgroup v2 scope limit) and macOS (sysctl + vm_stat, zero CGO).
 func readHostMemory() (HostMemorySample, bool) {
 	switch memGuardGOOS {
 	case "linux":
@@ -308,6 +453,7 @@ func readHostMemory() (HostMemorySample, bool) {
 		if psi, err := os.ReadFile(filepath.Join(memGuardProcRoot, "pressure", "memory")); err == nil {
 			s.PSISomeAvg10, s.PSIFullAvg10 = parseLinuxPSIMemory(string(psi))
 		}
+		s = applyLocalCgroupV2Limit(s, memGuardProcRoot, memGuardCgroupRoot)
 		s.OS, s.SampledAt = "linux", time.Now().UTC()
 		return s, true
 	case "darwin":
@@ -336,7 +482,7 @@ func readHostMemory() (HostMemorySample, bool) {
 	}
 }
 
-// ---- Process tree RSS aggregation (cross cgroup v1/v2 & macOS, zero RLIMIT_AS) ----
+// ---- Process tree RSS aggregation (cross cgroup v1/v2 & macOS) ----
 
 func parseLinuxProcStatus(raw string) (ppid int, rssBytes uint64, ok bool) {
 	hasPPid := false
@@ -547,14 +693,34 @@ func calcMemThresholds(totalBytes uint64, warnPctEnv string) (memThresholds, boo
 	if totalBytes < memWarnSmallHostMax {
 		warnFloor = memWarnFloorSmall
 	}
-	warnFloor = min(warnFloor, totalBytes/2)
-	critFloor := min(memCritFloor, totalBytes/3)
-	gap := min(memHysteresisMinGap, max(uint64(1), totalBytes/20))
+	warnFloor = min(warnFloor, totalBytes/3)
+	warnEnter := max(pctBytes(totalBytes, warnPct), warnFloor)
 
-	critEnter := max(pctBytes(totalBytes, min(8.0, warnPct)), critFloor)
-	critExit := max(pctBytes(totalBytes, 12.0), critEnter+gap)
-	warnEnter := max(max(pctBytes(totalBytes, warnPct), warnFloor), critEnter)
-	warnExit := max(max(pctBytes(totalBytes, min(warnPct+4.0, 98.0)), warnEnter+gap), critExit)
+	critPct := 8.0
+	if warnPct < 13.5 {
+		critPct = warnPct * 0.6
+	}
+	// Guarantee a non-empty Warning band between Critical and Warning even on
+	// 6–13.3 GiB hosts while preserving the 2 GiB Critical floor on >= 16 GiB.
+	minBand := min(400*herdrMiB, max(uint64(2), warnEnter/4))
+	critCap := warnEnter - minBand
+	critFloor := min(memCritFloor, critCap)
+	critEnter := min(max(pctBytes(totalBytes, critPct), critFloor), critCap)
+	if critEnter == 0 {
+		critEnter = max(uint64(1), warnEnter/2)
+	}
+
+	critGap := min(memHysteresisMinGap, max(uint64(1), (warnEnter-critEnter)/2))
+	critExit := max(pctBytes(totalBytes, 12.0), critEnter+critGap)
+	if critExit > warnEnter {
+		critExit = warnEnter
+	}
+
+	warnGap := min(memHysteresisMinGap, max(uint64(1), (totalBytes-warnEnter)/4))
+	warnExit := max(pctBytes(totalBytes, min(warnPct+4.0, 98.0)), warnEnter+warnGap)
+	if warnExit >= totalBytes {
+		warnExit = warnEnter + max(uint64(1), (totalBytes-warnEnter)/2)
+	}
 	return memThresholds{WarnEnter: warnEnter, WarnExit: warnExit, CritEnter: critEnter, CritExit: critExit}, true
 }
 
@@ -562,7 +728,8 @@ func classifyMemCandidate(cur memLevel, avail uint64, th memThresholds) memLevel
 	switch {
 	case avail < th.CritEnter || (cur == memLevelCritical && avail < th.CritExit):
 		return memLevelCritical
-	case avail < th.WarnEnter || (cur == memLevelWarning && avail < th.WarnExit):
+	case avail < th.WarnEnter || (cur >= memLevelWarning && avail < th.WarnExit):
+		// Recovering from Critical above CritExit still respects WarnExit hysteresis.
 		return memLevelWarning
 	default:
 		return memLevelNormal
@@ -570,7 +737,11 @@ func classifyMemCandidate(cur memLevel, avail uint64, th memThresholds) memLevel
 }
 
 func (m *machineMemState) recordSample(sample HostMemorySample, now time.Time, warnPctEnv string) (prevLevel, newLevel memLevel, changed bool) {
-	prevLevel, m.sample, m.valid, m.fetchedAt = m.level, sample, sample.TotalBytes > 0, now
+	prevLevel = m.level
+	m.sample = sample
+	m.valid = sample.TotalBytes > 0
+	m.fetchedAt = now
+	m.lastAttemptAt = now
 	th, ok := calcMemThresholds(sample.TotalBytes, warnPctEnv)
 	if !ok {
 		return prevLevel, m.level, false
@@ -585,22 +756,37 @@ func (m *machineMemState) recordSample(sample HostMemorySample, now time.Time, w
 	} else if cand > m.level && m.pendingLevel > m.level && m.pendingStreak >= memConfirmSamples-1 {
 		// Normal -> Warning(1) -> Critical(2): 2 consecutive samples below warnEnter confirms Warning immediately.
 		m.level, m.pendingLevel, m.pendingStreak = min(cand, m.pendingLevel), cand, 1
-		return prevLevel, m.level, m.level != prevLevel
+		if m.level != prevLevel {
+			m.transitionSeq++
+			return prevLevel, m.level, true
+		}
+		return prevLevel, m.level, false
 	} else {
 		m.pendingLevel, m.pendingStreak = cand, 1
 	}
 	if m.pendingStreak >= memConfirmSamples {
 		m.level, m.pendingLevel, m.pendingStreak = cand, cand, 0
-		return prevLevel, m.level, m.level != prevLevel
+		if m.level != prevLevel {
+			m.transitionSeq++
+			return prevLevel, m.level, true
+		}
 	}
 	return prevLevel, m.level, false
 }
 
+// recordSampleFailure updates lastAttemptAt for refresh throttling without
+// refreshing fetchedAt, clears any unconfirmed pending streak, and expires
+// stale Critical/Warning state to fail-open Normal once staleTTL has elapsed.
 func (m *machineMemState) recordSampleFailure(now time.Time, staleTTL time.Duration) {
-	if !m.fetchedAt.IsZero() && now.Sub(m.fetchedAt) > staleTTL {
-		m.valid, m.level, m.pendingLevel, m.pendingStreak = false, memLevelNormal, memLevelNormal, 0
+	m.lastAttemptAt = now
+	m.pendingLevel = m.level
+	m.pendingStreak = 0
+	if m.fetchedAt.IsZero() || now.Sub(m.fetchedAt) > staleTTL {
+		m.valid = false
+		m.level = memLevelNormal
+		m.pendingLevel = memLevelNormal
+		m.pendingStreak = 0
 	}
-	m.fetchedAt = now
 }
 
 func calcWorkerRSSThresholds(totalBytes uint64, warnEnv, maxEnv string) (softBytes, hardBytes uint64, explicitHard bool) {
@@ -740,15 +926,18 @@ func (sp *Super) checkMachineMemoryForSpawn(m *Machine) error {
 	st := sp.memGuard.machines[m.ID]
 	var critical, needRefresh bool
 	var sample HostMemorySample
-	if st == nil || st.fetchedAt.IsZero() {
+	if st == nil || st.lastAttemptAt.IsZero() {
 		needRefresh = !m.Local
 	} else {
-		age := now.Sub(st.fetchedAt)
-		if age >= ttl && !st.refreshing {
+		if now.Sub(st.lastAttemptAt) >= ttl && !st.refreshing {
 			needRefresh = true
 		}
-		if st.valid && age <= staleTTL && st.level == memLevelCritical {
-			critical, sample = true, st.sample
+		if st.valid && !st.fetchedAt.IsZero() {
+			if now.Sub(st.fetchedAt) > staleTTL {
+				st.valid, st.level, st.pendingLevel, st.pendingStreak = false, memLevelNormal, memLevelNormal, 0
+			} else if st.level == memLevelCritical {
+				critical, sample = true, st.sample
+			}
 		}
 	}
 	sp.memGuard.mu.Unlock()
@@ -781,7 +970,7 @@ func (sp *Super) maybeRunMemGuard(parent context.Context, live map[string]liveAg
 		mName := firstNonEmpty(strings.TrimSpace(mc.Alias), strings.TrimSpace(mc.Name), "hub")
 		sp.memGuard.mu.Lock()
 		st := sp.memGuard.entryLocked(mID)
-		if st.refreshing || (!st.fetchedAt.IsZero() && now.Sub(st.fetchedAt) < ttl) {
+		if st.refreshing || (!st.lastAttemptAt.IsZero() && now.Sub(st.lastAttemptAt) < ttl) {
 			sp.memGuard.mu.Unlock()
 			continue
 		}
@@ -823,18 +1012,21 @@ func (sp *Super) evaluateMachineMemory(ctx context.Context, machineID, machineNa
 		sp.memGuard.mu.Unlock()
 		return
 	}
-	_, level, _ := st.recordSample(sample, now, warnPctEnv)
+	_, level, changed := st.recordSample(sample, now, warnPctEnv)
+	transSeq := st.transitionSeq
 	if st.lastRSSCheck.IsZero() {
 		st.lastRSSCheck = now
 	}
-	wantWarnAlert := level == memLevelWarning && (st.lastWarnAlert.IsZero() || now.Sub(st.lastWarnAlert) >= alertCD)
+	wantWarnAlert := level == memLevelWarning && (changed || st.lastWarnAlert.IsZero() || now.Sub(st.lastWarnAlert) >= alertCD)
 	if wantWarnAlert {
 		st.lastWarnAlert = now
 	}
-	wantCritAlert := level == memLevelCritical && (st.lastCritAt.IsZero() || now.Sub(st.lastCritAt) >= alertCD)
+	wantCritAlert := level == memLevelCritical && (changed || st.lastCritAt.IsZero() || now.Sub(st.lastCritAt) >= alertCD)
 	if wantCritAlert {
 		st.lastCritAt = now
 	}
+	// Only wake Router on actual level transitions so sustained pressure does not spam Router every 15m.
+	wantRouterHint := changed && level >= memLevelWarning
 	wantRSS := level >= memLevelWarning || now.Sub(st.lastRSSCheck) >= rssInterval
 	if wantRSS {
 		st.lastRSSCheck = now
@@ -846,9 +1038,13 @@ func (sp *Super) evaluateMachineMemory(ctx context.Context, machineID, machineNa
 		if wantWarnAlert {
 			msg := fmt.Sprintf("内存告警（%s）：可用 %s / %s（%.1f%%），已触发闲置 ≥2m 的托管 Worker 紧急无损休眠（本轮选中 %d 个）",
 				machineName, formatBytesIEC(sample.AvailableBytes), formatBytesIEC(sample.TotalBytes), memAvailPct(sample), n)
-			hint := fmt.Sprintf("mem-guard warning on %s: available %s / %s (%.1f%%). Emergency lossless hibernation triggered (idle >=2m, selected=%d). Avoid unnecessary parallel spawns on %s and stop finished workers.",
-				machineName, formatBytesIEC(sample.AvailableBytes), formatBytesIEC(sample.TotalBytes), memAvailPct(sample), n, machineName)
-			sp.emitMemGuardAlert(msg, hint, false)
+			hint, hintKey := "", ""
+			if wantRouterHint {
+				hint = fmt.Sprintf("mem-guard warning on %s: available %s / %s (%.1f%%). Emergency lossless hibernation triggered (idle >=2m, selected=%d). Avoid unnecessary parallel spawns on %s and stop finished workers.",
+					machineName, formatBytesIEC(sample.AvailableBytes), formatBytesIEC(sample.TotalBytes), memAvailPct(sample), n, machineName)
+				hintKey = fmt.Sprintf("mem-guard:%s:warning:%d", machineID, transSeq)
+			}
+			sp.emitMemGuardAlert(msg, hint, hintKey, false)
 		}
 	} else if level == memLevelCritical {
 		sp.maybeRunEmergencyWorkerGC(ctx, live, answered, machineID, memCritIdleLimit, "宿主机内存危急，紧急无损休眠", now)
@@ -856,26 +1052,32 @@ func (sp *Super) evaluateMachineMemory(ctx context.Context, machineID, machineNa
 
 	var rssStats []workerRSSStat
 	if wantRSS {
-		rssStats = sp.collectMachineWorkerRSS(ctx, machineID, live)
+		rssStats = sp.collectMachineWorkerRSS(ctx, machineID, live, now)
 	}
 	if wantCritAlert {
 		top := formatTopWorkerRSS(rssStats, 3)
 		msg := fmt.Sprintf("内存危急（%s）：可用 %s / %s（%.1f%%），已熔断新派 Worker 并触发 ≥30s 紧急无损休眠",
 			machineName, formatBytesIEC(sample.AvailableBytes), formatBytesIEC(sample.TotalBytes), memAvailPct(sample))
-		hint := fmt.Sprintf("mem-guard CRITICAL on %s: available %s / %s (%.1f%%). New spawns on %s are circuit-broken and emergency hibernation (idle >=30s) is active.",
-			machineName, formatBytesIEC(sample.AvailableBytes), formatBytesIEC(sample.TotalBytes), memAvailPct(sample), machineName)
+		hint, hintKey := "", ""
+		if wantRouterHint {
+			hint = fmt.Sprintf("mem-guard CRITICAL on %s: available %s / %s (%.1f%%). New spawns on %s are circuit-broken and emergency hibernation (idle >=30s) is active.",
+				machineName, formatBytesIEC(sample.AvailableBytes), formatBytesIEC(sample.TotalBytes), memAvailPct(sample), machineName)
+			hintKey = fmt.Sprintf("mem-guard:%s:critical:%d", machineID, transSeq)
+		}
 		if top != "" {
 			msg += "；Top Worker RSS：" + top
-			hint += " Top Worker RSS: " + top + "."
+			if hint != "" {
+				hint += " Top Worker RSS: " + top + "."
+			}
 		}
-		sp.emitMemGuardAlert(msg, hint, true)
+		sp.emitMemGuardAlert(msg, hint, hintKey, true)
 	}
 	if len(rssStats) > 0 {
 		sp.enforceWorkerRSSLimits(ctx, machineID, machineName, level, sample.TotalBytes, rssStats, now)
 	}
 }
 
-func (sp *Super) emitMemGuardAlert(userMsg, routerHint string, highPriority bool) {
+func (sp *Super) emitMemGuardAlert(userMsg, routerHint, routerKey string, highPriority bool) {
 	if sp == nil {
 		return
 	}
@@ -889,20 +1091,24 @@ func (sp *Super) emitMemGuardAlert(userMsg, routerHint string, highPriority bool
 		}
 	}
 	if routerHint != "" {
-		sp.ingestLocked("system", mainThread, memGuardRef, routerHint, "", routerName, memGuardRef)
+		sp.ingestLocked("system", mainThread, memGuardRef, routerHint, routerKey, routerName, memGuardRef)
 	}
 	sp.mu.Unlock()
 }
 
-func (sp *Super) collectMachineWorkerRSS(ctx context.Context, machineID string, live map[string]liveAgent) []workerRSSStat {
+func rssWorkerKey(name, paneID string, shellPID int) string {
+	return name + "\x00" + paneID + "\x00" + strconv.Itoa(shellPID)
+}
+
+func (sp *Super) collectMachineWorkerRSS(ctx context.Context, machineID string, live map[string]liveAgent, now time.Time) []workerRSSStat {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil {
 		return nil
 	}
 	type liveWk struct {
-		name, paneID string
-		worker       *Worker
-		createdAt    time.Time
-		managed      bool
+		name, paneID, wsID string
+		worker             *Worker
+		createdAt          time.Time
+		managed            bool
 	}
 	sp.mu.Lock()
 	var targets []liveWk
@@ -911,32 +1117,115 @@ func (sp *Super) collectMachineWorkerRSS(ctx context.Context, machineID string, 
 		if w == nil || w.Ended || w.Stopped || isHubSystemName(w.Name) || workerMachineID(w) != machineID {
 			continue
 		}
-		paneID := w.PaneID
-		if a, ok := live[w.Name]; ok && a.Pane != "" {
-			paneID = a.Pane
+		// Strictly require explicit pane & workspace bound to machineID; never overwrite
+		// PaneID from the global name-keyed live map to prevent cross-machine/rebind PID mixups.
+		if w.PaneID == "" || w.WorkspaceID == "" || machineOf(w.PaneID) != machineID || machineOf(w.WorkspaceID) != machineID {
+			continue
 		}
-		if paneID != "" {
-			targets = append(targets, liveWk{name: w.Name, paneID: paneID, worker: w, createdAt: w.CreatedAt, managed: isManagedWorker(w)})
+		if live != nil {
+			if a, ok := live[w.Name]; ok && a.Pane != "" && (a.Pane != w.PaneID || machineOf(a.Pane) != machineID) {
+				continue
+			}
 		}
+		targets = append(targets, liveWk{
+			name: w.Name, paneID: w.PaneID, wsID: w.WorkspaceID,
+			worker: w, createdAt: w.CreatedAt, managed: isManagedWorker(w),
+		})
 	}
 	sp.mu.Unlock()
 	if len(targets) == 0 {
 		return nil
 	}
+
+	// Rotate through workers on remote nodes when count exceeds memMaxNodeQueryPIDs (32)
+	// so tail workers are never starved.
+	if machineID != "" && len(targets) > memMaxNodeQueryPIDs {
+		sp.memGuard.mu.Lock()
+		st := sp.memGuard.entryLocked(machineID)
+		start := st.rssCursor % len(targets)
+		st.rssCursor = (start + memMaxNodeQueryPIDs) % len(targets)
+		sp.memGuard.mu.Unlock()
+
+		rotated := make([]liveWk, 0, memMaxNodeQueryPIDs)
+		for i := 0; i < memMaxNodeQueryPIDs; i++ {
+			rotated = append(rotated, targets[(start+i)%len(targets)])
+		}
+		targets = rotated
+	}
+
 	pidByWorker := make(map[string]int, len(targets))
+	extraByWorker := make(map[string][]int, len(targets))
 	var rootPIDs []int
 	for _, t := range targets {
 		pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 		pi, err := sp.s.herdr.ProcessInfo(pctx, t.paneID)
 		cancel()
-		if err == nil && pi.ShellPID > 0 {
-			pidByWorker[t.name] = pi.ShellPID
-			rootPIDs = append(rootPIDs, pi.ShellPID)
+		if err != nil || pi.ShellPID <= 0 {
+			continue
+		}
+		if pi.PaneID != "" {
+			wantLocal, _ := split(t.paneID)
+			gotLocal, _ := split(pi.PaneID)
+			if wantLocal != gotLocal {
+				continue
+			}
+		}
+		pidByWorker[t.name] = pi.ShellPID
+		rootPIDs = append(rootPIDs, pi.ShellPID)
+		if machineID == "" && t.managed && memGuardGOOS == "linux" && len(pi.ForegroundProcesses) > 0 {
+			extras := make([]int, 0, len(pi.ForegroundProcesses))
+			for _, fp := range pi.ForegroundProcesses {
+				if fp.PID > 1 {
+					extras = append(extras, fp.PID)
+				}
+			}
+			extraByWorker[t.name] = extras
 		}
 	}
 	if len(rootPIDs) == 0 {
 		return nil
 	}
+
+	// Best-effort retroactive oom_score_adj=+500 sync for pre-existing local Linux
+	// non-system managed workers on first observation (rate-limited single log).
+	if machineID == "" && memGuardGOOS == "linux" {
+		totalBumped := 0
+		for _, t := range targets {
+			pid := pidByWorker[t.name]
+			if !t.managed || pid <= 1 {
+				continue
+			}
+			k := rssWorkerKey(t.name, t.paneID, pid)
+			sp.memGuard.mu.Lock()
+			st := sp.memGuard.entryLocked(machineID)
+			already := st.oomAdjSynced != nil && st.oomAdjSynced[k]
+			sp.memGuard.mu.Unlock()
+			if already {
+				continue
+			}
+			totalBumped += bumpProcessTreeOOMScoreAdj(pid, extraByWorker[t.name], workerOOMScoreAdj)
+			sp.memGuard.mu.Lock()
+			st = sp.memGuard.entryLocked(machineID)
+			if st.oomAdjSynced == nil {
+				st.oomAdjSynced = map[string]bool{}
+			}
+			st.oomAdjSynced[k] = true
+			sp.memGuard.mu.Unlock()
+		}
+		if totalBumped > 0 {
+			sp.memGuard.mu.Lock()
+			st := sp.memGuard.entryLocked(machineID)
+			shouldLog := !st.oomAdjLogged
+			if shouldLog {
+				st.oomAdjLogged = true
+			}
+			sp.memGuard.mu.Unlock()
+			if shouldLog {
+				log.Printf("mem guard: raised oom_score_adj=%d for %d process(es) across pre-existing managed workers", workerOOMScoreAdj, totalBumped)
+			}
+		}
+	}
+
 	var rssByPID map[int]uint64
 	if machineID == "" {
 		rssByPID = sp.memGuard.readTreeRSS(rootPIDs)
@@ -950,7 +1239,8 @@ func (sp *Super) collectMachineWorkerRSS(ctx context.Context, machineID string, 
 	for _, t := range targets {
 		if pid := pidByWorker[t.name]; pid > 0 {
 			out = append(out, workerRSSStat{
-				Name: t.name, Machine: machineID, Worker: t.worker, CreatedAt: t.createdAt,
+				Name: t.name, Machine: machineID, PaneID: t.paneID, WorkspaceID: t.wsID,
+				Worker: t.worker, CreatedAt: t.createdAt, SampledAt: now,
 				Managed: t.managed, ShellPID: pid, RSSBytes: rssByPID[pid],
 			})
 		}
@@ -958,37 +1248,278 @@ func (sp *Super) collectMachineWorkerRSS(ctx context.Context, machineID string, 
 	return out
 }
 
+// stopRunawayWorker stops a single confirmed runaway managed worker while
+// strictly respecting GC mutual exclusion, Paused/Handover/Dream/HubUpdating
+// protection windows, live PID/Pane/Workspace ownership, exclusive 1-pane
+// workspace isolation, and single-workspace teardown (never WorkspaceHistory).
+func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now time.Time) (stopped bool, archived bool) {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil || ws.Worker == nil || ws.Name == "" || ws.PaneID == "" || ws.WorkspaceID == "" {
+		return false, false
+	}
+	staleTTL := gcDur(sp.memGuard.staleTTL, memStaleTTL)
+	if !ws.SampledAt.IsZero() && now.Sub(ws.SampledAt) > staleTTL {
+		return false, false
+	}
+
+	// Phase 1: check protected window, binding, and acquire GC closing lock.
+	sp.mu.Lock()
+	if !sp.memGuardWindowReadyLocked() {
+		sp.mu.Unlock()
+		return false, false
+	}
+	w, ok := sp.workerMatchesGenerationLocked(ws.Name, ws.Worker, ws.CreatedAt)
+	if !ok || w.Stopped || w.Ended || w.Hibernating || !isManagedWorker(w) ||
+		workerMachineID(w) != ws.Machine || w.PaneID != ws.PaneID || w.WorkspaceID != ws.WorkspaceID ||
+		sp.gc.closing[ws.Name] != nil || sp.gc.closingPane[ws.PaneID] != nil {
+		sp.mu.Unlock()
+		return false, false
+	}
+	if sp.gc.closing == nil {
+		sp.gc.closing, sp.gc.closingPane = map[string]*Worker{}, map[string]*Worker{}
+	}
+	sp.gc.closing[ws.Name], sp.gc.closingPane[ws.PaneID] = w, w
+	wkCopy := *w
+	sp.mu.Unlock()
+	defer func() {
+		sp.mu.Lock()
+		if sp.gc.closing[ws.Name] == ws.Worker {
+			delete(sp.gc.closing, ws.Name)
+		}
+		if sp.gc.closingPane[ws.PaneID] == ws.Worker {
+			delete(sp.gc.closingPane, ws.PaneID)
+		}
+		sp.mu.Unlock()
+	}()
+
+	// Phase 2: outside lock, re-verify live ShellPID ownership and exclusive 1-pane workspace.
+	pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
+	pi, err := sp.s.herdr.ProcessInfo(pctx, ws.PaneID)
+	pcancel()
+	if err != nil || pi.ShellPID != ws.ShellPID {
+		return false, false
+	}
+	if pi.PaneID != "" {
+		wantLocal, _ := split(ws.PaneID)
+		gotLocal, _ := split(pi.PaneID)
+		if wantLocal != gotLocal {
+			return false, false
+		}
+	}
+	panes, err := sp.s.herdr.PanesOnMachine(ctx, ws.Machine)
+	if err != nil {
+		return false, false
+	}
+	wsCount := 0
+	var targetPane *Pane
+	for i := range panes {
+		if panes[i].WorkspaceID == ws.WorkspaceID {
+			wsCount++
+			if panes[i].ID == ws.PaneID {
+				targetPane = &panes[i]
+			}
+		}
+	}
+	if wsCount != 1 || targetPane == nil {
+		// Never close a split-pane workspace shared with another pane/shell.
+		return false, false
+	}
+
+	// Best-effort resolve Session before tearing down the workspace so archived
+	// status accurately reflects whether the conversation can be resumed.
+	if strings.TrimSpace(wkCopy.Session) == "" {
+		local, m := split(ws.PaneID)
+		sess := sp.s.titlesFor(m, ctx)[local].Session
+		txKind := sp.s.resolveTranscriptKind(wkCopy.Kind)
+		if sess == "" && m == "" && txKind == "claude" {
+			if p, _ := sp.s.findTranscript("claude", "", "", local, wkCopy.Cwd); p != "" {
+				sess = claudeSessionID(p)
+			}
+		} else if sess == "" && m == "" && txKind == "codex" {
+			if p, _ := sp.s.findTranscript("codex", "", "", local, wkCopy.Cwd); p != "" {
+				sess = codexSessionID(p)
+			}
+		} else if sess == "" && m == "" && txKind == "agy" {
+			if p, _ := sp.s.findTranscript("agy", "", "", local, wkCopy.Cwd); p != "" {
+				sess = agySessionIDFromPath(p)
+			}
+		}
+		if sess != "" {
+			wkCopy.Session = sess
+		}
+	}
+
+	// Phase 3: TOCTOU re-verify under sp.mu and transition state before close.
+	sp.mu.Lock()
+	if !sp.memGuardWindowReadyLocked() {
+		sp.mu.Unlock()
+		return false, false
+	}
+	w, ok = sp.workerMatchesGenerationLocked(ws.Name, ws.Worker, ws.CreatedAt)
+	if !ok || w.Stopped || w.Ended || w.Hibernating || !isManagedWorker(w) ||
+		workerMachineID(w) != ws.Machine || w.PaneID != ws.PaneID || w.WorkspaceID != ws.WorkspaceID {
+		sp.mu.Unlock()
+		return false, false
+	}
+	prevStatus := w.Status
+	prevIdle := w.IdleSince
+	subs := sp.workerSubscribersLocked(w.Name)
+	if wkCopy.Session != "" && strings.TrimSpace(w.Session) == "" {
+		w.Session = wkCopy.Session
+	}
+	wkCopy = *w
+	w.Stopped = true
+	w.markEnded(now)
+	w.Hibernating = false
+	w.StartupFailed = false
+	w.IdleSince = nil
+	w.Status = "gone"
+	w.PaneID = ""
+	w.WorkspaceID = ""
+	w.WorkspaceHistory = remove(w.WorkspaceHistory, ws.WorkspaceID)
+	sp.cancelWorkerRetryLocked(w.Name)
+	sp.cancelWorkerSpawnLocked(w.Name)
+	sp.clearWorkerBlockedLocked(w.Name)
+	sp.recordRecentlyClosedPaneLocked(ws.PaneID, now)
+	for _, th := range sp.st.Threads {
+		if th != nil {
+			th.Subscribers = remove(th.Subscribers, w.Name)
+		}
+	}
+	for _, t := range sp.st.Triggers {
+		if t != nil && t.Status == "queued" && contains(t.Targets, w.Name) {
+			t.Targets = remove(t.Targets, w.Name)
+			if len(t.Targets) == 0 {
+				t.Status = "ignored"
+			}
+		}
+	}
+	sp.changedLocked()
+	hasDB := sp.db != nil
+	sp.mu.Unlock()
+	if hasDB {
+		sp.flush()
+	}
+
+	// Phase 4: interrupt and close ONLY the verified target workspace.
+	_ = sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": ws.PaneID, "keys": []string{"esc"}}, nil)
+	if kinds[wkCopy.Kind] == "codex" && strings.TrimSpace(wkCopy.Session) != "" {
+		_ = sp.s.stopCodexTurn(ctx, wkCopy.Machine, wkCopy.Session)
+	}
+	if closeErr := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws.WorkspaceID}, nil); closeErr != nil && !isHerdrNotFoundErr(closeErr) {
+		sp.mu.Lock()
+		if cur, same := sp.workerMatchesGenerationLocked(ws.Name, ws.Worker, ws.CreatedAt); same {
+			cur.Stopped = false
+			cur.Ended = false
+			cur.EndedAt = time.Time{}
+			cur.Status = prevStatus
+			cur.IdleSince = prevIdle
+			cur.PaneID = ws.PaneID
+			cur.WorkspaceID = ws.WorkspaceID
+			cur.WorkspaceHistory = appendUniqueWorkspace(cur.WorkspaceHistory, ws.WorkspaceID)
+			for _, tid := range subs {
+				if th := sp.st.Threads[tid]; th != nil && !slices.Contains(th.Subscribers, cur.Name) {
+					th.Subscribers = append(th.Subscribers, cur.Name)
+				}
+			}
+			sp.changedLocked()
+		}
+		sp.mu.Unlock()
+		if hasDB {
+			sp.flush()
+		}
+		return false, false
+	}
+
+	sp.s.herdr.ForgetPane(ws.PaneID)
+	sp.mu.Lock()
+	sp.forgetWorkerTranscripts(ws.Name)
+	sp.mu.Unlock()
+
+	if strings.TrimSpace(wkCopy.Session) != "" {
+		sp.archiveWorkerSession(&wkCopy, subs, "stopped", now)
+		archived = true
+	}
+	if hasDB {
+		sp.flush()
+	}
+	return true, archived
+}
+
 func (sp *Super) enforceWorkerRSSLimits(ctx context.Context, machineID, machineName string, hostLevel memLevel, memTotal uint64, stats []workerRSSStat, now time.Time) {
 	softBytes, hardBytes, explicitHard := calcWorkerRSSThresholds(memTotal, sp.memGuard.getenv(workerRSSWarnEnv), sp.memGuard.getenv(workerRSSMaxEnv))
 	alertCD := gcDur(sp.memGuard.alertCooldown, memAlertCooldown)
+
+	// Prune stale hard-streak entries for workers no longer live on machineID.
+	sp.mu.Lock()
+	liveNames := make(map[string]bool, len(sp.st.Workers))
+	for _, w := range sp.st.Workers {
+		if w != nil && !w.Ended && !w.Stopped && workerMachineID(w) == machineID {
+			liveNames[w.Name] = true
+		}
+	}
+	sp.mu.Unlock()
+	sp.memGuard.mu.Lock()
+	st := sp.memGuard.entryLocked(machineID)
+	for k := range st.rssHardStreak {
+		name, _, _ := strings.Cut(k, "\x00")
+		if !liveNames[name] {
+			delete(st.rssHardStreak, k)
+		}
+	}
+	sp.memGuard.mu.Unlock()
+
 	for _, ws := range stats {
 		if ws.RSSBytes == 0 || isHubSystemName(ws.Name) {
 			continue
 		}
-		if ws.Managed && hardBytes > 0 && ws.RSSBytes >= hardBytes && (explicitHard || hostLevel == memLevelCritical) {
-			targetW, createdAt := ws.Worker, ws.CreatedAt
-			guard := func(cur *Worker) bool {
-				return cur == targetW && cur.CreatedAt.Equal(createdAt) && !cur.Stopped && !cur.Ended && isManagedWorker(cur)
-			}
-			stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			code, res := sp.s.stopWorkerGuarded(stopCtx, ws.Name, true, guard)
-			cancel()
-			if code == http.StatusOK {
-				if superseded, _ := res["superseded"].(bool); !superseded {
-					reason := "整机内存危急且单 Worker 超硬阈值"
-					if explicitHard {
-						reason = "单 Worker 超过 COLLIE_WORKER_RSS_MAX 硬阈值"
-					}
-					msg := fmt.Sprintf("已自动归档停止失控 Worker %s（%s，进程树 RSS %s ≥ 硬阈值 %s，原因：%s）；内存恢复后可用 `collie spawn --resume %s` 续跑",
-						ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), reason, ws.Name)
-					hint := fmt.Sprintf("mem-guard stopped runaway worker %s on %s (tree RSS %s >= hard limit %s; %s). Session archived; resume later with `collie spawn --resume %s`.",
-						ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), reason, ws.Name)
-					sp.emitMemGuardAlert(msg, hint, true)
-					log.Printf("mem guard: auto-stopped runaway worker %s on %s (rss=%s hard=%s host=%s)", ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), hostLevel)
-				}
-			}
-			continue
+		streakKey := rssWorkerKey(ws.Name, ws.PaneID, ws.ShellPID)
+		hardCandidate := ws.Managed && hardBytes > 0 && ws.RSSBytes >= hardBytes && (explicitHard || hostLevel == memLevelCritical)
+		streak := 0
+		sp.memGuard.mu.Lock()
+		st := sp.memGuard.entryLocked(machineID)
+		if st.rssHardStreak == nil {
+			st.rssHardStreak = map[string]int{}
 		}
+		if hardCandidate {
+			st.rssHardStreak[streakKey]++
+			streak = st.rssHardStreak[streakKey]
+		} else {
+			delete(st.rssHardStreak, streakKey)
+		}
+		sp.memGuard.mu.Unlock()
+
+		if hardCandidate && streak >= memConfirmSamples {
+			stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			stopped, archived := sp.stopRunawayWorker(stopCtx, ws, now)
+			cancel()
+			if stopped {
+				sp.memGuard.mu.Lock()
+				delete(sp.memGuard.entryLocked(machineID).rssHardStreak, streakKey)
+				sp.memGuard.mu.Unlock()
+
+				reason := "整机内存危急且单 Worker 连续超硬阈值"
+				if explicitHard {
+					reason = "单 Worker 连续超过 COLLIE_WORKER_RSS_MAX 硬阈值"
+				}
+				var msg, hint string
+				if archived {
+					msg = fmt.Sprintf("已自动归档停止失控 Worker %s（%s，进程树 RSS %s ≥ 硬阈值 %s，原因：%s）；内存恢复后可用 `collie spawn --resume %s` 续跑",
+						ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), reason, ws.Name)
+					hint = fmt.Sprintf("mem-guard stopped runaway worker %s on %s (tree RSS %s >= hard limit %s; %s). Session archived; resume later with `collie spawn --resume %s`.",
+						ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), reason, ws.Name)
+				} else {
+					msg = fmt.Sprintf("已自动停止失控 Worker %s（%s，进程树 RSS %s ≥ 硬阈值 %s，原因：%s）；该 Worker 未产生可续跑会话（Session 为空），无法 `--resume` 续跑",
+						ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), reason)
+					hint = fmt.Sprintf("mem-guard stopped runaway worker %s on %s (tree RSS %s >= hard limit %s; %s). No resumable session was recorded (cannot --resume); respawn fresh if needed.",
+						ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), reason)
+				}
+				hintKey := fmt.Sprintf("mem-guard:stop:%s:%s:%d", machineID, ws.Name, ws.CreatedAt.Unix())
+				sp.emitMemGuardAlert(msg, hint, hintKey, true)
+				log.Printf("mem guard: auto-stopped runaway worker %s on %s (rss=%s hard=%s host=%s archived=%v)", ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(hardBytes), hostLevel, archived)
+				continue
+			}
+		}
+
 		if softBytes > 0 && ws.RSSBytes >= softBytes {
 			sp.memGuard.mu.Lock()
 			st := sp.memGuard.entryLocked(machineID)
@@ -1005,7 +1536,8 @@ func (sp *Super) enforceWorkerRSSLimits(ctx context.Context, machineID, machineN
 					ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(softBytes))
 				hint := fmt.Sprintf("mem-guard soft RSS warning: worker %s on %s tree RSS is %s (soft threshold %s); alert only, not auto-stopped.",
 					ws.Name, machineName, formatBytesIEC(ws.RSSBytes), formatBytesIEC(softBytes))
-				sp.emitMemGuardAlert(msg, hint, false)
+				hintKey := fmt.Sprintf("mem-guard:soft:%s:%s:%d", machineID, ws.Name, now.Unix()/int64(max(time.Second, alertCD)/time.Second))
+				sp.emitMemGuardAlert(msg, hint, hintKey, false)
 			}
 		}
 	}
