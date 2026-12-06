@@ -1180,8 +1180,11 @@
     }
     const contentEl = el.querySelector?.(".td-content");
     if (contentEl && item.msgState !== undefined) {
-      const curSlot = contentEl.querySelector?.(":scope > .silent-ack-slot");
-      patchMsgStateSlotInPlace(contentEl, curSlot, item.msgState, null);
+      const actsRef = top.querySelector?.(".td-node-acts") || null;
+      const curTopPaw = top.querySelector?.(":scope > .silent-ack-slot");
+      patchUserLeftPawSlotInPlace(top, curTopPaw, item.msgState, actsRef, { variant: "drawer" });
+      const curBar = contentEl.querySelector?.(":scope > .mine-state-bar");
+      patchUserBelowStateBarInPlace(contentEl, curBar, item.msgState, null);
       el.classList?.toggle?.("has-silent-ack", item.msgState?.kind === "silent_ack");
       el.classList?.toggle?.("has-msg-state", !!item.msgState && item.msgState.kind !== "silent_ack");
     }
@@ -1581,7 +1584,8 @@
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const optsHtml = m.role === "collie" ? renderOpts() : "";
-            const tdUserSlotHtml = tdUserMs ? renderMsgStateSlotHtml(tdUserMs, { entering: tdUserMs.kind === "silent_ack" && isSilentAckEntering(m.id || "") }) : "";
+            const tdUserPawHtml = tdUserMs ? renderUserLeftPawSlotHtml(tdUserMs, { entering: tdUserMs.kind === "silent_ack" && isSilentAckEntering(m.id || ""), variant: "drawer" }) : "";
+            const tdUserBarHtml = tdUserMs ? renderUserBelowStateBarHtml(tdUserMs) : "";
             const tdAckCls = tdUserMs?.kind === "silent_ack" ? " has-silent-ack" : "";
             const tdMsCls = tdUserMs && tdUserMs.kind !== "silent_ack" ? " has-msg-state" : "";
             const bodyHtml = m.role === "user"
@@ -1595,12 +1599,13 @@
               <span class="td-who">${esc(who)}</span>
               ${at ? `<span class="td-when" title="${esc(fullTime(at))}">${esc(sepTime(at))}</span>` : ""}
               ${tagHtml}
+              ${tdUserPawHtml}
               ${renderActs()}
             </div>
             ${srcBadgeHtml}
             ${branchRefHtml}
             ${bodyHtml}
-            ${tdUserSlotHtml}
+            ${tdUserBarHtml}
           </div>
         </article>`;
           },

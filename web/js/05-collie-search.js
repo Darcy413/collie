@@ -691,20 +691,26 @@
     return { layoutChanged: true };
   }
   function promoteUserNodeInPlace(el, item, onBeforeMutate) {
-    const msgEl = el.querySelector?.(".msg.user");
+    const bubbleRow = el.querySelector?.(":scope > .mine-bubble-row") || null;
+    const msgEl = bubbleRow ? bubbleRow.querySelector?.(".msg.user") : el.querySelector?.(".msg.user");
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
-    const prevSilentAck = !!el.classList?.contains("has-silent-ack");
-    const prevMsgState = !!el.classList?.contains("has-msg-state");
     const ms = item.msgState !== undefined ? item.msgState : (item.silentAck ? { kind: "silent_ack", entryId: item.entryId || "", reason: "", busy: false } : null);
     const wantSilentAck = ms?.kind === "silent_ack";
     const wantMsgState = !!ms && ms.kind !== "silent_ack";
+    const curBar = el.querySelector?.(":scope > .mine-state-bar") || null;
+    const curJump = el.querySelector?.(":scope > .mine-reply-jump") || null;
+    const prevBelowBar = !!curBar;
+    const wantBelowBar = userHasBelowStateBar(ms);
+    const prevReplyJump = !!curJump;
+    const wantReplyJump = !!(item.replyJump && item.replyJump.replyId);
     const hasMedia = el.classList?.contains("has-media");
     const prevHasQuote = !!el.classList?.contains("has-quote");
     const hasQuote = item.hasQuote !== undefined ? !!item.hasQuote : prevHasQuote;
     const isMediaOnly = el.classList?.contains("is-media-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
-    if ((prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck || prevMsgState !== wantMsgState) && typeof onBeforeMutate === "function") onBeforeMutate();
+    const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump;
+    if (structuralLayoutDelta && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
@@ -721,7 +727,7 @@
         }
       }
     }
-    let layoutChanged = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevSilentAck !== wantSilentAck || prevMsgState !== wantMsgState;
+    let layoutChanged = structuralLayoutDelta;
     if (quoteChanged) {
       const qRes = patchQuoteNodeInPlace(el, item, onBeforeMutate);
       if (qRes.layoutChanged) layoutChanged = true;
@@ -741,12 +747,17 @@
       el.removeChild(curPin);
       layoutChanged = true;
     }
-    const curAckSlot = el.querySelector?.(":scope > .silent-ack-slot");
-    const slotRefEl = el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
-    const slotRes = patchMsgStateSlotInPlace(el, curAckSlot, ms, slotRefEl);
-    if (slotRes.layoutChanged) layoutChanged = true;
-    const oldActs = el.querySelector?.(":scope > .msg-acts")
-      || (msgEl.nextElementSibling?.classList?.contains("msg-acts") ? msgEl.nextElementSibling : null);
+    if (bubbleRow) {
+      const curPawSlot = bubbleRow.querySelector?.(":scope > .silent-ack-slot");
+      patchUserLeftPawSlotInPlace(bubbleRow, curPawSlot, ms, msgEl);
+    }
+    const barRefEl = curJump || el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
+    const barRes = patchUserBelowStateBarInPlace(el, curBar, ms, barRefEl);
+    if (barRes.layoutChanged) layoutChanged = true;
+    const jumpRefEl = el.querySelector?.(":scope > .inplace-receipts") || el.querySelector?.(":scope > .msg-acts") || null;
+    const jumpRes = patchUserReplyJumpInPlace(el, curJump, item.replyJump || null, jumpRefEl);
+    if (jumpRes.layoutChanged) layoutChanged = true;
+    const oldActs = el.querySelector?.(":scope > .msg-acts") || null;
     if (oldActs && oldActs.parentNode === el && el._collieEntryId === (item.entryId || "") && item.entryId) {
       const wantFocusRoot = item.rootId || "";
       const oldFocusBtn = oldActs.querySelector?.(".focus-btn");
