@@ -1,17 +1,18 @@
 package web
 
 import (
-	"bytes"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestAnchorPopoverPrimitive(t *testing.T) {
 	t.Parallel()
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
+
+	tmpJS := filepath.Join(t.TempDir(), "app.js")
+	if err := os.WriteFile(tmpJS, AppJS(), 0o600); err != nil {
+		t.Fatalf("write app.js: %v", err)
 	}
 
 	script := `
@@ -19,7 +20,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-const appSrc = fs.readFileSync(0, "utf8");
+const appSrc = fs.readFileSync(process.argv[1], "utf8");
 function extractFn(name) {
   const sig = "function " + name + "(";
   const idx = appSrc.indexOf(sig);
@@ -187,9 +188,7 @@ const { anchorPopover, clearPopoverAnchorStyles, supportsNativeAnchorPositioning
 
 console.log("anchorPopover primitive tests ok");
 `
-	cmd := exec.Command(nodeBin, "-e", script)
-	cmd.Stdin = bytes.NewReader(AppJS())
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runNodeScript(t, "", script, tmpJS); err != nil {
 		t.Fatalf("anchorPopover node test failed: %v\n%s", err, string(out))
 	}
 }
