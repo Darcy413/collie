@@ -386,11 +386,7 @@ console.log("ALL_MD_MATH_TESTS_PASSED");
 
 func TestWebMarkdownTableCodeWrapCSS(t *testing.T) {
 	t.Parallel()
-	cssBytes, err := fs.ReadFile(web.FS, "app.css")
-	if err != nil {
-		t.Fatalf("read web/app.css: %v", err)
-	}
-	css := string(cssBytes)
+	css := string(web.AppCSS())
 	if strings.Contains(css, ".md-table code { white-space: nowrap") {
 		t.Fatal("web/app.css must not force white-space: nowrap on .md-table code")
 	}
@@ -402,6 +398,25 @@ func TestWebMarkdownTableCodeWrapCSS(t *testing.T) {
 	for _, want := range required {
 		if !strings.Contains(css, want) {
 			t.Fatalf("web/app.css missing expected table layout rule %q", want)
+		}
+	}
+
+	// Served CSS (stripped in web.FS) must retain the exact same layout rules.
+	servedBytes, err := fs.ReadFile(web.FS, "app.css")
+	if err != nil {
+		t.Fatalf("read served web.FS app.css: %v", err)
+	}
+	servedCSS := string(servedBytes)
+	if strings.Contains(servedCSS, ".md-table code{white-space:nowrap") {
+		t.Fatal("served web/app.css must not force white-space:nowrap on .md-table code")
+	}
+	for _, want := range []string{
+		".md-table{max-width:100%;overflow-x:auto;",
+		"table-layout:auto;",
+		".md-table th code,.md-table td code{white-space:normal;overflow-wrap:anywhere;word-break:break-word;",
+	} {
+		if !strings.Contains(servedCSS, want) {
+			t.Fatalf("served web/app.css missing expected table layout rule %q", want)
 		}
 	}
 }
