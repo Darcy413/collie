@@ -3,6 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <script>
+    // Clamp iOS/iPadOS WebKit automatic viewport scale before first paint so
+    // keyboard dismissal cannot rasterize a 1-frame zoom jump when html/body/.app
+    // height is locked; keep Android and desktop browsers untouched.
+    try {
+      const nav = typeof navigator !== "undefined" ? navigator : null;
+      const ua = nav && nav.userAgent ? String(nav.userAgent) : "";
+      const plat = nav && nav.platform ? String(nav.platform) : "";
+      const mtp = nav ? Number(nav.maxTouchPoints || 0) : 0;
+      const isIOS = /iPad|iPhone|iPod/.test(ua)
+        || /iPad|iPhone|iPod/.test(plat)
+        || ((plat === "MacIntel" || (!plat && /Macintosh/i.test(ua))) && mtp > 1);
+      if (isIOS) {
+        const vp = document.querySelector('meta[name="viewport"]');
+        if (vp) {
+          const raw = typeof vp.getAttribute === "function" ? vp.getAttribute("content") : null;
+          const cur = String(raw != null ? raw : (vp.content || "")).trim();
+          if (!/(?:^|[,;\s])maximum-scale\s*=/i.test(cur)) {
+            const next = cur ? cur.replace(/[,;\s]+$/, "") + ", maximum-scale=1" : "maximum-scale=1";
+            if (typeof vp.setAttribute === "function") vp.setAttribute("content", next);
+            if (vp.content !== next) vp.content = next;
+          }
+        }
+      }
+    } catch {}
+  </script>
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" data-theme-color="light">
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" data-theme-color="dark">

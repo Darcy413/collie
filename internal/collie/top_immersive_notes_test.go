@@ -96,8 +96,9 @@ assert.ok(
 );
 
 // ─── 3. Pre-Paint Inline Script Contract (Zero First-Paint Status Bar Flash) ───
-const headScript = htmlSrc.match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>[\s\S]*?<\/head>/)?.[1] || "";
-assert.ok(headScript, "expected pre-paint inline script in <head>");
+const headHtml = htmlSrc.match(/<head>([\s\S]*?)<\/head>/)?.[1] || "";
+const headScripts = [...headHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+assert.ok(headScripts.length > 0, "expected pre-paint inline script in <head>");
 function makeMeta(name, content, media = "", themeColorKind = "") {
   const attrs = new Map();
   if (media) attrs.set("media", media);
@@ -119,7 +120,7 @@ function runPrePaint(storedTheme) {
   const root = { dataset: {} };
   const s = new Map();
   if (storedTheme !== null) s.set("collie.theme", JSON.stringify(storedTheme));
-  vm.runInNewContext(headScript, {
+  const ctx = vm.createContext({
     JSON,
     localStorage: { getItem: (k) => (s.has(k) ? s.get(k) : null) },
     document: {
@@ -128,6 +129,7 @@ function runPrePaint(storedTheme) {
       querySelectorAll: (sel) => (sel === 'meta[name="theme-color"]' ? [lightM, darkM] : []),
     },
   });
+  for (const sc of headScripts) vm.runInContext(sc, ctx);
   return { root, cs, lightM, darkM };
 }
 {
