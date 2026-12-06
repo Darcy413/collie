@@ -399,7 +399,7 @@ func TestWorkerGCIdleTimeoutScopeAndMaxPerCycle(t *testing.T) {
 	if got := sp.runWorkerGCSweep(ctx, live, answered, now); got != 2 {
 		t.Fatalf("cycle 1 hibernated %d, want 2", got)
 	}
-	if !sp.st.Workers["wk-old-1"].Ended || sp.st.Workers["wk-old-1"].Status != "done" || sp.st.Workers["wk-old-1"].Hibernating {
+	if !sp.st.Workers["wk-old-1"].Ended || !sp.st.Workers["wk-old-1"].EndedAt.Equal(now) || sp.st.Workers["wk-old-1"].Status != "done" || sp.st.Workers["wk-old-1"].Hibernating {
 		t.Fatalf("wk-old-1 bad state: %+v", sp.st.Workers["wk-old-1"])
 	}
 	if !sp.st.Workers["wk-old-2"].Ended || sp.st.Workers["wk-old-3"].Ended {

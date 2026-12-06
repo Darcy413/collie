@@ -2466,8 +2466,13 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .ss-dot.blocked { background: var(--attn); }
 .ss-dot.active { background: var(--fg); }
 .ss-dot.ended { box-shadow: inset 0 0 0 1.4px var(--fg-3); opacity: .75; }
+.ss-dot.archived { box-shadow: inset 0 0 0 1.4px var(--fg-3); opacity: .55; }
 .ss-state-txt { flex: none; font-size: 11.5px; color: var(--fg-3); white-space: nowrap; }
 .ss-state-txt.is-attn { color: var(--attn); font-weight: 500; }
+.ss-state-txt.is-archived {
+  padding: 0 5px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--bg-2); font-size: 10.5px; line-height: 16px;
+}
 .ss-src {
   min-width: 0;
   max-width: 52%;

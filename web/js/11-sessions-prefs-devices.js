@@ -63,17 +63,26 @@
 
   // ───────────────────────────── ended sessions: read them, continue them
   let hist = [], _localHist = [], _lastHistSig = "", _lastHistRenderAt = 0;
-  let _histIndexCache = { ref: null, len: -1, byName: new Map(), routers: [] };
+  let _histIndexCache = { ref: null, len: -1, byName: new Map(), bySession: new Map(), byId: new Map(), routers: [] };
+  const transcriptKey = (s) => JSON.stringify([s.hub || "", s.machine || "", normTranscriptKind(s.kind), s.session]);
   function getHistIndex() {
     const arr = hist || [];
     if (_histIndexCache.ref === arr && _histIndexCache.len === arr.length) return _histIndexCache;
     const byName = new Map();
+    const bySession = new Map();
+    const byId = new Map();
     const routers = [];
     for (let i = 0; i < arr.length; i++) {
       const h = arr[i];
       if (!h) continue;
       const endedMs = +new Date(h.ended) || 0;
       const item = { h, endedMs };
+      if (h.id) byId.set(h.id, h);
+      if (h.session) {
+        const sk = transcriptKey(h);
+        const prev = bySession.get(sk);
+        if (!prev || endedMs >= (+new Date(prev.ended) || 0)) bySession.set(sk, h);
+      }
       if (h.name === ROUTER) routers.push(item);
       if (h.name) {
         let list = byName.get(h.name);
@@ -81,11 +90,11 @@
         list.push(item);
       }
     }
-    _histIndexCache = { ref: arr, len: arr.length, byName, routers };
+    _histIndexCache = { ref: arr, len: arr.length, byName, bySession, byId, routers };
     return _histIndexCache;
   }
   // First ended session named `name` that ended at/after `at`.
-  const workerHist = (name, at) => {
+  const workerHist = (name, at, scope = null) => {
     if (!name) return null;
     const list = getHistIndex().byName.get(name);
     if (!list || !list.length) return null;
@@ -93,10 +102,15 @@
     let best = null, bestMs = Infinity;
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
+      if (scope && ((item.h.hub || "") !== (scope.hub || "") || (item.h.machine || "") !== (scope.machine || ""))) continue;
       if (item.endedMs >= t && item.endedMs < bestMs) { best = item.h; bestMs = item.endedMs; }
     }
     return best;
   };
+  function archiveForWorker(w) {
+    if (!w) return null;
+    return w.session ? (getHistIndex().bySession.get(transcriptKey(w)) || null) : workerHist(w.name, w.created_at, w);
+  }
   // Ended Collie session closest to a legacy handover/dream line.
   const routerHist = (at) => {
     const t = +new Date(at);
@@ -143,6 +157,7 @@
       renderHist();
     }
     if (changed && view === "collie") renderSuper();
+    if (changed && superSearchOpen) window.__collieRefreshSearchResults?.();
     if (changed && activeWorkerKey && !wdPaneId) {
       syncWorkerDrawerMeta();
       const curCtx = resolveWorkerContext();
@@ -296,6 +311,7 @@
     ["等我", "blocked"], ["等我处理", "blocked"], ["待确认", "blocked"], ["blocked", "blocked"], ["status:blocked", "blocked"],
     ["进行中", "active"], ["在跑", "active"], ["active", "active"], ["running", "active"], ["status:active", "active"],
     ["已结束", "ended"], ["已完成", "ended"], ["ended", "ended"], ["done", "ended"], ["status:ended", "ended"],
+    ["已归档", "archived"], ["归档", "archived"], ["archived", "archived"], ["status:archived", "archived"],
   ]);
   function parseTaskStatusPrefix(raw) {
     const trimmed = String(raw || "").trim();
@@ -347,12 +363,15 @@
     const out = [];
     const livePaneIds = new Set();
     const liveWorkerNames = new Set();
+    const matchedHistIds = new Set();
 
     for (const a of agents) {
       if (!a || a.name === ROUTER) continue;
       if (a.pane_id) livePaneIds.add(a.pane_id);
       if (a.name) liveWorkerNames.add(a.name);
       const w = findWorkerForAgent(a);
+      const liveArch = w?.session ? archiveForWorker(w) : (a.session ? getHistIndex().bySession.get(transcriptKey(a)) : null);
+      if (liveArch?.id) matchedHistIds.add(liveArch.id);
       const isCollie = isCollieOwned(a) || !!(w && !w.ended);
       const effStatus = effectiveAgentStatus(a);
       const displayTitle = a.is_agent ? title(a) : (a.workspace_label || base(tilde(a.cwd)));
@@ -408,25 +427,33 @@
 
     const seenEndedWorker = new Set();
     for (const w of workers) {
-      if (!w || !w.ended || w.name === ROUTER) continue;
+      if (!w || (!w.ended && w.status !== "gone") || w.name === ROUTER) continue;
       if (w.pane_id && livePaneIds.has(w.pane_id)) continue;
       if (w.name && liveWorkerNames.has(w.name)) continue;
       const wKey = `${w.name || ""}|${w.created_at || w.ended_at || ""}`;
       if (seenEndedWorker.has(wKey)) continue;
       seenEndedWorker.add(wKey);
-      const h = workerHist(w.name, w.created_at || w.ended_at || 0);
+      const h = archiveForWorker(w);
       const histId = h?.id || w.hist_id || "";
+      if (histId) matchedHistIds.add(histId);
       const displayTitle = workerLabelOf(w) || (h ? histName(h) : "") || w.name || "";
       const goal = w.task ? extractGoalFromTask(w.task) : { goal: "", full: "" };
       const briefText = goal.full || goal.goal || (w.note ? firstCleanThreadLine(w.note) : "") || (w.last_report ? firstCleanThreadLine(w.last_report) : "") || "";
-      const timeMs = parseCreatedMs(w.ended_at || h?.ended || w.updated_at || w.created_at);
+      const timeMs = parseCreatedMs(w.ended_at) || parseCreatedMs(h?.ended) || Math.max(parseCreatedMs(w.updated_at), parseCreatedMs(w.report_at), parseCreatedMs(w.created_at));
       const kind = w.kind || h?.kind || "agent";
       const machine = w.machine || h?.machine || "";
       const subFallback = [KIND_LABEL[kind] || kind, many && machine ? machineName(machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
       const rawSearchBrief = [briefText, w.task || "", w.note || "", w.last_report || "", h?.title || "", subFallback].filter(Boolean).join(" ");
+      const stateLabel = w.status === "failed"
+        ? tx("st.execFailed", "执行失败")
+        : w.status === "error"
+          ? tx("st.error", "出错")
+          : tx("search.taskStatusEnded", "已结束");
       out.push({
         key: "w:" + wKey,
         source: "ended-worker",
+        isArchivedWorker: false,
+        isCollieEnded: true,
         isRecentEligible: true,
         displayTitle,
         matchSlug: w.name || "",
@@ -436,7 +463,7 @@
         stateBucket: "ended",
         dotCls: "ended",
         effStatus: "gone",
-        stateLabel: tx("search.taskStatusEnded", "已结束"),
+        stateLabel,
         isAttn: false,
         timeMs,
         kind,
@@ -482,8 +509,40 @@
     }
 
     for (const h of histList) {
-      if (!h || !h.id) continue;
-      if (isCollieHist(h) || (h.kind === "agy" && agyHistory.has(sessionKey(h)))) continue;
+      if (!h || !h.id || h.name === ROUTER) continue;
+      if (matchedHistIds.has(h.id)) continue;
+      if (isCollieHist(h)) {
+        const displayTitle = histName(h);
+        const timeMs = parseCreatedMs(h.ended);
+        const kind = h.kind || "agent";
+        const subText = [KIND_LABEL[kind] || kind, many && h.machine ? machineName(h.machine) : "", h.cwd ? base(tilde(h.cwd)) : ""].filter(Boolean).join(" · ");
+        const topic = cleanLabel(h.topic || "");
+        const briefText = topic || subText;
+        const rawSearchBrief = [topic, h.label || "", h.title || "", h.name || "", h.cwd || "", kind, KIND_LABEL[kind] || "", h.model || "", subText].filter(Boolean).join(" ");
+        out.push({
+          key: "aw:" + h.id,
+          source: "archived-worker",
+          isArchivedWorker: true,
+          isCollieEnded: true,
+          isRecentEligible: true,
+          displayTitle,
+          matchSlug: h.name || "",
+          briefText,
+          subText: topic ? `${topic} · ${subText}` : subText,
+          rawSearchBrief,
+          stateBucket: "ended",
+          dotCls: "archived",
+          effStatus: "gone",
+          stateLabel: tx("search.taskStatusArchived", "已归档"),
+          isAttn: false,
+          timeMs,
+          kind,
+          glyphHtml: engineGlyph(kind),
+          action: { kind: "worker", worker: h.name || "", paneId: "", histId: h.id, archiveOnly: true },
+        });
+        continue;
+      }
+      if (h.kind === "agy" && agyHistory.has(sessionKey(h))) continue;
       const displayTitle = histName(h);
       const timeMs = parseCreatedMs(h.ended);
       const subText = [KIND_LABEL[h.kind] || h.kind, many && h.machine ? machineName(h.machine) : "", timeMs ? ago(timeMs) : ""].filter(Boolean).join(" · ");
@@ -521,7 +580,11 @@
     const matched = [];
     for (const t of pool) {
       if (recentOnly && !t.isRecentEligible) continue;
-      if (statusFilter && t.stateBucket !== statusFilter) continue;
+      if (statusFilter === "archived") {
+        if (!t.isCollieEnded) continue;
+      } else if (statusFilter && t.stateBucket !== statusFilter) {
+        continue;
+      }
       const titleL = String(t.displayTitle || "").toLowerCase();
       const slugL = String(t.matchSlug || "").toLowerCase();
       const briefL = String(t.rawSearchBrief || "").toLowerCase();
@@ -554,6 +617,16 @@
   }
   function searchTasksLocal(q) {
     return scoreAndFilterTasks(collectSearchableTasks(), q, { recentOnly: false });
+  }
+  function collectArchivedWorkerTasks() {
+    return collectSearchableTasks()
+      .filter((t) => t.isCollieEnded)
+      .sort((a, b) => (b.timeMs || 0) - (a.timeMs || 0))
+      .map((t) => ({
+        ...t,
+        highlightQuery: "",
+        briefSnippet: snippetAroundTerms(t.briefText, "", 78),
+      }));
   }
   let recentFindOpen = false;
   let recentFindQuery = "";
@@ -739,7 +812,7 @@
       if (!a || a.name === ROUTER) return false;
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (view === "pane" && current && a.pane_id === current) return false;
-      if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
+      if (activeWorkerKey && !wdArchiveOnly && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
       return herdStateOf(a) === "read-done";
     };
     // A worker whose last turn died on an API error has stopped for good: its
@@ -768,7 +841,7 @@
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
-      if (activeWorkerKey && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
+      if (activeWorkerKey && !wdArchiveOnly && (a.pane_id === wdPaneId || a.name === wdWorkerName)) return false;
       if (herdSeenMap()[herdPaneKey(a)] === herdSigOf(a)) return true;
       return hasNewerSameTopicTakeover(a);
     };
@@ -894,8 +967,8 @@
           if (t.action.kind === "worker") {
             href = t.action.paneId
               ? `#/p/${encodeURIComponent(t.action.paneId)}`
-              : (t.action.histId ? `#/h/${encodeURIComponent(t.action.histId)}` : "#/collie");
-            attrs = ` data-side-worker="${esc(t.action.worker)}"${t.action.paneId ? ` data-pane-id="${esc(t.action.paneId)}"` : ""}${t.action.histId ? ` data-hist-id="${esc(t.action.histId)}"` : ""}`;
+              : (!t.action.archiveOnly && t.action.histId ? `#/h/${encodeURIComponent(t.action.histId)}` : "#/collie");
+            attrs = `${t.action.worker ? ` data-side-worker="${esc(t.action.worker)}"` : ""}${t.action.paneId ? ` data-pane-id="${esc(t.action.paneId)}"` : ""}${t.action.histId ? ` data-hist-id="${esc(t.action.histId)}"` : ""}${t.action.archiveOnly ? ' data-archive-only="1"' : ""}`;
           } else if (t.action.kind === "pane") {
             href = `#/p/${encodeURIComponent(t.action.paneId)}`;
           } else if (t.action.kind === "ext") {
@@ -1119,10 +1192,15 @@
   const handleSideWorkerClick = (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
     if (ev.target.closest(".item-th-btn, .item-close-btn")) return;
-    const item = ev.target.closest("a.item[data-side-worker]");
+    const item = ev.target.closest("a.item[data-side-worker]") || ev.target.closest("a.item[data-archive-only]");
     if (!item) return;
     ev.preventDefault();
-    openWorkerFromAnywhere({ worker: item.dataset.sideWorker, paneId: item.dataset.paneId || "", histId: item.dataset.histId || "" });
+    openWorkerFromAnywhere({
+      worker: item.dataset.sideWorker || "",
+      paneId: item.dataset.paneId || "",
+      histId: item.dataset.histId || "",
+      archiveOnly: item.dataset.archiveOnly === "1",
+    });
     // Opening the worker drawer counts as viewing the pane: settle its herd cue while keeping it highlighted until closed.
     if (item.dataset.paneId) {
       markHerdSeenForPane(item.dataset.paneId);

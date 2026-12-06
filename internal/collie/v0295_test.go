@@ -72,8 +72,24 @@ func TestSuperStateSlimsEndedWorkersPreservesActiveAndShow(t *testing.T) {
 		LastReport: longEndedReport,
 		Status:     "done",
 		Ended:      true,
-		CreatedAt:  now.Add(-2 * time.Hour),
+		CreatedAt:  now.Add(-24 * time.Hour),
+		EndedAt:    now.Add(-30 * time.Minute),
 		ReportAt:   now.Add(-1 * time.Hour),
+	}
+	sup.st.Workers["wk-expired-ended"] = &Worker{
+		Name:      "wk-expired-ended",
+		Kind:      "codex",
+		Status:    "done",
+		Ended:     true,
+		CreatedAt: now.Add(-36 * time.Hour),
+		EndedAt:   now.Add(-13 * time.Hour),
+	}
+	sup.st.Workers["wk-legacy-expired"] = &Worker{
+		Name:      "wk-legacy-expired",
+		Kind:      "codex",
+		Status:    "done",
+		Ended:     true,
+		CreatedAt: now.Add(-13 * time.Hour),
 	}
 	sup.st.Workers["wk-gone"] = &Worker{
 		Name:       "wk-gone",
@@ -138,6 +154,12 @@ func TestSuperStateSlimsEndedWorkersPreservesActiveAndShow(t *testing.T) {
 	}
 	if got := byName["wk-stopped"]; got == nil || got.Task != shortStoppedTask || got.LastReport != shortStoppedReport {
 		t.Fatalf("short stopped worker must stay intact without ellipsis: got=%+v", got)
+	}
+	if byName["wk-expired-ended"] != nil {
+		t.Fatalf("worker ended >12h ago must be omitted from /api/super: got=%+v", byName["wk-expired-ended"])
+	}
+	if byName["wk-legacy-expired"] != nil {
+		t.Fatalf("legacy ended worker created >12h ago without EndedAt must be omitted from /api/super: got=%+v", byName["wk-legacy-expired"])
 	}
 
 	// 2) Underlying store remains 100% lossless (no in-place mutation)

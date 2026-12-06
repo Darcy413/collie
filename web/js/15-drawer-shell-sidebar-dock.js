@@ -9,6 +9,7 @@
   let wdPaneId = "";
   let wdWorkerName = "";
   let wdHistId = "";
+  let wdArchiveOnly = false;
   let wdFromThread = "";
   let wdTaskTitle = "";
   let wdTaskNote = "";
@@ -1100,6 +1101,7 @@
       worker: wdWorkerName || "",
       paneId: wdPaneId || "",
       histId: wdHistId || "",
+      ...(wdArchiveOnly ? { archiveOnly: true } : {}),
       fromThreadRoot: wdFromThread || "",
       title: wdTaskTitle || "",
       note: wdTaskNote || "",
@@ -1323,6 +1325,7 @@
         worker: entry.worker || "",
         paneId: entry.paneId || "",
         histId: entry.histId || "",
+        archiveOnly: !!entry.archiveOnly,
         fromThreadRoot: entry.fromThreadRoot || "",
         title: entry.title || "",
         note: entry.note || "",

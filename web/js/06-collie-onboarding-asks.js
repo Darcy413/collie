@@ -3072,6 +3072,12 @@
     if (!a || a.id === "wd-popout" || a.closest?.("#worker-drawer")) return null;
     const href = a.getAttribute?.("href") || "";
     const directWorker = String(a.dataset?.openWorker || a.dataset?.sideWorker || a.dataset?.railWorker || a.dataset?.worker || a.dataset?.tdWorker || a.dataset?.npWorker || "").trim();
+    const archiveOnly = a.dataset?.archiveOnly === "1";
+    if (archiveOnly) {
+      const histId = String(a.dataset?.histId || "").trim()
+        || (href.startsWith("#/h/") ? decodeURIComponent(href.slice(4)).trim() : "");
+      if (histId) return { worker: directWorker !== ROUTER ? directWorker : "", paneId: "", histId, archiveOnly: true };
+    }
     if (directWorker && directWorker !== ROUTER) {
       const paneId = String(a.dataset?.paneId || a.dataset?.railPane || "").trim()
         || (href.startsWith("#/p/") ? decodeURIComponent(href.slice(4)).trim() : "")
@@ -3121,7 +3127,7 @@
     const ret = (fromThreadRoot || a.closest?.("#thread-drawer")) && activeThreadRoot ? captureThreadReturnTo() : null;
     const retOpt = ret ? { returnTo: ret } : {};
     ev.preventDefault();
-    openWorkerDrawer({ worker: target.worker, paneId: target.paneId, histId: target.histId, fromThreadRoot, ...retOpt });
+    openWorkerDrawer({ worker: target.worker, paneId: target.paneId, histId: target.histId, archiveOnly: !!target.archiveOnly, fromThreadRoot, ...retOpt });
     return true;
   }
 

@@ -311,7 +311,7 @@ func TestSuperStopCloseErrorPreservesTrackingAndAllowsRetry(t *testing.T) {
 
 		sp.mu.Lock()
 		wk := sp.st.Workers["wk-codex"]
-		if wk.Stopped || wk.Ended || wk.Status != "done" || wk.WorkspaceID != "w20" || wk.PaneID != "w20:p1" || wk.IdleSince == nil {
+		if wk.Stopped || wk.Ended || !wk.EndedAt.IsZero() || wk.Status != "done" || wk.WorkspaceID != "w20" || wk.PaneID != "w20:p1" || wk.IdleSince == nil {
 			sp.mu.Unlock()
 			t.Fatalf("failed close must preserve tracking info & non-stopped state, got %+v", wk)
 		}
@@ -335,7 +335,7 @@ func TestSuperStopCloseErrorPreservesTrackingAndAllowsRetry(t *testing.T) {
 		}
 		sp.mu.Lock()
 		wk2 := sp.st.Workers["wk-codex"]
-		if !wk2.Stopped || !wk2.Ended || wk2.Status != "gone" || wk2.PaneID != "" || wk2.WorkspaceID != "" || len(wk2.WorkspaceHistory) != 0 {
+		if !wk2.Stopped || !wk2.Ended || wk2.EndedAt.IsZero() || wk2.Status != "gone" || wk2.PaneID != "" || wk2.WorkspaceID != "" || len(wk2.WorkspaceHistory) != 0 {
 			sp.mu.Unlock()
 			t.Fatalf("after successful retry: worker = %+v", wk2)
 		}

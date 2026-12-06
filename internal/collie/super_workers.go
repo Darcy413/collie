@@ -473,12 +473,13 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			if isCLIAuthErr {
 				errText = formatWorkerCLIAuthError(canon)
 			}
-			w.Status, w.Ended, w.Note = "failed", true, errText
+			w.Status, w.Note = "failed", errText
 			w.LastError = clip(strings.TrimSpace(errText), 200)
 			if w.Session == "" {
 				w.StartupFailed = true
 			}
 			now := time.Now()
+			w.markEnded(now)
 			w.IdleSince = &now
 			sp.changed()
 			sp.mu.Unlock()

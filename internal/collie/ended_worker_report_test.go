@@ -382,7 +382,7 @@ function createHarness() {
   };
   const wdDrawer = getEl("#worker-drawer");
   wdDrawer.hidden = true;
-  for (const s of ["#wd-thread", "#wd-popout", "#wd-title", "#wd-status", "#wd-summary", "#wd-summary-text", "#wd-live", "#wd-gone", "#app", "#super-thread"]) {
+  for (const s of ["#wd-thread", "#wd-popout", "#wd-mp-popout", "#wd-title", "#wd-status", "#wd-summary", "#wd-summary-text", "#wd-live", "#wd-gone", "#wd-peek-note", "#wd-composer", "#wd-interject-btn", "#wd-interrupt", "#wd-stop-session", "#app", "#super-thread"]) {
     getEl(s);
   }
 
@@ -804,6 +804,126 @@ const FULL_ERR = "Error prefix: " + "e".repeat(260) + " FULL_ERROR_TAIL_VERIFIED
     await p1;
     assert.equal(H.T.getHist().length, 1, "stale older loadHistory() response must not clobber newer hist");
     assert.equal(H.T.getHist()[0].id, "h-fresh");
+  }
+
+  // ─── Case 8: >12h archive-only Collie worker opens in read-only drawer without supW or #/h/... popout ───
+  {
+    const H = createHarness();
+    H.T.setView("collie");
+    H.T.quietOnboarding();
+    H.T.setState({ agents: [], shells: [], machines: [] });
+    H.T.setSup({ router: { status: "idle", alive: true }, workers: [], entries: [] });
+    H.T.setHist([
+      {
+        id: "h-ancient-1", name: "db-migrate", label: "数据库分库迁移", created_by: "collie",
+        kind: "claude", model: "opus", effort: "high", session: "sess-ancient-1",
+        cwd: "/tmp/db-repo", ended: "2026-12-01T08:00:00Z",
+      },
+    ]);
+    H.setFetch((u) => {
+      if (u.includes("/api/transcript") && u.includes("sess-ancient-1")) {
+        return Promise.resolve(H.mkResp({
+          messages: [
+            { kind: "user", turn_id: "t1", text: "Migrate shard tables" },
+            { kind: "assistant", turn_id: "t1", phase: "final", text: "ANCIENT_ARCHIVE_TRANSCRIPT_OK" },
+          ],
+          earlier: 0,
+        }));
+      }
+      return Promise.resolve(H.mkResp({ ok: true }));
+    });
+    H.T.openWorkerDrawer({ worker: "db-migrate", histId: "h-ancient-1", archiveOnly: true, immediate: true });
+    await H.flushMicrotasks();
+    assert.ok(H.getEl("#wd-thread").innerHTML.includes("ANCIENT_ARCHIVE_TRANSCRIPT_OK"), "archive-only worker renders full transcript via /api/transcript");
+    assert.equal(H.getEl("#wd-title").textContent, "数据库分库迁移", "drawer header uses archived worker label");
+    assert.ok(H.getEl("#wd-status").innerHTML.includes("已归档"), "drawer status shows Archived label for archive-only run");
+    assert.equal(H.getEl("#wd-peek-note").textContent, "任务已结束 · 只读记录", "drawer footer stays read-only");
+    assert.equal(H.getEl("#wd-composer").hidden, true, "archive-only drawer hides composer");
+    assert.equal(H.getEl("#wd-interject-btn").hidden, true, "archive-only drawer hides interject button");
+    assert.equal(H.getEl("#wd-mp-popout").hidden, true, "archive-only drawer hides #/h/... popout link");
+    assert.equal(H.getEl("#wd-popout").hidden, true, "archive-only drawer hides inline popout link");
+    H.T.closeWorkerDrawer({ immediate: true });
+  }
+
+  // ─── Case 9: Earlier archived run of a currently LIVE same-name worker stays isolated & never leaks live report on 404 ───
+  {
+    const H = createHarness();
+    H.T.setView("collie");
+    H.T.quietOnboarding();
+    H.T.setState({
+      agents: [{ pane_id: "w9:p1", name: "audit-worker", label: "当前运行中审计", kind: "claude", is_agent: true, status: "working", cwd: "/tmp/proj" }],
+      shells: [], machines: [],
+    });
+    H.T.setSup({
+      router: { status: "idle", alive: true },
+      workers: [{
+        name: "audit-worker", label: "当前运行中审计", pane_id: "w9:p1", kind: "claude",
+        cwd: "/tmp/proj", status: "working", ended: false, session: "sess-live-run",
+        last_report: "LIVE_RUN_SECRET_REPORT",
+      }],
+      entries: [],
+    });
+    H.T.setHist([
+      {
+        id: "h-old-audit", name: "audit-worker", label: "上周审计归档", created_by: "collie",
+        kind: "claude", session: "sess-old-audit", cwd: "/tmp/proj", ended: "2026-12-01T00:00:00Z",
+      },
+    ]);
+    H.setFetch((u) => {
+      if (u.includes("/api/transcript") && u.includes("sess-old-audit")) {
+        return Promise.resolve(H.mkResp({ error: "transcript not found" }, 404));
+      }
+      if (u.includes("/api/super/worker/audit-worker")) {
+        return Promise.resolve(H.mkResp({
+          worker: {
+            name: "audit-worker", kind: "claude", cwd: "/tmp/proj", status: "working", ended: false,
+            session: "sess-live-run", last_report: "LIVE_RUN_SECRET_REPORT",
+          },
+        }));
+      }
+      return Promise.resolve(H.mkResp({ sessions: [] }));
+    });
+    H.T.openWorkerDrawer({ worker: "audit-worker", histId: "h-old-audit", archiveOnly: true, immediate: true });
+    await H.flushMicrotasks(12);
+    const ctxNow = H.T.resolveWorkerContext();
+    assert.equal(ctxNow.livePaneId, "", "archive-only open must NOT attach to live pane of same name");
+    assert.equal(ctxNow.supW, null, "archive-only open must NOT bind to mismatched live supW");
+    assert.equal(H.getEl("#wd-title").textContent, "上周审计归档", "uses archived run title, not live worker label");
+    assert.equal(H.getEl("#wd-thread").innerHTML.includes("LIVE_RUN_SECRET_REPORT"), false, "404 fallback must NEVER leak newer/live run report when sessions mismatch");
+    H.T.closeWorkerDrawer({ immediate: true });
+  }
+
+  // ─── Case 10: >12h un-reused archive-only worker still falls back to /api/super/worker when session matches ───
+  {
+    const H = createHarness();
+    H.T.setView("collie");
+    H.T.quietOnboarding();
+    H.T.setState({ agents: [], shells: [], machines: [] });
+    H.T.setSup({ router: { status: "idle", alive: true }, workers: [], entries: [] });
+    H.T.setHist([
+      {
+        id: "h-ancient-404", name: "old-report-only", label: "旧任务兜底报告", created_by: "collie",
+        kind: "claude", session: "sess-ancient-404", cwd: "/tmp/proj", ended: "2026-12-01T00:00:00Z",
+      },
+    ]);
+    H.setFetch((u) => {
+      if (u.includes("/api/transcript") && u.includes("sess-ancient-404")) {
+        return Promise.resolve(H.mkResp({ error: "transcript not found" }, 404));
+      }
+      if (u.includes("/api/super/worker/old-report-only")) {
+        return Promise.resolve(H.mkResp({
+          worker: {
+            name: "old-report-only", kind: "claude", cwd: "/tmp/proj", status: "done", ended: true,
+            session: "sess-ancient-404", last_report: "ANCIENT_MATCHED_SESSION_REPORT",
+          },
+        }));
+      }
+      return Promise.resolve(H.mkResp({ sessions: [] }));
+    });
+    H.T.openWorkerDrawer({ worker: "old-report-only", histId: "h-ancient-404", archiveOnly: true, immediate: true });
+    await H.flushMicrotasks(12);
+    assert.ok(H.getEl("#wd-thread").innerHTML.includes("ANCIENT_MATCHED_SESSION_REPORT"), ">12h archive-only worker with matching backend session renders full fallback report on 404");
+    H.T.closeWorkerDrawer({ immediate: true });
   }
 
   console.log("ALL_ENDED_WORKER_REPORT_TESTS_OK");
