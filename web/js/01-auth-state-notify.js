@@ -638,6 +638,7 @@
   function clearUnreadMarker() {
     if (sessionUnreadMarkerId) unreadSepDirty = true;
     sessionUnreadMarkerId = "";
+    skippedUnreadReturn = null;
     if (collieInitialAnchor?.mode === "unread" || collieInitialAnchor?.mode === "unread-auto") cancelInitialAnchor();
     if (activeCollieRestore?.unreadSep) activeCollieRestore = null;
   }
@@ -645,6 +646,7 @@
     cancelInitialAnchor();
     activeCollieRestore = null;
     unreadAnchorApplied = false;
+    skippedUnreadReturn = null;
     if (clearMarker) sessionUnreadMarkerId = "";
     renderSuper(noAnim ? { unreadAnchor: true, noEnterAnim: true } : { unreadAnchor: true });
   }
@@ -1882,6 +1884,7 @@
   let readCursorId = "";
   let serverReadCursorId = "";
   let sessionUnreadMarkerId = "";
+  let skippedUnreadReturn = null; // { anchorId, anchorOffset, unreadFirstId, fromAnchorWin, returning: false }
   let unreadAnchorApplied = false;
   let pendingUnreadAnchorOnVisible = false;
   let readSyncTimer = 0;
@@ -1933,6 +1936,8 @@
     }
     if (srvN > prevReadN && sessionUnreadMarkerId && entryIdNum(sessionUnreadMarkerId) <= entryIdNum(readCursorId) && computeUnreadInfo(entries, readCursorId).count === 0) {
       clearUnreadMarker();
+    } else if (srvN > prevReadN && skippedUnreadReturn && computeUnreadInfo(entries, readCursorId).count === 0) {
+      skippedUnreadReturn = null;
     }
   }
   function sendChatReadNow(entryId, keepalive = false) {
