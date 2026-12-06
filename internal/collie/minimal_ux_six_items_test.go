@@ -225,10 +225,10 @@ for (const [name, html] of [["web/index.html", htmlSrc], ["docs/demo/index.html"
   );
   assert.ok(!html.includes('id="collie-menu-btn"') && !html.includes('id="collie-menu"'), name + ": topbar overflow menu removed");
 
-  // Item 2: Automation has strictly 3 tabs; unified Settings has strictly 3 tabs
+  // Item 2: Automation has strictly 4 tabs (memory/timers/inbox/integrations); unified Settings has strictly 3 tabs
   const autoTabs = html.match(/<div class="tabs" id="auto-tabs">([\s\S]*?)<\/div>/);
   assert.ok(autoTabs, name + ": #auto-tabs must exist");
-  assert.deepEqual([...autoTabs[1].matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]), ["memory", "timers", "integrations"], name + ": #auto-tabs strictly memory/timers/integrations");
+  assert.deepEqual([...autoTabs[1].matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]), ["memory", "timers", "inbox", "integrations"], name + ": #auto-tabs strictly memory/timers/inbox/integrations");
   const prefsTabs = html.match(/<div class="tabs" id="prefs-tabs"[^>]*>([\s\S]*?)<\/div>/);
   assert.ok(prefsTabs, name + ": #prefs-tabs must exist");
   assert.deepEqual([...prefsTabs[1].matchAll(/data-prefs-tab="([^"]+)"/g)].map((m) => m[1]), ["collie", "notify", "appearance"], name + ": #prefs-tabs strictly collie/notify/appearance");

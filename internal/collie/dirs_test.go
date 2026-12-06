@@ -465,11 +465,11 @@ assert.match(appJs, /enhanceDirInput\(cwdInput/, "launcher #l-cwd must use unifi
 assert.doesNotMatch(html, /<select[^>]*data-native/, "no HTML select may opt out of custom dropdown");
 assert.doesNotMatch(appJs, /<select[^>]*data-native/, "no dynamic JS select may opt out of custom dropdown");
 
-// 3b. Automation 3-tab contracts (memory, timers, integrations) & Unified 3-tab Settings (collie, notify, appearance):
+// 3b. Automation 4-tab contracts (memory, timers, inbox, integrations) & Unified 3-tab Settings (collie, notify, appearance):
 const tabsMatch = html.match(/<div class="tabs" id="auto-tabs">([\s\S]*?)<\/div>/);
 assert.ok(tabsMatch, "auto-tabs must exist");
 const tabKeys = [...tabsMatch[1].matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
-assert.deepEqual(tabKeys, ["memory", "timers", "integrations"], "auto-tabs must contain strictly memory, timers, integrations");
+assert.deepEqual(tabKeys, ["memory", "timers", "inbox", "integrations"], "auto-tabs must contain strictly memory, timers, inbox, integrations");
 const prefsTabsMatch = html.match(/<div class="tabs" id="prefs-tabs"[^>]*>([\s\S]*?)<\/div>/);
 assert.ok(prefsTabsMatch, "prefs-tabs must exist in unified settings");
 const prefsTabKeys = [...prefsTabsMatch[1].matchAll(/data-prefs-tab="([^"]+)"/g)].map((m) => m[1]);
