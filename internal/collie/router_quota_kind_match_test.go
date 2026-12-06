@@ -508,7 +508,7 @@ const vm = require("vm");
 const assert = require("assert");
 
 const files = [
-  ["web/quota.js", "web/cache.js", "web/js/06-collie-onboarding-asks.js", "web/js/03-collie-header.js"],
+  ["web/quota.js", "web/cache.js", "web/js/06-collie-asks-compose.js", "web/js/03-collie-header.js"],
   ["docs/demo/quota.js", "docs/demo/cache.js", "docs/demo/app.js", "docs/demo/app.js"],
 ];
 
