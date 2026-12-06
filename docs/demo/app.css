@@ -62,7 +62,7 @@
   --swatch-cobalt: #1d4ed8;
   --swatch-pine: #156f49;
   --swatch-ink: #18181b;
-  --pin: #475569;
+  --pin: #1f1f1d;
   --pin-bar-bg: #f7f7f6;
   --pin-bar-bg-hover: #f1f1ef;
   --pin-bar-line: rgba(17, 17, 17, .07);
@@ -208,7 +208,7 @@
     --swatch-cobalt: #6ea8fe;
     --swatch-pine: #4eb889;
     --swatch-ink: #dcdcd9;
-    --pin: #8f9fb3;
+    --pin: #e2e2df;
     --pin-bar-bg: #18181c;
     --pin-bar-bg-hover: #1e1e23;
     --pin-bar-line: rgba(255, 255, 255, .075);
@@ -301,7 +301,7 @@
   --swatch-cobalt: #6ea8fe;
   --swatch-pine: #4eb889;
   --swatch-ink: #dcdcd9;
-  --pin: #8f9fb3;
+  --pin: #e2e2df;
   --pin-bar-bg: #18181c;
   --pin-bar-bg-hover: #1e1e23;
   --pin-bar-line: rgba(255, 255, 255, .075);
@@ -1755,8 +1755,10 @@ html.is-idle .working-row .wk-t {
 .msg-acts button:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
 .msg-acts .act-sep { width: 1px; height: 12px; margin: 0 2px; background: var(--line-2); opacity: .72; flex: none; pointer-events: none; }
 .msg-acts button.pin-btn svg { stroke-width: 1.6; }
+.msg-acts button.pin-btn .pin-body { fill: transparent; transition: fill .16s ease; }
 .msg-acts button.pin-btn.on { color: var(--pin); }
-.msg-acts button.pin-btn.on .pin-body { fill: color-mix(in srgb, currentColor 18%, transparent); }
+.msg-acts button.pin-btn.on:hover { color: var(--fg); }
+.msg-acts button.pin-btn.on .pin-body { fill: currentColor; }
 .msg-acts button.focus-btn.active { color: var(--fg); background: var(--bg-3); }
 .msg-acts svg { width: 15.5px; height: 15.5px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .msg-acts .t { margin-left: 10px; font-size: 12px; font-variant-numeric: tabular-nums; opacity: .82; }
@@ -2290,7 +2292,7 @@ html.is-idle .working-row .wk-t {
   font-size: 11.5px; font-weight: 500; line-height: 16px; color: var(--pin); user-select: none;
 }
 .pin-ind svg { width: 13px; height: 13px; stroke-width: 1.6; }
-.pin-ind .pin-body { fill: none; }
+.pin-ind .pin-body { fill: currentColor; }
 #v-collie .mine > .pin-ind { align-self: flex-end; margin: 0 2px 4px; }
 .src-badge {
   display: inline-flex; align-items: center; gap: 4.5px; max-width: min(100%, 300px); min-block-size: 22px;
@@ -2481,6 +2483,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .reply-ack-inline:focus-visible { outline-color: Highlight; }
   .downvote-btn.on { color: Highlight; }
   .downvote-btn.on .dv-ico .dv-seam { stroke: Canvas; }
+  .msg-acts button.pin-btn.on, .pin-ind { color: Highlight; }
   .msg-acts button.dv-note-btn { color: LinkText; }
   .msg-acts button.dv-note-btn:focus-visible,
   #v-collie :is(a.re[href], button.re):focus-visible { outline-color: Highlight; }

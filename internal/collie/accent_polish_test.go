@@ -67,6 +67,13 @@ assert.ok(
   cssBlock(".msg-acts button.pin-btn svg").includes("stroke-width: 1.6"),
   "all site-wide pin SVG icons must share unified 1.6 linear stroke-width"
 );
+assert.ok(
+  cssBlock(".msg-acts button.pin-btn .pin-body").includes("fill: transparent") &&
+  cssBlock(".msg-acts button.pin-btn.on .pin-body").includes("fill: currentColor") &&
+  cssBlock(".msg-acts button.pin-btn.on:hover").includes("color: var(--fg)") &&
+  cssBlock(".pin-ind .pin-body").includes("fill: currentColor"),
+  "unpinned pin icon must stay hollow while pinned button and indicator use solid currentColor fill with crisp hover"
+);
 assert.ok(cssSrc.includes(".msg-acts .act-sep"), "message action bar must include subtle group divider .act-sep");
 assert.ok(cssSrc.includes("@supports (-webkit-touch-callout: none)"), "iPadOS/iOS WebKit scroll-clip guard must exist");
 assert.ok(
@@ -129,6 +136,25 @@ for (const preset of ["cobalt", "pine", "ink"]) {
   checkPaletteContrast(preset + " light", cssBlock(':root[data-accent="' + preset + '"]'), "#ffffff", "#f7f7f6");
   checkPaletteContrast(preset + " dark", cssBlock(':root[data-theme="dark"][data-accent="' + preset + '"]'), "#111113", "#151518");
 }
+
+function extractPinToken(block, label) {
+  const m = block.match(/--pin:\s*(#[0-9a-fA-F]{6})\s*;/);
+  assert.ok(m, label + " missing --pin hex token");
+  return m[1].toLowerCase();
+}
+function isNeutralMono(hex) {
+  const [r, g, b] = hexToRgb(hex).map((c) => Math.round(c * 255));
+  return Math.max(r, g, b) - Math.min(r, g, b) <= 8;
+}
+const pinLight = extractPinToken(cssBlock(":root"), "light :root");
+const pinSysDark = extractPinToken(cssBlock(':root:not([data-theme="light"])'), "system dark");
+const pinDark = extractPinToken(cssBlock(':root[data-theme="dark"]'), "explicit dark");
+assert.equal(pinSysDark, pinDark, "system dark and explicit dark --pin tokens must stay identical");
+assert.ok(isNeutralMono(pinLight), "light --pin must stay monochrome ink, got " + pinLight);
+assert.ok(isNeutralMono(pinDark), "dark --pin must stay monochrome graphite white, got " + pinDark);
+assert.ok(contrast(pinLight, "#ffffff") >= 10 && contrast(pinLight, "#f7f7f6") >= 10, "light --pin contrast must be >= 10:1");
+assert.ok(contrast(pinDark, "#111113") >= 10 && contrast(pinDark, "#151518") >= 10, "dark --pin contrast must be >= 10:1");
+assert.ok(relLum(pinDark) > relLum("#858580") * 2.5, "dark --pin must clearly stand out from unpinned --fg-3");
 
 // ─── 2. Live DOM / JS behavior tests ───
 function makeClassList() {
