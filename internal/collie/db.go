@@ -1125,6 +1125,33 @@ func newFlushCache() *flushCache {
 	}
 }
 
+func (c *flushCache) ensureMaps() {
+	if c == nil {
+		return
+	}
+	if c.kv == nil {
+		c.kv = map[string]string{}
+	}
+	if c.triggers == nil {
+		c.triggers = map[string]string{}
+	}
+	if c.threads == nil {
+		c.threads = map[string]string{}
+	}
+	if c.workers == nil {
+		c.workers = map[string]string{}
+	}
+	if c.entries == nil {
+		c.entries = map[string]string{}
+	}
+	if c.timers == nil {
+		c.timers = map[string]string{}
+	}
+	if c.search == nil {
+		c.search = map[string]string{}
+	}
+}
+
 func (c *flushCache) prune(st *State) {
 	if c == nil || st == nil {
 		return
@@ -1218,9 +1245,17 @@ func saveState(db *sql.DB, st *State, deletedTimers []string) error {
 }
 
 func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flushCache) error {
+	_, err := saveStateCachedWithSearchDelta(db, st, deletedTimers, cache)
+	return err
+}
+
+func saveStateCachedWithSearchDelta(db *sql.DB, st *State, deletedTimers []string, cache *flushCache) (map[string]string, error) {
+	if cache != nil {
+		cache.ensureMaps()
+	}
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	js := func(v any) string { b, _ := json.Marshal(v); return string(b) }
@@ -1479,10 +1514,10 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 	closeStmts()
 	kvStmt, trigStmt, threadStmt, workerStmt, entryStmt, timerStmt, delTimerStmt = nil, nil, nil, nil, nil, nil, nil
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
 	if cache != nil {
 		for k, v := range nextKV {
@@ -1513,7 +1548,7 @@ func saveStateCached(db *sql.DB, st *State, deletedTimers []string, cache *flush
 			delete(cache.timers, id)
 		}
 	}
-	return nil
+	return nextSearch, nil
 }
 
 // threadHistory reads older triggers of a thread straight from the DB, for

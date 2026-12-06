@@ -47,6 +47,7 @@ const (
 	peerGuardTagPrefix     = "[狗友来信 · "
 	peerNotifyFoldRunes    = 260
 	peerNotifyPreviewRunes = 160
+	peerSummaryCacheTTL    = 5 * time.Second
 
 	// Stable machine-readable error codes surfaced to the web UI (and any
 	// other client) so the loopback-card guidance can be localized instead of
@@ -421,6 +422,11 @@ type PeerManager struct {
 	pollRetry429        time.Duration
 	pollPausedInterval  time.Duration
 	pollBackoffBase     time.Duration
+	summaryCache        PeersSummary
+	summaryCached       bool
+	summaryCachedAt     time.Time
+	summaryGen          uint64
+	summaryTTL          time.Duration // optional test override; defaults to peerSummaryCacheTTL
 }
 
 func newPeerManager(sp *Super, db *sql.DB, secrets *SecretStore) *PeerManager {
@@ -1033,6 +1039,7 @@ func (pm *PeerManager) UpdateSettingsFull(enabled *bool, hubName *string, defaul
 	pm.mu.Lock()
 	if enabled != nil {
 		pm.enabled = *enabled
+		pm.invalidateSummaryCacheLocked()
 	}
 	if hubName != nil {
 		n := strings.TrimSpace(*hubName)
@@ -1098,8 +1105,33 @@ func (pm *PeerManager) UpdateSettingsFull(enabled *bool, hubName *string, defaul
 	return curName, curBio, curEnabled, curMode, nil
 }
 
+func (pm *PeerManager) summaryCacheTTL() time.Duration {
+	if pm != nil && pm.summaryTTL > 0 {
+		return pm.summaryTTL
+	}
+	return peerSummaryCacheTTL
+}
+
+func (pm *PeerManager) invalidateSummaryCacheLocked() {
+	pm.summaryCached = false
+	pm.summaryGen++
+}
+
+func (pm *PeerManager) invalidateSummaryCache() {
+	if pm == nil {
+		return
+	}
+	pm.mu.Lock()
+	pm.invalidateSummaryCacheLocked()
+	pm.mu.Unlock()
+}
+
 func (pm *PeerManager) notifyChanged() {
-	if pm != nil && pm.sp != nil {
+	if pm == nil {
+		return
+	}
+	pm.invalidateSummaryCache()
+	if pm.sp != nil {
 		pm.sp.mu.Lock()
 		pm.sp.changed()
 		pm.sp.mu.Unlock()
@@ -1539,6 +1571,9 @@ func (pm *PeerManager) savePeer(p *Peer) error {
 			updated_at=excluded.updated_at`,
 		p.ID, p.HubID, p.Name, p.Note, avatar, string(addrsJSON), p.Mode, p.Status, linkMode, p.InboundHash, p.ProtocolVer,
 		p.LastOKAt, p.LastActiveAt, p.CreatedAt, p.UpdatedAt)
+	if err == nil {
+		pm.invalidateSummaryCache()
+	}
 	return err
 }
 
@@ -1691,21 +1726,37 @@ func (pm *PeerManager) ListViews() ([]PeerView, error) {
 }
 
 func (pm *PeerManager) Summary() PeersSummary {
-	_, _, enabled := pm.Identity()
+	if pm == nil {
+		return PeersSummary{}
+	}
+	now := pm.now()
+	ttl := pm.summaryCacheTTL()
+	pm.mu.Lock()
+	if pm.summaryCached && !now.Before(pm.summaryCachedAt) && now.Sub(pm.summaryCachedAt) < ttl {
+		s := pm.summaryCache
+		pm.mu.Unlock()
+		return s
+	}
+	enabled := pm.enabled
+	gen := pm.summaryGen
+	pm.mu.Unlock()
+
 	s := PeersSummary{Enabled: enabled}
 	list, err := pm.ListPeers()
 	if err != nil {
 		return s
 	}
-	cutoff := pm.now().Add(-15 * time.Minute).Unix()
+	cutoff := now.Add(-15 * time.Minute).Unix()
 	s.Total = len(list)
+	pm.mu.Lock()
+	s.Enabled = pm.enabled
 	for _, p := range list {
 		switch p.Status {
 		case "active":
 			s.Active++
 			mode := normalizePeerLinkMode(p.LinkMode)
 			if mode == peerLinkPullServer || mode == peerLinkPullClient {
-				if pm.isPullOnline(p.ID) {
+				if pm.isPullOnlineLocked(p.ID, now) {
 					s.Online++
 				}
 			} else if p.LastOKAt >= cutoff {
@@ -1721,6 +1772,12 @@ func (pm *PeerManager) Summary() PeersSummary {
 			s.PendingOutgoing++
 		}
 	}
+	if pm.summaryGen == gen {
+		pm.summaryCache = s
+		pm.summaryCachedAt = now
+		pm.summaryCached = true
+	}
+	pm.mu.Unlock()
 	return s
 }
 
@@ -3044,6 +3101,7 @@ func (pm *PeerManager) ApprovePeer(ctx context.Context, id, nameOverride, modeOv
 		if err := tx.Commit(); err != nil {
 			return nil, http.StatusInternalServerError, fmt.Errorf("激活好友状态失败：%w", err)
 		}
+		pm.invalidateSummaryCache()
 
 		p.Status = "active"
 		p.LastOKAt = nowUnix
@@ -3287,6 +3345,7 @@ func (pm *PeerManager) RejectPeer(ctx context.Context, id string, block bool) (b
 	delete(pm.lastPollAt, p.ID)
 	delete(pm.lastPollDBSync, p.ID)
 	delete(pm.clientPollOnline, p.ID)
+	pm.invalidateSummaryCacheLocked()
 	pm.mu.Unlock()
 	reason := "rejected"
 	if block {
@@ -3425,6 +3484,7 @@ func (pm *PeerManager) UpdatePeer(ctx context.Context, id string, name, mode, st
 			pm.closePollWaiter(p.ID)
 			pm.mu.Lock()
 			delete(pm.lastPollAt, p.ID)
+			pm.invalidateSummaryCacheLocked()
 			pm.mu.Unlock()
 		}
 		pm.reconcilePollers()
@@ -3488,6 +3548,7 @@ func (pm *PeerManager) RevokePeer(ctx context.Context, id string, block bool) (b
 	delete(pm.lastPollAt, p.ID)
 	delete(pm.lastPollDBSync, p.ID)
 	delete(pm.clientPollOnline, p.ID)
+	pm.invalidateSummaryCacheLocked()
 	pm.mu.Unlock()
 	reason := "revoked"
 	if block {
@@ -3554,6 +3615,7 @@ func (pm *PeerManager) ReloadAfterImport() {
 	}
 	pm.mu.Lock()
 	pm.initIdentity()
+	pm.invalidateSummaryCacheLocked()
 	pm.mu.Unlock()
 	pm.reconcilePollers()
 	pm.notifyChanged()
@@ -3576,6 +3638,7 @@ func (pm *PeerManager) HandleRemoteRevoke(p *Peer, reason string) error {
 	delete(pm.lastPollAt, p.ID)
 	delete(pm.lastPollDBSync, p.ID)
 	delete(pm.clientPollOnline, p.ID)
+	pm.invalidateSummaryCacheLocked()
 	pm.mu.Unlock()
 	pm.reconcilePollers()
 	if pm.sp != nil {
@@ -3943,6 +4006,7 @@ func (pm *PeerManager) handleInboundWithOpts(p *Peer, msg PeerInboxPayload, opts
 	p.Avatar = msgAvatar
 	_, _ = pm.db.Exec(`UPDATE peers SET last_ok_at=?, last_active_at=?, updated_at=?, avatar=? WHERE id=?`,
 		nowUnix, nowUnix, nowUnix, msgAvatar, p.ID)
+	pm.invalidateSummaryCache()
 
 	subject := msg.Subject
 	if subject == "" {
@@ -4204,6 +4268,7 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 		}
 		nowUnix := now.Unix()
 		_, _ = pm.db.Exec(`UPDATE peers SET last_active_at=?, updated_at=? WHERE id=?`, nowUnix, nowUnix, p.ID)
+		pm.invalidateSummaryCache()
 
 		var entryID string
 		if pm.sp != nil {
@@ -4295,6 +4360,7 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 				_, _ = pm.db.Exec(`UPDATE peers SET addrs=?, last_ok_at=?, last_active_at=?, updated_at=? WHERE id=?`,
 					string(addrsJSON), nowUnix, nowUnix, nowUnix, p.ID)
 			}
+			pm.invalidateSummaryCache()
 
 			var entryID string
 			if pm.sp != nil {
