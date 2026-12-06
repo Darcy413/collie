@@ -1597,51 +1597,29 @@
   }
 
   // ─── Custom Collie Minimal Popover Menus (Viewport-Aware + Full-Width Trigger Sync) ───
-  const supportsPeerNativeAnchor = () =>
-    typeof CSS !== "undefined" &&
-    typeof CSS.supports === "function" &&
-    CSS.supports("position-area: block-end") &&
-    CSS.supports("width: anchor-size(width)");
+  const supportsPeerNativeAnchor = () => supportsNativeAnchorPositioning({ anchorSize: true });
 
   const supportsFocusGroup = () =>
     typeof HTMLElement !== "undefined" && "focusGroup" in HTMLElement.prototype;
 
   function positionPeerPopoverFallback(pop, triggerEl, matchWidth, alignStart) {
-    if (!pop || !triggerEl) return;
-    const tr = triggerEl.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 860;
-    const margin = 10;
-    const gap = 5;
-    if (matchWidth) {
-      const w = Math.min(Math.round(tr.width), vw - margin * 2);
-      pop.style.width = `${w}px`;
-      pop.style.minWidth = `${w}px`;
-      pop.style.maxWidth = `${w}px`;
-    } else {
-      pop.style.removeProperty("width");
-      pop.style.removeProperty("min-width");
-      pop.style.removeProperty("max-width");
-    }
-    const pr = pop.getBoundingClientRect();
-    const pw = pr.width || (matchWidth ? tr.width : (pop.classList.contains("is-narrow") ? 180 : 272));
-    const ph = pr.height || 180;
-    let left = (matchWidth || alignStart) ? tr.left : (tr.right - pw);
-    left = Math.max(margin, Math.min(left, vw - pw - margin));
-    let top = tr.bottom + gap;
-    if (top + ph > vh - margin && tr.top - gap - ph >= margin) {
-      top = tr.top - ph - gap;
-    }
-    top = Math.max(margin, Math.min(top, vh - ph - margin));
-    pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(top)}px`;
+    anchorPopover(pop, triggerEl, {
+      align: (matchWidth || alignStart) ? "start" : "end",
+      gap: 5,
+      margin: 10,
+      fallbackVW: 1280,
+      fallbackVH: 860,
+      matchTriggerWidth: !!matchWidth,
+      clearWidthProps: !matchWidth,
+      measureRect: true,
+      estWidth: pop?.classList?.contains?.("is-narrow") ? 180 : 272,
+      estHeight: 180,
+      clampTop: true,
+    });
   }
 
   function clearPeerPopoverInlinePos(pop) {
-    if (!pop) return;
-    for (const k of ["left", "top", "width", "min-width", "max-width"]) {
-      try { pop.style.removeProperty(k); } catch {}
-    }
+    clearPopoverAnchorStyles(pop, ["left", "top", "width", "min-width", "max-width"]);
   }
 
   function isPeerTriggerFullWidth(triggerEl) {

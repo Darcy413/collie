@@ -629,27 +629,27 @@
     return true;
   }
   function supportsWdMoreAnchor() {
-    return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area: block-end");
+    return supportsNativeAnchorPositioning();
   }
   function isWdPopOpen(pop) {
     return !!(pop && (pop.matches?.(":popover-open") || pop.classList?.contains(":popover-open") || pop.classList?.contains("is-open")));
   }
   function clearWdPopInlinePos(pop) {
-    if (!pop?.style || pop._closePin) return;
-    pop.style.top = ""; pop.style.right = ""; pop.style.left = "";
+    clearPopoverAnchorStyles(pop, ["top", "right", "left"]);
   }
   function positionWdPopFallback(pop, btn, estH) {
-    if (!pop || !btn) return;
-    if (supportsWdMoreAnchor()) { clearWdPopInlinePos(pop); return; }
-    const tr = btn.getBoundingClientRect?.();
-    if (!tr || !tr.width) return;
-    const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
-    const popH = pop.offsetHeight || estH;
-    const right = Math.max(12, Math.round(vw - tr.right));
-    let top = Math.round(tr.bottom + 6);
-    if (top + popH > vh - 12 && tr.top - 6 - popH >= 12) top = Math.round(tr.top - 6 - popH);
-    else top = Math.max(12, Math.min(top, vh - popH - 12));
-    pop.style.left = "auto"; pop.style.right = right + "px"; pop.style.top = top + "px";
+    anchorPopover(pop, btn, {
+      checkNativeAnchor: "area",
+      clearOnNative: ["top", "right", "left"],
+      align: "right-inset",
+      gap: 6,
+      margin: 12,
+      fallbackVW: 390,
+      fallbackVH: 844,
+      estHeight: estH,
+      requireAnchorWidth: true,
+      clampTop: true,
+    });
   }
   function closeWdPop(pop, opts = {}) {
     if (!pop) return;
