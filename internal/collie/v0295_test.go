@@ -48,6 +48,8 @@ func TestSuperStateSlimsEndedWorkersPreservesActiveAndShow(t *testing.T) {
 	longActiveReport := "阶段进展：" + strings.Repeat("活跃汇报详情", 120)
 	longEndedTask := "任务目标（#t101）：" + strings.Repeat("已结束历史长提示词内容", 200)
 	longEndedReport := "最终总结：" + strings.Repeat("已结束长最终报告细节", 120)
+	recentEndedTask := "近期任务（#t102）：" + strings.Repeat("一小时内刚结束任务详情", 60)
+	recentEndedReport := "近期汇报：" + strings.Repeat("一小时内刚结束汇报内容", 22)
 	longGoneTask := "GoneTask:" + strings.Repeat("abcdefghij", 80)
 	longGoneReport := "GoneReport:" + strings.Repeat("0123456789", 60)
 	shortStoppedTask := "短任务说明"
@@ -72,7 +74,17 @@ func TestSuperStateSlimsEndedWorkersPreservesActiveAndShow(t *testing.T) {
 		Status:     "done",
 		Ended:      true,
 		CreatedAt:  now.Add(-2 * time.Hour),
-		ReportAt:   now.Add(-1 * time.Hour),
+		ReportAt:   now.Add(-90 * time.Minute),
+	}
+	sup.st.Workers["wk-ended-recent"] = &Worker{
+		Name:       "wk-ended-recent",
+		Kind:       "claude",
+		Task:       recentEndedTask,
+		LastReport: recentEndedReport,
+		Status:     "done",
+		Ended:      true,
+		CreatedAt:  now.Add(-30 * time.Minute),
+		ReportAt:   now.Add(-15 * time.Minute),
 	}
 	sup.st.Workers["wk-gone"] = &Worker{
 		Name:       "wk-gone",
@@ -117,25 +129,31 @@ func TestSuperStateSlimsEndedWorkersPreservesActiveAndShow(t *testing.T) {
 		byName[w.Name] = w
 	}
 
-	if got := byName["wk-active"]; got == nil || got.Task != longActiveTask || got.LastReport != longActiveReport {
+	if got := byName["wk-active"]; got == nil || got.Task != longActiveTask || got.LastReport != longActiveReport || got.LastReportClipped {
 		t.Fatalf("active worker must not be slimmed: got=%+v", got)
 	}
-	if got := byName["wk-ended"]; got == nil || !strings.HasSuffix(got.Task, "…") || utf8.RuneCountInString(got.Task) > endedWorkerTaskMaxRunes+1 {
-		t.Fatalf("ended worker task not properly slimmed: got=%+v", got)
+	if got := byName["wk-ended"]; got == nil || !strings.HasSuffix(got.Task, "…") || utf8.RuneCountInString(got.Task) > endedWorkerOldTaskMaxRunes+1 {
+		t.Fatalf("ended (>1h) worker task not slimmed to <=%d+1 runes: runes=%d got=%+v", endedWorkerOldTaskMaxRunes, utf8.RuneCountInString(got.Task), got)
 	}
-	if got := byName["wk-ended"]; !strings.HasSuffix(got.LastReport, "…") || utf8.RuneCountInString(got.LastReport) > endedWorkerLastReportMaxRunes+1 {
-		t.Fatalf("ended worker last_report not properly slimmed: runes=%d", utf8.RuneCountInString(got.LastReport))
+	if got := byName["wk-ended"]; !strings.HasSuffix(got.LastReport, "…") || utf8.RuneCountInString(got.LastReport) > endedWorkerLastReportMaxRunes+1 || !got.LastReportClipped {
+		t.Fatalf("ended worker last_report not slimmed to <=%d+1 runes with clipped flag: runes=%d clipped=%v", endedWorkerLastReportMaxRunes, utf8.RuneCountInString(got.LastReport), got.LastReportClipped)
 	}
 	if got := byName["wk-ended"]; !strings.HasPrefix(got.Task, "任务目标（#t101）：") || !strings.HasPrefix(got.LastReport, "最终总结：") {
 		t.Fatalf("ended worker prefix lost: task=%q report=%q", got.Task, got.LastReport)
 	}
-	if got := byName["wk-gone"]; got == nil || !strings.HasSuffix(got.Task, "…") || utf8.RuneCountInString(got.Task) > endedWorkerTaskMaxRunes+1 {
-		t.Fatalf("gone worker task not slimmed: got=%+v", got)
+	if got := byName["wk-ended-recent"]; got == nil || !strings.HasSuffix(got.Task, "…") || utf8.RuneCountInString(got.Task) > endedWorkerTaskMaxRunes+1 || utf8.RuneCountInString(got.Task) <= endedWorkerOldTaskMaxRunes+1 {
+		t.Fatalf("recent (<1h) ended worker task should keep 400-rune cap (not 120-rune old cap): runes=%d got=%+v", utf8.RuneCountInString(got.Task), got)
 	}
-	if got := byName["wk-gone"]; !strings.HasSuffix(got.LastReport, "…") || utf8.RuneCountInString(got.LastReport) > endedWorkerLastReportMaxRunes+1 {
-		t.Fatalf("gone worker last_report not slimmed: runes=%d", utf8.RuneCountInString(got.LastReport))
+	if got := byName["wk-ended-recent"]; !strings.HasSuffix(got.LastReport, "…") || utf8.RuneCountInString(got.LastReport) > endedWorkerLastReportMaxRunes+1 || !got.LastReportClipped {
+		t.Fatalf("recent ended worker last_report (>160 runes) must slim to <=%d+1 with LastReportClipped=true: runes=%d clipped=%v", endedWorkerLastReportMaxRunes, utf8.RuneCountInString(got.LastReport), got.LastReportClipped)
 	}
-	if got := byName["wk-stopped"]; got == nil || got.Task != shortStoppedTask || got.LastReport != shortStoppedReport {
+	if got := byName["wk-gone"]; got == nil || !strings.HasSuffix(got.Task, "…") || utf8.RuneCountInString(got.Task) > endedWorkerOldTaskMaxRunes+1 {
+		t.Fatalf("gone (>1h) worker task not slimmed to <=%d+1 runes: got=%+v", endedWorkerOldTaskMaxRunes, got)
+	}
+	if got := byName["wk-gone"]; !strings.HasSuffix(got.LastReport, "…") || utf8.RuneCountInString(got.LastReport) > endedWorkerLastReportMaxRunes+1 || !got.LastReportClipped {
+		t.Fatalf("gone worker last_report not slimmed to <=%d+1 runes with clipped flag: runes=%d clipped=%v", endedWorkerLastReportMaxRunes, utf8.RuneCountInString(got.LastReport), got.LastReportClipped)
+	}
+	if got := byName["wk-stopped"]; got == nil || got.Task != shortStoppedTask || got.LastReport != shortStoppedReport || got.LastReportClipped {
 		t.Fatalf("short stopped worker must stay intact without ellipsis: got=%+v", got)
 	}
 
@@ -147,13 +165,26 @@ func TestSuperStateSlimsEndedWorkersPreservesActiveAndShow(t *testing.T) {
 	}
 	sup.mu.Unlock()
 
-	// 3) GET /api/super/show/{worker} stays 100% lossless
+	// 3) GET /api/super/show/{worker} and GET /api/super/worker/{name} stay 100% lossless
 	showRec := call(http.MethodGet, "/api/super/show/wk-ended", nil)
 	if showRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/super/show/wk-ended status=%d body=%s", showRec.Code, showRec.Body.String())
 	}
 	if !strings.Contains(showRec.Body.String(), longEndedTask) || !strings.Contains(showRec.Body.String(), longEndedReport) {
 		t.Fatalf("GET /api/super/show must remain 100%% lossless for task and last_report")
+	}
+	detailRec := call(http.MethodGet, "/api/super/worker/wk-ended", nil)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/worker/wk-ended status=%d body=%s", detailRec.Code, detailRec.Body.String())
+	}
+	var detail struct {
+		Worker *Worker `json:"worker"`
+	}
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("unmarshal /api/super/worker/wk-ended: %v", err)
+	}
+	if detail.Worker == nil || detail.Worker.Task != longEndedTask || detail.Worker.LastReport != longEndedReport || detail.Worker.LastReportClipped {
+		t.Fatalf("GET /api/super/worker/wk-ended must remain 100%% lossless: got=%+v", detail.Worker)
 	}
 }
 
