@@ -55,11 +55,11 @@ func TestV0324PeerRenameBackendContracts(t *testing.T) {
 		t.Errorf("peer.go still builds the peer-request text with a raw address wrapper")
 	}
 
-	ws := read("internal/collie/feishu_ws.go")
+	cards := read("internal/collie/feishu_cards.go")
 	lark := read("internal/collie/lark.go")
 	san := read("internal/collie/feishu_card_sanitize.go")
-	if !strings.Contains(ws, "sanitizeFeishuCardText(e.Text)") {
-		t.Error("feishu_ws.go must sanitize the entry card body text")
+	if !strings.Contains(cards, "sanitizeFeishuCardText(e.Text)") {
+		t.Error("feishu_cards.go must sanitize the entry card body text")
 	}
 	if !strings.Contains(lark, "sanitizeFeishuCardText(n.text)") {
 		t.Error("lark.go must sanitize notice card text before clipping")
