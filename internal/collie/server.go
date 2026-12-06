@@ -624,15 +624,23 @@ func (s *Server) state(ctx context.Context) PaneState {
 }
 
 func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) PaneState {
-	lastRead := ""
-	if s.sup != nil {
-		lastRead = s.sup.LastReadEntryID()
-	}
+	return s.stateFromSnapshotWithPrune(ctx, snap, true)
+}
+
+func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnapshot, prune bool) PaneState {
 	machines := s.herdr.Machines()
 	if snap.wsErr != nil {
+		lastRead := ""
+		if s.sup != nil {
+			lastRead = s.sup.LastReadEntryID()
+		}
 		return PaneState{Error: snap.wsErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
 	}
 	if snap.panesErr != nil {
+		lastRead := ""
+		if s.sup != nil {
+			lastRead = s.sup.LastReadEntryID()
+		}
 		return PaneState{Error: snap.panesErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
 	}
 	ws, panes, agents := snap.ws, snap.panes, snap.agents
@@ -648,21 +656,18 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 		names[a.PaneID] = deref(a.Name)
 	}
 
-	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
-	var workerLabelByPane, workerLabelByName map[string]string
-	var workerCreatedByPane, workerCreatedByName map[string]time.Time
-	var workerErrByPane, workerErrByName map[string]workerStatusOverlay
-	var silencedByPane, silencedByName map[string]bool
-	var activeWorkerByPane, activeWorkerByName map[string]activeWorkerPaneInfo
+	var wsnap workerStateSnap
 	pollNow := time.Now()
 	if s.sup != nil {
 		pollNow = s.sup.now()
-		workerLabelByPane, workerLabelByName = s.sup.workerLabels()
-		workerCreatedByPane, workerCreatedByName = s.sup.workerCreatedAt()
-		workerErrByPane, workerErrByName = s.sup.workerStatusOverrides()
-		silencedByPane, silencedByName = s.sup.workerBlockedSilencedSet(pollNow)
-		activeWorkerByPane, activeWorkerByName = s.sup.activeWorkersByPane()
+		wsnap = s.sup.workerStateSnapshot(pollNow)
 	}
+	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: wsnap.lastReadEntryID}
+	workerLabelByPane, workerLabelByName := wsnap.labelByPane, wsnap.labelByName
+	workerCreatedByPane, workerCreatedByName := wsnap.createdByPane, wsnap.createdByName
+	workerErrByPane, workerErrByName := wsnap.errByPane, wsnap.errByName
+	silencedByPane, silencedByName := wsnap.silencedByPane, wsnap.silencedByName
+	activeWorkerByPane, activeWorkerByName := wsnap.activeByPane, wsnap.activeByName
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
 	for _, m := range machines {
 		if !m.Local && m.Online {
@@ -789,21 +794,23 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 			return list[i].PaneID < list[j].PaneID
 		}
 	}
-	alive := map[string]bool{}
-	for _, p := range panes { // shells too: an agent may not show as one yet
-		alive[p.ID] = true
-	}
-	online := map[string]bool{"": s.herdr.MachineHerdrOK("")}
-	for _, m := range machines {
-		if m.Local {
-			online[m.ID] = s.herdr.MachineHerdrOK("")
-		} else {
-			online[m.ID] = m.Online && s.herdr.MachineHerdrOK(m.ID)
+	if prune {
+		alive := map[string]bool{}
+		for _, p := range panes { // shells too: an agent may not show as one yet
+			alive[p.ID] = true
 		}
+		online := map[string]bool{"": s.herdr.MachineHerdrOK("")}
+		for _, m := range machines {
+			if m.Local {
+				online[m.ID] = s.herdr.MachineHerdrOK("")
+			} else {
+				online[m.ID] = m.Online && s.herdr.MachineHerdrOK(m.ID)
+			}
+		}
+		listed := func(m string) bool { return online[m] }
+		s.herdr.pruneRuns(alive, listed)
+		s.pruneFirstSeen(alive, listed)
 	}
-	listed := func(m string) bool { return online[m] }
-	s.herdr.pruneRuns(alive, listed)
-	s.pruneFirstSeen(alive, listed)
 	agentLess := less(st.Agents)
 	sort.SliceStable(st.Agents, func(i, j int) bool {
 		ti, tj := st.Agents[i].CreatedAt, st.Agents[j].CreatedAt

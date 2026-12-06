@@ -40,6 +40,7 @@ type Super struct {
 	saved         *flushCache
 	dirty         bool
 	dirtyGen      uint64
+	sseGen        atomic.Uint64
 	deletedTimers []string
 	subs          map[chan struct{}]bool
 	nowFn         func() time.Time                                                                                  // optional deterministic test clock (defaults to time.Now)
@@ -618,12 +619,20 @@ func (sp *Super) changedLocked() {
 // UI-only state updates (such as router micro-status) without dirtying persisted
 // SQLite state or emitting chat/Feishu notifications.
 func (sp *Super) broadcastSSELocked() {
+	sp.sseGen.Add(1)
 	for ch := range sp.subs {
 		select {
 		case ch <- struct{}{}:
 		default:
 		}
 	}
+}
+
+func (sp *Super) sseGeneration() uint64 {
+	if sp == nil {
+		return 0
+	}
+	return sp.sseGen.Load()
 }
 
 func (sp *Super) subscribe() (chan struct{}, func()) {
@@ -1822,6 +1831,129 @@ func (sp *Super) activeThreadSubscribers(thread string) []string {
 		}
 	}
 	return active
+}
+
+type workerStateSnap struct {
+	lastReadEntryID string
+	labelByPane     map[string]string
+	labelByName     map[string]string
+	createdByPane   map[string]time.Time
+	createdByName   map[string]time.Time
+	errByPane       map[string]workerStatusOverlay
+	errByName       map[string]workerStatusOverlay
+	silencedByPane  map[string]bool
+	silencedByName  map[string]bool
+	activeByPane    map[string]activeWorkerPaneInfo
+	activeByName    map[string]activeWorkerPaneInfo
+}
+
+// workerStateSnapshot captures all active worker overlays and the persisted
+// read cursor needed by Server.stateFromSnapshot under a single sp.mu lock.
+func (sp *Super) workerStateSnapshot(pollNow time.Time) workerStateSnap {
+	if sp == nil {
+		return workerStateSnap{}
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return workerStateSnap{}
+	}
+	snap := workerStateSnap{
+		lastReadEntryID: sp.st.LastReadEntryID,
+	}
+	if len(sp.st.Workers) == 0 {
+		return snap
+	}
+	snap.silencedByPane, snap.silencedByName = sp.workerBlockedSilencedSetLocked(pollNow)
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended {
+			continue
+		}
+		if lbl := cleanWorkerLabel(w.Label); lbl != "" {
+			if w.PaneID != "" {
+				if snap.labelByPane == nil {
+					snap.labelByPane = map[string]string{}
+				}
+				snap.labelByPane[w.PaneID] = lbl
+			}
+			if w.Name != "" {
+				if snap.labelByName == nil {
+					snap.labelByName = map[string]string{}
+				}
+				snap.labelByName[w.Name] = lbl
+			}
+		}
+		if !w.CreatedAt.IsZero() {
+			if w.PaneID != "" {
+				if snap.createdByPane == nil {
+					snap.createdByPane = map[string]time.Time{}
+				}
+				snap.createdByPane[w.PaneID] = w.CreatedAt
+			}
+			if w.Name != "" {
+				if snap.createdByName == nil {
+					snap.createdByName = map[string]time.Time{}
+				}
+				snap.createdByName[w.Name] = w.CreatedAt
+			}
+		}
+		if w.Status == "error" || w.Status == "retrying" {
+			staleMark, hasStale := sp.workerStaleWorking[w.Name]
+			overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID)
+			ov := workerStatusOverlay{
+				Status:          w.Status,
+				LastError:       w.LastError,
+				RetryCount:      w.RetryCount,
+				OverrideWorking: overrideWorking,
+			}
+			if w.PaneID != "" {
+				if snap.errByPane == nil {
+					snap.errByPane = map[string]workerStatusOverlay{}
+				}
+				snap.errByPane[w.PaneID] = ov
+			}
+			if w.Name != "" {
+				if snap.errByName == nil {
+					snap.errByName = map[string]workerStatusOverlay{}
+				}
+				snap.errByName[w.Name] = ov
+			}
+		}
+		k := strings.TrimSpace(w.Kind)
+		if k != "" && !strings.EqualFold(k, "shell") {
+			st := strings.TrimSpace(w.Status)
+			if st == "" || st == "shell" {
+				st = "starting"
+			}
+			model, effort, run := resolveWorkerEffectiveRun(w)
+			info := activeWorkerPaneInfo{
+				Name:   w.Name,
+				Kind:   k,
+				Status: st,
+				Model:  model,
+				Effort: effort,
+				Run:    run,
+			}
+			if w.Name != "" {
+				if snap.activeByName == nil {
+					snap.activeByName = map[string]activeWorkerPaneInfo{}
+				}
+				snap.activeByName[w.Name] = info
+			}
+			if w.PaneID != "" {
+				if snap.activeByPane == nil {
+					snap.activeByPane = map[string]activeWorkerPaneInfo{}
+				}
+				snap.activeByPane[w.PaneID] = info
+				if w.Machine == "" {
+					if local, _ := split(w.PaneID); local != "" && local != w.PaneID {
+						snap.activeByPane[local] = info
+					}
+				}
+			}
+		}
+	}
+	return snap
 }
 
 func (sp *Super) notebookSnapshot(now time.Time) (entries []*Entry, pending []PendingItem, workers []*Worker, timers []*Timer, memDir string) {

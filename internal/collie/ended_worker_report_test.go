@@ -79,7 +79,7 @@ func TestSuperWorkerDetailFullUnslimmedAndHistoryMatch(t *testing.T) {
 		Ended:   now.Add(-1 * time.Minute),
 	})
 
-	// 1) GET /api/super stays slimmed to 240 runes and marks clipped fields accurately.
+	// 1) GET /api/super stays slimmed to 160 runes and marks clipped fields accurately.
 	rec := call(http.MethodGet, "/api/super", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/super status=%d body=%s", rec.Code, rec.Body.String())

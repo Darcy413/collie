@@ -252,9 +252,12 @@ type followView struct {
 const (
 	// Ended workers stay in superView for 12h so sidebar/thread links keep their
 	// short task summaries without shipping multi-kilobyte historical prompts or
-	// final reports on every SSE tick. Full details remain in store and `collie show`.
+	// final reports on every SSE tick. Full details remain in store and
+	// `/api/super/worker/{name}` / `collie show`.
 	endedWorkerTaskMaxRunes       = 400
-	endedWorkerLastReportMaxRunes = 240
+	endedWorkerOldTaskMaxRunes    = 120
+	endedWorkerOldTaskAge         = time.Hour
+	endedWorkerLastReportMaxRunes = 160
 )
 
 func clipWorkerSummaryRunes(s string, maxRunes int) string {
@@ -281,12 +284,30 @@ func normalizeWorkerViewMeta(cp *Worker) {
 	cp.Run = run
 }
 
-func slimEndedWorkerView(cp *Worker) {
+func endedWorkerRefTime(cp *Worker) time.Time {
+	if cp == nil {
+		return time.Time{}
+	}
+	ref := cp.ReportAt
+	if cp.IdleSince != nil && cp.IdleSince.After(ref) {
+		ref = *cp.IdleSince
+	}
+	if cp.CreatedAt.After(ref) {
+		ref = cp.CreatedAt
+	}
+	return ref
+}
+
+func slimEndedWorkerView(cp *Worker, now time.Time) {
 	if cp == nil {
 		return
 	}
 	if cp.Ended || cp.Status == "gone" || cp.Status == "stopped" {
-		cp.Task = clipWorkerSummaryRunes(cp.Task, endedWorkerTaskMaxRunes)
+		taskMax := endedWorkerTaskMaxRunes
+		if ref := endedWorkerRefTime(cp); !ref.IsZero() && now.Sub(ref) > endedWorkerOldTaskAge {
+			taskMax = endedWorkerOldTaskMaxRunes
+		}
+		cp.Task = clipWorkerSummaryRunes(cp.Task, taskMax)
 		if rep := clipWorkerSummaryRunes(cp.LastReport, endedWorkerLastReportMaxRunes); rep != cp.LastReport {
 			cp.LastReport = rep
 			cp.LastReportClipped = true
@@ -400,11 +421,11 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(now)
 	v.Workers = []*Worker{}
 	for _, w := range sp.st.Workers {
-		if !w.Ended || time.Since(w.CreatedAt) < 12*time.Hour {
+		if !w.Ended || now.Sub(w.CreatedAt) < 12*time.Hour {
 			cp := cloneWorker(w)
 			normalizeWorkerViewMeta(cp)
 			cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
-			slimEndedWorkerView(cp)
+			slimEndedWorkerView(cp, now)
 			v.Workers = append(v.Workers, cp)
 		}
 	}
