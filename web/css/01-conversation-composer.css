@@ -1514,6 +1514,22 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .say:focus-within, #v-collie .mine:focus-within { z-index: 4; }
 #v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within) { z-index: auto; }
 #v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }
+#v-collie .viewer.chatbg.is-scrolling :is(.msg-worker-row, .msg-worker-row .dl-chev, .event.is-dispatch, .event.is-dispatch .dl-chev) { transition: none !important; }
+#v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active),
+#v-collie .viewer.chatbg.is-scrolling .event.is-dispatch:hover:not(:focus-visible):not(:active) {
+  background: transparent;
+  color: var(--fg-3);
+}
+#v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active) .dl-label,
+#v-collie .viewer.chatbg.is-scrolling .event.is-dispatch:hover:not(:focus-visible):not(:active) .dl-label {
+  color: var(--fg-2);
+}
+#v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active) .dl-chev,
+#v-collie .viewer.chatbg.is-scrolling .event.is-dispatch:hover:not(:focus-visible):not(:active) .dl-chev {
+  opacity: .56;
+  color: var(--fg-3);
+  transform: none;
+}
 @media (hover: hover) {
   #v-collie .viewer.chatbg.is-scrolling .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):hover .msg:not(.show-time) .msg-acts:not(:focus-within),
   #v-collie .viewer.chatbg.is-scrolling .mine:not(:has(.msg.show-time)):hover > .msg-acts:not(:focus-within) {
@@ -2674,7 +2690,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   display: grid;
   place-items: center;
   border: 1px solid color-mix(in oklab, var(--line-2) 82%, var(--line));
-  background: color-mix(in oklab, var(--bg) 96%, transparent);
+  background: var(--bg);
   color: var(--fg-2);
   box-shadow: 0 2px 10px rgba(0, 0, 0, .07), 0 1px 2px rgba(0, 0, 0, .04);
   transition:
@@ -2705,13 +2721,13 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .super-jump[hidden] { display: none; }
 :root[data-theme="dark"] .super-jump {
   border-color: color-mix(in oklab, var(--line-2) 92%, var(--fg-3));
-  background: color-mix(in oklab, var(--bg-2) 95%, transparent);
+  background: var(--bg-2);
   box-shadow: 0 3px 12px rgba(0, 0, 0, .48), 0 1px 2px rgba(0, 0, 0, .36);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .super-jump {
     border-color: color-mix(in oklab, var(--line-2) 92%, var(--fg-3));
-    background: color-mix(in oklab, var(--bg-2) 95%, transparent);
+    background: var(--bg-2);
     box-shadow: 0 3px 12px rgba(0, 0, 0, .48), 0 1px 2px rgba(0, 0, 0, .36);
   }
 }

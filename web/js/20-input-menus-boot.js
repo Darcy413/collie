@@ -3773,8 +3773,37 @@
     const _markScrollIntent = () => {
       _userScrollIntentAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     };
+    const _armScrolling = (el) => {
+      if (!el || el.nodeType !== 1 || !el.classList) return;
+      if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
+      if (!el.classList.contains("is-scrolling")) el.classList.add("is-scrolling");
+      const prev = _scrollRevealTimers.get(el);
+      if (prev) clearTimeout(prev);
+      _scrollRevealTimers.set(el, setTimeout(() => {
+        _scrollRevealTimers.delete(el);
+        el.classList.remove("is-scrolling");
+      }, 780));
+    };
+    const _resolveCollieViewer = (target) => {
+      const node = target && target.nodeType === 1 ? target : target?.parentElement;
+      if (!node) return null;
+      const matched = typeof node.closest === "function" ? node.closest("#v-collie .viewer.chatbg") : null;
+      if (matched) return matched;
+      for (let cur = node, depth = 0; cur && depth < 16; cur = cur.parentElement, depth++) {
+        if (cur.classList?.contains("viewer") && cur.classList?.contains("chatbg")) {
+          const parent = cur.parentElement;
+          if (!parent || !parent.id || parent.id === "v-collie") return cur;
+          return null;
+        }
+      }
+      return null;
+    };
     const _scrollKeys = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
-    document.addEventListener("wheel", _markScrollIntent, { capture: true, passive: true });
+    document.addEventListener("wheel", (ev) => {
+      _markScrollIntent();
+      const collieViewer = _resolveCollieViewer(ev && ev.target);
+      if (collieViewer) _armScrolling(collieViewer);
+    }, { capture: true, passive: true });
     document.addEventListener("touchstart", _markScrollIntent, { capture: true, passive: true });
     document.addEventListener("touchmove", _markScrollIntent, { capture: true, passive: true });
     document.addEventListener("pointerdown", () => { _scrollPointerDown = true; _markScrollIntent(); }, { capture: true, passive: true });
@@ -3785,20 +3814,16 @@
     }, { capture: true, passive: true });
     document.addEventListener("scroll", (ev) => {
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      if (now < programmaticScrollUntil) return;
       if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
       const el = ev && ev.target;
       if (!el || el.nodeType !== 1 || !el.classList) return;
       if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
+      const isCollieViewer = _resolveCollieViewer(el) === el;
+      const isProg = now < programmaticScrollUntil;
+      if (isProg && !isCollieViewer) return;
       const active = el.classList.contains("is-scrolling");
-      if (!active && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
-      if (!active) el.classList.add("is-scrolling");
-      const prev = _scrollRevealTimers.get(el);
-      if (prev) clearTimeout(prev);
-      _scrollRevealTimers.set(el, setTimeout(() => {
-        _scrollRevealTimers.delete(el);
-        el.classList.remove("is-scrolling");
-      }, 780));
+      if (!active && !isProg && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
+      _armScrolling(el);
     }, { capture: true, passive: true });
   }
   window.CollieI18n?.onChange?.(() => refreshAllForLang());

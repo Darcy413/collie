@@ -2046,7 +2046,7 @@ html.is-idle .working-row .wk-t {
 
 /* ─── viewer ─── */
 .viewer { position: relative; flex: 1; min-height: 0; background: var(--term-bg); }
-.viewer.chatbg { background: var(--bg); overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; scroll-padding-block: 16px 24px; outline: none; contain: layout style; will-change: scroll-position; }
+.viewer.chatbg { background: var(--bg); overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; scroll-padding-block: 16px 24px; outline: none; contain: layout style; }
 .viewer > .screen, .viewer > .log, .viewer > .chat { display: none; }
 .viewer[data-mode="screen"] > .screen, .viewer[data-mode="log"] > .log { display: block; }
 .viewer[data-mode="chat"] > .chat { display: flex; }
@@ -3581,6 +3581,22 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .say:focus-within, #v-collie .mine:focus-within { z-index: 4; }
 #v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within) { z-index: auto; }
 #v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }
+#v-collie .viewer.chatbg.is-scrolling :is(.msg-worker-row, .msg-worker-row .dl-chev, .event.is-dispatch, .event.is-dispatch .dl-chev) { transition: none !important; }
+#v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active),
+#v-collie .viewer.chatbg.is-scrolling .event.is-dispatch:hover:not(:focus-visible):not(:active) {
+  background: transparent;
+  color: var(--fg-3);
+}
+#v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active) .dl-label,
+#v-collie .viewer.chatbg.is-scrolling .event.is-dispatch:hover:not(:focus-visible):not(:active) .dl-label {
+  color: var(--fg-2);
+}
+#v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active) .dl-chev,
+#v-collie .viewer.chatbg.is-scrolling .event.is-dispatch:hover:not(:focus-visible):not(:active) .dl-chev {
+  opacity: .56;
+  color: var(--fg-3);
+  transform: none;
+}
 @media (hover: hover) {
   #v-collie .viewer.chatbg.is-scrolling .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):hover .msg:not(.show-time) .msg-acts:not(:focus-within),
   #v-collie .viewer.chatbg.is-scrolling .mine:not(:has(.msg.show-time)):hover > .msg-acts:not(:focus-within) {
@@ -4741,7 +4757,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   display: grid;
   place-items: center;
   border: 1px solid color-mix(in oklab, var(--line-2) 82%, var(--line));
-  background: color-mix(in oklab, var(--bg) 96%, transparent);
+  background: var(--bg);
   color: var(--fg-2);
   box-shadow: 0 2px 10px rgba(0, 0, 0, .07), 0 1px 2px rgba(0, 0, 0, .04);
   transition:
@@ -4772,13 +4788,13 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .super-jump[hidden] { display: none; }
 :root[data-theme="dark"] .super-jump {
   border-color: color-mix(in oklab, var(--line-2) 92%, var(--fg-3));
-  background: color-mix(in oklab, var(--bg-2) 95%, transparent);
+  background: var(--bg-2);
   box-shadow: 0 3px 12px rgba(0, 0, 0, .48), 0 1px 2px rgba(0, 0, 0, .36);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .super-jump {
     border-color: color-mix(in oklab, var(--line-2) 92%, var(--fg-3));
-    background: color-mix(in oklab, var(--bg-2) 95%, transparent);
+    background: var(--bg-2);
     box-shadow: 0 3px 12px rgba(0, 0, 0, .48), 0 1px 2px rgba(0, 0, 0, .36);
   }
 }
@@ -15336,7 +15352,6 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .np-timer-freq { font-size: 10.5px; color: var(--fg-3); font-weight: 400; white-space: nowrap; }
 
 @media (min-width: 1001px) {
-  #v-collie .viewer.chatbg { will-change: scroll-position; }
   .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,
   .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .composer,
   #v-collie.is-collie-gliding .thread,
@@ -15387,12 +15402,14 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
-  #v-collie.has-notes .thread,
-  #v-collie.has-notes .working-row,
-  #v-collie.has-notes .composer {
+  #v-collie.has-notes.is-collie-gliding .thread,
+  #v-collie.has-notes.is-collie-gliding .working-row,
+  #v-collie.has-notes.is-collie-gliding .composer {
     transform: translate3d(var(--notes-shift), 0, 0);
   }
-  #v-collie.has-notes:not(.is-collie-gliding) .thread {
+  #v-collie.has-notes:not(.is-collie-gliding) .thread,
+  #v-collie.has-notes:not(.is-collie-gliding) .working-row,
+  #v-collie.has-notes:not(.is-collie-gliding) .composer {
     transform: translateX(var(--notes-shift));
   }
   /* Pure-GPU card-height clip + synced 1px rounded bottom cap + opaque curtain masking during expand/collapse */
@@ -21781,7 +21798,7 @@ a.event.is-dispatch:hover .dl-chev,
 button.event.is-dispatch:hover .dl-chev {
   opacity: .95;
   color: var(--fg-2);
-  transform: translate3d(2px, 0, 0);
+  transform: translateX(2px);
 }
 
 /* Inline attached worker status rows (Scheme A: frameless footnote rows below Collie reply body) */
@@ -21852,7 +21869,7 @@ div.msg-worker-row {
   a.msg-worker-row:hover .dl-chev {
     opacity: .92;
     color: var(--fg-2);
-    transform: translate3d(2px, 0, 0);
+    transform: translateX(2px);
   }
 }
 a.msg-worker-row:active {
