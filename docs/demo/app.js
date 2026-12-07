@@ -37594,6 +37594,8 @@
   let devAddr = store.get("pairAddr", "");
   let pairing = { browser: null, machine: null }; // {code, expires}
   let devPayload = null; // last /api/devices payload, for rename cell defaults
+  const DEV_VER_FORCE_COOLDOWN_MS = 6000;
+  const devVerCheck = { phase: "idle", inFlight: null, reqSeq: 0, lastForceAt: 0 };
 
   const devRename = { key: "", draft: "", busy: false, timer: 0 };
   const DEV_RENAME_PENCIL_SVG = `<svg class="dev-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
@@ -37740,6 +37742,7 @@
       loadDevices(restore);
     }
     devTimer = setInterval(() => loadDevices(), 5000);
+    triggerDeviceVersionCheck({ force: false });
   }
 
   async function newCode(kind) {
@@ -38153,6 +38156,165 @@
   };
   const verTag = (have, latest, cmd) => !have ? "" : isOld(have, latest)
     ? `<span class="tag attn" title="${esc(tx("dev.updateCmdTitle", "更新：{cmd}", { cmd }))}">${esc(have)} → ${esc(latest)}</span>` : `<span>${esc(have)}</span>`;
+  function effectiveDeviceLatest(r) {
+    const rl = r?.latest || "";
+    const vl = versionInfo.latest || "";
+    if (!vl) return rl;
+    if (!rl) return vl;
+    return isOld(rl, vl) ? vl : rl;
+  }
+  function hubVerStatusMeta(have) {
+    const ver = String(have || "");
+    const phase = devVerCheck.phase;
+    if (phase === "checking") {
+      const text = tx("upd.checkChecking", "检查中…");
+      return {
+        cls: "ver-recheck is-checking",
+        text,
+        showState: true,
+        busy: true,
+        title: tx("upd.checkCheckingTip", "正在检查最新版本…"),
+        aria: tx("upd.checkCheckingAria", "{ver} 检查中…", { ver }),
+      };
+    }
+    if (phase === "latest") {
+      const text = tx("upd.checkLatest", "已是最新");
+      return {
+        cls: "ver-recheck is-latest",
+        text,
+        showState: true,
+        busy: false,
+        title: tx("upd.checkLatestTip", "点击再次检查更新"),
+        aria: tx("upd.checkLatestAria", "{ver} 已是最新，点击再次检查更新", { ver }),
+      };
+    }
+    return {
+      cls: phase === "failed" ? "ver-recheck is-failed" : "ver-recheck",
+      text: "",
+      showState: false,
+      busy: false,
+      title: tx("upd.checkRetryTip", "点击检查更新"),
+      aria: tx("upd.checkRetryAria", "{ver}，点击检查更新", { ver }),
+    };
+  }
+  function hubVerTag(have, latest, cmd) {
+    if (!have) return "";
+    if (isOld(have, latest)) {
+      const checking = devVerCheck.phase === "checking"
+        ? `<span class="ver-state is-checking" aria-busy="true">${esc(tx("upd.checkChecking", "检查中…"))}</span>`
+        : "";
+      return `<span class="ver-wrap is-outdated" data-hub-ver-wrap="${esc(have)}"><span class="tag attn" title="${esc(tx("dev.updateCmdTitle", "更新：{cmd}", { cmd }))}">${esc(have)} → ${esc(latest)}</span>${checking}</span>`;
+    }
+    const st = hubVerStatusMeta(have);
+    return `<button type="button" class="${st.cls}" data-ver-recheck data-hub-ver="${esc(have)}"${st.busy ? ' aria-disabled="true" aria-busy="true"' : ""} title="${esc(st.title)}" aria-label="${esc(st.aria)}"><span class="ver-num">${esc(have)}</span><span class="ver-state"${st.showState ? "" : " hidden"}>${esc(st.text)}</span></button>`;
+  }
+  function syncHubVersionStatus() {
+    if (view !== "devices") return;
+    const body = $("#devices-body");
+    if (!body) return;
+    const btn = body.querySelector?.("[data-ver-recheck]");
+    if (btn) {
+      const have = btn.dataset?.hubVer || devPayload?.hub?.version || versionInfo.version || "";
+      const st = hubVerStatusMeta(have);
+      btn.className = st.cls;
+      if (st.busy) {
+        btn.setAttribute("aria-disabled", "true");
+        btn.setAttribute("aria-busy", "true");
+      } else {
+        btn.removeAttribute("aria-disabled");
+        btn.removeAttribute("aria-busy");
+      }
+      btn.title = st.title;
+      btn.setAttribute("aria-label", st.aria);
+      const stateEl = btn.querySelector?.(".ver-state");
+      if (stateEl) {
+        stateEl.hidden = !st.showState;
+        setText(stateEl, st.text);
+      }
+      return;
+    }
+    const wrap = body.querySelector?.("[data-hub-ver-wrap]");
+    if (wrap) {
+      let stateEl = wrap.querySelector?.(".ver-state");
+      if (devVerCheck.phase === "checking") {
+        if (!stateEl && typeof document.createElement === "function") {
+          stateEl = document.createElement("span");
+          stateEl.className = "ver-state is-checking";
+          stateEl.setAttribute("aria-busy", "true");
+          wrap.appendChild(stateEl);
+        }
+        if (stateEl) {
+          stateEl.hidden = false;
+          setText(stateEl, tx("upd.checkChecking", "检查中…"));
+        }
+      } else if (stateEl) {
+        stateEl.hidden = true;
+        setText(stateEl, "");
+      }
+    }
+  }
+  async function triggerDeviceVersionCheck({ force = false } = {}) {
+    if (isLoginVisible()) return;
+    if (devVerCheck.inFlight) {
+      syncHubVersionStatus();
+      return devVerCheck.inFlight;
+    }
+    const now = Date.now();
+    if (force && devVerCheck.lastForceAt && now - devVerCheck.lastForceAt < DEV_VER_FORCE_COOLDOWN_MS) {
+      return;
+    }
+    if (force) devVerCheck.lastForceAt = now;
+    const seq = ++devVerCheck.reqSeq;
+    const prevRenderedLatest = devPayload ? effectiveDeviceLatest(devPayload) : (versionInfo.latest || "");
+    devVerCheck.phase = "checking";
+    syncHubVersionStatus();
+
+    const qs = force ? "?refresh=1&force=1" : "?refresh=1";
+    const run = (async () => {
+      try {
+        const r = await api("/api/version" + qs, { timeout: 10000 });
+        if (seq !== devVerCheck.reqSeq) return;
+        const nextLatest = r.latest || versionInfo.latest || "";
+        versionInfo = {
+          version: r.version || versionInfo.version || "",
+          latest: nextLatest,
+          outdated: Array.isArray(r.outdated) ? r.outdated : [],
+          machines: Array.isArray(r.machines) ? r.machines : [],
+        };
+        const checkFailed = r.check_status === "error" || r.check_status === "timeout" || !r.latest;
+        if (r.latest) versionRetries = 0;
+        const hubVer = r.version || devPayload?.hub?.version || versionInfo.version || "";
+        if (checkFailed) {
+          devVerCheck.phase = "failed";
+        } else if (isOld(hubVer, r.latest)) {
+          devVerCheck.phase = "outdated";
+        } else {
+          devVerCheck.phase = "latest";
+        }
+        renderUpdateEntry();
+        const anyOutdatedChanged = !!(devPayload && nextLatest !== prevRenderedLatest) && (
+          isOld(devPayload.hub?.version, nextLatest) !== isOld(devPayload.hub?.version, prevRenderedLatest)
+          || (devPayload.devices || []).some((d) => d.kind === "machine" && isOld(d.version, nextLatest) !== isOld(d.version, prevRenderedLatest))
+        );
+        if (devPayload && nextLatest) devPayload.latest = nextLatest;
+        if (view === "devices") {
+          if (anyOutdatedChanged) {
+            loadDevices();
+          } else {
+            syncHubVersionStatus();
+          }
+        }
+      } catch {
+        if (seq !== devVerCheck.reqSeq) return;
+        devVerCheck.phase = "failed";
+        syncHubVersionStatus();
+      } finally {
+        if (devVerCheck.inFlight === run) devVerCheck.inFlight = null;
+      }
+    })();
+    devVerCheck.inFlight = run;
+    return run;
+  }
   const updateRow = (have, latest, cmd, note, id, name) => {
     if (!isOld(have, latest)) return "";
     const busy = updateFlow.busy;
@@ -38172,10 +38334,11 @@
     try { r = await api("/api/devices"); } catch (err) { body.innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; return; }
     devPayload = r;
     if (view !== "devices") return;
-    if (r.latest && r.latest !== versionInfo.latest) {
+    const latestVer = effectiveDeviceLatest(r);
+    if (r.latest && (!versionInfo.latest || isOld(versionInfo.latest, r.latest))) {
       versionInfo.latest = r.latest;
       if (r.hub?.version) versionInfo.version = r.hub.version;
-      checkUpdates();
+      if (!devVerCheck.inFlight) checkUpdates();
     }
     const addrs = r.addresses || [];
     if (!addrs.includes(devAddr)) devAddr = addrs[0] || location.origin;
@@ -38196,6 +38359,7 @@
     if (keepOpen) return; // don't redraw under an open select or a half-typed form
     const devSig = JSON.stringify({
       r,
+      latestVer,
       devAddr,
       pbCode: pb?.code || "",
       pmCode: pm?.code || "",
@@ -38252,11 +38416,11 @@
       <div class="card"><div class="card-h">${esc(tx("dev.computersTitle", "电脑"))}</div><ul class="rows">
         <li class="row dev-row">
           <span class="dot ${r.hub.herdr ? "online" : "offline"}"></span>
-          <div><div class="meta">${devNameCellHTML("hub", "", r.hub.name, r.hub.alias)}<span class="tag">hub</span>${verTag(r.hub.version, r.latest, INSTALL + " hub")}${r.hub.herdr ? herdrVerTag(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}${agentsTag(r.hub.agents)}${r.hub.herdr ? "" : `<span>${esc(tx("dev.hubNoHerdr", "没检测到 herdr，这台只当 hub 用"))}</span>`}</div><div class="text mono">${esc(tilde(r.hub.home))}</div>${updateRow(r.hub.version, r.latest, INSTALL + " hub", tx("dev.hubUpdateNote", "装 hub 时加过 --url 等参数的话照样带上"), "", hubDisplay)}${r.hub.herdr ? herdrUpgradeRow(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}</div>
+          <div><div class="meta">${devNameCellHTML("hub", "", r.hub.name, r.hub.alias)}<span class="tag">hub</span>${hubVerTag(r.hub.version, latestVer, INSTALL + " hub")}${r.hub.herdr ? herdrVerTag(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}${agentsTag(r.hub.agents)}${r.hub.herdr ? "" : `<span>${esc(tx("dev.hubNoHerdr", "没检测到 herdr，这台只当 hub 用"))}</span>`}</div><div class="text mono">${esc(tilde(r.hub.home))}</div>${updateRow(r.hub.version, latestVer, INSTALL + " hub", tx("dev.hubUpdateNote", "装 hub 时加过 --url 等参数的话照样带上"), "", hubDisplay)}${r.hub.herdr ? herdrUpgradeRow(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}</div>
           <span class="right">${r.hub.herdr ? esc(tx("common.online", "在线")) : ""}</span></li>
         ${machines.map((d) => `<li class="row dev-row">
           <span class="dot ${d.online ? "online" : "offline"}"></span>
-          <div><div class="meta">${devNameCellHTML("machine", d.id, d.name, d.alias)}<span>${esc(d.os || "")}</span>${verTag(d.version, r.latest, INSTALL + " node")}${d.online ? herdrVerTag(d.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}${d.online ? agentsTag(d.agents) : ""}<span>${esc(d.online ? tx("common.online", "在线") : tx("dev.offlineLastSeen", "离线 · 上次 {time}", { time: when(d.last_seen) }))}</span></div><div class="text mono">${esc(d.home ? tilde(d.home) : "")}</div>${updateRow(d.version, r.latest, INSTALL + " node", "", d.id, dispName(d))}${d.online ? herdrUpgradeRow(d.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}</div>
+          <div><div class="meta">${devNameCellHTML("machine", d.id, d.name, d.alias)}<span>${esc(d.os || "")}</span>${verTag(d.version, latestVer, INSTALL + " node")}${d.online ? herdrVerTag(d.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}${d.online ? agentsTag(d.agents) : ""}<span>${esc(d.online ? tx("common.online", "在线") : tx("dev.offlineLastSeen", "离线 · 上次 {time}", { time: when(d.last_seen) }))}</span></div><div class="text mono">${esc(d.home ? tilde(d.home) : "")}</div>${updateRow(d.version, latestVer, INSTALL + " node", "", d.id, dispName(d))}${d.online ? herdrUpgradeRow(d.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}</div>
           <button class="btn ghost small" data-del-dev="${esc(d.id)}" data-name="${esc(dispName(d))}">${esc(tx("common.remove", "移除"))}</button></li>`).join("")}
       </ul></div>
 
@@ -38328,6 +38492,10 @@
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); toast(tx("common.copied", "已复制")); }
       else if (b.dataset.devRename) { await startDevRename(b.dataset.devRename); }
+      else if (b.dataset.verRecheck !== undefined) {
+        if (b.getAttribute("aria-disabled") === "true") return;
+        triggerDeviceVersionCheck({ force: true });
+      }
       else if (b.id === "new-node-code") { await newCode("machine"); loadDevices(); }
       else if (b.dataset.pairRegen) {
         const kind = b.dataset.pairRegen === "machine" ? "machine" : "browser";

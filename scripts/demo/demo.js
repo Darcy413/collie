@@ -2311,6 +2311,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/version") return json({
       version: "v0.3.11", latest: "v0.3.11", outdated: null,
       machines: machines.map((x) => ({ id: x.id, name: x.name, version: x.version, local: !!x.local, online: !!x.online, outdated: false })),
+      ...(q.get("refresh") === "1" ? { check_status: "ok" } : {}),
     });
     if (p === "/api/local-app") return json({ url: "" });
     if (p === "/api/models") { const k = q.get("kind") === "antigravity" ? "agy" : q.get("kind"); return json(models[k] || { models: [], efforts: [] }); }

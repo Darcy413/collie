@@ -49,11 +49,16 @@ func saveUpdateHooks(t *testing.T) {
 	origTagTimeout := updateTagAttemptTimeout
 	origFileTimeout := updateFileAttemptTimeout
 	origBinTimeout := updateBinAttemptTimeout
+	origBgCooldown := latestBackgroundCooldown
+	origRefreshCooldown := latestRefreshCooldown
+	origForceCooldown := latestForceCooldown
+	origRefreshWaitTimeout := latestRefreshWaitTimeout
+	origCheckTimeout := latestCheckTimeout
 	origProxy := updateProxyFunc
 	origDial := updateDialContext
 
 	latestRel.Lock()
-	origLatestTag, origLatestChecked := latestRel.tag, latestRel.checked
+	origLatestTag, origLatestChecked, origLatestErr, origLatestBusy, origLatestDone := latestRel.tag, latestRel.checked, latestRel.lastErr, latestRel.busy, latestRel.done
 	latestRel.Unlock()
 	resetRelayCache()
 
@@ -84,10 +89,15 @@ func saveUpdateHooks(t *testing.T) {
 		updateTagAttemptTimeout = origTagTimeout
 		updateFileAttemptTimeout = origFileTimeout
 		updateBinAttemptTimeout = origBinTimeout
+		latestBackgroundCooldown = origBgCooldown
+		latestRefreshCooldown = origRefreshCooldown
+		latestForceCooldown = origForceCooldown
+		latestRefreshWaitTimeout = origRefreshWaitTimeout
+		latestCheckTimeout = origCheckTimeout
 		updateProxyFunc = origProxy
 		updateDialContext = origDial
 		latestRel.Lock()
-		latestRel.tag, latestRel.checked = origLatestTag, origLatestChecked
+		latestRel.tag, latestRel.checked, latestRel.lastErr, latestRel.busy, latestRel.done = origLatestTag, origLatestChecked, origLatestErr, origLatestBusy, origLatestDone
 		latestRel.Unlock()
 		resetRelayCache()
 		if !selfUpdateMu.TryLock() {
@@ -1676,5 +1686,217 @@ func TestSelfUpdateDeferWhileDreaming(t *testing.T) {
 			t.Fatal("selfUpdateMu remained locked after canceled selfUpdate")
 		}
 		selfUpdateMu.Unlock()
+	})
+}
+
+func TestGetVersionSyncRefreshDebounceSingleflightAndFallbacks(t *testing.T) {
+	saveUpdateHooks(t)
+	latestRel.once.Do(func() {}) // keep periodic loop out of test
+
+	type verResp struct {
+		Version     string           `json:"version"`
+		Latest      string           `json:"latest"`
+		Outdated    []string         `json:"outdated"`
+		Machines    []versionMachine `json:"machines"`
+		CheckStatus string           `json:"check_status"`
+	}
+
+	callVersion := func(srv *Server, target string) (verResp, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.getVersion(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != 200 {
+			t.Fatalf("GET %s = %d: %s", target, rec.Code, rec.Body.String())
+		}
+		var vr verResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &vr); err != nil {
+			t.Fatalf("decode GET %s: %v (%s)", target, err, rec.Body.String())
+		}
+		return vr, rec.Body.String()
+	}
+
+	h := newHerdr("/nonexistent.sock", "hubbox", t.TempDir())
+	h.attach(&Machine{ID: "mac", Name: "mac", Version: "v0.4.3", Online: true})
+	srv := &Server{herdr: h}
+	version = "v0.4.3"
+
+	var hits atomic.Int32
+	var curTagMu sync.Mutex
+	curTag := "v0.4.4"
+	failUpstream := false
+	blockCh := make(chan struct{})
+	close(blockCh) // initially unblocked
+	enteredCh := make(chan struct{}, 8)
+
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		select {
+		case enteredCh <- struct{}{}:
+		default:
+		}
+		curTagMu.Lock()
+		ch := blockCh
+		tag := curTag
+		fail := failUpstream
+		curTagMu.Unlock()
+		select {
+		case <-ch:
+		case <-r.Context().Done():
+			return
+		}
+		if fail {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Location", ts.URL+"/releases/tag/"+tag)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer ts.Close()
+	releaseRepoURL = ts.URL
+	updateMaxAttempts = 1
+	latestRefreshCooldown = 30 * time.Second
+	latestForceCooldown = 5 * time.Second
+	latestRefreshWaitTimeout = 2 * time.Second
+	latestCheckTimeout = 5 * time.Second
+
+	// 1) Stale cache (45s old, past 30s auto-refresh debounce):
+	//    GET /api/version (no refresh) stays non-blocking, returns old cache, and omits check_status.
+	latestRel.Lock()
+	latestRel.tag = "v0.4.3"
+	latestRel.checked = time.Now().Add(-45 * time.Second)
+	latestRel.lastErr = false
+	latestRel.busy = false
+	latestRel.done = nil
+	latestRel.Unlock()
+
+	vrPlain, rawPlain := callVersion(srv, "/api/version")
+	if vrPlain.Latest != "v0.4.3" || vrPlain.CheckStatus != "" || strings.Contains(rawPlain, "check_status") {
+		t.Fatalf("plain /api/version = %+v (raw=%s), want cached v0.4.3 without check_status", vrPlain, rawPlain)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("plain /api/version hit upstream %d times, want 0", hits.Load())
+	}
+
+	// 2) Concurrent GET /api/version?refresh=1 coalesces via singleflight into 1 upstream hit
+	//    and returns the brand-new tag v0.4.4 synchronously to EVERY caller.
+	curTagMu.Lock()
+	blockCh = make(chan struct{})
+	curTag = "v0.4.4"
+	curTagMu.Unlock()
+
+	const workers = 6
+	results := make([]verResp, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			vr, _ := callVersion(srv, "/api/version?refresh=1")
+			results[idx] = vr
+		}(i)
+	}
+	select {
+	case <-enteredCh:
+	case <-time.After(time.Second):
+		t.Fatal("singleflight refresh did not reach upstream")
+	}
+	// Brief wait so other concurrent callers pile onto the in-flight singleflight channel.
+	time.Sleep(40 * time.Millisecond)
+	close(blockCh)
+	wg.Wait()
+
+	if gotHits := hits.Load(); gotHits != 1 {
+		t.Fatalf("concurrent refresh=1 upstream hits = %d, want 1 (singleflight)", gotHits)
+	}
+	for i, vr := range results {
+		if vr.Latest != "v0.4.4" || vr.CheckStatus != "ok" {
+			t.Fatalf("worker[%d] = %+v, want latest=v0.4.4 check_status=ok", i, vr)
+		}
+		if len(vr.Outdated) != 2 {
+			t.Fatalf("worker[%d] outdated = %v, want 2 outdated machines for v0.4.4", i, vr.Outdated)
+		}
+	}
+
+	// 3) Immediately repeating refresh=1 within 30s debounce returns cached v0.4.4 without hitting upstream.
+	curTagMu.Lock()
+	curTag = "v0.4.5"
+	curTagMu.Unlock()
+	vrDebounced, _ := callVersion(srv, "/api/version?refresh=1")
+	if vrDebounced.Latest != "v0.4.4" || vrDebounced.CheckStatus != "cached" {
+		t.Fatalf("debounced refresh=1 = %+v, want cached v0.4.4", vrDebounced)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("debounced refresh=1 should not hit upstream, hits=%d", hits.Load())
+	}
+
+	// 4) Manual force=1 within 5s force cooldown is also debounced; once past 5s (still < 30s),
+	//    force=1 bypasses the 30s auto-debounce and fetches v0.4.5 live!
+	vrForceEarly, _ := callVersion(srv, "/api/version?refresh=1&force=1")
+	if vrForceEarly.Latest != "v0.4.4" || vrForceEarly.CheckStatus != "cached" || hits.Load() != 1 {
+		t.Fatalf("early force=1 = %+v (hits=%d), want cached v0.4.4", vrForceEarly, hits.Load())
+	}
+
+	latestRel.Lock()
+	latestRel.checked = time.Now().Add(-7 * time.Second) // >5s force cooldown, <30s auto cooldown
+	latestRel.Unlock()
+
+	vrAutoStillCached, _ := callVersion(srv, "/api/version?refresh=1")
+	if vrAutoStillCached.Latest != "v0.4.4" || vrAutoStillCached.CheckStatus != "cached" || hits.Load() != 1 {
+		t.Fatalf("7s auto refresh=1 = %+v (hits=%d), want cached v0.4.4", vrAutoStillCached, hits.Load())
+	}
+
+	vrForceLive, _ := callVersion(srv, "/api/version?refresh=1&force=1")
+	if vrForceLive.Latest != "v0.4.5" || vrForceLive.CheckStatus != "ok" || hits.Load() != 2 {
+		t.Fatalf("7s force=1 = %+v (hits=%d), want live v0.4.5 (hits=2)", vrForceLive, hits.Load())
+	}
+
+	// 5) Network/upstream error gracefully preserves cached v0.4.5 and reports check_status="error".
+	curTagMu.Lock()
+	failUpstream = true
+	curTagMu.Unlock()
+	latestRel.Lock()
+	latestRel.checked = time.Now().Add(-40 * time.Second)
+	latestRel.Unlock()
+
+	vrErr, _ := callVersion(srv, "/api/version?refresh=1")
+	if vrErr.Latest != "v0.4.5" || vrErr.CheckStatus != "error" || hits.Load() != 3 {
+		t.Fatalf("error refresh=1 = %+v (hits=%d), want cached v0.4.5 + check_status=error", vrErr, hits.Load())
+	}
+
+	// 6) Timeout gracefully falls back to cached v0.4.5 with check_status="timeout" without blocking past waitTimeout,
+	//    and once the slow upstream finishes, cache updates to v0.4.6.
+	slowBlock := make(chan struct{})
+	curTagMu.Lock()
+	failUpstream = false
+	curTag = "v0.4.6"
+	blockCh = slowBlock
+	curTagMu.Unlock()
+	latestRel.Lock()
+	latestRel.checked = time.Now().Add(-40 * time.Second)
+	latestRel.lastErr = false
+	latestRel.Unlock()
+	latestRefreshWaitTimeout = 80 * time.Millisecond
+
+	start := time.Now()
+	vrTimeout, _ := callVersion(srv, "/api/version?refresh=1")
+	elapsed := time.Since(start)
+	if vrTimeout.Latest != "v0.4.5" || vrTimeout.CheckStatus != "timeout" {
+		t.Fatalf("timeout refresh=1 = %+v, want cached v0.4.5 + check_status=timeout", vrTimeout)
+	}
+	if elapsed > 800*time.Millisecond {
+		t.Fatalf("timeout refresh=1 took %v, expected prompt return near 80ms", elapsed)
+	}
+
+	// Release slow upstream and confirm singleflight completes cleanly in background.
+	close(slowBlock)
+	waitUntil(t, time.Second, "background singleflight refresh finishes after waiter timeout", func() bool {
+		latestRel.Lock()
+		defer latestRel.Unlock()
+		return !latestRel.busy && latestRel.tag == "v0.4.6"
 	})
 }

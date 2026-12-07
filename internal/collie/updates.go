@@ -58,6 +58,11 @@ var (
 	updateTagAttemptTimeout  = 15 * time.Second
 	updateFileAttemptTimeout = 20 * time.Second
 	updateBinAttemptTimeout  = 90 * time.Second
+	latestBackgroundCooldown = 10 * time.Minute
+	latestRefreshCooldown    = 30 * time.Second
+	latestForceCooldown      = 5 * time.Second
+	latestRefreshWaitTimeout = 8 * time.Second
+	latestCheckTimeout       = 45 * time.Second
 	updateProxyFunc          = http.ProxyFromEnvironment
 	updateDialContext        = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		d := &net.Dialer{Timeout: updateDialTimeout, KeepAlive: 30 * time.Second}
@@ -449,14 +454,12 @@ var latestRel struct {
 	once    sync.Once
 	tag     string
 	checked time.Time
+	lastErr bool
 	busy    bool
+	done    chan struct{}
 }
 
-// latestVersion returns the newest release tag seen so far ("" until known).
-// It checks every hour; soon asks for another check in the background when the
-// last one is more than a few minutes old (the devices page, where updates are
-// looked at).
-func latestVersion(soon bool) string {
+func ensureLatestLoop() {
 	latestRel.once.Do(func() {
 		go func() {
 			for {
@@ -465,12 +468,139 @@ func latestVersion(soon bool) string {
 			}
 		}()
 	})
+}
+
+// startLatestRefreshLocked launches a singleflight refresh if none is running
+// and returns the active completion channel. If busy was pinned externally
+// without a goroutine (e.g. unit tests), it returns nil without fetching.
+func startLatestRefreshLocked() chan struct{} {
+	if latestRel.busy {
+		return latestRel.done
+	}
+	done := make(chan struct{})
+	latestRel.busy = true
+	latestRel.done = done
+	go runLatestRefresh(done)
+	return done
+}
+
+func runLatestRefresh(done chan struct{}) {
+	timeout := latestCheckTimeout
+	if timeout <= 0 {
+		timeout = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	t, _, err := fetchLatestTagErr(ctx)
+	cancel()
+	if err != nil {
+		log.Printf("update check latest failed: %s", sanitizeUpdateErr(err.Error()))
+	}
+
+	latestRel.Lock()
+	latestRel.busy = false
+	latestRel.checked = time.Now()
+	if err == nil && t != "" {
+		latestRel.tag = t
+		latestRel.lastErr = false
+	} else {
+		latestRel.lastErr = true
+	}
+	if latestRel.done == done {
+		latestRel.done = nil
+	}
+	latestRel.Unlock()
+	close(done)
+}
+
+// latestVersion returns the newest release tag seen so far ("" until known).
+// It checks every hour; soon asks for another check in the background when the
+// last one is more than latestBackgroundCooldown (10m) old (the devices page
+// periodic poll, which must stay non-blocking).
+func latestVersion(soon bool) string {
+	ensureLatestLoop()
 	latestRel.Lock()
 	defer latestRel.Unlock()
-	if soon && !latestRel.busy && !latestRel.checked.IsZero() && time.Since(latestRel.checked) > 10*time.Minute {
-		go refreshLatest()
+	cd := latestBackgroundCooldown
+	if cd <= 0 {
+		cd = 10 * time.Minute
+	}
+	if soon && !latestRel.busy && !latestRel.checked.IsZero() && time.Since(latestRel.checked) > cd {
+		startLatestRefreshLocked()
 	}
 	return latestRel.tag
+}
+
+// latestVersionSync performs or joins a singleflight live release check for
+// /api/version?refresh=1, using a short debounce (30s default, 5s with
+// force=1) and waiting up to latestRefreshWaitTimeout (8s) before gracefully
+// falling back to the cached tag. checkStatus is "ok", "cached", "error", or
+// "timeout".
+func latestVersionSync(ctx context.Context, force bool) (string, string) {
+	ensureLatestLoop()
+	cd := latestRefreshCooldown
+	if force {
+		cd = latestForceCooldown
+	}
+	if cd < 0 {
+		cd = 0
+	}
+
+	latestRel.Lock()
+	var waitCh chan struct{}
+	if latestRel.busy {
+		if latestRel.done == nil {
+			tag := latestRel.tag
+			status := "cached"
+			if latestRel.lastErr || tag == "" {
+				status = "error"
+			}
+			latestRel.Unlock()
+			return tag, status
+		}
+		waitCh = latestRel.done
+	} else {
+		fresh := !latestRel.checked.IsZero() && time.Since(latestRel.checked) < cd
+		if fresh {
+			tag := latestRel.tag
+			status := "cached"
+			if latestRel.lastErr || tag == "" {
+				status = "error"
+			}
+			latestRel.Unlock()
+			return tag, status
+		}
+		waitCh = startLatestRefreshLocked()
+	}
+	latestRel.Unlock()
+
+	waitTimeout := latestRefreshWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = 8 * time.Second
+	}
+	timer := time.NewTimer(waitTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-waitCh:
+		latestRel.Lock()
+		tag := latestRel.tag
+		failed := latestRel.lastErr || tag == ""
+		latestRel.Unlock()
+		if failed {
+			return tag, "error"
+		}
+		return tag, "ok"
+	case <-timer.C:
+		latestRel.Lock()
+		tag := latestRel.tag
+		latestRel.Unlock()
+		return tag, "timeout"
+	case <-ctx.Done():
+		latestRel.Lock()
+		tag := latestRel.tag
+		latestRel.Unlock()
+		return tag, "timeout"
+	}
 }
 
 func refreshLatest() {
@@ -479,21 +609,10 @@ func refreshLatest() {
 		latestRel.Unlock()
 		return
 	}
-	latestRel.busy = true
+	done := startLatestRefreshLocked()
 	latestRel.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	t, _, err := fetchLatestTagErr(ctx)
-	cancel()
-	if err != nil {
-		log.Printf("update check latest failed: %s", sanitizeUpdateErr(err.Error()))
-	}
-
-	latestRel.Lock()
-	defer latestRel.Unlock()
-	latestRel.busy, latestRel.checked = false, time.Now()
-	if t != "" {
-		latestRel.tag = t
+	if done != nil {
+		<-done
 	}
 }
 
@@ -628,7 +747,14 @@ type versionMachine struct {
 }
 
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
-	latest := latestVersion(r.URL.Query().Get("refresh") == "1")
+	refresh := r.URL.Query().Get("refresh") == "1"
+	force := r.URL.Query().Get("force") == "1"
+	var latest, checkStatus string
+	if refresh {
+		latest, checkStatus = latestVersionSync(r.Context(), force)
+	} else {
+		latest = latestVersion(false)
+	}
 	var old []string
 	machines := []versionMachine{}
 	if s.herdr != nil {
@@ -652,7 +778,11 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	writeJSON(w, 200, map[string]any{"version": version, "latest": latest, "outdated": old, "machines": machines})
+	resp := map[string]any{"version": version, "latest": latest, "outdated": old, "machines": machines}
+	if checkStatus != "" {
+		resp["check_status"] = checkStatus
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (sp *Super) isHubUpdating() bool {
@@ -1494,6 +1624,7 @@ func (s *Server) relayRemoteUpdate(w http.ResponseWriter, r *http.Request, m Mac
 	latestRel.Lock()
 	latestRel.tag = tag
 	latestRel.checked = time.Now()
+	latestRel.lastErr = false
 	latestRel.Unlock()
 
 	if parseVersion(m.Version) != nil && !outdated(m.Version, tag) {

@@ -2277,6 +2277,14 @@
       "upd.updatedRestarting": "已更新到 {ver}，正在重启",
       "upd.newVerRow": "有新版本 {ver}。",
       "upd.manualFallback": "如果自动更新失败或需要手动安装，在这台电脑上运行{note}：",
+      "upd.checkChecking": "检查中…",
+      "upd.checkLatest": "已是最新",
+      "upd.checkCheckingTip": "正在检查最新版本…",
+      "upd.checkLatestTip": "点击再次检查更新",
+      "upd.checkRetryTip": "点击检查更新",
+      "upd.checkLatestAria": "{ver} 已是最新，点击再次检查更新",
+      "upd.checkCheckingAria": "{ver} 检查中…",
+      "upd.checkRetryAria": "{ver}，点击检查更新",
 
       // ── External & Ended sessions & Agent detail
       "ext.readonly": "只读",
@@ -5005,6 +5013,14 @@
       "upd.updatedRestarting": "Updated to {ver}, restarting",
       "upd.newVerRow": "Version {ver} is available.",
       "upd.manualFallback": "If auto-update fails or you prefer manual install, run on this machine{note}:",
+      "upd.checkChecking": "Checking…",
+      "upd.checkLatest": "Up to date",
+      "upd.checkCheckingTip": "Checking for updates…",
+      "upd.checkLatestTip": "Click to check for updates again",
+      "upd.checkRetryTip": "Click to check for updates",
+      "upd.checkLatestAria": "{ver} Up to date, click to check again",
+      "upd.checkCheckingAria": "{ver} Checking…",
+      "upd.checkRetryAria": "{ver}, click to check for updates",
 
       // ── External & Ended sessions & Agent detail
       "ext.readonly": "Read-only",
