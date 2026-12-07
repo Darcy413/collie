@@ -1579,8 +1579,73 @@
   const USER_FOLD_COLS = 72;
   const USER_FOLD_EXPANDED_MAX = 200;
   const expandedUserFoldKeys = new Set();
-  function estimateUserMsgLines(raw) {
-    const s = String(raw || "").replace(/\r\n?/g, "\n");
+  function userMsgDisplayText(raw) {
+    const s = String(raw || "");
+    if (!s.includes("](")) return s;
+    let out = "";
+    const n = s.length;
+    for (let i = 0; i < n; ) {
+      if (s[i] === "[") {
+        let j = i + 1;
+        let closeBracket = -1;
+        while (j < n) {
+          const ch = s[j];
+          if (ch === "\n" || ch === "\r") break;
+          if (ch === "\\" && j + 1 < n && (s[j + 1] === "[" || s[j + 1] === "]")) {
+            j += 2;
+            continue;
+          }
+          if (ch === "[") break;
+          if (ch === "]") {
+            closeBracket = j;
+            break;
+          }
+          j++;
+        }
+        if (closeBracket > i + 1 && closeBracket + 1 < n && s[closeBracket + 1] === "(") {
+          let k = closeBracket + 2;
+          let depth = 1;
+          let closeParen = -1;
+          while (k < n) {
+            const ch = s[k];
+            if (ch === "\n" || ch === "\r" || ch === " " || ch === "\t") break;
+            if (ch === "(") depth++;
+            else if (ch === ")") {
+              depth--;
+              if (depth === 0) {
+                closeParen = k;
+                break;
+              }
+            }
+            k++;
+          }
+          if (closeParen > closeBracket + 2) {
+            const rawUrl = s.slice(closeBracket + 2, closeParen).replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+            if (/^https?:\/\/[^\/\s]/i.test(rawUrl) && !/[\s<>"]/.test(rawUrl)) {
+              let valid = false;
+              try {
+                const u = new URL(rawUrl);
+                valid = (u.protocol === "http:" || u.protocol === "https:") && !!u.hostname;
+              } catch {}
+              if (valid) {
+                const label = s.slice(i + 1, closeBracket).replace(/\\([\[\]])/g, "$1");
+                if (label.trim()) {
+                  out += label;
+                  i = closeParen + 1;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+      }
+      out += s[i];
+      i++;
+    }
+    return out;
+  }
+  function estimateUserMsgLinesFromDisplay(display) {
+    const s = String(display || "").replace(/\r\n?/g, "\n");
     if (!s) return 0;
     const lines = s.split("\n");
     let total = 0;
@@ -1594,10 +1659,13 @@
     }
     return total;
   }
+  function estimateUserMsgLines(raw) {
+    return estimateUserMsgLinesFromDisplay(userMsgDisplayText(raw));
+  }
   function shouldFoldUserMessage(raw) {
-    const s = String(raw || "");
+    const s = userMsgDisplayText(raw);
     if (!s) return false;
-    return s.length >= USER_FOLD_MIN_CHARS || estimateUserMsgLines(s) >= USER_FOLD_MIN_LINES;
+    return s.length >= USER_FOLD_MIN_CHARS || estimateUserMsgLinesFromDisplay(s) >= USER_FOLD_MIN_LINES;
   }
   function renderUserMsgBubbleHtml(parts, idTitleAttrs, foldKey) {
     if (!shouldFoldUserMessage(parts?.bodyRaw)) {
