@@ -15908,14 +15908,8 @@
         const nextFocusBtn = parseSuperNode(focusActBtn(item.entryId, wantFocusRoot));
         if (nextFocusBtn) oldActs.insertBefore(nextFocusBtn, copyBtn || null);
       }
-      const shareBtn = oldActs.querySelector?.(".share-btn[data-share]");
-      if (shareBtn) {
-        const shareLbl = tx("share.btnTitle", "生成分享图");
-        if (shareBtn.getAttribute?.("title") !== shareLbl) {
-          shareBtn.setAttribute?.("title", shareLbl);
-          shareBtn.setAttribute?.("aria-label", shareLbl);
-        }
-      }
+      const oldShareBtn = oldActs.querySelector?.(".share-btn[data-share]");
+      if (oldShareBtn && oldShareBtn.parentNode === oldActs) oldActs.removeChild(oldShareBtn);
       const pinBtn = oldActs.querySelector?.(".pin-btn[data-pin]");
       if (pinBtn) {
         const wantPin = !!item.pinned;
@@ -50294,11 +50288,10 @@
       ${focusActBtn(e.id, focusRoot)}
       ${pinActBtn(e.id, pinned)}
       ${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}</div>` : "";
-  // Under your own message, at its right edge: when you said it, focus-thread, copy, share, and pin.
+  // Under your own message, at its right edge: when you said it, focus-thread, copy, and pin.
   const mineActs = (e, at, pinned = false, focusRoot = "") => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
       ${focusActBtn(e.id, focusRoot)}
       <button type="button" class="copy-btn" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}${ICON_COPY_OK}</button>
-      ${shareActBtn(e.id)}
       ${pinActBtn(e.id, pinned)}</div>` : "";
   function copyTextSync(t) {
     // Sync textarea fallback (works on HTTP LAN & inside showModal dialogs).
@@ -58430,7 +58423,7 @@
           ? `<div class="td-node-acts">
               ${copyOpenTarget && !hasCoCheck ? renderCopyOpenBtnHtml(m.id, copyOpenTarget, "drawer") : ""}
               <button type="button" class="td-act" data-td-reply="${esc(m.id)}" title="${esc(tx("drawer.threadReplyTitle", "回复这条（新建分支）"))}" aria-label="${esc(tx("drawer.threadReplyAria", "回复这条"))}">${ICON_TD_REPLY}<span>${esc(tx("drawer.threadReplyBtn", "回复"))}</span></button>
-          <button type="button" class="td-act" data-share="${esc(m.id)}" title="${esc(tx("share.btnTitle", "生成分享图"))}" aria-label="${esc(tx("share.btnTitle", "生成分享图"))}">${ICON_SHARE}<span>${esc(tx("share.btn", "分享图"))}</span></button>
+          ${m.role === "collie" ? `<button type="button" class="td-act" data-share="${esc(m.id)}" title="${esc(tx("share.btnTitle", "生成分享图"))}" aria-label="${esc(tx("share.btnTitle", "生成分享图"))}">${ICON_SHARE}<span>${esc(tx("share.btn", "分享图"))}</span></button>` : ""}
           <button type="button" class="td-act" data-td-locate="${esc(m.id)}" title="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}" aria-label="${esc(tx("drawer.threadLocateTitle", "在主聊天流中定位"))}">${ICON_TD_LOCATE}<span>${esc(tx("drawer.threadLocateBtn", "定位"))}</span></button>
             </div>`
           : "";

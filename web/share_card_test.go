@@ -88,10 +88,19 @@ assert.equal(i18nSrc.includes('"share.brandTitle": "Collie · Your Personal Supe
 assert.equal(i18nSrc.includes('"share.brandSub": "Open-source · Local-first"'), true, "EN brand subtitle matches");
 assert.equal(shareSrc.includes("多代理协同工作台") || i18nSrc.includes("多代理协同工作台"), false, "retired footer phrasing must not appear");
 assert.equal(shareCss.includes("contain: style;") && shareCss.includes("transform: none;"), true, "dialog.sc-sheet uses iPad-safe contain:style + transform:none");
+assert.equal(shareCss.includes("-webkit-touch-callout: default;"), true, "sc-png-img enables iOS long-press touch callout");
+assert.equal(shareCss.includes("max-height: 58vh;"), false, "sc-png-img must not squish tall 2x share cards to 58vh");
 assert.equal(htmlSrc.includes('<dialog id="share-card-modal" class="sc-sheet" closedby="any"'), true, "dialog uses standalone .sc-sheet without slide-in .sheet class");
+assert.equal(htmlSrc.includes('class="btn primary small" id="sc-copy-btn"'), true, "Copy image button is the primary action");
+assert.equal(htmlSrc.includes('class="btn small" id="sc-download-btn"'), true, "Download PNG button is the secondary action");
+assert.equal(htmlSrc.includes('id="sc-copy-btn-label"'), true, "Copy button includes dedicated label span for brief Copied feedback");
+assert.equal(htmlSrc.includes('<div class="sc-png-view" id="sc-png-view">'), true, "Real <img> PNG preview container is visible by default");
+assert.equal(htmlSrc.includes('<article class="sc-card" id="sc-live-card" data-i18n-aria="share.modalTitle" aria-label="生成对话分享图" hidden>'), true, "DOM redact card starts hidden until redact mode is toggled");
+assert.equal(i18nSrc.includes('"share.copyHttpFallback": "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG"'), true, "ZH HTTP clipboard fallback copy matches exact 1-line guidance");
+assert.equal(i18nSrc.includes('"share.copiedBtn": "已复制"') && i18nSrc.includes('"share.copiedBtn": "Copied"'), true, "Copied button label exists in ZH and EN");
 
 // ─── 2. Load i18n + share-card.js in clean sandbox with recording Canvas 2D mock ───
-function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", secureContext = true, clipboardMode = "ok", iosStandalone = false } = {}) {
+function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", secureContext = true, clipboardMode = "ok", iosStandalone = false, locationObj = undefined } = {}) {
   const toasts = [];
   const downloads = [];
   const revokedUrls = [];
@@ -99,6 +108,8 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   const canvasDrawLogs = [];
   const docElListeners = new Map();
   let urlSeq = 1;
+  let timerSeq = 1;
+  const timers = new Map();
   let blobCallbacks = [];
   let pendingBlobAsync = false;
 
@@ -201,6 +212,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   function matchSel(el, sel) {
     if (!el || !sel) return false;
     if (sel.startsWith("#")) return el.id === sel.slice(1);
+    if (sel === "span") return el.tagName === "SPAN";
     if (sel === "[data-sc-ctx]") return Boolean(el.dataset?.scCtx);
     const attrM = sel.match(/^\[data-sc-ctx="([^"]+)"\]$/);
     if (attrM) return el.dataset?.scCtx === attrM[1];
@@ -229,8 +241,14 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   ];
   const byId = new Map([["share-card-modal", modal]]);
   for (const id of ids) {
-    const tag = id.startsWith("sc-opt-") ? "INPUT" : (id === "sc-png-img" ? "IMG" : "DIV");
+    const tag = id.startsWith("sc-opt-") ? "INPUT" : (id === "sc-png-img" ? "IMG" : (id.endsWith("-btn") ? "BUTTON" : "DIV"));
     const n = makeNode(tag, id);
+    if (id === "sc-copy-btn") {
+      const lbl = makeNode("SPAN", "sc-copy-btn-label");
+      lbl.textContent = lang === "en" ? "Copy image" : "复制图片";
+      n.appendChild(lbl);
+      byId.set("sc-copy-btn-label", lbl);
+    }
     modal.appendChild(n);
     byId.set(id, n);
   }
@@ -317,6 +335,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
         hasPngType: Array.isArray(items) && items.length === 1 && items[0].types.includes("image/png"),
         hasPromiseValue: Boolean(items?.[0]?.data?.["image/png"] && typeof items[0].data["image/png"].then === "function"),
       });
+      if (clipboardMode === "throw") throw new Error("SecurityError");
       if (clipboardMode === "reject") return Promise.reject(new Error("NotAllowedError"));
       return Promise.resolve();
     },
@@ -325,9 +344,14 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   const ctx = {
     Math, Number, String, Boolean, Object, Array, Set, Map, Uint8Array, Promise, Date, RegExp, Error,
     TextEncoder,
-    setTimeout: (fn) => { fn(); return 1; },
-    clearTimeout: () => {},
+    setTimeout: (fn, ms) => {
+      const id = timerSeq++;
+      timers.set(id, { fn, ms: Number(ms || 0) });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
     isSecureContext: secureContext,
+    location: locationObj,
     ClipboardItem: clipboardMode === "unsupported" ? undefined : FakeClipboardItem,
     navigator: {
       language: lang === "en" ? "en-US" : "zh-CN",
@@ -397,6 +421,12 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
       blobCallbacks = [];
       for (const fn of list) fn();
     },
+    flushTimers() {
+      const entries = [...timers.entries()];
+      timers.clear();
+      for (const [, t] of entries) t.fn();
+    },
+    pendingTimerCount() { return timers.size; },
   };
 }
 
@@ -722,7 +752,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
 
 // ─── 6. Safari-Safe Synchronous ClipboardItem & Fallback Preview + Download Flows ───
 (async () => {
-  // 6a. Safari sync ClipboardItem with unresolved Promise<Blob>
+  // 6a. Default real 2x PNG <img> preview + Safari sync ClipboardItem + brief "已复制" button feedback
   {
     const env = createShareEnv({ lang: "zh", clipboardMode: "ok", secureContext: true });
     const entry = { id: "c1", role: "collie", at: "2026-12-07T09:00:00.000Z", text: "测试剪贴板同步管线" };
@@ -730,8 +760,20 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
       getContext: () => ({ target: entry, entries: [entry], assistantName: "Collie" }),
       toast: (msg, tone) => env.toasts.push({ msg, tone }),
     });
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
     assert.equal(env.api.open("c1"), true, "open() returns true and opens modal");
     assert.equal(env.modal.open, true, "modal.open is true");
+    assert.equal(env.api._test.state.pngMode, true, "modal opens directly in real 2x PNG <img> preview mode");
+    assert.equal(env.byId.get("sc-png-view").hidden, false, "real <img> preview container is visible on open");
+    assert.equal(env.byId.get("sc-live-card").hidden, true, "DOM redact card stays hidden by default");
+    await flushMicrotasks();
+    assert.equal(env.byId.get("sc-png-img").src.startsWith("blob:share-"), true, "default preview <img> receives rendered 2x PNG blob URL");
+    assert.equal(env.byId.get("sc-png-meta").textContent.includes("2× Retina"), true, "PNG metadata displays 2x Retina dimensions");
+    assert.equal(env.byId.get("sc-png-notice").hidden, true, "no fallback notice is shown before any clipboard failure");
 
     // Standalone single message disables with-q and multi
     const withQBtn = env.modal.querySelector('[data-sc-ctx="with-q"]');
@@ -749,27 +791,90 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(env.toasts.some((t) => t.msg.includes("已复制")), true, "success toast displayed after clipboard write resolves");
+    assert.equal(env.byId.get("sc-copy-btn").hasAttribute("data-copied"), true, "copy button marks data-copied feedback state on success");
+    assert.equal(env.byId.get("sc-copy-btn").disabled, false, "copy button stays enabled during feedback so focus is preserved and repeat clicks work");
+    assert.equal(env.byId.get("sc-copy-btn-label").textContent, "已复制", "copy button text briefly changes to 已复制");
+    assert.equal(env.pendingTimerCount(), 1, "single auto-reset timer is scheduled for copy feedback");
+
+    // Repeat copy cancels prior timer instead of stacking
+    env.setPendingBlobAsync(false);
+    assert.equal(env.api.copyImage(), true, "repeat copyImage() succeeds while feedback is visible");
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(env.pendingTimerCount(), 1, "repeat click replaces previous timer without stacking");
+
+    // Auto-reset restores original label and removes data-copied
+    env.flushTimers();
+    assert.equal(env.byId.get("sc-copy-btn").hasAttribute("data-copied"), false, "data-copied clears after feedback timeout");
+    assert.equal(env.byId.get("sc-copy-btn-label").textContent, "复制图片", "copy button text restores to 复制图片");
   }
 
-  // 6b. Non-HTTPS / clipboard rejection gracefully degrades to PNG preview view
+  // 6b. HTTP non-secure context & clipboard rejection/throw degrade cleanly with concise 1-line notice and real <img> preview
   {
-    const env = createShareEnv({ lang: "zh", clipboardMode: "reject", secureContext: true });
-    const entry = { id: "c2", role: "collie", at: "2026-12-07T09:00:00.000Z", text: "测试降级预览" };
-    env.api.init({
-      getContext: () => ({ target: entry, entries: [entry] }),
-      toast: (msg, tone) => env.toasts.push({ msg, tone }),
+    const expectedHttpHint = "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG";
+    const httpEnv = createShareEnv({
+      lang: "zh",
+      clipboardMode: "unsupported",
+      secureContext: false,
+      locationObj: { protocol: "http:", hostname: "192.168.1.42" },
     });
-    env.api.open("c2");
-    env.api.copyImage();
+    const entry = { id: "c2", role: "collie", at: "2026-12-07T09:00:00.000Z", text: "测试 HTTP 局域网降级提示" };
+    httpEnv.api.init({
+      getContext: () => ({ target: entry, entries: [entry] }),
+      toast: (msg, tone) => httpEnv.toasts.push({ msg, tone }),
+    });
+    assert.equal(httpEnv.api.open("c2"), true, "opens modal cleanly in HTTP non-secure context");
+    assert.equal(httpEnv.api.copyImage(), false, "copyImage returns false cleanly in non-secure HTTP context without throwing");
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(env.byId.get("sc-png-view").hidden, false, "rejected clipboard opens PNG preview fallback view");
-    assert.equal(env.byId.get("sc-png-img").src.startsWith("blob:share-"), true, "fallback PNG <img> gets real blob URL");
-    assert.equal(env.byId.get("sc-png-notice").hidden, false, "fallback notice explaining long-press/download is shown");
-    assert.equal(env.toasts.some((t) => t.tone === "attn"), true, "fallback triggers attn toast");
+    assert.equal(httpEnv.byId.get("sc-png-view").hidden, false, "real <img> PNG preview remains visible on HTTP fallback");
+    assert.equal(httpEnv.byId.get("sc-png-img").src.startsWith("blob:share-"), true, "HTTP fallback keeps rendered 2x PNG <img> blob URL");
+    assert.equal(httpEnv.byId.get("sc-png-notice").hidden, false, "HTTP fallback displays inline 1-line notice");
+    assert.equal(httpEnv.byId.get("sc-png-notice").textContent, expectedHttpHint, "HTTP fallback shows exact concise 1-line hint");
+    assert.equal(httpEnv.byId.get("sc-copy-btn").hasAttribute("data-copied"), false, "copy button does not show copied state on HTTP fallback");
+    assert.equal(httpEnv.toasts.some((t) => t.tone === "attn" && t.msg === expectedHttpHint), true, "HTTP fallback triggers attn toast with matching 1-line hint");
+
+    // Non-secure HTTP with clipboard object that throws still never crashes
+    const httpThrowEnv = createShareEnv({
+      lang: "zh",
+      clipboardMode: "throw",
+      secureContext: false,
+      locationObj: { protocol: "http:", hostname: "10.0.0.15" },
+    });
+    httpThrowEnv.api.init({
+      getContext: () => ({ target: entry, entries: [entry] }),
+      toast: (msg, tone) => httpThrowEnv.toasts.push({ msg, tone }),
+    });
+    httpThrowEnv.api.open("c2");
+    assert.equal(httpThrowEnv.api.copyImage(), false, "HTTP context skips unsafe clipboard call and degrades cleanly");
+    assert.equal(httpThrowEnv.clipboardCalls.length, 0, "non-secure context does not call clipboard.write");
+    assert.equal(httpThrowEnv.byId.get("sc-png-notice").textContent, expectedHttpHint, "HTTP throw guard shows exact 1-line hint");
+
+    // Secure context clipboard rejection & sync throw both degrade without crashing
+    const rejEnv = createShareEnv({ lang: "zh", clipboardMode: "reject", secureContext: true });
+    rejEnv.api.init({
+      getContext: () => ({ target: entry, entries: [entry] }),
+      toast: (msg, tone) => rejEnv.toasts.push({ msg, tone }),
+    });
+    rejEnv.api.open("c2");
+    rejEnv.api.copyImage();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(rejEnv.byId.get("sc-png-view").hidden, false, "rejected clipboard keeps PNG preview visible");
+    assert.equal(rejEnv.byId.get("sc-png-img").src.startsWith("blob:share-"), true, "rejected clipboard PNG <img> gets real blob URL");
+    assert.equal(rejEnv.byId.get("sc-png-notice").hidden, false, "rejected clipboard shows fallback notice");
+    assert.equal(rejEnv.toasts.some((t) => t.tone === "attn"), true, "rejected clipboard triggers attn toast");
 
     // Closing modal releases blob URL cleanly
-    env.api.close();
-    assert.equal(env.revokedUrls.length >= 1, true, "closing modal revokes blob ObjectURL");
+    rejEnv.api.close();
+    assert.equal(rejEnv.revokedUrls.length >= 1, true, "closing modal revokes blob ObjectURL");
+
+    const syncThrowEnv = createShareEnv({ lang: "zh", clipboardMode: "throw", secureContext: true });
+    syncThrowEnv.api.init({
+      getContext: () => ({ target: entry, entries: [entry] }),
+      toast: (msg, tone) => syncThrowEnv.toasts.push({ msg, tone }),
+    });
+    syncThrowEnv.api.open("c2");
+    assert.equal(syncThrowEnv.api.copyImage(), false, "synchronous clipboard.write throw is caught without crashing");
+    assert.equal(syncThrowEnv.byId.get("sc-png-notice").hidden, false, "sync clipboard throw surfaces inline fallback notice");
   }
 
   // 6c. Desktop download & iOS standalone preview fallback
@@ -798,7 +903,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     assert.equal(ios.byId.get("sc-png-notice").textContent.includes("长按"), true, "iOS standalone displays long-press save hint");
   }
 
-  // 6d. Interactive click-to-redact, reset, multi-select guard, and live lang/theme sync
+  // 6d. Real <img> live updates, redact-mode toggle, reset, multi-select guard, and live lang/theme sync
   {
     const env = createShareEnv({ lang: "zh", theme: "light", coat: "border-collie" });
     const entries = [
@@ -812,8 +917,19 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     });
     assert.equal(env.api.open("m2"), true, "opens modal on multi-turn thread");
     assert.equal(env.api._test.state.contextMode, "with-q", "defaults to with-q when paired prompt exists");
+    assert.equal(env.byId.get("sc-png-view").hidden, false, "default preview shows real <img> PNG view");
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const initialPngSrc = env.byId.get("sc-png-img").src;
+    assert.equal(initialPngSrc.startsWith("blob:share-"), true, "initial preview <img> src is a real blob URL");
 
-    // Click to redact a paragraph block, then click reset
+    // Toggle into click-to-redact mode, click a paragraph block, then click reset, then back to PNG preview
+    env.byId.get("sc-preview-toggle").click();
+    assert.equal(env.api._test.state.pngMode, false, "clicking redact toggle switches to DOM redact mode");
+    assert.equal(env.byId.get("sc-live-card").hidden, false, "DOM live card becomes visible in redact mode");
+    assert.equal(env.byId.get("sc-png-view").hidden, true, "PNG view hides while in redact mode");
+
     const fakeBlock = { dataset: { rid: "mm2-b0" }, closest(sel) { return sel === "#sc-live-card [data-rid]" ? this : null; } };
     env.modal.dispatchEvent({ type: "click", target: fakeBlock });
     assert.equal(env.api._test.state.redactedIds.has("mm2-b0"), true, "clicking [data-rid] adds block to redactedIds");
@@ -824,10 +940,21 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     assert.equal(env.api._test.state.redactedIds.size, 0, "reset button clears all manual redactions");
     assert.equal(env.byId.get("sc-redact-reset").disabled, true, "reset button disables again when empty");
 
-    // Switch to multi mode and verify cannot uncheck last remaining message
+    // Return to real 2x PNG <img> preview
+    env.byId.get("sc-preview-toggle").click();
+    assert.equal(env.api._test.state.pngMode, true, "clicking preview toggle returns to real <img> PNG mode");
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const refreshedPngSrc = env.byId.get("sc-png-img").src;
+    assert.equal(refreshedPngSrc.startsWith("blob:share-") && refreshedPngSrc !== initialPngSrc, true, "returning to PNG mode renders a fresh blob URL");
+    assert.equal(env.revokedUrls.includes(initialPngSrc), true, "previous PNG preview blob URL is revoked after swap");
+
+    // Switch to multi mode (stays in real <img> preview) and verify cannot uncheck last remaining message
     const multiBtn = env.modal.querySelector('[data-sc-ctx="multi"]');
     multiBtn.click();
     assert.equal(env.api._test.state.contextMode, "multi", "clicking multi switches contextMode");
+    assert.equal(env.api._test.state.pngMode, true, "switching context mode keeps real <img> PNG preview active");
     assert.equal(env.byId.get("sc-multi-box").hidden, false, "multi checklist becomes visible");
     assert.equal(env.api._test.state.multiSelectedIds.size, 3, "multi selects all 3 turns by default");
 
@@ -844,26 +971,209 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     assert.equal(env.api._test.state.multiSelectedIds.size, 1, "refuses to uncheck the final remaining message");
     assert.equal(lastPick.checked, true, "restores checkbox to checked when trying to empty selection");
 
-    // Live theme + coat switch & language switch
+    // Live theme + coat switch & language switch re-render the real 2x PNG <img>
     env.docEl.dataset.coat = "ragdoll";
     env.docEl.dataset.theme = "dark";
     env.ctx.dispatchEvent({ type: "collie:theme" });
     assert.equal(env.byId.get("sc-theme-pill").textContent.includes("布偶") && env.byId.get("sc-theme-pill").textContent.includes("深色"), true, "theme event updates coat/theme badge");
 
+    env.canvasDrawLogs.length = 0;
     env.i18n.setLang("en", { persist: false, notify: false });
     env.api.onLangChange();
+    await Promise.resolve();
     assert.equal(env.byId.get("sc-theme-pill").textContent.includes("Ragdoll") && env.byId.get("sc-theme-pill").textContent.includes("Dark"), true, "onLangChange updates badge to English");
-    assert.equal(env.byId.get("sc-live-card").innerHTML.includes("Collie · Your Personal Super Agent"), true, "onLangChange switches card footer to English");
+    const enLiveCanvasText = env.canvasDrawLogs[env.canvasDrawLogs.length - 1].texts.join("\n");
+    assert.equal(enLiveCanvasText.includes("Collie · Your Personal Super Agent"), true, "onLangChange re-renders 2x PNG preview footer in English");
+    assert.equal(env.byId.get("sc-copy-btn-label").textContent, "Copy image", "onLangChange updates copy button label to English");
   }
 
-  // ─── 7. Verify app.js entry wiring (msgActs, mineActs, patchCollieActsInPlace, thread drawer, boot bridge) ───
+  // ─── 7. Verify app.js entry wiring (Collie-only share button in msgActs & thread drawer; hidden on human messages) ───
   assert.equal(appSrc.includes("const ICON_SHARE ="), true, "app.js defines monochrome ICON_SHARE");
-  assert.equal(appSrc.includes('class="share-btn" data-share="'), true, "msgActs/mineActs render restrained .share-btn");
+  assert.equal(appSrc.includes('class="share-btn" data-share="'), true, "msgActs renders restrained .share-btn");
   assert.equal(appSrc.includes("window.__collieShareCard?.open?.("), true, "click delegate dispatches [data-share] to __collieShareCard.open");
   assert.equal(appSrc.includes("window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast })"), true, "boot initializes __collieShareCard bridge");
   assert.equal(appSrc.includes("window.__collieShareCard?.onLangChange?.()"), true, "language switch notifies __collieShareCard");
-  assert.equal(appSrc.includes('.share-btn[data-share]'), true, "in-place action bar patchers sync .share-btn i18n labels");
-  assert.equal(appSrc.includes('class="td-act" data-share="'), true, "thread drawer exposes restrained share action");
+  assert.equal(appSrc.includes('.share-btn[data-share]'), true, "in-place action bar patchers manage .share-btn");
+  assert.equal(appSrc.includes('class="td-act" data-share="'), true, "thread drawer exposes restrained share action for Collie replies");
+
+  // ─── 7a. Behavioral unit test: human messages NEVER render share button; Collie replies ALWAYS render & work ───
+  {
+    const extractBlock = (startMarker, endMarker) => {
+      const s = appSrc.indexOf(startMarker);
+      assert.equal(s >= 0, true, "found marker: " + startMarker);
+      const e = appSrc.indexOf(endMarker, s);
+      assert.equal(e > s, true, "found end marker: " + endMarker);
+      return appSrc.slice(s, e);
+    };
+
+    // Execute real shareActBtn / msgActs / mineActs extracted from assembled app.js
+    const actsSrc = extractBlock("const shareActBtn =", "function copyTextSync(");
+    const actsSandbox = {
+      esc: (v) => String(v ?? ""),
+      tx: (_k, zh) => zh,
+      sepTime: () => "19:00",
+      ICON_SHARE: "<svg>share</svg>",
+      ICON_COPY: "<svg>copy</svg>",
+      ICON_COPY_OK: "<svg>ok</svg>",
+      ICON_QUOTE: "<svg>quote</svg>",
+      ICON_TOPIC: "<svg>topic</svg>",
+      clapActBtn: () => "<button class=\"clap-btn\"></button>",
+      downvoteActBtn: () => "<button class=\"downvote-btn\"></button>",
+      downvoteNoteBtn: () => "<button class=\"dv-note-btn\" hidden></button>",
+      pinActBtn: (id) => "<button class=\"pin-btn\" data-pin=\"" + id + "\"></button>",
+      renderCopyOpenBtnHtml: () => "",
+    };
+    const actsFns = vm.runInNewContext(actsSrc + "\n;({ shareActBtn, msgActs, mineActs });", actsSandbox);
+
+    const humanHtml = actsFns.mineActs({ id: "u-101", role: "user", text: "你好" }, 1765105200000, false, "root-1");
+    assert.equal(humanHtml.includes('class="msg-acts"'), true, "human message still renders action bar");
+    assert.equal(humanHtml.includes('data-copy="u-101"'), true, "human message keeps copy button");
+    assert.equal(humanHtml.includes('data-pin="u-101"'), true, "human message keeps pin button");
+    assert.equal(humanHtml.includes('data-open-thread="root-1"'), true, "human message keeps focus-thread button");
+    assert.equal(humanHtml.includes("data-share"), false, "human message action bar must NOT render data-share");
+    assert.equal(humanHtml.includes("share-btn"), false, "human message action bar must NOT render .share-btn");
+
+    const collieHtml = actsFns.msgActs({ id: "c-202", role: "collie", text: "收到" }, 1765105200000, false, "root-1");
+    assert.equal(collieHtml.includes('class="share-btn" data-share="c-202"'), true, "Collie reply action bar renders .share-btn with entry id");
+    assert.equal(collieHtml.includes('data-copy="c-202"'), true, "Collie reply keeps copy button");
+    assert.equal(collieHtml.includes('data-re="c-202"'), true, "Collie reply keeps quote button");
+    assert.equal(collieHtml.includes('data-pin="c-202"'), true, "Collie reply keeps pin button");
+
+    // Verify thread drawer renderActs hides share on user messages and keeps share on Collie messages
+    const tdActsSrc = extractBlock("const renderActs = () => m.id", "items.push({");
+    const evalTdActs = (mObj) => vm.runInNewContext(
+      tdActsSrc + "\n;renderActs();",
+      {
+        m: mObj,
+        copyOpenTarget: null,
+        hasCoCheck: false,
+        renderCopyOpenBtnHtml: () => "",
+        esc: (v) => String(v ?? ""),
+        tx: (_k, zh) => zh,
+        ICON_TD_REPLY: "<svg>re</svg>",
+        ICON_SHARE: "<svg>share</svg>",
+        ICON_TD_LOCATE: "<svg>loc</svg>",
+      }
+    );
+    const tdUserHtml = evalTdActs({ id: "u-301", role: "user", text: "抽屉里的用户消息" });
+    assert.equal(tdUserHtml.includes('data-td-reply="u-301"'), true, "thread drawer user message keeps reply button");
+    assert.equal(tdUserHtml.includes('data-td-locate="u-301"'), true, "thread drawer user message keeps locate button");
+    assert.equal(tdUserHtml.includes("data-share"), false, "thread drawer user message must NOT render share button");
+
+    const tdCollieHtml = evalTdActs({ id: "c-302", role: "collie", text: "抽屉里的 Collie 回复" });
+    assert.equal(tdCollieHtml.includes('class="td-act" data-share="c-302"'), true, "thread drawer Collie reply renders share button");
+    assert.equal(tdCollieHtml.includes('data-td-reply="c-302"'), true, "thread drawer Collie reply keeps reply button");
+    assert.equal(tdCollieHtml.includes('data-td-locate="c-302"'), true, "thread drawer Collie reply keeps locate button");
+
+    // Verify promoteUserNodeInPlace strips any stale .share-btn from existing user DOM nodes
+    const promoteSrc = extractBlock("function promoteUserNodeInPlace(", "function findCollieFootEl(");
+    const makeSimpleEl = (cls = "", attrs = {}) => {
+      const aMap = new Map(Object.entries(attrs));
+      const chList = [];
+      const node = {
+        className: cls,
+        dataset: {},
+        children: chList,
+        classList: {
+          contains: (c) => cls.split(/\s+/).includes(c),
+          toggle: () => {},
+        },
+        setAttribute(k, v) { aMap.set(k, String(v)); },
+        getAttribute(k) { return aMap.has(k) ? aMap.get(k) : null; },
+        removeAttribute(k) { aMap.delete(k); },
+        appendChild(c) {
+          Object.defineProperty(c, "parentNode", { value: node, configurable: true, enumerable: false, writable: true });
+          chList.push(c);
+          return c;
+        },
+        removeChild(c) {
+          const i = chList.indexOf(c);
+          if (i >= 0) chList.splice(i, 1);
+          Object.defineProperty(c, "parentNode", { value: null, configurable: true, enumerable: false, writable: true });
+          return c;
+        },
+        insertBefore(c) { return node.appendChild(c); },
+        querySelector(sel) {
+          if (sel === ".share-btn[data-share]") return chList.find((x) => x.className.includes("share-btn")) || null;
+          if (sel === ".pin-btn[data-pin]") return chList.find((x) => x.className.includes("pin-btn")) || null;
+          if (sel === "[data-copy]") return chList.find((x) => x.className.includes("copy-btn")) || null;
+          if (sel === ".focus-btn") return chList.find((x) => x.className.includes("focus-btn")) || null;
+          if (sel === ":scope > .msg-acts") return chList.find((x) => x.className.includes("msg-acts")) || null;
+          if (sel === ".msg.user") return chList.find((x) => x.className.includes("msg user")) || null;
+          return null;
+        },
+      };
+      Object.defineProperty(node, "parentNode", { value: null, configurable: true, enumerable: false, writable: true });
+      return node;
+    };
+
+    const userRow = makeSimpleEl("mine");
+    userRow._collieEntryId = "u-101";
+    const userMsg = makeSimpleEl("msg user");
+    userMsg.dataset.id = "u-101";
+    const userActs = makeSimpleEl("msg-acts");
+    const staleShare = makeSimpleEl("share-btn", { "data-share": "u-101" });
+    const userCopy = makeSimpleEl("copy-btn", { "data-copy": "u-101" });
+    const userPin = makeSimpleEl("pin-btn", { "data-pin": "u-101" });
+    userActs.appendChild(userCopy);
+    userActs.appendChild(staleShare);
+    userActs.appendChild(userPin);
+    userRow.appendChild(userMsg);
+    userRow.appendChild(userActs);
+
+    const promoteFn = vm.runInNewContext(promoteSrc + "\n;promoteUserNodeInPlace;", {
+      String,
+      userHasBelowStateBar: () => false,
+      fullTime: () => "2026-12-07 19:00",
+      patchPinEyebrowInPlace: () => ({ layoutChanged: false }),
+      patchUserBelowStateBarInPlace: () => ({ layoutChanged: false }),
+      patchUserReplyJumpInPlace: () => ({ layoutChanged: false }),
+      parseSuperNode: () => null,
+      focusActBtn: () => "",
+      tx: (_k, zh) => zh,
+    });
+    promoteFn(userRow, { entryId: "u-101", key: "u-101", sig: "s1", pinned: false, rootId: "", at: 1765105200000, msgState: null });
+    assert.equal(userActs.querySelector(".share-btn[data-share]") === null, true, "promoteUserNodeInPlace removes any stale .share-btn on user messages");
+    assert.equal(userActs.querySelector("[data-copy]") !== null, true, "promoteUserNodeInPlace keeps user copy button");
+    assert.equal(userActs.querySelector(".pin-btn[data-pin]") !== null, true, "promoteUserNodeInPlace keeps user pin button");
+
+    // Verify patchCollieActsInPlace preserves and updates .share-btn on Collie messages
+    const patchCollieSrc = extractBlock("function patchCollieActsInPlace(", "function patchCollieFootInPlace(");
+    const collieActs = makeSimpleEl("msg-acts");
+    const cRe = makeSimpleEl("re-btn"); cRe.dataset.re = "c-202";
+    const cCopy = makeSimpleEl("copy-btn");
+    const cClap = makeSimpleEl("clap-btn");
+    const cDv = makeSimpleEl("downvote-btn");
+    const cDvNote = makeSimpleEl("dv-note-btn");
+    const cShare = makeSimpleEl("share-btn", { title: "old" });
+    const cPin = makeSimpleEl("pin-btn");
+    for (const child of [cClap, cDv, cDvNote, cCopy, cRe, cShare, cPin]) collieActs.appendChild(child);
+    collieActs.querySelector = (sel) => {
+      if (sel === ".re-btn[data-re]") return cRe;
+      if (sel === "[data-copy]") return cCopy;
+      if (sel === ".clap-btn[data-clap]") return cClap;
+      if (sel === ".downvote-btn[data-downvote]") return cDv;
+      if (sel === ".dv-note-btn[data-dv-note]") return cDvNote;
+      if (sel === ".share-btn[data-share]") return cShare;
+      if (sel === ".pin-btn[data-pin]") return cPin;
+      return null;
+    };
+    const patchCollieFn = vm.runInNewContext(patchCollieSrc + "\n;patchCollieActsInPlace;", {
+      String,
+      applyClapBtnState: () => {},
+      applyDownvoteBtnState: () => {},
+      tx: (k, zh) => (k === "share.btnTitle" ? "Share as image" : zh),
+      parseSuperNode: () => null,
+      pinActBtn: () => "",
+      focusActBtn: () => "",
+      sepTime: () => "19:00",
+      esc: (v) => String(v ?? ""),
+    });
+    const patchedOk = patchCollieFn(collieActs, { entryId: "c-202", pinned: false, claps: 0, downvoted: false, dvNote: false, rootId: "" });
+    assert.equal(patchedOk, true, "patchCollieActsInPlace succeeds on Collie action bar");
+    assert.equal(cShare.getAttribute("title"), "Share as image", "patchCollieActsInPlace updates Collie .share-btn title");
+    assert.equal(cShare.getAttribute("aria-label"), "Share as image", "patchCollieActsInPlace updates Collie .share-btn aria-label");
+  }
 
   // ─── 7b. Regression guard: paintedFromCache early init & resolveShareCardContext symbol resolution in assembled app.js ───
   {

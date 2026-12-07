@@ -2115,12 +2115,17 @@
     sanitize: false,
     showStamp: true,
     redactedIds: new Set(),
-    pngMode: false,
+    pngMode: true,
     pngNotice: "",
+    pngNoticeKind: "", // "" | "http" | "copy" | "ios"
+    pngRenderSeq: 0,
+    copyFeedbackActive: false,
     lastUrl: "",
     lastCanvasMeta: null,
     wired: false,
   };
+
+  let copyFeedbackTimer = 0;
 
   function notify(msg, tone = "") {
     if (typeof bridge.toast === "function") bridge.toast(msg, tone);
@@ -2131,6 +2136,62 @@
       try { URL.revokeObjectURL(state.lastUrl); } catch {}
     }
     state.lastUrl = "";
+  }
+
+  function isNonSecureContext() {
+    if (typeof window !== "undefined" && window.isSecureContext === false) return true;
+    if (typeof window !== "undefined" && window.isSecureContext === true) return false;
+    if (typeof location !== "undefined" && location.protocol === "http:") {
+      const host = String(location.hostname || "").toLowerCase();
+      if (host && host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]") return true;
+    }
+    return false;
+  }
+
+  function resolvePngNotice(kind, explicitText = "") {
+    if (kind === "http") {
+      return tr("share.copyHttpFallback", "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG");
+    }
+    if (kind === "copy") {
+      return tr("share.copyFallbackToast", "当前环境限制写入剪贴板，可右键预览图复制或点下载 PNG");
+    }
+    if (kind === "ios") {
+      return tr("share.iosSaveHint", "已生成 2× 高清 PNG，可长按图片存储到相册或点击下载");
+    }
+    return explicitText || "";
+  }
+
+  function syncCopyBtnLabel(modal) {
+    const btn = modal ? $("#sc-copy-btn", modal) : null;
+    if (!btn) return;
+    const lbl = $("#sc-copy-btn-label", btn) || btn.querySelector?.("span");
+    const text = state.copyFeedbackActive
+      ? tr("share.copiedBtn", "已复制")
+      : tr("share.copyBtn", "复制图片");
+    if (lbl) lbl.textContent = text;
+  }
+
+  function clearCopyFeedback(modal = getModal()) {
+    if (copyFeedbackTimer) {
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = 0;
+    }
+    state.copyFeedbackActive = false;
+    const btn = modal ? $("#sc-copy-btn", modal) : null;
+    if (btn) btn.removeAttribute("data-copied");
+    syncCopyBtnLabel(modal);
+  }
+
+  function flashCopySuccess(modal = getModal()) {
+    clearCopyFeedback(modal);
+    state.copyFeedbackActive = true;
+    const btn = modal ? $("#sc-copy-btn", modal) : null;
+    if (btn) btn.setAttribute("data-copied", "");
+    syncCopyBtnLabel(modal);
+    copyFeedbackTimer = setTimeout(() => {
+      copyFeedbackTimer = 0;
+      clearCopyFeedback();
+    }, 1800);
   }
 
   function makeFilename() {
@@ -2191,8 +2252,8 @@
     const previewToggle = $("#sc-preview-toggle", modal);
     if (previewToggle) {
       previewToggle.textContent = state.pngMode
-        ? tr("share.backToEdit", "返回编辑")
-        : tr("share.previewPng", "查看成图");
+        ? tr("share.redactModeBtn", "局部打码")
+        : tr("share.previewPng", "返回成图");
     }
 
     const n = state.redactedIds.size;
@@ -2200,13 +2261,73 @@
     if (counter) {
       counter.textContent = n > 0
         ? tr("share.redactCount", "已手动局部打码 {n} 处（点击可恢复）", { n })
-        : tr("share.redactIdle", "点击卡片任意段落可局部打码");
+        : (state.pngMode
+          ? tr("share.redactIdlePng", "点左下角「局部打码」可点选遮挡段落")
+          : tr("share.redactIdle", "点击卡片任意段落可局部打码"));
     }
     const resetBtn = $("#sc-redact-reset", modal);
     if (resetBtn) resetBtn.disabled = n === 0;
+
+    syncCopyBtnLabel(modal);
+
+    const notice = $("#sc-png-notice", modal);
+    if (notice) {
+      const txt = resolvePngNotice(state.pngNoticeKind, state.pngNotice);
+      state.pngNotice = txt;
+      notice.textContent = txt;
+      notice.hidden = !txt;
+    }
   }
 
-  function renderPreview() {
+  function refreshPngPreview(renderedOpt = null, blobPromiseOpt = null) {
+    const modal = getModal();
+    if (!modal || !state.bundle) return null;
+    const out = (renderedOpt && blobPromiseOpt)
+      ? { rendered: renderedOpt, blobPromise: blobPromiseOpt }
+      : renderCurrentPng();
+    if (!out) return null;
+    const { rendered, blobPromise } = out;
+    const seq = ++state.pngRenderSeq;
+    state.lastCanvasMeta = { width: rendered.width, height: rendered.height, scale: rendered.scale };
+
+    const img = $("#sc-png-img", modal);
+    const meta = $("#sc-png-meta", modal);
+    const notice = $("#sc-png-notice", modal);
+    if (notice) {
+      notice.textContent = state.pngNotice;
+      notice.hidden = !state.pngNotice;
+    }
+    if (img) {
+      img.alt = tr("share.pngAlt", "Collie 对话分享图预览");
+    }
+
+    blobPromise.then((blob) => {
+      if (!blob || seq !== state.pngRenderSeq) return;
+      let url = "";
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        url = URL.createObjectURL(blob);
+      } else if (typeof rendered.canvas?.toDataURL === "function") {
+        try { url = rendered.canvas.toDataURL("image/png"); } catch {}
+      }
+      const prevUrl = state.lastUrl;
+      state.lastUrl = url && url.startsWith("blob:") ? url : "";
+      if (img && url) img.src = url;
+      if (prevUrl && prevUrl !== url && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        try { URL.revokeObjectURL(prevUrl); } catch {}
+      }
+      if (meta) {
+        const kb = Math.max(1, Math.round(blob.size / 1024));
+        const scaleTag = rendered.scale === 2 ? "2× Retina" : `${rendered.scale}×`;
+        meta.textContent = `${rendered.width} × ${rendered.height} px (${scaleTag}) · ${kb} KB · PNG`;
+      }
+    }).catch(() => {
+      if (seq !== state.pngRenderSeq) return;
+      notify(tr("share.renderFailed", "生成分享图失败，请重试"), "attn");
+    });
+    return out;
+  }
+
+  function renderPreview(opts = {}) {
     const modal = getModal();
     if (!modal || !state.bundle) return;
 
@@ -2228,7 +2349,7 @@
     const stageTip = $("#sc-stage-tip-text", modal);
     if (stageTip) {
       stageTip.textContent = state.pngMode
-        ? tr("share.pngPreviewHint", "右键或长按图片可保存 · 纯前端本地绘制")
+        ? tr("share.pngPreviewHint", "右键可拷贝图片、长按可保存 · 纯前端本地绘制 2× PNG")
         : tr("share.stageHint", "点击卡片正文任意段可局部打码");
     }
 
@@ -2240,40 +2361,19 @@
       }
     }
     if (pngView) pngView.hidden = !state.pngMode;
+    if (state.pngMode && !opts.skipPngRefresh) {
+      refreshPngPreview();
+    }
   }
 
-  function showPngPreviewView(rendered, blobPromise, noticeText = "") {
+  function showPngPreviewView(rendered, blobPromise, noticeText = "", noticeKind = "") {
     const modal = getModal();
     if (!modal || !rendered) return;
     state.pngMode = true;
-    state.pngNotice = noticeText || "";
-    state.lastCanvasMeta = { width: rendered.width, height: rendered.height, scale: rendered.scale };
-    renderPreview();
-
-    const img = $("#sc-png-img", modal);
-    const meta = $("#sc-png-meta", modal);
-    const notice = $("#sc-png-notice", modal);
-    if (notice) {
-      notice.textContent = state.pngNotice;
-      notice.hidden = !state.pngNotice;
-    }
-
-    blobPromise.then((blob) => {
-      if (!blob) return;
-      releaseLastUrl();
-      const url = typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
-        ? URL.createObjectURL(blob)
-        : "";
-      state.lastUrl = url;
-      if (img && url) img.src = url;
-      if (meta) {
-        const kb = Math.max(1, Math.round(blob.size / 1024));
-        const scaleTag = rendered.scale === 2 ? "2× Retina" : `${rendered.scale}×`;
-        meta.textContent = `${rendered.width} × ${rendered.height} px (${scaleTag}) · ${kb} KB · PNG`;
-      }
-    }).catch(() => {
-      notify(tr("share.renderFailed", "生成分享图失败，请重试"), "attn");
-    });
+    state.pngNoticeKind = noticeKind || "";
+    state.pngNotice = resolvePngNotice(state.pngNoticeKind, noticeText);
+    renderPreview({ skipPngRefresh: true });
+    refreshPngPreview(rendered, blobPromise);
   }
 
   function renderCurrentPng() {
@@ -2296,31 +2396,48 @@
     const out = renderCurrentPng();
     if (!out) return false;
     const { rendered, blobPromise } = out;
-    const secure = typeof window === "undefined" || window.isSecureContext !== false;
-    const canWrite = secure
+    const insecure = isNonSecureContext();
+    const canWrite = !insecure
       && typeof navigator !== "undefined"
-      && navigator.clipboard
+      && !!navigator.clipboard
       && typeof navigator.clipboard.write === "function"
       && typeof ClipboardItem !== "undefined";
+
+    const onSuccess = () => {
+      state.pngNoticeKind = "";
+      state.pngNotice = "";
+      const modal = getModal();
+      const notice = modal ? $("#sc-png-notice", modal) : null;
+      if (notice) {
+        notice.textContent = "";
+        notice.hidden = true;
+      }
+      flashCopySuccess(modal);
+      notify(tr("share.copiedToast", "已复制 2× 高清 PNG 到剪贴板"));
+    };
+
+    const onFallback = () => {
+      const kind = isNonSecureContext() ? "http" : "copy";
+      const fallbackMsg = resolvePngNotice(kind);
+      showPngPreviewView(rendered, blobPromise, fallbackMsg, kind);
+      notify(fallbackMsg, "attn");
+    };
 
     if (canWrite) {
       try {
         const item = new ClipboardItem({ "image/png": blobPromise });
-        navigator.clipboard.write([item]).then(() => {
-          notify(tr("share.copiedToast", "已复制 2× 高清 PNG 到剪贴板"));
-        }).catch(() => {
-          const fallbackMsg = tr("share.copyFallbackToast", "当前环境限制剪贴板写入图片，已生成 PNG 预览，请右键/长按或点击下载");
-          showPngPreviewView(rendered, blobPromise, fallbackMsg);
-          notify(fallbackMsg, "attn");
-        });
+        const res = navigator.clipboard.write([item]);
+        if (res && typeof res.then === "function") {
+          res.then(onSuccess, onFallback);
+        } else {
+          onSuccess();
+        }
         return true;
       } catch {
         // Fall through to PNG preview degradation below
       }
     }
-    const fallbackMsg = tr("share.copyFallbackToast", "当前环境限制剪贴板写入图片，已生成 PNG 预览，请右键/长按或点击下载");
-    showPngPreviewView(rendered, blobPromise, fallbackMsg);
-    notify(fallbackMsg, "attn");
+    onFallback();
     return false;
   }
 
@@ -2330,8 +2447,8 @@
     const { rendered, blobPromise } = out;
 
     if (isIOSStandalone()) {
-      const hint = tr("share.iosSaveHint", "已生成 2× 高清 PNG，可长按图片存储到相册或点击下载");
-      showPngPreviewView(rendered, blobPromise, hint);
+      const hint = resolvePngNotice("ios");
+      showPngPreviewView(rendered, blobPromise, hint, "ios");
       notify(hint);
       return true;
     }
@@ -2342,7 +2459,7 @@
         ? URL.createObjectURL(blob)
         : "";
       if (!url) {
-        showPngPreviewView(rendered, Promise.resolve(blob), tr("share.pngPreviewHint", "右键或长按图片可保存 · 纯前端本地绘制"));
+        showPngPreviewView(rendered, Promise.resolve(blob), tr("share.pngPreviewHint", "右键可拷贝图片、长按可保存 · 纯前端本地绘制 2× PNG"));
         return;
       }
       const a = document.createElement("a");
@@ -2385,8 +2502,11 @@
     }
 
     modal.addEventListener("close", () => {
-      state.pngMode = false;
+      state.pngRenderSeq++;
+      state.pngMode = true;
       state.pngNotice = "";
+      state.pngNoticeKind = "";
+      clearCopyFeedback(modal);
       releaseLastUrl();
       const img = $("#sc-png-img", modal);
       if (img) img.removeAttribute("src");
@@ -2400,7 +2520,6 @@
       if (ctxBtn) {
         if (ctxBtn.disabled) return;
         state.contextMode = ctxBtn.dataset.scCtx || "with-q";
-        state.pngMode = false;
         renderPreview();
         return;
       }
@@ -2433,34 +2552,30 @@
           }
           state.multiSelectedIds.delete(id);
         }
-        state.pngMode = false;
         renderPreview();
         return;
       }
       const id = ev.target?.id || "";
-      if (id === "sc-opt-eyebrow") { state.showEyebrow = !!ev.target.checked; state.pngMode = false; renderPreview(); }
-      else if (id === "sc-opt-hide-user") { state.hideUser = !!ev.target.checked; state.pngMode = false; renderPreview(); }
-      else if (id === "sc-opt-sanitize") { state.sanitize = !!ev.target.checked; state.pngMode = false; renderPreview(); }
-      else if (id === "sc-opt-stamp") { state.showStamp = !!ev.target.checked; state.pngMode = false; renderPreview(); }
+      if (id === "sc-opt-eyebrow") { state.showEyebrow = !!ev.target.checked; renderPreview(); }
+      else if (id === "sc-opt-hide-user") { state.hideUser = !!ev.target.checked; renderPreview(); }
+      else if (id === "sc-opt-sanitize") { state.sanitize = !!ev.target.checked; renderPreview(); }
+      else if (id === "sc-opt-stamp") { state.showStamp = !!ev.target.checked; renderPreview(); }
     });
 
     $("#sc-redact-reset", modal)?.addEventListener("click", () => {
       if (!state.redactedIds.size) return;
       state.redactedIds.clear();
-      state.pngMode = false;
       renderPreview();
       notify(tr("share.redactResetToast", "已恢复全部手动打码段落"));
     });
 
     $("#sc-preview-toggle", modal)?.addEventListener("click", () => {
-      if (state.pngMode) {
-        state.pngMode = false;
+      state.pngMode = !state.pngMode;
+      if (!state.pngMode) {
         state.pngNotice = "";
-        renderPreview();
-      } else {
-        const out = renderCurrentPng();
-        if (out) showPngPreviewView(out.rendered, out.blobPromise, "");
+        state.pngNoticeKind = "";
       }
+      renderPreview();
     });
 
     $("#sc-copy-btn", modal)?.addEventListener("click", () => copyShareImage());
@@ -2468,14 +2583,7 @@
 
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       window.addEventListener("collie:theme", () => {
-        if (modal.open) {
-          if (state.pngMode) {
-            const out = renderCurrentPng();
-            if (out) showPngPreviewView(out.rendered, out.blobPromise, state.pngNotice);
-          } else {
-            renderPreview();
-          }
-        }
+        if (modal.open) renderPreview();
       });
     }
   }
@@ -2494,8 +2602,10 @@
     state.contextMode = bundle.withQIds.length >= 2 ? "with-q" : "reply-only";
     state.multiSelectedIds = new Set(bundle.defaultMultiIds);
     state.redactedIds = new Set();
-    state.pngMode = false;
+    state.pngMode = true;
     state.pngNotice = "";
+    state.pngNoticeKind = "";
+    clearCopyFeedback(modal);
 
     const setChk = (sel, val) => { const el = $(sel, modal); if (el) el.checked = !!val; };
     setChk("#sc-opt-eyebrow", state.showEyebrow);
