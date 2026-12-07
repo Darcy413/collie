@@ -1,6 +1,9 @@
 package collie
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -9,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -26,6 +30,11 @@ type notebookTaskWorker struct {
 	Status string `json:"status,omitempty"`
 }
 
+type notebookTaskPhase struct {
+	Text   string `json:"text"`
+	Status string `json:"status"` // done | doing | todo
+}
+
 type notebookTask struct {
 	ID                 string               `json:"id"`
 	Kind               string               `json:"kind,omitempty"` // task | ad_hoc
@@ -35,6 +44,7 @@ type notebookTask struct {
 	Tone               string               `json:"tone"` // active | attn | idle
 	Worker             string               `json:"worker,omitempty"`
 	Workers            []notebookTaskWorker `json:"workers,omitempty"`
+	Phases             []notebookTaskPhase  `json:"phases,omitempty"`
 	ProgressDone       int                  `json:"progress_done,omitempty"`
 	ProgressInProgress int                  `json:"progress_in_progress,omitempty"`
 	ProgressTotal      int                  `json:"progress_total,omitempty"`
@@ -143,9 +153,12 @@ func taskFieldRank(k string) int {
 	return 0
 }
 
+const maxNotebookTaskPhases = 4
+
 type parsedTaskMarkdown struct {
 	Title              string
 	Note               string
+	Phases             []notebookTaskPhase
 	ProgressDone       int
 	ProgressInProgress int
 	ProgressTotal      int
@@ -206,11 +219,14 @@ func parseTaskMarkdownDetail(stem, raw string) parsedTaskMarkdown {
 			out.ProgressTotal++
 			mark := strings.ToLower(cm[1])
 			itemText := stripMarkdownInline(cm[2])
+			phaseStatus := "todo"
 			switch mark {
 			case "x":
 				out.ProgressDone++
+				phaseStatus = "done"
 			case "~", "/":
 				out.ProgressInProgress++
+				phaseStatus = "doing"
 				if itemText != "" {
 					if sectionRank > 0 {
 						consider(sectionRank, itemText)
@@ -233,6 +249,12 @@ func parseTaskMarkdownDetail(stem, raw string) parsedTaskMarkdown {
 						fallbackUnchecked = itemText
 					}
 				}
+			}
+			if itemText != "" && len(out.Phases) < maxNotebookTaskPhases {
+				out.Phases = append(out.Phases, notebookTaskPhase{
+					Text:   clip(itemText, 72),
+					Status: phaseStatus,
+				})
 			}
 			if itemText != "" && fallbackAny == "" {
 				fallbackAny = itemText
@@ -368,6 +390,63 @@ func textMentionsToken(haystack, token string) bool {
 	return false
 }
 
+// memoryTasksDirSig returns a lightweight fingerprint of memory/tasks/*.md
+// combining the visible task file count with a short hash of the latest mtime
+// and per-file (name, mtime, size) metadata so /api/super snapshots notice
+// background task file creations, edits, splits, or removals.
+func memoryTasksDirSig(memDir string) string {
+	if strings.TrimSpace(memDir) == "" {
+		return ""
+	}
+	tasksDir := filepath.Join(memDir, "tasks")
+	entries, err := os.ReadDir(tasksDir)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	count := 0
+	var latestMod int64
+	for _, de := range entries {
+		name := de.Name()
+		if de.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") || isTasksIndexName(name) {
+			continue
+		}
+		fi, err := de.Info()
+		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			full := filepath.Join(tasksDir, name)
+			if !pathWithinDir(tasksDir, full) {
+				continue
+			}
+			fi, err = os.Stat(full)
+			if err != nil || fi.IsDir() {
+				continue
+			}
+		}
+		count++
+		modNano := fi.ModTime().UnixNano()
+		if modNano > latestMod {
+			latestMod = modNano
+		}
+		_, _ = io.WriteString(h, name)
+		_, _ = io.WriteString(h, "\x00")
+		_, _ = io.WriteString(h, strconv.FormatInt(modNano, 10))
+		_, _ = io.WriteString(h, "\x00")
+		_, _ = io.WriteString(h, strconv.FormatInt(fi.Size(), 10))
+		_, _ = io.WriteString(h, "\n")
+	}
+	if count == 0 {
+		return ""
+	}
+	_, _ = io.WriteString(h, strconv.Itoa(count))
+	_, _ = io.WriteString(h, ":")
+	_, _ = io.WriteString(h, strconv.FormatInt(latestMod, 10))
+	sum := h.Sum(nil)
+	return fmt.Sprintf("%d:%s", count, hex.EncodeToString(sum[:6]))
+}
+
 func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	entries, pending, workers, timers, memDir := s.sup.notebookSnapshot(now)
@@ -475,6 +554,7 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 			Tone:               tone,
 			Worker:             matchedWorker,
 			Workers:            taskWorkerObjs,
+			Phases:             parsed.Phases,
 			ProgressDone:       parsed.ProgressDone,
 			ProgressInProgress: parsed.ProgressInProgress,
 			ProgressTotal:      parsed.ProgressTotal,
