@@ -11505,15 +11505,21 @@
     }
     return DELEGATE_OPT_DUP_RE.test(norm);
   }
+  function hasExplicitExternalApproval(entry) {
+    if (!entry || typeof entry !== "object") return false;
+    if (String(entry.approval_action || "").trim()) return true;
+    if (String(entry.approval_target || "").trim()) return true;
+    if (Array.isArray(entry.approval_options) && entry.approval_options.some((o) => String(o || "").trim())) return true;
+    return false;
+  }
   function hasExternalApprovalContext(e, allEntries = null) {
     if (!e || typeof e !== "object") return false;
-    if (String(e.approval_action || "").trim()) return true;
-    if (String(e.ref || "").startsWith("peer:")) return true;
-    if (e.source_label || e.source_url || e.re?.source_label || e.re?.source_url) return true;
+    if (hasExplicitExternalApproval(e)) return true;
+    if (hasExplicitExternalApproval(e.re)) return true;
     const reId = String(e.re?.entry || "").trim();
     if (reId && Array.isArray(allEntries)) {
       const refEntry = allEntries.find((x) => x && x.id === reId);
-      if (refEntry && (refEntry.source_label || refEntry.source_url || String(refEntry.approval_action || "").trim() || String(refEntry.ref || "").startsWith("peer:"))) {
+      if (hasExplicitExternalApproval(refEntry)) {
         return true;
       }
     }
@@ -58449,7 +58455,7 @@
         const hasCoCheck = !!(coTarget && isPureCheckEntry(m));
         const tdMsSig = msgStateSlotSig(resolveEntryMicroState(m, tdMsgCtx));
         const tdWkSig = m.role === "collie" ? (tdWorkersSigByMsgKey.get(k) || "") : "";
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig, tdWkSig];
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, m.approval_action || "", coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig, tdWkSig];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
