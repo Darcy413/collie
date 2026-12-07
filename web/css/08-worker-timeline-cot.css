@@ -245,7 +245,7 @@
   box-shadow: 0 0 0 3px var(--bg);
 }
 .tl-step.is-error .tl-dot {
-  background: var(--attn);
+  background: var(--danger-fg);
 }
 .tl-step.is-note .tl-dot {
   width: 6px;
@@ -385,8 +385,8 @@
   background: var(--ok-soft);
 }
 .tl-badge.is-err {
-  color: var(--attn);
-  background: var(--attn-soft);
+  color: var(--danger-fg);
+  background: var(--danger-tint);
 }
 .tl-badge.is-diff {
   font-family: var(--mono);
@@ -507,7 +507,7 @@
   max-width: 100%;
 }
 .tool-panel.is-err {
-  border-color: color-mix(in srgb, var(--attn) 42%, var(--line));
+  border-color: color-mix(in oklab, var(--danger-fg) 42%, var(--line));
 }
 .tool-panel-head {
   display: flex;

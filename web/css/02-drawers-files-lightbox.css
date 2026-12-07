@@ -1228,7 +1228,7 @@ body.dragging { cursor: col-resize; user-select: none; }
 .wd-todo-item.is-active { color: var(--fg); font-weight: 500; }
 .wd-todo-item.is-pending { color: var(--fg-2); opacity: .72; }
 .wd-todo-item.is-skipped { color: var(--fg-3); opacity: .65; text-decoration: line-through; }
-.wd-todo-item.is-failed { color: var(--attn); }
+.wd-todo-item.is-failed { color: var(--danger-fg); }
 .wd-todo-ico {
   width: 16px;
   height: 16px;
@@ -3055,7 +3055,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 }
 .set-save-state.saving { color: var(--fg-2); }
 .set-save-state.saved { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 34%, var(--line-2)); }
-.set-save-state.error { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 42%, var(--line-2)); }
+.set-save-state.error { color: var(--danger-fg); border-color: color-mix(in oklab, var(--danger-fg) 42%, var(--line-2)); }
 .set-foot { display: flex; align-items: center; gap: 10px; padding: 2px 2px 12px; }
 .set-foot .muted { font-size: 12px; }
 .set-foot .grow { flex: 1; }
@@ -3171,6 +3171,6 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   .inbox-routes-btn, .inbox-routes-ico, .inbox-route-id, .inbox-toggle, .inbox-toggle-ico { transition: none; }
 }
 @media (prefers-reduced-motion: reduce) { .dir-pop, .dir-back { animation: none; } }
-.form-error { margin: 0; padding: 0 20px; color: var(--attn); font-size: 13px; min-height: 1em; }
+.form-error { margin: 0; padding: 0 20px; color: var(--danger-fg); font-size: 13px; min-height: 1em; }
 .sheet-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px 20px; border-top: 1px solid var(--line); background: var(--bg); }
 
