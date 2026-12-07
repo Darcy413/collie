@@ -2075,6 +2075,10 @@
   let devPayload = null; // last /api/devices payload, for rename cell defaults
   const DEV_VER_FORCE_COOLDOWN_MS = 6000;
   const devVerCheck = { phase: "idle", inFlight: null, reqSeq: 0, lastForceAt: 0 };
+  const devAgentsExpanded = new Set();
+  let devAgentsRO = null;
+  let devAgentsLastW = -1;
+  let devAgentsFontsHooked = false;
 
   const devRename = { key: "", draft: "", busy: false, timer: 0 };
   const DEV_RENAME_PENCIL_SVG = `<svg class="dev-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
@@ -2609,10 +2613,200 @@
   }
   setInterval(checkUpdates, 30 * 60 * 1000);
   // Which agents a computer has: nothing when not known (an older node).
-  const agentsTag = (list) => !Array.isArray(list) ? ""
+  const agentsTag = (list, key = "") => !Array.isArray(list) ? ""
     : list.length
-      ? `<div class="dev-comp-agents" title="${esc(tx("dev.agentsInstalledTitle", "这台电脑上装了的 agent"))}">${list.map((k, i) => `<span class="dev-agent-unit"><span class="dev-agent-name">${esc(AGENT_LABEL[k] || k)}</span>${i < list.length - 1 ? '<span class="dev-meta-sep" aria-hidden="true">·</span>' : ""}</span>`).join("")}</div>`
+      ? `<div class="dev-comp-agents"${key ? ` data-dev-agents-key="${esc(key)}"` : ""} title="${esc(tx("dev.agentsInstalledTitle", "这台电脑上装了的 agent"))}">${list.map((k) => `<span class="dev-agent-unit"><span class="dev-agent-name">${esc(AGENT_LABEL[k] || k)}</span></span>`).join("")}${list.length > 1 ? `<button type="button" class="dev-agents-more" data-dev-agents-toggle="${esc(key)}" aria-expanded="false" hidden></button>` : ""}</div>`
       : `<div class="dev-comp-agents"><span class="tag attn" title="${esc(tx("dev.noAgentsTitle", "找不到 claude、codex、agy、doubao、cursor-agent、pi、omp 命令：装一个，再重连这台电脑"))}">${esc(tx("dev.noAgentsTag", "没装 agent"))}</span></div>`;
+  function devHomeDisplay(home) {
+    const raw = String(home || "").trim();
+    if (!raw) return "";
+    const t = tilde(raw);
+    const disp = t.replace(/\/+$/, "") || (t.startsWith("/") ? "/" : "");
+    return !disp || disp === "~" ? "" : disp;
+  }
+  function disconnectDevAgentsObserver() {
+    if (devAgentsRO) {
+      try { devAgentsRO.disconnect(); } catch {}
+      devAgentsRO = null;
+    }
+    devAgentsLastW = -1;
+  }
+  function layoutDevMetaRow(row) {
+    const units = Array.from(row?.querySelectorAll?.(".dev-meta-unit") || []);
+    if (!units.length) return;
+    if (units.length === 1) {
+      units[0].classList?.remove("is-line-end");
+      return;
+    }
+    const tops = units.map((u) => {
+      const r = u.getBoundingClientRect?.();
+      return r && Number.isFinite(r.top) ? r.top : (u.offsetTop || 0);
+    });
+    for (let i = 0; i < units.length; i++) {
+      const isLineEnd = i < units.length - 1 && tops[i + 1] > tops[i] + 2;
+      units[i].classList?.toggle("is-line-end", isLineEnd);
+    }
+  }
+  function layoutDevAgentsRow(row) {
+    if (!row) return;
+    const units = Array.from(row.querySelectorAll?.(".dev-agent-unit") || []);
+    const btn = row.querySelector?.(".dev-agents-more");
+    if (!units.length) return;
+    if (units.length <= 1 || !btn) {
+      for (const u of units) {
+        u.hidden = false;
+        u.classList?.remove("is-folded-last", "is-line-end", "is-clamped");
+      }
+      if (btn) btn.hidden = true;
+      row.classList?.remove("is-expanded");
+      return;
+    }
+
+    const rectW = row.getBoundingClientRect?.().width || 0;
+    const clientW = row.clientWidth || 0;
+    const avail = rectW > 0 && clientW > 0 ? Math.min(rectW, clientW) : (rectW || clientW);
+    if (avail <= 0) return;
+
+    const key = row.dataset?.devAgentsKey || "";
+    const expanded = !!(key && devAgentsExpanded.has(key));
+
+    // Measure intrinsic single-line widths with all units un-clamped.
+    row.classList?.remove("is-expanded");
+    for (const u of units) {
+      u.hidden = false;
+      u.classList?.remove("is-folded-last", "is-line-end", "is-clamped");
+    }
+    btn.hidden = true;
+    btn.classList?.remove("is-collapse");
+
+    const cs = typeof getComputedStyle === "function" ? getComputedStyle(row) : null;
+    const parsedGap = cs ? parseFloat(cs.columnGap) : NaN;
+    const gap = Number.isFinite(parsedGap) ? parsedGap : 5;
+
+    const fullW = [];
+    const nameW = [];
+    let allWidth = 0;
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      const ur = u.getBoundingClientRect?.();
+      const fw = ur && Number.isFinite(ur.width) ? ur.width : 0;
+      const nameEl = u.querySelector?.(".dev-agent-name");
+      const nr = nameEl?.getBoundingClientRect?.();
+      const nw = nr && Number.isFinite(nr.width) && nr.width > 0 ? nr.width : fw;
+      fullW.push(fw);
+      nameW.push(nw);
+      allWidth += fw;
+    }
+    allWidth += gap * (units.length - 1);
+
+    if (allWidth <= avail) {
+      if (key) devAgentsExpanded.delete(key);
+      return;
+    }
+
+    if (expanded) {
+      row.classList?.add("is-expanded");
+      const collapseLabel = tx("dev.agentsCollapse", "收起");
+      const collapseAria = tx("dev.agentsCollapseAria", "收起引擎列表");
+      btn.hidden = false;
+      btn.classList?.add("is-collapse");
+      btn.textContent = collapseLabel;
+      btn.setAttribute("aria-expanded", "true");
+      btn.setAttribute("aria-label", collapseAria);
+      btn.title = collapseAria;
+
+      const tops = units.map((u) => {
+        const r = u.getBoundingClientRect?.();
+        return r && Number.isFinite(r.top) ? r.top : (u.offsetTop || 0);
+      });
+      for (let i = 0; i < units.length - 1; i++) {
+        units[i].classList?.toggle("is-line-end", tops[i + 1] > tops[i] + 2);
+      }
+      return;
+    }
+
+    btn.hidden = false;
+    btn.textContent = "+" + (units.length - 1);
+    const br = btn.getBoundingClientRect?.();
+    const btnW = br && Number.isFinite(br.width) && br.width > 0 ? br.width : 28;
+
+    let fit = 1;
+    let prefixFull = 0;
+    for (let i = 0; i < units.length - 1; i++) {
+      const count = i + 1;
+      const needed = prefixFull + nameW[i] + gap * count + btnW;
+      if (needed <= avail) {
+        fit = count;
+      } else {
+        break;
+      }
+      prefixFull += fullW[i];
+    }
+
+    const hiddenCount = units.length - fit;
+    for (let i = 0; i < units.length; i++) {
+      units[i].hidden = i >= fit;
+      units[i].classList?.toggle("is-folded-last", i === fit - 1);
+    }
+    if (fit === 1 && nameW[0] + gap + btnW > avail) {
+      units[0].classList?.add("is-clamped");
+    }
+
+    const hiddenNames = units.slice(fit).map((u) => {
+      const nameEl = u.querySelector?.(".dev-agent-name");
+      return String(nameEl ? nameEl.textContent : u.textContent || "").trim();
+    }).filter(Boolean);
+    const moreAria = tx("dev.agentsMoreAria", "展开其余 {n} 个引擎", { n: hiddenCount });
+    const listSep = tx("dev.agentsListSep", "、");
+    btn.hidden = false;
+    btn.classList?.remove("is-collapse");
+    btn.textContent = "+" + hiddenCount;
+    btn.setAttribute("aria-expanded", "false");
+    btn.setAttribute("aria-label", moreAria);
+    btn.title = hiddenNames.length
+      ? tx("dev.agentsMoreTip", "展开其余 {n} 个：{list}", { n: hiddenCount, list: hiddenNames.join(listSep) })
+      : moreAria;
+  }
+  function layoutAllDevAgents(body = $("#devices-body")) {
+    if (!body) return;
+    for (const row of body.querySelectorAll?.(".dev-comp-agents") || []) {
+      layoutDevAgentsRow(row);
+    }
+    for (const meta of body.querySelectorAll?.(".dev-comp-meta") || []) {
+      layoutDevMetaRow(meta);
+    }
+  }
+  function bindDevAgentsLayout(body = $("#devices-body")) {
+    if (!body) return;
+    layoutAllDevAgents(body);
+    const card = body.querySelector?.(".dev-computers-card");
+    if (!card || typeof ResizeObserver !== "function") return;
+    disconnectDevAgentsObserver();
+    devAgentsLastW = card.clientWidth || card.getBoundingClientRect?.().width || -1;
+    devAgentsRO = new ResizeObserver((entries) => {
+      if (view !== "devices") return;
+      const entry = entries[entries.length - 1];
+      const w = entry?.contentRect?.width ?? card.clientWidth ?? 0;
+      if (w <= 0 || Math.abs(w - devAgentsLastW) < 1) return;
+      devAgentsLastW = w;
+      layoutAllDevAgents(body);
+    });
+    try { devAgentsRO.observe(card); } catch {}
+    if (!devAgentsFontsHooked && typeof document !== "undefined" && document.fonts?.ready?.then) {
+      devAgentsFontsHooked = true;
+      document.fonts.ready.then(() => {
+        if (view === "devices") layoutAllDevAgents($("#devices-body"));
+      }).catch(() => {});
+    }
+  }
+  function toggleDevAgents(btn) {
+    const key = btn?.dataset?.devAgentsToggle;
+    const row = btn?.closest?.(".dev-comp-agents");
+    if (!key || !row) return;
+    if (devAgentsExpanded.has(key)) devAgentsExpanded.delete(key);
+    else devAgentsExpanded.add(key);
+    layoutDevAgentsRow(row);
+  }
   const HERDR_MIN_VER = "0.9.0";
   const HERDR_UPGRADE_CMD = "curl -fsSL https://herdr.dev/install.sh | sh";
   const parseSemverParts = (v) => {
@@ -2863,6 +3057,7 @@
       if (bLeft && pb) setText(bLeft, left(pb));
       const mLeft = body.querySelector('[data-pair-left="machine"]');
       if (mLeft && pm) setText(mLeft, left(pm));
+      bindDevAgentsLayout(body);
       if (restore) restoreSimpleScroll(body, restore);
       return;
     }
@@ -2870,16 +3065,18 @@
     body._devSig = devSig;
     body._devRendered = true;
 
+    const hubHome = devHomeDisplay(r.hub.home);
     const hubMeta = devMetaHTML([
-      r.hub.home ? `<span class="dev-meta-code is-path">${esc(tilde(r.hub.home))}</span>` : "",
+      hubHome ? `<span class="dev-meta-code is-path">${esc(hubHome)}</span>` : "",
       hubVerTag(r.hub.version, latestVer, INSTALL + " hub"),
       r.hub.herdr ? herdrVerTag(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : "",
     ]);
     const hubNote = r.hub.herdr ? "" : `<div class="dev-comp-note">${esc(tx("dev.hubNoHerdr", "没检测到 herdr，这台只当 hub 用"))}</div>`;
     const hubUpgrades = `${updateRow(r.hub.version, latestVer, INSTALL + " hub", tx("dev.hubUpdateNote", "装 hub 时加过 --url 等参数的话照样带上"), "", hubDisplay)}${r.hub.herdr ? herdrUpgradeRow(r.hub.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : ""}`;
     const machineRow = (d) => {
+      const homeDisp = devHomeDisplay(d.home);
       const meta = devMetaHTML([
-        d.home ? `<span class="dev-meta-code is-path">${esc(tilde(d.home))}</span>` : "",
+        homeDisp ? `<span class="dev-meta-code is-path">${esc(homeDisp)}</span>` : "",
         d.os ? `<span class="dev-meta-code">${esc(d.os)}</span>` : "",
         verTag(d.version, latestVer, INSTALL + " node"),
         d.online ? herdrVerTag(d.herdr_version, r.hub.min_herdr_version || HERDR_MIN_VER) : "",
@@ -2895,7 +3092,7 @@
               <div class="dev-comp-id">${devNameCellHTML("machine", d.id, d.name, d.alias)}</div>
               <div class="dev-comp-right"><span class="dev-comp-state ${d.online ? "is-online" : "is-offline"}">${esc(stateText)}</span><span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-dev="${esc(d.id)}" data-name="${esc(nameDisp)}" aria-label="${esc(tx("dev.removeAria", "移除 {name}", { name: nameDisp }))}">${esc(tx("common.remove", "移除"))}</button></div>
             </div>
-            ${d.online ? agentsTag(d.agents) : ""}
+            ${d.online ? agentsTag(d.agents, "machine:" + d.id) : ""}
             ${meta}
             ${upgrades}
           </div>
@@ -2938,7 +3135,7 @@
               <div class="dev-comp-id">${devNameCellHTML("hub", "", r.hub.name, r.hub.alias)}<span class="dev-hub-badge">hub</span></div>
               ${r.hub.herdr ? `<div class="dev-comp-right"><span class="dev-comp-state is-online">${esc(tx("common.online", "在线"))}</span></div>` : ""}
             </div>
-            ${agentsTag(r.hub.agents)}
+            ${agentsTag(r.hub.agents, "hub")}
             ${hubNote}
             ${hubMeta}
             ${hubUpgrades}
@@ -2970,6 +3167,7 @@
         : `<li class="empty-row">${esc(tx("dev.browsersEmpty", "还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。"))}</li>`}
       </ul></div>`;
     document.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
+    bindDevAgentsLayout(body);
     if (restore) restoreSimpleScroll(body, restore);
     else if (keepTop && !keepTop.atBottom) { markProgrammaticScroll(); body.scrollTop = keepTop.scrollTop; }
   }
@@ -3015,6 +3213,7 @@
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); toast(tx("common.copied", "已复制")); }
       else if (b.dataset.devRename) { await startDevRename(b.dataset.devRename); }
+      else if (b.dataset.devAgentsToggle !== undefined) { toggleDevAgents(b); }
       else if (b.dataset.verRecheck !== undefined) {
         if (b.getAttribute("aria-disabled") === "true") return;
         triggerDeviceVersionCheck({ force: true });
@@ -3088,6 +3287,7 @@
           devRename.busy = false;
         }
         if (!confirm(tx("dev.rmDevConfirm", "移除「{name}」？它需要重新配对才能再连进来。", { name: b.dataset.name }))) return;
+        devAgentsExpanded.delete("machine:" + b.dataset.delDev);
         await api(`/api/devices/${encodeURIComponent(b.dataset.delDev)}/delete`, { body: {} });
         loadDevices();
       }

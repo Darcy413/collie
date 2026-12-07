@@ -1575,7 +1575,7 @@
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) { detailPeekMode = ""; closeStream(); }
     if (view === "auto" && next !== "auto") { clearInterval(autoTimer); clearMemoryHighlights(); disconnectInboxObserver(); }
-    if (view === "devices" && next !== "devices") clearInterval(devTimer);
+    if (view === "devices" && next !== "devices") { clearInterval(devTimer); disconnectDevAgentsObserver(); }
     if (prevView === "collie" && next !== "collie") {
       if (replyTo && isSuperComposerEmpty()) setReply(null);
       if (activeThreadRoot) {

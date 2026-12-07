@@ -241,7 +241,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 11px;
   align-items: start;
-  padding: 14px 16px;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--line);
 }
 .dev-comp:last-child { border-bottom: 0; }
@@ -264,7 +264,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 .dev-comp-main {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 .dev-comp-head {
@@ -381,23 +381,96 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 }
 .dev-comp-agents {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  row-gap: 2px;
-  font: 400 12.5px/1.55 var(--sans);
+  flex-wrap: nowrap;
+  align-items: center;
+  column-gap: 5px;
+  row-gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  font: 400 12px/1.45 var(--sans);
   color: var(--fg-2);
-  text-wrap: pretty;
+}
+.dev-comp-agents.is-expanded {
+  flex-wrap: wrap;
 }
 .dev-agent-unit {
   display: inline-flex;
   align-items: baseline;
+  flex: none;
   white-space: nowrap;
+}
+.dev-agent-unit[hidden] {
+  display: none;
+}
+.dev-agent-unit::after {
+  content: "·";
+  content: "·" / "";
+  display: inline-block;
+  margin-inline-start: 5px;
+  color: var(--fg-3);
+  opacity: .58;
+  user-select: none;
+  flex: none;
+}
+.dev-agent-unit:last-of-type::after,
+.dev-agent-unit.is-folded-last::after {
+  display: none;
+}
+.dev-agent-unit.is-line-end::after {
+  visibility: hidden;
+}
+.dev-agent-unit.is-clamped {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 .dev-agent-name {
   white-space: nowrap;
 }
-.dev-comp-agents .dev-meta-sep {
-  margin-inline: 6px;
+.dev-agent-unit.is-clamped .dev-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dev-agents-more {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 18px;
+  padding: 0 5.5px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--fg) 6.5%, transparent);
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: manipulation;
+  color: var(--fg-2);
+  font: 500 11px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease, opacity .14s ease;
+}
+.dev-agents-more[hidden] {
+  display: none;
+}
+.dev-agents-more.is-collapse {
+  font-weight: 450;
+  color: var(--fg-3);
+}
+.dev-agents-more:hover {
+  background: color-mix(in oklab, var(--fg) 11%, transparent);
+  color: var(--fg);
+}
+.dev-agents-more:active {
+  opacity: .76;
+}
+.dev-agents-more:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--fg) 38%, transparent);
+  outline-offset: 1px;
+  color: var(--fg);
 }
 .dev-comp-note {
   font: 400 12.5px/1.55 var(--sans);
@@ -416,6 +489,9 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   align-items: baseline;
   min-width: 0;
   max-width: 100%;
+}
+.dev-meta-unit.is-line-end > .dev-meta-sep {
+  visibility: hidden;
 }
 .dev-meta-sep {
   font: 400 12px/1.5 var(--sans);
@@ -478,7 +554,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 }
 @container dev-computers (inline-size < 420px) {
   .dev-comp {
-    padding: 13px 14px;
+    padding: 12px 14px;
     column-gap: 10px;
   }
   .dev-comp-head {
@@ -579,6 +655,11 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
     position: absolute;
     inset: -9px -6px;
   }
+  .dev-agents-more::after {
+    content: "";
+    position: absolute;
+    inset: -7px -6px;
+  }
 }
 @media (forced-colors: active) {
   .ver-recheck { color: ButtonText; }
@@ -589,9 +670,11 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   .dev-comp-meta .tag.attn,
   .dev-comp-agents .tag.attn { border: 1px solid Highlight; color: Highlight; }
   .dev-comp-remove { color: ButtonText; }
+  .dev-agents-more { border: 1px solid ButtonText; color: ButtonText; background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
   .dev-comp-remove,
+  .dev-agents-more,
   .ver-recheck,
   .ver-state { transition: none; }
 }
