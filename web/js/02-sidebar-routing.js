@@ -686,6 +686,7 @@
       cancelActiveJump();
       cancelCollieLayoutLock();
       cancelInitialAnchor();
+      this.clearProgExpect();
       if (typeof cancelFoldRevealScroll === "function") cancelFoldRevealScroll(viewScroller("collie"));
       clearKbFlip();
       if (flushParked && typeof flushParkedSuperRows === "function") flushParkedSuperRows();

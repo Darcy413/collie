@@ -256,14 +256,29 @@
     ].join("|");
   }
 
-  function indexSuperInPlaceReceipts(allEntries) {
+  function indexSuperInPlaceReceipts(allEntries, ...extraLists) {
     const map = new Map();
-    for (let ii = 0; ii < allEntries.length; ii++) {
-      const x = allEntries[ii];
-      if (x && x.role === "user" && x.in_place && x.re?.entry) {
+    const seen = new Set();
+    const scan = (list) => {
+      if (!Array.isArray(list)) return;
+      for (let ii = 0; ii < list.length; ii++) {
+        const x = list[ii];
+        if (!x || x.role !== "user" || !x.in_place || !x.re?.entry) continue;
+        const dedupKey = x.id || x._localId || "";
+        if (dedupKey) {
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+        }
         let arr = map.get(x.re.entry);
         if (!arr) { arr = []; map.set(x.re.entry, arr); }
         arr.push(x);
+      }
+    };
+    scan(allEntries);
+    for (let i = 0; i < extraLists.length; i++) scan(extraLists[i]);
+    for (const arr of map.values()) {
+      if (arr.length > 1) {
+        arr.sort((a, b) => (entryIdNum(a?.id) || Number.MAX_SAFE_INTEGER) - (entryIdNum(b?.id) || Number.MAX_SAFE_INTEGER));
       }
     }
     return map;
@@ -987,7 +1002,7 @@
         threadInfo: curThreadInfo,
         knownThreadInfo,
         entryById,
-        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries),
+        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, knownEntries, anchorWin?.inPlaceEntries),
         crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
         actionPendIds: new Set(pendList.map((p) => p.id)),
         pinIds: new Set(pinList.map((p) => p.id)),
@@ -1170,7 +1185,7 @@
         const fEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"], .msg-worker-row[data-id="${fid}"]`);
         if (fEl && !fEl.classList.contains("flash")) fEl.classList.add("flash");
         if (fEl && flashEntry.sourceId && flashEntry.sourceId !== flashEntry.id && typeof fEl.querySelector === "function") {
-          const sub = fEl.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(flashEntry.sourceId)}"]`)
+          const sub = findJumpSubReceipt(fEl, flashEntry.sourceId, flashEntry.id)
             || fEl.querySelector(".reply-receipt");
           if (sub && !sub.classList.contains("flash")) sub.classList.add("flash");
         }

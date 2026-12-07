@@ -6540,6 +6540,7 @@
       cancelActiveJump();
       cancelCollieLayoutLock();
       cancelInitialAnchor();
+      this.clearProgExpect();
       if (typeof cancelFoldRevealScroll === "function") cancelFoldRevealScroll(viewScroller("collie"));
       clearKbFlip();
       if (flushParked && typeof flushParkedSuperRows === "function") flushParkedSuperRows();
@@ -14311,11 +14312,12 @@
       const r = await api(`/api/super/earlier?anchor=${encodeURIComponent(targetId)}&win=${ANCHOR_WIN_HALF}`);
       if (isCanceled?.()) return false;
       const batch = r.entries || [];
+      const inPlaceEntries = Array.isArray(r.inplace_entries) ? r.inplace_entries : [];
       if (batch.length && batch.some((x) => x?.id === targetId)) {
         const hasOlder = !!(r.has_older ?? r.more);
         const hasNewer = !!r.has_newer;
         if (!tryReattachAnchorEntries(batch, hasOlder, hasNewer, targetId)) {
-          anchorWin = { entries: batch, hasOlder, hasNewer, anchorId: targetId };
+          anchorWin = { entries: batch, inPlaceEntries, hasOlder, hasNewer, anchorId: targetId };
           older = [];
           olderMore = hasOlder;
           invalidateEntryCaches();
@@ -14345,6 +14347,14 @@
       el.classList.remove("flash");
     }
   }
+  function findJumpSubReceipt(hit, sourceId, targetId) {
+    if (!hit || !sourceId || sourceId === targetId) return null;
+    const subSel = `.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`;
+    const inHit = typeof hit.querySelector === "function" ? hit.querySelector(subSel) : null;
+    if (inHit) return inHit;
+    const row = typeof hit.closest === "function" ? hit.closest(".mine") : null;
+    return row && typeof row.querySelector === "function" ? row.querySelector(subSel) : null;
+  }
   function triggerJumpFlash(targetId, sourceId = "", opts = {}) {
     if (!targetId) return;
     const sel = entrySelector(targetId);
@@ -14356,7 +14366,7 @@
     if (sameAlready) void hit.offsetWidth;
     hit.classList.add("flash");
     if (sourceId && sourceId !== targetId && typeof hit.querySelector === "function") {
-      const sub = hit.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(sourceId)}"]`)
+      const sub = findJumpSubReceipt(hit, sourceId, targetId)
         || hit.querySelector(".reply-receipt");
       if (sub) sub.classList.add("flash");
     }
@@ -14414,31 +14424,77 @@
       if (wasHiding || wasReturning) updateSuperJump();
     }
   }
-  function measureJumpTargetTop(sc, el) {
-    const sr = sc.getBoundingClientRect();
-    const mr = el.getBoundingClientRect();
-    const ch = sc.clientHeight || sr.height || 0;
-    const maxTop = Math.max(0, sc.scrollHeight - ch);
-    const rawTop = sc.scrollTop + (mr.top - sr.top);
+  function computeCenteredJumpTop(sc, rect, sr, ch, maxTop) {
+    const rawTop = sc.scrollTop + (rect.top - sr.top);
     const topPad = 24;
     const bottomReserve = ch >= 260 ? 48 : 16;
     const availH = Math.max(40, ch - topPad - bottomReserve);
     let topOffset;
-    if (mr.height >= availH) {
+    if (rect.height >= availH) {
       topOffset = topPad;
     } else {
-      const centerOffset = (ch - mr.height) / 2;
-      const maxUnobstructedTop = ch - bottomReserve - mr.height;
+      const centerOffset = (ch - rect.height) / 2;
+      const maxUnobstructedTop = ch - bottomReserve - rect.height;
       topOffset = Math.max(topPad, Math.min(centerOffset, maxUnobstructedTop));
     }
     return Math.max(0, Math.min(maxTop, rawTop - topOffset));
   }
+  function measureJumpTargetTop(sc, el, sourceId = "", targetId = "") {
+    const sr = sc.getBoundingClientRect();
+    const mr = el.getBoundingClientRect();
+    const ch = sc.clientHeight || sr.height || 0;
+    const maxTop = Math.max(0, sc.scrollHeight - ch);
+    const topPad = 24;
+    const bottomReserve = ch >= 260 ? 48 : 16;
+    const availH = Math.max(40, ch - topPad - bottomReserve);
+    const parentWant = computeCenteredJumpTop(sc, mr, sr, ch, maxTop);
+    const sub = findJumpSubReceipt(el, sourceId, targetId);
+    if (sub && typeof sub.getBoundingClientRect === "function") {
+      const subR = sub.getBoundingClientRect();
+      const inHit = typeof el.contains === "function" ? el.contains(sub) : true;
+      const host = inHit ? el : (typeof el.closest === "function" ? el.closest(".mine") : null) || el;
+      const hostR = host === el ? mr : host.getBoundingClientRect();
+      const hostBottom = Math.max(mr.bottom, hostR?.bottom ?? mr.bottom);
+      const validSubRect = !!(subR && subR.height > 0 && subR.top >= mr.top - 1 && subR.bottom <= hostBottom + 4);
+      if (validSubRect) {
+        const subRawTop = sc.scrollTop + (subR.top - sr.top);
+        const subScreenTop = subRawTop - parentWant;
+        const subScreenBottom = subScreenTop + subR.height;
+        if (mr.height >= availH || subScreenBottom > ch - bottomReserve || subScreenTop < topPad) {
+          return computeCenteredJumpTop(sc, subR, sr, ch, maxTop);
+        }
+      }
+    }
+    return parentWant;
+  }
   function hasPendingJumpRichNear(el) {
     if (!el || typeof el.closest !== "function") return false;
     let row = el.closest(".say, .mine") || el;
-    const pendingSel = ".rv-mermaid.is-pending, .rv-svg.is-pending, .md-math-pending, img.is-img-loading, .thumb:not(.broken) img:not([src])";
-    for (let steps = 0; steps < 9 && row; steps++) {
-      if (typeof row.querySelector === "function" && row.querySelector(pendingSel)) return true;
+    const pendingSel = ".rv-mermaid.is-pending, .rv-svg.is-pending, .md-math-pending, .rv-html-card.is-pending, .att-video-card:not(.is-ready), img.is-img-loading, .thumb:not(.broken) img:not([src])";
+    const MIN_STEPS = 24;
+    const MIN_ABOVE_PX = 1200;
+    const MAX_STEPS = 120;
+    let coveredAbove = 0;
+    let measuredAnyAbove = false;
+    for (let steps = 0; row && steps < MAX_STEPS; steps++) {
+      if (steps > MIN_STEPS && (!measuredAnyAbove || coveredAbove >= MIN_ABOVE_PX)) break;
+      if (typeof row.querySelector === "function") {
+        if (row.querySelector(pendingSel)) return true;
+        if (typeof row.querySelectorAll === "function") {
+          const imgs = row.querySelectorAll("img[src]");
+          for (let i = 0; i < imgs.length; i++) {
+            if (imgs[i]?.complete === false) return true;
+          }
+        }
+      }
+      if (steps > 0) {
+        const rectH = typeof row.getBoundingClientRect === "function" ? row.getBoundingClientRect().height : 0;
+        const h = rectH > 0 ? rectH : (typeof row.offsetHeight === "number" ? row.offsetHeight : 0);
+        if (h > 0) {
+          coveredAbove += h;
+          measuredAnyAbove = true;
+        }
+      }
       row = row.previousElementSibling;
     }
     return false;
@@ -14456,14 +14512,26 @@
     j.box = box;
     j.lastSH = sc.scrollHeight;
     j.lastCH = sc.clientHeight;
+    j.lastSRTop = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
     j.rearmedFlash = false;
     j.corrCount = 0;
     j.consecCorrSign = 0;
     j.lastCorrSign = 0;
     j.reversals = 0;
     const MAX_SETTLE_CORRECTIONS = 6;
+    const maxCapMs = Math.max(baseMaxMs, expectKbDismiss ? 2600 : 2200);
     const startAt = performance.now();
-    const hardCapAt = startAt + Math.max(baseMaxMs, 2200);
+    const hardCapAt = startAt + maxCapMs;
+
+    const isKbStillDismissing = () => {
+      if (!expectKbDismiss) return false;
+      const curVV = window.visualViewport;
+      const winH = typeof innerHeight === "number" ? innerHeight : 0;
+      const vvH = (curVV && typeof curVV.height === "number" && curVV.height > 0) ? curVV.height : winH;
+      const vvShrunk = !staleVVUntilNextFocus && winH > 0 && (winH - vvH > 80);
+      const vhShrunk = lastFH > 0 && lastVHNum > 0 && (lastFH - lastVHNum > 80);
+      return !!(vvTransitioning || kbBlurResetTimer || kbBlurFollowupTimer || vvShrunk || vhShrunk || lastKI > 0);
+    };
 
     const finish = (skipAdjust = false) => {
       if (activeJump !== j) return;
@@ -14472,11 +14540,12 @@
         if (!skipAdjust) {
           const hit = document.querySelector(sel);
           if (hit) {
-            const want = measureJumpTargetTop(sc, hit);
+            const want = measureJumpTargetTop(sc, hit, sourceId, targetId);
             const drift = Math.abs(want - sc.scrollTop);
             if (drift > 2) {
               markProgrammaticScroll(180);
               sc.scrollTop = want;
+              noteCollieProgScrollPos(sc, false);
               if (drift > 32 && !j.rearmedFlash) {
                 j.rearmedFlash = true;
                 triggerJumpFlash(targetId, sourceId, { focus: false });
@@ -14499,7 +14568,7 @@
         if (activeJump !== j) return;
         const now = performance.now();
         const hit = document.querySelector(sel);
-        const stillBusy = vvTransitioning || (hit && hasPendingJumpRichNear(hit));
+        const stillBusy = vvTransitioning || isKbStillDismissing() || (hit && hasPendingJumpRichNear(hit));
         if (stillBusy && now < hardCapAt - 80) {
           armQuiet(240);
           return;
@@ -14519,14 +14588,16 @@
       if (!hit) return;
       const sh = sc.scrollHeight;
       const ch = sc.clientHeight;
+      const srTop = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
       const st = sc.scrollTop;
-      const want = measureJumpTargetTop(sc, hit);
+      const want = measureJumpTargetTop(sc, hit, sourceId, targetId);
       const delta = want - st;
       const drift = Math.abs(delta);
-      const viewportChanged = ch !== j.lastCH;
+      const viewportChanged = ch !== j.lastCH || Math.abs(srTop - j.lastSRTop) > 1;
       const geomChanged = sh !== j.lastSH || viewportChanged;
       j.lastSH = sh;
       j.lastCH = ch;
+      j.lastSRTop = srTop;
       if (viewportChanged) {
         j.consecCorrSign = 0;
         j.lastCorrSign = 0;
@@ -14534,17 +14605,21 @@
       }
       if (drift > 2) {
         const sign = delta > 0 ? 1 : -1;
-        const consecReversed = !viewportChanged && j.consecCorrSign !== 0 && sign !== j.consecCorrSign;
-        if (!viewportChanged && j.lastCorrSign !== 0 && sign !== j.lastCorrSign) j.reversals++;
-        if (consecReversed || j.reversals >= 2 || j.corrCount >= MAX_SETTLE_CORRECTIONS) {
+        const kbDismissing = isKbStillDismissing();
+        const consecReversed = !viewportChanged && !kbDismissing && j.consecCorrSign !== 0 && sign !== j.consecCorrSign;
+        if (!viewportChanged && !kbDismissing && j.lastCorrSign !== 0 && sign !== j.lastCorrSign) j.reversals++;
+        if (consecReversed || (!kbDismissing && j.reversals >= 2) || (!viewportChanged && j.corrCount >= MAX_SETTLE_CORRECTIONS)) {
           finish(true);
           return;
         }
-        j.corrCount++;
-        j.consecCorrSign = sign;
-        j.lastCorrSign = sign;
+        if (!viewportChanged) {
+          j.corrCount++;
+          j.consecCorrSign = sign;
+          j.lastCorrSign = sign;
+        }
         markProgrammaticScroll(200);
         sc.scrollTop = want;
+        noteCollieProgScrollPos(sc, false);
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
         if (drift > 32 && !j.rearmedFlash) {
@@ -14598,7 +14673,10 @@
     box.addEventListener?.("load", j.onMedia, true);
     box.addEventListener?.("error", j.onMedia, true);
 
-    j.timer = setTimeout(finish, baseMaxMs + (hasPendingJumpRichNear(document.querySelector(sel)) ? 600 : 0));
+    const initTimerMs = expectKbDismiss
+      ? maxCapMs
+      : (baseMaxMs + (hasPendingJumpRichNear(document.querySelector(sel)) ? 600 : 0));
+    j.timer = setTimeout(finish, initTimerMs);
     armQuiet(minQuietMs);
     if (typeof requestAnimationFrame === "function") {
       j.raf = requestAnimationFrame(() => {
@@ -14716,43 +14794,46 @@
     if (!sc) { cancelActiveJump(); return; }
     if (isKbFlipActive()) clearKbFlip();
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
-    if (switchedWindow) {
-      const want0 = measureJumpTargetTop(sc, m);
+    if (switchedWindow || opts?.expectKbDismiss) {
+      const want0 = measureJumpTargetTop(sc, m, sourceId, targetId);
       markProgrammaticScroll(240);
       if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want0, behavior: "auto" });
       else sc.scrollTop = want0;
+      noteCollieProgScrollPos(sc, false);
       if (!prefersReducedMotion() && typeof requestAnimationFrame === "function") {
         await new Promise((resolve) => requestAnimationFrame(() => resolve()));
         if (seq !== jumpSeq) return;
         if (isKbFlipActive()) clearKbFlip();
         const landed = document.querySelector(sel) || m;
         if (landed) {
-          const want1 = measureJumpTargetTop(sc, landed);
+          const want1 = measureJumpTargetTop(sc, landed, sourceId, targetId);
           if (Math.abs(want1 - sc.scrollTop) > 2) {
             markProgrammaticScroll(200);
             if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want1, behavior: "auto" });
             else sc.scrollTop = want1;
+            noteCollieProgScrollPos(sc, false);
           }
         }
       }
     } else {
-      const want = measureJumpTargetTop(sc, m);
+      const want = measureJumpTargetTop(sc, m, sourceId, targetId);
       await smartScrollCollie(sc, want, {
         isCanceled: () => seq !== jumpSeq,
         remeasureTarget: () => {
           if (isKbFlipActive()) clearKbFlip();
           const cur = document.querySelector(sel);
-          return cur ? measureJumpTargetTop(sc, cur) : null;
+          return cur ? measureJumpTargetTop(sc, cur, sourceId, targetId) : null;
         },
       });
       if (seq !== jumpSeq) return;
       if (isKbFlipActive()) clearKbFlip();
       const settledHit = document.querySelector(sel);
       if (settledHit) {
-        const want2 = measureJumpTargetTop(sc, settledHit);
+        const want2 = measureJumpTargetTop(sc, settledHit, sourceId, targetId);
         if (Math.abs(want2 - sc.scrollTop) > 2) {
           markProgrammaticScroll(200);
           sc.scrollTop = want2;
+          noteCollieProgScrollPos(sc, false);
         }
       }
     }
@@ -19094,14 +19175,29 @@
     ].join("|");
   }
 
-  function indexSuperInPlaceReceipts(allEntries) {
+  function indexSuperInPlaceReceipts(allEntries, ...extraLists) {
     const map = new Map();
-    for (let ii = 0; ii < allEntries.length; ii++) {
-      const x = allEntries[ii];
-      if (x && x.role === "user" && x.in_place && x.re?.entry) {
+    const seen = new Set();
+    const scan = (list) => {
+      if (!Array.isArray(list)) return;
+      for (let ii = 0; ii < list.length; ii++) {
+        const x = list[ii];
+        if (!x || x.role !== "user" || !x.in_place || !x.re?.entry) continue;
+        const dedupKey = x.id || x._localId || "";
+        if (dedupKey) {
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+        }
         let arr = map.get(x.re.entry);
         if (!arr) { arr = []; map.set(x.re.entry, arr); }
         arr.push(x);
+      }
+    };
+    scan(allEntries);
+    for (let i = 0; i < extraLists.length; i++) scan(extraLists[i]);
+    for (const arr of map.values()) {
+      if (arr.length > 1) {
+        arr.sort((a, b) => (entryIdNum(a?.id) || Number.MAX_SAFE_INTEGER) - (entryIdNum(b?.id) || Number.MAX_SAFE_INTEGER));
       }
     }
     return map;
@@ -19825,7 +19921,7 @@
         threadInfo: curThreadInfo,
         knownThreadInfo,
         entryById,
-        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries),
+        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, knownEntries, anchorWin?.inPlaceEntries),
         crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
         actionPendIds: new Set(pendList.map((p) => p.id)),
         pinIds: new Set(pinList.map((p) => p.id)),
@@ -20008,7 +20104,7 @@
         const fEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"], .msg-worker-row[data-id="${fid}"]`);
         if (fEl && !fEl.classList.contains("flash")) fEl.classList.add("flash");
         if (fEl && flashEntry.sourceId && flashEntry.sourceId !== flashEntry.id && typeof fEl.querySelector === "function") {
-          const sub = fEl.querySelector(`.inplace-receipt[data-focus-msg="${CSS.escape(flashEntry.sourceId)}"]`)
+          const sub = findJumpSubReceipt(fEl, flashEntry.sourceId, flashEntry.id)
             || fEl.querySelector(".reply-receipt");
           if (sub && !sub.classList.contains("flash")) sub.classList.add("flash");
         }
@@ -69753,8 +69849,9 @@
     const mt = 1 - t;
     return 3 * mt * mt * t * 0.72 + 3 * mt * t * t * 1 + t * t * t;
   }
-  let lastVH = "", lastVHNum = 0, lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
-  let lastNarrow = null, lastFH = 0, lastBaseH = 0, lastSideLockH = "";
+  let lastVH = "", lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
+  let lastNarrow = null, lastBaseH = 0, lastSideLockH = "";
+  var lastVHNum = 0, lastFH = 0;
   var lastKI = -1, lastKT = -1, lastKbBottom = "", lastIsKbOpen = false;
   var lastBlurAt = 0, kbBlurCheckTimer = 0, kbBlurResetTimer = 0, kbBlurFollowupTimer = 0;
   var kbUnfocusedHealTimer = 0, mobileReturnHealTimer1 = 0, mobileReturnHealTimer2 = 0;
@@ -70100,6 +70197,7 @@
         try { window.scrollTo?.(0, 0); } catch {}
       }
       scheduleJumpSync();
+      activeJump?.scheduleRecheck?.();
       return true;
     }
     const winH = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
@@ -70122,6 +70220,7 @@
         try { window.scrollTo?.(0, 0); } catch {}
       }
       scheduleJumpSync();
+      activeJump?.scheduleRecheck?.();
       return true;
     }
     return false;
@@ -70512,6 +70611,9 @@
       if (!kbBlurResetTimer) scheduleUnfocusedViewportHeal(600);
     } else {
       cancelUnfocusedViewportHeal();
+    }
+    if (!isInitial && (vhChanged || vtopChanged || kbChg || curNarrowScrollY > 0)) {
+      activeJump?.scheduleRecheck?.();
     }
 
     // 3) Post-layout pin phase (deferred to next clean frame; zero forced reflow).
