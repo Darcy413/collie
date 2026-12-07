@@ -1131,9 +1131,12 @@ for (const k of [
   "quota.fetchFailDetail",
   "quota.fallbackShort",
   "quota.fallbackTag",
+  "quota.fallbackWorkerTag",
   "quota.fallbackShowing",
   "quota.fallbackLow",
   "quota.fallbackExhausted",
+  "quota.fallbackWorkerShowing",
+  "quota.fallbackWorkerLow",
 ]) {
   const count = i18nSrc.split('"' + k + '":').length - 1;
   assert.strictEqual(count, 2, "i18n.js must define both zh and en for " + k);
@@ -1406,6 +1409,11 @@ const perModelSnap = {
 assert.strictEqual(Q.normalizeModelKey("anthropic/claude-4.6-opus-max"), "claude-4-6-opus");
 assert.strictEqual(Q.normalizeModelKey("gemini-4-neon-xhigh"), "gemini-4-neon");
 assert.strictEqual(Q.normalizeModelKey("openai/gpt-5.4:high"), "gpt-5-4");
+assert.strictEqual(Q.normalizeModelKey("claude-sonnet-4-6[1m]"), "claude-sonnet-4-6");
+assert.strictEqual(Q.scoreModelMatch("gpt-5.3-codex", "gpt-5.3-codex-spark"), 0, "non-spark codex must not falsely match spark sub-pool");
+assert.ok(Q.scoreModelMatch("gpt-5.3-codex-spark", "gpt-5.3-codex-spark") === 100);
+assert.ok(Q.scoreModelMatch("claude-opus-4-6", "Third-Party") > 0, "third-party pool group must match Claude/GPT families");
+assert.strictEqual(Q.scoreModelMatch("gemini-4-neon", "Third-Party"), 0, "third-party pool group must not match Gemini");
 
 const mNeon = Q.summarizeQuota(perModelSnap, nowMs, { kind: "agy", model: "gemini-4-neon-xhigh" });
 assert.strictEqual(mNeon.min, 18, "effort-stripped exact match Gemini 4 Neon must beat broader Gemini 4");
@@ -2471,5 +2479,177 @@ console.log("quota web contracts ok");
 	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("quota web contract tests failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestQuotaRecentWorkerUsageAggregationAndAPI(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	idleRecent := now.Add(-2 * time.Hour)
+	runAgyNeon := [2]string{"gemini-4-neon-xhigh", "xhigh"}
+	runCodexMain := [2]string{"gpt-5.4", "high"}
+	runProxySonnet := [2]string{"claude-sonnet-4-6", ""}
+
+	st := &State{
+		Settings: Settings{
+			EngineOverrides: map[string]EngineLaunchOverride{
+				"claude": {
+					Command:   "/bin/true",
+					QuotaKind: "shared-gw",
+				},
+			},
+		},
+		Workers: map[string]*Worker{
+			// 3x agy gemini-4-neon-xhigh (including mixed alias "antigravity" and case-folded model)
+			"w-agy-1": {Name: "w-agy-1", Kind: "agy", Run: &runAgyNeon, CreatedAt: now.Add(-3 * time.Hour)},
+			"w-agy-2": {Name: "w-agy-2", Kind: "antigravity", Model: "Gemini-4-Neon-XHigh", CreatedAt: now.Add(-2 * time.Hour)},
+			// Created 10 days ago, but reported within 7d window -> counted using ReportAt
+			"w-agy-3": {Name: "w-agy-3", Kind: "agy", Model: "gemini-4-neon-xhigh", CreatedAt: now.Add(-10 * 24 * time.Hour), ReportAt: now.Add(-30 * time.Minute)},
+			// 2x codex gpt-5.4 (more recent than agy? no, -1h vs -30m)
+			"w-codex-1": {Name: "w-codex-1", Kind: "codex", Run: &runCodexMain, CreatedAt: now.Add(-5 * time.Hour)},
+			"w-codex-2": {Name: "w-codex-2", Kind: "codex", Run: &runCodexMain, CreatedAt: now.Add(-1 * time.Hour)},
+			// 2x local claude override -> resolves quota_kind="shared-gw" (more recent than codex -> beats codex on count=2 tie!)
+			"w-gw-1": {Name: "w-gw-1", Kind: "claude", Run: &runProxySonnet, CreatedAt: now.Add(-4 * time.Hour)},
+			"w-gw-2": {Name: "w-gw-2", Kind: "claude", Run: &runProxySonnet, CreatedAt: now.Add(-9 * 24 * time.Hour), IdleSince: &idleRecent, Ended: true, EndedAt: now.Add(-15 * time.Minute)},
+			// 1x remote machine worker -> keeps Machine="node-b" and does NOT apply local claude override
+			"w-remote": {Name: "w-remote", Kind: "claude", Machine: "node-b", Model: "sonnet", CreatedAt: now.Add(-20 * time.Minute)},
+			// Excluded: older than 7 days
+			"w-old": {Name: "w-old", Kind: "cursor", Model: "auto", CreatedAt: now.Add(-8 * 24 * time.Hour), Ended: true, EndedAt: now.Add(-7*24*time.Hour - time.Minute)},
+			// Excluded: StartupFailed
+			"w-fail": {Name: "w-fail", Kind: "codex", Model: "gpt-5.4", CreatedAt: now.Add(-10 * time.Minute), StartupFailed: true},
+			// Excluded: shell
+			"w-shell": {Name: "w-shell", Kind: "shell", CreatedAt: now.Add(-5 * time.Minute)},
+		},
+	}
+
+	srv, _, _, qm := newQuotaMatchTestServer(t, dir, st)
+	qm.now = func() time.Time { return now }
+	qm.detect = func() []string { return []string{"agy", "codex"} }
+	qm.collectors["agy"] = func(context.Context) AgentQuota {
+		return AgentQuota{
+			Kind: "agy", Name: "Antigravity", Status: "ok", UpdatedAt: now.Format(time.RFC3339),
+			Pools: []QuotaPool{{Group: "Gemini", Windows: []QuotaWindow{{ID: "5h", Label: "5 小时", RemainingPct: 45}}}},
+		}
+	}
+	qm.collectors["codex"] = func(context.Context) AgentQuota {
+		return AgentQuota{
+			Kind: "codex", Name: "Codex", Status: "ok", UpdatedAt: now.Format(time.RFC3339),
+			Pools: []QuotaPool{{Group: "", Windows: []QuotaWindow{{ID: "5h", Label: "5 小时窗口", RemainingPct: 72}}}},
+		}
+	}
+
+	// 1. Single-machine GET /api/quota?sync=1 includes aggregated recent_worker_usage.
+	rec := httptest.NewRecorder()
+	srv.getQuota(rec, httptest.NewRequest(http.MethodGet, "/api/quota?sync=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/quota?sync=1 status = %d", rec.Code)
+	}
+	var snap QuotaSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode /api/quota: %v", err)
+	}
+	if len(snap.RecentWorkerUsage) != 4 {
+		t.Fatalf("recent_worker_usage len = %d, want 4: %+v", len(snap.RecentWorkerUsage), snap.RecentWorkerUsage)
+	}
+	// #0: agy gemini-4-neon-xhigh (count=3, last=-30m)
+	if u := snap.RecentWorkerUsage[0]; u.Kind != "agy" || u.QuotaKind != "" || u.Model != "gemini-4-neon-xhigh" || u.Machine != "" || u.Count != 3 || u.LastUsedAt != now.Add(-30*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("recent_worker_usage[0] = %+v", u)
+	}
+	// #1: claude -> quota_kind=shared-gw (count=2, last=-15m beats codex -1h)
+	if u := snap.RecentWorkerUsage[1]; u.Kind != "claude" || u.QuotaKind != "shared-gw" || u.Model != "claude-sonnet-4-6" || u.Machine != "" || u.Count != 2 || u.LastUsedAt != now.Add(-15*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("recent_worker_usage[1] = %+v", u)
+	}
+	// #2: codex gpt-5.4 (count=2, last=-1h)
+	if u := snap.RecentWorkerUsage[2]; u.Kind != "codex" || u.QuotaKind != "" || u.Model != "gpt-5.4" || u.Machine != "" || u.Count != 2 {
+		t.Fatalf("recent_worker_usage[2] = %+v", u)
+	}
+	// #3: remote claude on node-b (count=1, no local quota_kind override leakage)
+	if u := snap.RecentWorkerUsage[3]; u.Kind != "claude" || u.QuotaKind != "" || u.Machine != "node-b" || u.Model != "sonnet" || u.Count != 1 {
+		t.Fatalf("recent_worker_usage[3] = %+v", u)
+	}
+
+	// 2. Multi-machine GET /api/quota?machine=all&sync=1 also attaches hub's recent_worker_usage.
+	recAll := httptest.NewRecorder()
+	srv.getQuota(recAll, httptest.NewRequest(http.MethodGet, "/api/quota?machine=all&sync=1", nil))
+	var snapAll QuotaSnapshot
+	if err := json.Unmarshal(recAll.Body.Bytes(), &snapAll); err != nil {
+		t.Fatalf("decode /api/quota?machine=all: %v", err)
+	}
+	if len(snapAll.RecentWorkerUsage) != 4 || snapAll.RecentWorkerUsage[0].Kind != "agy" || snapAll.RecentWorkerUsage[0].Count != 3 {
+		t.Fatalf("machine=all recent_worker_usage = %+v", snapAll.RecentWorkerUsage)
+	}
+
+	// 3. POST /api/quota/refresh also attaches recent_worker_usage.
+	recRef := httptest.NewRecorder()
+	srv.refreshQuota(recRef, httptest.NewRequest(http.MethodPost, "/api/quota/refresh", nil))
+	var snapRef QuotaSnapshot
+	if err := json.Unmarshal(recRef.Body.Bytes(), &snapRef); err != nil {
+		t.Fatalf("decode /api/quota/refresh: %v", err)
+	}
+	if len(snapRef.RecentWorkerUsage) != 4 || snapRef.RecentWorkerUsage[0].Count != 3 {
+		t.Fatalf("refresh recent_worker_usage = %+v", snapRef.RecentWorkerUsage)
+	}
+
+	// 4. Empty / expired worker map omits recent_worker_usage from JSON cleanly.
+	srv.sup.mu.Lock()
+	srv.sup.st.Workers = map[string]*Worker{
+		"only-old": {Name: "only-old", Kind: "codex", CreatedAt: now.Add(-14 * 24 * time.Hour)},
+	}
+	srv.sup.mu.Unlock()
+	recEmpty := httptest.NewRecorder()
+	srv.getQuota(recEmpty, httptest.NewRequest(http.MethodGet, "/api/quota", nil))
+	if strings.Contains(recEmpty.Body.String(), "recent_worker_usage") {
+		t.Fatalf("expected recent_worker_usage to be omitted when empty, got: %s", recEmpty.Body.String())
+	}
+}
+
+func TestQuotaRecentWorkerUsageSSEBroadcast(t *testing.T) {
+	t.Parallel()
+	srv, sp, _, _, ts := newBroadcasterTestServer(t, 5*time.Millisecond, 30*time.Second)
+
+	qm := srv.quotaMgr()
+	qm.mu.Lock()
+	qm.loaded = true
+	qm.snapshot = QuotaSnapshot{
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Agents: []AgentQuota{{
+			Kind: "codex", Name: "Codex", Status: "ok",
+			Pools: []QuotaPool{{Windows: []QuotaWindow{{ID: "5h", Label: "5h", RemainingPct: 62}}}},
+		}},
+	}
+	qm.mu.Unlock()
+
+	frames, cancel := startSSETestReader(t, ts.URL+"/api/events", "tok")
+	defer cancel()
+
+	// Initial quota push has no recent_worker_usage yet.
+	initFrame := waitSSEFrame(t, frames, 3*time.Second, func(f sseFrame) bool {
+		return f.event == "quota" && strings.Contains(f.data, `"codex"`)
+	}, "initial quota event")
+	if strings.Contains(initFrame.data, `"recent_worker_usage"`) {
+		t.Fatalf("expected initial quota event to omit empty recent_worker_usage, got: %s", initFrame.data)
+	}
+
+	// Recording a recent worker and notifying quota pushes updated recent_worker_usage over SSE.
+	sp.mu.Lock()
+	sp.st.Workers["wk-codex-1"] = &Worker{
+		Name:      "wk-codex-1",
+		Kind:      "codex",
+		Model:     "gpt-5.4",
+		CreatedAt: time.Now().UTC().Add(-2 * time.Minute),
+	}
+	sp.mu.Unlock()
+	srv.notifyQuotaWorkerUsage()
+
+	updFrame := waitSSEFrame(t, frames, 3*time.Second, func(f sseFrame) bool {
+		return f.event == "quota" && strings.Contains(f.data, `"recent_worker_usage"`)
+	}, "updated quota event with recent_worker_usage")
+	var snap QuotaSnapshot
+	if err := json.Unmarshal([]byte(updFrame.data), &snap); err != nil {
+		t.Fatalf("decode SSE quota event: %v", err)
+	}
+	if len(snap.RecentWorkerUsage) != 1 || snap.RecentWorkerUsage[0].Kind != "codex" || snap.RecentWorkerUsage[0].Model != "gpt-5.4" || snap.RecentWorkerUsage[0].Count != 1 {
+		t.Fatalf("unexpected SSE recent_worker_usage: %+v", snap.RecentWorkerUsage)
 	}
 }

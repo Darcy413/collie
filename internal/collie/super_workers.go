@@ -684,6 +684,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		sp.mu.Unlock()
 		tell(nil)
 		if sp.s != nil {
+			sp.s.notifyQuotaWorkerUsage()
 			// Stale same-topic error workers are cleaned up only after the spawn
 			// has been acknowledged and its brief delivered, and off the spawn
 			// path entirely, so stopping stale panes never delays `collie spawn`
