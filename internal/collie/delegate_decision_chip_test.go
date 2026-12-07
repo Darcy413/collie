@@ -49,6 +49,35 @@ func TestDelegateDecisionBackendApprovalSafety(t *testing.T) {
 		t.Fatalf("decode target-scoped reply: err=%v raw=%s", err, extRaw)
 	}
 
+	// Explicit approval_action="external" (without target/options) also stamps "external".
+	_, extActionRaw := hubA.doOwner("POST", "/api/super/reply", map[string]any{
+		"text":            "通用外发草稿待确认",
+		"options":         []string{"发出去", "取消"},
+		"approval_action": "external",
+	})
+	var extActionOut struct {
+		Entry string `json:"entry"`
+	}
+	if err := json.Unmarshal(extActionRaw, &extActionOut); err != nil || extActionOut.Entry == "" {
+		t.Fatalf("decode external-action reply: err=%v raw=%s", err, extActionRaw)
+	}
+
+	// Pure peer: FYI --opt card (no approval_action) inherits peer: Ref while leaving ApprovalAction empty.
+	hubA.sup.mu.Lock()
+	peerFyiEv := hubA.sup.addEntryLocked("event", mainThread, "Sam 的 Collie 发来知会：字段迁移", "peer:sam:schema-sync", "info")
+	hubA.sup.mu.Unlock()
+	_, peerFyiRaw := hubA.doOwner("POST", "/api/super/reply", map[string]any{
+		"text":    "收到 Sam 的字段迁移知会，是否写入项目笔记？",
+		"re":      peerFyiEv.ID,
+		"options": []string{"记进笔记", "忽略"},
+	})
+	var peerFyiOut struct {
+		Entry string `json:"entry"`
+	}
+	if err := json.Unmarshal(peerFyiRaw, &peerFyiOut); err != nil || peerFyiOut.Entry == "" {
+		t.Fatalf("decode peer fyi reply: err=%v raw=%s", err, peerFyiRaw)
+	}
+
 	// Ordinary --opt card leaves ApprovalAction empty.
 	_, normalRaw := hubA.doOwner("POST", "/api/super/reply", map[string]any{
 		"text":    "布局样式选哪一种？",
@@ -82,6 +111,12 @@ func TestDelegateDecisionBackendApprovalSafety(t *testing.T) {
 	}
 	if got := byID[extOut.Entry].ApprovalAction; got != "external" {
 		t.Fatalf("target-only scoped entry ApprovalAction = %q, want %q", got, "external")
+	}
+	if got := byID[extActionOut.Entry].ApprovalAction; got != "external" {
+		t.Fatalf("explicit external-action entry ApprovalAction = %q, want %q", got, "external")
+	}
+	if peerEnt := byID[peerFyiOut.Entry]; !strings.HasPrefix(peerEnt.Ref, "peer:") || peerEnt.ApprovalAction != "" {
+		t.Fatalf("pure peer FYI entry = {Ref:%q ApprovalAction:%q}, want peer:* ref and empty ApprovalAction", peerEnt.Ref, peerEnt.ApprovalAction)
 	}
 	if got := byID[normalOut.Entry].ApprovalAction; got != "" {
 		t.Fatalf("normal entry ApprovalAction = %q, want empty", got)
@@ -152,6 +187,41 @@ func TestDelegateDecisionBackendApprovalSafety(t *testing.T) {
 			t.Fatalf("%s delegate pick must revoke pending approval token, got status=%q", tc.name, rec.Status)
 		}
 	}
+
+	// 3) Delegate pick on a pure peer: FYI card (and on an approval-scoped card) also NEVER activates an approval token.
+	for _, tc := range []struct {
+		name    string
+		entryID string
+		pick    string
+	}{
+		{name: "peer-fyi-zh", entryID: peerFyiOut.Entry, pick: "就决定交给你了"},
+		{name: "scoped-en", entryID: scopedOut.Entry, pick: "Your call"},
+	} {
+		rSay, rawSay := hubA.doOwner("POST", "/api/super/say", map[string]any{
+			"text": tc.pick,
+			"re":   tc.entryID,
+			"pick": true,
+		})
+		if rSay.StatusCode != 200 {
+			t.Fatalf("%s pick status=%d body=%s", tc.name, rSay.StatusCode, rawSay)
+		}
+		var sayResp struct {
+			Trigger string `json:"trigger"`
+			Picked  bool   `json:"picked"`
+		}
+		if err := json.Unmarshal(rawSay, &sayResp); err != nil || !sayResp.Picked || sayResp.Trigger == "" {
+			t.Fatalf("%s unexpected pick response: %s", tc.name, rawSay)
+		}
+		hubA.sup.mu.Lock()
+		trig := hubA.sup.findTriggerLocked(sayResp.Trigger)
+		hubA.sup.mu.Unlock()
+		if trig == nil || trig.ApprovalToken != "" {
+			t.Fatalf("%s delegate pick must NOT attach ApprovalToken to trigger: %+v", tc.name, trig)
+		}
+		if rec, ok := hubA.sup.approvalStatusForEntry(tc.entryID); ok && rec.Status != approvalStatusRevoked {
+			t.Fatalf("%s delegate pick must revoke pending approval token, got status=%q", tc.name, rec.Status)
+		}
+	}
 }
 
 // TestDelegateDecisionChipJS validates the frontend single-constant copy,
@@ -176,6 +246,8 @@ const webCssSrc = bundle.readWebAppCSS(root);
 const demoCssSrc = fs.readFileSync(path.resolve(root, "docs/demo/app.css"), "utf8");
 const webI18nSrc = fs.readFileSync(path.resolve(root, "web/i18n.js"), "utf8");
 const demoI18nSrc = fs.readFileSync(path.resolve(root, "docs/demo/i18n.js"), "utf8");
+const webCacheSrc = fs.readFileSync(path.resolve(root, "web/cache.js"), "utf8");
+const demoCacheSrc = fs.readFileSync(path.resolve(root, "docs/demo/cache.js"), "utf8");
 
 // ─── Static contracts: single copy constant, i18n parity, CSS dual-theme & touch rules ───
 for (const [label, i18n] of [["web/i18n.js", webI18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
@@ -200,6 +272,15 @@ for (const [label, css] of [["web/app.css", webCssSrc], ["docs/demo/app.css", de
   assert.ok(css.includes(".reply-opt.reply-opt-delegate { min-block-size: 44px;"), label + ": coarse pointer 44px target exists");
   assert.ok(css.includes(".reply-opt.reply-opt-delegate { border-radius: 18px; white-space: nowrap; }"), label + ": mobile nowrap rule exists");
   assert.ok(css.includes("@media (forced-colors: active)") && css.includes("border-color: ButtonBorder;"), label + ": forced-colors fallback exists");
+}
+for (const [label, cacheSrc] of [["web/cache.js", webCacheSrc], ["docs/demo/cache.js", demoCacheSrc]]) {
+  const cCtx = vm.createContext({ window: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, console, Date, JSON, Math, Object, Array, String, Number, Boolean });
+  cCtx.window = cCtx;
+  vm.runInContext(cacheSrc, cCtx, { filename: label });
+  const compact = cCtx.__collieCache.compactPayload({
+    entries: [{ id: "e_apv", role: "collie", text: "草稿", options: ["确认发送", "取消"], approval_action: "feishu_reply" }],
+  }, {});
+  assert.equal(compact.sup.entries[0].approval_action, "feishu_reply", label + ": compactEntry preserves approval_action");
 }
 
 // ─── Behavioral VM harness ───
@@ -421,18 +502,44 @@ async function runSuite(label, appSrc, i18nSrc) {
     assert.equal(T.shouldShowDelegateDecisionBtn(c, opts, [c]), false, label + ": dedup must skip when options include " + JSON.stringify(opts));
   }
 
-  // 4) External approval context exemption even with neutral option copy.
-  const extOriginEntry = { id: "uext", role: "user", text: "外部群消息", source_label: "Group · #ops" };
-  const extCards = [
-    { name: "approval_action", e: { id: "ea1", role: "collie", text: "草稿如下", options: ["好", "再改"], approval_action: "feishu_reply" } },
-    { name: "peer ref", e: { id: "ea2", role: "collie", text: "收到好友来信", options: ["方案 A", "方案 B"], ref: "peer:sam" } },
-    { name: "source_label", e: { id: "ea3", role: "collie", text: "看下这条动态", options: ["方案 A", "方案 B"], source_label: "GitHub · org/repo#9" } },
-    { name: "source_url", e: { id: "ea4", role: "collie", text: "处理这个链接", options: ["方案 A", "方案 B"], source_url: "https://example.com/pr/9" } },
-    { name: "re.source_label", e: { id: "ea5", role: "collie", text: "看下怎么回", options: ["方案 A", "方案 B"], re: { entry: "uext", source_label: "Group · #ops" } } },
-    { name: "re.entry external", e: { id: "ea6", role: "collie", text: "看下怎么回", options: ["方案 A", "方案 B"], re: { entry: "uext" } } },
+  // 4) Narrowed external approval context: ONLY explicit external approval state (approval_action /
+  //    approval_target / approval_options, on the card or its direct quoted approval card) hides
+  //    the delegate chip; pure peer: FYI cards and ordinary source_label/source_url cards show it.
+  const extOriginEntry = { id: "uext", role: "user", text: "外部群消息", source_label: "Group · #ops", source_url: "https://example.com/msg/1" };
+  const peerFyiEvent = { id: "epfyi", role: "event", ref: "peer:sam:schema-sync", text: "Sam 的 Collie 发来知会：字段迁移" };
+  const priorApprovalCard = { id: "eapv0", role: "collie", text: "外发草稿 v1", options: ["确认发送", "取消"], approval_action: "feishu_reply" };
+  const allCtxEntries = [extOriginEntry, peerFyiEvent, priorApprovalCard];
+
+  const explicitApprovalCards = [
+    { name: "approval_action feishu_reply", e: { id: "ea1", role: "collie", text: "草稿如下", options: ["好", "再改"], approval_action: "feishu_reply" } },
+    { name: "approval_action forge_comment", e: { id: "ea2", role: "collie", text: "PR 评论草稿", options: ["发表", "取消"], approval_action: "forge_comment", source_url: "https://example.com/pr/9" } },
+    { name: "approval_action peer_send", e: { id: "ea3", role: "collie", text: "拟回信给 Sam", options: ["按草稿发回", "先不回"], ref: "peer:sam:ask", approval_action: "peer_send" } },
+    { name: "approval_action external", e: { id: "ea4", role: "collie", text: "外发草稿", options: ["发送", "取消"], approval_action: "external" } },
+    { name: "approval_target", e: { id: "ea5", role: "collie", text: "外发草稿", options: ["好", "再改"], approval_target: "oc_target_1" } },
+    { name: "approval_options", e: { id: "ea6", role: "collie", text: "外发草稿", options: ["好", "再改"], approval_options: ["1"] } },
+    { name: "re.entry prior approval card", e: { id: "ea7", role: "collie", text: "调整后的外发草稿", options: ["发这版", "先不发"], re: { entry: "eapv0" } } },
+    { name: "re.approval_action", e: { id: "ea8", role: "collie", text: "补充外发草稿", options: ["发这版", "取消"], re: { entry: "uext", approval_action: "peer_send" } } },
+    { name: "peer-note tone", e: { id: "ea9", role: "collie", text: "好友便签", tone: "peer-note", ref: "peer:sam:note", options: ["记下", "忽略"] } },
   ];
-  for (const tc of extCards) {
-    assert.equal(T.shouldShowDelegateDecisionBtn(tc.e, tc.e.options, [extOriginEntry, tc.e]), false, label + ": external approval context (" + tc.name + ") must be exempt");
+  for (const tc of explicitApprovalCards) {
+    const entries = [...allCtxEntries, tc.e];
+    assert.equal(T.shouldShowDelegateDecisionBtn(tc.e, tc.e.options, entries), false, label + ": explicit external approval (" + tc.name + ") must hide delegate chip");
+    const html = T.replyOptsMarkup(tc.e, entries.length - 1, entries, new Set([tc.e.id]));
+    assert.ok(!html.includes("reply-opt-delegate"), label + ": markup for explicit external approval (" + tc.name + ") omits delegate chip");
+  }
+
+  const nonApprovalSourceCards = [
+    { name: "pure peer fyi with re.entry", e: { id: "np1", role: "collie", text: "Sam 发来字段迁移知会，是否记录到项目笔记？", ref: "peer:sam:schema-sync", re: { entry: "epfyi" }, options: ["记进笔记", "忽略"] } },
+    { name: "plain peer ref without approval_action", e: { id: "np2", role: "collie", text: "收到好友知会同步", ref: "peer:sam", options: ["方案 A", "方案 B"] } },
+    { name: "source_label only", e: { id: "np3", role: "collie", text: "看下这条动态怎么排期", options: ["方案 A", "方案 B"], source_label: "GitHub · org/repo#9" } },
+    { name: "source_url only", e: { id: "np4", role: "collie", text: "处理这个链接对应的任务", options: ["方案 A", "方案 B"], source_url: "https://example.com/pr/9" } },
+    { name: "re.source_label and re.entry non-approval", e: { id: "np5", role: "collie", text: "这条需求先做哪一步？", options: ["方案 A", "方案 B"], re: { entry: "uext", source_label: "Group · #ops", source_url: "https://example.com/msg/1" } } },
+  ];
+  for (const tc of nonApprovalSourceCards) {
+    const entries = [...allCtxEntries, tc.e];
+    assert.equal(T.shouldShowDelegateDecisionBtn(tc.e, tc.e.options, entries), true, label + ": non-approval card (" + tc.name + ") must show delegate chip");
+    const html = T.replyOptsMarkup(tc.e, entries.length - 1, entries, new Set([tc.e.id]));
+    assert.ok(html.includes('class="reply-opt reply-opt-delegate"'), label + ": markup for non-approval card (" + tc.name + ") renders delegate chip");
   }
 
   // 5) Regular >=2-option cards with formerly filtered action keywords now uniformly show the delegate chip.

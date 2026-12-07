@@ -1064,15 +1064,21 @@
     }
     return DELEGATE_OPT_DUP_RE.test(norm);
   }
+  function hasExplicitExternalApproval(entry) {
+    if (!entry || typeof entry !== "object") return false;
+    if (String(entry.approval_action || "").trim()) return true;
+    if (String(entry.approval_target || "").trim()) return true;
+    if (Array.isArray(entry.approval_options) && entry.approval_options.some((o) => String(o || "").trim())) return true;
+    return false;
+  }
   function hasExternalApprovalContext(e, allEntries = null) {
     if (!e || typeof e !== "object") return false;
-    if (String(e.approval_action || "").trim()) return true;
-    if (String(e.ref || "").startsWith("peer:")) return true;
-    if (e.source_label || e.source_url || e.re?.source_label || e.re?.source_url) return true;
+    if (hasExplicitExternalApproval(e)) return true;
+    if (hasExplicitExternalApproval(e.re)) return true;
     const reId = String(e.re?.entry || "").trim();
     if (reId && Array.isArray(allEntries)) {
       const refEntry = allEntries.find((x) => x && x.id === reId);
-      if (refEntry && (refEntry.source_label || refEntry.source_url || String(refEntry.approval_action || "").trim() || String(refEntry.ref || "").startsWith("peer:"))) {
+      if (hasExplicitExternalApproval(refEntry)) {
         return true;
       }
     }
