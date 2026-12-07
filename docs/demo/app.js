@@ -10481,7 +10481,6 @@
     for (let i = 0; i < oBtns.length; i++) {
       const ob = oBtns[i], nb = nBtns[i];
       if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return false;
-      if ((ob.dataset?.openThread || "") !== (nb.dataset?.openThread || "")) return false;
       if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return false;
       const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
       if (!!ol !== !!nl) return false;
@@ -10495,7 +10494,7 @@
       for (const cls of ["is-sending", "is-processing", "is-retrying", "is-queued"]) {
         ob.classList?.toggle?.(cls, !!nb.classList?.contains?.(cls));
       }
-      for (const attr of ["data-msg-state", "data-msg-reason", "title"]) {
+      for (const attr of ["data-open-thread", "data-msg-state", "data-msg-reason", "title"]) {
         const nv = nb.getAttribute?.(attr);
         if (nv != null && nv !== "") ob.setAttribute?.(attr, nv);
         else ob.removeAttribute?.(attr);
@@ -18803,7 +18802,7 @@
     return map;
   }
 
-  function renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo) {
+  function renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo, knownThreadInfo = threadInfo) {
     const list = e?.id ? inPlaceByTarget.get(e.id) : null;
     if (!list || !list.length) return "";
     let shown = list;
@@ -18821,10 +18820,14 @@
       });
     }
     if (!shown.length) return "";
-    const rootId = threadInfo.allMsgToRoot.get(eKey) || e.id;
     const lbl = tx("collie.receiptInPlace", "已回复：");
     return `<div class="inplace-receipts">${shown.map((r) => {
       const rk = entryKey(r);
+      const replyRoot = (rk && (knownThreadInfo?.allMsgToRoot?.get(rk) || threadInfo.allMsgToRoot.get(rk)))
+        || knownThreadInfo?.allMsgToRoot?.get(eKey)
+        || threadInfo.allMsgToRoot.get(eKey)
+        || r.id
+        || e.id;
       const full = threadEntryPlainText(r).trim() || plainLine(r.text || "");
       const sum = plainLine(full);
       const atStr = r.at ? hhmm(r.at) : "";
@@ -18837,7 +18840,7 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span><span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
+      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span><span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
     }).join("")}</div>`;
   }
 
@@ -18983,7 +18986,7 @@
   function buildSuperUserItem(e, eKey, at, eRoot, qi, st) {
     const qSig = qi ? qi.sig : "";
     const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
-    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, st.inPlaceByTarget, st.threadInfo);
+    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, st.inPlaceByTarget, st.threadInfo, st.knownThreadInfo);
     const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
     const isPinned = !!(e.id && st.pinIds.has(e.id));
     const ms = resolveEntryMicroState(e, st.msgCtx);
@@ -19049,7 +19052,7 @@
     const optsArg = hasCoCheck ? { copyOpenTarget, msgCtx } : { msgCtx };
     const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, optsArg) : "";
     const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, optsArg) : "");
-    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo);
+    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo, knownThreadInfo);
     const artifactsSig = entryArtifactsSig(e);
     const claps = effectiveClaps(e.id, e);
     const downvoted = effectiveDownvoted(e.id, e);
@@ -57908,7 +57911,16 @@
     cancelInitialAnchor();
     const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
-    const resolved = resolveThread(info, rootId, anchorId || focusMsgId || rootId);
+    let resolved = resolveThread(info, rootId, anchorId || focusMsgId || rootId);
+    if (focusMsgId) {
+      const hasFocus = !!(resolved && resolved.list.some((m) => entryKey(m) === focusMsgId || m.id === focusMsgId));
+      if (!hasFocus) {
+        const focusRoot = info.allMsgToRoot?.get(focusMsgId) || "";
+        if (focusRoot && info.allThreads?.has(focusRoot)) {
+          resolved = info.allThreads.get(focusRoot);
+        }
+      }
+    }
     if (!resolved) {
       if (!opts._loaded && (canLoadOlder() || anchorWin || sup.earlier)) {
         (async () => {
@@ -58220,8 +58232,16 @@
       (async () => {
         const res = await fetchThreadWindowIntoCache(focusMsgId);
         if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot) return;
-        if (res.added) renderThreadDrawer({ focusMsgId, instantFocus: true, urgentTone: opts.urgentTone || "", force: true });
-        const curTh = resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor);
+        const curInfo = computeReplyThreads(allKnownEntries());
+        if (res.added) {
+          const nextRoot = curInfo.allMsgToRoot?.get(focusMsgId) || "";
+          if (nextRoot && nextRoot !== activeThreadRoot && curInfo.allThreads?.has(nextRoot)) {
+            openThreadDrawer(nextRoot, focusMsgId, focusMsgId, { ...opts, _focusLoaded: true, immediate: true });
+            return;
+          }
+          renderThreadDrawer({ focusMsgId, instantFocus: true, urgentTone: opts.urgentTone || "", force: true });
+        }
+        const curTh = resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
         if (curTh?.missingRoot && canLoadOlder()) ensureThreadRootLoaded(activeThreadRoot, false);
       })();
     } else if (resolved.missingRoot && canLoadOlder()) {
@@ -58460,7 +58480,7 @@
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");
       if (tdDis) { e.preventDefault(); e.stopPropagation(); dismissPending(tdDis.dataset.dismiss); return; }
-      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file]")) {
+      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file], [data-superseded-goto]")) {
         handleQuickOptionClick(e, { scrollBottom: false, inDrawer: true });
         return;
       }

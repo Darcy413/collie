@@ -123,7 +123,6 @@
     for (let i = 0; i < oBtns.length; i++) {
       const ob = oBtns[i], nb = nBtns[i];
       if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return false;
-      if ((ob.dataset?.openThread || "") !== (nb.dataset?.openThread || "")) return false;
       if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return false;
       const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
       if (!!ol !== !!nl) return false;
@@ -137,7 +136,7 @@
       for (const cls of ["is-sending", "is-processing", "is-retrying", "is-queued"]) {
         ob.classList?.toggle?.(cls, !!nb.classList?.contains?.(cls));
       }
-      for (const attr of ["data-msg-state", "data-msg-reason", "title"]) {
+      for (const attr of ["data-open-thread", "data-msg-state", "data-msg-reason", "title"]) {
         const nv = nb.getAttribute?.(attr);
         if (nv != null && nv !== "") ob.setAttribute?.(attr, nv);
         else ob.removeAttribute?.(attr);

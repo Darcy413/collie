@@ -1695,7 +1695,16 @@
     cancelInitialAnchor();
     const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
-    const resolved = resolveThread(info, rootId, anchorId || focusMsgId || rootId);
+    let resolved = resolveThread(info, rootId, anchorId || focusMsgId || rootId);
+    if (focusMsgId) {
+      const hasFocus = !!(resolved && resolved.list.some((m) => entryKey(m) === focusMsgId || m.id === focusMsgId));
+      if (!hasFocus) {
+        const focusRoot = info.allMsgToRoot?.get(focusMsgId) || "";
+        if (focusRoot && info.allThreads?.has(focusRoot)) {
+          resolved = info.allThreads.get(focusRoot);
+        }
+      }
+    }
     if (!resolved) {
       if (!opts._loaded && (canLoadOlder() || anchorWin || sup.earlier)) {
         (async () => {
@@ -2007,8 +2016,16 @@
       (async () => {
         const res = await fetchThreadWindowIntoCache(focusMsgId);
         if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot) return;
-        if (res.added) renderThreadDrawer({ focusMsgId, instantFocus: true, urgentTone: opts.urgentTone || "", force: true });
-        const curTh = resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor);
+        const curInfo = computeReplyThreads(allKnownEntries());
+        if (res.added) {
+          const nextRoot = curInfo.allMsgToRoot?.get(focusMsgId) || "";
+          if (nextRoot && nextRoot !== activeThreadRoot && curInfo.allThreads?.has(nextRoot)) {
+            openThreadDrawer(nextRoot, focusMsgId, focusMsgId, { ...opts, _focusLoaded: true, immediate: true });
+            return;
+          }
+          renderThreadDrawer({ focusMsgId, instantFocus: true, urgentTone: opts.urgentTone || "", force: true });
+        }
+        const curTh = resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
         if (curTh?.missingRoot && canLoadOlder()) ensureThreadRootLoaded(activeThreadRoot, false);
       })();
     } else if (resolved.missingRoot && canLoadOlder()) {
@@ -2247,7 +2264,7 @@
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");
       if (tdDis) { e.preventDefault(); e.stopPropagation(); dismissPending(tdDis.dataset.dismiss); return; }
-      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file]")) {
+      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file], [data-superseded-goto]")) {
         handleQuickOptionClick(e, { scrollBottom: false, inDrawer: true });
         return;
       }
