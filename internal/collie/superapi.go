@@ -248,6 +248,9 @@ type superView struct {
 	PendingUpdate *PendingUpdateView `json:"pending_update,omitempty"`
 	// UpdateError surfaces a brief failure notice when a manual queued update fails pre-download/rename.
 	UpdateError *UpdateErrorView `json:"update_error,omitempty"`
+	// TasksSig is a lightweight signature (count + mtime hash) of memory/tasks/*.md
+	// so live clients refresh the notebook automatically on background task edits.
+	TasksSig string `json:"tasks_sig,omitempty"`
 }
 
 type followView struct {
@@ -519,6 +522,7 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 		v.Topics = sp.superTopicsLocked(now, start, v.Pending, processingEntries)
 	}
 	sp.mu.Unlock()
+	v.TasksSig = memoryTasksDirSig(sp.memDir())
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
 	if v.Router.ContextWindow <= 0 {
 		if cfgWin := s.resolveConfiguredRouterWindow(activeRouterKind, v.Router.Model, effEngineOverrides, effAskPermissions).effectiveWindow(); cfgWin > 0 {

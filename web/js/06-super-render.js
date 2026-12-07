@@ -1550,6 +1550,7 @@
         sup.entries[sup.entries.length - 1]?.id || "",
         workerStateFingerprint(),
         pendList.map((p) => p.id).join(","),
+        sup.tasks_sig || "",
       ].join("|");
       scheduleNotebookRefresh(nbSig);
     }
