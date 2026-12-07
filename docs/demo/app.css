@@ -10174,6 +10174,10 @@ mark.mem-hl {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 42px;
 }
+.mem-done-blist > .mem-task-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 42px;
+}
 .mem-defer-card > .mem-fold:not([open]) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 42px;
@@ -10184,6 +10188,7 @@ mark.mem-hl {
 }
 @supports not (content-visibility: auto) {
   .mem-done-blist > .mem-fold,
+  .mem-done-blist > .mem-task-row,
   .mem-defer-card > .mem-fold:not([open]),
   .tm-ended-list > .tm-row {
     contain: layout style paint;
@@ -10193,9 +10198,43 @@ mark.mem-hl {
 .mem-more-row { display: flex; justify-content: center; padding: 10px 0 4px; }
 .mem-more-btn { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) {
-  .mem-done-bname::before, .mem-chev { transition: none; }
+  .mem-done-bname::before, .mem-chev, .mem-task-act { transition: none; }
 }
-.mem-fold + .mem-fold { border-top: 1px solid var(--line); }
+.mem-fold + .mem-fold,
+.mem-task-row + .mem-task-row,
+.mem-task-row + .mem-fold,
+.mem-fold + .mem-task-row { border-top: 1px solid var(--line); }
+.mem-task-row { display: flex; align-items: center; min-width: 0; }
+.mem-task-row > .mem-fold { flex: 1 1 auto; min-width: 0; }
+.mem-task-row > .mem-fold > summary { padding-inline-end: 8px; }
+.mem-task-row > .mem-fold[open] > summary { padding-inline-end: 16px; }
+.mem-task-row > .mem-fold[open] + .mem-task-row-act { display: none; }
+.mem-task-act {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.mem-task-act.is-restore { color: var(--fg-2); }
+.mem-task-act:hover:not(:disabled) { background: var(--bg-2); color: var(--fg); }
+.mem-task-act:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.mem-task-act:disabled { opacity: .45; cursor: default; }
+.mem-task-row-act { margin-inline-end: 10px; }
+@media (pointer: coarse) {
+  .mem-task-act { min-block-size: 36px; padding: 0 10px; font-size: 12.5px; }
+}
 .mem-fold > summary { display: flex; align-items: center; gap: 12px; padding: 11px 16px; cursor: pointer; font-size: 13px; list-style: none; min-width: 0; }
 .mem-fold > summary::-webkit-details-marker { display: none; }
 .mem-fold > summary:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 14%, transparent); }
@@ -10227,6 +10266,9 @@ mark.mem-hl {
   .mem-fold.is-label-only > summary .mem-name { grid-column: 1; grid-row: 1; }
   .mem-body { padding: 12px 14px 14px; }
   .mem-tools { padding: 0 14px 12px; }
+  .mem-task-row > .mem-fold > summary { padding-inline-end: 6px; }
+  .mem-task-row > .mem-fold[open] > summary { padding-inline-end: 14px; }
+  .mem-task-row-act { margin-inline-end: 8px; }
   .msg.assistant .mem-ins-item,
   .mem-ins-item { gap: 0 8px; padding: 7px 8px; }
   .msg.assistant .mem-ins-item.is-inferred,

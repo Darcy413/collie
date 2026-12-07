@@ -2503,6 +2503,57 @@
       if (box) loadMoreDoneMemory(box, { reset: false });
       return;
     }
+    if (t.dataset.act === "mem-task-state") {
+      const path = t.dataset.path || t.closest?.("[data-path]")?.dataset?.path || "";
+      const state = t.dataset.targetState || "";
+      if (!path || (state !== "active" && state !== "done") || t.disabled) return;
+      t.disabled = true;
+      try {
+        const res = await api("/api/super/memory/task-state", { body: { path, state } });
+        const nextPath = res?.path || path;
+        memFileCache.delete(path);
+        if (nextPath !== path) memFileCache.delete(nextPath);
+        if (memDoneState.loaded) {
+          if (state === "active") {
+            const beforeLen = memDoneState.files.length;
+            memDoneState.files = memDoneState.files.filter((x) => x.name !== path);
+            if (memDoneState.files.length < beforeLen) {
+              memDoneState.total = Math.max(memDoneState.files.length, (Number(memDoneState.total) || 1) - 1);
+            }
+            if (memDoneState.total <= 0) {
+              memDoneState.loaded = false;
+              memDoneState.hasMore = false;
+            }
+          }
+          memDoneState.version = "";
+        }
+        if (memSearchRemote && Array.isArray(memSearchRemote.files)) {
+          const hitFile = memSearchRemote.files.find((x) => x.name === path);
+          if (hitFile) {
+            hitFile.name = nextPath;
+            hitFile.mod = new Date().toISOString();
+          }
+        }
+        const autoBody = $("#auto-body");
+        if (autoBody) autoBody._memSig = "";
+        const nextLabel = nextPath.replace(/^tasks\/(?:done\/)?/, "");
+        if (state === "active") {
+          toast(res?.renamed
+            ? tx("mem.taskRestoredRenamedToast", "已恢复到进行中（重命名为 {name}）", { name: nextLabel })
+            : tx("mem.taskRestoredToast", "已恢复到进行中"));
+        } else {
+          toast(res?.renamed
+            ? tx("mem.taskArchivedRenamedToast", "已归档（重命名为 {name}）", { name: nextLabel })
+            : tx("mem.taskArchivedToast", "已归档到已结束"));
+        }
+        await loadAuto();
+        if (typeof loadNotebook === "function") loadNotebook(true);
+      } catch (err) {
+        t.disabled = false;
+        toast(err?.message || tx("mem.taskMoveFailed", "切换任务状态失败"), "attn");
+      }
+      return;
+    }
     if (t.dataset.act === "timers-ended-more") {
       const box = t.closest("details[data-ended-timers]");
       if (box) loadMoreEndedTimers(box, { reset: false });

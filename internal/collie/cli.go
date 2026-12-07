@@ -1561,7 +1561,7 @@ Connect the human with coding agents ("workers") in herdr terminals. Delegate co
 {{LAYOUT}}
 
 Update ` + "`instructions.md`" + ` right away — one standing rule per short bullet (never pack distinct active rules into a dense comma-separated paragraph; recurring schedules: create a timer + a notes/ workflow directly, not here).
-Tasks: skip ` + "`tasks/`" + ` for one-off single-worker jobs (` + "`{{BIN}} list`" + ` is truth); ≤1 KB ` + "`tasks/<slug>.md`" + ` only for multi-step/waiting/timed work; plans in ` + "`notes/<topic>.md`" + ` or ` + "`okr.md`" + `. Keep up-front files (` + "`instructions.md`" + `, ` + "`notes/index.md`" + `, ` + "`tasks/index.md`" + `) under ~{{BUDGET}} KB.
+Tasks: skip ` + "`tasks/`" + ` for one-off single-worker jobs (` + "`{{BIN}} list`" + ` is truth); ≤1 KB ` + "`tasks/<slug>.md`" + ` only for multi-step/waiting/timed work; plans in ` + "`notes/<topic>.md`" + ` or ` + "`okr.md`" + `. Move to ` + "`tasks/done/`" + ` ONLY on clear closure — NEVER with running/hibernated worker awaiting sign-off, read-only triage/proposal, pending card, or enabled timer (when in doubt, keep open). Keep up-front files (` + "`instructions.md`" + `, ` + "`notes/index.md`" + `, ` + "`tasks/index.md`" + `) under ~{{BUDGET}} KB.
 Progressive L2/L3 loading: keep ` + "`notes/<topic>.md`" + ` a quick-reference card (≤ ~8 KB) and list only top-level active notes in ` + "`notes/index.md`" + `; move old logs to ` + "`notes/archive/<topic>-history.md`" + ` with an end-of-note link, opening archive files only when tracing history; pass ` + "`notes/`" + ` paths to local workers to read directly and inline needed facts in the brief for remote ` + "`--machine`" + ` workers.
 
 ## Tools (` + "`{{BIN}} <cmd>`" + `; ` + "`<cmd> --help`" + ` for full flags)

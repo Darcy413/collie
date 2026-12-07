@@ -32621,8 +32621,30 @@
     }).join("")}</span>`;
   }
 
+  function memoryTaskTargetState(name) {
+    const p = String(name || "");
+    if (/^tasks\/[^/]+\.md$/.test(p) && !/^tasks\/index\.md$/i.test(p)) return "done";
+    if (/^tasks\/done\/[^/]+\.md$/.test(p) && !/^tasks\/done\/index\.md$/i.test(p)) return "active";
+    return "";
+  }
+
+  function renderMemTaskStateBtnHTML(path, targetState, displayName, extraCls = "") {
+    if (!path || (targetState !== "active" && targetState !== "done")) return "";
+    const isRestore = targetState === "active";
+    const text = isRestore ? tx("mem.taskRestoreBtn", "恢复到进行中") : tx("mem.taskArchiveBtn", "归档");
+    const label = String(displayName || path.replace(/^tasks\/(?:done\/)?/, "")).trim();
+    const aria = isRestore
+      ? tx("mem.taskRestoreAria", "恢复到进行中：{name}", { name: label })
+      : tx("mem.taskArchiveAria", "归档：{name}", { name: label });
+    const cls = `mem-task-act${isRestore ? " is-restore" : " is-archive"}${extraCls ? " " + extraCls : ""}`;
+    return `<button type="button" class="${cls}" data-act="mem-task-state" data-path="${esc(path)}" data-target-state="${targetState}" aria-label="${esc(aria)}">${esc(text)}</button>`;
+  }
+
   function memToolsHTML(f, wantCrew) {
-    return `<div class="mem-tools">${wantCrew ? renderMemCrewHTML(f.text) : ""}<span class="muted grow">${esc(tx("mem.updatedAt", "{time} 更新", { time: dayTime(f.mod) }))}</span><button type="button" class="btn small" data-act="mem-edit">${esc(tx("common.edit", "编辑"))}</button></div>`;
+    const targetState = f && !f.legacy ? memoryTaskTargetState(f.name) : "";
+    const displayName = f?.title || memTitleFromText(f?.text || "") || String(f?.name || "").replace(/^tasks\/(?:done\/)?/, "");
+    const stateBtn = targetState ? renderMemTaskStateBtnHTML(f.name, targetState, displayName) : "";
+    return `<div class="mem-tools">${wantCrew ? renderMemCrewHTML(f.text) : ""}<span class="muted grow">${esc(tx("mem.updatedAt", "{time} 更新", { time: dayTime(f.mod) }))}</span>${stateBtn}<button type="button" class="btn small" data-act="mem-edit">${esc(tx("common.edit", "编辑"))}</button></div>`;
   }
 
   function resolveCachedMemFile(path, kind = "file") {
@@ -32919,16 +32941,17 @@
     const isOpen = wantOpen && (hasBody || !!o.customBody);
     const foldCls = `mem-fold${isLabelOnly ? " is-label-only" : ""}${o.plain ? " is-plain" : ""}`;
     const summaryHtml = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-name" title="${esc(fUse.name)}">${labelHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span>${modHtml}${chevHtml}</span></summary>`;
-    if (isOpen) {
-      const bodyHtml = o.customBody ? o.customBody(fUse) : md(stripH1 ? stripLeadingMemHeading(fUse.text || "") : (fUse.text || ""));
-      return `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
-        <div class="mem-body msg assistant" data-view>${bodyHtml}</div>
+    const taskTargetState = !f.legacy ? memoryTaskTargetState(fUse.name) : "";
+    const rowActionHtml = taskTargetState ? renderMemTaskStateBtnHTML(fUse.name, taskTargetState, subText || label, "mem-task-row-act") : "";
+    const detailsHtml = isOpen
+      ? `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
+        <div class="mem-body msg assistant" data-view>${o.customBody ? o.customBody(fUse) : md(stripH1 ? stripLeadingMemHeading(fUse.text || "") : (fUse.text || ""))}</div>
         ${edit ? memToolsHTML(fUse, !!o.crew) : ""}
-      </details>`;
-    }
-    return `<details class="${foldCls}" data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
+      </details>`
+      : `<details class="${foldCls}" data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
       <div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-crew="${o.crew ? "1" : ""}" data-mem-edit="${edit ? "1" : ""}" data-mem-strip-h1="${stripH1 ? "1" : ""}" data-mem-kind="file"></div>
     </details>`;
+    return rowActionHtml ? `<div class="mem-task-row">${detailsHtml}${rowActionHtml}</div>` : detailsHtml;
   }
 
   function renderMemoryHTML(r, query = "", opts = null) {
@@ -35962,6 +35985,57 @@
     if (t.dataset.act === "mem-done-more") {
       const box = t.closest("details.mem-done");
       if (box) loadMoreDoneMemory(box, { reset: false });
+      return;
+    }
+    if (t.dataset.act === "mem-task-state") {
+      const path = t.dataset.path || t.closest?.("[data-path]")?.dataset?.path || "";
+      const state = t.dataset.targetState || "";
+      if (!path || (state !== "active" && state !== "done") || t.disabled) return;
+      t.disabled = true;
+      try {
+        const res = await api("/api/super/memory/task-state", { body: { path, state } });
+        const nextPath = res?.path || path;
+        memFileCache.delete(path);
+        if (nextPath !== path) memFileCache.delete(nextPath);
+        if (memDoneState.loaded) {
+          if (state === "active") {
+            const beforeLen = memDoneState.files.length;
+            memDoneState.files = memDoneState.files.filter((x) => x.name !== path);
+            if (memDoneState.files.length < beforeLen) {
+              memDoneState.total = Math.max(memDoneState.files.length, (Number(memDoneState.total) || 1) - 1);
+            }
+            if (memDoneState.total <= 0) {
+              memDoneState.loaded = false;
+              memDoneState.hasMore = false;
+            }
+          }
+          memDoneState.version = "";
+        }
+        if (memSearchRemote && Array.isArray(memSearchRemote.files)) {
+          const hitFile = memSearchRemote.files.find((x) => x.name === path);
+          if (hitFile) {
+            hitFile.name = nextPath;
+            hitFile.mod = new Date().toISOString();
+          }
+        }
+        const autoBody = $("#auto-body");
+        if (autoBody) autoBody._memSig = "";
+        const nextLabel = nextPath.replace(/^tasks\/(?:done\/)?/, "");
+        if (state === "active") {
+          toast(res?.renamed
+            ? tx("mem.taskRestoredRenamedToast", "已恢复到进行中（重命名为 {name}）", { name: nextLabel })
+            : tx("mem.taskRestoredToast", "已恢复到进行中"));
+        } else {
+          toast(res?.renamed
+            ? tx("mem.taskArchivedRenamedToast", "已归档（重命名为 {name}）", { name: nextLabel })
+            : tx("mem.taskArchivedToast", "已归档到已结束"));
+        }
+        await loadAuto();
+        if (typeof loadNotebook === "function") loadNotebook(true);
+      } catch (err) {
+        t.disabled = false;
+        toast(err?.message || tx("mem.taskMoveFailed", "切换任务状态失败"), "attn");
+      }
       return;
     }
     if (t.dataset.act === "timers-ended-more") {
