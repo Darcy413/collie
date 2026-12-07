@@ -747,10 +747,10 @@
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
     settings: {
       router_kind: "claude", router_model: "sonnet", router_fallback_kind: "", router_fallback_model: "", worker_model: "", worker_effort: "", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", default_web_plugin: "", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false,
-      morning_brief: { enabled: false, at: "09:00" },
-      weekly_review: { enabled: false, day: "mon", at: "09:00" },
-      stale_follow: { enabled: false, at: "17:30" },
-      proactive_checkin: { enabled: false, start_at: "09:00", end_at: "22:00", interval_hours: 3 },
+      morning_brief: { enabled: true, at: "09:00" },
+      weekly_review: { enabled: true, day: "mon", at: "09:00" },
+      stale_follow: { enabled: true, at: "17:30" },
+      proactive_checkin: { enabled: true, start_at: "09:00", end_at: "22:00", interval_hours: 4 },
     },
   };
   const models = {

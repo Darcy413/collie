@@ -831,11 +831,12 @@ func loadState(db *sql.DB, home string) (*State, error) {
 	return st, err
 }
 
-// initState loads durable state from db and, only on first initialization when
-// no persisted "settings" row exists yet, auto-detects default agent settings
-// and persists them without ever overwriting existing settings.
+// initState loads durable state from db, persists detected defaults on first
+// initialization (when no "settings" row exists yet), and runs the one-time
+// routines_default_on_v1 migration for existing databases without overwriting
+// explicit user preferences or colliding with active custom timers.
 func initState(db *sql.DB, home string, detect func(string) Settings) (*State, error) {
-	st, hasSettings, err := loadStateWithMeta(db, home)
+	st, kv, hasSettings, err := loadStateWithKV(db, home)
 	if err != nil {
 		return nil, err
 	}
@@ -848,7 +849,42 @@ func initState(db *sql.DB, home string, detect func(string) Settings) (*State, e
 		if err != nil {
 			return nil, err
 		}
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO NOTHING`, string(b)); err != nil {
+		tx, err := db.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO NOTHING`, string(b)); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO NOTHING`, routinesDefaultOnV1KVKey, "1"); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return st, nil
+	}
+	if strings.TrimSpace(kv[routinesDefaultOnV1KVKey]) == "" {
+		changed := migrateDefaultRoutinesV1(&st.Settings, st.Timers, kv)
+		tx, err := db.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if changed {
+			b, err := json.Marshal(st.Settings)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, routinesDefaultOnV1KVKey, "1"); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
 			return nil, err
 		}
 	}
@@ -856,11 +892,16 @@ func initState(db *sql.DB, home string, detect func(string) Settings) (*State, e
 }
 
 func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
+	st, _, hasSettings, err := loadStateWithKV(db, home)
+	return st, hasSettings, err
+}
+
+func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, error) {
 	st := defaultState(home)
 	kv := map[string]string{}
 	rows, err := db.Query(`SELECT k, v FROM kv`)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	for rows.Next() {
 		var k, v string
@@ -873,6 +914,12 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 	}
 	v, hasSettings := kv["settings"]
 	if hasSettings {
+		// Clear default-on routine pointers before unmarshaling persisted
+		// settings so omitted fields remain nil (never silently overwritten).
+		st.Settings.MorningBrief = nil
+		st.Settings.WeeklyReview = nil
+		st.Settings.StaleFollow = nil
+		st.Settings.ProactiveCheckin = nil
 		json.Unmarshal([]byte(v), &st.Settings)
 		st.Settings.migrateReply()
 	}
@@ -899,7 +946,7 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 	var trig []*Trigger
 	err = loadRows(db, `SELECT data FROM (SELECT data, n FROM triggers ORDER BY n DESC LIMIT 600) ORDER BY n`, func(t *Trigger) { trig = append(trig, t) })
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	// Anything still queued but older than the working set is pulled in too.
 	seen := map[string]bool{}
@@ -915,7 +962,7 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM (SELECT data, claps, downvoted, source_label, source_url, source_handoff, n FROM entries ORDER BY n DESC LIMIT 600) ORDER BY n`, func(e *Entry) { st.Entries = append(st.Entries, e) })
 	loadRows(db, `SELECT data FROM threads ORDER BY last_at DESC LIMIT 500`, func(t *Thread) { st.Threads[t.ID] = t })
 	if err := loadWorkers(db, func(w *Worker) { st.Workers[w.Name] = w }); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	loadRows(db, `SELECT data FROM timers`, func(t *Timer) { st.Timers = append(st.Timers, t) })
 	loadNow := time.Now()
@@ -1116,7 +1163,7 @@ func loadStateWithMeta(db *sql.DB, home string) (*State, bool, error) {
 			}
 		}
 	}
-	return st, hasSettings, nil
+	return st, kv, hasSettings, nil
 }
 
 // flushCache remembers the last JSON payload persisted to SQLite for each row

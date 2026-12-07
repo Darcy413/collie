@@ -904,7 +904,7 @@
     morning_brief: { enabled: false, at: "09:00" },
     weekly_review: { enabled: false, day: "mon", at: "09:00" },
     stale_follow: { enabled: false, at: "17:30" },
-    proactive_checkin: { enabled: false, start_at: "09:00", end_at: "22:00", interval_hours: 3, prompt: "" },
+    proactive_checkin: { enabled: false, start_at: "09:00", end_at: "22:00", interval_hours: 4, prompt: "" },
   };
   const RECOMMENDED_TIME_FALLBACK = {
     morning_brief_at: "09:00",

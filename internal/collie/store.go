@@ -721,7 +721,7 @@ type Settings struct {
 	// When Collie dreams (reviews recent sessions and tidies its memory):
 	// "HH:MM" each night, "" for 04:00, "off" never.
 	DreamAt string `json:"dream_at,omitempty"`
-	// Official optional routines (all off by default; zero-token gated before waking Router).
+	// Official routines (default-enabled for fresh installs; zero-token gated before waking Router).
 	MorningBrief     *RoutineConfig `json:"morning_brief,omitempty"`
 	WeeklyReview     *RoutineConfig `json:"weekly_review,omitempty"`
 	StaleFollow      *RoutineConfig `json:"stale_follow,omitempty"`
@@ -774,7 +774,11 @@ func defaultSettings(home string) Settings {
 	return Settings{
 		RouterKind: "claude", WorkerKind: "claude", WorkerCwd: home,
 		NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
-		AutoUpdate: newBool(true),
+		MorningBrief:     defaultMorningBriefConfig(),
+		WeeklyReview:     defaultWeeklyReviewConfig(),
+		StaleFollow:      defaultStaleFollowConfig(),
+		ProactiveCheckin: defaultProactiveCheckinConfig(),
+		AutoUpdate:       newBool(true),
 	}
 }
 
