@@ -286,6 +286,7 @@
     }
     if (!shown.length) return "";
     const rootId = threadInfo.allMsgToRoot.get(eKey) || e.id;
+    const lbl = tx("collie.receiptInPlace", "已回复：");
     return `<div class="inplace-receipts">${shown.map((r) => {
       const rk = entryKey(r);
       const full = threadEntryPlainText(r).trim() || plainLine(r.text || "");
@@ -300,7 +301,7 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
+      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span><span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
     }).join("")}</div>`;
   }
 

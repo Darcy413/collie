@@ -10451,12 +10451,14 @@
     for (let i = 0; i < oBtns.length; i++) {
       const ob = oBtns[i], nb = nBtns[i];
       if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return false;
+      if ((ob.dataset?.openThread || "") !== (nb.dataset?.openThread || "")) return false;
       if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return false;
-    }
-    for (let i = 0; i < oBtns.length; i++) {
-      const ob = oBtns[i], nb = nBtns[i];
+      const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
+      if (!!ol !== !!nl) return false;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
       if (!!ot !== !!nt) return false;
+      const oc = ob.querySelector?.(".ir-chev"), nc = nb.querySelector?.(".ir-chev");
+      if (!!oc !== !!nc) return false;
     }
     for (let i = 0; i < oBtns.length; i++) {
       const ob = oBtns[i], nb = nBtns[i];
@@ -10468,6 +10470,8 @@
         if (nv != null && nv !== "") ob.setAttribute?.(attr, nv);
         else ob.removeAttribute?.(attr);
       }
+      const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
+      if (ol && nl && ol.textContent !== nl.textContent) ol.textContent = nl.textContent;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
       if (ot && nt && ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
     }
@@ -18670,6 +18674,7 @@
     }
     if (!shown.length) return "";
     const rootId = threadInfo.allMsgToRoot.get(eKey) || e.id;
+    const lbl = tx("collie.receiptInPlace", "已回复：");
     return `<div class="inplace-receipts">${shown.map((r) => {
       const rk = entryKey(r);
       const full = threadEntryPlainText(r).trim() || plainLine(r.text || "");
@@ -18684,7 +18689,7 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}</button>`;
+      return `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(rootId)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span><span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
     }).join("")}</div>`;
   }
 

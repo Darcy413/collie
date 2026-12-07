@@ -123,12 +123,14 @@
     for (let i = 0; i < oBtns.length; i++) {
       const ob = oBtns[i], nb = nBtns[i];
       if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return false;
+      if ((ob.dataset?.openThread || "") !== (nb.dataset?.openThread || "")) return false;
       if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return false;
-    }
-    for (let i = 0; i < oBtns.length; i++) {
-      const ob = oBtns[i], nb = nBtns[i];
+      const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
+      if (!!ol !== !!nl) return false;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
       if (!!ot !== !!nt) return false;
+      const oc = ob.querySelector?.(".ir-chev"), nc = nb.querySelector?.(".ir-chev");
+      if (!!oc !== !!nc) return false;
     }
     for (let i = 0; i < oBtns.length; i++) {
       const ob = oBtns[i], nb = nBtns[i];
@@ -140,6 +142,8 @@
         if (nv != null && nv !== "") ob.setAttribute?.(attr, nv);
         else ob.removeAttribute?.(attr);
       }
+      const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
+      if (ol && nl && ol.textContent !== nl.textContent) ol.textContent = nl.textContent;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
       if (ot && nt && ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
     }
