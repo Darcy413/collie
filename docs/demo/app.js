@@ -69924,7 +69924,7 @@
   }
   let lastVH = "", lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
   let lastNarrow = null, lastBaseH = 0, lastSideLockH = "";
-  var lastVHNum = 0, lastFH = 0;
+  var lastVHNum = 0, lastFH = 0, narrowBaseH = 0;
   var lastKI = -1, lastKT = -1, lastKbBottom = "", lastIsKbOpen = false;
   var lastBlurAt = 0, kbBlurCheckTimer = 0, kbBlurResetTimer = 0, kbBlurFollowupTimer = 0;
   var kbUnfocusedHealTimer = 0, mobileReturnHealTimer1 = 0, mobileReturnHealTimer2 = 0;
@@ -70257,6 +70257,7 @@
         lastVH = fhNow + "px";
         lastVHNum = fhNow;
         lastFH = fhNow;
+        narrowBaseH = fhNow;
         lastVTop = "0px";
         lastKbBottom = "0px";
         syncMobileOverlayInsets("0px", "0px");
@@ -70494,6 +70495,7 @@
       }
     }
     let nextBaseH = 0;
+    let nextNarrowBaseH = 0;
     let nextSideLockH = "";
     if (!isN) {
       const maxCurH = Math.max(fh, appH, effVHNum);
@@ -70511,6 +70513,18 @@
       const kbActive = !zoomed && (Math.min(effVHNum, appH) < nextBaseH || effVTopNum > 0);
       const alwaysLockBase = coarsePrimary || (tabletTouch && typeof matchMedia === "function" && matchMedia("(hover: none)").matches);
       nextSideLockH = (alwaysLockBase || (tabletTouch && kbActive)) ? (nextBaseH + "px") : "";
+    } else {
+      const maxCurH = Math.max(fh, effVHNum);
+      const settlingOrient = orientSettleUntil > 0 && performance.now() < orientSettleUntil && !anyEditable;
+      if (!narrowBaseH || widthChanged || modeChg || settlingOrient) {
+        nextNarrowBaseH = maxCurH;
+      } else if (maxCurH >= narrowBaseH) {
+        nextNarrowBaseH = maxCurH;
+      } else {
+        const drop = narrowBaseH - maxCurH;
+        const keepBase = anyEditable || (lastIsKbOpen && drop >= 100);
+        nextNarrowBaseH = keepBase ? narrowBaseH : maxCurH;
+      }
     }
 
     let visH = (!isN && !zoomed) ? Math.min(effVHNum, appH) : effVHNum;
@@ -70540,7 +70554,10 @@
     }
     const kbBottomNum = (isN && !zoomed) ? Math.max(0, fh - visH - effVTopNum) : 0;
     const nextKbBottom = kbBottomNum + "px";
-    const nextIsKbOpen = !zoomed && (isN ? (fh - visH > 100) : (ki > 40 || (nextBaseH > 0 && appH < nextBaseH - 80)));
+    const nextIsKbOpen = !zoomed && (isN
+      ? (fh - visH > 100 || (nextNarrowBaseH > 0 && nextNarrowBaseH - visH > 100))
+      : (ki > 40 || (nextBaseH > 0 && appH < nextBaseH - 80)));
+    narrowBaseH = nextNarrowBaseH;
     const nextVH = visH + "px";
     let nextVTop = effVTopNum + "px";
     const vhChanged = nextVH !== lastVH, vtopChanged = nextVTop !== lastVTop;
