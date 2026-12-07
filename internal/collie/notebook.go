@@ -284,12 +284,14 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(workers, func(i, j int) bool { return workers[i].CreatedAt.After(workers[j].CreatedAt) })
 	activeWorkers := make([]*Worker, 0, len(workers))
 	for _, wk := range workers {
-		if !wk.Ended {
-			activeWorkers = append(activeWorkers, wk)
+		if wk == nil || wk.Ended || wk.Stopped || wk.Status == "gone" || wk.Status == "stopped" {
+			continue
 		}
+		activeWorkers = append(activeWorkers, wk)
 	}
 
-	// 1. Tasks from memory/tasks/*.md (newest modified first), falling back to live workers if none.
+	// 1. Tasks from memory/tasks/*.md (newest modified first), supplemented with
+	// any live workers not referenced by an open task card.
 	var taskItems []notebookTask
 	type rawTaskFile struct {
 		path string
@@ -319,6 +321,7 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 			return rawTasks[i].path < rawTasks[j].path
 		})
 	}
+	coveredWorkers := make(map[string]bool, len(activeWorkers))
 	for _, rf := range rawTasks {
 		base := filepath.Base(rf.path)
 		stem := strings.TrimSuffix(base, ".md")
@@ -326,20 +329,31 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 		tone := "idle"
 		matchedWorker := ""
 		matchedEntry := ""
+		var taskWorkers []string
 		for _, wk := range activeWorkers {
-			if textMentionsToken(rf.text, wk.Name) {
-				matchedWorker = wk.Name
-				if wk.Status == "blocked" {
+			if textMentionsToken(rf.text, wk.Name) || textMentionsToken(stem, wk.Name) {
+				coveredWorkers[wk.Name] = true
+				taskWorkers = append(taskWorkers, wk.Name)
+				isUrgentWorker := wk.Status == "blocked" || wk.Status == "error"
+				if matchedWorker == "" || (tone != "attn" && isUrgentWorker) {
+					matchedWorker = wk.Name
+				}
+				if isUrgentWorker {
 					tone = "attn"
 				} else if tone != "attn" {
 					tone = "active"
 				}
-				break
 			}
 		}
 		for _, p := range pending {
-			if (matchedWorker != "" && strings.Contains(p.Summary, matchedWorker)) ||
-				(title != "" && len([]rune(title)) >= 3 && strings.Contains(p.Summary, title)) {
+			hitWorker := false
+			for _, wn := range taskWorkers {
+				if strings.Contains(p.Summary, wn) {
+					hitWorker = true
+					break
+				}
+			}
+			if hitWorker || (title != "" && len([]rune(title)) >= 3 && strings.Contains(p.Summary, title)) {
 				tone = "attn"
 				matchedEntry = p.ID
 				break
@@ -361,34 +375,47 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt: rf.mod,
 		})
 	}
-	if len(taskItems) == 0 {
-		for _, wk := range activeWorkers {
-			title := strings.TrimSpace(wk.Name)
-			if g := strings.TrimSpace(oneLine(wk.Task)); g != "" {
-				title = clip(stripMarkdownInline(g), 56)
-			}
-			note := strings.TrimSpace(oneLine(wk.Note))
-			if note == "" {
-				note = strings.TrimSpace(oneLine(wk.LastReport))
-			}
-			if note == "" && title != wk.Name {
-				note = wk.Name
-			}
-			tone := "active"
-			if wk.Status == "blocked" {
-				tone = "attn"
-			} else if wk.Status == "idle" || wk.Status == "waiting" {
-				tone = "idle"
-			}
-			taskItems = append(taskItems, notebookTask{
-				ID:        "w:" + wk.Name,
-				Title:     title,
-				Note:      clip(stripMarkdownInline(note), 96),
-				Tone:      tone,
-				Worker:    wk.Name,
-				UpdatedAt: wk.CreatedAt,
-			})
+	for _, wk := range activeWorkers {
+		if coveredWorkers[wk.Name] {
+			continue
 		}
+		title := strings.TrimSpace(wk.Name)
+		if l := strings.TrimSpace(oneLine(wk.Label)); l != "" {
+			title = clip(stripMarkdownInline(l), 56)
+		} else if g := strings.TrimSpace(oneLine(wk.Task)); g != "" {
+			title = clip(stripMarkdownInline(g), 56)
+		}
+		note := strings.TrimSpace(oneLine(wk.Note))
+		if note == "" {
+			note = strings.TrimSpace(oneLine(wk.LastReport))
+		}
+		if note == "" && title != wk.Name {
+			note = wk.Name
+		}
+		tone := "active"
+		switch wk.Status {
+		case "blocked", "error":
+			tone = "attn"
+		case "idle", "waiting", "done":
+			tone = "idle"
+		}
+		matchedEntry := ""
+		for _, p := range pending {
+			if strings.Contains(p.Summary, wk.Name) {
+				tone = "attn"
+				matchedEntry = p.ID
+				break
+			}
+		}
+		taskItems = append(taskItems, notebookTask{
+			ID:        "w:" + wk.Name,
+			Title:     title,
+			Note:      clip(stripMarkdownInline(note), 96),
+			Tone:      tone,
+			Worker:    wk.Name,
+			EntryID:   matchedEntry,
+			UpdatedAt: wk.CreatedAt,
+		})
 	}
 	if taskItems == nil {
 		taskItems = []notebookTask{}

@@ -58,6 +58,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/memory/done", s.superMemoryDone)
 	api("GET /api/super/memory/search", s.superMemorySearch)
 	api("POST /api/super/memory", s.superSaveMemory)
+	api("POST /api/super/memory/task-state", s.superMemoryTaskState)
 	api("GET /api/memory/export", s.memoryExport)
 	api("POST /api/memory/import", s.memoryImport)
 	api("POST /api/super/dream", s.superDream)

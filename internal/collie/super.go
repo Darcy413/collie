@@ -305,6 +305,7 @@ type searchSync struct {
 	memGen             atomic.Uint64
 	msgWriteMu         sync.Mutex
 	taskIndexWriteMu   sync.Mutex
+	memTaskMoveMu      sync.Mutex
 	searchSyncMu       sync.Mutex
 	walCheckpointMu    sync.Mutex
 	lastWALPassive     time.Time

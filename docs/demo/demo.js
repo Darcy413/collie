@@ -2216,14 +2216,45 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const mDreams = (memory.dreams || []).filter((d) => { const h = hitOf("dreams/" + d.name + "\n" + d.text); if (h) totalHits += h; return h > 0; });
       return json({ query: q.get("q") || "", files: mFiles.slice(0, lim), dreams: mDreams.slice(0, lim), total_files: mFiles.length + mDreams.length, total_hits: totalHits, truncated: mFiles.length + mDreams.length > lim });
     }
+    if (p === "/api/super/memory/task-state" && method === "POST") {
+      const srcPath = String(body.path || "").trim();
+      const target = String(body.state || "").trim().toLowerCase();
+      const mActive = /^tasks\/([^/]+\.md)$/.exec(srcPath);
+      const mDone = /^tasks\/done\/([^/]+\.md)$/.exec(srcPath);
+      const base = (mActive && mActive[1]) || (mDone && mDone[1]) || "";
+      if (!base || /^index\.md$/i.test(base) || (target !== "active" && target !== "done")) {
+        return json({ error: "invalid task state request" }, 400);
+      }
+      const f = (memory.files || []).find((x) => x.name === srcPath);
+      if (!f) return json({ error: "task file not found" }, 404);
+      const curState = mDone ? "done" : "active";
+      if (curState === target) {
+        return json({ ok: true, from: srcPath, path: srcPath, state: target, changed: false, renamed: false });
+      }
+      const dstPrefix = target === "done" ? "tasks/done/" : "tasks/";
+      const stem = base.replace(/\.md$/, "");
+      let candBase = base;
+      for (let n = 2; (memory.files || []).some((x) => x.name === dstPrefix + candBase); n++) {
+        candBase = `${stem}-${n}.md`;
+      }
+      const dstPath = dstPrefix + candBase;
+      f.name = dstPath;
+      f.mod = new Date().toISOString();
+      memory._demoVer = (Number(memory._demoVer) || 1) + 1;
+      memory.up_front = memory.files.filter((x) => x.name === "instructions.md" || x.name === "notes/index.md" || /^tasks\/[^/]+\.md$/.test(x.name)).reduce((s, x) => s + x.size, 0);
+      memory.loaded = memory.up_front + (memory.messages || 0);
+      return json({ ok: true, from: srcPath, path: dstPath, state: target, changed: true, renamed: candBase !== base });
+    }
     if (p === "/api/super/memory") {
       if (method === "POST" && body.path) {
         const f = memory.files.find((x) => x.name === body.path);
         if (f) { f.text = body.text; f.size = new Blob([body.text]).size; f.mod = new Date().toISOString(); }
+        memory._demoVer = (Number(memory._demoVer) || 1) + 1;
         memory.up_front = memory.files.filter((x) => x.name === "instructions.md" || x.name === "notes/index.md" || /^tasks\/[^/]+\.md$/.test(x.name)).reduce((s, x) => s + x.size, 0);
         memory.messages = memory.files.filter((x) => x.name === "messages.md").reduce((s, x) => s + x.size, 0);
         memory.loaded = memory.up_front + memory.messages;
       }
+      const demoVersion = "demo-v" + (Number(memory._demoVer) || 1);
       if (q.get("summary") === "1") {
         const includeDone = q.get("include_done") !== "0";
         const isUpFront = (n) => n === "instructions.md" || n === "notes/index.md" || n === "messages.md" || /^tasks\/[^/]+\.md$/.test(n);
@@ -2234,9 +2265,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const dreams = (memory.dreams || []).map((d, i) => (
           i === 0 ? d : { name: d.name, text: "", title: demoMemTitle(d.text), preview: demoMemPreview(d.text), summary_only: true, size: d.size, mod: d.mod }
         ));
-        return json({ ...memory, files, dreams, done_count: doneCount, summary_mode: true });
+        return json({ ...memory, files, dreams, done_count: doneCount, summary_mode: true, version: demoVersion });
       }
-      return json(memory);
+      return json({ ...memory, version: demoVersion });
     }
     if (p === "/api/memory/export" && method === "GET") {
       const enc = new TextEncoder();
