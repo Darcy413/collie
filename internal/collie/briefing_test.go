@@ -785,13 +785,23 @@ func TestProactiveCheckinWindowGateSilenceAndCustomPrompt(t *testing.T) {
 		"memory/tasks/*.md",
 		"memory/messages.md",
 		"1–2",
-		"Strict silence rule",
-		"stay strictly silent",
+		"Proactive nudge guideline",
+		"high-value progress",
+		"blocker or stalled item",
+		"timely next step",
+		"cross-task insight",
+		"stay silent when verification shows no substantive progress",
+		"routine/trivial churn",
 		"one fixed topic title with no date/time prefix",
 		"anti-duplicate `--opt` rule",
 	} {
 		if !strings.Contains(ts[0].Text, want) {
 			t.Fatalf("proactive_checkin prompt missing %q:\n%s", want, ts[0].Text)
+		}
+	}
+	for _, forbidden := range []string{"Strict silence rule", "stay strictly silent"} {
+		if strings.Contains(ts[0].Text, forbidden) {
+			t.Fatalf("proactive_checkin default prompt retained overly strict phrase %q:\n%s", forbidden, ts[0].Text)
 		}
 	}
 	if ts[0].Source != "system" || ts[0].Thread != mainThread || ts[0].From != "routine:proactive_checkin" {
@@ -864,10 +874,17 @@ func TestProactiveCheckinWindowGateSilenceAndCustomPrompt(t *testing.T) {
 		"Custom check-in instructions from the human:",
 		"Prioritize open PR reviews and release readiness checks.",
 		"release-check",
-		"Strict silence rule",
+		"Proactive nudge guideline",
+		"no substantive progress",
+		"routine/trivial churn",
 	} {
 		if !strings.Contains(ts[2].Text, want) {
 			t.Fatalf("custom prompt trigger missing %q:\n%s", want, ts[2].Text)
+		}
+	}
+	for _, forbidden := range []string{"Strict silence rule", "stay strictly silent"} {
+		if strings.Contains(ts[2].Text, forbidden) {
+			t.Fatalf("custom prompt retained overly strict phrase %q:\n%s", forbidden, ts[2].Text)
 		}
 	}
 
@@ -889,6 +906,59 @@ func TestProactiveCheckinWindowGateSilenceAndCustomPrompt(t *testing.T) {
 		t.Fatalf("expected 4th trigger at custom start_at 10:00 for github collab event, got %d", len(got))
 	} else if !strings.Contains(got[3].Text, "外部协作") {
 		t.Fatalf("collab trigger missing collaboration signal:\n%s", got[3].Text)
+	}
+}
+
+func TestBuildProactiveCheckinPromptBalancedCadence(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 7, 14, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	signals := []string{
+		"近期 worker 进展：api-fix[done]",
+		"近期 worker 进展：api-fix[done]",
+		"当前进行中任务（1 项）：release-check.md",
+	}
+
+	defPrompt := buildProactiveCheckinPrompt("", now, "", signals)
+	if strings.Count(defPrompt, "近期 worker 进展：api-fix[done]") != 1 {
+		t.Fatalf("duplicate signals were not compacted:\n%s", defPrompt)
+	}
+	for _, want := range []string{
+		"`collie reply`",
+		"Progress, loose ends & blockers",
+		"Concrete next moves & cross-task insights",
+		"Proactive nudge guideline: send 1 brief, scannable message",
+		"high-value progress",
+		"blocker or stalled item",
+		"timely next step",
+		"cross-task insight",
+		"no substantive progress, only routine/trivial churn",
+		"already covered recently in memory/messages.md",
+	} {
+		if !strings.Contains(defPrompt, want) {
+			t.Fatalf("default proactive prompt missing %q:\n%s", want, defPrompt)
+		}
+	}
+	for _, forbidden := range []string{"Strict silence rule", "stay strictly silent", "ONLY when"} {
+		if strings.Contains(defPrompt, forbidden) {
+			t.Fatalf("default proactive prompt must not contain overly strict %q:\n%s", forbidden, defPrompt)
+		}
+	}
+
+	customPrompt := buildProactiveCheckinPrompt("/usr/local/bin/collie", now, "Focus on release blockers and test flakes.", signals)
+	for _, want := range []string{
+		"Custom check-in instructions from the human:\nFocus on release blockers and test flakes.",
+		"`/usr/local/bin/collie reply`",
+		"Proactive nudge guideline: send 1 brief, scannable message",
+		"no substantive progress, only routine/trivial churn",
+	} {
+		if !strings.Contains(customPrompt, want) {
+			t.Fatalf("custom proactive prompt missing %q:\n%s", want, customPrompt)
+		}
+	}
+	for _, forbidden := range []string{"Strict silence rule", "stay strictly silent", "ONLY when"} {
+		if strings.Contains(customPrompt, forbidden) {
+			t.Fatalf("custom proactive prompt must not contain overly strict %q:\n%s", forbidden, customPrompt)
+		}
 	}
 }
 
