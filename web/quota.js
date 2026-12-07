@@ -645,124 +645,35 @@
     return agents.find((ag) => Array.isArray(ag?.agent_kinds) && ag.agent_kinds.some((k) => normalizeQuotaKind(k) === kind)) || null;
   }
 
-  // summarizeQuota extracts the bottleneck remaining % scoped to the active
-  // Agent & Model (and machine when multi-machine). When an active engine is
-  // set but has no valid numeric quota, it stays honest (unknown/unavailable)
-  // rather than silently showing an unrelated engine's percentage.
-  function summarizeQuota(snap, nowMs = Date.now(), activeCtx = null) {
-    const groups = getMachineGroups(snap);
-    const ctx = normActiveContext(activeCtx);
-    const overAlerts = collectOverAlerts(snap, nowMs);
-
-    if (ctx.kind) {
-      let targetGroup = null;
-      if (ctx.machine) {
-        targetGroup = groups.find((g) => g.machine === ctx.machine) || null;
-      } else {
-        targetGroup = groups.find((g) => g.local || !g.machine) || groups[0] || null;
-      }
-      const matchedAg = targetGroup ? matchQuotaAgent(targetGroup.agents, ctx.kind) : null;
-      const sel = matchedAg && matchedAg.status === "ok"
-        ? selectAgentBottleneck(matchedAg, ctx.model, nowMs)
-        : null;
-      if (sel && matchedAg && targetGroup) {
-        const minVal = sel.min;
-        const level = (sel.over || minVal === 0) ? "exhausted" : minVal < LOW_THRESHOLD ? "low" : "normal";
-        const prefix = level === "exhausted"
-          ? tr("quota.exhaustedPrefix", "额度已用尽")
-          : level === "low"
-            ? tr("quota.lowPrefix", "额度偏低")
-            : tr("quota.title", "订阅额度");
-        const bTitle = formatBucketTitle(sel.best.pool, sel.best.win);
-        const summary = bTitle ? `${matchedAg.kind} · ${bTitle} ${minVal}%` : `${matchedAg.kind} ${minVal}%`;
-        const agTs = matchedAg.updated_at || targetGroup.updated_at || snap?.updated_at || "";
-        const stale = isAgentStale(matchedAg, nowMs, targetGroup.updated_at || snap?.updated_at || "");
-        const staleAgo = stale && agTs ? formatUpdatedAgo(agTs, nowMs) : "";
-        const staleSuffix = staleAgo ? ` · ${tr("quota.staleTooltip", "滞后（{ago}）", { ago: staleAgo })}` : "";
-        const warn = level === "low" || level === "exhausted";
-        return {
-          known: true,
-          min: minVal,
-          level,
-          stale,
-          staleAgo,
-          tooltip: `${prefix} · ${summary}${staleSuffix}`,
-          shortPct: `${minVal}%`,
-          shortLabel: warn ? tr("quota.minPct", "最低 {pct}", { pct: `${minVal}%` }) : `${minVal}%`,
-          summary,
-          scope: sel.matchMode,
-          activeKind: ctx.kind,
-          activeModel: ctx.model,
-          activeMachine: ctx.machine,
-          hasGlobalAlert: overAlerts.length > 0,
-          bottleneck: {
-            machine: targetGroup.machine,
-            kind: matchedAg.kind || "",
-            poolIndex: sel.best.poolIndex,
-            winIndex: sel.best.winIndex,
-            group: sel.best.pool?.group || "",
-            label: sel.best.win?.label || sel.best.win?.id || "",
-            compact: !!sel.best.pool?.compact_full,
-            pct: minVal,
-            over: !!sel.over,
-            enforcing: !!sel.enforcing,
-          },
-        };
-      }
-
-      // Active engine has no valid numeric quota: stay honest instead of masquerading another engine's %,
-      // and never mislabel upstream fetch/API errors as "no quota" or 0% exhaustion.
-      const agLabel = matchedAg?.name || ctx.kind;
-      const reasonKind = matchedAg
-        ? classifyUnavailableAgent(matchedAg, nowMs)
-        : ((targetGroup?.error || snap?.fetch_error) ? "error" : "untracked");
-      let reason = "";
-      let shortLabel = "";
-      let muted = false;
-      if (reasonKind === "error") {
-        muted = true;
-        reason = tr("quota.activeUnavailable", "{agent} 暂未获取到额度", { agent: agLabel });
-        shortLabel = tr("quota.unavailableShort", "暂未获取");
-      } else if (reasonKind === "expired") {
-        reason = tr("quota.activeResetDue", "{agent} 额度已到重置点，待刷新", { agent: agLabel });
-        shortLabel = tr("quota.resetDueShort", "待刷新");
-      } else if (matchedAg) {
-        const detail = matchedAg.plan ? locQ(matchedAg.plan) : (matchedAg.note ? locQ(matchedAg.note) : "");
-        reason = detail
-          ? tr("quota.activeNoQuotaWithDetail", "{agent} 无周期额度（{detail}）", { agent: agLabel, detail })
-          : tr("quota.activeNoQuota", "{agent} 无周期额度", { agent: agLabel });
-        shortLabel = tr("quota.noRollingShort", "无周期额度");
-      } else {
-        reason = tr("quota.activeUntracked", "{agent} 未接入额度", { agent: agLabel });
-        shortLabel = tr("quota.untrackedShort", "未接入");
-      }
-      let overSuffix = "";
-      if (overAlerts.length > 0) {
-        const a0 = overAlerts[0];
-        const overSum = `${a0.kind} ${a0.pct}%`;
-        overSuffix = ` · ${tr("quota.otherOverHint", "另有引擎已触限：{summary}", { summary: overSum })}`;
-      }
-      return {
-        known: false,
-        min: null,
-        level: "unknown",
-        muted,
-        unavailableKind: reasonKind,
-        stale: false,
-        staleAgo: "",
-        tooltip: `${tr("quota.title", "订阅额度")} · ${reason}${overSuffix}`,
-        shortPct: "",
-        shortLabel,
-        summary: reason,
-        scope: "unavailable",
-        activeKind: ctx.kind,
-        activeModel: ctx.model,
-        activeMachine: ctx.machine,
-        hasGlobalAlert: overAlerts.length > 0,
-        bottleneck: null,
-      };
+  function describeUnavailableActive(matchedAg, ctx, targetGroup, snap, nowMs) {
+    const agLabel = matchedAg?.name || ctx.kind;
+    const reasonKind = matchedAg
+      ? classifyUnavailableAgent(matchedAg, nowMs)
+      : ((targetGroup?.error || snap?.fetch_error) ? "error" : "untracked");
+    let reason = "";
+    let shortLabel = "";
+    let muted = false;
+    if (reasonKind === "error") {
+      muted = true;
+      reason = tr("quota.activeUnavailable", "{agent} 暂未获取到额度", { agent: agLabel });
+      shortLabel = tr("quota.unavailableShort", "暂未获取");
+    } else if (reasonKind === "expired") {
+      reason = tr("quota.activeResetDue", "{agent} 额度已到重置点，待刷新", { agent: agLabel });
+      shortLabel = tr("quota.resetDueShort", "待刷新");
+    } else if (matchedAg) {
+      const detail = matchedAg.plan ? locQ(matchedAg.plan) : (matchedAg.note ? locQ(matchedAg.note) : "");
+      reason = detail
+        ? tr("quota.activeNoQuotaWithDetail", "{agent} 无周期额度（{detail}）", { agent: agLabel, detail })
+        : tr("quota.activeNoQuota", "{agent} 无周期额度", { agent: agLabel });
+      shortLabel = tr("quota.noRollingShort", "无周期额度");
+    } else {
+      reason = tr("quota.activeUntracked", "{agent} 未接入额度", { agent: agLabel });
+      shortLabel = tr("quota.untrackedShort", "未接入");
     }
+    return { agLabel, reasonKind, reason, shortLabel, muted };
+  }
 
+  function selectGlobalBottleneck(groups, snap, nowMs) {
     const items = [];
     const kindCounts = new Map();
     let globalBest = null;
@@ -797,7 +708,178 @@
         }
       }
     }
-    if (!items.length || !globalBest) {
+    if (!items.length || !globalBest) return null;
+    return { items, kindCounts, globalBest };
+  }
+
+  // summarizeQuota extracts the bottleneck remaining % scoped to the active
+  // Agent & Model (and machine when multi-machine). When the active engine has
+  // no valid numeric quota but another connected engine does, it falls back to
+  // displaying that other engine's bottleneck while clearly disclosing both the
+  // active engine's unavailable state and the fallback engine's identity. When
+  // no engine has valid numeric quota at all, known=false signals triggers to
+  // hide the uninformative empty dashed ring.
+  function summarizeQuota(snap, nowMs = Date.now(), activeCtx = null) {
+    const groups = getMachineGroups(snap);
+    const ctx = normActiveContext(activeCtx);
+    const overAlerts = collectOverAlerts(snap, nowMs);
+
+    if (ctx.kind) {
+      let targetGroup = null;
+      if (ctx.machine) {
+        targetGroup = groups.find((g) => g.machine === ctx.machine) || null;
+      } else {
+        targetGroup = groups.find((g) => g.local || !g.machine) || groups[0] || null;
+      }
+      const matchedAg = targetGroup ? matchQuotaAgent(targetGroup.agents, ctx.kind) : null;
+      const sel = matchedAg && matchedAg.status === "ok"
+        ? selectAgentBottleneck(matchedAg, ctx.model, nowMs)
+        : null;
+      if (sel && matchedAg && targetGroup) {
+        const minVal = sel.min;
+        const level = (sel.over || minVal === 0) ? "exhausted" : minVal < LOW_THRESHOLD ? "low" : "normal";
+        const prefix = level === "exhausted"
+          ? tr("quota.exhaustedPrefix", "额度已用尽")
+          : level === "low"
+            ? tr("quota.lowPrefix", "额度偏低")
+            : tr("quota.title", "订阅额度");
+        const bTitle = formatBucketTitle(sel.best.pool, sel.best.win);
+        const summary = bTitle ? `${matchedAg.kind} · ${bTitle} ${minVal}%` : `${matchedAg.kind} ${minVal}%`;
+        const agTs = matchedAg.updated_at || targetGroup.updated_at || snap?.updated_at || "";
+        const stale = isAgentStale(matchedAg, nowMs, targetGroup.updated_at || snap?.updated_at || "");
+        const staleAgo = stale && agTs ? formatUpdatedAgo(agTs, nowMs) : "";
+        const staleSuffix = staleAgo ? ` · ${tr("quota.staleTooltip", "滞后（{ago}）", { ago: staleAgo })}` : "";
+        const warn = level === "low" || level === "exhausted";
+        return {
+          known: true,
+          fallback: false,
+          min: minVal,
+          level,
+          stale,
+          staleAgo,
+          tooltip: `${prefix} · ${summary}${staleSuffix}`,
+          shortPct: `${minVal}%`,
+          shortLabel: warn ? tr("quota.minPct", "最低 {pct}", { pct: `${minVal}%` }) : `${minVal}%`,
+          summary,
+          scope: sel.matchMode,
+          activeKind: ctx.kind,
+          activeModel: ctx.model,
+          activeMachine: ctx.machine,
+          hasGlobalAlert: overAlerts.length > 0,
+          bottleneck: {
+            machine: targetGroup.machine,
+            kind: matchedAg.kind || "",
+            poolIndex: sel.best.poolIndex,
+            winIndex: sel.best.winIndex,
+            group: sel.best.pool?.group || "",
+            label: sel.best.win?.label || sel.best.win?.id || "",
+            compact: !!sel.best.pool?.compact_full,
+            pct: minVal,
+            over: !!sel.over,
+            enforcing: !!sel.enforcing,
+          },
+        };
+      }
+
+      const activeInfo = describeUnavailableActive(matchedAg, ctx, targetGroup, snap, nowMs);
+      const globalSel = selectGlobalBottleneck(groups, snap, nowMs);
+      if (globalSel) {
+        const { kindCounts, globalBest } = globalSel;
+        const overallMin = globalBest.min;
+        const level = (globalBest.over || overallMin === 0) ? "exhausted" : overallMin < LOW_THRESHOLD ? "low" : "normal";
+        const multiMach = groups.length > 1;
+        const showMach = multiMach && (kindCounts.get(globalBest.kind) || 0) > 1 && globalBest.machineName;
+        const fallbackEngine = showMach
+          ? `${globalBest.machineName}/${globalBest.kind}`
+          : (globalBest.kind || globalBest.name);
+        const bTitle = formatBucketTitle(globalBest.best.pool, globalBest.best.win);
+        const fallbackSummary = bTitle
+          ? `${fallbackEngine} · ${bTitle} ${overallMin}%`
+          : `${fallbackEngine} ${overallMin}%`;
+        const fallbackPart = level === "exhausted"
+          ? tr("quota.fallbackExhausted", "兜底额度已用尽：{summary}", { summary: fallbackSummary })
+          : level === "low"
+            ? tr("quota.fallbackLow", "兜底额度偏低：{summary}", { summary: fallbackSummary })
+            : tr("quota.fallbackShowing", "兜底展示 {summary}", { summary: fallbackSummary });
+        const staleSuffix = globalBest.staleAgo
+          ? ` · ${tr("quota.staleTooltip", "滞后（{ago}）", { ago: globalBest.staleAgo })}`
+          : "";
+        const shortLabel = tr("quota.fallbackShort", "兜底 {kind} {pct}", {
+          kind: fallbackEngine,
+          pct: `${overallMin}%`,
+        });
+        const tooltip = `${tr("quota.title", "订阅额度")} · ${activeInfo.reason} · ${fallbackPart}${staleSuffix}`;
+        return {
+          known: true,
+          fallback: true,
+          fallbackKind: globalBest.kind,
+          fallbackName: globalBest.name,
+          fallbackMachine: globalBest.machine,
+          min: overallMin,
+          level,
+          muted: false,
+          activeMuted: activeInfo.muted,
+          unavailableKind: activeInfo.reasonKind,
+          activeReason: activeInfo.reason,
+          stale: !!globalBest.stale,
+          staleAgo: globalBest.staleAgo || "",
+          tooltip,
+          ariaLabel: tooltip,
+          shortPct: `${overallMin}%`,
+          shortLabel,
+          summary: `${activeInfo.reason} · ${fallbackPart}`,
+          scope: "fallback",
+          activeKind: ctx.kind,
+          activeModel: ctx.model,
+          activeMachine: ctx.machine,
+          hasGlobalAlert: overAlerts.length > 0,
+          bottleneck: {
+            machine: globalBest.machine,
+            kind: globalBest.kind,
+            poolIndex: globalBest.best.poolIndex,
+            winIndex: globalBest.best.winIndex,
+            group: globalBest.best.pool?.group || "",
+            label: globalBest.best.win?.label || globalBest.best.win?.id || "",
+            compact: !!globalBest.best.pool?.compact_full,
+            pct: overallMin,
+            over: !!globalBest.over,
+            enforcing: !!globalBest.enforcing,
+          },
+        };
+      }
+
+      let overSuffix = "";
+      if (overAlerts.length > 0) {
+        const a0 = overAlerts[0];
+        const overSum = `${a0.kind} ${a0.pct}%`;
+        overSuffix = ` · ${tr("quota.otherOverHint", "另有引擎已触限：{summary}", { summary: overSum })}`;
+      }
+      return {
+        known: false,
+        fallback: false,
+        min: null,
+        level: "unknown",
+        muted: activeInfo.muted,
+        activeMuted: activeInfo.muted,
+        unavailableKind: activeInfo.reasonKind,
+        activeReason: activeInfo.reason,
+        stale: false,
+        staleAgo: "",
+        tooltip: `${tr("quota.title", "订阅额度")} · ${activeInfo.reason}${overSuffix}`,
+        shortPct: "",
+        shortLabel: activeInfo.shortLabel,
+        summary: activeInfo.reason,
+        scope: "unavailable",
+        activeKind: ctx.kind,
+        activeModel: ctx.model,
+        activeMachine: ctx.machine,
+        hasGlobalAlert: overAlerts.length > 0,
+        bottleneck: null,
+      };
+    }
+
+    const globalSel = selectGlobalBottleneck(groups, snap, nowMs);
+    if (!globalSel) {
       const hasError = !!snap?.fetch_error
         || groups.some((g) => !!g.error)
         || groups.some((g) => g.agents.some((ag) => classifyUnavailableAgent(ag, nowMs) === "error"));
@@ -805,6 +887,7 @@
         const headline = tr("quota.unavailableHeadline", "暂未获取到额度");
         return {
           known: false,
+          fallback: false,
           min: null,
           level: "unknown",
           muted: true,
@@ -825,6 +908,7 @@
       }
       return {
         known: false,
+        fallback: false,
         min: null,
         level: "unknown",
         muted: false,
@@ -843,6 +927,7 @@
         bottleneck: null,
       };
     }
+    const { items, kindCounts, globalBest } = globalSel;
     const overallMin = globalBest.min;
     const level = (globalBest.over || overallMin === 0) ? "exhausted" : overallMin < LOW_THRESHOLD ? "low" : "normal";
     const ordered = level === "normal" ? items : [...items].sort((a, b) => a.min - b.min);
@@ -866,6 +951,7 @@
       : `${globalBest.kind} ${overallMin}%`;
     return {
       known: true,
+      fallback: false,
       min: overallMin,
       level,
       stale: !!globalBest.stale,
@@ -979,35 +1065,57 @@
     const warn = sum.level === "low" || sum.level === "exhausted";
     const danger = sum.level === "exhausted";
     const muted = !!sum.muted;
+    const isFallback = !!sum.fallback;
+    const showRing = !!sum.known;
 
     // The sidebar footer and narrow-rail quota triggers carry only the q-ring,
-    // whose own color/value already encodes low/exhausted state (#t16489): the
-    // former corner badge dots were redundant double encoding and are removed.
+    // whose own color/value already encodes low/exhausted state (#t16489).
+    // When no engine has valid numeric quota at all, hide the empty dashed ring
+    // instead of occupying space; the full panel stays reachable via the Collie
+    // header maintenance menu (#chp-quota-sub) and Settings.
     const navBtn = $("#nav-quota");
     const navRing = $("#nav-quota-ring");
     if (navBtn) {
+      navBtn.hidden = !showRing;
       applyRing(navRing, sum.min, sum.level, muted);
       navBtn.title = sum.tooltip;
-      navBtn.setAttribute("aria-label", sum.tooltip);
+      navBtn.setAttribute("aria-label", sum.ariaLabel || sum.tooltip);
       navBtn.classList.toggle("is-quota-muted", muted);
+      navBtn.classList.toggle("is-quota-fallback", isFallback);
+      if (!showRing) navBtn.setAttribute("aria-expanded", "false");
     }
 
     const railBtn = $("#rail-quota");
     const railRing = $("#rail-quota-ring");
     if (railBtn) {
+      railBtn.hidden = !showRing;
       applyRing(railRing, sum.min, sum.level, muted);
       railBtn.title = sum.tooltip;
-      railBtn.setAttribute("aria-label", sum.tooltip);
+      railBtn.setAttribute("aria-label", sum.ariaLabel || sum.tooltip);
       railBtn.classList.toggle("is-quota-muted", muted);
+      railBtn.classList.toggle("is-quota-fallback", isFallback);
+      if (!showRing) railBtn.setAttribute("aria-expanded", "false");
+    }
+
+    const pop = $("#quota-popover");
+    if (!showRing && pop && isPopoverOpen(pop) && (lastTrigger === navBtn || lastTrigger === railBtn)) {
+      positionPopover(pop, null);
     }
 
     // Update secondary quota label inside the Collie head popover maintenance fold if mounted.
     const chpQuotaSub = $("#chp-quota-sub");
     if (chpQuotaSub) {
       chpQuotaSub.textContent = sum.shortLabel || (sum.known ? (warn ? tr("quota.minPct", "最低 {pct}", { pct: sum.shortPct }) : sum.shortPct) : tr("common.view", "查看"));
+      chpQuotaSub.title = sum.tooltip;
       chpQuotaSub.classList.toggle("is-low", sum.level === "low");
       chpQuotaSub.classList.toggle("is-exhausted", danger);
       chpQuotaSub.classList.toggle("is-muted", muted);
+      chpQuotaSub.classList.toggle("is-fallback", isFallback);
+      const chpQuotaBtn = chpQuotaSub.closest?.("button");
+      if (chpQuotaBtn) {
+        chpQuotaBtn.title = sum.tooltip;
+        chpQuotaBtn.setAttribute("aria-description", sum.ariaLabel || sum.tooltip);
+      }
     }
   }
 
@@ -1370,13 +1478,17 @@
       `);
     }
 
-    // 2. Honest hint when active engine context has no rolling quota data
-    if (sum.scope === "unavailable" && activeContext.kind) {
-      const hintCls = sum.muted ? "qp-ctx-hint is-unavailable" : "qp-ctx-hint";
+    // 2. Honest hint when active engine context has no rolling quota data (both fallback & all-unavailable)
+    if ((sum.scope === "unavailable" || sum.scope === "fallback") && activeContext.kind) {
+      const hintMuted = sum.scope === "fallback" ? !!sum.activeMuted : !!sum.muted;
+      const hintCls = hintMuted ? "qp-ctx-hint is-unavailable" : "qp-ctx-hint";
       const reasonAttr = sum.unavailableKind ? ` data-quota-ctx-reason="${esc(sum.unavailableKind)}"` : "";
+      const fallbackAttr = sum.scope === "fallback" && sum.fallbackKind
+        ? ` data-quota-ctx-fallback="${esc(sum.fallbackKind)}"`
+        : "";
       parts.push(`
-        <div class="${hintCls}" data-quota-ctx-unavailable="true"${reasonAttr}>
-          ${esc(sum.summary || tr("quota.activeUnavailableBanner", "{agent} 暂未获取到额度", { agent: activeContext.kind }))}
+        <div class="${hintCls}" data-quota-ctx-unavailable="true"${reasonAttr}${fallbackAttr}>
+          ${esc(sum.summary || sum.activeReason || tr("quota.activeUnavailableBanner", "{agent} 暂未获取到额度", { agent: activeContext.kind }))}
         </div>
       `);
     }
@@ -1425,15 +1537,39 @@
     pop.style.bottom = "";
   }
 
+  function isVisibleTrigger(el) {
+    if (!el || el.hidden) return false;
+    if (typeof el.getBoundingClientRect !== "function") return true;
+    const r = el.getBoundingClientRect();
+    return !!(r && (r.width > 0 || r.height > 0));
+  }
+
   function resolveTrigger(triggerEl) {
-    if (triggerEl && triggerEl.getBoundingClientRect && triggerEl.getBoundingClientRect().width > 0) {
+    if (isVisibleTrigger(triggerEl)) {
       return triggerEl;
     }
     const app = $("#app");
+    const navBtn = $("#nav-quota");
+    const railBtn = $("#rail-quota");
     if (app?.classList.contains("side-collapsed") && !isNarrow()) {
-      return $("#rail-quota") || $("#nav-quota");
+      if (isVisibleTrigger(railBtn)) return railBtn;
+      if (isVisibleTrigger(navBtn)) return navBtn;
+      return null;
     }
-    return $("#nav-quota") || $("#rail-quota");
+    if (isVisibleTrigger(navBtn)) return navBtn;
+    if (isVisibleTrigger(railBtn)) return railBtn;
+    return null;
+  }
+
+  function restoreFocusAfterClose() {
+    if (isVisibleTrigger(lastTrigger)) {
+      lastTrigger.focus?.();
+      return;
+    }
+    const headBtn = $("#collie-head-btn");
+    if (isVisibleTrigger(headBtn)) {
+      headBtn.focus?.();
+    }
   }
 
   function positionPopover(pop, triggerEl) {
@@ -1448,25 +1584,37 @@
     const supportsAnchor = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("position-area: block-start");
     const anchor = resolveTrigger(triggerEl);
 
-    if (supportsAnchor && anchor === navBtn) {
+    if (supportsAnchor && anchor === navBtn && isVisibleTrigger(navBtn)) {
       pop.classList.add("pos-anchor-full");
       return;
     }
-    if (supportsAnchor && anchor === railBtn) {
+    if (supportsAnchor && anchor === railBtn && isVisibleTrigger(railBtn)) {
       pop.classList.add("pos-anchor-rail");
       return;
     }
 
-    // Manual clamped positioning fallback (e.g. Firefox or opened via ⋯ menu when sidebar collapsed/hidden)
+    // Manual clamped positioning fallback (e.g. Firefox, hidden quota ring, or opened via header/settings)
     pop.classList.add("pos-manual");
     const popW = Math.min(348, window.innerWidth - 24);
-    const r = anchor?.getBoundingClientRect?.() || { left: 12, right: 54, top: window.innerHeight - 48, bottom: window.innerHeight - 10 };
-    if (anchor === railBtn) {
+    const r = isVisibleTrigger(anchor) ? anchor.getBoundingClientRect?.() : null;
+    if (r && anchor === railBtn) {
       pop.style.left = `${Math.max(10, Math.min(window.innerWidth - popW - 12, Math.round(r.right + 12)))}px`;
       pop.style.bottom = `${Math.max(12, Math.round(window.innerHeight - r.bottom))}px`;
-    } else {
+    } else if (r && anchor === navBtn) {
       pop.style.left = `${Math.max(10, Math.min(window.innerWidth - popW - 12, Math.round(r.left)))}px`;
       pop.style.bottom = `${Math.max(12, Math.round(window.innerHeight - r.top + 8))}px`;
+    } else if (r) {
+      const left = Math.max(12, Math.min(window.innerWidth - popW - 12, Math.round(r.left)));
+      const spaceBelow = window.innerHeight - r.bottom - 16;
+      pop.style.left = `${left}px`;
+      if (spaceBelow >= 280 || r.top < window.innerHeight / 2) {
+        pop.style.top = `${Math.max(12, Math.min(window.innerHeight - 120, Math.round(r.bottom + 8)))}px`;
+      } else {
+        pop.style.bottom = `${Math.max(12, Math.round(window.innerHeight - r.top + 8))}px`;
+      }
+    } else {
+      pop.style.left = "12px";
+      pop.style.bottom = "12px";
     }
   }
 
@@ -1743,15 +1891,20 @@
     if (!pop) return;
     pendingCloseTrigger = null;
     document.querySelectorAll?.(".menu")?.forEach((m) => { m.hidden = true; });
-    const resolved = triggerEl || resolveTrigger(null);
-    if (isPopoverOpen(pop) && lastTrigger === resolved) {
+    if (typeof hostGetContext === "function") {
+      try { setContext(hostGetContext(), { silent: true }); } catch {}
+    }
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const visibleActive = activeEl && activeEl !== document.body && !pop.contains?.(activeEl) && isVisibleTrigger(activeEl)
+      ? activeEl
+      : null;
+    const explicitTrigger = isVisibleTrigger(triggerEl) ? triggerEl : null;
+    const resolved = explicitTrigger || resolveTrigger(null) || visibleActive || null;
+    if (isPopoverOpen(pop) && resolved && lastTrigger === resolved) {
       hidePopoverEl(pop);
       return;
     }
     lastTrigger = resolved;
-    if (typeof hostGetContext === "function") {
-      try { setContext(hostGetContext(), { silent: true }); } catch {}
-    }
     renderTriggers();
     renderPopoverBody();
     const wasSheet = pop.classList.contains("is-sheet");
@@ -1970,7 +2123,7 @@
     refreshBtn?.addEventListener("click", () => manualRefresh());
     closeBtn?.addEventListener("click", () => {
       hidePopoverEl(pop);
-      lastTrigger?.focus?.();
+      restoreFocusAfterClose();
     });
     body?.addEventListener("click", (e) => {
       const btn = e.target?.closest?.('[data-quota-guide="claude"]');
@@ -2393,7 +2546,7 @@
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && pop && !hasNativePopover(pop) && isPopoverOpen(pop)) {
         hidePopoverEl(pop);
-        lastTrigger?.focus?.();
+        restoreFocusAfterClose();
       }
     });
     document.addEventListener("click", (e) => {
@@ -2451,6 +2604,7 @@
     onEvent: (data) => applySnapshot(data, { mergeLocalOnly: !Array.isArray(data?.machines) && Array.isArray(snapshot.machines) && snapshot.machines.length > 1 }),
     onLangChange,
     onContextChange,
+    syncTriggers: renderTriggers,
     setContext,
     getContext: () => ({ ...activeContext }),
     open: openQuota,
