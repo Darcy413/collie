@@ -2244,7 +2244,7 @@ a:is(.fpath, .url, .worker-link).has-code-link {
   text-decoration: none;
   border-radius: 5px;
 }
-:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a:not(.re, .btn, .td-worker):focus-visible {
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a:not(.re, .btn, .td-worker, .msg-worker-row):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--fg) 54%, transparent);
   outline-offset: 2px;
   border-radius: 4px;
@@ -2533,7 +2533,7 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.worker-link > code.code-link::before {
     border: 2.5px solid LinkText;
   }
-  :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a:not(.re, .btn, .td-worker):focus-visible {
+  :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a:not(.re, .btn, .td-worker, .msg-worker-row):focus-visible {
     outline: 2px solid Highlight;
   }
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.fpath > code.code-link .fpath-sep {

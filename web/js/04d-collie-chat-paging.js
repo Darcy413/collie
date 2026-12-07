@@ -1102,13 +1102,13 @@
   }
   const entrySelector = (id) => {
     const eid = CSS.escape(id);
-    return `#v-collie .msg[data-id="${eid}"], #v-collie .event[data-id="${eid}"]`;
+    return `#v-collie .msg[data-id="${eid}"], #v-collie .event[data-id="${eid}"], #v-collie .msg-worker-row[data-id="${eid}"]`;
   };
   let flashClearTimer = 0;
   function clearJumpFlashes() {
     if (flashClearTimer) { clearTimeout(flashClearTimer); flashClearTimer = 0; }
     if (typeof document?.querySelectorAll !== "function") return;
-    for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash, #v-collie .rf-row.flash")) {
+    for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .msg-worker-row.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash, #v-collie .rf-row.flash")) {
       el.classList.remove("flash");
     }
   }

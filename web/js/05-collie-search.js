@@ -1215,10 +1215,96 @@
     el._collieSig = item.sig;
     if (item.msgSig !== undefined) el._collieMsgSig = item.msgSig;
     if (item.quoteSig !== undefined) el._collieQuoteSig = item.quoteSig;
+    if (item.workersSig !== undefined) el._collieWorkersSig = item.workersSig;
+    if (item.attachedWorkers !== undefined) el._collieWorkersCount = item.attachedWorkers.length;
     if (item.optsHtml !== undefined) el._collieOptsHtml = item.optsHtml;
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
+    return { layoutChanged: true };
+  }
+  function patchMsgWorkersInPlace(containerEl, workers, beforeEl) {
+    if (!containerEl) return { layoutChanged: false };
+    const list = Array.isArray(workers) ? workers : [];
+    const oldBlock = containerEl.querySelector?.(":scope > .msg-workers") || null;
+    if (!list.length) {
+      if (oldBlock && oldBlock.parentNode === containerEl) {
+        containerEl.removeChild(oldBlock);
+        return { layoutChanged: true };
+      }
+      return { layoutChanged: false };
+    }
+    const existingRows = oldBlock && oldBlock.parentNode === containerEl ? [...(oldBlock.children || [])] : null;
+    if (existingRows && existingRows.length === list.length) {
+      let canPatchRows = true;
+      for (let i = 0; i < list.length; i++) {
+        const row = existingRows[i], w = list[i];
+        if (!row || (row.tagName || "").toLowerCase() !== w.evTagName
+          || (row.dataset?.id || "") !== (w.id || "")
+          || (row.dataset?.ref || "") !== (w.ref || "")) {
+          canPatchRows = false;
+          break;
+        }
+        if (!row.querySelector?.(".wk-ind") || !row.querySelector?.(".dl-label") || !row.querySelector?.(".dl-state")) {
+          canPatchRows = false;
+          break;
+        }
+      }
+      if (canPatchRows) {
+        const groupLbl = tx("dispatch.attachedGroup", "关联任务");
+        if (oldBlock.getAttribute?.("aria-label") !== groupLbl) oldBlock.setAttribute?.("aria-label", groupLbl);
+        for (let i = 0; i < list.length; i++) {
+          const row = existingRows[i], w = list[i];
+          const keepFlash = !!row.classList?.contains?.("flash");
+          const wantCls = `msg-worker-row state-${w.dState}${keepFlash ? " flash" : ""}`;
+          if (row.className !== wantCls) row.className = wantCls;
+          if (w.evTagName === "a") {
+            if (w.evHref) {
+              if (row.getAttribute?.("href") !== w.evHref) row.setAttribute("href", w.evHref);
+            } else if (row.hasAttribute?.("href")) {
+              row.removeAttribute("href");
+            }
+            if (w.ref) {
+              if (row.dataset && row.dataset.openWorker !== w.ref) row.dataset.openWorker = w.ref;
+            } else if (row.dataset) {
+              delete row.dataset.openWorker;
+            }
+          }
+          if (w.dlTitle) {
+            if (row.getAttribute?.("title") !== w.dlTitle) row.setAttribute("title", w.dlTitle);
+          } else if (row.hasAttribute?.("title")) {
+            row.removeAttribute("title");
+          }
+          const ind = row.querySelector(".wk-ind");
+          const lbl = row.querySelector(".dl-label");
+          const st = row.querySelector(".dl-state");
+          const chev = row.querySelector(".dl-chev");
+          if (ind && ind.innerHTML !== w.dlIndHtml) ind.innerHTML = w.dlIndHtml;
+          if (lbl && lbl.textContent !== w.dlLabel) lbl.textContent = w.dlLabel;
+          const wantStCls = "dl-state" + (w.dlStateCls || "");
+          if (st && st.className !== wantStCls) st.className = wantStCls;
+          if (st && st.textContent !== w.dlStateText) st.textContent = w.dlStateText;
+          if (w.evHref) {
+            if (!chev) {
+              const chevEl = parseSuperNode(`<svg class="dl-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.75L10.25 8 6 12.25"/></svg>`);
+              if (chevEl) row.appendChild(chevEl);
+            }
+          } else if (chev && chev.parentNode === row) {
+            row.removeChild(chev);
+          }
+        }
+        return { layoutChanged: false };
+      }
+    }
+    const freshBlock = parseSuperNode(renderAttachedWorkersHtml(list));
+    if (!freshBlock) return { layoutChanged: false };
+    if (oldBlock && oldBlock.parentNode === containerEl) {
+      containerEl.replaceChild(freshBlock, oldBlock);
+    } else if (beforeEl && beforeEl.parentNode === containerEl) {
+      containerEl.insertBefore(freshBlock, beforeEl);
+    } else {
+      containerEl.appendChild(freshBlock);
+    }
     return { layoutChanged: true };
   }
   function promoteCollieNodeInPlace(el, item, onBeforeMutate, onCaptureFlip) {
@@ -1230,8 +1316,12 @@
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
+    const workersChanged = item.workersSig !== undefined && el._collieWorkersSig !== item.workersSig;
+    const nextWorkersCount = Array.isArray(item.attachedWorkers) ? item.attachedWorkers.length : 0;
+    const workersCountChanged = workersChanged && el._collieWorkersCount !== nextWorkersCount;
     const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasQuote !== !!item.hasQuote
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
+      || workersCountChanged
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
@@ -1266,6 +1356,13 @@
       el._collieQuoteSig = item.quoteSig;
     }
     const oldFoot = findCollieFootEl(msgEl);
+    if (workersChanged) {
+      const beforeWorkersEl = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap, :scope > .inplace-receipts") || oldFoot;
+      const wkRes = patchMsgWorkersInPlace(msgEl, item.attachedWorkers, beforeWorkersEl);
+      if (wkRes.layoutChanged) layoutChanged = true;
+      el._collieWorkersSig = item.workersSig;
+      el._collieWorkersCount = nextWorkersCount;
+    }
     const optsChanged = item.optsSig !== undefined
       ? el._collieOptsSig !== item.optsSig
       : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml);
@@ -1431,7 +1528,7 @@
     return !!(el?.classList?.contains("decision-wrap") || el?.classList?.contains("reply-opts") || el?.classList?.contains("reply-receipt") || el?.classList?.contains("reply-receipt-wrap"));
   }
   function isFooterRevealBlock(el) {
-    return !!el?.classList?.contains("inplace-receipts");
+    return !!(el?.classList?.contains("inplace-receipts") || el?.classList?.contains("msg-workers"));
   }
   function isChromeRevealBlock(el) {
     return !!(el?.classList?.contains("pin-eyebrow") || el?.classList?.contains("pin-ind") || el?.classList?.contains("src-badge") || el?.classList?.contains("re"));
@@ -1997,6 +2094,8 @@
         el._collieSig = it.sig;
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.quoteSig !== undefined) el._collieQuoteSig = it.quoteSig;
+        if (it.workersSig !== undefined) el._collieWorkersSig = it.workersSig;
+        if (it.attachedWorkers !== undefined) el._collieWorkersCount = it.attachedWorkers.length;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
@@ -2083,6 +2182,8 @@
         el._collieSig = it.sig;
         if (it.msgSig !== undefined) el._collieMsgSig = it.msgSig;
         if (it.quoteSig !== undefined) el._collieQuoteSig = it.quoteSig;
+        if (it.workersSig !== undefined) el._collieWorkersSig = it.workersSig;
+        if (it.attachedWorkers !== undefined) el._collieWorkersCount = it.attachedWorkers.length;
         if (it.optsHtml !== undefined) el._collieOptsHtml = it.optsHtml;
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
@@ -2163,6 +2264,8 @@
             fresh._collieSig = it.sig;
             if (it.msgSig !== undefined) fresh._collieMsgSig = it.msgSig;
             if (it.quoteSig !== undefined) fresh._collieQuoteSig = it.quoteSig;
+            if (it.workersSig !== undefined) fresh._collieWorkersSig = it.workersSig;
+            if (it.attachedWorkers !== undefined) fresh._collieWorkersCount = it.attachedWorkers.length;
             if (it.optsHtml !== undefined) fresh._collieOptsHtml = it.optsHtml;
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;

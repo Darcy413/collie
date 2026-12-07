@@ -831,6 +831,109 @@ button.event.is-dispatch:hover .dl-chev {
   transform: translate3d(2px, 0, 0);
 }
 
+/* Inline attached worker status rows (Scheme A: frameless footnote rows below Collie reply body) */
+.msg-workers {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+}
+.msg.assistant > :has(+ .msg-workers),
+.td-text > :has(+ .msg-workers) {
+  margin-bottom: 0;
+}
+.msg-workers + :is(.decision-wrap, .reply-opts) {
+  margin-top: 11px;
+}
+.msg-workers + :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts) {
+  margin-top: 8px;
+}
+.td-text .msg-workers {
+  margin-top: 8px;
+}
+.td-text .msg-workers + :is(.decision-wrap, .reply-opts) {
+  margin-top: 9px;
+}
+.msg-worker-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% + 14px);
+  min-width: 0;
+  margin-inline: -7px;
+  padding: 3.5px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg-3);
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+div.msg-worker-row {
+  cursor: default;
+}
+.msg.assistant a.msg-worker-row,
+.td-text a.msg-worker-row {
+  color: var(--fg-3);
+  text-decoration: none;
+}
+@media (hover: hover) {
+  a.msg-worker-row:hover {
+    background: color-mix(in srgb, var(--fg) 4.2%, transparent);
+    color: var(--fg);
+  }
+  a.msg-worker-row:hover .dl-label {
+    color: var(--fg);
+  }
+  a.msg-worker-row:hover .dl-chev {
+    opacity: .92;
+    color: var(--fg-2);
+    transform: translate3d(2px, 0, 0);
+  }
+}
+a.msg-worker-row:active {
+  background: color-mix(in srgb, var(--fg) 6.5%, transparent);
+  color: var(--fg);
+}
+a.msg-worker-row:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--fg) 40%, transparent);
+  outline-offset: 1px;
+}
+.msg-worker-row .wk-ind {
+  width: 12px;
+  height: 14px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  contain: layout style paint;
+}
+@media (max-width: 760px) {
+  .msg-worker-row {
+    min-block-size: 29px;
+    padding: 4px 7px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-worker-row,
+  .msg-worker-row .dl-chev {
+    transition: none;
+  }
+  a.msg-worker-row:hover .dl-chev {
+    transform: none;
+  }
+}
+
 /* Part A #2: Unified Frameless Paper-Stream Dispatch Row (spawn + mid-session follow-up) */
 .msg.user.is-task-fold {
   align-self: stretch;
