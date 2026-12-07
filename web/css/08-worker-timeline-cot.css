@@ -828,7 +828,7 @@ a.event.is-dispatch:hover .dl-chev,
 button.event.is-dispatch:hover .dl-chev {
   opacity: .95;
   color: var(--fg-2);
-  transform: translate3d(2px, 0, 0);
+  transform: translateX(2px);
 }
 
 /* Inline attached worker status rows (Scheme A: frameless footnote rows below Collie reply body) */
@@ -899,7 +899,7 @@ div.msg-worker-row {
   a.msg-worker-row:hover .dl-chev {
     opacity: .92;
     color: var(--fg-2);
-    transform: translate3d(2px, 0, 0);
+    transform: translateX(2px);
   }
 }
 a.msg-worker-row:active {

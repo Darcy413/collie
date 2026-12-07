@@ -480,7 +480,6 @@
 .np-timer-freq { font-size: 10.5px; color: var(--fg-3); font-weight: 400; white-space: nowrap; }
 
 @media (min-width: 1001px) {
-  #v-collie .viewer.chatbg { will-change: scroll-position; }
   .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,
   .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .composer,
   #v-collie.is-collie-gliding .thread,
@@ -531,12 +530,14 @@
   .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
-  #v-collie.has-notes .thread,
-  #v-collie.has-notes .working-row,
-  #v-collie.has-notes .composer {
+  #v-collie.has-notes.is-collie-gliding .thread,
+  #v-collie.has-notes.is-collie-gliding .working-row,
+  #v-collie.has-notes.is-collie-gliding .composer {
     transform: translate3d(var(--notes-shift), 0, 0);
   }
-  #v-collie.has-notes:not(.is-collie-gliding) .thread {
+  #v-collie.has-notes:not(.is-collie-gliding) .thread,
+  #v-collie.has-notes:not(.is-collie-gliding) .working-row,
+  #v-collie.has-notes:not(.is-collie-gliding) .composer {
     transform: translateX(var(--notes-shift));
   }
   /* Pure-GPU card-height clip + synced 1px rounded bottom cap + opaque curtain masking during expand/collapse */
