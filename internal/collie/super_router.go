@@ -1234,6 +1234,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.routerRestoredTurn = nil
 	if hadAnyReply && len(unansweredIDs) == 0 {
 		now := sp.now()
+		sp.markRouterTriggersHandledLocked(turnTriggers, now)
 		sp.settleRunningTimerTriggersLocked(turnTriggers, timerRunStatusSilent, "", now)
 		sp.routerRetries = 0
 		sp.cancelRouterRetryLocked()
@@ -1251,6 +1252,17 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 	if hadAnyReply && len(unansweredIDs) > 0 {
+		unansweredSet := make(map[string]bool, len(unansweredIDs))
+		for _, id := range unansweredIDs {
+			unansweredSet[id] = true
+		}
+		handledPartial := make([]string, 0, len(turnTriggers))
+		for _, id := range turnTriggers {
+			if !unansweredSet[id] {
+				handledPartial = append(handledPartial, id)
+			}
+		}
+		sp.markRouterTriggersHandledLocked(handledPartial, sp.now())
 		sp.routerTurnTriggers = append([]string(nil), unansweredIDs...)
 		sp.saveActiveTurnCheckpointLocked()
 	}
@@ -1401,6 +1413,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			sp.markMissedChatTriggersLocked(unansweredIDs, asked, deliverAfter, "restart", now)
 			sp.settleRunningTimerTriggersLocked(turnTriggers, timerRunStatusFailed, "", now)
 		} else {
+			sp.markRouterTriggersHandledLocked(turnTriggers, now)
 			sp.settleRunningTimerTriggersLocked(turnTriggers, timerRunStatusSilent, "", now)
 			checkIDs := unansweredIDs
 			if len(checkIDs) == 0 && len(turnTriggers) > 0 {

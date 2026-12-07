@@ -1,10 +1,13 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestDelegateDecisionBackendApprovalSafety verifies two backend guarantees for
@@ -220,6 +223,132 @@ func TestDelegateDecisionBackendApprovalSafety(t *testing.T) {
 		}
 		if rec, ok := hubA.sup.approvalStatusForEntry(tc.entryID); ok && rec.Status != approvalStatusRevoked {
 			t.Fatalf("%s delegate pick must revoke pending approval token, got status=%q", tc.name, rec.Status)
+		}
+	}
+}
+
+// TestExternalApprovalPromptGuidanceContracts verifies that ROUTER.md and all
+// three external-channel guardrails (Collie's Pals, Feishu group feedback, and
+// GitForge advise/fallback) explicitly require --approval-action (plus target /
+// --approve-opt guidance) so the Router binds SetApprovalScope and the Web UI
+// deterministically hides「就决定交给你了」via hasExternalApprovalContext.
+func TestExternalApprovalPromptGuidanceContracts(t *testing.T) {
+	t.Parallel()
+
+	// 1) ROUTER.md template carries explicit --approval-action contract guidance.
+	sp, _, _ := newPendingTestEnv(t)
+	sp.bin = "collie"
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatalf("writeRouterFiles: %v", err)
+	}
+	docBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(docBytes)
+	for _, want := range []string{
+		"--approval-action peer_send|feishu_reply|forge_comment",
+		"--approval-target ID",
+		"--approve-opt 1",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Fatalf("ROUTER.md missing external approval contract guidance %q:\n%s", want, doc)
+		}
+	}
+
+	// 2) Collie's Pals guardrail specifies --approval-action peer_send --approval-target <peer_id>.
+	peerTxt := buildPeerGuardTextWithBin("collie", &Peer{ID: "sam", Name: "Sam", Mode: "advise"}, PeerInboxPayload{
+		MsgID: "pm_apv", TopicID: "sync", Kind: "ask", Subject: "Check", Body: "Status?",
+	}, "peer:sam:sync")
+	if !strings.Contains(peerTxt, "--approval-action peer_send --approval-target sam") {
+		t.Fatalf("peer guardrail missing --approval-action peer_send target:\n%s", peerTxt)
+	}
+
+	// 3) Feishu group feedback guardrail specifies --approval-action feishu_reply --approval-target <chat>:<msg>.
+	fbTxt := formatFeishuGroupFeedbackWithBin("collie", "Alice (ou_1…9)", "oc_grp1", "om_msg9", "按钮遮挡", "")
+	if !strings.Contains(fbTxt, "--approval-action feishu_reply --approval-target oc_grp1:om_msg9") || !strings.Contains(fbTxt, "--approve-opt 1") {
+		t.Fatalf("feishu group feedback guardrail missing --approval-action feishu_reply guidance:\n%s", fbTxt)
+	}
+
+	// 4) GitForge advise + agent-fallback guardrails specify --approval-action forge_comment --approval-target <thread>.
+	for _, mode := range []string{forgeModeAdvise, forgeModeAgent} {
+		fsp, mgr, adapter, _ := newTestForgeEnv(t, &stubForgeProvider{name: "mockforge"})
+		fsp.bin = "collie"
+		sink := &managerSink{mgr: mgr, kind: "mockforge"}
+		ok, err := adapter.emitItem(context.Background(), ForgeConfig{HandleMode: mode}, ForgeItem{
+			Kind:   "comment",
+			Repo:   "octo/collie",
+			Number: 42,
+			Title:  "Fix cache",
+			Author: "reviewer",
+			Body:   "Looks good",
+			URL:    "https://example.com/octo/collie/pull/42",
+			At:     time.Now(),
+		}, sink)
+		if err != nil || !ok {
+			t.Fatalf("emitItem(%s): ok=%v err=%v", mode, ok, err)
+		}
+		fsp.mu.Lock()
+		trigs := append([]*Trigger(nil), fsp.st.Triggers...)
+		fsp.mu.Unlock()
+		if len(trigs) != 1 {
+			t.Fatalf("emitItem(%s) emitted %d triggers, want 1", mode, len(trigs))
+		}
+		want := "--approval-action forge_comment --approval-target mockforge:octo/collie#42"
+		if !strings.Contains(trigs[0].Text, want) || !strings.Contains(trigs[0].Text, "--approve-opt 1") {
+			t.Fatalf("gitforge(%s) guardrail missing %q:\n%s", mode, want, trigs[0].Text)
+		}
+	}
+
+	// 5) End-to-end target alignment: CLI flags recommended in each guardrail bind
+	//    SetApprovalScope and pass validateApprovalToken with the channel's exact target key.
+	hub := newTestPeerHub(t, "hub-apv-e2e")
+	for _, tc := range []struct {
+		name        string
+		action      string
+		target      string
+		approveOpts []string
+	}{
+		{name: "peer_send", action: approvalActionPeerSend, target: "sam", approveOpts: []string{"1"}},
+		{name: "feishu_reply", action: approvalActionFeishuReply, target: "oc_grp1:om_msg9", approveOpts: []string{"1"}},
+		{name: "forge_comment", action: approvalActionForgeComment, target: "mockforge:octo/collie#42", approveOpts: []string{"1"}},
+	} {
+		body, err := parseReply([]string{
+			"草稿待确认",
+			"--opt", "确认外发",
+			"--opt", "先不发",
+			"--approval-action", tc.action,
+			"--approval-target", tc.target,
+			"--approve-opt", tc.approveOpts[0],
+		}, nil, true)
+		if err != nil {
+			t.Fatalf("%s parseReply: %v", tc.name, err)
+		}
+		rRep, rawRep := hub.doOwner("POST", "/api/super/reply", body)
+		if rRep.StatusCode != 200 {
+			t.Fatalf("%s reply status=%d body=%s", tc.name, rRep.StatusCode, rawRep)
+		}
+		var repOut struct {
+			Entry string `json:"entry"`
+		}
+		if err := json.Unmarshal(rawRep, &repOut); err != nil || repOut.Entry == "" {
+			t.Fatalf("%s decode reply: %v %s", tc.name, err, rawRep)
+		}
+		hub.sup.mu.Lock()
+		ent := hub.sup.findEntryLocked(repOut.Entry)
+		tok, ok := hub.sup.activateApprovalOnPickLocked(repOut.Entry, "确认外发", "t-pick-"+tc.name, hub.sup.now())
+		hub.sup.mu.Unlock()
+		if ent == nil || ent.ApprovalAction != tc.action {
+			t.Fatalf("%s entry ApprovalAction = %+v, want %q", tc.name, ent, tc.action)
+		}
+		if !ok || tok == "" {
+			t.Fatalf("%s activateApprovalOnPickLocked failed", tc.name)
+		}
+		if err := hub.sup.validateApprovalToken(tok, tc.action, tc.target); err != nil {
+			t.Fatalf("%s validateApprovalToken(%q, %q) failed: %v", tc.name, tc.action, tc.target, err)
+		}
+		if err := hub.sup.validateApprovalToken(tok, tc.action, tc.target+"-other"); err == nil {
+			t.Fatalf("%s validateApprovalToken must reject mismatched target", tc.name)
 		}
 	}
 }
@@ -484,7 +613,7 @@ async function runSuite(label, appSrc, i18nSrc) {
   assert.equal(T.shouldShowDelegateDecisionBtn(switchCard, switchCard.options, []), false, label + ": quota-switch excluded");
   assert.ok(!T.replyOptsMarkup(switchCard, 0, [switchCard], new Set(["e4"])).includes("reply-opt-delegate"), label + ": quota-switch markup omits delegate");
 
-  // 3) Dedup exemption: existing delegation option (including 就决定交给你了 & Your call & legacy variants).
+  // 3) Dedup exemption: existing delegation option (including 就决定交给你了 & Your call & short prefix/suffix variants).
   const dupOptsList = [
     ["方案 A", "就决定交给你了"],
     ["方案 A", "你来定"],
@@ -493,13 +622,39 @@ async function runSuite(label, appSrc, i18nSrc) {
     ["方案 A", "听你的"],
     ["方案 A", "交给你"],
     ["方案 A", "由你决定"],
+    ["方案 A", "那你拍板吧"],
+    ["方案 A", "都可以，你来定"],
+    ["方案 A", "都行，交给你了"],
+    ["方案 A", "直接交给你就行"],
+    ["方案 A", "干脆你决定（推荐）"],
+    ["方案 A", "还是由你来定即可"],
     ["Option A", "You decide"],
     ["Option A", "Your call"],
     ["Option A", "Up to you"],
+    ["Option A", "Sure, your call (recommended)"],
+    ["Option A", "Leave it to you"],
   ];
   for (const opts of dupOptsList) {
     const c = { id: "edup", role: "collie", text: "选一个方案", options: opts };
     assert.equal(T.shouldShowDelegateDecisionBtn(c, opts, [c]), false, label + ": dedup must skip when options include " + JSON.stringify(opts));
+  }
+
+  // 3b) Regression (#t37936): long action options that merely mention 你拍板 / 你决定 / 你来定
+  //     inside a multi-step plan MUST NOT be misclassified as a standalone delegation button.
+  const longPlanOptsList = [
+    ["查清缺口先汇报，你拍板再补抽重跑（推荐）", "直接全量重跑"],
+    ["先做只读调研并给出对比，你决定后再动手", "暂不处理"],
+    ["先出两版草案，你来定选哪一版", "保持现状"],
+    ["整理好差异清单后由你判断是否合入", "先放一放"],
+    ["先交给你跑一遍回归再看结果", "先跳过"],
+    ["Draft two options first, then you decide which to ship", "Keep current"],
+    ["Audit first and leave it to you to confirm later", "Skip for now"],
+  ];
+  for (const opts of longPlanOptsList) {
+    const c = { id: "elong", role: "collie", text: "下一步按哪种方式推进？", options: opts };
+    assert.equal(T.shouldShowDelegateDecisionBtn(c, opts, [c]), true, label + ": long action option must NOT hide delegate chip: " + JSON.stringify(opts));
+    const html = T.replyOptsMarkup(c, 0, [c], new Set([c.id]));
+    assert.ok(html.includes('class="reply-opt reply-opt-delegate"'), label + ": markup for long action option renders delegate chip: " + JSON.stringify(opts));
   }
 
   // 4) Narrowed external approval context: ONLY explicit external approval state (approval_action /

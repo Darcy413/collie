@@ -233,7 +233,7 @@ func TestWriteRouterFilesInjectsPermissionsDefaultsAndOpenSourceClean(t *testing
 	for _, want := range []string{
 		"Defaults: kind codex, cwd ~, machine macbook, model o4-mini, effort high, permissions bypass.",
 		"currently `bypass`",
-		"Local hub peek",
+		"Live screen (local & remote)",
 		"auto-hibernates",
 		"machines/workers/threads/timers",
 		"`--file PATH`",
@@ -283,18 +283,18 @@ func TestShowWorkerLocalVsRemoteAndListFlag(t *testing.T) {
 	sp.mu.Unlock()
 
 	localOut, ok := sp.Show("local-wk")
-	if !ok || !strings.Contains(localOut, "terminal: herdr agent read local-wk") {
-		t.Fatalf("Show(local-wk) missing local herdr hint: %q", localOut)
+	if !ok || !strings.Contains(localOut, "terminal: /opt/collie/bin/collie show --screen local-wk --source recent-unwrapped --lines 80") {
+		t.Fatalf("Show(local-wk) missing unified show --screen hint: %q", localOut)
 	}
 	remoteOut, ok := sp.Show("remote-wk")
 	if !ok {
 		t.Fatalf("Show(remote-wk) not found")
 	}
-	if strings.Contains(remoteOut, "terminal: herdr agent read remote-wk") {
-		t.Fatalf("Show(remote-wk) must not claim local herdr agent read works:\n%s", remoteOut)
+	if strings.Contains(remoteOut, "herdr agent read") {
+		t.Fatalf("Show(remote-wk) must not reference local herdr agent read:\n%s", remoteOut)
 	}
-	if !strings.Contains(remoteOut, "machine: mac") || !strings.Contains(remoteOut, "remote worker") {
-		t.Fatalf("Show(remote-wk) missing remote machine boundary:\n%s", remoteOut)
+	if !strings.Contains(remoteOut, "machine: mac (remote worker)") || !strings.Contains(remoteOut, "terminal: /opt/collie/bin/collie show --screen remote-wk --source recent-unwrapped --lines 80") {
+		t.Fatalf("Show(remote-wk) missing remote machine or unified show --screen hint:\n%s", remoteOut)
 	}
 
 	listOut := sp.List()
@@ -394,7 +394,7 @@ func TestShowWorkerActivityAndProgressSignals(t *testing.T) {
 	if !strings.Contains(outProg, wantProg) {
 		t.Fatalf("Show(wk-progress) missing %q:\n%s", wantProg, outProg)
 	}
-	if !strings.Contains(outProg, "terminal: herdr agent read wk-progress --source visible --lines 80") {
+	if !strings.Contains(outProg, "terminal: collie show --screen wk-progress --source visible --lines 80") {
 		t.Fatalf("working worker Show() should recommend --source visible:\n%s", outProg)
 	}
 
@@ -409,7 +409,7 @@ func TestShowWorkerActivityAndProgressSignals(t *testing.T) {
 	if strings.Contains(outPlain, "progress:") {
 		t.Fatalf("Show(wk-plain) must omit progress line when absent:\n%s", outPlain)
 	}
-	if !strings.Contains(outPlain, "terminal: herdr agent read wk-plain --source recent-unwrapped --lines 80") {
+	if !strings.Contains(outPlain, "terminal: collie show --screen wk-plain --source recent-unwrapped --lines 80") {
 		t.Fatalf("idle worker Show() should keep --source recent-unwrapped:\n%s", outPlain)
 	}
 }
@@ -432,8 +432,8 @@ func TestRouterDocThinRoutingPositiveGuidance(t *testing.T) {
 	for _, want := range []string{
 		"on human messages, reply via `collie reply` or dispatch first",
 		"prefer over `list`",
-		"--source visible --lines 80",
-		"check status/`show`/local `herdr agent read`",
+		"show --screen WORKER --source visible --lines 80",
+		"check status/`show`/`show --screen`",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("ROUTER.md missing thin-routing guidance %q:\n%s", want, doc)

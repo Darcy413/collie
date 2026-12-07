@@ -106,6 +106,7 @@ type routerRuntime struct {
 	routerFallbackLoaded  bool
 	routerBlockedTriggers []string
 	routerBlockedLoaded   bool
+	routerHandledTriggers map[string]time.Time // trigger IDs already handled by a router session (prevents duplicate re-delivery on switch/handover)
 	quotaModelProbe       func(ctx context.Context, canonKind string) *ModelInfo
 	routerNudged          bool // the watchdog interrupted this turn once already
 	routerUsage           ctxUsage
@@ -1375,10 +1376,21 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 		}
 		sp.clearMissedEntryLocked(reIDClean)
 	}
+	var explicitReTrig *Trigger
+	if reTrigID := strings.TrimPrefix(strings.TrimSpace(effReID), "#"); reTrigID != "" {
+		explicitReTrig = sp.findTriggerLocked(reTrigID)
+		if explicitReTrig != nil {
+			sp.markRouterTriggersHandledLocked([]string{explicitReTrig.ID}, now)
+		}
+	}
 	if len(sp.routerTurnTriggers) > 0 {
 		answeredNow, _ := sp.classifyChatTriggersLocked(sp.routerTurnTriggers, sp.routerAskedAt, sp.routerTurnDeliverAfter)
 		if len(answeredNow) > 0 {
-			sp.clearMissedForTriggersLocked(triggerIDSlice(answeredNow))
+			answeredIDs := triggerIDSlice(answeredNow)
+			sp.clearMissedForTriggersLocked(answeredIDs)
+			if explicitReTrig == nil || explicitReTrig.Source == "chat" {
+				sp.markRouterTriggersHandledLocked(answeredIDs, now)
+			}
 		}
 	}
 	sp.cancelRouterRetryLocked()

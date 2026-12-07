@@ -197,10 +197,97 @@ func (sp *Super) clearBlockedTriggersLocked() {
 	sp.setRouterBlockedTriggersLocked(nil)
 }
 
+const routerHandledTriggersMax = 512
+
+// markRouterTriggersHandledLocked records trigger IDs that a router session has
+// already processed (replied to, settled cleanly, or carried into a handover)
+// and prunes them from routerBlockedTriggers so an engine switch or handover
+// race never re-queues them into the replacement session. Caller holds sp.mu.
+func (sp *Super) markRouterTriggersHandledLocked(ids []string, now time.Time) {
+	if sp == nil || len(ids) == 0 {
+		return
+	}
+	if now.IsZero() {
+		now = sp.now()
+	}
+	if sp.routerHandledTriggers == nil {
+		sp.routerHandledTriggers = map[string]time.Time{}
+	}
+	handledSet := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimPrefix(strings.TrimSpace(id), "#")
+		if id == "" {
+			continue
+		}
+		sp.routerHandledTriggers[id] = now
+		handledSet[id] = true
+	}
+	if len(handledSet) == 0 {
+		return
+	}
+	if cur := sp.routerBlockedTriggersLocked(); len(cur) > 0 {
+		kept := make([]string, 0, len(cur))
+		for _, bid := range cur {
+			if !handledSet[bid] {
+				kept = append(kept, bid)
+			}
+		}
+		if len(kept) != len(cur) {
+			sp.setRouterBlockedTriggersLocked(kept)
+		}
+	}
+	if len(sp.routerHandledTriggers) > routerHandledTriggersMax {
+		type kv struct {
+			id string
+			at time.Time
+		}
+		all := make([]kv, 0, len(sp.routerHandledTriggers))
+		for id, at := range sp.routerHandledTriggers {
+			all = append(all, kv{id: id, at: at})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+		drop := len(all) - routerHandledTriggersMax/2
+		for i := 0; i < drop; i++ {
+			delete(sp.routerHandledTriggers, all[i].id)
+		}
+	}
+}
+
+func (sp *Super) isRouterTriggerHandledLocked(tid string) bool {
+	if sp == nil {
+		return false
+	}
+	tid = strings.TrimPrefix(strings.TrimSpace(tid), "#")
+	if tid == "" {
+		return false
+	}
+	_, ok := sp.routerHandledTriggers[tid]
+	return ok
+}
+
+func (sp *Super) isRouterTriggerAlreadyRepliedLocked(t *Trigger) bool {
+	if sp == nil || sp.st == nil || t == nil || strings.TrimSpace(t.Entry) == "" {
+		return false
+	}
+	wantEntry := strings.TrimSpace(t.Entry)
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if e == nil || e.Role != "collie" || e.Re == nil {
+			continue
+		}
+		if strings.TrimSpace(e.Re.Entry) == wantEntry {
+			return true
+		}
+	}
+	return false
+}
+
 // requeueTriggersForRouterLocked restores delivered triggers from a blocked
 // router turn back to "queued" targeted at routerName so the freshly launched
 // replacement model automatically continues handling them without dropping a
-// single message or worker report.
+// single message or worker report. Already-handled, already-replied, or
+// currently delivering triggers are skipped to prevent duplicate delivery
+// across engine switches and handovers.
 func (sp *Super) requeueTriggersForRouterLocked(ids []string) int {
 	if len(ids) == 0 {
 		return 0
@@ -213,6 +300,9 @@ func (sp *Super) requeueTriggersForRouterLocked(ids []string) int {
 			continue
 		}
 		seen[tid] = true
+		if sp.isRouterTriggerHandledLocked(tid) || sp.routerDelivering[tid] {
+			continue
+		}
 		t := sp.st.trigger(tid)
 		if t == nil {
 			continue
@@ -225,6 +315,9 @@ func (sp *Super) requeueTriggersForRouterLocked(ids []string) int {
 			continue
 		}
 		if t.Status == "ignored" {
+			continue
+		}
+		if sp.isRouterTriggerAlreadyRepliedLocked(t) {
 			continue
 		}
 		t.Status = "queued"

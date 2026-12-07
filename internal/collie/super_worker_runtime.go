@@ -885,7 +885,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended || (fromWaiting && w.Status != workerStatusWaiting) {
 		return
 	}
-	if !errorOnly && (w.Status == workerStatusError || w.Status == workerStatusBlocked || w.Status == workerStatusStarting) {
+	_, hasPendingReport := sp.workerReportState[w.Name]
+	if !errorOnly && (w.Status == workerStatusError || w.Status == workerStatusBlocked || (w.Status == workerStatusStarting && !hasPendingReport)) {
 		return
 	}
 	// Error detection always runs first and is never swallowed by `collie report`.
@@ -958,12 +959,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	}
 	w.RetryCount = 0
 	w.LastError = ""
-	if settledStatus == "" {
-		if suppressSettled {
-			settledStatus = workerStatusDone
-		} else {
-			settledStatus = workerStatusIdle
-		}
+	if suppressSettled {
+		settledStatus = workerStatusDone
+	} else if settledStatus == "" {
+		settledStatus = workerStatusIdle
 	}
 	t := now
 	w.IdleSince = &t

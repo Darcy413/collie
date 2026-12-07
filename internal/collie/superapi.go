@@ -131,7 +131,7 @@ func (s *Server) machineByName(n string) string {
 		return ""
 	}
 	for _, m := range s.herdr.Machines() {
-		if m.ID == n || strings.EqualFold(m.Name, n) {
+		if m.ID == n || strings.EqualFold(m.Name, n) || (strings.TrimSpace(m.Alias) != "" && strings.EqualFold(strings.TrimSpace(m.Alias), n)) {
 			return m.ID
 		}
 	}
