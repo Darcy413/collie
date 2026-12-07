@@ -1053,7 +1053,12 @@ dialog.sc-sheet[data-closing]::backdrop {
 }
 .sc-qr-box svg { width: 100%; height: 100%; display: block; }
 
-/* Real 2x PNG Preview Fallback View */
+/* Real 2x PNG Preview View */
+.sc-png-view[hidden],
+.sc-png-notice[hidden],
+.sc-card[hidden] {
+  display: none;
+}
 .sc-png-view {
   width: 100%;
   max-width: 600px;
@@ -1063,12 +1068,15 @@ dialog.sc-sheet[data-closing]::backdrop {
   gap: 12px;
 }
 .sc-png-img {
-  max-width: 100%;
-  max-height: 58vh;
+  width: 100%;
+  max-width: 600px;
   height: auto;
-  border-radius: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
   box-shadow: var(--sc-card-shadow);
   display: block;
+  -webkit-touch-callout: default;
+  user-select: auto;
 }
 .sc-png-meta {
   width: 100%;
@@ -1130,6 +1138,23 @@ dialog.sc-sheet[data-closing]::backdrop {
   stroke-linecap: round;
   stroke-linejoin: round;
   flex: none;
+}
+.sc-foot-acts .btn .ic-ok {
+  display: none;
+  stroke-width: 2.1;
+}
+.sc-foot-acts .btn[data-copied] .ic-copy {
+  display: none;
+}
+.sc-foot-acts .btn[data-copied] .ic-ok {
+  display: block;
+}
+.sc-foot-acts .btn.primary[data-copied],
+.sc-foot-acts .btn.primary[data-copied]:hover {
+  color: var(--ok-fg);
+  background: var(--ok-tint);
+  border-color: color-mix(in srgb, var(--ok-fg) 24%, transparent);
+  opacity: 1;
 }
 
 /* Responsive Tablet & Mobile */
