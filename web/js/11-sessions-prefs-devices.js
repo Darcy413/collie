@@ -2782,7 +2782,7 @@
             const wb = res.headers.get("X-Collie-Web");
             const data = await res.json().catch(() => ({}));
             if (sawDown || (data.version && !isOld(data.version, targetVersion)) || (wb && webBuild && wb !== webBuild)) {
-              location.reload();
+              reloadForUpdate();
               return true;
             }
           } else if (res.status >= 500) {

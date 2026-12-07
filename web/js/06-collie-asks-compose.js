@@ -977,8 +977,10 @@
       cancelActiveJump();
       ScrollController.cancelUnreadAnchor({ clearAllRestore: true });
       unreadAnchorApplied = true;
+      clearUpdateReloadPassiveReadPause();
       if (!preserveSkippedUnread) {
         sessionUnreadMarkerId = "";
+        preservedUpdateUnreadMarkerId = "";
         skippedUnreadReturn = null;
       } else if (!sessionUnreadMarkerId && unreadBefore.firstUnreadId) {
         sessionUnreadMarkerId = unreadBefore.firstUnreadId;
