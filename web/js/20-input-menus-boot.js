@@ -3606,6 +3606,7 @@
       }
       connect();
       window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext });
+      window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       loadHubs();
       checkUpdates();
       if (view === "collie") {
@@ -3638,6 +3639,7 @@
       setMode(mode);
       connect();
       window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext });
+      window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       booted = false;
       view = undefined;
       route();
@@ -3659,6 +3661,28 @@
       pendingPeerInvite = "";
       openPeerModal("add", { sub: "scan", inviteRaw: rawInv, refresh: true });
     }
+  }
+
+  function resolveShareCardContext(entryId) {
+    const id = String(entryId || "").trim();
+    if (!id) return null;
+    const all = chatEntries();
+    const target = all.find((x) => x?.id === id) || findChatEntryById(id);
+    if (!target) return null;
+    const visible = all.filter((e) => e && (e.role === "user" || e.role === "collie") && !isHiddenSuperEntry(e));
+    const thInfo = computeReplyThreads(all);
+    const rootId = thInfo?.allMsgToRoot?.get(entryKey(target)) || "";
+    const thread = rootId ? (thInfo.allThreads.get(rootId) || null) : null;
+    const topic = String(thread?.title || target.topic || "").trim()
+      || (target.text ? threadTitleFromText(threadEntryPlainText(target), "") : "");
+    return {
+      target,
+      entries: visible,
+      thread,
+      topic,
+      assistantName: assistantDisplayName(),
+      userLabel: tx("share.userSelf", "我"),
+    };
   }
 
   async function offerLocalApp() {
@@ -3721,6 +3745,7 @@
     try { syncDrawerBackButtons(); } catch {}
     if (activeWorkerKey) try { syncWorkerDrawerMeta({ skipThreadRedraw: true }); } catch {}
     try { window.__collieQuota?.onLangChange?.(); } catch {}
+    try { window.__collieShareCard?.onLangChange?.(); } catch {}
     try { $$("select").forEach((s) => syncPick(s)); } catch {}
     if (view === "prefs") {
       try { renderPrefs(); } catch {}
