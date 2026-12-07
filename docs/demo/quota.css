@@ -86,6 +86,10 @@
 .sr-quota-btn {
   anchor-name: --quota-anchor-rail;
 }
+.sf-quota-btn[hidden],
+.sr-quota-btn[hidden] {
+  display: none;
+}
 
 .sf-quota-btn[aria-expanded="true"] {
   background: var(--bg);

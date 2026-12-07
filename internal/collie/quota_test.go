@@ -1049,6 +1049,7 @@ const sideFootMatch = htmlSrc.match(/<footer class="side-foot">[\s\S]*?<\/footer
 assert.ok(sideFootMatch, ".side-foot must exist");
 assert.ok(!sideFootMatch[0].includes("quota-foot-btn"), "must NOT add extra 32px text row in .side-foot (pure icon inside .sf-acts only)");
 assert.ok(sideFootMatch[0].includes('id="nav-quota"') && sideFootMatch[0].includes('class="icon-btn sf-btn sf-quota-btn"'), "pure icon button #nav-quota must live inside .sf-acts");
+assert.ok(cssSrc.includes(".sf-quota-btn[hidden]") && cssSrc.includes(".sr-quota-btn[hidden]"), "web/quota.css must explicitly hide footer/rail quota triggers when [hidden]");
 
 const railFootMatch = htmlSrc.match(/<div class="sr-foot">[\s\S]*?<\/div>\s*<\/nav>/);
 assert.ok(railFootMatch && railFootMatch[0].includes('id="rail-quota"'), "pure icon button #rail-quota must live in 54px .sr-foot");
@@ -1128,6 +1129,10 @@ for (const k of [
   "quota.noRollingFallback",
   "quota.activeNoQuota",
   "quota.fetchFailDetail",
+  "quota.fallbackShort",
+  "quota.fallbackShowing",
+  "quota.fallbackLow",
+  "quota.fallbackExhausted",
 ]) {
   const count = i18nSrc.split('"' + k + '":').length - 1;
   assert.strictEqual(count, 2, "i18n.js must define both zh and en for " + k);
@@ -1462,22 +1467,47 @@ assert.strictEqual(sumCodexMain.level, "normal");
 assert.strictEqual(sumCodexMain.bottleneck.poolIndex, 0);
 assert.strictEqual(sumCodexMain.bottleneck.winIndex, 1);
 
-// 3h. Honest unavailable state when active agent has no numeric quota (never masquerades another engine's %)
-const sumUnavailOptin = Q.summarizeQuota(normalSnap, nowMs, { kind: "claude", model: "sonnet" });
-assert.strictEqual(sumUnavailOptin.known, false, "optin active agent must NOT silently impersonate another engine's %");
-assert.strictEqual(sumUnavailOptin.min, null);
-assert.strictEqual(sumUnavailOptin.level, "unknown");
-assert.strictEqual(sumUnavailOptin.scope, "unavailable");
-assert.strictEqual(sumUnavailOptin.bottleneck, null);
-assert.ok(sumUnavailOptin.tooltip.includes("Claude Code") && !sumUnavailOptin.tooltip.includes("62%"));
+// 3h. Fallback when active agent has no numeric quota but other connected engines do (clearly disclosing both)
+const sumFallbackOptin = Q.summarizeQuota(normalSnap, nowMs, { kind: "claude", model: "sonnet" });
+assert.strictEqual(sumFallbackOptin.known, true, "optin active agent must fall back to valid connected engine when available");
+assert.strictEqual(sumFallbackOptin.fallback, true);
+assert.strictEqual(sumFallbackOptin.fallbackKind, "codex");
+assert.strictEqual(sumFallbackOptin.min, 62);
+assert.strictEqual(sumFallbackOptin.level, "normal");
+assert.strictEqual(sumFallbackOptin.scope, "fallback");
+assert.strictEqual(sumFallbackOptin.bottleneck.kind, "codex");
+assert.strictEqual(sumFallbackOptin.shortLabel, "兜底 codex 62%");
+assert.ok(sumFallbackOptin.tooltip.includes("Claude Code") && sumFallbackOptin.tooltip.includes("兜底展示") && sumFallbackOptin.tooltip.includes("codex") && sumFallbackOptin.tooltip.includes("62%"));
 
-const sumUnavailUntracked = Q.summarizeQuota(normalSnap, nowMs, { kind: "doubao", model: "Auto" });
-assert.strictEqual(sumUnavailUntracked.known, false, "untracked active agent must NOT silently impersonate another engine's %");
-assert.strictEqual(sumUnavailUntracked.min, null);
-assert.strictEqual(sumUnavailUntracked.level, "unknown");
-assert.strictEqual(sumUnavailUntracked.scope, "unavailable");
-assert.strictEqual(sumUnavailUntracked.shortLabel, "未接入");
-assert.ok(sumUnavailUntracked.tooltip.includes("doubao") && !sumUnavailUntracked.tooltip.includes("62%"));
+const sumFallbackUntracked = Q.summarizeQuota(normalSnap, nowMs, { kind: "doubao", model: "Auto" });
+assert.strictEqual(sumFallbackUntracked.known, true, "untracked active agent must fall back to valid connected engine when available");
+assert.strictEqual(sumFallbackUntracked.fallback, true);
+assert.strictEqual(sumFallbackUntracked.fallbackKind, "codex");
+assert.strictEqual(sumFallbackUntracked.min, 62);
+assert.strictEqual(sumFallbackUntracked.level, "normal");
+assert.strictEqual(sumFallbackUntracked.scope, "fallback");
+assert.strictEqual(sumFallbackUntracked.shortLabel, "兜底 codex 62%");
+assert.ok(sumFallbackUntracked.tooltip.includes("doubao") && sumFallbackUntracked.tooltip.includes("未接入额度") && sumFallbackUntracked.tooltip.includes("兜底展示") && sumFallbackUntracked.tooltip.includes("codex") && sumFallbackUntracked.tooltip.includes("62%"));
+
+// When NO engine has any valid numeric quota, stay unknown/unavailable and hide the empty ring
+const noNumericSnap = {
+  updated_at: "2026-11-28T09:58:00Z",
+  agents: [
+    { kind: "claude", name: "Claude Code", plan: "Max", status: "optin", note: "按对话被动同步 · 未开启状态行采集" },
+    { kind: "cursor", name: "Cursor", plan: "CLI 已登录", status: "external", note: "CLI 未开放实时额度接口" },
+  ],
+};
+const sumNoneOptin = Q.summarizeQuota(noNumericSnap, nowMs, { kind: "claude", model: "sonnet" });
+assert.strictEqual(sumNoneOptin.known, false);
+assert.strictEqual(sumNoneOptin.fallback, false);
+assert.strictEqual(sumNoneOptin.min, null);
+assert.strictEqual(sumNoneOptin.level, "unknown");
+assert.strictEqual(sumNoneOptin.scope, "unavailable");
+assert.strictEqual(sumNoneOptin.bottleneck, null);
+const sumNoneUntracked = Q.summarizeQuota(noNumericSnap, nowMs, { kind: "doubao", model: "Auto" });
+assert.strictEqual(sumNoneUntracked.known, false);
+assert.strictEqual(sumNoneUntracked.fallback, false);
+assert.strictEqual(sumNoneUntracked.shortLabel, "未接入");
 
 // 3i. Live switching via setContext / onContextChange updates ring and open popover highlight immediately
 narrowMode = false;
@@ -1935,7 +1965,9 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
   assert.ok(overHtml.includes("额度触限告警") && overHtml.includes("强制限流"), "over-limit alert must display clear title and enforcing tag");
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-exhausted"), true);
 
-  // 6c. Cross-engine active context without numeric quota renders honest unknown ring + popover context hint
+  // 6c. Cross-engine active context without numeric quota:
+  // (1) Falls back to other valid engine with clear fallback disclosure when available;
+  // (2) Hides empty dashed ring triggers when NO engine has valid numeric quota at all.
   const gatewayClaudeSnap = {
     updated_at: "2026-11-28T10:00:00Z",
     agents: [
@@ -1951,15 +1983,45 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
   };
   Q.onEvent(gatewayClaudeSnap);
   Q.setContext({ kind: "claude", model: "custom-model", source: "pane" });
-  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), true, "unavailable active engine must render dashed unknown ring, never 75%");
-  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unavailable"), false, "non-rolling API/gateway plan must not use error-muted unavailable class");
-  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "0");
-  assert.strictEqual(getEl("#chp-quota-sub").textContent, "无周期额度");
+  assert.strictEqual(getEl("#nav-quota").hidden, false, "fallback engine available must keep #nav-quota visible");
+  assert.strictEqual(getEl("#rail-quota").hidden, false, "fallback engine available must keep #rail-quota visible");
+  assert.strictEqual(getEl("#nav-quota").classList.contains("is-quota-fallback"), true, "fallback trigger must carry is-quota-fallback class");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), false, "fallback ring must render valid percentage instead of dashed empty circle");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unavailable"), false);
+  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "75");
+  assert.strictEqual(getEl("#chp-quota-sub").textContent, "兜底 agy 75%");
   assert.ok(!getEl("#chp-quota-sub").textContent.includes("无额度"), "must never display misleading 无额度");
-  assert.ok(getEl("#nav-quota").title.includes("Claude Code") && !getEl("#nav-quota").title.includes("75%") && !getEl("#nav-quota").title.includes("无额度"));
-  const unavailHtml = getEl("#qp-body").innerHTML;
-  assert.ok(unavailHtml.includes('data-quota-ctx-unavailable="true"'), "popover must show honest context hint when active engine has no quota");
-  assert.ok(!unavailHtml.includes("当前最低"), "unrelated engine must not be highlighted as active bottleneck");
+  assert.ok(
+    getEl("#nav-quota").title.includes("Claude Code") &&
+      getEl("#nav-quota").title.includes("兜底展示") &&
+      getEl("#nav-quota").title.includes("agy") &&
+      getEl("#nav-quota").title.includes("75%") &&
+      !getEl("#nav-quota").title.includes("无额度"),
+    "fallback tooltip must clearly disclose both active unavailable engine and fallback engine: " + getEl("#nav-quota").title,
+  );
+  assert.strictEqual(getEl("#nav-quota").getAttribute("aria-label"), getEl("#nav-quota").title);
+  const fallbackHtml = getEl("#qp-body").innerHTML;
+  assert.ok(fallbackHtml.includes('data-quota-ctx-unavailable="true"') && fallbackHtml.includes('data-quota-ctx-fallback="agy"'), "popover must show honest context hint with fallback disclosure");
+  assert.ok(!fallbackHtml.includes("当前最低"), "fallback engine must not be highlighted as active bottleneck (当前最低)");
+
+  // When NO engine has valid numeric quota at all, hide footer/rail ring triggers and keep popover reachable via manual fallback positioning
+  const noValidGatewaySnap = {
+    updated_at: "2026-11-28T10:00:00Z",
+    agents: [
+      {
+        kind: "claude", name: "Claude Code", plan: "API / 网关模式", status: "degraded",
+        updated_at: "2026-11-28T10:00:00Z", note: "当前走 API 通道，无订阅周期窗口",
+      },
+    ],
+  };
+  Q.onEvent(noValidGatewaySnap);
+  assert.strictEqual(getEl("#nav-quota").hidden, true, "all-unavailable must hide #nav-quota empty dashed ring");
+  assert.strictEqual(getEl("#rail-quota").hidden, true, "all-unavailable must hide #rail-quota empty dashed ring");
+  assert.strictEqual(getEl("#chp-quota-sub").textContent, "无周期额度");
+  Q.close();
+  Q.open();
+  assert.strictEqual(pop.matches(":popover-open"), true, "full quota panel must remain openable even when footer rings are hidden");
+  assert.strictEqual(pop.classList.contains("pos-manual"), true, "desktop popover must use safe manual viewport positioning when footer rings are hidden");
 
   // 6d. Multi-machine grouping keeps per-machine values separate & SSE local updates preserve remote machines
   const multiMachineSnap = {
@@ -2075,6 +2137,11 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     vm.runInContext(jsSrc, tCtx);
     const TQ = tCtx.window.__collieQuota;
 
+    const healthyOtherAgent = {
+      kind: "agy", name: "Antigravity", plan: "Pro", status: "ok",
+      updated_at: "2026-11-28T09:59:00Z",
+      pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 75, resets_at: "2026-11-28T12:00:00Z" }] }],
+    };
     const threeSnap = {
       updated_at: "2026-11-28T10:00:00Z",
       agents: [
@@ -2104,74 +2171,34 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
       ],
     };
 
-    TQ.init({ api: async () => threeSnap, toast() {} });
-    TQ.onEvent(threeSnap);
-    TQ.open(getTEl("#nav-quota"));
-
-    // State 1: Upstream error / 503 (never 无额度, never 0%, never red, preserves safe link, demotes error reason)
-    TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
     const ring = getTEl("#nav-quota-ring");
     const railRing = getTEl("#rail-quota-ring");
     const navBtn = getTEl("#nav-quota");
+    const railBtn = getTEl("#rail-quota");
     const menuSub = getTEl("#chp-quota-sub");
-    const bodyHtml = getTEl("#qp-body").innerHTML;
 
-    assert.strictEqual(ring.classList.contains("is-unknown"), true, lang + ": error ring must be dashed unknown");
-    assert.strictEqual(ring.classList.contains("is-unavailable"), true, lang + ": error ring must carry muted is-unavailable class");
-    assert.strictEqual(ring.classList.contains("is-exhausted"), false, lang + ": error ring must NEVER be exhausted red");
-    assert.strictEqual(ring.classList.contains("is-low"), false, lang + ": error ring must NEVER be low amber");
-    assert.strictEqual(railRing.classList.contains("is-unavailable"), true, lang + ": rail ring must match muted state");
-    assert.strictEqual(navBtn.classList.contains("is-quota-muted"), true, lang + ": trigger button must mark muted state");
-    assert.strictEqual(menuSub.classList.contains("is-muted"), true, lang + ": mobile sub must carry muted class");
-    assert.strictEqual(menuSub.classList.contains("is-exhausted"), false, lang + ": mobile sub must NEVER be red on error");
-    assert.strictEqual(menuSub.textContent, lang === "en" ? "Unavailable" : "暂未获取");
-    const errSum = TQ.summarizeQuota(threeSnap, nowMs, { kind: "err-gw", model: "model-x", source: "router" });
-    assert.strictEqual(errSum.summary, lang === "en" ? "Quota unavailable for Upstream Gateway" : "Upstream Gateway 暂未获取到额度");
-    assert.ok(!errSum.summary.includes("无额度") && !errSum.summary.includes("No quota") && !errSum.summary.includes("0%"), lang + ": error summary must never say 无额度/No quota/0%");
-    assert.ok(navBtn.title.includes(errSum.summary), lang + ": calm tooltip expected, got " + navBtn.title);
-    assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota"), lang + ": tooltip must never say 无额度/No quota");
+    // ─── Scenario A: Current engine has valid numeric window (behavior unchanged) ───
+    const validAndErrSnap = {
+      updated_at: "2026-11-28T10:00:00Z",
+      agents: [healthyOtherAgent, threeSnap.agents[0], threeSnap.agents[1], threeSnap.agents[2]],
+    };
+    TQ.init({ api: async () => validAndErrSnap, toast() {} });
+    TQ.onEvent(validAndErrSnap);
+    TQ.setContext({ kind: "agy", model: "gemini-4", source: "router" });
+    assert.strictEqual(navBtn.hidden, false, lang + ": active valid engine must show #nav-quota");
+    assert.strictEqual(railBtn.hidden, false, lang + ": active valid engine must show #rail-quota");
+    assert.strictEqual(navBtn.classList.contains("is-quota-fallback"), false, lang + ": active valid engine must NOT mark fallback");
+    assert.strictEqual(ring.style.getPropertyValue("--q-val"), "75");
+    assert.strictEqual(ring.classList.contains("is-unknown"), false);
+    assert.strictEqual(menuSub.textContent, "75%");
+    assert.ok(navBtn.title.includes("agy") && navBtn.title.includes("75%") && !navBtn.title.includes(lang === "en" ? "fallback" : "兜底"));
 
-    // Expanded panel for error agent
-    assert.ok(bodyHtml.includes('class="qp-ctx-hint is-unavailable"') && bodyHtml.includes('data-quota-ctx-reason="error"'), lang + ": active hint must use frameless muted unavailable style");
-    assert.ok(bodyHtml.includes('class="qa-sec is-unavailable" data-quota-kind="err-gw" data-quota-status="unavailable"'), lang + ": error section must carry muted class and status without stale amber");
-    assert.ok(bodyHtml.includes(lang === "en" ? "Quota unavailable" : "暂未获取到额度"), lang + ": panel must show calm unavailable headline");
-    assert.ok(bodyHtml.includes('href="https://console.example.com/quota"'), lang + ": error section must retain safe external console link");
-    assert.ok(bodyHtml.includes('class="qa-err-detail" data-quota-err-detail="true"') && bodyHtml.includes("HTTP 503 Service Unavailable"), lang + ": specific error reason must be demoted to secondary detail");
-    assert.ok(!bodyHtml.includes("javascript:alert"), lang + ": unsafe link on degraded-503 must still be rejected");
-
-    // Degraded with 503 error note is also classified as muted error (not 无周期额度 / 无额度)
-    const sumDeg503 = TQ.summarizeQuota(threeSnap, nowMs, { kind: "degraded-503", source: "router" });
-    assert.strictEqual(sumDeg503.muted, true, lang + ": degraded agent with 503 note must classify as muted error");
-    assert.strictEqual(sumDeg503.unavailableKind, "error");
-    assert.strictEqual(sumDeg503.shortLabel, lang === "en" ? "Unavailable" : "暂未获取");
-
-    // Verify zero 0% / 无额度 in tooltip when snapshot has ONLY error agents (no exhausted sibling)
-    const errOnlySnap = { updated_at: "2026-11-28T10:00:00Z", agents: [threeSnap.agents[0]] };
-    TQ.onEvent(errOnlySnap);
-    assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota") && !navBtn.title.includes("0%"), lang + ": error-only tooltip must never say 无额度/No quota/0%, got " + navBtn.title);
-    assert.ok(!getTEl("#qp-body").innerHTML.includes('data-quota-over-alert="true"'), lang + ": error-only snapshot must NOT show red over-limit alert banner");
-    assert.ok(!getTEl("#qp-body").innerHTML.includes('data-quota-stale="true"'), lang + ": error-only row must NOT flash amber stale badge");
-    // Global view with only error agent stays muted & calm
-    TQ.setContext({ kind: "", model: "", source: "" });
-    assert.strictEqual(getTEl("#nav-quota-ring").classList.contains("is-unavailable"), true, lang + ": global all-error must render muted ring");
-    assert.ok(getTEl("#nav-quota").title.includes(lang === "en" ? "Quota unavailable" : "暂未获取到额度"));
-    assert.ok(!getTEl("#nav-quota").title.includes("无额度") && !getTEl("#nav-quota").title.includes("No quota") && !getTEl("#nav-quota").title.includes("0%"));
-
-    // State 2: Genuine no-rolling-quota plan (distinct from error and distinct from 0% exhausted)
-    TQ.onEvent({ updated_at: "2026-11-28T10:00:00Z", agents: [threeSnap.agents[0], threeSnap.agents[2]] });
-    TQ.setContext({ kind: "api-gw", model: "model-y", source: "router" });
-    assert.strictEqual(ring.classList.contains("is-unknown"), true, lang + ": no-rolling ring must be dashed unknown");
-    assert.strictEqual(ring.classList.contains("is-unavailable"), false, lang + ": no-rolling ring must NOT use error-muted class");
-    assert.strictEqual(ring.classList.contains("is-exhausted"), false);
-    assert.strictEqual(navBtn.classList.contains("is-quota-muted"), false);
-    assert.strictEqual(menuSub.classList.contains("is-muted"), false);
-    assert.strictEqual(menuSub.textContent, lang === "en" ? "No window" : "无周期额度");
-    assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota") && !navBtn.title.includes("0%"));
-    assert.ok(getTEl("#qp-body").innerHTML.includes('href="https://billing.example.com/usage"'), lang + ": non-rolling degraded agent must also preserve safe external link");
-
-    // State 3: Truly exhausted 0% (explicit red ring + alert banner + 0% bar)
+    // True 0% exhausted on active engine (explicit red ring + alert banner + 0% bar)
     TQ.onEvent(threeSnap);
     TQ.setContext({ kind: "exhausted-gw", model: "core", source: "router" });
+    TQ.open(navBtn);
+    assert.strictEqual(navBtn.hidden, false, lang + ": active 0% exhausted must show #nav-quota");
+    assert.strictEqual(navBtn.classList.contains("is-quota-fallback"), false);
     assert.strictEqual(ring.classList.contains("is-exhausted"), true, lang + ": true 0% must activate exhausted danger ring");
     assert.strictEqual(ring.classList.contains("is-unknown"), false);
     assert.strictEqual(ring.classList.contains("is-unavailable"), false);
@@ -2179,6 +2206,104 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     assert.strictEqual(menuSub.textContent, lang === "en" ? "Min 0%" : "最低 0%");
     assert.ok(navBtn.title.includes(lang === "en" ? "Quota exhausted" : "额度已用尽") && navBtn.title.includes("0%"));
     assert.ok(getTEl("#qp-body").innerHTML.includes('data-quota-over-alert="true"'), lang + ": true 0% must render pinned over-limit alert");
+
+    // ─── Scenario B: Current engine unavailable (503 / degraded-503 / non-rolling), other engine valid -> fallback ───
+    TQ.onEvent(validAndErrSnap);
+    TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
+    const fbBodyHtml = getTEl("#qp-body").innerHTML;
+    assert.strictEqual(navBtn.hidden, false, lang + ": fallback must keep #nav-quota visible");
+    assert.strictEqual(railBtn.hidden, false, lang + ": fallback must keep #rail-quota visible");
+    assert.strictEqual(navBtn.classList.contains("is-quota-fallback"), true, lang + ": fallback must mark #nav-quota");
+    assert.strictEqual(railBtn.classList.contains("is-quota-fallback"), true, lang + ": fallback must mark #rail-quota");
+    assert.strictEqual(ring.classList.contains("is-unknown"), false, lang + ": fallback ring must show valid percentage");
+    assert.strictEqual(ring.classList.contains("is-exhausted"), false, lang + ": healthy fallback must NOT look exhausted");
+    assert.strictEqual(ring.style.getPropertyValue("--q-val"), "75");
+    assert.strictEqual(railRing.style.getPropertyValue("--q-val"), "75");
+    assert.strictEqual(menuSub.textContent, lang === "en" ? "Fallback agy 75%" : "兜底 agy 75%");
+    assert.strictEqual(menuSub.classList.contains("is-fallback"), true);
+    assert.strictEqual(navBtn.getAttribute("aria-label"), navBtn.title);
+    assert.ok(
+      navBtn.title.includes(lang === "en" ? "Quota unavailable for Upstream Gateway" : "Upstream Gateway 暂未获取到额度") &&
+        navBtn.title.includes(lang === "en" ? "Showing fallback" : "兜底展示") &&
+        navBtn.title.includes("agy") &&
+        navBtn.title.includes("75%"),
+      lang + ": fallback tooltip must disclose active error + fallback engine, got: " + navBtn.title,
+    );
+    assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota"), lang + ": fallback tooltip must never say 无额度/No quota");
+    assert.ok(fbBodyHtml.includes('class="qp-ctx-hint is-unavailable"') && fbBodyHtml.includes('data-quota-ctx-reason="error"') && fbBodyHtml.includes('data-quota-ctx-fallback="agy"'), lang + ": panel must show frameless muted unavailable hint with fallback attr");
+    assert.ok(fbBodyHtml.includes('class="qa-sec is-unavailable" data-quota-kind="err-gw" data-quota-status="unavailable"'), lang + ": error section must carry muted class without stale amber");
+    assert.ok(fbBodyHtml.includes('href="https://console.example.com/quota"'), lang + ": error section must retain safe external console link");
+    assert.ok(fbBodyHtml.includes('class="qa-err-detail" data-quota-err-detail="true"') && fbBodyHtml.includes("HTTP 503 Service Unavailable"), lang + ": specific error reason must be demoted to secondary detail");
+    assert.ok(!fbBodyHtml.includes("javascript:alert"), lang + ": unsafe link on degraded-503 must still be rejected");
+
+    // Degraded with 503 note also falls back cleanly and preserves error unavailableKind
+    const sumDeg503Fb = TQ.summarizeQuota(validAndErrSnap, nowMs, { kind: "degraded-503", source: "router" });
+    assert.strictEqual(sumDeg503Fb.fallback, true);
+    assert.strictEqual(sumDeg503Fb.fallbackKind, "agy");
+    assert.strictEqual(sumDeg503Fb.unavailableKind, "error");
+    assert.strictEqual(sumDeg503Fb.activeMuted, true);
+    assert.strictEqual(sumDeg503Fb.shortLabel, lang === "en" ? "Fallback agy 75%" : "兜底 agy 75%");
+
+    // Exhausted fallback (current engine 503, only other valid engine is 0% exhausted) clearly distinguishes fallback exhaustion from active engine
+    const sumErrExhaustedFb = TQ.summarizeQuota(threeSnap, nowMs, { kind: "err-gw", model: "model-x", source: "router" });
+    assert.strictEqual(sumErrExhaustedFb.fallback, true);
+    assert.strictEqual(sumErrExhaustedFb.fallbackKind, "exhausted-gw");
+    assert.strictEqual(sumErrExhaustedFb.level, "exhausted");
+    assert.ok(
+      sumErrExhaustedFb.tooltip.includes(lang === "en" ? "Quota unavailable for Upstream Gateway" : "Upstream Gateway 暂未获取到额度") &&
+        sumErrExhaustedFb.tooltip.includes(lang === "en" ? "Fallback exhausted" : "兜底额度已用尽") &&
+        sumErrExhaustedFb.tooltip.includes("exhausted-gw"),
+      lang + ": exhausted fallback tooltip must attribute 0% to fallback engine, got: " + sumErrExhaustedFb.tooltip,
+    );
+
+    // ─── Scenario C: NO engine has any valid numeric quota -> hide empty dashed ring triggers ───
+    // C1. Only error agents
+    const errOnlySnap = { updated_at: "2026-11-28T10:00:00Z", agents: [threeSnap.agents[0], threeSnap.agents[1]] };
+    TQ.onEvent(errOnlySnap);
+    TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
+    assert.strictEqual(navBtn.hidden, true, lang + ": all-error must hide #nav-quota empty dashed ring");
+    assert.strictEqual(railBtn.hidden, true, lang + ": all-error must hide #rail-quota empty dashed ring");
+    assert.strictEqual(ring.classList.contains("is-unknown"), true);
+    assert.strictEqual(ring.classList.contains("is-unavailable"), true);
+    assert.strictEqual(ring.classList.contains("is-exhausted"), false, lang + ": error ring must NEVER be exhausted red");
+    assert.strictEqual(menuSub.classList.contains("is-muted"), true, lang + ": maintenance sub must carry muted class");
+    assert.strictEqual(menuSub.classList.contains("is-exhausted"), false);
+    assert.strictEqual(menuSub.textContent, lang === "en" ? "Unavailable" : "暂未获取");
+    const errSum = TQ.summarizeQuota(errOnlySnap, nowMs, { kind: "err-gw", model: "model-x", source: "router" });
+    assert.strictEqual(errSum.known, false);
+    assert.strictEqual(errSum.fallback, false);
+    assert.strictEqual(errSum.summary, lang === "en" ? "Quota unavailable for Upstream Gateway" : "Upstream Gateway 暂未获取到额度");
+    assert.ok(!errSum.summary.includes("无额度") && !errSum.summary.includes("No quota") && !errSum.summary.includes("0%"));
+    assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota") && !navBtn.title.includes("0%"));
+    assert.ok(!getTEl("#qp-body").innerHTML.includes('data-quota-over-alert="true"'), lang + ": error-only snapshot must NOT show red over-limit alert banner");
+    assert.ok(!getTEl("#qp-body").innerHTML.includes('data-quota-stale="true"'), lang + ": error-only row must NOT flash amber stale badge");
+
+    // Global view with only error agents also hides footer/rail ring triggers & stays calm
+    TQ.setContext({ kind: "", model: "", source: "" });
+    assert.strictEqual(navBtn.hidden, true, lang + ": global all-error must hide #nav-quota");
+    assert.strictEqual(railBtn.hidden, true, lang + ": global all-error must hide #rail-quota");
+    assert.strictEqual(ring.classList.contains("is-unavailable"), true);
+    assert.ok(navBtn.title.includes(lang === "en" ? "Quota unavailable" : "暂未获取到额度"));
+    assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota") && !navBtn.title.includes("0%"));
+
+    // C2. Only non-rolling API/gateway + error agents (zero valid numeric windows) -> hidden triggers, calm non-muted short label
+    TQ.onEvent({ updated_at: "2026-11-28T10:00:00Z", agents: [threeSnap.agents[0], threeSnap.agents[2]] });
+    TQ.setContext({ kind: "api-gw", model: "model-y", source: "router" });
+    assert.strictEqual(navBtn.hidden, true, lang + ": all-non-numeric must hide #nav-quota");
+    assert.strictEqual(railBtn.hidden, true, lang + ": all-non-numeric must hide #rail-quota");
+    assert.strictEqual(ring.classList.contains("is-unknown"), true);
+    assert.strictEqual(ring.classList.contains("is-unavailable"), false, lang + ": no-rolling must NOT use error-muted class");
+    assert.strictEqual(menuSub.classList.contains("is-muted"), false);
+    assert.strictEqual(menuSub.textContent, lang === "en" ? "No window" : "无周期额度");
+    assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota") && !navBtn.title.includes("0%"));
+    assert.ok(getTEl("#qp-body").innerHTML.includes('href="https://billing.example.com/usage"'), lang + ": non-rolling degraded agent must preserve safe external link");
+
+    // C3. Completely empty snapshot -> hidden triggers, "View" / "查看" entry in maintenance menu
+    TQ.onEvent({ updated_at: "2026-11-28T10:00:00Z", agents: [] });
+    TQ.setContext({ kind: "", model: "", source: "" });
+    assert.strictEqual(navBtn.hidden, true, lang + ": empty snapshot must hide #nav-quota");
+    assert.strictEqual(railBtn.hidden, true, lang + ": empty snapshot must hide #rail-quota");
+    assert.strictEqual(menuSub.textContent, lang === "en" ? "View" : "查看");
   }
 
   runThreeStateVM("zh");
@@ -2204,8 +2329,11 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     toast() {},
   });
   setImmediate(() => {
-    FQ.open(getFEl("#nav-quota"));
-    assert.strictEqual(getFEl("#nav-quota-ring").classList.contains("is-unavailable"), true, "initial 503 fetch must render muted dashed ring");
+    assert.strictEqual(getFEl("#nav-quota").hidden, true, "initial 503 fetch must hide #nav-quota empty dashed ring");
+    assert.strictEqual(getFEl("#rail-quota").hidden, true, "initial 503 fetch must hide #rail-quota empty dashed ring");
+    FQ.open();
+    assert.strictEqual(getFEl("#quota-popover").classList.contains("pos-manual"), true, "initial 503 open must position safely without visible ring anchor");
+    assert.strictEqual(getFEl("#nav-quota-ring").classList.contains("is-unavailable"), true);
     assert.strictEqual(getFEl("#nav-quota-ring").classList.contains("is-exhausted"), false);
     assert.ok(getFEl("#nav-quota").title.includes("暂未获取到额度") && !getFEl("#nav-quota").title.includes("无额度"));
     const failBody = getFEl("#qp-body").innerHTML;
