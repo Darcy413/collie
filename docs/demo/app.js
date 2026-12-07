@@ -34479,6 +34479,28 @@
     const dispM = m ? (typeof friendlyModelDisplay === "function" ? friendlyModelDisplay(m, { kind: k, keepEffortInName: true }).name || m : m) : "";
     return dispM ? `${eng} · ${dispM}` : `${eng} · ${tx("set.routerFallbackDefaultModel", "默认模型")}`;
   }
+  function routerFallbackModelBaseKey(raw) {
+    let s = String(raw || "").trim();
+    if (!s) return "";
+    if (s.includes("/") && !/\s\/\s/.test(s)) {
+      const parts = s.split("/").filter(Boolean);
+      if (parts.length >= 2) s = parts[parts.length - 1];
+    }
+    s = s.replace(/\[[^\]]*\]/g, " ").trim();
+    for (let i = 0; i < 6; i++) {
+      const prev = s;
+      s = s.replace(/\s*\((off|none|minimal|low|medium|high|xhigh|max|ultra|auto|thinking)\)\s*$/i, "").trim();
+      const tm = s.match(/[-:_](off|none|minimal|low|medium|high|xhigh|max|ultra|auto|thinking)$/i);
+      if (tm && tm.index > 0) s = s.slice(0, tm.index).trim();
+      if (s === prev) break;
+    }
+    return s
+      .toLowerCase()
+      .replace(/[\s._:]+/g, "-")
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "");
+  }
   async function fillRouterFallback(form) {
     const fbSel = form && form.router_fallback;
     if (!fbSel) return;
@@ -34516,11 +34538,16 @@
     const defModelText = tx("set.routerFallbackDefaultModel", "默认模型");
     let html = `<option value="" data-sub="${esc(offSub)}" ${want === "" ? "selected" : ""}>${esc(offLabel)}</option>`;
 
-    // Group 1: same-engine alternative models.
+    // Group 1: same-engine alternative models (excluding same-baseModel thinking variants).
     const sameOpts = [];
     const curGlyph = routerFallbackGlyph(curKind);
     const curEngLabel = routerFallbackEngineLabel(curKind);
-    if (curModel) {
+    const curDefaultModel = String(curModelsInfo?.default || "").trim();
+    const curDefaultBase = routerFallbackModelBaseKey(curDefaultModel);
+    const curBase = routerFallbackModelBaseKey(curModel || curDefaultModel);
+    const seenBaseModels = new Set();
+    if (curBase) seenBaseModels.add(curBase);
+    if (curModel && (!curDefaultBase || curDefaultBase !== curBase)) {
       const defVal = encodeRouterFallback(curKind, "");
       if (!seenVals.has(defVal)) {
         seenVals.add(defVal);
@@ -34531,9 +34558,12 @@
     for (const m of curList) {
       const mid = String(m && m.id || "").trim();
       if (!mid || mid === curModel) continue;
+      const mBase = routerFallbackModelBaseKey(mid) || routerFallbackModelBaseKey(m && m.label);
+      if (mBase && seenBaseModels.has(mBase)) continue;
       const val = encodeRouterFallback(curKind, mid);
       if (seenVals.has(val)) continue;
       seenVals.add(val);
+      if (mBase) seenBaseModels.add(mBase);
       const disp = friendlyCatalogModelName(m) || mid;
       const sub = disp && disp !== mid ? mid : "";
       sameOpts.push(`<option value="${esc(val)}" data-glyph="${esc(curGlyph)}"${sub ? ` data-sub="${esc(sub)}"` : ""} ${want === val ? "selected" : ""}>${esc(curEngLabel)} · ${esc(disp)}</option>`);

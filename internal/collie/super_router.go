@@ -1116,6 +1116,12 @@ var agentErrRe = regexp.MustCompile(`(?i)(` + agentFatalErrPattern + `|^[\W]*(�
 // warning for a fatal API error.
 var agentWarnRe = regexp.MustCompile(`(?i)^[\W]*⚠(?:[\s:：\-—–·•|│\[\(【（]*(?:warn(?:ing)?\b|警告)|.*(?:is no longer available\.?\s+using\b|falling back to\b))`)
 
+// agentWarnHardAPIErrRe matches explicit HTTP/API/RPC crash headers that must
+// still be caught even when prefixed by "⚠ Warning" (e.g. "⚠ Warning: API Error: 529 overloaded"
+// or a "└ unexpected status 429 ..." continuation), while preventing broad prose
+// in agentFatalErrRe from overriding non-fatal warnings.
+var agentWarnHardAPIErrRe = regexp.MustCompile(`(?i)(?:\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿|└|├|│|╰|┃)?\s*api error\s*[:：]|unexpected status\s+\d{3}\b|rpc error\s+-32000\b)`)
+
 // isAgentErrLine reports whether a single terminal line looks like a fatal
 // agent/API error rather than normal output, tool JSON stdout, or a non-fatal
 // CLI warning.
@@ -1127,11 +1133,11 @@ func isAgentErrLine(line string) bool {
 	if looksLikeToolJSONLine(stripToolOutputPrefix(l)) {
 		return false
 	}
+	if agentWarnRe.MatchString(l) {
+		return agentWarnHardAPIErrRe.MatchString(l)
+	}
 	if agentFatalErrRe.MatchString(l) {
 		return true
-	}
-	if agentWarnRe.MatchString(l) {
-		return false
 	}
 	return agentErrRe.MatchString(l)
 }
@@ -1146,8 +1152,8 @@ func isWarnContinuation(s string) bool {
 }
 
 // routerScreenError scans the router's recent screen output after our last
-// prompt and returns the first fatal agent/API error block, skipping non-fatal
-// CLI warnings and their tree-indented continuation lines.
+// prompt and returns the first fatal agent/API error block, skipping tool
+// output, code/diff lines, and non-fatal CLI warnings with their continuation lines.
 func routerScreenError(screen string) string {
 	lines := strings.Split(screen, "\n")
 	// Only look at what the agent printed after our prompt, never at the event text itself.
@@ -1157,30 +1163,10 @@ func routerScreenError(screen string) string {
 			start = i + 1
 		}
 	}
-	for i := start; i < len(lines); i++ {
-		l := strings.TrimSpace(lines[i])
-		if l == "" {
-			continue
-		}
-		if isCollieRelayOrMetaLine(l) || isToolCallHeaderLine(l) || isDetectorSourceOrGrepLine(l) {
-			continue
-		}
-		if agentWarnRe.MatchString(l) && !agentFatalErrRe.MatchString(l) {
-			for i+1 < len(lines) {
-				next := strings.TrimSpace(lines[i+1])
-				if !isWarnContinuation(next) || agentFatalErrRe.MatchString(next) {
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if !isAgentErrLine(l) {
-			continue
-		}
+	formatErrBlock := func(idx int, first string) string {
 		// Messages wrap in the terminal: keep following lines of the same block.
-		msg := l
-		for j := i + 1; j < len(lines) && j <= i+3; j++ {
+		msg := first
+		for j := idx + 1; j < len(lines) && j <= idx+3; j++ {
 			next := strings.TrimSpace(lines[j])
 			if next == "" || strings.HasPrefix(next, "─") || strings.HasPrefix(next, "✻") || strings.HasPrefix(next, "Error ID") {
 				break
@@ -1191,6 +1177,33 @@ func routerScreenError(screen string) string {
 			msg = string(r[:240]) + "…"
 		}
 		return msg
+	}
+	for i := start; i < len(lines); i++ {
+		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		if isCollieRelayOrMetaLine(l) || isToolCallHeaderLine(l) || isDetectorSourceOrGrepLine(l) ||
+			isToolOutputLine(l) || isCodeOrDiffLine(l) {
+			continue
+		}
+		if agentWarnRe.MatchString(l) && !agentWarnHardAPIErrRe.MatchString(l) {
+			for i+1 < len(lines) {
+				next := strings.TrimSpace(lines[i+1])
+				if !isWarnContinuation(next) {
+					break
+				}
+				if agentWarnHardAPIErrRe.MatchString(next) {
+					return formatErrBlock(i+1, next)
+				}
+				i++
+			}
+			continue
+		}
+		if !isAgentErrLine(l) {
+			continue
+		}
+		return formatErrBlock(i, l)
 	}
 	return ""
 }
@@ -1278,11 +1291,22 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		// from short backoff retries: skip all 3 retries immediately and either
 		// auto-switch to the configured fallback or present one-click switch
 		// options synced across Web UI and Feishu.
+		quotaMismatch := false
 		if exhausted, reset := classifyRouterQuotaError(msg); exhausted {
-			sp.handleRouterQuotaExhausted(ctx, pane, msg, reset)
-			return
+			sp.mu.Lock()
+			curKind, curModel := sp.activeRouterTargetLocked()
+			sp.mu.Unlock()
+			if sp.confirmRouterQuotaErrorMatchesActivePool(curKind, curModel, msg) {
+				sp.handleRouterQuotaExhausted(ctx, pane, msg, reset)
+				return
+			}
+			quotaMismatch = true
+			log.Printf("router quota error mismatch with active pool (%s/%s), downgrading to backoff retry: %s", curKind, curModel, msg)
 		}
 		class := classifyRouterTurnError(msg)
+		if quotaMismatch && class == routerErrPermanent {
+			class = routerErrServerTransient
+		}
 		sp.mu.Lock()
 		if class != routerErrPermanent {
 			waits := sp.routerRetryScheduleLocked(class)
