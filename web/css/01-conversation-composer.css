@@ -1907,13 +1907,42 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .avatar { width: var(--say-av, 26px); height: var(--say-av, 26px); border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; background: var(--bg); margin-top: 2px; }
 .avatar img { display: block; width: 20px; height: 20px; }
 
-/* The floating reaction bar sits in the whitespace below its own message.
-   Keep consecutive Collie continuations tighter than speaker turns (32px vs
-   34px human→Collie and 40px Collie→human/new group) while leaving clearly
-   more breathing room below the 21–25px floating bar than intra-message
-   prose→receipt spacing (6px). Margins are static, so desktop hover reveals
-   the bar without any layout shift. */
-#v-collie .thread > .say.cont { margin-top: calc(32px - var(--thread-gap)); }
+/* Consecutive same-run Collie turns stay frameless (zero bubble, zero meta row,
+   zero left-rail anchor) and separate with breathing whitespace plus a 1px
+   body-column-aligned fading hairline that never cuts across the avatar rail.
+   Desktop keeps 27px above the hairline (clearing the 21px floating .msg-acts
+   bar with 6px headroom so hover/focus/reaction pills never touch the line)
+   and 17px padding-top below (1px hairline + 16px air). Margins are static so
+   hover reveals .msg-acts with zero layout shift and zero divider flicker. */
+#v-collie .thread > .say:not(.working-row) + .say.cont {
+  --say-cont-pt: 17px;
+  margin-top: calc(27px - var(--thread-gap));
+  padding-top: var(--say-cont-pt);
+}
+#v-collie .thread > .say:not(.working-row) + .say.cont::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(var(--say-av, 26px) + var(--say-gap, 12px));
+  right: 0;
+  height: 1px;
+  background: linear-gradient(to right, var(--line) 0%, var(--line) 68%, transparent 100%);
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--line-2) 68%, var(--line)) 0%,
+    color-mix(in srgb, var(--line) 82%, transparent) 68%,
+    color-mix(in srgb, var(--line) 16%, transparent) 100%
+  );
+  pointer-events: none;
+}
+#v-collie .thread > .say:not(.working-row) + .say.cont.in-active-thread::before {
+  top: calc(var(--say-cont-pt, 17px) + 4px);
+}
+@media (forced-colors: active) {
+  #v-collie .thread > .say:not(.working-row) + .say.cont::after {
+    background: GrayText;
+  }
+}
 #v-collie .thread > .mine + .say:not(.working-row) { margin-top: calc(34px - var(--thread-gap)); }
 #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),
 #v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(40px - var(--thread-gap)); }
