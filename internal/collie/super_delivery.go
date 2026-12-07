@@ -684,17 +684,60 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		return
 	}
 	sp.mu.Lock()
+	if target == routerName && (sp.handover != nil || sp.dream != nil) {
+		sp.mu.Unlock()
+		return
+	}
+	filtered := make([]*Trigger, 0, len(list))
+	seenID := make(map[string]bool, len(list))
+	for _, t := range list {
+		if t == nil {
+			continue
+		}
+		if t.ID != "" {
+			if seenID[t.ID] {
+				continue
+			}
+			seenID[t.ID] = true
+		}
+		if t.Status != "" && t.Status != "queued" {
+			continue
+		}
+		if len(t.Targets) > 0 && !contains(t.Targets, target) {
+			continue
+		}
+		if target == routerName && t.ID != "" {
+			if sp.routerDelivering[t.ID] || sp.isRouterTriggerHandledLocked(t.ID) {
+				continue
+			}
+		}
+		filtered = append(filtered, t)
+	}
+	list = filtered
+	if len(list) == 0 {
+		sp.mu.Unlock()
+		return
+	}
 	fresh := target == routerName && sp.routerFresh
 	words := sp.st.Settings.ReplyChars
 	promptList := list
 	var routerPane, routerKind, routerSession, routerDir string
 	var wasMidTurn bool
 	var freshRouterTurnBoundary bool
+	var deliverAfterEntryNum int64
+	var reservedRouterIDs []string
 	if target == routerName {
+		if n := len(sp.st.Entries); n > 0 && sp.st.Entries[n-1] != nil {
+			deliverAfterEntryNum = idNum(sp.st.Entries[n-1].ID)
+		}
+		if sp.routerDelivering == nil {
+			sp.routerDelivering = map[string]bool{}
+		}
 		promptList = make([]*Trigger, len(list))
 		for i, t := range list {
-			if t == nil {
-				continue
+			if t.ID != "" {
+				sp.routerDelivering[t.ID] = true
+				reservedRouterIDs = append(reservedRouterIDs, t.ID)
 			}
 			cp := *t
 			if cleanTopic(cp.Topic) == "" {
@@ -730,6 +773,18 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		prevBase = sp.workerBaseline[target]
 	}
 	sp.mu.Unlock()
+	if len(reservedRouterIDs) > 0 {
+		defer func() {
+			sp.mu.Lock()
+			for _, id := range reservedRouterIDs {
+				delete(sp.routerDelivering, id)
+			}
+			if len(sp.routerDelivering) == 0 {
+				sp.notifyPendingUpdateWakeLocked()
+			}
+			sp.mu.Unlock()
+		}()
+	}
 
 	preRouterUserCnt := 0
 	if target == routerName {
@@ -761,35 +816,6 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	}
 	bin := sp.binForTarget(target)
 	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, promptList)
-
-	var deliverAfterEntryNum int64
-	if target == routerName {
-		sp.mu.Lock()
-		if n := len(sp.st.Entries); n > 0 && sp.st.Entries[n-1] != nil {
-			deliverAfterEntryNum = idNum(sp.st.Entries[n-1].ID)
-		}
-		if sp.routerDelivering == nil {
-			sp.routerDelivering = map[string]bool{}
-		}
-		for _, t := range list {
-			if t != nil && t.ID != "" {
-				sp.routerDelivering[t.ID] = true
-			}
-		}
-		sp.mu.Unlock()
-		defer func() {
-			sp.mu.Lock()
-			for _, t := range list {
-				if t != nil && t.ID != "" {
-					delete(sp.routerDelivering, t.ID)
-				}
-			}
-			if len(sp.routerDelivering) == 0 {
-				sp.notifyPendingUpdateWakeLocked()
-			}
-			sp.mu.Unlock()
-		}()
-	}
 
 	err := sp.s.herdr.Prompt(ctx, target, prompt)
 	var he *HerdrError

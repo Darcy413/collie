@@ -808,6 +808,15 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 		return
 	}
 	if a.Status != prev {
+		if prev == workerStatusDone && a.Status == workerStatusIdle {
+			if _, hasAck := sp.workerPendingAck[w.Name]; !hasAck && sp.workerPromptAt[w.Name].IsZero() {
+				// Keep sticky "done" across idle-prompt polls after a closing
+				// `collie report` until a new prompt or turn begins.
+				w.PaneID = a.Pane
+				sp.reconcileWorkerSteadyStateLocked(w, a, now, plan)
+				return
+			}
+		}
 		sp.reconcileWorkerStatusChangeLocked(w, a, prev, now, plan)
 		return
 	}
@@ -996,7 +1005,10 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 	if prev == workerStatusStarting && nextStatus != workerStatusStarting {
 		delete(sp.workerStartupWarned, w.Name)
 	}
-	if prev == workerStatusWorking && (nextStatus == workerStatusDone || nextStatus == workerStatusIdle) {
+	rt, hasPendingReport := sp.workerReportState[w.Name]
+	pendingReportReady := hasPendingReport && !rt.reportAt.IsZero()
+	if (prev == workerStatusWorking || ((prev == workerStatusStarting || prev == workerStatusIdle) && pendingReportReady)) &&
+		(nextStatus == workerStatusDone || nextStatus == workerStatusIdle) {
 		turnAt := sp.workerTurnAt[w.Name]
 		delete(sp.workerPromptAt, w.Name)
 		delete(sp.workerPendingAck, w.Name)
@@ -1074,7 +1086,17 @@ func (sp *Super) reconcileWorkerSteadyStateLocked(w *Worker, a liveAgent, now ti
 		}
 	}
 	if a.Status == "idle" || a.Status == "done" {
-		if asked := sp.workerPromptAt[w.Name]; !asked.IsZero() && now.Sub(asked) >= sp.fastSettleDelay() {
+		if rt, ok := sp.workerReportState[w.Name]; ok && !rt.reportAt.IsZero() &&
+			(a.Status == workerStatusDone || now.Sub(rt.reportAt) >= sp.fastSettleDelay()) {
+			base, hasBase := sp.workerBaseline[w.Name]
+			if !(hasBase && base.resumed && base.deliveredAt.IsZero()) {
+				turnAt := sp.workerTurnAt[w.Name]
+				delete(sp.workerPromptAt, w.Name)
+				delete(sp.workerPendingAck, w.Name)
+				w.PaneID = a.Pane
+				plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt})
+			}
+		} else if asked := sp.workerPromptAt[w.Name]; !asked.IsZero() && now.Sub(asked) >= sp.fastSettleDelay() {
 			turnAt := sp.workerTurnAt[w.Name]
 			delete(sp.workerPromptAt, w.Name)
 			plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt, errorOnly: true})

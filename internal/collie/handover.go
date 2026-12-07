@@ -816,6 +816,21 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 	hNew := &handover{at: time.Now(), kind: kind, session: sess, pane: a.Pane, pct: u.Pct()}
 	sp.mu.Lock()
 	sp.handover = hNew
+	// The old router was verified idle/done and has accepted handover: mark its
+	// already-delivered turn triggers handled and clear active turn state so
+	// finishHandover -> RestartRouter never re-queues or re-delivers them.
+	if len(sp.routerTurnTriggers) > 0 {
+		sp.markRouterTriggersHandledLocked(sp.routerTurnTriggers, sp.now())
+	}
+	sp.routerAskedAt = time.Time{}
+	sp.routerAskedChat = false
+	sp.routerTurnTriggers = nil
+	sp.routerTurnDeliverAfter = nil
+	sp.routerTurnPane = ""
+	sp.routerTurnSession = ""
+	sp.routerTurnPreUserCnt = 0
+	sp.routerPendingAck = nil
+	sp.clearActiveTurnCheckpointLocked()
 	sp.addSilentEntryLocked("event", mainThread, fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct()), "", "info")
 	sp.mu.Unlock()
 	sp.setActiveHandover(hNew)
