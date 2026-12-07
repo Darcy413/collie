@@ -279,7 +279,7 @@
     if (ev.target === dlg) { dlg.close(); return; }
     const copyBtn = ev.target.closest?.("[data-mc-copy]");
     if (copyBtn) {
-      try { await copy(copyBtn.dataset.mcCopy); toast(tx("common.copied", "已复制")); } catch (err) { toast(err.message, "attn"); }
+      try { await copy(copyBtn.dataset.mcCopy); flashCopyButtonOk(copyBtn, 1500); toast(tx("common.copied", "已复制")); } catch (err) { toast(err.message, "attn"); }
       return;
     }
     const gotoBtn = ev.target.closest?.("[data-mc-goto]");
@@ -964,7 +964,7 @@
           onb.copyTimer = setTimeout(() => {
             onb.copiedCli = "";
             try { renderSuper({ force: true }); } catch {}
-          }, 1800);
+          }, 1500);
           try { renderSuper({ force: true }); } catch {}
         } else {
           toast(tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
@@ -980,7 +980,7 @@
           onb.diagTimer = setTimeout(() => {
             onb.copiedDiag = false;
             try { renderSuper({ force: true }); } catch {}
-          }, 1800);
+          }, 1500);
           try { renderSuper({ force: true }); } catch {}
         } else {
           toast(tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");

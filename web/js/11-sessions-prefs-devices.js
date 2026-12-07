@@ -3292,7 +3292,7 @@
     const b = e.target.closest("button");
     if (!b) return;
     try {
-      if (b.dataset.copy) { await copy(b.dataset.copy); toast(tx("common.copied", "已复制")); }
+      if (b.dataset.copy) { await copy(b.dataset.copy); flashCopyButtonOk(b, 1500); toast(tx("common.copied", "已复制")); }
       else if (b.dataset.devRename) { await startDevRename(b.dataset.devRename); }
       else if (b.dataset.devAgentsToggle !== undefined) { toggleDevAgents(b); }
       else if (b.dataset.hubAddToggle !== undefined) { setHubAddOpen(!devHubAddOpen, { focus: true }); }

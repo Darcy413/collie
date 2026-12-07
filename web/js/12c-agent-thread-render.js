@@ -803,10 +803,12 @@
       copyText(payload).then((ok) => {
         if (!ok) return;
         btn.textContent = tx("common.copied", "已复制");
+        btn.classList?.add("is-copied");
         clearTimeout(btn._copyResetTimer);
         btn._copyResetTimer = setTimeout(() => {
           btn.textContent = tx("common.copy", "复制");
-        }, 1200);
+          btn.classList?.remove("is-copied");
+        }, 1500);
       });
     });
   }

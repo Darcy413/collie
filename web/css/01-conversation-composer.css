@@ -514,15 +514,20 @@
 #v-collie .mine:hover .msg-acts, #v-collie .mine .msg.show-time + .msg-acts, #v-collie .mine .msg-acts:focus-within { opacity: 1; visibility: visible; pointer-events: auto; }
 #v-collie .mine .msg.show-time ~ .msg-acts, #v-collie .mine:has(.msg.show-time) > .msg-acts { opacity: 1; visibility: visible; pointer-events: auto; }
 .msg-acts button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: none; color: inherit; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-.msg-acts button:hover { background: var(--bg-2, rgba(127,127,127,.12)); color: var(--fg); }
+.msg-acts button:hover { background: var(--st-tint); color: var(--fg); }
 .msg-acts button:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
 .msg-acts .act-sep { width: 1px; height: 12px; margin: 0 2px; background: var(--line-2); opacity: .72; flex: none; pointer-events: none; }
+.msg-acts button.copy-btn .ic-ok { display: none; stroke-width: 2.1; }
+.msg-acts button.copy-btn[data-copied] { color: var(--ok-fg); background: var(--ok-tint); }
+.msg-acts button.copy-btn[data-copied]:hover { color: var(--ok-fg); background: var(--ok-tint); }
+.msg-acts button.copy-btn[data-copied] .ic-copy { display: none; }
+.msg-acts button.copy-btn[data-copied] .ic-ok { display: block; }
 .msg-acts button.pin-btn svg { stroke-width: 1.6; }
 .msg-acts button.pin-btn .pin-body { fill: transparent; transition: fill .16s ease; }
-.msg-acts button.pin-btn.on { color: var(--pin); }
-.msg-acts button.pin-btn.on:hover { color: var(--fg); }
+.msg-acts button.pin-btn.on { color: var(--pin); background: var(--st-tint); }
+.msg-acts button.pin-btn.on:hover { color: var(--fg); background: var(--st-tint-strong); }
 .msg-acts button.pin-btn.on .pin-body { fill: currentColor; }
-.msg-acts button.focus-btn.active { color: var(--fg); background: var(--bg-3); }
+.msg-acts button.focus-btn.active { color: var(--fg); background: var(--st-tint-strong); }
 .msg-acts svg { width: 15.5px; height: 15.5px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .msg-acts .t { margin-left: 10px; font-size: 12px; font-variant-numeric: tabular-nums; opacity: .82; }
 .msg-acts button.clap-btn {
@@ -544,11 +549,14 @@
 }
 .clap-btn.on {
   gap: 4px;
-  padding: 0 7px 0 5.5px;
-  color: color-mix(in srgb, var(--fg) 84%, var(--fg-2));
+  padding: 0 8.5px 0 7px;
+  border-radius: 999px;
+  color: var(--like-fg);
+  background: var(--like-tint);
 }
 .clap-btn.on:hover {
-  color: var(--fg);
+  color: var(--like-fg-hover);
+  background: var(--like-tint-hover);
 }
 .clap-ico-wrap {
   position: relative;
@@ -580,17 +588,17 @@
   transition: stroke .16s ease;
 }
 .clap-btn.on .clap-ico {
-  stroke-width: 1.4;
+  stroke-width: 1.35;
 }
 .clap-btn.on .clap-ico .clap-body {
   fill: currentColor;
 }
 .clap-btn.on .clap-ico .clap-seam {
-  stroke: var(--bg);
+  stroke: var(--like-seam);
   stroke-width: 1.65;
 }
 .clap-btn.on:hover .clap-ico .clap-seam {
-  stroke: var(--bg-2, var(--bg));
+  stroke: var(--like-seam-hover);
 }
 .clap-n {
   position: relative;
@@ -599,7 +607,7 @@
   justify-content: center;
   height: 15px;
   overflow: clip;
-  font: 500 11.5px/15px var(--sans);
+  font: 550 11.5px/15px var(--sans);
   font-variant-numeric: tabular-nums;
   letter-spacing: -.01em;
   color: inherit;
@@ -623,10 +631,12 @@
   transition: color .14s ease, background-color .14s ease;
 }
 .downvote-btn.on {
-  color: color-mix(in srgb, var(--fg) 76%, var(--fg-2));
+  color: var(--fg-2);
+  background: var(--st-tint);
 }
 .downvote-btn.on:hover {
   color: var(--fg);
+  background: var(--st-tint-strong);
 }
 .dv-ico {
   width: 15px;
@@ -655,11 +665,11 @@
   fill: currentColor;
 }
 .downvote-btn.on .dv-ico .dv-seam {
-  stroke: var(--bg);
+  stroke: var(--st-seam);
   stroke-width: 1.65;
 }
 .downvote-btn.on:hover .dv-ico .dv-seam {
-  stroke: var(--bg-2, var(--bg));
+  stroke: var(--st-seam-hover);
 }
 .msg-acts button.dv-note-btn {
   position: relative;
@@ -876,8 +886,8 @@
   bottom: calc(100% + 4px);
   padding: 2.5px 6px;
   border-radius: 999px;
-  background: var(--fg);
-  color: var(--bg);
+  background: var(--like-fg);
+  color: var(--like-on-solid);
   font: 600 10.5px/1.1 var(--sans);
   font-variant-numeric: tabular-nums;
   letter-spacing: -.01em;
@@ -1045,7 +1055,7 @@
   .msg-acts .t { margin-left: 6px; font-size: 11.5px; line-height: 1; white-space: nowrap; flex-shrink: 0; }
   #v-collie .mine .msg-acts .t { margin: 0 6px 0 0; }
   .msg-acts button.clap-btn { width: auto; min-width: 28px; height: 22px; padding: 0 6px; }
-  .msg-acts button.clap-btn.on { padding: 0 7px 0 6px; }
+  .msg-acts button.clap-btn.on { padding: 0 8px 0 6.5px; border-radius: 999px; }
   .msg-acts button.downvote-btn { width: 28px; min-width: 28px; height: 22px; padding: 0; }
   .msg-acts button.dv-note-btn { width: auto; min-inline-size: 28px; height: 22px; min-block-size: 22px; padding: 0 6px; font-size: 12px; }
   .msg-acts button.dv-note-btn::after { content: ""; position: absolute; inset: -7px -2px; }
@@ -1152,11 +1162,11 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 .msg-acts .copy-open-btn.is-copied :is(.co-ico, .co-ext) { opacity: .72; }
 .msg-acts .copy-open-btn:is(:hover, :focus-visible),
-.msg-acts .copy-open-btn.is-copied:is(:hover, :focus-visible),
-.msg-acts .copy-open-btn.is-just-copied { background: var(--bg-2); border-color: var(--line-2); color: var(--fg); }
+.msg-acts .copy-open-btn.is-copied:is(:hover, :focus-visible) { background: var(--bg-2); border-color: var(--line-2); color: var(--fg); }
+.msg-acts .copy-open-btn.is-just-copied { background: var(--ok-tint); border-color: transparent; color: var(--ok-fg); font-weight: 550; }
 .msg-acts .copy-open-btn:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
 .msg-acts .copy-open-btn.is-copied:is(:hover, :focus-visible) :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg-2); }
-.msg-acts .copy-open-btn.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
+.msg-acts .copy-open-btn.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--ok-fg); }
 .msg-acts .copy-open-btn .co-ico { width: 13px; height: 13px; flex: none; transition: color .14s ease, opacity .14s ease; }
 .td-copy-open { gap: 3px; color: var(--fg-2); font-weight: 500; white-space: nowrap; }
 .td-copy-open .co-ico { width: 12.5px; height: 12.5px; flex: none; transition: color .14s ease, opacity .14s ease; }
@@ -1164,11 +1174,11 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .td-copy-open.is-copied { color: color-mix(in oklab, var(--fg-3) 78%, transparent); font-weight: 450; }
 .td-copy-open.is-copied :is(.co-ico, .co-ext) { opacity: .72; }
 .td-copy-open:is(:hover, :focus-visible),
-.td-copy-open.is-copied:is(:hover, :focus-visible),
-.td-copy-open.is-just-copied { color: var(--fg); }
+.td-copy-open.is-copied:is(:hover, :focus-visible) { color: var(--fg); }
+.td-copy-open.is-just-copied { color: var(--ok-fg); background: var(--ok-tint); }
 .td-copy-open:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
-.td-copy-open.is-copied:is(:hover, :focus-visible) :is(.co-ico, .co-ext),
-.td-copy-open.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
+.td-copy-open.is-copied:is(:hover, :focus-visible) :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
+.td-copy-open.is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--ok-fg); }
 .reply-opts.reply-check-co {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   min-block-size: 30px; margin: -2px 0 4px;
@@ -1193,15 +1203,17 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 .reply-check-co .copy-open-btn.is-copied :is(.co-ico, .co-ext) { opacity: .72; }
 .reply-check-co .copy-open-btn:not(.is-check-primary):is(:hover, :focus-visible),
-.reply-check-co .copy-open-btn.is-copied:not(.is-check-primary):is(:hover, :focus-visible),
-.reply-check-co .copy-open-btn:not(.is-check-primary).is-just-copied {
+.reply-check-co .copy-open-btn.is-copied:not(.is-check-primary):is(:hover, :focus-visible) {
   background: var(--bg-2); border-color: var(--line-2); color: var(--fg);
+}
+.reply-check-co .copy-open-btn:not(.is-check-primary).is-just-copied {
+  background: var(--ok-tint); border-color: transparent; color: var(--ok-fg); font-weight: 550;
 }
 .reply-check-co .copy-open-btn:not(.is-check-primary):is(:hover, :focus-visible) :is(.co-ico, .co-ext),
 .reply-check-co .copy-open-btn.is-copied:not(.is-check-primary):is(:hover, :focus-visible) :is(.co-ico, .co-ext) {
   opacity: 1; color: var(--fg-2);
 }
-.reply-check-co .copy-open-btn:not(.is-check-primary).is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--fg); }
+.reply-check-co .copy-open-btn:not(.is-check-primary).is-just-copied :is(.co-ico, .co-ext) { opacity: 1; color: var(--ok-fg); }
 .reply-check-co .copy-open-btn.is-check-primary {
   gap: 5px;
   min-block-size: 30px; padding: 5px 12px 5px 10px;
@@ -1305,9 +1317,14 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .reply-check-co .copy-open-btn.is-check-primary { border: 2px solid ButtonText; background: ButtonFace; color: ButtonText; box-shadow: none; }
   .reply-ack-inline { border: 1px solid transparent; color: ButtonText; }
   .reply-ack-inline:focus-visible { outline-color: Highlight; }
-  .downvote-btn.on { color: Highlight; }
+  .clap-btn.on { color: Highlight; background: transparent; outline: 1px solid Highlight; }
+  .clap-btn.on .clap-ico .clap-seam { stroke: Canvas; }
+  .downvote-btn.on { color: Highlight; background: transparent; outline: 1px solid Highlight; }
   .downvote-btn.on .dv-ico .dv-seam { stroke: Canvas; }
+  .msg-acts button.copy-btn[data-copied] { color: Highlight; background: transparent; outline: 1px solid Highlight; }
   .msg-acts button.pin-btn.on, .pin-ind { color: Highlight; }
+  .msg-acts button.pin-btn.on { background: transparent; outline: 1px solid Highlight; }
+  .msg-acts button.focus-btn.active { outline: 1px solid Highlight; }
   .msg-acts button.dv-note-btn { color: LinkText; }
   .msg-acts button.dv-note-btn:focus-visible,
   #v-collie :is(a.re[href], button.re):focus-visible { outline-color: Highlight; }
@@ -1418,14 +1435,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   #v-collie .thread > .say + .tools {
     margin-top: calc(24px - var(--thread-gap));
   }
-  .msg-acts button:not(.focus-btn.active):hover {
+  .msg-acts button:not(.clap-btn.on, .downvote-btn.on, .pin-btn.on, .focus-btn.active, .copy-btn[data-copied], .copy-open-btn):hover {
     background: none;
-  }
-  .msg-acts button:not(.clap-btn.on, .downvote-btn.on, .pin-btn.on, .focus-btn.active, .copy-open-btn):hover {
     color: inherit;
   }
-  .msg-acts button:not(.copy-open-btn):active {
-    background: var(--bg-2, rgba(127, 127, 127, .14));
+  .msg-acts button:not(.clap-btn.on, .downvote-btn.on, .pin-btn.on, .focus-btn.active, .copy-btn[data-copied], .copy-open-btn):active {
+    background: var(--st-tint);
     color: var(--fg);
   }
   .msg-acts button.pin-btn.on:active {
@@ -1734,10 +1749,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 .reply-opts.reply-picked { margin: -2px 0 6px; }
 .reply-picked-tag {
-  display: inline-flex; align-items: flex-start; gap: 5px;
+  display: inline-flex; align-items: flex-start; gap: 6px;
   max-inline-size: 100%; padding: 4px 11px 4px 9px;
-  border: 1px solid var(--line); border-radius: 14px;
-  background: var(--bg-2); color: var(--fg-2);
+  border: 0; border-radius: 999px;
+  background: var(--st-tint); color: var(--fg-2);
   font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere;
   transition: opacity .16s ease;
   animation: reply-picked-in .18s ease-out;
@@ -1745,12 +1760,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .reply-picked.is-sending .reply-picked-tag { opacity: .68; }
 .reply-picked-tag svg {
   width: 13px; height: 13px; flex: none; margin-top: 2.5px;
-  stroke: var(--ok); stroke-width: 2.1; fill: none;
+  stroke: var(--ok-fg); stroke-width: 2.1; fill: none;
   stroke-linecap: round; stroke-linejoin: round;
 }
 .reply-picked-text { min-width: 0; }
 .reply-picked-lbl { color: var(--fg-3); }
-.reply-picked-val { color: var(--fg-2); font-weight: 500; }
+.reply-picked-val { color: var(--fg); font-weight: 500; }
 @keyframes reply-picked-in {
   from { opacity: 0; transform: translateY(-2px) scale(.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -2353,12 +2368,14 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   min-inline-size: 26px; min-block-size: 26px; padding: 0 4px; border-radius: 6px;
   border: 1px solid transparent; background: transparent; color: var(--fg-2); cursor: pointer;
 }
-.router-auth-note .ra-copy:hover { color: var(--fg); background: var(--bg); border-color: var(--attn-line); }
+.router-auth-note .ra-copy:hover { color: var(--fg); background: var(--st-tint); border-color: transparent; }
+.router-auth-note .ra-copy[data-copied] { color: var(--ok-fg); background: var(--ok-tint); border-color: transparent; }
 .router-auth-note .ra-copy:focus-visible { outline: 2px solid var(--attn); outline-offset: 2px; }
 .router-auth-note .ra-copy svg { width: 14px; height: 14px; }
 .router-auth-note .ra-copy-tip {
   font-size: 11.5px; color: var(--attn); opacity: 0; pointer-events: none; transition: opacity .15s ease; white-space: nowrap;
 }
+.router-auth-note .ra-copy[data-copied] + .ra-copy-tip { color: var(--ok-fg); }
 .router-auth-note .ra-copy:is([data-copied], [data-failed]) + .ra-copy-tip { opacity: 1; }
 .router-auth-note .ra-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
 .router-auth-note .ask-login-retry { margin-left: 0; }

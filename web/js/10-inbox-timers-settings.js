@@ -2647,7 +2647,7 @@
       await api(`/api/super/timers/${t.dataset.delTimer}/delete`, { method: "POST", body: {} }).catch((err) => toast(err.message));
       loadAuto();
     } else if (t.dataset.copy) {
-      await copy(t.dataset.copy); toast(tx("common.copied", "已复制"));
+      await copy(t.dataset.copy); flashCopyButtonOk(t, 1500); toast(tx("common.copied", "已复制"));
     }
   });
 
