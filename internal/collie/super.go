@@ -1467,11 +1467,21 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 	// #t17087: a new option card that duplicates an open card in the same
 	// thread auto-supersedes the older one(s) before the snapshot is served.
 	supersededIDs := sp.supersedeDuplicatesOnWriteLocked(e)
-	// #t23607: once the human follows up in the same named topic and Collie
-	// replies substantively to progress it, older open --opt cards in that
-	// same topic recede automatically even past 5 minutes or across interleaved
-	// topics (cross-topic cards and pure --check items are never touched).
-	progressedRecededIDs := sp.recedeTopicProgressedOptionsLocked(e, now)
+	var topicSupersededIDs, progressedRecededIDs []string
+	if len(opts) > 0 {
+		// Same-topic option iteration: when Collie posts a newer --opt card in
+		// a named topic after human progression (regular follow-up or a <=5m
+		// burst-inverted user turn), upgrade older open/receded --opt cards in
+		// that same topic to "superseded" pointing to this new card.
+		topicSupersededIDs = sp.supersedeTopicProgressedOptionsLocked(e, now)
+	} else {
+		// #t23607: once the human follows up in the same named topic and Collie
+		// replies substantively without --opt to progress it, older open --opt
+		// cards in that same topic recede automatically even past 5 minutes or
+		// across interleaved topics (cross-topic cards and pure --check items
+		// are never touched).
+		progressedRecededIDs = sp.recedeTopicProgressedOptionsLocked(e, now)
+	}
 	seenURL := sp.seenURL
 	eCopy := *e
 	if cleanTopic(eCopy.Topic) == "" && effectiveTopic != "" {
@@ -1489,16 +1499,25 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 		link := sp.resolveJumpLink(seenURL, "")
 		go sp.integrations.SendReply(context.Background(), &eCopy, link)
 	}
-	if (len(supersededIDs) > 0 || len(progressedRecededIDs) > 0) && sp.db != nil {
+	if (len(supersededIDs) > 0 || len(topicSupersededIDs) > 0 || len(progressedRecededIDs) > 0) && sp.db != nil {
 		// Persist the supersession/recede receipts promptly (the 2s flush loop
 		// is a backstop).
 		sp.flush()
 	}
-	if len(supersededIDs) > 0 && sp.integrations != nil {
-		summary := "相同选项组已被更新的重复提问自动顶替"
-		for _, id := range supersededIDs {
-			id := id
-			go sp.integrations.SyncResolved(context.Background(), id, summary, "")
+	if sp.integrations != nil {
+		if len(supersededIDs) > 0 {
+			summary := "相同选项组已被更新的重复提问自动顶替"
+			for _, id := range supersededIDs {
+				id := id
+				go sp.integrations.SyncResolved(context.Background(), id, summary, "")
+			}
+		}
+		if len(topicSupersededIDs) > 0 {
+			summary := "已被同话题更新的选项提问自动顶替"
+			for _, id := range topicSupersededIDs {
+				id := id
+				go sp.integrations.SyncResolved(context.Background(), id, summary, "")
+			}
 		}
 	}
 	var warn string
