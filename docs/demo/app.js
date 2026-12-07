@@ -70804,6 +70804,7 @@
         $("#login").hidden = true;
         $("#app").hidden = false;
         setMode(mode);
+        window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
         booted = false;
         view = undefined;
         route();
@@ -70963,7 +70964,7 @@
   function resolveShareCardContext(entryId) {
     const id = String(entryId || "").trim();
     if (!id) return null;
-    const all = chatEntries();
+    const all = allKnownEntries();
     const target = all.find((x) => x?.id === id) || findChatEntryById(id);
     if (!target) return null;
     const visible = all.filter((e) => e && (e.role === "user" || e.role === "collie") && !isHiddenSuperEntry(e));
@@ -70977,7 +70978,7 @@
       entries: visible,
       thread,
       topic,
-      assistantName: assistantDisplayName(),
+      assistantName: identityDisplayName(),
       userLabel: tx("share.userSelf", "我"),
     };
   }

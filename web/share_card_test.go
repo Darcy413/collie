@@ -865,6 +865,127 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   assert.equal(appSrc.includes('.share-btn[data-share]'), true, "in-place action bar patchers sync .share-btn i18n labels");
   assert.equal(appSrc.includes('class="td-act" data-share="'), true, "thread drawer exposes restrained share action");
 
+  // ─── 7b. Regression guard: paintedFromCache early init & resolveShareCardContext symbol resolution in assembled app.js ───
+  {
+    // SWR cache-paint path must wire __collieShareCard.init before /api/super completes
+    const cacheStart = appSrc.indexOf("let paintedFromCache = false;");
+    const cacheEnd = appSrc.indexOf("paintedFromCache = true;", cacheStart);
+    assert.equal(cacheStart >= 0 && cacheEnd > cacheStart, true, "app.js contains SWR paintedFromCache boot block");
+    const cacheBlock = appSrc.slice(cacheStart, cacheEnd);
+    assert.equal(
+      cacheBlock.includes("window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast })"),
+      true,
+      "paintedFromCache path initializes __collieShareCard before /api/super completes"
+    );
+
+    // Extract full resolveShareCardContext(...) function source from assembled app.js
+    const sigIdx = appSrc.indexOf("function resolveShareCardContext(");
+    assert.equal(sigIdx >= 0, true, "assembled app.js defines resolveShareCardContext");
+    const bodyOpen = appSrc.indexOf("{", sigIdx);
+    assert.equal(bodyOpen > sigIdx, true, "resolveShareCardContext has opening brace");
+    let depth = 0;
+    let bodyClose = -1;
+    let quote = "";
+    for (let i = bodyOpen; i < appSrc.length; i++) {
+      const ch = appSrc[i];
+      if (quote) {
+        if (ch === "\\") { i++; continue; }
+        if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "\x60") { quote = ch; continue; }
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) { bodyClose = i; break; }
+      }
+    }
+    assert.equal(bodyClose > bodyOpen, true, "resolveShareCardContext has balanced closing brace");
+    const fnSrc = appSrc.slice(sigIdx, bodyClose + 1);
+    const fnBody = appSrc.slice(bodyOpen + 1, bodyClose);
+
+    assert.equal(fnBody.includes("assistantDisplayName"), false, "resolveShareCardContext must not call non-existent assistantDisplayName");
+    assert.equal(fnBody.includes("identityDisplayName()"), true, "resolveShareCardContext uses identityDisplayName()");
+    assert.equal(fnBody.includes("allKnownEntries()"), true, "resolveShareCardContext reads allKnownEntries() to preserve thread-drawer history context");
+    assert.equal(fnBody.includes("chatEntries()"), false, "resolveShareCardContext does not rely on viewport-only chatEntries()");
+
+    const isDefinedInApp = (name) => {
+      const escName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const fnDeclRe = new RegExp("\\b(?:async\\s+)?function\\s+" + escName + "\\s*\\(");
+      const varDeclRe = new RegExp("\\b(?:const|let|var)\\s+" + escName + "\\s*=");
+      return fnDeclRe.test(appSrc) || varDeclRe.test(appSrc);
+    };
+
+    const requiredHelpers = [
+      "allKnownEntries",
+      "findChatEntryById",
+      "isHiddenSuperEntry",
+      "computeReplyThreads",
+      "entryKey",
+      "threadTitleFromText",
+      "threadEntryPlainText",
+      "identityDisplayName",
+      "tx",
+    ];
+    for (const helper of requiredHelpers) {
+      assert.equal(fnBody.includes(helper + "("), true, "resolveShareCardContext references " + helper + "()");
+      assert.equal(isDefinedInApp(helper), true, "assembled app.js defines " + helper + " referenced by resolveShareCardContext");
+    }
+
+    // Catch any future bare callee inside resolveShareCardContext that lacks a definition in assembled app.js
+    const strippedBody = fnBody
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/[^\n]*/g, " ")
+      .replace(/(["'\x60])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
+    const jsBuiltinsAndKeywords = new Set([
+      "if", "for", "while", "switch", "catch", "return", "function", "typeof",
+      "String", "Number", "Boolean", "Array", "Object", "Map", "Set", "Math", "Date", "JSON", "RegExp", "Error", "Promise",
+      "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURIComponent", "decodeURIComponent",
+    ]);
+    const calleeRe = /(?:^|[^.\w$])([A-Za-z_$][\w$]*)\s*\(/g;
+    let m;
+    while ((m = calleeRe.exec(strippedBody)) !== null) {
+      const callee = m[1];
+      if (jsBuiltinsAndKeywords.has(callee)) continue;
+      assert.equal(isDefinedInApp(callee), true, "bare callee " + callee + "() inside resolveShareCardContext must be defined in assembled app.js");
+    }
+
+    // Smoke-execute extracted resolveShareCardContext with a tdEntries-only historical thread
+    const tdHistory = [
+      { id: "td-1", role: "user", at: "2026-12-07T01:00:00.000Z", text: "历史话题抽屉里的原始提问" },
+      { id: "td-2", role: "collie", at: "2026-12-07T01:01:00.000Z", re: { entry: "td-1" }, text: "仅存在于 tdEntries 的历史回复" },
+    ];
+    const resolvedCtx = vm.runInNewContext(
+      fnSrc + "; resolveShareCardContext('td-2');",
+      {
+        String,
+        allKnownEntries: () => tdHistory,
+        findChatEntryById: (id) => tdHistory.find((x) => x.id === id) || null,
+        isHiddenSuperEntry: () => false,
+        computeReplyThreads: (list) => ({
+          allMsgToRoot: new Map(list.map((e) => [e.id, "td-1"])),
+          allThreads: new Map([["td-1", { title: "历史抽屉话题", list }]]),
+        }),
+        entryKey: (e) => e.id,
+        threadTitleFromText: (s, fb) => s || fb,
+        threadEntryPlainText: (e) => e.text || "",
+        identityDisplayName: () => "Buddy",
+        tx: (_k, zh) => zh,
+      }
+    );
+    assert.equal(resolvedCtx !== null, true, "resolveShareCardContext resolves tdEntries-only entry");
+    assert.equal(resolvedCtx.target.id, "td-2", "resolved target matches clicked entry");
+    assert.equal(resolvedCtx.entries.length, 2, "resolved entries include paired history from allKnownEntries()");
+    assert.equal(resolvedCtx.thread?.title, "历史抽屉话题", "resolved thread preserves drawer thread context");
+    assert.equal(resolvedCtx.assistantName, "Buddy", "resolved assistantName comes from identityDisplayName()");
+
+    // Verify share-card modal opens cleanly with the resolved context
+    const tdEnv = createShareEnv({ lang: "zh" });
+    tdEnv.api.init({ getContext: () => resolvedCtx, toast: () => {} });
+    assert.equal(tdEnv.api.open("td-2"), true, "share-card opens cleanly with resolveShareCardContext output");
+    assert.equal(tdEnv.api._test.state.contextMode, "with-q", "tdEntries-only reply preserves with-q paired question mode");
+  }
+
   // ─── 8. Public-repo hygiene: zero external CDN links or unexpected URLs in share card assets ───
   const urlsInJs = shareSrc.match(/https?:\/\/[^\s"'\x60)]+/g) || [];
   assert.equal(urlsInJs.every((u) => u === "https://github.com/lihuanyu0w0/collie"), true, "share-card.js references only the public open-source GitHub repo URL");
