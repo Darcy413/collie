@@ -110,12 +110,17 @@ func normalizeThreadID(t string) string {
 }
 
 // optionCardOpenLocked reports whether e is a Collie option card that still
-// awaits a human action. Caller holds sp.mu.
+// awaits a human action (including softly receded cards whose buttons remain
+// clickable so they can cleanly upgrade to superseded when a newer card
+// replaces them). Caller holds sp.mu.
 func (sp *Super) optionCardOpenLocked(e *Entry) bool {
-	if e == nil || e.Role != "collie" || e.ID == "" || len(e.Options) == 0 {
+	if e == nil || e.Role != "collie" || e.ID == "" || len(cleanOptions(e.Options)) == 0 {
 		return false
 	}
-	if e.Pick != nil || sp.st.Dismissed[e.ID] {
+	if sp.st.Dismissed[e.ID] {
+		return false
+	}
+	if e.Pick != nil && e.Pick.State != PickStateReceded {
 		return false
 	}
 	return true
@@ -151,7 +156,10 @@ func (sp *Super) markSupersededLocked(e *Entry, newerID string, at time.Time) bo
 	for _, x := range sp.st.Entries {
 		if x != nil && x != e && x.ID != newerID && x.Pick != nil &&
 			x.Pick.State == PickStateSuperseded && x.Pick.By == e.ID {
-			x.Pick.By = newerID
+			pk := *x.Pick
+			pk.By = newerID
+			x.Pick = &pk
+			sp.persistEntryMutationLocked(x)
 		}
 	}
 	return true
