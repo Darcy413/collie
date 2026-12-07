@@ -1224,23 +1224,30 @@
     j.lastSH = sc.scrollHeight;
     j.lastCH = sc.clientHeight;
     j.rearmedFlash = false;
+    j.corrCount = 0;
+    j.consecCorrSign = 0;
+    j.lastCorrSign = 0;
+    j.reversals = 0;
+    const MAX_SETTLE_CORRECTIONS = 6;
     const startAt = performance.now();
     const hardCapAt = startAt + Math.max(baseMaxMs, 2200);
 
-    const finish = () => {
+    const finish = (skipAdjust = false) => {
       if (activeJump !== j) return;
       if (seq === jumpSeq && view === "collie" && sc.isConnected) {
         if (isKbFlipActive()) clearKbFlip();
-        const hit = document.querySelector(sel);
-        if (hit) {
-          const want = measureJumpTargetTop(sc, hit);
-          const drift = Math.abs(want - sc.scrollTop);
-          if (drift > 2) {
-            markProgrammaticScroll(180);
-            sc.scrollTop = want;
-            if (drift > 32 && !j.rearmedFlash) {
-              j.rearmedFlash = true;
-              triggerJumpFlash(targetId, sourceId, { focus: false });
+        if (!skipAdjust) {
+          const hit = document.querySelector(sel);
+          if (hit) {
+            const want = measureJumpTargetTop(sc, hit);
+            const drift = Math.abs(want - sc.scrollTop);
+            if (drift > 2) {
+              markProgrammaticScroll(180);
+              sc.scrollTop = want;
+              if (drift > 32 && !j.rearmedFlash) {
+                j.rearmedFlash = true;
+                triggerJumpFlash(targetId, sourceId, { focus: false });
+              }
             }
           }
         }
@@ -1281,11 +1288,28 @@
       const ch = sc.clientHeight;
       const st = sc.scrollTop;
       const want = measureJumpTargetTop(sc, hit);
-      const drift = Math.abs(want - st);
-      const geomChanged = sh !== j.lastSH || ch !== j.lastCH;
+      const delta = want - st;
+      const drift = Math.abs(delta);
+      const viewportChanged = ch !== j.lastCH;
+      const geomChanged = sh !== j.lastSH || viewportChanged;
       j.lastSH = sh;
       j.lastCH = ch;
+      if (viewportChanged) {
+        j.consecCorrSign = 0;
+        j.lastCorrSign = 0;
+        j.reversals = 0;
+      }
       if (drift > 2) {
+        const sign = delta > 0 ? 1 : -1;
+        const consecReversed = !viewportChanged && j.consecCorrSign !== 0 && sign !== j.consecCorrSign;
+        if (!viewportChanged && j.lastCorrSign !== 0 && sign !== j.lastCorrSign) j.reversals++;
+        if (consecReversed || j.reversals >= 2 || j.corrCount >= MAX_SETTLE_CORRECTIONS) {
+          finish(true);
+          return;
+        }
+        j.corrCount++;
+        j.consecCorrSign = sign;
+        j.lastCorrSign = sign;
         markProgrammaticScroll(200);
         sc.scrollTop = want;
         captureViewScroll("collie", null, navCur);
@@ -1298,10 +1322,13 @@
         if (typeof requestAnimationFrame === "function" && performance.now() < hardCapAt) {
           j.raf = requestAnimationFrame(runCheck);
         }
-      } else if (geomChanged) {
-        captureViewScroll("collie", null, navCur);
-        updateSuperJump();
-        armQuiet(minQuietMs);
+      } else {
+        j.consecCorrSign = 0;
+        if (geomChanged) {
+          captureViewScroll("collie", null, navCur);
+          updateSuperJump();
+          armQuiet(minQuietMs);
+        }
       }
     };
 
@@ -1458,36 +1485,42 @@
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
     if (switchedWindow) {
       const want0 = measureJumpTargetTop(sc, m);
-      const reduced = prefersReducedMotion();
-      const glide0 = reduced ? 0 : Math.min(SMART_SCROLL_GLIDE_PX, 120);
-      const pre0 = Math.max(0, want0 - glide0);
       markProgrammaticScroll(240);
-      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: pre0, behavior: "auto" });
-      else sc.scrollTop = pre0;
-      if (!reduced && typeof requestAnimationFrame === "function") {
+      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want0, behavior: "auto" });
+      else sc.scrollTop = want0;
+      if (!prefersReducedMotion() && typeof requestAnimationFrame === "function") {
         await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        if (seq !== jumpSeq) return;
+        if (isKbFlipActive()) clearKbFlip();
+        const landed = document.querySelector(sel) || m;
+        if (landed) {
+          const want1 = measureJumpTargetTop(sc, landed);
+          if (Math.abs(want1 - sc.scrollTop) > 2) {
+            markProgrammaticScroll(200);
+            if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want1, behavior: "auto" });
+            else sc.scrollTop = want1;
+          }
+        }
       }
+    } else {
+      const want = measureJumpTargetTop(sc, m);
+      await smartScrollCollie(sc, want, {
+        isCanceled: () => seq !== jumpSeq,
+        remeasureTarget: () => {
+          if (isKbFlipActive()) clearKbFlip();
+          const cur = document.querySelector(sel);
+          return cur ? measureJumpTargetTop(sc, cur) : null;
+        },
+      });
       if (seq !== jumpSeq) return;
       if (isKbFlipActive()) clearKbFlip();
-      m = document.querySelector(sel) || m;
-    }
-    const want = measureJumpTargetTop(sc, m);
-    await smartScrollCollie(sc, want, {
-      isCanceled: () => seq !== jumpSeq,
-      remeasureTarget: () => {
-        if (isKbFlipActive()) clearKbFlip();
-        const cur = document.querySelector(sel);
-        return cur ? measureJumpTargetTop(sc, cur) : null;
-      },
-    });
-    if (seq !== jumpSeq) return;
-    if (isKbFlipActive()) clearKbFlip();
-    const settledHit = document.querySelector(sel);
-    if (settledHit) {
-      const want2 = measureJumpTargetTop(sc, settledHit);
-      if (Math.abs(want2 - sc.scrollTop) > 2) {
-        markProgrammaticScroll(200);
-        sc.scrollTop = want2;
+      const settledHit = document.querySelector(sel);
+      if (settledHit) {
+        const want2 = measureJumpTargetTop(sc, settledHit);
+        if (Math.abs(want2 - sc.scrollTop) > 2) {
+          markProgrammaticScroll(200);
+          sc.scrollTop = want2;
+        }
       }
     }
     captureViewScroll("collie", null, navCur);

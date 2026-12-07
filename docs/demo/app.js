@@ -6461,6 +6461,7 @@
       cancelActiveJump();
       cancelCollieLayoutLock();
       cancelInitialAnchor();
+      if (typeof cancelFoldRevealScroll === "function") cancelFoldRevealScroll(viewScroller("collie"));
       clearKbFlip();
       if (flushParked && typeof flushParkedSuperRows === "function") flushParkedSuperRows();
       this.releaseBottomStick({ clearRestore: true, cancelRAF: true });
@@ -14374,23 +14375,30 @@
     j.lastSH = sc.scrollHeight;
     j.lastCH = sc.clientHeight;
     j.rearmedFlash = false;
+    j.corrCount = 0;
+    j.consecCorrSign = 0;
+    j.lastCorrSign = 0;
+    j.reversals = 0;
+    const MAX_SETTLE_CORRECTIONS = 6;
     const startAt = performance.now();
     const hardCapAt = startAt + Math.max(baseMaxMs, 2200);
 
-    const finish = () => {
+    const finish = (skipAdjust = false) => {
       if (activeJump !== j) return;
       if (seq === jumpSeq && view === "collie" && sc.isConnected) {
         if (isKbFlipActive()) clearKbFlip();
-        const hit = document.querySelector(sel);
-        if (hit) {
-          const want = measureJumpTargetTop(sc, hit);
-          const drift = Math.abs(want - sc.scrollTop);
-          if (drift > 2) {
-            markProgrammaticScroll(180);
-            sc.scrollTop = want;
-            if (drift > 32 && !j.rearmedFlash) {
-              j.rearmedFlash = true;
-              triggerJumpFlash(targetId, sourceId, { focus: false });
+        if (!skipAdjust) {
+          const hit = document.querySelector(sel);
+          if (hit) {
+            const want = measureJumpTargetTop(sc, hit);
+            const drift = Math.abs(want - sc.scrollTop);
+            if (drift > 2) {
+              markProgrammaticScroll(180);
+              sc.scrollTop = want;
+              if (drift > 32 && !j.rearmedFlash) {
+                j.rearmedFlash = true;
+                triggerJumpFlash(targetId, sourceId, { focus: false });
+              }
             }
           }
         }
@@ -14431,11 +14439,28 @@
       const ch = sc.clientHeight;
       const st = sc.scrollTop;
       const want = measureJumpTargetTop(sc, hit);
-      const drift = Math.abs(want - st);
-      const geomChanged = sh !== j.lastSH || ch !== j.lastCH;
+      const delta = want - st;
+      const drift = Math.abs(delta);
+      const viewportChanged = ch !== j.lastCH;
+      const geomChanged = sh !== j.lastSH || viewportChanged;
       j.lastSH = sh;
       j.lastCH = ch;
+      if (viewportChanged) {
+        j.consecCorrSign = 0;
+        j.lastCorrSign = 0;
+        j.reversals = 0;
+      }
       if (drift > 2) {
+        const sign = delta > 0 ? 1 : -1;
+        const consecReversed = !viewportChanged && j.consecCorrSign !== 0 && sign !== j.consecCorrSign;
+        if (!viewportChanged && j.lastCorrSign !== 0 && sign !== j.lastCorrSign) j.reversals++;
+        if (consecReversed || j.reversals >= 2 || j.corrCount >= MAX_SETTLE_CORRECTIONS) {
+          finish(true);
+          return;
+        }
+        j.corrCount++;
+        j.consecCorrSign = sign;
+        j.lastCorrSign = sign;
         markProgrammaticScroll(200);
         sc.scrollTop = want;
         captureViewScroll("collie", null, navCur);
@@ -14448,10 +14473,13 @@
         if (typeof requestAnimationFrame === "function" && performance.now() < hardCapAt) {
           j.raf = requestAnimationFrame(runCheck);
         }
-      } else if (geomChanged) {
-        captureViewScroll("collie", null, navCur);
-        updateSuperJump();
-        armQuiet(minQuietMs);
+      } else {
+        j.consecCorrSign = 0;
+        if (geomChanged) {
+          captureViewScroll("collie", null, navCur);
+          updateSuperJump();
+          armQuiet(minQuietMs);
+        }
       }
     };
 
@@ -14608,36 +14636,42 @@
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
     if (switchedWindow) {
       const want0 = measureJumpTargetTop(sc, m);
-      const reduced = prefersReducedMotion();
-      const glide0 = reduced ? 0 : Math.min(SMART_SCROLL_GLIDE_PX, 120);
-      const pre0 = Math.max(0, want0 - glide0);
       markProgrammaticScroll(240);
-      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: pre0, behavior: "auto" });
-      else sc.scrollTop = pre0;
-      if (!reduced && typeof requestAnimationFrame === "function") {
+      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want0, behavior: "auto" });
+      else sc.scrollTop = want0;
+      if (!prefersReducedMotion() && typeof requestAnimationFrame === "function") {
         await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        if (seq !== jumpSeq) return;
+        if (isKbFlipActive()) clearKbFlip();
+        const landed = document.querySelector(sel) || m;
+        if (landed) {
+          const want1 = measureJumpTargetTop(sc, landed);
+          if (Math.abs(want1 - sc.scrollTop) > 2) {
+            markProgrammaticScroll(200);
+            if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want1, behavior: "auto" });
+            else sc.scrollTop = want1;
+          }
+        }
       }
+    } else {
+      const want = measureJumpTargetTop(sc, m);
+      await smartScrollCollie(sc, want, {
+        isCanceled: () => seq !== jumpSeq,
+        remeasureTarget: () => {
+          if (isKbFlipActive()) clearKbFlip();
+          const cur = document.querySelector(sel);
+          return cur ? measureJumpTargetTop(sc, cur) : null;
+        },
+      });
       if (seq !== jumpSeq) return;
       if (isKbFlipActive()) clearKbFlip();
-      m = document.querySelector(sel) || m;
-    }
-    const want = measureJumpTargetTop(sc, m);
-    await smartScrollCollie(sc, want, {
-      isCanceled: () => seq !== jumpSeq,
-      remeasureTarget: () => {
-        if (isKbFlipActive()) clearKbFlip();
-        const cur = document.querySelector(sel);
-        return cur ? measureJumpTargetTop(sc, cur) : null;
-      },
-    });
-    if (seq !== jumpSeq) return;
-    if (isKbFlipActive()) clearKbFlip();
-    const settledHit = document.querySelector(sel);
-    if (settledHit) {
-      const want2 = measureJumpTargetTop(sc, settledHit);
-      if (Math.abs(want2 - sc.scrollTop) > 2) {
-        markProgrammaticScroll(200);
-        sc.scrollTop = want2;
+      const settledHit = document.querySelector(sel);
+      if (settledHit) {
+        const want2 = measureJumpTargetTop(sc, settledHit);
+        if (Math.abs(want2 - sc.scrollTop) > 2) {
+          markProgrammaticScroll(200);
+          sc.scrollTop = want2;
+        }
       }
     }
     captureViewScroll("collie", null, navCur);
@@ -40741,6 +40775,34 @@
     }, { capture: true, passive: true });
   }
 
+  function setDetailsOpenProgrammatic(det, wantOpen) {
+    if (!det) return false;
+    const next = !!wantOpen;
+    if (!!det.open === next) return false;
+    if (det._progToggleTimer) {
+      clearTimeout(det._progToggleTimer);
+      det._progToggleTimer = 0;
+    }
+    det._programmaticToggle = true;
+    det.open = next;
+    if (det._programmaticToggle && typeof setTimeout === "function") {
+      det._progToggleTimer = setTimeout(() => {
+        det._progToggleTimer = 0;
+        det._programmaticToggle = false;
+      }, 0);
+    }
+    return true;
+  }
+  function consumeProgrammaticToggle(det) {
+    if (!det || !det._programmaticToggle) return false;
+    det._programmaticToggle = false;
+    if (det._progToggleTimer) {
+      clearTimeout(det._progToggleTimer);
+      det._progToggleTimer = 0;
+    }
+    return true;
+  }
+
   function cancelFoldRevealScroll(sc) {
     if (!sc || typeof sc._foldRevealCancel !== "function") return;
     const fn = sc._foldRevealCancel;
@@ -42634,13 +42696,14 @@
         det.classList?.remove?.("is-restored-open", "is-opening-prep", "is-closing");
       }
       if (det.classList?.contains?.("compact-sep")) {
+        const wasProgrammatic = consumeProgrammaticToggle(det);
         const ck = det.dataset?.compactKey;
         if (ck) {
           if (!el._openCompactKeys) el._openCompactKeys = new Set();
           if (det.open) el._openCompactKeys.add(ck);
           else el._openCompactKeys.delete(ck);
         }
-        if (det.open && !det._programmaticToggle) {
+        if (det.open && !wasProgrammatic) {
           scrollExpandedFoldIntoView(el, det, det.querySelector?.("summary") || det);
         }
         return;
@@ -42658,12 +42721,13 @@
       }
       const st = ensureTlState(el);
       if (det.classList?.contains?.("tl-step-det")) {
+        const wasProgrammatic = consumeProgrammaticToggle(det);
         const sid = det.dataset?.detStep;
         if (!sid) return;
         if (det.open) {
           if (det.classList?.contains?.("is-closing")) return;
           syncStepDetOpenState(el, det, true);
-          if (!det._programmaticToggle && !det.classList?.contains?.("is-restored-open")) {
+          if (!wasProgrammatic && !det.classList?.contains?.("is-restored-open")) {
             scrollExpandedFoldIntoView(el, det, det.querySelector?.("summary.tl-step-sum") || det);
           }
         } else {
@@ -43703,9 +43767,7 @@
               dirtyNodes?.push(curBody);
             }
             if ((curOpen || nextDet.open) && !curClosing && !curDet.open) {
-              curDet._programmaticToggle = true;
-              curDet.open = true;
-              queueMicrotask(() => { curDet._programmaticToggle = false; });
+              setDetailsOpenProgrammatic(curDet, true);
             }
           } else if (curEl.innerHTML !== nextEl.innerHTML) {
             cancelStepDetAnim(curDet);
@@ -44038,9 +44100,7 @@
             dirtyNodes?.push(curBody);
           }
           if (curOpen) {
-            curChild._programmaticToggle = true;
-            curChild.open = true;
-            queueMicrotask(() => { curChild._programmaticToggle = false; });
+            setDetailsOpenProgrammatic(curChild, true);
           }
         } else if ((k.startsWith("rty:") || k.startsWith("err:")) && curChild.classList?.contains?.("tl-sys-note") && nextChild.classList?.contains?.("tl-sys-note")) {
           if (curChild.className !== nextChild.className) curChild.className = nextChild.className;
@@ -50686,9 +50746,7 @@
       det._richHydrated = true;
       const k = getRichBlockKey(det, "details", "details.md-fold");
       if (k && richUiState.has(k)) {
-        det._programmaticToggle = true;
-        det.open = !!richUiState.get(k);
-        queueMicrotask(() => { det._programmaticToggle = false; });
+        setDetailsOpenProgrammatic(det, !!richUiState.get(k));
       }
     }
   }
@@ -50806,12 +50864,13 @@
   document.addEventListener("toggle", (ev) => {
     const det = ev.target;
     if (!det || det.tagName !== "DETAILS" || !det.classList?.contains("md-fold")) return;
+    const wasProgrammatic = consumeProgrammaticToggle(det);
     const k = getRichBlockKey(det, "details", "details.md-fold");
     if (k) setRichUiState(k, !!det.open);
     if (det.closest?.("#super-thread")) compensateCollieAsyncAnchor(det);
     if (det.open) {
       hydrateRichContent(det, { forceSync: true });
-      if (!det._programmaticToggle) {
+      if (!wasProgrammatic && !activeJump) {
         const threadEl = det.closest?.(".thread");
         if (threadEl) scrollExpandedFoldIntoView(threadEl, det, det.querySelector?.("summary") || det);
       }

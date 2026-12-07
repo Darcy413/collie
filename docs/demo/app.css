@@ -2080,16 +2080,6 @@ html.is-idle .working-row .wk-t {
 .thread > .tools + .msg, .thread > .tools + .say { margin-top: calc(22px - var(--thread-gap)); }
 #super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }
 #super-thread > .event { contain: layout style paint; }
-@supports (content-visibility: auto) and (overflow-anchor: auto) and (contain-intrinsic-size: auto none auto 7rem) and (not (-webkit-touch-callout: none)) and (not (hanging-punctuation: first)) {
-  #super-thread > :is(.say, .mine):nth-last-child(n+25):not(.is-layout-parked):not(:has(.rv-html-card)):not(:has(> .msg.flash)):not(:has(.msg.flash)):not(:hover):not(:focus-within):not(.has-claps):not(.has-downvote):not(.has-copy-open):not(.in-active-thread):not(:has(> .msg.show-time)):not(:has(.msg.show-time)):not(:has(.silent-ack-slot.is-revealed)) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto none auto 7rem;
-  }
-  #super-thread > :is(.event):nth-last-child(n+25):not(.is-layout-parked) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto none auto 2.25rem;
-  }
-}
 @supports (content-visibility: hidden) {
   #super-thread > .is-layout-parked {
     content-visibility: hidden;

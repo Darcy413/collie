@@ -2931,9 +2931,7 @@
       det._richHydrated = true;
       const k = getRichBlockKey(det, "details", "details.md-fold");
       if (k && richUiState.has(k)) {
-        det._programmaticToggle = true;
-        det.open = !!richUiState.get(k);
-        queueMicrotask(() => { det._programmaticToggle = false; });
+        setDetailsOpenProgrammatic(det, !!richUiState.get(k));
       }
     }
   }
@@ -3051,12 +3049,13 @@
   document.addEventListener("toggle", (ev) => {
     const det = ev.target;
     if (!det || det.tagName !== "DETAILS" || !det.classList?.contains("md-fold")) return;
+    const wasProgrammatic = consumeProgrammaticToggle(det);
     const k = getRichBlockKey(det, "details", "details.md-fold");
     if (k) setRichUiState(k, !!det.open);
     if (det.closest?.("#super-thread")) compensateCollieAsyncAnchor(det);
     if (det.open) {
       hydrateRichContent(det, { forceSync: true });
-      if (!det._programmaticToggle) {
+      if (!wasProgrammatic && !activeJump) {
         const threadEl = det.closest?.(".thread");
         if (threadEl) scrollExpandedFoldIntoView(threadEl, det, det.querySelector?.("summary") || det);
       }

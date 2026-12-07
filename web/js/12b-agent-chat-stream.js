@@ -243,6 +243,34 @@
     }, { capture: true, passive: true });
   }
 
+  function setDetailsOpenProgrammatic(det, wantOpen) {
+    if (!det) return false;
+    const next = !!wantOpen;
+    if (!!det.open === next) return false;
+    if (det._progToggleTimer) {
+      clearTimeout(det._progToggleTimer);
+      det._progToggleTimer = 0;
+    }
+    det._programmaticToggle = true;
+    det.open = next;
+    if (det._programmaticToggle && typeof setTimeout === "function") {
+      det._progToggleTimer = setTimeout(() => {
+        det._progToggleTimer = 0;
+        det._programmaticToggle = false;
+      }, 0);
+    }
+    return true;
+  }
+  function consumeProgrammaticToggle(det) {
+    if (!det || !det._programmaticToggle) return false;
+    det._programmaticToggle = false;
+    if (det._progToggleTimer) {
+      clearTimeout(det._progToggleTimer);
+      det._progToggleTimer = 0;
+    }
+    return true;
+  }
+
   function cancelFoldRevealScroll(sc) {
     if (!sc || typeof sc._foldRevealCancel !== "function") return;
     const fn = sc._foldRevealCancel;
