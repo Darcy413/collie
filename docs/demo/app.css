@@ -14880,6 +14880,16 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 @media (prefers-reduced-motion: reduce) {
   .decision-wrap.is-receded > .reply-opts { transition: none; }
 }
+.reply-opts-aux {
+  flex: 0 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: visible;
+}
 .reply-more-btn {
   display: inline-flex; align-items: center; gap: 5px;
   min-block-size: 32px; padding: 0 11px;
@@ -14967,7 +14977,9 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   }
 }
 .decision-wrap.is-inline-open > .reply-opts,
-.reply-opts:has(> .reply-inline:not([hidden])) {
+.decision-wrap.is-inline-open .reply-opts-aux,
+.reply-opts:has(> .reply-inline:not([hidden])),
+.reply-opts-aux:has(> .reply-inline:not([hidden])) {
   align-items: flex-start;
 }
 .viewer.chatbg:has(.reply-inline:not([hidden])),
@@ -18321,7 +18333,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
     opacity: 1;
   }
   .reply-opts.is-settling .reply-opt:not(.is-chosen),
-  .reply-opts.is-settling .reply-more-btn {
+  .reply-opts.is-settling .reply-more-btn,
+  .reply-opts.is-settling .reply-inline {
     opacity: 0;
     transform: scale(.97);
     transition: opacity 80ms ease-out, transform 80ms ease-out;
