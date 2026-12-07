@@ -307,8 +307,8 @@
   100% { transform: scale(1.65); opacity: 0; }
 }
 @keyframes tl-reveal {
-  from { opacity: 0; transform: translate3d(0, -4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .tl-chev {
@@ -1287,11 +1287,6 @@ button.event.is-dispatch:hover .dl-chev {
 .tl-ticker-clip {
   overflow: hidden;
   min-height: 0;
-  transform: translate3d(0, 0, 0);
-}
-.tl-capsule.is-done > .tl-ticker-shell > .tl-ticker-clip,
-.tl-capsule.is-expanded > .tl-ticker-shell > .tl-ticker-clip {
-  transform: translate3d(0, -4px, 0);
 }
 .tl-ticker-viewport {
   position: relative;
@@ -1436,11 +1431,6 @@ button.event.is-dispatch:hover .dl-chev {
   overflow: hidden;
   min-height: 0;
   min-width: 0;
-  transform: translate3d(0, -4px, 0);
-}
-.tl-step.is-read-group.is-group-open > .tl-det-shell > .tl-det-clip,
-.tl-step-det[open]:not(.is-closing):not(.is-opening-prep) > .tl-det-shell > .tl-det-clip {
-  transform: translate3d(0, 0, 0);
 }
 .read-group-list {
   display: flex;
@@ -1474,12 +1464,12 @@ button.event.is-dispatch:hover .dl-chev {
 
 /* Worker Stream Pure-GPU Entrance Motion & Smooth Collapse (#t21066) */
 @keyframes wd-enter-up {
-  from { opacity: 0; transform: translate3d(0, 4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes wd-enter-down {
-  from { opacity: 0; transform: translate3d(0, -6px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .tl-ticker-shell,
@@ -1487,19 +1477,10 @@ button.event.is-dispatch:hover .dl-chev {
   .tl-det-shell {
     transition: grid-template-rows 220ms var(--ease-out-expo), opacity 180ms ease;
   }
-  .tl-ticker-clip {
-    transition: transform 220ms var(--ease-out-expo);
-  }
-  .tl-det-clip {
-    transition: transform 200ms var(--ease-out-expo);
-  }
   @starting-style {
     .tl-step-det[open]:not(.is-restored-open):not(.is-closing) > .tl-det-shell {
       grid-template-rows: 0fr;
       opacity: 0;
-    }
-    .tl-step-det[open]:not(.is-restored-open):not(.is-closing) > .tl-det-shell > .tl-det-clip {
-      transform: translate3d(0, -4px, 0);
     }
   }
   .turn.is-entering,

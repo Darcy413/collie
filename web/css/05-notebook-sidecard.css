@@ -54,12 +54,12 @@
   padding: 5px 13px 11px;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  opacity: 1; transform: translate3d(0, 0, 0);
+  opacity: 1;
 }
 @supports not (scrollbar-width: none) {
   .np-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
 }
-.notepane.is-hidden .np-body { opacity: 0; transform: translate3d(0, -2px, 0); }
+.notepane.is-hidden .np-body { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   /* Pure GPU compositor transitions (transform / opacity / clip-path only, 0 per-frame layout reflow) */
   .np-sec-panel.is-mode-entering { animation: np-mode-enter 200ms var(--np-ease); }
@@ -71,7 +71,7 @@
       transform 220ms var(--np-ease-close),
       visibility 0ms linear 220ms;
   }
-  .notepane .np-body { transition: opacity 150ms var(--np-ease-close), transform 180ms var(--np-ease-close); }
+  .notepane .np-body { transition: opacity 150ms var(--np-ease-close); }
   .notepane:not(.is-hidden) {
     transition:
       opacity 240ms var(--np-ease),
@@ -79,9 +79,7 @@
       visibility 0ms;
   }
   .notepane:not(.is-hidden) .np-body {
-    transition:
-      opacity 220ms var(--np-ease) 15ms,
-      transform 250ms var(--np-ease) 10ms;
+    transition: opacity 220ms var(--np-ease) 15ms;
   }
   .notepane.is-handoff-in:not(.is-hidden) {
     transition:
@@ -90,18 +88,16 @@
       visibility 0ms;
   }
   .notepane.is-handoff-in:not(.is-hidden) .np-body {
-    transition:
-      opacity 220ms var(--np-ease) 75ms,
-      transform 250ms var(--np-ease) 75ms;
+    transition: opacity 220ms var(--np-ease) 75ms;
   }
 }
 @keyframes np-mode-enter {
-  from { opacity: 0; transform: translate3d(0, 3px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes np-reveal {
-  from { opacity: 0; transform: translate3d(0, -4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @media (min-width: 1360px) {
   .notepane { cursor: pointer; }
@@ -196,7 +192,6 @@
   min-height: 0;
   overflow: hidden;
   opacity: 0;
-  transform: translate3d(0, -3px, 0);
 }
 .np-fold-more { margin-inline: -6px; }
 .np-fold-more > .np-fold-inner { padding-inline: 6px; }
@@ -214,15 +209,14 @@
 .notepane.is-expanded .np-sec-primary .np-fold > .np-fold-inner,
 .np-ref-sec.is-ref-open .np-fold > .np-fold-inner {
   opacity: 1;
-  transform: translate3d(0, 0, 0);
 }
 @media (prefers-reduced-motion: no-preference) {
   .np-fold > .np-fold-inner {
-    transition: opacity 150ms var(--np-ease-close), transform 180ms var(--np-ease-close);
+    transition: opacity 150ms var(--np-ease-close);
   }
   .notepane.is-expanded .np-sec-primary .np-fold > .np-fold-inner,
   .np-ref-sec.is-ref-open .np-fold > .np-fold-inner {
-    transition: opacity 230ms var(--np-ease) var(--stagger, 25ms), transform 260ms var(--np-ease) var(--stagger, 25ms);
+    transition: opacity 230ms var(--np-ease) var(--stagger, 25ms);
   }
   @starting-style {
     .np-more-pill:not([hidden]) {

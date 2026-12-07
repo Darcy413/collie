@@ -749,7 +749,7 @@
     if (typeof curPin.addEventListener === "function") {
       const onEnd = (ev) => {
         if (ev && ev.target && ev.target !== curPin) return;
-        if (ev && ev.propertyName && ev.propertyName !== "grid-template-rows") return;
+        if (ev && ev.propertyName && ev.propertyName !== "opacity") return;
         finish();
       };
       curPin._pinCloseOnEnd = onEnd;

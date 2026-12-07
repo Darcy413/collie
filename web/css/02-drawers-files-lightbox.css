@@ -990,24 +990,24 @@ body.dragging { cursor: col-resize; user-select: none; }
   contain: layout style;
 }
 @keyframes wd-content-reveal {
-  from { opacity: 0; transform: translate3d(0, 5px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes wd-turn-lift {
-  from { opacity: 0; transform: translate3d(0, 3px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes wd-stream-in {
-  from { opacity: 0; transform: translate3d(0, 4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes wd-switch-fade {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 @keyframes wd-switch-lift {
-  from { opacity: 0; transform: translate3d(0, 3px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes wd-skel-out {
   from { opacity: 1; }
@@ -3051,7 +3051,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
   backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   box-shadow: var(--shadow); font-size: 12px; font-weight: 500; color: var(--fg-2);
   white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis;
-  animation: rise .16s ease-out;
+  animation: toast-in .16s ease-out;
 }
 .set-save-state.saving { color: var(--fg-2); }
 .set-save-state.saved { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 34%, var(--line-2)); }

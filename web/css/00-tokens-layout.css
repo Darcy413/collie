@@ -88,13 +88,13 @@
   --st-seam-hover: color-mix(in srgb, var(--fg) 8.8%, var(--bg));
   --st-solid-bg: var(--accent);
   --st-solid-fg: var(--on-accent);
-  /* Layer 2: Emotional & Instant Feedback (Low-sat Micro-Accents) */
-  --like-fg: #b34962;
-  --like-fg-hover: #9a3950;
-  --like-tint: color-mix(in srgb, var(--like-fg) 8.5%, transparent);
-  --like-tint-hover: color-mix(in srgb, var(--like-fg) 13%, transparent);
-  --like-seam: color-mix(in srgb, var(--like-fg) 8.5%, var(--bg));
-  --like-seam-hover: color-mix(in srgb, var(--like-fg) 13%, var(--bg));
+  /* Layer 2: Emotional & Instant Feedback (Sakura Pink Like / Sage Ok / Brick Danger) */
+  --like-fg: #fb7299;
+  --like-fg-hover: #e55b84;
+  --like-tint: rgba(251, 114, 153, 0.11);
+  --like-tint-hover: rgba(251, 114, 153, 0.16);
+  --like-seam: color-mix(in srgb, #fb7299 11%, var(--bg));
+  --like-seam-hover: color-mix(in srgb, #fb7299 16%, var(--bg));
   --like-on-solid: #ffffff;
   --ok-fg: #2f6f52;
   --ok-tint: color-mix(in srgb, var(--ok-fg) 8%, transparent);
@@ -258,12 +258,12 @@
     --st-seam-hover: color-mix(in srgb, var(--fg) 13%, var(--bg));
     --st-solid-bg: #e2e2df;
     --st-solid-fg: #111113;
-    --like-fg: #df92a3;
-    --like-fg-hover: #e8a4b3;
-    --like-tint: color-mix(in srgb, var(--like-fg) 13%, transparent);
-    --like-tint-hover: color-mix(in srgb, var(--like-fg) 19%, transparent);
-    --like-seam: color-mix(in srgb, var(--like-fg) 13%, var(--bg));
-    --like-seam-hover: color-mix(in srgb, var(--like-fg) 19%, var(--bg));
+    --like-fg: #ff85a8;
+    --like-fg-hover: #ff9ab7;
+    --like-tint: rgba(251, 114, 153, 0.16);
+    --like-tint-hover: rgba(251, 114, 153, 0.22);
+    --like-seam: color-mix(in srgb, #fb7299 16%, var(--bg));
+    --like-seam-hover: color-mix(in srgb, #fb7299 22%, var(--bg));
     --like-on-solid: #111113;
     --ok-fg: #76b898;
     --ok-tint: color-mix(in srgb, var(--ok-fg) 12%, transparent);
@@ -374,12 +374,12 @@
   --st-seam-hover: color-mix(in srgb, var(--fg) 13%, var(--bg));
   --st-solid-bg: #e2e2df;
   --st-solid-fg: #111113;
-  --like-fg: #df92a3;
-  --like-fg-hover: #e8a4b3;
-  --like-tint: color-mix(in srgb, var(--like-fg) 13%, transparent);
-  --like-tint-hover: color-mix(in srgb, var(--like-fg) 19%, transparent);
-  --like-seam: color-mix(in srgb, var(--like-fg) 13%, var(--bg));
-  --like-seam-hover: color-mix(in srgb, var(--like-fg) 19%, var(--bg));
+  --like-fg: #ff85a8;
+  --like-fg-hover: #ff9ab7;
+  --like-tint: rgba(251, 114, 153, 0.16);
+  --like-tint-hover: rgba(251, 114, 153, 0.22);
+  --like-seam: color-mix(in srgb, #fb7299 16%, var(--bg));
+  --like-seam-hover: color-mix(in srgb, #fb7299 22%, var(--bg));
   --like-on-solid: #111113;
   --ok-fg: #76b898;
   --ok-tint: color-mix(in srgb, var(--ok-fg) 12%, transparent);

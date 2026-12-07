@@ -13,10 +13,12 @@ import (
 //     actions are always grouped in a full-width wrapping .reply-opts-aux row
 //     inside .reply-opts so Row 1 never mixes in auxiliary triggers or orphans
 //     the delegate chip on a trailing row.
-//  2. Expanding 「补充一句」 morphs in-place inside .reply-opts-aux at the left
-//     edge before .reply-opt-delegate, preserving Row 1 layout, top-aligning
-//     Row 2 (.is-inline-open .reply-opts-aux -> align-items: flex-start), and
-//     retaining DOM identity & textarea focus across SSE patches.
+//  2. Expanding 「补充一句」 hides 「🐾 就决定交给你了」 (both hidden attribute
+//     and CSS fallback) and expands form.reply-inline in-place to fill 100% of
+//     .reply-opts-aux (zero horizontal shift, generous typing room, 0 overflow
+//     on desktop & mobile), while preserving Row 1 layout, DOM identity, and
+//     textarea focus across SSE patches. Closing via × cancel or Esc immediately
+//     restores Row 2 「补充一句」 + 「就决定交给你了」 in original order & style.
 //  3. Receded, settled/answered, single-option/external-approval (no delegate),
 //     quota-switch/--check, mobile narrow (390px), and thread-drawer states
 //     all behave cleanly with zero regressions.
@@ -64,6 +66,13 @@ for (const [label, css] of [["web/app.css", webCss], ["docs/demo/app.css", demoC
     true,
     label + ": open inline input must top-align .reply-opts-aux (with class + :has fallback)"
   );
+  assert.equal(
+    /\.decision-wrap\.is-inline-open\s+\.reply-opt-delegate,\s*\.reply-opts-aux:has\(>\s*\.reply-inline:not\(\[hidden\]\)\)\s*>\s*\.reply-opt-delegate\s*\{\s*display:\s*none;\s*\}/.test(css),
+    true,
+    label + ": open inline input must hide .reply-opt-delegate via class + :has fallback"
+  );
+  const ri = cssRuleBody(css, ".reply-inline");
+  assert.equal(/flex:\s*1\s+1\s+100%/.test(ri) && /width:\s*100%/.test(ri) && /min-width:\s*0/.test(ri) && /max-width:\s*100%/.test(ri), true, label + ": expanded .reply-inline must fill 100% of .reply-opts-aux with zero overflow");
   assert.equal(
     css.includes(".reply-opts.is-settling .reply-opt:not(.is-chosen),")
       && css.includes(".reply-opts.is-settling .reply-more-btn,")
@@ -598,7 +607,7 @@ async function runSuite(label, appSrc, i18nSrc) {
   const chkCard = { id: "echk", role: "collie", text: "手动核对", at: nowIso, check: true };
   assert.equal(T.replyOptsMarkup(chkCard, 0, [chkCard], new Set(["echk"])).includes("reply-opts-aux"), false, label + ": --check omits .reply-opts-aux");
 
-  // D) Desktop inline expand -> morphs in-place inside .reply-opts-aux, keeps DOM identity on patchDecisionWrapInPlace, Escape closes with draft dot.
+  // D) Desktop inline expand -> hides delegate button, fills Row 2 in-place inside .reply-opts-aux, keeps DOM identity on patchDecisionWrapInPlace, × and Esc restore original Row 2.
   const liveCard = { id: "elive", role: "collie", text: "选一个方案", at: nowIso, options: ["方案 A", "方案 B"] };
   T.setSup({
     router: { alive: true, status: "idle" },
@@ -614,28 +623,50 @@ async function runSuite(label, appSrc, i18nSrc) {
   const liveAux = liveWrap.querySelector(".reply-opts-aux");
   const liveMore = liveAux.querySelector("[data-toggle-inline]");
   const liveBox = liveAux.querySelector("[data-inline-box]");
-  assert.equal(Boolean(liveAux && liveMore && liveBox && liveBox.hidden), true, label + ": initial live card starts collapsed inside .reply-opts-aux");
+  const liveDelInit = liveAux.querySelector(".reply-opt-delegate");
+  assert.equal(Boolean(liveAux && liveMore && liveBox && liveBox.hidden && liveDelInit && !liveDelInit.hidden), true, label + ": initial live card starts collapsed inside .reply-opts-aux with visible trigger and delegate chip");
 
   await T.handleQuickOptionClick({ target: liveMore, preventDefault() {} });
   assert.equal(T.getOpenInline(), "elive", label + ": desktop click opens inline decision");
   assert.equal(liveWrap.classList.contains("is-inline-open"), true, label + ": decision-wrap gets .is-inline-open");
   assert.equal(liveMore.hidden, true, label + ": add-note button hides in-place inside .reply-opts-aux");
   assert.equal(liveBox.hidden, false, label + ": form.reply-inline opens in-place inside .reply-opts-aux");
+  assert.equal(liveDelInit.hidden && liveDelInit.hasAttribute("hidden"), true, label + ": delegate button hides when inline input expands");
   assert.equal(thread.querySelector(".reply-opts-aux") === liveAux, true, label + ": patchDecisionWrapInPlace preserves exact .reply-opts-aux DOM node");
   assert.equal(thread.querySelector("[data-inline-box]") === liveBox, true, label + ": patchDecisionWrapInPlace preserves exact form.reply-inline DOM node");
+  assert.equal(thread.querySelector(".reply-opt-delegate") === liveDelInit, true, label + ": patchDecisionWrapInPlace preserves exact .reply-opt-delegate DOM node");
 
-  // SSE rerender while inline is open preserves exact DOM identity
+  // SSE rerender while inline is open preserves exact DOM identity and keeps delegate hidden
   T.setInlineDraft("elive", "保留这段草稿");
   T.renderSuper();
   assert.equal(thread.querySelector(".reply-opts-aux") === liveAux, true, label + ": SSE rerender preserves .reply-opts-aux identity while inline is open");
   assert.equal(thread.querySelector("[data-inline-box]") === liveBox, true, label + ": SSE rerender preserves open inline form identity");
+  assert.equal(liveDelInit.hidden, true, label + ": SSE rerender keeps delegate button hidden while inline is open");
 
-  // Close inline -> restores collapsed Row 2 with draft dot
-  T.closeInlineDecision("elive", { restoreFocus: true });
-  assert.equal(T.getOpenInline(), null, label + ": closeInlineDecision resets openInlineDecisionId");
+  // Click × cancel button -> restores collapsed Row 2 original order (add-note left, delegate right) with draft dot
+  const cancelBtn = liveBox.querySelector("[data-inline-cancel]");
+  assert.equal(Boolean(cancelBtn), true, label + ": inline cancel button exists");
+  await T.handleQuickOptionClick({ target: cancelBtn, preventDefault() {} });
+  assert.equal(T.getOpenInline(), null, label + ": cancel click resets openInlineDecisionId");
   const closedAux = thread.querySelector('.decision-wrap[data-decision="elive"] .reply-opts-aux');
-  assert.equal(Boolean(closedAux && !closedAux.querySelector("[data-toggle-inline]").hidden && closedAux.querySelector("[data-inline-box]").hidden), true, label + ": closed state restores trigger and hides inline form in .reply-opts-aux");
+  assert.equal(Boolean(closedAux && !closedAux.querySelector("[data-toggle-inline]").hidden && closedAux.querySelector("[data-inline-box]").hidden), true, label + ": cancel restores trigger and hides inline form in .reply-opts-aux");
+  assert.equal(Boolean(closedAux.children[0].classList.contains("reply-more-btn") && closedAux.children[1].classList.contains("reply-inline") && closedAux.children[2].classList.contains("reply-opt-delegate") && !closedAux.children[2].hidden && !closedAux.children[2].hasAttribute("hidden")), true, label + ": cancel immediately restores Row 2 order and visible delegate button");
   assert.equal(Boolean(closedAux.querySelector(".draft-dot")), true, label + ": non-empty draft shows draft-dot inside .reply-opts-aux");
+
+  // Re-open and press Escape on inline textarea -> restores collapsed Row 2 order and visible delegate button
+  const reopenMore = closedAux.querySelector("[data-toggle-inline]");
+  await T.handleQuickOptionClick({ target: reopenMore, preventDefault() {} });
+  assert.equal(T.getOpenInline(), "elive", label + ": re-open inline succeeds");
+  assert.equal(thread.querySelector('.decision-wrap[data-decision="elive"] .reply-opt-delegate').hidden, true, label + ": re-open hides delegate button again");
+  const openTa = thread.querySelector('.decision-wrap[data-decision="elive"] [data-inline-input]');
+  let escPrevented = false;
+  for (const fn of docListeners.get("keydown") || []) {
+    fn({ key: "Escape", target: openTa, isComposing: false, preventDefault() { escPrevented = true; } });
+  }
+  assert.equal(escPrevented, true, label + ": Escape key handled on inline input");
+  assert.equal(T.getOpenInline(), null, label + ": Escape closes inline decision");
+  const escAux = thread.querySelector('.decision-wrap[data-decision="elive"] .reply-opts-aux');
+  assert.equal(Boolean(escAux && !escAux.children[0].hidden && escAux.children[1].hidden && !escAux.children[2].hidden), true, label + ": Escape restores original Row 2 trigger + delegate order");
 
   // E) Mobile narrow (390px) -> main stream activates bottom composer (.is-active-target inside .reply-opts-aux); thread drawer opens inline inside .reply-opts-aux.
   sandbox.innerWidth = 390;
@@ -654,8 +685,10 @@ async function runSuite(label, appSrc, i18nSrc) {
   await T.handleQuickOptionClick({ target: drawerTog, preventDefault() {} }, { inDrawer: true });
   assert.equal(T.getOpenInline(), "elive", label + ": narrow thread drawer opens inline box");
   const drawerOpenWrap = parseNode(T.replyOptsMarkup(liveCard, 0, [liveCard], new Set(["elive"]), { inDrawer: true }));
-  assert.equal(drawerOpenWrap.classList.contains("is-inline-open") && !drawerOpenWrap.querySelector(".reply-opts-aux [data-inline-box]").hidden, true, label + ": narrow thread drawer renders open inline box inside .reply-opts-aux");
+  assert.equal(drawerOpenWrap.classList.contains("is-inline-open") && !drawerOpenWrap.querySelector(".reply-opts-aux [data-inline-box]").hidden && drawerOpenWrap.querySelector(".reply-opts-aux .reply-opt-delegate").hidden, true, label + ": narrow thread drawer opens full-row inline box and hides delegate button inside .reply-opts-aux");
   T.closeInlineDecision("elive", { inDrawer: true });
+  const drawerClosedWrap = parseNode(T.replyOptsMarkup(liveCard, 0, [liveCard], new Set(["elive"]), { inDrawer: true }));
+  assert.equal(!drawerClosedWrap.classList.contains("is-inline-open") && !drawerClosedWrap.querySelector(".reply-opts-aux .reply-opt-delegate").hidden, true, label + ": narrow thread drawer restores delegate button when closed");
   sandbox.innerWidth = 1440;
 
   // F) Receded historical state keeps .reply-opts-aux intact under .is-receded wrapper.

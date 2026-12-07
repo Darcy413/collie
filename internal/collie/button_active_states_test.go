@@ -102,12 +102,13 @@ for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   const dangerSolidLightFg = extractHexToken(lightRoot, "--danger-solid-fg");
 
   const likeLightHsl = rgbToHsl(likeLight);
-  assert.equal(likeLightHsl.h >= 335 && likeLightHsl.h <= 352, true, label + " light --like-fg must stay in rose/sakura pink hue range, got " + likeLightHsl.h.toFixed(1));
-  assert.equal(likeLightHsl.s <= 0.50, true, label + " light --like-fg must stay low-saturation (<= 50%), got " + (likeLightHsl.s * 100).toFixed(1) + "%");
-  assert.equal(contrast(likeLight, "#ffffff") >= 4.5, true, label + " light --like-fg vs #ffffff < 4.5");
-  assert.equal(contrast(likeLight, blendHex(likeLight, "#ffffff", 0.085)) >= 4.5, true, label + " light --like-fg vs rose tint < 4.5");
-  assert.equal(contrast(likeLightHover, blendHex(likeLight, "#ffffff", 0.13)) >= 4.5, true, label + " light --like-fg-hover vs hover tint < 4.5");
-  assert.equal(contrast(likeLightOnSolid, likeLight) >= 4.5, true, label + " light --like-on-solid vs --like-fg < 4.5");
+  const likeLightHoverHsl = rgbToHsl(likeLightHover);
+  assert.equal(likeLight, "#fb7299", label + " light --like-fg must be classic sakura pink #fb7299");
+  assert.equal(likeLightHsl.h >= 335 && likeLightHsl.h <= 352, true, label + " light --like-fg must stay in sakura pink hue range, got " + likeLightHsl.h.toFixed(1));
+  assert.equal(likeLightHoverHsl.h >= 335 && likeLightHoverHsl.h <= 352 && likeLightHoverHsl.l < likeLightHsl.l, true, label + " light --like-fg-hover must be a slightly deeper sakura pink");
+  assert.equal(lightRoot.includes("--like-tint: rgba(251, 114, 153, 0.11);"), true, label + " light --like-tint must be rgba(251, 114, 153, 0.11)");
+  assert.equal(lightRoot.includes("--like-seam: color-mix(in srgb, #fb7299 11%, var(--bg));"), true, label + " light --like-seam must match 11% sakura tint over coat --bg");
+  assert.equal(likeLightOnSolid, "#ffffff", label + " light --like-on-solid must stay #ffffff");
   assert.equal(contrast(okLight, blendHex(okLight, "#ffffff", 0.08)) >= 4.5, true, label + " light --ok-fg vs --ok-tint < 4.5");
   assert.equal(contrast(dangerLight, blendHex(dangerLight, "#ffffff", 0.08)) >= 4.5, true, label + " light --danger-fg vs --danger-tint < 4.5");
   assert.equal(contrast(dangerSolidLightFg, dangerSolidLight) >= 4.5, true, label + " light danger solid contrast < 4.5");
@@ -122,15 +123,32 @@ for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   const dangerSolidDarkFg = extractHexToken(expDarkRoot, "--danger-solid-fg");
 
   const likeDarkHsl = rgbToHsl(likeDark);
-  assert.equal(likeDarkHsl.h >= 335 && likeDarkHsl.h <= 352, true, label + " dark --like-fg must stay in rose/sakura pink hue range, got " + likeDarkHsl.h.toFixed(1));
-  assert.equal(likeDarkHsl.s <= 0.60, true, label + " dark --like-fg must stay restrained soft rose (<= 60%), got " + (likeDarkHsl.s * 100).toFixed(1) + "%");
-  assert.equal(contrast(likeDark, "#111113") >= 6.0, true, label + " dark --like-fg vs #111113 < 6.0");
-  assert.equal(contrast(likeDark, blendHex(likeDark, "#111113", 0.13)) >= 5.5, true, label + " dark --like-fg vs dark rose tint < 5.5");
-  assert.equal(contrast(likeDarkHover, blendHex(likeDark, "#111113", 0.19)) >= 5.5, true, label + " dark --like-fg-hover vs dark hover tint < 5.5");
-  assert.equal(contrast(likeDarkOnSolid, likeDark) >= 6.0, true, label + " dark --like-on-solid vs --like-fg < 6.0");
+  const likeDarkHoverHsl = rgbToHsl(likeDarkHover);
+  assert.equal(likeDark, "#ff85a8", label + " dark --like-fg must be classic dark sakura pink #ff85a8");
+  assert.equal(likeDarkHsl.h >= 335 && likeDarkHsl.h <= 352, true, label + " dark --like-fg must stay in sakura pink hue range, got " + likeDarkHsl.h.toFixed(1));
+  assert.equal(likeDarkHoverHsl.h >= 335 && likeDarkHoverHsl.h <= 352 && likeDarkHoverHsl.l > likeDarkHsl.l, true, label + " dark --like-fg-hover must be a slightly brighter sakura pink");
+  assert.equal(sysDarkRoot.includes("--like-tint: rgba(251, 114, 153, 0.16);") && expDarkRoot.includes("--like-tint: rgba(251, 114, 153, 0.16);"), true, label + " dark --like-tint must be rgba(251, 114, 153, 0.16)");
+  assert.equal(sysDarkRoot.includes("--like-seam: color-mix(in srgb, #fb7299 16%, var(--bg));") && expDarkRoot.includes("--like-seam: color-mix(in srgb, #fb7299 16%, var(--bg));"), true, label + " dark --like-seam must match 16% sakura tint over coat --bg");
+  assert.equal(contrast(likeDark, "#111113") >= 7.5, true, label + " dark --like-fg vs #111113 < 7.5");
+  assert.equal(contrast(likeDark, blendHex("#fb7299", "#111113", 0.16)) >= 6.0, true, label + " dark --like-fg vs dark sakura tint < 6.0");
+  assert.equal(contrast(likeDarkHover, blendHex("#fb7299", "#111113", 0.22)) >= 6.0, true, label + " dark --like-fg-hover vs dark hover tint < 6.0");
+  assert.equal(contrast(likeDarkOnSolid, likeDark) >= 7.5, true, label + " dark --like-on-solid vs --like-fg < 7.5");
   assert.equal(contrast(okDark, blendHex(okDark, "#111113", 0.12)) >= 5.5, true, label + " dark --ok-fg vs --ok-tint < 5.5");
   assert.equal(contrast(dangerDark, blendHex(dangerDark, "#111113", 0.13)) >= 4.5, true, label + " dark --danger-fg vs --danger-tint < 4.5");
   assert.equal(contrast(dangerSolidDarkFg, dangerSolidDark) >= 4.5, true, label + " dark danger solid contrast < 4.5");
+
+  // All 5 non-default coat themes (light + system dark + explicit dark) must inherit sakura --like-* and brick --danger-* cleanly
+  for (const coatId of ["shiba", "husky", "russian-blue", "ragdoll", "black-cat"]) {
+    for (const sel of [
+      ':root[data-coat="' + coatId + '"]',
+      ':root:not([data-theme="light"])[data-coat="' + coatId + '"]',
+      ':root[data-theme="dark"][data-coat="' + coatId + '"]',
+    ]) {
+      const coatBlk = cssBlock(src, sel);
+      assert.equal(coatBlk.includes("--like-"), false, label + " " + sel + " must inherit sakura --like-* tokens cleanly");
+      assert.equal(coatBlk.includes("--danger"), false, label + " " + sel + " must not alter brick-red --danger* tokens");
+    }
+  }
 
   // ─── 2. All 6 Inconsistency Unifications ───
   // 2.1 Action row semantic separation (👍 rose / 👎 neutral gray / 📌 solid pin / 💬 focus)

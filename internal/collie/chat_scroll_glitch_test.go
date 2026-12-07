@@ -438,9 +438,9 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   }
   const htmlFrameLoadingRules = staticRules.filter((r) => r.sel === ".rv-html-frame.is-loading");
   assert.ok(
-    htmlFrameLoadingRules.some((r) => /transform:\s*translateY\(6px\)/.test(r.body))
-      && htmlFrameLoadingRules.every((r) => !/translate3d/i.test(r.body)),
-    name + ": .rv-html-frame.is-loading must enter via 2D translateY(6px) without translate3d",
+    htmlFrameLoadingRules.some((r) => /opacity:\s*0\b/.test(r.body))
+      && htmlFrameLoadingRules.every((r) => !/translate3d|translateY/i.test(r.body)),
+    name + ": .rv-html-frame.is-loading must enter via pure opacity fade without translateY/translate3d",
   );
 
   assert.ok(

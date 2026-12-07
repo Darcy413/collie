@@ -10,9 +10,11 @@ import (
 //     from the avatar + .msg.assistant main row (row 2 col 1/2), keeping avatar
 //     aligned with line 1 / top chrome across plain, quoted/topic, source-badge,
 //     and card messages on both desktop and mobile.
-//  2. Smooth 0fr <-> 1fr grid-template-rows + inner opacity/translateY transition
-//     for both pin ON and pin OFF, mid-flight reversal, prefers-reduced-motion
-//     bypass, streaming content sync, bilingual label sync, and zero forced reflow.
+//  2. Pure GPU opacity fade-in / fade-out (zero vertical translateY or
+//     grid-template-rows slide) for both pin ON and pin OFF, mid-flight
+//     reversal, prefers-reduced-motion bypass, streaming content sync,
+//     bilingual label sync, zero forced reflow, and parity across all unified
+//     message/card micro-animations.
 //  3. Strict Node v22 fake-DOM scalar assertions (never pass DomNode to assert).
 func TestPinEyebrowAlignmentAndAnimationContracts(t *testing.T) {
 	t.Parallel()
@@ -51,23 +53,62 @@ for (const [label, css] of [["web/app.css", webCss], ["docs/demo/app.css", demoC
   assert.equal(minePin.includes("align-self: flex-end"), true, label + ": .mine > .pin-eyebrow must align to flex-end");
 
   const eyebrow = cssRuleBody(css, ".pin-eyebrow");
-  assert.equal(eyebrow.includes("display: grid") && eyebrow.includes("grid-template-rows: 0fr") && eyebrow.includes("overflow: hidden"), true, label + ": .pin-eyebrow must collapse via grid-template-rows: 0fr");
-  assert.equal(eyebrow.includes("grid-template-rows 180ms cubic-bezier(0.2, 0.8, 0.2, 1)"), true, label + ": .pin-eyebrow must transition grid-template-rows smoothly");
+  assert.equal(eyebrow.includes("display: grid") && eyebrow.includes("opacity: 0") && eyebrow.includes("transition: opacity 160ms ease"), true, label + ": .pin-eyebrow must use pure opacity fade-in without vertical slide");
+  assert.equal(/grid-template-rows\s+[\d.]+m?s|translateY|translate3d/.test(eyebrow), false, label + ": .pin-eyebrow must not slide vertically via grid-template-rows or translateY");
 
   const eyebrowOpen = cssRuleBody(css, ".pin-eyebrow.is-open");
-  assert.equal(eyebrowOpen.includes("grid-template-rows: 1fr"), true, label + ": .pin-eyebrow.is-open must expand to 1fr");
+  assert.equal(eyebrowOpen.includes("opacity: 1") && eyebrowOpen.includes("pointer-events: auto"), true, label + ": .pin-eyebrow.is-open must settle to opacity:1");
+
+  const eyebrowClosing = cssRuleBody(css, ".pin-eyebrow.is-closing");
+  assert.equal(eyebrowClosing.includes("opacity: 0") && eyebrowClosing.includes("transition: opacity 120ms ease"), true, label + ": .pin-eyebrow.is-closing must use pure opacity fade-out");
 
   const inner = cssRuleBody(css, ".pin-eyebrow-inner");
-  assert.equal(inner.includes("min-height: 0") && inner.includes("overflow: hidden") && inner.includes("opacity: 0") && inner.includes("transform: translateY(-4px)"), true, label + ": .pin-eyebrow-inner must clip cleanly and start offset/faded");
-
-  const innerOpen = cssRuleBody(css, ".pin-eyebrow.is-open > .pin-eyebrow-inner");
-  assert.equal(innerOpen.includes("opacity: 1") && innerOpen.includes("transform: none"), true, label + ": resting .pin-eyebrow.is-open must settle to opacity:1 and transform:none (no permanent GPU layer)");
+  assert.equal(inner.includes("min-height: 0") && inner.includes("overflow: hidden") && !/translateY|translate3d/.test(inner), true, label + ": .pin-eyebrow-inner must stay clean with zero translateY");
 
   assert.equal(
-    /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.pin-eyebrow[\s\S]*?transition:\s*none;[\s\S]*?\.pin-eyebrow-inner\s*\{\s*transform:\s*none;\s*\}/.test(css),
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.pin-eyebrow,\s*\.pin-eyebrow\.is-closing\s*\{\s*transition:\s*none;\s*\}/.test(css),
     true,
-    label + ": prefers-reduced-motion: reduce must disable .pin-eyebrow transitions and transforms"
+    label + ": prefers-reduced-motion: reduce must disable .pin-eyebrow opacity transitions"
   );
+
+  // Unified pure-opacity micro-animations (zero vertical translateY/translate3d slide across message & card local animations)
+  for (const kf of [
+    "wd-prompt-reveal",
+    "uf-reveal",
+    "reply-picked-in",
+    "fold-reveal",
+    "rr-open",
+    "rv-media-reveal",
+    "np-mode-enter",
+    "np-reveal",
+    "tl-reveal",
+    "wd-enter-up",
+    "wd-enter-down",
+    "wd-content-reveal",
+    "wd-turn-lift",
+    "wd-stream-in",
+    "wd-switch-lift",
+    "toast-in",
+    "pair-status-in",
+    "dev-hub-add-in",
+    "pm-name-hint-in",
+  ]) {
+    const m = css.match(new RegExp("@keyframes\\s+" + kf + "\\s*\\{([\\s\\S]*?)\\n?\\}"));
+    assert.equal(Boolean(m), true, label + ": missing @keyframes " + kf);
+    assert.equal(/translateY|translate3d|scale\(/i.test(m[1]), false, label + ": @keyframes " + kf + " must be pure opacity fade (no vertical slide)");
+  }
+  for (const sel of [
+    ".att-video-acts",
+    ".md-float-acts",
+    ".np-fold > .np-fold-inner",
+    ".np-th-inactive-body-inner",
+    ".thread > .earlier-row",
+    ".tl-ticker-clip",
+    ".tl-det-clip",
+  ]) {
+    const body = cssRuleBody(css, sel);
+    assert.equal(/translateY|translate3d/i.test(body), false, label + ": " + sel + " must use pure opacity fade without vertical translate");
+  }
 }
 
 for (const [label, js] of [["web/app.js", webApp], ["docs/demo/app.js", demoApp]]) {
@@ -710,8 +751,8 @@ function runSuite(label, appSrc) {
   assert.equal(plainEyebrow.getAttribute("aria-hidden"), "true", label + ": collapsing eyebrow hidden from AT");
 
   // Unrelated property transitionend must NOT prematurely remove the eyebrow
-  plainEyebrow.dispatch("transitionend", { target: plainEyebrow, propertyName: "opacity" });
-  assert.equal(plainRow.children[0] === plainEyebrow, true, label + ": non-grid-template-rows transitionend ignored");
+  plainEyebrow.dispatch("transitionend", { target: plainEyebrow, propertyName: "transform" });
+  assert.equal(plainRow.children[0] === plainEyebrow, true, label + ": non-opacity transitionend ignored");
 
   // Mid-collapse re-pin reverses smoothly on the exact same node!
   T.setSup({
@@ -731,7 +772,7 @@ function runSuite(label, appSrc) {
   assert.equal(plainEyebrow.classList.contains("is-open"), true, label + ": .is-open restored immediately on reversal");
   assert.equal(plainEyebrow.hasAttribute("aria-hidden"), false, label + ": aria-hidden cleared on reversal");
 
-  // Unpin again and finish via grid-template-rows transitionend
+  // Unpin again and finish via opacity transitionend
   T.setSup({
     router: { status: "idle", alive: true },
     entries: allEntries,
@@ -744,8 +785,8 @@ function runSuite(label, appSrc) {
   });
   T.renderSuper();
   assert.equal(plainEyebrow.classList.contains("is-closing"), true, label + ": enters .is-closing again");
-  plainEyebrow.dispatch("transitionend", { target: plainEyebrow, propertyName: "grid-template-rows" });
-  assert.equal(plainRow.children.length, 2, label + ": .pin-eyebrow removed cleanly on grid-template-rows transitionend");
+  plainEyebrow.dispatch("transitionend", { target: plainEyebrow, propertyName: "opacity" });
+  assert.equal(plainRow.children.length, 2, label + ": .pin-eyebrow removed cleanly on opacity transitionend");
   assert.equal(plainRow.children[0] === plainAv, true, label + ": .avatar back at child[0] after collapse");
 
   // E) Failsafe timer removes collapsing eyebrow even when transitionend never fires (e.g. off-screen)

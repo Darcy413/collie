@@ -258,8 +258,8 @@
 }
 .msg.user.is-collapsible.is-expanded .wd-prompt-body::after { opacity: 0; }
 @keyframes wd-prompt-reveal {
-  from { opacity: .68; transform: translate3d(0, -4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: .68; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .msg.user.is-collapsible.is-just-expanded .wd-prompt-body {
@@ -315,8 +315,8 @@
 }
 .msg.user.is-user-fold.is-expanded .uf-body::after { opacity: 0; }
 @keyframes uf-reveal {
-  from { opacity: .78; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: .78; }
+  to { opacity: 1; }
 }
 @keyframes uf-collapse {
   from { opacity: .86; }
@@ -1073,16 +1073,21 @@
 }
 .pin-eyebrow {
   display: grid;
-  grid-template-rows: 0fr;
+  grid-template-rows: 1fr;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
+  opacity: 0;
   pointer-events: none;
-  transition: grid-template-rows 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: opacity 160ms ease;
 }
 .pin-eyebrow.is-open {
-  grid-template-rows: 1fr;
+  opacity: 1;
   pointer-events: auto;
+}
+.pin-eyebrow.is-closing {
+  opacity: 0;
+  transition: opacity 120ms ease;
 }
 .pin-eyebrow-inner {
   min-height: 0;
@@ -1090,20 +1095,6 @@
   overflow: hidden;
   display: flex;
   align-items: flex-start;
-  opacity: 0;
-  transform: translateY(-4px);
-  transition:
-    opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.pin-eyebrow.is-open > .pin-eyebrow-inner {
-  opacity: 1;
-  transform: none;
-}
-.pin-eyebrow.is-closing > .pin-eyebrow-inner {
-  transition:
-    opacity 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 #v-collie .say > .pin-eyebrow {
   grid-column: 2;
@@ -1287,9 +1278,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 @media (prefers-reduced-motion: reduce) {
   .pin-eyebrow,
-  .pin-eyebrow-inner,
-  .pin-eyebrow.is-closing > .pin-eyebrow-inner { transition: none; }
-  .pin-eyebrow-inner { transform: none; }
+  .pin-eyebrow.is-closing { transition: none; }
   :is(.src-badge.is-link, .src-badge-ico, .src-badge-ext, .copy-open-btn, .co-ico, .co-ext) { transition: none; }
   :is(a.src-badge.is-link, .copy-open-btn, .td-copy-open):is(:hover, :active),
   :is(a.src-badge.is-link, .copy-open-btn, .td-copy-open):hover :is(.src-badge-ext, .co-ext) { transform: none; }
@@ -1767,8 +1756,8 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .reply-picked-lbl { color: var(--fg-3); }
 .reply-picked-val { color: var(--fg); font-weight: 500; }
 @keyframes reply-picked-in {
-  from { opacity: 0; transform: translateY(-2px) scale(.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .reply-picked-tag { animation: none; transition: none; }
@@ -2016,8 +2005,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .tool.subagent.err > summary.sub-sum::before { background: var(--attn); }
 .tool.subagent.pending > summary.sub-sum::before { background: var(--fg-3); box-shadow: none; }
 @keyframes fold-reveal {
-  from { opacity: 0; transform: translate3d(0, -4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .tool.subagent > summary.sub-sum::before { transition: rotate .16s ease; }
