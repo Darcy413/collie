@@ -1602,6 +1602,7 @@
       cancelActiveJump();
       ScrollController.clearRestore();
       skippedUnreadReturn = null;
+      preservedUpdateUnreadMarkerId = "";
       ScrollController.clearProgExpect();
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
@@ -1695,7 +1696,7 @@
         ScrollController.clearRestore();
         skippedUnreadReturn = null;
         unreadAnchorApplied = false;
-        sessionUnreadMarkerId = "";
+        sessionUnreadMarkerId = preservedUpdateUnreadMarkerId || "";
         renderSuper({ force: needRebuild, unreadAnchor: true });
       }
       if (!cachePreAuth) {

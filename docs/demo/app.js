@@ -1017,7 +1017,7 @@
     const bar = document.createElement("button");
     bar.id = "update-bar"; bar.type = "button";
     bar.textContent = tx("common.updateReload", "Collie 有新版本，点这里刷新");
-    bar.onclick = () => location.reload();
+    bar.onclick = () => reloadForUpdate();
     document.body.append(bar);
   }
   let hubs = [];              // [{ key, name, url, token }], kept on this hub
@@ -3315,6 +3315,11 @@
       el.classList.toggle("off", !isOn);
     }
   }
+  const RELOADED_FOR_UPDATE_KEY = "collie.reloadedForUpdate";
+  const RELOADED_UNREAD_MARKER_KEY = "collie.reloadedUnreadMarker";
+  let updateReloadPassiveReadPaused = false;
+  let preservedUpdateUnreadMarkerId = "";
+  let _unbindUpdateReloadInteract = null;
   let pendingResumeAnchor = false, unreadSepDirty = false;
   function armResumeAnchor() {
     if (view !== "collie" || !booted || cachePreAuth || isLoginVisible()) return;
@@ -3324,6 +3329,7 @@
   function clearUnreadMarker() {
     if (sessionUnreadMarkerId) unreadSepDirty = true;
     sessionUnreadMarkerId = "";
+    if (!updateReloadPassiveReadPaused && liveSuperSynced) preservedUpdateUnreadMarkerId = "";
     skippedUnreadReturn = null;
     collieScroll().cancelUnreadAnchor();
   }
@@ -3430,7 +3436,7 @@
       if (view === "collie") {
         if (anchorWin) {
           const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
-          if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
+          if (unreadNow.count === 0 && sessionUnreadMarkerId && sessionUnreadMarkerId !== preservedUpdateUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
           renderSuper({ noEnterAnim: true });
         } else {
           const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
@@ -3443,7 +3449,7 @@
           if (shouldReanchorUnread) {
             reanchorCollieUnread(true, true);
           } else {
-            if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
+            if (unreadNow.count === 0 && sessionUnreadMarkerId && sessionUnreadMarkerId !== preservedUpdateUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
             renderSuper({ noEnterAnim: true });
           }
           const sc = viewScroller("collie");
@@ -3460,7 +3466,7 @@
         renderRouterPendingBars();
         reanchorCollieUnread(false, true);
       } else {
-        if (unreadNow.count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
+        if (unreadNow.count === 0 && sessionUnreadMarkerId && sessionUnreadMarkerId !== preservedUpdateUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
         scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER);
       }
     } else {
@@ -3552,7 +3558,10 @@
     ev.addEventListener("super", (e) => {
       touchSSE();
       if (e.lastEventId) apiEtags.set("super", e.lastEventId);
-      if (e.data === lastSuperRaw) return;
+      if (e.data === lastSuperRaw) {
+        if (pendingResumeAnchor) pendingResumeAnchor = false;
+        return;
+      }
       lastSuperRaw = e.data;
       const prevSum = JSON.stringify(sup.integrations_summary || null);
       const prevPeerSum = JSON.stringify(sup.peers_summary || null);
@@ -3613,6 +3622,9 @@
     ev.onerror = async () => {
       if (liveEv !== ev) return;
       setConnDotState(false);
+      // Arm resume anchor even during CONNECTING auto-reconnect so unread arriving
+      // across a brief hub restart/hot-swap re-anchors instead of sticking to bottom.
+      if (!document.hidden) armResumeAnchor();
       try { await api("/api/session"); } catch {}
       if (isLoginVisible() || liveEv !== ev) return;
       // Reconnect permanently closed EventSource with backoff.
@@ -4580,6 +4592,65 @@
   let pendingReadSyncId = "";
   let pendingReadDeferCursor = false;
   let scrollReadTimer = 0;
+  function isWindowUnfocused() {
+    return typeof document.hasFocus === "function" && !document.hasFocus();
+  }
+  function clearUpdateReloadPassiveReadPause() {
+    updateReloadPassiveReadPaused = false;
+    if (typeof _unbindUpdateReloadInteract === "function") {
+      const fn = _unbindUpdateReloadInteract;
+      _unbindUpdateReloadInteract = null;
+      fn();
+    }
+  }
+  function consumeUpdateReloadState() {
+    let reloaded = false;
+    let savedMarker = "";
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        reloaded = sessionStorage.getItem(RELOADED_FOR_UPDATE_KEY) === "1";
+        savedMarker = String(sessionStorage.getItem(RELOADED_UNREAD_MARKER_KEY) || "").trim();
+        if (reloaded || savedMarker) {
+          sessionStorage.removeItem(RELOADED_FOR_UPDATE_KEY);
+          sessionStorage.removeItem(RELOADED_UNREAD_MARKER_KEY);
+        }
+      }
+    } catch {}
+    if (reloaded) {
+      updateReloadPassiveReadPaused = true;
+      if (savedMarker) {
+        preservedUpdateUnreadMarkerId = savedMarker;
+        sessionUnreadMarkerId = savedMarker;
+      }
+    }
+  }
+  function prepareReloadForUpdate() {
+    if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
+    if (pendingReadDeferCursor) cancelPendingChatRead();
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.setItem(RELOADED_FOR_UPDATE_KEY, "1");
+        const marker = String(sessionUnreadMarkerId || "").trim();
+        if (marker) sessionStorage.setItem(RELOADED_UNREAD_MARKER_KEY, marker);
+        else sessionStorage.removeItem(RELOADED_UNREAD_MARKER_KEY);
+      }
+    } catch {}
+  }
+  function reloadForUpdate() {
+    prepareReloadForUpdate();
+    location.reload();
+  }
+  function resolveInitialUnreadMarker(firstUnreadId, entries = liveChatEntries()) {
+    const preserved = preservedUpdateUnreadMarkerId;
+    if (!preserved) return firstUnreadId || "";
+    const hasPreserved = Array.isArray(entries) && entries.some((e) => e?.id === preserved);
+    if (!hasPreserved) return firstUnreadId || "";
+    if (!firstUnreadId) return preserved;
+    const pN = entryIdNum(preserved), fN = entryIdNum(firstUnreadId);
+    if (pN > 0 && fN > 0 && fN < pN) return firstUnreadId;
+    return preserved;
+  }
+  consumeUpdateReloadState();
   const latestEntryNum = (list) => {
     let max = 0;
     for (const e of list || []) {
@@ -4623,7 +4694,10 @@
       if (bestId !== readCursorId) readCursorId = bestId;
       if (entryIdNum(bestId) > locN) store.set(CHAT_READ_KEY, bestId);
     }
-    if (srvN > prevReadN && sessionUnreadMarkerId && entryIdNum(sessionUnreadMarkerId) <= entryIdNum(readCursorId) && computeUnreadInfo(entries, readCursorId).count === 0) {
+    const keepPreservedMarker = !!preservedUpdateUnreadMarkerId
+      && sessionUnreadMarkerId === preservedUpdateUnreadMarkerId
+      && (updateReloadPassiveReadPaused || prevReadN === 0 || !liveSuperSynced);
+    if (srvN > prevReadN && sessionUnreadMarkerId && !keepPreservedMarker && entryIdNum(sessionUnreadMarkerId) <= entryIdNum(readCursorId) && computeUnreadInfo(entries, readCursorId).count === 0) {
       clearUnreadMarker();
     } else if (srvN > prevReadN && skippedUnreadReturn && computeUnreadInfo(entries, readCursorId).count === 0) {
       skippedUnreadReturn = null;
@@ -4714,6 +4788,11 @@
       pendingReadDeferCursor = false;
       if (!sendId) return;
       if (shouldApply) {
+        const sc = $("#super-thread")?.parentElement;
+        if (isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || skippedUnreadReturn
+          || (sc && sc.clientHeight > 0 && (sc.scrollHeight - sc.scrollTop - sc.clientHeight) > AT_BOTTOM_PX)) {
+          return;
+        }
         applyPendingReadCursor(sendId);
         updateSuperJump();
         renderSide();
@@ -4905,7 +4984,7 @@
   }
   function isTopicVisuallyUnread(th) {
     if (!isTopicCursorUnread(th)) return false;
-    if (activeThreadRoot && th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden) return false;
+    if (activeThreadRoot && th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused) return false;
     const cand = topicLatestUnreadCandidate(th);
     if (cand && _topicInViewEntryIds.has(cand.id)) return false;
     return true;
@@ -5112,7 +5191,7 @@
       if (changed && !opts.skipRender && thPopList) renderCollieThreadsMenu(info, entries);
       return changed;
     }
-    const allowPassiveArm = !!opts.allowDwellArm && !isMainChatObscuredForRead(false);
+    const allowPassiveArm = !!opts.allowDwellArm && !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(false);
     const box = $("#super-thread");
     const sc = box?.parentElement;
     if (!box || !sc || sc.clientHeight <= 0 || typeof sc.getBoundingClientRect !== "function") {
@@ -5128,7 +5207,7 @@
     const checkItems = [];
     for (let i = 0; i < unreadItems.length; i++) {
       const item = unreadItems[i];
-      if (activeThreadRoot && item.th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden) {
+      if (activeThreadRoot && item.th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden && !updateReloadPassiveReadPaused) {
         if (markTopicRead(item.th, item.cand, { entries, threadInfo: info, skipRender: true })) changed = true;
         continue;
       }
@@ -5197,7 +5276,7 @@
               const curInfo = computeReplyThreads(curEntries);
               const curBox = $("#super-thread");
               const curSc = curBox?.parentElement;
-              const stillVis = !isMainChatObscuredForRead(true)
+              const stillVis = !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(true)
                 && !!curBox && !!curSc && curSc.clientHeight > 0
                 && typeof curSc.getBoundingClientRect === "function"
                 && isEntryVisibleInMainViewport(targetId, curBox, curSc.getBoundingClientRect());
@@ -7377,6 +7456,7 @@
       cancelActiveJump();
       ScrollController.clearRestore();
       skippedUnreadReturn = null;
+      preservedUpdateUnreadMarkerId = "";
       ScrollController.clearProgExpect();
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
@@ -7470,7 +7550,7 @@
         ScrollController.clearRestore();
         skippedUnreadReturn = null;
         unreadAnchorApplied = false;
-        sessionUnreadMarkerId = "";
+        sessionUnreadMarkerId = preservedUpdateUnreadMarkerId || "";
         renderSuper({ force: needRebuild, unreadAnchor: true });
       }
       if (!cachePreAuth) {
@@ -13471,7 +13551,7 @@
     return visTop >= -48;
   }
   function maybeScheduleReadAtBottom(opts = {}) {
-    if (anchorWin || isMainChatObscuredForRead(true) || skippedUnreadReturn) return;
+    if (anchorWin || isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || skippedUnreadReturn) return;
     if ((!unreadAnchorApplied && computeUnreadInfo().count > 0) || collieInitialAnchor?.mode === "unread") return;
     const latestId = latestPersistedEntryId();
     if (!latestId) return;
@@ -13485,7 +13565,7 @@
   }
   let olderGuardUntil = 0, collieScrollDir = 0, collieLastST = 0;
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
-    if (anchorWin || isMainChatObscuredForRead(true) || collieInitialAnchor) return;
+    if (anchorWin || isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || collieInitialAnchor) return;
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
     if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
     if (activeThreadRoot) return;
@@ -18945,10 +19025,12 @@
       const curN = entryIdNum(readCursorId), markN = entryIdNum(sessionUnreadMarkerId);
       const markerStale = !sessionUnreadMarkerId || (curN > 0 && markN <= curN);
       if (shouldApplyUnreadAnchor) {
-        sessionUnreadMarkerId = unreadNow.firstUnreadId;
+        sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
+      } else if (!sessionUnreadMarkerId && preservedUpdateUnreadMarkerId && liveChatEntries().some((e) => e?.id === preservedUpdateUnreadMarkerId)) {
+        sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
       } else if (unreadNow.firstUnreadId && markN > 0 && entryIdNum(unreadNow.firstUnreadId) < markN) {
         sessionUnreadMarkerId = unreadNow.firstUnreadId;
-      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || !!skippedUnreadReturn) && unreadNow.firstUnreadId) {
+      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || !!skippedUnreadReturn) && unreadNow.firstUnreadId) {
         sessionUnreadMarkerId = unreadNow.firstUnreadId;
       }
       curThreadInfo = computeReplyThreads(allEntries);
@@ -20870,6 +20952,32 @@
       }
     };
     bindHorizontalStrip($("#td-workers"));
+    const resumePassiveReadOnVisibleFocus = () => {
+      if (document.hidden || cachePreAuth || isLoginVisible() || isMainChatObscuredForRead(true)) return;
+      if (flushPendingUnreadAnchor()) return;
+      if (!pendingResumeAnchor) maybeScheduleReadAtBottom({ deferCursor: true });
+      if (view === "collie" && _hasAnyTopicCursorUnread) {
+        syncTopicReadFromMainViewport({ allowDwellArm: true });
+      }
+    };
+    const UPDATE_RELOAD_INTERACT_EVENTS = ["pointerdown", "wheel", "keydown", "touchstart"];
+    const onFirstUpdateReloadInteraction = (e) => {
+      const wasPaused = updateReloadPassiveReadPaused;
+      clearUpdateReloadPassiveReadPause();
+      if (!wasPaused) return;
+      if (e?.type === "wheel" && Number(e.deltaY) < 0) return;
+      resumePassiveReadOnVisibleFocus();
+    };
+    if (updateReloadPassiveReadPaused) {
+      for (const evName of UPDATE_RELOAD_INTERACT_EVENTS) {
+        document.addEventListener?.(evName, onFirstUpdateReloadInteraction, { capture: true, passive: true });
+      }
+      _unbindUpdateReloadInteract = () => {
+        for (const evName of UPDATE_RELOAD_INTERACT_EVENTS) {
+          document.removeEventListener?.(evName, onFirstUpdateReloadInteraction, true);
+        }
+      };
+    }
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
@@ -20885,7 +20993,19 @@
         }
       }
     });
-    addEventListener("pagehide", () => { flushSnapCacheWrite(); flushPendingChatRead(true); flushAllPendingClaps(true); flushAllPendingDownvotes(true); });
+    addEventListener("focus", resumePassiveReadOnVisibleFocus);
+    addEventListener("blur", () => {
+      if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
+      if (pendingReadDeferCursor) cancelPendingChatRead();
+    });
+    addEventListener("pagehide", () => {
+      flushSnapCacheWrite();
+      if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
+      if (pendingReadDeferCursor) cancelPendingChatRead();
+      else flushPendingChatRead(true);
+      flushAllPendingClaps(true);
+      flushAllPendingDownvotes(true);
+    });
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
       const seq = ++jumpSeq;
@@ -22051,8 +22171,10 @@
       cancelActiveJump();
       ScrollController.cancelUnreadAnchor({ clearAllRestore: true });
       unreadAnchorApplied = true;
+      clearUpdateReloadPassiveReadPause();
       if (!preserveSkippedUnread) {
         sessionUnreadMarkerId = "";
+        preservedUpdateUnreadMarkerId = "";
         skippedUnreadReturn = null;
       } else if (!sessionUnreadMarkerId && unreadBefore.firstUnreadId) {
         sessionUnreadMarkerId = unreadBefore.firstUnreadId;
@@ -38917,7 +39039,7 @@
             const wb = res.headers.get("X-Collie-Web");
             const data = await res.json().catch(() => ({}));
             if (sawDown || (data.version && !isOld(data.version, targetVersion)) || (wb && webBuild && wb !== webBuild)) {
-              location.reload();
+              reloadForUpdate();
               return true;
             }
           } else if (res.status >= 500) {
@@ -55535,6 +55657,7 @@
     },
     isMainObscuredForRead(allowSide = false) {
       return view !== "collie" || !!collieLayoutLock || this.isMainOverlayBlocked()
+        || (typeof document.hasFocus === "function" && !document.hasFocus())
         || (!allowSide && !!(activeThreadRoot || activeWorkerKey || !$("#file-view")?.hidden));
     },
     dismissOverlaysForJump() {
