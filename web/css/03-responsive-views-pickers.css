@@ -54,7 +54,7 @@
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; }
   .side, .main { grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; }
   .side { border-right: 0; background: var(--bg); z-index: 2; content-visibility: visible; }
-  .side .nav-item.active, .side .item.active { background: var(--bg-2); box-shadow: 0 0 0 1px var(--line); }
+  .side .nav-item.active, .side .item.active { background: var(--st-tint-strong); box-shadow: none; }
   .main { display: flex; z-index: 0; content-visibility: hidden; }
   body.show-main .side { z-index: 0; content-visibility: hidden; pointer-events: none; }
   body.show-main .main { z-index: 2; content-visibility: visible; }
@@ -146,7 +146,8 @@ a.foot-status {
   flex: 1 1 0%; min-width: 0; min-block-size: 32px; text-decoration: none; color: inherit;
   border-radius: 9px; padding: 0 8px; transition: background .15s, color .15s;
 }
-a.foot-status:hover, a.foot-status.active { background: var(--bg-3); color: var(--fg); }
+a.foot-status:hover { background: var(--st-tint); color: var(--fg); }
+a.foot-status.active { background: var(--st-tint-strong); color: var(--fg); }
 a.foot-status:hover .muted, a.foot-status.active .muted { color: var(--fg); }
 a.foot-status:hover .foot-chev, a.foot-status.active .foot-chev { color: var(--fg-2); opacity: 1; transform: translateX(1px); }
 a.foot-status:focus { outline: none; }
@@ -188,19 +189,22 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 @media (max-width: 760px) and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .side-foot { box-shadow: 0 -4px 16px rgba(0, 0, 0, .28); }
 }
-.btn.danger-ghost { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 34%, var(--line-2)); background: transparent; }
-.btn.danger-ghost:hover { background: var(--attn-soft); border-color: color-mix(in srgb, var(--attn) 55%, var(--line-2)); }
+.btn.danger-ghost { color: var(--fg-2); border-color: var(--line-2); background: transparent; }
+.btn.danger-ghost:hover, .btn.danger-ghost:focus-visible { color: var(--danger-fg); background: var(--danger-tint); border-color: transparent; }
 
 /* launcher: which computer */
 .machine-pick { display: flex; flex-wrap: wrap; gap: 6px; }
 .machine-pick button {
   display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 8px;
-  border: 1px solid var(--line-2); background: var(--bg); color: var(--fg); font-size: 13px;
-  transition: border-color .15s, background .15s;
+  border: 1px solid var(--line-2); background: var(--bg); color: var(--fg-2); font-size: 13px;
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease;
 }
-.machine-pick button:hover { border-color: var(--fg-3); background: var(--bg-2); }
+.machine-pick button:hover { border-color: var(--line-2); background: var(--st-tint); color: var(--fg); }
 .machine-pick button small { color: var(--fg-3); font: 11.5px var(--sans); }
-.machine-pick button.on { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
+.machine-pick button.on { border-color: transparent; background: var(--st-tint-strong); color: var(--fg); font-weight: 550; box-shadow: none; }
+@media (forced-colors: active) {
+  .machine-pick button.on { outline: 2px solid Highlight; outline-offset: -1px; }
+}
 
 /* devices */
 .pair-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -405,9 +409,10 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   cursor: pointer;
   transition: color .14s ease, background-color .14s ease, opacity .14s ease;
 }
-.dev-comp-remove:hover {
-  color: var(--danger);
-  background: var(--danger-soft);
+.dev-comp-remove:hover,
+.dev-comp-remove:focus-visible {
+  color: var(--danger-fg);
+  background: var(--danger-tint);
 }
 .dev-comp-remove:active { opacity: .76; }
 .dev-comp-remove:focus-visible {
@@ -1018,10 +1023,10 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 @media (pointer: coarse) {
   .pref-test-btn { height: 34px; padding: 0 12px; font-size: 13px; }
 }
-.switch { position: relative; flex: none; width: 38px; height: 22px; border-radius: 999px; border: 0; padding: 0; background: var(--line-2); transition: background .15s; cursor: pointer; }
-.switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--bg); box-shadow: var(--shadow-sm); transition: transform .15s; }
-.switch[aria-checked="true"] { background: var(--accent); }
-.switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--on-accent); }
+.switch { position: relative; flex: none; width: 38px; height: 22px; border-radius: 999px; border: 0; padding: 0; background: var(--line-2); transition: background-color .15s ease; cursor: pointer; }
+.switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--bg); box-shadow: none; transition: transform .15s ease; }
+.switch[aria-checked="true"] { background: var(--st-solid-bg); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--st-solid-fg); }
 .theme-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line-2); margin-right: 6px; vertical-align: -1px; forced-color-adjust: none; }
 .theme-swatch.light { background: #fff; }
 .theme-swatch.dark { background: #111113; }
@@ -1045,7 +1050,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   background: color-mix(in oklab, var(--attn) 9%, var(--bg));
   border-color: var(--attn-line);
   color: var(--fg); font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 .accent-opt.on:hover {
   background: color-mix(in oklab, var(--attn) 13%, var(--bg));
@@ -2016,7 +2021,10 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
   padding: 12px 20px; border-top: 1px solid var(--line); background: var(--bg); flex: none;
 }
 .mem-io-foot .btn.is-danger {
-  background: var(--attn-solid); border-color: var(--attn-solid); color: var(--on-attn-solid);
+  background: var(--danger-solid-bg); border-color: var(--danger-solid-bg); color: var(--danger-solid-fg);
+}
+.mem-io-foot .btn.is-danger:hover {
+  background: var(--danger-solid-bg-hover); border-color: var(--danger-solid-bg-hover); opacity: 1;
 }
 @media (max-width: 760px) {
   dialog.mem-io-sheet {
@@ -2215,10 +2223,11 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .tm-once:not([hidden]) { display: contents; }
 .tm-chips { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tm-days { display: inline-flex; gap: 4px; flex-wrap: wrap; }
-.tm-days button { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg); font-size: 12.5px; color: var(--fg-2); transition: border-color .12s, background .12s, color .12s; }
-.tm-days button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 500; }
-.chip-btn { display: inline-flex; align-items: center; height: 32px; border: 1px solid var(--line-2); background: var(--bg); border-radius: 8px; padding: 0 10px; font-size: 12.5px; color: var(--fg-2); white-space: nowrap; transition: border-color .12s, background .12s, color .12s; }
-.chip-btn:hover, .tm-days button:not(.on):hover { border-color: var(--fg-3); background: var(--bg-2); color: var(--fg); }
+.tm-days button { width: 32px; height: 32px; border-radius: 8px; border: 0; background: var(--st-tint); font-size: 12.5px; color: var(--fg-3); transition: background-color .12s ease, color .12s ease; }
+.tm-days button.on { background: var(--st-solid-bg); color: var(--st-solid-fg); font-weight: 600; }
+.chip-btn { display: inline-flex; align-items: center; height: 32px; border: 1px solid var(--line-2); background: var(--bg); border-radius: 8px; padding: 0 10px; font-size: 12.5px; color: var(--fg-2); white-space: nowrap; transition: border-color .12s ease, background-color .12s ease, color .12s ease; }
+.chip-btn:hover { border-color: var(--line-2); background: var(--st-tint); color: var(--fg); }
+.tm-days button:not(.on):hover { background: var(--st-tint-strong); color: var(--fg); }
 .tm-target .pick { width: 100%; max-width: 260px; }
 .tm-sheet-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;

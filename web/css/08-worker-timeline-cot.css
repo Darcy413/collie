@@ -559,7 +559,9 @@
   font: 500 10.5px/1.2 var(--sans);
   transition: background-color 110ms ease, color 110ms ease;
 }
-.copy-mini:hover { background: var(--bg-3); color: var(--fg); }
+.copy-mini:hover { background: var(--st-tint); color: var(--fg); }
+.copy-mini.is-copied,
+.copy-mini.is-copied:hover { color: var(--ok-fg); background: var(--ok-tint); font-weight: 550; }
 .tool-panel-sec {
   min-width: 0;
 }

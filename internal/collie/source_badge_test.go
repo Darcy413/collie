@@ -1422,7 +1422,7 @@ assert.strictEqual(H.formatCopyOpenPlainText("确实是好事儿啊—Collie"), 
 assert.strictEqual(H.formatCopyOpenPlainText("— Collie"), "— Collie");
 assert.strictEqual(H.formatCopyOpenPlainText("  —Collie  "), "— Collie");
 assert.ok(appSrc.includes("const plain = entry ? formatCopyOpenPlainText(entry.text) : \"\";"), "copy-open must format plain text with Collie signature via formatCopyOpenPlainText");
-assert.ok(appSrc.includes("if (e) toast(await copyText(e.text) ? tx(\"common.copied\""), "regular copy button must keep raw e.text untouched");
+assert.ok(appSrc.includes("const ok = await copyText(e.text);") && appSrc.includes("flashCopyButtonOk(b, 1500)"), "regular copy button must keep raw e.text untouched and flash in-place confirmation");
 
 // 4c) Persistent .has-copy-open visibility & CSS contract (desktop + touch + coexists with .has-claps).
 assert.ok(appSrc.includes('${copyOpenTarget ? " has-copy-open" : ""}'), "initial Collie render must attach has-copy-open class");
