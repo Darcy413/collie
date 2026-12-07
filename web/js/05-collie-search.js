@@ -911,6 +911,14 @@
         const nextFocusBtn = parseSuperNode(focusActBtn(item.entryId, wantFocusRoot));
         if (nextFocusBtn) oldActs.insertBefore(nextFocusBtn, copyBtn || null);
       }
+      const shareBtn = oldActs.querySelector?.(".share-btn[data-share]");
+      if (shareBtn) {
+        const shareLbl = tx("share.btnTitle", "生成分享图");
+        if (shareBtn.getAttribute?.("title") !== shareLbl) {
+          shareBtn.setAttribute?.("title", shareLbl);
+          shareBtn.setAttribute?.("aria-label", shareLbl);
+        }
+      }
       const pinBtn = oldActs.querySelector?.(".pin-btn[data-pin]");
       if (pinBtn) {
         const wantPin = !!item.pinned;
@@ -994,6 +1002,14 @@
     if (reBtn.getAttribute?.("title") !== reLbl) {
       reBtn.setAttribute?.("title", reLbl);
       reBtn.setAttribute?.("aria-label", reLbl);
+    }
+    const shareBtn = actsEl.querySelector?.(".share-btn[data-share]");
+    if (shareBtn && shareBtn.parentNode === actsEl) {
+      const shareLbl = tx("share.btnTitle", "生成分享图");
+      if (shareBtn.getAttribute?.("title") !== shareLbl) {
+        shareBtn.setAttribute?.("title", shareLbl);
+        shareBtn.setAttribute?.("aria-label", shareLbl);
+      }
     }
 
     const wantFocusRoot = item.rootId || "";
