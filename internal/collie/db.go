@@ -246,6 +246,9 @@ func migrateDB(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS entries_downvoted ON entries(downvoted) WHERE downvoted != 0`); err != nil {
 		return err
 	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS entries_inplace_target ON entries(json_extract(data, '$.re.entry'), n) WHERE json_extract(data, '$.in_place') = 1`); err != nil {
+		return err
+	}
 	hasSourceLabel, err := tableHasColumn(db, "entries", "source_label")
 	if err != nil {
 		return err
@@ -1766,6 +1769,88 @@ func entryHistoryWindow(db *sql.DB, thread string, anchor int64, win int) (entri
 	entries = append(entries, older...)
 	entries = append(entries, newer...)
 	return entries, hasOlder, hasNewer
+}
+
+// entryInPlaceRepliesForTargets returns all in_place user replies in `thread`
+// whose re.entry targets any entry ID in `targets`, ordered oldest first.
+// Runs in a single batched IN (...) query backed by entries_inplace_target.
+func entryInPlaceRepliesForTargets(db *sql.DB, thread string, targets []*Entry) []*Entry {
+	if db == nil || len(targets) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(targets))
+	ids := make([]string, 0, len(targets))
+	for _, e := range targets {
+		if e == nil || e.ID == "" {
+			continue
+		}
+		if _, ok := seen[e.ID]; ok {
+			continue
+		}
+		seen[e.ID] = struct{}{}
+		ids = append(ids, e.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var out []*Entry
+	outSeen := make(map[string]struct{})
+	const chunkSize = 500
+	for off := 0; off < len(ids); off += chunkSize {
+		end := off + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		part := ids[off:end]
+		placeholders := strings.Repeat("?,", len(part))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(part)+1)
+		for _, id := range part {
+			args = append(args, id)
+		}
+		var q string
+		if thread == mainThread {
+			q = `SELECT ` + entryHistoryCols + ` FROM entries ` +
+				`WHERE json_extract(data, '$.in_place') = 1 ` +
+				`AND json_extract(data, '$.re.entry') IN (` + placeholders + `) ` +
+				`AND (+thread = ? OR +thread = '') ` +
+				`ORDER BY n ASC`
+			args = append(args, mainThread)
+		} else {
+			q = `SELECT ` + entryHistoryCols + ` FROM entries ` +
+				`WHERE json_extract(data, '$.in_place') = 1 ` +
+				`AND json_extract(data, '$.re.entry') IN (` + placeholders + `) ` +
+				`AND +thread = ? ` +
+				`ORDER BY n ASC`
+			args = append(args, thread)
+		}
+		_ = loadEntryRowsWithN(db, q, func(e *Entry) {
+			if e == nil || e.ID == "" || e.Role != "user" || !e.InPlace || e.Re == nil || e.Re.Entry == "" {
+				return
+			}
+			if thread == mainThread {
+				if e.Thread != "" && e.Thread != mainThread {
+					return
+				}
+			} else if e.Thread != thread {
+				return
+			}
+			if _, ok := seen[e.Re.Entry]; !ok {
+				return
+			}
+			if _, dup := outSeen[e.ID]; dup {
+				return
+			}
+			outSeen[e.ID] = struct{}{}
+			out = append(out, e)
+		}, args...)
+	}
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool {
+			return idNum(out[i].ID) < idNum(out[j].ID)
+		})
+	}
+	return out
 }
 
 // threadEntries reads all stored entries of a thread from SQLite, newest first.

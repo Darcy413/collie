@@ -2456,8 +2456,9 @@
     const mt = 1 - t;
     return 3 * mt * mt * t * 0.72 + 3 * mt * t * t * 1 + t * t * t;
   }
-  let lastVH = "", lastVHNum = 0, lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
-  let lastNarrow = null, lastFH = 0, lastBaseH = 0, lastSideLockH = "";
+  let lastVH = "", lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
+  let lastNarrow = null, lastBaseH = 0, lastSideLockH = "";
+  var lastVHNum = 0, lastFH = 0;
   var lastKI = -1, lastKT = -1, lastKbBottom = "", lastIsKbOpen = false;
   var lastBlurAt = 0, kbBlurCheckTimer = 0, kbBlurResetTimer = 0, kbBlurFollowupTimer = 0;
   var kbUnfocusedHealTimer = 0, mobileReturnHealTimer1 = 0, mobileReturnHealTimer2 = 0;
@@ -2803,6 +2804,7 @@
         try { window.scrollTo?.(0, 0); } catch {}
       }
       scheduleJumpSync();
+      activeJump?.scheduleRecheck?.();
       return true;
     }
     const winH = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
@@ -2825,6 +2827,7 @@
         try { window.scrollTo?.(0, 0); } catch {}
       }
       scheduleJumpSync();
+      activeJump?.scheduleRecheck?.();
       return true;
     }
     return false;
@@ -3215,6 +3218,9 @@
       if (!kbBlurResetTimer) scheduleUnfocusedViewportHeal(600);
     } else {
       cancelUnfocusedViewportHeal();
+    }
+    if (!isInitial && (vhChanged || vtopChanged || kbChg || curNarrowScrollY > 0)) {
+      activeJump?.scheduleRecheck?.();
     }
 
     // 3) Post-layout pin phase (deferred to next clean frame; zero forced reflow).
